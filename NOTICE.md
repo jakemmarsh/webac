@@ -48,3 +48,21 @@ AGPL-3.0-or-later ([LICENSE](LICENSE)).
 - Server status: [TreeStats](https://treestats.net/)
 - Thanks to the ACE, GDLE and wider Asheron's Call emulator communities, who
   kept Dereth running.
+
+## DreamWeave Web
+
+DreamWeave Web is a fork of webAC by the DreamWeave server team, published under the same
+AGPL-3.0-or-later licence at https://github.com/Awful-Waffle-Rofl/dreamweave-web. It is not
+affiliated with, endorsed by or sponsored by Warner Bros. Games, Turbine or Daybreak Game Company,
+and webAC's author has not reviewed or endorsed it.
+
+The sections above are webAC's own notices and describe webAC and its hosted site. This fork is a
+work in progress: until the DreamWeave changes land, its code still behaves like webAC, including
+streaming DATs from webAC's host. DreamWeave's own deployment will not host or stream game data;
+the DreamWeave client will read only files the player supplies or downloads themselves from the
+community archive.
+
+This repository, like webAC, includes a small set of website images derived from game textures
+(`deploy/web/site-src/art/` and the built copies under `deploy/web/site/`). DreamWeave's deployment
+will not use them, and we will remove anything a rights holder asks us to remove (see SECURITY.md).
+All credits above for webAC and the projects it builds on still apply.
