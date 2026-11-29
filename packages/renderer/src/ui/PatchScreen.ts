@@ -49,6 +49,7 @@ import { OUTLINE_NEIGHBOUR_OFFSETS } from './ACFontRenderer.js';
 import { attachPreworldScale, PREWORLD_WIDTH, PREWORLD_HEIGHT } from './PreworldScale.js';
 import { descRef } from './DatTextStyle.js';
 import { showBootNotice, type BootNoticeHandle } from '../boot/BootNotice.js';
+import { LOCAL_FILES_BUSY_TEXT, LocalGameFileError } from '../dreamweave/files/localGameFileError.js';
 
 export const PATCH_LAYOUT_ID = 0x21000000;
 export const PATCH_ROOT_ELEMENT_ID = 0x1000041a;
@@ -631,11 +632,16 @@ export class PatchStatusLatch {
   allows(): boolean { return this.failedText === null; }
 }
 
+/** DreamWeave fork (orchestrator copy): shown when the local game files cannot be read at boot. */
+export const LOCAL_GAME_FILES_DAMAGED_TEXT = 'Your game files are missing or damaged. Reload to set them up again.';
+
 /** What a fatal boot error says when nothing more specific is known (the detail goes to the console and telemetry). */
 export const PATCH_FAILURE_GENERIC_TEXT = 'The game data couldn\'t be loaded. Check your connection and reload.';
 
 /** Player-facing text for a fatal boot error. Never the raw error message: that is for the console and telemetry. */
 export function patchFailureText(err: unknown): string {
+  // DreamWeave fork: the player's own game files are missing or damaged (dreamweave/files/localSource.ts).
+  if (err instanceof LocalGameFileError) return err.kind === 'busy' ? LOCAL_FILES_BUSY_TEXT : LOCAL_GAME_FILES_DAMAGED_TEXT;
   const msg = err instanceof Error ? err.message : String(err);
   const status = /:\s*(\d{3})\b/.exec(msg)?.[1];
   if (/Failed to fetch .*\.(dat|json)/.test(msg) && status) {

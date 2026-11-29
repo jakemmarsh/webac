@@ -121,6 +121,14 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
   };
   const emit = () => { try { deps.onProgress?.(progress()); } catch { /* listener bug */ } };
 
+  // A file state.json calls complete but whose size on disk is not the recorded one is NOT kept: a repair
+  // that supplies only the other files must not report success over a damaged file (the boot gate would loop).
+  const intact = new Set<DatRole>();
+  for (const role of ALL_ROLES) {
+    const f = keeper.state.files[role];
+    if (f?.complete && (await store.size(OPFS_DATS_DIR, DAT_FILE_NAMES[role])) === f.size) intact.add(role);
+  }
+
   /** `notCopiedReason`: why valid files that were never copied were not (storage short, stopped). */
   const finish = (ok: boolean, error?: string, notCopiedReason?: string): LocalImportResult => {
     for (const { role, file } of valid) {
@@ -129,13 +137,13 @@ export async function importLocalFiles(files: readonly LocalFileLike[], deps: Lo
     for (const role of REQUIRED_ROLES) {
       if (outcomes.has(role)) continue;
       const f = keeper.state.files[role];
-      outcomes.set(role, f?.complete
+      outcomes.set(role, f?.complete && intact.has(role)
         ? { role, status: 'kept', pinned: f.pinned, sha256: f.sha256 ?? undefined }
-        : { role, status: 'missing', error: `${DAT_FILE_NAMES[role]} is required and was not chosen` });
+        : { role, status: 'missing', error: f?.complete ? `${DAT_FILE_NAMES[role]} on this device is damaged; choose it again` : `${DAT_FILE_NAMES[role]} is required and was not chosen` });
     }
     if (!outcomes.has('highres')) {
       const f = keeper.state.files.highres;
-      outcomes.set('highres', f?.complete ? { role: 'highres', status: 'kept', pinned: f.pinned, sha256: f.sha256 ?? undefined } : { role: 'highres', status: 'absent' });
+      outcomes.set('highres', f?.complete && intact.has('highres') ? { role: 'highres', status: 'kept', pinned: f.pinned, sha256: f.sha256 ?? undefined } : { role: 'highres', status: 'absent' });
     }
     const list = ALL_ROLES.map((r) => outcomes.get(r)!);
     // Every outcome is reported per file, but only a required file's problem fails the import:

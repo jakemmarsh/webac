@@ -15,11 +15,12 @@ import type { GameFileStore } from './store.js';
 import type { StorageEstimateLike } from './storageCheck.js';
 import type { FetchFn } from './megaApi.js';
 import { PauseGate } from './throttle.js';
+import { DATS_LOCK_NAME } from './pins.js';
 import type { FromWorker, ToWorker } from './protocol.js';
 import type { AcquisitionProgress, AcquisitionResult, CommandResult } from './types.js';
 import type { DatStateV1 } from './state.js';
 
-export const LOCK_NAME = 'dreamweave-dats-v1';
+export const LOCK_NAME = DATS_LOCK_NAME;
 export const BUSY_MESSAGE = 'The game files are already being downloaded or copied in another tab or window.';
 
 export interface LockManagerLike {

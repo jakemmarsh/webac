@@ -206,7 +206,7 @@ import { eraClientRules, unsupportedFeatures, correctedOptionsWord, type EraFeat
 import { setAgentTownsEra } from './agent/towns.js';
 import { Ac1999World, ac1999SeedSource, ac1999ServerKey, type Ac1999PatchEvent, type Ac1999SeedSource } from './era/Ac1999World.js';
 import { Ac1999PatchProgress } from './era/Ac1999PatchProgress.js';
-import { eraPortalOverlay, eraStreamPlan, eraUnavailableText, forgetImportedEraFiles, eraSwitchReloadUrl, planEraDats, resolveBootEra, stashEraSwitch, takeEraSwitch, type DatSource, type EraDatPlan, type EraStreamPlan, type EraSwitch } from './era/EraBoot.js';
+import { eraPortalOverlay, eraStreamPlan, eraUnavailableText, forgetImportedEraFiles, eraSwitchReloadUrl, planEraDats, loadDatFromSource, rangedSplashUrl, resolveBootEra, stashEraSwitch, takeEraSwitch, type DatSource, type EraDatPlan, type EraStreamPlan, type EraSwitch } from './era/EraBoot.js';
 import { EnvCellRenderer } from './world/EnvCellRenderer.js';
 import {
   applySurfaceCellVisibility, objectCellDrawn, type SurfaceView} from './world/buildingCells.js';
@@ -983,14 +983,31 @@ async function loadEraDat(
   src: DatSource, label: string,
   onProgress?: (pct: number, loadedBytes: number, totalBytes: number) => void,
 ): Promise<ArrayBuffer> {
-  return fetchDat(src.url, label, onProgress, src.cacheNamespace);
+  // DreamWeave fork: a local source is the player's own file from OPFS, never fetched and never in DatCache
+  // (era/EraBoot.ts loadDatFromSource; dreamweave/files/localSource.ts).
+  return loadDatFromSource(src, {
+    readLocalDat: async (role) => {
+      if (patchScreenActive && patchPlan.splash) renderSplashLabel('load-text-right', 'Loading game files');
+      try {
+        const buf = await (await import('./dreamweave/files/localSource.js')).readLocalDat(role, undefined, undefined, { signal: patchAbort?.signal });
+        if (patchCancelled) throw patchAbortError();
+        return buf;
+      } catch (e) {
+        if (patchCancelled) throw patchAbortError(); // the Cancel aborted the lock wait
+        throw e;
+      }
+    },
+    fetchDat: (u) => fetchDat(u.url, label, onProgress, u.cacheNamespace),
+  });
 }
 
 async function initRangedDatSplash(): Promise<boolean> {
   try {
     const t0 = performance.now();
     const portalSrc = eraDatPlan.sources.portal;
-    const files = await loadPatchSplashFiles(httpRangeFetcher(portalSrc.url, patchAbort?.signal));
+    const splashUrl = rangedSplashUrl(portalSrc); // DreamWeave fork: a local file has no byte-range fetch; the splash waits for the whole portal
+    if (splashUrl === null) return false;
+    const files = await loadPatchSplashFiles(httpRangeFetcher(splashUrl, patchAbort?.signal));
     console.log(`[AC] patch screen: ${files.fileIds.length} splash files read by byte range in ${Math.round(performance.now() - t0)} ms`);
     if (patchCancelled || datSplashBuilt || !patchScreenActive) return datSplashBuilt;
     initDatSplash(new TextureManager(files), files);
@@ -1579,6 +1596,8 @@ async function main() {
     ? skippedWeenieSideTables()
     : startWeenieSideTables({ url: (path) => assetUrl(runtimeConfig, path) });
 
+  // DreamWeave fork: the player's game files must be on disk (state.json, never file presence) before the patch check.
+  if (isDreamWeave()) await (await import('./dreamweave/files/bootEntry.js')).dreamweaveBootGate();
   preworldReporter.bootStage('patch_check');
   // ── CORE.17.k.b.b.a.a.a — gmDataPatchUI's two meters ──────────────
   // The ctor: SetConnectLevel(0.0) → "Connect progress" at 0; the patch
@@ -1747,7 +1766,9 @@ async function main() {
   let langBuf: ArrayBuffer | null = null;
   try {
     if (!streamed) langBuf = await loadEraDat(eraDatPlan.sources.local, 'language.dat');
-  } catch {
+  } catch (e) {
+    // DreamWeave fork: a local language DAT that cannot be read is a boot failure, not a missing optional file.
+    if (eraDatPlan.sources.local.kind === 'local') throw e;
     console.warn('[AC] Language DAT not found, UI layouts will not be available');
   }
 

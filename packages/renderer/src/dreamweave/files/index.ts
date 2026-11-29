@@ -5,3 +5,8 @@ export type { BootReadiness, DatFileStateV1, DatSourceKind, DatStateV1, MegaResu
 export { GameFilesClient, pickGameFiles, requestPersistentStorage, WORKER_STOPPED_MESSAGE } from './GameFilesClient.js';
 export type { StartRequest } from './GameFilesClient.js';
 export type * from './types.js';
+export { runBootGate } from './bootGate.js';
+export type { BootGateDeps } from './bootGate.js';
+export { readLocalDat, localDatRefusal } from './localSource.js';
+export { FIRST_RUN_COPY, progressLine, showFirstRunScreen } from './firstRun.js';
+export { dreamweaveBootGate } from './bootEntry.js';

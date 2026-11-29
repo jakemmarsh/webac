@@ -30,6 +30,8 @@ export const DAT_FILE_NAMES: Readonly<Record<DatRole, string>> = {
 /** OPFS directory holding exactly the DAT files plus state.json. Boot reads only from here. */
 export const OPFS_DATS_DIR: readonly string[] = ['dreamweave', 'dats', 'v1'];
 export const STATE_FILE_NAME = 'state.json';
+/** Web Lock guarding the files: F2's writers take it exclusively, a boot read takes it shared. */
+export const DATS_LOCK_NAME = 'dreamweave-dats-v1';
 /**
  * OPFS scratch directory for the downloader: compressed spool files and a
  * journal copy of state.json. Kept OUTSIDE OPFS_DATS_DIR so that directory holds

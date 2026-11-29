@@ -28,6 +28,7 @@
 import { assetUrl, datSetForEra, type RuntimeConfig } from '../config/RuntimeConfig.js';
 import type { DatBlobStore } from '../dat/DatCache.js';
 import { skillTableWithout, type DatOverlay } from '@ac/dat-parser';
+import { isDreamWeave } from '../dreamweave/edition.js';
 import { EOR_DAT_ROLES, EOR_ERA_ID, ERA_PROFILES, datFileName, eraProfile, ownRoles, type DatRole, type EorDatRole, type EraProfile } from './EraProfiles.js';
 import { perIpLimitsFrom, type World } from '../launcher/worldDirectory.js';
 
@@ -151,7 +152,26 @@ export function resolveBootEra(opts: { search: string; pending: EraSwitch | null
 }
 
 /** Where one DAT's bytes come from. */
-export interface DatSource { kind: 'url'; url: string; cacheNamespace?: string }
+export type DatSource =
+  | { kind: 'url'; url: string; cacheNamespace?: string }
+  // DreamWeave fork: the player's own end-of-retail file in OPFS (dreamweave/dats/v1), read whole, never fetched.
+  | { kind: 'local'; role: EorDatRole };
+
+/** The two ways a source's bytes arrive; main.ts passes the real ones, tests pass spies. */
+export interface DatSourceLoaders {
+  readLocalDat(role: EorDatRole): Promise<ArrayBuffer>;
+  fetchDat(src: Extract<DatSource, { kind: 'url' }>): Promise<ArrayBuffer>;
+}
+
+/** One DAT's bytes: a local source is read from OPFS and NEVER fetched; a url source goes through the (cached) download. */
+export function loadDatFromSource(src: DatSource, loaders: DatSourceLoaders): Promise<ArrayBuffer> {
+  return src.kind === 'local' ? loaders.readLocalDat(src.role) : loaders.fetchDat(src);
+}
+
+/** The URL a byte-range splash read may use, or null for a local source (nothing to fetch). */
+export function rangedSplashUrl(src: DatSource): string | null {
+  return src.kind === 'url' ? src.url : null;
+}
 
 export interface EraDatPlan {
   era: EraProfile;
@@ -211,9 +231,17 @@ export function hostedDatUrls(cfg: RuntimeConfig, era: string, role: DatRole): s
  * end-of-retail URL with no probing, exactly as before.
  */
 export async function planEraDats(
-  era: EraProfile, cfg: RuntimeConfig, probes: EraDatProbes,
+  era: EraProfile, cfg: RuntimeConfig, probes: EraDatProbes, local: boolean = isDreamWeave(),
 ): Promise<EraDatPlan | { era: EraProfile; missing: DatRole[] }> {
   const sources = {} as EraDatPlan['sources'];
+  // DreamWeave fork: the DreamWeave edition loads the player's own files from OPFS and never a URL.
+  // End of retail is all four local sources with no probe; any other era has no local files, so its
+  // own roles are missing (the launcher is one-world there, so this is a fail-closed path).
+  if (local) {
+    for (const role of EOR_DAT_ROLES) sources[role] = { kind: 'local', role };
+    const own = ownRoles(era);
+    return own.length ? { era, missing: own } : { era, sources };
+  }
   for (const role of EOR_DAT_ROLES) {
     sources[role] = { kind: 'url', url: assetUrl(cfg, `/${datFileName(null, role)}`) };
   }

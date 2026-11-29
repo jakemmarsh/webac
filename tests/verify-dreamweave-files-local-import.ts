@@ -101,6 +101,19 @@ describe('importLocalFiles', () => {
     expect(wrongRole.files.find((f) => f.role === 'cell')).toMatchObject({ status: 'invalid', error: expect.stringMatching(/different game data file/) });
   });
 
+  it('does NOT keep a file state.json calls complete but whose size on disk differs: it is reported damaged, so a repair cannot loop', async () => {
+    const store = new MemoryStore();
+    await importLocalFiles([file('client_portal.dat', portal), file('client_cell_1.dat', cell), file('client_local_English.dat', local)], { store, pins }, new AbortController().signal);
+    store.set(dat('client_portal.dat'), portal.slice(0, portal.length - 7)); // truncated behind state.json's back
+    const r = await importLocalFiles([file('client_cell_1.dat', cell)], { store, pins }, new AbortController().signal);
+    expect(r.ok).toBe(false);
+    expect(r.files.find((f) => f.role === 'portal')).toMatchObject({ status: 'missing', error: 'client_portal.dat on this device is damaged; choose it again' });
+    expect(r.files.find((f) => f.role === 'local')?.status).toBe('kept');
+    // Supplying the damaged file repairs it.
+    const fixed = await importLocalFiles([file('client_portal.dat', portal)], { store, pins }, new AbortController().signal);
+    expect(fixed.ok).toBe(true);
+  });
+
   it('keeps files imported earlier, so the player can add a missing one later', async () => {
     const store = new MemoryStore();
     const first = await importLocalFiles([file('client_portal.dat', portal), file('client_cell_1.dat', cell)], { store, pins }, new AbortController().signal);
