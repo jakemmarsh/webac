@@ -21,6 +21,9 @@ COPY packages ./packages
 COPY services ./services
 # vite.config.ts imports its dev-server DAT HEAD plugin; the config must resolve to build.
 COPY tools/lib/vite-head-from-stat.ts ./tools/lib/vite-head-from-stat.ts
+# DreamWeave fork: vite.config.ts also imports these two (F1).
+COPY tools/lib/vite-no-reload.ts ./tools/lib/vite-no-reload.ts
+COPY tools/lib/edition-html.mjs ./tools/lib/edition-html.mjs
 # --ignore-scripts: the web build needs no native modules (better-sqlite3 is
 # for tools/tests only).
 RUN npm ci --ignore-scripts --no-audit --no-fund

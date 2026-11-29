@@ -1,0 +1,92 @@
+name: DreamWeave images
+
+# Builds the two DreamWeave containers from this commit and pushes them to GHCR:
+#   ghcr.io/awful-waffle-rofl/dreamweave-relay  (services/ws-tcp-bridge/Dockerfile)
+#   ghcr.io/awful-waffle-rofl/dreamweave-web    (deploy/web/Dockerfile, EDITION=dreamweave, SITE=dreamweave)
+# Tags: sha-<12 chars> always, plus `latest` when built from main.
+#
+# Pushes only on a manual run; a PR touching the build inputs runs a build-only dry run. Building and pushing an image deploys nothing: the game host runs whatever
+# DW_RELAY_IMAGE / DW_WEB_IMAGE pin in its webclient.env (ACE repo, deploy/webclient/README.md),
+# and changing those is the owner's call. The images carry no game data.
+
+on:
+  workflow_dispatch:
+  # Build-only dry run (no push) when a PR touches what the images are built from.
+  pull_request:
+    paths:
+      - '.github/workflows/dreamweave-images.yml'
+      - 'deploy/web/**'
+      - 'services/ws-tcp-bridge/**'
+      - '.dockerignore'
+      - 'vite.config.ts'
+      - 'tools/lib/**'
+
+concurrency:
+  group: dreamweave-images-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: dreamweave-relay
+            dockerfile: services/ws-tcp-bridge/Dockerfile
+            web: false
+          - name: dreamweave-web
+            dockerfile: deploy/web/Dockerfile
+            web: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tags
+        id: tags
+        run: |
+          image="ghcr.io/awful-waffle-rofl/${{ matrix.name }}"
+          tags="${image}:sha-${GITHUB_SHA::12}"
+          if [ "${GITHUB_REF}" = "refs/heads/main" ]; then tags="${tags},${image}:latest"; fi
+          echo "tags=${tags}" >> "$GITHUB_OUTPUT"
+          echo "image=${image}:sha-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+          {
+            echo 'args<<ARGS_EOF'
+            if [ "${{ matrix.web }}" = "true" ]; then
+              printf 'EDITION=dreamweave\nSITE=dreamweave\nACJS_BUILD_ID=%s\n' "${GITHUB_SHA::12}"
+            fi
+            echo 'ARGS_EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          build-args: ${{ steps.tags.outputs.args }}
+          platforms: linux/amd64
+          push: ${{ github.event_name == 'workflow_dispatch' }}
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/Awful-Waffle-Rofl/dreamweave-web
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Summary
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then verb=Pushed; else verb="Built (not pushed)"; fi
+          echo "$verb \`${{ steps.tags.outputs.image }}\`" >> "$GITHUB_STEP_SUMMARY"
