@@ -17,6 +17,7 @@
  * playerYaw moves the body along (−sin yaw, −cos yaw) in (x, y), so compass
  * = yaw + 180° (tools/lib/cell-path.ts yawToward).
  */
+import { automationAllowed } from '../dreamweave/edition.js';
 import { skillKey, spellLineName } from './spellFamilies.js';
 import { BODY_RADIUS_M, PORTAL_REPORT_NEAR_M, STEP_CLEAR_M, avoidDisks, chordNeedsReport, portalGuard, portalStepThreat, type AvoidDisk } from './portalAvoid.js';
 import { PathSearch, SKIP_TAKEOFF_M, floorPlan, onGoalLevel, straightWalk, type JumpSearch, type NavPoint, type NavProbe, type NavStep, type PlanResult } from './navPlanner.js';
@@ -16535,6 +16536,8 @@ const HAND_COMMANDS = ['use', 'useOn', 'walkTo', 'follow', 'turn', 'move', 'jump
  * rule), so it gives a script nothing a player's own clicks don't.
  */
 export function agentApiEnabled(search: string): boolean {
+  // DreamWeave fork: the edition's automation switch (dreamweave/edition.ts); off = ?agent exposes nothing.
+  if (!automationAllowed()) return false;
   return /[?&]agent(=|&|$)/.test(search);
 }
 
@@ -16546,6 +16549,8 @@ export function agentApiEnabled(search: string): boolean {
  * yet" on playwebac.com.
  */
 export function automationUiEnabled(urlOverridesAllowed: boolean): boolean {
+  // DreamWeave fork: the edition's automation switch (dreamweave/edition.ts).
+  if (!automationAllowed()) return false;
   return urlOverridesAllowed;
 }
 

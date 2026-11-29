@@ -14,6 +14,8 @@
  * patched before login only.
  */
 
+import { brandText } from '../dreamweave/edition.js';
+
 export const VERSION_PATH = '/version.json';
 export const DEV_BUILD_ID = 'dev';
 export const DEFAULT_POLL_MS = 5 * 60 * 1000;
@@ -84,9 +86,10 @@ export function updateNoticeAsDialog(urgent: boolean, screen: Screen): boolean {
 
 /** Player-facing notice text (browser-UX, no retail string exists). */
 export function updateNoticeText(urgent: boolean): string {
-  return urgent
+  // DreamWeave fork: the product name of the edition (dreamweave/edition.ts brandText).
+  return brandText(urgent
     ? 'An important update to webAC is ready. Please log out to load it.'
-    : 'A new version of webAC is ready. It will load the next time you return to the world list.';
+    : 'A new version of webAC is ready. It will load the next time you return to the world list.');
 }
 
 export interface UpdateWatcherDeps {

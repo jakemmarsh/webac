@@ -55,10 +55,16 @@ describe('site metadata', () => {
     expect(String(height)).toBe(meta('property', 'og:image:height'));
   });
 
-  it('the web image serves deploy/web/site/ from the site root', () => {
-    const lines = readFileSync(resolve(ROOT, 'deploy/web/Dockerfile'), 'utf8').split('\n');
+  it('the web image serves deploy/web/site/ from the site root (the webac SITE stage, copied into /srv by the final stage)', () => {
+    const lines = readFileSync(resolve(ROOT, 'deploy/web/Dockerfile'), 'utf8').split('\n').map((l) => l.trim());
     const caddyStage = lines.findIndex((l) => /^FROM .*caddy/.test(l));
-    const copy = lines.findIndex((l) => l.trim() === 'COPY deploy/web/site/ /srv/');
+    const webacStage = lines.findIndex((l) => l === 'FROM scratch AS site-webac');
+    const webacCopy = lines.indexOf('COPY deploy/web/site/ /');
+    const copy = lines.indexOf('COPY --from=site / /srv/');
+    expect(webacStage).toBeGreaterThan(-1);
+    expect(webacCopy).toBe(webacStage + 1);
+    expect(lines).toContain('ARG SITE=webac'); // upstream is the default
+    expect(lines).toContain('FROM site-${SITE} AS site');
     expect(caddyStage).toBeGreaterThan(-1);
     expect(copy).toBeGreaterThan(caddyStage);
   });

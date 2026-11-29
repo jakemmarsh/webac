@@ -22,7 +22,7 @@ describe('RuntimeConfig (release Phase 1)', () => {
       { assetBase: 'https://dats.example.org/eol/', bridgeUrl: 'wss://bridge.example.org/connect' },
       '',
     );
-    expect(cfg).toEqual({ assetBase: 'https://dats.example.org/eol', bridgeUrl: 'wss://bridge.example.org/connect', datSet: null, sourceUrl: null, siteLinks: false, eraAssetBases: {}, eraDatSets: {} });
+    expect(cfg).toEqual({ assetBase: 'https://dats.example.org/eol', bridgeUrl: 'wss://bridge.example.org/connect', datSet: null, sourceUrl: null, siteLinks: false, eraAssetBases: {}, eraDatSets: {}, edition: 'webac', features: { automation: true } });
     expect(assetUrl(cfg, '/client_portal.dat')).toBe('https://dats.example.org/eol/client_portal.dat');
     expect(assetUrl(cfg, 'weenie-setups.json')).toBe('https://dats.example.org/eol/weenie-setups.json');
   });

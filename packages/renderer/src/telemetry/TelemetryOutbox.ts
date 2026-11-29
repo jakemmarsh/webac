@@ -31,6 +31,8 @@
  * was refused: a lost world_left costs more than a duplicate the bridge drops.
  */
 
+import { telemetryAllowed } from '../dreamweave/edition.js';
+
 /** A transport: returns a promise when it can tell a failed send (rejects then); anything else is ignored. */
 export type TelemetrySend = (url: string, body: string) => unknown;
 
@@ -55,6 +57,8 @@ function beacon(url: string, body: string): boolean {
  * falling back to fetch when the browser refuses the beacon.
  */
 export function defaultTelemetrySend(url: string, body: string): void | Promise<unknown> {
+  // DreamWeave fork: no telemetry in that edition (dreamweave/edition.ts). Resolved, so the outbox drops the event instead of holding it.
+  if (!telemetryAllowed()) return;
   const hasFetch = typeof fetch === 'function';
   if ((pageHidden() || !hasFetch) && beacon(url, body)) return;
   if (!hasFetch) return Promise.reject(new Error('no transport'));

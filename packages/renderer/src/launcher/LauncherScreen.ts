@@ -36,6 +36,8 @@ import { matchUrlWorld } from './urlLogin.js';
 import { loadFavoriteWorlds, loadRememberedLogin, saveFavoriteWorlds, saveRememberedLogin, worldKeyOf, type RememberedLogin } from './launcherStorage.js';
 import { WORLD_LIST_BACKGROUND_RETRY_MS, WORLD_LIST_RETRY_DELAYS_MS } from '../session/RetryPolicy.js';
 import { sharedDoubleClick } from '../ui/DoubleClickAcrossRedraw.js';
+import { brandKit } from '../dreamweave/brandKit.js';
+import { isDreamWeave } from '../dreamweave/edition.js';
 
 export const CHARSEL_LAYOUT = 0x21000004;
 
@@ -340,7 +342,11 @@ export class LauncherScreen {
   private texMissed = false;
   private unsubscribeArrivals: (() => void) | null = null;
 
-  constructor(private readonly kit: LauncherKit, private readonly opts: LauncherOptions) {
+  private readonly kit: LauncherKit;
+
+  constructor(kit: LauncherKit, private readonly opts: LauncherOptions) {
+    // DreamWeave fork: "webAC" reads "DreamWeave" in the DreamWeave edition (dreamweave/brandKit.ts).
+    this.kit = brandKit(kit);
     this.linkedWorld = opts.linkedWorld ?? null;
     this.remembered = loadRememberedLogin(opts.storage === undefined ? undefined : opts.storage);
     this.account = opts.prefillAccount ?? this.remembered.account ?? '';
@@ -466,12 +472,13 @@ export class LauncherScreen {
     this.mode = dir.mode;
     const linked = matchUrlWorld(dir.worlds, this.linkedWorld);
     this.linkedWorld = null;
-    const custom = this.worlds.filter((w) => w.kind === 'custom');
+    // DreamWeave fork: the DreamWeave edition lists DreamWeave only, so no custom bridge (remembered or typed) joins.
+    const custom = isDreamWeave() ? [] : this.worlds.filter((w) => w.kind === 'custom');
     this.worlds = [...custom, ...dir.worlds];
     const key = this.remembered.worldKey;
     // The remembered custom bridge, then any favourite ones: a custom
     // world is not in the directory, so it is rebuilt from its key.
-    if (!custom.length) {
+    if (!custom.length && !isDreamWeave()) {
       const keys = [...(key?.startsWith('custom:') ? [key] : []), ...this.favorites.filter((k) => k.startsWith('custom:') && k !== key)];
       for (const k of keys.reverse()) {
         const r = parseCustomBridge(k.slice('custom:'.length));
@@ -721,8 +728,11 @@ export class LauncherScreen {
     // The 170x99 plate 0x100002d1: 0x06004c9e normal / 9f hover / a0 pressed.
     const plate: [number, number, number] = [0x06004c9e, 0x06004c9f, 0x06004ca0];
     // DELETE slot → Custom…
-    const custom = this.plateButton(inner, EL_DELETE, 36, 522, 170, 99, 'CUSTOM…', LAUNCHER_TEXT.button, plate, () => this.promptCustom());
-    custom.classList.add('launcher-custom');
+    // DreamWeave fork: no Custom… plate in the DreamWeave edition (one world only).
+    if (!isDreamWeave()) {
+      const custom = this.plateButton(inner, EL_DELETE, 36, 522, 170, 99, 'CUSTOM…', LAUNCHER_TEXT.button, plate, () => this.promptCustom());
+      custom.classList.add('launcher-custom');
+    }
     this.plateButton(inner, EL_CREDITS, 465, 522, 170, 99, 'CREDITS', descRef(CHARSEL_LAYOUT, EL_CREDITS), plate, (e) => this.kit.openCredits(inner, e));
     this.plateButton(inner, EL_EXIT, 615, 522, 170, 99, 'EXIT', descRef(CHARSEL_LAYOUT, EL_EXIT), plate, () => this.kit.confirmExit());
   }

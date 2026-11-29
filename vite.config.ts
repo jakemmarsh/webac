@@ -3,6 +3,8 @@ import { resolve } from 'path';
 import { existsSync, readFileSync } from 'fs';
 import { headFromStatPlugin } from './tools/lib/vite-head-from-stat';
 import { noReloadClientPlugin, noReloadServerOptions } from './tools/lib/vite-no-reload';
+// @ts-expect-error -- a plain .mjs tool without type declarations
+import { applyEdition } from './tools/lib/edition-html.mjs';
 
 /**
  * The build id the update notifier compares against /version.json
@@ -31,15 +33,36 @@ function emitBuildId(buildId: string): Plugin {
   };
 }
 
+/**
+ * DreamWeave fork: the edition this bundle is built for (VITE_ACJS_EDITION=webac|dreamweave; unset = upstream,
+ * unchanged). Baked into the bundle as a define so a missing or unparseable config.json cannot turn a DreamWeave
+ * build back into upstream with automation on (dreamweave/edition.ts), and into index.html's identity.
+ */
+function resolveEdition(): 'webac' | 'dreamweave' | null {
+  const v = process.env.VITE_ACJS_EDITION;
+  if (v === undefined || v === '') return null;
+  if (v === 'webac' || v === 'dreamweave') return v;
+  throw new Error(`VITE_ACJS_EDITION must be "webac" or "dreamweave", got ${JSON.stringify(v)}`);
+}
+
+/** index.html's page identity for the edition (tools/lib/edition-html.mjs). */
+function editionHtml(edition: 'webac' | 'dreamweave' | null): Plugin {
+  return { name: 'acjs-edition-html', transformIndexHtml: { order: 'pre', handler: (html: string) => applyEdition(html, edition) } };
+}
+
 export default defineConfig(({ command }) => {
   const buildId = resolveBuildId(command);
+  const edition = resolveEdition();
   return {
-  define: { 'import.meta.env.VITE_ACJS_BUILD_ID': JSON.stringify(buildId) },
+  define: {
+    'import.meta.env.VITE_ACJS_BUILD_ID': JSON.stringify(buildId),
+    ...(edition ? { 'import.meta.env.VITE_ACJS_EDITION': JSON.stringify(edition) } : {}),
+  },
   // headFromStatPlugin: a dev HEAD for a DAT answers from stat instead of
   // reading all 926 MB through sirv (OPS.vite-head-dat-stall).
   // noReloadClientPlugin: under ACJS_VITE_NO_RELOAD=1, /@vite/client is an inert stand-in with no socket
   // (tools/lib/vite-no-reload.ts), so a no-reload page logs no failed-WebSocket errors.
-  plugins: [emitBuildId(buildId), headFromStatPlugin(), noReloadClientPlugin() as Plugin | null],
+  plugins: [emitBuildId(buildId), editionHtml(edition), headFromStatPlugin(), noReloadClientPlugin() as Plugin | null],
   root: resolve(__dirname, 'packages/renderer'),
   // Dev serves the DATs (and the weenie side-files) straight out of dat/.
   // A production build must NOT copy them into the bundle (1.4 GB of DATs +

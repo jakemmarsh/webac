@@ -16,8 +16,39 @@ export function validEraMap(map) {
   return Object.fromEntries(entries);
 }
 
+/**
+ * DreamWeave fork: the hosts the DreamWeave edition's connect-src allows besides 'self' and its own relay:
+ * mega's anonymous API and its storage nodes (the player's own game-file download). Nothing else, ever.
+ */
+export const DREAMWEAVE_CONNECT_EXTRA = ['https://g.api.mega.co.nz', 'https://*.userstorage.mega.co.nz'];
+
+/**
+ * DreamWeave fork: the DreamWeave edition's connect-src, as a list. Exactly 'self', the relay's wss
+ * origin and the mega hosts: no `wss:` wildcard (no Custom... bridge), no bridge https origin (the relay's
+ * site is 'self'), and no asset / DAT-set / era host (the edition has none).
+ */
+export function dreamweaveConnect(config) {
+  return [...new Set(["'self'", originOf(config.bridgeUrl), ...DREAMWEAVE_CONNECT_EXTRA].filter(Boolean))];
+}
+
 /** config.json, key for key as entrypoint.sh writes it. */
 export function buildConfig(env) {
+  if (env.edition !== undefined && env.edition !== 'webac' && env.edition !== 'dreamweave') throw new Error(`env file: edition must be "webac" or "dreamweave", got ${JSON.stringify(env.edition)}`);
+  // DreamWeave fork: the DreamWeave edition has no game-data host and no automation, whatever the env file says
+  // (owner ruling: automation is always off there; a later release turns it on with a code change).
+  if (env.edition === 'dreamweave') {
+    return {
+      assetBase: '',
+      bridgeUrl: env.bridgeUrl ?? 'ws://localhost:9090',
+      datSet: null,
+      sourceUrl: env.sourceUrl || null,
+      siteLinks: false, // webAC's own site pages (/about/, /servers/) are not part of the DreamWeave edition
+      eraAssetBases: {},
+      eraDatSets: {},
+      edition: 'dreamweave',
+      features: { automation: false },
+    };
+  }
   return {
     assetBase: env.assetBase ?? '',
     bridgeUrl: env.bridgeUrl ?? 'ws://localhost:9090',
@@ -44,7 +75,12 @@ export function buildCsp(config) {
   const bridge = originOf(config.bridgeUrl);
   const bridgeHttp = bridge.replace(/^wss:\/\//, 'https://').replace(/^ws:\/\//, 'http://');
   const eraOrigins = [...new Set([...Object.values(config.eraAssetBases), ...Object.values(config.eraDatSets)].map(originOf).filter(Boolean))].sort();
+  if (config.edition === 'dreamweave') return cspWith(dreamweaveConnect(config));
   const connect = [...new Set(["'self'", 'wss:', bridge, bridgeHttp, originOf(config.assetBase), originOf(config.datSet?.manifestUrl), ...eraOrigins].filter(Boolean))];
+  return cspWith(connect);
+}
+
+function cspWith(connect) {
   return `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; worker-src 'self' blob:; connect-src ${connect.join(' ')}; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
 }
 

@@ -19,6 +19,8 @@
  * typed by the player (a custom bridge is never reported); Cloudflare sees
  * the client IP itself.
  */
+import { telemetryAllowed } from '../dreamweave/edition.js';
+
 import type { WorldListStep } from '../launcher/worldDirectory.js';
 import { BROWSER_ID_PATTERN } from './LoginTags.js';
 
@@ -139,6 +141,7 @@ export interface WebReportTransport {
  * Never throws.
  */
 export function sendWebReport(report: WebReport, pageUrl: string, t: WebReportTransport, hosts?: readonly string[]): boolean {
+  if (!telemetryAllowed()) return false; // DreamWeave fork: no telemetry in that edition
   const url = webReportUrl(pageUrl, hosts);
   if (!url) return false;
   const body = JSON.stringify(report);

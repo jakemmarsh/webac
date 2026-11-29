@@ -139,6 +139,9 @@ import { rangedSpeechInRange } from './chat/RangedSpeechGate.js';
 import { PingLatencyTracker } from './network/PingLatencyTracker.js';
 import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
+import { automationAllowed, isDreamWeave, setEdition } from './dreamweave/edition.js';
+import { connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent } from './dreamweave/automationEntry.js';
+import { loadDirectoryFor } from './dreamweave/world.js';
 import { AgentApi, agentApiEnabled, agentStopMovingNeeded, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
 import { createHostAttack } from './agent/hostAttack.js';
 import { withPublicDescription, type AgentAppraisal, type PublicDescription } from './agent/itemRecord.js';
@@ -196,7 +199,7 @@ import { exposeDebugGlobal, readDebugGlobal, debugBag, debugGlobalsEnabled } fro
 import { resolveUrlLogin, resolveUrlWorld, withoutUrlWorld } from './launcher/urlLogin.js';
 import { urlOverridesEnabled } from './config/urlOverrides.js';
 import { MatrixInvariant, matrixInvariantRequested } from './scene/MatrixInvariant.js';
-import { accountBootLoginText, bridgeHttpOrigin, bridgeUrlWithServer, loadWorldDirectory, loginFailureText, perIpCharacterLimit, type World } from './launcher/worldDirectory.js';
+import { accountBootLoginText, bridgeHttpOrigin, bridgeUrlWithServer, loginFailureText, perIpCharacterLimit, type World } from './launcher/worldDirectory.js';
 import { charselWorldName, eraSwitchFor, eraSwitchLogin, launcherEraTarget, launcherLogin, resumableEraSwitch, type LauncherEnter, type LauncherLogin } from './launcher/launcherLogin.js';
 import { EOR_ERA_ID, eraProfile, type DatRole, type EraProfile } from './era/EraProfiles.js';
 import { eraClientRules, unsupportedFeatures, correctedOptionsWord, type EraFeature, type EraClientRules } from './era/EraFeatures.js';
@@ -1381,6 +1384,9 @@ async function main() {
   suppressPageContextMenu(document);
 
   runtimeConfig = await loadRuntimeConfig();
+  // DreamWeave fork: the edition and its feature switches, read once (dreamweave/edition.ts).
+  setEdition(runtimeConfig);
+  if (isDreamWeave()) document.title = 'DreamWeave';
 
   // OBS.login-refusal-identity — this browser profile's random id (telemetry/LoginTags.ts), read once for every reporter.
   const pageBrowserId = browserId(realLocalStorage());
@@ -8664,7 +8670,7 @@ async function main() {
       const choice = await gameUI.showLauncher({
         bridgeUrl,
         prefillAccount: aceAccount || urlLogin.prefillAccount,
-        loadDirectory: () => loadWorldDirectory(bridgeUrl),
+        loadDirectory: () => loadDirectoryFor(bridgeUrl), // DreamWeave fork: one world in that edition
         // BUG.world-list-unreachable — the bridge never saw these requests, so report through the web origin.
         onWorldListFailed: (f) => {
           reportFromPage({ ...worldListFailedReport(f, bridgeUrl, (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID), trace: preworldReporter?.trace, bid: pageBrowserId });
@@ -8691,7 +8697,8 @@ async function main() {
   // AGENT.hosted-mcp-connector — Claude's connect button lands here (the bridge's /oauth/authorize redirects to
   // ?connect=<request>): the pairing screen, drawn like the launcher. Nothing logs in on this page.
   const connectReq = new URLSearchParams(window.location.search).get('connect');
-  const connectOrigin = connectReq && /^[A-Za-z0-9_-]{8,64}$/.test(connectReq) ? bridgeHttpOrigin(bridgeUrl) : null;
+  // DreamWeave fork: no pairing screen without automation (dreamweave/automationEntry.ts).
+  const connectOrigin = connectScreenOrigin(connectReq && /^[A-Za-z0-9_-]{8,64}$/.test(connectReq) ? bridgeHttpOrigin(bridgeUrl) : null);
   if (connectReq && connectOrigin) {
     await gameUI.showConnectClaude(bridgeConnectApi(connectOrigin), connectReq);
     await new Promise<never>(() => {});
@@ -15780,7 +15787,7 @@ async function main() {
       // AGENT.vtank-window: /automation opens the VirindiTank-style window; /automation panel, the docked panel.
       // AGENT.vtank-window: VirindiTank's /vt commands, handled by the automation window's model.
       // AGENT.hosted-mcp-connector: /automation pair|unpair|claude connects Claude (its own allowlist, on the bridge).
-      if (pairingChat?.(message)) return;
+      if (guardPairingChat(pairingChat)(message)) return; // DreamWeave fork: /automation pair|unpair|claude, off without automation
       // UtilityBelt's aliases (agent/ub/aliases.ts), where the automation is (as /ub itself): an "eat" alias keeps the line.
       if (gameUI.automationAvailable && ubRuntime?.onChatSend(message)) return;
       if (gameUI.automationAvailable && VT_COMMAND.test(message)) { gameUI.automationCommand(message); return; }
@@ -18097,7 +18104,7 @@ async function main() {
     // the account's CharacterList, a relay link) always goes.
     let relayStateSent: string | null = null;
     const relayState = (force = true) => {
-      if (!aceConnection.isConnected) return;
+      if (!automationAllowed() || !aceConnection.isConnected) return; // DreamWeave fork: no relay frames to the bridge
       const state = tabRelay.stateFrame(worldCharacterName, tabScreen(), readRevokedBefore(relayStorage, relayKey()));
       if (!relayStateBeat(force, tabRelay.on, state, relayStateSent)) return;
       relayStateSent = state;
@@ -18123,7 +18130,7 @@ async function main() {
     });
     /** A pairing frame goes where Claude's /mcp is served: the relay link while the game's bridge drains. */
     const sendPairingFrame = (text: string) => { if (!relayLink.sendPairing(text)) aceConnection.sendBridgeText(text); };
-    const relayDevOptIn = urlOverridesEnabled() && new URLSearchParams(window.location.search).has('relay');
+    const relayDevOptIn = automationAllowed() && urlOverridesEnabled() && new URLSearchParams(window.location.search).has('relay');
     tabRelay.on = relayDevOptIn;
     const relayKey = () => relayOptInKey(connectUrl, characterMessageAccount(aceServerAccount, aceAccount));
     const relayStorage = (() => { try { return window.localStorage; } catch { return null; } })();
@@ -18162,7 +18169,8 @@ async function main() {
       if (r.kind === 'unpaired' && r.ok && r.at) { writeRevokedBefore(relayStorage, relayKey(), r.at); relayState(); }
       gameUI.addSystemMessage(pairingLine(r), chatColorFor(ChatMessageType.System), ChatMessageType.System);
     }
-    aceConnection.on((e) => {
+    // DreamWeave fork: guardBridgeListener drops the agent / relay / routines / automation-access messages without automation.
+    aceConnection.on(guardBridgeListener((e) => {
       if (e.type === 'agentCall') { runRelayCall(e.data as RelayCall); return; }
       if (e.type === 'agentPairing') { onPairingReply(e.data as PairingReply); return; }
       if (e.type === 'relayLink') { relayLink.onNotice(e.data as RelayLinkNotice); return; }
@@ -18177,16 +18185,18 @@ async function main() {
         worldCharacterName = null;
         // The bridge registers this tab for its account on the CharacterList: tell it whether the relay is on
         // (this account's kept opt-in, now that the server has named the account).
-        setTimeout(() => { tabRelay.on = relayDevOptIn || readRelayOptIn(relayStorage, relayKey()); claudeTimers(); relayState(); }, 500);
+        setTimeout(() => { tabRelay.on = relayDevOptIn || (automationAllowed() && readRelayOptIn(relayStorage, relayKey())); claudeTimers(); relayState(); }, 500);
         // Logged in: ask once whether this account has the automation UI (dev builds always do).
-        if (!automationUiEnabled(urlOverridesEnabled())) aceConnection.requestRoutinesGrant();
+        if (automationAllowed() && !automationUiEnabled(urlOverridesEnabled())) aceConnection.requestRoutinesGrant();
       } else if (e.type === 'disconnected') {
         routineSync.reset();
         // The reconnect lands on a live bridge, which carries the relay on the game socket again.
         relayLink.reset();
       }
-    });
-    function startAgent(exposeApi: boolean): void {
+    }));
+    // DreamWeave fork: guardStartAgent is the one automation switch for the agent API, UB, VTank, Mag-Tools, GoArrow, maps, Nametags and routine sync, all built below.
+    const startAgent = guardStartAgent(startAgentImpl);
+    function startAgentImpl(exposeApi: boolean): void {
       if (exposeApi) agentApiExposed = true;
       if (agentStarted) return;
       agentStarted = true;

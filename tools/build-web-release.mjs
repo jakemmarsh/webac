@@ -21,9 +21,15 @@ const arg = (name, dflt) => { const i = process.argv.indexOf(`--${name}`); retur
 const dist = arg('dist'), out = arg('out'), build = arg('build');
 if (!dist || !out || !build) { console.error('usage: build-web-release.mjs --dist <dir> --out <dir> --build <id> [--env file] [--urgent] [--keep-days N]'); process.exit(2); }
 const envFile = arg('env', path.join(REPO, 'deploy/web/env/production.json'));
-const site = arg('site', path.join(REPO, 'deploy/web/site'));
+const env = JSON.parse(fs.readFileSync(envFile, 'utf8'));
+// DreamWeave fork: the DreamWeave edition ships its own site dir (robots.txt only), never webAC's pages and art,
+// and keeps its carried-over chunks apart from upstream's.
+const dreamweave = env.edition === 'dreamweave';
+const UPSTREAM_SITE = path.join(REPO, 'deploy/web/site');
+const site = arg('site', dreamweave ? path.join(REPO, 'deploy/web/site-dreamweave') : UPSTREAM_SITE);
+if (dreamweave && path.resolve(site) === path.resolve(UPSTREAM_SITE)) { console.error(`${envFile} is the DreamWeave edition: --site must not be deploy/web/site (use deploy/web/site-dreamweave)`); process.exit(2); }
 const keepDays = Number(arg('keep-days', '14'));
-const CACHE = path.join(os.homedir(), '.cache/webac/web-assets');
+const CACHE = path.join(os.homedir(), dreamweave ? '.cache/webac/web-assets-dreamweave' : '.cache/webac/web-assets');
 const MAX_FILE = 24 * 1024 * 1024;
 
 fs.rmSync(out, { recursive: true, force: true });
@@ -66,8 +72,17 @@ fs.mkdirSync(mine, { recursive: true });
 copyTree(path.join(dist, 'assets'), mine);
 
 // 3. Runtime files, headers and redirects.
-const env = JSON.parse(fs.readFileSync(envFile, 'utf8'));
 const config = buildConfig(env);
+// DreamWeave fork: the bundle must have been built for the env file's edition (VITE_ACJS_EDITION; vite.config.ts stamps
+// index.html), so a DreamWeave release can never carry an upstream bundle, nor the reverse.
+{
+  const wanted = env.edition === 'dreamweave' ? 'dreamweave' : null;
+  const stamp = /<meta name="acjs-edition" content="([a-z]+)"/.exec(fs.readFileSync(path.join(dist, 'index.html'), 'utf8'))?.[1] ?? null;
+  if (wanted === 'dreamweave' ? stamp !== 'dreamweave' : stamp === 'dreamweave') {
+    console.error(`dist/index.html is stamped edition ${stamp ?? '(none)'} but ${envFile} is ${env.edition ?? 'upstream'}: rebuild with VITE_ACJS_EDITION=${wanted ?? 'webac'}`);
+    process.exit(2);
+  }
+}
 const pageDirs = fs.readdirSync(site, { withFileTypes: true })
   .filter((e) => e.isDirectory() && fs.existsSync(path.join(site, e.name, 'index.html'))).map((e) => e.name).sort();
 fs.writeFileSync(path.join(out, 'config.json'), JSON.stringify(config) + '\n');
