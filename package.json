@@ -21,7 +21,8 @@
     "test:file": "vitest run",
     "test:related": "vitest related --run",
     "test:changed": "vitest run --changed origin/main",
-    "build:web": "vite build"
+    "build:web": "vite build",
+    "chargen-set": "tsx tools/build-chargen-set.ts"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.8",
