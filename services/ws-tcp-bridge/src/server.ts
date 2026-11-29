@@ -51,7 +51,7 @@ import {
   WsLiveness, WS_PING_INTERVAL_MS,
 } from './bridgeUtil.js';
 import { type Logger, makeLogger, rateLimitedLog } from './log.js';
-import { AbuseMeter, KeyedCounter, SlidingWindowCounter, TokenBucket, clientIp, isLoopbackAddress } from './limits.js';
+import { AbuseMeter, KeyedCounter, SlidingWindowCounter, TokenBucket, clientIp, isLoopbackAddress, trustedClientIpHeader } from './limits.js';
 import { BridgeMetrics, type BridgeSnapshot, makeHttpHandler } from './metrics.js';
 import type { ServerRegistry } from './serverList.js';
 import type { ServerDirectory } from './serverDirectory.js';
@@ -587,6 +587,17 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
     socket.on('error', () => { /* client vanished mid-handshake */ });
     const upgradeAt = now();
     const ip = clientIp(req.socket.remoteAddress, req.headers, config.trustProxyHops, config.clientIpHeader);
+    // Guard B (DreamWeave relay): with SPP and a trusted proxy, the proxy's client-IP header is the only
+    // source of the address stamped into every datagram. A request without it (it bypassed the proxy, or
+    // the proxy is misconfigured) is refused rather than attributed to the peer address.
+    // Pinned mode reads BRIDGE_SPP only; BRIDGE_SPP_SERVERS is multi mode's list (guard A still covers both).
+    if ((config.mode === 'pinned' ? config.spp.pinned : config.spp.servers.size > 0) && config.trustProxyHops > 0 && config.clientIpHeader
+        && trustedClientIpHeader(req.headers, config.clientIpHeader) === null) {
+      metrics.reject('client_ip_missing');
+      log('warn', 'connect_rejected', { ip, reason: 'client_ip_missing', status: 400, origin: req.headers.origin, url: req.url });
+      rejectUpgrade(socket, 400, 'Client address header missing');
+      return;
+    }
     void admit(req, ip).then((a) => {
       if (!a.ok) {
         metrics.reject(a.reason);

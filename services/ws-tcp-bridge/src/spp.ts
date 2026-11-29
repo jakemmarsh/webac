@@ -8,8 +8,8 @@
  * account IPs) see the bridge instead of the player. A server that trusts
  * the bridge's address reads the player's address from a 38-byte header on
  * every datagram and echoes the same header on its replies, which the bridge
- * strips. Stock ACE can't do this: it needs `TrustedProxyAddresses`, proposed
- * in ACEmulator/ACE#4508 (not merged as of 2026-10-12), so the bridge sends the
+ * strips. Stock ACE can't do this: it needs `TrustedProxyAddresses` (DreamWeave's
+ * ACE: Awful-Waffle-Rofl/WaffleACE#2412, merged), so the bridge sends the
  * header only to servers named in BRIDGE_SPP_SERVERS / BRIDGE_SPP.
  *
  * Wire format (Cloudflare Spectrum's SPP, network byte order):

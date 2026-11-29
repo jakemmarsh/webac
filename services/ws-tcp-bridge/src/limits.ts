@@ -5,7 +5,9 @@
  * the client-IP resolution that honours X-Forwarded-For only behind a
  * trusted proxy.
  */
+import * as net from 'net';
 import { normalizeAddress } from './bridgeUtil.js';
+import { sppAddressBytes } from './spp.js';
 
 /** Classic token bucket: `ratePerSec` tokens refill continuously up to `burst`. */
 export class TokenBucket {
@@ -117,7 +119,7 @@ export function clientIp(
   if (clientIpHeader) {
     const h = headers[clientIpHeader.toLowerCase()];
     const v = (Array.isArray(h) ? h[0] : h)?.trim();
-    if (v && /^[0-9a-fA-F:.]+$/.test(v)) return normalizeAddress(v);
+    if (v && net.isIP(v) !== 0) return normalizeAddress(v);
   }
   const raw = headers['x-forwarded-for'];
   const value = Array.isArray(raw) ? raw.join(',') : raw;
@@ -125,6 +127,31 @@ export function clientIp(
   const parts = value.split(',').map(s => s.trim()).filter(s => s.length > 0);
   if (parts.length < trustProxyHops) return peer;
   return normalizeAddress(parts[parts.length - trustProxyHops]);
+}
+
+/**
+ * Guard B's check (server.ts): the client address a trusted proxy's single-value header carries, or null when it is
+ * absent or unusable under SPP. Usable = a real IP (net.isIP, and still one after IPv4-mapped normalisation), and
+ * by its 16 SPP bytes (spp.ts) not all-zero, not ::1 in any spelling, not ff00::/8, and, as IPv4 or IPv4-mapped,
+ * not 0.x, 127.x or 224-255.x (so 255.255.255.255 goes too). clientIp's own header branch stays the plain
+ * net.isIP check so a bridge without SPP behaves as upstream.
+ */
+export function trustedClientIpHeader(
+  headers: Record<string, string | string[] | undefined>,
+  clientIpHeader: string,
+): string | null {
+  const h = headers[clientIpHeader.toLowerCase()];
+  const v = (Array.isArray(h) ? h[0] : h)?.trim();
+  if (!v || net.isIP(v) === 0) return null;
+  const a = normalizeAddress(v);
+  if (net.isIP(a) === 0) return null; // e.g. ::ffff:7f00:1 and ::ffff:0:0 lose their prefix and stop being addresses
+  const b = sppAddressBytes(a);
+  if (b.every((x) => x === 0)) return null; // unspecified (::, ::0, 0.0.0.0, 0000::0)
+  if (b.subarray(0, 15).every((x) => x === 0) && b[15] === 1) return null; // ::1, ::0001, 0000::1, ...
+  if (b[0] === 0xff) return null; // ff00::/8 multicast
+  const mapped = b.subarray(0, 10).every((x) => x === 0) && b[10] === 0xff && b[11] === 0xff;
+  if (mapped && (b[12] === 0 || b[12] === 127 || b[12] >= 224)) return null; // IPv4 0/8, loopback, multicast and above
+  return a;
 }
 
 /** Loopback peers (local dev tools, the dev client) skip per-IP limits. */

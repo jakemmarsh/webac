@@ -385,6 +385,34 @@ export function resolveBridgeConfig(
   const captureRequested = env.BRIDGE_CAPTURE || '';
   const captureRefused = production && captureRequested !== '';
 
+  // ─── DreamWeave relay: fail closed on SPP misconfiguration ───
+  // An ambiguous switch value ("on", "True ", "None") must never be read as "off" or as a path.
+  const sppPinned = strictSwitch('BRIDGE_SPP', env.BRIDGE_SPP);
+  strictMcpSwitch(env.BRIDGE_MCP);
+  strictRoutinesDir(env.BRIDGE_ROUTINES_DIR);
+  const sppOn = sppPinned || (env.BRIDGE_SPP_SERVERS ?? '').split(',').some(x => x.trim() !== '');
+  const clientIpHeader = env.BRIDGE_CLIENT_IP_HEADER?.trim().toLowerCase() || undefined;
+  // An unfilled placeholder from dreamweave.env.template is never a value.
+  for (const k of ['BRIDGE_TARGET', 'BRIDGE_METRICS_TOKEN', 'BRIDGE_ALLOWED_ORIGINS'] as const) {
+    if ((env[k] ?? '').includes('<')) throw new Error(`${k} still holds a template placeholder ("<...>"): fill it in`);
+  }
+  if (sppOn) {
+    // Guard A: SPP stamps each player's address into every datagram, and that address comes from the trusted
+    // proxy's client-IP header. Without both settings every header would carry the reverse proxy's own address
+    // and the game server would see one household. Required whatever NODE_ENV is (a dev run sets the pair).
+    if (trustProxyHops <= 0 || !clientIpHeader) {
+      throw new Error('SPP is on but no trusted proxy client-IP header is configured: set BRIDGE_TRUST_PROXY=1 and BRIDGE_CLIENT_IP_HEADER=<header the proxy overwrites, e.g. x-real-ip>');
+    }
+    if ((env.BRIDGE_METRICS_TOKEN ?? '').length < 32) {
+      throw new Error('SPP is on: BRIDGE_METRICS_TOKEN must be set to at least 32 characters');
+    }
+    // An SPP relay carries no automation surface: any of these set means a misconfigured deploy.
+    for (const k of ['BRIDGE_MCP', 'BRIDGE_MCP_DEV_TOKENS', 'BRIDGE_MCP_ACCOUNTS', 'BRIDGE_AUTOMATION_ACCOUNTS', 'BRIDGE_PREVIEW_ACCOUNTS', 'BRIDGE_HANDOVER_SECRET', 'BRIDGE_MCP_SECRET', 'BRIDGE_EGRESS_SERVERS'] as const) {
+      if ((env[k] ?? '').trim() !== '') throw new Error(`SPP is on: ${k} must be empty (an SPP relay serves no automation, handover or egress)`);
+    }
+    if ((env.BRIDGE_ROUTINES_DIR ?? '').trim() !== 'none') throw new Error('SPP is on: BRIDGE_ROUTINES_DIR must be exactly "none"');
+  }
+
   const urlRaw = env.BRIDGE_SERVERS_URL;
   const cacheRaw = env.BRIDGE_SERVERS_CACHE;
   const d = DEFAULT_LIMITS;
@@ -403,9 +431,9 @@ export function resolveBridgeConfig(
     impairment: resolveImpairment(env),
     mode,
     trustProxyHops,
-    clientIpHeader: env.BRIDGE_CLIENT_IP_HEADER?.trim().toLowerCase() || undefined,
+    clientIpHeader,
     spp: {
-      pinned: truthy(env.BRIDGE_SPP),
+      pinned: sppPinned,
       servers: new Set((env.BRIDGE_SPP_SERVERS ?? '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean)),
     },
     limits: {
@@ -435,7 +463,7 @@ export function resolveBridgeConfig(
     routinesDir: resolveRoutinesDir(env, production),
     automationAccounts: (env.BRIDGE_AUTOMATION_ACCOUNTS ?? '').split(',').map((x) => x.trim()).filter(Boolean),
     mcpTokens: env.BRIDGE_MCP_DEV_TOKENS ?? '',
-    mcpOAuth: (env.BRIDGE_MCP ?? '').toLowerCase() === 'on',
+    mcpOAuth: (env.BRIDGE_MCP ?? '').trim().toLowerCase() === 'on',
     mcpPublicUrl: (env.BRIDGE_PUBLIC_URL ?? '').replace(/\/+$/, ''),
     mcpAccounts: (env.BRIDGE_MCP_ACCOUNTS ?? '').split(',').map((x) => x.trim()).filter(Boolean),
     previewAccounts: (env.BRIDGE_PREVIEW_ACCOUNTS ?? env.BRIDGE_MCP_ACCOUNTS ?? '').split(',').map((x) => x.trim()).filter(Boolean),
@@ -452,6 +480,27 @@ function resolveRoutinesDir(env: NodeJS.ProcessEnv, production: boolean): string
   if (set) return set;
   if (production) return null;
   return env.ACJS_ROUTINES_DIR?.trim() || join(homedir(), '.acjs-agent', 'routines');
+}
+
+/** A BRIDGE_* on/off switch: unset or empty is off; anything but 1/true/yes/0/false/no throws. */
+function strictSwitch(name: string, value: string | undefined): boolean {
+  const v = (value ?? '').trim().toLowerCase();
+  if (v === '') return false;
+  if (v === '1' || v === 'true' || v === 'yes') return true;
+  if (v === '0' || v === 'false' || v === 'no') return false;
+  throw new Error(`${name} must be 1, true, yes, 0, false or no (got "${value}")`);
+}
+
+/** BRIDGE_MCP: only `on` turns the connector on, so `1`/`true` (which would silently do nothing) throw. */
+function strictMcpSwitch(value: string | undefined): void {
+  const v = (value ?? '').trim().toLowerCase();
+  if (v !== '' && v !== 'on' && v !== 'off') throw new Error(`BRIDGE_MCP must be "on" or "off" (got "${value}")`);
+}
+
+/** BRIDGE_ROUTINES_DIR: only the exact word `none` disables the store; "None", "off", "false" would be read as a directory. */
+function strictRoutinesDir(value: string | undefined): void {
+  const v = (value ?? '').trim();
+  if (v !== 'none' && /^(none|off|false|no|0|disabled|null)$/i.test(v)) throw new Error(`BRIDGE_ROUTINES_DIR "${value}" would be read as a directory: use exactly "none" to turn the store off`);
 }
 
 function positiveInt(value: string | undefined, fallback: number): number {

@@ -18,3 +18,7 @@ tools
 .claude
 # vite.config.ts imports this plugin (dev-only, but the config must load to build).
 !tools/lib/vite-head-from-stat.ts
+
+# DreamWeave relay secrets (copy of services/ws-tcp-bridge/dreamweave.env.template)
+dreamweave.env
+**/dreamweave.env

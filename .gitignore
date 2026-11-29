@@ -31,3 +31,7 @@ tools/classicace/run/
 tools/gdl-classic/run/
 /dat-sets/
 tools/monitor/github-seen.tsv
+
+# DreamWeave relay secrets (copy of services/ws-tcp-bridge/dreamweave.env.template)
+dreamweave.env
+**/dreamweave.env
