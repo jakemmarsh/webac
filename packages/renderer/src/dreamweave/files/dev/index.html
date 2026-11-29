@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Game files (dev)</title>
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 16px; max-width: 760px; }
+  fieldset { margin: 12px 0; }
+  pre { background: #f3f3f3; padding: 8px; white-space: pre-wrap; }
+  button[disabled] { opacity: .5; }
+</style>
+</head>
+<body>
+<!-- Dev harness for packages/renderer/src/dreamweave/files. Served by `npm run dev` at
+     /src/dreamweave/files/dev/index.html; not part of the production build. -->
+<h1>Game files (dev page)</h1>
+<p id="ready">checking...</p>
+
+<fieldset>
+  <legend>Use my own game files</legend>
+  <!-- TODO(owner-copy): local-file instructions -->
+  <p>Choose client_portal.dat, client_cell_1.dat and client_local_English.dat (client_highres.dat optional).</p>
+  <input id="files" type="file" multiple accept=".dat">
+  <button id="pick">Choose files...</button>
+</fieldset>
+
+<fieldset>
+  <legend>Download the game files</legend>
+  <!-- TODO(owner-copy): consent wording. It must name the source before anything is fetched. -->
+  <label><input id="consent" type="checkbox">
+    Download the community archive of the original game files from mega (mega.nz), about 506 MB, straight to this browser.
+    DreamWeave does not host these files.</label>
+  <p><button id="start" disabled>Start download</button>
+     concurrency <input id="conc" type="number" min="1" max="12" value="6" style="width:4em">
+     cap MB/s <input id="cap" type="number" min="0" step="0.5" value="0" style="width:5em">
+     <button id="apply">Apply</button></p>
+  <p><button id="pause">Pause</button> <button id="resume">Resume</button>
+     <button id="cancel">Stop</button> <button id="discard">Stop and delete partial</button></p>
+</fieldset>
+
+<pre id="out"></pre>
+<script type="module" src="./devPage.ts"></script>
+</body>
+</html>
