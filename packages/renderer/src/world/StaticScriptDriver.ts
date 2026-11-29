@@ -78,7 +78,7 @@ export class StaticScriptDriver {
    * (StaticAnimationDriver): every tree handed to attach() / detach() goes to
    * it too, so the streamers wire one lifecycle for both.
    */
-  animations: { attach(root: THREE.Object3D): void; detach(root: THREE.Object3D): void } | null = null;
+  animations: { attach(root: THREE.Object3D): void; detach(root: THREE.Object3D): readonly THREE.Object3D[] | void } | null = null;
 
   constructor(private readonly deps: StaticScriptDriverDeps) {}
 
@@ -99,16 +99,29 @@ export class StaticScriptDriver {
     });
   }
 
-  /** A tree is leaving the scene: stop its statics' scripts and emitters. */
+  /**
+   * A tree is leaving the scene: stop its statics' scripts and emitters.
+   * FX.relog-leak — a static that only animated (a DefaultAnimation, no
+   * DefaultScript) is stopped too: its animation hooks ran on it through the
+   * script player (SetOmega spins, texture scroll, ramps, emitters), and
+   * ~CPhysicsObj takes all of that with the object. Left running, every
+   * unload / reload of such a block added another spinning anchor and UV
+   * scroll node the frame loop walked forever.
+   */
   detach(root: THREE.Object3D): void {
-    this.animations?.detach(root);
-    if (this.running.size === 0 && this.pending.size === 0 && this.waiting.size === 0) return;
-    root.traverse(node => {
-      this.pending.delete(node);
-      this.waiting.delete(node);
-      this.arrived.delete(node);
-      if (this.running.delete(node)) this.deps.stop(node);
-    });
+    const animated = this.animations?.detach(root) ?? [];
+    const stopped = new Set<THREE.Object3D>();
+    if (this.running.size > 0 || this.pending.size > 0 || this.waiting.size > 0) {
+      root.traverse(node => {
+        this.pending.delete(node);
+        this.waiting.delete(node);
+        this.arrived.delete(node);
+        if (this.running.delete(node)) { stopped.add(node); this.deps.stop(node); }
+      });
+    }
+    for (const node of animated) {
+      if (!stopped.has(node)) this.deps.stop(node);
+    }
   }
 
   /** Per frame: start what entered the scene; emitters draw exactly while their static does. */

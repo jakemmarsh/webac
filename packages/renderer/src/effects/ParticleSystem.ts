@@ -686,6 +686,17 @@ export class ParticleSystem {
   private updateDegradedOut(deltaTime: number): void {
     const info = this.emitterInfo;
     this.drawRoot.visible = false;
+    // FX.relog-leak — the parent is gone: retail destroyed this emitter with
+    // its object (~CPhysicsObj → ParticleManager), and the live particles we
+    // let play out are not drawn out here. A persistent emitter's freeze
+    // below kept them forever (birth reset every tick, so isDone never came):
+    // a world-frame emitter whose object left the scene far from the viewer
+    // was updated every frame for the rest of the page.
+    if (this.parentGone) {
+      for (const p of this.particles) this.pool.push(p);
+      this.particles.length = 0;
+      return;
+    }
     if (info.totalParticles <= 0 && info.totalSeconds <= 0) {
       for (const p of this.particles) p.birth += deltaTime;
       return;

@@ -1095,6 +1095,15 @@ export class ServerObjectManager {
    */
   onMeshReplaced: ((obj: ServerObject, oldMesh: THREE.Object3D) => void) | null = null;
 
+  /**
+   * FX.relog-leak — a held copy an appearance rebuild could not put back (no
+   * holding part on the new parts, or the rebuild failed) is about to be
+   * disposed: the owner stops the scripts and emitters it and its own held
+   * copies run (PhysicsScriptPlayer.stopForAnchor), as onObjectDeleted does
+   * for the copies a deleted holder takes with it.
+   */
+  onHeldCopyReleased: ((copy: THREE.Object3D) => void) | null = null;
+
   get objectCount(): number {
     return this.objects.size;
   }
@@ -2029,7 +2038,13 @@ export class ServerObjectManager {
           `appearance rebuild failed for 0x${obj.guid.toString(16)} (setup 0x${obj.setupId.toString(16)}) — object left without a mesh`, err);
       }
       // A failed rebuild has no part to hold them: they go with the old parts.
-      for (const h of held) { releaseObjectLightsIn(h.child); disposeObjectTree(h.child); }
+      for (const h of held) {
+        releaseObjectLightsIn(h.child);
+        if (this.onHeldCopyReleased) {
+          try { this.onHeldCopyReleased(h.child); } catch { /* never let the callback block the rebuild */ }
+        }
+        disposeObjectTree(h.child);
+      }
       // REND.appearance-rebuild-orphans-emitters — scripts/emitters anchored
       // on the old mesh must not keep running on the orphan: hand both
       // meshes to the owner, which moves them to the new mesh (retail keeps

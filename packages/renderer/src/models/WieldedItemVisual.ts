@@ -2,6 +2,7 @@ import type * as THREE from 'three';
 import type { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
 import { buildAppearanceOverrides, type AppearanceData } from './AppearanceOverrides.js';
+import { disposeObjectTree } from './MaterialOwnership.js';
 import { setServerTranslucency } from './ObjectTranslucency.js';
 import { PLACEMENT_RESTING, resolvedPlacementFrameId } from './SetupModelGroup.js';
 
@@ -284,6 +285,39 @@ export function heldCopiesUnder(root: THREE.Object3D, wieldedGuid?: number): THR
     if (wieldedGuid === undefined || o.userData.wieldedGuid === wieldedGuid) out.push(o);
   });
   return out;
+}
+
+/** What destroyDrawnTree runs for each object it destroys. */
+export interface DrawnTreeRelease {
+  /** Stop every script, ramp, spin, UV scroll and emitter the object owns (PhysicsScriptPlayer.stopForAnchor). */
+  stop(anchor: THREE.Object3D): void;
+  /** Take the subtree's Setup lights out of the light lists (ObjectLights.releaseObjectLightsIn). */
+  releaseLights?(root: THREE.Object3D): void;
+}
+
+/**
+ * FX.relog-leak — ~CPhysicsObj for a drawn tree we own outright: the local
+ * player's model, or a held copy taken off its holder. Retail destroys the
+ * held item's own CPhysicsObj with the holder (CPhysicsObj::unparent_children
+ * runs from ~CPhysicsObj) and its script and particle managers go with it.
+ *
+ * Here `root` and every held copy below it (a dart on its atlatl, a shield on
+ * the player) are separate script anchors: each one's scripts and emitters
+ * are stopped, the subtree's lights leave the light lists, it comes off its
+ * parent, and its geometry and owned materials are freed (disposeObjectTree;
+ * shared MaterialFactory materials stay). Removing a held copy or the old
+ * player model without this kept a held item's looping DefaultScript running
+ * on a tree nothing draws and left every part's geometry on the GPU
+ * (renderer.info geometries +60 per relog, plus one weapon per kill of a
+ * wielding creature: Creature_Death.cs drops it with Wielder = 0).
+ */
+export function destroyDrawnTree(root: THREE.Object3D, hooks: DrawnTreeRelease): void {
+  hooks.releaseLights?.(root);
+  // The nested copies first, so a copy's own stop never runs on a half-released tree.
+  for (const held of heldCopiesUnder(root)) hooks.stop(held);
+  hooks.stop(root);
+  root.parent?.remove(root);
+  disposeObjectTree(root);
 }
 
 /**

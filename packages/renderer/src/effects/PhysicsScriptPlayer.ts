@@ -1002,6 +1002,35 @@ export class PhysicsScriptPlayer {
     return n;
   }
 
+  /**
+   * FX.relog-leak — objects still holding script state (queued scripts or
+   * ramps, live emitters, a spin, a UV scroll node) that no scene draws and
+   * that are not merely out of the world (suspended). Every object leaving
+   * the scene goes through stopForAnchor, so this stays 0; a count that grows
+   * names the leak shape (an object removed without it). Telemetry / probes.
+   */
+  detachedAnchorCount(): number {
+    const holders = new Set<THREE.Object3D>(this.states.keys());
+    for (const [anchor, systems] of this.objectSystems) {
+      for (const s of systems) if (!s.isDone && !s.isDisposed) { holders.add(anchor); break; }
+    }
+    for (const anchor of this.omegaAnchors) holders.add(anchor);
+    for (const g of this.gfxVelocities.values()) for (const node of g.nodes) holders.add(node);
+    let n = 0;
+    for (const anchor of holders) {
+      if (this.suspendedAnchors.has(anchor)) continue;
+      let root = anchor;
+      while (root.parent) root = root.parent;
+      if ((root as THREE.Scene).isScene !== true) n++;
+    }
+    return n;
+  }
+
+  /** FX.relog-leak — the fx phase's live counts (first_minute telemetry). */
+  fxState(): { emitters: number; scripts: number; detached: number } {
+    return { emitters: this.deps.spellEffects.activeCount, scripts: this.activeCount, detached: this.detachedAnchorCount() };
+  }
+
   private destroyEmitter(anchor: THREE.Object3D, emitterId: number): void {
     const slot = this.pendingEmitters.get(anchor)?.get(emitterId >>> 0);
     if (slot) {

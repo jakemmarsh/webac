@@ -368,7 +368,7 @@ import { sweepHeightfield, nearestContact } from './world/MissilePhysics.js';
 import { applyPublicPropertyDataIdUpdate } from './network/applyPublicPropertyDataId.js';
 import { ServerObjectManager, isSequenceNewer, isServerActionNewer1999, applyPublicUpdatePropertyInt, applyPublicUpdatePropertyIntToHudTarget, TRANSLUCENCY_ORIGINAL_KEY } from './world/ServerObjectManager.js';
 import { type AppearanceData, buildAppearanceOverrides, transplantPartChildren } from './models/AppearanceOverrides.js';
-import { attachHeldChild, buildWieldedItemMesh, heldCopiesUnder, heldCopyGuidAt, stripHeldCopies, itemVisualDescOf, serverObjectPlacement, wieldedMeshesBuiltWithMiss, WIELDED_FRAME_KEY, WIELDED_PLACEMENT_KEY } from './models/WieldedItemVisual.js';
+import { attachHeldChild, buildWieldedItemMesh, destroyDrawnTree, type DrawnTreeRelease, heldCopiesUnder, heldCopyGuidAt, stripHeldCopies, itemVisualDescOf, serverObjectPlacement, wieldedMeshesBuiltWithMiss, WIELDED_FRAME_KEY, WIELDED_PLACEMENT_KEY } from './models/WieldedItemVisual.js';
 import { heldPoseOf, type HeldPose } from './models/HeldPose.js';
 import { SelectionLighting, SearchReason, lightingLevelsForMode, applyPlayerModelLighting, type LightingCopies } from './world/SelectionLighting.js';
 import { worldHoverTooltipText } from './ui/WorldHoverTooltip.js';
@@ -3238,6 +3238,14 @@ async function main() {
     start(mesh: THREE.Object3D, setupId: number): void;
     stop(mesh: THREE.Object3D): void;
   } | null = null;
+  /**
+   * FX.relog-leak — a held copy taken off its holder (replaced, unwielded, dropped on a
+   * creature's death) is destroyed outright: scripts, lights, and its GPU geometry.
+   */
+  const heldCopyRelease: DrawnTreeRelease = {
+    stop: (anchor) => heldCopyScripts?.stop(anchor),
+    releaseLights: (root) => releaseObjectLightsIn(root),
+  };
 
   /**
    * Build and attach a wielded item's mesh to the player's holdingLocation
@@ -3292,7 +3300,7 @@ async function main() {
     // it on the ACE Wielder=Invalid broadcast / PickupEvent (the player's own
     // unwield sends no ObjectDelete). Only an earlier copy of the same item
     // is replaced — the atlatl and its dart share RightHand.
-    for (const prior of attachHeldChild(playerModel, partMesh, itemMesh, parentLocation, wieldedGuid)) { releaseObjectLightsIn(prior); heldCopyScripts?.stop(prior); }
+    for (const prior of attachHeldChild(playerModel, partMesh, itemMesh, parentLocation, wieldedGuid)) destroyDrawnTree(prior, heldCopyRelease);
     // CORE.17.q.b — the item joins the player's draw pass (cell or landscape).
     setCellLighting(itemMesh, playerInCellLighting, true);
     // BUG.server-object-setup-lights — a held torch is its own CPhysicsObj:
@@ -3562,7 +3570,7 @@ async function main() {
       -loc.frame.orientation.y,
       loc.frame.orientation.w,
     );
-    for (const prior of attachHeldChild(creature.mesh, partMesh, itemMesh, parentLocation, wieldedGuid)) { releaseObjectLightsIn(prior); heldCopyScripts?.stop(prior); }
+    for (const prior of attachHeldChild(creature.mesh, partMesh, itemMesh, parentLocation, wieldedGuid)) destroyDrawnTree(prior, heldCopyRelease);
     // CORE.17.q.b — the item joins the wielder's draw pass (its cell decides).
     setCellLighting(itemMesh, isInteriorCellIndex(creature.cellId), true);
     // BUG.server-object-setup-lights — the held item's own Setup lights.
@@ -3612,7 +3620,7 @@ async function main() {
         }
       });
       if (matches.length > 0) {
-        for (const m of matches) { releaseObjectLightsIn(m); heldCopyScripts?.stop(m); m.parent?.remove(m); }
+        for (const m of matches) destroyDrawnTree(m, heldCopyRelease);
         console.log(`[Wield] Detached item 0x${wieldedGuid.toString(16)} from player`);
         return aceCharGuid;
       }
@@ -3627,7 +3635,7 @@ async function main() {
         }
       });
       if (matches.length > 0) {
-        for (const m of matches) { releaseObjectLightsIn(m); heldCopyScripts?.stop(m); m.parent?.remove(m); }
+        for (const m of matches) destroyDrawnTree(m, heldCopyRelease);
         console.log(`[Wield] Detached item 0x${wieldedGuid.toString(16)} from wielder 0x${so.guid.toString(16)}`);
         return so.guid; // an item can only be held by one creature at a time
       }
@@ -6616,9 +6624,10 @@ async function main() {
     serverObjectManager?.clear();
     if (playerModel) {
       // ~CPhysicsObj takes its scripts and emitters with it (the Hidden
-      // script's login bubbles when a session ends before UnHide).
-      physicsScriptPlayer.stopForAnchor(playerModel);
-      sceneManager.scene.remove(playerModel);
+      // script's login bubbles when a session ends before UnHide), and its
+      // held items' own objects (a wand's looping DefaultScript); the model's
+      // parts free their geometry (FX.relog-leak: +60 geometries a relog).
+      destroyDrawnTree(playerModel, { stop: (a) => physicsScriptPlayer.stopForAnchor(a), releaseLights: (r) => releaseObjectLightsIn(r) });
       playerModel = null;
       localPlayerDefaults.reset();
     }
@@ -8537,6 +8546,8 @@ async function main() {
       return stores.length ? stores.reduce((n, sd) => n + sd.store.stats.unresolvedMisses, 0) : null;
     },
     serverObjects: () => serverObjectManager?.getAllObjects().size ?? null,
+    // FX.relog-leak — the fx phase's live emitters / scripts / detached script holders.
+    fxState: () => physicsScriptPlayer.fxState(),
     uiCanvasHealth,
     // BUG.dungeon-login-black — what the world canvas showed, and the indoor view, so a "drawn but black"
     // first minute says what was on screen (telemetry/WorldReporter.ts viewFields).
@@ -9855,6 +9866,11 @@ async function main() {
     heldCopyScripts = {
       start: (mesh, setupId) => { initSetupDefaults(mesh, setupId, setupDefaultsDeps); },
       stop: (mesh) => physicsScriptPlayer.stopForAnchor(mesh),
+    };
+    // FX.relog-leak — a held copy a rebuild drops goes with its scripts (and its own held copies').
+    serverObjectManager.onHeldCopyReleased = (copy) => {
+      for (const held of heldCopiesUnder(copy)) physicsScriptPlayer.stopForAnchor(held);
+      physicsScriptPlayer.stopForAnchor(copy);
     };
     serverObjectManager.onObjectDeleted = (obj) => {
       magToolsReleased(obj);
@@ -17489,6 +17505,8 @@ async function main() {
       },
       /** Active PhysicsScript playback count + manual-trigger helper (FAITHFUL.177). */
       activeScripts: () => physicsScriptPlayer.activeCount,
+      /** FX.relog-leak — emitters, scripts, and script holders no scene draws (tools/probe-relog-leak.ts). */
+      fxState: () => physicsScriptPlayer.fxState(),
       /** An object's live emitters by hook emitter id, and whether each is stopped (probes). */
       emittersOn: (guid: number) => {
         const anchor = playScriptSink.target(guid)?.anchor;
@@ -19817,9 +19835,7 @@ async function main() {
                 // copies go with it, and it leaves the scene (it used to stay,
                 // its DefaultScript emitters running, beside the new one).
                 if (priorModel && playerModel && priorModel !== playerModel) {
-                  physicsScriptPlayer.stopForAnchor(priorModel);
-                  for (const held of heldCopiesUnder(priorModel)) { releaseObjectLightsIn(held); physicsScriptPlayer.stopForAnchor(held); }
-                  priorModel.parent?.remove(priorModel);
+                  destroyDrawnTree(priorModel, { stop: (a) => physicsScriptPlayer.stopForAnchor(a), releaseLights: (r) => releaseObjectLightsIn(r) });
                 }
 
                 if (playerModel) {

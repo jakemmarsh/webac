@@ -19,6 +19,8 @@
  * the inverse of the ParentEvent attach path was missing.
  */
 import { describe, it, expect } from 'vitest';
+import * as THREE from 'three';
+import { attachHeldChild, destroyDrawnTree, heldCopiesUnder } from '../packages/renderer/src/models/WieldedItemVisual.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -52,9 +54,21 @@ describe('FAITHFUL.276 — NPC wielded-item detach on destroy', () => {
     expect(block).toContain('obj.userData?.wieldedGuid === wieldedGuid');
   });
 
-  it("detach helper removes matched meshes from their parents", () => {
-    const block = MAIN_TS.match(/function detachWieldedItemFromAnyWielder[\s\S]+?\n  \}/)?.[0] ?? '';
-    expect(block).toMatch(/m\.parent\?\.remove\(m\)/);
+  // FX.relog-leak — was a source-text pin on `m.parent?.remove(m)`; the helper now destroys each
+  // match through destroyDrawnTree (stopped, removed and its geometry freed): drive that for real.
+  it("detach helper removes matched meshes from their parents (and frees them)", () => {
+    const creature = new THREE.Group();
+    const hand = new THREE.Group(); hand.name = 'part_0'; creature.add(hand);
+    const geo = new THREE.BufferGeometry();
+    const weapon = new THREE.Group(); weapon.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial()));
+    attachHeldChild(creature, hand, weapon, 1, 0x80000042);
+    let disposed = 0; geo.addEventListener('dispose', () => { disposed++; });
+    const stopped: THREE.Object3D[] = [];
+    for (const m of heldCopiesUnder(creature, 0x80000042)) destroyDrawnTree(m, { stop: (a) => stopped.push(a) });
+    expect(weapon.parent).toBeNull();
+    expect(heldCopiesUnder(creature)).toHaveLength(0);
+    expect(stopped).toEqual([weapon]);
+    expect(disposed).toBe(1);
   });
 
   it("detach helper exits early after finding the first wielder (item can only be held by one)", () => {

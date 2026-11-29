@@ -43,6 +43,8 @@ const FIRST_MINUTE_KEYS = [
   'contextRestored', 'contextLossCount', 'restoreMs', 'lostForMs',
   // BUG.webgl-lost-no-notice (verify-context-lost-notice.ts): the lost-graphics notice showed / its Reload pressed.
   'lostNoticeShown', 'lostNoticeReload',
+  // FX.relog-leak (verify-fx-relog-leak.ts): the fx phase's live emitters / scripts / detached holders, null without a source.
+  'fxEmitters', 'fxScripts', 'fxDetached',
 ].sort();
 const WORLD_LEFT_BASE_KEYS = ['outcome', 'era', 'server', 'trace', 'build', 'exit', 'sessionMs', 'contextLost', 'errors', 'eid'].sort();
 // BUG.hidden-tab-session-drop: the page adds hiddenMs / freezes / frozenMs to every world_left (endCause / closeCode

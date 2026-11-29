@@ -203,6 +203,14 @@ export interface FirstMinuteEvent {
   /** Object3Ds under the world scene, counted at the event; live server objects at the event. */
   sceneObjects?: number | null;
   serverObjects?: number | null;
+  /**
+   * FX.relog-leak — the 'fx' phase's live work at the event: DAT particle emitters
+   * (SpellEffects), queued physics scripts + timed hooks (PhysicsScriptPlayer), and
+   * objects still holding script state though no scene draws them (a leak's signature).
+   */
+  fxEmitters?: number | null;
+  fxScripts?: number | null;
+  fxDetached?: number | null;
   /** Exit 'disconnected': what ended the session, and the socket's close code (1006 = dropped with no close frame). */
   endCause?: WorldEndCause | null;
   closeCode?: number | null;
@@ -386,6 +394,8 @@ export interface WorldReporterSources {
   sceneObjects?: () => number | null;
   /** Live server objects (ServerObjectManager), at the event. */
   serverObjects?: () => number | null;
+  /** FX.relog-leak — the fx phase's live counts at the event (PhysicsScriptPlayer.fxState). */
+  fxState?: () => { emitters: number; scripts: number; detached: number } | null;
   /** The page's blank font sheets and lost 2D contexts so far (ContextHealth.uiCanvasHealth), at the event. */
   uiCanvasHealth?: () => { fontSheetBad: number; canvas2dLost: number } | null;
   /**
@@ -1143,7 +1153,8 @@ export class WorldReporter {
 
   /** PERF.slow-first-minute-diagnostics, second pass: where the minute's main thread went. */
   private costFields(): Pick<FirstMinuteEvent, 'phaseMs' | 'routinePhaseMs' | 'netHandlerMs' | 'streamHandlerMs' | 'longestHandlerMs' | 'longestHandlerOp'
-    | 'longTaskMaxMs' | 'programs' | 'geometries' | 'textures' | 'programsCreated' | 'compileMs' | 'sceneObjects' | 'serverObjects'> {
+    | 'longTaskMaxMs' | 'programs' | 'geometries' | 'textures' | 'programsCreated' | 'compileMs' | 'sceneObjects' | 'serverObjects'
+    | 'fxEmitters' | 'fxScripts' | 'fxDetached'> {
     let phaseMs: FirstMinuteEvent['phaseMs'] = null;
     if (this.phaseFrames > 0) {
       const means = FRAME_PHASES.map((p, i) => [p, Math.min(MAX_PHASE_MS, Math.round(this.phaseSum[i] / this.phaseFrames * 10) / 10)] as const)
@@ -1165,6 +1176,7 @@ export class WorldReporter {
       ? opToken(longest === m!.stream ? `s:${longest.longestOp}` : longest.longestOp) : null;
     const rs = safe(this.src.rendererState, null);
     const programsNow = safe(this.src.programsCreated, null);
+    const fx = safe(this.src.fxState, null);
     return {
       phaseMs,
       ...(routinePhaseMs ? { routinePhaseMs } : {}),
@@ -1180,6 +1192,9 @@ export class WorldReporter {
       compileMs: this.phaseFrames > 0 && this.programsAtEnter !== null ? count(this.compileSum, MINUTE_CAP_MS) : null,
       sceneObjects: count(safe(this.src.sceneObjects, null), 10_000_000),
       serverObjects: count(safe(this.src.serverObjects, null), 1_000_000),
+      fxEmitters: count(fx?.emitters, 1_000_000),
+      fxScripts: count(fx?.scripts, 1_000_000),
+      fxDetached: count(fx?.detached, 1_000_000),
     };
   }
 

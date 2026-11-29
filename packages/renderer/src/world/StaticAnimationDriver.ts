@@ -87,14 +87,21 @@ export class StaticAnimationDriver {
     });
   }
 
-  /** A tree is leaving the scene: its statics stop animating. */
-  detach(root: THREE.Object3D): void {
-    if (this.running.size === 0 && this.pending.size === 0 && this.arrived.size === 0) return;
+  /**
+   * A tree is leaving the scene: its statics stop animating. Returns the
+   * statics that were animating: their animation hooks ran on them (SetOmega,
+   * TextureVelocity, TransparentPart, CreateParticle …), so the owner stops
+   * what those left behind with the object (FX.relog-leak).
+   */
+  detach(root: THREE.Object3D): THREE.Object3D[] {
+    const stopped: THREE.Object3D[] = [];
+    if (this.running.size === 0 && this.pending.size === 0 && this.arrived.size === 0) return stopped;
     root.traverse(node => {
-      this.running.delete(node);
+      if (this.running.delete(node)) stopped.push(node);
       this.pending.delete(node);
       this.arrived.delete(node);
     });
+    return stopped;
   }
 
   /** Per frame (CPhysics::UseTime): advance every looping static and pose its parts. */
