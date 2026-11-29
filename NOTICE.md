@@ -57,10 +57,10 @@ affiliated with, endorsed by or sponsored by Warner Bros. Games, Turbine or Dayb
 and webAC's author has not reviewed or endorsed it.
 
 The sections above are webAC's own notices and describe webAC and its hosted site. This fork is a
-work in progress: until the DreamWeave changes land, its code still behaves like webAC, including
-streaming DATs from webAC's host. DreamWeave's own deployment will not host or stream game data;
-the DreamWeave client will read only files the player supplies or downloads themselves from the
-community archive.
+work in progress. Its DreamWeave edition (built with `VITE_ACJS_EDITION=dreamweave`) does not host or
+stream game data: it reads only files the player supplies, or downloads themselves from the community
+archive after agreeing to. A build of this repository without that setting is upstream webAC's
+behaviour, including streaming DATs from webAC's host.
 
 This repository, like webAC, includes a small set of website images derived from game textures
 (`deploy/web/site-src/art/` and the built copies under `deploy/web/site/`). DreamWeave's deployment
