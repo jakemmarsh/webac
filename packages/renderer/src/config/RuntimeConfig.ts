@@ -69,6 +69,12 @@ export interface RuntimeConfig {
    * plugin windows). Absent = on, except in the DreamWeave edition, where absent = off.
    */
   features: EditionFeatures;
+  /**
+   * DreamWeave fork: where the character creator reads its catalog (dreamweave/onboarding/catalog.ts): an
+   * https URL or a same-origin path, from config.json only. Absent in the upstream edition (its config objects
+   * stay key for key as upstream's).
+   */
+  chargenCatalogUrl?: string | null;
 }
 
 export const DEV_RUNTIME_CONFIG: Readonly<RuntimeConfig> = Object.freeze({
@@ -102,6 +108,18 @@ function isAssetBase(v: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * DreamWeave fork: the creator's catalog URL, an https URL with a plain host (no wildcard, no userinfo) or a
+ * same-origin path, with no quote, backslash, whitespace or ';' (the origin goes into the CSP). The SAME two
+ * patterns as tools/lib/web-release.mjs and deploy/web/entrypoint.sh (tests/verify-dreamweave-edition.ts runs one
+ * accept/refuse matrix through all three and compares these sources with the release tool's).
+ */
+export const CHARGEN_CATALOG_HTTPS = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]+)?(\/[^"\\\s;]*)?$/;
+export const CHARGEN_CATALOG_PATH = /^\/(?!\/)[^"\\\s;]*$/;
+function isChargenCatalogUrl(v: string): boolean {
+  return CHARGEN_CATALOG_HTTPS.test(v) || CHARGEN_CATALOG_PATH.test(v);
 }
 
 function isSetPointerUrl(v: string): boolean {
@@ -147,6 +165,8 @@ export function resolveRuntimeConfig(file: unknown, search: string, allowOverrid
       try { cfg.sourceUrl = new URL(src).toString(); } catch { /* invalid: no link */ }
     }
     if (!dreamweave && (file as Record<string, unknown>).siteLinks === true) cfg.siteLinks = true; // webAC's site pages are not DreamWeave's
+    const catalog = (file as Record<string, unknown>).chargenCatalogUrl;
+    if (dreamweave && typeof catalog === 'string' && isChargenCatalogUrl(catalog)) cfg.chargenCatalogUrl = catalog;
   }
   if (file && typeof file === 'object') {
     const bases = (file as Record<string, unknown>).eraAssetBases;

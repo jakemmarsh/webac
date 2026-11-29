@@ -58,6 +58,15 @@ export const DAT_PINS: Readonly<Record<DatRole, DatPin | null>> = {
   highres: null,
 };
 
+/**
+ * The pinned files' DAT iterations (DatDatabase.totalIterations, the file's 0xFFFF0001 iteration record): what a
+ * DDD_InterrogationResponse must report for exactly these files. The headless creator session (onboarding/
+ * headlessSession.ts) answers ACE's interrogation with them before the player holds any file; ACE ends a session
+ * whose iterations differ from its own when DAT patching is off (DDDHandler). Read from the pinned files
+ * themselves (SHA-256 equal to DAT_PINS) with webAC's dat-parser, 2026-11-29.
+ */
+export const DAT_ITERATIONS: Readonly<Record<Exclude<DatRole, 'highres'>, number>> = { portal: 2072, cell: 982, local: 994 };
+
 /** The community archive (a zip of cell, local, portal and acclient.exe, in that order). */
 export const MEGA_ARCHIVE = {
   /** The public link, shown to the player before consent. */

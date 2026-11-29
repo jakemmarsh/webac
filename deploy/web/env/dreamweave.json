@@ -1,6 +1,7 @@
 {
   "edition": "dreamweave",
   "bridgeUrl": "wss://web.acdreamweave.com/relay",
+  "chargenCatalogUrl": "https://www.acdreamweave.com/api/web/chargen",
   "sourceUrl": "https://github.com/Awful-Waffle-Rofl/dreamweave-web",
   "updateUrgent": false
 }

@@ -14,6 +14,7 @@ import { DATS_LOCK_NAME } from './pins.js';
 import { bootReadiness } from './state.js';
 import type { GameFilesClient } from './GameFilesClient.js';
 import type { AcquisitionProgress, AcquisitionResult, LocalImportResult } from './types.js';
+import type { FirstRunCreatorEntry } from '../onboarding/entry.js';
 
 export const FIRST_RUN_COPY = {
   title: 'Get the game files',
@@ -60,6 +61,11 @@ export interface FirstRunOptions {
   lockHeld?: () => Promise<boolean | null>;
   pick?: () => Promise<File[] | null>;
   doc?: Document;
+  /**
+   * DreamWeave step 8: the character creator's entry (onboarding/entry.ts), offered while the player consents or
+   * the files download. While it is open the screen does not leave, even once the files are ready.
+   */
+  creator?: FirstRunCreatorEntry | null;
 }
 
 type Parts = { text: string; kind?: 'heading' | 'error' | 'note' | 'status' };
@@ -197,7 +203,25 @@ export function showFirstRunScreen(client: GameFilesClient, opts: FirstRunOption
     controls.append(pauseBtn, cancelBtn);
     progress.append(line, controls);
 
-    body.append(choice, progress, errors, note);
+    // -- the creator entry (step 8): beside both views, gone once the files are ready --
+    const creatorRow = doc.createElement('div');
+    creatorRow.className = 'first-run-creator';
+    let creatorOpen: Promise<unknown> | null = null;
+    if (opts.creator) {
+      const entry = opts.creator;
+      const openBtn = button(entry.label, 'first-run-create-character', () => {
+        if (creatorOpen) return;
+        creatorOpen = entry.open().then((r) => {
+          if (r === 'created') creatorRow.style.display = 'none'; // one character from here; the launcher has the rest
+        }, () => { /* the creator shows its own errors */ }).finally(() => {
+          creatorOpen = null;
+          if (!finished) { try { openBtn.focus(); } catch { /* detached */ } }
+        });
+      });
+      creatorRow.appendChild(openBtn);
+    }
+
+    body.append(choice, progress, creatorRow, errors, note);
     try { consent.focus(); } catch { /* a detached or headless document */ }
 
     let busy = false;
@@ -246,10 +270,12 @@ export function showFirstRunScreen(client: GameFilesClient, opts: FirstRunOption
       finished = true;
       unsub();
       choice.style.display = 'none'; progress.style.display = 'none'; errors.replaceChildren();
+      creatorRow.style.display = 'none';
       const done = para({ text: FIRST_RUN_COPY.done, kind: 'status' }, 'first-run-done');
       done.setAttribute('role', 'status');
       body.insertBefore(done, note);
-      const leave = (): void => { notice.close(); resolve(); };
+      // A creator still open finishes first: the boot must not pull the screen out from under it.
+      const leave = (): void => { void (creatorOpen ?? Promise.resolve()).then(() => { notice.close(); resolve(); }); };
       if (r.state?.storagePersisted === false) {
         // The browser may evict these files: keep the warning up until the player has seen it.
         note.style.display = '';

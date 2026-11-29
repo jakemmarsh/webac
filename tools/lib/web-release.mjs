@@ -28,7 +28,17 @@ export const DREAMWEAVE_CONNECT_EXTRA = ['https://g.api.mega.co.nz', 'https://*.
  * site is 'self'), and no asset / DAT-set / era host (the edition has none).
  */
 export function dreamweaveConnect(config) {
-  return [...new Set(["'self'", originOf(config.bridgeUrl), ...DREAMWEAVE_CONNECT_EXTRA].filter(Boolean))];
+  return [...new Set(["'self'", originOf(config.bridgeUrl), ...DREAMWEAVE_CONNECT_EXTRA, originOf(config.chargenCatalogUrl)].filter(Boolean))];
+}
+
+/** DreamWeave fork: the character creator's catalog URL, an https URL or a same-origin path; anything else is refused. */
+// The SAME two patterns as RuntimeConfig.ts (CHARGEN_CATALOG_HTTPS / _PATH) and entrypoint.sh's grep.
+export const CHARGEN_CATALOG_HTTPS = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]+)?(\/[^"\\\s;]*)?$/;
+export const CHARGEN_CATALOG_PATH = /^\/(?!\/)[^"\\\s;]*$/;
+function chargenCatalogUrl(v) {
+  if (v === undefined || v === null || v === '') return null;
+  if (typeof v !== 'string' || !(CHARGEN_CATALOG_HTTPS.test(v) || CHARGEN_CATALOG_PATH.test(v))) throw new Error(`env file: chargenCatalogUrl must be an https:// URL or a /path, got ${JSON.stringify(v)}`);
+  return v;
 }
 
 /** config.json, key for key as entrypoint.sh writes it. */
@@ -47,6 +57,7 @@ export function buildConfig(env) {
       eraDatSets: {},
       edition: 'dreamweave',
       features: { automation: false },
+      chargenCatalogUrl: chargenCatalogUrl(env.chargenCatalogUrl),
     };
   }
   return {

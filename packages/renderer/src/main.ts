@@ -289,7 +289,7 @@ import { skillIdLabel } from '@ac/shared';
 import { InventoryController } from './controllers/InventoryController.js';
 import { MagicController } from './controllers/MagicController.js';
 import type { CharacterCreateWizard } from './ui/CharacterCreate.js';
-import { characterCreateAppearance } from './ui/CharacterCreate.js';
+import { characterCreateParamsFromInfo } from './ui/CharacterCreate.js';
 import type { CharacterSlot } from './ui/CharacterSelect.js';
 import {
   createConnection, probeBridgeHealth, bridgeRefusalOf, GameMessageGroup, GameActionType, GameMessageOpcode,
@@ -1597,7 +1597,8 @@ async function main() {
     : startWeenieSideTables({ url: (path) => assetUrl(runtimeConfig, path) });
 
   // DreamWeave fork: the player's game files must be on disk (state.json, never file presence) before the patch check.
-  if (isDreamWeave()) await (await import('./dreamweave/files/bootEntry.js')).dreamweaveBootGate();
+  // Step 8: with the edition's catalog URL, the character creator is offered there too (dreamweave/onboarding/entry.ts).
+  if (isDreamWeave()) await (await import('./dreamweave/files/bootEntry.js')).dreamweaveBootGate({ runtimeConfig });
   preworldReporter.bootStage('patch_check');
   // ── CORE.17.k.b.b.a.a.a — gmDataPatchUI's two meters ──────────────
   // The ctor: SetConnectLevel(0.0) → "Connect progress" at 0; the patch
@@ -15172,60 +15173,25 @@ async function main() {
       aceCharGender = info.gender;
       console.log(`[AC] ACE: Sending CharacterCreate for "${info.name}"...`);
 
-      // Build skills array — one entry per skill id up to the DAT SkillTable's
-      // highest (CharGenState::totalNumSkills: 55 at end of retail, 58 on
-      // ClassicACE CustomDM). Array index IS the skill ID.
-      // CORE.6.c — the baseline is the RETAIL default array (CharGenState::
-      // ResetSkillLevels @ 005c43b0 via gameUI.defaultChargenSkillClasses):
-      // Untrained for every trainable skill, Trained for the zero-cost ones
-      // (Arcane Lore/Magic Defense/Jump/Run/Loyalty/Salvaging at EoL),
-      // Inactive only for ids absent from the SkillTable. The wizard's
-      // explicit picks overlay that baseline. Pre-fix unpicked skills were
-      // sent as Inactive, so ACE never created their untrained records and
-      // the char-panel skills census had almost nothing to group.
-      const skillValues: number[] = gameUI.defaultChargenSkillClasses(info.heritage);
-      if (info.skills) {
-        for (const [skillId, skillClass] of info.skills) {
-          if (skillId >= 0 && skillId < skillValues.length) skillValues[skillId] = skillClass;
-        }
-      }
-
+      // The skill array (the retail default array with the wizard's picks over it), the appearance block
+      // and the rest of the CharacterCreate params: characterCreateParamsFromInfo (ui/CharacterCreate.ts),
+      // the one composition the DreamWeave creator uses too (plan r2 invariant 7).
+      const createParams = characterCreateParamsFromInfo(
+        info,
+        characterMessageAccount(aceServerAccount, aceAccount),
+        gameUI.defaultChargenSkillClasses(info.heritage),
+        characterModelBuilder.getChargenClothingColors(info.heritage, info.gender, info.appearance),
+      );
       console.log('[AC:DBG] CharacterCreate params:', JSON.stringify({
         heritage: info.heritage, gender: info.gender,
         attributes: info.attributes,
         name: info.name, startArea: 0,
         templateOption: info.templateIndex, characterSlot: 0, classId: 1,
-        skillsLen: skillValues.length,
+        skillsLen: createParams.skills.length,
         appearance: info.appearance,
-        firstSkills: skillValues.slice(0, 10),
+        firstSkills: createParams.skills.slice(0, 10),
       }));
-      const createMsg = buildCharacterCreate({
-        accountName: characterMessageAccount(aceServerAccount, aceAccount),
-        heritage: info.heritage,
-        gender: info.gender,
-        // BUG.chargen-eyes-strip-sent-as-eye-colour — Eyes = the strip,
-        // EyeColor = the palette index (see characterCreateAppearance).
-        // BUG.cap-palette-template-0-black — clothing colours as the chosen
-        // items' palette template ids (CharGenState::GetCharGenResult).
-        appearance: characterCreateAppearance(info.appearance,
-          characterModelBuilder.getChargenClothingColors(info.heritage, info.gender, info.appearance)),
-        // ACCharGenResult.templateNum = CharGenState::template_ (the fit's
-        // profession; CORE.17.k.b.b.a.f.b). ACE stores it as TemplateOption.
-        templateOption: info.templateIndex,
-        strength: info.attributes.strength,
-        endurance: info.attributes.endurance,
-        coordination: info.attributes.coordination,
-        quickness: info.attributes.quickness,
-        focus: info.attributes.focus,
-        self: info.attributes.self,
-        characterSlot: 0,
-        classId: 1, // human weenie class
-        skills: skillValues,
-        name: info.name,
-        // CharGenState::startArea → ACCharGenResult (ACE PlayerFactory indexes
-        // CharGen.StarterAreas with it); −1 (unset) falls back to Holtburg.
-        startArea: info.startArea >= 0 ? info.startArea : 0,
-      });
+      const createMsg = buildCharacterCreate(createParams);
 
       aceConnection.sendMessage(createMsg, GameMessageGroup.UIQueue);
       return true;

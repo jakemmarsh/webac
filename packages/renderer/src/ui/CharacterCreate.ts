@@ -215,6 +215,55 @@ export function characterCreateAppearance(
   };
 }
 
+/**
+ * The CharacterCreate (0xF656) params for the wizard's CharacterCreateInfo: what onCharacterCreated (main.ts)
+ * hands buildCharacterCreate, and what the DreamWeave creator (dreamweave/onboarding/encode.ts) uses too
+ * (one composition, plan r2 invariant 7).
+ *
+ * CORE.6.c: the skill array is the RETAIL default array (CharGenState::ResetSkillLevels @ 005c43b0, from
+ * the DAT SkillTable and the heritage's overrides: Untrained for every trainable skill, Trained for the
+ * zero-cost ones, Inactive for ids absent from the SkillTable), one entry per skill id
+ * (CharGenState::totalNumSkills: 55 at end of retail, 58 on ClassicACE CustomDM; index IS the skill id),
+ * with the wizard's explicit picks laid over it. Pre-fix unpicked skills were sent as Inactive, so ACE
+ * never created their untrained records.
+ * BUG.chargen-eyes-strip-sent-as-eye-colour / BUG.cap-palette-template-0-black: see characterCreateAppearance.
+ */
+export function characterCreateParamsFromInfo(
+  info: CharacterCreateInfo,
+  accountName: string,
+  defaultSkills: readonly number[],
+  clothingColors?: ChargenClothingColors,
+): CharacterCreateParams {
+  const skillValues = defaultSkills.slice();
+  if (info.skills) {
+    for (const [skillId, skillClass] of info.skills) {
+      if (skillId >= 0 && skillId < skillValues.length) skillValues[skillId] = skillClass;
+    }
+  }
+  return {
+    accountName,
+    heritage: info.heritage,
+    gender: info.gender,
+    appearance: characterCreateAppearance(info.appearance, clothingColors),
+    // ACCharGenResult.templateNum = CharGenState::template_ (the fit's profession; CORE.17.k.b.b.a.f.b).
+    // ACE stores it as TemplateOption.
+    templateOption: info.templateIndex,
+    strength: info.attributes.strength,
+    endurance: info.attributes.endurance,
+    coordination: info.attributes.coordination,
+    quickness: info.attributes.quickness,
+    focus: info.attributes.focus,
+    self: info.attributes.self,
+    characterSlot: 0,
+    classId: 1, // human weenie class
+    skills: skillValues,
+    name: info.name,
+    // CharGenState::startArea -> ACCharGenResult (ACE PlayerFactory indexes CharGen.StarterAreas with it);
+    // -1 (unset) falls back to Holtburg.
+    startArea: info.startArea >= 0 ? info.startArea : 0,
+  };
+}
+
 export interface AttributeSet {
   strength: number;
   endurance: number;

@@ -80,7 +80,7 @@ describe('3. the config builders force empties in the DreamWeave edition', () =>
   it('buildConfig: hostile env gives empty values and automation false', () => {
     expect(buildConfig(hostile)).toEqual({
       assetBase: '', bridgeUrl: hostile.bridgeUrl, datSet: null, sourceUrl: hostile.sourceUrl, siteLinks: false,
-      eraAssetBases: {}, eraDatSets: {}, edition: 'dreamweave', features: { automation: false },
+      eraAssetBases: {}, eraDatSets: {}, edition: 'dreamweave', features: { automation: false }, chargenCatalogUrl: null,
     });
     expect(() => buildConfig({ ...hostile, edition: 'DreamWeave' })).toThrow(/edition must be/);
   });
@@ -182,7 +182,8 @@ describe('5. entrypoint.sh refuses a mistyped or conflicting edition', () => {
       expect(r.status).toBe(0);
       expect(r.config).toMatchObject({ edition: 'dreamweave', features: { automation: false }, assetBase: '', datSet: null, eraAssetBases: {}, eraDatSets: {} });
       expect(connect(r.csp)).not.toMatch(/wss: |playwebac/);
-      expect(connect(r.csp)).toMatch(/^'self' (wss:\/\/[^ ]+ )?https:\/\/g\.api\.mega\.co\.nz https:\/\/\*\.userstorage\.mega\.co\.nz$/);
+      // Step F4: plus the character catalog's origin when the env file names one (the market site).
+      expect(connect(r.csp)).toMatch(/^'self' (wss:\/\/[^ ]+ )?https:\/\/g\.api\.mega\.co\.nz https:\/\/\*\.userstorage\.mega\.co\.nz( https:\/\/www\.acdreamweave\.com)?$/);
     }
   });
 
@@ -254,7 +255,7 @@ describe('6. the DreamWeave image ships no webAC site', () => {
       const cfg = JSON.parse(readFileSync(join(good.out, 'config.json'), 'utf8'));
       expect(cfg).toMatchObject({ edition: 'dreamweave', features: { automation: false }, assetBase: '', datSet: null });
       const headers = readFileSync(join(good.out, '_headers'), 'utf8');
-      expect(/connect-src ([^;]+);/.exec(headers)![1]).toBe("'self' wss://web.acdreamweave.com https://g.api.mega.co.nz https://*.userstorage.mega.co.nz");
+      expect(/connect-src ([^;]+);/.exec(headers)![1]).toBe("'self' wss://web.acdreamweave.com https://g.api.mega.co.nz https://*.userstorage.mega.co.nz https://www.acdreamweave.com");
       expect(headers).not.toContain('llms');
       expect(run('dreamweave', 'deploy/web/env/production.json').status).toBe(2); // the reverse mismatch
     } finally { rmSync(tmp, { recursive: true, force: true }); }

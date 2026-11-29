@@ -32,6 +32,7 @@ if [ -n "${ACJS_ENV:-}" ]; then
   note_edition "ACJS_ENV=$ACJS_ENV" "${FILE_EDITION:-webac}"
   [ -n "${ACJS_BRIDGE_URL:-}" ] || ACJS_BRIDGE_URL="$(env_str "$ENV_FILE" bridgeUrl)"
   [ -n "${ACJS_SOURCE_URL:-}" ] || ACJS_SOURCE_URL="$(env_str "$ENV_FILE" sourceUrl)"
+  [ -n "${ACJS_CHARGEN_CATALOG_URL:-}" ] || ACJS_CHARGEN_CATALOG_URL="$(env_str "$ENV_FILE" chargenCatalogUrl)"
 fi
 EDITION="${EDITION:-webac}"
 if [ "$EDITION" = "dreamweave" ]; then
@@ -82,11 +83,28 @@ else
 fi
 # siteLinks: this image serves deploy/web/site (/about/, /servers/, …) beside
 # the client, so the launcher links to those pages.
+# DreamWeave fork: the character creator's catalog (an https URL, or a same-origin path), DreamWeave edition only.
+CHARGEN_CATALOG_URL="${ACJS_CHARGEN_CATALOG_URL:-}"
+# The same two patterns as RuntimeConfig.ts / web-release.mjs (the path one's (?!/) spelled as "a first character
+# that is not /"). grep matches per line, so any whitespace (a newline included) is refused before it runs.
+chargen_ok() {
+  case "$1" in *[[:space:]]*) return 1 ;; esac
+  printf '%s\n' "$1" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^"\\;]*)?$' && return 0
+  printf '%s\n' "$1" | grep -Eq '^/([^/"\\;][^"\\;]*)?$'
+}
+if [ -n "$CHARGEN_CATALOG_URL" ] && ! chargen_ok "$CHARGEN_CATALOG_URL"; then
+  echo "ACJS_CHARGEN_CATALOG_URL must be an https:// URL (plain host) or a /path" >&2; exit 2
+fi
+if [ -n "$CHARGEN_CATALOG_URL" ]; then
+  CHARGEN_JSON="\"$(json_escape "$CHARGEN_CATALOG_URL")\""
+else
+  CHARGEN_JSON="null"
+fi
 if [ "$EDITION" = "dreamweave" ]; then
   # DreamWeave fork: one world, no automation (features.automation false), no webAC site pages, and no game-data
   # host of any kind: the asset base, DAT sets and era maps are written empty whatever the environment says.
-  printf '{"assetBase":"","bridgeUrl":"%s","datSet":null,"sourceUrl":%s,"siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false}}\n' \
-    "$(json_escape "$BRIDGE_URL")" "$SOURCE_JSON" > /srv/config.json
+  printf '{"assetBase":"","bridgeUrl":"%s","datSet":null,"sourceUrl":%s,"siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false},"chargenCatalogUrl":%s}\n' \
+    "$(json_escape "$BRIDGE_URL")" "$SOURCE_JSON" "$CHARGEN_JSON" > /srv/config.json
 else
   printf '{"assetBase":"%s","bridgeUrl":"%s","datSet":%s,"sourceUrl":%s,"siteLinks":true,"eraAssetBases":%s,"eraDatSets":%s}\n' \
     "$(json_escape "$ASSET_BASE")" "$(json_escape "$BRIDGE_URL")" "$DAT_SET_JSON" "$SOURCE_JSON" "$ERA_ASSET_BASES_JSON" "$ERA_DAT_SETS_JSON" > /srv/config.json
@@ -108,9 +126,12 @@ ERA_ORIGINS="$(printf '%s %s' "$ERA_ASSET_BASES_JSON" "$ERA_DAT_SETS_JSON" | gre
 # wss: stays open so a player can point "Custom…" at a server's own bridge.
 CONNECT="'self' wss: $BRIDGE_ORIGIN $BRIDGE_HTTP_ORIGIN $ASSET_ORIGIN $DAT_SET_ORIGIN $ERA_ORIGINS"
 if [ "$EDITION" = "dreamweave" ]; then
-  # DreamWeave fork: exactly 'self', the relay's wss origin and mega (tools/lib/web-release.mjs dreamweaveConnect
-  # lists the same hosts for the static release; tests/verify-dreamweave-edition.ts pins both).
+  # DreamWeave fork: exactly 'self', the relay's wss origin, mega, and the character catalog's origin when it is on
+  # another host (tools/lib/web-release.mjs dreamweaveConnect lists the same hosts for the static release;
+  # tests/verify-dreamweave-edition.ts pins both).
   CONNECT="'self' $BRIDGE_ORIGIN https://g.api.mega.co.nz https://*.userstorage.mega.co.nz"
+  CHARGEN_ORIGIN="$(origin_of "$CHARGEN_CATALOG_URL")"
+  [ -z "$CHARGEN_ORIGIN" ] || CONNECT="$CONNECT $CHARGEN_ORIGIN"
 fi
 export ACJS_CSP="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; worker-src 'self' blob:; connect-src $CONNECT; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile

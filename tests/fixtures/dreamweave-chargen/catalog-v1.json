@@ -1,0 +1,7201 @@
+{
+ "v": 1,
+ "rules": {
+  "attribute_min": 10,
+  "attribute_max": 100,
+  "skill_slots": 55,
+  "heritages": [
+   {
+    "id": 1,
+    "name": "Aluvian",
+    "enabled": true,
+    "attribute_credits": 330,
+    "skill_credits": 52,
+    "primary_start_areas": [
+     0
+    ],
+    "secondary_start_areas": [
+     1,
+     2,
+     3
+    ],
+    "templates": [
+     {
+      "index": 0,
+      "name": "Adventurer"
+     },
+     {
+      "index": 1,
+      "name": "Bow Hunter"
+     },
+     {
+      "index": 2,
+      "name": "Swashbuckler"
+     },
+     {
+      "index": 3,
+      "name": "Life Caster"
+     },
+     {
+      "index": 4,
+      "name": "War Mage"
+     },
+     {
+      "index": 5,
+      "name": "Wayfarer"
+     },
+     {
+      "index": 6,
+      "name": "Soldier"
+     }
+    ],
+    "genders": [
+     {
+      "id": 1,
+      "name": "Male",
+      "counts": {
+       "hair_styles": 51,
+       "hair_colors": 4,
+       "eye_colors": 8,
+       "eyes": 19,
+       "noses": 20,
+       "mouths": 42,
+       "skin_shades": 5,
+       "headgear": 2,
+       "shirts": 6,
+       "pants": 3,
+       "footwear": 2
+      },
+      "clothing_color_ids": {
+       "headgear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "shirts": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "pants": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "footwear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ]
+      }
+     },
+     {
+      "id": 2,
+      "name": "Female",
+      "counts": {
+       "hair_styles": 50,
+       "hair_colors": 4,
+       "eye_colors": 8,
+       "eyes": 17,
+       "noses": 22,
+       "mouths": 26,
+       "skin_shades": 5,
+       "headgear": 2,
+       "shirts": 6,
+       "pants": 3,
+       "footwear": 2
+      },
+      "clothing_color_ids": {
+       "headgear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "shirts": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "pants": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "footwear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ]
+      }
+     }
+    ],
+    "skill_costs": [
+     {
+      "skill": 6,
+      "trained": 10,
+      "specialize": 10
+     },
+     {
+      "skill": 7,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 14,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 15,
+      "trained": 0,
+      "specialize": 12
+     },
+     {
+      "skill": 16,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 18,
+      "trained": 2,
+      "specialize": 999
+     },
+     {
+      "skill": 19,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 20,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 21,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 22,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 23,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 24,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 27,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 28,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 29,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 30,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 31,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 32,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 33,
+      "trained": 12,
+      "specialize": 8
+     },
+     {
+      "skill": 34,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 35,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 36,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 37,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 38,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 39,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 40,
+      "trained": 0,
+      "specialize": 999
+     },
+     {
+      "skill": 41,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 43,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 44,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 45,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 46,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 47,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 48,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 49,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 50,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 51,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 52,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 54,
+      "trained": 8,
+      "specialize": 4
+     }
+    ]
+   },
+   {
+    "id": 2,
+    "name": "Gharu'ndim",
+    "enabled": true,
+    "attribute_credits": 330,
+    "skill_credits": 52,
+    "primary_start_areas": [
+     2
+    ],
+    "secondary_start_areas": [
+     0,
+     1,
+     3
+    ],
+    "templates": [
+     {
+      "index": 0,
+      "name": "Adventurer"
+     },
+     {
+      "index": 1,
+      "name": "Bow Hunter"
+     },
+     {
+      "index": 2,
+      "name": "Swashbuckler"
+     },
+     {
+      "index": 3,
+      "name": "Life Caster"
+     },
+     {
+      "index": 4,
+      "name": "War Mage"
+     },
+     {
+      "index": 5,
+      "name": "Wayfarer"
+     },
+     {
+      "index": 6,
+      "name": "Soldier"
+     }
+    ],
+    "genders": [
+     {
+      "id": 1,
+      "name": "Male",
+      "counts": {
+       "hair_styles": 51,
+       "hair_colors": 3,
+       "eye_colors": 3,
+       "eyes": 19,
+       "noses": 20,
+       "mouths": 42,
+       "skin_shades": 8,
+       "headgear": 3,
+       "shirts": 6,
+       "pants": 3,
+       "footwear": 2
+      },
+      "clothing_color_ids": {
+       "headgear": [
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ],
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ],
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ]
+       ],
+       "shirts": [
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ],
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ],
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ],
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ],
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ],
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ]
+       ],
+       "pants": [
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ],
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ],
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ]
+       ],
+       "footwear": [
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ],
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ]
+       ]
+      }
+     },
+     {
+      "id": 2,
+      "name": "Female",
+      "counts": {
+       "hair_styles": 50,
+       "hair_colors": 3,
+       "eye_colors": 3,
+       "eyes": 19,
+       "noses": 21,
+       "mouths": 23,
+       "skin_shades": 8,
+       "headgear": 3,
+       "shirts": 6,
+       "pants": 3,
+       "footwear": 2
+      },
+      "clothing_color_ids": {
+       "headgear": [
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ],
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ],
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ]
+       ],
+       "shirts": [
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ],
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ],
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ],
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ],
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ],
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ]
+       ],
+       "pants": [
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ],
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ],
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ]
+       ],
+       "footwear": [
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ],
+        [
+         1,
+         6,
+         7,
+         9,
+         10,
+         14,
+         16,
+         17,
+         18
+        ]
+       ]
+      }
+     }
+    ],
+    "skill_costs": [
+     {
+      "skill": 6,
+      "trained": 10,
+      "specialize": 10
+     },
+     {
+      "skill": 7,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 14,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 15,
+      "trained": 0,
+      "specialize": 12
+     },
+     {
+      "skill": 16,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 18,
+      "trained": 2,
+      "specialize": 999
+     },
+     {
+      "skill": 19,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 20,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 21,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 22,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 23,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 24,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 27,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 28,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 29,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 30,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 31,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 32,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 33,
+      "trained": 12,
+      "specialize": 8
+     },
+     {
+      "skill": 34,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 35,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 36,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 37,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 38,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 39,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 40,
+      "trained": 0,
+      "specialize": 999
+     },
+     {
+      "skill": 41,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 43,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 44,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 45,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 46,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 47,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 48,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 49,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 50,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 51,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 52,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 54,
+      "trained": 8,
+      "specialize": 4
+     }
+    ]
+   },
+   {
+    "id": 3,
+    "name": "Sho",
+    "enabled": true,
+    "attribute_credits": 330,
+    "skill_credits": 52,
+    "primary_start_areas": [
+     1
+    ],
+    "secondary_start_areas": [
+     0,
+     2,
+     3
+    ],
+    "templates": [
+     {
+      "index": 0,
+      "name": "Adventurer"
+     },
+     {
+      "index": 1,
+      "name": "Bow Hunter"
+     },
+     {
+      "index": 2,
+      "name": "Swashbuckler"
+     },
+     {
+      "index": 3,
+      "name": "Life Caster"
+     },
+     {
+      "index": 4,
+      "name": "War Mage"
+     },
+     {
+      "index": 5,
+      "name": "Wayfarer"
+     },
+     {
+      "index": 6,
+      "name": "Soldier"
+     }
+    ],
+    "genders": [
+     {
+      "id": 1,
+      "name": "Male",
+      "counts": {
+       "hair_styles": 51,
+       "hair_colors": 3,
+       "eye_colors": 3,
+       "eyes": 19,
+       "noses": 20,
+       "mouths": 42,
+       "skin_shades": 13,
+       "headgear": 2,
+       "shirts": 6,
+       "pants": 3,
+       "footwear": 2
+      },
+      "clothing_color_ids": {
+       "headgear": [
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ],
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ]
+       ],
+       "shirts": [
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ],
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ],
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ],
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ],
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ],
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ]
+       ],
+       "pants": [
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ],
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ],
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ]
+       ],
+       "footwear": [
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ],
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ]
+       ]
+      }
+     },
+     {
+      "id": 2,
+      "name": "Female",
+      "counts": {
+       "hair_styles": 50,
+       "hair_colors": 3,
+       "eye_colors": 3,
+       "eyes": 16,
+       "noses": 21,
+       "mouths": 27,
+       "skin_shades": 13,
+       "headgear": 2,
+       "shirts": 6,
+       "pants": 3,
+       "footwear": 2
+      },
+      "clothing_color_ids": {
+       "headgear": [
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ],
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ]
+       ],
+       "shirts": [
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ],
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ],
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ],
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ],
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ],
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ]
+       ],
+       "pants": [
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ],
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ],
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ]
+       ],
+       "footwear": [
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ],
+        [
+         4,
+         6,
+         9,
+         11,
+         12,
+         14,
+         15,
+         17,
+         18
+        ]
+       ]
+      }
+     }
+    ],
+    "skill_costs": [
+     {
+      "skill": 6,
+      "trained": 10,
+      "specialize": 10
+     },
+     {
+      "skill": 7,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 14,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 15,
+      "trained": 0,
+      "specialize": 12
+     },
+     {
+      "skill": 16,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 18,
+      "trained": 2,
+      "specialize": 999
+     },
+     {
+      "skill": 19,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 20,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 21,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 22,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 23,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 24,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 27,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 28,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 29,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 30,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 31,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 32,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 33,
+      "trained": 12,
+      "specialize": 8
+     },
+     {
+      "skill": 34,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 35,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 36,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 37,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 38,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 39,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 40,
+      "trained": 0,
+      "specialize": 999
+     },
+     {
+      "skill": 41,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 43,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 44,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 45,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 46,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 47,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 48,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 49,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 50,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 51,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 52,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 54,
+      "trained": 8,
+      "specialize": 4
+     }
+    ]
+   },
+   {
+    "id": 4,
+    "name": "Viamontian",
+    "enabled": true,
+    "attribute_credits": 330,
+    "skill_credits": 52,
+    "primary_start_areas": [
+     3
+    ],
+    "secondary_start_areas": [
+     0,
+     1,
+     2
+    ],
+    "templates": [
+     {
+      "index": 0,
+      "name": "Adventurer"
+     },
+     {
+      "index": 1,
+      "name": "Bow Hunter"
+     },
+     {
+      "index": 2,
+      "name": "Swashbuckler"
+     },
+     {
+      "index": 3,
+      "name": "Life Caster"
+     },
+     {
+      "index": 4,
+      "name": "War Mage"
+     },
+     {
+      "index": 5,
+      "name": "Wayfarer"
+     },
+     {
+      "index": 6,
+      "name": "Soldier"
+     }
+    ],
+    "genders": [
+     {
+      "id": 1,
+      "name": "Male",
+      "counts": {
+       "hair_styles": 51,
+       "hair_colors": 4,
+       "eye_colors": 4,
+       "eyes": 19,
+       "noses": 20,
+       "mouths": 42,
+       "skin_shades": 8,
+       "headgear": 3,
+       "shirts": 6,
+       "pants": 3,
+       "footwear": 4
+      },
+      "clothing_color_ids": {
+       "headgear": [
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ],
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ],
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ]
+       ],
+       "shirts": [
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ],
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ],
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ],
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ],
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ],
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ]
+       ],
+       "pants": [
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ],
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ],
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ]
+       ],
+       "footwear": [
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ],
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ],
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ],
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ]
+       ]
+      }
+     },
+     {
+      "id": 2,
+      "name": "Female",
+      "counts": {
+       "hair_styles": 50,
+       "hair_colors": 4,
+       "eye_colors": 4,
+       "eyes": 17,
+       "noses": 22,
+       "mouths": 26,
+       "skin_shades": 8,
+       "headgear": 3,
+       "shirts": 6,
+       "pants": 3,
+       "footwear": 4
+      },
+      "clothing_color_ids": {
+       "headgear": [
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ],
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ],
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ]
+       ],
+       "shirts": [
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ],
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ],
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ],
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ],
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ],
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ]
+       ],
+       "pants": [
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ],
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ],
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ]
+       ],
+       "footwear": [
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ],
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ],
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ],
+        [
+         2,
+         3,
+         5,
+         7,
+         8,
+         9,
+         10,
+         12,
+         13
+        ]
+       ]
+      }
+     }
+    ],
+    "skill_costs": [
+     {
+      "skill": 6,
+      "trained": 10,
+      "specialize": 10
+     },
+     {
+      "skill": 7,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 14,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 15,
+      "trained": 0,
+      "specialize": 12
+     },
+     {
+      "skill": 16,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 18,
+      "trained": 2,
+      "specialize": 999
+     },
+     {
+      "skill": 19,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 20,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 21,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 22,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 23,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 24,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 27,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 28,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 29,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 30,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 31,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 32,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 33,
+      "trained": 12,
+      "specialize": 8
+     },
+     {
+      "skill": 34,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 35,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 36,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 37,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 38,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 39,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 40,
+      "trained": 0,
+      "specialize": 999
+     },
+     {
+      "skill": 41,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 43,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 44,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 45,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 46,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 47,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 48,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 49,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 50,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 51,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 52,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 54,
+      "trained": 8,
+      "specialize": 4
+     }
+    ]
+   },
+   {
+    "id": 5,
+    "name": "Umbraen",
+    "enabled": true,
+    "attribute_credits": 330,
+    "skill_credits": 52,
+    "primary_start_areas": [
+     0
+    ],
+    "secondary_start_areas": [
+     1,
+     2,
+     3
+    ],
+    "templates": [
+     {
+      "index": 0,
+      "name": "Adventurer"
+     },
+     {
+      "index": 1,
+      "name": "Bow Hunter"
+     },
+     {
+      "index": 2,
+      "name": "Swashbuckler"
+     },
+     {
+      "index": 3,
+      "name": "Life Caster"
+     },
+     {
+      "index": 4,
+      "name": "War Mage"
+     },
+     {
+      "index": 5,
+      "name": "Wayfarer"
+     },
+     {
+      "index": 6,
+      "name": "Soldier"
+     }
+    ],
+    "genders": [
+     {
+      "id": 1,
+      "name": "Male",
+      "counts": {
+       "hair_styles": 51,
+       "hair_colors": 4,
+       "eye_colors": 6,
+       "eyes": 19,
+       "noses": 20,
+       "mouths": 42,
+       "skin_shades": 6,
+       "headgear": 2,
+       "shirts": 6,
+       "pants": 3,
+       "footwear": 2
+      },
+      "clothing_color_ids": {
+       "headgear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ]
+       ],
+       "shirts": [
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ]
+       ],
+       "pants": [
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ]
+       ],
+       "footwear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ]
+       ]
+      }
+     },
+     {
+      "id": 2,
+      "name": "Female",
+      "counts": {
+       "hair_styles": 50,
+       "hair_colors": 4,
+       "eye_colors": 6,
+       "eyes": 17,
+       "noses": 22,
+       "mouths": 26,
+       "skin_shades": 6,
+       "headgear": 2,
+       "shirts": 6,
+       "pants": 3,
+       "footwear": 2
+      },
+      "clothing_color_ids": {
+       "headgear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ]
+       ],
+       "shirts": [
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ]
+       ],
+       "pants": [
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ]
+       ],
+       "footwear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ]
+       ]
+      }
+     }
+    ],
+    "skill_costs": [
+     {
+      "skill": 6,
+      "trained": 10,
+      "specialize": 10
+     },
+     {
+      "skill": 7,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 14,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 15,
+      "trained": 0,
+      "specialize": 12
+     },
+     {
+      "skill": 16,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 18,
+      "trained": 2,
+      "specialize": 999
+     },
+     {
+      "skill": 19,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 20,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 21,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 22,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 23,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 24,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 27,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 28,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 29,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 30,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 31,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 32,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 33,
+      "trained": 12,
+      "specialize": 8
+     },
+     {
+      "skill": 34,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 35,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 36,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 37,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 38,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 39,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 40,
+      "trained": 0,
+      "specialize": 999
+     },
+     {
+      "skill": 41,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 43,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 44,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 45,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 46,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 47,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 48,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 49,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 50,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 51,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 52,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 54,
+      "trained": 8,
+      "specialize": 4
+     }
+    ]
+   },
+   {
+    "id": 6,
+    "name": "Gear",
+    "enabled": true,
+    "attribute_credits": 330,
+    "skill_credits": 52,
+    "primary_start_areas": [
+     2
+    ],
+    "secondary_start_areas": [
+     1,
+     0,
+     3
+    ],
+    "templates": [
+     {
+      "index": 0,
+      "name": "Adventurer"
+     },
+     {
+      "index": 1,
+      "name": "Bow Hunter"
+     },
+     {
+      "index": 2,
+      "name": "Swashbuckler"
+     },
+     {
+      "index": 3,
+      "name": "Life Caster"
+     },
+     {
+      "index": 4,
+      "name": "War Mage"
+     },
+     {
+      "index": 5,
+      "name": "Wayfarer"
+     },
+     {
+      "index": 6,
+      "name": "Soldier"
+     }
+    ],
+    "genders": [
+     {
+      "id": 1,
+      "name": "Male",
+      "counts": {
+       "hair_styles": 7,
+       "hair_colors": 9,
+       "eye_colors": 9,
+       "eyes": 2,
+       "noses": 2,
+       "mouths": 2,
+       "skin_shades": 30,
+       "headgear": 0,
+       "shirts": 0,
+       "pants": 0,
+       "footwear": 0
+      },
+      "clothing_color_ids": {
+       "headgear": [],
+       "shirts": [],
+       "pants": [],
+       "footwear": []
+      }
+     },
+     {
+      "id": 2,
+      "name": "Female",
+      "counts": {
+       "hair_styles": 7,
+       "hair_colors": 9,
+       "eye_colors": 9,
+       "eyes": 2,
+       "noses": 2,
+       "mouths": 2,
+       "skin_shades": 30,
+       "headgear": 0,
+       "shirts": 0,
+       "pants": 0,
+       "footwear": 0
+      },
+      "clothing_color_ids": {
+       "headgear": [],
+       "shirts": [],
+       "pants": [],
+       "footwear": []
+      }
+     }
+    ],
+    "skill_costs": [
+     {
+      "skill": 6,
+      "trained": 10,
+      "specialize": 10
+     },
+     {
+      "skill": 7,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 14,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 15,
+      "trained": 0,
+      "specialize": 12
+     },
+     {
+      "skill": 16,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 18,
+      "trained": 2,
+      "specialize": 999
+     },
+     {
+      "skill": 19,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 20,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 21,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 22,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 23,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 24,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 27,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 28,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 29,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 30,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 31,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 32,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 33,
+      "trained": 12,
+      "specialize": 8
+     },
+     {
+      "skill": 34,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 35,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 36,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 37,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 38,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 39,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 40,
+      "trained": 0,
+      "specialize": 999
+     },
+     {
+      "skill": 41,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 43,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 44,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 45,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 46,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 47,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 48,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 49,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 50,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 51,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 52,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 54,
+      "trained": 8,
+      "specialize": 4
+     }
+    ]
+   },
+   {
+    "id": 7,
+    "name": "Tumerok",
+    "enabled": true,
+    "attribute_credits": 330,
+    "skill_credits": 52,
+    "primary_start_areas": [
+     0
+    ],
+    "secondary_start_areas": [
+     1,
+     2,
+     3
+    ],
+    "templates": [
+     {
+      "index": 0,
+      "name": "Adventurer"
+     },
+     {
+      "index": 1,
+      "name": "Bow Hunter"
+     },
+     {
+      "index": 2,
+      "name": "Swashbuckler"
+     },
+     {
+      "index": 3,
+      "name": "Life Caster"
+     },
+     {
+      "index": 4,
+      "name": "War Mage"
+     },
+     {
+      "index": 5,
+      "name": "Wayfarer"
+     },
+     {
+      "index": 6,
+      "name": "Soldier"
+     }
+    ],
+    "genders": [
+     {
+      "id": 1,
+      "name": "Male",
+      "counts": {
+       "hair_styles": 13,
+       "hair_colors": 7,
+       "eye_colors": 7,
+       "eyes": 6,
+       "noses": 4,
+       "mouths": 4,
+       "skin_shades": 30,
+       "headgear": 2,
+       "shirts": 6,
+       "pants": 3,
+       "footwear": 2
+      },
+      "clothing_color_ids": {
+       "headgear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "shirts": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "pants": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "footwear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ]
+      }
+     },
+     {
+      "id": 2,
+      "name": "Female",
+      "counts": {
+       "hair_styles": 13,
+       "hair_colors": 7,
+       "eye_colors": 7,
+       "eyes": 6,
+       "noses": 4,
+       "mouths": 3,
+       "skin_shades": 30,
+       "headgear": 2,
+       "shirts": 6,
+       "pants": 3,
+       "footwear": 2
+      },
+      "clothing_color_ids": {
+       "headgear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "shirts": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "pants": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "footwear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ]
+      }
+     }
+    ],
+    "skill_costs": [
+     {
+      "skill": 6,
+      "trained": 10,
+      "specialize": 10
+     },
+     {
+      "skill": 7,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 14,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 15,
+      "trained": 0,
+      "specialize": 12
+     },
+     {
+      "skill": 16,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 18,
+      "trained": 2,
+      "specialize": 999
+     },
+     {
+      "skill": 19,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 20,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 21,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 22,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 23,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 24,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 27,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 28,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 29,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 30,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 31,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 32,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 33,
+      "trained": 12,
+      "specialize": 8
+     },
+     {
+      "skill": 34,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 35,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 36,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 37,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 38,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 39,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 40,
+      "trained": 0,
+      "specialize": 999
+     },
+     {
+      "skill": 41,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 43,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 44,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 45,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 46,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 47,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 48,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 49,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 50,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 51,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 52,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 54,
+      "trained": 8,
+      "specialize": 4
+     }
+    ]
+   },
+   {
+    "id": 8,
+    "name": "Lugian",
+    "enabled": true,
+    "attribute_credits": 330,
+    "skill_credits": 52,
+    "primary_start_areas": [
+     0
+    ],
+    "secondary_start_areas": [
+     1,
+     2,
+     3
+    ],
+    "templates": [
+     {
+      "index": 0,
+      "name": "Adventurer"
+     },
+     {
+      "index": 1,
+      "name": "Bow Hunter"
+     },
+     {
+      "index": 2,
+      "name": "Swashbuckler"
+     },
+     {
+      "index": 3,
+      "name": "Life Caster"
+     },
+     {
+      "index": 4,
+      "name": "War Mage"
+     },
+     {
+      "index": 5,
+      "name": "Wayfarer"
+     },
+     {
+      "index": 6,
+      "name": "Soldier"
+     }
+    ],
+    "genders": [
+     {
+      "id": 1,
+      "name": "Male",
+      "counts": {
+       "hair_styles": 8,
+       "hair_colors": 6,
+       "eye_colors": 5,
+       "eyes": 10,
+       "noses": 6,
+       "mouths": 6,
+       "skin_shades": 28,
+       "headgear": 2,
+       "shirts": 6,
+       "pants": 3,
+       "footwear": 2
+      },
+      "clothing_color_ids": {
+       "headgear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "shirts": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "pants": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "footwear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ]
+      }
+     },
+     {
+      "id": 2,
+      "name": "Female",
+      "counts": {
+       "hair_styles": 8,
+       "hair_colors": 6,
+       "eye_colors": 5,
+       "eyes": 10,
+       "noses": 6,
+       "mouths": 6,
+       "skin_shades": 28,
+       "headgear": 2,
+       "shirts": 6,
+       "pants": 3,
+       "footwear": 2
+      },
+      "clothing_color_ids": {
+       "headgear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "shirts": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "pants": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "footwear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ]
+      }
+     }
+    ],
+    "skill_costs": [
+     {
+      "skill": 6,
+      "trained": 10,
+      "specialize": 10
+     },
+     {
+      "skill": 7,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 14,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 15,
+      "trained": 0,
+      "specialize": 12
+     },
+     {
+      "skill": 16,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 18,
+      "trained": 2,
+      "specialize": 999
+     },
+     {
+      "skill": 19,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 20,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 21,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 22,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 23,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 24,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 27,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 28,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 29,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 30,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 31,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 32,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 33,
+      "trained": 12,
+      "specialize": 8
+     },
+     {
+      "skill": 34,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 35,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 36,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 37,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 38,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 39,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 40,
+      "trained": 0,
+      "specialize": 999
+     },
+     {
+      "skill": 41,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 43,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 44,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 45,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 46,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 47,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 48,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 49,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 50,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 51,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 52,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 54,
+      "trained": 8,
+      "specialize": 4
+     }
+    ]
+   },
+   {
+    "id": 9,
+    "name": "Empyrean",
+    "enabled": true,
+    "attribute_credits": 330,
+    "skill_credits": 52,
+    "primary_start_areas": [
+     0
+    ],
+    "secondary_start_areas": [
+     1,
+     2,
+     3
+    ],
+    "templates": [
+     {
+      "index": 0,
+      "name": "Adventurer"
+     },
+     {
+      "index": 1,
+      "name": "Bow Hunter"
+     },
+     {
+      "index": 2,
+      "name": "Swashbuckler"
+     },
+     {
+      "index": 3,
+      "name": "Life Caster"
+     },
+     {
+      "index": 4,
+      "name": "War Mage"
+     },
+     {
+      "index": 5,
+      "name": "Wayfarer"
+     },
+     {
+      "index": 6,
+      "name": "Soldier"
+     }
+    ],
+    "genders": [
+     {
+      "id": 1,
+      "name": "Male",
+      "counts": {
+       "hair_styles": 51,
+       "hair_colors": 5,
+       "eye_colors": 5,
+       "eyes": 19,
+       "noses": 20,
+       "mouths": 42,
+       "skin_shades": 26,
+       "headgear": 2,
+       "shirts": 6,
+       "pants": 3,
+       "footwear": 2
+      },
+      "clothing_color_ids": {
+       "headgear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "shirts": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "pants": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "footwear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ]
+      }
+     },
+     {
+      "id": 2,
+      "name": "Female",
+      "counts": {
+       "hair_styles": 50,
+       "hair_colors": 5,
+       "eye_colors": 5,
+       "eyes": 17,
+       "noses": 22,
+       "mouths": 26,
+       "skin_shades": 26,
+       "headgear": 2,
+       "shirts": 6,
+       "pants": 3,
+       "footwear": 2
+      },
+      "clothing_color_ids": {
+       "headgear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "shirts": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "pants": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "footwear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ]
+      }
+     }
+    ],
+    "skill_costs": [
+     {
+      "skill": 6,
+      "trained": 10,
+      "specialize": 10
+     },
+     {
+      "skill": 7,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 14,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 15,
+      "trained": 0,
+      "specialize": 12
+     },
+     {
+      "skill": 16,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 18,
+      "trained": 2,
+      "specialize": 999
+     },
+     {
+      "skill": 19,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 20,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 21,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 22,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 23,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 24,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 27,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 28,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 29,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 30,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 31,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 32,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 33,
+      "trained": 12,
+      "specialize": 8
+     },
+     {
+      "skill": 34,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 35,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 36,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 37,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 38,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 39,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 40,
+      "trained": 0,
+      "specialize": 999
+     },
+     {
+      "skill": 41,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 43,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 44,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 45,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 46,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 47,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 48,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 49,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 50,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 51,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 52,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 54,
+      "trained": 8,
+      "specialize": 4
+     }
+    ]
+   },
+   {
+    "id": 10,
+    "name": "Penumbraen",
+    "enabled": true,
+    "attribute_credits": 330,
+    "skill_credits": 52,
+    "primary_start_areas": [
+     0
+    ],
+    "secondary_start_areas": [
+     1,
+     2,
+     3
+    ],
+    "templates": [
+     {
+      "index": 0,
+      "name": "Adventurer"
+     },
+     {
+      "index": 1,
+      "name": "Bow Hunter"
+     },
+     {
+      "index": 2,
+      "name": "Swashbuckler"
+     },
+     {
+      "index": 3,
+      "name": "Life Caster"
+     },
+     {
+      "index": 4,
+      "name": "War Mage"
+     },
+     {
+      "index": 5,
+      "name": "Wayfarer"
+     },
+     {
+      "index": 6,
+      "name": "Soldier"
+     }
+    ],
+    "genders": [
+     {
+      "id": 1,
+      "name": "Male",
+      "counts": {
+       "hair_styles": 51,
+       "hair_colors": 4,
+       "eye_colors": 6,
+       "eyes": 19,
+       "noses": 20,
+       "mouths": 42,
+       "skin_shades": 6,
+       "headgear": 2,
+       "shirts": 6,
+       "pants": 3,
+       "footwear": 2
+      },
+      "clothing_color_ids": {
+       "headgear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ]
+       ],
+       "shirts": [
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ]
+       ],
+       "pants": [
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ]
+       ],
+       "footwear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ]
+       ]
+      }
+     },
+     {
+      "id": 2,
+      "name": "Female",
+      "counts": {
+       "hair_styles": 50,
+       "hair_colors": 4,
+       "eye_colors": 6,
+       "eyes": 17,
+       "noses": 22,
+       "mouths": 26,
+       "skin_shades": 6,
+       "headgear": 2,
+       "shirts": 6,
+       "pants": 3,
+       "footwear": 2
+      },
+      "clothing_color_ids": {
+       "headgear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ]
+       ],
+       "shirts": [
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ]
+       ],
+       "pants": [
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ]
+       ],
+       "footwear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         7,
+         8,
+         9,
+         13,
+         14
+        ]
+       ]
+      }
+     }
+    ],
+    "skill_costs": [
+     {
+      "skill": 6,
+      "trained": 10,
+      "specialize": 10
+     },
+     {
+      "skill": 7,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 14,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 15,
+      "trained": 0,
+      "specialize": 12
+     },
+     {
+      "skill": 16,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 18,
+      "trained": 2,
+      "specialize": 999
+     },
+     {
+      "skill": 19,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 20,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 21,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 22,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 23,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 24,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 27,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 28,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 29,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 30,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 31,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 32,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 33,
+      "trained": 12,
+      "specialize": 8
+     },
+     {
+      "skill": 34,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 35,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 36,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 37,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 38,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 39,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 40,
+      "trained": 0,
+      "specialize": 999
+     },
+     {
+      "skill": 41,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 43,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 44,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 45,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 46,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 47,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 48,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 49,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 50,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 51,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 52,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 54,
+      "trained": 8,
+      "specialize": 4
+     }
+    ]
+   },
+   {
+    "id": 11,
+    "name": "Undead",
+    "enabled": true,
+    "attribute_credits": 330,
+    "skill_credits": 52,
+    "primary_start_areas": [
+     0
+    ],
+    "secondary_start_areas": [
+     1,
+     2,
+     3
+    ],
+    "templates": [
+     {
+      "index": 0,
+      "name": "Adventurer"
+     },
+     {
+      "index": 1,
+      "name": "Bow Hunter"
+     },
+     {
+      "index": 2,
+      "name": "Swashbuckler"
+     },
+     {
+      "index": 3,
+      "name": "Life Caster"
+     },
+     {
+      "index": 4,
+      "name": "War Mage"
+     },
+     {
+      "index": 5,
+      "name": "Wayfarer"
+     },
+     {
+      "index": 6,
+      "name": "Soldier"
+     }
+    ],
+    "genders": [
+     {
+      "id": 1,
+      "name": "Male",
+      "counts": {
+       "hair_styles": 51,
+       "hair_colors": 9,
+       "eye_colors": 6,
+       "eyes": 10,
+       "noses": 12,
+       "mouths": 11,
+       "skin_shades": 25,
+       "headgear": 2,
+       "shirts": 6,
+       "pants": 3,
+       "footwear": 2
+      },
+      "clothing_color_ids": {
+       "headgear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "shirts": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "pants": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "footwear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ]
+      }
+     },
+     {
+      "id": 2,
+      "name": "Female",
+      "counts": {
+       "hair_styles": 47,
+       "hair_colors": 9,
+       "eye_colors": 6,
+       "eyes": 10,
+       "noses": 12,
+       "mouths": 11,
+       "skin_shades": 25,
+       "headgear": 2,
+       "shirts": 6,
+       "pants": 3,
+       "footwear": 2
+      },
+      "clothing_color_ids": {
+       "headgear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "shirts": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "pants": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ],
+       "footwear": [
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ],
+        [
+         2,
+         3,
+         4,
+         5,
+         6,
+         7,
+         8,
+         9,
+         13
+        ]
+       ]
+      }
+     }
+    ],
+    "skill_costs": [
+     {
+      "skill": 6,
+      "trained": 10,
+      "specialize": 10
+     },
+     {
+      "skill": 7,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 14,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 15,
+      "trained": 0,
+      "specialize": 12
+     },
+     {
+      "skill": 16,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 18,
+      "trained": 2,
+      "specialize": 999
+     },
+     {
+      "skill": 19,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 20,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 21,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 22,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 23,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 24,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 27,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 28,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 29,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 30,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 31,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 32,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 33,
+      "trained": 12,
+      "specialize": 8
+     },
+     {
+      "skill": 34,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 35,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 36,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 37,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 38,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 39,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 40,
+      "trained": 0,
+      "specialize": 999
+     },
+     {
+      "skill": 41,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 43,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 44,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 45,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 46,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 47,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 48,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 49,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 50,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 51,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 52,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 54,
+      "trained": 8,
+      "specialize": 4
+     }
+    ]
+   },
+   {
+    "id": 12,
+    "name": "Olthoi",
+    "enabled": true,
+    "attribute_credits": 60,
+    "skill_credits": 68,
+    "primary_start_areas": [
+     4
+    ],
+    "secondary_start_areas": [],
+    "templates": [
+     {
+      "index": 0,
+      "name": "Ripper"
+     }
+    ],
+    "genders": [
+     {
+      "id": 1,
+      "name": "Male",
+      "counts": {
+       "hair_styles": 2,
+       "hair_colors": 9,
+       "eye_colors": 6,
+       "eyes": 2,
+       "noses": 2,
+       "mouths": 2,
+       "skin_shades": 30,
+       "headgear": 0,
+       "shirts": 0,
+       "pants": 0,
+       "footwear": 0
+      },
+      "clothing_color_ids": {
+       "headgear": [],
+       "shirts": [],
+       "pants": [],
+       "footwear": []
+      }
+     },
+     {
+      "id": 2,
+      "name": "Female",
+      "counts": {
+       "hair_styles": 2,
+       "hair_colors": 9,
+       "eye_colors": 6,
+       "eyes": 2,
+       "noses": 2,
+       "mouths": 2,
+       "skin_shades": 30,
+       "headgear": 0,
+       "shirts": 0,
+       "pants": 0,
+       "footwear": 0
+      },
+      "clothing_color_ids": {
+       "headgear": [],
+       "shirts": [],
+       "pants": [],
+       "footwear": []
+      }
+     }
+    ],
+    "skill_costs": [
+     {
+      "skill": 6,
+      "trained": 10,
+      "specialize": 10
+     },
+     {
+      "skill": 7,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 14,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 15,
+      "trained": 0,
+      "specialize": 12
+     },
+     {
+      "skill": 16,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 18,
+      "trained": 2,
+      "specialize": 999
+     },
+     {
+      "skill": 19,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 20,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 21,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 22,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 23,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 24,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 27,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 28,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 29,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 30,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 31,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 32,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 33,
+      "trained": 12,
+      "specialize": 8
+     },
+     {
+      "skill": 34,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 35,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 36,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 37,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 38,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 39,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 40,
+      "trained": 0,
+      "specialize": 999
+     },
+     {
+      "skill": 41,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 43,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 44,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 45,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 46,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 47,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 48,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 49,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 50,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 51,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 52,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 54,
+      "trained": 8,
+      "specialize": 4
+     }
+    ]
+   },
+   {
+    "id": 13,
+    "name": "OlthoiAcid",
+    "enabled": true,
+    "attribute_credits": 330,
+    "skill_credits": 52,
+    "primary_start_areas": [
+     4
+    ],
+    "secondary_start_areas": [],
+    "templates": [
+     {
+      "index": 0,
+      "name": "Adventurer"
+     }
+    ],
+    "genders": [
+     {
+      "id": 1,
+      "name": "Male",
+      "counts": {
+       "hair_styles": 2,
+       "hair_colors": 9,
+       "eye_colors": 6,
+       "eyes": 2,
+       "noses": 2,
+       "mouths": 2,
+       "skin_shades": 30,
+       "headgear": 0,
+       "shirts": 0,
+       "pants": 0,
+       "footwear": 0
+      },
+      "clothing_color_ids": {
+       "headgear": [],
+       "shirts": [],
+       "pants": [],
+       "footwear": []
+      }
+     },
+     {
+      "id": 2,
+      "name": "Female",
+      "counts": {
+       "hair_styles": 2,
+       "hair_colors": 9,
+       "eye_colors": 6,
+       "eyes": 2,
+       "noses": 2,
+       "mouths": 2,
+       "skin_shades": 30,
+       "headgear": 0,
+       "shirts": 0,
+       "pants": 0,
+       "footwear": 0
+      },
+      "clothing_color_ids": {
+       "headgear": [],
+       "shirts": [],
+       "pants": [],
+       "footwear": []
+      }
+     }
+    ],
+    "skill_costs": [
+     {
+      "skill": 6,
+      "trained": 10,
+      "specialize": 10
+     },
+     {
+      "skill": 7,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 14,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 15,
+      "trained": 0,
+      "specialize": 12
+     },
+     {
+      "skill": 16,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 18,
+      "trained": 2,
+      "specialize": 999
+     },
+     {
+      "skill": 19,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 20,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 21,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 22,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 23,
+      "trained": 6,
+      "specialize": 4
+     },
+     {
+      "skill": 24,
+      "trained": 0,
+      "specialize": 4
+     },
+     {
+      "skill": 27,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 28,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 29,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 30,
+      "trained": 4,
+      "specialize": 999
+     },
+     {
+      "skill": 31,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 32,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 33,
+      "trained": 12,
+      "specialize": 8
+     },
+     {
+      "skill": 34,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 35,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 36,
+      "trained": 0,
+      "specialize": 2
+     },
+     {
+      "skill": 37,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 38,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 39,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 40,
+      "trained": 0,
+      "specialize": 999
+     },
+     {
+      "skill": 41,
+      "trained": 8,
+      "specialize": 8
+     },
+     {
+      "skill": 43,
+      "trained": 16,
+      "specialize": 12
+     },
+     {
+      "skill": 44,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 45,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 46,
+      "trained": 4,
+      "specialize": 4
+     },
+     {
+      "skill": 47,
+      "trained": 6,
+      "specialize": 6
+     },
+     {
+      "skill": 48,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 49,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 50,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 51,
+      "trained": 4,
+      "specialize": 2
+     },
+     {
+      "skill": 52,
+      "trained": 2,
+      "specialize": 2
+     },
+     {
+      "skill": 54,
+      "trained": 8,
+      "specialize": 4
+     }
+    ]
+   }
+  ],
+  "skills": [
+   {
+    "id": 0,
+    "name": "None",
+    "trainable": false,
+    "specializable": false
+   },
+   {
+    "id": 1,
+    "name": "Axe",
+    "trainable": false,
+    "specializable": false
+   },
+   {
+    "id": 2,
+    "name": "Bow",
+    "trainable": false,
+    "specializable": false
+   },
+   {
+    "id": 3,
+    "name": "Crossbow",
+    "trainable": false,
+    "specializable": false
+   },
+   {
+    "id": 4,
+    "name": "Dagger",
+    "trainable": false,
+    "specializable": false
+   },
+   {
+    "id": 5,
+    "name": "Mace",
+    "trainable": false,
+    "specializable": false
+   },
+   {
+    "id": 6,
+    "name": "Melee Defense",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 7,
+    "name": "Missile Defense",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 8,
+    "name": "Sling",
+    "trainable": false,
+    "specializable": false
+   },
+   {
+    "id": 9,
+    "name": "Spear",
+    "trainable": false,
+    "specializable": false
+   },
+   {
+    "id": 10,
+    "name": "Staff",
+    "trainable": false,
+    "specializable": false
+   },
+   {
+    "id": 11,
+    "name": "Sword",
+    "trainable": false,
+    "specializable": false
+   },
+   {
+    "id": 12,
+    "name": "Thrown Weapon",
+    "trainable": false,
+    "specializable": false
+   },
+   {
+    "id": 13,
+    "name": "Unarmed Combat",
+    "trainable": false,
+    "specializable": false
+   },
+   {
+    "id": 14,
+    "name": "Arcane Lore",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 15,
+    "name": "Magic Defense",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 16,
+    "name": "Mana Conversion",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 17,
+    "name": "Spellcraft",
+    "trainable": false,
+    "specializable": false
+   },
+   {
+    "id": 18,
+    "name": "Item Tinkering",
+    "trainable": true,
+    "specializable": false
+   },
+   {
+    "id": 19,
+    "name": "Assess Person",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 20,
+    "name": "Deception",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 21,
+    "name": "Healing",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 22,
+    "name": "Jump",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 23,
+    "name": "Lockpick",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 24,
+    "name": "Run",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 25,
+    "name": "Awareness",
+    "trainable": false,
+    "specializable": false
+   },
+   {
+    "id": 26,
+    "name": "Arms And Armor Repair",
+    "trainable": false,
+    "specializable": false
+   },
+   {
+    "id": 27,
+    "name": "Assess Creature",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 28,
+    "name": "Weapon Tinkering",
+    "trainable": true,
+    "specializable": false
+   },
+   {
+    "id": 29,
+    "name": "Armor Tinkering",
+    "trainable": true,
+    "specializable": false
+   },
+   {
+    "id": 30,
+    "name": "Magic Item Tinkering",
+    "trainable": true,
+    "specializable": false
+   },
+   {
+    "id": 31,
+    "name": "Creature Enchantment",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 32,
+    "name": "Item Enchantment",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 33,
+    "name": "Life Magic",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 34,
+    "name": "War Magic",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 35,
+    "name": "Leadership",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 36,
+    "name": "Loyalty",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 37,
+    "name": "Fletching",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 38,
+    "name": "Alchemy",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 39,
+    "name": "Cooking",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 40,
+    "name": "Salvaging",
+    "trainable": true,
+    "specializable": false
+   },
+   {
+    "id": 41,
+    "name": "Two Handed Combat",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 42,
+    "name": "Gearcraft",
+    "trainable": false,
+    "specializable": false
+   },
+   {
+    "id": 43,
+    "name": "Void Magic",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 44,
+    "name": "Heavy Weapons",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 45,
+    "name": "Light Weapons",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 46,
+    "name": "Finesse Weapons",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 47,
+    "name": "Missile Weapons",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 48,
+    "name": "Shield",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 49,
+    "name": "Dual Wield",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 50,
+    "name": "Recklessness",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 51,
+    "name": "Sneak Attack",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 52,
+    "name": "Dirty Fighting",
+    "trainable": true,
+    "specializable": true
+   },
+   {
+    "id": 53,
+    "name": "Challenge",
+    "trainable": false,
+    "specializable": false
+   },
+   {
+    "id": 54,
+    "name": "Summoning",
+    "trainable": true,
+    "specializable": true
+   }
+  ],
+  "start_areas": [
+   {
+    "index": 0,
+    "name": "Holtburg"
+   },
+   {
+    "index": 1,
+    "name": "Shoushi"
+   },
+   {
+    "index": 2,
+    "name": "Yaraq"
+   },
+   {
+    "index": 3,
+    "name": "Sanamar"
+   },
+   {
+    "index": 4,
+    "name": "OlthoiLair"
+   }
+  ]
+ },
+ "presets": [
+  {
+   "id": "warrior-placeholder",
+   "name": "Warrior (placeholder)",
+   "description": "Placeholder preset. Heavy weapons and melee defense, with room to add trained skills.",
+   "art_key": "placeholder-warrior",
+   "order": 10,
+   "heritages": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11
+   ],
+   "genders": [
+    1,
+    2
+   ],
+   "template_option": 6,
+   "attributes": {
+    "strength": 100,
+    "endurance": 90,
+    "coordination": 60,
+    "quickness": 40,
+    "focus": 20,
+    "self": 20
+   },
+   "skills": {
+    "specialized": [
+     44,
+     6
+    ],
+    "trained": [
+     48,
+     21,
+     15,
+     22,
+     24,
+     14
+    ]
+   },
+   "editable": {
+    "attributes": false,
+    "skills": "add_trained",
+    "appearance": true
+   },
+   "start_area": 0
+  },
+  {
+   "id": "archer-placeholder",
+   "name": "Archer (placeholder)",
+   "description": "Placeholder preset. Missile weapons and missile defense.",
+   "art_key": "placeholder-archer",
+   "order": 20,
+   "heritages": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11
+   ],
+   "genders": [
+    1,
+    2
+   ],
+   "template_option": 1,
+   "attributes": {
+    "strength": 30,
+    "endurance": 60,
+    "coordination": 100,
+    "quickness": 60,
+    "focus": 40,
+    "self": 40
+   },
+   "skills": {
+    "specialized": [
+     47,
+     7
+    ],
+    "trained": [
+     6,
+     21,
+     37,
+     15,
+     22,
+     24,
+     14
+    ]
+   },
+   "editable": {
+    "attributes": false,
+    "skills": "add_trained",
+    "appearance": true
+   },
+   "start_area": "choose"
+  },
+  {
+   "id": "mage-placeholder",
+   "name": "Mage (placeholder)",
+   "description": "Placeholder preset. War magic and magic defense.",
+   "art_key": "placeholder-mage",
+   "order": 30,
+   "heritages": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11
+   ],
+   "genders": [
+    1,
+    2
+   ],
+   "template_option": 4,
+   "attributes": {
+    "strength": 20,
+    "endurance": 50,
+    "coordination": 30,
+    "quickness": 40,
+    "focus": 90,
+    "self": 100
+   },
+   "skills": {
+    "specialized": [
+     34,
+     15
+    ],
+    "trained": [
+     16,
+     22,
+     24,
+     14
+    ]
+   },
+   "editable": {
+    "attributes": false,
+    "skills": "add_trained",
+    "appearance": true
+   },
+   "start_area": 0
+  }
+ ]
+}

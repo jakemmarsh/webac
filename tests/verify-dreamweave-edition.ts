@@ -3,8 +3,9 @@
  *
  * - deploy/web/env/dreamweave(-stage).json name no external game-data host, resolve to datSet null,
  *   point sourceUrl at the fork and switch automation off.
- * - The DreamWeave CSP connect-src is exactly 'self', the relay's wss origin and the two mega hosts,
- *   from BOTH implementations (the Caddy image's entrypoint.sh and the static release's buildCsp).
+ * - The DreamWeave CSP connect-src is exactly 'self', the relay's wss origin, the two mega hosts and (step F4)
+ *   the character catalog's origin, from BOTH implementations (the Caddy image's entrypoint.sh and the static
+ *   release's buildCsp).
  * - The launcher lists DreamWeave only, without probing a bridge, and has no Custom... entry.
  * - With features.automation off, the agent API, the plugin commands (/ub, /vt, /mt, /goarrow,
  *   /automation) and the plugin windows are unavailable; with it on, upstream's behaviour holds.
@@ -15,8 +16,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 // @ts-expect-error -- a plain .mjs tool without type declarations
-import { buildConfig, buildCsp, DREAMWEAVE_CONNECT_EXTRA } from '../tools/lib/web-release.mjs';
-import { resolveRuntimeConfig, datSetForEra, DEV_RUNTIME_CONFIG } from '../packages/renderer/src/config/RuntimeConfig.js';
+import { buildConfig, buildCsp, DREAMWEAVE_CONNECT_EXTRA, CHARGEN_CATALOG_HTTPS as RELEASE_HTTPS, CHARGEN_CATALOG_PATH as RELEASE_PATH } from '../tools/lib/web-release.mjs';
+import { resolveRuntimeConfig, datSetForEra, DEV_RUNTIME_CONFIG, CHARGEN_CATALOG_HTTPS, CHARGEN_CATALOG_PATH } from '../packages/renderer/src/config/RuntimeConfig.js';
 import { automationAllowed, brandText, bridgeEventAllowed, isDreamWeave, resetEdition, resolveEdition, setEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { brandKit } from '../packages/renderer/src/dreamweave/brandKit.js';
 import { DREAMWEAVE_WORLD_NAME, dreamweaveDirectory, loadDirectoryFor } from '../packages/renderer/src/dreamweave/world.js';
@@ -28,18 +29,26 @@ const ROOT = resolve(__dirname, '..');
 const readJson = (rel: string) => JSON.parse(readFileSync(resolve(ROOT, rel), 'utf8'));
 const read = (rel: string) => readFileSync(resolve(ROOT, rel), 'utf8');
 
+// Step F4: the catalog URL matrix every validator (entrypoint.sh, web-release.mjs, RuntimeConfig.ts) must agree on.
+const CATALOG_REFUSED = [
+  'http://www.acdreamweave.com/api/web/chargen', '//evil.example/x', 'javascript:alert(1)',
+  'https://*.x.example/p', 'https://a.example;script-src/x', 'https://a.example/p;q', 'https://user@a.example/p',
+  'https://a.example/p q', 'https://a.example/p"', 'https://a.example/p\\q', '/a b', '/a;b', '//', 'https://', 'https://a.example\n/p',
+];
+const CATALOG_ACCEPTED = ['https://www.acdreamweave.com/api/web/chargen', 'https://a.example:8443/c', 'https://a.example', '/api/web/chargen', '/'];
+
 const ENVS = [
-  { file: 'deploy/web/env/dreamweave.json', relay: 'wss://web.acdreamweave.com/relay' },
-  { file: 'deploy/web/env/dreamweave-stage.json', relay: 'wss://web-stage.acdreamweave.com/relay' },
+  { file: 'deploy/web/env/dreamweave.json', relay: 'wss://web.acdreamweave.com/relay', catalog: 'https://www.acdreamweave.com/api/web/chargen' },
+  { file: 'deploy/web/env/dreamweave-stage.json', relay: 'wss://web-stage.acdreamweave.com/relay', catalog: 'https://www-stage.acdreamweave.com/api/web/chargen' },
 ] as const;
 const FORK = 'https://github.com/Awful-Waffle-Rofl/dreamweave-web';
-const CONNECT_ALLOWLIST = (relay: string) => ["'self'", new URL(relay).origin, 'https://g.api.mega.co.nz', 'https://*.userstorage.mega.co.nz'];
+const CONNECT_ALLOWLIST = (relay: string, catalog: string) => ["'self'", new URL(relay).origin, 'https://g.api.mega.co.nz', 'https://*.userstorage.mega.co.nz', new URL(catalog).origin];
 const connectOf = (csp: string) => /connect-src ([^;]+);/.exec(csp)![1].split(' ');
 
 afterEach(() => resetEdition());
 
 describe('deploy/web/env/dreamweave*.json', () => {
-  for (const { file, relay } of ENVS) {
+  for (const { file, relay, catalog } of ENVS) {
     describe(file, () => {
       const env = readJson(file);
 
@@ -47,9 +56,9 @@ describe('deploy/web/env/dreamweave*.json', () => {
         for (const key of ['assetBase', 'datSetUrl', 'eraAssetBases', 'eraDatSets']) expect(env).not.toHaveProperty(key);
         const text = read(file);
         expect(text).not.toMatch(/playwebac|dats\.|r2\.dev|cloudflarestorage|\/v1\/(raw|sets)\//);
-        // The only hosts anywhere in the file: the relay and the fork.
+        // The only hosts anywhere in the file: the relay, the character catalog (the market site) and the fork.
         const hosts = [...text.matchAll(/(?:wss?|https?):\/\/([^/"]+)/g)].map((m) => m[1]).sort();
-        expect(hosts).toEqual([new URL(relay).host, 'github.com'].sort());
+        expect(hosts).toEqual([new URL(relay).host, new URL(catalog).host, 'github.com'].sort());
       });
 
       it('resolves to datSet null, the fork as source, the relay as bridge, automation off', () => {
@@ -64,6 +73,7 @@ describe('deploy/web/env/dreamweave*.json', () => {
         expect(cfg.sourceUrl).toBe(`${FORK}`);
         expect(cfg.bridgeUrl).toBe(relay);
         expect(cfg.siteLinks).toBe(false); // webAC's own site pages are not part of this edition
+        expect(cfg.chargenCatalogUrl).toBe(catalog); // step F4: the creator's catalog, config.json only
       });
     });
   }
@@ -97,10 +107,10 @@ describe('deploy/web/env/dreamweave*.json', () => {
 });
 
 describe('the DreamWeave CSP', () => {
-  for (const { file, relay } of ENVS) {
+  for (const { file, relay, catalog } of ENVS) {
     it(`buildCsp (static release) for ${file}: connect-src is exactly the allowlist`, () => {
       const csp: string = buildCsp(buildConfig(readJson(file)));
-      expect(connectOf(csp)).toEqual(CONNECT_ALLOWLIST(relay));
+      expect(connectOf(csp)).toEqual(CONNECT_ALLOWLIST(relay, catalog));
       expect(csp).not.toMatch(/connect-src[^;]*\bwss:(?!\/\/)/); // no bare wss: wildcard (no Custom... bridges)
       for (const d of ["script-src 'self'", "frame-ancestors 'none'", "worker-src 'self' blob:"]) expect(csp).toContain(d);
     });
@@ -132,11 +142,12 @@ describe('the DreamWeave CSP', () => {
       return { csp: readFileSync(join(srv, 'csp.txt'), 'utf8'), config: JSON.parse(readFileSync(join(srv, 'config.json'), 'utf8')) };
     };
 
-    for (const { file, relay } of ENVS) {
+    for (const { file, relay, catalog } of ENVS) {
       const name = file.replace(/^.*\/|\.json$/g, '');
       it(`ACJS_ENV=${name}: connect-src is exactly the allowlist and config.json matches the static release's`, () => {
         const { csp, config } = run({ ACJS_ENV: name });
-        expect(connectOf(csp)).toEqual(CONNECT_ALLOWLIST(relay));
+        expect(connectOf(csp)).toEqual(CONNECT_ALLOWLIST(relay, catalog));
+        expect(config.chargenCatalogUrl).toBe(catalog);
         expect(config).toEqual(buildConfig(readJson(file)));
         expect(csp).toBe(buildCsp(buildConfig(readJson(file)))); // both implementations, one policy
       });
@@ -151,6 +162,33 @@ describe('the DreamWeave CSP', () => {
       });
       expect(csp).not.toContain('playwebac');
       expect(config).toMatchObject({ assetBase: '', datSet: null, eraAssetBases: {}, eraDatSets: {}, edition: 'dreamweave', features: { automation: false } });
+    });
+
+    it('step F4: a same-origin catalog path adds no origin; a non-https or protocol-relative catalog URL is refused', () => {
+      const same = run({ ACJS_ENV: 'dreamweave', ACJS_CHARGEN_CATALOG_URL: '/api/web/chargen' });
+      expect(connectOf(same.csp)).toEqual(["'self'", 'wss://web.acdreamweave.com', 'https://g.api.mega.co.nz', 'https://*.userstorage.mega.co.nz']);
+      expect(same.config.chargenCatalogUrl).toBe('/api/web/chargen');
+      for (const bad of CATALOG_REFUSED) {
+        expect(() => run({ ACJS_ENV: 'dreamweave', ACJS_CHARGEN_CATALOG_URL: bad }), bad).toThrow();
+        expect(() => buildConfig({ edition: 'dreamweave', bridgeUrl: 'wss://x.example/relay', chargenCatalogUrl: bad }), bad).toThrow();
+        expect(resolveRuntimeConfig({ edition: 'dreamweave', chargenCatalogUrl: bad }, '', false).chargenCatalogUrl, bad).toBeUndefined();
+      }
+      for (const good of CATALOG_ACCEPTED) {
+        expect(run({ ACJS_ENV: 'dreamweave', ACJS_CHARGEN_CATALOG_URL: good }).config.chargenCatalogUrl, good).toBe(good);
+        expect(buildConfig({ edition: 'dreamweave', bridgeUrl: 'wss://x.example/relay', chargenCatalogUrl: good }).chargenCatalogUrl, good).toBe(good);
+        expect(resolveRuntimeConfig({ edition: 'dreamweave', chargenCatalogUrl: good }, '', false).chargenCatalogUrl, good).toBe(good);
+      }
+      // One pattern pair, two JS copies: the release tool's and the runtime's sources are the same text.
+      expect(RELEASE_HTTPS.source).toBe(CHARGEN_CATALOG_HTTPS.source);
+      expect(RELEASE_PATH.source).toBe(CHARGEN_CATALOG_PATH.source);
+      expect(buildConfig({ edition: 'dreamweave', bridgeUrl: 'wss://x.example/relay' }).chargenCatalogUrl).toBeNull();
+      expect(buildCsp(buildConfig({ edition: 'dreamweave', bridgeUrl: 'wss://x.example/relay', chargenCatalogUrl: '/api/web/chargen' }))).not.toContain('acdreamweave');
+    });
+
+    it('step F4: the upstream edition carries no catalog URL, whatever config.json says', () => {
+      expect(resolveRuntimeConfig({ chargenCatalogUrl: 'https://www.acdreamweave.com/api/web/chargen' }, '', false).chargenCatalogUrl).toBeUndefined();
+      expect(resolveRuntimeConfig({ edition: 'dreamweave', chargenCatalogUrl: 'http://x.example/c' }, '', false).chargenCatalogUrl).toBeUndefined();
+      expect(resolveRuntimeConfig({ edition: 'dreamweave', chargenCatalogUrl: '//x.example/c' }, '', false).chargenCatalogUrl).toBeUndefined();
     });
 
     it('an unknown ACJS_ENV is refused', () => {
