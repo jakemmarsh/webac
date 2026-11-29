@@ -2,7 +2,8 @@
 > It will be the browser client for the DreamWeave Asheron's Call server. The planned changes are to
 > onboarding: game files will come only from the player (their own files, or a download they start
 > from the community archive), and new players will be able to make a character while the files
-> download. DreamWeave's deployment will not host or stream game files. **Work in progress:** until
+> download. DreamWeave's deployment will not host or stream game files, apart from the small set of
+> character models and textures the character creator previews. **Work in progress:** until
 > those changes land, this code behaves exactly like webAC, and everything below is webAC's own
 > README describing webAC. The branch `upstream` tracks webAC; `main` is ours. Report DreamWeave
 > issues here, not to webAC. webAC's author has not reviewed or endorsed this fork.

@@ -58,8 +58,10 @@ and webAC's author has not reviewed or endorsed it.
 
 The sections above are webAC's own notices and describe webAC and its hosted site. This fork is a
 work in progress. Its DreamWeave edition (built with `VITE_ACJS_EDITION=dreamweave`) does not host or
-stream game data: it reads only files the player supplies, or downloads themselves from the community
-archive after agreeing to. A build of this repository without that setting is upstream webAC's
+stream the game's data files: it reads only files the player supplies, or downloads themselves from the
+community archive after agreeing to. The one exception is the character creator's preview: DreamWeave's
+server hosts the small set of character models, clothing and textures that the creator shows, so new
+players can see their character while the game files download. It contains no world data. A build of this repository without that setting is upstream webAC's
 behaviour, including streaming DATs from webAC's host.
 
 This repository, like webAC, includes a small set of website images derived from game textures

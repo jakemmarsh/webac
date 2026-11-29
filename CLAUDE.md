@@ -12,6 +12,12 @@ Read `NOTICE.md` for what this fork is and is not.
 - DreamWeave never hosts, streams or bundles the game's dat files, and never uses webAC's dat CDN. Players
   either download the community archive from mega.nz in their own browser after consenting, or pick their
   own files. No dat or game-file request before that consent.
+- One owner-approved exception (2026-11-29): the character-creation preview set. DreamWeave hosts, on its
+  own server and outside git, only the portal.dat entries the character creator's paper doll reads
+  (heritage and body setups, starter clothing, hair, face and skin palettes and their textures), built by
+  the chargen set tool from the pinned portal.dat. The client fetches each piece on demand while the
+  player uses the creator. No world data (cell.dat, landblocks, environments, regions, sounds) and no
+  other portal.dat entry is ever hosted, and the set is never committed to this repository.
 - No automation in the DreamWeave edition (no agent/MCP, routines, plugins, pairing).
   `isDreamWeave()` in `packages/renderer/src/dreamweave/edition.ts` is only the edition predicate; the
   automation switch is `automationAllowed()` in the same file, and it is always false for DreamWeave. Any new
