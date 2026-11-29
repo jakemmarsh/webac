@@ -141,7 +141,8 @@ import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { automationAllowed, isDreamWeave, setEdition } from './dreamweave/edition.js';
 import { connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent } from './dreamweave/automationEntry.js';
-import { loadDirectoryFor } from './dreamweave/world.js';
+import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
+import { returnFilesReady, returnHideBanner, returnLauncherShown, returnLoginAccepted, returnLoginFailed, returnPrefillAccount, returnRefreshBanner, returnTakeAutoLogin } from './dreamweave/return/wiring.js';
 import { AgentApi, agentApiEnabled, agentStopMovingNeeded, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
 import { createHostAttack } from './agent/hostAttack.js';
 import { withPublicDescription, type AgentAppraisal, type PublicDescription } from './agent/itemRecord.js';
@@ -199,7 +200,7 @@ import { exposeDebugGlobal, readDebugGlobal, debugBag, debugGlobalsEnabled } fro
 import { resolveUrlLogin, resolveUrlWorld, withoutUrlWorld } from './launcher/urlLogin.js';
 import { urlOverridesEnabled } from './config/urlOverrides.js';
 import { MatrixInvariant, matrixInvariantRequested } from './scene/MatrixInvariant.js';
-import { accountBootLoginText, bridgeHttpOrigin, bridgeUrlWithServer, loginFailureText, perIpCharacterLimit, type World } from './launcher/worldDirectory.js';
+import { accountBootLoginText, bridgeHttpOrigin, bridgeUrlWithServer, connectUrlFor, loginFailureText, perIpCharacterLimit, type World } from './launcher/worldDirectory.js';
 import { charselWorldName, eraSwitchFor, eraSwitchLogin, launcherEraTarget, launcherLogin, resumableEraSwitch, type LauncherEnter, type LauncherLogin } from './launcher/launcherLogin.js';
 import { EOR_ERA_ID, eraProfile, type DatRole, type EraProfile } from './era/EraProfiles.js';
 import { eraClientRules, unsupportedFeatures, correctedOptionsWord, type EraFeature, type EraClientRules } from './era/EraFeatures.js';
@@ -1599,6 +1600,8 @@ async function main() {
   // DreamWeave fork: the player's game files must be on disk (state.json, never file presence) before the patch check.
   // Step 8: with the edition's catalog URL, the character creator is offered there too (dreamweave/onboarding/entry.ts).
   if (isDreamWeave()) await (await import('./dreamweave/files/bootEntry.js')).dreamweaveBootGate({ runtimeConfig });
+  // F5: the gate resolves only once the files are ready; read the stored account for a one-click return (no-op outside DreamWeave; dreamweave/return/wiring.ts).
+  await returnFilesReady();
   preworldReporter.bootStage('patch_check');
   // ── CORE.17.k.b.b.a.a.a — gmDataPatchUI's two meters ──────────────
   // The ctor: SetConnectLevel(0.0) → "Connect progress" at 0; the patch
@@ -6190,6 +6193,7 @@ async function main() {
     gameplayUi.enter();
     gameLoop.start();
     gameStarted = true;
+    returnHideBanner(); // DreamWeave F5: the claim banner is for the launcher and character select
     preworldReporter?.enteredWorld();
     // SWEEP1999.commands (HC-11) — the 1999 client prints its version string as the first chat
     // line on entering the world (ClientMode_RunTransition @ 0x4d08a0); end of retail prints none.
@@ -8687,11 +8691,20 @@ async function main() {
   };
 
   const runLauncher = async (): Promise<void> => {
+    // DreamWeave F5: a stored login (files ready + a record) goes straight to the connect, no typing. Once per page load.
+    const stored = returnTakeAutoLogin();
+    if (stored) {
+      const world = dreamweaveWorld();
+      useLauncherLogin(launcherLogin(activeEra, { world, account: stored.username, password: stored.password, connectUrl: connectUrlFor(bridgeUrl, world) }));
+      returnRefreshBanner();
+      return;
+    }
+    returnLauncherShown();
     for (;;) {
       launcherActive = true;
       const choice = await gameUI.showLauncher({
         bridgeUrl,
-        prefillAccount: aceAccount || urlLogin.prefillAccount,
+        prefillAccount: returnPrefillAccount() ?? (aceAccount || urlLogin.prefillAccount),
         loadDirectory: () => loadDirectoryFor(bridgeUrl), // DreamWeave fork: one world in that edition
         // BUG.world-list-unreachable — the bridge never saw these requests, so report through the web origin.
         onWorldListFailed: (f) => {
@@ -9402,6 +9415,9 @@ async function main() {
     // text, e.g. "Player already logged on" naming this browser's other tab.)
     // UX.gdl-silent-login-hint — a timeout of a login a GDL / GDLE world left unanswered with no tab of
     // this browser holding the account: the next step names the account online elsewhere.
+    // DreamWeave F5: a stored login refused for its credentials (GDL-style NetErrors; ACE's wrong-password boot is onAccountBoot).
+    const storedLoginRefusal = gameStarted ? null : returnLoginFailed({ kind: 'netError', token: notice.token });
+    if (storedLoginRefusal !== null) { returnToLauncher(storedLoginRefusal.message); return; }
     const text = textOverride ?? loginFailureText(notice, launcherWorld, gameStarted, aceAccount, activeEra.id,
       { silentUnansweredNoTab: loginHolderWait.silentUnansweredNoTab });
     if (connectionFailureRecovery({ inWorld: gameStarted, launcherLogin: !urlLogin.autoLogin }) === 'launcher') {
@@ -13603,6 +13619,9 @@ async function main() {
         // name-taken / saved-password hint (accountBootLoginText).
         const text = accountBootLoginText(data.reason, launcherWorld, gameStarted);
         console.warn(`[AC] AccountBoot: ${text}`);
+        // DreamWeave F5: the stored login's password no longer works -> the launcher with the account name filled in and one plain message.
+        const storedLoginRefusal = gameStarted ? null : returnLoginFailed({ kind: 'boot', reason: data.reason });
+        if (storedLoginRefusal !== null) { returnToLauncher(storedLoginRefusal.message); return; }
         // RELEASE.preworld-outcomes — a closed code for the reason, never its text.
         if (!gameStarted) preworldReporter?.accountBoot(data.reason);
         // From the world: the Disconnected screen; before it, the OK dialog
@@ -19413,6 +19432,7 @@ async function main() {
           // Same for the post-logoff CharacterList (Session.cs:272).
           if (launcherActive) break;
           aceCharList = parseCharacterList(event.data as Uint8Array);
+          returnLoginAccepted(aceAccount, acePassword); // DreamWeave F5: a typed login that follows a refused stored one refreshes the stored password
           // UX.chargen-resume — the AC1999 server sends every login's list twice (a sequence probe after
           // its news, SessionLiveness.characterListRole): a repeat over chargen keeps chargen.
           const listRole = characterListRole(sessionLiveness.isLive, gameUI.ui.currentScreen ?? null);
