@@ -27,7 +27,8 @@ import { ChargenSetFetcher, type FetchFn } from './fetcher.js';
 import { PreviewFigures, type CharacterLook, type LookOwner } from './figure.js';
 import { createPreviewEffects, type PreviewEffects } from './effects.js';
 import { figureSwatchData, resolveSwatches, type SwatchRef } from './swatches.js';
-import { PreviewController, type AppearanceDelta, type ControllerEnv, type PreviewStatus, type ShownFigure, type StatusListener } from './controller.js';
+import { PreviewController, type AppearanceDelta, type ControllerEnv, type LookOptions, type PreviewStatus, type ShownFigure, type StatusListener } from './controller.js';
+import type { LocalPortalLike } from './localPortal.js';
 
 /** The effects-only frame cap: ~30 fps (two 60 Hz frames, with slack for frame timing jitter). */
 export const EFFECTS_FRAME_MS = 1000 / 30 - 2;
@@ -125,8 +126,14 @@ export interface LookPreview extends PreviewBase {
   /**
    * Show a character's summary `look` (contract v1, as received) for its heritage + sex (the summary's
    * character fields). Pieces the set lacks fall back to the base figure ('partial'); null draws the default figure.
+   * `{ useLocal: true }` first reads those pieces from the player's own portal.dat (only with `localPortal` given).
    */
-  setLook(look: CharacterLook | null, owner: LookOwner): Promise<void>;
+  setLook(look: CharacterLook | null, owner: LookOwner, opts?: LookOptions): Promise<void>;
+}
+
+export interface LookPreviewOptions extends PreviewOptions {
+  /** The player's own portal.dat (localPortal.ts createLocalPortal). The select doll only; absent = hosted set only. */
+  localPortal?: LocalPortalLike | null;
 }
 
 /** One zoom notch, as a fraction of the full-body -> face travel. */
@@ -203,9 +210,9 @@ class PreviewView {
   /** Set when there is no WebGL: the kit is inert and reports 'unavailable'. */
   readonly fatal: string | null;
 
-  constructor(private readonly canvas: HTMLCanvasElement, opts: PreviewOptions) {
+  constructor(private readonly canvas: HTMLCanvasElement, opts: PreviewOptions, local: LocalPortalLike | null = null) {
     this.fetcher = opts.fetcher ?? new ChargenSetFetcher({ baseUrl: opts.baseUrl, fetch: opts.fetch });
-    this.figures = new PreviewFigures(this.fetcher);
+    this.figures = new PreviewFigures(this.fetcher, { local, setTimer: opts.env?.setTimer, clearTimer: opts.env?.clearTimer });
     const show = (f: ShownFigure): void => this.showFigure(f);
     // The figure release keeps what the effects draw (their sprite textures): effects.ts liveRoots.
     const liveExtras = () => this.effects.liveRoots();
@@ -497,9 +504,9 @@ export function createCharacterPreview(canvas: HTMLCanvasElement, opts: PreviewO
 }
 
 /** A character from a server look snapshot (the character-select screen). Without WebGL it is inert ('unavailable'). */
-export function createLookPreview(canvas: HTMLCanvasElement, opts: PreviewOptions = {}): LookPreview {
-  const v = new PreviewView(canvas, opts);
-  return { ...base(v), setLook: (look, owner) => (v.fatal ? Promise.resolve() : v.controller.setLook(look, owner)) };
+export function createLookPreview(canvas: HTMLCanvasElement, opts: LookPreviewOptions = {}): LookPreview {
+  const v = new PreviewView(canvas, opts, opts.localPortal ?? null);
+  return { ...base(v), setLook: (look, owner, o) => (v.fatal ? Promise.resolve() : v.controller.setLook(look, owner, o)) };
 }
 
-export type { PreviewStatus, AppearanceDelta, CharacterLook, LookOwner };
+export type { PreviewStatus, AppearanceDelta, CharacterLook, LookOwner, LookOptions };

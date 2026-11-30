@@ -15,7 +15,7 @@
  * pieces are dropped (the base figure shows through) and reported.
  */
 import type * as THREE from 'three';
-import { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
+import { DatDatabase, type DatResidentSource } from '@ac/dat-parser/DatDatabase.js';
 import type { SexCG } from '@ac/dat-parser/file-types/CharacterGenerator.js';
 import type { AppearanceInfo, Gender, Heritage } from '@ac/shared';
 import { TextureManager } from '../../../models/TextureManager.js';
@@ -33,6 +33,7 @@ import { loadChargenDidMapper, resolveChargenAnimationDids } from '../../../ui/C
 import { chargenSetupId } from '../../../ui/BarberModel.js';
 import type { ChargenPack } from '../../chargenSet/format.js';
 import type { ChargenSetFetcher, ResidentMiss } from './fetcher.js';
+import type { LocalPortalLike } from './localPortal.js';
 
 /**
  * A character's `look`, exactly as the server's character summaries carry it
@@ -156,6 +157,55 @@ export interface PreparedLook {
   dropped: number;
   /** Big files fetched for it. */
   fetched: number[];
+  /** Roots the player's own portal.dat supplied (empty without a local source). */
+  local?: number[];
+}
+
+/** How long a look waits for the local source before drawing without it (on top of its own timeout). */
+export const LOCAL_LOOK_WAIT_MS = 6_000;
+
+/** The figure stack's options beyond the fetcher. */
+export interface PreviewFiguresOptions {
+  /** The player's own portal.dat (localPortal.ts): the select doll only. Absent = hosted set only. */
+  local?: LocalPortalLike | null;
+  /** The local wait cap (default LOCAL_LOOK_WAIT_MS) and its timers (tests). */
+  localWaitMs?: number;
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (h: unknown) => void;
+}
+
+const NO_ROOTS: ReadonlySet<number> = new Set();
+
+/**
+ * The hosted resident source with the local overlay under it: a read takes the hosted file when it is resident,
+ * else the local one, else goes to the hosted source (which records the miss, as before). Existence and listing are
+ * the union. Hosted never holds a local file. While `enabled()` is false the overlay is not there at all (a look
+ * drawn hosted-only, e.g. the retry after a local build failed).
+ */
+export function layeredSource(hosted: DatResidentSource, isHostedResident: (id: number) => boolean, local: LocalPortalLike, enabled: () => boolean = () => true): DatResidentSource {
+  const all = (): Set<number> => { const s = new Set<number>(hosted.listIds()); if (enabled()) for (const id of local.ids()) s.add(id >>> 0); return s; };
+  return {
+    kind: 'resident',
+    header: hosted.header,
+    get(fileId: number): ArrayBuffer | null {
+      const id = fileId >>> 0;
+      if (enabled() && !isHostedResident(id)) {
+        const b = local.peek(id);
+        if (b) return b.slice().buffer as ArrayBuffer;
+      }
+      return hosted.get(id);
+    },
+    has: (fileId: number) => hosted.has(fileId) || (enabled() && local.has(fileId)),
+    listIds(typePrefix?: number): number[] {
+      const ids = [...all()];
+      return typePrefix === undefined ? ids : ids.filter((id) => ((id >>> 24) & 0xff) === typePrefix);
+    },
+    get count(): number { return all().size; },
+    sizeOf(fileId: number): number {
+      const s = hosted.sizeOf(fileId);
+      return s >= 0 || !enabled() ? s : local.peek(fileId)?.byteLength ?? -1;
+    },
+  };
 }
 
 /** The renderer stack over one resident DAT, and the fetch-then-build steps. */
@@ -171,8 +221,26 @@ export class PreviewFigures {
   /** The sources the id functions read (the builder's, plus the chargen view's animations, as the set tool's chargenSources). */
   readonly sources: ChargenPrefetchSources;
 
-  constructor(readonly fetcher: ChargenSetFetcher) {
-    this.db = new DatDatabase(fetcher.resident.source());
+  /** The player's own portal.dat (select doll only), or null. */
+  readonly local: LocalPortalLike | null;
+  private readonly localWaitMs: number;
+  private readonly setTimer: (fn: () => void, ms: number) => unknown;
+  private readonly clearTimer: (h: unknown) => void;
+  /**
+   * The overlay is read only (a) inside one synchronous step of a look that took local pieces (its setup's parts in
+   * prepare, its build), and (b) for the figure on screen when that is such a look (its DefaultScript plays later).
+   * Never a flag a slower, superseded request can flip under a newer one.
+   */
+  private buildLocal = false;
+  private shownLocal = false;
+
+  constructor(readonly fetcher: ChargenSetFetcher, opts: PreviewFiguresOptions = {}) {
+    this.local = opts.local ?? null;
+    this.localWaitMs = opts.localWaitMs ?? LOCAL_LOOK_WAIT_MS;
+    this.setTimer = opts.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
+    this.clearTimer = opts.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
+    const hosted = fetcher.resident.source();
+    this.db = new DatDatabase(this.local ? layeredSource(hosted, (id) => fetcher.resident.has(id), this.local, () => this.buildLocal || this.shownLocal) : hosted);
     this.textures = new TextureManager(this.db);
     this.materials = new MaterialFactory(this.db, this.textures);
     this.models = new ModelRenderer(this.db, this.materials);
@@ -228,27 +296,94 @@ export class PreviewFigures {
     return settle(group, this.fetcher.resident.takeMisses());
   }
 
-  /** Fetch the look's pieces the set carries, and drop the ones it does not. */
-  async prepareLook(look: CharacterLook, owner: LookOwner): Promise<PreparedLook> {
+  /**
+   * Fetch the look's pieces the set carries, and drop the ones it does not. With `useLocal` (the select doll, once the
+   * player's game files are ready) the pieces the set lacks are first read from the player's own portal.dat; any
+   * failure there only means fewer local pieces (the hosted figure), never a failed look: a local piece that does
+   * not even decode here (a damaged or other-version file) prepares the look again hosted-only. `signal`: the caller
+   * gave up (a newer look), so a local read still queued is skipped.
+   */
+  async prepareLook(look: CharacterLook, owner: LookOwner, useLocal = false, signal?: AbortSignal): Promise<PreparedLook> {
     const pack: ChargenPack = await this.fetcher.pack(owner.heritage, owner.gender);
     const inSet = (id: number): boolean => !!pack.index.files[String(id >>> 0)] || this.fetcher.resident.has(id);
-    // A setup the set does not carry (a non-starter form) gives way to the heritage + sex's own base setup.
-    const kept = filterLook(look, inSet, this.sex(owner.heritage, owner.gender)?.setupId ?? 0);
+    let localOk: ReadonlySet<number> = NO_ROOTS;
+    if (useLocal && this.local) {
+      // A locally supplied setup's parts are in its own closure, so the look's own ids are the roots.
+      const missing = lookRoots(look, () => null).filter((id) => !inSet(id));
+      if (missing.length) localOk = await this.localRoots(missing, signal);
+    }
+    if (localOk.size === 0) return this.prepareKept(look, owner, pack, inSet, NO_ROOTS);
+    try {
+      return await this.prepareKept(look, owner, pack, inSet, localOk);
+    } catch {
+      return this.prepareKept(look, owner, pack, inSet, NO_ROOTS);
+    }
+  }
+
+  /** prepareLook's second half: drop what neither source has, fetch the rest from the set. */
+  private async prepareKept(look: CharacterLook, owner: LookOwner, pack: ChargenPack, inSet: (id: number) => boolean, localOk: ReadonlySet<number>): Promise<PreparedLook> {
+    const local = this.local;
+    const available = (id: number): boolean => inSet(id) || (localOk.has(id >>> 0) && !!local?.has(id));
+    // A setup neither source carries (a non-starter form) gives way to the heritage + sex's own base setup.
+    const kept = filterLook(look, available, this.sex(owner.heritage, owner.gender)?.setupId ?? 0);
+    // Through the layered DAT, so a local setup's parts are expanded too (local ids are skipped by the fetch).
     const parts = (id: number) => this.setups.loadSetupModel(id)?.parts ?? null;
-    const { fetched } = await this.fetcher.ensureIn(pack, lookRoots(kept.look, parts));
+    const roots = this.withLocalReads(localOk.size > 0, () => lookRoots(kept.look, parts));
+    const { fetched } = await this.fetcher.ensureIn(pack, roots);
     // The base figure's animations, so the view can pose it.
     const anims = this.sources.chargenAnimations?.(owner.heritage) ?? [];
     const more = (await this.fetcher.ensureIn(pack, anims)).fetched;
-    return { look: kept.look, dropped: kept.dropped, fetched: [...fetched, ...more] };
+    return { look: kept.look, dropped: kept.dropped, fetched: [...fetched, ...more], local: [...localOk] };
   }
 
+  /** The local source's answer for `roots`, or none: a rejection, a throw or no answer within localWaitMs all mean none. */
+  private async localRoots(roots: number[], signal?: AbortSignal): Promise<ReadonlySet<number>> {
+    const local = this.local;
+    if (!local || signal?.aborted) return NO_ROOTS;
+    let timer: unknown = null;
+    // Our own give-up (the wait cap) or the caller's: the local source skips or stops the read.
+    const ask = new AbortController();
+    const onAbort = (): void => ask.abort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      const waited = new Promise<ReadonlySet<number>>((res) => {
+        timer = this.setTimer(() => { ask.abort(); res(NO_ROOTS); }, this.localWaitMs);
+        ask.signal.addEventListener('abort', () => res(NO_ROOTS), { once: true });
+      });
+      const asked = Promise.resolve().then(() => local.ensureRoots(roots, { signal: ask.signal }));
+      asked.catch(() => undefined);
+      const got = await Promise.race([asked, waited]);
+      return got instanceof Set ? got : NO_ROOTS;
+    } catch {
+      return NO_ROOTS;
+    } finally {
+      if (timer !== null) this.clearTimer(timer);
+      signal?.removeEventListener('abort', onAbort);
+    }
+  }
+
+  /** Whether the figure now on screen took pieces from the player's own portal.dat (the controller says, on show). */
+  setShownLocal(on: boolean): void { this.shownLocal = on; }
+
+  /** Whether a read now may come from the overlay (tests, probes). */
+  get readsLocal(): boolean { return this.buildLocal || this.shownLocal; }
+
   /** Build a (filtered) look now. */
-  buildLook(look: CharacterLook): BuiltFigure {
+  buildLook(look: CharacterLook, opts: { local?: boolean } = {}): BuiltFigure {
     this.fetcher.resident.takeMisses();
-    const o = buildAppearanceOverrides(lookAppearanceData(look), (id) => this.appearance.loadPaletteColors(id));
-    const group = this.setups.createSetupMeshWithOverrides(look.setup, PLACEMENT_RESTING, o.partChanges, o.perPartTextureOverrides, o.paletteColors);
-    if (group) group.name = 'player_character';
-    return settle(group, this.fetcher.resident.takeMisses());
+    // `local`: this look took pieces from the player's portal.dat, so this build (and only it) reads the overlay.
+    return this.withLocalReads(opts.local === true, () => {
+      const o = buildAppearanceOverrides(lookAppearanceData(look), (id) => this.appearance.loadPaletteColors(id));
+      const group = this.setups.createSetupMeshWithOverrides(look.setup, PLACEMENT_RESTING, o.partChanges, o.perPartTextureOverrides, o.paletteColors);
+      if (group) group.name = 'player_character';
+      return settle(group, this.fetcher.resident.takeMisses());
+    });
+  }
+
+  /** Run one synchronous step with the overlay readable (`on`) or not; the overlay is closed again after it. */
+  protected withLocalReads<T>(on: boolean, step: () => T): T {
+    this.buildLocal = on;
+    try { return step(); } finally { this.buildLocal = false; }
   }
 
   /**
@@ -264,8 +399,9 @@ export class PreviewFigures {
     return this.textures.sweep(res.textures);
   }
 
-  /** Free the GPU-side caches this stack created (materials, textures; textures leave the sampler registry). */
+  /** Free the GPU-side caches this stack created (materials, textures; textures leave the sampler registry) and the local files held. */
   dispose(): void {
+    try { this.local?.clear(); } catch { /* already gone */ }
     this.materials.clear();
     this.textures.clear();
     this.models.clear();

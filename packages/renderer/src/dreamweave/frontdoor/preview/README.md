@@ -11,6 +11,7 @@ fed piece by piece from the hosted character-creation set (`docs/chargen-set.md`
 | `figure.ts` | the renderer stack over a resident DAT, the build ids (the set tool's own id functions), the look snapshot path |
 | `effects.ts` | the figure's Setup DefaultScript (particle emitters: the Umbraen smoke body and head wisps), with the world's PhysicsScriptPlayer over the resident DAT |
 | `fetcher.ts` | pointer / pack / object fetches: verify, de-duplicate, cache, retry |
+| `localPortal.ts` | the select doll's second source: worn gear the set lacks, read in byte ranges from the player's own portal.dat in OPFS |
 | `intent.ts` | the 150 ms rest detector and the Save-Data / slow-connection policy |
 | `dev/` | a dev page with heritage, sex and option controls (see "Dev page" below) |
 
@@ -80,6 +81,21 @@ pack.
 - The set only carries starter pieces, so worn non-starter gear is dropped piece by piece: a missing part keeps
   the setup's own part, a missing texture keeps the part's surface, and a missing sub-palette leaves its range on
   the base palette. The status is then `partial`, and nothing is requested for the missing pieces.
+
+### Worn gear from the player's own files (select doll only)
+
+`createLookPreview(canvas, { localPortal: createLocalPortal() })` and `setLook(look, owner, { useLocal: true })`
+read the pieces the set lacks from the player's own `client_portal.dat` in OPFS (`dreamweave/dats/v1/`) before
+dropping them. The select screen passes `useLocal` only while its game files are `ready`, and redraws the look once
+when they become ready. Nothing is fetched: `localPortal.ts` reads byte ranges through `File.slice` (RangedDat: the
+B-tree nodes on the path to each id and each file's sector chain), walks each root's build closure (DatClosure), and
+keeps what it read in memory (capped at `LOCAL_PORTAL_CAP_BYTES`, oldest look first). The hosted store never holds a
+local file; the figure's DAT reads hosted first, then local.
+
+Every local failure is a smaller answer, never a failed look: no state.json, a portal.dat that is not complete or
+not the recorded size, the files' Web Lock held by another tab (it is taken shared and if-available, only for one
+read), a read failing partway, or no answer within `LOCAL_PORTAL_TIMEOUT_MS` (and `LOCAL_LOOK_WAIT_MS` on the figure
+side) all leave those pieces to the hosted fallback above. The creator's doll never reads local files.
 
 ### Memory
 

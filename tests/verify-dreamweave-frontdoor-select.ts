@@ -23,7 +23,7 @@ import { buildCards, pickSelection, slotsFull, stripLevel } from '../packages/re
 import { localSelectionMemory, type SelectionMemory } from '../packages/renderer/src/dreamweave/frontdoor/select/remember.js';
 import { createSelectView, type LookPreviewLike } from '../packages/renderer/src/dreamweave/frontdoor/select/selectView.js';
 import { parseSummariesJson, type CharacterLook, type CharacterSummaries } from '../packages/renderer/src/dreamweave/select/summaries.js';
-import type { LookOwner, PreviewStatus } from '../packages/renderer/src/dreamweave/frontdoor/preview/index.js';
+import type { LookOptions, LookOwner, PreviewStatus } from '../packages/renderer/src/dreamweave/frontdoor/preview/index.js';
 import type { FilesClientLike } from '../packages/renderer/src/dreamweave/frontdoor/filesFlow.js';
 import { resetEdition } from '../packages/renderer/src/dreamweave/edition.js';
 import { resetReturnWiring } from '../packages/renderer/src/dreamweave/return/wiring.js';
@@ -138,11 +138,13 @@ describe('remembering the last character', () => {
 
 class FakeLookPreview implements LookPreviewLike {
   looks: Array<{ look: CharacterLook | null; owner: LookOwner }> = [];
+  /** Each setLook's third argument, in call order (parallel to `looks`). */
+  lookOpts: Array<LookOptions | undefined> = [];
   rotations: number[] = [];
   listeners: Array<(s: PreviewStatus) => void> = [];
   offs = 0;
   disposed = 0;
-  setLook = async (look: CharacterLook | null, owner: LookOwner): Promise<void> => { this.looks.push({ look, owner }); };
+  setLook = async (look: CharacterLook | null, owner: LookOwner, opts?: LookOptions): Promise<void> => { this.looks.push({ look, owner }); this.lookOpts.push(opts); };
   rotate = (r: number): void => { this.rotations.push(r); };
   onStatus = (cb: (s: PreviewStatus) => void): (() => void) => { this.listeners.push(cb); return () => { this.offs++; }; };
   dispose = (): void => { this.disposed++; };
@@ -300,6 +302,102 @@ describe('the view: the live look preview', () => {
     r.card("Tal'mor").click();
     expect(p.looks).toHaveLength(2);
     expect(p.looks[1]).toEqual({ look: null, owner: { heritage: 2, gender: 2 } }); // no snapshot yet: the kit draws that heritage and sex's default
+  });
+
+  it('the player\'s own files: useLocal only once the files are ready; choose -> downloading -> ready redraws exactly once', async () => {
+    const r = await viewRig();
+    const p = r.previews[0];
+    const g = golden();
+    const withFiles = (files: FrontDoorState['files']): FrontDoorState => ({ ...stateOf(sessionOf()), files });
+    expect(p.lookOpts).toEqual([{ useLocal: false }]); // the initial state: files 'choose'
+    r.push(withFiles({ kind: 'choose', consent: true, error: null }));
+    r.push(withFiles({ kind: 'downloading', source: 'mega', pct: 10, bytesDone: 1, bytesTotal: 10, etaSeconds: null, rows: [] }));
+    r.push(withFiles({ kind: 'downloading', source: 'mega', pct: 90, bytesDone: 9, bytesTotal: 10, etaSeconds: 1, rows: [] }));
+    expect(p.looks).toHaveLength(1); // no redraw while the files are not ready
+    r.push(withFiles({ kind: 'ready', persistWarning: false }));
+    expect(p.looks).toHaveLength(2);
+    expect(p.looks[1]).toEqual({ look: g.characters[0].look, owner: { heritage: 1, gender: 1 } });
+    expect(p.lookOpts[1]).toEqual({ useLocal: true });
+    r.push(withFiles({ kind: 'ready', persistWarning: true }));
+    expect(p.looks).toHaveLength(2); // still ready: no second redraw
+    // A null look draws the default figure, which the set always carries: never local, and no redraw for it.
+    r.card("Tal'mor").click();
+    expect(p.lookOpts.at(-1)).toEqual({ useLocal: false });
+    const n = p.looks.length;
+    r.push(withFiles({ kind: 'choose', consent: false, error: null }));
+    r.push(withFiles({ kind: 'ready', persistWarning: false }));
+    expect(p.looks).toHaveLength(n);
+    // Back on Aerin with the files ready: local from the start.
+    r.card('Aerin Vale').click();
+    expect(p.lookOpts.at(-1)).toEqual({ useLocal: true });
+  });
+
+  describe('the gear line (worn gear waits for the game files)', () => {
+    const withFiles = (files: FrontDoorState['files']): FrontDoorState => ({ ...stateOf(sessionOf()), files });
+    const CHOOSE: FrontDoorState['files'] = { kind: 'choose', consent: false, error: null };
+    const DOWNLOADING: FrontDoorState['files'] = { kind: 'downloading', source: 'mega', pct: 40, bytesDone: 4, bytesTotal: 10, etaSeconds: 5, rows: [] };
+    const READY: FrontDoorState['files'] = { kind: 'ready', persistWarning: false };
+    const note = (r: Awaited<ReturnType<typeof viewRig>>) => r.q<HTMLElement>('.dwfs-gearnote');
+    const shown = (r: Awaited<ReturnType<typeof viewRig>>) => !note(r).hidden && r.win.getComputedStyle(note(r)).display !== 'none';
+
+    it('shown, with the owner\'s copy, for a partial figure while the files are not ready (choose, downloading)', async () => {
+      const r = await viewRig();
+      expect(note(r).textContent).toBe(C.gearNeedsFiles);
+      expect(C.gearNeedsFiles).toBe('Your gear appears here once your game files are ready.');
+      expect(shown(r)).toBe(false); // nothing reported yet
+      r.previews[0].emit({ state: 'partial', dropped: 2 });
+      expect(shown(r)).toBe(true);
+      expect(r.q('.dwfs-chip').hidden).toBe(true); // the line, not the warning chip
+      r.push(withFiles(DOWNLOADING));
+      expect(shown(r)).toBe(true);
+      r.push(withFiles(CHOOSE));
+      expect(shown(r)).toBe(true);
+    });
+
+    it('hidden for a partial figure once the files are ready (the local read was tried)', async () => {
+      const r = await viewRig();
+      r.push(withFiles(READY));
+      r.previews[0].emit({ state: 'partial', dropped: 2 });
+      expect(shown(r)).toBe(false);
+      r.push(withFiles(CHOOSE)); // files no longer ready: the line comes back with the same partial figure
+      r.previews[0].emit({ state: 'partial', dropped: 2 });
+      expect(shown(r)).toBe(true);
+      r.push(withFiles(READY));
+      expect(shown(r)).toBe(false);
+    });
+
+    it('hidden for ready, loading and unavailable (their own chips stay), and for the silhouette or no selection', async () => {
+      const r = await viewRig();
+      const p = r.previews[0];
+      p.emit({ state: 'ready' });
+      expect(shown(r)).toBe(false);
+      p.emit({ state: 'partial', dropped: 1 });
+      expect(shown(r)).toBe(true);
+      p.emit({ state: 'loading' });
+      expect(shown(r)).toBe(false);
+      expect(r.q('.dwfs-chip').textContent).toBe(C.previewLoading);
+      p.emit({ state: 'unavailable', reason: 'x' });
+      expect(shown(r)).toBe(false);
+      expect(r.q('.dwfs-chip').textContent).toBe(C.previewUnavailable);
+      p.emit({ state: 'partial', dropped: 1 });
+      r.card('Bryn Nameonly').click(); // no summary: the silhouette
+      expect(shown(r)).toBe(false);
+      r.push(stateOf(sessionOf({ characters: [slot(1, 'Gone', true)], summaries: null }))); // nobody to select
+      expect(shown(r)).toBe(false);
+    });
+
+    it('an unrelated store update does not touch the line', async () => {
+      const r = await viewRig();
+      r.previews[0].emit({ state: 'partial', dropped: 1 });
+      let flips = 0;
+      const obs = new r.win.MutationObserver((m: unknown[]) => { flips += m.length; });
+      obs.observe(note(r), { attributes: true, childList: true, characterData: true, subtree: true });
+      for (let i = 0; i < 3; i++) r.push(withFiles({ kind: 'downloading', source: 'mega', pct: 10 + i, bytesDone: i, bytesTotal: 10, etaSeconds: null, rows: [] }));
+      await tick();
+      expect(flips).toBe(0);
+      expect(shown(r)).toBe(true);
+      obs.disconnect();
+    });
   });
 
   it('a character with no summary gets the silhouette, not a body of a guessed heritage; the kit is never asked', async () => {

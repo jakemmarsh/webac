@@ -284,6 +284,8 @@ export const SELECT_COPY = {
   // Reuses the creator's wording for the same condition (the 3D view cannot start).
   previewUnavailable: 'The 3D preview isn\'t available here.',
   previewLoading: 'Loading the preview',
+  // Under the doll when worn gear fell back to the base figure and the player's own game files are not ready yet.
+  gearNeedsFiles: 'Your gear appears here once your game files are ready.',
   // TODO(owner copy): a character marked for deletion (greyed, cannot be played).
   beingDeleted: 'Being deleted',
   // TODO(owner copy): every character slot is taken, so Create is off.

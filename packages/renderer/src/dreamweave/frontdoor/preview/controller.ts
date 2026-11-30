@@ -44,6 +44,12 @@ export interface ShownFigure {
   objScale?: number;
 }
 
+/** How one look is drawn. */
+export interface LookOptions {
+  /** Read the pieces the hosted set lacks from the player's own portal.dat (the select doll, files ready). */
+  useLocal?: boolean;
+}
+
 export interface ControllerEnv extends IntentTimers {
   intentAllowed(): boolean;
 }
@@ -62,6 +68,8 @@ export class PreviewController {
   private readonly intent: IntentRest;
   private current: { heritage: number; gender: number; appearance: AppearanceInfo } | null = null;
   private spinner: unknown = null;
+  /** The latest look's local-read give-up (setLook aborts the previous one). */
+  private lookAbort: AbortController | null = null;
   /** Set by dispose(): nothing is fetched, built, shown or emitted after it. */
   private disposed = false;
   /** The figure on screen (null before the first complete one). */
@@ -119,10 +127,15 @@ export class PreviewController {
    * pieces the set lacks fall back to the base figure ('partial'). A null
    * look (no snapshot recorded yet) draws that heritage + sex's default figure.
    */
-  async setLook(look: CharacterLook | null, owner: LookOwner): Promise<void> {
+  async setLook(look: CharacterLook | null, owner: LookOwner, opts: LookOptions = {}): Promise<void> {
     if (this.disposed) return;
+    // A newer request gives up the previous look's local read (a queued one is then skipped).
+    this.lookAbort?.abort();
+    this.lookAbort = null;
     if (!look) {
       this.current = null;
+      // The default figure is the set's own: nothing it reads may come from the player's files.
+      this.figures.setShownLocal?.(false);
       const gen = this.begin();
       try {
         await this.figures.fetcher.pack(owner.heritage, owner.gender);
@@ -139,13 +152,28 @@ export class PreviewController {
     }
     this.current = null;
     const gen = this.begin();
+    const abort = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    this.lookAbort = abort;
     try {
-      const prepared = await this.figures.prepareLook(look, owner);
+      let prepared = await this.figures.prepareLook(look, owner, opts.useLocal === true, abort?.signal);
       if (!this.live(gen)) return;
-      const built = await this.buildWithRepair(gen, () => this.figures.buildLook(prepared.look), owner.heritage, owner.gender);
+      let built: BuiltFigure | null;
+      try {
+        const local = !!prepared.local?.length;
+        built = await this.buildWithRepair(gen, () => this.figures.buildLook(prepared.look, { local }), owner.heritage, owner.gender);
+        if (built && !built.group && local) throw new Error('the look has no buildable setup');
+      } catch (e) {
+        // A local piece that decodes but does not build (a damaged or other-version file): the hosted figure.
+        if (!prepared.local?.length) throw e;
+        prepared = await this.figures.prepareLook(look, owner, false);
+        if (!this.live(gen)) return;
+        built = await this.buildWithRepair(gen, () => this.figures.buildLook(prepared.look), owner.heritage, owner.gender);
+      }
       if (!this.live(gen) || !built) return;
       if (!built.group) { this.end(gen, { state: 'unavailable', reason: 'the look has no buildable setup' }); return; }
       const dropped = prepared.dropped + built.misses.length;
+      // Live (checked above, nothing awaited since): the shown figure's later reads (its DefaultScript) follow its source.
+      this.figures.setShownLocal?.(!!prepared.local?.length);
       this.present(gen, { group: built.group, heritage: owner.heritage, kind: 'look', setupId: prepared.look.setup, objScale: sexObjScale(this.figures.sex(owner.heritage, owner.gender)) }, dropped ? { state: 'partial', dropped } : { state: 'ready' });
     } catch (e) {
       this.end(gen, { state: 'unavailable', reason: errText(e) });
@@ -193,6 +221,8 @@ export class PreviewController {
     if (this.disposed) return;
     this.disposed = true;
     this.gen++;
+    this.lookAbort?.abort();
+    this.lookAbort = null;
     this.intent.leave();
     this.clearSpinner();
     this.listeners.clear();

@@ -52,6 +52,8 @@ ${R}[data-fit="fit"] .dwfd-main{flex:1 1 0;min-height:0;width:100%;box-sizing:bo
 .dwfs-bonus-sub{font-size:12px;color:#e8d9b0;margin-top:2px}
 .dwfs-chip{position:absolute;left:24px;bottom:68px;display:flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;background:rgba(12,21,38,.85);border:1px solid var(--dw-border-strong);font-size:13px;color:var(--dw-text-2);max-width:calc(100% - 48px)}
 .dwfs-chip[hidden]{display:none}
+.dwfs-gearnote{position:absolute;left:24px;bottom:72px;font-size:13px;color:var(--dw-text-4);max-width:calc(100% - 48px)}
+.dwfs-gearnote[hidden]{display:none}
 .dwfs-tools{position:absolute;bottom:14px;left:24px;display:flex;gap:8px}
 .dwfs-step{width:40px;height:40px;border-radius:10px;border:1px solid var(--dw-border-strong);background:var(--dw-surface-2);color:var(--dw-text);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0}
 .dwfs-step:hover{border-color:var(--dw-gold)}

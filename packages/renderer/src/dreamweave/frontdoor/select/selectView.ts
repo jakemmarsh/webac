@@ -15,14 +15,15 @@ import { fitCompact, fitMode } from '../creator/fit.js';
 import type { FrontDoorState } from '../state.js';
 import type { ViewHandle } from '../frontDoor.js';
 import type { CharacterLook } from '../../select/summaries.js';
-import type { LookOwner, PreviewStatus } from '../preview/index.js';
+import type { LookOptions, LookOwner, PreviewStatus } from '../preview/index.js';
 import { buildCards, pickSelection, slotsFull, type CardVm } from './model.js';
 import { installSelectStyle } from './css.js';
 import type { SelectionMemory } from './remember.js';
 
 /** The slice of the preview kit's LookPreview the view drives (a test passes a fake). */
 export interface LookPreviewLike {
-  setLook(look: CharacterLook | null, owner: LookOwner): Promise<void>;
+  /** `opts.useLocal`: the game files are ready, so pieces the hosted set lacks may come from the player's own portal.dat. */
+  setLook(look: CharacterLook | null, owner: LookOwner, opts?: LookOptions): Promise<void>;
   rotate(deltaRad: number): void;
   onStatus(cb: (s: PreviewStatus) => void): () => void;
   dispose(): void;
@@ -94,7 +95,7 @@ class SelectView {
   private createNote!: HTMLElement;
   private titleName!: HTMLElement; private titleSub!: HTMLElement;
   private bonusBox!: HTMLElement; private bonusValue!: HTMLElement;
-  private chipEl!: HTMLElement; private emptyEl!: HTMLElement;
+  private chipEl!: HTMLElement; private emptyEl!: HTMLElement; private gearNoteEl!: HTMLElement;
   private lastEl!: HTMLElement; private playBtn!: HTMLButtonElement;
   private filesLink!: HTMLButtonElement; private waitBox!: HTMLElement; private liveEl!: HTMLElement; private cancelBtn!: HTMLButtonElement;
   private cardEls = new Map<number, HTMLButtonElement>();
@@ -147,6 +148,8 @@ class SelectView {
     this.chipEl = h(d, 'div', 'dwfs-chip');
     this.chipEl.setAttribute('role', 'status');
     this.chipEl.hidden = true;
+    this.gearNoteEl = h(d, 'div', 'dwfs-gearnote', C.gearNeedsFiles);
+    this.gearNoteEl.hidden = true;
     this.emptyEl = h(d, 'div', 'dwfs-empty', C.nothingToPlay);
     this.emptyEl.hidden = true;
     const turn = (name: 'left' | 'right', label: string, dir: number): HTMLButtonElement => {
@@ -158,7 +161,7 @@ class SelectView {
       return b;
     };
     const tools = h(d, 'div', 'dwfs-tools', turn('left', C.turnLeft, 1), turn('right', C.turnRight, -1));
-    const doll = h(d, 'div', 'dwfs-doll', canvas, sil, title, this.bonusBox, this.chipEl, this.emptyEl, tools);
+    const doll = h(d, 'div', 'dwfs-doll', canvas, sil, title, this.bonusBox, this.chipEl, this.gearNoteEl, this.emptyEl, tools);
 
     this.lastEl = h(d, 'span', 'dwfs-last');
     this.playBtn = h(d, 'button', 'dwfs-play');
@@ -402,13 +405,16 @@ class SelectView {
     this.silhouette.style.display = c && !sum ? '' : 'none';
     if (!this.preview || !c || !sum) return;
     const owner = { heritage: sum.heritage, gender: sum.gender };
-    const key = JSON.stringify([c.guid, owner, sum.look]);
+    // Files becoming ready redraws a look once, now with the player's own portal.dat for the pieces the set lacks (a
+    // null look draws the default figure, which the set always carries).
+    const useLocal = this.state?.files.kind === 'ready' && sum.look !== null;
+    const key = JSON.stringify([c.guid, owner, sum.look, useLocal]);
     if (key === this.previewKey) return;
     this.previewKey = key;
     // At once: the kit's own 'loading' only follows after 150 ms. A kit that said it cannot run (no WebGL) says so once and
     // never again, so that stays.
     if (this.status?.state !== 'unavailable') this.status = { state: 'loading' };
-    void this.preview.setLook(sum.look, owner).catch(() => undefined);
+    void this.preview.setLook(sum.look, owner, { useLocal }).catch(() => undefined);
   }
 
   private renderChip(): void {
@@ -416,6 +422,18 @@ class SelectView {
     if (s?.state === 'loading') { this.chipEl.textContent = C.previewLoading; this.chipEl.hidden = false; }
     else if (s?.state === 'unavailable') { this.chipEl.textContent = C.previewUnavailable; this.chipEl.hidden = false; }
     else { this.chipEl.textContent = ''; this.chipEl.hidden = true; }
+    this.renderGearNote();
+  }
+
+  /**
+   * The quiet gear line: the shown look fell back to the base figure ('partial') and the game files are not ready,
+   * so the player's own portal.dat has not been read for it yet. Once the files are ready the doll redraws with them,
+   * so a 'partial' then is final and the line stays hidden. Only the hidden flag changes (no churn on other updates).
+   */
+  private renderGearNote(): void {
+    const c = this.current();
+    const show = this.status?.state === 'partial' && this.state?.files.kind !== 'ready' && !!c?.summary;
+    if (this.gearNoteEl.hidden === show) this.gearNoteEl.hidden = !show;
   }
 }
 

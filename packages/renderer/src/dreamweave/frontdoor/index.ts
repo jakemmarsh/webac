@@ -7,7 +7,7 @@ import { GameFilesClient, pickGameFiles } from '../files/GameFilesClient.js';
 import { forgetSignedInAccount, getAccount, saveSignedInAccount } from '../onboarding/accountStore.js';
 import { fetchCatalog } from '../onboarding/catalog.js';
 import { listCharactersHeadless } from '../onboarding/headlessSession.js';
-import { createCharacterPreview, createLookPreview } from './preview/index.js';
+import { createCharacterPreview, createLocalPortal, createLookPreview } from './preview/index.js';
 import { createForSession } from './creator/create.js';
 import { createFrontDoor, type FrontDoor, type FrontDoorDeps } from './frontDoor.js';
 import type { FilesClientLike } from './filesFlow.js';
@@ -61,8 +61,9 @@ export function mountFrontDoor(o: MountOptions): FrontDoor {
       create: (c, who) => createForSession(c, who, { server, bridgeUrl: o.bridgeUrl }),
       createPreview: (canvas) => createCharacterPreview(canvas, { baseUrl: chargenBaseUrl(o.chargenSetUrl) }),
     } : undefined),
-    // The select screen's doll needs the hosted set: offered whenever the creator is (same runtime config).
-    selectPreview: o.overrides?.selectPreview ?? (o.catalogUrl || o.chargenSetUrl ? (canvas) => createLookPreview(canvas, { baseUrl: chargenBaseUrl(o.chargenSetUrl) }) : undefined),
+    // The select screen's doll needs the hosted set: offered whenever the creator is (same runtime config). Only this
+    // doll also reads worn gear the set lacks from the player's own portal.dat, once their game files are ready.
+    selectPreview: o.overrides?.selectPreview ?? (o.catalogUrl || o.chargenSetUrl ? (canvas) => createLookPreview(canvas, { baseUrl: chargenBaseUrl(o.chargenSetUrl), localPortal: createLocalPortal() }) : undefined),
     selection: o.overrides?.selection,
     onPlay: o.onPlay,
     prefill: o.overrides?.prefill ?? (async () => {
