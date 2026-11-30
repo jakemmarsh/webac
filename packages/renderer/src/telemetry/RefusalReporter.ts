@@ -414,7 +414,7 @@ export class RefusalReporter {
     }
   }
 
-  /** online → retry; a hidden or leaving page sends its roll-ups by beacon. */
+  /** online → retry; a hidden page sends its roll-ups (keepalive fetch), a leaving one by beacon. */
   install(win: Pick<Window, 'addEventListener'>, doc: Pick<Document, 'addEventListener'> & { visibilityState?: string }): void {
     this.outbox.install(win);
     win.addEventListener('pagehide', () => { this.flush(); this.outbox.retry(true); });

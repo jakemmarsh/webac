@@ -35,7 +35,7 @@
  * a machine that froze the worker in pieces under 40 s read a live session as
  * link_dead on the first tick after it woke.
  */
-import type { LinkSample } from '@ac/network';
+import { closeFollowsOwnStall, type LinkSample } from '@ac/network';
 import { linkDeadCause, linkSampleIsDead } from '../ui/ConnectionNotices.js';
 
 /** How often the page samples the link: the Link Indicator's own cadence (its model re-evaluates every 4 s). */
@@ -101,12 +101,17 @@ export class LinkCheck {
  * socket is not connected, or the link check's own test finds it silent past
  * DISCONNECT_TIME (the check may not have ticked since the page woke from a
  * frozen background tab, or not be running on this screen). null when live.
+ *
+ * BUG.sleep-close-before-linkcheck — a socket that is gone is 'client_suspended'
+ * when it ended across the receiving thread's own stop (the connection's sample
+ * keeps that stop once the session ended; closeFollowsOwnStall, as the
+ * connection labels its own 'disconnected'), else 'link_dead'.
  */
 export function deadSessionCause(connection: {
   readonly isConnected: boolean;
   getLinkStatus(): LinkSample;
 }): LinkDeadCause | null {
-  if (!connection.isConnected) return 'link_dead';
+  if (!connection.isConnected) return closeFollowsOwnStall(connection.getLinkStatus().stall) ? 'client_suspended' : 'link_dead';
   const sample = connection.getLinkStatus();
   return sample.connected && linkSampleIsDead(sample) ? linkDeadCause(sample) : null;
 }

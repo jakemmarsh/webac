@@ -12,6 +12,7 @@ import {
   WEB_REPORT_PATH, type WebReport,
 } from '../packages/renderer/src/telemetry/WebReport';
 import { WorldDirectoryError, loadWorldDirectory } from '../packages/renderer/src/launcher/worldDirectory';
+import { TelemetryOutbox } from '../packages/renderer/src/telemetry/TelemetryOutbox';
 import worker, { MAX_REPORT_BYTES, REPORT_PATH, validateReport } from '../deploy/web/cloudflare/report-worker.mjs';
 
 const BRIDGE = 'wss://bridge.playwebac.com/';
@@ -76,33 +77,48 @@ describe('where reports go (the origin gate)', () => {
 
   const report = buildWebReport(worldListFailedReport({ attempts: 3, elapsedMs: 7000, error: new WorldDirectoryError('healthz', new TypeError('Failed to fetch')) }, BRIDGE, 'b'), CHROME_NAV);
 
-  it('sendBeacon first, with the JSON body', async () => {
-    const beacons: Array<[string, Blob]> = [];
-    const fetchSpy = vi.fn();
-    expect(sendWebReport(report, 'https://playwebac.com/', { sendBeacon: (u, d) => { beacons.push([u, d]); return true; }, fetch: fetchSpy })).toBe(true);
-    expect(beacons.map(b => b[0])).toEqual(['https://playwebac.com/__webac/report']);
-    expect(JSON.parse(await beacons[0][1].text())).toEqual(report);
-    expect(fetchSpy).not.toHaveBeenCalled();
+  /** An outbox over a fake network (BUG.hidden-offline-telemetry-lost: reports go through TelemetryOutbox). */
+  function outbox(up = true) {
+    const net = { up };
+    const sent: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const box = new TelemetryOutbox((url, body) => {
+      if (!net.up) return Promise.reject(new TypeError('Failed to fetch'));
+      sent.push({ url, body: JSON.parse(body) as Record<string, unknown> });
+      return Promise.resolve();
+    }, () => clock.t, true);
+    return { net, sent, box };
+  }
+  const clock = { t: 0 };
+  const flush = () => new Promise<void>(r => setTimeout(r, 0));
+
+  it('posts the JSON body to the page origin through the outbox, with an event id', async () => {
+    const o = outbox();
+    expect(sendWebReport(report, 'https://playwebac.com/', o.box)).toBe(true);
+    await flush();
+    expect(o.sent).toEqual([{ url: 'https://playwebac.com/__webac/report', body: { ...report, eid: expect.stringMatching(/^[0-9a-f]{12}$/) } }]);
   });
 
-  it('fetch keepalive when the beacon is refused or missing', () => {
-    const calls: Array<[string, RequestInit]> = [];
-    const f = async (u: string, i: RequestInit) => { calls.push([u, i]); return new Response(null, { status: 204 }); };
-    expect(sendWebReport(report, 'https://next.playwebac.com/', { sendBeacon: () => false, fetch: f })).toBe(true);
-    expect(sendWebReport(report, 'https://next.playwebac.com/', { fetch: f })).toBe(true);
-    expect(calls.length).toBe(2);
-    expect(calls[0][0]).toBe('https://next.playwebac.com/__webac/report');
-    expect(calls[0][1]).toMatchObject({ method: 'POST', keepalive: true });
-    expect(JSON.parse(String(calls[0][1].body))).toEqual(report);
+  it('a report the network refused waits and goes again with the same eid and its lateMs (the failure it reports is often the network)', async () => {
+    const o = outbox(false);
+    clock.t = 1000;
+    expect(sendWebReport(report, 'https://next.playwebac.com/', o.box)).toBe(true);
+    await flush();
+    expect(o.box.pending).toBe(1);
+    o.net.up = true;
+    clock.t = 9000;
+    o.box.retry(true);
+    await flush();
+    expect(o.sent).toHaveLength(1);
+    expect(o.sent[0].body).toMatchObject({ ...report, lateMs: 8000 });
+    // The Worker logs the id and lateness, so a repeat is told from a second report.
+    expect(validateReport(o.sent[0].body)).toMatchObject({ eid: o.sent[0].body.eid, lateMs: 8000 });
   });
 
-  it('local dev sends nothing (no 404 spam); a throwing transport never throws', () => {
-    const beacon = vi.fn(() => true);
-    const f = vi.fn(async () => new Response(null));
-    expect(sendWebReport(report, 'http://localhost:5173/', { sendBeacon: beacon, fetch: f })).toBe(false);
-    expect(beacon).not.toHaveBeenCalled();
-    expect(f).not.toHaveBeenCalled();
-    expect(sendWebReport(report, 'https://playwebac.com/', { sendBeacon: () => { throw new Error('x'); }, fetch: () => { throw new Error('y'); } })).toBe(false);
+  it('local dev sends nothing (no 404 spam); a throwing outbox never throws', () => {
+    const o = outbox();
+    expect(sendWebReport(report, 'http://localhost:5173/', o.box)).toBe(false);
+    expect(o.sent).toEqual([]);
+    expect(sendWebReport(report, 'https://playwebac.com/', { retry: () => {}, post: () => { throw new Error('y'); } })).toBe(false);
   });
 });
 
@@ -116,7 +132,7 @@ describe('the report Worker (deploy/web/cloudflare/report-worker.mjs)', () => {
   const reportBody = JSON.stringify({
     kind: 'world_list_failed', build: 'abc', attempts: 3, elapsedMs: 7000, failedStep: 'healthz', errorName: 'TypeError',
     errorMessage: 'Failed to fetch', online: true, bridgeHost: 'bridge.playwebac.com', ua: 'Chromium/141', lang: 'en-US',
-    trace: '0123456789abcdef', bid: '0a1b2c3d', account: 'should-never-be-logged',
+    trace: '0123456789abcdef', bid: '0a1b2c3d', eid: '0123456789ab', lateMs: 4200, account: 'should-never-be-logged',
   });
   function post(body: string, headers: Record<string, string> = {}) {
     const req = new Request(`https://playwebac.com${REPORT_PATH}`, { method: 'POST', body, headers: { 'content-type': 'text/plain', 'cf-connecting-ip': '203.0.113.9', ...headers } });
@@ -135,7 +151,7 @@ describe('the report Worker (deploy/web/cloudflare/report-worker.mjs)', () => {
     expect(line).toEqual({
       event: 'web_report', kind: 'world_list_failed', build: 'abc', attempts: 3, elapsedMs: 7000, failedStep: 'healthz',
       errorName: 'TypeError', errorMessage: 'Failed to fetch', online: true, bridgeHost: 'bridge.playwebac.com', ua: 'Chromium/141', lang: 'en-US',
-      trace: '0123456789abcdef', bid: '0a1b2c3d',
+      trace: '0123456789abcdef', bid: '0a1b2c3d', eid: '0123456789ab', lateMs: 4200,
       cf: { country: 'US', asn: 7922, colo: 'ORD' }, ip: '203.0.113.9',
     });
     expect(JSON.stringify(line)).not.toContain('should-never-be-logged');

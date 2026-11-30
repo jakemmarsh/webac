@@ -333,9 +333,12 @@ describe('OBS.upgrade-aborted: the bridge bounds connect_failed openMs / hidden'
     expect('openMs' in sanitizeClientPreworld({ ...base, openMs: Number.NaN })!).toBe(false);
     expect('openMs' in sanitizeClientPreworld({ ...base, openMs: '400' })!).toBe(false);
   });
-  it('only on connect_failed', () => {
+  it('openMs only on connect_failed; hidden on connect_failed and (BUG.sleep-close-before-linkcheck) dropped', () => {
     const ev = sanitizeClientPreworld({ outcome: 'dropped', openMs: 400, hidden: true })!;
     expect('openMs' in ev).toBe(false);
-    expect('hidden' in ev).toBe(false);
+    expect(ev.hidden).toBe(true);
+    const other = sanitizeClientPreworld({ outcome: 'char_list', openMs: 400, hidden: true })!;
+    expect('openMs' in other).toBe(false);
+    expect('hidden' in other).toBe(false);
   });
 });

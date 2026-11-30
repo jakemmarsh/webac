@@ -46,6 +46,10 @@ export function validateReport(body) {
     // OBS.client-error-identity — the page's random trace and the browser profile's random id, as the bridge's client_preworld lines carry them.
     trace: typeof body.trace === 'string' && /^[a-z0-9]{8,32}$/.test(body.trace) ? body.trace : null,
     bid: typeof body.bid === 'string' && /^[0-9a-f]{8}$/.test(body.bid) ? body.bid : null,
+    // BUG.hidden-offline-telemetry-lost — the page's outbox (TelemetryOutbox) resends a refused report
+    // with the same event id and how late it went; a repeated eid in the log is one report.
+    eid: typeof body.eid === 'string' && /^[a-z0-9]{8,32}$/.test(body.eid) ? body.eid : null,
+    lateMs: int(body.lateMs, 86_400_000),
   };
 }
 

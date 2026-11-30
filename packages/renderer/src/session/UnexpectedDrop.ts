@@ -41,7 +41,9 @@ export function silentReloginDrop(endCause: string | null | undefined, era: { re
 
 /**
  * BUG.sleep-darkwake-resume-loop — the session ended because our own thread
- * stopped ('client_suspended': the machine slept): its resume waits while the
+ * stopped ('client_suspended': the machine slept; found by a silence check, or
+ * BUG.sleep-close-before-linkcheck a socket close handed over on waking,
+ * @ac/network closeFollowsOwnStall): its resume waits while the
  * tab is hidden (SessionLifecycle.holdWhileHidden, ResumeRunner), so a
  * sleeping laptop's dark wakes don't log the character in unattended. Every
  * other cause resumes as before, hidden or not: a socket close (a network
@@ -291,9 +293,14 @@ export class PageHideClose {
  * session socket that closed under us (endCause 'socket_closed', not our close), with the socket's
  * close code (ClientConnection.handleSocketEnded and Connection1999.ended both put it on the event)
  * so a visible page holds a 1001 (BUG.visible-close-1001-read-as-drop).
+ *
+ * BUG.sleep-close-before-linkcheck — a socket close across our own thread's stop
+ * comes as 'client_suspended' with its close code: still the socket closing under
+ * the page, so it is held the same way (a pagehide right after still wins).
  */
 export function pageHideCloseOpts(event: SessionEndEvent & { endCause?: string; closeCode?: number }): { socketDrop: boolean; closeCode?: number } {
-  const socketDrop = event.endCause === 'socket_closed' && sessionDropped(event);
+  const socketClose = event.endCause === 'socket_closed' || (event.endCause === 'client_suspended' && typeof event.closeCode === 'number');
+  const socketDrop = socketClose && sessionDropped(event);
   return typeof event.closeCode === 'number' ? { socketDrop, closeCode: event.closeCode } : { socketDrop };
 }
 

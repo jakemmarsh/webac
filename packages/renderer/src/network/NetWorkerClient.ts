@@ -114,11 +114,12 @@ export class NetWorkerClient implements NetConnection {
    * on a live session. Retail ran its network layer in the same frame as that
    * check, so the check never saw a sample older than the frame.
    * The worker thread's latest stop (NET.client-suspended-endcause) ages by
-   * the same amount.
+   * the same amount. A session that has ended keeps its stop as it stood at
+   * the end, not aged (BUG.sleep-close-before-linkcheck: LinkCheck.deadSessionCause).
    */
   getLinkStatus(now: number = Date.now()): LinkSample {
     const { link, at } = this.snap;
-    if (!link.connected) return { connected: false, secondsSinceLastPacket: 0 };
+    if (!link.connected) return { connected: false, secondsSinceLastPacket: 0, ...(link.stall ? { stall: link.stall } : {}) };
     const age = Math.min(Math.max(0, now - at), SNAPSHOT_EXTRAPOLATION_MAX_MS);
     const stall = link.stall ? { ...link.stall, agoMs: link.stall.agoMs + age } : null;
     return { connected: true, secondsSinceLastPacket: link.secondsSinceLastPacket + age / 1000, stall, frozenMs: link.frozenMs ?? 0 };

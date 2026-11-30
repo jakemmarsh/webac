@@ -1,4 +1,5 @@
 import type { PacedStats } from './SendPacer.js';
+import type { ThreadStall } from './ThreadStall.js';
 
 /**
  * OBS.dm-stall-diagnostics — a compact snapshot of a session connection's
@@ -66,6 +67,16 @@ export interface NetDiagnostics {
   /** Since the connection's service tick last ran, and its longest gap this session (a stalled worker clock). */
   tickAgoMs: number | null;
   tickGapMaxMs: number;
+  /**
+   * BUG.sleep-close-before-linkcheck — the service tick's latest stop longer than
+   * THREAD_STALL_MIN_MS (ThreadStallClock.latest): how long it lasted (0: none) and how long
+   * ago it ended (null: none; 0: still in progress). Once the session has ended, as it stood
+   * at the end: a socket close with stallAgoMs within 40 s of a long stall was a sleep drop
+   * ('client_suspended', closeFollowsOwnStall). Unlike tickGapMaxMs it counts a stop the
+   * tick has not yet seen end.
+   */
+  stallMs?: number;
+  stallAgoMs?: number | null;
   /**
    * BUG.linkcheck-verdict-after-freeze — of the silence since the last receive,
    * how long the service tick was stopped in shorter stops (ThreadStallClock.frozenSinceReceive):
@@ -181,6 +192,11 @@ export function hex32(v: number | null | undefined): string | null {
   return `0x${(v >>> 0).toString(16).padStart(8, '0')}`;
 }
 
+/** BUG.sleep-close-before-linkcheck — a connection's latest stop as the stallMs / stallAgoMs diagnostics. */
+export function stallDiagnostics(stall: ThreadStall | null | undefined): { stallMs: number; stallAgoMs: number | null } {
+  return stall ? { stallMs: Math.round(stall.lengthMs), stallAgoMs: Math.max(0, Math.round(stall.agoMs)) } : { stallMs: 0, stallAgoMs: null };
+}
+
 /** ms from `at` to `now`, or null when `at` is 0 / unset. */
 export function msAgo(now: number, at: number): number | null {
   return at > 0 ? Math.max(0, Math.round(now - at)) : null;
@@ -189,7 +205,7 @@ export function msAgo(now: number, at: number): number | null {
 const HEX_RE = /^0x[0-9a-f]{1,8}$/;
 const MS_KEYS = [
   'rxAgoMs', 'rxMsgAgoMs', 'rxSeqAgoMs', 'nakAgoMs', 'srvNakAgoMs', 'txAgoMs', 'txSeqAgoMs', 'tickAgoMs', 'snapAgeMs',
-  'srvAckAgoMs', 'srvAckAdvAgoMs', 'rxFrozenMs',
+  'srvAckAgoMs', 'srvAckAdvAgoMs', 'rxFrozenMs', 'stallMs', 'stallAgoMs',
 ] as const;
 const COUNT_KEYS = [
   'rxAck', 'rxHigh', 'rxHeld', 'rxMissing', 'fragHeld', 'naks', 'txSeq', 'txUnacked', 'txPaced', 'txAckedBySrv',
