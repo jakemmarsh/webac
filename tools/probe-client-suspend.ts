@@ -15,6 +15,11 @@
  * must hold its resume while hidden (HOLD_WATCH_S, default 60) and resume as
  * soon as the game tab is shown.
  *
+ * SLEEP_CLOSE=1 (with the default mode or MODE=sleep-hidden) kills the relay
+ * during the freeze instead of freezing it, so the socket closes under the
+ * stopped browser and the page wakes to that close before its link check
+ * (BUG.sleep-close-before-linkcheck): the drop must still read client_suspended.
+ *
  * MODE=netdrop HIDE=1 hides the tab first: a network drop still resumes at once.
  *
  * MODE=chargen-netdrop (UX.chargen-resume) cuts the network mid-chargen
@@ -57,7 +62,8 @@
  *
  * Keep PAUSE_S above the page's 40 s link check and below the server's own
  * idle drop (ACE ~60 s), or the server's close reaches the socket first and
- * the drop reads socket_closed (also correct, but not what this probes).
+ * the drop is the socket's close (since BUG.sleep-close-before-linkcheck it
+ * reads client_suspended too, but that is not the link check this probes).
  */
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -138,6 +144,9 @@ async function main(): Promise<void> {
     if (MODE === 'netdrop') {
       // HIDE=1: the tab hidden first; a network drop must still resume at once (BUG.sleep-darkwake-resume-loop holds only a sleep).
       if (process.env.HIDE === '1') { await setGameTabHidden(page, true); console.log(`game tab visibility: ${await page.evaluate('document.visibilityState')}`); }
+      // The plate can be up for less than the 500 ms poll below on a fast local enter: an in-page observer
+      // records whether it was ever shown (laid out with a size) while the resume ran.
+      await page.evaluate(`(() => { window.__plateSeen = false; const check = () => { const e = document.getElementById('charsel-enteringworld'); if (e) { const r = e.getBoundingClientRect(); if (r.width > 0 && r.height > 0) window.__plateSeen = true; } }; new MutationObserver(check).observe(document.body, { childList: true, subtree: true, attributes: true }); })()`);
       console.log(`cutting the network; back in ${NET_BACK_S} s`);
       relay.kill('SIGKILL');
       await new Promise((r) => setTimeout(r, NET_BACK_S * 1000));
@@ -151,6 +160,10 @@ async function main(): Promise<void> {
         if (!plateSeen && (await page.evaluate("(() => { const e = document.getElementById('charsel-enteringworld'); if (!e) return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; })()").catch(() => false))) {
           plateSeen = true;
           console.log('Entering World plate shown during the resume');
+        }
+        if (!plateSeen && (await page.evaluate('window.__plateSeen === true').catch(() => false))) {
+          plateSeen = true;
+          console.log('Entering World plate shown during the resume (observer)');
         }
         const inw = await inWorld(page).catch(() => false);
         if (!inw) wasOut = true;
@@ -174,13 +187,19 @@ async function main(): Promise<void> {
       console.log(`game tab visibility: ${vis}`);
       if (vis !== 'hidden') { console.log('RESULT sleep-hidden FAIL: could not hide the game tab'); process.exitCode = 1; return; }
     }
-    console.log(`SIGSTOP ${pids.length} browser processes for ${PAUSE_S} s`);
-    for (const p of [...pids, relay.pid!]) try { process.kill(p, 'SIGSTOP'); } catch { /* gone */ }
-    await new Promise((r) => setTimeout(r, PAUSE_S * 1000));
+    // SLEEP_CLOSE=1 (BUG.sleep-close-before-linkcheck): the relay is killed during the freeze instead of
+    // frozen with the browser, so the session socket dies under the stopped browser (the bridge's 1006, as
+    // production 2026-11-29's did) and the page wakes to a socket close before its 40 s link check runs.
+    const sleepClose = process.env.SLEEP_CLOSE === '1';
+    console.log(`SIGSTOP ${pids.length} browser processes for ${PAUSE_S} s${sleepClose ? ' (relay killed 5 s in)' : ''}`);
+    for (const p of [...pids, ...(sleepClose ? [] : [relay.pid!])]) try { process.kill(p, 'SIGSTOP'); } catch { /* gone */ }
+    if (sleepClose) { await new Promise((r) => setTimeout(r, 5000)); relay.kill('SIGKILL'); }
+    await new Promise((r) => setTimeout(r, (PAUSE_S - (sleepClose ? 5 : 0)) * 1000));
     for (const p of pids) try { process.kill(p, 'SIGCONT'); } catch { /* gone */ }
     console.log(`SIGCONT browser; network back in ${NET_BACK_S} s; watching 60 s for the drop line and the resume`);
     await new Promise((r) => setTimeout(r, NET_BACK_S * 1000));
-    process.kill(relay.pid!, 'SIGCONT');
+    if (sleepClose) relay = spawn(process.execPath, ['-e', RELAY_JS], { stdio: 'ignore' });
+    else process.kill(relay.pid!, 'SIGCONT');
     if (MODE === 'sleep-hidden') {
       // Hidden: the drop is caught, then the resume holds (no new session) for HOLD_WATCH_S.
       const holdEnd = Date.now() + HOLD_WATCH_S * 1000;

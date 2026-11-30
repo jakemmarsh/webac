@@ -55,8 +55,8 @@ import { MAX_SERVER_PACKET_SIZE } from './PacketBuilder.js';
 import { LinkStatusAverages } from './LinkStatusAverages.js';
 import { SocketHandover, type HandoverResult, type HandoverSocket } from './SocketHandover.js';
 import { armOpenTimeout, WS_OPEN_TIMEOUT_MS } from './WsOpenTimeout.js';
-import { type NetDiagnostics, TxRing, hex32, joinLabels, messageLabel, msAgo } from './NetDiagnostics.js';
-import { ThreadStallClock, silenceIsOwnStall, type LinkSample } from './ThreadStall.js';
+import { type NetDiagnostics, TxRing, hex32, joinLabels, messageLabel, msAgo, stallDiagnostics } from './NetDiagnostics.js';
+import { ThreadStallClock, silenceIsOwnStall, socketEndCause, type LinkSample, type ThreadStall } from './ThreadStall.js';
 import { SendPacer } from './SendPacer.js';
 import type { GameMessage, CharacterCreateResponseData, CharacterRestoreResponseData, CreateObjectData } from './MessageSerializer.js';
 
@@ -206,7 +206,9 @@ export type ConnectionEventType =
  *  - 'server_silent': nothing from the server for the dead-connection time (the client closed it);
  *  - 'client_suspended': the same drop, but the silence is our own: the connection's tick loop
  *    itself stopped for longer than that time inside it (a sleeping machine, a frozen tab), and
- *    the server stayed quiet for less than that time once we ran again;
+ *    the server stayed quiet for less than that time once we ran again; or a socket close
+ *    handed over within 40 s of such a stop (BUG.sleep-close-before-linkcheck, closeFollowsOwnStall),
+ *    which keeps its closeCode;
  *  - 'local': our own disconnect().
  */
 export type DisconnectCause = 'socket_closed' | 'server_disconnect' | 'server_net_error' | 'server_silent' | 'client_suspended' | 'local';
@@ -235,7 +237,11 @@ export interface ConnectionEvent {
    * client made (telemetry only; the page's handling does not branch on it).
    */
   endCause?: DisconnectCause;
-  /** On type==='disconnected' with endCause 'socket_closed': the WebSocket CloseEvent code (1006 = the connection dropped with no close frame). */
+  /**
+   * On type==='disconnected' whose socket closed under us: the WebSocket CloseEvent code (1006 = the
+   * connection dropped with no close frame). endCause 'socket_closed', or 'client_suspended' when the
+   * close came across our own thread's stop (BUG.sleep-close-before-linkcheck, closeFollowsOwnStall).
+   */
   closeCode?: number;
   /** CORE.17.k.b — on type==='error' from a CharacterError (0xF659): the code. */
   characterError?: number;
@@ -572,6 +578,12 @@ export class ClientConnection {
    *  tab), fed by the service tick: a silence they explain drops as
    *  'client_suspended', and the link sample carries the latest for the page. */
   private readonly stallClock = new ThreadStallClock();
+  /**
+   * BUG.sleep-close-before-linkcheck — the thread's latest stop as it stood when
+   * this session ended (null: none, or the service tick never ran). The clock
+   * itself would keep counting a stop "in progress" once the tick has stopped.
+   */
+  private stallAtEnd: ThreadStall | null = null;
 
   // ── OBS.dm-stall-diagnostics — what getDiagnostics() reports (this session) ──
   private diagRxMsgAt = 0;
@@ -708,7 +720,8 @@ export class ClientConnection {
     return {
       connected,
       secondsSinceLastPacket: connected ? Math.max(0, (now - this.lastPacketReceivedAt) / 1000) : 0,
-      stall: connected ? this.stallClock.latest(now) : null,
+      // BUG.sleep-close-before-linkcheck — once the session ended: its stop as it stood at the end.
+      stall: connected ? this.stallClock.latest(now) : this.stallAtEnd,
       frozenMs: connected ? this.stallClock.frozenSinceReceive(now) : 0,
     };
   }
@@ -760,6 +773,7 @@ export class ClientConnection {
       tickAgoMs: this.keepaliveTimer ? msAgo(now, this.lastServiceAt) : null,
       tickGapMaxMs: Math.round(this.diagTickGapMax),
       rxFrozenMs: Math.round(this.stallClock.frozenSinceReceive(now)),
+      ...stallDiagnostics(this.keepaliveTimer ? this.stallClock.latest(now) : this.stallAtEnd),
       rxPkts: this.diagRxPkts,
       txPkts: this.diagTxPkts,
       rxBytes: this.diagRxBytes,
@@ -924,6 +938,7 @@ export class ClientConnection {
     this.stopConnectResponseRetry();
     this.resetSequencingState();
     this.resetDiagnostics();
+    this.stallAtEnd = null;
     this.preHandshakeQueue = [];
     this.sessionPastLogin = false;
     this.enterWorldGranted = false;
@@ -1104,13 +1119,16 @@ export class ClientConnection {
     this.sessionEndedFor = socket;
     this.cancelHandover();
     this.stopOpenTimeout();
+    // BUG.sleep-close-before-linkcheck — the thread's latest stop at the end, read while the
+    // service tick still runs (before it, the clock measures nothing of this session).
+    this.stallAtEnd = this.keepaliveTimer ? this.stallClock.latest(Date.now()) : null;
     if (this.keepaliveTimer) { clearInterval(this.keepaliveTimer); this.keepaliveTimer = null; }
     this.stopConnectResponseRetry();
     this.stopLoginRetry();
-    const endCause: DisconnectCause = this.deliberateClose ? 'local' : cause;
+    const endCause = socketEndCause(this.deliberateClose, cause, this.stallAtEnd);
     this.emit({
       type: 'disconnected', everOpened: this.wsEverOpened, deliberate: this.deliberateClose, endCause,
-      ...(endCause === 'socket_closed' && typeof closeCode === 'number' ? { closeCode } : {}),
+      ...(cause === 'socket_closed' && endCause !== 'local' && typeof closeCode === 'number' ? { closeCode } : {}),
     });
     if (this.ws === socket) this.ws = null;
   }

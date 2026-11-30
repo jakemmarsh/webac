@@ -217,6 +217,7 @@ export interface ClientPreworldEvent {
   /**
    * OBS.upgrade-aborted — 'connect_failed' only: ms from the socket's creation to its failure
    * (clamped to MAX_OPEN_MS), and whether the page was hidden when it failed.
+   * 'dropped' carries `hidden` too (BUG.sleep-close-before-linkcheck): hidden when the session ended.
    */
   openMs?: number;
   hidden?: boolean;
@@ -348,6 +349,8 @@ export function sanitizeClientPreworld(body: unknown): ClientPreworldEvent | nul
     ...(outcome === 'char_list' ? afterRefusalField(b.afterRefusal) : {}),
     ...(outcome === 'connect_failed' ? connectFailedWhyField(b.why) : {}),
     ...(outcome === 'connect_failed' ? connectFailedOpenFields(b) : {}),
+    // BUG.sleep-close-before-linkcheck — whether the page was hidden when the session dropped.
+    ...(outcome === 'dropped' && typeof b.hidden === 'boolean' ? { hidden: b.hidden } : {}),
     ...(outcome === 'chargen_ok' || outcome === 'chargen_refused' ? heritageField(b.heritage) : {}),
   };
 }

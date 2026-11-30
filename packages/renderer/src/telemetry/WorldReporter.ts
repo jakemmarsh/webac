@@ -30,7 +30,12 @@
  */
 import { boundNetDiagnostics, NET_DIAG_END_CAUSES } from '@ac/network';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
-import { FRAME_PHASES, PHASE, ROUTINE_PHASES, opToken } from './MainThreadCost.js';
+import { FRAME_PHASES, PHASE, ROUTINE_PHASES, opToken, type ProgramKindNote } from './MainThreadCost.js';
+
+/** TELEM.first-minute-after-cover-programs — the most kinds a first_minute names (the bridge's cap too). */
+export const PROGRAM_KINDS_MAX = 12;
+/** Distinct kinds tallied per minute; the rest go to `other`. */
+const PROGRAM_KINDS_TRACKED = 64;
 
 /** How the player left (closed set; `still_in` = in the world at 60 s). */
 export const WORLD_EXITS = ['closed_tab', 'hidden', 'logout', 'disconnected', 'still_in'] as const;
@@ -200,6 +205,32 @@ export interface FirstMinuteEvent {
   programsCreated?: number | null;
   /** The render + warmup phase ms of the frames in which programs were created (their compile cost, roughly). */
   compileMs?: number | null;
+  /**
+   * TELEM.first-minute-cover-split — the enter fires while the portal-space cover still hides the
+   * world, so the fields above mix the cover-time warm (RendererWarmup, meant to compile there) with
+   * work after the world shows. `parallelCompile`: the renderer has KHR_parallel_shader_compile (null:
+   * unknown). `coverMs`: enter to the first world-drawn frame (null: never drawn). The *AfterCover
+   * fields count only from that frame on (its own compile included; a long task when its startTime is
+   * at or after it), with the same rules and caps as programsCreated / compileMs / longTaskMaxMs /
+   * longTaskMs; null when the world was never drawn or the base field is null.
+   */
+  parallelCompile?: boolean | null;
+  coverMs?: number | null;
+  programsAfterCover?: number | null;
+  compileMsAfterCover?: number | null;
+  longTaskMaxAfterCover?: number | null;
+  longTaskMsAfterCover?: number | null;
+  /**
+   * TELEM.first-minute-after-cover-programs — which programs were created from the first world-drawn frame
+   * on: up to PROGRAM_KINDS_MAX `"<kind>×<n>"` strings, most first (MainThreadCost programKindLabel; a 12th
+   * `other×<n>` sums the rest, `?` = programs past the log's cap). `…NewContent`: programs drawn for an object
+   * added to the world scene after that frame; `…Existing`: for one it already held (the warm could have
+   * compiled it). Programs not created by a draw count in neither. All null when the world never drew or the
+   * page has no kind source.
+   */
+  programsAfterCoverKinds?: string[] | null;
+  programsAfterCoverNewContent?: number | null;
+  programsAfterCoverExisting?: number | null;
   /** Object3Ds under the world scene, counted at the event; live server objects at the event. */
   sceneObjects?: number | null;
   serverObjects?: number | null;
@@ -388,6 +419,13 @@ export interface WorldReporterSources {
   landblock?: () => number | null;
   /** WebGL programs created so far, a running total (MainThreadCost ProgramCreationCounter); read per measured frame. */
   programsCreated?: () => number | null;
+  /** TELEM.first-minute-cover-split — the renderer has KHR_parallel_shader_compile (renderer.extensions.has), read at the event. */
+  parallelCompile?: () => boolean | null;
+  /**
+   * TELEM.first-minute-after-cover-programs — the programs created since the last call (MainThreadCost
+   * ProgramKindLog.drain), called once per measured frame; `coverLift` on the first world-drawn frame.
+   */
+  programKinds?: (coverLift: boolean) => ReadonlyArray<ProgramKindNote>;
   /** renderer.info at the event: live programs, geometries, textures. */
   rendererState?: () => { programs: number; geometries: number; textures: number } | null;
   /** Object3Ds under the world scene (counted once, at the event). */
@@ -640,6 +678,16 @@ export class WorldReporter {
   /** The program-creation total at the session's start and at the last measured frame (null: no source). */
   private programsAtEnter: number | null = null;
   private programsLast: number | null = null;
+  /** TELEM.first-minute-cover-split — the same counters from the first world-drawn frame on. */
+  private compileSumAfterCover = 0;
+  private programsAtCover: number | null = null;
+  private longTaskMsAfterCover = 0;
+  private longTaskMaxAfterCover = 0;
+  /** TELEM.first-minute-after-cover-programs — program kinds (label → count) and new / existing content from that frame on. */
+  private kindsAfterCover = new Map<string, number>();
+  private kindsOther = 0;
+  private kindsNew = 0;
+  private kindsExisting = 0;
   private meters: { net: HandlerCostMeter; stream: HandlerCostMeter } | null = null;
   private device: Pick<FirstMinuteEvent, 'browser' | 'browserMajor' | 'os' | 'cores' | 'memGb'> = {};
   private gpuName: string | null = null;
@@ -739,10 +787,41 @@ export class WorldReporter {
   }
 
   /** A main-thread long task finished (PerformanceObserver 'longtask'); counted inside the first minute only. */
-  longTask(durationMs: number): void {
+  longTask(durationMs: number, startTime?: number): void {
     if (this.enterAt === null || this.minuteSent || !(durationMs > 0)) return;
     this.longTaskMs = (this.longTaskMs ?? 0) + durationMs;
     if (durationMs > this.longTaskMax) this.longTaskMax = durationMs;
+    // TELEM.first-minute-cover-split — after the cover when it began at or after the first world-drawn
+    // frame's time (both the performance.now() timebase). A task running when that frame's vsync came
+    // started before it, so it stays with the cover.
+    if (this.worldDrawnAt !== null && typeof startTime === 'number' && Number.isFinite(startTime) && startTime >= this.worldDrawnAt) {
+      this.longTaskMsAfterCover += durationMs;
+      if (durationMs > this.longTaskMaxAfterCover) this.longTaskMaxAfterCover = durationMs;
+    }
+  }
+
+  /** TELEM.first-minute-after-cover-programs — one ProgramKindLog note into the after-cover tally. */
+  private tallyKind(n: ProgramKindNote): void {
+    const c = typeof n.count === 'number' && n.count > 0 && Number.isFinite(n.count) ? Math.round(n.count) : 1;
+    const label = typeof n.label === 'string' && n.label ? n.label : '?';
+    const had = this.kindsAfterCover.get(label);
+    if (had !== undefined) this.kindsAfterCover.set(label, had + c);
+    else if (this.kindsAfterCover.size < PROGRAM_KINDS_TRACKED) this.kindsAfterCover.set(label, c);
+    else this.kindsOther += c;
+    if (n.content === 'new') this.kindsNew += c;
+    else if (n.content === 'existing') this.kindsExisting += c;
+  }
+
+  /** The tally as sent: most first (ties by label), `other×<n>` for the rest past PROGRAM_KINDS_MAX - 1. */
+  private kindsSummary(): string[] {
+    const sorted = [...this.kindsAfterCover].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    let other = this.kindsOther;
+    if (sorted.length > PROGRAM_KINDS_MAX || (other > 0 && sorted.length === PROGRAM_KINDS_MAX)) {
+      for (const [, n] of sorted.splice(PROGRAM_KINDS_MAX - 1)) other += n;
+    }
+    const out = sorted.map(([label, n]) => `${label}×${Math.min(n, 1_000_000)}`);
+    if (other > 0) out.push(`other×${Math.min(other, 1_000_000)}`);
+    return out;
   }
 
   get inWorld(): boolean { return this.enterAt !== null; }
@@ -801,6 +880,16 @@ export class WorldReporter {
     const programs = safe(this.src.programsCreated, null);
     this.programsAtEnter = typeof programs === 'number' && Number.isFinite(programs) ? programs : null;
     this.programsLast = this.programsAtEnter;
+    this.compileSumAfterCover = 0;
+    this.programsAtCover = null;
+    this.longTaskMsAfterCover = 0;
+    this.longTaskMaxAfterCover = 0;
+    this.kindsAfterCover.clear();
+    this.kindsOther = 0;
+    this.kindsNew = 0;
+    this.kindsExisting = 0;
+    // Programs noted before this entry (the last session, the login) are not this minute's.
+    if (this.src.programKinds) { try { this.src.programKinds(false); } catch { /* ignore */ } }
     if (this.meters) { this.meters.net.reset(); this.meters.stream.reset(); }
     this.worldDrawnAt = null;
     this.firstMoveAt = null;
@@ -821,14 +910,25 @@ export class WorldReporter {
   frame(now: number, worldDrawn: boolean, workMs?: number, phases?: ArrayLike<number>, routineParts?: ArrayLike<number>): void {
     if (this.enterAt === null || this.minuteSent) return;
     this.frames++;
+    // TELEM.first-minute-cover-split — this frame is after the cover from the first world-drawn one on.
+    const coverLifting = worldDrawn && this.worldDrawnAt === null;
+    const afterCover = worldDrawn || this.worldDrawnAt !== null;
     let created = false;
     if (this.src.programsCreated) {
       const total = safe(this.src.programsCreated, null);
       if (typeof total === 'number' && Number.isFinite(total)) {
         if (this.programsLast === null) { this.programsLast = total; this.programsAtEnter ??= total; }
+        // The total before this frame's programs: what the cover-time warm left.
+        if (coverLifting) this.programsAtCover = this.programsLast;
         created = total > this.programsLast;
         this.programsLast = total;
       }
+    }
+    // TELEM.first-minute-after-cover-programs — this frame's programs by kind, counted from the same frame on.
+    if (this.src.programKinds) {
+      let notes: ReadonlyArray<ProgramKindNote> = [];
+      try { notes = this.src.programKinds(coverLifting); } catch { /* diagnostics never break a frame */ }
+      if (afterCover) for (const n of notes) this.tallyKind(n);
     }
     if (phases && phases.length === FRAME_PHASES.length) {
       for (let i = 0; i < FRAME_PHASES.length; i++) {
@@ -842,7 +942,11 @@ export class WorldReporter {
         }
       }
       this.phaseFrames++;
-      if (created) this.compileSum += Math.max(0, phases[PHASE.render] || 0) + Math.max(0, phases[PHASE.warmup] || 0);
+      if (created) {
+        const ms = Math.max(0, phases[PHASE.render] || 0) + Math.max(0, phases[PHASE.warmup] || 0);
+        this.compileSum += ms;
+        if (afterCover) this.compileSumAfterCover += ms;
+      }
     }
     if (workMs !== undefined && workMs >= 0 && Number.isFinite(workMs)) {
       this.workHist[workMs >= HIST_MAX_MS ? HIST_MAX_MS : Math.floor(workMs)]++;
@@ -1054,7 +1158,7 @@ export class WorldReporter {
     try {
       const PO = (globalThis as { PerformanceObserver?: typeof PerformanceObserver }).PerformanceObserver;
       if (!PO || !(PO.supportedEntryTypes ?? []).includes('longtask')) return;
-      new PO((list) => { for (const e of list.getEntries()) this.longTask(e.duration); }).observe({ entryTypes: ['longtask'] });
+      new PO((list) => { for (const e of list.getEntries()) this.longTask(e.duration, e.startTime); }).observe({ entryTypes: ['longtask'] });
       this.longTasksSupported = true;
       if (this.enterAt !== null && !this.minuteSent && this.longTaskMs === null) this.longTaskMs = 0;
     } catch { /* no longtask timing */ }
@@ -1154,7 +1258,8 @@ export class WorldReporter {
   /** PERF.slow-first-minute-diagnostics, second pass: where the minute's main thread went. */
   private costFields(): Pick<FirstMinuteEvent, 'phaseMs' | 'routinePhaseMs' | 'netHandlerMs' | 'streamHandlerMs' | 'longestHandlerMs' | 'longestHandlerOp'
     | 'longTaskMaxMs' | 'programs' | 'geometries' | 'textures' | 'programsCreated' | 'compileMs' | 'sceneObjects' | 'serverObjects'
-    | 'fxEmitters' | 'fxScripts' | 'fxDetached'> {
+    | 'fxEmitters' | 'fxScripts' | 'fxDetached' | 'parallelCompile' | 'coverMs' | 'programsAfterCover' | 'compileMsAfterCover'
+    | 'longTaskMaxAfterCover' | 'longTaskMsAfterCover' | 'programsAfterCoverKinds' | 'programsAfterCoverNewContent' | 'programsAfterCoverExisting'> {
     let phaseMs: FirstMinuteEvent['phaseMs'] = null;
     if (this.phaseFrames > 0) {
       const means = FRAME_PHASES.map((p, i) => [p, Math.min(MAX_PHASE_MS, Math.round(this.phaseSum[i] / this.phaseFrames * 10) / 10)] as const)
@@ -1177,6 +1282,9 @@ export class WorldReporter {
     const rs = safe(this.src.rendererState, null);
     const programsNow = safe(this.src.programsCreated, null);
     const fx = safe(this.src.fxState, null);
+    const parallel = safe(this.src.parallelCompile, null);
+    const drawnAt = this.worldDrawnAt;
+    const enterAt = this.enterAt;
     return {
       phaseMs,
       ...(routinePhaseMs ? { routinePhaseMs } : {}),
@@ -1195,6 +1303,27 @@ export class WorldReporter {
       fxEmitters: count(fx?.emitters, 1_000_000),
       fxScripts: count(fx?.scripts, 1_000_000),
       fxDetached: count(fx?.detached, 1_000_000),
+      // TELEM.first-minute-cover-split — the cover-time warm vs work after the world shows.
+      parallelCompile: typeof parallel === 'boolean' ? parallel : null,
+      coverMs: drawnAt !== null && enterAt !== null ? count(drawnAt - enterAt, MINUTE_CAP_MS) : null,
+      programsAfterCover: drawnAt !== null && this.programsAtCover !== null && typeof programsNow === 'number'
+        ? count(programsNow - this.programsAtCover, 1_000_000) : null,
+      compileMsAfterCover: drawnAt !== null && this.phaseFrames > 0 && this.programsAtEnter !== null ? count(this.compileSumAfterCover, MINUTE_CAP_MS) : null,
+      longTaskMaxAfterCover: drawnAt !== null && this.longTaskMs !== null ? count(this.longTaskMaxAfterCover, MINUTE_CAP_MS) : null,
+      longTaskMsAfterCover: drawnAt !== null && this.longTaskMs !== null ? count(this.longTaskMsAfterCover, MINUTE_CAP_MS) : null,
+      ...this.kindFields(drawnAt !== null),
+    };
+  }
+
+  /** TELEM.first-minute-after-cover-programs — the after-cover programs by kind and by content. */
+  private kindFields(drawn: boolean): Pick<FirstMinuteEvent, 'programsAfterCoverKinds' | 'programsAfterCoverNewContent' | 'programsAfterCoverExisting'> {
+    if (!drawn || !this.src.programKinds) return { programsAfterCoverKinds: null, programsAfterCoverNewContent: null, programsAfterCoverExisting: null };
+    // Programs since the last measured frame, as programsAfterCover counts them (the total read at the event).
+    try { for (const n of this.src.programKinds(false)) this.tallyKind(n); } catch { /* ignore */ }
+    return {
+      programsAfterCoverKinds: this.kindsSummary(),
+      programsAfterCoverNewContent: count(this.kindsNew, 1_000_000),
+      programsAfterCoverExisting: count(this.kindsExisting, 1_000_000),
     };
   }
 

@@ -137,6 +137,17 @@ export interface ClientFirstMinuteEvent extends WorldIds {
   textures?: number | null;
   sceneObjects?: number | null;
   compileMs?: number | null;
+  /** TELEM.first-minute-cover-split — KHR_parallel_shader_compile, enter to the first world-drawn frame, and the counters from that frame on. */
+  parallelCompile?: boolean | null;
+  coverMs?: number | null;
+  programsAfterCover?: number | null;
+  compileMsAfterCover?: number | null;
+  longTaskMaxAfterCover?: number | null;
+  longTaskMsAfterCover?: number | null;
+  /** TELEM.first-minute-after-cover-programs — the after-cover programs by kind ("<kind>×<n>", most first) and by content. */
+  programsAfterCoverKinds?: string[] | null;
+  programsAfterCoverNewContent?: number | null;
+  programsAfterCoverExisting?: number | null;
   serverObjects?: number | null;
   /** FX.relog-leak — live particle emitters, queued physics scripts, script holders no scene draws. */
   fxEmitters?: number | null;
@@ -195,6 +206,17 @@ export const MAX_PHASE_MS = 5000;
 /** The routine phase's parts (renderer telemetry/MainThreadCost.ts ROUTINE_PHASES): routinePhaseMs keeps only these keys. */
 export const ROUTINE_PHASES = ['scan', 'meta', 'plan', 'loot', 'nav', 'upkeep', 'other'] as const;
 
+/** TELEM.first-minute-after-cover-programs — programsAfterCoverKinds: at most this many entries (the renderer's PROGRAM_KINDS_MAX). */
+export const PROGRAM_KINDS_MAX = 12;
+/** One `"<kind>×<n>"` entry: the renderer's programKindLabel (≤ 48 chars of a closed set) and a count. */
+const PROGRAM_KIND_ENTRY = /^[A-Za-z0-9_./:+?-]{1,48}×[0-9]{1,7}$/;
+
+/** The after-cover program kinds: well-formed entries only (others dropped); null when not an array or longer than the cap. */
+function programKinds(v: unknown): string[] | null {
+  if (!Array.isArray(v) || v.length > PROGRAM_KINDS_MAX) return null;
+  return v.filter((x): x is string => typeof x === 'string' && PROGRAM_KIND_ENTRY.test(x));
+}
+
 /** Mean ms per frame by phase: whitelisted keys, numbers 0..MAX_PHASE_MS at 0.1 ms; null when not an object. */
 function phaseMs<K extends string>(v: unknown, keys: readonly K[] = FRAME_PHASES as unknown as readonly K[]): Partial<Record<K, number>> | null {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
@@ -252,6 +274,15 @@ function perfFields(b: Record<string, unknown>): Partial<ClientFirstMinuteEvent>
   set('textures', uint(b.textures, 10_000_000));
   set('sceneObjects', uint(b.sceneObjects, 10_000_000));
   set('compileMs', uint(b.compileMs, MINUTE_MS));
+  set('parallelCompile', bool(b.parallelCompile));
+  set('coverMs', uint(b.coverMs, MINUTE_MS));
+  set('programsAfterCover', uint(b.programsAfterCover, 1_000_000));
+  set('compileMsAfterCover', uint(b.compileMsAfterCover, MINUTE_MS));
+  set('longTaskMaxAfterCover', uint(b.longTaskMaxAfterCover, MINUTE_MS));
+  set('longTaskMsAfterCover', uint(b.longTaskMsAfterCover, MINUTE_MS));
+  set('programsAfterCoverKinds', programKinds(b.programsAfterCoverKinds));
+  set('programsAfterCoverNewContent', uint(b.programsAfterCoverNewContent, 1_000_000));
+  set('programsAfterCoverExisting', uint(b.programsAfterCoverExisting, 1_000_000));
   set('serverObjects', uint(b.serverObjects, 1_000_000));
   set('fxEmitters', uint(b.fxEmitters, 1_000_000));
   set('fxScripts', uint(b.fxScripts, 1_000_000));

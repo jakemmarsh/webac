@@ -126,7 +126,7 @@ export class MoveLimiterReporter {
     return true;
   }
 
-  /** online → retry; a hidden or leaving page sends what waits by beacon. */
+  /** online → retry; a hidden page sends what waits (keepalive fetch), a leaving one by beacon. */
   install(win: Pick<Window, 'addEventListener'>, doc: Pick<Document, 'addEventListener'> & { visibilityState?: string }): void {
     this.outbox.install(win);
     win.addEventListener('pagehide', () => this.outbox.retry(true));
