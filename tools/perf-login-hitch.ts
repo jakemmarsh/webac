@@ -22,12 +22,19 @@
  *
  * Usage: npx tsx tools/perf-login-hitch.ts [--gpu] [--throttle N] [--min-ms 50] [--tag name]
  * Writes verification/perf/login-hitch-<utc>[-tag].json. Local stack only; AC_ACCOUNT default testacjs.
+ * Profile samples are mapped to page time with the exact clock offset (page ms = profile us / 1000 - NavigationStart * 1000, CDP
+ * Performance.getMetrics read just before Profiler.stop): `profileMapping: 'navstart'`, `profileClockOffsetMs`, `endTimeInBracket: true`.
+ * Older files used the Profiler.start bracket midpoint. The stop bracket is only a check; if the derived endTime is outside it the tool
+ * anchors endTime at the bracket's `before` (`profileMapping: 'stop-before'`). Out-of-profile samples are clamped and counted in
+ * `profileSamplesClamped`. `startBracket`, `stopBracket`, `profilerStartMs`, `profileStartAnchorDeltaMs` are in the JSON.
+ * NOTE the login flow navigates: NavigationStart is read at stop time for the document that is current THEN, so samples from before
+ * the last navigation map onto the final document's clock (as they did with the start bracket); they are mis-timed, not dropped.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { REPO, gameUrl, openSession, sessionArgs, waitForWorld } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
-import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, assertLocalTarget, coverFields, coverSplit, coveredCadence, longFrameStates, normalizeTunnelFrames, refuseAttach, stateRecordOf, tagLongFrame, tunnelCadence, type StateRecord } from './lib/perf-measure-lib.ts';
+import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, assertLocalTarget, coverFields, coverSplit, coveredCadence, longFrameStates, chooseProfileClock, mapProfileSamples, normalizeTunnelFrames, profileTimeToPage, refuseAttach, stateRecordOf, tagLongFrame, tunnelCadence, type StateRecord } from './lib/perf-measure-lib.ts';
 
 const args = process.argv.slice(2);
 const arg = (n: string) => { const i = args.indexOf(`--${n}`); return i > -1 ? args[i + 1] : undefined; };
@@ -63,7 +70,11 @@ const entered = await waitForWorld(page, { reloadEveryMs: 0, timeoutMs: 360_000 
 await page.waitForTimeout(8000);
 if (THROTTLE > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
 type PN = { id: number; children?: number[]; callFrame: { functionName: string; url: string; lineNumber: number } };
-const { profile } = await cdp.send('Profiler.stop') as { profile: { nodes: PN[]; samples: number[]; timeDeltas: number[] } };
+await cdp.send('Performance.enable');
+const navStartSec = await cdp.send('Performance.getMetrics').then((r) => (r as { metrics: Array<{ name: string; value: number }> }).metrics.find((m) => m.name === 'NavigationStart')?.value ?? null).catch(() => null);
+const stopBefore = await page.evaluate('performance.now()') as number;
+const { profile } = await cdp.send('Profiler.stop') as { profile: { startTime: number; endTime: number; nodes: PN[]; samples: number[]; timeDeltas: number[] } };
+const stopAfter = await page.evaluate('performance.now()') as number;
 const loaf = await page.evaluate('window.__loaf') as Array<{ start: number; dur: number; block: number; scripts: Array<{ inv: string; type: string; fn: string; url: string; dur: number }> }>;
 const fr = await page.evaluate('window.__fr') as Array<{ t: number; d: number; st: unknown; cover: boolean | null; hid: boolean | null }>;
 const lt = await page.evaluate('window.__lt') as Array<{ start: number; dur: number }>;
@@ -85,9 +96,13 @@ const parent = new Map<number, number>();
 for (const n of profile.nodes) for (const c of n.children ?? []) parent.set(c, n.id);
 const byId = new Map(profile.nodes.map((n) => [n.id, n]));
 const label = (id: number) => { const f = byId.get(id)!.callFrame; return `${f.functionName || '(anon)'} ${f.url.replace(/^.*\/(src|deps)\//, '$1/').replace(/\?.*$/, '')}:${f.lineNumber + 1}`; };
-const pageAt0 = (t0Page + t1Page) / 2;
-const times: number[] = []; let acc = 0;
-for (const d of profile.timeDeltas) { acc += d; times.push(pageAt0 + acc / 1000); }
+// Profile time -> page time: exact NavigationStart offset, stop bracket only as check / fallback (chooseProfileClock).
+const stopBracket = { before: stopBefore, after: stopAfter };
+const clock = chooseProfileClock(profile, stopBracket, navStartSec);
+const { times, clamped: profileSamplesClamped } = mapProfileSamples(profile, clock);
+if (profileSamplesClamped > 0) console.warn(`[perf-login-hitch] WARNING: ${profileSamplesClamped} profile samples fell outside [startTime, endTime] and were clamped.`);
+if (clock.mapping !== 'navstart') console.warn(`[perf-login-hitch] WARNING: profile clock fell back to '${clock.mapping}'; attribution is good to the stop-bracket width only.`);
+const profileStartAnchorDeltaMs = profileTimeToPage(profile, clock, profile.startTime).pageMs - (t0Page + t1Page) / 2;
 const sampleMs = (i: number) => (profile.timeDeltas[i + 1] ?? 500) / 1000;
 function attribute(start: number, dur: number) {
   const incl = new Map<string, number>(); const self = new Map<string, number>(); const area = new Map<string, number>();
@@ -117,7 +132,7 @@ const longLoaf = loaf.filter((e) => e.dur >= MIN_MS).map((e) => ({
 const longRaf = fr.filter((f) => f.d >= MIN_MS).map((f) => ({ t: Math.round(f.t), d: Math.round(f.d), ...tagLongFrame(records, f.t - f.d, f.t), ...coverFields(longFrameStates(records, f.t - f.d, f.t)), st: f.st, cover: f.cover, hid: f.hid }));
 const summary = (rows: Array<{ tunnel: boolean; transition: string }>) => ({ n: rows.length, tunnel: rows.filter((r) => r.tunnel).length, other: rows.filter((r) => !r.tunnel).length, in: rows.filter((r) => r.transition === 'in').length, out: rows.filter((r) => r.transition === 'out').length, inside: rows.filter((r) => r.transition === 'inside').length });
 const out = {
-  tool: 'tools/perf-login-hitch.ts', args, throttle: THROTTLE, minMs: MIN_MS, gpu: sess.gpu, entered, navigationsAfterProfilerStart: navs - navsAtStart,
+  tool: 'tools/perf-login-hitch.ts', args, profileMapping: clock.mapping, profileClockOffsetMs: +clock.offsetMs.toFixed(3), endTimeInBracket: clock.endTimeInBracket, profileSamplesClamped, startBracket: { t0Page, t1Page }, stopBracket, profilerStartMs: +(t1Page - t0Page).toFixed(1), profileStartAnchorDeltaMs: +profileStartAnchorDeltaMs.toFixed(1), throttle: THROTTLE, minMs: MIN_MS, gpu: sess.gpu, entered, navigationsAfterProfilerStart: navs - navsAtStart,
   windowMs: Math.round(endT - t0Page), tunnelFrames: records.filter((r) => r.tunnel).length, totalFrames: fr.length,
   loafSummary: summary(longLoaf), rafSummary: summary(longRaf),
   worstLoafMs: Math.max(0, ...longLoaf.map((e) => e.dur)), worstRafMs: Math.max(0, ...longRaf.map((e) => e.d)),

@@ -22,7 +22,7 @@
  *    (inclusive + self) that ran inside long tasks, summed, per minute.
  *
  * SwiftShader makes GPU-bound frames slow everywhere: use --gpu for frame numbers.
- * Usage: npx tsx tools/hitch-probe.ts [--stops Arwic,Cragstone] [--min-ms 100] [--gpu]
+ * Usage: npx tsx tools/hitch-probe.ts [--stops Arwic,Cragstone] [--min-ms 100] [--gpu] [--profiler-settle-ms 2000]
  *          [--run 60 --steady 20 --yaw 90 --throttle 4] [--draw-distance 3] [--pin-adapt]
  *          [--eval 'js run once after arrival (A/B toggles)'] [--tag name]
  *   --draw-distance N  set Landscape Draw Distance (the reporter's adaptive steps had it at 3).
@@ -30,13 +30,39 @@
  *                      measured phases (A/B runs need the same load on both sides).
  * Production streams DATs: pass AC_URL with &datSet=<pointer> (docs/perf-pass-2026-11-15.md).
  * Writes verification/perf/hitch-<utc>[-tag].json.
+ *
+ * Measurement-artifact fixes (2026-11-30). Old files and new files differ; the JSON says which:
+ *  - Profiler settle: after Profiler.start the tool waits `--profiler-settle-ms N` (default 2000, 0 disables; recorded as
+ *    `settleMs`) before the first phase, and records how long starting the profiler took as `profilerStartMs`. Starting the
+ *    profiler on a fully loaded page was itself a ~400 ms long frame, reported "just before the teleport tunnel" at the first
+ *    stop of every run. (The existing `--settle-ms` is the post-teleport settle and keeps its meaning and default.)
+ *  - Phase by START time: `phaseAtStart` (new) is the phase in force when the long frame / long task began, computed by
+ *    phaseAt() in tools/lib/perf-measure-lib.ts from `phaseChanges` ({ name, t } on the page clock). The old `phase` field
+ *    (the phase at DELIVERY to the observer) is kept as is. The per-phase summaries, the console grouping and
+ *    coverSplit.perPhase now use phaseAtStart (`phaseAttribution: 'start'`), so a boundary frame can be counted in a different
+ *    phase than in old files.
+ *  - Profile-to-page time: samples are mapped with the EXACT clock offset, page ms = profile us / 1000 - NavigationStart * 1000
+ *    (CDP Performance.getMetrics, read just before Profiler.stop): `profileMapping: 'navstart'`, `profileClockOffsetMs`,
+ *    `endTimeInBracket: true`. The old mapping used the midpoint of the Profiler.start bracket (`startBracket`, still written).
+ *    The profile's endTime is stamped at the START of Profiler.stop and the rest of the stop bracket is serialization, so the
+ *    stop-bracket midpoint is not an anchor either. The stop bracket is only a check: if the derived endTime is outside
+ *    [before - 5, after + 5] ms, or NavigationStart could not be read, endTime is anchored at `before` instead
+ *    (`profileMapping: 'stop-before'`, `endTimeInBracket: false`). Samples outside [startTime, endTime] are clamped and counted
+ *    in `profileSamplesClamped` (warned on the console); the mapping never throws after the run. `profileStartAnchorDeltaMs` is how
+ *    far apart the new mapping and the old start anchor put the profile's first instant.
+ *  - Frame statistics: rAF gaps (frame mean / p95 / max / count) are attributed by the gap's START (t - d) through phaseAt;
+ *    frameStep phase splits (__ac.framePhases) and position samples stay attributed by the phase at the moment they were taken
+ *    (frameAttribution in the JSON says which is which).
+ *  - Throttling is unchanged: in run mode setCPUThrottlingRate is still applied inside the per-stop loop (before the arrive phase
+ *    with --throttle-arrive, else after settled), after the new settle wait, so every throttled phase is throttled exactly as before.
+ *  - Each report entry also carries `renderStart` (the long frame's renderStart on the page clock).
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Page } from 'playwright';
 import { REPO, adminCommand, enterWorld, gameUrl } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
-import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, coverSplit, coveredCadence, localTargetError, longFrameStates, normalizeTunnelFrames, stateRecordOf, tagLongFrame, tunnelCadence, type RafRecord, type StateRecord } from './lib/perf-measure-lib.ts';
+import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, coverSplit, coveredCadence, localTargetError, longFrameStates, normalizeTunnelFrames, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, stateRecordOf, tagLongFrame, tunnelCadence, type PhaseChange, type RafRecord, type StateRecord } from './lib/perf-measure-lib.ts';
 
 const args = process.argv.slice(2);
 const arg = (n: string) => { const i = args.indexOf(`--${n}`); return i > -1 ? args[i + 1] : undefined; };
@@ -51,6 +77,9 @@ const PIN_ADAPT = args.includes('--pin-adapt');
 const EVAL = arg('eval');
 const TAG = arg('tag');
 const SETTLE_MS = Number(arg('settle-ms') ?? 20000);
+/** Wait after Profiler.start, before the first phase, so the profiler's own start cost is not measured as a hitch (0 disables). */
+const PROFILER_SETTLE_MS = Number(arg('profiler-settle-ms') ?? 2000);
+if (!Number.isFinite(PROFILER_SETTLE_MS) || PROFILER_SETTLE_MS < 0) { console.error(`[hitch-probe] --profiler-settle-ms must be a number >= 0 (got ${arg('profiler-settle-ms')}). Usage: --profiler-settle-ms 2000 (0 disables the wait).`); process.exit(2); }
 /** A teleport command to use instead of `@telepoi <stop>` (e.g. a dungeon cell: '@teleloc 0x8602023A [60 -20 0.005] 1 0 0 0'). */
 const START = arg('start');
 /** Throttle from the teleport on, so the arrival's object builds run at the slow CPU too (measured as the `arrive` phase). */
@@ -74,9 +103,9 @@ async function settleTeleport(p: Page, cmd: string, settleMs = 4000): Promise<vo
 }
 
 await page.evaluate(PORTAL_RECORDER_JS); // per-rAF portal state (window.__fr), shared with tools/perf-login-hitch.ts
-await page.evaluate(`(() => { window.__loaf = []; window.__lt = []; window.__phase = 'start'; window.__frames = []; window.__fp = []; window.__pos = [];
+await page.evaluate(`(() => { window.__loaf = []; window.__lt = []; window.__phase = 'start'; window.__phaseChanges = [{ name: 'start', t: performance.now() }]; window.__frames = []; window.__fp = []; window.__pos = [];
   new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__loaf.push({ phase: window.__phase, start: e.startTime, dur: e.duration, block: e.blockingDuration,
-    render: e.renderStart, style: e.styleAndLayoutStart,
+    renderStart: e.renderStart, style: e.styleAndLayoutStart,
     scripts: (e.scripts || []).map((s) => ({ inv: s.invoker, type: s.invokerType, fn: s.sourceFunctionName, url: (s.sourceURL || '').replace(/^.*\\/(src|deps)\\//, '$1/').replace(/\\?.*$/, ''), pos: s.sourceCharPosition, dur: s.duration })) }); })
     .observe({ type: 'long-animation-frame', buffered: false });
   new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__lt.push({ phase: window.__phase, start: e.startTime, dur: e.duration }); })
@@ -99,7 +128,8 @@ await page.evaluate(`(() => { window.__loaf = []; window.__lt = []; window.__pha
     known = now; };
   scan(); setInterval(scan, 50); })()`);
 
-const phase = (name: string) => page.evaluate(`window.__phase = ${JSON.stringify(name)}`);
+// Phase changes carry a page-clock timestamp set in the same evaluate, so long frames can be attributed by START time (phaseAt).
+const phase = (name: string) => page.evaluate(`(() => { window.__phase = ${JSON.stringify(name)}; window.__phaseChanges.push({ name: ${JSON.stringify(name)}, t: performance.now() }); })()`);
 const phaseTimes = new Map<string, { t0: number; t1: number }>();
 async function timed(name: string, fn: () => Promise<void>): Promise<void> {
   await phase(name);
@@ -115,6 +145,8 @@ await cdp.send('Profiler.setSamplingInterval', { interval: 500 });
 const t0Page = await page.evaluate('performance.now()') as number;
 await cdp.send('Profiler.start');
 const t1Page = await page.evaluate('performance.now()') as number;
+const profilerStartMs = t1Page - t0Page;
+if (PROFILER_SETTLE_MS > 0) await page.waitForTimeout(PROFILER_SETTLE_MS); // still phase 'start'; throttling is applied later, per stop
 
 for (const stop of STOPS) {
   if (RUN_SECS > 0) {
@@ -171,11 +203,17 @@ for (const stop of STOPS) {
 }
 
 type ProfileNode = { id: number; parent?: number; children?: number[]; callFrame: { functionName: string; url: string; lineNumber: number } };
-const { profile } = await cdp.send('Profiler.stop') as { profile: { startTime: number; nodes: ProfileNode[]; samples: number[]; timeDeltas: number[] } };
+// Exact profile clock: NavigationStart (monotonic seconds) of the current document. Read right before the stop bracket; null if CDP refuses.
+await cdp.send('Performance.enable');
+const navStartSec = await cdp.send('Performance.getMetrics').then((r) => (r as { metrics: Array<{ name: string; value: number }> }).metrics.find((m) => m.name === 'NavigationStart')?.value ?? null).catch(() => null);
+const stopBefore = await page.evaluate('performance.now()') as number;
+const { profile } = await cdp.send('Profiler.stop') as { profile: { startTime: number; endTime: number; nodes: ProfileNode[]; samples: number[]; timeDeltas: number[] } };
+const stopAfter = await page.evaluate('performance.now()') as number;
 const progs = await page.evaluate('window.__progs') as Array<{ phase: string; t: number; op: string; id: number; name: string; key: string }>;
-const loaf = await page.evaluate('window.__loaf') as Array<{ phase: string; start: number; dur: number; block: number; scripts: Array<{ inv: string; type: string; fn: string; url: string; dur: number }> }>;
-const lt = await page.evaluate('window.__lt') as Array<{ phase: string; start: number; dur: number }>;
-const frames = await page.evaluate('window.__frames') as Array<{ phase: string; t: number; d: number }>;
+const loaf0 = await page.evaluate('window.__loaf') as Array<{ phase: string; renderStart: number; start: number; dur: number; block: number; scripts: Array<{ inv: string; type: string; fn: string; url: string; dur: number }> }>;
+const lt0 = await page.evaluate('window.__lt') as Array<{ phase: string; start: number; dur: number }>;
+const phaseChanges = await page.evaluate('window.__phaseChanges') as PhaseChange[];
+const frames0 = await page.evaluate('window.__frames') as Array<{ phase: string; t: number; d: number }>;
 const fps = await page.evaluate('window.__fp') as Array<{ phase: string; ms: number[] }>;
 const pos = await page.evaluate('window.__pos') as Array<{ phase: string; t: number; x: number; z: number }>;
 const stateFr = await page.evaluate('window.__fr') as RafRecord[];
@@ -184,14 +222,23 @@ const tunnelFrames = normalizeTunnelFrames(await page.evaluate(PORTAL_TUNNEL_FRA
 const pageUrl = page.url().replace(/password=[^&]*/, 'password=…');
 await browser.close();
 
-// Profile time (µs since its own start) → page time: Profiler.start landed between t0Page and t1Page.
-const pageAt0 = (t0Page + t1Page) / 2;
+// Long frames and long tasks by the phase in force when they STARTED (phaseAtStart); `phase` stays the delivery-time phase.
+const loaf = loaf0.map((e) => ({ ...e, phaseAtStart: phaseAt(phaseChanges, e.start) ?? 'start' }));
+const lt = lt0.map((e) => ({ ...e, phaseAtStart: phaseAt(phaseChanges, e.start) ?? 'start' }));
+// rAF gaps by the phase in force when the gap STARTED (t - d); fps / pos rows keep their record-time phase.
+const frames = frames0.map((f) => ({ ...f, phaseAtStart: phaseAt(phaseChanges, f.t - f.d) ?? 'start' }));
+// Profile time -> page time: exact NavigationStart offset, stop bracket only as check / fallback (chooseProfileClock).
+const stopBracket = { before: stopBefore, after: stopAfter };
+const clock = chooseProfileClock(profile, stopBracket, navStartSec);
+const startAnchorPage = (t0Page + t1Page) / 2;
 const parent = new Map<number, number>();
 for (const n of profile.nodes) for (const c of n.children ?? []) parent.set(c, n.id);
 const byId = new Map(profile.nodes.map((n) => [n.id, n]));
 const label = (id: number) => { const f = byId.get(id)!.callFrame; return `${f.functionName || '(anon)'} ${f.url.replace(/^.*\/(src|deps)\//, '$1/').replace(/\?.*$/, '')}:${f.lineNumber + 1}`; };
-const times: number[] = []; let acc = 0;
-for (const d of profile.timeDeltas) { acc += d; times.push(pageAt0 + acc / 1000); }
+const { times, clamped: profileSamplesClamped } = mapProfileSamples(profile, clock);
+if (profileSamplesClamped > 0) console.warn(`[hitch-probe] WARNING: ${profileSamplesClamped} profile samples fell outside [startTime, endTime] and were clamped.`);
+if (clock.mapping !== 'navstart') console.warn(`[hitch-probe] WARNING: profile clock fell back to '${clock.mapping}' (NavigationStart ${navStartSec === null ? 'unavailable' : 'put endTime outside the stop bracket'}); attribution is good to the bracket width only.`);
+const profileStartAnchorDeltaMs = profileTimeToPage(profile, clock, profile.startTime).pageMs - startAnchorPage;
 const sampleMs = (i: number) => (profile.timeDeltas[i + 1] ?? 500) / 1000;
 
 /** Inclusive + self time by function over the samples inside any of the windows. */
@@ -222,9 +269,9 @@ const summaries: Record<string, unknown>[] = [];
 if (RUN_SECS > 0) {
   for (const [name, { t0, t1 }] of phaseTimes) {
     const mins = (t1 - t0) / 60000;
-    const tasks = lt.filter((e) => e.phase === name);
+    const tasks = lt.filter((e) => e.phaseAtStart === name);
     const ltMs = tasks.reduce((s, e) => s + e.dur, 0);
-    const fr = frames.filter((f) => f.phase === name).map((f) => f.d);
+    const fr = frames.filter((f) => f.phaseAtStart === name).map((f) => f.d);
     const fpRows = fps.filter((f) => f.phase === name);
     const phaseMean = FRAME_PHASES.map((_, i) => fpRows.length ? fpRows.reduce((s, r) => s + (r.ms[i] ?? 0), 0) / fpRows.length : 0);
     const work = fpRows.map((r) => r.ms.reduce((s, v) => s + v, 0));
@@ -274,23 +321,23 @@ for (const name of new Set(stateFr.map((f) => f.phase ?? ''))) {
 }
 const report = long.map((e) => {
   const { incl, self } = attribute([e]);
-  return { phase: e.phase, start: Math.round(e.start), dur: Math.round(e.dur), block: Math.round(e.block), ...tagLongFrame(stateRecords, e.start, e.start + e.dur), ...longFrameStates(stateRecords, e.start, e.start + e.dur), scripts: e.scripts.filter((s) => s.dur > 5).map((s) => `${Math.round(s.dur)}ms ${s.type} ${s.inv} ${s.fn} ${s.url}`), self: top(self, 8), incl: top(incl, 18) };
+  return { phase: e.phase, phaseAtStart: e.phaseAtStart, start: Math.round(e.start), renderStart: Math.round(e.renderStart), dur: Math.round(e.dur), block: Math.round(e.block), ...tagLongFrame(stateRecords, e.start, e.start + e.dur), ...longFrameStates(stateRecords, e.start, e.start + e.dur), scripts: e.scripts.filter((s) => s.dur > 5).map((s) => `${Math.round(s.dur)}ms ${s.type} ${s.inv} ${s.fn} ${s.url}`), self: top(self, 8), incl: top(incl, 18) };
 });
 if (RUN_SECS === 0) {
   for (const r of report) {
-    console.log(`\n=== ${r.phase}  frame ${r.dur} ms (blocking ${r.block}) @${r.start}  portal ${r.transition}`);
+    console.log(`\n=== ${r.phaseAtStart}  frame ${r.dur} ms (blocking ${r.block}) @${r.start}  portal ${r.transition}`);
     for (const s of r.scripts) console.log('  script', s);
     console.log('  self:'); for (const s of r.self) console.log('   ', s);
     console.log('  inclusive:'); for (const s of r.incl) console.log('   ', s);
   }
 }
 const perPhase = new Map<string, { n: number; max: number }>();
-for (const e of loaf) { const p = perPhase.get(e.phase) ?? { n: 0, max: 0 }; if (e.dur >= MIN_MS) p.n++; p.max = Math.max(p.max, e.dur); perPhase.set(e.phase, p); }
+for (const e of loaf) { const p = perPhase.get(e.phaseAtStart) ?? { n: 0, max: 0 }; if (e.dur >= MIN_MS) p.n++; p.max = Math.max(p.max, e.dur); perPhase.set(e.phaseAtStart, p); }
 console.log('\nprogram churn:'); for (const p of progs.filter((q) => !/:arrive$|^start$/.test(q.phase))) console.log(`  ${p.phase.padEnd(22)} ${p.op} #${p.id} ${p.name}  @${Math.round(p.t)}`);
 console.log('\ntunnel cadence per arrive phase (main-thread rAF; portalTunnel.frames when the page exposes it):');
 for (const [k, v] of Object.entries(arriveCadence)) console.log(`  ${k.padEnd(22)} main ${JSON.stringify(v.main)}${v.portalTunnel ? ' portalTunnel ' + JSON.stringify(v.portalTunnel) : ''}`);
 console.log('\nlong frames per phase (>= ' + MIN_MS + ' ms):'); for (const [k, v] of perPhase) console.log(`  ${k.padEnd(22)} ${v.n}  max ${Math.round(v.max)} ms`);
 mkdirSync(resolve(REPO, 'verification/perf'), { recursive: true });
 const file = resolve(REPO, `verification/perf/hitch-${new Date().toISOString().replace(/[:.]/g, '-')}${TAG ? '-' + TAG : ''}.json`);
-writeFileSync(file, JSON.stringify({ stops: STOPS, minMs: MIN_MS, run: RUN_SECS, steady: STEADY_SECS, yaw: YAW_DEG, throttle: THROTTLE, drawDistance: DRAW_DISTANCE, pinAdapt: PIN_ADAPT, eval: EVAL ?? null, url: pageUrl, summaries, arriveCadence, arriveCoveredCadence, coverSplit: { all: coverSplit(report), perPhase: Object.fromEntries([...new Set(report.map((r) => r.phase))].map((p) => [p, coverSplit(report.filter((r) => r.phase === p))])) }, path: pos.filter((q, i) => i % 4 === 0).map((q) => ({ phase: q.phase, t: Math.round(q.t), x: Math.round(q.x), z: Math.round(q.z) })), longTasks: lt.map((e) => ({ phase: e.phase, start: Math.round(e.start), dur: Math.round(e.dur) })), report, progs }, null, 1) + '\n');
+writeFileSync(file, JSON.stringify({ phaseAttribution: 'start', frameAttribution: { rafGaps: 'start', frameStepPhases: 'end', positions: 'sample' }, profileMapping: clock.mapping, profileClockOffsetMs: +clock.offsetMs.toFixed(3), endTimeInBracket: clock.endTimeInBracket, profileSamplesClamped, profilerStartMs: +profilerStartMs.toFixed(1), settleMs: PROFILER_SETTLE_MS, startBracket: { t0Page, t1Page }, stopBracket, profileStartAnchorDeltaMs: +profileStartAnchorDeltaMs.toFixed(1), phaseChanges, stops: STOPS, minMs: MIN_MS, run: RUN_SECS, steady: STEADY_SECS, yaw: YAW_DEG, throttle: THROTTLE, drawDistance: DRAW_DISTANCE, pinAdapt: PIN_ADAPT, eval: EVAL ?? null, url: pageUrl, summaries, arriveCadence, arriveCoveredCadence, coverSplit: { all: coverSplit(report), perPhase: Object.fromEntries([...new Set(report.map((r) => r.phaseAtStart))].map((p) => [p, coverSplit(report.filter((r) => r.phaseAtStart === p))])) }, path: pos.filter((q, i) => i % 4 === 0).map((q) => ({ phase: q.phase, t: Math.round(q.t), x: Math.round(q.x), z: Math.round(q.z) })), longTasks: lt.map((e) => ({ phase: e.phase, phaseAtStart: e.phaseAtStart, start: Math.round(e.start), dur: Math.round(e.dur) })), report, progs }, null, 1) + '\n');
 console.log('wrote', file);

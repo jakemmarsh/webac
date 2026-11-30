@@ -2,7 +2,7 @@
  * Self-test for tools/lib/perf-measure-lib.ts (pure functions only, no browser).
  * Usage: npx tsx tools/perf-measure-lib.selftest.ts   (exit 1 on a failed check)
  */
-import { chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, tagLongFrame, tunnelCadence, tunnelSpans, type StateRecord } from './lib/perf-measure-lib.ts';
+import { chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, type StateRecord } from './lib/perf-measure-lib.ts';
 
 let fail = 0;
 const eq = (name: string, got: unknown, want: unknown) => {
@@ -156,4 +156,52 @@ eq('chat: #hud-chat absent fails even with a count', chatBurstProduced(false, 50
 eq('chat: a lone stray node (5 of 60 lines) fails', chatBurstProduced(true, 5, 60).ok, false);
 eq('chat: exactly ceil(0.5 * lines) passes, one less fails', [chatBurstProduced(true, 30, 60).ok, chatBurstProduced(true, 29, 60).ok, chatBurstProduced(true, 1, 1).ok, chatBurstProduced(true, 0, 1).ok], [true, false, true, false]);
 eq('chat: odd line count rounds the requirement up (7 lines -> 4)', chatBurstProduced(true, 3, 7), { ok: false, added: 3, required: 4 });
+// --- phaseAt: phase by START time against page-clock change timestamps ---
+const pc = [{ name: 'start', t: 10 }, { name: 'A:arrive', t: 100 }, { name: 'A:settled', t: 500 }];
+eq('phaseAt: before the first change -> null', phaseAt(pc, 9.9), null);
+eq('phaseAt: exactly on the first change', phaseAt(pc, 10), 'start');
+eq('phaseAt: between changes', phaseAt(pc, 99.9), 'start');
+eq('phaseAt: exactly on a change belongs to the new phase', phaseAt(pc, 100), 'A:arrive');
+eq('phaseAt: inside a middle phase', phaseAt(pc, 300), 'A:arrive');
+eq('phaseAt: after the last change', phaseAt(pc, 1e9), 'A:settled');
+eq('phaseAt: empty list -> null', phaseAt([], 5), null);
+eq('phaseAt: unsorted list gives the same answer', phaseAt([pc[2], pc[0], pc[1]], 300), 'A:arrive');
+eq('phaseAt: a frame that STARTED in start but was delivered later is start', phaseAt(pc, 95), 'start');
+
+// --- profile clock: exact NavigationStart offset; the stop bracket is only a check / fallback ---
+// A 100 s profile. NavigationStart = 1000 s on the monotonic clock, so page ms = u / 1000 - 1_000_000. endTime is stamped at the START of
+// Profiler.stop (page 100_001 ms, 1 ms after `before`); the bracket then spans 52 ms of serialization.
+const prof = { startTime: 1_000_000_000 + 1_000, endTime: 1_100_001_000, timeDeltas: [500, 500, 500] };
+const sbr = { before: 100_000, after: 100_052 };
+const nav = chooseProfileClock(prof, sbr, 1000);
+eq('clock: exact offset used when endTime lands in the bracket', nav, { mapping: 'navstart', offsetMs: 1_000_000, endTimeInBracket: true });
+eq('clock: golden - endTime maps to 100001 ms (the true stop instant, NOT the 100026 midpoint)', profileTimeToPage(prof, nav, prof.endTime), { pageMs: 100_001, clamped: false });
+eq('clock: golden - startTime maps 100 s earlier', profileTimeToPage(prof, nav, prof.startTime), { pageMs: 1, clamped: false });
+eq('clock: golden - microsecond resolution', profileTimeToPage(prof, nav, 1_100_000_750).pageMs, 100_000.75);
+eq('clock: 4 ms outside the bracket on either side is still inside the 5 ms tolerance, 6 ms is not', [1000.005, 999.945, 1000.007, 999.943].map((n) => chooseProfileClock(prof, sbr, n).mapping), ['navstart', 'navstart', 'stop-before', 'stop-before']);
+const out1 = chooseProfileClock(prof, sbr, 1000.2); // derived endTime = 99_801 ms: 199 ms before the bracket
+eq('clock: derived endTime outside the bracket -> fallback anchors endTime at `before`', out1, { mapping: 'stop-before', offsetMs: 1_100_001_000 / 1000 - 100_000, endTimeInBracket: false });
+eq('clock: fallback maps endTime exactly to stop.before', profileTimeToPage(prof, out1, prof.endTime).pageMs, 100_000);
+const wide = { before: 100_000, after: 100_500 }; // a 500 ms bracket: midpoint 100_250 vs before 100_000 disagree
+const fb = chooseProfileClock(prof, wide, null);
+eq('clock: no NavigationStart -> fallback, 500 ms bracket uses `before` (100000), not the midpoint (100250)', [fb.mapping, profileTimeToPage(prof, fb, prof.endTime).pageMs], ['stop-before', 100_000]);
+eq('clock: a non-finite NavigationStart falls back', chooseProfileClock(prof, wide, NaN).mapping, 'stop-before');
+eq('clock: non-finite bracket throws', (() => { try { chooseProfileClock(prof, { before: NaN, after: 1 }, 1000); return false; } catch { return true; } })(), true);
+
+// --- mapProfileSamples: never throws, clamps into [startTime, endTime] and counts ---
+const ok3 = mapProfileSamples(prof, nav);
+eq('samples: three in-range samples, none clamped, 0.5 ms apart', [ok3.times, ok3.clamped], [[1.5, 2, 2.5], 0]);
+const neg = mapProfileSamples({ ...prof, timeDeltas: [-300, 500, 600] }, nav);
+eq('samples: a negative first delta does not throw, clamps to startTime and is counted', [neg.times[0], neg.clamped], [1, 1]);
+const over = mapProfileSamples({ startTime: 0, endTime: 1000, timeDeltas: [600, 600, 600] }, { offsetMs: 0 });
+eq('samples: overshooting endTime clamps the tail (2 of 3) to endTime', [over.times, over.clamped], [[0.6, 1, 1], 2]);
+eq('samples: non-finite input throws (the only throw)', (() => { try { profileTimeToPage(prof, nav, NaN); return false; } catch { return true; } })(), true);
+
+// --- basis: files compared must share phase attribution and profile mapping ---
+eq('basis: old file defaults to delivery / start', analysisBasis({}), { phaseAttribution: 'delivery', profileMapping: 'start' });
+eq('basis: new file', analysisBasis({ phaseAttribution: 'start', profileMapping: 'navstart' }), { phaseAttribution: 'start', profileMapping: 'navstart' });
+const bn = analysisBasis({ phaseAttribution: 'start', profileMapping: 'navstart' }), bo = analysisBasis({});
+eq('basis: same basis -> no warnings', basisMismatch([{ name: 'a', basis: bn }, { name: 'b', basis: bn }]), []);
+eq('basis: old vs new -> both fields reported', basisMismatch([{ name: 'a', basis: bo }, { name: 'b', basis: bn }]).length, 2);
+eq('basis: only the mapping differs -> one warning naming both files', basisMismatch([{ name: 'a', basis: { ...bn, profileMapping: 'stop-before' } }, { name: 'b', basis: bn }]), ['profileMapping differs: a=stop-before, b=navstart']);
 process.exit(fail ? 1 : 0);

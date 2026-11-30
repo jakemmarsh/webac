@@ -15,6 +15,9 @@
  * - tunnelCadence: frame cadence while the tunnel is visible, from main-thread rAF ticks and, when
  *   the page exposes it, from window.__ac.portalTunnel.frames (a later phase moves the tunnel to a worker).
  * - perFrameDeltas: per-animation-frame counter deltas (perf-chat-layout).
+ * - phaseAt: the phase in force at a page time (long frames are attributed by START time, not delivery time).
+ * - chooseProfileClock / profileTimeToPage / mapProfileSamples: CPU-profile timestamp -> page time (exact NavigationStart offset,
+ *   bracket as check and fallback). analysisBasis / basisMismatch: refuse to compare result files with different bases.
  */
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
@@ -389,4 +392,83 @@ export function perFrameDeltas(samples: CounterSample[]): PerFrameDeltas {
 export function chatBurstProduced(present: boolean, added: number, lines: number, minFraction = 0.5): { ok: boolean; added: number; required: number } {
   const required = Math.ceil(minFraction * lines);
   return { ok: present && added >= required && added > 0, added, required };
+}
+
+/** A phase change on the PAGE clock (performance.now()), recorded by the tool in the same evaluate that sets window.__phase. */
+export interface PhaseChange { name: string; t: number }
+
+/**
+ * The phase in force at page time `t`: the name of the latest change with change.t <= t (a change exactly at t counts).
+ * null before the first change or for an empty list. Pure; does not assume the list is sorted. Use a long frame's or long
+ * task's START time, not the time its entry was delivered to the observer (a frame that began in one phase is often
+ * delivered after the next phase has begun).
+ */
+export function phaseAt(changes: PhaseChange[], t: number): string | null {
+  let best: PhaseChange | null = null;
+  for (const c of changes) if (c.t <= t && (best === null || c.t >= best.t)) best = c;
+  return best ? best.name : null;
+}
+
+/** Page-clock bracket (performance.now() read immediately before and immediately after the Profiler.stop CDP call). */
+export interface StopBracket { before: number; after: number }
+
+/** How profile timestamps map to the page clock. page ms of a profile timestamp u (microseconds) = u / 1000 - offsetMs. */
+export interface ProfileClock {
+  mapping: 'navstart' | 'stop-before';
+  /** The offset actually used (ms). 'navstart': NavigationStart * 1000. 'stop-before': endTime / 1000 - stop.before. */
+  offsetMs: number;
+  /** Is the offset-derived page time of endTime within [before - tolMs, after + tolMs]? false when no NavigationStart was read. */
+  endTimeInBracket: boolean;
+}
+
+/**
+ * Pick the profile-to-page clock. Primary: the exact offset from CDP Performance.getMetrics `NavigationStart` (monotonic seconds, the
+ * same clock as the profile's microsecond timestamps; performance.now() = monotonic time - NavigationStart). The profile's endTime is
+ * stamped at the START of the Profiler.stop call (measured: 1-2 ms after `stop.before`), while the rest of the bracket is the
+ * profile's serialization, which grows with its size, so the bracket MIDPOINT is not an anchor (about 24 ms off on a 100 s profile).
+ * The bracket is only a check: when the derived page time of endTime is outside [before - tolMs, after + tolMs] (or NavigationStart
+ * was not read), fall back to anchoring endTime at `stop.before`. Pure.
+ */
+export function chooseProfileClock(profile: { endTime: number }, stop: StopBracket, navStartSec: number | null | undefined, tolMs = 5): ProfileClock {
+  if (![profile.endTime, stop.before, stop.after].every(Number.isFinite)) throw new Error('chooseProfileClock: non-finite input');
+  if (typeof navStartSec === 'number' && Number.isFinite(navStartSec)) {
+    const offsetMs = navStartSec * 1000;
+    const endPage = profile.endTime / 1000 - offsetMs;
+    if (endPage >= stop.before - tolMs && endPage <= stop.after + tolMs) return { mapping: 'navstart', offsetMs, endTimeInBracket: true };
+    return { mapping: 'stop-before', offsetMs: profile.endTime / 1000 - stop.before, endTimeInBracket: false };
+  }
+  return { mapping: 'stop-before', offsetMs: profile.endTime / 1000 - stop.before, endTimeInBracket: false };
+}
+
+/**
+ * Page time (ms) of a CPU-profile timestamp `tUs` (microseconds, the profile's clock: startTime, endTime, startTime + cumulative
+ * timeDeltas). A timestamp outside [startTime, endTime] is clamped to it and reported (`clamped`) - never thrown, because this
+ * runs after the browser is closed and a throw would lose the whole run. Throws only on non-finite input.
+ */
+export function profileTimeToPage(profile: { startTime: number; endTime: number }, clock: { offsetMs: number }, tUs: number): { pageMs: number; clamped: boolean } {
+  if (![profile.startTime, profile.endTime, clock.offsetMs, tUs].every(Number.isFinite)) throw new Error('profileTimeToPage: non-finite input');
+  const u = Math.min(profile.endTime, Math.max(profile.startTime, tUs));
+  return { pageMs: u / 1000 - clock.offsetMs, clamped: u !== tUs };
+}
+
+/** Page time of every sample (startTime + cumulative timeDeltas) and how many had to be clamped into the profile. Pure. */
+export function mapProfileSamples(profile: { startTime: number; endTime: number; timeDeltas: number[] }, clock: { offsetMs: number }): { times: number[]; clamped: number } {
+  const times: number[] = []; let acc = 0; let clamped = 0;
+  for (const d of profile.timeDeltas) { acc += d; const r = profileTimeToPage(profile, clock, profile.startTime + acc); times.push(r.pageMs); if (r.clamped) clamped++; }
+  return { times, clamped };
+}
+
+/** The basis a hitch-probe result file was analysed on. Files from before the basis fields existed: delivery-time phases, start-bracket mapping. */
+export function analysisBasis(j: { phaseAttribution?: string; profileMapping?: string }): { phaseAttribution: string; profileMapping: string } {
+  return { phaseAttribution: j.phaseAttribution ?? 'delivery', profileMapping: j.profileMapping ?? 'start' };
+}
+
+/** Human-readable differences between the bases of the compared files (empty when they all agree). Pure. */
+export function basisMismatch(files: Array<{ name: string; basis: { phaseAttribution: string; profileMapping: string } }>): string[] {
+  const out: string[] = [];
+  for (const k of ['phaseAttribution', 'profileMapping'] as const) {
+    const vals = new Set(files.map((f) => f.basis[k]));
+    if (vals.size > 1) out.push(`${k} differs: ${files.map((f) => `${f.name}=${f.basis[k]}`).join(', ')}`);
+  }
+  return out;
 }

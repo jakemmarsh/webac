@@ -7,16 +7,28 @@
  *   npx tsx tools/hitch-ab.ts --detail <file.json> [--top 40]
  *     One run: each phase's frameStep split, self time by area and the top inclusive functions (ms/min).
  *
+ * Files with a different analysis basis (phaseAttribution / profileMapping; files from before those fields are 'delivery' / 'start')
+ * are not comparable: the tool warns loudly and refuses unless `--allow-mixed` is passed.
  * Globs are expanded by the shell; a side takes every file named after `A=` / `B=` up to the next side.
  */
 import { readFileSync } from 'node:fs';
+import { analysisBasis, basisMismatch } from './lib/perf-measure-lib.ts';
 
 interface Summary {
   phase: string; secs: number; throttle: number; longTaskMsPerMin: number; worstTaskMs: number; tasksOver100: number;
   frameMean: number; frameP95: number; frameStepMean: number; frameStepP95: number; frameStepPhases: Record<string, number>;
   wholeByAreaMsPerMin: Record<string, number>; wholeInclTop: string[]; wholeSelfTop: string[]; longTaskInclTop: string[];
 }
-const args = process.argv.slice(2);
+const ALLOW_MIXED = process.argv.includes('--allow-mixed');
+const args = process.argv.slice(2).filter((a) => a !== '--allow-mixed');
+const basisOf = (f: string) => ({ name: f, basis: analysisBasis(JSON.parse(readFileSync(f, 'utf8')) as { phaseAttribution?: string; profileMapping?: string }) });
+function checkBasis(files: string[]): void {
+  const bad = basisMismatch(files.map(basisOf));
+  if (!bad.length) return;
+  console.error('\n!!!! WARNING: these result files were analysed on DIFFERENT BASES and are not comparable:\n  ' + bad.join('\n  '));
+  if (!ALLOW_MIXED) { console.error('Refusing. Re-run the old side with the current tool, or pass --allow-mixed to compare anyway.'); process.exit(2); }
+  console.error('--allow-mixed given: continuing.\n');
+}
 const load = (f: string) => (JSON.parse(readFileSync(f, 'utf8')) as { summaries: Summary[] }).summaries;
 
 if (args[0] === '--detail') {
@@ -43,6 +55,7 @@ const METRICS: Array<[string, (s: Summary) => number]> = [
   ['frameStep p95', (s) => s.frameStepP95], ['render phase', (s) => s.frameStepPhases.render ?? 0],
 ];
 const stat = (v: number[]) => { const m = v.reduce((a, b) => a + b, 0) / v.length; const sd = Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / Math.max(1, v.length - 1)); return { m, sd }; };
+checkBasis([...sides.values()].flat());
 const names = [...sides.keys()];
 const runs = new Map(names.map((n) => [n, sides.get(n)!.map(load)]));
 const phases = [...new Set([...runs.values()].flat(2).map((s) => s.phase.replace(/^[^:]*:/, '')))];

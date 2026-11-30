@@ -3,9 +3,11 @@
  * outputs: for each run file and phase, main-thread ms per minute (inclusive) of each named cause, plus the
  * phase's long-task ms/min and worst task. A cause is the inclusive time of its entry function; the causes
  * are disjoint subtrees of frameStep except where noted.
- *   npx tsx tools/hitch-causes.ts verification/perf/hitch-…json [more.json …] [--phase run|steady|arrive]
+ *   npx tsx tools/hitch-causes.ts verification/perf/hitch-...json [more.json ...] [--phase run|steady|arrive] [--allow-mixed]
+ * Files with different analysis bases (phaseAttribution / profileMapping) are refused unless --allow-mixed.
  */
 import { readFileSync } from 'node:fs';
+import { analysisBasis, basisMismatch } from './lib/perf-measure-lib.ts';
 import { basename } from 'node:path';
 
 const CAUSES: Array<[string, RegExp]> = [
@@ -28,9 +30,18 @@ const CAUSES: Array<[string, RegExp]> = [
   ['garbage collection', /^\(garbage collector\) /],
 ];
 
-const args = process.argv.slice(2);
+const ALLOW_MIXED = process.argv.includes('--allow-mixed');
+const args = process.argv.slice(2).filter((a) => a !== '--allow-mixed');
 const phaseArg = args.includes('--phase') ? args[args.indexOf('--phase') + 1] : null;
 const files = args.filter((a, i) => a.endsWith('.json') && args[i - 1] !== '--phase');
+{
+  // Files with a different analysis basis (phaseAttribution / profileMapping) are not comparable: warn, and refuse unless --allow-mixed.
+  const bad = basisMismatch(files.map((f) => ({ name: basename(f), basis: analysisBasis(JSON.parse(readFileSync(f, 'utf8')) as { phaseAttribution?: string; profileMapping?: string }) })));
+  if (bad.length) {
+    console.error('\n!!!! WARNING: these result files were analysed on DIFFERENT BASES and are not comparable:\n  ' + bad.join('\n  '));
+    if (!ALLOW_MIXED) { console.error('Refusing. Re-run the old files with the current tool, or pass --allow-mixed to print them anyway.'); process.exit(2); }
+  }
+}
 interface Summary { phase: string; throttle: number; longTaskMsPerMin: number; worstTaskMs: number; frameMean: number; frameP95: number; frameStepMean: number; wholeInclTop: string[]; wholeSelfTop: string[]; longTaskInclTop: string[] }
 for (const f of files) {
   const { summaries } = JSON.parse(readFileSync(f, 'utf8')) as { summaries: Summary[] };
