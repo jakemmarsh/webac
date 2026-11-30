@@ -8,8 +8,13 @@
  * was abandoned with sweepRenders 0 and the world's first draws compiled the
  * programs it had not reached. "Done" therefore means: the arrival's warm
  * compiled the scene AND ran its sweep, no catch-up / variant compile is
- * still linking and no faded variant is still queued, and a whole-scene scan
- * on that tick found nothing new - not merely "phase is no longer compiling".
+ * still linking and no faded variant is still queued - not merely "phase is
+ * no longer compiling".
+ *
+ * PERF.p1-warm-cost: the hold was dropped (main.ts no longer wires
+ * tunnelHold); the getter stays as a diagnostic, so these pin what it
+ * reports - no longer a correct hold. The tick that declares done no longer
+ * forces a whole-scene scan.
  *
  * These tests drive the REAL RendererWarmup through a fake renderer whose
  * compileAsync resolves when the test (or a fake clock) says, and the REAL
@@ -72,11 +77,13 @@ function harness(opts: { parallel?: boolean; creatures?: number } = {}) {
   const r = new FakeRenderer(opts.parallel ?? true);
   const scene = new THREE.Scene();
   scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial()));
-  // Server objects (PHYSICS_STATE_KEY on the root), each with its own surface: one faded variant each.
+  // Server objects (PHYSICS_STATE_KEY on the root), each with its own surface and program: one faded variant each.
   for (let i = 0; i < (opts.creatures ?? 0); i++) {
     const root = new THREE.Group();
     root.userData.acPhysicsState = 0;
-    root.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial({ color: i + 1 })));
+    const mat = new THREE.MeshLambertMaterial({ color: i + 1 });
+    mat.defines = { [`HOLD_CREATURE_${i}`]: '' };
+    root.add(new THREE.Mesh(new THREE.BoxGeometry(), mat));
     scene.add(root);
   }
   const camera = new THREE.PerspectiveCamera();
@@ -172,13 +179,13 @@ describe('PERF.p1-warm-misses RendererWarmup.tunnelHold - the truth table (KHR p
     for (let i = 0; i < WARM_HEADINGS + 1; i++) h.warm.tick((t += 16));
     expect(h.warm.stats.sweepRenders).toBe(WARM_HEADINGS + 1);
     expect(h.warm.tunnelHold).toBe(true);
-    // While it links, ticks do not force whole-scene scans (only the tick that would declare done does).
+    // While it links, ticks do not force whole-scene scans.
     const scans = h.warm.stats.catchUpScans;
     for (let i = 0; i < 3; i++) h.warm.tick((t += 16));
     expect(h.warm.stats.catchUpScans).toBe(scans);
     h.r.resolveCompiles();
     await settle();
-    expect(h.warm.tunnelHold).toBe(true); // done is declared by the next tick, after its whole-scene scan
+    expect(h.warm.tunnelHold).toBe(true); // done is declared by the next tick
     h.warm.tick((t += 16));
     expect(h.warm.tunnelHold).toBe(false);
     // Done stays done: the next frame's catch-up of newer content does not re-arm it.
@@ -320,7 +327,7 @@ describe('PERF.p1-warm-misses RendererWarmup.tunnelHold - the truth table (KHR p
     }
     h.r.resolveCompiles();
     await settle();
-    h.warm.tick((t += 16)); // done is declared by a tick, after its whole-scene scan
+    h.warm.tick((t += 16)); // done is declared by a tick
     expect(h.warm.stats.variantsCompiled).toBe(40);
     expect(h.warm.tunnelHold).toBe(false);
   });
@@ -357,29 +364,28 @@ describe('PERF.p1-warm-misses RendererWarmup.tunnelHold - the truth table (KHR p
     expect(h.warm.tunnelHold).toBe(false); // ...and the hold has ended with the sweep
   });
 
-  it('a creature added straight to the scene (no noteAdded) just before the sweep ends keeps the hold until it is compiled', async () => {
+  it('the tick that declares done forces no whole-scene scan: a child added below a scene child just before waits for the next scheduled scan (PERF.p1-warm-cost)', async () => {
     const h = harness();
     h.warm.requestWarm();
     let t = untilCompiling(h, 0);
     h.r.resolveCompiles();
     await settle();
     for (let i = 0; i < WARM_HEADINGS; i++) h.warm.tick((t += 16));
-    const compiles = h.warm.stats.catchUpCompiles;
-    // CreateObject: ServerObjectManager adds the mesh with scene.add, well inside QUIET_MS of the last whole-scene scan.
-    const root = new THREE.Group();
-    root.userData.acPhysicsState = 0;
-    root.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial({ color: 0xabcdef })));
-    h.scene.add(root);
+    const compiles = h.warm.stats.catchUpCompiles, scans = h.warm.stats.catchUpScans;
+    // A held item hung on an existing object's part (not a direct scene child: no 'childadded' on the scene),
+    // well inside QUIET_MS of the last whole-scene scan.
+    const holder = new THREE.Group();
+    h.scene.children[0].add(holder);
+    holder.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial({ color: 0xabcdef })));
     h.warm.tick((t += 16)); // the look-down pass: the sweep is complete
     expect(h.warm.stats.sweepRenders).toBe(WARM_HEADINGS + 1);
-    expect(h.warm.stats.catchUpCompiles).toBe(compiles + 1);
-    expect(h.warm.tunnelHold).toBe(true);
-    for (let i = 0; i < 20; i++) {
-      h.r.resolveCompiles();
-      await settle();
-      h.warm.tick((t += 16));
-    }
     expect(h.warm.tunnelHold).toBe(false);
+    expect(h.warm.stats.catchUpScans).toBe(scans);
+    expect(h.warm.stats.catchUpCompiles).toBe(compiles);
+    // The next scheduled scan (QUIET_MS after the warm's traversal) still compiles it under the cover.
+    for (let i = 0; i < 40 && h.warm.stats.catchUpCompiles === compiles; i++) h.warm.tick((t += 16));
+    expect(h.warm.stats.catchUpScans).toBe(scans + 1);
+    expect(h.warm.stats.catchUpCompiles).toBe(compiles + 1);
   });
 });
 
