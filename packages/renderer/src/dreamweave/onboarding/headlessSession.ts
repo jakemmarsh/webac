@@ -26,6 +26,9 @@ import {
 import { CharacterError, characterErrorMessage } from '@ac/shared';
 import { DAT_ITERATIONS } from '../files/pins.js';
 import { PASSWORD_MISMATCH_BOOT_REASON } from '../../session/AccountBoot.js';
+import {
+  buildSummariesRequest, parseSummariesResponse, OPCODE_SUMMARIES_RESPONSE, type CharacterSummaries,
+} from '../select/summaries.js';
 
 /** What the headless session needs from a connection (ClientConnection satisfies it; tests pass a fake). */
 export interface HeadlessConnection {
@@ -254,7 +257,7 @@ export function createCharacterHeadless(opts: HeadlessCreateOptions): Promise<Cr
 export interface CharacterSlot { guid: number; name: string; deleted: boolean }
 
 export type ListOutcome =
-  | { kind: 'listed'; accountName: string; characters: CharacterSlot[]; slotCount: number }
+  | { kind: 'listed'; accountName: string; characters: CharacterSlot[]; slotCount: number; summaries?: CharacterSummaries | null }
   | { kind: 'unreachable' }
   | { kind: 'failed'; reason: FailureReason; detail?: string };
 
@@ -263,19 +266,31 @@ export interface HeadlessListOptions {
   username: string;
   password: string;
   makeConnection?: (url: string) => HeadlessConnection;
-  timeouts?: Partial<Pick<HeadlessTimeouts, 'loginMs' | 'loginRetryMs'>>;
+  timeouts?: Partial<Pick<HeadlessTimeouts, 'loginMs' | 'loginRetryMs'>> & { summariesMs?: number };
+  /**
+   * Also ask for the character summaries (character-summaries-v1) once the CharacterList is in, and wait up to
+   * `summariesMs` (default SUMMARIES_WAIT_MS) for the answer. The outcome then carries `summaries`: the parsed answer, or
+   * null when there was no reply (older server, rate limit), the server has the feature off, or the reply was malformed.
+   * Without this flag the outcome has no `summaries` key. Nothing in the summaries step can fail the sign-in.
+   */
+  withSummaries?: boolean;
   onPhase?(phase: 'connecting'): void;
 }
+
+/** How long the list-only session waits for the summaries response after the CharacterList. */
+export const SUMMARIES_WAIT_MS = 3000;
 
 /**
  * Login -> CharacterList -> clean disconnect. Nothing is created and the session never waits for DDD: ACE asks for
  * the dat iterations only after the CharacterList, and this session is gone by then (the iterations are still set,
- * so an interrogation that races the disconnect is answered with the pinned files' numbers). Characters marked for
+ * so an interrogation that races the disconnect is answered with the pinned files' numbers). With `withSummaries` the
+ * session stays up to SUMMARIES_WAIT_MS longer for the summaries answer, so a DDD interrogation can land in that window;
+ * ClientConnection answers it from the same pinned iterations. Characters marked for
  * deletion stay on the list, flagged `deleted`. Never rejects; always ends the session it opened. An unknown account with a non-empty
  * password is created by ACE at this login (see the header comment), which is why a first login can list nothing.
  */
 export function listCharactersHeadless(opts: HeadlessListOptions): Promise<ListOutcome> {
-  const t = { loginMs: DEFAULT_TIMEOUTS.loginMs, loginRetryMs: DEFAULT_TIMEOUTS.loginRetryMs, ...opts.timeouts };
+  const t = { loginMs: DEFAULT_TIMEOUTS.loginMs, loginRetryMs: DEFAULT_TIMEOUTS.loginRetryMs, summariesMs: SUMMARIES_WAIT_MS, ...opts.timeouts };
   let conn: HeadlessConnection;
   try {
     conn = (opts.makeConnection ?? defaultConnection)(opts.url);
@@ -287,6 +302,8 @@ export function listCharactersHeadless(opts: HeadlessListOptions): Promise<ListO
   return new Promise<ListOutcome>((resolve) => {
     let done = false;
     let opened = false;
+    /** The listed outcome while the session waits for the summaries answer; null before the CharacterList. */
+    let waiting: Extract<ListOutcome, { kind: 'listed' }> | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const arm = (ms: number, onFire: () => void): void => { if (timer) clearTimeout(timer); timer = setTimeout(onFire, ms); };
     const finish = (o: ListOutcome): void => {
@@ -299,8 +316,30 @@ export function listCharactersHeadless(opts: HeadlessListOptions): Promise<ListO
     };
     const fail = (reason: FailureReason, detail?: string): void => finish({ kind: 'failed', reason, ...(detail ? { detail } : {}) });
 
+    /** End the wait with the answer or the names-only fallback: the slots are already in hand, so nothing here fails. */
+    const finishListed = (summaries: CharacterSummaries | null): void => {
+      if (!waiting) return;
+      finish({ ...waiting, summaries });
+    };
+
     const listener: ConnectionListener = (e) => {
       if (done) return;
+      if (waiting) {
+        // The sign-in already succeeded: whatever ends the session now just means "no summaries".
+        switch (e.type) {
+          case 'message': {
+            const m = e.data as { opcode?: number; payload?: Uint8Array } | undefined;
+            if (m?.opcode === OPCODE_SUMMARIES_RESPONSE) {
+              const r = parseSummariesResponse(m.payload);
+              finishListed(r.ok && r.summaries.enabled ? r.summaries : null);
+            } else if (loginMessageFailure(m)) finishListed(null);
+            break;
+          }
+          case 'disconnected': case 'serverTimeout': case 'error': finishListed(null); break;
+          default: break;
+        }
+        return;
+      }
       switch (e.type) {
         case 'connected': opened = true; break;
         case 'error': {
@@ -318,12 +357,16 @@ export function listCharactersHeadless(opts: HeadlessListOptions): Promise<ListO
         case 'characterList': {
           let list;
           try { list = parseCharacterList(e.data as Uint8Array); } catch { fail('server_error', 'unreadable character list'); break; }
-          finish({
+          const listed: Extract<ListOutcome, { kind: 'listed' }> = {
             kind: 'listed',
             accountName: list.accountName && list.accountName.length > 0 ? list.accountName : opts.username.toLowerCase(),
             characters: list.characters.map((c) => ({ guid: c.id, name: c.name, deleted: c.deleteTime !== 0 })),
             slotCount: list.slotCount,
-          });
+          };
+          if (!opts.withSummaries) { finish(listed); break; }
+          waiting = listed;
+          arm(t.summariesMs, () => finishListed(null));
+          try { conn.sendMessage(buildSummariesRequest(), GameMessageGroup.UIQueue); } catch { finishListed(null); }
           break;
         }
         case 'message': {
