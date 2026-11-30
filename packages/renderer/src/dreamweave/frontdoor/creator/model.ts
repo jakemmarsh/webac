@@ -5,8 +5,9 @@
  */
 import { SkillAdvancementClass } from '@ac/shared';
 import type { ChargenSkill } from '../../onboarding/catalog.js';
+import { skinShadeOf, type SwatchRef } from '../preview/swatches.js';
 import {
-  canEditAppearance, canStepSkill, fieldCount, genderRow, heritageRow, NO_HEADGEAR, setAppearanceIndex, setShade,
+  canEditAppearance, canStepSkill, colorIdsFor, fieldCount, genderRow, heritageRow, NO_HEADGEAR, setAppearanceIndex, setShade,
   skillCostOf, skillLevel, type AppearanceIndexField, type Creator,
 } from '../../onboarding/creatorState.js';
 import { CREATOR_FD_COPY as C, fill } from '../copy.js';
@@ -109,7 +110,6 @@ export interface LookRowVm {
   canStep: boolean;
 }
 
-const skinShadeMid = (i: number, n: number): number => (i + 0.5) / n;
 const skinCount = (c: Creator): number => genderRow(c).counts.skin_shades;
 const skinIndex = (c: Creator): number => {
   const n = skinCount(c);
@@ -152,13 +152,13 @@ export function lookTarget(c: Creator, tab: LookTab, key: string, to: { step: 1 
   const spec = specOf(tab, key);
   if (!spec) return null;
   if ('swatch' in to) {
-    if (spec.style === 'skin') { const n = skinCount(c); return n > 0 ? { field: 'skinHue', value: skinShadeMid(to.swatch, n) } : null; }
+    if (spec.style === 'skin') { const n = skinCount(c); return n > 0 ? { field: 'skinHue', value: skinShadeOf(to.swatch, n) } : null; }
     return spec.color ? { field: spec.color, value: to.swatch } : null;
   }
   const { values, index } = styleIndex(c, spec);
   if (values <= 0) return null;
   const next = (index + to.step + values) % values;
-  if (spec.style === 'skin') return { field: 'skinHue', value: skinShadeMid(next, values) };
+  if (spec.style === 'skin') return { field: 'skinHue', value: skinShadeOf(next, values) };
   return { field: spec.style, value: spec.allowNone ? next - 1 : next };
 }
 
@@ -167,4 +167,22 @@ export function applyLook(c: Creator, tab: LookTab, key: string, to: { step: 1 |
   const t = lookTarget(c, tab, key, to);
   if (!t) return false;
   return t.field === 'skinHue' ? setShade(c, 'skinHue', t.value) : setAppearanceIndex(c, t.field as AppearanceIndexField, t.value);
+}
+
+/**
+ * What the preview kit needs to give swatch `s` of a row its real colour (preview/swatches.ts): the hair or eye colour
+ * index, the skin tone's shade, or the clothing garment's style and palette template id (the catalog's own
+ * clothing_color_ids entry). Null for a row with no swatches or a swatch the catalog has no entry for.
+ */
+export function swatchRef(c: Creator, tab: LookTab, key: string, s: number): SwatchRef | null {
+  const spec = specOf(tab, key);
+  if (!spec) return null;
+  if (spec.style === 'skin') { const n = skinCount(c); return n > 0 ? { kind: 'skin', shade: skinShadeOf(s, n) } : null; }
+  if (spec.key === 'hair') return { kind: 'hair', index: s };
+  if (spec.key === 'eyes') return { kind: 'eyes', index: s };
+  const garment = ({ headgear: 'headgear', shirt: 'shirts', pants: 'pants', footwear: 'footwear' } as const)[spec.key as 'headgear'];
+  if (!garment) return null;
+  const style = c.choices.appearance[spec.style as AppearanceIndexField] as number;
+  const template = colorIdsFor(c, garment, style)[s];
+  return template === undefined ? null : { kind: 'clothing', garment, style, template };
 }

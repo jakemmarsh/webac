@@ -15,12 +15,12 @@ import { ATTRIBUTE_KEYS, offeredPresets } from '../../onboarding/catalog.js';
 import { CREATOR_COPY } from '../../onboarding/copy.js';
 import type { ChargenRandomSource } from '../../../ui/ChargenRandomize.js';
 import {
-  allowedGenders, allowedHeritages, attributeCreditsLeft, canEditAppearance, canEditAttributes, heritageRow, isEdited,
+  allowedGenders, allowedHeritages, attributeCreditsLeft, canEditAppearance, canEditAttributes, heritageRow, isCustom, markCustom, offersProfession,
   nameAcceptable, randomize, setAttributeClamped, setGender, setHeritage, setName, skillCreditsLeft, skillEditMode, startCreator,
   stepSkill, switchPreset, type Creator,
 } from '../../onboarding/creatorState.js';
 import { creatorCharacterInfo } from '../../onboarding/encode.js';
-import type { AppearanceDelta, PreviewStatus } from '../preview/index.js';
+import type { AppearanceDelta, PreviewStatus, SwatchRef } from '../preview/index.js';
 import { CREATOR_FD_COPY as C, fill } from '../copy.js';
 import { h, message, tip, type TipHandle } from '../kit.js';
 import type { FrontDoorState } from '../state.js';
@@ -28,8 +28,10 @@ import type { ViewHandle } from '../frontDoor.js';
 import { installCreatorStyle } from './css.js';
 import { fitCompact, fitMode } from './fit.js';
 import {
-  applyLook, lookRows, lookTabs, lookTarget, popoverText, skillGroups, skillRow, type LookTab, type SkillRowVm,
+  applyLook, lookRows, lookTabs, lookTarget, popoverText, skillGroups, skillRow, swatchRef, type LookTab, type SkillRowVm,
 } from './model.js';
+import { heritageAugmentation } from './heritageAugs.js';
+import { cryptoUnit, generateName } from './names.js';
 import { startAreaFor } from './startArea.js';
 import type { CreateCredentials, CreateResult } from './create.js';
 
@@ -40,6 +42,8 @@ export interface PreviewLike {
   rotate(deltaRad: number): void;
   zoom(step: number): void;
   onStatus(cb: (s: PreviewStatus) => void): () => void;
+  /** Real colours for swatches (preview kit); absent = the swatches keep their placeholder. */
+  swatchColors?(heritage: number, gender: number, refs: readonly SwatchRef[]): Promise<Array<string | null>>;
   dispose(): void;
 }
 
@@ -62,6 +66,7 @@ export interface CreatorViewDeps {
   win?: Window | null;
 }
 
+/** Turn right = what dragging right does: counter-clockwise seen from above, which the kit takes as negative. */
 const ROTATE_STEP = Math.PI / 8;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const ICON = {
@@ -69,6 +74,7 @@ const ICON = {
   up: '<path d="M6 15l6-6 6 6"></path>', down: '<path d="M6 9l6 6 6-6"></path>',
   left: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path><path d="M3 3v5h5"></path>', right: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"></path><path d="M21 3v5h-5"></path>',
   plus: '<path d="M12 5v14M5 12h14"></path>', minus: '<path d="M5 12h14"></path>',
+  dice: '<rect x="4" y="4" width="16" height="16" rx="3"></rect><circle cx="9" cy="9" r="1" fill="currentColor"></circle><circle cx="15" cy="9" r="1" fill="currentColor"></circle><circle cx="12" cy="12" r="1" fill="currentColor"></circle><circle cx="9" cy="15" r="1" fill="currentColor"></circle><circle cx="15" cy="15" r="1" fill="currentColor"></circle>',
 } as const;
 function icon(doc: Document, name: keyof typeof ICON, size = 16, width = 2.5): SVGElement {
   const s = doc.createElementNS(SVG_NS, 'svg');
@@ -119,6 +125,8 @@ class CreatorView {
   private query = '';
   private helpSkill: number | null = null;
   private busy = false;
+  /** `isCustom` as the style chips last drew it: they are rebuilt only when it changes. */
+  private styleCustom = false;
   private nameError: string | null = null;
   private banner: string | null = null;
   private town = '';
@@ -131,11 +139,16 @@ class CreatorView {
   private status: PreviewStatus | null = null;
   private readonly tips: TipHandle[] = [];
   private winCleanup: (() => void) | null = null;
+  /** The name field holds what the player typed (false: it holds a generated suggestion). */
+  private nameEdited = false;
+  /** Resolved swatch colours by `heritage:gender:ref` (null = the set has none: the swatch shows its number). */
+  private readonly swatchColors = new Map<string, string | null>();
+  private readonly swatchAsked = new Set<string>();
 
   // regions
   private look!: HTMLElement; private styles!: HTMLElement;
   private heritageBox!: HTMLElement; private bodyBox!: HTMLElement; private tabsBox!: HTMLElement; private rowsBox!: HTMLElement; private lookNote!: HTMLElement;
-  private surpriseBtn!: HTMLButtonElement;
+  private surpriseBtn!: HTMLButtonElement; private rerollBtn!: HTMLButtonElement;
   private createBtn!: HTMLButtonElement; private createTitle!: HTMLElement; private createSub!: HTMLElement;
   private nameInput!: HTMLInputElement; private nameErr!: HTMLElement; private startsIn!: HTMLElement; private bannerEl!: HTMLElement;
   private chipEl!: HTMLElement; private backRow!: HTMLElement; private backBtn!: HTMLButtonElement; private startBlocked = false;
@@ -210,11 +223,12 @@ class CreatorView {
     if (this.disposed || token !== this.loadToken) return;
     if (!res.ok) { this.showUnavailable(C.catalogUnavailable); return; }
     const first = offeredPresets(res.catalog)[0];
-    const c = first ? startCreator(res.catalog, first.id, this.deps.random) : null;
+    const c = first ? startCreator(res.catalog, first.id, this.deps.random, { unlocked: true }) : null;
     if (!c) { this.showUnavailable(C.noStyles); return; }
     this.c = c;
     this.syncStartArea(true);
     this.build();
+    this.suggestName();
     const w = this.win();
     this.winCleanup?.();
     if (w) { const on = (): void => this.applyFit(); w.addEventListener('resize', on); this.winCleanup = () => w.removeEventListener('resize', on); }
@@ -233,8 +247,8 @@ class CreatorView {
     this.attachPreview();
   }
 
-  private addTip(text: string | Node, label: string, side?: 'left' | 'right' | 'center', small = true): HTMLElement {
-    const t = tip(this.deps.doc, text, label, { side, small });
+  private addTip(text: string | Node, label: string, side?: 'left' | 'right' | 'center', small = true, below = false): HTMLElement {
+    const t = tip(this.deps.doc, text, label, { side, small, below });
     this.tips.push(t);
     return t.root;
   }
@@ -251,13 +265,18 @@ class CreatorView {
     h2.id = `${this.uid}-look`;
     this.surpriseBtn = h(d, 'button', 'dwfc-quiet', C.surprise);
     this.surpriseBtn.type = 'button';
-    this.surpriseBtn.addEventListener('click', () => { if (this.c && randomize(this.c, this.deps.random)) this.changed(); });
+    this.surpriseBtn.addEventListener('click', () => {
+      if (!this.c || !randomize(this.c, this.deps.random)) return;
+      if (!this.nameEdited) this.suggestName(); // a name the player never typed is part of the surprise
+      this.changed();
+    });
     sec.append(h(d, 'div', 'dwfc-top', h2, this.surpriseBtn));
 
     const heritageTip = h(d, 'span', '', h(d, 'strong', '', C.heritageTipLead), C.heritageTipBody);
+    // The heritage (i) opens BELOW its icon: above it the tip runs out of the page's top edge.
     this.heritageBox = h(d, 'div', 'dwfc-chips');
     this.heritageBox.dataset.cols = '3';
-    sec.append(h(d, 'div', '', this.heading(C.heritage, this.addTip(heritageTip, C.heritageTipLabel, 'left')), this.heritageBox));
+    sec.append(h(d, 'div', '', this.heading(C.heritage, this.addTip(heritageTip, C.heritageTipLabel, 'left', true, true)), this.heritageBox));
 
     this.bodyBox = h(d, 'div', 'dwfc-chips');
     this.bodyBox.dataset.cols = '2';
@@ -306,11 +325,18 @@ class CreatorView {
     this.nameErr.setAttribute('role', 'alert');
     this.nameErr.hidden = true;
     this.nameInput.addEventListener('input', () => {
+      this.nameEdited = true;
       if (this.c) setName(this.c, this.nameInput.value);
       if (this.nameError) { this.nameError = null; this.renderName(); }
     });
     this.nameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); void this.submit(); } });
-    const nameBox = h(d, 'div', 'dwfc-name', h(d, 'div', 'dwfc-name-head', label, this.addTip(C.nameTip, C.nameTipLabel, 'center'), this.startsIn), this.nameInput, this.nameErr);
+    this.rerollBtn = h(d, 'button', 'dwfc-reroll');
+    this.rerollBtn.type = 'button';
+    this.rerollBtn.title = C.nameReroll;
+    this.rerollBtn.setAttribute('aria-label', C.nameRerollLabel);
+    this.rerollBtn.append(icon(d, 'dice', 20, 2));
+    this.rerollBtn.addEventListener('click', () => { this.suggestName(); this.renderName(); });
+    const nameBox = h(d, 'div', 'dwfc-name', h(d, 'div', 'dwfc-name-head', label, this.addTip(C.nameTip, C.nameTipLabel, 'center'), this.startsIn), h(d, 'div', 'dwfc-name-row', this.nameInput, this.rerollBtn), this.nameErr);
 
     const canvas = h(d, 'canvas', 'dwfc-canvas');
     canvas.setAttribute('role', 'img');
@@ -327,10 +353,10 @@ class CreatorView {
       return b;
     };
     const tools = h(d, 'div', 'dwfc-tools',
-      tool('left', C.turnLeft, () => this.preview?.rotate(-ROTATE_STEP)),
+      tool('left', C.turnLeft, () => this.preview?.rotate(ROTATE_STEP)),
       tool('plus', C.zoomIn, () => this.preview?.zoom(1)),
       tool('minus', C.zoomOut, () => this.preview?.zoom(-1)),
-      tool('right', C.turnRight, () => this.preview?.rotate(ROTATE_STEP)));
+      tool('right', C.turnRight, () => this.preview?.rotate(-ROTATE_STEP)));
     const doll = h(d, 'div', 'dwfc-doll', canvas, this.chipEl, tools, h(d, 'span', 'dwfc-drag', C.dragToTurn));
 
     const back = h(d, 'button', 'dwfd-linkbtn', C.back);
@@ -388,7 +414,8 @@ class CreatorView {
     search.type = 'search'; search.placeholder = C.searchPlaceholder; search.setAttribute('aria-label', C.searchLabel); search.autocomplete = 'off';
     search.addEventListener('input', () => { this.query = search.value; this.renderList(); });
     const searchBox = h(d, 'div', 'dwfc-search', searchIcon(d), search);
-    const skillHead = h(d, 'div', 'dwfc-skillhead', h(d, 'h3', 'dwfc-h3', C.skills), this.addTip(skillsTip, C.skillsTipLabel, 'left'), searchBox, this.creditsPill);
+    const creditsBox = h(d, 'span', 'dwfc-pillbox', this.creditsPill, this.addTip(C.creditsTip, C.creditsTipLabel, 'right'));
+    const skillHead = h(d, 'div', 'dwfc-skillhead', h(d, 'h3', 'dwfc-h3', C.skills), this.addTip(skillsTip, C.skillsTipLabel, 'left'), searchBox, creditsBox);
     this.skillNote = h(d, 'p', 'dwfc-note');
     this.list = h(d, 'div', 'dwfc-list');
     this.pop = h(d, 'div', 'dwfc-pop');
@@ -464,9 +491,22 @@ class CreatorView {
     const d = this.deps.doc;
     this.keepFocus(() => {
       const hs = allowedHeritages(c);
-      this.heritageBox.replaceChildren(...hs.map((x) => this.chip(x.name, x.id === c.choices.heritage, `her:${x.id}`, () => {
-        if (setHeritage(c, x.id)) { this.syncStartArea(true); this.changed(); }
-      }, () => ({ heritage: x.id }), hs.length < 2)));
+      this.heritageBox.replaceChildren(...hs.map((x, i) => {
+        const b = this.chip(x.name, x.id === c.choices.heritage, `her:${x.id}`, () => {
+          if (setHeritage(c, x.id)) { this.syncStartArea(true); if (!this.nameEdited) this.suggestName(); this.changed(); }
+        }, () => ({ heritage: x.id }), hs.length < 2);
+        // Hover or focus shows the augmentation this heritage starts with (a static map: heritageAugs.ts).
+        const aug = heritageAugmentation(x.id);
+        if (!aug) return b;
+        const box = h(d, 'span', 'dwfc-blurb-box', fill(C.heritageStarts, { name: aug.name, effect: aug.effect }));
+        box.id = `${this.uid}-her-${x.id}`;
+        box.setAttribute('role', 'tooltip');
+        b.setAttribute('aria-describedby', box.id);
+        const wrap = h(d, 'span', 'dwfc-blurb', b, box);
+        wrap.dataset.below = '';
+        if (i % 3 === 0) wrap.dataset.pos = 'start'; else if (i % 3 === 2) wrap.dataset.pos = 'end';
+        return wrap;
+      }));
       const gs = [...allowedGenders(c)].sort((a, b) => b.id - a.id); // Female first, as the design has it
       this.bodyBox.replaceChildren(...gs.map((g) => this.chip(g.name, g.id === c.choices.gender, `sex:${g.id}`, () => {
         if (setGender(c, g.id)) this.changed();
@@ -510,8 +550,10 @@ class CreatorView {
           group.setAttribute('role', 'group');
           group.setAttribute('aria-label', r.swatchLabel);
           for (let s = 0; s < r.swatchCount; s++) {
-            const b = h(d, 'button', 'dwfc-sw', String(s + 1));
+            const b = h(d, 'button', 'dwfc-sw');
             b.type = 'button';
+            b.dataset.n = String(s + 1);
+            this.paintSwatch(b, swatchRef(c, this.tab, r.key, s));
             b.setAttribute('aria-label', `${r.swatchLabel} ${s + 1}`);
             b.setAttribute('aria-pressed', String(s === r.swatchIndex));
             b.disabled = !canEditAppearance(c);
@@ -525,6 +567,7 @@ class CreatorView {
         return row;
       }));
       this.surpriseBtn.disabled = !canEditAppearance(c);
+      this.requestSwatches();
       this.lookNote.textContent = canEditAppearance(c) ? '' : C.lookLocked;
       this.lookNote.hidden = canEditAppearance(c);
     });
@@ -532,8 +575,7 @@ class CreatorView {
 
   private renderMid(): void {
     const c = this.c!;
-    const base = c.preset.name || C.createFallback;
-    this.createTitle.textContent = this.busy ? C.creating : fill(C.create, { name: isEdited(c) ? `${base} ${C.edited}` : base });
+    this.createTitle.textContent = this.busy ? C.creating : C.create;
     this.createSub.hidden = this.busy;
     this.createBtn.disabled = this.busy;
     this.createBtn.setAttribute('aria-busy', String(this.busy));
@@ -543,6 +585,7 @@ class CreatorView {
       if (this.busy) part.setAttribute('inert', ''); else part.removeAttribute('inert');
     }
     this.backBtn.disabled = this.busy;
+    this.rerollBtn.disabled = this.busy;
     this.startsIn.textContent = this.startBlocked ? '' : fill(C.startsIn, { town: this.town });
     this.bannerEl.hidden = !this.banner;
     this.bannerEl.textContent = this.banner ?? '';
@@ -577,20 +620,28 @@ class CreatorView {
     const c = this.c!;
     const d = this.deps.doc;
     this.keepFocus(() => {
-      this.styles.replaceChildren(...offeredPresets(c.catalog).map((p, i) => {
-        const b = this.chip(p.name, p.id === c.choices.presetId, `style:${p.id}`, () => {
-          const next = switchPreset(c, p.id);
-          if (next) { this.c = next; this.syncStartArea(true); this.changed(); }
-        });
-        const box = h(d, 'span', 'dwfc-blurb-box', p.description);
-        box.id = `${this.uid}-blurb-${p.id}`;
+      const custom = isCustom(c);
+      this.styleCustom = custom;
+      const offered = offeredPresets(c.catalog);
+      const entry = (label: string, blurb: string, id: string, pressed: boolean, i: number, onClick: () => void): HTMLElement => {
+        const b = this.chip(label, pressed, `style:${id}`, onClick);
+        const box = h(d, 'span', 'dwfc-blurb-box', blurb);
+        box.id = `${this.uid}-blurb-${id}`;
         box.setAttribute('role', 'tooltip');
         b.setAttribute('aria-describedby', box.id);
         const wrap = h(d, 'span', 'dwfc-blurb', b, box);
         // The first and last chip of a row keep their blurb inside the column (left / right aligned, not centred).
         if (i % 3 === 0) wrap.dataset.pos = 'start'; else if (i % 3 === 2) wrap.dataset.pos = 'end';
         return wrap;
-      }));
+      };
+      // The Custom chip comes last and is selected on its own the moment attributes or skills leave the chosen style.
+      // Pressing it changes no value; pressing a style again re-applies that style.
+      this.styles.replaceChildren(...offered.map((p, i) => entry(p.name, p.description, p.id, !custom && p.id === c.choices.presetId, i, () => {
+        const next = switchPreset(c, p.id);
+        if (next) { this.c = next; this.syncStartArea(true); this.changed(); }
+      })), ...(offersProfession(c) ? [entry(C.styleCustom, C.styleCustomBlurb, 'custom', custom, offered.length, () => {
+        if (this.c) { markCustom(this.c); this.renderStyles(); this.renderMid(); }
+      })] : []));
     });
   }
 
@@ -600,6 +651,7 @@ class CreatorView {
     // The slider stops where the points run out instead of snapping back (creatorState holds the rule).
     setAttributeClamped(c, key, wanted);
     this.renderAttributes();
+    if (isCustom(c) !== this.styleCustom) this.renderStyles();
     this.renderMid();
     this.pushPreview();
   }
@@ -670,7 +722,7 @@ class CreatorView {
       // After a press the control may be disabled (Max, or back at the bottom): focus goes to its sibling arrow.
       b.dataset.fkAlt = `skill:${r.id}:${dir === 'up' ? 'down' : 'up'}`;
       b.append(icon(d, dir));
-      b.addEventListener('click', () => { if (this.c && stepSkill(this.c, r.id, dir)) { this.renderList(); this.renderMid(); } });
+      b.addEventListener('click', () => { if (this.c && stepSkill(this.c, r.id, dir)) { this.renderList(); if (isCustom(this.c) !== this.styleCustom) this.renderStyles(); this.renderMid(); } });
       return b;
     };
     const row = h(d, 'div', 'dwfc-skill', info, h(d, 'span', 'dwfc-skill-name', r.name), h(d, 'span', 'dwfc-skill-next', r.next), arrow('up'), arrow('down'));
@@ -679,6 +731,76 @@ class CreatorView {
     row.addEventListener('mouseenter', () => this.showPopover(r.id));
     row.addEventListener('focusin', () => this.showPopover(r.id)); // the (i) or either arrow
     return row;
+  }
+
+  // -- the name -----------------------------------------------------------------
+
+  private nameUnit(): number { return this.deps.random ? this.deps.random.roll() : cryptoUnit(); }
+
+  /** Put a generated, heritage-flavoured name in the field. It is not the player's own until they type. */
+  private suggestName(avoid?: string): void {
+    const c = this.c;
+    if (!c) return;
+    let name = generateName(c.choices.heritage, () => this.nameUnit());
+    for (let i = 0; i < 8 && avoid !== undefined && name === avoid; i++) name = generateName(c.choices.heritage, () => this.nameUnit());
+    this.nameEdited = false;
+    this.nameError = null;
+    this.nameInput.value = name;
+    setName(c, name);
+    this.renderName();
+  }
+
+  // -- swatches -----------------------------------------------------------------
+
+  private swatchKey(ref: SwatchRef): string {
+    const c = this.c!;
+    return `${c.choices.heritage}:${c.choices.gender}:${JSON.stringify(ref)}`;
+  }
+
+  /** A swatch shows its resolved colour, its number when the set has none, else a neutral placeholder until it is known. */
+  private paintSwatch(b: HTMLElement, ref: SwatchRef | null): void {
+    if (!ref) { this.fillSwatch(b, null); return; }
+    const key = this.swatchKey(ref);
+    b.dataset.swkey = key;
+    if (!this.swatchColors.has(key)) { b.dataset.pending = '1'; return; }
+    this.fillSwatch(b, this.swatchColors.get(key) ?? null);
+  }
+
+  private fillSwatch(b: HTMLElement, color: string | null): void {
+    b.removeAttribute('data-pending');
+    if (color) { b.style.backgroundColor = color; b.textContent = ''; return; }
+    b.textContent = b.dataset.n ?? ''; // no colour in the set: the number is the swatch
+  }
+
+  /** Ask the preview kit for the colours the visible swatches still lack (one call per heritage + sex), then paint them. */
+  private requestSwatches(): void {
+    const c = this.c;
+    const preview = this.preview;
+    if (!c || !preview?.swatchColors) return;
+    const wanted: Array<{ key: string; ref: SwatchRef }> = [];
+    for (const row of lookRows(c, this.tab)) {
+      for (let s = 0; s < row.swatchCount; s++) {
+        const ref = swatchRef(c, this.tab, row.key, s);
+        if (!ref) continue;
+        const key = this.swatchKey(ref);
+        if (this.swatchColors.has(key) || this.swatchAsked.has(key)) continue;
+        this.swatchAsked.add(key);
+        wanted.push({ key, ref });
+      }
+    }
+    if (!wanted.length) return;
+    const { heritage, gender } = c.choices;
+    void preview.swatchColors(heritage, gender, wanted.map((w) => w.ref)).then((colors) => {
+      if (this.disposed) return;
+      wanted.forEach((w, i) => { this.swatchColors.set(w.key, colors[i] ?? null); this.swatchAsked.delete(w.key); });
+      for (const b of this.rowsBox.querySelectorAll<HTMLElement>('[data-swkey]')) {
+        const key = b.dataset.swkey!;
+        if (wanted.some((w) => w.key === key)) this.fillSwatch(b, this.swatchColors.get(key) ?? null);
+      }
+    }, () => {
+      // A transient failure is not "absent": nothing is cached, and the next render asks for these again.
+      for (const w of wanted) this.swatchAsked.delete(w.key);
+    });
   }
 
   // -- the skill popover ------------------------------------------------------
@@ -772,11 +894,21 @@ class CreatorView {
     this.syncStartArea(false);
     if (this.startBlocked) { this.banner = C.noStartArea; this.renderMid(); this.createBtn.focus(); return; }
     // The server gets a SNAPSHOT: the message is built from it after the login, long after the click.
-    const snapshot = this.snapshot(c);
+    let snapshot = this.snapshot(c);
     this.busy = true; this.banner = null; this.nameError = null;
     this.renderMid();
     let result: CreateResult;
-    try { result = await this.deps.create(snapshot, { username: session.username, password: session.password }); } catch { result = { kind: 'error', message: CREATOR_COPY.unreachable }; }
+    const run = async (): Promise<CreateResult> => {
+      try { return await this.deps.create(snapshot, { username: session.username, password: session.password }); } catch { return { kind: 'error', message: CREATOR_COPY.unreachable }; }
+    };
+    result = await run();
+    // A suggested name the player never touched that the server refuses (taken or not allowed) is replaced silently,
+    // once. A name the player typed keeps the inline error.
+    if (result.kind === 'name' && !this.nameEdited && !this.disposed) {
+      this.suggestName(snapshot.choices.name);
+      snapshot = this.snapshot(c);
+      result = await run();
+    }
     // The character exists whatever happened to this view meanwhile: the session of the account that made it lists it.
     // A throwing record must not leave the view stuck busy and inert, so the recovery is in the finally.
     try {

@@ -8,3 +8,5 @@ export type { ChargenFetcherOptions, FetchFn, FetchStats, EnsureResult, Resident
 export { PreviewFigures, defaultAppearanceFor, filterLook, lookRoots, lookAppearanceData, SUBPALETTE_WIRE_SCALE } from './figure.js';
 export type { CharacterLook, LookOwner, BuiltFigure, PreparedLook } from './figure.js';
 export { IntentRest, intentPrefetchAllowed, INTENT_REST_MS } from './intent.js';
+export { resolveSwatches, figureSwatchData, skinShadeOf } from './swatches.js';
+export type { SwatchRef, SwatchData, SwatchGarment } from './swatches.js';

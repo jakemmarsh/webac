@@ -324,6 +324,16 @@ describe('the view: the live look preview', () => {
     expect(r.q<HTMLElement>('.dwfs-sil').style.display).toBe('none');
   });
 
+  it('the chip has no box at all (display none) until a load is under way, so no empty oval sits on the doll', async () => {
+    const r = await viewRig();
+    r.previews[0].emit({ state: 'ready' } as PreviewStatus);
+    expect(r.win.getComputedStyle(r.q('.dwfs-chip')).display).toBe('none');
+    r.card("Tal'mor").click();
+    expect(r.win.getComputedStyle(r.q('.dwfs-chip')).display).not.toBe('none');
+    r.previews[0].emit({ state: 'ready' } as PreviewStatus);
+    expect(r.win.getComputedStyle(r.q('.dwfs-chip')).display).toBe('none');
+  });
+
   it('the loading chip shows at once on a new selection, before the kit reports anything', async () => {
     const r = await viewRig();
     r.previews[0].emit({ state: 'ready' } as PreviewStatus);
@@ -349,7 +359,8 @@ describe('the view: the live look preview', () => {
     const p = r.previews[0];
     const [left, right] = r.qa<HTMLButtonElement>('.dwfs-step');
     left.click(); right.click(); right.click();
-    expect(p.rotations).toEqual([-Math.PI / 8, Math.PI / 8, Math.PI / 8]);
+    // left = what dragging left does (positive in the kit), right = what dragging right does (negative)
+    expect(p.rotations).toEqual([Math.PI / 8, -Math.PI / 8, -Math.PI / 8]);
     p.emit({ state: 'ready' } as PreviewStatus);
     expect(r.q('.dwfs-chip').hidden).toBe(true);
     p.emit({ state: 'loading' } as PreviewStatus);

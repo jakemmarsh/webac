@@ -23,8 +23,9 @@ preview.onStatus((s) => spinner.hidden = s.state !== 'loading');
 await preview.setAppearance(heritage, gender, creatorCharacterInfo(creator).appearance);
 preview.prefetchIntent({ shirtStyle: 3 });   // pointer / focus rests on an option
 preview.prefetchIntent(null);                // it left
-preview.rotate(Math.PI / 8);                 // radians, positive = clockwise from above
+preview.rotate(Math.PI / 8);                 // radians, positive = clockwise from above (a drag to the right is negative)
 preview.zoom(1);                             // notches: + towards the face, - towards the full body
+const colors = await preview.swatchColors(heritage, gender, [{ kind: 'hair', index: 2 }, { kind: 'clothing', garment: 'shirts', style: 1, template: 7 }]);  // '#rrggbb' | null each (swatches.ts)
 preview.dispose();
 
 const select = createLookPreview(canvas2, { fetcher: preview.debug.fetcher });  // share caches if both are up

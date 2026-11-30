@@ -25,6 +25,7 @@ import { buildCreatureModeScene } from '../../../ui/CreatureViewRender.js';
 import { ChargenViewAnimator } from '../../../ui/ChargenViewAnimation.js';
 import { ChargenSetFetcher, type FetchFn } from './fetcher.js';
 import { PreviewFigures, type CharacterLook, type LookOwner } from './figure.js';
+import { figureSwatchData, resolveSwatches, type SwatchRef } from './swatches.js';
 import { PreviewController, type AppearanceDelta, type ControllerEnv, type PreviewStatus, type ShownFigure, type StatusListener } from './controller.js';
 
 /** The slice of THREE.WebGLRenderer the kit uses (a test passes a fake through `createRenderer`). */
@@ -97,7 +98,7 @@ interface PreviewBase {
   /** Free what the kit created (renderer, materials, textures, listeners). Idempotent. */
   dispose(): void;
   /** Probe / dev access. */
-  readonly debug: { fetcher: ChargenSetFetcher; controller: PreviewController; renderer: PreviewRenderer | null; frames(): number };
+  readonly debug: { fetcher: ChargenSetFetcher; controller: PreviewController; renderer: PreviewRenderer | null; frames(): number; heading(): number };
 }
 
 export interface CharacterPreview extends PreviewBase {
@@ -105,6 +106,11 @@ export interface CharacterPreview extends PreviewBase {
   setAppearance(heritage: number, gender: number, appearance: AppearanceInfo): Promise<void>;
   /** The pointer / keyboard rests on an option (null = it left): its pieces are fetched after 150 ms. */
   prefetchIntent(delta: AppearanceDelta | null): void;
+  /**
+   * Real colours for the creator's swatches (see ./swatches.ts): each ref's colour as `#rrggbb` from the set's palette
+   * data for that heritage + sex, null where the set does not carry it. Fetches the palettes it needs. A colour the set does not carry is null; a failed fetch REJECTS (transient: ask again later).
+   */
+  swatchColors(heritage: number, gender: number, refs: readonly SwatchRef[]): Promise<Array<string | null>>;
 }
 
 export interface LookPreview extends PreviewBase {
@@ -240,6 +246,9 @@ class PreviewView {
   }
 
   frames(): number { return this.frameCount; }
+
+  /** The figure's current heading in degrees (positive = clockwise seen from above). */
+  headingDegrees(): number { return this.heading; }
 
   dispose(): void {
     if (this.disposed) return;
@@ -387,7 +396,8 @@ class PreviewView {
     this.listen(this.canvas, 'pointermove', (e) => {
       const p = e as PointerEvent;
       if (p.pointerId !== dragId) return;
-      this.rotate((p.clientX - lastX) * DRAG_RADIANS_PER_PX);
+      // Dragging right turns the figure's front towards the right: counter-clockwise seen from above, which is negative.
+      this.rotate(-(p.clientX - lastX) * DRAG_RADIANS_PER_PX);
       lastX = p.clientX;
     });
     const end = (e: Event): void => { if ((e as PointerEvent).pointerId === dragId) dragId = null; };
@@ -413,7 +423,7 @@ function base(v: PreviewView): PreviewBase {
     zoom: (s) => v.zoom(s),
     onStatus: (cb) => v.onStatus(cb),
     dispose: () => v.dispose(),
-    debug: { fetcher: v.fetcher, controller: v.controller, renderer: v.renderer, frames: () => v.frames() },
+    debug: { fetcher: v.fetcher, controller: v.controller, renderer: v.renderer, frames: () => v.frames(), heading: () => v.headingDegrees() },
   };
 }
 
@@ -424,6 +434,11 @@ export function createCharacterPreview(canvas: HTMLCanvasElement, opts: PreviewO
     ...base(v),
     setAppearance: (h, g, a) => (v.fatal ? Promise.resolve() : v.controller.setAppearance(h, g, a)),
     prefetchIntent: (d) => { if (!v.fatal) v.controller.prefetchIntent(d); },
+    swatchColors: async (h, g, refs) => {
+      if (v.fatal) return refs.map(() => null); // no WebGL: the set is never fetched, so every colour is simply absent
+      await v.fetcher.pack(h, g); // a failed fetch rejects: the caller may ask again later
+      return resolveSwatches(figureSwatchData(v.figures, h, g), refs);
+    },
   };
 }
 

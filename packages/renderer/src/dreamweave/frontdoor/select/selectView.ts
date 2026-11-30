@@ -155,7 +155,7 @@ class SelectView {
       b.addEventListener('click', () => this.preview?.rotate(dir * ROTATE_STEP));
       return b;
     };
-    const tools = h(d, 'div', 'dwfs-tools', turn('left', C.turnLeft, -1), turn('right', C.turnRight, 1));
+    const tools = h(d, 'div', 'dwfs-tools', turn('left', C.turnLeft, 1), turn('right', C.turnRight, -1));
     const doll = h(d, 'div', 'dwfs-doll', canvas, sil, title, this.bonusBox, this.chipEl, this.emptyEl, tools);
 
     this.lastEl = h(d, 'span', 'dwfs-last');

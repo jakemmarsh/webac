@@ -83,6 +83,35 @@ function make(opts: { dpr?: number } = {}) {
   return { canvas, renderer, frames, fetch, kit, ro: FakeRO.last! };
 }
 
+describe('front door preview kit input', () => {
+  const ptr = (type: string, x: number, id = 1): Event => Object.assign(new Event(type), { pointerId: id, clientX: x });
+
+  it('dragging right turns the figure counter-clockwise seen from above (negative heading), dragging left the other way; both views share the kit', () => {
+    const { canvas, kit } = make();
+    const h0 = kit.debug.heading();
+    canvas.dispatchEvent(ptr('pointerdown', 100));
+    canvas.dispatchEvent(ptr('pointermove', 150)); // 50 px right
+    const right = kit.debug.heading() - h0;
+    expect(right).toBeCloseTo(-50 * 0.01 * (180 / Math.PI), 6);
+    canvas.dispatchEvent(ptr('pointermove', 100)); // back to the start: net zero
+    expect(kit.debug.heading()).toBeCloseTo(h0, 6);
+    canvas.dispatchEvent(ptr('pointermove', 70)); // 30 px left of the start
+    expect(kit.debug.heading() - h0).toBeCloseTo(30 * 0.01 * (180 / Math.PI), 6);
+    canvas.dispatchEvent(ptr('pointerup', 70));
+    canvas.dispatchEvent(ptr('pointermove', 400)); // no drag in progress: no turn
+    expect(kit.debug.heading() - h0).toBeCloseTo(30 * 0.01 * (180 / Math.PI), 6);
+    kit.dispose();
+  });
+
+  it('the turn buttons\' rotate() is unchanged: positive is clockwise from above', () => {
+    const { kit } = make();
+    const h0 = kit.debug.heading();
+    kit.rotate(Math.PI / 8);
+    expect(kit.debug.heading() - h0).toBeCloseTo(22.5, 6);
+    kit.dispose();
+  });
+});
+
 describe('front door preview kit lifecycle', () => {
   it('draws only when something changed, and idles the frame loop otherwise', () => {
     const { renderer, frames, kit } = make();

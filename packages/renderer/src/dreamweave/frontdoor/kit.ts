@@ -138,6 +138,7 @@ export function kitCss(): string {
 .dwfd-tipbox{visibility:hidden;opacity:0;position:absolute;left:50%;bottom:calc(100% + 10px);transform:translateX(-50%);width:270px;max-width:calc(100vw - 32px);background:var(--dw-raised);color:var(--dw-text);border:1px solid var(--dw-border-tip);border-radius:10px;padding:12px 14px;font-size:13px;line-height:1.5;font-weight:400;letter-spacing:0;text-transform:none;box-shadow:0 12px 32px rgba(0,0,0,.45);transition:opacity .15s;z-index:5;text-align:left}
 .dwfd-tip[data-side="right"] .dwfd-tipbox{left:auto;right:-8px;transform:none}
 .dwfd-tip[data-side="left"] .dwfd-tipbox{left:-8px;transform:none}
+.dwfd-tip[data-below] .dwfd-tipbox{bottom:auto;top:calc(100% + 10px)}
 .dwfd-tip[data-open] .dwfd-tipbox{visibility:visible;opacity:1}
 
 @media (max-width:480px){
@@ -262,11 +263,12 @@ export interface TipHandle { root: HTMLElement; button: HTMLButtonElement; box: 
  * A tap (which on touch browsers may not focus the button) pins it open until the next tap, Escape or outside tap.
  * The box is `role="tooltip"` and the button `aria-describedby` it, so a screen reader reads it with the button.
  */
-export function tip(doc: Document, text: string | Node, label: string, o: { side?: 'center' | 'left' | 'right'; small?: boolean } = {}): TipHandle {
+export function tip(doc: Document, text: string | Node, label: string, o: { side?: 'center' | 'left' | 'right'; small?: boolean; below?: boolean } = {}): TipHandle {
   const id = `dwfd-tip-${++tipSeq}`;
   const root = h(doc, 'span', 'dwfd-tip');
   if (o.side && o.side !== 'center') root.dataset.side = o.side;
   if (o.small) root.dataset.size = 'sm';
+  if (o.below) root.dataset.below = '';
   const btn = h(doc, 'button', 'dwfd-tip-btn', 'i');
   btn.type = 'button';
   btn.setAttribute('aria-label', label);

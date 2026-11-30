@@ -18,8 +18,12 @@ import { loadDomWindow } from './_harness/dom.js';
 import { parseCatalog, type ChargenCatalog } from '../packages/renderer/src/dreamweave/onboarding/catalog.js';
 import {
   attributeCreditsLeft, isEdited, setAttribute, setHeritage, setName, skillCreditsLeft, skillLevel, startCreator,
-  stepSkill, switchPreset, canStepSkill, setAttributeClamped, type Creator,
+  stepSkill, switchPreset, canStepSkill, setAttributeClamped, isCustom, markCustom, nameAcceptable, skillEditMode, canEditAttributes, type Creator,
 } from '../packages/renderer/src/dreamweave/onboarding/creatorState.js';
+import { generateName } from '../packages/renderer/src/dreamweave/frontdoor/creator/names.js';
+import { HERITAGE_AUGMENTATIONS, heritageAugmentation } from '../packages/renderer/src/dreamweave/frontdoor/creator/heritageAugs.js';
+import { resolveSwatches, skinShadeOf, type SwatchData } from '../packages/renderer/src/dreamweave/frontdoor/preview/swatches.js';
+import { swatchRef } from '../packages/renderer/src/dreamweave/frontdoor/creator/model.js';
 import { creatorCharacterCreate, creatorCharacterInfo } from '../packages/renderer/src/dreamweave/onboarding/encode.js';
 import { defaultRandomSource } from '../packages/renderer/src/ui/ChargenRandomize.js';
 import type { ListOutcome } from '../packages/renderer/src/dreamweave/onboarding/headlessSession.js';
@@ -32,7 +36,7 @@ import { FIT_MIN_HEIGHT, FIT_MIN_WIDTH, fitCompact, fitMode } from '../packages/
 import { startAreaFor, townIndex } from '../packages/renderer/src/dreamweave/frontdoor/creator/startArea.js';
 import { createForSession, type CreateResult } from '../packages/renderer/src/dreamweave/frontdoor/creator/create.js';
 import { lookRows, lookTabs, skillGroups } from '../packages/renderer/src/dreamweave/frontdoor/creator/model.js';
-import type { PreviewStatus } from '../packages/renderer/src/dreamweave/frontdoor/preview/index.js';
+import type { PreviewStatus, SwatchRef } from '../packages/renderer/src/dreamweave/frontdoor/preview/index.js';
 import { createCreatorView } from '../packages/renderer/src/dreamweave/frontdoor/creator/creatorView.js';
 import type { PreviewLike } from '../packages/renderer/src/dreamweave/frontdoor/creator/creatorView.js';
 import { CREATOR_COPY } from '../packages/renderer/src/dreamweave/onboarding/copy.js';
@@ -60,7 +64,7 @@ function seeded(seed: number) {
   return defaultRandomSource(() => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 0x1_0000_0000; });
 }
 
-afterEach(() => { resetReturnWiring(); resetEdition(); vi.restoreAllMocks(); });
+afterEach(() => { resetReturnWiring(); resetEdition(); vi.restoreAllMocks(); swatchImpl = fixtureColor; swatchFail = 0; });
 
 // -------------------------------------------------------------------------
 describe('creatorState additions', () => {
@@ -247,7 +251,7 @@ interface Rig {
   creates: Array<{ c: Creator; who: { username: string; password: string } }>;
   warns: string[];
   previews: FakePreview[];
-  nextCreate: { result: CreateResult; gate: Promise<void> | null };
+  nextCreate: { result: CreateResult; gate: Promise<void> | null; queue: CreateResult[] };
 }
 class FakePreview implements PreviewLike {
   appearances: Array<{ heritage: number; gender: number; appearance: unknown }> = [];
@@ -262,8 +266,21 @@ class FakePreview implements PreviewLike {
   zoom = (z: number): void => { this.zooms.push(z); };
   onStatus = (cb: (s: PreviewStatus) => void): (() => void) => { this.listeners.push(cb); return () => undefined; };
   dispose = (): void => { this.disposed = true; };
+  swatchAsks: Array<{ heritage: number; gender: number; refs: SwatchRef[] }> = [];
+  swatchColors = async (heritage: number, gender: number, refs: readonly SwatchRef[]): Promise<Array<string | null>> => {
+    this.swatchAsks.push({ heritage, gender, refs: [...refs] });
+    if (swatchFail > 0) { swatchFail--; throw new Error('network'); }
+    return refs.map((r) => swatchImpl(r));
+  };
   emit(s: PreviewStatus): void { for (const l of this.listeners) l(s); }
 }
+/** A fixture palette: every swatch ref has its own colour, so a swatch painted with the wrong ref's colour is visible. */
+const fixtureColor = (r: SwatchRef): string => {
+  const n = r.kind === 'hair' ? 0x100000 + r.index * 0x1111 : r.kind === 'eyes' ? 0x200000 + r.index * 0x1111 : r.kind === 'skin' ? 0x300000 + Math.round(r.shade * 1000) : 0x400000 + r.template * 0x111 + r.style;
+  return `#${n.toString(16).padStart(6, '0')}`;
+};
+let swatchImpl: (r: SwatchRef) => string | null = fixtureColor;
+let swatchFail = 0; // the next N swatchColors calls reject (a transient fetch failure)
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
 const ticks = async (n = 8) => { for (let i = 0; i < n; i++) await tick(); };
 
@@ -277,7 +294,7 @@ async function rig(o: { outcome?: ListOutcome; raw?: unknown; size?: { w: number
   const creates: Rig['creates'] = [];
   const warns: string[] = [];
   const previews: FakePreview[] = [];
-  const nextCreate = { result: { kind: 'created', name: 'Aelith Vane', guid: 77 } as CreateResult, gate: null as Promise<void> | null };
+  const nextCreate = { result: { kind: 'created', name: 'Aelith Vane', guid: 77 } as CreateResult, gate: null as Promise<void> | null, queue: [] as CreateResult[] };
   const catalog = catalogOf(o.raw ?? richRaw());
   const door = createFrontDoor({
     doc,
@@ -290,7 +307,7 @@ async function rig(o: { outcome?: ListOutcome; raw?: unknown; size?: { w: number
     files: { client: () => ({ start: () => new Promise(() => undefined), cancel: async () => ({ ok: true }), readState: async () => null, onProgress: () => () => undefined }) as unknown as FilesClientLike, pick: async () => [] },
     creator: {
       loadCatalog: async () => (o.loadFails ? { ok: false as const, error: 'x', unreachable: true } : { ok: true as const, catalog }),
-      create: async (c, who) => { creates.push({ c, who }); if (nextCreate.gate) await nextCreate.gate; return nextCreate.result; },
+      create: async (c, who) => { creates.push({ c, who }); if (nextCreate.gate) await nextCreate.gate; return nextCreate.queue.length ? nextCreate.queue.shift()! : nextCreate.result; },
       createPreview: () => { const p = new FakePreview(); previews.push(p); return p; },
       random: seeded(o.seed ?? 21),
       warn: (m) => warns.push(m),
@@ -385,7 +402,7 @@ describe('the look column', () => {
   it('heritage chips, body, tabs and rows come from the catalog', async () => {
     const r = await creatorRig();
     const c = catalogOf(richRaw());
-    const chips = all(r, '.dwfc-chips[data-cols="3"] > .dwfc-chip').filter((b) => b.dataset.fk?.startsWith('her:'));
+    const chips = all(r, '.dwfc-chips[data-cols="3"] .dwfc-chip').filter((b) => b.dataset.fk?.startsWith('her:'));
     const mage = c.presets.find((p) => p.id === 'warrior-placeholder')!;
     expect(chips.map((b) => b.textContent)).toEqual(mage.heritages.map((id) => c.rules.heritages.find((h) => h.id === id)!.name));
     expect(chips.filter((b) => b.getAttribute('aria-pressed') === 'true')).toHaveLength(1);
@@ -460,17 +477,17 @@ describe('the look column', () => {
 });
 
 describe('the middle column', () => {
-  it('Create names the preset, adds "(edited)" once attributes or skills change, and shows the sub-line; Starts in Holtburg', async () => {
+  it('Create always reads "Create Character" (never a style, Custom or edited), and shows the sub-line; Starts in Holtburg', async () => {
     const r = await creatorRig();
-    expect(createTitle(r)).toBe('Create Warrior (placeholder)');
+    expect(createTitle(r)).toBe('Create Character');
     expect(one(r, '.dwfc-create-s').textContent).toBe(C.createSub);
     expect(one(r, '.dwfc-starts').textContent).toBe('Starts in Holtburg');
     byText(r, '.dwfc-chip', 'Free Mage').click();
-    expect(createTitle(r)).toBe('Create Free Mage');
+    expect(createTitle(r)).toBe('Create Character');
     fk(r, 'skill:33:up').click();
-    expect(createTitle(r)).toBe(`Create Free Mage ${C.edited}`);
+    expect(createTitle(r)).toBe('Create Character');
     fk(r, 'skill:33:down').click();
-    expect(createTitle(r)).toBe('Create Free Mage');
+    expect(createTitle(r)).toBe('Create Character');
   });
 
   it('the paper doll controls drive the preview; the loading chip follows the kit\'s status', async () => {
@@ -478,7 +495,8 @@ describe('the middle column', () => {
     const p = r.previews[0];
     const tool = (label: string): HTMLButtonElement => all<HTMLButtonElement>(r, '.dwfc-tools button').find((b) => b.getAttribute('aria-label') === label)!;
     tool(C.turnLeft).click(); tool(C.turnRight).click(); tool(C.zoomIn).click(); tool(C.zoomOut).click();
-    expect(p.rotations).toEqual([-Math.PI / 8, Math.PI / 8]);
+    // Turn left / right go the way dragging left / right does (the kit: right = negative, counter-clockwise from above).
+    expect(p.rotations).toEqual([Math.PI / 8, -Math.PI / 8]);
     expect(p.zooms).toEqual([1, -1]);
     const chip = one(r, '.dwfc-chipstatus');
     expect(chip.hidden).toBe(true);
@@ -536,19 +554,19 @@ describe('how you play', () => {
   it('starting styles come from the catalog; a click applies the preset\'s attributes and skills', async () => {
     const r = await creatorRig();
     const c = catalogOf(richRaw());
-    expect(all(r, '.dwfc-play .dwfc-blurb .dwfc-chip').map((b) => b.textContent)).toEqual(c.presets.map((p) => p.name));
-    expect(all(r, '.dwfc-blurb-box').map((b) => b.textContent)).toEqual(c.presets.map((p) => p.description)); // each style's description
+    expect(all(r, '.dwfc-play .dwfc-blurb .dwfc-chip').map((b) => b.textContent)).toEqual([...c.presets.map((p) => p.name), C.styleCustom]);
+    expect(all(r, '.dwfc-play .dwfc-blurb-box').map((b) => b.textContent)).toEqual([...c.presets.map((p) => p.description), C.styleCustomBlurb]); // each style's description
     const archer = c.presets.find((p) => p.id === 'archer-placeholder')!;
     byText(r, '.dwfc-chip', archer.name).click();
     expect(all(r, '.dwfc-attr input').map((i) => Number((i as HTMLInputElement).value))).toEqual([archer.attributes.strength, archer.attributes.endurance, archer.attributes.coordination, archer.attributes.quickness, archer.attributes.focus, archer.attributes.self]);
     expect(skillRowEl(r, 'Missile Weapons').closest('[role="group"]')!.getAttribute('aria-label')).toBe('Specialized');
   });
 
-  it('attributes: sliders show the values, "N points left" is the state\'s, locked presets disable them, editable ones clamp at the credits', async () => {
+  it('attributes: sliders show the values, "N points left" is the state\'s, a preset\'s lock has no effect, drags clamp at the credits', async () => {
     const r = await creatorRig();
     expect(pill(r, 0)).toBe('0 points left');
-    expect(all<HTMLInputElement>(r, '.dwfc-attr input').every((i) => i.disabled)).toBe(true);
-    expect(root(r).textContent).toContain(C.attributesLocked);
+    expect(all<HTMLInputElement>(r, '.dwfc-attr input').every((i) => !i.disabled)).toBe(true); // the warrior preset locks attributes: no effect here
+    expect(root(r).textContent).not.toContain(C.attributesLocked);
     byText(r, '.dwfc-chip', 'Free Mage').click();
     const inputs = all<HTMLInputElement>(r, '.dwfc-attr input');
     expect(inputs.every((i) => !i.disabled)).toBe(true);
@@ -677,11 +695,11 @@ describe('how you play', () => {
     expect(pop.hidden).toBe(true);
   });
 
-  it('a locked preset disables every arrow and says so', async () => {
+  it('a preset that locks skills no longer locks the arrows (credits still bound them), and says nothing about a lock', async () => {
     const r = await creatorRig();
     byText(r, '.dwfc-chip', 'Locked').click();
-    expect(all<HTMLButtonElement>(r, '.dwfc-skill .dwfc-step').every((b) => b.disabled)).toBe(true);
-    expect(root(r).textContent).toContain(C.skillsLocked);
+    expect(all<HTMLButtonElement>(r, '.dwfc-skill .dwfc-step').some((b) => !b.disabled)).toBe(true);
+    expect(root(r).textContent).not.toContain(C.skillsLocked);
   });
 });
 
@@ -716,7 +734,7 @@ describe('Create', () => {
   it('NameInUse and NameBanned show inline under the name field; other failures are a banner; the button recovers', async () => {
     const r = await creatorRig();
     typeName(r, 'Aelith Vane');
-    r.nextCreate.result = { kind: 'name', message: CREATOR_COPY.nameInUse };
+    r.nextCreate.result = { kind: 'name', message: CREATOR_COPY.nameInUse, reason: 'in_use' };
     one<HTMLButtonElement>(r, '.dwfc-create').click();
     await ticks();
     expect(one(r, '.dwfc-name .dwfc-err').textContent).toBe(CREATOR_COPY.nameInUse);
@@ -810,7 +828,7 @@ describe('Create', () => {
     expect(tail).toBe(0); // Holtburg is index 0 in the fixture
     expect(run.mock.calls[0][0].username).toBe('lanternrunner');
     const bad = await createForSession(c, { username: 'a', password: 'b' }, { server: 'dreamweave', bridgeUrl: 'wss://x', run: (async () => ({ kind: 'name_in_use' })) as never });
-    expect(bad).toEqual({ kind: 'name', message: CREATOR_COPY.nameInUse });
+    expect(bad).toEqual({ kind: 'name', message: CREATOR_COPY.nameInUse, reason: 'in_use' });
     const down = await createForSession(c, { username: 'a', password: 'b' }, { server: 'dreamweave', bridgeUrl: 'wss://x', run: (async () => ({ kind: 'unreachable' })) as never });
     expect(down).toEqual({ kind: 'error', message: CREATOR_COPY.unreachable });
   });
@@ -1034,5 +1052,435 @@ describe('review fixes (#15)', () => {
     expect(boxes[1].dataset.pos).toBeUndefined();
     expect(boxes[2].dataset.pos).toBe('end');
     expect(one(r, '.dwfc-pop').parentElement).toBe(one(r, '.dwfc-skillwrap'));
+  });
+});
+
+
+// -------------------------------------------------------------------------
+// Round 2 (owner play-test notes).
+
+const unit = (seed: number) => { let a = seed >>> 0; return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; };
+const cssColor = (r: Rig, v: string): string => { const e = r.doc.createElement('i'); e.style.backgroundColor = v; return e.style.backgroundColor; };
+const stylePressed = (r: Rig): string[] => all(r, '.dwfc-play .dwfc-blurb .dwfc-chip').filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.textContent!);
+const attrValues = (r: Rig): number[] => all<HTMLInputElement>(r, '.dwfc-attr input').map((i) => Number(i.value));
+const setAttrInput = (r: Rig, i: number, v: number): void => { const el = all<HTMLInputElement>(r, '.dwfc-attr input')[i]; el.value = String(v); el.dispatchEvent(new r.win.Event('input', { bubbles: true })); };
+
+describe('round 2: the loading chip is hidden when nothing is loading', () => {
+  it('the creator\'s chip has no box (display none) until the kit reports loading, and goes away again', async () => {
+    const r = await creatorRig();
+    const chip = one(r, '.dwfc-chipstatus');
+    expect(r.win.getComputedStyle(chip).display).toBe('none');
+    r.previews[0].emit({ state: 'loading' });
+    expect(r.win.getComputedStyle(chip).display).not.toBe('none');
+    expect(chip.textContent).toContain('Loading');
+    r.previews[0].emit({ state: 'ready' } as PreviewStatus);
+    expect(r.win.getComputedStyle(chip).display).toBe('none');
+    expect(chip.textContent).toBe('');
+  });
+});
+
+describe('round 2: starting styles never lock the player out; Custom', () => {
+  it('creatorState: an unlocked creator edits attributes and skills whatever the preset says; a plain one still obeys the preset; Olthoi stay off', () => {
+    const cat = catalogOf(richRaw());
+    const plain = startCreator(cat, 'locked', seeded(1))!;
+    expect(canEditAttributes(plain)).toBe(false);
+    expect(skillEditMode(plain)).toBe('none');
+    const c = startCreator(cat, 'locked', seeded(1), { unlocked: true })!;
+    expect(canEditAttributes(c)).toBe(true);
+    expect(skillEditMode(c)).toBe('full');
+    expect(setAttributeClamped(c, 'self', 60)).toBe(true);
+    expect(stepSkill(c, 34, 'down')).toBe(true); // the preset's own specialized skill can be lowered...
+    expect(stepSkill(c, 33, 'up')).toBe(true);
+    expect(skillLevel(c, 33)).toBe(T.Trained);
+    expect(stepSkill(c, 33, 'down')).toBe(true);
+    expect(stepSkill(c, 34, 'up')).toBe(true); // ...and put back to Specialized: a preset skill is movable in both directions
+    expect(skillLevel(c, 34)).toBe(T.Specialized);
+    expect(skillCreditsLeft(c)).toBeGreaterThanOrEqual(0); // the credits still bound it
+    const next = switchPreset(c, 'warrior-placeholder')!;
+    expect(next.unlocked).toBe(true); // a switch keeps the front door's rule
+    const olthoi = startCreator(cat, 'warrior-placeholder', seeded(1), { unlocked: true })!;
+    olthoi.choices.heritage = 13;
+    expect(canEditAttributes(olthoi)).toBe(false);
+    expect(skillEditMode(olthoi)).toBe('none');
+  });
+
+  it('creatorState: isCustom is true after any attribute or skill edit or markCustom, false again after re-applying a style; markCustom changes no value', () => {
+    const c = startCreator(catalogOf(richRaw()), 'free-mage', seeded(2), { unlocked: true })!;
+    expect(isCustom(c)).toBe(false);
+    const before = JSON.stringify([c.choices.attributes, [...c.choices.skills]]);
+    markCustom(c);
+    expect(isCustom(c)).toBe(true);
+    expect(JSON.stringify([c.choices.attributes, [...c.choices.skills]])).toBe(before);
+    const again = switchPreset(c, 'free-mage')!;
+    expect(isCustom(again)).toBe(false);
+    expect(setAttributeClamped(again, 'self', 50)).toBe(true);
+    expect(isCustom(again)).toBe(true);
+  });
+
+  it('the chip row ends with Custom; an edit flips the selection to it; clicking it changes no value; picking a style re-applies that style', async () => {
+    const r = await creatorRig();
+    const names = all(r, '.dwfc-play .dwfc-blurb .dwfc-chip').map((b) => b.textContent);
+    expect(names[names.length - 1]).toBe(C.styleCustom);
+    expect(stylePressed(r)).toEqual(['Warrior (placeholder)']);
+    const warriorAttrs = attrValues(r);
+    // the warrior preset locks attributes; it does not matter now
+    setAttrInput(r, 0, warriorAttrs[0] + 5); // refused by the credits (0 left): nothing changes, still the style
+    expect(stylePressed(r)).toEqual(['Warrior (placeholder)']);
+    setAttrInput(r, 5, warriorAttrs[5] - 10); // Self down 10
+    expect(attrValues(r)[5]).toBe(warriorAttrs[5] - 10);
+    expect(stylePressed(r)).toEqual([C.styleCustom]);
+    expect(createTitle(r)).toBe('Create Character');
+    const edited = attrValues(r);
+    byText(r, '.dwfc-play .dwfc-chip', C.styleCustom).click();
+    expect(attrValues(r)).toEqual(edited); // explicit click: no value moves
+    expect(stylePressed(r)).toEqual([C.styleCustom]);
+    byText(r, '.dwfc-play .dwfc-chip', 'Warrior (placeholder)').click();
+    expect(attrValues(r)).toEqual(warriorAttrs); // the style is applied again
+    expect(stylePressed(r)).toEqual(['Warrior (placeholder)']);
+    expect(createTitle(r)).toBe('Create Character');
+  });
+
+  it('a skill edit flips to Custom too, and Create still sends the last chosen style\'s template option with the edited skills', async () => {
+    const r = await creatorRig();
+    byText(r, '.dwfc-play .dwfc-chip', 'Locked').click(); // locks every edit in the fixture: no effect now
+    expect(stylePressed(r)).toEqual(['Locked']);
+    const up = all<HTMLButtonElement>(r, '.dwfc-skill .dwfc-step').find((b) => !b.disabled && b.getAttribute('aria-label')?.startsWith('Raise'))!;
+    up.click();
+    expect(stylePressed(r)).toEqual([C.styleCustom]);
+    typeName(r, 'Aelith Vane');
+    one<HTMLButtonElement>(r, '.dwfc-create').click();
+    await ticks();
+    const sent = r.creates[0].c;
+    expect(sent.preset.id).toBe('locked'); // the last chosen style stays the preset...
+    // ...so its template option is what is sent: the fixture's mage template is 4, not the first style's (warrior, 6)
+    expect(creatorCharacterInfo(sent).templateIndex).toBe(4);
+    expect(r.creates[0].c.catalog.presets[0].template_option).toBe(6);
+    expect(isCustom(sent)).toBe(true);
+  });
+});
+
+describe('round 2: heritage chips, tooltips and the credits (i)', () => {
+  it('the heritage (i) opens below its icon; the credits (i) carries the owner\'s wording exactly', async () => {
+    const r = await creatorRig();
+    const heritageTip = one(r, '.dwfd-tip-btn[aria-label="About heritage"]').closest('.dwfd-tip') as HTMLElement;
+    expect(heritageTip.hasAttribute('data-below')).toBe(true);
+    expect(r.win.getComputedStyle(heritageTip.querySelector('.dwfd-tipbox')!).bottom).toBe('auto');
+    const creditsBtn = one(r, '.dwfc-pillbox .dwfd-tip-btn');
+    expect(creditsBtn.getAttribute('aria-label')).toBe('About credits');
+    expect(creditsBtn.closest('.dwfc-pillbox')!.querySelector('.dwfd-tipbox')!.textContent).toBe('Unspent credits can be spent later if you want to save up as you level.');
+    expect(creditsBtn.closest('.dwfc-pillbox')!.querySelector('.dwfc-pill')!.textContent).toBe(pill(r, 1));
+  });
+
+  it('every heritage chip names the augmentation that heritage starts with (ACE SetInnateAugmentations), reachable by hover and focus', async () => {
+    const r = await creatorRig();
+    // The expectation is written out here, from ACE PlayerFactory.cs:528-571 and AugmentationCommands.cs:94-115, not read back from the module.
+    const expected: Record<number, string> = {
+      1: 'Starts with Jack of All Trades: +5 to all of your skills', 2: 'Starts with Jack of All Trades: +5 to all of your skills',
+      3: 'Starts with Jack of All Trades: +5 to all of your skills', 4: 'Starts with Jack of All Trades: +5 to all of your skills',
+      5: 'Starts with Eye of the Remorseless: +1 critical hit rating', 10: 'Starts with Eye of the Remorseless: +1 critical hit rating',
+      6: 'Starts with Iron Skin of the Invincible: +3 damage reduction rating', 7: 'Starts with Hand of the Remorseless: +3 critical damage rating',
+      8: 'Starts with Might of the Seventh Mule: +20% carrying capacity', 9: 'Starts with Infused Life Magic: cast Life Magic without components',
+      11: 'Starts with Critical Protection: chance to nullify a critical hit',
+    };
+    const chips = all(r, '.dwfc-look .dwfc-chip').filter((b) => b.dataset.fk?.startsWith('her:'));
+    expect(chips.length).toBeGreaterThanOrEqual(11);
+    for (const chip of chips) {
+      const id = Number(chip.dataset.fk!.slice(4));
+      const box = chip.parentElement!.querySelector('.dwfc-blurb-box')!;
+      expect(box.textContent, `heritage ${id}`).toBe(expected[id]);
+      expect(chip.getAttribute('aria-describedby')).toBe(box.id); // focus reads it out too
+      expect(chip.parentElement!.hasAttribute('data-below')).toBe(true);
+    }
+    expect(heritageAugmentation(12)).toBeNull(); // Olthoi start with none
+    expect(heritageAugmentation(13)).toBeNull();
+    expect(Object.keys(HERITAGE_AUGMENTATIONS).map(Number).sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  });
+});
+
+describe('round 2: swatches are real colours', () => {
+  it('a swatch is a button with its aria-label and the resolved colour, a neutral placeholder before it is known', async () => {
+    const r = await creatorRig();
+    const asks = r.previews[0].swatchAsks;
+    expect(asks.length).toBeGreaterThan(0);
+    expect(asks[0].refs.map((x) => x.kind).sort()).toEqual(['eyes', 'skin'].flatMap((k) => k === 'eyes' ? Array(8).fill(k) : Array(5).fill(k)).sort());
+    const eyes = all<HTMLButtonElement>(r, '[aria-label="Eye color"] .dwfc-sw');
+    expect(eyes).toHaveLength(8);
+    eyes.forEach((b, i) => {
+      expect(b.tagName).toBe('BUTTON');
+      expect(b.getAttribute('aria-label')).toBe(`Eye color ${i + 1}`);
+      expect(b.textContent).toBe('');
+      expect(b.hasAttribute('data-pending')).toBe(false);
+      expect(b.style.backgroundColor).toBe(cssColor(r, fixtureColor({ kind: 'eyes', index: i })));
+    });
+    const skin = all<HTMLButtonElement>(r, '[aria-label="Skin tone"] .dwfc-sw');
+    expect(skin.map((b) => b.style.backgroundColor)).toEqual([0, 1, 2, 3, 4].map((i) => cssColor(r, fixtureColor({ kind: 'skin', shade: skinShadeOf(i, 5) }))));
+    // picking a swatch still goes through creatorState
+    eyes[3].click();
+    expect(all<HTMLButtonElement>(r, '[aria-label="Eye color"] .dwfc-sw')[3].getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('hair and clothing swatches ask by colour index and by the catalog\'s palette template id; a colour the set lacks falls back to its number', async () => {
+    swatchImpl = (ref) => (ref.kind === 'clothing' ? null : fixtureColor(ref));
+    const r = await creatorRig();
+    byText(r, '[role="tab"]', 'Hair').click();
+    await ticks();
+    const hair = all<HTMLButtonElement>(r, '[aria-label="Hair color"] .dwfc-sw');
+    expect(hair).toHaveLength(4);
+    expect(hair[2].style.backgroundColor).toBe(cssColor(r, fixtureColor({ kind: 'hair', index: 2 })));
+    byText(r, '[role="tab"]', 'Clothes').click();
+    await ticks();
+    const shirt = all<HTMLButtonElement>(r, '[aria-label="Shirt color"] .dwfc-sw');
+    expect(shirt.map((b) => b.textContent)).toEqual(shirt.map((_, i) => String(i + 1))); // the set had none: numbers
+    expect(shirt.every((b) => !b.hasAttribute('data-pending'))).toBe(true);
+    const clothingAsk = r.previews[0].swatchAsks.flatMap((a) => a.refs).find((x) => x.kind === 'clothing')!;
+    const c = catalogOf(richRaw());
+    const gender = c.rules.heritages[0].genders[0];
+    expect(clothingAsk).toMatchObject({ kind: 'clothing', garment: 'shirts' });
+    expect(gender.clothing_color_ids.shirts[(clothingAsk as { style: number }).style]).toContain((clothingAsk as { template: number }).template);
+  });
+
+  it('swatchRef maps a row and swatch to the kit\'s request (index, shade, or the catalog\'s template id)', () => {
+    const c = startCreator(catalogOf(richRaw()), 'warrior-placeholder', seeded(9), { unlocked: true })!;
+    expect(swatchRef(c, 'hair', 'hair', 3)).toEqual({ kind: 'hair', index: 3 });
+    expect(swatchRef(c, 'face', 'eyes', 1)).toEqual({ kind: 'eyes', index: 1 });
+    expect(swatchRef(c, 'face', 'skin', 0)).toEqual({ kind: 'skin', shade: 0.1 });
+    expect(swatchRef(c, 'face', 'nose', 0)).toBeNull();
+    const style = c.choices.appearance.shirtStyle;
+    const ids = c.catalog.rules.heritages.find((h) => h.id === c.choices.heritage)!.genders.find((g) => g.id === c.choices.gender)!.clothing_color_ids.shirts[style];
+    expect(swatchRef(c, 'clothes', 'shirt', 2)).toEqual({ kind: 'clothing', garment: 'shirts', style, template: ids[2] });
+  });
+});
+
+describe('round 2: swatch colours from palette data (retail spot colours)', () => {
+  /** A fixture palette: a 256-entry palette's entry k is read as raw[k >> 3] by the retail widening. */
+  const pal = (fill: (i: number) => number): number[] => Array.from({ length: 256 }, (_, i) => fill(i) >>> 0);
+  const argb = (r: number, g: number, b: number): number => (0xff000000 | (r << 16) | (g << 8) | b) >>> 0;
+  function data(over: Partial<SwatchData> = {}, log: number[][] = []): SwatchData {
+    const palettes = new Map<number, number[]>([
+      [0x04000001, pal((i) => (i === 0xd0 >> 3 ? argb(10, 20, 30) : 0))],
+      [0x04000002, pal((i) => (i === 0xd0 >> 3 ? argb(30, 40, 51) : 0))], // hair set 0x0f000001 = these two: average (20, 30, 40)
+      [0x04000003, pal((i) => (i === 0x103 >> 3 ? argb(200, 100, 50) : 0))], // an eye palette
+      [0x04000004, pal((i) => (i === 0xb0 >> 3 ? argb(240, 200, 160) : 0))], // skin shade 0
+      [0x04000005, pal((i) => (i === 0xb0 >> 3 ? argb(90, 60, 40) : 0))], // skin shade 1
+      [0x04000006, pal((i) => (i === 0x520 >> 3 ? argb(255, 0, 7) : 0))], // clothing set 0x0f000004
+      [0x04000007, pal((i) => (i === 0x520 >> 3 ? argb(1, 0, 7) : 0))],
+    ]);
+    const sets = new Map<number, number[]>([[0x0f000001, [0x04000001, 0x04000002]], [0x0f000002, [0x04000004, 0x04000005]], [0x0f000004, [0x04000006, 0x04000007]]]);
+    const resident = new Set<number>();
+    return {
+      sex: () => ({ hairColorList: [0x0f000001], eyeColorList: [0x04000003], skinPalSet: 0x0f000002 }) as never,
+      clothingPalSet: (garment, style, template) => (garment === 'shirts' && style === 1 && template === 7 ? 0x0f000004 : null),
+      paletteSet: (id) => (resident.has(id) ? sets.get(id) ?? null : null),
+      palette: (id) => (resident.has(id) ? palettes.get(id) ?? null : null),
+      paletteForShade: (setId, shade) => { const l = sets.get(setId); return l ? l[Math.min(l.length - 1, Math.floor((l.length - 0.000001) * shade))] : 0; },
+      ensure: async (ids) => { log.push([...ids]); for (const id of ids) resident.add(id); },
+      ...over,
+    };
+  }
+
+  it('hair averages its palette set at 0xd0, eyes read their palette at 0x103, skin takes the palette its shade picks at 0xb0, clothing averages the first sub-palette set at 0x520', async () => {
+    const log: number[][] = [];
+    const out = await resolveSwatches(data({}, log), [
+      { kind: 'hair', index: 0 }, { kind: 'eyes', index: 0 }, { kind: 'skin', shade: 0.25 }, { kind: 'skin', shade: 0.75 }, { kind: 'clothing', garment: 'shirts', style: 1, template: 7 },
+    ]);
+    expect(out).toEqual(['#141e28', '#c86432', '#f0c8a0', '#5a3c28', '#800007']);
+    // sets and eye palettes first, then only the palettes those need (a skin tone needs just the one its shade picks)
+    expect(log[0].sort()).toEqual([0x04000003, 0x0f000001, 0x0f000002, 0x0f000004].sort());
+    expect(log[1].sort()).toEqual([0x04000001, 0x04000002, 0x04000004, 0x04000005, 0x04000006, 0x04000007].sort());
+  });
+
+  it('what the set does not carry resolves to null instead of a guess; no sex = all null', async () => {
+    const out = await resolveSwatches(data(), [{ kind: 'hair', index: 5 }, { kind: 'eyes', index: 9 }, { kind: 'clothing', garment: 'pants', style: 0, template: 1 }]);
+    expect(out).toEqual([null, null, null]);
+    expect(await resolveSwatches(data({ sex: () => null }), [{ kind: 'hair', index: 0 }])).toEqual([null]);
+  });
+});
+
+describe('round 2: the default name', () => {
+  it('generateName always passes the name rules, for every heritage and many draws, and is deterministic for a scripted source', () => {
+    const rnd = unit(5);
+    const seen = new Set<string>();
+    for (const h of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 99]) {
+      for (let i = 0; i < 400; i++) {
+        const n = generateName(h, rnd);
+        expect(nameAcceptable(n), `${h}: ${n}`).toBe(true);
+        expect(n.length).toBeLessThanOrEqual(32);
+        seen.add(n);
+      }
+    }
+    expect(seen.size).toBeGreaterThan(1500); // unique-looking: not a handful of names
+    expect(generateName(1, unit(11))).toBe(generateName(1, unit(11)));
+    expect(generateName(3, unit(11))).not.toBe(generateName(1, unit(11))); // heritage flavours differ
+    const crypto = [generateName(1), generateName(1), generateName(1)];
+    expect(crypto.every((n) => nameAcceptable(n))).toBe(true);
+  });
+
+  it('the field starts filled with a valid name and Create works without typing: the default is the name', async () => {
+    const r = await creatorRig();
+    const input = one<HTMLInputElement>(r, '.dwfc-name-input');
+    expect(nameAcceptable(input.value)).toBe(true);
+    const shown = input.value;
+    one<HTMLButtonElement>(r, '.dwfc-create').click();
+    await ticks();
+    expect(r.creates).toHaveLength(1);
+    expect(r.creates[0].c.choices.name).toBe(shown);
+    expect(r.door.state().view).toBe('character');
+  });
+
+  it('the reroll button and Surprise me suggest another name while it is unedited; a name the player typed is kept', async () => {
+    const r = await creatorRig();
+    const input = one<HTMLInputElement>(r, '.dwfc-name-input');
+    const first = input.value;
+    const reroll = one<HTMLButtonElement>(r, '.dwfc-reroll');
+    expect(reroll.getAttribute('aria-label')).toBe(C.nameRerollLabel);
+    expect(reroll.title).toBe(C.nameReroll); // an icon button: the words are its title and label
+    expect(reroll.querySelector('svg')).not.toBeNull();
+    expect(reroll.textContent).toBe('');
+    expect(reroll.closest('.dwfc-name-row')!.contains(input)).toBe(true); // beside the field, not in the cramped header
+    reroll.click();
+    expect(input.value).not.toBe(first);
+    expect(nameAcceptable(input.value)).toBe(true);
+    const second = input.value;
+    byText(r, 'button', C.surprise).click();
+    expect(input.value).not.toBe(second);
+    typeName(r, 'Mei Lin');
+    byText(r, 'button', C.surprise).click();
+    expect(input.value).toBe('Mei Lin');
+    reroll.click(); // an explicit reroll replaces even a typed name: it is the player asking for one
+    expect(input.value).not.toBe('Mei Lin');
+  });
+
+  it('a heritage change re-flavours an unedited suggestion; a typed name stays', async () => {
+    const r = await creatorRig();
+    const input = one<HTMLInputElement>(r, '.dwfc-name-input');
+    const before = input.value;
+    fk(r, 'her:3').click();
+    expect(input.value).not.toBe(before);
+    expect(nameAcceptable(input.value)).toBe(true);
+    typeName(r, 'Mei Lin');
+    fk(r, 'her:2').click();
+    expect(input.value).toBe('Mei Lin');
+  });
+
+  it('NameInUse on a suggestion the player never edited is replaced silently and retried once', async () => {
+    const r = await creatorRig();
+    const first = one<HTMLInputElement>(r, '.dwfc-name-input').value;
+    r.nextCreate.queue = [{ kind: 'name', message: CREATOR_COPY.nameInUse, reason: 'in_use' }, { kind: 'created', name: 'x', guid: 5 }];
+    one<HTMLButtonElement>(r, '.dwfc-create').click();
+    await ticks(16);
+    expect(r.creates).toHaveLength(2);
+    expect(r.creates[0].c.choices.name).toBe(first);
+    expect(r.creates[1].c.choices.name).not.toBe(first);
+    expect(nameAcceptable(r.creates[1].c.choices.name)).toBe(true);
+    expect(r.door.state().view).toBe('character'); // no error was shown: it went through
+  });
+
+  it('...but only once, for any refusal of an unedited name: a second refusal shows inline', async () => {
+    const r = await creatorRig();
+    r.nextCreate.result = { kind: 'name', message: CREATOR_COPY.nameInUse, reason: 'in_use' };
+    one<HTMLButtonElement>(r, '.dwfc-create').click();
+    await ticks(16);
+    expect(r.creates).toHaveLength(2); // the first try and the one retry, not a loop
+    expect(one(r, '.dwfc-name .dwfc-err').textContent).toBe(CREATOR_COPY.nameInUse);
+    r.nextCreate.result = { kind: 'name', message: CREATOR_COPY.nameNotAllowed, reason: 'refused' };
+    one<HTMLButtonElement>(r, '.dwfc-reroll').click();
+    one<HTMLButtonElement>(r, '.dwfc-create').click();
+    await ticks(16);
+    expect(r.creates).toHaveLength(4); // a banned suggestion is replaced and retried once too, and no more
+    expect(r.creates[3].c.choices.name).not.toBe(r.creates[2].c.choices.name);
+    expect(one(r, '.dwfc-name .dwfc-err').textContent).toBe(CREATOR_COPY.nameNotAllowed);
+  });
+
+  it('a name the player typed keeps today\'s inline NameInUse error with no retry', async () => {
+    const r = await creatorRig();
+    typeName(r, 'Aelith Vane');
+    r.nextCreate.result = { kind: 'name', message: CREATOR_COPY.nameInUse, reason: 'in_use' };
+    one<HTMLButtonElement>(r, '.dwfc-create').click();
+    await ticks(16);
+    expect(r.creates).toHaveLength(1);
+    expect(one(r, '.dwfc-name .dwfc-err').textContent).toBe(CREATOR_COPY.nameInUse);
+    expect(one<HTMLInputElement>(r, '.dwfc-name-input').value).toBe('Aelith Vane');
+  });
+});
+
+describe('round 2: skill descriptions are the owner\'s draft, word for word', () => {
+  it('the twelve skills that had stand-ins carry the owner text, and none is left', () => {
+    const draft: Record<number, string> = {
+      14: 'Lets you use magic items with higher lore requirements.',
+      18: 'Improve jewelry and other non-armor items with salvage.',
+      19: 'See more detail when you examine other players and NPCs.',
+      22: 'Jump higher and farther.',
+      24: 'Run faster.',
+      27: "See a monster's health, stats and weaknesses when you examine it.",
+      28: 'Improve weapons with salvage.',
+      29: 'Improve armor with salvage.',
+      30: 'Improve wands, staves and orbs with salvage.',
+      36: 'Synergizes with Void/Summon abilities.',
+      50: 'Hit harder while your fighting stance leaves you more open to hits.',
+      52: "Your attacks can blind, bleed or slow the enemy's defenses.",
+    };
+    for (const [id, text] of Object.entries(draft)) expect(SKILL_COPY[Number(id)]).toBe(text);
+    expect(SKILL_COPY_TODO).toEqual([]);
+  });
+});
+
+
+describe('round 2 review fixes', () => {
+  it('a failed swatch fetch is not cached as absent: the swatches stay pending and are asked for again on a later render', async () => {
+    swatchFail = 1;
+    const r = await creatorRig();
+    const eyes = () => all<HTMLButtonElement>(r, '[aria-label="Eye color"] .dwfc-sw');
+    expect(eyes().every((b) => b.getAttribute('data-pending') === '1' && b.textContent === '')).toBe(true);
+    byText(r, '[role="tab"]', 'Hair').click();
+    byText(r, '[role="tab"]', 'Face').click();
+    await ticks();
+    expect(r.previews[0].swatchAsks.length).toBeGreaterThanOrEqual(2);
+    expect(eyes().map((b) => b.style.backgroundColor)).toEqual(eyes().map((_, i) => cssColor(r, fixtureColor({ kind: 'eyes', index: i }))));
+    expect(eyes().some((b) => b.hasAttribute('data-pending'))).toBe(false);
+  });
+
+  it('the dice button is disabled and inert while the create runs', async () => {
+    const r = await creatorRig();
+    let release!: () => void;
+    r.nextCreate.gate = new Promise<void>((res) => { release = res; });
+    const input = one<HTMLInputElement>(r, '.dwfc-name-input');
+    const name = input.value;
+    one<HTMLButtonElement>(r, '.dwfc-create').click();
+    await ticks(2);
+    const dice = one<HTMLButtonElement>(r, '.dwfc-reroll');
+    expect(dice.disabled).toBe(true);
+    dice.click();
+    expect(input.value).toBe(name);
+    release();
+    await ticks(8);
+  });
+
+  it('Olthoi have no editable profession: never Custom, no Custom chip state', () => {
+    const c = startCreator(catalogOf(richRaw()), 'warrior-placeholder', seeded(1), { unlocked: true })!;
+    c.choices.heritage = 13;
+    markCustom(c);
+    expect(isCustom(c)).toBe(false);
+  });
+
+  it('the style chips are rebuilt only when Custom flips, not on every slider tick', async () => {
+    const r = await creatorRig();
+    const chip = () => byText(r, '.dwfc-play .dwfc-chip', C.styleCustom);
+    const before = byText(r, '.dwfc-play .dwfc-chip', 'Archer (placeholder)');
+    setAttrInput(r, 5, 18); // flips to Custom: rebuilt once
+    const afterFlip = byText(r, '.dwfc-play .dwfc-chip', 'Archer (placeholder)');
+    expect(afterFlip).not.toBe(before);
+    expect(chip().getAttribute('aria-pressed')).toBe('true');
+    setAttrInput(r, 5, 17); setAttrInput(r, 5, 16);
+    expect(byText(r, '.dwfc-play .dwfc-chip', 'Archer (placeholder)')).toBe(afterFlip); // same node: no rebuild
+  });
+
+  it('heritage chips keep the body chips\' size: the two-line style-chip override applies to starting styles only', async () => {
+    const r = await creatorRig();
+    const her = r.win.getComputedStyle(fk(r, 'her:1'));
+    const body = r.win.getComputedStyle(fk(r, 'sex:1'));
+    const style = r.win.getComputedStyle(byText(r, '.dwfc-play .dwfc-chip', 'Archer (placeholder)'));
+    expect(her.minHeight).toBe(body.minHeight);
+    expect(her.height).toBe(body.height);
+    expect(style.minHeight).toBe('44px');
   });
 });

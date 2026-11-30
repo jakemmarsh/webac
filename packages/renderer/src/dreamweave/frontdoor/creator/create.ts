@@ -26,13 +26,13 @@ export interface CreateCredentials { username: string; password: string }
 
 export type CreateResult =
   | { kind: 'created'; name: string; guid: number }
-  /** The name was refused (taken, not allowed): shown under the name field. */
-  | { kind: 'name'; message: string }
+  /** The name was refused: shown under the name field. `in_use` = a live character already has it (the one case a generated name is silently replaced). */
+  | { kind: 'name'; message: string; reason: 'in_use' | 'refused' }
   /** Anything else: a banner. */
   | { kind: 'error'; message: string };
 
 export async function createForSession(c: Creator, who: CreateCredentials, deps: CreateDeps): Promise<CreateResult> {
-  if (!nameAcceptable(c.choices.name)) return { kind: 'name', message: CREATOR_COPY.nameNotAllowed };
+  if (!nameAcceptable(c.choices.name)) return { kind: 'name', message: CREATOR_COPY.nameNotAllowed, reason: 'refused' };
   const outcome = await (deps.run ?? createCharacterHeadless)({
     url: deps.bridgeUrl,
     username: who.username,
@@ -45,7 +45,7 @@ export async function createForSession(c: Creator, who: CreateCredentials, deps:
   });
   if (outcome.kind !== 'created') {
     const t = outcomeText(outcome)!;
-    return t.kind === 'name' ? { kind: 'name', message: t.message } : { kind: 'error', message: t.message };
+    return t.kind === 'name' ? { kind: 'name', message: t.message, reason: outcome.kind === 'name_in_use' ? 'in_use' : 'refused' } : { kind: 'error', message: t.message };
   }
   // The stored record (Remember me) lists characters as a convenience: add to it only when it is THIS account's.
   try {

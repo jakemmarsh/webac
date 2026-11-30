@@ -33,13 +33,22 @@ export interface CreatorChoices {
   appearance: AppearanceState;
   startArea: number;
   name: string;
+  /** The player picked "Custom" on purpose (front door); `isCustom` is also true once attributes or skills differ from the preset's. */
+  custom?: boolean;
 }
 
 export interface Creator {
   readonly catalog: ChargenCatalog;
   readonly preset: ChargenPreset;
   readonly choices: CreatorChoices;
+  /**
+   * Front door: the preset's `editable` locks have no effect, so attributes and skills are always adjustable (still
+   * bounded by the rules and the credits, and still off for the Olthoi heritages). Absent = the preset's locks apply.
+   */
+  readonly unlocked?: boolean;
 }
+
+export interface StartCreatorOptions { unlocked?: boolean }
 
 const emptyAppearance = (): AppearanceState => ({
   hairStyle: 0, hairColor: 0, eyesStrip: 0, eyeColor: 0, skinColor: 0, noseStyle: 0, mouthStyle: 0,
@@ -69,7 +78,7 @@ function defaultStartArea(preset: ChargenPreset, h: ChargenHeritage): number {
 }
 
 /** A new creator for a preset card. Null when the preset has no heritage that can be made right now. */
-export function startCreator(catalog: ChargenCatalog, presetId: string, src?: ChargenRandomSource): Creator | null {
+export function startCreator(catalog: ChargenCatalog, presetId: string, src?: ChargenRandomSource, opts: StartCreatorOptions = {}): Creator | null {
   const preset = catalog.presets.find((p) => p.id === presetId);
   if (!preset) return null;
   const h = presetHeritages(catalog, preset)[0];
@@ -81,6 +90,7 @@ export function startCreator(catalog: ChargenCatalog, presetId: string, src?: Ch
       presetId, heritage: h.id, gender: g.id, attributes: { ...preset.attributes }, skills: presetSkills(preset),
       appearance: emptyAppearance(), startArea: defaultStartArea(preset, h), name: '',
     },
+    ...(opts.unlocked ? { unlocked: true } : {}),
   };
   // A fresh look for every new character, editable or not (a preset that locks appearance still gets a varied one).
   randomizeLook(c, src);
@@ -123,7 +133,7 @@ export function setGender(c: Creator, gender: number): boolean {
 export const attributeTotal = (a: ChargenAttributes): number => ATTRIBUTE_KEYS.reduce((n, k) => n + a[k], 0);
 /** Template, attributes and skills are not offered for the Olthoi heritages: the server ignores them. */
 export const offersProfession = (c: Creator): boolean => !isOlthoi(c.choices.heritage);
-export const canEditAttributes = (c: Creator): boolean => c.preset.editable.attributes && offersProfession(c);
+export const canEditAttributes = (c: Creator): boolean => (c.unlocked === true || c.preset.editable.attributes) && offersProfession(c);
 export const attributeCreditsLeft = (c: Creator): number => heritageRow(c).attribute_credits - attributeTotal(c.choices.attributes);
 
 /** Set one attribute. Refused when the preset locks attributes, the value is out of the rules' range, or the credits would be overspent. */
@@ -159,7 +169,7 @@ export function skillCreditsUsed(c: Creator): number {
   return n;
 }
 export const skillCreditsLeft = (c: Creator): number => heritageRow(c).skill_credits - skillCreditsUsed(c);
-export const skillEditMode = (c: Creator): 'none' | 'add_trained' | 'full' => (offersProfession(c) ? c.preset.editable.skills : 'none');
+export const skillEditMode = (c: Creator): 'none' | 'add_trained' | 'full' => (!offersProfession(c) ? 'none' : c.unlocked === true ? 'full' : c.preset.editable.skills);
 
 /** The level a skill is at now: an explicit pick, else Trained for a free skill, Untrained for a trainable one, Inactive otherwise. */
 export function skillLevel(c: Creator, skill: number): SkillAdvancementClass {
@@ -375,6 +385,7 @@ export function switchPreset(c: Creator, presetId: string): Creator | null {
       presetId, heritage: h.id, gender: g.id, attributes: { ...preset.attributes }, skills: presetSkills(preset),
       appearance: { ...c.choices.appearance }, startArea: defaultStartArea(preset, h), name: c.choices.name,
     },
+    ...(c.unlocked ? { unlocked: true } : {}),
   };
   constrainLook(next);
   return next;
@@ -429,3 +440,14 @@ export function setAttributeClamped(c: Creator, key: keyof ChargenAttributes, wa
   const cap = c.choices.attributes[key] + attributeCreditsLeft(c);
   return setAttribute(c, key, Math.max(r.attribute_min, Math.min(r.attribute_max, cap, Math.round(wanted))));
 }
+
+/**
+ * Front door: whether the build is the player's own rather than the chosen starting style's. True once any attribute
+ * or skill differs from the preset's (`isEdited`), or after `markCustom` (the player clicked the Custom chip). Picking
+ * a style again (`switchPreset`) gives a new creator that is not custom. The preset stays the LAST CHOSEN style, so
+ * its template option is what CharacterCreate carries for a custom build.
+ */
+export const isCustom = (c: Creator): boolean => offersProfession(c) && (c.choices.custom === true || isEdited(c));
+
+/** The Custom chip pressed on purpose: only the flag changes, never an attribute or a skill. */
+export function markCustom(c: Creator): void { c.choices.custom = true; }
