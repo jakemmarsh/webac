@@ -28,7 +28,7 @@ function rig() {
   const clock = { t: 1000 };
   const r = new WorldReporter({
     endpoint: 'http://x/client-preworld', build: 'abc1234', trace: 'feedc0de12345678', era: () => 'eor', server: () => 'levistras',
-    now: () => clock.t, send: (_u, b) => { events.push(JSON.parse(b) as WorldEvent); },
+    now: () => clock.t, send: (_u, b) => { events.push(JSON.parse(b) as WorldEvent); }, cpuProbe: () => 0,
   });
   const net = new HandlerMeter(() => clock.t);
   const stream = new HandlerMeter(() => clock.t);
@@ -173,7 +173,7 @@ describe('WorldReporter — where the first minute went', () => {
     const clock = { t: 0 };
     const r = new WorldReporter({
       endpoint: 'http://x/client-preworld', build: 'b', trace: 'feedc0de12345678', era: () => 'eor', server: () => null,
-      now: () => clock.t, send: (_u, b) => { events.push(JSON.parse(b) as WorldEvent); },
+      now: () => clock.t, send: (_u, b) => { events.push(JSON.parse(b) as WorldEvent); }, cpuProbe: () => 0,
     });
     r.enteredWorld();
     for (let i = 0; i < 70; i++) { clock.t += 1000; r.frame(clock.t, true, 5, phases({ render: 3 })); r.tick(); }
