@@ -20,6 +20,7 @@ import { createSelectView, localSelectionMemory, type LookPreviewLike, type Sele
 import { createCreatorView, type CreatorViewDeps } from './creator/creatorView.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import { setFrontDoorActive } from '../return/wiring.js';
+import { ACE_RELEASE_MS } from './handoff.js';
 
 /** A rendered view: its element, and `update` which patches it from the state (called on every state change). */
 export interface ViewHandle {
@@ -49,6 +50,23 @@ export interface FrontDoor {
   markFilesReady(): void;
   /** The boot gate re-checked and the files are NOT usable: back to the choice if the card said ready. */
   needFiles(): void;
+  /**
+   * The hand-off (handoff.ts): the world is up. The door is hidden, its view disposed (the select screen's preview
+   * with it) and the old stored-login return no longer suppressed. The session stays in memory for `resume`.
+   */
+  suspend(): void;
+  /**
+   * Back from the engine (logout, Exit Game, a failed enter): shown again on the select screen of the same account
+   * (Start when signed out), Play unlocked, `notice` as an error banner (null clears the line).
+   */
+  resume(o: { notice: string | null }): void;
+  /** List the signed-in account again (with summaries), as after the creator. */
+  refresh(): Promise<void>;
+  /**
+   * Resolves when none of the door's headless sessions (sign-in, re-list, create) is running and the last one ended
+   * ACE_RELEASE_MS ago: one ACE session at a time, and never inside ACE's termination window.
+   */
+  idle(): Promise<void>;
   dispose(): void;
 }
 
@@ -71,6 +89,11 @@ export interface FrontDoorDeps {
    * earlier. The door itself does not enter the world. Absent = Play only marks the screen as handed off.
    */
   onPlay?: (slot: CharacterSlot, session: Readonly<Session>) => void;
+  /**
+   * The clock idle() waits on (ACE_RELEASE_MS after the door's last headless session). Default: Date.now and
+   * setTimeout. Test seam.
+   */
+  clock?: { now(): number; sleep(ms: number): Promise<void> };
   /** The stored account to prefill the form with (Remember me), or null. Read once at mount. */
   prefill?: () => Promise<{ username: string; password: string } | null>;
 }
@@ -90,7 +113,26 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   const store: Store = createStore(initialState());
   const files = new FilesFlow(store, deps.files);
   const show = (view: ViewId): void => { store.update((s) => ({ ...s, view })); };
-  const account = new AccountFlow(store, { ...deps.account, show, creatorAvailable: !!deps.creator });
+  // -- the door's own headless ACE sessions (sign-in, re-list, create), so the hand-off never logs the engine in
+  // beside one, nor inside ACE's 2 s termination window after one (handoff.ts ACE_RELEASE_MS) ---------------------
+  const clock = deps.clock ?? { now: () => Date.now(), sleep: (ms: number) => new Promise<void>((r) => { setTimeout(r, ms); }) };
+  const busy = new Set<Promise<unknown>>();
+  let lastHeadlessEndedAt = Number.NEGATIVE_INFINITY;
+  const track = <T>(p: Promise<T>): Promise<T> => {
+    busy.add(p);
+    const done = (): void => { busy.delete(p); lastHeadlessEndedAt = clock.now(); };
+    p.then(done, done);
+    return p;
+  };
+  const idle = async (): Promise<void> => {
+    for (;;) {
+      if (busy.size) { await Promise.allSettled([...busy]); continue; }
+      const wait = lastHeadlessEndedAt + ACE_RELEASE_MS - clock.now();
+      if (wait <= 0) return;
+      await clock.sleep(wait);
+    }
+  };
+  const account = new AccountFlow(store, { ...deps.account, list: (o) => track(deps.account.list(o)), show, creatorAvailable: !!deps.creator });
 
   const root = doc.createElement('div');
   root.id = FRONT_DOOR_ROOT_ID;
@@ -124,6 +166,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   };
   const cancelPlay = (): void => { store.update((x) => (x.play?.phase === 'waiting' ? { ...x, play: null } : x)); };
   const memory = deps.selection ?? localSelectionMemory(doc.defaultView);
+  const refresh = (): Promise<void> => account.refresh(); // its list is tracked (above)
   let lastView: ViewId = store.get().view;
   const unsubPlay = store.subscribe((s) => {
     const was = lastView;
@@ -132,7 +175,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     if (s.play?.phase === 'waiting' && s.view !== 'character') { cancelPlay(); return; }
     if (s.play?.phase === 'waiting' && s.files.kind === 'ready') { handOff(s.play.guid); return; }
     // Back from the creator: list the account again so a new character shows its level and look.
-    if (was === 'creator' && s.view === 'character') void account.refresh();
+    if (was === 'creator' && s.view === 'character') void refresh();
   });
 
   const factories: Record<ViewId, ViewFactory> = {
@@ -141,6 +184,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     creator: () => deps.creator
       ? createCreatorView({
         ...deps.creator,
+        create: (...a) => track(deps.creator!.create(...a)),
         doc,
         state: () => store.get(),
         // The character exists on the server: ALWAYS list it (even when the player left the screen mid-create) ...
@@ -165,11 +209,14 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     return {
       variant: 'app',
       files: f.kind === 'downloading' ? { kind: 'downloading', pct: f.pct, etaText: f.etaSeconds === null ? null : fmtEta(f.etaSeconds) } : f.kind === 'ready' ? { kind: 'ready' } : { kind: 'idle' },
-      signedIn: s.session ? { account: s.session.username, onSignOut: () => account.signOut() } : null,
+      // Not while the game is taking over (a sign-in from here would open a second session beside the engine's).
+      signedIn: s.session && s.play?.phase !== 'handed' ? { account: s.session.username, onSignOut: () => account.signOut() } : null,
     };
   };
 
+  let suspended = false;
   const render = (s: Readonly<FrontDoorState>): void => {
+    if (suspended) return;
     root.dataset.view = s.view;
     if (handleFor !== s.view) {
       handle?.dispose?.();
@@ -219,6 +266,31 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     whenFilesReady: () => files.whenReady(),
     markFilesReady: () => files.markReady(),
     needFiles: () => { if (store.get().files.kind === 'ready') files.reset(); },
+    suspend() {
+      if (suspended) return;
+      suspended = true;
+      try { handle?.dispose?.(); } catch (e) { console.error('[DreamWeave] a front door view failed to dispose', e); }
+      handle = null;
+      handleFor = null;
+      main.replaceChildren();
+      root.style.display = 'none';
+      setFrontDoorActive(false);
+    },
+    resume({ notice }) {
+      suspended = false;
+      root.style.display = '';
+      headerKey = '';
+      setFrontDoorActive(true);
+      // One update, so the view is rebuilt once on the select screen with Play unlocked and the banner set.
+      store.update((s) => ({
+        ...s,
+        play: null,
+        view: s.session ? 'character' : 'start',
+        session: s.session ? { ...s.session, notice, noticeKind: notice === null ? 'info' : 'error' } : null,
+      }));
+    },
+    refresh,
+    idle,
     dispose() { unsub(); unsubPlay(); files.dispose(); handle?.dispose?.(); root.remove(); setFrontDoorActive(false); },
   };
 }

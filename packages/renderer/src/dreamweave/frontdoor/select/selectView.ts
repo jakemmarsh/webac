@@ -214,6 +214,8 @@ class SelectView {
     const session = s.session;
     this.noticeEl.hidden = !session?.notice;
     this.noticeEl.textContent = session?.notice ?? '';
+    const kind = session?.noticeKind === 'error' ? 'error' : 'info';
+    if (this.noticeEl.dataset.kind !== kind) { this.noticeEl.dataset.kind = kind; this.noticeEl.setAttribute('role', kind === 'error' ? 'alert' : 'status'); }
     const user = session?.username ?? null;
     if (user !== this.user || session?.characters !== this.slotsRef || session?.summaries !== this.summariesRef) {
       const userChanged = user !== this.user;

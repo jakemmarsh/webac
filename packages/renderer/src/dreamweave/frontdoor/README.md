@@ -2,7 +2,7 @@
 
 A responsive DOM page (no UI framework) that replaces the first-run screen in the DreamWeave edition. Step 1 of the
 front door: the shell, the UI kit and the **Start** screen (account and game files on one screen). Later steps add
-character creation, character select (step 4, below), a preview and the hand-off to the engine.
+character creation, character select (step 4, below), a preview and the hand-off to the engine (step 5, "Hand-off" below).
 
 The look and every player-facing string come from the owner-approved design (`dw-frontdoor-design`: `Main.dc.html`,
 `CharacterSelect.dc.html`, `Creator1.dc.html`). All text lives in `copy.ts`; a string the design lacks is marked
@@ -22,6 +22,7 @@ The look and every player-facing string come from the owner-approved design (`dw
 | `creator/` | The one-screen character creator (see "The creator" below) |
 | `skillCopy.ts` | One-sentence skill descriptions by skill id for the creator's popover (`TODO(owner copy)` stand-ins) |
 | `frontDoor.ts` | The shell and the router/state API |
+| `handoff.ts` | The hand-off to the engine: Play enters the world, logout / Exit Game come back to select (see "Hand-off" below) |
 | `index.ts` | `mountFrontDoor` with the real services |
 | `dev/` | `dev/select.html` (the select screen; see below) and `dev/index.html` under `vite`: the screen with fake services (`?files=choose|downloading|ready&account=created|wrong|unreachable|returning&tip=account|remember|files`) |
 
@@ -36,6 +37,8 @@ door.subscribe((s) => { ... });               // every state change; returns an 
 door.setView('character', (ctx) => ({ el, update(state) { ... }, dispose() { ... } }));
 door.signOut();                               // drops the in-memory credential, back to Start
 door.whenFilesReady();                        // resolves when the game files are ready
+door.suspend(); door.resume({ notice });      // the hand-off: hidden while in the world, back on select after
+door.refresh(); door.idle();                  // re-list the account; wait for the door's own headless sessions
 // createFrontDoor({ ..., onPlay(slot, session) { ... } })  // the hand-off seam: Play on the select screen (below)
 ```
 
@@ -67,8 +70,8 @@ runs on every state change, so patch the DOM in place rather than rebuilding it 
   Absent = today's first-run screen, unchanged. A throw while mounting falls back to the first-run screen.
 - **The old auto-login is OFF while the door is up.** `createFrontDoor` calls `setFrontDoorActive(true)`
   (`return/wiring.ts`): `returnTakeAutoLogin()` then returns null and `returnRefreshBanner()` does nothing, so the
-  stored login cannot fire underneath and collide with Continue. **The hand-off step (step 2) must clear it**
-  (`setFrontDoorActive(false)`, or dispose the door) when the engine takes over.
+  stored login cannot fire underneath and collide with Continue. `suspend()` (the world is up) clears it and `resume()`
+  sets it again; main.ts asks the hand-off before the stored login anyway.
 - **Mounting.** `files/bootEntry.ts` mounts the door when the boot gate needs the files, and also (already ready)
   right after the gate. It stays on screen; the gate resolves only when the files are ready. Z order is
   `ZLayer.BOOT_NOTICE` because the boot loading overlay (`DEBUG_OVERLAY`) is opaque and up during the gate.
@@ -137,10 +140,42 @@ bonus, last played and Play.
 - **Create.** "Create a new character" opens the creator. It is off, with a note, when `slotCount` is reached
   (pending-deletion characters still hold a slot, the way `listCharactersHeadless` counts them) and absent when the door
   has no creator.
-- **Play and the hand-off seam.** Play does NOT enter the world. The door's `onPlay(slot, session)` option (passed
+- **Play and the hand-off seam.** The select view does not enter the world itself; `handoff.ts` does (see "Hand-off"). The door's `onPlay(slot, session)` option (passed
   through `mountFrontDoor({ onPlay })` and `dreamweaveBootGate({ onPlay })`) is the seam the hand-off step fills in. It runs
   exactly once per press: at once when the game files are ready, else the screen shows "Waiting for game files... you'll
   enter as soon as they finish" (with Cancel) and it runs the moment they finish. A waiting Play is dropped by picking
   another character, opening the creator, or signing out. After it ran the screen is locked ("Entering Dereth...") and
   `state.play` is `{ phase: 'handed' }`; the hand-off step clears it by disposing the door (and, as noted above,
   `setFrontDoorActive(false)`).
+
+## Hand-off
+
+`handoff.ts` (`frontDoorHandoff`, one per page) connects the door to the engine. bootEntry.ts attaches the mounted door
+and gives it the controller's `onPlay`; main.ts asks the controller at a few points and acts on the pure `hook*`
+decisions at the bottom of `handoff.ts`. With no door attached every answer leaves main.ts on its old path, so with the
+flag off it runs unchanged.
+
+- **One ACE session at a time, spaced.** ACE keeps a session for 2 s after its connection ends (`Session.Terminate`
+  sets `TerminationEndTicks` to now + 2 s and `NetworkManager.Find` still returns it), and a login inside that window is
+  answered "account still logged on". So `ACE_RELEASE_MS` (3 s) separates every pair of sessions: `door.idle()` tracks
+  all of the door's headless sessions (sign-in, re-list, create) and resolves only once none runs and the last ended
+  3 s ago; the hand-off also waits until 3 s after the engine left; the re-list after a return starts 3 s after it.
+- **Play.** main.ts `runLauncher` calls `takeLogin()` before the old stored login and the launcher: it resolves with the
+  session's username and password and the chosen guid once Play is pressed and the waits above are over. main.ts logs
+  in with them as a launcher login. On the CharacterList (asked before the old character select would be built, so it
+  never is), `characterList()` answers `enter` with that guid's slot and main.ts calls `gameUI.autoEnterCharacter`. The
+  door stays on "Entering Dereth..." (no Sign out) until `worldEntered()` at main.ts's `gameStarted = true`, which hides
+  it, disposes its view (the doll's WebGL context with it) and clears `setFrontDoorActive`.
+- **Failure.** The character gone (`missing`), a refused login, a pre-world ServerDied or char-select CharacterError, or
+  no progress for `ENTER_TIMEOUT_MS` (120 s; every CharacterList, the server's enter-ready, PlayerCreate, an enter retry
+  and the world packs arriving restart it): main.ts `leaveForLauncher('refused', text)`. Its door branch tears down a
+  world that had started (as raiseServerDied does), cancels a pending auto-enter, clears the engine's copy of the
+  password, and `leaving(text)` makes the text the door's error banner (`session.noticeKind: 'error'`). A timeout while
+  the door is still waiting on its own sessions brings the door back by itself.
+- **Return.** Logout (CharacterLogOff) and Exit Game both end in `leaveForLauncher`, which disconnects and calls
+  `runLauncher` again: `takeLogin()` resumes the door on the select screen for the same account (the session never
+  left memory), Play unlocked, and lists it again (with summaries) 3 s later; Play before then cancels that re-list.
+  While the door holds the screen (`holdsScreen()`), the closing session's late CharacterList and ServerName are dropped
+  and a second leave does nothing. A list after the world that is not the engine's resume of a drop for a character
+  still listed (the Disconnected screen's Quit Game relaunch, or a resume whose character is gone) goes back to the door.
+- **URL login / era reload.** Not the door's: `abandon()` disposes it and the page runs as before.

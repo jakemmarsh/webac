@@ -59,6 +59,8 @@ export interface Session {
   likelyCreated: boolean;
   /** A note for the next view (for example, Remember me could not save), or null. */
   notice: string | null;
+  /** How `notice` reads: 'error' for a failed enter that came back to the door (handoff.ts). Absent = 'info'. */
+  noticeKind?: 'info' | 'error';
 }
 
 /**

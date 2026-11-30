@@ -6,6 +6,7 @@ import { damagedLocalFiles } from './localSource.js';
 import type { RuntimeConfig } from '../../config/RuntimeConfig.js';
 import type { Onboarding } from '../onboarding/entry.js';
 import { mountFrontDoor, type FrontDoor, type MountOptions } from '../frontdoor/index.js';
+import { frontDoorHandoff, type FrontDoorHandoff } from '../frontdoor/handoff.js';
 
 export interface BootEntryDeps {
   makeClient?: () => Pick<GameFilesClient, 'sweep' | 'readState' | 'dispose'> & Partial<GameFilesClient>;
@@ -26,6 +27,11 @@ export interface BootEntryDeps {
   frontDoor?: ((o: MountOptions) => FrontDoor) | null;
   /** The hand-off seam: passed to the front door as its `onPlay` (Play on the select screen; see frontdoor/README.md). */
   onPlay?: MountOptions['onPlay'];
+  /**
+   * The engine hand-off (frontdoor/handoff.ts) the mounted door is attached to; its `onPlay` is the door's unless
+   * `onPlay` is given. Default: the page's `frontDoorHandoff`; `null` attaches nothing (the door is not handed to the engine).
+   */
+  handoff?: Pick<FrontDoorHandoff, 'attach' | 'onPlay'> | null;
 }
 
 /** Resolves once the player's game files are ready in OPFS, showing the first-run screen when they are not. */
@@ -39,6 +45,7 @@ export async function dreamweaveBootGate(deps: BootEntryDeps = {}): Promise<{ fi
   const client = (deps.makeClient ?? (() => new GameFilesClient()))();
   let door: FrontDoor | null = null;
   let doorFailed = false;
+  const handoff = deps.handoff === undefined ? frontDoorHandoff : deps.handoff;
   /** The door, mounted once; null when it threw (logged), and the old first-run screen takes over. */
   const mount = (): FrontDoor | null => {
     if (door || doorFailed) return door;
@@ -47,10 +54,12 @@ export async function dreamweaveBootGate(deps: BootEntryDeps = {}): Promise<{ fi
         bridgeUrl: deps.runtimeConfig?.bridgeUrl ?? '',
         catalogUrl: deps.runtimeConfig?.chargenCatalogUrl ?? null,
         chargenSetUrl: deps.runtimeConfig?.chargenSetUrl ?? null,
-        onPlay: deps.onPlay,
+        onPlay: deps.onPlay ?? handoff?.onPlay,
         // The gate disposes this client when it resolves; the next call respawns its worker, so the door keeps using it.
         client: () => client as GameFilesClient,
       });
+      // From here the door, not the launcher, signs the player in (main.ts asks frontDoorHandoff).
+      handoff?.attach(door);
     } catch (e) {
       doorFailed = true;
       console.error('[DreamWeave] the front door failed to start; using the first-run screen', e);
@@ -77,7 +86,7 @@ export async function dreamweaveBootGate(deps: BootEntryDeps = {}): Promise<{ fi
     client.dispose();
   }
   // Files ready at boot: no screen was needed, but the front door still stands in front of the game (it stays up
-  // after the gate; the hand-off to the engine is a later step).
+  // after the gate until Play hands over to the engine: frontdoor/handoff.ts).
   if (useFrontDoor && !door) {
     const d = mount();
     if (d) d.markFilesReady();

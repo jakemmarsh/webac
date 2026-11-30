@@ -270,7 +270,7 @@ const ticks = async (n = 8) => { for (let i = 0; i < n; i++) await tick(); };
 const NO_CHARS: ListOutcome = { kind: 'listed', accountName: 'lanternrunner', slotCount: 11, characters: [] };
 const TWO_CHARS: ListOutcome = { kind: 'listed', accountName: 'lanternrunner', slotCount: 11, characters: [{ guid: 1, name: 'Aerin', deleted: false }, { guid: 2, name: 'Bram', deleted: false }] };
 
-async function rig(o: { outcome?: ListOutcome; raw?: unknown; size?: { w: number; h: number }; loadFails?: boolean; seed?: number; delayMs?: number } = {}): Promise<Rig> {
+async function rig(o: { outcome?: ListOutcome; raw?: unknown; size?: { w: number; h: number }; loadFails?: boolean; seed?: number; delayMs?: number; clock?: { now(): number; sleep(ms: number): Promise<void> } } = {}): Promise<Rig> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const win: any = await loadDomWindow({ innerWidth: o.size?.w ?? 1920, innerHeight: o.size?.h ?? 940 });
   const doc = win.document as Document;
@@ -281,6 +281,7 @@ async function rig(o: { outcome?: ListOutcome; raw?: unknown; size?: { w: number
   const catalog = catalogOf(o.raw ?? richRaw());
   const door = createFrontDoor({
     doc,
+    clock: o.clock,
     account: {
       server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: o.delayMs ?? 0,
       list: async () => o.outcome ?? NO_CHARS, save: async () => undefined, getStored: async () => null,
@@ -743,6 +744,35 @@ describe('Create', () => {
     await ticks();
     expect(r.door.state().view).toBe('character');
     expect(r.creates).toHaveLength(1);
+  });
+
+  it('a create still running holds the door\'s idle() (the engine hand-off waits on it), even after Back; it resolves ACE\'s release window after the create ends', async () => {
+    // A manual clock for idle()'s release wait: `sleeps` resolve only when the test says so.
+    let now = 0;
+    const sleeps: Array<{ until: number; resolve: () => void }> = [];
+    const clock = { now: () => now, sleep: (ms: number) => new Promise<void>((resolve) => { sleeps.push({ until: now + ms, resolve }); }) };
+    const r = await creatorRig({ outcome: TWO_CHARS, clock });
+    byText(r, 'button', TODO_COPY.createNew).click();
+    await ticks(4);
+    typeName(r, 'Aelith Vane');
+    let release: () => void = () => undefined;
+    r.nextCreate.gate = new Promise<void>((res) => { release = res; });
+    one<HTMLButtonElement>(r, '.dwfc-create').click();
+    let idle = false;
+    void r.door.idle().then(() => { idle = true; });
+    r.door.show('character'); // the player left the creator mid-create
+    await ticks(6);
+    expect(r.creates).toHaveLength(1);
+    expect(idle).toBe(false);
+    now = 1000;
+    release();
+    await ticks(8);
+    expect(idle).toBe(false); // the create's session is still terminating on ACE
+    expect(sleeps.map((x) => x.until)).toEqual([4000]); // ended at 1000, plus ACE_RELEASE_MS
+    now = 4000;
+    sleeps.splice(0).forEach((x) => x.resolve());
+    await ticks(8);
+    expect(idle).toBe(true);
   });
 
   it('createForSession: the CharacterCreate it builds carries Holtburg as its last field, and it never touches a record of another account', async () => {

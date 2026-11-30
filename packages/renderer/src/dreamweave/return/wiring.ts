@@ -29,8 +29,8 @@ const ctl = (): ReturnController | null => {
 /**
  * While the front door (dreamweave/frontdoor) is on screen the old one-click return must not run: the door signs the
  * player in itself, and a stored login firing underneath would collide with it ("account in use"). While set,
- * returnTakeAutoLogin() returns null and returnRefreshBanner() does nothing. The hand-off to the engine (a later
- * step) clears it. Set by createFrontDoor, cleared by its dispose.
+ * returnTakeAutoLogin() returns null and returnRefreshBanner() does nothing. Set by createFrontDoor and the door's
+ * resume, cleared by its suspend (the world is up: frontdoor/handoff.ts) and its dispose.
  */
 let frontDoorActive = false;
 export function setFrontDoorActive(flag: boolean): void { frontDoorActive = flag; }
