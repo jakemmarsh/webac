@@ -68,3 +68,17 @@ This repository, like webAC, includes a small set of website images derived from
 (`deploy/web/site-src/art/` and the built copies under `deploy/web/site/`). DreamWeave's deployment
 will not use them, and we will remove anything a rights holder asks us to remove (see SECURITY.md).
 All credits above for webAC and the projects it builds on still apply.
+
+## Fonts (DreamWeave front door)
+
+The DreamWeave edition's front door (`packages/renderer/src/dreamweave/frontdoor/`) ships two typefaces, self-hosted as
+woff2 files in `packages/renderer/src/dreamweave/frontdoor/fonts/`, so the page makes no request to a font host. Both
+are licensed under the SIL Open Font License 1.1; the licence texts sit beside the files.
+
+| Font | Licence | Files |
+|---|---|---|
+| [Cinzel](https://github.com/NDISCOVER/Cinzel) (Copyright 2020 The Cinzel Project Authors) | SIL OFL 1.1 | `cinzel-latin-600-normal.woff2`, `cinzel-latin-700-normal.woff2`, `OFL-Cinzel.txt` |
+| [Inter](https://github.com/rsms/inter) (Copyright 2016 The Inter Project Authors) | SIL OFL 1.1 | `inter-latin-wght-normal.woff2` (variable weight), `OFL-Inter.txt` |
+
+The woff2 files are the Latin subsets published in the `@fontsource/cinzel` 5.3.0 and `@fontsource-variable/inter`
+5.3.0 packages (fetched once with `npm pack`; they are not npm dependencies of this repository).

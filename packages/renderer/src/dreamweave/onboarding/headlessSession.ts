@@ -99,6 +99,45 @@ function defaultConnection(url: string): HeadlessConnection {
   return createConnection(url, { loginProfile: EOR_LOGIN_PROFILE }) as unknown as HeadlessConnection;
 }
 
+/** What a login-phase 'error' event means: the session is over (`end`), or ClientConnection retries the login itself. */
+export type LoginErrorVerdict =
+  | { end: { kind: 'unreachable' } | { kind: 'failed'; reason: FailureReason; detail?: string } }
+  | { retry: true };
+
+/**
+ * The one mapping from a ConnectionEvent of type 'error' to a verdict, shared by the create and the list-only
+ * sessions: bridge refusals, ACE's CharacterError codes, and open failures. null = an error event this does not name.
+ * "Cannot have two accounts logged on" is `retry` while ClientConnection has its own retry scheduled (ACE frees the
+ * account ~2 s later) and account_in_use once it has not.
+ */
+export function loginErrorVerdict(e: ConnectionEvent): LoginErrorVerdict | null {
+  const failed = (reason: FailureReason, detail?: string): LoginErrorVerdict => ({ end: { kind: 'failed', reason, ...(detail ? { detail } : {}) } });
+  if (e.bridgeRefusal) {
+    const r = e.bridgeRefusal;
+    return failed(r === 'world_full' ? 'server_full' : r === 'new_account_cap' || r === 'new_account_unavailable' ? 'no_new_accounts' : 'too_many_sessions');
+  }
+  if (e.characterError !== undefined) {
+    const code = e.characterError ?? 0;
+    if (code === CharacterError.Logon && e.loginRetryScheduled) return { retry: true };
+    if (code === CharacterError.Logon) return failed('account_in_use');
+    if (code === CharacterError.LogonServerFull) return failed('server_full');
+    if (code === CharacterError.AccountDoesntExist) return failed('no_new_accounts');
+    return failed('refused', characterErrorMessage(code));
+  }
+  if (e.openFailed || e.openTimedOut || e.netErrorId === 'ID_NetError_CantSocket') return { end: { kind: 'unreachable' } };
+  if (e.netErrorId === 'ID_ConnectionError_ClientTimedOutServer') return { end: { kind: 'unreachable' } };
+  if (e.serverNetError) return failed('refused');
+  return null;
+}
+
+/** The login-phase reason a 'message' event ends the session with (ban, or an AccountBoot at login), or null. */
+export function loginMessageFailure(m: { opcode?: number; payload?: Uint8Array } | undefined): FailureReason | null {
+  const op = m?.opcode;
+  if (op === GameMessageOpcode.AccountBanned) return 'banned';
+  if (op === GameMessageOpcode.AccountBoot) return isPasswordMismatchBoot(m?.payload) ? 'credentials_refused' : 'refused';
+  return null;
+}
+
 /** Run one create attempt. Never rejects; always ends the session it opened. */
 export function createCharacterHeadless(opts: HeadlessCreateOptions): Promise<CreateOutcome> {
   const t: HeadlessTimeouts = { ...DEFAULT_TIMEOUTS, ...opts.timeouts };
@@ -163,30 +202,17 @@ export function createCharacterHeadless(opts: HeadlessCreateOptions): Promise<Cr
       }
     };
 
-    const onCharacterError = (e: ConnectionEvent): void => {
-      const code = e.characterError ?? 0;
-      // "Cannot have two accounts logged on": ClientConnection retries the login itself (ACE frees the account ~2 s
-      // later). Give its retries their budget; past it the account is still in use.
-      if (code === CharacterError.Logon && e.loginRetryScheduled) { arm(t.loginRetryMs, () => fail('account_in_use')); return; }
-      if (code === CharacterError.Logon) { fail('account_in_use'); return; }
-      if (code === CharacterError.LogonServerFull) { fail('server_full'); return; }
-      if (code === CharacterError.AccountDoesntExist) { fail('no_new_accounts'); return; }
-      fail('refused', characterErrorMessage(code));
-    };
-
     const listener: ConnectionListener = (e) => {
       if (phase === 'done') return;
       switch (e.type) {
         case 'connected': opened = true; break;
-        case 'error':
-          if (e.bridgeRefusal) {
-            const r = e.bridgeRefusal;
-            fail(r === 'world_full' ? 'server_full' : r === 'new_account_cap' || r === 'new_account_unavailable' ? 'no_new_accounts' : 'too_many_sessions');
-          } else if (e.characterError !== undefined) onCharacterError(e);
-          else if (e.openFailed || e.openTimedOut || e.netErrorId === 'ID_NetError_CantSocket') finish({ kind: 'unreachable' });
-          else if (e.netErrorId === 'ID_ConnectionError_ClientTimedOutServer') finish({ kind: 'unreachable' });
-          else if (e.serverNetError) fail('refused');
+        case 'error': {
+          const v = loginErrorVerdict(e);
+          if (!v) break;
+          if ('retry' in v) arm(t.loginRetryMs, () => fail('account_in_use'));
+          else finish(v.end);
           break;
+        }
         case 'disconnected':
           // A dat mismatch is an AccountBoot (handled below, before the close), so a bare close is just a lost link.
           if (!opened || e.everOpened === false) finish({ kind: 'unreachable' });
@@ -198,13 +224,111 @@ export function createCharacterHeadless(opts: HeadlessCreateOptions): Promise<Cr
         case 'message': {
           const m = e.data as { opcode?: number; payload?: Uint8Array } | undefined;
           const op = m?.opcode;
-          if (op === GameMessageOpcode.AccountBanned) fail('banned');
-          // AccountBoot at login: credentials_refused only for ACE's wrong-password reason; any other login boot
-          // (a wrong client version, ...) stays `refused`. While waiting on DDD: the dat iterations differ (DDDHandler).
-          else if (op === GameMessageOpcode.AccountBoot) {
-            fail(phase === 'login' ? (isPasswordMismatchBoot(m?.payload) ? 'credentials_refused' : 'refused') : phase === 'ddd' ? 'files_mismatch' : 'refused');
-          }
+          // At login: a ban, or an AccountBoot (credentials_refused only for ACE's wrong-password reason; any other
+          // login boot, such as a wrong client version, stays `refused`): the shared loginMessageFailure.
+          if (phase === 'login' && loginMessageFailure(m)) fail(loginMessageFailure(m)!);
+          else if (op === GameMessageOpcode.AccountBanned) fail('banned');
+          // While waiting on DDD: the dat iterations differ (DDDHandler).
+          else if (op === GameMessageOpcode.AccountBoot) fail(phase === 'ddd' ? 'files_mismatch' : 'refused');
           else if (op === GameMessageOpcode.DDD_EndDDD && phase === 'ddd') sendCreate();
+          break;
+        }
+        default: break;
+      }
+    };
+
+    conn.on(listener);
+    opts.onPhase?.('connecting');
+    arm(t.loginMs, () => fail('timeout'));
+    try {
+      conn.connect(opts.username, opts.password);
+    } catch {
+      finish({ kind: 'unreachable' });
+    }
+  });
+}
+
+// -- list-only session (front door, step 1) ------------------------------
+
+/** One character slot as the CharacterList carries it; `deleted` = marked for deletion (still counted, still on the list). */
+export interface CharacterSlot { guid: number; name: string; deleted: boolean }
+
+export type ListOutcome =
+  | { kind: 'listed'; accountName: string; characters: CharacterSlot[]; slotCount: number }
+  | { kind: 'unreachable' }
+  | { kind: 'failed'; reason: FailureReason; detail?: string };
+
+export interface HeadlessListOptions {
+  url: string;
+  username: string;
+  password: string;
+  makeConnection?: (url: string) => HeadlessConnection;
+  timeouts?: Partial<Pick<HeadlessTimeouts, 'loginMs' | 'loginRetryMs'>>;
+  onPhase?(phase: 'connecting'): void;
+}
+
+/**
+ * Login -> CharacterList -> clean disconnect. Nothing is created and the session never waits for DDD: ACE asks for
+ * the dat iterations only after the CharacterList, and this session is gone by then (the iterations are still set,
+ * so an interrogation that races the disconnect is answered with the pinned files' numbers). Characters marked for
+ * deletion stay on the list, flagged `deleted`. Never rejects; always ends the session it opened. An unknown account with a non-empty
+ * password is created by ACE at this login (see the header comment), which is why a first login can list nothing.
+ */
+export function listCharactersHeadless(opts: HeadlessListOptions): Promise<ListOutcome> {
+  const t = { loginMs: DEFAULT_TIMEOUTS.loginMs, loginRetryMs: DEFAULT_TIMEOUTS.loginRetryMs, ...opts.timeouts };
+  let conn: HeadlessConnection;
+  try {
+    conn = (opts.makeConnection ?? defaultConnection)(opts.url);
+  } catch {
+    return Promise.resolve({ kind: 'unreachable' });
+  }
+  conn.datIterations = { portal: DAT_ITERATIONS.portal, cell: DAT_ITERATIONS.cell, language: DAT_ITERATIONS.local };
+
+  return new Promise<ListOutcome>((resolve) => {
+    let done = false;
+    let opened = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const arm = (ms: number, onFire: () => void): void => { if (timer) clearTimeout(timer); timer = setTimeout(onFire, ms); };
+    const finish = (o: ListOutcome): void => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      conn.off(listener);
+      try { conn.disconnect(); } catch { /* already gone */ }
+      resolve(o);
+    };
+    const fail = (reason: FailureReason, detail?: string): void => finish({ kind: 'failed', reason, ...(detail ? { detail } : {}) });
+
+    const listener: ConnectionListener = (e) => {
+      if (done) return;
+      switch (e.type) {
+        case 'connected': opened = true; break;
+        case 'error': {
+          const v = loginErrorVerdict(e);
+          if (!v) break;
+          if ('retry' in v) arm(t.loginRetryMs, () => fail('account_in_use'));
+          else finish(v.end);
+          break;
+        }
+        case 'disconnected':
+          if (!opened || e.everOpened === false) finish({ kind: 'unreachable' });
+          else fail('connection_lost');
+          break;
+        case 'serverTimeout': fail('timeout'); break;
+        case 'characterList': {
+          let list;
+          try { list = parseCharacterList(e.data as Uint8Array); } catch { fail('server_error', 'unreadable character list'); break; }
+          finish({
+            kind: 'listed',
+            accountName: list.accountName && list.accountName.length > 0 ? list.accountName : opts.username.toLowerCase(),
+            characters: list.characters.map((c) => ({ guid: c.id, name: c.name, deleted: c.deleteTime !== 0 })),
+            slotCount: list.slotCount,
+          });
+          break;
+        }
+        case 'message': {
+          const reason = loginMessageFailure(e.data as { opcode?: number; payload?: Uint8Array } | undefined);
+          if (reason) fail(reason);
           break;
         }
         default: break;

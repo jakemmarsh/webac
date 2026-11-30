@@ -26,8 +26,18 @@ const ctl = (): ReturnController | null => {
   return (controller ??= new ReturnController({ server: edition(), source: boundSource() }));
 };
 
+/**
+ * While the front door (dreamweave/frontdoor) is on screen the old one-click return must not run: the door signs the
+ * player in itself, and a stored login firing underneath would collide with it ("account in use"). While set,
+ * returnTakeAutoLogin() returns null and returnRefreshBanner() does nothing. The hand-off to the engine (a later
+ * step) clears it. Set by createFrontDoor, cleared by its dispose.
+ */
+let frontDoorActive = false;
+export function setFrontDoorActive(flag: boolean): void { frontDoorActive = flag; }
+export function isFrontDoorActive(): boolean { return frontDoorActive; }
+
 /** Test hook: back to a fresh controller. */
-export function resetReturnWiring(): void { controller = null; injected = undefined; }
+export function resetReturnWiring(): void { controller = null; injected = undefined; frontDoorActive = false; }
 
 /** The boot gate resolved: the game files are ready. Reads the stored account. */
 export async function returnFilesReady(): Promise<void> {
@@ -38,21 +48,21 @@ export async function returnFilesReady(): Promise<void> {
 }
 
 /** The stored login to use instead of showing the launcher, once per page load; null otherwise. */
-export function returnTakeAutoLogin(): AccountRecordLike | null { return ctl()?.takeAutoLogin() ?? null; }
+export function returnTakeAutoLogin(): AccountRecordLike | null { return frontDoorActive ? null : ctl()?.takeAutoLogin() ?? null; }
 
 /** The launcher is about to be shown: a login that follows is the player's own. Also shows the banner. */
 export function returnLauncherShown(): void {
   const c = ctl();
   if (!c) return;
   c.noteManualLogin();
-  void c.refreshBanner();
+  if (!frontDoorActive) void c.refreshBanner();
 }
 
 /** The message and prefill for a refused stored login (bad credentials only), or null. */
 export function returnLoginFailed(f: LoginFailure): StoredLoginRefusal | null { return ctl()?.onLoginFailure(f) ?? null; }
 
 export function returnPrefillAccount(): string | null { return ctl()?.prefillAccount() ?? null; }
-export function returnRefreshBanner(): void { void ctl()?.refreshBanner(); }
+export function returnRefreshBanner(): void { if (!frontDoorActive) void ctl()?.refreshBanner(); }
 export function returnHideBanner(): void { ctl()?.hideBanner(); }
 
 /** A login was accepted (character list received): refreshes a stale stored password after a refused stored login. */

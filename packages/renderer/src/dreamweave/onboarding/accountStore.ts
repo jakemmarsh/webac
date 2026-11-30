@@ -26,6 +26,9 @@ export interface DreamWeaveAccountRecord {
   characters: DreamWeaveCharacterRecord[];
 }
 
+/** Returned by a `modify` callback to delete the stored entry. */
+export const REMOVE_RECORD = Symbol('remove-record');
+
 export const ACCOUNT_RECORD_NAME = 'dreamweave.account.v1';
 export const ACCOUNT_DB_NAME = 'dreamweave';
 export const ACCOUNT_DB_VERSION = 1;
@@ -43,8 +46,8 @@ export interface AccountBackend {
    */
   putIfAbsent(server: string, value: unknown): Promise<unknown>;
   /**
-   * Read-modify-write in ONE readwrite transaction: `fn` gets the stored value and returns the value to write, or
-   * undefined to write nothing. Resolves after the commit with what `fn` returned.
+   * Read-modify-write in ONE readwrite transaction: `fn` gets the stored value and returns the value to write,
+   * undefined to write nothing, or REMOVE_RECORD to delete the entry. Resolves after the commit with what `fn` returned.
    */
   modify(server: string, fn: (current: unknown) => unknown): Promise<unknown>;
 }
@@ -91,9 +94,17 @@ export function generatePassword(fill: RandomFill = cryptoFill()): string {
   return randomString(PASSWORD_ALPHABET, PASSWORD_LENGTH, fill);
 }
 
-/** ACE's limits for an account name the creator generates: 1-50 characters (HandleLoginRequest), lower case. */
+/** The shape of an account name the creator GENERATES (generateUsername): lower case letters and digits, 1-50. Generation only. */
 export function validGeneratedUsername(name: string): boolean {
   return /^[a-z0-9]{1,50}$/.test(name);
+}
+
+/**
+ * Any account name ACE accepts at login: 1-50 characters (AuthenticationHandler.HandleLoginRequest rejects only
+ * Length > 50; the account column is varchar(50)), here without control characters or leading / trailing space.
+ */
+export function validAccountName(name: string): boolean {
+  return name.length >= 1 && name.length <= 50 && name === name.trim() && !/[\x00-\x1f\x7f]/.test(name);
 }
 
 // -- the record ---------------------------------------------------------
@@ -106,7 +117,7 @@ export function parseAccountRecord(v: unknown, server?: string): DreamWeaveAccou
   const r = v as Record<string, unknown>;
   if (r.v !== 1 || typeof r.server !== 'string' || typeof r.username !== 'string' || typeof r.password !== 'string') return null;
   if (server !== undefined && r.server !== server) return null;
-  if (!validGeneratedUsername(r.username) || r.password.length === 0 || !isTime(r.createdAt) || typeof r.claimed !== 'boolean') return null;
+  if (!validAccountName(r.username) || r.password.length === 0 || !isTime(r.createdAt) || typeof r.claimed !== 'boolean') return null;
   if (!Array.isArray(r.characters)) return null;
   const characters: DreamWeaveCharacterRecord[] = [];
   for (const c of r.characters) {
@@ -201,7 +212,8 @@ export function indexedDbBackend(factory: IDBFactory | undefined = (globalThis a
       g.onsuccess = () => {
         // A throwing fn aborts the transaction (nothing written); the call rejects with fn's own error.
         try { out = fn(g.result); } catch (e) { refused = e ?? new Error('refused'); tx.abort(); return; }
-        if (out !== undefined) os.put(out, server);
+        if (out === REMOVE_RECORD) os.delete(server);
+        else if (out !== undefined) os.put(out, server);
       };
       try { await done; } catch (e) { throw refused ?? e; }
       if (refused) throw refused;
@@ -223,7 +235,8 @@ export function memoryBackend(): AccountBackend & { data: Map<string, unknown> }
     },
     async modify(key, fn) {
       const out = fn(structuredClone(data.get(key)));
-      if (out !== undefined) data.set(key, structuredClone(out));
+      if (out === REMOVE_RECORD) data.delete(key);
+      else if (out !== undefined) data.set(key, structuredClone(out));
       return out;
     },
   };
@@ -318,4 +331,47 @@ export async function addCharacter(server: string, name: string, now: number = D
     return result;
   });
   return result;
+}
+
+export const ACCOUNT_RECORD_KEPT = 'the stored account is kept';
+
+/**
+ * Front door (Remember me): keep the account the player typed and signed in with, under the same v1 record. Typed
+ * credentials are the player's own, so the record is written `claimed: true`.
+ *  - no stored value: written;
+ *  - a readable record for this username: its createdAt and characters are kept, the password is updated;
+ *  - a readable record for ANOTHER username that has characters or is unclaimed: nothing is written and this
+ *    throws ACCOUNT_RECORD_KEPT (that record may be the only copy of a generated account's password);
+ *  - a readable record for another username that is claimed and has no characters: replaced;
+ *  - an unreadable stored value: nothing is written (UNREADABLE_ACCOUNT_MESSAGE).
+ * Resolves with what is stored, read back after the commit.
+ */
+export async function saveSignedInAccount(server: string, username: string, password: string, now: number = Date.now()): Promise<DreamWeaveAccountRecord> {
+  if (!validAccountName(username) || password.length === 0) throw new Error('the account could not be saved in this browser');
+  const s = store();
+  await s.modify(server, (v) => {
+    if (v === undefined) return { v: 1, server, username, password, createdAt: now, claimed: true, characters: [] } satisfies DreamWeaveAccountRecord;
+    const cur = parseAccountRecord(v, server);
+    if (!cur) throw new Error(UNREADABLE_ACCOUNT_MESSAGE);
+    if (cur.username === username) return cur.password === password && cur.claimed ? undefined : { ...cur, password, claimed: true };
+    if (cur.characters.length > 0 || !cur.claimed) throw new Error(ACCOUNT_RECORD_KEPT);
+    return { v: 1, server, username, password, createdAt: now, claimed: true, characters: [] } satisfies DreamWeaveAccountRecord;
+  });
+  const back = parseAccountRecord(await s.get(server), server);
+  if (!back || back.username !== username || back.password !== password) throw new Error('the account could not be saved in this browser');
+  return back;
+}
+
+/**
+ * Sign out of a remembered account: delete the record, but ONLY when it is this username's, claimed, and has no
+ * characters. Anything else (another name, characters, unclaimed, unreadable) is left exactly as it is.
+ * Resolves true when a record was deleted.
+ */
+export async function forgetSignedInAccount(server: string, username: string): Promise<boolean> {
+  const out = await store().modify(server, (v) => {
+    const cur = parseAccountRecord(v, server);
+    if (!cur || cur.username !== username || cur.characters.length > 0 || !cur.claimed) return undefined;
+    return REMOVE_RECORD;
+  });
+  return out === REMOVE_RECORD;
 }

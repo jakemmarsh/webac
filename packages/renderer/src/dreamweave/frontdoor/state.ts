@@ -1,0 +1,92 @@
+/**
+ * DreamWeave front door: the state every view renders from, and the tiny store that holds it.
+ *
+ * The shape is the contract later steps (creator, character select, hand-off) plug into: `view`, the signed-in
+ * `session` (account name, the character slots the CharacterList returned, and the credential, in memory for this
+ * tab), and `files` (the game-file state). Nothing here touches the DOM, the network or storage.
+ */
+import type { CharacterSlot } from '../onboarding/headlessSession.js';
+
+export type { CharacterSlot };
+export type ViewId = 'start' | 'character';
+
+/** The three rows of the files card, in the order the design shows them. */
+export type FileRole = 'local' | 'cell' | 'portal';
+export type FileRowState = 'done' | 'downloading' | 'waiting' | 'problem';
+export interface FileRow { role: FileRole; state: FileRowState }
+
+export type FilesState =
+  /** Nothing fetched yet. `consent` is the ticked box; the download button needs it. `error` is the last failure to show. */
+  | { kind: 'choose'; consent: boolean; error: string | null }
+  | { kind: 'downloading'; source: 'mega' | 'local'; pct: number; bytesDone: number; bytesTotal: number; etaSeconds: number | null; rows: FileRow[] }
+  | { kind: 'ready'; persistWarning: boolean };
+
+/** What the account card shows under the Continue button. */
+export type AccountResult =
+  | { kind: 'none' }
+  | { kind: 'created' }
+  | { kind: 'wrongPassword' }
+  | { kind: 'error'; message: string };
+
+export interface AccountForm {
+  name: string;
+  password: string;
+  remember: boolean;
+  busy: boolean;
+  result: AccountResult;
+}
+
+/** Set once Continue succeeded. The password stays in memory for this tab (also when Remember me is off). */
+export interface Session {
+  /** The name as typed, lower-cased: what the login used. */
+  username: string;
+  password: string;
+  /** The name the server's CharacterList carries (what a later CharacterCreate must send). */
+  accountName: string;
+  characters: CharacterSlot[];
+  slotCount: number;
+  /**
+   * True when this login PROBABLY made the account: the CharacterList was empty (pending-deletion characters count)
+   * and this browser holds no stored record of that name. ACE answers a created account and an existing empty one
+   * identically, so this is a guess, used only to pick the welcome line.
+   */
+  likelyCreated: boolean;
+  /** A note for the next view (for example, Remember me could not save), or null. */
+  notice: string | null;
+}
+
+export interface FrontDoorState {
+  view: ViewId;
+  account: AccountForm;
+  session: Session | null;
+  files: FilesState;
+}
+
+export function initialState(): FrontDoorState {
+  return {
+    view: 'start',
+    account: { name: '', password: '', remember: true, busy: false, result: { kind: 'none' } },
+    session: null,
+    files: { kind: 'choose', consent: false, error: null },
+  };
+}
+
+export interface Store {
+  get(): Readonly<FrontDoorState>;
+  /** Replace the state with `next(current)`; subscribers run after, in subscription order. */
+  update(next: (s: FrontDoorState) => FrontDoorState): void;
+  subscribe(fn: (s: Readonly<FrontDoorState>) => void): () => void;
+}
+
+export function createStore(initial: FrontDoorState = initialState()): Store {
+  let state = initial;
+  const subs = new Set<(s: Readonly<FrontDoorState>) => void>();
+  return {
+    get: () => state,
+    update(next) {
+      state = next(state);
+      for (const fn of [...subs]) { try { fn(state); } catch { /* a view bug must not stop the others */ } }
+    },
+    subscribe(fn) { subs.add(fn); return () => { subs.delete(fn); }; },
+  };
+}

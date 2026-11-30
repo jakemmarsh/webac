@@ -26,6 +26,15 @@ describe('config.json and version.json', () => {
     expect(Object.keys(c.eraDatSets)).toContain('ac1999-retail');
   });
 
+  it('the DreamWeave front door flag: present only for exactly `true`; the upstream edition ignores it', () => {
+    const dw = { edition: 'dreamweave', bridgeUrl: 'wss://x.example/relay' };
+    expect(buildConfig(dw)).not.toHaveProperty('frontDoor');
+    expect(buildConfig({ ...dw, frontDoor: false })).not.toHaveProperty('frontDoor');
+    expect(buildConfig({ ...dw, frontDoor: 'true' })).not.toHaveProperty('frontDoor');
+    expect(buildConfig({ ...dw, frontDoor: true }).frontDoor).toBe(true);
+    expect(buildConfig({ ...prod, frontDoor: true })).not.toHaveProperty('frontDoor');
+  });
+
   it('an era map that is not a flat id → http(s) URL object becomes {}, as entrypoint.sh\'s ERA_PAIR check does', () => {
     expect(validEraMap({ 'classic-dereth': 'https://x.example/a' })).toEqual({ 'classic-dereth': 'https://x.example/a' });
     expect(validEraMap({ 'Bad Id': 'https://x' })).toEqual({});

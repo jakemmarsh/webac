@@ -191,6 +191,15 @@ describe('the DreamWeave CSP', () => {
       expect(resolveRuntimeConfig({ edition: 'dreamweave', chargenCatalogUrl: '//x.example/c' }, '', false).chargenCatalogUrl).toBeUndefined();
     });
 
+    it('the front door flag: absent by default, written when ACJS_FRONT_DOOR=1, identical to the static release; never for the upstream edition', () => {
+      expect(run({ ACJS_ENV: 'dreamweave' }).config).not.toHaveProperty('frontDoor');
+      const on = run({ ACJS_ENV: 'dreamweave', ACJS_FRONT_DOOR: '1' }).config;
+      expect(on.frontDoor).toBe(true);
+      expect(on).toEqual(buildConfig({ ...readJson('deploy/web/env/dreamweave.json'), frontDoor: true }));
+      expect(run({ ACJS_ENV: 'dreamweave', ACJS_FRONT_DOOR: '0' }).config).not.toHaveProperty('frontDoor');
+      expect(run({ ACJS_BRIDGE_URL: 'wss://bridge.example.org', ACJS_FRONT_DOOR: '1' }).config).not.toHaveProperty('frontDoor');
+    });
+
     it('an unknown ACJS_ENV is refused', () => {
       expect(() => run({ ACJS_ENV: 'nope' })).toThrow();
     });

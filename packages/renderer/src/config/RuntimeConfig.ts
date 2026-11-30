@@ -75,6 +75,12 @@ export interface RuntimeConfig {
    * stay key for key as upstream's).
    */
   chargenCatalogUrl?: string | null;
+  /**
+   * DreamWeave fork: show the front door (dreamweave/frontdoor) in place of the first-run screen. config.json
+   * `"frontDoor": true` only (or `?frontDoor=1` where URL overrides are on); absent = off, today's first-run flow
+   * exactly. Present only when true, so upstream's config objects stay key for key.
+   */
+  frontDoor?: boolean;
 }
 
 export const DEV_RUNTIME_CONFIG: Readonly<RuntimeConfig> = Object.freeze({
@@ -167,6 +173,7 @@ export function resolveRuntimeConfig(file: unknown, search: string, allowOverrid
     if (!dreamweave && (file as Record<string, unknown>).siteLinks === true) cfg.siteLinks = true; // webAC's site pages are not DreamWeave's
     const catalog = (file as Record<string, unknown>).chargenCatalogUrl;
     if (dreamweave && typeof catalog === 'string' && isChargenCatalogUrl(catalog)) cfg.chargenCatalogUrl = catalog;
+    if (dreamweave && (file as Record<string, unknown>).frontDoor === true) cfg.frontDoor = true;
   }
   if (file && typeof file === 'object') {
     const bases = (file as Record<string, unknown>).eraAssetBases;
@@ -191,6 +198,7 @@ export function resolveRuntimeConfig(file: unknown, search: string, allowOverrid
     // Where the password goes and whose bytes draw the UI: dev builds only (urlOverrides.ts).
     const bridgeParam = params.get('bridge');
     if (bridgeParam && isWsUrl(bridgeParam)) cfg.bridgeUrl = bridgeParam;
+    if (dreamweave && params.get('frontDoor') === '1') cfg.frontDoor = true;
     // ?datSet=<pointer url> streams that set (dev / probes).
     const datSetParam = params.get('datSet');
     if (!dreamweave && datSetParam && isSetPointerUrl(datSetParam)) cfg.datSet = { manifestUrl: datSetParam };

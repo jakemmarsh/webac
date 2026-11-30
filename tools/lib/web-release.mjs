@@ -58,6 +58,8 @@ export function buildConfig(env) {
       edition: 'dreamweave',
       features: { automation: false },
       chargenCatalogUrl: chargenCatalogUrl(env.chargenCatalogUrl),
+      // The front door is opt-in: the key exists only when the env file says `"frontDoor": true`.
+      ...(env.frontDoor === true ? { frontDoor: true } : {}),
     };
   }
   return {
