@@ -336,6 +336,11 @@ export function setRetailLightLevels(dirBright: number, ambLevel: number): void 
   objectAmbientScale.value = retailObjectAmbientScale(dirBright, ambLevel);
 }
 
+/** Set the object ambient scale directly: a worker's copy of this module, which receives the value, not the light levels. */
+export function setObjectAmbientScale(scale: number): void {
+  objectAmbientScale.value = scale;
+}
+
 export function currentObjectAmbientScale(): number {
   return objectAmbientScale.value;
 }

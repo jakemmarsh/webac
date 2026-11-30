@@ -116,6 +116,93 @@ export function portalAnimFrame(seconds: number, numFrames: number): number {
   return Math.floor(Math.max(0, seconds) * TELEPORT_ANIM_FPS) % numFrames;
 }
 
+/** The part of the tunnel's Animation PortalAnimClock reads: each frame's hooks. */
+export interface PortalAnimHookFrames {
+  readonly partFrames: ReadonlyArray<{ readonly hooks: readonly AnimationHook[] }>;
+}
+
+/**
+ * The tunnel animation's clock (milliseconds): set_sequence_animation's start,
+ * the current frame number, and CSequence::execute_hooks over the frames the
+ * loop has left. Needs no renderer, so the sound hooks can run where the
+ * frames are not drawn.
+ */
+export class PortalAnimClock {
+  /** Milliseconds clock (performance.now; capture tooling pins it, GameUI.pinPortalSpace). */
+  clock: () => number = () => performance.now();
+  /** CSequence::execute_hooks' target: every forward/both hook on a frame the loop leaves. */
+  onHook: ((hook: AnimationHook) => void) | null = null;
+  /** The animation whose frames and hooks run (null: frame 0, no hooks). */
+  anim: PortalAnimHookFrames | null;
+  private startMs: number | null = null;
+  /** Whole frames since start whose hooks have run. */
+  private hooksThrough = 0;
+
+  constructor(anim: PortalAnimHookFrames | null = null) {
+    this.anim = anim;
+  }
+
+  /** Started and not stopped. */
+  get running(): boolean { return this.startMs !== null; }
+
+  /** The tunnel animation's current frame number (CPhysicsObj::get_curr_frame_number). */
+  get frame(): number {
+    if (this.startMs === null || !this.anim) return 0;
+    return portalAnimFrame((this.clock() - this.startMs) / 1000, this.anim.partFrames.length);
+  }
+
+  /** set_sequence_animation(anim, ..., TELEPORT_ANIM_FPS): (re)start the loop at frame 0. */
+  start(nowMs: number = this.clock()): void {
+    this.startMs = nowMs;
+    this.hooksThrough = 0;
+  }
+
+  /**
+   * Run the hooks of every frame the loop has left since the last call - the
+   * frames' order and rule are AnimationPlayer's (a frame's hooks fire as the
+   * sequence steps past it; direction Both or Forward).
+   */
+  runHooks(): void {
+    if (this.startMs === null || !this.anim) return;
+    const n = this.anim.partFrames.length;
+    if (n <= 0) return;
+    const reached = Math.floor(Math.max(0, (this.clock() - this.startMs) / 1000) * TELEPORT_ANIM_FPS);
+    if (!this.onHook) { this.hooksThrough = reached; return; }
+    // A long stall (hidden tab) runs at most one loop's hooks, not a backlog.
+    if (reached - this.hooksThrough > n) this.hooksThrough = reached - n;
+    for (; this.hooksThrough < reached; this.hooksThrough++) {
+      for (const hook of this.anim.partFrames[this.hooksThrough % n].hooks) {
+        if (hook.direction !== HOOK_DIR_BOTH && hook.direction !== HOOK_DIR_FORWARD) continue;
+        this.onHook(hook);
+      }
+    }
+  }
+
+  /** clear_sequence_anims. */
+  stop(): void {
+    this.startMs = null;
+    this.hooksThrough = 0;
+  }
+}
+
+/**
+ * Where PortalSpaceRenderer draws. All optional: without them it makes its
+ * own canvas and reads window.devicePixelRatio, as GameUI's tunnel does.
+ */
+export interface PortalSpaceRendererOptions {
+  /** Draw into this canvas (an OffscreenCanvas in a worker) instead of a new one. domElement is then this canvas. */
+  canvas?: HTMLCanvasElement | OffscreenCanvas;
+  /**
+   * The device pixel ratio, in place of window.devicePixelRatio (a worker has
+   * no window). Used as given, 0 included (only an omitted value falls back
+   * to window); either way it then meets Math.min(.., 2) and, under software
+   * rendering, renderPixelRatio's cap, which treats a non-positive ratio as 1.
+   */
+  pixelRatio?: number;
+  /** setSize's updateStyle (false for an OffscreenCanvas, which has no style); omitted, three's default. */
+  updateStyle?: boolean;
+}
+
 export class PortalSpaceRenderer {
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
@@ -125,15 +212,18 @@ export class PortalSpaceRenderer {
   private ownMaterials: THREE.Material[] = [];
   private parts: (THREE.Object3D | null)[] = [];
   private anim: Animation | null = null;
-  private animStart: number | null = null;
-  /** Whole frames since startAnimation whose hooks have run. */
-  private hooksThrough = 0;
+  private readonly animClock = new PortalAnimClock();
   /** CSequence::execute_hooks' target: every forward/both hook on a frame the loop leaves. */
-  onHook: ((hook: AnimationHook) => void) | null = null;
+  get onHook(): ((hook: AnimationHook) => void) | null { return this.animClock.onHook; }
+  set onHook(fn: ((hook: AnimationHook) => void) | null) { this.animClock.onHook = fn; }
   /** Milliseconds clock for the tunnel animation (performance.now; capture tooling pins it, GameUI.pinPortalSpace). */
-  clock: () => number = () => performance.now();
-  private readonly gameFovDeg: number | undefined;
+  get clock(): () => number { return this.animClock.clock; }
+  set clock(fn: () => number) { this.animClock.clock = fn; }
+  private gameFovDeg: number | undefined;
   private aspect: number;
+  private readonly ambientLight: THREE.AmbientLight;
+  private readonly devicePixelRatioOverride: number | undefined;
+  private readonly updateStyle: boolean | undefined;
   private rollDeg = 0;
   private viewDistanceRatio: number | null = null;
   private baseQuat = new THREE.Quaternion();
@@ -145,13 +235,18 @@ export class PortalSpaceRenderer {
     setupModelRenderer?: SetupModelRenderer | null,
     portalDb?: DatDatabase | null,
     gameFovDeg?: number,
+    options: PortalSpaceRendererOptions = {},
   ) {
     this.gameFovDeg = gameFovDeg;
     this.aspect = width / height;
-    this.renderer = new THREE.WebGLRenderer({ antialias: contextAntialias(), alpha: false });
-    this.renderer.setSize(width, height);
+    this.devicePixelRatioOverride = options.pixelRatio;
+    this.updateStyle = options.updateStyle;
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: contextAntialias(), alpha: false, ...(options.canvas ? { canvas: options.canvas } : {}),
+    });
+    this.setRendererSize(width, height);
     // PERF.render-adapt — software rendering: no MSAA and a ~720p buffer, as the world (RenderScale.ts).
-    this.renderer.setPixelRatio(renderPixelRatio(Math.min(window.devicePixelRatio, 2), width, height, renderAdaptConfig().software));
+    this.renderer.setPixelRatio(renderPixelRatio(Math.min(this.devicePixelRatio(), 2), width, height, renderAdaptConfig().software));
     this.renderer.setClearColor(0x000000, 1);
     this.domElement = this.renderer.domElement;
 
@@ -163,8 +258,9 @@ export class PortalSpaceRenderer {
     // CreatureMode's own lights. The `object` materials scale the scene
     // ambient by the world's day/night factor; divide it back out, as the
     // paperdoll does, so the viewport sees exactly 0.3.
-    const ambientScale = currentObjectAmbientScale();
-    this.scene.add(new THREE.AmbientLight(0xffffff, CREATURE_MODE_AMBIENT / (ambientScale > 0 ? ambientScale : 1)));
+    this.ambientLight = new THREE.AmbientLight(0xffffff, 0);
+    this.setAmbientScale(currentObjectAmbientScale());
+    this.scene.add(this.ambientLight);
     const light = new THREE.DirectionalLight(0xffffff, PORTAL_LIGHT_INTENSITY);
     const lp = distantLightPosition([...PORTAL_LIGHT_DIRECTION]);
     light.position.set(lp[0], lp[1], lp[2]);
@@ -209,7 +305,7 @@ export class PortalSpaceRenderer {
     this.parts = [];
     this.anim = null;
     this.buildObject();
-    if (this.object && this.animStart !== null) this.applyFrame(this.animFrame);
+    if (this.object && this.animClock.running) this.applyFrame(this.animFrame);
     return true;
   }
 
@@ -222,6 +318,7 @@ export class PortalSpaceRenderer {
     } catch (e) {
       console.warn('[AC] Portal space: failed to build the teleport object', e);
     }
+    this.animClock.anim = this.anim;
     this.builtAcrossMiss = !noDatMissSince(epoch);
     if (this.object) {
       // The camera sits INSIDE the tunnel (two half-annuli of radius 51 about
@@ -243,42 +340,52 @@ export class PortalSpaceRenderer {
 
   /** The tunnel animation's current frame number (CPhysicsObj::get_curr_frame_number). */
   get animFrame(): number {
-    if (this.animStart === null || !this.anim) return 0;
-    return portalAnimFrame((this.clock() - this.animStart) / 1000, this.anim.partFrames.length);
+    return this.animClock.frame;
   }
 
   /** set_sequence_animation(anim, …, TELEPORT_ANIM_FPS): (re)start the loop at frame 0. */
   startAnimation(nowMs: number = this.clock()): void {
-    this.animStart = nowMs;
-    this.hooksThrough = 0;
+    this.animClock.start(nowMs);
     this.applyFrame(0);
   }
 
-  /**
-   * Run the hooks of every frame the loop has left since the last call — the
-   * frames' order and rule are AnimationPlayer's (a frame's hooks fire as the
-   * sequence steps past it; direction Both or Forward).
-   */
+  /** Run the hooks of every frame the loop has left since the last call (PortalAnimClock.runHooks). */
   runHooks(): void {
-    if (this.animStart === null || !this.anim) return;
-    const n = this.anim.partFrames.length;
-    if (n <= 0) return;
-    const reached = Math.floor(Math.max(0, (this.clock() - this.animStart) / 1000) * TELEPORT_ANIM_FPS);
-    if (!this.onHook) { this.hooksThrough = reached; return; }
-    // A long stall (hidden tab) runs at most one loop's hooks, not a backlog.
-    if (reached - this.hooksThrough > n) this.hooksThrough = reached - n;
-    for (; this.hooksThrough < reached; this.hooksThrough++) {
-      for (const hook of this.anim.partFrames[this.hooksThrough % n].hooks) {
-        if (hook.direction !== HOOK_DIR_BOTH && hook.direction !== HOOK_DIR_FORWARD) continue;
-        this.onHook(hook);
-      }
-    }
+    this.animClock.runHooks();
   }
 
   /** clear_sequence_anims. */
   stopAnimation(): void {
-    this.animStart = null;
-    this.hooksThrough = 0;
+    this.animClock.stop();
+  }
+
+  /**
+   * The game's field-of-view preference (degrees; undefined = retail's 90),
+   * as the constructor's `gameFovDeg`. Takes effect at the next render().
+   */
+  setGameFov(gameFovDeg: number | undefined): void {
+    this.gameFovDeg = gameFovDeg;
+  }
+
+  /**
+   * The world's object ambient scale (RetailLighting.currentObjectAmbientScale,
+   * read at construction by default). The tunnel's materials multiply the
+   * scene ambient by it, so the viewport's own light divides it back out and
+   * the tunnel sees exactly CreatureMode's 0.3. Off the main thread, also set
+   * that module's shared uniform (RetailLighting.setObjectAmbientScale) to the
+   * same value, since the worker's materials read the worker's copy.
+   */
+  setAmbientScale(ambientScale: number): void {
+    this.ambientLight.intensity = CREATURE_MODE_AMBIENT / (ambientScale > 0 ? ambientScale : 1);
+  }
+
+  private devicePixelRatio(): number {
+    return this.devicePixelRatioOverride ?? window.devicePixelRatio;
+  }
+
+  private setRendererSize(width: number, height: number): void {
+    if (this.updateStyle === undefined) this.renderer.setSize(width, height);
+    else this.renderer.setSize(width, height, this.updateStyle);
   }
 
   /** The roll (degrees) and the fade's view-distance ratio for the next draw. */
@@ -294,7 +401,7 @@ export class PortalSpaceRenderer {
 
   /** Draw one frame. */
   render(): void {
-    if (this.animStart !== null) this.applyFrame(this.animFrame);
+    if (this.animClock.running) this.applyFrame(this.animFrame);
     this.runHooks();
     const fov = portalSpaceVerticalFovDeg(this.gameFovDeg, this.aspect);
     this.camera.fov = this.viewDistanceRatio === null ? fov : fovForViewDistanceRatio(fov, this.viewDistanceRatio);
@@ -308,8 +415,8 @@ export class PortalSpaceRenderer {
 
   resize(width: number, height: number): void {
     this.aspect = width / height;
-    if (renderAdaptConfig().software) this.renderer.setPixelRatio(renderPixelRatio(Math.min(window.devicePixelRatio, 2), width, height, true));
-    this.renderer.setSize(width, height);
+    if (renderAdaptConfig().software) this.renderer.setPixelRatio(renderPixelRatio(Math.min(this.devicePixelRatio(), 2), width, height, true));
+    this.setRendererSize(width, height);
     placeCreatureModeCamera(this.camera, [...PORTAL_CAMERA_POSITION], portalSpaceVerticalFovDeg(this.gameFovDeg, this.aspect), this.aspect);
     this.baseQuat.copy(this.camera.quaternion);
   }
@@ -330,7 +437,9 @@ export class PortalSpaceRenderer {
     // tools/probe-spell-projectile.ts: "Too many active WebGL contexts.
     // Oldest context will be lost." → THREE "Context Lost").
     // Mark the deliberate loss so ContextHealth doesn't count it as a fault.
-    this.renderer.domElement.dataset.acIntentionalLoss = '1';
+    // (An OffscreenCanvas has no dataset, and no ContextHealth watches it.)
+    const dataset = (this.renderer.domElement as { dataset?: DOMStringMap }).dataset;
+    if (dataset) dataset.acIntentionalLoss = '1';
     this.renderer.forceContextLoss();
   }
 }

@@ -131,6 +131,88 @@ export interface TeleportAnimFrame {
 }
 
 /**
+ * The state the tunnel's view depends on (model seconds), as
+ * TeleportAnimation.snapshot() reports it. Enough for tunnelViewAt to carry
+ * the current roll segment and fade forward between UseTime passes without
+ * the state machine (a renderer running off the main thread).
+ */
+export interface TunnelViewSnapshot {
+  readonly state: TeleportAnimState;
+  readonly transitionStart: number;
+  readonly gameVDist: number;
+  readonly rotStart: number;
+  readonly rotDuration: number;
+  readonly rotStartAngle: number;
+  readonly rotEndAngle: number;
+}
+
+/** The two TeleportAnimFrame fields the tunnel's draw consumes (PortalSpaceRenderer.setView). */
+export interface TunnelView {
+  /** As TeleportAnimFrame.rollDeg (degrees). */
+  rollDeg: number;
+  /** As TeleportAnimFrame.viewDistanceRatio (g / v during a fade, else null). */
+  viewDistanceRatio: number | null;
+}
+
+/** UseTime's roll test: the segment is still running at `now` (Ghidra's `(d < now) == (d == now)` is true only for d > now). */
+function rollSegmentRunning(rotStart: number, rotDuration: number, now: number): boolean {
+  return rotDuration + rotStart > now;
+}
+
+/** teleportRotationCurAngle inside a running segment: eased from its start to its end angle. */
+function rollSegmentAngle(rotStart: number, rotDuration: number, rotStartAngle: number, rotEndAngle: number, now: number): number {
+  const lvl = getAnimLevel((now - rotStart) / rotDuration);
+  return (rotEndAngle - rotStartAngle) * lvl * (1 / 1024) + rotStartAngle;
+}
+
+/** teleportCurVDist while `state` is a fade, else null (no override this pass). */
+function fadeViewDistance(state: TeleportAnimState, transitionStart: number, gameVDist: number, now: number): number | null {
+  const S = TeleportAnimState;
+  const fadeT = Math.min(1, (now - transitionStart) / TELEPORT_ANIM_FADE_TIME);
+  if (state === S.WorldFadeOut || state === S.TunnelFadeOut) {
+    return (TRANSITION_VIEW_PLANE_DISTANCE - gameVDist) * getAnimLevel(fadeT) * (1 / 1024) + gameVDist;
+  }
+  if (state === S.TunnelFadeIn || state === S.WorldFadeIn) {
+    return (gameVDist - TRANSITION_VIEW_PLANE_DISTANCE) * getAnimLevel(fadeT) * (1 / 1024) + TRANSITION_VIEW_PLANE_DISTANCE;
+  }
+  return null;
+}
+
+/**
+ * The tunnel's roll and fade at `now`, from a snapshot: the same arithmetic
+ * as TeleportAnimation.update, with no state transition, no mutation and no
+ * random draw. Past the end of the roll segment it holds rotEndAngle (where
+ * update would draw the next segment). The roll is computed from the segment
+ * in every state; it matches update's rollDeg only while the tunnel shows
+ * (TunnelFadeIn through TunnelFadeOut), the only states that draw it.
+ *
+ * On a pass where update() changes state, tunnelViewAt(snapshot after that
+ * pass, same now) differs from that pass's frame by design: update() computes
+ * the fade before its transitions, the snapshot already holds the new state.
+ * - TunnelFadeIn ends: update() returned a ratio of 1; tunnelViewAt (Tunnel) returns null.
+ * - TunnelContinue releases: update() returned null; tunnelViewAt (TunnelFadeOut at 0) returns 1.
+ * - WorldFadeOut ends: update() returned g / (the fade-out's eased endpoint), about
+ *   1000 with rounding; tunnelViewAt (TunnelFadeIn at 0) returns exactly g / 0.001.
+ * A caller carrying the last snapshot forward should expect that step. The
+ * snapshot taken BEFORE a pass, read at that pass's time, gives the pass's
+ * own rollDeg (tunnel states) and viewDistanceRatio, except on the pass that
+ * finishes (update() then returns null).
+ *
+ * Inputs are absorbed silently: a `now` before rotStart or transitionStart
+ * clamps to the segment's or fade's start (getAnimLevel clamps below 0); a
+ * NaN `now` gives rotEndAngle and a finite fade (the fade's start); a
+ * rotDuration of 0 gives rotEndAngle from rotStart on, and before rotStart
+ * its -Infinity fraction clamps to rotStartAngle, never NaN.
+ */
+export function tunnelViewAt(s: TunnelViewSnapshot, now: number): TunnelView {
+  const rollDeg = rollSegmentRunning(s.rotStart, s.rotDuration, now)
+    ? rollSegmentAngle(s.rotStart, s.rotDuration, s.rotStartAngle, s.rotEndAngle, now)
+    : s.rotEndAngle;
+  const v = fadeViewDistance(s.state, s.transitionStart, s.gameVDist, now);
+  return { rollDeg, viewDistanceRatio: v === null ? null : s.gameVDist / v };
+}
+
+/**
  * gmSmartBoxUI's teleport animation. `begin` / `end` are the teleport's edges;
  * `update(now, animFrame)` is one UseTime pass (seconds; the tunnel
  * animation's current frame number).
@@ -148,6 +230,19 @@ export class TeleportAnimation {
   private tunnelShowing = false;
 
   constructor(private readonly rand: () => number = Math.random) {}
+
+  /** The state tunnelViewAt reads (model seconds): a fresh plain object, safe to post to a worker. */
+  snapshot(): TunnelViewSnapshot {
+    return {
+      state: this.state,
+      transitionStart: this.transitionStart,
+      gameVDist: this.gameVDist,
+      rotStart: this.rotStart,
+      rotDuration: this.rotDuration,
+      rotStartAngle: this.rotStartAngle,
+      rotEndAngle: this.rotEndAngle,
+    };
+  }
 
   /** RandDouble(lo, hi). */
   private randDouble(lo: number, hi: number): number {
@@ -205,10 +300,8 @@ export class TeleportAnimation {
         this.tunnelShowing = true;
         out.tunnelShown = true;
       }
-      // Ghidra's `(d < now) == (d == now)` is true only for d > now.
-      if (this.rotDuration + this.rotStart > now) {
-        const lvl = getAnimLevel((now - this.rotStart) / this.rotDuration);
-        this.rotCurAngle = (this.rotEndAngle - this.rotStartAngle) * lvl * (1 / 1024) + this.rotStartAngle;
+      if (rollSegmentRunning(this.rotStart, this.rotDuration, now)) {
+        this.rotCurAngle = rollSegmentAngle(this.rotStart, this.rotDuration, this.rotStartAngle, this.rotEndAngle, now);
       } else {
         this.rotCurAngle = this.rotEndAngle;
         this.rotStart = now;
@@ -218,13 +311,9 @@ export class TeleportAnimation {
         out.postNotice = true;
       }
     }
-    const fadeT = Math.min(1, (now - this.transitionStart) / TELEPORT_ANIM_FADE_TIME);
-    if (this.state === S.WorldFadeOut || this.state === S.TunnelFadeOut) {
-      this.curVDist = (TRANSITION_VIEW_PLANE_DISTANCE - this.gameVDist) * getAnimLevel(fadeT) * (1 / 1024) + this.gameVDist;
-      override = this.curVDist;
-    }
-    if (this.state === S.TunnelFadeIn || this.state === S.WorldFadeIn) {
-      this.curVDist = (this.gameVDist - TRANSITION_VIEW_PLANE_DISTANCE) * getAnimLevel(fadeT) * (1 / 1024) + TRANSITION_VIEW_PLANE_DISTANCE;
+    const fadeV = fadeViewDistance(this.state, this.transitionStart, this.gameVDist, now);
+    if (fadeV !== null) {
+      this.curVDist = fadeV;
       override = this.curVDist;
     }
     if (this.state === S.TunnelContinue && now - this.transitionStart >= TELEPORT_ANIM_MIN_CONTINUE_TIME) {
