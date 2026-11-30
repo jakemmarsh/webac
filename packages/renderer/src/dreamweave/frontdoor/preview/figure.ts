@@ -30,6 +30,7 @@ import { PLACEMENT_RESTING } from '../../../models/SetupModelGroup.js';
 import { collectLiveResources } from '../../../models/ResourceSweep.js';
 import { chargenAppearanceIds, chargenBaseIds, type ChargenPrefetchSources } from '../../../models/ChargenPrefetch.js';
 import { loadChargenDidMapper, resolveChargenAnimationDids } from '../../../ui/ChargenViewAnimation.js';
+import { chargenSetupId } from '../../../ui/BarberModel.js';
 import type { ChargenPack } from '../../chargenSet/format.js';
 import type { ChargenSetFetcher, ResidentMiss } from './fetcher.js';
 
@@ -81,6 +82,17 @@ function settle(group: THREE.Group | null, reads: ResidentMiss[]): BuiltFigure {
 export function sexObjScale(sex: Pick<SexCG, 'scale'> | null | undefined): number {
   const s = sex?.scale ?? 100;
   return s > 0 ? s / 100 : 1;
+}
+
+/**
+ * The Setup a creator appearance is drawn with: the hair style's AlternateSetup when it has one, else the sex's
+ * (CharGenState::GetSetupID, ui/BarberModel.ts chargenSetupId). ACE gives the created character the same one
+ * (PlayerFactory.Create: `if (hairstyle.AlternateSetup > 0) Setup = hairstyle.AlternateSetup`), so the world draws
+ * it and plays ITS DefaultScript. Every Undead hair style has one (male 0x02001A9C / 0x02001A9D, female 0x02001AA0 /
+ * 0x02001AA1, each with its own DefaultScript); a Tumerok's names its own base setup.
+ */
+export function appearanceSetupId(sex: SexCG, appearance: Pick<AppearanceInfo, 'hairStyle'>): number {
+  return chargenSetupId(sex, appearance.hairStyle ?? -1);
 }
 
 /** The default figure: the first choice of every list (headgear none), every shade 0. */
@@ -188,13 +200,17 @@ export class PreviewFigures {
     if (!sex) return [];
     // The setup itself too (chargenBaseIds roots only its parts): its index entry carries its DefaultScript's big
     // files, the emitters' sprite textures (effects.ts). Without them the Umbraen smoke drew as solid squares.
-    return [...new Set([...chargenAppearanceIds(sex, appearance, this.sources), ...chargenBaseIds(sex, this.sources, heritage), sex.setupId >>> 0])];
+    // The appearance's own setup (an Undead hair style's alternate) the same way: its parts and its DefaultScript.
+    const setup = appearanceSetupId(sex, appearance) >>> 0;
+    return [...new Set([...chargenAppearanceIds(sex, appearance, this.sources, setup), ...chargenBaseIds(sex, this.sources, heritage), sex.setupId >>> 0, setup])];
   }
 
   /** Only the appearance's own roots (what a click on an option changes; the base figure is already resident). */
   optionRoots(heritage: number, gender: number, appearance: AppearanceInfo): number[] {
     const sex = this.sex(heritage, gender);
-    return sex ? chargenAppearanceIds(sex, appearance, this.sources) : [];
+    if (!sex) return [];
+    const setup = appearanceSetupId(sex, appearance) >>> 0;
+    return [...new Set([...chargenAppearanceIds(sex, appearance, this.sources, setup), setup])];
   }
 
   /** Fetch everything a build of `appearance` reads. */
@@ -207,7 +223,8 @@ export class PreviewFigures {
   /** Build `appearance` now (synchronous, over whatever is resident). */
   buildAppearance(heritage: number, gender: number, appearance: AppearanceInfo): BuiltFigure {
     this.fetcher.resident.takeMisses();
-    const group = this.builder.buildCharacterModel(heritage as Heritage, gender as Gender, appearance);
+    const sex = this.sex(heritage, gender);
+    const group = this.builder.buildCharacterModel(heritage as Heritage, gender as Gender, appearance, sex ? appearanceSetupId(sex, appearance) : 0);
     return settle(group, this.fetcher.resident.takeMisses());
   }
 

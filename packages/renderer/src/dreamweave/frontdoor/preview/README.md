@@ -171,6 +171,9 @@ never committed or bundled. Query parameters:
   controller (hold, spinner delay, latest wins, failure) and the look filter.
 - `tests/verify-frontdoor-preview-objscale.ts`: the ObjScale wiring without dats (controller, framing), and with
   dats the Empyrean eye emitters on the head mesh against the same figure set up the world's way.
+- `tests/verify-frontdoor-preview-alt-setup.ts`: a creator appearance is built on the Setup the world gives the
+  character (an Undead hair style's AlternateSetup, ACE PlayerFactory) and plays that setup's DefaultScript; with
+  dats it compares setup, parts and script against the world path.
 - `tests/verify-frontdoor-gear-look.ts`: the Gear Knight swatch arithmetic without dats, and with dats its look data
   and every swatch against the renderer's own decode of the body atlas.
 - `tests/verify-frontdoor-preview-coverage.ts` is LOCAL ONLY (it needs `ACJS_DAT_DIR`). It walks every

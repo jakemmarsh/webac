@@ -20,6 +20,7 @@ import { CharacterGenerator, type SexCG } from '../../packages/dat-parser/src/fi
 import { DatClosure, type ClosureStore } from '../../packages/renderer/src/dat/streaming/DatClosure.js';
 import { fileKey, splitFileKey } from '../../packages/renderer/src/dat/streaming/DatStore.js';
 import { chargenAppearanceIds, chargenBaseIds, chargenOptionIds } from '../../packages/renderer/src/models/ChargenPrefetch.js';
+import { chargenSetupId } from '../../packages/renderer/src/ui/BarberModel.js';
 import {
   CHARGEN_ALLOWED_TYPES, CHARGEN_FILE_ID, CHARGEN_SET_VERSION, SMALL_GZIP_LIMIT, bigFilesNeeded, hashBytes, isAllowedChargenId, writePack, writePointer,
   type ChargenPackIndex, type ChargenPointer, type IndexEntry, type PointerPack,
@@ -174,10 +175,13 @@ export async function planChargenSet(db: DatDatabase): Promise<Plan> {
         const src = chargenSources(db);
         const run = (fn: () => number[]): number[] => fn();
         const app = defaultAppearance(sex);
-        // The kit's first-figure roots (preview/figure.ts appearanceRoots): the setup itself too, for its DefaultScript's sprites.
-        const figureRoots = [...new Set([...run(() => chargenAppearanceIds(sex, app, src)), ...run(() => chargenBaseIds(sex, src, heritage)), sex.setupId >>> 0])];
+        // The kit's first-figure roots (preview/figure.ts appearanceRoots): the setup itself too, for its DefaultScript's
+        // sprites, and the appearance's own setup (an Undead hair style's AlternateSetup, the one the world draws).
+        const appSetup = chargenSetupId(sex, app.hairStyle) >>> 0;
+        const figureRoots = [...new Set([...run(() => chargenAppearanceIds(sex, app, src, appSetup)), ...run(() => chargenBaseIds(sex, src, heritage)), sex.setupId >>> 0, appSetup])];
         const optionRoots = run(() => chargenOptionIds(sex, src, heritage));
-        const variantRoots = chargenClickVariants(sex).map(([name, a]) => ({ name, roots: run(() => chargenAppearanceIds(sex, a, src)) }));
+        // A click's roots as the kit's optionRoots has them: the appearance's own setup included.
+        const variantRoots = chargenClickVariants(sex).map(([name, a]) => { const st = chargenSetupId(sex, a.hairStyle) >>> 0; return { name, roots: [...new Set([...run(() => chargenAppearanceIds(sex, a, src, st)), st])] }; });
         for (const [, a] of chargenCoverageVariants(sex, src)) run(() => chargenAppearanceIds(sex, a, src));
         const structural = new Set([...rec].filter((id) => db.hasFile(id)));
         rec = null;
