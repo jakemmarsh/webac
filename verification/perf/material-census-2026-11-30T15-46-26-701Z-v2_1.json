@@ -1,0 +1,219 @@
+{
+ "tool": "tools/perf-material-census.ts",
+ "at": "2026-11-30T15:46:20.638Z",
+ "arrived": true,
+ "gpu": true,
+ "attach": null,
+ "yaw0": {
+  "loaded": {
+   "objects": 32,
+   "objectsWithMeshes": 32,
+   "totalMeshes": 360,
+   "totalDistinctMaterialsSummedPerObject": 342,
+   "meshesPerObject": {
+    "median": 4.5,
+    "max": 30,
+    "mean": 11.25,
+    "histogram": {
+     "1": 2,
+     "2": 4,
+     "3": 9,
+     "4": 1,
+     "5": 1,
+     "6": 2,
+     "7": 1,
+     "11": 1,
+     "20+": 11
+    }
+   },
+   "materialsPerObject": {
+    "median": 3.5,
+    "max": 30,
+    "mean": 10.69,
+    "histogram": {
+     "1": 9,
+     "2": 5,
+     "3": 2,
+     "4": 1,
+     "5": 1,
+     "6": 1,
+     "7": 1,
+     "11": 1,
+     "20+": 11
+    }
+   },
+   "top10ByMaterials": [
+    "Royal Guard: 30 meshes, 30 materials",
+    "Rand, Game Hunter: 29 meshes, 29 materials",
+    "Alcott: 27 meshes, 27 materials",
+    "Pathwarden Thorolf: 27 meshes, 27 materials",
+    "Driftwarden Provisioner: 26 meshes, 26 materials",
+    "Renald the Eldest: 26 meshes, 26 materials",
+    "Tirenia: 26 meshes, 26 materials",
+    "Sean the Speedy: 26 meshes, 26 materials",
+    "Novedion the Gem Seller: 24 meshes, 24 materials",
+    "Edda Coleward: 22 meshes, 22 materials"
+   ]
+  },
+  "inFrustum": {
+   "objects": 5,
+   "objectsWithMeshes": 5,
+   "totalMeshes": 55,
+   "totalDistinctMaterialsSummedPerObject": 53,
+   "meshesPerObject": {
+    "median": 4,
+    "max": 26,
+    "mean": 11,
+    "histogram": {
+     "1": 1,
+     "2": 1,
+     "4": 1,
+     "20+": 2
+    }
+   },
+   "materialsPerObject": {
+    "median": 2,
+    "max": 26,
+    "mean": 10.6,
+    "histogram": {
+     "1": 1,
+     "2": 2,
+     "20+": 2
+    }
+   },
+   "top10ByMaterials": [
+    "Driftwarden Provisioner: 26 meshes, 26 materials",
+    "Edda Coleward: 22 meshes, 22 materials",
+    "Shard of First Light: 2 meshes, 2 materials",
+    "Life Stone: 4 meshes, 2 materials",
+    "Unbidden Door of Holtburg: 1 meshes, 1 materials"
+   ]
+  }
+ },
+ "yaw210": {
+  "loaded": {
+   "objects": 47,
+   "objectsWithMeshes": 47,
+   "totalMeshes": 583,
+   "totalDistinctMaterialsSummedPerObject": 562,
+   "meshesPerObject": {
+    "median": 6,
+    "max": 30,
+    "mean": 12.4,
+    "histogram": {
+     "1": 3,
+     "2": 4,
+     "3": 12,
+     "4": 2,
+     "5": 1,
+     "6": 4,
+     "7": 1,
+     "11": 1,
+     "20+": 19
+    }
+   },
+   "materialsPerObject": {
+    "median": 6,
+    "max": 30,
+    "mean": 11.96,
+    "histogram": {
+     "1": 10,
+     "2": 8,
+     "3": 2,
+     "4": 2,
+     "5": 1,
+     "6": 3,
+     "7": 1,
+     "11": 1,
+     "20+": 19
+    }
+   },
+   "top10ByMaterials": [
+    "Royal Guard: 30 meshes, 30 materials",
+    "Rand, Game Hunter: 29 meshes, 29 materials",
+    "Alcott: 27 meshes, 27 materials",
+    "Pathwarden Thorolf: 27 meshes, 27 materials",
+    "Driftwarden Provisioner: 26 meshes, 26 materials",
+    "Fispur Ansel the Grocer: 26 meshes, 26 materials",
+    "Renald the Eldest: 26 meshes, 26 materials",
+    "Gawain Cooper: 26 meshes, 26 materials",
+    "Tirenia: 26 meshes, 26 materials",
+    "Buckminster: 26 meshes, 26 materials"
+   ]
+  },
+  "inFrustum": {
+   "objects": 33,
+   "objectsWithMeshes": 33,
+   "totalMeshes": 429,
+   "totalDistinctMaterialsSummedPerObject": 412,
+   "meshesPerObject": {
+    "median": 6,
+    "max": 29,
+    "mean": 13,
+    "histogram": {
+     "1": 1,
+     "2": 2,
+     "3": 8,
+     "4": 2,
+     "5": 1,
+     "6": 4,
+     "7": 1,
+     "20+": 14
+    }
+   },
+   "materialsPerObject": {
+    "median": 6,
+    "max": 29,
+    "mean": 12.48,
+    "histogram": {
+     "1": 6,
+     "2": 6,
+     "4": 2,
+     "5": 1,
+     "6": 3,
+     "7": 1,
+     "20+": 14
+    }
+   },
+   "top10ByMaterials": [
+    "Rand, Game Hunter: 29 meshes, 29 materials",
+    "Alcott: 27 meshes, 27 materials",
+    "Pathwarden Thorolf: 27 meshes, 27 materials",
+    "Fispur Ansel the Grocer: 26 meshes, 26 materials",
+    "Gawain Cooper: 26 meshes, 26 materials",
+    "Tirenia: 26 meshes, 26 materials",
+    "Buckminster: 26 meshes, 26 materials",
+    "Sean the Speedy: 26 meshes, 26 materials",
+    "Barkeeper Wilomine: 25 meshes, 25 materials",
+    "Worcer: 25 meshes, 25 materials"
+   ]
+  }
+ },
+ "location": {
+  "loginComplete": true,
+  "inDungeon": false,
+  "cellId": 2847146009,
+  "serverFrame": {
+   "cellId": 2847146009,
+   "x": 84,
+   "y": 7.099999904632568,
+   "z": 94
+  },
+  "onGround": true,
+  "physicsState": 4195336,
+  "x": 32532,
+  "y": 0,
+  "z": 34567.09999990463,
+  "feetY": 94,
+  "playerYaw": 3.6651914291880923,
+  "compassDegrees": 30.000000000000014,
+  "lastFloor": 94,
+  "cells": 697,
+  "dungeonStepUp": 0,
+  "outdoorStepUp": 0,
+  "sliding": false,
+  "slideVelocity": null,
+  "slopeStuck": false,
+  "animAirborne": false
+ }
+}

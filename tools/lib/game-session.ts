@@ -119,9 +119,12 @@ export function sessionArgs(argv: string[] = process.argv.slice(2), env: NodeJS.
 /** Launch Chromium (SwiftShader by default, the real GPU with gpu: true). */
 /** A public page (https://playwebac.com) may not open ws://localhost under Chrome's Local Network Access checks. */
 const LOCAL_NETWORK_ARGS = ['--disable-features=LocalNetworkAccessChecks,BlockInsecurePrivateNetworkRequests'];
+/** Every launched browser is muted. */
+export const MUTE_ARGS = ['--mute-audio'];
 
 export async function launchBrowser(opts: Pick<SessionOptions, 'gpu' | 'bypassCSP'> = {}): Promise<Browser> {
-  const extra = opts.bypassCSP ? LOCAL_NETWORK_ARGS : [];
+  // --mute-audio: an automated session must never play sound on the host (DreamWeave owner rule, 2026-11-30).
+  const extra = [...MUTE_ARGS, ...(opts.bypassCSP ? LOCAL_NETWORK_ARGS : [])];
   if (opts.gpu) return chromium.launch({ headless: true, channel: 'chromium', args: [...GPU_ARGS, ...extra] });
   return chromium.launch({
     args: [...SWIFTSHADER_ARGS, ...extra],

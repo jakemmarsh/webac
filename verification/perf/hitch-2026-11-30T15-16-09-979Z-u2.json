@@ -1,0 +1,1282 @@
+{
+ "stops": [
+  "Arwic",
+  "Cragstone"
+ ],
+ "minMs": 50,
+ "run": 0,
+ "steady": 20,
+ "yaw": 90,
+ "throttle": 1,
+ "drawDistance": null,
+ "pinAdapt": false,
+ "eval": null,
+ "url": "http://localhost:3000/?ace&bridge=ws://localhost:9090&account=testacjs&password=…",
+ "summaries": [],
+ "path": [
+  {
+   "phase": "start",
+   "t": 17203,
+   "x": 36069,
+   "z": 30693
+  },
+  {
+   "phase": "Arwic:arrive",
+   "t": 19322,
+   "x": 38063,
+   "z": 32452
+  },
+  {
+   "phase": "Arwic:arrive",
+   "t": 21177,
+   "x": 38063,
+   "z": 32452
+  },
+  {
+   "phase": "Arwic:arrive",
+   "t": 23197,
+   "x": 38063,
+   "z": 32452
+  },
+  {
+   "phase": "Arwic:arrive",
+   "t": 25213,
+   "x": 38063,
+   "z": 32452
+  },
+  {
+   "phase": "Arwic:arrive",
+   "t": 27242,
+   "x": 38063,
+   "z": 32452
+  },
+  {
+   "phase": "Arwic:running",
+   "t": 29181,
+   "x": 38066,
+   "z": 32455
+  },
+  {
+   "phase": "Arwic:running",
+   "t": 31221,
+   "x": 38063,
+   "z": 32451
+  },
+  {
+   "phase": "Arwic:running",
+   "t": 33196,
+   "x": 38066,
+   "z": 32449
+  },
+  {
+   "phase": "Arwic:running",
+   "t": 35181,
+   "x": 38068,
+   "z": 32454
+  },
+  {
+   "phase": "Arwic:running",
+   "t": 37243,
+   "x": 38063,
+   "z": 32454
+  },
+  {
+   "phase": "Arwic:ui",
+   "t": 39180,
+   "x": 38067,
+   "z": 32449
+  },
+  {
+   "phase": "Arwic:ui",
+   "t": 41180,
+   "x": 38067,
+   "z": 32449
+  },
+  {
+   "phase": "Arwic:ui",
+   "t": 43180,
+   "x": 38067,
+   "z": 32449
+  },
+  {
+   "phase": "Arwic:ui",
+   "t": 45180,
+   "x": 38067,
+   "z": 32449
+  },
+  {
+   "phase": "Arwic:combat",
+   "t": 47200,
+   "x": 38067,
+   "z": 32449
+  },
+  {
+   "phase": "Arwic:combat",
+   "t": 49179,
+   "x": 38067,
+   "z": 32449
+  },
+  {
+   "phase": "Arwic:combat",
+   "t": 51197,
+   "x": 38067,
+   "z": 32450
+  },
+  {
+   "phase": "Arwic:combat",
+   "t": 53204,
+   "x": 38067,
+   "z": 32450
+  },
+  {
+   "phase": "Arwic:combat",
+   "t": 55180,
+   "x": 38067,
+   "z": 32450
+  },
+  {
+   "phase": "Arwic:combat",
+   "t": 57182,
+   "x": 38067,
+   "z": 32450
+  },
+  {
+   "phase": "Arwic:combat",
+   "t": 59184,
+   "x": 38067,
+   "z": 32450
+  },
+  {
+   "phase": "Arwic:idle",
+   "t": 61180,
+   "x": 38067,
+   "z": 32449
+  },
+  {
+   "phase": "Arwic:idle",
+   "t": 63180,
+   "x": 38067,
+   "z": 32449
+  },
+  {
+   "phase": "Cragstone:arrive",
+   "t": 65178,
+   "x": 36073,
+   "z": 30696
+  },
+  {
+   "phase": "Cragstone:arrive",
+   "t": 67178,
+   "x": 36073,
+   "z": 30696
+  },
+  {
+   "phase": "Cragstone:arrive",
+   "t": 69177,
+   "x": 36073,
+   "z": 30696
+  },
+  {
+   "phase": "Cragstone:arrive",
+   "t": 71178,
+   "x": 36073,
+   "z": 30696
+  },
+  {
+   "phase": "Cragstone:arrive",
+   "t": 73178,
+   "x": 36073,
+   "z": 30696
+  },
+  {
+   "phase": "Cragstone:running",
+   "t": 75177,
+   "x": 36074,
+   "z": 30696
+  },
+  {
+   "phase": "Cragstone:running",
+   "t": 77177,
+   "x": 36069,
+   "z": 30695
+  },
+  {
+   "phase": "Cragstone:running",
+   "t": 79178,
+   "x": 36072,
+   "z": 30691
+  },
+  {
+   "phase": "Cragstone:running",
+   "t": 81181,
+   "x": 36075,
+   "z": 30694
+  },
+  {
+   "phase": "Cragstone:running",
+   "t": 83177,
+   "x": 36071,
+   "z": 30697
+  },
+  {
+   "phase": "Cragstone:ui",
+   "t": 85178,
+   "x": 36069,
+   "z": 30692
+  },
+  {
+   "phase": "Cragstone:ui",
+   "t": 87178,
+   "x": 36069,
+   "z": 30693
+  },
+  {
+   "phase": "Cragstone:ui",
+   "t": 89178,
+   "x": 36069,
+   "z": 30693
+  },
+  {
+   "phase": "Cragstone:ui",
+   "t": 91177,
+   "x": 36069,
+   "z": 30693
+  },
+  {
+   "phase": "Cragstone:combat",
+   "t": 93178,
+   "x": 36069,
+   "z": 30693
+  },
+  {
+   "phase": "Cragstone:combat",
+   "t": 95178,
+   "x": 36069,
+   "z": 30693
+  },
+  {
+   "phase": "Cragstone:combat",
+   "t": 97177,
+   "x": 36069,
+   "z": 30693
+  },
+  {
+   "phase": "Cragstone:combat",
+   "t": 99177,
+   "x": 36069,
+   "z": 30693
+  },
+  {
+   "phase": "Cragstone:combat",
+   "t": 101177,
+   "x": 36069,
+   "z": 30693
+  },
+  {
+   "phase": "Cragstone:combat",
+   "t": 103178,
+   "x": 36069,
+   "z": 30693
+  },
+  {
+   "phase": "Cragstone:combat",
+   "t": 105177,
+   "x": 36069,
+   "z": 30693
+  },
+  {
+   "phase": "Cragstone:idle",
+   "t": 107177,
+   "x": 36069,
+   "z": 30693
+  },
+  {
+   "phase": "Cragstone:idle",
+   "t": 109178,
+   "x": 36069,
+   "z": 30693
+  }
+ ],
+ "longTasks": [
+  {
+   "phase": "Arwic:arrive",
+   "start": 17228,
+   "dur": 152
+  },
+  {
+   "phase": "Arwic:arrive",
+   "start": 17381,
+   "dur": 82
+  },
+  {
+   "phase": "Arwic:arrive",
+   "start": 17765,
+   "dur": 98
+  },
+  {
+   "phase": "Arwic:arrive",
+   "start": 17936,
+   "dur": 54
+  },
+  {
+   "phase": "Arwic:arrive",
+   "start": 18865,
+   "dur": 361
+  },
+  {
+   "phase": "Arwic:arrive",
+   "start": 19523,
+   "dur": 95
+  },
+  {
+   "phase": "Arwic:ui",
+   "start": 38567,
+   "dur": 80
+  },
+  {
+   "phase": "Cragstone:arrive",
+   "start": 63981,
+   "dur": 116
+  },
+  {
+   "phase": "Cragstone:arrive",
+   "start": 64098,
+   "dur": 87
+  },
+  {
+   "phase": "Cragstone:arrive",
+   "start": 64499,
+   "dur": 71
+  },
+  {
+   "phase": "Cragstone:arrive",
+   "start": 65233,
+   "dur": 90
+  }
+ ],
+ "report": [
+  {
+   "phase": "Arwic:arrive",
+   "start": 16674,
+   "dur": 513,
+   "block": 0,
+   "scripts": [
+    "13ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [],
+   "incl": []
+  },
+  {
+   "phase": "Arwic:arrive",
+   "start": 17227,
+   "dur": 236,
+   "block": 184,
+   "scripts": [
+    "152ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "48ms user-callback FrameRequestCallback animate src/main.ts",
+    "31ms user-callback FrameRequestCallback tick src/ui/GameUI.ts"
+   ],
+   "self": [
+    "     3 ms  updateMatrixWorld deps/three.js:7337",
+    "     3 ms  setProgram deps/three.js:42832",
+    "     2 ms  uniform3f :0",
+    "     2 ms  applyMatrix4 deps/three.js:10565",
+    "     2 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49",
+    "     2 ms  (program) :0",
+    "     2 ms  setup deps/three.js:33044",
+    "     1 ms  update src/world/StaticAnimationDriver.ts:53"
+   ],
+   "incl": [
+    "    34 ms  animate src/main.ts:15809",
+    "    33 ms  frameStep src/main.ts:15897",
+    "    21 ms  WebGLRenderer.render deps/three.js:42448",
+    "    21 ms  render src/scene/SceneManager.ts:288",
+    "    10 ms  renderObjects deps/three.js:42692",
+    "    10 ms  renderScene deps/three.js:42612",
+    "     9 ms  WebGLRenderer.renderBufferDirect deps/three.js:42252",
+    "     9 ms  renderer.renderBufferDirect src/scene/WorldMirror.ts:39",
+    "     9 ms  wrapped src/telemetry/MainThreadCost.ts:220",
+    "     6 ms  setProgram deps/three.js:42832",
+    "     6 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49",
+    "     4 ms  projectObject deps/three.js:42552",
+    "     3 ms  updateMatrixWorld deps/three.js:7337",
+    "     3 ms  updateAnimations src/world/ServerObjectManager.ts:2251",
+    "     3 ms  upload deps/three.js:35762",
+    "     3 ms  setup deps/three.js:33044",
+    "     2 ms  uniform3f :0",
+    "     2 ms  setValueV3f deps/three.js:35172"
+   ]
+  },
+  {
+   "phase": "Arwic:arrive",
+   "start": 17754,
+   "dur": 109,
+   "block": 49,
+   "scripts": [
+    "98ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "    61 ms  (idle) :0",
+    "     7 ms  updateMatrixWorld deps/three.js:7337",
+    "     4 ms  updateLod src/terrain/SceneryInstancePool.ts:169",
+    "     3 ms  (program) :0",
+    "     2 ms  executeHooks src/animation/AnimationPlayer.ts:299",
+    "     2 ms  update src/effects/SpellEffects.ts:74",
+    "     2 ms  updateOwn src/scene/HiddenSubtreeMatrixSkip.ts:9",
+    "     2 ms  getFrame src/effects/PhysicsScriptPlayer.ts:34"
+   ],
+   "incl": [
+    "    61 ms  (idle) :0",
+    "    42 ms  frameStep src/main.ts:15897",
+    "    42 ms  animate src/main.ts:15809",
+    "    12 ms  skipDraw src/scene/SceneManager.ts:317",
+    "    10 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49",
+    "     7 ms  updateMatrixWorld deps/three.js:7337",
+    "     6 ms  updateLod src/terrain/SceneryInstancePool.ts:169",
+    "     5 ms  loadSteps src/world/LandblockObjectStreamer.ts:587",
+    "     5 ms  trackedSteps src/world/LandblockObjectStreamer.ts:228",
+    "     5 ms  pump src/world/LandblockLoadScheduler.ts:101",
+    "     5 ms  pump src/world/LandblockObjectStreamer.ts:369",
+    "     5 ms  update src/effects/SpellEffects.ts:74",
+    "     4 ms  updateFurnitureLod src/world/EnvCellRenderer.ts:71",
+    "     4 ms  sync src/world/StaticScriptDriver.ts:81",
+    "     3 ms  placeAnimatedScenery src/world/LandblockObjectStreamer.ts:534",
+    "     3 ms  (program) :0",
+    "     3 ms  ParticleSystem src/effects/ParticleSystem.ts:146",
+    "     3 ms  spawnParticleEffect src/effects/SpellEffects.ts:31"
+   ]
+  },
+  {
+   "phase": "Arwic:arrive",
+   "start": 17936,
+   "dur": 55,
+   "block": 5,
+   "scripts": [
+    "54ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "    32 ms  (idle) :0",
+    "     3 ms  updateMatrixWorld deps/three.js:7337",
+    "     3 ms  applyPartTransforms src/animation/AnimatedEntity.ts:17",
+    "     3 ms  fromArray deps/three.js:6266",
+    "     2 ms  (program) :0",
+    "     1 ms  update src/effects/SpellEffects.ts:74",
+    "     1 ms  updateMatrix deps/three.js:7314",
+    "     1 ms  updateSkyObjectPositions src/effects/SkyboxRenderer.ts:480"
+   ],
+   "incl": [
+    "    32 ms  (idle) :0",
+    "    21 ms  frameStep src/main.ts:15897",
+    "    21 ms  animate src/main.ts:15809",
+    "     6 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49",
+    "     6 ms  skipDraw src/scene/SceneManager.ts:317",
+    "     4 ms  update src/effects/SpellEffects.ts:74",
+    "     4 ms  updateLod src/terrain/SceneryInstancePool.ts:169",
+    "     4 ms  commit src/terrain/SceneryInstancePool.ts:365",
+    "     3 ms  updateMatrixWorld deps/three.js:7337",
+    "     3 ms  applyPartTransforms src/animation/AnimatedEntity.ts:17",
+    "     3 ms  update src/world/StaticAnimationDriver.ts:53",
+    "     3 ms  fromArray deps/three.js:6266",
+    "     2 ms  orientRow src/terrain/SceneryInstancePool.ts:406",
+    "     2 ms  updateFurnitureLod src/world/EnvCellRenderer.ts:71",
+    "     2 ms  updateOwn src/scene/HiddenSubtreeMatrixSkip.ts:9",
+    "     2 ms  (program) :0",
+    "     1 ms  getMatrixAt deps/three.js:14425",
+    "     1 ms  computeBoundingSphere deps/three.js:14378"
+   ]
+  },
+  {
+   "phase": "Arwic:arrive",
+   "start": 18242,
+   "dur": 117,
+   "block": 0,
+   "scripts": [
+    "6ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "8ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "7ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "9ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "    60 ms  (idle) :0",
+    "    11 ms  updateMatrixWorld deps/three.js:7337",
+    "     4 ms  updateOwn src/scene/HiddenSubtreeMatrixSkip.ts:9",
+    "     3 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49",
+    "     3 ms  (program) :0",
+    "     2 ms  get src/scene/HiddenSubtreeMatrixSkip.ts:28",
+    "     2 ms  getFrame src/effects/PhysicsScriptPlayer.ts:34",
+    "     2 ms  copy deps/three.js:5301"
+   ],
+   "incl": [
+    "    60 ms  (idle) :0",
+    "    53 ms  frameStep src/main.ts:15897",
+    "    53 ms  animate src/main.ts:15809",
+    "    21 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49",
+    "    17 ms  skipDraw src/scene/SceneManager.ts:317",
+    "    14 ms  WebGLRenderer.render deps/three.js:42448",
+    "    14 ms  renderSweepPass src/scene/RendererWarmup.ts:559",
+    "    14 ms  tick src/scene/RendererWarmup.ts:324",
+    "    11 ms  updateMatrixWorld deps/three.js:7337",
+    "     8 ms  update src/effects/SpellEffects.ts:74",
+    "     7 ms  renderObject deps/three.js:42706",
+    "     7 ms  renderObjects deps/three.js:42692",
+    "     7 ms  renderScene deps/three.js:42612",
+    "     5 ms  WebGLRenderer.renderBufferDirect deps/three.js:42252",
+    "     5 ms  renderer.renderBufferDirect src/scene/WorldMirror.ts:39",
+    "     5 ms  wrapped src/telemetry/MainThreadCost.ts:220",
+    "     4 ms  getFrame src/effects/PhysicsScriptPlayer.ts:34",
+    "     4 ms  updateOwn src/scene/HiddenSubtreeMatrixSkip.ts:9"
+   ]
+  },
+  {
+   "phase": "Arwic:arrive",
+   "start": 18359,
+   "dur": 128,
+   "block": 0,
+   "scripts": [
+    "13ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "9ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "12ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "23ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "    90 ms  (idle) :0",
+    "     5 ms  updateMatrixWorld deps/three.js:7337",
+    "     4 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49",
+    "     4 ms  (program) :0",
+    "     2 ms  shouldDrawParticles src/effects/ParticleSystem.ts:752",
+    "     2 ms  multiplyMatrices deps/three.js:5617",
+    "     2 ms  applySurfaceCellVisibility src/world/buildingCells.ts:123",
+    "     1 ms  adjustMotion src/animation/MotionManager.ts:317"
+   ],
+   "incl": [
+    "    90 ms  (idle) :0",
+    "    31 ms  animate src/main.ts:15809",
+    "    30 ms  frameStep src/main.ts:15897",
+    "    12 ms  skipDraw src/scene/SceneManager.ts:317",
+    "    11 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49",
+    "     8 ms  update src/effects/SpellEffects.ts:74",
+    "     6 ms  updateMatrixWorld deps/three.js:7337",
+    "     4 ms  (program) :0",
+    "     3 ms  applySurfaceCellVisibility src/world/buildingCells.ts:123",
+    "     3 ms  updateSurfaceCellVisibility src/main.ts:2134",
+    "     3 ms  WebGLRenderer.render deps/three.js:42448",
+    "     3 ms  render src/effects/PortalSpaceRenderer.ts:204",
+    "     3 ms  teleportTick src/ui/GameUI.ts:6137",
+    "     3 ms  tick src/ui/GameUI.ts:6110",
+    "     2 ms  getFrame src/effects/PhysicsScriptPlayer.ts:34",
+    "     2 ms  shouldDrawParticles src/effects/ParticleSystem.ts:752",
+    "     2 ms  multiplyMatrices deps/three.js:5617",
+    "     2 ms  setProgram deps/three.js:42832"
+   ]
+  },
+  {
+   "phase": "Arwic:arrive",
+   "start": 18487,
+   "dur": 133,
+   "block": 0,
+   "scripts": [
+    "8ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "9ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "7ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "6ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "6ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "31ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "    32 ms  toRGBAWithPalette src/file-types/Texture.ts:267",
+    "     8 ms  read src/file-types/Texture.ts:40",
+    "     5 ms  _Object3D deps/three.js:6681",
+    "     4 ms  (anon) src/network/NetWorkerClient.ts:42",
+    "     4 ms  onSessionEvent src/main.ts:14798",
+    "     4 ms  readSectorChainInMemory src/DatDatabase.ts:241",
+    "     3 ms  generateUUID deps/three.js:422",
+    "     3 ms  (garbage collector) :0"
+   ],
+   "incl": [
+    "   110 ms  (anon) src/network/NetWorkerClient.ts:42",
+    "   106 ms  onSessionEvent src/main.ts:14798",
+    "   106 ms  (anon) src/main.ts:15368",
+    "   106 ms  time src/telemetry/MainThreadCost.ts:143",
+    "   106 ms  dispatch src/main.ts:15368",
+    "   106 ms  drain src/dat/streaming/PortalSpaceGate.ts:196",
+    "   106 ms  push src/dat/streaming/PortalSpaceGate.ts:173",
+    "   106 ms  receive src/network/NetWorkerClient.ts:53",
+    "   101 ms  handleDirectMessage src/network/ServerMessageHandler.ts:42",
+    "   101 ms  handleMessage src/network/ServerMessageHandler.ts:35",
+    "    98 ms  handleObjectCreateOrUpdateInner src/main.ts:7298",
+    "    98 ms  handleObjectCreateOrUpdate src/main.ts:7277",
+    "    98 ms  onObjectCreate src/main.ts:7538",
+    "    98 ms  createObject src/world/ServerObjectManager.ts:680",
+    "    96 ms  buildObjectMesh src/world/ServerObjectManager.ts:865",
+    "    87 ms  buildMesh src/world/ServerObjectManager.ts:3064",
+    "    84 ms  createSetupMeshWithOverrides src/models/SetupModelRenderer.ts:72",
+    "    82 ms  buildSetupMesh src/models/SetupModelRenderer.ts:84"
+   ]
+  },
+  {
+   "phase": "Arwic:arrive",
+   "start": 18861,
+   "dur": 365,
+   "block": 311,
+   "scripts": [
+    "359ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "    84 ms  texSubImage2D :0",
+    "    39 ms  updateMatrixWorld deps/three.js:7337",
+    "    23 ms  (idle) :0",
+    "    15 ms  (garbage collector) :0",
+    "    15 ms  (program) :0",
+    "    13 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49",
+    "     8 ms  updateParts src/models/DegradeLod.ts:420",
+    "     8 ms  toRGBAWithPalette src/file-types/Texture.ts:267"
+   ],
+   "incl": [
+    "   281 ms  animate src/main.ts:15809",
+    "   279 ms  frameStep src/main.ts:15897",
+    "   100 ms  initTextures src/scene/RendererWarmup.ts:542",
+    "   100 ms  startCoverWarm src/scene/RendererWarmup.ts:362",
+    "   100 ms  tick src/scene/RendererWarmup.ts:324",
+    "    91 ms  setTexture2D deps/three.js:39003",
+    "    91 ms  WebGLRenderer.initTexture deps/three.js:43422",
+    "    90 ms  uploadTexture deps/three.js:39181",
+    "    84 ms  texSubImage2D :0",
+    "    84 ms  updateTexture deps/three.js:39134",
+    "    63 ms  skipDraw src/scene/SceneManager.ts:317",
+    "    62 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49",
+    "    45 ms  updateMatrixWorld deps/three.js:7337",
+    "    39 ms  updateAnimations src/world/ServerObjectManager.ts:2251",
+    "    25 ms  createMesh src/models/ModelRenderer.ts:51",
+    "    24 ms  update src/effects/SpellEffects.ts:74",
+    "    24 ms  handleDirectMessage src/network/ServerMessageHandler.ts:42",
+    "    24 ms  handleMessage src/network/ServerMessageHandler.ts:35"
+   ]
+  },
+  {
+   "phase": "Arwic:arrive",
+   "start": 19226,
+   "dur": 95,
+   "block": 0,
+   "scripts": [
+    "17ms event-listener Worker.onmessage  src/scene/BackgroundTicker.ts",
+    "12ms event-listener Worker.onmessage  src/scene/BackgroundTicker.ts",
+    "11ms event-listener Worker.onmessage  src/scene/BackgroundTicker.ts",
+    "10ms event-listener Worker.onmessage  src/scene/BackgroundTicker.ts",
+    "11ms event-listener Worker.onmessage  src/scene/BackgroundTicker.ts",
+    "11ms event-listener Worker.onmessage  src/scene/BackgroundTicker.ts",
+    "10ms event-listener Worker.onmessage  src/scene/BackgroundTicker.ts",
+    "9ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "    83 ms  texSubImage2D :0",
+    "     4 ms  getParameters deps/three.js:36479",
+    "     2 ms  traverseVisible deps/three.js:7288",
+    "     1 ms  texStorage2D deps/three.js:38528",
+    "     1 ms  initTexture deps/three.js:39096",
+    "     1 ms  WebGLRenderer.compile deps/three.js:42351",
+    "     1 ms  updateTexture deps/three.js:39134",
+    "     1 ms  uploadTexture deps/three.js:39181"
+   ],
+   "incl": [
+    "    95 ms  startCoverWarm src/scene/RendererWarmup.ts:362",
+    "    95 ms  tick src/scene/RendererWarmup.ts:324",
+    "    95 ms  frameStep src/main.ts:15897",
+    "    95 ms  animate src/main.ts:15809",
+    "    88 ms  setTexture2D deps/three.js:39003",
+    "    88 ms  WebGLRenderer.initTexture deps/three.js:43422",
+    "    88 ms  initTextures src/scene/RendererWarmup.ts:542",
+    "    87 ms  uploadTexture deps/three.js:39181",
+    "    84 ms  updateTexture deps/three.js:39134",
+    "    83 ms  texSubImage2D :0",
+    "     7 ms  WebGLRenderer.compile deps/three.js:42351",
+    "     7 ms  WebGLRenderer.compileAsync deps/three.js:42404",
+    "     4 ms  getParameters deps/three.js:36479",
+    "     4 ms  getProgram deps/three.js:42725",
+    "     4 ms  prepareMaterial deps/three.js:42336",
+    "     4 ms  (anon) deps/three.js:42382",
+    "     4 ms  traverse deps/three.js:7273",
+    "     2 ms  traverseVisible deps/three.js:7288"
+   ]
+  },
+  {
+   "phase": "Arwic:arrive",
+   "start": 19523,
+   "dur": 96,
+   "block": 45,
+   "scripts": [
+    "95ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "    24 ms  updateMatrixWorld deps/three.js:7337",
+    "    10 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49",
+    "     5 ms  (idle) :0",
+    "     4 ms  (program) :0",
+    "     4 ms  rayMayHit src/world/RaycastBroadPhase.ts:7",
+    "     3 ms  determinantAffine deps/three.js:5703",
+    "     3 ms  collectWalkableHeights src/physics/CollisionBSP.ts:391",
+    "     3 ms  multiplyMatrices deps/three.js:5617"
+   ],
+   "incl": [
+    "    84 ms  frameStep src/main.ts:15897",
+    "    44 ms  animate src/main.ts:15809",
+    "    43 ms  (anon) src/main.ts:15802",
+    "    43 ms  worker.onmessage src/scene/BackgroundTicker.ts:36",
+    "    37 ms  skipDraw src/scene/SceneManager.ts:317",
+    "    36 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49",
+    "    27 ms  updateMatrixWorld deps/three.js:7337",
+    "    13 ms  updateAnimations src/world/ServerObjectManager.ts:2251",
+    "    12 ms  update src/effects/ParticleSystem.ts:382",
+    "    12 ms  update src/effects/SpellEffects.ts:74",
+    "     7 ms  update src/world/RemotePhysics.ts:589",
+    "     5 ms  applyPartTransforms src/animation/AnimatedEntity.ts:65",
+    "     5 ms  update src/animation/AnimatedEntity.ts:55",
+    "     5 ms  updateParts src/models/DegradeLod.ts:420",
+    "     5 ms  (idle) :0",
+    "     4 ms  (program) :0",
+    "     4 ms  getFrame src/effects/PhysicsScriptPlayer.ts:34",
+    "     4 ms  readFrame src/effects/ParticleSystem.ts:348"
+   ]
+  },
+  {
+   "phase": "Arwic:ui",
+   "start": 38567,
+   "dur": 101,
+   "block": 48,
+   "scripts": [
+    "80ms event-listener #document.onkeydown  src/main.ts",
+    "16ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "    10 ms  updateMatrixWorld deps/three.js:7337",
+    "    10 ms  projectObject deps/three.js:42552",
+    "     4 ms  intersect deps/three.js:29740",
+    "     4 ms  (program) :0",
+    "     4 ms  bindVertexArray :0",
+    "     4 ms  (idle) :0",
+    "     3 ms  upload deps/three.js:35762",
+    "     3 ms  updateParts src/models/DegradeLod.ts:420"
+   ],
+   "incl": [
+    "    90 ms  frameStep src/main.ts:15897",
+    "    90 ms  animate src/main.ts:15809",
+    "    51 ms  WebGLRenderer.render deps/three.js:42448",
+    "    51 ms  render src/scene/SceneManager.ts:288",
+    "    22 ms  renderScene deps/three.js:42612",
+    "    20 ms  renderObject deps/three.js:42706",
+    "    20 ms  renderObjects deps/three.js:42692",
+    "    19 ms  renderer.renderBufferDirect src/scene/WorldMirror.ts:39",
+    "    19 ms  wrapped src/telemetry/MainThreadCost.ts:220",
+    "    16 ms  WebGLRenderer.renderBufferDirect deps/three.js:42252",
+    "    15 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49",
+    "    13 ms  projectObject deps/three.js:42552",
+    "    12 ms  updateMatrixWorld deps/three.js:7337",
+    "    12 ms  updateAnimations src/world/ServerObjectManager.ts:2251",
+    "    10 ms  setProgram deps/three.js:42832",
+    "     7 ms  hoverWorldAt src/main.ts:3405",
+    "     7 ms  runHoverFind src/main.ts:3401",
+    "     7 ms  update src/effects/ParticleSystem.ts:382"
+   ]
+  },
+  {
+   "phase": "Cragstone:arrive",
+   "start": 63981,
+   "dur": 203,
+   "block": 153,
+   "scripts": [
+    "116ms event-listener Worker.onmessage  src/network/NetWorkerClient.ts",
+    "53ms user-callback FrameRequestCallback animate src/main.ts",
+    "31ms user-callback FrameRequestCallback tick src/ui/GameUI.ts"
+   ],
+   "self": [
+    "    22 ms  (idle) :0",
+    "    15 ms  projectObject deps/three.js:42552",
+    "    11 ms  updateMatrixWorld deps/three.js:7337",
+    "     7 ms  (program) :0",
+    "     6 ms  intersect deps/three.js:29740",
+    "     5 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49",
+    "     5 ms  WebGLRenderer.renderBufferDirect deps/three.js:42252",
+    "     5 ms  updateOwn src/scene/HiddenSubtreeMatrixSkip.ts:9"
+   ],
+   "incl": [
+    "   173 ms  frameStep src/main.ts:15897",
+    "   173 ms  animate src/main.ts:15809",
+    "    95 ms  WebGLRenderer.render deps/three.js:42448",
+    "    95 ms  render src/scene/SceneManager.ts:288",
+    "    41 ms  renderScene deps/three.js:42612",
+    "    40 ms  renderObjects deps/three.js:42692",
+    "    39 ms  renderObject deps/three.js:42706",
+    "    35 ms  renderer.renderBufferDirect src/scene/WorldMirror.ts:39",
+    "    35 ms  wrapped src/telemetry/MainThreadCost.ts:220",
+    "    34 ms  WebGLRenderer.renderBufferDirect deps/three.js:42252",
+    "    27 ms  projectObject deps/three.js:42552",
+    "    24 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49",
+    "    23 ms  setProgram deps/three.js:42832",
+    "    22 ms  updateAnimations src/world/ServerObjectManager.ts:2251",
+    "    22 ms  (idle) :0",
+    "    22 ms  update src/effects/ParticleSystem.ts:382",
+    "    22 ms  update src/effects/SpellEffects.ts:74",
+    "    13 ms  updateMatrixWorld deps/three.js:7337"
+   ]
+  },
+  {
+   "phase": "Cragstone:arrive",
+   "start": 64185,
+   "dur": 57,
+   "block": 0,
+   "scripts": [
+    "12ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "     5 ms  (idle) :0",
+    "     3 ms  projectObject deps/three.js:42552",
+    "     3 ms  updateMatrixWorld deps/three.js:7337",
+    "     3 ms  setProgram deps/three.js:42832",
+    "     2 ms  renderObjects deps/three.js:42692",
+    "     2 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49",
+    "     2 ms  upload deps/three.js:35762",
+    "     1 ms  WebGLRenderer.renderBufferDirect deps/three.js:42252"
+   ],
+   "incl": [
+    "    43 ms  frameStep src/main.ts:15897",
+    "    43 ms  animate src/main.ts:15809",
+    "    24 ms  WebGLRenderer.render deps/three.js:42448",
+    "    24 ms  render src/scene/SceneManager.ts:288",
+    "    11 ms  renderObjects deps/three.js:42692",
+    "    11 ms  renderScene deps/three.js:42612",
+    "     9 ms  WebGLRenderer.renderBufferDirect deps/three.js:42252",
+    "     9 ms  renderer.renderBufferDirect src/scene/WorldMirror.ts:39",
+    "     9 ms  wrapped src/telemetry/MainThreadCost.ts:220",
+    "     9 ms  renderObject deps/three.js:42706",
+    "     8 ms  handleTeleportToPosition src/main.ts:4192",
+    "     8 ms  onUpdatePosition src/main.ts:7570",
+    "     8 ms  wrapped src/world/ObjectBlobGate.ts:15",
+    "     8 ms  handleUpdatePosition src/network/ServerMessageHandler.ts:1701",
+    "     8 ms  handleDirectMessage src/network/ServerMessageHandler.ts:42",
+    "     8 ms  handleMessage src/network/ServerMessageHandler.ts:35",
+    "     8 ms  onSessionEvent src/main.ts:14798",
+    "     8 ms  (anon) src/main.ts:15368"
+   ]
+  },
+  {
+   "phase": "Cragstone:arrive",
+   "start": 64487,
+   "dur": 83,
+   "block": 21,
+   "scripts": [
+    "70ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "    43 ms  (idle) :0",
+    "     6 ms  (program) :0",
+    "     4 ms  updateMatrixWorld deps/three.js:7337",
+    "     3 ms  (garbage collector) :0",
+    "     2 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49",
+    "     2 ms  addSphereObstacle src/world/DungeonCollision.ts:888",
+    "     1 ms  getFrame src/effects/PhysicsScriptPlayer.ts:34",
+    "     1 ms  collectPartObjects src/animation/AnimatedEntity.ts:2"
+   ],
+   "incl": [
+    "    43 ms  (idle) :0",
+    "    30 ms  frameStep src/main.ts:15897",
+    "    30 ms  animate src/main.ts:15809",
+    "    10 ms  loadSteps src/world/LandblockObjectStreamer.ts:587",
+    "    10 ms  trackedSteps src/world/LandblockObjectStreamer.ts:228",
+    "    10 ms  pump src/world/LandblockLoadScheduler.ts:101",
+    "    10 ms  pump src/world/LandblockObjectStreamer.ts:369",
+    "     7 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49",
+    "     7 ms  skipDraw src/scene/SceneManager.ts:317",
+    "     6 ms  (program) :0",
+    "     5 ms  placeAnimatedScenery src/world/LandblockObjectStreamer.ts:534",
+    "     5 ms  (anon) src/world/LandblockObjectStreamer.ts:623",
+    "     5 ms  updateMatrixWorld deps/three.js:7337",
+    "     4 ms  createMesh src/models/ModelRenderer.ts:51",
+    "     3 ms  updateLod src/terrain/SceneryInstancePool.ts:169",
+    "     3 ms  (garbage collector) :0",
+    "     3 ms  buildSetupMesh src/models/SetupModelRenderer.ts:84",
+    "     3 ms  createSetupMeshWithOverrides src/models/SetupModelRenderer.ts:72"
+   ]
+  },
+  {
+   "phase": "Cragstone:arrive",
+   "start": 64969,
+   "dur": 80,
+   "block": 0,
+   "scripts": [],
+   "self": [
+    "    61 ms  (idle) :0",
+    "     4 ms  updateMatrixWorld deps/three.js:7337",
+    "     2 ms  (program) :0",
+    "     2 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49",
+    "     1 ms  traverse deps/three.js:7273",
+    "     1 ms  setValueT1 deps/three.js:35354",
+    "     1 ms  localSequenceStep src/player/LocalSequenceStep.ts:3",
+    "     1 ms  set deps/three.js:2065"
+   ],
+   "incl": [
+    "    61 ms  (idle) :0",
+    "    15 ms  animate src/main.ts:15809",
+    "    14 ms  frameStep src/main.ts:15897",
+    "     6 ms  updateMatrixWorldSkippingHidden src/scene/HiddenSubtreeMatrixSkip.ts:49",
+    "     6 ms  skipDraw src/scene/SceneManager.ts:317",
+    "     4 ms  updateMatrixWorld deps/three.js:7337",
+    "     2 ms  WebGLRenderer.renderBufferDirect deps/three.js:42252",
+    "     2 ms  renderObject deps/three.js:42706",
+    "     2 ms  renderObjects deps/three.js:42692",
+    "     2 ms  renderScene deps/three.js:42612",
+    "     2 ms  WebGLRenderer.render deps/three.js:42448",
+    "     2 ms  render src/effects/PortalSpaceRenderer.ts:204",
+    "     2 ms  teleportTick src/ui/GameUI.ts:6137",
+    "     2 ms  tick src/ui/GameUI.ts:6110",
+    "     2 ms  (program) :0",
+    "     2 ms  applyPartTransforms src/animation/AnimatedEntity.ts:17",
+    "     2 ms  update src/world/StaticAnimationDriver.ts:53",
+    "     1 ms  traverse deps/three.js:7273"
+   ]
+  },
+  {
+   "phase": "Cragstone:arrive",
+   "start": 65221,
+   "dur": 103,
+   "block": 41,
+   "scripts": [
+    "90ms user-callback FrameRequestCallback animate src/main.ts"
+   ],
+   "self": [
+    "    20 ms  toRGBAWithPalette src/file-types/Texture.ts:267",
+    "    11 ms  (idle) :0",
+    "     8 ms  readSectorChainInMemory src/DatDatabase.ts:241",
+    "     5 ms  _Object3D deps/three.js:6681",
+    "     5 ms  read src/file-types/Texture.ts:40",
+    "     4 ms  updateMatrixWorld deps/three.js:7337",
+    "     4 ms  createMesh src/models/ModelRenderer.ts:51",
+    "     3 ms  updateLod src/terrain/SceneryInstancePool.ts:169"
+   ],
+   "incl": [
+    "    65 ms  (anon) src/network/NetWorkerClient.ts:42",
+    "    63 ms  onSessionEvent src/main.ts:14798",
+    "    63 ms  (anon) src/main.ts:15368",
+    "    63 ms  time src/telemetry/MainThreadCost.ts:143",
+    "    63 ms  dispatch src/main.ts:15368",
+    "    63 ms  drain src/dat/streaming/PortalSpaceGate.ts:196",
+    "    63 ms  push src/dat/streaming/PortalSpaceGate.ts:173",
+    "    63 ms  receive src/network/NetWorkerClient.ts:53",
+    "    61 ms  handleDirectMessage src/network/ServerMessageHandler.ts:42",
+    "    61 ms  handleMessage src/network/ServerMessageHandler.ts:35",
+    "    59 ms  handleObjectCreateOrUpdateInner src/main.ts:7298",
+    "    59 ms  handleObjectCreateOrUpdate src/main.ts:7277",
+    "    59 ms  onObjectCreate src/main.ts:7538",
+    "    58 ms  createObject src/world/ServerObjectManager.ts:680",
+    "    55 ms  buildObjectMesh src/world/ServerObjectManager.ts:865",
+    "    53 ms  createMesh src/models/ModelRenderer.ts:51",
+    "    51 ms  buildMesh src/world/ServerObjectManager.ts:3064",
+    "    50 ms  buildSetupMesh src/models/SetupModelRenderer.ts:84"
+   ]
+  }
+ ],
+ "progs": [
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 0,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388608,8519681,srgb,acRetailLighting:sky|acSamplerBias"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 1,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388608,8390657,srgb,acRetailLighting:sky|acSamplerBias"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 2,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388608,8388609,srgb,acRetailLighting:sky|acSamplerBias"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 5,
+   "name": "",
+   "key": "0,1,highp,srgb,false,,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388608,8523777,srgb,onBeforeCompile() {\n  }"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 6,
+   "name": "",
+   "key": "lambert,AC_CULL_NONE,,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388609,8390657,srgb,acRetailLighting:object|acSamplerBias|acParticleAlphaNoCut"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 7,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388608,8521731,srgb,acRetailLighting:landscape|acSamplerBias"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 8,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,uv1,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8392704,8390659,srgb,acRetailLighting:landscape|acSamplerBias"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 9,
+   "name": "",
+   "key": "basic,highp,srgb,false,,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,8521729,srgb,onBeforeCompile() {\n  }"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 10,
+   "name": "",
+   "key": "basic,highp,srgb,false,,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,8521729,srgb,portal-punch-erase"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 11,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388608,8519683,srgb,acRetailLighting:envcell|acSamplerBias|acDetail:environment"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 12,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388609,8519683,srgb,acRetailLighting:cellobject|acSamplerBias"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 13,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388609,8521731,srgb,acRetailLighting:cellobject|acSamplerBias"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 14,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8389121,8390659,srgb,acRetailLighting:object|acSamplerBias"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 15,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8389120,8390659,srgb,acRetailLighting:object|acSamplerBias"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 16,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388609,8519683,srgb,acRetailLighting:object|acSamplerBias"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 17,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388609,8521731,srgb,acRetailLighting:object|acSamplerBias"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 18,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388609,8519683,srgb,acRetailLighting:object|acSamplerBias|acDetail:building"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 19,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388609,8521731,srgb,acRetailLighting:object|acSamplerBias|acDetail:building"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 20,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388609,8388611,srgb,acRetailLighting:object|acSamplerBias"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 21,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388609,8388611,srgb,acRetailLighting:object|acSamplerBias"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 22,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388609,8390659,srgb,acRetailLighting:object|acSamplerBias"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 23,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388609,8519683,srgb,acRetailLighting:cellobject|acSamplerBias"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 24,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388608,8519683,srgb,acRetailLighting:object|acSamplerBias"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 25,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388608,8521731,srgb,acRetailLighting:object|acSamplerBias"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 26,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388608,8521731,srgb,acRetailLighting:object|acSamplerBias"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 27,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388608,8519683,srgb,acRetailLighting:cellobject|acSamplerBias"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 28,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388608,8521731,srgb,acRetailLighting:cellobject|acSamplerBias"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 29,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388608,8521731,srgb,acRetailLighting:envcell|acSamplerBias|acDetail:environment"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 30,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388609,8519683,srgb,acRetailLighting:object|acSamplerBias"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 31,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8389121,8388611,srgb,acRetailLighting:object|acSamplerBias"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 32,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388608,8388611,srgb,acRetailLighting:object|acSamplerBias"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 33,
+   "name": "",
+   "key": "lambert,AC_CULL_NONE,,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388609,8390659,srgb,acRetailLighting:object|acSamplerBias|acParticleAlphaNoCut"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 34,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388609,8521731,srgb,acRetailLighting:cellobject|acSamplerBias"
+  },
+  {
+   "phase": "start",
+   "t": 16677,
+   "op": "+",
+   "id": 35,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388608,8390659,srgb,acRetailLighting:object|acSamplerBias"
+  },
+  {
+   "phase": "Arwic:arrive",
+   "t": 17869.5,
+   "op": "+",
+   "id": 38,
+   "name": "",
+   "key": "lambert,AC_CULL_NONE,,highp,srgb,false,,uv,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8389121,8390659,srgb,acRetailLighting:object|acSamplerBias|acParticleAlphaNoCut"
+  },
+  {
+   "phase": "Arwic:arrive",
+   "t": 19321.69999998808,
+   "op": "+",
+   "id": 39,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388608,8519683,srgb,acRetailLighting:cellobject|acSamplerBias"
+  },
+  {
+   "phase": "Arwic:arrive",
+   "t": 19321.69999998808,
+   "op": "+",
+   "id": 40,
+   "name": "",
+   "key": "lambert,highp,srgb,false,,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388608,8390659,srgb,acRetailLighting:object|acSamplerBias"
+  },
+  {
+   "phase": "Arwic:arrive",
+   "t": 28007.099999964237,
+   "op": "+",
+   "id": 41,
+   "name": "",
+   "key": "lambert,AC_CULL_NONE,,highp,srgb,false,,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,0,,false,0,,0,1,78,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,8388609,8390657,srgb,acRetailLighting:object|acSamplerBias|acParticleAlphaNoCut"
+  }
+ ]
+}

@@ -1,0 +1,1628 @@
+{
+ "tool": "tools/perf-profile-full.ts",
+ "args": [
+  "--yaw",
+  "210",
+  "--idle"
+ ],
+ "profiledMs": 6478,
+ "named": {
+  "syncFromPlayerState": {
+   "selfMsTotal": 8.7,
+   "pctTotal": 0.13,
+   "entries": [
+    {
+     "fn": "syncFromPlayerState  src/ui/GameUI.ts:32802",
+     "selfMs": 8.7
+    }
+   ]
+  },
+  "pickAtScreenPos": {
+   "selfMsTotal": 8.4,
+   "pctTotal": 0.13,
+   "entries": [
+    {
+     "fn": "pickAtScreenPos  src/world/ServerObjectManager.ts:1977",
+     "selfMs": 8.4
+    }
+   ]
+  },
+  "updateMatrixWorld": {
+   "selfMsTotal": 351.5,
+   "pctTotal": 5.43,
+   "entries": [
+    {
+     "fn": "updateMatrixWorld  deps/three.js:7337",
+     "selfMs": 350.9
+    },
+    {
+     "fn": "updateMatrixWorld  src/effects/ObjectLights.ts:46",
+     "selfMs": 0.5
+    }
+   ]
+  }
+ },
+ "secs": 6,
+ "throttle": 1,
+ "yaw": 210,
+ "idle": true,
+ "fps": 59.7,
+ "areas": {
+  "three.js: draw submission": 37,
+  "three.js: scene graph": 16.4,
+  "browser (program)": 9.6,
+  "three.js: other": 6.8,
+  "native": 5.5,
+  "game: scene": 5.2,
+  "game: world": 4.8,
+  "three.js: raycast": 3.5,
+  "idle": 3.1,
+  "game: effects": 2.1,
+  "game: models": 1.5,
+  "game: (root)": 1.1,
+  "game: animation": 1.1,
+  "game: ui": 0.8,
+  "game: terrain": 0.7,
+  "game: @ac/shared": 0.5,
+  "game: telemetry": 0.2,
+  "gc": 0.1,
+  "game: player": 0.1,
+  "game: network": 0,
+  "game: audio": 0,
+  "game: controllers": 0
+ },
+ "top": [
+  {
+   "fn": "(program)  :0",
+   "selfMs": 621.2,
+   "pct": 9.59
+  },
+  {
+   "fn": "projectObject  deps/three.js:42552",
+   "selfMs": 464.2,
+   "pct": 7.17
+  },
+  {
+   "fn": "updateMatrixWorld  deps/three.js:7337",
+   "selfMs": 350.9,
+   "pct": 5.42
+  },
+  {
+   "fn": "setProgram  deps/three.js:42832",
+   "selfMs": 303.4,
+   "pct": 4.68
+  },
+  {
+   "fn": "WebGLRenderer.renderBufferDirect  deps/three.js:42252",
+   "selfMs": 266.5,
+   "pct": 4.11
+  },
+  {
+   "fn": "markUniformsLightsNeedsUpdate  deps/three.js:43058",
+   "selfMs": 250.7,
+   "pct": 3.87
+  },
+  {
+   "fn": "refreshUniformsCommon  deps/three.js:40807",
+   "selfMs": 228.3,
+   "pct": 3.52
+  },
+  {
+   "fn": "(idle)  :0",
+   "selfMs": 199.3,
+   "pct": 3.08
+  },
+  {
+   "fn": "refreshFogUniforms  deps/three.js:40747",
+   "selfMs": 191,
+   "pct": 2.95
+  },
+  {
+   "fn": "setValue  deps/three.js:35697",
+   "selfMs": 180.8,
+   "pct": 2.79
+  },
+  {
+   "fn": "intersect  deps/three.js:29740",
+   "selfMs": 159.2,
+   "pct": 2.46
+  },
+  {
+   "fn": "upload  deps/three.js:35762",
+   "selfMs": 150.8,
+   "pct": 2.33
+  },
+  {
+   "fn": "updateMatrixWorldSkippingHidden  src/scene/HiddenSubtreeMatrixSkip.ts:49",
+   "selfMs": 139.9,
+   "pct": 2.16
+  },
+  {
+   "fn": "multiplyMatrices  deps/three.js:5617",
+   "selfMs": 134,
+   "pct": 2.07
+  },
+  {
+   "fn": "bindVertexArray  :0",
+   "selfMs": 133.5,
+   "pct": 2.06
+  },
+  {
+   "fn": "renderObjects  deps/three.js:42692",
+   "selfMs": 114,
+   "pct": 1.76
+  },
+  {
+   "fn": "setValueV3f  deps/three.js:35172",
+   "selfMs": 106.5,
+   "pct": 1.64
+  },
+  {
+   "fn": "renderer.renderBufferDirect  src/scene/WorldMirror.ts:39",
+   "selfMs": 105.7,
+   "pct": 1.63
+  },
+  {
+   "fn": "update  deps/three.js:32099",
+   "selfMs": 103.8,
+   "pct": 1.6
+  },
+  {
+   "fn": "needsUpdate  deps/three.js:33120",
+   "selfMs": 103,
+   "pct": 1.59
+  },
+  {
+   "fn": "updateParts  src/models/DegradeLod.ts:420",
+   "selfMs": 86.9,
+   "pct": 1.34
+  },
+  {
+   "fn": "setValueV1f  deps/three.js:35152",
+   "selfMs": 78.8,
+   "pct": 1.22
+  },
+  {
+   "fn": "getBindingState  deps/three.js:33073",
+   "selfMs": 75.4,
+   "pct": 1.16
+  },
+  {
+   "fn": "renderScene  deps/three.js:42612",
+   "selfMs": 68.5,
+   "pct": 1.06
+  },
+  {
+   "fn": "raycast  deps/three.js:13738",
+   "selfMs": 65.7,
+   "pct": 1.01
+  },
+  {
+   "fn": "get  deps/three.js:36936",
+   "selfMs": 62.1,
+   "pct": 0.96
+  },
+  {
+   "fn": "applyMatrix4  deps/three.js:10565",
+   "selfMs": 57.1,
+   "pct": 0.88
+  },
+  {
+   "fn": "updateOwn  src/scene/HiddenSubtreeMatrixSkip.ts:9",
+   "selfMs": 54,
+   "pct": 0.83
+  },
+  {
+   "fn": "setup  deps/three.js:33044",
+   "selfMs": 49.5,
+   "pct": 0.76
+  },
+  {
+   "fn": "bindTexture  :0",
+   "selfMs": 48.5,
+   "pct": 0.75
+  },
+  {
+   "fn": "frameStep  src/main.ts:15897",
+   "selfMs": 42.2,
+   "pct": 0.65
+  },
+  {
+   "fn": "sort  deps/three.js:37055",
+   "selfMs": 41.2,
+   "pct": 0.64
+  },
+  {
+   "fn": "update  src/animation/AnimatedEntity.ts:55",
+   "selfMs": 40.4,
+   "pct": 0.62
+  },
+  {
+   "fn": "update  deps/three.js:34878",
+   "selfMs": 36.5,
+   "pct": 0.56
+  },
+  {
+   "fn": "LinearToSRGB  deps/three.js:3573",
+   "selfMs": 36.2,
+   "pct": 0.56
+  },
+  {
+   "fn": "queryBox  src/world/CollisionGrid.ts:53",
+   "selfMs": 35.8,
+   "pct": 0.55
+  },
+  {
+   "fn": "selectLevel  src/terrain/SceneryInstancePool.ts:291",
+   "selfMs": 35.6,
+   "pct": 0.55
+  },
+  {
+   "fn": "onQuaternionChange  deps/three.js:6698",
+   "selfMs": 34.2,
+   "pct": 0.53
+  },
+  {
+   "fn": "rayMayHit  src/world/RaycastBroadPhase.ts:7",
+   "selfMs": 34,
+   "pct": 0.52
+  },
+  {
+   "fn": "update  src/effects/ParticleSystem.ts:382",
+   "selfMs": 30.9,
+   "pct": 0.48
+  },
+  {
+   "fn": "findCellContaining  src/world/DungeonCollision.ts:803",
+   "selfMs": 29.9,
+   "pct": 0.46
+  },
+  {
+   "fn": "setValue  deps/three.js:35754",
+   "selfMs": 27.9,
+   "pct": 0.43
+  },
+  {
+   "fn": "drawElements  :0",
+   "selfMs": 27.9,
+   "pct": 0.43
+  },
+  {
+   "fn": "arraysEqual  deps/three.js:35129",
+   "selfMs": 24,
+   "pct": 0.37
+  },
+  {
+   "fn": "update  deps/three.js:34640",
+   "selfMs": 23.6,
+   "pct": 0.36
+  },
+  {
+   "fn": "applySurfaceCellVisibility  src/world/buildingCells.ts:123",
+   "selfMs": 23.6,
+   "pct": 0.36
+  },
+  {
+   "fn": "updateAnimations  src/world/ServerObjectManager.ts:2251",
+   "selfMs": 21.1,
+   "pct": 0.33
+  },
+  {
+   "fn": "setTexture2D  deps/three.js:39003",
+   "selfMs": 20.6,
+   "pct": 0.32
+  },
+  {
+   "fn": "getFrame  src/effects/PhysicsScriptPlayer.ts:34",
+   "selfMs": 20.5,
+   "pct": 0.32
+  },
+  {
+   "fn": "get  src/scene/HiddenSubtreeMatrixSkip.ts:28",
+   "selfMs": 20.1,
+   "pct": 0.31
+  },
+  {
+   "fn": "update  src/world/StaticAnimationDriver.ts:53",
+   "selfMs": 19.5,
+   "pct": 0.3
+  },
+  {
+   "fn": "uniformMatrix4fv  :0",
+   "selfMs": 19.1,
+   "pct": 0.3
+  },
+  {
+   "fn": "update  src/world/RemotePhysics.ts:589",
+   "selfMs": 19,
+   "pct": 0.29
+  },
+  {
+   "fn": "setValueV4f  deps/three.js:35194",
+   "selfMs": 18.7,
+   "pct": 0.29
+  },
+  {
+   "fn": "setValueM4  deps/three.js:35238",
+   "selfMs": 18.6,
+   "pct": 0.29
+  },
+  {
+   "fn": "collectWalkableHeights  src/physics/CollisionBSP.ts:391",
+   "selfMs": 17.4,
+   "pct": 0.27
+  },
+  {
+   "fn": "getNormalMatrix  deps/three.js:3209",
+   "selfMs": 17,
+   "pct": 0.26
+  },
+  {
+   "fn": "updateFurnitureLod  src/world/EnvCellRenderer.ts:71",
+   "selfMs": 15.3,
+   "pct": 0.24
+  },
+  {
+   "fn": "syncBodyToMesh  src/world/ServerObjectManager.ts:2304",
+   "selfMs": 15.3,
+   "pct": 0.24
+  },
+  {
+   "fn": "uniform3f  :0",
+   "selfMs": 15.2,
+   "pct": 0.23
+  },
+  {
+   "fn": "setFromRotationMatrix  deps/three.js:6427",
+   "selfMs": 14.9,
+   "pct": 0.23
+  },
+  {
+   "fn": "updateInteriorVisibility  src/world/ServerObjectManager.ts:1930",
+   "selfMs": 14.3,
+   "pct": 0.22
+  },
+  {
+   "fn": "bufferSubData  :0",
+   "selfMs": 14.3,
+   "pct": 0.22
+  },
+  {
+   "fn": "update  src/animation/AnimationPlayer.ts:156",
+   "selfMs": 13.7,
+   "pct": 0.21
+  },
+  {
+   "fn": "drawElementsInstanced  :0",
+   "selfMs": 13.7,
+   "pct": 0.21
+  },
+  {
+   "fn": "updateLod  src/terrain/SceneryInstancePool.ts:169",
+   "selfMs": 12.7,
+   "pct": 0.2
+  },
+  {
+   "fn": "update  src/effects/PhysicsScriptPlayer.ts:344",
+   "selfMs": 12.6,
+   "pct": 0.2
+  },
+  {
+   "fn": "uniform4f  :0",
+   "selfMs": 12.1,
+   "pct": 0.19
+  },
+  {
+   "fn": "setup  deps/three.js:37263",
+   "selfMs": 11.9,
+   "pct": 0.18
+  },
+  {
+   "fn": "uniformMatrix3fv  :0",
+   "selfMs": 11.7,
+   "pct": 0.18
+  },
+  {
+   "fn": "WebGLRenderer.render  deps/three.js:42448",
+   "selfMs": 11.5,
+   "pct": 0.18
+  },
+  {
+   "fn": "positionOf  src/effects/ParticleSystem.ts:624",
+   "selfMs": 11.3,
+   "pct": 0.17
+  },
+  {
+   "fn": "painterSortStable  deps/three.js:36961",
+   "selfMs": 10.8,
+   "pct": 0.17
+  },
+  {
+   "fn": "updateMatrix  deps/three.js:7314",
+   "selfMs": 10.8,
+   "pct": 0.17
+  },
+  {
+   "fn": "disable  deps/three.js:38204",
+   "selfMs": 10.4,
+   "pct": 0.16
+  },
+  {
+   "fn": "writeInstances  src/effects/ParticleSystem.ts:775",
+   "selfMs": 10.3,
+   "pct": 0.16
+  },
+  {
+   "fn": "bindTexture  deps/three.js:38455",
+   "selfMs": 10.2,
+   "pct": 0.16
+  },
+  {
+   "fn": "floorCandidates  src/world/DungeonCollision.ts:1874",
+   "selfMs": 9.9,
+   "pct": 0.15
+  },
+  {
+   "fn": "setValueM3  deps/three.js:35224",
+   "selfMs": 9.4,
+   "pct": 0.15
+  },
+  {
+   "fn": "(garbage collector)  :0",
+   "selfMs": 8.8,
+   "pct": 0.14
+  },
+  {
+   "fn": "syncFromPlayerState  src/ui/GameUI.ts:32802",
+   "selfMs": 8.7,
+   "pct": 0.13
+  },
+  {
+   "fn": "resolveMotion  src/world/RemoteMotion.ts:46",
+   "selfMs": 8.7,
+   "pct": 0.13
+  },
+  {
+   "fn": "bindBuffer  :0",
+   "selfMs": 8.6,
+   "pct": 0.13
+  },
+  {
+   "fn": "copyArray  deps/three.js:35136",
+   "selfMs": 8.5,
+   "pct": 0.13
+  },
+  {
+   "fn": "pickAtScreenPos  src/world/ServerObjectManager.ts:1977",
+   "selfMs": 8.4,
+   "pct": 0.13
+  },
+  {
+   "fn": "refreshMaterialUniforms  deps/three.js:40756",
+   "selfMs": 8.2,
+   "pct": 0.13
+  },
+  {
+   "fn": "update  src/ui/VividTargetIndicator.ts:264",
+   "selfMs": 8.2,
+   "pct": 0.13
+  },
+  {
+   "fn": "setMaterial  deps/three.js:38373",
+   "selfMs": 8.2,
+   "pct": 0.13
+  },
+  {
+   "fn": "gateOpen  src/world/buildingCells.ts:102",
+   "selfMs": 8.2,
+   "pct": 0.13
+  },
+  {
+   "fn": "useProgram  :0",
+   "selfMs": 8.2,
+   "pct": 0.13
+  },
+  {
+   "fn": "get  deps/three.js:34633",
+   "selfMs": 8.2,
+   "pct": 0.13
+  },
+  {
+   "fn": "applyMatrix4  deps/three.js:4382",
+   "selfMs": 8.1,
+   "pct": 0.12
+  },
+  {
+   "fn": "hasEventListener  deps/three.js:377",
+   "selfMs": 7.6,
+   "pct": 0.12
+  },
+  {
+   "fn": "updateWorldMatrix  deps/three.js:7365",
+   "selfMs": 7.4,
+   "pct": 0.11
+  },
+  {
+   "fn": "enable  deps/three.js:38198",
+   "selfMs": 7.2,
+   "pct": 0.11
+  },
+  {
+   "fn": "update  src/animation/StepSmoother.ts:26",
+   "selfMs": 7.2,
+   "pct": 0.11
+  },
+  {
+   "fn": "candidates  src/world/RaycastBroadPhase.ts:99",
+   "selfMs": 6.9,
+   "pct": 0.11
+  },
+  {
+   "fn": "getProgram  deps/three.js:42725",
+   "selfMs": 6.8,
+   "pct": 0.1
+  },
+  {
+   "fn": "clearHudTooltip  src/ui/GameUI.ts:33179",
+   "selfMs": 6.6,
+   "pct": 0.1
+  },
+  {
+   "fn": "updateBuffers  src/effects/ParticleSystem.ts:705",
+   "selfMs": 6,
+   "pct": 0.09
+  },
+  {
+   "fn": "updateHUD  src/ui/GameUI.ts:12133",
+   "selfMs": 6,
+   "pct": 0.09
+  },
+  {
+   "fn": "fillRect  :0",
+   "selfMs": 6,
+   "pct": 0.09
+  },
+  {
+   "fn": "useProgram  deps/three.js:38251",
+   "selfMs": 6,
+   "pct": 0.09
+  },
+  {
+   "fn": "setBlending  deps/three.js:38283",
+   "selfMs": 6,
+   "pct": 0.09
+  },
+  {
+   "fn": "update  src/effects/SpellEffects.ts:74",
+   "selfMs": 5.5,
+   "pct": 0.08
+  },
+  {
+   "fn": "setValueT1  deps/three.js:35354",
+   "selfMs": 5,
+   "pct": 0.08
+  },
+  {
+   "fn": "shouldDrawParticles  src/effects/ParticleSystem.ts:752",
+   "selfMs": 5,
+   "pct": 0.08
+  },
+  {
+   "fn": "componentOf  src/world/DungeonCollision.ts:679",
+   "selfMs": 5,
+   "pct": 0.08
+  },
+  {
+   "fn": "setupView  deps/three.js:37461",
+   "selfMs": 4.9,
+   "pct": 0.08
+  },
+  {
+   "fn": "consider  src/effects/DatLightBudget.ts:166",
+   "selfMs": 4.9,
+   "pct": 0.08
+  },
+  {
+   "fn": "wrapped  src/telemetry/MainThreadCost.ts:220",
+   "selfMs": 4.8,
+   "pct": 0.07
+  },
+  {
+   "fn": "updateObjectMaint  src/world/ServerObjectManager.ts:1727",
+   "selfMs": 4.4,
+   "pct": 0.07
+  },
+  {
+   "fn": "decompose  deps/three.js:6105",
+   "selfMs": 4.4,
+   "pct": 0.07
+  },
+  {
+   "fn": "sync  src/world/StaticScriptDriver.ts:81",
+   "selfMs": 4.4,
+   "pct": 0.07
+  },
+  {
+   "fn": "emitterPosition  src/effects/ParticleSystem.ts:736",
+   "selfMs": 4.4,
+   "pct": 0.07
+  },
+  {
+   "fn": "getBoundingClientRect  :0",
+   "selfMs": 4.4,
+   "pct": 0.07
+  },
+  {
+   "fn": "hoverWorldAt  src/main.ts:3405",
+   "selfMs": 4.4,
+   "pct": 0.07
+  },
+  {
+   "fn": "set  src/scene/HiddenSubtreeMatrixSkip.ts:31",
+   "selfMs": 4.4,
+   "pct": 0.07
+  },
+  {
+   "fn": "render  src/scene/SceneManager.ts:288",
+   "selfMs": 4.3,
+   "pct": 0.07
+  },
+  {
+   "fn": "update  src/effects/DatLightBudget.ts:155",
+   "selfMs": 4.3,
+   "pct": 0.07
+  },
+  {
+   "fn": "paint  src/ui/GameUI.ts:11945",
+   "selfMs": 4.3,
+   "pct": 0.07
+  },
+  {
+   "fn": "getParameters  deps/three.js:36479",
+   "selfMs": 4.3,
+   "pct": 0.07
+  },
+  {
+   "fn": "animate  src/main.ts:15809",
+   "selfMs": 4.1,
+   "pct": 0.06
+  },
+  {
+   "fn": "clear  :0",
+   "selfMs": 3.9,
+   "pct": 0.06
+  },
+  {
+   "fn": "traverse  deps/three.js:7273",
+   "selfMs": 3.9,
+   "pct": 0.06
+  },
+  {
+   "fn": "allocateTextureUnit  deps/three.js:38977",
+   "selfMs": 3.8,
+   "pct": 0.06
+  },
+  {
+   "fn": "state.setMaterial  src/scene/WorldMirror.ts:33",
+   "selfMs": 3.8,
+   "pct": 0.06
+  },
+  {
+   "fn": "frame  src/telemetry/WorldReporter.ts:392",
+   "selfMs": 3.8,
+   "pct": 0.06
+  },
+  {
+   "fn": "WebGLProgram.getUniforms  deps/three.js:36348",
+   "selfMs": 3.4,
+   "pct": 0.05
+  },
+  {
+   "fn": "updateWorldCursor  src/main.ts:3378",
+   "selfMs": 3.3,
+   "pct": 0.05
+  },
+  {
+   "fn": "setFromRotationMatrix  deps/three.js:1697",
+   "selfMs": 3.3,
+   "pct": 0.05
+  },
+  {
+   "fn": "setFillers  src/effects/DatLightBudget.ts:248",
+   "selfMs": 3.3,
+   "pct": 0.05
+  },
+  {
+   "fn": "clearRect  :0",
+   "selfMs": 3.2,
+   "pct": 0.05
+  },
+  {
+   "fn": "render  deps/three.js:34709",
+   "selfMs": 3.2,
+   "pct": 0.05
+  },
+  {
+   "fn": "updateSurfaceCellVisibility  src/main.ts:2134",
+   "selfMs": 3.2,
+   "pct": 0.05
+  },
+  {
+   "fn": "setPolygonOffset  deps/three.js:38426",
+   "selfMs": 2.9,
+   "pct": 0.05
+  },
+  {
+   "fn": "enable  :0",
+   "selfMs": 2.8,
+   "pct": 0.04
+  },
+  {
+   "fn": "disable  :0",
+   "selfMs": 2.8,
+   "pct": 0.04
+  },
+  {
+   "fn": "update  deps/three.js:34746",
+   "selfMs": 2.7,
+   "pct": 0.04
+  },
+  {
+   "fn": "renderInstances  deps/three.js:34713",
+   "selfMs": 2.7,
+   "pct": 0.04
+  },
+  {
+   "fn": "requestAnimationFrame  :0",
+   "selfMs": 2.7,
+   "pct": 0.04
+  },
+  {
+   "fn": "updateSkyObjectProperties  src/effects/SkyboxRenderer.ts:1100",
+   "selfMs": 2.7,
+   "pct": 0.04
+  },
+  {
+   "fn": "bindVertexArrayObject  deps/three.js:33067",
+   "selfMs": 2.7,
+   "pct": 0.04
+  },
+  {
+   "fn": "push  deps/three.js:37034",
+   "selfMs": 2.6,
+   "pct": 0.04
+  },
+  {
+   "fn": "updateToolbarUseButtonState  src/ui/GameUI.ts:12389",
+   "selfMs": 2.3,
+   "pct": 0.04
+  },
+  {
+   "fn": "getPropertyValue  :0",
+   "selfMs": 2.2,
+   "pct": 0.03
+  },
+  {
+   "fn": "setGlobalCursor  src/ui/GlobalCursor.ts:17",
+   "selfMs": 2.2,
+   "pct": 0.03
+  },
+  {
+   "fn": "runHoverFind  src/main.ts:3401",
+   "selfMs": 2.2,
+   "pct": 0.03
+  },
+  {
+   "fn": "landCellViewerDistance  src/models/DegradeLod.ts:19",
+   "selfMs": 2.2,
+   "pct": 0.03
+  },
+  {
+   "fn": "setTest  deps/three.js:38072",
+   "selfMs": 2.2,
+   "pct": 0.03
+  },
+  {
+   "fn": "t  :1",
+   "selfMs": 2.2,
+   "pct": 0.03
+  },
+  {
+   "fn": "drawArrays  :0",
+   "selfMs": 2.2,
+   "pct": 0.03
+  },
+  {
+   "fn": "localSequenceStep  src/player/LocalSequenceStep.ts:3",
+   "selfMs": 2.2,
+   "pct": 0.03
+  },
+  {
+   "fn": "getSkillCurrent  src/character/CreatureStats.ts:76",
+   "selfMs": 2.2,
+   "pct": 0.03
+  },
+  {
+   "fn": "updateBuffer  deps/three.js:32050",
+   "selfMs": 2.2,
+   "pct": 0.03
+  },
+  {
+   "fn": "coordinateHalves  src/ui/MapMarkers.ts:66",
+   "selfMs": 2.1,
+   "pct": 0.03
+  },
+  {
+   "fn": "pointInCell  src/world/cellContainment.ts:23",
+   "selfMs": 1.8,
+   "pct": 0.03
+  },
+  {
+   "fn": "scopeFor  src/world/DungeonCollision.ts:540",
+   "selfMs": 1.7,
+   "pct": 0.03
+  },
+  {
+   "fn": "uniform1f  :0",
+   "selfMs": 1.7,
+   "pct": 0.03
+  },
+  {
+   "fn": "(anon)  src/world/DungeonCollision.ts:1842",
+   "selfMs": 1.7,
+   "pct": 0.03
+  },
+  {
+   "fn": "pointInsideCellBsp  src/world/cellContainment.ts:13",
+   "selfMs": 1.7,
+   "pct": 0.03
+  },
+  {
+   "fn": "reversePainterSortStable  deps/three.js:36976",
+   "selfMs": 1.7,
+   "pct": 0.03
+  },
+  {
+   "fn": "get alphaTest  deps/three.js:12271",
+   "selfMs": 1.7,
+   "pct": 0.03
+  },
+  {
+   "fn": "combineFrame  src/animation/SequenceFrame.ts:29",
+   "selfMs": 1.7,
+   "pct": 0.03
+  },
+  {
+   "fn": "selectionNow  src/main.ts:2342",
+   "selfMs": 1.7,
+   "pct": 0.03
+  },
+  {
+   "fn": "intersectRenderMeshes  src/world/DungeonCollision.ts:1025",
+   "selfMs": 1.7,
+   "pct": 0.03
+  },
+  {
+   "fn": "raycast  deps/three.js:14443",
+   "selfMs": 1.6,
+   "pct": 0.03
+  },
+  {
+   "fn": "sync  src/effects/ObjectLights.ts:23",
+   "selfMs": 1.6,
+   "pct": 0.03
+  },
+  {
+   "fn": "setPartTranslucency  src/models/ObjectTranslucency.ts:53",
+   "selfMs": 1.6,
+   "pct": 0.03
+  },
+  {
+   "fn": "updateVividTargetIndicator  src/main.ts:4650",
+   "selfMs": 1.6,
+   "pct": 0.03
+  },
+  {
+   "fn": "setFromCamera  deps/three.js:29650",
+   "selfMs": 1.6,
+   "pct": 0.03
+  },
+  {
+   "fn": "inCell  src/effects/PhysicsScriptPlayer.ts:44",
+   "selfMs": 1.6,
+   "pct": 0.03
+  },
+  {
+   "fn": "playerInReadyPosition  src/controllers/CombatModeChange.ts:12",
+   "selfMs": 1.6,
+   "pct": 0.03
+  },
+  {
+   "fn": "getProgramCacheKey  deps/three.js:36704",
+   "selfMs": 1.6,
+   "pct": 0.03
+  },
+  {
+   "fn": "getImageData  :0",
+   "selfMs": 1.6,
+   "pct": 0.03
+  },
+  {
+   "fn": "pump  src/world/LandblockLoadScheduler.ts:101",
+   "selfMs": 1.6,
+   "pct": 0.03
+  },
+  {
+   "fn": "get  deps/three.js:32087",
+   "selfMs": 1.6,
+   "pct": 0.03
+  },
+  {
+   "fn": "get health  src/player/PlayerState.ts:357",
+   "selfMs": 1.6,
+   "pct": 0.03
+  },
+  {
+   "fn": "applyMatrix4  deps/three.js:2349",
+   "selfMs": 1.6,
+   "pct": 0.02
+  },
+  {
+   "fn": "makeBasis  deps/three.js:5392",
+   "selfMs": 1.6,
+   "pct": 0.02
+  },
+  {
+   "fn": "now  :0",
+   "selfMs": 1.6,
+   "pct": 0.02
+  },
+  {
+   "fn": "pushLight  deps/three.js:37535",
+   "selfMs": 1.5,
+   "pct": 0.02
+  },
+  {
+   "fn": "updateBuildingShells  src/world/LandblockObjectStreamer.ts:204",
+   "selfMs": 1.3,
+   "pct": 0.02
+  },
+  {
+   "fn": "mark  src/telemetry/MainThreadCost.ts:83",
+   "selfMs": 1.2,
+   "pct": 0.02
+  },
+  {
+   "fn": "set  deps/three.js:6389",
+   "selfMs": 1.2,
+   "pct": 0.02
+  },
+  {
+   "fn": "getRGB  deps/three.js:8389",
+   "selfMs": 1.2,
+   "pct": 0.02
+  },
+  {
+   "fn": "shadowCastingAndTexturingLightsFirst  deps/three.js:37210",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "get outputColorSpace  deps/three.js:43463",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "inverseRotate  src/world/cellContainment.ts:2",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "tick  src/models/DegradeLod.ts:131",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "frozenChain  src/world/RaycastBroadPhase.ts:141",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "stepContact  src/physics/TerrainCollision.ts:234",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "updateSkyObjectPositions  src/effects/SkyboxRenderer.ts:480",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "update  src/animation/CharacterAnimController.ts:484",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "(anon)  src/world/RaycastBroadPhase.ts:132",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "getElementById  :0",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "setFromEuler  deps/three.js:1622",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "update  src/network/MovementSync.ts:277",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "get statMods  src/player/PlayerState.ts:285",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "build  src/world/RaycastBroadPhase.ts:53",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "syncSelectedObjectRange  src/main.ts:5676",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "selectDegradeLevel  src/models/DegradeLod.ts:38",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "skyObjectFrame  src/effects/SkyboxRenderer.ts:118",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "updatePhysicsInternal  src/world/RemotePhysics.ts:778",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "getAttributeCurrent  src/character/CreatureStats.ts:49",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "(anon)  src/character/CreatureStats.ts:78",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "spawnParticle  src/effects/ParticleSystem.ts:518",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "set  deps/three.js:2065",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "scaleBlipColor  src/ui/RadarBlips.ts:233",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "getUniformList  deps/three.js:42794",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "activeTexture  :0",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "debuff  src/magic/EnchantmentManager.ts:239",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "framesEqual  src/network/MovementSync.ts:28",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "forwardCommand  src/animation/CharacterAnimController.ts:392",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "getWorldPosition  deps/three.js:7207",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "getMaxValue  src/character/VitalSystem.ts:127",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "billboardRotation  src/models/DegradeLod.ts:198",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "portalUseCheck  src/main.ts:2759",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "drawRadar  src/ui/GameUI.ts:11915",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "appliedMotionState  src/world/ServerObjectManager.ts:2455",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "inLandCell  src/effects/PhysicsScriptPlayer.ts:53",
+   "selfMs": 1.1,
+   "pct": 0.02
+  },
+  {
+   "fn": "getHeightAt  src/physics/TerrainCollision.ts:35",
+   "selfMs": 1,
+   "pct": 0.02
+  },
+  {
+   "fn": "get currentStyleId  src/animation/MotionManager.ts:98",
+   "selfMs": 1,
+   "pct": 0.02
+  },
+  {
+   "fn": "setLength  deps/three.js:2610",
+   "selfMs": 1,
+   "pct": 0.02
+  },
+  {
+   "fn": "updateSkyMotion  src/effects/SkyboxRenderer.ts:1166",
+   "selfMs": 1,
+   "pct": 0.02
+  },
+  {
+   "fn": "safe  src/telemetry/WorldReporter.ts:149",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "setFlipSided  deps/three.js:38393",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "initialSlopeContact  src/player/SteepSlide.ts:32",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "objectCellLoaded  src/main.ts:2822",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "walk  src/models/ObjectTranslucency.ts:29",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "crossVectors  deps/three.js:2661",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "setFunc  deps/three.js:38006",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "setMode  deps/three.js:34701",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "computeBoundingSphere  deps/three.js:14378",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "updateViewPitch  src/scene/CameraController.ts:1488",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "_onChangeCallback  deps/three.js:2035",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "(anon)  src/audio/AmbientSoundManager.ts:261",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "get holdsServerSubstate  src/animation/CharacterAnimController.ts:119",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "(anon)  src/character/SkillSystem.ts:66",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "get isRunning  src/scene/CameraController.ts:1577",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "set  deps/three.js:8076",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "get substateHead  src/scene/CameraController.ts:1525",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "clock  src/telemetry/MainThreadCost.ts:58",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "updateSkyFrame  src/effects/SkyboxRenderer.ts:1092",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "update  src/scene/NavLines.ts:69",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "sampleGradient  src/physics/TerrainCollision.ts:113",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "addEventListener  deps/three.js:360",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "contactPlane  src/world/RemotePhysics.ts:741",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "get isFirstPerson  src/scene/CameraController.ts:451",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "airborneReferenceY  src/world/fallPhysics.ts:27",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "getTriangleNormalAt  src/physics/TerrainCollision.ts:97",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "getFloorHeight  src/world/DungeonCollision.ts:1635",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "get turnFirst  src/scene/CameraController.ts:1562",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "update  src/audio/AmbientSoundManager.ts:212",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "cellWaterTypeAt  src/physics/WaterMap.ts:62",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "setUvTransform  deps/three.js:3243",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "push  src/scene/RetailCamera.ts:147",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "updateLocalStepLag  src/animation/StepSmoother.ts:58",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "resolveAnchorSoundTable  src/audio/RetailSound.ts:38",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "setIndex  deps/three.js:34705",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "stencilMask  :0",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "update  src/scene/CameraController.ts:1327",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "(anon)  src/character/VitalSystem.ts:132",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "cornersAt  src/physics/WaterMap.ts:47",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "programsCreated  src/main.ts:1695",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "update  src/scene/RetailCameraRig.ts:42",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "deferredLogOffTick  src/main.ts:10547",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "gameTick  src/GameLoop.ts:58",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "blendFuncSeparate  :0",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "distanceSqToPoint  deps/three.js:13218",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "applySequencePhysics  src/animation/SequenceFrame.ts:47",
+   "selfMs": 0.6,
+   "pct": 0.01
+  },
+  {
+   "fn": "selfHitUnderRay  src/world/PickOcclusion.ts:12",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "WebGLProgram.getAttributes  deps/three.js:36355",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "setClear  deps/three.js:33001",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "hasDatSky  src/effects/SkyboxRenderer.ts:712",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "tick  src/telemetry/RefusalReporter.ts:249",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "beginFrame  src/ui/RadarBlips.ts:113",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "sample  src/main.ts:4032",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "globalToLocal  src/world/DungeonCollision.ts:43",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "terrainHeight  src/main.ts:2239",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "getCompassDirection  src/ui/HUD.ts:194",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "update  src/GameLoop.ts:48",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "unproject  deps/three.js:2392",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "setRGB  deps/three.js:8127",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "getAttribute  :0",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "drawPosition  src/world/RemotePhysics.ts:397",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "getBackground  deps/three.js:32884",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "replaceChildren  :0",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "ensureStyle  src/ui/GlobalCursor.ts:10",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "bodyScope  src/world/DungeonCollision.ts:513",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "mapCoordsOfCell  src/ui/MapMarkers.ts:33",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "stepMotion  src/animation/AnimationPlayer.ts:285",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "acQuatToThree  src/world/MissilePhysics.ts:151",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "sequencePhysicsFor  src/world/RemoteMotion.ts:70",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "materialNeedsLights  deps/three.js:43072",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "setOp  deps/three.js:38095",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "compose  deps/three.js:6066",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "seqWithValue  deps/three.js:35770",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "depthMask  :0",
+   "selfMs": 0.5,
+   "pct": 0.01
+  },
+  {
+   "fn": "stepDownContact  src/world/DungeonCollision.ts:1717",
+   "selfMs": 0.5,
+   "pct": 0.01
+  }
+ ],
+ "heapMB": {
+  "used": 245,
+  "total": 304,
+  "backingStore": 1463
+ },
+ "processes": [
+  {
+   "pid": 33264,
+   "type": "renderer",
+   "rssMB": 2169
+  },
+  {
+   "pid": 41092,
+   "type": "browser",
+   "rssMB": 1350
+  },
+  {
+   "pid": 13120,
+   "type": "gpu-process",
+   "rssMB": 264
+  },
+  {
+   "pid": 31248,
+   "type": "utility",
+   "rssMB": 89
+  },
+  {
+   "pid": 36792,
+   "type": "renderer",
+   "rssMB": 31
+  },
+  {
+   "pid": 7688,
+   "type": "utility",
+   "rssMB": 23
+  },
+  {
+   "pid": 22232,
+   "type": "utility",
+   "rssMB": 21
+  },
+  {
+   "pid": 34888,
+   "type": "crashpad-handler",
+   "rssMB": 10
+  },
+  {
+   "pid": 20472,
+   "type": "crashpad-handler",
+   "rssMB": 9
+  }
+ ]
+}

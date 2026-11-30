@@ -1,0 +1,140 @@
+{
+ "secs": 6,
+ "throttle": 1,
+ "yaw": 210,
+ "idle": true,
+ "fps": 58,
+ "areas": {
+  "three.js: draw submission": 35.1,
+  "three.js: scene graph": 18,
+  "browser (program)": 9.7,
+  "three.js: other": 7.6,
+  "native": 5.7,
+  "game: world": 5.1,
+  "game: scene": 4.9,
+  "three.js: raycast": 3.7,
+  "idle": 3.1,
+  "game: effects": 1.9,
+  "game: animation": 1.2,
+  "game: (root)": 1,
+  "game: models": 0.8,
+  "game: terrain": 0.7,
+  "game: ui": 0.7,
+  "game: @ac/shared": 0.4,
+  "game: telemetry": 0.2,
+  "gc": 0.1,
+  "game: player": 0.1,
+  "game: network": 0,
+  "game: controllers": 0,
+  "game: audio": 0,
+  "game: @ac/dat-parser": 0
+ },
+ "top": [
+  {
+   "fn": "(program)  :0",
+   "pct": 9.7
+  },
+  {
+   "fn": "projectObject  deps/three.js:42552",
+   "pct": 8
+  },
+  {
+   "fn": "updateMatrixWorld  deps/three.js:7337",
+   "pct": 6
+  },
+  {
+   "fn": "setProgram  deps/three.js:42832",
+   "pct": 4.7
+  },
+  {
+   "fn": "WebGLRenderer.renderBufferDirect  deps/three.js:42252",
+   "pct": 3.7
+  },
+  {
+   "fn": "markUniformsLightsNeedsUpdate  deps/three.js:43058",
+   "pct": 3.7
+  },
+  {
+   "fn": "refreshUniformsCommon  deps/three.js:40807",
+   "pct": 3.2
+  },
+  {
+   "fn": "(idle)  :0",
+   "pct": 3.1
+  },
+  {
+   "fn": "refreshFogUniforms  deps/three.js:40747",
+   "pct": 2.4
+  },
+  {
+   "fn": "upload  deps/three.js:35762",
+   "pct": 2.4
+  },
+  {
+   "fn": "intersect  deps/three.js:29740",
+   "pct": 2.4
+  },
+  {
+   "fn": "bindVertexArray  :0",
+   "pct": 2.3
+  },
+  {
+   "fn": "updateMatrixWorldSkippingHidden  src/scene/HiddenSubtreeMatrixSkip.ts:49",
+   "pct": 2.1
+  },
+  {
+   "fn": "setValue  deps/three.js:35697",
+   "pct": 2.1
+  },
+  {
+   "fn": "multiplyMatrices  deps/three.js:5617",
+   "pct": 2.1
+  },
+  {
+   "fn": "renderObjects  deps/three.js:42692",
+   "pct": 1.9
+  },
+  {
+   "fn": "needsUpdate  deps/three.js:33120",
+   "pct": 1.7
+  },
+  {
+   "fn": "setValueV3f  deps/three.js:35172",
+   "pct": 1.6
+  },
+  {
+   "fn": "getBindingState  deps/three.js:33073",
+   "pct": 1.5
+  },
+  {
+   "fn": "renderer.renderBufferDirect  src/scene/WorldMirror.ts:39",
+   "pct": 1.4
+  },
+  {
+   "fn": "raycast  deps/three.js:13738",
+   "pct": 1.3
+  },
+  {
+   "fn": "update  deps/three.js:32099",
+   "pct": 1.2
+  },
+  {
+   "fn": "setValueV1f  deps/three.js:35152",
+   "pct": 1.2
+  },
+  {
+   "fn": "renderScene  deps/three.js:42612",
+   "pct": 1.2
+  },
+  {
+   "fn": "get  deps/three.js:36936",
+   "pct": 1.1
+  }
+ ],
+ "heapMB": {
+  "used": 239,
+  "total": 305,
+  "backingStore": 1470
+ },
+ "processes": []
+}

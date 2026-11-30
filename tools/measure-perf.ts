@@ -110,7 +110,7 @@ import {
   type PerfThrottledPass, type PerfWorkStats, type RatchetVerdict,
 } from './perf-ratchet-lib.js';
 import { FRAME_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.js';
-import { PROBE_CHARGEN_REOPEN_JS } from './lib/game-session.js';
+import { MUTE_ARGS, PROBE_CHARGEN_REOPEN_JS } from './lib/game-session.js';
 import { DRAW_CENSUS_SRC, SCENE_CENSUS_SRC, type DrawCensus, type SceneCensus } from './lib/scene-census.js';
 
 const __dir = dirname(fileURLToPath(import.meta.url));
@@ -621,12 +621,12 @@ async function main() {
     console.log('[perf] keep the game tab visible/frontmost — hidden tabs throttle rAF');
   } else {
     browser = await chromium.launch(GPU
-      ? { headless: true, channel: 'chromium', args: ['--ignore-gpu-blocklist'] }
+      ? { headless: true, channel: 'chromium', args: ['--ignore-gpu-blocklist', ...MUTE_ARGS] }
       : {
         headless: !HEADED,
         // Software-WebGL opt-in is for headless containers only: a real-GPU
         // headed run must fail loudly rather than fall back to SwiftShader.
-        args: HEADED ? [] : ['--enable-unsafe-swiftshader'],
+        args: HEADED ? [...MUTE_ARGS] : ['--enable-unsafe-swiftshader', ...MUTE_ARGS],
         ...(existsSync(REMOTE_CHROMIUM) && !HEADED ? { executablePath: REMOTE_CHROMIUM } : {}),
       });
     if (GPU) {

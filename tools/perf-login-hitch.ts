@@ -1,0 +1,122 @@
+/**
+ * perf-login-hitch - long frames during the FIRST login (the "In Portal Space" tunnel
+ * the client shows while entering the world), attributed to code. tools/hitch-probe.ts
+ * starts its CPU profile only after enterWorld() has returned, so it never sees the
+ * first login; this tool installs the observers before the page loads and starts the
+ * profile right after the page's first navigation.
+ *
+ * Per frame it records the game's portal-space state (gameUI.portalSpaceState /
+ * portalSpaceCovering / worldHiddenByPortalSpace). The record at a tick holds the state
+ * AFTER that tick's frame work, so a long frame is tagged with the state BEFORE it (last
+ * record at or before its start) and AFTER it (first record at or after its end):
+ * tunnel = before || after, and transition = in / out / inside / none (tagLongFrame in
+ * tools/lib/perf-measure-lib.ts). A frame that starts the tunnel is an "in" frame.
+ * Refuses --attach (unmuted) and any non-local target (exit 2; AC_ALLOW_REMOTE=1 overrides).
+ * Long frames = Long Animation Frames >= --min-ms (default 50) and rAF deltas >= --min-ms.
+ * Attribution = CPU-profile self / inclusive time inside each LoAF window (same method as
+ * hitch-probe's attribute()).
+ *
+ * Usage: npx tsx tools/perf-login-hitch.ts [--gpu] [--throttle N] [--min-ms 50] [--tag name]
+ * Writes verification/perf/login-hitch-<utc>[-tag].json. Local stack only; AC_ACCOUNT default testacjs.
+ */
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { REPO, gameUrl, openSession, sessionArgs, waitForWorld } from './lib/game-session.ts';
+import { profileArea } from './lib/profile-area.ts';
+import { assertLocalTarget, refuseAttach, tagLongFrame, type StateRecord } from './lib/perf-measure-lib.ts';
+
+const args = process.argv.slice(2);
+const arg = (n: string) => { const i = args.indexOf(`--${n}`); return i > -1 ? args[i + 1] : undefined; };
+const MIN_MS = Number(arg('min-ms') ?? 50);
+const THROTTLE = Number(arg('throttle') ?? 1);
+const TAG = arg('tag');
+refuseAttach('perf-login-hitch', args);
+const sess = sessionArgs(args);
+const TARGET_URL = gameUrl({ cb: 'loginhitch' });
+assertLocalTarget('perf-login-hitch', TARGET_URL);
+
+const INIT = `(() => {
+  window.__loaf = []; window.__fr = []; window.__lt = [];
+  new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__loaf.push({ start: e.startTime, dur: e.duration, block: e.blockingDuration,
+    scripts: (e.scripts || []).map((s) => ({ inv: s.invoker, type: s.invokerType, fn: s.sourceFunctionName, url: (s.sourceURL || '').replace(/^.*\\/(src|deps)\\//, '$1/').replace(/\\?.*$/, ''), dur: s.duration })) }); })
+    .observe({ type: 'long-animation-frame', buffered: true });
+  new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__lt.push({ start: e.startTime, dur: e.duration }); }).observe({ type: 'longtask', buffered: true });
+  let last = -1;
+  requestAnimationFrame(function tick(t) {
+    const ui = window.__ac && window.__ac.gameUI;
+    const st = ui ? ui.portalSpaceState : null;
+    if (last >= 0) window.__fr.push({ t, d: t - last, st, cover: ui ? !!ui.portalSpaceCovering : null, hid: ui ? !!ui.worldHiddenByPortalSpace : null });
+    last = t; requestAnimationFrame(tick);
+  });
+})()`;
+
+const { browser, page } = await openSession({ gpu: sess.gpu, attach: sess.attach, timeoutMs: 420000, initScript: INIT });
+let navs = 0;
+page.on('framenavigated', (f) => { if (f === page.mainFrame()) navs++; });
+const cdp = await page.context().newCDPSession(page);
+await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded' });
+await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 500 });
+const t0Page = await page.evaluate('performance.now()') as number;
+await cdp.send('Profiler.start');
+const t1Page = await page.evaluate('performance.now()') as number;
+if (THROTTLE > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: THROTTLE });
+const navsAtStart = navs;
+const entered = await waitForWorld(page, { reloadEveryMs: 0, timeoutMs: 360_000 });
+await page.waitForTimeout(8000);
+if (THROTTLE > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+type PN = { id: number; children?: number[]; callFrame: { functionName: string; url: string; lineNumber: number } };
+const { profile } = await cdp.send('Profiler.stop') as { profile: { nodes: PN[]; samples: number[]; timeDeltas: number[] } };
+const loaf = await page.evaluate('window.__loaf') as Array<{ start: number; dur: number; block: number; scripts: Array<{ inv: string; type: string; fn: string; url: string; dur: number }> }>;
+const fr = await page.evaluate('window.__fr') as Array<{ t: number; d: number; st: unknown; cover: boolean | null; hid: boolean | null }>;
+const lt = await page.evaluate('window.__lt') as Array<{ start: number; dur: number }>;
+const endT = await page.evaluate('performance.now()') as number;
+await browser.close();
+
+const parent = new Map<number, number>();
+for (const n of profile.nodes) for (const c of n.children ?? []) parent.set(c, n.id);
+const byId = new Map(profile.nodes.map((n) => [n.id, n]));
+const label = (id: number) => { const f = byId.get(id)!.callFrame; return `${f.functionName || '(anon)'} ${f.url.replace(/^.*\/(src|deps)\//, '$1/').replace(/\?.*$/, '')}:${f.lineNumber + 1}`; };
+const pageAt0 = (t0Page + t1Page) / 2;
+const times: number[] = []; let acc = 0;
+for (const d of profile.timeDeltas) { acc += d; times.push(pageAt0 + acc / 1000); }
+const sampleMs = (i: number) => (profile.timeDeltas[i + 1] ?? 500) / 1000;
+function attribute(start: number, dur: number) {
+  const incl = new Map<string, number>(); const self = new Map<string, number>(); const area = new Map<string, number>();
+  for (let i = 0; i < profile.samples.length; i++) {
+    const t = times[i]; if (t < start || t > start + dur) continue;
+    const dt = sampleMs(i); const leaf = profile.samples[i];
+    self.set(label(leaf), (self.get(label(leaf)) ?? 0) + dt);
+    const a = profileArea(byId.get(leaf)!.callFrame); area.set(a, (area.get(a) ?? 0) + dt);
+    const seen = new Set<string>();
+    for (let id: number | undefined = leaf; id !== undefined; id = parent.get(id)) { const l = label(id); if (seen.has(l)) continue; seen.add(l); incl.set(l, (incl.get(l) ?? 0) + dt); }
+  }
+  const top = (m: Map<string, number>, n: number) => [...m.entries()].filter(([k]) => !/^\(root\)|^\(program\)|^\(idle\)/.test(k)).sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => `${v.toFixed(0)} ms  ${k}`);
+  return { self: top(self, 8), incl: top(incl, 14), area: Object.fromEntries([...area.entries()].sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, Math.round(v)])) };
+}
+const tunnelOf = (f: { st: unknown; cover: boolean | null; hid: boolean | null }) => (f.st !== null && f.st !== 0 && f.st !== 'off' && f.st !== 'Off') || f.cover === true || f.hid === true;
+/** Per-tick state records: the record at tick t holds the state after the frame that ended at t (pure pairing in tools/lib/perf-measure-lib.ts). */
+const records: StateRecord[] = fr.map((f) => ({ t: f.t, tunnel: tunnelOf(f) }));
+const stateSeq: Array<{ t: number; st: unknown; cover: boolean | null; hid: boolean | null }> = [];
+for (const f of fr) { const l = stateSeq[stateSeq.length - 1]; if (!l || l.st !== f.st || l.cover !== f.cover || l.hid !== f.hid) stateSeq.push({ t: Math.round(f.t), st: f.st, cover: f.cover, hid: f.hid }); }
+
+const longLoaf = loaf.filter((e) => e.dur >= MIN_MS).map((e) => ({
+  start: Math.round(e.start), dur: Math.round(e.dur), block: Math.round(e.block),
+  ...tagLongFrame(records, e.start, e.start + e.dur),
+  scripts: e.scripts.filter((s) => s.dur > 5).map((s) => `${Math.round(s.dur)}ms ${s.type} ${s.inv} ${s.fn} ${s.url}`),
+  ...attribute(e.start, e.dur),
+}));
+const longRaf = fr.filter((f) => f.d >= MIN_MS).map((f) => ({ t: Math.round(f.t), d: Math.round(f.d), ...tagLongFrame(records, f.t - f.d, f.t), st: f.st, cover: f.cover, hid: f.hid }));
+const summary = (rows: Array<{ tunnel: boolean; transition: string }>) => ({ n: rows.length, tunnel: rows.filter((r) => r.tunnel).length, other: rows.filter((r) => !r.tunnel).length, in: rows.filter((r) => r.transition === 'in').length, out: rows.filter((r) => r.transition === 'out').length, inside: rows.filter((r) => r.transition === 'inside').length });
+const out = {
+  tool: 'tools/perf-login-hitch.ts', args, throttle: THROTTLE, minMs: MIN_MS, gpu: sess.gpu, entered, navigationsAfterProfilerStart: navs - navsAtStart,
+  windowMs: Math.round(endT - t0Page), tunnelFrames: records.filter((r) => r.tunnel).length, totalFrames: fr.length,
+  loafSummary: summary(longLoaf), rafSummary: summary(longRaf),
+  worstLoafMs: Math.max(0, ...longLoaf.map((e) => e.dur)), worstRafMs: Math.max(0, ...longRaf.map((e) => e.d)),
+  longTasksGE100: lt.filter((e) => e.dur >= 100).length,
+  stateSequence: stateSeq, longLoaf, longRaf,
+};
+console.log(JSON.stringify({ ...out, stateSequence: out.stateSequence.slice(0, 20), longLoaf: out.longLoaf.map((e) => ({ ...e, incl: e.incl.slice(0, 5) })) }, null, 1));
+mkdirSync(resolve(REPO, 'verification/perf'), { recursive: true });
+const file = resolve(REPO, `verification/perf/login-hitch-${new Date().toISOString().replace(/[:.]/g, '-')}${TAG ? '-' + TAG : ''}.json`);
+writeFileSync(file, JSON.stringify(out, null, 1) + '\n');
+console.log('wrote', file);
