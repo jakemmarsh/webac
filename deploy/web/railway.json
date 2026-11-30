@@ -8,6 +8,8 @@
       "services/**",
       "deploy/web/**",
       "tools/lib/vite-head-from-stat.ts",
+      "tools/lib/vite-no-reload.ts",
+      "tools/lib/edition-html.mjs",
       "vite.config.ts",
       "package.json",
       "package-lock.json",

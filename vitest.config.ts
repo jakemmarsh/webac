@@ -1,6 +1,7 @@
 import { configDefaults, defineConfig } from 'vitest/config';
 import { cpus } from 'os';
 import { resolve } from 'path';
+import { publicTreeExcludes } from './tests/_harness/dreamweave-public-tree';
 
 /**
  * Memory budget (2026-09-30: eight concurrent full runs crashed a 36 GB Mac).
@@ -30,7 +31,7 @@ export default defineConfig({
     include: ['tests/**/*.ts', '**/*.{test,spec}.?(c|m)[jt]s?(x)'],
     // tests/_harness/ holds shared helpers imported BY tests (e.g. the
     // happy-dom loader) — never collect them as test files.
-    exclude: [...configDefaults.exclude, 'tests/_harness/**'],
+    exclude: [...configDefaults.exclude, 'tests/_harness/**', ...publicTreeExcludes(__dirname)],
     globalSetup: ['tests/_harness/suite-guard.ts'],
     maxWorkers: WORKERS,
     execArgv: ['--max-old-space-size=1536'],
