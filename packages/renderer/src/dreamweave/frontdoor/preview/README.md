@@ -9,6 +9,7 @@ fed piece by piece from the hosted character-creation set (`docs/chargen-set.md`
 | `kit.ts` | `createCharacterPreview` / `createLookPreview`: its own WebGLRenderer on your canvas, camera, light, idle animation, input, resize, context loss |
 | `controller.ts` | what is shown and when: latest request wins, the last complete figure is held, status events, intent prefetch |
 | `figure.ts` | the renderer stack over a resident DAT, the build ids (the set tool's own id functions), the look snapshot path |
+| `effects.ts` | the figure's Setup DefaultScript (particle emitters: the Umbraen smoke body and head wisps), with the world's PhysicsScriptPlayer over the resident DAT |
 | `fetcher.ts` | pointer / pack / object fetches: verify, de-duplicate, cache, retry |
 | `intent.ts` | the 150 ms rest detector and the Save-Data / slow-connection policy |
 | `dev/` | a dev page with heritage, sex and option controls (see "Dev page" below) |
@@ -125,8 +126,13 @@ gmCG3DView does:
   StopAnimation).
 
 The kit also handles the rest of its own lifecycle:
-- It requests an animation frame only while something moves (the idle loop, a zoom easing in) or after a
-  change (a new figure, a turn, a resize); in the rest pose with nothing changing, the loop idles.
+- It requests an animation frame only while something moves (the idle loop, a zoom easing in, live
+  particles from the figure's DefaultScript) or after a change (a new figure, a turn, a resize); in the rest
+  pose with nothing changing and no live particles, the loop idles. Live particles alone redraw at about
+  30 fps (`EFFECTS_FRAME_MS`); a figure with an endless emitter (the Umbraen smoke) keeps that up while shown.
+- An emitter whose sprite surface expects a texture (Base1Image / Base1ClipMap) the set lacks is left out
+  (effects.ts), not drawn as solid squares. A particle surface with a null map is a solid-colour surface
+  (`ParticleSurface.map` in `effects/ParticleGfx.ts`), not a missing texture, and still plays.
 - If the view's animation cannot start when a figure appears (its file not resident yet), it is tried again
   every 500 ms, up to 20 times (`ANIMATION_RETRY_MS`, `ANIMATION_RETRIES`), and on every frame in between.
 - A `ResizeObserver` keeps the drawing buffer at CSS size x `devicePixelRatio`.

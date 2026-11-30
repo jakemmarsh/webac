@@ -174,7 +174,8 @@ export async function planChargenSet(db: DatDatabase): Promise<Plan> {
         const src = chargenSources(db);
         const run = (fn: () => number[]): number[] => fn();
         const app = defaultAppearance(sex);
-        const figureRoots = [...new Set([...run(() => chargenAppearanceIds(sex, app, src)), ...run(() => chargenBaseIds(sex, src, heritage))])];
+        // The kit's first-figure roots (preview/figure.ts appearanceRoots): the setup itself too, for its DefaultScript's sprites.
+        const figureRoots = [...new Set([...run(() => chargenAppearanceIds(sex, app, src)), ...run(() => chargenBaseIds(sex, src, heritage)), sex.setupId >>> 0])];
         const optionRoots = run(() => chargenOptionIds(sex, src, heritage));
         const variantRoots = chargenClickVariants(sex).map(([name, a]) => ({ name, roots: run(() => chargenAppearanceIds(sex, a, src)) }));
         for (const [, a] of chargenCoverageVariants(sex, src)) run(() => chargenAppearanceIds(sex, a, src));

@@ -78,12 +78,14 @@ export function defaultAppearanceFor(sex: SexCG): AppearanceInfo {
   } as AppearanceInfo;
 }
 
-/** The look's pieces as root ids (what a build of it reads), the setup's parts included. */
+/** The look's pieces as root ids (what a build of it reads), the setup and its parts included. */
 export function lookRoots(look: CharacterLook, setupParts: (id: number) => readonly number[] | null): number[] {
   const out = new Set<number>();
   const add = (id: number): void => { if (id) out.add(id >>> 0); };
+  // The setup itself too: its index entry carries its DefaultScript's big files (the emitters' sprites, effects.ts).
+  add(look.setup);
   const parts = setupParts(look.setup);
-  if (parts) for (const p of parts) add(p); else add(look.setup);
+  if (parts) for (const p of parts) add(p);
   add(look.palette);
   for (const s of look.sub_palettes) add(s.id);
   for (const t of look.texture_changes) add(t.new);
@@ -166,11 +168,13 @@ export class PreviewFigures {
     return this.builder.getSexCG(heritage as Heritage, gender as Gender);
   }
 
-  /** The root ids one build of `appearance` reads, the heritage + sex's base figure (animations included) with it. */
+  /** The root ids one build of `appearance` reads, the heritage + sex's base figure (animations and setup included) with it. */
   appearanceRoots(heritage: number, gender: number, appearance: AppearanceInfo): number[] {
     const sex = this.sex(heritage, gender);
     if (!sex) return [];
-    return [...new Set([...chargenAppearanceIds(sex, appearance, this.sources), ...chargenBaseIds(sex, this.sources, heritage)])];
+    // The setup itself too (chargenBaseIds roots only its parts): its index entry carries its DefaultScript's big
+    // files, the emitters' sprite textures (effects.ts). Without them the Umbraen smoke drew as solid squares.
+    return [...new Set([...chargenAppearanceIds(sex, appearance, this.sources), ...chargenBaseIds(sex, this.sources, heritage), sex.setupId >>> 0])];
   }
 
   /** Only the appearance's own roots (what a click on an option changes; the base figure is already resident). */

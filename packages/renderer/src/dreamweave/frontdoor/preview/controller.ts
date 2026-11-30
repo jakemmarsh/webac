@@ -34,7 +34,8 @@ export type StatusListener = (s: PreviewStatus) => void;
 /** One option the pointer / keyboard rests on: a heritage + sex switch and/or appearance fields. */
 export type AppearanceDelta = Partial<AppearanceInfo> & { heritage?: number; gender?: number };
 
-export interface ShownFigure { group: THREE.Group; heritage: number; kind: 'appearance' | 'look' }
+/** A built figure for the view; `setupId` = the Setup it was built on (its DefaultScript plays: effects.ts). */
+export interface ShownFigure { group: THREE.Group; heritage: number; kind: 'appearance' | 'look'; setupId?: number }
 
 export interface ControllerEnv extends IntentTimers {
   intentAllowed(): boolean;
@@ -65,6 +66,8 @@ export class PreviewController {
     readonly figures: PreviewFigures,
     private readonly show: (f: ShownFigure) => void,
     private readonly env: ControllerEnv = defaultEnv,
+    /** What else the view draws besides the figure (its DefaultScript's emitters: effects.ts liveRoots). */
+    private readonly liveExtras: () => Iterable<THREE.Object3D> = () => [],
   ) {
     this.intent = new IntentRest(() => env.intentAllowed(), env);
   }
@@ -99,7 +102,7 @@ export class PreviewController {
     if (!this.live(gen) || !built) return;
     if (!built.group) { this.end(gen, { state: 'unavailable', reason: 'no figure for that heritage + sex' }); return; }
     if (built.misses.length) { this.end(gen, { state: 'unavailable', reason: `missing ${built.misses.length} file(s)` }); return; }
-    this.present(gen, { group: built.group, heritage, kind }, { state: 'ready' });
+    this.present(gen, { group: built.group, heritage, kind, setupId: this.figures.sex(heritage, gender)?.setupId }, { state: 'ready' });
   }
 
   /**
@@ -134,7 +137,7 @@ export class PreviewController {
       if (!this.live(gen) || !built) return;
       if (!built.group) { this.end(gen, { state: 'unavailable', reason: 'the look has no buildable setup' }); return; }
       const dropped = prepared.dropped + built.misses.length;
-      this.present(gen, { group: built.group, heritage: owner.heritage, kind: 'look' }, dropped ? { state: 'partial', dropped } : { state: 'ready' });
+      this.present(gen, { group: built.group, heritage: owner.heritage, kind: 'look', setupId: prepared.look.setup }, dropped ? { state: 'partial', dropped } : { state: 'ready' });
     } catch (e) {
       this.end(gen, { state: 'unavailable', reason: errText(e) });
     }
@@ -220,8 +223,8 @@ export class PreviewController {
     this.show(f);
     // The replaced figure (and any superseded build) is not drawn any more: free its materials and
     // textures, and take the textures out of the global sampler registry, or a long-lived page grows
-    // by every figure it ever built.
-    this.stats.released += this.figures.releaseExcept([f.group]);
+    // by every figure it ever built. The figure's emitters are live too (show just started them).
+    this.stats.released += this.figures.releaseExcept([f.group, ...this.liveExtras()]);
     this.end(gen, status);
   }
 

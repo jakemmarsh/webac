@@ -29,6 +29,8 @@ import { ChargenSetFetcher, type FetchFn } from '../packages/renderer/src/dreamw
 import { PreviewFigures, type CharacterLook } from '../packages/renderer/src/dreamweave/frontdoor/preview/figure.js';
 import { PreviewController, type PreviewStatus } from '../packages/renderer/src/dreamweave/frontdoor/preview/controller.js';
 import { ChargenViewAnimator } from '../packages/renderer/src/ui/ChargenViewAnimation.js';
+import { createPreviewEffects } from '../packages/renderer/src/dreamweave/frontdoor/preview/effects.js';
+import * as THREE from 'three';
 import { textureSamplerPrefs } from '../packages/renderer/src/models/TextureSamplerPrefs.js';
 import { buildChargenSet, chargenClickVariants, defaultAppearance, chargenCoverageVariants, gzipStable, type BuiltSet } from '../tools/lib/chargen-set-build.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
@@ -88,6 +90,16 @@ async function walk(real: DatDatabase, tree: Tree, heritage: number, gender: num
   if (!anim.start()) failures.push(`${name}: idle animation did not start`);
   if (!anim.stop()) failures.push(`${name}: rest animation did not start`);
   check('animation', { misses: fetcher.resident.takeMisses().filter((m) => m.known), unknownReads: [] });
+  // The figure's Setup DefaultScript (effects.ts): the script, its emitters and their sprite textures (the
+  // Umbraen smoke body). A sprite whose texture is not resident draws as a solid square, so a miss fails.
+  const scene = new THREE.Scene();
+  scene.add(g);
+  const fx = createPreviewEffects(scene, { db: figures.db, textures: figures.textures, setupDefaultScript: (id) => figures.setups.loadSetupModel(id)?.defaultScript });
+  fetcher.resident.takeMisses();
+  fx.attach(g, sex.setupId);
+  fx.update(1 / 30);
+  check('default script', { misses: fetcher.resident.takeMisses().filter((m) => m.known), unknownReads: [] });
+  fx.dispose();
 
   let builds = 1;
   const clickObjects: number[] = [];
@@ -156,7 +168,8 @@ describe.skipIf(!present)('front door preview: the kit never misses over the rea
     const figures = new PreviewFigures(fetcher);
     const shown: string[] = [];
     const statuses: PreviewStatus[] = [];
-    const c = new PreviewController(figures, (f) => shown.push(f.kind), { setTimer: () => 0, clearTimer: () => undefined, intentAllowed: () => false });
+    const setups: Array<number | undefined> = [];
+    const c = new PreviewController(figures, (f) => { shown.push(f.kind); setups.push(f.setupId); }, { setTimer: () => 0, clearTimer: () => undefined, intentAllowed: () => false });
     c.onStatus((x) => statuses.push(x));
     await fetcher.pack(p.heritage, p.gender);
     const sex = figures.sex(p.heritage, p.gender)!;
@@ -200,6 +213,10 @@ describe.skipIf(!present)('front door preview: the kit never misses over the rea
     await c.setLook(null, owner);
     expect(statuses.at(-1)).toEqual({ state: 'ready' });
     expect(shown).toEqual(['look', 'look', 'look', 'look', 'look']);
+    // Each shown figure names the setup it was built on (its DefaultScript plays: preview/effects.ts); a foreign
+    // setup gives way to the heritage + sex's own.
+    expect(setups.slice(0, 3)).toEqual([sex.setupId, sex.setupId, sex.setupId]);
+    expect(setups.at(-1)).toBe(sex.setupId);
     c.dispose();
     figures.dispose();
   }, 300_000);

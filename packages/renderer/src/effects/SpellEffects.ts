@@ -138,6 +138,11 @@ export class SpellEffects {
     }
   }
 
+  /** The scene nodes of the live particle systems (what draws them: their materials and sprite textures). */
+  liveObjects(): THREE.Object3D[] {
+    return this.activeParticleSystems.map((ps) => ps.parent);
+  }
+
   /** Live particle systems. */
   get activeCount(): number {
     return this.activeParticleSystems.length;

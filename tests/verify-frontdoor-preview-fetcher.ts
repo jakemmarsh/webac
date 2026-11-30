@@ -629,7 +629,7 @@ describe('look snapshot (contract v1)', () => {
       animPartChanges: [{ partIndex: 16, partId: 16779964 }],
     });
     expect(lookRoots(look, (id) => (id === 33554433 ? [0x01000001, 0x01000002] : null)).sort())
-      .toEqual([0x01000001, 0x01000002, 67108990, 67113524, 67131000, 83887190, 16779964].sort());
+      .toEqual([33554433, 0x01000001, 0x01000002, 67108990, 67113524, 67131000, 83887190, 16779964].sort());
     expect(talmor.look).toBeNull();
   });
 
