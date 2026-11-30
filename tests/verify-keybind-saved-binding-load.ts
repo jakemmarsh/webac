@@ -67,6 +67,9 @@ const KEYMAPS: EraKeymap[] = [...new Set([
   ...Object.keys(ERA_PROFILES).map((id) => eraClientRules(eraProfile(id)).keymap),
 ])];
 
+/** Keymaps whose sweep lives in verify-keybind-saved-binding-load-<keymap>.ts. */
+const SPLIT_OUT: EraKeymap[] = ['eor', 'ac1999'];
+
 describe('a saved binding dispatches after login (webac#13 follow-up)', () => {
   it('every era profile loads one of the two keymaps', () => {
     expect(KEYMAPS.sort()).toEqual(['ac1999', 'eor']);
@@ -130,7 +133,9 @@ describe('a saved binding dispatches after login (webac#13 follow-up)', () => {
    * bindings must equal the session's, and the key must resolve to the command whenever its map
    * is registered — in each era keymap.
    */
-  for (const keymap of KEYMAPS) {
+  // The eor and ac1999 sweeps run in their own files (verify-keybind-saved-binding-load-<keymap>.ts) so they land
+  // on different CI shards; any keymap added later and not split out still sweeps here.
+  for (const keymap of KEYMAPS.filter((k) => !SPLIT_OUT.includes(k))) {
     it(`${keymap}: every command bound to every contested default key survives the login load`, () => {
       const defaults = keybindDefaultsFor(keymap);
       const probe = loadEraKeybinds(keymap, null);

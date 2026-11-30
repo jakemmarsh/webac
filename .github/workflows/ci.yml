@@ -64,29 +64,70 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# The test run is split into SHARD_TOTAL parallel jobs (vitest --shard=i/N). Vitest shards by
+# file, not by duration, so the slowest shard sets the wall time; the report job prints every
+# shard's time each run. To add capacity: raise SHARD_TOTAL here AND extend the matrix list
+# in the `test` job (the report job fails if the two disagree, so a shard cannot go missing).
+# CI_BUDGET_SECONDS is the critical-path budget (first test/type-check job start to last end):
+# above it the report job emits a ::warning:: annotation and a summary line, but never fails.
+env:
+  SHARD_TOTAL: 10
+  CI_BUDGET_SECONDS: 300
+
 jobs:
-  build-and-test:
+  # Type check in its own job so it runs beside the test shards.
+  typecheck:
     runs-on: ubuntu-latest
-    # 20 for the tests, plus the image builds on main pushes.
-    timeout-minutes: 40
-    # contents: write only for the ci-green push at the end (the AWS host's deploy signal);
-    # id-token: write for the AWS OIDC role that pushes the images.
+    timeout-minutes: 20
     permissions:
-      contents: write
-      id-token: write
+      contents: read
     steps:
-      # The tracked tree is ~2.7 GB, ~2.6 GB of it verification evidence
-      # (png/jpg/side-by-side html) that no test reads (the paths filter
-      # above already treats it as build-irrelevant). A full checkout took
-      # 16.5 min on 2026-10-01 and pushed runs past the 20 min timeout.
-      # Sparse checkout + blob:none skips downloading and writing it;
-      # tools/ci-local.sh uses the same patterns (CI_SPARSE_PATTERNS) for
-      # its CI-shaped worktree.
+      # Sparse + blob:none: the tracked tree is ~2.7 GB, ~2.6 GB of it verification evidence
+      # (png/jpg/side-by-side html) that no test reads. A full checkout took 16.5 min on
+      # 2026-10-01. tools/ci-local.sh uses the same patterns (CI_SPARSE_PATTERNS).
       - uses: actions/checkout@v4
         with:
           filter: blob:none
-          # Full commit history (no blobs): tools/image-source.sh walks back to the commit
-          # that last changed each image's inputs.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/verification/**/*.png
+            !/verification/**/*.jpg
+            !/verification/**/*.jpeg
+            !/verification/**/*.html
+            !/verification/**/*.webm
+            !/verification/**/*.gif
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Type check
+        # tsc -b ran out of Node 20's default heap on the runner from 2026-11-08 (exit 134, every main
+        # run red at this step); a clean build fits in 4 GB.
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: npm run build
+
+  test:
+    name: test (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      # Let every shard finish: a red shard must not hide the others' failures or timings.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+          # Full commit history (no blobs), as before the split: some tests may walk history.
           fetch-depth: 0
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -103,7 +144,7 @@ jobs:
       # parity tests can read DamageType.cs / WieldRequirement.cs / etc.
       #
       # ASSESS: pinned to the exact commit checked out in the local
-      # reference/ACE clone the client was built/verified against — an
+      # reference/ACE clone the client was built/verified against - an
       # unpinned `master` clone made parity tests track ACE HEAD instead of
       # our actual reference, so upstream ACE churn could break (or silently
       # re-anchor) CI. To bump: `git -C reference/ACE pull`, re-run the
@@ -126,17 +167,91 @@ jobs:
 
       - run: npm ci
 
-      - name: Type check
-        # tsc -b ran out of Node 20's default heap on the runner from 2026-11-08 (exit 134, every main
-        # run red at this step); a clean build fits in 4 GB.
-        env:
-          NODE_OPTIONS: --max-old-space-size=4096
-        run: npm run build
-
+      # CI=true (set by Actions) makes tests/_harness/suite-guard.ts skip its machine-wide lock
+      # and free-memory gate: each shard has its own VM, so there is nothing to serialize.
       - name: Run tests
         run: |
           set -o pipefail
-          npm test 2>&1 | tee vitest-output.log
+          mkdir -p vitest-report
+          npx vitest run --shard="${{ matrix.shard }}/${SHARD_TOTAL}" \
+            --reporter=default --reporter=json --outputFile.json="vitest-report/shard-${{ matrix.shard }}.json" \
+            2>&1 | tee "vitest-report/shard-${{ matrix.shard }}.log"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vitest-shard-${{ matrix.shard }}
+          path: vitest-report/
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: warn
+
+  # Per-shard times, the critical path against the budget, the slowest files, skip visibility.
+  # Never fails on time; fails only if the shard set is wrong (see tools/ci-report.mjs).
+  report:
+    needs: [typecheck, test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tools/ci-report.mjs
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: vitest-shard-*
+          path: reports
+          merge-multiple: true
+      - name: Report
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node tools/ci-report.mjs --reports reports --shards "$SHARD_TOTAL" --budget "$CI_BUDGET_SECONDS" --profile-out ci-profile.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ci-profile
+          path: ci-profile.json
+          retention-days: 30
+          if-no-files-found: ignore
+
+  # The job that used to run everything. It now gates on ALL shards and the type check
+  # (needs: succeeds only if every matrix job, typecheck and report passed; report fails when the
+  # shard set is wrong, so a SHARD_TOTAL/matrix mismatch blocks the push; budget overruns only warn), then does what the old
+  # job did after its tests: push images, then move ci-green. Same conditions, same secrets.
+  build-and-test:
+    needs: [typecheck, test, report]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    # contents: write only for the ci-green push at the end (the AWS host's deploy signal);
+    # id-token: write for the AWS OIDC role that pushes the images.
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      # Full commit history (no blobs): tools/image-source.sh walks back to the commit
+      # that last changed each image's inputs. Sparse, as in the test jobs.
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+          fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/verification/**/*.png
+            !/verification/**/*.jpg
+            !/verification/**/*.jpeg
+            !/verification/**/*.html
+            !/verification/**/*.webm
+            !/verification/**/*.gif
 
       # Images for the AWS host (docs/aws-hosting.md, "Images"): built here, never on the
       # host. The host pulls <registry>/webac-<svc>:<this sha> once ci-green names it, so the
@@ -145,46 +260,25 @@ jobs:
       # pushed by tools/deploy-aws.sh. The build stages run natively on this x86 runner
       # (FROM --platform=$BUILDPLATFORM); QEMU covers the arm64 final stages' few steps.
       - name: Image push skipped (no AWS_DEPLOY_ROLE_ARN)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AWS_DEPLOY_ROLE_ARN == ''
+        if: vars.AWS_DEPLOY_ROLE_ARN == ''
         run: echo "::warning::AWS_DEPLOY_ROLE_ARN is not set; no images pushed for ${GITHUB_SHA}. Deploy with tools/deploy-aws.sh."
       - uses: docker/setup-qemu-action@v3
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AWS_DEPLOY_ROLE_ARN != ''
+        if: vars.AWS_DEPLOY_ROLE_ARN != ''
         with:
           platforms: arm64
       - uses: docker/setup-buildx-action@v3
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AWS_DEPLOY_ROLE_ARN != ''
+        if: vars.AWS_DEPLOY_ROLE_ARN != ''
       - uses: aws-actions/configure-aws-credentials@v4
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AWS_DEPLOY_ROLE_ARN != ''
+        if: vars.AWS_DEPLOY_ROLE_ARN != ''
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: us-east-1
       - name: Build and push images
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AWS_DEPLOY_ROLE_ARN != ''
+        if: vars.AWS_DEPLOY_ROLE_ARN != ''
         run: bash tools/build-push-images.sh "$GITHUB_SHA"
 
       # The AWS host deploys the commit this branch names (deploy/aws/host/deploy-agent.sh,
       # docs/aws-hosting.md): each main commit that passed moves it forward. A plain push
       # only fast-forwards, so an older run finishing late can't move it back.
       - name: Mark this commit deployable (ci-green)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: git push origin "HEAD:refs/heads/ci-green" || echo "ci-green is already past this commit"
-
-      # ASSESS: CI has no DAT files / world DB, so DAT-gated suites skip via
-      # describe.skipIf — green CI does NOT imply full coverage. Surface the
-      # skipped counts in the job summary so the gap is visible per-run.
-      - name: Surface skipped tests in job summary
-        if: always()
-        run: |
-          {
-            echo "### Vitest skip visibility"
-            echo ""
-            echo "CI runners have no DAT files or world DB; DAT-gated suites skip silently via \`describe.skipIf\`. Green CI does **not** imply full coverage — the skipped portion below only runs locally."
-            echo ""
-            echo '```'
-            grep -E '^ *(Test Files|Tests) ' vitest-output.log || echo 'vitest summary line not found in output'
-            echo '```'
-            files_skipped=$(grep -E '^ *Test Files ' vitest-output.log | grep -oE '[0-9]+ skipped' | grep -oE '[0-9]+' | head -1)
-            tests_skipped=$(grep -E '^ *Tests ' vitest-output.log | grep -oE '[0-9]+ skipped' | grep -oE '[0-9]+' | head -1)
-            echo ""
-            echo "**${files_skipped:-0} test files / ${tests_skipped:-0} tests skipped** (missing DAT files and other skipIf conditions)."
-          } >> "$GITHUB_STEP_SUMMARY"
