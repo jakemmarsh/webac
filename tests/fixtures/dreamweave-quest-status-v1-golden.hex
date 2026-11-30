@@ -1,0 +1,6 @@
+# Golden QuestStatusUpdate bodies (no opcode), lowercase hex, copied VERBATIM from the ACE repo's
+# Docs/WebClient/quest-status-v1.md at origin/master commit 767d5952ec1596265c0f308c90e2645258581fc6
+# (WaffleACE). The sample clock serverNowUnix is 1795000000 (c086fd6a). Format: "name: hex".
+snapshot: 0100000000000300c086fd6a06000100005001000b000200005002011889fd6a033500030000500303d094fd6a010e0053c3a9616e6365204b656570657218004272696e67203130204f6273696469616e20486561727473
+delta: 0100000001000100c086fd6a0600020000500000
+disabled: 0100000002000000c086fd6a
