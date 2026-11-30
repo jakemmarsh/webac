@@ -2,7 +2,8 @@
  * Self-test for tools/lib/perf-measure-lib.ts (pure functions only, no browser).
  * Usage: npx tsx tools/perf-measure-lib.selftest.ts   (exit 1 on a failed check)
  */
-import { chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, type StateRecord } from './lib/perf-measure-lib.ts';
+import { chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord } from './lib/perf-measure-lib.ts';
+import { firstRunStep, newStallState, planGameFileImport, stallCheck } from './lib/dw-game-files.ts';
 
 let fail = 0;
 const eq = (name: string, got: unknown, want: unknown) => {
@@ -204,4 +205,96 @@ const bn = analysisBasis({ phaseAttribution: 'start', profileMapping: 'navstart'
 eq('basis: same basis -> no warnings', basisMismatch([{ name: 'a', basis: bn }, { name: 'b', basis: bn }]), []);
 eq('basis: old vs new -> both fields reported', basisMismatch([{ name: 'a', basis: bo }, { name: 'b', basis: bn }]).length, 2);
 eq('basis: only the mapping differs -> one warning naming both files', basisMismatch([{ name: 'a', basis: { ...bn, profileMapping: 'stop-before' } }, { name: 'b', basis: bn }]), ['profileMapping differs: a=stop-before, b=navstart']);
+
+// --- stateDurations: hand-derived. Record at t holds the state after that frame, until the next record. ---
+const sd = (rows: Array<[number, unknown]>, a: number, b: number) => stateDurations(rows.map(([t, st]) => ({ t, st, cover: false, hid: false })), a, b);
+// 100:0 200:1 300:1 400:4 700:4 800:5 900:4 1000:0, window [150, 950]:
+//  150-200 off 50 | 200-400 st1 200 | 400-800 st4 400 | 800-900 st5 100 | 900-950 st4 50 (window ends mid-state, and state 4 is revisited)
+const sdA = sd([[100, 0], [200, 1], [300, 1], [400, 4], [700, 4], [800, 5], [900, 4], [1000, 0]], 150, 950);
+eq('durations: revisited state 4 sums both visits, window cut mid-state', sdA.stateDurationsMs, { '1': 200, '2': 0, '3': 0, '4': 450, '5': 100, '6': 0 });
+eq('durations: carried-in off state and no unknown time', [sdA.offMs, sdA.unknownMs, sdA.otherMs, sdA.windowMs], [50, 0, 0, 800]);
+eq('durations: sequence merges equal neighbours and keeps both state-4 visits', sdA.sequence.map((x) => [x.t, x.st, x.durMs]), [[150, 0, 50], [200, 1, 200], [400, 4, 400], [800, 5, 100], [900, 4, 50]]);
+eq('durations: parts add up to the window', Object.values(sdA.stateDurationsMs).reduce((a, b) => a + b, 0) + sdA.offMs + sdA.unknownMs + sdA.otherMs, sdA.windowMs);
+const sdB = sd([[100, 0], [200, 0], [300, 0]], 150, 450);
+eq('durations: no tunnel at all -> every numeric state 0, all time off', [Object.values(sdB.stateDurationsMs), sdB.offMs, sdB.sequence.length], [[0, 0, 0, 0, 0, 0], 300, 1]);
+const sdC = sd([], 100, 400);
+eq('durations: no records -> all unknown, empty sequence', [sdC.unknownMs, sdC.offMs, sdC.sequence], [300, 0, []]);
+const sdD = sd([[500, 4], [600, 0]], 100, 900);
+eq('durations: first record inside the window -> leading unknown time', [sdD.unknownMs, sdD.stateDurationsMs['4'], sdD.offMs], [400, 100, 300]);
+const sdE = sd([[0, 4], [50, 'weird'], [60, null], [80, 3]], 0, 100);
+eq('durations: other / null states are kept apart from 1-6', [sdE.stateDurationsMs['4'], sdE.otherMs, sdE.unknownMs, sdE.stateDurationsMs['3']], [50, 10, 20, 20]);
+eq('durations: a record at or after window end is ignored', sd([[0, 4], [100, 5]], 0, 100).stateDurationsMs, { '1': 0, '2': 0, '3': 0, '4': 100, '5': 0, '6': 0 });
+eq('durations: unsorted input gives the same answer', sdA.stateDurationsMs, stateDurations([{ t: 900, st: 4 }, { t: 100, st: 0 }, { t: 800, st: 5 }, { t: 200, st: 1 }, { t: 1000, st: 0 }, { t: 300, st: 1 }, { t: 700, st: 4 }, { t: 400, st: 4 }], 150, 950).stateDurationsMs);
+eq('durations: empty window', sd([[0, 4]], 50, 50).windowMs, 0);
+
+// --- phaseWindow ---
+const pcs = [{ name: 'start', t: 0 }, { name: 'A:arrive', t: 100 }, { name: 'A:settled', t: 900 }, { name: 'A:arrive', t: 2000 }];
+eq('phaseWindow: ends at the next change', phaseWindow(pcs, 'A:arrive', 5000), { start: 100, end: 900 });
+eq('phaseWindow: second occurrence by index, last window ends at the fallback', phaseWindow(pcs, 'A:arrive', 5000, 1), { start: 2000, end: 5000 });
+eq('phaseWindow: absent', phaseWindow(pcs, 'B:arrive', 5000), null);
+
+// --- numericStats / warmupDelta: copy every numeric field, no hard-coded list ---
+eq('numericStats: drops non-numeric, keeps unknown future fields', numericStats({ catchUpMsTotal: 12.5, texturesDrained: 3, label: 'x', bad: NaN, flag: true }), { catchUpMsTotal: 12.5, texturesDrained: 3 });
+eq('numericStats: null in, null out', numericStats(null), null);
+eq('warmupDelta: after - before per counter field (the max-type one reports `after`, see below)', warmupDelta({ compiled: 10, variantQueueMax: 4 }, { compiled: 25, variantQueueMax: 9 }), { compiled: 15, variantQueueMax: 9 });
+eq('warmupDelta: a field only in `after` counts from 0, only in `before` goes negative', warmupDelta({ a: 2 }, { b: 3 }), { a: -2, b: 3 });
+eq('warmupDelta: no stats on either side -> null', [warmupDelta(null, { a: 1 }), warmupDelta({ a: 1 }, null)], [null, null]);
+
+// --- compileTraceInWindow ---
+const ctf = [{ at: 50 }, { at: 150 }, { at: 250 }, { at: 950 }];
+eq('compileTrace: only frames inside the window', compileTraceInWindow(ctf, 100, 300)?.frames, [{ at: 150 }, { at: 250 }]);
+eq('compileTrace: a short ring is not truncated', compileTraceInWindow(ctf, 0, 1000)?.mayBeTruncated, false);
+eq('compileTrace: a full ring that starts after the window start may be truncated', compileTraceInWindow(ctf, 0, 1000, 4)?.mayBeTruncated, true);
+eq('compileTrace: a full ring that reaches back before the window start is complete', compileTraceInWindow(ctf, 60, 1000, 4)?.mayBeTruncated, false);
+eq('compileTrace: no trace -> null', compileTraceInWindow(null, 0, 1), null);
+
+// --- throttleUsageError: session mode must refuse --throttle ---
+eq('throttle: run mode with throttle is fine', throttleUsageError(4, 60, false), null);
+eq('throttle: session mode without throttle is fine', throttleUsageError(1, 0, false), null);
+eq('throttle: session mode with --throttle 4 is refused and names the run-mode flags', /--run SECS/.test(throttleUsageError(4, 0, false) ?? '') && /4x/.test(throttleUsageError(4, 0, false) ?? ''), true);
+eq('throttle: session mode with --throttle-arrive alone is refused', throttleUsageError(1, 0, true) !== null, true);
+eq('throttle: NaN is refused', throttleUsageError(NaN, 60, false) !== null, true);
+
+// --- dw-game-files: which names the first-run screen maps, and when the import has finished ---
+const plan0 = planGameFileImport(['client_portal.dat', 'client_cell_1.dat', 'client_local_English.dat', 'client_highres.dat', 'acclient.exe', 'readme.txt']);
+eq('import plan: all four roles in role order, others ignored', [plan0.chosen.map((c) => c.fileName), plan0.ignored, plan0.missingRequired, plan0.duplicates], [['client_portal.dat', 'client_cell_1.dat', 'client_local_English.dat', 'client_highres.dat'], ['acclient.exe', 'readme.txt'], [], []]);
+const plan1 = planGameFileImport(['CLIENT_PORTAL.DAT', 'client_cell_1.dat']);
+eq('import plan: names match ignoring case (like mapFilesToRoles), keeps the on-disk spelling, reports the missing required file', [plan1.chosen.map((c) => c.fileName), plan1.missingRequired], [['CLIENT_PORTAL.DAT', 'client_cell_1.dat'], ['client_local_English.dat']]);
+eq('import plan: highres alone is never enough, all three required reported', planGameFileImport(['client_highres.dat']).missingRequired, ['client_portal.dat', 'client_cell_1.dat', 'client_local_English.dat']);
+eq('import plan: a role under two spellings is a duplicate and sends one', (() => { const p = planGameFileImport(['client_portal.dat', 'Client_Portal.dat', 'client_cell_1.dat', 'client_local_English.dat']); return [p.chosen.length, p.duplicates]; })(), [3, ['portal']]);
+eq('import plan: a near-miss name is ignored, not accepted', planGameFileImport(['client_portal.dat.bak', 'client_portal.dat']).ignored, ['client_portal.dat.bak']);
+const snap = (o: object = {}) => ({ inputPresent: true, gameReady: false, continueVisible: false, progressVisible: true, doneVisible: false, errors: [] as string[], progressLine: '', ...o });
+eq('first-run step: copying -> wait', firstRunStep(snap({ progressLine: 'Copying game files: 41% (540 MB of 1.3 GB).' })), { kind: 'wait' });
+eq('first-run step: screen closed -> done', firstRunStep(snap({ inputPresent: false })), { kind: 'done' });
+eq('first-run step: engine up -> done even if the input lingers', firstRunStep(snap({ gameReady: true })), { kind: 'done' });
+eq('first-run step: Continue showing -> click it', firstRunStep(snap({ continueVisible: true })), { kind: 'continue' });
+eq('first-run step: errors win over a stale Continue button', firstRunStep(snap({ continueVisible: true, errors: ['client_portal.dat: not a DAT file'] })), { kind: 'error', errors: ['client_portal.dat: not a DAT file'] });
+
+// --- stallCheck: a hung import must fail in minutes, not at the 30 min timeout ---
+const walk = (steps: Array<[number, object]>) => { let st = newStallState(0); let r: { state: typeof st; reason: string | null } = { state: st, reason: null }; for (const [t, o] of steps) { r = stallCheck(st, snap(o), t); st = r.state; } return r.reason; };
+const L1 = { progressLine: 'Copying game files: 41% (540 MB of 1.3 GB).' };
+eq('stall: a progress line that keeps changing never stalls', walk([[0, L1], [100_000, { progressLine: 'Copying game files: 50%.' }], [250_000, { progressLine: 'Copying game files: 60%.' }]]), null);
+eq('stall: the unchanged clock restarts at each change (150 s after the last change is fine)', walk([[0, L1], [150_000, { progressLine: 'Copying game files: 50%.' }], [300_000, { progressLine: 'Copying game files: 50%.' }]]), null);
+eq('stall: line unchanged 179 s is not yet a stall', walk([[0, L1], [100_000, L1], [179_000, L1]]), null);
+const stalled = walk([[0, L1], [100_000, L1], [200_000, L1]]);
+eq('stall: line unchanged 200 s -> stalled, with the last progress line in the reason', [/200 s/.test(stalled ?? ''), /41%/.test(stalled ?? '')], [true, true]);
+const hid = (t: number, o: object = {}) => [t, { progressVisible: false, ...o }] as [number, object];
+const hidReason = walk([[0, L1], hid(1000), hid(7000)]);
+eq('stall: choice view back with no error for 6 s -> stalled, last line kept', [/hidden with no error for 6 s/.test(hidReason ?? ''), /41%/.test(hidReason ?? '')], [true, true]);
+eq('stall: hidden only 4 s is tolerated', walk([[0, L1], hid(1000), hid(5000)]), null);
+eq('stall: hidden with an error showing is the error path, not a stall', walk([[0, L1], hid(1000, { errors: ['x'] }), hid(30_000, { errors: ['x'] })]), null);
+eq('stall: hidden while "Game files ready." shows is not a stall', walk([[0, L1], hid(1000, { doneVisible: true }), hid(30_000, { doneVisible: true })]), null);
+eq('stall: hidden while the Continue button shows is not a stall', walk([[0, L1], hid(1000, { continueVisible: true }), hid(30_000, { continueVisible: true })]), null);
+eq('stall: the progress view coming back resets the hidden clock', walk([[0, L1], hid(1000), [3000, L1], hid(4000), hid(8000)]), null);
+eq('stall: never any progress line -> reason says so', /no progress line was ever shown/.test(walk([hid(0), hid(9000)]) ?? ''), true);
+
+// --- review round 2: endState, max-type deltas, a mid-window gap with zero records ---
+eq('endState: window closes with state 4 open -> 4 (and its duration is the truncated 400)', [sd([[0, 0], [100, 4]], 0, 500).endState, sd([[0, 0], [100, 4]], 0, 500).stateDurationsMs['4']], [4, 400]);
+eq('endState: window closes after the tunnel ended -> null', sd([[0, 0], [100, 4], [300, 0]], 0, 500).endState, null);
+eq('endState: no records, or a non-tunnel state, -> null', [sd([], 0, 500).endState, sd([[0, 'weird']], 0, 500).endState], [null, null]);
+eq('endState: a record exactly at the window end counts (state 5 in force at the end)', sd([[0, 4], [100, 5]], 0, 100).endState, 5);
+eq('durations: a mid-window gap with zero records holds the last known state across it (4 for 300 ms), not unknown', ((r) => [r.stateDurationsMs['4'], r.offMs, r.unknownMs, r.sequence.length])(sd([[0, 0], [100, 4], [400, 0]], 0, 500)), [300, 200, 0, 3]);
+eq('warmupDelta max-type: a mark that rose reports `after`', warmupDelta({ variantQueueMax: 10, compiled: 5 }, { variantQueueMax: 40, compiled: 9 }), { variantQueueMax: 40, compiled: 4 });
+eq('warmupDelta max-type: an unchanged mark is null, never 0 or a subtraction', warmupDelta({ variantQueueMax: 40 }, { variantQueueMax: 40 }), { variantQueueMax: null });
+eq('warmupDelta max-type: matches case-insensitively; a mark that appeared only in `after` reports it', warmupDelta({}, { peakMAXdepth: 7, other: 1 }), { peakMAXdepth: 7, other: 1 });
 process.exit(fail ? 1 : 0);

@@ -472,3 +472,141 @@ export function basisMismatch(files: Array<{ name: string; basis: { phaseAttribu
   }
   return out;
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Arrive-phase warm-up data (hitch-probe): portal state durations, renderer warm-up stats and the compile trace per stop.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** A per-rAF portal-state record (the fields of RafRecord the duration maths reads). */
+export interface StateRow { t: number; st: unknown; cover?: boolean | null; hid?: boolean | null }
+/** One run of identical portal state inside a window: it holds from `t` for `durMs`. `t` is clamped to the window start for the carried-in state. */
+export interface StateSpanRow { t: number; st: unknown; cover: boolean | null; hid: boolean | null; durMs: number }
+export interface StateDurations {
+  /** Window length in ms (end - start). */
+  windowMs: number;
+  /** The state changes inside the window, with how long each run lasted (a state that is revisited appears once per visit). */
+  sequence: StateSpanRow[];
+  /** ms spent in each numeric teleport state, keys '1'..'6' always present (TeleportAnimState: 1 WorldFadeOut ... 4 TunnelContinue ... 6 WorldFadeIn). */
+  stateDurationsMs: Record<'1' | '2' | '3' | '4' | '5' | '6', number>;
+  /** ms in state 0 / 'off' / 'Off'. */
+  offMs: number;
+  /** ms with no record (before the first record of the run, or no records at all) or a null state (page not ready). */
+  unknownMs: number;
+  /** ms in any other state value (not 0, 1-6, off, or null). */
+  otherMs: number;
+  /**
+   * The numeric teleport state (1-6) still in force at the END of the window, else null. Non-null means the window closed with the tunnel
+   * state still open: that state's duration in `stateDurationsMs` is TRUNCATED at the window end and is not the real duration.
+   */
+  endState: number | null;
+}
+const isOffState = (st: unknown): boolean => st === 0 || st === 'off' || st === 'Off';
+const stateKeyOf = (st: unknown): '1' | '2' | '3' | '4' | '5' | '6' | null => (typeof st === 'number' && Number.isInteger(st) && st >= 1 && st <= 6 ? String(st) as '1' : null);
+
+/**
+ * How long the page spent in each portal state inside [start, end] (page ms). A record at tick t holds the state AFTER that
+ * tick's frame (see PORTAL_RECORDER_JS), so record i's state is taken to hold from t_i until t_(i+1); the last record's state
+ * holds to `end`. The state in force at `start` is the last record at or before it (carried in); time before the first record
+ * is `unknownMs`. A window that ends mid-state is cut at `end`. Pure; records need not be sorted. Only records of this window
+ * and earlier ones are read, so pass the whole run's records.
+ */
+export function stateDurations(rows: StateRow[], start: number, end: number): StateDurations {
+  const recs = [...rows].sort((a, b) => a.t - b.t);
+  const windowMs = Math.max(0, end - start);
+  const out: StateDurations = { windowMs, sequence: [], stateDurationsMs: { '1': 0, '2': 0, '3': 0, '4': 0, '5': 0, '6': 0 }, offMs: 0, unknownMs: 0, otherMs: 0, endState: null };
+  if (windowMs === 0) return out;
+  let atEnd: StateRow | undefined; // last record at or before end
+  for (const r of recs) if (r.t <= end) atEnd = r;
+  out.endState = atEnd && stateKeyOf(atEnd.st) ? (atEnd.st as number) : null;
+  let idx0 = -1; // last record at or before start
+  for (let i = 0; i < recs.length; i++) if (recs[i].t <= start) idx0 = i;
+  const add = (st: unknown, ms: number): void => {
+    if (ms <= 0) return;
+    const k = stateKeyOf(st);
+    if (k) out.stateDurationsMs[k] += ms;
+    else if (isOffState(st)) out.offMs += ms;
+    else if (st === null || st === undefined) out.unknownMs += ms;
+    else out.otherMs += ms;
+  };
+  if (idx0 < 0) { // nothing known before the first record
+    out.unknownMs += Math.min(recs.length ? recs[0].t : end, end) - start;
+    if (!recs.length) return out;
+  }
+  const from = Math.max(idx0, 0);
+  for (let i = from; i < recs.length; i++) {
+    const r = recs[i];
+    const s = Math.max(r.t, start);
+    const e = Math.min(i + 1 < recs.length ? recs[i + 1].t : end, end);
+    const durMs = e - s;
+    if (durMs <= 0) continue;
+    add(r.st, durMs);
+    const cover = r.cover ?? null, hid = r.hid ?? null;
+    const last = out.sequence[out.sequence.length - 1];
+    if (last && last.st === r.st && last.cover === cover && last.hid === hid) last.durMs += durMs;
+    else out.sequence.push({ t: s, st: r.st, cover, hid, durMs });
+  }
+  return out;
+}
+
+/** Page-clock window of the `index`th phase called `name`: from its change to the next change (or `fallbackEnd` for the last). null when absent. */
+export function phaseWindow(changes: PhaseChange[], name: string, fallbackEnd: number, index = 0): { start: number; end: number } | null {
+  const sorted = [...changes].sort((a, b) => a.t - b.t);
+  let seen = 0;
+  for (let i = 0; i < sorted.length; i++) {
+    if (sorted[i].name !== name) continue;
+    if (seen++ !== index) continue;
+    return { start: sorted[i].t, end: i + 1 < sorted.length ? sorted[i + 1].t : fallbackEnd };
+  }
+  return null;
+}
+
+/** Page expression: the renderer warm-up's phase and a copy of its stats (every field), or null before the page has one. */
+export const RENDERER_WARMUP_JS = `(() => { const w = window.__ac && window.__ac.rendererWarmup; return w ? { phase: w.phaseName, stats: { ...w.stats } } : null; })()`;
+/** Page expression: compile trace frames (JSON copy), warm-up stats and phase, and whether KHR_parallel_shader_compile exists. perf-login-hitch and hitch-probe both read this. */
+export const STALL_PROBE_JS = `(() => {
+  const a = window.__ac; if (!a) return null;
+  const ct = a.compileTrace, w = a.rendererWarmup;
+  let ext = null;
+  try { const gl = a.sceneManager.renderer.getContext(); ext = gl.getSupportedExtensions().includes('KHR_parallel_shader_compile'); } catch (e) { /* no renderer */ }
+  return { compileTrace: ct ? JSON.parse(JSON.stringify(ct.frames)) : null, warmupStats: w ? { ...w.stats } : null, warmupPhase: w ? w.phaseName : null, parallelShaderCompile: ext };
+})()`;
+export interface WarmupSample { phase: string | null; stats: Record<string, number> | null }
+/** Numeric fields only, copied generically: a stat the page adds later (catchUpMsTotal, variantQueueMax, ...) is carried without editing this tool. */
+export function numericStats(stats: Record<string, unknown> | null | undefined): Record<string, number> | null {
+  if (!stats || typeof stats !== 'object') return null;
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(stats)) if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+  return out;
+}
+/**
+ * after - before for every numeric field in either (a field missing on one side counts as 0 there). null when either side has no stats.
+ * A max-type stat (key matches /max/i, e.g. variantQueueMax) is a high-water mark, not a counter: a difference means nothing, so the delta is
+ * `after` when the mark rose during the window and null when it did not.
+ */
+export function warmupDelta(before: Record<string, number> | null, after: Record<string, number> | null): Record<string, number | null> | null {
+  if (!before || !after) return null;
+  const out: Record<string, number | null> = {};
+  for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    out[k] = /max/i.test(k) ? ((after[k] ?? 0) > (before[k] ?? 0) ? after[k] : null) : +((after[k] ?? 0) - (before[k] ?? 0)).toFixed(6);
+  }
+  return out;
+}
+
+/** Window-limited compile trace frames. The page keeps only the last `keep` (80) frames, so `mayBeTruncated` says whether older frames of this window could be gone. */
+export function compileTraceInWindow<F extends { at: number }>(frames: F[] | null, start: number, end: number, keep = 80): { frames: F[]; mayBeTruncated: boolean } | null {
+  if (!frames) return null;
+  const inWin = frames.filter((f) => f.at >= start && f.at <= end);
+  const mayBeTruncated = frames.length >= keep && frames[0].at > start;
+  return { frames: inWin, mayBeTruncated };
+}
+
+/**
+ * Session mode never applies the CPU throttle (only run mode does), so `--throttle N` there would produce unthrottled numbers labelled Nx.
+ * Returns the usage error to print, or null when the flags are consistent.
+ */
+export function throttleUsageError(throttle: number, runSecs: number, throttleArrive: boolean): string | null {
+  if (!Number.isFinite(throttle) || throttle < 1) return `--throttle must be a number >= 1 (got ${throttle}).`;
+  if (runSecs > 0) return null;
+  if (throttle > 1 || throttleArrive) return `--throttle${throttleArrive ? ' / --throttle-arrive' : ''} only works in run mode: the CPU throttle is applied only there, so session mode would record unthrottled numbers labelled ${throttle}x. Add --run SECS (run-mode flags: --run SECS --steady SECS --yaw DEG --throttle N --throttle-arrive).`;
+  return null;
+}

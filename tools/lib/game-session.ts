@@ -19,6 +19,9 @@
  *   AC_AUTOENTER  'false' → land on character select instead of the world
  *   AC_GPU        '1' → launch on the real GPU instead of SwiftShader (--gpu)
  *   AC_ATTACH     CDP endpoint to attach to instead of launching (--attach)
+ *   AC_DW_FILES_DIR  (DreamWeave edition only, opt-in) a directory holding the operator's OWN local game files; when set, enterWorld /
+ *                 enterCharSelect feed them to the first-run screen's file input (importDreamWeaveFilesIfRequested). Unset = nothing changes.
+ *   AC_DW_IMPORT_TIMEOUT_MS  how long that import may take (default 1800000 = 30 min; the files are about 1.3 GB)
  *
  * URL login (`?bridge=&account=&password=`) only works on the Vite dev server
  * or a VITE_ACJS_URL_OVERRIDES=1 build (packages/renderer/src/config/
@@ -26,10 +29,11 @@
  * through the launcher instead (`launcherLogin` / EnterOptions.launcher).
  */
 import { chromium, type Browser, type Page } from 'playwright';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cameraZoomToJs } from './camera-pins.js';
+import { FIRST_RUN_SNAPSHOT_JS, firstRunStep, newStallState, planGameFileImport, stallCheck, type FirstRunSnapshot } from './dw-game-files.ts';
 
 /** Repo root (tools/lib/ → ../..). */
 export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -329,12 +333,67 @@ export interface EnterOptions extends SessionOptions, WaitOptions {
   createCharacter?: string;
 }
 
+/** What importDreamWeaveFilesIfRequested did. */
+export type DwImportResult = 'disabled' | 'not-needed' | 'imported';
+
+/**
+ * DreamWeave edition only, opt-in (env AC_DW_FILES_DIR). The edition's boot gate (main.ts -> dreamweaveBootGate) shows the first-run "Get the
+ * game files" screen until portal / cell / local .dat are stored in the browser origin's private file system, and every tool launches a fresh
+ * profile, so without this step the page sits on that screen forever. This drives the REAL screen the way a player does: it hands the operator's
+ * own local files to the screen's hidden `input.first-run-file-input` (setInputFiles with PATHS: Playwright passes local paths to the browser
+ * without reading them into memory; its 50 MB limit applies only to in-memory buffers and the remote-connection copy), the page's own importer
+ * (localImport.ts) validates, hashes and copies them, and this waits until the screen closes. No storage is written directly and no check is
+ * bypassed. Nothing is downloaded or served: the files move from the operator's disk into the operator's local browser profile.
+ *
+ * Call right after the first navigation. Returns 'disabled' (env unset), 'not-needed' (no first-run screen: the engine came up, or a stored
+ * profile already had the files) or 'imported'. Throws when the directory lacks a required file (before touching the page), neither the screen nor
+ * the engine appears within `appearMs` (front-door variant, or a build without debug globals), the page reports an import error, the import
+ * stalls (stallCheck: progress line unchanged ~180 s, or the progress view gone with no error for >5 s) or `timeoutMs` passes.
+ */
+export async function importDreamWeaveFilesIfRequested(page: Page, opts: { env?: NodeJS.ProcessEnv; appearMs?: number; timeoutMs?: number; log?: (s: string) => void } = {}): Promise<DwImportResult> {
+  const env = opts.env ?? process.env;
+  const dir = env.AC_DW_FILES_DIR;
+  if (!dir) return 'disabled';
+  const log = opts.log ?? ((s: string) => console.log(`[dw-import] ${s}`));
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new Error(`AC_DW_FILES_DIR is not a directory: ${dir}`);
+  const plan = planGameFileImport(readdirSync(dir));
+  if (plan.missingRequired.length) throw new Error(`AC_DW_FILES_DIR ${dir} has no ${plan.missingRequired.join(', ')} (required; client_highres.dat is optional)`);
+  const timeoutMs = opts.timeoutMs ?? (Number(env.AC_DW_IMPORT_TIMEOUT_MS) || 30 * 60_000);
+  const appearMs = opts.appearMs ?? 120_000;
+  // Either the screen appears, or the engine does (a non-DreamWeave page, or files already stored): window.__ac is only exposed after the gate.
+  const appeared = await page.waitForFunction("!!document.querySelector('.first-run-file-input') || !!window.__ac", undefined, { timeout: appearMs, polling: 500 }).then(() => true, () => false);
+  if (!appeared) throw new Error(`AC_DW_FILES_DIR is set but neither the first-run screen (.first-run-file-input) nor window.__ac appeared within ${Math.round(appearMs / 1000)} s. Likely causes: the front-door variant of the boot screen (config \`frontDoor: true\` or ?frontDoor=1, a different UI this step does not drive), or a build without debug globals (no window.__ac).`);
+  if (!(await page.evaluate(FIRST_RUN_SNAPSHOT_JS) as FirstRunSnapshot).inputPresent) { log('no first-run screen: game files already in place or not the DreamWeave edition'); return 'not-needed'; }
+  const paths = plan.chosen.map((c) => join(dir, c.fileName));
+  const sizes = plan.chosen.map((c) => `${c.fileName} ${Math.round(statSync(join(dir, c.fileName)).size / (1024 * 1024))} MB`);
+  log(`feeding ${paths.length} local files to the first-run screen: ${sizes.join(', ')}${plan.ignored.length ? ` (ignored: ${plan.ignored.join(', ')})` : ''}`);
+  const t0 = Date.now();
+  await page.setInputFiles('.first-run-file-input', paths, { timeout: 60_000 });
+  let lastLine = '', lastLogAt = 0, stall = newStallState(Date.now());
+  for (;;) {
+    if (Date.now() - t0 > timeoutMs) throw new Error(`the first-run import did not finish within ${Math.round(timeoutMs / 1000)} s (last: ${lastLine || 'no progress line'}); raise AC_DW_IMPORT_TIMEOUT_MS`);
+    const snap = await page.evaluate(FIRST_RUN_SNAPSHOT_JS).catch(() => null) as FirstRunSnapshot | null;
+    if (snap) {
+      if (snap.progressLine && snap.progressLine !== lastLine && Date.now() - lastLogAt >= 5000) { log(snap.progressLine); lastLine = snap.progressLine; lastLogAt = Date.now(); }
+      const sc = stallCheck(stall, snap, Date.now());
+      stall = sc.state;
+      const step = firstRunStep(snap);
+      if (step.kind === 'done') { log(`first-run screen closed after ${Math.round((Date.now() - t0) / 1000)} s`); return 'imported'; }
+      if (step.kind === 'error') throw new Error(`first-run import failed: ${step.errors.join(' | ')}`);
+      if (step.kind === 'wait' && sc.reason) throw new Error(`first-run import stalled: ${sc.reason}`);
+      if (step.kind === 'continue') { log('storage not persisted: clicking Continue'); await page.click('.first-run-continue', { timeout: 10_000 }).catch(() => {}); }
+    }
+    await page.waitForTimeout(1000);
+  }
+}
+
 /** Launch, log in and wait for world entry. Throws if the world never comes up. */
 export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Browser; page: Page; url: string; ms: number }> {
   const { browser, page } = await openSession(opts);
   const url = opts.url ?? gameUrl({ cb: opts.cb });
-  const t0 = Date.now();
   await page.goto(url, { waitUntil: 'domcontentloaded' });
+  await importDreamWeaveFilesIfRequested(page).catch(async (e) => { await browser.close().catch(() => {}); throw e; });
+  const t0 = Date.now(); // after the import: `ms` is the login, not the minutes-long file copy
   let onPoll = opts.onPoll ?? (opts.createCharacter ? createCharacterIfNeeded(opts.createCharacter) : undefined);
   if (opts.launcher) {
     await launcherLogin(page, opts.launcher);
@@ -365,6 +424,7 @@ export async function enterCharSelect(opts: EnterOptions = {}): Promise<{ browse
   const { browser, page } = await openSession(opts);
   const url = opts.url ?? gameUrl({ cb: opts.cb, autoenter: false });
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 90_000 });
+  await importDreamWeaveFilesIfRequested(page).catch(async (e) => { await browser.close().catch(() => {}); throw e; });
   if (!(await waitForCharSelect(page, { ...opts, url }))) {
     await browser.close().catch(() => {});
     throw new Error(`character select never appeared (${url})`);

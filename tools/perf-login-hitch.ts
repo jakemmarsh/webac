@@ -15,6 +15,9 @@
  * world-fade states where the world is still drawn. `covered` = { before, after } is isWorldCovered = the TUNNEL is
  * on screen (a stall freezes the tunnel); `shows` = { before, after } is shownPlane ('tunnel' | 'world' | 'unknown').
  * coverSplit counts long frames covered (tunnel on screen) / visible (world on screen) / edge / unknown (no game UI yet).
+ * DreamWeave edition (AC_DW_FILES_DIR set): the first-run file import runs before the profiler starts; when it ran (`dwImport: 'imported'`) the
+ * long frames, rAF records, long tasks, state sequence and cadences keep only what started at or after the profiler start. Such runs are NOT
+ * comparable with default-edition baselines for boot-time measures (the edition boots a different gate, and the import itself is excluded).
  * Refuses --attach (unmuted) and any non-local target (exit 2; AC_ALLOW_REMOTE=1 overrides).
  * Long frames = Long Animation Frames >= --min-ms (default 50) and rAF deltas >= --min-ms.
  * Attribution = CPU-profile self / inclusive time inside each LoAF window (same method as
@@ -32,9 +35,9 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { REPO, gameUrl, openSession, sessionArgs, waitForWorld } from './lib/game-session.ts';
+import { REPO, gameUrl, importDreamWeaveFilesIfRequested, openSession, sessionArgs, waitForWorld } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
-import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, assertLocalTarget, coverFields, coverSplit, coveredCadence, longFrameStates, chooseProfileClock, mapProfileSamples, normalizeTunnelFrames, profileTimeToPage, refuseAttach, stateRecordOf, tagLongFrame, tunnelCadence, type StateRecord } from './lib/perf-measure-lib.ts';
+import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, STALL_PROBE_JS, assertLocalTarget, coverFields, coverSplit, coveredCadence, longFrameStates, chooseProfileClock, mapProfileSamples, normalizeTunnelFrames, profileTimeToPage, refuseAttach, stateRecordOf, tagLongFrame, tunnelCadence, type StateRecord } from './lib/perf-measure-lib.ts';
 
 const args = process.argv.slice(2);
 const arg = (n: string) => { const i = args.indexOf(`--${n}`); return i > -1 ? args[i + 1] : undefined; };
@@ -60,6 +63,8 @@ let navs = 0;
 page.on('framenavigated', (f) => { if (f === page.mainFrame()) navs++; });
 const cdp = await page.context().newCDPSession(page);
 await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded' });
+// DreamWeave edition + AC_DW_FILES_DIR: import the operator's local game files through the first-run screen BEFORE the profile starts (the import is not part of the login).
+const dwImport = await importDreamWeaveFilesIfRequested(page).catch(async (e) => { await browser.close().catch(() => {}); throw e; });
 await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 500 });
 const t0Page = await page.evaluate('performance.now()') as number;
 await cdp.send('Profiler.start');
@@ -75,18 +80,18 @@ const navStartSec = await cdp.send('Performance.getMetrics').then((r) => (r as {
 const stopBefore = await page.evaluate('performance.now()') as number;
 const { profile } = await cdp.send('Profiler.stop') as { profile: { startTime: number; endTime: number; nodes: PN[]; samples: number[]; timeDeltas: number[] } };
 const stopAfter = await page.evaluate('performance.now()') as number;
-const loaf = await page.evaluate('window.__loaf') as Array<{ start: number; dur: number; block: number; scripts: Array<{ inv: string; type: string; fn: string; url: string; dur: number }> }>;
-const fr = await page.evaluate('window.__fr') as Array<{ t: number; d: number; st: unknown; cover: boolean | null; hid: boolean | null }>;
-const lt = await page.evaluate('window.__lt') as Array<{ start: number; dur: number }>;
+const loafAll = await page.evaluate('window.__loaf') as Array<{ start: number; dur: number; block: number; scripts: Array<{ inv: string; type: string; fn: string; url: string; dur: number }> }>;
+const frAll = await page.evaluate('window.__fr') as Array<{ t: number; d: number; st: unknown; cover: boolean | null; hid: boolean | null }>;
+const ltAll = await page.evaluate('window.__lt') as Array<{ start: number; dur: number }>;
+// The recorders run from document start, so after a first-run file import they also hold the minutes-long import: keep only what STARTED
+// at or after the profiler start. With no import (the default) nothing is dropped and the output is unchanged.
+const keepFrom = dwImport === 'imported' ? t0Page : -Infinity;
+const loaf = loafAll.filter((e) => e.start >= keepFrom);
+const fr = frAll.filter((f) => f.t - f.d >= keepFrom);
+const lt = ltAll.filter((e) => e.start >= keepFrom);
 // Shader-stall attribution (Phase 1 plan): which frames created programs, the warm-up's state, and whether the
 // driver can link in parallel. compileTrace keeps only the last 80 frames that were long (>= 250 ms) or created programs.
-const stall = await page.evaluate(`(() => {
-  const a = window.__ac; if (!a) return null;
-  const ct = a.compileTrace, w = a.rendererWarmup;
-  let ext = null;
-  try { const gl = a.sceneManager.renderer.getContext(); ext = gl.getSupportedExtensions().includes('KHR_parallel_shader_compile'); } catch (e) { /* no renderer */ }
-  return { compileTrace: ct ? JSON.parse(JSON.stringify(ct.frames)) : null, warmupStats: w ? { ...w.stats } : null, warmupPhase: w ? w.phaseName : null, parallelShaderCompile: ext };
-})()`) as { compileTrace: unknown[] | null; warmupStats: Record<string, number> | null; warmupPhase: string | null; parallelShaderCompile: boolean | null } | null;
+const stall = await page.evaluate(STALL_PROBE_JS) as { compileTrace: unknown[] | null; warmupStats: Record<string, number> | null; warmupPhase: string | null; parallelShaderCompile: boolean | null } | null;
 // window.__ac.portalTunnel.frames: written by the worker tunnel PR; null until it exists.
 const tunnelFrames = normalizeTunnelFrames(await page.evaluate(PORTAL_TUNNEL_FRAMES_JS));
 const endT = await page.evaluate('performance.now()') as number;
@@ -132,7 +137,7 @@ const longLoaf = loaf.filter((e) => e.dur >= MIN_MS).map((e) => ({
 const longRaf = fr.filter((f) => f.d >= MIN_MS).map((f) => ({ t: Math.round(f.t), d: Math.round(f.d), ...tagLongFrame(records, f.t - f.d, f.t), ...coverFields(longFrameStates(records, f.t - f.d, f.t)), st: f.st, cover: f.cover, hid: f.hid }));
 const summary = (rows: Array<{ tunnel: boolean; transition: string }>) => ({ n: rows.length, tunnel: rows.filter((r) => r.tunnel).length, other: rows.filter((r) => !r.tunnel).length, in: rows.filter((r) => r.transition === 'in').length, out: rows.filter((r) => r.transition === 'out').length, inside: rows.filter((r) => r.transition === 'inside').length });
 const out = {
-  tool: 'tools/perf-login-hitch.ts', args, profileMapping: clock.mapping, profileClockOffsetMs: +clock.offsetMs.toFixed(3), endTimeInBracket: clock.endTimeInBracket, profileSamplesClamped, startBracket: { t0Page, t1Page }, stopBracket, profilerStartMs: +(t1Page - t0Page).toFixed(1), profileStartAnchorDeltaMs: +profileStartAnchorDeltaMs.toFixed(1), throttle: THROTTLE, minMs: MIN_MS, gpu: sess.gpu, entered, navigationsAfterProfilerStart: navs - navsAtStart,
+  tool: 'tools/perf-login-hitch.ts', args, profileMapping: clock.mapping, profileClockOffsetMs: +clock.offsetMs.toFixed(3), endTimeInBracket: clock.endTimeInBracket, profileSamplesClamped, startBracket: { t0Page, t1Page }, stopBracket, profilerStartMs: +(t1Page - t0Page).toFixed(1), profileStartAnchorDeltaMs: +profileStartAnchorDeltaMs.toFixed(1), throttle: THROTTLE, minMs: MIN_MS, gpu: sess.gpu, entered, dwImport, navigationsAfterProfilerStart: navs - navsAtStart,
   windowMs: Math.round(endT - t0Page), tunnelFrames: records.filter((r) => r.tunnel).length, totalFrames: fr.length,
   loafSummary: summary(longLoaf), rafSummary: summary(longRaf),
   worstLoafMs: Math.max(0, ...longLoaf.map((e) => e.dur)), worstRafMs: Math.max(0, ...longRaf.map((e) => e.d)),
