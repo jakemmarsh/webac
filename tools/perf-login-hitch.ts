@@ -23,7 +23,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { REPO, gameUrl, openSession, sessionArgs, waitForWorld } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
-import { assertLocalTarget, refuseAttach, tagLongFrame, type StateRecord } from './lib/perf-measure-lib.ts';
+import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, assertLocalTarget, isTunnelVisible, normalizeTunnelFrames, refuseAttach, tagLongFrame, tunnelCadence, type StateRecord } from './lib/perf-measure-lib.ts';
 
 const args = process.argv.slice(2);
 const arg = (n: string) => { const i = args.indexOf(`--${n}`); return i > -1 ? args[i + 1] : undefined; };
@@ -41,14 +41,8 @@ const INIT = `(() => {
     scripts: (e.scripts || []).map((s) => ({ inv: s.invoker, type: s.invokerType, fn: s.sourceFunctionName, url: (s.sourceURL || '').replace(/^.*\\/(src|deps)\\//, '$1/').replace(/\\?.*$/, ''), dur: s.duration })) }); })
     .observe({ type: 'long-animation-frame', buffered: true });
   new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__lt.push({ start: e.startTime, dur: e.duration }); }).observe({ type: 'longtask', buffered: true });
-  let last = -1;
-  requestAnimationFrame(function tick(t) {
-    const ui = window.__ac && window.__ac.gameUI;
-    const st = ui ? ui.portalSpaceState : null;
-    if (last >= 0) window.__fr.push({ t, d: t - last, st, cover: ui ? !!ui.portalSpaceCovering : null, hid: ui ? !!ui.worldHiddenByPortalSpace : null });
-    last = t; requestAnimationFrame(tick);
-  });
-})()`;
+})();
+${PORTAL_RECORDER_JS}`;
 
 const { browser, page } = await openSession({ gpu: sess.gpu, attach: sess.attach, timeoutMs: 420000, initScript: INIT });
 let navs = 0;
@@ -69,6 +63,17 @@ const { profile } = await cdp.send('Profiler.stop') as { profile: { nodes: PN[];
 const loaf = await page.evaluate('window.__loaf') as Array<{ start: number; dur: number; block: number; scripts: Array<{ inv: string; type: string; fn: string; url: string; dur: number }> }>;
 const fr = await page.evaluate('window.__fr') as Array<{ t: number; d: number; st: unknown; cover: boolean | null; hid: boolean | null }>;
 const lt = await page.evaluate('window.__lt') as Array<{ start: number; dur: number }>;
+// Shader-stall attribution (Phase 1 plan): which frames created programs, the warm-up's state, and whether the
+// driver can link in parallel. compileTrace keeps only the last 80 frames that were long (>= 250 ms) or created programs.
+const stall = await page.evaluate(`(() => {
+  const a = window.__ac; if (!a) return null;
+  const ct = a.compileTrace, w = a.rendererWarmup;
+  let ext = null;
+  try { const gl = a.sceneManager.renderer.getContext(); ext = gl.getSupportedExtensions().includes('KHR_parallel_shader_compile'); } catch (e) { /* no renderer */ }
+  return { compileTrace: ct ? JSON.parse(JSON.stringify(ct.frames)) : null, warmupStats: w ? { ...w.stats } : null, warmupPhase: w ? w.phaseName : null, parallelShaderCompile: ext };
+})()`) as { compileTrace: unknown[] | null; warmupStats: Record<string, number> | null; warmupPhase: string | null; parallelShaderCompile: boolean | null } | null;
+// window.__ac.portalTunnel.frames: written by the worker tunnel PR; null until it exists.
+const tunnelFrames = normalizeTunnelFrames(await page.evaluate(PORTAL_TUNNEL_FRAMES_JS));
 const endT = await page.evaluate('performance.now()') as number;
 await browser.close();
 
@@ -93,7 +98,7 @@ function attribute(start: number, dur: number) {
   const top = (m: Map<string, number>, n: number) => [...m.entries()].filter(([k]) => !/^\(root\)|^\(program\)|^\(idle\)/.test(k)).sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => `${v.toFixed(0)} ms  ${k}`);
   return { self: top(self, 8), incl: top(incl, 14), area: Object.fromEntries([...area.entries()].sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, Math.round(v)])) };
 }
-const tunnelOf = (f: { st: unknown; cover: boolean | null; hid: boolean | null }) => (f.st !== null && f.st !== 0 && f.st !== 'off' && f.st !== 'Off') || f.cover === true || f.hid === true;
+const tunnelOf = isTunnelVisible;
 /** Per-tick state records: the record at tick t holds the state after the frame that ended at t (pure pairing in tools/lib/perf-measure-lib.ts). */
 const records: StateRecord[] = fr.map((f) => ({ t: f.t, tunnel: tunnelOf(f) }));
 const stateSeq: Array<{ t: number; st: unknown; cover: boolean | null; hid: boolean | null }> = [];
@@ -114,6 +119,12 @@ const out = {
   worstLoafMs: Math.max(0, ...longLoaf.map((e) => e.dur)), worstRafMs: Math.max(0, ...longRaf.map((e) => e.d)),
   longTasksGE100: lt.filter((e) => e.dur >= 100).length,
   stateSequence: stateSeq, longLoaf, longRaf,
+  // Additive (Phase 1 measurement tools). tunnelCadence.main = main-thread rAF ticks while the tunnel is visible
+  // (isTunnelVisible); .portalTunnel = window.__ac.portalTunnel.frames (null until the page exposes it).
+  tunnelCadence: tunnelCadence(records, tunnelFrames),
+  compileTraceFrames: stall?.compileTrace ?? null,
+  rendererWarmup: stall ? { phase: stall.warmupPhase, stats: stall.warmupStats } : null,
+  parallelShaderCompile: stall?.parallelShaderCompile ?? null,
 };
 console.log(JSON.stringify({ ...out, stateSequence: out.stateSequence.slice(0, 20), longLoaf: out.longLoaf.map((e) => ({ ...e, incl: e.incl.slice(0, 5) })) }, null, 1));
 mkdirSync(resolve(REPO, 'verification/perf'), { recursive: true });

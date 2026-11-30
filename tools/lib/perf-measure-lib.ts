@@ -7,7 +7,12 @@
  * - assertLocalTarget: the page URL host and its bridge= value must be loopback, so a measurement
  *   tool (which sends admin commands) can never be pointed at a hosted or live environment by an
  *   AC_URL / AC_BASE / AC_BRIDGE environment override. AC_ALLOW_REMOTE=1 overrides.
- * - tagLongFrames: pairs each long frame with the portal-space state before and after it.
+ * - tagLongFrame: pairs each long frame with the portal-space state before and after it.
+ * - isTunnelVisible / PORTAL_RECORDER_JS: the one tunnel-visible predicate and the one per-rAF
+ *   state recorder (perf-login-hitch and hitch-probe both use them).
+ * - tunnelCadence: frame cadence while the tunnel is visible, from main-thread rAF ticks and, when
+ *   the page exposes it, from window.__ac.portalTunnel.frames (a later phase moves the tunnel to a worker).
+ * - perFrameDeltas: per-animation-frame counter deltas (perf-chat-layout).
  */
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
@@ -61,4 +66,199 @@ export function tagLongFrame(records: StateRecord[], start: number, end: number)
   const after = !!next && next.tunnel;
   const transition: TunnelTransition = before && after ? 'inside' : after ? 'in' : before ? 'out' : 'none';
   return { before, after, tunnel: before || after, transition };
+}
+
+/**
+ * The tunnel-visible predicate, shared by every tool that tags frames. A frame is tunnel-visible when
+ * the teleport animation state is anything but Off (TeleportAnimState in
+ * packages/renderer/src/effects/PortalSpaceModel.ts: 1 WorldFadeOut, 2 TunnelFadeIn, 3 Tunnel,
+ * 4 TunnelContinue, 5 TunnelFadeOut, 6 WorldFadeIn), OR the portal-space cover is up
+ * (gameUI.portalSpaceCovering), OR the world draw is hidden under it (gameUI.worldHiddenByPortalSpace).
+ * An unknown state (null: the page had not exposed gameUI yet) is not tunnel. This is byte-identical in
+ * meaning to the inline `tunnelOf` it replaced in perf-login-hitch (so old JSON stays reproducible): an
+ * undefined state would count as tunnel there too, but the recorder always writes null or a number.
+ */
+export function isTunnelVisible(f: { st: unknown; cover: boolean | null; hid: boolean | null }): boolean {
+  return (f.st !== null && f.st !== 0 && f.st !== 'off' && f.st !== 'Off') || f.cover === true || f.hid === true;
+}
+
+/** A per-rAF record as the page recorder writes it (window.__fr). `phase` is window.__phase when a tool sets one. */
+export interface RafRecord { t: number; d: number; st: unknown; cover: boolean | null; hid: boolean | null; phase?: string }
+
+/**
+ * Page script: records one RafRecord per animation frame into window.__fr (the record at tick t holds
+ * the state AFTER that frame's work). Install it before the page loads (addInitScript) or on a running
+ * page (evaluate). Idempotent. Clock = performance.now(), the same clock as Long Animation Frames.
+ */
+export const PORTAL_RECORDER_JS = `(() => {
+  if (window.__frRec) return; window.__frRec = true; window.__fr = window.__fr || [];
+  let last = -1;
+  requestAnimationFrame(function tick(t) {
+    const ui = window.__ac && window.__ac.gameUI;
+    if (last >= 0) window.__fr.push({ t, d: t - last, st: ui ? ui.portalSpaceState : null, cover: ui ? !!ui.portalSpaceCovering : null, hid: ui ? !!ui.worldHiddenByPortalSpace : null, phase: window.__phase });
+    last = t; requestAnimationFrame(tick);
+  });
+})()`;
+
+/** Page expression: window.__ac.portalTunnel.frames copied to plain objects, or null when the page does not expose it. */
+export const PORTAL_TUNNEL_FRAMES_JS = `(() => { const p = window.__ac && window.__ac.portalTunnel; return p && Array.isArray(p.frames) ? p.frames.map((f) => ({ t: f.t, source: f.source })) : null; })()`;
+
+/** One tunnel frame as the worker/main tunnel renderer reports it: t in main-clock ms (performance.now()). */
+export interface TunnelFrame { t: number; source: 'worker' | 'main' }
+
+/** What the page's portalTunnel.frames payload held: the valid frames, the raw entry count, and how many entries were malformed. */
+export interface NormalizedTunnelFrames { frames: TunnelFrame[]; rawFrames: number; droppedMalformed: number }
+
+/**
+ * Validate the page's portalTunnel.frames payload; null when absent or not an array. Malformed entries
+ * are dropped but counted, so a schema mismatch shows as droppedMalformed == rawFrames rather than as
+ * "the worker rendered nothing".
+ */
+export function normalizeTunnelFrames(raw: unknown): NormalizedTunnelFrames | null {
+  if (!Array.isArray(raw)) return null;
+  const frames: TunnelFrame[] = [];
+  for (const f of raw) {
+    const r = f as { t?: unknown; source?: unknown } | null;
+    if (r && typeof r.t === 'number' && Number.isFinite(r.t) && (r.source === 'worker' || r.source === 'main')) frames.push({ t: r.t, source: r.source });
+  }
+  return { frames, rawFrames: raw.length, droppedMalformed: raw.length - frames.length };
+}
+
+export interface TunnelCadence {
+  /** Frames inside tunnel-visible spans (for portalTunnel: inside the extended span windows, see tunnelCadence). */
+  frames: number;
+  /** Interior gaps only: between two frames of one span. The gaps INTO and OUT OF a span are the entry / exit fields. */
+  maxGapMs: number;
+  gapsOver50: number;
+  gapsOver100: number;
+  /** Nearest-rank 95th percentile of the interior gaps (0 with no gap). */
+  p95GapMs: number;
+  /** 'main-raf' (main-thread rAF ticks), or 'portalTunnel:worker' / 'portalTunnel:main' / 'portalTunnel:mixed' / 'portalTunnel:none'. */
+  source: string;
+  /** Number of separate tunnel-visible spans (one per teleport). */
+  spans: number;
+  /** main-raf only: per span, the gap into its first tick and out of its last (null at the start / end of the recording). */
+  spanEdges?: Array<{ start: number; end: number; entryGapMs: number | null; exitGapMs: number | null }>;
+  /** main-raf only: the worst entry / exit gap over all spans (null when no span has that edge). */
+  maxEntryGapMs?: number | null;
+  maxExitGapMs?: number | null;
+  /** portalTunnel only: payload entries seen, and how many were malformed (dropped). */
+  rawFrames?: number;
+  droppedMalformed?: number;
+}
+
+/** Spans over time-sorted records, with the index of each span's first and last record. */
+function spanIndexes(sorted: StateRecord[]): Array<{ i: number; j: number }> {
+  const out: Array<{ i: number; j: number }> = [];
+  for (let k = 0; k < sorted.length; k++) {
+    if (!sorted[k].tunnel) continue;
+    const open = out[out.length - 1];
+    if (open && open.j === k - 1) open.j = k; else out.push({ i: k, j: k });
+  }
+  return out;
+}
+
+/**
+ * Tunnel-visible spans: maximal runs of consecutive per-rAF records whose `tunnel` flag is true. A
+ * span is [t of the run's first tunnel record, t of its last tunnel record]. The record at tick t holds
+ * the state AFTER the frame that ended at t, so the frame that raises the cover is the span's first
+ * record and the frame that tears it down ends at the first non-tunnel record after the span.
+ */
+export function tunnelSpans(records: StateRecord[]): Array<{ start: number; end: number }> {
+  const sorted = [...records].sort((a, b) => a.t - b.t);
+  return spanIndexes(sorted).map(({ i, j }) => ({ start: sorted[i].t, end: sorted[j].t }));
+}
+
+function cadenceOf(spans: Array<{ times: number[] }>, source: string): TunnelCadence {
+  const gaps: number[] = [];
+  let frames = 0;
+  for (const s of spans) {
+    frames += s.times.length;
+    for (let i = 1; i < s.times.length; i++) gaps.push(s.times[i] - s.times[i - 1]);
+  }
+  const sorted = [...gaps].sort((a, b) => a - b);
+  const p95 = sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil(0.95 * sorted.length) - 1)] : 0;
+  const r1 = (v: number) => Math.round(v * 10) / 10;
+  return {
+    frames, maxGapMs: r1(sorted.length ? sorted[sorted.length - 1] : 0), gapsOver50: gaps.filter((g) => g > 50).length,
+    gapsOver100: gaps.filter((g) => g > 100).length, p95GapMs: r1(p95), source, spans: spans.length,
+  };
+}
+
+/**
+ * Frame cadence while the tunnel is visible. Clock assumption: the worker's frame `t` is main-clock
+ * performance.now() ms, the same clock as the rAF records, whose `t` is the frame START (the rAF callback's timestamp).
+ *  - main: the main-thread rAF ticks whose record is tunnel-visible; maxGapMs / gapsOver* / p95GapMs are
+ *    INTERIOR gaps (between two ticks of one span, never across spans). The edge gaps are separate:
+ *    entryGapMs = previous record -> the span's first record (the 'in' frame that raised the cover) and
+ *    exitGapMs = the span's last record -> the next record (the frame that tore it down); null where the
+ *    recording starts or ends inside the span. maxEntryGapMs / maxExitGapMs are the worst of each.
+ *  - portalTunnel (null unless `tunnel` is given): the timestamps the tunnel renderer reports. A span's
+ *    window is [span start, the next record's t) (+Infinity for the last span), so frames a worker
+ *    presents while the main thread is stalled past the span's last tick are counted: that is the case
+ *    this metric exists for. Interior gaps as above; rawFrames / droppedMalformed come from the payload.
+ * Thresholds are strictly greater than 50 / 100 ms (matches perf-soak-lib).
+ */
+export function tunnelCadence(records: StateRecord[], tunnel?: NormalizedTunnelFrames | null): { main: TunnelCadence; portalTunnel: TunnelCadence | null } {
+  const sorted = [...records].sort((a, b) => a.t - b.t);
+  const idx = spanIndexes(sorted);
+  const main = cadenceOf(idx.map(({ i, j }) => ({ times: sorted.slice(i, j + 1).map((r) => r.t) })), 'main-raf');
+  const spanEdges = idx.map(({ i, j }) => ({
+    start: sorted[i].t, end: sorted[j].t,
+    entryGapMs: i > 0 ? Math.round((sorted[i].t - sorted[i - 1].t) * 10) / 10 : null,
+    exitGapMs: j < sorted.length - 1 ? Math.round((sorted[j + 1].t - sorted[j].t) * 10) / 10 : null,
+  }));
+  const worst = (vals: Array<number | null>): number | null => { const v = vals.filter((x): x is number => x !== null); return v.length ? Math.max(...v) : null; };
+  main.spanEdges = spanEdges;
+  main.maxEntryGapMs = worst(spanEdges.map((e) => e.entryGapMs));
+  main.maxExitGapMs = worst(spanEdges.map((e) => e.exitGapMs));
+  if (!tunnel) return { main, portalTunnel: null };
+  const fs = [...tunnel.frames].sort((a, b) => a.t - b.t);
+  const inSpans = idx.map(({ i, j }) => {
+    const lo = sorted[i].t, hi = j < sorted.length - 1 ? sorted[j + 1].t : Infinity;
+    return fs.filter((f) => f.t >= lo && f.t < hi);
+  });
+  const kinds = new Set(inSpans.flat().map((f) => f.source));
+  const source = kinds.size === 0 ? 'portalTunnel:none' : kinds.size === 1 ? `portalTunnel:${[...kinds][0]}` : 'portalTunnel:mixed';
+  const pt = cadenceOf(inSpans.map((a) => ({ times: a.map((f) => f.t) })), source);
+  pt.rawFrames = tunnel.rawFrames;
+  pt.droppedMalformed = tunnel.droppedMalformed;
+  return { main, portalTunnel: pt };
+}
+
+/** A CDP sample bracketed by the page's rAF counter read before and after the metrics call. */
+export interface BracketedSample { frameBefore: number; frameAfter: number; layout: number; style: number }
+
+/**
+ * Keep only samples whose rAF counter did not move across the CDP round trip, so the metrics belong to
+ * the frame the counter names. Pure. Kept samples get frame = frameAfter (== frameBefore).
+ */
+export function keepConsistentSamples<T extends BracketedSample>(samples: T[]): { kept: Array<T & CounterSample>; discarded: number } {
+  const kept: Array<T & CounterSample> = [];
+  for (const s of samples) if (s.frameBefore === s.frameAfter) kept.push({ ...s, frame: s.frameAfter });
+  return { kept, discarded: samples.length - kept.length };
+}
+
+/** One CDP sample taken right after an animation frame: the page's rAF counter and the cumulative counters. */
+export interface CounterSample { frame: number; layout: number; style: number }
+export interface PerFrameDeltas { samples: number; frames: number; layoutTotal: number; styleTotal: number; layoutMaxPerFrame: number; styleMaxPerFrame: number; layoutMeanPerFrame: number; styleMeanPerFrame: number; maxFramesSpanned: number }
+
+/**
+ * Per-animation-frame deltas of cumulative counters. Consecutive samples are normally one frame apart;
+ * when a CDP round trip skipped frames (frame counter jumped by k), that interval's delta is spread over
+ * its k frames, so max-per-frame is delta/k for the worst interval and mean = total delta / total frames.
+ * Samples whose frame counter did not advance are ignored. maxFramesSpanned shows how often that happened.
+ */
+export function perFrameDeltas(samples: CounterSample[]): PerFrameDeltas {
+  let frames = 0, layoutTotal = 0, styleTotal = 0, lMax = 0, sMax = 0, used = 0, span = 0;
+  for (let i = 1; i < samples.length; i++) {
+    const k = samples[i].frame - samples[i - 1].frame;
+    if (k <= 0) continue;
+    const dl = samples[i].layout - samples[i - 1].layout, ds = samples[i].style - samples[i - 1].style;
+    frames += k; layoutTotal += dl; styleTotal += ds; used++; span = Math.max(span, k);
+    lMax = Math.max(lMax, dl / k); sMax = Math.max(sMax, ds / k);
+  }
+  const r2 = (v: number) => Math.round(v * 100) / 100;
+  return { samples: used, frames, layoutTotal, styleTotal, layoutMaxPerFrame: r2(lMax), styleMaxPerFrame: r2(sMax),
+    layoutMeanPerFrame: r2(frames ? layoutTotal / frames : 0), styleMeanPerFrame: r2(frames ? styleTotal / frames : 0), maxFramesSpanned: span };
 }

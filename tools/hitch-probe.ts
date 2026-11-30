@@ -34,8 +34,9 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Page } from 'playwright';
-import { REPO, adminCommand, enterWorld } from './lib/game-session.ts';
+import { REPO, adminCommand, enterWorld, gameUrl } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
+import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, isTunnelVisible, localTargetError, normalizeTunnelFrames, tagLongFrame, tunnelCadence, type RafRecord, type StateRecord } from './lib/perf-measure-lib.ts';
 
 const args = process.argv.slice(2);
 const arg = (n: string) => { const i = args.indexOf(`--${n}`); return i > -1 ? args[i + 1] : undefined; };
@@ -56,6 +57,9 @@ const START = arg('start');
 const THROTTLE_ARRIVE = args.includes('--throttle-arrive');
 const PANEL_KEYS = ['F12', 'F8', 'F9', 'F5', 'F6', 'F3', 'F4', 'F10', 'F11'];
 
+// This tool documents remote (production) runs, so a non-local target is a warning, not a refusal.
+const targetErr = localTargetError(gameUrl());
+if (targetErr) console.warn(`[hitch-probe] WARNING: non-local target (${targetErr}). This tool sends admin commands (@telepoi, @create, soak chat) to that server.`);
 const { browser, page } = await enterWorld({ gpu: args.includes('--gpu') });
 const cdp = await page.context().newCDPSession(page);
 
@@ -69,6 +73,7 @@ async function settleTeleport(p: Page, cmd: string, settleMs = 4000): Promise<vo
   await p.waitForTimeout(settleMs);
 }
 
+await page.evaluate(PORTAL_RECORDER_JS); // per-rAF portal state (window.__fr), shared with tools/perf-login-hitch.ts
 await page.evaluate(`(() => { window.__loaf = []; window.__lt = []; window.__phase = 'start'; window.__frames = []; window.__fp = []; window.__pos = [];
   new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__loaf.push({ phase: window.__phase, start: e.startTime, dur: e.duration, block: e.blockingDuration,
     render: e.renderStart, style: e.styleAndLayoutStart,
@@ -173,6 +178,9 @@ const lt = await page.evaluate('window.__lt') as Array<{ phase: string; start: n
 const frames = await page.evaluate('window.__frames') as Array<{ phase: string; t: number; d: number }>;
 const fps = await page.evaluate('window.__fp') as Array<{ phase: string; ms: number[] }>;
 const pos = await page.evaluate('window.__pos') as Array<{ phase: string; t: number; x: number; z: number }>;
+const stateFr = await page.evaluate('window.__fr') as RafRecord[];
+// window.__ac.portalTunnel.frames: written by the worker tunnel PR; null until it exists.
+const tunnelFrames = normalizeTunnelFrames(await page.evaluate(PORTAL_TUNNEL_FRAMES_JS));
 const pageUrl = page.url().replace(/password=[^&]*/, 'password=…');
 await browser.close();
 
@@ -251,13 +259,21 @@ if (RUN_SECS > 0) {
 }
 
 const long = loaf.filter((e) => e.dur >= MIN_MS);
+// Portal state around each long frame (tagLongFrame; tunnel = before || after) and the tunnel cadence of each arrive phase.
+const stateRecords: StateRecord[] = stateFr.map((f) => ({ t: f.t, tunnel: isTunnelVisible(f) }));
+const arriveCadence: Record<string, ReturnType<typeof tunnelCadence>> = {};
+for (const name of new Set(stateFr.map((f) => f.phase ?? ''))) {
+  if (!name.endsWith(':arrive')) continue;
+  const rows = stateFr.filter((f) => f.phase === name);
+  arriveCadence[name] = tunnelCadence(rows.map((f) => ({ t: f.t, tunnel: isTunnelVisible(f) })), tunnelFrames);
+}
 const report = long.map((e) => {
   const { incl, self } = attribute([e]);
-  return { phase: e.phase, start: Math.round(e.start), dur: Math.round(e.dur), block: Math.round(e.block), scripts: e.scripts.filter((s) => s.dur > 5).map((s) => `${Math.round(s.dur)}ms ${s.type} ${s.inv} ${s.fn} ${s.url}`), self: top(self, 8), incl: top(incl, 18) };
+  return { phase: e.phase, start: Math.round(e.start), dur: Math.round(e.dur), block: Math.round(e.block), ...tagLongFrame(stateRecords, e.start, e.start + e.dur), scripts: e.scripts.filter((s) => s.dur > 5).map((s) => `${Math.round(s.dur)}ms ${s.type} ${s.inv} ${s.fn} ${s.url}`), self: top(self, 8), incl: top(incl, 18) };
 });
 if (RUN_SECS === 0) {
   for (const r of report) {
-    console.log(`\n=== ${r.phase}  frame ${r.dur} ms (blocking ${r.block}) @${r.start}`);
+    console.log(`\n=== ${r.phase}  frame ${r.dur} ms (blocking ${r.block}) @${r.start}  portal ${r.transition}`);
     for (const s of r.scripts) console.log('  script', s);
     console.log('  self:'); for (const s of r.self) console.log('   ', s);
     console.log('  inclusive:'); for (const s of r.incl) console.log('   ', s);
@@ -266,8 +282,10 @@ if (RUN_SECS === 0) {
 const perPhase = new Map<string, { n: number; max: number }>();
 for (const e of loaf) { const p = perPhase.get(e.phase) ?? { n: 0, max: 0 }; if (e.dur >= MIN_MS) p.n++; p.max = Math.max(p.max, e.dur); perPhase.set(e.phase, p); }
 console.log('\nprogram churn:'); for (const p of progs.filter((q) => !/:arrive$|^start$/.test(q.phase))) console.log(`  ${p.phase.padEnd(22)} ${p.op} #${p.id} ${p.name}  @${Math.round(p.t)}`);
+console.log('\ntunnel cadence per arrive phase (main-thread rAF; portalTunnel.frames when the page exposes it):');
+for (const [k, v] of Object.entries(arriveCadence)) console.log(`  ${k.padEnd(22)} main ${JSON.stringify(v.main)}${v.portalTunnel ? ' portalTunnel ' + JSON.stringify(v.portalTunnel) : ''}`);
 console.log('\nlong frames per phase (>= ' + MIN_MS + ' ms):'); for (const [k, v] of perPhase) console.log(`  ${k.padEnd(22)} ${v.n}  max ${Math.round(v.max)} ms`);
 mkdirSync(resolve(REPO, 'verification/perf'), { recursive: true });
 const file = resolve(REPO, `verification/perf/hitch-${new Date().toISOString().replace(/[:.]/g, '-')}${TAG ? '-' + TAG : ''}.json`);
-writeFileSync(file, JSON.stringify({ stops: STOPS, minMs: MIN_MS, run: RUN_SECS, steady: STEADY_SECS, yaw: YAW_DEG, throttle: THROTTLE, drawDistance: DRAW_DISTANCE, pinAdapt: PIN_ADAPT, eval: EVAL ?? null, url: pageUrl, summaries, path: pos.filter((q, i) => i % 4 === 0).map((q) => ({ phase: q.phase, t: Math.round(q.t), x: Math.round(q.x), z: Math.round(q.z) })), longTasks: lt.map((e) => ({ phase: e.phase, start: Math.round(e.start), dur: Math.round(e.dur) })), report, progs }, null, 1) + '\n');
+writeFileSync(file, JSON.stringify({ stops: STOPS, minMs: MIN_MS, run: RUN_SECS, steady: STEADY_SECS, yaw: YAW_DEG, throttle: THROTTLE, drawDistance: DRAW_DISTANCE, pinAdapt: PIN_ADAPT, eval: EVAL ?? null, url: pageUrl, summaries, arriveCadence, path: pos.filter((q, i) => i % 4 === 0).map((q) => ({ phase: q.phase, t: Math.round(q.t), x: Math.round(q.x), z: Math.round(q.z) })), longTasks: lt.map((e) => ({ phase: e.phase, start: Math.round(e.start), dur: Math.round(e.dur) })), report, progs }, null, 1) + '\n');
 console.log('wrote', file);
