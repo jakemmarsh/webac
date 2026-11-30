@@ -5,7 +5,7 @@
  * Loads DAT files, presents character creation / selection,
  * then runs the game with HUD, terrain, models, and game logic.
  */
-import { outdoorGroundY, floorSearchFromY, traceGroundAlongPath, interiorGroundY, objectLandingZ, unwalkableTerrainNormal, standsOnTerrain, type OutdoorGroundSources, type ObjectSurfaceSources } from './world/outdoorGround.js';
+import { outdoorGroundY, floorSearchFromY, traceGroundAlongPath, dungeonBodyGroundY, floorObjectRegistrar, objectLandingZ, unwalkableTerrainNormal, standsOnTerrain, type OutdoorGroundSources, type ObjectSurfaceSources } from './world/outdoorGround.js';
 import * as THREE from 'three';
 import { installCpuBacked2dCanvases } from './ui/CanvasBacking.js';
 import { installContextHealth, uiCanvasHealth } from './ui/ContextHealth.js';
@@ -3755,6 +3755,8 @@ async function main() {
     const keys = addCreatureObstacles(collision, serverObjectManager!.getBlockersNear(x, z, range), objectPhysics);
     return () => { for (const k of keys) collision.removeKey(k); };
   };
+  /** BUG.loom-invisible-floor - the floor follow's objects: only those that can supply a floor (HasPhysicsBSP). */
+  const floorObjects = floorObjectRegistrar((x, z, range) => serverObjectManager!.getBlockersNear(x, z, range), objectPhysics);
   const movementServices: MovementServices = {
     get dungeonCollision() { return dungeonCollision; },
     outdoorCollision,
@@ -4042,20 +4044,15 @@ async function main() {
    */
   const bodyGroundY = (inDungeon: boolean, fromX: number, fromZ: number, toX: number, toZ: number, floorFromY: number, lastGroundY: number): number | null => {
     if (inDungeon && dungeonCollision?.hasCells) {
-      const dc = dungeonCollision;
-      return interiorGroundY(
-        {
-          floorHeight: (x, z, fromY, maxDrop) => dc.getBodyFloorHeight(x, z, fromY, playerStepDownHeight, maxDrop),
-          cellAt: (x, z, footY) => dc.findCellContaining(x, z, footY + dc.lowerSphereHeight, dungeonLandblockId >>> 0),
-        },
-        fromX, fromZ, toX, toZ,
-        // BUG.academy-olthoi-leg-upper-floor — with no floor found (a step
-        // ending exactly on a doorway's shared polygon edge) the body
-        // keeps the floor it stood on. dungeonFloorY is only the ARRIVAL
-        // height, so a fresh character (who arrives upstairs) popped 6 m up
-        // at the x = 195 seam of 0x86020121 | 0x86020111.
-        floorFromY, dc.transitionSphereRadius, lastGroundY,
-      );
+      // BUG.academy-olthoi-leg-upper-floor - with no floor found (a step
+      // ending exactly on a doorway's shared polygon edge) the body
+      // keeps the floor it stood on. dungeonFloorY is only the ARRIVAL
+      // height, so a fresh character (who arrives upstairs) popped 6 m up
+      // at the x = 195 seam of 0x86020121 | 0x86020111.
+      // BUG.loom-invisible-floor - the search sees the walkables of the server objects near the move that can
+      // supply a floor (floorObjectRegistrar): the Loom's invisible floor plates are objects, not cell geometry.
+      return dungeonBodyGroundY(dungeonCollision, serverObjectManager ? floorObjects : null, dungeonLandblockId, playerStepDownHeight,
+        fromX, fromZ, toX, toZ, floorFromY, lastGroundY);
     }
     if (inDungeon) return dungeonFloorY;
     // Outdoors: use terrain heightmap, but also check BSP floor from building
