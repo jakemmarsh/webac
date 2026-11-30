@@ -33,11 +33,15 @@ import {
 import { Connection1999 } from '../packages/network/src/era1999/Connection1999.js';
 import { buildPacket1999 } from '../packages/network/src/era1999/Packet1999.js';
 import { LinkCheck, deadSessionCause } from '../packages/renderer/src/session/LinkCheck.js';
-import { PageHideClose, pageHideCloseOpts } from '../packages/renderer/src/session/UnexpectedDrop.js';
-import { VISIBLE_GOING_AWAY_HOLD_MS } from '../packages/renderer/src/session/RetryPolicy.js';
+import { PageHideClose, pageHideCloseOpts, sleepDrop } from '../packages/renderer/src/session/UnexpectedDrop.js';
+import { RESUME_DELAYS_MS, VISIBLE_GOING_AWAY_HOLD_MS } from '../packages/renderer/src/session/RetryPolicy.js';
 import { NetWorkerClient, SNAPSHOT_EXTRAPOLATION_MAX_MS, type NetWorkerEndpoint } from '../packages/renderer/src/network/NetWorkerClient.js';
 import { linkDeadCause, linkSampleIsDead, LINK_DEAD_SILENCE_CAP_S } from '../packages/renderer/src/ui/ConnectionNotices.js';
-import { ThreadStallClock, silenceIsOwnStall, STALE_RECEIVE_GRACE_MS, FROZEN_GAP_MIN_MS } from '../packages/network/src/ThreadStall.js';
+import { ThreadStallClock, silenceIsOwnStall, closeFollowsOwnStall, socketEndCause, THREAD_STALL_MIN_MS, STALE_RECEIVE_GRACE_MS, FROZEN_GAP_MIN_MS } from '../packages/network/src/ThreadStall.js';
+import { boundNetDiagnostics } from '../packages/network/src/NetDiagnostics.js';
+import { sanitizeNetDiag } from '../services/ws-tcp-bridge/src/netDiag.js';
+import { SessionLifecycle } from '../packages/renderer/src/session/SessionLifecycle.js';
+import { ResumeRunner, documentVisibilitySource } from '../packages/renderer/src/session/ResumeRunner.js';
 import { WorldReporter, type WorldEvent } from '../packages/renderer/src/telemetry/WorldReporter.js';
 import { sanitizeClientWorld } from '../services/ws-tcp-bridge/src/clientWorld.js';
 import { resolveBridgeConfig } from '../services/ws-tcp-bridge/src/bridgeUtil.js';
@@ -965,5 +969,203 @@ describe('BUG.linkcheck-verdict-after-freeze: the 40 s counts the time the recei
     expect(linkSampleIsDead({ ...prod, secondsSinceLastPacket: 80, frozenMs: 70_000 })).toBe(false);
     // Not connected is dead as before.
     expect(linkSampleIsDead({ connected: false, secondsSinceLastPacket: 0 })).toBe(true);
+  });
+});
+
+// ── BUG.sleep-close-before-linkcheck: a socket close handed over on waking is the sleep's ──
+
+describe('BUG.sleep-close-before-linkcheck: closeFollowsOwnStall / socketEndCause', () => {
+  const L = THREAD_STALL_MIN_MS;
+  it('a stop longer than 40 s that ended within 40 s of the close (or is still in progress) is our own', () => {
+    expect(closeFollowsOwnStall({ agoMs: 0, lengthMs: 1_008_000 })).toBe(true); // no tick yet since waking
+    expect(closeFollowsOwnStall({ agoMs: L, lengthMs: L + 1 })).toBe(true); // both edges, as the silence checks
+    expect(closeFollowsOwnStall({ agoMs: 5_000, lengthMs: 60_000, answered: false })).toBe(true);
+  });
+  it('a short stop, one that ended long before the close, or a server that answered after it is not', () => {
+    expect(closeFollowsOwnStall({ agoMs: 0, lengthMs: L })).toBe(false); // exactly DISCONNECT_TIME: not longer
+    expect(closeFollowsOwnStall({ agoMs: L + 1, lengthMs: 600_000 })).toBe(false);
+    expect(closeFollowsOwnStall({ agoMs: 1_000, lengthMs: 600_000, answered: true })).toBe(false);
+    expect(closeFollowsOwnStall(null)).toBe(false);
+    expect(closeFollowsOwnStall(undefined)).toBe(false);
+  });
+  it('socketEndCause: only a socket close is relabelled; our own close stays local; other causes as found', () => {
+    const slept = { agoMs: 0, lengthMs: 600_000 };
+    expect(socketEndCause(false, 'socket_closed', slept)).toBe('client_suspended');
+    expect(socketEndCause(false, 'socket_closed', null)).toBe('socket_closed');
+    expect(socketEndCause(true, 'socket_closed', slept)).toBe('local');
+    for (const c of ['server_disconnect', 'server_net_error', 'server_silent'] as const) expect(socketEndCause(false, c, slept)).toBe(c);
+  });
+});
+
+describe('BUG.sleep-close-before-linkcheck: end of retail / Dark Majesty (ClientConnection through the worker)', () => {
+  const SLEEP_MS = 1_008_000; // trace d24442605f79ecb4: 1006 at the bridge, reported ~17 min later
+
+  it('the production case: asleep 17 min, the 1006 handed over before the first tick reads client_suspended with its code', () => {
+    const s = workerSession();
+    s.ws.receive(serverMessage(2));
+    vi.advanceTimersByTime(1000);
+    vi.setSystemTime(Date.now() + SLEEP_MS); // asleep: no timer ran
+    s.ws.remoteClose(1006);
+    const [ev] = s.disconnects();
+    expect(ev).toMatchObject({ everOpened: true, deliberate: false, endCause: 'client_suspended', closeCode: 1006 });
+    // The page handles it as the socket's own close (PageHideClose's hold) and as a sleep drop (held while hidden).
+    expect(pageHideCloseOpts(ev)).toEqual({ socketDrop: true, closeCode: 1006 });
+    expect(sleepDrop(ev.endCause)).toBe(true);
+    // The telemetry carries the stop: its length and that it had not ended (no tick yet).
+    const net = s.client.getDiagnostics();
+    expect(net.stallMs).toBeGreaterThanOrEqual(SLEEP_MS);
+    expect(net.stallAgoMs).toBe(0);
+    expect(boundNetDiagnostics(net)).toMatchObject({ stallMs: net.stallMs, stallAgoMs: 0 });
+    expect(sanitizeNetDiag(net)).toMatchObject({ stallMs: net.stallMs, stallAgoMs: 0 });
+    // A send that finds it gone says the same (LinkCheck.deadSessionCause, the stop kept from the end).
+    expect(deadSessionCause(s.client)).toBe('client_suspended');
+  });
+
+  it('woken, queued server packets processed first, then the close inside 40 s: still the sleep', () => {
+    const s = workerSession();
+    s.ws.receive(serverMessage(2));
+    vi.advanceTimersByTime(1000);
+    vi.setSystemTime(Date.now() + SLEEP_MS);
+    vi.advanceTimersByTime(100); // the first tick after waking
+    s.ws.receive(serverMessage(3)); // sent before the network went, handed over on waking
+    vi.advanceTimersByTime(30_000);
+    s.ws.remoteClose(1006);
+    expect(s.disconnects()).toEqual([expect.objectContaining({ endCause: 'client_suspended', closeCode: 1006 })]);
+  });
+
+  it('inverse: a plain network blip on a running page stays socket_closed (a background window resumes while hidden)', () => {
+    const s = workerSession();
+    s.ws.receive(serverMessage(2));
+    // A hidden window's worker ticking slowly (5 s gaps), well under DISCONNECT_TIME.
+    for (let i = 0; i < 20; i++) { vi.setSystemTime(Date.now() + 5_000); vi.advanceTimersByTime(100); }
+    s.ws.remoteClose(1006);
+    const [ev] = s.disconnects();
+    expect(ev).toMatchObject({ deliberate: false, endCause: 'socket_closed', closeCode: 1006 });
+    expect(sleepDrop(ev.endCause)).toBe(false);
+    expect(s.client.getDiagnostics()).toMatchObject({ stallMs: 0, stallAgoMs: null });
+    expect(deadSessionCause(s.client)).toBe('link_dead');
+  });
+
+  it('threshold edges through the connection: a 30 s stop, or a close 41 s after waking, stays socket_closed', () => {
+    const a = workerSession();
+    a.ws.receive(serverMessage(2));
+    vi.advanceTimersByTime(1000);
+    vi.setSystemTime(Date.now() + 30_000);
+    a.ws.remoteClose(1006);
+    expect(a.disconnects()).toEqual([expect.objectContaining({ endCause: 'socket_closed' })]);
+
+    const b = workerSession();
+    b.ws.receive(serverMessage(2));
+    vi.advanceTimersByTime(1000);
+    vi.setSystemTime(Date.now() + 60_000);
+    vi.advanceTimersByTime(100);
+    vi.advanceTimersByTime(THREAD_STALL_MIN_MS + 1000); // running again past DISCONNECT_TIME
+    b.ws.remoteClose(1006);
+    expect(b.disconnects()).toEqual([expect.objectContaining({ endCause: 'socket_closed' })]);
+  });
+
+  it('a server that answered us after waking: a close soon after is a network drop, not the sleep', () => {
+    const s = workerSession();
+    s.ws.receive(serverMessage(2));
+    vi.advanceTimersByTime(1000);
+    vi.setSystemTime(Date.now() + SLEEP_MS);
+    vi.advanceTimersByTime(100);
+    s.ws.receive(serverAckOnly(3, s.ws.lastSentSeq())); // acks the keepalive we sent on waking
+    vi.advanceTimersByTime(5_000);
+    s.ws.remoteClose(1006);
+    expect(s.disconnects()).toEqual([expect.objectContaining({ endCause: 'socket_closed' })]);
+  });
+
+  it('our own disconnect() after a sleep stays local', () => {
+    const s = workerSession();
+    s.ws.receive(serverMessage(2));
+    vi.setSystemTime(Date.now() + SLEEP_MS);
+    s.client.disconnect();
+    vi.advanceTimersByTime(10);
+    expect(s.disconnects()).toEqual([expect.objectContaining({ deliberate: true, endCause: 'local' })]);
+    expect(s.disconnects()[0]).not.toHaveProperty('closeCode');
+  });
+});
+
+describe('BUG.sleep-close-before-linkcheck: AC1999 (Connection1999)', () => {
+  it('asleep 17 min, then the 1006: client_suspended with its code, the stop in the diagnostics', () => {
+    const s = session1999();
+    vi.advanceTimersByTime(500);
+    vi.setSystemTime(Date.now() + 1_008_000);
+    s.sock.readyState = 3;
+    s.sock.onclose?.({ code: 1006 });
+    const [ev] = s.disconnects();
+    expect(ev).toMatchObject({ deliberate: false, endCause: 'client_suspended', closeCode: 1006 });
+    expect(pageHideCloseOpts(ev)).toEqual({ socketDrop: true, closeCode: 1006 });
+    expect(s.conn.getDiagnostics()).toMatchObject({ stallAgoMs: 0 });
+    expect(s.conn.getDiagnostics().stallMs).toBeGreaterThanOrEqual(1_008_000);
+    expect(deadSessionCause(s.conn)).toBe('client_suspended');
+  });
+
+  it('inverse: a close on a running page stays socket_closed; its own silence close is not given a close code', () => {
+    const a = session1999();
+    vi.advanceTimersByTime(5_000);
+    a.sock.readyState = 3;
+    a.sock.onclose?.({ code: 1006 });
+    expect(a.disconnects()).toEqual([expect.objectContaining({ endCause: 'socket_closed', closeCode: 1006 })]);
+    expect(deadSessionCause(a.conn)).toBe('link_dead');
+
+    const b = session1999();
+    vi.advanceTimersByTime(500);
+    vi.setSystemTime(Date.now() + 70_000);
+    vi.advanceTimersByTime(1_100); // the silence check ends it as client_suspended (NET.client-suspended-endcause)
+    const [ev] = b.disconnects();
+    expect(ev).toMatchObject({ endCause: 'client_suspended' });
+    expect(ev).not.toHaveProperty('closeCode'); // our own close of the socket: no socket hold on the page
+    expect(pageHideCloseOpts(ev).socketDrop).toBe(false);
+  });
+});
+
+describe('BUG.sleep-close-before-linkcheck: the sleep-labelled close holds its resume while hidden; a blip does not', () => {
+  class Doc {
+    visibilityState: 'visible' | 'hidden' = 'hidden';
+    private ls = new Set<() => void>();
+    addEventListener(_t: 'visibilitychange', fn: () => void): void { this.ls.add(fn); }
+    removeEventListener(_t: 'visibilitychange', fn: () => void): void { this.ls.delete(fn); }
+    set(v: 'visible' | 'hidden'): void { this.visibilityState = v; for (const l of [...this.ls]) l(); }
+  }
+  /** main.ts onSessionEnded → scheduleResume, minus the UI, for one connection event. */
+  function resumeFor(ev: ConnectionEvent, kind: 'world' | 'charselect') {
+    const life = new SessionLifecycle();
+    life.noteEnterWorldRequested(0x50000001);
+    if (kind === 'world') life.noteWorldEntered(Date.now());
+    else { life.noteLoggedOut(); life.beginCharSelectResume('1'); }
+    const doc = new Doc();
+    const connects: number[] = [];
+    const runner = new ResumeRunner({
+      lifecycle: life, connect: () => connects.push(Date.now()),
+      online: { isOffline: () => false, onOnline: () => () => {} },
+      visibility: documentVisibilitySource(doc), onHold: () => {}, now: () => Date.now(),
+    });
+    life.noteDisconnected();
+    const delay = life.nextResumeDelay({ afterSleep: sleepDrop(ev.endCause), now: Date.now() });
+    expect(delay).not.toBeNull();
+    runner.schedule(delay!);
+    return { doc, connects };
+  }
+
+  it.each(['world', 'charselect'] as const)('%s: a close after a 17 min sleep waits for the tab; a blip on a running page resumes hidden', (kind) => {
+    const slept = workerSession();
+    slept.ws.receive(serverMessage(2));
+    vi.setSystemTime(Date.now() + 1_008_000);
+    slept.ws.remoteClose(1006);
+    const held = resumeFor(slept.disconnects()[0], kind);
+    vi.advanceTimersByTime(RESUME_DELAYS_MS[0] + 60_000);
+    expect(held.connects).toHaveLength(0);
+    held.doc.set('visible');
+    expect(held.connects).toHaveLength(1);
+
+    const blip = workerSession();
+    blip.ws.receive(serverMessage(2));
+    vi.advanceTimersByTime(2_000);
+    blip.ws.remoteClose(1006);
+    const go = resumeFor(blip.disconnects()[0], kind);
+    vi.advanceTimersByTime(RESUME_DELAYS_MS[0]);
+    expect(go.connects).toHaveLength(1);
   });
 });

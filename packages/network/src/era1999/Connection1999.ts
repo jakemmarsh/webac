@@ -34,7 +34,7 @@ import {
 import { GameMessageOpcode } from '../GameMessageOpcode.js';
 import { ISAAC } from '../ISAAC.js';
 import type { NetConnection } from '../NetWorker.js';
-import { type NetDiagnostics, TxRing, hex32, messageLabel, msAgo } from '../NetDiagnostics.js';
+import { type NetDiagnostics, TxRing, hex32, messageLabel, msAgo, stallDiagnostics } from '../NetDiagnostics.js';
 import type { DisconnectCause } from '../ClientConnection.js';
 import { bridgeRefusalFromClose, bridgeRefusalPerAddress } from '../BridgeRefusal.js';
 import { SocketHandover, type HandoverResult, type HandoverSocket } from '../SocketHandover.js';
@@ -43,7 +43,7 @@ import { Adapter1999, Group1999 } from './Adapter1999.js';
 import { codecs1999 } from './codecs/index.js';
 import { parseCharSelectNews } from './codecs/CharSelect1999.js';
 import { buildLoginBody1999, readGrant1999 } from './Login1999.js';
-import { ThreadStallClock, silenceIsOwnStall, type LinkSample } from '../ThreadStall.js';
+import { ThreadStallClock, silenceIsOwnStall, socketEndCause, type LinkSample, type ThreadStall } from '../ThreadStall.js';
 import { SendPacer } from '../SendPacer.js';
 import {
   buildPacket1999, buildSeqList1999, checksum1999, F1999, fragmentMessage1999, HEADER_SIZE_1999, Isaac1999Keys,
@@ -173,6 +173,8 @@ export class Connection1999 implements NetConnection {
    * 'client_suspended', not 'server_silent' (as ClientConnection.checkServerDead).
    */
   private readonly stallClock = new ThreadStallClock();
+  /** BUG.sleep-close-before-linkcheck — the latest stop as it stood when the session ended (as ClientConnection.stallAtEnd). */
+  private stallAtEnd: ThreadStall | null = null;
   /** What ended the session, set before we close the socket ourselves (ConnectionEvent.endCause). */
   private endCause: DisconnectCause | null = null;
   private checksumFailures = 0;
@@ -254,6 +256,7 @@ export class Connection1999 implements NetConnection {
     this.lastPacketAt = 0;
     this.lastServiceAt = 0;
     this.stallClock.reset();
+    this.stallAtEnd = null;
     this.endCause = null;
     this.sequence = 1;
     this.fragmentSequence = 2;
@@ -283,7 +286,8 @@ export class Connection1999 implements NetConnection {
     return {
       connected: this.isConnected,
       secondsSinceLastPacket: this.lastPacketAt ? (now - this.lastPacketAt) / 1000 : 0,
-      stall: this.isConnected ? this.stallClock.latest(now) : null,
+      // BUG.sleep-close-before-linkcheck — once the session ended: its stop as it stood at the end.
+      stall: this.isConnected ? this.stallClock.latest(now) : this.stallAtEnd,
       frozenMs: this.isConnected ? this.stallClock.frozenSinceReceive(now) : 0,
     };
   }
@@ -324,6 +328,7 @@ export class Connection1999 implements NetConnection {
       tickAgoMs: this.serviceTimer ? msAgo(now, this.lastServiceAt) : null,
       tickGapMaxMs: Math.round(d.tickGapMax),
       rxFrozenMs: Math.round(this.stallClock.frozenSinceReceive(now)),
+      ...stallDiagnostics(this.serviceTimer ? this.stallClock.latest(now) : this.stallAtEnd),
       rxPkts: d.rxPkts,
       txPkts: d.txPkts,
       rxBytes: d.rxBytes,
@@ -513,17 +518,21 @@ export class Connection1999 implements NetConnection {
     this.cancelHandover();
     this.stopOpenTimeout();
     this.stopLoginTimer();
+    // BUG.sleep-close-before-linkcheck — the thread's latest stop at the end, read while the
+    // service tick still runs (as ClientConnection.handleSocketEnded).
+    this.stallAtEnd = this.serviceTimer ? this.stallClock.latest(Date.now()) : null;
     if (this.serviceTimer) clearInterval(this.serviceTimer);
     this.serviceTimer = null;
     const wasOpen = this.ws !== null;
     this.ws = null;
     this.granted = false;
-    const endCause: DisconnectCause = this.deliberate ? 'local' : this.endCause ?? 'socket_closed';
+    const cause: DisconnectCause = this.endCause ?? 'socket_closed';
+    const endCause = socketEndCause(this.deliberate, cause, this.stallAtEnd);
     this.endCause = null;
     if (wasOpen) {
       this.emit({
         type: 'disconnected', everOpened: this.everOpened, deliberate: this.deliberate, endCause,
-        ...(endCause === 'socket_closed' && typeof closeCode === 'number' ? { closeCode } : {}),
+        ...(cause === 'socket_closed' && endCause !== 'local' && typeof closeCode === 'number' ? { closeCode } : {}),
       });
     }
   }

@@ -32,7 +32,7 @@ import { isAddressLimitReason, isProxyRefusalReason, PASSWORD_MISMATCH_BOOT_REAS
 import { CharacterError, CharacterGenerationVerificationResponse, characterCreateErrorToken } from '@ac/shared';
 import type { ChargenResumeToken } from '../session/ChargenResume.js';
 import type { ResumeHoldPhase } from '../session/ResumeRunner.js';
-import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
+import { TelemetryOutbox, defaultTelemetrySend, markPageLeaving, type TelemetrySend } from './TelemetryOutbox.js';
 import type { LoginRetryKind } from '../session/ProvenLoginRetry.js';
 import type { AfterRefusal } from '../session/LoginRefusalMemory.js';
 import type { LoginHolderTelemetry } from '../session/LoginHolder.js';
@@ -444,6 +444,8 @@ export interface PreworldEvent {
    * OBS.upgrade-aborted — 'connect_failed' only: ms from the socket's creation
    * to its failure (ConnectionEvent.openMs), and whether the page was hidden
    * when it failed (2026-11-10: two hidden-tab resumes whose opens failed).
+   * BUG.sleep-close-before-linkcheck — 'dropped' carries `hidden` too: whether
+   * the page was hidden when the session ended (a sleep drop's resume waits for it).
    */
   openMs?: number;
   hidden?: boolean;
@@ -473,8 +475,8 @@ export interface PreworldReporterOptions {
   /** A random id for this page load; generated when absent. */
   trace?: string;
   /**
-   * Transport; defaults to fetch keepalive while the page is visible and
-   * sendBeacon once it is hidden (TelemetryOutbox.defaultTelemetrySend). A
+   * Transport; defaults to fetch keepalive (visible or hidden), sendBeacon
+   * only while the page unloads (TelemetryOutbox.defaultTelemetrySend). A
    * returned promise that rejects keeps the event in the outbox to go again.
    */
   send?: TelemetrySend;
@@ -1050,11 +1052,12 @@ export class PreworldReporter {
   /**
    * The server ended the session before the world (the Disconnected screen).
    * `token` is the drop's endCause; `net` the connection's diagnostics, sent
-   * when the session went silent or its socket closed (OBS.dm-stall-diagnostics).
+   * when the session went silent or its socket closed (OBS.dm-stall-diagnostics),
+   * and whether the page was hidden then (BUG.sleep-close-before-linkcheck).
    */
   dropped(code: number | null = null, token: string | null = null, net?: unknown): void {
     const diag = token !== null && NET_DIAG_END_CAUSES.includes(token) ? boundNetDiagnostics(net) : null;
-    this.report('dropped', { code, token: safeToken(token), ...(diag ? { net: diag } : {}) });
+    this.report('dropped', { code, token: safeToken(token), ...(diag ? { net: diag } : {}), hidden: this.pageHiddenNow() });
   }
 
   // ── Boot (RELEASE.preworld-boot-stage) ───────────────────────────────
@@ -1260,6 +1263,8 @@ export class PreworldReporter {
    * not reported as the player leaving.
    */
   leavingForReload(reason: ReloadReason): void {
+    // The reload's own events (and the pagehide's) go by beacon (BUG.hidden-offline-telemetry-lost).
+    markPageLeaving();
     if (this.left) return;
     this.left = true;
     const { screen } = this.sample();
@@ -1339,7 +1344,7 @@ export class PreworldReporter {
       } : {}),
       ...(outcome === 'connect_failed' && f.why ? { why: f.why } : {}),
       ...(outcome === 'connect_failed' && f.openMs !== undefined ? { openMs: f.openMs } : {}),
-      ...(outcome === 'connect_failed' && f.hidden !== undefined ? { hidden: f.hidden } : {}),
+      ...((outcome === 'connect_failed' || outcome === 'dropped') && f.hidden !== undefined ? { hidden: f.hidden } : {}),
       ...(outcome === 'char_list' && f.afterRefusal ? { afterRefusal: {
         sameAccount: f.afterRefusal.sameAccount === true,
         samePassword: f.afterRefusal.samePassword === true,

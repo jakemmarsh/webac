@@ -12,13 +12,13 @@
  * refused, sends it again on the tick / online / hide / leave, with lateMs),
  * WorldReporter and PreworldReporter through it with their real install()
  * listeners, preworldScreenFor's 'resuming' and connecting-screen rules, the
- * browser transport (fetch while visible, beacon when hidden), and the
+ * browser transport (fetch while visible or hidden, beacon while unloading), and the
  * bridge sanitizers that must keep 'resuming' and lateMs. The reporters and
  * the screen rules are shared by every era (end of retail, Dark Majesty,
  * AC1999); the cases run each era's id through them.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { TelemetryOutbox, defaultTelemetrySend, OUTBOX_MAX, RETRY_MS } from '../packages/renderer/src/telemetry/TelemetryOutbox';
+import { TelemetryOutbox, defaultTelemetrySend, watchPageLifecycle, OUTBOX_MAX, RETRY_MS } from '../packages/renderer/src/telemetry/TelemetryOutbox';
 import { WorldReporter } from '../packages/renderer/src/telemetry/WorldReporter';
 import { PreworldReporter, preworldScreenFor, type PreworldEvent, type PreworldScreenState } from '../packages/renderer/src/telemetry/PreworldReporter';
 import { ErrorReporter } from '../packages/renderer/src/telemetry/ErrorReporter';
@@ -246,6 +246,13 @@ describe('the resume reads as resuming, not a first connect', () => {
 describe('the browser transport', () => {
   afterEach(() => { vi.unstubAllGlobals(); });
 
+  /** pagehide / pageshow driven through the real watchPageLifecycle. */
+  function lifecycle() {
+    const l = new Map<string, Array<() => void>>();
+    watchPageLifecycle({ addEventListener: (t: string, f: () => void) => { l.set(t, [...(l.get(t) ?? []), f]); } } as never);
+    return { fire: (t: string) => (l.get(t) ?? []).forEach(f => f()) };
+  }
+
   function stubBrowser(visibility: 'visible' | 'hidden', beaconOk = true) {
     const fetchCalls: Array<[string, RequestInit]> = [];
     const beacons: string[] = [];
@@ -263,13 +270,21 @@ describe('the browser transport', () => {
     expect(b.fetchCalls[0][1]).toMatchObject({ method: 'POST', keepalive: true, mode: 'no-cors' });
   });
 
-  it('a hidden or leaving page sends by beacon; a refused beacon falls back to fetch', () => {
-    const b = stubBrowser('hidden');
-    expect(defaultTelemetrySend('http://b/c', '{}')).toBeUndefined();
-    expect([b.beacons.length, b.fetchCalls.length]).toEqual([1, 0]);
-    vi.unstubAllGlobals();
-    const refused = stubBrowser('hidden', false);
+  it('a hidden page sends by fetch too (BUG.hidden-offline-telemetry-lost); a leaving page by beacon, a refused beacon falling back to fetch', () => {
+    const hidden = stubBrowser('hidden');
     expect(defaultTelemetrySend('http://b/c', '{}')).toBeInstanceOf(Promise);
-    expect(refused.fetchCalls).toHaveLength(1);
+    expect([hidden.beacons.length, hidden.fetchCalls.length]).toEqual([0, 1]);
+    vi.unstubAllGlobals();
+    const life = lifecycle();
+    life.fire('pagehide');
+    try {
+      const b = stubBrowser('hidden');
+      expect(defaultTelemetrySend('http://b/c', '{}')).toBeUndefined();
+      expect([b.beacons.length, b.fetchCalls.length]).toEqual([1, 0]);
+      vi.unstubAllGlobals();
+      const refused = stubBrowser('hidden', false);
+      expect(defaultTelemetrySend('http://b/c', '{}')).toBeInstanceOf(Promise);
+      expect(refused.fetchCalls).toHaveLength(1);
+    } finally { life.fire('pageshow'); }
   });
 });

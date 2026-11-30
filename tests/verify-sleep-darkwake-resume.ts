@@ -239,3 +239,28 @@ describe('resume_held telemetry', () => {
     expect(sanitizeClientPreworld({ ...sent[1], heldMs: -5 })).not.toHaveProperty('heldMs');
   });
 });
+
+describe('BUG.sleep-close-before-linkcheck — a pre-world drop says whether the page was hidden, with the stop', () => {
+  function reporter(hidden: boolean) {
+    const sent: PreworldEvent[] = [];
+    const r = new PreworldReporter({
+      endpoint: 'https://bridge.example/client-preworld', build: 'abc1234', era: () => 'ac1999', server: () => 'frostface',
+      screen: () => 'char-select', now: () => 1000, trace: 'd24442605f79ecb4', hidden: () => hidden,
+      send: (_url, raw) => sent.push(JSON.parse(raw) as PreworldEvent),
+    });
+    return { r, sent };
+  }
+  it('dropped carries hidden and the stop fields; the bridge keeps them on dropped only', () => {
+    const a = reporter(true);
+    a.r.dropped(1006, 'client_suspended', { rxAgoMs: 1_008_000, tickGapMaxMs: 0, stallMs: 1_008_100, stallAgoMs: 0 });
+    const ev = a.sent.find((e) => e.outcome === 'dropped')!;
+    expect(ev).toMatchObject({ code: 1006, token: 'client_suspended', hidden: true, net: { stallMs: 1_008_100, stallAgoMs: 0 } });
+    expect(sanitizeClientPreworld(ev)).toMatchObject({ outcome: 'dropped', hidden: true, net: { stallMs: 1_008_100, stallAgoMs: 0 } });
+    expect(sanitizeClientPreworld({ ...ev, outcome: 'char_list' })).not.toHaveProperty('hidden');
+    expect(sanitizeClientPreworld({ ...ev, hidden: 'yes' })).not.toHaveProperty('hidden');
+
+    const b = reporter(false);
+    b.r.dropped(1006, 'socket_closed');
+    expect(b.sent.find((e) => e.outcome === 'dropped')).toMatchObject({ token: 'socket_closed', hidden: false });
+  });
+});

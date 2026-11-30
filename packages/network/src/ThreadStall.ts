@@ -176,3 +176,42 @@ export function silenceIsOwnStall(stall: ThreadStall | null | undefined, silence
   if (stall.agoMs < silenceMs) return stall.agoMs <= limitMs;
   return !stall.answered && stall.agoMs - silenceMs <= STALE_RECEIVE_GRACE_MS && stall.agoMs <= limitMs + STALE_RECEIVE_GRACE_MS;
 }
+
+/**
+ * BUG.sleep-close-before-linkcheck — whether a socket that closed under us
+ * (endCause 'socket_closed') did so across our own thread's stop: the machine
+ * slept, the network went with it, and the close (often 1006) is handed to the
+ * thread on waking, before any silence check runs (2026-11-29 production,
+ * AC1999 on Windows Edge: the bridge saw 1006 at 19:02:56, the page reported
+ * it at 19:19:44 as 'socket_closed' and resumed). Such an end is reported as
+ * 'client_suspended', as the silence checks (silenceIsOwnStall) report the
+ * same sleep, so its resume waits while the tab is hidden
+ * (BUG.sleep-darkwake-resume-loop).
+ *
+ * The same measure and threshold: a stop longer than `limitMs` (default
+ * THREAD_STALL_MIN_MS, the page's 40 s DISCONNECT_TIME) that ended no more
+ * than `limitMs` before the close (or is still in progress: no tick yet since
+ * waking), and the server acknowledged nothing we sent after waking (if it
+ * did, the session outlived the stop and this close is a network drop after
+ * it). Unlike a silence verdict, the time since the last receive is not
+ * asked: packets that reached the machine before the socket died are handed
+ * over on waking too, just ahead of the close. A thread that kept running
+ * (no such stop) keeps 'socket_closed', and its resume runs hidden or not
+ * (a background automation window, a network blip).
+ */
+export function closeFollowsOwnStall(stall: ThreadStall | null | undefined, limitMs: number = THREAD_STALL_MIN_MS): boolean {
+  if (!stall || stall.lengthMs <= limitMs) return false;
+  return stall.agoMs <= limitMs && !stall.answered;
+}
+
+/**
+ * A session's reported end cause, shared by both connections (ClientConnection
+ * for end of retail and the classic servers, Connection1999 for AC1999): our
+ * own close is 'local'; a socket that closed under us across our own stop
+ * (closeFollowsOwnStall) is 'client_suspended'; anything else as found.
+ */
+export function socketEndCause<C extends string>(deliberate: boolean, cause: C, stallAtEnd: ThreadStall | null | undefined): C | 'local' | 'client_suspended' {
+  if (deliberate) return 'local';
+  if (cause === 'socket_closed' && closeFollowsOwnStall(stallAtEnd)) return 'client_suspended';
+  return cause;
+}

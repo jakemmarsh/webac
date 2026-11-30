@@ -9,12 +9,28 @@
  * transport used navigator.sendBeacon first, which only says the request
  * was queued, and nothing retried a beacon the browser could not deliver.
  *
- * Now, while the page is visible, events go by fetch (keepalive, no-cors:
- * an opaque answer resolves, a network failure rejects), and a rejected
- * event waits here and goes again: on the reporters' tick (at most every
- * RETRY_MS), when the browser says it is back online, and when the page is
- * hidden or leaving. A hidden or unloading page uses sendBeacon (the most
- * reliable send at unload; its fate is unknown, so it is never retried).
+ * Now events go by fetch (keepalive, no-cors: an opaque answer resolves, a
+ * network failure rejects), and a rejected event waits here and goes again:
+ * on the reporters' tick (at most every RETRY_MS), when the browser says it
+ * is back online, and when the page is hidden or leaving. Only a page that
+ * is unloading (pagehide, or a reload the page starts itself:
+ * markPageLeaving) uses sendBeacon, whose fate is unknown.
+ *
+ * BUG.hidden-offline-telemetry-lost (production, trace 71e0a7bc05ddb632,
+ * end of retail, build 4eb418e90146, 2026-11-29): a hidden tab's network
+ * went away; the bridge's ping check ended the session and every resume
+ * attempt failed to open a socket, but the page's world_left and its
+ * connect_failed reports never arrived: a hidden page used to send by
+ * beacon too, and a beacon into a dead network is gone. Hidden was on the
+ * beacon side only because sendBeacon had been the transport for every
+ * event until 2026-10-14 (the fetch path was added for visible pages then);
+ * no incident asked for it. A keepalive fetch issued while hidden outlives
+ * the page like a beacon does (a mobile page killed while hidden without a
+ * pagehide still gets the visibilitychange flush's requests out), so a
+ * hidden page now sends the way a visible one does and keeps what was
+ * refused. While navigator.onLine is false nothing is sent into the void:
+ * the event waits for 'online' (an unloading page still beacons it, best
+ * effort, and keeps it for a back/forward-cache restore: same eid).
  * An event that went late carries `lateMs` (time since its first failed
  * send) when the outbox is told to stamp it, so the bridge's log time is not
  * mistaken for when it happened.
@@ -36,13 +52,51 @@ import { telemetryAllowed } from '../dreamweave/edition.js';
 /** A transport: returns a promise when it can tell a failed send (rejects then); anything else is ignored. */
 export type TelemetrySend = (url: string, body: string) => unknown;
 
-/** At most this many refused events wait (the oldest goes first when full). */
-export const OUTBOX_MAX = 10;
+/**
+ * At most this many refused events wait. When full, the oldest event that is
+ * not KEPT_OUTCOMES goes first; when every one is, the newest goes, so a long
+ * outage's connect_failed repeats never push out the world_left or dropped
+ * that started it. 20: a resume's whole budget of connect_failed rows (at
+ * most 6 attempts per 10 min) plus resume_held / resume_ended / page_hidden,
+ * well inside keepalive's 64 KB in-flight budget when they all go at once.
+ */
+export const OUTBOX_MAX = 20;
+/** The outcomes an outbox keeps over any other when it is full (and a first_minute whose exit ended the session). */
+export const KEPT_OUTCOMES: ReadonlySet<string> = new Set(['world_left', 'dropped', 'resume_ended']);
+/** A reload the page starts itself counts as leaving for this long (if the page is still here after it, it was not). */
+export const LEAVE_MARK_MS = 5_000;
 /** A tick retries the waiting events at most this often. */
 export const RETRY_MS = 5_000;
 
-function pageHidden(): boolean {
-  try { return typeof document !== 'undefined' && document.visibilityState === 'hidden'; } catch { return false; }
+let pageHiddenForGood = false;
+let leaveMarkedAt = -Infinity;
+
+/**
+ * The page is unloading: between a pagehide and the pageshow of a
+ * back/forward-cache restore, or within LEAVE_MARK_MS of markPageLeaving().
+ */
+export function pageLeaving(): boolean {
+  return pageHiddenForGood || Date.now() - leaveMarkedAt < LEAVE_MARK_MS;
+}
+
+/** The page is about to reload itself (PreworldReporter.leavingForReload: the epilogue, an update, an era switch). */
+export function markPageLeaving(): void { leaveMarkedAt = Date.now(); }
+
+/**
+ * Track pagehide / pageshow on `win` for pageLeaving(). Capture phase: a
+ * capturing listener on the target runs before the reporters' own pagehide
+ * listeners, so the world_left / page_left they post there goes by beacon.
+ * Runs once for the page's window when this module loads.
+ */
+export function watchPageLifecycle(win: Pick<Window, 'addEventListener'>): void {
+  win.addEventListener('pagehide', () => { pageHiddenForGood = true; }, { capture: true });
+  win.addEventListener('pageshow', () => { pageHiddenForGood = false; leaveMarkedAt = -Infinity; }, { capture: true });
+}
+
+try { if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') watchPageLifecycle(window); } catch { /* not a browser page */ }
+
+function browserOffline(): boolean {
+  try { return typeof navigator !== 'undefined' && navigator.onLine === false; } catch { return false; }
 }
 
 function beacon(url: string, body: string): boolean {
@@ -52,20 +106,30 @@ function beacon(url: string, body: string): boolean {
 }
 
 /**
- * The browser transport. Visible page: fetch keepalive (a failure rejects,
- * so the outbox can keep the event). Hidden or unloading page: sendBeacon,
- * falling back to fetch when the browser refuses the beacon.
+ * The browser transport. A page that is visible or merely hidden: fetch
+ * keepalive (a failure rejects, so the outbox keeps the event); offline, it
+ * rejects at once without sending. An unloading page (pageLeaving): sendBeacon,
+ * falling back to fetch when the browser refuses the beacon; offline, the
+ * beacon goes (best effort) and the promise still rejects, so the event waits
+ * for a back/forward-cache restore.
  */
 export function defaultTelemetrySend(url: string, body: string): void | Promise<unknown> {
   // DreamWeave fork: no telemetry in that edition (dreamweave/edition.ts). Resolved, so the outbox drops the event instead of holding it.
   if (!telemetryAllowed()) return;
   const hasFetch = typeof fetch === 'function';
-  if ((pageHidden() || !hasFetch) && beacon(url, body)) return;
-  if (!hasFetch) return Promise.reject(new Error('no transport'));
+  const offline = browserOffline();
+  if (pageLeaving() || !hasFetch) {
+    const queued = beacon(url, body);
+    if (offline) return Promise.reject(new Error('offline'));
+    if (queued) return;
+    if (!hasFetch) return Promise.reject(new Error('no transport'));
+  } else if (offline) {
+    return Promise.reject(new Error('offline'));
+  }
   return fetch(url, { method: 'POST', body, headers: { 'content-type': 'text/plain' }, keepalive: true, mode: 'no-cors' });
 }
 
-interface Held { url: string; body: string; firstFailedAt: number }
+interface Held { url: string; body: string; firstFailedAt: number; kept: boolean }
 
 let idCounter = 0;
 
@@ -107,7 +171,8 @@ export class TelemetryOutbox {
    * carries the same one, so the bridge can drop a repeat.
    */
   post(url: string, body: string): void {
-    this.attempt({ url, body: withEventId(body), firstFailedAt: Number.NaN });
+    const stamped = withEventId(body);
+    this.attempt({ url, body: stamped, firstFailedAt: Number.NaN, kept: keptOutcome(stamped) });
   }
 
   /**
@@ -126,14 +191,15 @@ export class TelemetryOutbox {
 
   /**
    * online → retry. The owner calls retry(true) from its own pagehide and
-   * visibilitychange (hidden) handlers, so a waiting event goes by beacon
-   * before the page can go.
+   * visibilitychange (hidden) handlers, so a waiting event goes before the
+   * page can go (by beacon on the pagehide, by keepalive fetch on the hide).
    */
   install(win: Pick<Window, 'addEventListener'>): void {
     win.addEventListener('online', () => this.retry(true));
   }
 
   private attempt(h: Held): void {
+    if (!telemetryAllowed()) return; // DreamWeave fork: kill switch ahead of ANY transport, including a reporter's custom send, and a held event is dropped
     const retried = !Number.isNaN(h.firstFailedAt);
     const body = retried && this.stampLate ? withLate(h.body, Math.max(0, Math.round(this.now() - h.firstFailedAt))) : h.body;
     let r: unknown;
@@ -145,8 +211,20 @@ export class TelemetryOutbox {
 
   private hold(h: Held): void {
     this.queue.push(h);
-    if (this.queue.length > OUTBOX_MAX) this.queue.shift();
+    if (this.queue.length <= OUTBOX_MAX) return;
+    const i = this.queue.findIndex((q) => !q.kept);
+    if (i >= 0) this.queue.splice(i, 1);
+    else this.queue.pop();
   }
+}
+
+/** A KEPT_OUTCOMES event, or a first_minute that ended the session (a short session's world_left). */
+function keptOutcome(body: string): boolean {
+  try {
+    const o = JSON.parse(body) as { outcome?: unknown; exit?: unknown } | null;
+    if (!o || typeof o !== 'object' || typeof o.outcome !== 'string') return false;
+    return KEPT_OUTCOMES.has(o.outcome) || (o.outcome === 'first_minute' && typeof o.exit === 'string' && o.exit !== 'still_in');
+  } catch { return false; }
 }
 
 function withEventId(body: string): string {

@@ -23,6 +23,7 @@ import { telemetryAllowed } from '../dreamweave/edition.js';
 
 import type { WorldListStep } from '../launcher/worldDirectory.js';
 import { BROWSER_ID_PATTERN } from './LoginTags.js';
+import { TelemetryOutbox, defaultTelemetrySend } from './TelemetryOutbox.js';
 
 /** The page trace's shape (PreworldReporter.trace). */
 const TRACE_PATTERN = /^[a-z0-9]{8,32}$/;
@@ -130,40 +131,46 @@ export function webReportUrl(pageUrl: string, hosts: readonly string[] = WEB_REP
   }
 }
 
-export interface WebReportTransport {
-  sendBeacon?: (url: string, data: Blob) => boolean;
-  fetch?: (url: string, init: RequestInit) => Promise<unknown>;
-}
+/** What sendWebReport posts through (TelemetryOutbox). */
+export type WebReportOutbox = Pick<TelemetryOutbox, 'post' | 'retry'>;
 
 /**
- * Send `report` to the page's own origin: sendBeacon, else fetch keepalive.
- * Returns false when nothing was sent (not a reporting host, or no transport).
- * Never throws.
+ * Send `report` to the page's own origin through `outbox` (TelemetryOutbox:
+ * keepalive fetch, a refused report held and sent again with the same `eid`
+ * and its `lateMs`; sendBeacon only while the page unloads). Returns false
+ * when nothing was sent (not a reporting host). Never throws.
+ *
+ * BUG.hidden-offline-telemetry-lost (2026-11-29): these used to go by
+ * sendBeacon first, never retried. They report a network that failed (the
+ * world list, a launcher socket that never opened), which is when a beacon
+ * is most likely to go nowhere.
  */
-export function sendWebReport(report: WebReport, pageUrl: string, t: WebReportTransport, hosts?: readonly string[]): boolean {
+export function sendWebReport(report: WebReport, pageUrl: string, outbox: WebReportOutbox, hosts?: readonly string[]): boolean {
   if (!telemetryAllowed()) return false; // DreamWeave fork: no telemetry in that edition
   const url = webReportUrl(pageUrl, hosts);
   if (!url) return false;
-  const body = JSON.stringify(report);
   try {
-    if (t.sendBeacon?.(url, new Blob([body], { type: 'application/json' }))) return true;
-  } catch { /* fall through to fetch */ }
-  if (!t.fetch) return false;
-  try {
-    void t.fetch(url, { method: 'POST', body, headers: { 'content-type': 'application/json' }, keepalive: true }).catch(() => {});
+    outbox.retry();
+    outbox.post(url, JSON.stringify(report));
     return true;
   } catch {
     return false;
   }
 }
 
-/** The browser's transport (sendBeacon bound to navigator, global fetch). */
-export function browserWebReportTransport(): WebReportTransport {
-  const nav = typeof navigator !== 'undefined' ? navigator : null;
-  return {
-    sendBeacon: nav && typeof nav.sendBeacon === 'function' ? (u, d) => nav.sendBeacon(u, d) : undefined,
-    fetch: typeof fetch === 'function' ? (u, i) => fetch(u, i) : undefined,
-  };
+let pageOutbox: TelemetryOutbox | null = null;
+
+/** The page's one web-report outbox: online → retry, and on hide / pagehide (the reporters' model). */
+function webReportOutbox(): TelemetryOutbox {
+  if (pageOutbox) return pageOutbox;
+  const box = new TelemetryOutbox(defaultTelemetrySend, () => Date.now(), true);
+  pageOutbox = box;
+  try {
+    box.install(window);
+    window.addEventListener('pagehide', () => box.retry(true));
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') box.retry(true); });
+  } catch { /* not a browser page */ }
+  return box;
 }
 
 /**
@@ -201,5 +208,6 @@ export function launcherConnectFailedReport(f: {
 /** Build and send one report from the running page (main.ts). */
 export function reportFromPage(input: WebReportInput): boolean {
   if (typeof window === 'undefined') return false;
-  return sendWebReport(buildWebReport(input, navigator as NavLike), window.location.href, browserWebReportTransport());
+  if (!webReportUrl(window.location.href)) return false;
+  return sendWebReport(buildWebReport(input, navigator as NavLike), window.location.href, webReportOutbox());
 }

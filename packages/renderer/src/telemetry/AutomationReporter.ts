@@ -418,7 +418,7 @@ export class AutomationReporter {
   /** The reporters' 1 s tick: a refused event goes again. */
   tick(): void { this.outbox.retry(); }
 
-  /** online → retry; a hidden or leaving page sends what waits by beacon; the 1 s tick. */
+  /** online → retry; a hidden page sends what waits (keepalive fetch), a leaving one by beacon; the 1 s tick. */
   install(win: Pick<Window, 'addEventListener' | 'setInterval'>, doc: Pick<Document, 'addEventListener'> & { visibilityState?: string }): void {
     this.outbox.install(win);
     win.setInterval(() => this.tick(), 1000);

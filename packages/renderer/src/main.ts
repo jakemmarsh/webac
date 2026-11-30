@@ -60,7 +60,7 @@ import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipRe
 import { surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { cameraGateView, cellPortalGraph, outsidePortalPolygons, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
-import { RendererWarmup } from './scene/RendererWarmup.js';
+import { RendererWarmup, PARALLEL_COMPILE_EXT } from './scene/RendererWarmup.js';
 import { applyViewerFade } from './scene/ViewerFade.js';
 import { yawFromAcQuaternion } from './scene/AcHeading.js';
 import { TerrainManager } from './terrain/TerrainManager.js';
@@ -467,7 +467,7 @@ import { createNetConnection } from './network/NetWorkerClient.js';
 import { ErrorReporter } from './telemetry/ErrorReporter.js';
 import { launcherConnectFailedReport, reportFromPage, worldListFailedReport } from './telemetry/WebReport.js';
 import { WorldReporter, classifyGpu, unmaskedRenderer, type WorldEndCause } from './telemetry/WorldReporter.js';
-import { FramePhaseTimer, PHASE, ProgramCreationCounter, CompileTrace, netHandlerCost, streamHandlerCost, connectionEventOp, timedAgentTick } from './telemetry/MainThreadCost.js';
+import { FramePhaseTimer, PHASE, ProgramCreationCounter, ProgramKindLog, CompileTrace, netHandlerCost, streamHandlerCost, connectionEventOp, timedAgentTick } from './telemetry/MainThreadCost.js';
 import { AutomationReporter } from './telemetry/AutomationReporter.js';
 import { RefusalReporter, scrubNames, showServerText } from './telemetry/RefusalReporter.js';
 import { knownObjectNames, pendingRequestDetail, castRefusalDetail, selectionRefusalDetail, CastPressTracker, type RefusalDetail, type PlacedObject } from './telemetry/RefusalTemplates.js';
@@ -2219,6 +2219,9 @@ async function main() {
   /** PERF.slow-first-minute-diagnostics — WebGL programs three.js created (telemetry/MainThreadCost.ts). */
   // PERF.firefox-cover-compile-stall — which frame created (and so linked) which programs (__ac.compileTrace).
   const compileTrace = new CompileTrace();
+  // TELEM.first-minute-after-cover-programs — each program's kind, and whether its object was in the world at the cover lift.
+  const programKinds = new ProgramKindLog((visit) => sceneManager.scene.traverse(visit));
+  compileTrace.kinds = programKinds;
   const programCreations = new ProgramCreationCounter((p, existing) => compileTrace.noteProgram(p, existing));
   if (sceneManager.renderer) compileTrace.wrapRenderer(sceneManager.renderer);
   // RELEASE.first-minute — the GPU's class (integrated / discrete / software). PERF.slow-first-minute-diagnostics
@@ -2240,6 +2243,10 @@ async function main() {
     // PERF.slow-first-minute-diagnostics — programs created (hooked now, before the world's
     // materials compile), the renderer's live resources and the scene's size at the event.
     programsCreated: () => programCreations.sample(sceneManager.renderer?.info),
+    // TELEM.first-minute-cover-split — whether compileAsync links off the main thread here.
+    parallelCompile: () => sceneManager.renderer?.extensions?.has(PARALLEL_COMPILE_EXT) ?? null,
+    // TELEM.first-minute-after-cover-programs — the programs created since the last measured frame, by kind.
+    programKinds: (coverLift) => programKinds.drain(coverLift),
     rendererState: () => {
       const info = sceneManager.renderer?.info;
       return info ? { programs: info.programs?.length ?? 0, geometries: info.memory.geometries, textures: info.memory.textures } : null;
