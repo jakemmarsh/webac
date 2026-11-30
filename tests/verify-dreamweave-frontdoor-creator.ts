@@ -23,7 +23,7 @@ import {
 import { creatorCharacterCreate, creatorCharacterInfo } from '../packages/renderer/src/dreamweave/onboarding/encode.js';
 import { defaultRandomSource } from '../packages/renderer/src/ui/ChargenRandomize.js';
 import type { ListOutcome } from '../packages/renderer/src/dreamweave/onboarding/headlessSession.js';
-import { createFrontDoor, type FrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
+import { createFrontDoor, instantClock, type FrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
 import { chargenBaseUrl } from '../packages/renderer/src/dreamweave/frontdoor/index.js';
 import { FRONT_DOOR_ROOT_ID } from '../packages/renderer/src/dreamweave/frontdoor/kit.js';
 import { CREATOR_FD_COPY as C, TODO_COPY, fill } from '../packages/renderer/src/dreamweave/frontdoor/copy.js';
@@ -281,7 +281,8 @@ async function rig(o: { outcome?: ListOutcome; raw?: unknown; size?: { w: number
   const catalog = catalogOf(o.raw ?? richRaw());
   const door = createFrontDoor({
     doc,
-    clock: o.clock,
+    // The ACE release gate never waits unless a test brings its own clock (timing: verify-dreamweave-frontdoor-handoff.ts).
+    clock: o.clock ?? instantClock(),
     account: {
       server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: o.delayMs ?? 0,
       list: async () => o.outcome ?? NO_CHARS, save: async () => undefined, getStored: async () => null,
@@ -340,7 +341,7 @@ describe('routing', () => {
     const r = await rig();
     r.door.dispose();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const bare = createFrontDoor({ doc: r.doc, account: { server: 'dreamweave', bridgeUrl: 'wss://x', welcomeDelayMs: 0, list: async () => NO_CHARS, save: async () => undefined, getStored: async () => null }, files: { client: () => ({ start: () => new Promise(() => undefined), cancel: async () => ({ ok: true }), readState: async () => null, onProgress: () => () => undefined }) as unknown as FilesClientLike, pick: async () => [] } });
+    const bare = createFrontDoor({ doc: r.doc, clock: instantClock(), account: { server: 'dreamweave', bridgeUrl: 'wss://x', welcomeDelayMs: 0, list: async () => NO_CHARS, save: async () => undefined, getStored: async () => null }, files: { client: () => ({ start: () => new Promise(() => undefined), cancel: async () => ({ ok: true }), readState: async () => null, onProgress: () => () => undefined }) as unknown as FilesClientLike, pick: async () => [] } });
     const set = (id: string, v: string): void => { const i = r.doc.getElementById(id) as HTMLInputElement; i.value = v; i.dispatchEvent(new r.win.Event('input', { bubbles: true })); };
     set('dwfd-acct', 'lanternrunner'); set('dwfd-pw', 'hunter2hunter2');
     r.doc.querySelector('form')!.dispatchEvent(new r.win.Event('submit', { cancelable: true, bubbles: true }));
@@ -739,6 +740,7 @@ describe('Create', () => {
     btn.click(); btn.click();
     expect(btn.disabled).toBe(true);
     expect(createTitle(r)).toBe(C.creating);
+    await ticks(2); // the create passes the door's ACE release gate (instant here) before it runs
     expect(r.creates).toHaveLength(1);
     release();
     await ticks();
@@ -760,19 +762,38 @@ describe('Create', () => {
     one<HTMLButtonElement>(r, '.dwfc-create').click();
     let idle = false;
     void r.door.idle().then(() => { idle = true; });
-    r.door.show('character'); // the player left the creator mid-create
+    r.door.show('character'); // the player left the creator mid-create (this queues the select's re-list too)
     await ticks(6);
+    const until = () => sleeps.map((x) => x.until);
+    const wake = async (t: number) => { now = t; sleeps.splice(0).forEach((x) => x.resolve()); await ticks(8); };
+    expect(r.creates).toHaveLength(0); // queued: the sign-in's session ended at 0, ACE releases it at 3000
+    expect(until()).toEqual([3000]);
+    await wake(3000);
     expect(r.creates).toHaveLength(1);
     expect(idle).toBe(false);
-    now = 1000;
-    release();
-    await ticks(8);
-    expect(idle).toBe(false); // the create's session is still terminating on ACE
-    expect(sleeps.map((x) => x.until)).toEqual([4000]); // ended at 1000, plus ACE_RELEASE_MS
     now = 4000;
-    sleeps.splice(0).forEach((x) => x.resolve());
+    release(); // the create's session ends at 4000
     await ticks(8);
+    expect(until()).toEqual([7000]); // the re-list waits ACE_RELEASE_MS after the create, never beside it
+    expect(idle).toBe(false);
+    await wake(7000); // the re-list runs (its fake list answers at once) and ends at 7000
+    expect(until()).toEqual([10000]);
+    expect(idle).toBe(false);
+    await wake(10000);
     expect(idle).toBe(true);
+  });
+
+  it('the Create sub-line says the game files are still coming, or that play can start right away once they are ready', async () => {
+    const r = await creatorRig();
+    expect(one(r, '.dwfc-create-s').textContent).toBe(C.createSub);
+    r.door.markFilesReady();
+    await ticks(4);
+    expect(one(r, '.dwfc-create-s').textContent).toBe(C.createSubReady);
+    const r2 = await rig();
+    r2.door.markFilesReady();
+    await signIn(r2);
+    await ticks(4);
+    expect(one(r2, '.dwfc-create-s').textContent).toBe(C.createSubReady); // ready before the creator opened
   });
 
   it('createForSession: the CharacterCreate it builds carries Holtburg as its last field, and it never touches a record of another account', async () => {
@@ -857,6 +878,7 @@ describe('review fixes (#15)', () => {
     let release: () => void = () => undefined;
     r.nextCreate.gate = new Promise<void>((res) => { release = res; });
     one<HTMLButtonElement>(r, '.dwfc-create').click();
+    await ticks(2); // the create passes the door's ACE release gate (instant here); its snapshot was taken at the click
     expect(r.creates).toHaveLength(1);
     const sent = r.creates[0].c;
     const atClick = Buffer.from(creatorCharacterCreate(sent, 'lanternrunner')).toString('hex');

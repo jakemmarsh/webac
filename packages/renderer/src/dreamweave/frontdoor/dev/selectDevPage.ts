@@ -6,7 +6,7 @@
  * (no doll), ?files=ready|choose (default ready), ?pick=<name> (select that card after a delay), ?play=1 (press Play),
  * ?probe=1 (write layout numbers into #probe). Not part of the shipped build (nothing imports it).
  */
-import { createFrontDoor } from '../frontDoor.js';
+import { createFrontDoor, instantClock } from '../frontDoor.js';
 import type { FilesClientLike } from '../filesFlow.js';
 import { parseSummariesJson, type CharacterSummary } from '../../select/summaries.js';
 import type { CharacterSlot } from '../../onboarding/headlessSession.js';
@@ -30,6 +30,7 @@ const withSummaries = params.get('summaries') !== '0';
 
 const client = { start: () => new Promise(() => undefined), cancel: async () => ({ ok: true }), readState: async () => null, onProgress: () => () => undefined };
 const door = createFrontDoor({
+  clock: instantClock(), // fake services: the ACE release gate never waits here
   account: {
     server: 'dreamweave', bridgeUrl: 'ws://fake', welcomeDelayMs: 0, save: async () => undefined, getStored: async () => null,
     list: async () => ({ kind: 'listed' as const, accountName: 'lanternrunner', slotCount: params.get('full') === '1' ? characters.length : 11, characters, summaries: withSummaries ? { enabled: true, characters: sums } : null }),

@@ -4,7 +4,7 @@
  *   ?files=choose|downloading|ready   ?account=created|wrong|unreachable|returning   ?tip=account|remember|files
  * Not part of the shipped build (nothing imports it).
  */
-import { createFrontDoor } from '../frontDoor.js';
+import { createFrontDoor, instantClock } from '../frontDoor.js';
 import type { FilesClientLike } from '../filesFlow.js';
 import type { ListOutcome } from '../../onboarding/headlessSession.js';
 
@@ -24,6 +24,7 @@ const outcome: ListOutcome = acct === 'wrong' ? { kind: 'failed', reason: 'crede
       : { kind: 'listed', accountName: 'lanternrunner', slotCount: 11, characters: [] };
 
 const door = createFrontDoor({
+  clock: instantClock(), // fake services: the ACE release gate never waits here
   account: { server: 'dreamweave', bridgeUrl: 'ws://fake', list: async () => outcome, save: async () => undefined, getStored: async () => null, welcomeDelayMs: 3_600_000 },
   files: { client: () => client as unknown as FilesClientLike, pick: async () => [] },
 });

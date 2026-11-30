@@ -10,7 +10,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadDomWindow } from './_harness/dom.js';
 import type { HeadlessListOptions, ListOutcome } from '../packages/renderer/src/dreamweave/onboarding/headlessSession.js';
-import { createFrontDoor, type FrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
+import { createFrontDoor, SESSION_WATCHDOG_MS, type FrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
 import {
   ACE_RELEASE_MS, FrontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor,
   type EngineSlot, type HandoffDoor, type HandoffLogin,
@@ -404,21 +404,25 @@ class FakeLookPreview implements LookPreviewLike {
 }
 const listed = (): ListOutcome => ({ kind: 'listed', accountName: 'lanternrunner', slotCount: 11, characters: [slotOf(AERIN, 'Aerin Vale'), slotOf(TALMOR, "Tal'mor")], summaries: null });
 
-async function doorRig(o: { gateList?: boolean } = {}) {
+async function doorRig(o: { gateList?: boolean; hangFrom?: number } = {}) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const win: any = await loadDomWindow({ innerWidth: 1920, innerHeight: 940 });
   const doc = win.document as Document;
   const lists: HeadlessListOptions[] = [];
   const listEnds: number[] = [];
+  const listStarts: number[] = [];
   const previews: FakeLookPreview[] = [];
   const clock = fakeClock();
   let releaseList: () => void = () => undefined;
-  const listGate = (): Promise<void> => (o.gateList && lists.length > 1 ? new Promise<void>((res) => { releaseList = res; }) : Promise.resolve());
+  const listGate = (): Promise<void> => (o.hangFrom !== undefined && lists.length > o.hangFrom ? new Promise<void>(() => undefined)
+    : o.gateList && lists.length > 1 ? new Promise<void>((res) => { releaseList = res; }) : Promise.resolve());
+  const watchdogs: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];
   const h = new FrontDoorHandoff({ setTimer: clock.setTimer, clearTimer: clock.clearTimer, now: clock.now, enterTimeoutMs: 100_000 });
   const door: FrontDoor = createFrontDoor({
     doc,
     clock: { now: clock.now, sleep: clock.sleep },
-    account: { server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: 0, list: async (opts) => { lists.push(opts); await listGate(); listEnds.push(clock.now()); return listed(); }, save: async () => undefined, getStored: async () => null },
+    watchdog: { set: (fn, ms) => { const w = { fn, ms, cleared: false }; watchdogs.push(w); return w; }, clear: (w) => { (w as { cleared: boolean }).cleared = true; } },
+    account: { server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: 0, list: async (opts) => { lists.push(opts); listStarts.push(clock.now()); await listGate(); listEnds.push(clock.now()); return listed(); }, save: async () => undefined, getStored: async () => null },
     files: { client: () => ({ start: () => new Promise(() => undefined), cancel: async () => ({ ok: true }), readState: async () => null, onProgress: () => () => undefined }) as unknown as FilesClientLike, pick: async () => [] },
     creator: { loadCatalog: () => new Promise(() => undefined), create: async () => ({ kind: 'error' as const, message: 'unused' }) },
     selectPreview: () => { const p = new FakeLookPreview(); previews.push(p); return p; },
@@ -428,13 +432,200 @@ async function doorRig(o: { gateList?: boolean } = {}) {
   door.markFilesReady();
   await ticks(2);
   const set = (id: string, v: string): void => { const i = doc.getElementById(id) as HTMLInputElement; i.value = v; i.dispatchEvent(new win.Event('input', { bubbles: true })); };
-  set('dwfd-acct', 'lanternrunner'); set('dwfd-pw', 'hunter2hunter2');
-  doc.querySelector('form')!.dispatchEvent(new win.Event('submit', { cancelable: true, bubbles: true }));
-  await ticks(12);
+  const signIn = async (): Promise<void> => {
+    set('dwfd-acct', 'lanternrunner'); set('dwfd-pw', 'hunter2hunter2');
+    doc.querySelector('form')!.dispatchEvent(new win.Event('submit', { cancelable: true, bubbles: true }));
+    await ticks(12);
+  };
+  await signIn();
   const q = <E extends Element = HTMLElement>(sel: string): E => { const e = doc.querySelector<E>(sel); if (!e) throw new Error(`no ${sel}`); return e; };
   const card = (name: string): HTMLButtonElement => [...doc.querySelectorAll<HTMLButtonElement>('.dwfs-card')].find((b) => b.querySelector('.dwfs-card-name')!.textContent === name)!;
-  return { win, doc, door, h, clock, lists, listEnds, previews, q, card, releaseList: () => releaseList() };
+  return { win, doc, door, h, clock, lists, listEnds, listStarts, previews, q, card, signIn, watchdogs, releaseList: () => releaseList() };
 }
+
+describe('the door\'s ACE session gate (no two sessions of one account ever overlap)', () => {
+  it('a re-list right after the sign-in starts only ACE_RELEASE_MS after the sign-in\'s session ended', async () => {
+    const r = await doorRig();
+    expect(r.listStarts).toEqual([0]);
+    await r.clock.advance(500);
+    void r.door.refresh();
+    await r.clock.advance(ACE_RELEASE_MS - 500 - 1);
+    expect(r.listStarts).toEqual([0]);
+    await r.clock.advance(1);
+    expect(r.listStarts).toEqual([0, ACE_RELEASE_MS]);
+  });
+
+  it('sessions run one after another, each ACE_RELEASE_MS after the last ended', async () => {
+    const r = await doorRig();
+    await r.clock.advance(10_000);
+    void r.door.refresh();
+    await r.clock.advance(0); // started: a second refresh() is a new session, not the same one (see coalescing below)
+    void r.door.refresh();
+    await r.clock.advance(0);
+    expect(r.listStarts).toEqual([0, 10_000]); // the first waited for nothing (the sign-in ended 10 s ago)
+    await r.clock.advance(ACE_RELEASE_MS);
+    expect(r.listStarts).toEqual([0, 10_000, 10_000 + ACE_RELEASE_MS]);
+  });
+
+  it('after the engine\'s session ends (the door resumes), the next door session waits ACE_RELEASE_MS too', async () => {
+    const r = await doorRig();
+    await r.clock.advance(20_000);
+    r.door.resume({ notice: null, engineEnded: true }); // what takeLogin does on the way back from the world
+    void r.door.refresh();
+    await r.clock.advance(ACE_RELEASE_MS - 1);
+    expect(r.listStarts).toEqual([0]);
+    await r.clock.advance(1);
+    expect(r.listStarts).toEqual([0, 20_000 + ACE_RELEASE_MS]);
+  });
+});
+
+describe('the door\'s ACE session gate: sign-out, dispose, coalescing, watchdog', () => {
+  it('a re-list still queued when the player signs out never runs (it would log in with the credentials that left)', async () => {
+    const r = await doorRig();
+    await r.clock.advance(500);
+    const p = r.door.refresh(); // queued until 3000
+    await r.clock.advance(500);
+    r.door.signOut();
+    await r.clock.advance(20_000);
+    expect(r.listStarts).toEqual([0]);
+    await expect(p).resolves.toBeUndefined();
+  });
+
+  it('the same for dispose', async () => {
+    const r = await doorRig();
+    await r.clock.advance(500);
+    void r.door.refresh();
+    r.door.dispose();
+    await r.clock.advance(20_000);
+    expect(r.listStarts).toEqual([0]);
+  });
+
+  it('a skipped session delays nothing: a sign-in right after the sign-out is not skipped and starts when ACE has released the last real session', async () => {
+    const r = await doorRig();
+    await r.clock.advance(500);
+    void r.door.refresh(); // will be skipped
+    await r.clock.advance(500);
+    r.door.signOut();
+    await r.clock.advance(500);
+    await r.signIn(); // at 1500: the sign-in session ended at 0, so it may start at ACE_RELEASE_MS
+    await r.clock.advance(ACE_RELEASE_MS);
+    expect(r.listStarts).toEqual([0, ACE_RELEASE_MS]);
+    expect(r.door.state().session?.username).toBe('lanternrunner');
+    expect(r.door.state().view).toBe('character');
+  });
+
+  it('two refresh() calls while one is waiting share it: one list starts', async () => {
+    const r = await doorRig();
+    await r.clock.advance(500);
+    const a = r.door.refresh();
+    const b = r.door.refresh();
+    expect(b).toBe(a);
+    await r.clock.advance(ACE_RELEASE_MS);
+    expect(r.listStarts).toEqual([0, ACE_RELEASE_MS]);
+    const c = r.door.refresh(); // the earlier one has started (and ended): a new one is queued
+    expect(c).not.toBe(a);
+    await r.clock.advance(ACE_RELEASE_MS);
+    expect(r.listStarts).toEqual([0, ACE_RELEASE_MS, 2 * ACE_RELEASE_MS]);
+  });
+
+  it('a session that never ends is given up by the watchdog: the caller gets an answer and the queue moves on', async () => {
+    const r = await doorRig({ hangFrom: 1 }); // the sign-in answers, every later list hangs
+    await r.clock.advance(ACE_RELEASE_MS);
+    let settled = false;
+    void r.door.refresh().then(() => { settled = true; });
+    await r.clock.advance(0);
+    expect(r.listStarts).toEqual([0, ACE_RELEASE_MS]);
+    const w = r.watchdogs.at(-1)!;
+    expect(w.ms).toBe(SESSION_WATCHDOG_MS);
+    expect(w.cleared).toBe(false);
+    await r.clock.advance(60_000);
+    expect(settled).toBe(false);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    w.fn(); // 180 s have passed
+    await ticks(6);
+    expect(settled).toBe(true);
+    void r.door.refresh();
+    await r.clock.advance(ACE_RELEASE_MS);
+    expect(r.listStarts).toEqual([0, ACE_RELEASE_MS, ACE_RELEASE_MS + 60_000 + ACE_RELEASE_MS]);
+    expect(r.watchdogs[0].cleared).toBe(true); // the sign-in's watchdog was disarmed when it ended
+  });
+
+  it('the release wait re-checks after waking: an early wake-up never starts a session inside ACE\'s window', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const win: any = await loadDomWindow({ innerWidth: 1920, innerHeight: 940 });
+    let t = 0;
+    const starts: number[] = [];
+    // A sleep that wakes after only half of what was asked.
+    const halfClock = { now: () => t, sleep: async (ms: number) => { t += ms / 2; } };
+    const door = createFrontDoor({
+      doc: win.document, clock: halfClock,
+      account: { server: 'dreamweave', bridgeUrl: 'wss://x', welcomeDelayMs: 0, list: async () => { starts.push(t); return listed(); }, save: async () => undefined, getStored: async () => null },
+      files: { client: () => ({ start: () => new Promise(() => undefined), cancel: async () => ({ ok: true }), readState: async () => null, onProgress: () => () => undefined }) as unknown as FilesClientLike, pick: async () => [] },
+    });
+    const set = (id: string, v: string): void => { const i = win.document.getElementById(id) as HTMLInputElement; i.value = v; i.dispatchEvent(new win.Event('input', { bubbles: true })); };
+    set('dwfd-acct', 'lanternrunner'); set('dwfd-pw', 'hunter2hunter2');
+    win.document.querySelector('form')!.dispatchEvent(new win.Event('submit', { cancelable: true, bubbles: true }));
+    await ticks(12);
+    await door.refresh();
+    expect(starts[0]).toBe(0);
+    expect(starts[1]).toBeGreaterThanOrEqual(ACE_RELEASE_MS);
+    door.dispose();
+  });
+
+  /** A door on a hand-driven clock (`t`), with a list the test controls; signed in at the current `t`. */
+  async function bareDoor(list: (n: number) => Promise<ListOutcome>, watchdogs: Array<{ cleared: boolean }> = []) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const win: any = await loadDomWindow({ innerWidth: 1920, innerHeight: 940 });
+    const c = { t: 0, starts: [] as number[] };
+    let n = 0;
+    const door = createFrontDoor({
+      doc: win.document, clock: { now: () => c.t, sleep: async (ms: number) => { c.t += ms; } },
+      watchdog: { set: () => { const w = { cleared: false }; watchdogs.push(w); return w; }, clear: (w) => { (w as { cleared: boolean }).cleared = true; } },
+      // Not async: a throw here is synchronous, as a broken service's would be.
+      account: { server: 'dreamweave', bridgeUrl: 'wss://x', welcomeDelayMs: 0, list: (() => { c.starts.push(c.t); return list(n++); }) as never, save: async () => undefined, getStored: async () => null },
+      files: { client: () => ({ start: () => new Promise(() => undefined), cancel: async () => ({ ok: true }), readState: async () => null, onProgress: () => () => undefined }) as unknown as FilesClientLike, pick: async () => [] },
+    });
+    const signIn = async (): Promise<void> => {
+      const set = (id: string, v: string): void => { const i = win.document.getElementById(id) as HTMLInputElement; i.value = v; i.dispatchEvent(new win.Event('input', { bubbles: true })); };
+      set('dwfd-acct', 'lanternrunner'); set('dwfd-pw', 'hunter2hunter2');
+      win.document.querySelector('form')!.dispatchEvent(new win.Event('submit', { cancelable: true, bubbles: true }));
+      await ticks(12);
+    };
+    return { door, c, signIn };
+  }
+
+  it('a session whose start throws synchronously leaves no watchdog armed', async () => {
+    const watchdogs: Array<{ cleared: boolean }> = [];
+    const b = await bareDoor((n) => { if (n > 0) throw new Error('broken service'); return Promise.resolve(listed()); }, watchdogs);
+    await b.signIn();
+    await b.door.refresh(); // the re-list's start throws; refresh still settles
+    await ticks(4);
+    expect(b.c.starts).toHaveLength(2);
+    expect(watchdogs).toHaveLength(2);
+    expect(watchdogs.map((w) => w.cleared)).toEqual([true, true]);
+    b.door.dispose();
+  });
+
+  it('a wall clock that steps backwards never holds a session longer than one ACE_RELEASE_MS', async () => {
+    const b = await bareDoor(() => Promise.resolve(listed()));
+    b.c.t = 100_000;
+    await b.signIn(); // its session ends at 100 000
+    b.c.t = 0; // the clock jumps back
+    await b.door.refresh();
+    expect(b.c.starts[0]).toBe(100_000);
+    expect(b.c.starts[1]).toBe(ACE_RELEASE_MS); // one window from the jump, not 103 000
+    b.door.dispose();
+  });
+
+  it('a resume with no engine session behind it (the pending timeout) adds no wait', async () => {
+    const r = await doorRig();
+    await r.clock.advance(20_000);
+    r.door.resume({ notice: 'x', engineEnded: false });
+    void r.door.refresh();
+    await r.clock.advance(0);
+    expect(r.listStarts).toEqual([0, 20_000]);
+  });
+});
 
 describe('the real door with the controller', () => {
   it('Play right after sign-in waits ACE_RELEASE_MS after the sign-in list ended (its session is still terminating on ACE)', async () => {

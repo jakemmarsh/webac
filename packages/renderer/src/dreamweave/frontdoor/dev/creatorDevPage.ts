@@ -5,7 +5,7 @@
  * $DW_CHARGEN_SET_DIR). Query: ?preview=0 (no doll), ?account=returning (two characters: the select placeholder),
  * ?fail=name|banner (what Create answers). Not part of the shipped build (nothing imports it).
  */
-import { createFrontDoor } from '../frontDoor.js';
+import { createFrontDoor, instantClock } from '../frontDoor.js';
 import type { FilesClientLike } from '../filesFlow.js';
 import { parseCatalog } from '../../onboarding/catalog.js';
 import type { ListOutcome } from '../../onboarding/headlessSession.js';
@@ -29,6 +29,7 @@ const outcome: ListOutcome = params.get('account') === 'returning'
 const fail = params.get('fail');
 
 const door = createFrontDoor({
+  clock: instantClock(), // fake services: the ACE release gate never waits here
   account: { server: 'dreamweave', bridgeUrl: 'ws://fake', list: async () => outcome, save: async () => undefined, getStored: async () => null, welcomeDelayMs: 0 },
   files: { client: () => client as unknown as FilesClientLike, pick: async () => [] },
   creator: {

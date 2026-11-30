@@ -160,6 +160,8 @@ export const CREATOR_FD_COPY = {
   createFallback: 'your character',
   edited: '(edited)',
   createSub: 'Ready to play as soon as the game files finish',
+  // TODO(owner copy): the same line once the game files are ready (the line above would say they are still coming).
+  createSubReady: 'Ready to play right away',
   // TODO(owner copy): shown on the button while the create runs.
   creating: 'Creating your character...',
   nameLabel: 'Character name',

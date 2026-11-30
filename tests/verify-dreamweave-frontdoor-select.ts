@@ -15,7 +15,7 @@ import type { HeadlessListOptions, ListOutcome } from '../packages/renderer/src/
 import { AccountFlow } from '../packages/renderer/src/dreamweave/frontdoor/accountFlow.js';
 import { createStore } from '../packages/renderer/src/dreamweave/frontdoor/state.js';
 import { ACCOUNT_RECORD_KEPT } from '../packages/renderer/src/dreamweave/onboarding/accountStore.js';
-import { createFrontDoor, type FrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
+import { createFrontDoor, instantClock, type FrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
 import { initialState, type FrontDoorState, type PlayState, type Session } from '../packages/renderer/src/dreamweave/frontdoor/state.js';
 import { SELECT_COPY as C, TODO_COPY, fill } from '../packages/renderer/src/dreamweave/frontdoor/copy.js';
 import { FRONT_DOOR_ROOT_ID } from '../packages/renderer/src/dreamweave/frontdoor/kit.js';
@@ -486,6 +486,8 @@ async function doorRig(o: { outcome?: ListOutcome; saveFails?: string | true; cr
   const previews: FakeLookPreview[] = [];
   const door = createFrontDoor({
     doc,
+    // The ACE release gate's timing is covered in verify-dreamweave-frontdoor-handoff.ts: here it never waits.
+    clock: instantClock(),
     account: { server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: 0, list: async (opts) => { lists.push(opts); return outcome; }, save: async () => { if (o.saveFails) throw new Error(o.saveFails === true ? 'blocked' : o.saveFails); }, getStored: async () => null },
     files: { client: () => ({ start: () => new Promise(() => undefined), cancel: async () => ({ ok: true }), readState: async () => null, onProgress: () => () => undefined }) as unknown as FilesClientLike, pick: async () => [] },
     creator: o.creator === false ? undefined : {

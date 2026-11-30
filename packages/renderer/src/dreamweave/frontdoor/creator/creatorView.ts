@@ -152,7 +152,14 @@ class CreatorView {
 
   // -- lifecycle ----------------------------------------------------------
 
-  onState(): void { this.applyFit(); }
+  onState(): void { this.applyFit(); this.renderCreateSub(); }
+
+  /** The Create button's sub-line: whether the game files are still coming or already here. */
+  private renderCreateSub(): void {
+    if (!this.createSub) return;
+    const text = this.deps.state().files?.kind === 'ready' ? C.createSubReady : C.createSub;
+    if (this.createSub.textContent !== text) this.createSub.textContent = text;
+  }
 
   dispose(): void {
     this.disposed = true;
@@ -274,6 +281,7 @@ class CreatorView {
     sec.setAttribute('aria-label', 'Create, name and preview');
     this.createTitle = h(d, 'span', 'dwfc-create-t');
     this.createSub = h(d, 'span', 'dwfc-create-s', C.createSub);
+    this.renderCreateSub();
     this.createBtn = h(d, 'button', 'dwfc-create', this.createTitle, this.createSub);
     this.createBtn.type = 'button';
     this.createBtn.addEventListener('click', () => { void this.submit(); });

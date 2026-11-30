@@ -43,7 +43,7 @@ export interface HandoffDoor {
   /** Hide the door and dispose its views (the engine owns the screen). */
   suspend(): void;
   /** Show the door again on the select screen of the signed-in account (Start when signed out). */
-  resume(o: { notice: string | null }): void;
+  resume(o: { notice: string | null; engineEnded?: boolean }): void;
   /** List the signed-in account again (with summaries). */
   refresh(): Promise<void>;
   /** Resolves when no headless session of the door is running and the last one is `ACE_RELEASE_MS` behind. */
@@ -145,7 +145,7 @@ export class FrontDoorHandoff {
   takeLogin(): Promise<HandoffLogin> | null {
     const door = this.door;
     if (!door) return null;
-    if (this.phase !== 'door' && this.phase !== 'pending') this.backToDoor(this.notice);
+    if (this.phase !== 'door' && this.phase !== 'pending') this.backToDoor(this.notice, true);
     this.notice = null;
     return new Promise<HandoffLogin>((resolve) => { this.waiter = resolve; this.deliver(); });
   }
@@ -217,7 +217,8 @@ export class FrontDoorHandoff {
 
   // -- internals ---------------------------------------------------------------------------------------------
 
-  private backToDoor(notice: string | null): void {
+  /** `engineEnded`: an engine session existed and just ended (the door's next session waits ACE_RELEASE_MS after it). */
+  private backToDoor(notice: string | null, engineEnded: boolean): void {
     const door = this.door!;
     this.cancelEnterTimer();
     this.cancelRefresh();
@@ -225,7 +226,7 @@ export class FrontDoorHandoff {
     this.target = null;
     this.pending = null;
     this.gen++;
-    door.resume({ notice });
+    door.resume({ notice, engineEnded });
     // The account is listed again once the server has let go of the engine's session (ACE_RELEASE_MS).
     const wait = Math.max(this.refreshDelayMs, this.leftAt + this.releaseMs - this.now());
     this.refreshTimer = this.setTimer(() => {
@@ -264,7 +265,7 @@ export class FrontDoorHandoff {
       this.enterTimer = null;
       if (!this.door) return;
       // Still waiting for our own sessions: nothing of the engine's to end, the door comes back by itself.
-      if (this.phase === 'pending') { this.backToDoor(HANDOFF_COPY.enterTimedOut); return; }
+      if (this.phase === 'pending') { this.backToDoor(HANDOFF_COPY.enterTimedOut, false); return; }
       if (this.preWorld()) this.abortFn?.(HANDOFF_COPY.enterTimedOut);
     }, this.enterTimeoutMs);
   }

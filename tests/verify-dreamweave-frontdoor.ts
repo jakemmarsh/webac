@@ -18,7 +18,7 @@ import { ACCOUNT_RECORD_KEPT, forgetSignedInAccount, getAccount, memoryBackend, 
 import { DAT_FILE_NAMES, DAT_ITERATIONS, DAT_PINS, type DatRole } from '../packages/renderer/src/dreamweave/files/pins.js';
 import { emptyState, type DatFileStateV1, type DatStateV1 } from '../packages/renderer/src/dreamweave/files/state.js';
 import { dreamweaveBootGate } from '../packages/renderer/src/dreamweave/files/bootEntry.js';
-import { createFrontDoor, FRONT_DOOR_Z, type FrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
+import { createFrontDoor, FRONT_DOOR_Z, instantClock, type FrontDoor } from '../packages/renderer/src/dreamweave/frontdoor/frontDoor.js';
 import { AccountFlow, normalizeAccountName } from '../packages/renderer/src/dreamweave/frontdoor/accountFlow.js';
 import { FilesFlow, rowsFrom, type FilesClientLike } from '../packages/renderer/src/dreamweave/frontdoor/filesFlow.js';
 import { createStore } from '../packages/renderer/src/dreamweave/frontdoor/state.js';
@@ -601,6 +601,8 @@ async function rig(o: { outcome?: ListOutcome; prefill?: { username: string; pas
   const outcome = o.outcome ?? LISTED_TWO;
   const door = createFrontDoor({
     doc,
+    // The ACE release gate's timing is covered in verify-dreamweave-frontdoor-handoff.ts: here it never waits.
+    clock: instantClock(),
     account: {
       server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: 0,
       list: async (opts) => { lists.push({ username: opts.username, password: opts.password }); return outcome; },
@@ -870,6 +872,7 @@ describe('after Continue: the select screen, the header, sign out, Remember me',
       const { win, doc } = await dom();
       const door = createFrontDoor({
         doc,
+        clock: instantClock(), // the ACE release gate never waits here (timing: verify-dreamweave-frontdoor-handoff.ts)
         account: { server: 'dreamweave', bridgeUrl: 'wss://x', welcomeDelayMs: 0, list: async () => LISTED_TWO, save: saveSignedInAccount, getStored: getAccount },
         files: { client: () => fakeClient() as unknown as FilesClientLike, pick: async () => [] },
       });
@@ -1164,6 +1167,7 @@ describe('review fixes: old auto-login off while the door is up, config flag, mo
         const { win, doc } = await dom();
         const door = createFrontDoor({
           doc,
+          clock: instantClock(),
           account: { server: 'dreamweave', bridgeUrl: 'wss://x', welcomeDelayMs: 0, list: async () => LISTED_TWO, save: saveSignedInAccount, forget: forgetSignedInAccount, getStored: getAccount },
           files: { client: () => fakeClient() as unknown as FilesClientLike, pick: async () => [] },
         });
@@ -1194,6 +1198,7 @@ describe('review fixes: old auto-login off while the door is up, config flag, mo
       const real = await import('../packages/renderer/src/dreamweave/frontdoor/frontDoor.js');
       const broken = () => real.createFrontDoor({
         doc,
+        clock: instantClock(),
         account: { server: 'dreamweave', bridgeUrl: 'wss://x', list: async () => LISTED_TWO, save: async () => undefined, getStored: async () => null },
         files: { client: () => fakeClient() as unknown as FilesClientLike, pick: async () => [] },
         prefill: async () => null,
@@ -1219,7 +1224,7 @@ describe('review fixes: old auto-login off while the door is up, config flag, mo
       const p = dreamweaveBootGate({
         makeClient: () => client as never, verifyFiles: async () => [], runtimeConfig: { bridgeUrl: 'wss://x', frontDoor: true },
         frontDoor: (o) => real.createFrontDoor({
-          doc, account: { server: 'dreamweave', bridgeUrl: o.bridgeUrl, list: async () => LISTED_TWO, save: async () => undefined, getStored: async () => null },
+          doc, clock: instantClock(), account: { server: 'dreamweave', bridgeUrl: o.bridgeUrl, list: async () => LISTED_TWO, save: async () => undefined, getStored: async () => null },
           files: { client: () => client as never, pick: async () => [] }, prefill: async () => null,
         }),
       });

@@ -93,6 +93,8 @@ the live paper doll, and how you play (starting styles, attributes, skills with 
 | `creator/css.ts` | The creator's styles, installed once on top of the kit |
 | `dev/creator.html` | Dev page with fake services and the test catalog: `?preview=0`, `?account=returning`, `?fail=name|banner`, `?probe=1`, `?act=tab:clothes,preset:<name>,up:<skill>,help:<skill>,search:<q>,name:<n>` |
 
+- **Create's sub-line** reads "Ready to play as soon as the game files finish" while the files are still coming and
+  "Ready to play right away" once they are ready (`createSubReady`, `TODO(owner copy)`).
 - **Rules come from creatorState.** Credits, costs, what a preset's `editable` block allows, appearance bounds: all
   through `creatorState.ts` over the catalog. The additions there are `switchPreset`, `isEdited` and the skill arrows
   (`adjacentSkillLevel`, `canStepSkill`, `stepSkill`). The CharacterCreate bytes are `creatorCharacterCreate` (webAC's
@@ -157,9 +159,12 @@ flag off it runs unchanged.
 
 - **One ACE session at a time, spaced.** ACE keeps a session for 2 s after its connection ends (`Session.Terminate`
   sets `TerminationEndTicks` to now + 2 s and `NetworkManager.Find` still returns it), and a login inside that window is
-  answered "account still logged on". So `ACE_RELEASE_MS` (3 s) separates every pair of sessions: `door.idle()` tracks
-  all of the door's headless sessions (sign-in, re-list, create) and resolves only once none runs and the last ended
-  3 s ago; the hand-off also waits until 3 s after the engine left; the re-list after a return starts 3 s after it.
+  answered "Cannot have two accounts logged on". So `ACE_RELEASE_MS` (3 s) separates every pair of sessions on the
+  account. Every headless session the door starts (sign-in, re-list, create) goes through one gate in `frontDoor.ts`:
+  they run one at a time, each starting only 3 s after the previous one ended, or after the engine's session ended
+  (`resume()` stamps that). `door.idle()` waits on the same gate; the hand-off also waits 3 s after the engine left.
+  Seen on stage before the gate covered the door's own sessions: the re-list on the way back from the creator started
+  while the create's session was still closing.
 - **Play.** main.ts `runLauncher` calls `takeLogin()` before the old stored login and the launcher: it resolves with the
   session's username and password and the chosen guid once Play is pressed and the waits above are over. main.ts logs
   in with them as a launcher login. On the CharacterList (asked before the old character select would be built, so it
