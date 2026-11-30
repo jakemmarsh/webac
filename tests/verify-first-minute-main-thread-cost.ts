@@ -297,6 +297,108 @@ describe('PERF.agent-tick-cost — the frame top split so a report names the aut
   });
 });
 
+describe('TELEM.first-minute-cover-split — the cover-time warm vs work after the world shows', () => {
+  // Production 2026-11-29: a ChromeOS ADL-N Chromebook, programsCreated 69, compileMs 2269, longTaskMaxMs 7140,
+  // with no way to tell the cover-time warm (meant to compile there) from compiles after the world showed.
+  // Every era runs this reporter; nothing here is era-specific.
+  const DRAWN_AT_FRAME = 10;
+
+  /** 100 frames 300 ms apart: covered until DRAWN_AT_FRAME, programs created at 3 (cover), 10 (the first drawn frame) and 30. */
+  function drive(opts: { drawn?: boolean; startTimes?: boolean; parallel?: boolean | null } = {}) {
+    const { r, events, clock, programs } = rig();
+    (r as unknown as { longTasksSupported: boolean }).longTasksSupported = true;
+    if (opts.parallel !== undefined) r.setSources({ parallelCompile: () => opts.parallel! });
+    const drawn = opts.drawn ?? true;
+    const st = (t: number) => (opts.startTimes === false ? undefined : t);
+    r.enteredWorld();
+    const enterAt = clock.t;
+    let drawnAt = NaN;
+    for (let i = 0; i < 100; i++) {
+      clock.t += 300;
+      const worldDrawn = drawn && i >= DRAWN_AT_FRAME;
+      if (worldDrawn && Number.isNaN(drawnAt)) drawnAt = clock.t;
+      let ph = phases({ render: 10, warmup: 1, anim: 2 });
+      if (i === 3) { programs.created += 5; ph = phases({ render: 500, warmup: 100 }); }
+      if (i === DRAWN_AT_FRAME) { programs.created += 2; ph = phases({ render: 300 }); }
+      if (i === 30) { programs.created += 1; ph = phases({ render: 150, warmup: 50 }); }
+      r.frame(clock.t, worldDrawn, 20, ph);
+      if (i === 5) r.longTask(3000, st(clock.t - 3000));             // the cover-time warm's freeze
+      if (i === DRAWN_AT_FRAME) {
+        r.longTask(400, st(drawnAt - 1));                            // running when the first drawn frame's vsync came: cover
+        r.longTask(800, st(drawnAt));                                // the first drawn frame's own task: after the cover
+      }
+      if (i === 30) r.longTask(1200, st(clock.t));
+      if (i % 3 === 0) r.tick();
+    }
+    clock.t += 40_000; r.tick();
+    return { ev: first(events), enterAt, drawnAt };
+  }
+
+  it('splits programs, compile ms and long tasks at the first world-drawn frame; coverMs is enter to that frame', () => {
+    const { ev, enterAt, drawnAt } = drive({ parallel: false });
+    expect(ev.parallelCompile).toBe(false);
+    expect(ev.coverMs).toBe(drawnAt - enterAt);
+    expect(ev.coverMs).toBe(ev.worldDrawnMs);
+    expect(ev.programsAfterCover).toBe(3);         // frame 10's 2 + frame 30's 1
+    expect(ev.compileMsAfterCover).toBe(300 + 200);
+    expect(ev.longTaskMaxAfterCover).toBe(1200);
+    expect(ev.longTaskMsAfterCover).toBe(800 + 1200);
+  });
+
+  it('the existing fields keep their values: the same totals with or without the split', () => {
+    const base = { programsCreated: 8, compileMs: 600 + 300 + 200, longTaskMaxMs: 3000, longTaskMs: 3000 + 400 + 800 + 1200 };
+    const split = drive({ parallel: true }).ev;
+    const older = drive({ startTimes: false }).ev;   // a call with no startTime (the old signature)
+    expect(split).toMatchObject(base);
+    expect(older).toMatchObject(base);
+    const { parallelCompile: _a, coverMs: _b, programsAfterCover: _c, compileMsAfterCover: _d, longTaskMaxAfterCover: _e, longTaskMsAfterCover: _f, eid: _g, ...rest } = split as FirstMinuteEvent & { eid?: unknown };
+    const { parallelCompile: _h, coverMs: _i, programsAfterCover: _j, compileMsAfterCover: _k, longTaskMaxAfterCover: _l, longTaskMsAfterCover: _m, eid: _n, ...restOlder } = older as FirstMinuteEvent & { eid?: unknown };
+    expect(rest).toEqual(restOlder);
+    expect(split.parallelCompile).toBe(true);
+    // A long task with no startTime can't be placed: never counted after the cover.
+    expect(older).toMatchObject({ longTaskMaxAfterCover: 0, longTaskMsAfterCover: 0, programsAfterCover: 3, compileMsAfterCover: 500 });
+    expect(older.parallelCompile).toBeNull();      // no source
+  });
+
+  it('nothing counts after the cover while the world is covered; a minute that never drew sends the split null', () => {
+    const { ev } = drive({ drawn: false, parallel: true });
+    expect(ev).toMatchObject({ programsCreated: 8, compileMs: 1100, longTaskMaxMs: 3000, longTaskMs: 5400, worldDrawnMs: null });
+    expect(ev).toMatchObject({
+      parallelCompile: true, coverMs: null, programsAfterCover: null, compileMsAfterCover: null, longTaskMaxAfterCover: null, longTaskMsAfterCover: null,
+    });
+  });
+
+  it('a new world entry resets the split', () => {
+    const { r, events, clock, programs } = rig();
+    (r as unknown as { longTasksSupported: boolean }).longTasksSupported = true;
+    r.enteredWorld();
+    for (let i = 0; i < 5; i++) { clock.t += 300; programs.created++; r.frame(clock.t, true, 20, phases({ render: 100 })); r.longTask(500, clock.t); }
+    r.enteredWorld();                               // the first session's minute goes out as it leaves
+    for (let i = 0; i < 100; i++) { clock.t += 300; r.frame(clock.t, i >= 2, 20, phases({ render: 5 })); if (i % 3 === 0) r.tick(); }
+    clock.t += 40_000; r.tick();
+    const mins = events.filter((e) => e.outcome === 'first_minute') as FirstMinuteEvent[];
+    expect(mins).toHaveLength(2);
+    expect(mins[0]).toMatchObject({ programsAfterCover: 5, compileMsAfterCover: 500, longTaskMsAfterCover: 2500 });
+    expect(mins[1]).toMatchObject({ coverMs: 900, programsAfterCover: 0, compileMsAfterCover: 0, longTaskMaxAfterCover: 0, longTaskMsAfterCover: 0 });
+  });
+
+  it('the bridge keeps the split, bounded, and adds none for an older page', () => {
+    const { ev } = drive({ parallel: true });
+    expect(sanitizeClientWorld(ev)).toEqual(ev);
+    const bad = sanitizeClientWorld({
+      ...ev, parallelCompile: 'yes', coverMs: -5, programsAfterCover: 2e6, compileMsAfterCover: 999_999, longTaskMaxAfterCover: 1.5, longTaskMsAfterCover: NaN,
+    } as unknown as Record<string, unknown>)!;
+    expect(bad).toMatchObject({
+      parallelCompile: null, coverMs: null, programsAfterCover: null, compileMsAfterCover: null, longTaskMaxAfterCover: null, longTaskMsAfterCover: null,
+    });
+    const keys = ['parallelCompile', 'coverMs', 'programsAfterCover', 'compileMsAfterCover', 'longTaskMaxAfterCover', 'longTaskMsAfterCover'];
+    const older = { ...ev } as Record<string, unknown>;
+    for (const k of keys) delete older[k];
+    const out = Object.keys(sanitizeClientWorld(older)!);
+    for (const k of keys) expect(out).not.toContain(k);
+  });
+});
+
 describe('the bridge keeps the new fields, bounded', () => {
   function realEvent(): FirstMinuteEvent {
     const { r, events, clock, net, stream, programs } = rig();

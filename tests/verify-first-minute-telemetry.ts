@@ -45,6 +45,10 @@ const FIRST_MINUTE_KEYS = [
   'lostNoticeShown', 'lostNoticeReload',
   // FX.relog-leak (verify-fx-relog-leak.ts): the fx phase's live emitters / scripts / detached holders, null without a source.
   'fxEmitters', 'fxScripts', 'fxDetached',
+  // TELEM.first-minute-cover-split (verify-first-minute-main-thread-cost.ts): KHR_parallel_shader_compile, the cover, after-cover counters.
+  'parallelCompile', 'coverMs', 'programsAfterCover', 'compileMsAfterCover', 'longTaskMaxAfterCover', 'longTaskMsAfterCover',
+  // TELEM.first-minute-after-cover-programs (verify-first-minute-after-cover-programs.ts): which programs, new vs existing content; null without a source.
+  'programsAfterCoverKinds', 'programsAfterCoverNewContent', 'programsAfterCoverExisting',
 ].sort();
 const WORLD_LEFT_BASE_KEYS = ['outcome', 'era', 'server', 'trace', 'build', 'exit', 'sessionMs', 'contextLost', 'errors', 'eid'].sort();
 // BUG.hidden-tab-session-drop: the page adds hiddenMs / freezes / frozenMs to every world_left (endCause / closeCode

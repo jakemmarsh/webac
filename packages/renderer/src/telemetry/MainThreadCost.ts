@@ -225,6 +225,143 @@ export class ProgramCreationCounter {
   }
 }
 
+/**
+ * TELEM.first-minute-after-cover-programs (2026-11-30) — WHICH programs the
+ * cover-time warm (scene/RendererWarmup.ts) misses. Production after
+ * TELEM.first-minute-cover-split: 58 programs created after the cover on an
+ * AC1999 desktop, 31 on a ChromeOS ADL-N laptop (746 ms compile). A program's
+ * kind is read from its own cache key (WebGLPrograms.getProgramCacheKey), so it
+ * is what three.js actually split on, compact and never the raw key:
+ *
+ *   `<type>[/<custom>]:<flags>[.p<n>][.d<n>][+w|+n]`, at most 48 chars, e.g. `Lambert/object:mfo.p3+w`
+ *
+ *  - type: the material class less `Mesh` / `Material` (Lambert, Basic, Sprite,
+ *    LineBasic); a named ShaderMaterial / RawShaderMaterial as `Shader-<name>` / `Raw-<name>`.
+ *  - custom: our customProgramCacheKey's parts (RetailLighting's kind, the point
+ *    rule, ParticleAlphaNoCut, portal-punch-erase…): the part after a `:`, else
+ *    less an `ac` prefix; `SamplerBias` (on nearly every material) dropped.
+ *  - flags, from the key's mapUv and its two boolean masks: m map, a alphaTest,
+ *    v vertexColors, i instancing, s skinning, M morph targets, e envMap,
+ *    f fog (scene fog + material.fog), 2 double-sided, b back-side, o opaque
+ *    (no `o`: transparent or non-normal blending), x defines.
+ *  - .p<n> / .d<n>: point / directional lights in the key (a light-count change recompiles every lit material).
+ *  - +w: the material drawn had been compiled by a warm (its key changed since);
+ *    +n: no warm ever compiled it. Neither: not created by a draw (compileAsync).
+ */
+export const PROGRAM_KIND_LABEL_MAX = 48;
+/**
+ * Offsets from the precision token in three r186's WebGLPrograms.getProgramCacheKey:
+ * getProgramCacheKeyParameters pushes 50 values from `precision` on, then the
+ * two getProgramCacheKeyBooleans masks, renderer.outputColorSpace, and the
+ * material's customProgramCacheKey. tests/verify-first-minute-main-thread-cost.ts
+ * pins them against the installed three.js.
+ */
+export const PROGRAM_KEY_OFFSET = { mapUv: 4, numDirLights: 33, numPointLights: 34, mask1: 50, mask2: 51, custom: 53 } as const;
+const PRECISIONS = new Set(['highp', 'mediump', 'lowp']);
+const cleanToken = (s: string, n: number): string => s.replace(/[^A-Za-z0-9_-]/g, '').slice(0, n);
+
+/** The kind of a three.js WebGLProgram (`type`, `name`, `cacheKey`), as described above. */
+export function programKindLabel(program: unknown, warmed: boolean | null = null): string {
+  const p = program as { type?: unknown; name?: unknown; cacheKey?: unknown } | null;
+  const rawType = typeof p?.type === 'string' ? p.type : '';
+  const shader = rawType === 'ShaderMaterial' || rawType === 'RawShaderMaterial';
+  const name = typeof p?.name === 'string' ? cleanToken(p.name, 14) : '';
+  let head: string;
+  if (shader && name) head = `${rawType === 'ShaderMaterial' ? 'Shader' : 'Raw'}-${name}`;
+  else if (rawType) head = cleanToken(rawType.replace(/Material$/, '').replace(/^Mesh(?=.)/, ''), 20) || 'custom';
+  else head = name || 'custom';
+  const tokens = typeof p?.cacheKey === 'string' ? p.cacheKey.split(',') : [];
+  let at = -1;
+  for (let i = 1; i < tokens.length && i < 64; i++) if (PRECISIONS.has(tokens[i])) { at = i; break; }
+  let flags = '';
+  const O = PROGRAM_KEY_OFFSET;
+  if (at > 0 && tokens.length > at + O.mask2) {
+    const m1 = Number(tokens[at + O.mask1]);
+    const m2 = Number(tokens[at + O.mask2]);
+    const bit = (m: number, b: number) => Number.isInteger(m) && ((m >>> b) & 1) === 1;
+    const mapUv = tokens[at + O.mapUv];
+    if (mapUv && mapUv !== 'false') flags += 'm';
+    if (bit(m1, 9)) flags += 'a';
+    if (bit(m1, 10)) flags += 'v';
+    if (bit(m1, 0)) flags += 'i';
+    if (bit(m2, 5)) flags += 's';
+    if (bit(m2, 6)) flags += 'M';
+    if (bit(m1, 4)) flags += 'e';
+    if (bit(m2, 0) && bit(m2, 1)) flags += 'f';
+    if (bit(m2, 11)) flags += '2';
+    if (bit(m2, 12)) flags += 'b';
+    if (bit(m2, 17)) flags += 'o';
+    // Defines sit between the shader id(s) and precision: a ShaderMaterial's key starts with two ids, a built-in's with one.
+    if (at > (shader ? 2 : 1)) flags += 'x';
+    const lights = (k: number, c: string): string => {
+      const n = Number(tokens[at + k]);
+      return Number.isInteger(n) && n > 0 ? `.${c}${Math.min(n, 99)}` : '';
+    };
+    flags += lights(O.numPointLights, 'p') + lights(O.numDirLights, 'd');
+    // The default customProgramCacheKey is onBeforeCompile's source text: no parts.
+    const custom = tokens.slice(at + O.custom).join(',');
+    if (custom && !/[({=]/.test(custom)) {
+      const parts = custom.split('|')
+        .map((s) => (s.includes(':') ? s.slice(s.lastIndexOf(':') + 1) : s.replace(/^ac(?=[A-Z])/, '')))
+        .map((s) => cleanToken(s, 12)).filter((s) => s && s !== 'SamplerBias');
+      if (parts.length) head += `/${parts.join('+').slice(0, 20)}`;
+    }
+  }
+  const tail = `:${flags}${warmed === true ? '+w' : warmed === false ? '+n' : ''}`;
+  return `${head.slice(0, PROGRAM_KIND_LABEL_MAX - tail.length)}${tail}`;
+}
+
+/** One program ProgramKindLog.drain hands out: its kind, and whether its object was in the world at the cover lift. */
+export interface ProgramKindNote {
+  label: string;
+  /** 'existing': drawn for an object in the world scene at the first world-drawn frame; 'new': one added since; null: not created by a draw, or no lift recorded. */
+  content: 'new' | 'existing' | null;
+  /** How many programs the note stands for (a full log's overflow); 1 when absent. */
+  count?: number;
+}
+
+/**
+ * TELEM.first-minute-after-cover-programs — the programs created since the
+ * last drain (CompileTrace.noteProgram feeds it), for WorldReporter.frame.
+ * The first world-drawn frame's drain records which Object3Ds the world scene
+ * holds then (one traverse per world entry), so a later program's object reads
+ * as there at the lift (`existing`: the warm could have compiled it) or added
+ * since (`new`: content that streamed in after the cover). Bounded: past `cap`
+ * notes between drains, the rest are one `?` note with their count.
+ */
+export class ProgramKindLog {
+  private notes: Array<{ label: string; object: object | null }> = [];
+  private dropped = 0;
+  private atCover: WeakSet<object> | null = null;
+
+  constructor(
+    /** Visits every object the world scene holds (main.ts: scene.traverse). */
+    private readonly world: (visit: (o: object) => void) => void,
+    private readonly cap = 256,
+  ) {}
+
+  note(label: string, object: object | null): void {
+    if (this.notes.length < this.cap) this.notes.push({ label, object });
+    else this.dropped++;
+  }
+
+  /** The notes since the last call. `coverLift`: this is the first world-drawn frame: record what the world holds first. */
+  drain(coverLift: boolean): ProgramKindNote[] {
+    if (coverLift) {
+      const set = new WeakSet<object>();
+      try { this.world((o) => { set.add(o); }); this.atCover = set; } catch { this.atCover = null; }
+    }
+    const at = this.atCover;
+    const out: ProgramKindNote[] = this.notes.map(({ label, object }) => ({
+      label, content: object && at ? (at.has(object) ? 'existing' : 'new') : null,
+    }));
+    if (this.dropped > 0) out.push({ label: '?', content: null, count: this.dropped });
+    this.notes = [];
+    this.dropped = 0;
+    return out;
+  }
+}
+
 /** A frame CompileTrace kept: a long one, or one in which programs were created. */
 export interface CompileTraceFrame {
   /** performance.now() at the frame's end. */
@@ -287,6 +424,8 @@ export class CompileTrace {
   private draw: { object: unknown; material: unknown } | null = null;
   /** Answers CompileTraceDetail.warmed (RendererWarmup.compiledMaterial). */
   warmedMaterial: ((m: unknown) => boolean) | null = null;
+  /** TELEM.first-minute-after-cover-programs — each program's kind, for the first_minute report (main.ts). */
+  kinds: ProgramKindLog | null = null;
 
   constructor(private readonly longFrameMs = 250, private readonly keep = 80) {}
 
@@ -320,6 +459,12 @@ export class CompileTrace {
     const label = `${this.inFrame ? '' : '~'}${name}:${key}`;
     this.pending.push(label);
     if (this.draw) this.pendingDetails.push(this.describe(label, p, existing));
+    if (this.kinds) {
+      const d = this.draw;
+      let warmed: boolean | null = null;
+      try { warmed = d?.material && this.warmedMaterial ? this.warmedMaterial(d.material) : null; } catch { /* ignore */ }
+      this.kinds.note(programKindLabel(p, warmed), d?.object && typeof d.object === 'object' ? d.object : null);
+    }
   }
 
   private describe(label: string, p: { type?: unknown; cacheKey?: unknown } | null, existing: readonly unknown[]): CompileTraceDetail {
