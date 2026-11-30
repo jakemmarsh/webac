@@ -11,6 +11,10 @@
  * record at or before its start) and AFTER it (first record at or after its end):
  * tunnel = before || after, and transition = in / out / inside / none (tagLongFrame in
  * tools/lib/perf-measure-lib.ts). A frame that starts the tunnel is an "in" frame.
+ * NOTE "tunnel" here means the teleport animation is active (isTunnelVisible), which includes the
+ * world-fade states where the world is still drawn. `covered` = { before, after } is isWorldCovered = the TUNNEL is
+ * on screen (a stall freezes the tunnel); `shows` = { before, after } is shownPlane ('tunnel' | 'world' | 'unknown').
+ * coverSplit counts long frames covered (tunnel on screen) / visible (world on screen) / edge / unknown (no game UI yet).
  * Refuses --attach (unmuted) and any non-local target (exit 2; AC_ALLOW_REMOTE=1 overrides).
  * Long frames = Long Animation Frames >= --min-ms (default 50) and rAF deltas >= --min-ms.
  * Attribution = CPU-profile self / inclusive time inside each LoAF window (same method as
@@ -23,7 +27,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { REPO, gameUrl, openSession, sessionArgs, waitForWorld } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
-import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, assertLocalTarget, isTunnelVisible, normalizeTunnelFrames, refuseAttach, tagLongFrame, tunnelCadence, type StateRecord } from './lib/perf-measure-lib.ts';
+import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, assertLocalTarget, coverFields, coverSplit, coveredCadence, longFrameStates, normalizeTunnelFrames, refuseAttach, stateRecordOf, tagLongFrame, tunnelCadence, type StateRecord } from './lib/perf-measure-lib.ts';
 
 const args = process.argv.slice(2);
 const arg = (n: string) => { const i = args.indexOf(`--${n}`); return i > -1 ? args[i + 1] : undefined; };
@@ -98,19 +102,19 @@ function attribute(start: number, dur: number) {
   const top = (m: Map<string, number>, n: number) => [...m.entries()].filter(([k]) => !/^\(root\)|^\(program\)|^\(idle\)/.test(k)).sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => `${v.toFixed(0)} ms  ${k}`);
   return { self: top(self, 8), incl: top(incl, 14), area: Object.fromEntries([...area.entries()].sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, Math.round(v)])) };
 }
-const tunnelOf = isTunnelVisible;
 /** Per-tick state records: the record at tick t holds the state after the frame that ended at t (pure pairing in tools/lib/perf-measure-lib.ts). */
-const records: StateRecord[] = fr.map((f) => ({ t: f.t, tunnel: tunnelOf(f) }));
+const records: StateRecord[] = fr.map(stateRecordOf); // tunnel = isTunnelVisible (teleport animation active, NOT world covered); state kept for isWorldCovered
 const stateSeq: Array<{ t: number; st: unknown; cover: boolean | null; hid: boolean | null }> = [];
 for (const f of fr) { const l = stateSeq[stateSeq.length - 1]; if (!l || l.st !== f.st || l.cover !== f.cover || l.hid !== f.hid) stateSeq.push({ t: Math.round(f.t), st: f.st, cover: f.cover, hid: f.hid }); }
 
 const longLoaf = loaf.filter((e) => e.dur >= MIN_MS).map((e) => ({
   start: Math.round(e.start), dur: Math.round(e.dur), block: Math.round(e.block),
   ...tagLongFrame(records, e.start, e.start + e.dur),
+  ...coverFields(longFrameStates(records, e.start, e.start + e.dur)),
   scripts: e.scripts.filter((s) => s.dur > 5).map((s) => `${Math.round(s.dur)}ms ${s.type} ${s.inv} ${s.fn} ${s.url}`),
   ...attribute(e.start, e.dur),
 }));
-const longRaf = fr.filter((f) => f.d >= MIN_MS).map((f) => ({ t: Math.round(f.t), d: Math.round(f.d), ...tagLongFrame(records, f.t - f.d, f.t), st: f.st, cover: f.cover, hid: f.hid }));
+const longRaf = fr.filter((f) => f.d >= MIN_MS).map((f) => ({ t: Math.round(f.t), d: Math.round(f.d), ...tagLongFrame(records, f.t - f.d, f.t), ...coverFields(longFrameStates(records, f.t - f.d, f.t)), st: f.st, cover: f.cover, hid: f.hid }));
 const summary = (rows: Array<{ tunnel: boolean; transition: string }>) => ({ n: rows.length, tunnel: rows.filter((r) => r.tunnel).length, other: rows.filter((r) => !r.tunnel).length, in: rows.filter((r) => r.transition === 'in').length, out: rows.filter((r) => r.transition === 'out').length, inside: rows.filter((r) => r.transition === 'inside').length });
 const out = {
   tool: 'tools/perf-login-hitch.ts', args, throttle: THROTTLE, minMs: MIN_MS, gpu: sess.gpu, entered, navigationsAfterProfilerStart: navs - navsAtStart,
@@ -122,6 +126,11 @@ const out = {
   // Additive (Phase 1 measurement tools). tunnelCadence.main = main-thread rAF ticks while the tunnel is visible
   // (isTunnelVisible); .portalTunnel = window.__ac.portalTunnel.frames (null until the page exposes it).
   tunnelCadence: tunnelCadence(records, tunnelFrames),
+  // Additive: the same cadence over covered-only spans (isWorldCovered: the tunnel is on screen), and the long frames split by what
+  // the player is looking at: covered (tunnel before and after: a stall freezes the tunnel) / visible (world before and after: a
+  // stall freezes the world) / edge (mixed) / unknown (no record or no game UI yet). Each bucket has n, over100, over250, worstMs.
+  coveredCadence: coveredCadence(records, tunnelFrames),
+  coverSplit: { loaf: coverSplit(longLoaf), raf: coverSplit(longRaf.map((e) => ({ ...e, dur: e.d }))) },
   compileTraceFrames: stall?.compileTrace ?? null,
   rendererWarmup: stall ? { phase: stall.warmupPhase, stats: stall.warmupStats } : null,
   parallelShaderCompile: stall?.parallelShaderCompile ?? null,

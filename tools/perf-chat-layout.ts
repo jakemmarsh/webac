@@ -13,7 +13,9 @@
  * Phases: idle (--idle-ms of nothing, the baseline) and burst (the sends plus --tail-ms for the echoes).
  * The run proves it produced chat lines: chatElementsBefore / chatElementsAfter count `#hud-chat *` and
  * chatTextBefore / chatTextAfter its text length; exit 3 (no result file) when #hud-chat is missing or
- * neither grew.
+ * fewer than half as many element nodes were ADDED under it as lines sent (chatBurstProduced; a MutationObserver count, because net growth is masked by the log cap). chatElementsAdded is the proof field. chatTextBefore / After are
+ * kept so old and new JSONs compare, but they are NOT evidence: chat lines are drawn into canvases, so the
+ * text length never moves (68 -> 68 while 60 lines added 120 elements).
  * --gap-ms defaults to 80 ms between lines, as perf-soak and hitch-probe send them; --gap-ms 0 is the
  * opt-in stress case (every line in one burst). Refuses --attach (unmuted) and any non-local target
  * (exit 2; AC_ALLOW_REMOTE=1 overrides); the browser is launched with --mute-audio by launchBrowser.
@@ -24,7 +26,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { REPO, adminCommand, enterWorld, gameUrl, sessionArgs } from './lib/game-session.ts';
-import { assertLocalTarget, keepConsistentSamples, perFrameDeltas, refuseAttach, type BracketedSample } from './lib/perf-measure-lib.ts';
+import { assertLocalTarget, chatBurstProduced, keepConsistentSamples, perFrameDeltas, refuseAttach, type BracketedSample } from './lib/perf-measure-lib.ts';
 
 const args = process.argv.slice(2);
 const arg = (n: string) => { const i = args.indexOf(`--${n}`); return i > -1 ? args[i + 1] : undefined; };
@@ -77,6 +79,10 @@ try {
   for (const end = Date.now() + IDLE_MS; Date.now() < end;) idle.push(await sampleOnce());
 
   const before = await chatProbe(page);
+  // Count element nodes ADDED under #hud-chat (descendants of added subtrees included): net growth is masked by the log's trim-on-append cap.
+  await page.evaluate(`(() => { const c = document.querySelector('#hud-chat'); window.__chatAdded = 0; if (!c) return;
+    const count = (n) => n.nodeType === 1 ? 1 + n.querySelectorAll('*').length : 0;
+    new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) window.__chatAdded += count(n); }).observe(c, { subtree: true, childList: true }); })()`);
   const burst: Sample[] = [];
   sampler = (async () => { while (sending) burst.push(await sampleOnce()); })();
   sampler.catch(() => {}); // a failure is rethrown by `await sampler`; this only stops it surfacing as unhandled meanwhile
@@ -90,14 +96,16 @@ try {
   sending = false;
   await sampler;
   const after = await chatProbe(page);
+  const chatElementsAdded = await page.evaluate('window.__chatAdded') as number;
 
-  if (!after.present || !(after.elements > before.elements || after.text !== before.text)) {
-    console.error(`[perf-chat-layout] the burst produced no chat lines (#hud-chat present=${after.present}, elements ${before.elements} -> ${after.elements}, text chars ${before.text} -> ${after.text}). Not writing a result.`);
+  const grew = chatBurstProduced(after.present, chatElementsAdded, LINES);
+  if (!grew.ok) {
+    console.error(`[perf-chat-layout] the burst produced no chat lines (#hud-chat present=${after.present}, element nodes added ${chatElementsAdded}, needed >= ${grew.required}; net elements ${before.elements} -> ${after.elements}; text chars ${before.text} -> ${after.text} is not evidence). Not writing a result.`);
     exitCode = 3;
   } else {
     const out = {
       tool: 'tools/perf-chat-layout.ts', args, lines: LINES, gapMs: GAP_MS, sendMs, hudChatPresent: after.present,
-      chatElementsBefore: before.elements, chatElementsAfter: after.elements, chatTextBefore: before.text, chatTextAfter: after.text,
+      chatElementsBefore: before.elements, chatElementsAfter: after.elements, chatElementsAdded, chatTextBefore: before.text, chatTextAfter: after.text,
       idle: summarize(idle), burst: summarize(burst),
     };
     console.log(JSON.stringify(out, null, 1));

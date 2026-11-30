@@ -8,8 +8,10 @@
  *   tool (which sends admin commands) can never be pointed at a hosted or live environment by an
  *   AC_URL / AC_BASE / AC_BRIDGE environment override. AC_ALLOW_REMOTE=1 overrides.
  * - tagLongFrame: pairs each long frame with the portal-space state before and after it.
- * - isTunnelVisible / PORTAL_RECORDER_JS: the one tunnel-visible predicate and the one per-rAF
- *   state recorder (perf-login-hitch and hitch-probe both use them).
+ * - isTunnelVisible / isWorldCovered / PORTAL_RECORDER_JS: the "teleport animation active" predicate, the
+ *   "world hidden from the player" predicate, and the one per-rAF state recorder (perf-login-hitch and
+ *   hitch-probe both use them). longFrameStates / coveredCadence / coverSplit answer "which long frames
+ *   can the player see".
  * - tunnelCadence: frame cadence while the tunnel is visible, from main-thread rAF ticks and, when
  *   the page exposes it, from window.__ac.portalTunnel.frames (a later phase moves the tunnel to a worker).
  * - perFrameDeltas: per-animation-frame counter deltas (perf-chat-layout).
@@ -48,9 +50,20 @@ export function assertLocalTarget(tool: string, url: string, env: NodeJS.Process
   }
 }
 
-export interface StateRecord { t: number; tunnel: boolean }
+/** The portal-space state a per-rAF record carries: gameUI.portalSpaceState / portalSpaceCovering / worldHiddenByPortalSpace. */
+export interface PortalState { st: unknown; cover: boolean | null; hid: boolean | null }
+/** `state` is optional so older callers (and the cadence code, which reads only `tunnel`) keep working. */
+export interface StateRecord { t: number; tunnel: boolean; state?: PortalState }
 export type TunnelTransition = 'in' | 'out' | 'inside' | 'none';
 export interface FrameTag { before: boolean; after: boolean; tunnel: boolean; transition: TunnelTransition }
+
+/** The records bracketing a long frame: prev = last record with t <= start, next = first with t >= end (the last record when none is later). The one lookup tagLongFrame and longFrameStates share. */
+function locateRecords(records: StateRecord[], start: number, end: number): { prev: StateRecord | undefined; next: StateRecord | undefined } {
+  let prev: StateRecord | undefined;
+  for (let i = records.length - 1; i >= 0; i--) if (records[i].t <= start) { prev = records[i]; break; }
+  const next = records.find((r) => r.t >= end) ?? records[records.length - 1];
+  return { prev, next };
+}
 
 /**
  * Tag a long frame [start, end] (page ms) with the portal-space state BEFORE it and AFTER it.
@@ -60,16 +73,18 @@ export interface FrameTag { before: boolean; after: boolean; tunnel: boolean; tr
  * With no earlier record, `before` is false.
  */
 export function tagLongFrame(records: StateRecord[], start: number, end: number): FrameTag {
-  let before = false;
-  for (let i = records.length - 1; i >= 0; i--) if (records[i].t <= start) { before = records[i].tunnel; break; }
-  const next = records.find((r) => r.t >= end) ?? records[records.length - 1];
+  const { prev, next } = locateRecords(records, start, end);
+  const before = !!prev && prev.tunnel;
   const after = !!next && next.tunnel;
   const transition: TunnelTransition = before && after ? 'inside' : after ? 'in' : before ? 'out' : 'none';
   return { before, after, tunnel: before || after, transition };
 }
 
 /**
- * The tunnel-visible predicate, shared by every tool that tags frames. A frame is tunnel-visible when
+ * The "teleport animation active" predicate, shared by every tool that tags frames. NAME CAVEAT: despite
+ * "tunnel visible" this is NOT "the world is covered". It is true through the WorldFadeOut and WorldFadeIn
+ * states (1 and 6), where the world is still drawn (fading), and through TunnelFadeOut (5), so use
+ * isWorldCovered for "can the player see the world". A frame is tunnel-visible when
  * the teleport animation state is anything but Off (TeleportAnimState in
  * packages/renderer/src/effects/PortalSpaceModel.ts: 1 WorldFadeOut, 2 TunnelFadeIn, 3 Tunnel,
  * 4 TunnelContinue, 5 TunnelFadeOut, 6 WorldFadeIn), OR the portal-space cover is up
@@ -82,13 +97,100 @@ export function isTunnelVisible(f: { st: unknown; cover: boolean | null; hid: bo
   return (f.st !== null && f.st !== 0 && f.st !== 'off' && f.st !== 'Off') || f.cover === true || f.hid === true;
 }
 
+/**
+ * "The tunnel is on screen" predicate (the name predates the finding: it does NOT mean the world is harmless to
+ * stall under). True when the portal-space cover is up (gameUI.portalSpaceCovering = GameUI.tunnelUp: the tunnel
+ * overlay is mounted, or the teleport state is Tunnel or TunnelContinue) OR the world draw is hidden
+ * (gameUI.worldHiddenByPortalSpace = tunnelUp and state != TunnelFadeOut). The second implies the first, so in
+ * practice this equals `cover === true`; both are tested so it stays right if the page reports them independently.
+ * What the player sees: while this is true they look at the opaque full-screen TUNNEL overlay, never the world, so
+ * a long frame here freezes the tunnel (the tunnel is drawn on the main thread today). State 5 (TunnelFadeOut)
+ * is included: the world draws again under the still-opaque overlay (its first draw happens there), but the
+ * overlay is what is on screen. In states 1 (WorldFadeOut) and 6 (WorldFadeIn) this is false and the WORLD is on
+ * screen, so a long frame there freezes the world. Null (page not ready) is false here; shownPlane keeps that
+ * case apart as 'unknown'.
+ */
+export function isWorldCovered(f: { cover: boolean | null; hid: boolean | null }): boolean {
+  return f.cover === true || f.hid === true;
+}
+
+export type ShownPlane = 'tunnel' | 'world' | 'unknown';
+
+/**
+ * What is on screen for a portal record: 'tunnel' when cover === true or hid === true (a stall freezes the
+ * tunnel), 'unknown' when there is no record or cover is null (the page's game UI does not exist yet: boot and
+ * loading frames), else 'world' (a stall freezes the world).
+ */
+export function shownPlane(f: { cover: boolean | null; hid: boolean | null } | null | undefined): ShownPlane {
+  if (!f || f.cover === null) return 'unknown';
+  return f.cover === true || f.hid === true ? 'tunnel' : 'world';
+}
+
 /** A per-rAF record as the page recorder writes it (window.__fr). `phase` is window.__phase when a tool sets one. */
 export interface RafRecord { t: number; d: number; st: unknown; cover: boolean | null; hid: boolean | null; phase?: string }
+
+/** The StateRecord for one per-rAF page record: tunnel flag plus the state it was computed from. */
+export function stateRecordOf(f: { t: number; st: unknown; cover: boolean | null; hid: boolean | null }): StateRecord {
+  return { t: f.t, tunnel: isTunnelVisible(f), state: { st: f.st, cover: f.cover, hid: f.hid } };
+}
+
+/** A StateRecord whose `tunnel` flag is isWorldCovered, for the covered-only cadence. A record without state is not covered. */
+export function coveredRecordOf(r: StateRecord): StateRecord {
+  return { t: r.t, tunnel: !!r.state && isWorldCovered(r.state) };
+}
+
+export interface LongFrameStates {
+  /** The portal state record before / after the frame, as tagLongFrame finds them; null when absent or the record carries no state. */
+  stateBefore: PortalState | null;
+  stateAfter: PortalState | null;
+  /** isWorldCovered of each = tunnel on screen (false when the state is null; see `shows` to tell that from world). */
+  covered: { before: boolean; after: boolean };
+  /** shownPlane of each: what the player is looking at before / after the frame. */
+  shows: { before: ShownPlane; after: ShownPlane };
+}
+
+/** The numeric portal state around a long frame, from the same lookup tagLongFrame uses (so the two cannot disagree). */
+export function longFrameStates(records: StateRecord[], start: number, end: number): LongFrameStates {
+  const { prev, next } = locateRecords(records, start, end);
+  const stateBefore = prev?.state ?? null, stateAfter = next?.state ?? null;
+  return { stateBefore, stateAfter, covered: { before: !!stateBefore && isWorldCovered(stateBefore), after: !!stateAfter && isWorldCovered(stateAfter) }, shows: { before: shownPlane(stateBefore), after: shownPlane(stateAfter) } };
+}
+
+/** Just the `covered` and `shows` keys of longFrameStates, for tools that do not write the full state records. */
+export function coverFields(ls: LongFrameStates): { covered: LongFrameStates['covered']; shows: LongFrameStates['shows'] } {
+  return { covered: ls.covered, shows: ls.shows };
+}
+
+export interface CoverSplitBucket { n: number; over100: number; over250: number; worstMs: number }
+export interface CoverSplit { n: number; covered: CoverSplitBucket; visible: CoverSplitBucket; edge: CoverSplitBucket; unknown: CoverSplitBucket }
+
+/**
+ * Split long frames by what the player is looking at (shownPlane before and after the frame). Exhaustive and
+ * mutually exclusive: n = covered.n + visible.n + edge.n + unknown.n.
+ *  - covered = TUNNEL on screen both before and after: a stall here freezes the tunnel.
+ *  - visible = WORLD on screen both before and after: a stall here freezes the world.
+ *  - edge = tunnel one side, world the other (the frame that raises or lowers the cover).
+ *  - unknown = either side has no record or no game UI yet (boot / loading); never counted in the other three.
+ * over100 / over250 count durations strictly greater than 100 / 250 ms (as tunnelCadence does); `dur` is ms.
+ */
+export function coverSplit(rows: Array<{ dur: number; shows: { before: ShownPlane; after: ShownPlane } }>): CoverSplit {
+  const b = (): CoverSplitBucket => ({ n: 0, over100: 0, over250: 0, worstMs: 0 });
+  const out: CoverSplit = { n: rows.length, covered: b(), visible: b(), edge: b(), unknown: b() };
+  for (const r of rows) {
+    const { before, after } = r.shows;
+    const k = before === 'unknown' || after === 'unknown' ? out.unknown : before === 'tunnel' && after === 'tunnel' ? out.covered : before === 'world' && after === 'world' ? out.visible : out.edge;
+    k.n++; if (r.dur > 100) k.over100++; if (r.dur > 250) k.over250++; k.worstMs = Math.max(k.worstMs, r.dur);
+  }
+  return out;
+}
 
 /**
  * Page script: records one RafRecord per animation frame into window.__fr (the record at tick t holds
  * the state AFTER that frame's work). Install it before the page loads (addInitScript) or on a running
  * page (evaluate). Idempotent. Clock = performance.now(), the same clock as Long Animation Frames.
+ * Caveat: "the record holds the state AFTER that tick's frame" depends on this rAF callback running after GameUI's
+ * own teleport rAF loop in the same browser frame, which is registration order, not a guarantee. A state change
+ * can therefore land one record late, so the `edge` bucket of coverSplit is one frame fuzzy at state transitions.
  */
 export const PORTAL_RECORDER_JS = `(() => {
   if (window.__frRec) return; window.__frRec = true; window.__fr = window.__fr || [];
@@ -226,6 +328,15 @@ export function tunnelCadence(records: StateRecord[], tunnel?: NormalizedTunnelF
   return { main, portalTunnel: pt };
 }
 
+/**
+ * tunnelCadence over covered-only spans: the same shape as tunnelCadence, but a span is a run of records whose
+ * world is hidden (isWorldCovered), not the whole teleport animation. Records must carry `state`
+ * (stateRecordOf); one without it counts as not covered.
+ */
+export function coveredCadence(records: StateRecord[], tunnel?: NormalizedTunnelFrames | null): ReturnType<typeof tunnelCadence> {
+  return tunnelCadence(records.map(coveredRecordOf), tunnel);
+}
+
 /** A CDP sample bracketed by the page's rAF counter read before and after the metrics call. */
 export interface BracketedSample { frameBefore: number; frameAfter: number; layout: number; style: number }
 
@@ -261,4 +372,21 @@ export function perFrameDeltas(samples: CounterSample[]): PerFrameDeltas {
   const r2 = (v: number) => Math.round(v * 100) / 100;
   return { samples: used, frames, layoutTotal, styleTotal, layoutMaxPerFrame: r2(lMax), styleMaxPerFrame: r2(sMax),
     layoutMeanPerFrame: r2(frames ? layoutTotal / frames : 0), styleMeanPerFrame: r2(frames ? styleTotal / frames : 0), maxFramesSpanned: span };
+}
+
+/**
+ * Did a chat burst produce chat lines? Pure. `added` = element nodes added under #hud-chat during the burst
+ * (a MutationObserver sum, descendants of added subtrees included), NOT net growth: the log trims on append
+ * (lines mode 300 -> 200, glyph mode 10000 -> 7500), so a correct run against a near-full log can show net growth
+ * of zero or less while every line was added. Text length is no evidence either: chat lines are drawn into
+ * canvases (GameUI.renderACText -> renderChatText), so textContent barely moves. The Windows baseline run on branch
+ * origin/perf/p1-baseline-results (verification/perf/chat-layout-2026-11-30T17-43-44-045Z-p1-chat.json) shows
+ * chatElementsBefore 77 -> After 197 and chatTextBefore 68 -> After 68 for 60 lines, i.e. 2 elements per line.
+ * Required: added >= ceil(minFraction * lines), default half of one element per line. One element per line is the
+ * floor of what a line adds, so half tolerates echoes the server dropped, while a no-op burst (0) or a lone stray
+ * node still fails.
+ */
+export function chatBurstProduced(present: boolean, added: number, lines: number, minFraction = 0.5): { ok: boolean; added: number; required: number } {
+  const required = Math.ceil(minFraction * lines);
+  return { ok: present && added >= required && added > 0, added, required };
 }

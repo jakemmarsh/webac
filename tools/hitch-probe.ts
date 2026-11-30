@@ -36,7 +36,7 @@ import { resolve } from 'node:path';
 import type { Page } from 'playwright';
 import { REPO, adminCommand, enterWorld, gameUrl } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
-import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, isTunnelVisible, localTargetError, normalizeTunnelFrames, tagLongFrame, tunnelCadence, type RafRecord, type StateRecord } from './lib/perf-measure-lib.ts';
+import { PORTAL_RECORDER_JS, PORTAL_TUNNEL_FRAMES_JS, coverSplit, coveredCadence, localTargetError, longFrameStates, normalizeTunnelFrames, stateRecordOf, tagLongFrame, tunnelCadence, type RafRecord, type StateRecord } from './lib/perf-measure-lib.ts';
 
 const args = process.argv.slice(2);
 const arg = (n: string) => { const i = args.indexOf(`--${n}`); return i > -1 ? args[i + 1] : undefined; };
@@ -260,16 +260,21 @@ if (RUN_SECS > 0) {
 
 const long = loaf.filter((e) => e.dur >= MIN_MS);
 // Portal state around each long frame (tagLongFrame; tunnel = before || after) and the tunnel cadence of each arrive phase.
-const stateRecords: StateRecord[] = stateFr.map((f) => ({ t: f.t, tunnel: isTunnelVisible(f) }));
+// tunnel = teleport animation active (isTunnelVisible), NOT world covered; covered = isWorldCovered = the TUNNEL is on screen
+// (a stall freezes the tunnel); shows = shownPlane ('tunnel' | 'world' | 'unknown'). coverSplit: covered / visible (world on screen) / edge / unknown.
+const stateRecords: StateRecord[] = stateFr.map(stateRecordOf);
 const arriveCadence: Record<string, ReturnType<typeof tunnelCadence>> = {};
+const arriveCoveredCadence: Record<string, ReturnType<typeof tunnelCadence>> = {};
 for (const name of new Set(stateFr.map((f) => f.phase ?? ''))) {
   if (!name.endsWith(':arrive')) continue;
   const rows = stateFr.filter((f) => f.phase === name);
-  arriveCadence[name] = tunnelCadence(rows.map((f) => ({ t: f.t, tunnel: isTunnelVisible(f) })), tunnelFrames);
+  const recs = rows.map(stateRecordOf);
+  arriveCadence[name] = tunnelCadence(recs, tunnelFrames);
+  arriveCoveredCadence[name] = coveredCadence(recs, tunnelFrames);
 }
 const report = long.map((e) => {
   const { incl, self } = attribute([e]);
-  return { phase: e.phase, start: Math.round(e.start), dur: Math.round(e.dur), block: Math.round(e.block), ...tagLongFrame(stateRecords, e.start, e.start + e.dur), scripts: e.scripts.filter((s) => s.dur > 5).map((s) => `${Math.round(s.dur)}ms ${s.type} ${s.inv} ${s.fn} ${s.url}`), self: top(self, 8), incl: top(incl, 18) };
+  return { phase: e.phase, start: Math.round(e.start), dur: Math.round(e.dur), block: Math.round(e.block), ...tagLongFrame(stateRecords, e.start, e.start + e.dur), ...longFrameStates(stateRecords, e.start, e.start + e.dur), scripts: e.scripts.filter((s) => s.dur > 5).map((s) => `${Math.round(s.dur)}ms ${s.type} ${s.inv} ${s.fn} ${s.url}`), self: top(self, 8), incl: top(incl, 18) };
 });
 if (RUN_SECS === 0) {
   for (const r of report) {
@@ -287,5 +292,5 @@ for (const [k, v] of Object.entries(arriveCadence)) console.log(`  ${k.padEnd(22
 console.log('\nlong frames per phase (>= ' + MIN_MS + ' ms):'); for (const [k, v] of perPhase) console.log(`  ${k.padEnd(22)} ${v.n}  max ${Math.round(v.max)} ms`);
 mkdirSync(resolve(REPO, 'verification/perf'), { recursive: true });
 const file = resolve(REPO, `verification/perf/hitch-${new Date().toISOString().replace(/[:.]/g, '-')}${TAG ? '-' + TAG : ''}.json`);
-writeFileSync(file, JSON.stringify({ stops: STOPS, minMs: MIN_MS, run: RUN_SECS, steady: STEADY_SECS, yaw: YAW_DEG, throttle: THROTTLE, drawDistance: DRAW_DISTANCE, pinAdapt: PIN_ADAPT, eval: EVAL ?? null, url: pageUrl, summaries, arriveCadence, path: pos.filter((q, i) => i % 4 === 0).map((q) => ({ phase: q.phase, t: Math.round(q.t), x: Math.round(q.x), z: Math.round(q.z) })), longTasks: lt.map((e) => ({ phase: e.phase, start: Math.round(e.start), dur: Math.round(e.dur) })), report, progs }, null, 1) + '\n');
+writeFileSync(file, JSON.stringify({ stops: STOPS, minMs: MIN_MS, run: RUN_SECS, steady: STEADY_SECS, yaw: YAW_DEG, throttle: THROTTLE, drawDistance: DRAW_DISTANCE, pinAdapt: PIN_ADAPT, eval: EVAL ?? null, url: pageUrl, summaries, arriveCadence, arriveCoveredCadence, coverSplit: { all: coverSplit(report), perPhase: Object.fromEntries([...new Set(report.map((r) => r.phase))].map((p) => [p, coverSplit(report.filter((r) => r.phase === p))])) }, path: pos.filter((q, i) => i % 4 === 0).map((q) => ({ phase: q.phase, t: Math.round(q.t), x: Math.round(q.x), z: Math.round(q.z) })), longTasks: lt.map((e) => ({ phase: e.phase, start: Math.round(e.start), dur: Math.round(e.dur) })), report, progs }, null, 1) + '\n');
 console.log('wrote', file);
