@@ -12,6 +12,8 @@
  * network, no clock unless `now` is passed).
  */
 
+import { GEAR_KNIGHT_HERITAGE } from '../onboarding/catalog.js';
+
 export const OPCODE_SUMMARIES_REQUEST = 0x44570001;
 export const OPCODE_SUMMARIES_RESPONSE = 0x44570002;
 export const SUMMARIES_VERSION = 1;
@@ -174,6 +176,14 @@ export const HERITAGE_NAMES: Readonly<Record<number, string>> = Object.freeze({
   1: 'Aluvian', 2: "Gharu'ndim", 3: 'Sho', 4: 'Viamontian', 5: 'Umbraen', 6: 'Gear Knight', 7: 'Tumerok',
   8: 'Lugian', 9: 'Empyrean', 10: 'Penumbraen', 11: 'Undead', 12: 'Olthoi', 13: 'Olthoi',
 });
+
+/**
+ * The name to SHOW for a catalog heritage. The chargen catalog carries the dat's text, which is "Gear" for id 6; the door
+ * shows "Gear Knight" everywhere. Heritages are identified by id, never by name, and nothing here changes what is sent.
+ */
+export function heritageDisplayName(id: number, catalogName: string): string {
+  return id === GEAR_KNIGHT_HERITAGE ? HERITAGE_NAMES[GEAR_KNIGHT_HERITAGE]! : catalogName;
+}
 
 /** C# Math.Round default (half to even), which ACE uses for the same percentage. */
 function roundHalfEven(x: number): number {

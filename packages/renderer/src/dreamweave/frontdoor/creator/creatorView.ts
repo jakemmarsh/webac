@@ -22,7 +22,8 @@ import {
 import { creatorCharacterInfo } from '../../onboarding/encode.js';
 import type { AppearanceDelta, PreviewStatus, SwatchRef } from '../preview/index.js';
 import { CREATOR_FD_COPY as C, fill } from '../copy.js';
-import { h, message, tip, type TipHandle } from '../kit.js';
+import { h, message, setButtonBusy, tip, type TipHandle } from '../kit.js';
+import { heritageDisplayName } from '../../select/summaries.js';
 import type { FrontDoorState } from '../state.js';
 import type { ViewHandle } from '../frontDoor.js';
 import { installCreatorStyle } from './css.js';
@@ -133,6 +134,7 @@ class CreatorView {
   private loadToken = 0;
   private disposed = false;
   private focusedOnOpen = false;
+  private viaPointer = false;
   private preview: PreviewLike | null = null;
   private previewOff: (() => void) | null = null;
   private previewKey = '';
@@ -158,6 +160,9 @@ class CreatorView {
   constructor(private readonly deps: CreatorViewDeps, n: number) {
     this.uid = `dwfc${n}`;
     this.el = h(deps.doc, 'div', 'dwfc-root');
+    // Whether the last interaction was a pointer press: a re-focus after a rebuild must not look like keyboard focus then.
+    this.el.addEventListener('pointerdown', () => { this.viaPointer = true; }, true);
+    this.el.addEventListener('keydown', () => { this.viaPointer = false; for (const m of this.el.querySelectorAll('[data-mouse]')) m.removeAttribute('data-mouse'); }, true);
     this.el.style.height = '100%';
     this.showLoading();
     void this.load();
@@ -379,7 +384,7 @@ class CreatorView {
     sec.append(h2);
 
     this.styles = h(d, 'div', 'dwfc-chips');
-    this.styles.dataset.cols = '3';
+    this.styles.dataset.cols = '4';
     this.styles.style.gap = '6px';
     sec.append(h(d, 'div', '', this.heading(C.styleHeading, this.addTip(C.styleTip, C.styleTipLabel, 'left')), this.styles));
 
@@ -450,7 +455,12 @@ class CreatorView {
     for (const want of [key, alt]) {
       if (!want) continue;
       const el = all.find((x) => x.dataset.fk === want);
-      if (el && !(el as HTMLButtonElement).disabled) { el.focus(); return; }
+      if (el && !(el as HTMLButtonElement).disabled) {
+        // After a click the script re-focus may match :focus-visible in some browsers and keep the popover open: mark it
+        // as pointer focus (the CSS skips [data-mouse]) and ask for no focus ring where the option exists.
+        if (this.viaPointer) { el.dataset.mouse = '1'; el.addEventListener('blur', () => { delete el.dataset.mouse; }, { once: true }); el.focus({ preventScroll: true, focusVisible: false } as FocusOptions); } else el.focus();
+        return;
+      }
     }
   }
 
@@ -492,7 +502,7 @@ class CreatorView {
     this.keepFocus(() => {
       const hs = allowedHeritages(c);
       this.heritageBox.replaceChildren(...hs.map((x, i) => {
-        const b = this.chip(x.name, x.id === c.choices.heritage, `her:${x.id}`, () => {
+        const b = this.chip(heritageDisplayName(x.id, x.name), x.id === c.choices.heritage, `her:${x.id}`, () => {
           if (setHeritage(c, x.id)) { this.syncStartArea(true); if (!this.nameEdited) this.suggestName(); this.changed(); }
         }, () => ({ heritage: x.id }), hs.length < 2);
         // Hover or focus shows the augmentation this heritage starts with (a static map: heritageAugs.ts).
@@ -579,6 +589,7 @@ class CreatorView {
     this.createSub.hidden = this.busy;
     this.createBtn.disabled = this.busy;
     this.createBtn.setAttribute('aria-busy', String(this.busy));
+    setButtonBusy(this.createTitle, this.busy); // the spinner sits in the title line, after the text is set
     // While the create runs nothing the player can change may change (the server gets the snapshot taken at the click).
     for (const part of [this.look, this.styles.closest('.dwfc-play') as HTMLElement | null, this.nameInput]) {
       if (!part) continue;
@@ -605,7 +616,7 @@ class CreatorView {
     const s = this.status;
     const c = this.c;
     if (s?.state === 'loading' && c) {
-      this.chipEl.textContent = fill(C.previewLoading, { heritage: heritageRow(c).name });
+      this.chipEl.textContent = fill(C.previewLoading, { heritage: heritageDisplayName(c.choices.heritage, heritageRow(c).name) });
       this.chipEl.hidden = false;
     } else if (s?.state === 'unavailable') {
       this.chipEl.textContent = C.previewUnavailable;
@@ -631,7 +642,7 @@ class CreatorView {
         b.setAttribute('aria-describedby', box.id);
         const wrap = h(d, 'span', 'dwfc-blurb', b, box);
         // The first and last chip of a row keep their blurb inside the column (left / right aligned, not centred).
-        if (i % 3 === 0) wrap.dataset.pos = 'start'; else if (i % 3 === 2) wrap.dataset.pos = 'end';
+        if (i % 4 === 0) wrap.dataset.pos = 'start'; else if (i % 4 === 3) wrap.dataset.pos = 'end';
         return wrap;
       };
       // The Custom chip comes last and is selected on its own the moment attributes or skills leave the chosen style.

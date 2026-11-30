@@ -71,7 +71,8 @@ export class AccountFlow {
     this.result({ kind: 'none' }, true);
 
     const storedP = this.deps.getStored(this.deps.server).catch(() => null);
-    const outcome = await this.deps.list({ url: this.deps.bridgeUrl, username, password, withSummaries: true });
+    let outcome: Awaited<ReturnType<AccountFlowDeps['list']>>;
+    try { outcome = await this.deps.list({ url: this.deps.bridgeUrl, username, password, withSummaries: true }); } catch { outcome = { kind: 'unreachable' }; } // a rejection must not leave Continue busy forever
     if (outcome.kind === 'unreachable') { this.result({ kind: 'error', message: TODO_COPY.unreachable }); return; }
     if (outcome.kind === 'failed') { this.result(resultForFailure(outcome.reason)); return; }
 

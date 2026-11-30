@@ -37,7 +37,16 @@ export function kitCss(): string {
 }
 #${FRONT_DOOR_ROOT_ID}[data-view="character"]{background:radial-gradient(1000px 600px at 60% 0%,#142545 0%,var(--dw-ground) 60%);background-color:var(--dw-ground)}
 #${FRONT_DOOR_ROOT_ID} a{color:var(--dw-gold-light);text-decoration:none}
-#${FRONT_DOOR_ROOT_ID} a:hover{color:var(--dw-gold-pale)}
+#${FRONT_DOOR_ROOT_ID} a{transition:color .12s}
+#${FRONT_DOOR_ROOT_ID} a:hover,#${FRONT_DOOR_ROOT_ID} a:focus-visible{color:var(--dw-gold-pale);text-decoration:underline;text-underline-offset:4px}
+/* The engine's window-wide cursor (ui/GlobalCursor.ts) is "html * {cursor: ... !important}", which beats every plain cursor rule below,
+   so the door's controls would show the DAT arrow. An id-scoped !important rule wins by specificity: a hand over anything clickable. */
+html #${FRONT_DOOR_ROOT_ID} a[href],html #${FRONT_DOOR_ROOT_ID} button:not(:disabled):not([aria-disabled="true"]),html #${FRONT_DOOR_ROOT_ID} label,html #${FRONT_DOOR_ROOT_ID} [role="radio"]:not([aria-disabled="true"]),html #${FRONT_DOOR_ROOT_ID} input[type="checkbox"],html #${FRONT_DOOR_ROOT_ID} input[type="range"]{cursor:pointer!important}
+html #${FRONT_DOOR_ROOT_ID} button:disabled{cursor:not-allowed!important}
+html #${FRONT_DOOR_ROOT_ID} button.dwfd-tip-btn:not(:disabled),html #${FRONT_DOOR_ROOT_ID} button.dwfc-ib:not(:disabled){cursor:help!important}
+.dwfd-navicon{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:8px}
+.dwfd-navicon:hover,.dwfd-navicon:focus-visible{background:rgba(227,182,96,.12);text-decoration:none!important}
+.dwfd-navicon svg{display:block}
 #${FRONT_DOOR_ROOT_ID} input:focus-visible,#${FRONT_DOOR_ROOT_ID} button:focus-visible,#${FRONT_DOOR_ROOT_ID} a:focus-visible{outline:2px solid var(--dw-gold-light);outline-offset:2px}
 .dwfd-page{position:relative;min-height:100%;overflow:hidden}
 .dwfd-waves{position:absolute;inset:0;width:100%;height:100%;opacity:.07;pointer-events:none}
@@ -48,9 +57,14 @@ export function kitCss(): string {
 .dwfd-brand{display:flex;align-items:center;gap:12px}
 .dwfd-wordmark{font-family:var(--dw-font-display);font-weight:700;font-size:22px;letter-spacing:.06em;color:var(--dw-gold-light)}
 .dwfd-header[data-variant="app"] .dwfd-wordmark{font-size:20px}
-.dwfd-nav{display:flex;flex-wrap:wrap;gap:20px;font-size:14px}
+.dwfd-nav{display:flex;flex-wrap:wrap;align-items:center;gap:20px;font-size:14px}
 .dwfd-header[data-variant="app"] .dwfd-nav{margin-right:auto;margin-left:12px}
-.dwfd-files-screen{display:flex;flex-direction:column;align-items:flex-start;gap:16px}
+.dwfd-modal{position:fixed;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;background:rgba(5,9,18,.72);overflow-y:auto}
+.dwfd-files-screen{position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:16px;box-sizing:border-box;width:min(720px,100%);max-height:100%;overflow-y:auto;margin:auto;padding:24px;border-radius:16px;background:var(--dw-surface);border:1px solid var(--dw-border-strong);box-shadow:0 24px 64px rgba(0,0,0,.6)}
+.dwfd-modal-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;align-self:stretch}
+.dwfd-modal-h{margin:0;font-size:30px}
+.dwfd-modal-x{flex:none;width:36px;height:36px;border-radius:10px;border:1px solid var(--dw-border-strong);background:transparent;color:var(--dw-text-2);font:inherit;font-size:15px;font-weight:700;line-height:1;cursor:pointer;padding:0}
+.dwfd-modal-x:hover{border-color:var(--dw-gold);color:var(--dw-gold-pale)}
 .dwfd-files-screen>.dwfd-files{align-self:stretch}
 .dwfd-own-actions{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
 .dwfd-header-right{display:flex;flex-wrap:wrap;align-items:center;gap:16px;font-size:14px}
@@ -109,6 +123,9 @@ export function kitCss(): string {
 .dwfd-btn-primary{background:var(--dw-gold);color:var(--dw-on-gold)}
 .dwfd-btn-primary:hover:not(:disabled){background:var(--dw-gold-light)}
 .dwfd-btn-primary:disabled{background:var(--dw-disabled-bg);color:var(--dw-disabled-text);cursor:not-allowed}
+.dwfd-btn[data-busy="1"]{gap:10px}
+.dwfd-btn-spin{width:16px;height:16px;border-radius:50%;border:2.5px solid currentColor;border-top-color:transparent;box-sizing:border-box;flex:none;animation:dwfd-spin .8s linear infinite}
+@keyframes dwfd-spin{to{transform:rotate(360deg)}}
 .dwfd-btn-lg{height:52px;border-radius:12px;font-size:17px;width:100%;margin-top:4px}
 .dwfd-btn-secondary{border:1px solid var(--dw-gold);background:transparent;color:var(--dw-gold-light);font-weight:600}
 .dwfd-btn-secondary:hover{background:rgba(227,182,96,.1)}
@@ -149,7 +166,7 @@ export function kitCss(): string {
   .dwfd-card{padding:20px}
   .dwfd-chip-bar{width:80px}
 }
-@media (prefers-reduced-motion:reduce){.dwfd-tipbox{transition:none}}
+@media (prefers-reduced-motion:reduce){.dwfd-tipbox{transition:none}.dwfd-btn-spin{animation:none;border-top-color:currentColor;border-right-color:transparent}}
 `;
 }
 
@@ -191,6 +208,8 @@ export const ICONS = {
   spinner: (d: Document) => svg(d, `<svg ${SVG_OPEN} width="18" height="18" viewBox="0 0 24 24" stroke="#f2cd7f" stroke-width="2.5"><circle cx="12" cy="12" r="8" stroke-dasharray="30 20"></circle></svg>`),
   pending: (d: Document) => svg(d, `<svg ${SVG_OPEN} width="18" height="18" viewBox="0 0 24 24" stroke="#5d6b86" stroke-width="2"><circle cx="12" cy="12" r="8"></circle></svg>`),
   warn: (d: Document) => svg(d, `<svg ${SVG_OPEN} width="18" height="18" viewBox="0 0 24 24" stroke="#ffd9dc" stroke-width="2.5"><path d="M12 4l9 16H3z"></path><path d="M12 10v4M12 17.5v.5"></path></svg>`),
+  /** The Discord mark (Simple Icons, CC0), painted with currentColor so the header's link colours apply. */
+  discord: (d: Document, size = 20) => svg(d, `<svg ${SVG_OPEN} width="${size}" height="${size}" viewBox="0 0 24 24"><path fill="currentColor" d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg>`),
   waves: (d: Document) => svg(d, `<svg ${SVG_OPEN} class="dwfd-waves" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice"><g stroke="#e3b660" stroke-width="1.5"><path d="M-50 640 C 250 520, 450 760, 720 640 S 1190 520, 1490 640"></path><path d="M-50 680 C 250 800, 450 560, 720 680 S 1190 800, 1490 680"></path><path d="M-50 720 C 250 600, 450 840, 720 720 S 1190 600, 1490 720"></path><path d="M-50 760 C 250 880, 450 640, 720 760 S 1190 880, 1490 760"></path></g></svg>`),
 };
 
@@ -335,6 +354,19 @@ export function progressBar(doc: Document, pct: number, label: string, cls = 'dw
   return bar;
 }
 
+/** The busy treatment for a button: a CSS-only spinner before the label (a static ring under reduced motion) and aria-busy. */
+export function setButtonBusy(b: HTMLElement, busy: boolean): void {
+  b.setAttribute('aria-busy', String(busy));
+  const spin = b.querySelector(':scope > .dwfd-btn-spin');
+  if (busy) {
+    b.dataset.busy = '1';
+    if (!spin) { const e = b.ownerDocument.createElement('span'); e.className = 'dwfd-btn-spin'; e.setAttribute('aria-hidden', 'true'); b.prepend(e); }
+  } else {
+    delete b.dataset.busy;
+    spin?.remove();
+  }
+}
+
 // -- the header ------------------------------------------------------------
 
 export interface HeaderModel {
@@ -347,11 +379,13 @@ export interface HeaderModel {
 }
 
 /** The header's links (new tab: a same-tab click would unload the page and kill a running download). */
-function navLinks(doc: Document, pairs: ReadonlyArray<readonly [string, string]>): HTMLElement {
+function navLinks(doc: Document, pairs: ReadonlyArray<readonly [string, string, ((d: Document) => Element)?]>): HTMLElement {
   const nav = h(doc, 'nav', 'dwfd-nav');
   nav.setAttribute('aria-label', HEADER_COPY.navLabel);
-  for (const [text, href] of pairs) {
-    const a = h(doc, 'a', '', text);
+  for (const [text, href, icon] of pairs) {
+    // An icon link keeps its word as the accessible name and tooltip.
+    const a = icon ? h(doc, 'a', 'dwfd-navicon', icon(doc)) : h(doc, 'a', '', text);
+    if (icon) { a.setAttribute('aria-label', text); a.title = text; }
     a.href = href;
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
@@ -373,10 +407,10 @@ export function createHeader(doc: Document, m: HeaderModel): HeaderHandle {
   el.dataset.variant = m.variant;
   el.append(h(doc, 'div', 'dwfd-brand', ICONS.logo(doc, m.variant === 'app' ? 30 : 34), h(doc, 'span', 'dwfd-wordmark', HEADER_COPY.wordmark)));
   if (m.variant === 'start') {
-    el.append(navLinks(doc, [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref], [HEADER_COPY.source, HEADER_COPY.sourceHref]]));
+    el.append(navLinks(doc, [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref, (d) => ICONS.discord(d)], [HEADER_COPY.source, HEADER_COPY.sourceHref]]));
     return { el, patch: () => undefined };
   }
-  el.append(navLinks(doc, [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref]]));
+  el.append(navLinks(doc, [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref, (d) => ICONS.discord(d)]]));
   const right = h(doc, 'div', 'dwfd-header-right');
   let patchFiles: (m: HeaderModel) => void = () => undefined;
   let patchEntry: (m: HeaderModel) => void = () => undefined;

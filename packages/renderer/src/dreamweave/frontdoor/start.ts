@@ -6,7 +6,7 @@
 import { START_COPY as C } from './copy.js';
 import type { AccountFlow } from './accountFlow.js';
 import type { FilesFlow } from './filesFlow.js';
-import { ICONS, button, card, checkbox, h, message, textField, tip } from './kit.js';
+import { ICONS, button, card, checkbox, h, message, setButtonBusy, textField, tip } from './kit.js';
 import type { FrontDoorState } from './state.js';
 import { createFilesPanel } from './filesPanel.js';
 import type { ViewHandle } from './frontDoor.js';
@@ -60,7 +60,7 @@ export function createStartView(d: StartDeps): ViewHandle {
     if (pw.input.value !== a.password) pw.input.value = a.password;
     if (remember.input.checked !== a.remember) remember.input.checked = a.remember;
     cont.disabled = a.busy || a.name.trim() === '' || a.password === '';
-    cont.setAttribute('aria-busy', String(a.busy));
+    setButtonBusy(cont, a.busy);
     const r = a.result;
     const nm = a.name.trim().toLowerCase();
     const msgs: HTMLElement[] = [];

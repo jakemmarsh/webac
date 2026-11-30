@@ -33,6 +33,7 @@ export const HEADER_COPY = {
   manageFiles: 'Game files',
   manageFilesLabel: 'Manage game files',
   backFromFiles: 'Back',
+  closeFiles: 'Close',
 } as const;
 
 export const START_COPY = {

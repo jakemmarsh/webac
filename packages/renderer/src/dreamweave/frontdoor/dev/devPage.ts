@@ -17,6 +17,7 @@ const client = {
   readState: async () => null,
   onProgress: (cb: (p: never) => void) => { listeners.add(cb); return () => { listeners.delete(cb); }; },
 };
+// ?account=busy: Continue never answers (the spinner).
 const acct = params.get('account');
 const outcome: ListOutcome = acct === 'wrong' ? { kind: 'failed', reason: 'credentials_refused' }
   : acct === 'unreachable' ? { kind: 'unreachable' }
@@ -25,7 +26,7 @@ const outcome: ListOutcome = acct === 'wrong' ? { kind: 'failed', reason: 'crede
 
 const door = createFrontDoor({
   clock: instantClock(), // fake services: the ACE release gate never waits here
-  account: { server: 'dreamweave', bridgeUrl: 'ws://fake', list: async () => outcome, save: async () => undefined, getStored: async () => null, welcomeDelayMs: 3_600_000 },
+  account: { server: 'dreamweave', bridgeUrl: 'ws://fake', list: () => (acct === 'busy' ? new Promise<ListOutcome>(() => undefined) : Promise.resolve(outcome)), save: async () => undefined, getStored: async () => null, welcomeDelayMs: 3_600_000 },
   files: { client: () => client as unknown as FilesClientLike, pick: async () => [], pickFolder: params.get('folder') === 'missing' ? async () => ({ kind: 'missing' as const, missing: ['client_cell_1.dat'] }) : undefined },
 });
 

@@ -17,10 +17,18 @@ const params = new URLSearchParams(location.search);
 if (params.get('still') === '1') document.head.append(Object.assign(document.createElement('style'), { textContent: '*{transition:none!important;animation:none!important}' }));
 // The repo's test fixture, read by vite as text (dev only; it sits outside the project's TypeScript file list).
 const fixture = JSON.parse(fixtureText as string);
-// ?presets=6: six starting styles (the real set is expected to have about that many), for the short-window fit check.
-if (params.get('presets') === '6') {
+// ?presets=6 / ?presets=7: six / seven starting styles (the real set is expected to have seven: with Custom, two full rows of 4), for the fit check.
+if (params.get('presets') === '6' || params.get('presets') === '7') {
   const names = ['Sword and Shield', 'Two-Hander', 'Archer'];
   names.forEach((n, i) => fixture.presets.push({ ...fixture.presets[i], id: `extra-${i}`, name: n, description: `Dev style ${n}.`, order: 40 + i }));
+  // The seventh owner preset (ACE adds it server-side): Dual Wield.
+  if (params.get('presets') === '7') {
+    fixture.presets.push({
+      ...fixture.presets[0], id: 'dual-wield', name: 'Dual Wield', description: 'Two weapons, fast hands. Dev stand-in for the server preset.', order: 70,
+      attributes: { strength: 10, endurance: 100, coordination: 100, quickness: 100, focus: 10, self: 10 },
+      skills: { specialized: [6, 49, 46], trained: [21, 32] }, template_option: 6,
+    });
+  }
 }
 const parsed = parseCatalog(fixture);
 if (!parsed.ok) throw new Error(parsed.error);

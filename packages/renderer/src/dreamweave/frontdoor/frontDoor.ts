@@ -16,7 +16,7 @@ import { createStore, initialState, type CharacterSlot, type FrontDoorState, typ
 import { AccountFlow, type AccountFlowDeps } from './accountFlow.js';
 import { FilesFlow, type FilesFlowDeps } from './filesFlow.js';
 import { createStartView } from './start.js';
-import { createFilesScreen, type FilesScreen } from './filesScreen.js';
+import { createFilesScreen, wrapTabFocus, type FilesScreen } from './filesScreen.js';
 import { createSelectView, localSelectionMemory, type LookPreviewLike, type SelectionMemory } from './select/index.js';
 import { createCreatorView, type CreatorViewDeps } from './creator/creatorView.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
@@ -285,11 +285,40 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   const openFiles = (): void => { store.update((s) => (s.session && !s.filesPanel ? { ...s, filesPanel: true } : s)); };
   /** Close the Game files screen; `refocus` puts the focus back on the header's "Game files" entry. */
   function closeFiles(refocus: boolean): void {
+    pendingRefocus = refocus; // the page is inert until the update below re-renders, so focus moves after it
     store.update((s) => (s.filesPanel ? { ...s, filesPanel: false } : s));
-    if (refocus) { try { headerSlot.querySelector<HTMLElement>('[data-role="files-entry"]')?.focus(); } catch { /* detached */ } }
+    pendingRefocus = false;
   }
-  const toggleFiles = (): void => { if (store.get().filesPanel) closeFiles(false); else openFiles(); };
+  const toggleFiles = (): void => { if (store.get().filesPanel) closeFiles(false); else { openerHint = headerSlot.querySelector<HTMLElement>('[data-role="files-entry"]'); openFiles(); } };
   let screen: FilesScreen | null = null;
+  /** The control that had focus when the dialog opened (null: the header's entry); focus returns to it on close. */
+  let opener: HTMLElement | null = null;
+  let pendingRefocus = false;
+  /** Set by the header entry: some browsers do not focus a button on click, so the entry names itself as the opener. */
+  let openerHint: HTMLElement | null = null;
+  const refocusOpener = (): void => {
+    const entry = headerSlot.querySelector<HTMLElement>('[data-role="files-entry"]');
+    const target = opener && opener.isConnected ? opener : entry;
+    opener = null;
+    try {
+      target?.focus();
+      // The opener may have become unfocusable (hidden, disabled): the header entry takes the focus instead.
+      if (target && doc.activeElement !== target) entry?.focus();
+    } catch { /* detached */ }
+  };
+  /**
+   * While the modal is open, keys that reach the document (focus fell to the body, e.g. after the panel rebuilt) still
+   * close it on Escape and keep Tab inside. Keys from inside the door are handled by the root and dialog listeners.
+   */
+  const onDocKey = (e: KeyboardEvent): void => {
+    if (!screen || root.contains(e.target as Node | null)) return;
+    if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); closeFiles(true); return; }
+    wrapTabFocus(screen.dialog, e);
+  };
+  const setDocKeys = (on: boolean): void => {
+    doc.removeEventListener('keydown', onDocKey);
+    if (on) doc.addEventListener('keydown', onDocKey);
+  };
 
   const headerModel = (s: Readonly<FrontDoorState>): HeaderModel => {
     if (s.view === 'start') return { variant: 'start' };
@@ -318,11 +347,15 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     // The Game files screen sits over the current view, which stays mounted (hidden), so Back is exactly where they were.
     const showScreen = !!s.filesPanel && s.view !== 'start' && !!s.session && s.play?.phase !== 'handed';
     const opened = showScreen && !screen;
-    if (showScreen && !screen) screen = createFilesScreen(doc, files, () => closeFiles(true));
-    if (!showScreen && screen) { screen.el.remove(); screen = null; }
-    handle!.el.style.display = showScreen ? 'none' : '';
-    if (screen) { screen.update(s); if (screen.el.parentNode !== main) main.append(screen.el); }
-    if (opened) { try { screen!.el.focus(); } catch { /* detached */ } }
+    if (showScreen && !screen) { opener = openerHint ?? (doc.activeElement && doc.activeElement !== doc.body ? (doc.activeElement as HTMLElement) : null); openerHint = null; screen = createFilesScreen(doc, files, () => closeFiles(true)); setDocKeys(true); }
+    const closed = !showScreen && !!screen;
+    if (closed) { screen!.el.remove(); screen = null; setDocKeys(false); }
+    // A modal: the page behind it (header and view) stays visible under the dim but is inert (no focus, no clicks).
+    if (showScreen) page.setAttribute('inert', ''); else page.removeAttribute('inert');
+    if (screen) { screen.update(s); if (screen.el.parentNode !== root) root.append(screen.el); }
+    // The panel rebuilds its DOM on a state change (Start download, ready), which drops focus to the body: keep it in the dialog.
+    if (screen && (opened || !screen.dialog.contains(doc.activeElement))) { try { screen.dialog.focus(); } catch { /* detached */ } }
+    if (closed && pendingRefocus) { pendingRefocus = false; refocusOpener(); }
     const m = headerModel(s);
     const shape = headerShape(m);
     if (shape !== headerKey || !headerHandle) { headerKey = shape; headerHandle = createHeader(doc, m); headerSlot.replaceChildren(headerHandle.el); } else headerHandle.patch(m);
@@ -370,7 +403,10 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
       try { handle?.dispose?.(); } catch (e) { console.error('[DreamWeave] a front door view failed to dispose', e); }
       handle = null;
       handleFor = null;
+      screen?.el.remove();
       screen = null;
+      setDocKeys(false);
+      page.removeAttribute('inert');
       main.replaceChildren();
       root.style.display = 'none';
       setFrontDoorActive(false);
@@ -394,7 +430,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     },
     refresh,
     idle,
-    dispose() { epoch++; pendingRefresh = null; unsub(); unsubPlay(); files.dispose(); handle?.dispose?.(); root.remove(); setFrontDoorActive(false); },
+    dispose() { epoch++; pendingRefresh = null; setDocKeys(false); unsub(); unsubPlay(); files.dispose(); handle?.dispose?.(); root.remove(); setFrontDoorActive(false); },
   };
 }
 

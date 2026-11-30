@@ -32,7 +32,7 @@ ${R}[data-fit="fit"] .dwfc-play .dwfd-tipbox,${R}[data-fit="fit"] .dwfc-play .dw
 ${R}[data-compact="1"] .dwfc-panel{padding:14px;gap:10px}
 ${R}[data-compact="1"] .dwfc-head{margin-bottom:6px}
 ${R}[data-compact="1"] .dwfc-chip{height:34px;font-size:13px}
-${R}[data-compact="1"] .dwfc-play .dwfc-blurb .dwfc-chip{min-height:34px;padding:3px 6px}
+${R}[data-compact="1"] .dwfc-play .dwfc-blurb .dwfc-chip{height:38px;padding:3px 4px}
 ${R}[data-compact="1"] .dwfc-chips[data-cols="3"]{gap:6px}
 ${R}[data-compact="1"] .dwfc-attrs{gap:0}
 ${R}[data-compact="1"] .dwfc-attr{grid-template-columns:22px 96px minmax(0,1fr) 32px}
@@ -61,6 +61,7 @@ ${R}[data-fit="fit"] .dwfc-list{max-height:none;height:100%}
 .dwfc-quiet:disabled{opacity:.4;cursor:default}
 .dwfc-chips{display:grid;gap:8px}
 .dwfc-chips[data-cols="3"]{grid-template-columns:repeat(3,minmax(0,1fr))}
+.dwfc-chips[data-cols="4"]{grid-template-columns:repeat(4,minmax(0,1fr))}
 .dwfc-chips[data-cols="2"]{grid-template-columns:repeat(2,minmax(0,1fr))}
 .dwfc-chip{height:42px;border-radius:10px;font:inherit;font-size:14px;cursor:pointer;border:1px solid #2b3f63;background:var(--dw-surface-2);color:var(--dw-text-2);padding:0 4px}
 .dwfc-chip[aria-pressed="true"]{border-color:var(--dw-gold);background:#2a2512;color:var(--dw-gold-light);font-weight:600}
@@ -87,7 +88,8 @@ ${R}[data-fit="fit"] .dwfc-list{max-height:none;height:100%}
 .dwfc-create{display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:60px;border-radius:14px;border:0;background:var(--dw-gold);color:var(--dw-on-gold);font:inherit;cursor:pointer;width:100%;padding:6px 12px}
 .dwfc-create:hover:not(:disabled){background:var(--dw-gold-light)}
 .dwfc-create:disabled{background:var(--dw-disabled-bg);color:var(--dw-disabled-text);cursor:default}
-.dwfc-create-t{font-weight:700;font-size:18px}
+.dwfc-create-t{font-weight:700;font-size:18px;display:inline-flex;align-items:center;gap:10px}
+.dwfc-create-t[data-busy="1"] .dwfd-btn-spin{width:18px;height:18px}
 .dwfc-create-s{font-size:12px;font-weight:500;opacity:.8}
 .dwfc-name{display:flex;flex-direction:column;gap:6px}
 .dwfc-name-head{display:flex;align-items:center;gap:8px}
@@ -111,13 +113,16 @@ ${R}[data-fit="fit"] .dwfc-list{max-height:none;height:100%}
 
 .dwfc-blurb{position:relative;display:flex}
 .dwfc-blurb .dwfc-chip{width:100%}
-/* only the starting-style chips grow to fit a two-line name; the heritage chips keep the body chips' size */
-.dwfc-play .dwfc-blurb .dwfc-chip{min-height:44px;height:auto;padding:6px 8px;font-size:13px;line-height:1.2}
+/* Starting styles: 4 per row, every chip (Custom too) one fixed height: two lines of 12px text fit; anything longer is clipped (overflow:hidden), the popover carries the full name. The heritage chips keep the body chips' size. */
+.dwfc-play .dwfc-blurb .dwfc-chip{height:46px;padding:3px 4px;font-size:12px;line-height:1.15;display:flex;align-items:center;justify-content:center;text-align:center;overflow-wrap:anywhere;overflow:hidden}
 .dwfc-blurb-box{visibility:hidden;opacity:0;position:absolute;left:50%;bottom:calc(100% + 10px);transform:translateX(-50%);width:250px;max-width:calc(100vw - 32px);background:var(--dw-raised);color:var(--dw-text);border:1px solid var(--dw-border-tip);border-radius:10px;padding:12px 14px;font-size:13px;line-height:1.5;box-shadow:0 12px 32px rgba(0,0,0,.45);transition:opacity .15s;z-index:5;text-align:left;pointer-events:none}
 .dwfc-blurb[data-pos="start"] .dwfc-blurb-box{left:0;transform:none}
 .dwfc-blurb[data-pos="end"] .dwfc-blurb-box{left:auto;right:0;transform:none}
 .dwfc-blurb[data-below] .dwfc-blurb-box{bottom:auto;top:calc(100% + 10px)}
-.dwfc-blurb:hover .dwfc-blurb-box,.dwfc-blurb:focus-within .dwfc-blurb-box{visibility:visible;opacity:1}
+/* The popover follows HOVER. Keyboard focus (:focus-visible) shows it too, but a mouse click's focus does not, and while any
+   chip of the section is hovered no focused one shows: never two at once. */
+.dwfc-blurb:hover .dwfc-blurb-box{visibility:visible;opacity:1}
+.dwfc-chips:not(:has(.dwfc-blurb:hover)) .dwfc-blurb:has(:focus-visible:not([data-mouse])) .dwfc-blurb-box{visibility:visible;opacity:1}
 .dwfc-attrs{display:flex;flex-direction:column;gap:4px}
 .dwfc-attr{display:grid;grid-template-columns:22px 96px minmax(0,1fr) 32px;align-items:center;gap:8px}
 .dwfc-attr label{font-size:14px;color:var(--dw-text-2)}

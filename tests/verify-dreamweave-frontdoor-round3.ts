@@ -171,7 +171,7 @@ describe('the header', () => {
   it('carries the Discord and website links, in a new tab, on the Start, select and creator screens', async () => {
     const r = await rig();
     const check = (): void => {
-      const byText = new Map(dsLinks(r).map((a) => [a.textContent, a]));
+      const byText = new Map(dsLinks(r).map((a) => [a.textContent || a.getAttribute('aria-label'), a])); // Discord is an icon link: its name is the aria-label
       for (const [label, href] of [[HEADER_COPY.website, HEADER_COPY.websiteHref], [HEADER_COPY.discord, HEADER_COPY.discordHref]] as const) {
         const a = byText.get(label)!;
         expect(a.getAttribute('href')).toBe(href);
@@ -210,12 +210,17 @@ describe('Game files after sign-in', () => {
     expect(r.door.state().session?.username).toBe('lanternrunner');
     expect(r.q('.dwfd-files-screen')).not.toBeNull();
     expect(r.q('.dwfd-files-screen .dwfd-option')).not.toBeNull(); // the real dat-management UI (choose state)
-    expect((r.q('.dwfs').parentElement as HTMLElement).querySelector('.dwfs')!.getAttribute('style') ?? '').toContain('display: none');
+    // A modal over the view: the view stays mounted and visible behind it, the page is inert, the dialog is labelled.
+    expect((r.q('.dwfs') as HTMLElement).style.display).toBe('');
+    expect(r.q('.dwfd-page').hasAttribute('inert')).toBe(true);
+    expect(r.q('.dwfd-files-screen').getAttribute('role')).toBe('dialog');
+    expect(r.q('.dwfd-files-screen').getAttribute('aria-modal')).toBe('true');
     expect(filesEntry(r).getAttribute('aria-pressed')).toBe('true');
     [...r.qa<HTMLButtonElement>('.dwfd-files-screen button')].find((b) => b.textContent === HEADER_COPY.backFromFiles)!.click();
     expect(r.door.state().filesPanel).toBe(false);
     expect(r.q('.dwfd-files-screen')).toBeNull();
     expect(r.q('.dwfs')).toBe(before); // the same mounted view, not rebuilt
+    expect(r.q('.dwfd-page').hasAttribute('inert')).toBe(false);
     expect((r.q('.dwfs') as HTMLElement).style.display).toBe('');
     expect(r.q('.dwfs-card[data-guid="2"]').getAttribute('aria-checked')).toBe('true'); // selection kept
     expect(r.door.state().view).toBe('character');
@@ -607,7 +612,7 @@ describe('Play and the Game files screen', () => {
     const input = r.doc.getElementById('fake-name') as HTMLInputElement;
     input.value = 'Half typed';
     filesEntry(r).click();
-    expect((r.doc.getElementById('fake-creator') as HTMLElement).style.display).toBe('none');
+    expect(r.doc.querySelector('.dwfd-page')!.hasAttribute('inert')).toBe(true); // the view stays visible behind the modal, inert
     r.qa<HTMLButtonElement>('.dwfd-files-screen button').find((b) => b.textContent === HEADER_COPY.backFromFiles)!.click();
     expect(r.doc.getElementById('fake-name')).toBe(input);
     expect(input.value).toBe('Half typed');

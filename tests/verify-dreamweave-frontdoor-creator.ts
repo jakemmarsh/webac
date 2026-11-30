@@ -23,6 +23,7 @@ import {
 import { generateName } from '../packages/renderer/src/dreamweave/frontdoor/creator/names.js';
 import { HERITAGE_AUGMENTATIONS, heritageAugmentation } from '../packages/renderer/src/dreamweave/frontdoor/creator/heritageAugs.js';
 import { resolveSwatches, skinShadeOf, type SwatchData } from '../packages/renderer/src/dreamweave/frontdoor/preview/swatches.js';
+import { heritageDisplayName } from '../packages/renderer/src/dreamweave/select/summaries.js';
 import { swatchRef } from '../packages/renderer/src/dreamweave/frontdoor/creator/model.js';
 import { creatorCharacterCreate, creatorCharacterInfo } from '../packages/renderer/src/dreamweave/onboarding/encode.js';
 import { defaultRandomSource } from '../packages/renderer/src/ui/ChargenRandomize.js';
@@ -404,7 +405,9 @@ describe('the look column', () => {
     const c = catalogOf(richRaw());
     const chips = all(r, '.dwfc-chips[data-cols="3"] .dwfc-chip').filter((b) => b.dataset.fk?.startsWith('her:'));
     const mage = c.presets.find((p) => p.id === 'warrior-placeholder')!;
-    expect(chips.map((b) => b.textContent)).toEqual(mage.heritages.map((id) => c.rules.heritages.find((h) => h.id === id)!.name));
+    // The catalog's own name, except id 6 ("Gear"), which the door shows as "Gear Knight" (heritageDisplayName).
+    expect(chips.map((b) => b.textContent)).toEqual(mage.heritages.map((id) => heritageDisplayName(id, c.rules.heritages.find((h) => h.id === id)!.name)));
+    if (mage.heritages.includes(6)) expect(chips.some((b) => b.textContent === 'Gear Knight')).toBe(true);
     expect(chips.filter((b) => b.getAttribute('aria-pressed') === 'true')).toHaveLength(1);
     const body = all(r, '[aria-label="Body type"] .dwfc-chip');
     expect(body.map((b) => b.textContent)).toEqual(['Female', 'Male']);
@@ -764,6 +767,22 @@ describe('Create', () => {
     await ticks();
     expect(r.door.state().view).toBe('character');
     expect(r.creates).toHaveLength(1);
+  });
+
+  it('Create shows the spinner in its title while busy and clears it when a failed create ends', async () => {
+    const r = await creatorRig();
+    typeName(r, 'Aelith Vane');
+    let release: () => void = () => undefined;
+    r.nextCreate.gate = new Promise<void>((res) => { release = res; });
+    r.nextCreate.result = { kind: 'error', message: 'boom' } as CreateResult;
+    one<HTMLButtonElement>(r, '.dwfc-create').click();
+    expect(r.doc.querySelectorAll('.dwfc-create-t .dwfd-btn-spin')).toHaveLength(1);
+    await ticks(2);
+    release();
+    await ticks();
+    expect(r.doc.querySelectorAll('.dwfd-btn-spin')).toHaveLength(0);
+    expect(one<HTMLButtonElement>(r, '.dwfc-create').disabled).toBe(false);
+    expect(createTitle(r)).toBe('Create Character');
   });
 
   it('a create still running holds the door\'s idle() (the engine hand-off waits on it), even after Back; it resolves ACE\'s release window after the create ends', async () => {
@@ -1481,7 +1500,55 @@ describe('round 2 review fixes', () => {
     const style = r.win.getComputedStyle(byText(r, '.dwfc-play .dwfc-chip', 'Archer (placeholder)'));
     expect(her.minHeight).toBe(body.minHeight);
     expect(her.height).toBe(body.height);
-    expect(style.minHeight).toBe('44px');
+    expect(style.height).toBe('46px'); // starting styles: one fixed height for every chip (4 per row)
+  });
+});
+
+describe('round 4: the starting-style grid and popover focus', () => {
+  it('the style chips are a 4-column grid; the popover alignment follows the column (first start, fourth end)', async () => {
+    const r = await creatorRig();
+    const grid = one(r, '.dwfc-play .dwfc-chips');
+    expect(grid.dataset.cols).toBe('4');
+    const wraps = [...grid.children] as HTMLElement[];
+    expect(wraps.length).toBeGreaterThanOrEqual(4);
+    wraps.forEach((w, i) => expect(w.dataset.pos, `chip ${i}`).toBe(i % 4 === 0 ? 'start' : i % 4 === 3 ? 'end' : undefined));
+  });
+
+  it('a chip re-focused after a mouse click is marked pointer focus (no popover), and a key press clears the mark', async () => {
+    const r = await creatorRig();
+    const chip = all<HTMLButtonElement>(r, '[data-fk^="style:"]')[1];
+    const key = chip.dataset.fk!;
+    chip.focus();
+    chip.dispatchEvent(new r.win.Event('pointerdown', { bubbles: true }));
+    chip.click();
+    const again = fk(r, key);
+    expect(r.doc.activeElement).toBe(again);
+    expect(again.dataset.mouse).toBe('1');
+    again.dispatchEvent(new r.win.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    expect(again.dataset.mouse).toBeUndefined();
+  });
+
+  it('the pointer mark goes when the chip loses focus (a click outside, then Tab from the body, shows the popover again)', async () => {
+    const r = await creatorRig();
+    const chip = all<HTMLButtonElement>(r, '[data-fk^="style:"]')[1];
+    const key = chip.dataset.fk!;
+    chip.focus();
+    chip.dispatchEvent(new r.win.Event('pointerdown', { bubbles: true }));
+    chip.click();
+    const again = fk(r, key);
+    expect(again.dataset.mouse).toBe('1');
+    again.blur();
+    expect(again.dataset.mouse).toBeUndefined();
+  });
+
+  it('a chip re-focused by keyboard carries no pointer mark (the keyboard path shows the popover)', async () => {
+    const r = await creatorRig();
+    const chip = all<HTMLButtonElement>(r, '[data-fk^="style:"]')[1];
+    const key = chip.dataset.fk!;
+    chip.focus();
+    chip.dispatchEvent(new r.win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    chip.click();
+    expect(fk(r, key).dataset.mouse).toBeUndefined();
   });
 });
 
