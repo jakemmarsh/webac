@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DreamWeave character preview (dev)</title>
+<style>
+  html,body{margin:0;background:#0a111f;color:#d8dce6;font:14px/1.4 system-ui,sans-serif}
+  main{display:flex;flex-wrap:wrap;gap:16px;padding:16px}
+  #stage{position:relative;width:min(480px,100%);aspect-ratio:3/4;background:radial-gradient(#1b2740,#0a111f 70%);border-radius:8px}
+  #stage canvas{width:100%;height:100%;display:block}
+  #spin{position:absolute;top:8px;right:8px;display:none}
+  #spin.on{display:block}
+  #panel{flex:1;min-width:260px}
+  .row{display:flex;align-items:center;gap:6px;margin:3px 0}
+  .row label{width:110px}
+  .row output{width:48px;text-align:center}
+  button,select{background:#1b2740;color:#d8dce6;border:1px solid #33415f;border-radius:4px;padding:2px 8px}
+  #stats{font-family:ui-monospace,monospace;font-size:12px;white-space:pre;margin-top:8px}
+</style>
+</head>
+<body>
+<main>
+  <div id="stage"><canvas id="doll"></canvas><div id="spin">loading...</div></div>
+  <div id="panel">
+    <div class="row"><label for="pair">Heritage + sex</label><select id="pair"></select></div>
+    <div class="row"><label>View</label><button id="rl">rotate -</button><button id="rr">rotate +</button><button id="zi">zoom +</button><button id="zo">zoom -</button></div>
+    <div id="opts"></div>
+    <div id="stats"></div>
+  </div>
+</main>
+<script type="module" src="./devPage.ts"></script>
+</body>
+</html>

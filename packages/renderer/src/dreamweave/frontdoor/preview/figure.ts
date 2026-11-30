@@ -1,0 +1,241 @@
+/**
+ * DreamWeave front door preview: the figure path with no WebGL in it. The
+ * fetcher fills a resident store; this module owns the DatDatabase over it
+ * and the renderer stack (TextureManager / MaterialFactory / ModelRenderer /
+ * SetupModelRenderer / ClothingRenderer / AppearanceManager /
+ * CharacterModelBuilder), computes what a build reads with the SAME id
+ * functions the set tool uses (models/ChargenPrefetch.ts chargenAppearanceIds
+ * / chargenBaseIds, over the same sources: palette sets, clothing tables,
+ * setup parts and the chargen view's animations), makes those files resident,
+ * and builds.
+ *
+ * Two inputs: a creator appearance (heritage, gender, AppearanceInfo) and a
+ * server look snapshot (setup, palette, sub_palettes, texture_changes,
+ * anim_parts). A look may name worn gear the chargen set does not carry: those
+ * pieces are dropped (the base figure shows through) and reported.
+ */
+import type * as THREE from 'three';
+import { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
+import type { SexCG } from '@ac/dat-parser/file-types/CharacterGenerator.js';
+import type { AppearanceInfo, Gender, Heritage } from '@ac/shared';
+import { TextureManager } from '../../../models/TextureManager.js';
+import { MaterialFactory } from '../../../models/MaterialFactory.js';
+import { ModelRenderer } from '../../../models/ModelRenderer.js';
+import { SetupModelRenderer } from '../../../models/SetupModelRenderer.js';
+import { ClothingRenderer } from '../../../models/ClothingRenderer.js';
+import { AppearanceManager } from '../../../models/AppearanceManager.js';
+import { CharacterModelBuilder } from '../../../models/CharacterModelBuilder.js';
+import { buildAppearanceOverrides, type AppearanceData } from '../../../models/AppearanceOverrides.js';
+import { PLACEMENT_RESTING } from '../../../models/SetupModelGroup.js';
+import { collectLiveResources } from '../../../models/ResourceSweep.js';
+import { chargenAppearanceIds, chargenBaseIds, type ChargenPrefetchSources } from '../../../models/ChargenPrefetch.js';
+import { loadChargenDidMapper, resolveChargenAnimationDids } from '../../../ui/ChargenViewAnimation.js';
+import type { ChargenPack } from '../../chargenSet/format.js';
+import type { ChargenSetFetcher, ResidentMiss } from './fetcher.js';
+
+/**
+ * A character's `look`, exactly as the server's character summaries carry it
+ * (contract v1: ACE Docs/WebClient/character-summaries-v1.md). `sub_palettes[]`
+ * `offset` / `length` are WIRE bytes (0-255): webAC's parsed ranges are the
+ * bytes x 8 (Subpalette::UnPack; models/AppearanceOverrides.ts), and this
+ * module does that conversion. `motion` is carried but not read (the preview
+ * poses with the chargen view's own animations).
+ */
+export interface CharacterLook {
+  setup: number;
+  motion: number;
+  palette: number;
+  sub_palettes: ReadonlyArray<{ id: number; offset: number; length: number }>;
+  texture_changes: ReadonlyArray<{ part: number; old: number; new: number }>;
+  anim_parts: ReadonlyArray<{ part: number; model: number }>;
+}
+
+/** Which heritage + sex a look belongs to (the summary's character fields): it picks the set's pack. */
+export interface LookOwner { heritage: number; gender: number }
+
+/** Wire sub-palette bytes -> webAC's parsed colour units. */
+export const SUBPALETTE_WIRE_SCALE = 8;
+
+/** A built figure, and every null read the build made. */
+export interface BuiltFigure {
+  group: THREE.Group | null;
+  /** Reads of files an index names but that were not resident (a coverage hole). */
+  misses: ResidentMiss[];
+  /** Null reads of ids no loaded index names (absent from the set, or not in the DAT at all). */
+  unknownReads: number[];
+}
+
+function settle(group: THREE.Group | null, reads: ResidentMiss[]): BuiltFigure {
+  return { group, misses: reads.filter((m) => m.known), unknownReads: reads.filter((m) => !m.known).map((m) => m.id) };
+}
+
+/** The default figure: the first choice of every list (headgear none), every shade 0. */
+export function defaultAppearanceFor(sex: SexCG): AppearanceInfo {
+  return {
+    hairStyle: sex.hairStyleList.length ? 0 : -1, hairColor: 0, eyesStrip: 0, eyeColor: 0, skinColor: 0, noseStyle: 0, mouthStyle: 0,
+    headgearStyle: -1, headgearColor: 0, shirtStyle: 0, shirtColor: 0, pantsStyle: 0, pantsColor: 0, footwearStyle: 0, footwearColor: 0,
+    skinHue: 0, hairHue: 0, headgearHue: 0, shirtHue: 0, pantsHue: 0, footwearHue: 0,
+  } as AppearanceInfo;
+}
+
+/** The look's pieces as root ids (what a build of it reads), the setup's parts included. */
+export function lookRoots(look: CharacterLook, setupParts: (id: number) => readonly number[] | null): number[] {
+  const out = new Set<number>();
+  const add = (id: number): void => { if (id) out.add(id >>> 0); };
+  const parts = setupParts(look.setup);
+  if (parts) for (const p of parts) add(p); else add(look.setup);
+  add(look.palette);
+  for (const s of look.sub_palettes) add(s.id);
+  for (const t of look.texture_changes) add(t.new);
+  for (const a of look.anim_parts) add(a.model);
+  return [...out];
+}
+
+/**
+ * Drop every piece of `look` whose file `available` refuses: a setup the set
+ * does not carry (a non-starter form) is replaced by `baseSetup` (the heritage +
+ * sex's own; kept as it is when none is given), a missing replacement part keeps
+ * the setup's own part, a missing texture keeps the part's own surface, a
+ * missing sub-palette leaves its range on the base palette. Returns the kept
+ * look and how many pieces were dropped (a replaced setup counts as one).
+ */
+export function filterLook(look: CharacterLook, available: (id: number) => boolean, baseSetup = 0): { look: CharacterLook; dropped: number } {
+  const setupDropped = !available(look.setup) && baseSetup !== 0 && baseSetup !== look.setup ? 1 : 0;
+  const setup = setupDropped ? baseSetup : look.setup;
+  const anim_parts = look.anim_parts.filter((a) => available(a.model));
+  const texture_changes = look.texture_changes.filter((t) => available(t.new));
+  const basePalette = available(look.palette);
+  const sub_palettes = basePalette ? look.sub_palettes.filter((s) => available(s.id)) : [];
+  const dropped = setupDropped + (look.anim_parts.length - anim_parts.length) + (look.texture_changes.length - texture_changes.length)
+    + (look.sub_palettes.length - sub_palettes.length) + (look.palette && !basePalette ? 1 : 0);
+  return { look: { ...look, setup, palette: basePalette ? look.palette : 0, anim_parts, texture_changes, sub_palettes }, dropped };
+}
+
+/** A look as webAC's parsed AppearanceData (sub-palette ranges scaled from wire bytes). */
+export function lookAppearanceData(look: CharacterLook): AppearanceData {
+  return {
+    basePalette: look.palette,
+    subPalettes: look.sub_palettes.map((s) => ({ paletteId: s.id, offset: s.offset * SUBPALETTE_WIRE_SCALE, length: s.length * SUBPALETTE_WIRE_SCALE })),
+    textureChanges: look.texture_changes.map((t) => ({ partIndex: t.part, oldTexture: t.old, newTexture: t.new })),
+    animPartChanges: look.anim_parts.map((a) => ({ partIndex: a.part, partId: a.model })),
+  };
+}
+
+export interface PreparedLook {
+  /** The look with unavailable pieces dropped. */
+  look: CharacterLook;
+  /** Pieces dropped (0: the whole look is in the set). */
+  dropped: number;
+  /** Big files fetched for it. */
+  fetched: number[];
+}
+
+/** The renderer stack over one resident DAT, and the fetch-then-build steps. */
+export class PreviewFigures {
+  readonly db: DatDatabase;
+  readonly textures: TextureManager;
+  readonly materials: MaterialFactory;
+  readonly models: ModelRenderer;
+  readonly setups: SetupModelRenderer;
+  readonly clothing: ClothingRenderer;
+  readonly appearance: AppearanceManager;
+  readonly builder: CharacterModelBuilder;
+  /** The sources the id functions read (the builder's, plus the chargen view's animations, as the set tool's chargenSources). */
+  readonly sources: ChargenPrefetchSources;
+
+  constructor(readonly fetcher: ChargenSetFetcher) {
+    this.db = new DatDatabase(fetcher.resident.source());
+    this.textures = new TextureManager(this.db);
+    this.materials = new MaterialFactory(this.db, this.textures);
+    this.models = new ModelRenderer(this.db, this.materials);
+    this.setups = new SetupModelRenderer(this.db, this.models);
+    this.clothing = new ClothingRenderer(this.db, this.setups, this.models, this.materials);
+    this.appearance = new AppearanceManager(this.db);
+    this.builder = new CharacterModelBuilder(this.db, this.setups, this.clothing, this.appearance);
+    const base = this.builder.prefetchSources;
+    this.sources = {
+      ...base,
+      chargenAnimations: (h) => {
+        const d = resolveChargenAnimationDids(h, loadChargenDidMapper(this.db));
+        return [d.animation, d.rest, ...d.gestures];
+      },
+    };
+  }
+
+  sex(heritage: number, gender: number): SexCG | null {
+    return this.builder.getSexCG(heritage as Heritage, gender as Gender);
+  }
+
+  /** The root ids one build of `appearance` reads, the heritage + sex's base figure (animations included) with it. */
+  appearanceRoots(heritage: number, gender: number, appearance: AppearanceInfo): number[] {
+    const sex = this.sex(heritage, gender);
+    if (!sex) return [];
+    return [...new Set([...chargenAppearanceIds(sex, appearance, this.sources), ...chargenBaseIds(sex, this.sources, heritage)])];
+  }
+
+  /** Only the appearance's own roots (what a click on an option changes; the base figure is already resident). */
+  optionRoots(heritage: number, gender: number, appearance: AppearanceInfo): number[] {
+    const sex = this.sex(heritage, gender);
+    return sex ? chargenAppearanceIds(sex, appearance, this.sources) : [];
+  }
+
+  /** Fetch everything a build of `appearance` reads. */
+  async prepareAppearance(heritage: number, gender: number, appearance: AppearanceInfo): Promise<number[]> {
+    await this.fetcher.pack(heritage, gender);
+    const roots = this.appearanceRoots(heritage, gender, appearance);
+    return (await this.fetcher.ensure(heritage, gender, roots)).fetched;
+  }
+
+  /** Build `appearance` now (synchronous, over whatever is resident). */
+  buildAppearance(heritage: number, gender: number, appearance: AppearanceInfo): BuiltFigure {
+    this.fetcher.resident.takeMisses();
+    const group = this.builder.buildCharacterModel(heritage as Heritage, gender as Gender, appearance);
+    return settle(group, this.fetcher.resident.takeMisses());
+  }
+
+  /** Fetch the look's pieces the set carries, and drop the ones it does not. */
+  async prepareLook(look: CharacterLook, owner: LookOwner): Promise<PreparedLook> {
+    const pack: ChargenPack = await this.fetcher.pack(owner.heritage, owner.gender);
+    const inSet = (id: number): boolean => !!pack.index.files[String(id >>> 0)] || this.fetcher.resident.has(id);
+    // A setup the set does not carry (a non-starter form) gives way to the heritage + sex's own base setup.
+    const kept = filterLook(look, inSet, this.sex(owner.heritage, owner.gender)?.setupId ?? 0);
+    const parts = (id: number) => this.setups.loadSetupModel(id)?.parts ?? null;
+    const { fetched } = await this.fetcher.ensureIn(pack, lookRoots(kept.look, parts));
+    // The base figure's animations, so the view can pose it.
+    const anims = this.sources.chargenAnimations?.(owner.heritage) ?? [];
+    const more = (await this.fetcher.ensureIn(pack, anims)).fetched;
+    return { look: kept.look, dropped: kept.dropped, fetched: [...fetched, ...more] };
+  }
+
+  /** Build a (filtered) look now. */
+  buildLook(look: CharacterLook): BuiltFigure {
+    this.fetcher.resident.takeMisses();
+    const o = buildAppearanceOverrides(lookAppearanceData(look), (id) => this.appearance.loadPaletteColors(id));
+    const group = this.setups.createSetupMeshWithOverrides(look.setup, PLACEMENT_RESTING, o.partChanges, o.perPartTextureOverrides, o.paletteColors);
+    if (group) group.name = 'player_character';
+    return settle(group, this.fetcher.resident.takeMisses());
+  }
+
+  /**
+   * Release every material and texture this stack created that `live` (the
+   * figure on screen) does not draw: MaterialFactory.sweep, then
+   * TextureManager.sweep, which also unregisters each released texture from
+   * the global textureSamplerPrefs registry (it would otherwise keep every
+   * figure ever built: ~0.65 MB per build). Returns the textures released.
+   */
+  releaseExcept(live: Iterable<THREE.Object3D>): number {
+    const res = collectLiveResources(live);
+    this.materials.sweep(res.materials);
+    return this.textures.sweep(res.textures);
+  }
+
+  /** Free the GPU-side caches this stack created (materials, textures; textures leave the sampler registry). */
+  dispose(): void {
+    this.materials.clear();
+    this.textures.clear();
+    this.models.clear();
+    this.setups.clear();
+    this.clothing.clear();
+    this.appearance.clear();
+  }
+}
