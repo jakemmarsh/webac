@@ -124,6 +124,12 @@ gmCG3DView does:
   full-body and face positions of `ChargenAppearanceView`;
 - `ChargenViewAnimator`: the idle loop while zoomed out, the rest pose past half zoom (retail: zoomed in =
   StopAnimation).
+- the world's ObjScale: ACE stores `sex.Scale / 100` as the player's DefaultScale (Empyrean male 1.2, Lugian,
+  Gear Knight, ...) and the world draws the model at it, so the kit scales the figure by it too
+  (`ShownFigure.objScale`, figure.ts `sexObjScale`) and scales the camera and its near plane by the same factor: the
+  body frames exactly as the retail camera table has it. What does not scale with the figure is the DefaultScript's
+  emitter offsets and sprite sizes, which are authored for the scaled body (the Empyrean eye glow sat on the
+  forehead of an unscaled head).
 
 The kit also handles the rest of its own lifecycle:
 - It requests an animation frame only while something moves (the idle loop, a zoom easing in, live
@@ -163,6 +169,10 @@ never committed or bundled. Query parameters:
 - `tests/verify-frontdoor-preview-fetcher.ts` runs without dats. It covers the fetcher against a synthetic
   set (request counts, de-duplication, hash rejection, retry/backoff, 404), the intent policy, the
   controller (hold, spinner delay, latest wins, failure) and the look filter.
+- `tests/verify-frontdoor-preview-objscale.ts`: the ObjScale wiring without dats (controller, framing), and with
+  dats the Empyrean eye emitters on the head mesh against the same figure set up the world's way.
+- `tests/verify-frontdoor-gear-look.ts`: the Gear Knight swatch arithmetic without dats, and with dats its look data
+  and every swatch against the renderer's own decode of the body atlas.
 - `tests/verify-frontdoor-preview-coverage.ts` is LOCAL ONLY (it needs `ACJS_DAT_DIR`). It walks every
   heritage + sex and every option value through this kit's fetch-then-build path. The DAT it reads holds only
   what the fetcher requested. It also runs `setLook` (`ready`, `partial`, the contract's golden look, a null look), a sampler-registry

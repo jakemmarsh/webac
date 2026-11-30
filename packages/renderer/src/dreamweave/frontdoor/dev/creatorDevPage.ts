@@ -87,7 +87,7 @@ if (params.get('probe') === '1') {
   }, Math.max(4000, Number(params.get('delay') ?? 0) + 2500));
 }
 
-// ?act=tab:clothes,preset:Free Mage,up:Life Magic,help:War Magic: scripted states for screenshots.
+// ?act=tab:clothes,preset:Free Mage,heritage:6,up:Life Magic,help:War Magic: scripted states for screenshots.
 const acts = (params.get('act') ?? '').split(',').filter(Boolean);
 if (acts.length) {
   // ?delay=<ms> holds the acts back until the page's layout has settled (fonts, the doll), for screenshots.
@@ -103,7 +103,14 @@ if (acts.length) {
       if (kind === 'tab') all('[role="tab"]').find((t) => t.textContent?.toLowerCase() === arg)?.click();
       if (kind === 'preset') all('.dwfc-play .dwfc-chip').find((t) => t.textContent === arg)?.click();
       // heritage:<name> picks a heritage; herhover:<name> forces its hover line visible (headless has no pointer).
-      if (kind === 'heritage') all('.dwfc-look .dwfc-chip').find((t) => t.textContent === arg)?.click();
+      // heritage:<id> (a number: the chip's data-fk "her:<id>", stable across display-name changes) or heritage:<name>.
+      if (kind === 'heritage') (/^\d+$/.test(arg) ? all('.dwfc-look .dwfc-chip').find((t) => t.dataset.fk === `her:${arg}`) : all('.dwfc-look .dwfc-chip').find((t) => t.textContent === arg || (arg === 'Gear' && t.textContent === 'Gear Knight')))?.click();
+      // style:<tab>:<row>:<n> steps that row's stepper until it shows value n (1-based), e.g. style:colors:primary:4.
+      if (kind === 'style') {
+        const [tab, row, n] = arg.split(':');
+        const value = () => all('.dwfc-row').find((r) => r.querySelector(`[data-fk="look:${tab}:${row}:1"]`))?.querySelector('.dwfc-row-value')?.textContent ?? '';
+        for (let i = 0; i < 64 && !value().startsWith(`${n} of`); i++) document.querySelector<HTMLElement>(`[data-fk="look:${tab}:${row}:1"]`)?.click();
+      }
       if (kind === 'herhover') { const b = all('.dwfc-look .dwfc-chip').find((t) => t.textContent === arg); const box = b?.parentElement?.querySelector<HTMLElement>('.dwfc-blurb-box'); if (box) { box.style.visibility = 'visible'; box.style.opacity = '1'; } }
       if (kind === 'attr') { const i = document.querySelector<HTMLInputElement>(`.dwfc-attr input[id$="-attr-${arg}"]`); if (i) { i.value = String(Number(i.value) - 5); i.dispatchEvent(new Event('input', { bubbles: true })); } }
       // tip:<aria-label of the (i)> opens that one tooltip (headless has no pointer).

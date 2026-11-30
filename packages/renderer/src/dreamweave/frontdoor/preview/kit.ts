@@ -181,6 +181,8 @@ class PreviewView {
   private zoomT: number;
   private zoomTarget: number;
   private heritage = 1;
+  /** The shown figure's ObjScale (ShownFigure.objScale): the figure is drawn at it and the camera scaled with it. */
+  private objScale = 1;
   private mode: 'idle' | 'rest' | null = null;
   private raf: number | null = null;
   private last = 0;
@@ -296,6 +298,13 @@ class PreviewView {
     // The replaced figure's geometry and owned material copies go (shared cached materials stay:
     // MaterialOwnership's rule); a geometry the new figure shares is simply re-uploaded.
     for (const old of [...this.holder.children]) { this.effects.detach(old); this.holder.remove(old); disposeObjectTree(old); }
+    // The world's ObjScale (figure.ts sexObjScale), as the world sets it on the player's model, BEFORE the
+    // script starts: its emitter offsets are authored for the scaled body and ride the part's unscaled
+    // frame (the Empyrean eye glow sat on the forehead of an unscaled head). draw() scales the camera by
+    // the same factor, so the body frames exactly as the retail creator's camera table has it.
+    const scale = f.objScale !== undefined && Number.isFinite(f.objScale) && f.objScale > 0 ? f.objScale : 1;
+    f.group.scale.setScalar(scale);
+    this.objScale = scale;
     this.holder.add(f.group);
     if (f.setupId) this.effects.attach(f.group, f.setupId);
     if (f.heritage !== this.heritage) this.mode = null;
@@ -380,7 +389,13 @@ class PreviewView {
   private draw(): void {
     const w = this.canvas.width, h = this.canvas.height;
     if (!w || !h || !this.renderer) return;
-    const pos = lerp3(appearanceZoomedOutCamera(this.heritage), appearanceZoomedInCamera(this.heritage), this.zoomT);
+    const k = this.objScale;
+    const at = lerp3(appearanceZoomedOutCamera(this.heritage), appearanceZoomedInCamera(this.heritage), this.zoomT);
+    // The retail table's camera is for an unscaled figure: scaled about the origin with the figure (and the
+    // near plane with it), the body draws exactly as it would unscaled. Only what does not scale with the
+    // figure changes: the DefaultScript's emitter offsets and sprite sizes, now in the world's proportions.
+    const pos: AcVec3 = [at[0] * k, at[1] * k, at[2] * k];
+    if (this.camera.near !== CREATURE_MODE_NEAR * k) this.camera.near = CREATURE_MODE_NEAR * k;
     placeCreatureModeCamera(this.camera, pos, CREATURE_MODE_FOV_DEGREES, w / h);
     this.holder.rotation.set(0, (this.heading * Math.PI) / 180, 0);
     this.renderer.render(this.scene, this.camera);

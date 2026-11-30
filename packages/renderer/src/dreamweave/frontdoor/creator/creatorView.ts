@@ -524,7 +524,7 @@ class CreatorView {
 
       const tabs = lookTabs(c);
       if (!tabs.includes(this.tab)) this.tab = tabs[0] ?? 'face';
-      const names: Record<LookTab, string> = { face: C.tabFace, hair: C.tabHair, clothes: C.tabClothes };
+      const names: Record<LookTab, string> = { face: C.tabFace, hair: C.tabHair, clothes: C.tabClothes, colors: C.tabColors };
       this.tabsBox.replaceChildren(...tabs.map((t) => {
         const b = h(d, 'button', 'dwfc-tab', names[t]);
         b.type = 'button'; b.setAttribute('role', 'tab');
@@ -552,7 +552,9 @@ class CreatorView {
           this.onRest(b, () => { const t = lookTarget(c, this.tab, r.key, { step: dir }); return t ? ({ [t.field]: t.value } as AppearanceDelta) : null; });
           return b;
         };
-        const main = h(d, 'div', 'dwfc-row-main', h(d, 'span', 'dwfc-row-label', r.label), step(-1, C.previous, 'prev'), h(d, 'span', 'dwfc-row-value', r.valueText), step(1, C.next, 'next'));
+        // A colour-only row (the Gear Knight's Tertiary color) has no stepper: just its label over the swatches.
+        const main = h(d, 'div', 'dwfc-row-main', h(d, 'span', 'dwfc-row-label', r.label),
+          ...(r.stepper ? [step(-1, C.previous, 'prev'), h(d, 'span', 'dwfc-row-value', r.valueText), step(1, C.next, 'next')] : []));
         const row = h(d, 'div', 'dwfc-row', main);
         if (i < rows.length - 1) row.dataset.divider = '1';
         if (r.swatchCount > 0) {

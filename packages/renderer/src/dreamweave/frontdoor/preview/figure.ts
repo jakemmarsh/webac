@@ -69,6 +69,20 @@ function settle(group: THREE.Group | null, reads: ResidentMiss[]): BuiltFigure {
   return { group, misses: reads.filter((m) => m.known), unknownReads: reads.filter((m) => !m.known).map((m) => m.id) };
 }
 
+/**
+ * The figure's ObjScale in the world: ACE's PlayerFactory.Create sets PropertyFloat.DefaultScale to
+ * `sex.Scale / 100` when Scale is not 100 (Empyrean male 120, female 115; Lugian, Gear Knight, Tumerok
+ * male, Olthoi), and the world draws the player's model at that scale (world/LocalPlayerObject.ts,
+ * ServerObjectManager: `mesh.scale.setScalar(objScale)`). A Setup DefaultScript's emitter offsets are
+ * NOT scaled with it (ParticleSystem applies the hook offset in the part's unscaled frame), so they are
+ * authored for the scaled body: the Empyrean eye glow (0x320009E3 at z 0.138 on the head part) sits on
+ * the eyes of a 1.2 head. 1 for no sex, or a non-positive scale.
+ */
+export function sexObjScale(sex: Pick<SexCG, 'scale'> | null | undefined): number {
+  const s = sex?.scale ?? 100;
+  return s > 0 ? s / 100 : 1;
+}
+
 /** The default figure: the first choice of every list (headgear none), every shade 0. */
 export function defaultAppearanceFor(sex: SexCG): AppearanceInfo {
   return {

@@ -6,6 +6,7 @@
 import { SkillAdvancementClass } from '@ac/shared';
 import type { ChargenSkill } from '../../onboarding/catalog.js';
 import { skinShadeOf, type SwatchRef } from '../preview/swatches.js';
+import { GEAR_KNIGHT_HERITAGE } from '../../onboarding/catalog.js';
 import {
   canEditAppearance, canStepSkill, colorIdsFor, fieldCount, genderRow, heritageRow, NO_HEADGEAR, setAppearanceIndex, setShade,
   skillCostOf, skillLevel, type AppearanceIndexField, type Creator,
@@ -73,24 +74,42 @@ export function skillGroups(c: Creator, query: string): { groups: SkillGroupVm[]
 
 // -- the look column -------------------------------------------------------
 
-export type LookTab = 'face' | 'hair' | 'clothes';
+/** `colors` is the Gear Knight's one list (heritage 6 only): it replaces Face and Hair for that heritage. */
+export type LookTab = 'face' | 'hair' | 'clothes' | 'colors';
 
 interface RowSpec {
   key: string; label: string; swatchLabel?: string;
-  /** The style field (an index list) or 'skin' (a shade, offered as `skin_shades` discrete tones). */
-  style: AppearanceIndexField | 'skin';
+  /**
+   * The style field (an index list) or 'skin' (a shade, offered as `skin_shades` discrete tones). Absent: a colour
+   * row with no stepper.
+   */
+  style?: AppearanceIndexField | 'skin';
   color?: AppearanceIndexField;
+  /** Which palette list the swatches are (preview/swatches.ts); clothing rows leave it out. */
+  swatch?: 'hair' | 'eyes';
+  /** The Gear Knight's rows: the swatch is the body's colour under the chosen hair style (it swaps the body atlas). */
+  bodyStyle?: true;
   /** Headgear: one extra value, none, before the list. */
   allowNone?: boolean;
 }
 const SPECS: Record<LookTab, RowSpec[]> = {
   face: [
-    { key: 'eyes', label: C.rowEyes, swatchLabel: C.swatchEyes, style: 'eyesStrip', color: 'eyeColor' },
+    { key: 'eyes', label: C.rowEyes, swatchLabel: C.swatchEyes, style: 'eyesStrip', color: 'eyeColor', swatch: 'eyes' },
     { key: 'nose', label: C.rowNose, style: 'noseStyle' },
     { key: 'mouth', label: C.rowMouth, style: 'mouthStyle' },
     { key: 'skin', label: C.rowSkin, swatchLabel: C.swatchSkin, style: 'skin' },
   ],
-  hair: [{ key: 'hair', label: C.rowHair, swatchLabel: C.swatchHair, style: 'hairStyle', color: 'hairColor' }],
+  hair: [{ key: 'hair', label: C.rowHair, swatchLabel: C.swatchHair, style: 'hairStyle', color: 'hairColor', swatch: 'hair' }],
+  // The Gear Knight: its whole body is the three face colours (the hair range covers most of it), so the owner's
+  // ruling (2026-11-30) lists them as Primary / Secondary / Tertiary. The encoded fields are unchanged: hair colour,
+  // skin shade, eye colour. Its eye strip, nose and mouth choices are dropped: every one of them is an identity
+  // ObjDesc on its invisible head part (texture changes old == new on GfxObj 0x010001EC). The hair style stays on the
+  // Primary row: it swaps the body texture atlas (0x05002F81 -> 0x05002F84..89), a visible trim pattern.
+  colors: [
+    { key: 'primary', label: C.rowPrimary, swatchLabel: C.rowPrimary, style: 'hairStyle', color: 'hairColor', swatch: 'hair', bodyStyle: true },
+    { key: 'secondary', label: C.rowSecondary, swatchLabel: C.rowSecondary, style: 'skin', bodyStyle: true },
+    { key: 'tertiary', label: C.rowTertiary, swatchLabel: C.rowTertiary, color: 'eyeColor', swatch: 'eyes', bodyStyle: true },
+  ],
   clothes: [
     { key: 'headgear', label: C.rowHeadgear, swatchLabel: C.swatchHeadgear, style: 'headgearStyle', color: 'headgearColor', allowNone: true },
     { key: 'shirt', label: C.rowShirt, swatchLabel: C.swatchShirt, style: 'shirtStyle', color: 'shirtColor' },
@@ -107,6 +126,8 @@ export interface LookRowVm {
   index: number;
   valueText: string;
   swatchCount: number; swatchIndex: number;
+  /** False for a colour-only row (no stepper is drawn). */
+  stepper: boolean;
   canStep: boolean;
 }
 
@@ -117,6 +138,7 @@ const skinIndex = (c: Creator): number => {
 };
 
 function styleIndex(c: Creator, spec: RowSpec): { values: number; index: number } {
+  if (!spec.style) return { values: 0, index: 0 };
   if (spec.style === 'skin') return { values: skinCount(c), index: skinIndex(c) };
   const n = fieldCount(c, spec.style);
   const v = c.choices.appearance[spec.style] as number;
@@ -128,21 +150,25 @@ export function lookRows(c: Creator, tab: LookTab): LookRowVm[] {
   for (const spec of SPECS[tab]) {
     const { values, index } = styleIndex(c, spec);
     const listCount = spec.allowNone ? values - 1 : values;
-    if (listCount <= 0) continue;
     const swatchCount = spec.style === 'skin' ? skinCount(c) : spec.color ? fieldCount(c, spec.color) : 0;
+    if (spec.style ? listCount <= 0 : swatchCount <= 0) continue;
     const swatchIndex = spec.style === 'skin' ? skinIndex(c) : spec.color ? (c.choices.appearance[spec.color] as number) : -1;
     out.push({
       key: spec.key, label: spec.label, swatchLabel: spec.swatchLabel ?? '', values, index,
-      valueText: spec.allowNone && index === 0 ? C.none : fill(C.valueOf, { n: spec.allowNone ? index : index + 1, total: listCount }),
-      swatchCount, swatchIndex, canStep: canEditAppearance(c) && values > 1,
+      valueText: !spec.style ? '' : spec.allowNone && index === 0 ? C.none : fill(C.valueOf, { n: spec.allowNone ? index : index + 1, total: listCount }),
+      swatchCount, swatchIndex, stepper: !!spec.style, canStep: !!spec.style && canEditAppearance(c) && values > 1,
     });
   }
   return out;
 }
 
-/** The tabs with anything to show (the clothes tab goes for heritages the server gives no clothing). */
+/**
+ * The tabs with anything to show (the clothes tab goes for heritages the server gives no clothing). The Gear Knight
+ * (heritage 6, by id) gets its one Colors list in place of Face and Hair.
+ */
 export function lookTabs(c: Creator): LookTab[] {
-  return (['face', 'hair', 'clothes'] as const).filter((t) => lookRows(c, t).length > 0);
+  const tabs: readonly LookTab[] = c.choices.heritage === GEAR_KNIGHT_HERITAGE ? ['colors', 'clothes'] : ['face', 'hair', 'clothes'];
+  return tabs.filter((t) => lookRows(c, t).length > 0);
 }
 
 const specOf = (tab: LookTab, key: string): RowSpec | undefined => SPECS[tab].find((s) => s.key === key);
@@ -156,7 +182,7 @@ export function lookTarget(c: Creator, tab: LookTab, key: string, to: { step: 1 
     return spec.color ? { field: spec.color, value: to.swatch } : null;
   }
   const { values, index } = styleIndex(c, spec);
-  if (values <= 0) return null;
+  if (!spec.style || values <= 0) return null;
   const next = (index + to.step + values) % values;
   if (spec.style === 'skin') return { field: 'skinHue', value: skinShadeOf(next, values) };
   return { field: spec.style, value: spec.allowNone ? next - 1 : next };
@@ -177,9 +203,12 @@ export function applyLook(c: Creator, tab: LookTab, key: string, to: { step: 1 |
 export function swatchRef(c: Creator, tab: LookTab, key: string, s: number): SwatchRef | null {
   const spec = specOf(tab, key);
   if (!spec) return null;
-  if (spec.style === 'skin') { const n = skinCount(c); return n > 0 ? { kind: 'skin', shade: skinShadeOf(s, n) } : null; }
-  if (spec.key === 'hair') return { kind: 'hair', index: s };
-  if (spec.key === 'eyes') return { kind: 'eyes', index: s };
+  // The Gear Knight's swatches name the hair style the body is drawn with, so they follow its atlas (and the view's
+  // swatch cache key changes when the style steps).
+  const body = spec.bodyStyle ? { bodyStyle: c.choices.appearance.hairStyle } : {};
+  if (spec.style === 'skin') { const n = skinCount(c); return n > 0 ? { kind: 'skin', shade: skinShadeOf(s, n), ...body } : null; }
+  if (spec.swatch === 'hair') return { kind: 'hair', index: s, ...body };
+  if (spec.swatch === 'eyes') return { kind: 'eyes', index: s, ...body };
   const garment = ({ headgear: 'headgear', shirt: 'shirts', pants: 'pants', footwear: 'footwear' } as const)[spec.key as 'headgear'];
   if (!garment) return null;
   const style = c.choices.appearance[spec.style as AppearanceIndexField] as number;

@@ -19,7 +19,7 @@
 import type * as THREE from 'three';
 import type { AppearanceInfo } from '@ac/shared';
 import { IntentRest, intentPrefetchAllowed, type IntentTimers } from './intent.js';
-import { defaultAppearanceFor, type BuiltFigure, type CharacterLook, type LookOwner, type PreviewFigures } from './figure.js';
+import { defaultAppearanceFor, sexObjScale, type BuiltFigure, type CharacterLook, type LookOwner, type PreviewFigures } from './figure.js';
 
 export const SPINNER_DELAY_MS = 150;
 
@@ -35,7 +35,14 @@ export type StatusListener = (s: PreviewStatus) => void;
 export type AppearanceDelta = Partial<AppearanceInfo> & { heritage?: number; gender?: number };
 
 /** A built figure for the view; `setupId` = the Setup it was built on (its DefaultScript plays: effects.ts). */
-export interface ShownFigure { group: THREE.Group; heritage: number; kind: 'appearance' | 'look'; setupId?: number }
+export interface ShownFigure {
+  group: THREE.Group;
+  heritage: number;
+  kind: 'appearance' | 'look';
+  setupId?: number;
+  /** The world's ObjScale for this heritage + sex (figure.ts sexObjScale); absent = 1. */
+  objScale?: number;
+}
 
 export interface ControllerEnv extends IntentTimers {
   intentAllowed(): boolean;
@@ -102,7 +109,8 @@ export class PreviewController {
     if (!this.live(gen) || !built) return;
     if (!built.group) { this.end(gen, { state: 'unavailable', reason: 'no figure for that heritage + sex' }); return; }
     if (built.misses.length) { this.end(gen, { state: 'unavailable', reason: `missing ${built.misses.length} file(s)` }); return; }
-    this.present(gen, { group: built.group, heritage, kind, setupId: this.figures.sex(heritage, gender)?.setupId }, { state: 'ready' });
+    const sex = this.figures.sex(heritage, gender);
+    this.present(gen, { group: built.group, heritage, kind, setupId: sex?.setupId, objScale: sexObjScale(sex) }, { state: 'ready' });
   }
 
   /**
@@ -137,7 +145,7 @@ export class PreviewController {
       if (!this.live(gen) || !built) return;
       if (!built.group) { this.end(gen, { state: 'unavailable', reason: 'the look has no buildable setup' }); return; }
       const dropped = prepared.dropped + built.misses.length;
-      this.present(gen, { group: built.group, heritage: owner.heritage, kind: 'look', setupId: prepared.look.setup }, dropped ? { state: 'partial', dropped } : { state: 'ready' });
+      this.present(gen, { group: built.group, heritage: owner.heritage, kind: 'look', setupId: prepared.look.setup, objScale: sexObjScale(this.figures.sex(owner.heritage, owner.gender)) }, dropped ? { state: 'partial', dropped } : { state: 'ready' });
     } catch (e) {
       this.end(gen, { state: 'unavailable', reason: errText(e) });
     }
