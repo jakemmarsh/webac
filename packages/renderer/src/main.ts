@@ -9,6 +9,7 @@ import { outdoorGroundY, floorSearchFromY, traceGroundAlongPath, dungeonBodyGrou
 import * as THREE from 'three';
 import { installCpuBacked2dCanvases } from './ui/CanvasBacking.js';
 import { installContextHealth, uiCanvasHealth } from './ui/ContextHealth.js';
+import { primePortalTunnelWorker } from './dreamweave/perf/portalTunnelFactory.js';
 import { ContextLostNotice } from './ui/ContextLostNotice.js';
 import { freezeStaticTransform } from './utils/freezeStatic.js';
 import { pageStorage } from './utils/pageStorage.js';
@@ -7117,6 +7118,8 @@ async function main() {
   // portal serves both).
   gameUI.setSetupModelRenderer(sharedPortal ? setupModelRenderer
     : new SetupModelRenderer(uiPortalDb, new ModelRenderer(uiPortalDb, new MaterialFactory(uiPortalDb, uiTextureManager))));
+  // DreamWeave perf: with ?portalworker=1 (off by default), start the worker-drawn tunnel now, so the first login's is its.
+  primePortalTunnelWorker({ portalDb: uiPortalDb, highResDb: () => uiTextureManager.highRes });
 
   // CORE.10.d — the amount an inventory drag gesture carries: the selected
   // stack drags GenItemHolder::splitSize (set via the toolbar entry box /

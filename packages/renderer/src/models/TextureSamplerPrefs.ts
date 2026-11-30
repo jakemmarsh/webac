@@ -660,6 +660,9 @@ export class TextureSamplerPrefs {
   /** The era's environment shift per detail value, or null for end of retail's (environmentDetailShift). */
   private envShifts: ReadonlyMap<number, number> | null = null;
 
+  /** The era's environment shifts as setEnvironmentShifts last took them (null: end of retail's); a worker's copy mirrors them. */
+  get environmentShifts(): ReadonlyMap<number, number> | null { return this.envShifts; }
+
   /**
    * The era's environment-texture shifts (EraWorldRules.textureDetailMenu): `shifts[i]` for
    * `values[i]`. 1999 shifts every non-landscape texture by .rdata 0x5f75a8 = {0, 1, 2, 4}[item]

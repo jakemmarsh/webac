@@ -20,7 +20,8 @@ import { SPELLBOOK_FILTERS_DEFAULT, isSpellbookFilteredOut, spellbookLevelBit, s
 import { MagicSchool, magicSchoolColor, magicSchoolColorRGBA, LUMINANCE_MIN_LEVEL, getAppropriateName, StartingTown, SPELL_COMPONENT_DID_MAPPER_ID } from '@ac/shared';
 import { contractProgressText, contractTimedText, contractRepeatLeft, type ContractTiming } from '@ac/shared';
 import { TeleportAnimation, TeleportAnimState, PORTAL_SPACE_NOTICE } from '../effects/PortalSpaceModel.js';
-import { PortalSpaceRenderer, portalSpaceHookSound } from '../effects/PortalSpaceRenderer.js';
+import { portalSpaceHookSound } from '../effects/PortalSpaceRenderer.js';
+import { createPortalSpaceTunnel, type PortalSpaceTunnel } from '../dreamweave/perf/portalTunnelFactory.js';
 import { getAllegianceRankTitle, getDefaultCombatMode, encodeWindows1252, characterCreateErrorToken, characterCreateErrorFallbackText, playerText, CharacterGenerationVerificationResponse } from '@ac/shared';
 import type { ChargenBlockReason } from '../telemetry/PreworldReporter.js';
 import { SHIPPED_DEFAULT_LANDSCAPE_DRAW_DISTANCE } from '../world/LandscapeDrawDistance.js';
@@ -6469,7 +6470,7 @@ export class GameUI {
 
   // ── Portal Space transition ─────────────────────────────────────
   private portalSpaceOverlay: HTMLDivElement | null = null;
-  private portalSpaceRenderer: PortalSpaceRenderer | null = null;
+  private portalSpaceRenderer: PortalSpaceTunnel | null = null;
   private envCellRenderer: import('../world/EnvCellRenderer.js').EnvCellRenderer | null = null;
 
   /**
@@ -6600,6 +6601,7 @@ export class GameUI {
   private teleportAnim = new TeleportAnimation();
   /** Seconds clock for the teleport animation (performance.now; pinned only by pinPortalSpace). */
   private portalClock: () => number = () => performance.now() / 1000;
+  private portalClockPinned = false;
 
   /**
    * Capture tooling: show portal space as a reproducible still, `seconds`
@@ -6616,6 +6618,7 @@ export class GameUI {
     this.portalClock = () => base;
     this.showPortalSpace();
     this.portalClock = () => base + seconds;
+    this.portalClockPinned = true;
   }
   private teleportLoopId: number | null = null;
 
@@ -6701,9 +6704,10 @@ export class GameUI {
     });
     document.body.appendChild(overlay);
     try {
-      const psRenderer = new PortalSpaceRenderer(
+      const psRenderer = createPortalSpaceTunnel(
         window.innerWidth, window.innerHeight,
         this.psSetupModelRenderer, this.uiPortalDb, this.uiHost?.gameFov,
+        { snapshot: () => this.teleportAnim.snapshot(), pinned: () => this.portalClockPinned },
       );
       this.portalSpaceRenderer = psRenderer;
       Object.assign(psRenderer.domElement.style, {
@@ -6789,6 +6793,7 @@ export class GameUI {
     this.unmountPortalSpaceTunnel();
     // Drop a pinPortalSpace still: back to the live clock and unseeded roll.
     this.portalClock = () => performance.now() / 1000;
+    this.portalClockPinned = false;
     this.teleportAnim = new TeleportAnimation();
     this.uiHost?.setViewDistanceRatio?.(null);
     this.callbacks.onTeleportInProgressChanged?.(false);
