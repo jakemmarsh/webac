@@ -436,8 +436,9 @@ describe('9. no telemetry is sent in the DreamWeave edition', () => {
     expect(sent).toHaveLength(1);
   });
 
-  it('reportFromPage (the page-level web-report path, outbox included) sends nothing under DreamWeave on a reporting host, online or offline', () => {
+  it('reportFromPage (the page-level web-report path, outbox included) sends nothing under DreamWeave on a reporting host, online or offline', async () => {
     const t = stubTransport();
+    const tick = () => new Promise((r) => setTimeout(r, 0));
     const listeners: Record<string, unknown[]> = {};
     const win = { location: { href: 'https://playwebac.com/' }, addEventListener: (n: string, f: unknown) => { (listeners[n] ??= []).push(f); } };
     vi.stubGlobal('window', win);
@@ -445,14 +446,45 @@ describe('9. no telemetry is sent in the DreamWeave edition', () => {
     vi.stubGlobal('navigator', { sendBeacon: t.beaconSpy, onLine: false, userAgent: 'test' });
     setEdition(DW);
     reportFromPage({ kind: 'world_list_failed', build: 'b', attempts: 1, elapsedMs: 1, failedStep: null, error: 'x', bridgeUrl: 'wss://web.acdreamweave.com/relay' });
+    await tick(); // a refused send is recorded as held only after the transport's rejection lands
+    vi.stubGlobal('navigator', { sendBeacon: t.beaconSpy, onLine: true, userAgent: 'test' });
     for (const f of listeners.online ?? []) (f as () => void)(); // the browser coming back online retries whatever is held
+    await tick();
     expect(t.fetchSpy).not.toHaveBeenCalled();
     expect(t.beaconSpy).not.toHaveBeenCalled();
     // positive control: the same call goes out once the edition is upstream and the browser is online
     resetEdition();
-    vi.stubGlobal('navigator', { sendBeacon: t.beaconSpy, onLine: true, userAgent: 'test' });
     reportFromPage({ kind: 'world_list_failed', build: 'b', attempts: 1, elapsedMs: 1, failedStep: null, error: 'x', bridgeUrl: 'wss://playwebac.com/relay' });
     expect(t.fetchSpy.mock.calls.length + t.beaconSpy.mock.calls.length).toBeGreaterThan(0);
+  });
+
+  it('an event held while the edition was still upstream is dropped, not resent, once the edition is DreamWeave', async () => {
+    const t = stubTransport();
+    const tick = () => new Promise((r) => setTimeout(r, 0));
+    vi.stubGlobal('navigator', { sendBeacon: t.beaconSpy, onLine: false });
+    const box = new TelemetryOutbox(defaultTelemetrySend, () => Date.now(), true);
+    box.post('https://web.acdreamweave.com/client-world', JSON.stringify({ outcome: 'first_minute' }));
+    await tick();
+    expect(box.pending).toBe(1); // upstream edition, offline: held
+    setEdition(DW);
+    vi.stubGlobal('navigator', { sendBeacon: t.beaconSpy, onLine: true });
+    box.retry(true);
+    await tick();
+    expect(t.fetchSpy).not.toHaveBeenCalled();
+    expect(t.beaconSpy).not.toHaveBeenCalled();
+    expect(box.pending).toBe(0);
+  });
+
+  it('a reporter built with a custom send cannot bypass the kill switch: the outbox never calls it under DreamWeave', async () => {
+    const calls: string[] = [];
+    const box = new TelemetryOutbox((u) => { calls.push(u); }, () => Date.now(), true);
+    setEdition(DW);
+    box.post('https://web.acdreamweave.com/client-world', '{}');
+    box.retry(true);
+    expect(calls).toEqual([]);
+    resetEdition();
+    box.post('https://example.org/x', '{}');
+    expect(calls).toEqual(['https://example.org/x']); // positive control
   });
 
   it('an offline DreamWeave page does not HOLD telemetry for a later resend (the outbox drops it), then nothing goes out when it comes back', async () => {

@@ -199,6 +199,7 @@ export class TelemetryOutbox {
   }
 
   private attempt(h: Held): void {
+    if (!telemetryAllowed()) return; // DreamWeave fork: kill switch ahead of ANY transport, including a reporter's custom send, and a held event is dropped
     const retried = !Number.isNaN(h.firstFailedAt);
     const body = retried && this.stampLate ? withLate(h.body, Math.max(0, Math.round(this.now() - h.firstFailedAt))) : h.body;
     let r: unknown;
