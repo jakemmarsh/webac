@@ -499,6 +499,8 @@ export function placementStepDownReach(numSphere: number, radius: number, stepDo
 
 /** How long an object waits for its Setup / cell collision before its placement is given up (s). */
 const PLACEMENT_WAIT_LIMIT = 10;
+/** Once the wait limit has passed, how often (s) a still-missing Setup is looked up again. */
+const SHAPE_RETRY_INTERVAL = 1;
 
 /** Receiving a position (the PositionPack fields HandleReceivedPosition uses). */
 export interface ReceivedPosition extends PhysPosition {
@@ -538,6 +540,16 @@ export class RemotePhysicsObject implements PositionHost {
    * time it started waiting.
    */
   private placement: { shape: () => PlacementShape | null; since: number | null } | null = null;
+  /**
+   * The object's Setup shape, when enterWorld was given one. UpdateObjectInternal
+   * @ 005156b0 keeps the origin of an object without spheres, so update()
+   * reads it each frame until it has resolved (null = Setup not loaded yet).
+   */
+  private shapeSource: (() => PlacementShape | null) | null = null;
+  private sphereless: boolean | null = null;
+  /** When the shape source first missed; after PLACEMENT_WAIT_LIMIT it is retried at most once a second. */
+  private shapeSince: number | null = null;
+  private shapeTriedAt = -Infinity;
   /**
    * Set by a placement that found no contact: the origin z the object's
    * fall ends at (env.landingZ — its spheres on the desk top or floor).
@@ -703,6 +715,7 @@ export class RemotePhysicsObject implements PositionHost {
    * cell's desk is in the collision world before the item is judged.
    */
   enterWorld(shape: () => PlacementShape | null): void {
+    this.shapeSource = shape;
     if ((this.state & PhysicsState.Static) !== 0 || (this.state & PhysicsState.Gravity) === 0) return;
     this.placement = { shape, since: null };
   }
@@ -719,6 +732,37 @@ export class RemotePhysicsObject implements PositionHost {
       ...rotateVector(this.orient, { x: s.origin.x * this.scale, y: s.origin.y * this.scale, z: s.origin.z * this.scale }),
       radius: s.radius * this.scale,
     }));
+  }
+
+  /**
+   * Whether the Setup has no spheres (UpdateObjectInternal @ 005156b0: such an
+   * object keeps its origin; only the orientation moves). False while the
+   * Setup is not loaded, so the object behaves as before until it is known.
+   */
+  private isSphereless(now: number): boolean {
+    if (this.sphereless === null && this.shapeSource) {
+      if (this.shapeSince === null) this.shapeSince = now;
+      // A Setup that loads late still takes effect; past the wait limit the lookup is throttled.
+      if (now - this.shapeSince <= PLACEMENT_WAIT_LIMIT || now - this.shapeTriedAt >= SHAPE_RETRY_INTERVAL) {
+        this.shapeTriedAt = now;
+        const shape = this.shapeSource();
+        if (shape) {
+          this.sphereless = shape.spheres.length === 0;
+          if (this.sphereless && (!this.contact || !this.onWalkable || this.settle || this.slidePlane)) {
+            // (calcAcceleration zeroes omega on a grounded object, so an undisturbed one is left alone.)
+            // The object ran as a normal one until now: drop the airborne / sliding state its
+            // discarded motion left (the contact block no longer runs to restore it), or a
+            // later server position (contact) would never be applied.
+            this.contact = true;
+            this.onWalkable = true;
+            this.settle = null;
+            if (this.slidePlane) this.endSlide();
+            this.calcAcceleration();
+          }
+        }
+      }
+    }
+    return this.sphereless === true;
   }
 
   /** Resolve a pending enterWorld placement (see there). */
@@ -836,6 +880,10 @@ export class RemotePhysicsObject implements PositionHost {
     const oldX = this.pos.x, oldY = this.pos.y;
     const frame: SequenceFrame = { origin: { ...this.pos }, orientation: { ...this.orient } };
     combineFrame(frame, offset);
+    // The origin as the interpolation / sticky / sequence offsets left it: only the
+    // velocity quanta's contribution is dropped for a sphereless object.
+    const base = { ...frame.origin };
+    const keepOrigin = this.isSphereless(now);
     if (!hidden) {
       // CPhysicsObj::update_object's quanta: physics steps of at least
       // MIN_QUANTUM (1/30 s — shorter frames carry over), at most MAX_QUANTUM.
@@ -853,6 +901,11 @@ export class RemotePhysicsObject implements PositionHost {
         quantumMoved.y = frame.origin.y - by;
         quantumMoved.z = frame.origin.z - bz;
         quantumMoved.yaw = wrapAngle(yawOf(frame.orientation) - byaw);
+        if (keepOrigin) {
+          // No spheres: the velocity moved nothing (set_frame keeps the origin).
+          frame.origin = { ...base };
+          quantumMoved.x = 0; quantumMoved.y = 0; quantumMoved.z = 0;
+        }
       }
     }
     // BUG.remote-creature-obstacle-collision — UpdateObjectInternal @ 005156b0: a frame that moved
@@ -862,7 +915,7 @@ export class RemotePhysicsObject implements PositionHost {
     // (RemoteTransition.ts; a node it still cannot reach blips there, InterpolationManager.useTime).
     let transitGround: number | null = null;
     let transitOnTerrain = true;
-    if (!hidden && !interpolated && this.transition) {
+    if (!hidden && !interpolated && !keepOrigin && this.transition) {
       const mx = frame.origin.x - this.pos.x, my = frame.origin.y - this.pos.y;
       const want = Math.hypot(mx, my);
       if (want >= F_EPSILON) {
@@ -884,7 +937,10 @@ export class RemotePhysicsObject implements PositionHost {
       }
     }
     let outdoor = isOutdoorCell(this.cell);
-    if (this.contact) {
+    if (keepOrigin) {
+      // UpdateObjectInternal @ 005156b0 runs no transition for an object without
+      // spheres: no contact, walkable or landing state changes.
+    } else if (this.contact) {
       // The transition finds the body's cell from where it moved to
       // (CTransition::check_other_cells / find_cell_list): a creature
       // walking on its own MoveTo into the ramp under a statue is in the
