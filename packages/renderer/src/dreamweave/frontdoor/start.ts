@@ -3,15 +3,13 @@
  * (sign in or make one) and the game files. The DOM is built once; `update` patches it from the state, so typing,
  * focus and an open tooltip survive a progress tick.
  */
-import { START_COPY as C, TODO_COPY, fmtEta, fmtMb } from './copy.js';
+import { START_COPY as C } from './copy.js';
 import type { AccountFlow } from './accountFlow.js';
 import type { FilesFlow } from './filesFlow.js';
-import { ICONS, button, card, checkbox, h, message, progressBar, textField, tip } from './kit.js';
-import type { FileRole, FileRowState, FilesState, FrontDoorState } from './state.js';
+import { ICONS, button, card, checkbox, h, message, textField, tip } from './kit.js';
+import type { FrontDoorState } from './state.js';
+import { createFilesPanel } from './filesPanel.js';
 import type { ViewHandle } from './frontDoor.js';
-
-const ROW_LABEL: Record<FileRole, string> = { local: C.rowLanguage, cell: C.rowWorld, portal: C.rowArt };
-const ROW_TEXT: Record<FileRowState, string> = { done: C.rowDone, downloading: C.rowDownloading, waiting: C.rowWaiting, problem: '' };
 
 export interface StartDeps { doc: Document; account: AccountFlow; files: FilesFlow }
 
@@ -51,79 +49,8 @@ export function createStartView(d: StartDeps): ViewHandle {
   // -- files card --
   const files = card(doc, { step: '2', headingId: 'dwfd-files-h', heading: C.filesHeading, tip: tips[2] });
   grid.append(acct.section, files.section);
-  const filesHost = h(doc, 'div', 'dwfd-files');
-  files.body.append(filesHost);
-
-  let filesKind: FilesState['kind'] | null = null;
-  let patchFiles: (f: FilesState) => void = () => undefined;
-
-  function buildChoose(): (f: FilesState) => void {
-    const wrap = h(doc, 'div', 'dwfd-stack');
-    wrap.style.gap = '14px';
-    const dl = h(doc, 'div', 'dwfd-option');
-    dl.dataset.primary = '1';
-    const consent = checkbox(doc, C.consent, { topAligned: true, onChange: (c) => d.files.setConsent(c) });
-    consent.label.style.marginBottom = '14px';
-    const start = button(doc, C.startDownload, { disabled: true, onClick: () => { void d.files.startDownload(); } });
-    const err = h(doc, 'div');
-    dl.append(
-      h(doc, 'div', 'dwfd-option-head', h(doc, 'h3', '', C.downloadHeading), h(doc, 'span', 'dwfd-badge', C.recommended)),
-      h(doc, 'p', '', C.downloadText), consent.label, start);
-    const own = h(doc, 'div', 'dwfd-option');
-    const input = h(doc, 'input');
-    input.type = 'file'; input.multiple = true; input.accept = '.dat'; input.style.display = 'none';
-    input.addEventListener('change', () => { const f = [...(input.files ?? [])]; input.value = ''; if (f.length) void d.files.startLocal(f); });
-    const choose = button(doc, C.chooseFiles, { kind: 'secondary', onClick: () => { void d.files.chooseFiles(() => input.click()); } });
-    own.append(h(doc, 'h3', '', C.ownHeading), h(doc, 'p', '', C.ownText), input, choose);
-    wrap.append(dl, own, err);
-    filesHost.replaceChildren(wrap);
-    return (f) => {
-      if (f.kind !== 'choose') return;
-      if (consent.input.checked !== f.consent) consent.input.checked = f.consent;
-      start.disabled = !f.consent;
-      err.replaceChildren(...(f.error ? [message(doc, 'error', f.error)] : []));
-    };
-  }
-
-  function buildDownloading(): (f: FilesState) => void {
-    const wrap = h(doc, 'div', 'dwfd-stack');
-    wrap.style.gap = '16px';
-    const pct = h(doc, 'span', 'dwfd-pct');
-    const detail = h(doc, 'span', 'dwfd-progress-detail');
-    const bar = progressBar(doc, 0, C.filesProgressLabel);
-    const barFill = bar.firstElementChild as HTMLElement;
-    const list = h(doc, 'ul', 'dwfd-rows');
-    const cancel = button(doc, C.cancelDownload, { kind: 'ghost', onClick: () => { void d.files.cancel(); } });
-    wrap.append(h(doc, 'div', 'dwfd-progress-top', pct, detail), bar, list, message(doc, 'info', C.keepGoing), cancel);
-    filesHost.replaceChildren(wrap);
-    return (f) => {
-      if (f.kind !== 'downloading') return;
-      pct.textContent = `${f.pct}%`;
-      const eta = f.etaSeconds === null ? '' : ` · ${fmtEta(f.etaSeconds)}`;
-      detail.textContent = f.bytesTotal > 0 ? `${fmtMb(f.bytesDone)} of ${fmtMb(f.bytesTotal)} MB${eta}` : '';
-      bar.setAttribute('aria-valuenow', String(f.pct));
-      barFill.style.width = `${f.pct}%`;
-      list.replaceChildren(...f.rows.map((r) => {
-        const icon = r.state === 'done' ? ICONS.check(doc) : r.state === 'downloading' ? ICONS.spinner(doc) : r.state === 'problem' ? ICONS.warn(doc) : ICONS.pending(doc);
-        return h(doc, 'li', 'dwfd-row', icon, h(doc, 'span', '', ROW_LABEL[r.role]), h(doc, 'span', 'dwfd-row-state', r.state === 'problem' ? TODO_COPY.rowProblem : ROW_TEXT[r.state]));
-      }));
-    };
-  }
-
-  function buildReady(): (f: FilesState) => void {
-    const wrap = h(doc, 'div', 'dwfd-stack');
-    wrap.style.gap = '14px';
-    const warn = h(doc, 'div');
-    const reset = button(doc, C.useDifferent, { kind: 'ghost', onClick: () => d.files.reset() });
-    wrap.append(
-      h(doc, 'div', 'dwfd-ready', ICONS.check(doc, 28), h(doc, 'div', '', h(doc, 'div', 'dwfd-ready-title', C.filesReadyTitle), h(doc, 'div', 'dwfd-ready-body', C.filesReadyBody))),
-      warn, reset);
-    filesHost.replaceChildren(wrap);
-    return (f) => {
-      if (f.kind !== 'ready') return;
-      warn.replaceChildren(...(f.persistWarning ? [message(doc, 'info', TODO_COPY.persistRefused)] : []));
-    };
-  }
+  const filesPanel = createFilesPanel(doc, d.files);
+  files.body.append(filesPanel.el);
 
   // -- patching --
   const syncAccount = (s: FrontDoorState): void => {
@@ -148,13 +75,7 @@ export function createStartView(d: StartDeps): ViewHandle {
     const key = `${r.kind}|${nm}|${r.kind === 'error' ? r.message : ''}`;
     if (result.dataset.key !== key) { result.dataset.key = key; result.replaceChildren(...msgs); }
   };
-  const syncFiles = (s: FrontDoorState): void => {
-    if (s.files.kind !== filesKind) {
-      filesKind = s.files.kind;
-      patchFiles = s.files.kind === 'choose' ? buildChoose() : s.files.kind === 'downloading' ? buildDownloading() : buildReady();
-    }
-    patchFiles(s.files);
-  };
+  const syncFiles = (s: FrontDoorState): void => { filesPanel.update(s.files); };
 
   return {
     el: root,

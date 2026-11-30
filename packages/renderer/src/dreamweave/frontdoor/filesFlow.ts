@@ -10,7 +10,8 @@ import { DATS_LOCK_NAME } from '../files/pins.js';
 import { bootReadiness } from '../files/state.js';
 import type { GameFilesClient } from '../files/GameFilesClient.js';
 import type { AcquisitionProgress, AcquisitionResult, FileProgress, LocalImportResult } from '../files/types.js';
-import { TODO_COPY } from './copy.js';
+import { TODO_COPY, fill } from './copy.js';
+import { pickFromFolderList, pickGameFolder, type FolderPick } from './folderPicker.js';
 import type { FileRole, FileRow, FileRowState, FilesState, Store } from './state.js';
 
 /** What the controller needs from GameFilesClient (the real one satisfies it; tests pass a fake). */
@@ -20,6 +21,8 @@ export interface FilesFlowDeps {
   client: () => FilesClientLike;
   /** The browser's native picker; null = it has none (the view then opens its <input type=file>). */
   pick: () => Promise<File[] | null>;
+  /** The folder picker (folderPicker.ts); default = the browser's showDirectoryPicker. Test seam. */
+  pickFolder?: (o: { onScan(): void }) => Promise<FolderPick>;
   /** How often to re-read state.json while a 'busy' refusal shows (another tab holds the files). */
   busyPollMs?: number;
   /** Whether another tab still holds the files' lock: true/false, or null when the browser cannot say. */
@@ -108,6 +111,32 @@ export class FilesFlow {
     const files = await this.deps.pick().catch(() => null);
     if (files === null) fallback(); // no native picker
     else if (files.length) await this.startLocal(files); // [] = the player cancelled the picker
+  }
+
+  /** "Choose game folder": the native directory picker, or `fallback` (open the page's folder input) when there is none. */
+  async chooseFolder(fallback: () => void): Promise<void> {
+    if (this.busy) return;
+    const onScan = (): void => { const f = this.store.get().files; if (f.kind === 'choose') this.set({ ...f, error: null, scanning: true }); };
+    const r = await (this.deps.pickFolder ?? ((o) => pickGameFolder(globalThis, o)))({ onScan }).catch((): FolderPick => ({ kind: 'failed' }));
+    if (r.kind === 'unsupported') fallback();
+    else await this.folderPicked(r);
+  }
+
+  /** The folder input's file list (the fallback for browsers without a directory picker). */
+  async folderListed(list: readonly File[]): Promise<void> {
+    if (this.busy) return;
+    await this.folderPicked(pickFromFolderList(list));
+  }
+
+  private async folderPicked(r: FolderPick): Promise<void> {
+    if (r.kind === 'files') { await this.startLocal(r.files); return; }
+    const f = this.store.get().files;
+    if (f.kind !== 'choose') return;
+    const error = r.kind === 'missing' ? (r.truncated ? TODO_COPY.folderTooBig : fill(TODO_COPY.folderMissing, { names: r.missing.join(', ') }))
+      : r.kind === 'duplicate' ? fill(TODO_COPY.folderDuplicate, { name: r.name, folders: r.folders.join(', ') })
+        : r.kind === 'empty' ? TODO_COPY.folderEmpty
+          : r.kind === 'failed' ? TODO_COPY.folderFailed : f.error; // cancelled: nothing changes
+    this.set({ kind: 'choose', consent: f.consent, error });
   }
 
   async startLocal(files: File[]): Promise<void> {

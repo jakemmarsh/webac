@@ -18,7 +18,7 @@ export interface FileRow { role: FileRole; state: FileRowState }
 
 export type FilesState =
   /** Nothing fetched yet. `consent` is the ticked box; the download button needs it. `error` is the last failure to show. */
-  | { kind: 'choose'; consent: boolean; error: string | null }
+  | { kind: 'choose'; consent: boolean; error: string | null; scanning?: boolean }
   | { kind: 'downloading'; source: 'mega' | 'local'; pct: number; bytesDone: number; bytesTotal: number; etaSeconds: number | null; rows: FileRow[] }
   | { kind: 'ready'; persistWarning: boolean };
 
@@ -75,6 +75,8 @@ export interface FrontDoorState {
   session: Session | null;
   files: FilesState;
   play: PlayState | null;
+  /** The signed-in "Game files" screen is open over the current view (frontDoor.ts). Absent = closed. */
+  filesPanel?: boolean;
 }
 
 export function initialState(): FrontDoorState {

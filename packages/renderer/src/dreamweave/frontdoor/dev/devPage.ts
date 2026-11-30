@@ -26,7 +26,7 @@ const outcome: ListOutcome = acct === 'wrong' ? { kind: 'failed', reason: 'crede
 const door = createFrontDoor({
   clock: instantClock(), // fake services: the ACE release gate never waits here
   account: { server: 'dreamweave', bridgeUrl: 'ws://fake', list: async () => outcome, save: async () => undefined, getStored: async () => null, welcomeDelayMs: 3_600_000 },
-  files: { client: () => client as unknown as FilesClientLike, pick: async () => [] },
+  files: { client: () => client as unknown as FilesClientLike, pick: async () => [], pickFolder: params.get('folder') === 'missing' ? async () => ({ kind: 'missing' as const, missing: ['client_cell_1.dat'] }) : undefined },
 });
 
 const click = (sel: string): void => (document.querySelector(sel) as HTMLElement | null)?.click();
@@ -48,6 +48,7 @@ if (acct) {
   set('dwfd-pw', 'hunter2hunter2');
   document.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
 }
+if (params.get('folder') === 'missing') [...document.querySelectorAll<HTMLElement>('.dwfd-option button')].find((b) => b.textContent === 'Choose game folder')?.click();
 const tipName = params.get('tip');
 if (tipName) {
   const idx = { account: 0, remember: 1, files: 2 }[tipName] ?? 0;

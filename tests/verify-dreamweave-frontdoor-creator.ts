@@ -1484,3 +1484,19 @@ describe('round 2 review fixes', () => {
     expect(style.minHeight).toBe('44px');
   });
 });
+
+describe('the Game files screen over the real creator', () => {
+  it('typing a name, opening the Game files screen and coming Back keeps the same input node and its value', async () => {
+    const r = await creatorRig();
+    expect(r.door.state().view).toBe('creator');
+    typeName(r, 'Half Typed');
+    const input = one<HTMLInputElement>(r, '.dwfc-name-input');
+    one<HTMLButtonElement>(r, '[data-role="files-entry"]').click();
+    expect(r.doc.querySelector('.dwfd-files-screen')).not.toBeNull();
+    byText(r, '.dwfd-files-screen button', 'Back').click();
+    expect(r.doc.querySelector('.dwfd-files-screen')).toBeNull();
+    expect(one<HTMLInputElement>(r, '.dwfc-name-input')).toBe(input);
+    expect(input.value).toBe('Half Typed');
+    expect(r.door.state().view).toBe('creator');
+  });
+});

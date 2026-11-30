@@ -38,6 +38,8 @@ export interface SelectViewDeps {
   play(guid: number): void;
   /** Cancel a Play that is waiting for the game files. */
   cancelPlay(): void;
+  /** Open the Game files screen (the waiting line's link). Absent = no link. */
+  openFiles?: () => void;
   memory: SelectionMemory;
   now?: () => Date;
   /** The window whose size drives the fit rule (default: the document's). */
@@ -94,7 +96,7 @@ class SelectView {
   private bonusBox!: HTMLElement; private bonusValue!: HTMLElement;
   private chipEl!: HTMLElement; private emptyEl!: HTMLElement;
   private lastEl!: HTMLElement; private playBtn!: HTMLButtonElement;
-  private waitBox!: HTMLElement; private liveEl!: HTMLElement; private cancelBtn!: HTMLButtonElement;
+  private filesLink!: HTMLButtonElement; private waitBox!: HTMLElement; private liveEl!: HTMLElement; private cancelBtn!: HTMLButtonElement;
   private cardEls = new Map<number, HTMLButtonElement>();
 
   constructor(private readonly deps: SelectViewDeps, n: number) {
@@ -170,8 +172,16 @@ class SelectView {
     this.cancelBtn.type = 'button';
     this.cancelBtn.hidden = true;
     this.cancelBtn.addEventListener('click', () => deps.cancelPlay());
-    this.waitBox = h(d, 'div', 'dwfs-wait', this.liveEl, this.cancelBtn);
-    const foot = h(d, 'div', 'dwfs-foot', this.lastEl, h(d, 'div', 'dwfs-playbox', this.playBtn, this.waitBox));
+    // Waiting with the files neither downloading nor ready (nothing is on its way): a way to the Game files screen.
+    this.filesLink = h(d, 'button', 'dwfs-openfiles', C.openFiles);
+    this.filesLink.type = 'button';
+    this.filesLink.hidden = true;
+    this.filesLink.addEventListener('click', () => deps.openFiles?.());
+    this.waitBox = h(d, 'div', 'dwfs-wait', this.liveEl, this.cancelBtn, this.filesLink);
+    // The Play button and its wait line sit at the top of the character list (upper left), not under the doll.
+    const playBox = h(d, 'div', 'dwfs-playbox', this.playBtn, this.waitBox);
+    list.prepend(playBox);
+    const foot = h(d, 'div', 'dwfs-foot', this.lastEl);
     const stage = h(d, 'section', 'dwfs-stage', doll, foot);
     stage.setAttribute('aria-label', C.stageLabel);
 
@@ -361,6 +371,7 @@ class SelectView {
     this.playBtn.textContent = mine && play!.phase === 'handed' ? C.entering : fill(C.play, { name: c?.name ?? '' });
     this.liveEl.textContent = waiting ? C.waitingForFiles : '';
     this.cancelBtn.hidden = !waiting;
+    this.filesLink.hidden = !(waiting && !!this.deps.openFiles && this.state?.files.kind === 'choose');
     this.waitBox.dataset.active = waiting ? '1' : '0';
   }
 

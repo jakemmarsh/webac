@@ -4,7 +4,7 @@
  * look preview over `/chargen/v1/` (tools/frontdoor-preview-dev.vite.config.ts maps it from $DW_CHARGEN_SET_DIR).
  * Query: ?summaries=0 (an older server: names only), ?many=1 (a long list), ?full=1 (every slot taken), ?preview=0
  * (no doll), ?files=ready|choose (default ready), ?pick=<name> (select that card after a delay), ?play=1 (press Play),
- * ?probe=1 (write layout numbers into #probe). Not part of the shipped build (nothing imports it).
+ * ?panel=1 (open the Game files screen from the header), ?folder=missing (with it: press Choose game folder, answered as a folder lacking client_cell_1.dat), ?probe=1 (write layout numbers into #probe). Not part of the shipped build (nothing imports it).
  */
 import { createFrontDoor, instantClock } from '../frontDoor.js';
 import type { FilesClientLike } from '../filesFlow.js';
@@ -35,7 +35,7 @@ const door = createFrontDoor({
     server: 'dreamweave', bridgeUrl: 'ws://fake', welcomeDelayMs: 0, save: async () => undefined, getStored: async () => null,
     list: async () => ({ kind: 'listed' as const, accountName: 'lanternrunner', slotCount: params.get('full') === '1' ? characters.length : 11, characters, summaries: withSummaries ? { enabled: true, characters: sums } : null }),
   },
-  files: { client: () => client as unknown as FilesClientLike, pick: async () => [] },
+  files: { client: () => client as unknown as FilesClientLike, pick: async () => [], pickFolder: params.get('folder') === 'missing' ? async () => ({ kind: 'missing' as const, missing: ['client_cell_1.dat'] }) : undefined },
   creator: { loadCatalog: () => new Promise(() => undefined), create: async () => ({ kind: 'error' as const, message: 'dev page' }) },
   selectPreview: params.get('preview') === '0' ? undefined : (canvas) => createLookPreview(canvas, { baseUrl: '/' }),
   onPlay: (slot) => { const n = document.createElement('pre'); n.id = 'played'; n.textContent = `onPlay ${slot.guid} ${slot.name}`; document.body.append(n); },
@@ -54,6 +54,10 @@ const timer = setInterval(() => {
   clearInterval(timer);
   setTimeout(() => {
     if (pick) [...document.querySelectorAll<HTMLElement>('.dwfs-card')].find((c) => c.querySelector('.dwfs-card-name')?.textContent === pick)?.click();
+    if (params.get('panel') === '1') {
+      document.querySelector<HTMLElement>('[data-role="files-entry"]')?.click();
+      if (params.get('folder') === 'missing') [...document.querySelectorAll<HTMLElement>('.dwfd-files-screen .dwfd-option button')].find((b) => b.textContent === 'Choose game folder')?.click();
+    }
     if (params.get('play') === '1') document.querySelector<HTMLElement>('.dwfs-play')?.click();
   }, delay);
 }, 100);

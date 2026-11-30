@@ -11,11 +11,12 @@
  * See README.md in this folder.
  */
 import { fmtEta } from './copy.js';
-import { FRONT_DOOR_ROOT_ID, ICONS, header, h, installKit, type HeaderModel } from './kit.js';
+import { FRONT_DOOR_ROOT_ID, ICONS, createHeader, headerShape, h, installKit, type HeaderHandle, type HeaderModel } from './kit.js';
 import { createStore, initialState, type CharacterSlot, type FrontDoorState, type Session, type Store, type ViewId } from './state.js';
 import { AccountFlow, type AccountFlowDeps } from './accountFlow.js';
 import { FilesFlow, type FilesFlowDeps } from './filesFlow.js';
 import { createStartView } from './start.js';
+import { createFilesScreen, type FilesScreen } from './filesScreen.js';
 import { createSelectView, localSelectionMemory, type LookPreviewLike, type SelectionMemory } from './select/index.js';
 import { createCreatorView, type CreatorViewDeps } from './creator/creatorView.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
@@ -199,13 +200,15 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     creatorAvailable: !!deps.creator,
   });
   /** Sign out: queued sessions of the account that leaves are dropped (the epoch moves on). */
-  const signOut = (): void => { epoch++; pendingRefresh = null; account.signOut(); };
+  const signOut = (): void => { epoch++; pendingRefresh = null; account.signOut(); store.update((s) => (s.filesPanel ? { ...s, filesPanel: false } : s)); };
 
   const root = doc.createElement('div');
   root.id = FRONT_DOOR_ROOT_ID;
   root.style.zIndex = zLayer(FRONT_DOOR_Z);
   // The page is a form: keys typed into it must not reach the game's document-level hotkeys.
   for (const t of ['keydown', 'keyup', 'keypress'] as const) root.addEventListener(t, (e) => e.stopPropagation());
+  // Escape closes the Game files screen (after the stopPropagation above, which only keeps the key from the game).
+  root.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.defaultPrevented && store.get().filesPanel) { e.preventDefault(); closeFiles(true); } });
   const page = h(doc, 'div', 'dwfd-page');
   const waves = ICONS.waves(doc);
   const headerSlot = h(doc, 'div');
@@ -256,7 +259,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
 
   const factories: Record<ViewId, ViewFactory> = {
     start: () => createStartView({ doc, account, files }),
-    character: () => createSelectView({ doc, createPreview: deps.selectPreview, onCreate: deps.creator ? () => show('creator') : undefined, play, cancelPlay, memory }),
+    character: () => createSelectView({ doc, createPreview: deps.selectPreview, onCreate: deps.creator ? () => show('creator') : undefined, play, cancelPlay, openFiles, memory }),
     creator: () => deps.creator
       ? createCreatorView({
         ...deps.creator,
@@ -273,20 +276,31 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
         leave: () => show('character'),
         onBack: () => show('character'),
       })
-      : createSelectView({ doc, createPreview: deps.selectPreview, play, cancelPlay, memory }),
+      : createSelectView({ doc, createPreview: deps.selectPreview, play, cancelPlay, openFiles, memory }),
   };
   let handle: ViewHandle | null = null;
   let handleFor: ViewId | null = null;
   let headerKey = '';
+  let headerHandle: HeaderHandle | null = null;
+  const openFiles = (): void => { store.update((s) => (s.session && !s.filesPanel ? { ...s, filesPanel: true } : s)); };
+  /** Close the Game files screen; `refocus` puts the focus back on the header's "Game files" entry. */
+  function closeFiles(refocus: boolean): void {
+    store.update((s) => (s.filesPanel ? { ...s, filesPanel: false } : s));
+    if (refocus) { try { headerSlot.querySelector<HTMLElement>('[data-role="files-entry"]')?.focus(); } catch { /* detached */ } }
+  }
+  const toggleFiles = (): void => { if (store.get().filesPanel) closeFiles(false); else openFiles(); };
+  let screen: FilesScreen | null = null;
 
   const headerModel = (s: Readonly<FrontDoorState>): HeaderModel => {
     if (s.view === 'start') return { variant: 'start' };
     const f = s.files;
+    const signedIn = s.session && s.play?.phase !== 'handed' ? { account: s.session.username, onSignOut: signOut } : null;
     return {
       variant: 'app',
+      filesEntry: signedIn ? { open: !!s.filesPanel, onToggle: toggleFiles } : null,
       files: f.kind === 'downloading' ? { kind: 'downloading', pct: f.pct, etaText: f.etaSeconds === null ? null : fmtEta(f.etaSeconds) } : f.kind === 'ready' ? { kind: 'ready' } : { kind: 'idle' },
       // Not while the game is taking over (a sign-in from here would open a second session beside the engine's).
-      signedIn: s.session && s.play?.phase !== 'handed' ? { account: s.session.username, onSignOut: signOut } : null,
+      signedIn,
     };
   };
 
@@ -301,9 +315,17 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
       main.replaceChildren(handle.el);
     }
     handle!.update(s);
+    // The Game files screen sits over the current view, which stays mounted (hidden), so Back is exactly where they were.
+    const showScreen = !!s.filesPanel && s.view !== 'start' && !!s.session && s.play?.phase !== 'handed';
+    const opened = showScreen && !screen;
+    if (showScreen && !screen) screen = createFilesScreen(doc, files, () => closeFiles(true));
+    if (!showScreen && screen) { screen.el.remove(); screen = null; }
+    handle!.el.style.display = showScreen ? 'none' : '';
+    if (screen) { screen.update(s); if (screen.el.parentNode !== main) main.append(screen.el); }
+    if (opened) { try { screen!.el.focus(); } catch { /* detached */ } }
     const m = headerModel(s);
-    const key = JSON.stringify([m.variant, m.files, m.signedIn?.account ?? null]);
-    if (key !== headerKey) { headerKey = key; headerSlot.replaceChildren(header(doc, m)); }
+    const shape = headerShape(m);
+    if (shape !== headerKey || !headerHandle) { headerKey = shape; headerHandle = createHeader(doc, m); headerSlot.replaceChildren(headerHandle.el); } else headerHandle.patch(m);
   };
   const unsub = store.subscribe(render);
   try {
@@ -348,6 +370,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
       try { handle?.dispose?.(); } catch (e) { console.error('[DreamWeave] a front door view failed to dispose', e); }
       handle = null;
       handleFor = null;
+      screen = null;
       main.replaceChildren();
       root.style.display = 'none';
       setFrontDoorActive(false);
@@ -358,11 +381,13 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
       suspended = false;
       root.style.display = '';
       headerKey = '';
+      headerHandle = null;
       setFrontDoorActive(true);
       // One update, so the view is rebuilt once on the select screen with Play unlocked and the banner set.
       store.update((s) => ({
         ...s,
         play: null,
+        filesPanel: false,
         view: s.session ? 'character' : 'start',
         session: s.session ? { ...s.session, notice, noticeKind: notice === null ? 'info' : 'error' } : null,
       }));
