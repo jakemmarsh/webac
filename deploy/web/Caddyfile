@@ -12,6 +12,10 @@
 	@html path / /index.html /about/ /about/index.html /how-to-play-asherons-call/ /how-to-play-asherons-call/index.html /servers/ /servers/index.html /mac-linux/ /mac-linux/index.html /eras/ /eras/index.html
 	header @html Cache-Control "no-cache"
 	header /config.json Cache-Control "no-store"
+	# The chargen preview set (docs/chargen-set.md): packs and objects are named by content hash, the pointer is not.
+	header /chargen/v1/p/* Cache-Control "public, max-age=31536000, immutable"
+	header /chargen/v1/o/* Cache-Control "public, max-age=31536000, immutable"
+	header /chargen/v1/pointer.json Cache-Control "no-cache"
 	header /version.json Cache-Control "no-store"
 	header {
 		Content-Security-Policy "{$ACJS_CSP}"
