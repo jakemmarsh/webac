@@ -1424,14 +1424,27 @@ export class CameraController {
    * Release every held movement key (window blur: the keyups for keys held
    * while focus leaves are never delivered). Auto-run is a lock, not a held
    * key, so it survives.
+   *
+   * BUG.drag-swallows-key-release: the release is a key-up the browser never
+   * delivered, so it goes out as one: one movement event when any movement
+   * key was held and the player is its own (releaseKey's rule; under server
+   * control a key-up only leaves its list). Without it MovementSync, which
+   * sends on movement events, never told the server the turn had stopped.
+   * A plain left press in the world leaves its mouse entry in the
+   * SubstateList (mouseLeftButton), and a drag that started from it never
+   * delivers the mouseup; that entry moves nothing outside Use Mouse
+   * Turning's mouse-look, so on its own it sends nothing.
    */
   releaseAllKeys(): void {
+    const held = this.turnList.length > 0 || this.sidestepList.length > 0
+      || this.substateList.some((c) => c !== MOUSE_FORWARD || this.mouseTurningLook);
     this.forwardStopped = false;
     this.keys.clear();
     this.keyTranslations.clear();
     this.substateList.length = 0;
     this.turnList.length = 0;
     this.sidestepList.length = 0;
+    if (held && !this._controlledByServer) this.raiseMovementEvent('key_up');
   }
 
   /**

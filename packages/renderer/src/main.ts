@@ -248,6 +248,7 @@ import { installRetailFog } from './effects/RetailFog.js';
 import { BusyCount, ExamineAwait, InventoryRequestBusy, TeleportBusy } from './ui/BusyCount.js';
 import { WorldTargetModeController, isOneClickMode, oneClickPressRoute, swallowPress, fellowRowPress } from './input/WorldTargetMode.js';
 import { isKeyboardField, suppressPageContextMenu } from './input/BrowserDefaults.js';
+import { bindHeldInputRelease } from './input/HeldInputRelease.js';
 import { ACFontRenderer } from './ui/ACFontRenderer.js';
 import { AC_COLORS, type WorldDropSource, type ItemListDropTarget } from './ui/GameUI.js';
 import { placeInBackpackPendingIndex, itemListDropPendingIndex } from './inventory/PendingPackItem.js';
@@ -20762,7 +20763,10 @@ async function main() {
     if (!down) { releaseAction(id); return true; }
     return dispatchAction(id, 'mouse');
   };
-  window.addEventListener('blur', () => {
+  // Window blur, the page going hidden and the end of a native drag
+  // (BUG.drag-swallows-key-release, input/HeldInputRelease.ts): the keyups
+  // for keys held meanwhile were never delivered.
+  bindHeldInputRelease({ window, document }, () => {
     cameraController.releaseAllKeys();
     cameraController.stopHeldActions();
     cameraController.setMouseLook(false);
