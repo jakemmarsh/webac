@@ -1,7 +1,8 @@
 /**
  * DreamWeave character-select, step 2: character summaries (browser side, no UI).
  *
- * The contract is frozen in the ACE repo at Docs/WebClient/character-summaries-v1.md (WaffleACE#2419):
+ * The contract is in the ACE repo at Docs/WebClient/character-summaries-v1.md (WaffleACE#2419; look.held is an
+ * additive optional field, owner ruling 2026-11-30):
  *  - C2S 0x44570001, no body, sent in the AuthConnected state (after the CharacterList);
  *  - S2C 0x44570002: u32 version (1), u32 byteLength, then byteLength bytes of UTF-8 JSON, no padding.
  * ClientConnection already delivers every message it does not know as a generic 'message' event
@@ -21,6 +22,9 @@ export const SUMMARIES_VERSION = 1;
 const MAX_BYTES = 1 << 20;
 const MAX_CHARACTERS = 1000;
 const MAX_LIST = 255;
+/** look.held (additive to v1): at most this many held items, each appearance list at most HELD_MAX_LIST entries. */
+export const HELD_MAX_ITEMS = 4;
+export const HELD_MAX_LIST = 64;
 
 // -- wire types ------------------------------------------------------------
 
@@ -28,9 +32,20 @@ export interface OfflineBonus { enabled: boolean; /** FRACTIONAL: 1.0 = +100%. *
 export interface LookSubPalette { id: number; offset: number; length: number }
 export interface LookTextureChange { part: number; old: number; new: number }
 export interface LookAnimPart { part: number; model: number }
+/**
+ * One item in the character's hands (look.held, additive to contract v1): a weapon, shield, caster or held item, with
+ * where it hangs (`loc`, ParentLocation), how it is posed (`placement`, Placement) and its own appearance, in the same
+ * shapes and units as the look's own fields (sub-palette offset / length in WIRE bytes).
+ */
+export interface HeldItem {
+  loc: number; placement: number; setup: number; scale: number; palette: number;
+  sub_palettes: LookSubPalette[]; texture_changes: LookTextureChange[]; anim_parts: LookAnimPart[];
+}
 export interface CharacterLook {
   setup: number; motion: number; palette: number;
   sub_palettes: LookSubPalette[]; texture_changes: LookTextureChange[]; anim_parts: LookAnimPart[];
+  /** The held items; absent when the server sent none. A malformed list arrives as []. */
+  held?: HeldItem[];
 }
 export interface CharacterSummary {
   guid: number; name: string; level: number; heritage: number; gender: number;
@@ -64,13 +79,11 @@ const MAX_MULTIPLIER = 1e4;
 const MAX_UNIX = 8.64e12 / 1000; // the Date range, in seconds
 const isStrOrNull = (v: unknown): v is string | null => v === null || typeof v === 'string';
 
-function parseLook(v: unknown): CharacterLook | null | undefined {
-  if (v === null) return null;
-  if (!isObj(v)) return undefined;
-  const { setup, motion, palette, sub_palettes: sp, texture_changes: tc, anim_parts: ap } = v;
-  if (!isU32(setup) || !isU32(motion) || !isU32(palette)) return undefined;
+/** The three appearance lists of a look or a held item, each at most `max` entries; undefined when any is malformed. */
+function parseAppearanceLists(v: Record<string, unknown>, max: number): Pick<CharacterLook, 'sub_palettes' | 'texture_changes' | 'anim_parts'> | undefined {
+  const { sub_palettes: sp, texture_changes: tc, anim_parts: ap } = v;
   if (!Array.isArray(sp) || !Array.isArray(tc) || !Array.isArray(ap)) return undefined;
-  if (sp.length > MAX_LIST || tc.length > MAX_LIST || ap.length > MAX_LIST) return undefined;
+  if (sp.length > max || tc.length > max || ap.length > max) return undefined;
   const sub_palettes: LookSubPalette[] = [];
   for (const s of sp) {
     if (!isObj(s) || !isU32(s.id) || !isInt(s.offset) || !isInt(s.length)) return undefined;
@@ -86,7 +99,40 @@ function parseLook(v: unknown): CharacterLook | null | undefined {
     if (!isObj(a) || !isInt(a.part) || !isU32(a.model)) return undefined;
     anim_parts.push({ part: a.part, model: a.model });
   }
-  return { setup, motion, palette, sub_palettes, texture_changes, anim_parts };
+  return { sub_palettes, texture_changes, anim_parts };
+}
+
+/**
+ * look.held: absent stays absent (undefined); anything malformed (not an array, more than HELD_MAX_ITEMS, any bad entry,
+ * a list over HELD_MAX_LIST) is [] - it never voids the look or the summary.
+ */
+export function parseHeld(v: unknown): HeldItem[] | undefined {
+  if (v === undefined) return undefined;
+  if (!Array.isArray(v) || v.length > HELD_MAX_ITEMS) return [];
+  const out: HeldItem[] = [];
+  for (const e of v) {
+    if (!isObj(e)) return [];
+    const { loc, placement, setup, scale, palette } = e;
+    if (!isU32(loc) || !isU32(placement) || !isU32(setup) || !isU32(palette)) return [];
+    if (typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0) return [];
+    const lists = parseAppearanceLists(e, HELD_MAX_LIST);
+    if (!lists) return [];
+    out.push({ loc, placement, setup, scale, palette, ...lists });
+  }
+  return out;
+}
+
+function parseLook(v: unknown): CharacterLook | null | undefined {
+  if (v === null) return null;
+  if (!isObj(v)) return undefined;
+  const { setup, motion, palette } = v;
+  if (!isU32(setup) || !isU32(motion) || !isU32(palette)) return undefined;
+  const lists = parseAppearanceLists(v, MAX_LIST);
+  if (!lists) return undefined;
+  const look: CharacterLook = { setup, motion, palette, ...lists };
+  const held = parseHeld(v.held);
+  if (held !== undefined) look.held = held;
+  return look;
 }
 
 function parseCharacter(v: unknown): CharacterSummary | string {

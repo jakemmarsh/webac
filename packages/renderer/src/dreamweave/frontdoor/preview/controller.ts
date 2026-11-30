@@ -157,6 +157,8 @@ export class PreviewController {
     try {
       let prepared = await this.figures.prepareLook(look, owner, opts.useLocal === true, abort?.signal);
       if (!this.live(gen)) return;
+      // The held items stand apart from the body (figure.ts attachHeld).
+      let held = prepared.held ?? [];
       let built: BuiltFigure | null;
       try {
         const local = !!prepared.local?.length;
@@ -165,6 +167,8 @@ export class PreviewController {
       } catch (e) {
         // A local piece that decodes but does not build (a damaged or other-version file): the hosted figure.
         if (!prepared.local?.length) throw e;
+        // A local failure means the hosted figure, held items included (they come only from the player's files).
+        held = [];
         prepared = await this.figures.prepareLook(look, owner, false);
         if (!this.live(gen)) return;
         built = await this.buildWithRepair(gen, () => this.figures.buildLook(prepared.look), owner.heritage, owner.gender);
@@ -172,9 +176,12 @@ export class PreviewController {
       if (!this.live(gen) || !built) return;
       if (!built.group) { this.end(gen, { state: 'unavailable', reason: 'the look has no buildable setup' }); return; }
       const dropped = prepared.dropped + built.misses.length;
+      const objScale = sexObjScale(this.figures.sex(owner.heritage, owner.gender));
+      // Best effort, item by item, never a throw and never in `dropped`: an item that does not hang is simply not drawn.
+      const attached = held.length && this.figures.attachHeld ? this.figures.attachHeld(built.group, prepared.look.setup, held, objScale).filter((o) => o === 'attached').length : 0;
       // Live (checked above, nothing awaited since): the shown figure's later reads (its DefaultScript) follow its source.
-      this.figures.setShownLocal?.(!!prepared.local?.length);
-      this.present(gen, { group: built.group, heritage: owner.heritage, kind: 'look', setupId: prepared.look.setup, objScale: sexObjScale(this.figures.sex(owner.heritage, owner.gender)) }, dropped ? { state: 'partial', dropped } : { state: 'ready' });
+      this.figures.setShownLocal?.(!!prepared.local?.length || attached > 0);
+      this.present(gen, { group: built.group, heritage: owner.heritage, kind: 'look', setupId: prepared.look.setup, objScale }, dropped ? { state: 'partial', dropped } : { state: 'ready' });
     } catch (e) {
       this.end(gen, { state: 'unavailable', reason: errText(e) });
     }
