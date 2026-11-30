@@ -141,6 +141,7 @@ import { PingLatencyTracker } from './network/PingLatencyTracker.js';
 import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { automationAllowed, isDreamWeave, setEdition } from './dreamweave/edition.js';
+import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsTargetModeProbe } from './dreamweave/tips/index.js';
 import { connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { HANDOFF_COPY, frontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor } from './dreamweave/frontdoor/handoff.js';
@@ -4307,6 +4308,9 @@ async function main() {
   // GAP.84 — armed Examine/Use world-target mode; see WorldTargetMode.ts.
   // BUG.ac1999-use-examine-one-click — 1999's use / examine follow its one-click rule too (EraClientRules.oneClickTargetModes).
   const worldTargetModeController = new WorldTargetModeController(eraRules.oneClickTargetModes);
+  if (isDreamWeave()) setTipsTargetModeProbe(() => worldTargetModeController.current !== 'none');
+  /** DreamWeave tips: PlayerDescription has set playerState.level (it starts at 1), so a Level update's old value is real. */
+  let playerDescLevelKnown = false;
   /** BUG.ac1999-fellow-recruit-silent — the last recruit / swear sent, for the era's refusal lines. */
   const socialRefusalMemo = eraRules.socialRefusalLines ? new SocialRefusalMemo(eraRules.socialRefusalLines) : null;
   /**
@@ -5814,6 +5818,7 @@ async function main() {
       const transition = deathTransition(playerDead, playerState.isDead);
       if (transition === 'died') {
         playerDead = true;
+        if (isDreamWeave()) tipsNotify({ type: 'died' });
         console.log('[AC] Player died (ACE mode) — server will handle respawn');
         // Stop steering the character — state only. DECOMP.death-anim-restarts:
         // the death ANIMATION is the server's Dead UpdateMotion alone (ACE
@@ -5853,6 +5858,7 @@ async function main() {
       } else if (transition === 'revived') {
         // Server restored our health — we're alive again
         playerDead = false;
+        if (isDreamWeave()) tipsNotify({ type: 'revived' });
         animController?.revive();
         console.log('[AC] Player revived (ACE mode) — server restored health');
         raiseClientNotice(gameUI, CN.restoredToLife);
@@ -6202,6 +6208,7 @@ async function main() {
     gameLoop.start();
     gameStarted = true;
     frontDoorHandoff.worldEntered(); // DreamWeave front door: its "Entering Dereth..." goes; the world is shown
+    if (isDreamWeave()) tipsNotify({ type: 'worldEntered' });
     returnHideBanner(); // DreamWeave F5: the claim banner is for the launcher and character select
     preworldReporter?.enteredWorld();
     // SWEEP1999.commands (HC-11) — the 1999 client prints its version string as the first chat
@@ -6634,6 +6641,9 @@ async function main() {
    * Idempotent; safe to call when nothing is up.
    */
   function teardownWorldState(): void {
+    // DreamWeave tips: the next session's level comes from its own PlayerDescription (sent BEFORE PlayerCreate), so the
+    // flag is cleared where a session ends, not where one starts.
+    playerDescLevelKnown = false;
     // RELEASE.first-minute — every way out of the world comes through here; the call sites
     // name the exit first, so this only closes a session none of them named.
     worldReporter?.left('disconnected');
@@ -10391,12 +10401,14 @@ async function main() {
           // addItem with the wire guid as forceId upserts — on an
           // ObjectUpdate this refreshes the existing entry's name/icon/
           // appearance in place (the retail destroy-and-recreate semantic).
+          const heldBefore = !!playerState.inventory.getItem(data.guid); // DreamWeave tips: a re-sent create of a held item is not a new one
           playerState.inventory.addItem(buildInventoryEntry(data), data.guid);
           // webac#29 — ACCObjectMaint::SetWeenieDesc @ 00557a20 (1999: 0x004df510): a contained
           // create keeps its place in its container's list, or goes first when not listed. An
           // AC1999 / GDLE give reaches the receiver as this create alone (the server inserts at
           // slot 0); pre-fix it fell to the end of the pack until a relog put it first.
           if (!isUpdate) {
+            if (isDreamWeave() && !heldBefore && !loginCompleteOutstanding && (data.containerId === aceCharGuid || sidePackGuids.includes(data.containerId ?? 0))) tipsNotify({ type: 'itemReceived' });
             const placed = applyContainOnCreate(playerState.inventory, data);
             if (placed.changed && placed.packs && aceCharGuid !== null && data.containerId === aceCharGuid && sidePackGuids.length > 2) {
               packPlacement = playerState.inventory.containerOrder(aceCharGuid, true);
@@ -10600,6 +10612,7 @@ async function main() {
     const handleInventoryPut = (data: { itemGuid: number; containerGuid: number; slot: number; itemType: number }): void => {
       // CORE.17.k.c.a — 0x0022 ServerSaysContainID → ServerSaysMoveItem @ 0058dbb0 clears the pending request for this object.
       inventoryRequests.respond(data.itemGuid);
+      if (isDreamWeave() && !loginCompleteOutstanding && aceCharGuid !== null && (data.containerGuid === aceCharGuid || sidePackGuids.includes(data.containerGuid)) && !playerState.inventory.getItem(data.itemGuid)) tipsNotify({ type: 'itemReceived' });
       // ServerSaysMoveItem also clears ACCWeenieObject::waiting (RECON.inventory-grid-dat-cells.b).
       gameUI.itemRequestAnswered(data.itemGuid);
       // RecvNotice_ServerSaysMoveItem @ 00563260: the container we are viewing moved → SetGroundObject(0, true).
@@ -11326,7 +11339,7 @@ async function main() {
             for (let i = 0; i < intCount && pos + 8 <= data.rawPayload.byteLength; i++) {
               const key = view.getUint32(pos, true);
               const val = view.getInt32(pos + 4, true);
-              if (key === PropertyInt.Level) playerState.level = val;
+              if (key === PropertyInt.Level) { playerState.level = val; playerDescLevelKnown = true; }
               if (key === PropertyInt.Gender) playerState.gender = val;
               if (key === PropertyInt.HeritageGroup) playerState.heritage = val;
               if (key === PropertyInt.AvailableSkillCredits) playerState.xp.setSkillCredits(val, val);
@@ -11353,6 +11366,7 @@ async function main() {
         // Set name and level
         playerState.name = desc.name;
         playerState.level = desc.level;
+        playerDescLevelKnown = true;
         playerState.totalXp = desc.totalExperience;
         playerState.availableXp = desc.availableExperience;
 
@@ -11918,6 +11932,7 @@ async function main() {
         if (data.key === PropertyInt.Level) {
           const oldLevel = playerState.level;
           playerState.level = val;
+          if (isDreamWeave()) tipsNotifyLevel(playerDescLevelKnown, oldLevel, val);
           // FAITHFUL.508 — No local "You are now level X!" echo here.
           // ACE Player_Xp.cs:310-345 emits the canonical level-up
           // SystemChat alongside the PropertyInt(Level) update:
@@ -12069,6 +12084,7 @@ async function main() {
           serverCombatMode = serverModeOf(serverMode);
           unconfirmedCombatMode.serverMode();
           combatController.setCombatMode(serverMode);
+          if (isDreamWeave()) tipsNotify({ type: 'combatMode', mode: serverMode });
           gameUI.hudState.combatMode = serverMode;
           updateWorldCursor(); // GAP.84
           // Melee / missile: the server's movement style sets the stance (onLocalPlayerStyle).

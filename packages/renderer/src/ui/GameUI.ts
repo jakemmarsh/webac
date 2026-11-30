@@ -65,7 +65,8 @@ import { attachVTankFileDrop, guardPageFileDrops, pickVTankFiles } from './autom
 import { renderVvsText, vvsFieldStyle, VVS_COLORS, VVS_TAB_PX } from './automation/vvsText.js';
 import { renderUbMainWindow, UB_MAIN_SIZE, type UbMainSource } from './automation/UbMainWindow.js';
 import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js';
-import { automationAllowed, brandText } from '../dreamweave/edition.js';
+import { automationAllowed, brandText, isDreamWeave } from '../dreamweave/edition.js';
+import { notify as tipsNotify, resetTips, setTipsEnabled, tipsEnabled, TIPS_OPTION_KEY, TIPS_OPTION_LABEL, TIPS_RESET_LABEL } from '../dreamweave/tips/index.js';
 import { DECAL_PLUGINS_LABEL, DECAL_PLUGINS_OPTION_KEY, readDecalPlugins, writeDecalPlugins } from './automation/DecalPlugins.js';
 import { eraCharacterPageDefaults, readEraOptionValues, writeEraOptionValues, type OptionsEra } from './EraOptionPrefs.js';
 import { UB_ICON_PNG } from './automation/ubIcon.js';
@@ -14551,6 +14552,7 @@ export class GameUI {
   private sendTypedChat(msg: string, sourceWindowId: number): void {
     this.commandSourceWindow = sourceWindowId;
     this.callbacks.onChatSend?.(msg);
+    if (isDreamWeave()) tipsNotify({ type: 'chatSent' });
   }
 
   /**
@@ -14739,6 +14741,7 @@ export class GameUI {
         : null;
     }
     const cur = this.panelsSlot.current;
+    if (isDreamWeave()) tipsNotify({ type: 'panel', key: panel.key, show: show && cur?.key === panel.key });
     const shown: Record<string, boolean> = {
       inventory: this.inventoryVisible,
       character: this.charPanelVisible,
@@ -30059,6 +30062,12 @@ export class GameUI {
         this.optionsSettings[DECAL_PLUGINS_OPTION_KEY] = this.decalPluginsOn;
         this.addToggleRow(content, DECAL_PLUGINS_LABEL, DECAL_PLUGINS_OPTION_KEY, () => this.applyDecalPlugins());
       }
+      // DreamWeave tutorial tips: not retail rows. The switch is kept in the tips store (dreamweave/tips/store.ts), not here.
+      if (isDreamWeave()) {
+        this.optionsSettings[TIPS_OPTION_KEY] = tipsEnabled();
+        this.addToggleRow(content, TIPS_OPTION_LABEL, TIPS_OPTION_KEY, (on) => setTipsEnabled(on));
+        this.addActionRow(content, TIPS_RESET_LABEL, () => resetTips());
+      }
       content.appendChild(this.buildOptionsSeparator()); // InitOptions' closing AddSeperator
     }
     body.appendChild(content);
@@ -30653,6 +30662,22 @@ export class GameUI {
     container.appendChild(row);
   }
 
+  /** DreamWeave tutorial tips: a click-to-run row (no bullet), laid out like a toggle row so its text lines up with theirs. */
+  private addActionRow(container: HTMLElement, label: string, run: () => void): void {
+    const row = document.createElement('div');
+    row.className = 'option-action-row';
+    Object.assign(row.style, {
+      position: 'relative', display: 'flex', alignItems: 'center', boxSizing: 'border-box',
+      width: '272px', maxWidth: '100%', height: '20px', padding: '0 0 0 24px', flexShrink: '0', cursor: 'pointer',
+    });
+    row.appendChild(this.renderACText(
+      label, argbToCssHex(OPTIONS_TEXT_STYLES.label.colorArgb), 1, undefined,
+      this.loadFontRenderer(OPTIONS_TEXT_STYLES.label.font),
+    ));
+    row.addEventListener('click', () => { run(); this.renderOptionsPanel(); });
+    container.appendChild(row);
+  }
+
   /**
    * VISUAL3.66/.67 — retail options section header: bright-gold label sitting
    * on the DAT gold divider rule, matching options-config.jpg / options-
@@ -30799,7 +30824,7 @@ export class GameUI {
   saveOptionsSettings(): void {
     try {
       // Enable Decal Plugins is kept per era (automation/DecalPlugins.ts), not in this every-era blob.
-      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, ...shared } = this.optionsSettings;
+      const { [DECAL_PLUGINS_OPTION_KEY]: _perEra, [TIPS_OPTION_KEY]: _tips, ...shared } = this.optionsSettings;
       // BUG.ac1999-environment-detail-default — so are the era-defaulted keys (ui/EraOptionPrefs.ts):
       // the blob keeps only what an earlier build wrote for them, for an era not yet visited. A page
       // that never learned its era (tools, a GameUI before setOptionsEra) keeps them here as before.
@@ -32520,6 +32545,7 @@ export class GameUI {
     // is closed (gmEnvPanelUI::RecvNotice_SetPanelVisibility @ 004cc760).
     this.transactionDock.show('vendor', () => this.hideVendorWindow());
     this.renderVendorPanel();
+    if (isDreamWeave()) tipsNotify({ type: 'vendorOpened' });
   }
 
   hideVendorWindow(): void {

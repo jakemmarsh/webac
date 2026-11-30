@@ -23,6 +23,7 @@ import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import { setFrontDoorActive } from '../return/wiring.js';
 import { ACE_RELEASE_MS } from './handoff.js';
 import { CREATOR_COPY } from '../onboarding/copy.js';
+import { notify as notifyTips } from '../tips/index.js';
 
 /** A door session that has not ended after this long is given up (the queue moves on; the caller gets an error). */
 export const SESSION_WATCHDOG_MS = 180_000;
@@ -412,6 +413,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
       setFrontDoorActive(false);
     },
     resume({ notice, engineEnded }) {
+      notifyTips({ type: 'worldLeft' }); // tutorial tips: the card and the in-memory queue go; what was seen stays
       // The engine's session just ended (logout, Exit Game, a failed enter): the next door session waits it out too.
       if (engineEnded) lastSessionEndedAt = Math.max(lastSessionEndedAt, clock.now());
       suspended = false;
