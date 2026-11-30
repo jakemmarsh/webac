@@ -71,6 +71,19 @@
  * the streamer's budgeted frames, instead of all at once on the first turn
  * that reveals it. Textures are not pre-uploaded during play: that is a
  * synchronous upload either way.
+ *
+ * PERF.p1-warm-misses (KHR path): once the cover warm has started, covered
+ * frames look for drawables the warm has not compiled - an object that
+ * arrived after its traversal (a creature's CreateObject), or a new material
+ * on an old one (setCellLighting's cellobject clone, a part's own copy) - and
+ * compileAsync just those, even while the scene's own compileAsync is still
+ * pending: the subtrees noteAdded reported every frame, the whole scene at
+ * most every QUIET_MS. The faded variants (variantFor) are compiled here too,
+ * as the sliced path does, in batches; their textures upload under
+ * WARM_SLICE_BUDGET_MS a frame (the tunnel draws from the same thread). Measured at a 4x CPU throttle (2026-11-30): the scene
+ * compileAsync alone took ~1.4 s, every program created after it was a late
+ * part_16 material (warmed false), and in one run the cover lifted before it
+ * resolved, so no re-warm ran and the world's first draws compiled them.
  */
 import * as THREE from 'three';
 
@@ -90,6 +103,8 @@ export interface WarmupRenderer {
   readonly extensions: { has(name: string): boolean };
   /** three.js's live programs (renderer.info.programs); getUniforms() waits for a program's link and reads it. */
   readonly info: { programs: ReadonlyArray<WarmupProgram> | null };
+  /** The WebGL context (three.js WebGLRenderer.getContext); absent in fakes. */
+  getContext?(): { isContextLost?(): boolean } | null;
 }
 
 /** The part of a three.js WebGLProgram the sliced warm uses. */
@@ -171,6 +186,12 @@ class WarmBatchRoot extends THREE.Object3D {
     for (const o of this.items) callback(o);
   }
   override traverseVisible(_callback: (object: THREE.Object3D) => unknown): void { /* no lights of its own */ }
+}
+
+/** The page is hidden (a background tab): timers are clamped there. False outside a browser. */
+function documentHidden(): boolean {
+  const d = (globalThis as { document?: { visibilityState?: string } }).document;
+  return d !== undefined && d.visibilityState !== undefined && d.visibilityState !== 'visible';
 }
 
 /** What renderer.compile prepares a program for: a mesh, points, line or sprite with a material. */
@@ -372,7 +393,33 @@ export class RendererWarmup {
     coverWarms: 0, sweepRenders: 0, texturesInitialized: 0, playCompiles: 0, playUploadRenders: 0, precompiles: 0,
     /** Sliced warms (no KHR_parallel_shader_compile): frames run, compile batches, programs linked, longest frame (ms). */
     sliceSteps: 0, slicedBatches: 0, slicedLinks: 0, sliceMaxStepMs: 0, sliceRefreshes: 0, uploadKindsLinked: 0, variantsCompiled: 0,
+    /** KHR path: covered-frame compiles of drawables the cover warm had not compiled yet, and their object count. */
+    catchUpCompiles: 0, catchUpObjects: 0,
+    /** KHR path: whole-scene catch-up scans, variant batches, compileAsync calls that threw. */
+    catchUpScans: 0, variantBatches: 0, compileErrors: 0,
   };
+  /** KHR path: drawables some warm has handed to compile (catch-up compiles the rest). */
+  private readonly seenDrawables = new WeakSet<THREE.Object3D>();
+  /** KHR path: when the last whole-scene catch-up scan ran. */
+  private catchUpMs = -Infinity;
+  private readonly catchUpRoot = new WarmBatchRoot();
+  /** KHR path: textures the catch-up found, uploaded under WARM_SLICE_BUDGET_MS a frame. */
+  private readonly pendingTextures: THREE.Texture[] = [];
+  private readonly texturesQueued = new WeakSet<THREE.Texture>();
+  /** KHR path: catch-up / variant compileAsyncs not settled yet (this cover only). */
+  private asyncPending = 0;
+  /** Bumped when a cover drops: a compileAsync of an earlier cover settles into nothing. */
+  private coverEpoch = 0;
+  /**
+   * KHR path: an arrival (requestWarm) whose warm the tunnel waits for
+   * (tunnelHold), until a cover warm started after it has compiled and swept
+   * and the catch-up compiles have settled. Cleared when the cover drops.
+   */
+  private arrivalOwed = false;
+  /** The generation of the cover warm the arrival waits on (-1: none started yet). */
+  private arrivalGen = -1;
+  /** That warm's sweep has run all its passes. */
+  private arrivalSwept = false;
   /** The running sliced cover warm (no KHR_parallel_shader_compile). */
   private coverJob: SlicedWarmJob | null = null;
   /** The content version the sliced cover warm last swept (null: not yet, or an arrival asked for another). */
@@ -386,7 +433,12 @@ export class RendererWarmup {
    * (RendererWarmupOptions.variantFor) of the materials it compiled.
    */
   private readonly pendingExtras: Array<{ upload: THREE.Object3D } | { object: THREE.Object3D; material: THREE.Material; variant: THREE.Material }> = [];
+  /** Base materials whose variant is queued (only once variantFor returned one). */
   private readonly variantQueued = new WeakSet<THREE.Material>();
+  /** startCoverWarm's compileAsync threw once already (warned). */
+  private warnedCompileError = false;
+  /** KHR path: variant units in the next batch, sized from the last batch's ms per unit to WARM_SLICE_BUDGET_MS. */
+  private variantBatchSize = 8;
   private readonly uploadBatch = new WarmBatchRoot();
   /** Materials a warm compiled (any path): CompileTrace tells late arrivals from changed keys with it. */
   private readonly everCompiled = new WeakSet<THREE.Material>();
@@ -438,6 +490,9 @@ export class RendererWarmup {
    * world program to the tunnel fade-out's first world draw.
    */
   requestWarm(): void {
+    this.arrivalOwed = true;
+    this.arrivalGen = -1;
+    this.arrivalSwept = false;
     this.dirty = true;
     this.warmedThisCover = false;
     this.coverSinceMs = null;
@@ -466,6 +521,59 @@ export class RendererWarmup {
   /** True while a sliced cover warm (no KHR_parallel_shader_compile) still has programs to compile. */
   get slicing(): boolean { return this.phase === 'slicing'; }
 
+  /**
+   * PERF.p1-warm-misses - the portal-space tunnel's CONTINUE waits while this
+   * is true (main.ts portalTunnelHold -> GameUI.teleportTick ->
+   * TeleportAnimation.update, capped there by TELEPORT_ANIM_WARM_HOLD_MAX_TIME,
+   * never for a logoff). Without KHR_parallel_shader_compile: `slicing`. With
+   * it: an arrival's warm under the cover has not yet compiled the scene AND
+   * run its sweep, or a catch-up / variant compileAsync is still linking. At a
+   * 4x CPU throttle the cover lifted while the scene compile was still pending
+   * (sweepRenders 0) and the world's first draws compiled what the warm had
+   * not. False once that is done (later streaming does not re-arm it), when
+   * nothing asked for a warm, when uncovered, when the context is lost, and
+   * while the tab is hidden: there compileAsync's setTimeout polls are clamped
+   * (about 1 s, far longer after minutes hidden), so the hold would run to
+   * the cap and delay LoginComplete with nobody watching. A tab shown again
+   * mid-hold holds again until the warm is done or the cap (still counted
+   * from the start of CONTINUE).
+   */
+  get tunnelHold(): boolean {
+    if (this.slicing) return true;
+    if (!this.arrivalOwed || !this.parallelCompile || this.contextLost() || documentHidden()) return false;
+    // Done is declared only by tick (latchArrivalIfDone), after a whole-scene scan.
+    return this.opts.isCovered();
+  }
+
+  /**
+   * The arrival's cover warm compiled and swept, nothing it started is still
+   * linking, and no faded variant is still queued (the player's own faded
+   * copy reached a visible frame at 4x). Catch-up textures drain best-effort.
+   */
+  private arrivalWarmDone(): boolean {
+    return this.arrivalSwept && this.asyncPending === 0 && this.pendingExtras.length === 0;
+  }
+
+  /**
+   * Clear the arrival's hold once its warm is done - after one whole-scene
+   * scan first: server objects reach the scene without noteAdded, so a
+   * creature created since the last QUIET_MS scan is compiled (and holds)
+   * instead of meeting the world's first draw. Later streaming does not
+   * re-arm it.
+   */
+  private latchArrivalIfDone(nowMs: number): void {
+    if (!this.arrivalOwed || !this.arrivalWarmDone()) return;
+    if (this.parallelCompile && this.warmedThisCover) {
+      this.catchUpMs = -Infinity;
+      this.catchUpCover(nowMs);
+    }
+    if (this.arrivalWarmDone()) this.arrivalOwed = false;
+  }
+
+  private contextLost(): boolean {
+    try { return this.renderer.getContext?.()?.isContextLost?.() === true; } catch { return false; }
+  }
+
   /** The warm's phase, for diagnostics (CompileTrace). */
   get phaseName(): string { return this.phase; }
 
@@ -486,6 +594,12 @@ export class RendererWarmup {
         this.dirty = true; // finish it under the next cover
       }
       this.coverJob = null;
+      if (this.coverSinceMs !== null) {
+        this.coverEpoch++;
+        this.asyncPending = 0;
+        this.arrivalOwed = false;
+        this.pendingTextures.length = 0; // a texture left over is uploaded by its first draw, as before
+      }
       this.coverSinceMs = null;
       this.warmedThisCover = false;
       this.runPrecompiles();
@@ -493,13 +607,24 @@ export class RendererWarmup {
       return;
     }
 
-    // Under the cover a full warm subsumes per-subtree compiles.
-    this.pendingAdded.length = 0;
     this.precompileJob = null;
     if (this.coverSinceMs === null) this.coverSinceMs = nowMs;
 
+    this.latchArrivalIfDone(nowMs);
+    if (this.parallelCompile && this.warmedThisCover) {
+      // The cover warm has traversed the scene: compile what came after it.
+      const start = this.clock();
+      this.catchUpCover(nowMs);
+      if (this.pendingExtras.length > 0) this.stepVariantsAsync();
+      this.drainTextures(start);
+    } else {
+      // Under the cover a full warm subsumes per-subtree compiles.
+      this.pendingAdded.length = 0;
+    }
+
     if (this.phase === 'sweeping') {
       this.renderSweepPass();
+      this.latchArrivalIfDone(nowMs); // the arrival's last pass: done this frame if nothing else is owed
       return;
     }
     if (!this.parallelCompile) {
@@ -513,18 +638,23 @@ export class RendererWarmup {
     const quiet = nowMs - this.lastVersionChangeMs >= QUIET_MS;
     const waitedOut = !this.warmedThisCover && nowMs - this.coverSinceMs >= MAX_WAIT_MS;
     if (!quiet && !waitedOut) return;
-    this.startCoverWarm(version);
+    this.startCoverWarm(version, nowMs);
   }
 
-  private startCoverWarm(version: number): void {
+  private startCoverWarm(version: number, nowMs: number): void {
     this.dirty = false;
     this.warmedThisCover = true;
     this.warmedVersion = version;
     this.stats.coverWarms++;
     const gen = ++this.generation;
+    if (this.arrivalOwed && !this.arrivalSwept) this.arrivalGen = gen;
 
     // 1. Textures — uploaded now rather than on first draw.
-    this.initTextures(this.scene);
+    const drawables: THREE.Object3D[] = [];
+    this.initTextures(this.scene, drawables);
+    // The faded variants (variantFor) of what the scene draws, compiled over the next covered frames.
+    this.queueVariants(drawables);
+    this.catchUpMs = nowMs; // the traversal just made is the first whole-scene scan
 
     // 2. Programs — compiled against the canvas (render target null), since
     // the program cache key depends on the target's colour space / tone mapping.
@@ -534,6 +664,16 @@ export class RendererWarmup {
     let compiled: Promise<unknown>;
     try {
       compiled = this.renderer.compileAsync(this.scene, this.camera);
+    } catch (err) {
+      // A synchronous throw (a lost context mid-compile): this warm is over, never stuck in 'compiling'.
+      this.stats.compileErrors++;
+      if (!this.warnedCompileError) {
+        this.warnedCompileError = true;
+        console.warn(`[RendererWarmup] cover warm compileAsync threw: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      this.phase = 'idle';
+      if (this.arrivalGen === gen) this.arrivalSwept = true;
+      return;
     } finally {
       this.renderer.setRenderTarget(prevTarget);
     }
@@ -668,12 +808,15 @@ export class RendererWarmup {
     const variantFor = this.opts.variantFor;
     if (!variantFor) return;
     for (const o of objects) {
+      // A material is queued once, by the first object that has a variant
+      // for it (a static prop sharing it has none).
       for (const material of materialsOf(o)) {
         if (this.variantQueued.has(material)) continue;
-        this.variantQueued.add(material);
         let variant: THREE.Material | null = null;
         try { variant = variantFor(o, material); } catch { variant = null; }
-        if (variant) this.pendingExtras.push({ object: o, material, variant });
+        if (!variant) continue;
+        this.variantQueued.add(material);
+        this.pendingExtras.push({ object: o, material, variant });
       }
     }
   }
@@ -705,12 +848,137 @@ export class RendererWarmup {
     this.stats.sliceMaxStepMs = Math.max(this.stats.sliceMaxStepMs, this.clock() - t0);
   }
 
+  /**
+   * KHR path, covered: compileAsync (against the scene's lights, for the
+   * canvas) the drawables no warm has compiled - objects added since the
+   * cover warm's traversal, or carrying a material it never saw - and queue
+   * their faded variants and textures. Scans the subtrees noteAdded reported
+   * (landblock streaming) every frame, and the whole scene at most every
+   * QUIET_MS (server objects and material swaps do not come through noteAdded).
+   */
+  private catchUpCover(nowMs: number): void {
+    const fresh: THREE.Object3D[] = [];
+    const textures = new Set<THREE.Texture>();
+    const visit = (o: THREE.Object3D): void => {
+      if (!isDrawable(o)) return;
+      const mats = materialsOf(o);
+      let unseen = !this.seenDrawables.has(o);
+      for (const m of mats) if (!this.everCompiled.has(m)) unseen = true;
+      if (!unseen) return;
+      this.seenDrawables.add(o);
+      fresh.push(o);
+      for (const m of mats) { collectMaterialTextures(m, textures); this.everCompiled.add(m); }
+    };
+    if (nowMs - this.catchUpMs >= QUIET_MS) {
+      this.catchUpMs = nowMs;
+      this.stats.catchUpScans++;
+      this.pendingAdded.length = 0;
+      this.scene.traverse(visit);
+    } else {
+      for (const o of this.pendingAdded.splice(0)) if (attachedTo(o, this.scene)) o.traverse(visit);
+    }
+    if (fresh.length === 0) return;
+    for (const t of textures) {
+      if (t.image == null || this.texturesQueued.has(t)) continue;
+      this.texturesQueued.add(t);
+      this.pendingTextures.push(t);
+    }
+    this.queueVariants(fresh);
+    const r = this.renderer;
+    const prevTarget = r.getRenderTarget();
+    this.catchUpRoot.items = fresh;
+    try {
+      r.setRenderTarget(null);
+      this.trackAsync(r.compileAsync(this.catchUpRoot, this.camera, this.scene));
+    } catch {
+      this.stats.compileErrors++; // best-effort: the first draw compiles them, as before
+    } finally {
+      this.catchUpRoot.items = [];
+      r.setRenderTarget(prevTarget);
+    }
+    this.stats.catchUpCompiles++;
+    this.stats.catchUpObjects += fresh.length;
+  }
+
+  /**
+   * KHR path: the queued faded variants (variantFor) in one batch a frame,
+   * sized so the batch fits WARM_SLICE_BUDGET_MS by the last batch's cost per
+   * unit (program creation for a new key dominates): each object swapped to
+   * its variant(s), one compileAsync over them (one light walk), every
+   * material restored in the same call. stepExtras without the link waits:
+   * the driver links them off the main thread.
+   */
+  private stepVariantsAsync(): void {
+    const r = this.renderer;
+    const prevTarget = r.getRenderTarget();
+    const originals = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
+    const variants: THREE.Material[] = [];
+    const t0 = this.clock();
+    try {
+      r.setRenderTarget(null);
+      while (this.pendingExtras.length > 0 && variants.length < this.variantBatchSize) {
+        const unit = this.pendingExtras.shift()!;
+        if ('upload' in unit) continue; // only the sliced path queues upload-kind units
+        if (!attachedTo(unit.object, this.scene)) continue;
+        const m = unit.object as THREE.Mesh;
+        if (!originals.has(m)) originals.set(m, m.material);
+        const cur = m.material;
+        m.material = Array.isArray(cur) ? cur.map(x => (x === unit.material ? unit.variant : x)) : unit.variant;
+        variants.push(unit.variant);
+      }
+      if (originals.size === 0) return;
+      this.uploadBatch.items = [...originals.keys()];
+      try {
+        this.trackAsync(r.compileAsync(this.uploadBatch, this.camera, this.scene));
+      } catch {
+        this.stats.compileErrors++; // not compiled: left to the fade's first draw, as before
+        return;
+      }
+      this.stats.variantBatches++;
+      for (const v of variants) this.everCompiled.add(v);
+      this.stats.variantsCompiled += variants.length;
+      const perUnit = (this.clock() - t0) / variants.length;
+      this.variantBatchSize = Math.max(1, Math.min(WARM_SLICE_MAX_OBJECTS,
+        perUnit > 0 ? Math.floor(WARM_SLICE_BUDGET_MS / perUnit) : WARM_SLICE_MAX_OBJECTS));
+    } finally {
+      this.uploadBatch.items = [];
+      for (const [m, mat] of originals) m.material = mat;
+      r.setRenderTarget(prevTarget);
+    }
+  }
+
+  /** KHR path: upload queued catch-up textures until WARM_SLICE_BUDGET_MS since `start` (at least one a frame). */
+  private drainTextures(start: number): void {
+    let first = true;
+    while (this.pendingTextures.length > 0 && (first || this.clock() - start < WARM_SLICE_BUDGET_MS)) {
+      first = false;
+      try {
+        this.renderer.initTexture(this.pendingTextures.shift()!);
+        this.stats.texturesInitialized++;
+      } catch {
+        this.stats.compileErrors++; // best-effort: its first draw uploads it, as before
+      }
+    }
+  }
+
+  /** Count a covered compileAsync until it settles (a later cover's count is its own). */
+  private trackAsync(p: Promise<unknown>): void {
+    this.asyncPending++;
+    const epoch = this.coverEpoch;
+    const settled = () => { if (epoch === this.coverEpoch) this.asyncPending--; };
+    p.then(settled, settled);
+  }
+
   /** Upload every texture a subtree's materials reference (once each: three.js skips an uploaded texture). */
-  private initTextures(root: THREE.Object3D): void {
+  private initTextures(root: THREE.Object3D, drawables: THREE.Object3D[] | null = null): void {
     const textures = new Set<THREE.Texture>();
     root.traverse(obj => {
       const mat = (obj as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
       if (!mat) return;
+      if (isDrawable(obj)) {
+        this.seenDrawables.add(obj);
+        drawables?.push(obj);
+      }
       for (const m of Array.isArray(mat) ? mat : [mat]) {
         collectMaterialTextures(m, textures);
         this.everCompiled.add(m); // compileAsync(root) compiles it (the KHR paths)
@@ -760,7 +1028,10 @@ export class RendererWarmup {
       r.setScissorTest(prevScissorTest);
       r.setRenderTarget(prevTarget);
     }
-    if (this.sweepIndex >= total) this.phase = 'idle';
+    if (this.sweepIndex >= total) {
+      this.phase = 'idle';
+      if (this.generation === this.arrivalGen) this.arrivalSwept = true;
+    }
   }
 
   /**

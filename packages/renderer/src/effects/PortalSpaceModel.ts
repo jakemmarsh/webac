@@ -18,6 +18,7 @@
  *   waits for the tunnel animation to be 1.1–1.3 s from its end
  *   (0x78 = 120 frames at TELEPORT_ANIM_FPS 40), or at most
  *   TELEPORT_ANIM_MAX_CONTINUE_TIME (5 s), before TAS_TUNNEL_FADE_OUT.
+ *   (Ours: an arrival's GPU-warm hold can keep it up to TELEPORT_ANIM_WARM_HOLD_MAX_TIME, update().)
  * - Every fade lasts TELEPORT_ANIM_FADE_TIME (1 s). A fade does not dim
  *   anything: it moves the view-plane distance (SmartBox::
  *   SetOverrideFovDistance) between the game's own and
@@ -276,8 +277,9 @@ export class TeleportAnimation {
 
   /**
    * One gmSmartBoxUI::UseTime pass. `holdContinue`: the world's GPU warm is
-   * still linking programs a frame at a time (RendererWarmup.slicing, no
-   * KHR_parallel_shader_compile; PERF.firefox-cover-compile-stall), so
+   * not done (RendererWarmup.tunnelHold: the sliced warm without
+   * KHR_parallel_shader_compile, PERF.firefox-cover-compile-stall; with it,
+   * the arrival's compile and sweep, PERF.p1-warm-misses), so
    * CONTINUE stays, past retail's TELEPORT_ANIM_MAX_CONTINUE_TIME, until the
    * hold drops (then it leaves at once, the 5 s having passed) or
    * TELEPORT_ANIM_WARM_HOLD_MAX_TIME. A browser-UX exception to retail

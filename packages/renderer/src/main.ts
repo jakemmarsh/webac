@@ -22173,8 +22173,8 @@ async function main() {
     setGameFov: (deg: number) => sceneManager.setGameFov(deg),
     get gameFov() { return sceneManager.gameFov; },
     setViewDistanceRatio: (ratio: number | null) => sceneManager.setViewDistanceRatio(ratio),
-    // PERF.firefox-cover-compile-stall — no KHR_parallel_shader_compile: the tunnel's CONTINUE waits (≤ 5 s) for the sliced warm.
-    portalTunnelHold: () => rendererWarmup?.slicing ?? false,
+    // PERF.firefox-cover-compile-stall / PERF.p1-warm-misses - the tunnel's CONTINUE waits (up to TELEPORT_ANIM_WARM_HOLD_MAX_TIME, 30 s) for the cover warm.
+    portalTunnelHold: () => rendererWarmup?.tunnelHold ?? false,
     setDegradePrefs,
     setDetailTexturing,
     setLandscapeDetailTexturing,

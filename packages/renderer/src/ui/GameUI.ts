@@ -6657,7 +6657,7 @@ export class GameUI {
     if (this.logOffFadeRunning && this.teleportAnim.state === TeleportAnimState.Tunnel) {
       this.teleportAnim.end(now);
     }
-    // PERF.firefox-cover-compile-stall — an arrival's tunnel waits (≤ retail's 5 s) for the world's sliced GPU warm; a logoff's never.
+    // PERF.firefox-cover-compile-stall - an arrival's tunnel waits (up to TELEPORT_ANIM_WARM_HOLD_MAX_TIME, 30 s) for the world's GPU warm; a logoff's never.
     const holdForWarm = !this.logOffFadeRunning && (this.uiHost?.portalTunnelHold?.() ?? false);
     const f = this.teleportAnim.update(now, this.portalSpaceRenderer?.animFrame ?? 0, holdForWarm);
     if (f.tunnelShown) this.mountPortalSpaceTunnel();
