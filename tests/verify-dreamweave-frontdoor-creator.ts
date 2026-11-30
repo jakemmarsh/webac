@@ -335,7 +335,7 @@ describe('routing', () => {
     expect(r.door.state().view).toBe('character');
   });
 
-  it('with no creator wired the door behaves as before: an empty account lands on the placeholder view without a create button', async () => {
+  it('with no creator wired the door behaves as before: an empty account lands on the select screen without a create button', async () => {
     const r = await rig();
     r.door.dispose();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any

@@ -24,6 +24,8 @@ export interface BootEntryDeps {
    * `showFirstRun` is not overridden; `null` turns it off. A throw while mounting it falls back to the first-run screen.
    */
   frontDoor?: ((o: MountOptions) => FrontDoor) | null;
+  /** The hand-off seam: passed to the front door as its `onPlay` (Play on the select screen; see frontdoor/README.md). */
+  onPlay?: MountOptions['onPlay'];
 }
 
 /** Resolves once the player's game files are ready in OPFS, showing the first-run screen when they are not. */
@@ -45,6 +47,7 @@ export async function dreamweaveBootGate(deps: BootEntryDeps = {}): Promise<{ fi
         bridgeUrl: deps.runtimeConfig?.bridgeUrl ?? '',
         catalogUrl: deps.runtimeConfig?.chargenCatalogUrl ?? null,
         chargenSetUrl: deps.runtimeConfig?.chargenSetUrl ?? null,
+        onPlay: deps.onPlay,
         // The gate disposes this client when it resolves; the next call respawns its worker, so the door keeps using it.
         client: () => client as GameFilesClient,
       });

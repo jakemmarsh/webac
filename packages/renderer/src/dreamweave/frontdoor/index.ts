@@ -7,7 +7,7 @@ import { GameFilesClient, pickGameFiles } from '../files/GameFilesClient.js';
 import { forgetSignedInAccount, getAccount, saveSignedInAccount } from '../onboarding/accountStore.js';
 import { fetchCatalog } from '../onboarding/catalog.js';
 import { listCharactersHeadless } from '../onboarding/headlessSession.js';
-import { createCharacterPreview } from './preview/index.js';
+import { createCharacterPreview, createLookPreview } from './preview/index.js';
 import { createForSession } from './creator/create.js';
 import { createFrontDoor, type FrontDoor, type FrontDoorDeps } from './frontDoor.js';
 import type { FilesClientLike } from './filesFlow.js';
@@ -15,7 +15,8 @@ import type { FilesClientLike } from './filesFlow.js';
 export { createFrontDoor, FRONT_DOOR_Z } from './frontDoor.js';
 export type { FrontDoor, FrontDoorDeps, ViewContext, ViewFactory, ViewHandle } from './frontDoor.js';
 export { createCreatorView } from './creator/creatorView.js';
-export type { FrontDoorState, ViewId, Session, FilesState, AccountForm, AccountResult, CharacterSlot } from './state.js';
+export { createSelectView } from './select/index.js';
+export type { FrontDoorState, ViewId, Session, FilesState, AccountForm, AccountResult, CharacterSlot, PlayState } from './state.js';
 
 export interface MountOptions {
   bridgeUrl: string;
@@ -31,8 +32,13 @@ export interface MountOptions {
    * directory). Absent = same origin, `/chargen/v1/`.
    */
   chargenSetUrl?: string | null;
+  /**
+   * The hand-off seam: Play on the select screen calls this once with the chosen slot and the signed-in session, as
+   * soon as the game files are ready. The door does not enter the world; the caller does.
+   */
+  onPlay?: FrontDoorDeps['onPlay'];
   /** Test seams; the defaults are the real ones. */
-  overrides?: Partial<Pick<FrontDoorDeps, 'account' | 'files' | 'prefill' | 'creator'>>;
+  overrides?: Partial<Pick<FrontDoorDeps, 'account' | 'files' | 'prefill' | 'creator' | 'selectPreview' | 'selection'>>;
 }
 
 /** The preview kit's `baseUrl` (where `chargen/v1/` lives) from the runtime config's `chargenSetUrl`; same origin when absent. */
@@ -55,6 +61,10 @@ export function mountFrontDoor(o: MountOptions): FrontDoor {
       create: (c, who) => createForSession(c, who, { server, bridgeUrl: o.bridgeUrl }),
       createPreview: (canvas) => createCharacterPreview(canvas, { baseUrl: chargenBaseUrl(o.chargenSetUrl) }),
     } : undefined),
+    // The select screen's doll needs the hosted set: offered whenever the creator is (same runtime config).
+    selectPreview: o.overrides?.selectPreview ?? (o.catalogUrl || o.chargenSetUrl ? (canvas) => createLookPreview(canvas, { baseUrl: chargenBaseUrl(o.chargenSetUrl) }) : undefined),
+    selection: o.overrides?.selection,
+    onPlay: o.onPlay,
     prefill: o.overrides?.prefill ?? (async () => {
       const r = await getAccount(server);
       return r ? { username: r.username, password: r.password } : null;

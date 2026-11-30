@@ -22,7 +22,7 @@ import {
 import { creatorCharacterInfo } from '../../onboarding/encode.js';
 import type { AppearanceDelta, PreviewStatus } from '../preview/index.js';
 import { CREATOR_FD_COPY as C, fill } from '../copy.js';
-import { h, tip, type TipHandle } from '../kit.js';
+import { h, message, tip, type TipHandle } from '../kit.js';
 import type { FrontDoorState } from '../state.js';
 import type { ViewHandle } from '../frontDoor.js';
 import { installCreatorStyle } from './css.js';
@@ -91,7 +91,24 @@ export function createCreatorView(deps: CreatorViewDeps): ViewHandle {
   const { doc } = deps;
   installCreatorStyle(doc);
   const view = new CreatorView(deps, ++seq);
-  return { el: view.el, update: () => view.onState(), dispose: () => view.dispose() };
+  // The session's note (Remember me could not save, or kept another account's record) shows above the creator too:
+  // a persistent status line, hidden when there is none. The wrapper hands the creator the rest of the height.
+  const notice = message(doc, 'info');
+  notice.hidden = true;
+  notice.style.flex = 'none';
+  notice.style.margin = '0 0 12px';
+  const wrap = h(doc, 'div', 'dwfc-wrap', notice, view.el);
+  wrap.style.cssText = 'display:flex;flex-direction:column;height:100%;min-height:0';
+  view.el.style.height = 'auto';
+  view.el.style.flex = '1 1 auto';
+  view.el.style.minHeight = '0';
+  const sync = (): void => {
+    const note = deps.state().session?.notice ?? null;
+    notice.hidden = !note;
+    notice.textContent = note ?? '';
+  };
+  sync();
+  return { el: wrap, update: () => { sync(); view.onState(); }, dispose: () => view.dispose() };
 }
 
 class CreatorView {

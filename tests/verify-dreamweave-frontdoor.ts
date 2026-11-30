@@ -22,7 +22,7 @@ import { createFrontDoor, FRONT_DOOR_Z, type FrontDoor } from '../packages/rende
 import { AccountFlow, normalizeAccountName } from '../packages/renderer/src/dreamweave/frontdoor/accountFlow.js';
 import { FilesFlow, rowsFrom, type FilesClientLike } from '../packages/renderer/src/dreamweave/frontdoor/filesFlow.js';
 import { createStore } from '../packages/renderer/src/dreamweave/frontdoor/state.js';
-import { START_COPY, TODO_COPY, HEADER_COPY, fmtEta } from '../packages/renderer/src/dreamweave/frontdoor/copy.js';
+import { START_COPY, TODO_COPY, HEADER_COPY, SELECT_COPY, fmtEta } from '../packages/renderer/src/dreamweave/frontdoor/copy.js';
 import { FRONT_DOOR_ROOT_ID, tip } from '../packages/renderer/src/dreamweave/frontdoor/kit.js';
 import { resolveRuntimeConfig } from '../packages/renderer/src/config/RuntimeConfig.js';
 import { setEdition, resetEdition } from '../packages/renderer/src/dreamweave/edition.js';
@@ -593,7 +593,7 @@ interface Rig {
   saves: Array<[string, string, string]>;
   lists: Array<{ username: string; password: string }>;
 }
-async function rig(o: { outcome?: ListOutcome; prefill?: { username: string; password: string } | null } = {}): Promise<Rig> {
+async function rig(o: { outcome?: ListOutcome; prefill?: { username: string; password: string } | null; saveFails?: string | true } = {}): Promise<Rig> {
   const { win, doc } = await dom();
   const client = fakeClient();
   const saves: Rig['saves'] = [];
@@ -604,7 +604,7 @@ async function rig(o: { outcome?: ListOutcome; prefill?: { username: string; pas
     account: {
       server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: 0,
       list: async (opts) => { lists.push({ username: opts.username, password: opts.password }); return outcome; },
-      save: async (s, u, p) => { saves.push([s, u, p]); },
+      save: async (s, u, p) => { if (o.saveFails) throw new Error(o.saveFails === true ? 'storage blocked' : o.saveFails); saves.push([s, u, p]); },
       getStored: async () => null,
     },
     files: { client: () => client as unknown as FilesClientLike, pick: async () => [] },
@@ -784,14 +784,14 @@ describe('the game files card, each state', () => {
   });
 });
 
-describe('after Continue: the character placeholder, the header, sign out, Remember me', () => {
+describe('after Continue: the select screen, the header, sign out, Remember me', () => {
   it('lists the returned characters under the app header with Signed in as and Sign out', async () => {
     const r = await rig({ outcome: LISTED_TWO });
     await signIn(r);
     expect(r.door.state().view).toBe('character');
     expect(r.door.root.dataset.view).toBe('character');
-    expect(text(r)).toContain(TODO_COPY.characterHeading);
-    expect([...r.doc.querySelectorAll('.dwfd-character .dwfd-row')].map((li) => li.textContent)).toEqual(['Aerin', 'Bram']);
+    expect(text(r)).toContain(SELECT_COPY.heading);
+    expect([...r.doc.querySelectorAll('.dwfs-card .dwfs-card-name')].map((li) => li.textContent)).toEqual(['Aerin', 'Bram']);
     expect(q<HTMLElement>(r, '.dwfd-header').dataset.variant).toBe('app');
     expect(q<HTMLElement>(r, '.dwfd-signed').textContent).toBe(`${HEADER_COPY.signedInAs} lanternrunner`);
   });
@@ -799,7 +799,7 @@ describe('after Continue: the character placeholder, the header, sign out, Remem
   it('says so when the account has no characters', async () => {
     const r = await rig({ outcome: LISTED_NONE });
     await signIn(r);
-    expect(text(r)).toContain(TODO_COPY.characterNone);
+    expect(text(r)).toContain(SELECT_COPY.nothingToPlay);
   });
 
   it('the header chip follows the files: a percent while downloading, "Game files ready" once done', async () => {
@@ -822,6 +822,22 @@ describe('after Continue: the character placeholder, the header, sign out, Remem
     await signIn(r);
     expect(q<HTMLElement>(r, '.dwfd-chip-pct').textContent).toBe('62%');
     expect(q<HTMLElement>(r, '.dwfd-chip [role="progressbar"]').getAttribute('aria-valuenow')).toBe('62');
+  });
+
+  it('the Remember me notices are on the screen after sign-in, as a status line: "kept" and "could not save"; none when it saved', async () => {
+    const kept = await rig({ saveFails: ACCOUNT_RECORD_KEPT });
+    await signIn(kept);
+    const k = q<HTMLElement>(kept, '.dwfs-notice');
+    expect(k.hidden).toBe(false);
+    expect(k.textContent).toBe(TODO_COPY.recordKept);
+    expect(k.getAttribute('role')).toBe('status');
+    const failed = await rig({ saveFails: true });
+    await signIn(failed);
+    expect(q<HTMLElement>(failed, '.dwfs-notice').textContent).toBe(TODO_COPY.rememberFailed);
+    const ok = await rig();
+    await signIn(ok);
+    expect(q<HTMLElement>(ok, '.dwfs-notice').hidden).toBe(true);
+    expect(q<HTMLElement>(ok, '.dwfs-notice').textContent).toBe('');
   });
 
   it('Sign out returns to Start with the password gone from the form', async () => {

@@ -71,7 +71,7 @@ export class AccountFlow {
     this.result({ kind: 'none' }, true);
 
     const storedP = this.deps.getStored(this.deps.server).catch(() => null);
-    const outcome = await this.deps.list({ url: this.deps.bridgeUrl, username, password });
+    const outcome = await this.deps.list({ url: this.deps.bridgeUrl, username, password, withSummaries: true });
     if (outcome.kind === 'unreachable') { this.result({ kind: 'error', message: TODO_COPY.unreachable }); return; }
     if (outcome.kind === 'failed') { this.result(resultForFailure(outcome.reason)); return; }
 
@@ -85,7 +85,7 @@ export class AccountFlow {
     }
     this.store.update((s) => ({
       ...s,
-      session: { username, password, accountName: outcome.accountName, characters: outcome.characters, slotCount: outcome.slotCount, likelyCreated, notice },
+      session: { username, password, accountName: outcome.accountName, characters: outcome.characters, slotCount: outcome.slotCount, summaries: outcome.summaries ?? null, likelyCreated, notice },
     }));
     if (likelyCreated) {
       this.result({ kind: 'created' }, true);
@@ -97,13 +97,46 @@ export class AccountFlow {
     this.deps.show(this.deps.creatorAvailable && !outcome.characters.some((c) => !c.deleted) ? 'creator' : 'character');
   }
 
+  private calls = 0;
+  private applied = 0;
+  private signOuts = 0;
+
+  /**
+   * List the account again (with summaries) for the select screen when it comes back from the creator, so a new
+   * character shows its level and look. The signed-in credential is reused. An unreachable or failed list keeps what
+   * the screen already has, and so does an answer with no summaries (the older ones stay). A character this tab already
+   * lists (the creator just recorded it) is kept even when the answer lacks it. The newest listed answer wins: an older one
+   * that returns later is dropped, a newer failure keeps an older success, and a call still running at sign out is dropped.
+   */
+  async refresh(): Promise<void> {
+    const s0 = this.store.get().session;
+    if (!s0) return;
+    const mine = ++this.calls;
+    const outs = this.signOuts;
+    try {
+      const outcome = await this.deps.list({ url: this.deps.bridgeUrl, username: s0.username, password: s0.password, withSummaries: true });
+      // A failed answer never discards an older success; a listed one is dropped only after a sign out, or when a newer
+      // listed answer already went in.
+      if (outcome.kind !== 'listed' || outs !== this.signOuts || mine < this.applied) return;
+      this.applied = mine;
+      this.store.update((s) => {
+        const cur = s.session;
+        if (!cur || cur.username !== s0.username || cur.password !== s0.password) return s; // signed out, or another account since
+        // Never drop a character this tab already knows (the creator just recorded it): a list can only add, a slot leaves only by deletion.
+        const extra = cur.characters.filter((c) => !outcome.characters.some((o) => o.guid === c.guid));
+        return { ...s, session: { ...cur, characters: [...outcome.characters, ...extra], slotCount: outcome.slotCount, summaries: outcome.summaries ?? cur.summaries ?? null } };
+      });
+    } catch { /* the list never rejects; a broken fake must not break the screen */ }
+  }
+
   /**
    * Forget the signed-in session (the password leaves memory), delete the remembered record when that is safe
    * (never one with characters or an unclaimed one: forgetSignedInAccount), and go back to the Start screen.
    */
   signOut(): void {
+    this.signOuts++; // a refresh still running belongs to the account that left
     const who = this.store.get().session?.username ?? null;
-    this.store.update((s) => ({ ...s, session: null, account: { ...s.account, password: '', result: { kind: 'none' } } }));
+    this.store.update((s) => ({ ...s, session: null, play: null, account: { ...s.account, password: '', result: { kind: 'none' } } }));
     this.deps.show('start');
     if (who && this.deps.forget) void this.deps.forget(this.deps.server, who).catch(() => undefined);
   }

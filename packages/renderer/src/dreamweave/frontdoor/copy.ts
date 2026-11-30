@@ -114,11 +114,7 @@ export const TODO_COPY = {
   persistRefused: 'Your browser may clear these files if your disk gets full.',
   rowProblem: 'Problem',
   etaSeconds: 'about {n} sec left',
-  // TODO(owner copy): the temporary character view (steps 4-5 replace it).
-  characterHeading: 'Your characters',
-  characterNone: 'This account has no characters yet.',
-  characterNote: 'Character selection arrives in the next step.',
-  // TODO(owner copy): the placeholder view's way back into the creator.
+  // The select screen's "Create a new character" is the design's own wording (CharacterSelect.dc.html).
   createNew: 'Create a new character',
   filesFailed: 'Something went wrong getting the game files. Try again, or choose your own files instead.',
 } as const;
@@ -225,4 +221,42 @@ export const CREATOR_FD_COPY = {
   retry: 'Try again',
   noStyles: 'No starting styles are available right now.',
   back: 'Back to your characters',
+} as const;
+
+/**
+ * The character select screen. The design (CharacterSelect.dc.html) has the heading, the list label, the card parts,
+ * the offline-bonus box, "Last played", "Play {name}", the turn buttons and "Create a new character"; the rest is
+ * marked TODO(owner copy).
+ */
+export const SELECT_COPY = {
+  heading: 'Welcome back',
+  listHeading: 'Your characters',
+  stageLabel: 'Selected character',
+  level: 'Level {n}',
+  lastPlayed: 'Last played {when}',
+  // TODO(owner copy): never played (the server has no last-played time yet): replaces the whole "Last played ..." line.
+  newCharacter: 'New character',
+  // TODO(owner copy): the stand-in under a character that has no summary (no heritage or sex to draw).
+  silhouetteLabel: 'Preview not available for this character',
+  bonusHeading: 'Offline bonus',
+  bonusSub: 'Earned while you were away',
+  play: 'Play {name}',
+  turnLeft: 'Turn left',
+  turnRight: 'Turn right',
+  previewLabel: 'Character preview',
+  // Reuses the creator's wording for the same condition (the 3D view cannot start).
+  previewUnavailable: 'The 3D preview isn\'t available here.',
+  previewLoading: 'Loading the preview',
+  // TODO(owner copy): a character marked for deletion (greyed, cannot be played).
+  beingDeleted: 'Being deleted',
+  // TODO(owner copy): every character slot is taken, so Create is off.
+  slotsFull: 'All {n} character slots are in use.',
+  // TODO(owner copy): no character can be played (none yet, or all are being deleted).
+  nothingToPlay: 'No character to play yet.',
+  // The wording the owner gave for Play pressed before the game files are ready.
+  waitingForFiles: 'Waiting for game files... you\'ll enter as soon as they finish',
+  // TODO(owner copy): cancel the wait above.
+  cancelWait: 'Cancel',
+  // TODO(owner copy): after the hand-off ran (the engine takes over in a later step).
+  entering: 'Entering Dereth...',
 } as const;

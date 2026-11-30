@@ -1,20 +1,22 @@
 /**
  * DreamWeave front door: the shell (responsive DOM page, header, the current view) and its small router/state API.
  *
- * Later steps plug in through three things:
+ * Later steps plug in through these:
  *  - `frontDoor.show('start' | 'character' | 'creator')`: change the view;
  *  - `frontDoor.state()` / `subscribe`: the current account form, `session` (account name + the character slots the
  *    CharacterList returned + the credential, in memory), and `files` (the game-file state);
- *  - `frontDoor.setView(id, factory)`: replace a view (step 4-5 swap the temporary `character` view).
+ *  - `frontDoor.setView(id, factory)`: replace a view;
+ *  - `onPlay(slot, session)` in the deps: the hand-off seam. Play on the select screen calls it once, when the game
+ *    files are ready (at once, or as soon as they finish). The door does NOT enter the world itself.
  * See README.md in this folder.
  */
 import { fmtEta } from './copy.js';
 import { FRONT_DOOR_ROOT_ID, ICONS, header, h, installKit, type HeaderModel } from './kit.js';
-import { createStore, initialState, type FrontDoorState, type Store, type ViewId } from './state.js';
+import { createStore, initialState, type CharacterSlot, type FrontDoorState, type Session, type Store, type ViewId } from './state.js';
 import { AccountFlow, type AccountFlowDeps } from './accountFlow.js';
 import { FilesFlow, type FilesFlowDeps } from './filesFlow.js';
 import { createStartView } from './start.js';
-import { createCharacterPlaceholderView } from './character.js';
+import { createSelectView, localSelectionMemory, type LookPreviewLike, type SelectionMemory } from './select/index.js';
 import { createCreatorView, type CreatorViewDeps } from './creator/creatorView.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import { setFrontDoorActive } from '../return/wiring.js';
@@ -59,6 +61,16 @@ export interface FrontDoorDeps {
    * lands on the placeholder `character` view, which offers no way to create.
    */
   creator?: Pick<CreatorViewDeps, 'loadCatalog' | 'create' | 'createPreview' | 'random' | 'warn' | 'win'>;
+  /** The select screen's paper doll on `canvas` (the preview kit's createLookPreview); absent = no doll. */
+  selectPreview?: (canvas: HTMLCanvasElement) => LookPreviewLike | null;
+  /** Where the last selected character is remembered per account (default: localStorage, guarded). */
+  selection?: SelectionMemory;
+  /**
+   * The hand-off seam. Play on the select screen calls this ONCE with the chosen slot and the signed-in session
+   * (credentials included), when the game files are ready: at once, or as soon as they finish if Play was pressed
+   * earlier. The door itself does not enter the world. Absent = Play only marks the screen as handed off.
+   */
+  onPlay?: (slot: CharacterSlot, session: Readonly<Session>) => void;
   /** The stored account to prefill the form with (Remember me), or null. Read once at mount. */
   prefill?: () => Promise<{ username: string; password: string } | null>;
 }
@@ -93,9 +105,39 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   root.append(page);
 
   const ctx: ViewContext = { doc, state: () => store.get(), show, signOut: () => account.signOut() };
+  // -- Play: the hand-off seam ---------------------------------------------------------------------------------
+  const handOff = (guid: number): void => {
+    const s = store.get();
+    const slot = s.session?.characters.find((c) => c.guid === guid && !c.deleted);
+    if (!s.session || !slot) { store.update((x) => ({ ...x, play: null })); return; }
+    store.update((x) => ({ ...x, play: { guid, phase: 'handed' } })); // before the callback: a second Play cannot fire it twice
+    try { deps.onPlay?.(slot, store.get().session ?? s.session); } catch (e) {
+      console.error('[DreamWeave] the play hand-off threw', e);
+      store.update((x) => ({ ...x, play: null }));
+    }
+  };
+  const play = (guid: number): void => {
+    const s = store.get();
+    if (s.play || !s.session || !s.session.characters.some((c) => c.guid === guid && !c.deleted)) return;
+    if (s.files.kind === 'ready') handOff(guid);
+    else store.update((x) => ({ ...x, play: { guid, phase: 'waiting' } }));
+  };
+  const cancelPlay = (): void => { store.update((x) => (x.play?.phase === 'waiting' ? { ...x, play: null } : x)); };
+  const memory = deps.selection ?? localSelectionMemory(doc.defaultView);
+  let lastView: ViewId = store.get().view;
+  const unsubPlay = store.subscribe((s) => {
+    const was = lastView;
+    lastView = s.view;
+    // Leaving the select screen drops a Play that is still waiting for the files.
+    if (s.play?.phase === 'waiting' && s.view !== 'character') { cancelPlay(); return; }
+    if (s.play?.phase === 'waiting' && s.files.kind === 'ready') { handOff(s.play.guid); return; }
+    // Back from the creator: list the account again so a new character shows its level and look.
+    if (was === 'creator' && s.view === 'character') void account.refresh();
+  });
+
   const factories: Record<ViewId, ViewFactory> = {
     start: () => createStartView({ doc, account, files }),
-    character: () => createCharacterPlaceholderView(doc, deps.creator ? () => show('creator') : undefined),
+    character: () => createSelectView({ doc, createPreview: deps.selectPreview, onCreate: deps.creator ? () => show('creator') : undefined, play, cancelPlay, memory }),
     creator: () => deps.creator
       ? createCreatorView({
         ...deps.creator,
@@ -107,11 +149,11 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
           store.update((s) => (s.session && s.session.username === username && !s.session.characters.some((c) => c.name.toLowerCase() === name.toLowerCase())
             ? { ...s, session: { ...s.session, characters: [...s.session.characters, { guid, name, deleted: false }] } } : s));
         },
-        // ... and go back to the character view only if the creator is still on screen (the select screen is a later step).
+        // ... and go back to the select screen only if the creator is still on screen.
         leave: () => show('character'),
         onBack: () => show('character'),
       })
-      : createCharacterPlaceholderView(doc),
+      : createSelectView({ doc, createPreview: deps.selectPreview, play, cancelPlay, memory }),
   };
   let handle: ViewHandle | null = null;
   let handleFor: ViewId | null = null;
@@ -150,6 +192,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   } catch (e) {
     // A first render that throws must not leave a dead door covering the page or the old auto-login suppressed.
     unsub();
+    unsubPlay();
     files.dispose();
     try { (handle as ViewHandle | null)?.dispose?.(); } catch { /* already broken */ }
     root.remove();
@@ -176,7 +219,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     whenFilesReady: () => files.whenReady(),
     markFilesReady: () => files.markReady(),
     needFiles: () => { if (store.get().files.kind === 'ready') files.reset(); },
-    dispose() { unsub(); files.dispose(); handle?.dispose?.(); root.remove(); setFrontDoorActive(false); },
+    dispose() { unsub(); unsubPlay(); files.dispose(); handle?.dispose?.(); root.remove(); setFrontDoorActive(false); },
   };
 }
 

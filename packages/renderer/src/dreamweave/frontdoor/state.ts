@@ -6,6 +6,7 @@
  * tab), and `files` (the game-file state). Nothing here touches the DOM, the network or storage.
  */
 import type { CharacterSlot } from '../onboarding/headlessSession.js';
+import type { CharacterSummaries } from '../select/summaries.js';
 
 export type { CharacterSlot };
 export type ViewId = 'start' | 'character' | 'creator';
@@ -46,6 +47,11 @@ export interface Session {
   characters: CharacterSlot[];
   slotCount: number;
   /**
+   * The character summaries (character-summaries-v1) the sign-in asked for, joined to `characters` by guid. Null or
+   * absent = none (older server, feature off, timeout): the select screen then shows names only.
+   */
+  summaries?: CharacterSummaries | null;
+  /**
    * True when this login PROBABLY made the account: the CharacterList was empty (pending-deletion characters count)
    * and this browser holds no stored record of that name. ACE answers a created account and an existing empty one
    * identically, so this is a guess, used only to pick the welcome line.
@@ -55,11 +61,18 @@ export interface Session {
   notice: string | null;
 }
 
+/**
+ * Play pressed on the select screen. `waiting`: the game files are not ready yet, the hand-off fires when they are.
+ * `handed`: the hand-off ran (the `onPlay` callback was called once for this guid).
+ */
+export interface PlayState { guid: number; phase: 'waiting' | 'handed' }
+
 export interface FrontDoorState {
   view: ViewId;
   account: AccountForm;
   session: Session | null;
   files: FilesState;
+  play: PlayState | null;
 }
 
 export function initialState(): FrontDoorState {
@@ -68,6 +81,7 @@ export function initialState(): FrontDoorState {
     account: { name: '', password: '', remember: true, busy: false, result: { kind: 'none' } },
     session: null,
     files: { kind: 'choose', consent: false, error: null },
+    play: null,
   };
 }
 

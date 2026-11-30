@@ -2,7 +2,7 @@
 
 A responsive DOM page (no UI framework) that replaces the first-run screen in the DreamWeave edition. Step 1 of the
 front door: the shell, the UI kit and the **Start** screen (account and game files on one screen). Later steps add
-character creation, character select, a preview and the hand-off to the engine.
+character creation, character select (step 4, below), a preview and the hand-off to the engine.
 
 The look and every player-facing string come from the owner-approved design (`dw-frontdoor-design`: `Main.dc.html`,
 `CharacterSelect.dc.html`, `Creator1.dc.html`). All text lives in `copy.ts`; a string the design lacks is marked
@@ -17,12 +17,13 @@ The look and every player-facing string come from the owner-approved design (`dw
 | `state.ts` | `FrontDoorState` and the store |
 | `accountFlow.ts` | Continue: one headless login ending after the CharacterList, the design's result states, Remember me |
 | `filesFlow.ts` | The game-files controller (firstRun.ts's logic without its UI): consent gate, mega download, own files, cancel |
-| `start.ts`, `character.ts` | The views. `character.ts` is a TEMPORARY placeholder that lists the returned names (and offers "Create a new character") |
+| `start.ts` | The Start view |
+| `select/` | The character select screen (see "Character select" below) |
 | `creator/` | The one-screen character creator (see "The creator" below) |
 | `skillCopy.ts` | One-sentence skill descriptions by skill id for the creator's popover (`TODO(owner copy)` stand-ins) |
 | `frontDoor.ts` | The shell and the router/state API |
 | `index.ts` | `mountFrontDoor` with the real services |
-| `dev/` | `dev/index.html` under `vite`: the screen with fake services (`?files=choose|downloading|ready&account=created|wrong|unreachable|returning&tip=account|remember|files`) |
+| `dev/` | `dev/select.html` (the select screen; see below) and `dev/index.html` under `vite`: the screen with fake services (`?files=choose|downloading|ready&account=created|wrong|unreachable|returning&tip=account|remember|files`) |
 
 ## API (what later steps plug into)
 
@@ -35,16 +36,18 @@ door.subscribe((s) => { ... });               // every state change; returns an 
 door.setView('character', (ctx) => ({ el, update(state) { ... }, dispose() { ... } }));
 door.signOut();                               // drops the in-memory credential, back to Start
 door.whenFilesReady();                        // resolves when the game files are ready
+// createFrontDoor({ ..., onPlay(slot, session) { ... } })  // the hand-off seam: Play on the select screen (below)
 ```
 
 `FrontDoorState`:
 
 - `view`: `'start' | 'character' | 'creator'`.
-- `session`: `null` until Continue succeeds, then `{ username, password, accountName, characters: { guid, name }[], slotCount, created, notice }`.
+- `session`: `null` until Continue succeeds, then `{ username, password, accountName, characters: { guid, name, deleted }[], slotCount, summaries, likelyCreated, notice }`. `summaries` is the parsed character-summaries answer or null (see "Character select").
   `password` is the credential held in memory for this tab (also when Remember me is off). `accountName` is the name
   the CharacterList carries (a later CharacterCreate must send exactly that).
 - `files`: `{ kind: 'choose', consent, error }`, `{ kind: 'downloading', source, pct, bytesDone, bytesTotal, etaSeconds, rows }` or `{ kind: 'ready', persistWarning }`.
 - `account`: the Start form (`name`, `password`, `remember`, `busy`, `result`).
+- `play`: `null`, `{ guid, phase: 'waiting' }` (Play pressed, files not ready) or `{ guid, phase: 'handed' }` (`onPlay` ran).
 
 A view factory gets `{ doc, state(), show(view), signOut() }` and returns `{ el, update(state), dispose? }`. `update`
 runs on every state change, so patch the DOM in place rather than rebuilding it (focus and typing survive).
@@ -93,11 +96,51 @@ the live paper doll, and how you play (starting styles, attributes, skills with 
   one encoder); `tests/verify-dreamweave-onboarding.ts` has a golden case for this screen's path.
 - **Start area.** No picker: Holtburg, looked up by name. ACE does not check the area against the heritage
   (`PlayerFactory.Create` indexes `StarterAreas[startArea]` directly), so the fallback is the catalog's own rule.
-- **Routing.** An account with no characters opens the creator after sign-in; otherwise the placeholder `character`
-  view offers "Create a new character". A created character is added to the session and the door returns to the
-  `character` view.
+- **Routing.** An account with no playable character opens the creator after sign-in; otherwise the select screen
+  offers "Create a new character". A created character is added to the session and the door returns to the
+  select screen, which lists the account again (with summaries) so the new character shows its level and look.
 - **Preview.** `createCharacterPreview(canvas, { baseUrl })`, fed `creatorCharacterInfo(c).appearance`; intent
   prefetch on pointer / keyboard rest on an appearance control. `baseUrl` comes from the runtime config key
   `chargenSetUrl` (a same-origin path ending `chargen/v1/`; absent = `/chargen/v1/` on the page's origin), through
   `ACJS_CHARGEN_SET_URL` or the env file's `chargenSetUrl`.
 - **Swatches** are numbered buttons for now: the catalog carries palette ids, not colours.
+
+## Character select
+
+`select/selectView.ts` is the `character` view (`dw-frontdoor-design/CharacterSelect.dc.html`): the account's characters
+as cards on the left (highest level first), the selected character in a live paper doll on the right with its offline
+bonus, last played and Play.
+
+| File | What |
+|---|---|
+| `select/model.ts` | `buildCards`: the CharacterList slots joined to the summaries by guid, ordered and formatted (select/summaries.ts's `sortSummaries`, `formatDetailLine`, `formatLastPlayed`, `formatOfflineBonus`); `pickSelection`, `slotsFull` |
+| `select/remember.ts` | The last character played per account, in localStorage under `dreamweave.frontdoor.lastcharacter.v1:<account>` (the account record has no field for it), every access guarded |
+| `select/selectView.ts` | The view; `createPreview` is the preview kit's `createLookPreview` |
+| `select/css.ts` | Styles, with the same `data-fit` rule as the creator (no page scroll from 1100 x 640 up; only the card list scrolls) |
+| `dev/select.html` | Dev page over fake services and the golden summaries fixture: `?summaries=0`, `?many=1`, `?full=1`, `?preview=0`, `?files=choose`, `?pick=<name>`, `?play=1`, `?probe=1` |
+
+- **Data.** Continue calls the headless list with `withSummaries: true`; the answer's `summaries` land on the session
+  (null = older server, feature off, or timeout). Cards come from the CharacterList slots, so a summary for a guid not on
+  the list is ignored. With no summary a card is names-only (ordered by name, after the characters that have one) and the
+  stage shows the design's silhouette instead of a doll (the wire carries no heritage or sex without a summary). A character marked
+  for deletion is greyed with "Being deleted" and can be neither selected nor played.
+- **Selection.** The remembered character is preselected when it is still playable, else the first card. Clicking a
+  card, or pressing Play, remembers it. Preselecting does not write.
+- **Notice.** `session.notice` (Remember me could not save, or kept another account's record) is one persistent status
+  line above the cards, and above the creator; hidden when there is none.
+- **Keyboard.** The cards are a `radiogroup` of `radio`s with one roving tab stop; arrows, Home and End move and select,
+  skipping pending deletions (`aria-disabled`). Focus lands on the selected card once on arrival and stays on the same
+  character across redraws. Waiting for the files is announced through one always-present live region.
+- **Doll.** `setLook(summary.look, { heritage, gender })`; a summary with a null look draws that heritage and sex's default
+  figure. The loading chip shows at once on a new selection. The
+  screen is complete without WebGL (a status chip says the preview is unavailable).
+- **Create.** "Create a new character" opens the creator. It is off, with a note, when `slotCount` is reached
+  (pending-deletion characters still hold a slot, the way `listCharactersHeadless` counts them) and absent when the door
+  has no creator.
+- **Play and the hand-off seam.** Play does NOT enter the world. The door's `onPlay(slot, session)` option (passed
+  through `mountFrontDoor({ onPlay })` and `dreamweaveBootGate({ onPlay })`) is the seam the hand-off step fills in. It runs
+  exactly once per press: at once when the game files are ready, else the screen shows "Waiting for game files... you'll
+  enter as soon as they finish" (with Cancel) and it runs the moment they finish. A waiting Play is dropped by picking
+  another character, opening the creator, or signing out. After it ran the screen is locked ("Entering Dereth...") and
+  `state.play` is `{ phase: 'handed' }`; the hand-off step clears it by disposing the door (and, as noted above,
+  `setFrontDoorActive(false)`).
