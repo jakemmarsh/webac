@@ -2,7 +2,7 @@
  * DreamWeave front door: the shell (responsive DOM page, header, the current view) and its small router/state API.
  *
  * Later steps plug in through three things:
- *  - `frontDoor.show('start' | 'character')`: change the view;
+ *  - `frontDoor.show('start' | 'character' | 'creator')`: change the view;
  *  - `frontDoor.state()` / `subscribe`: the current account form, `session` (account name + the character slots the
  *    CharacterList returned + the credential, in memory), and `files` (the game-file state);
  *  - `frontDoor.setView(id, factory)`: replace a view (step 4-5 swap the temporary `character` view).
@@ -15,6 +15,7 @@ import { AccountFlow, type AccountFlowDeps } from './accountFlow.js';
 import { FilesFlow, type FilesFlowDeps } from './filesFlow.js';
 import { createStartView } from './start.js';
 import { createCharacterPlaceholderView } from './character.js';
+import { createCreatorView, type CreatorViewDeps } from './creator/creatorView.js';
 import { ZLayer, zLayer } from '../../ui/ZIndexRegistry.js';
 import { setFrontDoorActive } from '../return/wiring.js';
 
@@ -53,6 +54,11 @@ export interface FrontDoorDeps {
   doc?: Document;
   account: Omit<AccountFlowDeps, 'show'>;
   files: FilesFlowDeps;
+  /**
+   * The one-screen creator's services (catalog, create, preview). Absent = no creator: an account with no characters
+   * lands on the placeholder `character` view, which offers no way to create.
+   */
+  creator?: Pick<CreatorViewDeps, 'loadCatalog' | 'create' | 'createPreview' | 'random' | 'warn' | 'win'>;
   /** The stored account to prefill the form with (Remember me), or null. Read once at mount. */
   prefill?: () => Promise<{ username: string; password: string } | null>;
 }
@@ -72,7 +78,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   const store: Store = createStore(initialState());
   const files = new FilesFlow(store, deps.files);
   const show = (view: ViewId): void => { store.update((s) => ({ ...s, view })); };
-  const account = new AccountFlow(store, { ...deps.account, show });
+  const account = new AccountFlow(store, { ...deps.account, show, creatorAvailable: !!deps.creator });
 
   const root = doc.createElement('div');
   root.id = FRONT_DOOR_ROOT_ID;
@@ -89,7 +95,23 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   const ctx: ViewContext = { doc, state: () => store.get(), show, signOut: () => account.signOut() };
   const factories: Record<ViewId, ViewFactory> = {
     start: () => createStartView({ doc, account, files }),
-    character: () => createCharacterPlaceholderView(doc),
+    character: () => createCharacterPlaceholderView(doc, deps.creator ? () => show('creator') : undefined),
+    creator: () => deps.creator
+      ? createCreatorView({
+        ...deps.creator,
+        doc,
+        state: () => store.get(),
+        // The character exists on the server: ALWAYS list it (even when the player left the screen mid-create) ...
+        // Only for the account that made it: a different sign-in since must not receive the character.
+        record: ({ name, guid, username }) => {
+          store.update((s) => (s.session && s.session.username === username && !s.session.characters.some((c) => c.name.toLowerCase() === name.toLowerCase())
+            ? { ...s, session: { ...s.session, characters: [...s.session.characters, { guid, name, deleted: false }] } } : s));
+        },
+        // ... and go back to the character view only if the creator is still on screen (the select screen is a later step).
+        leave: () => show('character'),
+        onBack: () => show('character'),
+      })
+      : createCharacterPlaceholderView(doc),
   };
   let handle: ViewHandle | null = null;
   let handleFor: ViewId | null = null;

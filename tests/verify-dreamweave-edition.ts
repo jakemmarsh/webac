@@ -139,7 +139,7 @@ describe('the DreamWeave CSP', () => {
       const ep = join(srv, 'ep.sh');
       writeFileSync(ep, script);
       execFileSync('sh', [ep], { env: { PATH: process.env.PATH ?? '', ACJS_ENV_DIR: resolve(ROOT, 'deploy/web/env'), ...extra }, stdio: 'pipe' });
-      return { csp: readFileSync(join(srv, 'csp.txt'), 'utf8'), config: JSON.parse(readFileSync(join(srv, 'config.json'), 'utf8')) };
+      return { csp: readFileSync(join(srv, 'csp.txt'), 'utf8'), config: JSON.parse(readFileSync(join(srv, 'config.json'), 'utf8')), raw: readFileSync(join(srv, 'config.json'), 'utf8') };
     };
 
     for (const { file, relay, catalog } of ENVS) {
@@ -198,6 +198,23 @@ describe('the DreamWeave CSP', () => {
       expect(on).toEqual(buildConfig({ ...readJson('deploy/web/env/dreamweave.json'), frontDoor: true }));
       expect(run({ ACJS_ENV: 'dreamweave', ACJS_FRONT_DOOR: '0' }).config).not.toHaveProperty('frontDoor');
       expect(run({ ACJS_BRIDGE_URL: 'wss://bridge.example.org', ACJS_FRONT_DOOR: '1' }).config).not.toHaveProperty('frontDoor');
+    });
+
+    it('GOLDEN: the default and the front-door config.json strings, byte for byte', () => {
+      expect(run({ ACJS_ENV: 'dreamweave' }).raw).toBe('{"assetBase":"","bridgeUrl":"wss://web.acdreamweave.com/relay","datSet":null,"sourceUrl":"https://github.com/Awful-Waffle-Rofl/dreamweave-web","siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false},"chargenCatalogUrl":"https://www.acdreamweave.com/api/web/chargen"}\n');
+      expect(run({ ACJS_ENV: 'dreamweave', ACJS_FRONT_DOOR: '1', ACJS_CHARGEN_SET_URL: '/assets/chargen/v1/' }).raw).toBe('{"assetBase":"","bridgeUrl":"wss://web.acdreamweave.com/relay","datSet":null,"sourceUrl":"https://github.com/Awful-Waffle-Rofl/dreamweave-web","siteLinks":false,"eraAssetBases":{},"eraDatSets":{},"edition":"dreamweave","features":{"automation":false},"chargenCatalogUrl":"https://www.acdreamweave.com/api/web/chargen","frontDoor":true,"chargenSetUrl":"/assets/chargen/v1/"}\n');
+    });
+
+    it('the chargen set path: absent by default; written from ACJS_CHARGEN_SET_URL, identical to the static release; a bad path is refused', () => {
+      expect(run({ ACJS_ENV: 'dreamweave' }).config).not.toHaveProperty('chargenSetUrl');
+      const on = run({ ACJS_ENV: 'dreamweave', ACJS_CHARGEN_SET_URL: '/assets/chargen/v1/' }).config;
+      expect(on.chargenSetUrl).toBe('/assets/chargen/v1/');
+      expect(on).toEqual(buildConfig({ ...readJson('deploy/web/env/dreamweave.json'), chargenSetUrl: '/assets/chargen/v1/' }));
+      expect(resolveRuntimeConfig(on, '', false).chargenSetUrl).toBe('/assets/chargen/v1/');
+      for (const bad of ['https://x.example/chargen/v1/', '//x.example/chargen/v1/', '/chargen/v1', '/a b/chargen/v1/', '/x;/chargen/v1/']) {
+        expect(() => run({ ACJS_ENV: 'dreamweave', ACJS_CHARGEN_SET_URL: bad }), bad).toThrow();
+        expect(() => buildConfig({ edition: 'dreamweave', bridgeUrl: 'wss://x.example/relay', chargenSetUrl: bad }), bad).toThrow();
+      }
     });
 
     it('an unknown ACJS_ENV is refused', () => {

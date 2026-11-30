@@ -348,3 +348,84 @@ export function nameAcceptable(name: string): boolean {
 }
 
 export function setName(c: Creator, name: string): void { c.choices.name = name.trim().replace(/\s+/g, ' '); }
+
+// -- front door additions (additive: nothing above changed) -----------------
+
+/** The skill picks the preset itself makes (a copy: callers may edit it). */
+export function presetSkillPicks(preset: ChargenPreset): Map<number, SkillAdvancementClass> { return presetSkills(preset); }
+
+/**
+ * Apply another preset to a creator already in progress (the front door's "starting style" cards): the preset's
+ * attributes, skills and template replace the current ones, and the player's heritage, gender, look and name are
+ * kept where the new preset allows them (else the first heritage / gender it allows, with the look held inside
+ * that list). Returns a NEW creator, or null when the preset is unknown or no heritage can be made with it; the
+ * input creator is never changed.
+ */
+export function switchPreset(c: Creator, presetId: string): Creator | null {
+  const preset = c.catalog.presets.find((p) => p.id === presetId);
+  if (!preset) return null;
+  const heritages = presetHeritages(c.catalog, preset);
+  const h = heritages.find((x) => x.id === c.choices.heritage) ?? heritages[0];
+  if (!h) return null;
+  const genders = h.genders.filter((g) => preset.genders.includes(g.id));
+  const g = genders.find((x) => x.id === c.choices.gender) ?? genders[0];
+  const next: Creator = {
+    catalog: c.catalog, preset,
+    choices: {
+      presetId, heritage: h.id, gender: g.id, attributes: { ...preset.attributes }, skills: presetSkills(preset),
+      appearance: { ...c.choices.appearance }, startArea: defaultStartArea(preset, h), name: c.choices.name,
+    },
+  };
+  constrainLook(next);
+  return next;
+}
+
+/**
+ * Whether the player has changed the preset's attributes or skills (the "(edited)" mark). Heritage, body, look and
+ * name do not count: they are not part of what a starting style sets.
+ */
+export function isEdited(c: Creator): boolean {
+  const a = c.choices.attributes, p = c.preset.attributes;
+  if (ATTRIBUTE_KEYS.some((k) => a[k] !== p[k])) return true;
+  const base = presetSkills(c.preset);
+  if (base.size !== c.choices.skills.size) return true;
+  for (const [s, level] of c.choices.skills) if (base.get(s) !== level) return true;
+  return false;
+}
+
+/** The level one arrow step up (Untrained -> Trained -> Specialized) or down from `skill`'s level, or null at the end. */
+export function adjacentSkillLevel(c: Creator, skill: number, dir: 'up' | 'down'): SkillAdvancementClass | null {
+  const level = skillLevel(c, skill);
+  const row = c.catalog.rules.skills.find((s) => s.id === skill);
+  if (dir === 'up') {
+    if (level === SkillAdvancementClass.Untrained) return SkillAdvancementClass.Trained;
+    if (level === SkillAdvancementClass.Trained && row?.specializable) return SkillAdvancementClass.Specialized;
+    return null;
+  }
+  if (level === SkillAdvancementClass.Specialized) return SkillAdvancementClass.Trained;
+  if (level === SkillAdvancementClass.Trained) return SkillAdvancementClass.Untrained;
+  return null;
+}
+
+/** Whether the arrow can be pressed now (the next level exists and `canSetSkill` accepts it: edit mode, credits). */
+export function canStepSkill(c: Creator, skill: number, dir: 'up' | 'down'): boolean {
+  const to = adjacentSkillLevel(c, skill, dir);
+  return to !== null && canSetSkill(c, skill, to);
+}
+
+/** Press an arrow: the same refusal rules as `setSkill`. */
+export function stepSkill(c: Creator, skill: number, dir: 'up' | 'down'): boolean {
+  const to = adjacentSkillLevel(c, skill, dir);
+  return to !== null && setSkill(c, skill, to);
+}
+
+/**
+ * A slider drag: the value the player asked for, held to what the credits and the rules' range allow, then set through
+ * `setAttribute` (so a preset that locks attributes still refuses). Returns false when nothing was set.
+ */
+export function setAttributeClamped(c: Creator, key: keyof ChargenAttributes, wanted: number): boolean {
+  if (!Number.isFinite(wanted)) return false;
+  const r = c.catalog.rules;
+  const cap = c.choices.attributes[key] + attributeCreditsLeft(c);
+  return setAttribute(c, key, Math.max(r.attribute_min, Math.min(r.attribute_max, cap, Math.round(wanted))));
+}

@@ -8,7 +8,7 @@
 import type { CharacterSlot } from '../onboarding/headlessSession.js';
 
 export type { CharacterSlot };
-export type ViewId = 'start' | 'character';
+export type ViewId = 'start' | 'character' | 'creator';
 
 /** The three rows of the files card, in the order the design shows them. */
 export type FileRole = 'local' | 'cell' | 'portal';

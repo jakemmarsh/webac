@@ -32,8 +32,10 @@ import {
 } from '../packages/renderer/src/dreamweave/onboarding/catalog.js';
 import {
   attributeCreditsLeft, canEditAttributes, canSetSkill, colorIdsFor, fieldCount, nameAcceptable, NO_HEADGEAR, randomize, setAppearanceIndex,
-  setAttribute, setGender, setHeritage, setName, setShade, setSkill, setStartArea, skillCreditsLeft, skillLevel, startCreator, type Creator,
+  setAttribute, setGender, setHeritage, setName, setShade, setSkill, setStartArea, skillCreditsLeft, skillLevel, startCreator, stepSkill, switchPreset, type Creator,
 } from '../packages/renderer/src/dreamweave/onboarding/creatorState.js';
+import { startAreaFor } from '../packages/renderer/src/dreamweave/frontdoor/creator/startArea.js';
+import { applyLook } from '../packages/renderer/src/dreamweave/frontdoor/creator/model.js';
 import { catalogDefaultSkills, creatorCharacterCreate } from '../packages/renderer/src/dreamweave/onboarding/encode.js';
 import {
   addCharacter, generatePassword, generateUsername, getAccount, indexedDbBackend, markClaimed, memoryBackend, newAccountRecord,
@@ -509,6 +511,25 @@ describe('CharacterCreate golden: the creator\'s bytes equal webAC\'s wizard for
         attributes: { strength: 10, endurance: 10, coordination: 10, quickness: 10, focus: 10, self: 10 }, skills: { specialized: [], trained: [] },
       }), 'olthoi', seeded(17))!;
       setName(c, 'Skitter'); return c;
+    } },
+    { name: 'front door path: switchPreset, look steppers and swatches, skill arrows and the Holtburg start area', build: () => {
+      // The one-screen creator's route to a Creator: start on one style, switch to another, press the look and skill
+      // controls the way the screen does, and let startAreaFor pick the town. Same oracle as every other case.
+      const raw = clone(RAW);
+      const mage = raw.presets.find((p: { id: string }) => p.id === 'mage-placeholder');
+      raw.presets.push({ ...mage, id: 'free', name: 'Free', order: 40, skills: { specialized: [34], trained: [] }, editable: { attributes: true, skills: 'full', appearance: true } });
+      const start = startCreator(catalog(raw), 'warrior-placeholder', seeded(18))!;
+      setHeritage(start, 4);
+      const c = switchPreset(start, 'free')!;
+      expect(applyLook(c, 'clothes', 'shirt', { step: 1 })).toBe(true);
+      expect(applyLook(c, 'clothes', 'headgear', { step: 1 })).toBe(true);
+      expect(applyLook(c, 'face', 'skin', { swatch: 3 })).toBe(true);
+      expect(applyLook(c, 'hair', 'hair', { swatch: 1 })).toBe(true);
+      expect(stepSkill(c, 33, 'up')).toBe(true); expect(stepSkill(c, 33, 'up')).toBe(true); // Life Magic: trained, then specialized
+      expect(stepSkill(c, 22, 'down')).toBe(true); // Jump is free: put it back to Untrained
+      expect(setAttribute(c, 'self', 90)).toBe(true);
+      c.choices.startArea = startAreaFor(c.catalog, c.choices.heritage, () => undefined)!.index;
+      setName(c, 'Aelith Vane'); return c;
     } },
   ];
 

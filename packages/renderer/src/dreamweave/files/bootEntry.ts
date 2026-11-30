@@ -15,7 +15,7 @@ export interface BootEntryDeps {
    * Step 8: the runtime config. With a `chargenCatalogUrl` the character creator is offered on the first-run
    * screen, and on its own once the files are ready when this browser holds no account.
    */
-  runtimeConfig?: Pick<RuntimeConfig, 'bridgeUrl' | 'chargenCatalogUrl' | 'frontDoor'>;
+  runtimeConfig?: Pick<RuntimeConfig, 'bridgeUrl' | 'chargenCatalogUrl' | 'frontDoor' | 'chargenSetUrl'>;
   /** Test seam for step 8's onboarding (default: onboarding/entry.ts makeOnboarding over runtimeConfig). */
   onboarding?: Onboarding | null;
   /**
@@ -43,6 +43,8 @@ export async function dreamweaveBootGate(deps: BootEntryDeps = {}): Promise<{ fi
     try {
       door = (deps.frontDoor ?? mountFrontDoor)({
         bridgeUrl: deps.runtimeConfig?.bridgeUrl ?? '',
+        catalogUrl: deps.runtimeConfig?.chargenCatalogUrl ?? null,
+        chargenSetUrl: deps.runtimeConfig?.chargenSetUrl ?? null,
         // The gate disposes this client when it resolves; the next call respawns its worker, so the door keeps using it.
         client: () => client as GameFilesClient,
       });

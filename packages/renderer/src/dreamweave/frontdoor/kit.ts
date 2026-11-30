@@ -262,7 +262,7 @@ export interface TipHandle { root: HTMLElement; button: HTMLButtonElement; box: 
  * A tap (which on touch browsers may not focus the button) pins it open until the next tap, Escape or outside tap.
  * The box is `role="tooltip"` and the button `aria-describedby` it, so a screen reader reads it with the button.
  */
-export function tip(doc: Document, text: string, label: string, o: { side?: 'center' | 'left' | 'right'; small?: boolean } = {}): TipHandle {
+export function tip(doc: Document, text: string | Node, label: string, o: { side?: 'center' | 'left' | 'right'; small?: boolean } = {}): TipHandle {
   const id = `dwfd-tip-${++tipSeq}`;
   const root = h(doc, 'span', 'dwfd-tip');
   if (o.side && o.side !== 'center') root.dataset.side = o.side;

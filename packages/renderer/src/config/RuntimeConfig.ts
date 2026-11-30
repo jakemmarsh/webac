@@ -81,6 +81,12 @@ export interface RuntimeConfig {
    * exactly. Present only when true, so upstream's config objects stay key for key.
    */
   frontDoor?: boolean;
+  /**
+   * DreamWeave fork: where the front door's character preview fetches the hosted character-creation set
+   * (docs/chargen-set.md): a same-origin path ending `/chargen/v1/`. config.json only. Absent = `/chargen/v1/` on the
+   * page's own origin. Same-origin only on purpose: the CSP's connect-src needs no new host for it.
+   */
+  chargenSetUrl?: string;
 }
 
 export const DEV_RUNTIME_CONFIG: Readonly<RuntimeConfig> = Object.freeze({
@@ -124,6 +130,8 @@ function isAssetBase(v: string): boolean {
  */
 export const CHARGEN_CATALOG_HTTPS = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]+)?(\/[^"\\\s;]*)?$/;
 export const CHARGEN_CATALOG_PATH = /^\/(?!\/)[^"\\\s;]*$/;
+/** A same-origin path to the set's `chargen/v1/` directory (shared with entrypoint.sh and web-release.mjs). */
+export const CHARGEN_SET_PATH = /^\/(?!\/)[^"\\\s;]*chargen\/v1\/$/;
 function isChargenCatalogUrl(v: string): boolean {
   return CHARGEN_CATALOG_HTTPS.test(v) || CHARGEN_CATALOG_PATH.test(v);
 }
@@ -174,6 +182,8 @@ export function resolveRuntimeConfig(file: unknown, search: string, allowOverrid
     const catalog = (file as Record<string, unknown>).chargenCatalogUrl;
     if (dreamweave && typeof catalog === 'string' && isChargenCatalogUrl(catalog)) cfg.chargenCatalogUrl = catalog;
     if (dreamweave && (file as Record<string, unknown>).frontDoor === true) cfg.frontDoor = true;
+    const setUrl = (file as Record<string, unknown>).chargenSetUrl;
+    if (dreamweave && typeof setUrl === 'string' && CHARGEN_SET_PATH.test(setUrl)) cfg.chargenSetUrl = setUrl;
   }
   if (file && typeof file === 'object') {
     const bases = (file as Record<string, unknown>).eraAssetBases;

@@ -32,6 +32,8 @@ export interface AccountFlowDeps {
   forget?(server: string, username: string): Promise<unknown>;
   getStored(server: string): Promise<DreamWeaveAccountRecord | null>;
   show(view: ViewId): void;
+  /** True when the creator is wired: an account with no characters then opens it straight after sign-in. */
+  creatorAvailable?: boolean;
   /** How long the "Welcome! We created..." line stays before the view changes. */
   welcomeDelayMs?: number;
 }
@@ -89,8 +91,10 @@ export class AccountFlow {
       this.result({ kind: 'created' }, true);
       await new Promise<void>((r) => setTimeout(r, this.deps.welcomeDelayMs ?? 1500));
     }
+    // Signed out during the welcome pause: the session is gone, so no view change (signOut already went to Start).
+    if (!this.store.get().session) { this.result({ kind: 'none' }); return; } // clear busy: the Start form must work again
     this.result({ kind: 'none' });
-    this.deps.show('character');
+    this.deps.show(this.deps.creatorAvailable && !outcome.characters.some((c) => !c.deleted) ? 'creator' : 'character');
   }
 
   /**

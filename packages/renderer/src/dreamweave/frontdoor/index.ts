@@ -5,12 +5,16 @@
 import { edition } from '../edition.js';
 import { GameFilesClient, pickGameFiles } from '../files/GameFilesClient.js';
 import { forgetSignedInAccount, getAccount, saveSignedInAccount } from '../onboarding/accountStore.js';
+import { fetchCatalog } from '../onboarding/catalog.js';
 import { listCharactersHeadless } from '../onboarding/headlessSession.js';
+import { createCharacterPreview } from './preview/index.js';
+import { createForSession } from './creator/create.js';
 import { createFrontDoor, type FrontDoor, type FrontDoorDeps } from './frontDoor.js';
 import type { FilesClientLike } from './filesFlow.js';
 
 export { createFrontDoor, FRONT_DOOR_Z } from './frontDoor.js';
 export type { FrontDoor, FrontDoorDeps, ViewContext, ViewFactory, ViewHandle } from './frontDoor.js';
+export { createCreatorView } from './creator/creatorView.js';
 export type { FrontDoorState, ViewId, Session, FilesState, AccountForm, AccountResult, CharacterSlot } from './state.js';
 
 export interface MountOptions {
@@ -18,8 +22,23 @@ export interface MountOptions {
   /** The files client (the boot gate's, or a new one). */
   client?: () => FilesClientLike;
   doc?: Document;
+  /**
+   * The creator's catalog URL (runtime config `chargenCatalogUrl`). Absent = the front door has no creator.
+   */
+  catalogUrl?: string | null;
+  /**
+   * Where the hosted character-creation set is served (runtime config `chargenSetUrl`, the `.../chargen/v1/`
+   * directory). Absent = same origin, `/chargen/v1/`.
+   */
+  chargenSetUrl?: string | null;
   /** Test seams; the defaults are the real ones. */
-  overrides?: Partial<Pick<FrontDoorDeps, 'account' | 'files' | 'prefill'>>;
+  overrides?: Partial<Pick<FrontDoorDeps, 'account' | 'files' | 'prefill' | 'creator'>>;
+}
+
+/** The preview kit's `baseUrl` (where `chargen/v1/` lives) from the runtime config's `chargenSetUrl`; same origin when absent. */
+export function chargenBaseUrl(setUrl: string | null | undefined): string {
+  const m = typeof setUrl === 'string' ? /^(.*\/)chargen\/v1\/?$/.exec(setUrl) : null;
+  return m ? m[1] : '/';
 }
 
 /** Mount the front door over the page and return its API. */
@@ -31,6 +50,11 @@ export function mountFrontDoor(o: MountOptions): FrontDoor {
     doc: o.doc,
     account: { server, bridgeUrl: o.bridgeUrl, list: listCharactersHeadless, save: saveSignedInAccount, forget: forgetSignedInAccount, getStored: getAccount, ...o.overrides?.account },
     files: { client, pick: () => pickGameFiles(), ...o.overrides?.files },
+    creator: o.overrides?.creator ?? (o.catalogUrl ? {
+      loadCatalog: () => fetchCatalog(o.catalogUrl!),
+      create: (c, who) => createForSession(c, who, { server, bridgeUrl: o.bridgeUrl }),
+      createPreview: (canvas) => createCharacterPreview(canvas, { baseUrl: chargenBaseUrl(o.chargenSetUrl) }),
+    } : undefined),
     prefill: o.overrides?.prefill ?? (async () => {
       const r = await getAccount(server);
       return r ? { username: r.username, password: r.password } : null;

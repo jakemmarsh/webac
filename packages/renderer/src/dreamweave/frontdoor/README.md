@@ -17,7 +17,9 @@ The look and every player-facing string come from the owner-approved design (`dw
 | `state.ts` | `FrontDoorState` and the store |
 | `accountFlow.ts` | Continue: one headless login ending after the CharacterList, the design's result states, Remember me |
 | `filesFlow.ts` | The game-files controller (firstRun.ts's logic without its UI): consent gate, mega download, own files, cancel |
-| `start.ts`, `character.ts` | The views. `character.ts` is a TEMPORARY placeholder that lists the returned names |
+| `start.ts`, `character.ts` | The views. `character.ts` is a TEMPORARY placeholder that lists the returned names (and offers "Create a new character") |
+| `creator/` | The one-screen character creator (see "The creator" below) |
+| `skillCopy.ts` | One-sentence skill descriptions by skill id for the creator's popover (`TODO(owner copy)` stand-ins) |
 | `frontDoor.ts` | The shell and the router/state API |
 | `index.ts` | `mountFrontDoor` with the real services |
 | `dev/` | `dev/index.html` under `vite`: the screen with fake services (`?files=choose|downloading|ready&account=created|wrong|unreachable|returning&tip=account|remember|files`) |
@@ -37,7 +39,7 @@ door.whenFilesReady();                        // resolves when the game files ar
 
 `FrontDoorState`:
 
-- `view`: `'start' | 'character'`.
+- `view`: `'start' | 'character' | 'creator'`.
 - `session`: `null` until Continue succeeds, then `{ username, password, accountName, characters: { guid, name }[], slotCount, created, notice }`.
   `password` is the credential held in memory for this tab (also when Remember me is off). `accountName` is the name
   the CharacterList carries (a later CharacterCreate must send exactly that).
@@ -68,3 +70,34 @@ runs on every state change, so patch the DOM in place rather than rebuilding it 
   right after the gate. It stays on screen; the gate resolves only when the files are ready. Z order is
   `ZLayer.BOOT_NOTICE` because the boot loading overlay (`DEBUG_OVERLAY`) is opaque and up during the gate.
 - **Tooltip.** `tip()` opens on hover, keyboard focus and tap (a tap pins it); Escape or a tap elsewhere closes it.
+
+## The creator
+
+`creator/creatorView.ts` is the owner-approved one-screen creator (`dw-frontdoor-design/Creator1.dc.html`) in vanilla
+DOM. Three columns: your look (heritage, body, Face / Hair / Clothes tabs with per-item colour rows), Create + name +
+the live paper doll, and how you play (starting styles, attributes, skills with search and a popover).
+
+| File | What |
+|---|---|
+| `creator/creatorView.ts` | The view: draws a `Creator` (onboarding/creatorState.ts) and routes clicks into it |
+| `creator/model.ts` | View-model: skill groups and rows, look rows, the step / swatch targets. No rule lives here |
+| `creator/fit.ts` | `fitMode(width, height)`: `fit` from 1100 x 640 up, else `stack`. The view sets `data-fit` on the door root |
+| `creator/startArea.ts` | Holtburg by NAME from the catalog; the heritage's first primary area (and a warning) when it is excluded or missing |
+| `creator/create.ts` | Create: one `createCharacterHeadless` session with the signed-in account's credentials |
+| `creator/css.ts` | The creator's styles, installed once on top of the kit |
+| `dev/creator.html` | Dev page with fake services and the test catalog: `?preview=0`, `?account=returning`, `?fail=name|banner`, `?probe=1`, `?act=tab:clothes,preset:<name>,up:<skill>,help:<skill>,search:<q>,name:<n>` |
+
+- **Rules come from creatorState.** Credits, costs, what a preset's `editable` block allows, appearance bounds: all
+  through `creatorState.ts` over the catalog. The additions there are `switchPreset`, `isEdited` and the skill arrows
+  (`adjacentSkillLevel`, `canStepSkill`, `stepSkill`). The CharacterCreate bytes are `creatorCharacterCreate` (webAC's
+  one encoder); `tests/verify-dreamweave-onboarding.ts` has a golden case for this screen's path.
+- **Start area.** No picker: Holtburg, looked up by name. ACE does not check the area against the heritage
+  (`PlayerFactory.Create` indexes `StarterAreas[startArea]` directly), so the fallback is the catalog's own rule.
+- **Routing.** An account with no characters opens the creator after sign-in; otherwise the placeholder `character`
+  view offers "Create a new character". A created character is added to the session and the door returns to the
+  `character` view.
+- **Preview.** `createCharacterPreview(canvas, { baseUrl })`, fed `creatorCharacterInfo(c).appearance`; intent
+  prefetch on pointer / keyboard rest on an appearance control. `baseUrl` comes from the runtime config key
+  `chargenSetUrl` (a same-origin path ending `chargen/v1/`; absent = `/chargen/v1/` on the page's origin), through
+  `ACJS_CHARGEN_SET_URL` or the env file's `chargenSetUrl`.
+- **Swatches** are numbered buttons for now: the catalog carries palette ids, not colours.

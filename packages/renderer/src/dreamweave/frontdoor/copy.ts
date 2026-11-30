@@ -117,7 +117,9 @@ export const TODO_COPY = {
   // TODO(owner copy): the temporary character view (steps 4-5 replace it).
   characterHeading: 'Your characters',
   characterNone: 'This account has no characters yet.',
-  characterNote: 'Character creation and selection arrive in the next step.',
+  characterNote: 'Character selection arrives in the next step.',
+  // TODO(owner copy): the placeholder view's way back into the creator.
+  createNew: 'Create a new character',
   filesFailed: 'Something went wrong getting the game files. Try again, or choose your own files instead.',
 } as const;
 
@@ -129,3 +131,98 @@ export function fmtEta(seconds: number): string {
   if (seconds < 90) return fill(TODO_COPY.etaSeconds, { n: Math.max(1, Math.round(seconds)) });
   return `about ${Math.round(seconds / 60)} min left`;
 }
+
+/**
+ * The one-screen creator (Creator1.dc.html): verbatim from the owner-approved design. A string the design lacks is
+ * marked `TODO(owner copy)`. Templates use {name} holes.
+ */
+export const CREATOR_FD_COPY = {
+  lookHeading: '1 \u00b7 Your look',
+  surprise: 'Surprise me',
+  heritage: 'Heritage',
+  heritageTipLabel: 'About heritage',
+  heritageTipLead: 'Mostly a look.',
+  heritageTipBody: ' Heritage sets your face, hair and starting clothes, plus a small starting perk. Any heritage can play any style, so pick the one you like the look of.',
+  body: 'Body',
+  bodyTipLabel: 'About body type',
+  bodyTip: 'Purely cosmetic. It changes nothing about how your character plays.',
+  bodyGroup: 'Body type',
+  appearanceTabs: 'Appearance',
+  tabFace: 'Face', tabHair: 'Hair', tabClothes: 'Clothes',
+  rowEyes: 'Eyes', rowNose: 'Nose', rowMouth: 'Mouth', rowSkin: 'Skin', rowHair: 'Hair style',
+  rowHeadgear: 'Headgear', rowShirt: 'Shirt', rowTrousers: 'Trousers', rowFootwear: 'Footwear',
+  swatchEyes: 'Eye color', swatchSkin: 'Skin tone', swatchHair: 'Hair color', swatchShirt: 'Shirt color',
+  swatchTrousers: 'Trousers color', swatchHeadgear: 'Headgear color', swatchFootwear: 'Footwear color',
+  none: 'None',
+  valueOf: '{n} of {total}',
+  previous: 'Previous {label}',
+  next: 'Next {label}',
+  // TODO(owner copy): the starting style fixes the look, so the controls are off.
+  lookLocked: 'This starting style sets your look.',
+
+  create: 'Create {name}',
+  createFallback: 'your character',
+  edited: '(edited)',
+  createSub: 'Ready to play as soon as the game files finish',
+  // TODO(owner copy): shown on the button while the create runs.
+  creating: 'Creating your character...',
+  nameLabel: 'Character name',
+  nameTipLabel: 'About names',
+  nameTip: 'The name other players see. It has to be unique on DreamWeave, and you can\'t change it later.',
+  startsIn: 'Starts in {town}',
+  namePlaceholder: 'Aelith Vane',
+
+  previewLabel: 'Character preview',
+  previewLoading: 'Loading {heritage} styles',
+  // TODO(owner copy): shown over the doll when the 3D view cannot start.
+  previewUnavailable: 'The 3D preview isn\'t available here. You can still make your character.',
+  turnLeft: 'Turn left', zoomIn: 'Zoom in', zoomOut: 'Zoom out', turnRight: 'Turn right',
+  dragToTurn: 'Drag to turn',
+
+  playHeading: '2 \u00b7 How you play',
+  styleHeading: 'Starting style',
+  styleTipLabel: 'About starting styles',
+  styleTip: 'A ready-made build with sensible attributes and skills. Pick one and you\'re done, or fine-tune anything below. Most skills can still be trained later as you level.',
+  attributes: 'Attributes',
+  attributesTipLabel: 'About attributes',
+  attributesTip: 'Your raw abilities, {min} to {max} each, {total} points in all. They raise the skills that use them.',
+  attributeLabels: { strength: 'Strength', endurance: 'Endurance', coordination: 'Coordination', quickness: 'Quickness', focus: 'Focus', self: 'Self' },
+  attributeHelp: {
+    strength: 'Melee damage and how much you can carry. Key for heavy and two-handed weapons.',
+    endurance: 'Health, stamina and how fast they come back. Good for every style.',
+    coordination: 'Accuracy with weapons and bows. Key for archers and finesse fighters.',
+    quickness: 'Run speed and how well you dodge.',
+    focus: 'Mana, and how fast you learn magic.',
+    self: 'Mana, and the strength of your spells and magic defense.',
+  },
+  aboutAttribute: 'About {name}',
+  pointsLeft: '{n} points left',
+  skills: 'Skills',
+  skillsTipLabel: 'About skills',
+  skillsTipSpecialized: 'Specialized',
+  skillsTipTrained: 'Trained',
+  skillsTipA: ' skills grow fastest and go highest. ',
+  skillsTipB: ' skills you can use and raise. Untrained skills wait until you spend credits on them later. Up arrow trains, again specializes; down steps back.',
+  searchLabel: 'Search skills',
+  searchPlaceholder: 'Search',
+  creditsLeft: '{n} credits left',
+  groupSpecialized: 'Specialized', noteSpecialized: 'Grow fastest, go highest',
+  groupTrained: 'Trained', noteTrained: 'Usable and raisable',
+  groupUntrained: 'Untrained', noteUntrained: 'Raise to train',
+  noMatch: 'No skill matches "{q}".',
+  trainFree: 'Train free', train: 'Train {n}', spec: 'Spec +{n}', max: 'Max',
+  raise: 'Raise {name}', lower: 'Lower {name}', aboutSkill: 'About {name}',
+  popoverCosts: ' Trains for {train} credits, specializes for {spec} more.',
+  // TODO(owner copy): the starting style fixes these, so the controls are off.
+  attributesLocked: 'This starting style sets your attributes.',
+  skillsLocked: 'This starting style sets your skills.',
+
+  // TODO(owner copy): the character options could not be loaded.
+  // TODO(owner copy): Create is blocked because the catalog lists no start area for this heritage.
+  noStartArea: 'This heritage has no starting town right now. Pick another heritage.',
+  loadingCatalog: 'Loading character options...',
+  catalogUnavailable: 'Character options could not be loaded.',
+  retry: 'Try again',
+  noStyles: 'No starting styles are available right now.',
+  back: 'Back to your characters',
+} as const;

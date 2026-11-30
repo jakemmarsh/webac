@@ -3,11 +3,12 @@
  * creator). It lists the characters the login returned, or says the account has none.
  */
 import { TODO_COPY } from './copy.js';
-import { h, message } from './kit.js';
+import { button, h, message } from './kit.js';
 import type { FrontDoorState } from './state.js';
 import type { ViewHandle } from './frontDoor.js';
 
-export function createCharacterPlaceholderView(doc: Document): ViewHandle {
+/** `onCreate` is given when the creator is wired: the view then offers "Create a new character". */
+export function createCharacterPlaceholderView(doc: Document, onCreate?: () => void): ViewHandle {
   const root = h(doc, 'div', 'dwfd-character');
   const heading = h(doc, 'h1', 'dwfd-h1', TODO_COPY.characterHeading);
   const body = h(doc, 'div', 'dwfd-stack');
@@ -26,6 +27,7 @@ export function createCharacterPlaceholderView(doc: Document): ViewHandle {
         for (const c of live) ul.append(h(doc, 'li', 'dwfd-row', h(doc, 'span', '', c.name)));
         parts.push(ul);
       }
+      if (onCreate) parts.push(button(doc, TODO_COPY.createNew, { kind: 'secondary', onClick: onCreate }));
       parts.push(h(doc, 'p', 'dwfd-note', TODO_COPY.characterNote));
       body.replaceChildren(...parts);
     },
