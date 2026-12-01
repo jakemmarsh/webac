@@ -40,6 +40,10 @@ export interface FolderDirHandle {
   queryPermission?(d: { mode: 'read' | 'readwrite' }): Promise<'granted' | 'prompt' | 'denied'>;
   /** Read lookup only: no `create` option, so the read surface (all an install folder offers) cannot make a file. */
   getFileHandle(name: string): Promise<{ getFile(): Promise<FolderFile> }>;
+  /** Lists the folder's entries; used only to find a game file whose name differs from the canonical one in case. */
+  values?(): AsyncIterable<{ kind?: string; name: string; getFile?(): Promise<FolderFile> }>;
+  /** Ask the player for read access again. Needs a user gesture; only the folder UI's click handler calls it. */
+  requestPermission?(d: { mode: 'read' | 'readwrite' }): Promise<'granted' | 'prompt' | 'denied'>;
 }
 
 /** A game file as read from the folder (a File). */
@@ -204,16 +208,26 @@ const store = (): FolderBindingBackend => (backend ??= indexedDbFolderBackend())
 /** Test hook (and step 3's session-only binding): route the store to another backend (null = IndexedDB on next use). */
 export function setFolderBindingBackend(b: FolderBindingBackend | null): void { backend = b; }
 
+/**
+ * A session-only binding (a folder read through `<input webkitdirectory>`, which yields no storable handle): kept in
+ * memory for this page's life, never written to IndexedDB, so a reload forgets it. It wins over a stored binding.
+ */
+let sessionBinding: FolderBindingV1 | null = null;
+export function setSessionFolderBinding(b: FolderBindingV1 | null): void { sessionBinding = b; }
+
 /** The bound folder, or null (none, unreadable, no IndexedDB, too slow, or not a v1 record). Never throws. */
 export async function getFolderBinding(): Promise<FolderBindingV1 | null> {
+  if (sessionBinding) return sessionBinding;
   try { return parseFolderBinding(await withTimeout(store().get(FOLDER_BINDING_KEY), FOLDER_BINDING_TIMEOUT_MS, 'reading the folder binding')); } catch { return null; }
 }
 
 export async function setFolderBinding(b: FolderBindingV1): Promise<void> {
   await store().put(FOLDER_BINDING_KEY, b);
+  sessionBinding = null; // a remembered folder replaces a session-only one
 }
 
 export async function clearFolderBinding(): Promise<void> {
+  sessionBinding = null;
   await store().delete(FOLDER_BINDING_KEY);
 }
 
@@ -223,6 +237,7 @@ export async function clearFolderBinding(): Promise<void> {
  */
 export async function updateFolderFiles(handle: FolderDirHandle, files: Partial<Record<DatRole, FolderFileRecord>>): Promise<boolean> {
   try {
+    if (sessionBinding && sessionBinding.handle === handle) { sessionBinding = { ...sessionBinding, files: { ...sessionBinding.files, ...files } }; return true; }
     const cur = await getFolderBinding();
     if (!cur) return false;
     if (cur.handle !== handle && !(await sameEntry(cur.handle, handle))) return false;

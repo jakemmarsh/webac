@@ -12,6 +12,9 @@ import { FilesFlow, type FilesClientLike } from '../packages/renderer/src/dreamw
 import { ENTRY_BUDGET, MAX_DEPTH, pickFromFolderList, pickGameFolder, type FolderPick } from '../packages/renderer/src/dreamweave/frontdoor/folderPicker.js';
 import { HEADER_COPY, START_COPY, SELECT_COPY, TODO_COPY, fill } from '../packages/renderer/src/dreamweave/frontdoor/copy.js';
 import { createStore } from '../packages/renderer/src/dreamweave/frontdoor/state.js';
+import type { FolderRouteDeps } from '../packages/renderer/src/dreamweave/files/folderRoute.js';
+import type { FolderBindingV1, FolderDirHandle } from '../packages/renderer/src/dreamweave/files/folderBinding.js';
+import type { QuickCheckResult } from '../packages/renderer/src/dreamweave/files/datSource.js';
 import { FRONT_DOOR_ROOT_ID } from '../packages/renderer/src/dreamweave/frontdoor/kit.js';
 import { DAT_FILE_NAMES, REQUIRED_ROLES } from '../packages/renderer/src/dreamweave/files/pins.js';
 import { resetEdition } from '../packages/renderer/src/dreamweave/edition.js';
@@ -96,16 +99,29 @@ function fakeClient() {
     onProgress: () => () => undefined,
   };
 }
+/** A folder route whose check passes and whose saves are recorded (the real quickCheck is tested in the folder-source and folder-route files). */
+function passingRoute(): FolderRouteDeps & { saved: FolderBindingV1[]; session: FolderBindingV1[] } {
+  const saved: FolderBindingV1[] = [];
+  const session: FolderBindingV1[] = [];
+  const ok = { ok: true, roles: {}, refreshed: {} } as unknown as QuickCheckResult;
+  return { saved, session, check: async () => ok, save: async (b) => { saved.push(b); }, saveSession: (b) => { session.push(b); } };
+}
+const fakeDir = { kind: 'directory', name: 'Game', getFileHandle: async () => { throw new Error('unused'); } } as unknown as FolderDirHandle;
+const picked = (files: File[]): FolderPick => ({ kind: 'files', files, dir: fakeDir, folderName: 'Game', highres: null });
+
 describe('FilesFlow: the folder', () => {
   const three = NAMES.map((n) => new File(['x'], n));
-  it('all three: imports them as local files; unsupported: opens the fallback; missing: says which; cancelled: nothing', async () => {
+  it('all three: binds the folder in place (no copy, files ready); unsupported: opens the fallback; missing: says which; cancelled: nothing', async () => {
     const client = fakeClient();
-    let next: FolderPick = { kind: 'files', files: three };
+    let next: FolderPick = picked(three);
     const store = createStore();
-    const flow = new FilesFlow(store, { client: () => client as unknown as FilesClientLike, pick: async () => [], pickFolder: async () => next });
+    const route = passingRoute();
+    const flow = new FilesFlow(store, { client: () => client as unknown as FilesClientLike, pick: async () => [], pickFolder: async () => next, route });
     const fallback = vi.fn();
     await flow.chooseFolder(fallback);
-    expect(client.start).toHaveBeenCalledWith({ source: 'local', files: three });
+    expect(client.start).not.toHaveBeenCalled();
+    expect(route.saved).toHaveLength(1);
+    expect(store.get().files.kind).toBe('ready');
     expect(fallback).not.toHaveBeenCalled();
 
     const s2 = createStore();
@@ -116,6 +132,7 @@ describe('FilesFlow: the folder', () => {
     next = { kind: 'missing', missing: ['client_cell_1.dat', 'client_portal.dat'] };
     await f2.chooseFolder(fallback);
     expect(s2.get().files).toEqual({ kind: 'choose', consent: false, error: fill(TODO_COPY.folderMissing, { names: 'client_cell_1.dat, client_portal.dat' }) });
+    expect(route.saved).toHaveLength(1);
     next = { kind: 'cancelled' };
     client.start.mockClear();
     await f2.chooseFolder(fallback);
@@ -128,7 +145,7 @@ describe('FilesFlow: the folder', () => {
 
 const LISTED: ListOutcome = { kind: 'listed', accountName: 'lanternrunner', slotCount: 11, characters: [{ guid: 1, name: 'Aerin', deleted: false }, { guid: 2, name: 'Bram', deleted: false }] };
 
-async function rig(o: { pickFolder?: () => Promise<FolderPick>; client?: ReturnType<typeof fakeClient>; creatorView?: boolean } = {}) {
+async function rig(o: { pickFolder?: () => Promise<FolderPick>; route?: FolderRouteDeps; client?: ReturnType<typeof fakeClient>; creatorView?: boolean } = {}) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const win: any = await loadDomWindow({ innerWidth: 1280, innerHeight: 900 });
   const doc = win.document as Document;
@@ -136,7 +153,7 @@ async function rig(o: { pickFolder?: () => Promise<FolderPick>; client?: ReturnT
   const door: FrontDoor = createFrontDoor({
     doc, clock: instantClock(),
     account: { server: 'dreamweave', bridgeUrl: 'wss://relay.test/relay', welcomeDelayMs: 0, list: async () => LISTED, save: async () => undefined, getStored: async () => null },
-    files: { client: () => client as unknown as FilesClientLike, pick: async () => [], pickFolder: o.pickFolder },
+    files: { client: () => client as unknown as FilesClientLike, pick: async () => [], pickFolder: o.pickFolder, route: o.route },
     prefill: async () => null,
   });
   await ticks(2);
@@ -278,22 +295,25 @@ describe('Play at the top of the character list', () => {
 });
 
 describe('Choose game folder (the Start screen and the Game files screen)', () => {
-  const folderBtn = (r: Rig) => r.qa<HTMLButtonElement>('.dwfd-option button').find((b) => b.textContent === START_COPY.chooseFolder)!;
-  const filesBtn = (r: Rig) => r.qa<HTMLButtonElement>('.dwfd-option button').find((b) => b.textContent === START_COPY.chooseFiles)!;
+  const folderBtn = (r: Rig) => r.qa<HTMLButtonElement>('.dwfd-option button').find((b) => b.textContent === START_COPY.chooseFolderButton)!;
+  const filesBtn = (r: Rig) => r.qa<HTMLButtonElement>('.dwfd-option button').find((b) => b.textContent === START_COPY.copyFilesButton)!;
 
   it('offers the folder first and the individual files as the secondary option', async () => {
     const r = await rig();
     expect(folderBtn(r)).toBeDefined();
-    expect(filesBtn(r).textContent).toBe('Choose files instead');
+    expect(filesBtn(r).textContent).toBe('Copy files');
     expect(r.q('input[webkitdirectory]')).not.toBeNull();
   });
 
-  it('a folder with all three imports them in one step', async () => {
+  it('a folder with all three is bound in one step: no copy is started and the files are ready', async () => {
     const three = NAMES.map((n) => new File(['x'], n));
-    const r = await rig({ pickFolder: async () => ({ kind: 'files', files: three }) });
+    const route = passingRoute();
+    const r = await rig({ pickFolder: async () => picked(three), route });
     folderBtn(r).click();
     await ticks();
-    expect(r.client.start).toHaveBeenCalledWith({ source: 'local', files: three });
+    expect(r.client.start).not.toHaveBeenCalled();
+    expect(route.saved).toHaveLength(1);
+    expect(r.door.state().files.kind).toBe('ready');
   });
 
   it('a folder missing files names them on screen and imports nothing; the player can pick again', async () => {
@@ -306,7 +326,8 @@ describe('Choose game folder (the Start screen and the Game files screen)', () =
   });
 
   it('without a directory picker, the folder input opens, and its list is filtered to the three names', async () => {
-    const r = await rig({ pickFolder: async () => ({ kind: 'unsupported' }) });
+    const route = passingRoute();
+    const r = await rig({ pickFolder: async () => ({ kind: 'unsupported' }), route });
     const input = r.q<HTMLInputElement>('input[webkitdirectory]');
     const clicked = vi.fn();
     input.click = clicked;
@@ -317,18 +338,23 @@ describe('Choose game folder (the Start screen and the Game files screen)', () =
     Object.defineProperty(input, 'files', { value: list, configurable: true });
     input.dispatchEvent(new r.win.Event('change', { bubbles: true }));
     await ticks();
-    const sent = (r.client.start.mock.calls[0][0] as { files: File[] }).files;
-    expect(sent.map((f) => f.name)).toEqual(NAMES);
+    // The list has no storable handle: a session-only binding over exactly the three names, nothing saved, nothing copied.
+    expect(r.client.start).not.toHaveBeenCalled();
+    expect(route.saved).toHaveLength(0);
+    expect(route.session).toHaveLength(1);
+    expect(r.door.state().files.kind).toBe('ready');
   });
 
   it('works from the Game files screen after sign-in, too', async () => {
     const three = NAMES.map((n) => new File(['x'], n));
-    const r = await rig({ pickFolder: async () => ({ kind: 'files', files: three }) });
+    const route = passingRoute();
+    const r = await rig({ pickFolder: async () => picked(three), route });
     await r.signIn();
     filesEntry(r).click();
-    r.qa<HTMLButtonElement>('.dwfd-files-screen .dwfd-option button').find((b) => b.textContent === START_COPY.chooseFolder)!.click();
+    r.qa<HTMLButtonElement>('.dwfd-files-screen .dwfd-option button').find((b) => b.textContent === START_COPY.chooseFolderButton)!.click();
     await ticks();
-    expect(r.client.start).toHaveBeenCalledWith({ source: 'local', files: three });
+    expect(r.client.start).not.toHaveBeenCalled();
+    expect(route.saved).toHaveLength(1);
   });
 });
 
@@ -431,8 +457,8 @@ describe('unreadable subfolders and duplicates', () => {
 });
 
 describe('the panel: scanning, errors, folder input', () => {
-  const folderBtn = (r: Rig) => r.qa<HTMLButtonElement>('.dwfd-option button').find((b) => b.textContent === START_COPY.chooseFolder)!;
-  const filesBtn = (r: Rig) => r.qa<HTMLButtonElement>('.dwfd-option button').find((b) => b.textContent === START_COPY.chooseFiles)!;
+  const folderBtn = (r: Rig) => r.qa<HTMLButtonElement>('.dwfd-option button').find((b) => b.textContent === START_COPY.chooseFolderButton)!;
+  const filesBtn = (r: Rig) => r.qa<HTMLButtonElement>('.dwfd-option button').find((b) => b.textContent === START_COPY.copyFilesButton)!;
 
   it('while scanning both choose buttons are disabled and a "looking" line shows; both clear afterwards', async () => {
     let release!: (p: FolderPick) => void;
@@ -462,7 +488,7 @@ describe('the panel: scanning, errors, folder input', () => {
       const r = await rig({ pickFolder: async () => pick });
       await r.signIn();
       filesEntry(r).click();
-      r.qa<HTMLButtonElement>('.dwfd-files-screen .dwfd-option button').find((b) => b.textContent === START_COPY.chooseFolder)!.click();
+      r.qa<HTMLButtonElement>('.dwfd-files-screen .dwfd-option button').find((b) => b.textContent === START_COPY.chooseFolderButton)!.click();
       await ticks();
       expect(r.q('.dwfd-files-screen').textContent).toContain(expected);
       expect(r.client.start).not.toHaveBeenCalled();

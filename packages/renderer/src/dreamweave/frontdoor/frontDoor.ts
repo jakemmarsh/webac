@@ -397,7 +397,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     },
     whenFilesReady: () => files.whenReady(),
     markFilesReady: () => files.markReady(),
-    needFiles: () => { if (store.get().files.kind === 'ready') files.reset(); },
+    needFiles: () => { files.needed(); },
     suspend() {
       if (suspended) return;
       suspended = true;

@@ -39,7 +39,7 @@ export type RoleCheck =
   /** Its header is not this role's end-of-retail DAT. */
   | { role: DatRole; status: 'invalid'; error: string }
   /** It could not be opened or read (locked by another program, permission lost, disk error). */
-  | { role: DatRole; status: 'unreadable'; error: string };
+  | { role: DatRole; status: 'unreadable'; error: string; /** The DOMException name (NotReadableError: locked; NotAllowedError, SecurityError: permission). */ errorName?: string };
 
 export interface QuickCheckResult {
   /** Every required role is 'ok' (highres is optional and never decides this). */
@@ -61,15 +61,56 @@ export function samplePinned(role: DatRole, sample: string, pins: Readonly<Recor
   return pin !== null && sample === pin;
 }
 
+/**
+ * The game file's handle in the bound folder: the canonical name first, else an entry whose name differs only in case
+ * (a folder picked from a case-sensitive disk may hold `Client_Portal.dat`). Rethrows the original lookup error when
+ * nothing matches, so the missing / unreadable verdicts are unchanged.
+ */
+async function openGameFile(handle: FolderDirHandle, name: string): Promise<{ getFile(): Promise<FolderFile> }> {
+  try {
+    return await handle.getFileHandle(name);
+  } catch (e) {
+    if (errName(e) !== 'NotFoundError' || typeof handle.values !== 'function') throw e;
+    const found = await scanForName(handle, name.toLowerCase());
+    if (found) return found;
+    throw e;
+  }
+}
+
+/** The most entries the case-insensitive scan looks at, and the longest it may take (a stalled share must not hang a boot check). */
+export const CASE_SCAN_MAX_ENTRIES = 2_000;
+export const CASE_SCAN_TIMEOUT_MS = 2_500;
+
+/** A file entry whose lowercase name is `lower`, or null (not there, over the cap, timed out, or the listing failed: all a miss). */
+async function scanForName(handle: FolderDirHandle, lower: string): Promise<{ getFile(): Promise<FolderFile> } | null> {
+  let abandoned = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<null>((resolve) => { timer = setTimeout(() => { abandoned = true; resolve(null); }, CASE_SCAN_TIMEOUT_MS); });
+  const scan = (async (): Promise<{ getFile(): Promise<FolderFile> } | null> => {
+    let seen = 0;
+    try {
+      for await (const entry of handle.values!()) {
+        if (abandoned || ++seen > CASE_SCAN_MAX_ENTRIES) return null;
+        if (entry.kind === 'file' && entry.name.toLowerCase() === lower && typeof entry.getFile === 'function') {
+          const getFile = entry.getFile.bind(entry);
+          return { getFile };
+        }
+      }
+    } catch { /* the listing failed: a miss */ }
+    return null;
+  })();
+  try { return await Promise.race([scan, timedOut]); } finally { clearTimeout(timer); }
+}
+
 async function checkRole(handle: FolderDirHandle, role: DatRole, rec: FolderFileRecord | undefined): Promise<RoleCheck> {
   const name = DAT_FILE_NAMES[role];
   let file: FolderFile;
   try {
-    file = await (await handle.getFileHandle(name)).getFile();
+    file = await (await openGameFile(handle, name)).getFile();
   } catch (e) {
     if (errName(e) === 'NotFoundError') return { role, status: 'missing' };
     if (errName(e) === 'TypeMismatchError') return { role, status: 'invalid', error: `${name} is a folder, not a file` };
-    return { role, status: 'unreadable', error: `${name} could not be opened: ${errText(e)}` };
+    return { role, status: 'unreadable', error: `${name} could not be opened: ${errText(e)}`, errorName: errName(e) };
   }
   if (rec && rec.size === file.size && rec.lastModified === file.lastModified) return { role, status: 'ok', tier: 1, pinned: rec.pinned, record: rec };
   try {
@@ -80,7 +121,7 @@ async function checkRole(handle: FolderDirHandle, role: DatRole, rec: FolderFile
     const record: FolderFileRecord = { size: file.size, lastModified: file.lastModified, sample, pinned: samplePinned(role, sample) };
     return { role, status: 'ok', tier: 2, pinned: record.pinned, record };
   } catch (e) {
-    return { role, status: 'unreadable', error: `${name} could not be read: ${errText(e)}` };
+    return { role, status: 'unreadable', error: `${name} could not be read: ${errText(e)}`, errorName: errName(e) };
   }
 }
 
@@ -202,7 +243,7 @@ function folderSource(binding: FolderBindingV1, check: QuickCheckResult): Folder
       if (!c) throw new LocalGameFileError(`${name} is not a usable game file in the folder "${handle.name}"`);
       let file: FolderFile;
       try {
-        file = await (await handle.getFileHandle(name)).getFile();
+        file = await (await openGameFile(handle, name)).getFile();
       } catch (e) {
         throw new LocalGameFileError(`${name} could not be read: ${errText(e)}`);
       }

@@ -10,6 +10,10 @@ import { BOOT_NOTICE_BUTTON_LABEL_ARGB, BOOT_NOTICE_FONT_STACK, BOOT_NOTICE_GEOM
 import { cssFromArgb } from '../../ui/DatTextStyle.js';
 import { DEFAULT_TEXT_OUTLINE_ARGB } from '../../ui/TextOutline.js';
 import { pickGameFiles } from './GameFilesClient.js';
+import { FOLDER_COPY } from './folderCopy.js';
+import { allowAccess, bindPickedFolder, canRememberFolder, detectFolderScreen, type FolderRouteDeps, type FolderScreen } from './folderRoute.js';
+import { TODO_COPY, fill } from '../frontdoor/copy.js';
+import { pickFromFolderList, pickGameFolder, type FolderPick } from '../frontdoor/folderPicker.js';
 import { DATS_LOCK_NAME } from './pins.js';
 import { bootReadiness } from './state.js';
 import type { GameFilesClient } from './GameFilesClient.js';
@@ -24,8 +28,7 @@ export const FIRST_RUN_COPY = {
   consentLabel: 'Download the original game files from the community archive on mega.nz.',
   startButton: 'Start download',
   ownHeading: 'Use my own files',
-  ownText: 'Choose client_portal.dat, client_cell_1.dat and client_local_English.dat from your Asheron\'s Call folder. client_highres.dat is optional.',
-  chooseButton: 'Choose files',
+  ...FOLDER_COPY, // ownText, ownTextNoMemory, chooseFolderButton, copyFilesButton, reconnect*, allowButton, otherFolderButton, folderProblemText, reasons
   pause: 'Pause',
   resume: 'Resume',
   cancel: 'Cancel',
@@ -60,6 +63,10 @@ export interface FirstRunOptions {
   /** Whether another tab still holds the files' lock: true/false, or null when the browser cannot say. */
   lockHeld?: () => Promise<boolean | null>;
   pick?: () => Promise<File[] | null>;
+  /** The folder picker (frontdoor/folderPicker.ts); default = the browser's showDirectoryPicker. Test seam. */
+  pickFolder?: (o: { onScan(): void }) => Promise<FolderPick>;
+  /** Test seams of the folder route (files/folderRoute.ts). */
+  route?: FolderRouteDeps;
   doc?: Document;
   /**
    * DreamWeave step 8: the character creator's entry (onboarding/entry.ts), offered while the player consents or
@@ -167,7 +174,8 @@ export function showFirstRunScreen(client: GameFilesClient, opts: FirstRunOption
     choice.appendChild(start);
 
     choice.appendChild(para({ text: FIRST_RUN_COPY.ownHeading, kind: 'heading' }, 'first-run-heading first-run-own-heading'));
-    choice.appendChild(para({ text: FIRST_RUN_COPY.ownText }, 'first-run-own-text'));
+    const rememberFolders = canRememberFolder(doc.defaultView ?? globalThis);
+    choice.appendChild(para({ text: rememberFolders ? FIRST_RUN_COPY.ownText : FIRST_RUN_COPY.ownTextNoMemory }, 'first-run-own-text'));
     const fileInput = doc.createElement('input');
     fileInput.type = 'file';
     fileInput.multiple = true;
@@ -175,14 +183,37 @@ export function showFirstRunScreen(client: GameFilesClient, opts: FirstRunOption
     fileInput.className = 'first-run-file-input';
     fileInput.style.display = 'none';
     fileInput.addEventListener('change', () => { const f = [...(fileInput.files ?? [])]; fileInput.value = ''; if (f.length) void runLocal(f); });
-    const choose = button(FIRST_RUN_COPY.chooseButton, 'first-run-choose', () => {
+    // The folder input: where the browser has no directory picker (read for this session only).
+    const folderInput = doc.createElement('input');
+    folderInput.type = 'file';
+    folderInput.className = 'first-run-folder-input';
+    folderInput.style.display = 'none';
+    folderInput.setAttribute('webkitdirectory', '');
+    folderInput.addEventListener('change', () => { const f = [...(folderInput.files ?? [])]; folderInput.value = ''; void folderPicked(pickFromFolderList(f)); });
+    const folderBtn = button(FIRST_RUN_COPY.chooseFolderButton, 'first-run-choose-folder', () => { void chooseFolder(); });
+    const choose = button(FIRST_RUN_COPY.copyFilesButton, 'first-run-choose', () => {
       void (async () => {
         const files = await pick().catch(() => null);
         if (files === null) fileInput.click(); // no native picker
         else if (files.length) await runLocal(files); // [] = the player cancelled the picker
       })();
     });
-    choice.append(fileInput, choose);
+    choice.append(fileInput, folderInput, folderBtn, choose);
+
+    // ── a bound folder that is not in use: reconnect, or why its files could not be used (files/folderRoute.ts) ──
+    const folderNotice = doc.createElement('div');
+    folderNotice.className = 'first-run-folder-notice';
+    choice.insertBefore(folderNotice, choice.firstChild);
+    let reconnectScreen: Extract<FolderScreen, { kind: 'reconnect' }> | null = null;
+    const allowBtn = button(FOLDER_COPY.allowButton, 'first-run-allow', () => {
+      const s = reconnectScreen;
+      if (!s || busy || finished) return;
+      // allowAccess asks the browser for permission before anything else: this click is the user gesture.
+      const asked = allowAccess(s, opts.route);
+      setDisabled(allowBtn, true);
+      void asked.then((next) => { setDisabled(allowBtn, false); showFolderScreen(next); }, () => setDisabled(allowBtn, false));
+    });
+    const otherBtn = button(FOLDER_COPY.otherFolderButton, 'first-run-other-folder', () => { void chooseFolder(); });
 
     const errors = doc.createElement('div');
     errors.className = 'first-run-errors';
@@ -228,6 +259,23 @@ export function showFirstRunScreen(client: GameFilesClient, opts: FirstRunOption
     let paused = false;
     let finished = false;
     let lastAction: HTMLElement = start;
+    function showFolderScreen(s: FolderScreen | null): void {
+      reconnectScreen = null;
+      folderNotice.replaceChildren();
+      if (!s || finished) return;
+      if (s.kind === 'ready') { succeed({ ok: true, status: 'complete', perFile: [], state: null }); return; }
+      if (s.kind === 'problem') {
+        const e = para({ text: s.text, kind: 'error' }, 'first-run-folder-problem');
+        e.setAttribute('role', 'alert');
+        folderNotice.append(e);
+        return;
+      }
+      reconnectScreen = s;
+      folderNotice.append(
+        para({ text: FOLDER_COPY.reconnectTitle, kind: 'heading' }, 'first-run-heading first-run-reconnect-heading'),
+        para({ text: fill(FOLDER_COPY.reconnectText, { name: s.folderName }) }, 'first-run-reconnect-text'),
+        allowBtn, otherBtn);
+    }
     const showChoice = (): void => {
       choice.style.display = ''; progress.style.display = 'none'; paused = false; pauseBtn.textContent = FIRST_RUN_COPY.pause;
       lastAction.focus();
@@ -292,6 +340,36 @@ export function showFirstRunScreen(client: GameFilesClient, opts: FirstRunOption
       showChoice();
       if (r.busy) startPoll();
     };
+
+    /** "Choose folder": the directory picker (the folder is read where it is), or the folder input where there is none. */
+    async function chooseFolder(): Promise<void> {
+      if (busy || finished) return;
+      if (!opts.pickFolder && !canRememberFolder(doc.defaultView ?? globalThis)) { folderInput.click(); return; }
+      const onScan = (): void => { showErrors([]); setDisabled(folderBtn, true); setDisabled(choose, true); showErrors([]); errors.append(para({ text: TODO_COPY.folderScanning, kind: 'status' }, 'first-run-scanning')); };
+      const r = await (opts.pickFolder ?? ((o) => pickGameFolder(doc.defaultView ?? globalThis, o)))({ onScan }).catch((): FolderPick => ({ kind: 'failed' }));
+      setDisabled(folderBtn, false); setDisabled(choose, false);
+      if (r.kind === 'unsupported') { showErrors([]); folderInput.click(); return; }
+      await folderPicked(r);
+    }
+    async function folderPicked(r: FolderPick): Promise<void> {
+      if (busy || finished) return;
+      showErrors([]);
+      if (r.kind === 'files') {
+        busy = true;
+        try {
+          const outcome = await bindPickedFolder(r, opts.route);
+          if (outcome.kind === 'bound') { showFolderScreen(null); succeed({ ok: true, status: 'complete', perFile: [], state: null }); }
+          else showFolderScreen({ kind: 'problem', folderName: outcome.folderName, text: outcome.text });
+        } finally { busy = false; }
+        return;
+      }
+      if (r.kind === 'cancelled') return;
+      showErrors([r.kind === 'missing' ? (r.truncated ? TODO_COPY.folderTooBig : fill(TODO_COPY.folderMissing, { names: r.missing.join(', ') }))
+        : r.kind === 'duplicate' ? fill(TODO_COPY.folderDuplicate, { name: r.name, folders: r.folders.join(', ') })
+          : r.kind === 'empty' ? TODO_COPY.folderEmpty : TODO_COPY.folderFailed]);
+    }
+    // A folder bound on an earlier visit that the browser needs permission for, or whose files are no longer usable.
+    void detectFolderScreen(opts.route).then((s) => showFolderScreen(s), () => undefined);
 
     async function runMega(): Promise<void> {
       if (busy || finished || !consent.checked) return;

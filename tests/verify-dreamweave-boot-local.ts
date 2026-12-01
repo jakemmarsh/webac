@@ -465,8 +465,9 @@ describe('the first-run screen: owner copy pinned as literals', () => {
       'Download the original game files from the community archive on mega.nz.',
       'Start download',
       'Use my own files',
-      'Choose client_portal.dat, client_cell_1.dat and client_local_English.dat from your Asheron\'s Call folder. client_highres.dat is optional.',
-      'Choose files',
+      'Choose your Asheron\'s Call folder. This browser can\'t remember folders, so you will choose it again each visit. To keep a copy in this browser instead, choose Copy files.',
+      'Choose folder',
+      'Copy files',
     ]) expect(text).toContain(lit);
     expect(q('.first-run-persist-note').textContent).toBe('Your browser may clear these files if your disk gets full.');
     expect(FIRST_RUN_COPY.pause).toBe('Pause');

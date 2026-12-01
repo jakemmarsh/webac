@@ -9,6 +9,7 @@
 import { DATS_LOCK_NAME } from '../files/pins.js';
 import { bootReadiness } from '../files/state.js';
 import { folderFilesReady } from '../files/datSource.js';
+import { allowAccess as requestFolderAccess, bindPickedFolder, detectFolderScreen, type FolderRouteDeps, type FolderScreen } from '../files/folderRoute.js';
 import type { GameFilesClient } from '../files/GameFilesClient.js';
 import type { AcquisitionProgress, AcquisitionResult, FileProgress, LocalImportResult } from '../files/types.js';
 import { TODO_COPY, fill } from './copy.js';
@@ -30,6 +31,8 @@ export interface FilesFlowDeps {
   lockHeld?: () => Promise<boolean | null>;
   /** Whether a bound game folder is usable (default datSource.folderFilesReady); the poll then needs no OPFS files. */
   folderReady?: () => Promise<boolean>;
+  /** Test seams of the folder route (files/folderRoute.ts): resolve, check and save a bound folder. */
+  route?: FolderRouteDeps;
 }
 
 const ROLE_ORDER: readonly FileRole[] = ['local', 'cell', 'portal'];
@@ -61,6 +64,8 @@ export class FilesFlow {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private waiters: Array<() => void> = [];
   private unsub: (() => void) | null = null;
+  /** The reconnect screen's folder: what "Allow access" asks permission for. */
+  private reconnect: Extract<FolderScreen, { kind: 'reconnect' }> | null = null;
 
   constructor(private readonly store: Store, private readonly deps: FilesFlowDeps) {}
 
@@ -76,6 +81,42 @@ export class FilesFlow {
     this.stopPoll();
     this.set({ kind: 'ready', persistWarning });
     for (const w of this.waiters.splice(0)) w();
+  }
+
+  /**
+   * The boot gate found the files not ready: show the choices, and when a game folder is bound but not in use,
+   * the reconnect or problem notice above them (folderRoute.detectFolderScreen).
+   */
+  needed(): void {
+    if (this.store.get().files.kind === 'ready') this.reset();
+    void this.checkBoundFolder();
+  }
+
+  private async checkBoundFolder(): Promise<void> {
+    const screen = await detectFolderScreen(this.deps.route).catch(() => null);
+    if (!screen || this.busy) return;
+    this.applyScreen(screen);
+  }
+
+  private applyScreen(screen: FolderScreen): void {
+    if (screen.kind === 'ready') { this.reconnect = null; this.becomeReady(false); return; }
+    const f = this.store.get().files;
+    if (f.kind !== 'choose') return;
+    this.reconnect = screen.kind === 'reconnect' ? screen : null;
+    this.set({ ...f, scanning: false, folder: screen.kind === 'reconnect' ? { phase: 'reconnect', folderName: screen.folderName } : { phase: 'problem', folderName: screen.folderName, text: screen.text } });
+  }
+
+  /**
+   * "Allow access" on the reconnect notice. Called straight from the click: the permission request is the first
+   * thing it does (a user gesture is needed), then the folder is checked again.
+   */
+  allowAccess(): void {
+    const screen = this.reconnect;
+    if (!screen || this.busy) return;
+    const asked = requestFolderAccess(screen, this.deps.route);
+    const f = this.store.get().files;
+    if (f.kind === 'choose') this.set({ ...f, folder: { phase: 'reconnect', folderName: screen.folderName, busy: true } });
+    void asked.then((next) => this.applyScreen(next), () => undefined);
   }
 
   /** The boot gate found the files ready before any screen: show the ready card. */
@@ -116,7 +157,10 @@ export class FilesFlow {
     else if (files.length) await this.startLocal(files); // [] = the player cancelled the picker
   }
 
-  /** "Choose game folder": the native directory picker, or `fallback` (open the page's folder input) when there is none. */
+  /**
+   * "Choose folder": the native directory picker, or `fallback` (open the page's folder input) when there is none.
+   * The folder is read where it is (folderRoute.bindPickedFolder), not copied; "Copy files" is the copy route.
+   */
   async chooseFolder(fallback: () => void): Promise<void> {
     if (this.busy) return;
     const onScan = (): void => { const f = this.store.get().files; if (f.kind === 'choose') this.set({ ...f, error: null, scanning: true }); };
@@ -125,21 +169,32 @@ export class FilesFlow {
     else await this.folderPicked(r);
   }
 
-  /** The folder input's file list (the fallback for browsers without a directory picker). */
+  /** The folder input's file list (the fallback for browsers without a directory picker): read for this session only. */
   async folderListed(list: readonly File[]): Promise<void> {
     if (this.busy) return;
     await this.folderPicked(pickFromFolderList(list));
   }
 
   private async folderPicked(r: FolderPick): Promise<void> {
-    if (r.kind === 'files') { await this.startLocal(r.files); return; }
+    if (r.kind === 'files') { await this.bind(r); return; }
     const f = this.store.get().files;
     if (f.kind !== 'choose') return;
     const error = r.kind === 'missing' ? (r.truncated ? TODO_COPY.folderTooBig : fill(TODO_COPY.folderMissing, { names: r.missing.join(', ') }))
       : r.kind === 'duplicate' ? fill(TODO_COPY.folderDuplicate, { name: r.name, folders: r.folders.join(', ') })
         : r.kind === 'empty' ? TODO_COPY.folderEmpty
           : r.kind === 'failed' ? TODO_COPY.folderFailed : f.error; // cancelled: nothing changes
-    this.set({ kind: 'choose', consent: f.consent, error });
+    this.set({ kind: 'choose', consent: f.consent, error, ...(f.folder ? { folder: f.folder } : {}) });
+  }
+
+  private async bind(r: Extract<FolderPick, { kind: 'files' }>): Promise<void> {
+    this.busy = true;
+    try {
+      const outcome = await bindPickedFolder(r, this.deps.route);
+      if (outcome.kind === 'bound') { this.reconnect = null; this.becomeReady(false); return; }
+      const f = this.store.get().files;
+      this.reconnect = null;
+      this.set({ kind: 'choose', consent: f.kind === 'choose' ? f.consent : false, error: null, folder: { phase: 'problem', folderName: outcome.folderName, text: outcome.text } });
+    } finally { this.busy = false; }
   }
 
   async startLocal(files: File[]): Promise<void> {

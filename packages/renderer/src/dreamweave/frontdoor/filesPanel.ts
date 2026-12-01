@@ -2,7 +2,8 @@
  * DreamWeave front door: the game-files panel (choose / downloading / ready), shared by the Start screen's files card
  * and the signed-in "Game files" screen. The DOM per state is built when the state's kind changes; `update` patches it.
  */
-import { START_COPY as C, TODO_COPY, fmtEta, fmtMb } from './copy.js';
+import { canRememberFolder } from '../files/folderRoute.js';
+import { START_COPY as C, TODO_COPY, fill, fmtEta, fmtMb } from './copy.js';
 import type { FilesFlow } from './filesFlow.js';
 import { ICONS, button, checkbox, h, message, progressBar } from './kit.js';
 import type { FileRole, FileRowState, FilesState } from './state.js';
@@ -38,20 +39,31 @@ export function createFilesPanel(doc: Document, files: FilesFlow): FilesPanel {
     folderInput.type = 'file'; folderInput.style.display = 'none';
     folderInput.setAttribute('webkitdirectory', '');
     folderInput.addEventListener('change', () => { const f = [...(folderInput.files ?? [])]; folderInput.value = ''; void files.folderListed(f); });
-    const folder = button(doc, C.chooseFolder, { kind: 'secondary', onClick: () => { void files.chooseFolder(() => folderInput.click()); } });
-    const choose = button(doc, C.chooseFiles, { kind: 'ghost', onClick: () => { void files.chooseFiles(() => input.click()); } });
+    const folder = button(doc, C.chooseFolderButton, { kind: 'secondary', onClick: () => { void files.chooseFolder(() => folderInput.click()); } });
+    const choose = button(doc, C.copyFilesButton, { kind: 'ghost', onClick: () => { void files.chooseFiles(() => input.click()); } });
     const scanning = h(doc, 'p', 'dwfd-scanning', TODO_COPY.folderScanning);
     scanning.setAttribute('role', 'status');
     scanning.hidden = true;
     const ownActions = h(doc, 'div', 'dwfd-own-actions', folder, choose);
-    own.append(h(doc, 'h3', '', C.ownHeading), h(doc, 'p', '', C.ownText), input, folderInput, ownActions, scanning);
-    wrap.append(dl, own, err);
+    // A bound folder that is not in use (files/folderRoute.ts): reconnect, or why its files could not be used.
+    const allow = button(doc, C.allowButton, { onClick: () => files.allowAccess() });
+    const other = button(doc, C.otherFolderButton, { kind: 'ghost', onClick: () => { void files.chooseFolder(() => folderInput.click()); } });
+    const reconnect = h(doc, 'div', 'dwfd-reconnect');
+    const reconnectText = h(doc, 'p', '');
+    reconnect.append(h(doc, 'h3', '', C.reconnectTitle), reconnectText, h(doc, 'div', 'dwfd-own-actions', allow, other));
+    reconnect.hidden = true;
+    const problem = h(doc, 'div', 'dwfd-folder-problem');
+    own.append(h(doc, 'h3', '', C.ownHeading), h(doc, 'p', '', canRememberFolder(doc.defaultView ?? globalThis) ? C.ownText : C.ownTextNoMemory), input, folderInput, ownActions, scanning);
+    wrap.append(reconnect, problem, dl, own, err);
     filesHost.replaceChildren(wrap);
     return (f) => {
       if (f.kind !== 'choose') return;
       if (consent.input.checked !== f.consent) consent.input.checked = f.consent;
       start.disabled = !f.consent;
       folder.disabled = choose.disabled = !!f.scanning;
+      reconnect.hidden = f.folder?.phase !== 'reconnect';
+      if (f.folder?.phase === 'reconnect') { reconnectText.textContent = fill(C.reconnectText, { name: f.folder.folderName }); allow.disabled = !!f.folder.busy; }
+      problem.replaceChildren(...(f.folder?.phase === 'problem' ? [message(doc, 'error', f.folder.text)] : []));
       scanning.hidden = !f.scanning;
       err.replaceChildren(...(f.error ? [message(doc, 'error', f.error)] : []));
     };

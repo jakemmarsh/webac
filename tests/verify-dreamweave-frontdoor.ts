@@ -633,7 +633,7 @@ describe('the Start screen', () => {
   it('renders the design: heading, intro, both cards, the choose state, the footer; mounted first in <body> at the boot-notice tier', async () => {
     const r = await rig();
     const t = text(r);
-    for (const s of [START_COPY.heading, START_COPY.intro, START_COPY.accountHeading, START_COPY.newHereLead, START_COPY.playedBeforeLead, START_COPY.accountNameLabel, START_COPY.passwordLabel, START_COPY.remember, START_COPY.continue, START_COPY.continueNote, START_COPY.filesHeading, START_COPY.downloadHeading, START_COPY.recommended, START_COPY.downloadText, START_COPY.consent, START_COPY.startDownload, START_COPY.ownHeading, START_COPY.ownText, START_COPY.chooseFiles, START_COPY.footer, HEADER_COPY.wordmark, HEADER_COPY.website, HEADER_COPY.source]) expect(t).toContain(s);
+    for (const s of [START_COPY.heading, START_COPY.intro, START_COPY.accountHeading, START_COPY.newHereLead, START_COPY.playedBeforeLead, START_COPY.accountNameLabel, START_COPY.passwordLabel, START_COPY.remember, START_COPY.continue, START_COPY.continueNote, START_COPY.filesHeading, START_COPY.downloadHeading, START_COPY.recommended, START_COPY.downloadText, START_COPY.consent, START_COPY.startDownload, START_COPY.ownHeading, START_COPY.ownTextNoMemory, START_COPY.chooseFolderButton, START_COPY.copyFilesButton, START_COPY.footer, HEADER_COPY.wordmark, HEADER_COPY.website, HEADER_COPY.source]) expect(t).toContain(s);
     expect(r.doc.querySelector(`.dwfd-nav a[aria-label="${HEADER_COPY.discord}"]`)).not.toBeNull(); // the Discord link is an icon
     expect(r.doc.body.firstElementChild!.id).toBe(FRONT_DOOR_ROOT_ID);
     expect(r.door.root.style.zIndex).toBe(String(ZLayer.BOOT_NOTICE));

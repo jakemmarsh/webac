@@ -7,6 +7,7 @@
  *
  * Templates use {name} holes, filled with `fill`.
  */
+import { FOLDER_COPY } from '../files/folderCopy.js';
 
 export const fill = (template: string, vars: Record<string, string | number>): string =>
   template.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m));
@@ -74,10 +75,7 @@ export const START_COPY = {
   consent: 'I\'m OK downloading the original game files from mega.nz',
   startDownload: 'Start download',
   ownHeading: 'I already have Asheron\'s Call',
-  // TODO(owner copy): the folder-first wording.
-  ownText: 'Choose your Asheron\'s Call folder. We look for client_portal.dat, client_cell_1.dat and client_local_English.dat in it, and read nothing else.',
-  chooseFolder: 'Choose game folder',
-  chooseFiles: 'Choose files instead',
+  ...FOLDER_COPY, // ownText, ownTextNoMemory, chooseFolderButton, copyFilesButton, reconnect*, allowButton, otherFolderButton, folderProblemText, reasons
   filesProgressLabel: 'Game files',
   rowLanguage: 'Language file',
   rowWorld: 'World map',
@@ -95,17 +93,17 @@ export const START_COPY = {
 /** Text the design does not have. Entries marked TODO(owner copy) still need the owner's wording; the rest is orchestrator-written. */
 export const TODO_COPY = {
   // TODO(owner copy): the folder picker found some, but not all, of the three files. {names} is a comma list of file names.
-  folderMissing: 'That folder is missing {names}. Pick the folder that holds all three, or use Choose files instead.',
+  folderMissing: 'That folder is missing {names}. Pick the folder that holds all three, or use Copy files instead.',
   // TODO(owner copy): the scan stopped at its entry or time limit before finding all three.
-  folderTooBig: 'That folder has too many files to search. Pick the folder that holds the game files directly, or use Choose files instead.',
+  folderTooBig: 'That folder has too many files to search. Pick the folder that holds the game files directly, or use Copy files instead.',
   // TODO(owner copy): a file name found more than once. {name} is the file, {folders} a comma list of folders.
-  folderDuplicate: 'Found {name} more than once ({folders}). Pick a folder with only one copy, or use Choose files instead.',
+  folderDuplicate: 'Found {name} more than once ({folders}). Pick a folder with only one copy, or use Copy files instead.',
   // TODO(owner copy): the folder input reported a folder with nothing in it.
   folderEmpty: 'That folder has no files in it. Pick the folder that holds your game files.',
   // TODO(owner copy): shown while the chosen folder is being searched.
   folderScanning: 'Looking for your game files...',
   // TODO(owner copy): the folder picker could not be opened or read.
-  folderFailed: 'We couldn\'t read that folder. Try again, or use Choose files instead.',
+  folderFailed: 'We couldn\'t read that folder. Try again, or use Copy files instead.',
   // Reuses the wording of onboarding/copy.ts CREATOR_COPY.unreachable.
   unreachable: 'Can\'t reach the DreamWeave server right now. Try again in a moment.',
   // TODO(owner copy)

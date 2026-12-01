@@ -99,6 +99,9 @@ html #${FRONT_DOOR_ROOT_ID} button.dwfd-tip-btn:not(:disabled),html #${FRONT_DOO
 .dwfd-hint strong{color:var(--dw-text)}
 .dwfd-option{border:1px solid var(--dw-border);border-radius:12px;padding:18px}
 .dwfd-option[data-primary="1"]{border-color:var(--dw-border-tip);background:var(--dw-surface-2)}
+.dwfd-reconnect{border:1px solid var(--dw-border-tip);background:var(--dw-surface-2);border-radius:12px;padding:18px}
+.dwfd-reconnect h3{margin:0;font-size:17px;font-weight:600}
+.dwfd-reconnect p{margin:8px 0 14px;font-size:14px;line-height:1.55;color:var(--dw-text-3)}
 .dwfd-option-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .dwfd-option h3{margin:0;font-size:17px;font-weight:600}
 .dwfd-badge{font-size:13px;color:var(--dw-gold-light);font-weight:600}

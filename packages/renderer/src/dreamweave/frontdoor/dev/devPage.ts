@@ -6,6 +6,7 @@
  */
 import { createFrontDoor, instantClock } from '../frontDoor.js';
 import type { FilesClientLike } from '../filesFlow.js';
+import { START_COPY } from '../copy.js';
 import type { ListOutcome } from '../../onboarding/headlessSession.js';
 
 const params = new URLSearchParams(location.search);
@@ -49,7 +50,7 @@ if (acct) {
   set('dwfd-pw', 'hunter2hunter2');
   document.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
 }
-if (params.get('folder') === 'missing') [...document.querySelectorAll<HTMLElement>('.dwfd-option button')].find((b) => b.textContent === 'Choose game folder')?.click();
+if (params.get('folder') === 'missing') [...document.querySelectorAll<HTMLElement>('.dwfd-option button')].find((b) => b.textContent === START_COPY.chooseFolderButton)?.click();
 const tipName = params.get('tip');
 if (tipName) {
   const idx = { account: 0, remember: 1, files: 2 }[tipName] ?? 0;

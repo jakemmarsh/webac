@@ -16,9 +16,15 @@ export type FileRole = 'local' | 'cell' | 'portal';
 export type FileRowState = 'done' | 'downloading' | 'waiting' | 'problem';
 export interface FileRow { role: FileRole; state: FileRowState }
 
+/**
+ * A bound game folder that is not in use, shown above the choices (files/folderRoute.ts decides which): `reconnect` asks
+ * for the browser's permission again, `problem` says why the folder's files could not be used (`text` is the full line).
+ */
+export type FolderNotice = { phase: 'reconnect'; folderName: string; busy?: boolean } | { phase: 'problem'; folderName: string; text: string };
+
 export type FilesState =
   /** Nothing fetched yet. `consent` is the ticked box; the download button needs it. `error` is the last failure to show. */
-  | { kind: 'choose'; consent: boolean; error: string | null; scanning?: boolean }
+  | { kind: 'choose'; consent: boolean; error: string | null; scanning?: boolean; folder?: FolderNotice }
   | { kind: 'downloading'; source: 'mega' | 'local'; pct: number; bytesDone: number; bytesTotal: number; etaSeconds: number | null; rows: FileRow[] }
   | { kind: 'ready'; persistWarning: boolean };
 

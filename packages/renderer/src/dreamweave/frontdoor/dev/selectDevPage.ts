@@ -4,10 +4,11 @@
  * look preview over `/chargen/v1/` (tools/frontdoor-preview-dev.vite.config.ts maps it from $DW_CHARGEN_SET_DIR).
  * Query: ?summaries=0 (an older server: names only), ?many=1 (a long list), ?full=1 (every slot taken), ?preview=0
  * (no doll), ?files=ready|choose (default ready), ?pick=<name> (select that card after a delay), ?play=1 (press Play),
- * ?panel=1 (open the Game files screen from the header), ?folder=missing (with it: press Choose game folder, answered as a folder lacking client_cell_1.dat), ?probe=1 (write layout numbers into #probe). Not part of the shipped build (nothing imports it).
+ * ?panel=1 (open the Game files screen from the header), ?folder=missing (with it: press Choose folder, answered as a folder lacking client_cell_1.dat), ?probe=1 (write layout numbers into #probe). Not part of the shipped build (nothing imports it).
  */
 import { createFrontDoor, instantClock } from '../frontDoor.js';
 import type { FilesClientLike } from '../filesFlow.js';
+import { START_COPY } from '../copy.js';
 import { parseSummariesJson, type CharacterSummary } from '../../select/summaries.js';
 import type { CharacterSlot } from '../../onboarding/headlessSession.js';
 import { createLookPreview } from '../preview/index.js';
@@ -56,7 +57,7 @@ const timer = setInterval(() => {
     if (pick) [...document.querySelectorAll<HTMLElement>('.dwfs-card')].find((c) => c.querySelector('.dwfs-card-name')?.textContent === pick)?.click();
     if (params.get('panel') === '1') {
       document.querySelector<HTMLElement>('[data-role="files-entry"]')?.click();
-      if (params.get('folder') === 'missing') [...document.querySelectorAll<HTMLElement>('.dwfd-files-screen .dwfd-option button')].find((b) => b.textContent === 'Choose game folder')?.click();
+      if (params.get('folder') === 'missing') [...document.querySelectorAll<HTMLElement>('.dwfd-files-screen .dwfd-option button')].find((b) => b.textContent === START_COPY.chooseFolderButton)?.click();
     }
     if (params.get('play') === '1') document.querySelector<HTMLElement>('.dwfs-play')?.click();
   }, delay);

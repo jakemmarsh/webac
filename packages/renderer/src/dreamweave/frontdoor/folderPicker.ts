@@ -10,7 +10,15 @@
  * once it has all three. A subfolder that cannot be read is skipped. A name found twice at its best depth is an
  * error naming the folders (the old picker refused a repeated file the same way: localImport.ts). Elsewhere: the
  * page's `<input type=file webkitdirectory>` list, with the same names, depth and duplicate rule.
+ *
+ * A match also reports the directory handle that DIRECTLY holds the files (Chromium; null from the folder list, which
+ * has no handle), because binding a folder (files/folderRoute.ts) reads the files in place with exact-name lookups in
+ * that directory. When the three were found in different folders it is the folder holding the most of them (ties:
+ * the shallowest), so the bind check then names the files that are not there. `highres` is only filled from the folder
+ * list (whose Files are all in memory anyway): with a directory handle, client_highres.dat is found in that same
+ * folder by the handle, and the scan still opens only the three required files.
  */
+import type { FolderDirHandle } from '../files/folderBinding.js';
 import { DAT_FILE_NAMES, REQUIRED_ROLES } from '../files/pins.js';
 
 /** Sub-folder levels searched below the chosen folder. */
@@ -24,7 +32,7 @@ export const SLACK_MS = 1_000;
 
 export type FolderPick =
   /** All three found (the File objects are the matches, unread), in role order. */
-  | { kind: 'files'; files: File[] }
+  | { kind: 'files'; files: File[]; dir: FolderDirHandle | null; folderName: string; highres: File | null }
   /** Some of the three are not there: their canonical names. `truncated`: the scan hit its budget or deadline first. */
   | { kind: 'missing'; missing: string[]; truncated?: boolean }
   /** A name found more than once at its best depth: `folders` are the folders holding the copies. */
@@ -53,10 +61,20 @@ export interface ScanOptions {
 }
 
 const REQUIRED_NAMES: readonly string[] = REQUIRED_ROLES.map((r) => DAT_FILE_NAMES[r]);
+const HIGHRES_NAME = DAT_FILE_NAMES.highres;
+const isHighres = (name: string): boolean => name.toLowerCase() === HIGHRES_NAME.toLowerCase();
 const wanted = (name: string): string | null => REQUIRED_NAMES.find((n) => n.toLowerCase() === name.toLowerCase()) ?? null;
 const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 interface Candidate<T> { depth: number; folder: string; item: T }
+interface Found { file: FileHandleLike; dir: DirHandleLike; folder: string }
+
+/** The folder holding the most of the matches (ties: the shallowest, then by path). */
+function chooseHome<T extends { folder: string }>(items: Iterable<T>): string {
+  const count = new Map<string, number>();
+  for (const i of items) count.set(i.folder, (count.get(i.folder) ?? 0) + 1);
+  return [...count.entries()].sort((a, b) => b[1] - a[1] || a[0].split('/').length - b[0].split('/').length || byText(a[0], b[0]))[0][0];
+}
 
 /** Shared verdict: the best depth per name, a duplicate there, or the three in role order. */
 function decide<T>(cands: Map<string, Array<Candidate<T>>>, truncated: boolean): { kind: 'ok'; items: Map<string, T> } | Exclude<FolderPick, { kind: 'files' }> {
@@ -106,7 +124,7 @@ async function scan(root: DirHandleLike, now: () => number, started: number, bud
   let seen = 0;
   let truncated = false;
   let cutDepth = -1;
-  const cands = new Map<string, Array<Candidate<FileHandleLike>>>();
+  const cands = new Map<string, Array<Candidate<Found>>>();
   const have = (): boolean => REQUIRED_NAMES.every((n) => (cands.get(n)?.length ?? 0) > 0);
   const over = (depth: number): boolean => {
     if (abandoned() || seen >= budget || now() - started > deadline) { truncated = true; cutDepth = depth; return true; }
@@ -127,7 +145,7 @@ async function scan(root: DirHandleLike, now: () => number, started: number, bud
             if (entry.kind === 'directory') { if (depth < MAX_DEPTH) next.push({ dir: entry, path: `${path}/${entry.name}` }); }
             else {
               const n = wanted(entry.name);
-              if (n) (cands.get(n) ?? cands.set(n, []).get(n)!).push({ depth, folder: path, item: entry });
+              if (n) (cands.get(n) ?? cands.set(n, []).get(n)!).push({ depth, folder: path, item: { file: entry, dir, folder: path } });
             }
             if (over(depth)) break;
           }
@@ -147,8 +165,12 @@ async function scan(root: DirHandleLike, now: () => number, started: number, bud
     // The scan was cut while the level a name was found at was still being read: a copy beside it may be unseen,
     // so do not choose silently.
     if (truncated && REQUIRED_NAMES.some((n) => Math.min(...cands.get(n)!.map((c) => c.depth)) === cutDepth)) return { kind: 'missing', missing: [], truncated: true };
-    const files = await Promise.all(REQUIRED_NAMES.map((n) => d.items.get(n)!.getFile()));
-    return { kind: 'files', files };
+    const home = chooseHome(d.items.values());
+    const homeDir = [...d.items.values()].find((i) => i.folder === home)!.dir;
+    const files = await Promise.all(REQUIRED_NAMES.map((n) => d.items.get(n)!.file.getFile()));
+    // highres: null here. The scan opens only the three required files; a client_highres.dat in the same folder is
+    // found by the bound handle itself (datSource looks every role up in the directory this returns).
+    return { kind: 'files', files, dir: homeDir as unknown as FolderDirHandle, folderName: homeDir.name, highres: null };
   } catch { return { kind: 'failed' }; }
 }
 
@@ -159,7 +181,7 @@ async function scan(root: DirHandleLike, now: () => number, started: number, bud
  */
 export function pickFromFolderList(list: readonly File[]): FolderPick {
   if (!list.length) return { kind: 'empty' };
-  const cands = new Map<string, Array<Candidate<File>>>();
+  const cands = new Map<string, Array<Candidate<{ file: File; folder: string }>>>();
   for (const f of [...list].sort((a, b) => byText(relOf(a), relOf(b)))) {
     const n = wanted(f.name);
     if (!n) continue;
@@ -167,9 +189,15 @@ export function pickFromFolderList(list: readonly File[]): FolderPick {
     const parts = rel.split('/');
     const depth = parts.length - 2; // "Chosen/file" is depth 0
     if (depth > MAX_DEPTH) continue;
-    (cands.get(n) ?? cands.set(n, []).get(n)!).push({ depth, folder: parts.slice(0, -1).join('/') || '.', item: f });
+    const folder = parts.slice(0, -1).join('/') || '.';
+    (cands.get(n) ?? cands.set(n, []).get(n)!).push({ depth, folder, item: { file: f, folder } });
   }
   const d = decide(cands, false);
-  return d.kind === 'ok' ? { kind: 'files', files: REQUIRED_NAMES.map((n) => d.items.get(n)!) } : d;
+  if (d.kind !== 'ok') return d;
+  const files = REQUIRED_NAMES.map((n) => d.items.get(n)!.file);
+  const home = chooseHome(d.items.values());
+  const homeParts = home.split('/');
+  const hr = [...list].filter((f) => isHighres(f.name) && relOf(f).split('/').slice(0, -1).join('/') === home).sort((a, b) => byText(relOf(a), relOf(b)))[0] ?? null;
+  return { kind: 'files', files, dir: null, folderName: homeParts[homeParts.length - 1] ?? home, highres: hr };
 }
 const relOf = (f: File): string => (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
