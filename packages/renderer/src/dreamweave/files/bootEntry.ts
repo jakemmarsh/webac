@@ -3,6 +3,7 @@ import { runBootGate, type BootGateDeps } from './bootGate.js';
 import { GameFilesClient } from './GameFilesClient.js';
 import { showFirstRunScreen, type FirstRunOptions } from './firstRun.js';
 import { damagedLocalFiles } from './localSource.js';
+import { folderFilesReady } from './datSource.js';
 import type { RuntimeConfig } from '../../config/RuntimeConfig.js';
 import type { Onboarding } from '../onboarding/entry.js';
 import { mountFrontDoor, type FrontDoor, type MountOptions } from '../frontdoor/index.js';
@@ -11,6 +12,8 @@ import { frontDoorHandoff, type FrontDoorHandoff } from '../frontdoor/handoff.js
 export interface BootEntryDeps {
   makeClient?: () => Pick<GameFilesClient, 'sweep' | 'readState' | 'dispose'> & Partial<GameFilesClient>;
   verifyFiles?: BootGateDeps['verifyFiles'];
+  /** Whether a bound game folder is usable (default datSource.folderFilesReady). */
+  folderReady?: BootGateDeps['folderReady'];
   showFirstRun?: (client: GameFilesClient, opts?: FirstRunOptions) => Promise<void>;
   /**
    * Step 8: the runtime config. With a `chargenCatalogUrl` the character creator is offered on the first-run
@@ -34,7 +37,7 @@ export interface BootEntryDeps {
   handoff?: Pick<FrontDoorHandoff, 'attach' | 'onPlay'> | null;
 }
 
-/** Resolves once the player's game files are ready in OPFS, showing the first-run screen when they are not. */
+/** Resolves once the player's game files are ready (in OPFS, or in a usable bound folder), showing the first-run screen when they are not. */
 export async function dreamweaveBootGate(deps: BootEntryDeps = {}): Promise<{ firstRun: boolean }> {
   const useFrontDoor = deps.frontDoor !== null && deps.showFirstRun === undefined && (deps.frontDoor !== undefined || deps.runtimeConfig?.frontDoor === true);
   const buildOnboarding = async (): Promise<Onboarding | null> => deps.onboarding !== undefined ? deps.onboarding
@@ -72,6 +75,7 @@ export async function dreamweaveBootGate(deps: BootEntryDeps = {}): Promise<{ fi
       sweep: () => client.sweep(),
       readState: () => client.readState(),
       verifyFiles: deps.verifyFiles ?? ((state) => damagedLocalFiles(state)),
+      folderReady: deps.folderReady ?? (() => folderFilesReady({ warn: true })),
       showFirstRun: async () => {
         if (useFrontDoor) {
           const d = mount();

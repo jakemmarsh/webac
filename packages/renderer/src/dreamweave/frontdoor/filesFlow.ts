@@ -8,6 +8,7 @@
  */
 import { DATS_LOCK_NAME } from '../files/pins.js';
 import { bootReadiness } from '../files/state.js';
+import { folderFilesReady } from '../files/datSource.js';
 import type { GameFilesClient } from '../files/GameFilesClient.js';
 import type { AcquisitionProgress, AcquisitionResult, FileProgress, LocalImportResult } from '../files/types.js';
 import { TODO_COPY, fill } from './copy.js';
@@ -27,6 +28,8 @@ export interface FilesFlowDeps {
   busyPollMs?: number;
   /** Whether another tab still holds the files' lock: true/false, or null when the browser cannot say. */
   lockHeld?: () => Promise<boolean | null>;
+  /** Whether a bound game folder is usable (default datSource.folderFilesReady); the poll then needs no OPFS files. */
+  folderReady?: () => Promise<boolean>;
 }
 
 const ROLE_ORDER: readonly FileRole[] = ['local', 'cell', 'portal'];
@@ -167,13 +170,15 @@ export class FilesFlow {
 
   private stopPoll(): void { if (this.pollTimer !== null) { clearInterval(this.pollTimer); this.pollTimer = null; } }
 
-  /** Another tab holds the files: keep re-reading state.json and carry on when it turns ready. */
+  /** Another tab holds the files: keep re-reading state.json (and the bound folder, if any) and carry on when it turns ready. */
   private startPoll(): void {
     if (this.pollTimer !== null) return;
     const lockHeld = this.deps.lockHeld ?? defaultLockHeld;
+    const folderReady = this.deps.folderReady ?? (() => folderFilesReady());
     this.pollTimer = setInterval(() => {
-      void this.deps.client().readState().then((state) => {
+      void Promise.all([this.deps.client().readState(), folderReady().catch(() => false)]).then(([state, folder]) => {
         if (this.busy || this.pollTimer === null) return;
+        if (folder) { this.becomeReady(false); return; }
         if (bootReadiness(state).ready) { this.becomeReady(state?.storagePersisted === false); return; }
         // Not ready and nothing holds the files any more: the other job ended. Stop waiting and drop the message.
         void lockHeld().then((held) => {

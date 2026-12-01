@@ -8,6 +8,9 @@
  * Not ready: the first-run screen runs until it reports done, then the whole check runs AGAIN (a screen
  * that claims success without the state and disk agreeing does not let the boot through). A readState
  * or disk-check failure is "not ready", never a boot crash.
+ *
+ * A usable game folder the player bound (datSource.ts) makes the files ready on its own, before state.json is read;
+ * a folder that is not usable leaves the decision to OPFS exactly as before.
  */
 import { bootReadiness, type DatStateV1 } from './state.js';
 import type { DatRole } from './pins.js';
@@ -20,9 +23,14 @@ export interface BootGateDeps {
   verifyFiles(state: DatStateV1): Promise<DatRole[]>;
   /** Show the first-run screen; resolves when the player finished getting the files. */
   showFirstRun(): Promise<void>;
+  /** A bound game folder is usable (datSource.folderFilesReady). Absent, or false: OPFS decides. */
+  folderReady?(): Promise<boolean>;
 }
 
 async function isReady(deps: BootGateDeps): Promise<boolean> {
+  if (deps.folderReady) {
+    try { if (await deps.folderReady()) return true; } catch { /* a failed folder check leaves it to OPFS */ }
+  }
   let state: DatStateV1 | null;
   try { state = await deps.readState(); } catch { return false; }
   if (!bootReadiness(state).ready) return false;

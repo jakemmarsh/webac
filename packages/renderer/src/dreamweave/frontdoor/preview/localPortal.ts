@@ -16,6 +16,9 @@
  * The lock (pins.ts DATS_LOCK_NAME) is taken SHARED and ifAvailable, only for the duration of one ensureRoots
  * call and never while idle, so this never makes a download or an import wait or be refused as busy for longer
  * than one short read (I-3).
+ *
+ * A usable game folder the player bound (files/datSource.ts) is read instead of OPFS when there is one: its portal.dat
+ * and identity come from datSource, never from state.json. With no folder bound, nothing here changed.
  */
 import { RangedDat } from '@ac/dat-parser/RangedDat.js';
 import type { DatName } from '@ac/dat-parser/streaming/DatSetFormat.js';
@@ -23,6 +26,7 @@ import { DatClosure, type ClosureStore } from '../../../dat/streaming/DatClosure
 import { fileKey, splitFileKey, type FileKey } from '../../../dat/streaming/DatStore.js';
 import { DAT_FILE_NAMES, DATS_LOCK_NAME, OPFS_DATS_DIR } from '../../files/pins.js';
 import { readDatState, type ReadableDir } from '../../files/state.js';
+import { resolveActiveSource, type ActiveSource } from '../../files/datSource.js';
 
 /** One ensureRoots call's options. */
 export interface EnsureRootsOptions {
@@ -73,6 +77,8 @@ export interface LocalPortalOptions {
   timeoutMs?: number;
   /** The most file bytes held at once (default LOCAL_PORTAL_CAP_BYTES); older looks' files are dropped first. */
   capBytes?: number;
+  /** Where the files come from (default files/datSource.resolveActiveSource: a usable bound folder, else OPFS). */
+  source?: () => Promise<ActiveSource>;
   /** Timers (tests). */
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (h: unknown) => void;
@@ -109,7 +115,7 @@ export function createLocalPortal(opts: LocalPortalOptions = {}): LocalPortalLik
   const files = new Map<number, Uint8Array>();
   const groups: Array<Set<number>> = [];
   let bytes = 0;
-  /** The file the resident bytes came from (size + sha256); another file clears them. */
+  /** The file the resident bytes came from (size + sha256, or datSource's folder identity); another file clears them. */
   let identity: string | null = null;
   /** The RangedDat over that file (its directory nodes are kept between calls); its reads go to `current`'s File. */
   let ranged: Promise<RangedDat> | null = null;
@@ -172,21 +178,39 @@ export function createLocalPortal(opts: LocalPortalOptions = {}): LocalPortalLik
     }
   };
 
-  /** One call, lock held: read the record, check the file, walk each root's closure. */
-  const readUnderLock = async (roots: readonly number[], call: Call): Promise<ReadonlySet<number>> => {
+  /** The portal.dat to read and its identity, from OPFS (state.json vouches for it); null when it is not vouched for. */
+  const opfsPortal = async (call: Call): Promise<{ file: LocalPortalFile; id: string } | null> => {
     const base = opts.root ?? await defaultRoot();
     const state = await readDatState(base as unknown as ReadableDir);
     const rec = state?.files.portal;
-    if (call.stopped) return EMPTY;
+    if (call.stopped) return null;
     // The files are not (or no longer) vouched for: nothing held from them is kept.
-    if (!rec?.complete || !rec.sha256) { forget(); return EMPTY; }
+    if (!rec?.complete || !rec.sha256) return null;
     let dir = base;
     for (const part of OPFS_DATS_DIR) dir = await dir.getDirectoryHandle(part);
     // A fresh File each call: a File taken earlier stops reading once the file is written again.
     const file = await (await dir.getFileHandle(DAT_FILE_NAMES.portal)).getFile();
+    if (call.stopped) return null;
+    if (file.size !== rec.size) return null;
+    return { file, id: `${rec.size}:${rec.sha256}` };
+  };
+
+  /** One call, lock held: read the record, check the file, walk each root's closure. */
+  const readUnderLock = async (roots: readonly number[], call: Call): Promise<ReadonlySet<number>> => {
+    let active: ActiveSource | null = null;
+    try { active = await (opts.source ?? resolveActiveSource)(); } catch { /* no folder decision: OPFS, as before */ }
     if (call.stopped) return EMPTY;
-    if (file.size !== rec.size) { forget(); return EMPTY; }
-    const id = `${rec.size}:${rec.sha256}`;
+    let picked: { file: LocalPortalFile; id: string } | null;
+    if (active?.kind === 'folder') {
+      const id = active.identity('portal');
+      // A fresh File each call, checked by datSource against what it checked (fileFor throws when it moved).
+      picked = id ? { file: await active.fileFor('portal'), id } : null;
+    } else {
+      picked = await opfsPortal(call);
+    }
+    if (call.stopped) return EMPTY;
+    if (!picked) { forget(); return EMPTY; }
+    const { file, id } = picked;
     if (id !== identity) {
       // Another file (the player picked different files): nothing held from the old one is used again.
       dropAll();

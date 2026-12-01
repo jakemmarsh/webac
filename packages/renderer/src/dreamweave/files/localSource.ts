@@ -9,10 +9,14 @@
  *
  * Reads take the files' Web Lock SHARED, so F2's exclusive work (download, import, sweep) is refused
  * while this tab is loading.
+ *
+ * A game folder the player bound (datSource.ts) takes precedence when it is usable: the file is then read from that
+ * folder, with no state.json and no OPFS lock. With no folder bound, nothing here changed.
  */
 import { DAT_FILE_NAMES, DATS_LOCK_NAME, OPFS_DATS_DIR, REQUIRED_ROLES, type DatRole } from './pins.js';
 import { LOCAL_FILES_BUSY_TEXT, LocalGameFileError } from './localGameFileError.js';
 import { readDatState, type DatStateV1 } from './state.js';
+import { folderProblemText, resolveActiveSource, type ActiveSource, type FolderSource } from './datSource.js';
 
 export { LocalGameFileError } from './localGameFileError.js';
 
@@ -77,6 +81,8 @@ export interface ReadLocalOptions {
   signal?: AbortSignal;
   /** How long to wait for another tab's exclusive work before giving up (default 30 s). */
   timeoutMs?: number;
+  /** Where the files come from (default datSource.resolveActiveSource: a usable bound folder, else OPFS). */
+  source?: () => Promise<ActiveSource>;
 }
 
 function lockWaitSignal(opts: ReadLocalOptions): AbortSignal | undefined {
@@ -86,11 +92,28 @@ function lockWaitSignal(opts: ReadLocalOptions): AbortSignal | undefined {
   return typeof AbortSignal.any === 'function' ? AbortSignal.any(all) : all[0];
 }
 
+/** One DAT's whole bytes from a bound folder. Every failure is a LocalGameFileError. */
+async function readFolderDat(src: FolderSource, role: DatRole): Promise<ArrayBuffer> {
+  const file = await src.fileFor(role); // its own refusals are LocalGameFileErrors already
+  try {
+    return await file.arrayBuffer();
+  } catch (e) {
+    throw new LocalGameFileError(`${DAT_FILE_NAMES[role]} could not be read: ${(e as Error)?.message ?? e}`);
+  }
+}
+
 export async function readLocalDat(role: DatRole, root?: LocalDatDir, locks: SharedLockManager | null = defaultLocks(), opts: ReadLocalOptions = {}): Promise<ArrayBuffer> {
+  let active: ActiveSource | null = null;
+  try { active = await (opts.source ?? resolveActiveSource)(); } catch { /* no folder decision: OPFS, as before */ }
+  if (active?.kind === 'folder') return readFolderDat(active, role);
   const read = async (): Promise<ArrayBuffer> => {
     const state = await readDatState(root as never);
     const refusal = localDatRefusal(role, state);
-    if (refusal) throw new LocalGameFileError(refusal);
+    if (refusal) {
+      // A folder is bound but not usable, and OPFS has no copy: say which folder and why, not only "not complete".
+      const problem = active?.kind === 'opfs' ? active.folder : null;
+      throw new LocalGameFileError(problem ? `${refusal}; ${folderProblemText(problem)}` : refusal);
+    }
     let bytes: ArrayBuffer;
     try {
       const file = await (await (await datsDir(root)).getFileHandle(DAT_FILE_NAMES[role])).getFile();
@@ -105,6 +128,9 @@ export async function readLocalDat(role: DatRole, root?: LocalDatDir, locks: Sha
     return bytes;
   };
   if (!locks) return read();
+  // The boot's abort can land while the source is resolved: end the wait at once, as navigator.locks rejects a request
+  // whose signal is already aborted.
+  if (opts.signal?.aborted) throw new LocalGameFileError(LOCAL_FILES_BUSY_TEXT, 'busy');
   try {
     // The signal only ends the WAIT for the lock; once granted, the read runs to the end.
     return await locks.request(DATS_LOCK_NAME, { mode: 'shared', signal: lockWaitSignal(opts) }, read);
