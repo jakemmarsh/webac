@@ -362,6 +362,7 @@ export function retailLightingKindOf(material: THREE.Material): RetailLightingKi
 export function inheritRetailLighting(src: THREE.Material, dst: THREE.Material): void {
   dst.onBeforeCompile = src.onBeforeCompile;
   dst.customProgramCacheKey = src.customProgramCacheKey;
+  trackPatched(dst);
   const kind = patched.get(src);
   if (kind) { patched.set(dst, kind); markSamplerBias(dst); }
   dst.needsUpdate = true;
@@ -783,6 +784,47 @@ export function patchLambertFragment(fragmentShader: string, kind: RetailLightin
  * shares the kind's uniform set, so the Config toggle and the region's
  * surface reach it without a recompile.
  */
+/**
+ * DreamWeave hook point (dreamweave/gfx/install.ts): a step run at the end of every retail-lit
+ * program's onBeforeCompile. Null (upstream, and DreamWeave's Classic) leaves every program and
+ * cache key exactly as without the hook. Setting or clearing it suffixes every retail material's
+ * cache key with `cacheKey` and marks each one for a program lookup, so the two never share a program.
+ */
+export type RetailShaderExtension = (shader: THREE.WebGLProgramParametersWithUniforms, kind: RetailLightingKind) => void;
+let retailShaderExtension: RetailShaderExtension | null = null;
+let retailShaderExtensionKey = '';
+/**
+ * Every patched material (weakly), so a change of extension can re-run their program lookup. Off
+ * unless enableRetailExtensionTracking() ran (DreamWeave, before the first material): upstream pays
+ * nothing. Untracked materials keep their current program until their own next needsUpdate; their
+ * cache key still follows the extension, so no two programs are ever shared across it.
+ */
+const patchedRefs = new Set<WeakRef<THREE.Material>>();
+const trackedPatched = new WeakSet<THREE.Material>();
+const patchedGone = new FinalizationRegistry<WeakRef<THREE.Material>>((ref) => { patchedRefs.delete(ref); });
+let extensionTracking = false;
+export function enableRetailExtensionTracking(): void { extensionTracking = true; }
+/** Materials tracked for a change of extension (tests). */
+export function retailExtensionTrackedCount(): number { return patchedRefs.size; }
+function trackPatched(m: THREE.Material): void {
+  if (!extensionTracking || trackedPatched.has(m)) return;
+  trackedPatched.add(m);
+  const ref = new WeakRef(m);
+  patchedRefs.add(ref);
+  patchedGone.register(m, ref);
+}
+export function setRetailShaderExtension(fn: RetailShaderExtension | null, cacheKey = 'ext'): void {
+  const key = fn ? `|dw:${cacheKey}` : '';
+  if (fn === retailShaderExtension && key === retailShaderExtensionKey) return;
+  retailShaderExtension = fn;
+  retailShaderExtensionKey = key;
+  for (const ref of patchedRefs) {
+    const m = ref.deref();
+    if (m) m.needsUpdate = true;
+    else patchedRefs.delete(ref);
+  }
+}
+
 export function applyRetailLighting<T extends THREE.Material>(material: T, kind: RetailLightingKind, detail?: DetailKind): T {
   // PERF (2026-09-30): three draws a transparent DoubleSide material in two
   // passes (back faces, then front), setting needsUpdate before each, which
@@ -829,13 +871,15 @@ export function applyRetailLighting<T extends THREE.Material>(material: T, kind:
       shader.vertexShader = patchLandscapeDetailVertex(shader.vertexShader);
       shader.fragmentShader = patchLandscapeDetailFragment(shader.fragmentShader);
     }
+    retailShaderExtension?.(shader, kind);
   };
   const cacheKey = `${retailLightingCacheKey(kind)}|${SAMPLER_BIAS_CACHE_KEY}${pointLightCacheKey(points)}`
     + (detail ? `|${DETAIL_CACHE_KEY}:${detail}` : '')
     + (landDetail ? `|${LAND_DETAIL_CACHE_KEY}` : '');
-  material.customProgramCacheKey = () => cacheKey;
+  material.customProgramCacheKey = () => cacheKey + retailShaderExtensionKey;
   material.needsUpdate = true;
   patched.set(material, kind);
+  trackPatched(material);
   markSamplerBias(material);
   if (detail) markDetail(material, detail);
   return material;

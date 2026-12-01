@@ -230,7 +230,7 @@ export function makeParticleMaterial(surf: ParticleSurface, tint: THREE.Color, k
   mat.defines = { ...mat.defines, [CULL_NONE_DEFINE]: '' };
   applyRetailLighting(mat, kind);
   const retailCompile = mat.onBeforeCompile;
-  const retailKey = mat.customProgramCacheKey();
+  const retailKey = mat.customProgramCacheKey; // read per lookup: RetailLighting's key follows its shader extension
   mat.onBeforeCompile = (shader, renderer) => {
     retailCompile.call(mat, shader, renderer);
     shader.vertexShader = injectOnce(shader.vertexShader, '#include <common>',
@@ -242,7 +242,7 @@ export function makeParticleMaterial(surf: ParticleSurface, tint: THREE.Color, k
     shader.fragmentShader = injectOnce(shader.fragmentShader, '#include <alphatest_fragment>',
       '\tdiffuseColor.a *= vAcInstanceAlpha;\n#include <alphatest_fragment>', 'fragment');
   };
-  mat.customProgramCacheKey = () => `${retailKey}|${PARTICLE_ALPHA_CACHE_KEY}`;
+  mat.customProgramCacheKey = () => `${retailKey.call(mat)}|${PARTICLE_ALPHA_CACHE_KEY}`;
   mat.needsUpdate = true;
   mat.userData.particleSurface = surf;
   return mat;

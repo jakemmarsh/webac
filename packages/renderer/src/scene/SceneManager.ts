@@ -184,6 +184,8 @@ export class SceneManager {
    * and then the renderer keeps devicePixelRatio exactly as before.
    */
   dynamicResolution: DynamicResolution | null = null;
+  /** DreamWeave hook (dreamweave/gfx/install.ts): what dynamic resolution sheds before the pixel ratio. Null = nothing. */
+  frameShed: { shed(): boolean; restore(): boolean } | null = null;
   /** The world's draw-distance steps changed (main.ts applies them under the player's own setting). */
   onDrawDistanceSteps: ((steps: number) => void) | null = null;
 
@@ -203,6 +205,8 @@ export class SceneManager {
         max: dpr, min,
         // Software rendering starts at ~1280×720 of pixels instead of full.
         start: renderPixelRatio(dpr, width, height, cfg.software),
+        shed: () => this.frameShed?.shed() ?? false,
+        restore: () => this.frameShed?.restore() ?? false,
         onChange: (ratio, steps) => {
           this.renderer?.setPixelRatio(ratio);
           if (steps !== lastSteps) { lastSteps = steps; this.onDrawDistanceSteps?.(steps); }
@@ -353,13 +357,20 @@ export class SceneManager {
   /** Debug-only (off = null): `?matrixInvariant` / `acDebug.matrixInvariant(true)`. */
   matrixInvariant: MatrixInvariant | null = null;
 
+  /** DreamWeave hook (dreamweave/gfx/install.ts): wraps the world draw, whichever path it takes. Null = the plain draw. */
+  frameHook: ((renderer: THREE.WebGLRenderer, draw: () => void) => void) | null = null;
+  private readonly drawWorld = (): void => {
+    if (this.indoorView && this.renderer) renderIndoorView(this.renderer, this.scene, this.camera, this.indoorView);
+    else this.renderer?.render(this.scene, this.camera);
+  };
+
   render(): void {
     if (this.renderer?.domElement?.style?.visibility === 'hidden') {
       this.skipDraw();
       return;
     }
-    if (this.indoorView && this.renderer) renderIndoorView(this.renderer, this.scene, this.camera, this.indoorView);
-    else this.renderer?.render(this.scene, this.camera);
+    if (this.frameHook && this.renderer) this.frameHook(this.renderer, this.drawWorld);
+    else this.drawWorld();
     // PERF.integrated-gpu-cpu-bound — debug-only: every drawn node's world
     // matrix against a from-scratch stock recomputation (MatrixInvariant.ts).
     if (this.matrixInvariant) this.matrixInvariant.check(this.scene);

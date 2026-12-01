@@ -66,6 +66,8 @@ import { renderVvsText, vvsFieldStyle, VVS_COLORS, VVS_TAB_PX } from './automati
 import { renderUbMainWindow, UB_MAIN_SIZE, type UbMainSource } from './automation/UbMainWindow.js';
 import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js';
 import { automationAllowed, brandText, isDreamWeave } from '../dreamweave/edition.js';
+import { addGfxOptionsRow } from '../dreamweave/gfx/gfxOptionsRow.js';
+import type { GfxController } from '../dreamweave/gfx/contract.js';
 import { notify as tipsNotify, resetTips, setTipsEnabled, tipsEnabled, TIPS_OPTION_KEY, TIPS_OPTION_LABEL, TIPS_RESET_LABEL } from '../dreamweave/tips/index.js';
 import { DECAL_PLUGINS_LABEL, DECAL_PLUGINS_OPTION_KEY, readDecalPlugins, writeDecalPlugins } from './automation/DecalPlugins.js';
 import { eraCharacterPageDefaults, readEraOptionValues, writeEraOptionValues, type OptionsEra } from './EraOptionPrefs.js';
@@ -29974,6 +29976,11 @@ export class GameUI {
         configString('speed'), configString('detail'), (v) => {
           this.optionsSettings.adaptiveDegradeBias = q(v); this.saveOptionsSettings(); this.applyDegradePrefs();
         }, 'adaptiveDegradeBias');
+      // DreamWeave Enhanced Graphics: not a retail row (hidden unless the URL has ?gfx; dreamweave/gfx/gfxOptionsRow.ts).
+      if (isDreamWeave() && this.gfxController) {
+        addGfxOptionsRow({ addDropdownRow: (c, l, cur, o, f) => this.addDropdownRow(c, l, cur, o, f), rerender: () => this.renderOptionsPanel() },
+          content, this.gfxController, { url: typeof location === 'undefined' ? null : location.href, software: this.gfxSoftware() });
+      }
       // CORE.17.h.g — the retail page continues below Adaptive Degrade Bias
       // (gmConfigUI::InitOptions decomp :158684-158729): Degrade Distance,
       // then the Rendering Quality / Input / UI sections, each preceded by
@@ -30422,6 +30429,13 @@ export class GameUI {
       this.applyScreenBrightness();
     };
     return done.then((v) => { release(); return v; }, (e: unknown) => { release(); throw e; });
+  }
+
+  /** DreamWeave Enhanced Graphics: the settings store behind the Options row. Install code calls setGfxController. */
+  private gfxController: GfxController | null = null;
+  private gfxSoftware: () => boolean = () => false;
+  setGfxController(c: GfxController | null, isSoftware: () => boolean = () => false): void {
+    this.gfxController = c; this.gfxSoftware = isSoftware;
   }
 
   /** LScape min_ambient for the era's brightness (main.ts → SkyboxRenderer.setLandscapeMinAmbient). */

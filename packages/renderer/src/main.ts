@@ -143,6 +143,8 @@ import { PingLatencyTracker } from './network/PingLatencyTracker.js';
 import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { automationAllowed, isDreamWeave, setEdition } from './dreamweave/edition.js';
+import { installEnhancedGraphics } from './dreamweave/gfx/install.js';
+import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe } from './dreamweave/tips/index.js';
 import { connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
@@ -419,7 +421,7 @@ import { characterRestoreRefusalText } from './session/CharacterRestore.js';
 import { CharacterError, runExpr } from '@ac/shared';
 import { ac1999LightCaps, DatLightBudget, lightPoolRanksFromOwner, deviceLightLimit, DEFAULT_FILLER_STEP } from './effects/DatLightBudget.js';
 import { createViewerLight, setViewerLightLevel, updateViewerLight, viewerLightActive } from './effects/ViewerLight.js';
-import { lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
+import { enableRetailExtensionTracking, lightColourRule, pointLightRule, setCellLighting } from './models/RetailLighting.js';
 import type { MovementState, PlayerPosition } from './network/MovementSync.js';
 import { parsePlayerDescription } from './network/PlayerDescriptionParser.js';
 import { buildContractRows, applyContractTracker, applyContractTrackerTable, type TimedContractEntry } from './network/contractRows.js';
@@ -1416,6 +1418,8 @@ async function main() {
   // DreamWeave fork: the edition and its feature switches, read once (dreamweave/edition.ts).
   setEdition(runtimeConfig);
   if (isDreamWeave()) document.title = 'DreamWeave';
+  // Enhanced Graphics: track retail materials for a shader-extension change, before the first one exists.
+  if (isDreamWeave()) enableRetailExtensionTracking();
 
   // OBS.login-refusal-identity — this browser profile's random id (telemetry/LoginTags.ts), read once for every reporter.
   const pageBrowserId = browserId(realLocalStorage());
@@ -1527,6 +1531,7 @@ async function main() {
   preworldReporter.bootStage('capability');
   const capReporter = preworldReporter;
   const capErrors = errorReporter;
+  let dwSoftwareGpu = false; // DreamWeave Enhanced Graphics: software rendering pins Classic (set by the probe below)
   await runCapabilityGate({
     probe: () => probeCapabilities(window),
     probed: (env, issues) => {
@@ -1535,6 +1540,7 @@ async function main() {
       // (caps: software_gpu), never shown: some players have no GPU to turn on.
       setRenderAdaptConfig(renderAdaptFor(env));
       capReporter.capabilityIssues([...issues.map(p => p.id), ...(env.softwareGpu ? ['software_gpu'] : [])]);
+      dwSoftwareGpu = env.softwareGpu === true;
     },
     showing: (env, issues) => {
       console.warn(`[AC] browser capability: ${issues.map(p => `${p.id}${p.hard ? ' (blocking)' : ''}`).join(', ')}`);
@@ -22375,6 +22381,13 @@ async function main() {
     useObject: (guid: number) => { if (sendUseAction) sendUseAction(guid); },
     identifyObject: (guid: number) => { if (sendIdentifyAction) sendIdentifyAction(guid); },
   });
+  // DreamWeave Enhanced Graphics (dreamweave/gfx/install.ts): after __ac exists, so __ac.gfx survives.
+  if (isDreamWeave()) {
+    const gfxSoftware = () => dwSoftwareGpu;
+    const gfx = createGfxSettings({ isSoftware: gfxSoftware });
+    (gameUI as { setGfxController?: (c: typeof gfx, s: () => boolean) => void }).setGfxController?.(gfx, gfxSoftware);
+    installEnhancedGraphics({ sceneManager, controller: gfx, debugBag: debugBag() });
+  }
 
   // VISUAL.72 — restore the persisted Field of View to the main camera on load.
   // The Config-tab slider persists optionsSettings.fieldOfView; without this a

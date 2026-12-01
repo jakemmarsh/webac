@@ -9,7 +9,7 @@ import { retailVerticalFovDeg } from '../scene/RetailCamera.js';
 import { collectPartObjects, applyPartTransforms } from '../animation/AnimatedEntity.js';
 import { HOOK_DIR_BOTH, HOOK_DIR_FORWARD } from '../animation/AnimationPlayer.js';
 import { buildCreatureModeCamera, placeCreatureModeCamera, distantLightPosition } from '../ui/CreatureViewCamera.js';
-import { currentObjectAmbientScale, setCellLighting, CULL_NONE_DEFINE } from '../models/RetailLighting.js';
+import { currentObjectAmbientScale, inheritRetailLighting, setCellLighting, CULL_NONE_DEFINE } from '../models/RetailLighting.js';
 import { TELEPORT_ANIM_FPS, fovForViewDistanceRatio } from './PortalSpaceModel.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
 import { renderPixelRatio, renderAdaptConfig, contextAntialias } from '../scene/RenderScale.js';
@@ -461,8 +461,7 @@ export function doubleSidedCopies(root: THREE.Object3D): THREE.Material[] {
       // One copy drawn unculled, not SidesType 1's two: the inner faces keep
       // the outward normal's light (RENDER.sidestype1-backface-lighting).
       c.defines = { ...c.defines, [CULL_NONE_DEFINE]: '' };
-      c.onBeforeCompile = m.onBeforeCompile;
-      c.customProgramCacheKey = m.customProgramCacheKey;
+      inheritRetailLighting(m, c);
       copyOf.set(m, c);
       copies.push(c);
     }

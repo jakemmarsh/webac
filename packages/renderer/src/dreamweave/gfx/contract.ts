@@ -1,0 +1,70 @@
+/**
+ * Enhanced Graphics - shared contract (Phase 0, 2026-12-01).
+ *
+ * The one file the Phase 0 tracks share. The pipeline (GfxPipeline / install), the settings store
+ * and options UI (GfxSettings) and the measurement tool (tools/gfx-ab.ts) each build against these
+ * types only, never against each other's internals. Change it only with all three in mind.
+ *
+ * Semantics:
+ * - preset 'classic' means the Enhanced pipeline is OFF: no off-screen frame, no shader extension,
+ *   rendering exactly as upstream/retail. It is the default.
+ * - Any other preset runs the off-screen pipeline. Each effect flag turns one effect on. In Phase 0
+ *   no effect is implemented yet, so every non-classic preset must look like Classic.
+ * - A temporary shed (frame-time controller) lowers the ACTIVE preset without changing the player's
+ *   chosen one and is never persisted.
+ */
+
+export type GfxPreset = 'classic' | 'low' | 'medium' | 'high';
+
+/** Lowest to highest. A shed steps one entry left (floor 'low'); a restore steps back toward the chosen preset. */
+export const GFX_PRESET_ORDER: readonly GfxPreset[] = ['classic', 'low', 'medium', 'high'];
+
+export interface GfxEffects {
+  /** Sky/ground ambient tint (Phase 1). */
+  hemi: boolean;
+  /** Colour grade and highlight shoulder (Phase 1). */
+  grade: boolean;
+  /** Maximum anisotropic texture filtering (Phase 1). */
+  aniso: boolean;
+  /** Screen-space ambient occlusion (Phase 2). */
+  ao: boolean;
+  /** Bloom glow around light sources (Phase 2). */
+  bloom: boolean;
+  /** Outdoor lamp, torch and elemental-weapon lights (Phase 3). */
+  lights: boolean;
+  /** Sun shadows (Phase 4). */
+  shadows: boolean;
+  /** Smoothed shading and per-pixel lighting (Phase 5). */
+  smoothing: boolean;
+}
+
+export const NO_EFFECTS: Readonly<GfxEffects> = Object.freeze({
+  hemi: false, grade: false, aniso: false, ao: false, bloom: false, lights: false, shadows: false, smoothing: false,
+});
+
+export interface GfxState {
+  /** What the player chose (persisted). */
+  chosen: GfxPreset;
+  /** What is rendering now: `chosen`, or lower while the frame-time controller has shed. */
+  active: GfxPreset;
+  /** Effects in force for `active`, after per-effect overrides. All false when active is 'classic'. */
+  effects: Readonly<GfxEffects>;
+}
+
+/** Implemented by GfxSettings; consumed by the pipeline, the frame-time controller and tools. */
+export interface GfxController {
+  get(): GfxState;
+  /** Called after every change of chosen, active or effects. Returns an unsubscribe function. */
+  subscribe(fn: (s: GfxState) => void): () => void;
+  /** Player choice. Persists unless `persist: false` (tools and tests). */
+  setPreset(p: GfxPreset, opts?: { persist?: boolean }): void;
+  /** Per-effect overrides on top of the chosen preset's defaults. Persists unless `persist: false`. */
+  setEffects(patch: Partial<GfxEffects>, opts?: { persist?: boolean }): void;
+  /** Frame-time controller: step `active` one preset lower, never below 'low'. Returns false at the floor. */
+  shed(): boolean;
+  /** Frame-time controller: step `active` one preset back toward `chosen`. Returns false if already there. */
+  restore(): boolean;
+}
+
+/** Debug and tool handle: main.ts sets `window.__ac.gfx` to the live GfxController. */
+export const GFX_DEBUG_HANDLE = 'gfx';

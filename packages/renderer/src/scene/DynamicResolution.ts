@@ -75,6 +75,24 @@
  *
  * Ratios are kept to RATIO_QUANTUM so the buffer is never resized for a
  * difference no one can see.
+ *
+ * DreamWeave Enhanced Graphics (dreamweave/gfx/install.ts) may inject a
+ * frame-time shed: `shed` lowers the graphics preset one step and `restore`
+ * raises it one step back. Without them (or while they return false) every
+ * rule above runs exactly as before. With them:
+ *
+ *  - a down step that is not CPU-explained (the window would take a ratio
+ *    step, or a draw-distance step at the floor) first asks `shed`. A shed
+ *    that happens IS this window's down step: the ratio and draw distance
+ *    stay, and it takes a ratio step's bookkeeping (the SETTLE_MS window, the
+ *    back-off via down(), and the no-gain check: a shed that did not cut the
+ *    median by GAIN_REQUIRED is undone through `restore`, and no shed is
+ *    asked again for NO_GAIN_MS, so the ratio steps take over). CPU-explained
+ *    windows keep their draw-distance step first: post effects cost GPU time.
+ *  - `restore` is asked only with headroom (median < UP_MS) once the ratio is
+ *    back at max and every draw-distance step is restored, and only after the
+ *    full back-off (upAllowedAt, never shortened by HEADROOM_HOLD_MS), so a
+ *    shed / restore pair that flaps doubles the hold like a ratio raise does.
  */
 
 export const TARGET_FRAME_MS = 1000 / 30;
@@ -124,6 +142,10 @@ export interface DynamicResolutionOptions {
   maxDistanceSteps?: number;
   /** A change to apply: the new ratio and draw-distance steps. */
   onChange?: (ratio: number, distanceSteps: number) => void;
+  /** Shed one graphics step before a down step (header). True = it shed. */
+  shed?: () => boolean;
+  /** Restore one shed graphics step with full headroom (header). True = it restored. */
+  restore?: () => boolean;
 }
 
 function quantize(r: number): number {
@@ -137,6 +159,11 @@ export class DynamicResolution {
   private _distanceSteps = 0;
   private maxDistanceSteps: number;
   private readonly onChange: ((ratio: number, distanceSteps: number) => void) | undefined;
+  private readonly shedHook: (() => boolean) | undefined;
+  private readonly restoreHook: (() => boolean) | undefined;
+  /** The median before the last shed. */
+  private pendingShed: { median: number } | null = null;
+  private shedNoGainUntil = -Infinity;
 
   private readonly samples = new Float32Array(MAX_SAMPLES);
   /** The CPU work of the same frames (ms); valid only while workKnown. */
@@ -166,6 +193,9 @@ export class DynamicResolution {
   private lastUpAt = -Infinity;
   /** Changes made (telemetry / tests). */
   changes = 0;
+  /** Sheds and restores made through the injected hooks (tests, debug). */
+  sheds = 0;
+  restores = 0;
 
   constructor(opts: DynamicResolutionOptions) {
     this._max = opts.max;
@@ -173,6 +203,8 @@ export class DynamicResolution {
     this._ratio = this.clamp(opts.start ?? opts.max);
     this.maxDistanceSteps = Math.max(0, Math.floor(opts.maxDistanceSteps ?? 0));
     this.onChange = opts.onChange;
+    this.shedHook = opts.shed;
+    this.restoreHook = opts.restore;
   }
 
   get ratio(): number { return this._ratio; }
@@ -252,6 +284,20 @@ export class DynamicResolution {
       this.setProbeCeiling(this._ratio, now);
     }
 
+    // Did the last shed help? If not, the effects were not the cost: undo it and stop asking for a while.
+    if (this.pendingShed) {
+      const before = this.pendingShed.median;
+      this.pendingShed = null;
+      if (med > before * GAIN_REQUIRED) {
+        this.shedNoGainUntil = now + NO_GAIN_MS;
+        if (this.callHook(this.restoreHook)) {
+          this.restores++;
+          this.settle(now);
+          return;
+        }
+      }
+    }
+
     // Did the last probe up cost frames? Then pixels were the cost after all: undo it.
     if (this.pendingUp) {
       const { median: before, from } = this.pendingUp;
@@ -271,6 +317,14 @@ export class DynamicResolution {
       if (cpuExplained && this._distanceSteps < this.maxDistanceSteps) {
         this.down(now);
         this.apply(this._ratio, this._distanceSteps + 1, now);
+        return;
+      }
+      // Graphics effects go before pixels (header).
+      if (now >= this.shedNoGainUntil && this.callHook(this.shedHook)) {
+        this.sheds++;
+        this.pendingShed = { median: med };
+        this.down(now);
+        this.settle(now);
         return;
       }
       const canRatio = this._ratio > this._min && now >= this.noGainUntil;
@@ -294,6 +348,15 @@ export class DynamicResolution {
     }
 
     if (med < UP_MS) {
+      // Fully restored: the only step left up is a shed graphics step, after the full back-off.
+      if (this._ratio >= this._max && this._distanceSteps === 0) {
+        if (now >= this.upAllowedAt && this.callHook(this.restoreHook)) {
+          this.restores++;
+          this.lastUpAt = now;
+          this.settle(now);
+        }
+        return;
+      }
       // Clear headroom: a back-off left by a loading burst never holds this for long.
       if (now < Math.min(this.upAllowedAt, this.lastDownAt + HEADROOM_HOLD_MS)) return;
       // The highest ratio the conservative prediction (median x area ratio) keeps under UP_PREDICT_MS.
@@ -349,16 +412,26 @@ export class DynamicResolution {
     return Math.min(this._max, Math.max(this._min, r));
   }
 
+  /** A change was made: the next SETTLE_MS is not measured, and the window starts over. */
+  private settle(now: number): void {
+    this.settleUntil = now + SETTLE_MS;
+    this.resetWindow();
+    this.lastFrameAt = null;
+    this.prevDt = null;
+  }
+
+  private callHook(hook: (() => boolean) | undefined): boolean {
+    if (!hook) return false;
+    try { return hook() === true; } catch { return false; }
+  }
+
   private apply(ratio: number, distanceSteps: number, now: number): void {
     const r = this.clamp(ratio);
     if (r === this._ratio && distanceSteps === this._distanceSteps) return;
     this._ratio = r;
     this._distanceSteps = distanceSteps;
     this.changes++;
-    this.settleUntil = now + SETTLE_MS;
-    this.resetWindow();
-    this.lastFrameAt = null;
-    this.prevDt = null;
+    this.settle(now);
     try { this.onChange?.(r, distanceSteps); } catch { /* the host's apply must not stop the loop */ }
   }
 }

@@ -586,3 +586,44 @@ records `dynamicResolution` (whether `sceneManager.dynamicResolution` exists),
 warns, and compares only with runs in the same state (absent = off).
 
 **Held (2026-11-15, lead):** `scene/LazyObjectEuler` (Object3D.rotation converted from the quaternion only when read; 3.6% of the throttled frame) is not shipped: it patches three.js's Euler / Quaternion prototypes globally, and a three upgrade could silently break it. Revisit only with a three-version guard and a live A/B showing it matters. Branch worktree-agent-a736344154b2c1bc9, a5fdc9658.
+
+## Enhanced Graphics A/B and frame cost (`tools/gfx-ab.ts`, 2026-12-01)
+
+Measures the Enhanced Graphics presets (`classic` / `low` / `medium` / `high`, `packages/renderer/src/dreamweave/gfx/contract.ts`) in
+three scenes: Holtburg at noon, Holtburg at midnight and one dungeon. It needs a build whose `window.__ac.gfx` is the GfxController and an
+admin account (the scenes use `@teleloc`); without the controller it stops with a message saying so.
+
+```
+npx tsx tools/gfx-ab.ts --help
+npx tsx tools/gfx-ab.ts --label p0-accept --skip-cost --expect-identical          # Phase 0 acceptance
+npx tsx tools/gfx-ab.ts --label p1-cost --skip-ab --frames 300 [--throttle 4] [--scale 0.5]
+```
+
+Env as `tools/lib/game-session.ts`: `AC_URL` (full game URL, wins), else `AC_BASE` + `AC_BRIDGE` (+ `AC_ACCOUNT` / `AC_PASSWORD`);
+`CHAR=<name>` creates a character on an empty account; `--attach [endpoint]` / `AC_ATTACH` uses a running Chrome. The browser is the real GPU
+(`--no-gpu` for SwiftShader) and always launched with `--mute-audio`. The report goes to `verification/gfx-ab/<label>.json` and a markdown
+table to stdout. The report's `origin` is the page origin only; `AC_URL` carries a password and is never written.
+
+- **Pixel A/B.** Per scene: render and read the framebuffer with Classic, switch (`setPreset(p, { persist: false })`), render and read
+  again, all inside one page task, so nothing else moves between the two reads (the method of `perf-render-ab.ts`). Reports the max channel
+  difference, the mean absolute difference (0-255 units, RGB) and the percentage of pixels whose largest channel differs by more than the
+  tolerance. A `classic (control)` row (Classic against Classic) is the noise floor: if it fails, no preset verdict means anything.
+- **`--expect-identical`.** Phase 0 builds no effect, so every non-classic preset must look like Classic. With the flag the tool exits 3
+  when any preset has more than `100 - --identical-pct` percent (default 0.1) of pixels differing by more than `--identical-max-diff`
+  (default 2/255), or when the control itself fails. Without the flag the verdict is printed but never changes the exit code.
+- **Frame cost.** Per scene and preset, `--frames` frames (default 300) spread over `--rounds` interleaved rounds (default 3, every preset
+  once per round), reported as median / p95: GPU ms (`EXT_disjoint_timer_query_webgl2`; `n/a` when the browser lacks it), CPU ms inside the
+  whole `SceneManager.render()`, so pipeline passes count (summed when a frame renders more than once), and the rAF interval (vsync-bound, so a floor, not a cost: read the
+  first two columns for a regression). GPU time is per frame, summed over the world renders of that frame.
+- **`--throttle <n>`** applies the CDP CPU throttle to the frame-cost phase only (see "The standing 4x CPU-throttled number"); it is reset
+  to 1 on exit and on error.
+- **`--scale <r>`** sets the world drawing buffer to `r` x devicePixelRatio (0.25-1) for the frame-cost phase, a crude weak-GPU proxy
+  (fill-bound cost only; it does nothing for CPU cost). Dynamic resolution is off under automation, so the tool pins with
+  `renderer.setPixelRatio` + `sceneManager.resize`; `acDebug` exposes no scale setter. With `?renderAdapt=1` dynamic resolution would
+  override the pin, so the tool refuses `--scale` there.
+
+JSON shape (`schema: 1`; not the `perf-compare.ts` shape, which reads login-hitch / hitch-probe files): `{ tool, schema, label, utc,
+origin, renderer, viewport, devicePixelRatio, options, pinnedPixelRatio, scenes: [{ name, teleport, timeOfDay, control, ab: { <preset>:
+{ maxDiff, meanAbsDiff, pctOver, tol, pixels, pass, reason } }, cost: { <preset>: { frames, gpuTimer, frameMs, renderCpuMs, gpuMs } } }],
+verdict: { expectIdentical, pass, failures } }`, each of the three cost fields being `{ n, median, p95, mean }` or `null`. Pure logic is
+in `tools/lib/gfx-ab-lib.ts`, checked by `npx tsx tools/gfx-ab-lib.selftest.ts`. Like every perf number here, never compare across renderers.

@@ -36,6 +36,11 @@ import { cameraZoomToJs } from './camera-pins.js';
 import { FIRST_RUN_SNAPSHOT_JS, firstRunStep, newStallState, planGameFileImport, stallCheck, type FirstRunSnapshot } from './dw-game-files.ts';
 import { pageTimeOf, sessionEventKind, type SessionEvent } from './perf-measure-lib.ts';
 
+/** Mask `password=` values (a game URL carries the account password) before a URL or an error text is printed. */
+export function redactSecrets(text: string): string {
+  return text.replace(/(password=)[^&\s"')]*/gi, '$1***');
+}
+
 /** Repo root (tools/lib/ → ../..). */
 export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -436,7 +441,7 @@ export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Br
   });
   if (!ok) {
     await browser.close().catch(() => {});
-    throw new Error(`never entered world within ${Math.round((opts.timeoutMs ?? 360_000) / 1000)} s (${url})`);
+    throw new Error(`never entered world within ${Math.round((opts.timeoutMs ?? 360_000) / 1000)} s (${redactSecrets(url)})`);
   }
   const ms = Date.now() - t0;
   if (opts.settleMs) await page.waitForTimeout(opts.settleMs);
@@ -451,7 +456,7 @@ export async function enterCharSelect(opts: EnterOptions = {}): Promise<{ browse
   await importDreamWeaveFilesIfRequested(page).catch(async (e) => { await browser.close().catch(() => {}); throw e; });
   if (!(await waitForCharSelect(page, { ...opts, url }))) {
     await browser.close().catch(() => {});
-    throw new Error(`character select never appeared (${url})`);
+    throw new Error(`character select never appeared (${redactSecrets(url)})`);
   }
   if (opts.settleMs) await page.waitForTimeout(opts.settleMs);
   return { browser, page, url };
