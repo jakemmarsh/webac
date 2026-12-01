@@ -105,7 +105,7 @@ export const FOLDER_BINDING_KEY = 'active';
 export const FOLDER_BINDING_TIMEOUT_MS = 2_500;
 
 /** `p`, or a rejection after `ms` (setTimeout, so fake timers drive it in tests). */
-function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+export function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const t = setTimeout(() => reject(new Error(`${what} timed out after ${ms} ms`)), ms);
     p.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
@@ -264,7 +264,13 @@ async function sameEntry(a: FolderDirHandle, b: FolderDirHandle): Promise<boolea
  *
  *   { "v": 1, "updatedAt": "<ISO-8601>",
  *     "files": { "<role>": { "name": "<DAT_FILE_NAMES[role]>", "size": <int>, "lastModified": <ms>,
- *                            "sha256": "<64 lower-case hex>", "sample": "<64 lower-case hex>", "pinned": <bool> } } }
+ *                            "sha256": "<64 lower-case hex>", "sample": "<64 lower-case hex>", "pinned": <bool> } },
+ *     "inProgress": { "startedAt": <ms>, "heartbeatAt": <ms>, "owner": "<opaque id>" } }
+ *
+ * `inProgress` (optional) is present only while a download is writing into the folder: the downloader refreshes
+ * `heartbeatAt` every SIDECAR_HEARTBEAT_MS and removes the marker when it stops. A marker whose heartbeat is older
+ * than SIDECAR_STALE_MS belongs to a download that died (tab closed, crash) and means nothing. A malformed marker is
+ * dropped, never a reason to refuse the sidecar. Readers that predate it drop it as an unknown field.
  *
  * `pinned` must agree with DAT_PINS for (size, sha256), as in state.json. Unknown roles are refused; unknown fields
  * are dropped. Install folders (Mode A) never get one: DreamWeave does not write there.
@@ -280,10 +286,62 @@ export interface SidecarFileV1 {
   pinned: boolean;
 }
 
+/** A download writing into the folder right now (see the sidecar comment above). */
+export interface SidecarInProgressV1 {
+  /** When this download started writing into the folder (ms since the epoch). */
+  startedAt: number;
+  /** Its last heartbeat (ms since the epoch). */
+  heartbeatAt: number;
+  /**
+   * Opaque id of the browser session (the game-file worker) that wrote it, so that session can tell its own marker
+   * from another browser's (a run that lost permission cannot clear its marker, and must not then lock itself out).
+   */
+  owner?: string;
+}
+
 export interface FolderSidecarV1 {
   v: 1;
   updatedAt: string;
   files: Partial<Record<DatRole, SidecarFileV1>>;
+  inProgress?: SidecarInProgressV1;
+}
+
+/** How often a running download refreshes the sidecar's `inProgress.heartbeatAt`. */
+export const SIDECAR_HEARTBEAT_MS = 10_000;
+/** A heartbeat older than this is a download that died; the folder is not being written. */
+export const SIDECAR_STALE_MS = 60_000;
+
+function parseInProgress(raw: unknown): SidecarInProgressV1 | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  if (!isTime(r.startedAt) || !isTime(r.heartbeatAt)) return undefined;
+  const owner = typeof r.owner === 'string' && r.owner.length > 0 && r.owner.length <= 64 ? r.owner : undefined;
+  return { startedAt: r.startedAt, heartbeatAt: r.heartbeatAt, ...(owner ? { owner } : {}) };
+}
+
+/**
+ * Only the `inProgress` marker of a sidecar (or its text), without validating its file entries: a reader asking "is a
+ * download writing here" must not depend on the pin table the entries are checked against. Never throws.
+ */
+export function parseSidecarInProgress(input: unknown): SidecarInProgressV1 | null {
+  let v: unknown = input;
+  if (typeof input === 'string') {
+    try { v = JSON.parse(input); } catch { return null; }
+  }
+  if (!v || typeof v !== 'object' || (v as { v?: unknown }).v !== 1) return null;
+  return parseInProgress((v as { inProgress?: unknown }).inProgress) ?? null;
+}
+
+/**
+ * Whether a sidecar says a download is writing into its folder now: a marker whose heartbeat is within `staleMs` of
+ * `now`. A heartbeat more than `staleMs` in the FUTURE is stale too (a clock far ahead, on this or another PC, must not
+ * block the folder until our clock catches up).
+ */
+export function sidecarInProgress(s: FolderSidecarV1 | null, now: number, staleMs: number = SIDECAR_STALE_MS): boolean {
+  const p = s?.inProgress;
+  if (!p) return false;
+  const age = now - p.heartbeatAt;
+  return age < staleMs && -age <= staleMs;
 }
 
 export type SidecarParse = { ok: true; sidecar: FolderSidecarV1 } | { ok: false; error: string };
@@ -315,7 +373,8 @@ export function parseFolderSidecar(input: unknown, pins: PinTable = DAT_PINS): S
     if (f.pinned !== matchesPin(role, f.size, f.sha256, pins)) return err('pinned does not agree with the pin for this file');
     files[role] = { name: f.name, size: f.size, lastModified: f.lastModified, sha256: f.sha256, sample: f.sample, pinned: f.pinned };
   }
-  return { ok: true, sidecar: { v: 1, updatedAt: o.updatedAt, files } };
+  const inProgress = parseInProgress(o.inProgress);
+  return { ok: true, sidecar: { v: 1, updatedAt: o.updatedAt, files, ...(inProgress ? { inProgress } : {}) } };
 }
 
 export function serializeFolderSidecar(s: FolderSidecarV1): string {

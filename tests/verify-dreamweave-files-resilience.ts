@@ -11,6 +11,7 @@ import { sweepWorkDir } from '../packages/renderer/src/dreamweave/files/sweep.js
 import { JOURNAL_FILE_NAME, OPFS_DATS_DIR, OPFS_WORK_DIR, STATE_FILE_NAME, importNameFor, spoolNameFor, type ArchiveEntryPin } from '../packages/renderer/src/dreamweave/files/pins.js';
 import { parseDatState, type DatStateV1 } from '../packages/renderer/src/dreamweave/files/state.js';
 import { doneBytes } from '../packages/renderer/src/dreamweave/files/rangePlan.js';
+import type { AcquisitionProgress } from '../packages/renderer/src/dreamweave/files/types.js';
 import { MemoryStore, fakeMega, sha256Hex, syntheticArchive, type FakeMega, type SyntheticArchive } from './_harness/dreamweave-files-fixtures.js';
 
 const RANGE = 64 * 1024;
@@ -197,8 +198,10 @@ describe('spool cleanup', () => {
     const a = syntheticArchive();
     const store = new MemoryStore();
     const kill = new AbortController();
-    const total = totalCompressed(a);
-    await new MegaDownload(deps(a, store, fakeMega(a.cipher, { onServed: (n) => { if (n > total * 0.6) kill.abort(); } })), { consent: true, rangeSize: RANGE }).run(kill.signal);
+    // Cancel as soon as local has finished: files inflate in order, so portal is still unfinished. (A cancel stops the
+    // inflate at once, so a cancel by bytes served does not guarantee local finished first.)
+    const onProgress = (p: AcquisitionProgress) => { if (p.perFile.some((f) => f.role === 'local' && f.phase === 'done')) kill.abort(); };
+    await new MegaDownload(deps(a, store, fakeMega(a.cipher), { onProgress }), { consent: true, rangeSize: RANGE }).run(kill.signal);
     const before = readState(store, a);
     expect(before.files.local?.complete).toBe(true);
     expect(before.files.portal?.complete).toBe(false);

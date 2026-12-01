@@ -1,6 +1,8 @@
 /** Public types of the game-file acquisition API (shared by the worker and GameFilesClient). */
 import type { DatRole } from './pins.js';
 import type { DatStateV1 } from './state.js';
+import type { FolderTargetErrorCode } from './errors.js';
+import type { FolderTargetOption } from './outputTarget.js';
 
 export type AcquisitionStatus =
   | 'idle'
@@ -56,6 +58,17 @@ export interface MegaStartOptions extends ThrottleOptions {
   consent: true;
   /** Bytes per ranged GET (default 8 MiB). */
   rangeSize?: number;
+  /**
+   * Where the finished files go. Absent: OPFS dreamweave/dats/v1, as always. `{ kind: 'folder', handle }`: into the
+   * folder the player chose (Mode B; outputTarget.ts), which must already have 'readwrite' permission (the page asks
+   * from a click first). On success the folder is bound (folderBinding.ts, mode 'dreamweave') so the boot reads it.
+   */
+  target?: FolderTargetOption;
+  /**
+   * Folder target only: replace game files already in the folder that its sidecar does not vouch for. Without it such
+   * files are never overwritten: the start is refused with errorCode 'folder-has-game-files' before anything is fetched.
+   */
+  overwrite?: boolean;
 }
 
 export interface AcquisitionResult {
@@ -67,6 +80,8 @@ export interface AcquisitionResult {
   state: DatStateV1 | null;
   /** Set when the job was refused because another job holds the files (this tab or another). */
   busy?: true;
+  /** Set when a folder download stopped for a reason the page acts on (errors.ts FolderTargetErrorCode). */
+  errorCode?: FolderTargetErrorCode;
 }
 
 /** Result of a command that is not a job (cancel with discard, sweep). */
