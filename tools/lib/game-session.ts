@@ -34,6 +34,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cameraZoomToJs } from './camera-pins.js';
 import { FIRST_RUN_SNAPSHOT_JS, firstRunStep, newStallState, planGameFileImport, stallCheck, type FirstRunSnapshot } from './dw-game-files.ts';
+import { pageTimeOf, sessionEventKind, type SessionEvent } from './perf-measure-lib.ts';
 
 /** Repo root (tools/lib/ → ../..). */
 export const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -162,6 +163,29 @@ export async function openSession(opts: SessionOptions = {}): Promise<{ browser:
     page.on('console', (m) => { const t = m.text(); if (re.test(t)) console.log(`  [page] ${t.slice(0, 200)}`); });
   }
   return { browser, page };
+}
+
+/**
+ * Record the page's session events (perf-measure-lib.ts sessionEventKind: LoginComplete, world teardown, session end,
+ * account boot) as they arrive, stamped with node's wall clock. Survives navigations (a node-side listener).
+ * `finish(page)` maps them onto the current document's page clock (performance.timeOrigin; null for an event from an
+ * earlier document, whose time would be negative) and stops listening.
+ */
+export function watchSessionEvents(page: Page): { events: SessionEvent[]; finish: (p?: Page) => Promise<SessionEvent[]> } {
+  const events: SessionEvent[] = [];
+  const onConsole = (m: { text(): string }): void => {
+    const text = m.text();
+    const kind = sessionEventKind(text);
+    if (kind) events.push({ wallMs: Date.now(), t: null, kind, text: text.slice(0, 300) });
+  };
+  page.on('console', onConsole);
+  const finish = async (p: Page = page): Promise<SessionEvent[]> => {
+    page.off('console', onConsole);
+    const origin = await p.evaluate('performance.timeOrigin').catch(() => null) as number | null;
+    for (const e of events) e.t = pageTimeOf(e.wallMs, origin);
+    return events;
+  };
+  return { events, finish };
 }
 
 // ── State probes (page-side source strings: tsx/esbuild injects a `__name`

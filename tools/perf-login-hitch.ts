@@ -37,14 +37,22 @@
  * `profileSamplesClamped`. `startBracket`, `stopBracket`, `profilerStartMs`, `profileStartAnchorDeltaMs` are in the JSON.
  * NOTE the login flow navigates: NavigationStart is read at stop time for the document that is current THEN, so samples from before
  * the last navigation map onto the final document's clock (as they did with the start bracket); they are mis-timed, not dropped.
+ * Session guard (PERF.p1-tools-session-end): `startedAt` is the run's START wall-clock time (ISO; the file name carries the END time).
+ * `sessionEvents` lists the page console lines about the session (LoginComplete, world teardown, session end, account boot;
+ * sessionEventKind in tools/lib/perf-measure-lib.ts) with `wallMs` and page time `t` (the final document's clock, as above);
+ * `measureWindow` { start, end } (ISO) is the profiler start to the profiler stop (the last sample; the dump reads after it do not count). A run whose world was torn down, whose session ended
+ * or was booted inside that window, or that never got in (waitForWorld waits for LoginComplete) is written with `invalid: { reason }`,
+ * prints one `INVALID RUN:` line and exits 4 (exit 2 stays the usage error). Another client logging into the same account does exactly
+ * this. tools/perf-compare.ts refuses a file marked invalid. The --restore-loc teleport is after the window, so it never invalidates a run.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { REPO, adminCommand, gameUrl, importDreamWeaveFilesIfRequested, openSession, sessionArgs, waitForWorld } from './lib/game-session.ts';
+import { REPO, adminCommand, gameUrl, importDreamWeaveFilesIfRequested, openSession, sessionArgs, waitForWorld, watchSessionEvents } from './lib/game-session.ts';
 import { profileArea } from './lib/profile-area.ts';
-import { FIRST_DRAW_UPLOADS_JS, RESTORE_SETTLE_MS, loginHitchInitScript, restoreLocArg, WARM_TIMELINE_JS, contentSizeInWindow, firstStateStart, overlapsContentRead, worstVisibleExcludingReads, tagArg, timelineDropped, warmTimelineSummary, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
+import { FIRST_DRAW_UPLOADS_JS, INVALID_RUN_EXIT, RESTORE_SETTLE_MS, classifySession, measureWindowOf, loginHitchInitScript, restoreLocArg, WARM_TIMELINE_JS, contentSizeInWindow, firstStateStart, overlapsContentRead, worstVisibleExcludingReads, tagArg, timelineDropped, warmTimelineSummary, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
 import { PORTAL_TUNNEL_FRAMES_JS, STALL_PROBE_JS, assertLocalTarget, coverFields, coverSplit, coveredCadence, longFrameStates, chooseProfileClock, mapProfileSamples, normalizeTunnelFrames, profileTimeToPage, refuseAttach, stateRecordOf, tagLongFrame, tunnelCadence, type StateRecord } from './lib/perf-measure-lib.ts';
 
+const STARTED_AT = new Date().toISOString();
 const args = process.argv.slice(2);
 const arg = (n: string) => { const i = args.indexOf(`--${n}`); return i > -1 ? args[i + 1] : undefined; };
 const MIN_MS = Number(arg('min-ms') ?? 50);
@@ -65,12 +73,14 @@ const INIT = loginHitchInitScript();
 const { browser, page } = await openSession({ gpu: sess.gpu, attach: sess.attach, timeoutMs: 420000, initScript: INIT });
 let navs = 0;
 page.on('framenavigated', (f) => { if (f === page.mainFrame()) navs++; });
+const session = watchSessionEvents(page);
 const cdp = await page.context().newCDPSession(page);
 await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded' });
 // DreamWeave edition + AC_DW_FILES_DIR: import the operator's local game files through the first-run screen BEFORE the profile starts (the import is not part of the login).
 const dwImport = await importDreamWeaveFilesIfRequested(page).catch(async (e) => { await browser.close().catch(() => {}); throw e; });
 await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 500 });
 const t0Page = await page.evaluate('performance.now()') as number;
+const measureStartWall = Date.now();
 await cdp.send('Profiler.start');
 const t1Page = await page.evaluate('performance.now()') as number;
 if (THROTTLE > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: THROTTLE });
@@ -84,6 +94,8 @@ const navStartSec = await cdp.send('Performance.getMetrics').then((r) => (r as {
 const stopBefore = await page.evaluate('performance.now()') as number;
 const { profile } = await cdp.send('Profiler.stop') as { profile: { startTime: number; endTime: number; nodes: PN[]; samples: number[]; timeDeltas: number[] } };
 const stopAfter = await page.evaluate('performance.now()') as number;
+// The window ends with the last sample: a teardown during the dump reads below cannot invalidate the run (measureWindowOf).
+const profilerStopWall = Date.now();
 const loafAll = await page.evaluate('window.__loaf') as Array<{ start: number; dur: number; block: number; scripts: Array<{ inv: string; type: string; fn: string; url: string; dur: number }> }>;
 const frAll = await page.evaluate('window.__fr') as Array<{ t: number; d: number; st: unknown; cover: boolean | null; hid: boolean | null }>;
 const ltAll = await page.evaluate('window.__lt') as Array<{ start: number; dur: number }>;
@@ -104,11 +116,17 @@ const warmDump = await page.evaluate(WARM_TIMELINE_JS) as WarmTimelineDump | nul
 const contentSamples = await page.evaluate('window.__cs || null') as ContentSizeSample[] | null;
 const firstDrawUploads = await page.evaluate(FIRST_DRAW_UPLOADS_JS) as { totals: Record<string, number>; frames: unknown[] } | null;
 const endT = await page.evaluate('performance.now()') as number;
+const readsDoneWall = Date.now();
 let restoreSent = false;
 if (restore.loc && entered) {
   await adminCommand(page, `@teleloc ${restore.loc}`).then(() => { restoreSent = true; }).catch((e) => console.warn(`[perf-login-hitch] --restore-loc failed: ${(e as Error).message}`));
   if (restoreSent) await page.waitForTimeout(RESTORE_SETTLE_MS);
 }
+const sessionEvents = await session.finish(page);
+const loginCompleteTimeouts = entered ? [] : ['the login (waitForWorld)'];
+const measureWindow = measureWindowOf({ startWall: measureStartWall, profilerStopWall, readsDoneWall });
+const measureEndWall = measureWindow.endWallMs;
+const invalid = classifySession(sessionEvents, measureWindow, loginCompleteTimeouts);
 await browser.close();
 
 const parent = new Map<number, number>();
@@ -155,7 +173,8 @@ const longLoaf = loaf.filter((e) => e.dur >= MIN_MS).map((e) => ({
 const longRaf = fr.filter((f) => f.d >= MIN_MS).map((f) => ({ t: Math.round(f.t), d: Math.round(f.d), ...tagLongFrame(records, f.t - f.d, f.t), ...coverFields(longFrameStates(records, f.t - f.d, f.t)), contentRead: overlapsContentRead(contentSamples, f.t - f.d, f.t), st: f.st, cover: f.cover, hid: f.hid }));
 const summary = (rows: Array<{ tunnel: boolean; transition: string }>) => ({ n: rows.length, tunnel: rows.filter((r) => r.tunnel).length, other: rows.filter((r) => !r.tunnel).length, in: rows.filter((r) => r.transition === 'in').length, out: rows.filter((r) => r.transition === 'out').length, inside: rows.filter((r) => r.transition === 'inside').length });
 const out = {
-  tool: 'tools/perf-login-hitch.ts', args, profileMapping: clock.mapping, profileClockOffsetMs: +clock.offsetMs.toFixed(3), endTimeInBracket: clock.endTimeInBracket, profileSamplesClamped, startBracket: { t0Page, t1Page }, stopBracket, profilerStartMs: +(t1Page - t0Page).toFixed(1), profileStartAnchorDeltaMs: +profileStartAnchorDeltaMs.toFixed(1), throttle: THROTTLE, minMs: MIN_MS, gpu: sess.gpu, entered, dwImport, navigationsAfterProfilerStart: navs - navsAtStart,
+  tool: 'tools/perf-login-hitch.ts', startedAt: STARTED_AT, invalid,
+  measureWindow: { start: new Date(measureStartWall).toISOString(), end: new Date(measureEndWall).toISOString() }, sessionEvents, args, profileMapping: clock.mapping, profileClockOffsetMs: +clock.offsetMs.toFixed(3), endTimeInBracket: clock.endTimeInBracket, profileSamplesClamped, startBracket: { t0Page, t1Page }, stopBracket, profilerStartMs: +(t1Page - t0Page).toFixed(1), profileStartAnchorDeltaMs: +profileStartAnchorDeltaMs.toFixed(1), throttle: THROTTLE, minMs: MIN_MS, gpu: sess.gpu, entered, dwImport, navigationsAfterProfilerStart: navs - navsAtStart,
   windowMs: Math.round(endT - t0Page), tunnelFrames: records.filter((r) => r.tunnel).length, totalFrames: fr.length,
   loafSummary: summary(longLoaf), rafSummary: summary(longRaf),
   worstLoafMs: Math.max(0, ...longLoaf.map((e) => e.dur)), worstRafMs: Math.max(0, ...longRaf.map((e) => e.d)),
@@ -194,3 +213,7 @@ mkdirSync(resolve(REPO, 'verification/perf'), { recursive: true });
 const file = resolve(REPO, `verification/perf/login-hitch-${new Date().toISOString().replace(/[:.]/g, '-')}${TAG ? '-' + TAG : ''}.json`);
 writeFileSync(file, JSON.stringify(out, null, 1) + '\n');
 console.log('wrote', file);
+if (invalid) {
+  console.error(`[perf-login-hitch] INVALID RUN: ${invalid.reason} (${file}; not a measurement, rerun it on an account nothing else uses)`);
+  process.exit(INVALID_RUN_EXIT);
+}

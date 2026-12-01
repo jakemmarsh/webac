@@ -1111,3 +1111,102 @@ export function restoreLocArg(args: string[]): { loc?: string; error?: string } 
   const re = new RegExp(`^0x[0-9A-Fa-f]{8} \\[${n} ${n} ${n}\\] ${n} ${n} ${n} ${n}$`);
   return re.test(v.trim()) ? { loc: v.trim() } : { error: `--restore-loc must look like '0xA9B3001D [84 100.6 103] 0 0 0 1' (got ${JSON.stringify(v)}).` };
 }
+
+// --- session events (PERF.p1-tools-session-end): a run whose session ended under it is not a measurement ---
+
+/**
+ * What a page console line says about the session, from the exact strings the client logs
+ * (packages/renderer/src/main.ts): 'login-complete' = `[AC] Sent LoginComplete (teleport animation finished)`
+ * (the teleport or login tunnel finished); 'world-torn-down' = `[AC] World state torn down` (teardownWorldState: every
+ * logout, drop or takeover that ends the world); 'session-ended' = `[AC:NET] Session ended (<cause>)` (a silent, suspended
+ * or closed session); 'account-boot' = `[AC] AccountBoot: <text>` (the server booted the account); 'no-server-data' =
+ * `[AC:NET] No server data for N s` (the link check giving up; a teardown follows).
+ */
+export type SessionEventKind = 'login-complete' | 'world-torn-down' | 'session-ended' | 'account-boot' | 'no-server-data';
+
+export const SESSION_EVENT_PATTERNS: ReadonlyArray<readonly [SessionEventKind, RegExp]> = [
+  ['login-complete', /^\[AC\] Sent LoginComplete\b/],
+  ['world-torn-down', /^\[AC\] World state torn down\b/],
+  ['session-ended', /^\[AC:NET\] Session ended \(/],
+  ['account-boot', /^\[AC\] AccountBoot: /],
+  ['no-server-data', /^\[AC:NET\] No server data for /],
+];
+
+/** The kind of a page console line, or null when it says nothing about the session. */
+export function sessionEventKind(text: string): SessionEventKind | null {
+  for (const [kind, re] of SESSION_EVENT_PATTERNS) if (re.test(text)) return kind;
+  return null;
+}
+
+/** One session event: wall-clock ms (node's Date.now() when the line arrived), page ms (the final document's clock), the line (cut to 300). */
+export interface SessionEvent { wallMs: number; t: number | null; kind: SessionEventKind; text: string }
+
+/** The kinds that end the world under a measurement. */
+const SESSION_FATAL: ReadonlySet<SessionEventKind> = new Set(['world-torn-down', 'session-ended', 'account-boot']);
+
+/** Why a run is not a measurement (written to its JSON as `invalid`). */
+export interface RunInvalid { reason: string }
+
+/**
+ * Classify a run: invalid when a world teardown, session end or account boot arrived inside the measurement window
+ * [startWallMs, endWallMs] (inclusive), or when a LoginComplete wait timed out (`loginCompleteTimeouts`: the commands
+ * whose wait ran out). Events before the window (a login retry) or after it (the browser closing, a --restore-loc
+ * teleport) do not count. Null means valid.
+ */
+export function classifySession(events: readonly SessionEvent[], window: { startWallMs: number; endWallMs: number }, loginCompleteTimeouts: readonly string[] = []): RunInvalid | null {
+  const fatal = events.filter((e) => SESSION_FATAL.has(e.kind) && e.wallMs >= window.startWallMs && e.wallMs <= window.endWallMs)
+    .sort((a, b) => a.wallMs - b.wallMs)[0];
+  if (fatal) {
+    const at = ((fatal.wallMs - window.startWallMs) / 1000).toFixed(1);
+    return { reason: `${fatal.kind} at +${at} s into the measurement (${fatal.text.slice(0, 120)})` };
+  }
+  if (loginCompleteTimeouts.length > 0) return { reason: `LoginComplete wait timed out after ${loginCompleteTimeouts.join(', ')}` };
+  return null;
+}
+
+/**
+ * A result file's `invalid.reason`, or null when the file is not marked invalid (perf-compare refuses a marked file).
+ * Only absent, null and false are unmarked: any other value (true, a string, a number, an object without a reason) is
+ * a mark, reported as 'invalid (no reason given)' when it carries no reason string.
+ */
+export function invalidReasonOf(j: Record<string, unknown>): string | null {
+  const inv = j.invalid;
+  if (inv === undefined || inv === null || inv === false) return null;
+  const reason = typeof inv === 'object' ? (inv as { reason?: unknown }).reason : undefined;
+  return typeof reason === 'string' && reason ? reason : 'invalid (no reason given)';
+}
+
+/**
+ * The window session events are judged in: from the measurement start to the moment the CPU profile stopped (the
+ * last sample). The page reads that follow (dumps, probes) are not part of it, so a teardown during them cannot
+ * invalidate a run whose samples were all taken.
+ */
+export function measureWindowOf(marks: { startWall: number; profilerStopWall: number; readsDoneWall?: number }): { startWallMs: number; endWallMs: number } {
+  return { startWallMs: marks.startWall, endWallMs: marks.profilerStopWall };
+}
+
+/**
+ * Where a teleport's LoginComplete wait stands, from the session events that arrived since the command was sent
+ * (`sinceWallMs`): 'fatal' as soon as a teardown, session end or boot arrived (stop waiting: the session is gone),
+ * else 'done' once LoginComplete arrived, else 'waiting'.
+ */
+export function teleportWaitState(events: readonly SessionEvent[], sinceWallMs: number): 'fatal' | 'done' | 'waiting' {
+  const recent = events.filter((e) => e.wallMs >= sinceWallMs);
+  if (recent.some((e) => SESSION_FATAL.has(e.kind))) return 'fatal';
+  return recent.some((e) => e.kind === 'login-complete') ? 'done' : 'waiting';
+}
+
+/** The first fatal session event (teardown, session end, boot) at or after `sinceWallMs`, or null. */
+export function firstFatalSince(events: readonly SessionEvent[], sinceWallMs: number): SessionEvent | null {
+  return events.find((e) => e.wallMs >= sinceWallMs && SESSION_FATAL.has(e.kind)) ?? null;
+}
+
+/** An event's page time on the final document's clock, or null when it would be negative (it came from an earlier document). */
+export function pageTimeOf(wallMs: number, timeOrigin: number | null): number | null {
+  if (timeOrigin === null) return null;
+  const t = Math.round(wallMs - timeOrigin);
+  return t < 0 ? null : t;
+}
+
+/** The exit code perf-login-hitch and hitch-probe use for a run marked invalid (its JSON is still written). */
+export const INVALID_RUN_EXIT: number = 4;

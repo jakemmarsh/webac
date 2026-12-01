@@ -20,11 +20,13 @@
  * grows with how long the tunnel ran. When the gate refuses on state-0 rows only, a note says so and lists those durations; the
  * gate itself is unchanged.
  * Exit codes: 0 comparable; 2 usage error, a pattern that matched no file, a side whose files carry different --tag values (a glob
- * that also caught `discard-` runs), or a file that could not be read or parsed (one line on stderr); 3 not comparable (content differs). --json prints the comparison as JSON (same exit codes).
+ * that also caught `discard-` runs), a file that could not be read or parsed, or a file marked `invalid` by its tool (its session ended
+ * under it, PERF.p1-tools-session-end) (one line on stderr naming the file); 3 not comparable (content differs). --json prints the
+ * comparison as JSON (same exit codes).
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { basename } from 'node:path';
-import { compareRuns, expandGlob, mixedTags, parseSides, resultMeasures, state0OnlyNote, state4RowFor, type RunMeasures } from './lib/perf-measure-lib.ts';
+import { compareRuns, expandGlob, invalidReasonOf, mixedTags, parseSides, resultMeasures, state0OnlyNote, state4RowFor, type RunMeasures } from './lib/perf-measure-lib.ts';
 
 const die = (msg: string): never => { console.error(`[perf-compare] ${msg}`); process.exit(2); };
 const JSON_OUT = process.argv.includes('--json');
@@ -46,6 +48,8 @@ const kinds = new Set<string>();
 const load = (files: string[]): RunMeasures[] => files.map((f) => {
   let j: Record<string, unknown>;
   try { j = JSON.parse(readFileSync(f, 'utf8')) as Record<string, unknown>; } catch (e) { return die(`${f}: cannot read or parse: ${(e as Error).message.split('\n')[0]}`); }
+  const inv = invalidReasonOf(j);
+  if (inv !== null) return die(`${f}: marked invalid by its tool (${inv}): not a measurement, leave it out or rerun it`);
   const r = resultMeasures(j);
   if (!r) return die(`${f}: not a perf-login-hitch or hitch-probe result file`);
   kinds.add(r.kind);
