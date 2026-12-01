@@ -15,6 +15,8 @@
 import { tipById, type TipEvent } from './catalog.js';
 import { TipEngine } from './engine.js';
 import { freshTipsState, loadTipsState, saveTipsState, type TipsState } from './store.js';
+import { renderArt, type KeyLookup } from './art.js';
+import { RETAIL_DEFAULT_KEYBINDS } from '../../input/KeybindDefaults.generated.js';
 import { createTipsView, type TipsView } from './view.js';
 
 export { TIPS, tipById, ANCHOR_SELECTORS } from './catalog.js';
@@ -37,6 +39,8 @@ export interface TipsHostDeps {
   timers: TipsTimers;
   /** Target/use selection mode is armed (main.ts's WorldTargetModeController). */
   targetModeActive?: () => boolean;
+  /** The live key bindings, for the illustrations. Read at show time, so a rebind between tips is reflected. */
+  keys?: KeyLookup;
   /** A modal dialog is up. Default: a visible `.ac-dialog-plate` (every GameUI dialog is built on one). */
   modalOpen?: () => boolean;
 }
@@ -74,7 +78,13 @@ export class TipsHost {
     const after = shown?.id ?? null;
     if (after !== this.shownId) {
       const def = after ? tipById(after) : undefined;
-      if (shown && def) { this.shownId = after; this.view.show({ title: def.title, body: def.body, anchor: shown.anchor }); }
+      if (shown && def) {
+        // An illustration that fails to draw must not cost the player the tip: show the card without it.
+        let art: string | undefined;
+        try { art = def.art ? renderArt(def.art, this.deps.keys ?? makeKeyLookup(() => null)) : undefined; } catch (err) { console.error('[DreamWeave] tip illustration failed', err); }
+        this.view.show({ title: def.title, body: def.body, anchor: shown.anchor, art });
+        this.shownId = after;
+      }
       else this.hideCard();
     }
     this.syncPoll();
@@ -129,6 +139,35 @@ function visibleModal(doc: Document): boolean {
   return false;
 }
 
+// -- key bindings for the illustrations ----------------------------------------------------------------------
+
+/** The part of KeybindRegistry the illustrations read. */
+export interface KeyRegistryLike { getMappings(id: number): ReadonlyArray<string | null> }
+
+/**
+ * The bindings lookup: the live registry's mappings (nulls dropped) when there is one, else the retail defaults, so
+ * a picture always shows the keys the game will actually act on.
+ */
+export function makeKeyLookup(registry: () => KeyRegistryLike | null): KeyLookup {
+  return (id) => {
+    const reg = registry();
+    if (reg) return reg.getMappings(id).filter((c): c is string => typeof c === 'string');
+    return RETAIL_DEFAULT_KEYBINDS[id] ?? [];
+  };
+}
+
+let keyRegistrySource: () => KeyRegistryLike | null = () => null;
+
+/** The lookup the real game uses: the registry main.ts handed over (read at each call), else the retail defaults. */
+export function keysFromSource(): KeyLookup {
+  return makeKeyLookup(() => keyRegistrySource());
+}
+
+/** main.ts: where the live registry is (a getter, so a registry swapped in later is still the one read). */
+export function setTipsKeyRegistrySource(source: () => KeyRegistryLike | null): void {
+  keyRegistrySource = source;
+}
+
 // -- the module-level entry points ---------------------------------------------------------------------------
 
 let host: TipsHost | null = null;
@@ -151,6 +190,7 @@ function defaultDeps(): TipsHostDeps | null {
       caf: (h) => window.cancelAnimationFrame(h),
     },
     targetModeActive: () => targetProbe?.() === true,
+    keys: keysFromSource(),
   };
 }
 
@@ -166,6 +206,7 @@ export function resetTipsHost(): void {
   host?.destroy();
   host = null;
   targetProbe = null;
+  keyRegistrySource = () => null;
 }
 
 /**

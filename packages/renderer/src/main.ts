@@ -141,7 +141,7 @@ import { PingLatencyTracker } from './network/PingLatencyTracker.js';
 import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { automationAllowed, isDreamWeave, setEdition } from './dreamweave/edition.js';
-import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsTargetModeProbe } from './dreamweave/tips/index.js';
+import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe } from './dreamweave/tips/index.js';
 import { connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { HANDOFF_COPY, frontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor } from './dreamweave/frontdoor/handoff.js';
@@ -10053,6 +10053,7 @@ async function main() {
 
     // Keyboard Config dialog shares the live registry; persist on OK (VISUAL.127).
     gameUI.keybindRegistry = keybinds;
+    if (isDreamWeave()) setTipsKeyRegistrySource(() => gameUI.keybindRegistry);
     gameUI.onKeybindsCommitted = persistKeybinds;
 
     // CORE.10 — toolbar Use (hand) / Examine (magnifier) buttons dispatch

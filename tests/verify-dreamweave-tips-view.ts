@@ -15,7 +15,8 @@ import { TIPS } from '../packages/renderer/src/dreamweave/tips/catalog.js';
 import { CHAT_AFTER_WELCOME_MS } from '../packages/renderer/src/dreamweave/tips/catalog.js';
 import { GAP_MS, ITEM_SETTLE_MS, WORLD_ENTRY_DELAY_MS } from '../packages/renderer/src/dreamweave/tips/engine.js';
 import { TIPS_STORE_KEY } from '../packages/renderer/src/dreamweave/tips/store.js';
-import { configureTips, notify, notifyLevel, resetTips, resetTipsHost, setTipsEnabled, tipsEnabled } from '../packages/renderer/src/dreamweave/tips/index.js';
+import { RETAIL_DEFAULT_KEYBINDS } from '../packages/renderer/src/input/KeybindDefaults.generated.js';
+import { configureTips, keysFromSource, makeKeyLookup, notify, setTipsKeyRegistrySource, notifyLevel, resetTips, resetTipsHost, setTipsEnabled, tipsEnabled } from '../packages/renderer/src/dreamweave/tips/index.js';
 
 afterEach(() => resetTipsHost());
 
@@ -185,6 +186,19 @@ describe('tips view', () => {
     expect(doc.activeElement?.tagName).not.toBe('INPUT');
   });
 
+  it('puts the illustration inside div.dwtip-art, between the title and the body', async () => {
+    const { doc } = await dom();
+    const { view } = viewFixture(doc);
+    view.show({ title: 'Moving', body: 'body text', anchor: 'none', art: '<svg id="probe" viewBox="0 0 10 10"></svg>' });
+    const art = card(doc)!.querySelector('.dwtip-art')!;
+    expect(art.querySelector('svg#probe')).not.toBeNull();
+    const order = [...card(doc)!.children].map((c) => c.className.split(' ')[0]);
+    expect(order.indexOf('dwtip-title')).toBeLessThan(order.indexOf('dwtip-art'));
+    expect(order.indexOf('dwtip-art')).toBeLessThan(order.indexOf('dwtip-body'));
+    view.show({ title: 'No art', body: 'x', anchor: 'none' });
+    expect(card(doc)!.querySelector('.dwtip-art')).toBeNull();
+  });
+
   it('hides, and tells the host, when the anchor is removed', async () => {
     const { doc } = await dom();
     const a = anchorEl(doc, { 'data-dock-panel': 'vendor' }, { left: 200, top: 450, width: 500, height: 110 });
@@ -209,6 +223,22 @@ describe('tips view', () => {
     expect(view.anchorRect('none')).not.toBeNull();
   });
 });
+
+/** A host over a fresh DOM with the given extra deps (the manual clock and timers as in `hosted`). */
+async function hostedWith(extra: { keys?: (id: number) => readonly string[] }) {
+  resetTipsHost();
+  const { doc } = await dom();
+  const f = frames();
+  let now = 0;
+  const poll: { fn: (() => void) | null } = { fn: null };
+  const store = new Map<string, string>();
+  const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } } as unknown as Storage;
+  const host = configureTips({
+    doc, storage: () => storage, now: () => now, ...extra,
+    timers: { setInterval: (cb) => { poll.fn = cb; return 1; }, clearInterval: () => { poll.fn = null; }, raf: f.timers.raf, caf: f.timers.caf },
+  });
+  return { doc, host, at: (t: number) => { now = t; poll.fn?.(); host.pump(); } };
+}
 
 /** The real entry point, on a manual clock: what the hook lines in main.ts / GameUI.ts / frontDoor.ts do. */
 async function hosted(seed?: unknown) {
@@ -242,7 +272,7 @@ const text = (doc: Document): string => card(doc)?.textContent ?? '';
 const bodyOf = (id: string): string => TIPS.find((t) => t.id === id)!.body;
 
 describe('notify (the entry point the upstream hooks call)', () => {
-  it('worldEntered shows the welcome card after the settle delay; Got it persists it and starts the 20 s chat wait', async () => {
+  it('worldEntered shows the welcome card after the settle delay; Got it persists it and camera follows after the normal gap, then chat after 20 s', async () => {
     const h = await hosted();
     notify({ type: 'worldEntered' });
     expect(card(h.doc)).toBeNull();
@@ -254,19 +284,32 @@ describe('notify (the entry point the upstream hooks call)', () => {
     expect(card(h.doc)).toBeNull();
     expect(JSON.parse(h.store.get(TIPS_STORE_KEY)!)).toEqual({ v: 1, disabled: false, seen: ['welcome'] });
     const t = WORLD_ENTRY_DELAY_MS;
-    h.at(t + CHAT_AFTER_WELCOME_MS - 1);
+    h.at(t + GAP_MS - 1);
     expect(card(h.doc)).toBeNull();
-    h.at(t + CHAT_AFTER_WELCOME_MS);
+    h.at(t + GAP_MS);
+    expect(text(h.doc)).toContain(bodyOf('camera'));
+    (card(h.doc)!.querySelector('button') as HTMLButtonElement).click();
+    const t2 = t + GAP_MS;
+    h.at(t2 + CHAT_AFTER_WELCOME_MS - 1);
+    expect(card(h.doc)).toBeNull();
+    h.at(t2 + CHAT_AFTER_WELCOME_MS);
     expect(text(h.doc)).toContain(bodyOf('chat'));
     // The chat card points at the chat box: it sits above it (the box is low on the screen).
     expect(px(card(h.doc)!.style.top)).toBeLessThan(500);
     (card(h.doc)!.querySelector('button') as HTMLButtonElement).click();
-    h.at(t + CHAT_AFTER_WELCOME_MS + GAP_MS);
+    h.at(t2 + CHAT_AFTER_WELCOME_MS + GAP_MS);
     expect(text(h.doc)).toContain(bodyOf('radar'));
   });
 
+  it('a player who has seen welcome but not camera gets camera on the next entry', async () => {
+    const h = await hosted({ v: 1, disabled: false, seen: ['welcome'] });
+    notify({ type: 'worldEntered' });
+    h.at(WORLD_ENTRY_DELAY_MS);
+    expect(text(h.doc)).toContain(bodyOf('camera'));
+  });
+
   it('a combat-mode event shows that mode\'s tip at the combat button, peace shows none, and magic chains to the spellbook button', async () => {
-    const h = await hosted({ v: 1, disabled: false, seen: ['welcome', 'chat', 'radar', 'vitals'] });
+    const h = await hosted({ v: 1, disabled: false, seen: ['welcome', 'camera', 'chat', 'radar', 'vitals'] });
     notify({ type: 'worldEntered' });
     notify({ type: 'combatMode', mode: CombatMode.NonCombat });
     h.at(10);
@@ -293,7 +336,7 @@ describe('notify (the entry point the upstream hooks call)', () => {
     expect(JSON.parse(h.store.get(TIPS_STORE_KEY)!).seen).toEqual(['welcome']);
     notify({ type: 'worldEntered' });
     h.at(1e6 + WORLD_ENTRY_DELAY_MS);
-    expect(text(h.doc)).toContain(bodyOf('chat'));
+    expect(text(h.doc)).toContain(bodyOf('camera'));
   });
 
   it('ticking "do not show" through the real card disables, hides and persists; the Options helpers read and reverse it', async () => {
@@ -341,7 +384,7 @@ describe('notify (the entry point the upstream hooks call)', () => {
   });
 
   it('level-up: the first update before PlayerDescription is the login load; real increases after it fire', async () => {
-    const seen = { v: 1, disabled: false, seen: ['welcome', 'chat', 'radar', 'vitals'] };
+    const seen = { v: 1, disabled: false, seen: ['welcome', 'camera', 'chat', 'radar', 'vitals'] };
     let h = await hosted(seen);
     notify({ type: 'worldEntered' });
     notifyLevel(false, 1, 25); // PlayerState.level starts at 1: this is 1 -> 25 on the wire but not a level-up
@@ -363,7 +406,7 @@ describe('notify (the entry point the upstream hooks call)', () => {
   });
 
   it('keeps one frame loop when the anchor is lost while a second tip is due', async () => {
-    const h = await hosted({ v: 1, disabled: false, seen: ['welcome', 'chat', 'radar', 'vitals'] });
+    const h = await hosted({ v: 1, disabled: false, seen: ['welcome', 'camera', 'chat', 'radar', 'vitals'] });
     notify({ type: 'worldEntered' });
     notify({ type: 'panel', key: 'inventory', show: true });
     notify({ type: 'vendorOpened' });
@@ -377,7 +420,7 @@ describe('notify (the entry point the upstream hooks call)', () => {
   });
 
   it('item-received inside the 3 s settle window after world entry is ignored, and counts after it', async () => {
-    const h = await hosted({ v: 1, disabled: false, seen: ['welcome', 'chat', 'radar', 'vitals'] });
+    const h = await hosted({ v: 1, disabled: false, seen: ['welcome', 'camera', 'chat', 'radar', 'vitals'] });
     notify({ type: 'worldEntered' });
     h.at(ITEM_SETTLE_MS - 1);
     notify({ type: 'itemReceived' });
@@ -387,6 +430,71 @@ describe('notify (the entry point the upstream hooks call)', () => {
     notify({ type: 'itemReceived' });
     h.at(ITEM_SETTLE_MS + 1);
     expect(text(h.doc)).toContain(bodyOf('inventory'));
+  });
+
+  /** The label next to "forward" in the welcome card's legend. */
+  const forwardLabel = (doc: Document): string | null =>
+    card(doc)?.querySelector('.dwtip-art')?.innerHTML.match(/<tspan[^>]*>([^<]*)<\/tspan><tspan[^>]*>forward</)?.[1] ?? null;
+
+  it('the host draws the illustration from the live registry when there is one, and from the retail defaults when not', async () => {
+    const reg = { getMappings: (id: number) => (id === 0x29 ? ['KeyI', null, null] : (RETAIL_DEFAULT_KEYBINDS[id] ?? []) as (string | null)[]) };
+    let live: typeof reg | null = reg;
+    const lookup = makeKeyLookup(() => live);
+    expect(lookup(0x29)).toEqual(['KeyI']); // nulls dropped
+    live = null;
+    expect(lookup(0x29)).toEqual(RETAIL_DEFAULT_KEYBINDS[0x29]);
+
+    // Through the host: the registry is read when the card is SHOWN, so a rebind before the first tip is reflected.
+    const doc = (await dom()).doc;
+    const f = frames();
+    let now = 0;
+    const poll: { fn: (() => void) | null } = { fn: null };
+    const store = new Map<string, string>();
+    const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } } as unknown as Storage;
+    live = reg;
+    const host = configureTips({
+      doc, storage: () => storage, now: () => now, keys: lookup,
+      timers: { setInterval: (cb) => { poll.fn = cb; return 1; }, clearInterval: () => { poll.fn = null; }, raf: f.timers.raf, caf: f.timers.caf },
+    });
+    notify({ type: 'worldEntered' });
+    now = WORLD_ENTRY_DELAY_MS; poll.fn?.(); host.pump();
+    expect(forwardLabel(doc)).toBe('I');
+    (card(doc)!.querySelector('button') as HTMLButtonElement).click();
+
+    // And with no registry (null), the next welcome shows the default W.
+    live = null;
+    resetTips();
+    now += 10_000; poll.fn?.(); host.pump();
+    expect(text(doc)).toContain(bodyOf('welcome'));
+    expect(forwardLabel(doc)).toBe('W');
+  });
+
+  it('the real wiring: the registry main.ts hands over is what a default-keys host draws', async () => {
+    const reg = { getMappings: (id: number) => (id === 0x29 ? ['KeyI'] : (RETAIL_DEFAULT_KEYBINDS[id] ?? [])) };
+    const h = await hostedWith({ keys: keysFromSource() });
+    setTipsKeyRegistrySource(() => reg);
+    notify({ type: 'worldEntered' });
+    h.at(WORLD_ENTRY_DELAY_MS);
+    expect(forwardLabel(h.doc)).toBe('I');
+    setTipsKeyRegistrySource(() => null);
+    (card(h.doc)!.querySelector('button') as HTMLButtonElement).click();
+    resetTips();
+    h.at(100_000);
+    expect(forwardLabel(h.doc)).toBe('W'); // read at show time: the registry going away is reflected too
+  });
+
+  it('a lookup that throws still shows the card, without art', async () => {
+    const h = await hostedWith({ keys: () => { throw new Error('bindings unavailable'); } });
+    const quiet = console.error;
+    console.error = () => undefined;
+    try {
+      notify({ type: 'worldEntered' });
+      h.at(WORLD_ENTRY_DELAY_MS);
+    } finally { console.error = quiet; }
+    expect(text(h.doc)).toContain(bodyOf('welcome'));
+    expect(card(h.doc)!.querySelector('.dwtip-art')).toBeNull();
+    (card(h.doc)!.querySelector('button') as HTMLButtonElement).click(); // and it can be dismissed: no phantom
+    expect(card(h.doc)).toBeNull();
   });
 
   it('is a no-op before the first world entry, and never throws into the caller', async () => {

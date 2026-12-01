@@ -79,6 +79,8 @@ function tipsCss(): string {
 #${TIPS_ROOT_ID} .dwtip-card{position:absolute;box-sizing:border-box;width:${CARD_MAX_WIDTH}px;max-width:calc(100vw - ${MARGIN * 2}px);padding:14px 16px;pointer-events:auto;
   background:var(--dw-surface);border:1px solid var(--dw-border-tip);border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.55)}
 #${TIPS_ROOT_ID} .dwtip-title{margin:0 0 6px;font-family:var(--dw-font-display);font-weight:700;font-size:16px;letter-spacing:.04em;color:var(--dw-gold-light)}
+#${TIPS_ROOT_ID} .dwtip-art{margin:2px 0 10px}
+#${TIPS_ROOT_ID} .dwtip-art svg{display:block;max-width:100%;height:auto}
 #${TIPS_ROOT_ID} .dwtip-body{margin:0 0 12px;color:var(--dw-text-2)}
 #${TIPS_ROOT_ID} .dwtip-actions{display:flex;flex-direction:column;gap:10px;align-items:flex-start}
 #${TIPS_ROOT_ID} .dwtip-btn{font:inherit;font-weight:600;padding:6px 16px;border-radius:8px;border:1px solid var(--dw-gold);background:var(--dw-gold);color:var(--dw-on-gold)}
@@ -109,7 +111,7 @@ export interface ViewTimers {
 export interface TipsView {
   /** The anchor's rect, or null when it is not on screen (absent, hidden or zero-sized). `none` is always on screen. */
   anchorRect(anchor: AnchorKey): Rect | null;
-  show(o: { title: string; body: string; anchor: AnchorKey }): void;
+  show(o: { title: string; body: string; anchor: AnchorKey; art?: string }): void;
   hide(): void;
   isVisible(): boolean;
   destroy(): void;
@@ -193,11 +195,19 @@ export function createTipsView(doc: Document, cb: ViewCallbacks, timers: ViewTim
     if (root) root.hidden = true;
   }
 
-  function show(o: { title: string; body: string; anchor: AnchorKey }): void {
+  function show(o: { title: string; body: string; anchor: AnchorKey; art?: string }): void {
     hide();
     const r = ensureRoot();
     const title = h(doc, 'h2', 'dwtip-title', o.title);
     const body = h(doc, 'p', 'dwtip-body', o.body);
+    let art: HTMLElement | null = null;
+    if (o.art) {
+      // The markup is ours (art.ts escapes every label); innerHTML on this one div only.
+      art = h(doc, 'div', 'dwtip-art');
+      const tpl = doc.createElement('template');
+      tpl.innerHTML = o.art;
+      art.append(tpl.content);
+    }
     const got = button(doc, TIPS_COPY.gotIt, { onClick: () => { got.blur(); cb.onGotIt(); } });
     got.className = 'dwtip-btn';
     const box = checkbox(doc, TIPS_COPY.disable, {
@@ -214,7 +224,7 @@ export function createTipsView(doc: Document, cb: ViewCallbacks, timers: ViewTim
     box.input.addEventListener('focus', () => box.input.blur());
     const actions = h(doc, 'div', 'dwtip-actions', got, box.label);
     arrow = h(doc, 'div', 'dwtip-arrow');
-    card = h(doc, 'div', 'dwtip-card', arrow, title, body, actions);
+    card = h(doc, 'div', 'dwtip-card', arrow, title, art, body, actions);
     card.setAttribute('role', 'dialog');
     card.setAttribute('aria-label', o.title);
     // The card is on top of the world and the panels but must not act on them: presses and clicks end here.

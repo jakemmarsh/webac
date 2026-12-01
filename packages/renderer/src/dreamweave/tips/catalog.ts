@@ -9,9 +9,10 @@
  *   - `{ on: <event type>, ... }`     a game event the upstream hook sites report through `notify`.
  */
 import { CombatMode } from '@ac/shared';
+import type { ArtKind } from './art.js';
 
 export type TipId =
-  | 'welcome' | 'chat' | 'radar' | 'vitals' | 'inventory'
+  | 'welcome' | 'camera' | 'chat' | 'radar' | 'vitals' | 'inventory'
   | 'combat-melee' | 'combat-missile' | 'combat-magic' | 'spellbook'
   | 'vendor' | 'death' | 'levelup' | 'help';
 
@@ -55,23 +56,29 @@ export interface TipDef {
   anchor: AnchorKey;
   title: string;
   body: string;
+  /** An illustration drawn between the title and the body (art.ts); its keys come from the live bindings. */
+  art?: ArtKind;
 }
 
-/** Milliseconds from `welcome` being dismissed to the `chat` tip. */
+/** Milliseconds from the `camera` tip being dismissed to the `chat` tip. */
 export const CHAT_AFTER_WELCOME_MS = 20000;
 
 export const TIPS: readonly TipDef[] = [
   {
-    id: 'welcome', triggers: [{ on: 'worldEntered' }], anchor: 'none', title: 'Welcome',
-    body: 'Welcome to Dereth. Move with W A S D and hold the middle mouse button to look around. Num pad can also change camera view, with Numpad0 returning to default',
+    id: 'welcome', triggers: [{ on: 'worldEntered' }], anchor: 'none', title: 'Moving', art: 'move',
+    body: 'Welcome to Dereth. These keys move you around and examine or use whatever you have selected. The gold ones are the ones you will use most.',
   },
   {
-    id: 'chat', triggers: [{ after: 'welcome', delayMs: CHAT_AFTER_WELCOME_MS }], anchor: 'chat', title: 'Chat',
-    body: 'Press Enter to talk. Type to /general for the whole world to hear. World and combat events also appear here.',
+    id: 'camera', triggers: [{ after: 'welcome' }], anchor: 'none', title: 'Looking around', art: 'camera',
+    body: 'Hold the middle mouse button and move the mouse to look around. The number pad turns the camera too, and the gold key puts it back behind you.',
   },
   {
-    id: 'radar', triggers: [{ after: 'chat' }], anchor: 'radar', title: 'Radar',
-    body: 'The radar shows what is around you: yellow is NPCs, red is monsters. Click a dot to select it.',
+    id: 'chat', triggers: [{ after: 'camera', delayMs: CHAT_AFTER_WELCOME_MS }], anchor: 'chat', title: 'Chat', art: 'chat',
+    body: 'Start a message with /general for the whole world to hear. World and combat events also appear here.',
+  },
+  {
+    id: 'radar', triggers: [{ after: 'chat' }], anchor: 'radar', title: 'Radar', art: 'radar',
+    body: 'The radar shows what is around you. Click a dot to select it.',
   },
   {
     id: 'vitals', triggers: [{ after: 'radar' }], anchor: 'vitals', title: 'Vitals',

@@ -155,9 +155,21 @@ export class TipEngine {
     this.nextAt = now + GAP_MS;
     this.persist?.(this.snapshot());
     if (!this.inWorld || this.disabled) return;
+    const before = this.queue.length;
     for (const tip of TIPS) {
       for (const tr of tip.triggers) {
         if ('after' in tr && tr.after === cur.id) this.enqueue(tip.id, tr.anchor ?? tip.anchor, now + (tr.delayMs ?? 0));
+      }
+    }
+    // A chain link whose successor was already seen (a player from before a tip was added to the chain) must not
+    // stall the chain: carry on to the first unseen step after it.
+    const at = CHAIN.indexOf(cur.id);
+    if (at >= 0 && this.queue.length === before) {
+      const nextId = CHAIN.slice(at + 1).find((id) => !this.seen.has(id));
+      const tip = nextId ? tipById(nextId) : undefined;
+      if (tip) {
+        const link = tip.triggers.find((tr) => 'after' in tr && tr.anchor === undefined);
+        this.enqueue(tip.id, tip.anchor, now + (link && 'after' in link ? link.delayMs ?? 0 : 0));
       }
     }
   }
