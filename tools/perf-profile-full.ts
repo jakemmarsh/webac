@@ -18,6 +18,8 @@
  * Refuses --attach (unmuted) and non-local targets (exit 2; AC_ALLOW_REMOTE=1 overrides).
  * The output also groups self time by area (three.js renderer, game code,
  * GC, idle) so the draw-submission share is one number.
+ * Exits (tools/lib/game-session.ts header): 75 = the account is held by another tool, 78 = the account is not
+ * Developer / Admin (the line names the console command), 73 = the lock directory cannot be created, 64 = bad AC_ACCOUNT_WAIT.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -31,9 +33,9 @@ const THROTTLE = args.includes('--throttle') ? Number(args[args.indexOf('--throt
 const YAW = args.includes('--yaw') ? Number(args[args.indexOf('--yaw') + 1]) : null;
 const IDLE = args.includes('--idle');
 refuseAttach('perf-profile-full', args);
-const TARGET_URL = gameUrl();
+const TARGET_URL = gameUrl({ role: 'perf' });
 assertLocalTarget('perf-profile-full', TARGET_URL);
-const { browser, page } = await enterWorld({ gpu: !args.includes('--swiftshader'), url: TARGET_URL });
+const { browser, page } = await enterWorld({ gpu: !args.includes('--swiftshader'), url: TARGET_URL, role: 'perf', needsStaff: true });
 let done = false; page.on('console', (m) => { if (/Sent LoginComplete/.test(m.text())) done = true; });
 await adminCommand(page, '@telepoi Holtburg'); for (let i = 0; i < 90 && !done; i++) await page.waitForTimeout(500); await page.waitForTimeout(5000);
 const cdp = await page.context().newCDPSession(page);

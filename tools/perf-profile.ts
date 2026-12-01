@@ -13,6 +13,8 @@
  *   --idle        stand still instead of running + turning.
  * The output also groups self time by area (three.js renderer, game code,
  * GC, idle) so the draw-submission share is one number.
+ * Exits (tools/lib/game-session.ts header): 75 = the account is held by another tool, 78 = the account is not
+ * Developer / Admin (the line names the console command), 73 = the lock directory cannot be created, 64 = bad AC_ACCOUNT_WAIT.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -24,7 +26,7 @@ const SECS = Number(args[args.indexOf('--secs') + 1]) || 6;
 const THROTTLE = args.includes('--throttle') ? Number(args[args.indexOf('--throttle') + 1]) || 1 : 1;
 const YAW = args.includes('--yaw') ? Number(args[args.indexOf('--yaw') + 1]) : null;
 const IDLE = args.includes('--idle');
-const { browser, page } = await enterWorld({ gpu: !args.includes('--swiftshader') });
+const { browser, page } = await enterWorld({ gpu: !args.includes('--swiftshader'), role: 'perf', needsStaff: true });
 let done = false; page.on('console', (m) => { if (/Sent LoginComplete/.test(m.text())) done = true; });
 await adminCommand(page, '@telepoi Holtburg'); for (let i = 0; i < 90 && !done; i++) await page.waitForTimeout(500); await page.waitForTimeout(5000);
 const cdp = await page.context().newCDPSession(page);

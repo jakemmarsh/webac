@@ -16,10 +16,12 @@
  *   npx tsx tools/perf-render-ab.ts
  * Era runs: docs/agent-play.md "Eras" (ports, BRIDGE_ERA), e.g. Dark Majesty
  *   BRIDGE_ERA=classicace-customdm bridge on 9200/9201 + &era=classicace-customdm.
+ * Exits (tools/lib/game-session.ts header): 75 = the account is held by another tool, 78 = the account is not
+ * Developer / Admin (the line names the console command), 73 = the lock directory cannot be created, 64 = bad AC_ACCOUNT_WAIT.
  */
 import { adminCommand, enterWorld } from './lib/game-session.ts';
 const TELE = process.env.TELE;
-const { browser, page } = await enterWorld({ gpu: true, createCharacter: process.env.CHAR, timeoutMs: 420000 });
+const { browser, page } = await enterWorld({ gpu: true, createCharacter: process.env.CHAR, timeoutMs: 420000, role: 'perf', needsStaff: !!TELE });
 console.log('ENTERED', await page.evaluate('location.search'));
 if (TELE) { await adminCommand(page, TELE); }
 await page.waitForTimeout(25000);

@@ -12,11 +12,16 @@
  * plus the retained shared caches (MaterialFactory materials/textures and
  * SceneryInstancePool template geometries are deliberately never disposed);
  * a C far above A+B's union signals a real leak.
+ * Exits (tools/lib/game-session.ts header): 75 = the account is held by another tool, 78 = the account is not
+ * Developer / Admin (the line names the console command), 73 = the lock directory cannot be created, 64 = bad AC_ACCOUNT_WAIT.
  */
 import { chromium, type Page } from 'playwright';
+import { assertStaffAccount, claimAccountOrExit, gameUrl } from './lib/game-session.ts';
+import { accountOf } from './lib/account-lock.ts';
 import { existsSync, writeFileSync } from 'node:fs';
 
-const URL = 'http://localhost:3000/?ace&bridge=ws://localhost:9090&account=testacjs&password=testacjs&cb=perf2leak';
+// The perf tools' own account (PERF_ACCOUNT; AC_ACCOUNT overrides), claimed before the login (claimAccountOrExit).
+const URL = gameUrl({ role: 'perf', cb: 'perf2leak' });
 const OUT = process.env.PERF2_OUT ?? '/tmp/perf2-leak-probe.json';
 
 async function inWorld(page: Page): Promise<boolean> {
@@ -114,6 +119,7 @@ async function sweep(page: Page): Promise<void> {
 
 async function main() {
   const REMOTE_CHROMIUM = '/opt/pw-browsers/chromium';
+  await claimAccountOrExit({ url: URL });
   const browser = await chromium.launch({
     headless: true,
     args: ['--enable-unsafe-swiftshader'],
@@ -137,6 +143,7 @@ async function main() {
     await page.waitForTimeout(3000);
   }
   if (!(await inWorld(page))) throw new Error('never entered world');
+  await assertStaffAccount(page, accountOf(URL) ?? '', browser); // @telepoi needs Developer: exit 78 with the console command
   await page.waitForTimeout(10_000);
 
   const samples: Record<string, unknown>[] = [];

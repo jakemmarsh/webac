@@ -15,7 +15,9 @@
  * materials with visible === false not counted. Refuses --attach (unmuted) and non-local targets (exit 2; AC_ALLOW_REMOTE=1 overrides).
  * Usage: npx tsx tools/perf-material-census.ts [--gpu] [--tag name]
  * Writes verification/perf/material-census-<utc>[-tag].json. Account: AC_ACCOUNT
- * (default testacjs), needs admin for @telepoi. Local stack only.
+ * (default PERF_ACCOUNT, tools/lib/account-lock.ts), needs admin for @telepoi. Local stack only.
+ * Exits (tools/lib/game-session.ts header): 75 = the account is held by another tool, 78 = the account is not
+ * Developer / Admin (the line names the console command), 73 = the lock directory cannot be created, 64 = bad AC_ACCOUNT_WAIT.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -27,10 +29,10 @@ const tagI = args.indexOf('--tag');
 const TAG = tagI > -1 ? args[tagI + 1] : undefined;
 refuseAttach('perf-material-census', args);
 const sess = sessionArgs(args);
-const TARGET_URL = gameUrl();
+const TARGET_URL = gameUrl({ role: 'perf' });
 assertLocalTarget('perf-material-census', TARGET_URL);
 
-const { browser, page } = await enterWorld({ gpu: sess.gpu, url: TARGET_URL, timeoutMs: 420000 });
+const { browser, page } = await enterWorld({ gpu: sess.gpu, url: TARGET_URL, timeoutMs: 420000, role: 'perf', needsStaff: true });
 let done = false;
 page.on('console', (m) => { if (/Sent LoginComplete/.test(m.text())) done = true; });
 await adminCommand(page, '@telepoi holtburg');

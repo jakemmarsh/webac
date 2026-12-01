@@ -29,7 +29,8 @@
  *   --restore-loc '0xA9B3001D [84 100.6 103] 0 0 0 1'
  * The teleport happens after every sample is taken, so it never lands in the measured window. Place the character there once by hand
  * before the first run. The JSON records `restoreLoc` (the args, and whether the command was sent).
- * Writes verification/perf/login-hitch-<utc>[-tag].json. Local stack only; AC_ACCOUNT default testacjs.
+ * Writes verification/perf/login-hitch-<utc>[-tag].json. Local stack only; AC_ACCOUNT default PERF_ACCOUNT (tools/lib/account-lock.ts), claimed
+ * before the login (a held account exits 75); a fresh perf account gets PERF_CHARACTER created on its first login.
  * Profile samples are mapped to page time with the exact clock offset (page ms = profile us / 1000 - NavigationStart * 1000, CDP
  * Performance.getMetrics read just before Profiler.stop): `profileMapping: 'navstart'`, `profileClockOffsetMs`, `endTimeInBracket: true`.
  * Older files used the Profiler.start bracket midpoint. The stop bracket is only a check; if the derived endTime is outside it the tool
@@ -44,10 +45,13 @@
  * or was booted inside that window, or that never got in (waitForWorld waits for LoginComplete) is written with `invalid: { reason }`,
  * prints one `INVALID RUN:` line and exits 4 (exit 2 stays the usage error). Another client logging into the same account does exactly
  * this. tools/perf-compare.ts refuses a file marked invalid. The --restore-loc teleport is after the window, so it never invalidates a run.
+ * Exits (tools/lib/game-session.ts header): 75 = the account is held by another tool, 73 = the lock directory
+ * cannot be created, 64 = bad AC_ACCOUNT_WAIT. A plain-player account only skips --restore-loc (no exit 78).
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { REPO, adminCommand, gameUrl, importDreamWeaveFilesIfRequested, openSession, sessionArgs, waitForWorld, watchSessionEvents } from './lib/game-session.ts';
+import { PERF_CHARACTER, REPO, adminCommand, createCharacterIfNeeded, readStaff, gameUrl, importDreamWeaveFilesIfRequested, openSession, sessionArgs, waitForWorld, watchSessionEvents } from './lib/game-session.ts';
+import { PERF_ACCOUNT, accountOf, staffSetupProblem, staffUnknownLine } from './lib/account-lock.ts';
 import { profileArea } from './lib/profile-area.ts';
 import { FIRST_DRAW_UPLOADS_JS, INVALID_RUN_EXIT, RESTORE_SETTLE_MS, classifySession, measureWindowOf, loginHitchInitScript, restoreLocArg, WARM_TIMELINE_JS, contentSizeInWindow, firstStateStart, overlapsContentRead, worstVisibleExcludingReads, tagArg, timelineDropped, warmTimelineSummary, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
 import { PORTAL_TUNNEL_FRAMES_JS, STALL_PROBE_JS, assertLocalTarget, coverFields, coverSplit, coveredCadence, longFrameStates, chooseProfileClock, mapProfileSamples, normalizeTunnelFrames, profileTimeToPage, refuseAttach, stateRecordOf, tagLongFrame, tunnelCadence, type StateRecord } from './lib/perf-measure-lib.ts';
@@ -64,7 +68,8 @@ const restore = restoreLocArg(args);
 if (restore.error) { console.error(`[perf-login-hitch] ${restore.error}`); process.exit(2); }
 refuseAttach('perf-login-hitch', args);
 const sess = sessionArgs(args);
-const TARGET_URL = gameUrl({ cb: 'loginhitch' });
+const TARGET_URL = gameUrl({ cb: 'loginhitch', role: 'perf' });
+const ACCOUNT = accountOf(TARGET_URL) ?? '';
 assertLocalTarget('perf-login-hitch', TARGET_URL);
 
 // Long Animation Frames, long tasks, the per-rAF portal state and the content-size samples: joined with `;` (loginHitchInitScript).
@@ -85,7 +90,8 @@ await cdp.send('Profiler.start');
 const t1Page = await page.evaluate('performance.now()') as number;
 if (THROTTLE > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: THROTTLE });
 const navsAtStart = navs;
-const entered = await waitForWorld(page, { reloadEveryMs: 0, timeoutMs: 360_000 });
+// A fresh perf account has no character yet: create PERF_CHARACTER (that first run's numbers include the creation).
+const entered = await waitForWorld(page, { reloadEveryMs: 0, timeoutMs: 360_000, ...(ACCOUNT === PERF_ACCOUNT ? { onPoll: createCharacterIfNeeded(PERF_CHARACTER) } : {}) });
 await page.waitForTimeout(8000);
 if (THROTTLE > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
 type PN = { id: number; children?: number[]; callFrame: { functionName: string; url: string; lineNumber: number } };
@@ -118,7 +124,13 @@ const firstDrawUploads = await page.evaluate(FIRST_DRAW_UPLOADS_JS) as { totals:
 const endT = await page.evaluate('performance.now()') as number;
 const readsDoneWall = Date.now();
 let restoreSent = false;
-if (restore.loc && entered) {
+// A plain-player account ignores @teleloc: say what to run once, and skip the restore. Not fatal here: the samples are
+// already taken and are kept (the one exception to exit 78 among the perf tools).
+const staff = restore.loc && entered ? await readStaff(page) : true;
+if (staff === null) console.error(staffUnknownLine(ACCOUNT));
+const setupProblem = staffSetupProblem(ACCOUNT, staff);
+if (setupProblem) console.error(`[perf-login-hitch] --restore-loc skipped. ${setupProblem}`);
+if (restore.loc && entered && !setupProblem) {
   await adminCommand(page, `@teleloc ${restore.loc}`).then(() => { restoreSent = true; }).catch((e) => console.warn(`[perf-login-hitch] --restore-loc failed: ${(e as Error).message}`));
   if (restoreSent) await page.waitForTimeout(RESTORE_SETTLE_MS);
 }

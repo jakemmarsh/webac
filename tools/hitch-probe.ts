@@ -77,6 +77,8 @@
  *    A lost session also ends the run at once: the LoginComplete wait stops, the remaining stops are skipped, and the JSON is
  *    written from what was recorded. The window ends when the CPU profile stops (the page reads after it do not count).
  *    Another client logging into the same account does exactly this. tools/perf-compare.ts refuses a file marked invalid.
+ * Exits (tools/lib/game-session.ts header): 75 = the account is held by another tool, 78 = the account is not
+ * Developer / Admin (the line names the console command), 73 = the lock directory cannot be created, 64 = bad AC_ACCOUNT_WAIT.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -114,9 +116,10 @@ if (throttleErr) { console.error(`[hitch-probe] ${throttleErr}`); process.exit(2
 const PANEL_KEYS = ['F12', 'F8', 'F9', 'F5', 'F6', 'F3', 'F4', 'F10', 'F11'];
 
 // This tool documents remote (production) runs, so a non-local target is a warning, not a refusal.
-const targetErr = localTargetError(gameUrl());
+const targetErr = localTargetError(gameUrl({ role: 'perf' }));
 if (targetErr) console.warn(`[hitch-probe] WARNING: non-local target (${targetErr}). This tool sends admin commands (@telepoi, @create, soak chat) to that server.`);
-const { browser, page } = await enterWorld({ gpu: args.includes('--gpu') });
+// The perf tools' own account (PERF_ACCOUNT; AC_ACCOUNT overrides), claimed before the login (tools/lib/account-lock.ts).
+const { browser, page } = await enterWorld({ gpu: args.includes('--gpu'), role: 'perf', needsStaff: true });
 const cdp = await page.context().newCDPSession(page);
 const session = watchSessionEvents(page);
 /** Teleport commands whose LoginComplete wait ran out (the run is then invalid). */

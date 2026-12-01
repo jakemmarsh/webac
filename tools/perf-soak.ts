@@ -25,7 +25,9 @@
  *
  * Exit 2 when the docs/performance-budgets.md soak budget is breached.
  * Usage: npx tsx tools/perf-soak.ts [--stops N] [--minutes N] [--route-only] [--swiftshader]
- * Account: testacjs2 on macOS (game-session default). One live run at a time.
+ * Account: PERF_ACCOUNT (tools/lib/account-lock.ts; AC_ACCOUNT overrides). One live run at a time: the account lock refuses a second.
+ * Exits (tools/lib/game-session.ts header): 75 = the account is held by another tool, 78 = the account is not
+ * Developer / Admin (the line names the console command), 73 = the lock directory cannot be created, 64 = bad AC_ACCOUNT_WAIT.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -89,7 +91,7 @@ async function settleTeleport(page: Page, cmd: string): Promise<void> {
 }
 
 // A dedicated probe account on a fresh DB has no character yet.
-const { browser, page } = await enterWorld({ gpu: GPU, createCharacter: soakCharacterName(process.env.AC_ACCOUNT) });
+const { browser, page } = await enterWorld({ gpu: GPU, createCharacter: soakCharacterName(process.env.AC_ACCOUNT), role: 'perf', needsStaff: true });
 const cdp = await page.context().newCDPSession(page);
 await cdp.send('Performance.enable');
 // Our own browser process, asked of the browser itself. Picking "the"

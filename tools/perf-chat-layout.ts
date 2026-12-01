@@ -21,7 +21,9 @@
  * (exit 2; AC_ALLOW_REMOTE=1 overrides); the browser is launched with --mute-audio by launchBrowser.
  *
  * Usage: npx tsx tools/perf-chat-layout.ts [--lines 60] [--gap-ms 80] [--idle-ms 3000] [--tail-ms 3000] [--gpu] [--tag name]
- * Writes verification/perf/chat-layout-<utc>[-tag].json. Local stack only; AC_ACCOUNT default testacjs.
+ * Writes verification/perf/chat-layout-<utc>[-tag].json. Local stack only; AC_ACCOUNT default PERF_ACCOUNT (tools/lib/account-lock.ts).
+ * Exits (tools/lib/game-session.ts header): 75 = the account is held by another tool, 73 = the lock directory
+ * cannot be created, 64 = bad AC_ACCOUNT_WAIT.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -39,13 +41,13 @@ const FRAME_WAIT_MS = 5000;
 refuseAttach('perf-chat-layout', args);
 if (!Number.isFinite(LINES) || LINES <= 0) { console.error(`[perf-chat-layout] --lines must be a positive number, got ${arg('lines')}`); process.exit(1); }
 const sess = sessionArgs(args);
-const TARGET_URL = gameUrl({ cb: 'chatlayout' });
+const TARGET_URL = gameUrl({ cb: 'chatlayout', role: 'perf' });
 assertLocalTarget('perf-chat-layout', TARGET_URL);
 
 interface Sample extends BracketedSample { layoutS: number; styleS: number }
 const chatProbe = (page: import('playwright').Page) => page.evaluate(`(() => { const c = document.querySelector('#hud-chat'); return c ? { present: true, elements: c.querySelectorAll('*').length, text: (c.textContent || '').length } : { present: false, elements: 0, text: 0 }; })()`) as Promise<{ present: boolean; elements: number; text: number }>;
 
-const { browser, page } = await enterWorld({ gpu: sess.gpu, url: TARGET_URL });
+const { browser, page } = await enterWorld({ gpu: sess.gpu, url: TARGET_URL, role: 'perf' });
 let sending = true;
 let sampler: Promise<void> = Promise.resolve();
 let exitCode = 0;

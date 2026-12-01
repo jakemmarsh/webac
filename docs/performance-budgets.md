@@ -226,7 +226,8 @@ parameter that is churning.
   or fixed. Quote the `estimatedRealGpu` fps and the census deltas in the
   close note, not just draw calls.
 - **Runs are only comparable at the same map location.** measure-perf samples
-  wherever the persistent testacjs character is standing — a verification
+  wherever the persistent perf character is standing (the perf account,
+  `PERF_ACCOUNT` in tools/lib/account-lock.ts, unless AC_ACCOUNT / AC_URL name another) - a verification
   script that `@telepoi`s elsewhere and exits leaves the next run measuring a
   different scene (2026-08-29: a run at Eastham showed 39k draw calls vs the
   Holtburg baseline's ~15k — scene difference, not a regression). Since

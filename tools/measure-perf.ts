@@ -52,9 +52,10 @@
  * mean per frameStep phase; work p50 ratchets at the renderJs tolerance (25%).
  * URL override: AC_URL=http://localhost:<port>/?ace&bridge=… (default :3000).
  * Precedence: AC_URL (the full URL, wins) > AC_BASE (base origin + path with a trailing slash, as tools/lib/game-session.ts gameUrl reads it;
- * the ?ace&bridge=ws://localhost:9090&account=testacjs... query is appended) > http://localhost:3000/.
+ * the ?ace&bridge=<AC_BRIDGE, default ws://localhost:9090>&account=<AC_ACCOUNT, default PERF_ACCOUNT>... query is appended) > http://localhost:3000/.
  * Requires: vite dev server (:3000), ws-tcp-bridge (:9090), ACE stack.
- * NOTE: uses the testacjs account — close other clients on that account first.
+ * Account: PERF_ACCOUNT (tools/lib/account-lock.ts) unless AC_ACCOUNT / AC_URL name another. The account is claimed
+ * before the login: another tool holding it makes this run exit 75 instead of dropping that tool's session.
  *
  * Beyond frame times the JSON also records (2026-08-29, after the real-GPU
  * check showed 11 fps behind a "no regression" SwiftShader ratchet):
@@ -99,6 +100,8 @@
  *      the old 1/s schedule, 'phase-mean-1s', aliased with the turn), and
  *      --ratchet compares against the median of the last 3 comparable runs,
  *      reporting a value inside those runs' own range as noise.
+ * Exits (tools/lib/game-session.ts header): 75 = the account is held by another tool, 78 = the account is not
+ * Developer / Admin (the line names the console command), 73 = the lock directory cannot be created, 64 = bad AC_ACCOUNT_WAIT.
  */
 
 import { chromium, type Page } from 'playwright';
@@ -114,14 +117,16 @@ import {
   type PerfThrottledPass, type PerfWorkStats, type RatchetVerdict,
 } from './perf-ratchet-lib.js';
 import { FRAME_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.js';
-import { MUTE_ARGS, PROBE_CHARGEN_REOPEN_JS, importDreamWeaveFilesIfRequested } from './lib/game-session.js';
+import { MUTE_ARGS, PROBE_CHARGEN_REOPEN_JS, assertStaffAccount, claimAccountOrExit, gameUrl, importDreamWeaveFilesIfRequested } from './lib/game-session.js';
+import { PERF_ACCOUNT, PERF_CHARACTER, accountOf } from './lib/account-lock.js';
 import { tagArg } from './lib/perf-measure-lib.js';
 import { DRAW_CENSUS_SRC, SCENE_CENSUS_SRC, type DrawCensus, type SceneCensus } from './lib/scene-census.js';
 
 const __dir = dirname(fileURLToPath(import.meta.url));
 const OUT_DIR = join(__dir, '..', 'verification', 'perf');
-const URL = process.env.AC_URL
-  || `${process.env.AC_BASE || 'http://localhost:3000/'}?ace&bridge=ws://localhost:9090&account=testacjs&password=testacjs&cb=perf`;
+// AC_URL wins as-is; otherwise game-session's gameUrl with the perf tools' own account (PERF_ACCOUNT unless AC_ACCOUNT is set).
+const URL = process.env.AC_URL || gameUrl({ role: 'perf', cb: 'perf' });
+const ACCOUNT = accountOf(URL) ?? '';
 const VIEW = { width: 1568, height: 775 };
 const HEADED = process.argv.includes('--headed');
 // --tag NAME - names the result file (perf-<utc>-<NAME>.json) and is written as `tag`, so an interleaved A/B run's files are told
@@ -510,7 +515,7 @@ async function driveCharacterCreate(page: Page): Promise<string> {
     if (!ui || !ui.ui || ui.ui.currentScreen !== 'character-create') return 'not-at-create';
     if (!ui.wizard || !ui.callbacks || !ui.callbacks.onCharacterCreated) return 'no-hooks';
     ${PROBE_CHARGEN_REOPEN_JS}
-    ui.wizard.name = 'Perf Tester';
+    ui.wizard.name = ${JSON.stringify(ACCOUNT === PERF_ACCOUNT ? PERF_CHARACTER : 'Perf Tester')};
     ui.callbacks.onCharacterCreated(ui.wizard);
     return 'sent';
   })()`) as Promise<string>;
@@ -670,6 +675,7 @@ async function main() {
 
   if (!ATTACH || !isGameUrl(page.url()) || !(await inWorld(page))) {
     console.log(`[perf] navigating ${URL}`);
+    await claimAccountOrExit({ url: URL }, browser, !!ATTACH);
     await page.goto(URL, { waitUntil: 'domcontentloaded' });
     await importDreamWeaveFilesIfRequested(page).catch(async (e) => { await browser.close().catch(() => {}); throw e; }); // opt-in (AC_DW_FILES_DIR), DreamWeave edition only
   } else {
@@ -710,6 +716,8 @@ async function main() {
     await browser.close();
     throw new Error('never entered world within 360s');
   }
+  // The park @telepoi needs Developer access: on a plain-player account, say what to run once and stop (exit 78).
+  if (!NO_RESET) await assertStaffAccount(page, ACCOUNT, ATTACH ? undefined : browser);
   console.log('[perf] in world — letting object streams settle (10s)…');
   await page.waitForTimeout(10_000);
 

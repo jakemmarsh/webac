@@ -117,6 +117,10 @@ skip_if_in_use "before measuring"
 
 # 3. measure
 cd "$WT" || die "cd $WT"
+# Stays on testacjs, not the perf tools' default account (PERF_ACCOUNT, tools/lib/account-lock.ts): this is the dev
+# Mac's unattended launchd worker, its ratchet history and character were measured on testacjs, and its own
+# step-0 guard (bridge connections) already keeps it off a live session. Pinned through AC_URL, so measure-perf's
+# default does not apply; the account lock still does.
 AC_URL='http://localhost:3190/?ace&bridge=ws://localhost:9090&account=testacjs&password=testacjs&cb=gpuperf' \
   npx tsx tools/measure-perf.ts --gpu --ratchet --throttle 4
 rc=$?
