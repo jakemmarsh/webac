@@ -1,7 +1,7 @@
 /**
  * The select screen's styles (CharacterSelect.dc.html, translated to classes). Installed once by the view, on top of
- * the kit's tokens. Like the creator, the fit rules key off `data-fit` on the front door root (set by the view from
- * `fitMode`), so from 1100 x 640 up the screen fills the window height and only the card list scrolls.
+ * the kit's tokens. The fit rules key off `data-fit` on the front door root (set by the view from `fitMode`; the creator
+ * uses its own `creatorFitMode`), so from 1100 x 640 up the screen fills the window height and only the card list scrolls.
  */
 import { FRONT_DOOR_ROOT_ID } from '../kit.js';
 

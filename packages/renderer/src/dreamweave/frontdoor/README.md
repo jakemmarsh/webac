@@ -87,7 +87,7 @@ the live paper doll, and how you play (starting styles, attributes, skills with 
 |---|---|
 | `creator/creatorView.ts` | The view: draws a `Creator` (onboarding/creatorState.ts) and routes clicks into it |
 | `creator/model.ts` | View-model: skill groups and rows, look rows, the step / swatch targets. No rule lives here |
-| `creator/fit.ts` | `fitMode(width, height)`: `fit` from 1100 x 640 up, else `stack`. The view sets `data-fit` on the door root |
+| `creator/fit.ts` | `fitMode(width, height)`: `fit` from 1100 x 640 up, else `stack` (the select screen). The creator uses `creatorFitMode(width)`: `fit` from 1100 wide at any height, its grid filling the window but never shorter than `FIT_FLOOR` (840, compact 730: the tallest Look tab), so switching Look tabs never changes its height and a short window scrolls the page; compact below 935 high (`creatorFitCompact`). The view sets `data-fit` on the door root |
 | `creator/startArea.ts` | Holtburg by NAME from the catalog; the heritage's first primary area (and a warning) when it is excluded or missing |
 | `creator/create.ts` | Create: one `createCharacterHeadless` session with the signed-in account's credentials. A `name` failure carries `reason: 'in_use' | 'refused'` |
 | `creator/names.ts` | The suggested character name: heritage-flavoured syllable lists over `crypto.getRandomValues`, always passing `nameAcceptable` |
@@ -172,7 +172,7 @@ bonus, last played and Play.
 | `select/model.ts` | `buildCards`: the CharacterList slots joined to the summaries by guid, ordered and formatted (select/summaries.ts's `sortSummaries`, `formatDetailLine`, `formatLastPlayed`, `formatOfflineBonus`); `pickSelection`, `slotsFull` |
 | `select/remember.ts` | The last character played per account, in localStorage under `dreamweave.frontdoor.lastcharacter.v1:<account>` (the account record has no field for it), every access guarded |
 | `select/selectView.ts` | The view; `createPreview` is the preview kit's `createLookPreview` |
-| `select/css.ts` | Styles, with the same `data-fit` rule as the creator (no page scroll from 1100 x 640 up; only the card list scrolls) |
+| `select/css.ts` | Styles, keyed off `data-fit` from `fitMode` (no page scroll from 1100 x 640 up; only the card list scrolls). The creator has its own rule, `creatorFitMode` |
 | `dev/select.html` | Dev page over fake services and the golden summaries fixture: `?summaries=0`, `?many=1`, `?full=1`, `?preview=0`, `?files=choose`, `?pick=<name>`, `?play=1`, `?probe=1` |
 
 - **Data.** Continue calls the headless list with `withSummaries: true`; the answer's `summaries` land on the session
