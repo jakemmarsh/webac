@@ -86,6 +86,8 @@
  * resolved, so no re-warm ran and the world's first draws compiled them.
  */
 import * as THREE from 'three';
+import { debugGlobalsEnabled } from '../utils/debugGlobals.js';
+import { WarmupTimeline, WHY, SERVER_OBJECT_KEY, type TimelineRecord, type StepName } from './WarmupTimeline.js';
 
 /** The subset of THREE.WebGLRenderer the warmup drives (fakeable in tests). */
 export interface WarmupRenderer {
@@ -552,6 +554,11 @@ export class RendererWarmup {
   private readonly uploadCamera = new THREE.OrthographicCamera(-UPLOAD_HALF_EXTENT, UPLOAD_HALF_EXTENT,
     UPLOAD_HALF_EXTENT, -UPLOAD_HALF_EXTENT, -UPLOAD_HALF_EXTENT, UPLOAD_HALF_EXTENT);
   private readonly uploadMaterial = new THREE.MeshBasicMaterial();
+  /**
+   * PERF.p1-warm-timeline - what each tick did, and why (debug pages only:
+   * null without debugGlobalsEnabled(), so every probe below is one branch).
+   */
+  private readonly tl: WarmupTimeline | null;
 
   constructor(
     private readonly renderer: WarmupRenderer,
@@ -562,6 +569,7 @@ export class RendererWarmup {
     this.uploadRoot.matrixWorldAutoUpdate = false;
     this.uploadRoot.overrideMaterial = this.uploadMaterial;
     this.clock = opts.clock ?? (() => performance.now());
+    this.tl = debugGlobalsEnabled() ? new WarmupTimeline() : null;
     // PERF.p1-warm-cost - under the cover, every direct child the scene gains
     // (a server object's CreateObject, an emitter, a projectile: scene.add
     // dispatches 'childadded') is walked by the next frame's catch-up, not
@@ -586,6 +594,7 @@ export class RendererWarmup {
    * world program to the tunnel fade-out's first world draw.
    */
   requestWarm(): void {
+    this.tl?.noteRequestWarm();
     this.arrivalOwed = true;
     this.arrivalGen = -1;
     this.arrivalSwept = false;
@@ -670,15 +679,56 @@ export class RendererWarmup {
   /** The warm's phase, for diagnostics (CompileTrace). */
   get phaseName(): string { return this.phase; }
 
+  /**
+   * PERF.p1-warm-timeline - the ticks that did work or changed phase, oldest
+   * first (window.__ac.rendererWarmup.timeline()); null without debug globals.
+   */
+  timeline(): TimelineRecord[] | null {
+    return this.tl ? this.tl.records() : null;
+  }
+
+  /** The timeline's committed count (committed - capacity were dropped by the ring), capacity and swallowed recorder faults; null without debug globals. */
+  timelineStats(): { committed: number; capacity: number; faults: number } | null {
+    return this.tl ? { committed: this.tl.committed, capacity: this.tl.capacity, faults: this.tl.faults } : null;
+  }
+
   /** Call once per frame, before the regular scene render. */
   tick(nowMs: number): void {
+    const tl = this.tl;
+    if (!tl) {
+      this.tickInner(nowMs);
+      return;
+    }
+    tl.begin(nowMs, false, this.phase);
+    const t0 = performance.now();
+    try {
+      this.tickInner(nowMs);
+    } finally {
+      if (tl.end(this.phase, performance.now() - t0)) {
+        tl.commit(this.pendingExtras.length, this.pendingAdded.size, this.sceneAdded.size,
+          this.signatureWaiters.size, this.asyncPending, this.pendingTextures.length);
+      }
+    }
+  }
+
+  /** Time `fn` into a timeline step (performance.now: never the warm's own clock, which tests step). */
+  private timed(step: StepName, fn: () => void): void {
+    const t0 = performance.now();
+    try { fn(); } finally { this.tl!.step(step, performance.now() - t0); }
+  }
+
+  private tickInner(nowMs: number): void {
+    const tl = this.tl;
     const version = this.opts.contentVersion();
     if (version !== this.lastVersion) {
       this.lastVersion = version;
       this.lastVersionChangeMs = nowMs;
+      tl?.why(WHY.versionMoved);
     }
 
-    if (!this.opts.isCovered()) {
+    const covered = this.opts.isCovered();
+    tl?.setCovered(covered);
+    if (!covered) {
       // Visible gameplay: abandon any cover-time work immediately — never
       // render an extra pass or upload synchronously while the world shows.
       if (this.phase !== 'idle') {
@@ -696,8 +746,16 @@ export class RendererWarmup {
       }
       this.coverSinceMs = null;
       this.warmedThisCover = false;
-      this.runPrecompiles();
-      this.warmAddedDuringPlay();
+      if (!tl) {
+        this.runPrecompiles();
+        this.warmAddedDuringPlay();
+        return;
+      }
+      if (this.pendingPrecompile.length > 0 || this.precompileJob) this.timed('precompile', () => this.runPrecompiles());
+      if (this.pendingAdded.size > 0) {
+        tl.why(WHY.noteAdded);
+        this.timed('playWarm', () => this.warmAddedDuringPlay());
+      }
       return;
     }
 
@@ -712,10 +770,12 @@ export class RendererWarmup {
       const caughtUp = this.clock();
       this.stats.catchUpMsTotal += caughtUp - start;
       if (this.pendingExtras.length > 0) {
-        this.stepVariantsAsync();
+        if (tl) this.timed('variantBatch', () => this.stepVariantsAsync());
+        else this.stepVariantsAsync();
         this.stats.variantMsTotal += this.clock() - caughtUp;
       }
-      this.drainTextures(start);
+      if (tl && this.pendingTextures.length > 0) this.timed('textureDrain', () => this.drainTextures(start));
+      else this.drainTextures(start);
     } else {
       // Under the cover a full warm subsumes per-subtree compiles.
       this.pendingAdded.clear();
@@ -723,7 +783,8 @@ export class RendererWarmup {
     }
 
     if (this.phase === 'sweeping') {
-      this.renderSweepPass();
+      if (tl) this.timed('sweepPass', () => this.renderSweepPass());
+      else this.renderSweepPass();
       this.latchArrivalIfDone(); // the arrival's last pass: done this frame if nothing else is owed
       return;
     }
@@ -738,6 +799,7 @@ export class RendererWarmup {
     const quiet = nowMs - this.lastVersionChangeMs >= QUIET_MS;
     const waitedOut = !this.warmedThisCover && nowMs - this.coverSinceMs >= MAX_WAIT_MS;
     if (!quiet && !waitedOut) return;
+    if (tl) tl.why((quiet ? WHY.quiet : 0) | (waitedOut ? WHY.waitedOut : 0) | (this.warmedThisCover ? WHY.reWarm : 0));
     this.startCoverWarm(version, nowMs);
   }
 
@@ -751,9 +813,10 @@ export class RendererWarmup {
 
     // 1. Textures — uploaded now rather than on first draw.
     const drawables: THREE.Object3D[] = [];
-    this.initTextures(this.scene, drawables);
+    this.initTextures(this.scene, drawables, this.tl ? nowMs : null);
     // The faded variants (variantFor) of what the scene draws, compiled over the next covered frames.
-    this.queueVariants(drawables);
+    if (this.tl) this.timed('queueVariants', () => this.queueVariants(drawables));
+    else this.queueVariants(drawables);
     this.catchUpMs = nowMs; // the traversal just made is the first whole-scene scan
     this.ticksSinceScan = 0; // and the scan period counts from it too
 
@@ -763,9 +826,13 @@ export class RendererWarmup {
     const prevTarget = this.renderer.getRenderTarget();
     this.renderer.setRenderTarget(null);
     let compiled: Promise<unknown>;
+    const tl = this.tl;
+    const t0 = tl ? performance.now() : 0;
     try {
       compiled = this.renderer.compileAsync(this.scene, this.camera);
+      if (tl) { tl.step('compileAsyncCall', performance.now() - t0); tl.compileAsync(drawables.length); }
     } catch (err) {
+      if (tl) tl.step('compileAsyncCall', performance.now() - t0);
       // A synchronous throw (a lost context mid-compile): this warm is over, never stuck in 'compiling'.
       this.stats.compileErrors++;
       if (!this.warnedCompileError) {
@@ -817,16 +884,23 @@ export class RendererWarmup {
     const job = this.coverJob;
     this.absorbNewContent(job);
     const ranJob = !job.done;
-    if (ranJob) this.runSlice(job);
+    if (ranJob) {
+      if (this.tl) this.timed('sliceStep', () => this.runSlice(job));
+      else this.runSlice(job);
+    }
     this.absorbNewContent(job);
     if (!job.done) {
       this.phase = 'slicing';
       return;
     }
     for (const [kind, rep] of job.takeNewKinds()) if (!this.uploadKindsLinked.has(kind)) this.pendingExtras.push({ upload: rep });
-    this.queueVariants(job.takeNewObjects());
+    if (this.tl) this.timed('queueVariants', () => this.queueVariants(job.takeNewObjects()));
+    else this.queueVariants(job.takeNewObjects());
     if (this.pendingExtras.length > 0) {
-      if (!ranJob) this.stepExtras();
+      if (!ranJob) {
+        if (this.tl) this.timed('variantBatch', () => this.stepExtras());
+        else this.stepExtras();
+      }
       if (this.pendingExtras.length > 0) {
         this.phase = 'slicing';
         return;
@@ -926,7 +1000,13 @@ export class RendererWarmup {
         if (this.variantQueued.has(material)) continue;
         // PERF.p1-warm-cost - every fade makes fresh owned copies, and every
         // palette its own shared material: one variant per programSignature.
-        const signature = programSignature(o, material);
+        const tl = this.tl;
+        let signature: string;
+        if (tl) {
+          const t0 = performance.now();
+          signature = programSignature(o, material);
+          tl.signature(performance.now() - t0);
+        } else signature = programSignature(o, material);
         if (this.variantSignatures.has(signature)) {
           this.variantQueued.add(material);
           this.stats.variantsSkippedBySignature++;
@@ -934,7 +1014,9 @@ export class RendererWarmup {
           continue;
         }
         let variant: THREE.Material | null = null;
+        const t1 = tl ? performance.now() : 0;
         try { variant = variantFor(o, material); } catch { variant = null; }
+        if (tl) tl.variantFor(performance.now() - t1);
         if (!variant) continue;
         this.variantQueued.add(material);
         this.variantSignatures.add(signature);
@@ -1008,6 +1090,7 @@ export class RendererWarmup {
       fresh.push(o);
       for (const m of mats) { collectMaterialTextures(m, textures); this.everCompiled.add(m); }
     };
+    const tl = this.tl;
     this.ticksSinceScan++;
     // The scan also walks the scene's new children, so it keeps their SCENE_ADDED_MERGE_MS spacing too.
     if (nowMs - this.catchUpMs >= QUIET_MS && this.ticksSinceScan >= CATCH_UP_SCAN_TICKS
@@ -1019,15 +1102,26 @@ export class RendererWarmup {
       this.sceneAdded.clear(); // walked by this scan, which counts as their merge
       this.sceneAddedMergeMs = nowMs;
       const scanStart = this.clock();
+      const t0 = tl ? performance.now() : 0;
       this.scene.traverse(visit);
+      if (tl) { tl.why(WHY.scan); tl.step('catchUpScan', performance.now() - t0); }
       this.stats.catchUpScanMsTotal += this.clock() - scanStart;
     } else {
+      if (tl && nowMs - this.catchUpMs >= QUIET_MS) tl.why(WHY.tickGate);
+      if (tl && this.pendingAdded.size > 0) tl.why(WHY.noteAdded);
       if (this.sceneAdded.size > 0 && nowMs - this.sceneAddedMergeMs >= SCENE_ADDED_MERGE_MS) {
+        tl?.why(WHY.childaddedMerge);
         this.sceneAddedMergeMs = nowMs;
         for (const o of this.sceneAdded) this.pendingAdded.add(o);
         this.sceneAdded.clear();
       }
-      for (const o of this.pendingAdded) if (attachedTo(o, this.scene)) o.traverse(visit);
+      if (tl && this.pendingAdded.size > 0) {
+        const t0 = performance.now();
+        for (const o of this.pendingAdded) if (attachedTo(o, this.scene)) o.traverse(visit);
+        tl.step('catchUpWalk', performance.now() - t0);
+      } else {
+        for (const o of this.pendingAdded) if (attachedTo(o, this.scene)) o.traverse(visit);
+      }
       this.pendingAdded.clear();
     }
     if (fresh.length === 0) return;
@@ -1036,10 +1130,12 @@ export class RendererWarmup {
       this.texturesQueued.add(t);
       this.pendingTextures.push(t);
     }
-    this.queueVariants(fresh);
+    if (tl) this.timed('queueVariants', () => this.queueVariants(fresh));
+    else this.queueVariants(fresh);
     const r = this.renderer;
     const prevTarget = r.getRenderTarget();
     this.catchUpRoot.items = fresh;
+    const t1 = tl ? performance.now() : 0;
     try {
       r.setRenderTarget(null);
       this.trackAsync(r.compileAsync(this.catchUpRoot, this.camera, this.scene));
@@ -1048,6 +1144,7 @@ export class RendererWarmup {
     } finally {
       this.catchUpRoot.items = [];
       r.setRenderTarget(prevTarget);
+      if (tl) { tl.step('catchUpCompile', performance.now() - t1); tl.compileAsync(fresh.length); }
     }
     this.stats.catchUpCompiles++;
     this.stats.catchUpObjects += fresh.length;
@@ -1084,6 +1181,7 @@ export class RendererWarmup {
       }
       if (originals.size === 0) return;
       this.uploadBatch.items = [...originals.keys()];
+      this.tl?.compileAsync(originals.size);
       try {
         this.trackAsync(r.compileAsync(this.uploadBatch, this.camera, this.scene));
       } catch {
@@ -1119,6 +1217,7 @@ export class RendererWarmup {
         this.renderer.initTexture(this.pendingTextures.shift()!);
         this.stats.texturesInitialized++;
         this.stats.texturesDrained++;
+        this.tl?.textureUpload();
       } catch {
         this.stats.compileErrors++; // best-effort: its first draw uploads it, as before
       }
@@ -1133,10 +1232,19 @@ export class RendererWarmup {
     p.then(settled, settled);
   }
 
-  /** Upload every texture a subtree's materials reference (once each: three.js skips an uploaded texture). */
-  private initTextures(root: THREE.Object3D, drawables: THREE.Object3D[] | null = null): void {
+  /**
+   * Upload every texture a subtree's materials reference (once each: three.js
+   * skips an uploaded texture). `warmStartMs` (timeline on, a cover warm's
+   * traversal): also record the traversal / upload times and the scene's size.
+   */
+  private initTextures(root: THREE.Object3D, drawables: THREE.Object3D[] | null = null, warmStartMs: number | null = null): void {
+    const tl = warmStartMs !== null ? this.tl : null;
+    const t0 = tl ? performance.now() : 0;
+    const materials = tl ? new Set<THREE.Material>() : null;
+    let serverObjects = 0;
     const textures = new Set<THREE.Texture>();
     root.traverse(obj => {
+      if (tl && obj.userData[SERVER_OBJECT_KEY] !== undefined) serverObjects++;
       const mat = (obj as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
       if (!mat) return;
       if (isDrawable(obj)) {
@@ -1146,14 +1254,23 @@ export class RendererWarmup {
       for (const m of Array.isArray(mat) ? mat : [mat]) {
         collectMaterialTextures(m, textures);
         this.everCompiled.add(m); // compileAsync(root) compiles it (the KHR paths)
+        materials?.add(m);
       }
     });
+    const t1 = tl ? performance.now() : 0;
     for (const t of textures) {
       // A texture with no image data yet (async DAT decode pending) would
       // upload an empty placeholder; leave it to its first real draw.
       if (t.image == null) continue;
       this.renderer.initTexture(t);
       this.stats.texturesInitialized++;
+      tl?.textureUpload();
+    }
+    if (tl && warmStartMs !== null) {
+      tl.step('traverseCollect', t1 - t0);
+      tl.step('initTextures', performance.now() - t1);
+      tl.warmStart({ drawables: drawables?.length ?? 0, materials: materials!.size, serverObjects, textures: textures.size },
+        this.coverSinceMs === null ? null : warmStartMs - this.coverSinceMs, warmStartMs - this.lastVersionChangeMs);
     }
   }
 

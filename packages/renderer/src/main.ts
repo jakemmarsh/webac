@@ -61,7 +61,9 @@ import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipRe
 import { surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
 import { cameraGateView, cellPortalGraph, outsidePortalPolygons, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
-import { RendererWarmup, PARALLEL_COMPILE_EXT } from './scene/RendererWarmup.js';
+import { RendererWarmup, PARALLEL_COMPILE_EXT, programSignature } from './scene/RendererWarmup.js';
+import { ancestryKind } from './scene/WarmupTimeline.js';
+import { FirstDrawUploads } from './telemetry/FirstDrawUploads.js';
 import { applyViewerFade } from './scene/ViewerFade.js';
 import { yawFromAcQuaternion } from './scene/AcHeading.js';
 import { TerrainManager } from './terrain/TerrainManager.js';
@@ -473,7 +475,7 @@ import { createNetConnection } from './network/NetWorkerClient.js';
 import { ErrorReporter } from './telemetry/ErrorReporter.js';
 import { launcherConnectFailedReport, reportFromPage, worldListFailedReport } from './telemetry/WebReport.js';
 import { WorldReporter, classifyGpu, unmaskedRenderer, type WorldEndCause } from './telemetry/WorldReporter.js';
-import { FramePhaseTimer, PHASE, ProgramCreationCounter, ProgramKindLog, CompileTrace, netHandlerCost, streamHandlerCost, connectionEventOp, timedAgentTick } from './telemetry/MainThreadCost.js';
+import { FramePhaseTimer, PHASE, ProgramCreationCounter, ProgramKindLog, CompileTrace, netHandlerCost, streamHandlerCost, connectionEventOp, timedAgentTick, fnv1a } from './telemetry/MainThreadCost.js';
 import { AutomationReporter } from './telemetry/AutomationReporter.js';
 import { RefusalReporter, scrubNames, showServerText } from './telemetry/RefusalReporter.js';
 import { knownObjectNames, pendingRequestDetail, castRefusalDetail, selectionRefusalDetail, CastPressTracker, type RefusalDetail, type PlacedObject } from './telemetry/RefusalTemplates.js';
@@ -2230,6 +2232,8 @@ async function main() {
   compileTrace.kinds = programKinds;
   const programCreations = new ProgramCreationCounter((p, existing) => compileTrace.noteProgram(p, existing));
   if (sceneManager.renderer) compileTrace.wrapRenderer(sceneManager.renderer);
+  // PERF.p1-warm-timeline - debug pages only: textures / geometries the world's own draw uploaded first (__ac.firstDrawUploads).
+  const firstDrawUploads = debugGlobalsEnabled() ? new FirstDrawUploads() : null;
   // RELEASE.first-minute — the GPU's class (integrated / discrete / software). PERF.slow-first-minute-diagnostics
   // (2026-10-20): the renderer string goes too (printable, 96 chars), to tell a slow first minute's hardware apart.
   {
@@ -2701,6 +2705,12 @@ async function main() {
     });
     const warm = rendererWarmup;
     compileTrace.warmedMaterial = m => warm.compiledMaterial(m);
+    // PERF.p1-warm-timeline - debug pages only: each late program's material signature and object ancestry.
+    if (debugGlobalsEnabled()) {
+      compileTrace.materialInfo = (o, m) => ({
+        signature: fnv1a(programSignature(o as THREE.Object3D, m as THREE.Material)), ancestry: ancestryKind(o as THREE.Object3D),
+      });
+    }
   }
 
   // Skybox
@@ -22194,7 +22204,13 @@ async function main() {
         const cp = sceneManager.camera.position;
         detailTexturing.setLandscapeOrigin(cp.x, cp.z);
       }
+      const mem = firstDrawUploads ? sceneManager.renderer?.info.memory : undefined;
+      const tex0 = mem ? mem.textures : 0, geo0 = mem ? mem.geometries : 0, r0 = mem ? performance.now() : 0;
       sceneManager.render();
+      if (mem && firstDrawUploads) {
+        firstDrawUploads.frame(now, gameUI.portalSpaceState, gameUI.portalSpaceCovering, { textures: tex0, geometries: geo0 },
+          { textures: mem.textures, geometries: mem.geometries }, performance.now() - r0);
+      }
     }
     framePhases.mark(PHASE.render);
     compileTrace.frameEnd({
@@ -22257,6 +22273,19 @@ async function main() {
   // Expose for debugging
   exposeDebugGlobal('__ac', {
     get rendererWarmup() { return rendererWarmup; },
+    /** PERF.p1-warm-timeline - first uploads by the world's own draw (debug pages only). */
+    firstDrawUploads,
+    /** PERF.p1-warm-timeline - how much world there is, read on demand (one scene walk per read, never per frame). */
+    get contentSize() {
+      let sceneObjects = 0;
+      sceneManager.scene.traverse(() => { sceneObjects++; });
+      const info = sceneManager.renderer?.info;
+      return {
+        sceneChildren: sceneManager.scene.children.length, sceneObjects,
+        serverObjects: serverObjectManager?.objectCount ?? null, landblockModelsPlaced: landblockObjects.totalModelsPlaced,
+        textures: info?.memory.textures ?? null, geometries: info?.memory.geometries ?? null, programs: info?.programs?.length ?? null,
+      };
+    },
     compileTrace,
     /** frameStep's phase times for the frame just run (tools/measure-perf.ts reads them every frame). */
     framePhases,

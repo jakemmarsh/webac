@@ -610,3 +610,503 @@ export function throttleUsageError(throttle: number, runSecs: number, throttleAr
   if (throttle > 1 || throttleArrive) return `--throttle${throttleArrive ? ' / --throttle-arrive' : ''} only works in run mode: the CPU throttle is applied only there, so session mode would record unthrottled numbers labelled ${throttle}x. Add --run SECS (run-mode flags: --run SECS --steady SECS --yaw DEG --throttle N --throttle-arrive).`;
   return null;
 }
+// ---------------------------------------------------------------------------------------------------------------------------
+// PERF.p1-warm-timeline - the renderer warm-up timeline (window.__ac.rendererWarmup.timeline(), debug pages) and the content size
+// (window.__ac.contentSize). Pure slicing and summary helpers; the page expressions only copy data out.
+// ---------------------------------------------------------------------------------------------------------------------------
+
+/**
+ * Page expression: { records (oldest first), committed, capacity, faults } from the warm-up timeline, or null when the page has
+ * none (an older build, or debug globals off). committed - capacity records were dropped by the page's ring.
+ */
+export const WARM_TIMELINE_JS = `(() => { const w = window.__ac && window.__ac.rendererWarmup; try {
+  if (!w || typeof w.timeline !== 'function') return null; const records = w.timeline(); if (!records) return null;
+  const st = typeof w.timelineStats === 'function' ? w.timelineStats() : null;
+  return { records, committed: st ? st.committed : null, capacity: st ? st.capacity : null, faults: st ? st.faults : null };
+} catch (e) { return null; } })()`;
+/** Page expression: window.__ac.contentSize (one scene walk per read) with the read's own time, or null when the page does not expose it. */
+export const CONTENT_SIZE_JS = `(() => { try { const a = window.__ac; if (!a) return null; const r0 = performance.now(); const c = a.contentSize; const readMs = performance.now() - r0; return c ? { ...c, readMs } : null; } catch (e) { return null; } })()`;
+/** Page expression: window.__ac.firstDrawUploads copied out, or null. */
+export const FIRST_DRAW_UPLOADS_JS = `(() => { const u = window.__ac && window.__ac.firstDrawUploads; return u ? { totals: { ...u.totals }, frames: u.frames.map((f) => ({ ...f })) } : null; })()`;
+/**
+ * Init script: samples window.__ac.contentSize (a full scene walk) into window.__cs as { t, st, which, readStart, readMs, size }:
+ *  - 'state4-first': the first frame of each portal state 4 (TunnelContinue: covered, the warm's window);
+ *  - 'state0-second': the SECOND frame of state 0 after a tunnel. State 5 is still covered but already draws the world, state 6
+ *    (the fade-in) is the first state the player sees, and state 0 is its end; the last covered frame (state 5's) cannot be known
+ *    ahead, so the walk waits until state 0 has started and runs on its second frame, never on the world's first plain frame.
+ *    That frame is visible and pays the walk: each sample keeps readStart / readMs (page clock), the tools flag a long frame that
+ *    overlaps a read (`contentRead`), and perf-login-hitch also reports worstVisibleLoafMsExcludingReadFrames.
+ */
+export const CONTENT_SIZE_RECORDER_JS = `(() => {
+  if (window.__csRec) return; window.__csRec = true; window.__cs = window.__cs || [];
+  let prev = null; let zeroFrames = -1;
+  const sample = (t, st, which) => {
+    const a = window.__ac; const r0 = performance.now(); let size = null;
+    try { const c = a && a.contentSize; size = c ? { ...c } : null; } catch (e) { size = null; }
+    window.__cs.push({ t, st, which, readStart: r0, readMs: performance.now() - r0, size });
+  };
+  requestAnimationFrame(function tick(t) {
+    const a = window.__ac; const ui = a && a.gameUI; const st = ui ? ui.portalSpaceState : null;
+    if (st === 4 && prev !== 4) sample(t, 4, 'state4-first');
+    if (st === 0 && prev !== null && prev !== 0) zeroFrames = 0;
+    if (st === 0 && zeroFrames >= 0 && ++zeroFrames === 2) { sample(t, 0, 'state0-second'); zeroFrames = -1; }
+    if (st !== 0) zeroFrames = -1;
+    prev = st; requestAnimationFrame(tick);
+  });
+})()`;
+
+export type ContentSize = Record<string, number | null>;
+export interface ContentSizeSample { t: number; st: number; which?: string; readStart?: number; readMs?: number; size: ContentSize | null }
+
+/** The warm-up timeline record (packages/renderer/src/scene/WarmupTimeline.ts TimelineRecord), as the tools read it. */
+export interface WarmTimelineRecord {
+  t: number; covered: boolean; phaseBefore: string; phaseAfter: string; why: string[]; tickMs?: number; ms: Record<string, number>;
+  compileAsyncCalls?: number; compileAsyncObjects?: number; programSignatureCalls?: number; variantForCalls?: number; textureUploads?: number;
+  queues?: Record<string, number>;
+  warmStart: ({ drawables: number; materials: number; serverObjects: number; textures: number; sinceCoverMs: number | null; sinceVersionMs: number }) | null;
+}
+export interface WarmTimelineDump { records: WarmTimelineRecord[]; committed: number | null; capacity: number | null; faults: number | null }
+
+/** A breakdown of other steps (timed inside queueVariants, and inside variantBatch on a re-queue): never summed into totals. */
+export const BREAKDOWN_WARM_STEPS: ReadonlySet<string> = new Set(['programSignature', 'variantFor']);
+
+/** Records with start <= t <= end. */
+export function timelineInWindow<R extends { t: number }>(records: R[] | null, start: number, end: number): R[] | null {
+  if (!records) return null;
+  return records.filter((r) => r.t >= start && r.t <= end);
+}
+
+/** Records the page's ring dropped (committed beyond its capacity), or null when the page did not say. */
+export function timelineDropped(dump: WarmTimelineDump | null): number | null {
+  if (!dump || dump.committed === null || dump.capacity === null) return null;
+  return Math.max(0, dump.committed - dump.capacity);
+}
+
+/** Content-size samples in a window: the first state-4 sample, and the first state-0 sample at or after it (never an earlier tunnel's). */
+export function contentSizeInWindow(samples: ContentSizeSample[] | null, start: number, end: number): { atState4: ContentSizeSample | null; atState0: ContentSizeSample | null } | null {
+  if (!samples) return null;
+  const inWin = samples.filter((s) => s.t >= start && s.t <= end).sort((a, b) => a.t - b.t);
+  const atState4 = inWin.find((s) => s.st === 4) ?? null;
+  const atState0 = inWin.find((s) => s.st === 0 && (!atState4 || s.t >= atState4.t)) ?? null;
+  return { atState4, atState0 };
+}
+
+/** Whether [start, end] overlaps any sample's read (readStart .. readStart + readMs); samples without a read time never overlap. */
+export function overlapsContentRead(samples: ContentSizeSample[] | null, start: number, end: number): boolean {
+  if (!samples) return false;
+  return samples.some((s) => typeof s.readStart === 'number' && typeof s.readMs === 'number' && s.readStart <= end && s.readStart + s.readMs >= start);
+}
+
+/** First time the portal state became `state` at or after `from` (state rows as the per-rAF recorder writes them), or null. */
+export function firstStateStart(rows: Array<{ t: number; st: unknown }>, state: number, from = -Infinity): number | null {
+  const sorted = [...rows].sort((a, b) => a.t - b.t);
+  let prev: unknown = undefined;
+  for (const r of sorted) {
+    if (r.st === state && prev !== state && r.t >= from) return r.t;
+    prev = r.st;
+  }
+  return null;
+}
+
+export interface WarmStartSummary { t: number; delayAfterState4Ms: number | null; why: string[]; sinceCoverMs: number | null; sinceVersionMs: number; scene: { drawables: number; materials: number; serverObjects: number; textures: number } }
+export interface WarmTimelineSummary {
+  records: number;
+  /** Sum of each top-level step's ms over covered records (breakdown steps reported separately). */
+  coveredMsByStep: Record<string, number>;
+  coveredMs: number;
+  /** Covered tick time no step accounts for: sum of tickMs - top-level steps (null for records from before tickMs existed). */
+  coveredUnattributedMs: number | null;
+  /** The same over uncovered records: warm work the player could see (should be about 0). */
+  uncoveredMsByStep: Record<string, number>;
+  uncoveredMs: number;
+  uncoveredUnattributedMs: number | null;
+  /** programSignature / variantFor ms, a breakdown of queueVariants (and variantBatch), covered and uncovered together. */
+  breakdownMs: Record<string, number>;
+  warmStarts: number;
+  /** The first warm start at or after state 4 began (else the first one): its delay after state 4, why, and the scene it traversed. */
+  firstWarmStart: WarmStartSummary | null;
+  /** The earliest warm start in the window, even one before state 4 (negative delay). */
+  earliestWarmStart: WarmStartSummary | null;
+  /** Records the page's ring had dropped when it was read (null: the page did not say). */
+  dropped: number | null;
+  /** true: the ring dropped records and this window may have lost some (or all: zero records). null: unknown (no committed count). */
+  mayBeTruncated: boolean | null;
+}
+
+const round1 = (v: number) => Math.round(v * 10) / 10;
+
+/**
+ * Summarize a window's timeline records. `state4Start` = when state 4 began (firstStateStart), or null. `dropped` = timelineDropped of
+ * the dump the records came from; `windowStart` = the window's start (a full ring whose oldest record is after it may have lost some).
+ */
+export function warmTimelineSummary(records: WarmTimelineRecord[], state4Start: number | null, opts: { dropped?: number | null; windowStart?: number } = {}): WarmTimelineSummary {
+  const coveredMsByStep: Record<string, number> = {};
+  const uncoveredMsByStep: Record<string, number> = {};
+  const breakdownMs: Record<string, number> = {};
+  let coveredMs = 0, uncoveredMs = 0;
+  let coveredUn: number | null = 0, uncoveredUn: number | null = 0;
+  for (const r of records) {
+    let top = 0;
+    for (const [k, v] of Object.entries(r.ms)) {
+      if (!(v > 0)) continue;
+      if (BREAKDOWN_WARM_STEPS.has(k)) { breakdownMs[k] = (breakdownMs[k] ?? 0) + v; continue; }
+      const bucket = r.covered ? coveredMsByStep : uncoveredMsByStep;
+      bucket[k] = (bucket[k] ?? 0) + v;
+      top += v;
+    }
+    if (r.covered) coveredMs += top; else uncoveredMs += top;
+    const un = typeof r.tickMs === 'number' ? Math.max(0, r.tickMs - top) : null;
+    if (r.covered) coveredUn = un === null || coveredUn === null ? null : coveredUn + un;
+    else uncoveredUn = un === null || uncoveredUn === null ? null : uncoveredUn + un;
+  }
+  const starts = records.filter((r) => r.warmStart).sort((a, b) => a.t - b.t);
+  const describe = (r: WarmTimelineRecord | null): WarmStartSummary | null => (r && r.warmStart ? {
+    t: Math.round(r.t), delayAfterState4Ms: state4Start === null ? null : Math.round(r.t - state4Start), why: r.why,
+    sinceCoverMs: r.warmStart.sinceCoverMs === null ? null : Math.round(r.warmStart.sinceCoverMs), sinceVersionMs: Math.round(r.warmStart.sinceVersionMs),
+    scene: { drawables: r.warmStart.drawables, materials: r.warmStart.materials, serverObjects: r.warmStart.serverObjects, textures: r.warmStart.textures },
+  } : null);
+  const first = (state4Start !== null ? starts.find((r) => r.t >= state4Start) : undefined) ?? starts[0] ?? null;
+  const roundAll = (m: Record<string, number>) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, round1(v)]));
+  const dropped = opts.dropped ?? null;
+  let mayBeTruncated: boolean | null;
+  if (dropped === null) mayBeTruncated = null;
+  else if (dropped === 0) mayBeTruncated = false;
+  else mayBeTruncated = records.length === 0 || opts.windowStart === undefined || records[0].t > opts.windowStart;
+  return {
+    records: records.length,
+    coveredMsByStep: roundAll(coveredMsByStep), coveredMs: round1(coveredMs), coveredUnattributedMs: coveredUn === null ? null : round1(coveredUn),
+    uncoveredMsByStep: roundAll(uncoveredMsByStep), uncoveredMs: round1(uncoveredMs), uncoveredUnattributedMs: uncoveredUn === null ? null : round1(uncoveredUn),
+    breakdownMs: roundAll(breakdownMs),
+    warmStarts: starts.length,
+    firstWarmStart: describe(first),
+    earliestWarmStart: describe(starts[0] ?? null),
+    dropped, mayBeTruncated,
+  };
+}
+
+// --- comparison of two builds (tools/perf-compare.ts) ---
+
+/**
+ * One run's measures, flattened. `content.*` keys are what was in the world (the comparability gate), `outcome.*` keys are what
+ * the warm-up produced from it (textures / geometries / programs alive at state 0: never part of the gate), everything else a cost.
+ * null = not measured.
+ */
+export type RunMeasures = Record<string, number | null>;
+
+const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/** Measures from a login-hitch JSON (tools/perf-login-hitch.ts). */
+export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
+  const out: RunMeasures = {};
+  const cs = j.contentSize as { atState4?: { size?: ContentSize | null } | null; atState0?: { size?: ContentSize | null } | null } | null | undefined;
+  const at0 = cs?.atState0?.size ?? null, at4 = cs?.atState4?.size ?? null;
+  for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced']) out[`content.${k}@state0`] = num(at0?.[k]);
+  for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced']) out[`content.${k}@state4`] = num(at4?.[k]);
+  const ws = (j.warmTimelineSummary ?? null) as WarmTimelineSummary | null;
+  const scene = ws?.firstWarmStart?.scene;
+  out['content.warmStart.drawables'] = scene ? scene.drawables : null;
+  out['content.warmStart.materials'] = scene ? scene.materials : null;
+  out['content.warmStart.textures'] = scene ? scene.textures : null;
+  for (const k of ['textures', 'geometries', 'programs']) out[`outcome.${k}@state0`] = num(at0?.[k]);
+  out.state4Ms = firstStateDurationMs((j.stateSequence ?? []) as Array<{ t: number; st: unknown }>, 4);
+  out.worstLoafMs = num(j.worstLoafMs);
+  out.worstRafMs = num(j.worstRafMs);
+  const split = (j.coverSplit as { loaf?: Record<string, { n?: number; worstMs?: number }> } | undefined)?.loaf;
+  out['loaf.visible.n'] = num(split?.visible?.n);
+  out['loaf.visible.worstMs'] = num(split?.visible?.worstMs);
+  out['loaf.visible.worstMsExcludingReadFrames'] = num(j.worstVisibleLoafMsExcludingReadFrames);
+  out['loaf.covered.n'] = num(split?.covered?.n);
+  out['loaf.covered.worstMs'] = num(split?.covered?.worstMs);
+  out['longFrames.overlappingContentRead'] = num(j.longFramesOverlappingContentRead);
+  out['warm.coveredMs'] = ws ? ws.coveredMs : null;
+  out['warm.coveredUnattributedMs'] = ws ? ws.coveredUnattributedMs : null;
+  out['warm.uncoveredMs'] = ws ? ws.uncoveredMs : null;
+  out['warm.uncoveredUnattributedMs'] = ws ? ws.uncoveredUnattributedMs : null;
+  out['warm.startDelayAfterState4Ms'] = ws?.firstWarmStart?.delayAfterState4Ms ?? null;
+  out['warm.earliestStartDelayAfterState4Ms'] = ws?.earliestWarmStart?.delayAfterState4Ms ?? null;
+  for (const [k, v] of Object.entries(ws?.coveredMsByStep ?? {})) out[`warm.covered.${k}`] = v;
+  for (const k of BREAKDOWN_WARM_STEPS) out[`warm.breakdown.${k}`] = ws ? (ws.breakdownMs[k] ?? 0) : null;
+  const fd = (j.firstDrawUploads as { totals?: Record<string, number> } | null | undefined)?.totals;
+  out['firstDraw.frames'] = num(fd?.frames);
+  out['firstDraw.textures'] = num(fd?.textures);
+  out['firstDraw.geometries'] = num(fd?.geometries);
+  out['firstDraw.netTextures'] = num(fd?.netTextures);
+  out['firstDraw.netGeometries'] = num(fd?.netGeometries);
+  out['firstDraw.renderMs'] = num(fd?.renderMs);
+  out['firstDraw.renderMsPerFrame'] = num(fd?.renderMs) !== null && num(fd?.frames) ? +(fd!.renderMs / fd!.frames).toFixed(2) : null;
+  return out;
+}
+
+/**
+ * Measures from a hitch-probe JSON (tools/hitch-probe.ts): per arrive stop, keyed `<stop>.`; content as `content.<stop>.<k>@<source>`,
+ * where source is `state0` (the arrival's state-0 sample) or `after` (the post-settle read, used only when there is no state-0
+ * sample). The source is in the key, so one side's state-0 is never compared with the other side's post-settle read.
+ */
+export function hitchArriveMeasures(j: Record<string, unknown>): RunMeasures {
+  const out: RunMeasures = {};
+  const arrive = (j.arrive ?? []) as Array<{ stop: string; stateDurationsMs?: Record<string, number>; contentSize?: { atState4?: { size?: ContentSize | null } | null; atState0?: { size?: ContentSize | null } | null; after?: ContentSize | null }; warmTimelineSummary?: WarmTimelineSummary | null; firstDrawUploads?: FirstDrawWindow | null; longFramesOverlappingContentRead?: number | null }>;
+  const seen = new Map<string, number>();
+  for (const a of arrive) {
+    const n = seen.get(a.stop) ?? 0; seen.set(a.stop, n + 1);
+    const key = n ? `${a.stop}#${n + 1}` : a.stop;
+    const at4 = a.contentSize?.atState4?.size ?? null;
+    for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced']) out[`content.${key}.${k}@state4`] = num(at4?.[k]);
+    const at0 = a.contentSize?.atState0?.size ?? null;
+    const src = at0 ? 'state0' : 'after';
+    const size = at0 ?? a.contentSize?.after ?? null;
+    for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced']) out[`content.${key}.${k}@${src}`] = num(size?.[k]);
+    out[`${key}.state4Ms`] = num(a.stateDurationsMs?.['4']);
+    const ws = a.warmTimelineSummary ?? null;
+    out[`${key}.warm.coveredMs`] = ws ? ws.coveredMs : null;
+    out[`${key}.warm.coveredUnattributedMs`] = ws ? ws.coveredUnattributedMs : null;
+    out[`${key}.warm.uncoveredMs`] = ws ? ws.uncoveredMs : null;
+    out[`${key}.warm.startDelayAfterState4Ms`] = ws?.firstWarmStart?.delayAfterState4Ms ?? null;
+    out[`${key}.warm.earliestStartDelayAfterState4Ms`] = ws?.earliestWarmStart?.delayAfterState4Ms ?? null;
+    out[`${key}.warm.covered.queueVariants`] = ws ? (ws.coveredMsByStep.queueVariants ?? 0) : null;
+    out[`${key}.firstDraw.frames`] = num(a.firstDrawUploads?.frames);
+    out[`${key}.firstDraw.textures`] = num(a.firstDrawUploads?.textures);
+    out[`${key}.firstDraw.geometries`] = num(a.firstDrawUploads?.geometries);
+    out[`${key}.firstDraw.renderMs`] = num(a.firstDrawUploads?.renderMs);
+    out[`${key}.longFrames.overlappingContentRead`] = num(a.longFramesOverlappingContentRead);
+  }
+  return out;
+}
+
+/** The measures of any supported result file: login-hitch (`tool` names it), hitch-probe (`arrive`), else null. */
+export function resultMeasures(j: Record<string, unknown>): { kind: 'login-hitch' | 'hitch'; measures: RunMeasures } | null {
+  if (j.tool === 'tools/perf-login-hitch.ts') return { kind: 'login-hitch', measures: loginHitchMeasures(j) };
+  if (Array.isArray(j.arrive)) return { kind: 'hitch', measures: hitchArriveMeasures(j) };
+  return null;
+}
+
+export function median(xs: number[]): number | null {
+  if (xs.length === 0) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+export type MeasureKind = 'content' | 'outcome' | 'cost';
+export const measureKind = (k: string): MeasureKind => (k.startsWith('content.') ? 'content' : k.startsWith('outcome.') ? 'outcome' : 'cost');
+
+export interface CompareRow {
+  measure: string; kind: MeasureKind; a: number | null; b: number | null; aValues: number[]; bValues: number[]; delta: number | null; relDelta: number | null;
+  /** Content rows: (max - min) / max over EVERY run of both sides, and whether a run lacks it. */
+  spread?: number | null; missing?: boolean;
+  /** Content rows: the side whose build does not measure it at all (absent from every one of its runs): excluded from the gate. */
+  excludedBy?: string;
+}
+export interface CompareResult { comparable: boolean; reason: string | null; warnings: string[]; excluded: string[]; problemRows: string[]; rows: CompareRow[] }
+
+/** Worst visible long frame (world on screen before and after, as coverSplit's `visible`) that overlaps no content-size read; 0 if none. */
+export function worstVisibleExcludingReads(rows: Array<{ dur: number; shows: { before: ShownPlane; after: ShownPlane }; contentRead?: boolean }>): number {
+  let worst = 0;
+  for (const r of rows) if (r.shows.before === 'world' && r.shows.after === 'world' && !r.contentRead) worst = Math.max(worst, r.dur);
+  return worst;
+}
+
+/** Content rows a build can lack by design (the warm-start scene comes from the warm-up timeline, absent on a build without it). */
+export const EXCLUDABLE_CONTENT = /^content\.(?:.+\.)?warmStart\./;
+/** A content difference smaller than this many objects is snapshot noise (one object spawning a frame earlier), never a difference. */
+export const CONTENT_ABS_FLOOR = 5;
+
+/** The content-size rows the gate always needs, on both sides in every run: these three at state 4 (login-hitch, or per hitch stop). */
+export const REQUIRED_CONTENT = ['serverObjects', 'sceneObjects', 'landblockModelsPlaced'] as const;
+const requiredContentOf = (k: string): string | null => {
+  const m = /^content\.(?:.+\.)?(serverObjects|sceneObjects|landblockModelsPlaced)@state4$/.exec(k);
+  return m ? m[1] : null;
+};
+
+/**
+ * Each measure's median for side A and side B, content first, then outcomes, then costs. The content gate looks at every run, not
+ * the medians. A content row:
+ *  - in EXCLUDABLE_CONTENT (content.*warmStart.*: only a build with the warm-up timeline produces it) and absent from EVERY run of
+ *    one side: excluded from the gate and listed in `excluded` as `not measured by <side> (excluded from the content gate)`;
+ *  - any other row missing from any run (one side or some runs; e.g. a state-0 sample that never fired, or a hitch stop whose end
+ *    sample is `@state0` on one side and `@after` on the other) -> not comparable;
+ *  - otherwise: not comparable when its largest and smallest value over all runs of both sides differ by more than
+ *    `contentTolerance` of the largest AND by at least CONTENT_ABS_FLOOR (5) objects.
+ * Zero runs on either side is not comparable.
+ * The state-4 contentSize rows (serverObjects, sceneObjects, landblockModelsPlaced) are never excluded: each must be measured on
+ * both sides in every run, or the comparison is not comparable. Unequal run counts are a warning.
+ */
+export function compareRuns(a: RunMeasures[], b: RunMeasures[], contentTolerance = 0.10, names: [string, string] = ['A', 'B']): CompareResult {
+  const keys: string[] = [];
+  for (const m of [...a, ...b]) for (const k of Object.keys(m)) if (!keys.includes(k)) keys.push(k);
+  const order: MeasureKind[] = ['content', 'outcome', 'cost'];
+  const ordered = order.flatMap((kind) => keys.filter((k) => measureKind(k) === kind));
+  const vals = (runs: RunMeasures[], k: string) => runs.map((r) => r[k]).filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+  const rows: CompareRow[] = ordered.map((k) => {
+    const av = vals(a, k), bv = vals(b, k);
+    const ma = median(av), mb = median(bv);
+    const delta = ma !== null && mb !== null ? ma - mb : null;
+    const big = ma !== null && mb !== null ? Math.max(Math.abs(ma), Math.abs(mb)) : 0;
+    const row: CompareRow = { measure: k, kind: measureKind(k), a: ma, b: mb, aValues: av, bValues: bv, delta, relDelta: delta === null ? null : big === 0 ? 0 : delta / big };
+    if (row.kind === 'content') {
+      const all = [...av, ...bv];
+      row.missing = all.length > 0 && all.length < a.length + b.length;
+      const hi = all.length ? Math.max(...all.map(Math.abs)) : 0;
+      row.spread = all.length === 0 ? null : hi === 0 ? 0 : (Math.max(...all) - Math.min(...all)) / hi;
+      if (all.length > 0 && EXCLUDABLE_CONTENT.test(k)) {
+        if (av.length === 0) row.excludedBy = names[0];
+        else if (bv.length === 0) row.excludedBy = names[1];
+      }
+    }
+    return row;
+  });
+  const problems: string[] = [];
+  const problemRows: string[] = [];
+  const excluded: string[] = [];
+  for (const r of rows) {
+    if (r.kind !== 'content' || r.spread === null) continue;
+    if (r.excludedBy) { excluded.push(`${r.measure}: not measured by ${r.excludedBy} (excluded from the content gate)`); continue; }
+    if (r.missing || ((r.spread ?? 0) > contentTolerance && Math.max(...r.aValues, ...r.bValues) - Math.min(...r.aValues, ...r.bValues) >= CONTENT_ABS_FLOOR)) problemRows.push(r.measure);
+    if (r.missing) problems.push(`${r.measure} measured in ${r.aValues.length}/${a.length} vs ${r.bValues.length}/${b.length} runs`);
+    else if ((r.spread ?? 0) > contentTolerance && Math.max(...r.aValues, ...r.bValues) - Math.min(...r.aValues, ...r.bValues) >= CONTENT_ABS_FLOOR) problems.push(`${r.measure} ranges ${Math.min(...r.aValues, ...r.bValues)}..${Math.max(...r.aValues, ...r.bValues)} over all runs (${names[0]} [${r.aValues.join(' ')}], ${names[1]} [${r.bValues.join(' ')}])`);
+  }
+  const fullyMeasured = (k: string) => { const r = rows.find((x) => x.measure === k)!; return r.aValues.length === a.length && r.bValues.length === b.length; };
+  const missingRequired = REQUIRED_CONTENT.filter((n) => !rows.some((r) => requiredContentOf(r.measure) === n && fullyMeasured(r.measure)));
+  let reason: string | null = null;
+  if (a.length === 0 || b.length === 0) reason = `content differs, not comparable (no runs on ${a.length === 0 ? names[0] : names[1]})`;
+  else if (missingRequired.length) reason = `content differs, not comparable (contentSize ${missingRequired.map((n) => `${n}@state4`).join(', ')} not measured on both sides in every run: an older build, debug globals off, or a run that missed state 4${problems.length ? `; ${problems.join('; ')}` : ''})`;
+  else if (problems.length) reason = `content differs, not comparable (${problems.join('; ')})`;
+  const warnings: string[] = [];
+  if (a.length !== b.length) warnings.push(`unequal run counts: n=${a.length} vs n=${b.length}`);
+  return { comparable: reason === null, reason, warnings, excluded, problemRows, rows };
+}
+
+/** A minimal glob for one path: `*` and `?` in the LAST path segment only (directory parts are literal). Sorted matches. */
+export function expandGlob(pattern: string, readdir: (dir: string) => string[]): string[] {
+  if (!/[*?]/.test(pattern)) return [pattern];
+  const slash = Math.max(pattern.lastIndexOf('/'), pattern.lastIndexOf('\\'));
+  const dir = slash >= 0 ? pattern.slice(0, slash) || '/' : '.';
+  const base = slash >= 0 ? pattern.slice(slash + 1) : pattern;
+  if (/[*?]/.test(dir)) throw new Error(`glob wildcards are supported in the file name only: ${pattern}`);
+  const re = new RegExp(`^${base.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`);
+  const sep = slash >= 0 ? pattern[slash] : '/';
+  return readdir(dir).filter((f) => re.test(f)).sort().map((f) => (slash >= 0 ? `${dir === '/' ? '' : dir}${sep}${f}` : f));
+}
+
+/** `NAME=file file ...` groups (hitch-ab's convention: a side takes every file up to the next `NAME=`). */
+export function parseSides(args: string[]): Array<{ name: string; files: string[] }> {
+  const sides: Array<{ name: string; files: string[] }> = [];
+  for (const a of args) {
+    const m = /^([A-Za-z][A-Za-z0-9_-]*)=(.*)$/.exec(a);
+    if (m) { sides.push({ name: m[1], files: m[2] ? [m[2]] : [] }); continue; }
+    if (sides.length) sides[sides.length - 1].files.push(a);
+  }
+  return sides;
+}
+
+/** The tag a result file may carry in its name (measure-perf / perf-login-hitch / hitch-probe --tag): letters, digits, dot, dash, underscore. */
+export function tagError(tag: string | undefined): string | null {
+  if (tag === undefined) return null;
+  return /^[A-Za-z0-9._-]{1,64}$/.test(tag) ? null : `--tag must be 1-64 of [A-Za-z0-9._-] (got ${JSON.stringify(tag)}).`;
+}
+
+/** `--tag NAME` from argv: { tag } or { error } (a missing value, or a value that is another flag such as `--secs`). */
+export function tagArg(args: string[]): { tag?: string; error?: string } {
+  const i = args.indexOf('--tag');
+  if (i < 0) return {};
+  const v = args[i + 1];
+  if (v === undefined || v.startsWith('--')) return { error: `--tag needs a name (got ${v === undefined ? 'nothing' : JSON.stringify(v)}).` };
+  const e = tagError(v);
+  return e ? { error: e } : { tag: v };
+}
+
+// --- page script assembly (PERF.p1-warm-timeline verify3: a missing `;` between two IIFEs made the second one call the first's
+// result, so the content-size recorder never installed and every login JSON had contentSize null) ---
+
+/** Long Animation Frame and long-task observers into window.__loaf / window.__lt (perf-login-hitch). */
+export const LONG_FRAME_OBSERVERS_JS = `(() => {
+  window.__loaf = []; window.__fr = []; window.__lt = [];
+  new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__loaf.push({ start: e.startTime, dur: e.duration, block: e.blockingDuration,
+    scripts: (e.scripts || []).map((s) => ({ inv: s.invoker, type: s.invokerType, fn: s.sourceFunctionName, url: (s.sourceURL || '').replace(/^.*\\/(src|deps)\\//, '$1/').replace(/\\?.*$/, ''), dur: s.duration })) }); })
+    .observe({ type: 'long-animation-frame', buffered: true });
+  new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__lt.push({ start: e.startTime, dur: e.duration }); }).observe({ type: 'longtask', buffered: true });
+})();`;
+
+/** Join page scripts into one: each is terminated by `;`, so an IIFE never calls the previous one's result. */
+export function joinScripts(...scripts: string[]): string {
+  return scripts.map((s) => `${s.trim().replace(/;+$/, '')};`).join('\n');
+}
+
+/** perf-login-hitch's init script (addInitScript): long-frame observers, the per-rAF portal state, the content-size samples. */
+export function loginHitchInitScript(): string {
+  return joinScripts(LONG_FRAME_OBSERVERS_JS, PORTAL_RECORDER_JS, CONTENT_SIZE_RECORDER_JS);
+}
+
+/** hitch-probe's page scripts, evaluated one by one on the running page (each its own evaluate: no concatenation). */
+export const HITCH_PROBE_PAGE_SCRIPTS: readonly string[] = [PORTAL_RECORDER_JS, CONTENT_SIZE_RECORDER_JS];
+
+/** How long the first run of portal state `state` lasted in a state sequence ({ t, st } changes, page ms), or null (never entered, or still open). */
+export function firstStateDurationMs(seq: Array<{ t: number; st: unknown }>, state: number): number | null {
+  const s = [...seq].sort((x, y) => x.t - y.t);
+  const i = s.findIndex((r) => r.st === state);
+  if (i < 0) return null;
+  const j = s.findIndex((r, k) => k > i && r.st !== state);
+  return j < 0 ? null : Math.round(s[j].t - s[i].t);
+}
+
+/** First-draw uploads inside a window (FIRST_DRAW_UPLOADS_JS frames, page clock): totals over the frames whose t falls in it. */
+export interface FirstDrawWindow { frames: number; textures: number; geometries: number; netTextures: number; netGeometries: number; renderMs: number }
+export function firstDrawInWindow(dump: { frames: Array<{ t: number; textures: number; geometries: number; netTextures?: number; netGeometries?: number; renderMs: number }> } | null, start: number, end: number): FirstDrawWindow | null {
+  if (!dump) return null;
+  const out: FirstDrawWindow = { frames: 0, textures: 0, geometries: 0, netTextures: 0, netGeometries: 0, renderMs: 0 };
+  for (const f of dump.frames) {
+    if (f.t < start || f.t > end) continue;
+    out.frames++; out.textures += f.textures; out.geometries += f.geometries;
+    out.netTextures += f.netTextures ?? f.textures; out.netGeometries += f.netGeometries ?? f.geometries; out.renderMs += f.renderMs;
+  }
+  out.renderMs = Math.round(out.renderMs * 10) / 10;
+  return out;
+}
+
+/** The state-4 duration row that goes with a content row: `<stop>.state4Ms` for a hitch stop, `state4Ms` for a login. */
+export function state4RowFor(contentMeasure: string): string {
+  const m = /^content\.(.+)\.(?:serverObjects|sceneObjects|landblockModelsPlaced)@/.exec(contentMeasure);
+  return m && !m[1].startsWith('warmStart') ? `${m[1]}.state4Ms` : 'state4Ms';
+}
+
+/**
+ * When the gate refused on state-0 rows ONLY (the state-4 rows agree), a note saying so with the state-4 durations: content at
+ * state 0 grows with how long the tunnel ran, so a run whose state 4 lasted much longer ends with more objects. The gate is not
+ * loosened; this only says where to look. null when the refusal involves any other row, or when it did not refuse.
+ */
+export function state0OnlyNote(cmp: CompareResult, names: [string, string] = ['A', 'B']): string | null {
+  if (cmp.comparable || cmp.problemRows.length === 0 || !cmp.problemRows.every((r) => r.endsWith('@state0'))) return null;
+  const rows = [...new Set(cmp.problemRows.map(state4RowFor))].map((k) => cmp.rows.find((r) => r.measure === k)).filter((r): r is CompareRow => !!r);
+  const durations = rows.map((r) => `${r.measure} ${names[0]} [${r.aValues.join(' ')}] ${names[1]} [${r.bValues.join(' ')}]`).join('; ');
+  return `refused on state-0 rows only (the state-4 rows agree): content at state 0 follows how long the tunnel ran; state-4 durations ms: ${durations || 'not recorded'}`;
+}
+
+/**
+ * The --tag a result file's name carries (`<tool>-<utc>[-<tag>].json`, the names perf-login-hitch / hitch-probe / measure-perf write):
+ * the tag, '' for an untagged file, or null when the name is not in that form.
+ */
+export function fileTag(path: string): string | null {
+  const base = path.split(/[\\/]/).pop() ?? path;
+  const m = /^(?:login-hitch|hitch|perf)-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z(?:-(.+))?\.json$/.exec(base);
+  return m ? (m[1] ?? '') : null;
+}
+
+/** A side whose files carry more than one tag (e.g. a glob that also caught `discard-` runs): the tags and a file of each, else null. */
+export function mixedTags(files: string[]): Array<{ tag: string; file: string }> | null {
+  const seen = new Map<string, string>();
+  for (const f of files) { const t = fileTag(f); if (t !== null && !seen.has(t)) seen.set(t, f); }
+  return seen.size > 1 ? [...seen].map(([tag, file]) => ({ tag, file })) : null;
+}
+
+/** How long perf-login-hitch waits after `--restore-loc`'s teleport before closing (the arrival, then the server's position save on logout). */
+export const RESTORE_SETTLE_MS = 6000;
+
+/** `--restore-loc '<cell> [x y z] qw qx qy qz'` (the @teleloc argument form): { loc } or { error }; {} when absent. */
+export function restoreLocArg(args: string[]): { loc?: string; error?: string } {
+  const i = args.indexOf('--restore-loc');
+  if (i < 0) return {};
+  const v = args[i + 1];
+  if (v === undefined || v.startsWith('--')) return { error: `--restore-loc needs '<cell> [x y z] qw qx qy qz' (got ${v === undefined ? 'nothing' : JSON.stringify(v)}).` };
+  const n = '-?\\d+(?:\\.\\d+)?';
+  const re = new RegExp(`^0x[0-9A-Fa-f]{8} \\[${n} ${n} ${n}\\] ${n} ${n} ${n} ${n}$`);
+  return re.test(v.trim()) ? { loc: v.trim() } : { error: `--restore-loc must look like '0xA9B3001D [84 100.6 103] 0 0 0 1' (got ${JSON.stringify(v)}).` };
+}

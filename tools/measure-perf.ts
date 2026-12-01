@@ -37,7 +37,9 @@
  *                     the fps numbers become garbage. Your browser and tab
  *                     stay open afterwards. This is the harness-safe path.
  *
- * Usage:  npx tsx tools/measure-perf.ts [--headed | --attach [url]] [--secs N] [--ratchet] [--no-reset] [--program-keys] [--throttle N]
+ * Usage:  npx tsx tools/measure-perf.ts [--headed | --attach [url]] [--secs N] [--ratchet] [--no-reset] [--program-keys] [--throttle N] [--tag NAME]
+ *   --tag NAME    (PERF.p1-warm-timeline) the result file is perf-<utc>-NAME.json and carries `tag`: an
+ *                 interleaved A/B (cost, base, cost, base) keeps each build's files apart by name.
  *   --throttle N  (PERF.integrated-gpu-cpu-bound, 2026-11-15) after the normal
  *                 phases, re-park and run idle / turning / running again under
  *                 CDP Emulation.setCPUThrottlingRate N; recorded as `throttled`
@@ -113,6 +115,7 @@ import {
 } from './perf-ratchet-lib.js';
 import { FRAME_PHASES } from '../packages/renderer/src/telemetry/MainThreadCost.js';
 import { MUTE_ARGS, PROBE_CHARGEN_REOPEN_JS, importDreamWeaveFilesIfRequested } from './lib/game-session.js';
+import { tagArg } from './lib/perf-measure-lib.js';
 import { DRAW_CENSUS_SRC, SCENE_CENSUS_SRC, type DrawCensus, type SceneCensus } from './lib/scene-census.js';
 
 const __dir = dirname(fileURLToPath(import.meta.url));
@@ -121,6 +124,11 @@ const URL = process.env.AC_URL
   || `${process.env.AC_BASE || 'http://localhost:3000/'}?ace&bridge=ws://localhost:9090&account=testacjs&password=testacjs&cb=perf`;
 const VIEW = { width: 1568, height: 775 };
 const HEADED = process.argv.includes('--headed');
+// --tag NAME - names the result file (perf-<utc>-<NAME>.json) and is written as `tag`, so an interleaved A/B run's files are told
+// apart by build, not mapped by timestamp (tools/perf-compare.ts).
+const tagged = tagArg(process.argv.slice(2));
+if (tagged.error) { console.error(`[perf] ${tagged.error}`); process.exit(2); }
+const TAG = tagged.tag;
 const GPU = process.argv.includes('--gpu');
 // --draw-distance N — seed the Options "Landscape Draw Distance" (an integer
 // 1..25: retail's SetMidRadius takes any positive radius and the menu's top
@@ -875,7 +883,8 @@ async function main() {
     throttledRatchet = compareThrottled(prior, result as unknown as PerfRun);
     if (throttled && throttledRatchet) throttled.ratchetVerdict = throttledRatchet.verdict;
   }
-  const outFile = join(OUT_DIR, `perf-${result.utc.replace(/[:.]/g, '-')}.json`);
+  if (TAG) (result as Record<string, unknown>).tag = TAG;
+  const outFile = join(OUT_DIR, `perf-${result.utc.replace(/[:.]/g, '-')}${TAG ? '-' + TAG : ''}.json`);
   writeFileSync(outFile, JSON.stringify(result, null, 2));
 
   console.log('\nphase     frames  avgFps  p50ms  p95ms  p99ms  maxms  >33ms%  >50ms  >100ms');
