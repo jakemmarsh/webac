@@ -198,6 +198,10 @@ import { checkSpell, spellCheckText } from './agent/metaSpellCheck.js';
 import { TidyPass, clearBugged } from './agent/macro/inventoryUpkeep.js';
 import { gatherLoadout } from './agent/macro/defaultLoadout.js';
 import { NavLinesOverlay, routeNavPoints } from './scene/NavLines.js';
+import { QuestStatusFeed } from './dreamweave/quests/questStatusFeed.js';
+import { QuestStatusStore } from './dreamweave/quests/questStatusStore.js';
+import { QuestMarkerOverlay } from './dreamweave/quests/QuestMarkerOverlay.js';
+import { QUEST_MARKER_RANGE, chooseQuestMarkers, type QuestMarkerObject } from './dreamweave/quests/questMarkers.js';
 import { NametagAssessQueue, NametagOverlay, chooseNametags, nametagAllegiance, nametagAppraisal, nametagBaseType, nametagNeedsAssess, nametagObjectHeight, nametagTextCanvas, nametagTextureFromCanvas, readNametagSettings, type NametagSource } from './scene/Nametags.js';
 import { exposeDebugGlobal, readDebugGlobal, debugBag, debugGlobalsEnabled } from './utils/debugGlobals.js';
 import { resolveUrlLogin, resolveUrlWorld, withoutUrlWorld } from './launcher/urlLogin.js';
@@ -6644,6 +6648,7 @@ async function main() {
     // DreamWeave tips: the next session's level comes from its own PlayerDescription (sent BEFORE PlayerCreate), so the
     // flag is cleared where a session ends, not where one starts.
     playerDescLevelKnown = false;
+    if (isDreamWeave()) questStatusFeed.reset(); // the quest markers' feed ends with the session; the next one subscribes again
     // RELEASE.first-minute — every way out of the world comes through here; the call sites
     // name the exit first, so this only closes a session none of them named.
     worldReporter?.left('disconnected');
@@ -9510,12 +9515,23 @@ async function main() {
     },
     schedule: (fn, ms) => { setTimeout(fn, ms); },
   });
+  // DreamWeave quest markers: the per-character quest status feed (dreamweave/quests). Subscribed once per world
+  // entry at LoginComplete; an update fills the store the marker overlay reads.
+  const questStatusStore = new QuestStatusStore(() => Date.now());
+  const questStatusFeed = new QuestStatusFeed({
+    store: questStatusStore,
+    send: (bytes) => { aceConnection.sendMessage(bytes, GameMessageGroup.UIQueue); },
+    log: (text) => console.warn(`[AC] ${text}`),
+  });
+  // Only the session end here; updates go through the gated session-event handler (onSessionEvent) in order with DeleteObject.
+  aceConnection.on((e) => { if (isDreamWeave() && e.type === 'disconnected') questStatusFeed.onConnectionEvent(e as { type: string }); });
   const loginCompleteNotifier = new LoginCompleteNotifier({
     send: () => {
       loginCompleteOutstanding = false;
       aceConnection.sendMessage(buildLoginComplete(++aceActionSequence), GameMessageGroup.SecureWeenieQueue);
       console.log('[AC] Sent LoginComplete (teleport animation finished)');
       chatOptionsRepair.loginCompleteSent();
+      if (isDreamWeave()) questStatusFeed.subscribeOnce();
       questTracker.loginComplete(String(aceCharGuid ?? worldCharacterName ?? ''));
       // Mag-Tools' On Login Complete commands and Open Main Pack On Login (once per login).
       magTools?.loginComplete();
@@ -10807,6 +10823,7 @@ async function main() {
         // reference path is via userData, so this works either order,
         // but doing it first keeps the log message ordering coherent).
         detachWieldedItemFromAnyWielder(data.guid);
+        if (isDreamWeave()) questStatusFeed.forgetObject(data.guid);
         serverObjectManager!.deleteObject(data.guid);
         // BUG.deleted-item-stays-in-pack — a deleted held item leaves the
         // pack (ACE's ConsumeItem removal sends no InventoryRemoveObject).
@@ -20101,6 +20118,7 @@ async function main() {
           // Route non-GameEvent messages through the handler
           // (GameEvents are handled by the dedicated 'gameEvent' path above)
           const gameMsg = event.data as GameMessage;
+          if (isDreamWeave()) questStatusFeed.onConnectionEvent(event as { type: string; data?: unknown }); // quest markers: in order with DeleteObject
           if (gameMsg && gameMsg.type !== 'event') {
             serverMessageHandler.handleMessage(gameMsg);
           }
@@ -20975,6 +20993,38 @@ async function main() {
     if (nametagsOn) nametags.follow(nametagPos);
   }
 
+  // DreamWeave quest markers (dreamweave/quests): a player feature, so NOT behind automationAvailable. Chosen four
+  // times a second like the nametags, then each frame only the chosen sprites follow their objects.
+  const questMarkers = new QuestMarkerOverlay(sceneManager.scene);
+  let questMarkersAt = 0;
+  let questMarkersOn = false;
+  function updateQuestMarkers(now: number): void {
+    if (now - questMarkersAt >= 250) {
+      questMarkersAt = now;
+      questMarkersOn = isDreamWeave() && gameStarted && !!serverObjectManager && questStatusStore.size > 0
+        && !gameUI.worldHiddenByPortalSpace && !teleportBusy.value;
+      if (!questMarkersOn || !serverObjectManager) { questMarkers.clear(); questMarkersOn = false; return; }
+      const selfMesh = serverObjectManager.getObject(aceCharGuid ?? myPlayerGuid ?? 0)?.mesh;
+      const sp = selfMesh?.getWorldPosition(new THREE.Vector3());
+      const me = sp ? { x: sp.x, y: sp.y, z: sp.z } : { x: playerWorldX, y: playerFeetY, z: playerWorldZ };
+      const objects = new Map<number, QuestMarkerObject>();
+      const r2 = QUEST_MARKER_RANGE * QUEST_MARKER_RANGE;
+      for (const guid of questStatusStore.guids()) {
+        const o = serverObjectManager.getObject(guid);
+        if (!o?.mesh?.visible || o.wielderId) continue;
+        const p = o.mesh.getWorldPosition(nametagTmp);
+        const dx = p.x - me.x, dy = p.y - me.y, dz = p.z - me.z;
+        if (dx * dx + dy * dy + dz * dz > r2) continue; // out of range: no height measure (it walks the mesh)
+        const tag = nametags.spritesOf(guid);
+        const nametagStack = tag && tag.tag.visible ? tag.tag.scale.y + (tag.ticker.visible ? tag.ticker.scale.y : 0) : 0;
+        objects.set(guid, { x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(guid, o.mesh)), nametagStack });
+      }
+      questMarkers.setMarkers(chooseQuestMarkers(questStatusStore, objects, me, Date.now()));
+      questMarkers.follow(nametagPos);
+    }
+    if (questMarkersOn) questMarkers.follow(nametagPos);
+  }
+
   /**
    * PERF.slow-first-minute-diagnostics — frameStep's time by phase (telemetry/MainThreadCost.ts
    * FRAME_PHASES): one performance.now() at the end of each phase, read by WorldReporter.frame.
@@ -20992,7 +21042,7 @@ async function main() {
     const now = frameClock.next(frameTime, workStart);
     if (draw) updateNavLines(now);
     framePhases.mark(PHASE.nav);
-    if (draw) { updateNametags(now); goArrow?.frame(); }
+    if (draw) { updateNametags(now); updateQuestMarkers(now); goArrow?.frame(); }
     framePhases.mark(PHASE.tags);
     // The automation tick marks its own phases (agent, routine, ub, mag).
     if (agentFrameTick && now - agentTickAt >= 100) { agentTickAt = now; agentFrameTick(frameMark, frameRoutineParts); }
