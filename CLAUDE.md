@@ -50,6 +50,11 @@ Read `NOTICE.md` for what this fork is and is not.
 - `tests/verify-bridge-egress.ts` "late reply to an earlier socket" is timing-sensitive under load; rerun it
   alone before treating it as a regression.
 - A new worktree has no `node_modules`: run `npm ci` in it first.
+- A new worktree also has no `dat/` (gitignored), and tests that need the game files then SKIP rather than
+  fail, so a run can report green without having tested anything. `ACJS_DAT_DIR` covers only the tests that
+  open dats through `tests/_harness/dat.ts` (`dataPath`); many older tests resolve `../dat/...` directly.
+  For a run that must exercise them, symlink `dat` in the worktree root to a dat folder (in WSL,
+  `ln -s ~/ace-dats dat`), compare the skip count against a run without it, and remove the link afterwards.
 - Some tests call a `PreviewFigures` method on a hand-built `this` (`PreviewFigures.prototype.<method>.call({...}, ...)`). When
   such a method starts reading a new field or calling a private helper, those stubs throw, and the preview controller
   turns the throw into an `unavailable` status that a weak assertion can miss. Before changing a `PreviewFigures`
