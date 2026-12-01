@@ -658,7 +658,9 @@ export const CONTENT_SIZE_RECORDER_JS = `(() => {
     const a = window.__ac; const r0 = performance.now(); let size = null; let warmPhase = null;
     try { const c = a && a.contentSize; size = c ? { ...c } : null; } catch (e) { size = null; }
     try { const w = a && a.rendererWarmup; warmPhase = w && typeof w.phaseName === 'string' ? w.phaseName : null; } catch (e) { warmPhase = null; }
-    window.__cs.push({ t, st, which, readStart: r0, readMs: performance.now() - r0, size, warmPhase });
+    let arrival = null;
+    try { const r = a && a.arrival; arrival = r && typeof r === 'object' ? { ...r } : null; } catch (e) { arrival = null; }
+    window.__cs.push({ t, st, which, readStart: r0, readMs: performance.now() - r0, size, warmPhase, arrival });
   };
   requestAnimationFrame(function tick(t) {
     const a = window.__ac; const ui = a && a.gameUI; const st = ui ? ui.portalSpaceState : null;
@@ -673,7 +675,7 @@ export const CONTENT_SIZE_RECORDER_JS = `(() => {
 })()`;
 
 export type ContentSize = Record<string, number | null>;
-export interface ContentSizeSample { t: number; st: number; which?: string; readStart?: number; readMs?: number; size: ContentSize | null; /** RendererWarmup.phaseName when sampled (state5-first / settled samples; absent on older files). */ warmPhase?: string | null }
+export interface ContentSizeSample { t: number; st: number; which?: string; readStart?: number; readMs?: number; size: ContentSize | null; /** RendererWarmup.phaseName when sampled (state5-first / settled samples; absent on older files). */ warmPhase?: string | null; /** window.__ac.arrival (ArrivalRing readings) when sampled; null on a build without it. */ arrival?: Record<string, unknown> | null }
 
 /** The warm-up timeline record (packages/renderer/src/scene/WarmupTimeline.ts TimelineRecord), as the tools read it. */
 export interface WarmTimelineRecord {
@@ -824,8 +826,11 @@ function arrivalContentRows(prefix: string, at5: ContentSize | null, settled: Co
   return out;
 }
 
-/** The `arrival.*` measures PR 3's controller will report; null on a build (and on a result file) that has none. */
-export const ARRIVAL_FIELDS = ['holdMs', 'syncBlocks', 'flushBlocks', 'flushed'] as const;
+/**
+ * The `arrival.*` measures: the names of ArrivalRing's debug readings (packages/renderer/src/dreamweave/world/ArrivalRing.ts
+ * ArrivalReadings, window.__ac.arrival). Booleans become 1 / 0; null on a build, and on a result file, that has none.
+ */
+export const ARRIVAL_FIELDS = ['active', 'ringCount', 'syncCount', 'pendingCount', 'flushFired', 'flushCount', 'holdMs'] as const;
 
 /** state3Ms, tunnelTotalMs (state 3 + state 4), warm.activeAtState5 (1 when the warm-up's phase was not 'idle' at state 5's first frame), arrival.*. */
 function arrivalTunnelMeasures(prefix: string, state3Ms: number | null, state4Ms: number | null, warmPhaseAt5: string | null, arrival: unknown): RunMeasures {
@@ -841,7 +846,7 @@ function arrivalTunnelMeasures(prefix: string, state3Ms: number | null, state4Ms
 /** Measures from a login-hitch JSON (tools/perf-login-hitch.ts). */
 export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
   const out: RunMeasures = {};
-  const cs = j.contentSize as { atState4?: { size?: ContentSize | null } | null; atState0?: { size?: ContentSize | null } | null; atState5?: { size?: ContentSize | null; warmPhase?: string | null } | null; settled?: { size?: ContentSize | null } | null } | null | undefined;
+  const cs = j.contentSize as { atState4?: { size?: ContentSize | null } | null; atState0?: { size?: ContentSize | null } | null; atState5?: { size?: ContentSize | null; warmPhase?: string | null; arrival?: unknown } | null; settled?: { size?: ContentSize | null } | null } | null | undefined;
   const at0 = cs?.atState0?.size ?? null, at4 = cs?.atState4?.size ?? null;
   for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced']) out[`content.${k}@state0`] = num(at0?.[k]);
   for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced']) out[`content.${k}@state4`] = num(at4?.[k]);
@@ -854,7 +859,7 @@ export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
   for (const k of ['textures', 'geometries', 'programs']) out[`outcome.${k}@state0`] = num(at0?.[k]);
   const seq = (j.stateSequence ?? []) as Array<{ t: number; st: unknown }>;
   out.state4Ms = firstStateDurationMs(seq, 4);
-  Object.assign(out, arrivalTunnelMeasures('', firstStateDurationMs(seq, 3), out.state4Ms, cs?.atState5 ? (cs.atState5.warmPhase ?? null) : null, j.arrival));
+  Object.assign(out, arrivalTunnelMeasures('', firstStateDurationMs(seq, 3), out.state4Ms, cs?.atState5 ? (cs.atState5.warmPhase ?? null) : null, j.arrival ?? cs?.atState5?.arrival));
   out.worstLoafMs = num(j.worstLoafMs);
   out.worstRafMs = num(j.worstRafMs);
   const split = (j.coverSplit as { loaf?: Record<string, { n?: number; worstMs?: number }> } | undefined)?.loaf;
@@ -890,7 +895,7 @@ export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
  */
 export function hitchArriveMeasures(j: Record<string, unknown>): RunMeasures {
   const out: RunMeasures = {};
-  const arrive = (j.arrive ?? []) as Array<{ stop: string; stateDurationsMs?: Record<string, number>; contentSize?: { atState4?: { size?: ContentSize | null } | null; atState0?: { size?: ContentSize | null } | null; atState5?: { size?: ContentSize | null; warmPhase?: string | null } | null; settled?: { size?: ContentSize | null } | null; after?: ContentSize | null }; arrival?: unknown; warmTimelineSummary?: WarmTimelineSummary | null; firstDrawUploads?: FirstDrawWindow | null; longFramesOverlappingContentRead?: number | null }>;
+  const arrive = (j.arrive ?? []) as Array<{ stop: string; stateDurationsMs?: Record<string, number>; contentSize?: { atState4?: { size?: ContentSize | null } | null; atState0?: { size?: ContentSize | null } | null; atState5?: { size?: ContentSize | null; warmPhase?: string | null; arrival?: unknown } | null; settled?: { size?: ContentSize | null } | null; after?: ContentSize | null }; arrival?: unknown; warmTimelineSummary?: WarmTimelineSummary | null; firstDrawUploads?: FirstDrawWindow | null; longFramesOverlappingContentRead?: number | null }>;
   const seen = new Map<string, number>();
   for (const a of arrive) {
     const n = seen.get(a.stop) ?? 0; seen.set(a.stop, n + 1);
@@ -903,7 +908,7 @@ export function hitchArriveMeasures(j: Record<string, unknown>): RunMeasures {
     for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced']) out[`content.${key}.${k}@${src}`] = num(size?.[k]);
     out[`${key}.state4Ms`] = num(a.stateDurationsMs?.['4']);
     Object.assign(out, arrivalContentRows(`${key}.`, a.contentSize?.atState5?.size ?? null, a.contentSize?.settled?.size ?? null));
-    Object.assign(out, arrivalTunnelMeasures(`${key}.`, num(a.stateDurationsMs?.['3']), num(a.stateDurationsMs?.['4']), a.contentSize?.atState5 ? (a.contentSize.atState5.warmPhase ?? null) : null, a.arrival));
+    Object.assign(out, arrivalTunnelMeasures(`${key}.`, num(a.stateDurationsMs?.['3']), num(a.stateDurationsMs?.['4']), a.contentSize?.atState5 ? (a.contentSize.atState5.warmPhase ?? null) : null, a.arrival ?? a.contentSize?.atState5?.arrival));
     const ws = a.warmTimelineSummary ?? null;
     out[`${key}.warm.coveredMs`] = ws ? ws.coveredMs : null;
     out[`${key}.warm.coveredUnattributedMs`] = ws ? ws.coveredUnattributedMs : null;

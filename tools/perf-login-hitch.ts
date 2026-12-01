@@ -233,8 +233,14 @@ const out = {
   warmTimeline,
   warmTimelineRing: warmDump ? { committed: warmDump.committed, capacity: warmDump.capacity, faults: warmDump.faults, dropped: timelineDropped(warmDump) } : null,
   firstDrawUploads,
-  // The arrival controller's own report (PR 3 of the arrival world-load design fills it); null on every build before it.
-  arrival: null,
+  // The arrival controller's readings (window.__ac.arrival: active, ringCount, syncCount, pendingCount, flushFired, flushCount, holdMs) as read
+  // at the FIRST frame of state 5. That is the snapshot the arrival.* measures use. When a tunnel hold was armed, the hold (state 4) has ended
+  // by then: holdMs is set, the deadline flush has run or not, and pendingCount is final. That is NOT true of every arrival: a sealed-interior
+  // arrival (begin(..., hold=false)) has no hold, so holdMs stays null and ring blocks can still drain after state 5. `arrivalAtSettled` is
+  // the same object read at the settled sample: compare the two to see whether anything moved after the fade. Both null on a build without
+  // window.__ac.arrival (or a run that missed that sample).
+  arrival: contentWin?.atState5?.arrival ?? null,
+  arrivalAtSettled: contentWin?.settled?.arrival ?? null,
   // How long past the fixed post-login wait the run waited for the settled content sample (0 = it was already there).
   settledWaitMs,
 };
