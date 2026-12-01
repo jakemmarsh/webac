@@ -186,32 +186,15 @@ describe('persistence', () => {
   });
 });
 
-describe('Phase 0 URL gate on a stored preset (F7)', () => {
-  const seeded = () => {
-    const s = new MemStorage();
-    s.m.set(GFX_STORAGE_KEY, JSON.stringify({ chosen: 'high', overrides: { ao: false } }));
-    return s;
-  };
-  it('ignores a stored non-classic preset when the URL has no gfx parameter, and leaves storage alone', () => {
-    const s = seeded();
-    const raw = s.getItem(GFX_STORAGE_KEY);
-    for (const url of ['https://dw.example/play', null]) {
+describe('URL gate lifted (owner sign-off 2026-12-01)', () => {
+  it('applies a stored preset with or without a gfx parameter', () => {
+    for (const url of ['https://dw.example/play', GFX_URL, null]) {
+      const s = new MemStorage();
+      s.m.set(GFX_STORAGE_KEY, JSON.stringify({ chosen: 'high', overrides: { ao: false } }));
       const c = createGfxSettings({ storage: s, url });
-      expect(c.get()).toEqual({ chosen: 'classic', active: 'classic', effects: NO_EFFECTS });
+      expect(c.get().chosen).toBe('high');
+      expect(c.get().effects.ao).toBe(false);
     }
-    expect(s.writes).toBe(0);
-    expect(s.getItem(GFX_STORAGE_KEY)).toBe(raw);
-  });
-  it('applies it when the URL has the parameter', () => {
-    const c = createGfxSettings({ storage: seeded(), url: GFX_URL });
-    expect(c.get().chosen).toBe('high');
-    expect(c.get().effects.ao).toBe(false);
-  });
-  it('keeps the stored values when a closed-gate page writes only the other half', () => {
-    const s = seeded();
-    const c = createGfxSettings({ storage: s, url: 'https://dw.example/play' });
-    c.setEffects({ bloom: false });
-    expect(stored(s)).toEqual({ chosen: 'high', overrides: { ao: false, bloom: false } });
   });
 });
 
@@ -272,23 +255,17 @@ describe('subscribe', () => {
   });
 });
 
-describe('gfxUiEnabled (Phase 0 URL gate)', () => {
-  it('needs a gfx query parameter', () => {
-    expect(gfxUiEnabled('https://dw.example/play?gfx')).toBe(true);
-    expect(gfxUiEnabled('https://dw.example/play?a=1&gfx=1')).toBe(true);
-    expect(gfxUiEnabled('https://dw.example/play')).toBe(false);
-    expect(gfxUiEnabled('https://dw.example/play?gfxx=1#gfx')).toBe(false);
-    expect(gfxUiEnabled(null)).toBe(false);
-    expect(gfxUiEnabled(undefined)).toBe(false);
-    expect(gfxUiEnabled('')).toBe(false);
+describe('gfxUiEnabled (gate lifted)', () => {
+  it('is open for every page', () => {
+    for (const u of ['https://dw.example/play?gfx', 'https://dw.example/play', null, undefined, '']) expect(gfxUiEnabled(u)).toBe(true);
   });
 });
 
 describe('Options row', () => {
   const URL_ON = 'https://dw.example/play?gfx';
-  it('is hidden without the URL parameter', () => {
+  it('shows without the URL parameter now the gate is lifted', () => {
     const c = createGfxSettings({ storage: new MemStorage() });
-    expect(gfxRowModel(c, { url: 'https://dw.example/play', software: false })).toBeNull();
+    expect(gfxRowModel(c, { url: 'https://dw.example/play', software: false })!.label).toBe('Enhanced Graphics');
   });
   it('shows the chosen preset and writes only through the controller', () => {
     const c = createGfxSettings({ storage: new MemStorage() });
@@ -309,7 +286,7 @@ describe('Options row', () => {
     expect(m.disabledReason).toBe(GFX_SOFTWARE_REASON);
     expect(m.current).toBe('Classic');
   });
-  it('builds into the host: hidden adds nothing, shown adds one row, a pick repaints', async () => {
+  it('builds into the host: one row, a pick repaints', async () => {
     const win = await loadDomWindow({ innerWidth: 800, innerHeight: 600 });
     const doc = win.document as Document;
     const calls: Array<{ label: string; current: string; options?: string[]; pick?: (v: string) => void }> = [];
@@ -320,8 +297,6 @@ describe('Options row', () => {
     };
     const c = createGfxSettings({ storage: new MemStorage() });
     const box = doc.createElement('div');
-    expect(addGfxOptionsRow(host, box, c, { url: 'https://x/play', software: false })).toBe(false);
-    expect(calls).toHaveLength(0);
     expect(addGfxOptionsRow(host, box, c, { url: URL_ON, software: false })).toBe(true);
     expect(calls).toHaveLength(1);
     calls[0].pick!('High');

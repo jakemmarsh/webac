@@ -35,7 +35,7 @@ export interface GfxSettingsDeps {
   storage?: Storage | null;
   /** True when the browser renders in software. Read on every call. Default: never. */
   isSoftware?: () => boolean;
-  /** The page URL for the Phase 0 gate (gfxUiEnabled). Default: location.href. Read once, at creation. */
+  /** The page URL for the URL gate (gfxUiEnabled; lifted, so currently unused). Default: location.href. Read once, at creation. */
   url?: string | URL | null;
 }
 
@@ -79,7 +79,8 @@ export function createGfxSettings(deps: GfxSettingsDeps = {}): GfxController {
   // change never leaks into a later persisted write of the other half.
   let savedChosen: GfxPreset = stored.chosen;
   let savedOverrides: Partial<GfxEffects> = { ...stored.overrides };
-  // Phase 0 gate: without the URL parameter a stored preset is not applied (storage itself stays as it is).
+  // URL gate (lifted 2026-12-01): when GFX_PHASE0_URL_GATE is true and the page has no `gfx` parameter, a
+  // stored preset is not applied (storage itself stays as it is).
   const gateOpen = gfxUiEnabled(deps.url === undefined ? defaultUrl() : deps.url);
   let chosen: GfxPreset = gateOpen ? stored.chosen : 'classic';
   let active: GfxPreset = chosen;
@@ -126,7 +127,7 @@ export function createGfxSettings(deps: GfxSettingsDeps = {}): GfxController {
       });
       if (opts?.persist !== false) {
         // Saved side plus this call's clean patch only: never the live overrides, which may hold
-        // earlier persist:false values (or start empty behind the Phase 0 URL gate).
+        // earlier persist:false values (or start empty behind the URL gate, if it is ever turned back on).
         const saved = { ...savedOverrides };
         for (const k of EFFECT_KEYS) { const v = patch[k]; if (typeof v === 'boolean') saved[k] = v; }
         savedOverrides = saved;
@@ -154,11 +155,11 @@ function defaultUrl(): string | null {
 }
 
 /**
- * THE Phase 0 gate, in one place. While true, Enhanced Graphics exists only on a page whose URL carries a
- * `gfx` query parameter: the Options row is hidden without it, and a stored non-classic preset is not applied
- * (so a player who once used ?gfx keeps no invisible pipeline). Phase 1 flips this to false to remove the gate.
+ * THE URL gate, in one place. LIFTED (false) on 2026-12-01 after the owner signed off the Wave B look: the
+ * Options row shows and a stored preset applies on every page. Set it back to true to hide Enhanced Graphics
+ * except on pages whose URL carries a `gfx` query parameter (a stored non-classic preset is then not applied).
  */
-export const GFX_PHASE0_URL_GATE = true;
+export const GFX_PHASE0_URL_GATE = false; // lifted 2026-12-01 after the owner's Wave B look sign-off
 
 /** Whether the gate is open for this URL (always, once GFX_PHASE0_URL_GATE is false). */
 export function gfxUiEnabled(url: string | URL | null | undefined): boolean {

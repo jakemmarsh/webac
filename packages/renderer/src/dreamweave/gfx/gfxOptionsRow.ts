@@ -2,8 +2,8 @@
  * Enhanced Graphics: the Options row. GameUI calls `addGfxOptionsRow` from one guarded hook in its Graphics
  * Options section; the row reads and writes only through the GfxController.
  *
- * Phase 0 gate: no effect is drawn yet, so the row is hidden unless the page URL has a `gfx` query parameter
- * (gfxUiEnabled). Per-effect toggles are not in the UI; `setEffects` stays API-only.
+ * The row shows on every page now the URL gate is lifted (gfxUiEnabled). Per-effect toggles are not in the UI;
+ * `setEffects` stays API-only.
  */
 import type { GfxController, GfxPreset } from './contract.js';
 import { GFX_SOFTWARE_REASON, gfxUiEnabled } from './GfxSettings.js';
@@ -27,7 +27,7 @@ export interface GfxRowModel {
   select: (choice: string) => void;
 }
 
-/** The row's content for the current controller state, or null when the row is hidden by the URL gate. */
+/** The row's content for the current controller state, or null when the row is hidden by the URL gate (lifted: never). */
 export function gfxRowModel(controller: GfxController, opts: { url: string | URL | null | undefined; software: boolean }): GfxRowModel | null {
   if (!gfxUiEnabled(opts.url)) return null;
   const labels = LABEL_ORDER.map((p) => GFX_PRESET_LABELS[p]);

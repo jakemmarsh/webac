@@ -29976,7 +29976,7 @@ export class GameUI {
         configString('speed'), configString('detail'), (v) => {
           this.optionsSettings.adaptiveDegradeBias = q(v); this.saveOptionsSettings(); this.applyDegradePrefs();
         }, 'adaptiveDegradeBias');
-      // DreamWeave Enhanced Graphics: not a retail row (hidden unless the URL has ?gfx; dreamweave/gfx/gfxOptionsRow.ts).
+      // DreamWeave Enhanced Graphics: not a retail row (dreamweave/gfx/gfxOptionsRow.ts).
       if (isDreamWeave() && this.gfxController) {
         addGfxOptionsRow({ addDropdownRow: (c, l, cur, o, f) => this.addDropdownRow(c, l, cur, o, f), rerender: () => this.renderOptionsPanel() },
           content, this.gfxController, { url: typeof location === 'undefined' ? null : location.href, software: this.gfxSoftware() });
