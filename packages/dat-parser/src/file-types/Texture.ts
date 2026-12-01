@@ -75,6 +75,21 @@ export class Texture {
     const w = this.width;
     const h = this.height;
     const pixelCount = w * h;
+
+    if (this.length !== 0) {
+      // DXT decoders allocate and return the w*h*4 RGBA buffer themselves; hand it back directly.
+      switch (this.format) {
+        case SurfacePixelFormat.PFID_DXT1:
+          return { width: w, height: h, data: DxtUtil.decompressDxt1(this.sourceData, w, h) };
+        case SurfacePixelFormat.PFID_DXT3:
+          return { width: w, height: h, data: DxtUtil.decompressDxt3(this.sourceData, w, h) };
+        case SurfacePixelFormat.PFID_DXT5:
+          return { width: w, height: h, data: DxtUtil.decompressDxt5(this.sourceData, w, h) };
+        default:
+          break;
+      }
+    }
+
     const data = new Uint8Array(pixelCount * 4);
 
     if (this.length === 0) {
@@ -82,24 +97,6 @@ export class Texture {
     }
 
     switch (this.format) {
-      case SurfacePixelFormat.PFID_DXT1: {
-        const decompressed = DxtUtil.decompressDxt1(this.sourceData, w, h);
-        data.set(decompressed);
-        break;
-      }
-
-      case SurfacePixelFormat.PFID_DXT3: {
-        const decompressed = DxtUtil.decompressDxt3(this.sourceData, w, h);
-        data.set(decompressed);
-        break;
-      }
-
-      case SurfacePixelFormat.PFID_DXT5: {
-        const decompressed = DxtUtil.decompressDxt5(this.sourceData, w, h);
-        data.set(decompressed);
-        break;
-      }
-
       case SurfacePixelFormat.PFID_A8R8G8B8: {
         // ARGB → RGBA
         const src = this.sourceData;
