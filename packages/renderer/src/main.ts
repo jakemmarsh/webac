@@ -22295,7 +22295,9 @@ async function main() {
       let sceneObjects = 0;
       sceneManager.scene.traverse(() => { sceneObjects++; });
       const info = sceneManager.renderer?.info;
+      const lbCensus = landblockObjects.census();
       return {
+        shownBlocks: lbCensus.shownBlocks, shownModels: lbCensus.shownModels,
         sceneChildren: sceneManager.scene.children.length, sceneObjects,
         serverObjects: serverObjectManager?.objectCount ?? null, landblockModelsPlaced: landblockObjects.totalModelsPlaced,
         textures: info?.memory.textures ?? null, geometries: info?.memory.geometries ?? null, programs: info?.programs?.length ?? null,

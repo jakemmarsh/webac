@@ -630,6 +630,15 @@ export const CONTENT_SIZE_JS = `(() => { try { const a = window.__ac; if (!a) re
 /** Page expression: window.__ac.firstDrawUploads copied out, or null. */
 export const FIRST_DRAW_UPLOADS_JS = `(() => { const u = window.__ac && window.__ac.firstDrawUploads; return u ? { totals: { ...u.totals }, frames: u.frames.map((f) => ({ ...f })) } : null; })()`;
 /**
+ * How long after state 0 begins the 'settled' content sample is taken, ms. Fixed (not "when quiet"), so both sides of a comparison
+ * sample the same moment. 3 s is chosen to sit past the tail of the server's object arrival after the tunnel and inside
+ * perf-login-hitch's 8 s post-login wait [?: the A/A run is what confirms serverObjects@settled is flat run to run].
+ */
+export const SETTLED_OFFSET_MS = 3000;
+/** How long perf-login-hitch waits at most, past its fixed post-login wait, for the settled sample to fire (it waits only when the sample is missing). */
+export const SETTLED_WAIT_MS = 8000;
+
+/**
  * Init script: samples window.__ac.contentSize (a full scene walk) into window.__cs as { t, st, which, readStart, readMs, size }:
  *  - 'state4-first': the first frame of each portal state 4 (TunnelContinue: covered, the warm's window);
  *  - 'state0-second': the SECOND frame of state 0 after a tunnel. State 5 is still covered but already draws the world, state 6
@@ -637,27 +646,34 @@ export const FIRST_DRAW_UPLOADS_JS = `(() => { const u = window.__ac && window._
  *    ahead, so the walk waits until state 0 has started and runs on its second frame, never on the world's first plain frame.
  *    That frame is visible and pays the walk: each sample keeps readStart / readMs (page clock), the tools flag a long frame that
  *    overlaps a read (`contentRead`), and perf-login-hitch also reports worstVisibleLoafMsExcludingReadFrames.
+ *  - 'state5-first' (the arrival gate): the first frame of state 5 (the fade-out, the first state that draws the world), with the
+ *    warm-up's phase name at that moment (`warmPhase`). The frame is covered (the tunnel is still on screen) and pays the walk.
+ *  - 'settled' (the arrival gate): the first frame at least SETTLED_OFFSET_MS after state 0 began. A tunnel that runs longer or shorter
+ *    changes how many server objects have arrived by state 0; a fixed offset after it compares like with like.
  */
 export const CONTENT_SIZE_RECORDER_JS = `(() => {
   if (window.__csRec) return; window.__csRec = true; window.__cs = window.__cs || [];
-  let prev = null; let zeroFrames = -1;
+  let prev = null; let zeroFrames = -1; let state0At = -1; let settledDone = false;
   const sample = (t, st, which) => {
-    const a = window.__ac; const r0 = performance.now(); let size = null;
+    const a = window.__ac; const r0 = performance.now(); let size = null; let warmPhase = null;
     try { const c = a && a.contentSize; size = c ? { ...c } : null; } catch (e) { size = null; }
-    window.__cs.push({ t, st, which, readStart: r0, readMs: performance.now() - r0, size });
+    try { const w = a && a.rendererWarmup; warmPhase = w && typeof w.phaseName === 'string' ? w.phaseName : null; } catch (e) { warmPhase = null; }
+    window.__cs.push({ t, st, which, readStart: r0, readMs: performance.now() - r0, size, warmPhase });
   };
   requestAnimationFrame(function tick(t) {
     const a = window.__ac; const ui = a && a.gameUI; const st = ui ? ui.portalSpaceState : null;
     if (st === 4 && prev !== 4) sample(t, 4, 'state4-first');
-    if (st === 0 && prev !== null && prev !== 0) zeroFrames = 0;
+    if (st === 5 && prev !== 5) sample(t, 5, 'state5-first');
+    if (st === 0 && prev !== null && prev !== 0) { zeroFrames = 0; state0At = t; settledDone = false; }
     if (st === 0 && zeroFrames >= 0 && ++zeroFrames === 2) { sample(t, 0, 'state0-second'); zeroFrames = -1; }
-    if (st !== 0) zeroFrames = -1;
+    if (st === 0 && state0At >= 0 && !settledDone && t - state0At >= ${SETTLED_OFFSET_MS}) { settledDone = true; sample(t, 0, 'settled'); }
+    if (st !== 0) { zeroFrames = -1; state0At = -1; }
     prev = st; requestAnimationFrame(tick);
   });
 })()`;
 
 export type ContentSize = Record<string, number | null>;
-export interface ContentSizeSample { t: number; st: number; which?: string; readStart?: number; readMs?: number; size: ContentSize | null }
+export interface ContentSizeSample { t: number; st: number; which?: string; readStart?: number; readMs?: number; size: ContentSize | null; /** RendererWarmup.phaseName when sampled (state5-first / settled samples; absent on older files). */ warmPhase?: string | null }
 
 /** The warm-up timeline record (packages/renderer/src/scene/WarmupTimeline.ts TimelineRecord), as the tools read it. */
 export interface WarmTimelineRecord {
@@ -684,12 +700,16 @@ export function timelineDropped(dump: WarmTimelineDump | null): number | null {
 }
 
 /** Content-size samples in a window: the first state-4 sample, and the first state-0 sample at or after it (never an earlier tunnel's). */
-export function contentSizeInWindow(samples: ContentSizeSample[] | null, start: number, end: number): { atState4: ContentSizeSample | null; atState0: ContentSizeSample | null } | null {
+export function contentSizeInWindow(samples: ContentSizeSample[] | null, start: number, end: number): { atState4: ContentSizeSample | null; atState0: ContentSizeSample | null; atState5: ContentSizeSample | null; settled: ContentSizeSample | null } | null {
   if (!samples) return null;
   const inWin = samples.filter((s) => s.t >= start && s.t <= end).sort((a, b) => a.t - b.t);
   const atState4 = inWin.find((s) => s.st === 4) ?? null;
-  const atState0 = inWin.find((s) => s.st === 0 && (!atState4 || s.t >= atState4.t)) ?? null;
-  return { atState4, atState0 };
+  const after4 = (s: ContentSizeSample) => !atState4 || s.t >= atState4.t;
+  // The 'settled' sample is also state 0, but it is its own row: atState0 stays the second frame of state 0, as before.
+  const atState0 = inWin.find((s) => s.st === 0 && s.which !== 'settled' && after4(s)) ?? null;
+  const atState5 = inWin.find((s) => s.st === 5 && after4(s)) ?? null;
+  const settled = inWin.find((s) => s.which === 'settled' && after4(s)) ?? null;
+  return { atState4, atState0, atState5, settled };
 }
 
 /** Whether [start, end] overlaps any sample's read (readStart .. readStart + readMs); samples without a read time never overlap. */
@@ -796,20 +816,45 @@ export type RunMeasures = Record<string, number | null>;
 
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
+/** Content rows only the arrival gate reads: what is SHOWN at state 5's first frame, and everything at the settled sample. `prefix` is '' or '<stop>.'. */
+function arrivalContentRows(prefix: string, at5: ContentSize | null, settled: ContentSize | null): RunMeasures {
+  const out: RunMeasures = {};
+  for (const k of ['shownBlocks', 'shownModels', 'serverObjects']) out[`content.${prefix}${k}@state5`] = num(at5?.[k]);
+  for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced', 'shownBlocks', 'shownModels']) out[`content.${prefix}${k}@settled`] = num(settled?.[k]);
+  return out;
+}
+
+/** The `arrival.*` measures PR 3's controller will report; null on a build (and on a result file) that has none. */
+export const ARRIVAL_FIELDS = ['holdMs', 'syncBlocks', 'flushBlocks', 'flushed'] as const;
+
+/** state3Ms, tunnelTotalMs (state 3 + state 4), warm.activeAtState5 (1 when the warm-up's phase was not 'idle' at state 5's first frame), arrival.*. */
+function arrivalTunnelMeasures(prefix: string, state3Ms: number | null, state4Ms: number | null, warmPhaseAt5: string | null, arrival: unknown): RunMeasures {
+  const out: RunMeasures = {};
+  out[`${prefix}state3Ms`] = state3Ms;
+  out[`${prefix}tunnelTotalMs`] = state3Ms !== null && state4Ms !== null ? state3Ms + state4Ms : null;
+  out[`${prefix}warm.activeAtState5`] = warmPhaseAt5 === null ? null : warmPhaseAt5 === 'idle' ? 0 : 1;
+  const a = (arrival && typeof arrival === 'object' ? arrival : {}) as Record<string, unknown>;
+  for (const k of ARRIVAL_FIELDS) out[`${prefix}arrival.${k}`] = typeof a[k] === 'boolean' ? (a[k] ? 1 : 0) : num(a[k]);
+  return out;
+}
+
 /** Measures from a login-hitch JSON (tools/perf-login-hitch.ts). */
 export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
   const out: RunMeasures = {};
-  const cs = j.contentSize as { atState4?: { size?: ContentSize | null } | null; atState0?: { size?: ContentSize | null } | null } | null | undefined;
+  const cs = j.contentSize as { atState4?: { size?: ContentSize | null } | null; atState0?: { size?: ContentSize | null } | null; atState5?: { size?: ContentSize | null; warmPhase?: string | null } | null; settled?: { size?: ContentSize | null } | null } | null | undefined;
   const at0 = cs?.atState0?.size ?? null, at4 = cs?.atState4?.size ?? null;
   for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced']) out[`content.${k}@state0`] = num(at0?.[k]);
   for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced']) out[`content.${k}@state4`] = num(at4?.[k]);
+  Object.assign(out, arrivalContentRows('', cs?.atState5?.size ?? null, cs?.settled?.size ?? null));
   const ws = (j.warmTimelineSummary ?? null) as WarmTimelineSummary | null;
   const scene = ws?.firstWarmStart?.scene;
   out['content.warmStart.drawables'] = scene ? scene.drawables : null;
   out['content.warmStart.materials'] = scene ? scene.materials : null;
   out['content.warmStart.textures'] = scene ? scene.textures : null;
   for (const k of ['textures', 'geometries', 'programs']) out[`outcome.${k}@state0`] = num(at0?.[k]);
-  out.state4Ms = firstStateDurationMs((j.stateSequence ?? []) as Array<{ t: number; st: unknown }>, 4);
+  const seq = (j.stateSequence ?? []) as Array<{ t: number; st: unknown }>;
+  out.state4Ms = firstStateDurationMs(seq, 4);
+  Object.assign(out, arrivalTunnelMeasures('', firstStateDurationMs(seq, 3), out.state4Ms, cs?.atState5 ? (cs.atState5.warmPhase ?? null) : null, j.arrival));
   out.worstLoafMs = num(j.worstLoafMs);
   out.worstRafMs = num(j.worstRafMs);
   const split = (j.coverSplit as { loaf?: Record<string, { n?: number; worstMs?: number }> } | undefined)?.loaf;
@@ -845,7 +890,7 @@ export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
  */
 export function hitchArriveMeasures(j: Record<string, unknown>): RunMeasures {
   const out: RunMeasures = {};
-  const arrive = (j.arrive ?? []) as Array<{ stop: string; stateDurationsMs?: Record<string, number>; contentSize?: { atState4?: { size?: ContentSize | null } | null; atState0?: { size?: ContentSize | null } | null; after?: ContentSize | null }; warmTimelineSummary?: WarmTimelineSummary | null; firstDrawUploads?: FirstDrawWindow | null; longFramesOverlappingContentRead?: number | null }>;
+  const arrive = (j.arrive ?? []) as Array<{ stop: string; stateDurationsMs?: Record<string, number>; contentSize?: { atState4?: { size?: ContentSize | null } | null; atState0?: { size?: ContentSize | null } | null; atState5?: { size?: ContentSize | null; warmPhase?: string | null } | null; settled?: { size?: ContentSize | null } | null; after?: ContentSize | null }; arrival?: unknown; warmTimelineSummary?: WarmTimelineSummary | null; firstDrawUploads?: FirstDrawWindow | null; longFramesOverlappingContentRead?: number | null }>;
   const seen = new Map<string, number>();
   for (const a of arrive) {
     const n = seen.get(a.stop) ?? 0; seen.set(a.stop, n + 1);
@@ -857,6 +902,8 @@ export function hitchArriveMeasures(j: Record<string, unknown>): RunMeasures {
     const size = at0 ?? a.contentSize?.after ?? null;
     for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced']) out[`content.${key}.${k}@${src}`] = num(size?.[k]);
     out[`${key}.state4Ms`] = num(a.stateDurationsMs?.['4']);
+    Object.assign(out, arrivalContentRows(`${key}.`, a.contentSize?.atState5?.size ?? null, a.contentSize?.settled?.size ?? null));
+    Object.assign(out, arrivalTunnelMeasures(`${key}.`, num(a.stateDurationsMs?.['3']), num(a.stateDurationsMs?.['4']), a.contentSize?.atState5 ? (a.contentSize.atState5.warmPhase ?? null) : null, a.arrival));
     const ws = a.warmTimelineSummary ?? null;
     out[`${key}.warm.coveredMs`] = ws ? ws.coveredMs : null;
     out[`${key}.warm.coveredUnattributedMs`] = ws ? ws.coveredUnattributedMs : null;
@@ -890,6 +937,17 @@ export function median(xs: number[]): number | null {
 export type MeasureKind = 'content' | 'outcome' | 'cost';
 export const measureKind = (k: string): MeasureKind => (k.startsWith('content.') ? 'content' : k.startsWith('outcome.') ? 'outcome' : 'cost');
 
+/** `default`: the state-4 rows gate (unchanged). `arrival`: the state-5 shown rows and the settled rows gate; every other content row is reported as an outcome. */
+export type CompareGate = 'default' | 'arrival';
+/** The content rows the arrival gate looks at: what is shown at state 5's first frame, and every row of the settled sample. */
+export const ARRIVAL_GATE_ROW = /^content\.(?:.+\.)?(?:(?:shownBlocks|shownModels)@state5|[A-Za-z]+@settled)$/;
+/** The arrival rows that must be measured on both sides in every run (else not comparable). */
+const ARRIVAL_REQUIRED = ['shownBlocks@state5', 'shownModels@state5', 'serverObjects@settled', 'sceneObjects@settled', 'landblockModelsPlaced@settled'] as const;
+const requiredArrivalOf = (k: string): string | null => {
+  const m = /^content\.(?:.+\.)?([A-Za-z]+@(?:state5|settled))$/.exec(k);
+  return m && (ARRIVAL_REQUIRED as readonly string[]).includes(m[1]) ? m[1] : null;
+};
+
 export interface CompareRow {
   measure: string; kind: MeasureKind; a: number | null; b: number | null; aValues: number[]; bValues: number[]; delta: number | null; relDelta: number | null;
   /** Content rows: (max - min) / max over EVERY run of both sides, and whether a run lacks it. */
@@ -908,8 +966,28 @@ export function worstVisibleExcludingReads(rows: Array<{ dur: number; shows: { b
 
 /** Content rows a build can lack by design (the warm-start scene comes from the warm-up timeline, absent on a build without it). */
 export const EXCLUDABLE_CONTENT = /^content\.(?:.+\.)?warmStart\./;
+/**
+ * The server-message drain AFTER startGame, over long frames (tools/hitch-causes.ts, perf-login-hitch files). Frames are walked in start
+ * order: in the frame that holds startGame, onSessionEvent minus startGame (startGame is nested in it); in every LATER frame, the whole
+ * onSessionEvent (the queued drain carrying on). `unknown` is set when an onSessionEvent frame comes before any startGame frame: its
+ * share cannot be placed, so the row prints `?`. An estimate: each input is the top-14 inclusive entry of its frame.
+ */
+export function afterStartGame(frames: Array<{ start: number; onSessionEventMs: number; startGameMs: number }>): { sum: number; worst: number; unknown: boolean } {
+  let seen = false, sum = 0, worst = 0, unknown = false;
+  for (const f of [...frames].sort((a, b) => a.start - b.start)) {
+    let ms = 0;
+    if (f.startGameMs > 0) { seen = true; ms = f.onSessionEventMs >= f.startGameMs ? f.onSessionEventMs - f.startGameMs : 0; }
+    else if (f.onSessionEventMs > 0) { if (seen) ms = f.onSessionEventMs; else unknown = true; }
+    sum += ms; worst = Math.max(worst, ms);
+  }
+  return { sum, worst, unknown };
+}
+
 /** A content difference smaller than this many objects is snapshot noise (one object spawning a frame earlier), never a difference. */
 export const CONTENT_ABS_FLOOR = 5;
+/** A block COUNT is not snapshot noise: one block short of the 9-block ring is a real difference, so the shown-block rows use a floor of 1. */
+export const BLOCK_COUNT_ABS_FLOOR = 1;
+export const absFloorOf = (measure: string): number => (/shownBlocks@(?:state5|settled)$/.test(measure) ? BLOCK_COUNT_ABS_FLOOR : CONTENT_ABS_FLOOR);
 
 /** The content-size rows the gate always needs, on both sides in every run: these three at state 4 (login-hitch, or per hitch stop). */
 export const REQUIRED_CONTENT = ['serverObjects', 'sceneObjects', 'landblockModelsPlaced'] as const;
@@ -931,18 +1009,25 @@ const requiredContentOf = (k: string): string | null => {
  * The state-4 contentSize rows (serverObjects, sceneObjects, landblockModelsPlaced) are never excluded: each must be measured on
  * both sides in every run, or the comparison is not comparable. Unequal run counts are a warning.
  */
-export function compareRuns(a: RunMeasures[], b: RunMeasures[], contentTolerance = 0.10, names: [string, string] = ['A', 'B']): CompareResult {
+export function compareRuns(a: RunMeasures[], b: RunMeasures[], contentTolerance = 0.10, names: [string, string] = ['A', 'B'], gate: CompareGate = 'default'): CompareResult {
+  // The state-5 / settled rows are measured on every result file now, but the default gate must stay exactly as it was: there they are only reported.
+  const kindOf = (k: string): MeasureKind => {
+    const kind = measureKind(k);
+    if (kind !== 'content') return kind;
+    if (gate === 'arrival') return ARRIVAL_GATE_ROW.test(k) ? 'content' : 'outcome';
+    return /@(?:state5|settled)$/.test(k) ? 'outcome' : 'content';
+  };
   const keys: string[] = [];
   for (const m of [...a, ...b]) for (const k of Object.keys(m)) if (!keys.includes(k)) keys.push(k);
   const order: MeasureKind[] = ['content', 'outcome', 'cost'];
-  const ordered = order.flatMap((kind) => keys.filter((k) => measureKind(k) === kind));
+  const ordered = order.flatMap((kind) => keys.filter((k) => kindOf(k) === kind));
   const vals = (runs: RunMeasures[], k: string) => runs.map((r) => r[k]).filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
   const rows: CompareRow[] = ordered.map((k) => {
     const av = vals(a, k), bv = vals(b, k);
     const ma = median(av), mb = median(bv);
     const delta = ma !== null && mb !== null ? ma - mb : null;
     const big = ma !== null && mb !== null ? Math.max(Math.abs(ma), Math.abs(mb)) : 0;
-    const row: CompareRow = { measure: k, kind: measureKind(k), a: ma, b: mb, aValues: av, bValues: bv, delta, relDelta: delta === null ? null : big === 0 ? 0 : delta / big };
+    const row: CompareRow = { measure: k, kind: kindOf(k), a: ma, b: mb, aValues: av, bValues: bv, delta, relDelta: delta === null ? null : big === 0 ? 0 : delta / big };
     if (row.kind === 'content') {
       const all = [...av, ...bv];
       row.missing = all.length > 0 && all.length < a.length + b.length;
@@ -961,14 +1046,17 @@ export function compareRuns(a: RunMeasures[], b: RunMeasures[], contentTolerance
   for (const r of rows) {
     if (r.kind !== 'content' || r.spread === null) continue;
     if (r.excludedBy) { excluded.push(`${r.measure}: not measured by ${r.excludedBy} (excluded from the content gate)`); continue; }
-    if (r.missing || ((r.spread ?? 0) > contentTolerance && Math.max(...r.aValues, ...r.bValues) - Math.min(...r.aValues, ...r.bValues) >= CONTENT_ABS_FLOOR)) problemRows.push(r.measure);
+    if (r.missing || ((r.spread ?? 0) > contentTolerance && Math.max(...r.aValues, ...r.bValues) - Math.min(...r.aValues, ...r.bValues) >= absFloorOf(r.measure))) problemRows.push(r.measure);
     if (r.missing) problems.push(`${r.measure} measured in ${r.aValues.length}/${a.length} vs ${r.bValues.length}/${b.length} runs`);
-    else if ((r.spread ?? 0) > contentTolerance && Math.max(...r.aValues, ...r.bValues) - Math.min(...r.aValues, ...r.bValues) >= CONTENT_ABS_FLOOR) problems.push(`${r.measure} ranges ${Math.min(...r.aValues, ...r.bValues)}..${Math.max(...r.aValues, ...r.bValues)} over all runs (${names[0]} [${r.aValues.join(' ')}], ${names[1]} [${r.bValues.join(' ')}])`);
+    else if ((r.spread ?? 0) > contentTolerance && Math.max(...r.aValues, ...r.bValues) - Math.min(...r.aValues, ...r.bValues) >= absFloorOf(r.measure)) problems.push(`${r.measure} ranges ${Math.min(...r.aValues, ...r.bValues)}..${Math.max(...r.aValues, ...r.bValues)} over all runs (${names[0]} [${r.aValues.join(' ')}], ${names[1]} [${r.bValues.join(' ')}])`);
   }
   const fullyMeasured = (k: string) => { const r = rows.find((x) => x.measure === k)!; return r.aValues.length === a.length && r.bValues.length === b.length; };
-  const missingRequired = REQUIRED_CONTENT.filter((n) => !rows.some((r) => requiredContentOf(r.measure) === n && fullyMeasured(r.measure)));
+  const missingRequired: string[] = gate === 'arrival'
+    ? ARRIVAL_REQUIRED.filter((n) => !rows.some((r) => requiredArrivalOf(r.measure) === n && fullyMeasured(r.measure)))
+    : REQUIRED_CONTENT.filter((n) => !rows.some((r) => requiredContentOf(r.measure) === n && fullyMeasured(r.measure)));
   let reason: string | null = null;
   if (a.length === 0 || b.length === 0) reason = `content differs, not comparable (no runs on ${a.length === 0 ? names[0] : names[1]})`;
+  else if (gate === 'arrival' && missingRequired.length) reason = `content differs, not comparable (arrival gate: ${missingRequired.join(', ')} not measured on both sides in every run: an older build, debug globals off, or a run that missed state 5 or the settled sample${problems.length ? `; ${problems.join('; ')}` : ''})`;
   else if (missingRequired.length) reason = `content differs, not comparable (contentSize ${missingRequired.map((n) => `${n}@state4`).join(', ')} not measured on both sides in every run: an older build, debug globals off, or a run that missed state 4${problems.length ? `; ${problems.join('; ')}` : ''})`;
   else if (problems.length) reason = `content differs, not comparable (${problems.join('; ')})`;
   const warnings: string[] = [];

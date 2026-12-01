@@ -23,7 +23,10 @@
  * Attribution = CPU-profile self / inclusive time inside each LoAF window (same method as
  * hitch-probe's attribute()).
  *
- * Usage: npx tsx tools/perf-login-hitch.ts [--gpu] [--throttle N] [--min-ms 50] [--tag name] [--restore-loc '<teleloc args>']
+ * Usage: npx tsx tools/perf-login-hitch.ts [--gpu] [--throttle N] [--min-ms 50] [--tag name] [--restore-loc '<teleloc args>'] [--param k=v ...]
+ * --param k=v (repeatable): appends k=v to the game URL (e.g. --param arrivalslice=1), for every tool that builds its URL with gameUrl.
+ * The result also carries contentSize.atState5 (state 5's first frame, with shownBlocks / shownModels) and contentSize.settled (SETTLED_OFFSET_MS
+ * after state 0): the rows `perf-compare --gate arrival` gates on.
  * --restore-loc (PERF.p1-warm-timeline): after the measurement, sends `@teleloc <args>` (the test account is an admin on the local
  * stack) and waits RESTORE_SETTLE_MS before closing, so the character logs out - and the NEXT run logs in - at the same spot, e.g.
  *   --restore-loc '0xA9B3001D [84 100.6 103] 0 0 0 1'
@@ -53,7 +56,7 @@ import { resolve } from 'node:path';
 import { PERF_CHARACTER, REPO, adminCommand, createCharacterIfNeeded, readStaff, gameUrl, importDreamWeaveFilesIfRequested, openSession, sessionArgs, waitForWorld, watchSessionEvents } from './lib/game-session.ts';
 import { PERF_ACCOUNT, accountOf, staffSetupProblem, staffUnknownLine } from './lib/account-lock.ts';
 import { profileArea } from './lib/profile-area.ts';
-import { FIRST_DRAW_UPLOADS_JS, INVALID_RUN_EXIT, RESTORE_SETTLE_MS, classifySession, measureWindowOf, loginHitchInitScript, restoreLocArg, WARM_TIMELINE_JS, contentSizeInWindow, firstStateStart, overlapsContentRead, worstVisibleExcludingReads, tagArg, timelineDropped, warmTimelineSummary, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
+import { FIRST_DRAW_UPLOADS_JS, INVALID_RUN_EXIT, RESTORE_SETTLE_MS, SETTLED_WAIT_MS, classifySession, measureWindowOf, loginHitchInitScript, restoreLocArg, WARM_TIMELINE_JS, contentSizeInWindow, firstStateStart, overlapsContentRead, worstVisibleExcludingReads, tagArg, timelineDropped, warmTimelineSummary, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
 import { PORTAL_TUNNEL_FRAMES_JS, STALL_PROBE_JS, assertLocalTarget, coverFields, coverSplit, coveredCadence, longFrameStates, chooseProfileClock, mapProfileSamples, normalizeTunnelFrames, profileTimeToPage, refuseAttach, stateRecordOf, tagLongFrame, tunnelCadence, type StateRecord } from './lib/perf-measure-lib.ts';
 
 const STARTED_AT = new Date().toISOString();
@@ -93,6 +96,17 @@ const navsAtStart = navs;
 // A fresh perf account has no character yet: create PERF_CHARACTER (that first run's numbers include the creation).
 const entered = await waitForWorld(page, { reloadEveryMs: 0, timeoutMs: 360_000, ...(ACCOUNT === PERF_ACCOUNT ? { onPoll: createCharacterIfNeeded(PERF_CHARACTER) } : {}) });
 await page.waitForTimeout(8000);
+// The 'settled' content sample (the arrival gate) is taken SETTLED_OFFSET_MS after state 0 begins. A run whose tunnel ended late in the
+// 8 s above would stop before it fires: wait for it, bounded, but only when the arrival reached state 4 or 5 and the sample is still missing
+// (a run that already has it, or never reached the arrival, waits no longer). The wait is recorded as settledWaitMs.
+let settledWaitMs = 0;
+const csHas = (which: string) => page.evaluate(`(window.__cs || []).some((s) => s.which === '${which}')`).catch(() => true) as Promise<boolean>;
+if (!(await csHas('settled')) && ((await csHas('state4-first')) || (await csHas('state5-first')))) {
+  for (; settledWaitMs < SETTLED_WAIT_MS; settledWaitMs += 250) {
+    if (await csHas('settled')) break;
+    await page.waitForTimeout(250);
+  }
+}
 if (THROTTLE > 1) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
 type PN = { id: number; children?: number[]; callFrame: { functionName: string; url: string; lineNumber: number } };
 await cdp.send('Performance.enable');
@@ -219,8 +233,12 @@ const out = {
   warmTimeline,
   warmTimelineRing: warmDump ? { committed: warmDump.committed, capacity: warmDump.capacity, faults: warmDump.faults, dropped: timelineDropped(warmDump) } : null,
   firstDrawUploads,
+  // The arrival controller's own report (PR 3 of the arrival world-load design fills it); null on every build before it.
+  arrival: null,
+  // How long past the fixed post-login wait the run waited for the settled content sample (0 = it was already there).
+  settledWaitMs,
 };
-console.log(JSON.stringify({ ...out, stateSequence: out.stateSequence.slice(0, 20), longLoaf: out.longLoaf.map((e) => ({ ...e, incl: e.incl.slice(0, 5) })), warmTimeline: out.warmTimeline ? `${out.warmTimeline.length} records` : null, contentSize: out.contentSize ? { atState4: out.contentSize.atState4, atState0: out.contentSize.atState0 } : null, firstDrawUploads: out.firstDrawUploads?.totals ?? null }, null, 1));
+console.log(JSON.stringify({ ...out, stateSequence: out.stateSequence.slice(0, 20), longLoaf: out.longLoaf.map((e) => ({ ...e, incl: e.incl.slice(0, 5) })), warmTimeline: out.warmTimeline ? `${out.warmTimeline.length} records` : null, contentSize: out.contentSize ? { atState4: out.contentSize.atState4, atState0: out.contentSize.atState0, atState5: out.contentSize.atState5, settled: out.contentSize.settled } : null, firstDrawUploads: out.firstDrawUploads?.totals ?? null }, null, 1));
 mkdirSync(resolve(REPO, 'verification/perf'), { recursive: true });
 const file = resolve(REPO, `verification/perf/login-hitch-${new Date().toISOString().replace(/[:.]/g, '-')}${TAG ? '-' + TAG : ''}.json`);
 writeFileSync(file, JSON.stringify(out, null, 1) + '\n');

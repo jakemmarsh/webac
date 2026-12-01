@@ -23,6 +23,8 @@
  *   AC_AUTOENTER  'false' → land on character select instead of the world
  *   AC_GPU        '1' → launch on the real GPU instead of SwiftShader (--gpu)
  *   AC_ATTACH     CDP endpoint to attach to instead of launching (--attach)
+ *   --param k=v   (repeatable, argv) extra URL param on every gameUrl, e.g. `--param arrivalslice=1`: a query cannot ride on AC_BASE
+ *                 because gameUrl appends `?ace&...` after it. account / password / bridge / ace / autoenter are refused.
  *   AC_DW_FILES_DIR  (DreamWeave edition only, opt-in) a directory holding the operator's OWN local game files; when set, enterWorld /
  *                 enterCharSelect feed them to the first-run screen's file input (importDreamWeaveFilesIfRequested). Unset = nothing changes.
  *   AC_DW_IMPORT_TIMEOUT_MS  how long that import may take (default 1800000 = 30 min; the files are about 1.3 GB)
@@ -182,6 +184,36 @@ export interface UrlOptions {
   platform?: NodeJS.Platform;
   /** 'perf' = the perf / measurement tools' own default account (PERF_ACCOUNT) when AC_ACCOUNT is unset. */
   role?: AccountRole;
+  /** Extra URL params (`--param k=v`). Default: the repeatable `--param k=v` flags of process.argv (paramArgs). */
+  params?: Array<[string, string]>;
+}
+
+/** paramArgs for the tools: a bad `--param` prints one line and exits 2, the tools' usage convention. */
+function paramArgsOrExit(): Array<[string, string]> {
+  try { return paramArgs(); } catch (e) { console.error(`[game-session] ${(e as Error).message}`); return process.exit(2); }
+}
+
+/** Params `--param` may not set: they pick the server, the account and the page, and the account lock keys on them. */
+const PROTECTED_PARAMS = new Set(['ace', 'bridge', 'account', 'password', 'autoenter']);
+
+/**
+ * Repeatable `--param k=v` flags from argv, as [key, value] pairs, in order. A flag with no `=`, an empty or unsafe key
+ * (letters, digits, `_`, `.`, `-` only), or a protected key throws: a mistyped param must not silently measure the wrong URL.
+ */
+export function paramArgs(argv: string[] = process.argv.slice(2)): Array<[string, string]> {
+  const out: Array<[string, string]> = [];
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] !== '--param') continue;
+    const raw = argv[i + 1];
+    const eq = raw === undefined ? -1 : raw.indexOf('=');
+    if (raw === undefined || eq < 1) throw new Error(`--param needs k=v (got ${raw === undefined ? 'nothing' : JSON.stringify(raw)})`);
+    const k = raw.slice(0, eq), v = raw.slice(eq + 1);
+    if (!/^[A-Za-z0-9_.-]+$/.test(k)) throw new Error(`--param key must be letters, digits, _ . - only (got ${JSON.stringify(k)})`);
+    if (PROTECTED_PARAMS.has(k.toLowerCase())) throw new Error(`--param ${k} is not allowed: ${[...PROTECTED_PARAMS].join(', ')} are set by the tool (use AC_ACCOUNT / AC_BRIDGE / AC_URL)`);
+    out.push([k, v]);
+    i++;
+  }
+  return out;
 }
 
 /**
@@ -203,6 +235,11 @@ export function gameUrl(opts: UrlOptions = {}): string {
   const sep = () => (url!.includes('?') ? '&' : '?');
   if (!autoenter && !/[?&]autoenter=/.test(url)) url += `${sep()}autoenter=false`;
   if (opts.cb && !/[?&]cb=/.test(url)) url += `${sep()}cb=${encodeURIComponent(opts.cb)}`;
+  // `--param k=v`: appended last, replacing the same key when the URL already carries it (AC_URL may), so a repeated flag's last value wins.
+  for (const [k, v] of opts.params ?? paramArgsOrExit()) {
+    url = url.replace(new RegExp(`([?&])${k.replace(/[.]/g, '\\.')}=[^&#]*(&|$)`, 'g'), (_m, p1: string, p2: string) => (p2 ? p1 : '')).replace(/[?&]$/, '');
+    url += `${sep()}${encodeURIComponent(k)}=${encodeURIComponent(v)}`;
+  }
   return url;
 }
 

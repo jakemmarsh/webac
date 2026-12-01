@@ -19,6 +19,10 @@
  * Each content row also shows the matching state-4 duration (`state4Ms`, or `<stop>.state4Ms` for a hitch stop): content at state 0
  * grows with how long the tunnel ran. When the gate refuses on state-0 rows only, a note says so and lists those durations; the
  * gate itself is unchanged.
+ *
+ * --gate arrival (PERF.arrival-load): for a change that moves the world's load on purpose. Gates on the SHOWN rows at state 5's first
+ * frame (shownBlocks, shownModels) and every row of the `settled` sample (taken SETTLED_OFFSET_MS after state 0 begins); the state-4,
+ * state-0 and state-5 object rows and the warm-start scene rows are printed as outcomes, not gated. The default gate is unchanged.
  * Exit codes: 0 comparable; 2 usage error, a pattern that matched no file, a side whose files carry different --tag values (a glob
  * that also caught `discard-` runs), a file that could not be read or parsed, or a file marked `invalid` by its tool (its session ended
  * under it, PERF.p1-tools-session-end) (one line on stderr naming the file); 3 not comparable (content differs). --json prints the
@@ -26,12 +30,17 @@
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { basename } from 'node:path';
-import { compareRuns, expandGlob, invalidReasonOf, mixedTags, parseSides, resultMeasures, state0OnlyNote, state4RowFor, type RunMeasures } from './lib/perf-measure-lib.ts';
+import { compareRuns, type CompareGate, expandGlob, invalidReasonOf, mixedTags, parseSides, resultMeasures, state0OnlyNote, state4RowFor, type RunMeasures } from './lib/perf-measure-lib.ts';
 
 const die = (msg: string): never => { console.error(`[perf-compare] ${msg}`); process.exit(2); };
 const JSON_OUT = process.argv.includes('--json');
-const sides = parseSides(process.argv.slice(2).filter((a) => a !== '--json'));
-if (sides.length !== 2 || sides.some((s) => s.files.length === 0)) die('usage: npx tsx tools/perf-compare.ts A=<files...> B=<files...> [--json]  (two sides, at least one file each)');
+const rawArgs = process.argv.slice(2);
+const gateAt = rawArgs.indexOf('--gate');
+const gateName = gateAt > -1 ? rawArgs[gateAt + 1] : 'default';
+if (gateName !== 'default' && gateName !== 'arrival') die(`--gate must be 'default' or 'arrival' (got ${gateAt > -1 && rawArgs[gateAt + 1] === undefined ? 'nothing' : JSON.stringify(gateName)})`);
+const GATE: CompareGate = gateName === 'arrival' ? 'arrival' : 'default';
+const sides = parseSides(rawArgs.filter((a, i) => a !== '--json' && a !== '--gate' && !(gateAt > -1 && i === gateAt + 1)));
+if (sides.length !== 2 || sides.some((s) => s.files.length === 0)) die('usage: npx tsx tools/perf-compare.ts A=<files...> B=<files...> [--json] [--gate default|arrival]  (two sides, at least one file each)');
 for (const s of sides) {
   s.files = s.files.flatMap((p) => {
     let m: string[];
@@ -58,9 +67,9 @@ const load = (files: string[]): RunMeasures[] => files.map((f) => {
 const [a, b] = sides;
 const aRuns = load(a.files), bRuns = load(b.files);
 if (kinds.size > 1) die(`mixed result kinds (${[...kinds].join(', ')}): compare like with like`);
-const cmp = compareRuns(aRuns, bRuns, 0.10, [a.name, b.name]);
+const cmp = compareRuns(aRuns, bRuns, 0.10, [a.name, b.name], GATE);
 if (JSON_OUT) {
-  console.log(JSON.stringify({ sides: sides.map((s) => ({ name: s.name, files: s.files })), ...cmp, note: state0OnlyNote(cmp, [a.name, b.name]) }, null, 1));
+  console.log(JSON.stringify({ gate: GATE, sides: sides.map((s) => ({ name: s.name, files: s.files })), ...cmp, note: state0OnlyNote(cmp, [a.name, b.name]) }, null, 1));
   process.exit(cmp.comparable ? 0 : 3);
 }
 const fmt = (v: number | null) => (v === null ? '-' : Number.isInteger(v) ? String(v) : v.toFixed(1));
@@ -71,8 +80,8 @@ for (const w of cmp.warnings) console.log(`WARNING: ${w}`);
 for (const x of cmp.excluded) console.log(x);
 const w = Math.max(28, ...cmp.rows.map((r) => r.measure.length));
 const titles: Record<string, string> = {
-  content: '-- content (the gate: every run within 10%) --',
-  outcome: '-- outcomes of the warm (not gated) --',
+  content: GATE === 'arrival' ? '-- content (the arrival gate: shown rows at state 5 and the settled rows, every run within 10%) --' : '-- content (the gate: every run within 10%) --',
+  outcome: GATE === 'arrival' ? '-- outcomes (not gated: the state-4 / state-0 content rows are reported here under the arrival gate) --' : '-- outcomes of the warm (not gated) --',
   cost: cmp.comparable ? '-- cost measures --' : '-- cost measures (NOT comparable: no difference below is real) --',
 };
 let last = '';

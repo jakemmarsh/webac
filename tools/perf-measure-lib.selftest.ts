@@ -3,6 +3,9 @@
  * Usage: npx tsx tools/perf-measure-lib.selftest.ts   (exit 1 on a failed check)
  */
 import { chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord, timelineInWindow, timelineDropped, contentSizeInWindow, overlapsContentRead, firstStateStart, warmTimelineSummary, compareRuns, loginHitchMeasures, hitchArriveMeasures, resultMeasures, parseSides, median, tagError, tagArg, expandGlob, worstVisibleExcludingReads, loginHitchInitScript, HITCH_PROBE_PAGE_SCRIPTS, joinScripts, firstStateDurationMs, firstDrawInWindow, state4RowFor, state0OnlyNote, fileTag, mixedTags, restoreLocArg, sessionEventKind, classifySession, invalidReasonOf, INVALID_RUN_EXIT, measureWindowOf, teleportWaitState, firstFatalSince, pageTimeOf, type SessionEvent, type WarmTimelineRecord } from './lib/perf-measure-lib.ts';
+import { SETTLED_OFFSET_MS, CONTENT_SIZE_RECORDER_JS, ARRIVAL_GATE_ROW, type CompareGate, type ContentSizeSample, afterStartGame, absFloorOf } from './lib/perf-measure-lib.ts';
+import { gameUrl, paramArgs } from './lib/game-session.ts';
+import { accountOf as accountOfUrl } from './lib/account-lock.ts';
 import { spawnSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
@@ -520,5 +523,139 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
     const bad = run(`cost=${d}/login-hitch-bad.json`, `base=${d}/login-hitch-b1.json`);
     eq('perf-compare: an unparseable file -> exit 2, one line', [bad.status, /cannot read or parse/.test(bad.stderr), bad.stderr.trim().split('\n').length], [2, true, 1]);
   } finally { rmSync(d, { recursive: true, force: true }); }
+}
+// --- arrival gate (PERF.arrival-load PR 1): state-5 / settled samples, the arrival gate, --param ---
+{
+  // The recorder in a stub page: a fake game UI whose portal state we step, per frame.
+  const st = stubWindow();
+  let state: number | null = null;
+  const world = { shownBlocks: 9, shownModels: 120 };
+  const win = st.win as Record<string, unknown>;
+  win.__ac = {
+    gameUI: { get portalSpaceState() { return state; }, portalSpaceCovering: true, worldHiddenByPortalSpace: true },
+    get contentSize() { return { serverObjects: 7, sceneObjects: 70, landblockModelsPlaced: 12, ...world }; },
+    rendererWarmup: { phaseName: 'compiling' },
+  };
+  runInNewContext(CONTENT_SIZE_RECORDER_JS, st.ctx);
+  const frame = (t: number, s: number | null) => { state = s; for (const f of st.raf.splice(0)) f(t); };
+  frame(0, null); frame(16, 3); frame(1000, 4); frame(1016, 4); frame(6000, 5);
+  (win.__ac as { rendererWarmup: { phaseName: string } }).rendererWarmup.phaseName = 'idle';
+  frame(6016, 5); frame(7000, 0); frame(7016, 0); frame(7032, 0); frame(9999, 0); frame(10000, 0); frame(10016, 0);
+  const cs = win.__cs as Array<{ t: number; st: number; which: string; warmPhase: string | null; size: Record<string, number> | null }>;
+  eq('recorder: state4-first, state5-first, state0-second and settled, once each, in order', cs.map((x) => x.which), ['state4-first', 'state5-first', 'state0-second', 'settled']);
+  eq('recorder: the state-5 sample is the FIRST frame of state 5 and carries shownBlocks / shownModels and the warm phase then', [cs[1].t, cs[1].size?.shownBlocks, cs[1].size?.shownModels, cs[1].warmPhase], [6000, 9, 120, 'compiling']);
+  eq('recorder: the settled sample is the first frame SETTLED_OFFSET_MS after state 0 began (not before)', [SETTLED_OFFSET_MS, cs[3].t, cs[3].st], [3000, 10000, 0]);
+  frame(10032, 0);
+  eq('recorder: no second settled sample in the same state 0', (win.__cs as unknown[]).length, 4);
+}
+{
+  const cs: ContentSizeSample[] = [
+    { t: 100, st: 4, which: 'state4-first', size: { serverObjects: 10 } }, { t: 200, st: 5, which: 'state5-first', size: { shownBlocks: 9 } },
+    { t: 300, st: 0, which: 'state0-second', size: { serverObjects: 40 } }, { t: 900, st: 0, which: 'settled', size: { serverObjects: 60 } },
+  ];
+  const w = contentSizeInWindow(cs, 0, 1000);
+  eq('contentSizeInWindow: atState5 and settled are their own rows; atState0 stays the second frame of state 0', [w?.atState5?.t, w?.settled?.t, w?.atState0?.t], [200, 900, 300]);
+  eq('contentSizeInWindow: a window with no state-5 / settled sample gives null for them', [contentSizeInWindow(cs.slice(0, 1), 0, 1000)?.atState5, contentSizeInWindow(cs.slice(0, 1), 0, 1000)?.settled], [null, null]);
+}
+{
+  // A login-hitch result with the arrival rows. s4 = the state-4 object counts, which a tunnel that runs a different length changes.
+  const sz = (o: Record<string, number>) => ({ size: o });
+  const arr = (o: { s4?: number; blocks?: number; models?: number; settledServer?: number; noSettled?: boolean; s3?: number; s4ms?: number; phase?: string; arrival?: Record<string, unknown> }) => ({
+    tool: 'tools/perf-login-hitch.ts', worstLoafMs: 300, worstRafMs: 300,
+    stateSequence: [{ t: 0, st: 3 }, { t: o.s3 ?? 1000, st: 4 }, { t: (o.s3 ?? 1000) + (o.s4ms ?? 5000), st: 5 }, { t: 9000, st: 0 }],
+    contentSize: {
+      atState4: sz({ serverObjects: o.s4 ?? 5, sceneObjects: 50, landblockModelsPlaced: 600 }),
+      atState0: sz({ serverObjects: 100, sceneObjects: 3000, landblockModelsPlaced: 700, textures: 500, geometries: 400, programs: 60 }),
+      atState5: { ...sz({ shownBlocks: o.blocks ?? 9, shownModels: o.models ?? 300, serverObjects: o.s4 ?? 5 }), warmPhase: o.phase ?? 'idle' },
+      settled: o.noSettled ? null : sz({ serverObjects: o.settledServer ?? 120, sceneObjects: 3100, landblockModelsPlaced: 700, shownBlocks: 9, shownModels: 300 }),
+    },
+    ...(o.arrival ? { arrival: o.arrival } : {}),
+  });
+  const m = loginHitchMeasures(arr({ s3: 800, s4ms: 4400 }));
+  eq('loginHitchMeasures: state5 and settled content rows', [m['content.shownBlocks@state5'], m['content.shownModels@state5'], m['content.serverObjects@state5'], m['content.serverObjects@settled'], m['content.sceneObjects@settled'], m['content.shownModels@settled']], [9, 300, 5, 120, 3100, 300]);
+  eq('loginHitchMeasures: state3Ms, tunnelTotalMs (state 3 + state 4), warm.activeAtState5', [m.state3Ms, m.state4Ms, m.tunnelTotalMs, m['warm.activeAtState5'], loginHitchMeasures(arr({ phase: 'slicing' }))['warm.activeAtState5']], [800, 4400, 5200, 0, 1]);
+  eq('loginHitchMeasures: arrival.* are null when the file has none, and read when it has them', [m['arrival.holdMs'], m['arrival.flushed'], loginHitchMeasures(arr({ arrival: { holdMs: 3100, flushed: true, syncBlocks: 2, flushBlocks: 0 } }))['arrival.holdMs'], loginHitchMeasures(arr({ arrival: { holdMs: 3100, flushed: true } }))['arrival.flushed']], [null, null, 3100, 1]);
+  eq('loginHitchMeasures: an old file (no state-5 / settled sample) gives nulls', [loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts' })['content.shownBlocks@state5'], loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts' })['content.serverObjects@settled'], loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts' })['warm.activeAtState5'], loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts' }).tunnelTotalMs], [null, null, null, null]);
+  const run = (o: Parameters<typeof arr>[0]) => loginHitchMeasures(arr(o));
+  const gate = (a: ReturnType<typeof run>[], b: ReturnType<typeof run>[], g: CompareGate) => compareRuns(a, b, 0.1, ['cost', 'base'], g);
+  // state 4 differs on purpose (a tunnel that ran longer: 400 objects vs 5), state 5 and settled agree.
+  const moved = gate([run({ s4: 400 }), run({ s4: 402 })], [run({ s4: 5 }), run({ s4: 6 })], 'arrival');
+  eq('arrival gate: passes when state5 / settled match and the state-4 rows differ (they are reported outcomes)', [moved.comparable, moved.rows.find((r) => r.measure === 'content.serverObjects@state4')?.kind, moved.rows.find((r) => r.measure === 'content.shownBlocks@state5')?.kind, moved.rows.find((r) => r.measure === 'content.serverObjects@settled')?.kind], [true, 'outcome', 'content', 'content']);
+  const defMoved = gate([run({ s4: 400 })], [run({ s4: 5 })], 'default');
+  eq('default gate unchanged: the same state-4 difference is not comparable', [defMoved.comparable, /serverObjects@state4/.test(defMoved.reason ?? '')], [false, true]);
+  const blocksDiffer = gate([run({ blocks: 4 })], [run({ blocks: 9 })], 'arrival');
+  eq('arrival gate: fails when state5 shownBlocks differ, naming the row', [blocksDiffer.comparable, blocksDiffer.problemRows], [false, ['content.shownBlocks@state5']]);
+  const modelsDiffer = gate([run({ models: 100 })], [run({ models: 300 })], 'arrival');
+  eq('arrival gate: fails when state5 shownModels differ', [modelsDiffer.comparable, modelsDiffer.problemRows], [false, ['content.shownModels@state5']]);
+  const settledDiffer = gate([run({ settledServer: 200 })], [run({ settledServer: 120 })], 'arrival');
+  eq('arrival gate: fails when a settled row differs', [settledDiffer.comparable, settledDiffer.problemRows], [false, ['content.serverObjects@settled']]);
+  const noSettled = gate([run({ noSettled: true })], [run({})], 'arrival');
+  eq('arrival gate: a side with no settled sample is not comparable, saying which row', [noSettled.comparable, /serverObjects@settled/.test(noSettled.reason ?? ''), /^content differs, not comparable \(arrival gate:/.test(noSettled.reason ?? '')], [false, true, true]);
+  const sameDef = gate([run({ blocks: 4, models: 10 })], [run({ blocks: 9, models: 300 })], 'default');
+  eq('default gate unchanged: state5 / settled rows never gate (shown as outcomes)', [sameDef.comparable, sameDef.rows.find((r) => r.measure === 'content.shownBlocks@state5')?.kind], [true, 'outcome']);
+  eq('ARRIVAL_GATE_ROW: shown rows at state 5 and every settled row, with or without a stop; not state 4 / state 0 / serverObjects@state5', [
+    ['content.shownBlocks@state5', 'content.arwic.shownModels@state5', 'content.serverObjects@settled', 'content.arwic#2.sceneObjects@settled'].map((k) => ARRIVAL_GATE_ROW.test(k)),
+    ['content.serverObjects@state4', 'content.serverObjects@state0', 'content.serverObjects@state5', 'content.warmStart.drawables'].map((k) => ARRIVAL_GATE_ROW.test(k)),
+  ], [[true, true, true, true], [false, false, false, false]]);
+  const hm = hitchArriveMeasures({ arrive: [{ stop: 'arwic', stateDurationsMs: { '3': 700, '4': 4000 }, contentSize: { atState4: sz({ serverObjects: 1, sceneObjects: 2, landblockModelsPlaced: 3 }), atState0: null, atState5: { ...sz({ shownBlocks: 9, shownModels: 50, serverObjects: 8 }), warmPhase: 'sweeping' }, settled: sz({ serverObjects: 90, sceneObjects: 800, landblockModelsPlaced: 40, shownBlocks: 9, shownModels: 50 }), after: { serverObjects: 91 } } }] });
+  eq('hitchArriveMeasures: per-stop state5 / settled rows, state3Ms, tunnelTotalMs, warm.activeAtState5', [hm['content.arwic.shownBlocks@state5'], hm['content.arwic.serverObjects@settled'], hm['arwic.state3Ms'], hm['arwic.tunnelTotalMs'], hm['arwic.warm.activeAtState5'], hm['arwic.arrival.holdMs']], [9, 90, 700, 4700, 1, null]);
+}
+{
+  const d = mkdtempSync(join(tmpdir(), 'perf-compare-arrival-selftest-'));
+  try {
+    const sz = (o: Record<string, number>) => ({ size: o });
+    const file = (n: string, s4: number, blocks: number) => writeFileSync(join(d, `login-hitch-${n}.json`), JSON.stringify({ tool: 'tools/perf-login-hitch.ts', stateSequence: [], contentSize: { atState4: sz({ serverObjects: s4, sceneObjects: 50, landblockModelsPlaced: 600 }), atState0: sz({ serverObjects: 100, sceneObjects: 3000, landblockModelsPlaced: 700 }), atState5: sz({ shownBlocks: blocks, shownModels: 300, serverObjects: s4 }), settled: sz({ serverObjects: 120, sceneObjects: 3100, landblockModelsPlaced: 700, shownBlocks: blocks, shownModels: 300 }) } }));
+    file('a1', 400, 9); file('a2', 402, 9); file('b1', 5, 9); file('b2', 6, 9); file('c1', 5, 4);
+    const cli = (...a: string[]) => spawnSync(process.execPath, [...process.execArgv, 'tools/perf-compare.ts', ...a], { encoding: 'utf8' });
+    const arrivalOk = cli(`cost=${d}/login-hitch-a?.json`, `base=${d}/login-hitch-b?.json`, '--gate', 'arrival');
+    eq('perf-compare --gate arrival: state 4 differs, state 5 / settled match -> exit 0, the arrival gate named', [arrivalOk.status, /arrival gate/.test(arrivalOk.stdout)], [0, true]);
+    const defaultRefuses = cli(`cost=${d}/login-hitch-a?.json`, `base=${d}/login-hitch-b?.json`);
+    eq('perf-compare (no --gate): the same files are refused on the state-4 rows, exit 3', [defaultRefuses.status, /serverObjects@state4/.test(defaultRefuses.stdout)], [3, true]);
+    const arrivalFail = cli(`cost=${d}/login-hitch-c1.json`, `base=${d}/login-hitch-b1.json`, '--gate', 'arrival');
+    eq('perf-compare --gate arrival: state-5 shownBlocks differ -> exit 3', [arrivalFail.status, /shownBlocks@state5/.test(arrivalFail.stdout)], [3, true]);
+    const badGate = cli(`cost=${d}/login-hitch-a1.json`, `base=${d}/login-hitch-b1.json`, '--gate', 'nope');
+    eq('perf-compare --gate nope -> exit 2, one line', [badGate.status, badGate.stderr.trim().split('\n').length], [2, 1]);
+    const gateFirst = cli('--gate', 'arrival', `cost=${d}/login-hitch-a?.json`, `base=${d}/login-hitch-b?.json`);
+    eq('perf-compare: --gate may come first; its value is not taken for a file', gateFirst.status, 0);
+  } finally { rmSync(d, { recursive: true, force: true }); }
+}
+{
+  const base = { AC_BASE: 'http://localhost:3000/', AC_ACCOUNT: 'Perf7' } as NodeJS.ProcessEnv;
+  const plain = gameUrl({ role: 'perf', env: base, platform: 'linux', params: [] });
+  const withP = gameUrl({ role: 'perf', env: base, platform: 'linux', params: [['arrivalslice', '1'], ['x.y', 'a b']] });
+  eq('gameUrl: --param pairs are appended after the tool URL, encoded; no params leaves the URL unchanged', [withP, plain], [`${plain}&arrivalslice=1&x.y=a%20b`, plain]);
+  eq('gameUrl: a param already in an AC_URL is replaced, not duplicated', gameUrl({ env: { AC_URL: 'http://localhost:3000/?ace&account=a&arrivalslice=0&z=1' }, params: [['arrivalslice', '1']] }), 'http://localhost:3000/?ace&account=a&z=1&arrivalslice=1');
+  eq('gameUrl: the account the lock sees is unchanged by params', accountOfUrl(withP), accountOfUrl(plain));
+  eq('paramArgs: repeatable, in order; the value keeps any later =', paramArgs(['--gpu', '--param', 'a=1', '--tag', 't', '--param', 'b=c=d']), [['a', '1'], ['b', 'c=d']]);
+  const bad = (a: string[]) => { try { paramArgs(a); return null; } catch (e) { return (e as Error).message; } };
+  eq('paramArgs: no =, no value, an unsafe key and a protected key throw', [bad(['--param', 'abc']) !== null, bad(['--param']) !== null, bad(['--param', 'a&b=1']) !== null, /not allowed/.test(bad(['--param', 'account=x']) ?? ''), /not allowed/.test(bad(['--param', 'Bridge=ws://x']) ?? '')], [true, true, true, true, true]);
+}
+{
+  // Review fix 1: a block COUNT short of the ring is a real difference (floor 1), object counts keep the floor of 5.
+  const row = (b: number) => ({ 'content.shownBlocks@state5': b, 'content.shownModels@state5': 300, 'content.serverObjects@settled': 120, 'content.sceneObjects@settled': 3000, 'content.landblockModelsPlaced@settled': 700, 'content.shownBlocks@settled': b });
+  const g = (c: number) => compareRuns([row(c)], [row(9)], 0.1, ['cost', 'base'], 'arrival');
+  eq('arrival gate: shownBlocks 9 vs 8 -> not comparable, naming the state-5 row', [g(8).comparable, g(8).problemRows.includes('content.shownBlocks@state5')], [false, true]);
+  eq('arrival gate: shownBlocks 9 vs 6 -> not comparable, naming the state-5 row', [g(6).comparable, g(6).problemRows.includes('content.shownBlocks@state5')], [false, true]);
+  eq('arrival gate: shownBlocks 9 vs 9 -> comparable (control)', g(9).comparable, true);
+  eq('absFloorOf: 1 for shownBlocks at state 5 / settled (with or without a stop), 5 for object rows', [absFloorOf('content.shownBlocks@state5'), absFloorOf('content.arwic.shownBlocks@settled'), absFloorOf('content.shownModels@state5'), absFloorOf('content.serverObjects@settled')], [1, 1, 5, 5]);
+  const mo = compareRuns([{ ...row(9), 'content.serverObjects@settled': 124 }], [row(9)], 0.1, ['cost', 'base'], 'arrival');
+  eq('arrival gate: an object row 4 apart (under the floor of 5) is still noise', mo.comparable, true);
+}
+{
+  // Review fix 2: onSessionEvent after startGame across frames.
+  eq('afterStartGame: frame 1 startGame 700 / onSessionEvent 880, frame 2 onSessionEvent 200 -> 380 (worst 200)', afterStartGame([{ start: 10, onSessionEventMs: 880, startGameMs: 700 }, { start: 20, onSessionEventMs: 200, startGameMs: 0 }]), { sum: 380, worst: 200, unknown: false });
+  eq('afterStartGame: frames are walked in start order, not array order', afterStartGame([{ start: 20, onSessionEventMs: 200, startGameMs: 0 }, { start: 10, onSessionEventMs: 880, startGameMs: 700 }]).sum, 380);
+  eq('afterStartGame: onSessionEvent before any startGame is unknown, not counted', afterStartGame([{ start: 5, onSessionEventMs: 150, startGameMs: 0 }, { start: 10, onSessionEventMs: 880, startGameMs: 700 }]), { sum: 180, worst: 180, unknown: true });
+  eq('afterStartGame: no startGame at all -> sum 0, unknown', afterStartGame([{ start: 5, onSessionEventMs: 150, startGameMs: 0 }]), { sum: 0, worst: 0, unknown: true });
+}
+{
+  const dir = mkdtempSync(join(tmpdir(), 'param-selftest-'));
+  let bad;
+  try {
+    // A script file inside tools/ would be committed; a temp file importing by absolute path is not.
+    writeFileSync(join(dir, 'p.ts'), `import { gameUrl } from '${join(process.cwd(), 'tools/lib/game-session.ts').replace(/\\/g, '/')}';\ngameUrl({ env: {}, platform: 'linux' });\n`);
+    bad = spawnSync(process.execPath, [...process.execArgv, join(dir, 'p.ts'), '--param', 'account=x'], { encoding: 'utf8' });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  eq('a bad --param in a tool prints one line and exits 2 (no stack)', [bad.status, bad.stderr.trim().split('\n').length, /--param account is not allowed/.test(bad.stderr)], [2, 1, true]);
 }
 process.exit(fail ? 1 : 0);

@@ -333,6 +333,10 @@ describe('PERF.5 — retail per-ring landblock content (LScape::get_block_orient
     const visibleStatics = [...h.scene].filter((o) => o.visible).length;
     expect(visibleStatics).toBe(9);
     expect(h.streamer.census()).toMatchObject({ blocks: 25, shownBlocks: 9 });
+    // shownModels counts only the SHOWN blocks' statics + buildings (3 per fixture block): the 16 hidden prefetch blocks' 48 are in
+    // totalModelsPlaced but not here. Debug census read by the perf tools (window.__ac.contentSize).
+    expect(h.streamer.census().shownModels).toBe(27);
+    expect(h.streamer.totalModelsPlaced).toBe(75);
   });
 
   it('crossing a block edge re-centres the ring from the per-frame pump without rebuilding anything', () => {
