@@ -41,9 +41,28 @@
  * a stale size would also put the indoor view's scissor rectangles (canvas pixels times the pixel
  * ratio) in the wrong place. Dynamic resolution moves the size often, so the previous target is kept
  * as a spare for REALLOC_DEBOUNCE_MS and taken back without a reallocation if the size returns.
+ *
+ * Composite stages (Wave B seam): registered stages edit the copied colour in the same full-screen draw,
+ * each behind its own enable uniform. After them, the light-source restore puts back the SCENE's clipped
+ * colour (`tScene`, before any pass) where the scene was brighter than any lit surface can be
+ * (DW_SOURCE_RAMP), so flame cores look exactly Classic whatever grade or bloom did. The restore runs
+ * only while the scene target is HDR (`dwSourceRestore`); with no stage enabled and an 8-bit target the
+ * colour is never touched, so the composite stays an exact copy.
+ *
+ * MSAA resolves (Wave B, measured 2026-12-01): three resolves a multisampled target into its textures at the end of EVERY
+ * renderer.render() call, colour plus depth plus stencil by default (stencil is slow on D3D, three's own note in
+ * WebGLTextures.updateMultisampleRenderTarget). The indoor view draws a dungeon in several render() calls (one per cell-pass group), so
+ * the full resolve ran several times a frame: about 3 ms of saturated GPU time in the 0x8602 dungeon on an RTX 4080 against 0.56 ms
+ * for the whole Classic frame. While the world draws, the scene target resolves colour only; nothing reads its stencil, and its depth
+ * is resolved once afterwards, only when a pass will run (AO reads it). The colour resolve is unchanged, so the picture is too.
+ *
+ * Frame hooks (Wave B seam): `before` runs first in every Enhanced frame (the shader scaffold's uniforms,
+ * then the phases' per-frame state), `after` runs in the frame's finally, latest-registered first.
  */
 import * as THREE from 'three';
 import type { GfxEffects, GfxState } from './contract.js';
+import { NULL_ENV, type GfxWorldEnv } from './env.js';
+import { DW_SOURCE_RAMP, GFX_ID_PATTERN } from './uniforms.js';
 
 /** How long the previous size's scene target is kept for reuse after a resize (ms). */
 export const REALLOC_DEBOUNCE_MS = 500;
@@ -59,6 +78,47 @@ export interface GfxPassContext {
   readonly width: number;
   readonly height: number;
   readonly effects: Readonly<GfxEffects>;
+  readonly env: GfxWorldEnv;
+}
+
+/** What a frame hook gets: the Enhanced frame about to be drawn (or just drawn, in `after`). */
+export interface GfxFrameContext {
+  readonly renderer: THREE.WebGLRenderer;
+  readonly scene: THREE.Scene;
+  readonly camera: THREE.Camera;
+  readonly effects: Readonly<GfxEffects>;
+  readonly env: GfxWorldEnv;
+  /** Counts Enhanced frames from 1 (this pipeline's own counter). */
+  readonly frame: number;
+}
+
+/** Per-frame work around the world draw. Hooks run in registration order; `after` in reverse. */
+export interface GfxFrameHook {
+  readonly id: string;
+  /** Before the scene target is chosen and the world is drawn (inside the frame's try). */
+  before?(ctx: GfxFrameContext): void;
+  /** In the frame's finally, whatever threw: undo anything `before` changed on the scene. */
+  after?(ctx: GfxFrameContext): void;
+}
+
+/**
+ * One composite stage: GLSL run inside the composite's single full-screen draw, lowest `order` first
+ * (ties by registration order), each only while `enabled`. `body` edits `vec3 c` (the last pass's colour)
+ * and may read `vec3 s0` (the scene before any pass), `float wSrc` (the light-source weight, 0 unless the
+ * target is HDR) and `vec2 dwUv` (0..1 over the target).
+ */
+export interface GfxCompositeStage {
+  /** GFX_ID_PATTERN; unique among stages. Its enable uniform is `dwStage_<id>`. */
+  readonly id: string;
+  readonly order: number;
+  /** The stage needs a HalfFloat scene target while enabled (see GfxPass.hdr). */
+  readonly hdr?: boolean;
+  enabled(effects: Readonly<GfxEffects>, env: GfxWorldEnv): boolean;
+  /** File-scope GLSL (functions, uniform declarations); names start with `dw`. */
+  readonly pars?: string;
+  readonly body: string;
+  /** Names start with `dw`; unique across stages and the composite's own uniforms. */
+  readonly uniforms?: Readonly<Record<string, THREE.IUniform>>;
 }
 
 /**
@@ -69,8 +129,8 @@ export interface GfxPassContext {
 export interface GfxPass {
   readonly id: string;
   readonly order: number;
-  /** Whether the pass runs this frame (usually one effect flag). */
-  enabled(effects: Readonly<GfxEffects>): boolean;
+  /** Whether the pass runs this frame (usually one effect flag, sometimes world state from `env`). */
+  enabled(effects: Readonly<GfxEffects>, env: GfxWorldEnv): boolean;
   /**
    * The pass needs a HalfFloat scene target (it reads or produces values above 1). While no enabled pass
    * does, the scene target is 8-bit, which reproduces Classic exactly (see the header).
@@ -90,19 +150,52 @@ export interface GfxPipelineOptions {
   scene: () => THREE.Scene;
   camera: () => THREE.Camera;
   state: () => GfxState;
+  /** The world env passed to passes, stages and hooks (default NULL_ENV). */
+  env?: () => GfxWorldEnv;
   /** Clock (ms); tests inject one. */
   now?: () => number;
 }
 
 const COMPOSITE_VERT = 'void main() { gl_Position = vec4( position.xy, 0.0, 1.0 ); }';
-/** Exact copy of the input's texel at this pixel (see the header): no filtering, no encode. */
-const COMPOSITE_FRAG = `
+
+/** The composite's own uniforms; a stage may not reuse these names. */
+const COMPOSITE_RESERVED = ['tColor', 'tScene', 'dwSourceRestore', 'dwUv'];
+const stageUniform = (id: string): string => `dwStage_${id}`;
+const glslFloat = (v: number): string => (Number.isInteger(v) ? `${v}.0` : `${v}`);
+
+const SCENE_FETCH = 'texelFetch( tScene, ivec2( gl_FragCoord.xy ), 0 ).rgb';
+const SOURCE_WEIGHT = `smoothstep( ${glslFloat(DW_SOURCE_RAMP[0])}, ${glslFloat(DW_SOURCE_RAMP[1])}, max( max( s0.r, s0.g ), s0.b ) )`;
+
+/**
+ * The composite: an exact copy of the input's texel at this pixel (see the header; no filtering, no
+ * encode), then each stage behind its enable uniform, then the light-source restore behind
+ * dwSourceRestore. With no stage enabled and dwSourceRestore 0, `c` is never written after the copy.
+ * With no stage registered, the scene is fetched only when the restore is on (stages read `s0` and
+ * `dwUv`, so with stages they are always set).
+ */
+export function compositeFragment(stages: readonly GfxCompositeStage[]): string {
+  const pars = stages.map((s) => `uniform float ${stageUniform(s.id)};\n${s.pars ?? ''}`).join('\n');
+  const bodies = stages.map((s) => `\tif ( ${stageUniform(s.id)} > 0.5 ) {\n${s.body}\n\t}`).join('\n');
+  const sceneLines = stages.length
+    ? [`\tvec3 s0 = ${SCENE_FETCH};`, '\tvec2 dwUv = gl_FragCoord.xy / vec2( textureSize( tColor, 0 ) );',
+      '\tfloat wSrc = 0.0;', `\tif ( dwSourceRestore > 0.5 ) wSrc = ${SOURCE_WEIGHT};`]
+    : ['\tvec3 s0 = c;', '\tfloat wSrc = 0.0;',
+      `\tif ( dwSourceRestore > 0.5 ) { s0 = ${SCENE_FETCH}; wSrc = ${SOURCE_WEIGHT}; }`];
+  return `
 precision highp float;
 uniform sampler2D tColor;
+uniform sampler2D tScene;
+uniform float dwSourceRestore;
+${pars}
 out highp vec4 pc_fragColor;
 void main() {
-	pc_fragColor = vec4( texelFetch( tColor, ivec2( gl_FragCoord.xy ), 0 ).rgb, 1.0 );
+	vec3 c = texelFetch( tColor, ivec2( gl_FragCoord.xy ), 0 ).rgb;
+${sceneLines.join('\n')}
+${bodies}
+	if ( wSrc > 0.0 ) c = mix( c, min( s0, vec3( 1.0 ) ), wSrc );
+	pc_fragColor = vec4( c, 1.0 );
 }`;
+}
 
 /** One triangle that covers clip space. */
 function fullScreenGeometry(): THREE.BufferGeometry {
@@ -131,9 +224,16 @@ export class GfxPipeline {
   private readonly passes: GfxPass[] = [];
   private registered = 0;
   private readonly passSeq = new WeakMap<GfxPass, number>();
+  private readonly hooks: GfxFrameHook[] = [];
+  private readonly stages: GfxCompositeStage[] = [];
+  private readonly stageSeq = new WeakMap<GfxCompositeStage, number>();
+  /** The composite material no longer matches the registered stages. */
+  private compositeStale = false;
+  private frameNo = 0;
   private readonly getScene: () => THREE.Scene;
   private readonly getCamera: () => THREE.Camera;
   private readonly getState: () => GfxState;
+  private readonly getEnv: () => GfxWorldEnv;
   private readonly now: () => number;
 
   private sceneRT: THREE.WebGLRenderTarget | null = null;
@@ -141,6 +241,8 @@ export class GfxPipeline {
   private passRT: [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget] | null = null;
   private quad: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial> | null = null;
   private readonly quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  /** Rendered once after the world draw only for three's resolve of the multisampled scene target (depth for the passes). */
+  private readonly resolveOnly = new THREE.Group();
   private readonly size = new THREE.Vector2();
   /** The previous size's scene target, kept for reuse until `until`. */
   private spare: { rt: THREE.WebGLRenderTarget; until: number } | null = null;
@@ -153,6 +255,7 @@ export class GfxPipeline {
     this.getScene = opts.scene;
     this.getCamera = opts.camera;
     this.getState = opts.state;
+    this.getEnv = opts.env ?? (() => NULL_ENV);
     this.now = opts.now ?? (() => performance.now());
   }
 
@@ -176,6 +279,57 @@ export class GfxPipeline {
   /** The registered passes in run order (tests, debug). */
   get passIds(): string[] { return this.passes.map((p) => p.id); }
 
+  /** Register a frame hook (run order = registration order). Returns its removal. */
+  addFrameHook(hook: GfxFrameHook): () => void {
+    if (this.hooks.some((h) => h.id === hook.id)) throw new Error(`GfxPipeline: duplicate frame hook id '${hook.id}'`);
+    this.hooks.push(hook);
+    return () => { const i = this.hooks.indexOf(hook); if (i >= 0) this.hooks.splice(i, 1); };
+  }
+
+  /** Hook ids whose `before` already threw (logged once each). */
+  private readonly hookErrorsLogged = new Set<string>();
+
+  private reportHookError(id: string, where: string, err: unknown): void {
+    if (this.hookErrorsLogged.has(id)) return;
+    this.hookErrorsLogged.add(id);
+    console.error(`[gfx] frame hook '${id}' ${where} failed`, err);
+  }
+
+  /** The registered frame hooks in run order (tests, debug). */
+  get frameHookIds(): string[] { return this.hooks.map((h) => h.id); }
+
+  /**
+   * Register a composite stage. Throws on a bad or duplicate id, or a uniform name that does not start
+   * with `dw` or is already taken. The composite recompiles once, on the next frame. Returns its removal.
+   */
+  addCompositeStage(stage: GfxCompositeStage): () => void {
+    if (!GFX_ID_PATTERN.test(stage.id)) throw new Error(`GfxPipeline: bad composite stage id '${stage.id}'`);
+    if (this.stages.some((s) => s.id === stage.id)) throw new Error(`GfxPipeline: duplicate composite stage id '${stage.id}'`);
+    const taken = new Set(COMPOSITE_RESERVED);
+    for (const s of this.stages) {
+      taken.add(stageUniform(s.id));
+      for (const n of Object.keys(s.uniforms ?? {})) taken.add(n);
+    }
+    taken.add(stageUniform(stage.id));
+    for (const n of Object.keys(stage.uniforms ?? {})) {
+      if (!n.startsWith('dw')) throw new Error(`GfxPipeline: composite stage '${stage.id}' uniform '${n}' must start with 'dw'`);
+      if (taken.has(n)) throw new Error(`GfxPipeline: composite stage '${stage.id}' uniform '${n}' is already taken`);
+    }
+    this.stageSeq.set(stage, this.registered++);
+    this.stages.push(stage);
+    this.stages.sort((a, b) => a.order - b.order || this.stageSeq.get(a)! - this.stageSeq.get(b)!);
+    this.compositeStale = true;
+    return () => {
+      const i = this.stages.indexOf(stage);
+      if (i < 0) return;
+      this.stages.splice(i, 1);
+      this.compositeStale = true;
+    };
+  }
+
+  /** The registered composite stages in run order (tests, debug). */
+  get stageIds(): string[] { return this.stages.map((s) => s.id); }
+
   /** Whether any GPU target is allocated. */
   get allocated(): boolean { return this.sceneRT !== null || this.passRT !== null || this.quad !== null; }
 
@@ -197,25 +351,54 @@ export class GfxPipeline {
     const info = renderer.info;
     const prevAutoReset = info.autoReset;
     let world: RenderCounts | null = null;
+    const effects = this.getState().effects;
+    const env = this.getEnv();
+    const frameCtx: GfxFrameContext = {
+      renderer, scene: this.getScene(), camera: this.getCamera(), effects, env, frame: ++this.frameNo,
+    };
+    const hooks = this.hooks.slice();
+    let entered = 0;
     try {
-      const effects = this.getState().effects;
+      // A throwing `before` must not blank the world: it is logged (once per hook id), the remaining
+      // hooks are skipped this frame, and the frame still draws and composites.
+      for (const h of hooks) {
+        entered++;
+        try { h.before?.(frameCtx); } catch (err) { this.reportHookError(h.id, 'before', err); break; }
+      }
       const active = this.active;
       active.length = 0;
       let hdr = false;
-      for (const p of this.passes) if (p.enabled(effects)) { active.push(p); if (p.hdr) hdr = true; }
+      for (const p of this.passes) if (p.enabled(effects, env)) { active.push(p); if (p.hdr) hdr = true; }
+      const quad = this.ensureQuad();
+      const u = quad.material.uniforms;
+      for (const s of this.stages) {
+        const on = s.enabled(effects, env);
+        u[stageUniform(s.id)].value = on ? 1 : 0;
+        if (on && s.hdr) hdr = true;
+      }
       const sceneRT = this.ensureTargets(renderer, hdr);
       renderer.setRenderTarget(sceneRT);
       renderer.clear(true, true, true);
+      // Colour-only resolves while the world draws (see the header, "MSAA resolves"): three resolves after EVERY render() call.
+      sceneRT.resolveDepthBuffer = false;
+      sceneRT.resolveStencilBuffer = false;
       draw();
       world = readCounts(info.render);
       info.autoReset = false;
+      // Passes may read the scene depth (AO): resolve it once, now, through an empty render (no clear, nothing drawn).
+      if (active.length && sceneRT.samples > 0) {
+        sceneRT.resolveDepthBuffer = true;
+        renderer.setRenderTarget(sceneRT);
+        renderer.autoClear = false;
+        renderer.render(this.resolveOnly, this.quadCamera);
+      }
       renderer.autoClear = true;
 
       let input: THREE.Texture = sceneRT.texture;
       if (active.length) {
         const ctx: GfxPassContext = {
-          renderer, scene: this.getScene(), camera: this.getCamera(), sceneTarget: sceneRT,
-          width: sceneRT.width, height: sceneRT.height, effects,
+          renderer, scene: frameCtx.scene, camera: frameCtx.camera, sceneTarget: sceneRT,
+          width: sceneRT.width, height: sceneRT.height, effects, env,
         };
         const pp = this.ensurePassTargets(sceneRT.width, sceneRT.height);
         for (let i = 0; i < active.length; i++) {
@@ -225,20 +408,31 @@ export class GfxPipeline {
         }
       }
 
-      const quad = this.ensureQuad();
-      quad.material.uniforms.tColor.value = input;
+      u.tColor.value = input;
+      u.tScene.value = sceneRT.texture;
+      // The light-source restore only means something where the scene can exceed 1 (see the header).
+      u.dwSourceRestore.value = sceneRT.texture.type === THREE.HalfFloatType ? 1 : 0;
       renderer.setRenderTarget(prevTarget);
       renderer.render(quad, this.quadCamera);
     } finally {
-      if (world) {
-        this.postStats.calls = info.render.calls - world.calls;
-        this.postStats.triangles = info.render.triangles - world.triangles;
-        writeCounts(info.render, world);
+      try {
+        // Only hooks whose `before` was entered, latest first; every one runs, the first error is rethrown.
+        let first: { err: unknown } | null = null;
+        for (let i = entered - 1; i >= 0; i--) {
+          try { hooks[i].after?.(frameCtx); } catch (err) { first ??= { err }; }
+        }
+        if (first) throw first.err;
+      } finally {
+        if (world) {
+          this.postStats.calls = info.render.calls - world.calls;
+          this.postStats.triangles = info.render.triangles - world.triangles;
+          writeCounts(info.render, world);
+        }
+        info.autoReset = prevAutoReset;
+        renderer.toneMapping = prevToneMapping;
+        renderer.autoClear = prevAutoClear;
+        renderer.setRenderTarget(prevTarget);
       }
-      info.autoReset = prevAutoReset;
-      renderer.toneMapping = prevToneMapping;
-      renderer.autoClear = prevAutoClear;
-      renderer.setRenderTarget(prevTarget);
     }
   }
 
@@ -287,15 +481,28 @@ export class GfxPipeline {
   }
 
   private ensureQuad(): THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial> {
+    if (this.quad && this.compositeStale) {
+      this.quad.geometry.dispose();
+      this.quad.material.dispose();
+      this.quad = null;
+    }
     if (!this.quad) {
+      const uniforms: Record<string, THREE.IUniform> = {
+        tColor: { value: null }, tScene: { value: null }, dwSourceRestore: { value: 0 },
+      };
+      for (const s of this.stages) {
+        uniforms[stageUniform(s.id)] = { value: 0 };
+        Object.assign(uniforms, s.uniforms);
+      }
       const material = new THREE.ShaderMaterial({
         glslVersion: THREE.GLSL3,
-        vertexShader: COMPOSITE_VERT, fragmentShader: COMPOSITE_FRAG, uniforms: { tColor: { value: null } },
+        vertexShader: COMPOSITE_VERT, fragmentShader: compositeFragment(this.stages), uniforms,
         depthTest: false, depthWrite: false,
       });
       material.toneMapped = false;
       this.quad = new THREE.Mesh(fullScreenGeometry(), material);
       this.quad.frustumCulled = false;
+      this.compositeStale = false;
     }
     return this.quad;
   }

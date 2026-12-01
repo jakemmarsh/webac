@@ -1,8 +1,11 @@
 /**
- * gfx-ab-lib - the pure parts of tools/gfx-ab.ts (Enhanced Graphics measurement): argument parsing, pixel-diff statistics, percentiles,
- * the "identical to Classic" verdict, report shaping and the markdown table. No browser, no I/O: tools/gfx-ab-lib.selftest.ts covers it.
+ * gfx-ab-lib - the pure parts of tools/gfx-ab.ts (Enhanced Graphics measurement): argument parsing, capture variants, expectation rows
+ * and their verdicts, pixel-diff statistics, percentiles, report shaping and the markdown table. No browser, no I/O:
+ * tools/gfx-ab-lib.selftest.ts covers it.
  */
-import type { GfxPreset } from '../../packages/renderer/src/dreamweave/gfx/contract.ts';
+import { NO_EFFECTS, type GfxEffects, type GfxPreset } from '../../packages/renderer/src/dreamweave/gfx/contract.ts';
+import { presetEffects } from '../../packages/renderer/src/dreamweave/gfx/GfxSettings.ts';
+import { EXPECT_TABLES, resolveExpect, type GfxCapture, type GfxExpectation, type GfxExpectRow, type GfxSceneSel } from './gfx-ab-expect/index.ts';
 
 export const ALL_PRESETS: readonly GfxPreset[] = ['classic', 'low', 'medium', 'high'];
 
@@ -22,13 +25,21 @@ export const SCENES: readonly SceneDef[] = [
   { name: 'dungeon', teleport: DUNGEON, timeOfDay: 0.5 },
 ];
 
+/** Every name `--expect` takes: the committed tables, plus the built-in `identical`. */
+export const EXPECT_NAMES: readonly string[] = [...Object.keys(EXPECT_TABLES), 'identical'];
+
 export interface Options {
   label: string;
   frames: number;
   rounds: number;
   presets: GfxPreset[];
+  /** Captures the frame-cost phase measures (presets or fx: variants); null = `presets`. Classic always first. */
+  costVariants: string[] | null;
   scenes: string[];
-  expectIdentical: boolean;
+  /** Expectation table name ('base', 'waveb', 'identical'), or null: informational, nothing is judged. */
+  expect: string | null;
+  /** Write the A and B frame of every row as PNG files next to the report. */
+  png: boolean;
   /** Largest tolerated per-pixel channel difference (0-255). */
   identicalMaxDiff: number;
   /** Percent of pixels that must be within identicalMaxDiff. */
@@ -52,13 +63,20 @@ Env:   AC_URL (full game URL) or AC_BASE + AC_BRIDGE (+ AC_ACCOUNT / AC_PASSWORD
 
 Options:
   --label <name>            report name: verification/gfx-ab/<name>.json (default gfx-ab-<utc>)
-  --expect-identical        Phase 0 acceptance: exit 3 when any non-classic preset differs from Classic beyond the threshold
+  --expect <table>          judge the run against an expectation table and exit 3 when a row fails: ${EXPECT_NAMES.join(' | ')}
+                            (base = the rows every scene gets; waveb = base plus every Wave B phase's rows and scenes;
+                            identical = every preset in --presets must match Classic). Without it the run is informational.
+  --expect-identical        alias for --expect identical (the Phase 0 acceptance)
+  --png                     write the A and B frame of every row as PNG (verification/gfx-ab/<label>/)
   --identical-max-diff <n>  per-pixel channel tolerance, 0-255 (default 2)
   --identical-pct <p>       percent of pixels that must be within the tolerance (default 99.9)
   --frames <n>              frames measured per scene and preset, pooled over the rounds (default 300)
   --rounds <n>              interleaved rounds per scene (default 3)
-  --presets <a,b,...>       subset of classic,low,medium,high (classic is always included; default all)
-  --scenes <a,b,...>        subset of ${SCENES.map((s) => s.name).join(',')} (default all)
+  --presets <a,b,...>       subset of classic,low,medium,high for the frame-cost phase and the informational / identical rows
+                            (classic is always included; default all)
+  --scenes <a,b,...>        subset of the scenes (default all): ${SCENES.map((s) => s.name).join(',')} plus any the --expect table adds
+  --cost-variants <a,b,...> captures the frame-cost phase measures instead of --presets: presets, fx:<effect>, fx:none, fx:raw, fx:lights-static
+                            (classic always included), e.g. classic,low,fx:grade,fx:aniso to bisect a preset's cost
   --throttle <n>            CDP CPU throttle rate for the frame-cost phase (e.g. 4)
   --scale <r>               pin the render pixel ratio to <r> x devicePixelRatio (0.25-1) for the frame-cost phase
   --viewport <WxH>          browser viewport (default the repo's 1568x775)
@@ -66,10 +84,11 @@ Options:
   --keep-hud                do not hide the HUD (default: only the world canvas is visible)
   --skip-ab | --skip-cost   run only one of the two phases
   --no-gpu                  SwiftShader instead of the real GPU (no GPU timer, frame times are not comparable)
-  --attach [endpoint]       attach to a running Chrome over CDP (game-session)
+  --attach [endpoint]       attach to a running Chrome over CDP (game-session); on the DreamWeave edition AC_DW_FILES_DIR (+ AC_DW_FILES_DIR_BROWSER)
+                            feeds the first-run screen over raw CDP
   -h, --help                this text
 
-Exit: 0 ok; 1 error; 2 usage; 3 --expect-identical failed.`;
+Exit: 0 ok; 1 error; 2 usage; 3 --expect failed; 75 / 78 account held / account not staff (tools/lib/account-lock.ts).`;
 
 export class UsageError extends Error {}
 
@@ -84,11 +103,12 @@ const num = (flag: string, v: string | undefined, min: number, max: number, int 
 export function parseArgs(argv: string[], nowIso: string = new Date().toISOString()): Options {
   const o: Options = {
     label: `gfx-ab-${nowIso.replace(/[:.]/g, '-').replace(/Z$/, 'Z')}`,
-    frames: 300, rounds: 3, presets: [...ALL_PRESETS], scenes: SCENES.map((s) => s.name),
-    expectIdentical: false, identicalMaxDiff: 2, identicalPct: 99.9,
+    frames: 300, rounds: 3, presets: [...ALL_PRESETS], costVariants: null, scenes: SCENES.map((s) => s.name),
+    expect: null, png: false, identicalMaxDiff: 2, identicalPct: 99.9,
     throttle: null, scale: null, viewport: null, settleMs: 8000,
     keepHud: false, skipAb: false, skipCost: false, gpu: true, help: false,
   };
+  let sceneList: string[] | null = null;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const val = (): string => { const v = argv[++i]; if (v === undefined || v.startsWith('--')) throw new UsageError(`${a} needs a value`); return v; };
@@ -99,7 +119,18 @@ export function parseArgs(argv: string[], nowIso: string = new Date().toISOStrin
         if (!/^[A-Za-z0-9._-]+$/.test(o.label)) throw new UsageError(`--label may hold only letters, digits, . _ - (got '${o.label}')`);
         break;
       }
-      case '--expect-identical': o.expectIdentical = true; break;
+      case '--expect': {
+        const name = val();
+        if (!EXPECT_NAMES.includes(name)) throw new UsageError(`--expect: unknown table '${name}' (known: ${EXPECT_NAMES.join(', ')})`);
+        if (o.expect !== null && o.expect !== name) throw new UsageError(`--expect ${name} conflicts with --expect ${o.expect}`);
+        o.expect = name;
+        break;
+      }
+      case '--expect-identical':
+        if (o.expect !== null && o.expect !== 'identical') throw new UsageError(`--expect-identical conflicts with --expect ${o.expect}`);
+        o.expect = 'identical';
+        break;
+      case '--png': o.png = true; break;
       case '--identical-max-diff': o.identicalMaxDiff = num(a, val(), 0, 255); break;
       case '--identical-pct': o.identicalPct = num(a, val(), 0, 100); break;
       case '--frames': o.frames = num(a, val(), 10, 100000, true); break;
@@ -120,12 +151,20 @@ export function parseArgs(argv: string[], nowIso: string = new Date().toISOStrin
         o.presets = ALL_PRESETS.filter((p) => p === 'classic' || list.includes(p));
         break;
       }
+      case '--cost-variants': {
+        const list = val().split(',').map((s) => s.trim()).filter(Boolean);
+        if (!list.length) throw new UsageError('--cost-variants needs at least one capture');
+        for (const c of list) {
+          if (c === 'classic@end') throw new UsageError('--cost-variants: classic@end is an A/B capture only');
+          try { variantSpec(c); } catch (e) { throw new UsageError(`--cost-variants: ${(e as Error).message}`); }
+        }
+        o.costVariants = ['classic', ...list.filter((c) => c !== 'classic')];
+        break;
+      }
       case '--scenes': {
         const list = val().split(',').map((s) => s.trim()).filter(Boolean);
-        const known = SCENES.map((s) => s.name);
-        const bad = list.filter((s) => !known.includes(s));
-        if (bad.length || !list.length) throw new UsageError(`--scenes: unknown scene '${bad.join(',')}' (known: ${known.join(',')})`);
-        o.scenes = known.filter((s) => list.includes(s));
+        if (!list.length) throw new UsageError('--scenes needs at least one scene name');
+        sceneList = list;
         break;
       }
       case '--keep-hud': o.keepHud = true; break;
@@ -138,8 +177,130 @@ export function parseArgs(argv: string[], nowIso: string = new Date().toISOStrin
     }
   }
   if (o.skipAb && o.skipCost) throw new UsageError('--skip-ab and --skip-cost together leave nothing to run');
-  if (o.expectIdentical && o.skipAb) throw new UsageError('--expect-identical needs the pixel A/B (drop --skip-ab)');
+  if (o.expect && o.skipAb) throw new UsageError(`--expect ${o.expect} needs the pixel A/B (drop --skip-ab)`);
+  if (o.png && o.skipAb) throw new UsageError('--png writes the A/B frames (drop --skip-ab)');
+  // The scene list is known only now: the --expect table may add scenes of its own.
+  const known = runScenes(o.expect).map((s) => s.name);
+  if (sceneList) {
+    const bad = sceneList.filter((n) => !known.includes(n));
+    if (bad.length) throw new UsageError(`--scenes: unknown scene '${bad.join(',')}' (known${o.expect ? ` for --expect ${o.expect}` : ''}: ${known.join(',')})`);
+    o.scenes = known.filter((n) => sceneList!.includes(n));
+  } else o.scenes = known;
   return o;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Capture variants and expectation rows
+
+/** What one capture sets: the preset and the FULL 8-flag effect vector (an override cannot be cleared, so every variant restates all of it). */
+export interface VariantSpec {
+  preset: GfxPreset; effects: GfxEffects;
+  /** Debug: force the shader scaffold's raw-light branch (`__ac.gfxDebug.forceRawLight`). Only 'fx:raw' sets it. */
+  forceRawLight?: true;
+  /** Debug: weapon lights off (`__ac.gfxDebug.weaponLights(false)`), so only the outdoor statics light. Only 'fx:lights-static' sets it. */
+  weaponLightsOff?: true;
+}
+
+const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
+
+/**
+ * 'classic' and 'classic@end': Classic, every effect off. A preset ('low' | 'medium' | 'high'): the preset and exactly its effects.
+ * 'fx:<effect>': the 'high' preset with only that effect on; 'fx:none': 'high' with every effect off; 'fx:raw': 'fx:none' with the
+ * scaffold's raw-light branch forced on (it must still equal Classic); 'fx:lights-static': 'fx:lights' with weapon lights off (the
+ * outdoor statics alone). Throws on anything else.
+ */
+export function variantSpec(c: GfxCapture | string): VariantSpec {
+  if (c === 'classic' || c === 'classic@end') return { preset: 'classic', effects: { ...NO_EFFECTS } };
+  if (c === 'low' || c === 'medium' || c === 'high') return { preset: c, effects: { ...presetEffects(c) } };
+  if (c === 'fx:none') return { preset: 'high', effects: { ...NO_EFFECTS } };
+  if (c === 'fx:raw') return { preset: 'high', effects: { ...NO_EFFECTS }, forceRawLight: true };
+  if (c === 'fx:lights-static') return { preset: 'high', effects: { ...NO_EFFECTS, lights: true }, weaponLightsOff: true };
+  if (typeof c === 'string' && c.startsWith('fx:')) {
+    const e = c.slice(3) as keyof GfxEffects;
+    if (!EFFECT_NAMES.includes(e)) throw new Error(`unknown capture '${c}' (effects: ${EFFECT_NAMES.join(', ')})`);
+    return { preset: 'high', effects: { ...NO_EFFECTS, [e]: true } };
+  }
+  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:lights-static or classic@end)`);
+}
+
+/** A table row with its defaults applied. */
+export interface PlanRow { table: string; scene: GfxSceneSel; a: GfxCapture; b: GfxCapture; expect: GfxExpectation; minPctOver?: number; note?: string }
+
+const CONTROL_ROW: PlanRow = { table: 'control', scene: '*', a: 'classic', b: 'classic', expect: 'identical', note: 'the capture itself is stable' };
+
+/** The rows and extra scenes one `--expect` value (or none) asks for. */
+export function planFor(expect: string | null, presets: readonly GfxPreset[]): { rows: PlanRow[]; scenes: SceneDef[] } {
+  const others = presets.filter((p) => p !== 'classic');
+  if (expect === null) return { rows: [CONTROL_ROW, ...others.map((p): PlanRow => ({ table: 'presets', scene: '*', a: 'classic', b: p, expect: 'any' }))], scenes: [] };
+  if (expect === 'identical') return { rows: [CONTROL_ROW, ...others.map((p): PlanRow => ({ table: 'identical', scene: '*', a: 'classic', b: p, expect: 'identical', note: 'no effect may change the picture' }))], scenes: [] };
+  if (!(expect in EXPECT_TABLES)) throw new UsageError(`unknown expectation table '${expect}'`);
+  const r = resolveExpect(expect as keyof typeof EXPECT_TABLES);
+  return { rows: r.rows.map((x): PlanRow => ({ ...x, a: x.a ?? 'classic' })), scenes: r.scenes };
+}
+
+/** SCENES plus the scenes the table adds, in that order. */
+export function runScenes(expect: string | null): SceneDef[] {
+  return [...SCENES, ...planFor(expect, ALL_PRESETS).scenes];
+}
+
+/** The rows that apply to one scene. */
+export function rowsForScene(rows: readonly PlanRow[], scene: string): PlanRow[] {
+  return rows.filter((r) => r.scene === '*' || r.scene === scene);
+}
+
+/**
+ * The distinct captures a scene needs, in the order to take them: 'classic' first, 'classic@end' last (it must come after every other
+ * variant ran, which is the point of it), the rest in first-appearance order. Throws on an unknown capture. Pure.
+ */
+export function captureOrder(rows: readonly PlanRow[]): GfxCapture[] {
+  const seen: GfxCapture[] = [];
+  for (const r of rows) for (const c of [r.a, r.b]) { variantSpec(c); if (!seen.includes(c)) seen.push(c); }
+  const mid = seen.filter((c) => c !== 'classic' && c !== 'classic@end');
+  return [...(seen.includes('classic') ? ['classic' as const] : []), ...mid, ...(seen.includes('classic@end') ? ['classic@end' as const] : [])];
+}
+
+/** File-name stem for a capture ('fx:ao' -> 'fx-ao', 'classic@end' -> 'classic-end'). */
+export const captureFileStem = (c: string): string => c.replace(/[^A-Za-z0-9._-]+/g, '-');
+
+export interface RowResult {
+  table: string;
+  a: GfxCapture;
+  b: GfxCapture;
+  expect: GfxExpectation;
+  minPctOver?: number;
+  note?: string;
+  maxDiff: number;
+  meanAbsDiff: number;
+  /** Percent of pixels differing by more than `tol`. */
+  pctOver: number;
+  tol: number;
+  pixels: number;
+  pass: boolean;
+  reason: string;
+  /** Under --png: the A and B frames, relative to the report directory. */
+  aFile?: string;
+  bFile?: string;
+}
+
+/**
+ * One row's verdict. identical: at least `pctWithin` percent of pixels within the tolerance. differs: at least `minPctOver` percent of
+ * pixels over the tolerance (a missing or non-positive minPctOver means any pixel over it). any: always passes; the numbers are the report.
+ */
+export function rowVerdict(row: PlanRow, s: PixelDiffStats, c: IdenticalCriteria): RowResult {
+  const base = { table: row.table, a: row.a, b: row.b, expect: row.expect, ...(row.minPctOver !== undefined ? { minPctOver: row.minPctOver } : {}), ...(row.note ? { note: row.note } : {}) };
+  const stats = { maxDiff: s.maxDiff, meanAbsDiff: s.meanAbsDiff, tol: c.maxDiff, pixels: s.pixels };
+  const over = pctOver(s, c.maxDiff);
+  if (row.expect === 'identical') {
+    const v = identicalVerdict(s, c);
+    return { ...base, ...stats, pctOver: over, pass: v.pass, reason: v.reason };
+  }
+  if (row.expect === 'differs') {
+    const need = row.minPctOver !== undefined && row.minPctOver > 0 ? row.minPctOver : null;
+    const pass = s.pixels > 0 && (need === null ? over > 0 : over + 1e-9 >= need);
+    const want = need === null ? 'any pixel over' : `at least ${need}% over`;
+    return { ...base, ...stats, pctOver: over, pass, reason: s.pixels === 0 ? 'no pixels compared' : `${over.toFixed(3)}% of pixels over ${c.maxDiff}/255 (need ${want}), max diff ${s.maxDiff}/255` };
+  }
+  return { ...base, ...stats, pctOver: over, pass: true, reason: `informational: ${over.toFixed(3)}% over ${c.maxDiff}/255, max diff ${s.maxDiff}/255` };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -242,6 +403,12 @@ export interface CostSample {
   renderCpuMs: number[];
   /** GPU time of the world renders per frame, ms (empty when the timer extension is missing). */
   gpuMs: number[];
+  /**
+   * Saturated GPU time per render, ms: a batch of back-to-back renders (no vsync wait) under one timer query, divided by the batch
+   * size. The GPU stays busy, so its clock stays up: in a light scene the per-frame `gpuMs` mostly measures the clock the GPU idled
+   * down to, and swings 3x between runs for the same work. Absent in older reports.
+   */
+  busyGpuMs?: number[];
 }
 
 export interface CostSummary {
@@ -250,6 +417,8 @@ export interface CostSummary {
   frameMs: Summary | null;
   renderCpuMs: Summary | null;
   gpuMs: Summary | null;
+  /** See CostSample.busyGpuMs; null when not measured. */
+  busyGpuMs?: Summary | null;
 }
 
 export function costSummary(rounds: readonly CostSample[]): CostSummary {
@@ -262,38 +431,26 @@ export function costSummary(rounds: readonly CostSample[]): CostSummary {
     frameMs: summarize(frameMs),
     renderCpuMs: summarize(cat((r) => r.renderCpuMs)),
     gpuMs: summarize(gpu),
+    busyGpuMs: summarize(cat((r) => r.busyGpuMs ?? [])),
   };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // Report
 
-export interface AbRow {
-  maxDiff: number;
-  meanAbsDiff: number;
-  /** Percent of pixels differing by more than `tol`. */
-  pctOver: number;
-  tol: number;
-  pixels: number;
-  /** Present for non-classic presets when --expect-identical (or always: computed with the criteria in force). */
-  pass: boolean;
-  reason: string;
-}
-
 export interface SceneReport {
   name: string;
   teleport: string;
   timeOfDay: number;
-  /** classic vs classic, the harness noise floor. Absent with --skip-ab. */
-  control?: AbRow;
-  ab: Record<string, AbRow>;
+  /** One result per expectation row that applies to the scene. Empty with --skip-ab. */
+  rows: RowResult[];
   cost: Record<string, CostSummary>;
 }
 
 export interface Report {
   tool: 'gfx-ab';
   /** Bump when the shape changes. */
-  schema: 1;
+  schema: 2;
   label: string;
   utc: string;
   /** Page origin only: AC_URL carries the account password, which never goes into a report. */
@@ -303,32 +460,28 @@ export interface Report {
   devicePixelRatio: number;
   options: {
     frames: number; rounds: number; presets: string[]; throttle: number | null; scale: number | null;
-    expectIdentical: boolean; identicalMaxDiff: number; identicalPct: number; hudHidden: boolean;
+    expect: string | null; identicalMaxDiff: number; identicalPct: number; hudHidden: boolean; png: boolean;
   };
   /** Pixel ratio actually in force during the frame-cost phase (null when not pinned). */
   pinnedPixelRatio: number | null;
   scenes: SceneReport[];
-  verdict: { expectIdentical: boolean; pass: boolean; failures: string[] };
-}
-
-export function abRow(s: PixelDiffStats, c: IdenticalCriteria): AbRow {
-  const v = identicalVerdict(s, c);
-  return { maxDiff: s.maxDiff, meanAbsDiff: s.meanAbsDiff, pctOver: v.pctOver, tol: c.maxDiff, pixels: s.pixels, pass: v.pass, reason: v.reason };
+  verdict: { expect: string | null; pass: boolean; failures: string[] };
 }
 
 /**
- * The overall verdict. Failures are the non-classic presets that do not match Classic. A control (classic vs classic) that itself fails
- * is reported as a failure too: the threshold then cannot discriminate, so a "pass" elsewhere would mean nothing.
+ * The overall verdict: every failed row is a failure. A failed control (classic vs classic) is worded as the harness being unstable: the
+ * tolerance then cannot discriminate, so a "pass" on any other row would mean nothing.
  */
-export function overallVerdict(scenes: readonly SceneReport[], expectIdentical: boolean): Report['verdict'] {
+export function overallVerdict(scenes: readonly SceneReport[], expect: string | null): Report['verdict'] {
   const failures: string[] = [];
   for (const s of scenes) {
-    if (s.control && !s.control.pass) failures.push(`${s.name}: control (classic vs classic) differs: ${s.control.reason}; the harness is not stable enough to judge presets`);
-    for (const [preset, row] of Object.entries(s.ab)) {
-      if (!row.pass) failures.push(`${s.name}: ${preset} differs from classic: ${row.reason}`);
+    for (const r of s.rows) {
+      if (r.pass) continue;
+      if (r.a === 'classic' && r.b === 'classic') failures.push(`${s.name}: control (classic vs classic) differs: ${r.reason}; the harness is not stable enough to judge anything else`);
+      else failures.push(`${s.name}: ${r.a} vs ${r.b} expected ${r.expect} (${r.table}${r.note ? `: ${r.note}` : ''}): ${r.reason}`);
     }
   }
-  return { expectIdentical, pass: failures.length === 0, failures };
+  return { expect, pass: failures.length === 0, failures };
 }
 
 const f = (v: number | null | undefined, d = 2): string => (v === null || v === undefined ? '-' : v.toFixed(d));
@@ -338,23 +491,25 @@ export function renderMarkdown(r: Report): string {
   out.push(`# gfx-ab ${r.label}`, '');
   out.push(`- renderer: ${r.renderer}; viewport ${r.viewport.width}x${r.viewport.height} @ dpr ${r.devicePixelRatio}`);
   out.push(`- frames ${r.options.frames} over ${r.options.rounds} rounds; throttle ${r.options.throttle ?? 'none'}; scale ${r.options.scale ?? 'none'}${r.pinnedPixelRatio !== null ? ` (pixel ratio ${f(r.pinnedPixelRatio, 3)})` : ''}`);
-  const ab = r.scenes.some((s) => Object.keys(s.ab).length > 0);
+  const ab = r.scenes.some((s) => s.rows.length > 0);
   if (ab) {
-    out.push('', `## Pixel A/B against classic (tolerance ${r.options.identicalMaxDiff}/255, need ${r.options.identicalPct}% of pixels within)`, '');
-    out.push('| scene | preset | max diff | mean abs diff | % over tol | verdict |', '|---|---|---:|---:|---:|---|');
+    out.push('', `## Pixel A/B (tolerance ${r.options.identicalMaxDiff}/255; identical needs ${r.options.identicalPct}% of pixels within)`, '');
+    out.push('| scene | table | A | B | expect | max diff | mean abs diff | % over tol | verdict |', '|---|---|---|---|---|---:|---:|---:|---|');
     for (const s of r.scenes) {
-      if (s.control) out.push(`| ${s.name} | classic (control) | ${s.control.maxDiff} | ${f(s.control.meanAbsDiff, 4)} | ${f(s.control.pctOver, 4)} | ${s.control.pass ? 'ok' : 'FAIL'} |`);
-      for (const [p, row] of Object.entries(s.ab)) out.push(`| ${s.name} | ${p} | ${row.maxDiff} | ${f(row.meanAbsDiff, 4)} | ${f(row.pctOver, 4)} | ${row.pass ? 'identical' : 'DIFFERS'} |`);
+      for (const x of s.rows) {
+        const want = x.expect === 'differs' && x.minPctOver ? `differs (>= ${x.minPctOver}%)` : x.expect;
+        out.push(`| ${s.name} | ${x.table} | ${x.a} | ${x.b} | ${want} | ${x.maxDiff} | ${f(x.meanAbsDiff, 4)} | ${f(x.pctOver, 4)} | ${x.expect === 'any' ? 'info' : x.pass ? 'ok' : 'FAIL'} |`);
+      }
     }
   }
   const cost = r.scenes.some((s) => Object.keys(s.cost).length > 0);
   if (cost) {
     out.push('', '## Frame cost (median / p95, ms)', '');
-    out.push('| scene | preset | frames | GPU | render CPU | frame interval |', '|---|---|---:|---:|---:|---:|');
-    const pair = (s: Summary | null) => (s ? `${f(s.median)} / ${f(s.p95)}` : '-');
-    for (const s of r.scenes) for (const [p, c] of Object.entries(s.cost)) out.push(`| ${s.name} | ${p} | ${c.frames} | ${c.gpuTimer ? pair(c.gpuMs) : 'n/a'} | ${pair(c.renderCpuMs)} | ${pair(c.frameMs)} |`);
+    out.push('| scene | preset | frames | GPU | GPU busy | render CPU | frame interval |', '|---|---|---:|---:|---:|---:|---:|');
+    const pair = (s: Summary | null | undefined) => (s ? `${f(s.median)} / ${f(s.p95)}` : '-');
+    for (const s of r.scenes) for (const [p, c] of Object.entries(s.cost)) out.push(`| ${s.name} | ${p} | ${c.frames} | ${c.gpuTimer ? pair(c.gpuMs) : 'n/a'} | ${pair(c.busyGpuMs)} | ${pair(c.renderCpuMs)} | ${pair(c.frameMs)} |`);
   }
-  out.push('', `Verdict: ${r.verdict.pass ? 'PASS' : 'FAIL'}${r.verdict.expectIdentical ? ' (--expect-identical)' : ' (informational: --expect-identical not set)'}`);
+  out.push('', `Verdict: ${r.verdict.pass ? 'PASS' : 'FAIL'}${r.verdict.expect ? ` (--expect ${r.verdict.expect})` : ' (informational: --expect not set)'}`);
   for (const x of r.verdict.failures) out.push(`- ${x}`);
   return out.join('\n');
 }

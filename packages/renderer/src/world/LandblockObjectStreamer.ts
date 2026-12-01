@@ -177,6 +177,13 @@ export interface LandblockObjectStreamerDeps {
   now?: () => number;
   /** Scheduler budget, ms (tests). */
   budgetMs?: number;
+  /**
+   * DreamWeave (dreamweave/gfx/worldHooks.ts): a landblock static whose id is a Setup was placed at
+   * `world` (batched or per-object). The matrix is read-only. Absent in upstream.
+   */
+  staticPlaced?: (blockKey: number, setupId: number, world: THREE.Matrix4) => void;
+  /** DreamWeave: every object of the block was retired (unload or rebuild). Absent in upstream. */
+  blockUnloaded?: (blockKey: number) => void;
 }
 
 /** Everything one loaded landblock owns. */
@@ -910,6 +917,7 @@ export class LandblockObjectStreamer {
             tagStaticScriptAnchor(anchor, stab.id, scriptId);
             this.placeScriptedObject(block, anchor);
           }
+          d.staticPlaced?.(blockKey, stab.id, block.staticEntries[block.staticEntries.length - 1].matrix);
         }
       } else {
         // Fallback per-object path for models the instancer cannot resolve.
@@ -934,6 +942,7 @@ export class LandblockObjectStreamer {
           const scriptId = d.setupModels.loadSetupModel(stab.id)?.defaultScript ?? 0;
           if (scriptId) tagStaticScriptAnchor(obj, stab.id, scriptId);
           if (defaultAnim) tagStaticDefaultAnimation(obj, stab.id, defaultAnim);
+          d.staticPlaced?.(blockKey, stab.id, new THREE.Matrix4().compose(obj.position, obj.quaternion, obj.scale));
         }
         this.placeScriptedObject(block, obj);
       }
@@ -1151,5 +1160,6 @@ export class LandblockObjectStreamer {
     this.unloadedBlockCount++;
     if (this.loadedBuildingMeshes.delete(blockKey)) d.onCollisionMeshesChanged();
     this.loadedObjectBlocks.delete((((block.bx & 0xff) << 24) | ((block.by & 0xff) << 16) | 0xfffe) >>> 0);
+    d.blockUnloaded?.(blockKey);
   }
 }

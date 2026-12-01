@@ -446,6 +446,8 @@ export interface ServerObject {
    *  broadcast this on the magical-glow effect (corpse loot, ground items,
    *  charge-status indicators). FAITHFUL.344. */
   uiEffects?: number;
+  /** DreamWeave Enhanced Graphics: UiEffects as CreateObject sent it (elemental weapon lights). */
+  wireUiEffects?: number;
   /** PropertyBool.Locked mirror — ACE Chest.cs:251, Door.cs:220,
    *  Lock.cs:275,310 broadcast this on lock-state changes. Used by the
    *  cursor + interaction logic to distinguish a locked door (lock icon)
@@ -1256,6 +1258,7 @@ export class ServerObjectManager {
       peTableId: data.peTableId,
       iconId: data.iconId,
       itemType: data.itemType,
+      wireUiEffects: data.uiEffects || undefined, // DreamWeave Enhanced Graphics (weapon lights)
       physicsState: data.physicsState,
       position: data.position,
       worldX: 0,

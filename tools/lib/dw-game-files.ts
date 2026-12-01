@@ -104,3 +104,39 @@ export function stallCheck(prev: StallState, s: FirstRunSnapshot, now: number, o
   if (now - state.hiddenSince > hiddenMs) return { state, reason: `the progress view is hidden with no error for ${Math.round((now - state.hiddenSince) / 1000)} s (the import probably threw inside the page; ${last})` };
   return { state, reason: null };
 }
+
+// -- Attached browser: paths the BROWSER can open --------------------------------------------------------------------------------------
+// A connectOverCDP browser counts as "not co-located" for Playwright (it refuses a file set over 50 MB, and insists on POSIX-absolute paths),
+// so an attached run feeds the first-run input with raw CDP DOM.setFileInputFiles and paths in the BROWSER's own spelling (a Windows Edge
+// started from WSL reads C:\... or \\wsl.localhost\...). The browser reads its own disk; nothing crosses the CDP pipe.
+
+/** True for a Windows-style absolute path: `C:\x`, `C:/x` or a UNC `\\host\share`. */
+export function isWindowsPath(p: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(p) || /^\\\\[^\\]/.test(p);
+}
+
+/** `dir` + `name` in the spelling of `dir` (backslashes for a Windows path, slashes otherwise), with no doubled or missing separator. Pure. */
+export function joinBrowserPath(dir: string, name: string): string {
+  if (isWindowsPath(dir)) return `${dir.replace(/[\\/]+$/, '')}\\${name}`;
+  return `${dir.replace(/\/+$/, '')}/${name}`;
+}
+
+/** The planned files as the browser must name them. Pure. */
+export function browserFilePaths(chosen: ReadonlyArray<{ fileName: string }>, browserDir: string): string[] {
+  return chosen.map((c) => joinBrowserPath(browserDir, c.fileName));
+}
+
+/**
+ * The directory in the browser's spelling. `AC_DW_FILES_DIR_BROWSER` wins; otherwise under WSL (platform linux and `WSL_DISTRO_NAME` set) `toWindows`
+ * (wslpath -w) maps the host directory; elsewhere (Windows, macOS, native Linux) the host directory is already what the browser sees. `toWindows` returning null is an error naming the override. Pure.
+ */
+export function browserDirFor(hostDir: string, env: Readonly<Record<string, string | undefined>>, platform: string, toWindows: (p: string) => string | null): string {
+  const explicit = env.AC_DW_FILES_DIR_BROWSER;
+  if (explicit) return explicit;
+  if (platform !== 'linux') return hostDir;
+  // Native Linux (no WSL): the browser runs on the same filesystem, so the host path is what it opens.
+  if (!env.WSL_DISTRO_NAME) return hostDir;
+  const mapped = toWindows(hostDir);
+  if (!mapped) throw new Error(`cannot map ${hostDir} to a path the attached browser can open (wslpath -w failed). Set AC_DW_FILES_DIR_BROWSER to the directory as the browser sees it (a /mnt/c copy is the safe choice: C:\\...).`);
+  return mapped;
+}

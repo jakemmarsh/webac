@@ -1,0 +1,40 @@
+/**
+ * gfx-ab expectation tables, combined. `base` is the rows every scene gets (the seam and the capture itself);
+ * `waveb` is the Wave B acceptance: the base rows plus every phase's rows and scenes. `--expect identical`
+ * (every preset equals Classic) is built in tools/lib/gfx-ab-lib.ts, not here.
+ */
+import type { SceneDef } from '../gfx-ab-lib.ts';
+import { BASE_TABLE } from './base.ts';
+import { LIGHTS_TABLE } from './lights.ts';
+import { LOOK_TABLE } from './look.ts';
+import { POST_TABLE } from './post.ts';
+import type { GfxExpectRow, GfxExpectTable } from './types.ts';
+
+export type { GfxCapture, GfxEffectName, GfxExpectation, GfxExpectRow, GfxExpectTable, GfxSceneSel, GfxVariant } from './types.ts';
+
+export const EXPECT_TABLES = {
+  base: [BASE_TABLE],
+  waveb: [BASE_TABLE, LOOK_TABLE, POST_TABLE, LIGHTS_TABLE],
+} as const satisfies Record<string, readonly GfxExpectTable[]>;
+
+export type GfxExpectName = keyof typeof EXPECT_TABLES;
+
+export interface ResolvedExpect {
+  rows: Array<GfxExpectRow & { table: string }>;
+  /** Scenes the tables add, by name. Throws on two tables adding the same name. */
+  scenes: SceneDef[];
+}
+
+/** One named expectation set, flattened. */
+export function resolveExpect(name: GfxExpectName): ResolvedExpect {
+  const rows: ResolvedExpect['rows'] = [];
+  const scenes: SceneDef[] = [];
+  for (const t of EXPECT_TABLES[name]) {
+    for (const r of t.rows) rows.push({ ...r, table: t.id });
+    for (const s of t.scenes ?? []) {
+      if (scenes.some((x) => x.name === s.name)) throw new Error(`gfx-ab-expect: scene '${s.name}' added twice`);
+      scenes.push(s);
+    }
+  }
+  return { rows, scenes };
+}

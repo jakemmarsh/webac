@@ -1,0 +1,46 @@
+/**
+ * gfx-ab expectation tables (Enhanced Graphics Wave B): which captures must match, which must differ.
+ * Each phase owns one table file (look.ts, post.ts, lights.ts); base.ts holds the rows every scene gets;
+ * index.ts combines them. Pure data, no browser: tools/gfx-ab.ts consumes it.
+ */
+import type { GfxEffects, GfxPreset } from '../../../packages/renderer/src/dreamweave/gfx/contract.ts';
+import type { SceneDef } from '../gfx-ab-lib.ts';
+
+export type GfxEffectName = keyof GfxEffects;
+
+/**
+ * What one capture renders. A preset sets the preset and exactly its effects; `fx:<effect>` sets the 'high'
+ * preset with only that effect on; `fx:none` sets 'high' with every effect off. Every variant sets the full
+ * flag vector (overrides cannot be cleared) with persist: false. `fx:raw` is `fx:none` with the shader scaffold's raw-light
+ * branch forced on (debug handle `__ac.gfxDebug`): the raw path with no step contributing must still equal Classic.
+ * `fx:lights-static` is `fx:lights` with weapon lights off (`__ac.gfxDebug.weaponLights`): the outdoor static lamps alone.
+ */
+export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:raw' | 'fx:lights-static';
+
+/** A capture: a variant, or Classic captured again after every other variant of the scene ran. */
+export type GfxCapture = GfxVariant | 'classic@end';
+
+export type GfxExpectation = 'identical' | 'differs' | 'any';
+
+/** All scenes ('*') or one scene by name. */
+export type GfxSceneSel = '*' | string;
+
+export interface GfxExpectRow {
+  scene: GfxSceneSel;
+  /** Default 'classic'. */
+  a?: GfxCapture;
+  b: GfxCapture;
+  expect: GfxExpectation;
+  /** For 'differs': the least percent of pixels over the tolerance that counts as different. */
+  minPctOver?: number;
+  /** Why the row holds (shown in the report). */
+  note?: string;
+}
+
+export interface GfxExpectTable {
+  /** The table's owner, for reports: 'base', 'look', 'post', 'lights'. */
+  id: string;
+  rows: readonly GfxExpectRow[];
+  /** Scenes this table adds to the run (beyond gfx-ab-lib's SCENES). */
+  scenes?: readonly SceneDef[];
+}

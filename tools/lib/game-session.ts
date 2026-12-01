@@ -27,6 +27,8 @@
  *                 because gameUrl appends `?ace&...` after it. account / password / bridge / ace / autoenter are refused.
  *   AC_DW_FILES_DIR  (DreamWeave edition only, opt-in) a directory holding the operator's OWN local game files; when set, enterWorld /
  *                 enterCharSelect feed them to the first-run screen's file input (importDreamWeaveFilesIfRequested). Unset = nothing changes.
+ *   AC_DW_FILES_DIR_BROWSER  with --attach: the same directory as the ATTACHED browser spells it (e.g. C:\dw-files). Unset = `wslpath -w` of
+ *                 AC_DW_FILES_DIR on Linux. The files are then set with raw CDP DOM.setFileInputFiles, so the browser reads its own disk.
  *   AC_DW_IMPORT_TIMEOUT_MS  how long that import may take (default 1800000 = 30 min; the files are about 1.3 GB)
  *
  * Account lock: before a tool logs in, it claims (server, account) through
@@ -53,7 +55,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cameraZoomToJs } from './camera-pins.js';
-import { FIRST_RUN_SNAPSHOT_JS, firstRunStep, newStallState, planGameFileImport, stallCheck, type FirstRunSnapshot } from './dw-game-files.ts';
+import { execFileSync } from 'node:child_process';
+import { FIRST_RUN_SNAPSHOT_JS, browserDirFor, browserFilePaths, firstRunStep, newStallState, planGameFileImport, stallCheck, type FirstRunSnapshot } from './dw-game-files.ts';
 import { pageTimeOf, sessionEventKind, type SessionEvent } from './perf-measure-lib.ts';
 import {
   ACCOUNT_LOCK_DIR_EXIT, ACCOUNT_LOCKED_EXIT, ACCOUNT_SETUP_EXIT, ACCOUNT_USAGE_EXIT, AccountLockDirError, AccountLockedError,
@@ -122,12 +125,15 @@ function toolName(): string {
 
 /**
  * Claim (server target, account) before logging in. On a held account this prints the one-line refusal, closes
- * `browser` if one is open (not an attached, user-started one: `attached`), and exits ACCOUNT_LOCKED_EXIT. With `browser`,
+ * `browser` if one is open (an attached one only loses the page this tool opened: closeOwnPageWithBrowser), and exits ACCOUNT_LOCKED_EXIT. With `browser`,
  * the claim is released when it disconnects.
  * Tools that launch their own browser (not openSession) call this with the URL they are about to open.
  */
 export async function claimAccountOrExit(login: { url?: string; account?: string; target?: string; /** Lock directory (self-test only; default per side). */ dir?: string }, browser?: Browser, attached = false): Promise<AccountClaim | null> {
-  const closeOwn = async (): Promise<void> => { if (browser && !attached) await browser.close().catch(() => {}); };
+  // Close it even when attached: openSession wires an attached browser's close() to close the page this tool opened and then
+  // disconnect (closeOwnPageWithBrowser), so the user's browser stays up but the half-started client does not keep rendering.
+  void attached;
+  const closeOwn = async (): Promise<void> => { if (browser) await browser.close().catch(() => {}); };
   const account = (login.account ?? (login.url ? accountOf(login.url) : null))?.toLowerCase();
   if (!account) return null; // the URL names no account (a launcher login supplies it separately)
   const target = login.target ?? (login.url ? serverTargetOf(login.url) : 'unknown');
@@ -269,6 +275,44 @@ export async function launchBrowser(opts: Pick<SessionOptions, 'gpu' | 'bypassCS
   });
 }
 
+/** The slice of a Browser / Page / process that closeOwnPageWithBrowser touches (so a selftest can fake it). */
+export interface ClosablePage { close(opts?: { runBeforeUnload?: boolean }): Promise<unknown>; isClosed?(): boolean }
+export interface ClosableBrowser { close(): Promise<unknown> }
+export interface SignalHost { once(sig: 'SIGINT' | 'SIGTERM', fn: () => void): unknown; /** Node's process has it: the listener runs BEFORE those already registered. */ prependOnceListener?(sig: 'SIGINT' | 'SIGTERM', fn: () => void): unknown; removeListener(sig: 'SIGINT' | 'SIGTERM', fn: () => void): unknown; listenerCount(sig: 'SIGINT' | 'SIGTERM'): number; exit(code: number): unknown }
+
+/**
+ * A CDP-attached browser belongs to someone else: browser.close() only disconnects, so the page this tool opened would keep rendering
+ * (a whole game client on the shared GPU; ten of them hung the measuring Edge). Make browser.close() close that page first, and close it on
+ * SIGINT / SIGTERM too (then exit 130 unless another handler owns the exit). Idempotent. Returns a function that undoes the wiring (selftest).
+ *
+ * Signal order matters. A tool (gfx-ab) registers its own `process.once` cleanup BEFORE it opens the session, and a `once` listener removes
+ * itself when it starts. This handler is therefore PREPENDED: it runs first, while the tool's handler is still registered, sees
+ * listenerCount > 0 and leaves the exit to the tool (so its cleanup, e.g. resetting the CPU throttle, finishes before the tool exits). With no
+ * tool handler it exits 130 itself. The page close is raced against `closeTimeoutMs` (default 3 s): when the CDP link is dead page.close()
+ * never settles, and the process must still end on the first Ctrl-C.
+ */
+export function closeOwnPageWithBrowser(browser: ClosableBrowser, page: ClosablePage, host: SignalHost = process as unknown as SignalHost, closeTimeoutMs = 3000): () => void {
+  const origClose = browser.close.bind(browser);
+  const closePage = async (): Promise<void> => { if (!(page.isClosed?.() ?? false)) await page.close({ runBeforeUnload: false }).catch(() => {}); };
+  const closePageBounded = async (): Promise<void> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([closePage(), new Promise<void>((r) => { timer = setTimeout(r, closeTimeoutMs); })]);
+    if (timer) clearTimeout(timer);
+  };
+  browser.close = async () => { off(); await closePage(); return origClose(); };
+  const sigs = ['SIGINT', 'SIGTERM'] as const;
+  const handlers = sigs.map((sig) => {
+    const fn = (): void => {
+      const toolOwnsExit = host.listenerCount(sig) > 0; // read now: this listener has already removed itself, the tool's has not run yet
+      void closePageBounded().finally(() => { if (!toolOwnsExit) host.exit(130); });
+    };
+    (host.prependOnceListener ?? host.once).call(host, sig, fn);
+    return [sig, fn] as const;
+  });
+  function off(): void { for (const [sig, fn] of handlers) host.removeListener(sig, fn); }
+  return () => { off(); browser.close = origClose; };
+}
+
 /**
  * A browser + a fresh page wired the way every script wants it: long default
  * timeout, JS dialogs dismissed, optional console forwarding. With `attach`,
@@ -281,6 +325,7 @@ export async function openSession(opts: SessionOptions = {}): Promise<{ browser:
     browser = await chromium.connectOverCDP(opts.attach);
     const ctx = browser.contexts()[0] ?? (await browser.newContext());
     page = await ctx.newPage();
+    closeOwnPageWithBrowser(browser, page);
     if (opts.viewport) await page.setViewportSize(opts.viewport);
   } else {
     browser = await launchBrowser(opts);
@@ -497,12 +542,34 @@ export interface EnterOptions extends SessionOptions, WaitOptions {
 /** What importDreamWeaveFilesIfRequested did. */
 export type DwImportResult = 'disabled' | 'not-needed' | 'imported';
 
+/** `wslpath -w`: the Windows spelling of a WSL path, or null when it is unavailable or fails. */
+function wslWindowsPath(p: string): string | null {
+  try { return execFileSync('wslpath', ['-w', p], { encoding: 'utf8', timeout: 10_000 }).trim() || null; } catch { return null; }
+}
+
+/**
+ * Hand BROWSER-SIDE absolute paths to the first-run file input with the raw CDP call Playwright itself makes for a co-located browser
+ * (DOM.setFileInputFiles). Playwright's own setInputFiles cannot be used on a connectOverCDP browser: it treats it as not co-located, refuses
+ * more than 50 MB, and wants POSIX paths. The page's change handler fires as for a picked file.
+ */
+export async function setFirstRunFilesOverCdp(page: Page, browserPaths: string[]): Promise<void> {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const { root } = await cdp.send('DOM.getDocument', { depth: 0 });
+    const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '.first-run-file-input' });
+    if (!nodeId) throw new Error('the first-run file input (.first-run-file-input) is not in the document');
+    await cdp.send('DOM.setFileInputFiles', { files: browserPaths, nodeId });
+  } finally {
+    await cdp.detach().catch(() => {});
+  }
+}
+
 /**
  * DreamWeave edition only, opt-in (env AC_DW_FILES_DIR). The edition's boot gate (main.ts -> dreamweaveBootGate) shows the first-run "Get the
  * game files" screen until portal / cell / local .dat are stored in the browser origin's private file system, and every tool launches a fresh
  * profile, so without this step the page sits on that screen forever. This drives the REAL screen the way a player does: it hands the operator's
  * own local files to the screen's hidden `input.first-run-file-input` (setInputFiles with PATHS: Playwright passes local paths to the browser
- * without reading them into memory; its 50 MB limit applies only to in-memory buffers and the remote-connection copy), the page's own importer
+ * without reading them into memory; its 50 MB limit applies only to in-memory buffers and the remote-connection copy; an ATTACHED browser is not co-located, so it gets raw CDP DOM.setFileInputFiles with browser-side paths instead), the page's own importer
  * (localImport.ts) validates, hashes and copies them, and this waits until the screen closes. No storage is written directly and no check is
  * bypassed. Nothing is downloaded or served: the files move from the operator's disk into the operator's local browser profile.
  *
@@ -511,7 +578,7 @@ export type DwImportResult = 'disabled' | 'not-needed' | 'imported';
  * the engine appears within `appearMs` (front-door variant, or a build without debug globals), the page reports an import error, the import
  * stalls (stallCheck: progress line unchanged ~180 s, or the progress view gone with no error for >5 s) or `timeoutMs` passes.
  */
-export async function importDreamWeaveFilesIfRequested(page: Page, opts: { env?: NodeJS.ProcessEnv; appearMs?: number; timeoutMs?: number; log?: (s: string) => void } = {}): Promise<DwImportResult> {
+export async function importDreamWeaveFilesIfRequested(page: Page, opts: { env?: NodeJS.ProcessEnv; appearMs?: number; timeoutMs?: number; log?: (s: string) => void; /** The browser is attached over CDP (not co-located): use setFirstRunFilesOverCdp. */ attached?: boolean } = {}): Promise<DwImportResult> {
   const env = opts.env ?? process.env;
   const dir = env.AC_DW_FILES_DIR;
   if (!dir) return 'disabled';
@@ -529,7 +596,14 @@ export async function importDreamWeaveFilesIfRequested(page: Page, opts: { env?:
   const sizes = plan.chosen.map((c) => `${c.fileName} ${Math.round(statSync(join(dir, c.fileName)).size / (1024 * 1024))} MB`);
   log(`feeding ${paths.length} local files to the first-run screen: ${sizes.join(', ')}${plan.ignored.length ? ` (ignored: ${plan.ignored.join(', ')})` : ''}`);
   const t0 = Date.now();
-  await page.setInputFiles('.first-run-file-input', paths, { timeout: 60_000 });
+  if (opts.attached) {
+    const browserDir = browserDirFor(dir, env, process.platform, wslWindowsPath);
+    const browserPaths = browserFilePaths(plan.chosen, browserDir);
+    log(`attached browser: it reads the files itself from ${browserDir}`);
+    await setFirstRunFilesOverCdp(page, browserPaths);
+  } else {
+    await page.setInputFiles('.first-run-file-input', paths, { timeout: 60_000 });
+  }
   let lastLine = '', lastLogAt = 0, stall = newStallState(Date.now());
   for (;;) {
     if (Date.now() - t0 > timeoutMs) throw new Error(`the first-run import did not finish within ${Math.round(timeoutMs / 1000)} s (last: ${lastLine || 'no progress line'}); raise AC_DW_IMPORT_TIMEOUT_MS`);
@@ -557,7 +631,7 @@ export async function enterWorld(opts: EnterOptions = {}): Promise<{ browser: Br
   if (claim) browser.once('disconnected', () => claim.release());
   if (opts.role === 'perf' && opts.createCharacter === undefined && accountOf(url) === PERF_ACCOUNT) opts = { ...opts, createCharacter: PERF_CHARACTER };
   await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await importDreamWeaveFilesIfRequested(page).catch(async (e) => { await browser.close().catch(() => {}); throw e; });
+  await importDreamWeaveFilesIfRequested(page, { attached: !!opts.attach }).catch(async (e) => { await browser.close().catch(() => {}); throw e; });
   const t0 = Date.now(); // after the import: `ms` is the login, not the minutes-long file copy
   let onPoll = opts.onPoll ?? (opts.createCharacter ? createCharacterIfNeeded(opts.createCharacter) : undefined);
   if (opts.launcher) {
@@ -592,7 +666,7 @@ export async function enterCharSelect(opts: EnterOptions = {}): Promise<{ browse
   const { browser, page } = await openSession(opts);
   if (claim) browser.once('disconnected', () => claim.release());
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 90_000 });
-  await importDreamWeaveFilesIfRequested(page).catch(async (e) => { await browser.close().catch(() => {}); throw e; });
+  await importDreamWeaveFilesIfRequested(page, { attached: !!opts.attach }).catch(async (e) => { await browser.close().catch(() => {}); throw e; });
   if (!(await waitForCharSelect(page, { ...opts, url }))) {
     await browser.close().catch(() => {});
     throw new Error(`character select never appeared (${redactSecrets(url)})`);

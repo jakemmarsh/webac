@@ -570,6 +570,8 @@ export class TextureSamplerPrefs {
   private readonly bias: { value: number };
   /** The era's fixed samplers (EraWorldRules.textureSampling), or null for the Config page's choice. */
   private fixed: SamplerFilters | null = null;
+  /** Enhanced Graphics' maximum-anisotropy boost (setAnisotropyBoost); off = the Config page's choice alone. */
+  private anisoBoost = false;
 
   constructor(bias: { value: number } = mipBiasUniform) {
     this.bias = bias;
@@ -609,12 +611,28 @@ export class TextureSamplerPrefs {
   /** The current rule: whether the Config page's Texture Filtering choice reaches the samplers. */
   get samplingRule(): TextureSamplingRule { return this.fixed ? 'bilinearNoMips' : 'prefs'; }
 
+  /**
+   * Enhanced Graphics' anisotropy boost: while on (and no era fixes the samplers) every registered texture
+   * uses the device's maximum anisotropy, whatever Texture Filtering the Config page chose; off puts the
+   * Config page's choice back. The 1999 era rule ignores it. Re-applies every registered texture when the
+   * effective setting changes (a re-upload, as for a filter change). Returns whether it changed anything.
+   */
+  setAnisotropyBoost(on: boolean): boolean {
+    if (on === this.anisoBoost) return false;
+    this.anisoBoost = on;
+    if (this.fixed) return false;
+    for (const tex of this.registry.keys()) this.applyTo(tex);
+    return true;
+  }
+
+  get anisotropyBoost(): boolean { return this.anisoBoost; }
+
   /** The device cap (renderer.capabilities.getMaxAnisotropy()); re-applies when Anisotropic is active. */
   setMaxAnisotropy(max: number): void {
     const v = Math.max(1, Math.floor(max));
     if (v === this.maxAnisotropy) return;
     this.maxAnisotropy = v;
-    if (this.filtering === TEXTURE_FILTERING.ANISOTROPIC && !this.fixed) {
+    if ((this.filtering === TEXTURE_FILTERING.ANISOTROPIC || this.anisoBoost) && !this.fixed) {
       for (const tex of this.registry.keys()) this.applyTo(tex);
     }
   }
@@ -836,7 +854,8 @@ export class TextureSamplerPrefs {
     const reg = this.registry.get(tex);
     if (!reg) return;
     let dirty = false;
-    const f = this.fixed ?? samplerFilters(this.filtering, this.maxAnisotropy);
+    let f = this.fixed ?? samplerFilters(this.filtering, this.maxAnisotropy);
+    if (this.anisoBoost && !this.fixed && f.anisotropy < this.maxAnisotropy) f = { ...f, anisotropy: this.maxAnisotropy };
     if (tex.minFilter !== f.minFilter) { tex.minFilter = f.minFilter; dirty = true; }
     if (tex.magFilter !== f.magFilter) { tex.magFilter = f.magFilter; dirty = true; }
     if (tex.anisotropy !== f.anisotropy) { tex.anisotropy = f.anisotropy; dirty = true; }

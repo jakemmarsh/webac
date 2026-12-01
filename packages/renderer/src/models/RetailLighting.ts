@@ -520,7 +520,7 @@ export const CULL_NONE_DEFINE = 'AC_CULL_NONE';
  * for both normals; the fragment picks by gl_FrontFacing. Not the landscape
  * (one copy) and not CULL_NONE_DEFINE materials.
  */
-const GLSL_BACK_LIGHT = `( defined( DOUBLE_SIDED ) && !defined( ${LANDSCAPE_DEFINE} ) && !defined( ${CULL_NONE_DEFINE} ) )`;
+export const GLSL_BACK_LIGHT = `( defined( DOUBLE_SIDED ) && !defined( ${LANDSCAPE_DEFINE} ) && !defined( ${CULL_NONE_DEFINE} ) )`;
 
 const KIND_DEFINE: Record<RetailLightingKind, string> = {
   landscape: `#define ${LANDSCAPE_DEFINE}\n`,

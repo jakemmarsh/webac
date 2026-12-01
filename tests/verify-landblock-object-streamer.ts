@@ -35,6 +35,7 @@ import { STATIC_SCRIPT_KEY } from '../packages/renderer/src/world/StaticScriptDr
 import { STATIC_ANIM_KEY } from '../packages/renderer/src/world/StaticAnimationDriver.js';
 import { objectUnloadRadius, landblockDetailReduction, RETAIL_FULL_DETAIL_RADIUS, objectRingRadius } from '../packages/renderer/src/world/LandscapeDrawDistance.js';
 import { collectWalkableCells } from '../packages/renderer/src/world/buildingCells.js';
+import { gfxWorldHooks } from '../packages/renderer/src/dreamweave/gfx/worldHooks.js';
 
 const POOLED_STATIC = 0x01000001;   // the instancer resolves it → staticsPool
 const FALLBACK_STATIC = 0x02000002; // the instancer cannot → per-object mesh
@@ -688,5 +689,76 @@ describe('SWEEP1006B — DAT statics with a Setup DefaultAnimation are per-objec
     h.streamer.unloadDistant(0x20 + keep + 1, 0x30);
     expect(h.scene.has(o)).toBe(false);
     expect(h.detached).toContain(o);
+  });
+});
+
+describe('DreamWeave Enhanced Graphics seam: staticPlaced / blockUnloaded deps', () => {
+  const POOLED_SETUP = 0x02000100;   // a Setup the instancer resolves (batched path)
+  const FALLBACK_SETUP = FALLBACK_STATIC; // a Setup it cannot (per-object path)
+
+  it('reports every Setup static on both static paths with its placed matrix, never a bare GfxObj, and the unload', () => {
+    const placed: Array<{ blockKey: number; setupId: number; m: THREE.Matrix4 }> = [];
+    const unloaded: number[] = [];
+    const h = makeStreamer({
+      stabIds: [POOLED_SETUP, FALLBACK_SETUP, POOLED_STATIC], pooledIds: [POOLED_SETUP],
+      extra: {
+        staticPlaced: (blockKey, setupId, m) => placed.push({ blockKey, setupId, m: m.clone() }),
+        blockUnloaded: (blockKey) => unloaded.push(blockKey),
+      },
+    });
+    h.streamer.loadNow(0x20, 0x30);
+    const blockKey = (0x20 << 8) | 0x30;
+    expect(placed.map((p) => [p.blockKey, p.setupId])).toEqual([[blockKey, POOLED_SETUP], [blockKey, FALLBACK_SETUP]]);
+    expect(h.pools.statics.blocks.get(blockKey)).toBe(2); // the batched Setup and the GfxObj
+    const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), scale = new THREE.Vector3();
+    // Batched: the stab's exact DAT frame (stab 0, unrotated).
+    placed[0].m.decompose(pos, quat, scale);
+    expect(pos.toArray()).toEqual([0x20 * 192 + 20, 5, 0x30 * 192 + 30]);
+    expect(quat.angleTo(new THREE.Quaternion())).toBeCloseTo(0, 2);
+    // Per-object: the mesh's own transform (stab 1, yawed 90 degrees about AC z = three -y).
+    placed[1].m.decompose(pos, quat, scale);
+    expect(pos.toArray()).toEqual([0x20 * 192 + 60, 5, 0x30 * 192 + 70]);
+    const fallback = [...h.scene].find((o) => o.position.x === 0x20 * 192 + 60)!;
+    expect(quat.angleTo(fallback.quaternion)).toBeCloseTo(0, 2); // angleTo is acos: float32 frame noise shows as ~4e-4 rad
+    expect(quat.angleTo(new THREE.Quaternion())).toBeGreaterThan(1);
+    expect(unloaded).toEqual([]);
+    const keep = objectUnloadRadius(RETAIL_FULL_DETAIL_RADIUS);
+    h.streamer.unloadDistant(0x20 + keep + 1, 0x30);
+    expect(unloaded).toEqual([blockKey]);
+  });
+
+  it('a throwing hook (through the gfxWorldHooks forwarders main.ts uses) still loads the block and its collision, and unloads it', () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const saved = gfxWorldHooks.impl;
+    gfxWorldHooks.impl = {
+      staticPlaced: () => { throw new Error('lights bug'); },
+      blockUnloaded: () => { throw new Error('lights bug'); },
+    };
+    try {
+      const h = makeStreamer({
+        stabIds: [POOLED_SETUP, FALLBACK_SETUP, POOLED_STATIC], pooledIds: [POOLED_SETUP],
+        extra: { staticPlaced: (k, id, m) => gfxWorldHooks.staticPlaced(k, id, m), blockUnloaded: (k) => gfxWorldHooks.blockUnloaded(k) },
+      });
+      h.streamer.loadNow(0x20, 0x30);
+      const blockKey = (0x20 << 8) | 0x30;
+      expect(h.streamer.isBlockLoaded(0x20, 0x30)).toBe(true);
+      expect(h.pools.statics.blocks.get(blockKey)).toBe(2);
+      expect(h.collision.cylinderCount).toBe(4); // 3 statics + 1 building
+      expect(h.streamer.blockCollisionKeys(blockKey)).toHaveLength(4);
+      h.streamer.unloadDistant(0x20 + objectUnloadRadius(RETAIL_FULL_DETAIL_RADIUS) + 1, 0x30);
+      expect(h.streamer.isBlockLoaded(0x20, 0x30)).toBe(false);
+      expect(h.collision.cylinderCount).toBe(0);
+      expect(err).toHaveBeenCalledTimes(1); // logged once
+    } finally {
+      gfxWorldHooks.impl = saved;
+    }
+  });
+
+  it('without the deps (upstream) the streamer loads and unloads as before', () => {
+    const h = makeStreamer({ stabIds: [POOLED_SETUP, FALLBACK_SETUP], pooledIds: [POOLED_SETUP] });
+    h.streamer.loadNow(0x20, 0x30);
+    expect(h.streamer.isBlockLoaded(0x20, 0x30)).toBe(true);
+    h.streamer.unloadDistant(0x20 + objectUnloadRadius(RETAIL_FULL_DETAIL_RADIUS) + 1, 0x30);
+    expect(h.streamer.isBlockLoaded(0x20, 0x30)).toBe(false);
   });
 });

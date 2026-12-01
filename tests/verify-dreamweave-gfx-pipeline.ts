@@ -187,7 +187,8 @@ describe('Enhanced Graphics P0: classic -> low -> classic installs, then removes
     expect(ext).toHaveBeenLastCalledWith(expect.any(Function), expect.any(String));
     const r = fakeRenderer();
     frame(h, r); // takes effect on the very next frame
-    expect(r.log).toEqual(['clear:rt', 'world:rt', 'quad:rt', 'quad:canvas']);
+    // World draw, the one depth resolve (an empty render: a pass is active), the pass, the composite.
+    expect(r.log).toEqual(['clear:rt', 'world:rt', 'quad:rt', 'quad:rt', 'quad:canvas']);
     expect(inst.pipeline.allocated).toBe(true);
     expect(disposes.rt()).toBe(0);
 
@@ -315,6 +316,60 @@ describe('Enhanced Graphics P0: the frame restores renderer state whatever throw
   }
 });
 
+describe('Enhanced Graphics Wave B: one MSAA depth resolve per frame', () => {
+  const pipe = () => new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(), state: () => ({ chosen: 'low', active: 'low', effects: NO_EFFECTS }) });
+  /** Each render's target and its resolve flags at that moment, and whether autoClear was on. */
+  function record(r: FakeRenderer) {
+    const seen: Array<{ what: string; depth: boolean; stencil: boolean; autoClear: boolean }> = [];
+    const render = r.render.bind(r);
+    r.render = (o, c) => {
+      const t = r.target;
+      seen.push({ what: (o as THREE.Scene).isScene ? 'world' : t ? 'empty-or-pass' : 'composite', depth: !!t?.resolveDepthBuffer, stencil: !!t?.resolveStencilBuffer, autoClear: r.autoClear });
+      render(o, c);
+    };
+    return seen;
+  }
+
+  it('the world draw (several render() calls, as the indoor view makes) resolves colour only; no pass, no depth resolve', () => {
+    const p = pipe();
+    const r = fakeRenderer();
+    const seen = record(r);
+    p.renderFrame(asRenderer(r), () => { for (let i = 0; i < 4; i++) r.render(new THREE.Scene(), new THREE.PerspectiveCamera()); });
+    expect(seen.filter((x) => x.what === 'world')).toEqual(Array(4).fill({ what: 'world', depth: false, stencil: false, autoClear: true }));
+    expect(seen.map((x) => x.what)).toEqual(['world', 'world', 'world', 'world', 'composite']);
+  });
+
+  it('with an active pass, depth (never stencil) is resolved once after the world draw, by an empty render that does not clear', () => {
+    const p = pipe();
+    const depthSeen: boolean[] = [];
+    p.addPass({ id: 'ao', order: 1, enabled: () => true, render: (ctx) => { depthSeen.push(ctx.sceneTarget.resolveDepthBuffer); } });
+    const r = fakeRenderer();
+    const seen = record(r);
+    p.renderFrame(asRenderer(r), () => { r.render(new THREE.Scene(), new THREE.PerspectiveCamera()); r.render(new THREE.Scene(), new THREE.PerspectiveCamera()); });
+    expect(seen).toEqual([
+      { what: 'world', depth: false, stencil: false, autoClear: true },
+      { what: 'world', depth: false, stencil: false, autoClear: true },
+      { what: 'empty-or-pass', depth: true, stencil: false, autoClear: false },
+      { what: 'composite', depth: false, stencil: false, autoClear: true },
+    ]);
+    expect(depthSeen).toEqual([true]);
+    // The world counts are still the world draw's alone (the fake resets per render() like three: the last world call's 120);
+    // the resolve render is counted with the post draws.
+    expect(r.info.render.calls).toBe(120);
+    expect(p.postStats.calls).toBe(2);
+  });
+
+  it('a target without MSAA needs no resolve render', () => {
+    const p = pipe();
+    p.addPass({ id: 'ao', order: 1, enabled: () => true, render: () => {} });
+    const r = fakeRenderer();
+    (r as unknown as { getContext: () => unknown }).getContext = () => ({ getContextAttributes: () => ({ antialias: false }) });
+    const seen = record(r);
+    p.renderFrame(asRenderer(r), () => r.render(new THREE.Scene(), new THREE.PerspectiveCamera()));
+    expect(seen.map((x) => x.what)).toEqual(['world', 'composite']);
+  });
+});
+
 describe('Enhanced Graphics P0: telemetry keeps the world draw', () => {
   it('renderer.info.render reports the world draw, not the composite; the post draws are counted apart', () => {
     const p = new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(), state: () => ({ chosen: 'low', active: 'low', effects: NO_EFFECTS }) });
@@ -338,6 +393,12 @@ describe('Enhanced Graphics P0: telemetry keeps the world draw', () => {
     expect(quad.material.fragmentShader).toContain('texelFetch( tColor, ivec2( gl_FragCoord.xy ), 0 )');
     expect(quad.material.fragmentShader).not.toMatch(/texture2?D?\s*\(/);
     expect(quad.material.toneMapped).toBe(false);
+    // Wave B seam: the composite also reads the scene target (tScene) for the light-source restore, which
+    // stays off on an 8-bit target, so with no stage the copied colour reaches the canvas unchanged.
+    expect(quad.material.uniforms.tScene.value).toBe(quad.material.uniforms.tColor.value);
+    expect(quad.material.uniforms.dwSourceRestore.value).toBe(0);
+    expect(quad.material.fragmentShader).toContain('if ( dwSourceRestore > 0.5 )');
+    expect(quad.material.fragmentShader).toContain('if ( wSrc > 0.0 ) c = mix(');
   });
 });
 
