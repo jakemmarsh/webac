@@ -45,10 +45,12 @@ export type HeldInputReleaseReason = 'blur' | 'hidden' | 'drag_end';
 export function bindHeldInputRelease(
   targets: HeldInputReleaseTargets,
   release: (reason: HeldInputReleaseReason) => void,
+  /** A drop / dragend this returns true for is not a lost-keyup drag (the DreamWeave pointer drag shim's), so it releases nothing. */
+  ignoreDragEvent?: (e: Event) => boolean,
 ): () => void {
   const onBlur = (): void => release('blur');
   const onVisibility = (): void => { if (targets.document.visibilityState === 'hidden') release('hidden'); };
-  const onDragEnd = (): void => release('drag_end');
+  const onDragEnd = (e: Event): void => { if (ignoreDragEvent?.(e)) return; release('drag_end'); };
   targets.window.addEventListener('blur', onBlur);
   targets.document.addEventListener('visibilitychange', onVisibility);
   // Capture phase on the window: it runs before any drop target's own

@@ -533,6 +533,7 @@ import { ITEM_LIST_DROP_STRINGS } from '../inventory/ItemHolderPlacement.js';
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import { PanelPressGuard } from './PanelPressGuard.js';
 import { sharedDoubleClick } from './DoubleClickAcrossRedraw.js';
+import { isShimDragActive } from '../dreamweave/input/PointerDragShim.js';
 import { captureScroll, restoreScroll, unrestoredScroll, type ScrollSnapshot } from './ScrollKeep.js';
 
 /* ------------------------------------------------------------------ */
@@ -20018,7 +20019,8 @@ export class GameUI {
     // BUG.spell-drag-source-torn-out — a drag whose source left the page mid-drag (a rebuilt
     // spellbook row, a bar cell the list dropped) never sends the document its dragend. A native
     // drag sends no mouse events while it runs, so the next one means it is over.
-    const afterLostDragEnd = () => { if (live || this.spellDragScroll) end(); };
+    // A shim drag (dreamweave/input/PointerDragShim.ts) keeps mouse events flowing, so one arriving is not the end.
+    const afterLostDragEnd = () => { if (!isShimDragActive() && (live || this.spellDragScroll)) end(); };
     document.addEventListener('mousemove', afterLostDragEnd, true);
     document.addEventListener('pointerdown', afterLostDragEnd, true);
   }
@@ -37469,7 +37471,7 @@ export class GameUI {
     });
     document.addEventListener('dragend', () => { this.hudDragActive = false; }, true);
     // BUG.spell-drag-source-torn-out — a dragend lost with its source: the next mouse event ends the drag.
-    const lostDragEnd = (): void => { if (this.hudDragActive) this.hudDragActive = false; };
+    const lostDragEnd = (): void => { if (!isShimDragActive() && this.hudDragActive) this.hudDragActive = false; };
     document.addEventListener('mousemove', lostDragEnd, true);
     document.addEventListener('pointerdown', lostDragEnd, true);
     // RECON.inventory-grid-dat-cells.b — capture, then defer past the target's

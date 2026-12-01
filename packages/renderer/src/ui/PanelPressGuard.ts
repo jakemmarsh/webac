@@ -1,3 +1,5 @@
+import { isShimDragActive } from '../dreamweave/input/PointerDragShim.js';
+
 /**
  * Holds a panel rebuild while a mouse button is down inside that panel.
  *
@@ -40,10 +42,12 @@ export class PanelPressGuard {
       this.dragging = true;
     });
     const dragOver = (): void => { if (this.dragging) this.release(); };
+    // A shim drag (dreamweave/input/PointerDragShim.ts) keeps mouse events flowing, so one arriving does not end it.
+    const mouseOver = (): void => { if (!isShimDragActive()) dragOver(); };
     target.addEventListener('dragend', dragOver, true);
     target.addEventListener('drop', dragOver, true);
     // No mouse event arrives during a native drag: one arriving means it is over.
-    target.addEventListener('mousemove', dragOver, true);
+    target.addEventListener('mousemove', mouseOver, true);
     if (typeof window !== 'undefined') window.addEventListener('blur', () => { if (!this.dragging) this.release(); });
   }
 

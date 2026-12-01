@@ -257,6 +257,7 @@ import { BusyCount, ExamineAwait, InventoryRequestBusy, TeleportBusy } from './u
 import { WorldTargetModeController, isOneClickMode, oneClickPressRoute, swallowPress, fellowRowPress } from './input/WorldTargetMode.js';
 import { isKeyboardField, suppressPageContextMenu } from './input/BrowserDefaults.js';
 import { bindHeldInputRelease } from './input/HeldInputRelease.js';
+import { installDragShim, isShimDragEvent } from './dreamweave/input/PointerDragShim.js';
 import { ACFontRenderer } from './ui/ACFontRenderer.js';
 import { AC_COLORS, type WorldDropSource, type ItemListDropTarget } from './ui/GameUI.js';
 import { placeInBackpackPendingIndex, itemListDropPendingIndex } from './inventory/PendingPackItem.js';
@@ -20824,7 +20825,9 @@ async function main() {
     cameraController.setMouseLook(false);
     mouseLookKeyHeld = false;
     if (altCameraHeld) { altCameraHeld = false; syncActiveInputMaps(); }
-  });
+  }, isShimDragEvent);
+  // Pointer drag shim (on by default in DreamWeave; `?dragshim=0` is the kill switch): item drags run from pointer input, so the keyboard stays live mid-drag.
+  installDragShim(window, window.location.search, isDreamWeave());
 
   // ── Jump power bar ─────────────────────────────────────────────
   // CORE.16 — the retail floaty power bar (gmFloatyPowerBarUI, layout
