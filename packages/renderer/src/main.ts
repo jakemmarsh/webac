@@ -7143,7 +7143,7 @@ async function main() {
   // portal serves both).
   gameUI.setSetupModelRenderer(sharedPortal ? setupModelRenderer
     : new SetupModelRenderer(uiPortalDb, new ModelRenderer(uiPortalDb, new MaterialFactory(uiPortalDb, uiTextureManager))));
-  // DreamWeave perf: with ?portalworker=1 (off by default), start the worker-drawn tunnel now, so the first login's is its.
+  // DreamWeave perf: start the worker-drawn tunnel now (on by default, ?portalworker=0 turns it off), so the first login's is its.
   primePortalTunnelWorker({ portalDb: uiPortalDb, highResDb: () => uiTextureManager.highRes });
 
   // CORE.10.d — the amount an inventory drag gesture carries: the selected

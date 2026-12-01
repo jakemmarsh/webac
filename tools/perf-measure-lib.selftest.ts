@@ -61,7 +61,7 @@ eq('single tunnel frame has no gap', tunnelCadence([{ t: 5, tunnel: true }]).mai
 const two: StateRecord[] = [{ t: 0, tunnel: true }, { t: 16, tunnel: true }, { t: 100, tunnel: false }, { t: 5000, tunnel: true }, { t: 5016, tunnel: true }];
 eq('two spans, no cross-span gap', interior(tunnelCadence(two).main), { frames: 4, maxGapMs: 16, gapsOver50: 0, gapsOver100: 0, p95GapMs: 16, source: 'main-raf', spans: 2 });
 
-// --- optional portalTunnel.frames (later PR writes this array): worker frames smooth while main stalls ---
+// --- optional portalTunnel.frames (the worker tunnel writes this array): worker frames smooth while main stalls ---
 const wf = [1000, 1020, 1040, 1060, 1080, 1100, 1120, 1140, 1160, 1180, 1200, 1220, 1240, 1260, 1500].map((t) => ({ t, source: 'worker' as const }));
 const nf = (frames: Array<{ t: number; source: 'worker' | 'main' }>, extra = 0) => ({ frames, rawFrames: frames.length + extra, droppedMalformed: extra });
 const cw = tunnelCadence(recs2, nf(wf));

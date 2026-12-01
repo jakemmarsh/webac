@@ -13,7 +13,8 @@
  *   hitch-probe both use them). longFrameStates / coveredCadence / coverSplit answer "which long frames
  *   can the player see".
  * - tunnelCadence: frame cadence while the tunnel is visible, from main-thread rAF ticks and, when
- *   the page exposes it, from window.__ac.portalTunnel.frames (a later phase moves the tunnel to a worker).
+ *   the page exposes it, from window.__ac.portalTunnel.frames (the worker-drawn tunnel: on by default in the
+ *   DreamWeave edition, off with ?portalworker=0, so an OFF run must put portalworker=0 in AC_URL).
  * - perFrameDeltas: per-animation-frame counter deltas (perf-chat-layout).
  * - phaseAt: the phase in force at a page time (long frames are attributed by START time, not delivery time).
  * - chooseProfileClock / profileTimeToPage / mapProfileSamples: CPU-profile timestamp -> page time (exact NavigationStart offset,

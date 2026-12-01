@@ -65,10 +65,30 @@ export type TunnelSwapReason = 'watchdog' | 'lost' | 'failed' | 'miss';
 /** The failure reason the proxy's watchdog reports (PortalTunnelHost.silent). */
 export const SILENT_REASON = 'silent: no stats';
 
+/** The prefix of the failure reason for the Worker's own error event (a script that failed to load or threw uncaught). */
+export const WORKER_ERROR_PREFIX = 'worker error';
+
+/**
+ * Failure reasons that will not get better with a new worker when they come
+ * before the worker ever reported ready: its error event (the script did not
+ * load), or an init / assets failure it posted (e.g. no WebGL2 in a worker:
+ * 'assets threw: ...'). Not 'asset miss', 'record threw' (the page's
+ * recording), 'messageerror' or the watchdog's silence, which stay counted.
+ * An incomplete recording is never one of these: the host posts no assets
+ * until the recording is complete (tryAssets), so it fails nothing.
+ */
+export function isFatalBeforeReady(reason: string | null): boolean {
+  return reason !== null && (reason.startsWith(`${WORKER_ERROR_PREFIX}:`) || /^(init|assets) /.test(reason));
+}
+
+/** How the page differs from what a worker was started for: nothing, only the pixel ratio, or the context-level state. */
+export type TunnelPageMismatch = 'none' | 'dpr' | 'state';
+
 export class PortalTunnelHost {
   readonly canvas: HTMLCanvasElement & TunnelCanvasLike;
   private readonly worker: TunnelWorkerLike;
   private statusValue: TunnelHostStatus = 'priming';
+  private everReadyValue = false;
   private failReason: string | null = null;
   private lostValue = false;
   private assetsPosted = false;
@@ -87,16 +107,22 @@ export class PortalTunnelHost {
     this.dpr = deps.dpr();
     this.canvas = deps.makeCanvas();
     this.worker = deps.makeWorker();
-    this.worker.onmessage = (e) => this.onMessage(e.data);
-    this.worker.onerror = (e) => this.markFailed(`worker error: ${e.message}`);
-    this.worker.onmessageerror = () => this.markFailed('messageerror');
-    const offscreen = this.canvas.transferControlToOffscreen();
-    const { w, h } = deps.cssSize();
-    this.worker.postMessage({
-      type: 'init', canvas: offscreen, mainTimeOrigin: deps.timeOrigin, cssW: w, cssH: h, dpr: this.dpr,
-      state: { context: this.contextState, sampler: this.sampler },
-    }, [offscreen]);
-    this.tryAssets();
+    try {
+      this.worker.onmessage = (e) => this.onMessage(e.data);
+      this.worker.onerror = (e) => this.markFailed(`${WORKER_ERROR_PREFIX}: ${e.message}`);
+      this.worker.onmessageerror = () => this.markFailed('messageerror');
+      const offscreen = this.canvas.transferControlToOffscreen();
+      const { w, h } = deps.cssSize();
+      this.worker.postMessage({
+        type: 'init', canvas: offscreen, mainTimeOrigin: deps.timeOrigin, cssW: w, cssH: h, dpr: this.dpr,
+        state: { context: this.contextState, sampler: this.sampler },
+      }, [offscreen]);
+      this.tryAssets();
+    } catch (e) {
+      // No host will own this worker: stop it now rather than leave it running.
+      this.worker.terminate();
+      throw e;
+    }
   }
 
   get status(): TunnelHostStatus { return this.statusValue; }
@@ -105,6 +131,10 @@ export class PortalTunnelHost {
   get lost(): boolean { return this.lostValue; }
   /** The worker built the tunnel from complete assets and is drawing-ready. */
   get ready(): boolean { return this.statusValue === 'ready'; }
+  /** The worker reported ready at least once. */
+  get everReady(): boolean { return this.everReadyValue; }
+  /** It failed before it ever reported ready, for a reason a new worker would hit again (isFatalBeforeReady). */
+  get failedFatally(): boolean { return this.statusValue === 'failed' && !this.everReadyValue && isFatalBeforeReady(this.failReason); }
   /** The tunnel Animation (main thread's PortalAnimClock), parsed from the recorded bytes. */
   get anim(): Animation | null { return this.animValue; }
   /** Assets are still waiting for streamed files. */
@@ -147,7 +177,13 @@ export class PortalTunnelHost {
 
   /** Whether this worker can still serve the page as it is now (same context state and pixel ratio). */
   matchesPage(): boolean {
-    return this.deps.dpr() === this.dpr && sameState(captureContextState(), this.contextState);
+    return this.pageMismatch() === 'none';
+  }
+
+  /** Which part of the page no longer matches this worker ('state' wins when both changed). */
+  pageMismatch(): TunnelPageMismatch {
+    if (!sameState(captureContextState(), this.contextState)) return 'state';
+    return this.deps.dpr() === this.dpr ? 'none' : 'dpr';
   }
 
   /** Post the sampler preferences if they changed since the worker last had them (applied there in place). */
@@ -170,7 +206,7 @@ export class PortalTunnelHost {
     if (this.statusValue === 'disposed') return;
     switch (msg.type) {
       case 'ready':
-        if (this.statusValue === 'priming') this.statusValue = 'ready';
+        if (this.statusValue === 'priming') { this.statusValue = 'ready'; this.everReadyValue = true; }
         return;
       case 'failed':
         this.markFailed(msg.reason);

@@ -89,6 +89,10 @@ export interface RigOptions {
   /** The recording is incomplete (the host must not post assets). */
   incomplete?: boolean;
   anim?: Animation | null;
+  /** The fake Worker's postMessage throws for this message type (e.g. 'assets': a DataCloneError). */
+  postThrowsOn?: MainToWorker['type'];
+  /** The worker's build throws this message (e.g. no WebGL2 in a worker): the core posts 'assets threw: ...'. */
+  buildThrows?: string;
   /** The placeholder canvas (default: a plain object); a DOM test passes a real element. */
   makeCanvas?: () => { transferControlToOffscreen(): OffscreenCanvas; dataset: DOMStringMap };
 }
@@ -97,8 +101,11 @@ export class TunnelRig {
   workerNow = 0;
   dpr = 1;
   ambient = 1.25;
-  search = '?portalworker=1';
+  /** The page URL's search: none, as a player's page has (the worker path is on by default). */
+  search = '';
   dreamWeave = true;
+  /** The next makeWorker() throws (a replacement that cannot start). */
+  makeWorkerThrows = false;
   sides: FakeWorkerSide[] = [];
   canvases: Array<{ transfers: number; dataset: Record<string, string>; style: { cssText: string }; parentNode: unknown }> = [];
   fallbacks: FakeFallback[] = [];
@@ -183,6 +190,7 @@ export class TunnelRig {
       applySampler: (s) => { side.samplers.push(s); },
       setObjectAmbientScale: (a) => { side.ambient = a; },
       build: () => {
+        if (this.opts.buildThrows) throw new Error(this.opts.buildThrows);
         side.target = new FakeTarget(() => side.ambient, () => this.opts.onRender?.(side));
         return { target: side.target, misses: () => side.misses };
       },
@@ -190,7 +198,9 @@ export class TunnelRig {
       close: () => { side.closed = true; },
     });
     const worker = {
-      postMessage: (msg: MainToWorker, transfer?: Transferable[]) => { side.inbox.push({ msg, transfer }); side.core.handle(msg); },
+      postMessage: (msg: MainToWorker, transfer?: Transferable[]) => {
+        if (msg.type === this.opts.postThrowsOn) throw new Error(`test: postMessage(${msg.type}) threw`);
+        side.inbox.push({ msg, transfer }); side.core.handle(msg); },
       get onmessage() { return onmessage; },
       set onmessage(fn) { onmessage = fn; },
       onerror: null as ((e: ErrorEvent) => void) | null,
@@ -210,7 +220,10 @@ export class TunnelRig {
       hasWorker: () => true,
       hasOffscreen: () => true,
       hostDeps: (_record, onFrames) => ({
-        makeWorker: () => (this.makeSide() as unknown as { worker: never }).worker,
+        makeWorker: () => {
+          if (this.makeWorkerThrows) throw new Error('test: makeWorker threw');
+          return (this.makeSide() as unknown as { worker: never }).worker;
+        },
         makeCanvas: () => {
           if (this.opts.makeCanvas) {
             const el = this.opts.makeCanvas();
