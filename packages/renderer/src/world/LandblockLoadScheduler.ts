@@ -88,6 +88,18 @@ export function blockLoadScore(bx: number, by: number, v: LoadViewer): number {
   return dist + HEADING_PENALTY_M * (1 - cos) / 2;
 }
 
+/**
+ * An optional per-pump override (DreamWeave arrival ring,
+ * dreamweave/world/ArrivalRing.ts): which queued blocks finish now
+ * (replaces the `syncRadius` rule), which may START under the budget (the
+ * block in progress is always resumed), and the budget itself.
+ */
+export interface LoadPolicy {
+  mandatory(blockX: number, blockY: number): boolean;
+  eligible(blockX: number, blockY: number): boolean;
+  budgetMs: number;
+}
+
 export interface PumpStats {
   /** Iterator steps run this pump. */
   steps: number;
@@ -197,7 +209,7 @@ export class LandblockLoadScheduler {
    * `viewer` — the player's exact position and heading, which order the
    * budgeted loads (blockLoadScore); omitted → the block-centre distance.
    */
-  pump(px: number, py: number, viewer?: LoadViewer | null): PumpStats {
+  pump(px: number, py: number, viewer?: LoadViewer | null, policy?: LoadPolicy): PumpStats {
     if (viewer !== undefined) this.viewer = viewer;
     const t0 = this.now();
     if (this.lastPumpAt !== null) {
@@ -205,18 +217,18 @@ export class LandblockLoadScheduler {
       if (dt > 0) this.intervalMs = this.intervalMs === null ? dt : this.intervalMs + (dt - this.intervalMs) * INTERVAL_EMA;
     }
     this.lastPumpAt = t0;
-    const budget = this.frameBudgetMs;
+    const budget = policy ? policy.budgetMs : this.frameBudgetMs;
     let steps = 0;
     let completed = 0;
 
     // 1. Mandatory ring — the player's block + neighbours, whatever the cost.
-    if (this.current && this.isMandatory(this.current.job, px, py)) {
+    if (this.current && this.isMandatory(this.current.job, px, py, policy)) {
       steps += this.drain(this.current.job);
       this.current = null;
       completed++;
     }
     for (const [key, job] of [...this.pending]) {
-      if (!this.isMandatory(job, px, py)) continue;
+      if (!this.isMandatory(job, px, py, policy)) continue;
       this.pending.delete(key);
       steps += this.drain(job);
       completed++;
@@ -225,7 +237,7 @@ export class LandblockLoadScheduler {
     // 2. Budgeted — nearest first, resuming the block in progress.
     while (this.now() - t0 < budget) {
       if (!this.current) {
-        const key = this.nearest(px, py);
+        const key = this.nearest(px, py, policy);
         if (key === null) break;
         const job = this.pending.get(key)!;
         this.pending.delete(key);
@@ -253,7 +265,8 @@ export class LandblockLoadScheduler {
     return this.current?.key === key || this.pending.has(key);
   }
 
-  private isMandatory(job: Job, px: number, py: number): boolean {
+  private isMandatory(job: Job, px: number, py: number, policy?: LoadPolicy): boolean {
+    if (policy) return policy.mandatory(job.bx, job.by);
     return Math.abs(job.bx - px) <= this.syncRadius && Math.abs(job.by - py) <= this.syncRadius;
   }
 
@@ -269,10 +282,11 @@ export class LandblockLoadScheduler {
   }
 
   /** The waiting block that scores lowest (blockLoadScore from the viewer, else the block-centre distance from (px, py)); ties → lowest key, for determinism. */
-  private nearest(px: number, py: number): number | null {
+  private nearest(px: number, py: number, policy?: LoadPolicy): number | null {
     let best: number | null = null;
     let bestD = Infinity;
     for (const [key, job] of this.pending) {
+      if (policy && !policy.eligible(job.bx, job.by)) continue;
       const d = this.score(job, px, py, this.viewer);
       if (d < bestD || (d === bestD && best !== null && key < best)) {
         best = key;

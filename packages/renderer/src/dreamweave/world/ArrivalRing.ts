@@ -1,0 +1,294 @@
+/**
+ * DreamWeave perf (arrival world-load split): build the arrival's object ring
+ * across frames under the portal tunnel instead of in one synchronous call.
+ *
+ * Today an arrival (login, outdoor teleport, SeenOutside teleport) calls
+ * LandblockObjectStreamer.loadAround, which builds all 9 blocks of the object
+ * ring in one frame: 0.5-0.8 s at normal speed, 2.6-3.4 s at a 4x CPU
+ * throttle. With the switch on, an arrival instead:
+ *
+ *   1. captures the ring: the in-map blocks within objectRadius of the
+ *      arrival block (at most 9 keys, fixed for this arrival);
+ *   2. re-centres the streamer (streamAround: queues the prefetch window and
+ *      retires the old area);
+ *   3. builds the SYNC SET at once (loadNow): the arrival block plus every
+ *      ring block whose rectangle lies within MARGIN_M of the arrival point,
+ *      so seedSurfaceArrival / outdoorGroundY see complete collision;
+ *   4. arms the tunnel hold until arrival + ARRIVAL_DEADLINE_MS.
+ *
+ * While ring blocks are pending, each pump passes `pumpPolicy`: blocks within
+ * MARGIN_M of the player's CURRENT position finish at once (walking is
+ * covered), only ring blocks may start, and the budget is ARRIVAL_BUDGET_MS
+ * (the DreamWeave tunnel is drawn by a worker, so a 40 ms slice does not
+ * stutter it). Partial builds stay owned by the scheduler: this class never
+ * drives a block's steps itself. loadNow on a block the scheduler half-built
+ * finishes that build first (LandblockLoadScheduler.complete), so the
+ * deadline flush cannot leave a block half-built.
+ *
+ * The tunnel hold (`holdTunnel`) stays true until every ring block is SHOWN
+ * (isBlockShown: built and drawn; isBlockLoaded is already true when a build
+ * starts), and never past the deadline: at the deadline each remaining block
+ * is built with one loadNow and the hold ends. The set never grows - only a
+ * new arrival (`begin`) re-arms it - and the predicate reads nothing else
+ * (no queue length, no server objects, no warm-up state), so it cannot refill.
+ *
+ * DEFAULT OFF in this release (ARRIVAL_SLICE_DREAMWEAVE_DEFAULT). With the
+ * switch off, or in the upstream edition without `?arrivalslice=1`, `arrive`
+ * calls loadAround exactly as before, the policy is undefined and the hold
+ * is always false.
+ */
+import { isDreamWeave } from '../edition.js';
+import { urlOverridesEnabled } from '../../config/urlOverrides.js';
+import type { LoadPolicy } from '../../world/LandblockLoadScheduler.js';
+
+/** Landblock edge, metres. */
+const BLOCK_M = 192;
+/**
+ * How close (metres, from the arrival point / the player) a ring block's
+ * rectangle must be to build synchronously. Unmeasured: the largest distance a
+ * block's collision reaches past its edge is not known yet (a probe in the
+ * instrumentation PR measures it). 96 m (half a block) syncs at most the 2x2
+ * quadrant nearest the player.
+ */
+export const MARGIN_M = 96;
+/** Per-pump budget while ring blocks are pending, ms (tuned in the measurement PR). */
+export const ARRIVAL_BUDGET_MS = 40;
+/** The tunnel waits for the ring at most this long after the arrival, ms. */
+export const ARRIVAL_DEADLINE_MS = 4500;
+/** The DreamWeave edition's default. One constant flips it after measurement. */
+export const ARRIVAL_SLICE_DREAMWEAVE_DEFAULT = false;
+
+/** The streamer surface ArrivalRing uses (LandblockObjectStreamer; tests pass fakes). */
+export interface ArrivalRingStreamer {
+  readonly objectRadius: number;
+  loadAround(cx: number, cy: number): void;
+  streamAround(cx: number, cy: number): void;
+  loadNow(blockX: number, blockY: number): void;
+  isBlockShown(blockX: number, blockY: number): boolean;
+}
+
+/** What the debug bag reports about the last arrival (null fields before any arrival). */
+export interface ArrivalReadings {
+  /** The switch was on for the last arrival. */
+  active: boolean;
+  /** Ring blocks captured (at most 9). */
+  ringCount: number;
+  /** Blocks built synchronously at the arrival. */
+  syncCount: number;
+  /** Ring blocks still pending. */
+  pendingCount: number;
+  /** The deadline flush ran. */
+  flushFired: boolean;
+  /** Blocks the flush built (loadNow calls). */
+  flushCount: number;
+  /** How long the tunnel hold lasted, ms (null while it holds or with the hold off). */
+  holdMs: number | null;
+}
+
+/** The values of `?arrivalslice=` that turn it off / on (compared lower-cased). */
+const SWITCH_OFF = new Set(['0', 'false', 'off', 'no']);
+const SWITCH_ON = new Set(['1', 'true', 'on', 'yes']);
+
+export interface ArrivalSliceInputs {
+  /** The page URL's query string. */
+  search: string;
+  /** isDreamWeave(). */
+  dreamWeave: boolean;
+  /** urlOverridesEnabled(): a dev server or a VITE_ACJS_URL_OVERRIDES=1 build. */
+  urlOverrides: boolean;
+  /** The DreamWeave edition's default (ARRIVAL_SLICE_DREAMWEAVE_DEFAULT). */
+  dreamWeaveDefault?: boolean;
+}
+
+/**
+ * The switch. `?arrivalslice=0` (or false/off/no) turns it off on every
+ * build. `?arrivalslice=1` (or true/on/yes) turns it on only where URL
+ * overrides are honoured (either edition). Otherwise: the DreamWeave edition's
+ * default, and off in the upstream edition.
+ */
+export function arrivalSliceOn(i: ArrivalSliceInputs): boolean {
+  const raw = new URLSearchParams(i.search).get('arrivalslice');
+  const v = raw === null ? null : raw.toLowerCase();
+  if (v !== null && SWITCH_OFF.has(v)) return false;
+  if (v !== null && SWITCH_ON.has(v) && i.urlOverrides) return true;
+  return i.dreamWeave ? (i.dreamWeaveDefault ?? ARRIVAL_SLICE_DREAMWEAVE_DEFAULT) : false;
+}
+
+/** Distance (m) from (x, z) to block (bx, by)'s rectangle; 0 inside it. */
+export function distanceToBlock(bx: number, by: number, x: number, z: number): number {
+  const x0 = bx * BLOCK_M, z0 = by * BLOCK_M;
+  const ex = x < x0 ? x0 - x : x > x0 + BLOCK_M ? x - (x0 + BLOCK_M) : 0;
+  const ez = z < z0 ? z0 - z : z > z0 + BLOCK_M ? z - (z0 + BLOCK_M) : 0;
+  return Math.sqrt(ex * ex + ez * ez);
+}
+
+function keyOf(bx: number, by: number): number {
+  return ((bx & 0xff) << 8) | (by & 0xff);
+}
+
+export class ArrivalRing {
+  /** blockKey -> [bx, by]: ring blocks not shown yet. Only shrinks; `begin` replaces it. */
+  private readonly pending = new Map<number, [number, number]>();
+  private ring = new Set<number>();
+  private holding = false;
+  private deadline: number | null = null;
+  private beganAt = 0;
+  private readings: ArrivalReadings = {
+    active: false, ringCount: 0, syncCount: 0, pendingCount: 0, flushFired: false, flushCount: 0, holdMs: null,
+  };
+
+  /** `enabled` is asked at each arrival; createArrivalRing's caches its answer for the page's lifetime (the edition is set after boot). */
+  constructor(private readonly streamer: ArrivalRingStreamer, private readonly enabled: () => boolean) {}
+
+  /**
+   * The arrival hook main.ts calls where it called loadAround. `sealed`: a
+   * sealed-interior arrival (no loadAround upstream): switch off, nothing
+   * happens; switch on, the same ring with the hold and the deadline off.
+   */
+  arrive(bx: number, by: number, worldX: number, worldZ: number, now: number, sealed = false): void {
+    if (!this.enabled()) {
+      this.end();
+      this.readings = { ...this.readings, active: false };
+      if (!sealed) this.streamer.loadAround(bx, by);
+      return;
+    }
+    this.begin(bx, by, worldX, worldZ, now, !sealed);
+  }
+
+  /** Steps 1-4 of an arrival (switch on). `hold` false: no tunnel hold, no deadline. */
+  begin(bx: number, by: number, worldX: number, worldZ: number, now: number, hold = true): void {
+    const s = this.streamer;
+    // The previous arrival's hold and deadline never outlive this one, even if a step below throws.
+    this.end();
+    const r = s.objectRadius;
+    for (let dx = -r; dx <= r; dx++) {
+      for (let dy = -r; dy <= r; dy++) {
+        const x = bx + dx, y = by + dy;
+        if (x < 0 || x > 0xff || y < 0 || y > 0xff) continue;
+        this.pending.set(keyOf(x, y), [x, y]);
+      }
+    }
+    this.ring = new Set(this.pending.keys());
+    s.streamAround(bx, by);
+    let syncCount = 0;
+    for (const [x, y] of this.pending.values()) {
+      if ((x === bx && y === by) || distanceToBlock(x, y, worldX, worldZ) < MARGIN_M) {
+        this.safeLoadNow(x, y);
+        syncCount++;
+      }
+    }
+    this.holding = hold;
+    this.deadline = hold ? now + ARRIVAL_DEADLINE_MS : null;
+    this.beganAt = now;
+    this.readings = {
+      active: true, ringCount: this.ring.size, syncCount, pendingCount: this.pending.size,
+      flushFired: false, flushCount: 0, holdMs: null,
+    };
+    this.prune(now);
+  }
+
+  /**
+   * The scheduler policy for this frame, or undefined (the scheduler's own
+   * rule) when no ring block is pending. Ring blocks the player has moved
+   * out of the object ring of can no longer be shown and leave the set.
+   */
+  pumpPolicy(playerX: number, playerZ: number): LoadPolicy | undefined {
+    if (this.pending.size === 0) return undefined;
+    const pbx = Math.floor(playerX / BLOCK_M), pby = Math.floor(playerZ / BLOCK_M);
+    const r = this.streamer.objectRadius;
+    for (const [key, [x, y]] of this.pending) {
+      if (Math.abs(x - pbx) > r || Math.abs(y - pby) > r) this.pending.delete(key);
+    }
+    this.readings.pendingCount = this.pending.size;
+    if (this.pending.size === 0) return undefined;
+    const ring = this.ring;
+    return {
+      mandatory: (x, y) => distanceToBlock(x, y, playerX, playerZ) < MARGIN_M,
+      eligible: (x, y) => ring.has(keyOf(x, y)),
+      budgetMs: ARRIVAL_BUDGET_MS,
+    };
+  }
+
+  /** The portal tunnel's hold (GameUI portalTunnelHold): true while ring blocks are pending, never past the deadline. */
+  holdTunnel(now: number): boolean {
+    if (!this.holding) return false;
+    this.prune(now);
+    if (!this.holding) return false;
+    if (this.deadline !== null && now >= this.deadline) {
+      this.flush(now);
+      return false;
+    }
+    return true;
+  }
+
+  /** The game loop's pass: the same deadline, so a hidden tab or a missed tunnel tick cannot skip it. */
+  tick(now: number): void {
+    this.prune(now);
+    if (this.holding && this.deadline !== null && now >= this.deadline) this.flush(now);
+  }
+
+  /** Debug-only: what the last arrival did. */
+  get debugReadings(): Readonly<ArrivalReadings> {
+    return { ...this.readings, pendingCount: this.pending.size };
+  }
+
+  /** Drop shown blocks; an empty set ends the hold. */
+  private prune(now: number): void {
+    for (const [key, [x, y]] of this.pending) {
+      if (this.streamer.isBlockShown(x, y)) this.pending.delete(key);
+    }
+    this.readings.pendingCount = this.pending.size;
+    if (this.pending.size === 0 && this.holding) this.endHold(now);
+  }
+
+  /** The deadline: build every remaining ring block once, end the hold and the policy. */
+  private flush(now: number): void {
+    const left = [...this.pending.values()];
+    this.pending.clear();
+    this.readings.flushFired = true;
+    try {
+      for (const [x, y] of left) {
+        this.safeLoadNow(x, y);
+        this.readings.flushCount++;
+      }
+    } finally {
+      // Reached from GameUI.teleportTick: a throw here must never keep the player in portal space.
+      this.readings.pendingCount = 0;
+      this.endHold(now);
+    }
+  }
+
+  /** loadNow that never throws: a block that fails to build is reported and the arrival carries on. */
+  private safeLoadNow(x: number, y: number): void {
+    try {
+      this.streamer.loadNow(x, y);
+    } catch (err) {
+      console.warn(`[AC] arrival ring: landblock ${x},${y} failed to build`, err);
+    }
+  }
+
+  private endHold(now: number): void {
+    if (this.holding) this.readings.holdMs = now - this.beganAt;
+    this.holding = false;
+    this.deadline = null;
+  }
+
+  private end(): void {
+    this.pending.clear();
+    this.holding = false;
+    this.deadline = null;
+  }
+}
+
+/** main.ts's one constructor call: the real switch (URL, edition, URL-override gate), read once and kept. */
+export function createArrivalRing(streamer: ArrivalRingStreamer): ArrivalRing {
+  let on: boolean | null = null;
+  return new ArrivalRing(streamer, () => {
+    on ??= arrivalSliceOn({
+      search: typeof location !== 'undefined' ? location.search : '',
+      dreamWeave: isDreamWeave(),
+      urlOverrides: urlOverridesEnabled(),
+    });
+    return on;
+  });
+}

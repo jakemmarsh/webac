@@ -148,6 +148,7 @@ import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
 import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe } from './dreamweave/tips/index.js';
 import { connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
+import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { HANDOFF_COPY, frontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor } from './dreamweave/frontdoor/handoff.js';
 import { returnFilesReady, returnHideBanner, returnLauncherShown, returnLoginAccepted, returnLoginFailed, returnPrefillAccount, returnRefreshBanner, returnTakeAutoLogin } from './dreamweave/return/wiring.js';
 import { AgentApi, agentApiEnabled, agentStopMovingNeeded, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
@@ -2689,6 +2690,9 @@ async function main() {
     // full-detail ring (LandscapeDrawDistance.objectRingRadius).
     loadRadius: initialLandscapeDrawDistance,
   });
+  // DreamWeave perf (arrival ring, default off) - every arrival's object ring goes through here; off: loadAround as before.
+  const arrivalRing = createArrivalRing(landblockObjects);
+  const arrivalLoad = (bx: number, by: number, worldX: number, worldZ: number, sealed = false) => arrivalRing.arrive(bx, by, worldX, worldZ, performance.now(), sealed);
   // PERF.4 — renderer warm-up: textures, shader programs and a 1×1 sweep
   // behind the portal-space cover (scene/RendererWarmup.ts).
   if (sceneManager.renderer) {
@@ -6121,7 +6125,7 @@ async function main() {
 
     // Load static objects (buildings, scenery from LandblockInfo)
     const { blockX: startBX, blockY: startBY } = TerrainManager.worldToBlock(startX, startZ);
-    landblockObjects.loadAround(startBX, startBY);
+    arrivalLoad(startBX, startBY, startX, startZ);
 
     // Position player and camera
     playerWorldX = startX;
@@ -6378,7 +6382,7 @@ async function main() {
       terrainRenderer.update(worldX, worldZ);
       feedTerrainCollision(worldX, worldZ);
       const { blockX: sbx, blockY: sby } = TerrainManager.worldToBlock(worldX, worldZ);
-      landblockObjects.loadAround(sbx, sby);
+      arrivalLoad(sbx, sby, worldX, worldZ);
       surfaceArrivalGroundY = seedSurfaceArrival({ cellId: surfaceArrivalCell, z }, worldX, worldZ);
       if (surfaceArrivalGroundY === null) isInterior = true;
     }
@@ -6427,6 +6431,9 @@ async function main() {
       terrainRenderer.update(worldX, worldZ);
       feedTerrainCollision(worldX, worldZ);
 
+      // DreamWeave perf (arrival ring) - a sealed arrival's ring loads budgeted, no hold; off: nothing, as before.
+      if (surfaceArrivalCell === 0) { const ib = TerrainManager.worldToBlock(worldX, worldZ); arrivalLoad(ib.blockX, ib.blockY, worldX, worldZ, true); }
+
       // Detect surface building vs true underground dungeon via the DAT's
       // SeenOutside flag (see isCellSeenOutside for the ACE citations).
       const isSurfaceBuilding = isCellSeenOutside(landblock);
@@ -6464,7 +6471,7 @@ async function main() {
 
         // Load landscape objects
         const { blockX: bx, blockY: by } = TerrainManager.worldToBlock(worldX, worldZ);
-        landblockObjects.loadAround(bx, by);
+        arrivalLoad(bx, by, worldX, worldZ);
       }
 
       // Position camera on the ground at the arrival height — the terrain,
@@ -22012,7 +22019,8 @@ async function main() {
         // BUG.scenery-pop-in-order — the load order leans toward where the
         // character faces (OutdoorMovement's forward: −sin yaw, −cos yaw).
         const yaw = cameraController.playerYaw;
-        landblockObjects.pump(pbx, pby, { x: playerWorldX, z: playerWorldZ, dirX: -Math.sin(yaw), dirZ: -Math.cos(yaw) });
+        arrivalRing.tick(performance.now());
+        landblockObjects.pump(pbx, pby, { x: playerWorldX, z: playerWorldZ, dirX: -Math.sin(yaw), dirZ: -Math.cos(yaw) }, arrivalRing.pumpPolicy(playerWorldX, playerWorldZ));
       }
 
       // Dungeon cell streaming — load/unload cells based on proximity
@@ -22276,7 +22284,7 @@ async function main() {
     setViewDistanceRatio: (ratio: number | null) => sceneManager.setViewDistanceRatio(ratio),
     // PERF.firefox-cover-compile-stall - no KHR_parallel_shader_compile: the tunnel's CONTINUE waits (up to TELEPORT_ANIM_WARM_HOLD_MAX_TIME, 30 s) for the sliced warm.
     // The KHR-path hold (rendererWarmup.tunnelHold, PERF.p1-warm-misses) is NOT wired: at a 4x CPU throttle it ran to the 30 s cap on a teleport.
-    portalTunnelHold: () => rendererWarmup?.slicing ?? false,
+    portalTunnelHold: () => arrivalRing.holdTunnel(performance.now()) || (rendererWarmup?.slicing ?? false),
     setDegradePrefs,
     setDetailTexturing,
     setLandscapeDetailTexturing,
@@ -22288,6 +22296,8 @@ async function main() {
   // Expose for debugging
   exposeDebugGlobal('__ac', {
     get rendererWarmup() { return rendererWarmup; },
+    /** DreamWeave perf (arrival ring) - the last arrival's sync count, flush and hold length. */
+    get arrival() { return arrivalRing.debugReadings; },
     /** PERF.p1-warm-timeline - first uploads by the world's own draw (debug pages only). */
     firstDrawUploads,
     /** PERF.p1-warm-timeline - how much world there is, read on demand (one scene walk per read, never per frame). */
