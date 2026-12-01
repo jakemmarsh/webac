@@ -12,10 +12,14 @@
  *   files.pause(); files.resume(); files.setThrottle({ concurrency: 2, maxBytesPerSecond: 2e6 });
  *   await files.cancel();                  // stop; resumes from here next time
  *   await files.cancel({ discard: true }); // stop and delete unfinished work (refused if another tab holds the files)
+ *   // (c) this browser's copy into a folder the player picked (readwrite already granted), then optionally drop the copy:
+ *   await files.moveToFolder({ handle });  // cancel() stops it between slices
+ *   await files.removeBrowserCopy();       // refused unless the bound folder vouches for every required file
  */
 import type { FromWorker, ToWorker } from './protocol.js';
 import type { DatStateV1 } from './state.js';
-import type { AcquisitionProgress, AcquisitionResult, AcquisitionStatus, CommandResult, LocalImportResult, MegaStartOptions, ThrottleOptions } from './types.js';
+import type { AcquisitionProgress, AcquisitionResult, AcquisitionStatus, CommandResult, LocalImportResult, MegaStartOptions, MoveResult, RemoveCopyResult, ThrottleOptions } from './types.js';
+import type { FolderTargetHandle } from './outputTarget.js';
 
 export type StartRequest =
   | ({ source: 'mega' } & MegaStartOptions)
@@ -62,8 +66,8 @@ export async function pickGameFiles(win: unknown = globalThis): Promise<File[] |
 
 export const WORKER_STOPPED_MESSAGE = 'The download helper stopped. Try again; progress is kept.';
 
-type PendingKind = 'job' | 'command' | 'state';
-const ACTIVE: readonly AcquisitionStatus[] = ['checking', 'downloading', 'importing', 'paused'];
+type PendingKind = 'job' | 'move' | 'command' | 'state';
+const ACTIVE: readonly AcquisitionStatus[] = ['checking', 'downloading', 'importing', 'moving', 'verifying', 'paused'];
 
 export class GameFilesClient {
   private worker: WorkerLike | null = null;
@@ -94,6 +98,7 @@ export class GameFilesClient {
     for (const p of pending) {
       if (p.kind === 'state') p.resolve(null);
       else if (p.kind === 'command') p.resolve({ ok: false, error: WORKER_STOPPED_MESSAGE } satisfies CommandResult);
+      else if (p.kind === 'move') p.resolve({ ok: false, status: 'error', error: WORKER_STOPPED_MESSAGE, perFile: [], moved: [], kept: [], browserCopyBytes: 0 } satisfies MoveResult);
       else p.resolve({ ok: false, status: 'error', error: WORKER_STOPPED_MESSAGE, perFile: [], state: null } satisfies AcquisitionResult);
     }
   }
@@ -148,6 +153,32 @@ export class GameFilesClient {
     if (!result.busy) this._status = result.status;
     else if (!wasActive) this._status = 'idle';
     return result;
+  }
+
+  /**
+   * "Move to a folder": copy this browser's finished game files into the folder (folderMove.ts), hashing each against
+   * state.json as it goes, then bind the folder so the boot reads it. The browser copy is kept. `handle` must already
+   * have 'readwrite' permission (showDirectoryPicker({ mode: 'readwrite' }) from a click). Progress arrives through
+   * onProgress (source 'move'); cancel() stops it between slices. Refusals carry MoveResult.errorCode.
+   */
+  async moveToFolder(o: { handle: FolderTargetHandle }): Promise<MoveResult> {
+    const wasActive = ACTIVE.includes(this._status);
+    if (!wasActive) this._status = 'checking';
+    const result = await this.call<MoveResult>('move', (id) => ({ type: 'move-to-folder', id, handle: o.handle }));
+    if (!result.busy) this._status = result.status;
+    else if (!wasActive) this._status = 'idle';
+    return result;
+  }
+
+  /**
+   * "Remove browser copy": delete this browser's game files, only when the bound folder vouches for every required
+   * file (datSource.vouchesForBrowserCopy) AND every file to be deleted hashes, in the folder, to this browser's
+   * state.json sha256; otherwise nothing is deleted (errorCode 'not-vouched'). The hashing reports progress (source
+   * 'move', status 'verifying'); cancel() stops it (cancelled, nothing deleted). Refused (busy) while any job runs or
+   * another tab holds the files.
+   */
+  removeBrowserCopy(): Promise<RemoveCopyResult> {
+    return this.call<RemoveCopyResult>('command', (id) => ({ type: 'remove-browser-copy', id }));
   }
 
   pause(): void { this.worker?.postMessage({ type: 'pause' }); }

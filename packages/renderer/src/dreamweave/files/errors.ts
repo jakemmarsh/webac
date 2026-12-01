@@ -14,6 +14,11 @@ export class StorageWriteError extends Error {
 
 export const isStorageWriteError = (e: unknown): e is StorageWriteError => (e as { name?: string })?.name === 'StorageWriteError';
 
+/** An error retrying cannot fix (the archive changed, quota, a hash mismatch). Re-exported by megaDownload.ts. */
+export class FatalDownloadError extends Error {
+  constructor(message: string) { super(message); this.name = 'FatalDownloadError'; }
+}
+
 /** Mega answered with something retrying cannot change (link removed, taken down, quota, archive changed). */
 export class MegaPermanentError extends Error {
   constructor(message: string) { super(message); this.name = 'MegaPermanentError'; }

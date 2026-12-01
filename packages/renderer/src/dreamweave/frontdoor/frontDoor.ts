@@ -12,7 +12,7 @@
  */
 import { fmtEta } from './copy.js';
 import { FRONT_DOOR_ROOT_ID, ICONS, createHeader, headerShape, h, installKit, type HeaderHandle, type HeaderModel } from './kit.js';
-import { createStore, initialState, type CharacterSlot, type FrontDoorState, type Session, type Store, type ViewId } from './state.js';
+import { createStore, filesPlayable, initialState, type CharacterSlot, type FrontDoorState, type Session, type Store, type ViewId } from './state.js';
 import { AccountFlow, type AccountFlowDeps } from './accountFlow.js';
 import { FilesFlow, type FilesFlowDeps } from './filesFlow.js';
 import { createStartView } from './start.js';
@@ -232,7 +232,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
   const play = (guid: number): void => {
     const s = store.get();
     if (s.play || !s.session || !s.session.characters.some((c) => c.guid === guid && !c.deleted)) return;
-    if (s.files.kind === 'ready') handOff(guid);
+    if (filesPlayable(s.files)) handOff(guid);
     else store.update((x) => ({ ...x, play: { guid, phase: 'waiting' } }));
   };
   const cancelPlay = (): void => { store.update((x) => (x.play?.phase === 'waiting' ? { ...x, play: null } : x)); };
@@ -253,7 +253,7 @@ export function createFrontDoor(deps: FrontDoorDeps): FrontDoor {
     lastView = s.view;
     // Leaving the select screen drops a Play that is still waiting for the files.
     if (s.play?.phase === 'waiting' && s.view !== 'character') { cancelPlay(); return; }
-    if (s.play?.phase === 'waiting' && s.files.kind === 'ready') { handOff(s.play.guid); return; }
+    if (s.play?.phase === 'waiting' && filesPlayable(s.files)) { handOff(s.play.guid); return; }
     // Back from the creator: list the account again so a new character shows its level and look.
     if (was === 'creator' && s.view === 'character') void refresh();
   });

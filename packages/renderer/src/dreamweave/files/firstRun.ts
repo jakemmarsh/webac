@@ -5,13 +5,21 @@
  *
  * Consent: nothing is requested and no worker command is sent until the player ticks the box AND clicks
  * "Start download". Choosing their own files is the other route and needs no box.
+ *
+ * Where the browser has a directory picker, "Start download" first asks for the folder to save the files in, and
+ * "Download into this browser instead" is the browser download as before (files/folderRoute.ts, shared with the front
+ * door: this screen only renders its outcomes).
  */
 import { BOOT_NOTICE_BUTTON_LABEL_ARGB, BOOT_NOTICE_FONT_STACK, BOOT_NOTICE_GEOMETRY, buttonFace, outlineTextShadow, showBootNotice, type BootNoticeHandle } from '../../boot/BootNotice.js';
 import { cssFromArgb } from '../../ui/DatTextStyle.js';
 import { DEFAULT_TEXT_OUTLINE_ARGB } from '../../ui/TextOutline.js';
 import { pickGameFiles } from './GameFilesClient.js';
 import { FOLDER_COPY } from './folderCopy.js';
-import { allowAccess, bindPickedFolder, canRememberFolder, detectFolderScreen, type FolderRouteDeps, type FolderScreen } from './folderRoute.js';
+import {
+  allowAccess, bindPickedFolder, canRememberFolder, detectFolderScreen, pickDownloadFolder, startFolderDownload, useFolderFiles,
+  type FolderDownloadOutcome, type FolderRouteDeps, type FolderScreen,
+} from './folderRoute.js';
+import type { FolderTargetHandle } from './outputTarget.js';
 import { TODO_COPY, fill } from '../frontdoor/copy.js';
 import { pickFromFolderList, pickGameFolder, type FolderPick } from '../frontdoor/folderPicker.js';
 import { DATS_LOCK_NAME } from './pins.js';
@@ -168,10 +176,25 @@ export function showFirstRunScreen(client: GameFilesClient, opts: FirstRunOption
     consentText.textContent = FIRST_RUN_COPY.consentLabel;
     consentRow.append(consent, consentText);
     choice.appendChild(consentRow);
-    const start = button(FIRST_RUN_COPY.startButton, 'first-run-start', () => { if (consent.checked) void runMega(); });
-    setDisabled(start, true);
-    consent.addEventListener('change', () => setDisabled(start, !consent.checked));
+    // A browser with a directory picker saves the download into a folder the player picks (folderRoute.ts); the browser
+    // download stays one click away. Elsewhere "Start download" is the browser download, as before.
+    const win = doc.defaultView ?? globalThis;
+    const toFolder = canRememberFolder(win);
+    if (toFolder) choice.insertBefore(para({ text: FIRST_RUN_COPY.downloadFolderText }, 'first-run-download-folder-text'), consentRow);
+    const start = button(FIRST_RUN_COPY.startButton, 'first-run-start', () => startClicked());
+    const browserDl = button(FIRST_RUN_COPY.browserDownloadButton, 'first-run-browser-download', () => { if (consent.checked) void runMega(); });
+    // A download into a folder that stopped for a folder reason: its line, and for a folder that already has game
+    // files, "Use these files" (read them in place) or "Choose a different folder" (pick again, then download).
+    const dlNotice = doc.createElement('div');
+    dlNotice.className = 'first-run-download-notice';
+    const useFilesBtn = button(FIRST_RUN_COPY.useTheseFilesButton, 'first-run-use-files', () => { void useDownloadFolderFiles(); });
+    const otherDlBtn = button(FIRST_RUN_COPY.otherFolderButton, 'first-run-other-download-folder', () => startClicked());
+    const consentButtons = toFolder ? [start, browserDl, otherDlBtn] : [start];
+    for (const b of consentButtons) setDisabled(b, true);
+    consent.addEventListener('change', () => { for (const b of consentButtons) setDisabled(b, !consent.checked); });
     choice.appendChild(start);
+    if (toFolder) choice.appendChild(browserDl);
+    choice.appendChild(dlNotice);
 
     choice.appendChild(para({ text: FIRST_RUN_COPY.ownHeading, kind: 'heading' }, 'first-run-heading first-run-own-heading'));
     const rememberFolders = canRememberFolder(doc.defaultView ?? globalThis);
@@ -371,16 +394,64 @@ export function showFirstRunScreen(client: GameFilesClient, opts: FirstRunOption
     // A folder bound on an earlier visit that the browser needs permission for, or whose files are no longer usable.
     void detectFolderScreen(opts.route).then((s) => showFolderScreen(s), () => undefined);
 
+    /** The download's result, shown the same way for the browser and a folder. */
+    function megaDone(r: AcquisitionResult): void {
+      if (r.status === 'cancelled') { showErrors([]); finish({ ...r, ok: false }); }
+      else {
+        if (!r.ok) showErrors(r.error ? [r.error] : []);
+        finish(r);
+      }
+    }
+    /** The browser download ("Start download" without a directory picker, or "Download into this browser instead"). */
     async function runMega(): Promise<void> {
       if (busy || finished || !consent.checked) return;
-      busy = true; stopPoll(); lastAction = start; showErrors([]); showProgress(false);
+      busy = true; stopPoll(); lastAction = start; showErrors([]); dlNotice.replaceChildren(); showProgress(false);
       try {
-        const r = await client.start({ source: 'mega', consent: true });
-        if (r.status === 'cancelled') { showErrors([]); finish({ ...r, ok: false }); }
-        else {
-          if (!r.ok) showErrors(r.error ? [r.error] : []);
-          finish(r);
-        }
+        megaDone(await client.start({ source: 'mega', consent: true }));
+      } finally { busy = false; }
+    }
+    /**
+     * "Start download" (and "Choose a different folder" after a folder refusal). With a directory picker it opens FIRST,
+     * inside the click (nothing is awaited before it); a cancelled picker changes nothing.
+     */
+    function startClicked(): void {
+      if (busy || finished || !consent.checked) return;
+      const picking = pickDownloadFolder(win);
+      if (!picking) { void runMega(); return; }
+      busy = true;
+      void picking.then(async (p) => {
+        busy = false;
+        if (p.kind === 'cancelled') return;
+        if (p.kind === 'failed') { showErrors([p.text]); return; }
+        await runFolderMega(p.handle);
+      });
+    }
+    let downloadFolder: FolderTargetHandle | null = null;
+    async function runFolderMega(handle: FolderTargetHandle): Promise<void> {
+      if (busy || finished) return;
+      busy = true; stopPoll(); lastAction = start; showErrors([]); dlNotice.replaceChildren();
+      let shown = false;
+      let out: FolderDownloadOutcome;
+      try {
+        out = await startFolderDownload(client, handle, { deps: opts.route, onStarting: () => { shown = true; showProgress(false); } });
+      } finally { busy = false; }
+      if (out.kind === 'result') { megaDone(out.result); return; }
+      if (shown) showChoice();
+      downloadFolder = handle;
+      const line = para({ text: out.notice.text, kind: 'error' }, 'first-run-error first-run-download-problem');
+      line.setAttribute('role', 'alert');
+      dlNotice.replaceChildren(line, ...(out.notice.useFiles ? [useFilesBtn, otherDlBtn] : []));
+    }
+    /** "Use these files": read the folder's own game files in place (folderRoute.useFolderFiles, the install route). */
+    async function useDownloadFolderFiles(): Promise<void> {
+      const handle = downloadFolder;
+      if (!handle || busy || finished) return;
+      busy = true;
+      try {
+        const outcome = await useFolderFiles(handle, opts.route);
+        dlNotice.replaceChildren();
+        if (outcome.kind === 'bound') { downloadFolder = null; succeed({ ok: true, status: 'complete', perFile: [], state: null }); }
+        else showFolderScreen({ kind: 'problem', folderName: outcome.folderName, text: outcome.text });
       } finally { busy = false; }
     }
     async function runLocal(files: File[]): Promise<void> {

@@ -29,7 +29,20 @@ export function createFilesPanel(doc: Document, files: FilesFlow): FilesPanel {
     const err = h(doc, 'div');
     dl.append(
       h(doc, 'div', 'dwfd-option-head', h(doc, 'h3', '', C.downloadHeading), h(doc, 'span', 'dwfd-badge', C.recommended)),
-      h(doc, 'p', '', C.downloadText), consent.label, start);
+      h(doc, 'p', '', C.downloadText));
+    // A browser with a directory picker saves the download into a folder (files/folderRoute.ts); the browser download
+    // stays one click away. The flow (filesFlow.ts) opens the picker; this only asks whether there is one.
+    const toFolder = files.savesToFolder();
+    const browserDl = button(doc, C.browserDownloadButton, { kind: 'ghost', disabled: true, onClick: () => { void files.startBrowserDownload(); } });
+    if (toFolder) dl.append(h(doc, 'p', 'dwfd-download-folder-text', C.downloadFolderText));
+    dl.append(consent.label, toFolder ? h(doc, 'div', 'dwfd-own-actions', start, browserDl) : start);
+    // A download into a folder that stopped for a folder reason: its line, and for a folder that already has game
+    // files, "Use these files" (read them in place) or "Choose a different folder" (pick again, then download).
+    const dlNotice = h(doc, 'div', 'dwfd-download-notice');
+    const useFiles = button(doc, C.useTheseFilesButton, { kind: 'secondary', onClick: () => { void files.useDownloadFolderFiles(); } });
+    const otherDl = button(doc, C.otherFolderButton, { kind: 'ghost', onClick: () => { void files.startDownload(); } });
+    const dlActions = h(doc, 'div', 'dwfd-own-actions', useFiles, otherDl);
+    dl.append(dlNotice);
     const own = h(doc, 'div', 'dwfd-option');
     const input = h(doc, 'input');
     input.type = 'file'; input.multiple = true; input.accept = '.dat'; input.style.display = 'none';
@@ -59,13 +72,14 @@ export function createFilesPanel(doc: Document, files: FilesFlow): FilesPanel {
     return (f) => {
       if (f.kind !== 'choose') return;
       if (consent.input.checked !== f.consent) consent.input.checked = f.consent;
-      start.disabled = !f.consent;
+      start.disabled = browserDl.disabled = otherDl.disabled = !f.consent;
+      dlNotice.replaceChildren(...(f.download && f.error ? [message(doc, 'error', f.error), ...(f.download.useFiles ? [dlActions] : [])] : []));
       folder.disabled = choose.disabled = !!f.scanning;
       reconnect.hidden = f.folder?.phase !== 'reconnect';
       if (f.folder?.phase === 'reconnect') { reconnectText.textContent = fill(C.reconnectText, { name: f.folder.folderName }); allow.disabled = !!f.folder.busy; }
       problem.replaceChildren(...(f.folder?.phase === 'problem' ? [message(doc, 'error', f.folder.text)] : []));
       scanning.hidden = !f.scanning;
-      err.replaceChildren(...(f.error ? [message(doc, 'error', f.error)] : []));
+      err.replaceChildren(...(f.error && !f.download ? [message(doc, 'error', f.error)] : []));
     };
   }
 
@@ -99,13 +113,39 @@ export function createFilesPanel(doc: Document, files: FilesFlow): FilesPanel {
     wrap.style.gap = '14px';
     const warn = h(doc, 'div');
     const reset = button(doc, C.useDifferent, { kind: 'ghost', onClick: () => files.reset() });
+    // "Move to a folder" (files/moveRoute.ts decides when): offer, progress, then "Remove browser copy".
+    const move = h(doc, 'div', 'dwfd-move');
+    const moveText = h(doc, 'p', '', C.moveText);
+    const moveBtn = button(doc, C.moveButton, { kind: 'secondary', onClick: () => { void files.moveToFolder(); } });
+    const moveLine = h(doc, 'p', 'dwfd-move-line');
+    moveLine.setAttribute('role', 'status');
+    const moveErr = h(doc, 'div');
+    const removeBtn = button(doc, C.removeCopyButton, { kind: 'ghost', onClick: () => { void files.removeBrowserCopy(); } });
+    const cancelMoveBtn = button(doc, C.cancelMoveButton, { kind: 'ghost', onClick: () => { void files.cancelMove(); } });
+    const moveHeading = h(doc, 'h3', '', C.moveHeading);
+    move.append(moveHeading, moveText, moveBtn, moveLine, cancelMoveBtn, moveErr, removeBtn);
+    move.hidden = true;
     wrap.append(
       h(doc, 'div', 'dwfd-ready', ICONS.check(doc, 28), h(doc, 'div', '', h(doc, 'div', 'dwfd-ready-title', C.filesReadyTitle), h(doc, 'div', 'dwfd-ready-body', C.filesReadyBody))),
-      warn, reset);
+      warn, move, reset);
     filesHost.replaceChildren(wrap);
     return (f) => {
       if (f.kind !== 'ready') return;
       warn.replaceChildren(...(f.persistWarning ? [message(doc, 'info', TODO_COPY.persistRefused)] : []));
+      const m = f.move;
+      move.hidden = !m;
+      moveText.hidden = moveBtn.hidden = m?.phase !== 'offer';
+      moveLine.hidden = m?.phase === 'offer' || !m;
+      moveLine.textContent = m?.phase === 'moving' || m?.phase === 'verifying' ? m.line : m?.phase === 'moved' || m?.phase === 'removed' ? m.text : '';
+      // Removed: copyRemoved stands in place of the section (no heading, no buttons).
+      moveHeading.hidden = m?.phase === 'removed';
+      const running = m?.phase === 'moving' || m?.phase === 'verifying';
+      cancelMoveBtn.hidden = !running;
+      cancelMoveBtn.disabled = running && !!m.cancelling;
+      removeBtn.hidden = m?.phase !== 'moved';
+      reset.disabled = running;
+      const error = m && (m.phase === 'offer' || m.phase === 'moved') ? m.error : undefined;
+      moveErr.replaceChildren(...(error ? [message(doc, 'error', error)] : []));
     };
   }
 

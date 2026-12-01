@@ -21,9 +21,11 @@
  */
 import { DAT_HEADER_PROBE_BYTES, validateDatHeader } from './datHeader.js';
 import {
-  getFolderBinding, updateFolderFiles,
-  type FolderBindingV1, type FolderDirHandle, type FolderFile, type FolderFileRecord, type FolderMode,
+  SIDECAR_FILE_NAME, getFolderBinding, updateFolderFiles,
+  type FolderBindingV1, type FolderDirHandle, type FolderFile, type FolderFileRecord, type FolderMode, type FolderSidecarV1,
 } from './folderBinding.js';
+import { readFolderSidecar } from './outputTarget.js';
+import type { PinTable } from './state.js';
 import { LocalGameFileError } from './localGameFileError.js';
 import { ALL_ROLES, DAT_FILE_NAMES, DAT_SAMPLE_PINS, REQUIRED_ROLES, type DatRole } from './pins.js';
 import { sampleFingerprint } from './sampleFingerprint.js';
@@ -300,4 +302,64 @@ export async function folderFilesReady(deps: ResolveDeps & { warn?: boolean } = 
     if (s.kind === 'opfs' && s.folder && deps.warn) console.warn(`[DreamWeave] ${folderProblemText(s.folder)}; reading the game files from browser storage`);
     return s.kind === 'folder';
   } catch { return false; }
+}
+
+/** What this browser's own copy of one game file is (state.json): the folder must hold exactly this to stand in for it. */
+export interface ExpectedFile { size: number; sha256: string }
+
+/**
+ * Whether the bound folder can stand in for this browser's own copy (vouchesForBrowserCopy). `roles`: the roles whose
+ * folder file is this browser's file by the sidecar's word (every required role, plus highres when the folder has it);
+ * `fileFor` reads one through the checked source (it refuses a file that changed since the check).
+ */
+export type FolderVouch =
+  | { ok: true; folderName: string; roles: DatRole[]; fileFor(role: DatRole): Promise<FolderFile> }
+  | { ok: false; reason: string };
+
+/**
+ * Whether the bound folder vouches for THIS browser's copy of the game files, so that copy (OPFS) may be deleted
+ * ("Remove browser copy"). Every required role must pass, and an optional role (highres) is included only when it does:
+ * - the folder is the active source (resolveActiveSource: read permission granted, every required file passes quickCheck);
+ * - it is a DreamWeave folder (mode 'dreamweave'): an install folder carries no sidecar, and is the player's, not ours;
+ * - its sidecar (dreamweave-files.json) has an entry for the role whose size, lastModified and sample equal the file as
+ *   quickCheck saw it now, i.e. the full SHA-256 a download or a move computed still describes that file;
+ * - that entry's size and sha256 equal `expected` (this browser's state.json): the folder holds this browser's file, not
+ *   another browser's.
+ * This is the sidecar's word only: the caller still hashes each file before deleting anything (folderMove.removeBrowserCopy).
+ * Never throws; `reason` says which condition failed.
+ */
+export async function vouchesForBrowserCopy(
+  expected: Partial<Record<DatRole, ExpectedFile>>,
+  deps: ResolveDeps & { readSidecar?: (h: FolderDirHandle, pins?: PinTable) => Promise<FolderSidecarV1 | null>; pins?: PinTable } = {},
+): Promise<FolderVouch> {
+  let s: ActiveSource;
+  try { s = await resolveActiveSource(deps); } catch (e) { return { ok: false, reason: errText(e) }; }
+  if (s.kind !== 'folder') return { ok: false, reason: s.folder ? folderProblemText(s.folder) : 'no game folder is bound' };
+  if (s.mode !== 'dreamweave') return { ok: false, reason: `the game folder "${s.folderName}" is an Asheron's Call install, not a DreamWeave folder` };
+  const source = s;
+  let side: FolderSidecarV1 | null;
+  try { side = await (deps.readSidecar ?? readFolderSidecar)(source.writableDir() as unknown as FolderDirHandle, deps.pins); } catch { side = null; }
+  if (!side) return { ok: false, reason: `the folder "${source.folderName}" has no readable ${SIDECAR_FILE_NAME}` };
+  const roles: DatRole[] = [];
+  for (const role of ALL_ROLES) {
+    const required = REQUIRED_ROLES.includes(role);
+    const name = DAT_FILE_NAMES[role];
+    const exp = expected[role];
+    if (!exp) {
+      if (required) return { ok: false, reason: `this browser has no finished copy of ${name}` };
+      continue;
+    }
+    const c = source.check.roles[role];
+    const e = side.files[role];
+    if (c.status !== 'ok' || !e || e.size !== c.record.size || e.lastModified !== c.record.lastModified || e.sample !== c.record.sample) {
+      if (required) return { ok: false, reason: `${name} in the folder "${source.folderName}" is not the file its ${SIDECAR_FILE_NAME} entry describes` };
+      continue;
+    }
+    if (e.size !== exp.size || e.sha256 !== exp.sha256) {
+      if (required) return { ok: false, reason: `${name} in the folder "${source.folderName}" is not this browser's copy of it` };
+      continue;
+    }
+    roles.push(role);
+  }
+  return { ok: true, folderName: source.folderName, roles, fileFor: (role) => source.fileFor(role) };
 }

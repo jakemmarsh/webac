@@ -46,21 +46,16 @@ import { matchesPin, type DatFileStateV1, type MegaResumeV1, type PinTable } fro
 import { StateKeeper } from './stateKeeper.js';
 import type { GameFileStore, StoredFile } from './store.js';
 import { checkStorage, type StorageEstimateLike } from './storageCheck.js';
-import { guardWrite, isMegaPermanentError, isStorageWriteError, storageFailureMessage } from './errors.js';
+import { FatalDownloadError, guardWrite, isMegaPermanentError, isStorageWriteError, storageFailureMessage } from './errors.js';
 import { AbortedError, AdjustableSemaphore, Notifier, PauseGate, RateLimiter, StallWatch, abortableSleep } from './throttle.js';
 import type { AcquisitionProgress, AcquisitionResult, AcquisitionStatus, FilePhase, FileProgress, MegaStartOptions, ThrottleOptions } from './types.js';
 import { FolderTargetError, isFolderTargetError } from './errors.js';
-import {
-  SESSION_OWNER, assertFolderWritable, folderDownloadInProgress, folderIoError, folderOutputTarget, opfsOutputTarget, readFolderSidecar, writeFolderSidecar,
-  type FolderOutputTarget, type OutputSink, type OutputTarget,
-} from './outputTarget.js';
-import {
-  FOLDER_BINDING_TIMEOUT_MS, SIDECAR_FILE_NAME, SIDECAR_HEARTBEAT_MS, setFolderBinding, withTimeout,
-  type FolderBindingV1, type FolderDirHandle, type FolderFile, type FolderFileRecord, type FolderSidecarV1,
-} from './folderBinding.js';
-import { samplePinned } from './datSource.js';
-import { sampleFingerprint } from './sampleFingerprint.js';
+import { assertFolderWritable, folderOutputTarget, opfsOutputTarget, type FolderOutputTarget, type OutputSink, type OutputTarget } from './outputTarget.js';
+import { SIDECAR_FILE_NAME, SIDECAR_HEARTBEAT_MS, type FolderBindingV1 } from './folderBinding.js';
+import { FolderSession, type FolderFileSpec } from './folderSession.js';
 import type { DatRole } from './pins.js';
+
+export { FatalDownloadError };
 
 /** The archive being fetched. Production uses the pins; tests inject a synthetic archive. */
 export interface ArchiveConfig {
@@ -110,11 +105,6 @@ export interface MegaDownloadDeps {
   folderWriteBatchBytes?: number;
 }
 
-/** An error retrying cannot fix (the archive changed, quota, a hash mismatch). */
-export class FatalDownloadError extends Error {
-  constructor(message: string) { super(message); this.name = 'FatalDownloadError'; }
-}
-
 const HEADER_PROBE_BYTES = 1024;
 const DEFAULT_STALL_MS = 30_000;
 const INFLATE_CHUNK = 4 * 1024 * 1024;
@@ -154,14 +144,12 @@ export class MegaDownload {
   private readonly output: OutputTarget;
   /** Set for a folder target only. */
   private readonly folder: FolderOutputTarget | null;
-  private sidecar: FolderSidecarV1 | null = null;
-  private sidecarChain: Promise<void> = Promise.resolve();
+  /** Folder target: the sidecar, the checks, the heartbeat and the binding (folderSession.ts, shared with the move). */
+  private readonly session: FolderSession | null;
   /** Folder target: replace unvouched game files already in the folder (MegaStartOptions.overwrite). */
   private readonly overwrite: boolean;
   /** Folder target: roles whose finished copy is in OPFS. The run leaves those copies and their records alone. */
   private readonly opfsHeld = new Set<DatRole>();
-  /** Folder target: roles whose file in the folder the sidecar vouches for (skipped). */
-  private readonly vouched = new Set<DatRole>();
 
   constructor(private readonly deps: MegaDownloadDeps, opts: MegaStartOptions) {
     if (opts?.consent !== true) throw new Error('the download needs the player\'s consent first');
@@ -177,13 +165,13 @@ export class MegaDownload {
       if (t?.kind !== 'folder' || !t.handle || typeof t.handle.getFileHandle !== 'function') throw new Error('the download target must be { kind: \'folder\', handle }');
       this.folder = folderOutputTarget(t.handle, deps.folderWriteBatchBytes);
       this.output = this.folder;
+      this.session = new FolderSession(this.folder, { pins: this.archive.pins, wallNow: deps.wallNow, saveBinding: deps.saveBinding, samplePins: deps.samplePins });
     } else {
       this.folder = null;
+      this.session = null;
       this.output = opfsOutputTarget(deps.store);
     }
   }
-
-  private wallNow(): number { return (this.deps.wallNow ?? Date.now)(); }
 
   pause(): void {
     this.gate.pause();
@@ -217,12 +205,13 @@ export class MegaDownload {
       this.setStatus('checking');
       if (this.folder) await assertFolderWritable(this.folder.handle);
       await this.prepare(storagePersisted, ctl.signal);
-      if (this.folder && this.works.length > 0) {
-        await this.startHeartbeat();
-        heartbeat = setInterval(() => { void this.beat(); }, this.deps.heartbeatMs ?? SIDECAR_HEARTBEAT_MS);
+      if (this.session && this.works.length > 0) {
+        await this.session.startHeartbeat();
+        const session = this.session;
+        heartbeat = setInterval(() => { void session.beat(); }, this.deps.heartbeatMs ?? SIDECAR_HEARTBEAT_MS);
       }
       if (this.works.length === 0) {
-        if (this.folder) await this.bindFolder();
+        if (this.session) await this.session.bind();
         this.setStatus('complete');
         return this.result(true);
       }
@@ -237,7 +226,7 @@ export class MegaDownload {
       ]);
       if (this.rootError) throw this.rootError;
       if (ctl.signal.aborted) throw new AbortedError();
-      if (this.folder) await this.bindFolder();
+      if (this.session) await this.session.bind();
       this.setStatus('complete');
       return this.result(true);
     } catch (e) {
@@ -256,7 +245,7 @@ export class MegaDownload {
         if (w.spool) { await w.spool.close().catch(() => {}); w.spool = null; }
       }
       await this.keeper?.save().catch(() => {});
-      if (heartbeat) await this.endHeartbeat();
+      if (heartbeat) await this.session!.endHeartbeat();
       this.emit();
     }
   }
@@ -276,7 +265,7 @@ export class MegaDownload {
     if (this.folder) await this.prepareFolder(signal);
     for (const pin of this.archive.entries) {
       const prev = state.files[pin.role];
-      if (this.folder && this.vouched.has(pin.role)) {
+      if (this.session?.vouched.has(pin.role)) {
         this.skipped.push({ role: pin.role, name: pin.name, phase: 'skipped', bytesDone: pin.compressedSize, bytesTotal: pin.compressedSize, written: pin.uncompressedSize, writtenTotal: pin.uncompressedSize });
         this.resumedBytes += pin.compressedSize;
         // Left behind by a run that stopped between the sidecar write and dropping the OPFS record (a finished OPFS
@@ -611,18 +600,16 @@ export class MegaDownload {
   // -- folder target ---------------------------------------------------------
 
   /**
-   * The checks before anything is fetched or written into the folder, and the folder's sidecar (an unreadable or
-   * invalid one starts empty and is replaced):
+   * The checks before anything is fetched or written into the folder (the rest are FolderSession.prepare's, shared with
+   * the move):
    * - every game file already finished in OPFS: refused ('folder-has-browser-copy'; moving it is "Move to a folder").
    *   Some of them finished: those copies are left alone and the folder is filled anyway;
-   * - another download writing into the folder now (a fresh inProgress marker another browser session wrote; this
-   *   session's own, left by a run that could not clear it, does not count): 'folder-busy';
-   * - a non-empty game file in the folder that the sidecar does not vouch for, unless `overwrite`: 'folder-has-game-files'.
+   * - then FolderSession.prepare: 'folder-busy', the sidecar, vouched and adopted files, and 'folder-has-game-files'
+   *   for a non-empty game file the sidecar does not vouch for, unless `overwrite`.
    */
   private async prepareFolder(signal: AbortSignal): Promise<void> {
     const { store } = this.deps;
     const state = this.keeper!.state;
-    const folder = this.folder!;
     for (const pin of this.archive.entries) {
       const prev = state.files[pin.role];
       if (prev?.complete && (await store.size(OPFS_DATS_DIR, pin.name)) === prev.size) this.opfsHeld.add(pin.role);
@@ -630,152 +617,23 @@ export class MegaDownload {
     if (this.archive.entries.every((p) => this.opfsHeld.has(p.role))) {
       throw new FolderTargetError('folder-has-browser-copy', `This browser already has every game file (${this.archive.entries.map((p) => p.name).join(', ')}). Move the browser copy into the folder instead of downloading again.`);
     }
-    if (await folderDownloadInProgress(folder.handle, { now: () => this.wallNow(), exceptOwner: SESSION_OWNER })) {
-      throw new FolderTargetError('folder-busy', `Another browser is downloading the game files into the folder "${folder.handle.name}" right now. Wait for it to finish, or try again in a minute if it was closed.`);
-    }
-    const s = await readFolderSidecar(folder.handle, this.archive.pins);
-    this.sidecar = { v: 1, updatedAt: new Date(this.wallNow()).toISOString(), files: { ...(s?.files ?? {}) } };
-    const strays: string[] = [];
-    let recovered = false;
-    for (const pin of this.archive.entries) {
-      if (await this.folderHas(pin)) { this.vouched.add(pin.role); continue; }
-      // An empty file is never the player's data (it is what an interrupted download of ours can leave behind).
-      const f = await folder.file(pin.name);
-      if (!f || f.size === 0) continue;
-      // The pinned file itself (ours, when a run stopped between its commit and its sidecar entry, or an identical
-      // copy the player put there): hash it here, no network, and adopt it. Anything else is the player's file.
-      if (f.size === pin.uncompressedSize && matchesPin(pin.role, f.size, await this.hashFolderFile(pin.name, f, signal), this.archive.pins)) {
-        // The snapshot that was hashed, never a fresh look: a file swapped in after the hash must not be vouched for.
-        await this.folderEntry(pin, f.size, this.archive.pins[pin.role]!.sha256, f);
-        this.vouched.add(pin.role);
-        recovered = true;
-        continue;
-      }
-      strays.push(pin.name);
-    }
-    if (recovered) {
-      try {
-        await this.saveSidecar();
-      } catch (e) {
-        if (isStorageWriteError(e)) throw new FatalDownloadError(storageFailureMessage(SIDECAR_FILE_NAME, e, `the folder "${folder.handle.name}"`));
-        throw e;
-      }
-    }
-    if (strays.length && !this.overwrite) {
-      throw new FolderTargetError('folder-has-game-files', `The folder "${folder.handle.name}" already has ${strays.join(', ')}, which DreamWeave did not download there. They are left as they are: use them as your game files, or choose to replace them.`);
-    }
+    await this.session!.prepare(this.archive.entries.map((pin) => this.specOf(pin)), { signal, overwrite: this.overwrite, replaceHint: 'choose to replace them' });
   }
 
-  /** The sidecar vouches for this entry's file and the file in the folder is still the one it describes. */
-  private async folderHas(pin: ArchiveEntryPin): Promise<boolean> {
-    const side = this.sidecar!.files[pin.role];
-    if (!side) return false;
-    const file = await this.folder!.file(pin.name);
-    if (side.pinned && matchesPin(pin.role, side.size, side.sha256, this.archive.pins) && file && file.size === side.size && file.lastModified === side.lastModified) return true;
-    // Stale (the file changed, vanished or is not this pin): the download replaces it, and the sidecar forgets it now.
-    delete this.sidecar!.files[pin.role];
-    return false;
-  }
-
-  /** Queue a sidecar write (one at a time, in order). A failure rejects this call only, not later ones. */
-  private saveSidecar(): Promise<void> {
-    const handle = this.folder!.handle;
-    const run = async () => {
-      const s = this.sidecar!;
-      s.updatedAt = new Date(this.wallNow()).toISOString();
-      await writeFolderSidecar(handle, { ...s, files: { ...s.files }, ...(s.inProgress ? { inProgress: { ...s.inProgress } } : {}) });
-    };
-    const next = this.sidecarChain.then(run, run);
-    this.sidecarChain = next.catch(() => {});
-    return next;
-  }
-
-  private async startHeartbeat(): Promise<void> {
-    const t = this.wallNow();
-    this.sidecar!.inProgress = { startedAt: t, heartbeatAt: t, owner: SESSION_OWNER };
-    try {
-      await this.saveSidecar();
-    } catch (e) {
-      if (isStorageWriteError(e)) throw new FatalDownloadError(storageFailureMessage(SIDECAR_FILE_NAME, e, `the folder "${this.folder!.handle.name}"`));
-      throw e;
-    }
-  }
-
-  private async beat(): Promise<void> {
-    if (!this.sidecar?.inProgress) return;
-    this.sidecar.inProgress.heartbeatAt = this.wallNow();
-    // Best effort: a missed beat only lets the marker age; a lost permission stops the run elsewhere.
-    await this.saveSidecar().catch(() => {});
-  }
-
-  private async endHeartbeat(): Promise<void> {
-    if (!this.sidecar?.inProgress) return;
-    delete this.sidecar.inProgress;
-    await this.saveSidecar().catch(() => {});
+  /** What the folder's copy of an archive entry must be: the pinned file (null sha: no pin at this size, never vouched). */
+  private specOf(pin: ArchiveEntryPin): FolderFileSpec {
+    const p = this.archive.pins[pin.role];
+    return { role: pin.role, name: pin.name, size: pin.uncompressedSize, sha256: p && p.size === pin.uncompressedSize ? p.sha256 : null };
   }
 
   /** After `w`'s file committed in the folder: record it (full hash, size, lastModified, sample) in the sidecar. */
   private async recordFolderFile(w: Work, sha: string): Promise<void> {
-    await this.folderEntry(w.pin, w.written, sha);
+    await this.session!.entry(this.specOf(w.pin), w.written, sha);
     try {
-      await this.saveSidecar();
+      await this.session!.saveSidecar();
     } catch (e) {
       if (isStorageWriteError(e)) throw await this.storageFailed(w, e, SIDECAR_FILE_NAME);
       throw e;
-    }
-  }
-
-  /**
-   * Put `pin`'s file, as the folder shows it now, into the in-memory sidecar with `sha` (already verified against the
-   * pin by the caller) and its sample fingerprint. The caller saves the sidecar.
-   */
-  private async folderEntry(pin: ArchiveEntryPin, expectedSize: number, sha: string, snapshot?: FolderFile): Promise<void> {
-    const where = this.folder!.handle.name;
-    let file: FolderFile | null;
-    let sample: string;
-    try {
-      // `snapshot`: the File whose bytes produced `sha`; size, lastModified and sample come from it, not from the folder now.
-      file = snapshot ?? await this.folder!.file(pin.name);
-      if (!file || file.size !== expectedSize) throw new Error(`it is ${file ? `${file.size} bytes, not ${expectedSize}` : 'not there'}`);
-      sample = await sampleFingerprint(file);
-    } catch (e) {
-      throw isFolderTargetError(e) ? e : folderIoError(pin.name, where, e);
-    }
-    this.sidecar!.files[pin.role] = { name: pin.name, size: file.size, lastModified: file.lastModified, sha256: sha, sample, pinned: true };
-  }
-
-  /**
-   * SHA-256 (lower-case hex) of a file in the folder, read in INFLATE_CHUNK slices. A read failure is 'folder-io'; a
-   * cancel stops it between slices (AbortedError).
-   */
-  private async hashFolderFile(name: string, file: FolderFile, signal: AbortSignal): Promise<string> {
-    const h = new Sha256();
-    for (let at = 0; at < file.size; at += INFLATE_CHUNK) {
-      if (signal.aborted) throw new AbortedError();
-      const end = Math.min(file.size, at + INFLATE_CHUNK);
-      let b: Uint8Array;
-      try {
-        b = new Uint8Array(await file.slice(at, end).arrayBuffer());
-        if (b.byteLength !== end - at) throw new Error(`short read at ${at}: ${b.byteLength} of ${end - at} bytes`);
-      } catch (e) {
-        throw folderIoError(name, this.folder!.handle.name, e);
-      }
-      h.update(b);
-    }
-    return h.digestHex();
-  }
-
-  /** Every file is in the folder: bind it (mode 'dreamweave'), so the boot reads the files from it (datSource.ts). */
-  private async bindFolder(): Promise<void> {
-    const files: Partial<Record<DatRole, FolderFileRecord>> = {};
-    for (const [role, f] of Object.entries(this.sidecar!.files) as Array<[DatRole, NonNullable<FolderSidecarV1['files'][DatRole]>]>) {
-      files[role] = { size: f.size, lastModified: f.lastModified, sample: f.sample, pinned: samplePinned(role, f.sample, this.deps.samplePins) };
-    }
-    const binding: FolderBindingV1 = { v: 1, mode: 'dreamweave', handle: this.folder!.handle as FolderDirHandle, boundAt: this.wallNow(), files };
-    try {
-      await withTimeout((this.deps.saveBinding ?? setFolderBinding)(binding), FOLDER_BINDING_TIMEOUT_MS, 'storing the folder binding');
-    } catch (e) {
-      throw new FolderTargetError('folder-binding', `The game files are in the folder "${this.folder!.handle.name}", but this browser could not remember the folder (${(e as Error)?.message ?? String(e)}). Start again to retry; nothing is downloaded again.`);
     }
   }
 

@@ -4,20 +4,28 @@
  * The logic is files/firstRun.ts's, without its UI: consent gate (no worker command, so no game-file or dat request,
  * until the box is ticked AND "Start download" is pressed), the mega download and the player's own files through
  * GameFilesClient, cancel, and the "another tab holds the files" poll. Own files need no consent (nothing is fetched).
+ * Where the browser has a directory picker, "Start download" first asks for the folder to save the files in
+ * (files/folderRoute.ts, the same module the first-run screen uses); "Download into this browser instead" is the
+ * browser download as before.
  * Progress and results become `FilesState` in the store; the views only render it.
  */
 import { DATS_LOCK_NAME } from '../files/pins.js';
 import { bootReadiness } from '../files/state.js';
 import { folderFilesReady } from '../files/datSource.js';
-import { allowAccess as requestFolderAccess, bindPickedFolder, detectFolderScreen, type FolderRouteDeps, type FolderScreen } from '../files/folderRoute.js';
+import {
+  allowAccess as requestFolderAccess, bindPickedFolder, canRememberFolder, detectFolderScreen, pickDownloadFolder, startFolderDownload, useFolderFiles,
+  type FolderRouteDeps, type FolderScreen,
+} from '../files/folderRoute.js';
+import type { FolderTargetHandle } from '../files/outputTarget.js';
+import { cancelMove, moveOffered, moveProgressLine, pickMoveFolder, removeCheckingLine, removeCopy, startMove, type MoveRouteDeps } from '../files/moveRoute.js';
 import type { GameFilesClient } from '../files/GameFilesClient.js';
 import type { AcquisitionProgress, AcquisitionResult, FileProgress, LocalImportResult } from '../files/types.js';
 import { TODO_COPY, fill } from './copy.js';
 import { pickFromFolderList, pickGameFolder, type FolderPick } from './folderPicker.js';
-import type { FileRole, FileRow, FileRowState, FilesState, Store } from './state.js';
+import type { FileRole, FileRow, FileRowState, FilesState, MoveView, Store } from './state.js';
 
 /** What the controller needs from GameFilesClient (the real one satisfies it; tests pass a fake). */
-export type FilesClientLike = Pick<GameFilesClient, 'start' | 'cancel' | 'readState' | 'onProgress'>;
+export type FilesClientLike = Pick<GameFilesClient, 'start' | 'cancel' | 'readState' | 'onProgress' | 'moveToFolder' | 'removeBrowserCopy'>;
 
 export interface FilesFlowDeps {
   client: () => FilesClientLike;
@@ -33,6 +41,10 @@ export interface FilesFlowDeps {
   folderReady?: () => Promise<boolean>;
   /** Test seams of the folder route (files/folderRoute.ts): resolve, check and save a bound folder. */
   route?: FolderRouteDeps;
+  /** The window whose showDirectoryPicker "Start download" and "Move to a folder" open (default globalThis). Test seam. */
+  win?: unknown;
+  /** Test seams of "Move to a folder" (files/moveRoute.ts). */
+  move?: MoveRouteDeps;
 }
 
 const ROLE_ORDER: readonly FileRole[] = ['local', 'cell', 'portal'];
@@ -66,6 +78,8 @@ export class FilesFlow {
   private unsub: (() => void) | null = null;
   /** The reconnect screen's folder: what "Allow access" asks permission for. */
   private reconnect: Extract<FolderScreen, { kind: 'reconnect' }> | null = null;
+  /** The folder the last download into a folder stopped on: what "Use these files" binds. */
+  private downloadFolder: FolderTargetHandle | null = null;
 
   constructor(private readonly store: Store, private readonly deps: FilesFlowDeps) {}
 
@@ -81,6 +95,91 @@ export class FilesFlow {
     this.stopPoll();
     this.set({ kind: 'ready', persistWarning });
     for (const w of this.waiters.splice(0)) w();
+    void this.checkMoveOffer();
+  }
+
+  // -- "Move to a folder" (front door only; files/moveRoute.ts) ----------------
+
+  private setMove(move: MoveView | undefined): void {
+    const f = this.store.get().files;
+    if (f.kind !== 'ready') return;
+    const { move: _old, ...rest } = f;
+    this.set(move ? { ...rest, move } : rest);
+  }
+
+  /** On the ready card: offer the move when this browser holds the files and no usable folder is bound. */
+  private async checkMoveOffer(): Promise<void> {
+    const offered = await moveOffered(this.deps.client(), this.deps.win ?? globalThis, this.deps.move);
+    const f = this.store.get().files;
+    if (offered && f.kind === 'ready' && !f.move) this.setMove({ phase: 'offer' });
+  }
+
+  /**
+   * "Move to a folder": the directory picker opens FIRST, inside the click (nothing is awaited before it); a cancelled
+   * picker changes nothing. Then the move (moveRoute.startMove), its progress, and its outcome.
+   */
+  async moveToFolder(): Promise<void> {
+    const f = this.store.get().files;
+    if (this.busy || f.kind !== 'ready' || f.move?.phase !== 'offer') return;
+    const picking = pickMoveFolder(this.deps.win ?? globalThis);
+    if (!picking) return;
+    this.busy = true;
+    let p;
+    try { p = await picking; } finally { this.busy = false; }
+    if (p.kind === 'cancelled') return;
+    if (p.kind === 'failed') { this.setMove({ phase: 'offer', error: p.text }); return; }
+    await this.runMove(p.handle);
+  }
+
+  private async runMove(handle: FolderTargetHandle): Promise<void> {
+    this.busy = true;
+    const client = this.deps.client();
+    try {
+      const out = await startMove(client, handle, {
+        deps: this.deps.move,
+        onStarting: () => {
+          this.setMove({ phase: 'moving', line: moveProgressLine({ bytesDone: 0, bytesTotal: 0 }) });
+          this.unsub = client.onProgress((pr) => {
+            const f = this.store.get().files;
+            if (pr.source === 'move' && f.kind === 'ready' && f.move?.phase === 'moving') this.setMove({ ...f.move, line: moveProgressLine(pr) });
+          });
+        },
+      });
+      if (out.kind === 'moved') this.setMove({ phase: 'moved', text: out.text, folderName: out.folderName });
+      else if (out.kind === 'cancelled') this.setMove({ phase: 'offer' });
+      else this.setMove({ phase: 'offer', error: out.text });
+    } finally { this.unsub?.(); this.unsub = null; this.busy = false; }
+  }
+
+  /**
+   * "Cancel move": the running move, or the check before a removal, stops (moveRoute.cancelMove); its result then
+   * brings back the Move button (a move) or Remove browser copy (a check).
+   */
+  async cancelMove(): Promise<void> {
+    const f = this.store.get().files;
+    if (f.kind !== 'ready' || (f.move?.phase !== 'moving' && f.move?.phase !== 'verifying') || f.move.cancelling) return;
+    this.setMove({ ...f.move, cancelling: true });
+    await cancelMove(this.deps.client());
+  }
+
+  /** "Remove browser copy", after a move: deletes the browser's own copy only when the folder vouches for it. */
+  async removeBrowserCopy(): Promise<void> {
+    const f = this.store.get().files;
+    if (this.busy || f.kind !== 'ready' || f.move?.phase !== 'moved') return;
+    const moved = f.move;
+    this.busy = true;
+    const client = this.deps.client();
+    this.setMove({ phase: 'verifying', line: removeCheckingLine({ bytesDone: 0, bytesTotal: 0 }), text: moved.text, folderName: moved.folderName });
+    this.unsub = client.onProgress((pr) => {
+      const now = this.store.get().files;
+      if (pr.status === 'verifying' && now.kind === 'ready' && now.move?.phase === 'verifying') this.setMove({ ...now.move, line: removeCheckingLine(pr) });
+    });
+    try {
+      const out = await removeCopy(client, moved.folderName)
+        .catch((e: unknown) => ({ kind: 'kept' as const, text: (e as Error)?.message ?? String(e) }));
+      const back = { phase: 'moved' as const, text: moved.text, folderName: moved.folderName };
+      this.setMove(out.kind === 'removed' ? { phase: 'removed', text: out.text } : out.kind === 'cancelled' ? back : { ...back, error: out.text });
+    } finally { this.unsub?.(); this.unsub = null; this.busy = false; }
   }
 
   /**
@@ -134,10 +233,39 @@ export class FilesFlow {
     this.set({ kind: 'choose', consent: false, error: null });
   }
 
-  /** "Start download": needs the consent box. The ONLY place a mega start is sent. */
-  async startDownload(): Promise<void> {
+  /** Whether "Start download" saves into a folder the player picks (the browser has a directory picker). */
+  savesToFolder(): boolean { return canRememberFolder(this.deps.win ?? globalThis); }
+
+  private canDownload(): boolean {
     const f = this.store.get().files;
-    if (this.busy || f.kind !== 'choose' || !f.consent) return;
+    return !this.busy && f.kind === 'choose' && f.consent;
+  }
+
+  /**
+   * "Start download" (also "Choose a different folder" after a folder refusal): needs the consent box. Where the browser
+   * has a directory picker it opens FIRST, inside the click (nothing is awaited before it), and the download goes into
+   * the chosen folder; elsewhere this is the browser download. The picker being cancelled changes nothing.
+   */
+  async startDownload(): Promise<void> {
+    if (!this.canDownload()) return;
+    const picking = pickDownloadFolder(this.deps.win ?? globalThis);
+    if (!picking) { await this.runDownload(); return; }
+    this.busy = true;
+    const p = await picking;
+    this.busy = false;
+    if (p.kind === 'cancelled') return;
+    const f = this.store.get().files;
+    if (p.kind === 'failed') { if (f.kind === 'choose') this.set({ kind: 'choose', consent: f.consent, error: p.text, ...(f.folder ? { folder: f.folder } : {}) }); return; }
+    await this.runFolderDownload(p.handle);
+  }
+
+  /** "Download into this browser instead": the browser download, as before folders. Needs the consent box. */
+  async startBrowserDownload(): Promise<void> {
+    if (this.canDownload()) await this.runDownload();
+  }
+
+  /** The ONLY place a mega start into the browser is sent. */
+  private async runDownload(): Promise<void> {
     this.busy = true;
     this.stopPoll();
     this.set(startingDownload('mega'));
@@ -147,6 +275,46 @@ export class FilesFlow {
       const r = await client.start({ source: 'mega', consent: true });
       this.finish(r, r.status === 'cancelled' ? null : r.error ?? null);
     } finally { this.unsub?.(); this.unsub = null; this.busy = false; }
+  }
+
+  /** The download into the folder the player picked (folderRoute.startFolderDownload). A folder refusal keeps the consent. */
+  private async runFolderDownload(handle: FolderTargetHandle): Promise<void> {
+    this.busy = true;
+    this.stopPoll();
+    const client = this.deps.client();
+    try {
+      const out = await startFolderDownload(client, handle, {
+        deps: this.deps.route,
+        onStarting: () => {
+          this.set(startingDownload('mega'));
+          this.unsub = client.onProgress((p) => { if (this.store.get().files.kind === 'downloading') this.set(downloadingFrom(p)); });
+        },
+      });
+      if (out.kind === 'result') { this.finish(out.result, out.result.status === 'cancelled' ? null : out.result.error ?? null); return; }
+      this.downloadFolder = handle;
+      const f = this.store.get().files;
+      this.set({
+        kind: 'choose', consent: true, error: out.notice.text, download: { folderName: out.notice.folderName, useFiles: out.notice.useFiles },
+        ...(f.kind === 'choose' && f.folder ? { folder: f.folder } : {}),
+      });
+    } finally { this.unsub?.(); this.unsub = null; this.busy = false; }
+  }
+
+  /**
+   * "Use these files": the folder chosen for the download already has game files, so read them in place through the
+   * install route (folderRoute.useFolderFiles: quickCheck, then an 'install' binding). Nothing is downloaded.
+   */
+  async useDownloadFolderFiles(): Promise<void> {
+    const handle = this.downloadFolder;
+    const f = this.store.get().files;
+    if (!handle || this.busy || f.kind !== 'choose' || !f.download?.useFiles) return;
+    this.busy = true;
+    try {
+      const outcome = await useFolderFiles(handle, this.deps.route);
+      if (outcome.kind === 'bound') { this.downloadFolder = null; this.reconnect = null; this.becomeReady(false); return; }
+      const now = this.store.get().files;
+      this.set({ kind: 'choose', consent: now.kind === 'choose' ? now.consent : false, error: null, folder: { phase: 'problem', folderName: outcome.folderName, text: outcome.text } });
+    } finally { this.busy = false; }
   }
 
   /** "Choose files": the native picker, or `fallback` (open the page's file input) when the browser has none. */

@@ -22,11 +22,39 @@ export interface FileRow { role: FileRole; state: FileRowState }
  */
 export type FolderNotice = { phase: 'reconnect'; folderName: string; busy?: boolean } | { phase: 'problem'; folderName: string; text: string };
 
+/**
+ * A download into a folder that stopped for a folder reason (files/folderRoute.ts folderDownloadNotice); its line is the
+ * choose state's `error`. `useFiles`: the folder already has game files, so "Use these files" and "Choose a different
+ * folder" are offered.
+ */
+export type DownloadFolderNotice = { folderName: string; useFiles: boolean };
+
+/**
+ * "Move to a folder" on the ready card (files/moveRoute.ts decides when it is offered): `offer` (the button, with the last
+ * failure's line), `moving` (the progress line and "Cancel move"), `moved` (done; "Remove browser copy" is offered),
+ * `removed` (the browser copy is gone: only copyRemoved shows). Absent: not offered.
+ */
+export type MoveView =
+  | { phase: 'offer'; error?: string }
+  | { phase: 'moving'; line: string; cancelling?: boolean }
+  | { phase: 'moved'; text: string; folderName: string; error?: string }
+  /** "Remove browser copy" is hashing the folder's files first (removeChecking line, "Cancel move" stops it). */
+  | { phase: 'verifying'; line: string; text: string; folderName: string; cancelling?: boolean }
+  | { phase: 'removed'; text: string };
+
+/**
+ * Whether Play may hand off now: the files are ready AND no move or removal check is running (the worker holds the
+ * files' lock then, so a boot would wait on it and fail). A Play pressed meanwhile waits (PlayState 'waiting').
+ */
+export function filesPlayable(f: FilesState): boolean {
+  return f.kind === 'ready' && f.move?.phase !== 'moving' && f.move?.phase !== 'verifying';
+}
+
 export type FilesState =
   /** Nothing fetched yet. `consent` is the ticked box; the download button needs it. `error` is the last failure to show. */
-  | { kind: 'choose'; consent: boolean; error: string | null; scanning?: boolean; folder?: FolderNotice }
-  | { kind: 'downloading'; source: 'mega' | 'local'; pct: number; bytesDone: number; bytesTotal: number; etaSeconds: number | null; rows: FileRow[] }
-  | { kind: 'ready'; persistWarning: boolean };
+  | { kind: 'choose'; consent: boolean; error: string | null; scanning?: boolean; folder?: FolderNotice; download?: DownloadFolderNotice }
+  | { kind: 'downloading'; source: 'mega' | 'local' | 'move'; pct: number; bytesDone: number; bytesTotal: number; etaSeconds: number | null; rows: FileRow[] }
+  | { kind: 'ready'; persistWarning: boolean; move?: MoveView };
 
 /** What the account card shows under the Continue button. */
 export type AccountResult =
