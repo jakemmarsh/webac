@@ -21007,8 +21007,14 @@ async function main() {
   }
 
   // DreamWeave quest markers (dreamweave/quests): a player feature, so NOT behind automationAvailable. Chosen four
-  // times a second like the nametags, then each frame only the chosen sprites follow their objects.
+  // times a second like the nametags, then each frame only the chosen markers follow their objects.
   const questMarkers = new QuestMarkerOverlay(sceneManager.scene);
+  {
+    // Compile the matcap and outline programs with the other warmed ones, not mid-frame at the first marker.
+    const warm = questMarkers.warmupObject();
+    sceneManager.scene.add(warm);
+    rendererWarmup?.precompile(warm);
+  }
   let questMarkersAt = 0;
   let questMarkersOn = false;
   function updateQuestMarkers(now: number): void {
@@ -21033,9 +21039,9 @@ async function main() {
         objects.set(guid, { x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(guid, o.mesh)), nametagStack });
       }
       questMarkers.setMarkers(chooseQuestMarkers(questStatusStore, objects, me, Date.now()));
-      questMarkers.follow(nametagPos);
+      questMarkers.follow(nametagPos, sceneManager.camera, now);
     }
-    if (questMarkersOn) questMarkers.follow(nametagPos);
+    if (questMarkersOn) questMarkers.follow(nametagPos, sceneManager.camera, now);
   }
 
   /**
