@@ -15,6 +15,7 @@
  * pieces are dropped (the base figure shows through) and reported.
  */
 import type * as THREE from 'three';
+import { Vector3 } from 'three';
 import { DatDatabase, type DatResidentSource } from '@ac/dat-parser/DatDatabase.js';
 import type { SexCG } from '@ac/dat-parser/file-types/CharacterGenerator.js';
 import type { LocationType } from '@ac/dat-parser/file-types/SetupModel.js';
@@ -23,6 +24,7 @@ import { TextureManager } from '../../../models/TextureManager.js';
 import { MaterialFactory } from '../../../models/MaterialFactory.js';
 import { ModelRenderer } from '../../../models/ModelRenderer.js';
 import { SetupModelRenderer } from '../../../models/SetupModelRenderer.js';
+import { DegradeLod } from '../../../models/DegradeLod.js';
 import { ClothingRenderer } from '../../../models/ClothingRenderer.js';
 import { AppearanceManager } from '../../../models/AppearanceManager.js';
 import { CharacterModelBuilder } from '../../../models/CharacterModelBuilder.js';
@@ -72,6 +74,8 @@ export interface BuiltFigure {
   /** Null reads of ids no loaded index names (absent from the set, or not in the DAT at all). */
   unknownReads: number[];
 }
+
+const ORIGIN = new Vector3();
 
 function settle(group: THREE.Group | null, reads: ResidentMiss[]): BuiltFigure {
   return { group, misses: reads.filter((m) => m.known), unknownReads: reads.filter((m) => !m.known).map((m) => m.id) };
@@ -230,6 +234,8 @@ export class PreviewFigures {
   readonly materials: MaterialFactory;
   readonly models: ModelRenderer;
   readonly setups: SetupModelRenderer;
+  /** The degrade system the doll's parts register with (pinned at level 0). */
+  readonly lod: DegradeLod;
   readonly clothing: ClothingRenderer;
   readonly appearance: AppearanceManager;
   readonly builder: CharacterModelBuilder;
@@ -262,6 +268,13 @@ export class PreviewFigures {
     this.materials = new MaterialFactory(this.db, this.textures);
     this.models = new ModelRenderer(this.db, this.materials);
     this.setups = new SetupModelRenderer(this.db, this.models);
+    // Every part draws its degrades[0] GfxObj, as retail's character creator and paperdoll do (the player's own
+    // parts are never degraded: DegradeLod.ts). Without it the doll drew each part's base GfxObj, the low-detail
+    // mesh retail swaps out up close: boxy bodies, no waist, flared hems. Pinned at level 0, so the doll never
+    // needs a per-frame distance update; releaseExcept prunes the figures that left the screen.
+    this.lod = new DegradeLod(this.db);
+    this.lod.forceLevel = 0;
+    this.setups.setDegradeLod(this.lod);
     this.clothing = new ClothingRenderer(this.db, this.setups, this.models, this.materials);
     this.appearance = new AppearanceManager(this.db);
     this.builder = new CharacterModelBuilder(this.db, this.setups, this.clothing, this.appearance);
@@ -310,6 +323,7 @@ export class PreviewFigures {
     this.fetcher.resident.takeMisses();
     const sex = this.sex(heritage, gender);
     const group = this.builder.buildCharacterModel(heritage as Heritage, gender as Gender, appearance, sex ? appearanceSetupId(sex, appearance) : 0);
+    this.ownFigure(group);
     return settle(group, this.fetcher.resident.takeMisses());
   }
 
@@ -375,7 +389,18 @@ export class PreviewFigures {
 
   /** One held item's mesh (tests override it): the world's wielded-item builder over this stack. */
   protected buildHeldMesh(item: HeldItemLook): THREE.Object3D | null {
-    return buildWieldedItemMesh(this.setups, heldVisual(item), item.placement, (id) => this.appearance.loadPaletteColors(id));
+    const mesh = buildWieldedItemMesh(this.setups, heldVisual(item), item.placement, (id) => this.appearance.loadPaletteColors(id));
+    this.lod.fallBackToBase();
+    return mesh;
+  }
+
+  /**
+   * A doll figure is the player's own: its parts are never degraded (retail's player_iid rule, DegradeLod), so no
+   * distance pass ever re-picks or re-orients them. A part whose level-0 GfxObj missed draws its base instead of nothing.
+   */
+  private ownFigure(group: THREE.Object3D | null): void {
+    if (group) group.userData[DegradeLod.NO_DEGRADE_KEY] = true;
+    this.lod.fallBackToBase();
   }
 
   /** prepareLook's second half: drop what neither source has, fetch the rest from the set. */
@@ -434,6 +459,7 @@ export class PreviewFigures {
       const o = buildAppearanceOverrides(lookAppearanceData(look), (id) => this.appearance.loadPaletteColors(id));
       const group = this.setups.createSetupMeshWithOverrides(look.setup, PLACEMENT_RESTING, o.partChanges, o.perPartTextureOverrides, o.paletteColors);
       if (group) group.name = 'player_character';
+      this.ownFigure(group);
       return settle(group, this.fetcher.resident.takeMisses());
     });
   }
@@ -452,6 +478,8 @@ export class PreviewFigures {
    * figure ever built: ~0.65 MB per build). Returns the textures released.
    */
   releaseExcept(live: Iterable<THREE.Object3D>): number {
+    // Retire the degrade entries of every figure that is no longer in a scene (the one on screen stays registered).
+    this.lod.updateParts(ORIGIN);
     const res = collectLiveResources(live);
     this.materials.sweep(res.materials);
     return this.textures.sweep(res.textures);
@@ -466,5 +494,6 @@ export class PreviewFigures {
     this.setups.clear();
     this.clothing.clear();
     this.appearance.clear();
+    this.lod.dispose();
   }
 }

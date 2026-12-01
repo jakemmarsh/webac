@@ -50,6 +50,10 @@ Read `NOTICE.md` for what this fork is and is not.
 - `tests/verify-bridge-egress.ts` "late reply to an earlier socket" is timing-sensitive under load; rerun it
   alone before treating it as a regression.
 - A new worktree has no `node_modules`: run `npm ci` in it first.
+- Some tests call a `PreviewFigures` method on a hand-built `this` (`PreviewFigures.prototype.<method>.call({...}, ...)`). When
+  such a method starts reading a new field or calling a private helper, those stubs throw, and the preview controller
+  turns the throw into an `unavailable` status that a weak assertion can miss. Before changing a `PreviewFigures`
+  method, grep `tests/` for `PreviewFigures.prototype.` and update every stub.
 
 ## Shell
 

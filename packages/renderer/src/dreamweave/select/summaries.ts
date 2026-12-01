@@ -79,6 +79,22 @@ const MAX_MULTIPLIER = 1e4;
 const MAX_UNIX = 8.64e12 / 1000; // the Date range, in seconds
 const isStrOrNull = (v: unknown): v is string | null => v === null || typeof v === 'string';
 
+/** DID classes of the look's ids, as the ObjDesc wire packs them (WritePackedDwordOfKnownType). */
+const PALETTE_DID = 0x04000000;
+const TEXTURE_DID = 0x05000000;
+const GFXOBJ_DID = 0x01000000;
+
+/**
+ * An id as the game client reads it off the ObjDesc wire: ACE's WritePackedDwordOfKnownType drops the DID class when
+ * the id carries it, and the reader adds it back unconditionally (MessageSerializer.readPackedDwordOfKnownType). The
+ * look stores the server's raw ids, and ACE keeps many clothing sub-palette ids WITHOUT the class (0x5C4 for
+ * 0x040005C4), so read raw they named no palette and the select doll drew worn clothing untinted. 0 stays 0 (none).
+ */
+export function knownTypeId(id: number, type: number): number {
+  if (id === 0) return 0;
+  return (((id & type) !== 0 ? id - type : id) + type) >>> 0;
+}
+
 /** The three appearance lists of a look or a held item, each at most `max` entries; undefined when any is malformed. */
 function parseAppearanceLists(v: Record<string, unknown>, max: number): Pick<CharacterLook, 'sub_palettes' | 'texture_changes' | 'anim_parts'> | undefined {
   const { sub_palettes: sp, texture_changes: tc, anim_parts: ap } = v;
@@ -87,17 +103,17 @@ function parseAppearanceLists(v: Record<string, unknown>, max: number): Pick<Cha
   const sub_palettes: LookSubPalette[] = [];
   for (const s of sp) {
     if (!isObj(s) || !isU32(s.id) || !isInt(s.offset) || !isInt(s.length)) return undefined;
-    sub_palettes.push({ id: s.id, offset: s.offset, length: s.length });
+    sub_palettes.push({ id: knownTypeId(s.id, PALETTE_DID), offset: s.offset, length: s.length });
   }
   const texture_changes: LookTextureChange[] = [];
   for (const t of tc) {
     if (!isObj(t) || !isInt(t.part) || !isU32(t.old) || !isU32(t.new)) return undefined;
-    texture_changes.push({ part: t.part, old: t.old, new: t.new });
+    texture_changes.push({ part: t.part, old: knownTypeId(t.old, TEXTURE_DID), new: knownTypeId(t.new, TEXTURE_DID) });
   }
   const anim_parts: LookAnimPart[] = [];
   for (const a of ap) {
     if (!isObj(a) || !isInt(a.part) || !isU32(a.model)) return undefined;
-    anim_parts.push({ part: a.part, model: a.model });
+    anim_parts.push({ part: a.part, model: knownTypeId(a.model, GFXOBJ_DID) });
   }
   return { sub_palettes, texture_changes, anim_parts };
 }
@@ -117,7 +133,7 @@ export function parseHeld(v: unknown): HeldItem[] | undefined {
     if (typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0) return [];
     const lists = parseAppearanceLists(e, HELD_MAX_LIST);
     if (!lists) return [];
-    out.push({ loc, placement, setup, scale, palette, ...lists });
+    out.push({ loc, placement, setup, scale, palette: knownTypeId(palette, PALETTE_DID), ...lists });
   }
   return out;
 }
@@ -129,7 +145,7 @@ function parseLook(v: unknown): CharacterLook | null | undefined {
   if (!isU32(setup) || !isU32(motion) || !isU32(palette)) return undefined;
   const lists = parseAppearanceLists(v, MAX_LIST);
   if (!lists) return undefined;
-  const look: CharacterLook = { setup, motion, palette, ...lists };
+  const look: CharacterLook = { setup, motion, palette: knownTypeId(palette, PALETTE_DID), ...lists };
   const held = parseHeld(v.held);
   if (held !== undefined) look.held = held;
   return look;

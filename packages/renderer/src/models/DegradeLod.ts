@@ -876,6 +876,30 @@ export class DegradeLod {
     holder.quaternion.copy(_inv.multiply(_bq));
   }
 
+  /**
+   * A part whose level-0 GfxObj missed draws its own base meshes from now on, and leaves the system: for a caller
+   * that never signals DAT arrival (the front door doll), where the part would otherwise stay blank. Every other
+   * unresolved part stays as it is.
+   */
+  fallBackToBase(): void {
+    for (const entry of this.unresolved) {
+      if (entry.level !== 0 || entry.level0IsBase) continue;
+      for (const m of entry.base) m.visible = true;
+      this.unresolved.delete(entry);
+      this.parts.delete(entry);
+    }
+  }
+
+  /** Drop every registered part and chain, and stop listening for DAT arrival (a disposed owner). */
+  dispose(): void {
+    this.stopArrival?.();
+    this.stopArrival = null;
+    this.parts.clear();
+    this.unresolved.clear();
+    this.chains.clear();
+    this.retryUnresolved = false;
+  }
+
   /** Force every registered part back to level 0 (e.g. when disabling). */
   resetParts(): void {
     for (const entry of this.parts) if (entry.level !== 0) this.applyLevel(entry, 0);

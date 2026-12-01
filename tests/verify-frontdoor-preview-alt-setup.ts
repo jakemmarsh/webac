@@ -104,7 +104,11 @@ describe.skipIf(!datPresent)('front door preview: Undead appearances on the worl
 
         // The preview: PreviewFigures.buildAppearance's own code (over the whole DAT), the controller, then the
         // effects the kit attaches with the shown figure's setup.
-        const figuresThis = { fetcher: { resident: { takeMisses: () => [] } }, sex: (h: number, g: number) => dat.builder.getSexCG(h, g), builder: dat.builder };
+        // buildAppearance's own private step (the doll's figure is the player's own, never degraded) runs for real.
+        const figuresThis = {
+          fetcher: { resident: { takeMisses: () => [] } }, sex: (h: number, g: number) => dat.builder.getSexCG(h, g), builder: dat.builder,
+          lod: { fallBackToBase() {} }, ownFigure: (PreviewFigures.prototype as unknown as { ownFigure: unknown }).ownFigure,
+        };
         const figures = {
           fetcher: { pack: async () => ({}), ensure: async () => ({ fetched: [], unknownRoots: [] }) },
           sex: figuresThis.sex, appearanceRoots: () => [], optionRoots: () => [], prepareAppearance: async () => [],

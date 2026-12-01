@@ -332,7 +332,7 @@ describe.skipIf(!datPresent)('front door preview: the Umbraen smoke body (needs 
       prepareAppearance: async () => [],
       buildAppearance: () => ({ group: dat.builder.buildCharacterModel(5, 1, app), misses: [], unknownReads: [] }),
       // The real release (PreviewFigures.releaseExcept) over the real texture and material caches.
-      releaseExcept: (live: Iterable<THREE.Object3D>) => dat.PreviewFigures.prototype.releaseExcept.call({ materials: dat.materials, textures: dat.textures }, live),
+      releaseExcept: (live: Iterable<THREE.Object3D>) => dat.PreviewFigures.prototype.releaseExcept.call({ materials: dat.materials, textures: dat.textures, lod: { updateParts() {} } }, live),
     };
     const env = { setTimer: () => 0, clearTimer: () => undefined, intentAllowed: () => false };
     // The emitters' sprite textures (resolveEmitterSprite caches them per DAT + texture manager, so these are
@@ -348,11 +348,16 @@ describe.skipIf(!datPresent)('front door preview: the Umbraen smoke body (needs 
     const disposed: THREE.Texture[] = [];
     for (const t of maps) t.addEventListener('dispose', () => disposed.push(t));
     const c = new PreviewController(figures as never, show, env, () => fx.liveRoots());
+    // A throw inside the release is swallowed into an 'unavailable' status: watch for it, so a release that never
+    // ran cannot pass for one that kept the sprites.
+    const states: string[] = [];
+    c.onStatus((st) => states.push(st.state));
     for (let round = 0; round < 4; round++) {
       await c.setAppearance(5, 1, { ...app });
       for (let i = 0; i < 10; i++) fx.update(1 / 30);
     }
     expect(c.stats.shown).toBe(4);
+    expect(states).not.toContain('unavailable');
     expect(disposed).toEqual([]);
     fx.dispose();
   });
