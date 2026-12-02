@@ -204,7 +204,10 @@ const EMITTER_SCALE_SCRATCH = new THREE.Vector3();
  * that landblock as the cell each particle is stamped with at emission
  * (AddPartToShadowCells @ 00510e00). So the always-on drifters
  * (0x2000714) sit at the landblock origin + 250 m, not on the camera, and a
- * particle stays in the landblock it was born in until it dies. The anchor
+ * particle stays in the landblock it was born in until it dies. (The
+ * DreamWeave edition centres the frame on the viewer instead, so new
+ * particles never jump at a landblock line: dreamweave/world/skyFollow.ts.)
+ * The anchor
  * leaving the sky group (slot closed, group rebuilt) ends the frame.
  */
 export function makeSkyEmitterFrameSource(anchor: THREE.Object3D, frame: SkyObjectFrame, offset: { x: number; y: number; z: number }): ParticleFrameSource {

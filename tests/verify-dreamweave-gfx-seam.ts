@@ -37,6 +37,7 @@ import { installShadows } from '../packages/renderer/src/dreamweave/gfx/shadows/
 import { installSmooth } from '../packages/renderer/src/dreamweave/gfx/smooth/index.js';
 import { installSky } from '../packages/renderer/src/dreamweave/gfx/sky/index.js';
 import { installFoliage } from '../packages/renderer/src/dreamweave/gfx/foliage/index.js';
+import { installClouds } from '../packages/renderer/src/dreamweave/gfx/clouds/index.js';
 import { installLook } from '../packages/renderer/src/dreamweave/gfx/look/index.js';
 import { installPost } from '../packages/renderer/src/dreamweave/gfx/post/index.js';
 import { installLights } from '../packages/renderer/src/dreamweave/gfx/lights/index.js';
@@ -647,8 +648,8 @@ function host(): GfxSceneHost & { scene: THREE.Scene } {
 }
 
 describe('Wave B seam: install, the runtime and onEffects', () => {
-  it('the default features are the five phase installers, the Veil and the cut-out edges, each called once with the runtime', () => {
-    expect(GFX_FEATURES).toHaveLength(7);
+  it('the default features are the five phase installers, cloud detail, the Veil and the cut-out edges, each called once with the runtime', () => {
+    expect(GFX_FEATURES).toHaveLength(8);
     const features = [vi.fn(), vi.fn(), vi.fn()];
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController(), setShaderExtension: () => {}, features });
     for (const f of features) { expect(f).toHaveBeenCalledTimes(1); expect(f).toHaveBeenCalledWith(inst.runtime); }
@@ -1220,8 +1221,8 @@ describe('Wave C seam: debug tools and runtime switches', () => {
     expect(d.switchNames).toEqual(['a']);
   });
 
-  it('both Wave C phases are built: shadows and smooth each register one step and one frame hook; GFX_FEATURES is Wave B then shadows then smooth, then the Veil and the cut-out edges', () => {
-    expect(GFX_FEATURES).toEqual([installLook, installPost, installLights, installShadows, installSmooth, installSky, installFoliage]);
+  it('both Wave C phases are built: shadows and smooth each register one step and one frame hook; GFX_FEATURES is Wave B then shadows then smooth, then cloud detail, the Veil and the cut-out edges', () => {
+    expect(GFX_FEATURES).toEqual([installLook, installPost, installLights, installShadows, installSmooth, installClouds, installSky, installFoliage]);
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, features: [installShadows, installSmooth] });
     try {
       expect([inst.shader.ids, inst.pipeline.passIds, inst.pipeline.stageIds, inst.pipeline.frameHookIds])

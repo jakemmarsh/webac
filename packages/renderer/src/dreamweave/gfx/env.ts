@@ -24,6 +24,8 @@ export interface GfxWorldEnv {
   skyObjects(): THREE.Object3D | null;
   /** The in-game time of day, 0 = midnight, 0.5 = noon (SkyboxRenderer.currentTimeOfDay). */
   timeOfDay(): number;
+  /** Seconds of retail cloud scroll (SkyboxRenderer.cloudTime; held by freezeTimeOfDay), 0 before the sky exists. */
+  cloudTime(): number;
 }
 
 /** The env with nothing in it: no sun, outdoors, no models, no objects. */
@@ -36,12 +38,13 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
   ownItemUiEffects: () => undefined,
   skyObjects: () => null,
   timeOfDay: () => 0.5,
+  cloudTime: () => 0,
 });
 
 /** The main.ts objects the env reads (structural, so tests pass plain objects). Getters for the ones main creates late. */
 export interface GfxWorldEnvSources {
   skybox: { readonly directionalLight: THREE.DirectionalLight | null; readonly isSealedInterior: boolean;
-    readonly skyObjectsGroup?: THREE.Object3D | null; readonly currentTimeOfDay?: number };
+    readonly skyObjectsGroup?: THREE.Object3D | null; readonly currentTimeOfDay?: number; readonly cloudTime?: number };
   setupModels: { loadSetupModel(id: number): SetupModel | null };
   serverObjects: () => { getAllObjects(): Map<number, ServerObject> } | null | undefined;
   playerRoot: () => THREE.Object3D | null | undefined;
@@ -57,6 +60,7 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     playerRoot: () => src.playerRoot() ?? null,
     skyObjects: () => src.skybox.skyObjectsGroup ?? null,
     timeOfDay: () => src.skybox.currentTimeOfDay ?? 0.5,
+    cloudTime: () => src.skybox.cloudTime ?? 0,
     ownItemUiEffects: (guid) => src.equipment()?.getAll().find((e) => e.id === guid)?.uiEffects,
   };
 }
