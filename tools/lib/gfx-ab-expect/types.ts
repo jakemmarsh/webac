@@ -16,8 +16,11 @@ export type GfxEffectName = keyof GfxEffects;
  * `fx:lights-static` is `fx:lights` with weapon lights off (`__ac.gfxDebug.weaponLights`): the outdoor static lamps alone.
  * Debug switches go through `__ac.gfxDebug.set(name, on)`. `fx:direct` is `fx:none` with `forceDirect`: the direct-light share compiled
  * and on, no step contributing (it must equal Classic). `fx:shadows-opaque` is `fx:shadows` with `shadowAlphaCasters` off.
+ * `fx:sky-probe` is `fx:sky` with `veilProbe` on: the Veil's sky sphere draws flat magenta, so a row against `fx:sky` proves the
+ * Veil's own output reaches the frame (a hidden retail dome alone changes the frame too, and fools a row against Classic).
+ * `fx:sky-probe-stars` is `fx:sky` with `veilProbeStars` on: every star fragment draws flat magenta (the stars reach the frame).
  */
-export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:raw' | 'fx:direct' | 'fx:lights-static' | 'fx:shadows-opaque';
+export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:raw' | 'fx:direct' | 'fx:lights-static' | 'fx:shadows-opaque' | 'fx:sky-probe' | 'fx:sky-probe-stars';
 
 /** A capture: a variant, or Classic captured again after every other variant of the scene ran. */
 export type GfxCapture = GfxVariant | 'classic@end';

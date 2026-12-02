@@ -21,9 +21,9 @@ import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { adminCommand, enterWorld, REPO, redactSecrets, sessionArgs, waitFor } from './lib/game-session.ts';
 import {
-  APPLY_VARIANT_JS, DEBUG_DEFAULTS, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, USAGE, captureFileStem, captureOrder, costSummary, overallVerdict, parseArgs, pixelDiffStats, planFor, renderMarkdown, rowVerdict,
+  AIM_CAMERA_JS, APPLY_VARIANT_JS, DEBUG_DEFAULTS, WARM_PENDING_JS, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, USAGE, captureFileStem, captureOrder, costSummary, overallVerdict, parseArgs, pixelDiffStats, planFor, renderMarkdown, rowVerdict,
   rowsForScene, runScenes, variantJs, variantSpec, warmVariantJs,
-  type CostSample, type Options, type PixelDiffStats, type PlanRow, type Report, type RowResult, type SceneReport, type VariantSpec,
+  type CostSample, type Options, type PixelDiffStats, type PlanRow, type Report, type RowResult, type SceneLook, type SceneReport, type VariantSpec,
 } from './lib/gfx-ab-lib.ts';
 import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 
@@ -61,22 +61,25 @@ const PRECHECK_JS = `(() => {
  * Every capture of one scene in ONE task (frozen clock, nothing else moves): per capture, apply the variant, one warm render (a pipeline
  * may allocate on its first frame), then render + read. Then the pixel stats of every row, computed in the page so the 5 MB buffers never
  * cross the CDP pipe. `pixelDiffStats` is spliced in as source. Leaves Classic with every effect off. Returns { stats, w, h } or { err }.
- * With `keep`, the buffers stay in window.__gfxabCaps for pngJs.
+ * With `keep`, the buffers stay in window.__gfxabCaps for pngJs. With `look`, every capture uses that fixed view (SceneDef.look).
  */
-const capturesJs = (caps: Array<{ name: string; spec: VariantSpec }>, rows: Array<{ a: string; b: string }>, keep: boolean): string => `(() => {
+const capturesJs = (caps: Array<{ name: string; spec: VariantSpec }>, rows: Array<{ a: string; b: string }>, keep: boolean, look: SceneLook | null = null): string => `(() => {
   const pixelDiffStats = ${pixelDiffStats.toString()};
   ${APPLY_VARIANT_JS}
+  ${AIM_CAMERA_JS}
   const ac = window.__ac; const sm = ac.sceneManager; const gl = sm.renderer.getContext(); const gfx = ac.gfx;
   const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+  let unaim = () => {};
   const grab = () => { sm.render(); const px = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px); return px; };
   const defaults = ${JSON.stringify(DEBUG_DEFAULTS)}; const caps = ${JSON.stringify(caps)}; const rows = ${JSON.stringify(rows)}; const got = {};
   try {
+    unaim = aimCamera(sm.camera, ${JSON.stringify(look)}, w, h); // inside the try: the finally puts the view back even if aiming throws
     for (const c of caps) { applyVariant(gfx, c.spec, defaults); sm.render(); got[c.name] = grab(); }
     const stats = rows.map((r) => pixelDiffStats(got[r.a], got[r.b]));
     ${keep ? 'window.__gfxabCaps = { got, w, h };' : ''}
     return { stats, w, h };
   } catch (e) { return { err: String(e && e.message || e) }; }
-  finally { ${RESTORE_CLASSIC_JS} } // Classic, every effect off, every debug switch back at its default; the two are separate tries
+  finally { try { unaim(); } catch (_) {} ${RESTORE_CLASSIC_JS} } // the view back, then Classic, every effect off, every debug switch back at its default
 })()`;
 
 /** One kept capture as a PNG data URL (readPixels is bottom-up; the canvas is flipped to match what the screen shows). */
@@ -268,7 +271,15 @@ async function main(): Promise<number> {
       if (!opts.skipAb) {
         const rows: PlanRow[] = rowsForScene(plan.rows, sc.name);
         const order = captureOrder(rows);
-        const r = (await page.evaluate(capturesJs(order.map((name) => ({ name, spec: variantSpec(name) })), rows.map((x) => ({ a: x.a, b: x.b })), opts.png))) as { stats?: PixelDiffStats[]; err?: string };
+        // Warm until ready: a feature that builds asynchronously (the Veil's bake) must be ready before the one-task capture, or the
+        // capture would take the frame before it (a midnight-only run used to). Each variant once, until no debug report is pending.
+        for (const name of order) {
+          if (name === 'classic' || name === 'classic@end') continue;
+          await page.evaluate(variantJs(variantSpec(name)));
+          if (!(await waitFor(page, WARM_PENDING_JS, { timeoutMs: 60_000, pollMs: 250, reloadEveryMs: 0 }))) throw new Error(`${sc.name}: ${name} still pending after 60 s`);
+        }
+        await page.evaluate(variantJs(variantSpec('classic')));
+        const r = (await page.evaluate(capturesJs(order.map((name) => ({ name, spec: variantSpec(name) })), rows.map((x) => ({ a: x.a, b: x.b })), opts.png, sc.look ?? null))) as { stats?: PixelDiffStats[]; err?: string };
         if (!r.stats) throw new Error(`${sc.name}: ${r.err ?? 'no result'}`);
         const results: RowResult[] = rows.map((row, i) => rowVerdict(row, r.stats![i], criteria));
         if (opts.png) {

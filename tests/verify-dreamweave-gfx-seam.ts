@@ -29,10 +29,12 @@ import { resolveExpect } from '../tools/lib/gfx-ab-expect/index.ts';
 import { EXPECT_TABLES } from '../tools/lib/gfx-ab-expect/index.ts';
 import { SHADOWS_TABLE } from '../tools/lib/gfx-ab-expect/shadows.ts';
 import { SMOOTH_TABLE } from '../tools/lib/gfx-ab-expect/smooth.ts';
+import { SKY_TABLE } from '../tools/lib/gfx-ab-expect/sky.ts';
 import { GFX_DEBUG_SWITCHES } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { GfxDebugRegistry } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
 import { installShadows } from '../packages/renderer/src/dreamweave/gfx/shadows/index.js';
 import { installSmooth } from '../packages/renderer/src/dreamweave/gfx/smooth/index.js';
+import { installSky } from '../packages/renderer/src/dreamweave/gfx/sky/index.js';
 import { installLook } from '../packages/renderer/src/dreamweave/gfx/look/index.js';
 import { installPost } from '../packages/renderer/src/dreamweave/gfx/post/index.js';
 import { installLights } from '../packages/renderer/src/dreamweave/gfx/lights/index.js';
@@ -637,8 +639,8 @@ function host(): GfxSceneHost & { scene: THREE.Scene } {
 }
 
 describe('Wave B seam: install, the runtime and onEffects', () => {
-  it('the default features are the five phase installers, each called once with the runtime', () => {
-    expect(GFX_FEATURES).toHaveLength(5);
+  it('the default features are the five phase installers and the Veil, each called once with the runtime', () => {
+    expect(GFX_FEATURES).toHaveLength(6);
     const features = [vi.fn(), vi.fn(), vi.fn()];
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController(), setShaderExtension: () => {}, features });
     for (const f of features) { expect(f).toHaveBeenCalledTimes(1); expect(f).toHaveBeenCalledWith(inst.runtime); }
@@ -1179,8 +1181,8 @@ describe('Wave C seam: debug tools and runtime switches', () => {
     expect(d.switchNames).toEqual(['a']);
   });
 
-  it('both Wave C phases are built: shadows and smooth each register one step and one frame hook; GFX_FEATURES is Wave B then shadows then smooth', () => {
-    expect(GFX_FEATURES).toEqual([installLook, installPost, installLights, installShadows, installSmooth]);
+  it('both Wave C phases are built: shadows and smooth each register one step and one frame hook; GFX_FEATURES is Wave B then shadows then smooth, then the Veil', () => {
+    expect(GFX_FEATURES).toEqual([installLook, installPost, installLights, installShadows, installSmooth, installSky]);
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, features: [installShadows, installSmooth] });
     try {
       expect([inst.shader.ids, inst.pipeline.passIds, inst.pipeline.stageIds, inst.pipeline.frameHookIds])
@@ -1190,10 +1192,10 @@ describe('Wave C seam: debug tools and runtime switches', () => {
     }
   });
 
-  it('wavec is base + look + post + lights + shadows + smooth; both Wave C tables carry rows', () => {
-    expect(EXPECT_TABLES.wavec.map((t) => t.id)).toEqual(['base', 'look', 'post', 'lights', 'shadows', 'smooth']);
+  it('wavec is base + look + post + lights + shadows + smooth + sky; both Wave C tables carry rows', () => {
+    expect(EXPECT_TABLES.wavec.map((t) => t.id)).toEqual(['base', 'look', 'post', 'lights', 'shadows', 'smooth', 'sky']);
     expect([SHADOWS_TABLE.rows.length > 0, SMOOTH_TABLE.rows.length > 0]).toEqual([true, true]);
-    expect(resolveExpect('wavec').rows.length).toBe(resolveExpect('waveb').rows.length + SHADOWS_TABLE.rows.length + SMOOTH_TABLE.rows.length);
+    expect(resolveExpect('wavec').rows.length).toBe(resolveExpect('waveb').rows.length + SHADOWS_TABLE.rows.length + SMOOTH_TABLE.rows.length + SKY_TABLE.rows.length);
   });
 });
 

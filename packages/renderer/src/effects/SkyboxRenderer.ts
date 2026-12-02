@@ -837,6 +837,9 @@ export class SkyboxRenderer {
       const pivot = new THREE.Group();
       pivot.name = `sky_obj_${i}_0x${gfxId.toString(16).padStart(8, '0')}`;
       pivot.add(mesh);
+      // Enhanced night sky (dreamweave/gfx/sky/dome.ts) finds the star dome by these tags.
+      pivot.userData.skyStaticOverlay = isStaticOverlay;
+      pivot.userData.skyGfxId = gfxId;
       mesh.scale.setScalar(SKY_OBJ_SCALE);
 
       // CORE.9.d — before-sky objects draw in DAT index order (retail's

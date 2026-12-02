@@ -8,7 +8,7 @@ import { EXPECT_TABLES } from './lib/gfx-ab-expect/index.ts';
 import { browserDirFor, browserFilePaths, isWindowsPath, joinBrowserPath, planGameFileImport } from './lib/dw-game-files.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import {
-  APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, DEBUG_DEFAULTS, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
+  AIM_CAMERA_JS, APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, DEBUG_DEFAULTS, WARM_PENDING_JS, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
   renderMarkdown, rowVerdict, rowsForScene, runScenes, summarize, variantJs, variantSpec, warmVariantJs,
   type PlanRow, type Report, type RowResult, type SceneReport,
 } from './lib/gfx-ab-lib.ts';
@@ -82,9 +82,9 @@ eq('no GPU samples -> gpuTimer false, gpuMs null', (({ gpuTimer, gpuMs }) => [gp
 const on = (e: object): string[] => Object.entries(e).filter(([, v]) => v === true).map(([k]) => k);
 eq('classic: preset classic, every effect off', [variantSpec('classic').preset, on(variantSpec('classic').effects)], ['classic', []]);
 eq('classic@end is classic', variantSpec('classic@end'), variantSpec('classic'));
-eq('low: its three effects', [variantSpec('low').preset, on(variantSpec('low').effects)], ['low', ['hemi', 'grade', 'aniso']]);
-eq('medium: low plus ao, bloom, lights', on(variantSpec('medium').effects), ['hemi', 'grade', 'aniso', 'ao', 'bloom', 'lights']);
-eq('high: all eight', on(variantSpec('high').effects).length, 8);
+eq('low: its four effects', [variantSpec('low').preset, on(variantSpec('low').effects)], ['low', ['hemi', 'grade', 'aniso', 'sky']]);
+eq('medium: low plus ao, bloom, lights', on(variantSpec('medium').effects), ['hemi', 'grade', 'aniso', 'ao', 'bloom', 'lights', 'sky']);
+eq('high: all nine', on(variantSpec('high').effects).length, 9);
 eq('fx:ao: preset high, ONLY ao on', [variantSpec('fx:ao').preset, on(variantSpec('fx:ao').effects)], ['high', ['ao']]);
 eq('fx:none: preset high, nothing on', [variantSpec('fx:none').preset, on(variantSpec('fx:none').effects)], ['high', []]);
 eq('fx:raw: fx:none plus forceRawLight; no other variant sets it', [variantSpec('fx:raw').preset, on(variantSpec('fx:raw').effects), variantSpec('fx:raw').debug, ['classic', 'low', 'fx:none', 'fx:lights'].map((c) => variantSpec(c).debug)], ['high', [], { forceRawLight: true }, [{}, {}, {}, {}]]);
@@ -93,14 +93,51 @@ eq('fx:direct: high, every effect off, debug forceDirect only', [variantSpec('fx
 eq('fx:shadows-opaque: high, ONLY shadows on, debug shadowAlphaCasters off', [variantSpec('fx:shadows-opaque').preset, on(variantSpec('fx:shadows-opaque').effects), variantSpec('fx:shadows-opaque').debug], ['high', ['shadows'], { shadowAlphaCasters: false }]);
 eq('fx:pixel is gone (Phase 5 ships per-pixel lighting only: no smoothNormals switch)', (() => { try { variantSpec('fx:pixel'); return 'accepted'; } catch { return 'refused'; } })(), 'refused');
 eq('plain fx:shadows / fx:smoothing set no debug switch', [variantSpec('fx:shadows').debug, variantSpec('fx:smoothing').debug], [{}, {}]);
-eq('every debug switch any variant sets has a default (what a reset restores)', ['fx:raw', 'fx:direct', 'fx:lights-static', 'fx:shadows-opaque'].every((c) => Object.keys(variantSpec(c).debug).every((k) => k in DEBUG_DEFAULTS)), true);
-eq('the defaults are the un-touched values (forced switches off, weapon lights and alpha casters on)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true });
+eq('every debug switch any variant sets has a default (what a reset restores)', ['fx:raw', 'fx:direct', 'fx:lights-static', 'fx:shadows-opaque', 'fx:sky-probe', 'fx:sky-probe-stars'].every((c) => Object.keys(variantSpec(c).debug).every((k) => k in DEBUG_DEFAULTS)), true);
+eq('the defaults are the un-touched values (forced switches off, weapon lights and alpha casters on)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false });
 eq('parseArgs --cost-variants takes the new variants', parseArgs(['--cost-variants', 'fx:direct,fx:shadows-opaque,fx:smoothing']).costVariants, ['classic', 'fx:direct', 'fx:shadows-opaque', 'fx:smoothing']);
-eq('every variant carries all 8 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:lights-static', 'fx:direct', 'fx:shadows-opaque'].map((c) => Object.keys(variantSpec(c).effects).length), [8, 8, 8, 8, 8, 8, 8, 8]);
+eq('every variant carries all 9 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:sky', 'fx:lights-static', 'fx:direct', 'fx:shadows-opaque'].map((c) => Object.keys(variantSpec(c).effects).length), [9, 9, 9, 9, 9, 9, 9, 9, 9]);
+eq('fx:sky-probe: high, ONLY sky on, debug veilProbe on', [variantSpec('fx:sky-probe').preset, on(variantSpec('fx:sky-probe').effects), variantSpec('fx:sky-probe').debug], ['high', ['sky'], { veilProbe: true }]);
+eq('fx:sky-probe-stars: high, ONLY sky on, debug veilProbeStars on', [variantSpec('fx:sky-probe-stars').preset, on(variantSpec('fx:sky-probe-stars').effects), variantSpec('fx:sky-probe-stars').debug], ['high', ['sky'], { veilProbeStars: true }]);
+eq('fx:sky: high with only the Veil on, no debug switch', [variantSpec('fx:sky').preset, Object.entries(variantSpec('fx:sky').effects).filter(([, v]) => v).map(([k]) => k), variantSpec('fx:sky').debug], ['high', ['sky'], {}]);
 eq('a variant never aliases NO_EFFECTS', (() => { variantSpec('fx:none').effects.ao = true; return NO_EFFECTS.ao; })(), false);
 throws('fx: with an unknown effect', () => variantSpec('fx:sparkle'));
 throws('an unknown capture', () => variantSpec('ultra'));
 eq('every row of every committed table names valid captures', Object.keys(EXPECT_TABLES).map((n) => planFor(n, ['classic', 'low', 'medium', 'high']).rows.every((r) => { variantSpec(r.a); variantSpec(r.b); return true; })), Object.keys(EXPECT_TABLES).map(() => true));
+
+// --- warm-until-ready and the fixed view (page snippets, run in a vm) ---
+{
+  const page = (info: unknown, withTools = true) => {
+    let renders = 0;
+    const window = { __ac: { sceneManager: { render: () => { renders++; } }, gfxDebug: withTools ? { info: () => info } : undefined } };
+    return { ready: runInNewContext(WARM_PENDING_JS, { window }) as boolean, renders };
+  };
+  eq('warm: a pending report holds the capture; it renders a frame each poll', page({ sky: { pending: true, state: 'baking' }, shader: {} }), { ready: false, renders: 1 });
+  eq('warm: nothing pending (or no reports, or no debug tools) is ready', [page({ sky: { pending: false }, scaffold: { dwRawLight: 0 }, x: null }).ready, page({}).ready, page({}, false).ready], [true, true, true]);
+  const calls: unknown[] = [];
+  const v3 = (x = 0, y = 0, z = 0) => ({ x, y, z, set(a: number, b: number, c: number) { this.x = a; this.y = b; this.z = c; }, clone() { return v3(this.x, this.y, this.z); }, copy(o: { x: number; y: number; z: number }) { this.set(o.x, o.y, o.z); } });
+  const cam = {
+    position: v3(10, 20, 30), up: v3(0, 0, 1), fov: 50, quaternion: { tag: 'orig', clone() { return { tag: 'saved' }; }, copy(q: { tag: string }) { calls.push(['restoreQ', q.tag]); } },
+    updateProjectionMatrix() { calls.push(['proj', this.fov]); }, updateMatrixWorld() {}, lookAt(x: number, y: number, z: number) { calls.push(['lookAt', +(x - 10).toFixed(6), +(y - 20).toFixed(6), +(z - 30).toFixed(6)]); },
+  };
+  const aim = runInNewContext(`${AIM_CAMERA_JS}; aimCamera`, { Math }) as (c: unknown, l: unknown, w: number, h: number) => () => void;
+  const undo = aim(cam, { az: 90, alt: 0, hfov: 90 }, 200, 100);
+  const vfov = 2 * Math.atan(Math.tan(Math.PI / 4) * 100 / 200) * 180 / Math.PI;
+  eq('aim: az 90 alt 0 looks AC east (three +x), hfov 90 over a 2:1 frame', [calls[1], +(calls[0] as number[])[1].toFixed(6), [cam.up.x, cam.up.y, cam.up.z]], [['lookAt', 1, 0, 0], +vfov.toFixed(6), [0, 1, 0]]);
+  undo();
+  eq('aim: the restore puts the rotation, up and fov back', [calls.some((c) => JSON.stringify(c) === '["restoreQ","saved"]'), cam.fov, [cam.up.x, cam.up.y, cam.up.z]], [true, 50, [0, 0, 1]]);
+  calls.length = 0;
+  aim(cam, { az: 0, alt: 90, hfov: 80 }, 100, 100);
+  eq('aim: alt 90 looks straight up (three +y)', calls.find((c) => (c as unknown[])[0] === 'lookAt'), ['lookAt', 0, 1, 0]);
+  calls.length = 0;
+  aim(cam, null, 100, 100)();
+  eq('aim: no look touches nothing', calls, []);
+  const bad = { ...cam, fov: 50, lookAt() { throw new Error('boom'); } };
+  calls.length = 0;
+  let threw = false;
+  try { aim(bad, { az: 10, alt: 10, hfov: 80 }, 100, 100); } catch { threw = true; }
+  eq('aim: a throw part-way puts the fov and rotation back before rethrowing', [threw, bad.fov, calls.some((c) => JSON.stringify(c) === '["restoreQ","saved"]')], [true, 50, true]);
+}
 
 // --- captureOrder: classic first, classic@end last, each once ---
 const row = (a: string, b: string, expect: PlanRow['expect'] = 'identical', extra: Partial<PlanRow> = {}): PlanRow => ({ table: 't', scene: '*', a: a as PlanRow['a'], b: b as PlanRow['b'], expect, ...extra });

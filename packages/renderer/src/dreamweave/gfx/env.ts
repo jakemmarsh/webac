@@ -20,6 +20,10 @@ export interface GfxWorldEnv {
   playerRoot(): THREE.Object3D | null;
   /** UiEffects of an item the player has equipped, from the player's own equipment list. */
   ownItemUiEffects(guid: number): number | undefined;
+  /** The sky-object group (SkyboxRenderer.skyObjectsGroup) holding the retail star dome, or null before the sky exists. */
+  skyObjects(): THREE.Object3D | null;
+  /** The in-game time of day, 0 = midnight, 0.5 = noon (SkyboxRenderer.currentTimeOfDay). */
+  timeOfDay(): number;
 }
 
 /** The env with nothing in it: no sun, outdoors, no models, no objects. */
@@ -30,11 +34,14 @@ export const NULL_ENV: GfxWorldEnv = Object.freeze({
   serverObjects: () => [],
   playerRoot: () => null,
   ownItemUiEffects: () => undefined,
+  skyObjects: () => null,
+  timeOfDay: () => 0.5,
 });
 
 /** The main.ts objects the env reads (structural, so tests pass plain objects). Getters for the ones main creates late. */
 export interface GfxWorldEnvSources {
-  skybox: { readonly directionalLight: THREE.DirectionalLight | null; readonly isSealedInterior: boolean };
+  skybox: { readonly directionalLight: THREE.DirectionalLight | null; readonly isSealedInterior: boolean;
+    readonly skyObjectsGroup?: THREE.Object3D | null; readonly currentTimeOfDay?: number };
   setupModels: { loadSetupModel(id: number): SetupModel | null };
   serverObjects: () => { getAllObjects(): Map<number, ServerObject> } | null | undefined;
   playerRoot: () => THREE.Object3D | null | undefined;
@@ -48,6 +55,8 @@ export function createGfxWorldEnv(src: GfxWorldEnvSources): GfxWorldEnv {
     loadSetupModel: (id) => src.setupModels.loadSetupModel(id),
     serverObjects: () => src.serverObjects()?.getAllObjects().values() ?? [],
     playerRoot: () => src.playerRoot() ?? null,
+    skyObjects: () => src.skybox.skyObjectsGroup ?? null,
+    timeOfDay: () => src.skybox.currentTimeOfDay ?? 0.5,
     ownItemUiEffects: (guid) => src.equipment()?.getAll().find((e) => e.id === guid)?.uiEffects,
   };
 }

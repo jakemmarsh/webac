@@ -36,10 +36,12 @@ export interface GfxEffects {
   shadows: boolean;
   /** Smoothed shading and per-pixel lighting (Phase 5). */
   smoothing: boolean;
+  /** The Veil night sky in place of the retail star dome (sky/index.ts). */
+  sky: boolean;
 }
 
 export const NO_EFFECTS: Readonly<GfxEffects> = Object.freeze({
-  hemi: false, grade: false, aniso: false, ao: false, bloom: false, lights: false, shadows: false, smoothing: false,
+  hemi: false, grade: false, aniso: false, ao: false, bloom: false, lights: false, shadows: false, smoothing: false, sky: false,
 });
 
 export interface GfxState {

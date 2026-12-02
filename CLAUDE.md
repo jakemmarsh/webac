@@ -65,6 +65,25 @@ Read `NOTICE.md` for what this fork is and is not.
   turns the throw into an `unavailable` status that a weak assertion can miss. Before changing a `PreviewFigures`
   method, grep `tests/` for `PreviewFigures.prototype.` and update every stub.
 
+- Vitest does not typecheck. A test fake that passes vitest can still fail `npx tsc -p tsconfig.json --noEmit`
+  (a Veil fake worker hit TS2339 this way, 2026-12-02), so run the typecheck before every commit.
+
+## Enhanced graphics (dreamweave/gfx)
+
+- three.js sorts a mesh under a `THREE.Group` by the Group's own renderOrder first, and only then by the mesh's.
+  Retail sky meshes sit under an inner gfxobj Group whose renderOrder is 0, so a new sky layer whose root is a
+  Group carrying the dome's renderOrder sorts BEFORE the base sky box and is painted over. The Veil's root is a plain
+  `Object3D` for this reason (`tests/verify-dreamweave-sky-veil.ts:374` pins it). The bug was invisible to every
+  unit test and only showed in a live render-list dump [obs live gfx-ab runs, PR #92].
+- A gfx-ab row comparing Classic with an effect cannot prove the effect draws when turning it on also hides
+  something (the Veil hides the retail star dome, which alone changes ~74% of the sky frame). Prove it with a
+  probe variant that recolours the effect's own output, as `tools/lib/gfx-ab-expect/sky.ts:44-48` does
+  [obs live mutation runs, PR #92].
+- gfx-ab PNGs are not comparable across runs: Classic differed by up to 48/255 between two runs. Compare variants
+  inside one page task [obs live runs, PR #92].
+- `verification/` holds tracked files. Clean up only `verification/gfx-ab/<label>`, never the whole folder
+  [obs `git ls-files verification`].
+
 ## Shell
 
 - `pkill -f <pattern>` from an agent's Bash tool can match and kill its own shell. Kill by PID.

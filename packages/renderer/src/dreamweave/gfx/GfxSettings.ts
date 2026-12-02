@@ -18,7 +18,7 @@ export const GFX_SOFTWARE_REASON = 'Needs a graphics card';
 
 const EFFECT_KEYS = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
 
-const LOW: Array<keyof GfxEffects> = ['hemi', 'grade', 'aniso'];
+const LOW: Array<keyof GfxEffects> = ['hemi', 'grade', 'aniso', 'sky'];
 const MEDIUM: Array<keyof GfxEffects> = [...LOW, 'ao', 'bloom', 'lights'];
 const HIGH: Array<keyof GfxEffects> = [...MEDIUM, 'shadows', 'smoothing'];
 

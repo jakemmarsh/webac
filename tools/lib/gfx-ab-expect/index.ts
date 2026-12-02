@@ -1,7 +1,8 @@
 /**
  * gfx-ab expectation tables, combined. `base` is the rows every scene gets (the seam and the capture itself);
  * `waveb` is the Wave B acceptance: the base rows plus every phase's rows and scenes; `wavec` is
- * Wave B's tables plus Phase 4 (shadows) and Phase 5 (smooth). `--expect identical`
+ * Wave B's tables plus Phase 4 (shadows), Phase 5 (smooth) and the Veil night sky; `sky` is
+ * the base rows plus the Veil's. `--expect identical`
  * (every preset equals Classic) is built in tools/lib/gfx-ab-lib.ts, not here.
  */
 import type { SceneDef } from '../gfx-ab-lib.ts';
@@ -11,6 +12,7 @@ import { LOOK_TABLE } from './look.ts';
 import { POST_TABLE } from './post.ts';
 import { SHADOWS_TABLE } from './shadows.ts';
 import { SMOOTH_TABLE } from './smooth.ts';
+import { SKY_TABLE } from './sky.ts';
 import type { GfxExpectRow, GfxExpectTable } from './types.ts';
 
 export type { GfxCapture, GfxEffectName, GfxExpectation, GfxExpectRow, GfxExpectTable, GfxSceneSel, GfxVariant } from './types.ts';
@@ -18,7 +20,8 @@ export type { GfxCapture, GfxEffectName, GfxExpectation, GfxExpectRow, GfxExpect
 export const EXPECT_TABLES = {
   base: [BASE_TABLE],
   waveb: [BASE_TABLE, LOOK_TABLE, POST_TABLE, LIGHTS_TABLE],
-  wavec: [BASE_TABLE, LOOK_TABLE, POST_TABLE, LIGHTS_TABLE, SHADOWS_TABLE, SMOOTH_TABLE],
+  wavec: [BASE_TABLE, LOOK_TABLE, POST_TABLE, LIGHTS_TABLE, SHADOWS_TABLE, SMOOTH_TABLE, SKY_TABLE],
+  sky: [BASE_TABLE, SKY_TABLE],
 } as const satisfies Record<string, readonly GfxExpectTable[]>;
 
 export type GfxExpectName = keyof typeof EXPECT_TABLES;
