@@ -281,7 +281,21 @@ export function prepareSurfaceMesh(mesh: THREE.Mesh, renderOrderBase = 0): void 
   const list = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
   if (list.some(m => m?.userData?.[CLIP_LIST_KEY])) mesh.renderOrder = CLIP_LIST_RENDER_ORDER + renderOrderBase;
   else if (renderOrderBase !== 0) mesh.renderOrder = renderOrderBase;
+  if (surfaceMeshHooks.prepared) {
+    try { surfaceMeshHooks.prepared(mesh); } catch (err) {
+      if (!surfaceMeshHookLogged) { surfaceMeshHookLogged = true; console.error('[gfx] surface mesh hook failed (further failures not logged)', err); }
+    }
+  }
 }
+
+/**
+ * DreamWeave hook point (Enhanced Graphics Phase 4): called at the end of every prepareSurfaceMesh (all
+ * four mesh factories), once per mesh. Null upstream and in Classic. It runs once per mesh at creation, never
+ * per frame: O(1), plus at most one O(V) bounding sphere per geometry (three caches it on the geometry, and
+ * frustum culling would compute it anyway). A throw is logged once and swallowed.
+ */
+export const surfaceMeshHooks: { prepared: ((mesh: THREE.Mesh) => void) | null } = { prepared: null };
+let surfaceMeshHookLogged = false;
 
 /**
  * The renderOrder prepareSurfaceMesh gives a mesh drawing only `material`

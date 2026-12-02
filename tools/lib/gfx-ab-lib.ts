@@ -75,7 +75,8 @@ Options:
   --presets <a,b,...>       subset of classic,low,medium,high for the frame-cost phase and the informational / identical rows
                             (classic is always included; default all)
   --scenes <a,b,...>        subset of the scenes (default all): ${SCENES.map((s) => s.name).join(',')} plus any the --expect table adds
-  --cost-variants <a,b,...> captures the frame-cost phase measures instead of --presets: presets, fx:<effect>, fx:none, fx:raw, fx:lights-static
+  --cost-variants <a,b,...> captures the frame-cost phase measures instead of --presets: presets, fx:<effect>, fx:none, fx:raw, fx:direct,
+                            fx:lights-static, fx:shadows-opaque
                             (classic always included), e.g. classic,low,fx:grade,fx:aniso to bisect a preset's cost
   --throttle <n>            CDP CPU throttle rate for the frame-cost phase (e.g. 4)
   --scale <r>               pin the render pixel ratio to <r> x devicePixelRatio (0.25-1) for the frame-cost phase
@@ -192,36 +193,118 @@ export function parseArgs(argv: string[], nowIso: string = new Date().toISOStrin
 // ---------------------------------------------------------------------------------------------------------------------------------
 // Capture variants and expectation rows
 
-/** What one capture sets: the preset and the FULL 8-flag effect vector (an override cannot be cleared, so every variant restates all of it). */
+/**
+ * What one capture sets: the preset, the FULL 8-flag effect vector (an override cannot be cleared, so every variant restates all of it),
+ * and the debug switches (`__ac.gfxDebug.set(name, on)`; the names are the keys of DEBUG_DEFAULTS). A variant lists only the switches it
+ * moves; the page puts every switch it touched back to its default when the next variant (or the end of the run) comes.
+ */
 export interface VariantSpec {
   preset: GfxPreset; effects: GfxEffects;
-  /** Debug: force the shader scaffold's raw-light branch (`__ac.gfxDebug.forceRawLight`). Only 'fx:raw' sets it. */
-  forceRawLight?: true;
-  /** Debug: weapon lights off (`__ac.gfxDebug.weaponLights(false)`), so only the outdoor statics light. Only 'fx:lights-static' sets it. */
-  weaponLightsOff?: true;
+  debug: Record<string, boolean>;
 }
+
+/** The value each known debug switch has when no variant touches it. A switch a variant sets must be listed here (it is what a reset restores). */
+export const DEBUG_DEFAULTS: Readonly<Record<string, boolean>> = Object.freeze({
+  forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true,
+});
 
 const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
 
 /**
  * 'classic' and 'classic@end': Classic, every effect off. A preset ('low' | 'medium' | 'high'): the preset and exactly its effects.
- * 'fx:<effect>': the 'high' preset with only that effect on; 'fx:none': 'high' with every effect off; 'fx:raw': 'fx:none' with the
- * scaffold's raw-light branch forced on (it must still equal Classic); 'fx:lights-static': 'fx:lights' with weapon lights off (the
- * outdoor statics alone). Throws on anything else.
+ * 'fx:<effect>': the 'high' preset with only that effect on; 'fx:none': 'high' with every effect off; and the debug variants, each on
+ * 'high':
+ *   fx:raw             no effects, debug forceRawLight (the scaffold's raw-light branch; it must still equal Classic)
+ *   fx:direct          no effects, debug forceDirect (the direct-light share compiled and on, no step contributing; must equal Classic)
+ *   fx:lights-static   fx:lights with debug weaponLights off (the outdoor statics alone)
+ *   fx:shadows-opaque  only shadows, debug shadowAlphaCasters off (alpha-tested casters render opaque)
+ * Throws on anything else.
  */
 export function variantSpec(c: GfxCapture | string): VariantSpec {
-  if (c === 'classic' || c === 'classic@end') return { preset: 'classic', effects: { ...NO_EFFECTS } };
-  if (c === 'low' || c === 'medium' || c === 'high') return { preset: c, effects: { ...presetEffects(c) } };
-  if (c === 'fx:none') return { preset: 'high', effects: { ...NO_EFFECTS } };
-  if (c === 'fx:raw') return { preset: 'high', effects: { ...NO_EFFECTS }, forceRawLight: true };
-  if (c === 'fx:lights-static') return { preset: 'high', effects: { ...NO_EFFECTS, lights: true }, weaponLightsOff: true };
+  const none = (): GfxEffects => ({ ...NO_EFFECTS });
+  if (c === 'classic' || c === 'classic@end') return { preset: 'classic', effects: none(), debug: {} };
+  if (c === 'low' || c === 'medium' || c === 'high') return { preset: c, effects: { ...presetEffects(c) }, debug: {} };
+  if (c === 'fx:none') return { preset: 'high', effects: none(), debug: {} };
+  if (c === 'fx:raw') return { preset: 'high', effects: none(), debug: { forceRawLight: true } };
+  if (c === 'fx:direct') return { preset: 'high', effects: none(), debug: { forceDirect: true } };
+  if (c === 'fx:lights-static') return { preset: 'high', effects: { ...NO_EFFECTS, lights: true }, debug: { weaponLights: false } };
+  if (c === 'fx:shadows-opaque') return { preset: 'high', effects: { ...NO_EFFECTS, shadows: true }, debug: { shadowAlphaCasters: false } };
   if (typeof c === 'string' && c.startsWith('fx:')) {
     const e = c.slice(3) as keyof GfxEffects;
     if (!EFFECT_NAMES.includes(e)) throw new Error(`unknown capture '${c}' (effects: ${EFFECT_NAMES.join(', ')})`);
-    return { preset: 'high', effects: { ...NO_EFFECTS, [e]: true } };
+    return { preset: 'high', effects: { ...NO_EFFECTS, [e]: true }, debug: {} };
   }
-  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:lights-static or classic@end)`);
+  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:lights-static, fx:shadows-opaque or classic@end)`);
 }
+
+/**
+ * Page-side: set one variant (preset plus the full effect vector, never persisted, plus the debug switches) and fail loudly when it did
+ * not take. Shipped into the page as source, so it names nothing from this module (the defaults come in as an argument). A debug switch
+ * the page cannot set is an ERROR, never a silent skip: the variant would measure something else. A switch goes through
+ * `gfxDebug.set(name, on)`; only when `set` is absent (a build older than the Wave C seam) does it fall back to the old named function
+ * of the same name (forceRawLight, weaponLights), and any other name then throws. A `set` that answers false refused the name.
+ * Switches an earlier variant set and this one does not mention go back to their default first.
+ */
+export const APPLY_VARIANT_JS = `const setSwitch = (name, on) => {
+    const dbg = window.__ac && window.__ac.gfxDebug;
+    if (dbg && typeof dbg.set === 'function') {
+      if (dbg.set(name, on) !== true) throw new Error('gfxDebug.set refused the debug switch ' + name + ' (it must answer true; this build does not know it)');
+    } else if (dbg && (name === 'forceRawLight' || name === 'weaponLights') && typeof dbg[name] === 'function') dbg[name](on);
+    else throw new Error('the variant needs the debug switch ' + name + ': window.__ac.gfxDebug.set is missing' + (dbg ? '' : ' (no window.__ac.gfxDebug at all)') + ', and ' + name + ' has no older named function');
+};
+/* Puts every switch a variant set back to its default. Tries them all; rethrows the first failure after the last attempt. */
+const resetDebug = (defaults) => {
+  const touched = window.__gfxabDebug || (window.__gfxabDebug = {});
+  let first = null;
+  for (const name of Object.keys(touched)) {
+    try { if (!(name in defaults)) throw new Error('no default known for debug switch ' + name); setSwitch(name, defaults[name]); delete touched[name]; }
+    catch (e) { if (!first) first = e; }
+  }
+  if (first) throw first;
+};
+const applyVariant = (gfx, spec, defaults) => {
+  const touched = window.__gfxabDebug || (window.__gfxabDebug = {});
+  const want = spec.debug || {};
+  for (const name of Object.keys(touched)) {
+    if (name in want) continue;
+    if (!(name in defaults)) throw new Error('no default known for debug switch ' + name);
+    setSwitch(name, defaults[name]);
+    delete touched[name];
+  }
+  for (const name of Object.keys(want)) {
+    if (!(name in defaults)) throw new Error('no default known for debug switch ' + name);
+    setSwitch(name, want[name]);
+    touched[name] = true;
+  }
+  gfx.setPreset(spec.preset, { persist: false });
+  gfx.setEffects(spec.effects, { persist: false });
+  const st = gfx.get();
+  if (st.active !== spec.preset) throw new Error('preset ' + spec.preset + ' did not become active: ' + JSON.stringify(st));
+  for (const k of Object.keys(spec.effects)) if (!!st.effects[k] !== spec.effects[k]) throw new Error('effect ' + k + ' is ' + st.effects[k] + ', wanted ' + spec.effects[k] + ' (preset ' + spec.preset + ')');
+};`;
+
+/**
+ * Page-side, the end of a capture task (`gfx` and `defaults` in scope, APPLY_VARIANT_JS spliced before it): the switch reset and the
+ * return to Classic are SEPARATE attempts, so a switch that fails to reset cannot leave the page on High.
+ */
+export const RESTORE_CLASSIC_JS = `try { resetDebug(defaults); } catch (_) {}
+  try { gfx.setPreset('classic', { persist: false }); gfx.setEffects(${JSON.stringify(NO_EFFECTS)}, { persist: false }); } catch (_) {}`;
+
+/** Page expression: apply one variant and answer the active preset. */
+export const variantJs = (spec: VariantSpec): string => `(() => { ${APPLY_VARIANT_JS} applyVariant(window.__ac.gfx, ${JSON.stringify(spec)}, ${JSON.stringify(DEBUG_DEFAULTS)}); return window.__ac.gfx.get().active; })()`;
+
+/**
+ * Page expression for the cost phase: apply one variant, then time the FIRST sm.render() after the switch (CPU ms, no GPU wait: it
+ * stands in for the compile time of whatever programs the variant needs). Answers { active, warmMs }.
+ */
+export const warmVariantJs = (spec: VariantSpec): string => `(() => { ${APPLY_VARIANT_JS}
+  applyVariant(window.__ac.gfx, ${JSON.stringify(spec)}, ${JSON.stringify(DEBUG_DEFAULTS)});
+  const t0 = performance.now(); window.__ac.sceneManager.render(); const warmMs = performance.now() - t0;
+  return { active: window.__ac.gfx.get().active, warmMs };
+})()`;
+
+/** Page expression: gfxDebug.info().shadows, or null when this build has no info(). Read after the variant has rendered for a while. */
+export const SHADOW_INFO_JS = `(() => { const d = window.__ac && window.__ac.gfxDebug; if (!d || typeof d.info !== 'function') return null; const i = d.info(); return i && i.shadows !== undefined ? i.shadows : null; })()`;
 
 /** A table row with its defaults applied. */
 export interface PlanRow { table: string; scene: GfxSceneSel; a: GfxCapture; b: GfxCapture; expect: GfxExpectation; minPctOver?: number; note?: string }
@@ -409,6 +492,10 @@ export interface CostSample {
    * down to, and swings 3x between runs for the same work. Absent in older reports.
    */
   busyGpuMs?: number[];
+  /** CPU ms of the first render after the variant switch (compile time stand-in; one value per round). Absent in older reports. */
+  warmMs?: number;
+  /** `gfxDebug.info().shadows` read after the run (draw calls and triangles per cascade); absent when the build has no info(). */
+  shadowInfo?: unknown;
 }
 
 export interface CostSummary {
@@ -419,12 +506,22 @@ export interface CostSummary {
   gpuMs: Summary | null;
   /** See CostSample.busyGpuMs; null when not measured. */
   busyGpuMs?: Summary | null;
+  /** See CostSample.warmMs, over the rounds. Round 1 is the cold one (later rounds find the programs cached); null when not measured. */
+  warmMs?: Summary | null;
+  /**
+   * The warm render of ROUND 1 alone, ms: the only one that compiles (later rounds find the programs cached, so the `warmMs` median is a
+   * cached-program render). The plan's "at most 1.3x Medium" warm budget applies to THIS, not to `warmMs`. Null when not measured.
+   */
+  warmColdMs?: number | null;
+  /** The last shadowInfo any round read; absent when none did. */
+  shadowInfo?: unknown;
 }
 
 export function costSummary(rounds: readonly CostSample[]): CostSummary {
   const cat = (pick: (r: CostSample) => number[]) => rounds.flatMap(pick);
   const frameMs = cat((r) => r.frameMs);
   const gpu = cat((r) => r.gpuMs);
+  const shadowInfo = [...rounds].reverse().find((r) => r.shadowInfo !== undefined && r.shadowInfo !== null)?.shadowInfo;
   return {
     frames: frameMs.length,
     gpuTimer: gpu.length > 0,
@@ -432,6 +529,9 @@ export function costSummary(rounds: readonly CostSample[]): CostSummary {
     renderCpuMs: summarize(cat((r) => r.renderCpuMs)),
     gpuMs: summarize(gpu),
     busyGpuMs: summarize(cat((r) => r.busyGpuMs ?? [])),
+    warmMs: summarize(rounds.flatMap((r) => (r.warmMs === undefined ? [] : [r.warmMs]))),
+    warmColdMs: rounds[0]?.warmMs ?? null,
+    ...(shadowInfo !== undefined ? { shadowInfo } : {}),
   };
 }
 
@@ -505,9 +605,19 @@ export function renderMarkdown(r: Report): string {
   const cost = r.scenes.some((s) => Object.keys(s.cost).length > 0);
   if (cost) {
     out.push('', '## Frame cost (median / p95, ms)', '');
-    out.push('| scene | preset | frames | GPU | GPU busy | render CPU | frame interval |', '|---|---|---:|---:|---:|---:|---:|');
+    // warmMs and shadowInfo are columns only when some capture measured them (an older build, or a run without shadows, has neither).
+    const all = r.scenes.flatMap((s) => Object.values(s.cost));
+    const showWarm = all.some((c) => c.warmMs);
+    const showCold = all.some((c) => c.warmColdMs !== undefined && c.warmColdMs !== null);
+    const showShadow = all.some((c) => c.shadowInfo !== undefined && c.shadowInfo !== null);
+    out.push(`| scene | preset | frames | GPU | GPU busy | render CPU | frame interval |${showWarm ? ' warm render CPU |' : ''}${showCold ? ' warm cold (round 1) |' : ''}${showShadow ? ' shadow info |' : ''}`, `|---|---|---:|---:|---:|---:|---:|${showWarm ? '---:|' : ''}${showCold ? '---:|' : ''}${showShadow ? '---|' : ''}`);
     const pair = (s: Summary | null | undefined) => (s ? `${f(s.median)} / ${f(s.p95)}` : '-');
-    for (const s of r.scenes) for (const [p, c] of Object.entries(s.cost)) out.push(`| ${s.name} | ${p} | ${c.frames} | ${c.gpuTimer ? pair(c.gpuMs) : 'n/a'} | ${pair(c.busyGpuMs)} | ${pair(c.renderCpuMs)} | ${pair(c.frameMs)} |`);
+    const shadowCell = (x: unknown) => (x === undefined || x === null ? '-' : `\`${JSON.stringify(x).replace(/\|/g, '/')}\``);
+    for (const s of r.scenes) {
+      for (const [p, c] of Object.entries(s.cost)) {
+        out.push(`| ${s.name} | ${p} | ${c.frames} | ${c.gpuTimer ? pair(c.gpuMs) : 'n/a'} | ${pair(c.busyGpuMs)} | ${pair(c.renderCpuMs)} | ${pair(c.frameMs)} |${showWarm ? ` ${pair(c.warmMs)} |` : ''}${showCold ? ` ${f(c.warmColdMs)} |` : ''}${showShadow ? ` ${shadowCell(c.shadowInfo)} |` : ''}`);
+      }
+    }
   }
   out.push('', `Verdict: ${r.verdict.pass ? 'PASS' : 'FAIL'}${r.verdict.expect ? ` (--expect ${r.verdict.expect})` : ' (informational: --expect not set)'}`);
   for (const x of r.verdict.failures) out.push(`- ${x}`);

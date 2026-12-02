@@ -21,8 +21,8 @@ import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { adminCommand, enterWorld, REPO, redactSecrets, sessionArgs, waitFor } from './lib/game-session.ts';
 import {
-  UsageError, USAGE, captureFileStem, captureOrder, costSummary, overallVerdict, parseArgs, pixelDiffStats, planFor, renderMarkdown, rowVerdict,
-  rowsForScene, runScenes, variantSpec,
+  APPLY_VARIANT_JS, DEBUG_DEFAULTS, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, USAGE, captureFileStem, captureOrder, costSummary, overallVerdict, parseArgs, pixelDiffStats, planFor, renderMarkdown, rowVerdict,
+  rowsForScene, runScenes, variantJs, variantSpec, warmVariantJs,
   type CostSample, type Options, type PixelDiffStats, type PlanRow, type Report, type RowResult, type SceneReport, type VariantSpec,
 } from './lib/gfx-ab-lib.ts';
 import type { GfxPreset } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
@@ -57,22 +57,6 @@ const PRECHECK_JS = `(() => {
     timer: !!gl.getExtension('EXT_disjoint_timer_query_webgl2'), dynamicRes: !!ac.sceneManager.dynamicResolution, presets: g.get() };
 })()`;
 
-/** Page-side: set one variant (preset plus the full effect vector, never persisted) and fail loudly when it did not take. */
-const APPLY_VARIANT_JS = `const applyVariant = (gfx, spec) => {
-  const dbg = window.__ac && window.__ac.gfxDebug;
-  if (spec.forceRawLight && !(dbg && typeof dbg.forceRawLight === 'function')) throw new Error('fx:raw needs window.__ac.gfxDebug.forceRawLight (a build with the Wave B seam fix)');
-  if (dbg && typeof dbg.forceRawLight === 'function') dbg.forceRawLight(!!spec.forceRawLight);
-  if (spec.weaponLightsOff && !(dbg && typeof dbg.weaponLights === 'function')) throw new Error('fx:lights-static needs window.__ac.gfxDebug.weaponLights (a build with Phase 3 F2)');
-  if (dbg && typeof dbg.weaponLights === 'function') dbg.weaponLights(!spec.weaponLightsOff);
-  gfx.setPreset(spec.preset, { persist: false });
-  gfx.setEffects(spec.effects, { persist: false });
-  const st = gfx.get();
-  if (st.active !== spec.preset) throw new Error('preset ' + spec.preset + ' did not become active: ' + JSON.stringify(st));
-  for (const k of Object.keys(spec.effects)) if (!!st.effects[k] !== spec.effects[k]) throw new Error('effect ' + k + ' is ' + st.effects[k] + ', wanted ' + spec.effects[k] + ' (preset ' + spec.preset + ')');
-};`;
-
-const variantJs = (spec: VariantSpec): string => `(() => { ${APPLY_VARIANT_JS} applyVariant(window.__ac.gfx, ${JSON.stringify(spec)}); return window.__ac.gfx.get().active; })()`;
-
 /**
  * Every capture of one scene in ONE task (frozen clock, nothing else moves): per capture, apply the variant, one warm render (a pipeline
  * may allocate on its first frame), then render + read. Then the pixel stats of every row, computed in the page so the 5 MB buffers never
@@ -85,14 +69,14 @@ const capturesJs = (caps: Array<{ name: string; spec: VariantSpec }>, rows: Arra
   const ac = window.__ac; const sm = ac.sceneManager; const gl = sm.renderer.getContext(); const gfx = ac.gfx;
   const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
   const grab = () => { sm.render(); const px = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px); return px; };
-  const caps = ${JSON.stringify(caps)}; const rows = ${JSON.stringify(rows)}; const got = {};
+  const defaults = ${JSON.stringify(DEBUG_DEFAULTS)}; const caps = ${JSON.stringify(caps)}; const rows = ${JSON.stringify(rows)}; const got = {};
   try {
-    for (const c of caps) { applyVariant(gfx, c.spec); sm.render(); got[c.name] = grab(); }
+    for (const c of caps) { applyVariant(gfx, c.spec, defaults); sm.render(); got[c.name] = grab(); }
     const stats = rows.map((r) => pixelDiffStats(got[r.a], got[r.b]));
     ${keep ? 'window.__gfxabCaps = { got, w, h };' : ''}
     return { stats, w, h };
   } catch (e) { return { err: String(e && e.message || e) }; }
-  finally { try { if (ac.gfxDebug && ac.gfxDebug.forceRawLight) ac.gfxDebug.forceRawLight(false); if (ac.gfxDebug && ac.gfxDebug.weaponLights) ac.gfxDebug.weaponLights(true); gfx.setPreset('classic', { persist: false }); gfx.setEffects(${JSON.stringify(variantSpec('classic').effects)}, { persist: false }); } catch (_) {} }
+  finally { ${RESTORE_CLASSIC_JS} } // Classic, every effect off, every debug switch back at its default; the two are separate tries
 })()`;
 
 /** One kept capture as a PNG data URL (readPixels is bottom-up; the canvas is flipped to match what the screen shows). */
@@ -322,8 +306,9 @@ async function main(): Promise<number> {
           for (const p of costCaps) {
             // The preset AND its full effect vector: an earlier capture left overrides in force that a bare setPreset would keep.
             const spec = variantSpec(p);
-            const act = (await page.evaluate(variantJs(spec))) as GfxPreset;
-            if (act !== spec.preset) throw new Error(`${sc.name}: ${p}: preset ${spec.preset} did not become active (active is ${act})`);
+            // The first render after the switch is timed in the same task (warmMs: the compile-time stand-in).
+            const sw = (await page.evaluate(warmVariantJs(spec))) as { active: GfxPreset; warmMs: number };
+            if (sw.active !== spec.preset) throw new Error(`${sc.name}: ${p}: preset ${spec.preset} did not become active (active is ${sw.active})`);
             await page.waitForTimeout(1500); // pipeline / program warm-up after a switch
             const s = (await page.evaluate(`window.__gfxab.run(${perRound})`)) as CostSample & { unresolved: number };
             const busy: number[] = [];
@@ -331,7 +316,8 @@ async function main(): Promise<number> {
               const ms = (await page.evaluate(`window.__gfxab.busy(${BUSY_RENDERS})`)) as number | null;
               if (ms !== null) busy.push(ms);
             }
-            samples[p].push({ ...s, busyGpuMs: busy });
+            const shadowInfo = (await page.evaluate(SHADOW_INFO_JS)) as unknown;
+            samples[p].push({ ...s, busyGpuMs: busy, warmMs: sw.warmMs, ...(shadowInfo !== null ? { shadowInfo } : {}) });
           }
           log(`${sc.name}: cost round ${round + 1}/${opts.rounds}`);
         }

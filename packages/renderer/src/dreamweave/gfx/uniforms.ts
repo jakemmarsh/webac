@@ -18,7 +18,7 @@ export const DW_LIGHT_CEILING_HDR = 1.3;
 export const DW_SOURCE_RAMP = [1.32, 1.6] as const;
 
 /** Retail shader steps (shaderRegistry.ts), lowest first. */
-export const STEP_ORDER = { hemi: 100, hdr: 200, lights: 300 } as const;
+export const STEP_ORDER = { hemi: 100, smooth: 150, hdr: 200, lights: 300, shadows: 400 } as const;
 /** Post passes (GfxPipeline.addPass), lowest first. */
 export const PASS_ORDER = { ao: 100, bloom: 200 } as const;
 /** Composite stages (GfxPipeline.addCompositeStage), lowest first. */
@@ -26,9 +26,10 @@ export const STAGE_ORDER = { grade: 100 } as const;
 
 /**
  * The scaffold uniforms' values when no step asks for anything: `dwRawLight` 0 takes the retail light line,
- * `dwCeiling` 1 is retail's clamp. Each registry owns its own uniform objects, starting at these values.
+ * `dwCeiling` 1 is retail's clamp, `dwDirectOn` 0 leaves the direct share (Wave C) untouched. Each registry
+ * owns its own uniform objects, starting at these values.
  */
-export const SCAFFOLD_DEFAULTS = Object.freeze({ dwRawLight: 0, dwCeiling: 1 });
+export const SCAFFOLD_DEFAULTS = Object.freeze({ dwRawLight: 0, dwCeiling: 1, dwDirectOn: 0 });
 
 /** Ids of steps and composite stages: a lower-case letter then up to 11 lower-case letters or digits (a GLSL and cache-key token). */
 export const GFX_ID_PATTERN = /^[a-z][a-z0-9]{0,11}$/;

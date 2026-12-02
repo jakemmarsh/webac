@@ -194,15 +194,15 @@ describe('Phase 1: the grade stage', () => {
 
 function fakeController(chosen: GfxPreset = 'classic'): GfxController {
   const effects = (p: GfxPreset): Readonly<GfxEffects> => (p === 'classic' ? NO_EFFECTS : presetEffects(p));
-  let state: GfxState = { chosen, active: chosen, effects: effects(chosen) };
+  let state: GfxState = { chosen, active: chosen, effects: effects(chosen), chosenEffects: effects(chosen) };
   const subs = new Set<(s: GfxState) => void>();
   const set = (s: GfxState) => { state = s; for (const f of [...subs]) f(state); };
   const idx = (p: GfxPreset) => GFX_PRESET_ORDER.indexOf(p);
   return {
     get: () => state,
     subscribe: (f) => { subs.add(f); return () => { subs.delete(f); }; },
-    setPreset: (p) => set({ chosen: p, active: p, effects: effects(p) }),
-    setEffects: (patch) => set({ ...state, effects: { ...state.effects, ...patch } }),
+    setPreset: (p) => set({ chosen: p, active: p, effects: effects(p), chosenEffects: effects(p) }),
+    setEffects: (patch) => set({ ...state, effects: { ...state.effects, ...patch }, chosenEffects: { ...state.chosenEffects, ...patch } }),
     shed: () => { if (state.active === 'classic') return false; const p = GFX_PRESET_ORDER[idx(state.active) - 1]; set({ ...state, active: p, effects: effects(p) }); return true; },
     restore: () => false,
   };
@@ -305,7 +305,7 @@ describe('Phase 1: installed through the runtime', () => {
     for (const n of names) expect(/^dw[HG]/.test(n), n).toBe(true);
     const reg = createRetailShaderRegistry();
     reg.add(createHemiStep().step); reg.add(createHdrStep());
-    const p = new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(), state: () => ({ chosen: 'low', active: 'low', effects: presetEffects('low') }) });
+    const p = new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(), state: () => ({ chosen: 'low', active: 'low', effects: presetEffects('low'), chosenEffects: presetEffects('low') }) });
     expect(() => p.addCompositeStage(createGradeStage())).not.toThrow();
   });
 });

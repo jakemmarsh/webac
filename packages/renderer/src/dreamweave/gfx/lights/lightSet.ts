@@ -161,7 +161,7 @@ export const LIGHTS_FRAGMENT_PARS = `uniform vec4 dwLPos[ ${DW_L_MAX} ];
 uniform vec4 dwLCol[ ${DW_L_MAX} ];
 uniform int dwLCount;`;
 
-export const LIGHTS_FRAGMENT_LIGHT = `\t\tvec3 dwLN = normalize( normal );
+const LIGHTS_FRAGMENT_LOOP = `
 		vec3 dwLP = - vViewPosition;
 		for ( int dwLI = 0; dwLI < ${DW_L_MAX}; dwLI ++ ) {
 			if ( dwLI >= dwLCount ) break;
@@ -179,6 +179,16 @@ export const LIGHTS_FRAGMENT_LIGHT = `\t\tvec3 dwLN = normalize( normal );
 			}
 		}`;
 
+/** The per-pixel loop with three's fragment normal (Low, Medium: byte-identical to Wave B). */
+export const LIGHTS_FRAGMENT_LIGHT = `\t\tvec3 dwLN = normalize( normal );${LIGHTS_FRAGMENT_LOOP}`;
+/**
+ * Where the direct share compiles (Wave C, High): the same loop on the seam's shading normal `dwPN`, so it
+ * follows Phase 5's smoothed normal. Same value as `normalize( normal )` except on back faces of landscape and
+ * AC_CULL_NONE materials (double-sided terrain, the portal tunnel), where `dwPN` keeps retail's front-normal side
+ * (DW_FACE_SIGN, shaderRegistry.ts).
+ */
+export const LIGHTS_FRAGMENT_LIGHT_DIRECT = `\t\tvec3 dwLN = dwPN;${LIGHTS_FRAGMENT_LOOP}`;
+
 /**
  * The shader step. `prepare` builds and uploads this frame's set (idempotent per frame) and returns its
  * count: the scaffold's hook asks `needsRawLight` before any phase hook runs, so the step prepares the
@@ -193,6 +203,7 @@ export function createLightsStep(prepare: (ctx: GfxFrameContext) => number): Ret
     uniforms: LIGHT_UNIFORMS,
     fragmentPars: LIGHTS_FRAGMENT_PARS,
     fragmentLight: LIGHTS_FRAGMENT_LIGHT,
+    fragmentLightDirect: LIGHTS_FRAGMENT_LIGHT_DIRECT,
     needsRawLight: (ctx: GfxFrameContext) => prepare(ctx) > 0,
   };
 }

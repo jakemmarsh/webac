@@ -8,8 +8,8 @@ import { EXPECT_TABLES } from './lib/gfx-ab-expect/index.ts';
 import { browserDirFor, browserFilePaths, isWindowsPath, joinBrowserPath, planGameFileImport } from './lib/dw-game-files.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import {
-  UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
-  renderMarkdown, rowVerdict, rowsForScene, runScenes, summarize, variantSpec,
+  APPLY_VARIANT_JS as APPLY_VARIANT_JS_FOR_TEST, DEBUG_DEFAULTS, RESTORE_CLASSIC_JS, SHADOW_INFO_JS, UsageError, captureFileStem, captureOrder, costSummary, identicalVerdict, median, overallVerdict, parseArgs, pctOver, percentile, pixelDiffStats, planFor,
+  renderMarkdown, rowVerdict, rowsForScene, runScenes, summarize, variantJs, variantSpec, warmVariantJs,
   type PlanRow, type Report, type RowResult, type SceneReport,
 } from './lib/gfx-ab-lib.ts';
 
@@ -20,6 +20,10 @@ const eq = (name: string, got: unknown, want: unknown) => {
 };
 const throws = (name: string, fn: () => unknown, cls: new (...a: never[]) => Error = Error) => {
   try { fn(); fail++; console.error(`FAIL ${name}: did not throw`); } catch (e) { eq(name, e instanceof cls, true); }
+};
+/** An error thrown inside a vm context is another realm's Error, so `instanceof Error` fails: judge by shape. */
+const throwsInPage = (name: string, fn: () => unknown) => {
+  try { fn(); fail++; console.error(`FAIL ${name}: did not throw`); } catch (e) { eq(name, typeof (e as Error)?.message === 'string' && (e as Error).message.length > 0, true); }
 };
 
 // --- pixelDiffStats ---
@@ -83,9 +87,16 @@ eq('medium: low plus ao, bloom, lights', on(variantSpec('medium').effects), ['he
 eq('high: all eight', on(variantSpec('high').effects).length, 8);
 eq('fx:ao: preset high, ONLY ao on', [variantSpec('fx:ao').preset, on(variantSpec('fx:ao').effects)], ['high', ['ao']]);
 eq('fx:none: preset high, nothing on', [variantSpec('fx:none').preset, on(variantSpec('fx:none').effects)], ['high', []]);
-eq('fx:raw: fx:none plus the forced raw-light branch; no other variant forces it', [variantSpec('fx:raw').preset, on(variantSpec('fx:raw').effects), variantSpec('fx:raw').forceRawLight, ['classic', 'low', 'fx:none', 'fx:lights'].map((c) => variantSpec(c).forceRawLight)], ['high', [], true, [undefined, undefined, undefined, undefined]]);
-eq('fx:lights-static: fx:lights with weapon lights off; no other variant turns them off', [variantSpec('fx:lights-static').preset, on(variantSpec('fx:lights-static').effects), variantSpec('fx:lights-static').weaponLightsOff, variantSpec('fx:lights-static').forceRawLight, ['classic', 'medium', 'fx:lights', 'fx:raw'].map((c) => variantSpec(c).weaponLightsOff)], ['high', ['lights'], true, undefined, [undefined, undefined, undefined, undefined]]);
-eq('every variant carries all 8 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:lights-static'].map((c) => Object.keys(variantSpec(c).effects).length), [8, 8, 8, 8, 8, 8]);
+eq('fx:raw: fx:none plus forceRawLight; no other variant sets it', [variantSpec('fx:raw').preset, on(variantSpec('fx:raw').effects), variantSpec('fx:raw').debug, ['classic', 'low', 'fx:none', 'fx:lights'].map((c) => variantSpec(c).debug)], ['high', [], { forceRawLight: true }, [{}, {}, {}, {}]]);
+eq('fx:lights-static: fx:lights with weaponLights off; no other variant touches it', [variantSpec('fx:lights-static').preset, on(variantSpec('fx:lights-static').effects), variantSpec('fx:lights-static').debug, ['classic', 'medium', 'fx:lights', 'fx:raw'].map((c) => 'weaponLights' in variantSpec(c).debug)], ['high', ['lights'], { weaponLights: false }, [false, false, false, false]]);
+eq('fx:direct: high, every effect off, debug forceDirect only', [variantSpec('fx:direct').preset, on(variantSpec('fx:direct').effects), variantSpec('fx:direct').debug], ['high', [], { forceDirect: true }]);
+eq('fx:shadows-opaque: high, ONLY shadows on, debug shadowAlphaCasters off', [variantSpec('fx:shadows-opaque').preset, on(variantSpec('fx:shadows-opaque').effects), variantSpec('fx:shadows-opaque').debug], ['high', ['shadows'], { shadowAlphaCasters: false }]);
+eq('fx:pixel is gone (Phase 5 ships per-pixel lighting only: no smoothNormals switch)', (() => { try { variantSpec('fx:pixel'); return 'accepted'; } catch { return 'refused'; } })(), 'refused');
+eq('plain fx:shadows / fx:smoothing set no debug switch', [variantSpec('fx:shadows').debug, variantSpec('fx:smoothing').debug], [{}, {}]);
+eq('every debug switch any variant sets has a default (what a reset restores)', ['fx:raw', 'fx:direct', 'fx:lights-static', 'fx:shadows-opaque'].every((c) => Object.keys(variantSpec(c).debug).every((k) => k in DEBUG_DEFAULTS)), true);
+eq('the defaults are the un-touched values (forced switches off, weapon lights and alpha casters on)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true });
+eq('parseArgs --cost-variants takes the new variants', parseArgs(['--cost-variants', 'fx:direct,fx:shadows-opaque,fx:smoothing']).costVariants, ['classic', 'fx:direct', 'fx:shadows-opaque', 'fx:smoothing']);
+eq('every variant carries all 8 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:lights-static', 'fx:direct', 'fx:shadows-opaque'].map((c) => Object.keys(variantSpec(c).effects).length), [8, 8, 8, 8, 8, 8, 8, 8]);
 eq('a variant never aliases NO_EFFECTS', (() => { variantSpec('fx:none').effects.ao = true; return NO_EFFECTS.ao; })(), false);
 throws('fx: with an unknown effect', () => variantSpec('fx:sparkle'));
 throws('an unknown capture', () => variantSpec('ultra'));
@@ -111,7 +122,8 @@ eq('the diff under the tolerance does not count as over (differs)', rowVerdict(r
 // --- planFor / runScenes ---
 eq('no --expect: a control row plus one informational row per non-classic preset', planFor(null, ['classic', 'low', 'high']).rows.map((r) => [r.a, r.b, r.expect]), [['classic', 'classic', 'identical'], ['classic', 'low', 'any'], ['classic', 'high', 'any']]);
 eq('identical: every preset must match', planFor('identical', ['classic', 'medium']).rows.map((r) => [r.b, r.expect]), [['classic', 'identical'], ['medium', 'identical']]);
-eq('base: the four base rows, classic as A', planFor('base', []).rows.map((r) => [r.a, r.b, r.expect]), [['classic', 'classic', 'identical'], ['classic', 'fx:none', 'identical'], ['classic', 'fx:raw', 'identical'], ['classic', 'classic@end', 'identical']]);
+eq('base: the five base rows, classic as A, all identical', planFor('base', []).rows.map((r) => [r.a, r.b, r.expect]), [['classic', 'classic', 'identical'], ['classic', 'fx:none', 'identical'], ['classic', 'fx:raw', 'identical'], ['classic', 'fx:direct', 'identical'], ['classic', 'classic@end', 'identical']]);
+eq('base: the fx:direct row applies to every scene', planFor('base', []).rows.filter((r) => r.b === 'fx:direct').map((r) => [r.scene, r.a, r.expect]), [['*', 'classic', 'identical']]);
 eq('runScenes starts with the three stock scenes', runScenes('waveb').slice(0, 3).map((x) => x.name), ['holtburg-noon', 'holtburg-midnight', 'dungeon']);
 
 // --- overallVerdict / report ---
@@ -131,6 +143,112 @@ const report: Report = {
 };
 const md = renderMarkdown(report);
 eq('markdown carries the FAIL row, the info row and the cost row', [/\| s \| t \| classic \| low \| identical \| 9 .*FAIL/.test(md), /\| fx:ao \| any .*info/.test(md), /\| s \| low \| 1 \| 1\.50 \/ 1\.50 \|/.test(md), /Verdict: FAIL \(--expect base\)/.test(md)], [true, true, true, true]);
+
+// --- the page-side applyVariant (shipped as source): debug switches through gfxDebug.set, fail loud, reset ---
+type Dbg = Record<string, unknown> | undefined;
+const fakePage = (mkDbg: Dbg | ((calls: string[]) => Dbg)) => {
+  const calls: string[] = [];
+  const dbg = typeof mkDbg === 'function' ? mkDbg(calls) : mkDbg;
+  const state = { active: 'classic', effects: { ...NO_EFFECTS } as Record<string, boolean> };
+  const gfx = {
+    setPreset: (p: string) => { calls.push(`preset:${p}`); state.active = p; },
+    setEffects: (e: Record<string, boolean>) => { calls.push('effects'); state.effects = { ...e }; },
+    get: () => state,
+  };
+  let renders = 0;
+  const win = { __ac: { gfx, gfxDebug: dbg, sceneManager: { render: () => { renders++; calls.push('render'); } } }, __gfxabDebug: undefined };
+  const run = (js: string) => runInNewContext(js, { window: win, performance: { now: () => 1 } });
+  return { calls, run, renders: () => renders };
+};
+const setDbg = (calls: string[], refuse: string[] = []): Dbg => ({ set: (n: string, on: boolean) => { calls.push(`set:${n}=${on}`); return refuse.includes(n) ? false : true; } });
+{
+  const p = fakePage(undefined); p.run(variantJs(variantSpec('classic'))); // no gfxDebug at all, no switch needed
+  eq('a variant with no debug switch needs no gfxDebug', p.calls, ['preset:classic', 'effects']);
+}
+{
+  const p = fakePage((c) => setDbg(c)); const calls = p.calls;
+  p.run(variantJs(variantSpec('fx:direct')));
+  p.run(variantJs(variantSpec('fx:shadows-opaque')));
+  p.run(variantJs(variantSpec('classic')));
+  eq('switches go through gfxDebug.set, BEFORE the preset; the next variant first resets what the last one set', calls,
+    ['set:forceDirect=true', 'preset:high', 'effects', 'set:forceDirect=false', 'set:shadowAlphaCasters=false', 'preset:high', 'effects', 'set:shadowAlphaCasters=true', 'preset:classic', 'effects']);
+}
+{
+  const calls: string[] = []; const p = fakePage(setDbg(calls));
+  p.run(variantJs(variantSpec('fx:lights-static'))); p.run(variantJs(variantSpec('fx:raw'))); p.run(variantJs(variantSpec('fx:raw')));
+  eq('weaponLights restores to true; a repeated variant re-sets its switch', calls.filter((c) => c.startsWith('set:')), ['set:weaponLights=false', 'set:weaponLights=true', 'set:forceRawLight=true', 'set:forceRawLight=true']);
+}
+{
+  const calls: string[] = []; const p = fakePage({ forceRawLight: (on: boolean) => calls.push(`raw:${on}`), weaponLights: (on: boolean) => calls.push(`wl:${on}`) });
+  p.run(variantJs(variantSpec('fx:raw'))); p.run(variantJs(variantSpec('fx:lights-static'))); p.run(variantJs(variantSpec('classic')));
+  eq('without gfxDebug.set the old named functions still serve forceRawLight and weaponLights (main\'s build)', calls, ['raw:true', 'raw:false', 'wl:false', 'wl:true']);
+}
+{
+  const calls: string[] = []; const p = fakePage({ forceRawLight: () => calls.push('raw') });
+  throwsInPage('without gfxDebug.set a switch with no older function (forceDirect) throws', () => p.run(variantJs(variantSpec('fx:direct'))));
+  eq('...and nothing was changed before it threw (no silent measurement of the wrong thing)', p.calls, []);
+  throwsInPage('without gfxDebug.set, shadowAlphaCasters throws', () => fakePage({}).run(variantJs(variantSpec('fx:shadows-opaque'))));
+  throwsInPage('shadowAlphaCasters with no gfxDebug at all throws', () => fakePage(undefined).run(variantJs(variantSpec('fx:shadows-opaque'))));
+  throwsInPage('fx:raw with no gfxDebug at all throws', () => fakePage(undefined).run(variantJs(variantSpec('fx:raw'))));
+  const msg = (() => { try { fakePage({}).run(variantJs(variantSpec('fx:direct'))); return ''; } catch (e) { return String((e as Error).message); } })();
+  eq('the error names the missing switch', /forceDirect/.test(msg) && /gfxDebug\.set is missing/.test(msg), true);
+  const q = fakePage(setDbg([], ['forceDirect']));
+  throwsInPage('a gfxDebug.set that refuses the name (returns false) throws', () => q.run(variantJs(variantSpec('fx:direct'))));
+  eq('...and the preset was not touched', q.calls, []);
+  const u = fakePage({ set: () => undefined });
+  throwsInPage('a gfxDebug.set that answers undefined (not true) counts as a refusal', () => u.run(variantJs(variantSpec('fx:direct'))));
+  eq('...and the preset was not touched either', u.calls, []);
+}
+{
+  // The end of a capture task: a switch that fails to reset must not leave the page on High.
+  const restore = (set: (n: string, on: boolean) => unknown) => {
+    const calls: string[] = []; const state = { active: 'high' };
+    const win = { __ac: { gfxDebug: { set } }, __gfxabDebug: { forceDirect: true, shadowAlphaCasters: true } as Record<string, boolean> };
+    const gfx = { setPreset: (p: string) => { calls.push(`preset:${p}`); state.active = p; }, setEffects: () => { calls.push('effects'); } };
+    runInNewContext(`${APPLY_VARIANT_JS_FOR_TEST} const defaults = ${JSON.stringify(DEBUG_DEFAULTS)}; try { throw 1; } catch (_) {} finally { ${RESTORE_CLASSIC_JS} }`, { window: win, gfx });
+    return { calls, active: state.active, touched: Object.keys(win.__gfxabDebug) };
+  };
+  const ok = restore(() => true);
+  eq('restore: switches reset, then Classic', [ok.active, ok.touched], ['classic', []]);
+  const bad = restore((n) => { if (n === 'forceDirect') throw new Error('boom'); return true; });
+  eq('restore: a throwing switch reset still returns the page to Classic (separate tries)', [bad.active, bad.calls], ['classic', ['preset:classic', 'effects']]);
+  eq('restore: the other switch was still reset after the first failed', bad.touched, ['forceDirect']);
+}
+{
+  const p = fakePage(setDbg([]));
+  throwsInPage('a switch with no known default is refused', () => p.run(variantJs({ ...variantSpec('classic'), debug: { bogusSwitch: true } })));
+  const w = p.run(warmVariantJs(variantSpec('fx:shadows-opaque'))) as { active: string; warmMs: number };
+  eq('warmVariantJs: applies the variant, then ONE render, and answers the active preset and a CPU ms', [w.active, typeof w.warmMs, p.renders(), p.calls.slice(-3)], ['high', 'number', 1, ['preset:high', 'effects', 'render']]);
+  eq('the warm render comes after the switch, not before', p.calls.indexOf('render') > p.calls.indexOf('preset:high'), true);
+}
+{
+  const snap = (win: unknown) => runInNewContext(SHADOW_INFO_JS, { window: win });
+  eq('SHADOW_INFO_JS: null without gfxDebug.info', [snap({ __ac: { gfxDebug: {} } }), snap({ __ac: {} }), snap({})], [null, null, null]);
+  eq('SHADOW_INFO_JS: info().shadows when present', snap({ __ac: { gfxDebug: { info: () => ({ shadows: { cascades: [{ draws: 3, tris: 900 }] } }) } } }), { cascades: [{ draws: 3, tris: 900 }] });
+  eq('SHADOW_INFO_JS: info() without shadows is null', snap({ __ac: { gfxDebug: { info: () => ({}) } } }), null);
+}
+
+// --- cost fields: warmMs and shadowInfo ---
+const w1 = costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1], warmMs: 40, shadowInfo: { c: 1 } }, { frameMs: [16], renderCpuMs: [2], gpuMs: [1], warmMs: 4 }, { frameMs: [16], renderCpuMs: [2], gpuMs: [1], warmMs: 6, shadowInfo: { c: 2 } }]);
+eq('costSummary: warmMs pooled over rounds (median 6, p95 40), shadowInfo = the last round that read one', [w1.warmMs?.n, w1.warmMs?.median, w1.warmMs?.p95, w1.shadowInfo], [3, 6, 40, { c: 2 }]);
+const w0 = costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1] }]);
+eq('costSummary: no warmMs / shadowInfo measured -> warmMs null, warmColdMs null, no shadowInfo key', [w0.warmMs, w0.warmColdMs, 'shadowInfo' in w0], [null, null, false]);
+const wc = costSummary([40, 2, 2].map((warmMs) => ({ frameMs: [16], renderCpuMs: [2], gpuMs: [1], warmMs })));
+eq('warm samples [40,2,2]: warmColdMs is round 1 (40), the median is a cached render (2)', [wc.warmColdMs, wc.warmMs?.median], [40, 2]);
+eq('warmColdMs of w1 is its first round', w1.warmColdMs, 40);
+const costRep = (cost: Record<string, ReturnType<typeof costSummary>>): Report => ({ ...report, scenes: [{ ...sc([]), cost }] });
+const base0 = costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1.5] }]);
+const mdNone = renderMarkdown(costRep({ low: base0 }));
+eq('markdown: neither column when nothing measured them', [/warm render CPU/.test(mdNone), /shadow info/.test(mdNone), mdNone.split('\n').find((l) => l.startsWith('| scene | preset'))], [false, false, '| scene | preset | frames | GPU | GPU busy | render CPU | frame interval |']);
+const wOnly = costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1], warmMs: 40 }, { frameMs: [16], renderCpuMs: [2], gpuMs: [1], warmMs: 4 }, { frameMs: [16], renderCpuMs: [2], gpuMs: [1], warmMs: 6 }]);
+const mdWarm = renderMarkdown(costRep({ low: base0, 'fx:direct': wOnly }));
+const hdr = mdWarm.split('\n').find((l) => l.startsWith('| scene | preset')) ?? '';
+eq('markdown: warm column appears with warmMs; a capture without one shows -; no shadow column without shadowInfo', [/warm render CPU \| warm cold \(round 1\) \|$/.test(hdr) && !/shadow info/.test(hdr), /\| s \| low \|.* \| - \|$/.test(mdWarm.split('\n').find((l) => l.startsWith('| s | low')) ?? ''), /\| s \| fx:direct \|.*\| 6\.00 \/ 40\.00 \| 40\.00 \|$/.test(mdWarm.split('\n').find((l) => l.startsWith('| s | fx:direct')) ?? '')], [true, true, true]);
+const w2 = costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1], warmMs: 3, shadowInfo: { a: 'x|y' } }]);
+const mdBoth = renderMarkdown(costRep({ 'fx:shadows': w2 }));
+const hdr2 = mdBoth.split('\n').find((l) => l.startsWith('| scene | preset')) ?? '';
+eq('markdown: shadow info column appears with shadowInfo, its pipe escaped so the row keeps its cells', [/warm render CPU \| warm cold \(round 1\) \| shadow info \|$/.test(hdr2), mdBoth.includes('`{"a":"x/y"}`'), (mdBoth.split('\n').find((l) => l.startsWith('| s | fx:shadows')) ?? '').split('|').length === (hdr2.split('|').length)], [true, true, true]);
+eq('the JSON report carries warmMs and shadowInfo', ((j) => [j.scenes[0].cost['fx:shadows'].warmMs?.median, j.scenes[0].cost['fx:shadows'].shadowInfo])(JSON.parse(JSON.stringify(costRep({ 'fx:shadows': w2 })))), [3, { a: 'x|y' }]);
 
 // --- browser paths: what an ATTACHED browser (not co-located) is handed ---
 eq('isWindowsPath', ['C:\\x', 'c:/x', '\\\\wsl.localhost\\Ubuntu\\x', '/mnt/c/x', 'x'].map(isWindowsPath), [true, true, true, false, false]);

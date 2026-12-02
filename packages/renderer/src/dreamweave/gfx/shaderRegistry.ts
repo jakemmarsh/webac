@@ -25,11 +25,28 @@
  * registry renders exactly as Classic.
  *
  * Wave B toggles effects with uniforms only (`compile: 'always'`): a step is compiled into every Enhanced
- * program, and the cache key changes only when the registered set does.
+ * program. Wave C adds `compile: { effect }`: such a step is compiled only while the CHOSEN preset (plus
+ * overrides) has that effect (`setCompiled`, called by install.ts with GfxState.chosenEffects), so Low and
+ * Medium programs stay exactly Wave B's and a shed never recompiles. The cache key lists the compiled ids.
+ *
+ * Wave C's direct share (compiled only when a compiled step of the program's kind sets `usesDirect`, or
+ * `debugForceDirect` is on; otherwise not one character of it is emitted):
+ * - Vertex, each side's block, before the steps: `vec3 dwDirect = dwSum - dwAmb;` (the sun share in the
+ *   outdoor kinds, the pool-light share in the cell kinds). After the steps the side's varying
+ *   `vDwDirect{,Back}` = the part of the clamped raw light that the direct share supplies.
+ * - Fragment, the raw branch: `dwPN` (the shading normal, with retail's side choice: DW_FACE_SIGN mirrors
+ *   DW_VERTEX_RAW), `dwDirL` (starts as the interpolated share) and `dwShadow` (starts at 1) before the steps;
+ *   after them, while `dwDirectOn` is above 0.5, `dwL += dwDirL * dwShadow - DW_VERTEX_DIRECT`, which is
+ *   exactly zero when no step touched either.
+ * - `dwDirectOn` is the OR of the compiled steps' `needsDirect` (or `debugForceDirect`), and implies raw light.
+ *
+ * A step's `vertexOnce` is spliced once, after the front block (never in the back block): it writes only its
+ * own varyings.
  *
  * If an anchor is missing (a retail or three.js change), the extension leaves that program untouched.
  */
 import type * as THREE from 'three';
+import { NO_EFFECTS, type GfxEffects } from './contract.js';
 import {
   GLSL_BACK_LIGHT, LIGHT_VARYING, LIGHT_VARYING_BACK, RETAIL_LIGHT_LINE,
   type RetailLightingKind, type RetailShaderExtension,
@@ -46,8 +63,11 @@ export interface RetailShaderStep {
   /** STEP_ORDER (uniforms.ts); ties by registration order. */
   readonly order: number;
   readonly kinds: readonly GfxStepKind[];
-  /** Wave B: compiled into every Enhanced program, toggled by uniforms only. */
-  readonly compile: 'always';
+  /**
+   * 'always' (Wave B): compiled into every Enhanced program, toggled by uniforms only. `{ effect }` (Wave C):
+   * compiled only while the chosen preset (plus overrides) has that effect (RetailShaderRegistry.setCompiled).
+   */
+  readonly compile: 'always' | { readonly effect: keyof GfxEffects };
   /** Uniforms the step's GLSL reads; names start with `dw`, unique across the registry. */
   readonly uniforms?: Readonly<Record<string, THREE.IUniform>>;
   /** File-scope vertex GLSL (uniform declarations, functions). */
@@ -58,8 +78,26 @@ export interface RetailShaderStep {
   readonly vertexSum?: string;
   /** Fragment GLSL that may add to `dwL`; `normal` and `vViewPosition` are in scope. */
   readonly fragmentLight?: string;
+  /**
+   * Used INSTEAD of `fragmentLight` in a program where the direct share compiles (so `dwPN`, `dwDirL` and
+   * `dwShadow` are in scope). Absent: `fragmentLight` everywhere. Lets a Wave B step read `dwPN` on High
+   * while its Low and Medium text stays byte-identical.
+   */
+  readonly fragmentLightDirect?: string;
+  /**
+   * Vertex GLSL spliced ONCE, after the front block (never in the back block); writes only its own varyings.
+   * `transformedNormal`, `mvPosition` and the front block's results (`vDwRaw`) are in scope.
+   */
+  readonly vertexOnce?: string;
+  /**
+   * The step reads or writes the direct share (`dwDirect` in the vertex blocks; `dwDirL`, `dwShadow` and
+   * `dwPN` in the fragment). Static: it decides what compiles, never a per-frame state.
+   */
+  readonly usesDirect?: boolean;
   /** This frame the step needs the raw-light branch. Absent: never. */
   needsRawLight?(ctx: GfxFrameContext): boolean;
+  /** This frame the step needs the direct share applied (`dwDirectOn`; implies raw light). Absent: never. */
+  needsDirect?(ctx: GfxFrameContext): boolean;
   /** This frame's light ceiling outside cells. Absent: 1. */
   lightCeiling?(ctx: GfxFrameContext): number;
 }
@@ -67,9 +105,20 @@ export interface RetailShaderStep {
 export interface RetailShaderRegistry {
   /** Register a step. Throws on a bad or duplicate id, or a bad or duplicate uniform name. Returns its removal. */
   add(step: RetailShaderStep): () => void;
-  /** Registered step ids in splice order. */
+  /** Registered step ids in splice order (compiled or not). */
   readonly ids: readonly string[];
-  /** The extension's cache key: 'gfx1', or 'gfx1:' + ids joined by '.'. */
+  /** The ids compiled now (every 'always' step, and each `{ effect }` step whose effect is chosen), in splice order. */
+  readonly compiledIds: readonly string[];
+  /**
+   * Which `{ effect }` steps compile: the chosen preset's effects plus overrides (GfxState.chosenEffects).
+   * Starts at NO_EFFECTS. Changes only what the NEXT program compile reads; the caller re-keys when
+   * `cacheKey()` changed.
+   */
+  setCompiled(chosen: Readonly<GfxEffects>): void;
+  /**
+   * The extension's cache key: 'gfx1', or 'gfx1:' + the COMPILED ids joined by '.'; '|direct' is appended
+   * while `debugForceDirect` is on.
+   */
   cacheKey(): string;
   /** The extension to install (one function for the registry's lifetime; it reads the steps at compile time). */
   extension(): RetailShaderExtension;
@@ -82,8 +131,18 @@ export interface RetailShaderRegistry {
    * whatever the steps say. With every step contributing nothing, the picture must still equal Classic.
    */
   debugForceRawLight: boolean;
-  /** The scaffold's own uniforms, shared by every Enhanced retail program. */
-  readonly scaffold: { readonly dwRawLight: THREE.IUniform<number>; readonly dwCeiling: THREE.IUniform<number> };
+  /**
+   * Debug only (gfx-ab `fx:direct`): compile the direct share into every Enhanced program and turn it on
+   * every frame (with raw light), with no step contributing. The picture must still equal Classic. Part of
+   * the cache key: whoever sets it re-keys (install.ts's `forceDirect` does).
+   */
+  debugForceDirect: boolean;
+  /** The scaffold's own uniforms, shared by every Enhanced retail program (`dwDirectOn` only where the share compiles). */
+  readonly scaffold: {
+    readonly dwRawLight: THREE.IUniform<number>;
+    readonly dwCeiling: THREE.IUniform<number>;
+    readonly dwDirectOn: THREE.IUniform<number>;
+  };
 }
 
 export const SCAFFOLD_CACHE_KEY = 'gfx1';
@@ -96,6 +155,8 @@ export const MAIN_ANCHOR = 'void main() {';
 
 const RAW_VARYING = 'vDwRaw';
 const RAW_VARYING_BACK = 'vDwRawBack';
+const DIRECT_VARYING = 'vDwDirect';
+const DIRECT_VARYING_BACK = 'vDwDirectBack';
 
 const RETAIL_DECL = 'vec3 acLight = ';
 if (!RETAIL_LIGHT_LINE.startsWith(RETAIL_DECL)) throw new Error('shaderRegistry: RETAIL_LIGHT_LINE no longer declares acLight');
@@ -109,30 +170,45 @@ export function ceilingFor(kind: GfxStepKind): string {
 
 const marker = (id: string): string => `/* dw:${id} */`;
 
-function vertexBlock(steps: readonly RetailShaderStep[], back: boolean): string {
+function vertexBlock(steps: readonly RetailShaderStep[], back: boolean, direct: boolean): string {
   const code = steps.filter((s) => s.vertexSum).map((s) => `\t\t{ ${marker(s.id)}\n${s.vertexSum}\n\t\t}`).join('\n');
+  // The direct share's lines are absent (not one character) unless `direct`: the Wave B text is unchanged.
+  const directDecl = direct ? '\n\t\tvec3 dwDirect = dwSum - dwAmb;' : '';
+  const directWrite = direct
+    ? `\n\t\t${back ? DIRECT_VARYING_BACK : DIRECT_VARYING} = clamp( dwSum, 0.0, DW_CEIL ) - clamp( dwSum - dwDirect, 0.0, DW_CEIL );`
+    : '';
   return `
 	{
 		vec3 dwAmb = ambientLightColor * acAmbientScale;
 		vec3 dwSum = ${back ? 'acSumBack' : 'acSum'};
-		vec3 dwN = ${back ? '- acN' : 'acN'};
+		vec3 dwN = ${back ? '- acN' : 'acN'};${directDecl}
 ${code}
-		${back ? RAW_VARYING_BACK : RAW_VARYING} = clamp( dwSum, 0.0, DW_CEIL );
+		${back ? RAW_VARYING_BACK : RAW_VARYING} = clamp( dwSum, 0.0, DW_CEIL );${directWrite}
 	}`;
 }
 
-function vertexPars(steps: readonly RetailShaderStep[], kind: GfxStepKind): string {
+/** Each step's `vertexOnce`, spliced once after the front block ('' with none). */
+function vertexOnceBlock(steps: readonly RetailShaderStep[]): string {
+  return steps.filter((s) => s.vertexOnce).map((s) => `\n\t{ ${marker(s.id)}\n${s.vertexOnce}\n\t}`).join('');
+}
+
+function vertexPars(steps: readonly RetailShaderStep[], kind: GfxStepKind, direct: boolean): string {
+  const directPars = direct ? `varying vec3 ${DIRECT_VARYING};
+#if ${GLSL_BACK_LIGHT}
+	varying vec3 ${DIRECT_VARYING_BACK};
+#endif
+` : '';
   return `uniform float dwCeiling;
 #define DW_CEIL ${ceilingFor(kind)}
 varying vec3 ${RAW_VARYING};
 #if ${GLSL_BACK_LIGHT}
 	varying vec3 ${RAW_VARYING_BACK};
 #endif
-${steps.map((s) => s.vertexPars ?? '').join('\n')}
+${directPars}${steps.map((s) => s.vertexPars ?? '').join('\n')}
 `;
 }
 
-function fragmentPars(steps: readonly RetailShaderStep[], kind: GfxStepKind): string {
+function fragmentPars(steps: readonly RetailShaderStep[], kind: GfxStepKind, direct: boolean): string {
   return `uniform float dwRawLight;
 uniform float dwCeiling;
 varying vec3 ${RAW_VARYING};
@@ -143,16 +219,47 @@ varying vec3 ${RAW_VARYING};
 	#define DW_VERTEX_RAW ${RAW_VARYING}
 #endif
 #define DW_CEIL ${ceilingFor(kind)}
-${steps.map((s) => s.fragmentPars ?? '').join('\n')}
+${direct ? fragmentDirectPars() : ''}${steps.map((s) => s.fragmentPars ?? '').join('\n')}
 `;
 }
 
-function fragmentLight(steps: readonly RetailShaderStep[]): string {
-  const code = steps.filter((s) => s.fragmentLight).map((s) => `\t\t{ ${marker(s.id)}\n${s.fragmentLight}\n\t\t}`).join('\n');
+/**
+ * The direct share's fragment declarations. DW_FACE_SIGN mirrors DW_VERTEX_RAW's side choice: three's
+ * fragment `normal` flips on every back face of a DOUBLE_SIDED material, which matches retail where the
+ * back copy is lit for -N (GLSL_BACK_LIGHT), but not where retail keeps the front normal's light on back
+ * faces (the landscape, AC_CULL_NONE): there the sign undoes three's flip. Flat shading derives `normal`
+ * from screen derivatives and never flips.
+ */
+function fragmentDirectPars(): string {
+  return `uniform float dwDirectOn;
+varying vec3 ${DIRECT_VARYING};
+#if ${GLSL_BACK_LIGHT}
+	varying vec3 ${DIRECT_VARYING_BACK};
+	#define DW_VERTEX_DIRECT ( gl_FrontFacing ? ${DIRECT_VARYING} : ${DIRECT_VARYING_BACK} )
+#else
+	#define DW_VERTEX_DIRECT ${DIRECT_VARYING}
+#endif
+#if defined( DOUBLE_SIDED ) && !defined( FLAT_SHADED ) && !${GLSL_BACK_LIGHT}
+	#define DW_FACE_SIGN ( gl_FrontFacing ? 1.0 : - 1.0 )
+#else
+	#define DW_FACE_SIGN 1.0
+#endif
+`;
+}
+
+function fragmentLight(steps: readonly RetailShaderStep[], direct: boolean): string {
+  const glsl = (s: RetailShaderStep): string | undefined => (direct && s.fragmentLightDirect !== undefined ? s.fragmentLightDirect : s.fragmentLight);
+  const code = steps.filter((s) => glsl(s)).map((s) => `\t\t{ ${marker(s.id)}\n${glsl(s)}\n\t\t}`).join('\n');
+  const directDecl = direct ? `
+		vec3 dwPN = normalize( normal ) * DW_FACE_SIGN;
+		vec3 dwDirL = DW_VERTEX_DIRECT;
+		float dwShadow = 1.0;` : '';
+  const directApply = direct ? `
+		if ( dwDirectOn > 0.5 ) dwL += dwDirL * dwShadow - DW_VERTEX_DIRECT;` : '';
   return `vec3 acLight;
 	if ( dwRawLight > 0.5 ) {
-		vec3 dwL = DW_VERTEX_RAW;
-${code}
+		vec3 dwL = DW_VERTEX_RAW;${directDecl}
+${code}${directApply}
 		acLight = clamp( dwL + totalEmissiveRadiance, 0.0, DW_CEIL );
 	} else {
 		${RETAIL_LIGHT_ASSIGN}
@@ -183,7 +290,14 @@ export function createRetailShaderRegistry(): RetailShaderRegistry {
   const scaffold = {
     dwRawLight: { value: SCAFFOLD_DEFAULTS.dwRawLight as number },
     dwCeiling: { value: SCAFFOLD_DEFAULTS.dwCeiling as number },
+    dwDirectOn: { value: SCAFFOLD_DEFAULTS.dwDirectOn as number },
   };
+  /** What the `{ effect }` steps compile by (setCompiled). */
+  let chosen: Readonly<GfxEffects> = NO_EFFECTS;
+  const isCompiled = (s: RetailShaderStep): boolean => s.compile === 'always' || chosen[s.compile.effect] === true;
+  /** The compiled steps in splice order, rebuilt only by add, remove and setCompiled (updateScaffold runs per frame). */
+  let compiledCache: readonly RetailShaderStep[] | null = null;
+  const compiled = (): readonly RetailShaderStep[] => (compiledCache ??= steps.filter(isCompiled));
 
   const extension: RetailShaderExtension = (shader, kind) => {
     if (kind === 'sky') return;
@@ -196,23 +310,33 @@ export function createRetailShaderRegistry(): RetailShaderRegistry {
       }
       return;
     }
-    const mine = steps.filter((s) => s.kinds.includes(kind));
-    Object.assign(shader.uniforms, scaffold);
+    const mine = compiled().filter((s) => s.kinds.includes(kind));
+    const direct = reg.debugForceDirect || mine.some((s) => s.usesDirect === true);
+    shader.uniforms.dwRawLight = scaffold.dwRawLight;
+    shader.uniforms.dwCeiling = scaffold.dwCeiling;
+    if (direct) shader.uniforms.dwDirectOn = scaffold.dwDirectOn;
     for (const s of mine) Object.assign(shader.uniforms, s.uniforms);
     // Function replacers: step GLSL is inserted literally (a `$&` or `$1` in it is not a pattern).
     shader.vertexShader = vs
-      .replace(MAIN_ANCHOR, () => `${vertexPars(mine, kind)}${MAIN_ANCHOR}`)
-      .replace(VERTEX_FRONT_ANCHOR, () => `${VERTEX_FRONT_ANCHOR}${vertexBlock(mine, false)}`)
-      .replace(VERTEX_BACK_ANCHOR, () => `${VERTEX_BACK_ANCHOR}${vertexBlock(mine, true)}`);
+      .replace(MAIN_ANCHOR, () => `${vertexPars(mine, kind, direct)}${MAIN_ANCHOR}`)
+      .replace(VERTEX_FRONT_ANCHOR, () => `${VERTEX_FRONT_ANCHOR}${vertexBlock(mine, false, direct)}${vertexOnceBlock(mine)}`)
+      .replace(VERTEX_BACK_ANCHOR, () => `${VERTEX_BACK_ANCHOR}${vertexBlock(mine, true, direct)}`);
     shader.fragmentShader = fs
-      .replace(MAIN_ANCHOR, () => `${fragmentPars(mine, kind)}${MAIN_ANCHOR}`)
-      .replace(RETAIL_LIGHT_LINE, () => fragmentLight(mine));
+      .replace(MAIN_ANCHOR, () => `${fragmentPars(mine, kind, direct)}${MAIN_ANCHOR}`)
+      .replace(RETAIL_LIGHT_LINE, () => fragmentLight(mine, direct));
   };
 
   const reg: RetailShaderRegistry = {
     add(step) {
       if (!GFX_ID_PATTERN.test(step.id)) throw new Error(`shaderRegistry: bad step id '${step.id}'`);
       if (steps.some((s) => s.id === step.id)) throw new Error(`shaderRegistry: duplicate step id '${step.id}'`);
+      if (step.compile !== 'always' && !(typeof step.compile === 'object' && step.compile !== null && Object.hasOwn(NO_EFFECTS, step.compile.effect))) {
+        throw new Error(`shaderRegistry: step '${step.id}' compile must be 'always' or { effect } naming a GfxEffects key`);
+      }
+      if (step.needsDirect && !step.usesDirect) {
+        // needsDirect turns on a share this step never compiled: it would never apply. Say so at registration.
+        throw new Error(`shaderRegistry: step '${step.id}' has needsDirect without usesDirect`);
+      }
       const taken = new Set<string>(Object.keys(scaffold));
       for (const s of steps) for (const n of Object.keys(s.uniforms ?? {})) taken.add(n);
       for (const n of Object.keys(step.uniforms ?? {})) {
@@ -222,28 +346,40 @@ export function createRetailShaderRegistry(): RetailShaderRegistry {
       seq.set(step, registered++);
       steps.push(step);
       steps.sort((a, b) => a.order - b.order || seq.get(a)! - seq.get(b)!);
-      return () => { const i = steps.indexOf(step); if (i >= 0) steps.splice(i, 1); };
+      compiledCache = null;
+      return () => { const i = steps.indexOf(step); if (i >= 0) { steps.splice(i, 1); compiledCache = null; } };
     },
     get ids() { return steps.map((s) => s.id); },
-    cacheKey() { return steps.length ? `${SCAFFOLD_CACHE_KEY}:${steps.map((s) => s.id).join('.')}` : SCAFFOLD_CACHE_KEY; },
+    get compiledIds() { return compiled().map((s) => s.id); },
+    setCompiled(effects) { chosen = Object.freeze({ ...effects }); compiledCache = null; },
+    cacheKey() {
+      const ids = compiled().map((s) => s.id);
+      const base = ids.length ? `${SCAFFOLD_CACHE_KEY}:${ids.join('.')}` : SCAFFOLD_CACHE_KEY;
+      return reg.debugForceDirect ? `${base}|direct` : base;
+    },
     extension() { return extension; },
     updateScaffold(ctx) {
       let raw = reg.debugForceRawLight;
+      let direct = reg.debugForceDirect;
       let ceiling: number = SCAFFOLD_DEFAULTS.dwCeiling;
-      for (const s of steps) {
+      for (const s of compiled()) {
         if (s.needsRawLight?.(ctx)) raw = true;
+        if (s.needsDirect?.(ctx)) direct = true; // add() refuses needsDirect without usesDirect
         const c = s.lightCeiling?.(ctx);
         if (c !== undefined && c > ceiling) ceiling = c;
       }
-      scaffold.dwRawLight.value = raw ? 1 : 0;
+      scaffold.dwRawLight.value = raw || direct ? 1 : 0;
+      scaffold.dwDirectOn.value = direct ? 1 : 0;
       scaffold.dwCeiling.value = ceiling;
     },
     resetScaffold() {
       scaffold.dwRawLight.value = SCAFFOLD_DEFAULTS.dwRawLight;
       scaffold.dwCeiling.value = SCAFFOLD_DEFAULTS.dwCeiling;
+      scaffold.dwDirectOn.value = SCAFFOLD_DEFAULTS.dwDirectOn;
     },
     scaffold,
     debugForceRawLight: false,
+    debugForceDirect: false,
   };
   return reg;
 }

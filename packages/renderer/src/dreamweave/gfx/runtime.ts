@@ -18,6 +18,13 @@ export interface GfxRuntime {
    * NO_EFFECTS. A listener added during install hears the initial state. Returns the unsubscribe.
    */
   onEffects(fn: (e: Readonly<GfxEffects>, env: GfxWorldEnv) => void): () => void;
+  /**
+   * A named debug switch (`__ac.gfxDebug.set(name, on)`, debug pages and gfx-ab only), so a phase exposes its
+   * switches without editing install.ts. Throws on a bad or duplicate name. Returns the removal.
+   */
+  debugSwitch(name: string, fn: (on: boolean) => void): () => void;
+  /** A named debug report (`__ac.gfxDebug.info()[name]`). Throws on a bad or duplicate name. Returns the removal. */
+  debugInfo(name: string, fn: () => unknown): () => void;
 }
 
 export type GfxFeatureInstaller = (rt: GfxRuntime) => void;
@@ -57,5 +64,51 @@ export class GfxEffectsFanout {
       try { fn(this.last, env); } catch (err) { console.error('[gfx] effects listener failed', err); first ??= err; }
     }
     if (first !== null) throw first;
+  }
+}
+
+/** Debug switch and report names: a lower-case letter, then letters or digits (camelCase), at most 32. */
+export const GFX_DEBUG_NAME_PATTERN = /^[a-z][A-Za-z0-9]{0,31}$/;
+
+/** The named debug switches and reports behind `__ac.gfxDebug.set` / `.info` (install.ts owns one). */
+export class GfxDebugRegistry {
+  private readonly switches = new Map<string, (on: boolean) => void>();
+  private readonly infos = new Map<string, () => unknown>();
+
+  private static check(kind: string, name: string, taken: Map<string, unknown>): void {
+    if (!GFX_DEBUG_NAME_PATTERN.test(name)) throw new Error(`gfx debug: bad ${kind} name '${name}'`);
+    if (taken.has(name)) throw new Error(`gfx debug: duplicate ${kind} '${name}'`);
+  }
+
+  addSwitch(name: string, fn: (on: boolean) => void): () => void {
+    GfxDebugRegistry.check('switch', name, this.switches);
+    this.switches.set(name, fn);
+    return () => { if (this.switches.get(name) === fn) this.switches.delete(name); };
+  }
+
+  addInfo(name: string, fn: () => unknown): () => void {
+    GfxDebugRegistry.check('info', name, this.infos);
+    this.infos.set(name, fn);
+    return () => { if (this.infos.get(name) === fn) this.infos.delete(name); };
+  }
+
+  /** Registered switch names, sorted. */
+  get switchNames(): string[] { return [...this.switches.keys()].sort(); }
+
+  /** Apply a switch: true when `name` is registered (and was applied), false for an unknown name (never throws for one). */
+  set(name: string, on: boolean): boolean {
+    const fn = this.switches.get(name);
+    if (!fn) return false;
+    fn(on === true);
+    return true;
+  }
+
+  /** Every report by name; a throwing report reads as `{ error: message }`. */
+  info(): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const [name, fn] of this.infos) {
+      try { out[name] = fn(); } catch (err) { out[name] = { error: err instanceof Error ? err.message : String(err) }; }
+    }
+    return out;
   }
 }

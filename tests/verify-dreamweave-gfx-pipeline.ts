@@ -25,7 +25,7 @@ afterEach(() => { setRetailShaderExtension(null); setRenderAdaptConfig({ dynamic
 
 /** A controller fake that follows the contract's shed/restore stepping. */
 function fakeController(chosen: GfxPreset = 'classic', effects: GfxEffects = { ...NO_EFFECTS }): GfxController & { subs: number } {
-  let state: GfxState = { chosen, active: chosen, effects };
+  let state: GfxState = { chosen, active: chosen, effects, chosenEffects: effects };
   const subs = new Set<(s: GfxState) => void>();
   const set = (s: GfxState) => { state = s; for (const f of [...subs]) f(state); };
   const idx = (p: GfxPreset) => GFX_PRESET_ORDER.indexOf(p);
@@ -34,7 +34,7 @@ function fakeController(chosen: GfxPreset = 'classic', effects: GfxEffects = { .
     get: () => state,
     subscribe: (f) => { subs.add(f); return () => { subs.delete(f); }; },
     setPreset: (p) => set({ ...state, chosen: p, active: p }),
-    setEffects: (patch) => set({ ...state, effects: { ...state.effects, ...patch } }),
+    setEffects: (patch) => set({ ...state, effects: { ...state.effects, ...patch }, chosenEffects: { ...state.chosenEffects, ...patch } }),
     shed: () => {
       if (state.active === 'classic') return false;
       set({ ...state, active: GFX_PRESET_ORDER[idx(state.active) - 1] });
@@ -224,7 +224,7 @@ describe('Enhanced Graphics P0: the scene target always matches the drawing buff
   it('a resize reallocates at once; the previous size is a spare for REALLOC_DEBOUNCE_MS and comes back without a reallocation', () => {
     const disposes = countDisposes();
     let t = 0;
-    const p = new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(), state: () => ({ chosen: 'low', active: 'low', effects: NO_EFFECTS }), now: () => t });
+    const p = new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(), state: () => ({ chosen: 'low', active: 'low', effects: NO_EFFECTS, chosenEffects: NO_EFFECTS }), now: () => t });
     const r = fakeRenderer();
     const draw = () => r.render(new THREE.Scene(), new THREE.PerspectiveCamera());
     const targets = new Set<unknown>();
@@ -259,7 +259,7 @@ describe('Enhanced Graphics P0: scene target storage reproduces the canvas', () 
     p.renderFrame(asRenderer(r), () => { t = r.target; r.render(new THREE.Scene(), new THREE.PerspectiveCamera()); });
     return t! as THREE.WebGLRenderTarget;
   };
-  const pipeline = () => new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(), state: () => ({ chosen: 'low', active: 'low', effects: NO_EFFECTS }) });
+  const pipeline = () => new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(), state: () => ({ chosen: 'low', active: 'low', effects: NO_EFFECTS, chosenEffects: NO_EFFECTS }) });
 
   it('with no HDR pass the target is display-encoded RGBA8 with the canvas MSAA (Classic-exact on the GPU)', () => {
     const t = targetOf(pipeline(), fakeRenderer());
@@ -294,7 +294,7 @@ describe('Enhanced Graphics P0: scene target storage reproduces the canvas', () 
 describe('Enhanced Graphics P0: the frame restores renderer state whatever throws', () => {
   for (const where of ['pass', 'draw'] as const) {
     it(`a throwing ${where} leaves target, autoClear, toneMapping and info.autoReset as they were`, () => {
-      const p = new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(), state: () => ({ chosen: 'low', active: 'low', effects: NO_EFFECTS }) });
+      const p = new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(), state: () => ({ chosen: 'low', active: 'low', effects: NO_EFFECTS, chosenEffects: NO_EFFECTS }) });
       p.addPass({
         id: 'boom', order: 0, enabled: () => true,
         render: (ctx) => { ctx.renderer.autoClear = false; ctx.renderer.toneMapping = THREE.NoToneMapping; throw new Error('boom'); },
@@ -317,7 +317,7 @@ describe('Enhanced Graphics P0: the frame restores renderer state whatever throw
 });
 
 describe('Enhanced Graphics Wave B: one MSAA depth resolve per frame', () => {
-  const pipe = () => new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(), state: () => ({ chosen: 'low', active: 'low', effects: NO_EFFECTS }) });
+  const pipe = () => new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(), state: () => ({ chosen: 'low', active: 'low', effects: NO_EFFECTS, chosenEffects: NO_EFFECTS }) });
   /** Each render's target and its resolve flags at that moment, and whether autoClear was on. */
   function record(r: FakeRenderer) {
     const seen: Array<{ what: string; depth: boolean; stencil: boolean; autoClear: boolean }> = [];
@@ -372,7 +372,7 @@ describe('Enhanced Graphics Wave B: one MSAA depth resolve per frame', () => {
 
 describe('Enhanced Graphics P0: telemetry keeps the world draw', () => {
   it('renderer.info.render reports the world draw, not the composite; the post draws are counted apart', () => {
-    const p = new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(), state: () => ({ chosen: 'low', active: 'low', effects: NO_EFFECTS }) });
+    const p = new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(), state: () => ({ chosen: 'low', active: 'low', effects: NO_EFFECTS, chosenEffects: NO_EFFECTS }) });
     const r = fakeRenderer();
     p.renderFrame(asRenderer(r), () => r.render(new THREE.Scene(), new THREE.PerspectiveCamera()));
     expect(r.info.render.calls).toBe(120);
@@ -382,7 +382,7 @@ describe('Enhanced Graphics P0: telemetry keeps the world draw', () => {
   });
 
   it('the composite is an exact texel copy at the fragment\'s own pixel (GLSL3 texelFetch), never a filtered sample', () => {
-    const p = new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(), state: () => ({ chosen: 'low', active: 'low', effects: NO_EFFECTS }) });
+    const p = new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => new THREE.PerspectiveCamera(), state: () => ({ chosen: 'low', active: 'low', effects: NO_EFFECTS, chosenEffects: NO_EFFECTS }) });
     const r = fakeRenderer();
     const drawn: THREE.Object3D[] = [];
     const render = r.render.bind(r);

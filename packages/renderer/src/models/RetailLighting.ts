@@ -550,54 +550,21 @@ export const GLSL_POINT_GUARD = `#if ( NUM_POINT_LIGHTS > 0 ) && ${GLSL_IN_CELL}
 const glslFloat = (v: number): string => (Number.isInteger(v) ? `${v}.0` : `${v}`);
 
 /**
- * Vertex-stage declarations: the light uniforms under three.js's own names
- * and member layout (WebGLLights uploads by name — `ambientLightColor`,
- * `directionalLights[i].direction/color`, `pointLights[i].position/color/
- * distance/decay`, all in VIEW space), the ambient scale and the varying.
- * `NUM_DIR_LIGHTS` / `NUM_POINT_LIGHTS` are replaced by WebGLProgram in both
- * stages (replaceLightNums), and `#pragma unroll_loop` is expanded there too.
+ * DreamWeave (Enhanced Graphics Wave C): the retail point-light struct (three's member layout) and the
+ * retail per-light term `acPointLight( light, p, n )`, exported so a per-pixel step can evaluate exactly
+ * the vertex stage's term (gfx-wave-c-plan.md 3.2, option P-b). GLSL_VERTEX_PARS interpolates both pieces,
+ * so its text is byte-identical to before the split. The term reads AC_ENVCELL and AC_POINT_1999; a
+ * fragment-stage user must check those defines reach its stage (patchLambertFragment prepends the kind's
+ * define, not the point rule's).
  */
-const GLSL_VERTEX_PARS = `uniform float acAmbientScale;
-varying vec3 ${LIGHT_VARYING};
-#if ${GLSL_BACK_LIGHT}
-	#define AC_BACK_LIGHT
-	varying vec3 ${LIGHT_VARYING_BACK};
-#endif
-#ifdef ${SKY_DEFINE}
-	uniform float ${SKY_DIFFUSE_UNIFORM};
-	#define AC_SUN_DIFFUSE ${SKY_DIFFUSE_UNIFORM}
-#else
-	#define AC_SUN_DIFFUSE 1.0
-#endif
-uniform vec3 ambientLightColor;
-#if NUM_DIR_LIGHTS > 0
-	struct DirectionalLight {
-		vec3 direction;
-		vec3 color;
-	};
-	uniform DirectionalLight directionalLights[ NUM_DIR_LIGHTS ];
-#endif
-#if NUM_POINT_LIGHTS > 0
-	struct PointLight {
+export const GLSL_POINT_LIGHT_STRUCT = `	struct PointLight {
 		vec3 position;
 		vec3 color;
 		float distance;
 		float decay;
 	};
-	uniform PointLight pointLights[ NUM_POINT_LIGHTS ];
-	#ifdef ${CELLOBJECT_DEFINE}
-	// Render::minimize_object_lighting @ 0054d480: a point light reaches a part only when
-	// |light − centre|² − ( falloff + radius )² < F_EPSILON, centre/radius = the part's
-	// drawing sphere (viewconeCheck: local_object_radius = object_scale · radius).
-	uniform vec4 ${PART_SPHERE_UNIFORM};
-	bool acPartLit( const in PointLight light, const in vec3 c, const in float r ) {
-		if ( r < 0.0 ) return true;
-		float falloff = light.distance / ${glslFloat(RETAIL_LIGHT_RANGE_ADJUST)};
-		vec3 dc = light.position - c;
-		return dot( dc, dc ) - ( falloff + r ) * ( falloff + r ) < ${glslFloat(RETAIL_F_EPSILON)};
-	}
-	#endif
-	vec3 acPointLight( const in PointLight light, const in vec3 p, const in vec3 n ) {
+`;
+export const GLSL_AC_POINT_LIGHT_FN = `	vec3 acPointLight( const in PointLight light, const in vec3 p, const in vec3 n ) {
 		vec3 lv = light.position - p;
 		float d = max( length( lv ), 1e-4 );
 		// D3DLIGHT9.Range / calc_point_light: nothing beyond the range — a hard cutoff.
@@ -627,7 +594,53 @@ uniform vec3 ambientLightColor;
 		return light.color * saturate( dot( n, lv ) / d ) / d;
 		#endif
 	}
+`;
+/** The struct then the term: what a fragment stage pastes (inside its own `NUM_POINT_LIGHTS > 0` guard). */
+export const GLSL_RETAIL_POINT_LIGHT = GLSL_POINT_LIGHT_STRUCT + GLSL_AC_POINT_LIGHT_FN;
+
+/**
+ * Vertex-stage declarations: the light uniforms under three.js's own names
+ * and member layout (WebGLLights uploads by name — `ambientLightColor`,
+ * `directionalLights[i].direction/color`, `pointLights[i].position/color/
+ * distance/decay`, all in VIEW space), the ambient scale and the varying.
+ * `NUM_DIR_LIGHTS` / `NUM_POINT_LIGHTS` are replaced by WebGLProgram in both
+ * stages (replaceLightNums), and `#pragma unroll_loop` is expanded there too.
+ */
+const GLSL_VERTEX_PARS = `uniform float acAmbientScale;
+varying vec3 ${LIGHT_VARYING};
+#if ${GLSL_BACK_LIGHT}
+	#define AC_BACK_LIGHT
+	varying vec3 ${LIGHT_VARYING_BACK};
 #endif
+#ifdef ${SKY_DEFINE}
+	uniform float ${SKY_DIFFUSE_UNIFORM};
+	#define AC_SUN_DIFFUSE ${SKY_DIFFUSE_UNIFORM}
+#else
+	#define AC_SUN_DIFFUSE 1.0
+#endif
+uniform vec3 ambientLightColor;
+#if NUM_DIR_LIGHTS > 0
+	struct DirectionalLight {
+		vec3 direction;
+		vec3 color;
+	};
+	uniform DirectionalLight directionalLights[ NUM_DIR_LIGHTS ];
+#endif
+#if NUM_POINT_LIGHTS > 0
+${GLSL_POINT_LIGHT_STRUCT}	uniform PointLight pointLights[ NUM_POINT_LIGHTS ];
+	#ifdef ${CELLOBJECT_DEFINE}
+	// Render::minimize_object_lighting @ 0054d480: a point light reaches a part only when
+	// |light − centre|² − ( falloff + radius )² < F_EPSILON, centre/radius = the part's
+	// drawing sphere (viewconeCheck: local_object_radius = object_scale · radius).
+	uniform vec4 ${PART_SPHERE_UNIFORM};
+	bool acPartLit( const in PointLight light, const in vec3 c, const in float r ) {
+		if ( r < 0.0 ) return true;
+		float falloff = light.distance / ${glslFloat(RETAIL_LIGHT_RANGE_ADJUST)};
+		vec3 dc = light.position - c;
+		return dot( dc, dc ) - ( falloff + r ) * ( falloff + r ) < ${glslFloat(RETAIL_F_EPSILON)};
+	}
+	#endif
+${GLSL_AC_POINT_LIGHT_FN}#endif
 `;
 
 /** The per-vertex sum, inserted after project_vertex (mvPosition + transformedNormal exist). */

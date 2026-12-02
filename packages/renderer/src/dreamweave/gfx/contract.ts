@@ -49,6 +49,12 @@ export interface GfxState {
   active: GfxPreset;
   /** Effects in force for `active`, after per-effect overrides. All false when active is 'classic'. */
   effects: Readonly<GfxEffects>;
+  /**
+   * Effects of the CHOSEN preset, after per-effect overrides (NO_EFFECTS when chosen is 'classic'). A shed
+   * leaves them as they are. Wave C's shader steps compile by these (`compile: { effect }`), so a shed never
+   * recompiles a program.
+   */
+  chosenEffects: Readonly<GfxEffects>;
 }
 
 /** Implemented by GfxSettings; consumed by the pipeline, the frame-time controller and tools. */

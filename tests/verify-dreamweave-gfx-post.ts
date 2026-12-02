@@ -29,11 +29,11 @@ const env = (sealed: boolean): GfxWorldEnv => ({ ...NULL_ENV, sealedInterior: ()
 /** Install Phase 2 into a real pipeline through a minimal runtime. */
 function installed() {
   const pipeline = new GfxPipeline({
-    scene: () => new THREE.Scene(), camera: () => camera, state: () => ({ chosen: 'medium', active: 'medium', effects }),
+    scene: () => new THREE.Scene(), camera: () => camera, state: () => ({ chosen: 'medium', active: 'medium', effects, chosenEffects: effects }),
     env: () => curEnv,
   });
   const rt: GfxRuntime = {
-    pipeline, shader: { add: () => () => {} }, env: () => curEnv, onEffects: () => () => {},
+    pipeline, shader: { add: () => () => {} }, env: () => curEnv, onEffects: () => () => {}, debugSwitch: () => () => {}, debugInfo: () => () => {},
   };
   installPost(rt);
   return pipeline;
@@ -158,7 +158,7 @@ describe('Phase 2: AO targets (half resolution, resize, dispose)', () => {
     curEnv = NULL_ENV;
     camera = new THREE.PerspectiveCamera(60, 800 / 600, 0.1, 400);
     const r = fakeRenderer();
-    const pipeline = new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => camera, state: () => ({ chosen: 'medium', active: 'medium', effects }), env: () => curEnv });
+    const pipeline = new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => camera, state: () => ({ chosen: 'medium', active: 'medium', effects, chosenEffects: effects }), env: () => curEnv });
     pipeline.renderFrame(r.asRenderer(), () => {});
     const ao = createAoPass();
     expect(ao.targets).toBeNull();
@@ -196,7 +196,7 @@ describe('Phase 2: AO targets (half resolution, resize, dispose)', () => {
     camera = new THREE.PerspectiveCamera(60, 800 / 600, 0.1, 400);
     const r = fakeRenderer();
     const ao = createAoPass(), bloom = createBloomPass();
-    const pipeline = new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => camera, state: () => ({ chosen: 'medium', active: 'medium', effects }), env: () => curEnv });
+    const pipeline = new GfxPipeline({ scene: () => new THREE.Scene(), camera: () => camera, state: () => ({ chosen: 'medium', active: 'medium', effects, chosenEffects: effects }), env: () => curEnv });
     pipeline.addPass(ao);
     pipeline.addPass(bloom);
     curEnv = NULL_ENV;
@@ -477,7 +477,7 @@ describe('Phase 2: gfx-ab expectation rows', () => {
   });
 
   it('bloom differs at midnight and is identical in the dungeon', () => {
-    expect(find('holtburg-midnight', 'fx:bloom')[0]).toMatchObject({ expect: 'differs', minPctOver: 0.001 });
+    expect(find('holtburg-midnight', 'fx:bloom')[0]).toMatchObject({ expect: 'any' });
     expect(find('dungeon', 'fx:bloom')[0]).toMatchObject({ expect: 'identical' });
     expect(find('holtburg-noon', 'fx:bloom')).toEqual([]); // not claimed: daylight bloom is the GPU's call
   });

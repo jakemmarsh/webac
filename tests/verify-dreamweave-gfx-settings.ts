@@ -31,7 +31,7 @@ const stored = (s: MemStorage) => JSON.parse(s.getItem(GFX_STORAGE_KEY)!);
 describe('presets', () => {
   it('default to classic with no effects', () => {
     const c = createGfxSettings({ storage: new MemStorage() });
-    expect(c.get()).toEqual({ chosen: 'classic', active: 'classic', effects: NO_EFFECTS });
+    expect(c.get()).toEqual({ chosen: 'classic', active: 'classic', effects: NO_EFFECTS, chosenEffects: NO_EFFECTS });
   });
   it('turn on the documented effect sets', () => {
     const c = createGfxSettings({ storage: new MemStorage() });
@@ -172,7 +172,7 @@ describe('persistence', () => {
   ])('falls back to classic on garbage: %s', (_n, raw) => {
     const s = new MemStorage();
     s.m.set(GFX_STORAGE_KEY, raw);
-    expect(createGfxSettings({ storage: s, url: GFX_URL }).get()).toEqual({ chosen: 'classic', active: 'classic', effects: NO_EFFECTS });
+    expect(createGfxSettings({ storage: s, url: GFX_URL }).get()).toEqual({ chosen: 'classic', active: 'classic', effects: NO_EFFECTS, chosenEffects: NO_EFFECTS });
   });
   it('works with storage that throws on read and write, and with none', () => {
     for (const storage of [new ThrowingStorage(), null]) {
@@ -203,7 +203,7 @@ describe('software renderer pin', () => {
     const s = new MemStorage();
     s.m.set(GFX_STORAGE_KEY, JSON.stringify({ chosen: 'high', overrides: {} }));
     const c = createGfxSettings({ storage: s, url: GFX_URL, isSoftware: () => true });
-    expect(c.get()).toEqual({ chosen: 'classic', active: 'classic', effects: NO_EFFECTS });
+    expect(c.get()).toEqual({ chosen: 'classic', active: 'classic', effects: NO_EFFECTS, chosenEffects: NO_EFFECTS });
     const seen: GfxState[] = [];
     c.subscribe((x) => seen.push(x));
     c.setPreset('high'); c.setEffects({ ao: true });
@@ -307,5 +307,47 @@ describe('Options row', () => {
     expect(calls[1].options).toBeUndefined();
     expect(calls[1].pick).toBeUndefined();
     expect(box.querySelector('.dw-gfx-disabled-reason')!.textContent).toBe(GFX_SOFTWARE_REASON);
+  });
+});
+
+describe('chosenEffects (Wave C: what compiles)', () => {
+  it('is the chosen preset plus overrides; NO_EFFECTS at Classic; a shed leaves it while effects drop', () => {
+    const c = createGfxSettings({ storage: new MemStorage() });
+    expect(c.get().chosenEffects).toEqual(NO_EFFECTS);
+    c.setEffects({ shadows: true }, { persist: false });
+    expect(c.get().chosenEffects).toEqual(NO_EFFECTS); // Classic compiles nothing, overrides or not
+    c.setPreset('high', { persist: false });
+    expect(on(c.get().chosenEffects)).toEqual(on(presetEffects('high')));
+    c.setEffects({ smoothing: false }, { persist: false });
+    expect(on(c.get().chosenEffects)).toEqual(['aniso', 'ao', 'bloom', 'grade', 'hemi', 'lights', 'shadows']);
+    expect(c.shed()).toBe(true);
+    expect(c.get().active).toBe('medium');
+    expect(on(c.get().effects)).toEqual(['aniso', 'ao', 'bloom', 'grade', 'hemi', 'lights', 'shadows']); // override still applies on top
+    c.shed();
+    expect(on(c.get().effects)).toEqual(['aniso', 'grade', 'hemi', 'shadows']);
+    expect(on(c.get().chosenEffects)).toEqual(['aniso', 'ao', 'bloom', 'grade', 'hemi', 'lights', 'shadows']);
+    expect(Object.isFrozen(c.get().chosenEffects)).toBe(true);
+  });
+
+  it('is part of the change key: an override that changes only chosenEffects (while shed) still notifies', () => {
+    const c = createGfxSettings({ storage: new MemStorage() });
+    c.setPreset('high', { persist: false });
+    c.setEffects({ shadows: false }, { persist: false });
+    c.shed(); // medium: effects lack shadows either way
+    const seen: GfxState[] = [];
+    c.subscribe((x) => seen.push(x));
+    c.setEffects({ smoothing: false }, { persist: false });
+    // effects do not change (medium has no smoothing), chosenEffects does
+    expect(seen).toHaveLength(1);
+    expect(seen[0].effects.smoothing).toBe(false);
+    expect(seen[0].chosenEffects.smoothing).toBe(false);
+    c.setEffects({ smoothing: false }, { persist: false }); // nothing changed
+    expect(seen).toHaveLength(1);
+  });
+
+  it('pinned to software: NO_EFFECTS', () => {
+    const c = createGfxSettings({ storage: new MemStorage(), isSoftware: () => true });
+    c.setPreset('high');
+    expect(c.get().chosenEffects).toEqual(NO_EFFECTS);
   });
 });

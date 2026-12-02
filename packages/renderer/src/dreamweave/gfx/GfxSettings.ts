@@ -88,11 +88,15 @@ export function createGfxSettings(deps: GfxSettingsDeps = {}): GfxController {
   const listeners = new Set<(s: GfxState) => void>();
 
   const snapshot = (): GfxState => {
-    if (pinned()) return { chosen: 'classic', active: 'classic', effects: NO_EFFECTS };
+    if (pinned()) return { chosen: 'classic', active: 'classic', effects: NO_EFFECTS, chosenEffects: NO_EFFECTS };
     const effects: GfxEffects = active === 'classic' ? { ...NO_EFFECTS } : { ...presetEffects(active), ...overrides };
-    return { chosen, active, effects: Object.freeze(effects) };
+    const chosenEffects: GfxEffects = chosen === 'classic' ? { ...NO_EFFECTS } : { ...presetEffects(chosen), ...overrides };
+    return { chosen, active, effects: Object.freeze(effects), chosenEffects: Object.freeze(chosenEffects) };
   };
-  const keyOf = (s: GfxState): string => `${s.chosen}|${s.active}|${EFFECT_KEYS.map((k) => (s.effects[k] ? 1 : 0)).join('')}`;
+  const bits = (e: Readonly<GfxEffects>): string => EFFECT_KEYS.map((k) => (e[k] ? 1 : 0)).join('');
+  // chosenEffects is part of the key: an override changed while shed leaves `effects` alone but changes
+  // what compiles, so it must still notify.
+  const keyOf = (s: GfxState): string => `${s.chosen}|${s.active}|${bits(s.effects)}|${bits(s.chosenEffects)}`;
 
   const persist = (): void => {
     try { storage?.setItem(GFX_STORAGE_KEY, JSON.stringify({ chosen: savedChosen, overrides: savedOverrides })); } catch { /* storage blocked: this page only */ }

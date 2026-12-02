@@ -555,12 +555,12 @@ describe('Phase 3: the per-frame light set (LightsFrame)', () => {
 
 function fakeController(chosen: GfxPreset): GfxController & { set(p: GfxPreset): void } {
   const subs = new Set<(s: GfxState) => void>();
-  let state: GfxState = { chosen, active: chosen, effects: presetEffects(chosen) };
+  let state: GfxState = { chosen, active: chosen, effects: presetEffects(chosen), chosenEffects: presetEffects(chosen) };
   return {
     get: () => state,
     subscribe: (fn) => { subs.add(fn); return () => subs.delete(fn); },
     setPreset: () => {}, setEffects: () => {}, shed: () => false, restore: () => false,
-    set(p) { state = { chosen: p, active: p, effects: presetEffects(p) }; for (const fn of subs) fn(state); },
+    set(p) { state = { chosen: p, active: p, effects: presetEffects(p), chosenEffects: presetEffects(p) }; for (const fn of subs) fn(state); },
   };
 }
 
