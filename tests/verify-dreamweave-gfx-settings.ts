@@ -297,11 +297,19 @@ describe('Options row', () => {
     };
     const c = createGfxSettings({ storage: new MemStorage() });
     const box = doc.createElement('div');
-    expect(addGfxOptionsRow(host, box, c, { url: URL_ON, software: false })).toBe(true);
+    const scheduled: Array<() => void> = [];
+    const schedule = Object.assign((change: () => void, done?: () => void) => { scheduled.push(() => { change(); done?.(); }); }, { pending: false });
+    expect(addGfxOptionsRow(host, box, c, { url: URL_ON, software: false, schedule })).toBe(true);
     expect(calls).toHaveLength(1);
     calls[0].pick!('High');
+    expect(c.get().chosen).toBe('classic'); // waits behind the indicator
+    expect(scheduled).toHaveLength(1);
+    scheduled[0]();
     expect(c.get().chosen).toBe('high');
     expect(repaints).toBe(1);
+    calls[0].pick!('High'); // the current preset: nothing scheduled, a plain repaint
+    expect(scheduled).toHaveLength(1);
+    expect(repaints).toBe(2);
     expect(box.querySelector('.dw-gfx-disabled-reason')).toBeNull();
     addGfxOptionsRow(host, box, c, { url: URL_ON, software: true });
     expect(calls[1].options).toBeUndefined();

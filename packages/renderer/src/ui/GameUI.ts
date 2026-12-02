@@ -30450,7 +30450,7 @@ export class GameUI {
         }, 'adaptiveDegradeBias');
       // DreamWeave Enhanced Graphics: not a retail row (dreamweave/gfx/gfxOptionsRow.ts).
       if (isDreamWeave() && this.gfxController) {
-        addGfxOptionsRow({ addDropdownRow: (c, l, cur, o, f) => this.addDropdownRow(c, l, cur, o, f), rerender: () => this.renderOptionsPanel() },
+        addGfxOptionsRow({ addDropdownRow: (c, l, cur, o, f) => this.addDropdownRow(c, l, cur, o, f), rerender: () => { if (this.optionsPanelVisible) this.renderOptionsPanel(); } },
           content, this.gfxController, { url: typeof location === 'undefined' ? null : location.href, software: this.gfxSoftware() });
       }
       // CORE.17.h.g — the retail page continues below Adaptive Degrade Bias
