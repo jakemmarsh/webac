@@ -133,6 +133,24 @@ describe('VISUAL.40 / CORE.1 — Slots gem + burden strip (behavioural)', () => 
     expect(H.ui.inventorySlotsView).toBe(false);
   });
 
+  it('the row sits under the Feet and Weapon slots it overlaps, and above the drag band by DOM order', () => {
+    H.ui.inventorySlotsView = true;
+    H.ui.renderInventoryPanel();
+    const toggle = slotsToggle();
+    // The 120px row spans x 42..162, y 190..204; Feet (120,172) and Weapon (156,172) are 32x32.
+    const kids = [...paperdoll().children] as HTMLElement[];
+    for (const name of ['Feet', 'Weapon']) {
+      const slot = kids.find((d) => d.dataset.equipSlot === name)!;
+      expect(slot, name).toBeTruthy();
+      expect(slot.style.top, name).toBe('172px');
+      expect(Number(toggle.style.zIndex), name).toBeLessThan(Number(slot.style.zIndex));
+    }
+    expect(toggle.style.pointerEvents).toBe('auto');
+    // Equal-z siblings stack by DOM order: the row must come after every z1 sibling.
+    const idx = kids.indexOf(toggle);
+    for (const k of kids) if (k !== toggle && Number(k.style.zIndex) === Number(toggle.style.zIndex)) expect(kids.indexOf(k)).toBeLessThan(idx);
+  });
+
   it('CORE.1 — the paperdoll no longer carries a burden readout', () => {
     expect(paperdoll().textContent).not.toContain('Burden');
     expect(strip().textContent).toContain('Burden');

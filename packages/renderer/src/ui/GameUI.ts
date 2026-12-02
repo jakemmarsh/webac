@@ -22910,7 +22910,12 @@ export class GameUI {
     slotsToggle.dataset.elementId = '0x100005be';
     Object.assign(slotsToggle.style, {
       position: 'absolute', left: '42px', top: '190px', width: '120px', height: '14px',
-      cursor: 'pointer', pointerEvents: 'auto', zIndex: '3',
+      // zIndex 1, under the equip slots (2): the row's 120px box runs under
+      // the Feet (120,172) and Weapon (156,172) slots, so a click on the
+      // lower part of either selects the item instead of flipping the view.
+      // It still beats the z1 drag band only because it is appended after
+      // it in paperdollEl - keep it appended last.
+      cursor: 'pointer', pointerEvents: 'auto', zIndex: '1',
     });
     // CORE.17.k.b.b.a.g.a — the gem's p73 help string through the tooltip
     // machine as its own root 0x10000397 (p71), not a native title box.
