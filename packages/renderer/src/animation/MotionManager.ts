@@ -105,6 +105,14 @@ export class MotionManager {
    * dropped as before. Whole DATs never miss: never set there.
    */
   private held: { waited: number } | null = null;
+  /**
+   * Whether the node on the player moves the body by its root pos-frames, asked per node with the
+   * MotionData it came from (null: every node does, as retail). DreamWeave installs one on the
+   * player's sequence (dreamweave/world/actionRootMotion.ts).
+   */
+  rootMotionFilter: ((table: MotionTable, data: MotionData) => boolean) | null = null;
+  /** The MotionData of the node on the player (rootMotionFilter's input). */
+  private playerNodeData: MotionData | null = null;
 
   constructor(portalDb: DatDatabase) {
     this.portalDb = portalDb;
@@ -737,11 +745,13 @@ export class MotionManager {
   update(deltaTime: number, motion?: SequenceMotion): void {
     if (this.held) {
       // The pose / cycle on the player carries on while the held node's file is fetched.
+      this.syncRootPosFrames();
       this.player.update(deltaTime, motion);
       this.held.waited += deltaTime;
       if (this.held.waited >= ACTION_ANIMATION_HOLD_MAX_S) this.giveUpHeld();
       return;
     }
+    this.syncRootPosFrames();
     this.player.update(deltaTime, motion);
     // CSequence::update_internal carries a finished node's overshoot into
     // the node that follows it (advance_to_next_animation, then recurse).
@@ -751,10 +761,17 @@ export class MotionManager {
       this.advanceFinishedNode();
       if (this.held || !this.player.isPlaying) return;
       // advance_to_next_animation: the node it arrives on moves the body by its starting frame.
+      this.syncRootPosFrames();
       if (motion) this.player.enterNode(motion);
       if (!(leftover > 0)) return;
       this.player.update(leftover, motion);
     }
+  }
+
+  /** Tell the player whether the node on it moves the body by its pos-frames (rootMotionFilter). */
+  private syncRootPosFrames(): void {
+    const filter = this.rootMotionFilter, table = this.motionTable, data = this.playerNodeData;
+    this.player.rootPosFrames = !filter || !table || !data || filter(table, data);
   }
 
   /**
@@ -896,6 +913,7 @@ export class MotionManager {
     if (low > high) high = low;
 
     this.player.play(anim, low, high, absFramerate, speed * direction, looping, onComplete);
+    this.playerNodeData = seq.data;
     return true;
   }
 

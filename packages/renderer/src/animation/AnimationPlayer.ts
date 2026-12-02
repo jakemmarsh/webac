@@ -134,6 +134,12 @@ export class AnimationPlayer {
   private steps = 0;
   /** Counts play() calls: a new node restarts the step interval (MOVE.chunked-motion-judder). */
   private epoch = 0;
+  /**
+   * Whether a stepped-over frame combines its root pos-frame into the offset (retail: always).
+   * MotionManager sets it per node when a root-motion filter is installed (DreamWeave:
+   * dreamweave/world/actionRootMotion.ts). The sequence velocity is applied either way.
+   */
+  rootPosFrames = true;
 
   /** Changes each time a node is put on the player (play), restarting the step interval. */
   get nodeEpoch(): number {
@@ -384,7 +390,7 @@ export class AnimationPlayer {
    */
   private stepMotion(motion: SequenceMotion, frameIndex: number, rate: number, time: number, backward: boolean): void {
     this.steps++;
-    const pos = this.animation?.posFrames[frameIndex];
+    const pos = this.rootPosFrames ? this.animation?.posFrames[frameIndex] : undefined;
     if (pos) {
       if (backward) subtractFrame(motion.frame, pos);
       else combineFrame(motion.frame, pos);

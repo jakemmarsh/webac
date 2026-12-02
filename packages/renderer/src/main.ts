@@ -151,6 +151,7 @@ import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistr
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
+import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
 import { HANDOFF_COPY, frontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor } from './dreamweave/frontdoor/handoff.js';
 import { returnFilesReady, returnHideBanner, returnLauncherShown, returnLoginAccepted, returnLoginFailed, returnPrefillAccount, returnRefreshBanner, returnTakeAutoLogin } from './dreamweave/return/wiring.js';
 import { AgentApi, agentApiEnabled, agentStopMovingNeeded, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
@@ -10006,6 +10007,8 @@ async function main() {
       loadScript: loadPhysicsScript,
       play: (script, anchor) => physicsScriptPlayer.play(script, anchor),
     };
+    // DreamWeave: a remote player's attack and cast nodes do not move it either (dreamweave/world/actionRootMotion.ts).
+    wireActionRootMotion(isDreamWeave(), { objects: serverObjectManager });
     serverObjectManager.onObjectCreated = (obj) => {
       // Mag-Tools' corpse and player trackers.
       magTools?.objectSeen(obj.guid);
@@ -20183,6 +20186,8 @@ async function main() {
                     // itself (below): the sequence still plays, its offset is
                     // not applied.
                     const sequenced = playerAnimated;
+                    // DreamWeave: attack and cast nodes do not move the body (owner ruling 2026-12-01).
+                    wireActionRootMotion(isDreamWeave(), { localPlayer: sequenced.motionManager });
                     cameraController.sequenceStep = (dt, st) => {
                       const step = localSequenceStep(sequenced, dt, st, playerModel?.scale.z ?? 1);
                       return step && playerMoveToDrive ? { x: 0, y: 0 } : step;

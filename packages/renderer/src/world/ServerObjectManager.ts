@@ -1070,6 +1070,9 @@ export class ServerObjectManager {
    */
   onObjectCreated: ((obj: ServerObject) => void) | null = null;
 
+  /** An object's sequence was built (tryInitAnimation): the edition may configure it (DreamWeave: dreamweave/world/actionRootMotion.ts). */
+  onAnimatedObjectReady: ((obj: ServerObject, mm: MotionManager) => void) | null = null;
+
   /**
    * Optional callback invoked just before a ServerObject's mesh is removed
    * from the scene and disposed (deleteObject/forceDelete). Mirrors
@@ -3562,6 +3565,7 @@ export class ServerObjectManager {
       const ok = animated.initFromMotionTable(motionTableId);
       if (ok) {
         this.animatedObjects.set(obj.guid, animated);
+        this.onAnimatedObjectReady?.(obj, animated.motionManager);
         // CSequence::execute_hooks → CAnimHook::Execute on this object; the
         // group is read at fire time (an appearance rebuild rebinds it).
         const guid = obj.guid;
