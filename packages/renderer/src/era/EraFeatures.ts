@@ -329,7 +329,7 @@ export interface EraClientRules {
   appraisalText: 'eor' | 'ac1999';
   /**
    * How the character panel's selection line shows a stat (REVERT.ac1999-forked-panels).
-   * End of retail's gmStatManagementUI footer title, "Strength 80+" with the value green
+   * End of retail's gmStatManagementUI footer title, "Strength: 80 (+15)" with the delta green
    * (DisplaySelectionFooter_Attribute @ 0049d280), or the 1999 client.exe's InfoBox::SetBase
    * @ 0x00544a70 wording in the same shared footer: "Strength 80 (+15)", the enchantments'
    * " (+n)" green / " (-n)" red, the vitae " (-n)" cyan, " (+0)" when they cancel, a vital

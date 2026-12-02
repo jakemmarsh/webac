@@ -322,6 +322,11 @@ export class PlayerState {
     return this.vitals.getMaxValue(id, this.attributes, false, false);
   }
 
+  /** A vital's enchanted maximum without the vitae penalty: what its row colour and footer buff measure. */
+  getVitalMaxNoVitae(id: VitalId): number {
+    return this.vitals.getMaxValue(id, this.attributes, true, false);
+  }
+
   /** ACE CreatureSkill.Current — enchantments, vitae, augmentations (CreatureSkill.cs:154-195). */
   getSkillCurrent(id: number, skillTable: Map<number, SkillBase>): number {
     return getSkillCurrent(this.skills, id, skillTable, this.attributes, this.enchantments, this.statMods);

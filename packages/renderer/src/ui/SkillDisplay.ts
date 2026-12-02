@@ -44,6 +44,22 @@ export function skillFooterTitleRuns(name: string, current: number, raw: number,
 }
 
 /**
+ * BUG.dw-stat-footer-title - a vital's end-of-retail footer title, the trained-skill shape over the
+ * vital's maximum: "Health: 262" in colour 0, the vitae loss " (-n)" in colour 3, then the buffs'
+ * part " (+n)" green / " (-n)" red. Takes the exact maxima (enchanted, enchanted without vitae,
+ * unenchanted without vitae) because a vital's vitae is rounded into the buffed total, not truncated
+ * from the base the way skillVitaeModifier models a skill's.
+ */
+export function vitalFooterTitleRuns(name: string, max: number, maxNoVitae: number, baseMax: number): TextRun[] {
+  const runs: TextRun[] = [{ text: `${name}: ${max}`, colorIndex: 0 }];
+  const vitaeLoss = max - maxNoVitae;
+  if (vitaeLoss < 0) runs.push({ text: ` (${vitaeLoss})`, colorIndex: 3 });
+  const delta = maxNoVitae - baseMax;
+  if (delta !== 0) runs.push({ text: ` (${delta > 0 ? '+' : ''}${delta})`, colorIndex: delta > 0 ? 1 : 2 });
+  return runs;
+}
+
+/**
  * A stat as the 1999 client's InfoBox::SetBase reads it (REVERT.ac1999-forked-panels:
  * the 1999 wording in the shared footer; eraClientRules().statLineText 'ac1999').
  */

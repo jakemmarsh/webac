@@ -58,7 +58,7 @@ import { CREATURE_EXAMINE_ELEMENTS, STAT_VALUE_COLORS, MISC_INFO_COLORS, type Cr
 import { wheelScrollPixels } from './wheelScroll.js';
 import { pageStorage } from '../utils/pageStorage.js';
 import { COMBAT_WINDOW, combatWindowPlacement, combatBarPageVisible } from './CombatWindow.js';
-import { skillFooterTitleRuns, skillRowTone, statLineRuns1999, skillPanelCensusIds, FOOTER_TITLE_COLORS, argbToCss, type TextRun } from './SkillDisplay.js';
+import { skillFooterTitleRuns, vitalFooterTitleRuns, skillRowTone, statLineRuns1999, skillPanelCensusIds, FOOTER_TITLE_COLORS, argbToCss, type TextRun } from './SkillDisplay.js';
 import { AutomationPanel, hudStripText, type AutomationKit, type RoutineEditor } from './automation/AutomationPanel.js';
 import { VTankWindow, type VTankKit, type VTankSource } from './automation/VTankWindow.js';
 import { attachVTankFileDrop, guardPageFileDrops, pickVTankFiles } from './automation/vtankFileIn.js';
@@ -1330,6 +1330,8 @@ export interface PlayerStateLike {
   getAttributeCurrent?(id: number): number;
   /** A vital's unenchanted maximum, no vitae (VitalId 1/2/3); optional for older fakes. */
   getVitalBaseMax?(id: number): number;
+  /** A vital's enchanted maximum without vitae (VitalId 1/2/3); optional for older fakes. */
+  getVitalMaxNoVitae?(id: number): number;
   /** ACE CreatureSkill.Current (buffed) / .Base (unbuffed, with aug base
    *  bonuses). Optional; absent ⇒ skills.getTotal for both. */
   getSkillCurrent?(id: number, skillTable: Map<number, SkillBase>): number;
@@ -2533,7 +2535,7 @@ export class GameUI {
   /**
    * REVERT.ac1999-forked-panels — how the character panel's selection line
    * words a stat (eraClientRules().statLineText): end of retail's
-   * "Strength 80+", or the 1999 client's InfoBox::SetBase @ 0x00544a70
+   * "Strength: 80 (+15)", or the 1999 client's InfoBox::SetBase @ 0x00544a70
    * "Strength 80 (+15)" in the same shared footer. Set once per page load
    * from the era profile, like setSpellResearch.
    */
@@ -2693,7 +2695,7 @@ export class GameUI {
     availableLuminance: bigint; maximumLuminance: bigint;
     /** xp: the XP spent (ExperienceSpent), which prices the next raise; absent ⇒ table[raises]. */
     attributes: Record<string, { base: number; buffed: number; raises: number; xp?: number }>;
-    vitals: Record<string, { current: number; max: number; raises: number; xp?: number; baseMax?: number }>;
+    vitals: Record<string, { current: number; max: number; raises: number; xp?: number; baseMax?: number; maxNoVitae?: number }>;
     // sac — the raw CACQualities SKILL_ADVANCEMENT_CLASS of the server's
     // skill record; undefined when PlayerDescription carried no record.
     skills: Array<{ id: number; name: string; status: string; base: number; effective: number; raises: number; sac?: number; pp?: number }>;
@@ -22628,9 +22630,12 @@ export class GameUI {
         value = data.buffed;
         tone = data.buffed > data.base ? 'buffed' : data.buffed < data.base ? 'debuffed' : 'normal';
         costs = GameUI.statRaiseCosts(this.xpCostTables.attribute, data.raises, data.xp);
-        if (this.statLineMode === 'ac1999') {
-          titleRuns = statLineRuns1999({ kind: 'attribute', name, value: data.buffed, base: data.base, enchanted: this.statEnchanted(0x1, sel.id) }, this.lastVitaeMultiplier);
-        }
+        // BUG.dw-stat-footer-title - end of retail titles an attribute the way it titles a
+        // trained skill, "Endurance: 420 (+80)" (owner's retail capture 2026-12-01), not
+        // "Endurance 420+". Vitae never touches primaries.
+        titleRuns = this.statLineMode === 'ac1999'
+          ? statLineRuns1999({ kind: 'attribute', name, value: data.buffed, base: data.base, enchanted: this.statEnchanted(0x1, sel.id) }, this.lastVitaeMultiplier)
+          : skillFooterTitleRuns(name, data.buffed, data.base, 1);
       } else {
         const key = Object.keys(GameUI.VITAL_WIRE_IDS).find(k => GameUI.VITAL_WIRE_IDS[k] === sel.id);
         const data = key ? this.charInfo.vitals[key] : undefined;
@@ -22644,6 +22649,9 @@ export class GameUI {
             kind: 'vital', name, value: data.current, max: data.max, base: data.baseMax ?? data.max,
             enchanted: this.statEnchanted(0x2, sel.id),
           }, this.lastVitaeMultiplier);
+        } else {
+          // BUG.dw-stat-footer-title - the vital's maximum against its unbuffed maximum.
+          titleRuns = vitalFooterTitleRuns(name, data.max, data.maxNoVitae ?? data.max, data.baseMax ?? data.maxNoVitae ?? data.max);
         }
       }
       const send = (cost: number): void => {
@@ -23163,6 +23171,19 @@ export class GameUI {
     }
   }
 
+  /**
+   * BUG.dw-vital-row-colour - a vital row's value takes the attribute rows' tone table
+   * (0 white, 1 green, 2 red): green when buffs (including buffed Endurance / Self) lift
+   * the maximum above its unbuffed maximum, red when they lower it. Both maxima are taken
+   * without vitae (computed, not reconstructed: vitae is rounded into the buffed total), so
+   * vitae alone is not a debuff, as on the skill rows. The owner's retail capture (2026-12-01) shows a buffed
+   * character's "511/511" green; it used to be white always.
+   */
+  static vitalRowTone(maxNoVitae: number | undefined, baseMax: number | undefined): 0 | 1 | 2 {
+    if (maxNoVitae === undefined || baseMax === undefined) return 0;
+    return maxNoVitae > baseMax ? 1 : maxNoVitae < baseMax ? 2 : 0;
+  }
+
   /** Render vitals (Health/Stamina/Mana) into a container. */
   /** VISUAL.5/.46 — a 16px vital row icon from a DAT heart texture, with a
    *  colored-square fallback (preserves the gutter + color when DAT is absent). */
@@ -23203,10 +23224,12 @@ export class GameUI {
       // attributes via the same footer: gmAttributeUI::
       // DisplaySelectionFooter_Vital @ 0049d6b0 → Event_TrainAttribute2nd).
       const vitalId = GameUI.VITAL_WIRE_IDS[v.key];
+      const tone = GameUI.vitalRowTone(data.maxNoVitae, data.baseMax);
       container.appendChild(this.makeStatListRow(
         this.makeVitalIcon(v.icon, v.color),
         v.label,
-        this.statRowText(`${data.current}/${data.max}`, STAT_ROW_VALUE_REF, 0, AC_COLORS.white),
+        this.statRowText(`${data.current}/${data.max}`, STAT_ROW_VALUE_REF, tone,
+          [AC_COLORS.white, AC_COLORS.socialOnlineGreen, AC_COLORS.squelchTypeAccount][tone]),
         {
           key: `vital:${vitalId}`,
           // SkillSystem::InqAttribute2ndDescription @ 005c8f70 — "(formula)\neffect".
@@ -37272,7 +37295,11 @@ export class GameUI {
     const vitalRaise = (id: number): { raises: number; xp?: number } => {
       const xp = state.vitals?.getExperienceSpent?.(id);
       const baseMax = state.getVitalBaseMax?.(id);
-      return { raises: state.vitals?.getRaises(id) ?? 0, ...(xp !== undefined ? { xp } : {}), ...(baseMax !== undefined ? { baseMax } : {}) };
+      const maxNoVitae = state.getVitalMaxNoVitae?.(id);
+      return {
+        raises: state.vitals?.getRaises(id) ?? 0, ...(xp !== undefined ? { xp } : {}), ...(baseMax !== undefined ? { baseMax } : {}),
+        ...(maxNoVitae !== undefined ? { maxNoVitae } : {}),
+      };
     };
     this.charInfo = {
       name: state.name,
