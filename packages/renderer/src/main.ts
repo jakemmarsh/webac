@@ -6031,11 +6031,24 @@ async function main() {
   // while it held the event; the arrival code must not restart it (a second
   // BeginTeleportAnimation would replay UI_EnterPortal and the roll).
   let tunnelOpenedByGate = false;
-  /** The gameplay UI (the HUD): up when the login hold begins, else at the game start (session/GameplayUiShow.ts). */
-  const gameplayUi = new GameplayUiShow(() => {
+  /**
+   * The gameplay UI (the HUD): up when the login hold begins, else at the game start (session/GameplayUiShow.ts).
+   * Its build steps (the yields) run at once, or across frames under the DreamWeave HUD-first hold (HudFirstBuild).
+   */
+  const gameplayUi = new GameplayUiShow(function* () {
     console.log(`[AC] Gameplay UI up (${sessionEventGate.isHolding ? 'during the arrival hold' : 'at the game start'})`);
     frontDoorHandoff.progress(); // DreamWeave front door: the world is coming up (handoff.ts no-progress timeout)
-    gameUI.showGame();
+    yield* gameUI.showGameSteps();
+    yield;
+    gameplayUiTail(null);
+  });
+
+  /**
+   * The gameplay UI's tail, once the HUD is built. `guard` (the recovery after a failed stepped build,
+   * HudFirstBuild's onBuildFailed) runs each part on its own, so one throwing part does not skip the rest.
+   */
+  function gameplayUiTail(guard: ((name: string, part: () => void) => void) | null): void {
+    const run = guard ?? ((_name: string, part: () => void): void => { part(); });
     // FAITHFUL.447 — restore panel-visibility layout AFTER showGame().
     // The earlier FAITHFUL.444 placement (right after GameUI
     // construction) rendered panels into hudContainer before showGame
@@ -6044,25 +6057,27 @@ async function main() {
     // visible. Re-running restore here means: (1) the toolbar is now
     // built, (2) the hudContainer is freshly populated, (3) panel
     // toggle methods correctly render into the live HUD.
-    gameUI.restoreUIState();
+    run('restoreUIState', () => { gameUI.restoreUIState(); });
     // FAITHFUL.260 — the 'connected' event already fired BEFORE the HUD was
     // built (so its setIndicatorActive('connection', true) hit a missing DOM
     // node and no-op'd). Now that the HUD exists, sync the indicator to the
     // live WS state. If we're not connected at this point, something earlier
     // already showed the disconnection in chat — but we still want the icon
     // to reflect reality.
-    gameUI.setIndicatorActive('connection', aceConnection.isConnected);
+    run('connection indicator', () => { gameUI.setIndicatorActive('connection', aceConnection.isConnected); });
     // The game loop copies the vitals into the HUD and paints them each frame; during a login
     // hold it has not started yet, so do it once now — only from a PlayerDescription:
     // gmVitalsUI writes its meters and labels on RecvNotice_PlayerDescReceived @ 004c0200 /
     // quality changes and leaves the layout's defaults until then (PostInit @ 004bfce0 only
     // binds them). ACE sends the description before the player's CreateObject; the 1999
     // server after the hold, where painting the defaults read "0/5".
-    if (loginCompleteNotifier.hasPlayerDescription) {
-      gameUI.hudState.updateFromPlayerState(playerState);
-      gameUI.updateHUD();
-    }
-  });
+    run('vitals', () => {
+      if (loginCompleteNotifier.hasPlayerDescription) {
+        gameUI.hudState.updateFromPlayerState(playerState);
+        gameUI.updateHUD();
+      }
+    });
+  }
 
   // DreamWeave perf (HUD build split): the login's HUD builds while the session gate holds its CreateObject.
   const hudFirst = createHudFirstBuild<ConnectionEvent>({
@@ -6071,7 +6086,15 @@ async function main() {
     stillWanted: () => sessionEventGate.isHolding,
     session: () => gameplayUi.sessionId,
     openTunnel: () => { if (!tunnelOpenedByGate) { gameUI.showPortalSpace(); tunnelOpenedByGate = true; } },
-    build: () => gameplayUi.enter(),
+    build: () => gameplayUi.enterSteps(),
+    // A step threw: pick up the chat log and run the tail, each part guarded (the player is not left with a dead HUD).
+    onBuildFailed: () => {
+      const guarded = (name: string, part: () => void): void => {
+        try { part(); } catch (e) { console.warn(`[AC] HUD-first recovery: ${name} threw`, e); }
+      };
+      guarded('chat log', () => { gameUI.recoverChatLog(); });
+      gameplayUiTail(guarded);
+    },
   });
 
   function showArrivalTunnel(): void {
@@ -6841,6 +6864,7 @@ async function main() {
     // UI: panels, overlays (a session back at AuthConnected must not ship
     // GameActions — ACE only accepts them WorldConnected).
     gameUI.closeAllPanels();
+    gameUI.endUiStatePersistHold(); // a stepped HUD build dropped mid-way never reached restoreUIState
     portalSpaceHideTimer.cancel();
     gameUI.hidePortalSpace();
     tunnelOpenedByGate = false; // that tunnel is gone with the session

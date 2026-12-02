@@ -67,7 +67,7 @@ describe('FAITHFUL.444 — startup restore', () => {
     // constructed at runtime. What MUST be true is that the restore
     // happens AFTER showGame() in the same callback so renderHUD
     // (which wipes hudContainer) doesn't clobber the restored panels.
-    const showGameIdx = MAIN.indexOf('gameUI.showGame()');
+    const showGameIdx = MAIN.search(/gameUI\.showGame(?:Steps)?\(\)/); // the HUD build split's stepped form counts
     const restoreIdx = MAIN.indexOf('gameUI.restoreUIState()');
     expect(showGameIdx).toBeGreaterThan(0);
     expect(restoreIdx).toBeGreaterThan(showGameIdx);

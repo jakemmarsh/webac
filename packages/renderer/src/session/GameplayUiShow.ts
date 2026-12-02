@@ -18,7 +18,12 @@ export class GameplayUiShow {
   /** Bumped by reset(): a readiness wait from an earlier session never shows this one's UI. */
   private session = 0;
 
-  constructor(private readonly show: () => void) {}
+  /**
+   * `show` builds the UI. It may return an iterator of build steps (a
+   * generator): enter() runs every step at once, enterSteps() hands them to
+   * a driver that runs them across frames (dreamweave/ui/HudFirstBuild.ts).
+   */
+  constructor(private readonly show: () => void | Iterator<unknown>) {}
 
   get isShown(): boolean { return this.shown; }
 
@@ -27,9 +32,16 @@ export class GameplayUiShow {
 
   /** Bring the gameplay UI up (once per session). */
   enter(): void {
-    if (this.shown) return;
+    const steps = this.enterSteps();
+    if (steps) while (!steps.next().done) { /* every step, now */ }
+  }
+
+  /** Mark it up and return its build steps unrun (null when it is already up). */
+  enterSteps(): Iterator<unknown> | null {
+    if (this.shown) return null;
     this.shown = true;
-    this.show();
+    const steps = this.show();
+    return steps ?? [].values();
   }
 
   /**

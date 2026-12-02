@@ -1,5 +1,5 @@
 /**
- * DreamWeave perf (HUD build split, PR 2): dreamweave/ui/HudFirstBuild, the
+ * DreamWeave perf (HUD build split, PRs 2-3): dreamweave/ui/HudFirstBuild, the
  * HUD-first gate hold (off by default).
  *
  * (a) The switch parses like `?arrivalslice=`.
@@ -470,7 +470,7 @@ describe('HUD-first hold: readings (h)', () => {
     });
     const r = harness().hud.debugReadings;
     expect(Object.keys(r).sort()).toEqual(KEYS);
-    expect(r).toEqual({ mode: 'unsliced', steps: 0, slices: 0, maxSliceMs: 0, buildMs: 0, deadlineFired: false, startedAt: null, endedAt: null });
+    expect(r).toEqual({ mode: 'sliced', steps: 0, slices: 0, maxSliceMs: 0, buildMs: 0, deadlineFired: false, startedAt: null, endedAt: null });
   });
   it('after a build: one step in one slice, timed by the clock', () => {
     const h = harness({ build: () => { h.sched.t += 30; } });
@@ -480,6 +480,6 @@ describe('HUD-first hold: readings (h)', () => {
     h.sched.frame(10); // the release frame
     const r = h.hud.debugReadings;
     expect(Object.keys(r).sort()).toEqual(KEYS);
-    expect(r).toEqual({ mode: 'unsliced', steps: 1, slices: 1, maxSliceMs: 30, buildMs: 30, deadlineFired: false, startedAt: 20, endedAt: 50 });
+    expect(r).toEqual({ mode: 'sliced', steps: 1, slices: 1, maxSliceMs: 30, buildMs: 30, deadlineFired: false, startedAt: 20, endedAt: 50 });
   });
 });

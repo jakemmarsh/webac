@@ -1,6 +1,6 @@
 /**
- * DreamWeave perf (HUD build split, PR 2): build the gameplay UI (the HUD)
- * before startGame instead of inside it.
+ * DreamWeave perf (HUD build split, PRs 2-3): build the gameplay UI (the
+ * HUD) before startGame instead of inside it, across frames.
  *
  * Today the login's player CreateObject runs startGame as one synchronous
  * task, and inside it `gameplayUi.enter()` > GameUI.showGame > renderHUD
@@ -11,9 +11,15 @@
  *   1. `gateFor` opens the login tunnel the way the streaming gate does
  *      (main.ts: showPortalSpace + tunnelOpenedByGate), so startGame's
  *      showArrivalTunnel skips its own;
- *   2. the build runs after the next paint (never synchronously inside
+ *   2. the build starts after the next paint (never synchronously inside
  *      gateFor, so the tunnel's first frame is drawn before the HUD's cost);
- *   3. the hold resolves on the frame AFTER the build is done, so the
+ *   3. the build runs in slices, one per animation frame: its steps (the
+ *      `yield`s of GameUI.showGameSteps and main.ts's gameplay UI callback)
+ *      run in source order until HUD_SLICE_BUDGET_MS has passed, at least one
+ *      step per slice. Each panel appears over the tunnel as its step ends
+ *      (the HUD paints above the tunnel layer, as retail's does; owner
+ *      ruling 2026-12-01: panel by panel, no hide-until-complete);
+ *   4. the hold resolves on the frame AFTER the last step, so the
  *      gate's release (microtasks) dispatches the CreateObject in a task of
  *      its own: startGame never shares a frame with the HUD build. startGame
  *      then runs, and its `gameplayUi.enter()` is a no-op.
@@ -30,13 +36,16 @@
  *     timer in a hidden tab). Every frame wait races a setTimeout of
  *     HUD_FRAME_FALLBACK_MS, so a hidden tab, where requestAnimationFrame
  *     pauses, still moves on.
- *   - A throw in the build is logged and the hold still resolves.
+ *   - A throw in any step is logged, `onBuildFailed` runs (main.ts: picks up
+ *     the chat log and runs the show callback's tail, each part guarded),
+ *     and the hold still resolves, with the panels built so far on screen
+ *     (a generator cannot resume after a throw).
  *   - A gate clear() (disconnect; endHold from afterRelease), a
- *     GameplayUiShow.reset() (`session` changed) or a newer hold ends the
- *     build without running it: nothing is built for a dropped session. A
- *     reset releases the hold only while it is still this class's (no
- *     endHold yet, so no newer hold can exist); a stopped driver never
- *     resolves later, so it cannot release a newer hold.
+ *     GameplayUiShow.reset() (`session` changed) or a newer hold stops the
+ *     build before its next slice: no further step runs for a dropped
+ *     session. A reset releases the hold only while it is still this
+ *     class's (no endHold yet, so no newer hold can exist); a stopped driver
+ *     never resolves later, so it cannot release a newer hold.
  *   - If the frame scheduling itself throws, the build runs at once and the
  *     hold resolves (no frame to wait for).
  *
@@ -53,6 +62,8 @@ export const HUD_FIRST_DREAMWEAVE_DEFAULT = false;
 export const HUD_BUILD_DEADLINE_MS = 1500;
 /** A frame wait gives up on requestAnimationFrame after this long (a hidden tab), ms. */
 export const HUD_FRAME_FALLBACK_MS = 250;
+/** Steps run per frame slice until this much time has passed, ms (as ArrivalRing's ARRIVAL_BUDGET_MS). */
+export const HUD_SLICE_BUDGET_MS = 40;
 
 /** The values of `?hudfirst=` that turn it off / on (compared lower-cased). */
 const SWITCH_OFF = new Set(['0', 'false', 'off', 'no']);
@@ -125,8 +136,13 @@ export interface HudFirstDeps<E> {
   session?: () => number;
   /** Open the login tunnel as the gate does (showPortalSpace; tunnelOpenedByGate = true). */
   openTunnel: () => void;
-  /** Build the HUD (gameplayUi.enter()). */
-  build: () => void;
+  /**
+   * Start the HUD build (gameplayUi.enterSteps()): its steps, run one per
+   * next() call. Anything else (void, null) is a build already done in the call.
+   */
+  build: () => Iterator<unknown> | null | void;
+  /** After a step threw: a guarded recovery (main.ts: the chat log and the show callback's tail). */
+  onBuildFailed?: () => void;
   /** Clock, ms (performance.now). */
   now?: () => number;
   /** requestAnimationFrame; returns a cancel function. */
@@ -148,8 +164,8 @@ const defaultSetTimer = (cb: () => void, ms: number): (() => void) => {
   return () => clearTimeout(id);
 };
 
-/** What a hold's build is, with the switch on (PR 2: one task). */
-const MODE_ON: HudBuildReadings['mode'] = 'unsliced';
+/** What a hold's build is, with the switch on (PR 3: budgeted frame slices). */
+const MODE_ON: HudBuildReadings['mode'] = 'sliced';
 
 function emptyReadings(mode: HudBuildReadings['mode']): HudBuildReadings {
   return { mode, steps: 0, slices: 0, maxSliceMs: 0, buildMs: 0, deadlineFired: false, startedAt: null, endedAt: null };
@@ -294,57 +310,73 @@ export class HudFirstBuild<E> {
         finish();
       }
     };
+    let begun = false;
     let done = false;
-    /** The build, in one go (no frame budget in this PR). */
-    const buildAll = (byDeadline: boolean): void => {
+    let steps: Iterator<unknown> | null = null;
+    /** One step: the build's start (a void build is its only step), else the iterator's next segment. */
+    const step = (): void => {
+      if (!begun) {
+        begun = true;
+        const out = this.deps.build();
+        if (out && typeof (out as Iterator<unknown>).next === 'function') steps = out as Iterator<unknown>;
+        else { r.steps++; done = true; return; }
+      }
+      const res = steps!.next();
+      r.steps++;
+      if (res.done) done = true;
+    };
+    /** One slice: steps until `budgetMs` has passed (at least one), or all of them. */
+    const slice = (budgetMs: number): void => {
       const t0 = this.now();
       const startedAt = r.startedAt ?? t0;
       r.startedAt = startedAt;
       r.slices++;
-      r.deadlineFired = byDeadline;
       try {
-        this.deps.build();
+        do step(); while (!done && this.now() - t0 < budgetMs);
       } catch (err) {
+        done = true;
         this.failed(err);
       } finally {
-        done = true;
         const t1 = this.now();
-        r.steps = 1;
         r.maxSliceMs = Math.max(r.maxSliceMs, t1 - t0);
-        r.endedAt = t1;
-        r.buildMs = t1 - startedAt;
-        this.log(`[AC] HUD-first hold: built in ${Math.round(r.buildMs)} ms${byDeadline ? ' (deadline)' : ''}`);
+        if (done) {
+          r.endedAt = t1;
+          r.buildMs = t1 - startedAt;
+          this.log(`[AC] HUD-first hold: built in ${Math.round(r.buildMs)} ms (${r.steps} steps, ${r.slices} slices, max ${Math.round(r.maxSliceMs)} ms${r.deadlineFired ? ', deadline' : ''})`);
+        }
       }
+    };
+    const tick = (): void => {
+      if (done || !current()) return;
+      slice(HUD_SLICE_BUDGET_MS);
+      if (done) release();
+      else nextFrame(tick);
     };
     const atDeadline = (): void => {
       cancelDeadline = null;
       if (done || !current()) return;
-      buildAll(true);
+      r.deadlineFired = true;
+      try { cancelFrame?.(); } catch { /* ignore */ }
+      slice(Number.POSITIVE_INFINITY);
       release();
     };
     try {
       cancelDeadline = this.setTimer(atDeadline, HUD_BUILD_DEADLINE_MS);
-      // Frame 1 paints the tunnel; the build runs in the next frame's callback; the release one frame later.
-      nextFrame(() => {
-        if (!current()) return;
-        nextFrame(() => {
-          if (done || !current()) return;
-          buildAll(false);
-          release();
-        });
-      });
+      // Frame 1 paints the tunnel; the slices start in the next frame's callback; the release one frame after the last.
+      nextFrame(() => { if (current()) nextFrame(tick); });
     } catch (err) {
       // Scheduling itself failed: build now (the gate is not holding yet, so no current() check) and release.
       this.warn('HUD-first hold: could not schedule the build; building now', err);
       stop();
-      if (!done) buildAll(false);
+      if (!done) slice(Number.POSITIVE_INFINITY);
       resolve();
     }
   }
 
-  /** A build threw: log it (the hold still releases). */
+  /** A step threw: log it, then the guarded recovery (the hold still releases). */
   private failed(err: unknown): void {
-    this.warn('HUD-first hold: the HUD build threw; releasing the login with what was built', err);
+    this.warn('HUD-first hold: a HUD build step threw; releasing the login with what was built', err);
+    try { this.deps.onBuildFailed?.(); } catch (e) { this.warn('HUD-first hold: the recovery after a failed build threw', e); }
   }
 
   private log(msg: string): void {

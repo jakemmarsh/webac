@@ -26,7 +26,7 @@ describe('FAITHFUL.260 — live connection indicator', () => {
     // setIndicatorActive call hits a missing DOM node. We resync after
     // showGame() to capture the live state.
     expect(MAIN_TS).toMatch(
-      /gameUI\.showGame\(\);[\s\S]+?gameUI\.setIndicatorActive\('connection', aceConnection\.isConnected\);/,
+      /gameUI\.showGame(?:Steps)?\(\);[\s\S]+?gameUI\.setIndicatorActive\('connection', aceConnection\.isConnected\);/,
     );
   });
 

@@ -32,7 +32,7 @@ describe('FAITHFUL.447 — restoreUIState ordering vs showGame', () => {
   });
 
   it('the call site is after a gameUI.showGame() invocation', () => {
-    const showGameIdx = MAIN.indexOf('gameUI.showGame()');
+    const showGameIdx = MAIN.search(/gameUI\.showGame(?:Steps)?\(\)/); // the HUD build split's stepped form counts
     const restoreIdx = MAIN.indexOf('gameUI.restoreUIState()');
     expect(showGameIdx).toBeGreaterThan(0);
     expect(restoreIdx).toBeGreaterThan(showGameIdx);

@@ -6559,6 +6559,59 @@ export class GameUI {
   private runtimeDDD: { done: number; total: number } | null = null;
 
   showGame(): void {
+    const steps = this.showGameSteps();
+    try {
+      while (!steps.next().done) { /* every step, now */ }
+    } finally {
+      this.uiStatePersistHeld = false; // all in one task: nothing could click in between
+    }
+  }
+
+  /**
+   * DreamWeave HUD build split: true from the start of a showGameSteps build
+   * until restoreUIState (or showGame's own end). A toolbar click between two
+   * stepped build slices would otherwise persist the half-built layout (all
+   * panels closed) over the player's saved one before restoreUIState reads it.
+   */
+  private uiStatePersistHeld = false;
+
+  /**
+   * DreamWeave HUD build split: a stepped build threw. Pick up the main chat
+   * log if its step ran (the first step cleared the reference) and flush the
+   * lines queued meanwhile into it. Without a log they stay queued.
+   */
+  recoverChatLog(): void {
+    this.chatMessages ??= document.getElementById('chat-messages') as HTMLDivElement | null;
+    if (!this.chatMessages || this.pendingSystemMessages.length === 0) return;
+    const pending = this.pendingSystemMessages;
+    this.pendingSystemMessages = [];
+    for (const { text, color, type, targetWindowId, speech, preset } of pending) this.addSystemMessage(text, color, type, targetWindowId, speech ?? null, preset ?? null);
+  }
+
+  /**
+   * showGame as steps (DreamWeave HUD build split): each `yield` sits between
+   * two of its existing statements, in source order, so a driver
+   * (dreamweave/ui/HudFirstBuild.ts) can run them across frames; showGame()
+   * runs them all at once. The layout save is held from here until
+   * restoreUIState; a throw in any step lifts it again (and rethrows), so a
+   * failed build never leaves the player's layout unsaved for the session.
+   */
+  *showGameSteps(): Generator<void, void, unknown> {
+    this.uiStatePersistHeld = true;
+    try {
+      yield* this.showGameStepsBody();
+    } catch (err) {
+      this.uiStatePersistHeld = false;
+      throw err;
+    }
+  }
+
+  /** DreamWeave HUD build split: lift the layout-save hold of a build abandoned mid-way (main.ts teardownWorldState). */
+  endUiStatePersistHold(): void {
+    this.uiStatePersistHeld = false;
+  }
+
+  private *showGameStepsBody(): Generator<void, void, unknown> {
     this.cancelQueuedChargenOpen();
     this.uiManager.setScreen('game');
     this.screenContainer.style.display = 'none';
@@ -6571,7 +6624,8 @@ export class GameUI {
     // World" dialog. The container is hidden, so nothing visible changes.
     for (const id of ['charsel-enteringworld', 'charsel-pleasewait']) this.screenContainer.querySelector(`#${id}`)?.remove();
     this.hudContainer.style.display = 'block';
-    this.renderHUD();
+    yield* this.renderHUDSteps();
+    yield;
     this.renderViewportFrame();
     // renderHUD empties the HUD layer. The plugins' bar and windows can already exist by then (the bar is drawn when
     // the automation source arrives, before the world): put back what is still live, or it stays "open" but unseen.
@@ -12310,7 +12364,16 @@ export class GameUI {
   }
 
   private renderHUD(): void {
+    const steps = this.renderHUDSteps();
+    while (!steps.next().done) { /* every step, now */ }
+  }
+
+  /** renderHUD as steps: a `yield` only between its top-level sections, in source order (showGameSteps). */
+  private *renderHUDSteps(): Generator<void, void, unknown> {
     this.hudContainer.innerHTML = '';
+    // The log just emptied out with the layer: until the flush step below finds the new one, lines queue
+    // (addSystemMessage) instead of landing in the old, detached log (a re-login, steps run across frames).
+    this.chatMessages = null;
 
     // ASSESS: every text canvas below is recreated blank, so the change-
     // detection caches must reset or updateHUD skips the first redraw —
@@ -12322,9 +12385,11 @@ export class GameUI {
 
     // ── Vitals cluster (top-center) + indicator strip (top-left) — CORE.5.b ──
     this.renderVitalsCluster();
+    yield;
     this.renderIndicatorsStrip();
     // ── Spew box (transient notices over the 3D view) — CORE.17.k ──
     this.renderSpewBox();
+    yield;
 
     // ── Radar (top-right, EoL floaty family) — CORE.5.b.b ──
     // DAT: the EoL root HUD 0x21000005 authors its radar child 0x100006d2
@@ -12534,6 +12599,7 @@ export class GameUI {
 
     // Draw initial radar
     this.drawRadar();
+    yield;
 
     // Combat mode canvas is created but will be placed inside the bottom toolbar (see below)
 
@@ -12867,10 +12933,12 @@ export class GameUI {
     }
 
     this.hudContainer.appendChild(chatContainer);
+    yield;
 
     // CORE.3.c — build the four floating chat windows (hidden unless the
     // per-character persisted state says open).
     this.renderFloatyChatWindows();
+    yield;
 
     this.chatMessages = document.getElementById('chat-messages') as HTMLDivElement;
     if (this.chatMessages && this.pendingSystemMessages.length > 0) {
@@ -12987,6 +13055,7 @@ export class GameUI {
         }
       });
     }
+    yield;
 
     // ── CORE.5.b.d — EoL floaty toolbar window (layout 0x21000070, root
     // 0x10000602 = gmFloatyToolbarUI): the root HUD 0x21000005 authors
@@ -13635,12 +13704,14 @@ export class GameUI {
         },
       });
     }
+    yield;
 
     // ── Spell Bar Panel — separate floating bar above the bottom toolbar ──
     // Based on LayoutDesc 0x21000010 (classic_spellcasting)
     // 8 tabbed spell bars, each with 9 spell slots — only shown in Magic combat mode
     this.renderSpellBarPanel();
     this.updateSpellBarVisibility();
+    yield;
 
     // ── Combat bar (above bottom bar, shown in melee/missile combat mode) ──
     this.combatBarAdvancedLatched = !!this.optionsSettings.advancedCombatUI;
@@ -37755,6 +37826,7 @@ export class GameUI {
    *  from each toggle* method so player layout choices survive
    *  sessions without manual /saveui. */
   persistUIState(): void {
+    if (this.uiStatePersistHeld) return; // a stepped HUD build is still running (showGameSteps)
     try {
       localStorage.setItem(GameUI.UI_STATE_KEY, JSON.stringify(this.getUIState()));
     } catch { /* quota / disabled — drop silently */ }
@@ -37764,6 +37836,7 @@ export class GameUI {
    *  on startup so panels open to their last-session layout. Returns
    *  true if state was found and applied. */
   restoreUIState(): boolean {
+    this.uiStatePersistHeld = false; // the build is done: from here on, as before
     try {
       const raw = localStorage.getItem(GameUI.UI_STATE_KEY);
       if (!raw) return false;
