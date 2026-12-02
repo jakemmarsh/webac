@@ -27,6 +27,8 @@ function rig() {
   const r = new WorldReporter({
     endpoint: 'http://x/client-preworld', build: 'abc1234', trace: 'feedc0de12345678', era: () => 'ac1999', server: () => 'ac1999',
     now: () => clock.t, send: (_u, b) => { events.push(JSON.parse(b) as WorldEvent); },
+    // A fixed probe: the real one times a loop on this machine, so two runs compared field by field differed by 0.1 ms.
+    cpuProbe: () => 0.9,
   });
   r.setSources({ screen: () => 'world', rendererState: () => ({ programs: 61, geometries: 1800, textures: 950 }), sceneObjects: () => 23_456 });
   return { r, events, clock };

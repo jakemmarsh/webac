@@ -29,6 +29,8 @@ function rig() {
   const r = new WorldReporter({
     endpoint: 'http://x/client-preworld', build: 'abc1234', trace: 'feedc0de12345678', era: () => 'eor', server: () => 'levistras',
     now: () => clock.t, send: (_u, b) => { events.push(JSON.parse(b) as WorldEvent); },
+    // A fixed probe: the real one times a loop on this machine, so two runs compared field by field differed by 0.1 ms.
+    cpuProbe: () => 0.9,
   });
   const net = new HandlerMeter(() => clock.t);
   const stream = new HandlerMeter(() => clock.t);

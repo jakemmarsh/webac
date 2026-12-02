@@ -68,6 +68,16 @@ describe('every static page', () => {
     expect(d.querySelector('.hero .fan')?.textContent).toMatch(/unofficial/i);
   });
 
+  it("every other page's own text links the how-to-play guide with words that say what it is, beyond the nav's \"How to play\"", () => {
+    const guide = '/how-to-play-asherons-call/';
+    for (const path of PAGE_PATHS.filter((p) => p !== guide)) {
+      // The page's own content: past the hero, outside the header and footer navs.
+      const links = [...page(path).querySelectorAll(`main > .wrap a[href="${guide}"]`)];
+      expect(links.length, path).toBeGreaterThanOrEqual(1);
+      if (path !== '/about/') expect(links.some((a) => /play Asheron's Call/.test(a.textContent ?? '')), path).toBe(true);
+    }
+  });
+
   it('titles and descriptions are unique across pages', () => {
     const titles = PAGES.map((p: { path: string }) => page(p.path).title);
     const descs = PAGES.map((p: { path: string }) => page(p.path).querySelector('meta[name="description"]')!.getAttribute('content'));

@@ -110,7 +110,7 @@ It plays the existing community worlds with the account you already have there, 
 # Asheron's Call servers
 
 URL: https://playwebac.com/servers/
-Last updated: 2026-10-17
+Last updated: 2026-12-01
 
 Server list and player counts as of 22:14 UTC, 17 October 2026. This page refreshes them live when it can.
 
@@ -129,6 +129,8 @@ There are 46 public Asheron's Call servers on the community list. By the TreeSta
 - Something new: custom worlds such as InfiniteLeaftide, PortalStorm and DreamWeave add levels, content and systems.
 
 Each world has its own rules on accounts per person and on automation. Read them on the world's site or Discord, linked from its name below.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play and walks through the steps.
 
 ## Every public server
 
@@ -204,9 +206,9 @@ Yes, with webAC: pick the world in its launcher, or use the Play link beside it 
 # Asheron's Call on Mac and Linux
 
 URL: https://playwebac.com/mac-linux/
-Last updated: 2026-10-17
+Last updated: 2026-12-01
 
-Last updated 17 October 2026
+Last updated 1 December 2026
 
 Yes, you can play Asheron's Call on a Mac, Apple silicon included, in Safari, Chrome or Firefox with webAC, an unofficial, free browser client. There's no Wine, CrossOver, Parallels or game files to set up. The same goes for Linux.
 
@@ -225,6 +227,8 @@ Ways to play Asheron's Call on a Mac
 | Plugins | No Decal, but webAC has its own VTank-style automation window and a Virindi Views-style plugin bar, plus Splitpea on AC1999 | Decal, with effort | Decal works |
 
 | Cost | Free | Wine free; CrossOver paid | VMware Fusion free; Parallels and Windows paid |
+
+The steps from opening the page to standing in Dereth are in how to play Asheron's Call in 2026.
 
 Combat in the Training Academy
 
@@ -266,9 +270,9 @@ No. webAC needs a desktop or laptop browser and a mouse; phones and tablets aren
 # Which Asheron's Call should you play?
 
 URL: https://playwebac.com/eras/
-Last updated: 2026-10-17
+Last updated: 2026-12-01
 
-Last updated 17 October 2026
+Last updated 1 December 2026
 
 Community servers run Asheron's Call from three points in its history: the end of retail (the game as Turbine left it in 2017), the classic Dark Majesty era before Throne of Destiny, and AC1999, the original launch. webAC plays all three in the browser and loads each era's own game data, so you never install a second client.
 
@@ -297,6 +301,8 @@ The world before Throne of Destiny, with the classic skills and loot. Seedsow, S
 ### AC1999
 
 The game as it shipped on 2 November 1999, on its own server software. webAC shows the 1999 world and rules with its end-of-retail interface. Expect 1999 rules: no purple bubbles when you log out (those came in a later patch), and you need a wand or other caster in hand to cast spells.
+
+Whichever era you pick, getting in is the same few steps: see the easiest way to play Asheron's Call.
 
 ## Questions
 

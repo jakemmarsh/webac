@@ -279,6 +279,7 @@ ${pick('AC1999', 'the game as it launched in 1999.')}
 ${['InfiniteLeaftide', 'PortalStorm', 'DreamWeave'].some((x) => n(x)) ? `<li><strong>Something new</strong>: custom worlds such as ${serverLinks(['InfiniteLeaftide', 'PortalStorm', 'DreamWeave'].map(n).filter(Boolean))} add levels, content and systems.</li>` : ''}
 </ul>
 <p class="note">Each world has its own rules on accounts per person and on automation. Read them on the world's site or Discord, linked from its name below.</p>
+<p>New, or coming back after years away? <a href="${href('how-to-play')}">How to play Asheron's Call today</a> compares the ways to play and walks through the steps.</p>
 </section>
 <section class="panel" id="all">
 <h2>Every public server</h2>
@@ -332,6 +333,7 @@ ${updatedLine(date)}
 <tr><th scope="row">Plugins</th><td>${FACTS.addons}</td><td>Decal, with effort</td><td class="yes">Decal works</td></tr>
 <tr><th scope="row">Cost</th><td class="yes">Free</td><td>Wine free; CrossOver paid</td><td>VMware Fusion free; Parallels and Windows paid</td></tr>
 </tbody></table></div>
+<p>The steps from opening the page to standing in Dereth are in <a href="${href('how-to-play')}">how to play Asheron's Call in ${ctx.year}</a>.</p>
 </section>
 <div class="shots">
 <figure><div class="shot"><picture><source type="image/webp" srcset="${ctx.assets.map['combat-640.webp']} 640w, ${ctx.assets.map['combat-800.webp']} 800w, ${ctx.assets.map['combat-1280.webp']} 1280w" sizes="(max-width: 760px) 100vw, 500px"><img src="/about/combat.jpg" width="1280" height="760" loading="lazy" decoding="async" alt="A character fighting a sparring golem in the Training Academy, with the retail combat bar, vitals, radar and chat"></picture></div><figcaption>Combat in the Training Academy</figcaption></figure>
@@ -389,6 +391,7 @@ ${updatedLine(date)}
 <p>The world before Throne of Destiny, with the classic skills and loot. ${listFor('classic')} run it. In webAC these worlds use the end-of-retail interface over their own world data. With the original client they need that server's own classic game files.</p>
 <h3>AC1999</h3>
 <p>The game as it shipped on ${FACTS.released}, on its own server software. webAC shows the 1999 world and rules with its end-of-retail interface. Expect 1999 rules: no purple bubbles when you log out (those came in a later patch), and you need a wand or other caster in hand to cast spells.</p>
+<p>Whichever era you pick, getting in is the same few steps: see <a href="${href('how-to-play')}">the easiest way to play Asheron's Call</a>.</p>
 </section>
 ${faqSection('Questions', faqs)}`;
   return {
