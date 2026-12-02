@@ -2,7 +2,7 @@
  * Self-test for tools/lib/perf-measure-lib.ts (pure functions only, no browser).
  * Usage: npx tsx tools/perf-measure-lib.selftest.ts   (exit 1 on a failed check)
  */
-import { chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord, timelineInWindow, timelineDropped, contentSizeInWindow, overlapsContentRead, firstStateStart, warmTimelineSummary, compareRuns, loginHitchMeasures, hitchArriveMeasures, resultMeasures, parseSides, median, tagError, tagArg, expandGlob, worstVisibleExcludingReads, loginHitchInitScript, HITCH_PROBE_PAGE_SCRIPTS, joinScripts, firstStateDurationMs, firstDrawInWindow, state4RowFor, state0OnlyNote, fileTag, mixedTags, restoreLocArg, sessionEventKind, classifySession, invalidReasonOf, INVALID_RUN_EXIT, measureWindowOf, teleportWaitState, firstFatalSince, pageTimeOf, type SessionEvent, type WarmTimelineRecord } from './lib/perf-measure-lib.ts';
+import { RECORD_LAG_MS, arrivalWindows, arrivalWorstMs, chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord, timelineInWindow, timelineDropped, contentSizeInWindow, overlapsContentRead, firstStateStart, warmTimelineSummary, compareRuns, loginHitchMeasures, measureKind, hitchArriveMeasures, resultMeasures, parseSides, median, tagError, tagArg, expandGlob, worstVisibleExcludingReads, loginHitchInitScript, HITCH_PROBE_PAGE_SCRIPTS, joinScripts, firstStateDurationMs, firstDrawInWindow, state4RowFor, state0OnlyNote, fileTag, mixedTags, restoreLocArg, sessionEventKind, classifySession, invalidReasonOf, INVALID_RUN_EXIT, measureWindowOf, teleportWaitState, firstFatalSince, pageTimeOf, type SessionEvent, type WarmTimelineRecord } from './lib/perf-measure-lib.ts';
 import { SETTLED_OFFSET_MS, CONTENT_SIZE_RECORDER_JS, ARRIVAL_GATE_ROW, type CompareGate, type ContentSizeSample, afterStartGame, absFloorOf } from './lib/perf-measure-lib.ts';
 import { gameUrl, paramArgs } from './lib/game-session.ts';
 import { accountOf as accountOfUrl } from './lib/account-lock.ts';
@@ -704,5 +704,41 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
     bad = spawnSync(process.execPath, [...process.execArgv, join(dir, 'p.ts'), '--param', 'account=x'], { encoding: 'utf8' });
   } finally { rmSync(dir, { recursive: true, force: true }); }
   eq('a bad --param in a tool prints one line and exits 2 (no stack)', [bad.status, bad.stderr.trim().split('\n').length, /--param account is not allowed/.test(bad.stderr)], [2, 1, true]);
+}
+// --- arrivalWorstMs: covered OR edge frames touching the state-4 / state-5 window ---
+{
+  const seq = [{ t: 100, st: 0 }, { t: 1000, st: 4 }, { t: 3000, st: 5 }, { t: 3500, st: 6 }, { t: 4000, st: 0 }];
+  const win = arrivalWindows(seq);
+  eq('arrivalWindows: one window from the state-4 entry to the first non-4/5 entry', win, [{ start: 1000, end: 3500 }]);
+  eq('arrivalWindows: a sequence that ends inside the cover has an open end', arrivalWindows([{ t: 5, st: 4 }])[0].end, Infinity);
+  const frame = (start: number, dur: number, before: 'tunnel' | 'world' | 'unknown', after: 'tunnel' | 'world' | 'unknown') => ({ start, dur, shows: { before, after } });
+  // Case A: the biggest frame starts 10 ms before the state-4 record (world before, tunnel after) = edge; the next is covered.
+  const A = [frame(990, 1640, 'world', 'tunnel'), frame(2700, 920, 'tunnel', 'tunnel'), frame(300, 400, 'world', 'world')];
+  const csA = coverSplit(A.map((f) => ({ dur: f.dur, shows: f.shows })));
+  eq('arrivalWorstMs A: the edge frame straddling the state-4 start wins; covered.worstMs reports the next one', [arrivalWorstMs(A, win), csA.covered.worstMs, csA.edge.worstMs], [1640, 920, 1640]);
+  // Case B: the largest frame is fully inside covered: both measures agree.
+  const B = [frame(1500, 700, 'tunnel', 'tunnel'), frame(990, 200, 'world', 'tunnel')];
+  eq('arrivalWorstMs B: a frame fully inside covered gives the same number as covered.worstMs', [arrivalWorstMs(B, win), coverSplit(B.map((f) => ({ dur: f.dur, shows: f.shows }))).covered.worstMs], [700, 700]);
+  // Case C: a frame entirely in world before the tunnel is excluded, however large; so are unknown frames and edge frames outside the window.
+  const C = [frame(100, 5000, 'world', 'world'), frame(100, 800, 'unknown', 'world'), frame(5000, 900, 'world', 'tunnel'), frame(1200, 50, 'tunnel', 'tunnel')];
+  eq('arrivalWorstMs C: world-before-tunnel, unknown and out-of-window edge frames are excluded', arrivalWorstMs(C, win), 50);
+  eq('arrivalWorstMs: no windows or no frames -> 0', [arrivalWorstMs(A, []), arrivalWorstMs([], win)], [0, 0]);
+  // F1: the state change can land one record late, so the rising-edge frame may END before the window start.
+  eq('arrivalWorstMs F1: a rising-edge frame ending 5 ms before the window start is counted', arrivalWorstMs([frame(0, 995, 'world', 'tunnel')], win), 995);
+  eq('arrivalWorstMs F1: the allowance edge is inclusive (ends exactly RECORD_LAG_MS before) and one ms beyond is not', [arrivalWorstMs([frame(0, 1000 - RECORD_LAG_MS, 'world', 'tunnel')], win), arrivalWorstMs([frame(0, 1000 - RECORD_LAG_MS - 1, 'world', 'tunnel')], win)], [950, 0]);
+  eq('arrivalWorstMs: a lowering-edge (reveal) frame starting exactly at the window end is counted', arrivalWorstMs([frame(3500, 400, 'tunnel', 'world')], win), 400);
+  // F2
+  eq('arrivalWorstMs F2: an unknown frame touching the window is excluded (either side)', arrivalWorstMs([frame(1500, 2000, 'unknown', 'tunnel'), frame(1500, 2000, 'tunnel', 'unknown')], win), 0);
+  eq('arrivalWindows F2: an unsorted state sequence gives the same windows as the sorted one', [arrivalWindows([{ t: 3500, st: 6 }, { t: 1000, st: 4 }, { t: 100, st: 0 }, { t: 3000, st: 5 }]), arrivalWorstMs([frame(1200, 300, 'tunnel', 'tunnel')], arrivalWindows([{ t: 3500, st: 6 }, { t: 1000, st: 4 }, { t: 100, st: 0 }, { t: 3000, st: 5 }]))], [[{ start: 1000, end: 3500 }], 300]);
+  const seq2 = [...seq, { t: 6000, st: 4 }, { t: 7000, st: 5 }, { t: 7500, st: 6 }];
+  const win2 = arrivalWindows(seq2);
+  const two = [frame(1200, 400, 'tunnel', 'tunnel'), frame(6200, 900, 'tunnel', 'tunnel'), frame(4500, 3000, 'world', 'world')];
+  eq('arrivalWorstMs F2: a login plus a teleport window, a long frame in each: the worst of both, and each alone', [win2.length, arrivalWorstMs(two, win2), arrivalWorstMs(two, [win2[0]]), arrivalWorstMs(two, [win2[1]])], [2, 900, 400, 900]);
+  // F3: no state-4/5 window -> null (not measured); a window with no qualifying frame -> 0.
+  eq('loginHitchMeasures F3: no arrival window gives null, a window with no qualifying frame gives 0', [loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', stateSequence: [{ t: 1, st: 0 }], longLoaf: A })['loaf.arrivalWorstMs'], loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', stateSequence: seq, longLoaf: [] })['loaf.arrivalWorstMs']], [null, 0]);
+  const m = loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', stateSequence: seq, longLoaf: A, coverSplit: { loaf: csA } });
+  eq('loginHitchMeasures: loaf.arrivalWorstMs sits next to loaf.covered.worstMs, with loaf.edge.worstMs', [m['loaf.covered.worstMs'], m['loaf.edge.worstMs'], m['loaf.arrivalWorstMs']], [920, 1640, 1640]);
+  eq('loginHitchMeasures: an old file with no longLoaf / stateSequence gives null, never 0', loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts' })['loaf.arrivalWorstMs'], null);
+  eq('loaf.arrivalWorstMs is a cost row (no gate)', ['loaf.arrivalWorstMs', 'loaf.edge.worstMs'].map((k) => measureKind(k)), ['cost', 'cost']);
 }
 process.exit(fail ? 1 : 0);
