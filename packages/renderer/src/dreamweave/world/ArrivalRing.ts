@@ -46,6 +46,7 @@ import { HUGE_QUANTUM, RUN_ANIM_SPEED, getClientRunRate } from '@ac/shared';
 import { isDreamWeave } from '../edition.js';
 import { GROUND_INTERIOR_BLOCKS } from './groundInteriorBlocks.js';
 import { urlOverridesEnabled } from '../../config/urlOverrides.js';
+import { pagePerfSwitch } from '../perf/perfSwitch.js';
 import type { LoadPolicy } from '../../world/LandblockLoadScheduler.js';
 
 /** Landblock edge, metres. */
@@ -99,6 +100,22 @@ export const ARRIVAL_SAFETY_CAP_MS = 15000;
 /** The DreamWeave edition's default: on (GPU run 3, 2026-12-01). `?arrivalslice=0` is the kill switch. */
 export const ARRIVAL_SLICE_DREAMWEAVE_DEFAULT = true;
 
+/** Release-frame split, candidate 4 (`?firstpumpskip=`): the DreamWeave default, off until measured. */
+export const FIRST_PUMP_SKIP_DREAMWEAVE_DEFAULT = false;
+/**
+ * `?firstpumpskip=`: the first pump after an arrival gets a zero budget, so no
+ * budgeted ring step runs in the arrival frame. The mandatory step still runs
+ * (the sync set is already built, so collision is untouched). It acts only
+ * inside an active ring, so `?arrivalslice=0` turns it off too.
+ */
+export const firstPumpSkipOn: () => boolean = pagePerfSwitch('firstpumpskip', FIRST_PUMP_SKIP_DREAMWEAVE_DEFAULT);
+
+/** The release-frame split's per-arrival switches (each asked at every arrival; createArrivalRing passes the page's). */
+export interface ArrivalRingOptions {
+  /** Candidate 4 (`?firstpumpskip=`): the first pumpPolicy after `begin` has budgetMs 0. */
+  firstPumpSkip?: () => boolean;
+}
+
 /** The streamer surface ArrivalRing uses (LandblockObjectStreamer; tests pass fakes). */
 export interface ArrivalRingStreamer {
   readonly objectRadius: number;
@@ -131,6 +148,8 @@ export interface ArrivalReadings {
   holdMs: number | null;
   /** From the arrival to CONTINUE's start (continueBegan), ms (null until then, or with the hold off). */
   continueDelayMs: number | null;
+  /** The first pump after the arrival ran with a zero budget (`?firstpumpskip=`). */
+  firstPumpSkipped: boolean;
 }
 
 /** The values of `?arrivalslice=` that turn it off / on (compared lower-cased). */
@@ -209,12 +228,22 @@ export class ArrivalRing {
   private beganAt = 0;
   private readings: ArrivalReadings = {
     active: false, ringCount: 0, syncCount: 0, pendingCount: 0, flushFired: false, flushCount: 0, holdMs: null, continueDelayMs: null,
+    firstPumpSkipped: false,
   };
   /** When CONTINUE began for this arrival (null until continueBegan). */
   private continueAt: number | null = null;
+  /** The next pumpPolicy is this arrival's first: budget 0 (`?firstpumpskip=`). */
+  private firstPumpPending = false;
 
-  /** `enabled` is asked at each arrival; createArrivalRing's caches its answer for the page's lifetime (the edition is set after boot). */
-  constructor(private readonly streamer: ArrivalRingStreamer, private readonly enabled: () => boolean) {}
+  /**
+   * `enabled` is asked at each arrival; createArrivalRing's caches its answer for the page's lifetime (the edition is set after boot).
+   * `options`: the release-frame split's switches; absent ones are off.
+   */
+  constructor(
+    private readonly streamer: ArrivalRingStreamer,
+    private readonly enabled: () => boolean,
+    private readonly options: ArrivalRingOptions = {},
+  ) {}
 
   /**
    * The arrival hook main.ts calls where it called loadAround. `sealed`: a
@@ -270,9 +299,10 @@ export class ArrivalRing {
     this.holding = hold;
     this.deadline = hold ? now + ARRIVAL_SAFETY_CAP_MS : null;
     this.beganAt = now;
+    this.firstPumpPending = this.options.firstPumpSkip?.() ?? false;
     this.readings = {
       active: true, ringCount: this.ring.size, syncCount, pendingCount: this.pending.size,
-      flushFired: false, flushCount: 0, holdMs: null, continueDelayMs: null,
+      flushFired: false, flushCount: 0, holdMs: null, continueDelayMs: null, firstPumpSkipped: false,
     };
     this.prune(now);
   }
@@ -281,8 +311,12 @@ export class ArrivalRing {
    * The scheduler policy for this frame, or undefined (the scheduler's own
    * rule) when no ring block is pending. Ring blocks the player has moved
    * out of the object ring of can no longer be shown and leave the set.
+   * With `?firstpumpskip=` the first call after `begin` returns the same
+   * policy with budgetMs 0 (the mandatory step still runs), once.
    */
   pumpPolicy(playerX: number, playerZ: number): LoadPolicy | undefined {
+    const skip = this.firstPumpPending;
+    this.firstPumpPending = false;
     if (this.pending.size === 0) return undefined;
     const pbx = Math.floor(playerX / BLOCK_M), pby = Math.floor(playerZ / BLOCK_M);
     const r = this.streamer.objectRadius;
@@ -291,6 +325,7 @@ export class ArrivalRing {
     }
     this.readings.pendingCount = this.pending.size;
     if (this.pending.size === 0) return undefined;
+    if (skip) this.readings.firstPumpSkipped = true;
     const ring = this.ring;
     return {
       mandatory: (x, y) => {
@@ -299,7 +334,7 @@ export class ArrivalRing {
         return reach !== undefined && distanceToReach(x, y, reach, playerX, playerZ) < MARGIN_M;
       },
       eligible: (x, y) => ring.has(keyOf(x, y)),
-      budgetMs: ARRIVAL_BUDGET_MS,
+      budgetMs: skip ? 0 : ARRIVAL_BUDGET_MS,
     };
   }
 
@@ -396,6 +431,7 @@ export class ArrivalRing {
     this.holding = false;
     this.deadline = null;
     this.continueAt = null;
+    this.firstPumpPending = false;
   }
 }
 
@@ -409,5 +445,5 @@ export function createArrivalRing(streamer: ArrivalRingStreamer): ArrivalRing {
       urlOverrides: urlOverridesEnabled(),
     });
     return on;
-  });
+  }, { firstPumpSkip: firstPumpSkipOn });
 }

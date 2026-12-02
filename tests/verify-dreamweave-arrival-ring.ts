@@ -12,6 +12,8 @@
  * (f) The set never grows.
  * (g) TeleportAnimation driven by the hold keeps CONTINUE <= max(5, 4.5 + flush).
  * (h) Switch off / upstream edition: loadAround as before, hold always false.
+ * (o) Release-frame split candidate 4 (`?firstpumpskip=`, default off): the
+ *     first pump after an arrival has a zero budget; mandatory still drains.
  *
  * Pure fakes: no DOM, no dats, no renderer.
  */
@@ -21,7 +23,9 @@ import { LandblockLoadScheduler, type LoadPolicy, type LoadViewer } from '../pac
 import {
   ArrivalRing, arrivalSliceOn, distanceToBlock, distanceToReach, listedBlocksReaching, type ArrivalRingStreamer,
   ONE_FRAME_RUN_M, ARRIVAL_BUDGET_MS, ARRIVAL_DEADLINE_MS, ARRIVAL_SAFETY_CAP_MS, ARRIVAL_SLICE_DREAMWEAVE_DEFAULT, MARGIN_M,
+  FIRST_PUMP_SKIP_DREAMWEAVE_DEFAULT, firstPumpSkipOn,
 } from '../packages/renderer/src/dreamweave/world/ArrivalRing.js';
+import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 import { TeleportAnimation, TeleportAnimState } from '../packages/renderer/src/effects/PortalSpaceModel.js';
 import { boxOverhang, diskOverhang, heightVerdict, bspZRange, reachCeil } from '../tools/probe-block-overhang.js';
 import { GROUND_INTERIOR_BLOCKS } from '../packages/renderer/src/dreamweave/world/groundInteriorBlocks.js';
@@ -788,5 +792,109 @@ describe('(n) ONE_FRAME_RUN_M covers every run rate the client can reach', () =>
     }
     expect(worst).toBeLessThanOrEqual(ONE_FRAME_RUN_M);
     expect(worst).toBe(36); // reached at Run 800, unburdened
+  });
+});
+
+describe('(o) first pump skip (?firstpumpskip=, release-frame split candidate 4)', () => {
+  const skipRing = (st: ArrivalRingStreamer, skip = true, enabled = true) => new ArrivalRing(st, () => enabled, { firstPumpSkip: () => skip });
+
+  it('the first policy after begin has budget 0, the second the normal budget; the reading says so', () => {
+    const st = fakeStreamer();
+    const ring = skipRing(st);
+    ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+    expect(ring.debugReadings.firstPumpSkipped).toBe(false); // nothing skipped yet
+    const first = ring.pumpPolicy(NEAR_X, NEAR_Z)!;
+    expect(first.budgetMs).toBe(0);
+    expect(ring.debugReadings.firstPumpSkipped).toBe(true);
+    // The same mandatory / eligible rules as the normal policy.
+    const second = ring.pumpPolicy(NEAR_X, NEAR_Z)!;
+    expect(second.budgetMs).toBe(ARRIVAL_BUDGET_MS);
+    for (const [x, y] of [[B + 1, B + 1], [B - 1, B - 1], [B + 2, B], [B, B]]) {
+      expect(first.mandatory(x, y)).toBe(second.mandatory(x, y));
+      expect(first.eligible(x, y)).toBe(second.eligible(x, y));
+    }
+    expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(ARRIVAL_BUDGET_MS);
+    expect(ring.debugReadings.firstPumpSkipped).toBe(true);
+  });
+
+  it('with the real streamer and scheduler: budget 0 builds nothing optional, but mandatory blocks still drain', () => {
+    const corner = (n: number) => B * 192 + 192 - n; // near block B's high corner
+    // Arrive at the block centre: only B syncs. The first pump is from near the high corner.
+    const a = realStreamer();
+    const ring = skipRing(a.streamer);
+    ring.arrive(B, B, B * 192 + 96, B * 192 + 96, 0);
+    a.streamer.pump(B, B, undefined, ring.pumpPolicy(corner(MARGIN_M / 2), corner(MARGIN_M / 2)));
+    const shownA = RING().filter(k => { const [x, y] = k.split(',').map(Number); return a.streamer.isBlockShown(x, y); });
+    // B plus the three blocks within MARGIN_M of the corner: mandatory, so built with budget 0.
+    expect(new Set(shownA)).toEqual(new Set([`${B},${B}`, `${B + 1},${B + 1}`, `${B + 1},${B}`, `${B},${B + 1}`]));
+    expect(ring.holdTunnel(1)).toBe(true);
+    // The next pump has the normal budget and finishes the ring.
+    a.streamer.pump(B, B, undefined, ring.pumpPolicy(corner(MARGIN_M / 2), corner(MARGIN_M / 2)));
+    for (const k of RING()) { const [x, y] = k.split(',').map(Number); expect(a.streamer.isBlockShown(x, y)).toBe(true); }
+    expect(ring.holdTunnel(2)).toBe(false);
+    // Control, switch off: the same first pump builds the whole ring.
+    const b = realStreamer();
+    const ringB = skipRing(b.streamer, false);
+    ringB.arrive(B, B, B * 192 + 96, B * 192 + 96, 0);
+    b.streamer.pump(B, B, undefined, ringB.pumpPolicy(corner(MARGIN_M / 2), corner(MARGIN_M / 2)));
+    for (const k of RING()) { const [x, y] = k.split(',').map(Number); expect(b.streamer.isBlockShown(x, y)).toBe(true); }
+    expect(ringB.debugReadings.firstPumpSkipped).toBe(false);
+  });
+
+  it('a re-begin re-arms the skip', () => {
+    const st = fakeStreamer();
+    const ring = skipRing(st);
+    ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+    expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(0);
+    expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(ARRIVAL_BUDGET_MS);
+    ring.arrive(B + 5, B, (B + 5) * 192 + 96, B * 192 + 96, 100);
+    expect(ring.debugReadings.firstPumpSkipped).toBe(false);
+    expect(ring.pumpPolicy((B + 5) * 192 + 96, B * 192 + 96)!.budgetMs).toBe(0);
+    expect(ring.debugReadings.firstPumpSkipped).toBe(true);
+    expect(ring.pumpPolicy((B + 5) * 192 + 96, B * 192 + 96)!.budgetMs).toBe(ARRIVAL_BUDGET_MS);
+  });
+
+  it('a whole-ring arrival (no policy) consumes the skip without reporting one', () => {
+    const [bx, by] = [0xf7, 0x85]; // 0xF784 (GROUND_INTERIOR_BLOCKS) is the south neighbour
+    const st = fakeStreamer();
+    const ring = skipRing(st);
+    ring.arrive(bx, by, bx * 192 + 96, by * 192 + 96, 0);
+    expect(ring.pumpPolicy(bx * 192 + 96, by * 192 + 96)).toBeUndefined();
+    expect(ring.debugReadings.firstPumpSkipped).toBe(false);
+  });
+
+  it('switch off: every policy has the normal budget; arrivalslice off: no policy at all, loadAround as before', () => {
+    for (const opts of [undefined, { firstPumpSkip: () => false }]) {
+      const st = fakeStreamer();
+      const ring = new ArrivalRing(st, () => true, opts);
+      ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+      expect(ring.pumpPolicy(NEAR_X, NEAR_Z)!.budgetMs).toBe(ARRIVAL_BUDGET_MS);
+      expect(ring.debugReadings.firstPumpSkipped).toBe(false);
+    }
+    const st = fakeStreamer();
+    const ring = skipRing(st, true, false);
+    ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+    expect(st.calls).toEqual([`loadAround ${B},${B}`]);
+    expect(ring.pumpPolicy(NEAR_X, NEAR_Z)).toBeUndefined();
+    expect(ring.debugReadings.firstPumpSkipped).toBe(false);
+    // An off arrival after an armed one disarms it: a later on arrival starts fresh.
+    let enabled = true;
+    const st2 = fakeStreamer();
+    const ring2 = new ArrivalRing(st2, () => enabled, { firstPumpSkip: () => true });
+    ring2.arrive(B, B, NEAR_X, NEAR_Z, 0);
+    enabled = false;
+    ring2.arrive(B, B, NEAR_X, NEAR_Z, 10);
+    expect(ring2.pumpPolicy(NEAR_X, NEAR_Z)).toBeUndefined();
+  });
+
+  it('the switch: default off in DreamWeave, the shared parser\'s value sets, and off on this (URL-less) page', () => {
+    expect(FIRST_PUMP_SKIP_DREAMWEAVE_DEFAULT).toBe(false);
+    const on = (search: string, dreamWeave: boolean, urlOverrides: boolean) =>
+      perfSwitchOn('firstpumpskip', { search, dreamWeave, urlOverrides, dreamWeaveDefault: FIRST_PUMP_SKIP_DREAMWEAVE_DEFAULT });
+    expect(on('', true, true)).toBe(false);
+    expect(on('?firstpumpskip=1', true, true)).toBe(true);
+    expect(on('?firstpumpskip=1', true, false)).toBe(false);
+    expect(on('?firstpumpskip=0', true, true)).toBe(false);
+    expect(firstPumpSkipOn()).toBe(false);
   });
 });
