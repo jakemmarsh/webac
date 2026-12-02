@@ -26,7 +26,6 @@ ${r} .dwwp-bar{display:flex;justify-content:flex-end;padding:4px}
 ${r} button{background:#16140a;color:#e4cc83;border:1px solid #c9a04a;border-radius:6px;padding:4px 10px;font:inherit}
 ${r} iframe{flex:1;border:0;background:#fff;border-radius:0 0 8px 8px}
 ${r} .dwwp-msg{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center}
-html ${r} button{cursor:pointer!important}
 `;
 }
 
@@ -106,12 +105,13 @@ export function openWebPagePanel(doc: Document, host: HTMLElement, opts: WebPage
   return { close };
 }
 
-const BOOK_SVG =
-  '<svg viewBox="0 0 32 32" width="22" height="22" aria-hidden="true" focusable="false"><path fill="currentColor" d="M5 5h10a3 3 0 0 1 3 3v19a3 3 0 0 0-3-3H5zM27 5H17a3 3 0 0 0-3 3v19a3 3 0 0 1 3-3h10z"/></svg>';
+/** Abilities: a large and a small four-point spark, the player's powers (owner 2026-12-02: the open book read as a pause icon). */
+const SPARK_SVG =
+  '<svg viewBox="0 0 32 32" width="22" height="22" aria-hidden="true" focusable="false"><path fill="currentColor" d="M13 6C14 13.5 16 16 24 18C16 20 14 22.5 13 30C12 22.5 10 20 2 18C10 16 12 13.5 13 6Z"/><path fill="currentColor" d="M25 2C25.5 5.5 26.5 6.5 30 7C26.5 7.5 25.5 8.5 25 12C24.5 8.5 23.5 7.5 20 7C23.5 6.5 24.5 5.5 25 2Z"/></svg>';
 const COIN_SVG =
   '<svg viewBox="0 0 32 32" width="22" height="22" aria-hidden="true" focusable="false"><circle cx="16" cy="16" r="12" fill="none" stroke="currentColor" stroke-width="2.5"/><path fill="currentColor" d="M14.8 8h2.4v2h2.3v2.4h-4.4a.9.9 0 0 0 0 1.8h2.2a3.3 3.3 0 0 1 0 6.6h-.4V23h-2.4v-2.2h-2.3v-2.4h4.4a.9.9 0 0 0 0-1.8h-2.2a3.3 3.3 0 0 1 0-6.6h.4z"/></svg>';
 
-/** An HUD icon button (AutoPlayHud's `extraIcons`): the Abilities book or the Market coin. */
+/** An HUD icon button (AutoPlayHud's `extraIcons`): the Abilities spark or the Market coin. */
 export function createWebPageIcon(doc: Document, page: 'abilities' | 'market', onClick: () => void): HTMLButtonElement {
   const label = page === 'abilities' ? 'Abilities' : 'Market';
   const b = doc.createElement('button');
@@ -121,7 +121,7 @@ export function createWebPageIcon(doc: Document, page: 'abilities' | 'market', o
   b.title = label;
   const art = doc.createElement('span');
   art.className = 'dwap-art';
-  art.innerHTML = page === 'abilities' ? BOOK_SVG : COIN_SVG;
+  art.innerHTML = page === 'abilities' ? SPARK_SVG : COIN_SVG;
   b.appendChild(art);
   // The movement keys must not stay on a focused button (the HUD's rule).
   b.addEventListener('click', () => { onClick(); b.blur(); });

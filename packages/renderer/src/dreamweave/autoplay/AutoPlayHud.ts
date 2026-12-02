@@ -71,8 +71,7 @@ ${r} .dwap-toggle{box-sizing:border-box;width:36px;height:36px;padding:0;display
   border:1px solid rgba(201,160,74,.35);border-radius:6px;color:rgba(233,225,200,.45)}
 ${r} .dwap-toggle[aria-pressed="true"]{color:var(--dw-edge-hi);border-color:var(--dw-edge-hi);box-shadow:0 0 9px rgba(228,204,131,.7),inset 0 0 6px rgba(228,204,131,.25)}
 ${r} .dwap-toggle:hover{color:var(--dw-text);border-color:var(--dw-edge)}
-/* The engine's window-wide cursor is "html * {cursor: ... !important}"; a hand over the controls wins by specificity. */
-html ${r} button{cursor:pointer!important}
+/* No cursor rule: the game's own window-wide cursor (ui/GlobalCursor.ts) stays over these icons, as over every retail control (owner 2026-12-02). */
 `;
 }
 

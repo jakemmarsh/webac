@@ -1,7 +1,7 @@
 /**
  * DreamWeave fork: the website sign-in code behind the Abilities and Market icons.
  *
- * `/weblogin` answers with one System chat line, `[WEB] Launch code: <code> (single use, expires in N seconds)`, or one of
+ * `@weblogin` answers with one System chat line, `[WEB] Launch code: <code> (single use, expires in N seconds)`, or one of
  * three `[WEB] ` refusals (ACE Source/ACE.Server/Command/Handlers/WebLaunchCommands.cs, WebLaunchCommandText: "keep them
  * byte-exact"). The request is sent quietly and its reply is swallowed so the code never reaches the chat. The code is
  * never logged.
@@ -44,7 +44,8 @@ export class WebLaunchCode {
       this.pending = null;
       resolve(r);
     };
-    if (!this.deps.send('/weblogin')) {
+    // '@', not '/': ACE runs only '@' lines as commands (GameActionTalk.cs); a '/weblogin' Talk is said aloud in local chat.
+    if (!this.deps.send('@weblogin')) {
       settle({ ok: false, why: 'send-failed' });
       return promise;
     }

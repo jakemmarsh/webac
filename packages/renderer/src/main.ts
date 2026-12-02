@@ -9693,7 +9693,7 @@ async function main() {
       teleported: () => threadZoneFeed.invalidate(),
     });
     threadZoneFeed.onChange = (state) => autoPlay?.onThreadState(state);
-    // Abilities and Market: the market site's pages framed over the game view, signed in by a quiet /weblogin code (webLaunch).
+    // Abilities and Market: the market site's pages framed over the game view, signed in by a quiet @weblogin code (webLaunch).
     // The market origin is the character catalog's; no icons when the config has none (or it is a same-origin path).
     const marketOrigin = (() => { try { const u = runtimeConfig.chargenCatalogUrl; return u && /^https:\/\//.test(u) ? new URL(u).origin : ''; } catch { return ''; } })();
     const openMarketPage = async (page: WebPage): Promise<void> => {
@@ -9726,7 +9726,7 @@ async function main() {
       magTools?.loginComplete();
     },
   });
-  // The /weblogin code behind the Abilities and Market icons: sent quietly, the [WEB] reply swallowed in onServerMessage.
+  // The @weblogin code behind the Abilities and Market icons: sent quietly, the [WEB] reply swallowed in onServerMessage.
   const webLaunch = new WebLaunchCode({
     send: (text) => {
       if (!sendGameAction) return false;
@@ -11488,7 +11488,7 @@ async function main() {
         // A quiet /myquests answer (the quest tracker's) never reaches the chat.
         portalUseReporter?.serverChat(data.message, data.chatType);
         if (questTracker.onServerLine(data.message)) return;
-        // The quiet /weblogin reply (the launch code) never reaches the chat.
+        // The quiet @weblogin reply (the launch code) never reaches the chat.
         if (webLaunch.onServerLine(data.message, data.chatType)) return;
         // SWEEP1999.messages HC-1 / HC-8 — TextboxString @ 0057d3a0 is an AddTextToScroll: type 0x1a
         // goes to the spew box (it showed nowhere before: the main window hides 0x1a). The 1999

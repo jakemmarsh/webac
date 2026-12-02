@@ -1,4 +1,4 @@
-/** DreamWeave Abilities / Market framed pages: the /weblogin code request, the URLs and the panel (happy-dom). */
+/** DreamWeave Abilities / Market framed pages: the @weblogin code request, the URLs and the panel (happy-dom). */
 import { describe, expect, it, vi } from 'vitest';
 import { ChatMessageType } from '@ac/shared';
 import { loadDomWindow } from './_harness/dom.js';
@@ -19,10 +19,10 @@ function make(sendOk = true) {
 }
 
 describe('WebLaunchCode', () => {
-  it('sends exactly /weblogin and resolves the issued code, swallowing the line', async () => {
+  it('sends exactly @weblogin (never /weblogin, which ACE says aloud) and resolves the issued code, swallowing the line', async () => {
     const { w, sent } = make();
     const p = w.request();
-    expect(sent).toEqual(['/weblogin']);
+    expect(sent).toEqual(['@weblogin']);
     expect(w.onServerLine('[WEB] Launch code: AB12cd34 (single use, expires in 60 seconds)', ChatMessageType.System)).toBe(true);
     expect(await p).toEqual({ ok: true, code: 'AB12cd34' });
   });
@@ -63,7 +63,7 @@ describe('WebLaunchCode', () => {
     const { w, sent } = make();
     const first = w.request();
     expect(await w.request()).toEqual({ ok: false, why: 'busy' });
-    expect(sent).toEqual(['/weblogin']);
+    expect(sent).toEqual(['@weblogin']);
     w.onServerLine('[WEB] Launch code: ONLY1 (single use, expires in 60 seconds)', ChatMessageType.System);
     expect(await first).toEqual({ ok: true, code: 'ONLY1' });
   });
@@ -206,5 +206,20 @@ describe('HUD icons', () => {
     (doc.querySelector('.dwap-abilities') as HTMLElement).click();
     (doc.querySelector('.dwap-market') as HTMLElement).click();
     expect(clicks).toEqual(['abilities', 'market']);
+  });
+
+  it('keep the game cursor (no cursor rule in the HUD or panel styles) and Abilities is not the old two-page book', async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const win: any = await loadDomWindow({ innerWidth: 1000, innerHeight: 700 });
+    const doc = win.document as Document;
+    const abilities = createWebPageIcon(doc, 'abilities', () => {});
+    createAutoPlayHud(doc, doc.body, { setFight: () => {}, extraIcons: [abilities] });
+    openWebPagePanel(doc, doc.body, { url: null, fallbackUrl: 'https://example.test/x' });
+    const css = [...doc.querySelectorAll('style')].filter((s) => s.id !== 'ac-global-cursor').map((s) => s.textContent ?? '').join('\n');
+    expect(css).not.toMatch(/cursor\s*:/);
+    // The old book (two filled pages side by side) read as a pause icon; the spark has two four-point paths.
+    expect(abilities.innerHTML).not.toContain('M5 5h10');
+    expect(abilities.querySelectorAll('svg path').length).toBe(2);
+    closeWebPagePanel();
   });
 });
