@@ -148,5 +148,9 @@ if [ "$EDITION" = "dreamweave" ]; then
   CHARGEN_ORIGIN="$(origin_of "$CHARGEN_CATALOG_URL")"
   [ -z "$CHARGEN_ORIGIN" ] || CONNECT="$CONNECT $CHARGEN_ORIGIN"
 fi
-export ACJS_CSP="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; worker-src 'self' blob:; connect-src $CONNECT; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+# DreamWeave only: the Abilities and Market pages load in a frame from the catalog's origin (the market site, which allows
+# framing by this host); no frame-src at all when the catalog is unset or same-origin.
+FRAME_SRC=""
+[ "$EDITION" != "dreamweave" ] || [ -z "$CHARGEN_ORIGIN" ] || FRAME_SRC="frame-src $CHARGEN_ORIGIN; "
+export ACJS_CSP="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; worker-src 'self' blob:; connect-src $CONNECT; ${FRAME_SRC}object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile

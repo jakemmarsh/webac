@@ -18,11 +18,16 @@ Read `NOTICE.md` for what this fork is and is not.
   the chargen set tool from the pinned portal.dat. The client fetches each piece on demand while the
   player uses the creator. No world data (cell.dat, landblocks, environments, regions, sounds) and no
   other portal.dat entry is ever hosted, and the set is never committed to this repository.
-- No automation in the DreamWeave edition (no agent/MCP, routines, plugins, pairing).
-  `isDreamWeave()` in `packages/renderer/src/dreamweave/edition.ts` is only the edition predicate; the
-  automation switch is `automationAllowed()` in the same file, and it is always false for DreamWeave. Any new
-  automation entry point must go through a guard in `packages/renderer/src/dreamweave/automationEntry.ts` or
-  check `automationAllowed()` itself - never `isDreamWeave()` alone.
+- In-game automation is allowed in the DreamWeave edition, except inside Threads, where it must be off
+  (owner ruling 2026-12-01; the server rules ban automation in Threads only). It ships through the auto-play
+  switch (Auto Fight and Patrol, design: `docs/superpowers/specs/2026-12-01-autoplay-mvp-design.md`), which
+  must refuse to start, and stop, inside a Thread. Upstream's wider automation surface stays off until a
+  scoped release turns a piece on: the agent/MCP API, Claude pairing, relay automation, routine sync, and the
+  VirindiTank / UtilityBelt / Mag-Tools / GoArrow windows and chat commands. `isDreamWeave()` in
+  `packages/renderer/src/dreamweave/edition.ts` is only the edition predicate; the switch for that upstream
+  surface is `automationAllowed()` in the same file, false for DreamWeave. Any new automation entry point
+  must go through a guard in `packages/renderer/src/dreamweave/automationEntry.ts` or check its own switch
+  in `edition.ts` - never `isDreamWeave()` alone. Switches are code constants, never config values.
 - The relay (`services/ws-tcp-bridge`, dreamweave-web#4) fails closed when SPP is on: it refuses to start if
   any of `BRIDGE_MCP`, `BRIDGE_MCP_DEV_TOKENS`, `BRIDGE_MCP_ACCOUNTS`, `BRIDGE_AUTOMATION_ACCOUNTS`,
   `BRIDGE_PREVIEW_ACCOUNTS`, `BRIDGE_HANDOVER_SECRET`, `BRIDGE_MCP_SECRET` or `BRIDGE_EGRESS_SERVERS` is

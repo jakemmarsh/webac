@@ -2,10 +2,11 @@
  * DreamWeave fork: the edition switch.
  *
  * One source tree builds both editions. The DreamWeave edition shows the DreamWeave world only, says
- * "DreamWeave" where upstream says "webAC", sends no telemetry, and has NO automation (owner ruling: automation
- * is always off in this edition; a later release turns it on with a code change, never with a config value).
- * `automationAllowed()` is the ONE switch behind every automation entry point; the code stays in the tree
- * behind it, so upstream merges stay easy.
+ * "DreamWeave" where upstream says "webAC", and sends no telemetry. In-game automation is allowed here except
+ * inside Threads (owner ruling 2026-12-01), but upstream's wider automation surface (agent/MCP, pairing,
+ * relay automation, routine sync, the plugin windows and their chat commands) stays off until a scoped release
+ * turns a piece on, with a code change, never with a config value. `automationAllowed()` is the switch behind
+ * that upstream surface; the code stays in the tree behind it, so upstream merges stay easy.
  *
  * Where the edition comes from, strongest first:
  *   1. The BUILD define VITE_ACJS_EDITION (the DreamWeave image and release build set it to `dreamweave`).
@@ -73,6 +74,14 @@ export function isDreamWeave(): boolean { return state().edition === 'dreamweave
  * Mag-Tools, VCS5, Virindi Reporter, GoArrow, maps, Nametags).
  */
 export function automationAllowed(): boolean { return state().features.automation; }
+
+/**
+ * The auto-play switch (Auto Fight and Patrol, docs/superpowers/specs/2026-12-01-autoplay-mvp-design.md): on
+ * exactly in the DreamWeave edition, off upstream (upstream has its own automation surface behind
+ * `automationAllowed()`). Separate from that switch on purpose: turning auto-play on never turns on the agent API,
+ * the relay or the plugin windows. A code constant per edition, never a config value.
+ */
+export function autoPlayAllowed(): boolean { return isDreamWeave(); }
 
 /**
  * Whether the client may send telemetry (the error, pre-world, world, automation, portal, objsend, move-limiter and

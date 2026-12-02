@@ -124,6 +124,8 @@ export class VtMacro {
   get forcing(): boolean { return this.forced !== null; }
   /** The target the last attack order went to (not sent again while that fight goes on). */
   private lastAttack: { guid: number; at: number } | null = null;
+  /** DreamWeave fork: a stop cancelled the attack order (stopMoving), so the next decision on the same target orders it again. */
+  forgetAttack(): void { this.lastAttack = null; }
   /** Magic-mode attempts the server turned back (ACE: no wand wielded), and when spells are left out until. */
   private magicTries: number[] = [];
   /** The era's recipes (loaded on the first craft), and when the last craft was sent (one at a time). */
@@ -1050,6 +1052,11 @@ export class VtMacro {
   /** What the macro should do now, or null. `range`: Monster Range (metres). */
   /** The routine's hold-position (beyond VTank, Jake 2026-10-12): a monster this refuses is no target. */
   allowTarget?: (o: { guid: number; dist: number; bearing: number }) => boolean;
+  /**
+   * DreamWeave fork (auto-play's engage rule): re-asked about the monster under attack while the attack waits, so one that
+   * stops being a target mid-fight (its line of fire closes) is broken off within a wait slice. Unset: never asked.
+   */
+  keepTarget?: ((o: { guid: number; dist: number; bearing: number }) => boolean) | null;
 
   /**
    * BuffSelfNormal alone: a buff under RebuffTimeRemainingSeconds (or a Force Buff round), and nothing else of the rule
@@ -1338,7 +1345,17 @@ export class VtMacro {
           for (let i = 0; i < 20 && !evs().length; i++) {
             const ev = await this.api.waitFor({ types: ['target-died', 'target-lost', 'death', 'vitals-low'] }, 500);
             if (ev.length || evs().length || this.held?.()) break;
+            // DreamWeave fork: the order was forgotten (forgetAttack, a stop that cancelled it): this wait is over.
+            if (this.lastAttack === null) break;
             if (this.belowMark(settings)) { end = { type: 'vitals-low' }; break; }
+            if (this.keepTarget) {
+              const o = this.api.look({ radius: Math.max(range, 60), max: 40 }).nearby.find((x) => x.guid === c.target);
+              if (o && !this.keepTarget(o)) {
+                this.api.stopAttacking();
+                this.lastAttack = null;
+                return { ok: false, message: `left ${name ?? `#${c.target.toString(16)}`}: no longer a target` };
+              }
+            }
             // The monster turned back up a storey or went the long way round while the run-up chased it: let it go, said.
             if (skipUnreachable && me.indoors && c.target !== picked) {
               const why = this.api.meleeChaseBar(c.target);

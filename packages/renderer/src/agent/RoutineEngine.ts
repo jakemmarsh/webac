@@ -426,6 +426,25 @@ export class RoutineEngine {
   private watchdog: { state: string; meters: number; seconds: number; samples: Array<{ t: number; x: number; y: number }> } | null = null;
   /** hold-position's anchor (beyond VTank, Jake 2026-10-12): attack-nearest and the macro fight nothing farther than `meters` from it. */
   private hold: { x: number; y: number; meters: number } | null = null;
+  /**
+   * DreamWeave fork (auto-play): an extra say on which monsters are targets, ANDed into the macro's target list and its
+   * Monster Range check. Not reset by start(): its owner sets and clears it.
+   */
+  targetFilter: ((o: { guid: number; dist: number; bearing: number }) => boolean) | null = null;
+  /** DreamWeave fork (auto-play Patrol): set or release hold-position's anchor from outside a rule. */
+  setHold(hold: { x: number; y: number; meters: number } | null): void { this.hold = hold ? { ...hold } : null; }
+  /**
+   * DreamWeave fork (auto-play Patrol): after the macro has fought, a circular route's next leg starts from its point
+   * nearest the character (setNearestWaypoint), not the point it was heading for before the fight. Not reset by start().
+   */
+  resumeNearestAfterFight = false;
+  /**
+   * DreamWeave fork (auto-play dungeon Patrol): every route leg is walked with WalkOptions.noDrops (no drop, no leap).
+   * Owner-set like targetFilter; not reset by start().
+   */
+  routeNoDrops = false;
+  /** The macro has issued a step with a monster in range since the route's last leg began. */
+  private foughtSinceLeg = false;
   private settings: Record<string, string | number | boolean> = {};
   /** The profile a dry run is checking (another one than the running profile, maybe). */
   private checking: RoutineProfile | null = null;
@@ -530,6 +549,7 @@ export class RoutineEngine {
     this.navFromProfile = profile.navRoute;
     this.navFails = 0;
     this.navFailSaid = false;
+    this.foughtSinceLeg = false;
     this.navWhy = null;
     this.navStill = null;
     this.navIdleSaid.clear();
@@ -546,6 +566,9 @@ export class RoutineEngine {
     this.lifecycle({ type: 'start', profile, driver });
     return { ok: true, message: `running "${profile.name}" (starts in "${this.state}")` };
   }
+
+  /** DreamWeave fork: forget the macro's attack order (a stop cancelled it), so a new run orders it again at once. */
+  forgetMacroAttack(): void { this.vt?.forgetAttack(); }
 
   /** End the run. `reason`: why, for the usage report (the agent API by default; main.ts's player surfaces say 'player'). */
   stop(why = 'stopped', reason: RoutineStopReason = 'agent'): AgentResult {
@@ -1472,7 +1495,7 @@ export class RoutineEngine {
     const looting = truthySetting(st.EnableLooting) && p.modules.looting;
     const navOn = truthySetting(st.EnableNav) && p.modules.navigation && !!this.nav && !this.nav.done && this.now() >= this.navHeldUntil;
     this.navWhy = truthySetting(st.EnableNav) ? this.part(ROUTINE_PHASE.nav, () => this.navBlocked(p)) : null;
-    const monsters = obs.nearby.filter((o) => o.kind === 'monster' && !o.dying && (!this.hold || !obs.me || holdAllows(this.hold, obs.me.pos, o)));
+    const monsters = obs.nearby.filter((o) => o.kind === 'monster' && !o.dying && (!this.hold || !obs.me || holdAllows(this.hold, obs.me.pos, o)) && (!this.targetFilter || this.targetFilter(o)));
     const inRange = combat && monsters.some((o) => o.dist <= range);
     const near = combat && truthySetting(st.EnableNav) && approach > range ? monsters.filter((o) => o.dist > range && o.dist <= approach).sort((a, b) => a.dist - b.dist)[0] : undefined;
     if (navOn && truthySetting(st.NavPriorityBoost)) { this.part(ROUTINE_PHASE.nav, () => void this.walkNav()); return; }
@@ -1499,6 +1522,7 @@ export class RoutineEngine {
         const step = this.part(ROUTINE_PHASE.plan, () => vt.decide(p as RoutineProfile & { vtank: NonNullable<RoutineProfile['vtank']> }, st, { combat, buffing: truthySetting(st.EnableBuffing) && p.modules.buffs && !(lootDue && !inRange), idle: !inRange && !lootDue }));
         this.watchCombatIdle(combat && inRange && !step, monsters.find((o) => o.dist <= range)?.name ?? null);
         if (step) {
+          if (inRange) this.foughtSinceLeg = true;
           this.acting = step.label;
           this.busy = true;
           void this.runMacroStep(step).finally(() => { this.busy = false; this.acting = null; });
@@ -1542,6 +1566,7 @@ export class RoutineEngine {
       return;
     }
     if (inRange) {
+      this.foughtSinceLeg = true;
       if (lootDue && truthySetting(st.LootPriorityBoost)) steps.push({ kind: 'loot-nearby', meters: reach });
       steps.push({ kind: 'attack-nearest', meters: range });
     } else if (near) {
@@ -1573,7 +1598,10 @@ export class RoutineEngine {
   /** VirindiTank's planners, wired to this run (hold-position, a server switch's targets, your hand), its kills counted. */
   private vtReady(): VtMacro {
     const vt = (this.vt ??= new VtMacro(this.api, this.now));
-    vt.allowTarget = (o) => this.holdOk(o) && this.switchOk(o);
+    vt.allowTarget = (o) => this.holdOk(o) && this.switchOk(o) && (!this.targetFilter || this.targetFilter(o));
+    const filter = this.targetFilter;
+    // With a filter (auto-play), a target that leaves the held position's range is let go too, as attack-nearest does.
+    vt.keepTarget = filter ? (o) => filter(o) && this.holdOk(o) : null;
     vt.held = () => this.isHeld();
     vt.rebuffed = () => { this.stats.rebuffs++; };
     vt.picked = () => this.handPick;
@@ -1946,7 +1974,7 @@ export class RoutineEngine {
       // VTank's height (map units: metres / 240) says which storey of a dungeon the point is on.
       const hz = route.z?.length === route.points.length ? route.z[i] : null;
       const from = this.api.self()?.pos ?? null;
-      const r = await this.api.walkTo(pt, { within, timeoutMs: 90_000, ...(typeof hz === 'number' ? { z: hz * 240 } : {}) });
+      const r = await this.api.walkTo(pt, { within, timeoutMs: 90_000, ...(typeof hz === 'number' ? { z: hz * 240 } : {}), ...(this.routeNoDrops ? { noDrops: true } : {}) });
       const said = r.message.split('\n')[0];
       this.note(`route "${route.name}" point ${i + 1}: ${said}`);
       const to = this.api.self()?.pos ?? null;
@@ -2324,6 +2352,10 @@ export class RoutineEngine {
       return;
     }
     try {
+      if (this.foughtSinceLeg) {
+        this.foughtSinceLeg = false;
+        if (this.resumeNearestAfterFight && n.route.mode === 'circular') this.setNearestWaypoint();
+      }
       // Follow/Nav Min (NavCloseStopRange): how near a waypoint counts as reaching it.
       const within = Math.max(0.5, Number(this.settings.NavCloseStopRange) || 2);
       const route = n.route, at = n.i;

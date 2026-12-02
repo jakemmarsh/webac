@@ -97,13 +97,14 @@ export function buildCsp(config) {
   const bridge = originOf(config.bridgeUrl);
   const bridgeHttp = bridge.replace(/^wss:\/\//, 'https://').replace(/^ws:\/\//, 'http://');
   const eraOrigins = [...new Set([...Object.values(config.eraAssetBases), ...Object.values(config.eraDatSets)].map(originOf).filter(Boolean))].sort();
-  if (config.edition === 'dreamweave') return cspWith(dreamweaveConnect(config));
+  // DreamWeave: the market page frames (Abilities, Market) load from the catalog's origin; none when it is unset or same-origin.
+  if (config.edition === 'dreamweave') return cspWith(dreamweaveConnect(config), originOf(config.chargenCatalogUrl));
   const connect = [...new Set(["'self'", 'wss:', bridge, bridgeHttp, originOf(config.assetBase), originOf(config.datSet?.manifestUrl), ...eraOrigins].filter(Boolean))];
   return cspWith(connect);
 }
 
-function cspWith(connect) {
-  return `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; worker-src 'self' blob:; connect-src ${connect.join(' ')}; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
+function cspWith(connect, frameSrc = '') {
+  return `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; worker-src 'self' blob:; connect-src ${connect.join(' ')}; ${frameSrc ? `frame-src ${frameSrc}; ` : ''}object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
 }
 
 /** Directory pages (each served from <dir>/index.html), e.g. ['about', 'servers']. */

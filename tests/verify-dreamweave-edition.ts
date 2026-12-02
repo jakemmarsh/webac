@@ -44,6 +44,7 @@ const ENVS = [
 const FORK = 'https://github.com/Awful-Waffle-Rofl/dreamweave-web';
 const CONNECT_ALLOWLIST = (relay: string, catalog: string) => ["'self'", new URL(relay).origin, 'https://g.api.mega.co.nz', 'https://*.userstorage.mega.co.nz', new URL(catalog).origin];
 const connectOf = (csp: string) => /connect-src ([^;]+);/.exec(csp)![1].split(' ');
+const frameOf = (csp: string) => /frame-src ([^;]+)/.exec(csp)?.[1] ?? null;
 
 afterEach(() => resetEdition());
 
@@ -111,6 +112,7 @@ describe('the DreamWeave CSP', () => {
     it(`buildCsp (static release) for ${file}: connect-src is exactly the allowlist`, () => {
       const csp: string = buildCsp(buildConfig(readJson(file)));
       expect(connectOf(csp)).toEqual(CONNECT_ALLOWLIST(relay, catalog));
+      expect(frameOf(csp)).toBe(new URL(catalog).origin); // Abilities / Market pages are framed from the catalog's origin only
       expect(csp).not.toMatch(/connect-src[^;]*\bwss:(?!\/\/)/); // no bare wss: wildcard (no Custom... bridges)
       for (const d of ["script-src 'self'", "frame-ancestors 'none'", "worker-src 'self' blob:"]) expect(csp).toContain(d);
     });
@@ -123,6 +125,7 @@ describe('the DreamWeave CSP', () => {
   it('upstream\'s CSP is unchanged (still lists the DAT host and wss:)', () => {
     const csp: string = buildCsp(buildConfig(readJson('deploy/web/env/production.json')));
     expect(connectOf(csp)).toEqual(["'self'", 'wss:', 'wss://bridge.playwebac.com', 'https://bridge.playwebac.com', 'https://dats.playwebac.com']);
+    expect(csp).not.toContain('frame-src');
   });
 
   describe('entrypoint.sh (the Caddy image)', () => {
@@ -147,6 +150,7 @@ describe('the DreamWeave CSP', () => {
       it(`ACJS_ENV=${name}: connect-src is exactly the allowlist and config.json matches the static release's`, () => {
         const { csp, config } = run({ ACJS_ENV: name });
         expect(connectOf(csp)).toEqual(CONNECT_ALLOWLIST(relay, catalog));
+        expect(frameOf(csp)).toBe(new URL(catalog).origin);
         expect(config.chargenCatalogUrl).toBe(catalog);
         expect(config).toEqual(buildConfig(readJson(file)));
         expect(csp).toBe(buildCsp(buildConfig(readJson(file)))); // both implementations, one policy
@@ -167,6 +171,7 @@ describe('the DreamWeave CSP', () => {
     it('step F4: a same-origin catalog path adds no origin; a non-https or protocol-relative catalog URL is refused', () => {
       const same = run({ ACJS_ENV: 'dreamweave', ACJS_CHARGEN_CATALOG_URL: '/api/web/chargen' });
       expect(connectOf(same.csp)).toEqual(["'self'", 'wss://web.acdreamweave.com', 'https://g.api.mega.co.nz', 'https://*.userstorage.mega.co.nz']);
+      expect(frameOf(same.csp)).toBeNull(); // a same-origin catalog needs no frame-src
       expect(same.config.chargenCatalogUrl).toBe('/api/web/chargen');
       for (const bad of CATALOG_REFUSED) {
         expect(() => run({ ACJS_ENV: 'dreamweave', ACJS_CHARGEN_CATALOG_URL: bad }), bad).toThrow();
@@ -183,6 +188,7 @@ describe('the DreamWeave CSP', () => {
       expect(RELEASE_PATH.source).toBe(CHARGEN_CATALOG_PATH.source);
       expect(buildConfig({ edition: 'dreamweave', bridgeUrl: 'wss://x.example/relay' }).chargenCatalogUrl).toBeNull();
       expect(buildCsp(buildConfig({ edition: 'dreamweave', bridgeUrl: 'wss://x.example/relay', chargenCatalogUrl: '/api/web/chargen' }))).not.toContain('acdreamweave');
+      expect(buildCsp(buildConfig({ edition: 'dreamweave', bridgeUrl: 'wss://x.example/relay', chargenCatalogUrl: '/api/web/chargen' }))).not.toContain('frame-src');
     });
 
     it('step F4: the upstream edition carries no catalog URL, whatever config.json says', () => {
