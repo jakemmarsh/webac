@@ -37,20 +37,49 @@
  * calls loadAround exactly as before, the policy is undefined and the hold
  * is always false.
  */
+import { HUGE_QUANTUM, RUN_ANIM_SPEED, getClientRunRate } from '@ac/shared';
 import { isDreamWeave } from '../edition.js';
+import { GROUND_INTERIOR_BLOCKS } from './groundInteriorBlocks.js';
 import { urlOverridesEnabled } from '../../config/urlOverrides.js';
 import type { LoadPolicy } from '../../world/LandblockLoadScheduler.js';
 
 /** Landblock edge, metres. */
 const BLOCK_M = 192;
 /**
- * How close (metres, from the arrival point / the player) a ring block's
- * rectangle must be to build synchronously. Unmeasured: the largest distance a
- * block's collision reaches past its edge is not known yet (a probe in the
- * instrumentation PR measures it). 96 m (half a block) syncs at most the 2x2
- * quadrant nearest the player.
+ * The farthest a player can run in one frame's physics (metres): the client's
+ * fastest run rate (MovementSystem getClientRunRate: 18/4 at Run exactly 800,
+ * below 15/4 anywhere else, unburdened) x RUN_ANIM_SPEED = 18 m/s, for
+ * HUGE_QUANTUM (2 s), the longest frame physics still integrates
+ * (PhysicsQuantum: a longer one simulates nothing). ceil(2 x 18) = 36.
  */
-export const MARGIN_M = 96;
+export const ONE_FRAME_RUN_M = Math.ceil(HUGE_QUANTUM * getClientRunRate(0, 800) * RUN_ANIM_SPEED);
+/** The collision overhang the margin allows for (metres): the probe's outdoor maximum, 9.77 m, rounded up. */
+export const OVERHANG_ALLOWANCE_M = 10;
+/** The player's body (metres): DungeonCollision.PLAYER_RADIUS is 0.68 m for a human; the rest is headroom for larger bodies. */
+export const BODY_ALLOWANCE_M = 2;
+/**
+ * How close (metres, from the arrival point / the player) a ring block's
+ * rectangle must be to build synchronously: a player-collision safety margin.
+ * The rule is checked once per pump, against the player's position then.
+ *
+ * tools/probe-block-overhang.ts over all 65,025 landblocks of the end-of-retail
+ * cell.dat (2026-12-01): the farthest any OUTDOOR collision (landblock statics,
+ * building shells, scenery) reaches past its block's square is 9.77 m (scenery
+ * 0x0200129a in 0x25E2; 0 blocks over 10 m, 34 over 5 m). The margin is
+ *   10 m  that overhang, rounded up;
+ * +  2 m  the player's body (DungeonCollision.PLAYER_RADIUS is 0.68 m for a
+ *         human; the rest is headroom for larger bodies);
+ * + 36 m  ONE_FRAME_RUN_M: movement between two pumps;
+ * = 48 m.
+ * Interior cells reached from a building (rooms, basements, dungeons) reach
+ * much farther in the ground plane (930 m) and are NOT covered by this
+ * margin. An outdoor body collides with every env-cell source it overlaps
+ * (DungeonCollision.inScope: land scope sees every env cell), so the ones
+ * at ground level matter: the probe's height check (2026-12-01) found 614
+ * past 10 m in 10 blocks (GROUND_INTERIOR_BLOCKS). A ring containing one of
+ * those builds every block at once (begin), as loadAround did.
+ */
+export const MARGIN_M = OVERHANG_ALLOWANCE_M + BODY_ALLOWANCE_M + ONE_FRAME_RUN_M;
 /** Per-pump budget while ring blocks are pending, ms (tuned in the measurement PR). */
 export const ARRIVAL_BUDGET_MS = 40;
 /** The tunnel waits for the ring at most this long after the arrival, ms. */
@@ -61,6 +90,8 @@ export const ARRIVAL_SLICE_DREAMWEAVE_DEFAULT = false;
 /** The streamer surface ArrivalRing uses (LandblockObjectStreamer; tests pass fakes). */
 export interface ArrivalRingStreamer {
   readonly objectRadius: number;
+  /** Blocks are built (hidden beyond objectRadius) within this many blocks. */
+  readonly prefetchRadius: number;
   loadAround(cx: number, cy: number): void;
   streamAround(cx: number, cy: number): void;
   loadNow(blockX: number, blockY: number): void;
@@ -73,7 +104,7 @@ export interface ArrivalReadings {
   active: boolean;
   /** Ring blocks captured (at most 9). */
   ringCount: number;
-  /** Blocks built synchronously at the arrival. */
+  /** Blocks built synchronously at the arrival (the sync set, plus listed blocks outside the ring whose reach covers it). */
   syncCount: number;
   /** Ring blocks still pending. */
   pendingCount: number;
@@ -120,6 +151,32 @@ export function distanceToBlock(bx: number, by: number, x: number, z: number): n
   const ex = x < x0 ? x0 - x : x > x0 + BLOCK_M ? x - (x0 + BLOCK_M) : 0;
   const ez = z < z0 ? z0 - z : z > z0 + BLOCK_M ? z - (z0 + BLOCK_M) : 0;
   return Math.sqrt(ex * ex + ez * ez);
+}
+
+/**
+ * Distance (m) from (x, z) to block (bx, by)'s square grown by `reach` on every side; 0 inside it. A listed
+ * block's ground-level interior collision (GROUND_INTERIOR_BLOCKS) lies within that grown square.
+ */
+export function distanceToReach(bx: number, by: number, reach: number, x: number, z: number): number {
+  const x0 = bx * BLOCK_M - reach, z0 = by * BLOCK_M - reach, x1 = (bx + 1) * BLOCK_M + reach, z1 = (by + 1) * BLOCK_M + reach;
+  const ex = x < x0 ? x0 - x : x > x1 ? x - x1 : 0;
+  const ez = z < z0 ? z0 - z : z > z1 ? z - z1 : 0;
+  return Math.sqrt(ex * ex + ez * ez);
+}
+
+/**
+ * The listed blocks (GROUND_INTERIOR_BLOCKS) within the streamer's prefetch window around (bx, by) whose
+ * reach comes within MARGIN_M of (x, z). Farther ones are not built by the streamer at all (with or without
+ * the ring), so they are out of this rule's scope.
+ */
+export function listedBlocksReaching(bx: number, by: number, window: number, x: number, z: number): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  for (const [key, reach] of GROUND_INTERIOR_BLOCKS) {
+    const lx = (key >> 8) & 0xff, ly = key & 0xff;
+    if (Math.abs(lx - bx) > window || Math.abs(ly - by) > window) continue;
+    if (distanceToReach(lx, ly, reach, x, z) < MARGIN_M) out.push([lx, ly]);
+  }
+  return out;
 }
 
 function keyOf(bx: number, by: number): number {
@@ -170,12 +227,26 @@ export class ArrivalRing {
     }
     this.ring = new Set(this.pending.keys());
     s.streamAround(bx, by);
+    // Safety fallback: a ring holding a block whose interior collision reaches past it at ground level
+    // (GROUND_INTERIOR_BLOCKS) builds every block now, as loadAround did; nothing is left pending, no hold.
+    const wholeRing = [...this.ring].some(k => GROUND_INTERIOR_BLOCKS.has(k));
     let syncCount = 0;
     for (const [x, y] of this.pending.values()) {
-      if ((x === bx && y === by) || distanceToBlock(x, y, worldX, worldZ) < MARGIN_M) {
+      if (wholeRing || (x === bx && y === by) || distanceToBlock(x, y, worldX, worldZ) < MARGIN_M) {
         this.safeLoadNow(x, y);
         syncCount++;
       }
+    }
+    if (wholeRing) {
+      this.pending.clear();
+      hold = false;
+    }
+    // A listed block outside the ring whose interior reach covers the arrival is built now too (the base
+    // built it within a few frames; the ring's eligibility filter would hold it until the hold ends).
+    for (const [x, y] of listedBlocksReaching(bx, by, s.prefetchRadius, worldX, worldZ)) {
+      if (this.ring.has(keyOf(x, y))) continue;
+      this.safeLoadNow(x, y);
+      syncCount++;
     }
     this.holding = hold;
     this.deadline = hold ? now + ARRIVAL_DEADLINE_MS : null;
@@ -203,7 +274,11 @@ export class ArrivalRing {
     if (this.pending.size === 0) return undefined;
     const ring = this.ring;
     return {
-      mandatory: (x, y) => distanceToBlock(x, y, playerX, playerZ) < MARGIN_M,
+      mandatory: (x, y) => {
+        if (distanceToBlock(x, y, playerX, playerZ) < MARGIN_M) return true;
+        const reach = GROUND_INTERIOR_BLOCKS.get(keyOf(x, y));
+        return reach !== undefined && distanceToReach(x, y, reach, playerX, playerZ) < MARGIN_M;
+      },
       eligible: (x, y) => ring.has(keyOf(x, y)),
       budgetMs: ARRIVAL_BUDGET_MS,
     };
