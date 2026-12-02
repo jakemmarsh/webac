@@ -152,6 +152,7 @@ import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guard
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
+import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
 import { HANDOFF_COPY, frontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor } from './dreamweave/frontdoor/handoff.js';
 import { returnFilesReady, returnHideBanner, returnLauncherShown, returnLoginAccepted, returnLoginFailed, returnPrefillAccount, returnRefreshBanner, returnTakeAutoLogin } from './dreamweave/return/wiring.js';
 import { AgentApi, agentApiEnabled, agentStopMovingNeeded, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
@@ -6061,6 +6062,16 @@ async function main() {
       gameUI.hudState.updateFromPlayerState(playerState);
       gameUI.updateHUD();
     }
+  });
+
+  // DreamWeave perf (HUD build split): the login's HUD builds while the session gate holds its CreateObject.
+  const hudFirst = createHudFirstBuild<ConnectionEvent>({
+    isLoginArrival: (e) => e.type === 'objectCreate' && arrivalCellOf(e, { playerGuid: aceCharGuid, teleportPending: pendingTeleport, worldSession: inWorldSession() }) !== null,
+    isShown: () => gameplayUi.isShown,
+    stillWanted: () => sessionEventGate.isHolding,
+    session: () => gameplayUi.sessionId,
+    openTunnel: () => { if (!tunnelOpenedByGate) { gameUI.showPortalSpace(); tunnelOpenedByGate = true; } },
+    build: () => gameplayUi.enter(),
   });
 
   function showArrivalTunnel(): void {
@@ -20570,7 +20581,7 @@ async function main() {
       },
       gateFor: (e) => {
         const uiSd = streamingDats, worldSd = worldStreamingDats;
-        if (!uiSd && !worldSd) return null;
+        if (!uiSd && !worldSd) return hudFirst.gateFor(e) ?? null;
         const dest = arrivalCellOf(e, { playerGuid: aceCharGuid, teleportPending: pendingTeleport, worldSession: inWorldSession() });
         if (dest === null) return null;
         // Login also waits for the player's model and the HUD's layout art (the HUD renders when the hold releases).
@@ -20578,7 +20589,7 @@ async function main() {
         const roots = login && worldSd ? appearanceRoots(e.data as CreateObjectData) : [];
         const hudArt = login && uiSd ? uiSd.uiArtRoots() : [];
         const worldPending = !streamedWorldSettled;
-        if (!worldPending && cellGate.isSatisfied(dest, roots, hudArt)) return null;
+        if (!worldPending && cellGate.isSatisfied(dest, roots, hudArt)) return hudFirst.gateFor(e) ?? null;
         // TAS_TUNNEL begins now and runs until the destination is resident.
         if (!tunnelOpenedByGate) { gameUI.showPortalSpace(); tunnelOpenedByGate = true; }
         // The login tunnel runs under the gameplay UI (GameplayUiShow), once its art is resident
@@ -20620,7 +20631,7 @@ async function main() {
       // models prefetch before the hold releases (bounded, never fatal).
       beforeRelease: (queued) => {
         const sd = worldStreamingDats;
-        if (!sd) return null;
+        if (!sd || hudFirst.holdingLogin) return null; // a HUD-first hold prefetched nothing: nothing to settle
         const t0 = performance.now();
         const creates = () => queued().filter((e) => e.type === 'objectCreate').length;
         return settleBurst(creates, { quietMs: QUEUED_OBJECT_QUIET_MS, maxMs: QUEUED_OBJECT_BURST_MAX_MS }).then(() => {
@@ -20650,7 +20661,11 @@ async function main() {
           ]).then((how) => console.log(`[AC:DatStream] portal-space gate: ${creates()} queued objects (${roots.length} roots) ${how} after ${Math.round(performance.now() - t0)} ms`));
         });
       },
-      afterRelease: () => { tunnelOpenedByGate = false; dddStatus.end(); releaseGateBackgroundHold(); console.log('[AC:DatStream] portal-space gate: released'); },
+      afterRelease: () => {
+        // A HUD-first hold dropped before the game started (a disconnect before its build): its tunnel goes too.
+        if (hudFirst.endHold() && !gameStarted) gameUI.hidePortalSpace();
+        tunnelOpenedByGate = false; dddStatus.end(); releaseGateBackgroundHold(); console.log('[AC:DatStream] portal-space gate: released');
+      },
     });
     blockingForCells = () => sessionEventGate.isHolding;
     exposeDebugGlobal('__sessionEventGate', sessionEventGate);
@@ -22456,6 +22471,8 @@ async function main() {
     get rendererWarmup() { return rendererWarmup; },
     /** DreamWeave perf (arrival ring) - the last arrival's sync count, flush and hold length. */
     get arrival() { return arrivalRing.debugReadings; },
+    /** DreamWeave perf (HUD build split) - the last HUD-first build's steps, slices and times. */
+    get hudBuild() { return hudFirst.debugReadings; },
     /** PERF.p1-warm-timeline - first uploads by the world's own draw (debug pages only). */
     firstDrawUploads,
     /** PERF.p1-warm-timeline - how much world there is, read on demand (one scene walk per read, never per frame). */

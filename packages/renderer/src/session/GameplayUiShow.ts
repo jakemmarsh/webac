@@ -22,6 +22,9 @@ export class GameplayUiShow {
 
   get isShown(): boolean { return this.shown; }
 
+  /** Changes on every reset(): a build started for one session can tell it is no longer wanted. */
+  get sessionId(): number { return this.session; }
+
   /** Bring the gameplay UI up (once per session). */
   enter(): void {
     if (this.shown) return;
