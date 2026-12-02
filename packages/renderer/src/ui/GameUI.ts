@@ -348,6 +348,8 @@ import { restoreWizardVerdict, snapshotWizard, type ChargenWizardSnapshot } from
 import { currentObjectAmbientScale, setCellLighting } from '../models/RetailLighting.js';
 import { stripClonedObjectLights } from '../effects/ObjectLights.js';
 import { stripHeldCopies } from '../models/WieldedItemVisual.js';
+import { reconcileKeyedChildren, replaceIfChanged, type KeyedEl } from './InventoryPanelInPlace.js';
+import { gatePaperdollRedraw, wornLookSigs, type PaperdollLookState } from './PaperdollRedrawGate.js';
 
 /** gmCGSkillsPage row template 0x2100004c:0x100002ff is 421x26. */
 export const CHARGEN_SKILL_ROW_HEIGHT = 26;
@@ -1453,6 +1455,86 @@ export function isElementDisplayed(el: HTMLElement | null | undefined): boolean 
   return true;
 }
 
+
+/** A paperdoll wear slot: its place in layout 0x21000024, the EquipMask it takes, its label and empty pictogram. */
+interface InventoryEquipSlotDef { x: number; y: number; mask: EquipMask; label: string; tex: number }
+
+// Paperdoll wear slots (renderInventoryPanelFresh, updateInventoryPanelInPlace).
+// Always-visible flanking slots — element IDs/coords from layout
+// 0x21000024, masks from gmPaperDollUI::GetLocationInfoFromElementID.
+// The single weapon slot (0x100001df) accepts Melee|Missile|Held|2H.
+const INVENTORY_WEAPON_SLOT_MASK = EquipMask.MeleeWeapon | EquipMask.MissileWeapon
+  | EquipMask.Held | EquipMask.TwoHanded; // 0x3500000
+// CORE.1 — `tex` = the slot's retail EMPTY pictogram tile: each slot
+// element here names its own UIItem template (prop 0x1000000e in
+// layout 0x21000024), and that template's icon element shows this
+// texture in the empty state (0x1000001c, template layout 0x21000037).
+// Recovered 2026-08-23; refutes the prior "EoL equip slots are blank"
+// reading (the two icon hunts searched for ToD-era tan/gold art — the
+// EoL art is dark blue-grey and referenced only from template media).
+const INVENTORY_FLANK_SLOTS: readonly InventoryEquipSlotDef[] = [
+  { x: 8, y: 8, mask: EquipMask.NeckWear, label: 'Neck', tex: 0x06000f68 },                 // 0x100001da tpl 0x10000446
+  { x: 8, y: 44, mask: EquipMask.TrinketOne, label: 'Trinket', tex: 0x06006a6c },           // 0x1000058e tpl 0x1000058f
+  { x: 8, y: 80, mask: EquipMask.WristWearRight, label: 'Right Bracelet', tex: 0x06000f6a },// 0x100001dd tpl 0x10000449
+  { x: 8, y: 116, mask: EquipMask.FingerWearRight, label: 'Right Ring', tex: 0x06000f6b },  // 0x100001de tpl 0x1000044a
+  { x: 8, y: 172, mask: EquipMask.Shield, label: 'Shield', tex: 0x06000f6c },               // 0x100001e1 tpl 0x1000044d
+  { x: 126, y: 8, mask: EquipMask.SigilOne, label: 'Blue Aetheria', tex: 0x06006bef },      // 0x10000595 tpl 0x10000592
+  { x: 158, y: 8, mask: EquipMask.SigilTwo, label: 'Yellow Aetheria', tex: 0x06006bf0 },    // 0x10000596 tpl 0x10000593
+  { x: 190, y: 8, mask: EquipMask.SigilThree, label: 'Red Aetheria', tex: 0x06006bf1 },     // 0x10000597 tpl 0x10000594
+  { x: 192, y: 44, mask: EquipMask.Cloak, label: 'Cloak', tex: 0x0600708f },                // 0x100005e9 tpl 0x100005ea
+  { x: 192, y: 80, mask: EquipMask.ChestWear, label: 'Shirt', tex: 0x060032c5 },            // 0x100001e2 tpl 0x1000044e
+  { x: 192, y: 116, mask: EquipMask.UpperLegWear, label: 'Pants', tex: 0x060032c4 },        // 0x100001e3 tpl 0x1000044f
+  { x: 156, y: 80, mask: EquipMask.WristWearLeft, label: 'Left Bracelet', tex: 0x06000f5d },// 0x100001db tpl 0x10000447
+  { x: 156, y: 116, mask: EquipMask.FingerWearLeft, label: 'Left Ring', tex: 0x06000f5a },  // 0x100001dc tpl 0x10000448
+  { x: 156, y: 172, mask: INVENTORY_WEAPON_SLOT_MASK, label: 'Weapon', tex: 0x06000f66 }, // 0x100001df tpl 0x1000044b
+  { x: 190, y: 172, mask: EquipMask.MissileAmmo, label: 'Ammunition', tex: 0x06000f5e },    // 0x100001e0 tpl 0x1000044c
+];
+// Body-region armor slots ("Slots" view only) — anatomical 3-column
+// arrangement: center = head/chest/abdomen, left = arms/hands,
+// right = legs/feet. Empty tiles are the mannequin figures with the
+// slot's body region highlighted green (EoL dark-tile art).
+const INVENTORY_BODY_SLOTS: readonly InventoryEquipSlotDef[] = [
+  { x: 84, y: 28, mask: EquipMask.HeadWear, label: 'Head', tex: 0x06006d7f },               // 0x100005ab tpl 0x100005b4
+  { x: 84, y: 64, mask: EquipMask.ChestArmor, label: 'Chest', tex: 0x06006d7b },            // 0x100005ac tpl 0x100005b5
+  { x: 84, y: 100, mask: EquipMask.AbdomenArmor, label: 'Abdomen', tex: 0x06006d79 },       // 0x100005ad tpl 0x100005b6
+  { x: 48, y: 64, mask: EquipMask.UpperArmArmor, label: 'Upper Arms', tex: 0x06006d87 },    // 0x100005ae tpl 0x100005b7
+  { x: 48, y: 100, mask: EquipMask.LowerArmArmor, label: 'Lower Arms', tex: 0x06006d81 },   // 0x100005af tpl 0x100005b8
+  { x: 48, y: 136, mask: EquipMask.HandWear, label: 'Hands', tex: 0x06006d7d },             // 0x100005b0 tpl 0x100005b9
+  { x: 120, y: 100, mask: EquipMask.UpperLegArmor, label: 'Upper Legs', tex: 0x06006d89 },  // 0x100005b1 tpl 0x100005ba
+  { x: 120, y: 136, mask: EquipMask.LowerLegArmor, label: 'Lower Legs', tex: 0x06006d83 },  // 0x100005b2 tpl 0x100005bb
+  { x: 120, y: 172, mask: EquipMask.FootWear, label: 'Feet', tex: 0x06006d85 },             // 0x100005b3 tpl 0x100005bd
+];
+
+/** What the item grid shows: GameUI.inventoryGridModel. */
+interface InventoryGridModel {
+  packGuid: number;
+  packItems: InventoryItem[];
+  openPackItem: InventoryItem | null;
+  fixedSlots: number;
+  pending: PendingPackItem | null;
+  pendingAt: number;
+  slotCount: number;
+  contentsText: string;
+}
+/** A wear slot of the open panel, keyed by its builder's inputs (inventoryEquipSlotKey). */
+interface InventoryLiveEquipSlot extends KeyedEl { def: InventoryEquipSlotDef }
+/** A pack-column cell of the open panel, keyed by its builder's inputs (inventoryPackSlotKey). */
+interface InventoryLivePackSlot extends KeyedEl { packIdx: number; top: number }
+/**
+ * PERF.inventory-equip-rebuild - the open inventory panel's cells as the fresh build made them, for
+ * updateInventoryPanelInPlace. `structureKey` (inventoryStructureKey) names what only a full build changes.
+ */
+interface InventoryLiveParts {
+  panel: HTMLElement;
+  structureKey: string;
+  clientRules: unknown;
+  gridListH: number;
+  equipSlots: InventoryLiveEquipSlot[];
+  packSlots: InventoryLivePackSlot[];
+  grid: HTMLElement | null;
+  cells: KeyedEl[];
+}
+
 export class GameUI {
   private container: HTMLElement;
   private uiManager: UIManager;
@@ -2139,6 +2221,20 @@ export class GameUI {
   private inventoryAntsGuid = 0;
   /** The paperdoll element hosting the portrait canvas (null in Slots view / closed). */
   private paperdollPortraitEl: HTMLElement | null = null;
+  /** PERF.inventory-equip-rebuild - the look the portrait was last drawn with (PaperdollRedrawGate); null = draw on the next event. */
+  private paperdollDrawn: PaperdollLookState | null = null;
+  /** The figure (uiHost.playerModel) the portrait was last drawn from: another figure (a relog) is a new look. */
+  private paperdollDrawnModel: object | null = null;
+  /** The last plain (no part blink) portrait canvas, shown again by a panel rebuild while the look is the same (showPaperdollPortrait). */
+  private paperdollCanvasCache: { canvas: HTMLCanvasElement; model: object; heritage: number; lookKey: string | null } | null = null;
+  /** The own figure's ObjDesc content key from its last ObjDescEvent (main.ts applyPlayerAppearance); null = not known. */
+  private playerLookKey: string | null = null;
+  /** The worn items the last ObjDescEvent saw (the player state's), until setInventoryData brings equippedItems up to date. */
+  private paperdollEquipHint: readonly EquippedItem[] | null = null;
+  /** PERF.inventory-equip-rebuild - the open inventory's cells for the in-place update (null = none / full build next). */
+  private inventoryLive: InventoryLiveParts | null = null;
+  /** Makes a cell key unique (a cell that is always rebuilt: a cooldown overlay, a pending item). */
+  private inventoryKeyNonce = 0;
   /** gmPaperDollUI's m_selectionMask / m_cFlipCount part blink (BeginPartSelectionLighting). */
   private paperdollBlink: { mask: number; flipCount: number; timer: ReturnType<typeof setTimeout> | null } | null = null;
   /** The decoded PaperDollHitTest click map (CreateClickMap); null = unavailable. */
@@ -14827,8 +14923,11 @@ export class GameUI {
     if (itemsCapacity !== undefined && itemsCapacity > 0) this.inventoryItemsCapacity = itemsCapacity;
     if (containersCapacity !== undefined && containersCapacity >= 0) this.inventoryContainersCapacity = containersCapacity;
     this.updateBurdenIndicator();
+    // equippedItems is current now: the portrait gate reads it again.
+    this.paperdollEquipHint = null;
     if (this.inventoryVisible && (this.inventoryPanel || this.inventoryPanelHandle)) {
-      this.renderInventoryPanel();
+      // PERF.inventory-equip-rebuild - an equip, a pickup or a stack size rebuilds only the cells it changed.
+      if (!this.updateInventoryPanelInPlace()) this.renderInventoryPanel();
     }
     // webac#25 — ItemAttributesChanged reaches the toolbar's UIItems too: a
     // used kit's Structure, a stack merge or a pack filling redraws its slot.
@@ -15258,6 +15357,16 @@ export class GameUI {
     const previous = container.querySelector(':scope > canvas[data-paperdoll-portrait]');
     if (previous) previous.replaceWith(canvas);
     else container.appendChild(canvas);
+    // PERF.inventory-equip-rebuild - what the portrait now shows (onPlayerObjDescChanged's gate) and, for a
+    // plain draw, the canvas a panel rebuild may show again (showPaperdollPortrait). A part-blink frame is not one.
+    if (this.paperdollDrawnModel !== playerModel) {
+      // Another figure (a relog): the last event's look key named the old one.
+      this.paperdollDrawnModel = playerModel;
+      this.playerLookKey = null;
+    }
+    this.paperdollDrawn = { ...wornLookSigs(this.paperdollEquipHint ?? this.equippedItems), lookKey: this.playerLookKey };
+    this.paperdollCanvasCache = partLighting ? null
+      : { canvas, model: playerModel, heritage: this.paperdollHeritage, lookKey: this.playerLookKey };
 
     // Cleanup
     renderTarget.dispose();
@@ -16722,6 +16831,7 @@ export class GameUI {
     this.inventoryBurdenReadout = null;
     this.panelsWindowFrameHandle = null;
     this.paperdollPortraitEl = null;
+    this.inventoryLive = null;
     // The cells below are built with the ants on the current selection.
     this.inventoryAntsGuid = this.containerSelectedGuid();
 
@@ -16762,6 +16872,7 @@ export class GameUI {
         this.inventoryPanel = null;
         this.inventoryBurdenReadout = null;
         this.panelsWindowFrameHandle = null;
+        this.inventoryLive = null;
         this.sweepDatScrollbarBindings();
         this.setPanelsWindowPanel(INVENTORY_PANEL, false);
       },
@@ -16800,201 +16911,25 @@ export class GameUI {
     //    or green region tints (the tan-figure "Slots" art in
     //    equipment-slots.jpg is pre-EoL; era-refuted for our target).
     const paperdollEl = handle.elements.get(0x100001cd);
+    const liveEquipSlots: InventoryLiveEquipSlot[] = [];
     if (paperdollEl) {
       paperdollEl.style.pointerEvents = 'auto';
 
-      // Always-visible flanking slots — element IDs/coords from layout
-      // 0x21000024, masks from gmPaperDollUI::GetLocationInfoFromElementID.
-      // The single weapon slot (0x100001df) accepts Melee|Missile|Held|2H.
-      const weaponMask = EquipMask.MeleeWeapon | EquipMask.MissileWeapon
-        | EquipMask.Held | EquipMask.TwoHanded; // 0x3500000
-      // CORE.1 — `tex` = the slot's retail EMPTY pictogram tile: each slot
-      // element here names its own UIItem template (prop 0x1000000e in
-      // layout 0x21000024), and that template's icon element shows this
-      // texture in the empty state (0x1000001c, template layout 0x21000037).
-      // Recovered 2026-08-23; refutes the prior "EoL equip slots are blank"
-      // reading (the two icon hunts searched for ToD-era tan/gold art — the
-      // EoL art is dark blue-grey and referenced only from template media).
-      const flankSlots: Array<{ x: number; y: number; mask: EquipMask; label: string; tex: number }> = [
-        { x: 8, y: 8, mask: EquipMask.NeckWear, label: 'Neck', tex: 0x06000f68 },                 // 0x100001da tpl 0x10000446
-        { x: 8, y: 44, mask: EquipMask.TrinketOne, label: 'Trinket', tex: 0x06006a6c },           // 0x1000058e tpl 0x1000058f
-        { x: 8, y: 80, mask: EquipMask.WristWearRight, label: 'Right Bracelet', tex: 0x06000f6a },// 0x100001dd tpl 0x10000449
-        { x: 8, y: 116, mask: EquipMask.FingerWearRight, label: 'Right Ring', tex: 0x06000f6b },  // 0x100001de tpl 0x1000044a
-        { x: 8, y: 172, mask: EquipMask.Shield, label: 'Shield', tex: 0x06000f6c },               // 0x100001e1 tpl 0x1000044d
-        { x: 126, y: 8, mask: EquipMask.SigilOne, label: 'Blue Aetheria', tex: 0x06006bef },      // 0x10000595 tpl 0x10000592
-        { x: 158, y: 8, mask: EquipMask.SigilTwo, label: 'Yellow Aetheria', tex: 0x06006bf0 },    // 0x10000596 tpl 0x10000593
-        { x: 190, y: 8, mask: EquipMask.SigilThree, label: 'Red Aetheria', tex: 0x06006bf1 },     // 0x10000597 tpl 0x10000594
-        { x: 192, y: 44, mask: EquipMask.Cloak, label: 'Cloak', tex: 0x0600708f },                // 0x100005e9 tpl 0x100005ea
-        { x: 192, y: 80, mask: EquipMask.ChestWear, label: 'Shirt', tex: 0x060032c5 },            // 0x100001e2 tpl 0x1000044e
-        { x: 192, y: 116, mask: EquipMask.UpperLegWear, label: 'Pants', tex: 0x060032c4 },        // 0x100001e3 tpl 0x1000044f
-        { x: 156, y: 80, mask: EquipMask.WristWearLeft, label: 'Left Bracelet', tex: 0x06000f5d },// 0x100001db tpl 0x10000447
-        { x: 156, y: 116, mask: EquipMask.FingerWearLeft, label: 'Left Ring', tex: 0x06000f5a },  // 0x100001dc tpl 0x10000448
-        { x: 156, y: 172, mask: weaponMask, label: 'Weapon', tex: 0x06000f66 },                   // 0x100001df tpl 0x1000044b
-        { x: 190, y: 172, mask: EquipMask.MissileAmmo, label: 'Ammunition', tex: 0x06000f5e },    // 0x100001e0 tpl 0x1000044c
-      ];
-      // Body-region armor slots ("Slots" view only) — anatomical 3-column
-      // arrangement: center = head/chest/abdomen, left = arms/hands,
-      // right = legs/feet. Empty tiles are the mannequin figures with the
-      // slot's body region highlighted green (EoL dark-tile art).
-      const bodySlots: Array<{ x: number; y: number; mask: EquipMask; label: string; tex: number }> = [
-        { x: 84, y: 28, mask: EquipMask.HeadWear, label: 'Head', tex: 0x06006d7f },               // 0x100005ab tpl 0x100005b4
-        { x: 84, y: 64, mask: EquipMask.ChestArmor, label: 'Chest', tex: 0x06006d7b },            // 0x100005ac tpl 0x100005b5
-        { x: 84, y: 100, mask: EquipMask.AbdomenArmor, label: 'Abdomen', tex: 0x06006d79 },       // 0x100005ad tpl 0x100005b6
-        { x: 48, y: 64, mask: EquipMask.UpperArmArmor, label: 'Upper Arms', tex: 0x06006d87 },    // 0x100005ae tpl 0x100005b7
-        { x: 48, y: 100, mask: EquipMask.LowerArmArmor, label: 'Lower Arms', tex: 0x06006d81 },   // 0x100005af tpl 0x100005b8
-        { x: 48, y: 136, mask: EquipMask.HandWear, label: 'Hands', tex: 0x06006d7d },             // 0x100005b0 tpl 0x100005b9
-        { x: 120, y: 100, mask: EquipMask.UpperLegArmor, label: 'Upper Legs', tex: 0x06006d89 },  // 0x100005b1 tpl 0x100005ba
-        { x: 120, y: 136, mask: EquipMask.LowerLegArmor, label: 'Lower Legs', tex: 0x06006d83 },  // 0x100005b2 tpl 0x100005bb
-        { x: 120, y: 172, mask: EquipMask.FootWear, label: 'Feet', tex: 0x06006d85 },             // 0x100005b3 tpl 0x100005bd
-      ];
-
-      const makeEquipSlot = (slotDef: { x: number; y: number; mask: EquipMask; label: string; tex: number }) => {
-        const slotEl = document.createElement('div');
-        // Bitmask intersection, not equality: the weapon slot is a multi-mask
-        // target, and multi-region armor (e.g. a robe's currentWieldedLocation
-        // spanning several armor bits) lights up every covered body slot —
-        // mirrors gmPaperDollUI::SetUIItemIntoLocation's independent per-bit
-        // ItemList_AddItem calls.
-        const equipped = this.equippedItems.find(e => (e.slot & slotDef.mask) !== 0);
-        Object.assign(slotEl.style, {
-          position: 'absolute', left: `${slotDef.x}px`, top: `${slotDef.y}px`,
-          width: '32px', height: '32px',
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-          cursor: 'pointer', overflow: 'hidden', pointerEvents: 'auto',
-          zIndex: '2',
-        });
-        // CORE.1 — the slot's own retail empty pictogram tile; occupied
-        // slots show only the item icon (retail's occupied state swaps the
-        // icon in over the same 32x32 cell).
-        // The slot is an ItemList: its UIItem draws the selection ants while
-        // the worn item is the global selection (RecvNotice_SetSelectedItem).
-        const slotSelected = !!equipped && equipped.id === this.containerSelectedGuid();
-        this.styleSlotTile(slotEl, slotSelected ? 'selected' : 'empty', slotDef.tex, !!equipped);
-        if (equipped) slotEl.dataset.acSelGuid = `${equipped.id}`;
-        // CORE.17.k.b.b.a.g — gmPaperDollUI::UpdateItemSlotTooltip @ 004a4e90:
-        // the worn item's name, or the slot's "Drag … here to …" literal while
-        // empty, through UIElementManager's machine (no native title box).
-        slotEl.dataset.equipSlot = slotDef.label;
-        // GetObjectNameWide(NAME_APPROPRIATE): a worn stack of arrows reads plural.
-        // BUG.ac1999-eor-ui-values — a 1999 world's worn item reads the 1999 help-bar text
-        // ("Name (worn)" + its hint, EraClientRules.itemHoverText).
-        const eraHover = this.clientRules.itemHoverText;
-        this.tagHudTooltip(slotEl, equipped && eraHover
-          ? itemHoverText({ ...equipped, validLocations: equipped.validLocations ?? equipped.slot }, 'worn', eraHover)
-          : paperdollSlotTooltip(slotDef.mask, equipped ? getAppropriateName(equipped.name, equipped.pluralName, equipped.stackSize) : null));
-
-        if (equipped) {
-          // CORE.18.c.a — the slot is a UIItem: IconData::RenderIcons' composite.
-          const eqIcon = this.buildItemIconElement(equipped.iconDid, 32, equipped.iconOverlayDid, equipped.iconUnderlayDid,
-            { itemType: equipped.itemType, effects: equipped.uiEffects });
-          if (eqIcon) {
-            slotEl.appendChild(eqIcon);
-          } else {
-            slotEl.appendChild(this.renderACText(equipped.name[0]?.toUpperCase() ?? '?', AC_COLORS.goldLight));
-          }
-          // RECON.inventory-grid-dat-cells — no count badge on wielded ammo:
-          // the slot is a UIItem whose quantity text only a vendor list sets
-          // (UIElement_UIItem::UpdateQuantityDisplay @ 004e1da0). Its
-          // shortcut tag shows like a pack item's (same overlays 0x10000346).
-          // webac#25 — the wear slot's UIItem (templates 0x10000446..,
-          // base 0x10000445 → 0x10000346) keeps the uses-remaining bar and
-          // cooldown decile of a pack cell.
-          slotEl.dataset.equipGuid = String(equipped.id);
-          this.appendItemUseMeters(slotEl, equipped, 32);
-          this.applyItemShortcutTag(slotEl, equipped.id);
-          this.applyItemWaitingGhost(slotEl, equipped.id);
-          this.applyItemSellStateBadge(slotEl, this.sellStateGuids().has(equipped.id));
-          this.applyItemTradeStateOverlay(slotEl, this.tradeStateGuids().has(equipped.id));
-        }
-        // Empty slots show as empty dark squares (no letter abbreviations — matches reference)
-
-        // SWEEP1006B — a wear slot is a UIElement_ItemList (gmPaperDollUI::
-        // PostInit @ 004a5360): its double-click is ItemHolder::UseObject,
-        // whose DetermineUseResult case 2 places the worn item in the pack.
-        this.dblClick.bind(slotEl, () => (equipped ? `worn:${equipped.id}` : ''), () => {
-          if (equipped) this.dragCallbacks.onUseObject?.(equipped.id);
-        });
-
-        // FAITHFUL.525 — right-click an equipped slot to surface the
-        // item context menu with "Unequip" at the top. Mirrors the
-        // inventory-item contextmenu wiring (line 4901). Without this,
-        // the only paths to unequip were dblclick or drag-drop, both
-        // of which require knowing the gesture. Retail's contextmenu
-        // was the discoverable surface for "what can I do with this
-        // equipped item?"
-        // VISUAL.item-right-click-examine — gmPaperDollUI::
-        // ListenToElementMessage @ 004a5c30: a press (0x1c action 7) selects the
-        // worn item, a right-click (8) selects and examines it. (The old
-        // Unequip/Examine menu was invented; unequip is the double-click or
-        // a drag.)
-        if (equipped) {
-          this.onItemListPress(slotEl, () => {
-            if (this.itemListTargetedClick(equipped.id)) return;
-            this.selectHeldItem(equipped);
-          });
-          slotEl.addEventListener('contextmenu', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            this.selectHeldItem(equipped);
-            this.dragCallbacks.onRightClickEquipped?.(equipped.slot, equipped);
-          });
-        }
-
-        // Drag from equipment slot
-        if (equipped) {
-          slotEl.draggable = true;
-          slotEl.addEventListener('dragstart', (e) => {
-            this.dragItemGuid = 0;
-            this.dragSourceSlot = equipped.slot;
-            if (e.dataTransfer) {
-              e.dataTransfer.effectAllowed = 'move';
-              e.dataTransfer.setData('text/plain', `equip:${equipped.slot}`);
-              this.setItemDragImage(e.dataTransfer, { iconDid: equipped.iconDid ?? 0, overlayDid: equipped.iconOverlayDid,
-                underlayDid: equipped.iconUnderlayDid, itemType: equipped.itemType, effects: equipped.uiEffects });
-            }
-            this.beginItemListDragWaiting(equipped.id);
-          });
-          slotEl.addEventListener('dragend', () => {
-            this.dragItemGuid = 0;
-            this.dragSourceSlot = null;
-          });
-        }
-
-        // Accept drops from inventory onto equipment slots; the slot's UIItem
-        // shows OnItemListDragOver's ring / circle (m_elem_Icon_DragAccept).
-        slotEl.addEventListener('dragover', (e) => { e.preventDefault(); });
-        // The main-pack drag (the player) is answered too: not wearable, so the circle.
-        this.attachCellDragAccept(slotEl, 32, () => {
-          const guid = this.itemDragArtGuid();
-          return guid ? (this.dragCallbacks.paperdollDragAcceptState?.(guid, { kind: 'slot', mask: slotDef.mask }) ?? null) : null;
-        });
-        slotEl.addEventListener('drop', (e) => {
-          e.preventDefault();
-          this.setCellDragAccept(slotEl, DRAG_ACCEPT_STATE.none);
-          if (this.paperdollDropIgnoresContainer()) return;
-          if (this.acceptWorldDragToPaperdoll({ kind: 'slot', mask: slotDef.mask })) return;
-          if (this.dragItemGuid !== 0) {
-            this.dragCallbacks.onDropToSlot?.(this.dragItemGuid, { kind: 'slot', mask: slotDef.mask });
-          } else if (this.dragSourceSlot !== null && (this.dragSourceSlot & slotDef.mask) === 0) {
-            // (Dropped back on a slot it already fills: nothing to do.)
-            this.dragCallbacks.onDropWornToPaperdoll?.(this.dragSourceSlot, { kind: 'slot', mask: slotDef.mask });
-          }
-          this.dragItemGuid = 0;
-          this.dragSourceSlot = null;
-        });
-
-        paperdollEl.appendChild(slotEl);
+      const makeEquipSlot = (slotDef: InventoryEquipSlotDef) => {
+        const key = this.inventoryEquipSlotKey(slotDef);
+        const el = this.buildInventoryEquipSlot(slotDef);
+        paperdollEl.appendChild(el);
+        liveEquipSlots.push({ def: slotDef, key, el });
       };
 
       // BUG.ac1999-eor-ui-values — the era's slots (EraClientRules.equipSlotMask): the 1999
       // InventoryPanel has no body-region view, so it always shows the portrait.
-      const eraSlots = this.clientRules.equipSlotMask;
-      const showBodySlots = this.inventorySlotsView && this.paperdollHasBodySlots();
-      if (showBodySlots) {
-        bodySlots.filter(sd => (sd.mask & eraSlots) !== 0).forEach(makeEquipSlot);
+      const shown = this.inventoryShownEquipSlots();
+      if (shown.bodySlots) {
+        shown.body.forEach(makeEquipSlot);
       } else {
         // Portrait view: live 3D figure (element 0x100001d5, type-13 viewport)
-        this.renderPaperdollToElement(paperdollEl, 224, 214);
+        this.showPaperdollPortrait(paperdollEl);
         this.paperdollPortraitEl = paperdollEl;
         // Drag band 0x100001d6 (51,0) 100x214 over the figure — dropping an
         // item here wears it through AutoWear
@@ -17097,7 +17032,7 @@ export class GameUI {
       // (gmPaperDollUI::UpdateAetheria @ 004a3e50).
       // BUG.ac1999-eor-ui-values — and only the slots the era's client builds
       // (1999: InventoryPanel @ 0x522fc0's eight; no shirt / pants, cloak or trinket).
-      flankSlots.filter(sd => aetheriaSigilVisible(sd.mask, this.aetheriaBitfield) && (sd.mask & eraSlots) !== 0).forEach(makeEquipSlot);
+      shown.flank.forEach(makeEquipSlot);
 
       // CORE.1 — the burden readout no longer lives on the paperdoll: the
       // retail backpack strip (layout 0x21000022, gmBackpackUI) carries a
@@ -17132,6 +17067,7 @@ export class GameUI {
     // bottom pyreal readout were inventions — layout 0x21000022 has no
     // money element (retail shows pyreals on the Character panel).
     const rightStripEl = handle.elements.get(0x100001ce);
+    const livePackSlots: InventoryLivePackSlot[] = [];
     if (rightStripEl) {
       rightStripEl.style.pointerEvents = 'auto';
 
@@ -17199,182 +17135,10 @@ export class GameUI {
       // Pack slots: row 0 = main pack at (6,32); rows 1-7 = side-pack
       // column at (6, 73 + (i-1)*36). All are click-to-open + drop targets.
       const makePackSlot = (packIdx: number, top: number) => {
-        const packGuid = this.sidePackGuids[packIdx];
-        const hasPack = packIdx === 0 ? this.sidePackGuids.length > 0 : packGuid !== undefined;
-        const packItem = packIdx > 0 ? this.inventoryItems.find(it => it.id === packGuid) : null;
-        const isOpen = packIdx === this.selectedPackSlot;
-
-        const slot = document.createElement('div');
-        Object.assign(slot.style, {
-          position: 'absolute', left: '6px', top: `${top}px`,
-          width: '36px', height: '36px',
-          cursor: hasPack ? 'pointer' : 'default', pointerEvents: 'auto',
-        });
-        // 32x32 content inset at (2,2) — pack icon, or empty tile.
-        const inset = document.createElement('div');
-        Object.assign(inset.style, {
-          position: 'absolute', left: '2px', top: '2px', width: '32px', height: '32px',
-          display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
-        });
-        if (hasPack) {
-          // CORE.18.c.a — pack cells are UIItems: RenderIcons' composite. The
-          // main pack IS the player (IsThePlayer → UIASSET PlayerIcon on the
-          // Container backdrop); a side pack draws its own icon and type.
-          const iconDid = packIdx === 0 ? this.inventoryOwnerIconDid : packItem?.iconDid;
-          const packIcon = packIdx === 0
-            ? this.buildItemIconElement(iconDid, 32, undefined, undefined, { isThePlayer: true })
-            : this.buildItemIconElement(iconDid, 32, packItem?.iconOverlayDid, packItem?.iconUnderlayDid,
-              { itemType: packItem?.itemType, effects: packItem?.uiEffects });
-          if (packIcon) {
-            inset.appendChild(packIcon);
-          } else {
-            this.styleSlotTile(inset, 'empty', 0x06000f6e);
-          }
-          // CORE.17.k.b.b.a.g — the pack icons are UIItems too (UIElement_
-          // UIItem::UpdateTooltip: the object's name — the main pack IS the
-          // player), through UIElementManager's machine (no native title).
-          this.tagHudTooltip(slot, packIdx === 0
-            ? (this.inventoryOwnerName || 'Main Pack')
-            : (packItem?.name ?? null));
-        } else {
-          this.styleSlotTile(inset, 'empty', 0x06000f6e);
-        }
-        // RECON.inventory-grid-dat-cells.a — the pack cell is a container
-        // UIItem, so it carries the fullness meter (UpdateCapacityDisplay
-        // @ 004e16e0): the main pack (the player) against its own capacity,
-        // a side pack against its _itemsCapacity.
-        if (hasPack) {
-          const capGuid = packIdx === 0 ? (packGuid ?? 0) : (packItem?.id ?? 0);
-          const capacity = packIdx === 0 ? this.inventoryItemsCapacity : packItem?.itemsCapacity;
-          const meter = capGuid ? this.buildCapacityBarEl(capacity, this.containedItemCount(capGuid), 32) : null;
-          if (meter) inset.appendChild(meter);
-        }
-        slot.appendChild(inset);
-        // Open-pack arrow (template 0x1000033f el 0x10000450) — only on the
-        // pack whose contents the grid is showing, painted over the icon
-        // (CORE.18.c: buildOpenPackArrow).
-        const arrow = isOpen && hasPack ? this.buildOpenPackArrow() : null;
-        if (arrow) slot.appendChild(arrow);
-
-        // The pack column is a containerList ItemList (template 0x1000033e,
-        // ants el 0x1000033c): its UIItem carries the selection ants too.
-        const packSelGuid = hasPack ? (packIdx === 0 ? (packGuid ?? 0) : (packItem?.id ?? 0)) : 0;
-        if (packSelGuid !== 0) {
-          inset.dataset.acSelGuid = `${packSelGuid}`;
-          if (packSelGuid === this.containerSelectedGuid()) this.styleSlotTile(inset, 'selected', 0x06000f6e, true);
-          // The pack cells are UIItems too: UIItem_Update shows the object's
-          // shortcutNum tag (SetShortcutNum @ 004e1590) — the main pack's is
-          // the player's own (a toolbar shortcut to the main pack).
-          inset.dataset.packShortcutCell = '1';
-          this.applyItemShortcutTag(inset, packSelGuid);
-        }
-        if (packIdx === 0 && packSelGuid !== 0) {
-          // ItemList_BeginDrag's SetWaitingState(1) ghosts the main pack's cell while it is dragged.
-          inset.dataset.packWaitCell = '1';
-          this.applyItemWaitingGhost(inset, packSelGuid);
-        }
-        if (packItem) {
-          inset.dataset.packWaitCell = '1';
-          this.applyItemWaitingGhost(inset, packItem.id);
-          // An empty side pack listed on the sell list (gmVendorUI::AddItem
-          // SetSellState(1)s a container with no contents).
-          this.applyItemSellStateBadge(inset, this.sellStateGuids().has(packItem.id));
-          // A traded / salvage-queued empty side pack: its column UIItem shows the overlay too.
-          this.applyItemTradeStateOverlay(inset, this.tradeStateGuids().has(packItem.id));
-        }
-        if (hasPack) {
-          // UIElement_ItemList::ListenToElementMessage @ 004e4d50, message 7
-          // on a containerList: an armed target mode runs on the pack;
-          // otherwise SetSelectedObject(pack) (the main pack IS the player),
-          // then the child list (the grid) re-parents to it.
-          slot.addEventListener('click', () => {
-            if (this.itemListTargetedClick(packSelGuid)) return;
-            if (packSelGuid !== 0) {
-              if (packItem) this.selectHeldItem(packItem);
-              else this.onSelectObject?.(packSelGuid);
-            }
-            if (this.selectedPackSlot === packIdx) return;
-            this.selectedPackSlot = packIdx;
-            // The grid re-parents (ItemList_SetChildList → ItemList_Flush @ 004e3d60 drops m_pendingItem).
-            this.pendingPackItem = null;
-            this.renderInventoryPanel();
-          });
-          // Message 8 — select and examine.
-          slot.addEventListener('contextmenu', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            if (packSelGuid === 0) return;
-            if (packItem) this.selectHeldItem(packItem);
-            else this.onSelectObject?.(packSelGuid);
-            this.onExamineObject?.(packSelGuid);
-          });
-          // The main pack cell drags too: m_topContainer (0x100001c9) is an
-          // ItemList inheriting base 0x10000339 @ 0x2100003d's 0x10000016 =
-          // true (drag enabled), and gmInventoryUI::RecvNotice_SetDisplay-
-          // Inventory @ 004a6750 ItemList_AddItem's the player's id into it,
-          // so ItemList_BeginDrag @ 004e32d0 picks up the player. Only the
-          // toolbar takes it (gmToolbarUI::HandleDropRelease @ 004be7c0 →
-          // CreateShortcutToItem: IsShortcutEligible passes a player, and the
-          // player owns itself) — a shortcut to the main pack.
-          if (packIdx === 0 && packSelGuid !== 0) {
-            slot.draggable = true;
-            slot.addEventListener('dragstart', (e) => {
-              this.dragItemGuid = 0;
-              this.dragSourceSlot = null;
-              this.worldDragGuid = 0;
-              this.playerPackDragGuid = packSelGuid;
-              if (e.dataTransfer) {
-                e.dataTransfer.effectAllowed = 'move';
-                e.dataTransfer.setData('text/plain', `player:${packSelGuid}`);
-                this.setItemDragImage(e.dataTransfer, { iconDid: 0, isThePlayer: true });
-              }
-              // ItemList_BeginDrag: SetSelectedObject(item) unless it is selected already.
-              if (packSelGuid !== this.containerSelectedGuid()) this.onSelectObject?.(packSelGuid);
-              this.beginItemListDragWaiting(packSelGuid);
-            });
-            slot.addEventListener('dragend', () => {
-              this.playerPackDragGuid = 0;
-            });
-          }
-          // A side pack drags like any pack item.
-          if (packItem) {
-            slot.draggable = true;
-            slot.addEventListener('dragstart', (e) => {
-              this.dragItemGuid = packItem.id;
-              this.dragSourceSlot = null;
-              // InqDropIconInfo's DROPITEM_IS_CONTAINER: the drag left a container list.
-              this.dragIsContainer = true;
-              if (e.dataTransfer) {
-                e.dataTransfer.effectAllowed = 'move';
-                e.dataTransfer.setData('text/plain', `inv:0x${packItem.id.toString(16)}`);
-                this.setItemDragImage(e.dataTransfer, { iconDid: packItem.iconDid ?? 0, overlayDid: packItem.iconOverlayDid,
-                  underlayDid: packItem.iconUnderlayDid, itemType: packItem.itemType, effects: packItem.uiEffects });
-              }
-              this.beginItemListDragWaiting(packItem.id);
-            });
-            slot.addEventListener('dragend', () => {
-              this.dragItemGuid = 0;
-              this.dragSourceSlot = null;
-              this.dragIsContainer = false;
-            });
-          }
-          // GAP.18 — pack slots are drop targets: drag an inventory item
-          // onto one to move it into that pack (retail drag-between-packs).
-          // SWEEP1006B — a worn item is accepted too (AcceptDragObject does
-          // not look at where the drag came from).
-          slot.addEventListener('dragover', (e) => {
-            if (this.worldDropSource()) e.preventDefault();
-          });
-          // The cell's UIItem (0x10000340, 32x32 at (2,2)) carries 0x1000045a on 0x1000045e.
-          this.attachCellDragAccept(inset, 32, () => this.itemListDragAcceptFor(true, packSelGuid), '1000045e');
-          slot.addEventListener('drop', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            this.setCellDragAccept(inset, DRAG_ACCEPT_STATE.none);
-            this.itemListDrop({ list: 'packs', packSlot: packIdx });
-          });
-        }
-        rightStripEl.appendChild(slot);
+        const key = this.inventoryPackSlotKey(packIdx);
+        const el = this.buildInventoryPackSlot(packIdx, top);
+        rightStripEl.appendChild(el);
+        livePackSlots.push({ packIdx, top, key, el });
       };
 
       makePackSlot(0, 32);
@@ -17421,25 +17185,19 @@ export class GameUI {
     // 3 visible rows, scrolling for more (scrollbar el 0x100001c7 at
     // (207,20)). The old 7-column full-area grid was an invention.
     const gridEl = handle.elements.get(0x100001cf);
+    const liveCells: KeyedEl[] = [];
+    let liveGrid: HTMLElement | null = null;
+    let liveGridModel: InventoryGridModel | null = null;
+    let liveGridListH = 0;
     if (gridEl) {
       gridEl.style.pointerEvents = 'auto';
 
-      // Filter items by selected pack tab
-      const packGuid = this.sidePackGuids[this.selectedPackSlot] ?? this.sidePackGuids[0] ?? 0;
-      // BUG.equipped-item-stays-in-pack — a wielded item is in no pack
-      // (retail ServerSaysMoveItem for a wield: container 0, wielder = the
-      // player); it shows on the paperdoll only. Our pack record keeps its
-      // old containerId through a live equip, so the equipment model — which
-      // also follows the optimistic equip and its rollback — decides.
-      const worn = new Set(this.equippedItems.map((e) => e.id));
-      // BUG.side-packs-in-item-grid — a side pack sits in the pack column,
-      // not the item grid: retail keeps a container's contents as two lists,
-      // _itemsList and _containersList (ACCObjectMaint::ViewObjectContents
-      // @ 00558a70), and the main pack's ItemList shows only the first.
-      const sidePacks = new Set(this.sidePackGuids.slice(1));
-      const packItems = (packGuid
-        ? this.inventoryItems.filter(item => item.containerId === packGuid)
-        : this.inventoryItems).filter(item => !worn.has(item.id) && !sidePacks.has(item.id));
+      // List viewport height (see below): the reflowed rows decide the visible-area padding.
+      const gridListH = Math.max(32, 96 + invGrowDH);
+      const grid = this.inventoryGridModel(gridListH);
+      const { packGuid } = grid;
+      liveGridModel = grid;
+      liveGridListH = gridListH;
 
       // Contents label (el 0x100001c5). CORE.18.e — centred: its text base
       // 0x10000376@0x2100003f carries p20 = p21 = 1 (UIElement_Text
@@ -17453,16 +17211,10 @@ export class GameUI {
         display: 'flex', alignItems: 'center', justifyContent: this.datJustifyContent(CONTENTS_LABEL_REF), pointerEvents: 'none',
         overflow: 'hidden', whiteSpace: 'nowrap',
       });
-      const openPackItem = this.selectedPackSlot > 0
-        ? this.inventoryItems.find(it => it.id === this.sidePackGuids[this.selectedPackSlot])
-        : null;
       // VISUAL.inventory-contents-label-colour — the element's own DAT text
       // desc (font + p27 colour), not a hand-picked colour (retail draws it
       // white — retail-inventory-vendor.png).
-      contentsLabel.appendChild(this.fitDatText(
-        this.selectedPackSlot === 0 ? 'Contents of Backpack' : `Contents of ${openPackItem?.name ?? 'Pack'}`,
-        CONTENTS_LABEL_REF, 192,
-      ));
+      contentsLabel.appendChild(this.fitDatText(grid.contentsText, CONTENTS_LABEL_REF, 192));
       gridEl.appendChild(contentsLabel);
 
       // List viewport (el 0x100001c6): authored 192x96 = 6 cols x 3 visible
@@ -17474,7 +17226,6 @@ export class GameUI {
       // to the dock slot, so taller viewports show more rows. Wheel scrolls
       // one 32px row per notch
       // (UIElement_Scrollbar::HandleMouseWheel/HandleMoveSteps).
-      const gridListH = Math.max(32, 96 + invGrowDH);
       const gridViewport = document.createElement('div');
       gridViewport.className = 'layout-scroll-content';
       // webac#27 — keyed by the shown pack: a rebuild keeps the scroll, another pack starts at the top.
@@ -17512,195 +17263,14 @@ export class GameUI {
         // The sell-state badge (Icon_SellState 0x10000437) on queued sell items.
         const sellingGuids = this.sellStateGuids();
 
-        // Fill the visible grid area with empty tiles beyond the occupied
-        // items; AC packs show their empty capacity as recessed slots.
-        // UIElement_ItemList::UpdateEmptySlots — the visible list area is
-        // always padded out with empty tiles: at least every (possibly
-        // partial) visible row of the reflowed viewport, and any partial
-        // final item row completed.
-        // CORE.17.o — for the OWN main pack retail shows the container's
-        // full ItemsCapacity as fixed cells (ItemList_UpdateContainerListSize
-        // @ 004e39e0: capacity >= 0 → attr 0x10000015 → UpdateFixedSlots;
-        // el 0x100001c6 authors 0x10000015 = 102): 17 rows of six behind
-        // the 3-row authored viewport, scrolled by the bar.
-        // CORE.17.o.a — an OPENABLE side pack is fixed to its own
-        // pwd._itemsCapacity the same way (the bitfield & 1 branch of
-        // ItemList_UpdateContainerListSize; ACE packs carry 24). A fixed
-        // count is exact: UpdateFixedSlots @ 004e3910 grows / trims the list
-        // to the attribute and UpdateEmptySlots @ 004e3700 pads the visible
-        // area only while the attribute is -1 — so a 24-cell pack shows four
-        // rows and blank list region below, not padding to the viewport.
-        // A side-column object without the Openable bit lists none (the
-        // decomp's `lVar3 = 0` branch); only a capacity that is unknown (no
-        // record) or the world DB's signed -1 keeps the visible-area padding.
-        const MIN_SLOTS = 6 * Math.ceil(gridListH / 32);
-        // BUG.foci-in-main-pack — a side-column object that is not Openable (a focus: RequiresPackSlot,
-        // no capacity) lists no cells, as ItemList_UpdateContainerListSize sets it.
-        const fixedSlots = this.selectedPackSlot === 0
-          ? this.inventoryItemsCapacity
-          : (openPackItem ? sideContainerFixedSlots(openPackItem) : -1);
-        // RECON.inventory-grid-dat-cells.b.a — m_pendingItem: ItemList_InsertItem
-        // @ 004e3f40 opens a cell at its index (a fixed list with no empty
-        // cell left takes none) and the object shows there ghosted.
-        const pending = this.pendingPackItem?.packSlot === this.selectedPackSlot
-          && (fixedSlots < 0 || packItems.length < fixedSlots) ? this.pendingPackItem : null;
-        const shownCount = packItems.length + (pending ? 1 : 0);
-        const pendingAt = pending ? Math.min(pending.index, packItems.length) : -1;
-        const slotCount = fixedSlots >= 0
-          ? Math.max(fixedSlots, shownCount)
-          : Math.max(MIN_SLOTS, Math.ceil(shownCount / 6) * 6);
-        for (let ci = 0; ci < slotCount; ci++) {
-          if (pending && ci === pendingAt) {
-            itemGrid.appendChild(this.buildPendingPackCell(pending));
-            continue;
-          }
-          const pi = pending && ci > pendingAt ? ci - 1 : ci;
-          const item = packItems[pi];
-          const cell = document.createElement('div');
-          Object.assign(cell.style, {
-            width: '32px', height: '32px',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            position: 'relative', pointerEvents: 'auto',
-            cursor: item ? 'pointer' : 'default',
-          });
-          // Empty slot: recessed stone tile. CORE.10.d — empty cells accept
-          // drops into the viewed pack (ItemHolder::AttemptToPlaceInContainer
-          // targets the open container): a full-size drag is a move (no-op in
-          // its own pack), a lowered toolbar split size splits in place.
-          if (!item) {
-            this.styleSlotTile(cell, 'empty');
-            cell.addEventListener('dragover', (e) => {
-              if (this.worldDropSource()) e.preventDefault();
-            });
-            this.attachCellDragAccept(cell, 32, () => this.itemListDragAcceptFor(false, 0));
-            cell.addEventListener('drop', (e) => {
-              e.preventDefault();
-              this.itemListDrop({ list: 'items', packSlot: this.selectedPackSlot, cellItemId: 0 });
-            });
-            itemGrid.appendChild(cell);
-            continue;
-          }
-          // Map back to index in full inventoryItems for drag callbacks
-          const i = this.inventoryItems.indexOf(item);
-          const isSelected = item.id === this.containerSelectedGuid();
-          const isInTrade = inTradeGuids.has(item.id);
-          const isSelling = sellingGuids.has(item.id);
-          cell.dataset.acSelGuid = `${item.id}`;
-          // CORE.1 — occupied cell: no tile under the icon; selection /
-          // trade overlays on top (templates 0x1000033a + 0x10000346).
-          this.styleSlotTile(cell, isInTrade ? 'trade' : 'empty', 0x06004d20, true);
-          // UIElement_UIItem::SetSelectedState @ 004e1240 toggles the selected
-          // overlay apart from the trade-state one: an in-trade selection shows both.
-          if (isSelected) this.styleSlotTile(cell, 'selected', 0x06004d20, true);
-          // RECON.inventory-grid-dat-cells — the trade state is the overlay
-          // alone: UIItem_Update @ 004e21d0 only SetVisible(tradeState != 0)s
-          // m_elem_Icon_TradeState; the icon is never dimmed (the former
-          // FAITHFUL.544 0.55 opacity was an invention).
-          this.applyItemShortcutTag(cell, item.id);
-          this.applyItemWaitingGhost(cell, item.id);
-          // (The native title box is gone — the DAT tooltip below is the
-          // item's only hover text, as in retail.)
-
-          // Item icon — CORE.18.c.a: IconData::RenderIcons' composite (type
-          // backdrop, underlay / overlay, UiEffects outline tint).
-          const iconEl = this.buildItemIconElement(item.iconDid, 32, item.iconOverlayDid, item.iconUnderlayDid,
-            { itemType: item.itemType, effects: item.uiEffects });
-          if (iconEl) {
-            cell.appendChild(iconEl);
-          } else {
-            cell.appendChild(this.renderACText(item.name[0]?.toUpperCase() ?? '?', AC_COLORS.textLight));
-          }
-          // The UIItem template's 0x10000437 (art 0x060012d9) over the icon
-          // while the item waits on the vendor's sell list.
-          this.applyItemSellStateBadge(cell, isSelling);
-
-          // RECON.inventory-grid-dat-cells — no stack count on the icon. The
-          // UIItem's m_elem_Icon_Quantity shows only while m_quantity >= 0
-          // (UpdateQuantityDisplay @ 004e1da0; the constructor sets -1), and
-          // only VendorItemsUI::UpdateQuantityOverlay @ 004c0cc0 calls
-          // SetQuantity — retail-inventory-vendor.png's 5,000-pyreal stack
-          // carries no number. The count is in the tooltip
-          // (UIElement_UIItem::UpdateTooltip, below).
-
-          // BUG.cooldown-id-duration-discarded — recharging-item decile
-          // overlay (clock glyph + red fill bar), retail Icon_Cooldown_N0.
-          const cooldownEl = this.buildCooldownOverlayEl(item.cooldownId, item.cooldownDuration, 32);
-          if (cooldownEl) cell.appendChild(cooldownEl);
-
-          // BUG.structure-maxstructure-discarded — partially-used item
-          // uses-remaining bar, retail StructureBar (element 0x10000348).
-          const structureEl = this.buildStructureBarEl(item.structure, item.maxStructure, 32);
-          if (structureEl) cell.appendChild(structureEl);
-
-          const idx = i;
-          // CORE.10.d — the shift-click split dialog is retired (an
-          // invention; retail splits via the toolbar split entry + drag).
-          // Shift-click selects like any click.
-          // The ants follow the global selection in place
-          // (refreshInventorySelection) — no rebuild, so a double-click's
-          // two clicks land on the same cell.
-          const select = () => {
-            this.selectHeldItem(item);
-          };
-          this.onItemListPress(cell, () => {
-            if (this.itemListTargetedClick(item.id)) return;
-            select();
-          });
-
-          this.dblClick.bind(cell, () => `pack:${item.id}`, () => {
-            this.dragCallbacks.onUseObject?.(item.id);
-          });
-
-          // VISUAL.item-right-click-examine — retail has no item menu: a
-          // right-click (input action 8) is SetSelectedObject +
-          // ClientUISystem::ExamineObject (UIElement_ItemList::
-          // ListenToElementMessage @ 004e4d50).
-          cell.addEventListener('contextmenu', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            select();
-            this.dragCallbacks.onRightClickItem?.(item.id);
-          });
-
-          // CORE.17.k.b.b.a.g — the item's tooltip is UIElement_UIItem::
-          // UpdateTooltip's: "<stack> <plural name>" for a stack, the name
-          // otherwise — nothing else (no value / burden / stack / effect
-          // lines) — shown by UIElementManager's machine (tagHudTooltip).
-          cell.dataset.invSlot = `${idx}`;
-          // BUG.ammo-merge-swaps-first — the in-place refreshes find the cell's object by its id: the list can re-sort before the grid rebuilds.
-          cell.dataset.invGuid = `${item.id}`;
-          // BUG.ac1999-eor-ui-values — the era's hover text (1999: the help bar's name line + hint).
-          this.tagHudTooltip(cell, itemHoverText({ ...item, selling: this.sellStateGuids().has(item.id) }, 'pack', this.clientRules.itemHoverText));
-
-          cell.draggable = true;
-          cell.addEventListener('dragstart', (e) => {
-            this.dragItemGuid = item.id;
-            this.dragSourceSlot = null;
-            if (e.dataTransfer) {
-              e.dataTransfer.effectAllowed = 'move';
-              e.dataTransfer.setData('text/plain', `inv:0x${item.id.toString(16)}`);
-              this.setItemDragImage(e.dataTransfer, { iconDid: item.iconDid ?? 0, overlayDid: item.iconOverlayDid,
-                underlayDid: item.iconUnderlayDid, itemType: item.itemType, effects: item.uiEffects });
-            }
-            this.beginItemListDragWaiting(item.id);
-          });
-          cell.addEventListener('dragend', () => {
-            this.dragItemGuid = 0;
-            this.dragSourceSlot = null;
-          });
-          cell.addEventListener('dragover', (e) => { e.preventDefault(); });
-          this.attachCellDragAccept(cell, 32, () => this.itemListDragAcceptFor(false, item.id));
-          cell.addEventListener('drop', (e) => {
-            e.preventDefault();
-            if (this.dragItemGuid === item.id && !this.worldDragGuid && this.dragSourceSlot === null) {
-              this.dragItemGuid = 0;
-              return;
-            }
-            this.itemListDrop({ list: 'items', packSlot: this.selectedPackSlot, cellItemId: item.id, cellIndex: pi });
-          });
-
+        // The cells' keys (inventoryGridCellKeys) let updateInventoryPanelInPlace reuse them.
+        const cellKeys = this.inventoryGridCellKeys(grid);
+        for (let ci = 0; ci < grid.slotCount; ci++) {
+          const cell = this.buildInventoryGridCell(grid, ci, inTradeGuids, sellingGuids);
           itemGrid.appendChild(cell);
+          liveCells.push({ key: cellKeys[ci], el: cell });
         }
+        liveGrid = itemGrid;
 
         gridViewport.appendChild(itemGrid);
       }
@@ -17724,10 +17294,680 @@ export class GameUI {
       this.bindDatScrollbarWidget(gridBar, gridViewport, 32, true);
     }
 
+    // PERF.inventory-equip-rebuild - what updateInventoryPanelInPlace may change in place.
+    this.inventoryLive = {
+      panel: this.inventoryPanel, structureKey: this.inventoryStructureKey(liveGridModel), clientRules: this.clientRules,
+      gridListH: liveGridListH, equipSlots: liveEquipSlots, packSlots: livePackSlots, grid: liveGrid, cells: liveCells,
+    };
+
     // CORE.1 — the old bottom "selected item detail" bar was an invention
     // with no element in layout 0x21000023 (it overlapped the grid area);
     // retail surfaces item detail via hover tooltips and the examine
     // window, both of which we already render.
+  }
+
+
+  /**
+   * PERF.inventory-equip-rebuild - apply an inventory-data change (setInventoryData) to the open panel in place:
+   * each wear slot, pack-column cell and grid cell whose key (the inputs its builder reads) changed is built again
+   * by the same builder the fresh build uses; the rest, the DAT chrome and the paperdoll portrait stay. Returns
+   * false, changing nothing, when the panel's structure changed (another pack shown, the Slots view, the cell
+   * count, the title, the geometry, the era) or no panel is live: the caller does the full build then.
+   */
+  private updateInventoryPanelInPlace(): boolean {
+    const live = this.inventoryLive;
+    const panel = this.inventoryPanel;
+    if (!live || !panel || live.panel !== panel || !panel.isConnected || live.clientRules !== this.clientRules) return false;
+    // A press inside the panel holds any rebuild until its release (as renderInventoryPanel does): queue the full one.
+    if (this.pressGuard.defer(panel, () => this.renderInventoryPanel())) return true;
+    const grid = live.grid ? this.inventoryGridModel(live.gridListH) : null;
+    if (this.inventoryStructureKey(grid) !== live.structureKey) return false;
+    // As the fresh build: the cells are built with the ants on the current selection.
+    this.inventoryAntsGuid = this.containerSelectedGuid();
+    const ctx = this.inventoryKeyContext();
+    live.equipSlots = live.equipSlots.map((slot) =>
+      replaceIfChanged(slot, this.inventoryEquipSlotKey(slot.def, ctx), () => this.buildInventoryEquipSlot(slot.def)).slot);
+    live.packSlots = live.packSlots.map((slot) =>
+      replaceIfChanged(slot, this.inventoryPackSlotKey(slot.packIdx, ctx), () => this.buildInventoryPackSlot(slot.packIdx, slot.top)).slot);
+    this.fillInventoryBurdenReadout();
+    if (live.grid && grid) {
+      live.cells = reconcileKeyedChildren(live.grid, live.cells, this.inventoryGridCellKeys(grid, ctx),
+        (ci) => this.buildInventoryGridCell(grid, ci, ctx.trade, ctx.sell),
+        (el, ci) => this.reindexInventoryGridCell(el, grid, ci)).next;
+    }
+    return true;
+  }
+
+  /** A kept grid cell's position-derived data: its index in the shown list and in inventoryItems (the build's invCellIndex / invSlot). */
+  private reindexInventoryGridCell(cell: HTMLElement, grid: InventoryGridModel, ci: number): void {
+    if (cell.dataset.invGuid === undefined) return;
+    const pi = grid.pending && ci > grid.pendingAt ? ci - 1 : ci;
+    const item = grid.packItems[pi];
+    if (!item) return;
+    cell.dataset.invCellIndex = `${pi}`;
+    cell.dataset.invSlot = `${this.inventoryItems.indexOf(item)}`;
+  }
+
+  /**
+   * What a change of only rebuilds the whole panel: the shown pack and its cell count and label, the wear slots
+   * shown (the Slots view, the era's slots, the unlocked sigils), the Slots gem, the title and the window rect.
+   */
+  private inventoryStructureKey(grid: InventoryGridModel | null): string {
+    const shown = this.inventoryShownEquipSlots();
+    const at = panelsWindowPlacement(
+      this.getFloatyWindowGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
+    return JSON.stringify([
+      this.selectedPackSlot,
+      grid ? [grid.packGuid, grid.slotCount, grid.contentsText] : null,
+      shown.bodySlots, shown.body.map((d) => d.label), shown.flank.map((d) => d.label),
+      this.paperdollHasBodySlots(),
+      inventoryPanelTitle(this.inventoryOwnerName),
+      at,
+    ]);
+  }
+
+  /** The wear slots the panel shows, in build order: the body-region slots (Slots view only), then the flanking slots. */
+  private inventoryShownEquipSlots(): { bodySlots: boolean; body: InventoryEquipSlotDef[]; flank: InventoryEquipSlotDef[] } {
+    // BUG.ac1999-eor-ui-values - the era's slots (EraClientRules.equipSlotMask): the 1999
+    // InventoryPanel has no body-region view, so it always shows the portrait.
+    const eraSlots = this.clientRules.equipSlotMask;
+    const bodySlots = this.inventorySlotsView && this.paperdollHasBodySlots();
+    return {
+      bodySlots,
+      body: bodySlots ? INVENTORY_BODY_SLOTS.filter(sd => (sd.mask & eraSlots) !== 0) : [],
+      // CORE.18.e - the three aetheria sigil slots only once unlocked
+      // (gmPaperDollUI::UpdateAetheria @ 004a3e50).
+      // BUG.ac1999-eor-ui-values - and only the slots the era's client builds
+      // (1999: InventoryPanel @ 0x522fc0's eight; no shirt / pants, cloak or trinket).
+      flank: INVENTORY_FLANK_SLOTS.filter(sd => aetheriaSigilVisible(sd.mask, this.aetheriaBitfield) && (sd.mask & eraSlots) !== 0),
+    };
+  }
+
+  /** The per-object state every UIItem builder reads besides the object itself (selection, trade, sell, toolbar tag, waiting). */
+  private inventoryKeyContext(): { sel: number; trade: Set<number>; sell: Set<number>; magic: boolean } {
+    return { sel: this.containerSelectedGuid(), trade: this.tradeStateGuids(), sell: this.sellStateGuids(), magic: this.hud.combatMode === CombatMode.Magic };
+  }
+
+  /** A UIItem's key part for object `guid`: everything but the object's own fields that its overlays read. */
+  private inventoryObjectStateKey(guid: number, ctx: { sel: number; trade: Set<number>; sell: Set<number>; magic: boolean }): string {
+    if (!guid) return '0';
+    return [guid === ctx.sel ? 1 : 0, ctx.trade.has(guid) ? 1 : 0, ctx.sell.has(guid) ? 1 : 0,
+      this.itemShortcutIndexOf(guid), ctx.magic ? 1 : 0, this.itemWaitingGuids.has(guid) ? 1 : 0].join('');
+  }
+
+  /** An item's key: its fields and state. One with a cooldown is never reused (its decile overlay reads the clock). */
+  private inventoryItemKey(item: InventoryItem | EquippedItem, ctx: { sel: number; trade: Set<number>; sell: Set<number>; magic: boolean }): string {
+    const cooling = item.cooldownId ? `|c${++this.inventoryKeyNonce}` : '';
+    return `${JSON.stringify(item)}|${this.inventoryObjectStateKey(item.id, ctx)}${cooling}`;
+  }
+
+  /** buildInventoryEquipSlot's inputs for `slotDef`. */
+  private inventoryEquipSlotKey(slotDef: InventoryEquipSlotDef, ctx = this.inventoryKeyContext()): string {
+    const equipped = this.equippedItems.find(e => (e.slot & slotDef.mask) !== 0);
+    return `${slotDef.label}|${equipped ? this.inventoryItemKey(equipped, ctx) : '-'}`;
+  }
+
+  /** buildInventoryPackSlot's inputs for row `packIdx`. */
+  private inventoryPackSlotKey(packIdx: number, ctx = this.inventoryKeyContext()): string {
+    const packGuid = this.sidePackGuids[packIdx];
+    const hasPack = packIdx === 0 ? this.sidePackGuids.length > 0 : packGuid !== undefined;
+    const packItem = packIdx > 0 ? this.inventoryItems.find(it => it.id === packGuid) ?? null : null;
+    const capGuid = hasPack ? (packIdx === 0 ? (packGuid ?? 0) : (packItem?.id ?? 0)) : 0;
+    return JSON.stringify([
+      packIdx, packGuid ?? null, hasPack, packItem, packIdx === this.selectedPackSlot,
+      packIdx === 0 ? [this.inventoryOwnerIconDid ?? null, this.inventoryOwnerName, this.inventoryItemsCapacity] : null,
+      capGuid ? this.containedItemCount(capGuid) : null,
+      this.inventoryObjectStateKey(capGuid, ctx),
+    ]);
+  }
+
+  /** buildInventoryGridCell's inputs per cell of `grid` (a cell's position is not one: reindexInventoryGridCell). */
+  private inventoryGridCellKeys(grid: InventoryGridModel, ctx = this.inventoryKeyContext()): string[] {
+    const keys: string[] = [];
+    for (let ci = 0; ci < grid.slotCount; ci++) {
+      if (grid.pending && ci === grid.pendingAt) { keys.push(`p${++this.inventoryKeyNonce}`); continue; }
+      const pi = grid.pending && ci > grid.pendingAt ? ci - 1 : ci;
+      const item = grid.packItems[pi];
+      keys.push(item ? `i${this.inventoryItemKey(item, ctx)}` : 'e');
+    }
+    return keys;
+  }
+
+  /** One paperdoll wear slot (an ItemList UIItem) for `slotDef`, built from the current equipment and item state. */
+  private buildInventoryEquipSlot(slotDef: InventoryEquipSlotDef): HTMLElement {
+    const slotEl = document.createElement('div');
+    // Bitmask intersection, not equality: the weapon slot is a multi-mask
+    // target, and multi-region armor (e.g. a robe's currentWieldedLocation
+    // spanning several armor bits) lights up every covered body slot —
+    // mirrors gmPaperDollUI::SetUIItemIntoLocation's independent per-bit
+    // ItemList_AddItem calls.
+    const equipped = this.equippedItems.find(e => (e.slot & slotDef.mask) !== 0);
+    Object.assign(slotEl.style, {
+      position: 'absolute', left: `${slotDef.x}px`, top: `${slotDef.y}px`,
+      width: '32px', height: '32px',
+      display: 'flex', alignItems: 'center', justifyContent: 'center',
+      cursor: 'pointer', overflow: 'hidden', pointerEvents: 'auto',
+      zIndex: '2',
+    });
+    // CORE.1 — the slot's own retail empty pictogram tile; occupied
+    // slots show only the item icon (retail's occupied state swaps the
+    // icon in over the same 32x32 cell).
+    // The slot is an ItemList: its UIItem draws the selection ants while
+    // the worn item is the global selection (RecvNotice_SetSelectedItem).
+    const slotSelected = !!equipped && equipped.id === this.containerSelectedGuid();
+    this.styleSlotTile(slotEl, slotSelected ? 'selected' : 'empty', slotDef.tex, !!equipped);
+    if (equipped) slotEl.dataset.acSelGuid = `${equipped.id}`;
+    // CORE.17.k.b.b.a.g — gmPaperDollUI::UpdateItemSlotTooltip @ 004a4e90:
+    // the worn item's name, or the slot's "Drag … here to …" literal while
+    // empty, through UIElementManager's machine (no native title box).
+    slotEl.dataset.equipSlot = slotDef.label;
+    // GetObjectNameWide(NAME_APPROPRIATE): a worn stack of arrows reads plural.
+    // BUG.ac1999-eor-ui-values — a 1999 world's worn item reads the 1999 help-bar text
+    // ("Name (worn)" + its hint, EraClientRules.itemHoverText).
+    const eraHover = this.clientRules.itemHoverText;
+    this.tagHudTooltip(slotEl, equipped && eraHover
+      ? itemHoverText({ ...equipped, validLocations: equipped.validLocations ?? equipped.slot }, 'worn', eraHover)
+      : paperdollSlotTooltip(slotDef.mask, equipped ? getAppropriateName(equipped.name, equipped.pluralName, equipped.stackSize) : null));
+
+    if (equipped) {
+      // CORE.18.c.a — the slot is a UIItem: IconData::RenderIcons' composite.
+      const eqIcon = this.buildItemIconElement(equipped.iconDid, 32, equipped.iconOverlayDid, equipped.iconUnderlayDid,
+        { itemType: equipped.itemType, effects: equipped.uiEffects });
+      if (eqIcon) {
+        slotEl.appendChild(eqIcon);
+      } else {
+        slotEl.appendChild(this.renderACText(equipped.name[0]?.toUpperCase() ?? '?', AC_COLORS.goldLight));
+      }
+      // RECON.inventory-grid-dat-cells — no count badge on wielded ammo:
+      // the slot is a UIItem whose quantity text only a vendor list sets
+      // (UIElement_UIItem::UpdateQuantityDisplay @ 004e1da0). Its
+      // shortcut tag shows like a pack item's (same overlays 0x10000346).
+      // webac#25 — the wear slot's UIItem (templates 0x10000446..,
+      // base 0x10000445 → 0x10000346) keeps the uses-remaining bar and
+      // cooldown decile of a pack cell.
+      slotEl.dataset.equipGuid = String(equipped.id);
+      this.appendItemUseMeters(slotEl, equipped, 32);
+      this.applyItemShortcutTag(slotEl, equipped.id);
+      this.applyItemWaitingGhost(slotEl, equipped.id);
+      this.applyItemSellStateBadge(slotEl, this.sellStateGuids().has(equipped.id));
+      this.applyItemTradeStateOverlay(slotEl, this.tradeStateGuids().has(equipped.id));
+    }
+    // Empty slots show as empty dark squares (no letter abbreviations — matches reference)
+
+    // SWEEP1006B — a wear slot is a UIElement_ItemList (gmPaperDollUI::
+    // PostInit @ 004a5360): its double-click is ItemHolder::UseObject,
+    // whose DetermineUseResult case 2 places the worn item in the pack.
+    this.dblClick.bind(slotEl, () => (equipped ? `worn:${equipped.id}` : ''), () => {
+      if (equipped) this.dragCallbacks.onUseObject?.(equipped.id);
+    });
+
+    // FAITHFUL.525 — right-click an equipped slot to surface the
+    // item context menu with "Unequip" at the top. Mirrors the
+    // inventory-item contextmenu wiring (line 4901). Without this,
+    // the only paths to unequip were dblclick or drag-drop, both
+    // of which require knowing the gesture. Retail's contextmenu
+    // was the discoverable surface for "what can I do with this
+    // equipped item?"
+    // VISUAL.item-right-click-examine — gmPaperDollUI::
+    // ListenToElementMessage @ 004a5c30: a press (0x1c action 7) selects the
+    // worn item, a right-click (8) selects and examines it. (The old
+    // Unequip/Examine menu was invented; unequip is the double-click or
+    // a drag.)
+    if (equipped) {
+      this.onItemListPress(slotEl, () => {
+        if (this.itemListTargetedClick(equipped.id)) return;
+        this.selectHeldItem(equipped);
+      });
+      slotEl.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.selectHeldItem(equipped);
+        this.dragCallbacks.onRightClickEquipped?.(equipped.slot, equipped);
+      });
+    }
+
+    // Drag from equipment slot
+    if (equipped) {
+      slotEl.draggable = true;
+      slotEl.addEventListener('dragstart', (e) => {
+        this.dragItemGuid = 0;
+        this.dragSourceSlot = equipped.slot;
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', `equip:${equipped.slot}`);
+          this.setItemDragImage(e.dataTransfer, { iconDid: equipped.iconDid ?? 0, overlayDid: equipped.iconOverlayDid,
+            underlayDid: equipped.iconUnderlayDid, itemType: equipped.itemType, effects: equipped.uiEffects });
+        }
+        this.beginItemListDragWaiting(equipped.id);
+      });
+      slotEl.addEventListener('dragend', () => {
+        this.dragItemGuid = 0;
+        this.dragSourceSlot = null;
+      });
+    }
+
+    // Accept drops from inventory onto equipment slots; the slot's UIItem
+    // shows OnItemListDragOver's ring / circle (m_elem_Icon_DragAccept).
+    slotEl.addEventListener('dragover', (e) => { e.preventDefault(); });
+    // The main-pack drag (the player) is answered too: not wearable, so the circle.
+    this.attachCellDragAccept(slotEl, 32, () => {
+      const guid = this.itemDragArtGuid();
+      return guid ? (this.dragCallbacks.paperdollDragAcceptState?.(guid, { kind: 'slot', mask: slotDef.mask }) ?? null) : null;
+    });
+    slotEl.addEventListener('drop', (e) => {
+      e.preventDefault();
+      this.setCellDragAccept(slotEl, DRAG_ACCEPT_STATE.none);
+      if (this.paperdollDropIgnoresContainer()) return;
+      if (this.acceptWorldDragToPaperdoll({ kind: 'slot', mask: slotDef.mask })) return;
+      if (this.dragItemGuid !== 0) {
+        this.dragCallbacks.onDropToSlot?.(this.dragItemGuid, { kind: 'slot', mask: slotDef.mask });
+      } else if (this.dragSourceSlot !== null && (this.dragSourceSlot & slotDef.mask) === 0) {
+        // (Dropped back on a slot it already fills: nothing to do.)
+        this.dragCallbacks.onDropWornToPaperdoll?.(this.dragSourceSlot, { kind: 'slot', mask: slotDef.mask });
+      }
+      this.dragItemGuid = 0;
+      this.dragSourceSlot = null;
+    });
+
+    return slotEl;
+  }
+
+  /** One pack-column cell (row 0 = the main pack, 1-7 = side packs) at `top`, built from the current pack and item state. */
+  private buildInventoryPackSlot(packIdx: number, top: number): HTMLElement {
+    const packGuid = this.sidePackGuids[packIdx];
+    const hasPack = packIdx === 0 ? this.sidePackGuids.length > 0 : packGuid !== undefined;
+    const packItem = packIdx > 0 ? this.inventoryItems.find(it => it.id === packGuid) : null;
+    const isOpen = packIdx === this.selectedPackSlot;
+
+    const slot = document.createElement('div');
+    Object.assign(slot.style, {
+      position: 'absolute', left: '6px', top: `${top}px`,
+      width: '36px', height: '36px',
+      cursor: hasPack ? 'pointer' : 'default', pointerEvents: 'auto',
+    });
+    // 32x32 content inset at (2,2) — pack icon, or empty tile.
+    const inset = document.createElement('div');
+    Object.assign(inset.style, {
+      position: 'absolute', left: '2px', top: '2px', width: '32px', height: '32px',
+      display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
+    });
+    if (hasPack) {
+      // CORE.18.c.a — pack cells are UIItems: RenderIcons' composite. The
+      // main pack IS the player (IsThePlayer → UIASSET PlayerIcon on the
+      // Container backdrop); a side pack draws its own icon and type.
+      const iconDid = packIdx === 0 ? this.inventoryOwnerIconDid : packItem?.iconDid;
+      const packIcon = packIdx === 0
+        ? this.buildItemIconElement(iconDid, 32, undefined, undefined, { isThePlayer: true })
+        : this.buildItemIconElement(iconDid, 32, packItem?.iconOverlayDid, packItem?.iconUnderlayDid,
+          { itemType: packItem?.itemType, effects: packItem?.uiEffects });
+      if (packIcon) {
+        inset.appendChild(packIcon);
+      } else {
+        this.styleSlotTile(inset, 'empty', 0x06000f6e);
+      }
+      // CORE.17.k.b.b.a.g — the pack icons are UIItems too (UIElement_
+      // UIItem::UpdateTooltip: the object's name — the main pack IS the
+      // player), through UIElementManager's machine (no native title).
+      this.tagHudTooltip(slot, packIdx === 0
+        ? (this.inventoryOwnerName || 'Main Pack')
+        : (packItem?.name ?? null));
+    } else {
+      this.styleSlotTile(inset, 'empty', 0x06000f6e);
+    }
+    // RECON.inventory-grid-dat-cells.a — the pack cell is a container
+    // UIItem, so it carries the fullness meter (UpdateCapacityDisplay
+    // @ 004e16e0): the main pack (the player) against its own capacity,
+    // a side pack against its _itemsCapacity.
+    if (hasPack) {
+      const capGuid = packIdx === 0 ? (packGuid ?? 0) : (packItem?.id ?? 0);
+      const capacity = packIdx === 0 ? this.inventoryItemsCapacity : packItem?.itemsCapacity;
+      const meter = capGuid ? this.buildCapacityBarEl(capacity, this.containedItemCount(capGuid), 32) : null;
+      if (meter) inset.appendChild(meter);
+    }
+    slot.appendChild(inset);
+    // Open-pack arrow (template 0x1000033f el 0x10000450) — only on the
+    // pack whose contents the grid is showing, painted over the icon
+    // (CORE.18.c: buildOpenPackArrow).
+    const arrow = isOpen && hasPack ? this.buildOpenPackArrow() : null;
+    if (arrow) slot.appendChild(arrow);
+
+    // The pack column is a containerList ItemList (template 0x1000033e,
+    // ants el 0x1000033c): its UIItem carries the selection ants too.
+    const packSelGuid = hasPack ? (packIdx === 0 ? (packGuid ?? 0) : (packItem?.id ?? 0)) : 0;
+    if (packSelGuid !== 0) {
+      inset.dataset.acSelGuid = `${packSelGuid}`;
+      if (packSelGuid === this.containerSelectedGuid()) this.styleSlotTile(inset, 'selected', 0x06000f6e, true);
+      // The pack cells are UIItems too: UIItem_Update shows the object's
+      // shortcutNum tag (SetShortcutNum @ 004e1590) — the main pack's is
+      // the player's own (a toolbar shortcut to the main pack).
+      inset.dataset.packShortcutCell = '1';
+      this.applyItemShortcutTag(inset, packSelGuid);
+    }
+    if (packIdx === 0 && packSelGuid !== 0) {
+      // ItemList_BeginDrag's SetWaitingState(1) ghosts the main pack's cell while it is dragged.
+      inset.dataset.packWaitCell = '1';
+      this.applyItemWaitingGhost(inset, packSelGuid);
+    }
+    if (packItem) {
+      inset.dataset.packWaitCell = '1';
+      this.applyItemWaitingGhost(inset, packItem.id);
+      // An empty side pack listed on the sell list (gmVendorUI::AddItem
+      // SetSellState(1)s a container with no contents).
+      this.applyItemSellStateBadge(inset, this.sellStateGuids().has(packItem.id));
+      // A traded / salvage-queued empty side pack: its column UIItem shows the overlay too.
+      this.applyItemTradeStateOverlay(inset, this.tradeStateGuids().has(packItem.id));
+    }
+    if (hasPack) {
+      // UIElement_ItemList::ListenToElementMessage @ 004e4d50, message 7
+      // on a containerList: an armed target mode runs on the pack;
+      // otherwise SetSelectedObject(pack) (the main pack IS the player),
+      // then the child list (the grid) re-parents to it.
+      slot.addEventListener('click', () => {
+        if (this.itemListTargetedClick(packSelGuid)) return;
+        if (packSelGuid !== 0) {
+          if (packItem) this.selectHeldItem(packItem);
+          else this.onSelectObject?.(packSelGuid);
+        }
+        if (this.selectedPackSlot === packIdx) return;
+        this.selectedPackSlot = packIdx;
+        // The grid re-parents (ItemList_SetChildList → ItemList_Flush @ 004e3d60 drops m_pendingItem).
+        this.pendingPackItem = null;
+        this.renderInventoryPanel();
+      });
+      // Message 8 — select and examine.
+      slot.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (packSelGuid === 0) return;
+        if (packItem) this.selectHeldItem(packItem);
+        else this.onSelectObject?.(packSelGuid);
+        this.onExamineObject?.(packSelGuid);
+      });
+      // The main pack cell drags too: m_topContainer (0x100001c9) is an
+      // ItemList inheriting base 0x10000339 @ 0x2100003d's 0x10000016 =
+      // true (drag enabled), and gmInventoryUI::RecvNotice_SetDisplay-
+      // Inventory @ 004a6750 ItemList_AddItem's the player's id into it,
+      // so ItemList_BeginDrag @ 004e32d0 picks up the player. Only the
+      // toolbar takes it (gmToolbarUI::HandleDropRelease @ 004be7c0 →
+      // CreateShortcutToItem: IsShortcutEligible passes a player, and the
+      // player owns itself) — a shortcut to the main pack.
+      if (packIdx === 0 && packSelGuid !== 0) {
+        slot.draggable = true;
+        slot.addEventListener('dragstart', (e) => {
+          this.dragItemGuid = 0;
+          this.dragSourceSlot = null;
+          this.worldDragGuid = 0;
+          this.playerPackDragGuid = packSelGuid;
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', `player:${packSelGuid}`);
+            this.setItemDragImage(e.dataTransfer, { iconDid: 0, isThePlayer: true });
+          }
+          // ItemList_BeginDrag: SetSelectedObject(item) unless it is selected already.
+          if (packSelGuid !== this.containerSelectedGuid()) this.onSelectObject?.(packSelGuid);
+          this.beginItemListDragWaiting(packSelGuid);
+        });
+        slot.addEventListener('dragend', () => {
+          this.playerPackDragGuid = 0;
+        });
+      }
+      // A side pack drags like any pack item.
+      if (packItem) {
+        slot.draggable = true;
+        slot.addEventListener('dragstart', (e) => {
+          this.dragItemGuid = packItem.id;
+          this.dragSourceSlot = null;
+          // InqDropIconInfo's DROPITEM_IS_CONTAINER: the drag left a container list.
+          this.dragIsContainer = true;
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', `inv:0x${packItem.id.toString(16)}`);
+            this.setItemDragImage(e.dataTransfer, { iconDid: packItem.iconDid ?? 0, overlayDid: packItem.iconOverlayDid,
+              underlayDid: packItem.iconUnderlayDid, itemType: packItem.itemType, effects: packItem.uiEffects });
+          }
+          this.beginItemListDragWaiting(packItem.id);
+        });
+        slot.addEventListener('dragend', () => {
+          this.dragItemGuid = 0;
+          this.dragSourceSlot = null;
+          this.dragIsContainer = false;
+        });
+      }
+      // GAP.18 — pack slots are drop targets: drag an inventory item
+      // onto one to move it into that pack (retail drag-between-packs).
+      // SWEEP1006B — a worn item is accepted too (AcceptDragObject does
+      // not look at where the drag came from).
+      slot.addEventListener('dragover', (e) => {
+        if (this.worldDropSource()) e.preventDefault();
+      });
+      // The cell's UIItem (0x10000340, 32x32 at (2,2)) carries 0x1000045a on 0x1000045e.
+      this.attachCellDragAccept(inset, 32, () => this.itemListDragAcceptFor(true, packSelGuid), '1000045e');
+      slot.addEventListener('drop', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.setCellDragAccept(inset, DRAG_ACCEPT_STATE.none);
+        this.itemListDrop({ list: 'packs', packSlot: packIdx });
+      });
+    }
+    return slot;
+  }
+
+  /**
+   * What the item grid shows (renderInventoryPanelFresh's grid, and the in-place update's): the shown pack, its
+   * items, the pending cell and the cell count. `gridListH` is the list viewport's reflowed height.
+   */
+  private inventoryGridModel(gridListH: number): InventoryGridModel {
+    // Filter items by selected pack tab
+    const packGuid = this.sidePackGuids[this.selectedPackSlot] ?? this.sidePackGuids[0] ?? 0;
+    // BUG.equipped-item-stays-in-pack — a wielded item is in no pack
+    // (retail ServerSaysMoveItem for a wield: container 0, wielder = the
+    // player); it shows on the paperdoll only. Our pack record keeps its
+    // old containerId through a live equip, so the equipment model — which
+    // also follows the optimistic equip and its rollback — decides.
+    const worn = new Set(this.equippedItems.map((e) => e.id));
+    // BUG.side-packs-in-item-grid — a side pack sits in the pack column,
+    // not the item grid: retail keeps a container's contents as two lists,
+    // _itemsList and _containersList (ACCObjectMaint::ViewObjectContents
+    // @ 00558a70), and the main pack's ItemList shows only the first.
+    const sidePacks = new Set(this.sidePackGuids.slice(1));
+    const packItems = (packGuid
+      ? this.inventoryItems.filter(item => item.containerId === packGuid)
+      : this.inventoryItems).filter(item => !worn.has(item.id) && !sidePacks.has(item.id));
+    const openPackItem = this.selectedPackSlot > 0
+      ? this.inventoryItems.find(it => it.id === this.sidePackGuids[this.selectedPackSlot])
+      : null;
+    // Fill the visible grid area with empty tiles beyond the occupied
+    // items; AC packs show their empty capacity as recessed slots.
+    // UIElement_ItemList::UpdateEmptySlots — the visible list area is
+    // always padded out with empty tiles: at least every (possibly
+    // partial) visible row of the reflowed viewport, and any partial
+    // final item row completed.
+    // CORE.17.o — for the OWN main pack retail shows the container's
+    // full ItemsCapacity as fixed cells (ItemList_UpdateContainerListSize
+    // @ 004e39e0: capacity >= 0 → attr 0x10000015 → UpdateFixedSlots;
+    // el 0x100001c6 authors 0x10000015 = 102): 17 rows of six behind
+    // the 3-row authored viewport, scrolled by the bar.
+    // CORE.17.o.a — an OPENABLE side pack is fixed to its own
+    // pwd._itemsCapacity the same way (the bitfield & 1 branch of
+    // ItemList_UpdateContainerListSize; ACE packs carry 24). A fixed
+    // count is exact: UpdateFixedSlots @ 004e3910 grows / trims the list
+    // to the attribute and UpdateEmptySlots @ 004e3700 pads the visible
+    // area only while the attribute is -1 — so a 24-cell pack shows four
+    // rows and blank list region below, not padding to the viewport.
+    // A side-column object without the Openable bit lists none (the
+    // decomp's `lVar3 = 0` branch); only a capacity that is unknown (no
+    // record) or the world DB's signed -1 keeps the visible-area padding.
+    const MIN_SLOTS = 6 * Math.ceil(gridListH / 32);
+    // BUG.foci-in-main-pack — a side-column object that is not Openable (a focus: RequiresPackSlot,
+    // no capacity) lists no cells, as ItemList_UpdateContainerListSize sets it.
+    const fixedSlots = this.selectedPackSlot === 0
+      ? this.inventoryItemsCapacity
+      : (openPackItem ? sideContainerFixedSlots(openPackItem) : -1);
+    // RECON.inventory-grid-dat-cells.b.a — m_pendingItem: ItemList_InsertItem
+    // @ 004e3f40 opens a cell at its index (a fixed list with no empty
+    // cell left takes none) and the object shows there ghosted.
+    const pending = this.pendingPackItem?.packSlot === this.selectedPackSlot
+      && (fixedSlots < 0 || packItems.length < fixedSlots) ? this.pendingPackItem : null;
+    const shownCount = packItems.length + (pending ? 1 : 0);
+    const pendingAt = pending ? Math.min(pending.index, packItems.length) : -1;
+    const slotCount = fixedSlots >= 0
+      ? Math.max(fixedSlots, shownCount)
+      : Math.max(MIN_SLOTS, Math.ceil(shownCount / 6) * 6);
+    const contentsText = this.selectedPackSlot === 0 ? 'Contents of Backpack' : `Contents of ${openPackItem?.name ?? 'Pack'}`;
+    return { packGuid, packItems, openPackItem: openPackItem ?? null, fixedSlots, pending, pendingAt, slotCount, contentsText };
+  }
+
+  /** Item-grid cell `ci` of `grid`: the pending cell, an item's UIItem, or an empty tile. */
+  private buildInventoryGridCell(grid: InventoryGridModel, ci: number, inTradeGuids: ReadonlySet<number>, sellingGuids: ReadonlySet<number>): HTMLElement {
+    const { packItems, pending, pendingAt } = grid;
+    if (pending && ci === pendingAt) return this.buildPendingPackCell(pending);
+    const pi = pending && ci > pendingAt ? ci - 1 : ci;
+    const item = packItems[pi];
+    const cell = document.createElement('div');
+    Object.assign(cell.style, {
+      width: '32px', height: '32px',
+      display: 'flex', alignItems: 'center', justifyContent: 'center',
+      position: 'relative', pointerEvents: 'auto',
+      cursor: item ? 'pointer' : 'default',
+    });
+    // Empty slot: recessed stone tile. CORE.10.d — empty cells accept
+    // drops into the viewed pack (ItemHolder::AttemptToPlaceInContainer
+    // targets the open container): a full-size drag is a move (no-op in
+    // its own pack), a lowered toolbar split size splits in place.
+    if (!item) {
+      this.styleSlotTile(cell, 'empty');
+      cell.addEventListener('dragover', (e) => {
+        if (this.worldDropSource()) e.preventDefault();
+      });
+      this.attachCellDragAccept(cell, 32, () => this.itemListDragAcceptFor(false, 0));
+      cell.addEventListener('drop', (e) => {
+        e.preventDefault();
+        this.itemListDrop({ list: 'items', packSlot: this.selectedPackSlot, cellItemId: 0 });
+      });
+      return cell;
+    }
+    // Map back to index in full inventoryItems for drag callbacks
+    const i = this.inventoryItems.indexOf(item);
+    const isSelected = item.id === this.containerSelectedGuid();
+    const isInTrade = inTradeGuids.has(item.id);
+    const isSelling = sellingGuids.has(item.id);
+    cell.dataset.acSelGuid = `${item.id}`;
+    // CORE.1 — occupied cell: no tile under the icon; selection /
+    // trade overlays on top (templates 0x1000033a + 0x10000346).
+    this.styleSlotTile(cell, isInTrade ? 'trade' : 'empty', 0x06004d20, true);
+    // UIElement_UIItem::SetSelectedState @ 004e1240 toggles the selected
+    // overlay apart from the trade-state one: an in-trade selection shows both.
+    if (isSelected) this.styleSlotTile(cell, 'selected', 0x06004d20, true);
+    // RECON.inventory-grid-dat-cells — the trade state is the overlay
+    // alone: UIItem_Update @ 004e21d0 only SetVisible(tradeState != 0)s
+    // m_elem_Icon_TradeState; the icon is never dimmed (the former
+    // FAITHFUL.544 0.55 opacity was an invention).
+    this.applyItemShortcutTag(cell, item.id);
+    this.applyItemWaitingGhost(cell, item.id);
+    // (The native title box is gone — the DAT tooltip below is the
+    // item's only hover text, as in retail.)
+
+    // Item icon — CORE.18.c.a: IconData::RenderIcons' composite (type
+    // backdrop, underlay / overlay, UiEffects outline tint).
+    const iconEl = this.buildItemIconElement(item.iconDid, 32, item.iconOverlayDid, item.iconUnderlayDid,
+      { itemType: item.itemType, effects: item.uiEffects });
+    if (iconEl) {
+      cell.appendChild(iconEl);
+    } else {
+      cell.appendChild(this.renderACText(item.name[0]?.toUpperCase() ?? '?', AC_COLORS.textLight));
+    }
+    // The UIItem template's 0x10000437 (art 0x060012d9) over the icon
+    // while the item waits on the vendor's sell list.
+    this.applyItemSellStateBadge(cell, isSelling);
+
+    // RECON.inventory-grid-dat-cells — no stack count on the icon. The
+    // UIItem's m_elem_Icon_Quantity shows only while m_quantity >= 0
+    // (UpdateQuantityDisplay @ 004e1da0; the constructor sets -1), and
+    // only VendorItemsUI::UpdateQuantityOverlay @ 004c0cc0 calls
+    // SetQuantity — retail-inventory-vendor.png's 5,000-pyreal stack
+    // carries no number. The count is in the tooltip
+    // (UIElement_UIItem::UpdateTooltip, below).
+
+    // BUG.cooldown-id-duration-discarded — recharging-item decile
+    // overlay (clock glyph + red fill bar), retail Icon_Cooldown_N0.
+    const cooldownEl = this.buildCooldownOverlayEl(item.cooldownId, item.cooldownDuration, 32);
+    if (cooldownEl) cell.appendChild(cooldownEl);
+
+    // BUG.structure-maxstructure-discarded — partially-used item
+    // uses-remaining bar, retail StructureBar (element 0x10000348).
+    const structureEl = this.buildStructureBarEl(item.structure, item.maxStructure, 32);
+    if (structureEl) cell.appendChild(structureEl);
+
+    const idx = i;
+    // CORE.10.d — the shift-click split dialog is retired (an
+    // invention; retail splits via the toolbar split entry + drag).
+    // Shift-click selects like any click.
+    // The ants follow the global selection in place
+    // (refreshInventorySelection) — no rebuild, so a double-click's
+    // two clicks land on the same cell.
+    const select = () => {
+      this.selectHeldItem(item);
+    };
+    this.onItemListPress(cell, () => {
+      if (this.itemListTargetedClick(item.id)) return;
+      select();
+    });
+
+    this.dblClick.bind(cell, () => `pack:${item.id}`, () => {
+      this.dragCallbacks.onUseObject?.(item.id);
+    });
+
+    // VISUAL.item-right-click-examine — retail has no item menu: a
+    // right-click (input action 8) is SetSelectedObject +
+    // ClientUISystem::ExamineObject (UIElement_ItemList::
+    // ListenToElementMessage @ 004e4d50).
+    cell.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      select();
+      this.dragCallbacks.onRightClickItem?.(item.id);
+    });
+
+    // CORE.17.k.b.b.a.g — the item's tooltip is UIElement_UIItem::
+    // UpdateTooltip's: "<stack> <plural name>" for a stack, the name
+    // otherwise — nothing else (no value / burden / stack / effect
+    // lines) — shown by UIElementManager's machine (tagHudTooltip).
+    cell.dataset.invSlot = `${idx}`;
+    cell.dataset.invCellIndex = `${pi}`;
+    // BUG.ammo-merge-swaps-first — the in-place refreshes find the cell's object by its id: the list can re-sort before the grid rebuilds.
+    cell.dataset.invGuid = `${item.id}`;
+    // BUG.ac1999-eor-ui-values — the era's hover text (1999: the help bar's name line + hint).
+    this.tagHudTooltip(cell, itemHoverText({ ...item, selling: this.sellStateGuids().has(item.id) }, 'pack', this.clientRules.itemHoverText));
+
+    cell.draggable = true;
+    cell.addEventListener('dragstart', (e) => {
+      this.dragItemGuid = item.id;
+      this.dragSourceSlot = null;
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', `inv:0x${item.id.toString(16)}`);
+        this.setItemDragImage(e.dataTransfer, { iconDid: item.iconDid ?? 0, overlayDid: item.iconOverlayDid,
+          underlayDid: item.iconUnderlayDid, itemType: item.itemType, effects: item.uiEffects });
+      }
+      this.beginItemListDragWaiting(item.id);
+    });
+    cell.addEventListener('dragend', () => {
+      this.dragItemGuid = 0;
+      this.dragSourceSlot = null;
+    });
+    cell.addEventListener('dragover', (e) => { e.preventDefault(); });
+    this.attachCellDragAccept(cell, 32, () => this.itemListDragAcceptFor(false, item.id));
+    cell.addEventListener('drop', (e) => {
+      e.preventDefault();
+      if (this.dragItemGuid === item.id && !this.worldDragGuid && this.dragSourceSlot === null) {
+        this.dragItemGuid = 0;
+        return;
+      }
+      // The cell's index is read at the drop: an in-place update can move a kept cell (inventoryCellIndex).
+      this.itemListDrop({ list: 'items', packSlot: this.selectedPackSlot, cellItemId: item.id, cellIndex: Number(cell.dataset.invCellIndex) });
+    });
+
+    return cell;
   }
 
   /* ================================================================ */
@@ -18438,9 +18678,40 @@ export class GameUI {
    * worn / removed, Show Helm, the barber) — redraw the portrait from the
    * rebuilt model (a running part blink carries on over the new look).
    */
-  onPlayerObjDescChanged(): void {
+  onPlayerObjDescChanged(event?: { lookKey: string; equipped: readonly EquippedItem[] }): void {
+    if (event) {
+      // PERF.inventory-equip-rebuild - an own ObjDescEvent (every wield and unwield brings one) redraws the
+      // portrait only for an armor / clothing change or a look change that is not an equip (PaperdollRedrawGate).
+      this.playerLookKey = event.lookKey;
+      this.paperdollEquipHint = event.equipped;
+      const drawn = this.paperdollDrawnModel === (this.uiHost?.playerModel ?? null) ? this.paperdollDrawn : null;
+      const gate = gatePaperdollRedraw(drawn, { ...wornLookSigs(event.equipped), lookKey: event.lookKey });
+      this.paperdollDrawn = gate.drawn;
+      if (!gate.redraw) {
+        // The kept portrait stands for this look (the same figure, or a cloak / jewelry change it does not show).
+        if (this.paperdollCanvasCache) this.paperdollCanvasCache.lookKey = event.lookKey;
+        return;
+      }
+    }
+    // The figure changed: a kept portrait is stale; a closed panel draws it again when it opens.
+    this.paperdollCanvasCache = null;
     const el = this.paperdollPortraitEl;
     if (!el?.isConnected || this.paperdollBlink) return;
+    this.renderPaperdollToElement(el, 224, 214);
+  }
+
+  /**
+   * The inventory build's portrait: the last plain portrait again when nothing it shows changed since (the same
+   * figure, heritage and look, and no event or streamed file asked for a redraw), else a fresh render.
+   */
+  private showPaperdollPortrait(el: HTMLElement): void {
+    const cache = this.paperdollCanvasCache;
+    const model = this.uiHost?.playerModel;
+    if (cache && model && cache.model === model && cache.heritage === this.paperdollHeritage
+      && cache.lookKey === this.playerLookKey && !this.paperdollBlink) {
+      el.appendChild(cache.canvas);
+      return;
+    }
     this.renderPaperdollToElement(el, 224, 214);
   }
 

@@ -104,6 +104,15 @@ describe('BUG.pack-scroll-resets-on-arrival — what enters or leaves the shown 
       scrollGrid(160);
       const before = grid();
       sync(next());
+      // PERF.inventory-equip-rebuild - the change is applied in place: the viewport (and its offset) stays.
+      expect(grid()).toBe(before);
+      expect(grid().scrollTop).toBe(160);
+    });
+    it(`${name}, then a full rebuild, keeps the main pack offset`, () => {
+      scrollGrid(160);
+      const before = grid();
+      sync(next());
+      ui.renderInventoryPanel();
       expect(grid()).not.toBe(before); // the panel really was rebuilt
       expect(grid().scrollTop).toBe(160);
     });
@@ -126,6 +135,7 @@ describe('BUG.pack-scroll-resets-on-arrival — what enters or leaves the shown 
     const old = grid();
     Object.defineProperty(old, 'scrollTop', { configurable: true, get: () => 0, set: (v: number) => desc!.set!.call(old, v) });
     sync([...items, item(0x80009005, PLAYER)]);
+    ui.renderInventoryPanel(); // the full build (an arrival alone updates the grid in place)
     expect(grid()).not.toBe(old);
     expect(grid().scrollTop).toBe(128);
   });

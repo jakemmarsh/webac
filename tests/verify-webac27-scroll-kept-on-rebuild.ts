@@ -148,6 +148,10 @@ describe('webac#27 — the pack grid keeps its scroll across an inventory rebuil
     // The move: item 0 now sits at slot 30 (the confirm re-lists the pack).
     const moved = [...items.slice(1, 31), items[0], ...items.slice(31)];
     ui.setInventoryData(moved, [], 30, 15000, 102);
+    // PERF.inventory-equip-rebuild - the move is applied in place: the viewport (and its offset) stays.
+    expect(grid()).toBe(before);
+    expect(grid().scrollTop).toBe(160);
+    ui.renderInventoryPanel();
     const after = grid();
     expect(after).not.toBe(before); // the panel really was rebuilt
     expect(after.scrollTop).toBe(160);
@@ -183,7 +187,8 @@ describe('webac#27 — the pack grid keeps its scroll across an inventory rebuil
       grid().scrollTop = 400;
       Object.defineProperty(proto, 'scrollHeight', { configurable: true, get() { return (this as HTMLElement).dataset?.scrollKey ? 192 : 0; } });
       Object.defineProperty(proto, 'clientHeight', { configurable: true, get() { return (this as HTMLElement).dataset?.scrollKey ? 96 : 0; } });
-      ui.setInventoryData(items, [], 30, 15000, 102);
+      // The full build (an in-place update keeps the viewport, whose cell count does not change).
+      ui.renderInventoryPanel();
       expect(grid().scrollTop).toBe(96);
     } finally {
       if (sh) Object.defineProperty(proto, 'scrollHeight', sh); else delete proto.scrollHeight;

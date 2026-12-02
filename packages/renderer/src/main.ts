@@ -383,6 +383,7 @@ import { combatButtonDropWields, itemListDragOverState, type ShortcutSlotDragObj
 import { acceptPaperdollDrop, autoSortDecision, autoWieldPrecheck, eraAutoWieldLine, type AutoWieldPrecheckOptions, PAPERDOLL_WEARABLE_MASK, paperdollBandDragAcceptState, paperdollSlotDragAcceptState, type PaperdollDropObject, type PaperdollDropTarget, type PaperdollWearContext } from './inventory/PaperdollDragObject.js';
 import { applyServerWieldObject } from './inventory/ServerWieldObject.js';
 import { SelectionHistory, giveSelectedObject, dropSelectedObject } from './inventory/GiveDropCommands.js';
+import { appearanceLookKey } from './ui/PaperdollRedrawGate.js';
 import type { ObjDescEventData, UpdatePositionData, AutonomousPositionData, HearSpeechData, PropertyUpdateData, VitalUpdateData, TurbineChatData, CombatNotificationData, TransientStringData, TellData, IdentifyResponseData, VendorInfoData, BookDataResponse, BookPageDataResponse, BookPageEditResponse, SkillUpdateData } from './network/ServerMessageHandler.js';
 import { sweepHeightfield, nearestContact } from './world/MissilePhysics.js';
 import { applyPublicPropertyDataIdUpdate } from './network/applyPublicPropertyDataId.js';
@@ -3438,7 +3439,9 @@ async function main() {
         playerAnimated?.refreshParts();
         // gmPaperDollUI::RecvNotice_PlayerObjDescChanged @ 004a4350 →
         // RedressCreature: the portrait wears the new look at once.
-        gameUI.onPlayerObjDescChanged();
+        // PERF.inventory-equip-rebuild - with the look and the worn items, so a weapon / jewelry / cloak
+        // wield (each brings an ObjDescEvent) does not redraw it (ui/PaperdollRedrawGate.ts).
+        gameUI.onPlayerObjDescChanged({ lookKey: appearanceLookKey(data), equipped: playerState.equipment.getAll() });
         console.log(`[AC] Own appearance updated: ${data.animPartChanges.length} part changes, ` +
           `${data.textureChanges.length} tex changes, ${data.subPalettes.length} palette overrides (seq=${data.visualDescSequence})`);
       },
