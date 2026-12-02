@@ -13,7 +13,7 @@ import type { GfxFrameContext, GfxFrameHook } from '../packages/renderer/src/dre
 import type { GfxFeatureInstaller } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
 import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import {
-  CLOUD_NOISE_DRIFT, CLOUDS_CACHE_KEY, CLOUDS_DEBUG_INFO, CLOUDS_DEBUG_PROBE, CLOUDS_HOOK_ID, cloudMaterials, createCloudsInstaller, installClouds, type CloudsFeature,
+  CLOUD_NOISE_DRIFT, CLOUDS_CACHE_KEY, CLOUDS_DEBUG_INFO, CLOUDS_DEBUG_PROBE, CLOUDS_HOOK_ID, cloudMaterials, cloudUniformsOf, createCloudsInstaller, installClouds, type CloudsFeature,
 } from '../packages/renderer/src/dreamweave/gfx/clouds/index.js';
 import { buildCloudNoise, cloudNoiseAt, CLOUD_NOISE_SIZE, createCloudNoiseTexture } from '../packages/renderer/src/dreamweave/gfx/clouds/noise.js';
 import { bsplineWeights, CLOUD_PATCH_MARK, erodeAlpha, patchCloudFragment } from '../packages/renderer/src/dreamweave/gfx/clouds/shader.js';
@@ -64,6 +64,27 @@ function compile(m: THREE.Material) {
   };
   m.onBeforeCompile(shader as never, null as never);
   return shader;
+}
+
+/**
+ * three.js's per-material program cache (WebGLRenderer getProgram, three.module.js ~18260-18290): one program per
+ * cache key; onBeforeCompile runs and the uniform set is installed only on a MISS, so the set in use is the last
+ * miss's; the material's `dispose` event forgets all of it. Returns a draw(m) giving the uniform set in use.
+ */
+function programSim(): (m: THREE.Material) => Record<string, THREE.IUniform> {
+  const state = new WeakMap<THREE.Material, { programs: Set<string>; active: Record<string, THREE.IUniform> | null }>();
+  return (m) => {
+    let st = state.get(m);
+    if (!st) {
+      st = { programs: new Set(), active: null };
+      state.set(m, st);
+      const onDispose = (): void => { m.removeEventListener('dispose', onDispose); state.delete(m); };
+      m.addEventListener('dispose', onDispose);
+    }
+    const key = m.customProgramCacheKey();
+    if (!st.programs.has(key)) { st.active = compile(m).uniforms; st.programs.add(key); }
+    return st.active!;
+  };
 }
 
 interface Rig {
@@ -316,33 +337,29 @@ describe('clouds: lifecycle', () => {
     r.inst.uninstall();
   });
 
-  it('re-enabling reuses the cached program: the uniforms it compiled with are the ones the stand-down still drives', () => {
-    // three.js runs onBeforeCompile only on a program-cache miss (per material, by customProgramCacheKey); on a hit
-    // the material keeps the uniform objects of its first compile. Emulate that cache.
-    const cache = new Map<string, Record<string, THREE.IUniform>>();
-    const compileCached = (m: THREE.Material): Record<string, THREE.IUniform> => {
-      const key = m.customProgramCacheKey();
-      let u = cache.get(key);
-      if (!u) { u = compile(m).uniforms; cache.set(key, u); }
-      return u;
-    };
+  it('first compile patched -> Classic -> on again: the program in use carries the cloud uniforms, and the stand-down drives them', () => {
+    // three.js installs a program's uniform set only on a program-cache MISS (per material); a HIT keeps the last
+    // miss's set. Patched (miss) -> retail (miss) -> patched would be a HIT with the RETAIL set unless the restore
+    // drops the material's programs (programs.ts forgetPrograms).
+    const draw = programSim();
     const r = rig('low');
     r.frame();
-    const held = compileCached(r.cloud); // first compile: miss
-    expect(held.dwCloudOn.value).toBe(1);
+    expect(draw(r.cloud).dwCloudOn).toBe(cloudUniformsOf(r.cloud).dwCloudOn); // miss 1: patched
     r.ctrl.setPreset('classic');
-    compileCached(r.cloud); // the retail key
+    expect(draw(r.cloud).dwCloudOn).toBeUndefined(); // miss 2: retail
     r.ctrl.setPreset('low');
     r.frame();
-    expect(compileCached(r.cloud)).toBe(held); // a hit: the GPU keeps reading the first compile's uniforms
+    const active = draw(r.cloud);
+    expect(active.dwCloudOn).toBe(cloudUniformsOf(r.cloud).dwCloudOn);
+    expect(active.dwCloudNoise).toBe(cloudUniformsOf(r.cloud).dwCloudNoise);
     r.env.sealed = true;
     r.frame();
-    expect(held.dwCloudOn.value).toBe(0);
+    expect(active.dwCloudOn.value).toBe(0);
     r.env.sealed = false;
     r.frame();
-    expect(held.dwCloudOn.value).toBe(1);
+    expect(active.dwCloudOn.value).toBe(1);
     r.debug.set(CLOUDS_DEBUG_PROBE, true);
-    expect(held.dwCloudProbe.value).toBe(1);
+    expect(active.dwCloudProbe.value).toBe(1);
     r.debug.set(CLOUDS_DEBUG_PROBE, false);
     r.inst.uninstall();
   });

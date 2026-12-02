@@ -25,6 +25,7 @@ import type { GfxFrameContext } from '../GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../runtime.js';
 import { createCloudNoiseTexture } from './noise.js';
 import { patchCloudFragment } from './shader.js';
+import { forgetPrograms } from '../programs.js';
 
 export const CLOUDS_HOOK_ID = 'clouds';
 /** gfx-ab `fx:clouds-probe`: every fragment of a patched cloud layer draws flat magenta (alpha kept). */
@@ -152,7 +153,7 @@ export function createCloudsInstaller(onCreated?: (f: CloudsFeature) => void): G
       else delete (m as { customProgramCacheKey?: KeyFn }).customProgramCacheKey;
       if (p.map && p.map.anisotropy !== p.anisotropy) { p.map.anisotropy = p.anisotropy; p.map.needsUpdate = true; }
       p.uniforms.dwCloudOn.value = 0;
-      m.needsUpdate = true;
+      forgetPrograms(m); // not just needsUpdate: see programs.ts (the next patch must be a program-cache miss)
     };
 
     const restoreAll = (): void => {

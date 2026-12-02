@@ -42,10 +42,12 @@ export interface GfxEffects {
   foliage: boolean;
   /** Cloud detail on the retail cloud layers: smooth sampling, wispy edges, a faint sun glow (clouds/index.ts). */
   clouds: boolean;
+  /** Sky detail: 1.5x moons with a clean, detailed disc, and smooth dithered sampling of the day dome (skydetail/index.ts). */
+  skydetail: boolean;
 }
 
 export const NO_EFFECTS: Readonly<GfxEffects> = Object.freeze({
-  hemi: false, grade: false, aniso: false, ao: false, bloom: false, lights: false, shadows: false, smoothing: false, sky: false, foliage: false, clouds: false,
+  hemi: false, grade: false, aniso: false, ao: false, bloom: false, lights: false, shadows: false, smoothing: false, sky: false, foliage: false, clouds: false, skydetail: false,
 });
 
 export interface GfxState {

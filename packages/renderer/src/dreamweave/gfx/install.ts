@@ -32,6 +32,7 @@ import { installShadows } from './shadows/index.js';
 import { installFoliage } from './foliage/index.js';
 import { installSky } from './sky/index.js';
 import { installClouds } from './clouds/index.js';
+import { installSkyDetail } from './skydetail/index.js';
 import { installSmooth } from './smooth/index.js';
 import { createRetailShaderRegistry, type RetailShaderRegistry } from './shaderRegistry.js';
 
@@ -98,8 +99,8 @@ export interface GfxDebugTools {
 /** The switches install.ts itself registers on `gfxDebug.set`. */
 export const GFX_DEBUG_SWITCHES = ['forceDirect', 'forceRawLight', 'weaponLights', 'luminousClassicCeiling'] as const;
 
-/** The effect phases, in install order: Phase 1, Phase 2, Phase 3, Phase 4, Phase 5, cloud detail, the Veil night sky, then the cut-out edges. */
-export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installLook, installPost, installLights, installShadows, installSmooth, installClouds, installSky, installFoliage];
+/** The effect phases, in install order: Phase 1, Phase 2, Phase 3, Phase 4, Phase 5, cloud detail, sky detail, the Veil night sky, then the cut-out edges. */
+export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installLook, installPost, installLights, installShadows, installSmooth, installClouds, installSkyDetail, installSky, installFoliage];
 
 export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
   const { sceneManager: host, controller } = deps;

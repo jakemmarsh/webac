@@ -23,8 +23,9 @@ export type GfxEffectName = keyof GfxEffects;
  * retail blend under alpha-to-coverage; `+foliageAACentered=0` uses three's ramp (it starts at the ref) instead of the centred one;
  * `+foliageAAMips=0` keeps the box-filtered mips instead of the coverage-preserving ones.
  * `fx:clouds-probe` is `fx:clouds` with `cloudsProbe` on: every fragment of a patched cloud layer draws flat magenta (the patch reaches the frame).
+ * `fx:skydetail-probe` is `fx:skydetail` with `skydetailProbe` on: every fragment of the patched day dome and moon discs draws flat magenta.
  */
-export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:raw' | 'fx:direct' | 'fx:lights-static' | 'fx:shadows-opaque' | 'fx:sky-probe' | 'fx:sky-probe-stars' | 'fx:clouds-probe';
+export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:raw' | 'fx:direct' | 'fx:lights-static' | 'fx:shadows-opaque' | 'fx:sky-probe' | 'fx:sky-probe-stars' | 'fx:clouds-probe' | 'fx:skydetail-probe';
 
 /**
  * A capture: a variant, a variant with debug switches moved (`high+bloomInputCap=0`; the names are

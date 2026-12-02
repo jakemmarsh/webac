@@ -53,19 +53,17 @@ export const CLOUD_PATCH_MARK = 'uniform float dwCloudOn;';
 
 const glslFloat = (n: number): string => (Number.isInteger(n) ? `${n}.0` : String(n));
 
-/** The uniforms and helpers the patch adds before main(). `biased`: the retail acMipBias uniform is present. */
-function header(biased: boolean): string {
-  return `${CLOUD_PATCH_MARK}
-uniform float dwCloudProbe;
-uniform vec4 dwCloudTexel;
-uniform sampler2D dwCloudNoise;
-uniform vec2 dwCloudDrift;
-uniform vec3 dwCloudSunDir;
-uniform float dwCloudSun;
-vec4 dwCloudBicubic( sampler2D tex, vec2 uv ) {
+/**
+ * GLSL of a cubic B-spline sampler, `vec4 <name>( sampler2D tex, vec2 uv )`, built from four bilinear taps (the standard
+ * GPU-Gems-2 trick). `texel` names a vec4 uniform (1 / w, 1 / h, w, h). The taps use explicit gradients from the
+ * original uv (textureGrad), so the offsets never disturb the mip choice; `biased` keeps the retail acMipBias by
+ * scaling those gradients by 2^bias. Shared by cloud detail and the sky detail dome (skydetail/shader.ts).
+ */
+export function bicubicGlsl(name: string, texel: string, biased: boolean): string {
+  return `vec4 ${name}( sampler2D tex, vec2 uv ) {
 	vec2 gx = dFdx( uv ) * ${biased ? 'exp2( acMipBias )' : '1.0'};
 	vec2 gy = dFdy( uv ) * ${biased ? 'exp2( acMipBias )' : '1.0'};
-	vec2 st = uv * dwCloudTexel.zw - 0.5;
+	vec2 st = uv * ${texel}.zw - 0.5;
 	vec2 i = floor( st );
 	vec2 f = st - i;
 	vec2 f2 = f * f;
@@ -76,15 +74,27 @@ vec4 dwCloudBicubic( sampler2D tex, vec2 uv ) {
 	vec2 w3 = f3 / 6.0;
 	vec2 g0 = w0 + w1;
 	vec2 g1 = w2 + w3;
-	vec2 p0 = ( i - 0.5 + w1 / g0 ) * dwCloudTexel.xy;
-	vec2 p1 = ( i + 1.5 + w3 / g1 ) * dwCloudTexel.xy;
+	vec2 p0 = ( i - 0.5 + w1 / g0 ) * ${texel}.xy;
+	vec2 p1 = ( i + 1.5 + w3 / g1 ) * ${texel}.xy;
 	vec4 t00 = textureGrad( tex, vec2( p0.x, p0.y ), gx, gy );
 	vec4 t10 = textureGrad( tex, vec2( p1.x, p0.y ), gx, gy );
 	vec4 t01 = textureGrad( tex, vec2( p0.x, p1.y ), gx, gy );
 	vec4 t11 = textureGrad( tex, vec2( p1.x, p1.y ), gx, gy );
 	return g0.y * ( g0.x * t00 + g1.x * t10 ) + g1.y * ( g0.x * t01 + g1.x * t11 );
 }
-float dwCloudErode( float a, float n ) {
+`;
+}
+
+/** The uniforms and helpers the patch adds before main(). `biased`: the retail acMipBias uniform is present. */
+function header(biased: boolean): string {
+  return `${CLOUD_PATCH_MARK}
+uniform float dwCloudProbe;
+uniform vec4 dwCloudTexel;
+uniform sampler2D dwCloudNoise;
+uniform vec2 dwCloudDrift;
+uniform vec3 dwCloudSunDir;
+uniform float dwCloudSun;
+${bicubicGlsl('dwCloudBicubic', 'dwCloudTexel', biased)}float dwCloudErode( float a, float n ) {
 	return clamp( a - ${glslFloat(CLOUD_EROSION)} * a * ( 1.0 - a ) * ( 2.0 * n - ${glslFloat(CLOUD_EROSION_BIAS)} ), 0.0, 1.0 );
 }
 `;

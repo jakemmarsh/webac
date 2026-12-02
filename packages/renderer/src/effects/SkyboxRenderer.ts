@@ -844,6 +844,8 @@ export class SkyboxRenderer {
       pivot.userData.skyGfxId = gfxId;
       // Enhanced cloud detail (dreamweave/gfx/clouds) finds the cloud layers by this tag.
       pivot.userData.skyCloud = isCloud && !isWeather;
+      // Enhanced sky detail (dreamweave/gfx/skydetail) finds the base sky box by this tag.
+      pivot.userData.skyBase = isBaseSky;
       mesh.scale.setScalar(SKY_OBJ_SCALE);
 
       // CORE.9.d — before-sky objects draw in DAT index order (retail's

@@ -35,9 +35,9 @@ describe('presets', () => {
     const c = createGfxSettings({ storage: new MemStorage() });
     const want: Record<GfxPreset, string[]> = {
       classic: [],
-      low: ['aniso', 'clouds', 'foliage', 'grade', 'hemi', 'sky'],
-      medium: ['aniso', 'ao', 'bloom', 'clouds', 'foliage', 'grade', 'hemi', 'lights', 'sky'],
-      high: ['aniso', 'ao', 'bloom', 'clouds', 'foliage', 'grade', 'hemi', 'lights', 'shadows', 'sky', 'smoothing'],
+      low: ['aniso', 'clouds', 'foliage', 'grade', 'hemi', 'sky', 'skydetail'],
+      medium: ['aniso', 'ao', 'bloom', 'clouds', 'foliage', 'grade', 'hemi', 'lights', 'sky', 'skydetail'],
+      high: ['aniso', 'ao', 'bloom', 'clouds', 'foliage', 'grade', 'hemi', 'lights', 'shadows', 'sky', 'skydetail', 'smoothing'],
     };
     for (const p of GFX_PRESET_ORDER) {
       c.setPreset(p, { persist: false });
@@ -54,7 +54,7 @@ describe('overrides', () => {
     const c = createGfxSettings({ storage: new MemStorage() });
     c.setPreset('low');
     c.setEffects({ hemi: false, shadows: true });
-    expect(on(c.get().effects)).toEqual(['aniso', 'clouds', 'foliage', 'grade', 'shadows', 'sky']);
+    expect(on(c.get().effects)).toEqual(['aniso', 'clouds', 'foliage', 'grade', 'shadows', 'sky', 'skydetail']);
     c.setPreset('high');
     expect(c.get().effects.hemi).toBe(false);
     expect(c.get().effects.ao).toBe(true);
@@ -268,13 +268,13 @@ describe('chosenEffects (Wave C: what compiles)', () => {
     c.setPreset('high', { persist: false });
     expect(on(c.get().chosenEffects)).toEqual(on(presetEffects('high')));
     c.setEffects({ smoothing: false }, { persist: false });
-    expect(on(c.get().chosenEffects)).toEqual(['aniso', 'ao', 'bloom', 'clouds', 'foliage', 'grade', 'hemi', 'lights', 'shadows', 'sky']);
+    expect(on(c.get().chosenEffects)).toEqual(['aniso', 'ao', 'bloom', 'clouds', 'foliage', 'grade', 'hemi', 'lights', 'shadows', 'sky', 'skydetail']);
     expect(c.shed()).toBe(true);
     expect(c.get().active).toBe('medium');
-    expect(on(c.get().effects)).toEqual(['aniso', 'ao', 'bloom', 'clouds', 'foliage', 'grade', 'hemi', 'lights', 'shadows', 'sky']); // override still applies on top
+    expect(on(c.get().effects)).toEqual(['aniso', 'ao', 'bloom', 'clouds', 'foliage', 'grade', 'hemi', 'lights', 'shadows', 'sky', 'skydetail']); // override still applies on top
     c.shed();
-    expect(on(c.get().effects)).toEqual(['aniso', 'clouds', 'foliage', 'grade', 'hemi', 'shadows', 'sky']);
-    expect(on(c.get().chosenEffects)).toEqual(['aniso', 'ao', 'bloom', 'clouds', 'foliage', 'grade', 'hemi', 'lights', 'shadows', 'sky']);
+    expect(on(c.get().effects)).toEqual(['aniso', 'clouds', 'foliage', 'grade', 'hemi', 'shadows', 'sky', 'skydetail']);
+    expect(on(c.get().chosenEffects)).toEqual(['aniso', 'ao', 'bloom', 'clouds', 'foliage', 'grade', 'hemi', 'lights', 'shadows', 'sky', 'skydetail']);
     expect(Object.isFrozen(c.get().chosenEffects)).toBe(true);
   });
 
