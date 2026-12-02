@@ -13,6 +13,9 @@
  *   moonBakeRunner.ts) and cached; the halo's texture is unchanged. The disc material already blends with the
  *   texel alpha (SkyboxRenderer: CustomBlending SRC_ALPHA / ONE, no alpha test), so the baked anti-aliased alpha
  *   needs no blend change.
+ * - Sun (GfxObj 0x01001348, SUN_GFX_ID): the owner-approved "S3 Rebuilt + crisp" sun (sunBake.ts: a radial profile and
+ *   ray modulation measured from the retail texture, a crisped core edge, fine streaks) swapped in as its map, baked
+ *   and cached exactly like a moon disc. Same additive material, same size (no scale).
  * - Day dome (the base sky box, SkyboxRenderer's `skyBase` pivot tag): cubic B-spline sampling of the same retail
  *   textures (shader.ts) plus three's output dither (`material.dithering`), which removes the 8-bit banding of the
  *   magnified gradients. No colour change.
@@ -31,6 +34,7 @@ import type { GfxEffects } from '../contract.js';
 import type { GfxFrameContext } from '../GfxPipeline.js';
 import type { GfxFeatureInstaller } from '../runtime.js';
 import { fnv1a, MOON_BAKE_PARAMS, type MoonBakeParams } from './moonBake.js';
+import type { SkyBakeSpec } from './skyBake.js';
 import { defaultMoonBakeDeps, runMoonBake, type MoonBakeDeps } from './moonBakeRunner.js';
 import { patchSkyFragment, type SkyPatchKind } from './shader.js';
 import { forgetPrograms } from '../programs.js';
@@ -42,6 +46,8 @@ export const SKYDETAIL_DEBUG_INFO = 'skydetail';
 /** Program cache key suffixes of the patched materials. */
 export const SKYDETAIL_DOME_KEY = '|dwSkyDome';
 export const SKYDETAIL_DISC_KEY = '|dwSkyDisc';
+/** The sun's GfxObj: rebuilt ("S3 Rebuilt + crisp", sunBake.ts), size unchanged. */
+export const SUN_GFX_ID = 0x01001348;
 /** Apparent size of the moons relative to retail. */
 export const MOON_SCALE = 1.5;
 
@@ -74,9 +80,14 @@ export function skyUniformsOf(m: THREE.Material): SkyUniforms {
 
 /** A moon found under the sky group: its disc sub-mesh and the others (Moon B's halo), all under one gfxobj group. */
 export interface SkyMoon { gfxId: number; params: MoonBakeParams; disc: THREE.Mesh; others: THREE.Mesh[] }
-export interface SkyTargets { domes: MapMaterial[]; moons: SkyMoon[] }
+/** The sun found under the sky group: its textured sub-mesh. */
+export interface SkySun { gfxId: number; mesh: THREE.Mesh }
+export interface SkyTargets { domes: MapMaterial[]; moons: SkyMoon[]; suns: SkySun[] }
 
-const EMPTY: SkyTargets = Object.freeze({ domes: Object.freeze([]) as unknown as MapMaterial[], moons: Object.freeze([]) as unknown as SkyMoon[] });
+const EMPTY: SkyTargets = Object.freeze({
+  domes: Object.freeze([]) as unknown as MapMaterial[], moons: Object.freeze([]) as unknown as SkyMoon[], suns: Object.freeze([]) as unknown as SkySun[],
+});
+const SUN_SPEC: SkyBakeSpec = Object.freeze({ kind: 'sun' }) as SkyBakeSpec;
 const scanCache = new WeakMap<THREE.Object3D, { children: THREE.Object3D[]; targets: SkyTargets }>();
 
 function sameChildren(a: readonly THREE.Object3D[], b: readonly THREE.Object3D[]): boolean {
@@ -93,8 +104,9 @@ function materialsOf(o: THREE.Object3D): THREE.Material[] {
 
 /**
  * The dome materials (meshes under pivots tagged skyBase, with a map) and the moons (pivots whose skyGfxId has bake
- * parameters; the disc is the sub-mesh whose surface is not DAT-additive, `skyDatAdditive`). Scanned once per sky
- * build; every other call returns the cached result without allocating.
+ * parameters; the disc is the sub-mesh whose surface is not DAT-additive, `skyDatAdditive`) and the sun (the pivot
+ * whose skyGfxId is SUN_GFX_ID; its textured sub-mesh). Scanned once per sky build; every other call returns the
+ * cached result without allocating.
  */
 export function skyDetailTargets(group: THREE.Object3D | null | undefined): SkyTargets {
   if (!group) return EMPTY;
@@ -102,6 +114,7 @@ export function skyDetailTargets(group: THREE.Object3D | null | undefined): SkyT
   if (hit && sameChildren(hit.children, group.children)) return hit.targets;
   const domes: MapMaterial[] = [];
   const moons: SkyMoon[] = [];
+  const suns: SkySun[] = [];
   for (const pivot of group.children) {
     if (pivot.userData.skyBase === true) {
       pivot.traverse((o) => {
@@ -110,6 +123,12 @@ export function skyDetailTargets(group: THREE.Object3D | null | undefined): SkyT
       continue;
     }
     const gfxId = pivot.userData.skyGfxId;
+    if (gfxId === SUN_GFX_ID) {
+      let mesh: THREE.Mesh | null = null;
+      pivot.traverse((o) => { if (!mesh && (o as THREE.Mesh).isMesh && (materialsOf(o)[0] as MapMaterial | undefined)?.map) mesh = o as THREE.Mesh; });
+      if (mesh) suns.push({ gfxId, mesh });
+      continue;
+    }
     const params = typeof gfxId === 'number' ? MOON_BAKE_PARAMS[gfxId] : undefined;
     if (!params) continue;
     const meshes: THREE.Mesh[] = [];
@@ -121,7 +140,7 @@ export function skyDetailTargets(group: THREE.Object3D | null | undefined): SkyT
     if (!disc) continue;
     moons.push({ gfxId, params, disc, others: meshes.filter((me) => me !== disc && me.parent === disc.parent) });
   }
-  const targets: SkyTargets = { domes, moons };
+  const targets: SkyTargets = { domes, moons, suns };
   scanCache.set(group, { children: [...group.children], targets });
   return targets;
 }
@@ -286,7 +305,7 @@ export function createSkyDetailInstaller(opts: SkyDetailOptions = {}): GfxFeatur
       }
     };
 
-    const startBake = (key: object, gfxId: number, params: MoonBakeParams, src: { width: number; height: number; data: Uint8Array }): BakeEntry => {
+    const startBake = (key: object, gfxId: number, spec: SkyBakeSpec, src: { width: number; height: number; data: Uint8Array }): BakeEntry => {
       const content = `${gfxId}:${src.width}x${src.height}:${fnv1a(src.data)}`;
       const known = bakesByContent.get(content);
       if (known) { byImage.set(key, known); return known; }
@@ -297,7 +316,7 @@ export function createSkyDetailInstaller(opts: SkyDetailOptions = {}): GfxFeatur
       const t0 = now();
       let pr: Promise<void>;
       try {
-        pr = runMoonBake(src, params, bakeDeps).then((r) => {
+        pr = runMoonBake(src, spec, bakeDeps).then((r) => {
           e.state = 'ready'; e.width = r.width; e.height = r.height; e.bytes = r.data; e.ms = now() - t0; e.fnv = fnv1a(r.data);
         }, (err: unknown) => {
           e.state = 'failed'; e.error = err instanceof Error ? err.message : String(err); lastError = e.error;
@@ -321,14 +340,14 @@ export function createSkyDetailInstaller(opts: SkyDetailOptions = {}): GfxFeatur
       t.wrapS = THREE.ClampToEdgeWrapping;
       t.wrapT = THREE.ClampToEdgeWrapping;
       t.anisotropy = like.anisotropy;
-      t.name = `dw-moon-${e.gfxId.toString(16)}`;
+      t.name = `dw-sky-${e.gfxId.toString(16)}`;
       t.needsUpdate = true;
       e.texture = t;
       return t;
     };
 
-    /** The disc's baked map, starting the bake on first sight; null until it is ready (the retail map draws meanwhile). */
-    const bakedMapFor = (moon: SkyMoon, p: Patched): THREE.Texture | null => {
+    /** A baked map (moon disc or sun), starting the bake on first sight; null until it is ready (the retail map draws meanwhile). */
+    const bakedMapFor = (gfxId: number, what: 'moon disc' | 'sun', spec: () => SkyBakeSpec, p: Patched): THREE.Texture | null => {
       const src = p.map;
       if (!src) return null;
       const img = src.image as { width?: number; height?: number; data?: unknown } | null | undefined;
@@ -339,15 +358,15 @@ export function createSkyDetailInstaller(opts: SkyDetailOptions = {}): GfxFeatur
       if (!usable) {
         // Not an RGBA8 image (not TextureManager's decode): say so in the report, once, and keep the retail map.
         const e: BakeEntry = {
-          gfxId: moon.gfxId, state: 'failed', width: 0, height: 0, bytes: null, texture: null, ms: 0, fnv: 0,
-          error: `skydetail: moon 0x${moon.gfxId.toString(16).padStart(8, '0')} disc map has no RGBA8 image; drawn retail`,
+          gfxId, state: 'failed', width: 0, height: 0, bytes: null, texture: null, ms: 0, fnv: 0,
+          error: `skydetail: ${what} 0x${gfxId.toString(16).padStart(8, '0')} map has no RGBA8 image; drawn retail`,
         };
         byImage.set(img ?? src, e);
         liveBakes.add(e);
         lastError = e.error;
         return null;
       }
-      const e = startBake(img!, moon.gfxId, moon.params, img as { width: number; height: number; data: Uint8Array });
+      const e = startBake(img!, gfxId, spec(), img as { width: number; height: number; data: Uint8Array });
       return e.state === 'ready' ? textureOf(e, src) : null;
     };
 
@@ -355,7 +374,7 @@ export function createSkyDetailInstaller(opts: SkyDetailOptions = {}): GfxFeatur
       frame++;
       if (!wanted || !ctx.effects.skydetail) { lastReason = 'off'; return; }
       const group = ctx.env.skyObjects();
-      const { domes, moons } = skyDetailTargets(group);
+      const { domes, moons, suns } = skyDetailTargets(group);
       const on = ctx.env.sealedInterior() ? 0 : 1;
       for (let i = 0; i < domes.length; i++) {
         const m = domes[i];
@@ -371,14 +390,24 @@ export function createSkyDetailInstaller(opts: SkyDetailOptions = {}): GfxFeatur
         p.seen = frame;
         p.uniforms.dwSkyOn.value = on;
         p.uniforms.dwSkyProbe.value = probe;
-        const baked = bakedMapFor(moon, p);
+        const baked = bakedMapFor(moon.gfxId, 'moon disc', () => ({ kind: 'moon', params: moon.params }), p);
         if (baked && m.map !== baked) { m.map = baked; m.needsUpdate = true; }
         scaleMoon(moon);
+      }
+      for (let i = 0; i < suns.length; i++) {
+        const sun = suns[i];
+        const m = materialsOf(sun.mesh)[0] as MapMaterial;
+        const p = patched.get(m) ?? patch(m, 'disc');
+        p.seen = frame;
+        p.uniforms.dwSkyOn.value = on;
+        p.uniforms.dwSkyProbe.value = probe;
+        const baked = bakedMapFor(sun.gfxId, 'sun', () => SUN_SPEC, p);
+        if (baked && m.map !== baked) { m.map = baked; m.needsUpdate = true; }
       }
       // A material or mesh that left the group (a day-group rebuild) is restored and forgotten.
       for (const [m, p] of patched) if (p.seen !== frame) { restoreMaterial(p); patched.delete(m); }
       for (const [mesh, s] of scaled) if (s.seen !== frame) { restoreMesh(s); scaled.delete(mesh); }
-      lastReason = !group ? 'no-sky' : domes.length + moons.length === 0 ? 'no-targets' : on ? 'drawn' : 'sealed';
+      lastReason = !group ? 'no-sky' : domes.length + moons.length + suns.length === 0 ? 'no-targets' : on ? 'drawn' : 'sealed';
     };
 
     rt.pipeline.addFrameHook({ id: SKYDETAIL_HOOK_ID, before });

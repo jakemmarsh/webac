@@ -17,9 +17,10 @@ import type { GfxFeatureInstaller } from '../packages/renderer/src/dreamweave/gf
 import { applyRetailLighting } from '../packages/renderer/src/models/RetailLighting.js';
 import {
   createSkyDetailInstaller, discCentroid, installSkyDetail, MOON_SCALE, SKYDETAIL_DEBUG_INFO, SKYDETAIL_DEBUG_PROBE, SKYDETAIL_DISC_KEY,
-  SKYDETAIL_DOME_KEY, SKYDETAIL_HOOK_ID, skyDetailTargets, skyUniformsOf, type SkyDetailFeature,
+  SKYDETAIL_DOME_KEY, SKYDETAIL_HOOK_ID, skyDetailTargets, skyUniformsOf, SUN_GFX_ID, type SkyDetailFeature,
 } from '../packages/renderer/src/dreamweave/gfx/skydetail/index.js';
 import { bakeMoon, fnv1a, MOON_BAKE_PARAMS, type MoonBakeParams } from '../packages/renderer/src/dreamweave/gfx/skydetail/moonBake.js';
+import { bakeSun, SUN_BAKE_SIZE } from '../packages/renderer/src/dreamweave/gfx/skydetail/sunBake.js';
 import { runMoonBake } from '../packages/renderer/src/dreamweave/gfx/skydetail/moonBakeRunner.js';
 import { patchSkyFragment, SKY_PATCH_MARK } from '../packages/renderer/src/dreamweave/gfx/skydetail/shader.js';
 import { SKYDETAIL_TABLE } from '../tools/lib/gfx-ab-expect/skydetail.ts';
@@ -144,6 +145,75 @@ describe.skipIf(!HAS_PORTAL)('skydetail: the real retail discs, decoded by the r
   });
 });
 
+// ---------------------------------------------------------------- the sun bake
+
+/**
+ * A deterministic sun-like source (identical text in the reference run): a flat bright core of radius 9 at (cx, cy),
+ * an exponential halo with 12 rays, and a little per-texel hash noise; R8G8B8 decoded, so alpha 255.
+ */
+function synthSun(N = 128, cx = 62.3, cy = 66.1): Uint8Array<ArrayBuffer> {
+  const d = new Uint8Array(N * N * 4);
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      const dx = x + 0.5 - cx, dy = y + 0.5 - cy, r = Math.hypot(dx, dy), th = Math.atan2(dy, dx);
+      const core = r < 9 ? 1 : Math.exp(-(r - 9) / 7);
+      const rays = 1 + 0.35 * Math.cos(th * 12) * Math.min(1, r / 12);
+      const h = (Math.imul(x, 73856093) ^ Math.imul(y, 19349663)) >>> 0;
+      const k = (y * N + x) * 4;
+      const v = Math.min(1, core * rays);
+      d[k] = Math.min(255, Math.round(255 * v) + (h % 5));
+      d[k + 1] = Math.min(255, Math.round(235 * v) + ((h >>> 8) % 5));
+      d[k + 2] = Math.min(255, Math.round(180 * v) + ((h >>> 16) % 5));
+      d[k + 3] = 255;
+    }
+  }
+  return d;
+}
+
+/**
+ * Golden values printed by the REFERENCE (dw-web-sky-samples sun.mjs, its code from `const N=sun.w;` up to the render
+ * section run verbatim with lib.mjs's rand) evaluating rebuilt(u, v, true, true) at the texel centres of a 512 square,
+ * each channel round(clamp01(v) * 255), alpha 255, 2026-12-02. Texels are [x, y, r, g, b, a].
+ */
+const SUN_GOLDEN = {
+  synth: {
+    cx: 62.3031005846317, cy: 66.09513801986132, edge: 20, fnv: 101804685,
+    texels: [[0, 0, 1, 1, 1, 255], [256, 256, 249, 231, 177, 255], [249, 264, 120, 112, 86, 255], [300, 200, 49, 45, 35, 255],
+      [200, 330, 55, 51, 39, 255], [380, 256, 13, 12, 10, 255], [256, 120, 9, 9, 7, 255], [511, 511, 1, 1, 1, 255]],
+  },
+  /** The reference on the real retail sun (the recon's decode of 0x0600388d). */
+  real: { cx: 61.496129496103784, cy: 63.657263127745935, edge: 8.75, fnv: 1913368600 },
+};
+
+describe('skydetail: the sun bake matches the approved reference', () => {
+  it('synthetic sun: centre, core edge, checksum and texels equal the reference run', () => {
+    const r = bakeSun({ width: 128, height: 128, data: synthSun() });
+    expect([r.width, r.height]).toEqual([SUN_BAKE_SIZE, SUN_BAKE_SIZE]);
+    expect([r.centre[0], r.centre[1], r.edge]).toEqual([SUN_GOLDEN.synth.cx, SUN_GOLDEN.synth.cy, SUN_GOLDEN.synth.edge]);
+    expect(SUN_GOLDEN.synth.texels.map(([x, y]) => texel(r, x, y))).toEqual(SUN_GOLDEN.synth.texels);
+    expect(fnv1a(r.data)).toBe(SUN_GOLDEN.synth.fnv);
+  });
+
+  it('rejects a non-square or black source', () => {
+    expect(() => bakeSun({ width: 4, height: 8, data: new Uint8Array(128) })).toThrow(/square/);
+    expect(() => bakeSun({ width: 8, height: 8, data: new Uint8Array(256) })).toThrow(/black/);
+  });
+});
+
+describe.skipIf(!existsSync(DAT_PATHS.portal))('skydetail: the real retail sun, decoded by the renderer itself', () => {
+  it('the sun map ModelRenderer builds for 0x01001348 bakes to the reference\'s bytes', () => {
+    const portal = openDat(DAT_PATHS.portal);
+    const mr = new ModelRenderer(portal, new MaterialFactory(portal, new TextureManager(portal)));
+    const group = mr.createMesh(SUN_GFX_ID)!;
+    const map = ((group.children[0] as THREE.Mesh).material as THREE.MeshBasicMaterial).map!;
+    const img = map.image as { width: number; height: number; data: Uint8Array };
+    expect([img.width, img.height]).toEqual([128, 128]);
+    const r = bakeSun(img);
+    expect([r.centre[0], r.centre[1], r.edge]).toEqual([SUN_GOLDEN.real.cx, SUN_GOLDEN.real.cy, SUN_GOLDEN.real.edge]);
+    expect(fnv1a(r.data)).toBe(SUN_GOLDEN.real.fnv);
+  });
+});
+
 // ---------------------------------------------------------------- the bake runner
 
 describe('skydetail: the bake runner', () => {
@@ -154,6 +224,18 @@ describe('skydetail: the bake runner', () => {
   it('bakes on the main thread when there is no worker', async () => {
     const r = await runMoonBake(src, p, { makeWorker: () => null });
     expect(Buffer.from(r.data).toString('hex')).toBe(want());
+  });
+
+  it('a sun request bakes the sun (512 square), and a moon-sized worker answer for it is refused', async () => {
+    const sunSrc = { width: 32, height: 32, data: synthSun(32, 15.6, 16.4) };
+    const sunWant = Buffer.from(bakeSun(sunSrc).data).toString('hex');
+    expect(Buffer.from((await runMoonBake(sunSrc, { kind: 'sun' }, { makeWorker: () => null })).data).toString('hex')).toBe(sunWant);
+    const w = {
+      onmessage: null as ((e: MessageEvent) => void) | null, onerror: null, onmessageerror: null, terminate() {},
+      postMessage() { queueMicrotask(() => w.onmessage!({ data: { width: 64, height: 64, data: new Uint8Array(64 * 64 * 4) } } as MessageEvent)); },
+    };
+    const r = await runMoonBake(sunSrc, { kind: 'sun' }, { makeWorker: () => w as unknown as Worker });
+    expect([r.width, Buffer.from(r.data).toString('hex') === sunWant]).toEqual([SUN_BAKE_SIZE, true]);
   });
 
   it('falls back to the main thread when the worker errors or answers with nothing usable, and copies the source', async () => {
@@ -312,23 +394,36 @@ interface Rig {
   moon: ReturnType<typeof moonB>;
   dome: ReturnType<typeof domePivot>;
   other: SkyMat;
+  /** The sun pivot's mesh, when the rig was asked for one. */
+  sun: THREE.Mesh | null;
   env: GfxWorldEnv & { sealed: boolean };
   debug: GfxDebugTools;
   feature: () => SkyDetailFeature;
   frame(): void;
 }
 
-function rig(preset: GfxPreset = 'classic'): Rig {
+function rig(preset: GfxPreset = 'classic', opts: { sun?: boolean } = {}): Rig {
   const host = { scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(), frameHook: null, frameShed: null } as GfxSceneHost & { scene: THREE.Scene };
   const ctrl = fakeController(preset);
   const moon = moonB(dataTex(32, 32, synthDisc(32, 16, 16, 12)));
   const dome = domePivot(0x010015ee);
   const other = skyMaterial(dataTex(16, 16));
   const otherPivot = new THREE.Group();
-  otherPivot.userData.skyGfxId = 0x01001348; // the sun: not a moon
+  otherPivot.userData.skyGfxId = 0x010015ef; // the star dome: neither a moon, the sun nor the base dome
   otherPivot.add(new THREE.Mesh(new THREE.BufferGeometry(), other));
   const group = new THREE.Group();
   group.add(dome.pivot, otherPivot, moon.pivot);
+  let sun: THREE.Mesh | null = null;
+  if (opts.sun) {
+    const sunPivot = new THREE.Group();
+    sunPivot.userData.skyGfxId = SUN_GFX_ID;
+    sun = new THREE.Mesh(new THREE.BufferGeometry(), skyMaterial(dataTex(32, 32, synthSun(32, 15.6, 16.4)), { additive: true }));
+    const gfx = new THREE.Group();
+    gfx.scale.setScalar(1 / 4);
+    gfx.add(sun);
+    sunPivot.add(gfx);
+    group.add(sunPivot);
+  }
   const env = { ...NULL_ENV, sealed: false, skyObjects: () => group, sealedInterior: () => env.sealed } as Rig['env'];
   let hook: GfxFrameHook | null = null;
   let feature: SkyDetailFeature | null = null;
@@ -345,7 +440,7 @@ function rig(preset: GfxPreset = 'classic'): Rig {
   const inst = installEnhancedGraphics({ sceneManager: host, controller: ctrl, setShaderExtension: () => {}, env, features: [capture], debugBag: bag });
   const renderer = { capabilities: { getMaxAnisotropy: () => 16 } } as unknown as THREE.WebGLRenderer;
   return {
-    ctrl, inst, group, moon, dome, other, env,
+    ctrl, inst, group, moon, dome, other, sun, env,
     debug: bag[GFX_DEBUG_TOOLS] as GfxDebugTools,
     feature: () => feature!,
     frame: () => {
@@ -419,7 +514,8 @@ describe('skydetail: wiring', () => {
     const t = skyDetailTargets(r.group);
     expect(t.domes).toEqual(r.dome.mats);
     expect(t.moons.map((m) => [m.gfxId, m.disc, m.others])).toEqual([[MOON_B, r.moon.disc, [r.moon.halo]]]);
-    expect(skyDetailTargets(null)).toEqual({ domes: [], moons: [] });
+    expect(t.suns).toEqual([]); // the rig's other pivot is the star dome
+    expect(skyDetailTargets(null)).toEqual({ domes: [], moons: [], suns: [] });
   });
 });
 
@@ -606,7 +702,7 @@ describe('skydetail: material lifecycle', () => {
     r.frame();
     r.frame();
     const info = r.debug.info()[SKYDETAIL_DEBUG_INFO] as { error: string | null; bakes: Array<{ state: string; error: string | null }>; pending: boolean };
-    expect(info.error).toMatch(/0x01001f6a disc map has no RGBA8 image/);
+    expect(info.error).toMatch(/moon disc 0x01001f6a map has no RGBA8 image/);
     expect(info.bakes).toEqual([expect.objectContaining({ state: 'failed', error: info.error })]);
     expect(info.pending).toBe(false);
     expect(disc.map).toBe(bad);
@@ -641,6 +737,61 @@ describe('skydetail: material lifecycle', () => {
     r.frame(); // wanted is false: nothing is patched again
     expect(r.feature().patched).toEqual([]);
     await r.feature().idle();
+    r.inst.uninstall();
+  });
+});
+
+describe('skydetail: the sun', () => {
+  it('swaps the sun map for the rebuilt bake (same size, same additive material) and Classic restores it exactly', async () => {
+    const r = rig('classic', { sun: true });
+    const m = r.sun!.material as SkyMat;
+    const before = snapshot(m);
+    const tr = [r.sun!.position.toArray(), r.sun!.scale.toArray()];
+    r.ctrl.setPreset('low');
+    r.frame();
+    expect(r.feature().patched).toContain(m);
+    expect(m.customProgramCacheKey()).toBe(before.key + SKYDETAIL_DISC_KEY);
+    await r.feature().idle();
+    r.frame();
+    expect(m.map).not.toBe(before.map);
+    expect([m.map.image.width, m.map.image.height, m.map.colorSpace]).toEqual([SUN_BAKE_SIZE, SUN_BAKE_SIZE, THREE.SRGBColorSpace]);
+    expect(Buffer.from(m.map.image.data as Uint8Array).equals(Buffer.from(bakeSun(before.map.image as never).data))).toBe(true);
+    expect([m.blending, m.blendSrc, m.blendDst, m.transparent, m.alphaTest]).toEqual([before.blending, before.blendSrc, before.blendDst, before.transparent, before.alphaTest]);
+    expect([r.sun!.position.toArray(), r.sun!.scale.toArray()]).toEqual(tr); // no scale
+    expect(r.feature().scaled).not.toContain(r.sun);
+    r.ctrl.setPreset('classic');
+    expect(snapshot(m)).toEqual(before);
+    r.inst.uninstall();
+  });
+
+  it('first compile patched -> Classic -> on again: the sun program in use carries the patch uniforms', async () => {
+    const draw = programSim();
+    const r = rig('low', { sun: true });
+    const m = r.sun!.material as SkyMat;
+    r.frame();
+    expect(draw(m).dwSkyOn).toBe(skyUniformsOf(m).dwSkyOn);
+    r.ctrl.setPreset('classic');
+    expect(draw(m).dwSkyOn).toBeUndefined();
+    r.ctrl.setPreset('low');
+    r.frame();
+    const active = draw(m);
+    expect(active.dwSkyOn).toBe(skyUniformsOf(m).dwSkyOn);
+    r.debug.set(SKYDETAIL_DEBUG_PROBE, true);
+    expect(active.dwSkyProbe.value).toBe(1);
+    r.debug.set(SKYDETAIL_DEBUG_PROBE, false);
+    await r.feature().idle();
+    r.inst.uninstall();
+  });
+
+  it('a sun map without an RGBA8 image is reported and drawn retail', () => {
+    const r = rig('low', { sun: true });
+    const m = r.sun!.material as SkyMat;
+    const bad = new THREE.DataTexture(new Float32Array(8 * 8 * 4) as never, 8, 8);
+    m.map = bad;
+    r.frame();
+    const info = r.debug.info()[SKYDETAIL_DEBUG_INFO] as { error: string | null };
+    expect(info.error).toMatch(/sun 0x01001348 map has no RGBA8 image/);
+    expect(m.map).toBe(bad);
     r.inst.uninstall();
   });
 });
