@@ -192,24 +192,43 @@ export function coverSplit(rows: Array<{ dur: number; shows: { before: ShownPlan
 export interface ArrivalWindow { start: number; end: number }
 
 /**
- * The arrival cover windows of a login (or teleport) state sequence: each maximal run of states 4 (Tunnel) and 5
- * (TunnelFadeOut), from the t of its first entry to the t of the first entry after it whose state is neither
- * (Infinity when the sequence ends inside). `st` may be a number or the enum name's number as the recorder writes it.
+ * Each maximal run of states in `states`, as windows: from the t of its first entry to the t of the first entry after it
+ * whose state is not in the set (Infinity when the sequence ends inside). `st` is the number the recorder writes.
  */
-export function arrivalWindows(seq: Array<{ t: number; st: unknown }>): ArrivalWindow[] {
+function stateRunWindows(seq: Array<{ t: number; st: unknown }>, states: readonly number[]): ArrivalWindow[] {
   const out: ArrivalWindow[] = [];
   let open: ArrivalWindow | null = null;
   for (const e of [...seq].sort((a, b) => a.t - b.t)) {
-    const inCover = e.st === 4 || e.st === 5;
-    if (inCover && !open) { open = { start: e.t, end: Infinity }; out.push(open); }
-    else if (!inCover && open) { open.end = e.t; open = null; }
+    const inRun = typeof e.st === 'number' && states.includes(e.st);
+    if (inRun && !open) { open = { start: e.t, end: Infinity }; out.push(open); }
+    else if (!inRun && open) { open.end = e.t; open = null; }
   }
   return out;
 }
 
 /**
+ * The arrival cover windows of a login (or teleport) state sequence: each maximal run of states 4 (TunnelContinue, called
+ * CONTINUE) and 5 (TunnelFadeOut), from the t of its first entry to the t of the first entry after it whose state is
+ * neither (Infinity when the sequence ends inside). State 3 is `Tunnel` (the tunnel before CONTINUE): see loginCoverWindows.
+ * The enum is packages/renderer/src/effects/PortalSpaceModel.ts.
+ */
+export function arrivalWindows(seq: Array<{ t: number; st: unknown }>): ArrivalWindow[] {
+  return stateRunWindows(seq, [4, 5]);
+}
+
+/**
+ * The login cover windows: each maximal run of states 3 (Tunnel), 4 (TunnelContinue) and 5 (TunnelFadeOut). Pass them to
+ * arrivalWorstMs for `loaf.loginCoverWorstMs`: the same rule as `loaf.arrivalWorstMs`, over a window that also holds state 3,
+ * so work moved from the startGame frame into the tunnel before CONTINUE still shows up.
+ */
+export function loginCoverWindows(seq: Array<{ t: number; st: unknown }>): ArrivalWindow[] {
+  return stateRunWindows(seq, [3, 4, 5]);
+}
+
+/**
  * The worst long frame that overlaps the arrival cover: any frame in coverSplit's `covered` OR `edge` bucket whose
- * [start, start + dur] interval touches a state-4 / state-5 window (edges inclusive). Why it exists: coverSplit puts a
+ * [start, start + dur] interval touches one of the given windows (edges inclusive; the arrival windows of states 4-5 for
+ * `loaf.arrivalWorstMs`, the login cover windows of states 3-5 for `loaf.loginCoverWorstMs`). Why it exists: coverSplit puts a
  * frame in `covered` only when the tunnel is up both before AND after it, so the frozen startGame frame that begins a
  * few ms before the state-4 record (world before, tunnel after) lands in `edge`, and `loaf.covered.worstMs` then
  * reports the next largest frame (the shader warm-up frame) instead. An A/B on the arrival work compared different
@@ -706,7 +725,9 @@ export const CONTENT_SIZE_RECORDER_JS = `(() => {
     try { const w = a && a.rendererWarmup; warmPhase = w && typeof w.phaseName === 'string' ? w.phaseName : null; } catch (e) { warmPhase = null; }
     let arrival = null;
     try { const r = a && a.arrival; arrival = r && typeof r === 'object' ? { ...r } : null; } catch (e) { arrival = null; }
-    window.__cs.push({ t, st, which, readStart: r0, readMs: performance.now() - r0, size, warmPhase, arrival });
+    let hudBuild = null;
+    try { const h = a && a.hudBuild; hudBuild = h && typeof h === 'object' ? { ...h } : null; } catch (e) { hudBuild = null; }
+    window.__cs.push({ t, st, which, readStart: r0, readMs: performance.now() - r0, size, warmPhase, arrival, hudBuild });
   };
   requestAnimationFrame(function tick(t) {
     const a = window.__ac; const ui = a && a.gameUI; const st = ui ? ui.portalSpaceState : null;
@@ -721,7 +742,7 @@ export const CONTENT_SIZE_RECORDER_JS = `(() => {
 })()`;
 
 export type ContentSize = Record<string, number | null>;
-export interface ContentSizeSample { t: number; st: number; which?: string; readStart?: number; readMs?: number; size: ContentSize | null; /** RendererWarmup.phaseName when sampled (state5-first / settled samples; absent on older files). */ warmPhase?: string | null; /** window.__ac.arrival (ArrivalRing readings) when sampled; null on a build without it. */ arrival?: Record<string, unknown> | null }
+export interface ContentSizeSample { t: number; st: number; which?: string; readStart?: number; readMs?: number; size: ContentSize | null; /** RendererWarmup.phaseName when sampled (state5-first / settled samples; absent on older files). */ warmPhase?: string | null; /** window.__ac.arrival (ArrivalRing readings) when sampled; null on a build without it. */ arrival?: Record<string, unknown> | null; /** window.__ac.hudBuild (the HUD build's readings) when sampled; null on a build without it. */ hudBuild?: Record<string, unknown> | null }
 
 /** The warm-up timeline record (packages/renderer/src/scene/WarmupTimeline.ts TimelineRecord), as the tools read it. */
 export interface WarmTimelineRecord {
@@ -891,10 +912,26 @@ function arrivalTunnelMeasures(prefix: string, state3Ms: number | null, state4Ms
   return out;
 }
 
+/** The `hud.*` measures: window.__ac.hudBuild as read at state 5's first frame. mode is 0 off, 1 unsliced, 2 sliced (an unknown name gives null); booleans become 1 / 0; every row is null when the build or the file has none. */
+const HUD_MODE = { off: 0, unsliced: 1, sliced: 2 } as const;
+/** hud.endedBeforeState5 is derived from endedAt and is not in this list. */
+export const HUD_FIELDS = ['mode', 'steps', 'slices', 'maxSliceMs', 'buildMs', 'deadlineFired'] as const;
+function hudMeasures(hud: unknown): RunMeasures {
+  const out: RunMeasures = {};
+  const h = (hud && typeof hud === 'object' ? hud : {}) as Record<string, unknown>;
+  for (const k of HUD_FIELDS) {
+    const v = h[k];
+    out[`hud.${k}`] = k === 'mode' ? (typeof v === 'string' && Object.hasOwn(HUD_MODE, v) ? HUD_MODE[v as keyof typeof HUD_MODE] : null) : typeof v === 'boolean' ? (v ? 1 : 0) : num(v);
+  }
+  // 1 when the build had ended by the snapshot (endedAt a finite number), 0 when hudBuild is present but endedAt is not (still running), null when hudBuild is absent.
+  out['hud.endedBeforeState5'] = hud && typeof hud === 'object' ? (Number.isFinite(h.endedAt) ? 1 : 0) : null;
+  return out;
+}
+
 /** Measures from a login-hitch JSON (tools/perf-login-hitch.ts). */
 export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
   const out: RunMeasures = {};
-  const cs = j.contentSize as { atState4?: { size?: ContentSize | null } | null; atState0?: { size?: ContentSize | null } | null; atState5?: { size?: ContentSize | null; warmPhase?: string | null; arrival?: unknown } | null; settled?: { size?: ContentSize | null } | null } | null | undefined;
+  const cs = j.contentSize as { atState4?: { size?: ContentSize | null } | null; atState0?: { size?: ContentSize | null } | null; atState5?: { size?: ContentSize | null; warmPhase?: string | null; arrival?: unknown; hudBuild?: unknown } | null; settled?: { size?: ContentSize | null } | null } | null | undefined;
   const at0 = cs?.atState0?.size ?? null, at4 = cs?.atState4?.size ?? null;
   for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced']) out[`content.${k}@state0`] = num(at0?.[k]);
   for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced']) out[`content.${k}@state4`] = num(at4?.[k]);
@@ -908,6 +945,7 @@ export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
   const seq = (j.stateSequence ?? []) as Array<{ t: number; st: unknown }>;
   out.state4Ms = firstStateDurationMs(seq, 4);
   Object.assign(out, arrivalTunnelMeasures('', firstStateDurationMs(seq, 3), out.state4Ms, cs?.atState5 ? (cs.atState5.warmPhase ?? null) : null, j.arrival ?? cs?.atState5?.arrival));
+  Object.assign(out, hudMeasures(j.hudBuild ?? cs?.atState5?.hudBuild));
   out.worstLoafMs = num(j.worstLoafMs);
   out.worstRafMs = num(j.worstRafMs);
   const split = (j.coverSplit as { loaf?: Record<string, { n?: number; worstMs?: number }> } | undefined)?.loaf;
@@ -922,6 +960,9 @@ export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
   const aw = Array.isArray(sq) ? arrivalWindows(sq as Array<{ t: number; st: unknown }>) : [];
   // null = no state-4/5 window in the run (nothing to measure); 0 = a window existed and no frame qualified.
   out['loaf.arrivalWorstMs'] = Array.isArray(ll) && aw.length > 0 ? arrivalWorstMs(ll as Array<{ start: number; dur: number; shows: { before: ShownPlane; after: ShownPlane } }>, aw) : null;
+  // Cost row: the same rule over states 3-5, so a frame moved into state 3 (the tunnel before CONTINUE) still counts. null when the run has no such window.
+  const lw = Array.isArray(sq) ? loginCoverWindows(sq as Array<{ t: number; st: unknown }>) : [];
+  out['loaf.loginCoverWorstMs'] = Array.isArray(ll) && lw.length > 0 ? arrivalWorstMs(ll as Array<{ start: number; dur: number; shows: { before: ShownPlane; after: ShownPlane } }>, lw) : null;
   out['longFrames.overlappingContentRead'] = num(j.longFramesOverlappingContentRead);
   out['warm.coveredMs'] = ws ? ws.coveredMs : null;
   out['warm.coveredUnattributedMs'] = ws ? ws.coveredUnattributedMs : null;

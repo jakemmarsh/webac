@@ -2,7 +2,7 @@
  * Self-test for tools/lib/perf-measure-lib.ts (pure functions only, no browser).
  * Usage: npx tsx tools/perf-measure-lib.selftest.ts   (exit 1 on a failed check)
  */
-import { RECORD_LAG_MS, arrivalWindows, arrivalWorstMs, chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord, timelineInWindow, timelineDropped, contentSizeInWindow, overlapsContentRead, firstStateStart, warmTimelineSummary, compareRuns, loginHitchMeasures, measureKind, hitchArriveMeasures, resultMeasures, parseSides, median, tagError, tagArg, expandGlob, worstVisibleExcludingReads, loginHitchInitScript, HITCH_PROBE_PAGE_SCRIPTS, joinScripts, firstStateDurationMs, firstDrawInWindow, state4RowFor, state0OnlyNote, fileTag, mixedTags, restoreLocArg, sessionEventKind, classifySession, invalidReasonOf, INVALID_RUN_EXIT, measureWindowOf, teleportWaitState, firstFatalSince, pageTimeOf, type SessionEvent, type WarmTimelineRecord } from './lib/perf-measure-lib.ts';
+import { RECORD_LAG_MS, arrivalWindows, loginCoverWindows, arrivalWorstMs, chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord, timelineInWindow, timelineDropped, contentSizeInWindow, overlapsContentRead, firstStateStart, warmTimelineSummary, compareRuns, loginHitchMeasures, measureKind, hitchArriveMeasures, resultMeasures, parseSides, median, tagError, tagArg, expandGlob, worstVisibleExcludingReads, loginHitchInitScript, HITCH_PROBE_PAGE_SCRIPTS, joinScripts, firstStateDurationMs, firstDrawInWindow, state4RowFor, state0OnlyNote, fileTag, mixedTags, restoreLocArg, sessionEventKind, classifySession, invalidReasonOf, INVALID_RUN_EXIT, measureWindowOf, teleportWaitState, firstFatalSince, pageTimeOf, type SessionEvent, type WarmTimelineRecord } from './lib/perf-measure-lib.ts';
 import { SETTLED_OFFSET_MS, CONTENT_SIZE_RECORDER_JS, ARRIVAL_GATE_ROW, type CompareGate, type ContentSizeSample, afterStartGame, absFloorOf } from './lib/perf-measure-lib.ts';
 import { gameUrl, paramArgs } from './lib/game-session.ts';
 import { accountOf as accountOfUrl } from './lib/account-lock.ts';
@@ -14,10 +14,35 @@ import { join } from 'node:path';
 import { firstRunStep, newStallState, planGameFileImport, stallCheck } from './lib/dw-game-files.ts';
 
 let fail = 0;
-const eq = (name: string, got: unknown, want: unknown) => {
-  const ok = JSON.stringify(got) === JSON.stringify(want);
-  if (!ok) { fail++; console.error(`FAIL ${name}: got ${JSON.stringify(got)} want ${JSON.stringify(want)}`); } else console.log(`ok   ${name}`);
+// Structural deep-equal. Unlike a JSON.stringify comparison it tells apart undefined, null and a missing key (own keys are compared),
+// arrays and objects, and NaN / Infinity / functions (a function equals only itself, never data). 0 and -0 are equal.
+const deepEqual = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true;
+  if (typeof a === 'number' && typeof b === 'number') return Number.isNaN(a) && Number.isNaN(b);
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => deepEqual(x, b[i]));
+  if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  return ka.length === kb.length && ka.every((k) => Object.hasOwn(b, k) && deepEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
 };
+// JSON for readable failure output, but with the values JSON hides spelled out (undefined, NaN, Infinity, functions).
+const show = (v: unknown): string => JSON.stringify(v, (_k, x) => (x === undefined ? '<undefined>' : typeof x === 'function' ? `<function ${x.name || 'anonymous'}>` : typeof x === 'number' && !Number.isFinite(x) ? `<${x}>` : x)) ?? '<undefined>';
+const eq = (name: string, got: unknown, want: unknown) => {
+  const ok = deepEqual(got, want);
+  if (!ok) { fail++; console.error(`FAIL ${name}: got ${show(got)} want ${show(want)}`); } else console.log(`ok   ${name}`);
+};
+// The comparison itself: what JSON.stringify used to hide must now differ.
+{
+  const f = () => 1;
+  const cases: Array<[string, unknown, unknown, boolean]> = [
+    ['undefined vs null', undefined, null, false], ['a function vs null', f, null, false], ['a function vs a different function', f, () => 1, false], ['the same function', f, f, true],
+    ['{a: undefined} vs {} (own key vs missing)', { a: undefined }, {}, false], ['{a: undefined} vs {a: null}', { a: undefined }, { a: null }, false], ['{} vs {}', {}, {}, true],
+    ['[undefined] vs [null]', [undefined], [null], false], ['[f] vs [null]', [f], [null], false], ['NaN vs NaN', NaN, NaN, true], ['NaN vs null', NaN, null, false], ['Infinity vs null', Infinity, null, false],
+    ['[] vs {}', [], {}, false], ['[1] vs {0: 1}', [1], { 0: 1 }, false], ['0 vs -0', 0, -0, true], ['"1" vs 1', '1', 1, false], ['key order is irrelevant', { a: 1, b: [2] }, { b: [2], a: 1 }, true], ['array length', [1], [1, 2], false],
+  ];
+  for (const [n, a, b, want] of cases) eq(`eq distinguishes: ${n}`, deepEqual(a, b), want);
+}
 // Record at tick t = state AFTER the frame that ended at t.
 const recs = [{ t: 100, tunnel: false }, { t: 200, tunnel: false }, { t: 800, tunnel: true }, { t: 850, tunnel: true }, { t: 900, tunnel: false }];
 eq('frame that starts the tunnel is "in"', tagLongFrame(recs, 200, 800).transition, 'in');
@@ -742,5 +767,87 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
   eq('loginHitchMeasures: loaf.arrivalWorstMs sits next to loaf.covered.worstMs, with loaf.edge.worstMs', [m['loaf.covered.worstMs'], m['loaf.edge.worstMs'], m['loaf.arrivalWorstMs']], [920, 1640, 1640]);
   eq('loginHitchMeasures: an old file with no longLoaf / stateSequence gives null, never 0', loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts' })['loaf.arrivalWorstMs'], null);
   eq('loaf.arrivalWorstMs is a cost row (no gate)', ['loaf.arrivalWorstMs', 'loaf.edge.worstMs'].map((k) => measureKind(k)), ['cost', 'cost']);
+}
+// --- loaf.loginCoverWorstMs (HUD build split PR 1): the arrival rule over states 3-5 ---
+{
+  const frame = (start: number, dur: number, before: 'tunnel' | 'world' | 'unknown', after: 'tunnel' | 'world' | 'unknown') => ({ start, dur, shows: { before, after } });
+  const seq = [{ t: 100, st: 0 }, { t: 500, st: 3 }, { t: 1000, st: 4 }, { t: 3000, st: 5 }, { t: 3500, st: 6 }, { t: 4000, st: 0 }];
+  const tl = (j: Record<string, unknown>) => loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', ...j });
+  // A HUD-sized frame inside state 3 (covered), well before the state-4 window starts (1000 - RECORD_LAG_MS).
+  const s3 = [frame(600, 300, 'tunnel', 'tunnel')];
+  eq('loginCoverWindows: states 3, 4 and 5 are one window from the state-3 entry', loginCoverWindows(seq), [{ start: 500, end: 3500 }]);
+  eq('loginCoverWindows: an unsorted sequence gives the same window', loginCoverWindows([...seq].reverse()), [{ start: 500, end: 3500 }]);
+  eq('state-3 frame: counts in loginCoverWorstMs, not in arrivalWorstMs', [tl({ stateSequence: seq, longLoaf: s3 })['loaf.loginCoverWorstMs'], tl({ stateSequence: seq, longLoaf: s3 })['loaf.arrivalWorstMs']], [300, 0]);
+  eq('a state-4 frame counts in both', [tl({ stateSequence: seq, longLoaf: [frame(1500, 700, 'tunnel', 'tunnel')] })['loaf.loginCoverWorstMs'], tl({ stateSequence: seq, longLoaf: [frame(1500, 700, 'tunnel', 'tunnel')] })['loaf.arrivalWorstMs']], [700, 700]);
+  eq('loginCover keeps the arrival rule: world/world and unknown frames are excluded, an edge frame in the window counts', tl({ stateSequence: seq, longLoaf: [frame(600, 9000, 'world', 'world'), frame(600, 8000, 'unknown', 'tunnel'), frame(490, 300, 'world', 'tunnel')] })['loaf.loginCoverWorstMs'], 300);
+  eq('loginCover keeps the RECORD_LAG_MS allowance at the state-3 start (inclusive; one ms beyond is out)', [tl({ stateSequence: seq, longLoaf: [frame(0, 500 - RECORD_LAG_MS, 'world', 'tunnel')] })['loaf.loginCoverWorstMs'], tl({ stateSequence: seq, longLoaf: [frame(0, 500 - RECORD_LAG_MS - 1, 'world', 'tunnel')] })['loaf.loginCoverWorstMs']], [450, 0]);
+  eq('a file with no state 3-5 window gives null (not 0), with or without longLoaf', [tl({ stateSequence: [{ t: 1, st: 0 }, { t: 2, st: 6 }], longLoaf: s3 })['loaf.loginCoverWorstMs'], tl({ stateSequence: [{ t: 1, st: 0 }, { t: 2, st: 6 }] })['loaf.loginCoverWorstMs'], tl({})['loaf.loginCoverWorstMs']], [null, null, null]);
+  eq('a window with no qualifying frame gives 0', tl({ stateSequence: seq, longLoaf: [] })['loaf.loginCoverWorstMs'], 0);
+  const aborted = tl({ stateSequence: [{ t: 100, st: 0 }, { t: 500, st: 3 }, { t: 1000, st: 0 }], longLoaf: s3 });
+  eq('an aborted login (0 -> 3 -> 0) with a qualifying frame: loginCover = its duration, arrivalWorst null (no state 4-5 window)', [aborted['loaf.loginCoverWorstMs'], aborted['loaf.arrivalWorstMs']], [300, null]);
+  const content = loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', contentSize: { atState4: { size: { serverObjects: 5, sceneObjects: 50, landblockModelsPlaced: 600 } }, atState0: { size: { serverObjects: 100 } }, atState5: { size: { shownBlocks: 9, shownModels: 300 } }, settled: { size: { serverObjects: 120, sceneObjects: 3100, landblockModelsPlaced: 700 } } } });
+  for (const g of ['default', 'arrival'] as const) {
+    const c = compareRuns([{ ...content, 'loaf.loginCoverWorstMs': 900 }], [{ ...content, 'loaf.loginCoverWorstMs': null }], 0.1, ['cost', 'base'], g);
+    const r = c.rows.filter((x) => x.measure === 'loaf.loginCoverWorstMs');
+    eq(`loaf.loginCoverWorstMs is an ungated cost row (${g} gate, null on one side)`, [measureKind('loaf.loginCoverWorstMs'), c.comparable, r.length, r.every((x) => x.kind === 'cost')], ['cost', true, 1, true]);
+  }
+}
+// --- hud.* (HUD build split PR 1): window.__ac.hudBuild at the state-5 first frame ---
+{
+  const hud = { mode: 'sliced', steps: 12, slices: 4, maxSliceMs: 41.5, buildMs: 160, deadlineFired: false, startedAt: 1000, endedAt: 1160 };
+  // The content rows are identical on both sides, so the gates compare on them and only the hud.* rows differ.
+  const base = { tool: 'tools/perf-login-hitch.ts', stateSequence: [{ t: 0, st: 3 }, { t: 1000, st: 4 }, { t: 2000, st: 5 }, { t: 3000, st: 0 }], contentSize: { atState4: { size: { serverObjects: 5, sceneObjects: 50, landblockModelsPlaced: 600 } }, atState0: { size: { serverObjects: 100 } }, atState5: { size: { shownBlocks: 9, shownModels: 300 } }, settled: { size: { serverObjects: 120, sceneObjects: 3100, landblockModelsPlaced: 700 } } } };
+  const m = loginHitchMeasures({ ...base, hudBuild: hud });
+  eq('hud.*: mode (off 0, unsliced 1, sliced 2), counts and ms are read; booleans are 1 / 0', [m['hud.mode'], m['hud.steps'], m['hud.slices'], m['hud.maxSliceMs'], m['hud.buildMs'], m['hud.deadlineFired']], [2, 12, 4, 41.5, 160, 0]);
+  eq('hud.*: deadlineFired true -> 1, mode unsliced / off', [loginHitchMeasures({ ...base, hudBuild: { ...hud, deadlineFired: true } })['hud.deadlineFired'], loginHitchMeasures({ ...base, hudBuild: { ...hud, mode: 'unsliced' } })['hud.mode'], loginHitchMeasures({ ...base, hudBuild: { ...hud, mode: 'off' } })['hud.mode']], [1, 1, 0]);
+  const keys = ['hud.mode', 'hud.steps', 'hud.slices', 'hud.maxSliceMs', 'hud.buildMs', 'hud.deadlineFired', 'hud.endedBeforeState5'];
+  eq('hud.*: every row is null when the file has no hudBuild (a build without it), never 0', keys.map((k) => loginHitchMeasures(base)[k]), keys.map(() => null));
+  eq('hud.*: an unknown mode name or a non-object hudBuild gives null', [loginHitchMeasures({ ...base, hudBuild: { ...hud, mode: 'weird' } })['hud.mode'], loginHitchMeasures({ ...base, hudBuild: 'x' })['hud.steps']], [null, null]);
+  eq('hud.endedBeforeState5: endedAt a number -> 1, endedAt null -> 0 (still running), hudBuild absent -> null', [m['hud.endedBeforeState5'], loginHitchMeasures({ ...base, hudBuild: { ...hud, endedAt: null } })['hud.endedBeforeState5'], loginHitchMeasures(base)['hud.endedBeforeState5']], [1, 0, null]);
+  eq('hud.endedBeforeState5: endedAt missing from a present hudBuild -> 0; a non-finite endedAt -> 0', [loginHitchMeasures({ ...base, hudBuild: { mode: 'off' } })['hud.endedBeforeState5'], loginHitchMeasures({ ...base, hudBuild: { ...hud, endedAt: 'x' } })['hud.endedBeforeState5']], [0, 0]);
+  // Compared as `=== null`, not through JSON: JSON.stringify turns a function into null, which would let an inherited Object.prototype member pass as a null row.
+  eq('hud.*: Object.prototype names are not modes (toString, constructor -> exactly null)', [loginHitchMeasures({ ...base, hudBuild: { ...hud, mode: 'toString' } })['hud.mode'] === null, loginHitchMeasures({ ...base, hudBuild: { ...hud, mode: 'constructor' } })['hud.mode'] === null], [true, true]);
+  eq('hud.*: a top-level hudBuild wins over the state-5 sample\'s copy', loginHitchMeasures({ ...base, hudBuild: { ...hud, steps: 12 }, contentSize: { ...base.contentSize, atState5: { size: {}, hudBuild: { ...hud, steps: 7 } } } })['hud.steps'], 12);
+  const fromSample = loginHitchMeasures({ ...base, contentSize: { atState5: { size: {}, hudBuild: hud } } });
+  eq('hud.*: with no top-level hudBuild, the state-5 sample\'s copy is used', [fromSample['hud.steps'], fromSample['hud.mode']], [12, 2]);
+  const withH = { ...m }, without = loginHitchMeasures(base);
+  const far = loginHitchMeasures({ ...base, hudBuild: { ...hud, steps: 99, buildMs: 5, maxSliceMs: 900, deadlineFired: true, mode: 'off' } });
+  for (const g of ['default', 'arrival'] as const) {
+    for (const [name, a, b] of [['one side null', withH, without], ['readings differ widely', withH, far], ['one side lacks the keys', withH, Object.fromEntries(Object.entries(without).filter(([k]) => !k.startsWith('hud.')))]] as const) {
+      const c = compareRuns([a], [b], 0.1, ['cost', 'base'], g);
+      const rows = c.rows.filter((r) => r.measure.startsWith('hud.'));
+      eq(`hud.* rows stay ungated (${g} gate, ${name}): comparable, every row kind cost`, [c.comparable, rows.length > 0, rows.every((r) => r.kind === 'cost')], [true, true, true]);
+    }
+  }
+  eq('hud.* measureKind is cost', keys.map((k) => measureKind(k)), keys.map(() => 'cost'));
+}
+{
+  // The recorder copies window.__ac.hudBuild into the state-5 sample; null when absent, throwing or not an object.
+  const run = (def: PropertyDescriptor | null) => {
+    const st = stubWindow();
+    let state: number | null = null;
+    const ac: Record<string, unknown> = {
+      gameUI: { get portalSpaceState() { return state; }, portalSpaceCovering: true, worldHiddenByPortalSpace: true },
+      get contentSize() { return { serverObjects: 7, shownBlocks: 9, shownModels: 120 }; },
+      rendererWarmup: { phaseName: 'compiling' },
+    };
+    if (def) Object.defineProperty(ac, 'hudBuild', def);
+    st.win.__ac = ac;
+    runInNewContext(CONTENT_SIZE_RECORDER_JS, st.ctx);
+    const frame = (t: number, s: number | null) => { state = s; for (const f of st.raf.splice(0)) f(t); };
+    frame(0, null); frame(16, 4); frame(32, 5);
+    return { sample: (st.win.__cs as Array<{ which: string; size: Record<string, number> | null; warmPhase: string | null; hudBuild: unknown }>).find((x) => x.which === 'state5-first') };
+  };
+  const live = { mode: 'sliced', steps: 12, slices: 4, maxSliceMs: 41.5, buildMs: 160, deadlineFired: false, startedAt: 1000, endedAt: null };
+  const ok = run({ value: live, enumerable: true });
+  eq('recorder: hudBuild is copied at state 5, not held by reference', [JSON.stringify(ok.sample?.hudBuild), ok.sample?.hudBuild === live], [JSON.stringify(live), false]);
+  live.steps = 99;
+  eq('recorder: the copy is unchanged after the page mutates its object', (ok.sample?.hudBuild as { steps: number }).steps, 12);
+  const none = run(null);
+  eq('recorder: a page with no window.__ac.hudBuild -> null, size and warmPhase still present', [none.sample?.hudBuild, none.sample?.size?.shownBlocks, none.sample?.warmPhase], [null, 9, 'compiling']);
+  const throws = run({ get() { throw new Error('boom'); }, enumerable: true });
+  eq('recorder: a hudBuild getter that throws -> null, size and warmPhase still present', [throws.sample?.hudBuild, throws.sample?.size?.shownBlocks, throws.sample?.warmPhase], [null, 9, 'compiling']);
+  eq('recorder: a non-object hudBuild -> null', run({ value: 'x', enumerable: true }).sample?.hudBuild, null);
+  eq('recorder: a null hudBuild -> null', run({ value: null, enumerable: true }).sample?.hudBuild, null);
 }
 process.exit(fail ? 1 : 0);

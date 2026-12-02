@@ -242,6 +242,9 @@ const out = {
   // window.__ac.arrival (or a run that missed that sample).
   arrival: contentWin?.atState5?.arrival ?? null,
   arrivalAtSettled: contentWin?.settled?.arrival ?? null,
+  // window.__ac.hudBuild (mode, steps, slices, maxSliceMs, buildMs, deadlineFired, startedAt, endedAt) copied at the FIRST frame of state 5, the
+  // snapshot the hud.* measures use. Null on a build without it (absent on main until the HUD-first build lands).
+  hudBuild: contentWin?.atState5?.hudBuild ?? null,
   // How long past the fixed post-login wait the run waited for the settled content sample (0 = it was already there).
   settledWaitMs,
 };
