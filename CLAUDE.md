@@ -88,6 +88,30 @@ Read `NOTICE.md` for what this fork is and is not.
   inside one page task [obs live runs, PR #92].
 - `verification/` holds tracked files. Clean up only `verification/gfx-ab/<label>`, never the whole folder
   [obs `git ls-files verification`].
+- Restoring a patched material must drop its programs: call `forgetPrograms` (`packages/renderer/src/dreamweave/gfx/programs.ts:18`),
+  never a bare `needsUpdate`. three.js keeps compiled programs per material and runs `onBeforeCompile`, and rebuilds the
+  uniform set, only on a cache miss. A material whose FIRST compile was patched, then restored, then patched again hits
+  its cached patched program and keeps the retail uniforms of the restore's miss, so the effect silently draws retail.
+  Day-group rebuilds make that order routine for sky materials [obs review of PR #107; fixed there for clouds and skydetail].
+- Test a material patch against a per-material program-cache model (the last miss's uniforms stay active, `dispose`
+  clears them), like `programSim` at `tests/verify-dreamweave-gfx-skydetail.ts:274`, with a first-compile-patched,
+  off, on case (`:549`). A single global cache keyed by program key passed both effects' tests while the bug above
+  was live [obs PR #107].
+- Live gfx-ab against a local stack, from a worktree with `node_modules` (WSL with the game server and the
+  ws-tcp-bridge running on Windows):
+  1. Check the bridge: `timeout 5 bash -c 'echo > /dev/tcp/127.0.0.1/9090'` (TCP only; the game's UDP 9000 is the server's).
+  2. Serve this worktree: `VITE_ACJS_EDITION=dreamweave ACJS_VITE_NO_RELOAD=1 node node_modules/.bin/vite --port 3215 --strictPort`
+     in the background; find its PID with `pgrep -f "vite --port 3215"`.
+  3. Start Windows Edge headless on the real GPU and attach to it: `--headless=new --ignore-gpu-blocklist --use-angle=d3d11
+     --mute-audio --remote-debugging-port=9345 --user-data-dir=<temp profile> --window-size=1280,800` plus
+     `--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2`.
+     An attached browser must carry `--mute-audio` itself (`tools/lib/game-session.ts:266`).
+  4. `AC_BASE=http://localhost:3215/ AC_BRIDGE=ws://127.0.0.1:9090 AC_DW_FILES_DIR=<dat dir> npx tsx tools/gfx-ab.ts
+     --attach http://127.0.0.1:9345 --expect <table> --png --label <label>`, as a background command (a run takes about
+     10 minutes). A good run logs `in world; renderer ANGLE (...)` naming the real GPU; exit 3 means an expect row failed.
+     The first run on a fresh profile imports the game files first (about 23 s).
+  5. Stop Vite and Edge by PID (Edge: the processes whose command line names the temp profile); leave a server and
+     bridge you did not start running [obs live runs, PR #107].
 
 ## Shell
 
