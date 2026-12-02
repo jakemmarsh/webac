@@ -303,6 +303,7 @@ const ALPHA_REF_HOOK = Symbol.for('acjs.surfaceAlphaRefHook');
     const base = proto.onBeforeRender;
     proto.onBeforeRender = function (this: THREE.Material, ...args: Parameters<THREE.Material['onBeforeRender']>): void {
       syncSurfaceAlphaRef(this);
+      surfaceMaterialHooks.sync?.(this, args[0]);
       base.apply(this, args);
     };
     proto[ALPHA_REF_HOOK] = true;
@@ -320,6 +321,7 @@ export function prepareSurfaceMesh(mesh: THREE.Mesh, renderOrderBase = 0): void 
   const list = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
   if (list.some(m => m?.userData?.[CLIP_LIST_KEY])) mesh.renderOrder = CLIP_LIST_RENDER_ORDER + renderOrderBase;
   else if (renderOrderBase !== 0) mesh.renderOrder = renderOrderBase;
+  if (surfaceMaterialHooks.sync) for (const m of list) if (m) surfaceMaterialHooks.sync(m, null);
   if (surfaceMeshHooks.prepared) {
     try { surfaceMeshHooks.prepared(mesh); } catch (err) {
       if (!surfaceMeshHookLogged) { surfaceMeshHookLogged = true; console.error('[gfx] surface mesh hook failed (further failures not logged)', err); }
@@ -334,6 +336,13 @@ export function prepareSurfaceMesh(mesh: THREE.Mesh, renderOrderBase = 0): void 
  * frustum culling would compute it anyway). A throw is logged once and swallowed.
  */
 export const surfaceMeshHooks: { prepared: ((mesh: THREE.Mesh) => void) | null } = { prepared: null };
+
+/**
+ * DreamWeave hook point (Enhanced Graphics, antialiased cut-out edges): called for every material draw from the
+ * Material.prototype onBeforeRender above (with the renderer), and for each material of a mesh at
+ * prepareSurfaceMesh (renderer null). Null upstream. It must stay a single test for a material it never touched.
+ */
+export const surfaceMaterialHooks: { sync: ((material: THREE.Material, renderer: THREE.WebGLRenderer | null) => void) | null } = { sync: null };
 let surfaceMeshHookLogged = false;
 
 /**

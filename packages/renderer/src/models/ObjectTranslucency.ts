@@ -209,6 +209,9 @@ function applyFadeToMeshes(meshes: THREE.Mesh[], t: number): void {
       m.transparent = true;
       m.depthWrite = false;
       m.alphaTest = 0;
+      // A faded copy never draws with alpha-to-coverage (DreamWeave Enhanced cut-out edges; always false upstream),
+      // so the warm's fadedMaterialVariant compiles the program the fade will actually use.
+      m.alphaToCoverage = false;
     }
   }
 }

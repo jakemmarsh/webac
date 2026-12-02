@@ -1,5 +1,5 @@
 /**
- * gfx-ab rows owned by Phase 1 (hemi, grade, aniso, and the Low preset: those three plus the Veil's sky).
+ * gfx-ab rows owned by Phase 1 (hemi, grade, aniso, and the Low preset: those three plus the Veil's sky and the cut-out edges).
  * The minPctOver floors are provisional: chosen from what each effect touches, to be tightened after the
  * first GPU run (they only need to catch an effect that is wired but never runs).
  */
@@ -18,7 +18,7 @@ export const LOOK_TABLE: GfxExpectTable = {
     { scene: 'holtburg-noon', b: 'fx:aniso', expect: 'differs', minPctOver: 0.05, note: 'ground and walls at grazing angles sharpen' },
     { scene: 'holtburg-midnight', b: 'fx:aniso', expect: 'any' },
     { scene: 'dungeon', b: 'fx:aniso', expect: 'any' },
-    // the Low preset is hemi + grade + aniso + sky (the Veil, night only).
-    { scene: '*', b: 'low', expect: 'differs', minPctOver: 10, note: 'Low = hemi + grade + aniso + sky' },
+    // the Low preset is hemi + grade + aniso + sky (the Veil, night only) + foliage (cut-out edges).
+    { scene: '*', b: 'low', expect: 'differs', minPctOver: 10, note: 'Low = hemi + grade + aniso + sky + foliage' },
   ],
 };

@@ -16,6 +16,7 @@ import * as THREE from 'three';
 import { CULL_NONE_DEFINE, retailLightingKindOf } from '../../../models/RetailLighting.js';
 import { TRANSLUCENT_SURFACE_KEY } from '../../../models/MaterialFactory.js';
 import { isFadedMaterial } from '../../../models/ObjectTranslucency.js';
+import { groupMaterial, shadowAlphaTestFor } from '../foliage/a2c.js';
 import { SH_FAR_MIN_CASTER_RADIUS_M, SH_MIN_CASTER_RADIUS_M, SH_MIN_TRANSLUCENT_CASTER_OPACITY } from './constants.js';
 
 /** Debug switches (`__ac.gfxDebug.set('shadowAlphaCasters', on)`): off draws clip-map casters as solid quads (gfx-ab `fx:shadows-opaque`). */
@@ -58,12 +59,16 @@ export function meshCasterClass(mesh: THREE.Mesh): CasterClass {
 /**
  * The clip-map casters' onBeforeShadow: three's caster renderer hands it the depth material it is about to draw
  * with (a per-material clone carrying `map` and `alphaTest`, reassigned from the source material on every draw),
- * so with the switch off the clone draws this one caster as solid.
+ * so with the switch off the clone draws this one caster as solid. For a source drawing with alpha-to-coverage
+ * (foliage/a2c.ts) three put a fixed 0.5 in place of the retail ref; the hook puts the source's ref back, so the
+ * foliage shadow cut-out is the same with or without the `foliage` effect.
  */
 function clipShadowHook(
-  _renderer: THREE.WebGLRenderer, _object: THREE.Object3D, _camera: THREE.Camera, _shadowCamera: THREE.Camera,
-  _geometry: THREE.BufferGeometry, depthMaterial: THREE.Material,
+  _renderer: THREE.WebGLRenderer, object: THREE.Object3D, _camera: THREE.Camera, _shadowCamera: THREE.Camera,
+  _geometry: THREE.BufferGeometry, depthMaterial: THREE.Material, group?: { materialIndex?: number } | null,
 ): void {
+  const ref = shadowAlphaTestFor(groupMaterial(object, group));
+  if (ref !== null) depthMaterial.alphaTest = ref;
   if (casterSwitches.alphaCasters) return;
   depthMaterial.alphaTest = 0;
   (depthMaterial as THREE.MeshDepthMaterial).map = null;

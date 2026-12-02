@@ -203,7 +203,7 @@ export function parseArgs(argv: string[], nowIso: string = new Date().toISOStrin
 // Capture variants and expectation rows
 
 /**
- * What one capture sets: the preset, the FULL 8-flag effect vector (an override cannot be cleared, so every variant restates all of it),
+ * What one capture sets: the preset, the FULL effect vector (an override cannot be cleared, so every variant restates all of it),
  * and the debug switches (`__ac.gfxDebug.set(name, on)`; the names are the keys of DEBUG_DEFAULTS). A variant lists only the switches it
  * moves; the page puts every switch it touched back to its default when the next variant (or the end of the run) comes.
  */
@@ -215,7 +215,7 @@ export interface VariantSpec {
 /** The value each known debug switch has when no variant touches it. A switch a variant sets must be listed here (it is what a reset restores). */
 export const DEBUG_DEFAULTS: Readonly<Record<string, boolean>> = Object.freeze({
   forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false,
-  luminousClassicCeiling: true, bloomInputCap: true,
+  luminousClassicCeiling: true, bloomInputCap: true, foliageAA: true, foliageAABlend: false,
 });
 
 const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;

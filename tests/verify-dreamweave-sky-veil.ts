@@ -181,8 +181,8 @@ describe('Veil: constants and wiring', () => {
     for (const p of ['low', 'medium', 'high'] as const) expect(presetEffects(p).sky).toBe(true);
   });
 
-  it('the sky installer is the last default feature and registers one hook, the veil switch and the sky report', () => {
-    expect(GFX_FEATURES.at(-1)).toBe(installSky);
+  it('the sky installer is the default feature before the cut-out edges and registers one hook, the veil switch and the sky report', () => {
+    expect(GFX_FEATURES.at(-2)).toBe(installSky);
     const r = rig({ preset: 'low' });
     try {
       expect(r.inst.pipeline.frameHookIds).toEqual(['scaffold', SKY_HOOK_ID]);
@@ -657,7 +657,7 @@ describe('Veil: gfx-ab rows', () => {
     expect(HOLTBURG_MIDNIGHT_SKY.look).toEqual({ az: 140, alt: 28, hfov: 80 });
     expect(HOLTBURG_MIDNIGHT_SKY.timeOfDay).toBeLessThan(0.1);
     expect(EXPECT_TABLES.sky).toEqual([BASE_TABLE, SKY_TABLE]);
-    expect(EXPECT_TABLES.wavec.at(-1)).toBe(SKY_TABLE);
+    expect(EXPECT_TABLES.wavec.at(-2)).toBe(SKY_TABLE);
   });
 });
 
