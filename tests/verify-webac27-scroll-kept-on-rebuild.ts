@@ -195,6 +195,24 @@ describe('webac#27 — the pack grid keeps its scroll across an inventory rebuil
       if (ch) Object.defineProperty(proto, 'clientHeight', ch); else delete proto.clientHeight;
     }
   });
+  it('an inventory change that resizes the grid (ItemsCapacity 102 -> 24) takes the full build and clamps the kept offset', () => {
+    const proto = domWindow.HTMLElement.prototype;
+    const sh = Object.getOwnPropertyDescriptor(proto, 'scrollHeight');
+    const ch = Object.getOwnPropertyDescriptor(proto, 'clientHeight');
+    const before = grid();
+    try {
+      grid().scrollTop = 400;
+      Object.defineProperty(proto, 'scrollHeight', { configurable: true, get() { return (this as HTMLElement).dataset?.scrollKey ? 192 : 0; } });
+      Object.defineProperty(proto, 'clientHeight', { configurable: true, get() { return (this as HTMLElement).dataset?.scrollKey ? 96 : 0; } });
+      // The real route: setInventoryData with a new capacity changes the cell count, so no in-place update.
+      ui.setInventoryData(items, [], 30, 15000, 24);
+      expect(grid()).not.toBe(before);
+      expect(grid().scrollTop).toBe(96);
+    } finally {
+      if (sh) Object.defineProperty(proto, 'scrollHeight', sh); else delete proto.scrollHeight;
+      if (ch) Object.defineProperty(proto, 'clientHeight', ch); else delete proto.clientHeight;
+    }
+  });
 });
 
 describe('webac#27 sweep — the social panel keeps a list scroll on the same tab', () => {
