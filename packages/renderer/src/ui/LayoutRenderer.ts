@@ -47,6 +47,15 @@ export const UIState = {
   Disabled: 0xd,
 } as const;
 
+/**
+ * One unit of LayoutRenderer.prewarmLayout. The generator yields the step BEFORE its work, so the caller can
+ * size its slice by the step's kind; calling `run()` does the work: a texture's data URL warmed (true when it
+ * decoded), or the tinted sheets built (how many).
+ */
+export type LayoutPrewarmStep =
+  | { kind: 'texture'; id: number; run: () => boolean }
+  | { kind: 'sheet'; run: () => number };
+
 /** Callback for element click events. */
 export type LayoutClickHandler = (elementId: number, element: HTMLElement) => void;
 
@@ -584,6 +593,84 @@ export class LayoutRenderer {
    */
   getTextureDataURLWithAlpha(textureId: number, alphaMultiplier: number, paletteId?: number): string | null {
     return this.uiTextureLoader.getTextureDataURLWithAlpha(textureId, alphaMultiplier, paletteId);
+  }
+
+  /**
+   * DreamWeave perf (HUD prewarm, dreamweave/perf/HudPrewarm.ts): fill the caches that rendering `layout`'s
+   * subtree (rooted at `rootElementId`, or the whole layout) would fill, one small unit per step so the caller
+   * can slice the work. Art: every media file `applyMediaNow` would read when `render` draws an element (its own
+   * media and its resting state's: the default state, else Normal), through the same `getTextureDataURL(file)`
+   * call (so the same cache key). Hover, pressed and disabled art is left to the moment it is shown. Text: the tinted sheets a
+   * resting label of each text element (p23) draws from, plus the recolour of a state with its own p27, with
+   * the font, colour and outline `paintTextNow` derives. Draws nothing and touches no DOM.
+   */
+  *prewarmLayout(layout: LayoutDescData, rootElementId?: number, fontSheetLimit = 24, seen = new Set<string>()): Generator<LayoutPrewarmStep, void, void> {
+    const roots: ElementDesc[] = [];
+    if (rootElementId === undefined) roots.push(...layout.elements.values());
+    else {
+      const findById = (el: ElementDesc): ElementDesc | null => {
+        if (el.elementId === rootElementId) return el;
+        for (const child of el.children.values()) {
+          const hit = findById(child);
+          if (hit) return hit;
+        }
+        return null;
+      };
+      for (const el of layout.elements.values()) {
+        const hit = findById(el);
+        if (hit) { roots.push(hit); break; }
+      }
+    }
+    const files = new Set<number>();
+    const restingText: Array<{ desc: ElementDesc; stateId: number }> = [];
+    const stateText: Array<{ desc: ElementDesc; stateId: number }> = [];
+    const addMedia = (media: readonly MediaDesc[]): void => {
+      for (const m of media) {
+        if (m.type === MediaType.Image && m.file) files.add(m.file);
+        else if (m.type === MediaType.Animation && m.frames && m.frames.length > 0 && m.frames[0]) files.add(m.frames[0]);
+        else if (m.type === MediaType.Cursor && m.file) files.add(m.file);
+      }
+    };
+    const walk = (el: ElementDesc): void => {
+      addMedia(el.media);
+      const resting = restingStateOf(el);
+      const restingState = el.states.get(resting);
+      if (restingState) addMedia(restingState.media);
+      const hasText = el.properties.has(23) || (el.defaultState ? el.states.get(el.defaultState)?.properties.has(23) === true : false);
+      if (hasText) {
+        restingText.push({ desc: el, stateId: resting });
+        for (const [id, st] of el.states) if (id !== resting && textColorFromProps(st.properties) !== undefined) stateText.push({ desc: el, stateId: id });
+      }
+      for (const child of el.children.values()) walk(child);
+    };
+    for (const root of roots) walk(root);
+
+    for (const file of files) {
+      yield { kind: 'texture', id: file, run: () => this.uiTextureLoader.getTextureDataURL(file) !== null };
+    }
+    for (const { desc, stateId } of [...restingText, ...stateText]) {
+      yield { kind: 'sheet', run: () => this.prewarmLabelSheets(desc, stateId, fontSheetLimit, seen) };
+    }
+  }
+
+  /** prewarmLayout's sheet step: the tinted sheet(s) one label (desc in `stateId`) draws from; the count built. */
+  private prewarmLabelSheets(desc: ElementDesc, stateId: number, fontSheetLimit: number, seen: Set<string>): number {
+    {
+      const stateProps = statePropsOf(desc, stateId);
+      const style = textStyleFromDesc(desc, stateId);
+      const resting = restingStateOf(desc);
+      const stateColorArgb = stateId !== resting ? textColorFromProps(stateProps) : undefined;
+      const color = cssFromArgb(stateColorArgb !== undefined ? stateColorArgb : style.colorArgb);
+      const outline = outlineColorFromProps(desc.properties, stateProps);
+      const renderer = this.rendererForFont(style.font);
+      if (!renderer) return 0;
+      // A font that is not ready draws with the UI font in paintTextNow; that is not a sheet this font will use.
+      if (style.font !== DEFAULT_TEXT_FONT_DID && this.fontResolver && renderer === this.fontRenderer) return 0;
+      const key = `${style.font}|${color}|${outline ?? ''}`;
+      if (seen.has(key)) return 0;
+      seen.add(key);
+      return renderer.prewarmTint(color, outline, fontSheetLimit);
+    }
   }
 
   /**
@@ -1807,6 +1894,7 @@ export class LayoutRenderer {
     // desc + the state the element is in. The caller's colour overrides the
     // desc's resting colour (our hand-built panels); a non-resting state's
     // own p27 overrides both.
+    // prewarmLayout (HUD prewarm) derives the font, colour and outline below the same way: change one, change both.
     const style = desc ? textStyleFromDesc(desc, stateId) : null;
     const stateColorArgb = stateId !== undefined && stateId !== resting ? textColorFromProps(stateProps) : undefined;
     const color = stateColorArgb !== undefined ? cssFromArgb(stateColorArgb)

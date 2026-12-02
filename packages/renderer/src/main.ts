@@ -153,6 +153,7 @@ import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
+import { installHudPrewarm } from './dreamweave/perf/HudPrewarm.js';
 import { HANDOFF_COPY, frontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor } from './dreamweave/frontdoor/handoff.js';
 import { returnFilesReady, returnHideBanner, returnLauncherShown, returnLoginAccepted, returnLoginFailed, returnPrefillAccount, returnRefreshBanner, returnTakeAutoLogin } from './dreamweave/return/wiring.js';
 import { AgentApi, agentApiEnabled, agentStopMovingNeeded, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
@@ -7151,6 +7152,9 @@ async function main() {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') gameUI.flushChatOptionsSave();
   });
+
+  // DreamWeave perf (HUD build split, PR 5): warm the HUD's caches while character select is up (null layouts = no dats yet: skipped).
+  const hudPrewarm = installHudPrewarm(layoutRenderer, gameUI);
 
   // NO-DEAD-ENDS for older worlds (docs/ac1999-support-scope.md Phase 5):
   // the era fixes the features this page load's world lacks; their controls
@@ -15461,6 +15465,7 @@ async function main() {
 
     // Override onEnterWorld to send to ACE server
     gameUI.callbacks.onEnterWorld = async (slot: CharacterSlot) => {
+      hudPrewarm.stop();   // Play pressed: character select is still the current screen until showGame
       // BUG.ac1999-in-world-enter-retry — one enter at a time, never from the
       // world: retail's EnterGame was refused while its Entering World dialog
       // was up. A second request (a later CharacterList's auto-enter, a second
@@ -22497,6 +22502,8 @@ async function main() {
     get arrival() { return arrivalRing.debugReadings; },
     /** DreamWeave perf (HUD build split) - the last HUD-first build's steps, slices and times. */
     get hudBuild() { return hudFirst.debugReadings; },
+    /** DreamWeave perf (HUD prewarm at character select) - state and counts. */
+    get hudPrewarm() { return hudPrewarm.readings; },
     /** PERF.p1-warm-timeline - first uploads by the world's own draw (debug pages only). */
     firstDrawUploads,
     /** PERF.p1-warm-timeline - how much world there is, read on demand (one scene walk per read, never per frame). */

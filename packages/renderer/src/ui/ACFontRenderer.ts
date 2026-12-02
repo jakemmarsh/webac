@@ -292,6 +292,28 @@ export class ACFontRenderer {
   }
 
   /**
+   * DreamWeave perf (dreamweave/perf/HudPrewarm.ts): build the pre-tinted sheets a later
+   * renderToCanvas(.., color, outlineColor) would build, without drawing anything. A colour already cached is
+   * left alone, and a cache already holding `limit` sheets is never grown (so a warm-up cannot push the
+   * colours real labels use out of the LRU). Returns how many sheets it built.
+   */
+  prewarmTint(color: string, outlineColor: string | undefined, limit: number): number {
+    if (!this.isReady || !this.spritesheetCanvas) return 0;
+    let built = 0;
+    const warm = (cache: Map<string, HTMLCanvasElement>, sheet: HTMLCanvasElement, c: string): void => {
+      if (cache.has(c) || cache.size >= Math.min(limit, TINT_CACHE_MAX)) return;
+      this.tinted(cache, sheet, c);
+      if (cache.has(c)) built++;
+    };
+    if (outlineColor) {
+      if (this.backgroundCanvas) warm(this.tintedBackgrounds, this.backgroundCanvas, outlineColor);
+      else warm(this.tintedSheets, this.spritesheetCanvas, outlineColor);
+    }
+    if (this.spritesheetCanvas) warm(this.tintedSheets, this.spritesheetCanvas, color);
+    return built;
+  }
+
+  /**
    * Whether the spritesheet is loaded and rendering is possible. A sheet that
    * came back blank or lost its context is rebuilt here (rate-limited), so a
    * label painted after the heal draws with the font again.
