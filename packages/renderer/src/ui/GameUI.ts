@@ -8814,6 +8814,9 @@ export class GameUI {
     const { min, max } = threeBoxToAc(box);
     const camera = buildCreatureModeCamera(examineCameraPosition(min, max, w, h), w, h, CREATURE_MODE_FOV_DEGREES, 200);
     renderSceneToCanvas(renderer, scene, camera, canvas);
+    // PERF.paperdoll-equip-relink - the copies' programs (the CreatureMode rig's keys) go with them below unless
+    // held: every examine redraw would relink them, as the paperdoll did (renderPaperdollToElement).
+    this.uiHost?.retainPrograms?.();
     for (const m of copies) m.dispose();
   }
 
@@ -15206,6 +15209,10 @@ export class GameUI {
     renderer.setRenderTarget(renderTarget);
     renderer.clear();
     renderer.render(scene, camera);
+    // PERF.paperdoll-equip-relink - the doll's copies are disposed below, and its programs with them (no world
+    // material shares the CreatureMode rig's keys), so every redraw relinked them: 3 links and 12-19 ms per
+    // draw, about two draws per equip / unequip with the inventory open (RTX 4080, 2026-12-01). Keep them.
+    this.uiHost?.retainPrograms?.();
     renderer.setRenderTarget(currentTarget);
     renderer.setClearAlpha(currentClear);
 

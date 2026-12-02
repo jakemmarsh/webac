@@ -22295,6 +22295,8 @@ async function main() {
     landscapeDetailAvailable: () => detailTexturing.landscapeAvailable,
     setTexturePrefs,
     setLandscapeDrawDistance,
+    // PERF.paperdoll-equip-relink - the paperdoll's offscreen draw keeps its programs (UIHost.retainPrograms).
+    retainPrograms: () => { sceneManager.programRetention.retainNew(); },
   });
 
   // Expose for debugging
