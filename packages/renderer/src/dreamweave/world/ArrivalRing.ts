@@ -35,10 +35,12 @@
  * new arrival (`begin`) re-arms it - and the predicate reads nothing else
  * (no queue length, no server objects, no warm-up state), so it cannot refill.
  *
- * DEFAULT OFF in this release (ARRIVAL_SLICE_DREAMWEAVE_DEFAULT). With the
- * switch off, or in the upstream edition without `?arrivalslice=1`, `arrive`
- * calls loadAround exactly as before, the policy is undefined and the hold
- * is always false.
+ * ON BY DEFAULT in the DreamWeave edition (ARRIVAL_SLICE_DREAMWEAVE_DEFAULT,
+ * flipped 2026-12-01 after GPU run 3: 4x frozen arrival frame -32%, no
+ * deadline flush, full ring shown at state 5). `?arrivalslice=0` turns it off
+ * on every build. With the switch off, or in the upstream edition without
+ * `?arrivalslice=1`, `arrive` calls loadAround exactly as before, the policy
+ * is undefined and the hold is always false.
  */
 import { HUGE_QUANTUM, RUN_ANIM_SPEED, getClientRunRate } from '@ac/shared';
 import { isDreamWeave } from '../edition.js';
@@ -94,8 +96,8 @@ export const ARRIVAL_DEADLINE_MS = 4500;
  * throttle) + ARRIVAL_DEADLINE_MS, so it only acts when the hook is missing.
  */
 export const ARRIVAL_SAFETY_CAP_MS = 15000;
-/** The DreamWeave edition's default. One constant flips it after measurement. */
-export const ARRIVAL_SLICE_DREAMWEAVE_DEFAULT = false;
+/** The DreamWeave edition's default: on (GPU run 3, 2026-12-01). `?arrivalslice=0` is the kill switch. */
+export const ARRIVAL_SLICE_DREAMWEAVE_DEFAULT = true;
 
 /** The streamer surface ArrivalRing uses (LandblockObjectStreamer; tests pass fakes). */
 export interface ArrivalRingStreamer {

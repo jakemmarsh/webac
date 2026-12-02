@@ -1,6 +1,6 @@
 /**
  * DreamWeave perf (arrival world-load split, PR 3): the scheduler's optional
- * arrival policy and dreamweave/world/ArrivalRing (default off).
+ * arrival policy and dreamweave/world/ArrivalRing (on by default in DreamWeave).
  *
  * (a) With no policy the scheduler runs the same steps in the same order as
  *     origin/main's (golden captured from origin/main's LandblockLoadScheduler
@@ -564,21 +564,25 @@ describe('(l) the deadline is anchored at CONTINUE\'s start', () => {
 });
 
 describe('(h) the switch', () => {
-  it('arrivalSliceOn: =0 off everywhere; =1 on only where URL overrides are honoured; DreamWeave default off', () => {
-    expect(ARRIVAL_SLICE_DREAMWEAVE_DEFAULT).toBe(false);
+  it('arrivalSliceOn: =0 off everywhere; =1 on only where URL overrides are honoured; DreamWeave default on', () => {
+    expect(ARRIVAL_SLICE_DREAMWEAVE_DEFAULT).toBe(true);
     const on = (search: string, dreamWeave: boolean, urlOverrides: boolean, dreamWeaveDefault?: boolean) =>
       arrivalSliceOn({ search, dreamWeave, urlOverrides, ...(dreamWeaveDefault === undefined ? {} : { dreamWeaveDefault }) });
-    expect(on('', true, false)).toBe(false);
+    expect(on('', true, false)).toBe(true);
     expect(on('', false, true)).toBe(false);
     expect(on('?arrivalslice=1', false, true)).toBe(true);
     expect(on('?arrivalslice=TRUE', false, true)).toBe(true);
     expect(on('?arrivalslice=1', false, false)).toBe(false);
-    expect(on('?arrivalslice=1', true, false)).toBe(false);
+    expect(on('?arrivalslice=1', true, false)).toBe(true);
     expect(on('?arrivalslice=1', true, true)).toBe(true);
-    // The later flip: default on in DreamWeave, and =0 still turns it off on every build.
+    // The explicit default: off keeps working when a build pins it, and =0 turns it off on every build.
+    expect(on('', true, false, false)).toBe(false);
     expect(on('', true, false, true)).toBe(true);
     expect(on('', false, false, true)).toBe(false);
+    // A deployed build (no URL overrides) can still turn it off.
+    expect(on('?arrivalslice=0', true, false)).toBe(false);
     for (const v of ['0', 'false', 'OFF', 'no']) {
+      expect(on(`?arrivalslice=${v}`, true, false)).toBe(false);
       expect(on(`?arrivalslice=${v}`, true, true, true)).toBe(false);
       expect(on(`?arrivalslice=${v}`, false, true)).toBe(false);
     }
