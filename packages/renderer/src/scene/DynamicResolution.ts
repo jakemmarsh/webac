@@ -163,6 +163,8 @@ export class DynamicResolution {
   private readonly restoreHook: (() => boolean) | undefined;
   /** The median before the last shed. */
   private pendingShed: { median: number } | null = null;
+  /** The median of the most recent evaluated window (read-only state for the slow-machine check). */
+  private _lastWindowMedianMs: number | null = null;
   private shedNoGainUntil = -Infinity;
 
   private readonly samples = new Float32Array(MAX_SAMPLES);
@@ -209,6 +211,10 @@ export class DynamicResolution {
 
   get ratio(): number { return this._ratio; }
   get distanceSteps(): number { return this._distanceSteps; }
+  /** The ratio is at its lower bound: pixels have nothing left to give. */
+  get atRatioFloor(): boolean { return this._ratio <= this._min; }
+  /** The median of the most recent evaluated window, or null before the first. */
+  get lastWindowMedianMs(): number | null { return this._lastWindowMedianMs; }
   /** ratio / max: 1 = full resolution. */
   get scale(): number { return this._max > 0 ? this._ratio / this._max : 1; }
 
@@ -266,6 +272,7 @@ export class DynamicResolution {
 
   private evaluate(now: number): void {
     const med = this.median();
+    this._lastWindowMedianMs = med;
     const work = this.workKnown && this.count > 0 ? this.median(this.works) : null;
     this.resetWindow();
     // The CPU work explains the frame to within one refresh: the pixel count is not what sets it.

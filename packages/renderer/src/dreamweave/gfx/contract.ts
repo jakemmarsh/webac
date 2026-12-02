@@ -68,8 +68,11 @@ export interface GfxController {
   get(): GfxState;
   /** Called after every change of chosen, active or effects. Returns an unsubscribe function. */
   subscribe(fn: (s: GfxState) => void): () => void;
-  /** Player choice. Persists unless `persist: false` (tools and tests). */
-  setPreset(p: GfxPreset, opts?: { persist?: boolean }): void;
+  /**
+   * Player choice. Persists unless `persist: false` (tools and tests). `clearOverrides` also drops every per-effect
+   * override (live and, when persisting, stored), so the effects are exactly the preset's and a shed can lower them.
+   */
+  setPreset(p: GfxPreset, opts?: { persist?: boolean; clearOverrides?: boolean }): void;
   /** Per-effect overrides on top of the chosen preset's defaults. Persists unless `persist: false`. */
   setEffects(patch: Partial<GfxEffects>, opts?: { persist?: boolean }): void;
   /** Frame-time controller: step `active` one preset lower, never below 'low'. Returns false at the floor. */

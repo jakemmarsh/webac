@@ -19,7 +19,7 @@ export type TipId =
 /** Where a card points. `none` is the game view itself: the card sits centred in its lower third, with no pointer. */
 export type AnchorKey =
   | 'none' | 'chat' | 'radar' | 'vitals' | 'inventoryButton' | 'combatButton'
-  | 'spellbookButton' | 'spellbookPanel' | 'characterButton' | 'vendorWindow';
+  | 'spellbookButton' | 'spellbookPanel' | 'characterButton' | 'vendorWindow' | 'gfxTiers';
 
 /**
  * The CSS selector of each anchor, all checked against GameUI.ts / LayoutRenderer.ts:
@@ -37,6 +37,8 @@ export const ANCHOR_SELECTORS: Readonly<Record<Exclude<AnchorKey, 'none'>, strin
   spellbookPanel: '[data-panel="0x21000034"]',
   characterButton: '#tb-char',
   vendorWindow: '[data-dock-panel="vendor"]',
+  /** The Options Config page's graphics tier buttons (gfx/tierButtons.ts); only the slow-machine notice points here. */
+  gfxTiers: '[data-dw-gfx-tiers]',
 };
 
 export type TipTrigger =

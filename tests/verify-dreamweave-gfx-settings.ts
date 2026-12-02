@@ -1,12 +1,10 @@
 /**
- * DreamWeave Enhanced Graphics: the settings store (GfxController) and the Options row model.
- * No dats, no GameUI: the store takes an injected storage and software flag, and the row builder takes a fake host.
+ * DreamWeave Enhanced Graphics: the settings store (GfxController).
+ * No dats, no GameUI: the store takes an injected storage and software flag.
  */
 import { describe, expect, it } from 'vitest';
 import { GFX_PRESET_ORDER, NO_EFFECTS, type GfxEffects, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
-import { createGfxSettings, GFX_SOFTWARE_REASON, GFX_STORAGE_KEY, gfxUiEnabled, presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
-import { addGfxOptionsRow, gfxRowModel, type GfxRowHost } from '../packages/renderer/src/dreamweave/gfx/gfxOptionsRow.js';
-import { loadDomWindow } from './_harness/dom.js';
+import { createGfxSettings, GFX_STORAGE_KEY, gfxUiEnabled, presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 
 const GFX_URL = 'https://dw.example/play?gfx';
 
@@ -258,63 +256,6 @@ describe('subscribe', () => {
 describe('gfxUiEnabled (gate lifted)', () => {
   it('is open for every page', () => {
     for (const u of ['https://dw.example/play?gfx', 'https://dw.example/play', null, undefined, '']) expect(gfxUiEnabled(u)).toBe(true);
-  });
-});
-
-describe('Options row', () => {
-  const URL_ON = 'https://dw.example/play?gfx';
-  it('shows without the URL parameter now the gate is lifted', () => {
-    const c = createGfxSettings({ storage: new MemStorage() });
-    expect(gfxRowModel(c, { url: 'https://dw.example/play', software: false })!.label).toBe('Enhanced Graphics');
-  });
-  it('shows the chosen preset and writes only through the controller', () => {
-    const c = createGfxSettings({ storage: new MemStorage() });
-    const m = gfxRowModel(c, { url: URL_ON, software: false })!;
-    expect(m.label).toBe('Enhanced Graphics');
-    expect(m.current).toBe('Classic');
-    expect(m.options).toEqual(['Classic', 'Low', 'Medium', 'High']);
-    m.select('Medium');
-    expect(c.get().chosen).toBe('medium');
-    m.select('Ultra');
-    expect(c.get().chosen).toBe('medium');
-    expect(gfxRowModel(c, { url: URL_ON, software: false })!.current).toBe('Medium');
-  });
-  it('is disabled with a reason on a software renderer', () => {
-    const c = createGfxSettings({ storage: new MemStorage(), isSoftware: () => true });
-    const m = gfxRowModel(c, { url: URL_ON, software: true })!;
-    expect(m.options).toBeUndefined();
-    expect(m.disabledReason).toBe(GFX_SOFTWARE_REASON);
-    expect(m.current).toBe('Classic');
-  });
-  it('builds into the host: one row, a pick repaints', async () => {
-    const win = await loadDomWindow({ innerWidth: 800, innerHeight: 600 });
-    const doc = win.document as Document;
-    const calls: Array<{ label: string; current: string; options?: string[]; pick?: (v: string) => void }> = [];
-    let repaints = 0;
-    const host: GfxRowHost = {
-      addDropdownRow: (_c, label, current, options, pick) => { calls.push({ label, current, options, pick: pick as (v: string) => void }); },
-      rerender: () => { repaints++; },
-    };
-    const c = createGfxSettings({ storage: new MemStorage() });
-    const box = doc.createElement('div');
-    const scheduled: Array<() => void> = [];
-    const schedule = Object.assign((change: () => void, done?: () => void) => { scheduled.push(() => { change(); done?.(); }); }, { pending: false });
-    expect(addGfxOptionsRow(host, box, c, { url: URL_ON, software: false, schedule })).toBe(true);
-    expect(calls).toHaveLength(1);
-    calls[0].pick!('High');
-    expect(c.get().chosen).toBe('classic'); // waits behind the indicator
-    expect(scheduled).toHaveLength(1);
-    scheduled[0]();
-    expect(c.get().chosen).toBe('high');
-    expect(repaints).toBe(1);
-    calls[0].pick!('High'); // the current preset: nothing scheduled, a plain repaint
-    expect(scheduled).toHaveLength(1);
-    expect(repaints).toBe(2);
-    expect(box.querySelector('.dw-gfx-disabled-reason')).toBeNull();
-    addGfxOptionsRow(host, box, c, { url: URL_ON, software: true });
-    expect(calls[1].options).toBeUndefined();
-    expect(calls[1].pick).toBeUndefined();
-    expect(box.querySelector('.dw-gfx-disabled-reason')!.textContent).toBe(GFX_SOFTWARE_REASON);
   });
 });
 

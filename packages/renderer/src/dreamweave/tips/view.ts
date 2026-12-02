@@ -111,7 +111,7 @@ export interface ViewTimers {
 export interface TipsView {
   /** The anchor's rect, or null when it is not on screen (absent, hidden or zero-sized). `none` is always on screen. */
   anchorRect(anchor: AnchorKey): Rect | null;
-  show(o: { title: string; body: string; anchor: AnchorKey; art?: string }): void;
+  show(o: { title: string; body: string; anchor: AnchorKey; art?: string; hideDisable?: boolean }): void;
   hide(): void;
   isVisible(): boolean;
   destroy(): void;
@@ -195,7 +195,7 @@ export function createTipsView(doc: Document, cb: ViewCallbacks, timers: ViewTim
     if (root) root.hidden = true;
   }
 
-  function show(o: { title: string; body: string; anchor: AnchorKey; art?: string }): void {
+  function show(o: { title: string; body: string; anchor: AnchorKey; art?: string; hideDisable?: boolean }): void {
     hide();
     const r = ensureRoot();
     const title = h(doc, 'h2', 'dwtip-title', o.title);
@@ -222,7 +222,7 @@ export function createTipsView(doc: Document, cb: ViewCallbacks, timers: ViewTim
     // A press on the box that never becomes a change (released elsewhere) would leave focus on an INPUT, which the
     // game's keyboard handler treats as a text field: never keep focus there.
     box.input.addEventListener('focus', () => box.input.blur());
-    const actions = h(doc, 'div', 'dwtip-actions', got, box.label);
+    const actions = o.hideDisable ? h(doc, 'div', 'dwtip-actions', got) : h(doc, 'div', 'dwtip-actions', got, box.label);
     arrow = h(doc, 'div', 'dwtip-arrow');
     card = h(doc, 'div', 'dwtip-card', arrow, title, art, body, actions);
     card.setAttribute('role', 'dialog');

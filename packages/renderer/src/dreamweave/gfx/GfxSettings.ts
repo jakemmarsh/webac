@@ -119,8 +119,12 @@ export function createGfxSettings(deps: GfxSettingsDeps = {}): GfxController {
     },
     setPreset(p, opts) {
       if (pinned() || !GFX_PRESET_ORDER.includes(p)) return;
-      change(() => { chosen = p; active = p; });
-      if (opts?.persist !== false) { savedChosen = p; persist(); }
+      change(() => { chosen = p; active = p; if (opts?.clearOverrides) overrides = {}; });
+      if (opts?.persist !== false) {
+        savedChosen = p;
+        if (opts?.clearOverrides) savedOverrides = {};
+        persist();
+      }
     },
     setEffects(patch, opts) {
       if (pinned()) return;

@@ -9,7 +9,7 @@
  * DAT is loaded, on the boot notice plate (boot/BootNotice.ts): the retail OK
  * dialog's look reproduced in CSS from its DAT values.
  */
-import { classifyGpu } from '../telemetry/WorldReporter.js';
+import { classifyGpu, type GpuClass } from '../telemetry/WorldReporter.js';
 import {
   probeWebGl2, canCreateWebGl2, detectHelpPlatform, webgl2HelpText, pageBlockEvidence,
   type WebGlFailure, type HelpPlatform, type PageBlockWindow,
@@ -44,6 +44,8 @@ export interface CapabilityEnv {
    * adapts instead (scene/RenderScale.ts) and reports it. Absent = false.
    */
   softwareGpu?: boolean;
+  /** The GPU's class from the renderer string ('unknown' without WebGL 2). Absent = unknown. */
+  gpuClass?: GpuClass;
   /** navigator.webdriver (an automated browser). Absent = false. */
   webdriver?: boolean;
   /** `?renderAdapt=` from the page URL, or null. */
@@ -112,6 +114,7 @@ export function probeCapabilities(win: Window & typeof globalThis): CapabilityEn
     deviceMemoryGb: typeof mem === 'number' && mem > 0 ? mem : null,
     finePointer: mq('(pointer: fine)') || mq('(any-pointer: fine)'),
     softwareGpu: webgl2 && classifyGpu(rendererString) === 'software',
+    gpuClass: webgl2 ? classifyGpu(rendererString) : 'unknown',
     webdriver: win.navigator.webdriver === true,
     renderAdapt,
     webgl2Failure: probe.failure,

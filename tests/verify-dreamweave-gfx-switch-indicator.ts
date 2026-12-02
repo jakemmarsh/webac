@@ -7,7 +7,8 @@ import {
   createGfxSwitchScheduler, FRAMES_AFTER_APPLY, FRAMES_BEFORE_APPLY, GFX_SWITCH_INDICATOR_ID, GFX_SWITCH_INDICATOR_TEXT,
 } from '../packages/renderer/src/dreamweave/gfx/gfxSwitchIndicator.js';
 import { createGfxSettings } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
-import { addGfxOptionsRow, type GfxRowHost } from '../packages/renderer/src/dreamweave/gfx/gfxOptionsRow.js';
+import { addTierButtons, type TierButtonsHost } from '../packages/renderer/src/dreamweave/gfx/tierButtons.js';
+import { TIER_ROWS, type TierRowKey } from '../packages/renderer/src/dreamweave/gfx/qualityTiers.js';
 import { loadDomWindow } from './_harness/dom.js';
 
 function fakeFrames() {
@@ -133,22 +134,21 @@ describe('gfx switch indicator', () => {
     expect(n).toBe(11);
   });
 
-  it('wired through the Options row: Classic to High shows the overlay, then the preset lands', async () => {
+  it('wired through the tier buttons: Classic to High shows the overlay, then the preset lands', async () => {
     const doc = await newDoc();
     const f = fakeFrames();
-    const picks: Array<(v: string) => void> = [];
     let repaints = 0;
-    const host: GfxRowHost = {
-      addDropdownRow: (_c, _l, _cur, _o, pick) => { if (pick) picks.push(pick); },
-      rerender: () => { repaints++; },
+    const host: TierButtonsHost = {
+      settings: { ...TIER_ROWS.classic }, visibleRows: new Set(Object.keys(TIER_ROWS.low) as TierRowKey[]),
+      applyRows: (patch) => { Object.assign(host.settings, patch); }, rerender: () => { repaints++; },
     };
     const store = new Map<string, string>();
     const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } } as unknown as Storage;
     const c = createGfxSettings({ storage });
     const box = doc.createElement('div');
     doc.body.appendChild(box);
-    addGfxOptionsRow(host, box, c, { url: null, software: false, schedule: createGfxSwitchScheduler({ doc, raf: f.raf }) });
-    picks[0]('High');
+    const group = addTierButtons(host, box, c, { software: false, schedule: createGfxSwitchScheduler({ doc, raf: f.raf }) });
+    (group.querySelector('button[data-tier="high"]') as HTMLButtonElement).click();
     expect(overlay(doc)).not.toBeNull();
     expect(c.get().chosen).toBe('classic');
     f.frames(FRAMES_BEFORE_APPLY);
@@ -158,18 +158,20 @@ describe('gfx switch indicator', () => {
     expect(overlay(doc)).toBeNull();
   });
 
-  it('through the Options row: High then back to Classic before High lands ends on Classic (last pick wins)', async () => {
+  it('through the tier buttons: High then back to Classic before High lands ends on Classic (last pick wins)', async () => {
     const doc = await newDoc();
     const f = fakeFrames();
-    const picks: Array<(v: string) => void> = [];
-    const host: GfxRowHost = { addDropdownRow: (_c, _l, _cur, _o, pick) => { if (pick) picks.push(pick); }, rerender: () => {} };
+    const host: TierButtonsHost = {
+      settings: { ...TIER_ROWS.classic }, visibleRows: new Set(Object.keys(TIER_ROWS.low) as TierRowKey[]),
+      applyRows: (patch) => { Object.assign(host.settings, patch); }, rerender: () => {},
+    };
     const store = new Map<string, string>();
     const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } } as unknown as Storage;
     const c = createGfxSettings({ storage });
     const box = doc.createElement('div');
-    addGfxOptionsRow(host, box, c, { url: null, software: false, schedule: createGfxSwitchScheduler({ doc, raf: f.raf }) });
-    picks[0]('High');
-    picks[0]('Classic');
+    const group = addTierButtons(host, box, c, { software: false, schedule: createGfxSwitchScheduler({ doc, raf: f.raf }) });
+    (group.querySelector('button[data-tier="high"]') as HTMLButtonElement).click();
+    (group.querySelector('button[data-tier="classic"]') as HTMLButtonElement).click();
     f.frames(FRAMES_BEFORE_APPLY + FRAMES_AFTER_APPLY);
     expect(c.get().chosen).toBe('classic');
     expect(overlay(doc)).toBeNull();

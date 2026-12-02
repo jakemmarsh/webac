@@ -147,7 +147,11 @@ import { installEnhancedGraphics } from './dreamweave/gfx/install.js';
 import { createGfxWorldEnv } from './dreamweave/gfx/env.js';
 import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
-import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe } from './dreamweave/tips/index.js';
+import { readDetectionBlob, runFirstVisitDetection } from './dreamweave/gfx/firstVisit.js';
+import { untouchedValues, visibleTierRows, type DetectProbe } from './dreamweave/gfx/qualityTiers.js';
+import { notify as tipsNotify, notifyLevel as tipsNotifyLevel, setTipsKeyRegistrySource, setTipsTargetModeProbe, showTipsNotice, visibleModal } from './dreamweave/tips/index.js';
+import { createSlowPromptDriver, handOverSlowPrompt, prepareSlowPrompt, type RunSlowPromptDeps, type SlowPromptDriver } from './dreamweave/gfx/slowPrompt.js';
+import { loadTierMeta } from './dreamweave/gfx/tierMeta.js';
 import { agentChatConsoleLine, automationChatHandled, connectScreenOrigin, guardBridgeListener, guardPairingChat, guardStartAgent, guardStartAutoPlay, pluginSurfacesAllowed } from './dreamweave/automationEntry.js';
 import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
@@ -1549,6 +1553,9 @@ async function main() {
   const capReporter = preworldReporter;
   const capErrors = errorReporter;
   let dwSoftwareGpu = false; // DreamWeave Enhanced Graphics: software rendering pins Classic (set by the probe below)
+  let dwSlowPrompt: SlowPromptDriver | null = null; // DreamWeave graphics tiers: the slow-machine prompt and detection chat line (gfx/slowPrompt.ts)
+  let dwGpuClass: DetectProbe['gpuClass'] = 'unknown'; // the probe's GPU class and memory, for first-visit tier detection
+  let dwDeviceMemoryGb: number | null = null;
   await runCapabilityGate({
     probe: () => probeCapabilities(window),
     probed: (env, issues) => {
@@ -1558,6 +1565,8 @@ async function main() {
       setRenderAdaptConfig(renderAdaptFor(env));
       capReporter.capabilityIssues([...issues.map(p => p.id), ...(env.softwareGpu ? ['software_gpu'] : [])]);
       dwSoftwareGpu = env.softwareGpu === true;
+      dwGpuClass = env.gpuClass ?? 'unknown';
+      dwDeviceMemoryGb = env.deviceMemoryGb;
     },
     showing: (env, issues) => {
       console.warn(`[AC] browser capability: ${issues.map(p => `${p.id}${p.hard ? ' (blocking)' : ''}`).join(', ')}`);
@@ -1687,6 +1696,22 @@ async function main() {
   const separateWorld = !!eraDatPlan.sources.worldPortal;
   // Its own world set (published for the era: eraDatSets), else its whole world portal + cell.
   const worldSet = separateWorld ? eraWorldStream?.world ?? null : null;
+  // DreamWeave graphics tiers: a first visit gets the tier its GPU suggests, written before the options are first read.
+  if (isDreamWeave()) {
+    // Best-effort: building the arguments is guarded too, so nothing here can abort main().
+    try {
+      const detectionStorage = (): Storage | null => { try { return window.localStorage; } catch { return null; } };
+      runFirstVisitDetection({
+        storage: detectionStorage,
+        probe: { software: dwSoftwareGpu, gpuClass: dwGpuClass, deviceMemoryGb: dwDeviceMemoryGb },
+        now: Date.now(),
+        visibleRows: visibleTierRows(eraClientRules(activeEra).world),
+        untouched: untouchedValues(GameUI.OPTIONS_DEFAULTS, GameUI.FRESH_PROFILE_OVERRIDES),
+        readBlob: () => readDetectionBlob(detectionStorage),
+        persistRows: (patch) => GameUI.persistOptionsPatch(patch, pageOptionsEra(), eraClientRules(activeEra).optionDefaults),
+      });
+    } catch { /* detection is optional; the game boots on the saved or default options */ }
+  }
   // Very High, and only where the era's client had the HiFi DAT (not 1999: EraWorldRules.textureDetailMenu).
   const wantsHighRes = eraTextureDetail(eraClientRules(activeEra).world,
     GameUI.readPersistedOptionsSettings(pageOptionsEra()).environmentTextureDetail) === 0;
@@ -6304,6 +6329,8 @@ async function main() {
     // SWEEP1999.commands (HC-11) — the 1999 client prints its version string as the first chat
     // line on entering the world (ClientMode_RunTransition @ 0x4d08a0); end of retail prints none.
     if (eraRules.worldEntryVersionLine) gameUI.addSystemMessage(eraRules.worldEntryVersionLine, chatColorFor(ChatMessageType.Broadcast), ChatMessageType.Broadcast);
+    // After the 1999 version line, which must stay the first chat line.
+    if (isDreamWeave()) dwSlowPrompt?.onWorldEntered();
     drainHandover.onEnteredWorld();
     worldReporter?.enteredWorld(worldResumePending);
     // A run carries on through the automatic resume of its own character; any other entry is a new login, where
@@ -22448,8 +22475,10 @@ async function main() {
     // PERF.render-adapt — dynamic resolution measures only frames that drew the world in a visible tab;
     // the frame's CPU work tells it when the CPU, not the pixel count, sets the frame (PERF.render-adapt-cpu-bound).
     if (draw) {
-      sceneManager.dynamicResolution?.frame(now, gameStarted && !gameUI.portalSpaceCovering
-        && !gameUI.worldHiddenByPortalSpace && document.visibilityState === 'visible', frameWorkMs);
+      const worldDrawn = gameStarted && !gameUI.portalSpaceCovering
+        && !gameUI.worldHiddenByPortalSpace && document.visibilityState === 'visible';
+      sceneManager.dynamicResolution?.frame(now, worldDrawn, frameWorkMs);
+      dwSlowPrompt?.frameAt(now, worldDrawn); // after the controller's own frame, so its window median is current
     }
     // SceneTool::UpdateFPSCounter runs after every flip; gmSmartBoxUI::UseTime redraws the meter each frame.
     if (framerateMeter) {
@@ -22609,6 +22638,33 @@ async function main() {
       playerRoot: () => playerModel, equipment: () => playerState.equipment,
     });
     installEnhancedGraphics({ sceneManager, controller: gfx, debugBag: debugBag(), env });
+    // The once-only slow prompt (armed until shown, off on Classic and on a software GPU) and the detection chat line.
+    const tierStorage = (): Storage | null => { try { return localStorage; } catch { return null; } };
+    const forcedPrompt = new URLSearchParams(window.location.search).get('gfxSlowPrompt') === '1';
+    dwSlowPrompt = createSlowPromptDriver({
+      armed: !loadTierMeta(tierStorage).slowPromptShown && gfx.get().chosen !== 'classic' && !dwSoftwareGpu,
+      forced: forcedPrompt,
+      sample: () => ({
+        windowMedianMs: sceneManager.dynamicResolution?.lastWindowMedianMs ?? null,
+        ratioAtFloor: sceneManager.dynamicResolution?.atRatioFloor ?? false,
+        activePreset: gfx.get().active,
+      }),
+      // Not mid-combat, not with a target mode armed, not over a modal dialog: the prompt waits for a clear frame.
+      clear: () => !combatController.isInCombat && worldTargetModeController.current === 'none' && !visibleModal(document),
+      chosen: () => gfx.get().chosen,
+      start: (forced) => {
+        const d: RunSlowPromptDeps = {
+          openConfigPage: (persistTab) => gameUI.showOptionsConfigPage(persistTab),
+          scrollGraphicsIntoView: () => gameUI.scrollGfxTiersIntoView(),
+          setRecommend: (t) => gameUI.setGfxRecommend(t),
+          showNotice: showTipsNotice, current: gfx.get().chosen, storage: tierStorage, forced,
+        };
+        prepareSlowPrompt(d);
+        return () => handOverSlowPrompt(d);
+      },
+      postChat: (text) => gameUI.addSystemMessage(text),
+      storage: tierStorage,
+    });
   }
 
   // VISUAL.72 — restore the persisted Field of View to the main camera on load.
