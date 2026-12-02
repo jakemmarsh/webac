@@ -826,6 +826,20 @@ function trackPatched(m: THREE.Material): void {
   patchedRefs.add(ref);
   patchedGone.register(m, ref);
 }
+/**
+ * three.js reuses a cached program WITHOUT its uniform object (it keeps the last fresh compile's), so after an
+ * extension round trip the extension's program would lack its uniforms (2026-12-01: High -> Classic -> High left
+ * the terrain untextured). Each fresh compile carries the absent uniforms of the material's earlier compiles.
+ * Keyed by the closure's material, so inheritRetailLighting copies share it (they share those uniforms too).
+ */
+const compiledUniforms = new WeakMap<THREE.Material, Record<string, THREE.IUniform>>();
+function carryCompiledUniforms(material: THREE.Material, uniforms: Record<string, THREE.IUniform>): void {
+  const prev = compiledUniforms.get(material);
+  if (prev && prev !== uniforms) {
+    for (const name of Object.keys(prev)) if (!(name in uniforms)) uniforms[name] = prev[name];
+  }
+  compiledUniforms.set(material, uniforms);
+}
 export function setRetailShaderExtension(fn: RetailShaderExtension | null, cacheKey = 'ext'): void {
   const key = fn ? `|dw:${cacheKey}` : '';
   if (fn === retailShaderExtension && key === retailShaderExtensionKey) return;
@@ -885,6 +899,7 @@ export function applyRetailLighting<T extends THREE.Material>(material: T, kind:
       shader.fragmentShader = patchLandscapeDetailFragment(shader.fragmentShader);
     }
     retailShaderExtension?.(shader, kind);
+    if (extensionTracking) carryCompiledUniforms(material, shader.uniforms);
   };
   const cacheKey = `${retailLightingCacheKey(kind)}|${SAMPLER_BIAS_CACHE_KEY}${pointLightCacheKey(points)}`
     + (detail ? `|${DETAIL_CACHE_KEY}:${detail}` : '')
