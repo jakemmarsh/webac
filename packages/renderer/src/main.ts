@@ -2697,6 +2697,8 @@ async function main() {
   // DreamWeave perf (arrival ring, default off) - every arrival's object ring goes through here; off: loadAround as before.
   const arrivalRing = createArrivalRing(landblockObjects);
   const arrivalLoad = (bx: number, by: number, worldX: number, worldZ: number, sealed = false) => arrivalRing.arrive(bx, by, worldX, worldZ, performance.now(), sealed);
+  // ...and every arrival's EndTeleportAnimation: the ring's tunnel deadline counts from CONTINUE's start.
+  const endArrivalTunnel = () => arrivalRing.endArrival(performance.now(), () => gameUI.endPortalSpace());
   // PERF.4 — renderer warm-up: textures, shader programs and a 1×1 sweep
   // behind the portal-space cover (scene/RendererWarmup.ts).
   if (sceneManager.renderer) {
@@ -6260,7 +6262,7 @@ async function main() {
     // retail holds the tunnel ≥ 2 s more, then zooms out of it and back
     // into the world (PortalSpaceModel.ts).
     portalSpaceHideTimer.cancel();
-    gameUI.endPortalSpace();
+    endArrivalTunnel();
 
     // FAITHFUL.519 — No local "Welcome to Asheron's Call!" echo. ACE
     // `WorldManager.cs:267-268` ships the canonical multi-line welcome
@@ -6516,7 +6518,7 @@ async function main() {
 
     // The destination position is applied: EndTeleportAnimation (see startGame).
     portalSpaceHideTimer.cancel();
-    gameUI.endPortalSpace();
+    endArrivalTunnel();
   }
 
   /**

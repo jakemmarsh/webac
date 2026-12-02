@@ -14,7 +14,10 @@
  *   3. builds the SYNC SET at once (loadNow): the arrival block plus every
  *      ring block whose rectangle lies within MARGIN_M of the arrival point,
  *      so seedSurfaceArrival / outdoorGroundY see complete collision;
- *   4. arms the tunnel hold until arrival + ARRIVAL_DEADLINE_MS.
+ *   4. arms the tunnel hold. Its deadline is CONTINUE's start (the arrival
+ *      site's endPortalSpace, `continueBegan`) + ARRIVAL_DEADLINE_MS, so the
+ *      rest of startGame / the teleport does not eat the window; until that
+ *      call, and at the latest, it is the arrival + ARRIVAL_SAFETY_CAP_MS.
  *
  * While ring blocks are pending, each pump passes `pumpPolicy`: blocks within
  * MARGIN_M of the player's CURRENT position finish at once (walking is
@@ -82,8 +85,15 @@ export const BODY_ALLOWANCE_M = 2;
 export const MARGIN_M = OVERHANG_ALLOWANCE_M + BODY_ALLOWANCE_M + ONE_FRAME_RUN_M;
 /** Per-pump budget while ring blocks are pending, ms (tuned in the measurement PR). */
 export const ARRIVAL_BUDGET_MS = 40;
-/** The tunnel waits for the ring at most this long after the arrival, ms. */
+/** The tunnel waits for the ring at most this long after CONTINUE begins (continueBegan), ms. */
 export const ARRIVAL_DEADLINE_MS = 4500;
+/**
+ * ...and never longer than this after the arrival itself, ms: a missing
+ * continueBegan call cannot hold the ring's policy (and the tunnel) forever.
+ * Well above an arrival's measured startGame (about 1.5-2 s at a 4x CPU
+ * throttle) + ARRIVAL_DEADLINE_MS, so it only acts when the hook is missing.
+ */
+export const ARRIVAL_SAFETY_CAP_MS = 15000;
 /** The DreamWeave edition's default. One constant flips it after measurement. */
 export const ARRIVAL_SLICE_DREAMWEAVE_DEFAULT = false;
 
@@ -112,8 +122,13 @@ export interface ArrivalReadings {
   flushFired: boolean;
   /** Blocks the flush built (loadNow calls). */
   flushCount: number;
-  /** How long the tunnel hold lasted, ms (null while it holds or with the hold off). */
+  /**
+   * How long the tunnel hold lasted, ms, counted from the ARRIVAL (null while it holds or with the hold off).
+   * The part of it inside CONTINUE is holdMs - continueDelayMs.
+   */
   holdMs: number | null;
+  /** From the arrival to CONTINUE's start (continueBegan), ms (null until then, or with the hold off). */
+  continueDelayMs: number | null;
 }
 
 /** The values of `?arrivalslice=` that turn it off / on (compared lower-cased). */
@@ -191,8 +206,10 @@ export class ArrivalRing {
   private deadline: number | null = null;
   private beganAt = 0;
   private readings: ArrivalReadings = {
-    active: false, ringCount: 0, syncCount: 0, pendingCount: 0, flushFired: false, flushCount: 0, holdMs: null,
+    active: false, ringCount: 0, syncCount: 0, pendingCount: 0, flushFired: false, flushCount: 0, holdMs: null, continueDelayMs: null,
   };
+  /** When CONTINUE began for this arrival (null until continueBegan). */
+  private continueAt: number | null = null;
 
   /** `enabled` is asked at each arrival; createArrivalRing's caches its answer for the page's lifetime (the edition is set after boot). */
   constructor(private readonly streamer: ArrivalRingStreamer, private readonly enabled: () => boolean) {}
@@ -249,11 +266,11 @@ export class ArrivalRing {
       syncCount++;
     }
     this.holding = hold;
-    this.deadline = hold ? now + ARRIVAL_DEADLINE_MS : null;
+    this.deadline = hold ? now + ARRIVAL_SAFETY_CAP_MS : null;
     this.beganAt = now;
     this.readings = {
       active: true, ringCount: this.ring.size, syncCount, pendingCount: this.pending.size,
-      flushFired: false, flushCount: 0, holdMs: null,
+      flushFired: false, flushCount: 0, holdMs: null, continueDelayMs: null,
     };
     this.prune(now);
   }
@@ -282,6 +299,30 @@ export class ArrivalRing {
       eligible: (x, y) => ring.has(keyOf(x, y)),
       budgetMs: ARRIVAL_BUDGET_MS,
     };
+  }
+
+  /**
+   * The arrival site's endPortalSpace (CONTINUE begins): the deadline becomes
+   * `now` + ARRIVAL_DEADLINE_MS, never later than the safety cap. Only the
+   * first call per arrival counts; with no hold (switch off, sealed interior,
+   * ring already shown) it does nothing.
+   */
+  continueBegan(now: number): void {
+    if (!this.holding || this.continueAt !== null) return;
+    this.continueAt = now;
+    this.readings.continueDelayMs = now - this.beganAt;
+    this.deadline = Math.min(this.deadline ?? Infinity, now + ARRIVAL_DEADLINE_MS);
+  }
+
+  /**
+   * main.ts's EndTeleportAnimation at both arrival sites: arm the deadline
+   * (continueBegan) and THEN end the portal space, so the tunnel's first
+   * CONTINUE tick already sees it. `endPortalSpace` runs exactly once, also
+   * with the switch off or no hold.
+   */
+  endArrival(now: number, endPortalSpace: () => void): void {
+    this.continueBegan(now);
+    endPortalSpace();
   }
 
   /** The portal tunnel's hold (GameUI portalTunnelHold): true while ring blocks are pending, never past the deadline. */
@@ -352,6 +393,7 @@ export class ArrivalRing {
     this.pending.clear();
     this.holding = false;
     this.deadline = null;
+    this.continueAt = null;
   }
 }
 

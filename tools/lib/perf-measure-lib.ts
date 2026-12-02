@@ -875,8 +875,10 @@ function arrivalContentRows(prefix: string, at5: ContentSize | null, settled: Co
 /**
  * The `arrival.*` measures: the names of ArrivalRing's debug readings (packages/renderer/src/dreamweave/world/ArrivalRing.ts
  * ArrivalReadings, window.__ac.arrival). Booleans become 1 / 0; null on a build, and on a result file, that has none.
+ * holdMs counts from the arrival call; continueDelayMs is the arrival to CONTINUE's start (state 4), so the hold's
+ * share of CONTINUE is holdMs - continueDelayMs.
  */
-export const ARRIVAL_FIELDS = ['active', 'ringCount', 'syncCount', 'pendingCount', 'flushFired', 'flushCount', 'holdMs'] as const;
+export const ARRIVAL_FIELDS = ['active', 'ringCount', 'syncCount', 'pendingCount', 'flushFired', 'flushCount', 'holdMs', 'continueDelayMs'] as const;
 
 /** state3Ms, tunnelTotalMs (state 3 + state 4), warm.activeAtState5 (1 when the warm-up's phase was not 'idle' at state 5's first frame), arrival.*. */
 function arrivalTunnelMeasures(prefix: string, state3Ms: number | null, state4Ms: number | null, warmPhaseAt5: string | null, arrival: unknown): RunMeasures {

@@ -20,7 +20,7 @@ import { HUGE_QUANTUM, RUN_ANIM_SPEED, getClientRunRate, getPlayerRunRate } from
 import { LandblockLoadScheduler, type LoadPolicy, type LoadViewer } from '../packages/renderer/src/world/LandblockLoadScheduler.js';
 import {
   ArrivalRing, arrivalSliceOn, distanceToBlock, distanceToReach, listedBlocksReaching, type ArrivalRingStreamer,
-  ONE_FRAME_RUN_M, ARRIVAL_BUDGET_MS, ARRIVAL_DEADLINE_MS, ARRIVAL_SLICE_DREAMWEAVE_DEFAULT, MARGIN_M,
+  ONE_FRAME_RUN_M, ARRIVAL_BUDGET_MS, ARRIVAL_DEADLINE_MS, ARRIVAL_SAFETY_CAP_MS, ARRIVAL_SLICE_DREAMWEAVE_DEFAULT, MARGIN_M,
 } from '../packages/renderer/src/dreamweave/world/ArrivalRing.js';
 import { TeleportAnimation, TeleportAnimState } from '../packages/renderer/src/effects/PortalSpaceModel.js';
 import { boxOverhang, diskOverhang, heightVerdict, bspZRange, reachCeil } from '../tools/probe-block-overhang.js';
@@ -229,6 +229,8 @@ describe('(c) ArrivalRing.begin', () => {
     expect(new Set(st.loadNowCalls)).toEqual(new Set(want));
     expect(st.loadNowCalls.length).toBe(9);
     expect(ring.debugReadings).toMatchObject({ syncCount: 9, ringCount: 9, pendingCount: 0, holdMs: null }); // no hold was armed at all
+    ring.endArrival(5, () => {}); // main.ts's endArrivalTunnel: nothing to anchor
+    expect(ring.debugReadings).toMatchObject({ holdMs: null, continueDelayMs: null });
     expect(ring.holdTunnel(1)).toBe(false);
     expect(ring.pumpPolicy(bx * 192 + 96, by * 192 + 96)).toBeUndefined();
     // Even when a block did not come up shown (its files still streaming): nothing is held for it.
@@ -334,10 +336,11 @@ describe('(d) the tunnel hold waits for the ring', () => {
 });
 
 describe('(e) the deadline', () => {
-  it('builds each remaining block with ONE loadNow at arrival + 4500 ms, and the hold ends', () => {
+  it('builds each remaining block with ONE loadNow at CONTINUE + 4500 ms, and the hold ends', () => {
     const st = fakeStreamer();
     const ring = new ArrivalRing(st, () => true);
     ring.arrive(B, B, NEAR_X, NEAR_Z, 1000);
+    ring.continueBegan(1000);
     st.show(B + 1, B + 1);
     st.loadNowCalls.length = 0;
     expect(ring.holdTunnel(1000 + ARRIVAL_DEADLINE_MS - 1)).toBe(true);
@@ -356,6 +359,7 @@ describe('(e) the deadline', () => {
     const st = fakeStreamer();
     const ring = new ArrivalRing(st, () => true);
     ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+    ring.continueBegan(0);
     st.loadNowCalls.length = 0;
     ring.tick(ARRIVAL_DEADLINE_MS - 1);
     expect(st.loadNowCalls).toEqual([]);
@@ -368,8 +372,10 @@ describe('(e) the deadline', () => {
     const st = fakeStreamer();
     const ring = new ArrivalRing(st, () => true);
     ring.arrive(B, B, NEAR_X, NEAR_Z, 0, true);
+    ring.continueBegan(0); // the teleport's endArrivalTunnel: nothing to anchor
     expect(st.loadNowCalls.length).toBe(4);
     expect(ring.holdTunnel(1)).toBe(false);
+    expect(ring.debugReadings.continueDelayMs).toBeNull();
     st.loadNowCalls.length = 0;
     ring.tick(ARRIVAL_DEADLINE_MS * 10);
     expect(st.loadNowCalls).toEqual([]);
@@ -408,7 +414,7 @@ describe('(f) the set never grows', () => {
 
 describe('(g) TeleportAnimation driven by the hold', () => {
   /** CONTINUE length (s) for an arrival whose ring never finishes on its own; each flushed loadNow costs `costMs`. */
-  function continueLength(costMs: number): { continueS: number; flushS: number } {
+  function continueLength(costMs: number, startGameMs = 0): { continueS: number; flushS: number; flushAfterEndS: number | null } {
     const clock = { t: 0 };
     const st = fakeStreamer({ loadNowCostMs: costMs, clock });
     const ring = new ArrivalRing(st, () => true);
@@ -417,17 +423,21 @@ describe('(g) TeleportAnimation driven by the hold', () => {
     clock.t = 500;
     // The arrival's own sync builds are not part of CONTINUE (they run before end()).
     ring.arrive(B, B, NEAR_X, NEAR_Z, clock.t);
+    clock.t += startGameMs; // the rest of startGame / the teleport, before EndTeleportAnimation
     const endAt = clock.t / 1000;
     anim.end(endAt);
+    ring.continueBegan(clock.t); // main.ts endArrivalTunnel: the same moment
     let flushS = 0;
+    let flushAfterEndS: number | null = null;
     for (let i = 0; i < 2000; i++) {
       clock.t += 16;
       const before = clock.t;
       const hold = ring.holdTunnel(clock.t);
+      if (flushAfterEndS === null && ring.debugReadings.flushFired) flushAfterEndS = before / 1000 - endAt;
       flushS += (clock.t - before) / 1000;
       // animFrame 0: the 1.1-1.3 s animation window never opens, so only the caps release CONTINUE.
       anim.update(clock.t / 1000, 0, hold);
-      if (anim.state === TeleportAnimState.TunnelFadeOut) return { continueS: clock.t / 1000 - endAt, flushS };
+      if (anim.state === TeleportAnimState.TunnelFadeOut) return { continueS: clock.t / 1000 - endAt, flushS, flushAfterEndS };
     }
     throw new Error('CONTINUE never released');
   }
@@ -442,6 +452,114 @@ describe('(g) TeleportAnimation driven by the hold', () => {
     expect(flushS).toBeCloseTo(2, 5);
     expect(continueS).toBeLessThanOrEqual(Math.max(5, ARRIVAL_DEADLINE_MS / 1000 + flushS) + 0.016 + 1e-9);
     expect(continueS).toBeGreaterThan(5);
+  });
+
+  it('a 2 s startGame before end(): the flush waits for CONTINUE + 4.5 s, and CONTINUE still ends at 5 s', () => {
+    const { continueS, flushAfterEndS } = continueLength(0, 2000);
+    expect(flushAfterEndS).not.toBeNull();
+    expect(flushAfterEndS!).toBeGreaterThanOrEqual(ARRIVAL_DEADLINE_MS / 1000 - 1e-9);
+    expect(flushAfterEndS!).toBeLessThan(ARRIVAL_DEADLINE_MS / 1000 + 0.016 + 1e-9);
+    expect(continueS).toBeLessThanOrEqual(5 + 0.016 + 1e-9);
+  });
+});
+
+describe('(l) the deadline is anchored at CONTINUE\'s start', () => {
+  it('the hold lasts until end + 4500, not arrival + 4500', () => {
+    const st = fakeStreamer();
+    const ring = new ArrivalRing(st, () => true);
+    ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+    ring.continueBegan(2000);
+    st.loadNowCalls.length = 0;
+    expect(ring.holdTunnel(ARRIVAL_DEADLINE_MS + 100)).toBe(true); // past arrival + 4500
+    ring.tick(ARRIVAL_DEADLINE_MS + 100);
+    expect(st.loadNowCalls).toEqual([]);
+    expect(ring.holdTunnel(2000 + ARRIVAL_DEADLINE_MS - 1)).toBe(true);
+    expect(ring.holdTunnel(2000 + ARRIVAL_DEADLINE_MS)).toBe(false);
+    expect(st.loadNowCalls.length).toBe(5);
+    expect(ring.debugReadings).toMatchObject({ continueDelayMs: 2000, holdMs: 2000 + ARRIVAL_DEADLINE_MS, flushFired: true });
+  });
+
+  it('the safety cap fires when end is never called (hold and tick)', () => {
+    for (const via of ['hold', 'tick'] as const) {
+      const st = fakeStreamer();
+      const ring = new ArrivalRing(st, () => true);
+      ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+      st.loadNowCalls.length = 0;
+      expect(ring.holdTunnel(ARRIVAL_SAFETY_CAP_MS - 1)).toBe(true);
+      if (via === 'hold') expect(ring.holdTunnel(ARRIVAL_SAFETY_CAP_MS)).toBe(false);
+      else ring.tick(ARRIVAL_SAFETY_CAP_MS);
+      expect(st.loadNowCalls.length).toBe(5);
+      expect(ring.holdTunnel(ARRIVAL_SAFETY_CAP_MS + 1)).toBe(false);
+      expect(ring.pumpPolicy(NEAR_X, NEAR_Z)).toBeUndefined();
+    }
+    expect(ARRIVAL_SAFETY_CAP_MS).toBe(15000);
+  });
+
+  it('a very late end cannot push the deadline past the cap', () => {
+    const st = fakeStreamer();
+    const ring = new ArrivalRing(st, () => true);
+    ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+    ring.continueBegan(12000);
+    expect(ring.holdTunnel(ARRIVAL_SAFETY_CAP_MS - 1)).toBe(true);
+    expect(ring.holdTunnel(ARRIVAL_SAFETY_CAP_MS)).toBe(false);
+  });
+
+  it('only the first end per arrival counts (a stray later one cannot extend the hold)', () => {
+    const st = fakeStreamer();
+    const ring = new ArrivalRing(st, () => true);
+    ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+    ring.continueBegan(1000);
+    ring.continueBegan(3000);
+    expect(ring.debugReadings.continueDelayMs).toBe(1000);
+    expect(ring.holdTunnel(1000 + ARRIVAL_DEADLINE_MS)).toBe(false);
+  });
+
+  it('a second arrival resets the anchor', () => {
+    const st = fakeStreamer();
+    const ring = new ArrivalRing(st, () => true);
+    ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+    ring.continueBegan(1000); // first arrival's deadline: 5500
+    ring.arrive(B + 5, B, (B + 5) * 192 + MARGIN_M / 2, B * 192 + MARGIN_M / 2, 3000);
+    st.loadNowCalls.length = 0;
+    expect(ring.holdTunnel(1000 + ARRIVAL_DEADLINE_MS + 100)).toBe(true); // not the first arrival's deadline
+    expect(ring.debugReadings.continueDelayMs).toBeNull();
+    ring.continueBegan(4000); // second arrival's end: deadline 8500
+    expect(ring.holdTunnel(4000 + ARRIVAL_DEADLINE_MS - 1)).toBe(true);
+    expect(ring.holdTunnel(4000 + ARRIVAL_DEADLINE_MS)).toBe(false);
+    expect(ring.debugReadings.continueDelayMs).toBe(1000);
+  });
+
+  it('endArrival (main.ts endArrivalTunnel) arms the deadline BEFORE ending the portal space, and ends it exactly once', () => {
+    const st = fakeStreamer();
+    const ring = new ArrivalRing(st, () => true);
+    ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+    const seen: Array<number | null> = [];
+    ring.endArrival(2000, () => { seen.push(ring.debugReadings.continueDelayMs); });
+    expect(seen).toEqual([2000]); // called once, with the anchor already set
+    st.loadNowCalls.length = 0;
+    expect(ring.holdTunnel(2000 + ARRIVAL_DEADLINE_MS - 1)).toBe(true);
+    expect(ring.holdTunnel(2000 + ARRIVAL_DEADLINE_MS)).toBe(false); // end + 4500, not the 15 s cap
+    expect(st.loadNowCalls.length).toBe(5);
+  });
+
+  it('endArrival with the switch off (and on a sealed arrival) still ends the portal space once', () => {
+    for (const [enabled, sealed] of [[false, false], [true, true]] as const) {
+      const ring = new ArrivalRing(fakeStreamer(), () => enabled);
+      ring.arrive(B, B, NEAR_X, NEAR_Z, 0, sealed);
+      let calls = 0;
+      ring.endArrival(10, () => { calls++; });
+      expect(calls).toBe(1);
+      expect(ring.holdTunnel(11)).toBe(false);
+    }
+  });
+
+  it('switch off: continueBegan does nothing and the hold stays false', () => {
+    const st = fakeStreamer();
+    const ring = new ArrivalRing(st, () => false);
+    ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+    ring.continueBegan(0);
+    expect(ring.holdTunnel(1)).toBe(false);
+    expect(st.calls).toEqual([`loadAround ${B},${B}`]);
   });
 });
 
@@ -547,6 +665,7 @@ describe('(j) a throwing loadNow never wedges the tunnel', () => {
       const st = fakeStreamer({ throwOn: new Set([bad]) });
       const ring = new ArrivalRing(st, () => true);
       ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+      ring.continueBegan(0);
       st.loadNowCalls.length = 0;
       let hold: boolean | undefined;
       expect(() => { hold = ring.holdTunnel(ARRIVAL_DEADLINE_MS); }).not.toThrow();
@@ -567,6 +686,7 @@ describe('(j) a throwing loadNow never wedges the tunnel', () => {
       const st = fakeStreamer({ throwOn: new Set([`${B + 1},${B + 1}`]) });
       const ring = new ArrivalRing(st, () => true);
       ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+      ring.continueBegan(0);
       st.loadNowCalls.length = 0;
       expect(() => ring.tick(ARRIVAL_DEADLINE_MS)).not.toThrow();
       expect(st.loadNowCalls.length).toBe(5);
@@ -584,6 +704,7 @@ describe('(j) a throwing loadNow never wedges the tunnel', () => {
       const st = fakeStreamer({ throwOn });
       const ring = new ArrivalRing(st, () => true);
       ring.arrive(B, B, NEAR_X, NEAR_Z, 0); // deadline 4500, hold active
+      ring.continueBegan(0);
       expect(ring.holdTunnel(1)).toBe(true);
       throwOn.add(`${B2},${B2}`);
       try { ring.arrive(B2, B2, B2 * 192 + 20, B2 * 192 + 20, 3000); } catch { /* either outcome below is acceptable */ }

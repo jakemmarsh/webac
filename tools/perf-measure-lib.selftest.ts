@@ -600,9 +600,11 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
   const m = loginHitchMeasures(arr({ s3: 800, s4ms: 4400 }));
   eq('loginHitchMeasures: state5 and settled content rows', [m['content.shownBlocks@state5'], m['content.shownModels@state5'], m['content.serverObjects@state5'], m['content.serverObjects@settled'], m['content.sceneObjects@settled'], m['content.shownModels@settled']], [9, 300, 5, 120, 3100, 300]);
   eq('loginHitchMeasures: state3Ms, tunnelTotalMs (state 3 + state 4), warm.activeAtState5', [m.state3Ms, m.state4Ms, m.tunnelTotalMs, m['warm.activeAtState5'], loginHitchMeasures(arr({ phase: 'slicing' }))['warm.activeAtState5']], [800, 4400, 5200, 0, 1]);
-  eq('loginHitchMeasures: arrival.* are null when the file has none', [m['arrival.holdMs'], m['arrival.flushFired'], m['arrival.syncCount'], m['arrival.ringCount']], [null, null, null, null]);
-  const rd = { active: true, ringCount: 9, syncCount: 2, pendingCount: 0, flushFired: true, flushCount: 3, holdMs: 4510 };
+  eq('loginHitchMeasures: arrival.* are null when the file has none', [m['arrival.holdMs'], m['arrival.flushFired'], m['arrival.syncCount'], m['arrival.ringCount'], m['arrival.continueDelayMs']], [null, null, null, null, null]);
+  const rd = { active: true, ringCount: 9, syncCount: 2, pendingCount: 0, flushFired: true, flushCount: 3, holdMs: 4510, continueDelayMs: 1800 };
   const mr = loginHitchMeasures(arr({ arrival: rd }));
+  eq('loginHitchMeasures: arrival.continueDelayMs is read, and CONTINUE\'s hold is holdMs - continueDelayMs', [mr['arrival.continueDelayMs'], (mr['arrival.holdMs'] as number) - (mr['arrival.continueDelayMs'] as number)], [1800, 2710]);
+  eq('loginHitchMeasures: an arrival from a build before continueDelayMs gives null for it', loginHitchMeasures(arr({ arrival: { ...rd, continueDelayMs: undefined } }))['arrival.continueDelayMs'], null);
   eq('loginHitchMeasures: an arrival object (the controller\'s own names) yields arrival.flushFired = 1 and arrival.syncCount = N', [mr['arrival.flushFired'], mr['arrival.syncCount'], mr['arrival.active'], mr['arrival.ringCount'], mr['arrival.pendingCount'], mr['arrival.flushCount'], mr['arrival.holdMs']], [1, 2, 1, 9, 0, 3, 4510]);
   eq('loginHitchMeasures: flushFired false -> 0 (not null)', loginHitchMeasures(arr({ arrival: { ...rd, flushFired: false } }))['arrival.flushFired'], 0);
   const fromSample = loginHitchMeasures({ ...arr({}), contentSize: { ...arr({}).contentSize, atState5: { ...arr({}).contentSize.atState5, arrival: rd } } });

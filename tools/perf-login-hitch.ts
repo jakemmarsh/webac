@@ -233,7 +233,8 @@ const out = {
   warmTimeline,
   warmTimelineRing: warmDump ? { committed: warmDump.committed, capacity: warmDump.capacity, faults: warmDump.faults, dropped: timelineDropped(warmDump) } : null,
   firstDrawUploads,
-  // The arrival controller's readings (window.__ac.arrival: active, ringCount, syncCount, pendingCount, flushFired, flushCount, holdMs) as read
+  // The arrival controller's readings (window.__ac.arrival: active, ringCount, syncCount, pendingCount, flushFired, flushCount, holdMs,
+  // continueDelayMs; holdMs counts from the arrival call, continueDelayMs to CONTINUE's start, so CONTINUE's hold is their difference) as read
   // at the FIRST frame of state 5. That is the snapshot the arrival.* measures use. When a tunnel hold was armed, the hold (state 4) has ended
   // by then: holdMs is set, the deadline flush has run or not, and pendingCount is final. That is NOT true of every arrival: a sealed-interior
   // arrival (begin(..., hold=false)) has no hold, so holdMs stays null and ring blocks can still drain after state 5. `arrivalAtSettled` is
