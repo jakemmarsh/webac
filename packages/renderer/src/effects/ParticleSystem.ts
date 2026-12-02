@@ -221,7 +221,8 @@ export function makeParticleMaterial(surf: ParticleSurface, tint: THREE.Color, k
   // (SRCALPHA/INVSRCALPHA), SRCALPHA/ONE when additive.
   const type = surf.type ?? (SurfaceType.Base1Image | SurfaceType.Alpha | (surf.additive ? SurfaceType.Additive : 0));
   const st = surfaceMaterialState(type, 1 - surf.opacity, surf.map, fades);
-  applySurfaceMaterialState(mat, { ...st, opacity: surf.opacity });
+  // Particles never cast (AC_CULL_NONE); drop the Translucent-only caster tag too.
+  applySurfaceMaterialState(mat, { ...st, opacity: surf.opacity, translucentOnly: false });
   // Instance alpha needs the blended list even for an opaque surface state.
   mat.transparent = true;
   mat.emissive.setScalar(surf.luminosity);

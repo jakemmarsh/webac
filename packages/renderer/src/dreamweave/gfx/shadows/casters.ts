@@ -1,10 +1,12 @@
 /**
  * Enhanced Graphics Phase 4: which meshes cast sun shadows (gfx-wave-c-plan.md 3.1, "Casters").
  *
- * - The rule reads the material only: the retail kind is `object` or `cellobject`, and the surface is opaque or
- *   a clip-map (alpha test with depth write: foliage, fences). Additive, alpha-blended, sky, landscape,
- *   cell-wall and AC_CULL_NONE (particle, portal tunnel) surfaces never cast. A mesh with several materials casts only when every one qualifies (three's
- *   caster renderer draws every group).
+ * - The rule reads the material only: the retail kind is `object` or `cellobject`, and the surface is opaque, a
+ *   clip-map (alpha test with depth write: foliage, fences), or Translucent-only (MaterialFactory
+ *   TRANSLUCENT_SURFACE_KEY: no other blend bit, no cut-out texels), unfaded and at least
+ *   SH_MIN_TRANSLUCENT_CASTER_OPACITY opaque (the lifestone crystal, 0.75), which casts as opaque. Additive,
+ *   alpha-blended, sky, landscape, cell-wall and AC_CULL_NONE (particle, portal tunnel) surfaces never cast. A
+ *   mesh with several materials casts only when every one qualifies (three's caster renderer draws every group).
  * - `flagCaster` is O(1) and runs from `surfaceMeshHooks.prepared` at creation, and from one scene traversal
  *   when shadows are first enabled. It sets `castShadow` (read only by three's shadow renderer), the
  *   material's `shadowSide` (DoubleSide: AC meshes are often open, and a single-sided roof facing the sun must
@@ -12,7 +14,9 @@
  */
 import * as THREE from 'three';
 import { CULL_NONE_DEFINE, retailLightingKindOf } from '../../../models/RetailLighting.js';
-import { SH_FAR_MIN_CASTER_RADIUS_M, SH_MIN_CASTER_RADIUS_M } from './constants.js';
+import { TRANSLUCENT_SURFACE_KEY } from '../../../models/MaterialFactory.js';
+import { isFadedMaterial } from '../../../models/ObjectTranslucency.js';
+import { SH_FAR_MIN_CASTER_RADIUS_M, SH_MIN_CASTER_RADIUS_M, SH_MIN_TRANSLUCENT_CASTER_OPACITY } from './constants.js';
 
 /** Debug switches (`__ac.gfxDebug.set('shadowAlphaCasters', on)`): off draws clip-map casters as solid quads (gfx-ab `fx:shadows-opaque`). */
 export const casterSwitches = { alphaCasters: true };
@@ -31,6 +35,10 @@ export function casterClassOf(m: THREE.Material | null | undefined): CasterClass
   if ((m as THREE.Material & { defines?: Record<string, unknown> }).defines?.[CULL_NONE_DEFINE] !== undefined) return null;
   if (!m.transparent) return 'opaque';
   if (m.alphaTest > 0 && m.depthWrite) return 'clip';
+  // A Translucent-only surface draws its whole shape at one opacity; from SH_MIN_TRANSLUCENT_CASTER_OPACITY up it
+  // casts a full shadow (the shadow map has no partial shadow). Owner ruling 2026-12-01: 25%.
+  if (m.userData?.[TRANSLUCENT_SURFACE_KEY] === true && m.blending === THREE.NormalBlending
+    && m.opacity >= SH_MIN_TRANSLUCENT_CASTER_OPACITY && !isFadedMaterial(m)) return 'opaque';
   return null;
 }
 

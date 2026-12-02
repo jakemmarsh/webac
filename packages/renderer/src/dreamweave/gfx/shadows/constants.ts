@@ -29,6 +29,13 @@ export const SH_FAR_EVERY = 4;
  */
 export const SH_MIN_CASTER_RADIUS_M = 0.5;
 
+/**
+ * A Translucent-only surface (no Alpha / InvAlpha / Additive / clip-map) casts a full shadow when its opacity
+ * (1 - Surface.translucency) is at least this. Owner ruling 2026-12-01: 25% (the lifestone crystal, 0x080011DE,
+ * is 75%). In the end-of-retail portal.dat 174 of the 229 Translucent-only surfaces qualify.
+ */
+export const SH_MIN_TRANSLUCENT_CASTER_OPACITY = 0.25;
+
 /*
  * Character parts (meshes under a creature or the player's root) are exempt from both size cutoffs in the NEAR cascade
  * and never cast in the far one. AC humanoid parts are 0.2-0.25 m each (GPU, 2026-12-01: the player's 63 part meshes

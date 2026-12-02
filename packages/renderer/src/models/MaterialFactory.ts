@@ -153,6 +153,38 @@ export const CLIP_LIST_RENDER_ORDER = -0.5;
 export { CLIP_LIST_KEY };
 /** userData key on a material: its alpha-test ref follows the bound texture (prepareSurfaceMesh). */
 export const AUTO_ALPHA_REF_KEY = 'acAutoAlphaRef';
+/**
+ * userData key on a material: its blend comes only from the surface's Translucent bit (no Alpha / InvAlpha /
+ * Additive / Base1ClipMap, no particle fade) and its texture has no cut-out texels, so it draws a solid shape at
+ * `opacity` = 1 - translucency. Enhanced shadows read it (shadows/casters.ts: such a surface casts at
+ * SH_MIN_TRANSLUCENT_CASTER_OPACITY or more). A part fade (ObjectTranslucency) is checked there, not here.
+ */
+export const TRANSLUCENT_SURFACE_KEY = 'acTranslucentSurface';
+
+/** texture.userData key: the RGBA image has a texel with alpha below 128 (cached by textureHasCutouts). */
+const TEXTURE_CUTOUTS_KEY = 'acHasCutouts';
+
+/**
+ * Whether a texture draws see-through texels: any alpha below 128 in its RGBA image. A Translucent surface
+ * blends with SRCALPHA, so those texels are holes in the colour pass, while three's shadow depth pass (no
+ * alpha test) would draw them solid. An image that is not readable RGBA counts as having cut-outs. Scanned
+ * once per texture, and only for Translucent-only surfaces. The result is cached on the image first scanned
+ * (TextureSamplerPrefs may re-image the texture at another level later): on the EoR dats the portal, highres and
+ * detail-shifted levels tag the same 218 of 229 Translucent-only surfaces (review probe, 2026-12-01).
+ */
+export function textureHasCutouts(texture: THREE.Texture): boolean {
+  const cached = texture.userData?.[TEXTURE_CUTOUTS_KEY];
+  if (typeof cached === 'boolean') return cached;
+  const img = texture.image as { data?: unknown; width?: number; height?: number } | null;
+  let cut = true;
+  if (img && img.data instanceof Uint8Array && img.width && img.height && img.data.length >= img.width * img.height * 4) {
+    cut = false;
+    const d = img.data;
+    for (let i = 3; i < d.length; i += 4) if (d[i] < 128) { cut = true; break; }
+  }
+  if (texture.userData) texture.userData[TEXTURE_CUTOUTS_KEY] = cut;
+  return cut;
+}
 
 /** The three.js material state SetSurface leaves for a surface. */
 export interface SurfaceMaterialState {
@@ -169,6 +201,8 @@ export interface SurfaceMaterialState {
   forceSinglePass: boolean;
   /** The batch is in retail's clip list (CLIP_LIST_RENDER_ORDER). */
   clipList: boolean;
+  /** The blend comes only from the Translucent bit (TRANSLUCENT_SURFACE_KEY). */
+  translucentOnly: boolean;
 }
 
 /**
@@ -203,6 +237,9 @@ export function surfaceMaterialState(
     blending: THREE.NormalBlending,
     forceSinglePass: true,
     clipList: !materialHasAlpha && surfaceDelayList(type) === 'clip',
+    translucentOnly: !materialHasAlpha && (type & SurfaceType.Translucent) !== 0
+      && (type & (SurfaceType.Alpha | SurfaceType.InvAlpha | SurfaceType.Additive | SurfaceType.Base1ClipMap)) === 0
+      && (texture === null || !textureHasCutouts(texture)),
   };
   // curr_alpha: (1 − translucency) × 255 for a Translucent surface (SetSurface :399158).
   if ((type & SurfaceType.Translucent) !== 0) out.opacity = 1 - translucency;
@@ -234,6 +271,8 @@ export function applySurfaceMaterialState(mat: THREE.Material, st: SurfaceMateri
   mat.forceSinglePass = st.forceSinglePass;
   if (st.clipList) mat.userData[CLIP_LIST_KEY] = true;
   if (st.alphaTest > 0) mat.userData[AUTO_ALPHA_REF_KEY] = true;
+  if (st.translucentOnly) mat.userData[TRANSLUCENT_SURFACE_KEY] = true;
+  else delete mat.userData[TRANSLUCENT_SURFACE_KEY];
 }
 
 /**

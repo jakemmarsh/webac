@@ -106,6 +106,12 @@ export function partMeshes(part: THREE.Object3D, out: THREE.Mesh[] = []): THREE.
   return out;
 }
 
+/** Whether `mat` is a faded copy: a part fade has lowered it below its recorded authored opacity. */
+export function isFadedMaterial(mat: THREE.Material): boolean {
+  const a = mat.userData?.[AUTHORED_KEY] as AuthoredAlpha | undefined;
+  return a !== undefined && mat.opacity < a.opacity;
+}
+
 function authoredOf(mat: THREE.Material): AuthoredAlpha {
   let a = mat.userData[AUTHORED_KEY] as AuthoredAlpha | undefined;
   if (!a) {
