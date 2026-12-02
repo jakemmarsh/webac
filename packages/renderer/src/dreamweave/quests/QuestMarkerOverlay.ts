@@ -1,7 +1,7 @@
 /**
  * Quest markers over NPCs (modelled on scene/Nametags.ts NametagOverlay): pooled small 3D glyphs, chosen four
  * times a second (chooseQuestMarkers) and following their objects every frame. Each marker is a root Group at the
- * follow position holding an inner Group (yaw toward the camera, sway, bob, and the mirror) with two meshes: a
+ * follow position (a top-level scene child, so the indoor two-pass draw puts it with its NPC's cell) holding an inner Group (yaw toward the camera, and the mirror) with two meshes: a
  * black BackSide outline shell and the matcap-shaded body. Geometry is shared per glyph kind and materials per
  * status, so a marker costs two draws and no allocations. Matcaps do not read world lights, so the look is the
  * same by day and night.
@@ -29,17 +29,6 @@ export function questMarkerLook(status: QuestStatus): { kind: QuestGlyphKind; cs
 export type QuestMatcapFactory = (css: string) => THREE.Texture | null;
 export const canvasQuestMatcapFactory: QuestMatcapFactory = (css) => matcap(css, QUEST_MARKER_STYLE);
 
-/** Sway (rad) and bob (m) amplitudes at scale 1, and their angular speeds (rad/s). */
-const SWAY_AMP = 0.35, SWAY_RATE = 1.3, BOB_AMP = 0.03, BOB_RATE = 2.0;
-
-/** Reads the OS reduced-motion preference; false where there is no window (tests, workers). */
-export function prefersReducedMotion(): boolean {
-  try {
-    return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  } catch { return false; }
-}
-
 interface Marker {
   root: THREE.Group;
   inner: THREE.Group;
@@ -47,18 +36,18 @@ interface Marker {
   body: THREE.Mesh;
   status: QuestStatus;
   lift: number;
-  phase: number;
 }
 
+/** Name of every marker root (a top-level scene child). */
+export const QUEST_MARKER_NAME = 'quest-marker';
+
 export class QuestMarkerOverlay {
-  readonly group = new THREE.Group();
   private markers = new Map<number, Marker>();
   private pool: Marker[] = [];
   private bodyGeo = new Map<QuestGlyphKind, THREE.BufferGeometry>();
   private outlineGeo = new Map<QuestGlyphKind, THREE.BufferGeometry>();
   private bodyMat = new Map<QuestStatus, THREE.Material>();
   private outlineMat: THREE.MeshBasicMaterial | null = null;
-  private reduced = false;
   private warm: THREE.Object3D | null = null;
   /** Matcap textures drawn since construction (tests: at most one per status). */
   matcapDraws = 0;
@@ -66,10 +55,7 @@ export class QuestMarkerOverlay {
   constructor(
     private readonly scene: THREE.Object3D,
     private readonly matcaps: QuestMatcapFactory = canvasQuestMatcapFactory,
-    private readonly reducedMotion: () => boolean = prefersReducedMotion,
-  ) {
-    this.group.name = 'quest-markers';
-  }
+  ) {}
 
   get count(): number { return this.markers.size; }
   markerOf(guid: number): THREE.Object3D | null { return this.markers.get(guid)?.root ?? null; }
@@ -121,7 +107,14 @@ export class QuestMarkerOverlay {
       inner.add(m);
     }
     root.add(inner);
-    return { root, inner, outline, body, status: QuestStatus.None, lift: 0, phase: 0 };
+    root.name = QUEST_MARKER_NAME;
+    const marker: Marker = { root, inner, outline, body, status: QuestStatus.None, lift: 0 };
+    // Indoors the world draws in two passes (scene/IndoorView.ts): the landscape, a depth clear, then the viewer's
+    // cells. Each root is a top-level scene child so it draws in its NPC's pass; the anchor is the NPC's own
+    // position (the marker minus its lift), so a marker over an NPC in the viewer's room is not cleared away.
+    root.userData.indoorAnchor = (out: THREE.Vector3) =>
+      out.set(root.position.x, root.position.y - marker.lift, root.position.z);
+    return marker;
   }
 
   private release(m: Marker): void {
@@ -132,7 +125,6 @@ export class QuestMarkerOverlay {
 
   /** The markers to show (chooseQuestMarkers). Objects no longer listed lose theirs. */
   setMarkers(choices: readonly QuestMarkerChoice[]): void {
-    this.reduced = this.reducedMotion(); // re-read on the 250 ms tick, so a changed OS preference is picked up
     const keep = new Set<number>();
     for (const c of choices) {
       const look = questMarkerLook(c.status);
@@ -141,7 +133,7 @@ export class QuestMarkerOverlay {
       let m = this.markers.get(c.guid);
       if (!m) {
         m = this.pool.pop() ?? this.makeMarker();
-        this.group.add(m.root);
+        this.scene.add(m.root);
         this.markers.set(c.guid, m);
       }
       const geo = this.geometry(look.kind);
@@ -151,25 +143,19 @@ export class QuestMarkerOverlay {
       m.outline.material = this.outlineMaterial();
       m.status = c.status;
       m.lift = c.lift;
-      m.phase = (c.guid * 0.618) % (2 * Math.PI);
     }
     for (const [guid, m] of this.markers) {
       if (keep.has(guid)) continue;
       this.release(m);
       this.markers.delete(guid);
     }
-    if (this.markers.size && !this.group.parent) this.scene.add(this.group);
-    else if (!this.markers.size && this.group.parent) this.group.removeFromParent();
   }
 
   /**
    * Each frame: every marker to its object's drawn place (null: hide it this frame), yawed toward `camera`
-   * with a sway and a bob (none under reduced motion). `nowMs` is any monotonic millisecond clock.
+   * and held still (no sway or bob: owner ruling 2026-12-01).
    */
-  follow(posOf: (guid: number) => { x: number; y: number; z: number } | null, camera: THREE.Camera, nowMs: number): void {
-    const t = nowMs / 1000;
-    const still = this.reduced;
-    const k = QUEST_MARKER_SIZE / GLYPH_HEIGHT;
+  follow(posOf: (guid: number) => { x: number; y: number; z: number } | null, camera: THREE.Camera): void {
     const cp = camera.position;
     for (const [guid, m] of this.markers) {
       const p = posOf(guid);
@@ -177,8 +163,7 @@ export class QuestMarkerOverlay {
       m.root.position.set(p.x, p.y + m.lift, p.z);
       m.root.visible = true;
       const face = Math.atan2(cp.x - p.x, cp.z - p.z);
-      m.inner.rotation.y = still ? face : face + SWAY_AMP * Math.sin(t * SWAY_RATE + m.phase);
-      m.inner.position.y = still ? 0 : BOB_AMP * k * Math.sin(t * BOB_RATE + m.phase);
+      m.inner.rotation.y = face;
     }
   }
 
@@ -205,7 +190,7 @@ export class QuestMarkerOverlay {
 
   /** Every marker gone (the shared geometry and materials stay). */
   clear(): void {
-    if (!this.markers.size && !this.group.parent) return;
+    if (!this.markers.size) return;
     this.setMarkers([]);
   }
 

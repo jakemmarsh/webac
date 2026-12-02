@@ -19,7 +19,7 @@ export const QUEST_MARKER_GAP = 0.1;
 export const QUEST_MARKER_SIZE = 0.5;
 
 /** Glyph colours (CSS). */
-export const QUEST_MARKER_COLORS = { available: '#F2C94C', inProgress: '#A0A0A0', turnIn: '#4CD964' } as const;
+export const QUEST_MARKER_COLORS = { available: '#F2C94C', inProgress: '#A0A0A0', turnIn: '#2E9B4E' } as const;
 
 export interface QuestMarkerObject {
   /** The object's drawn position in the render world (y up). */

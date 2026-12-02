@@ -21058,9 +21058,9 @@ async function main() {
         objects.set(guid, { x: p.x, y: p.y, z: p.z, height: nametagObjectHeight(o.collisionHeight, nametagMeshHeight(guid, o.mesh)), nametagStack });
       }
       questMarkers.setMarkers(chooseQuestMarkers(questStatusStore, objects, me, Date.now()));
-      questMarkers.follow(nametagPos, sceneManager.camera, now);
+      questMarkers.follow(nametagPos, sceneManager.camera);
     }
-    if (questMarkersOn) questMarkers.follow(nametagPos, sceneManager.camera, now);
+    if (questMarkersOn) questMarkers.follow(nametagPos, sceneManager.camera);
   }
 
   /**
