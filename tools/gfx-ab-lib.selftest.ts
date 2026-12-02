@@ -94,7 +94,12 @@ eq('fx:shadows-opaque: high, ONLY shadows on, debug shadowAlphaCasters off', [va
 eq('fx:pixel is gone (Phase 5 ships per-pixel lighting only: no smoothNormals switch)', (() => { try { variantSpec('fx:pixel'); return 'accepted'; } catch { return 'refused'; } })(), 'refused');
 eq('plain fx:shadows / fx:smoothing set no debug switch', [variantSpec('fx:shadows').debug, variantSpec('fx:smoothing').debug], [{}, {}]);
 eq('every debug switch any variant sets has a default (what a reset restores)', ['fx:raw', 'fx:direct', 'fx:lights-static', 'fx:shadows-opaque', 'fx:sky-probe', 'fx:sky-probe-stars'].every((c) => Object.keys(variantSpec(c).debug).every((k) => k in DEBUG_DEFAULTS)), true);
-eq('the defaults are the un-touched values (forced switches off, weapon lights and alpha casters on)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false });
+eq('the defaults are the un-touched values (forced switches off; weapon lights, alpha casters and both portal-glow clamps on; Veil probes off)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, luminousClassicCeiling: true, bloomInputCap: true });
+eq('a +switch modifier keeps the base capture and moves only the named switches', [variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').preset, on(variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').effects).length, variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').debug], ['high', on(variantSpec('high').effects).length, { luminousClassicCeiling: false, bloomInputCap: false }]);
+eq('a modifier stacks on a debug variant', variantSpec('fx:raw+bloomInputCap=1').debug, { forceRawLight: true, bloomInputCap: true });
+throws('a modifier naming an unknown switch', () => variantSpec('high+sparkle=1'));
+throws('a modifier with a value other than 0 or 1', () => variantSpec('high+bloomInputCap=2'));
+throws('a modifier on an unknown capture', () => variantSpec('ultra+bloomInputCap=0'));
 eq('parseArgs --cost-variants takes the new variants', parseArgs(['--cost-variants', 'fx:direct,fx:shadows-opaque,fx:smoothing']).costVariants, ['classic', 'fx:direct', 'fx:shadows-opaque', 'fx:smoothing']);
 eq('every variant carries all 9 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:sky', 'fx:lights-static', 'fx:direct', 'fx:shadows-opaque'].map((c) => Object.keys(variantSpec(c).effects).length), [9, 9, 9, 9, 9, 9, 9, 9, 9]);
 eq('fx:sky-probe: high, ONLY sky on, debug veilProbe on', [variantSpec('fx:sky-probe').preset, on(variantSpec('fx:sky-probe').effects), variantSpec('fx:sky-probe').debug], ['high', ['sky'], { veilProbe: true }]);

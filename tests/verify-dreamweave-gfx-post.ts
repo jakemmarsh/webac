@@ -14,12 +14,15 @@ import { NO_EFFECTS, type GfxEffects } from '../packages/renderer/src/dreamweave
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { NULL_ENV, type GfxWorldEnv } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import type { GfxRuntime } from '../packages/renderer/src/dreamweave/gfx/runtime.js';
-import { PASS_ORDER } from '../packages/renderer/src/dreamweave/gfx/uniforms.js';
+import { DW_LIGHT_CEILING_HDR, PASS_ORDER } from '../packages/renderer/src/dreamweave/gfx/uniforms.js';
 import { installPost } from '../packages/renderer/src/dreamweave/gfx/post/index.js';
 import {
   AO_MAX_DIST, AO_RADIUS, AO_RANGE_FADE, AO_STRENGTH, SSAO_FRAG, BLUR_FRAG, APPLY_AO_FRAG, aoHalfSize, aoRangeWeight, createAoPass, glslFloat,
 } from '../packages/renderer/src/dreamweave/gfx/post/ao.js';
-import { BLOOM_RADIUS, BLOOM_STRENGTH, BLOOM_THRESHOLD, createBloomPass } from '../packages/renderer/src/dreamweave/gfx/post/bloom.js';
+import {
+  BLOOM_INPUT_CAP, BLOOM_RADIUS, BLOOM_STRENGTH, BLOOM_THRESHOLD, HIGH_PASS_PARS, HIGH_PASS_TEXEL, HIGH_PASS_TEXEL_CAPPED, BLOOM_LUMA, capHighPass, capTexel, createBloomPass,
+  type BloomPass,
+} from '../packages/renderer/src/dreamweave/gfx/post/bloom.js';
 import { POST_TABLE } from '../tools/lib/gfx-ab-expect/post.ts';
 import { resolveExpect } from '../tools/lib/gfx-ab-expect/index.ts';
 
@@ -55,13 +58,26 @@ describe('Phase 2: registration', () => {
     expect(installed().passIds).toEqual(['ao', 'bloom']); // nothing global: a second install is independent
   });
 
-  it('registers no composite stage, frame hook or shader step', () => {
-    const add = vi.fn(), hook = vi.fn(), stage = vi.fn();
+  it('registers no composite stage, frame hook or shader step; one debug switch, bloomInputCap, which drives the installed bloom', () => {
+    const add = vi.fn(), hook = vi.fn(), stage = vi.fn(), debugSwitch = vi.fn((_name: string, _fn: (on: boolean) => void) => () => {});
+    const addPass = vi.fn((_p: unknown) => () => {});
     installPost({
-      pipeline: { addPass: vi.fn(() => () => {}), addFrameHook: hook, addCompositeStage: stage },
-      shader: { add }, env: () => NULL_ENV, onEffects: () => () => {},
+      pipeline: { addPass, addFrameHook: hook, addCompositeStage: stage },
+      shader: { add }, env: () => NULL_ENV, onEffects: () => () => {}, debugSwitch,
     } as unknown as GfxRuntime);
     expect([add, hook, stage].map((f) => f.mock.calls.length)).toEqual([0, 0, 0]);
+    expect(debugSwitch.mock.calls.map((c) => c[0])).toEqual(['bloomInputCap']);
+    // the switch's callback reaches the bloom pass that was installed (not a copy): off lifts the cap, on restores it
+    const bloom = addPass.mock.calls.map((c) => c[0] as BloomPass).find((p) => p.id === 'bloom')!;
+    bloom.enabled(fx({ bloom: true }), env(false));
+    bloom.resize!(800, 600);
+    const cap = bloom.bloom!.materialHighPassFilter.uniforms.dwBCap;
+    const onSwitch = debugSwitch.mock.calls[0][1];
+    onSwitch(false);
+    expect(cap.value).toBe(65504);
+    onSwitch(true);
+    expect(cap.value).toBe(1.3);
+    bloom.dispose!();
   });
 });
 
@@ -222,6 +238,89 @@ describe('Phase 2: AO targets (half resolution, resize, dispose)', () => {
 });
 
 describe('Phase 2: bloom allocation and constants', () => {
+  it('portal-glow: the high pass scales its input to a luminance of at most BLOOM_INPUT_CAP (the outdoor lit-surface ceiling), through one uniform the switch drives', () => {
+    expect(BLOOM_INPUT_CAP).toBe(DW_LIGHT_CEILING_HDR);
+    expect(BLOOM_INPUT_CAP).toBe(1.3);
+    const b = createBloomPass();
+    b.enabled(fx({ bloom: true }), env(false));
+    b.resize!(800, 600);
+    const m = b.bloom!.materialHighPassFilter;
+    const fs = m.fragmentShader;
+    const count = (needle: string): number => fs.split(needle).length - 1;
+    // the capped line starts with three's own texel read, so that read appears once (inside it), followed by the scale
+    expect([count(HIGH_PASS_TEXEL_CAPPED), count(HIGH_PASS_TEXEL), count('texel.rgb *= min( 1.0, dwBCap /'), count('uniform float dwBCap;')]).toEqual([1, 1, 1, 1]);
+    expect(fs.indexOf('uniform float dwBCap;')).toBeLessThan(fs.indexOf(HIGH_PASS_TEXEL_CAPPED));
+    expect(m.uniforms.dwBCap.value).toBe(1.3);
+    b.setDebugCap(false); // bloomInputCap off: no cap (the largest half float)
+    expect(m.uniforms.dwBCap.value).toBe(65504);
+    b.setDebugCap(true);
+    expect(m.uniforms.dwBCap.value).toBe(1.3);
+    b.dispose!();
+  });
+
+  it('portal-glow: the cap scales the texel to a luminance of at most the cap; a saturated source stays above the bloom threshold', () => {
+    // the shader line is exactly the model's formula: scale = min( 1.0, cap / Rec. 709 luminance ), floor 0.0001
+    expect(HIGH_PASS_TEXEL_CAPPED).toBe('vec4 texel = texture2D( tDiffuse, vUv ); texel.rgb = min( texel.rgb, vec3( 65504.0 ) ); texel.rgb *= min( 1.0, dwBCap / max( dot( texel.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ), 0.0001 ) );');
+    expect([...BLOOM_LUMA]).toEqual([0.2126, 0.7152, 0.0722]);
+    const luma = (c: readonly number[]): number => c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
+    const orange = [4, 1.5, 0.2] as const;
+    const capped = capTexel(orange, 1.3);
+    // luminance cap: the capped luminance is the cap (a brightest-channel cap gives 0.63, a per-channel min 1.22)
+    expect(luma(capped)).toBeCloseTo(1.3, 10);
+    expect(luma(capped)).toBeGreaterThan(BLOOM_THRESHOLD); // still blooms: the soft halo survives
+    expect(capped[0]).toBeGreaterThan(1.3); // the dominant channel may exceed the cap
+    expect(capTexel([2, 2, 2], 1.3).map((v) => +v.toFixed(10))).toEqual([1.3, 1.3, 1.3]); // white: every channel at the cap
+    expect(capTexel([0.9, 0.5, 0.1], 1.3)).toEqual([0.9, 0.5, 0.1]); // under the cap: untouched
+    expect(capTexel([0, 0, 0], 1.3)).toEqual([0, 0, 0]); // black: no division by zero
+    expect(capTexel([4, 1.5, 0.2], 65504)).toEqual([4, 1.5, 0.2]); // switch off: no cap
+    // an infinite channel is clamped to the largest half float first: the result is finite, never NaN
+    const inf = capTexel([Infinity, 1, 0], 1.3);
+    expect(inf.every((v) => Number.isFinite(v))).toBe(true);
+    expect(luma(inf)).toBeCloseTo(1.3, 10);
+  });
+
+  it('portal-glow: the capped texel keeps the source hue (channel ratios), never clamps channels apart', () => {
+    const ratio = (c: readonly number[]): number[] => [1, c[1] / c[0], c[2] / c[0]].map((v) => +v.toFixed(10));
+    for (const src of [[4, 1.5, 0.2], [6, 0.5, 2], [1.4, 3, 0.9]] as const) {
+      // a per-channel min would turn (4, 1.5, 0.2) into (1.3, 1.3, 0.2): yellow, not orange
+      expect([src, ratio(capTexel(src, 1.3))]).toEqual([src, ratio(src)]);
+    }
+  });
+
+  it('portal-glow: the switch set before the bloom exists still applies once it is allocated', () => {
+    const b = createBloomPass();
+    b.setDebugCap(false);
+    b.enabled(fx({ bloom: true }), env(false));
+    b.resize!(800, 600);
+    expect(b.bloom!.materialHighPassFilter.uniforms.dwBCap.value).toBe(65504);
+    b.dispose!();
+  });
+
+  it('capHighPass leaves a shader without exactly one of each anchor untouched and says so', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const cap = { value: 1.3 };
+    for (const fragmentShader of [`${HIGH_PASS_PARS}\nvoid main() {}`, `void main() { ${HIGH_PASS_TEXEL} }`, `${HIGH_PASS_PARS}\n${HIGH_PASS_TEXEL}\n${HIGH_PASS_TEXEL}`]) {
+      const m = new THREE.ShaderMaterial({ fragmentShader, uniforms: {} });
+      expect([capHighPass(m, cap), m.fragmentShader === fragmentShader, 'dwBCap' in m.uniforms]).toEqual([false, true, false]);
+    }
+    expect(warn).toHaveBeenCalledTimes(3);
+    const ok = new THREE.ShaderMaterial({ fragmentShader: `${HIGH_PASS_PARS}\nvoid main() { ${HIGH_PASS_TEXEL} }`, uniforms: {} });
+    expect([capHighPass(ok, cap), ok.uniforms.dwBCap === cap, ok.fragmentShader.includes(HIGH_PASS_TEXEL_CAPPED)]).toEqual([true, true, true]);
+  });
+
+  it('capHighPass is idempotent: a second call on a capped shader changes nothing and returns false', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    warn.mockClear(); // an earlier test's spy on console.warn may still be counting
+    const cap = { value: 1.3 };
+    const m = new THREE.ShaderMaterial({ fragmentShader: `${HIGH_PASS_PARS}\nvoid main() { ${HIGH_PASS_TEXEL} }`, uniforms: {} });
+    expect(capHighPass(m, cap)).toBe(true);
+    const once = m.fragmentShader;
+    expect(capHighPass(m, { value: 2 })).toBe(false);
+    expect(m.fragmentShader).toBe(once);
+    expect([once.split('uniform float dwBCap;').length - 1, once.split('texel.rgb *=').length - 1, m.uniforms.dwBCap]).toEqual([1, 1, cap]);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it('resize creates the UnrealBloomPass with the tuned values; a second resize resizes it; dispose frees it', () => {
     const b = createBloomPass();
     expect(b.bloom).toBeNull();

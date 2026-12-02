@@ -8,8 +8,10 @@
  * - `patchLambertVertex` and `patchLambertFragment` for every kind and point rule (Classic's text).
  *
  * The fixture `tests/fixtures/gfx-wave-b-medium-golden.json` was written by this same function run against
- * e99b3b1 (Wave B, before any Wave C change). verify-dreamweave-gfx-seam.ts compares a fresh capture with it,
- * so Wave C cannot change what Low and Medium compile.
+ * e99b3b1 (Wave B, before any Wave C change), then re-captured once on purpose by the portal-glow fix (2026-12-01),
+ * which changed only the fragment's raw-branch clamp (any luminous surface clamps at retail's 1.0: `dwCeilE`) and added the
+ * `dwLumClassic` uniform; every vertex shader and every patchLambertVertex/Fragment text is still e99b3b1's.
+ * verify-dreamweave-gfx-seam.ts compares a fresh capture with it, so Wave C cannot change what Low and Medium compile.
  * Write it with `stringifyGfxGolden` (ASCII only).
  *
  * `features` picks the phase installers; the default is Wave B's three (look, post, lights).

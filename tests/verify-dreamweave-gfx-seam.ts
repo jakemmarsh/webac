@@ -54,6 +54,9 @@ afterEach(() => { setRetailShaderExtension(null); vi.restoreAllMocks(); });
 
 const KINDS: readonly RetailLightingKind[] = ['landscape', 'object', 'envcell', 'cellobject', 'sky'];
 
+/** The raw branch's ceiling: retail's 1.0 for any luminous surface, DW_CEIL otherwise (portal-glow fix). */
+const DW_LUM_CEIL_LINE = 'float dwCeilE = mix( DW_CEIL, 1.0, dwLumClassic * step( 0.001, max( max( totalEmissiveRadiance.r, totalEmissiveRadiance.g ), totalEmissiveRadiance.b ) ) );';
+
 /** Compile a retail Lambert program's sources the way three.js would hand them to onBeforeCompile. */
 function compile(kind: RetailLightingKind) {
   const mat = applyRetailLighting(new THREE.MeshLambertMaterial(), kind);
@@ -90,12 +93,14 @@ describe('Wave B seam: the identity (empty registry = Classic)', () => {
 
   it('a fresh registry starts at the defaults, which select the retail branch; with no step updateScaffold keeps them', () => {
     const reg = createRetailShaderRegistry();
-    expect(SCAFFOLD_DEFAULTS).toEqual({ dwRawLight: 0, dwCeiling: 1, dwDirectOn: 0 });
+    expect(SCAFFOLD_DEFAULTS).toEqual({ dwRawLight: 0, dwCeiling: 1, dwDirectOn: 0, dwLumClassic: 1 });
     expect(reg.scaffold.dwRawLight.value).toBe(0);
     expect(reg.scaffold.dwCeiling.value).toBe(1);
+    expect(reg.scaffold.dwLumClassic.value).toBe(1);
     reg.updateScaffold(frameCtx(presetEffects('high')));
     expect(reg.scaffold.dwRawLight.value).toBe(0);
     expect(reg.scaffold.dwCeiling.value).toBe(1);
+    expect(reg.scaffold.dwLumClassic.value).toBe(1);
   });
 
   for (const kind of KINDS.filter((k) => k !== 'sky')) {
@@ -236,7 +241,7 @@ describe('Wave B seam: the shader registry', () => {
     const s = { uniforms: {} as Record<string, THREE.IUniform>, vertexShader: plainSrc.vertexShader, fragmentShader: plainSrc.fragmentShader };
     ext(s as never, 'object');
     expect(s.fragmentShader).not.toBe(plainSrc.fragmentShader);
-    expect(Object.keys(s.uniforms)).toEqual(['dwRawLight', 'dwCeiling', 'dwProbe']);
+    expect(Object.keys(s.uniforms)).toEqual(['dwRawLight', 'dwCeiling', 'dwLumClassic', 'dwProbe']);
   });
 
   it('a missing anchor warns once, naming it', () => {
@@ -345,7 +350,8 @@ describe('Wave B seam: the shader registry', () => {
     for (const kind of ['landscape', 'object', 'envcell', 'cellobject'] as const) {
       const fs = compile(kind).shader.fragmentShader;
       expect([kind, fs.match(/#define DW_CEIL (\S+)/)?.[1]]).toEqual([kind, ceilingFor(kind)]);
-      expect(fs).toContain('acLight = clamp( dwL + totalEmissiveRadiance, 0.0, DW_CEIL );');
+      expect(fs).toContain(DW_LUM_CEIL_LINE);
+      expect(fs).toContain('acLight = clamp( dwL + totalEmissiveRadiance, 0.0, dwCeilE );');
     }
   });
 
@@ -812,7 +818,7 @@ describe('Wave B seam: gfx-ab expectation tables', () => {
 
 // ================================================================ Wave C seam (gfx-wave-c-plan.md 4.1, section 6 "Seam")
 
-/** Captured at e99b3b1 by tests/_harness/gfxGolden.ts (see its header). */
+/** Captured at e99b3b1 by tests/_harness/gfxGolden.ts, re-captured for the portal-glow luminous clamp (see its header). */
 const GOLDEN = JSON.parse(readFileSync(join(__dirname, 'fixtures', 'gfx-wave-b-medium-golden.json'), 'utf8')) as GfxGolden;
 const LIT_KINDS = ['landscape', 'object', 'envcell', 'cellobject'] as const;
 
@@ -829,7 +835,7 @@ function expectGolden(got: GfxGolden, want: GfxGolden): void {
   for (const k of Object.keys(want.patchFragment)) expect([k, got.patchFragment[k] === want.patchFragment[k]]).toEqual([k, true]);
 }
 
-describe('Wave C seam: the Medium golden (byte-identical to e99b3b1)', () => {
+describe('Wave C seam: the Medium golden (e99b3b1 plus the portal-glow luminous clamp)', () => {
   it('the fixture covers every kind and point rule, and Medium compiles Wave B\'s steps', () => {
     expect(Object.keys(GOLDEN.medium).sort()).toEqual([
       'cellobject|d3d', 'cellobject|software1999', 'envcell|d3d', 'envcell|software1999', 'landscape|d3d', 'landscape|software1999',
@@ -1025,7 +1031,8 @@ describe('Wave C seam: GLSL placement', () => {
       'PROBE_F',
       'LATER_F',
       'if ( dwDirectOn > 0.5 ) dwL += dwDirL * dwShadow - DW_VERTEX_DIRECT;',
-      'acLight = clamp( dwL + totalEmissiveRadiance, 0.0, DW_CEIL );',
+      DW_LUM_CEIL_LINE,
+      'acLight = clamp( dwL + totalEmissiveRadiance, 0.0, dwCeilE );',
     ];
     const at = lines.map((l) => { expect([l, count(fs, l)]).toEqual([l, 1]); return fs.indexOf(l); });
     expect([...at].sort((a, b) => a - b)).toEqual(at);
@@ -1140,7 +1147,7 @@ describe('Wave C seam: debug tools and runtime switches', () => {
     const info = dbg.info();
     expect(Object.keys(info).sort()).toEqual(['scaffold', 'shader']);
     expect(info.shadows).toBeUndefined();
-    expect(info.scaffold).toEqual({ dwRawLight: 0, dwCeiling: 1, dwDirectOn: 0 });
+    expect(info.scaffold).toEqual({ dwRawLight: 0, dwCeiling: 1, dwDirectOn: 0, dwLumClassic: 1 });
     const rm = rt!.debugInfo('shadows', () => ({ near: { calls: 3, triangles: 12 } }));
     expect(dbg.info().shadows).toEqual({ near: { calls: 3, triangles: 12 } });
     rm();
@@ -1149,7 +1156,7 @@ describe('Wave C seam: debug tools and runtime switches', () => {
   });
 
   it('the built-in switches drive the existing handles: forceRawLight, weaponLights, forceDirect (re-keying while attached)', () => {
-    expect([...GFX_DEBUG_SWITCHES]).toEqual(['forceDirect', 'forceRawLight', 'weaponLights']);
+    expect([...GFX_DEBUG_SWITCHES]).toEqual(['forceDirect', 'forceRawLight', 'weaponLights', 'luminousClassicCeiling']);
     const bag: Record<string, unknown> = {};
     const setExt = vi.fn();
     const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: setExt, debugBag: bag, features: [] });
@@ -1168,6 +1175,36 @@ describe('Wave C seam: debug tools and runtime switches', () => {
     expect((dbg.info().shader as { forceDirect: boolean }).forceDirect).toBe(false);
     expect(dbg.set('weaponLights', false)).toBe(true);
     inst.uninstall(); // puts weapon lights back on
+  });
+
+  it('luminousClassicCeiling (portal-glow): on by default; off lets luminous surfaces reach the HDR ceiling; the programs read the scaffold uniform', () => {
+    const bag: Record<string, unknown> = {};
+    const inst = installEnhancedGraphics({ sceneManager: host(), controller: fakeController('high'), setShaderExtension: () => {}, debugBag: bag, features: [] });
+    try {
+      const dbg = bag[GFX_DEBUG_TOOLS] as GfxDebugTools;
+      const reg = inst.shader;
+      reg.updateScaffold(frameCtx(presetEffects('high')));
+      expect([reg.debugLuminousHdr, reg.scaffold.dwLumClassic.value]).toEqual([false, 1]);
+      expect(dbg.set('luminousClassicCeiling', false)).toBe(true);
+      expect(reg.debugLuminousHdr).toBe(true);
+      reg.updateScaffold(frameCtx(presetEffects('high')));
+      expect(reg.scaffold.dwLumClassic.value).toBe(0);
+      expect((dbg.info().scaffold as { dwLumClassic: number }).dwLumClassic).toBe(0);
+      reg.resetScaffold();
+      expect(reg.scaffold.dwLumClassic.value).toBe(1);
+      expect(dbg.set('luminousClassicCeiling', true)).toBe(true);
+      reg.updateScaffold(frameCtx(presetEffects('high')));
+      expect(reg.scaffold.dwLumClassic.value).toBe(1);
+      // the consumer: every lit kind's program gets the scaffold's own uniform object and clamps by dwCeilE
+      setRetailShaderExtension(reg.extension(), reg.cacheKey());
+      for (const kind of LIT_KINDS) {
+        const sh = compile(kind).shader;
+        expect([kind, sh.uniforms.dwLumClassic === reg.scaffold.dwLumClassic, count(sh.fragmentShader, DW_LUM_CEIL_LINE)]).toEqual([kind, true, 1]);
+      }
+    } finally {
+      setRetailShaderExtension(null);
+      inst.uninstall();
+    }
   });
 
   it('GfxDebugRegistry: bad or duplicate names throw; a throwing report reads as its error', () => {

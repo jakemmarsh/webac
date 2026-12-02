@@ -22,8 +22,11 @@ export type GfxEffectName = keyof GfxEffects;
  */
 export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:raw' | 'fx:direct' | 'fx:lights-static' | 'fx:shadows-opaque' | 'fx:sky-probe' | 'fx:sky-probe-stars';
 
-/** A capture: a variant, or Classic captured again after every other variant of the scene ran. */
-export type GfxCapture = GfxVariant | 'classic@end';
+/**
+ * A capture: a variant, a variant with debug switches moved (`high+bloomInputCap=0`; the names are
+ * DEBUG_DEFAULTS keys in tools/lib/gfx-ab-lib.ts), or Classic captured again after every other variant of the scene ran.
+ */
+export type GfxCapture = GfxVariant | `${GfxVariant}+${string}` | 'classic@end';
 
 export type GfxExpectation = 'identical' | 'differs' | 'any';
 

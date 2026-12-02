@@ -94,7 +94,7 @@ export interface GfxDebugTools {
 }
 
 /** The switches install.ts itself registers on `gfxDebug.set`. */
-export const GFX_DEBUG_SWITCHES = ['forceDirect', 'forceRawLight', 'weaponLights'] as const;
+export const GFX_DEBUG_SWITCHES = ['forceDirect', 'forceRawLight', 'weaponLights', 'luminousClassicCeiling'] as const;
 
 /** The effect phases, in install order: Phase 1, Phase 2, Phase 3, Phase 4, Phase 5, then the Veil night sky. */
 export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installLook, installPost, installLights, installShadows, installSmooth, installSky];
@@ -175,8 +175,10 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
   debug.addSwitch('forceDirect', forceDirect);
   debug.addSwitch('forceRawLight', (on) => { registry.debugForceRawLight = on; });
   debug.addSwitch('weaponLights', (on) => setWeaponLightsEnabled(on));
+  debug.addSwitch('luminousClassicCeiling', (on) => { registry.debugLuminousHdr = !on; });
   debug.addInfo('scaffold', () => ({
     dwRawLight: registry.scaffold.dwRawLight.value, dwCeiling: registry.scaffold.dwCeiling.value, dwDirectOn: registry.scaffold.dwDirectOn.value,
+    dwLumClassic: registry.scaffold.dwLumClassic.value,
   }));
   debug.addInfo('shader', () => ({
     ids: registry.ids, compiled: registry.compiledIds, cacheKey: registry.cacheKey(), installedKey: installedKey || null,

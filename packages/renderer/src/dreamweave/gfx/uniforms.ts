@@ -6,7 +6,10 @@
 
 /**
  * The highest light a retail-lit surface may reach outside cells while an HDR step asks for it
- * (`lightCeiling`). Cells keep retail's 1.0 (see shaderRegistry.ts, DW_CEIL).
+ * (`lightCeiling`). Cells keep retail's 1.0 (see shaderRegistry.ts, DW_CEIL). A luminous surface (any
+ * emissive: flames, portal swirls, lamp glass) has its light clamped at retail's 1.0 instead (`dwLumClassic`),
+ * though its blended layers can still stack above 1 in the HalfFloat target. The bloom scales its high-pass
+ * input so its luminance is at most this value too (post/bloom.ts BLOOM_INPUT_CAP).
  */
 export const DW_LIGHT_CEILING_HDR = 1.3;
 
@@ -26,10 +29,11 @@ export const STAGE_ORDER = { grade: 100 } as const;
 
 /**
  * The scaffold uniforms' values when no step asks for anything: `dwRawLight` 0 takes the retail light line,
- * `dwCeiling` 1 is retail's clamp, `dwDirectOn` 0 leaves the direct share (Wave C) untouched. Each registry
- * owns its own uniform objects, starting at these values.
+ * `dwCeiling` 1 is retail's clamp, `dwDirectOn` 0 leaves the direct share (Wave C) untouched, `dwLumClassic` 1
+ * keeps luminous surfaces at retail's clamp whatever `dwCeiling` says (0 only under the debug switch
+ * `luminousClassicCeiling` off). Each registry owns its own uniform objects, starting at these values.
  */
-export const SCAFFOLD_DEFAULTS = Object.freeze({ dwRawLight: 0, dwCeiling: 1, dwDirectOn: 0 });
+export const SCAFFOLD_DEFAULTS = Object.freeze({ dwRawLight: 0, dwCeiling: 1, dwDirectOn: 0, dwLumClassic: 1 });
 
 /** Ids of steps and composite stages: a lower-case letter then up to 11 lower-case letters or digits (a GLSL and cache-key token). */
 export const GFX_ID_PATTERN = /^[a-z][a-z0-9]{0,11}$/;

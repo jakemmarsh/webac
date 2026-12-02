@@ -84,7 +84,8 @@ Options:
                             (classic is always included; default all)
   --scenes <a,b,...>        subset of the scenes (default all): ${SCENES.map((s) => s.name).join(',')} plus any the --expect table adds
   --cost-variants <a,b,...> captures the frame-cost phase measures instead of --presets: presets, fx:<effect>, fx:none, fx:raw, fx:direct,
-                            fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars
+                            fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars; any may add +<switch>=0|1
+                            (a debug switch, e.g. high+bloomInputCap=0)
                             (classic always included), e.g. classic,low,fx:grade,fx:aniso to bisect a preset's cost
   --throttle <n>            CDP CPU throttle rate for the frame-cost phase (e.g. 4)
   --scale <r>               pin the render pixel ratio to <r> x devicePixelRatio (0.25-1) for the frame-cost phase
@@ -214,6 +215,7 @@ export interface VariantSpec {
 /** The value each known debug switch has when no variant touches it. A switch a variant sets must be listed here (it is what a reset restores). */
 export const DEBUG_DEFAULTS: Readonly<Record<string, boolean>> = Object.freeze({
   forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false,
+  luminousClassicCeiling: true, bloomInputCap: true,
 });
 
 const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
@@ -228,9 +230,22 @@ const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
  *   fx:shadows-opaque  only shadows, debug shadowAlphaCasters off (alpha-tested casters render opaque)
  *   fx:sky-probe       only sky, debug veilProbe on (the Veil's sky sphere draws flat magenta: its output reaches the frame or not)
  *   fx:sky-probe-stars only sky, debug veilProbeStars on (every star fragment draws flat magenta: the stars reach the frame or not)
+ * Any of these may carry `+<switch>=0|1` modifiers (a DEBUG_DEFAULTS key each): `high+bloomInputCap=0`.
  * Throws on anything else.
  */
 export function variantSpec(c: GfxCapture | string): VariantSpec {
+  // '<capture>+<switch>=<0|1>[+...]': the capture with debug switches moved (each must be a DEBUG_DEFAULTS key).
+  // e.g. 'high+luminousClassicCeiling=0+bloomInputCap=0' is High as it looked before the portal-glow fix.
+  if (typeof c === 'string' && c.includes('+')) {
+    const [base, ...mods] = c.split('+');
+    const spec = variantSpec(base);
+    for (const m of mods) {
+      const mm = /^([a-z][A-Za-z0-9]*)=([01])$/.exec(m);
+      if (!mm || !(mm[1] in DEBUG_DEFAULTS)) throw new Error(`unknown capture modifier '${m}' in '${c}' (+<switch>=0|1, switches: ${Object.keys(DEBUG_DEFAULTS).join(', ')})`);
+      spec.debug[mm[1]] = mm[2] === '1';
+    }
+    return spec;
+  }
   const none = (): GfxEffects => ({ ...NO_EFFECTS });
   if (c === 'classic' || c === 'classic@end') return { preset: 'classic', effects: none(), debug: {} };
   if (c === 'low' || c === 'medium' || c === 'high') return { preset: c, effects: { ...presetEffects(c) }, debug: {} };
