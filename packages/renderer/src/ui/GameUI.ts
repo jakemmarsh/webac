@@ -536,6 +536,7 @@ import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/
 import { PanelPressGuard } from './PanelPressGuard.js';
 import { sharedDoubleClick } from './DoubleClickAcrossRedraw.js';
 import { isShimDragActive } from '../dreamweave/input/PointerDragShim.js';
+import { transactionDockZ } from '../dreamweave/hud/transactionDockZ.js';
 import { captureScroll, restoreScroll, unrestoredScroll, type ScrollSnapshot } from './ScrollKeep.js';
 
 /* ------------------------------------------------------------------ */
@@ -35939,7 +35940,7 @@ export class GameUI {
       : { left: `${at.x}px`, top: `${at.y}px` });
     Object.assign(host.style, {
       position: 'absolute', width: `${at.w}px`, height: `${at.h}px`,
-      zIndex: String(zLayer(ZLayer.HUD_BOTTOM_BAR)), pointerEvents: 'auto',
+      zIndex: String(zLayer(transactionDockZ(isDreamWeave()))), pointerEvents: 'auto',
     });
     return host;
   }
