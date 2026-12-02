@@ -120,6 +120,10 @@ Read `NOTICE.md` for what this fork is and is not.
   that silently matches nothing produces a false "still green", and text that also occurs elsewhere mutates the
   wrong copy (a #101 review mutated the no-slicer `drain()` loop instead of `dispatchQueued` and reported a false
   survivor, 2026-12-02). Count a nonzero exit with no FAIL lines as a broken mutation, not a survivor.
+- A force-push to a PR that is ready for review can start NO CI run at all (#103 and #104, 2026-12-02, twice in a
+  row; a close and reopen did not help). After any force-push, poll `gh pr checks <n>` until checks appear; if none
+  appear within 5 minutes, push an empty commit to the branch. Do not detect runs with `actions/runs?head_sha=`,
+  which returned 0 even for a completed run, and do not read a `gh pr checks --watch` that exits on "no checks" as a pass.
 
 ## Deploy
 
