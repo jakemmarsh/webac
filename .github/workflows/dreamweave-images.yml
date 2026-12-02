@@ -5,11 +5,17 @@ name: DreamWeave images
 #   ghcr.io/awful-waffle-rofl/dreamweave-web    (deploy/web/Dockerfile, EDITION=dreamweave, SITE=dreamweave)
 # Tags: sha-<12 chars> always, plus `latest` when built from main.
 #
-# Pushes only on a manual run; a PR touching the build inputs runs a build-only dry run. Building and pushing an image deploys nothing: the game host runs whatever
+# Pushes on every push to main (so the newest main commit always has images and the stage web
+# deploy with web_ref=main needs no manual build first) and on a manual run (any other ref, or a
+# rebuild after a flaky failure). A main commit superseded while its build is still queued is
+# skipped (one pending run per concurrency group); dispatch this on it if you need its images. A PR touching the build inputs runs a build-only dry run.
+# Building and pushing an image deploys nothing: the game host runs whatever
 # DW_RELAY_IMAGE / DW_WEB_IMAGE pin in its webclient.env (ACE repo, deploy/webclient/README.md),
 # and changing those is the owner's call. The images carry no game data.
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
   # Build-only dry run (no push) when a PR touches what the images are built from.
   pull_request:
@@ -64,7 +70,7 @@ jobs:
       - uses: docker/setup-buildx-action@v3
 
       - uses: docker/login-action@v3
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name != 'pull_request'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -76,7 +82,7 @@ jobs:
           file: ${{ matrix.dockerfile }}
           build-args: ${{ steps.tags.outputs.args }}
           platforms: linux/amd64
-          push: ${{ github.event_name == 'workflow_dispatch' }}
+          push: ${{ github.event_name != 'pull_request' }}
           provenance: false
           sbom: false
           cache-from: type=gha,scope=${{ matrix.name }}
@@ -88,5 +94,5 @@ jobs:
 
       - name: Summary
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then verb=Pushed; else verb="Built (not pushed)"; fi
+          if [ "${{ github.event_name }}" != "pull_request" ]; then verb=Pushed; else verb="Built (not pushed)"; fi
           echo "$verb \`${{ steps.tags.outputs.image }}\`" >> "$GITHUB_STEP_SUMMARY"
