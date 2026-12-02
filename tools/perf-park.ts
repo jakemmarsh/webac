@@ -4,6 +4,8 @@
  * location. Phase 0 uses it to put the test character in a dungeon before
  * `measure-perf.ts --no-reset` (measure-perf's own reset always re-parks at Holtburg).
  *
+ * Re-park before EVERY measuring cycle (`@exitinstance`, then the teleloc through this tool): another session can move the parked character, and
+ * perf-login-hitch --expect-models N refuses a run whose settled scene differs.
  * Exits 3 when arrival (LoginComplete) was not seen. Refuses --attach and non-local targets (exit 2; AC_ALLOW_REMOTE=1 overrides).
  * Usage: npx tsx tools/perf-park.ts --cmd "@teleloc 0x005E029C [29.9 -70.2 -18] 1 0 0 0" [--gpu] [--settle-ms 20000]
  * Local stack only; AC_ACCOUNT default PERF_ACCOUNT (tools/lib/account-lock.ts; needs Developer or Admin).

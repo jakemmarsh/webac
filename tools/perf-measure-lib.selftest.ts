@@ -2,7 +2,7 @@
  * Self-test for tools/lib/perf-measure-lib.ts (pure functions only, no browser).
  * Usage: npx tsx tools/perf-measure-lib.selftest.ts   (exit 1 on a failed check)
  */
-import { RECORD_LAG_MS, arrivalWindows, loginCoverWindows, arrivalWorstMs, chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord, timelineInWindow, timelineDropped, contentSizeInWindow, overlapsContentRead, firstStateStart, warmTimelineSummary, compareRuns, loginHitchMeasures, measureKind, hitchArriveMeasures, resultMeasures, parseSides, median, tagError, tagArg, expandGlob, worstVisibleExcludingReads, loginHitchInitScript, HITCH_PROBE_PAGE_SCRIPTS, joinScripts, firstStateDurationMs, firstDrawInWindow, state4RowFor, state0OnlyNote, fileTag, mixedTags, restoreLocArg, sessionEventKind, classifySession, invalidReasonOf, INVALID_RUN_EXIT, measureWindowOf, teleportWaitState, firstFatalSince, pageTimeOf, type SessionEvent, type WarmTimelineRecord } from './lib/perf-measure-lib.ts';
+import { RECORD_LAG_MS, arrivalWindows, loginCoverWindows, arrivalWorstMs, chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord, timelineInWindow, timelineDropped, contentSizeInWindow, overlapsContentRead, firstStateStart, warmTimelineSummary, compareRuns, loginHitchMeasures, measureKind, hitchArriveMeasures, resultMeasures, parseSides, median, tagError, tagArg, expandGlob, worstVisibleExcludingReads, loginHitchInitScript, HITCH_PROBE_PAGE_SCRIPTS, joinScripts, firstStateDurationMs, firstDrawInWindow, state4RowFor, state0OnlyNote, fileTag, mixedTags, restoreLocArg, sessionEventKind, classifySession, invalidReasonOf, INVALID_RUN_EXIT, measureWindowOf, teleportWaitState, firstFatalSince, pageTimeOf, state3Windows, HUD_PANEL_IDS, HUD_PRESENCE_JS, hudPanels, expectModelsArg, parkMismatch, type SessionEvent, type WarmTimelineRecord } from './lib/perf-measure-lib.ts';
 import { SETTLED_OFFSET_MS, CONTENT_SIZE_RECORDER_JS, ARRIVAL_GATE_ROW, type CompareGate, type ContentSizeSample, afterStartGame, absFloorOf } from './lib/perf-measure-lib.ts';
 import { gameUrl, paramArgs } from './lib/game-session.ts';
 import { accountOf as accountOfUrl } from './lib/account-lock.ts';
@@ -816,10 +816,10 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
     for (const [name, a, b] of [['one side null', withH, without], ['readings differ widely', withH, far], ['one side lacks the keys', withH, Object.fromEntries(Object.entries(without).filter(([k]) => !k.startsWith('hud.')))]] as const) {
       const c = compareRuns([a], [b], 0.1, ['cost', 'base'], g);
       const rows = c.rows.filter((r) => r.measure.startsWith('hud.'));
-      eq(`hud.* rows stay ungated (${g} gate, ${name}): comparable, every row kind cost`, [c.comparable, rows.length > 0, rows.every((r) => r.kind === 'cost')], [true, true, true]);
+      eq(`hud.* rows stay ungated (${g} gate, ${name}): comparable, every row a cost (panel counts: outcome)`, [c.comparable, rows.length > 0, rows.every((r) => r.kind === (/^hud\.panels/.test(r.measure) ? 'outcome' : 'cost'))], [true, true, true]);
     }
   }
-  eq('hud.* measureKind is cost', keys.map((k) => measureKind(k)), keys.map(() => 'cost'));
+  eq('hud.* measureKind is cost (panel counts: outcome)', keys.map((k) => measureKind(k)), keys.map((k) => (/^hud\.panels/.test(k) ? 'outcome' : 'cost')));
 }
 {
   // The recorder copies window.__ac.hudBuild into the state-5 sample; null when absent, throwing or not an object.
@@ -849,5 +849,67 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
   eq('recorder: a hudBuild getter that throws -> null, size and warmPhase still present', [throws.sample?.hudBuild, throws.sample?.size?.shownBlocks, throws.sample?.warmPhase], [null, 9, 'compiling']);
   eq('recorder: a non-object hudBuild -> null', run({ value: 'x', enumerable: true }).sample?.hudBuild, null);
   eq('recorder: a null hudBuild -> null', run({ value: null, enumerable: true }).sample?.hudBuild, null);
+}
+// --- run-1 gaps: hudPrewarm.*, hud.panels*, loaf.state3WorstMs, tunnelTotalMs, --expect-models ---
+{
+  const req0 = { 'content.serverObjects@state4': 5, 'content.sceneObjects@state4': 50, 'content.landblockModelsPlaced@state4': 600 };
+  const tl = (j: Record<string, unknown>) => loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', ...j });
+  const hp = { state: 'done', layouts: 14, textures: 60, fontSheets: 3, workMs: 212.5, slices: 9 };
+  const keys = ['hudPrewarm.state', 'hudPrewarm.layouts', 'hudPrewarm.textures', 'hudPrewarm.fontSheets', 'hudPrewarm.workMs', 'hudPrewarm.slices'];
+  const m = tl({ hudPrewarm: hp });
+  eq('hudPrewarm.*: present values are read (state done = 2)', keys.map((k) => m[k]), [2, 14, 60, 3, 212.5, 9]);
+  eq('hudPrewarm.state names map to numbers, idle 0 to failed 5', ['idle', 'running', 'done', 'stopped', 'skipped', 'failed'].map((s) => tl({ hudPrewarm: { ...hp, state: s } })['hudPrewarm.state']), [0, 1, 2, 3, 4, 5]);
+  eq('hudPrewarm.*: absent is null on every row, never 0', keys.map((k) => tl({})[k]), keys.map(() => null));
+  eq('hudPrewarm.*: null / array / string / number readings are null', [null, [], 'x', 7].map((v) => keys.map((k) => tl({ hudPrewarm: v })[k]).every((x) => x === null)), [true, true, true, true]);
+  eq('hudPrewarm.*: malformed fields are null (unknown or Object.prototype state name, non-number, NaN as JSON null), others still read', [tl({ hudPrewarm: { ...hp, state: 'weird' } })['hudPrewarm.state'], tl({ hudPrewarm: { ...hp, state: 'toString' } })['hudPrewarm.state'], tl({ hudPrewarm: { ...hp, state: 2 } })['hudPrewarm.state'], tl({ hudPrewarm: { ...hp, layouts: '14' } })['hudPrewarm.layouts'], tl({ hudPrewarm: { ...hp, workMs: null } })['hudPrewarm.workMs'], tl({ hudPrewarm: { ...hp, state: 'weird' } })['hudPrewarm.slices']], [null, null, null, null, null, 9]);
+  eq('hudPrewarm.state is an outcome row (a state code, never a duration); the other hudPrewarm rows are costs', keys.map((k) => measureKind(k)), ['outcome', 'cost', 'cost', 'cost', 'cost', 'cost']);
+  const oc = compareRuns([{ ...req0, 'hudPrewarm.state': 2 }, { ...req0, 'hudPrewarm.state': 3 }], [{ ...req0, 'hudPrewarm.state': 2 }], 0.1, ['a', 'b']);
+  eq('hudPrewarm.state under compareRuns: comparable, listed as an outcome row, not a cost', [oc.comparable, oc.rows.find((r) => r.measure === 'hudPrewarm.state')?.kind], [true, 'outcome']);
+}
+{
+  const tl = (j: Record<string, unknown>) => loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', ...j });
+  const all = Object.fromEntries(HUD_PANEL_IDS.map((id) => [id, true]));
+  eq('HUD_PANEL_IDS: the six GameUI panels, no power bar', [...HUD_PANEL_IDS], ['chat-messages', 'hud-chat', 'hud-vitals', 'hud-radar', 'hud-toolbar', 'hud-indicators']);
+  eq('hud.panels*: all present', [tl({ hudPresence: all })['hud.panelsPresent'], tl({ hudPresence: all })['hud.panelsMissing']], [6, 0]);
+  eq('hud.panels*: two missing -> counts 4 / 2 and the ids', [tl({ hudPresence: { ...all, 'hud-radar': false, 'hud-chat': false } })['hud.panelsPresent'], tl({ hudPresence: { ...all, 'hud-radar': false, 'hud-chat': false } })['hud.panelsMissing'], hudPanels({ ...all, 'hud-radar': false, 'hud-chat': false })?.missing], [4, 2, ['hud-chat', 'hud-radar']]);
+  eq('hud.panels*: hud-power-bar false (or true) is ignored: absent by design, never a miss', [tl({ hudPresence: { ...all, 'hud-power-bar': false } })['hud.panelsMissing'], tl({ hudPresence: { ...all, 'hud-power-bar': true } })['hud.panelsPresent']], [0, 6]);
+  eq('hud.panels*: an id missing from the object counts as missing; {} = all missing', [tl({ hudPresence: { 'chat-messages': true } })['hud.panelsMissing'], tl({ hudPresence: {} })['hud.panelsMissing'], tl({ hudPresence: {} })['hud.panelsPresent']], [5, 6, 0]);
+  eq('hud.panels*: only exactly true is present (1, "true", null count as missing)', [tl({ hudPresence: { ...all, 'hud-vitals': 1, 'hud-radar': 'true', 'hud-chat': null } })['hud.panelsPresent']], [3]);
+  eq('hud.panels*: absent / null / array / scalar reading is null on both rows, never 0', [undefined, null, [], 'x', 3].map((v) => [tl(v === undefined ? {} : { hudPresence: v })['hud.panelsPresent'], tl(v === undefined ? {} : { hudPresence: v })['hud.panelsMissing']]), [[null, null], [null, null], [null, null], [null, null], [null, null]]);
+  eq('hud.panels* are outcome rows (counts of panels present, not durations)', ['hud.panelsPresent', 'hud.panelsMissing'].map((k) => measureKind(k)), ['outcome', 'outcome']);
+  // The page script reports existence for exactly those ids.
+  const seen: string[] = [];
+  const got = runInNewContext(HUD_PRESENCE_JS, { document: { getElementById: (id: string) => { seen.push(id); return id === 'hud-radar' ? null : {}; } } });
+  eq('HUD_PRESENCE_JS: asks for each panel id once and reports existence', [seen, Object.entries(got as Record<string, boolean>).filter(([, v]) => !v).map(([k]) => k)], [[...HUD_PANEL_IDS], ['hud-radar']]);
+}
+{
+  const frame = (start: number, dur: number, before: 'tunnel' | 'world' | 'unknown', after: 'tunnel' | 'world' | 'unknown') => ({ start, dur, shows: { before, after } });
+  const tl = (j: Record<string, unknown>) => loginHitchMeasures({ tool: 'tools/perf-login-hitch.ts', ...j });
+  const seq = [{ t: 100, st: 0 }, { t: 500, st: 3 }, { t: 1000, st: 4 }, { t: 3000, st: 5 }, { t: 3500, st: 6 }, { t: 4000, st: 0 }];
+  eq('state3Windows: only the state-3 run, unsorted input too', [state3Windows(seq), state3Windows([...seq].reverse())], [[{ start: 500, end: 1000 }], [{ start: 500, end: 1000 }]]);
+  eq('loaf.state3WorstMs: the worst covered frame in state 3; a state-4 frame is not counted', [tl({ stateSequence: seq, longLoaf: [frame(600, 300, 'tunnel', 'tunnel'), frame(700, 450, 'tunnel', 'tunnel'), frame(1500, 900, 'tunnel', 'tunnel')] })['loaf.state3WorstMs']], [450]);
+  eq('loaf.state3WorstMs: world/world and unknown frames in state 3 are excluded; an edge frame counts', tl({ stateSequence: seq, longLoaf: [frame(600, 9000, 'world', 'world'), frame(600, 8000, 'unknown', 'tunnel'), frame(900, 300, 'tunnel', 'world')] })['loaf.state3WorstMs'], 300);
+  eq('loaf.state3WorstMs keeps the RECORD_LAG_MS allowance at the state-3 start (inclusive; one ms beyond is out)', [tl({ stateSequence: seq, longLoaf: [frame(0, 500 - RECORD_LAG_MS, 'world', 'tunnel')] })['loaf.state3WorstMs'], tl({ stateSequence: seq, longLoaf: [frame(0, 500 - RECORD_LAG_MS - 1, 'world', 'tunnel')] })['loaf.state3WorstMs']], [450, 0]);
+  eq('loaf.state3WorstMs: a state-3 window with no qualifying frame is 0', tl({ stateSequence: seq, longLoaf: [] })['loaf.state3WorstMs'], 0);
+  const no3 = [{ t: 100, st: 0 }, { t: 1000, st: 4 }, { t: 3000, st: 5 }, { t: 4000, st: 0 }];
+  eq('loaf.state3WorstMs: no state 3 (HUD-first off), no longLoaf, or no stateSequence -> null, never 0', [tl({ stateSequence: no3, longLoaf: [frame(1500, 900, 'tunnel', 'tunnel')] })['loaf.state3WorstMs'], tl({ stateSequence: seq })['loaf.state3WorstMs'], tl({ longLoaf: [] })['loaf.state3WorstMs'], tl({})['loaf.state3WorstMs']], [null, null, null, null]);
+  eq('loaf.state3WorstMs: malformed stateSequence / longLoaf (not arrays) -> null', [tl({ stateSequence: 'x', longLoaf: [] })['loaf.state3WorstMs'], tl({ stateSequence: seq, longLoaf: {} })['loaf.state3WorstMs']], [null, null]);
+  eq('loaf.state3WorstMs is a cost row', measureKind('loaf.state3WorstMs'), 'cost');
+  // tunnelTotalMs: from the first tunnel state seen.
+  eq('tunnelTotalMs: state 3 + state 4 when the run has both (unchanged)', [tl({ stateSequence: seq }).state3Ms, tl({ stateSequence: seq }).state4Ms, tl({ stateSequence: seq }).tunnelTotalMs], [500, 2000, 2500]);
+  eq('tunnelTotalMs: a run with no state 3 measures from state 4 (was null)', [tl({ stateSequence: no3 }).state3Ms, tl({ stateSequence: no3 }).tunnelTotalMs], [null, 2000]);
+  eq('tunnelTotalMs: no state 4, or a state 4 still open, or no sequence -> null', [tl({ stateSequence: [{ t: 0, st: 3 }, { t: 500, st: 0 }] }).tunnelTotalMs, tl({ stateSequence: [{ t: 0, st: 4 }] }).tunnelTotalMs, tl({}).tunnelTotalMs], [null, null, null]);
+  const hm = hitchArriveMeasures({ arrive: [{ stop: 'a', stateDurationsMs: { '4': 900 } }, { stop: 'b', stateDurationsMs: { '3': 100, '4': 900 } }, { stop: 'c', stateDurationsMs: { '3': 100 } }] });
+  eq('hitchArriveMeasures: tunnelTotalMs per stop follows the same rule', [hm['a.tunnelTotalMs'], hm['b.tunnelTotalMs'], hm['c.tunnelTotalMs']], [900, 1000, null]);
+}
+{
+  eq('expectModelsArg: absent -> {}', expectModelsArg(['--gpu']), {});
+  eq('expectModelsArg: a whole number, 0 included', [expectModelsArg(['--expect-models', '700']), expectModelsArg(['--expect-models', '0'])], [{ n: 700 }, { n: 0 }]);
+  eq('expectModelsArg: missing, flag-like, negative, fractional, hex or empty value is an error', [[], ['--tag'], ['-5'], ['7.5'], ['0x10'], ['']].map((v) => expectModelsArg(['--expect-models', ...v]).error !== undefined), [true, true, true, true, true, true]);
+  eq('parkMismatch: no expectation -> null whatever the settled reading is', [parkMismatch(undefined, 5), parkMismatch(undefined, null)], [null, null]);
+  eq('parkMismatch: equal -> null; any difference (either direction, off by one) -> invalid', [parkMismatch(700, 700), parkMismatch(700, 699)?.reason.includes('was 699'), parkMismatch(700, 701)?.reason.includes('was 701')], [null, true, true]);
+  eq('parkMismatch: expected 0 matches 0 and rejects 1', [parkMismatch(0, 0), parkMismatch(0, 1) === null], [null, false]);
+  eq('parkMismatch: a missing or malformed settled reading is invalid (never passes on nothing)', [null, undefined, 'x', NaN, Infinity, {}].map((v) => parkMismatch(700, v)?.reason.includes('not measured') === true), [true, true, true, true, true, true]);
+  eq('parkMismatch: the reason names the re-park procedure', parkMismatch(700, 5)?.reason.includes('@exitinstance'), true);
 }
 process.exit(fail ? 1 : 0);

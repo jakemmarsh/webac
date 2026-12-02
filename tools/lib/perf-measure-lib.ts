@@ -226,6 +226,15 @@ export function loginCoverWindows(seq: Array<{ t: number; st: unknown }>): Arriv
 }
 
 /**
+ * The tunnel-before-CONTINUE windows: each maximal run of state 3 (Tunnel) alone. Pass them to arrivalWorstMs for
+ * `loaf.state3WorstMs`, the worst covered frame inside state 3 (the frame the HUD-first build moves work into). Same rule and
+ * RECORD_LAG_MS allowance as `loaf.loginCoverWorstMs`; no window (the run never entered state 3) means the row is null, not 0.
+ */
+export function state3Windows(seq: Array<{ t: number; st: unknown }>): ArrivalWindow[] {
+  return stateRunWindows(seq, [3]);
+}
+
+/**
  * The worst long frame that overlaps the arrival cover: any frame in coverSplit's `covered` OR `edge` bucket whose
  * [start, start + dur] interval touches one of the given windows (edges inclusive; the arrival windows of states 4-5 for
  * `loaf.arrivalWorstMs`, the login cover windows of states 3-5 for `loaf.loginCoverWorstMs`). Why it exists: coverSplit puts a
@@ -901,11 +910,16 @@ function arrivalContentRows(prefix: string, at5: ContentSize | null, settled: Co
  */
 export const ARRIVAL_FIELDS = ['active', 'ringCount', 'syncCount', 'pendingCount', 'flushFired', 'flushCount', 'holdMs', 'continueDelayMs'] as const;
 
-/** state3Ms, tunnelTotalMs (state 3 + state 4), warm.activeAtState5 (1 when the warm-up's phase was not 'idle' at state 5's first frame), arrival.*. */
+/**
+ * state3Ms, tunnelTotalMs, warm.activeAtState5 (1 when the warm-up's phase was not 'idle' at state 5's first frame), arrival.*.
+ * tunnelTotalMs runs from the FIRST tunnel state seen to the end of state 4: state 3 + state 4 when the run had a state 3 (HUD-first
+ * holds the login CreateObject), state 4 alone when it did not (HUD-first off: the tunnel starts at state 4). Null when state 4 was
+ * never completed, and null for a state 3 with no state 4 after it (an aborted login). It used to be null for every run without a state 3.
+ */
 function arrivalTunnelMeasures(prefix: string, state3Ms: number | null, state4Ms: number | null, warmPhaseAt5: string | null, arrival: unknown): RunMeasures {
   const out: RunMeasures = {};
   out[`${prefix}state3Ms`] = state3Ms;
-  out[`${prefix}tunnelTotalMs`] = state3Ms !== null && state4Ms !== null ? state3Ms + state4Ms : null;
+  out[`${prefix}tunnelTotalMs`] = state4Ms !== null ? (state3Ms ?? 0) + state4Ms : null;
   out[`${prefix}warm.activeAtState5`] = warmPhaseAt5 === null ? null : warmPhaseAt5 === 'idle' ? 0 : 1;
   const a = (arrival && typeof arrival === 'object' ? arrival : {}) as Record<string, unknown>;
   for (const k of ARRIVAL_FIELDS) out[`${prefix}arrival.${k}`] = typeof a[k] === 'boolean' ? (a[k] ? 1 : 0) : num(a[k]);
@@ -928,6 +942,47 @@ function hudMeasures(hud: unknown): RunMeasures {
   return out;
 }
 
+/** hudPrewarm.state names (HudPrewarmState in packages/renderer/src/dreamweave/perf/HudPrewarm.ts) as numbers for the row; an unknown name gives null. */
+const HUD_PREWARM_STATE = { idle: 0, running: 1, done: 2, stopped: 3, skipped: 4, failed: 5 } as const;
+/** The numeric readings of window.__ac.hudPrewarm, in order; `state` is the name mapped by HUD_PREWARM_STATE. */
+export const HUD_PREWARM_FIELDS = ['layouts', 'textures', 'fontSheets', 'workMs', 'slices'] as const;
+
+/** The `hudPrewarm.*` measures (window.__ac.hudPrewarm read after login). Every row is null when the build or the file has none. */
+function hudPrewarmMeasures(hp: unknown): RunMeasures {
+  const out: RunMeasures = {};
+  const h = (hp && typeof hp === 'object' && !Array.isArray(hp) ? hp : {}) as Record<string, unknown>;
+  out['hudPrewarm.state'] = typeof h.state === 'string' && Object.hasOwn(HUD_PREWARM_STATE, h.state) ? HUD_PREWARM_STATE[h.state as keyof typeof HUD_PREWARM_STATE] : null;
+  for (const k of HUD_PREWARM_FIELDS) out[`hudPrewarm.${k}`] = num(h[k]);
+  return out;
+}
+
+/**
+ * The HUD panels whose existence is checked after login (element ids in GameUI.ts: chat-messages, hud-chat, hud-vitals, hud-radar,
+ * hud-toolbar, hud-indicators). NOT hud-power-bar: it is built on demand, so it is absent in every arm by design.
+ */
+export const HUD_PANEL_IDS: readonly string[] = ['chat-messages', 'hud-chat', 'hud-vitals', 'hud-radar', 'hud-toolbar', 'hud-indicators'];
+
+/** Page script: { <id>: exists } for HUD_PANEL_IDS; existence only, not size or visibility. */
+export const HUD_PRESENCE_JS = `(() => { const ids = ${JSON.stringify(HUD_PANEL_IDS)}; const o = {}; for (const id of ids) o[id] = !!document.getElementById(id); return o; })()`;
+
+/**
+ * Which of HUD_PANEL_IDS a { id: boolean } presence reading shows present and missing. An id counts present only when its value is
+ * exactly true (absent or any other value = missing); keys outside HUD_PANEL_IDS (the power bar) are ignored. Null when the reading
+ * is not a plain object (absent, null, an array, a scalar).
+ */
+export function hudPanels(presence: unknown): { present: string[]; missing: string[] } | null {
+  if (!presence || typeof presence !== 'object' || Array.isArray(presence)) return null;
+  const p = presence as Record<string, unknown>;
+  const present = HUD_PANEL_IDS.filter((id) => Object.hasOwn(p, id) && p[id] === true);
+  return { present, missing: HUD_PANEL_IDS.filter((id) => !present.includes(id)) };
+}
+
+/** hud.panelsPresent and hud.panelsMissing (counts; the ids are in the result file as hudPanelsMissing). Null when there is no reading. */
+function hudPanelMeasures(presence: unknown): RunMeasures {
+  const p = hudPanels(presence);
+  return { 'hud.panelsPresent': p ? p.present.length : null, 'hud.panelsMissing': p ? p.missing.length : null };
+}
+
 /** Measures from a login-hitch JSON (tools/perf-login-hitch.ts). */
 export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
   const out: RunMeasures = {};
@@ -946,6 +1001,8 @@ export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
   out.state4Ms = firstStateDurationMs(seq, 4);
   Object.assign(out, arrivalTunnelMeasures('', firstStateDurationMs(seq, 3), out.state4Ms, cs?.atState5 ? (cs.atState5.warmPhase ?? null) : null, j.arrival ?? cs?.atState5?.arrival));
   Object.assign(out, hudMeasures(j.hudBuild ?? cs?.atState5?.hudBuild));
+  Object.assign(out, hudPrewarmMeasures(j.hudPrewarm));
+  Object.assign(out, hudPanelMeasures(j.hudPresence));
   out.worstLoafMs = num(j.worstLoafMs);
   out.worstRafMs = num(j.worstRafMs);
   const split = (j.coverSplit as { loaf?: Record<string, { n?: number; worstMs?: number }> } | undefined)?.loaf;
@@ -963,6 +1020,9 @@ export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
   // Cost row: the same rule over states 3-5, so a frame moved into state 3 (the tunnel before CONTINUE) still counts. null when the run has no such window.
   const lw = Array.isArray(sq) ? loginCoverWindows(sq as Array<{ t: number; st: unknown }>) : [];
   out['loaf.loginCoverWorstMs'] = Array.isArray(ll) && lw.length > 0 ? arrivalWorstMs(ll as Array<{ start: number; dur: number; shows: { before: ShownPlane; after: ShownPlane } }>, lw) : null;
+  // Cost row: the worst covered frame inside state 3 alone (the same rule and lag allowance). null when the run never entered state 3 (HUD-first off).
+  const s3w = Array.isArray(sq) ? state3Windows(sq as Array<{ t: number; st: unknown }>) : [];
+  out['loaf.state3WorstMs'] = Array.isArray(ll) && s3w.length > 0 ? arrivalWorstMs(ll as Array<{ start: number; dur: number; shows: { before: ShownPlane; after: ShownPlane } }>, s3w) : null;
   out['longFrames.overlappingContentRead'] = num(j.longFramesOverlappingContentRead);
   out['warm.coveredMs'] = ws ? ws.coveredMs : null;
   out['warm.coveredUnattributedMs'] = ws ? ws.coveredUnattributedMs : null;
@@ -1035,7 +1095,9 @@ export function median(xs: number[]): number | null {
 }
 
 export type MeasureKind = 'content' | 'outcome' | 'cost';
-export const measureKind = (k: string): MeasureKind => (k.startsWith('content.') ? 'content' : k.startsWith('outcome.') ? 'outcome' : 'cost');
+/** Rows that are states or counts of things present, not durations or costs: reported in the outcomes section (never gated, never read as a time). */
+const OUTCOME_ROW = /^(?:hudPrewarm\.state|hud\.panels(?:Present|Missing))$/;
+export const measureKind = (k: string): MeasureKind => (k.startsWith('content.') ? 'content' : k.startsWith('outcome.') || OUTCOME_ROW.test(k) ? 'outcome' : 'cost');
 
 /** `default`: the state-4 rows gate (unchanged). `arrival`: the state-5 shown rows and the settled rows gate; every other content row is reported as an outcome. */
 export type CompareGate = 'default' | 'arrival';
@@ -1394,6 +1456,30 @@ export function pageTimeOf(wallMs: number, timeOrigin: number | null): number | 
   if (timeOrigin === null) return null;
   const t = Math.round(wallMs - timeOrigin);
   return t < 0 ? null : t;
+}
+
+/**
+ * `--expect-models <n>`: the landblockModelsPlaced a run must settle at (the parked character's spot). { n } or { error }; {} when absent.
+ * Takes a non-negative integer only.
+ */
+export function expectModelsArg(args: string[]): { n?: number; error?: string } {
+  const i = args.indexOf('--expect-models');
+  if (i < 0) return {};
+  const v = args[i + 1];
+  if (v === undefined || !/^\d+$/.test(v)) return { error: `--expect-models needs a non-negative whole number (got ${v === undefined ? 'nothing' : JSON.stringify(v)}).` };
+  return { n: Number(v) };
+}
+
+/**
+ * The park guard: a run is invalid when content.landblockModelsPlaced@settled is not exactly `expected` (another session moved the
+ * parked character, so the run measures a different spot). A missing or malformed settled reading is invalid too: the guard cannot
+ * pass on nothing. Null means the park is as expected (or no expectation was given).
+ */
+export function parkMismatch(expected: number | undefined, settled: unknown): RunInvalid | null {
+  if (expected === undefined) return null;
+  const got = num(settled);
+  if (got === null) return { reason: `--expect-models ${expected}: landblockModelsPlaced@settled was not measured (no settled sample), so the park cannot be confirmed` };
+  return got === expected ? null : { reason: `--expect-models ${expected}: landblockModelsPlaced@settled was ${got}, so the character was not parked where the run expects (re-park with @exitinstance, then the teleloc, before every cycle)` };
 }
 
 /** The exit code perf-login-hitch and hitch-probe use for a run marked invalid (its JSON is still written). */

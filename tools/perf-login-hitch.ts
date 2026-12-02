@@ -23,7 +23,7 @@
  * Attribution = CPU-profile self / inclusive time inside each LoAF window (same method as
  * hitch-probe's attribute()).
  *
- * Usage: npx tsx tools/perf-login-hitch.ts [--gpu] [--throttle N] [--min-ms 50] [--tag name] [--restore-loc '<teleloc args>'] [--param k=v ...]
+ * Usage: npx tsx tools/perf-login-hitch.ts [--gpu] [--throttle N] [--min-ms 50] [--tag name] [--restore-loc '<teleloc args>'] [--expect-models N] [--param k=v ...]
  * --param k=v (repeatable): appends k=v to the game URL (e.g. --param arrivalslice=1), for every tool that builds its URL with gameUrl.
  * The result also carries contentSize.atState5 (state 5's first frame, with shownBlocks / shownModels) and contentSize.settled (SETTLED_OFFSET_MS
  * after state 0): the rows `perf-compare --gate arrival` gates on.
@@ -48,6 +48,16 @@
  * or was booted inside that window, or that never got in (waitForWorld waits for LoginComplete) is written with `invalid: { reason }`,
  * prints one `INVALID RUN:` line and exits 4 (exit 2 stays the usage error). Another client logging into the same account does exactly
  * this. tools/perf-compare.ts refuses a file marked invalid. The --restore-loc teleport is after the window, so it never invalidates a run.
+ * --expect-models <n>: the park guard. The run is written with `invalid: { reason }` (exit 4, like a session problem) unless
+ * content.landblockModelsPlaced@settled is exactly n (a missing settled sample is invalid too). Take n from a first run at the parked
+ * spot. Another session moving the parked character changes the scene, which perf-compare would only catch as "content differs"
+ * (exit 3) after the whole batch; this catches it per run.
+ * RE-PARK BEFORE EVERY CYCLE: a measuring batch must put the character back at the same spot before each run (`@exitinstance`, then the
+ * `@teleloc`, e.g. tools/perf-park.ts --cmd '@teleloc ...'), or pass --restore-loc, and pass --expect-models so a run that was moved anyway
+ * is refused. Do not assume the park survives between runs or cycles: any other client or session on the account can move it.
+ * Also records window.__ac.hudPrewarm (rows hudPrewarm.*) and a HUD panel existence check (rows hud.panelsPresent / hud.panelsMissing; the
+ * ids are HUD_PANEL_IDS, not the on-demand power bar; `hudPanelsMissing` lists them). tunnelTotalMs runs from the first tunnel state seen
+ * (state 3 + 4, or state 4 alone when HUD-first is off); loaf.state3WorstMs is the worst covered frame in state 3 (null with no state 3).
  * Exits (tools/lib/game-session.ts header): 75 = the account is held by another tool, 73 = the lock directory
  * cannot be created, 64 = bad AC_ACCOUNT_WAIT. A plain-player account only skips --restore-loc (no exit 78).
  */
@@ -56,7 +66,7 @@ import { resolve } from 'node:path';
 import { PERF_CHARACTER, REPO, adminCommand, createCharacterIfNeeded, readStaff, gameUrl, importDreamWeaveFilesIfRequested, openSession, sessionArgs, waitForWorld, watchSessionEvents } from './lib/game-session.ts';
 import { PERF_ACCOUNT, accountOf, staffSetupProblem, staffUnknownLine } from './lib/account-lock.ts';
 import { profileArea } from './lib/profile-area.ts';
-import { FIRST_DRAW_UPLOADS_JS, INVALID_RUN_EXIT, RESTORE_SETTLE_MS, SETTLED_WAIT_MS, classifySession, measureWindowOf, loginHitchInitScript, restoreLocArg, WARM_TIMELINE_JS, contentSizeInWindow, firstStateStart, overlapsContentRead, worstVisibleExcludingReads, tagArg, timelineDropped, warmTimelineSummary, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
+import { FIRST_DRAW_UPLOADS_JS, HUD_PRESENCE_JS, hudPanels, expectModelsArg, parkMismatch, INVALID_RUN_EXIT, RESTORE_SETTLE_MS, SETTLED_WAIT_MS, classifySession, measureWindowOf, loginHitchInitScript, restoreLocArg, WARM_TIMELINE_JS, contentSizeInWindow, firstStateStart, overlapsContentRead, worstVisibleExcludingReads, tagArg, timelineDropped, warmTimelineSummary, type ContentSizeSample, type WarmTimelineDump } from './lib/perf-measure-lib.ts';
 import { PORTAL_TUNNEL_FRAMES_JS, STALL_PROBE_JS, assertLocalTarget, coverFields, coverSplit, coveredCadence, longFrameStates, chooseProfileClock, mapProfileSamples, normalizeTunnelFrames, profileTimeToPage, refuseAttach, stateRecordOf, tagLongFrame, tunnelCadence, type StateRecord } from './lib/perf-measure-lib.ts';
 
 const STARTED_AT = new Date().toISOString();
@@ -67,6 +77,8 @@ const THROTTLE = Number(arg('throttle') ?? 1);
 const tagged = tagArg(args);
 if (tagged.error) { console.error(`[perf-login-hitch] ${tagged.error}`); process.exit(2); }
 const TAG = tagged.tag;
+const expectModels = expectModelsArg(args);
+if (expectModels.error) { console.error(`[perf-login-hitch] ${expectModels.error}`); process.exit(2); }
 const restore = restoreLocArg(args);
 if (restore.error) { console.error(`[perf-login-hitch] ${restore.error}`); process.exit(2); }
 refuseAttach('perf-login-hitch', args);
@@ -135,6 +147,9 @@ const tunnelFrames = normalizeTunnelFrames(await page.evaluate(PORTAL_TUNNEL_FRA
 const warmDump = await page.evaluate(WARM_TIMELINE_JS) as WarmTimelineDump | null;
 const contentSamples = await page.evaluate('window.__cs || null') as ContentSizeSample[] | null;
 const firstDrawUploads = await page.evaluate(FIRST_DRAW_UPLOADS_JS) as { totals: Record<string, number>; frames: unknown[] } | null;
+// window.__ac.hudPrewarm (state, layouts, textures, fontSheets, workMs, slices) and an existence check of the HUD panels (HUD_PANEL_IDS), read after login; null when absent.
+const hudPrewarm = await page.evaluate('(() => { try { const a = window.__ac; return a && a.hudPrewarm ? JSON.parse(JSON.stringify(a.hudPrewarm)) : null; } catch (e) { return null; } })()').catch(() => null);
+const hudPresence = await page.evaluate(HUD_PRESENCE_JS).catch(() => null) as Record<string, boolean> | null;
 const endT = await page.evaluate('performance.now()') as number;
 const readsDoneWall = Date.now();
 let restoreSent = false;
@@ -152,7 +167,7 @@ const sessionEvents = await session.finish(page);
 const loginCompleteTimeouts = entered ? [] : ['the login (waitForWorld)'];
 const measureWindow = measureWindowOf({ startWall: measureStartWall, profilerStopWall, readsDoneWall });
 const measureEndWall = measureWindow.endWallMs;
-const invalid = classifySession(sessionEvents, measureWindow, loginCompleteTimeouts);
+const sessionInvalid = classifySession(sessionEvents, measureWindow, loginCompleteTimeouts);
 await browser.close();
 
 const parent = new Map<number, number>();
@@ -188,6 +203,8 @@ for (const f of fr) { const l = stateSeq[stateSeq.length - 1]; if (!l || l.st !=
 const warmTimeline = warmDump ? warmDump.records.filter((r) => r.t >= keepFrom) : null;
 const state4Start = firstStateStart(fr, 4, keepFrom === -Infinity ? -Infinity : keepFrom);
 const contentWin = contentSizeInWindow(contentSamples, keepFrom, Infinity);
+// --expect-models: a run whose settled landblockModelsPlaced differs was not parked where the cycle expects (parkMismatch). A session problem is reported first.
+const invalid = sessionInvalid ?? parkMismatch(expectModels.n, contentWin?.settled?.size?.landblockModelsPlaced);
 const longLoaf = loaf.filter((e) => e.dur >= MIN_MS).map((e) => ({
   start: Math.round(e.start), dur: Math.round(e.dur), block: Math.round(e.block),
   ...tagLongFrame(records, e.start, e.start + e.dur),
@@ -245,6 +262,11 @@ const out = {
   // window.__ac.hudBuild (mode, steps, slices, maxSliceMs, buildMs, deadlineFired, startedAt, endedAt) copied at the FIRST frame of state 5, the
   // snapshot the hud.* measures use. Null on a build without it (absent on main until the HUD-first build lands).
   hudBuild: contentWin?.atState5?.hudBuild ?? null,
+  // window.__ac.hudPrewarm after login (rows hudPrewarm.*), the HUD panel existence reading (rows hud.panelsPresent / hud.panelsMissing) and the missing ids.
+  hudPrewarm,
+  hudPresence,
+  hudPanelsMissing: hudPanels(hudPresence)?.missing ?? null,
+  expectModels: expectModels.n ?? null,
   // How long past the fixed post-login wait the run waited for the settled content sample (0 = it was already there).
   settledWaitMs,
 };
@@ -254,6 +276,7 @@ const file = resolve(REPO, `verification/perf/login-hitch-${new Date().toISOStri
 writeFileSync(file, JSON.stringify(out, null, 1) + '\n');
 console.log('wrote', file);
 if (invalid) {
-  console.error(`[perf-login-hitch] INVALID RUN: ${invalid.reason} (${file}; not a measurement, rerun it on an account nothing else uses)`);
+  const advice = sessionInvalid ? 'rerun it on an account nothing else uses' : 'the park moved: re-park (@exitinstance, then the teleloc) and rerun';
+  console.error(`[perf-login-hitch] INVALID RUN: ${invalid.reason} (${file}; not a measurement, ${advice})`);
   process.exit(INVALID_RUN_EXIT);
 }
