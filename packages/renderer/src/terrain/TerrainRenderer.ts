@@ -875,9 +875,24 @@ export class TerrainRenderer {
    * the loaded blocks when the viewer's block changes (LScape::update_block
    * → CLandBlockStruct::generate for each block, which returns early when
    * its side_cell_count and trans_dir are unchanged).
+   *
+   * DreamWeave release-frame split (`?terrainslice=`, dreamweave/world/ArrivalRing):
+   * `deferVisuals` leaves newly loaded blocks' visuals (mesh, overlays, pool
+   * entries) and the pool flush to pumpDeferredVisuals / finishDeferredVisuals;
+   * the heights (TerrainManager) load now as always. A later update without
+   * it that changes anything (blocks in or out, a new viewer block) finishes
+   * the deferred blocks first, so its end state is the synchronous one. One
+   * that changes nothing (the game loop's first terrain check after an
+   * arrival: same block, nothing to load) leaves them to the arrival's pump.
    */
-  update(worldX: number, worldZ: number): { added: number; removed: number } {
+  update(worldX: number, worldZ: number, opts?: { deferVisuals?: boolean }): { added: number; removed: number } {
+    const defer = opts?.deferVisuals === true;
     const { loaded, unloaded } = this.terrainManager.update(worldX, worldZ);
+    if (this.pendingVisualCount > 0) {
+      for (const id of unloaded) this.deferredVisuals.delete(id);
+      // Built at the LOD they were deferred at; the re-LOD below moves any whose LOD changed.
+      if (!defer && (loaded.length > 0 || unloaded.length > 0 || this.viewerBlockChanged(worldX, worldZ))) this.finishDeferredVisuals();
+    }
 
     // Remove unloaded meshes from scene
     for (const id of unloaded) {
@@ -914,27 +929,107 @@ export class TerrainRenderer {
 
     // Create meshes for newly loaded landblocks
     for (const id of loaded) {
-      if (!this.buildBlockVisuals(id, this.lodFor(id))) continue;
-      const { blockX, blockY } = TerrainManager.fileIdToBlock(id);
-
-      // Per-landblock attachments — scenery, lights, particle emitters, etc.
-      if (this.attacher) {
-        const attached = this.attacher(id, blockX * 192, blockY * 192);
-        if (attached && attached.length > 0) {
-          if (!this.landscapeVisible) {
-            for (const o of attached) o.visible = false;
-          }
-          this.attachments.set(id, attached);
-        }
-      }
+      if (defer) { this.deferredVisuals.add(id); continue; }
+      this.buildAndAttach(id);
     }
 
     if (loaded.length > 0 || unloaded.length > 0 || relod > 0) {
-      this.basePool.flush();
-      this.overlayPool.flush();
+      // Deferred: one flush once every deferred block is built (a flush rebuilds every dirty merged geometry).
+      if (defer) this.deferredFlush = true;
+      else {
+        this.basePool.flush();
+        this.overlayPool.flush();
+      }
     }
 
     return { added: loaded.length, removed: unloaded.length };
+  }
+
+  /** DreamWeave `?terrainslice=`: loaded blocks whose visuals wait for pumpDeferredVisuals. */
+  private readonly deferredVisuals = new Set<number>();
+  /** A pool flush is owed for blocks deferred (or built) since the last one. */
+  private deferredFlush = false;
+
+  /** Deferred blocks still to build, plus one while their pool flush is owed (0: nothing deferred). */
+  get pendingVisualCount(): number {
+    return this.deferredVisuals.size + (this.deferredFlush ? 1 : 0);
+  }
+
+  /**
+   * Build deferred blocks nearest-first to the viewer block, at least one per
+   * call and until `budgetMs` has passed. When none is left, the next step is
+   * the single pool flush (nothing draws before it: the pools are what draw,
+   * so the terrain appears whole). A block that throws is reported and skipped.
+   */
+  pumpDeferredVisuals(budgetMs: number, now: () => number = () => performance.now()): void {
+    const t0 = now();
+    let steps = 0;
+    while (steps === 0 || now() - t0 < budgetMs) {
+      if (this.deferredVisuals.size > 0) {
+        this.buildDeferred(this.nearestDeferred());
+      } else if (this.deferredFlush) {
+        this.flushDeferred();
+        return;
+      } else {
+        return;
+      }
+      steps++;
+    }
+  }
+
+  /** Build every deferred block now, then the one pool flush. */
+  finishDeferredVisuals(): void {
+    if (this.deferredVisuals.size === 0 && !this.deferredFlush) return;
+    while (this.deferredVisuals.size > 0) this.buildDeferred(this.nearestDeferred());
+    this.flushDeferred();
+  }
+
+  private viewerBlockChanged(worldX: number, worldZ: number): boolean {
+    const v = TerrainManager.worldToBlock(worldX, worldZ);
+    return !this.viewerBlock || this.viewerBlock.x !== v.blockX || this.viewerBlock.y !== v.blockY;
+  }
+
+  private nearestDeferred(): number {
+    const v = this.viewerBlock;
+    let best = -1, bestD = Infinity;
+    for (const id of this.deferredVisuals) {
+      const { blockX, blockY } = TerrainManager.fileIdToBlock(id);
+      const d = v ? Math.max(Math.abs(blockX - v.x), Math.abs(blockY - v.y)) : 0;
+      if (d < bestD) { best = id; bestD = d; }
+    }
+    return best;
+  }
+
+  private buildDeferred(id: number): void {
+    this.deferredVisuals.delete(id);
+    try {
+      this.buildAndAttach(id);
+    } catch (err) {
+      console.warn(`[AC] terrain block 0x${(id >>> 0).toString(16)} failed to build`, err);
+    }
+  }
+
+  private flushDeferred(): void {
+    this.deferredFlush = false;
+    this.basePool.flush();
+    this.overlayPool.flush();
+  }
+
+  /** Build one loaded block's visuals at its LOD, then its per-landblock attachments. */
+  private buildAndAttach(id: number): void {
+    if (!this.buildBlockVisuals(id, this.lodFor(id))) return;
+    const { blockX, blockY } = TerrainManager.fileIdToBlock(id);
+
+    // Per-landblock attachments - scenery, lights, particle emitters, etc.
+    if (this.attacher) {
+      const attached = this.attacher(id, blockX * 192, blockY * 192);
+      if (attached && attached.length > 0) {
+        if (!this.landscapeVisible) {
+          for (const o of attached) o.visible = false;
+        }
+        this.attachments.set(id, attached);
+      }
+    }
   }
 
   /** A full-resolution LandblockMesh viewed as side-8 cells (CellView passes through). */
@@ -1092,6 +1187,8 @@ export class TerrainRenderer {
    * Remove all terrain meshes from the scene.
    */
   clear(): void {
+    this.deferredVisuals.clear();
+    this.deferredFlush = false;
     for (const mesh of this.meshes.values()) mesh.geometry.dispose();
     this.meshes.clear();
     this.basePool.clear();

@@ -2736,7 +2736,9 @@ async function main() {
     ...(isDreamWeave() ? gfxStreamerDeps() : {}),
   });
   // DreamWeave perf (arrival ring, on by default in DreamWeave; ?arrivalslice=0 turns it off) - every arrival's object ring goes through here; off: loadAround as before.
-  const arrivalRing = createArrivalRing(landblockObjects);
+  const arrivalRing = createArrivalRing(landblockObjects, terrainRenderer);
+  // DreamWeave release-frame split (?terrainslice=, default off) - the held-arrival sites' terrain update: visuals deferred under the hold; off: update as before.
+  const arrivalTerrainUpdate = (worldX: number, worldZ: number) => terrainRenderer.update(worldX, worldZ, arrivalRing.terrainUpdateOptions());
   const arrivalLoad = (bx: number, by: number, worldX: number, worldZ: number, sealed = false) => arrivalRing.arrive(bx, by, worldX, worldZ, performance.now(), sealed);
   // ...and every arrival's EndTeleportAnimation: the ring's tunnel deadline counts from CONTINUE's start.
   const endArrivalTunnel = () => arrivalRing.endArrival(performance.now(), () => gameUI.endPortalSpace());
@@ -3240,7 +3242,7 @@ async function main() {
     landblockObjects.setLoadRadius(r);
     console.log(`[AC] Landscape draw distance → ${r} landblocks (${r * 2 + 1}×${r * 2 + 1} grid)`);
     // Nothing streamed yet (pre-world) — startGame() loads with the new radii.
-    if (terrainRenderer.meshCount === 0) return true;
+    if (terrainRenderer.meshCount === 0 && terrainRenderer.pendingVisualCount === 0) return true;
     terrainRenderer.update(playerWorldX, playerWorldZ);
     feedTerrainCollision(playerWorldX, playerWorldZ);
     const { blockX, blockY } = TerrainManager.worldToBlock(playerWorldX, playerWorldZ);
@@ -6212,7 +6214,7 @@ async function main() {
     // Always load outdoor terrain and objects — even when starting inside a surface building
     // (like Holtburg starter). The terrain is visible through doors/windows and needed when
     // the player walks outside. Real underground dungeons won't show terrain due to fog/depth.
-    terrainRenderer.update(startX, startZ);
+    arrivalTerrainUpdate(startX, startZ);
     feedTerrainCollision(startX, startZ);
 
     // Load static objects (buildings, scenery from LandblockInfo)
@@ -6387,7 +6389,7 @@ async function main() {
     // (acDebug.playMusic).
 
     worldInputBound = true; // ASSESS — one-shot input registrations done
-    console.log(`[AC] Game started — ${landblockObjects.totalModelsPlaced} models, ${terrainRenderer.meshCount} terrain blocks`);
+    console.log(`[AC] Game started - ${landblockObjects.totalModelsPlaced} models, ${terrainRenderer.meshCount + terrainRenderer.pendingVisualCount} terrain blocks`);
   }
 
   /**
@@ -6473,7 +6475,7 @@ async function main() {
     // interior mode when no surface collision holds that cell.
     let surfaceArrivalGroundY: number | null = null;
     if (surfaceArrivalCell !== 0) {
-      terrainRenderer.update(worldX, worldZ);
+      arrivalTerrainUpdate(worldX, worldZ);
       feedTerrainCollision(worldX, worldZ);
       const { blockX: sbx, blockY: sby } = TerrainManager.worldToBlock(worldX, worldZ);
       arrivalLoad(sbx, sby, worldX, worldZ);
@@ -6560,7 +6562,7 @@ async function main() {
 
       if (surfaceArrivalGroundY === null) {
         // Load terrain around new position
-        terrainRenderer.update(worldX, worldZ);
+        arrivalTerrainUpdate(worldX, worldZ);
         feedTerrainCollision(worldX, worldZ);
 
         // Load landscape objects
@@ -22251,6 +22253,7 @@ async function main() {
         const yaw = cameraController.playerYaw;
         arrivalRing.tick(performance.now());
         landblockObjects.pump(pbx, pby, { x: playerWorldX, z: playerWorldZ, dirX: -Math.sin(yaw), dirZ: -Math.cos(yaw) }, arrivalRing.pumpPolicy(playerWorldX, playerWorldZ));
+        arrivalRing.pumpTerrain(); // DreamWeave ?terrainslice= - no-op unless an arrival deferred terrain
       }
 
       // Dungeon cell streaming — load/unload cells based on proximity

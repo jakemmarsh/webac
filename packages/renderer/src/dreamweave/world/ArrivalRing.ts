@@ -120,12 +120,44 @@ export const COLLISION_FIRST_DREAMWEAVE_DEFAULT = false;
  */
 export const collisionFirstOn: () => boolean = pagePerfSwitch('collisionfirst', COLLISION_FIRST_DREAMWEAVE_DEFAULT);
 
+/** Release-frame split, candidate 3 (`?terrainslice=`): the DreamWeave default, off until measured. */
+export const TERRAIN_SLICE_DREAMWEAVE_DEFAULT = false;
+/**
+ * `?terrainslice=`: a held arrival's terrain visuals (TerrainRenderer meshes, overlays, the pool flush)
+ * build in budgeted slices under the tunnel; heights (and so terrain collision) stay synchronous. The
+ * hold also waits for them, and the deadline flush finishes them. Acts only with the ring on.
+ */
+export const terrainSliceOn: () => boolean = pagePerfSwitch('terrainslice', TERRAIN_SLICE_DREAMWEAVE_DEFAULT);
+/** Per-pump budget for deferred terrain visuals, ms (est; tuned in measurement). */
+export const TERRAIN_SLICE_BUDGET_MS = 24;
+
+/** The deferred terrain visuals the ring waits for (TerrainRenderer through createArrivalRing; tests pass fakes). */
+export interface ArrivalTerrain {
+  /** Deferred blocks (or their pool flush) remain. */
+  pending(): boolean;
+  /** Build some, within `budgetMs` (at least one step). */
+  pump(budgetMs: number): void;
+  /** Build the rest now, then flush. */
+  finish(): void;
+}
+
+/** The TerrainRenderer surface createArrivalRing adapts. */
+export interface DeferredTerrainRenderer {
+  readonly pendingVisualCount: number;
+  pumpDeferredVisuals(budgetMs: number): void;
+  finishDeferredVisuals(): void;
+}
+
 /** The release-frame split's per-arrival switches (each asked at every arrival; createArrivalRing passes the page's). */
 export interface ArrivalRingOptions {
   /** Candidate 4 (`?firstpumpskip=`): the first pumpPolicy after `begin` has budgetMs 0. */
   firstPumpSkip?: () => boolean;
   /** Candidate 2 (`?collisionfirst=`): a held arrival's sync set builds with the streamer's loadCollisionNow. */
   collisionFirst?: () => boolean;
+  /** Candidate 3 (`?terrainslice=`): an arrival's terrain update defers its visuals (terrainUpdateOptions). */
+  terrainSlice?: () => boolean;
+  /** The deferred terrain the hold waits for (needed for terrainSlice). */
+  terrain?: ArrivalTerrain;
 }
 
 /** The streamer surface ArrivalRing uses (LandblockObjectStreamer; tests pass fakes). */
@@ -171,6 +203,12 @@ export interface ArrivalReadings {
   collisionFirst: boolean;
   /** Visual jobs the collision-first sync set queued. */
   visualJobs: number;
+  /** The arrival's terrain visuals were deferred under the hold (`?terrainslice=`). */
+  terrainDeferred: boolean;
+  /** Pumps that built deferred terrain for this arrival. */
+  terrainSlices: number;
+  /** The deadline flush had to finish the terrain. */
+  terrainFlushFired: boolean;
 }
 
 /** The values of `?arrivalslice=` that turn it off / on (compared lower-cased). */
@@ -249,7 +287,7 @@ export class ArrivalRing {
   private beganAt = 0;
   private readings: ArrivalReadings = {
     active: false, ringCount: 0, syncCount: 0, pendingCount: 0, flushFired: false, flushCount: 0, holdMs: null, continueDelayMs: null,
-    firstPumpSkipped: false, collisionFirst: false, visualJobs: 0,
+    firstPumpSkipped: false, collisionFirst: false, visualJobs: 0, terrainDeferred: false, terrainSlices: 0, terrainFlushFired: false,
   };
   /** When CONTINUE began for this arrival (null until continueBegan). */
   private continueAt: number | null = null;
@@ -279,6 +317,27 @@ export class ArrivalRing {
       return;
     }
     this.begin(bx, by, worldX, worldZ, now, !sealed);
+  }
+
+  /**
+   * The options main.ts passes to the arrival sites' terrainRenderer.update (before `arrive`):
+   * defer the visuals when the ring and `?terrainslice=` are on. The ring finishes them at once
+   * when the arrival turns out not to hold (whole ring).
+   */
+  terrainUpdateOptions(): { deferVisuals: true } | undefined {
+    return this.options.terrain && this.enabled() && (this.options.terrainSlice?.() ?? false) ? { deferVisuals: true } : undefined;
+  }
+
+  /** The game loop's per-frame step for deferred terrain (after the object pump). */
+  pumpTerrain(): void {
+    const t = this.options.terrain;
+    if (!t || !this.terrainPendingSafe()) return;
+    try {
+      t.pump(TERRAIN_SLICE_BUDGET_MS);
+    } catch (err) {
+      console.warn('[AC] arrival ring: terrain slice failed', err);
+    }
+    this.readings.terrainSlices++;
   }
 
   /** Steps 1-4 of an arrival (switch on). `hold` false: no tunnel hold, no deadline. */
@@ -328,10 +387,13 @@ export class ArrivalRing {
     this.deadline = hold ? now + ARRIVAL_SAFETY_CAP_MS : null;
     this.beganAt = now;
     this.firstPumpPending = this.options.firstPumpSkip?.() ?? false;
+    // Deferred terrain exists only while the ring holds: an arrival without a hold finishes it now.
+    const terrainDeferred = hold && this.terrainPendingSafe();
+    if (!hold) this.finishTerrain();
     this.readings = {
       active: true, ringCount: this.ring.size, syncCount, pendingCount: this.pending.size,
       flushFired: false, flushCount: 0, holdMs: null, continueDelayMs: null, firstPumpSkipped: false,
-      collisionFirst, visualJobs,
+      collisionFirst, visualJobs, terrainDeferred, terrainSlices: 0, terrainFlushFired: false,
     };
     this.prune(now);
   }
@@ -420,7 +482,7 @@ export class ArrivalRing {
       if (this.streamer.isBlockShown(x, y)) this.pending.delete(key);
     }
     this.readings.pendingCount = this.pending.size;
-    if (this.pending.size === 0 && this.holding) this.endHold(now);
+    if (this.pending.size === 0 && this.holding && !this.terrainPendingSafe()) this.endHold(now);
   }
 
   /** The deadline: build every remaining ring block once, end the hold and the policy. */
@@ -432,6 +494,10 @@ export class ArrivalRing {
       for (const [x, y] of left) {
         this.safeLoadNow(x, y);
         this.readings.flushCount++;
+      }
+      if (this.terrainPendingSafe()) {
+        this.readings.terrainFlushFired = true;
+        this.finishTerrain();
       }
     } finally {
       // Reached from GameUI.teleportTick: a throw here must never keep the player in portal space.
@@ -446,6 +512,25 @@ export class ArrivalRing {
       this.streamer.loadNow(x, y);
     } catch (err) {
       console.warn(`[AC] arrival ring: landblock ${x},${y} failed to build`, err);
+    }
+  }
+
+  /** Deferred terrain remains (false without a terrain dependency, or when asking throws). */
+  private terrainPendingSafe(): boolean {
+    try {
+      return this.options.terrain?.pending() ?? false;
+    } catch (err) {
+      console.warn('[AC] arrival ring: terrain state unreadable', err);
+      return false;
+    }
+  }
+
+  /** Finish deferred terrain now; a throw is reported (the hold still ends). */
+  private finishTerrain(): void {
+    try {
+      this.options.terrain?.finish();
+    } catch (err) {
+      console.warn('[AC] arrival ring: terrain finish failed', err);
     }
   }
 
@@ -474,8 +559,11 @@ export class ArrivalRing {
   }
 }
 
-/** main.ts's one constructor call: the real switch (URL, edition, URL-override gate), read once and kept. */
-export function createArrivalRing(streamer: ArrivalRingStreamer): ArrivalRing {
+/**
+ * main.ts's one constructor call: the real switch (URL, edition, URL-override gate), read once and kept,
+ * the release-frame split's page switches, and the TerrainRenderer for `?terrainslice=`.
+ */
+export function createArrivalRing(streamer: ArrivalRingStreamer, terrain?: DeferredTerrainRenderer): ArrivalRing {
   let on: boolean | null = null;
   return new ArrivalRing(streamer, () => {
     on ??= arrivalSliceOn({
@@ -484,5 +572,19 @@ export function createArrivalRing(streamer: ArrivalRingStreamer): ArrivalRing {
       urlOverrides: urlOverridesEnabled(),
     });
     return on;
-  }, { firstPumpSkip: firstPumpSkipOn, collisionFirst: collisionFirstOn });
+  }, {
+    firstPumpSkip: firstPumpSkipOn,
+    collisionFirst: collisionFirstOn,
+    terrainSlice: terrainSliceOn,
+    ...(terrain ? { terrain: arrivalTerrainFrom(terrain) } : {}),
+  });
+}
+
+/** The ring's view of a TerrainRenderer's deferred visuals (createArrivalRing's adapter). */
+export function arrivalTerrainFrom(t: DeferredTerrainRenderer): ArrivalTerrain {
+  return {
+    pending: () => t.pendingVisualCount > 0,
+    pump: (ms: number) => t.pumpDeferredVisuals(ms),
+    finish: () => t.finishDeferredVisuals(),
+  };
 }
