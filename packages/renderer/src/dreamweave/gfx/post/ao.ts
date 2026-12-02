@@ -19,6 +19,25 @@ export const AO_STRENGTH = 0.9;
 export const AO_RADIUS = 1.1;
 /** Metres: no occlusion beyond this (it fades in over the last 40 percent). */
 export const AO_MAX_DIST = 70;
+/**
+ * The range check, as fractions of the radius: an occluder whose depth differs from the shaded point's by more than
+ * AO_RANGE_FADE[1] x radius counts for nothing, fading in below AO_RANGE_FADE[0] x radius. It used to be
+ * `smoothstep( 0, 1, radius / |dz| )`, which still gave an occluder 1.5 m in front of the point a weight of about
+ * 0.7: the player's body then darkened the ground and wall behind it on screen in a soft halo that moved with the
+ * camera (the owner's "shadow following in front of the player", 2026-12-01, indoors and out). Contact occlusion
+ * (feet on the floor, the floor-wall crease) is within the radius and keeps its full weight.
+ */
+export const AO_RANGE_FADE = [0.5, 1.0] as const;
+
+/** TS reference of the range check (the GLSL `range`): the weight of an occluder `dz` metres in depth from the point. */
+export function aoRangeWeight(radius: number, dz: number): number {
+  const a = AO_RANGE_FADE[0] * radius, b = AO_RANGE_FADE[1] * radius;
+  const t = Math.min(1, Math.max(0, (Math.abs(dz) - a) / (b - a)));
+  return 1 - t * t * (3 - 2 * t);
+}
+
+/** A number as a GLSL float literal (always with a decimal point). */
+export const glslFloat = (v: number): string => (Number.isInteger(v) ? `${v}.0` : `${v}`);
 
 /** The AO and blur targets' size for a frame of this size: half, never below one pixel. */
 export function aoHalfSize(width: number, height: number): { width: number; height: number } {
@@ -73,7 +92,7 @@ void main() {
 		vec2 suv = c.xy / c.w * 0.5 + 0.5;
 		if ( suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0 ) continue;
 		float sz = viewPos( suv ).z;
-		float range = smoothstep( 0.0, 1.0, r / max( abs( p.z - sz ), 1e-3 ) );
+		float range = 1.0 - smoothstep( ${glslFloat(AO_RANGE_FADE[0])} * r, ${glslFloat(AO_RANGE_FADE[1])} * r, abs( p.z - sz ) );
 		occ += ( sz >= s.z + 0.03 ? 1.0 : 0.0 ) * range;
 	}
 	float ao = 1.0 - occ / float( N );

@@ -9,15 +9,20 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as THREE from 'three';
 import { captureGfxGolden, type GfxGolden } from './_harness/gfxGolden.ts';
+import { glslFunction, type GVal } from './_harness/glslEval.ts';
 import { GFX_FEATURES, installEnhancedGraphics, type GfxSceneHost } from '../packages/renderer/src/dreamweave/gfx/install.js';
 import { NO_EFFECTS, type GfxController, type GfxEffects, type GfxPreset, type GfxState } from '../packages/renderer/src/dreamweave/gfx/contract.js';
 import { presetEffects } from '../packages/renderer/src/dreamweave/gfx/GfxSettings.js';
 import { NULL_ENV } from '../packages/renderer/src/dreamweave/gfx/env.js';
 import type { GfxFrameContext } from '../packages/renderer/src/dreamweave/gfx/GfxPipeline.js';
 import {
-  createSmoothStep, installSmooth, SMOOTH_FRAGMENT, SMOOTH_FRAGMENT_PARS, SMOOTH_KINDS, SMOOTH_STEP_ID,
+  createSmoothStep, installSmooth, pxPoolLight, PX_POOL_HOLD, SMOOTH_FRAGMENT, SMOOTH_FRAGMENT_PARS, SMOOTH_KINDS,
+  SMOOTH_POOL_FN, SMOOTH_STEP_ID, type PxPoolLight,
 } from '../packages/renderer/src/dreamweave/gfx/smooth/index.js';
-import { applyRetailLighting, pointLightRule, setRetailShaderExtension } from '../packages/renderer/src/models/RetailLighting.js';
+import {
+  ac1999PointLight, applyRetailLighting, pointLightRule, retailHardwarePointLight, retailLightRange, retailStaticLightDecay,
+  retailStaticPointLight, setRetailShaderExtension, type Rgb,
+} from '../packages/renderer/src/models/RetailLighting.js';
 import { createRetailShaderRegistry } from '../packages/renderer/src/dreamweave/gfx/shaderRegistry.js';
 import { STEP_ORDER } from '../packages/renderer/src/dreamweave/gfx/uniforms.js';
 import { SMOOTH_TABLE } from '../tools/lib/gfx-ab-expect/smooth.ts';
@@ -185,9 +190,10 @@ describe('Phase 5: the per-pixel terms', () => {
     const obj = preprocess(HIGH.medium['object|d3d'].fragmentShader, base).lines.join('\n');
     expect(obj).toContain('dwDirL += directionalLights[ i ].color * saturate( dot( dwPN, directionalLights[ i ].direction ) );');
     expect(obj).not.toContain('dwPxPointD3d( pointLights[ i ]');
+    expect(obj).not.toContain('dwPxPool(');
     const cell = preprocess(HIGH.medium['envcell|d3d'].fragmentShader, base).lines.join('\n');
-    expect(cell).toContain('dwDirL += dwPxPointD3d( pointLights[ i ], - vViewPosition, dwPN );');
-    expect(cell).toContain('dwDirL += dwPxPoint99( pointLights[ i ], - vViewPosition, dwPN );');
+    expect(cell).toContain('dwDirL += dwPxPool( pointLights[ i ], - vViewPosition, dwPN, dwPx1999 );');
+    expect(cell).not.toContain('acPointLight( pointLights[ i ], - vViewPosition'); // the fragment never runs the retail term per pixel
     expect(cell).not.toContain('directionalLights[ i ].direction');
   });
 
@@ -200,13 +206,12 @@ describe('Phase 5: the per-pixel terms', () => {
 });
 
 describe('Phase 5: the 1999 point rule', () => {
-  it('the fragment carries the retail term compiled both ways: dwPxPoint99 with AC_POINT_1999, dwPxPointD3d without, and leaves no define behind', () => {
-    const { lines, defs } = preprocess(HIGH.medium['envcell|software1999'].fragmentShader, { NUM_DIR_LIGHTS: '0', NUM_POINT_LIGHTS: '1' });
-    const p99 = fnBody(lines, 'dwPxPoint99'), d3d = fnBody(lines, 'dwPxPointD3d');
-    expect(p99).toContain('float f99 =');
-    expect(d3d).not.toContain('float f99 =');
-    expect(d3d).toContain('calc_point_light');
-    expect(defs.has('AC_POINT_1999')).toBe(false);
+  it('the fragment carries one pool function under both rules (the rule is the dwPx1999 argument), and defines no AC_POINT_1999', () => {
+    for (const rule of ['d3d', 'software1999']) {
+      const { lines, defs } = preprocess(HIGH.medium[`envcell|${rule}`].fragmentShader, { NUM_DIR_LIGHTS: '0', NUM_POINT_LIGHTS: '1' });
+      expect([rule, fnBody(lines, 'dwPxPool').trim()]).toEqual([rule, SMOOTH_POOL_FN.trim()]);
+      expect([rule, defs.has('AC_POINT_1999')]).toEqual([rule, false]);
+    }
   });
 
   it('dwPx1999 follows pointLightRule every frame and goes back to 0 after it', () => {
@@ -226,14 +231,194 @@ describe('Phase 5: the 1999 point rule', () => {
 });
 
 describe('Phase 5: gfx-ab rows', () => {
-  it('noon and the dungeon must differ from Classic, midnight is reported only, and Medium vs High differs in the dungeon', () => {
+  it('noon, the dungeon and the Town Network hub must differ from Classic, midnight is reported only, Medium vs High differs indoors, and noon High is captured for review', () => {
     const rows = SMOOTH_TABLE.rows.map((r) => [r.scene, r.a ?? 'classic', r.b, r.expect]);
     expect(rows).toEqual([
       ['holtburg-noon', 'classic', 'fx:smoothing', 'differs'],
       ['holtburg-midnight', 'classic', 'fx:smoothing', 'any'],
       ['dungeon', 'classic', 'fx:smoothing', 'differs'],
       ['dungeon', 'medium', 'high', 'differs'],
+      ['town-network', 'classic', 'fx:smoothing', 'differs'],
+      ['town-network', 'medium', 'high', 'differs'],
+      ['town-network', 'classic', 'fx:ao', 'differs'],
+      ['town-network-wall', 'medium', 'high', 'any'],
+      ['holtburg-noon', 'medium', 'high', 'any'],
     ]);
+    expect(SMOOTH_TABLE.scenes!.map((sc) => sc.name)).toEqual(['town-network', 'town-network-wall']);
     for (const r of SMOOTH_TABLE.rows) if (r.expect === 'differs') expect(r.minPctOver).toBeGreaterThan(0);
+  });
+});
+
+// ---------------------------------------------------------------- the soft pool (owner stage test, 2026-12-01)
+
+const TORCH_FALLOFF = 4; // a DAT torch: intensity 100, falloff 4 (Town Network hub, measured live)
+const CEIL_FALLOFF = 7;
+const WARM: Rgb = [1, 0.79, 0.6];
+const staticLight = (pos: Rgb, falloff: number, intensity = 100, colour: Rgb = WARM): PxPoolLight => ({
+  position: pos, color: [colour[0] * intensity, colour[1] * intensity, colour[2] * intensity], distance: retailLightRange(falloff), decay: retailStaticLightDecay(intensity),
+});
+const UP: Rgb = [0, 1, 0];
+const FLOOR = (x: number): Rgb => [x, 0, 0];
+/** Sample a profile along +x on the floor (normal up) at `step` metres, from 0 to `to`. */
+function profile(fn: (p: Rgb) => number, to: number, step = 0.01): number[] {
+  const out: number[] = [];
+  for (let x = 0; x <= to + 1e-9; x += step) out.push(fn(FLOOR(x)));
+  return out;
+}
+/** The distance over which a profile falls from `hi` to `lo` of its peak (first crossings, metres). */
+function fallWidth(v: number[], step: number, hi = 0.9, lo = 0.1): number {
+  const peak = Math.max(...v);
+  const a = v.findIndex((x) => x < hi * peak), b = v.findIndex((x) => x < lo * peak);
+  return (b - a) * step;
+}
+const maxStep = (v: number[]): number => v.slice(1).reduce((m, x, i) => Math.max(m, Math.abs(x - v[i])), 0);
+
+describe('Phase 5: the soft pool term', () => {
+  it('the compiled GLSL evaluates to pxPoolLight over a grid (distance incl. 1e-5 and the range, angle, falloff, intensity, rule, static and dynamic, the fade and hold bands)', () => {
+    // The function as High's envcell programs carry it (both rules), run numerically by the GLSL-subset evaluator.
+    const fns = ['d3d', 'software1999'].map((rule) => {
+      const { lines } = preprocess(HIGH.medium[`envcell|${rule}`].fragmentShader, { NUM_DIR_LIGHTS: '0', NUM_POINT_LIGHTS: '1' });
+      const body = fnBody(lines, 'dwPxPool');
+      expect([rule, body.length > 0]).toEqual([rule, true]);
+      return glslFunction(body);
+    });
+    expect(fns.length).toBe(2);
+    const lights: PxPoolLight[] = [];
+    for (const falloff of [2, 4, 7]) for (const I of [100, 37]) {
+      lights.push(staticLight([0, 0, 0], falloff, I));
+      lights.push({ position: [0, 0, 0], color: [0.9 * I / 40, 0.7 * I / 40, 0.5 * I / 40], distance: retailLightRange(falloff), decay: I === 100 ? 1 : 0 });
+    }
+    const dirs: Rgb[] = [[0, 1, 0], [0.6, 0.8, 0], [1, 0, 0], [0.6, -0.8, 0], [-0.3, 0, 0.9539392014169457], [-0.6, 0.8, 0], [-1, 0, 0]];
+    let checked = 0, nonZero = 0;
+    for (const L of lights) {
+      const R0 = L.distance;
+      const dists = [1e-5, 0.3, 0.999, 1, 2.5, 0.65 * R0, 0.8 * R0, 0.86 * R0, R0 * 0.8666666666666667, R0 * 0.6666666666666666, 0.9 * R0, 0.99 * R0, R0, R0 * 1.01];
+      for (const dist of dists) for (const n of dirs) for (const [k, r99] of [[0, false], [1, true]] as const) {
+        // The point sits at distance `dist` along -x from the light, so L = +x; the normal's x is N.L.
+        const p: Rgb = [-dist, 0, 0];
+        const ts = pxPoolLight(L, p, n, r99);
+        const gl = fns[k]({ position: L.position, color: L.color, distance: L.distance, decay: L.decay } as GVal, p, n, r99 ? 1 : 0) as number[];
+        for (let c = 0; c < 3; c++) expect([L.decay, L.distance, dist, n.join(','), r99, c, gl[c]]).toEqual([L.decay, L.distance, dist, n.join(','), r99, c, expect.closeTo(ts[c], 9)]);
+        checked++; if (ts[0] > 0) nonZero++;
+      }
+    }
+    // Depth bands behind the plane (static hold): the light at depth h behind a floor facing up.
+    for (const h of [0.2, 0.5, 1.0, 1.4, 1.5, 1.6, 1.75, 1.9, 2.0, 2.5, 3]) for (const r99 of [false, true]) {
+      const L = staticLight([0, -h, 0], 7), p: Rgb = [1.2, 0, 0];
+      const gl = fns[r99 ? 1 : 0](L as unknown as GVal, p, UP, r99 ? 1 : 0) as number[];
+      expect([h, r99, gl[0]]).toEqual([h, r99, expect.closeTo(pxPoolLight(L, p, UP, r99)[0], 9)]);
+      checked++;
+    }
+    expect(checked).toBeGreaterThan(800);
+    expect(nonZero).toBeGreaterThan(200);
+  });
+
+  it('a torch over the floor: the rim is less than half as steep as the retail term\'s and nearly twice as wide, with no step', () => {
+    const lp: Rgb = [0, 2.1, 0], L = staticLight(lp, TORCH_FALLOFF);
+    const step = 0.01, to = 6;
+    const retail = profile((p) => retailStaticPointLight(p, UP, lp, WARM, 100, TORCH_FALLOFF)[0], to, step);
+    const soft = profile((p) => pxPoolLight(L, p, UP)[0], to, step);
+    // Measured 2026-12-01: retail falls 90% -> 10% in 1.05 m at up to 1.23 per metre; the soft pool in 1.96 m at up to 0.50.
+    expect(fallWidth(retail, step)).toBeLessThan(1.2); // the control: retail's plateau ends in about a metre
+    expect(fallWidth(soft, step)).toBeGreaterThan(1.7 * fallWidth(retail, step));
+    expect(maxStep(soft)).toBeLessThan(0.45 * maxStep(retail));
+    expect(maxStep(soft)).toBeLessThan(0.01); // 1 cm samples: continuous
+    expect(soft[0]).toBeGreaterThan(0.95 * WARM[0]); // under the torch it still reaches the light's colour
+    expect(soft.at(-1)).toBe(0);
+  });
+
+  it('a light behind a wall leaves no dark disc: the face is lit evenly, brightest nearest the light (retail has the hole)', () => {
+    // A wall in the x-y plane facing +z; the light 0.5 m behind it (z = -0.5).
+    const N: Rgb = [0, 0, 1], lp: Rgb = [0, 2, -0.5], L = staticLight(lp, CEIL_FALLOFF);
+    const at = (r: number): Rgb => [r, 2, 0];
+    const retail = (r: number) => retailStaticPointLight(at(r), N, lp, WARM, 100, CEIL_FALLOFF)[0];
+    expect(retail(0)).toBe(0); // the control: retail's hole under the light ...
+    expect(retail(1.5)).toBeGreaterThan(0.9 * WARM[0]); // ... inside a saturated ring
+    const soft: number[] = [];
+    for (let r = 0; r <= 9.1; r += 0.01) soft.push(pxPoolLight(L, at(r), N)[0]);
+    expect(soft[0]).toBeGreaterThan(0.5 * WARM[0]);
+    for (let i = 1; i < soft.length; i++) expect(soft[i]).toBeLessThanOrEqual(soft[i - 1] + 1e-12);
+    expect(maxStep(soft)).toBeLessThan(0.01);
+  });
+
+  it('a light in front of the face keeps retail\'s wrap; one just behind the plane is held at the grazing value; one 2.5 m behind is retail\'s (zero at its foot)', () => {
+    const L = staticLight([0, 0, 2.5], CEIL_FALLOFF);
+    const facing = pxPoolLight(L, [0, 0, 0], [0, 0, 1])[0], grazing = pxPoolLight(L, [0, 0, 0], [1, 0, 0])[0];
+    expect(facing).toBeGreaterThan(grazing);
+    expect(grazing).toBeGreaterThan(0);
+    // Behind the plane by 0.3 m (within PX_POOL_HOLD[0]): exactly the grazing value at the same distance.
+    const near = staticLight([0, 0, -0.3], CEIL_FALLOFF), side = staticLight([0.3, 0, 0], CEIL_FALLOFF);
+    expect(pxPoolLight(near, [0, 0, 0], [0, 0, 1])[0]).toBeCloseTo(pxPoolLight(side, [0, 0, 0], [0, 0, 1])[0], 12);
+    expect(pxPoolLight(L, [0, 0, 0], [0, 0, -1])[0]).toBe(0); // 2.5 m behind: past PX_POOL_HOLD[1], retail's wrap
+    expect(PX_POOL_HOLD).toEqual([1.5, 2.0]);
+  });
+
+  it('the back face of a pillar beside a torch is lit at the hold value, 1/3 of the wrap, as the owner accepted (2026-12-01)', () => {
+    // A 1 m pillar along y; its front face at z = 0 facing +z, its back face at z = -1 facing -z. The torch stands
+    // `gap` in front of the front face, so the back face is gap + 1 m behind the light's plane.
+    for (const gap of [0.3, 0.4, 0.5]) {
+      const lp: Rgb = [0, 2, gap], torch = staticLight(lp, TORCH_FALLOFF);
+      for (const [x, y] of [[0, 2], [0.4, 1.5], [-0.3, 0.8]]) {
+        const back: Rgb = [x, y, -1];
+        const d = Math.hypot(back[0] - lp[0], back[1] - lp[1], back[2] - lp[2]);
+        // The same light at the same distance but in the face's plane (cos 0): the grazing wrap.
+        const inPlane = staticLight([x + d, y, -1], TORCH_FALLOFF);
+        const want = pxPoolLight(inPlane, back, [0, 0, -1])[0];
+        expect(want).toBeGreaterThan(0.05);
+        expect([gap, x, y, pxPoolLight(torch, back, [0, 0, -1])[0]]).toEqual([gap, x, y, expect.closeTo(want, 12)]);
+        expect(retailStaticPointLight(back, [0, 0, -1], lp, WARM, 100, TORCH_FALLOFF)[0]).toBe(0); // retail: the dark side
+      }
+    }
+  });
+
+  it('a light in the next room does not light through the wall: 2 m and 4 m behind the plane give no more than retail (review F1)', () => {
+    const N: Rgb = [0, 0, 1];
+    for (const [depth, falloff] of [[2, TORCH_FALLOFF], [3, TORCH_FALLOFF], [4, CEIL_FALLOFF], [2, CEIL_FALLOFF]] as const) {
+      const lp: Rgb = [0, 2, -depth], L = staticLight(lp, falloff);
+      for (let r = 0; r <= 10; r += 0.05) {
+        const at: Rgb = [r, 2, 0];
+        const retail = retailStaticPointLight(at, N, lp, WARM, 100, falloff)[0];
+        expect([depth, falloff, r, pxPoolLight(L, at, N)[0] <= retail + 1e-9]).toEqual([depth, falloff, r, true]);
+      }
+    }
+  });
+
+  it('dynamic lights keep retail\'s zero on faces turned away (d3d N.L / d, and the 1999 wrap below its threshold)', () => {
+    const dyn: PxPoolLight = { position: [0, 2, 0], color: [2.25, 2.25, 2.25], distance: retailLightRange(10), decay: 1 };
+    const DOWN: Rgb = [0, -1, 0];
+    for (const x of [0, 0.5, 1, 3]) {
+      expect([x, pxPoolLight(dyn, FLOOR(x), DOWN, false)[0]]).toEqual([x, 0]);
+      expect([x, pxPoolLight(dyn, FLOOR(x), DOWN, true)[0]]).toEqual([x, ac1999PointLight(FLOOR(x), DOWN, [0, 2, 0], 2.25, 10)]);
+    }
+    expect(pxPoolLight(dyn, FLOOR(0), DOWN, true)[0]).toBe(0);
+  });
+
+  it('the range: zero at and beyond it, and fading to zero before it (no ring at the cut)', () => {
+    const lp: Rgb = [0, 0, 0], N: Rgb = [-1, 0, 0];
+    const st = staticLight(lp, TORCH_FALLOFF), R = retailLightRange(TORCH_FALLOFF) * 1.3 / 1.5;
+    expect(pxPoolLight(st, [R, 0, 0], N)[0]).toBe(0);
+    expect(pxPoolLight(st, [R - 0.01, 0, 0], N)[0]).toBeLessThan(1e-3);
+    const hw: PxPoolLight = { position: lp, color: [2.25, 2.25, 2.25], distance: 15, decay: 1 };
+    expect(pxPoolLight(hw, [15, 0, 0], N)[0]).toBe(0);
+    expect(pxPoolLight(hw, [14.99, 0, 0], N)[0]).toBeLessThan(1e-4);
+  });
+
+  it('a hardware light (the viewer light) is retail\'s N.L / d inside three quarters of its range', () => {
+    const lp: Rgb = [0, 2, 0], hw: PxPoolLight = { position: lp, color: [2.25, 2.25, 2.25], distance: retailLightRange(10), decay: 1 };
+    for (const x of [0, 1, 3, 6, 10]) {
+      const want = retailHardwarePointLight(FLOOR(x), UP, lp, [1, 1, 1], 2.25, 10)[0];
+      expect([x, pxPoolLight(hw, FLOOR(x), UP)[0]]).toEqual([x, expect.closeTo(want, 12)]);
+    }
+  });
+
+  it('the 1999 rule: static range = falloff, and a dynamic light is the 1999 wrap over max( d^2, 1 ) (no N.L / d)', () => {
+    const lp: Rgb = [0, 2, 0], st = staticLight(lp, TORCH_FALLOFF);
+    expect(pxPoolLight(st, FLOOR(Math.sqrt(16 - 4) + 0.01), UP, true)[0]).toBe(0); // d just past falloff 4
+    expect(pxPoolLight(st, FLOOR(3), UP, true)[0]).toBeGreaterThan(0);
+    const dyn: PxPoolLight = { position: lp, color: [2.25, 2.25, 2.25], distance: retailLightRange(10), decay: 1 };
+    for (const x of [0, 1, 3]) {
+      const want = ac1999PointLight(FLOOR(x), UP, lp, 2.25, 10);
+      expect([x, pxPoolLight(dyn, FLOOR(x), UP, true)[0]]).toEqual([x, expect.closeTo(want, 6)]); // 0.6666667 there, 1 / 1.5 here
+    }
   });
 });

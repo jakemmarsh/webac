@@ -17,7 +17,7 @@ import type { GfxRuntime } from '../packages/renderer/src/dreamweave/gfx/runtime
 import { PASS_ORDER } from '../packages/renderer/src/dreamweave/gfx/uniforms.js';
 import { installPost } from '../packages/renderer/src/dreamweave/gfx/post/index.js';
 import {
-  AO_MAX_DIST, AO_RADIUS, AO_STRENGTH, SSAO_FRAG, BLUR_FRAG, APPLY_AO_FRAG, aoHalfSize, createAoPass,
+  AO_MAX_DIST, AO_RADIUS, AO_RANGE_FADE, AO_STRENGTH, SSAO_FRAG, BLUR_FRAG, APPLY_AO_FRAG, aoHalfSize, aoRangeWeight, createAoPass, glslFloat,
 } from '../packages/renderer/src/dreamweave/gfx/post/ao.js';
 import { BLOOM_RADIUS, BLOOM_STRENGTH, BLOOM_THRESHOLD, createBloomPass } from '../packages/renderer/src/dreamweave/gfx/post/bloom.js';
 import { POST_TABLE } from '../tools/lib/gfx-ab-expect/post.ts';
@@ -348,6 +348,20 @@ describe('Phase 2: what the draws receive', () => {
     expect(SSAO_FRAG).toContain('if ( dist > dwAoMaxDist )');
     expect(SSAO_FRAG).toContain('smoothstep( dwAoMaxDist * 0.6, dwAoMaxDist, dist )');
     expect(APPLY_AO_FRAG).toContain('mix( 1.0, texture2D( dwAoTex, vUv ).r, dwAoStrength )');
+  });
+
+  it('the range check (aoRangeWeight is its TS reference): an occluder more than one radius away in depth counts for nothing', () => {
+    expect(SSAO_FRAG).toContain(`float range = 1.0 - smoothstep( ${glslFloat(AO_RANGE_FADE[0])} * r, ${glslFloat(AO_RANGE_FADE[1])} * r, abs( p.z - sz ) );`);
+    expect(AO_RANGE_FADE).toEqual([0.5, 1]);
+    // Contact (feet on the floor, the floor-wall crease): full weight.
+    expect(aoRangeWeight(AO_RADIUS, 0)).toBe(1);
+    expect(aoRangeWeight(AO_RADIUS, 0.5 * AO_RADIUS)).toBe(1);
+    // The player 1.5 m in front of the ground or wall behind it on screen: nothing (the old check gave about 0.7,
+    // the halo the owner saw following the player, 2026-12-01).
+    expect(aoRangeWeight(AO_RADIUS, 1.5)).toBe(0);
+    expect(aoRangeWeight(AO_RADIUS, -1.5)).toBe(0);
+    let prev = 1;
+    for (let dz = 0; dz <= 2; dz += 0.01) { const w = aoRangeWeight(AO_RADIUS, dz); expect(w).toBeLessThanOrEqual(prev); prev = w; }
   });
 
   it('bloom only: copy input into the first pass target, bloom blends onto that same target, the composite reads it', () => {
