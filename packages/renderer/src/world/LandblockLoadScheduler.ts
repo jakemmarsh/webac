@@ -124,7 +124,15 @@ function blockKey(bx: number, by: number): number {
   return ((bx & 0xff) << 8) | (by & 0xff);
 }
 
-interface Job { bx: number; by: number; it: Iterator<void> | null }
+interface Job {
+  bx: number; by: number; it: Iterator<void> | null;
+  /**
+   * DreamWeave collision-first (dreamweave/world/ArrivalRing, `?collisionfirst=`): a LOADED block's
+   * deferred render work (requestVisual). It registers no collision, so it is never mandatory;
+   * cancelOutside keeps it and complete() finishes it.
+   */
+  visual?: boolean;
+}
 
 export class LandblockLoadScheduler {
   private readonly pending = new Map<number, Job>();
@@ -159,13 +167,28 @@ export class LandblockLoadScheduler {
   /** Drop queued (not yet started) blocks farther than `radius` from (cx, cy) — the player moved on. */
   cancelOutside(cx: number, cy: number, radius: number): void {
     for (const [key, job] of this.pending) {
+      if (job.visual) continue;
       if (Math.abs(job.bx - cx) > radius || Math.abs(job.by - cy) > radius) this.pending.delete(key);
     }
   }
 
+  /** DreamWeave collision-first: queue a loaded block's deferred visual steps (see Job.visual). */
+  requestVisual(bx: number, by: number, it: Iterator<void>): void {
+    this.pending.set(blockKey(bx, by), { bx, by, it, visual: true });
+  }
+
+  /** DreamWeave collision-first: drop a block's visual job, waiting or in progress (the block is unloading). */
+  cancelVisual(bx: number, by: number): void {
+    const key = blockKey(bx, by);
+    if (this.current?.key === key && this.current.job.visual) this.current = null;
+    if (this.pending.get(key)?.visual) this.pending.delete(key);
+  }
+
   /**
    * Finish block (bx, by) right now if it is in progress, or take it off the
-   * queue if it is waiting (the caller is about to load it itself).
+   * queue if it is waiting (the caller is about to load it itself). A waiting
+   * visual job is finished too: its block is already loaded, so the caller's
+   * load would not show it.
    */
   complete(bx: number, by: number): void {
     const key = blockKey(bx, by);
@@ -173,7 +196,9 @@ export class LandblockLoadScheduler {
       this.drain(this.current.job);
       this.current = null;
     }
+    const waiting = this.pending.get(key);
     this.pending.delete(key);
+    if (waiting?.visual) this.drain(waiting);
   }
 
   /** The viewer the last pump scored blocks from (null: block-centre distance from the player's block). */
@@ -266,6 +291,7 @@ export class LandblockLoadScheduler {
   }
 
   private isMandatory(job: Job, px: number, py: number, policy?: LoadPolicy): boolean {
+    if (job.visual) return false;
     if (policy) return policy.mandatory(job.bx, job.by);
     return Math.abs(job.bx - px) <= this.syncRadius && Math.abs(job.by - py) <= this.syncRadius;
   }

@@ -210,6 +210,10 @@ interface ObjectBlock {
   numCells: number;
   /** Statics + buildings this block placed (the per-block share of totalModelsPlaced; debug census only). */
   modelsPlaced: number;
+  /** DreamWeave collision-first (loadCollisionNow): stab cells whose render mesh waits for the visual job. */
+  deferredCells?: number[];
+  /** DreamWeave collision-first: the visual job has not finished; the block is never shown before it does. */
+  visualsPending?: boolean;
 }
 
 const GATE_IDENTITY_QUAT = { w: 1, x: 0, y: 0, z: 0 };
@@ -426,6 +430,20 @@ export class LandblockObjectStreamer {
     while (!steps.next().done) { /* drain every step now */ }
   }
 
+  /**
+   * DreamWeave collision-first (dreamweave/world/ArrivalRing, `?collisionfirst=`): loadNow, except
+   * that the stab cells' render meshes and the show step (pools, surface registry) wait for a visual
+   * job the scheduler runs later. Every collision key registers now, exactly as loadNow's. The block
+   * stays hidden (isBlockShown false) until that job ends; complete() / loadNow finish it at once.
+   * Returns whether a visual job was queued.
+   */
+  loadCollisionNow(blockX: number, blockY: number): boolean {
+    this.scheduler.complete(blockX, blockY);
+    const steps = this.trackedSteps(blockX, blockY, true);
+    while (!steps.next().done) { /* drain every step now */ }
+    return this.blocks.get(keyOf(blockX, blockY))?.visualsPending === true;
+  }
+
   /** Blocks waiting for their streamed DAT files (RELEASE.dat-streaming). */
   private readonly awaitingData = new Set<number>();
   /** Blocks rebuilt because a build step missed a streamed file. */
@@ -438,7 +456,7 @@ export class LandblockObjectStreamer {
    * rebuilt (unload + load) once the missed files are resident, so nothing
    * stays invisible because its bytes arrived late.
    */
-  private *trackedSteps(blockX: number, blockY: number): Generator<void, void, void> {
+  private *trackedSteps(blockX: number, blockY: number, deferVisuals = false): Generator<void, void, void> {
     const d = this.deps;
     const key = keyOf(blockX, blockY);
     if (d.blockData && !this.forcedReady.has(key) && !d.blockData.isReady(blockX, blockY)) {
@@ -462,7 +480,12 @@ export class LandblockObjectStreamer {
       );
       return;
     }
-    const steps = this.loadSteps(blockX, blockY);
+    yield* this.missTracked(blockX, blockY, this.loadSteps(blockX, blockY, deferVisuals));
+  }
+
+  /** Run a block's build steps tracked for streamed-DAT misses; a step that missed rebuilds the block once its files land. */
+  private *missTracked(blockX: number, blockY: number, steps: Generator<void, void, void>): Generator<void, void, void> {
+    const d = this.deps;
     if (!d.trackMisses) { yield* steps; return; }
     const settled: Promise<unknown>[] = [];
     for (;;) {
@@ -613,6 +636,8 @@ export class LandblockObjectStreamer {
 
   /** Show / hide a block's objects: pools, per-object meshes and its surface-cell registry entry. */
   private setBlockShown(block: ObjectBlock, shown: boolean): void {
+    // DreamWeave collision-first: never shown half-built; the visual job shows it when it ends.
+    if (block.visualsPending) return;
     if (block.shown !== shown) {
       block.shown = shown;
       const d = this.deps;
@@ -663,6 +688,8 @@ export class LandblockObjectStreamer {
     let built = 0;
     for (const idx of cellIndices) {
       if (idx < 0x0100 || idx >= 0x0100 + block.numCells || block.cells.meshes.has(idx)) continue;
+      // DreamWeave collision-first: a pending block's stab cells come from its visual job, never as demand cells.
+      if (block.visualsPending && block.cells.stabSet.has(idx)) continue;
       const mesh = this.buildDemandCellMesh(block, idx);
       if (!mesh) continue;
       block.demandCells.add(idx);
@@ -819,7 +846,7 @@ export class LandblockObjectStreamer {
    * under a time budget. Draining it in one go (loadNow) is the synchronous
    * load — the end state is identical either way.
    */
-  *loadSteps(blockX: number, blockY: number): Generator<void, void, void> {
+  *loadSteps(blockX: number, blockY: number, deferVisuals = false): Generator<void, void, void> {
     const d = this.deps;
     const infoId = (((blockX & 0xff) << 24) | ((blockY & 0xff) << 16) | 0xfffe) >>> 0;
     if (this.loadedObjectBlocks.has(infoId)) return;
@@ -843,7 +870,7 @@ export class LandblockObjectStreamer {
         d.warn.warn(`LandblockInfo 0x${infoId.toString(16)} unreadable — block has no statics/buildings`, err);
       }
     }
-    if (info) yield* this.loadInfoSteps(block, info);
+    if (info) yield* this.loadInfoSteps(block, info, deferVisuals);
 
     // PERF.5 — the block's landscape scenery rides the same full-detail ring
     // (CLandBlock::init_static_objs → get_land_scenes).
@@ -864,13 +891,49 @@ export class LandblockObjectStreamer {
     this.blocks.set(blockKey, block);
     this.loadedBuildingMeshes.set(blockKey, block.raycastMeshes);
     if (block.raycastMeshes.length > 0) d.onCollisionMeshesChanged();
+    if (deferVisuals) {
+      // DreamWeave collision-first: hidden (its per-object meshes suppressed) until the visual job.
+      this.applyVisibility(block);
+      block.visualsPending = true;
+      this.scheduler.requestVisual(blockX, blockY, this.missTracked(blockX, blockY, this.visualSteps(block)));
+      return;
+    }
     // Joins the pools / surface registry when inside the ring; otherwise
     // stays built but hidden (prefetch / hysteresis band).
     this.setBlockShown(block, this.inRing(blockX, blockY));
   }
 
+  /**
+   * DreamWeave collision-first: a loaded block's deferred render work, one stab cell mesh per step,
+   * then the show step. A throwing cell is reported and skipped; the show step runs in a finally, so
+   * the block is always shown at the end unless it was unloaded meanwhile (unloadBlock cancels the job).
+   */
+  private *visualSteps(block: ObjectBlock): Generator<void, void, void> {
+    let added = false;
+    try {
+      for (const idx of block.deferredCells ?? []) {
+        if (this.blocks.get(block.key) !== block) return;
+        if (!block.cells || block.cells.meshes.has(idx)) continue;
+        try {
+          if (this.buildCellMesh(block, idx)) added = true;
+        } catch (err) {
+          this.deps.warn.warn(`EnvCell 0x${((((block.bx & 0xff) << 24) | ((block.by & 0xff) << 16) | idx) >>> 0).toString(16)} failed to build`, err);
+        }
+        this.applyVisibility(block); // still hidden: the show step reveals the block whole
+        yield;
+      }
+    } finally {
+      if (this.blocks.get(block.key) === block && block.visualsPending) {
+        block.visualsPending = false;
+        block.deferredCells = undefined;
+        if (added) this.deps.onCollisionMeshesChanged();
+        this.setBlockShown(block, this.inRing(block.bx, block.by));
+      }
+    }
+  }
+
   /** The LandblockInfo content of one block: statics, interior cells, buildings. */
-  private *loadInfoSteps(block: ObjectBlock, info: LandblockInfo): Generator<void, void, void> {
+  private *loadInfoSteps(block: ObjectBlock, info: LandblockInfo, deferVisuals = false): Generator<void, void, void> {
     const d = this.deps;
     const { key: blockKey, bx: blockX, by: blockY } = block;
     block.numCells = info.numCells;
@@ -1016,7 +1079,10 @@ export class LandblockObjectStreamer {
       const walkable = collectWalkableCells(stabSet, info.numCells, idx => envOf(idx)?.cellPortals);
       for (const idx of [...walkable].sort((a, b) => a - b)) {
         const cellId = (prefix | idx) >>> 0;
-        if (stabSet.has(idx)) this.buildCellMesh(block, idx);
+        if (stabSet.has(idx)) {
+          if (deferVisuals) (block.deferredCells ??= []).push(idx); // DreamWeave collision-first: visualSteps
+          else this.buildCellMesh(block, idx);
+        }
         try {
           // Register cell BSP with outdoor collision for floor detection (stairs in surface buildings)
           const collData = d.envCells.getCellCollisionData(cellId);
@@ -1147,6 +1213,11 @@ export class LandblockObjectStreamer {
   /** Retire one loaded block: its objects, shells, collision and raycast meshes. */
   private unloadBlock(blockKey: number, block: ObjectBlock): void {
     const d = this.deps;
+    if (block.visualsPending) {
+      // DreamWeave collision-first: the visual job dies with the block.
+      block.visualsPending = false;
+      this.scheduler.cancelVisual(block.bx, block.by);
+    }
     this.setBlockShown(block, false);
     for (const obj of [...block.objects]) this.dropObject(block, obj);
     // Remove tracked building shells for this block (pooled shells have

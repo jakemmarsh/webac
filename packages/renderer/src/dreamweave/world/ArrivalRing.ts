@@ -110,10 +110,22 @@ export const FIRST_PUMP_SKIP_DREAMWEAVE_DEFAULT = false;
  */
 export const firstPumpSkipOn: () => boolean = pagePerfSwitch('firstpumpskip', FIRST_PUMP_SKIP_DREAMWEAVE_DEFAULT);
 
+/** Release-frame split, candidate 2 (`?collisionfirst=`): the DreamWeave default, off until measured. */
+export const COLLISION_FIRST_DREAMWEAVE_DEFAULT = false;
+/**
+ * `?collisionfirst=` (v1): a held arrival builds its sync set with loadCollisionNow. Every collision
+ * key registers at once, exactly as loadNow's; only the stab-cell render meshes and the show step wait
+ * for a visual job, which the tunnel hold waits for. Acts only inside an active ring (`?arrivalslice=0`
+ * turns it off too), and never for a whole-ring, sealed or listed-outside-the-ring build.
+ */
+export const collisionFirstOn: () => boolean = pagePerfSwitch('collisionfirst', COLLISION_FIRST_DREAMWEAVE_DEFAULT);
+
 /** The release-frame split's per-arrival switches (each asked at every arrival; createArrivalRing passes the page's). */
 export interface ArrivalRingOptions {
   /** Candidate 4 (`?firstpumpskip=`): the first pumpPolicy after `begin` has budgetMs 0. */
   firstPumpSkip?: () => boolean;
+  /** Candidate 2 (`?collisionfirst=`): a held arrival's sync set builds with the streamer's loadCollisionNow. */
+  collisionFirst?: () => boolean;
 }
 
 /** The streamer surface ArrivalRing uses (LandblockObjectStreamer; tests pass fakes). */
@@ -124,6 +136,11 @@ export interface ArrivalRingStreamer {
   loadAround(cx: number, cy: number): void;
   streamAround(cx: number, cy: number): void;
   loadNow(blockX: number, blockY: number): void;
+  /**
+   * Collision-first loadNow (`?collisionfirst=`): collision now, render-only work in a scheduler job;
+   * the block is not shown until that job ends. Returns whether a job was queued. Absent: never used.
+   */
+  loadCollisionNow?(blockX: number, blockY: number): boolean;
   isBlockShown(blockX: number, blockY: number): boolean;
 }
 
@@ -150,6 +167,10 @@ export interface ArrivalReadings {
   continueDelayMs: number | null;
   /** The first pump after the arrival ran with a zero budget (`?firstpumpskip=`). */
   firstPumpSkipped: boolean;
+  /** The sync set was built collision-first (`?collisionfirst=`). */
+  collisionFirst: boolean;
+  /** Visual jobs the collision-first sync set queued. */
+  visualJobs: number;
 }
 
 /** The values of `?arrivalslice=` that turn it off / on (compared lower-cased). */
@@ -228,7 +249,7 @@ export class ArrivalRing {
   private beganAt = 0;
   private readings: ArrivalReadings = {
     active: false, ringCount: 0, syncCount: 0, pendingCount: 0, flushFired: false, flushCount: 0, holdMs: null, continueDelayMs: null,
-    firstPumpSkipped: false,
+    firstPumpSkipped: false, collisionFirst: false, visualJobs: 0,
   };
   /** When CONTINUE began for this arrival (null until continueBegan). */
   private continueAt: number | null = null;
@@ -278,10 +299,17 @@ export class ArrivalRing {
     // Safety fallback: a ring holding a block whose interior collision reaches past it at ground level
     // (GROUND_INTERIOR_BLOCKS) builds every block now, as loadAround did; nothing is left pending, no hold.
     const wholeRing = [...this.ring].some(k => GROUND_INTERIOR_BLOCKS.has(k));
+    // Collision-first (v1) only under a hold that waits for the visual jobs; whole-ring and sealed arrivals keep loadNow.
+    const collisionFirst = hold && !wholeRing && s.loadCollisionNow !== undefined && (this.options.collisionFirst?.() ?? false);
     let syncCount = 0;
+    let visualJobs = 0;
     for (const [x, y] of this.pending.values()) {
       if (wholeRing || (x === bx && y === by) || distanceToBlock(x, y, worldX, worldZ) < MARGIN_M) {
-        this.safeLoadNow(x, y);
+        if (collisionFirst) {
+          if (this.safeLoadCollisionNow(x, y)) visualJobs++;
+        } else {
+          this.safeLoadNow(x, y);
+        }
         syncCount++;
       }
     }
@@ -303,6 +331,7 @@ export class ArrivalRing {
     this.readings = {
       active: true, ringCount: this.ring.size, syncCount, pendingCount: this.pending.size,
       flushFired: false, flushCount: 0, holdMs: null, continueDelayMs: null, firstPumpSkipped: false,
+      collisionFirst, visualJobs,
     };
     this.prune(now);
   }
@@ -420,6 +449,16 @@ export class ArrivalRing {
     }
   }
 
+  /** loadCollisionNow that never throws (a throw counts as no visual job; the hold's flush loadNow covers the block). */
+  private safeLoadCollisionNow(x: number, y: number): boolean {
+    try {
+      return this.streamer.loadCollisionNow!(x, y);
+    } catch (err) {
+      console.warn(`[AC] arrival ring: landblock ${x},${y} failed to build`, err);
+      return false;
+    }
+  }
+
   private endHold(now: number): void {
     if (this.holding) this.readings.holdMs = now - this.beganAt;
     this.holding = false;
@@ -445,5 +484,5 @@ export function createArrivalRing(streamer: ArrivalRingStreamer): ArrivalRing {
       urlOverrides: urlOverridesEnabled(),
     });
     return on;
-  }, { firstPumpSkip: firstPumpSkipOn });
+  }, { firstPumpSkip: firstPumpSkipOn, collisionFirst: collisionFirstOn });
 }

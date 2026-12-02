@@ -15,6 +15,10 @@
  * (o) Release-frame split candidate 4 (`?firstpumpskip=`, default off): the
  *     first pump after an arrival has a zero budget; mandatory still drains.
  *
+ * (p) Release-frame split candidate 2 (`?collisionfirst=`, default off): the
+ *     scheduler's visual jobs, and a held arrival's sync set built
+ *     collision-first with the hold waiting for the visual jobs.
+ *
  * Pure fakes: no DOM, no dats, no renderer.
  */
 import { describe, it, expect, vi } from 'vitest';
@@ -23,7 +27,7 @@ import { LandblockLoadScheduler, type LoadPolicy, type LoadViewer } from '../pac
 import {
   ArrivalRing, arrivalSliceOn, distanceToBlock, distanceToReach, listedBlocksReaching, type ArrivalRingStreamer,
   ONE_FRAME_RUN_M, ARRIVAL_BUDGET_MS, ARRIVAL_DEADLINE_MS, ARRIVAL_SAFETY_CAP_MS, ARRIVAL_SLICE_DREAMWEAVE_DEFAULT, MARGIN_M,
-  FIRST_PUMP_SKIP_DREAMWEAVE_DEFAULT, firstPumpSkipOn,
+  FIRST_PUMP_SKIP_DREAMWEAVE_DEFAULT, firstPumpSkipOn, COLLISION_FIRST_DREAMWEAVE_DEFAULT, collisionFirstOn,
 } from '../packages/renderer/src/dreamweave/world/ArrivalRing.js';
 import { perfSwitchOn } from '../packages/renderer/src/dreamweave/perf/perfSwitch.js';
 import { TeleportAnimation, TeleportAnimState } from '../packages/renderer/src/effects/PortalSpaceModel.js';
@@ -896,5 +900,233 @@ describe('(o) first pump skip (?firstpumpskip=, release-frame split candidate 4)
     expect(on('?firstpumpskip=1', true, false)).toBe(false);
     expect(on('?firstpumpskip=0', true, true)).toBe(false);
     expect(firstPumpSkipOn()).toBe(false);
+  });
+});
+
+describe('(p) collision-first: the scheduler\'s visual jobs', () => {
+  /** A visual job of `n` steps that logs each one; `shown` is set when it ends. */
+  function visualJob(log: string[], name: string, n: number) {
+    const state = { shown: false };
+    const it = (function* () {
+      for (let i = 0; i < n; i++) { log.push(`${name}:${i}`); yield; }
+      state.shown = true;
+    })();
+    return { it, state };
+  }
+
+  it('a visual job is never mandatory: not by the policy, not by the sync radius', () => {
+    const w = fakeWorld(3);
+    const log: string[] = [];
+    const s = new LandblockLoadScheduler(w.factory, { budgetMs: 0, now: w.now, syncRadius: 1 });
+    const v = visualJob(log, 'v', 2);
+    s.requestVisual(10, 10, v.it);
+    s.pump(10, 10); // the player's own block, sync radius 1, budget 0
+    expect(log).toEqual([]);
+    s.pump(10, 10, undefined, { mandatory: () => true, eligible: () => true, budgetMs: 0 });
+    expect(log).toEqual([]);
+    expect(s.queuedCount).toBe(1);
+    // Under a budget it runs like any job, nearest first.
+    s.pump(10, 10, undefined, { mandatory: () => false, eligible: () => true, budgetMs: 100 });
+    expect(log).toEqual(['v:0', 'v:1']);
+    expect(v.state.shown).toBe(true);
+    expect(s.queuedCount).toBe(0);
+  });
+
+  it('complete() finishes a waiting visual job (a deadline loadNow cannot leave the block hidden); a waiting full job is still only dropped', () => {
+    const w = fakeWorld(3);
+    const log: string[] = [];
+    const s = new LandblockLoadScheduler(w.factory, { budgetMs: 0, now: w.now });
+    const v = visualJob(log, 'v', 3);
+    s.requestVisual(10, 10, v.it);
+    s.request(20, 20, 0);
+    s.complete(10, 10);
+    expect(log).toEqual(['v:0', 'v:1', 'v:2']);
+    expect(v.state.shown).toBe(true);
+    s.complete(20, 20);
+    expect(w.started).toEqual([]);
+    expect(s.queuedCount).toBe(0);
+  });
+
+  it('complete() also finishes a visual job in progress', () => {
+    const w = fakeWorld(3);
+    const log: string[] = [];
+    let t = 0;
+    const s = new LandblockLoadScheduler(w.factory, { budgetMs: 2, now: () => ++t });
+    const v = visualJob(log, 'v', 4);
+    s.requestVisual(10, 10, v.it);
+    s.pump(10, 10, undefined, { mandatory: () => false, eligible: () => true, budgetMs: 2 });
+    expect(log).toEqual(['v:0']);
+    s.complete(10, 10);
+    expect(v.state.shown).toBe(true);
+    expect(s.queuedCount).toBe(0);
+  });
+
+  it('cancelOutside keeps a visual job; cancelVisual drops it, waiting or in progress, and nothing else', () => {
+    const w = fakeWorld(3);
+    const log: string[] = [];
+    let t = 0;
+    const s = new LandblockLoadScheduler(w.factory, { budgetMs: 2, now: () => ++t });
+    const v = visualJob(log, 'v', 4);
+    s.requestVisual(10, 10, v.it);
+    s.request(10, 11, 0);
+    s.cancelOutside(50, 50, 1);
+    expect(s.isQueued(10, 10)).toBe(true);
+    expect(s.isQueued(10, 11)).toBe(false);
+    s.cancelVisual(10, 10);
+    expect(s.queuedCount).toBe(0);
+    // In progress.
+    const v2 = visualJob(log, 'w', 4);
+    s.requestVisual(12, 12, v2.it);
+    s.request(13, 13, 0);
+    s.pump(12, 12, undefined, { mandatory: () => false, eligible: (x) => x === 12, budgetMs: 2 });
+    expect(log).toEqual(['w:0']);
+    s.cancelVisual(12, 12);
+    s.cancelVisual(13, 13); // a full job is not a visual job: kept
+    expect(s.isQueued(12, 12)).toBe(false);
+    expect(s.isQueued(13, 13)).toBe(true);
+    s.flush(12, 12);
+    expect(log).toEqual(['w:0']);
+    expect(v2.state.shown).toBe(false);
+  });
+
+  it('no visual jobs and no policy: the step order is still origin/main\'s golden', () => {
+    expect(goldenScenario()).toBe(GOLDEN_ORDER);
+  });
+});
+
+/** fakeStreamer plus loadCollisionNow: collision now, the block shown only when its visual job runs (`runVisual`). */
+function cfStreamer(opts: { throwOn?: Set<string> } = {}) {
+  const base = fakeStreamer({ throwOn: opts.throwOn });
+  const jobs = new Set<string>();
+  const collision: string[] = [];
+  return Object.assign(base, {
+    jobs, collisionNowCalls: collision,
+    loadCollisionNow: (x: number, y: number) => {
+      base.calls.push(`loadCollisionNow ${x},${y}`);
+      collision.push(`${x},${y}`);
+      if (opts.throwOn?.has(`${x},${y}`)) throw new Error(`build failed ${x},${y}`);
+      jobs.add(`${x},${y}`);
+      return true;
+    },
+    runVisual(x: number, y: number) { if (jobs.delete(`${x},${y}`)) base.shown.add(`${x},${y}`); },
+  });
+}
+
+describe('(p) collision-first: the arrival ring', () => {
+  const cfRing = (st: ArrivalRingStreamer, on = true, enabled = true) => new ArrivalRing(st, () => enabled, { collisionFirst: () => on });
+
+  it('a held arrival builds the sync set with loadCollisionNow (the same blocks loadNow got), and reports it', () => {
+    const st = cfStreamer();
+    const ring = cfRing(st);
+    ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+    expect(new Set(st.collisionNowCalls)).toEqual(new Set([`${B - 1},${B - 1}`, `${B - 1},${B}`, `${B},${B - 1}`, `${B},${B}`]));
+    expect(st.loadNowCalls).toEqual([]);
+    expect(ring.debugReadings).toMatchObject({ collisionFirst: true, visualJobs: 4, syncCount: 4, pendingCount: 9 });
+    // Control (switch off): the same set through loadNow.
+    const off = cfStreamer();
+    const ringOff = cfRing(off, false);
+    ringOff.arrive(B, B, NEAR_X, NEAR_Z, 0);
+    expect(new Set(off.loadNowCalls)).toEqual(new Set(st.collisionNowCalls));
+    expect(off.collisionNowCalls).toEqual([]);
+    expect(ringOff.debugReadings).toMatchObject({ collisionFirst: false, visualJobs: 0, pendingCount: 5 });
+  });
+
+  it('the hold stays true until every sync block\'s visual job has run', () => {
+    const st = cfStreamer();
+    const ring = cfRing(st);
+    ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+    for (const k of RING()) { if (!st.jobs.has(k)) { const [x, y] = k.split(',').map(Number); st.show(x, y); } }
+    const jobs = [...st.jobs];
+    for (const [i, k] of jobs.entries()) {
+      expect(ring.holdTunnel(10 + i)).toBe(true);
+      const [x, y] = k.split(',').map(Number);
+      st.runVisual(x, y);
+    }
+    expect(ring.holdTunnel(100)).toBe(false);
+    expect(ring.debugReadings.flushFired).toBe(false);
+  });
+
+  it('whole-ring, sealed, switch-off and listed-outside-the-ring builds keep loadNow', () => {
+    // Whole ring (0xF784 is the south neighbour).
+    const whole = cfStreamer();
+    cfRing(whole).arrive(0xf7, 0x85, 0xf7 * 192 + 96, 0x85 * 192 + 96, 0);
+    expect(whole.collisionNowCalls).toEqual([]);
+    expect(whole.loadNowCalls.length).toBe(9);
+    // Sealed: no hold.
+    const sealed = cfStreamer();
+    const rs = cfRing(sealed);
+    rs.arrive(B, B, NEAR_X, NEAR_Z, 0, true);
+    expect(sealed.collisionNowCalls).toEqual([]);
+    expect(sealed.loadNowCalls.length).toBe(4);
+    expect(rs.debugReadings.collisionFirst).toBe(false);
+    // A listed block outside the ring (0xF784, two blocks south of 0xF786): loadNow; the arrival block collision-first.
+    const listed = cfStreamer();
+    cfRing(listed).arrive(0xf7, 0x86, 0xf7 * 192 + 96, 0x86 * 192 + 96, 0);
+    expect(listed.collisionNowCalls).toEqual(['247,134']);
+    expect(listed.loadNowCalls).toEqual(['247,132']);
+    // arrivalslice off: loadAround as before.
+    const sliceOff = cfStreamer();
+    cfRing(sliceOff, true, false).arrive(B, B, NEAR_X, NEAR_Z, 0);
+    expect(sliceOff.calls).toEqual([`loadAround ${B},${B}`]);
+    // A streamer without loadCollisionNow: loadNow.
+    const plain = fakeStreamer();
+    const rp = cfRing(plain);
+    rp.arrive(B, B, NEAR_X, NEAR_Z, 0);
+    expect(plain.loadNowCalls.length).toBe(4);
+    expect(rp.debugReadings.collisionFirst).toBe(false);
+  });
+
+  it('a throwing loadCollisionNow is reported, counts no job, and the block stays pending for the pump / flush', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const st = cfStreamer({ throwOn: new Set([`${B},${B}`]) });
+      const ring = cfRing(st);
+      expect(() => ring.arrive(B, B, B * 192 + 96, B * 192 + 96, 0)).not.toThrow();
+      expect(ring.debugReadings).toMatchObject({ collisionFirst: true, visualJobs: 0, syncCount: 1 });
+      expect(ring.holdTunnel(1)).toBe(true);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('with the real streamer: begin registers the block hidden, the pump\'s visual job shows it, then the hold drops', () => {
+    const { streamer } = realStreamer();
+    const ring = cfRing(streamer);
+    ring.arrive(B, B, B * 192 + 96, B * 192 + 96, 0);
+    expect(streamer.isBlockLoaded(B, B)).toBe(true);
+    expect(streamer.isBlockShown(B, B)).toBe(false);
+    expect(ring.debugReadings).toMatchObject({ collisionFirst: true, visualJobs: 1 });
+    expect(ring.holdTunnel(1)).toBe(true);
+    streamer.pump(B, B, undefined, ring.pumpPolicy(B * 192 + 96, B * 192 + 96));
+    for (const k of RING()) { const [x, y] = k.split(',').map(Number); expect(streamer.isBlockShown(x, y)).toBe(true); }
+    expect(ring.holdTunnel(2)).toBe(false);
+  });
+
+  it('with the real streamer and firstpumpskip: the visual job waits one frame (budget 0), then runs', () => {
+    const { streamer } = realStreamer();
+    const ring = new ArrivalRing(streamer, () => true, { collisionFirst: () => true, firstPumpSkip: () => true });
+    ring.arrive(B, B, B * 192 + 96, B * 192 + 96, 0);
+    streamer.pump(B, B, undefined, ring.pumpPolicy(B * 192 + 96, B * 192 + 96));
+    expect(streamer.isBlockShown(B, B)).toBe(false); // the arrival block is mandatory by distance, but a visual job never is
+    streamer.pump(B, B, undefined, ring.pumpPolicy(B * 192 + 96, B * 192 + 96));
+    expect(streamer.isBlockShown(B, B)).toBe(true);
+  });
+
+  it('with the real streamer: the deadline flush leaves every ring block shown, the sync block included', () => {
+    const { streamer } = realStreamer();
+    const ring = cfRing(streamer);
+    ring.arrive(B, B, NEAR_X, NEAR_Z, 0);
+    ring.continueBegan(0);
+    expect(ring.holdTunnel(ARRIVAL_DEADLINE_MS)).toBe(false);
+    expect(ring.debugReadings.flushFired).toBe(true);
+    for (const k of RING()) { const [x, y] = k.split(',').map(Number); expect(streamer.isBlockShown(x, y)).toBe(true); }
+  });
+
+  it('the switch: default off in DreamWeave, and off on this (URL-less) page', () => {
+    expect(COLLISION_FIRST_DREAMWEAVE_DEFAULT).toBe(false);
+    expect(perfSwitchOn('collisionfirst', { search: '?collisionfirst=1', dreamWeave: true, urlOverrides: true, dreamWeaveDefault: false })).toBe(true);
+    expect(perfSwitchOn('collisionfirst', { search: '', dreamWeave: true, urlOverrides: true, dreamWeaveDefault: COLLISION_FIRST_DREAMWEAVE_DEFAULT })).toBe(false);
+    expect(collisionFirstOn()).toBe(false);
   });
 });

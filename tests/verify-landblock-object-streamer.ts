@@ -22,10 +22,17 @@
  * PERF.3 — interior cells are lazy: render meshes for the building-portal
  * stab cells only (the PVS cells build on demand and retire with the
  * player's block), collision for the cells walkable from those doorways.
+ *
+ * DreamWeave collision-first (release-frame split candidate 2, `?collisionfirst=`):
+ * loadCollisionNow registers exactly origin/main loadNow's collision keys at
+ * once (golden captured from origin/main f775e14's loadNow on the block
+ * below); the stab-cell meshes and the show step run as a visual job, and the
+ * end state equals loadNow's.
  */
 import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three';
 import { LandblockObjectStreamer, type LandblockObjectStreamerDeps, type BlockInstancePool } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
+import type { LoadPolicy } from '../packages/renderer/src/world/LandblockLoadScheduler.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import type { ObjectPhysicsModel } from '../packages/renderer/src/world/ObjectCollision.js';
 import type { CellStruct } from '@ac/dat-parser/file-types/Environment.js';
@@ -760,5 +767,258 @@ describe('DreamWeave Enhanced Graphics seam: staticPlaced / blockUnloaded deps',
     expect(h.streamer.isBlockLoaded(0x20, 0x30)).toBe(true);
     h.streamer.unloadDistant(0x20 + objectUnloadRadius(RETAIL_FULL_DETAIL_RADIUS) + 1, 0x30);
     expect(h.streamer.isBlockLoaded(0x20, 0x30)).toBe(false);
+  });
+});
+
+describe('DreamWeave collision-first: loadCollisionNow + the visual job', () => {
+  const CF_FAILING_STATIC = 0x02000099; // a Setup static whose mesh fails to build: no collision (the fallback `continue`)
+  const CF_SCENERY_OK = 0x01000077, CF_SCENERY_UNRESOLVED = 0x01000078;
+  const CF_PORTALS: PortalSpec[] = [{ flags: 0, otherCellId: 0x100, stabs: [0x100, 0x101] }];
+  const CF_CELL_PORTALS = { 0x100: [0x101], 0x101: [0x100, 0x102, 0xffff], 0x102: [0x101] };
+  const BK = (0x20 << 8) | 0x30;
+  /**
+   * origin/main f775e14 LandblockObjectStreamer.loadNow on cfHarness's block: pooled + fallback statics (the
+   * failing one has none), stab cells 0x100 / 0x101 and the non-stab walkable 0x102, a cell static in 0x101,
+   * the building, and only the resolvable scenery placement.
+   */
+  const GOLDEN_KEYS = ['st:8240:0:c0', 'st:8240:1:c0', 540016896, 540016897, 'cs:540016897:0:c0', 540016898, 'bl:8240:0:c0', 'sc:8240:0:c0'];
+  const GOLDEN_CELL_KEYS = [540016896, 540016897, 540016898];
+
+  /** A block with every collision source kind (see GOLDEN_KEYS); `extra` overrides further deps. */
+  function cfHarness(extra: Partial<LandblockObjectStreamerDeps> = {}) {
+    let h!: ReturnType<typeof makeStreamer>;
+    h = makeStreamer({
+      numCells: 4, portals: CF_PORTALS, cellPortals: CF_CELL_PORTALS,
+      stabIds: [POOLED_STATIC, FALLBACK_STATIC, CF_FAILING_STATIC],
+      extra: {
+        setupModels: { createSetupMesh: (id) => (id === CF_FAILING_STATIC ? null : new THREE.Group()), loadSetupModel: () => null },
+        envCells: {
+          createCellMesh: (cellId) => { h.cellMeshCalls.push(cellId); const g = new THREE.Group(); g.name = `envcell_${cellId.toString(16)}`; return g; },
+          getCellCollisionData: () => ({ cellStruct: {} as CellStruct, position: {} as Frame }),
+          loadEnvCell: (cellId) => ({
+            staticObjects: (cellId & 0xffff) === 0x101 ? [{ id: 0x01000055, frame: { origin: { x: 1, y: 2, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } } }] as never : [],
+            cellPortals: ((CF_CELL_PORTALS as Record<number, number[]>)[cellId & 0xffff] ?? []).map((otherCellId) => ({ flags: 0, polygonId: 0, otherCellId, otherPortalId: 0 })),
+          }),
+        },
+        buildScenery: (bx, by) => {
+          // LandblockScenery's rule: only a placement whose model resolves (hasModel) registers collision.
+          const ids = [CF_SCENERY_OK, CF_SCENERY_UNRESOLVED];
+          const keys: string[] = [];
+          const entries = ids.map((objId, i) => ({ objId, matrix: new THREE.Matrix4().makeTranslation(bx * 192 + 10 + i, 3, by * 192 + 10) }));
+          ids.forEach((objId, i) => { if (objId === CF_SCENERY_OK) { const k = `sc:${(bx << 8) | by}:${i}:c0`; h.collision.addCylinderObstacle(k, bx * 192 + 10 + i, by * 192 + 10, 1); keys.push(k); } });
+          return { entries, collisionKeys: keys };
+        },
+        ...extra,
+      },
+    });
+    return h;
+  }
+
+  /** Everything the block put in the scene, order-free: name, visibility, position. */
+  const sceneShape = (h: ReturnType<typeof makeStreamer>) =>
+    [...h.scene].map((o) => `${o.name}|${o.visible}|${o.position.toArray().join(',')}`).sort();
+  const poolShape = (h: ReturnType<typeof makeStreamer>) =>
+    [h.pools.statics, h.pools.buildings, h.pools.scenery].map((p) => [...p.entries.entries()].map(([k, e]) => [k, e]));
+
+  /** origin/main's path: loadNow on the same block, inside the ring. */
+  function viaLoadNow() {
+    const h = cfHarness();
+    h.streamer.streamAround(0x20, 0x30);
+    h.streamer.loadNow(0x20, 0x30);
+    return h;
+  }
+
+  it('after loadCollisionNow: exactly origin/main loadNow\'s collision keys, registered now; nothing shown, no cell mesh', () => {
+    const h = cfHarness();
+    h.streamer.streamAround(0x20, 0x30);
+    expect(h.streamer.loadCollisionNow(0x20, 0x30)).toBe(true);
+    expect(h.streamer.blockCollisionKeys(BK)).toEqual(GOLDEN_KEYS);
+    expect([...h.cellKeys]).toEqual(GOLDEN_CELL_KEYS);
+    expect(h.collision.cylinderCount).toBe(viaLoadNow().collision.cylinderCount);
+    expect(h.streamer.isBlockLoaded(0x20, 0x30)).toBe(true);
+    expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(false);
+    expect(h.cellMeshCalls).toEqual([]);
+    expect(h.pools.statics.blocks.size + h.pools.buildings.blocks.size + h.pools.scenery.blocks.size).toBe(0);
+    expect(h.streamer.surfaceCellRegistry.has(BK)).toBe(false);
+    // The phase-1 per-object meshes are in the scene but hidden.
+    expect([...h.scene].length).toBeGreaterThan(0);
+    expect([...h.scene].filter((o) => o.visible)).toEqual([]);
+    // A PVS demand (main.ts updateIndoorView, which re-ensures only on a camera-cell change) builds the
+    // non-stab 0x102 now, but never the stab cells ahead of the job (they would be retired as demand cells).
+    expect(h.streamer.ensureSurfaceCells(BK, [0x100, 0x101, 0x102])).toBe(1);
+    expect(h.cellMeshCalls).toEqual([(0x20300000 | 0x102) >>> 0]);
+    expect(h.streamer.census().demandCells).toBe(1);
+    expect([...h.scene].filter((o) => o.visible)).toEqual([]);
+    // A recentre (the per-frame pump / a block crossing) cannot show it half-built.
+    h.streamer.streamAround(0x20, 0x30);
+    expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(false);
+  });
+
+  it('a PVS demand while pending: the non-stab cell is built and kept; the job then builds the stab cells, not as demand cells', () => {
+    const h = cfHarness();
+    h.streamer.streamAround(0x20, 0x30);
+    h.streamer.loadCollisionNow(0x20, 0x30);
+    expect(h.streamer.ensureSurfaceCells(BK, [0x101, 0x100, 0x102])).toBe(1);
+    h.streamer.pump(0x20, 0x30, undefined, { mandatory: () => false, eligible: (x, y) => x === 0x20 && y === 0x30, budgetMs: 1e9 });
+    expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(true);
+    expect([...cellsOf(h, BK)!.keys()].sort()).toEqual([0x100, 0x101, 0x102]);
+    expect(h.streamer.census()).toMatchObject({ cellMeshes: 3, demandCells: 1 });
+    // Leaving the block retires only the demand cell: the stab cells stay for the doorway view.
+    expect(h.streamer.retireSurfaceCells(-1)).toBe(1);
+    expect([...cellsOf(h, BK)!.keys()].sort()).toEqual([0x100, 0x101]);
+  });
+
+  it('a job that ends with the block in the prefetch band (the player moved on) leaves it built but hidden', () => {
+    const h = cfHarness();
+    h.streamer.streamAround(0x20, 0x30);
+    h.streamer.loadCollisionNow(0x20, 0x30);
+    h.streamer.streamAround(0x22, 0x30); // two blocks east: outside objectRadius, inside the prefetch window
+    expect(h.streamer.isBlockLoaded(0x20, 0x30)).toBe(true);
+    h.streamer.pump(0x22, 0x30, undefined, { mandatory: () => false, eligible: (x, y) => x === 0x20 && y === 0x30, budgetMs: 1e9 });
+    expect(h.cellMeshCalls).toHaveLength(2); // the job ran
+    expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(false);
+    expect(h.pools.statics.blocks.size + h.pools.buildings.blocks.size + h.pools.scenery.blocks.size).toBe(0);
+    expect(h.streamer.surfaceCellRegistry.has(BK)).toBe(false);
+    expect([...h.scene].filter((o) => o.visible)).toEqual([]);
+    // Walking back shows it whole.
+    h.streamer.streamAround(0x20, 0x30);
+    expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(true);
+  });
+
+  it('a fallback (per-object) building mesh is in the scene from phase 1 but invisible until the show step', () => {
+    const h = cfHarness({
+      instancer: {
+        hasModel: (id) => id === POOLED_STATIC, // the building cannot pool: per-object fallback mesh
+        getWorldBBox: (_id, m) => new THREE.Box3(new THREE.Vector3(-5, 0, -5), new THREE.Vector3(5, 8, 5)).applyMatrix4(m),
+      },
+    });
+    h.streamer.streamAround(0x20, 0x30);
+    h.streamer.loadCollisionNow(0x20, 0x30);
+    const bldg = h.streamer.loadedBuildingMeshes.get(BK)!;
+    expect(bldg).toHaveLength(1);
+    expect(h.scene.has(bldg[0])).toBe(true);
+    expect(bldg[0].visible).toBe(false);
+    expect(h.streamer.blockCollisionKeys(BK)).toEqual(GOLDEN_KEYS); // the building's collision does not depend on its mesh
+    h.streamer.pump(0x20, 0x30, undefined, { mandatory: () => false, eligible: (x, y) => x === 0x20 && y === 0x30, budgetMs: 1e9 });
+    expect(bldg[0].visible).toBe(true);
+    expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(true);
+  });
+
+  it('control: origin/main loadNow on the same block gives the golden keys (the fake block is the one captured)', () => {
+    const h = viaLoadNow();
+    expect(h.streamer.blockCollisionKeys(BK)).toEqual(GOLDEN_KEYS);
+    expect([...h.cellKeys]).toEqual(GOLDEN_CELL_KEYS);
+  });
+
+  for (const via of ['pump', 'loadNow (complete)'] as const) {
+    it(`after the visual job (${via}): census, scene objects, pools and registry equal loadNow's`, () => {
+      const want = viaLoadNow();
+      const h = cfHarness();
+      h.streamer.streamAround(0x20, 0x30);
+      h.streamer.loadCollisionNow(0x20, 0x30);
+      const dirty0 = h.dirty;
+      if (via === 'pump') h.streamer.pump(0x20, 0x30, undefined, { mandatory: () => false, eligible: (x, y) => x === 0x20 && y === 0x30, budgetMs: 1e9 });
+      else h.streamer.loadNow(0x20, 0x30);
+      expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(true);
+      expect(h.streamer.census()).toEqual(want.streamer.census());
+      expect(sceneShape(h)).toEqual(sceneShape(want));
+      expect(poolShape(h)).toEqual(poolShape(want));
+      expect([...h.streamer.surfaceCellRegistry.keys()]).toEqual([...want.streamer.surfaceCellRegistry.keys()]);
+      expect([...cellsOf(h, BK)!.keys()]).toEqual([...cellsOf(want, BK)!.keys()]);
+      expect(h.cellMeshCalls).toEqual(want.cellMeshCalls);
+      expect(h.streamer.blockCollisionKeys(BK)).toEqual(GOLDEN_KEYS);
+      expect(new Set(h.streamer.loadedBuildingMeshes.get(BK))).toEqual(new Set([...h.scene].filter((o) => want.streamer.loadedBuildingMeshes.get(BK)!.some((w) => w.name === o.name))));
+      expect(h.streamer.loadedBuildingMeshes.get(BK)!.length).toBe(want.streamer.loadedBuildingMeshes.get(BK)!.length);
+      expect(h.dirty).toBeGreaterThan(dirty0); // the camera raycast list learns the cell meshes
+      // The demand rule works again once shown.
+      expect(h.streamer.ensureSurfaceCells(BK, [0x101, 0x100, 0x102])).toBe(1);
+    });
+  }
+
+  it('one visual step per pump: the block is never shown (nor drawn) half-built', () => {
+    let t = 0;
+    const h = cfHarness({ now: () => ++t, budgetMs: 2 });
+    h.streamer.streamAround(0x20, 0x30);
+    h.streamer.loadCollisionNow(0x20, 0x30);
+    const self = (x: number, y: number) => x === 0x20 && y === 0x30;
+    const only: LoadPolicy = { mandatory: self, eligible: self, budgetMs: 2 };
+    const seen: number[] = [];
+    for (let i = 0; i < 10 && !h.streamer.isBlockShown(0x20, 0x30); i++) {
+      h.streamer.pump(0x20, 0x30, undefined, only);
+      seen.push(h.cellMeshCalls.length);
+      if (!h.streamer.isBlockShown(0x20, 0x30)) {
+        expect([...h.scene].filter((o) => o.visible)).toEqual([]);
+        expect(h.pools.statics.blocks.size + h.pools.buildings.blocks.size + h.pools.scenery.blocks.size).toBe(0);
+        expect(h.streamer.surfaceCellRegistry.has(BK)).toBe(false);
+      }
+    }
+    // mandatory for this block did not drain it (a visual job is never mandatory): one cell per pump, then the show.
+    expect(seen).toEqual([1, 2, 2]);
+    expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(true);
+    expect(sceneShape(h)).toEqual(sceneShape(viaLoadNow()));
+  });
+
+  it('a visual step that throws is reported and the block is still shown whole', () => {
+    const warns: string[] = [];
+    const h = cfHarness({
+      warn: { warn: (d) => { warns.push(d); } },
+      staticScripts: { attach: (o) => { if (o.name === 'envcell_20300100') throw new Error('attach failed'); }, detach: () => {} },
+    });
+    h.streamer.streamAround(0x20, 0x30);
+    h.streamer.loadCollisionNow(0x20, 0x30);
+    expect(() => h.streamer.pump(0x20, 0x30, undefined, { mandatory: () => false, eligible: () => true, budgetMs: 1e9 })).not.toThrow();
+    expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(true);
+    expect(warns.some((w) => /20300100 failed to build/.test(w))).toBe(true);
+    expect(cellsOf(h, BK)!.has(0x101)).toBe(true); // the next cell still built
+    expect(h.streamer.blockCollisionKeys(BK)).toEqual(GOLDEN_KEYS);
+  });
+
+  it('unloading a block cancels its visual job: nothing is shown or built afterwards, and it reloads cleanly', () => {
+    const h = cfHarness();
+    h.streamer.streamAround(0x20, 0x30);
+    h.streamer.loadCollisionNow(0x20, 0x30);
+    h.streamer.unloadDistant(0x40, 0x30);
+    expect(h.streamer.isBlockLoaded(0x20, 0x30)).toBe(false);
+    expect(h.scene.size).toBe(0);
+    expect(h.cellKeys.size).toBe(0);
+    h.streamer.streamAround(0x40, 0x30);
+    h.streamer.pump(0x40, 0x30, undefined, { mandatory: () => false, eligible: (x, y) => x === 0x20 && y === 0x30, budgetMs: 1e9 });
+    expect(h.cellMeshCalls).toEqual([]); // the cancelled job never ran
+    expect(h.pools.statics.blocks.has(BK)).toBe(false);
+    h.streamer.streamAround(0x20, 0x30);
+    h.streamer.loadNow(0x20, 0x30);
+    expect(h.streamer.blockCollisionKeys(BK)).toEqual(GOLDEN_KEYS);
+    expect(sceneShape(h)).toEqual(sceneShape(viaLoadNow()));
+  });
+
+  it('after an unload the block is queued again on return (no stale visual job holds its scheduler slot)', () => {
+    const h = cfHarness();
+    h.streamer.streamAround(0x20, 0x30);
+    h.streamer.loadCollisionNow(0x20, 0x30);
+    h.streamer.unloadDistant(0x40, 0x30);
+    h.streamer.streamAround(0x20, 0x30); // back: the window is requested again
+    h.streamer.pump(0x20, 0x30, undefined, { mandatory: () => false, eligible: (x, y) => x === 0x20 && y === 0x30, budgetMs: 1e9 });
+    expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(true);
+    expect(h.streamer.blockCollisionKeys(BK)).toEqual(GOLDEN_KEYS);
+    expect(sceneShape(h)).toEqual(sceneShape(viaLoadNow()));
+  });
+
+  it('a phase-1 streamed miss rebuilds with a full loadNow (the cancelled job never shows the old block)', async () => {
+    let missNext = true;
+    let settle!: () => void;
+    const settled = new Promise<void>((r) => { settle = r; });
+    const h = cfHarness({
+      trackMisses: <T,>(step: () => T) => { const result = step(); const missed = missNext; missNext = false; return { result, missed, settled }; },
+    });
+    h.streamer.streamAround(0x20, 0x30);
+    h.streamer.loadCollisionNow(0x20, 0x30);
+    settle();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(h.streamer.rebuiltBlockCount).toBe(1);
+    expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(true); // in the ring: rebuilt by loadNow in the same call
+    expect(h.streamer.blockCollisionKeys(BK)).toEqual(GOLDEN_KEYS);
+    expect(sceneShape(h)).toEqual(sceneShape(viaLoadNow()));
+    h.streamer.pump(0x20, 0x30, undefined, { mandatory: () => false, eligible: (x, y) => x === 0x20 && y === 0x30, budgetMs: 1e9 });
+    expect(sceneShape(h)).toEqual(sceneShape(viaLoadNow()));
   });
 });
