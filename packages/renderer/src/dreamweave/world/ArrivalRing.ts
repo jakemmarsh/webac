@@ -100,8 +100,8 @@ export const ARRIVAL_SAFETY_CAP_MS = 15000;
 /** The DreamWeave edition's default: on (GPU run 3, 2026-12-01). `?arrivalslice=0` is the kill switch. */
 export const ARRIVAL_SLICE_DREAMWEAVE_DEFAULT = true;
 
-/** Release-frame split, candidate 4 (`?firstpumpskip=`): the DreamWeave default, off until measured. */
-export const FIRST_PUMP_SKIP_DREAMWEAVE_DEFAULT = false;
+/** Release-frame split, candidate 4 (`?firstpumpskip=`): the DreamWeave default, on in DreamWeave since the 2026-12-02 world-only GPU run (L4 worst login frame -28%, PR #112). `?firstpumpskip=0` is the kill switch. */
+export const FIRST_PUMP_SKIP_DREAMWEAVE_DEFAULT = true;
 /**
  * `?firstpumpskip=`: the first pump after an arrival gets a zero budget, so no
  * budgeted ring step runs in the arrival frame. The mandatory step still runs
@@ -110,8 +110,8 @@ export const FIRST_PUMP_SKIP_DREAMWEAVE_DEFAULT = false;
  */
 export const firstPumpSkipOn: () => boolean = pagePerfSwitch('firstpumpskip', FIRST_PUMP_SKIP_DREAMWEAVE_DEFAULT);
 
-/** Release-frame split, candidate 2 (`?collisionfirst=`): the DreamWeave default, off until measured. */
-export const COLLISION_FIRST_DREAMWEAVE_DEFAULT = false;
+/** Release-frame split, candidate 2 (`?collisionfirst=`): the DreamWeave default, on in DreamWeave since the 2026-12-02 world-only GPU run (L4 worst login frame -28%, PR #112). `?collisionfirst=0` is the kill switch. */
+export const COLLISION_FIRST_DREAMWEAVE_DEFAULT = true;
 /**
  * `?collisionfirst=` (v1): a held arrival builds its sync set with loadCollisionNow. Every collision
  * key registers at once, exactly as loadNow's; only the stab-cell render meshes and the show step wait
@@ -120,8 +120,8 @@ export const COLLISION_FIRST_DREAMWEAVE_DEFAULT = false;
  */
 export const collisionFirstOn: () => boolean = pagePerfSwitch('collisionfirst', COLLISION_FIRST_DREAMWEAVE_DEFAULT);
 
-/** Release-frame split, candidate 3 (`?terrainslice=`): the DreamWeave default, off until measured. */
-export const TERRAIN_SLICE_DREAMWEAVE_DEFAULT = false;
+/** Release-frame split, candidate 3 (`?terrainslice=`): the DreamWeave default, on in DreamWeave since the 2026-12-02 world-only GPU run (L4 worst login frame -28%, PR #112). `?terrainslice=0` is the kill switch. */
+export const TERRAIN_SLICE_DREAMWEAVE_DEFAULT = true;
 /**
  * `?terrainslice=`: a held arrival's terrain visuals (TerrainRenderer meshes, overlays, the pool flush)
  * build in budgeted slices under the tunnel; heights (and so terrain collision) stay synchronous. The

@@ -9,7 +9,7 @@
  *     honoured (a dev server or a VITE_ACJS_URL_OVERRIDES=1 build), in
  *     either edition;
  *   - otherwise the DreamWeave edition's default (`<NAME>_DREAMWEAVE_DEFAULT`,
- *     false until measured), and off in the upstream edition.
+ *     set per switch after measurement), and off in the upstream edition.
  *
  * A page reads each switch once and caches it. The switches that predate this
  * file (arrivalslice, hudfirst) keep their own parsers.

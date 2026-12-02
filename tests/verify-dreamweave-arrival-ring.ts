@@ -891,14 +891,18 @@ describe('(o) first pump skip (?firstpumpskip=, release-frame split candidate 4)
     expect(ring2.pumpPolicy(NEAR_X, NEAR_Z)).toBeUndefined();
   });
 
-  it('the switch: default off in DreamWeave, the shared parser\'s value sets, and off on this (URL-less) page', () => {
-    expect(FIRST_PUMP_SKIP_DREAMWEAVE_DEFAULT).toBe(false);
+  it('the switch: default on in DreamWeave, the shared parser\'s value sets, off upstream and off on this (URL-less) page', () => {
+    expect(FIRST_PUMP_SKIP_DREAMWEAVE_DEFAULT).toBe(true);
     const on = (search: string, dreamWeave: boolean, urlOverrides: boolean) =>
       perfSwitchOn('firstpumpskip', { search, dreamWeave, urlOverrides, dreamWeaveDefault: FIRST_PUMP_SKIP_DREAMWEAVE_DEFAULT });
-    expect(on('', true, true)).toBe(false);
+    expect(on('', true, true)).toBe(true);
+    expect(on('', true, false)).toBe(true);
+    expect(on('', false, true)).toBe(false);
     expect(on('?firstpumpskip=1', true, true)).toBe(true);
-    expect(on('?firstpumpskip=1', true, false)).toBe(false);
+    expect(on('?firstpumpskip=1', false, false)).toBe(false);
     expect(on('?firstpumpskip=0', true, true)).toBe(false);
+    expect(on('?firstpumpskip=0', true, false)).toBe(false);
+    expect(on('?firstpumpskip=0', false, true)).toBe(false);
     expect(firstPumpSkipOn()).toBe(false);
   });
 });
@@ -1123,10 +1127,17 @@ describe('(p) collision-first: the arrival ring', () => {
     for (const k of RING()) { const [x, y] = k.split(',').map(Number); expect(streamer.isBlockShown(x, y)).toBe(true); }
   });
 
-  it('the switch: default off in DreamWeave, and off on this (URL-less) page', () => {
-    expect(COLLISION_FIRST_DREAMWEAVE_DEFAULT).toBe(false);
-    expect(perfSwitchOn('collisionfirst', { search: '?collisionfirst=1', dreamWeave: true, urlOverrides: true, dreamWeaveDefault: false })).toBe(true);
-    expect(perfSwitchOn('collisionfirst', { search: '', dreamWeave: true, urlOverrides: true, dreamWeaveDefault: COLLISION_FIRST_DREAMWEAVE_DEFAULT })).toBe(false);
+  it('the switch: default on in DreamWeave, off upstream, =0 off everywhere, and off on this (URL-less) page', () => {
+    expect(COLLISION_FIRST_DREAMWEAVE_DEFAULT).toBe(true);
+    const on = (search: string, dreamWeave: boolean, urlOverrides: boolean) =>
+      perfSwitchOn('collisionfirst', { search, dreamWeave, urlOverrides, dreamWeaveDefault: COLLISION_FIRST_DREAMWEAVE_DEFAULT });
+    expect(on('', true, true)).toBe(true);
+    expect(on('', true, false)).toBe(true);
+    expect(on('', false, true)).toBe(false);
+    expect(on('?collisionfirst=1', false, true)).toBe(true);
+    expect(on('?collisionfirst=0', true, true)).toBe(false);
+    expect(on('?collisionfirst=0', true, false)).toBe(false);
+    expect(on('?collisionfirst=0', false, true)).toBe(false);
     expect(collisionFirstOn()).toBe(false);
   });
 });

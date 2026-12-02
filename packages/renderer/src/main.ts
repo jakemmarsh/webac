@@ -2743,7 +2743,7 @@ async function main() {
   });
   // DreamWeave perf (arrival ring, on by default in DreamWeave; ?arrivalslice=0 turns it off) - every arrival's object ring goes through here; off: loadAround as before.
   const arrivalRing = createArrivalRing(landblockObjects, terrainRenderer);
-  // DreamWeave release-frame split (?terrainslice=, default off) - the held-arrival sites' terrain update: visuals deferred under the hold; off: update as before.
+  // DreamWeave release-frame split (?terrainslice=, on by default in DreamWeave; ?terrainslice=0 turns it off) - the held-arrival sites' terrain update: visuals deferred under the hold; off: update as before.
   const arrivalTerrainUpdate = (worldX: number, worldZ: number) => terrainRenderer.update(worldX, worldZ, arrivalRing.terrainUpdateOptions());
   const arrivalLoad = (bx: number, by: number, worldX: number, worldZ: number, sealed = false) => arrivalRing.arrive(bx, by, worldX, worldZ, performance.now(), sealed);
   // ...and every arrival's EndTeleportAnimation: the ring's tunnel deadline counts from CONTINUE's start.

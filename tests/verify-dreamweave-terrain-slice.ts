@@ -390,10 +390,17 @@ describe('(e) ArrivalRing and the deferred terrain', () => {
     expect(state(tr)).toEqual(GOLDEN_S1);
   });
 
-  it('the switch: default off in DreamWeave, and off on this (URL-less) page', () => {
-    expect(TERRAIN_SLICE_DREAMWEAVE_DEFAULT).toBe(false);
-    expect(perfSwitchOn('terrainslice', { search: '?terrainslice=1', dreamWeave: true, urlOverrides: true, dreamWeaveDefault: false })).toBe(true);
-    expect(perfSwitchOn('terrainslice', { search: '', dreamWeave: true, urlOverrides: true, dreamWeaveDefault: TERRAIN_SLICE_DREAMWEAVE_DEFAULT })).toBe(false);
+  it('the switch: default on in DreamWeave, off upstream, =0 off everywhere, and off on this (URL-less) page', () => {
+    expect(TERRAIN_SLICE_DREAMWEAVE_DEFAULT).toBe(true);
+    const on = (search: string, dreamWeave: boolean, urlOverrides: boolean) =>
+      perfSwitchOn('terrainslice', { search, dreamWeave, urlOverrides, dreamWeaveDefault: TERRAIN_SLICE_DREAMWEAVE_DEFAULT });
+    expect(on('', true, true)).toBe(true);
+    expect(on('', true, false)).toBe(true);
+    expect(on('', false, true)).toBe(false);
+    expect(on('?terrainslice=1', false, true)).toBe(true);
+    expect(on('?terrainslice=0', true, true)).toBe(false);
+    expect(on('?terrainslice=0', true, false)).toBe(false);
+    expect(on('?terrainslice=0', false, true)).toBe(false);
     expect(terrainSliceOn()).toBe(false);
   });
 });
