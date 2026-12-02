@@ -306,6 +306,49 @@ export interface GatedEventQueueOptions<E> {
    * tunnel it opened) is undone here either way.
    */
   afterRelease?: () => void;
+  /**
+   * DreamWeave perf (release-frame split): with a slicer, a release
+   * dispatches only its gating event (and runs afterRelease); the events
+   * queued behind it then dispatch in budgeted slices, one per frame
+   * (dreamweave/perf/DrainSlice.ts). Absent: the whole backlog drains in
+   * the release's own task, as before.
+   */
+  slicer?: DrainSlicer;
+}
+
+/** One backlog slice, reported to DrainSlicer.onSlice. Times are slicer.now() ms. */
+export interface DrainSliceStats {
+  /** The first slice of this backlog (a release started it). */
+  first: boolean;
+  /** When this backlog began (its release). */
+  backlogStartedAt: number;
+  startedAt: number;
+  endedAt: number;
+  /** Events this slice dispatched. */
+  events: number;
+  /** Past the deadline: this slice dispatched everything left. */
+  deadline: boolean;
+  /**
+   * The backlog ended with this slice (the queue emptied, or a queued event
+   * began a hold). False when clear() dropped it (a disconnect).
+   */
+  done: boolean;
+  /** The release found nothing queued: no slice ran (events 0; startedAt = endedAt = the release). */
+  empty: boolean;
+}
+
+/** How a release's backlog drains when GatedEventQueueOptions.slicer is set. */
+export interface DrainSlicer {
+  /** Events dispatch in a slice until this much time has passed (at least one per slice), ms. */
+  readonly budgetMs: number;
+  /** From the release, whatever is left then dispatches in one go, ms. */
+  readonly deadlineMs: number;
+  now(): number;
+  /** Run `cb` once, later (the next frame, or a fallback timer); returns a cancel function. */
+  schedule(cb: () => void): () => void;
+  onSlice?(stats: DrainSliceStats): void;
+  /** A backlog dispatch, or schedule(), threw (slicing goes on). */
+  onDispatchError?(err: unknown): void;
 }
 
 /** The blocking_for_cells stop: holds the session's events while a gate prefetches. */
@@ -314,15 +357,27 @@ export class GatedEventQueue<E> {
   private holding = false;
   /** Holds started (tests / probes). */
   holds = 0;
+  /** Slicer only: a release's backlog is draining in slices. */
+  private backlog = false;
+  private backlogStartedAt = 0;
+  private backlogDeadline = 0;
+  private firstSlice = false;
+  /** Set from a sliced release's gating dispatch until its backlog starts: a re-entrant push queues. */
+  private releasing = false;
+  /** The current slice's backlog ended in a new hold (a queued event gated). */
+  private sliceGated = false;
+  private cancelSlice: (() => void) | null = null;
 
   constructor(private readonly opts: GatedEventQueueOptions<E>) {}
 
   get isHolding(): boolean { return this.holding; }
   get queuedCount(): number { return this.queue.length; }
+  /** A release's backlog is draining in slices (slicer only; isHolding is false meanwhile). */
+  get isDraining(): boolean { return this.backlog; }
 
   /** The listener to register on the session. */
   readonly push = (event: E): void => {
-    if (this.holding) {
+    if (this.holding || this.backlog || this.releasing) {
       if (this.opts.passThrough?.(event)) this.opts.dispatch(event);
       else this.queue.push(event);
       return;
@@ -343,6 +398,7 @@ export class GatedEventQueue<E> {
     const wasHolding = this.holding;
     this.queue.length = 0;
     this.holding = false;
+    this.endBacklog(); // afterRelease already ran at the backlog's release
     if (wasHolding) this.opts.afterRelease?.();
   }
 
@@ -368,6 +424,7 @@ export class GatedEventQueue<E> {
       this.holding = false;
       // The gating event itself dispatches now (its gate is satisfied or gave up).
       const event = this.queue.shift();
+      if (this.opts.slicer) { this.releaseSliced(event); return; }
       try {
         if (event !== undefined) this.opts.dispatch(event);
       } finally {
@@ -383,6 +440,123 @@ export class GatedEventQueue<E> {
         return extra ? extra.catch(() => undefined) : undefined;
       })
       .then(release, release);
+  }
+
+  /** Slicer: the gating event alone, afterRelease, then the backlog from the next slice on. */
+  private releaseSliced(event: E | undefined): void {
+    this.releasing = true;
+    let threw = false;
+    let error: unknown;
+    try {
+      if (event !== undefined) this.opts.dispatch(event);
+    } catch (err) {
+      threw = true;
+      error = err;
+    } finally {
+      try { this.opts.afterRelease?.(); } finally { this.startBacklog(); }
+    }
+    // The backlog is scheduled; the handler's error still escapes as before (an unhandled rejection the error reporter sees).
+    if (threw) throw error;
+  }
+
+  private startBacklog(): void {
+    const s = this.opts.slicer!;
+    this.releasing = false;
+    if (this.holding || this.backlog) return;
+    if (this.queue.length === 0) {
+      const at = s.now();
+      try {
+        s.onSlice?.({ first: true, backlogStartedAt: at, startedAt: at, endedAt: at, events: 0, deadline: false, done: true, empty: true });
+      } catch { /* readings only */ }
+      return;
+    }
+    this.backlog = true;
+    this.firstSlice = true;
+    this.backlogStartedAt = s.now();
+    this.backlogDeadline = this.backlogStartedAt + s.deadlineMs;
+    this.armSlice();
+  }
+
+  private endBacklog(): void {
+    if (!this.backlog) return;
+    this.backlog = false;
+    const cancel = this.cancelSlice;
+    this.cancelSlice = null;
+    try { cancel?.(); } catch { /* ignore */ }
+  }
+
+  private armSlice(): void {
+    try {
+      this.cancelSlice = this.opts.slicer!.schedule(() => {
+        if (!this.backlog) return;
+        this.cancelSlice = null;
+        this.slice();
+      });
+    } catch (err) {
+      // No later slice can be scheduled: everything left dispatches now.
+      this.cancelSlice = null;
+      this.reportBacklogError(err);
+      this.backlogDeadline = Number.NEGATIVE_INFINITY;
+      this.slice();
+    }
+  }
+
+  /** One slice: at least one event, until budgetMs has passed; past the deadline, everything left. */
+  private slice(): void {
+    const s = this.opts.slicer!;
+    const t0 = s.now();
+    const first = this.firstSlice;
+    this.firstSlice = false;
+    let events = 0;
+    let deadline = false;
+    this.sliceGated = false;
+    try {
+      events += this.dispatchQueued(t0, s.budgetMs);
+      if (this.backlog && this.queue.length > 0 && s.now() >= this.backlogDeadline) {
+        deadline = true;
+        events += this.dispatchQueued(t0, Number.POSITIVE_INFINITY);
+      }
+    } finally {
+      // Done: the queue emptied while the backlog was still on, or a queued event began a hold. A clear() (disconnect) is not.
+      const emptied = this.backlog && this.queue.length === 0;
+      if (emptied) this.endBacklog();
+      const done = emptied || this.sliceGated;
+      try {
+        s.onSlice?.({ first, backlogStartedAt: this.backlogStartedAt, startedAt: t0, endedAt: s.now(), events, deadline, done, empty: false });
+      } catch { /* readings only */ }
+      if (this.backlog) this.armSlice();
+    }
+  }
+
+  /** The backlog's guarded drain: gateFor just before each dispatch; a gated event starts a hold. */
+  private dispatchQueued(t0: number, budgetMs: number): number {
+    const s = this.opts.slicer!;
+    let n = 0;
+    while (this.backlog && this.queue.length > 0) {
+      if (n > 0 && s.now() - t0 >= budgetMs) break;
+      const event = this.queue[0];
+      let gate: Promise<unknown> | null = null;
+      try { gate = this.opts.gateFor(event); } catch { gate = null; }
+      if (gate) {
+        // Its release dispatches it, runs afterRelease and starts a new backlog for the rest.
+        this.sliceGated = true;
+        this.endBacklog();
+        this.hold(gate);
+        break;
+      }
+      this.queue.shift();
+      n++;
+      try { this.opts.dispatch(event); } catch (err) { this.reportBacklogError(err); }
+    }
+    return n;
+  }
+
+  private reportBacklogError(err: unknown): void {
+    try {
+      const report = this.opts.slicer?.onDispatchError;
+      if (report) report(err);
+      else console.error('[AC] session gate backlog: a handler or the slice schedule threw', err);
+    } catch { /* ignore */ }
   }
 }
 

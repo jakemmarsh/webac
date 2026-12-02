@@ -157,6 +157,8 @@ import { dreamweaveWorld, loadDirectoryFor } from './dreamweave/world.js';
 import { createArrivalRing } from './dreamweave/world/ArrivalRing.js';
 import { wireActionRootMotion } from './dreamweave/world/actionRootMotion.js';
 import { createHudFirstBuild } from './dreamweave/ui/HudFirstBuild.js';
+import { createDrainSlicer, drainDebugReadings } from './dreamweave/perf/DrainSlice.js';
+import { drainSliceOn } from './dreamweave/perf/perfSwitch.js';
 import { installHudPrewarm } from './dreamweave/perf/HudPrewarm.js';
 import { HANDOFF_COPY, frontDoorHandoff, hookDropSessionEvent, hookLogOffLeaves, hookPreWorldFailureToDoor, hookSkipsDoor } from './dreamweave/frontdoor/handoff.js';
 import { returnFilesReady, returnHideBanner, returnLauncherShown, returnLoginAccepted, returnLoginFailed, returnPrefillAccount, returnRefreshBanner, returnTakeAutoLogin } from './dreamweave/return/wiring.js';
@@ -20628,7 +20630,9 @@ async function main() {
     const SESSION_LIFECYCLE = new Set(['connected', 'disconnected', 'error', 'serverTimeout', 'loginRetry']);
     let gateBackgroundRelease: (() => void) | null = null;
     const releaseGateBackgroundHold = (): void => { gateBackgroundRelease?.(); gateBackgroundRelease = null; };
+    const drainSlicer = drainSliceOn() ? createDrainSlicer() : undefined; // DreamWeave perf: sliced backlog after a release
     const sessionEventGate: GatedEventQueue<ConnectionEvent> = new GatedEventQueue<ConnectionEvent>({
+      slicer: drainSlicer,
       // PERF.slow-first-minute-diagnostics — every handled event's synchronous cost, by type / opcode.
       dispatch: (e) => netHandlerCost.time(() => connectionEventOp(e), () => onSessionEvent(e)),
       passThrough: (e) => {
@@ -22531,6 +22535,8 @@ async function main() {
     get arrival() { return arrivalRing.debugReadings; },
     /** DreamWeave perf (HUD build split) - the last HUD-first build's steps, slices and times. */
     get hudBuild() { return hudFirst.debugReadings; },
+    /** DreamWeave perf (release-frame split) - the last gate backlog's slices and times. */
+    get drain() { return drainDebugReadings(drainSlicer); },
     /** DreamWeave perf (HUD prewarm at character select) - state and counts. */
     get hudPrewarm() { return hudPrewarm.readings; },
     /** PERF.p1-warm-timeline - first uploads by the world's own draw (debug pages only). */

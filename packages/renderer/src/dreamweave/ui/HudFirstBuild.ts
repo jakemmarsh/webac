@@ -55,9 +55,20 @@
  */
 import { isDreamWeave } from '../edition.js';
 import { urlOverridesEnabled } from '../../config/urlOverrides.js';
+import { drainSliceOn } from '../perf/perfSwitch.js';
 
 /** The DreamWeave edition's default: off until measured (design PR 4). `?hudfirst=0` is the kill switch. */
 export const HUD_FIRST_DREAMWEAVE_DEFAULT = false;
+
+/**
+ * The page's DreamWeave default: HUD_FIRST_DREAMWEAVE_DEFAULT, and only while
+ * the gate's backlog drains in slices (`?drainslice=`), so the release's
+ * unsliced backlog burst (hud-gpu run 1) can never ship by default.
+ */
+export function hudFirstDreamWeaveDefault(drainSlice: boolean, hudFirstDefault: boolean = HUD_FIRST_DREAMWEAVE_DEFAULT): boolean {
+  return hudFirstDefault && drainSlice;
+}
+
 /** From the hold's start, the build is finished synchronously at the latest after this long, ms. */
 export const HUD_BUILD_DEADLINE_MS = 1500;
 /** A frame wait gives up on requestAnimationFrame after this long (a hidden tab), ms. */
@@ -398,6 +409,7 @@ export function createHudFirstBuild<E>(deps: Omit<HudFirstDeps<E>, 'on'>): HudFi
         search: typeof location !== 'undefined' ? location.search : '',
         dreamWeave: isDreamWeave(),
         urlOverrides: urlOverridesEnabled(),
+        dreamWeaveDefault: hudFirstDreamWeaveDefault(drainSliceOn()),
       });
       return on;
     },
