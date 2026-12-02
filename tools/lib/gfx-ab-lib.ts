@@ -84,7 +84,7 @@ Options:
                             (classic is always included; default all)
   --scenes <a,b,...>        subset of the scenes (default all): ${SCENES.map((s) => s.name).join(',')} plus any the --expect table adds
   --cost-variants <a,b,...> captures the frame-cost phase measures instead of --presets: presets, fx:<effect>, fx:none, fx:raw, fx:direct,
-                            fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe; any may add +<switch>=0|1
+                            fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:water-probe, fx:high-shed; any may add +<switch>=0|1
                             (a debug switch, e.g. high+bloomInputCap=0)
                             (classic always included), e.g. classic,low,fx:grade,fx:aniso to bisect a preset's cost
   --throttle <n>            CDP CPU throttle rate for the frame-cost phase (e.g. 4)
@@ -210,11 +210,19 @@ export function parseArgs(argv: string[], nowIso: string = new Date().toISOStrin
 export interface VariantSpec {
   preset: GfxPreset; effects: GfxEffects;
   debug: Record<string, boolean>;
+  /**
+   * Set only by a shed variant (`fx:high-shed`): the CHOSEN preset. The page chooses it with every override cleared, then sheds one
+   * step at a time until `preset` is the active one, so `chosenEffects` stay the chosen preset's (its programs compile) while `effects`
+   * are the lower active preset's. No full effect vector is applied: an override would change `chosenEffects` too.
+   */
+  chosen?: GfxPreset;
+  /** With `chosen`: the effects the chosen preset compiles (the page checks `chosenEffects` equals them, so a leftover override cannot hide). */
+  chosenEffects?: GfxEffects;
 }
 
 /** The value each known debug switch has when no variant touches it. A switch a variant sets must be listed here (it is what a reset restores). */
 export const DEBUG_DEFAULTS: Readonly<Record<string, boolean>> = Object.freeze({
-  forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false,
+  forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false,
   luminousClassicCeiling: true, bloomInputCap: true, foliageAA: true, foliageAABlend: false,
   foliageAACentered: true, foliageAAMips: true,
 });
@@ -233,6 +241,9 @@ const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
  *   fx:sky-probe-stars only sky, debug veilProbeStars on (every star fragment draws flat magenta: the stars reach the frame or not)
  *   fx:clouds-probe    only clouds, debug cloudsProbe on (every patched cloud fragment draws flat magenta: the patch reaches the frame or not)
  *   fx:skydetail-probe only skydetail, debug skydetailProbe on (every patched dome and moon-disc fragment draws flat magenta)
+ *   fx:water-probe     only water, debug waterProbe on (every patched water fragment draws flat magenta: the patch reaches the frame or not)
+ *   fx:high-shed       High chosen, then one shed: active Medium (its effects), chosen High (its programs compiled); no debug switch.
+ *                      Its row against `medium` proves a shed High frame equals Medium (no mirror is drawn while shed)
  * Any of these may carry `+<switch>=0|1` modifiers (a DEBUG_DEFAULTS key each): `high+bloomInputCap=0`.
  * Throws on anything else.
  */
@@ -261,12 +272,14 @@ export function variantSpec(c: GfxCapture | string): VariantSpec {
   if (c === 'fx:sky-probe-stars') return { preset: 'high', effects: { ...NO_EFFECTS, sky: true }, debug: { veilProbeStars: true } };
   if (c === 'fx:clouds-probe') return { preset: 'high', effects: { ...NO_EFFECTS, clouds: true }, debug: { cloudsProbe: true } };
   if (c === 'fx:skydetail-probe') return { preset: 'high', effects: { ...NO_EFFECTS, skydetail: true }, debug: { skydetailProbe: true } };
+  if (c === 'fx:water-probe') return { preset: 'high', effects: { ...NO_EFFECTS, water: true }, debug: { waterProbe: true } };
+  if (c === 'fx:high-shed') return { preset: 'medium', effects: { ...presetEffects('medium') }, debug: {}, chosen: 'high', chosenEffects: { ...presetEffects('high') } };
   if (typeof c === 'string' && c.startsWith('fx:')) {
     const e = c.slice(3) as keyof GfxEffects;
     if (!EFFECT_NAMES.includes(e)) throw new Error(`unknown capture '${c}' (effects: ${EFFECT_NAMES.join(', ')})`);
     return { preset: 'high', effects: { ...NO_EFFECTS, [e]: true }, debug: {} };
   }
-  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe or classic@end)`);
+  throw new Error(`unknown capture '${String(c)}' (a preset, fx:<effect>, fx:none, fx:raw, fx:direct, fx:lights-static, fx:shadows-opaque, fx:sky-probe, fx:sky-probe-stars, fx:clouds-probe, fx:skydetail-probe, fx:water-probe, fx:high-shed or classic@end)`);
 }
 
 /**
@@ -308,8 +321,17 @@ const applyVariant = (gfx, spec, defaults) => {
     setSwitch(name, want[name]);
     touched[name] = true;
   }
-  gfx.setPreset(spec.preset, { persist: false });
-  gfx.setEffects(spec.effects, { persist: false });
+  if (spec.chosen) {
+    // A shed variant: choose with the overrides cleared, then shed down to the wanted active preset (no effect vector: see VariantSpec.chosen).
+    gfx.setPreset(spec.chosen, { persist: false, clearOverrides: true });
+    for (let i = 0; i < 4 && gfx.get().active !== spec.preset; i++) if (!gfx.shed()) break;
+    const sh = gfx.get();
+    if (sh.chosen !== spec.chosen) throw new Error('chosen preset ' + spec.chosen + ' did not take: ' + JSON.stringify(sh));
+    for (const k of Object.keys(sh.chosenEffects)) if (!!sh.chosenEffects[k] !== !!spec.chosenEffects[k]) throw new Error('chosen effect ' + k + ' is ' + sh.chosenEffects[k]);
+  } else {
+    gfx.setPreset(spec.preset, { persist: false });
+    gfx.setEffects(spec.effects, { persist: false });
+  }
   const st = gfx.get();
   if (st.active !== spec.preset) throw new Error('preset ' + spec.preset + ' did not become active: ' + JSON.stringify(st));
   for (const k of Object.keys(spec.effects)) if (!!st.effects[k] !== spec.effects[k]) throw new Error('effect ' + k + ' is ' + st.effects[k] + ', wanted ' + spec.effects[k] + ' (preset ' + spec.preset + ')');

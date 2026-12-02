@@ -73,7 +73,7 @@ import { textureSamplerPrefs, type TexturePrefValues } from './models/TextureSam
 import { detailTexturing } from './models/DetailTexturing.js';
 import { DegradeLod } from './models/DegradeLod.js';
 import { gatherAmbientVertices, type AmbientBlockSource } from './terrain/terrainAmbience.js';
-import { TerrainRenderer } from './terrain/TerrainRenderer.js';
+import { TerrainRenderer, terrainMaterialHooks } from './terrain/TerrainRenderer.js';
 import { SceneryInstancer } from './terrain/SceneryInstancer.js';
 import { SceneryInstancePool } from './terrain/SceneryInstancePool.js';
 import { collectLiveResources } from './models/ResourceSweep.js';
@@ -144,7 +144,8 @@ import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { autoPlayAllowed, automationAllowed, isDreamWeave, setEdition } from './dreamweave/edition.js';
 import { installEnhancedGraphics } from './dreamweave/gfx/install.js';
-import { createGfxWorldEnv } from './dreamweave/gfx/env.js';
+import { createGfxWorldEnv, createReflectablesSource } from './dreamweave/gfx/env.js';
+import { recordTerrainMaterial } from './dreamweave/gfx/water/registry.js';
 import { gfxStreamerDeps } from './dreamweave/gfx/worldHooks.js';
 import { createGfxSettings } from './dreamweave/gfx/GfxSettings.js';
 import { readDetectionBlob, runFirstVisitDetection } from './dreamweave/gfx/firstVisit.js';
@@ -2504,6 +2505,9 @@ async function main() {
   const terrainManager = new TerrainManager({ loadRadius: initialLandscapeDrawDistance, landHeightTable });
   terrainManager.init(cellDb, { read: (reader: DatReader) => CellLandblock.read(reader) });
   const terrainRenderer = new TerrainRenderer(sceneManager.scene, terrainManager);
+  // DreamWeave Enhanced water: record every terrain material's water role as it is built (recording only; the
+  // patch reads the records while an Enhanced preset with water is chosen). Before buildTerrainMaterials below.
+  if (isDreamWeave()) terrainMaterialHooks.created = recordTerrainMaterial;
 
   // RELEASE.streaming-charselect-weight — streamed DATs: the terrain
   // materials and sky objects read the world pack, which loads behind
@@ -2576,6 +2580,8 @@ async function main() {
   // fallbacks) degrades through the same system as everything else.
   envCellRenderer.setDegradeLod(degradeLod);
   const pooledBuildingMeshes = new Set<THREE.Object3D>();
+  /** Bumped on every add or remove below (DreamWeave Enhanced water mirror: GfxWorldEnv.reflectables). */
+  let pooledBuildingVersion = 0;
   // CORE.17.h.g.c.b — building shells draw through their detail-pass
   // material variants (RenderDeviceD3D::DrawBuilding @ 0059f2a0 sets
   // Render::building_detail_surface around the building parts only).
@@ -2589,8 +2595,8 @@ async function main() {
   );
   const buildingsPool = new SceneryInstancePool(
     buildingInstancer, 'bldginst',
-    m => { sceneManager.add(m); pooledBuildingMeshes.add(m); outdoorCollisionDirty = true; },
-    m => { sceneManager.scene.remove(m); pooledBuildingMeshes.delete(m); outdoorCollisionDirty = true; },
+    m => { sceneManager.add(m); pooledBuildingMeshes.add(m); pooledBuildingVersion++; outdoorCollisionDirty = true; },
+    m => { sceneManager.scene.remove(m); pooledBuildingMeshes.delete(m); pooledBuildingVersion++; outdoorCollisionDirty = true; },
     { materialFor: m => detailTexturing.variantOf(m, 'building'), lod: degradeLod },
   );
   /**
@@ -22646,6 +22652,10 @@ async function main() {
     const env = createGfxWorldEnv({
       skybox, setupModels: setupModelRenderer, serverObjects: () => serverObjectManager,
       playerRoot: () => playerModel, equipment: () => playerState.equipment,
+      indoorView: () => sceneManager.indoorView, terrain: () => terrainManager,
+      reflectables: createReflectablesSource(terrainRenderer, {
+        meshes: pooledBuildingMeshes, get version() { return pooledBuildingVersion; },
+      }),
     });
     installEnhancedGraphics({ sceneManager, controller: gfx, debugBag: debugBag(), env });
     // The once-only slow prompt (armed until shown, off on Classic and on a software GPU) and the detection chat line.

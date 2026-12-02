@@ -18,9 +18,9 @@ export const GFX_SOFTWARE_REASON = 'Needs a graphics card';
 
 const EFFECT_KEYS = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;
 
-const LOW: Array<keyof GfxEffects> = ['hemi', 'grade', 'aniso', 'sky', 'foliage', 'clouds', 'skydetail'];
-const MEDIUM: Array<keyof GfxEffects> = [...LOW, 'ao', 'bloom', 'lights'];
-const HIGH: Array<keyof GfxEffects> = [...MEDIUM, 'shadows', 'smoothing'];
+const LOW: Array<keyof GfxEffects> = ['hemi', 'grade', 'aniso', 'sky', 'foliage', 'clouds', 'skydetail', 'water'];
+const MEDIUM: Array<keyof GfxEffects> = [...LOW, 'ao', 'bloom', 'lights', 'waterdetail'];
+const HIGH: Array<keyof GfxEffects> = [...MEDIUM, 'shadows', 'smoothing', 'watermirror'];
 
 /** The effects a preset turns on before any override. */
 export function presetEffects(p: GfxPreset): Readonly<GfxEffects> {

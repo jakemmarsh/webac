@@ -5,6 +5,7 @@
 import { runInNewContext } from 'node:vm';
 import { assertStaffAccount, claimAccountOrExit, closeOwnPageWithBrowser, redactSecrets, type SignalHost } from './lib/game-session.ts';
 import { EXPECT_TABLES } from './lib/gfx-ab-expect/index.ts';
+import { WATER_ROWS } from './lib/gfx-ab-expect/water.ts';
 import { browserDirFor, browserFilePaths, isWindowsPath, joinBrowserPath, planGameFileImport } from './lib/dw-game-files.ts';
 import { NO_EFFECTS } from '../packages/renderer/src/dreamweave/gfx/contract.ts';
 import {
@@ -78,13 +79,13 @@ eq('costSummary pools rounds', [cs.frames, cs.gpuTimer, cs.frameMs?.median, cs.r
 eq('busyGpuMs pools rounds; absent in older samples', [costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1], busyGpuMs: [0.5, 0.7] }, { frameMs: [16], renderCpuMs: [2], gpuMs: [1] }]).busyGpuMs?.n, costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [1] }]).busyGpuMs], [2, null]);
 eq('no GPU samples -> gpuTimer false, gpuMs null', (({ gpuTimer, gpuMs }) => [gpuTimer, gpuMs])(costSummary([{ frameMs: [16], renderCpuMs: [2], gpuMs: [] }])), [false, null]);
 
-// --- variantSpec: the preset and the FULL 12-flag vector ---
+// --- variantSpec: the preset and the FULL 15-flag vector ---
 const on = (e: object): string[] => Object.entries(e).filter(([, v]) => v === true).map(([k]) => k);
 eq('classic: preset classic, every effect off', [variantSpec('classic').preset, on(variantSpec('classic').effects)], ['classic', []]);
 eq('classic@end is classic', variantSpec('classic@end'), variantSpec('classic'));
-eq('low: its seven effects', [variantSpec('low').preset, on(variantSpec('low').effects)], ['low', ['hemi', 'grade', 'aniso', 'sky', 'foliage', 'clouds', 'skydetail']]);
-eq('medium: low plus ao, bloom, lights', on(variantSpec('medium').effects), ['hemi', 'grade', 'aniso', 'ao', 'bloom', 'lights', 'sky', 'foliage', 'clouds', 'skydetail']);
-eq('high: all twelve', on(variantSpec('high').effects).length, 12);
+eq('low: its eight effects', [variantSpec('low').preset, on(variantSpec('low').effects)], ['low', ['hemi', 'grade', 'aniso', 'sky', 'foliage', 'clouds', 'skydetail', 'water']]);
+eq('medium: low plus ao, bloom, lights, waterdetail', on(variantSpec('medium').effects), ['hemi', 'grade', 'aniso', 'ao', 'bloom', 'lights', 'sky', 'foliage', 'clouds', 'skydetail', 'water', 'waterdetail']);
+eq('high: all fifteen', on(variantSpec('high').effects).length, 15);
 eq('fx:ao: preset high, ONLY ao on', [variantSpec('fx:ao').preset, on(variantSpec('fx:ao').effects)], ['high', ['ao']]);
 eq('fx:none: preset high, nothing on', [variantSpec('fx:none').preset, on(variantSpec('fx:none').effects)], ['high', []]);
 eq('fx:raw: fx:none plus forceRawLight; no other variant sets it', [variantSpec('fx:raw').preset, on(variantSpec('fx:raw').effects), variantSpec('fx:raw').debug, ['classic', 'low', 'fx:none', 'fx:lights'].map((c) => variantSpec(c).debug)], ['high', [], { forceRawLight: true }, [{}, {}, {}, {}]]);
@@ -93,20 +94,24 @@ eq('fx:direct: high, every effect off, debug forceDirect only', [variantSpec('fx
 eq('fx:shadows-opaque: high, ONLY shadows on, debug shadowAlphaCasters off', [variantSpec('fx:shadows-opaque').preset, on(variantSpec('fx:shadows-opaque').effects), variantSpec('fx:shadows-opaque').debug], ['high', ['shadows'], { shadowAlphaCasters: false }]);
 eq('fx:pixel is gone (Phase 5 ships per-pixel lighting only: no smoothNormals switch)', (() => { try { variantSpec('fx:pixel'); return 'accepted'; } catch { return 'refused'; } })(), 'refused');
 eq('plain fx:shadows / fx:smoothing set no debug switch', [variantSpec('fx:shadows').debug, variantSpec('fx:smoothing').debug], [{}, {}]);
-eq('every debug switch any variant sets has a default (what a reset restores)', ['fx:raw', 'fx:direct', 'fx:lights-static', 'fx:shadows-opaque', 'fx:sky-probe', 'fx:sky-probe-stars', 'fx:clouds-probe', 'fx:skydetail-probe'].every((c) => Object.keys(variantSpec(c).debug).every((k) => k in DEBUG_DEFAULTS)), true);
-eq('the defaults are the un-touched values (forced switches off; weapon lights, alpha casters and both portal-glow clamps on; Veil, cloud and sky-detail probes off; cut-out edges on with the shipped blend, the centred ramp and the coverage mips)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, luminousClassicCeiling: true, bloomInputCap: true, foliageAA: true, foliageAABlend: false, foliageAACentered: true, foliageAAMips: true });
+eq('every debug switch any variant sets has a default (what a reset restores)', ['fx:raw', 'fx:direct', 'fx:lights-static', 'fx:shadows-opaque', 'fx:sky-probe', 'fx:sky-probe-stars', 'fx:clouds-probe', 'fx:skydetail-probe', 'fx:water-probe', 'fx:high-shed'].every((c) => Object.keys(variantSpec(c).debug).every((k) => k in DEBUG_DEFAULTS)), true);
+eq('the defaults are the un-touched values (forced switches off; weapon lights, alpha casters and both portal-glow clamps on; Veil, cloud, sky-detail and water probes off; cut-out edges on with the shipped blend, the centred ramp and the coverage mips)', DEBUG_DEFAULTS, { forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false, skydetailProbe: false, waterProbe: false, luminousClassicCeiling: true, bloomInputCap: true, foliageAA: true, foliageAABlend: false, foliageAACentered: true, foliageAAMips: true });
 eq('a +switch modifier keeps the base capture and moves only the named switches', [variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').preset, on(variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').effects).length, variantSpec('high+luminousClassicCeiling=0+bloomInputCap=0').debug], ['high', on(variantSpec('high').effects).length, { luminousClassicCeiling: false, bloomInputCap: false }]);
 eq('a modifier stacks on a debug variant', variantSpec('fx:raw+bloomInputCap=1').debug, { forceRawLight: true, bloomInputCap: true });
 throws('a modifier naming an unknown switch', () => variantSpec('high+sparkle=1'));
 throws('a modifier with a value other than 0 or 1', () => variantSpec('high+bloomInputCap=2'));
 throws('a modifier on an unknown capture', () => variantSpec('ultra+bloomInputCap=0'));
 eq('parseArgs --cost-variants takes the new variants', parseArgs(['--cost-variants', 'fx:direct,fx:shadows-opaque,fx:smoothing']).costVariants, ['classic', 'fx:direct', 'fx:shadows-opaque', 'fx:smoothing']);
-eq('every variant carries all 12 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:sky', 'fx:clouds', 'fx:skydetail', 'fx:lights-static', 'fx:direct', 'fx:shadows-opaque', 'fx:foliage'].map((c) => Object.keys(variantSpec(c).effects).length), [12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12]);
+eq('every variant carries all 15 flags', ['classic', 'low', 'high', 'fx:none', 'fx:smoothing', 'fx:sky', 'fx:clouds', 'fx:skydetail', 'fx:lights-static', 'fx:direct', 'fx:shadows-opaque', 'fx:foliage', 'fx:water', 'fx:waterdetail', 'fx:watermirror'].map((c) => Object.keys(variantSpec(c).effects).length), [15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15]);
 eq('fx:foliage+foliageAA=0: high, ONLY foliage on, debug foliageAA off', [variantSpec('fx:foliage+foliageAA=0').preset, on(variantSpec('fx:foliage+foliageAA=0').effects), variantSpec('fx:foliage+foliageAA=0').debug], ['high', ['foliage'], { foliageAA: false }]);
 eq('fx:clouds-probe: high, ONLY clouds on, debug cloudsProbe on', [variantSpec('fx:clouds-probe').preset, on(variantSpec('fx:clouds-probe').effects), variantSpec('fx:clouds-probe').debug], ['high', ['clouds'], { cloudsProbe: true }]);
 eq('fx:skydetail-probe: high, ONLY skydetail on, debug skydetailProbe on', [variantSpec('fx:skydetail-probe').preset, on(variantSpec('fx:skydetail-probe').effects), variantSpec('fx:skydetail-probe').debug], ['high', ['skydetail'], { skydetailProbe: true }]);
 eq('fx:sky-probe: high, ONLY sky on, debug veilProbe on', [variantSpec('fx:sky-probe').preset, on(variantSpec('fx:sky-probe').effects), variantSpec('fx:sky-probe').debug], ['high', ['sky'], { veilProbe: true }]);
 eq('fx:sky-probe-stars: high, ONLY sky on, debug veilProbeStars on', [variantSpec('fx:sky-probe-stars').preset, on(variantSpec('fx:sky-probe-stars').effects), variantSpec('fx:sky-probe-stars').debug], ['high', ['sky'], { veilProbeStars: true }]);
+eq('fx:water-probe: high, ONLY water on, debug waterProbe on', [variantSpec('fx:water-probe').preset, on(variantSpec('fx:water-probe').effects), variantSpec('fx:water-probe').debug], ['high', ['water'], { waterProbe: true }]);
+eq('fx:high-shed: active medium with exactly Medium\'s effects, chosen high with High\'s, no debug switch', [variantSpec('fx:high-shed').preset, on(variantSpec('fx:high-shed').effects), variantSpec('fx:high-shed').chosen, on(variantSpec('fx:high-shed').chosenEffects!), variantSpec('fx:high-shed').debug], ['medium', on(variantSpec('medium').effects), 'high', on(variantSpec('high').effects), {}]);
+eq('only fx:high-shed carries a chosen preset', ['classic', 'low', 'medium', 'high', 'fx:water', 'fx:water-probe', 'fx:high-shed'].filter((c) => variantSpec(c).chosen !== undefined), ['fx:high-shed']);
+eq('a +switch modifier stacks on fx:high-shed and keeps its chosen preset', [variantSpec('fx:high-shed+waterProbe=1').chosen, variantSpec('fx:high-shed+waterProbe=1').debug], ['high', { waterProbe: true }]);
 eq('fx:sky: high with only the Veil on, no debug switch', [variantSpec('fx:sky').preset, Object.entries(variantSpec('fx:sky').effects).filter(([, v]) => v).map(([k]) => k), variantSpec('fx:sky').debug], ['high', ['sky'], {}]);
 eq('a variant never aliases NO_EFFECTS', (() => { variantSpec('fx:none').effects.ao = true; return NO_EFFECTS.ao; })(), false);
 throws('fx: with an unknown effect', () => variantSpec('fx:sparkle'));
@@ -422,6 +427,64 @@ eq('no password: unchanged', redactSecrets('plain text'), 'plain text');
   if (saved === undefined) delete process.env.AC_ACCOUNT_WAIT; else process.env.AC_ACCOUNT_WAIT = saved;
   eq('claimAccountOrExit refusing for an ATTACHED browser also closes the page before exit', [code64, order.splice(0)], [64, ['page-closed', 'browser-closed', 'exit']]);
   undo2();
+}
+
+// --- the page-side shed variant (fx:high-shed): chosen High with the overrides cleared, shed to Medium, no effect vector applied ---
+{
+  const mk = (shedWorks = true) => {
+    const calls: string[] = [];
+    const order = ['classic', 'low', 'medium', 'high'];
+    const presets: Record<string, Record<string, boolean>> = { classic: { ...NO_EFFECTS }, low: { ...variantSpec('low').effects }, medium: { ...variantSpec('medium').effects }, high: { ...variantSpec('high').effects } };
+    const st = { chosen: 'classic', active: 'classic' };
+    const gfx = {
+      setPreset: (p: string, o?: { persist?: boolean; clearOverrides?: boolean }) => { calls.push(`preset:${p}:${o?.persist === false ? 'nopersist' : 'persist'}:${o?.clearOverrides ? 'clear' : 'keep'}`); st.chosen = p; st.active = p; },
+      setEffects: () => { calls.push('effects'); },
+      shed: () => { calls.push('shed'); if (!shedWorks) return false; const i = order.indexOf(st.active); if (i <= 1) return false; st.active = order[i - 1]; return true; },
+      get: () => ({ chosen: st.chosen, active: st.active, effects: presets[st.active], chosenEffects: presets[st.chosen] }),
+    };
+    const win = { __ac: { gfx, gfxDebug: undefined, sceneManager: { render: () => {} } }, __gfxabDebug: undefined };
+    return { calls, run: (js: string) => runInNewContext(js, { window: win, performance: { now: () => 1 } }) };
+  };
+  const p = mk();
+  const active = p.run(variantJs(variantSpec('fx:high-shed')));
+  eq('fx:high-shed on the page: High chosen with overrides cleared (not persisted), ONE shed, no setEffects, active Medium', [active, p.calls], ['medium', ['preset:high:nopersist:clear', 'shed']]);
+  const q = mk();
+  q.run(variantJs(variantSpec('medium')));
+  eq('a plain variant afterwards sets preset and effects as before', (q.run(variantJs(variantSpec('high'))), q.calls.slice(-2)), ['preset:high:nopersist:keep', 'effects']);
+  throwsInPage('a shed that cannot step down (the floor or a pinned page) throws instead of capturing the wrong preset', () => mk(false).run(variantJs(variantSpec('fx:high-shed'))));
+}
+{
+  // a chosenEffects mismatch (a leftover override) is loud, not a silent measurement of the wrong thing
+  const spec = { ...variantSpec('fx:high-shed'), chosenEffects: { ...variantSpec('fx:high-shed').chosenEffects!, watermirror: false } };
+  const win = { __ac: { gfx: { setPreset() {}, setEffects() {}, shed: () => true, get: () => ({ chosen: 'high', active: 'medium', effects: spec.effects, chosenEffects: variantSpec('high').effects }) }, gfxDebug: undefined }, __gfxabDebug: undefined };
+  throwsInPage('a chosen preset whose effects are not the expected ones throws', () => runInNewContext(`${APPLY_VARIANT_JS_FOR_TEST} applyVariant(window.__ac.gfx, ${JSON.stringify(spec)}, ${JSON.stringify(DEBUG_DEFAULTS)});`, { window: win }));
+}
+
+// --- the water table: scenes, rows, and what each row needs ---
+{
+  const w = EXPECT_TABLES.water;
+  const table = w[w.length - 1];
+  eq('water: the table adds exactly the three scenes, by name', table.scenes?.map((s) => s.name), ['holtburg-river-noon', 'coast-noon', 'coast-dusk']);
+  eq('water: every scene is a @teleloc with a full cell id, finite coordinates and a look', table.scenes?.every((s) => /^@teleloc 0x[0-9A-F]{8} \[-?[\d.]+ -?[\d.]+ -?[\d.]+\] -?[\d.]+ 0 0 -?[\d.]+$/.test(s.teleport) && !!s.look), true);
+  eq('water: the outdoor cell index of each teleloc is cx * 8 + cy + 1 of its own x and y', table.scenes?.map((s) => {
+    const m = /^@teleloc 0x[0-9A-F]{4}([0-9A-F]{4}) \[(-?[\d.]+) (-?[\d.]+) /.exec(s.teleport)!;
+    return parseInt(m[1], 16) === Math.floor(+m[2] / 24) * 8 + Math.floor(+m[3] / 24) + 1;
+  }), [true, true, true]);
+  eq('water: the two coast scenes share a place and differ only by the clock', [table.scenes![1].teleport === table.scenes![2].teleport, table.scenes![1].timeOfDay, table.scenes![2].timeOfDay], [true, 0.5, 0.72]);
+  const known = [...runScenes('water').map((s) => s.name)];
+  eq('water: runScenes carries the three stock scenes and the three water ones', known, ['holtburg-noon', 'holtburg-midnight', 'dungeon', 'holtburg-river-noon', 'coast-noon', 'coast-dusk']);
+  eq('water: every row names a known scene', WATER_ROWS.every((r) => known.includes(r.scene)), true);
+  const sceneNames = ['holtburg-river-noon', 'coast-noon', 'coast-dusk', 'holtburg-noon', 'dungeon'];
+  const pair = (a: string, b: string) => sceneNames.map((n) => { const r = WATER_ROWS.find((x) => x.scene === n && (x.a ?? 'classic') === a && x.b === b); return r ? [r.expect, r.minPctOver ?? null] : null; });
+  eq('water rows: classic vs fx:water (differs 1%, differs 1%, any, any, identical)', pair('classic', 'fx:water'), [['differs', 1], ['differs', 1], ['any', null], ['any', null], ['identical', null]]);
+  eq('water rows: fx:water vs fx:water-probe (differs 3%, differs 10%, any, any, identical)', pair('fx:water', 'fx:water-probe'), [['differs', 3], ['differs', 10], ['any', null], ['any', null], ['identical', null]]);
+  eq('water rows: fx:water vs fx:waterdetail (differs, differs, any, any, identical)', pair('fx:water', 'fx:waterdetail'), [['differs', null], ['differs', null], ['any', null], ['any', null], ['identical', null]]);
+  eq('water rows: fx:waterdetail vs fx:watermirror (differs, differs, any, identical, identical)', pair('fx:waterdetail', 'fx:watermirror'), [['differs', null], ['differs', null], ['any', null], ['identical', null], ['identical', null]]);
+  eq('water rows: medium vs fx:high-shed (identical, identical, any, any, identical)', pair('medium', 'fx:high-shed'), [['identical', null], ['identical', null], ['any', null], ['any', null], ['identical', null]]);
+  eq('water: 25 table rows, and every capture they name resolves', [WATER_ROWS.length, WATER_ROWS.every((r) => { variantSpec(r.a ?? 'classic'); variantSpec(r.b); return true; })], [25, true]);
+  const plan = planFor('water', ['classic', 'low', 'medium', 'high']);
+  eq('water: the plan keeps classic@end identical on every scene (base row)', plan.rows.filter((r) => r.b === 'classic@end').map((r) => [r.scene, r.expect]), [['*', 'identical']]);
+  eq('water: captureOrder over the river scene lists the probe and the shed variant between classic and classic@end', (() => { const o = captureOrder(rowsForScene(plan.rows, 'holtburg-river-noon')); return [o[0], o[o.length - 1], o.includes('fx:water-probe'), o.includes('fx:high-shed')]; })(), ['classic', 'classic@end', true, true]);
 }
 
 if (fail) { console.error(`${fail} check(s) failed`); process.exit(1); }

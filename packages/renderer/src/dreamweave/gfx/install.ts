@@ -18,6 +18,10 @@
  * Wave C: every controller state tells the registry which `{ effect }` steps compile (GfxState.chosenEffects,
  * the chosen preset plus overrides), and the programs are re-keyed only when the registry's cache key
  * actually changed. A shed changes `active`, never `chosenEffects`, so it never recompiles.
+ *
+ * Enhanced water seam: the fan-out also carries `chosenEffects` (onEffects's third argument) and emits when either set
+ * changes, so a feature with its own per-material patch (water) compiles by the chosen preset like the registry does;
+ * `runtime.shader.retailOnly` runs an extra render with the scaffold at its retail defaults.
  */
 import type * as THREE from 'three';
 import { setRetailShaderExtension, type RetailShaderExtension } from '../../models/RetailLighting.js';
@@ -34,6 +38,7 @@ import { installSky } from './sky/index.js';
 import { installClouds } from './clouds/index.js';
 import { installSkyDetail } from './skydetail/index.js';
 import { installSmooth } from './smooth/index.js';
+import { installWater } from './water/index.js';
 import { createRetailShaderRegistry, type RetailShaderRegistry } from './shaderRegistry.js';
 
 /** The parts of SceneManager install touches (structural, so tests pass a plain object). */
@@ -99,8 +104,12 @@ export interface GfxDebugTools {
 /** The switches install.ts itself registers on `gfxDebug.set`. */
 export const GFX_DEBUG_SWITCHES = ['forceDirect', 'forceRawLight', 'weaponLights', 'luminousClassicCeiling'] as const;
 
-/** The effect phases, in install order: Phase 1, Phase 2, Phase 3, Phase 4, Phase 5, cloud detail, sky detail, the Veil night sky, then the cut-out edges. */
-export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installLook, installPost, installLights, installShadows, installSmooth, installClouds, installSkyDetail, installSky, installFoliage];
+/**
+ * The effect phases, in install order: Phase 1, Phase 2, Phase 3, Phase 4, Phase 5, cloud detail, sky detail, the Veil
+ * night sky, the cut-out edges, then Enhanced water. Water is LAST so its frame hook (the High mirror) runs after every
+ * other phase has set up the frame.
+ */
+export const GFX_FEATURES: readonly GfxFeatureInstaller[] = [installLook, installPost, installLights, installShadows, installSmooth, installClouds, installSkyDetail, installSky, installFoliage, installWater];
 
 export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
   const { sceneManager: host, controller } = deps;
@@ -141,6 +150,16 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
         rekey();
         return () => { remove(); rekey(); };
       },
+      retailOnly<T>(fn: () => T): T {
+        const sc = registry.scaffold;
+        const saved = [sc.dwRawLight.value, sc.dwCeiling.value, sc.dwDirectOn.value, sc.dwLumClassic.value] as const;
+        registry.resetScaffold();
+        try {
+          return fn();
+        } finally {
+          [sc.dwRawLight.value, sc.dwCeiling.value, sc.dwDirectOn.value, sc.dwLumClassic.value] = saved;
+        }
+      },
     },
     env,
     onEffects: (fn) => fanout.subscribe(fn),
@@ -171,7 +190,7 @@ export function installEnhancedGraphics(deps: GfxInstallDeps): GfxInstallation {
       }
     }
     rekey(); // the chosen effects changed what compiles (a shed never does)
-    if (attached) fanout.emit(s.effects);
+    if (attached) fanout.emit(s.effects, s.chosenEffects);
   };
 
   const forceDirect = (on: boolean): void => { registry.debugForceDirect = on === true; rekey(); };

@@ -8,16 +8,34 @@ import type { GfxWorldEnv } from './env.js';
 import type { GfxPipeline } from './GfxPipeline.js';
 import type { RetailShaderRegistry } from './shaderRegistry.js';
 
+/** What a phase may do with the retail shader scaffold. */
+export interface GfxRuntimeShader extends Pick<RetailShaderRegistry, 'add'> {
+  /**
+   * Run `fn` with the scaffold uniforms at SCAFFOLD_DEFAULTS (the retail light line: no raw branch, retail's
+   * ceiling, no direct share), then put back exactly the values they had, also when `fn` throws. For an extra
+   * render inside a frame hook (the water mirror) that must not inherit the main camera's lighting state.
+   * Returns what `fn` returns.
+   */
+  retailOnly<T>(fn: () => T): T;
+}
+
+/** An effects listener: the effects in force, the world env, and the CHOSEN preset's effects (GfxState.chosenEffects). */
+export type GfxEffectsListener = (e: Readonly<GfxEffects>, env: GfxWorldEnv, chosen: Readonly<GfxEffects>) => void;
+
 export interface GfxRuntime {
   readonly pipeline: Pick<GfxPipeline, 'addPass' | 'addFrameHook' | 'addCompositeStage'>;
-  readonly shader: Pick<RetailShaderRegistry, 'add'>;
+  readonly shader: GfxRuntimeShader;
   readonly env: () => GfxWorldEnv;
   /**
-   * Called synchronously whenever the effects in force change: the active preset's effects while Enhanced
-   * is attached, NO_EFFECTS on the way back to Classic and on uninstall. Undo every side effect on
-   * NO_EFFECTS. A listener added during install hears the initial state. Returns the unsubscribe.
+   * Called synchronously whenever the effects in force OR the chosen effects change: `e` is the active preset's
+   * effects while Enhanced is attached and NO_EFFECTS on the way back to Classic and on uninstall; `chosen` is the
+   * chosen preset's effects (GfxState.chosenEffects; a shed leaves it as it is), NO_EFFECTS whenever `e` is.
+   * A feature that compiles by the chosen preset (water) patches by `chosen` and drives uniforms by `e`, so a shed
+   * never recompiles. Undo every side effect on NO_EFFECTS. A listener added during install hears the initial
+   * state. Listeners that ignore the third argument behave as before, except that they may now also hear a
+   * repeat of the same `e` when only `chosen` changed. Returns the unsubscribe.
    */
-  onEffects(fn: (e: Readonly<GfxEffects>, env: GfxWorldEnv) => void): () => void;
+  onEffects(fn: GfxEffectsListener): () => void;
   /**
    * A named debug switch (`__ac.gfxDebug.set(name, on)`, debug pages and gfx-ab only), so a phase exposes its
    * switches without editing install.ts. Throws on a bad or duplicate name. Returns the removal.
@@ -37,31 +55,37 @@ export function sameEffects(a: Readonly<GfxEffects>, b: Readonly<GfxEffects>): b
 }
 
 /**
- * One controller subscription fanned out to every feature: emits only when the flags actually change,
- * starting from NO_EFFECTS (so Classic at install emits nothing). Every listener runs even if one throws;
- * the first error is rethrown afterwards.
+ * One controller subscription fanned out to every feature: emits only when the flags in force or the chosen
+ * flags actually change, starting from NO_EFFECTS for both (so Classic at install emits nothing). Every
+ * listener runs even if one throws; the first error is rethrown afterwards.
  */
 export class GfxEffectsFanout {
-  private readonly listeners = new Set<(e: Readonly<GfxEffects>, env: GfxWorldEnv) => void>();
+  private readonly listeners = new Set<GfxEffectsListener>();
   private last: Readonly<GfxEffects> = NO_EFFECTS;
+  private lastChosen: Readonly<GfxEffects> = NO_EFFECTS;
 
   constructor(private readonly env: () => GfxWorldEnv) {}
 
-  /** The effects last emitted. */
+  /** The effects in force last emitted. */
   get current(): Readonly<GfxEffects> { return this.last; }
 
-  subscribe(fn: (e: Readonly<GfxEffects>, env: GfxWorldEnv) => void): () => void {
+  /** The chosen effects last emitted. */
+  get currentChosen(): Readonly<GfxEffects> { return this.lastChosen; }
+
+  subscribe(fn: GfxEffectsListener): () => void {
     this.listeners.add(fn);
     return () => { this.listeners.delete(fn); };
   }
 
-  emit(e: Readonly<GfxEffects>): void {
-    if (sameEffects(e, this.last)) return;
+  /** `chosen` defaults to `e` (the detach path emits NO_EFFECTS for both). */
+  emit(e: Readonly<GfxEffects>, chosen: Readonly<GfxEffects> = e): void {
+    if (sameEffects(e, this.last) && sameEffects(chosen, this.lastChosen)) return;
     this.last = Object.freeze({ ...e });
+    this.lastChosen = Object.freeze({ ...chosen });
     const env = this.env();
     let first: unknown = null;
     for (const fn of [...this.listeners]) {
-      try { fn(this.last, env); } catch (err) { console.error('[gfx] effects listener failed', err); first ??= err; }
+      try { fn(this.last, env, this.lastChosen); } catch (err) { console.error('[gfx] effects listener failed', err); first ??= err; }
     }
     if (first !== null) throw first;
   }

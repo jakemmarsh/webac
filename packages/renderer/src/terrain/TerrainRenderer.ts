@@ -18,6 +18,23 @@ import {
   findTerrainAlpha, findRoadAlpha,
 } from './TexMergeCodes.js';
 
+/** What a terrain material is, as terrainMaterialHooks.created reports it. */
+export interface TerrainMaterialInfo {
+  /** The terrain type the material draws (0x10-0x14 are water). */
+  terrainType: number;
+  /** 'base': a cell base material (one pool mesh per type); 'blend': a terrain-type blend overlay (never a road). */
+  role: 'base' | 'blend';
+  /** A reduced-LOD block's material (cell-unit UVs at base_tex_size / 4). */
+  coarse: boolean;
+}
+
+/**
+ * DreamWeave seam (Enhanced water): called once for every base and terrain-blend material this renderer creates,
+ * fine and coarse, right after it is built. Null (the default) does nothing, so upstream and Classic are unchanged;
+ * main.ts sets it in DreamWeave builds only. Road materials are never reported.
+ */
+export const terrainMaterialHooks: { created: ((material: THREE.Material, info: TerrainMaterialInfo) => void) | null } = { created: null };
+
 /**
  * Optional callback invoked once per loaded landblock. Returns a list of
  * Object3Ds (already added to the scene by the callback) that this renderer
@@ -252,6 +269,7 @@ export class TerrainRenderer {
           side: THREE.DoubleSide,
         }), 'landscape');
         this.terrainMaterials.set(desc.terrainType, mat);
+        terrainMaterialHooks.created?.(mat, { terrainType: desc.terrainType, role: 'base', coarse: false });
       }
     }
     this.useMultiMaterial = this.terrainMaterials.size > 0;
@@ -562,6 +580,7 @@ export class TerrainRenderer {
       }), 'landscape');
       mat.userData.sharedOverlayMaterial = true;
       this.mergedBlendMaterials.set(key, mat);
+      terrainMaterialHooks.created?.(mat, { terrainType, role: 'blend', coarse: false });
     }
     return mat;
   }
@@ -740,6 +759,7 @@ export class TerrainRenderer {
     const map = this.coarseClone(fine.map as THREE.DataTexture, 'landscape', 0, this.terrainBaseTexSize);
     mat = applyRetailLighting(new THREE.MeshLambertMaterial({ map, side: THREE.DoubleSide }), 'landscape');
     this.coarseTerrainMaterials.set(terrainType, mat);
+    terrainMaterialHooks.created?.(mat, { terrainType, role: 'base', coarse: true });
     return mat;
   }
 
@@ -768,6 +788,7 @@ export class TerrainRenderer {
       }), 'landscape');
       mat.userData.sharedOverlayMaterial = true;
       this.coarseBlendMaterials.set(key, mat);
+      terrainMaterialHooks.created?.(mat, { terrainType, role: 'blend', coarse: true });
     }
     return mat;
   }
@@ -1181,6 +1202,37 @@ export class TerrainRenderer {
   /** The cross-landblock road/blend overlay pool (tests/verification). */
   get overlayMergePool(): OverlayMergePool {
     return this.overlayPool;
+  }
+
+  private readonly lastPoolMeshes: THREE.Mesh[] = [];
+  private poolMeshesVersion = 0;
+
+  /**
+   * DreamWeave seam (Enhanced water mirror): every pool mesh in the scene, base first, then the road and blend
+   * overlays, fine and coarse. A fresh array per call.
+   */
+  poolMeshes(): THREE.Mesh[] {
+    return [...this.basePool.meshes, ...this.overlayPool.meshes];
+  }
+
+  /**
+   * Bumps whenever the set of pool meshes (poolMeshes, by identity and order) differs from the last time it was
+   * read; a geometry rebuilt in place does not count. Lazy: comparing costs one poolMeshes() walk per read.
+   */
+  get poolVersion(): number {
+    // No combined array and no closure per read: compare the two pools' lists against the last set in place.
+    const base = this.basePool.meshes, overlay = this.overlayPool.meshes;
+    const last = this.lastPoolMeshes;
+    let same = base.length + overlay.length === last.length;
+    for (let i = 0; same && i < base.length; i++) same = base[i] === last[i];
+    for (let i = 0; same && i < overlay.length; i++) same = overlay[i] === last[base.length + i];
+    if (!same) {
+      last.length = 0;
+      for (const m of base) last.push(m);
+      for (const m of overlay) last.push(m);
+      this.poolMeshesVersion++;
+    }
+    return this.poolMeshesVersion;
   }
 
   /**
