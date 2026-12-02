@@ -301,6 +301,37 @@ describe('(c) ArrivalRing.begin', () => {
     ring.arrive(0, 0, 5, 5, 0);
     expect(ring.debugReadings.ringCount).toBe(4);
   });
+
+  it('debugRingKeys: the captured ring\'s block keys (the exact collision-key check\'s ring); null before an arrival and with the switch off', () => {
+    const st = fakeStreamer();
+    let enabled = true;
+    const ring = new ArrivalRing(st, () => enabled);
+    expect(ring.debugRingKeys).toBeNull();
+    ring.arrive(B, B, NEAR_X, NEAR_Z, 1000);
+    const want = RING().map(k => { const [x, y] = k.split(',').map(Number); return (x << 8) | y; });
+    expect([...ring.debugRingKeys!].sort((a, b) => a - b)).toEqual(want.sort((a, b) => a - b));
+    expect(ring.debugRingKeys!.size).toBe(ring.debugReadings.ringCount);
+    enabled = false;
+    ring.arrive(B, B, NEAR_X, NEAR_Z, 2000);
+    expect(ring.debugRingKeys).toBeNull();
+  });
+
+  const keysAround = (bx: number, by: number) => { const r: number[] = []; for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) r.push(((bx + dx) << 8) | (by + dy)); return r.sort((a, b) => a - b); };
+
+  it('debugRingKeys after a whole-ring arrival (no hold, nothing pending): still the full 9-block ring', () => {
+    const [bx, by] = [0xf7, 0x85]; // a ring holding GROUND_INTERIOR_BLOCKS 0xF784
+    const ring = new ArrivalRing(fakeStreamer(), () => true);
+    ring.arrive(bx, by, bx * 192 + 96, by * 192 + 96, 0);
+    expect(ring.debugReadings).toMatchObject({ pendingCount: 0, holdMs: null });
+    expect([...ring.debugRingKeys!].sort((a, b) => a - b)).toEqual(keysAround(bx, by));
+  });
+
+  it('debugRingKeys after a re-begin: the NEW arrival\'s ring replaces the old one', () => {
+    const ring = new ArrivalRing(fakeStreamer(), () => true);
+    ring.arrive(B, B, NEAR_X, NEAR_Z, 1000);
+    ring.arrive(B + 10, B + 10, (B + 10) * 192 + 96, (B + 10) * 192 + 96, 2000);
+    expect([...ring.debugRingKeys!].sort((a, b) => a - b)).toEqual(keysAround(B + 10, B + 10));
+  });
 });
 
 describe('(d) the tunnel hold waits for the ring', () => {

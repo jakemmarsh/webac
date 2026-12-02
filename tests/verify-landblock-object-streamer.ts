@@ -31,7 +31,7 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three';
-import { LandblockObjectStreamer, type LandblockObjectStreamerDeps, type BlockInstancePool } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
+import { LandblockObjectStreamer, ringContentReadings, type LandblockObjectStreamerDeps, type BlockInstancePool } from '../packages/renderer/src/world/LandblockObjectStreamer.js';
 import type { LoadPolicy } from '../packages/renderer/src/world/LandblockLoadScheduler.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import type { ObjectPhysicsModel } from '../packages/renderer/src/world/ObjectCollision.js';
@@ -1020,5 +1020,59 @@ describe('DreamWeave collision-first: loadCollisionNow + the visual job', () => 
     expect(sceneShape(h)).toEqual(sceneShape(viaLoadNow()));
     h.streamer.pump(0x20, 0x30, undefined, { mandatory: () => false, eligible: (x, y) => x === 0x20 && y === 0x30, budgetMs: 1e9 });
     expect(sceneShape(h)).toEqual(sceneShape(viaLoadNow()));
+  });
+});
+
+describe('collisionKeysIn: the arrival ring\'s exact collision-key count (window.__ac.contentSize.ringCollisionKeys)', () => {
+  const key = (bx: number, by: number) => (bx << 8) | by;
+  /** A ring of two known blocks plus one loaded prefetch block outside it (loadRadius 2 builds the prefetch band). */
+  function ringHarness() {
+    const h = makeStreamer({ scenery: true, loadRadius: 2 });
+    h.streamer.streamAround(0x20, 0x30);
+    for (const [bx, by] of [[0x20, 0x30], [0x21, 0x30], [0x22, 0x30]]) h.streamer.loadNow(bx, by);
+    return h;
+  }
+
+  it('counts only the given blocks: a loaded prefetch block outside the ring adds nothing', () => {
+    const h = ringHarness();
+    const a = h.streamer.blockCollisionKeys(key(0x20, 0x30))!.length, b = h.streamer.blockCollisionKeys(key(0x21, 0x30))!.length, prefetch = h.streamer.blockCollisionKeys(key(0x22, 0x30))!.length;
+    expect(a).toBeGreaterThan(0);
+    expect(prefetch).toBeGreaterThan(0);
+    const ring = [key(0x20, 0x30), key(0x21, 0x30)];
+    expect(h.streamer.collisionKeysIn(ring)).toBe(a + b);
+    // The all-blocks census still includes the prefetch block: this is the number the exact check no longer reads.
+    expect(h.streamer.census().collisionKeys).toBe(a + b + prefetch);
+    expect(h.streamer.collisionKeysIn(ring)).toBeLessThan(h.streamer.census().collisionKeys);
+    expect(h.streamer.collisionKeysIn(new Set(ring))).toBe(a + b);
+  });
+
+  it('a ring block that is not loaded counts 0, and an empty ring counts 0', () => {
+    const h = ringHarness();
+    const a = h.streamer.blockCollisionKeys(key(0x20, 0x30))!.length;
+    expect(h.streamer.collisionKeysIn([key(0x20, 0x30), key(0x7f, 0x7f)])).toBe(a);
+    expect(h.streamer.collisionKeysIn([])).toBe(0);
+  });
+});
+
+describe('ringContentReadings: what window.__ac.contentSize publishes for the ring', () => {
+  const key = (bx: number, by: number) => (bx << 8) | by;
+  function ringHarness() {
+    const h = makeStreamer({ scenery: true, loadRadius: 2 });
+    h.streamer.streamAround(0x20, 0x30);
+    for (const [bx, by] of [[0x20, 0x30], [0x21, 0x30], [0x22, 0x30]]) h.streamer.loadNow(bx, by);
+    return h;
+  }
+
+  it('a null or empty ring gives null for both (the tools skip the rows), never 0', () => {
+    const h = ringHarness();
+    expect(ringContentReadings(null, h.streamer)).toEqual({ ringCollisionKeys: null, ringBlocksLoaded: null });
+    expect(ringContentReadings(new Set(), h.streamer)).toEqual({ ringCollisionKeys: null, ringBlocksLoaded: null });
+  });
+
+  it('a ring gives its keys (prefetch block excluded) and how many of its blocks are loaded, an unloaded ring block counted out', () => {
+    const h = ringHarness();
+    const a = h.streamer.blockCollisionKeys(key(0x20, 0x30))!.length, b = h.streamer.blockCollisionKeys(key(0x21, 0x30))!.length;
+    expect(ringContentReadings(new Set([key(0x20, 0x30), key(0x21, 0x30)]), h.streamer)).toEqual({ ringCollisionKeys: a + b, ringBlocksLoaded: 2 });
+    expect(ringContentReadings(new Set([key(0x20, 0x30), key(0x7f, 0x7f)]), h.streamer)).toEqual({ ringCollisionKeys: a, ringBlocksLoaded: 1 });
   });
 });

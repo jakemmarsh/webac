@@ -471,6 +471,11 @@ export class ArrivalRing {
     if (this.holding && this.deadline !== null && now >= this.deadline) this.flush(now);
   }
 
+  /** Debug-only: the last arrival's captured ring (block keys), or null when it was not a ring arrival (switch off, or none yet). */
+  get debugRingKeys(): ReadonlySet<number> | null {
+    return this.readings.active ? this.ring : null;
+  }
+
   /** Debug-only: what the last arrival did. */
   get debugReadings(): Readonly<ArrivalReadings> {
     return { ...this.readings, pendingCount: this.pending.size };

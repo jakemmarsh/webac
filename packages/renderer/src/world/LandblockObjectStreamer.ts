@@ -374,6 +374,20 @@ export class LandblockObjectStreamer {
     return this.blocks.get(blockKey)?.collisionKeys;
   }
 
+  /** Collision keys registered by the given blocks (block keys as keyOf; a block not loaded counts 0). The arrival ring's exact check sums its ring only (window.__ac.contentSize.ringCollisionKeys). */
+  collisionKeysIn(blockKeys: Iterable<number>): number {
+    let n = 0;
+    for (const k of blockKeys) n += this.blocks.get(k)?.collisionKeys.length ?? 0;
+    return n;
+  }
+
+  /** How many of the given blocks are loaded now (attribution for collisionKeysIn: a ring block missing at state 5 shows here). */
+  blocksLoadedIn(blockKeys: Iterable<number>): number {
+    let n = 0;
+    for (const k of blockKeys) if (this.blocks.has(k)) n++;
+    return n;
+  }
+
   /** PERF.3/PERF.5 — what the streamer holds right now (scene census / tests). */
   census(): { blocks: number; shownBlocks: number; shownModels: number; cellMeshes: number; cellMeshesBuilt: number; demandCells: number; collisionKeys: number } {
     let shownBlocks = 0, shownModels = 0, cellMeshes = 0, demandCells = 0, collisionKeys = 0;
@@ -1233,4 +1247,16 @@ export class LandblockObjectStreamer {
     this.loadedObjectBlocks.delete((((block.bx & 0xff) << 24) | ((block.by & 0xff) << 16) | 0xfffe) >>> 0);
     d.blockUnloaded?.(blockKey);
   }
+}
+
+/**
+ * The ring's readings for window.__ac.contentSize: collision keys of the ring's blocks only, and how many ring blocks are loaded.
+ * Both null with no ring (null or empty): the perf tools skip a row a side does not measure.
+ */
+export function ringContentReadings(
+  ring: ReadonlySet<number> | null,
+  streamer: Pick<LandblockObjectStreamer, 'collisionKeysIn' | 'blocksLoadedIn'>,
+): { ringCollisionKeys: number | null; ringBlocksLoaded: number | null } {
+  if (!ring || ring.size === 0) return { ringCollisionKeys: null, ringBlocksLoaded: null };
+  return { ringCollisionKeys: streamer.collisionKeysIn(ring), ringBlocksLoaded: streamer.blocksLoadedIn(ring) };
 }
