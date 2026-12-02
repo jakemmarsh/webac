@@ -216,6 +216,7 @@ export interface VariantSpec {
 export const DEBUG_DEFAULTS: Readonly<Record<string, boolean>> = Object.freeze({
   forceRawLight: false, weaponLights: true, forceDirect: false, shadowAlphaCasters: true, veilProbe: false, veilProbeStars: false, cloudsProbe: false,
   luminousClassicCeiling: true, bloomInputCap: true, foliageAA: true, foliageAABlend: false,
+  foliageAACentered: true, foliageAAMips: true,
 });
 
 const EFFECT_NAMES = Object.keys(NO_EFFECTS) as Array<keyof GfxEffects>;

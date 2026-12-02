@@ -55,7 +55,7 @@ function renderer(antialias: boolean, target: THREE.WebGLRenderTarget | null = n
 }
 
 function state(p: Partial<CutoutA2cState> = {}): CutoutA2cState {
-  return { effect: true, debugOn: true, keepRetailBlend: false, canvasMultisampled: true, ...p };
+  return { effect: true, debugOn: true, keepRetailBlend: false, centered: true, mipsOn: true, canvasMultisampled: true, ...p };
 }
 
 const saved = { ...cutoutA2cState };
@@ -423,7 +423,7 @@ describe('cut-out edges: the gfx-ab scene', () => {
     expect(HOLTBURG_NOON_SOUTHEAST.look).toEqual({ az: 135, alt: 0, hfov: 80 });
     expect(noon.look).toBeUndefined(); // the shared scene, and so every other table's capture, keeps the game's own view
     expect(FOLIAGE_TABLE.scenes).toEqual([HOLTBURG_NOON_SOUTHEAST]);
-    expect(FOLIAGE_TABLE.rows.filter((r) => r.expect === 'differs').map((r) => r.scene)).toEqual(['holtburg-noon-southeast', 'holtburg-noon-southeast']);
+    expect(FOLIAGE_TABLE.rows.filter((r) => r.expect === 'differs').map((r) => r.scene)).toEqual(['holtburg-noon-southeast', 'holtburg-noon-southeast', 'holtburg-noon-southeast']);
     expect(EXPECT_TABLES.foliage.map((t) => t.id)).toEqual(['base', 'foliage']);
     expect(resolveExpect('wavec').scenes.map((x) => x.name)).toContain('holtburg-noon-southeast');
   });

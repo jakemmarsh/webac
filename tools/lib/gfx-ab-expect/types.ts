@@ -20,7 +20,8 @@ export type GfxEffectName = keyof GfxEffects;
  * Veil's own output reaches the frame (a hidden retail dome alone changes the frame too, and fools a row against Classic).
  * `fx:sky-probe-stars` is `fx:sky` with `veilProbeStars` on: every star fragment draws flat magenta (the stars reach the frame).
  * `fx:foliage+foliageAA=0` is `fx:foliage` with the cut-out edges' switch off (it must equal Classic); `+foliageAABlend=1` keeps the
- * retail blend under alpha-to-coverage.
+ * retail blend under alpha-to-coverage; `+foliageAACentered=0` uses three's ramp (it starts at the ref) instead of the centred one;
+ * `+foliageAAMips=0` keeps the box-filtered mips instead of the coverage-preserving ones.
  * `fx:clouds-probe` is `fx:clouds` with `cloudsProbe` on: every fragment of a patched cloud layer draws flat magenta (the patch reaches the frame).
  */
 export type GfxVariant = GfxPreset | `fx:${GfxEffectName}` | 'fx:none' | 'fx:raw' | 'fx:direct' | 'fx:lights-static' | 'fx:shadows-opaque' | 'fx:sky-probe' | 'fx:sky-probe-stars' | 'fx:clouds-probe';

@@ -5,7 +5,10 @@
  * What it changes, per material, only while it is on:
  * - `alphaToCoverage = true`. three.js then compiles its alphatest chunk's ALPHA_TO_COVERAGE form
  *   (`a = smoothstep( ref, ref + fwidth( a ), a ); if ( a == 0.0 ) discard;`) and enables SAMPLE_ALPHA_TO_COVERAGE
- *   for the draw, so an edge texel covers part of the pixel's MSAA samples instead of all or none.
+ *   for the draw, so an edge texel covers part of the pixel's MSAA samples instead of all or none. With the define
+ *   DW_A2C_CENTERED (ramp.ts; debug switch `foliageAACentered`, default on) the ramp is centred on the ref instead, so
+ *   the edge stays where the hard test puts it.
+ * - Its cut-out textures take coverage-preserving mips (mipCoverage.ts; debug switch `foliageAAMips`, default on).
  * - `blendDst = ZeroFactor` (the clip list's retail blend is ONE / INVSRCALPHA). Under alpha-to-coverage the same
  *   fragment alpha picks the covered samples AND weights the blend, so ONE / INVSRCALPHA would add the background
  *   twice at an edge (covered samples keep `dst * ( 1 - a )`, uncovered ones keep all of `dst`). Inside the leaf
@@ -28,6 +31,8 @@
  */
 import * as THREE from 'three';
 import { CLIP_LIST_KEY, CULL_NONE_DEFINE } from '../../../models/RetailLighting.js';
+import { syncCutoutMips } from './mipCoverage.js';
+import { setCenteredDefine } from './ramp.js';
 
 /** userData key: the blendDst a material had before this effect set ZeroFactor (restored when it turns off). */
 export const A2C_SAVED_BLEND_DST_KEY = 'dwA2cBlendDst';
@@ -42,12 +47,18 @@ export interface CutoutA2cState {
   debugOn: boolean;
   /** Debug switch `foliageAABlend` (default off): on keeps the retail ONE / INVSRCALPHA blend under alpha-to-coverage. */
   keepRetailBlend: boolean;
+  /** Debug switch `foliageAACentered` (default on): the coverage ramp centred on the ref (ramp.ts); off = three's ramp. */
+  centered: boolean;
+  /** Debug switch `foliageAAMips` (default on): cut-out textures take coverage-preserving mips (mipCoverage.ts). */
+  mipsOn: boolean;
   /** Whether the last canvas a draw went to was multisampled (the creation-time sync assumes it). */
   canvasMultisampled: boolean;
 }
 
 /** The state at install: effect off, debug switches at their defaults, the canvas assumed multisampled. */
-export const CUTOUT_A2C_DEFAULTS: Readonly<CutoutA2cState> = Object.freeze({ effect: false, debugOn: true, keepRetailBlend: false, canvasMultisampled: true });
+export const CUTOUT_A2C_DEFAULTS: Readonly<CutoutA2cState> = Object.freeze({
+  effect: false, debugOn: true, keepRetailBlend: false, centered: true, mipsOn: true, canvasMultisampled: true,
+});
 
 export const cutoutA2cState: CutoutA2cState = { ...CUTOUT_A2C_DEFAULTS };
 
@@ -97,11 +108,11 @@ export function cutoutA2cWanted(m: THREE.Material, s: Readonly<CutoutA2cState>, 
 
 /**
  * Bring one material in line with `want`: set or clear alphaToCoverage (bumping the version when it changes, so three
- * picks the other program variant), and swap the blend's destination factor (see the header). Returns whether
- * anything changed.
+ * picks the other program variant), swap the blend's destination factor (see the header), and set the centred-ramp
+ * define while alpha-to-coverage is on and `centered` (ramp.ts). Returns whether anything changed.
  */
-export function applyCutoutA2c(m: THREE.Material, want: boolean, keepRetailBlend: boolean): boolean {
-  let changed = false;
+export function applyCutoutA2c(m: THREE.Material, want: boolean, keepRetailBlend: boolean, centered = true): boolean {
+  let changed = setCenteredDefine(m, want && centered);
   const owned = m.userData?.[A2C_OWNED_KEY] === true;
   if (want) {
     if (!m.alphaToCoverage) {
@@ -135,20 +146,28 @@ export function applyCutoutA2c(m: THREE.Material, want: boolean, keepRetailBlend
 }
 
 /**
- * The per-draw (and creation-time, `renderer` null) sync. A material this effect never touched returns at the first
- * test, on or off: not clip-tagged (or, with the effect off, any material) and carrying neither of this effect's keys.
+ * The per-draw (and creation-time, `renderer` null) sync. A material that is not clip-tagged and carries neither of
+ * this effect's keys returns at the first test. A clip-tagged one syncs its map's mips (one lookup when there is
+ * nothing to do: mipCoverage.ts), for every clip material alike, so a faded copy and its shared original never
+ * disagree about the texture they share; then, with the effect off and none of this effect's keys, it returns.
  */
 export function syncCutoutA2c(m: THREE.Material, renderer: THREE.WebGLRenderer | null, s: CutoutA2cState = cutoutA2cState): void {
   const ud = m.userData;
   const ours = ud?.[A2C_OWNED_KEY] === true || ud?.[A2C_SAVED_BLEND_DST_KEY] !== undefined;
-  if (!ours && (ud?.[CLIP_LIST_KEY] !== true || !cutoutA2cActive(s))) return;
+  const clip = ud?.[CLIP_LIST_KEY] === true;
+  if (!ours && !clip) return;
   const on = cutoutA2cActive(s);
+  if (clip) {
+    const map = (m as THREE.MeshLambertMaterial).map;
+    if (map) syncCutoutMips(map, on && s.mipsOn);
+  }
+  if (!ours && !on) return;
   let ms = s.canvasMultisampled;
   if (renderer) {
     ms = drawTargetMultisampled(renderer, s.canvasMultisampled);
     if (!renderer.getRenderTarget()) s.canvasMultisampled = ms;
   }
-  applyCutoutA2c(m, on && ms && cutoutA2cEligible(m), s.keepRetailBlend);
+  applyCutoutA2c(m, on && ms && cutoutA2cEligible(m), s.keepRetailBlend, s.centered);
 }
 
 /**
