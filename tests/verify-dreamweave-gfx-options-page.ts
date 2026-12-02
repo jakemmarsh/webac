@@ -62,6 +62,25 @@ describe('GameUI Options: tier buttons gate and no-persist config opener', () =>
     expect(hasTiers()).toBe(true);
     H.ui.toggleOptionsPanel();
   });
+  it('gate open: Full Screen, Sync and Multiple Pass Alpha sit above the tier buttons, then a gap, then the tier rows', () => {
+    gate.open = true;
+    H.ui.showOptionsConfigPage(false);
+    const panel = H.ui.optionsPanel!;
+    const tiers = panel.querySelector('[data-dw-gfx-tiers]')!;
+    const row = (k: string): Element => panel.querySelector(`[data-option-key="${k}"]`)!;
+    const before = (a: Node, b: Node): boolean => !!(a.compareDocumentPosition(b) & 4);
+    const top = ['fullScreen', 'syncWithRefreshRate', 'multiPassAlpha'].map(row);
+    for (const el of top) expect(el).toBeTruthy();
+    expect(before(top[0], top[1]) && before(top[1], top[2])).toBe(true);
+    // The display rows follow the section header, and the light gap sits between them and the tier buttons.
+    const gap = panel.querySelector('.options-gap')!;
+    expect(gap).toBeTruthy();
+    expect(before(top[2], gap) && before(gap, tiers)).toBe(true);
+    const landscape = panel.querySelector('[data-option-key="landscapeTextureDetail"]')
+      ?? [...panel.querySelectorAll('*')].find((e) => e.textContent === 'Landscape Texture Detail')!;
+    expect(before(tiers, landscape)).toBe(true);
+    H.ui.toggleOptionsPanel();
+  });
   it('showOptionsConfigPage(false) opens Config without saving the tab; the default path saves it', () => {
     H.win.localStorage.clear();
     H.ui.optionsSettings.optionsTab = 'gameplay';

@@ -30434,6 +30434,16 @@ export class GameUI {
       // (dreamweave/gfx/tierButtons.ts); the retail layout below stays for every other edition.
       if (this.gfxUiOn()) {
         this.addSectionHeader(content, configString('graphicsSection'));
+        // Display toggles the tiers never set come first (owner ruling 2026-12-02), then a light gap,
+        // then the tier buttons and the rows they cover.
+        this.addToggleRowWithApply(content, configString('fullScreen'), 'fullScreen',
+          (on) => this.applyFullScreen(on));
+        this.addToggleRow(content, configString('syncWithRefreshRate'), 'syncWithRefreshRate');
+        this.addToggleRow(content, configString('multiplePassAlpha'), 'multiPassAlpha');
+        const gfxGap = document.createElement('div');
+        gfxGap.className = 'options-gap';
+        Object.assign(gfxGap.style, { height: '8px', width: '100%', flexShrink: '0' });
+        content.appendChild(gfxGap);
         const tierWorld = this.clientRules.world;
         const tierRows = visibleTierRows(tierWorld);
         const landTierHost = this.uiHost?.landscapeDetailAvailable;
@@ -30480,15 +30490,11 @@ export class GameUI {
               this.optionsSettings.degradeDistance = q(v); this.saveOptionsSettings(); this.applyDegradePrefs(); refreshTiers();
             }, 'degradeDistance');
         }
-        this.addToggleRowWithApply(content, configString('fullScreen'), 'fullScreen',
-          (on) => this.applyFullScreen(on));
-        this.addToggleRow(content, configString('syncWithRefreshRate'), 'syncWithRefreshRate');
         this.addSliderRow(content, configString('screenBrightness'),
           this.optionsSettings.screenBrightness as number, R.screenBrightness.min, R.screenBrightness.max,
           configString('dark'), configString('bright'), (v) => {
             this.optionsSettings.screenBrightness = q(v); this.saveOptionsSettings(); this.applyScreenBrightness();
           }, 'screenBrightness');
-        this.addToggleRow(content, configString('multiplePassAlpha'), 'multiPassAlpha');
       } else {
         // ── Graphics Options ──
         this.addSectionHeader(content, configString('graphicsSection'));
