@@ -67,6 +67,11 @@ Read `NOTICE.md` for what this fork is and is not.
 
 - Vitest does not typecheck. A test fake that passes vitest can still fail `npx tsc -p tsconfig.json --noEmit`
   (a Veil fake worker hit TS2339 this way, 2026-12-02), so run the typecheck before every commit.
+- A test fake for a queue, gate or session object must carry the same callback wiring `main.ts` gives the
+  real one (for the session gate's `GatedEventQueue`: `gateFor`, `passThrough`, `beforeRelease`, `afterRelease`). A fake that leaves a hook out can
+  pass for the wrong reason: a HUD-first reset test passed with no `afterRelease` on its `GatedEventQueue`
+  while the real wiring could strand the login, and only a reviewer probe on the real queue caught it
+  (PRs #84 and #85, 2026-12-01). Prefer the real `GatedEventQueue` with a fake scheduler over a hand-rolled queue.
 
 ## Enhanced graphics (dreamweave/gfx)
 
