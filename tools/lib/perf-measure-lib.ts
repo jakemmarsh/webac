@@ -736,7 +736,9 @@ export const CONTENT_SIZE_RECORDER_JS = `(() => {
     try { const r = a && a.arrival; arrival = r && typeof r === 'object' ? { ...r } : null; } catch (e) { arrival = null; }
     let hudBuild = null;
     try { const h = a && a.hudBuild; hudBuild = h && typeof h === 'object' ? { ...h } : null; } catch (e) { hudBuild = null; }
-    window.__cs.push({ t, st, which, readStart: r0, readMs: performance.now() - r0, size, warmPhase, arrival, hudBuild });
+    let drain = null;
+    try { const d = a && a.drain; drain = d && typeof d === 'object' ? { ...d } : null; } catch (e) { drain = null; }
+    window.__cs.push({ t, st, which, readStart: r0, readMs: performance.now() - r0, size, warmPhase, arrival, hudBuild, drain });
   };
   requestAnimationFrame(function tick(t) {
     const a = window.__ac; const ui = a && a.gameUI; const st = ui ? ui.portalSpaceState : null;
@@ -751,7 +753,7 @@ export const CONTENT_SIZE_RECORDER_JS = `(() => {
 })()`;
 
 export type ContentSize = Record<string, number | null>;
-export interface ContentSizeSample { t: number; st: number; which?: string; readStart?: number; readMs?: number; size: ContentSize | null; /** RendererWarmup.phaseName when sampled (state5-first / settled samples; absent on older files). */ warmPhase?: string | null; /** window.__ac.arrival (ArrivalRing readings) when sampled; null on a build without it. */ arrival?: Record<string, unknown> | null; /** window.__ac.hudBuild (the HUD build's readings) when sampled; null on a build without it. */ hudBuild?: Record<string, unknown> | null }
+export interface ContentSizeSample { t: number; st: number; which?: string; readStart?: number; readMs?: number; size: ContentSize | null; /** RendererWarmup.phaseName when sampled (state5-first / settled samples; absent on older files). */ warmPhase?: string | null; /** window.__ac.arrival (ArrivalRing readings) when sampled; null on a build without it. */ arrival?: Record<string, unknown> | null; /** window.__ac.hudBuild (the HUD build's readings) when sampled; null on a build without it. */ hudBuild?: Record<string, unknown> | null; /** window.__ac.drain (the gate-drain readings) when sampled; null on a build without it. */ drain?: Record<string, unknown> | null }
 
 /** The warm-up timeline record (packages/renderer/src/scene/WarmupTimeline.ts TimelineRecord), as the tools read it. */
 export interface WarmTimelineRecord {
@@ -897,7 +899,7 @@ const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : n
 /** Content rows only the arrival gate reads: what is SHOWN at state 5's first frame, and everything at the settled sample. `prefix` is '' or '<stop>.'. */
 function arrivalContentRows(prefix: string, at5: ContentSize | null, settled: ContentSize | null): RunMeasures {
   const out: RunMeasures = {};
-  for (const k of ['shownBlocks', 'shownModels', 'serverObjects']) out[`content.${prefix}${k}@state5`] = num(at5?.[k]);
+  for (const k of ['shownBlocks', 'shownModels', 'serverObjects', 'terrainMeshes', 'collisionKeys']) out[`content.${prefix}${k}@state5`] = num(at5?.[k]);
   for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced', 'shownBlocks', 'shownModels']) out[`content.${prefix}${k}@settled`] = num(settled?.[k]);
   return out;
 }
@@ -907,8 +909,10 @@ function arrivalContentRows(prefix: string, at5: ContentSize | null, settled: Co
  * ArrivalReadings, window.__ac.arrival). Booleans become 1 / 0; null on a build, and on a result file, that has none.
  * holdMs counts from the arrival call; continueDelayMs is the arrival to CONTINUE's start (state 4), so the hold's
  * share of CONTINUE is holdMs - continueDelayMs.
+ * collisionFirst, visualJobs (collision-first), terrainDeferred, terrainSlices, terrainFlushFired (deferred terrain) and firstPumpSkipped
+ * (no budgeted pump in the arrival frame) are published by later release-frame PRs; a build without them gives null, never 0.
  */
-export const ARRIVAL_FIELDS = ['active', 'ringCount', 'syncCount', 'pendingCount', 'flushFired', 'flushCount', 'holdMs', 'continueDelayMs'] as const;
+export const ARRIVAL_FIELDS = ['active', 'ringCount', 'syncCount', 'pendingCount', 'flushFired', 'flushCount', 'holdMs', 'continueDelayMs', 'collisionFirst', 'visualJobs', 'terrainDeferred', 'terrainSlices', 'terrainFlushFired', 'firstPumpSkipped'] as const;
 
 /**
  * state3Ms, tunnelTotalMs, warm.activeAtState5 (1 when the warm-up's phase was not 'idle' at state 5's first frame), arrival.*.
@@ -939,6 +943,27 @@ function hudMeasures(hud: unknown): RunMeasures {
   }
   // 1 when the build had ended by the snapshot (endedAt a finite number), 0 when hudBuild is present but endedAt is not (still running), null when hudBuild is absent.
   out['hud.endedBeforeState5'] = hud && typeof hud === 'object' ? (Number.isFinite(h.endedAt) ? 1 : 0) : null;
+  return out;
+}
+
+/**
+ * The `drain.*` measures: window.__ac.drain (the gate drain after a release; shape { mode, events, slices, maxSliceMs, totalMs, deadlineFired, startedAt, endedAt })
+ * as read at state 5's first frame. Same rules as hud.*: booleans become 1 / 0, every row is null when the build or the file has none.
+ * mode is mapped through HUD_MODE's table: off = 0, sliced = 2; 1 (unsliced) is unused for the drain. Unknown names give null.
+ * events 0 with endedAt set is an empty backlog (a release with nothing queued gives events 0, slices 0, startedAt and endedAt both the release time),
+ * so drain.endedBeforeState5 reads 1 there: read it together with drain.events. startedAt null means no release has happened. Zeros are real
+ * readings, not missing ones; only an absent or non-object drain gives null.
+ */
+export const DRAIN_FIELDS = ['mode', 'events', 'slices', 'maxSliceMs', 'totalMs', 'deadlineFired'] as const;
+/** drain.endedBeforeState5 is derived from endedAt (as hud.endedBeforeState5 is) and is not in DRAIN_FIELDS. */
+function drainMeasures(drain: unknown): RunMeasures {
+  const out: RunMeasures = {};
+  const d = (drain && typeof drain === 'object' && !Array.isArray(drain) ? drain : {}) as Record<string, unknown>;
+  for (const k of DRAIN_FIELDS) {
+    const v = d[k];
+    out[`drain.${k}`] = k === 'mode' ? (typeof v === 'string' && Object.hasOwn(HUD_MODE, v) ? HUD_MODE[v as keyof typeof HUD_MODE] : null) : typeof v === 'boolean' ? (v ? 1 : 0) : num(v);
+  }
+  out['drain.endedBeforeState5'] = drain && typeof drain === 'object' && !Array.isArray(drain) ? (Number.isFinite(d.endedAt) ? 1 : 0) : null;
   return out;
 }
 
@@ -986,10 +1011,10 @@ function hudPanelMeasures(presence: unknown): RunMeasures {
 /** Measures from a login-hitch JSON (tools/perf-login-hitch.ts). */
 export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
   const out: RunMeasures = {};
-  const cs = j.contentSize as { atState4?: { size?: ContentSize | null } | null; atState0?: { size?: ContentSize | null } | null; atState5?: { size?: ContentSize | null; warmPhase?: string | null; arrival?: unknown; hudBuild?: unknown } | null; settled?: { size?: ContentSize | null } | null } | null | undefined;
+  const cs = j.contentSize as { atState4?: { size?: ContentSize | null } | null; atState0?: { size?: ContentSize | null } | null; atState5?: { size?: ContentSize | null; warmPhase?: string | null; arrival?: unknown; hudBuild?: unknown; drain?: unknown } | null; settled?: { size?: ContentSize | null } | null } | null | undefined;
   const at0 = cs?.atState0?.size ?? null, at4 = cs?.atState4?.size ?? null;
   for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced']) out[`content.${k}@state0`] = num(at0?.[k]);
-  for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced']) out[`content.${k}@state4`] = num(at4?.[k]);
+  for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced', 'collisionKeys']) out[`content.${k}@state4`] = num(at4?.[k]);
   Object.assign(out, arrivalContentRows('', cs?.atState5?.size ?? null, cs?.settled?.size ?? null));
   const ws = (j.warmTimelineSummary ?? null) as WarmTimelineSummary | null;
   const scene = ws?.firstWarmStart?.scene;
@@ -1001,6 +1026,7 @@ export function loginHitchMeasures(j: Record<string, unknown>): RunMeasures {
   out.state4Ms = firstStateDurationMs(seq, 4);
   Object.assign(out, arrivalTunnelMeasures('', firstStateDurationMs(seq, 3), out.state4Ms, cs?.atState5 ? (cs.atState5.warmPhase ?? null) : null, j.arrival ?? cs?.atState5?.arrival));
   Object.assign(out, hudMeasures(j.hudBuild ?? cs?.atState5?.hudBuild));
+  Object.assign(out, drainMeasures(j.drain ?? cs?.atState5?.drain));
   Object.assign(out, hudPrewarmMeasures(j.hudPrewarm));
   Object.assign(out, hudPanelMeasures(j.hudPresence));
   out.worstLoafMs = num(j.worstLoafMs);
@@ -1056,7 +1082,7 @@ export function hitchArriveMeasures(j: Record<string, unknown>): RunMeasures {
     const n = seen.get(a.stop) ?? 0; seen.set(a.stop, n + 1);
     const key = n ? `${a.stop}#${n + 1}` : a.stop;
     const at4 = a.contentSize?.atState4?.size ?? null;
-    for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced']) out[`content.${key}.${k}@state4`] = num(at4?.[k]);
+    for (const k of ['serverObjects', 'sceneObjects', 'landblockModelsPlaced', 'collisionKeys']) out[`content.${key}.${k}@state4`] = num(at4?.[k]);
     const at0 = a.contentSize?.atState0?.size ?? null;
     const src = at0 ? 'state0' : 'after';
     const size = at0 ?? a.contentSize?.after ?? null;
@@ -1096,8 +1122,24 @@ export function median(xs: number[]): number | null {
 
 export type MeasureKind = 'content' | 'outcome' | 'cost';
 /** Rows that are states or counts of things present, not durations or costs: reported in the outcomes section (never gated, never read as a time). */
-const OUTCOME_ROW = /^(?:hudPrewarm\.state|hud\.panels(?:Present|Missing))$/;
-export const measureKind = (k: string): MeasureKind => (k.startsWith('content.') ? 'content' : k.startsWith('outcome.') || OUTCOME_ROW.test(k) ? 'outcome' : 'cost');
+const OUTCOME_ROW = /^(?:hudPrewarm\.state|hud\.panels(?:Present|Missing)|drain\.(?:mode|deadlineFired|endedBeforeState5)|(?:.+\.)?arrival\.(?:collisionFirst|terrainDeferred|terrainFlushFired|firstPumpSkipped))$/;
+/**
+ * The exact rows: `content.[<stop>.]collisionKeys@state5` and `content.[<stop>.]terrainMeshes@state5`. Both are read at state 5's first frame: the ring hold keeps
+ * the tunnel until every ring block is shown, so the ring is complete there. collisionKeys@state4 is sampled at state 4's first frame while ring blocks may
+ * still be pumping, so it is timing noise within one arm: it stays a plain outcome row (NOT_GATED_ROW), never checked.
+ * They are named content.* (what was in
+ * the world) but are NOT part of the 10% content gate under any gate: a 10% band accepts a 760 vs 800 collision-key shortfall, which is
+ * exactly the regression collision-first must not cause. They are reported as outcomes and checked for exact equality instead
+ * (CompareResult.exactMismatch; perf-compare exits EXACT_MISMATCH_EXIT). collisionKeys is a COUNT, so equal counts do not prove identical
+ * key sets: the P4 golden test (key list equal to origin/main's loadNow) is the real proof, this row only catches a count that moved.
+ */
+export const EXACT_ROW = /^content\.(?:.+\.)?(?:collisionKeys|terrainMeshes)@state5$/;
+/** content.collisionKeys@state4: reported, never gated and never exact-checked (see EXACT_ROW). */
+const NOT_GATED_ROW = /^content\.(?:.+\.)?collisionKeys@state4$/;
+/** perf-compare's exit code when the files are comparable but an exact row differs (3 is "not comparable"; if both, 3 wins and the exact block is still printed). */
+export const EXACT_MISMATCH_EXIT = 4;
+/** content: the 10% gate; outcome: reported, never gated (state-like rows, counts of things present, the exact rows); cost: everything else. */
+export const measureKind = (k: string): MeasureKind => (EXACT_ROW.test(k) || NOT_GATED_ROW.test(k) ? 'outcome' : k.startsWith('content.') ? 'content' : k.startsWith('outcome.') || OUTCOME_ROW.test(k) ? 'outcome' : 'cost');
 
 /** `default`: the state-4 rows gate (unchanged). `arrival`: the state-5 shown rows and the settled rows gate; every other content row is reported as an outcome. */
 export type CompareGate = 'default' | 'arrival';
@@ -1117,7 +1159,7 @@ export interface CompareRow {
   /** Content rows: the side whose build does not measure it at all (absent from every one of its runs): excluded from the gate. */
   excludedBy?: string;
 }
-export interface CompareResult { comparable: boolean; reason: string | null; warnings: string[]; excluded: string[]; problemRows: string[]; rows: CompareRow[] }
+export interface CompareResult { comparable: boolean; reason: string | null; warnings: string[]; excluded: string[]; problemRows: string[]; /** Each EXACT_ROW with more than one distinct value over all runs of both sides, or missing in some run (a row measured by neither side, or by only one whole side, is skipped). Independent of `comparable`. */ exactMismatch: string[]; rows: CompareRow[] }
 
 /** Worst visible long frame (world on screen before and after, as coverSplit's `visible`) that overlaps no content-size read; 0 if none. */
 export function worstVisibleExcludingReads(rows: Array<{ dur: number; shows: { before: ShownPlane; after: ShownPlane }; contentRead?: boolean }>): number {
@@ -1223,7 +1265,15 @@ export function compareRuns(a: RunMeasures[], b: RunMeasures[], contentTolerance
   else if (problems.length) reason = `content differs, not comparable (${problems.join('; ')})`;
   const warnings: string[] = [];
   if (a.length !== b.length) warnings.push(`unequal run counts: n=${a.length} vs n=${b.length}`);
-  return { comparable: reason === null, reason, warnings, excluded, problemRows, rows };
+  const exactMismatch: string[] = [];
+  for (const r of rows) {
+    if (!EXACT_ROW.test(r.measure)) continue;
+    if (r.aValues.length === 0 || r.bValues.length === 0) continue; // not measured by a whole side (an older build) or by neither: excluded, not a mismatch
+    const distinct = new Set([...r.aValues, ...r.bValues]);
+    const missing = r.aValues.length < a.length || r.bValues.length < b.length;
+    if (distinct.size > 1 || missing) exactMismatch.push(`${r.measure}: ${names[0]} [${r.aValues.join(' ')}] ${names[1]} [${r.bValues.join(' ')}]${missing ? ` (measured in ${r.aValues.length}/${a.length} vs ${r.bValues.length}/${b.length} runs)` : ''}`);
+  }
+  return { comparable: reason === null, reason, warnings, excluded, problemRows, exactMismatch, rows };
 }
 
 /** A minimal glob for one path: `*` and `?` in the LAST path segment only (directory parts are literal). Sorted matches. */
@@ -1482,5 +1532,5 @@ export function parkMismatch(expected: number | undefined, settled: unknown): Ru
   return got === expected ? null : { reason: `--expect-models ${expected}: landblockModelsPlaced@settled was ${got}, so the character was not parked where the run expects (re-park with @exitinstance, then the teleloc, before every cycle)` };
 }
 
-/** The exit code perf-login-hitch and hitch-probe use for a run marked invalid (its JSON is still written). */
+/** The exit code perf-login-hitch and hitch-probe use for a run marked invalid (its JSON is still written). perf-compare is a different tool and uses exit 4 for an exact mismatch (EXACT_MISMATCH_EXIT). */
 export const INVALID_RUN_EXIT: number = 4;

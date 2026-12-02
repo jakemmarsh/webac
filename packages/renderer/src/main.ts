@@ -22545,6 +22545,7 @@ async function main() {
         shownBlocks: lbCensus.shownBlocks, shownModels: lbCensus.shownModels,
         sceneChildren: sceneManager.scene.children.length, sceneObjects,
         serverObjects: serverObjectManager?.objectCount ?? null, landblockModelsPlaced: landblockObjects.totalModelsPlaced,
+        collisionKeys: lbCensus.collisionKeys, terrainMeshes: terrainRenderer.meshCount,
         textures: info?.memory.textures ?? null, geometries: info?.memory.geometries ?? null, programs: info?.programs?.length ?? null,
       };
     },

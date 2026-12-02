@@ -3,12 +3,12 @@
  * Usage: npx tsx tools/perf-measure-lib.selftest.ts   (exit 1 on a failed check)
  */
 import { RECORD_LAG_MS, arrivalWindows, loginCoverWindows, arrivalWorstMs, chatBurstProduced, coverSplit, shownPlane, coveredCadence, isTunnelVisible, isWorldCovered, keepConsistentSamples, longFrameStates, stateRecordOf, localTargetError, normalizeTunnelFrames, perFrameDeltas, analysisBasis, basisMismatch, chooseProfileClock, mapProfileSamples, phaseAt, profileTimeToPage, tagLongFrame, tunnelCadence, tunnelSpans, stateDurations, phaseWindow, numericStats, warmupDelta, compileTraceInWindow, throttleUsageError, type StateRecord, timelineInWindow, timelineDropped, contentSizeInWindow, overlapsContentRead, firstStateStart, warmTimelineSummary, compareRuns, loginHitchMeasures, measureKind, hitchArriveMeasures, resultMeasures, parseSides, median, tagError, tagArg, expandGlob, worstVisibleExcludingReads, loginHitchInitScript, HITCH_PROBE_PAGE_SCRIPTS, joinScripts, firstStateDurationMs, firstDrawInWindow, state4RowFor, state0OnlyNote, fileTag, mixedTags, restoreLocArg, sessionEventKind, classifySession, invalidReasonOf, INVALID_RUN_EXIT, measureWindowOf, teleportWaitState, firstFatalSince, pageTimeOf, state3Windows, HUD_PANEL_IDS, HUD_PRESENCE_JS, hudPanels, expectModelsArg, parkMismatch, type SessionEvent, type WarmTimelineRecord } from './lib/perf-measure-lib.ts';
-import { SETTLED_OFFSET_MS, CONTENT_SIZE_RECORDER_JS, ARRIVAL_GATE_ROW, type CompareGate, type ContentSizeSample, afterStartGame, absFloorOf } from './lib/perf-measure-lib.ts';
+import { SETTLED_OFFSET_MS, CONTENT_SIZE_RECORDER_JS, ARRIVAL_GATE_ROW, EXACT_MISMATCH_EXIT, type CompareGate, type ContentSizeSample, afterStartGame, absFloorOf } from './lib/perf-measure-lib.ts';
 import { gameUrl, paramArgs } from './lib/game-session.ts';
 import { accountOf as accountOfUrl } from './lib/account-lock.ts';
 import { spawnSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { firstRunStep, newStallState, planGameFileImport, stallCheck } from './lib/dw-game-files.ts';
@@ -653,7 +653,7 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
       for (const [name, a, b] of [['one side has none', [withR], [{ ...without, 'arrival.holdMs': null, 'arrival.flushFired': null, 'arrival.syncCount': null }]], ['readings differ widely', [withR], [far]], ['one side lacks the keys entirely', [withR], [without]]] as const) {
         const c = gate([...a], [...b], g);
         const rows = c.rows.filter((r) => /(^|\.)arrival\./.test(r.measure));
-        eq(`arrival.* rows stay ungated (${g} gate, ${name}): comparable, every row kind cost`, [c.comparable, rows.length > 0, rows.every((r) => r.kind === 'cost')], [true, true, true]);
+        eq(`arrival.* rows stay ungated (${g} gate, ${name}): comparable, every row kind cost (the state-like release-frame flags: outcome)`, [c.comparable, rows.length > 0, rows.every((r) => r.kind === (/arrival\.(?:collisionFirst|terrainDeferred|terrainFlushFired|firstPumpSkipped)$/.test(r.measure) ? 'outcome' : 'cost'))], [true, true, true]);
       }
     }
   }
@@ -911,5 +911,108 @@ eq('INVALID_RUN_EXIT is distinct from the usage error (2) and a crash (1)', [INV
   eq('parkMismatch: expected 0 matches 0 and rejects 1', [parkMismatch(0, 0), parkMismatch(0, 1) === null], [null, false]);
   eq('parkMismatch: a missing or malformed settled reading is invalid (never passes on nothing)', [null, undefined, 'x', NaN, Infinity, {}].map((v) => parkMismatch(700, v)?.reason.includes('not measured') === true), [true, true, true, true, true, true]);
   eq('parkMismatch: the reason names the re-park procedure', parkMismatch(700, 5)?.reason.includes('@exitinstance'), true);
+}
+// --- release-frame split P1 (tool rows): drain.*, the new arrival.* fields, content.collisionKeys@state4, content.terrainMeshes@state5 ---
+{
+  const sz = (o: Record<string, number | null>) => ({ size: o });
+  const cs = (o: { at4?: Record<string, number | null>; at5?: Record<string, number | null>; drain?: unknown; arrival?: unknown } = {}) => ({
+    atState4: sz({ serverObjects: 5, sceneObjects: 50, landblockModelsPlaced: 600, ...(o.at4 ?? {}) }),
+    atState0: sz({ serverObjects: 100 }),
+    atState5: { ...sz({ shownBlocks: 9, shownModels: 300, serverObjects: 5, ...(o.at5 ?? {}) }), warmPhase: 'idle', ...(o.drain !== undefined ? { drain: o.drain } : {}), ...(o.arrival !== undefined ? { arrival: o.arrival } : {}) },
+    settled: sz({ serverObjects: 120, sceneObjects: 3100, landblockModelsPlaced: 700, shownBlocks: 9, shownModels: 300 }),
+  });
+  const file = (o: Parameters<typeof cs>[0] = {}, top: Record<string, unknown> = {}) => ({ tool: 'tools/perf-login-hitch.ts', stateSequence: [{ t: 0, st: 4 }, { t: 1000, st: 5 }, { t: 2000, st: 0 }], contentSize: cs(o), ...top });
+  const dr = { mode: 'sliced', events: 38, slices: 6, maxSliceMs: 44.5, totalMs: 310, deadlineFired: false, startedAt: 2000, endedAt: 2310 };
+  const dkeys = ['drain.mode', 'drain.events', 'drain.slices', 'drain.maxSliceMs', 'drain.totalMs', 'drain.deadlineFired', 'drain.endedBeforeState5'];
+  const d = loginHitchMeasures(file({}, { drain: dr }));
+  // drain.*
+  eq('drain.*: present values are read (mode sliced = 2, deadlineFired false = 0, endedAt a number = 1)', dkeys.map((k) => d[k]), [2, 38, 6, 44.5, 310, 0, 1]);
+  eq('drain.*: absent -> every row null, never 0', dkeys.map((k) => loginHitchMeasures(file())[k]), dkeys.map(() => null));
+  eq('drain.*: malformed (string / array / number drain) -> every row null', ['x', [], 7].map((v) => dkeys.map((k) => loginHitchMeasures(file({}, { drain: v }))[k]).every((x) => x === null)), [true, true, true]);
+  eq('drain.*: malformed fields are null and the rest still read (unknown or Object.prototype mode, string events, NaN as null, 1 for a boolean)', [loginHitchMeasures(file({}, { drain: { ...dr, mode: 'weird' } }))['drain.mode'], loginHitchMeasures(file({}, { drain: { ...dr, mode: 'toString' } }))['drain.mode'], loginHitchMeasures(file({}, { drain: { ...dr, events: '38' } }))['drain.events'], loginHitchMeasures(file({}, { drain: { ...dr, totalMs: null } }))['drain.totalMs'], loginHitchMeasures(file({}, { drain: { ...dr, mode: 'weird' } }))['drain.slices']], [null, null, null, null, 6]);
+  eq('drain.*: an empty backlog (events 0, slices 0, startedAt = endedAt) reads events 0 and endedBeforeState5 1, not null', [loginHitchMeasures(file({}, { drain: { mode: 'sliced', events: 0, slices: 0, maxSliceMs: 0, totalMs: 0, deadlineFired: false, startedAt: 2000, endedAt: 2000 } }))].map((m) => [m['drain.events'], m['drain.slices'], m['drain.endedBeforeState5']])[0], [0, 0, 1]);
+  eq('drain.deadlineFired true -> 1', loginHitchMeasures(file({}, { drain: { ...dr, deadlineFired: true } }))['drain.deadlineFired'], 1);
+  eq('drain.endedBeforeState5: endedAt null -> 0, endedAt missing -> 0, endedAt non-finite -> 0, drain absent -> null', [loginHitchMeasures(file({}, { drain: { ...dr, endedAt: null } }))['drain.endedBeforeState5'], loginHitchMeasures(file({}, { drain: { mode: 'off' } }))['drain.endedBeforeState5'], loginHitchMeasures(file({}, { drain: { ...dr, endedAt: 'x' } }))['drain.endedBeforeState5'], loginHitchMeasures(file())['drain.endedBeforeState5']], [0, 0, 0, null]);
+  eq('drain.*: a top-level drain wins over the state-5 sample copy; with none, the sample copy is used', [loginHitchMeasures(file({ drain: { ...dr, events: 7 } }, { drain: { ...dr, events: 12 } }))['drain.events'], loginHitchMeasures(file({ drain: { ...dr, events: 7 } }))['drain.events']], [12, 7]);
+  eq('drain.* measureKind: mode, deadlineFired, endedBeforeState5 are outcome rows (state-like); events, slices, maxSliceMs, totalMs are costs', dkeys.map((k) => measureKind(k)), ['outcome', 'cost', 'cost', 'cost', 'cost', 'outcome', 'outcome']);
+  // The page-side recorder copies window.__ac.drain into the state-5 sample.
+  const rec = (def: PropertyDescriptor | null) => {
+    const st = stubWindow();
+    let state: number | null = null;
+    const ac: Record<string, unknown> = { gameUI: { get portalSpaceState() { return state; }, portalSpaceCovering: true, worldHiddenByPortalSpace: true }, get contentSize() { return { serverObjects: 7, shownBlocks: 9, shownModels: 120 }; }, rendererWarmup: { phaseName: 'compiling' } };
+    if (def) Object.defineProperty(ac, 'drain', def);
+    st.win.__ac = ac;
+    runInNewContext(CONTENT_SIZE_RECORDER_JS, st.ctx);
+    const frame = (t: number, s: number | null) => { state = s; for (const f of st.raf.splice(0)) f(t); };
+    try { frame(0, null); frame(16, 4); frame(32, 5); } catch { return undefined; }
+    return (st.win.__cs as Array<{ which: string; size: Record<string, number> | null; drain: unknown }>).find((x) => x.which === 'state5-first');
+  };
+  const liveDrain = { ...dr };
+  const ok = rec({ value: liveDrain, enumerable: true });
+  liveDrain.events = 99;
+  eq('recorder: drain is copied at state 5 (not held by reference), size still present', [(ok?.drain as { events: number } | null | undefined)?.events, ok?.size?.shownBlocks], [38, 9]);
+  eq('recorder: no drain / a throwing getter / a non-object / null -> null, size still present', [rec(null), rec({ get() { throw new Error('boom'); }, enumerable: true }), rec({ value: 'x', enumerable: true }), rec({ value: null, enumerable: true })].map((x) => [x?.drain, x?.size?.shownBlocks]), [[null, 9], [null, 9], [null, 9], [null, 9]]);
+  // arrival.* new fields
+  const akeys = ['collisionFirst', 'visualJobs', 'terrainDeferred', 'terrainSlices', 'terrainFlushFired', 'firstPumpSkipped'].map((k) => `arrival.${k}`);
+  const ar = { active: true, ringCount: 9, collisionFirst: true, visualJobs: 14, terrainDeferred: true, terrainSlices: 5, terrainFlushFired: false, firstPumpSkipped: true };
+  eq('arrival.*: the six new fields are read (booleans 1 / 0, counts as numbers)', akeys.map((k) => loginHitchMeasures(file({ arrival: ar }))[k]), [1, 14, 1, 5, 0, 1]);
+  eq('arrival.*: absent -> every new row null, never 0', akeys.map((k) => loginHitchMeasures(file())[k]), akeys.map(() => null));
+  eq('arrival.*: an arrival from a build before these fields gives null for them and still reads the old ones', [akeys.map((k) => loginHitchMeasures(file({ arrival: { active: true, ringCount: 9 } }))[k]), loginHitchMeasures(file({ arrival: { active: true, ringCount: 9 } }))['arrival.ringCount']], [akeys.map(() => null), 9]);
+  eq('arrival.*: malformed fields (strings, null, objects) -> null; the others still read', [loginHitchMeasures(file({ arrival: { ...ar, visualJobs: '14', terrainSlices: null, collisionFirst: 'yes', terrainDeferred: {} } }))].map((m) => [m['arrival.visualJobs'], m['arrival.terrainSlices'], m['arrival.collisionFirst'], m['arrival.terrainDeferred'], m['arrival.firstPumpSkipped']])[0], [null, null, null, null, 1]);
+  eq('arrival.*: a non-object arrival (string, array) -> every new row null', ['x', []].map((v) => akeys.every((k) => loginHitchMeasures(file({ arrival: v }))[k] === null)), [true, true]);
+  eq('arrival.* measureKind: the four flags are outcome rows (also per stop); the counts stay costs', [...akeys, 'arwic.arrival.collisionFirst', 'arwic.arrival.visualJobs'].map((k) => measureKind(k)), ['outcome', 'cost', 'outcome', 'cost', 'outcome', 'outcome', 'outcome', 'cost']);
+  const hm = hitchArriveMeasures({ arrive: [{ stop: 'arwic', stateDurationsMs: { '4': 900 }, contentSize: { atState4: null, atState0: null, atState5: { size: { shownBlocks: 9 }, warmPhase: 'idle', arrival: ar }, settled: null } }] });
+  eq('hitchArriveMeasures: per-stop arrival.* carries the new fields', [hm['arwic.arrival.collisionFirst'], hm['arwic.arrival.visualJobs'], hm['arwic.arrival.firstPumpSkipped']], [1, 14, 1]);
+  // content rows
+  eq('content.collisionKeys@state4, collisionKeys@state5 and terrainMeshes@state5 are read', [loginHitchMeasures(file({ at4: { collisionKeys: 700 }, at5: { collisionKeys: 812, terrainMeshes: 49 } }))].map((m) => [m['content.collisionKeys@state4'], m['content.collisionKeys@state5'], m['content.terrainMeshes@state5']])[0], [700, 812, 49]);
+  eq('content.*: absent (an older build) -> null, never 0', [loginHitchMeasures(file())].map((m) => [m['content.collisionKeys@state4'], m['content.collisionKeys@state5'], m['content.terrainMeshes@state5']])[0], [null, null, null]);
+  eq('content.*: malformed (string, NaN as null) -> null', [loginHitchMeasures(file({ at4: { collisionKeys: '812' as unknown as number }, at5: { collisionKeys: '812' as unknown as number, terrainMeshes: null } }))].map((m) => [m['content.collisionKeys@state4'], m['content.collisionKeys@state5'], m['content.terrainMeshes@state5']])[0], [null, null, null]);
+  const hmc = hitchArriveMeasures({ arrive: [{ stop: 'arwic', stateDurationsMs: { '4': 900 }, contentSize: { atState4: { size: { serverObjects: 1, collisionKeys: 300 } }, atState0: null, atState5: { size: { shownBlocks: 9, terrainMeshes: 49, collisionKeys: 310 }, warmPhase: 'idle' }, settled: null } }] });
+  eq('hitchArriveMeasures: per-stop content.<stop>.collisionKeys@state4, collisionKeys@state5 and terrainMeshes@state5', [hmc['content.arwic.collisionKeys@state4'], hmc['content.arwic.collisionKeys@state5'], hmc['content.arwic.terrainMeshes@state5']], [300, 310, 49]);
+  // exact rows: never part of the 10% gate under any gate; checked for exact equality (CompareResult.exactMismatch)
+  const rowsOf = (keys: number | null, meshes: number | null, keys4: number | null = 800) => ({ ...loginHitchMeasures(file({ at4: { collisionKeys: keys4 }, at5: { collisionKeys: keys, terrainMeshes: meshes } })) });
+  type RunMeasuresLike = ReturnType<typeof rowsOf>;
+  const cmp = (a: RunMeasuresLike[], b: RunMeasuresLike[], g: CompareGate) => compareRuns(a, b, 0.1, ['on', 'off'], g);
+  const K = 'content.collisionKeys@state5', T = 'content.terrainMeshes@state5';
+  eq('exact rows: outcome under measureKind (also per stop)', [K, T, 'content.arwic.collisionKeys@state5', 'content.arwic.terrainMeshes@state5', 'content.collisionKeys@state4', 'content.arwic.collisionKeys@state4'].map((k) => measureKind(k)), ['outcome', 'outcome', 'outcome', 'outcome', 'outcome', 'outcome']);
+  eq('exact rows: neither is an ARRIVAL_GATE_ROW (nor is collisionKeys@state4)', [ARRIVAL_GATE_ROW.test(K), ARRIVAL_GATE_ROW.test(T), ARRIVAL_GATE_ROW.test('content.collisionKeys@state4')], [false, false, false]);
+  for (const g of ['default', 'arrival'] as const) {
+    const c = cmp([rowsOf(800, 49, 300)], [rowsOf(800, 49, 800)], g);
+    eq(`collisionKeys@state4 (${g} gate): differing by 300 vs 800 (ring still pumping) is a plain outcome, not a mismatch, comparable`, [c.exactMismatch, c.comparable, c.rows.find((r) => r.measure === 'content.collisionKeys@state4')?.kind, c.problemRows.length], [[], true, 'outcome', 0]);
+  }
+  for (const g of ['default', 'arrival'] as const) {
+    const c = cmp([rowsOf(800, 49)], [rowsOf(760, 40)], g);
+    eq(`exact rows (${g} gate): 760 vs 800 and 40 vs 49 are in exactMismatch, comparable stays true, both rows are outcomes, neither is a problem row`, [c.exactMismatch.some((m) => m.startsWith(`${K}:`)), c.exactMismatch.some((m) => m.startsWith(`${T}:`)), c.comparable, c.rows.find((r) => r.measure === K)?.kind, c.rows.find((r) => r.measure === T)?.kind, c.problemRows.length], [true, true, true, 'outcome', 'outcome', 0]);
+    eq(`exact rows (${g} gate): 800 vs 800 and 49 vs 49 -> empty list`, cmp([rowsOf(800, 49), rowsOf(800, 49)], [rowsOf(800, 49)], g).exactMismatch, []);
+    eq(`exact rows (${g} gate): one differing run among several is a mismatch (not a median compare)`, cmp([rowsOf(800, 49), rowsOf(800, 49), rowsOf(800, 49)], [rowsOf(800, 49), rowsOf(800, 49), rowsOf(799, 49)], g).exactMismatch.length, 1);
+    eq(`exact rows (${g} gate): null on one WHOLE side (an older baseline build) -> not a mismatch, comparable`, [cmp([rowsOf(800, 49)], [rowsOf(null, null)], g)].map((c) => [c.exactMismatch, c.comparable])[0], [[], true]);
+    eq(`exact rows (${g} gate): null on both whole sides -> not a mismatch`, cmp([rowsOf(null, null)], [rowsOf(null, null)], g).exactMismatch, []);
+    eq(`exact rows (${g} gate): missing from ONE run of a side that has it elsewhere -> mismatch naming the run counts`, [cmp([rowsOf(800, 49), rowsOf(null, 49)], [rowsOf(800, 49), rowsOf(800, 49)], g).exactMismatch].map((m) => [m.length, /1\/2 vs 2\/2 runs/.test(m[0] ?? '')])[0], [1, true]);
+    eq(`exact rows (${g} gate): missing from one run on side B (not A) is a mismatch too`, cmp([rowsOf(800, 49), rowsOf(800, 49)], [rowsOf(800, 49), rowsOf(null, 49)], g).exactMismatch.length, 1);
+    eq(`exact rows (${g} gate): an exact-row difference never makes the files not comparable`, cmp([rowsOf(800, 49)], [rowsOf(1, 1)], g).comparable, true);
+  }
+}
+{
+  // perf-compare end to end: exit 4 for an exact mismatch, 3 wins when also not comparable, --json carries exactMismatch
+  const d = mkdtempSync(join(tmpdir(), 'perf-compare-exact-selftest-'));
+  try {
+    const wr = (n: string, keys: number | null, meshes: number | null, s4 = 5) => writeFileSync(join(d, `login-hitch-${n}.json`), JSON.stringify({ tool: 'tools/perf-login-hitch.ts', stateSequence: [], contentSize: { atState4: { size: { serverObjects: s4, sceneObjects: 50, landblockModelsPlaced: 600, collisionKeys: 100 } }, atState0: { size: { serverObjects: 100 } }, atState5: { size: { shownBlocks: 9, shownModels: 300, serverObjects: 5, collisionKeys: keys, terrainMeshes: meshes } }, settled: { size: { serverObjects: 120, sceneObjects: 3100, landblockModelsPlaced: 700, shownBlocks: 9, shownModels: 300 } } } }));
+    wr('a', 800, 49); wr('b', 800, 49); wr('c', 760, 49); wr('e', 760, 49, 400);
+    const cli = (...a: string[]) => spawnSync(process.execPath, [...process.execArgv, 'tools/perf-compare.ts', ...a], { encoding: 'utf8' });
+    const same = cli(`on=${d}/login-hitch-a.json`, `off=${d}/login-hitch-b.json`);
+    eq('perf-compare: equal exact rows -> exit 0, no HARD FAIL block', [same.status, /HARD FAIL/.test(same.stdout)], [0, false]);
+    const mism = cli(`on=${d}/login-hitch-c.json`, `off=${d}/login-hitch-a.json`);
+    eq('perf-compare: collisionKeys 760 vs 800 -> exit 4 (EXACT_MISMATCH_EXIT), a HARD FAIL block naming the row', [mism.status, EXACT_MISMATCH_EXIT, /HARD FAIL/.test(mism.stdout), /collisionKeys@state5/.test(mism.stdout)], [4, 4, true, true]);
+    eq('perf-compare: the header documents exit 4', /4 comparable but an exact row/.test(readFileSync('tools/perf-compare.ts', 'utf8')), true);
+    const both = cli(`on=${d}/login-hitch-e.json`, `off=${d}/login-hitch-a.json`);
+    eq('perf-compare: not comparable AND an exact mismatch -> exit 3, the HARD FAIL block still printed', [both.status, /HARD FAIL/.test(both.stdout)], [3, true]);
+    const js = cli(`on=${d}/login-hitch-c.json`, `off=${d}/login-hitch-a.json`, '--json');
+    eq('perf-compare --json: exactMismatch is in the JSON and the exit is 4', [js.status, (JSON.parse(js.stdout) as { exactMismatch: string[] }).exactMismatch.length], [4, 1]);
+    const jsBoth = cli(`on=${d}/login-hitch-e.json`, `off=${d}/login-hitch-a.json`, '--json');
+    eq('perf-compare --json: not comparable AND an exact mismatch -> exit 3', jsBoth.status, 3);
+    wr('o', null, null);
+    const older = cli(`on=${d}/login-hitch-a.json`, `off=${d}/login-hitch-o.json`);
+    eq('perf-compare: one whole side lacks the exact rows (older build) -> exit 0', older.status, 0);
+  } finally { rmSync(d, { recursive: true, force: true }); }
 }
 process.exit(fail ? 1 : 0);

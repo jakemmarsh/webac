@@ -262,6 +262,8 @@ const out = {
   // window.__ac.hudBuild (mode, steps, slices, maxSliceMs, buildMs, deadlineFired, startedAt, endedAt) copied at the FIRST frame of state 5, the
   // snapshot the hud.* measures use. Null on a build without it (absent on main until the HUD-first build lands).
   hudBuild: contentWin?.atState5?.hudBuild ?? null,
+  // window.__ac.drain (mode, events, slices, maxSliceMs, totalMs, deadlineFired, startedAt, endedAt) copied at the same moment (rows drain.*); null on a build without it.
+  drain: contentWin?.atState5?.drain ?? null,
   // window.__ac.hudPrewarm after login (rows hudPrewarm.*), the HUD panel existence reading (rows hud.panelsPresent / hud.panelsMissing) and the missing ids.
   hudPrewarm,
   hudPresence,

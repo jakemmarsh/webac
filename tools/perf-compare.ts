@@ -23,14 +23,20 @@
  * --gate arrival (PERF.arrival-load): for a change that moves the world's load on purpose. Gates on the SHOWN rows at state 5's first
  * frame (shownBlocks, shownModels) and every row of the `settled` sample (taken SETTLED_OFFSET_MS after state 0 begins); the state-4,
  * state-0 and state-5 object rows and the warm-start scene rows are printed as outcomes, not gated. The default gate is unchanged.
+ *
+ * Exact rows (content.collisionKeys@state5, content.terrainMeshes@state5; EXACT_ROW in the lib) are outcomes under EVERY gate and never decide
+ * comparability. They are checked for exact equality over all runs of both sides: a HARD-FAIL block lists each row with more than one distinct value or
+ * missing in some run; a row one whole side lacks (an older build) is skipped. collisionKeys is a COUNT, so equal counts do not prove identical key
+ * sets: the P4 golden test is the real proof.
  * Exit codes: 0 comparable; 2 usage error, a pattern that matched no file, a side whose files carry different --tag values (a glob
  * that also caught `discard-` runs), a file that could not be read or parsed, or a file marked `invalid` by its tool (its session ended
- * under it, PERF.p1-tools-session-end) (one line on stderr naming the file); 3 not comparable (content differs). --json prints the
- * comparison as JSON (same exit codes).
+ * under it, PERF.p1-tools-session-end) (one line on stderr naming the file); 3 not comparable (content differs); 4 comparable but an exact row
+ * differs (HARD FAIL; when both apply, 3 wins and the exact block is still printed). --json prints the comparison as JSON (same exit codes,
+ * `exactMismatch` included).
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { basename } from 'node:path';
-import { compareRuns, type CompareGate, expandGlob, invalidReasonOf, mixedTags, parseSides, resultMeasures, state0OnlyNote, state4RowFor, type RunMeasures } from './lib/perf-measure-lib.ts';
+import { compareRuns, EXACT_MISMATCH_EXIT, type CompareGate, expandGlob, invalidReasonOf, mixedTags, parseSides, resultMeasures, state0OnlyNote, state4RowFor, type RunMeasures } from './lib/perf-measure-lib.ts';
 
 const die = (msg: string): never => { console.error(`[perf-compare] ${msg}`); process.exit(2); };
 const JSON_OUT = process.argv.includes('--json');
@@ -70,7 +76,7 @@ if (kinds.size > 1) die(`mixed result kinds (${[...kinds].join(', ')}): compare 
 const cmp = compareRuns(aRuns, bRuns, 0.10, [a.name, b.name], GATE);
 if (JSON_OUT) {
   console.log(JSON.stringify({ gate: GATE, sides: sides.map((s) => ({ name: s.name, files: s.files })), ...cmp, note: state0OnlyNote(cmp, [a.name, b.name]) }, null, 1));
-  process.exit(cmp.comparable ? 0 : 3);
+  process.exit(!cmp.comparable ? 3 : cmp.exactMismatch.length ? EXACT_MISMATCH_EXIT : 0);
 }
 const fmt = (v: number | null) => (v === null ? '-' : Number.isInteger(v) ? String(v) : v.toFixed(1));
 console.log(`${a.name} (n=${a.files.length}): ${a.files.map((f) => basename(f)).join(', ')}`);
@@ -81,7 +87,7 @@ for (const x of cmp.excluded) console.log(x);
 const w = Math.max(28, ...cmp.rows.map((r) => r.measure.length));
 const titles: Record<string, string> = {
   content: GATE === 'arrival' ? '-- content (the arrival gate: shown rows at state 5 and the settled rows, every run within 10%) --' : '-- content (the gate: every run within 10%) --',
-  outcome: GATE === 'arrival' ? '-- outcomes (not gated: the state-4 / state-0 content rows are reported here under the arrival gate) --' : '-- outcomes of the warm (not gated) --',
+  outcome: GATE === 'arrival' ? '-- outcomes (not gated: the state-4 / state-0 content rows are reported here under the arrival gate; exact rows are checked below) --' : '-- outcomes of the warm (not gated; exact rows are checked below) --',
   cost: cmp.comparable ? '-- cost measures --' : '-- cost measures (NOT comparable: no difference below is real) --',
 };
 let last = '';
@@ -94,9 +100,14 @@ for (const r of cmp.rows) {
     : r.kind === 'content' && r.spread !== null && r.spread !== undefined ? `  spread ${(r.spread * 100).toFixed(0)}%${r.missing ? ' MISSING in some runs' : ''}` : '';
   console.log(`${r.measure.padEnd(w)}  ${a.name} ${fmt(r.a).padStart(9)} [${r.aValues.map(fmt).join(' ')}]  ${b.name} ${fmt(r.b).padStart(9)} [${r.bValues.map(fmt).join(' ')}]  diff ${fmt(r.delta)}${rel}${spread}${s4txt}`);
 }
+if (cmp.exactMismatch.length) {
+  console.log(`\nHARD FAIL: exact rows differ (exit ${EXACT_MISMATCH_EXIT}; equal COUNTS do not prove identical key sets, the P4 golden test does):`);
+  for (const m of cmp.exactMismatch) console.log(`  ${m}`);
+}
 if (!cmp.comparable) {
   console.log(`\n${cmp.reason}`);
   const note = state0OnlyNote(cmp, [a.name, b.name]);
   if (note) console.log(note);
   process.exit(3);
 }
+if (cmp.exactMismatch.length) process.exit(EXACT_MISMATCH_EXIT);
