@@ -92,8 +92,10 @@ Read `NOTICE.md` for what this fork is and is not.
 ## Shell
 
 - `pkill -f <pattern>` from an agent's Bash tool can match and kill its own shell. Kill by PID.
-- Mutation-test with a script that asserts the target text is present before replacing it: a `sed` pattern
-  that silently matches nothing produces a false "still green".
+- Mutation-test with a script that asserts the target text occurs EXACTLY ONCE before replacing it: a `sed` pattern
+  that silently matches nothing produces a false "still green", and text that also occurs elsewhere mutates the
+  wrong copy (a #101 review mutated the no-slicer `drain()` loop instead of `dispatchQueued` and reported a false
+  survivor, 2026-12-02). Count a nonzero exit with no FAIL lines as a broken mutation, not a survivor.
 
 ## Deploy
 
