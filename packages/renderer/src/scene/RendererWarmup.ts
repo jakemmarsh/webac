@@ -64,9 +64,9 @@
  * cost lands in that frame and not in a later draw. A frame stops after
  * WARM_SLICE_BUDGET_MS; the tunnel draws between frames.
  *
- * Outside the cover (landblocks streaming in during play) each newly added
- * subtree gets compileAsync, only when KHR_parallel_shader_compile makes it
- * non-blocking, and one 1×1-scissor draw of just that subtree with an unlit
+ * Outside the cover (landblocks streaming in during play) the frame's newly
+ * added subtrees get one compileAsync together, only when
+ * KHR_parallel_shader_compile makes it non-blocking, and one 1×1-scissor draw of just those subtrees with an unlit
  * override material, which uploads its geometry at arrival, spread across
  * the streamer's budgeted frames, instead of all at once on the first turn
  * that reveals it. Textures are not pre-uploaded during play: that is a
@@ -137,6 +137,11 @@ export const UPLOAD_HALF_EXTENT = 6000;
  * program whose link alone takes longer overruns it by that one link.
  */
 export const WARM_SLICE_BUDGET_MS = 8;
+/**
+ * The most drawables the play-time warm takes in one frame (whole subtrees; one subtree always): a burst of
+ * arrivals (a crowd of creatures, a block's pool families) spreads over frames instead of one long one.
+ */
+export const WARM_PLAY_MAX_DRAWABLES = 512;
 /** The most objects in one sliced-warm compile batch (the runs of already-compiled materials between new ones). */
 export const WARM_SLICE_MAX_OBJECTS = 512;
 
@@ -205,6 +210,17 @@ export function uploadKind(o: THREE.Object3D): string {
     morph.position ? `mp${morph.position.length}` : '', morph.normal ? 'mn' : '', morph.color ? 'mc' : '',
     x.isPoints && g?.attributes.uv ? 'pu' : '',
   ].join('.');
+}
+
+/**
+ * The object-side parts of three.js's program key for a play-time compile (WebGLPrograms.getParameters): the
+ * object kind (uploadKind: instancing, batching, skinning, morphs) and the geometry attributes a program keys on
+ * (4-component vertex colours, tangents, extra UV sets), plus receiveShadow. The scene's side (light counts, fog)
+ * is pinned by DatLightBudget's fixed light total; the material's side is the material itself and its version.
+ */
+function playKey(o: THREE.Object3D): string {
+  const a = (o as THREE.Mesh).geometry?.attributes;
+  return `${uploadKind(o)}:${a?.color?.itemSize ?? 0}${a?.tangent ? 't' : ''}${a?.uv1 ? '1' : ''}${a?.uv2 ? '2' : ''}${a?.uv3 ? '3' : ''}${o.receiveShadow ? 'r' : ''}`;
 }
 
 /** The drawables under `o` that have no drawable above them (the renderer reaches the rest through them). */
@@ -372,6 +388,8 @@ export class RendererWarmup {
     coverWarms: 0, sweepRenders: 0, texturesInitialized: 0, playCompiles: 0, playUploadRenders: 0, precompiles: 0,
     /** Sliced warms (no KHR_parallel_shader_compile): frames run, compile batches, programs linked, longest frame (ms). */
     sliceSteps: 0, slicedBatches: 0, slicedLinks: 0, sliceMaxStepMs: 0, sliceRefreshes: 0, uploadKindsLinked: 0, variantsCompiled: 0,
+    /** Play-time drawables left out of the compile (already compiled for their key); frames that left subtrees for the next (the per-frame cap). */
+    playSkipped: 0, playDeferredFrames: 0,
   };
   /** The running sliced cover warm (no KHR_parallel_shader_compile). */
   private coverJob: SlicedWarmJob | null = null;
@@ -388,6 +406,31 @@ export class RendererWarmup {
   private readonly pendingExtras: Array<{ upload: THREE.Object3D } | { object: THREE.Object3D; material: THREE.Material; variant: THREE.Material }> = [];
   private readonly variantQueued = new WeakSet<THREE.Material>();
   private readonly uploadBatch = new WarmBatchRoot();
+  private readonly playBatch = new WarmBatchRoot();
+  /**
+   * What the play-time compile already compiled: per material, the object-side parts of three.js's program key
+   * (playKey). A drawable whose every material holds its key is left out of the next compile set.
+   */
+  private readonly playCompiled = new WeakMap<THREE.Material, Set<string>>();
+
+  /** True when some material of `o` has not been play-compiled for this object's key yet. */
+  private needsPlayCompile(o: THREE.Object3D): boolean {
+    const key = playKey(o);
+    for (const m of materialsOf(o)) {
+      const keys = this.playCompiled.get(m);
+      if (!keys || !keys.has(`${key}|${m.version}`)) return true;
+    }
+    return false;
+  }
+
+  private notePlayCompiled(o: THREE.Object3D): void {
+    const key = playKey(o);
+    for (const m of materialsOf(o)) {
+      let keys = this.playCompiled.get(m);
+      if (!keys) { keys = new Set(); this.playCompiled.set(m, keys); }
+      keys.add(`${key}|${m.version}`);
+    }
+  }
   /** Materials a warm compiled (any path): CompileTrace tells late arrivals from changed keys with it. */
   private readonly everCompiled = new WeakSet<THREE.Material>();
 
@@ -493,8 +536,10 @@ export class RendererWarmup {
       return;
     }
 
-    // Under the cover a full warm subsumes per-subtree compiles.
-    this.pendingAdded.length = 0;
+    // Under the cover a full warm subsumes per-subtree compiles: each cover warm drops the subtrees noted before
+    // it starts (it compiles the whole scene as it stands). Ones noted after its start stay queued for the first
+    // uncovered frame: content streamed in during a cover's last moments (under QUIET_MS, after the cover's warm
+    // had run) was dropped here on every covered frame, and neither warm compiled it.
     this.precompileJob = null;
     if (this.coverSinceMs === null) this.coverSinceMs = nowMs;
 
@@ -522,6 +567,7 @@ export class RendererWarmup {
     this.warmedVersion = version;
     this.stats.coverWarms++;
     const gen = ++this.generation;
+    this.pendingAdded.length = 0; // compileAsync(scene) below takes them
 
     // 1. Textures — uploaded now rather than on first draw.
     this.initTextures(this.scene);
@@ -571,6 +617,7 @@ export class RendererWarmup {
       this.lastSweepMs = nowMs;
       this.stats.coverWarms++;
       this.generation++;
+      this.pendingAdded.length = 0; // the job's snapshot holds them
       this.coverJob = new SlicedWarmJob(this.scene, this.scene, this.camera, this.everCompiled);
     }
     const job = this.coverJob;
@@ -687,6 +734,7 @@ export class RendererWarmup {
     this.warmedVersion = v;
     this.dirty = false;
     this.stats.sliceRefreshes++;
+    this.pendingAdded.length = 0; // the refresh queues them
     job.refresh(this.scene);
   }
 
@@ -808,10 +856,52 @@ export class RendererWarmup {
    * with KHR_parallel_shader_compile — non-blocking), and upload their
    * geometry with one scissored 1×1 draw of just those subtrees (the upload
    * the first look at them would otherwise do all at once while turning).
+   *
+   * PERF.first-minute-warmup-phase (2026-12-02): the frame's subtrees compile
+   * in ONE call, through playBatch (a WarmBatchRoot listing their drawables).
+   * three.js's compile() walks the whole target scene for its lights on every
+   * call, and one call per subtree (every building, cell mesh and scripted
+   * object the landblock streamer adds) cost subtrees × scene nodes a frame:
+   * production first minutes on integrated GPUs had a 36-268 ms 'warmup'
+   * phase with no program compiled after the cover (tools/bench-warmup-play.ts:
+   * 32 ms → 2.6 ms for 50 subtrees in a 15,000-node scene on an M-series
+   * CPU). compile(subtree, camera, scene) also gathered the subtree's own
+   * lights a second time (they hang in the scene already), so a block with a
+   * DAT light compiled a program keyed on a light total no draw uses; the
+   * batch root has no lights of its own.
+   *
+   * Follow-up (2026-12-03): server objects (ServerObjectManager.onMeshAdded)
+   * and the instanced pools' family meshes (main.ts poolAdd) are noted too.
+   * Bounded: at most WARM_PLAY_MAX_DRAWABLES drawables a frame (whole subtrees;
+   * the rest wait for the next frame, the same set in the end). No duplicate
+   * work: a drawable whose materials were all play-compiled for its object-side
+   * key (playKey: kind, key-relevant geometry attributes, material.version) is
+   * left out, so a creature type's shared surfaces or a pool family's capacity
+   * swap compile once, and a frame with nothing new to compile makes no
+   * compile call (no scene walk). An object drawn in the very frame it
+   * arrives still waits for its links at that draw: the batch only starts them
+   * together (KHR links them in parallel instead of one per draw).
    */
   private warmAddedDuringPlay(): void {
     if (this.pendingAdded.length === 0) return;
-    const added = this.pendingAdded.splice(0).filter(o => o.parent !== null); // not removed again
+    // At most WARM_PLAY_MAX_DRAWABLES drawables a frame (always one subtree whole); the rest wait their turn.
+    const added: THREE.Object3D[] = [];
+    const items: THREE.Object3D[] = [];
+    let drawableCount = 0;
+    let taken = 0;
+    for (; taken < this.pendingAdded.length; taken++) {
+      const obj = this.pendingAdded[taken];
+      if (obj.parent === null) continue; // removed again (a rebuild replaced it)
+      let n = 0;
+      obj.traverse(o => { if (isDrawable(o)) n++; });
+      if (added.length > 0 && drawableCount + n > WARM_PLAY_MAX_DRAWABLES) break;
+      drawableCount += n;
+      added.push(obj);
+      // Marked as it is taken, so a family shared within this frame's arrivals compiles once too.
+      obj.traverse(o => { if (isDrawable(o) && this.needsPlayCompile(o)) { this.notePlayCompiled(o); items.push(o); } });
+    }
+    this.pendingAdded.splice(0, taken);
+    if (this.pendingAdded.length > 0) this.stats.playDeferredFrames++;
     if (added.length === 0) return;
     const r = this.renderer;
     const prevTarget = r.getRenderTarget();
@@ -823,9 +913,17 @@ export class RendererWarmup {
       // play a compile is a main-thread wait for its link, which the first
       // draw pays no later than a compile here would.
       if (this.parallelCompile) {
-        for (const obj of added) {
-          this.stats.playCompiles++;
-          r.compileAsync(obj, this.camera, this.scene).catch(() => { /* warm is best-effort */ });
+        this.stats.playCompiles += added.length;
+        this.stats.playSkipped += drawableCount - items.length;
+        // Every drawable already compiled for its key (a pool family's capacity swap, a creature rebuilt with its
+        // cached surfaces): no compile call, so no scene walk.
+        if (items.length > 0) {
+          this.playBatch.items = items;
+          try {
+            r.compileAsync(this.playBatch, this.camera, this.scene).catch(() => { /* warm is best-effort */ });
+          } finally {
+            this.playBatch.items = [];
+          }
         }
       }
       const cam = this.uploadCamera;

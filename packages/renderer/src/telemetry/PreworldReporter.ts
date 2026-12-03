@@ -37,6 +37,7 @@ import type { LoginRetryKind } from '../session/ProvenLoginRetry.js';
 import type { AfterRefusal } from '../session/LoginRefusalMemory.js';
 import type { LoginHolderTelemetry } from '../session/LoginHolder.js';
 import { ACCOUNT_TAG_PATTERN, BROWSER_ID_PATTERN, wireTabId } from './LoginTags.js';
+import { type BootNetSummary, boundBootNet } from '../dat/streaming/BootNetTiming.js';
 
 export type PreworldOutcome =
   | 'login_refused' | 'connect_failed' | 'char_list' | 'char_error' | 'chargen_ok' | 'chargen_refused'
@@ -162,14 +163,18 @@ export type ChargenStepName = typeof CHARGEN_STEP_NAMES[number];
  *    set is still downloading (streamedBootStage). The patch meter already reads 100 here.
  *  - side_tables: the weenie side-table JSON fetches.
  *  - dat_parse: the DAT tables (MasterProperty, StringTables, SpellTable, …).
+ *  - patch_restore: (within dat_parse; an AC1999 era-switch resume) the server's stored DAT
+ *    patch files read back from the browser cache, then dat_parse again.
  *  - renderer_init: the scene, WebGL renderer and keymaps.
  *  - world_init: terrain materials, sky and the world systems' setup.
+ *  - sky_art: (within world_init; a warm streamed world) the sky objects' art fetched
+ *    before the world builds, then world_init again.
  *  - bridge_probe: waiting for the bridge health probe (bounded by its timeout).
  *  - ui_init: building the game UI, up to the launcher.
  */
 export const BOOT_STAGES = [
   'capability', 'capability_prompt', 'era', 'patch_check', 'patch_download', 'world_cache', 'side_tables', 'dat_parse',
-  'renderer_init', 'world_init', 'bridge_probe', 'ui_init',
+  'patch_restore', 'renderer_init', 'world_init', 'sky_art', 'bridge_probe', 'ui_init',
 ] as const;
 export type BootStage = typeof BOOT_STAGES[number];
 
@@ -213,6 +218,8 @@ export interface BootStreamReport {
   cacheObjects: number;
   /** Where `ms` went (StreamingDats StreamBootPhases), when the set reported it. */
   phases?: BootStreamPhases;
+  /** OBS.cold-art-network: the boot downloads' network summary (BootNetTiming), only when some went to the network. */
+  net?: BootNetSummary;
 }
 
 /**
@@ -244,10 +251,11 @@ function boundInt(v: unknown, max: number): number {
 }
 
 /** A set's bootReport as the wire's BootStreamReport (null for an unknown scope). */
-export function boundBootStreamReport(scope: string, r: { ms?: unknown; worldCacheMs?: unknown; worldCached?: unknown; netBytes?: unknown; cacheBytes?: unknown; cacheObjects?: unknown; phases?: unknown }): BootStreamReport | null {
+export function boundBootStreamReport(scope: string, r: { ms?: unknown; worldCacheMs?: unknown; worldCached?: unknown; netBytes?: unknown; cacheBytes?: unknown; cacheObjects?: unknown; phases?: unknown; net?: unknown }): BootStreamReport | null {
   const sc = BOOT_STREAM_SCOPES.find((s) => s === scope);
   if (!sc) return null;
   const phases = boundBootStreamPhases(r.phases);
+  const net = boundBootNet(r.net);
   return {
     scope: sc,
     ms: boundInt(r.ms, BOOT_STREAM_MAX_MS),
@@ -257,7 +265,40 @@ export function boundBootStreamReport(scope: string, r: { ms?: unknown; worldCac
     cacheBytes: boundInt(r.cacheBytes, BOOT_STREAM_MAX_BYTES),
     cacheObjects: boundInt(r.cacheObjects, BOOT_STREAM_MAX_OBJECTS),
     ...(phases ? { phases } : {}),
+    ...(net ? { net } : {}),
   };
+}
+
+/**
+ * OBS.boot-stall-open-step — the steps a boot load can be waiting in (the
+ * bridge's clientPreworld BOOT_STREAM_STEPS is the same list). A streamed
+ * set's open, in order (StreamingDats STREAM_OPEN_STEPS): DatStore.open's
+ * pointer / manifest / packs, then the split-pack check, the pre-world art,
+ * the warm-profile check and the warm world wait. A whole DAT (named by its
+ * role): 'probe', the era's hosted-file HEAD (stage era), and 'download', its
+ * load (cache or network; stage patch_download).
+ */
+export const BOOT_STREAM_STEPS = ['pointer', 'manifest', 'packs', 'split', 'art', 'has', 'world_cache', 'probe', 'download'] as const;
+/**
+ * What a streamOpen entry names: a streamed set's scope, or a whole DAT's role
+ * (era/EraProfiles DAT_ROLES). The bridge's BOOT_OPEN_SCOPES is the same list.
+ */
+export const BOOT_OPEN_SCOPES = [...BOOT_STREAM_SCOPES, 'portal', 'worldPortal', 'cell', 'local', 'highres'] as const;
+export type BootStreamStep = typeof BOOT_STREAM_STEPS[number];
+/** Pointer attempts a report may claim (DatStore retries 3 times: 4 attempts). */
+export const BOOT_STREAM_MAX_TRIES = 100;
+
+/**
+ * A boot load that has not finished yet: a streamed set (the step it is in,
+ * ms since its boot began, the pointer attempts started so far: 1 while the
+ * first is in flight) or a whole DAT's probe or load (pointerTries 0).
+ * Numbers and closed names only: no URL, host or set name.
+ */
+export interface BootStreamOpen {
+  scope: typeof BOOT_OPEN_SCOPES[number];
+  step: BootStreamStep;
+  ms: number;
+  pointerTries: number;
 }
 
 /**
@@ -328,8 +369,8 @@ export interface PreworldEvent {
   /**
    * Download percent (0–100) over the bytes the patch announced plus what a
    * streamed set added after its Begin (bootPatchGrew); null before any Begin.
-   * Equals the meter's percent except while a set's pre-world art loads (the
-   * meter, whose Begin never grew, already reads 100 there).
+   * Equals the meter's percent except while a warm set's pre-world art loads
+   * from the object cache (the meter's Begin grows only by downloaded art).
    */
   progress: number | null;
   /** Bytes downloaded / announced (with bootPatchGrew's), in KiB (null before the patch announced a total). */
@@ -369,6 +410,12 @@ export interface PreworldEvent {
    * Absent otherwise.
    */
   stream?: BootStreamReport[];
+  /**
+   * OBS.boot-stall-open-step — each streamed set whose open has not resolved
+   * (BootStreamOpen), on the same events as `stream`: where a boot that never
+   * finished was waiting. Absent once every set that began has resolved.
+   */
+  streamOpen?: BootStreamOpen[];
   /**
    * BUG.chargen-olthoi-pending — chargen_ok / chargen_refused only: the
    * heritage the CharacterCreate asked for (HeritageGroup 1–13), so an
@@ -653,6 +700,8 @@ export class PreworldReporter {
   private bootClockFrom: number;
   private streamReportedOnCharList = false;
   private readonly streams = new Map<string, BootStreamReport>();
+  /** OBS.boot-stall-open-step — sets still opening: their step, when their boot began, pointer attempts. */
+  private readonly streamsOpen = new Map<string, { step: BootStreamStep; since: number; tries: number }>();
   private handoversSent = 0;
   /** OBS.login-refusal-identity — this connect attempt's account tag, the attempt it belongs to, and this page's tab id. */
   private acct: string | null = null;
@@ -1075,6 +1124,36 @@ export class PreworldReporter {
   bootStream(scope: string, report: Parameters<typeof boundBootStreamReport>[1]): void {
     const r = boundBootStreamReport(scope, report);
     if (r) this.streams.set(r.scope, r);
+    this.streamsOpen.delete(scope);
+  }
+
+  /**
+   * OBS.boot-stall-open-step — a streamed set's open entered a step (StreamingDats
+   * onOpenStep), with the pointer attempts started so far. The set's first step
+   * starts its clock; bootStream (its open resolved) ends it. Unknown scopes and
+   * steps are dropped.
+   */
+  bootStreamStep(scope: string, step: string, pointerTries: number): void {
+    const sc = BOOT_OPEN_SCOPES.find((s) => s === scope);
+    const st = BOOT_STREAM_STEPS.find((s) => s === step);
+    if (!sc || !st) return;
+    const prev = this.streamsOpen.get(sc);
+    this.streamsOpen.set(sc, { step: st, since: prev?.since ?? this.now(), tries: boundInt(pointerTries, BOOT_STREAM_MAX_TRIES) });
+  }
+
+  /** A whole DAT's probe or load (bootStreamStep with its role) settled: it is no longer open. */
+  bootStreamDone(scope: string): void {
+    this.streamsOpen.delete(scope);
+  }
+
+  /** The sets still opening, as the wire's BootStreamOpen (bounded). */
+  private streamOpenSnapshot(at: number): BootStreamOpen[] {
+    return [...this.streamsOpen].map(([scope, o]) => ({
+      scope: scope as BootStreamOpen['scope'],
+      step: o.step,
+      ms: boundInt(at - o.since, BOOT_STREAM_MAX_MS),
+      pointerTries: o.tries,
+    }));
   }
 
   /** The capability probe's problem ids (closed list; anything else is dropped). */
@@ -1098,10 +1177,13 @@ export class PreworldReporter {
    * A streamed set's byte total grew after its Begin (StreamedPatchFeed's
    * `grew`): the extra bytes join the announced total, so done and total
    * describe the same download. Every Begin re-announces only the meter's
-   * running total, which never includes these, so they stay added on top.
+   * running total, which does not include these, so they stay added on top
+   * until a later Begin takes them in (a negative growth).
    */
   bootPatchGrew(bytes: number): void {
-    if (Number.isFinite(bytes) && bytes > 0) this.patchGrown += Math.trunc(bytes);
+    // Negative: bytes told here earlier joined the meter's announced total (a re-sent Begin,
+    // StreamedPatchFeed on downloaded art), so they leave this top-up. Never below zero.
+    if (Number.isFinite(bytes)) this.patchGrown = Math.max(0, this.patchGrown + Math.trunc(bytes));
   }
 
   /** The DAT cache's verdict (a later call replaces an earlier one). */
@@ -1327,6 +1409,7 @@ export class PreworldReporter {
         ...(this.startedPrerendered ? { prerendered: true as const } : {}),
       } : {}),
       ...((withStream || screen === 'boot') && this.streams.size > 0 ? { stream: [...this.streams.values()].map((r) => ({ ...r })) } : {}),
+      ...((withStream || screen === 'boot') && this.streamsOpen.size > 0 ? { streamOpen: this.streamOpenSnapshot(at) } : {}),
       ...(f.net ? { net: f.net } : {}),
       ...(f.heritage !== undefined ? { heritage: f.heritage } : {}),
       ...(outcome === 'handover' ? { handoverMs: f.handoverMs, reason: f.reason, path: f.path, ...(f.yieldedMs !== undefined ? { yieldedMs: f.yieldedMs } : {}) } : {}),

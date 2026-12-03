@@ -21,6 +21,7 @@ import { REFUSAL_TEXT, isNoticeCode, isSpewNotice } from '../../packages/rendere
 import { AC1999_TOWN_ROWS } from '../../packages/renderer/src/agent/towns1999.ts';
 import { parseMapCoordsText } from '../../packages/shared/src/mapCoordsText.ts';
 import { overlayFiles, rowsOf, sqlFiles } from '../build-monster-tables.ts';
+import { LEDGE_ERAS } from './ledge-drop.ts';
 
 // ── Driver ──────────────────────────────────────────────────────────────────
 
@@ -397,7 +398,8 @@ export interface RunState {
   character: string | null;
   vendor: { guid: number; name: string } | null;
   bought: { guid: number; name: string } | null;
-  kill: { name: string; guid: number; corpse: number | null } | null;
+  /** `spawned`: the --admin prey (a @createliveops creature), not a natural one. */
+  kill: { name: string; guid: number; corpse: number | null; spawned?: boolean } | null;
   caster: { guid: number; name: string } | null;
   /** The caster the kill step took off to fight with a weapon or bare hands (the magic-mode step wields it again). */
   unwielded: { guid: number; name: string } | null;
@@ -420,6 +422,11 @@ export interface StepContext {
    * (playthrough-regressions fileLedger): the pack-space step drops these first when the pack is short. None: not kept.
    */
   acquired?: AcquiredLedger;
+  /**
+   * --admin (an admin test account): a step may spawn what the persistent character lacks with the era's admin
+   * commands (adminSpawn) instead of skipping: something the vendor buys, a weak creature to kill.
+   */
+  admin?: boolean;
 }
 
 /** One thing a play-through acquired, by its guid and weenie class (both must match before it is dropped). */
@@ -644,20 +651,51 @@ export function loadCreatureFacts(era: EraPlan, roots: string[]): { facts: Creat
   return null;
 }
 
+/**
+ * A creature this frail dies to the first blow that lands, so it gets few swings in: it may hit up to
+ * FRAGILE_MAX_HIT instead of PREY_LIMITS.maxHit. The chickens by Holtburg (3 health, or a Chick's 1, hitting up to
+ * 10.5: body part damage 7 x (1 + 0.5 variance)) were passed over by the flat limit, and a bare-handed level-1
+ * character killed a Chick live in Dark Majesty (2026-12-02).
+ */
+export const FRAGILE_MAX_HEALTH = 5;
+export const FRAGILE_MAX_HIT = 12;
+
+/** A creature's facts against PREY_LIMITS (FRAGILE_* for the frailest). */
+export function judgeFact(f: Pick<CreatureFact, 'level' | 'maxHealth' | 'maxHit' | 'casts' | 'armed'>, source: string): { ok: boolean; why: string } {
+  if (f.casts) return { ok: false, why: 'casts spells' };
+  if (f.armed) return { ok: false, why: 'wields a weapon' };
+  if (f.level > PREY_LIMITS.maxLevel) return { ok: false, why: `level ${f.level}` };
+  if (f.maxHealth > PREY_LIMITS.maxHealth) return { ok: false, why: `${f.maxHealth} health` };
+  const hitLimit = f.maxHealth <= FRAGILE_MAX_HEALTH ? FRAGILE_MAX_HIT : PREY_LIMITS.maxHit;
+  if (f.maxHit > hitLimit) return { ok: false, why: `hits up to ${f.maxHit}` };
+  return { ok: true, why: `level ${f.level}, ${f.maxHealth} health, hits up to ${f.maxHit}, no spells (${source})` };
+}
+
+/**
+ * For an era whose world is not in SQL files (ClassicACE CustomDM: the classicace-db container), the facts of the
+ * creatures by Holtburg, read from its ace_world_customdm (weenie_properties_int 25 level, attribute_2nd 1 health,
+ * max body_part d_Val x (1 + d_Var), no spell_book, no wielded create_list rows), 2026-12-02. The live server sends no
+ * level for some of them ("Black Rabbit: level unknown"), so these stand in for it.
+ */
+export const NO_DATA_FACTS: Record<string, Pick<CreatureFact, 'level' | 'maxHealth' | 'maxHit' | 'casts' | 'armed'>> = {
+  'black rabbit': { level: 1, maxHealth: 5, maxHit: 7, casts: false, armed: false }, // 2566
+  'brown rabbit': { level: 1, maxHealth: 5, maxHit: 7, casts: false, armed: false }, // 2567
+  chick: { level: 1, maxHealth: 1, maxHit: 10.5, casts: false, armed: false }, // 26676
+  chicken: { level: 1, maxHealth: 3, maxHit: 10.5, casts: false, armed: false }, // 24937
+};
+
 /** Whether a creature may be fought, and why not. */
 export function preyVerdict(o: Pick<AgentObject, 'name' | 'level'>, facts: CreatureFacts | null): { ok: boolean; why: string } {
   if (NEVER_PREY.test(o.name)) return { ok: false, why: 'a kind never fought here' };
   const all = facts?.get(o.name.toLowerCase());
-  if (facts && all) {
-    const f = factFor(all, o.level);
-    if (f.casts) return { ok: false, why: 'casts spells' };
-    if (f.armed) return { ok: false, why: 'wields a weapon' };
-    if (f.level > PREY_LIMITS.maxLevel) return { ok: false, why: `level ${f.level}` };
-    if (f.maxHealth > PREY_LIMITS.maxHealth) return { ok: false, why: `${f.maxHealth} health` };
-    if (f.maxHit > PREY_LIMITS.maxHit) return { ok: false, why: `hits up to ${f.maxHit}` };
-    return { ok: true, why: `level ${f.level}, ${f.maxHealth} health, hits up to ${f.maxHit}, no spells (world data)` };
-  }
+  if (facts && all) return judgeFact(factFor(all, o.level), 'world data');
   if (facts) return { ok: false, why: 'not in the era\'s world data' };
+  const known = NO_DATA_FACTS[o.name.toLowerCase()];
+  if (known) {
+    // The server's level wins when it sent one (a same-named creature elsewhere can be stronger).
+    if (o.level !== undefined && o.level > PREY_LIMITS.maxLevel) return { ok: false, why: `level ${o.level}` };
+    return judgeFact(known, 'ClassicACE CustomDM world DB');
+  }
   if (!FALLBACK_PREY.test(o.name)) return { ok: false, why: 'not on the no-data allow list' };
   if (o.level === undefined || o.level > PREY_LIMITS.maxLevel) return { ok: false, why: o.level === undefined ? 'level unknown' : `level ${o.level}` };
   return { ok: true, why: `level ${o.level}, on the no-data allow list` };
@@ -933,6 +971,58 @@ async function indicatorPanel(ctx: StepContext, p: PanelSpec, tried: string[]): 
   return ok(`opened by clicking the ${p.indicator} indicator (no key in this era); a second click closed it`, { screenshots });
 }
 
+// ── --admin spawns for the persistent gate character ───────────────────────
+
+/**
+ * The live gate plays one persistent character per era, so what it holds and what roams where it stands drift run to
+ * run (2026-12-02, run 14218e6444aa: its only sellable-looking item was the Grocer's own Water, and the only creature
+ * near Holtburg was The Chicken). With --admin a step spawns what it lacks instead of skipping. ACE and ClassicACE
+ * (AdminCommands.cs, Developer): `@ci <wcid> [n]` into the pack (HandleCI, n = the stack size), `@createliveops <wcid>
+ * 1 <seconds>` into the world in front of you (HandleCreateLiveOps: a lifespan, so a creature the step leaves alive
+ * is gone by itself). The AC1999 server is left out: its gate runs had none of these skips.
+ */
+export interface AdminSpawn { inPack: (wcid: number, stack?: number) => string; inWorld: (wcid: number, lifespanS: number) => string }
+/** What the spawn commands answer: expected chatter, not the client's refusals. */
+export const ADMIN_SPAWN_CHATTER = /spawn|creat|couldn't find|can't be spawned|stacksize|lifespan/i;
+export function adminSpawn(era: EraPlan): AdminSpawn | null {
+  if (era.key === 'ac1999-retail') return null;
+  return { inPack: (w, n) => (n ? `@ci ${w} ${n}` : `@ci ${w}`), inWorld: (w, s) => `@createliveops ${w} 1 ${s}` };
+}
+
+/**
+ * Items a vendor buys by ItemType, sellable in both ACE worlds (ACE-World-16PY and ClassicACE CustomDM: Value > 0, no
+ * IsSellable false): Apple (258, TYPE_FOOD 0x20, what a Grocer or Shopkeeper buys) and Dagger (314, TYPE_MELEE_WEAPON 0x1).
+ */
+export const SELL_SPAWNS: ReadonlyArray<{ wcid: number; name: string; itemType: number }> = [
+  { wcid: 258, name: 'Apple', itemType: 0x20 },
+  { wcid: 314, name: 'Dagger', itemType: 0x1 },
+];
+
+/** What to spawn for a vendor that buys these item types (its profile unknown: the first), or null when it buys none of them. */
+export function sellSpawnFor(buys: { itemTypes: number } | undefined): (typeof SELL_SPAWNS)[number] | null {
+  if (!buys) return SELL_SPAWNS[0];
+  return SELL_SPAWNS.find((s) => ((buys.itemTypes >>> 0) & s.itemType) !== 0) ?? null;
+}
+
+/**
+ * The creature the kill step spawns when none near is safe: a Brown Rabbit (2567; end of retail level 2, 5 health, hits
+ * up to 7, no spells; ClassicACE CustomDM level 1), inside PREY_LIMITS and on FALLBACK_PREY, living 10 minutes.
+ */
+export const PREY_SPAWN = { wcid: 2567, name: 'Brown Rabbit', lifespanS: 600 } as const;
+
+/** The step's admin spawn command for the prey, or null (no --admin, or the era has none). */
+export function preySpawnCommand(era: EraPlan, admin: boolean | undefined): string | null {
+  const s = admin ? adminSpawn(era) : null;
+  return s ? s.inWorld(PREY_SPAWN.wcid, PREY_SPAWN.lifespanS) : null;
+}
+
+/** The step's admin spawn command for something this vendor buys, or null. */
+export function sellSpawnCommand(era: EraPlan, admin: boolean | undefined, buys: { itemTypes: number } | undefined): { text: string; name: string; wcid: number } | null {
+  const s = admin ? adminSpawn(era) : null;
+  const pick = s ? sellSpawnFor(buys) : null;
+  return s && pick ? { text: s.inPack(pick.wcid), name: pick.name, wcid: pick.wcid } : null;
+}
+
 export const vendorBuyStep: Step = {
   id: 'vendor-buy', title: 'Walk to a vendor and buy an item', timeoutMs: 240_000,
   async run(ctx) {
@@ -1073,43 +1163,59 @@ export const vendorSellStep: Step = {
     await driver.call<AgentResult>('vendorAt', [state.vendor.guid, null], 120_000).catch(() => null);
     const v = await driver.call<AgentVendor | null>('vendorData').catch(() => null);
     const buys = v && v.guid === state.vendor.guid ? v.buys : undefined;
-    const inv = await driver.call<AgentItem[]>('inventory');
-    // What the vendor itself sold (the purchase) last: shop stock is often unsellable (water, the EoR Grocer's).
-    const pool = [
-      ...inv.filter((i) => i.where !== 'equipped' && INVENTORY_KINDS.sell(i) && i.guid !== state.bought?.guid),
-      ...(state.bought ? inv.filter((i) => i.guid === state.bought!.guid) : []),
-    ];
-    if (!pool.length) return skip('nothing in the pack a vendor pays for');
-    const candidates = sellableTo(pool, buys, ctx.era.key === 'ac1999-retail' ? 'ac1999' : 'eor').slice(0, 3);
-    if (!candidates.length) {
-      await driver.call('close', ['vendor']);
-      return skip(`${state.vendor.name} buys none of what the pack holds (its trade: item types 0x${(buys!.itemTypes >>> 0).toString(16)}; held: ${pool.slice(0, 4).map((c) => c.name).join(', ')})`);
-    }
     // One item, known sellable, sold and judged (fast run 2, 2026-11-07: the bought Water was tried first and
     // refused as unsellable, and that refusal failed a step whose next item sold). An appraisal says
     // IsSellable / Retained (AgentItem.unsellable); the first candidate it doesn't rule out is the one sold.
     const ruledOut: string[] = [];
-    let it: AgentItem | null = null;
-    for (const c of candidates) {
-      await driver.call<AgentResult>('appraise', [c.guid, { quiet: true }], 20_000).catch(() => null);
-      const now = (await driver.call<AgentItem[]>('inventory')).find((i) => i.guid === c.guid);
-      if (!now) continue;
-      if (now.unsellable) { ruledOut.push(`${c.name} (unsellable)`); continue; }
-      if (refusesMagic(ctx.era, buys, now)) { ruledOut.push(`${c.name} (has mana; ${state.vendor.name} doesn't deal magic items)`); continue; }
-      it = now;
-      break;
+    const pick = async (): Promise<{ it: AgentItem | null; why: string }> => {
+      const inv = await driver.call<AgentItem[]>('inventory');
+      // What the vendor itself sold (the purchase) last: shop stock is often unsellable (water, the EoR Grocer's).
+      const pool = [
+        ...inv.filter((i) => i.where !== 'equipped' && INVENTORY_KINDS.sell(i) && i.guid !== state.bought?.guid),
+        ...(state.bought ? inv.filter((i) => i.guid === state.bought!.guid) : []),
+      ];
+      if (!pool.length) return { it: null, why: 'nothing in the pack a vendor pays for' };
+      const candidates = sellableTo(pool, buys, ctx.era.key === 'ac1999-retail' ? 'ac1999' : 'eor').slice(0, 3);
+      if (!candidates.length) return { it: null, why: `${state.vendor!.name} buys none of what the pack holds (its trade: item types 0x${(buys!.itemTypes >>> 0).toString(16)}; held: ${pool.slice(0, 4).map((c) => c.name).join(', ')})` };
+      for (const c of candidates) {
+        if (ruledOut.some((r) => r.startsWith(`${c.name} (`))) continue;
+        await driver.call<AgentResult>('appraise', [c.guid, { quiet: true }], 20_000).catch(() => null);
+        const now = (await driver.call<AgentItem[]>('inventory')).find((i) => i.guid === c.guid);
+        if (!now) continue;
+        if (now.unsellable) { ruledOut.push(`${c.name} (unsellable)`); continue; }
+        if (refusesMagic(ctx.era, buys, now)) { ruledOut.push(`${c.name} (has mana; ${state.vendor!.name} doesn't deal magic items)`); continue; }
+        return { it: now, why: '' };
+      }
+      return { it: null, why: `nothing held that ${state.vendor!.name} buys is sellable: ${ruledOut.join(', ')}` };
+    };
+    let { it, why } = await pick();
+    let spawnNote = '';
+    // --admin: the persistent character holds nothing this vendor buys (run 14218e6444aa: only the Grocer's own
+    // Water): spawn something of its trade and pick again.
+    const spawn = !it ? sellSpawnCommand(ctx.era, ctx.admin, buys) : null;
+    if (spawn) {
+      const had = new Set((await driver.call<AgentItem[]>('inventory')).map((i) => i.guid));
+      await driver.chat(spawn.text);
+      let got: AgentItem | undefined;
+      for (let i = 0; i < 20 && !got; i++) {
+        await driver.sleep(500);
+        got = (await driver.call<AgentItem[]>('inventory')).find((x) => !had.has(x.guid) && x.name === spawn.name);
+      }
+      spawnNote = got ? ` (${why}: spawned ${got.name} #${got.guid.toString(16)} with ${spawn.text})` : ` (${why}; ${spawn.text} brought nothing)`;
+      ctx.log(`   sell: ${spawnNote.trim()}`);
+      if (got) ({ it, why } = await pick());
     }
     if (!it) {
       await driver.call('close', ['vendor']);
-      return skip(`nothing held that ${state.vendor.name} buys is sellable: ${ruledOut.join(', ')}`);
+      return skip(`${why}${spawnNote}`, { allow: [ADMIN_SPAWN_CHATTER] });
     }
     const r = await driver.call<AgentResult>('sell', [it.guid, null, state.vendor.guid], 60_000);
     const screenshots = await shots(ctx, r.ok ? 'vendor-sold' : 'vendor-not-sold');
     await driver.call('close', ['vendor']);
-    const passed = ruledOut.length ? ` (passed over: ${ruledOut.join(', ')})` : '';
-    if (!r.ok) return fail(`selling ${it.name} #${it.guid.toString(16)} to ${state.vendor.name} (its trade accepts it, its appraisal allows a sale): ${msg(r)}${passed}`, { screenshots });
+    const passed = (ruledOut.length ? ` (passed over: ${ruledOut.join(', ')})` : '') + spawnNote;
+    if (!r.ok) return fail(`selling ${it.name} #${it.guid.toString(16)} to ${state.vendor.name} (its trade accepts it, its appraisal allows a sale): ${msg(r)}${passed}`, { screenshots, allow: [ADMIN_SPAWN_CHATTER] });
     const echo = saleEcho(ctx.era);
-    return ok(`sold ${it.name} #${it.guid.toString(16)} to ${state.vendor.name}: ${msg(r)}${passed}`, { screenshots, allowRefusal: (x) => !!echo?.(x) });
+    return ok(`sold ${it.name} #${it.guid.toString(16)} to ${state.vendor.name}: ${msg(r)}${passed}`, { screenshots, allow: [ADMIN_SPAWN_CHATTER], allowRefusal: (x) => !!echo?.(x) });
   },
 };
 
@@ -1201,6 +1307,138 @@ async function findPrey(ctx: StepContext, exclude: number[] = []): Promise<{ pre
 }
 
 /**
+ * --admin: spawn PREY_SPAWN in front of the character and take it as the prey (chosen by the data above, so not
+ * judged again by name: ClassicACE has no world SQL and may not send its level). Null without --admin or a spawn
+ * command; else the new creature (or none) and what was done. It has a lifespan, so one left alive goes by itself.
+ */
+async function spawnPrey(ctx: StepContext, why: string, attempt: number): Promise<{ prey: AgentObject | null; note: string } | null> {
+  const cmd = preySpawnCommand(ctx.era, ctx.admin);
+  if (!cmd) return null;
+  const { driver } = ctx;
+  // A clear spot first (the ClassicACE gate run of 2026-12-02 spawned one behind a building wall at 0xA9B40033:
+  // "a wall stands between you", no swings either way): out of any building, then facing PREY_SPAWN_CLEAR_M of open
+  // ground (the movement probe), so @createliveops' "in front of you" is on it. A retry first walks on along it.
+  const out = await walkOutOfBuilding(ctx);
+  // Never indoors: ACE places a command's creature 5 m in front, in the character's own cell's context
+  // (AdminCommands.CreateObjectForCommand), so from a room it lands in a room, behind a wall.
+  if (out.place !== 'outdoors') {
+    const note = `${out.note}not spawning a ${PREY_SPAWN.name}: the character is in ${out.place === 'dungeon' ? 'a dungeon' : 'a building'} (${out.cell === null ? 'cell unknown' : cellTarget(out.cell)}), where a spawn lands in a room`;
+    ctx.log(`   prey: ${note}`);
+    return { prey: null, note: `${why}; ${note}` };
+  }
+  const at = await driver.call<{ x: number; y: number; heading: number } | null>('where');
+  let heading = at ? await openHeading(ctx, PREY_SPAWN_CLEAR_M, at) : null;
+  const setup: string[] = out.note ? [out.note.replace(/; $/, '')] : [];
+  if (heading !== null && attempt > 0) {
+    const w = await driver.call<AgentResult>('walkTo', [`${PREY_RETRY_WALK_M}m ${compassPoint(heading)}`, { stopOnAggro: false }], 60_000).catch((e: Error) => ({ ok: false, message: e.message } as AgentResult));
+    setup.push(`walked ${PREY_RETRY_WALK_M} m ${compassPoint(heading)} to try again (${msg(w)})`);
+    const there = await driver.call<{ x: number; y: number; heading: number; cell: number } | null>('where');
+    heading = there && isOutdoorCell(there.cell) ? await openHeading(ctx, PREY_SPAWN_CLEAR_M, there) : null;
+  }
+  if (heading === null) {
+    const note = `${setup.length ? `${setup.join('; ')}; ` : ''}not spawning a ${PREY_SPAWN.name}: no ${PREY_SPAWN_CLEAR_M} m of open ground in any of eight directions`;
+    ctx.log(`   prey: ${note}`);
+    return { prey: null, note: `${why}; ${note}` };
+  }
+  await driver.call('turn', [heading]);
+  await driver.sleep(800);
+  setup.push(`faced ${Math.round(heading)}° (${PREY_SPAWN_CLEAR_M} m open)`);
+  const monsters = async (): Promise<AgentObject[]> => (await observe(ctx, { filter: 'monster', radius: 40, max: 40 })).nearby.filter((x) => x.kind === 'monster');
+  const had = new Set((await monsters()).map((x) => x.guid));
+  await driver.chat(cmd);
+  let prey: AgentObject | undefined;
+  for (let i = 0; i < 20 && !prey; i++) {
+    await driver.sleep(500);
+    prey = (await monsters()).find((x) => !had.has(x.guid) && x.name === PREY_SPAWN.name);
+  }
+  const how = setup.length ? ` (${setup.join('; ')})` : '';
+  const note = prey
+    ? `${why}; spawned a ${PREY_SPAWN.name} #${prey.guid.toString(16)} ${prey.dist.toFixed(0)} m off with ${cmd}${how} (level 2, 5 health, hits up to 7, no spells; gone in ${PREY_SPAWN.lifespanS / 60} min)`
+    : `${cmd}${how} brought no ${PREY_SPAWN.name} within 10 s`;
+  ctx.log(`   prey: ${note}`);
+  return { prey: prey ?? null, note };
+}
+
+/** Open ground the spawn spot needs ahead (ACE TryCreateObject places it about 2 m in front; the rest is room to fight). */
+export const PREY_SPAWN_CLEAR_M = 12;
+/** Spawns per kill step: a spawn the attack never reaches gets one more, from a spot this far along open ground. */
+export const PREY_SPAWN_TRIES = 2;
+export const PREY_RETRY_WALK_M = 10;
+
+/**
+ * The landscape cell a global position (x east, y north; 192 m landblocks of 8 x 8 cells of 24 m) lies in:
+ * 0xXXYY00NN with NN = cellX * 8 + cellY + 1 (Holtburg's POI landing, [84 7.1] in 0xA9B4, is 0xA9B40019).
+ */
+export function outdoorCellAt(x: number, y: number): number | null {
+  const lbx = Math.floor(x / 192), lby = Math.floor(y / 192);
+  if (lbx < 0 || lby < 0 || lbx > 0xfe || lby > 0xfe) return null;
+  const cx = Math.min(7, Math.floor((x - lbx * 192) / 24)), cy = Math.min(7, Math.floor((y - lby * 192) / 24));
+  return ((lbx << 24) | (lby << 16) | (cx * 8 + cy + 1)) >>> 0;
+}
+
+/** Where to walk out of a building to: the landscape cell under you, then the four 24 m beyond it (N, E, S, W). */
+export function outdoorCellsAround(at: { x: number; y: number }): number[] {
+  const out: number[] = [];
+  for (const [dx, dy] of [[0, 0], [0, 24], [24, 0], [0, -24], [-24, 0]]) {
+    const c = outdoorCellAt(at.x + dx, at.y + dy);
+    if (c !== null && !out.includes(c)) out.push(c);
+  }
+  return out;
+}
+
+/** An outdoor (landscape) cell: low word under 0x100 (placeOf's own rule); an interior cell is 0x0100 and up. */
+export const isOutdoorCell = (cell: number | null | undefined): boolean => cell !== null && cell !== undefined && ((cell >>> 0) & 0xffff) < 0x100;
+
+/**
+ * Where the character is, by its cell first: a landscape cell is outdoors; an interior cell is a dungeon only when
+ * placeOf says so, else a building's room. placeOf alone can say 'unknown' for a room whose EnvCell the page hasn't
+ * loaded; on ClassicACE the kill step then spawned its rabbit inside Holtburg's Grocer (0xA9B40141, from 0xA9B4016A;
+ * live gate 1a3370d21).
+ */
+export function placeByCell(cell: number | null | undefined, placeOf: Place): Place {
+  if (cell === null || cell === undefined) return placeOf;
+  if (isOutdoorCell(cell)) return 'outdoors';
+  return placeOf === 'dungeon' ? 'dungeon' : 'building';
+}
+
+async function placeNow(ctx: StepContext): Promise<{ place: Place; cell: number | null }> {
+  const at = await ctx.driver.call<{ cell: number } | null>('where');
+  const cell = at ? at.cell >>> 0 : null;
+  return { place: placeByCell(cell, (await ctx.driver.placeOf([])).me), cell };
+}
+
+/** In a building's room: walk out through its door to the landscape cell outside (walk_to routes doorways). */
+export async function walkOutOfBuilding(ctx: StepContext): Promise<{ place: Place; note: string; cell: number | null }> {
+  const { driver } = ctx;
+  let now = await placeNow(ctx);
+  let note = '';
+  if (now.place !== 'building') return { ...now, note };
+  const at = await driver.call<{ x: number; y: number } | null>('where');
+  for (const cell of at ? outdoorCellsAround(at) : []) {
+    const w = await driver.call<AgentResult>('walkTo', [cellTarget(cell), { stopOnAggro: false }], 60_000).catch((e: Error) => ({ ok: false, message: e.message } as AgentResult));
+    now = await placeNow(ctx);
+    note = `walked out of the building to ${cellTarget(cell)} (${msg(w)}); `;
+    if (now.place === 'outdoors') break;
+  }
+  return { ...now, note };
+}
+
+/** The bearings tried for open ground, in order: ahead, then the quarters, then the diagonals. */
+export const OPEN_TURNS = [0, 90, 180, 270, 45, 135, 225, 315] as const;
+/** The movement probe ended within 1 m of the point it was sent to: nothing in the way. */
+export const probeOpen = (to: { x: number; y: number }, end: { x: number; y: number } | null): boolean => !!end && Math.hypot(end.x - to.x, end.y - to.y) < 1;
+
+/** The first bearing (from `at`'s heading, OPEN_TURNS) with `metres` of open ground by the client's movement probe, or null. */
+export async function openHeading(ctx: StepContext, metres: number, at: { x: number; y: number; heading: number }): Promise<number | null> {
+  for (const turn of OPEN_TURNS) {
+    const d = (at.heading + turn) % 360;
+    const to = { x: at.x + metres * Math.sin(d * Math.PI / 180), y: at.y + metres * Math.cos(d * Math.PI / 180) };
+    if (probeOpen(to, await ctx.driver.call<{ x: number; y: number } | null>('probe', [to]))) return d;
+  }
+  return null;
+}
+
+/**
  * What the kill fights with. A wielded caster makes the attack a spell (AgentApi.attack: the best War / Void attack
  * spell): kept when the character can cast one (its school trained, the mana there), else taken off and a held melee
  * weapon wielded, or bare hands (run 4: Wand wielded, War Magic untrained, "you know no attack spell you can cast").
@@ -1242,10 +1480,20 @@ export const killStep: Step = {
     let note = '';
     let f: Awaited<ReturnType<typeof fight>> | null = null;
     let armed: { note: string } | null = null;
+    let spawned: string | null = null;
+    let spawns = 0;
+    const spawnedGuids: number[] = [];
     for (let attempt = 0; attempt < KILL_TRIES; attempt++) {
-      const found = await findPrey(ctx, noSwingGuids);
+      let found = await findPrey(ctx, noSwingGuids);
+      if (!found.prey && spawns < PREY_SPAWN_TRIES && preySpawnCommand(ctx.era, ctx.admin)) {
+        // --admin: nothing near is safe for the persistent character (run 14218e6444aa by Holtburg: only The
+        // Chicken, which hits up to 10.5 against PREY_LIMITS' 8): spawn a weak creature in front of it, on open
+        // ground; one the attack never reached is spawned once more from farther along it.
+        const s = await spawnPrey(ctx, found.note, spawns++);
+        if (s) { spawned = s.note; if (s.prey) { spawnedGuids.push(s.prey.guid); found = { prey: s.prey, note: s.note }; } }
+      }
       if (!found.prey) {
-        if (!noSwing.length) return skip(found.note);
+        if (!noSwing.length) return skip(spawned ? `${found.note}; ${spawned}` : found.note, { allow: [ADMIN_SPAWN_CHATTER] });
         return fail(`ATTACK NEVER SWUNG at ${noSwing.join('; ')}, and no other creature to try (${found.note})`);
       }
       prey = found.prey;
@@ -1273,8 +1521,8 @@ export const killStep: Step = {
     await ctx.driver.sleep(2500);
     const c = await observe(ctx, { filter: 'corpse', radius: 40, max: 10 });
     const corpse = c.nearby.filter((x) => x.kind === 'corpse' && x.name.toLowerCase().includes(prey.name.toLowerCase())).sort((a, b) => a.dist - b.dist)[0];
-    ctx.state.kill = { name: prey.name, guid: prey.guid, corpse: corpse?.guid ?? null };
-    return ok(`killed ${prey.name} (${note}): ${f.detail}${corpse ? `; its corpse is #${corpse.guid.toString(16)}` : '; no corpse seen'}`, { screenshots: await shots(ctx, 'kill') });
+    ctx.state.kill = { name: prey.name, guid: prey.guid, corpse: corpse?.guid ?? null, ...(spawnedGuids.includes(prey.guid) ? { spawned: true } : {}) };
+    return ok(`killed ${prey.name} (${note}): ${f.detail}${corpse ? `; its corpse is #${corpse.guid.toString(16)}` : '; no corpse seen'}`, { screenshots: await shots(ctx, 'kill'), allow: [ADMIN_SPAWN_CHATTER] });
   },
 };
 
@@ -1283,14 +1531,27 @@ export const corpseOpenStep: Step = {
   async run(ctx) {
     const g = ctx.state.kill?.corpse;
     if (!g) return skip(ctx.state.kill ? 'the kill left no corpse in view' : 'nothing was killed');
-    const r = await ctx.driver.call<AgentResult>('use', [g, {}], 60_000);
-    await ctx.driver.sleep(1500);
-    const o = await observe(ctx, { max: 0 });
-    const open = (o.windows ?? []).some((w) => w.startsWith('Container'));
+    const tryOpen = async (): Promise<{ r: AgentResult; open: boolean }> => {
+      const r = await ctx.driver.call<AgentResult>('use', [g, {}], 60_000);
+      await ctx.driver.sleep(1500);
+      const o = await observe(ctx, { max: 0 });
+      return { r, open: (o.windows ?? []).some((w) => w.startsWith('Container')) };
+    };
+    let { r, open } = await tryOpen();
+    let again = '';
+    if ((!r.ok || !open) && ctx.state.kill?.spawned) {
+      // The --admin prey's corpse only (a natural one fails at once): the ClassicACE gate run of 1a3370d21 got no
+      // reply to its use after a first spawned rabbit the attack never reached (its run-up answered "Action
+      // cancelled!"), while natural corpses there open at once, even the instant the creature dies. The cause is
+      // unproven (see progress.md, 2026-12-02 GATE.dm-natural-prey); a player clicks again from beside it, and so does the step, once.
+      const w = await ctx.driver.call<AgentResult>('walkTo', [g, { stopOnAggro: false }], 30_000).catch((e: Error) => ({ ok: false, message: e.message } as AgentResult));
+      again = ` (first use: ${msg(r)}; walked beside it (${msg(w)}) and used it again)`;
+      ({ r, open } = await tryOpen());
+    }
     const screenshots = await shots(ctx, 'corpse-open');
-    if (!r.ok || !open) return fail(`use of the corpse: ${msg(r)}; container window ${open ? 'open' : 'not open'}`, { screenshots });
+    if (!r.ok || !open) return fail(`use of the corpse: ${msg(r)}; container window ${open ? 'open' : 'not open'}${again}`, { screenshots });
     await ctx.driver.call('close', ['container']);
-    return ok(`opened: ${msg(r)}`, { screenshots });
+    return ok(`opened: ${msg(r)}${again}`, { screenshots });
   },
 };
 
@@ -1718,6 +1979,153 @@ export const adminPrepStep: Step = {
   },
 };
 
+// ── Admin home: the persistent gate character brought back to town (--admin) ──
+
+/**
+ * The live gate plays one persistent character per era (+Firsthour Dvyme on lgateeor), and where it ends a run is
+ * where the next one starts. Through November 2026 the end-of-retail character sat in a dungeon (0x01D20291, Dread
+ * Mu-miyah about) and every gate run skipped vendor-buy, vendor-sell, kill, corpse-open and running-jump-coast
+ * ("no vendor within 400 m", "the character is in a dungeon") without failing anything. tools/probe-ledge-drop.ts
+ * teleports these same accounts into Mountain Keep and sends them home only when it gets to its end.
+ *
+ * So with --admin, right after entering the world, an ACE-family era's character that is in a dungeon cell, or (where
+ * the era's world data places its vendors) farther than HOME_VENDOR_M from any general goods vendor, is sent home with
+ * the era's admin teleport (LEDGE_ERAS home: ACE / ClassicACE `@telepoi Holtburg`, AdminCommands.HandleTeleportPoi,
+ * AccessLevel.Developer; live-gate.sh ensure_admin makes the gate's accounts admins). Holtburg has the general vendors
+ * the vendor steps walk to and the weak creatures the kill step picks. Nothing is typed when it is home.
+ */
+export const HOME_VENDOR_M = 600;
+/** Health below this fraction of its max at the start gets the era's admin heal (the kill step backs off below half). */
+export const HOME_HEAL_BELOW = 0.9;
+
+export interface HomeFacts {
+  /** Where the player is (placeOf: an EnvCell without SeenOutside is a dungeon). */
+  place: Place;
+  /** The player's cell (AgentApi where), for the log. */
+  cell: number | null;
+  /** Distance to the nearest general goods vendor in the era's world data within HOME_VENDOR_M (null: none, or no data). */
+  generalVendorM: number | null;
+  /** The era's world data lists its vendors (loadVendorSpots), so a missing one means "far from any town". */
+  vendorData: boolean;
+  /** Health as a fraction of its max (null: unknown). */
+  health: number | null;
+  /** Pyreals held (AgentSelf pyreals; absent / null: unknown). */
+  pyreals?: number | null;
+}
+
+export interface HomePlan {
+  /** The teleport to type, or null (home already, or the era has none). */
+  teleport: string | null;
+  /** The heal to type after it, or null. */
+  heal: string | null;
+  /** The pyreal top-up to type, or null (enough held, unknown, or the era has no spawn). */
+  money?: string | null;
+  why: string;
+}
+
+/**
+ * Pyreals under this get a top-up of HOME_PYREALS_TOPUP (`@ci 273 <n>`, Pyreal, wcid 273 in both ACE worlds): run
+ * 14218e6444aa's ClassicACE character had 4, and vendor-buy skipped ("sells nothing 4 pyreals pay for").
+ */
+export const HOME_MIN_PYREALS = 100;
+export const HOME_PYREALS_TOPUP = 500;
+export const PYREAL_WCID = 273;
+
+/**
+ * The era's admin teleport home, or null. AC1999 is left alone: its gate character has not been seen drifting, and
+ * the AC1999 server's `@teletown` answer and access have not been checked in a live run.
+ */
+export function homeCommand(era: EraPlan): string | null {
+  if (era.key === 'ac1999-retail') return null;
+  return LEDGE_ERAS[era.key]?.home ?? null;
+}
+
+/** The era's admin heal (ACE @heal, AccessLevel.Envoy: health, stamina and mana of yourself with nothing selected), or null. */
+export function healCommand(era: EraPlan): string | null {
+  return era.key === 'ac1999-retail' ? null : '@heal';
+}
+
+const cellText = (c: number | null): string => (c === null ? 'cell unknown' : `cell 0x${(c >>> 0).toString(16).toUpperCase().padStart(8, '0')}`);
+
+/** Whether the persistent character must be sent home, with which command, and why (pure: tests/verify-playthrough-admin-home.ts). */
+export function planHomeReturn(era: EraPlan, f: HomeFacts): HomePlan {
+  const cmd = homeCommand(era);
+  if (!cmd) return { teleport: null, heal: null, why: `no admin teleport home in ${era.key}: left where it is (${f.place}, ${cellText(f.cell)})` };
+  const heal = f.health !== null && f.health < HOME_HEAL_BELOW ? healCommand(era) : null;
+  const spawn = adminSpawn(era);
+  const money = spawn && f.pyreals !== undefined && f.pyreals !== null && f.pyreals < HOME_MIN_PYREALS ? spawn.inPack(PYREAL_WCID, HOME_PYREALS_TOPUP) : null;
+  const healWhy = (heal ? `; health ${Math.round(f.health! * 100)}%, so ${heal}` : '') + (money ? `; ${f.pyreals} pyreals, so ${money}` : '');
+  if (f.place === 'dungeon') return { teleport: cmd, heal, money, why: `in a dungeon (${cellText(f.cell)}): ${cmd}${healWhy}` };
+  if (f.vendorData && f.generalVendorM === null) {
+    return { teleport: cmd, heal, money, why: `no general vendor within ${HOME_VENDOR_M} m in the world data (${f.place}, ${cellText(f.cell)}): ${cmd}${healWhy}` };
+  }
+  const near = f.generalVendorM !== null ? `a general vendor ${f.generalVendorM.toFixed(0)} m off` : 'no vendor data, not in a dungeon';
+  return { teleport: null, heal, money, why: `home already (${f.place}, ${cellText(f.cell)}, ${near}): nothing typed${healWhy}` };
+}
+
+async function homeFacts(ctx: StepContext): Promise<HomeFacts> {
+  const { driver } = ctx;
+  const at = await driver.call<{ x: number; y: number; cell: number } | null>('where');
+  const place = (await driver.placeOf([])).me;
+  const gen = nearestVendorSpot(ctx.vendorSpots ?? null, at, HOME_VENDOR_M, true);
+  return { place, cell: at ? at.cell >>> 0 : null, generalVendorM: gen ? gen.dist : null, vendorData: !!ctx.vendorSpots?.length, health: (await driver.probe()).health,
+    pyreals: (await self(ctx).catch(() => null))?.pyreals ?? null };
+}
+
+export const adminHomeStep: Step = {
+  id: 'admin-home', title: 'Admin home: a gate character left in a dungeon or far from town is teleported back (--admin)', timeoutMs: 120_000, withOnly: true,
+  async run(ctx) {
+    const { driver } = ctx;
+    const before = await homeFacts(ctx);
+    const plan = planHomeReturn(ctx.era, before);
+    ctx.log(`   home: ${plan.why}`);
+    const said: string[] = [plan.why];
+    if (plan.teleport) {
+      const chatFrom = driver.peek().chat.length;
+      await driver.chat(plan.teleport);
+      // Portal space, then the world in another cell that is not a dungeon's.
+      const end = driver.now() + 90_000;
+      let after: HomeFacts | null = null;
+      let sawPortal = false;
+      while (driver.now() < end) {
+        await driver.sleep(1000);
+        const no = driver.peek().chat.slice(chatFrom).find((l) => NOT_ADMIN.test(l) || /not found/i.test(l));
+        if (no) return fail(`${plan.why}; the server said "${no}" (--admin needs an admin test account)`, { allow: [/[\s\S]*/] });
+        const p = await driver.probe();
+        if (p.screen === 'portal-space') { sawPortal = true; continue; }
+        if (p.screen !== 'world') continue;
+        const f = await homeFacts(ctx);
+        if (f.cell !== null && f.cell !== before.cell && f.place !== 'dungeon') { after = f; break; }
+      }
+      if (!after) {
+        const reply = driver.peek().chat.slice(chatFrom).filter((l) => !/^you (say|tell)\b/i.test(l));
+        return fail(`${plan.why}; still not home 90 s later${reply.length ? ` ("${reply[0]}")` : ''}: the vendor, kill and relog steps would run in the wrong place`, { allow: [/[\s\S]*/] });
+      }
+      await driver.sleep(3000); // the town's objects stream in
+      const arrived = `arrived${sawPortal ? ' through portal space' : ''}: ${after.place}, ${cellText(after.cell)}${after.generalVendorM !== null ? `, a general vendor ${after.generalVendorM.toFixed(0)} m off` : ''}`;
+      ctx.log(`   home: ${arrived}`);
+      said.push(arrived);
+    }
+    if (plan.heal) {
+      await driver.chat(plan.heal);
+      await driver.sleep(1500);
+      const h = (await driver.probe()).health;
+      said.push(`${plan.heal}: health now ${h === null ? 'unknown' : `${Math.round(h * 100)}%`}`);
+    }
+    if (plan.money) {
+      await driver.chat(plan.money);
+      let now: number | null = null;
+      for (let i = 0; i < 10; i++) {
+        await driver.sleep(500);
+        now = (await self(ctx).catch(() => null))?.pyreals ?? null;
+        if (now !== null && now >= HOME_MIN_PYREALS) break;
+      }
+      said.push(`${plan.money}: ${now === null ? 'pyreals unknown' : `${now} pyreals now`}`);
+    }
+    return ok(said.join('; '), { allow: [/[\s\S]*/] });
+  },
+};
+
 /** An NPC's no to a gift. */
 const GIVE_REFUSED = /doesn't know what to do with that|not interested|doesn't want|does not want|won't accept|refus|can't be given|cannot be given|does not accept|isn't interested|no use for|hands? it back|gives? it back|action cancelled/i;
 
@@ -1933,6 +2341,8 @@ export const logoutAndBackStep: Step = {
 export function playthroughSteps(era: EraPlan, opts: { admin?: boolean } = {}): Step[] {
   return [
     enterWorldStep,
+    // Before anything that depends on where the character stands (vendors, prey, the running jump, the relogs).
+    ...(opts.admin && homeCommand(era) ? [adminHomeStep] : []),
     ...era.panels.map(panelStep),
     vendorBuyStep,
     vendorSellStep,

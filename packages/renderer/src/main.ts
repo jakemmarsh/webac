@@ -139,7 +139,7 @@ import { rangedSpeechInRange } from './chat/RangedSpeechGate.js';
 import { PingLatencyTracker } from './network/PingLatencyTracker.js';
 import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
-import { AgentApi, agentApiEnabled, agentStopMovingNeeded, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
+import { AgentApi, agentApiEnabled, agentStopMovingReason, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
 import { createHostAttack } from './agent/hostAttack.js';
 import { withPublicDescription, type AgentAppraisal, type PublicDescription } from './agent/itemRecord.js';
 import { skillKey, skillSpellLines, spellSkillMod } from './agent/spellFamilies.js';
@@ -203,7 +203,7 @@ import { eraClientRules, unsupportedFeatures, correctedOptionsWord, type EraFeat
 import { setAgentTownsEra } from './agent/towns.js';
 import { Ac1999World, ac1999SeedSource, ac1999ServerKey, type Ac1999PatchEvent, type Ac1999SeedSource } from './era/Ac1999World.js';
 import { Ac1999PatchProgress } from './era/Ac1999PatchProgress.js';
-import { eraPortalOverlay, eraStreamPlan, eraUnavailableText, forgetImportedEraFiles, eraSwitchReloadUrl, planEraDats, resolveBootEra, stashEraSwitch, takeEraSwitch, type DatSource, type EraDatPlan, type EraStreamPlan, type EraSwitch } from './era/EraBoot.js';
+import { eraPortalOverlay, eraStreamPlan, eraUnavailableText, forgetImportedEraFiles, eraSwitchReloadUrl, eraDatProbesWith, planEraDats, resolveBootEra, stashEraSwitch, takeEraSwitch, type DatSource, type EraDatPlan, type EraStreamPlan, type EraSwitch } from './era/EraBoot.js';
 import { EnvCellRenderer } from './world/EnvCellRenderer.js';
 import {
   applySurfaceCellVisibility, objectCellDrawn, type SurfaceView} from './world/buildingCells.js';
@@ -906,6 +906,8 @@ let moveLimiterReporter: MoveLimiterReporter | null = null;
 let measuredFps = 0;
 /** What the movement-event sources and the connection's pacer count are read from (set once the world's pieces exist). */
 let moveLimiterSources: () => readonly import('./scene/CameraController.js').MovementEventSource[] = () => [];
+/** BUG.agent-stop-moving-repeat-after-keyup — why each recent agent Stop Moving went out (move_limiter agentStops). */
+let moveLimiterAgentStops: () => readonly string[] = () => [];
 let moveLimiterTxPaced: () => number | null = () => null;
 /** BUG.pacer-burst-telemetry — what the connection's pacer held (NetDiagnostics txPacedStats), and whether an agent is attached. */
 let moveLimiterPaced: () => PacedStats | null = () => null;
@@ -960,27 +962,33 @@ let eraDatPlan: EraDatPlan = {
 let pendingEraLogin: EraSwitch | null = null;
 
 /** HEAD that answers with a DAT, not a dev server's HTML fallback page. */
-async function headLooksLikeDat(url: string): Promise<boolean> {
-  try {
-    const r = await fetch(url, { method: 'HEAD', cache: 'no-store' });
-    const type = r.headers.get('content-type') ?? '';
-    const len = Number(r.headers.get('content-length') ?? '0');
-    return r.ok && !type.includes('text/html') && len > 4096;
-  } catch {
-    return false;
-  }
-}
-
+/**
+ * The era's hosted-file probes (era/EraBoot.ts headLooksLikeDat: each one time-limited).
+ * OBS.boot-stall-open-step: a probe in flight is a streamOpen entry named by its role.
+ */
 function eraDatProbes() {
-  return { headOk: headLooksLikeDat };
+  return eraDatProbesWith({
+    onProbe: (role, running) => {
+      if (running) preworldReporter?.bootStreamStep(role, 'probe', 0);
+      else preworldReporter?.bootStreamDone(role);
+    },
+  });
 }
 
-/** One DAT's bytes from its era source: a (cached) download. */
+/**
+ * One DAT's bytes from its era source: a (cached) download. OBS.boot-stall-open-step:
+ * while it loads, the boot telemetry's streamOpen names its role (step 'download').
+ */
 async function loadEraDat(
-  src: DatSource, label: string,
+  src: DatSource, label: string, role: DatRole,
   onProgress?: (pct: number, loadedBytes: number, totalBytes: number) => void,
 ): Promise<ArrayBuffer> {
-  return fetchDat(src.url, label, onProgress, src.cacheNamespace);
+  preworldReporter?.bootStreamStep(role, 'download', 0);
+  try {
+    return await fetchDat(src.url, label, onProgress, src.cacheNamespace);
+  } finally {
+    preworldReporter?.bootStreamDone(role);
+  }
 }
 
 async function initRangedDatSplash(): Promise<boolean> {
@@ -1284,6 +1292,8 @@ async function bootStreamedDats(pointerUrl: string, opts: { scope?: StreamScope;
   const t0 = performance.now();
   const scope = opts.scope ?? 'all';
   setStreamBootPhase(scope, 'download');
+  // OBS.boot-stall-open-step — a boot screen left mid-open names this set's step (streamOpen).
+  preworldReporter?.bootStreamStep(scope, 'pointer', 0);
   // Whole DATs this boot downloads besides the set (an AC1999 world), and a
   // second set (the world's, booting concurrently): one meter over all of it.
   // Each boot ADDS its bytes to the announced total when it learns them (so
@@ -1293,8 +1303,9 @@ async function bootStreamedDats(pointerUrl: string, opts: { scope?: StreamScope;
     wholeBytes: Math.max(0, opts.wholeBytes ?? 0),
     announce: (bytes) => (patchMeterAnnounced += bytes),
     emit: onPatchEvent,
-    // The pre-world art joins the set's total after its Begin: the meter keeps
-    // its Begin; the boot telemetry counts the bytes in its total (onPatchEvent's guard).
+    // The pre-world art joins the set's total after its Begin: downloaded art
+    // re-announces the meter's Begin (BUG.patch-meter-art); cache-served art only
+    // tops up the boot telemetry's total (onPatchEvent's guard).
     grew: (bytes) => { if (!patchCancelled && patchScreenActive) preworldReporter?.bootPatchGrew(bytes); },
   });
   const s = await openStreamingDats({
@@ -1302,9 +1313,15 @@ async function bootStreamedDats(pointerUrl: string, opts: { scope?: StreamScope;
     bypassCache: datCacheBypass,
     scope,
     network: streamNetwork,
-    onProgress: (done, total) => feed.onProgress(done, total),
-    // A warm profile's world + terrain packs and UI art load from the object cache before open() resolves.
-    onWorldCache: () => setStreamBootPhase(scope, 'world_cache'),
+    onProgress: (done, total, network) => feed.onProgress(done, total, network),
+    // BOOT.black-before-splash — the splash's files first on the network (StreamingDats.splashLead).
+    splashFirst: patchPlan.splash && scope !== 'world',
+    // Each awaited step (pointer attempts included) for the boot telemetry's streamOpen; a warm
+    // profile's world + terrain packs and UI art load from the object cache before open() resolves.
+    onOpenStep: (step, pointerTries) => {
+      preworldReporter?.bootStreamStep(scope, step, pointerTries);
+      if (step === 'world_cache') setStreamBootPhase(scope, 'world_cache');
+    },
     // Dev only: ?cacheReadDelayMs=N makes big object-cache reads N ms slower (tools/probe-warm-boot-cache.ts).
     ...(urlOverridesEnabled() ? {
       cacheReadDelayMs: Number(new URLSearchParams(window.location.search).get('cacheReadDelayMs') ?? 0) || 0,
@@ -1354,7 +1371,7 @@ function ensureHighResDat(onProgress?: (pct: number, loadedBytes: number, totalB
         // Streamed: highres files are leaves fetched with their textures (DatClosure walks the level-0 entry under Very High).
         const db = streamingDats
           ? streamingDats.highres
-          : new DatDatabase(await loadEraDat(eraDatPlan.sources.highres, 'highres.dat', onProgress));
+          : new DatDatabase(await loadEraDat(eraDatPlan.sources.highres, 'highres.dat', 'highres', onProgress));
         console.log(`[AC] client_highres.dat mounted (HiFi DAT): ${db.fileCount} files, iteration ${db.totalIterations}`);
         highResDb = db;
         for (const mount of highResMounters) mount(db);
@@ -1465,7 +1482,7 @@ async function main() {
     trace: preworldReporter.trace,
     era: () => activeEra.id,
     server: () => preworldServer(),
-    context: () => ({ sources: moveLimiterSources(), fps: measuredFps, routine: automationReporter?.runningRoutine ?? null, txPaced: moveLimiterTxPaced(), paced: moveLimiterPaced(), agent: moveLimiterAgent() }),
+    context: () => ({ sources: moveLimiterSources(), agentStops: moveLimiterAgentStops(), fps: measuredFps, routine: automationReporter?.runningRoutine ?? null, txPaced: moveLimiterTxPaced(), paced: moveLimiterPaced(), agent: moveLimiterAgent() }),
   });
   moveLimiterReporter.install(window, document);
   { const ml = moveLimiterReporter; worldReporter.onSessionStart(() => ml.sessionStarted()); }
@@ -1680,7 +1697,7 @@ async function main() {
     + `${streamed ? `; ${separateWorld ? 'the interface streams' : 'the DATs stream'} from set ${streamed.store.pointer.set}` : ''}`
     + `${worldSet && worldStreamingDats ? `; the world streams from set ${worldStreamingDats.store.pointer.set}` : ''}`);
 
-  const portalBuf = streamed ? null : await loadEraDat(eraDatPlan.sources.portal, 'portal.dat');
+  const portalBuf = streamed ? null : await loadEraDat(eraDatPlan.sources.portal, 'portal.dat', 'portal');
 
   // Parse portal.dat immediately so we can extract the logo texture
   await new Promise(r => setTimeout(r, 30));
@@ -1735,12 +1752,12 @@ async function main() {
   // An era with its own world portal (AC1999) loads it and its cell whole
   // unless its world streams; the interface set's cell is never read for it.
   const worldPortalSrc = eraDatPlan.sources.worldPortal;
-  const worldPortalBuf = !worldStreamingDats && worldPortalSrc ? await loadEraDat(worldPortalSrc, 'portal.dat (world)') : null;
-  const cellBuf = worldStreamingDats ? null : await loadEraDat(eraDatPlan.sources.cell, 'cell.dat');
+  const worldPortalBuf = !worldStreamingDats && worldPortalSrc ? await loadEraDat(worldPortalSrc, 'portal.dat (world)', 'worldPortal') : null;
+  const cellBuf = worldStreamingDats ? null : await loadEraDat(eraDatPlan.sources.cell, 'cell.dat', 'cell');
 
   let langBuf: ArrayBuffer | null = null;
   try {
-    if (!streamed) langBuf = await loadEraDat(eraDatPlan.sources.local, 'language.dat');
+    if (!streamed) langBuf = await loadEraDat(eraDatPlan.sources.local, 'language.dat', 'local');
   } catch {
     console.warn('[AC] Language DAT not found, UI layouts will not be available');
   }
@@ -1816,8 +1833,11 @@ async function main() {
   const ac1999SeedFor = (url: string): Ac1999SeedSource | undefined =>
     ac1999SeedSource(streamed1999World ? worldStreamingDats?.store : null, serverIdFromUrl(url));
   if (ac1999World && pendingEraLogin) {
+    // OBS.boot-stall-open-step — the stored server patch files' read (object cache) is its own stage.
+    preworldReporter.bootStage('patch_restore');
     const n = await ac1999World.restore(datCacheStore, ac1999ServerKey(pendingEraLogin.connectUrl), ac1999SeedFor(pendingEraLogin.connectUrl));
     if (n) console.log(`[AC:1999] ${n} stored server DAT patch file(s) applied`);
+    preworldReporter.bootStage('dat_parse');
   }
 
   // Parse MasterProperty (0x39000001) — required for LayoutDesc BaseProperty parsing
@@ -2420,7 +2440,10 @@ async function main() {
   // A warm profile had the world packs locally and boot loaded them: build now (+ the sky's closure first).
   const worldInline = !worldStreamingDats || worldStreamingDats.worldPacksResident();
   if (worldStreamingDats && worldInline) {
+    // OBS.boot-stall-open-step — the sky's closure may fetch over the network: its own stage.
+    preworldReporter.bootStage('sky_art');
     await worldStreamingDats.closure.ensure(skyObjectRoots(regionDesc?.skyInfo), FetchPriority.Critical).catch(() => { /* sky streams on miss */ });
+    preworldReporter.bootStage('world_init');
   }
   const worldInit = (label: string, run: () => void): void => {
     if (worldInline) run();
@@ -2462,7 +2485,11 @@ async function main() {
   // move through instanceMatrix) — freeze them once attached (the per-cell
   // furniture pools under an EnvCell group are NOT frozen here: their parent
   // is placed after the mesh exists).
-  const poolAdd = (m: THREE.Object3D) => { sceneManager.add(m); freezeStaticTransform(m); };
+  // PERF.4 — GPU prewarm under the portal-space cover (scene/RendererWarmup);
+  // assigned below, once the streamer it watches exists. PERF.first-minute-warmup-phase:
+  // a pool family's mesh (made once per family, again on a capacity grow) is noted for the play-time warm.
+  let rendererWarmup: RendererWarmup | null = null;
+  const poolAdd = (m: THREE.Object3D) => { sceneManager.add(m); freezeStaticTransform(m); rendererWarmup?.noteAdded(m); };
   const poolRemove = (m: THREE.Object3D) => sceneManager.scene.remove(m);
   const sceneryPool = new SceneryInstancePool(sceneryInstancer, 'sceneryinst', poolAdd, poolRemove, { lod: degradeLod });
   const staticsPool = new SceneryInstancePool(sceneryInstancer, 'staticinst', poolAdd, poolRemove, { lod: degradeLod });
@@ -2495,7 +2522,7 @@ async function main() {
   );
   const buildingsPool = new SceneryInstancePool(
     buildingInstancer, 'bldginst',
-    m => { sceneManager.add(m); pooledBuildingMeshes.add(m); outdoorCollisionDirty = true; },
+    m => { sceneManager.add(m); pooledBuildingMeshes.add(m); outdoorCollisionDirty = true; rendererWarmup?.noteAdded(m); },
     m => { sceneManager.scene.remove(m); pooledBuildingMeshes.delete(m); outdoorCollisionDirty = true; },
     { materialFor: m => detailTexturing.variantOf(m, 'building'), lod: degradeLod },
   );
@@ -2549,9 +2576,6 @@ async function main() {
   // per landblock, their collision keys, the sealed-interior landscape
   // toggle and the budgeted load scheduler live in LandblockObjectStreamer
   // (world/LandblockObjectStreamer.ts); main.ts supplies the world services.
-  // PERF.4 — GPU prewarm under the portal-space cover (scene/RendererWarmup);
-  // assigned just below, once the streamer it watches exists.
-  let rendererWarmup: RendererWarmup | null = null;
   /** The faded copy of each server-object surface the warm compiled (one per base material). */
   const fadedVariants = new WeakMap<THREE.Material, THREE.Material>();
   // VISUAL.dat-static-default-scripts — DAT statics (landblock objects, cell
@@ -8553,6 +8577,8 @@ async function main() {
       return stores.length ? stores.reduce((n, sd) => n + sd.store.stats.unresolvedMisses, 0) : null;
     },
     serverObjects: () => serverObjectManager?.getAllObjects().size ?? null,
+    // PERF.first-minute-warmup-phase — the warm's play-time compiles and upload draws (the 'warmup' phase's work).
+    warmState: () => rendererWarmup?.stats ?? null,
     // FX.relog-leak — the fx phase's live emitters / scripts / detached script holders.
     fxState: () => physicsScriptPlayer.fxState(),
     uiCanvasHealth,
@@ -9454,6 +9480,7 @@ async function main() {
     // Its limiters' first engagement this session is reported (move_limiter).
     movementSync.onLimiter = (kind, snap) => { moveLimiterReporter?.engage(kind, snap); };
     moveLimiterSources = () => cameraController.recentMovementEventSources;
+    moveLimiterAgentStops = () => cameraController.recentAgentStopReasons;
     moveLimiterTxPaced = () => aceConnection.getDiagnostics().txPaced ?? null;
     moveLimiterPaced = () => aceConnection.getDiagnostics().txPacedStats ?? null;
     // RawMotionState::current_style: the style the player's sequence is in.
@@ -9509,6 +9536,8 @@ async function main() {
     // ── Server message handling ──
     const serverMessageHandler = new ServerMessageHandler();
     serverObjectManager = new ServerObjectManager(setupModelRenderer, appearanceManager, sceneManager.scene);
+    // PERF.first-minute-warmup-phase — creatures / items arriving after the cover go through the play-time warm.
+    serverObjectManager.onMeshAdded = m => rendererWarmup?.noteAdded(m);
     // webac#16 — the era's action-stamp test (1999: a plain less-than).
     if (eraRules.actionStampCompare === 'ac1999') serverObjectManager.actionStampIsNewer = isServerActionNewer1999;
     serverObjectManager.setPortalDb(worldPortalDb);
@@ -18708,9 +18737,10 @@ async function main() {
         trainSkill: (skill) => gameUI.agentTrainSkill(skill),
         // Retail's Stop Moving action (ACT.StopMoving → CameraController.stopMoving: TakeControlFromServer, which
         // aborts an automatic attack and stops a server MoveTo where the body is): the agent's stop_moving.
-        stopMovingAction: () => cameraController.stopMoving('agent'),
-        // BUG.agent-stop-moving-repeat: an agent's stop with nothing moving sends no further standing MoveToState.
-        stopMovingNeeded: () => agentStopMovingNeeded({
+        stopMovingAction: (reason) => cameraController.stopMoving('agent', reason),
+        // BUG.agent-stop-moving-repeat: an agent's stop with nothing moving sends no further standing MoveToState;
+        // BUG.agent-stop-moving-repeat-after-keyup: one that goes names why (move_limiter agentStops).
+        stopMovingReason: () => agentStopMovingReason({
           standingStopSent: movementSync?.standingStopSent ?? false,
           autoRun: cameraController.autoRun,
           controlledByServer: cameraController.controlledByServer,

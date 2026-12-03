@@ -41,14 +41,23 @@ const DAT_BY_CODE: Record<number, DatName> = { 1: 'portal', 2: 'cell', 3: 'local
  * pointer (never the manifest); a set that has them keeps the whole `world` pack too, so an older client
  * (which skips roles it does not know) loads exactly what it did.
  */
-export type PackRole = 'boot' | 'world' | 'skeleton' | 'terrain' | 'local' | 'ui' | 'worldCore' | 'worldChargen' | 'worldLand';
-/** Manifest `role` byte (tools/publish-dats-r2.ts ROLE). The split roles never appear in a manifest. */
-export const PACK_ROLE_CODE: Readonly<Record<PackRole, number>> = { boot: 1, world: 2, skeleton: 3, terrain: 4, local: 5, ui: 6, worldCore: 7, worldChargen: 8, worldLand: 9 };
-const ROLE_BY_CODE: Record<number, PackRole> = { 1: 'boot', 2: 'world', 3: 'skeleton', 4: 'terrain', 5: 'local', 6: 'ui', 7: 'worldCore', 8: 'worldChargen', 9: 'worldLand' };
+export type PackRole = 'boot' | 'world' | 'skeleton' | 'terrain' | 'local' | 'ui' | 'worldCore' | 'worldChargen' | 'worldLand' | 'splash';
+/**
+ * Manifest `role` byte (tools/publish-dats-r2.ts ROLE). The split roles and `splash` never appear in a manifest.
+ *
+ * `splash` (BOOT.black-before-splash, 2026-12-02): the patch splash's own files (ui/PatchScreen.ts
+ * splashPackFileIds: LayoutDesc 0x21000000's title art, both meters' frames, the Cancel faces, the
+ * three fonts and their glyph sheets, the press sound), copies of files the boot + skeleton packs also
+ * carry, ~0.9 MB gzip in end of retail. Named only by the pointer: a client that knows it fetches it
+ * ahead of everything else so the splash draws within a second or two of a cold visit; an older client
+ * skips the role, and a set without it boots as before.
+ */
+export const PACK_ROLE_CODE: Readonly<Record<PackRole, number>> = { boot: 1, world: 2, skeleton: 3, terrain: 4, local: 5, ui: 6, worldCore: 7, worldChargen: 8, worldLand: 9, splash: 10 };
+const ROLE_BY_CODE: Record<number, PackRole> = { 1: 'boot', 2: 'world', 3: 'skeleton', 4: 'terrain', 5: 'local', 6: 'ui', 7: 'worldCore', 8: 'worldChargen', 9: 'worldLand', 10: 'splash' };
 /** Which DAT each pack's files belong to. */
 export const PACK_DAT: Readonly<Record<PackRole, DatName>> = {
   boot: 'portal', world: 'portal', skeleton: 'portal', terrain: 'cell', local: 'local', ui: 'portal',
-  worldCore: 'portal', worldChargen: 'portal', worldLand: 'portal',
+  worldCore: 'portal', worldChargen: 'portal', worldLand: 'portal', splash: 'portal',
 };
 
 /**

@@ -297,6 +297,9 @@ export class CameraController {
   /** BUG.movetostate-burst-abuse-close telemetry: the input each recent movement event came from, oldest first. */
   get recentMovementEventSources(): readonly MovementEventSource[] { return this._movementEventSources; }
   private readonly _movementEventSources: MovementEventSource[] = [];
+  /** Why each recent agent Stop Moving went out (AgentApi.stopMoving's reason), oldest first: move_limiter agentStops. */
+  get recentAgentStopReasons(): readonly string[] { return this._agentStopReasons; }
+  private readonly _agentStopReasons: string[] = [];
 
   /**
    * CMotionInterp::standing_longjump — a jump charge that began standing
@@ -1372,7 +1375,12 @@ export class CameraController {
    * movement event. Sidestep and turn are untouched. `by` names the input
    * that ran it in the movement event's source (OBS.stop-moving-input-source).
    */
-  stopMoving(by: StopMovingBy = 'key'): void {
+  stopMoving(by: StopMovingBy = 'key', reason?: string): void {
+    // BUG.agent-stop-moving-repeat-after-keyup — an agent's stop says why it went (AgentApi AGENT_STOP_REASONS).
+    if (by === 'agent') {
+      this._agentStopReasons.push(reason ?? 'unknown');
+      if (this._agentStopReasons.length > MOVEMENT_EVENT_SOURCES_KEPT) this._agentStopReasons.shift();
+    }
     this.transientPosture = false;
     this.takeControlFromServer();
     this.onAbortAutomaticAttack?.();

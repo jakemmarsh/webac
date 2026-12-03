@@ -37,7 +37,7 @@ import { shortcutDropRefusal1999 } from '../../packages/renderer/src/network/ite
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { type AcquiredEntry, type AcquiredLedger, type EraPlan, type Step, type StepContext, type StepOutcome, fail, ok, settle, skip } from './playthrough.ts';
+import { type AcquiredEntry, type AcquiredLedger, type EraPlan, type Step, type StepContext, type StepOutcome, fail, ok, openHeading, settle, skip, walkOutOfBuilding } from './playthrough.ts';
 
 // ── Geometry ────────────────────────────────────────────────────────────────
 
@@ -70,8 +70,16 @@ export const REGRESSION_WCIDS = {
   sack: 166,
   /** Crude / Handy Healing Kit (Structure 20 of MaxStructure 20). */
   kit: 628,
-  /** Metal Round Shield, webac#26's shield. */
-  shield: 1313,
+  /**
+   * Round Shield: webac#26's shield shape (Setup 0x02000162, the Metal Round Shield's, in all three worlds) with no
+   * spells. The Metal Round Shield (1313) carries a spell book in ACE-World (4) and ClassicACE CustomDM (6), and
+   * equipping it drew "Your Arcane Lore is too low to use that item's magic" (we:0x04c9) on the ClassicACE gate
+   * character (run 4fb889296, 2026-12-02); 93 has no spell book in any era's data (checked: ace_world,
+   * ace_world_customdm, AC1999-World 00093 Round Shield.sql).
+   */
+  shield: 93,
+  /** Dagger (ItemType 0x1, ValidLocations MeleeWeapon 0x100000): a one-handed weapon the shield can go beside (both ACE worlds). */
+  oneHanded: 314,
 } as const;
 
 /** What the admin commands answer (spawn notices, a refusal for a bad wcid): expected chatter, not the client's refusals. */
@@ -1096,14 +1104,43 @@ async function settledHeldPose(ctx: StepContext, guid: number): Promise<HeldPose
   return last;
 }
 
+/**
+ * The shield the step equips. With --admin only the plain one it spawns (REGRESSION_WCIDS.shield, worn or held), so a
+ * shield with spells the persistent character picked up can't draw an Arcane Lore refusal; undefined = spawn it.
+ * Without --admin any shield held, worn first.
+ */
+export function pickShield(h: Pick<HeldState, 'items' | 'equipped'> | null, admin: boolean | undefined): HeldItem | undefined {
+  const isShield = (i: HeldItem): boolean => (i.validLocations & SHIELD_SLOT) !== 0 && (!admin || i.wcid === REGRESSION_WCIDS.shield);
+  return h?.equipped.find(isShield) ?? h?.items.find(isShield);
+}
+
+/** EquipMask (ACE EquipMask.cs): what a shield can't be worn beside (a caster, a two-handed or a missile weapon), and a one-handed melee slot. */
+export const EQUIP_HELD = 0x01000000;
+export const EQUIP_TWO_HANDED = 0x02000000;
+export const EQUIP_MISSILE = 0x00400000;
+export const EQUIP_MELEE = 0x00100000;
+const TYPE_CASTER = 0x8000;
+
+/**
+ * Before the shield goes on: the wielded item that keeps it off (run 14218e6444aa, end of retail and ClassicACE: the
+ * persistent character's Wand, "a caster takes the shield hand too"), and a held one-handed melee weapon to wield in
+ * its place (null: spawn one with --admin). No blocker: nothing to do.
+ */
+export function shieldHandPlan(h: Pick<HeldState, 'items' | 'equipped'> | null): { blocker: HeldItem | null; weapon: HeldItem | null } {
+  const blocks = (i: HeldItem): boolean => (i.validLocations & (EQUIP_HELD | EQUIP_TWO_HANDED | EQUIP_MISSILE)) !== 0 || (i.itemType & TYPE_CASTER) !== 0;
+  const blocker = h?.equipped.find(blocks) ?? null;
+  if (!blocker) return { blocker: null, weapon: null };
+  const weapon = h?.items.find((i) => (i.validLocations & EQUIP_MELEE) !== 0 && !blocks(i)) ?? null;
+  return { blocker, weapon };
+}
+
 export function shieldRelogStep(opts: RegressionOptions = {}): Step {
   return {
     id: 'shield-relog', title: 'A wielded shield sits the same after a relog as right after equipping (webac#26)', timeoutMs: 300_000,
     async run(ctx) {
       const { driver } = ctx;
       let h = await held(ctx);
-      const isShield = (i: HeldItem): boolean => (i.validLocations & SHIELD_SLOT) !== 0;
-      let shield = h?.equipped.find(isShield) ?? h?.items.find(isShield);
+      let shield = pickShield(h, opts.admin);
       let note = '';
       if (!shield && opts.admin) {
         const g = (await spawnHeld(ctx, REGRESSION_WCIDS.shield, 1))[0];
@@ -1112,11 +1149,32 @@ export function shieldRelogStep(opts: RegressionOptions = {}): Step {
         shield = h?.items.find((i) => i.guid === g);
         note = shield ? `spawned ${shield.name}; ` : '';
       }
-      if (!shield) return skip(`no shield held${opts.admin ? ' (the spawn brought nothing)' : ' (run with --admin to spawn a Metal Round Shield)'}`, { allow: [ADMIN_CHATTER] });
+      if (!shield) return skip(`no shield held${opts.admin ? ' (the spawn brought nothing)' : ' (run with --admin to spawn a Round Shield)'}`, { allow: [ADMIN_CHATTER] });
       if (h?.equipped.some((i) => i.guid === shield!.guid)) {
         await driver.call<AgentResult>('unequip', [shield.guid], 30_000);
         await settle(driver, 10_000);
       }
+      // --admin: a caster, two-handed or missile weapon wielded keeps the shield off: wield a one-handed weapon in its
+      // place first (one held, else a spawned Dagger), and wield the original again at the end.
+      let restore: HeldItem | null = null;
+      if (opts.admin) {
+        const hand = shieldHandPlan(await held(ctx));
+        if (hand.blocker) {
+          let weapon = hand.weapon;
+          if (!weapon) {
+            const g = (await spawnHeld(ctx, REGRESSION_WCIDS.oneHanded, 1))[0];
+            weapon = (await held(ctx))?.items.find((i) => i.guid === g) ?? null;
+            if (weapon) note += `spawned ${weapon.name}; `;
+          }
+          if (weapon) {
+            const w = await driver.call<AgentResult>('equip', [weapon.guid, null], 45_000);
+            await settle(driver, 10_000);
+            if (w.ok) { restore = hand.blocker; note += `wielded ${weapon.name} in place of ${hand.blocker.name} (it keeps a shield off); `; }
+            else note += `wielding ${weapon.name} in place of ${hand.blocker.name} failed (${msg(w)}); `;
+          } else note += `no one-handed weapon to wield in place of ${hand.blocker.name}; `;
+        }
+      }
+      const out = await (async (): Promise<StepOutcome> => {
       const mark = driver.consoleLines().length;
       const r = await driver.call<AgentResult>('equip', [shield.guid, null], 45_000);
       if (!r.ok) return skip(`${note}equipping ${shield.name}: ${msg(r)}`, { allow: [ADMIN_CHATTER, /.*/] });
@@ -1138,29 +1196,37 @@ export function shieldRelogStep(opts: RegressionOptions = {}): Step {
       const v = judgeShieldRelog({ line: first, pose: firstPose }, { line: second, pose: secondPose });
       return v.ok ? ok(`${note}${shield.name}: ${v.detail}`, { screenshots, allow: [ADMIN_CHATTER] })
         : fail(`${note}${shield.name}: ${v.detail}`, { screenshots, allow: [ADMIN_CHATTER] });
+      })();
+      if (!restore) return out;
+      // As it was: the shield off (the original can't go beside it), the original wielded again.
+      await driver.call<AgentResult>('unequip', [shield.guid], 30_000).catch(() => null);
+      await settle(driver, 10_000);
+      const back = await driver.call<AgentResult>('equip', [restore.guid, null], 45_000).catch((e: Error) => ({ ok: false, message: e.message } as AgentResult));
+      await settle(driver, 10_000);
+      return { ...out, detail: `${out.detail}; ${back.ok ? `${restore.name} wielded again` : `wielding ${restore.name} again failed (${msg(back)})`}`, allow: [...(out.allow ?? []), ADMIN_CHATTER] };
     },
   };
 }
+
+// outdoorCellAt / outdoorCellsAround / walkOutOfBuilding / openHeading live in playthrough.ts (the kill step uses them too).
+export { outdoorCellAt, outdoorCellsAround } from './playthrough.ts';
 
 export function runningJumpCoastStep(): Step {
   return {
     id: 'running-jump-coast', title: 'A running jump with W let go mid-air coasts after landing (retail calc_friction)', timeoutMs: 90_000,
     async run(ctx) {
       const { driver } = ctx;
-      const place = await driver.placeOf([]);
-      if (place.me !== 'outdoors') return skip(`the character is ${place.me === 'unknown' ? 'somewhere unknown' : `in a ${place.me}`}: the jump wants open ground`);
+      // In a shop (run 14218e6444aa: the vendor steps left the character in Holtburg's Grocer): out of the door first.
+      const out = await walkOutOfBuilding(ctx);
+      const place = { me: out.place };
+      const outNote = out.note;
+      if (place.me !== 'outdoors') return skip(`${outNote}the character is ${place.me === 'unknown' ? 'somewhere unknown' : `in a ${place.me}`}: the jump wants open ground`);
       await driver.call('close', ['all']);
       const where = await driver.call<{ x: number; y: number; z: number; heading: number } | null>('where');
       if (!where) return fail('the agent API has no position');
       // 30 m of open ground in some direction (the client's own movement probe, straight ahead).
-      let heading: number | null = null;
-      for (const turn of [0, 90, 180, 270, 45, 135, 225, 315]) {
-        const d = (where.heading + turn) % 360;
-        const to = { x: where.x + 30 * Math.sin(d * Math.PI / 180), y: where.y + 30 * Math.cos(d * Math.PI / 180) };
-        const end = await driver.call<{ x: number; y: number } | null>('probe', [to]);
-        if (end && Math.hypot(end.x - to.x, end.y - to.y) < 1) { heading = d; break; }
-      }
-      if (heading === null) return skip('no 30 m of open ground in any of eight directions');
+      const heading = await openHeading(ctx, 30, where);
+      if (heading === null) return skip(`${outNote}no 30 m of open ground in any of eight directions`);
       await driver.call('turn', [heading]);
       await driver.sleep(500);
       const ready = await readyForKeys(ctx);
@@ -1187,7 +1253,7 @@ export function runningJumpCoastStep(): Step {
       const screenshots = await shots(ctx, 'jump-landed');
       const c = coastFromSamples(samples, t0 + 1500);
       if (typeof c === 'string') return fail(c, { screenshots });
-      const what = `landed at ${c.landingSpeed.toFixed(2)} m/s, coasted ${c.coast.toFixed(2)} m in ${(c.settleMs / 1000).toFixed(2)} s (retail: ${c.expected.toFixed(2)} m)`;
+      const what = `${outNote}landed at ${c.landingSpeed.toFixed(2)} m/s, coasted ${c.coast.toFixed(2)} m in ${(c.settleMs / 1000).toFixed(2)} s (retail: ${c.expected.toFixed(2)} m)`;
       const problems = judgeCoast(c);
       return problems.length ? fail(`${what}: ${problems.join('; ')}`, { screenshots }) : ok(what, { screenshots });
     },

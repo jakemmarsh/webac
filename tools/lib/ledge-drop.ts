@@ -50,6 +50,45 @@ export const LEDGE_ERAS: Record<string, LedgeEra> = {
   'ac1999-retail': { key: 'ac1999-retail', id: 'ac1999-retail', label: 'Retail November 1999 (AC1999 server, :9310)', bridge: 'ws://localhost:9312', account: 'lgate99', safety: AC1999_SAFETY, home: '@teletown Holtburg' },
 };
 
+/**
+ * The probe's trip home, as a cleanup that always runs once (GATE.char-drift, 2026-12-02). The live gate plays the
+ * same lgate* characters, and a probe that died between its teleport into Mountain Keep and the trip home left the
+ * end-of-retail one in a dungeon for weeks (every gate run then skipped its vendor, kill and running-jump steps).
+ * `arm()` once the character is in the world; `run(why)` sends the era's home command once (later calls do nothing)
+ * from the normal end, a `finally` after an error, or a signal. It never throws: a failure sending it home is logged
+ * and returned, so the error that ended the run stays the one reported.
+ */
+export interface TripHome {
+  arm(): void;
+  /** Send it home (once, when armed). The failure text when sending failed, else null. */
+  run(why: string, settleMs?: number): Promise<string | null>;
+  /** Whether the home command was sent (or tried). */
+  readonly sent: boolean;
+}
+
+export function tripHome(home: string, io: { send: (cmd: string) => Promise<void>; settle: (ms: number) => Promise<void>; log: (m: string) => void }): TripHome {
+  let armed = false;
+  let sent = false;
+  return {
+    arm() { armed = true; },
+    get sent() { return sent; },
+    async run(why: string, settleMs = 8000): Promise<string | null> {
+      if (!armed || sent) return null;
+      sent = true;
+      io.log(`  ${home} (${why})`);
+      try {
+        await io.send(home);
+        await io.settle(settleMs);
+        return null;
+      } catch (e) {
+        const text = `the trip home (${home}) failed: ${(e as Error)?.message ?? String(e)}`;
+        io.log(`  ${text}`);
+        return text;
+      }
+    },
+  };
+}
+
 export function ledgeEra(key: string | undefined): LedgeEra {
   const k = !key || key === 'end-of-retail' ? 'eor' : key === 'dm' ? 'classicace-customdm' : key === 'gdl' ? 'classic-dereth' : key === '1999' || key === 'ac1999' ? 'ac1999-retail' : key;
   const e = LEDGE_ERAS[k];

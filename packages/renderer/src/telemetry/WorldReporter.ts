@@ -189,6 +189,20 @@ export interface FirstMinuteEvent {
    * parts with time only. Present only when the minute had routine time; phaseMs.routine stays the total.
    */
   routinePhaseMs?: Partial<Record<typeof ROUTINE_PHASES[number], number>>;
+  /**
+   * PERF.first-minute-warmup-phase — phaseMs's shape over the frames from the first world-drawn one on (the cover-time
+   * warm's frames left out): the mean ms per frame, and each phase's LONGEST single frame (steady vs a few long
+   * frames). phaseMs stays the whole minute, as frameMeanMs (the monitor's slow-minute threshold) is. Null before a
+   * world-drawn frame. (The 2026-12-02 build sent a whole-minute `phaseMaxMs`; no longer sent.)
+   */
+  phaseMsAfterCover?: Partial<Record<typeof FRAME_PHASES[number], number>> | null;
+  phaseMaxMsAfterCover?: Partial<Record<typeof FRAME_PHASES[number], number>> | null;
+  /**
+   * PERF.first-minute-warmup-phase — the renderer warm's play-time work in the minute (RendererWarmup.stats deltas from
+   * entry): streamed subtrees compiled during play and its 1x1 geometry-upload draws. Null without a warm.
+   */
+  warmPlayCompiles?: number | null;
+  warmPlayUploads?: number | null;
   /** Synchronous main-thread ms in the minute: server-message handling (onSessionEvent) and streamed-DAT landings / rebuilds. */
   netHandlerMs?: number | null;
   streamHandlerMs?: number | null;
@@ -432,6 +446,8 @@ export interface WorldReporterSources {
   sceneObjects?: () => number | null;
   /** Live server objects (ServerObjectManager), at the event. */
   serverObjects?: () => number | null;
+  /** PERF.first-minute-warmup-phase — the renderer warm's play-time counters, cumulative (RendererWarmup.stats). */
+  warmState?: () => { playCompiles: number; playUploadRenders: number } | null;
   /** FX.relog-leak — the fx phase's live counts at the event (PhysicsScriptPlayer.fxState). */
   fxState?: () => { emitters: number; scripts: number; detached: number } | null;
   /** The page's blank font sheets and lost 2D contexts so far (ContextHealth.uiCanvasHealth), at the event. */
@@ -672,6 +688,12 @@ export class WorldReporter {
   private longTaskMax = 0;
   /** Phase sums over the measured frames (FRAME_PHASES order). */
   private readonly phaseSum = new Float64Array(FRAME_PHASES.length);
+  /** From the first world-drawn frame on: phase sums, each phase's longest single frame, the frames (FRAME_PHASES order). */
+  private readonly phaseSumAfter = new Float64Array(FRAME_PHASES.length);
+  private readonly phaseMaxAfter = new Float64Array(FRAME_PHASES.length);
+  private phaseFramesAfter = 0;
+  /** The warm's play-time counters at entry (null: no source). */
+  private warmAtEnter: { playCompiles: number; playUploadRenders: number } | null = null;
   private readonly routinePartSum = new Float64Array(ROUTINE_PHASES.length);
   private phaseFrames = 0;
   private compileSum = 0;
@@ -874,9 +896,14 @@ export class WorldReporter {
     this.longTaskMs = this.longTasksSupported ? 0 : null;
     this.longTaskMax = 0;
     this.phaseSum.fill(0);
+    this.phaseSumAfter.fill(0);
+    this.phaseMaxAfter.fill(0);
+    this.phaseFramesAfter = 0;
     this.routinePartSum.fill(0);
     this.phaseFrames = 0;
     this.compileSum = 0;
+    const warm = safe(this.src.warmState, null);
+    this.warmAtEnter = warm ? { playCompiles: warm.playCompiles, playUploadRenders: warm.playUploadRenders } : null;
     const programs = safe(this.src.programsCreated, null);
     this.programsAtEnter = typeof programs === 'number' && Number.isFinite(programs) ? programs : null;
     this.programsLast = this.programsAtEnter;
@@ -933,8 +960,15 @@ export class WorldReporter {
     if (phases && phases.length === FRAME_PHASES.length) {
       for (let i = 0; i < FRAME_PHASES.length; i++) {
         const v = phases[i];
-        if (v > 0 && Number.isFinite(v)) this.phaseSum[i] += v;
+        if (v > 0 && Number.isFinite(v)) {
+          this.phaseSum[i] += v;
+          if (afterCover) {
+            this.phaseSumAfter[i] += v;
+            if (v > this.phaseMaxAfter[i]) this.phaseMaxAfter[i] = v;
+          }
+        }
       }
+      if (afterCover) this.phaseFramesAfter++;
       if (routineParts && routineParts.length === ROUTINE_PHASES.length) {
         for (let i = 0; i < ROUTINE_PHASES.length; i++) {
           const v = routineParts[i];
@@ -1259,15 +1293,23 @@ export class WorldReporter {
   private costFields(): Pick<FirstMinuteEvent, 'phaseMs' | 'routinePhaseMs' | 'netHandlerMs' | 'streamHandlerMs' | 'longestHandlerMs' | 'longestHandlerOp'
     | 'longTaskMaxMs' | 'programs' | 'geometries' | 'textures' | 'programsCreated' | 'compileMs' | 'sceneObjects' | 'serverObjects'
     | 'fxEmitters' | 'fxScripts' | 'fxDetached' | 'parallelCompile' | 'coverMs' | 'programsAfterCover' | 'compileMsAfterCover'
-    | 'longTaskMaxAfterCover' | 'longTaskMsAfterCover' | 'programsAfterCoverKinds' | 'programsAfterCoverNewContent' | 'programsAfterCoverExisting'> {
-    let phaseMs: FirstMinuteEvent['phaseMs'] = null;
-    if (this.phaseFrames > 0) {
-      const means = FRAME_PHASES.map((p, i) => [p, Math.min(MAX_PHASE_MS, Math.round(this.phaseSum[i] / this.phaseFrames * 10) / 10)] as const)
+    | 'longTaskMaxAfterCover' | 'longTaskMsAfterCover' | 'programsAfterCoverKinds' | 'programsAfterCoverNewContent' | 'programsAfterCoverExisting'
+    | 'phaseMsAfterCover' | 'phaseMaxMsAfterCover' | 'warmPlayCompiles' | 'warmPlayUploads'> {
+    const topPhases = (perPhase: (i: number) => number): Partial<Record<typeof FRAME_PHASES[number], number>> =>
+      Object.fromEntries(FRAME_PHASES.map((p, i) => [p, Math.min(MAX_PHASE_MS, Math.round(perPhase(i) * 10) / 10)] as const)
         .filter(([, v]) => v > 0)
         .sort((a, b) => b[1] - a[1])
-        .slice(0, MAX_PHASE_KEYS);
-      phaseMs = Object.fromEntries(means);
+        .slice(0, MAX_PHASE_KEYS));
+    let phaseMs: FirstMinuteEvent['phaseMs'] = null;
+    if (this.phaseFrames > 0) phaseMs = topPhases(i => this.phaseSum[i] / this.phaseFrames);
+    let phaseMsAfterCover: FirstMinuteEvent['phaseMsAfterCover'] = null;
+    let phaseMaxMsAfterCover: FirstMinuteEvent['phaseMaxMsAfterCover'] = null;
+    if (this.phaseFramesAfter > 0) {
+      phaseMsAfterCover = topPhases(i => this.phaseSumAfter[i] / this.phaseFramesAfter);
+      phaseMaxMsAfterCover = topPhases(i => this.phaseMaxAfter[i]);
     }
+    const warmNow = safe(this.src.warmState, null);
+    const warmAt = this.warmAtEnter;
     // The routine's parts: only when the minute had any (the event's shape is unchanged for everyone else).
     let routinePhaseMs: FirstMinuteEvent['routinePhaseMs'];
     if (this.phaseFrames > 0) {
@@ -1288,6 +1330,10 @@ export class WorldReporter {
     return {
       phaseMs,
       ...(routinePhaseMs ? { routinePhaseMs } : {}),
+      phaseMsAfterCover,
+      phaseMaxMsAfterCover,
+      warmPlayCompiles: warmNow && warmAt ? count(warmNow.playCompiles - warmAt.playCompiles, 1_000_000) : null,
+      warmPlayUploads: warmNow && warmAt ? count(warmNow.playUploadRenders - warmAt.playUploadRenders, 1_000_000) : null,
       netHandlerMs: m ? count(m.net.totalMs, MINUTE_CAP_MS) : null,
       streamHandlerMs: m ? count(m.stream.totalMs, MINUTE_CAP_MS) : null,
       longestHandlerMs: longestOp !== null ? count(longest!.longestMs, MINUTE_CAP_MS) : null,

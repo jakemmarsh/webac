@@ -277,9 +277,10 @@ VALUES (12,    28,    2.4)  /* Frost Bolt I */;
     expect(preyVerdict({ name: 'Drudge Skulker', level: 8 }, facts)).toEqual({ ok: false, why: 'wields a weapon' });
     expect(preyVerdict({ name: 'Drudge Skulker' }, facts).ok).toBe(false);
   });
-  it('with no world data, only the allow list at a known low level', () => {
+  it('with no world data, only the allow list at a known low level (or with NO_DATA_FACTS from the era\'s DB)', () => {
     expect(preyVerdict({ name: 'Brown Rabbit', level: 1 }, null).ok).toBe(true);
-    expect(preyVerdict({ name: 'Brown Rabbit' }, null).ok).toBe(false);
+    expect(preyVerdict({ name: 'Grey Rat' }, null).ok).toBe(false); // level unknown, no NO_DATA_FACTS row
+    expect(preyVerdict({ name: 'Brown Rabbit' }, null).ok).toBe(true); // NO_DATA_FACTS: ClassicACE's 2567, level 1
     expect(preyVerdict({ name: 'Brown Rabbit', level: 9 }, null).ok).toBe(false);
     expect(preyVerdict({ name: 'Armoredillo', level: 2 }, null).ok).toBe(false);
   });

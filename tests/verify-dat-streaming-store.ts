@@ -479,7 +479,7 @@ describe('openStreamingDats — a warm profile loads the world before char selec
     expect(dec(warm.cell.getFileData(0xA9B4FFFF))).toBe('land-a9b4');
   });
 
-  it('onWorldCache fires once, before open() resolves, only on a warm profile; bootReport times the wait (boot stage world_cache, 2026-10-18)', async () => {
+  it('onOpenStep world_cache fires once, before open() resolves, only on a warm profile; bootReport times the wait (boot stage world_cache, 2026-10-18)', async () => {
     const { openStreamingDats } = await import('../packages/renderer/src/dat/streaming/StreamingDats.js');
     const set = makeSet();
     const cache = new MemoryObjectCache();
@@ -489,7 +489,7 @@ describe('openStreamingDats — a warm profile loads the world before char selec
       fetchPointer: async () => JSON.parse(JSON.stringify(set.pointer)),
       fetchObject,
       cache,
-      onWorldCache: () => order.push('world_cache'),
+      onOpenStep: (step) => { if (step === 'world_cache') order.push('world_cache'); },
     }).then((sd) => { order.push('resolved'); return sd; });
 
     const cold = await open((url) => set.bucket.fetch(url));

@@ -74,7 +74,7 @@ export const CHARGEN_STEPS = ['heritage', 'profession', 'skills', 'appearance', 
 /** RELEASE.preworld-boot-stage — main()'s boot steps before the launcher (PreworldReporter BOOT_STAGES). */
 export const BOOT_STAGES = [
   'capability', 'capability_prompt', 'era', 'patch_check', 'patch_download', 'world_cache', 'side_tables', 'dat_parse',
-  'renderer_init', 'world_init', 'bridge_probe', 'ui_init',
+  'patch_restore', 'renderer_init', 'world_init', 'sky_art', 'bridge_probe', 'ui_init',
 ] as const;
 /** A streamed DAT set's scope (renderer StreamingDats StreamScope; PreworldReporter BOOT_STREAM_SCOPES). */
 export const BOOT_STREAM_SCOPES = ['all', 'interface', 'world'] as const;
@@ -95,7 +95,20 @@ export interface BootStream {
   cacheObjects: number;
   /** Where `ms` went (PERF.warm-boot-slow-breakdown): known keys, non-negative integers only. */
   phases?: Partial<Record<typeof BOOT_STREAM_PHASE_KEYS[number], number>>;
+  /** OBS.cold-art-network: the boot downloads' network summary, per group, every key an in-bounds integer. */
+  net?: Partial<Record<typeof BOOT_NET_GROUPS[number], Record<typeof BOOT_NET_KEYS[number], number>>>;
 }
+/**
+ * OBS.cold-art-network — a streamed set's boot network summary (renderer
+ * BootNetTiming; PreworldReporter boundBootNet): the manifest + boot packs
+ * (`packs`) and the pre-world art (`art`), each read from Resource Timing.
+ * Counts and ms only: no URL, host or protocol string.
+ */
+export const BOOT_NET_GROUPS = ['packs', 'art'] as const;
+export const BOOT_NET_KEYS = [
+  'objs', 'n', 'h1', 'h2', 'h3', 'unk', 'timed', 'ttfbMed', 'ttfbMax', 'totMed', 'totMax', 'overlap', 'wireOverlap', 'reused',
+] as const;
+const MAX_BOOT_NET = 24 * 3600_000;
 /**
  * PERF.warm-boot-slow-breakdown — a streamed set's phase breakdown (renderer
  * StreamingDats StreamBootPhases; PreworldReporter BOOT_STREAM_PHASE_KEYS):
@@ -107,6 +120,48 @@ export const BOOT_STREAM_PHASE_KEYS = [
   'hedges', 'hedgeWins', 'prerenderMs', 'splitMs', 'hasTimeouts', 'bypassReads', 'cacheBypassed',
 ] as const;
 
+/**
+ * OBS.boot-stall-open-step — the steps a boot load can be waiting in
+ * (PreworldReporter BOOT_STREAM_STEPS): a streamed set's open steps, then a
+ * whole DAT's 'probe' and 'download'.
+ */
+export const BOOT_STREAM_STEPS = ['pointer', 'manifest', 'packs', 'split', 'art', 'has', 'world_cache', 'probe', 'download'] as const;
+/** A streamed set's scope, or a whole DAT's role (PreworldReporter BOOT_OPEN_SCOPES). */
+export const BOOT_OPEN_SCOPES = [...BOOT_STREAM_SCOPES, 'portal', 'worldPortal', 'cell', 'local', 'highres'] as const;
+/** At most this many loads open at once: every set scope and every DAT role. */
+export const MAX_BOOT_OPEN = BOOT_OPEN_SCOPES.length;
+const MAX_STREAM_TRIES = 100;
+
+/** A boot load that had not finished (PreworldReporter BootStreamOpen). */
+export interface BootStreamOpen {
+  scope: typeof BOOT_OPEN_SCOPES[number];
+  step: typeof BOOT_STREAM_STEPS[number];
+  ms: number;
+  pointerTries: number;
+}
+
+/**
+ * `{ streamOpen }` when the body carries valid still-opening sets: a known
+ * scope and step and in-bounds numbers (an entry with anything else is dropped
+ * whole), one per scope, at most MAX_BOOT_OPEN. Unknown keys are dropped.
+ */
+export function streamOpenField(v: unknown): { streamOpen?: BootStreamOpen[] } {
+  if (!Array.isArray(v)) return {};
+  const out: BootStreamOpen[] = [];
+  for (const e of v.slice(0, 16)) {
+    if (!e || typeof e !== 'object' || Array.isArray(e)) continue;
+    const r = e as Record<string, unknown>;
+    const scope = pick(r.scope, BOOT_OPEN_SCOPES);
+    const step = pick(r.step, BOOT_STREAM_STEPS);
+    const ms = uint(r.ms, MAX_STREAM_MS);
+    const pointerTries = uint(r.pointerTries, MAX_STREAM_TRIES);
+    if (!scope || !step || ms === null || pointerTries === null || out.some((o) => o.scope === scope)) continue;
+    out.push({ scope, step, ms, pointerTries });
+    if (out.length >= MAX_BOOT_OPEN) break;
+  }
+  return out.length ? { streamOpen: out } : {};
+}
+
 /** A stream entry's phases: each known key that is an in-bounds integer; anything else is dropped. */
 export function streamPhasesField(v: unknown): Pick<BootStream, 'phases'> {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
@@ -117,6 +172,25 @@ export function streamPhasesField(v: unknown): Pick<BootStream, 'phases'> {
     if (n !== null) out[k] = n;
   }
   return Object.keys(out).length ? { phases: out } : {};
+}
+/** A stream entry's net summary: a group is kept only when every key is an in-bounds integer; unknown keys are dropped. */
+export function streamNetField(v: unknown): Pick<BootStream, 'net'> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
+  const src = v as Record<string, unknown>;
+  const out: NonNullable<BootStream['net']> = {};
+  for (const g of BOOT_NET_GROUPS) {
+    const gv = src[g];
+    if (!gv || typeof gv !== 'object' || Array.isArray(gv)) continue;
+    const grp = {} as Record<typeof BOOT_NET_KEYS[number], number>;
+    let ok = true;
+    for (const k of BOOT_NET_KEYS) {
+      const n = uint((gv as Record<string, unknown>)[k], MAX_BOOT_NET);
+      if (n === null) { ok = false; break; }
+      grp[k] = n;
+    }
+    if (ok) out[g] = grp;
+  }
+  return Object.keys(out).length ? { net: out } : {};
 }
 export const BOOT_CACHE_STATES = ['cold', 'warm', 'partial', 'off'] as const;
 export const CAPABILITY_ISSUES = ['webgl2', 'websocket', 'memory', 'pointer', 'software_gpu'] as const;
@@ -159,6 +233,12 @@ export interface ClientPreworldEvent {
    * page's first char_list. Absent otherwise or when nothing valid came.
    */
   stream?: BootStream[];
+  /**
+   * OBS.boot-stall-open-step — each streamed set whose open had not resolved
+   * (its step, ms since its boot began, pointer attempts started), on the
+   * same events as `stream`. Absent otherwise.
+   */
+  streamOpen?: BootStreamOpen[];
   /**
    * The event went out late: the network refused its first send (renderer
    * telemetry/TelemetryOutbox.ts) and this is how long it waited. Absent on
@@ -337,6 +417,7 @@ export function sanitizeClientPreworld(body: unknown): ClientPreworldEvent | nul
     caps: pickList(b.caps, CAPABILITY_ISSUES),
     ...(SHOWN_OUTCOMES.has(outcome) && b.screen === 'boot' ? shownFields(b) : {}),
     ...streamField(b.stream),
+    ...streamOpenField(b.streamOpen),
     ...lateField(b.lateMs, MAX_MS),
     ...eidField(b.eid),
     ...(NET_DIAG_OUTCOMES.has(outcome) ? netDiagField(b.net) : {}),
@@ -389,7 +470,7 @@ export function streamField(v: unknown): { stream?: BootStream[] } {
     const cacheObjects = uint(r.cacheObjects, MAX_STREAM_OBJECTS);
     if (!scope || ms === null || worldCacheMs === null || netBytes === null || cacheBytes === null || cacheObjects === null
       || typeof r.worldCached !== 'boolean' || out.some((o) => o.scope === scope)) continue;
-    out.push({ scope, ms, worldCacheMs, worldCached: r.worldCached, netBytes, cacheBytes, cacheObjects, ...streamPhasesField(r.phases) });
+    out.push({ scope, ms, worldCacheMs, worldCached: r.worldCached, netBytes, cacheBytes, cacheObjects, ...streamPhasesField(r.phases), ...streamNetField(r.net) });
     if (out.length >= MAX_BOOT_STREAMS) break;
   }
   return out.length ? { stream: out } : {};

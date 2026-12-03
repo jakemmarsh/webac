@@ -1001,6 +1001,13 @@ export class ServerObjectManager {
    */
   onMissileDefaultScript: ((obj: ServerObject) => void) | null = null;
 
+  /**
+   * PERF.first-minute-warmup-phase — told each object mesh this manager adds to the scene (a CreateObject's
+   * build, an ObjDesc rebuild): main.ts hands it to RendererWarmup.noteAdded, so the play-time warm compiles a
+   * creature that arrives after the portal-space cover.
+   */
+  onMeshAdded: ((mesh: THREE.Object3D) => void) | null = null;
+
   constructor(
     setupModelRenderer: SetupModelRenderer,
     appearanceManager: AppearanceManager,
@@ -1494,6 +1501,7 @@ export class ServerObjectManager {
         this.applyVisibility(obj);
 
         this.scene.add(obj.mesh);
+        this.onMeshAdded?.(obj.mesh);
 
         // Initialize idle animation if the model has a motion table (skip for missiles)
         if (!isMissile) {
@@ -2024,6 +2032,7 @@ export class ServerObjectManager {
           obj.mesh.userData[TRANSLUCENCY_ORIGINAL_KEY] = oldTranslucencyOriginal;
           if (oldTranslucency !== 0) setObjectTranslucency(obj.mesh, oldTranslucency);
           this.scene.add(obj.mesh);
+          this.onMeshAdded?.(obj.mesh);
           // BUG.remote-player-anim-lost-on-objdesc — keep animating: the
           // AnimatedEntity moves to the new group (the local player's is
           // re-collected in place by main.ts, not rebuilt here).

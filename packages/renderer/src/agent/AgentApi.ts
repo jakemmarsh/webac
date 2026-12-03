@@ -543,13 +543,18 @@ export interface AgentHost {
    * CancelAttack) and stops a server MoveTo where it is, then a movement event): what ends the server's own run-up
    * to a melee target. Absent: keys are all stop_moving lets go of.
    */
-  stopMovingAction?(): void;
+  stopMovingAction?(reason?: AgentStopReason): void;
   /**
    * BUG.agent-stop-moving-repeat — whether a Stop Moving would change anything: false only when you stand still as the
    * server last heard it (the last MoveToState a standing stop, nothing sent since: MovementSync.standingStopSent), with
    * no autorun, no server MoveTo (controlled by the server), no attack running and no held posture. Absent: always true.
    */
   stopMovingNeeded?(): boolean;
+  /**
+   * BUG.agent-stop-moving-repeat-after-keyup — the same test as stopMovingNeeded, naming what makes the stop needed
+   * (agentStopMovingReason), or null when nothing would change. Preferred over stopMovingNeeded when present.
+   */
+  stopMovingReason?(): AgentStopReason | null;
   /** Keymap actions matching `filter`, with their bound keys. */
   keyBindings(filter: string): Array<{ name: string; keys: string[] }>;
   /** The open vendor window, or null. */
@@ -7478,13 +7483,16 @@ export class AgentApi {
 
   stopMoving(): AgentResult {
     const attacking = /^attacking /.test(this.task?.label ?? '') || this.attackTarget !== 0;
-    // Something of the agent's own under way: a task (a walk, a use's approach, a follow), a movement key it holds, an
-    // attack order. Only the keys that move the body (the ones let go of below): Shift (walk pace) and Space (a jump's
-    // charge) move nothing alone and are not released here, so counting them made every later stop "own" for as long
-    // as one stayed down. BUG.agent-stop-moving-shift-held (Classic Dereth, 2026-11-21, build 2128f407f): the portal
-    // sentinel's walk-pace Shift outlived an ac_move forward (key_up, key_down, key_up), and five agent stops after it
-    // sent three identical standing MoveToStates until the repeat cap dropped the rest.
-    const own = !!this.task || AgentApi.STOP_RELEASES.some((k) => this.agentKeys.has(k)) || attacking || this.chain !== null;
+    // Only an attack order of the agent's own makes the stop go whatever the server last heard: the order (and its
+    // server-run approach) ends with it. A task (a walk, a use's approach, a follow) or a movement key the agent holds is
+    // not such a reason: the task's cancel and the key releases below let go of its keys, and each release sends its
+    // own movement event (a key-up MoveToState), so whether a Stop Moving is still needed after that is the host's test
+    // like any other stop's (a server MoveTo, a Use sent since, autorun, an attack running, a held posture all say yes).
+    // BUG.agent-stop-moving-repeat-after-keyup (Classic Dereth 2026-12-02 / 12-03, traces 9fb34413df6b4cd9 and
+    // 2c7c2bcacc7f70cb: sources agent_key_up, agent_stop_moving, …): an ac_move's W held at the stop went out as W up
+    // AND an identical standing Stop Moving, the first copy of the repeat run the outgoing cap then cut. Shift (walk
+    // pace) and Space (a jump's charge) move nothing alone and are never let go of here (BUG.agent-stop-moving-shift-held).
+    const own: AgentStopReason | null = attacking || this.chain !== null ? 'own_attack' : null;
     this.cancelTask('stopped');
     for (const k of AgentApi.STOP_RELEASES) this.key(k, false);
     // The server's approach to a melee target (its MoveTo after the attack request) runs on with no key held: letting go
@@ -7494,10 +7502,19 @@ export class AgentApi {
     // The agent's stops come from many places at once (a takeover's stop + its routine pause's, a routine's stop rule,
     // a recall's, Claude's own ac_stop_moving), and five identical standing MoveToStates went out in 500 ms until the
     // outgoing repeat cap dropped the copies. A player's Stop Moving press is not this path and always sends.
-    if (own || this.host.stopMovingNeeded?.() !== false) this.host.stopMovingAction?.();
+    // The reason rides on the stop's movement-event telemetry (move_limiter agentStops).
+    const why = own ?? this.stopNeededReason();
+    if (why) this.host.stopMovingAction?.(why);
     this.attackTarget = 0;
     this.chain = null;
     return { ok: true, message: attacking ? 'stopped (the attack and its run-up too)' : 'stopped' };
+  }
+
+  /** What makes a Stop Moving needed now by the host's test (null: it would change nothing); a host that can't tell: 'unknown'. */
+  private stopNeededReason(): AgentStopReason | null {
+    if (this.host.stopMovingReason) return this.host.stopMovingReason();
+    if (this.host.stopMovingNeeded) return this.host.stopMovingNeeded() ? 'unknown' : null;
+    return 'unknown';
   }
 
   move(direction: string, seconds = 1): Promise<AgentResult> {
@@ -16521,8 +16538,29 @@ export class AgentApi {
  * (control lost to the server), an attack of ours still running or a held posture (Sit, Crouch, Sleep) is on now. The same
  * in every era: the MoveToState, CancelAttack and the command interpreter are shared by end of retail, Dark Majesty and 1999.
  */
-export function agentStopMovingNeeded(s: { standingStopSent: boolean; autoRun: boolean; controlledByServer: boolean; attackPending: boolean; heldSubstate: number }): boolean {
-  return !s.standingStopSent || s.autoRun || s.controlledByServer || s.attackPending || s.heldSubstate !== 0;
+export function agentStopMovingNeeded(s: AgentStopState): boolean {
+  return agentStopMovingReason(s) !== null;
+}
+
+/**
+ * BUG.agent-stop-moving-repeat-after-keyup — why an agent's Stop Moving went out, carried in the move_limiter telemetry
+ * (agentStops) so a repeat run of agent stops names the input that kept them going: `own_attack` the agent's own attack
+ * order, `auto_run` autorun on, `server` control lost to the server (its MoveTo / motion),
+ * `attack` an attack of ours still pending, `substate` a held posture, `not_standing` the server did not last hear a
+ * standing stop with nothing sent since (MovementSync.standingStopSent false), `unknown` a host that can't tell.
+ */
+export const AGENT_STOP_REASONS = ['own_attack', 'auto_run', 'server', 'attack', 'substate', 'not_standing', 'unknown'] as const;
+export type AgentStopReason = typeof AGENT_STOP_REASONS[number];
+export interface AgentStopState { standingStopSent: boolean; autoRun: boolean; controlledByServer: boolean; attackPending: boolean; heldSubstate: number }
+
+/** agentStopMovingNeeded's test, naming the first input that makes the stop needed; null when nothing would change. */
+export function agentStopMovingReason(s: AgentStopState): AgentStopReason | null {
+  if (s.autoRun) return 'auto_run';
+  if (s.controlledByServer) return 'server';
+  if (s.attackPending) return 'attack';
+  if (s.heldSubstate !== 0) return 'substate';
+  if (!s.standingStopSent) return 'not_standing';
+  return null;
 }
 
 /** The agent surface's commands that move, fight, use or trade: a running routine holds while one runs (handOver). */

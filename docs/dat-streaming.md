@@ -1354,3 +1354,60 @@ drawn after retail would have drawn it):
 
 Usage: `npx tsx tools/probe-scenery-popin-order.ts --latency 4 --conc 2 [--path east|ne|teleport] [--era eol|dm|1999]`
 (dm / 1999 need ACJS_DAT_SETS_DIR). Prints before and after. Tests: tests/verify-bug-scenery-pop-in-order.ts.
+
+### 6.20 The splash's files go first on a cold visit (BOOT.black-before-splash, 2026-12-02)
+
+Evidence (lead, production build 14218e6444aa, end of retail, fresh headless profile, 330 KB/s + 40 ms, a screenshot
+every 2 s): black from 0 to 25 s; the gmDataPatchUI splash (title art, both meters, "Connected!", "N% of NK
+complete...") first at ~27 s; console "boot packs resident in ~20.7 s (net 6,695,622 B / 4 objects)".
+
+What was on screen, step by step (cold, streamed end of retail):
+1. index.html: `body { background: #111 }` and an empty `#game-canvas`; nothing else until the JS bundle
+   (`/assets/index-*.js`, ~5.1 MB raw) has downloaded and run. No placeholder exists in the HTML.
+2. main(): the loading overlay (`ui/LoadingOverlay.ts`, `#000`) with its two status lines hidden
+   (VISUAL.preworld-placeholder-before-portal-dat: retail never showed a pre-art state). Then the runtime config,
+   the capability gate, the era probes.
+3. bootStreamedDats → openStreamingDats → DatStore.open: the pointer, then the manifest (0.74 MB) and the boot
+   (3.12 MB), local (0.14 MB) and skeleton (2.69 MB) packs all at once at Critical. The patch events
+   ("Looking for data to patch...", "Patching data...", "N% of NK complete...") go to the overlay's hidden line.
+4. `onBootPacks` (boot + local resident) → `initDatSplash` from the boot pack: the first visible frame. The boot pack
+   shared the link with the other three objects, so it landed with the last of the 6.7 MB.
+The whole-DAT path (local dev) already drew the splash from a ~4 MB byte-range read (`initRangedDatSplash`); streamed
+boots never used it (`patchBootPlan`: `rangedSplash` only without a set). The quiet era-switch boot
+(`QUIET_PATCH_REVEAL_MS`) is a different path (no splash by design) and is unchanged.
+
+Retail: the DATs are local, so gmDataPatchUI's first frame (its ctor @ 004ee2b0, after gmClient::Init's 800×600) is
+the DAT-drawn splash; there is no blank wait to match.
+
+Fix (`StreamingDats.splashLead`, `DatStore.open`'s `lead`, `Ticket.beforeNetwork`), for a boot that draws the splash
+(`splashFirst`: main.ts passes `patchPlan.splash` for the interface set):
+- The pointer names a `splash` pack (pointer-only role, never in the manifest; `ui/PatchScreen.ts
+  splashPackFileIds`: the 46 files the ranged read takes, 0.92 MB gzip): it goes first, alone on the network; the
+  splash draws when it lands. It is a copy (boot + skeleton still carry the files for every client), so a cold boot
+  downloads 0.92 MB more. A profile whose cache holds the boot and local packs never downloads it
+  (`skipIfCached`, a bounded has()); open() never waits for it.
+- Any other pointer (every set published before 2026-12-02): the boot + local packs go first (3.26 MB), then the
+  manifest and skeleton. No extra bytes.
+- Only the network waits (`beforeNetwork` runs before the first network attempt, never before a cache read), so a
+  warm boot reads everything from the disk at once, as before. Quiet boots (an era switch, a world-only set) pass
+  no lead and start everything together, as before.
+
+Modelled (tests/verify-boot-splash-first.ts: the real openStreamingDats over a link of fixed rate shared evenly,
+the live set's sizes): splash at 19.3 s before; 9.9 s with today's set (char select unchanged at 19.3 s); 2.8 s
+with a splash pack (char select 22.1 s, the copy's 2.8 s). The JS bundle's own download (step 1) still shows the
+black page before any of this.
+
+**Republish step (not run; lead/Jake):** add the splash pack to each live set whose boot draws the splash. Only
+end of retail's matters today (AC1999's interface is end of retail's set; classic sets boot quietly through an era
+switch), the classic sets are optional:
+
+```
+npx tsx tools/publish-dats-r2.ts --splash-only https://dats.playwebac.com/v1/sets/eol-p2072-c982-h497-l994.json \
+  --stage /tmp/acjs-dat-publish/splash/eol-p2072-c982-h497-l994
+UPLOAD_KEY=… npx tsx tools/upload-stream-set-r2.ts <worker url> --no-pointer /tmp/acjs-dat-publish/splash/eol-p2072-c982-h497-l994
+# then flip the pointer (any order with the client deploy: an older client skips the role):
+UPLOAD_KEY=… npx tsx tools/upload-stream-set-r2.ts <worker url> /tmp/acjs-dat-publish/splash/eol-p2072-c982-h497-l994
+```
+
+A dry stage against the live pointer (2026-12-02) built 46 files, 3.9 MB raw, 0.92 MB gzip, object
+`v1/o/cbcb23a7055a0d34`, from the live boot + skeleton packs. A full publish (`main()`) builds the pack from the DATs.

@@ -24,12 +24,13 @@ import type { DatDatabase } from '@ac/dat-parser/DatDatabase.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { parseMasterProperty, setMasterPropertyTypes } from '@ac/dat-parser/file-types/LayoutDesc.js';
 import type { RegionDesc } from '@ac/dat-parser/file-types/RegionDesc.js';
-import type { PackRole } from '@ac/dat-parser/streaming/DatSetFormat.js';
+import type { DatSetPointer, ObjectRef, PackRole } from '@ac/dat-parser/streaming/DatSetFormat.js';
 import { DatClosure, layoutArtIds } from './DatClosure.js';
-import { type CacheHedgePolicy, DEFAULT_CACHE_HEDGE, DatStore, boundedHas, type DatStoreOptions, FetchPriority, type FileKey, type MissScope, fileKey, splitFileKey } from './DatStore.js';
+import { type CacheHedgePolicy, DATSTORE_OPEN_STEPS, DEFAULT_CACHE_HEDGE, DatStore, boundedHas, type DatStoreOptions, FetchPriority, type FileKey, type MissScope, type OpenLead, fileKey, splitFileKey } from './DatStore.js';
 import { type ObjectCache, NullObjectCache, OpfsObjectCache, SlowReadObjectCache } from './ObjectCache.js';
 import { streamHandlerCost } from '../../telemetry/MainThreadCost.js';
 import { type BootWatchEnv, startBootWatch } from './BootWatch.js';
+import { type BootNetSummary, type ResourceTimingSource, browserResourceTiming, summarizeBootNet } from './BootNetTiming.js';
 import { CHARGEN_LAYOUTS, hasWorldSplit, inWorldLayoutIds } from './WorldSplit.js';
 
 export interface StreamingDats {
@@ -120,6 +121,14 @@ export interface StreamingDats {
  */
 export const PREWORLD_LAYOUTS: readonly number[] = [0x21000004, 0x21000042, 0x2100003c];
 
+/**
+ * OBS.boot-stall-open-step — every step openStreamingDats awaits, in order
+ * (OpenStreamingOptions.onOpenStep; PreworldReporter BOOT_STREAM_STEPS and the
+ * bridge's clientPreworld BOOT_STREAM_STEPS are the same list).
+ */
+export const STREAM_OPEN_STEPS = [...DATSTORE_OPEN_STEPS, 'split', 'art', 'has', 'world_cache'] as const;
+export type StreamOpenStep = typeof STREAM_OPEN_STEPS[number];
+
 /** What openStreamingDats awaited before resolving (StreamingDats.bootReport). */
 export interface StreamingBootReport {
   netBytes: number;
@@ -132,6 +141,12 @@ export interface StreamingBootReport {
   worldCacheMs: number;
   /** Where `ms` went (PERF.warm-boot-slow-breakdown). */
   phases: StreamBootPhases;
+  /**
+   * OBS.cold-art-network — what the network did for the boot's downloads (BootNetTiming): the
+   * manifest + boot packs, and the pre-world art, each only when it went to the network. Absent
+   * on a warm boot (nothing downloaded), so its report is what it was.
+   */
+  net?: BootNetSummary;
 }
 
 /**
@@ -202,10 +217,23 @@ export interface OpenStreamingOptions {
   cache?: ObjectCache;
   fetchObject?: DatStoreOptions['fetchObject'];
   fetchPointer?: DatStoreOptions['fetchPointer'];
-  /** gzip bytes done / total over manifest + packs (the patch meter). */
-  onProgress?: (doneBytes: number, totalBytes: number) => void;
-  /** Called once the boot + local packs are resident (the splash can draw). */
+  /**
+   * gzip bytes done / total over manifest + packs, then the pre-world art (the patch meter).
+   * `network`: some of the art came over the network (not the object cache), so the total's
+   * growth after the first report is a download the meter must announce (StreamedPatchFeed).
+   */
+  onProgress?: (doneBytes: number, totalBytes: number, network?: boolean) => void;
+  /**
+   * Called once the splash's files are resident (the splash can draw): the `splash` pack, or the
+   * boot + local packs, whichever lands first.
+   */
   onBootPacks?: (store: DatStore) => void;
+  /**
+   * BOOT.black-before-splash — this boot draws the patch splash from this set: its files are
+   * fetched ahead of the rest (splashLead). False (a quiet era-switch boot, a world-only set):
+   * everything starts together, as before.
+   */
+  splashFirst?: boolean;
   /** DatStore LRU bound (default DEFAULT_RESIDENT_CAP_BYTES). */
   residentCapBytes?: number;
   /** The page's network link, shared with its other streamed sets (DatStore NetworkLink). */
@@ -215,11 +243,15 @@ export interface OpenStreamingOptions {
    */
   scope?: StreamScope;
   /**
-   * Called once, before open() starts awaiting the world + terrain packs and
-   * the UI art from the object cache (a warm profile: bootReport.worldCached).
-   * Never called on a cold profile. The boot telemetry's 'world_cache' stage.
+   * OBS.boot-stall-open-step — open() entered a step (StreamOpenStep), with the
+   * pointer attempts started so far: DatStore.open's pointer (each attempt) /
+   * manifest / packs, then the split-pack check, the pre-world art, the
+   * warm-profile check and, on a warm profile only, 'world_cache': once,
+   * before open() starts awaiting the world + terrain packs and the UI art
+   * from the object cache (bootReport.worldCached; the boot telemetry's
+   * 'world_cache' stage). A reporting hook: what it throws is ignored.
    */
-  onWorldCache?: () => void;
+  onOpenStep?: (step: StreamOpenStep, pointerTries: number) => void;
   /** The page watch's timers + document (tests; default the browser's). */
   watchEnv?: BootWatchEnv;
   /**
@@ -230,6 +262,11 @@ export interface OpenStreamingOptions {
   cacheReadDelayMinBytes?: number;
   /** DatStore's cacheHedge (default DEFAULT_CACHE_HEDGE; null: never hedge; dev `?noCacheHedge`). */
   cacheHedge?: CacheHedgePolicy | null;
+  /**
+   * OBS.cold-art-network — the Resource Timing entries under the set's object root (default the
+   * browser's, browserResourceTiming; tests pass a fake). Read only for bootReport.net.
+   */
+  resourceTiming?: (prefix: string) => ResourceTimingSource | null;
 }
 
 /**
@@ -272,17 +309,45 @@ async function wholeWorldPackCached(store: DatStore, scope: StreamScope, cacheHa
 
 /** Awaited before the character screen. */
 const FIRST: PackRole[] = ['boot', 'local', 'skeleton'];
+
+/**
+ * BOOT.black-before-splash — what a boot that draws the patch splash fetches first. A cold first
+ * visit (production, 330 KB/s) showed a black page for ~25 s: the splash drew only once the boot
+ * pack had landed, and the boot pack shared the link with the manifest and the skeleton pack, so it
+ * landed with the last of 6.7 MB. Retail drew gmDataPatchUI from local DATs on its first frame.
+ *
+ * - A set whose pointer names a `splash` pack (DatSetFormat PackRole; ui/PatchScreen.ts
+ *   splashPackFileIds, ~0.9 MB): that first, alone. A profile whose cache holds the boot and local
+ *   packs never downloads it (they draw the splash from the disk at once).
+ * - Any other set (every set published before it): the boot + local packs first (3.1 of 6.7 MB),
+ *   the manifest and the skeleton behind them.
+ * Only the network order changes: cache reads all start at once.
+ */
+export function splashLead(pointer: DatSetPointer): OpenLead {
+  if (pointer.packs.splash) return { packs: ['splash'], skipIfCached: ['boot', 'local'] };
+  return { packs: ['boot', 'local'] };
+}
+
+/** The splash's files are resident: the splash pack, or the boot + local packs. */
+export function splashFilesResident(s: Pick<DatStore, 'isPackResident'>): boolean {
+  return s.isPackResident('splash') || (s.isPackResident('boot') && s.isPackResident('local'));
+}
 export async function openStreamingDats(opts: OpenStreamingOptions): Promise<StreamingDats> {
   const watch = startBootWatch(opts.watchEnv);
+  const t0 = performance.now();
+  let timing: ResourceTimingSource | null = null;
   try {
-    return await openStreamingDatsWatched(opts, watch);
+    timing = (opts.resourceTiming ?? browserResourceTiming)(`${DatStore.baseUrlOf(opts.pointerUrl)}/`);
+  } catch { /* telemetry only: a bad pointer URL fails in DatStore.open */ }
+  try {
+    return await openStreamingDatsWatched(opts, watch, t0, timing);
   } finally {
     watch.stop();
+    timing?.stop();
   }
 }
 
-async function openStreamingDatsWatched(opts: OpenStreamingOptions, watch: ReturnType<typeof startBootWatch>): Promise<StreamingDats> {
-  const t0 = performance.now();
+async function openStreamingDatsWatched(opts: OpenStreamingOptions, watch: ReturnType<typeof startBootWatch>, t0: number, timing: ResourceTimingSource | null): Promise<StreamingDats> {
   let splashMs = 0;
   const bootPacksHook = (s: DatStore): void => {
     const ts = performance.now();
@@ -295,6 +360,10 @@ async function openStreamingDatsWatched(opts: OpenStreamingOptions, watch: Retur
   let firstDone = 0;
   let firstTotal = 0;
   let bootPacksSignalled = false;
+  let pointerTries = 0;
+  const step = (st: StreamOpenStep): void => {
+    try { opts.onOpenStep?.(st, pointerTries); } catch { /* a reporting hook never blocks boot */ }
+  };
   const store = await DatStore.open({
     pointerUrl: opts.pointerUrl,
     cache,
@@ -304,15 +373,23 @@ async function openStreamingDatsWatched(opts: OpenStreamingOptions, watch: Retur
     ...(opts.residentCapBytes !== undefined ? { residentCapBytes: opts.residentCapBytes } : {}),
     ...(opts.network ? { network: opts.network } : {}),
     ...(opts.cacheHedge !== undefined ? { cacheHedge: opts.cacheHedge } : {}),
-    onProgress: (done, total) => { firstDone = done; firstTotal = total; opts.onProgress?.(done, total); },
-    // The splash draws from boot + local: as soon as both are in, not after the skeleton.
+    // The packs' last report (done = total) waits for the art step's first one (BUG.patch-meter-art):
+    // a meter at 100% of the packs before the art's download is known would read "done" too early.
+    onProgress: (done, total) => { firstDone = done; firstTotal = total; if (done < total) opts.onProgress?.(done, total); },
+    onOpenStep: (st, tries) => { pointerTries = tries; step(st); },
+    ...(opts.splashFirst && servesInterface ? { lead: splashLead } : {}),
+    // The splash draws from the splash pack, or boot + local: as soon as they are in, not after the skeleton.
     onPackResident: (_role, s) => {
-      if (bootPacksSignalled || !s.isPackResident('boot') || !s.isPackResident('local')) return;
+      if (bootPacksSignalled || !splashFilesResident(s)) return;
       bootPacksSignalled = true;
       bootPacksHook(s);
     },
   });
   if (!bootPacksSignalled) { bootPacksSignalled = true; bootPacksHook(store); } // a set without one of them
+  // OBS.cold-art-network: what open() sent to the network (the manifest and the boot / splash packs).
+  const packsNetObjects = store.stats.netObjects;
+  const packUrls = new Set([store.pointer.manifest, ...[...FIRST, 'splash' as PackRole].map((r) => store.pointer.packs[r])]
+    .filter((r): r is NonNullable<typeof r> => !!r).map((r) => store.objectUrl(r.hash)));
   // PERF.slow-cache-bypass: a has() check that passes its bound answers "not stored" (a stalled OPFS
   // took 5-46 s to answer one, 2026-11-06), and a bypassed cache answers at once.
   const hedgePolicy = opts.cacheHedge === undefined ? DEFAULT_CACHE_HEDGE : opts.cacheHedge;
@@ -324,6 +401,7 @@ async function openStreamingDatsWatched(opts: OpenStreamingOptions, watch: Retur
   // unless this profile already holds the whole pack (a returning player from before the split) and not
   // the parts: then the cached whole pack serves, and nothing is downloaded again.
   const tSplit = performance.now();
+  step('split');
   const split = hasWorldSplit(store.pointer.packs, scope) && !(await wholeWorldPackCached(store, scope, cacheHas));
   const splitMs = performance.now() - tSplit;
   // Background: awaited before entering the world (a pack the set lacks is skipped).
@@ -348,14 +426,79 @@ async function openStreamingDatsWatched(opts: OpenStreamingOptions, watch: Retur
   }, 0);
   let artDone = 0;
   const pending = new Set(preWorld);
-  const off = store.onResident((k) => {
-    if (!pending.delete(k)) return;
-    artDone += store.manifest.leaves.portal.get(splitFileKey(k).id)?.gzSize ?? 0;
-    opts.onProgress?.(firstDone + artDone, firstTotal + artTotal);
+  // BUG.patch-meter-art — the roots above are mostly skeleton files (Surfaces, SurfaceTextures,
+  // fonts: resident from the skeleton pack, 0 bytes); the bytes are their textures and palettes,
+  // which the closure walk below finds and fetches. What of that goes over the NETWORK joins the
+  // progress: each object as its download starts (DatStore.onNetworkFetch), and a downloaded
+  // file's own leaves (a texture's palette) the moment it lands, before they are asked for, so
+  // the total stays ahead of the bytes in until the last one lands. (A cold first visit on a slow
+  // link read "100% of 6,538K complete..." for 30 s while 4 MB of art downloaded, trace
+  // 2fde40b75afe58fb.) What the object cache serves adds nothing: a warm boot reports what it
+  // did before. `network` tells the patch meter its total grew by a download (StreamedPatchFeed).
+  const leafRef = (k: FileKey): ObjectRef | undefined => {
+    const { dat, id } = splitFileKey(k);
+    return dat === 'portal' || dat === 'highres' ? store.manifest.leaves[dat].get(id) : undefined;
+  };
+  const rootHashes = new Set<string>();
+  for (const k of preWorld) {
+    if (store.isResident('portal', splitFileKey(k).id)) continue;
+    const ref = leafRef(k);
+    if (ref) rootHashes.add(ref.hash);
+  }
+  /** Art bytes beyond the roots' (downloads and a download's leaves): hash → landed. */
+  const extra = new Map<string, boolean>();
+  const netHashes = new Set<string>();
+  let extraTotal = 0;
+  let extraDone = 0;
+  let network = false;
+  const track = (ref: ObjectRef): boolean => {
+    if (rootHashes.has(ref.hash) || extra.has(ref.hash)) return false;
+    extra.set(ref.hash, false);
+    extraTotal += ref.gzSize;
+    return true;
+  };
+  const credit = (ref: ObjectRef): boolean => {
+    if (extra.get(ref.hash) !== false) return false;
+    extra.set(ref.hash, true);
+    extraDone += ref.gzSize;
+    return true;
+  };
+  const report = (): void => opts.onProgress?.(firstDone + artDone + extraDone, firstTotal + artTotal + extraTotal, network);
+  const offNet = store.onNetworkFetch((ref, phase) => {
+    if (phase === 'start') {
+      netHashes.add(ref.hash);
+      const first = !network;
+      network = true;
+      if (track(ref) || first) report();
+    } else if (credit(ref)) {
+      report();
+    }
   });
-  if (artTotal > 0) opts.onProgress?.(firstDone, firstTotal + artTotal);
+  const off = store.onResident((k) => {
+    let changed = false;
+    if (pending.delete(k)) {
+      artDone += store.manifest.leaves.portal.get(splitFileKey(k).id)?.gzSize ?? 0;
+      changed = true;
+    }
+    const ref = leafRef(k);
+    if (ref) {
+      if (credit(ref)) changed = true;
+      // A downloaded file's leaves are downloads too (this profile lacks them): counted now.
+      if (netHashes.has(ref.hash)) {
+        for (const c of closure.edges(k)) {
+          const { dat, id } = splitFileKey(c);
+          const cref = store.isResident(dat, id) ? undefined : leafRef(c);
+          if (cref && track(cref)) changed = true;
+        }
+      }
+    }
+    if (changed) report();
+  });
+  // No report here: the art's first event (a download starting, a cache-served root landing)
+  // reports, or the step's end does; until then the meter shows the packs short of their end.
   const tArt = performance.now();
   const layoutMs = tArt - tLayout;
+  step('art');
   try {
     await closure.ensure(preWorld, FetchPriority.Critical);
   } catch (err) {
@@ -363,8 +506,10 @@ async function openStreamingDatsWatched(opts: OpenStreamingOptions, watch: Retur
     console.warn('[AC:DatStream] pre-world art: a fetch failed', err);
   } finally {
     off();
+    offNet();
   }
-  opts.onProgress?.(firstTotal + artTotal, firstTotal + artTotal);
+  const artEndTotal = firstTotal + artTotal + extraTotal;
+  opts.onProgress?.(artEndTotal, artEndTotal, network);
   const artMs = performance.now() - tArt;
 
   // The world + terrain packs, then the 'ui' pack (every other panel's art)
@@ -417,6 +562,7 @@ async function openStreamingDatsWatched(opts: OpenStreamingOptions, watch: Retur
   // only moved its main-thread cost next to the login gate (2026-10-05: warm
   // login gate 0.57 s → 2.5 s). Cold profiles keep the light char select.
   const tHas = performance.now();
+  step('has');
   const worldRefs = WORLD.map((role) => store.manifest.packs.get(role) ?? store.pointer.packs[role]).filter((r): r is NonNullable<typeof r> => !!r);
   const worldCached = worldRefs.length > 0 && cacheHas !== null
     && (await Promise.all(worldRefs.map((r) => cacheHas(r.hash)))).every(Boolean);
@@ -424,7 +570,7 @@ async function openStreamingDatsWatched(opts: OpenStreamingOptions, watch: Retur
   let worldCacheMs = 0;
   if (worldCached) {
     const tw = performance.now();
-    try { opts.onWorldCache?.(); } catch { /* a reporting hook never blocks boot */ }
+    step('world_cache');
     try {
       await worldPacks;
       await uiArtReady;
@@ -445,7 +591,16 @@ async function openStreamingDatsWatched(opts: OpenStreamingOptions, watch: Retur
     hedges: st.cacheHedges, hedgeWins: st.cacheHedgeWins, prerenderMs: page.prerenderMs,
     splitMs: r(splitMs), hasTimeouts, bypassReads: st.cacheBypassReads, cacheBypassed: store.cacheHealth?.bypassed ? 1 : 0,
   };
-  const bootReport: StreamingBootReport = { netBytes: st.netBytes, netObjects: st.netObjects, cacheBytes: st.cacheBytes, cacheObjects: st.cacheObjects, preWorldArtFiles: preWorld.length, ms: Math.round(performance.now() - t0), worldCached, worldCacheMs, phases };
+  let net: BootNetSummary | null = null;
+  if (timing) {
+    try {
+      net = summarizeBootNet(timing.take(), {
+        packs: { urls: packUrls, objs: packsNetObjects },
+        art: { urls: new Set([...netHashes].map((h) => store.objectUrl(h))), objs: netHashes.size },
+      }, t0);
+    } catch { /* telemetry only */ }
+  }
+  const bootReport: StreamingBootReport = { netBytes: st.netBytes, netObjects: st.netObjects, cacheBytes: st.cacheBytes, cacheObjects: st.cacheObjects, preWorldArtFiles: preWorld.length, ms: Math.round(performance.now() - t0), worldCached, worldCacheMs, phases, ...(net ? { net } : {}) };
   return {
     uiArtReady,
     chargenArtReady,

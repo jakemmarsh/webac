@@ -126,6 +126,16 @@ export interface ClientFirstMinuteEvent extends WorldIds {
   phaseMs?: Partial<Record<typeof FRAME_PHASES[number], number>> | null;
   /** PERF.routine-phase-split: phaseMs's 'routine' by part of the routine engine's tick (sent only when it had time). */
   routinePhaseMs?: Partial<Record<typeof ROUTINE_PHASES[number], number>> | null;
+  /**
+   * PERF.first-minute-warmup-phase: phaseMs's shape from the first world-drawn frame on (mean, and each phase's longest
+   * frame); the warm's play-time compiles and upload draws. phaseMaxMs: the whole minute's longest frames, sent by the
+   * 2026-12-02 build only.
+   */
+  phaseMaxMs?: Partial<Record<typeof FRAME_PHASES[number], number>> | null;
+  phaseMsAfterCover?: Partial<Record<typeof FRAME_PHASES[number], number>> | null;
+  phaseMaxMsAfterCover?: Partial<Record<typeof FRAME_PHASES[number], number>> | null;
+  warmPlayCompiles?: number | null;
+  warmPlayUploads?: number | null;
   netHandlerMs?: number | null;
   streamHandlerMs?: number | null;
   longestHandlerMs?: number | null;
@@ -263,6 +273,11 @@ function perfFields(b: Record<string, unknown>): Partial<ClientFirstMinuteEvent>
   set('memGb', typeof b.memGb === 'number' && MEM_GB.includes(b.memGb) ? b.memGb : null);
   set('phaseMs', phaseMs(b.phaseMs));
   set('routinePhaseMs', phaseMs(b.routinePhaseMs, ROUTINE_PHASES));
+  set('phaseMaxMs', phaseMs(b.phaseMaxMs));
+  set('phaseMsAfterCover', phaseMs(b.phaseMsAfterCover));
+  set('phaseMaxMsAfterCover', phaseMs(b.phaseMaxMsAfterCover));
+  set('warmPlayCompiles', uint(b.warmPlayCompiles, 1_000_000));
+  set('warmPlayUploads', uint(b.warmPlayUploads, 1_000_000));
   set('netHandlerMs', uint(b.netHandlerMs, MINUTE_MS));
   set('streamHandlerMs', uint(b.streamHandlerMs, MINUTE_MS));
   set('longestHandlerMs', uint(b.longestHandlerMs, MINUTE_MS));
@@ -637,6 +652,11 @@ export const MOVEMENT_EVENT_SOURCES = [
   'mouse_stop_moving', 'ui_stop_moving', 'agent_stop_moving', 'synthetic_stop_moving', 'synthetic_key_down', 'synthetic_key_up',
   'synthetic_autorun', 'mouse_button_down', 'mouse_button_up',
 ] as const;
+/**
+ * BUG.agent-stop-moving-repeat-after-keyup — renderer AgentApi AGENT_STOP_REASONS: why an agent's Stop Moving went out
+ * (its own attack order, autorun, server control, an attack pending, a held posture, not standing as last sent).
+ */
+export const AGENT_STOP_REASONS = ['own_attack', 'auto_run', 'server', 'attack', 'substate', 'not_standing', 'unknown'] as const;
 const MOVE_LIMITER_DRIVERS = ['player', 'agent'] as const;
 const MOVE_LIMITER_KINDS = ['macro', 'meta', 'rules'] as const;
 /** List lengths kept (renderer: 15 fields, 6 recent sends, 8 recent events). */
@@ -655,6 +675,7 @@ export interface ClientMoveLimiterEvent extends WorldIds {
   fields: string[] | null;
   origins: string[] | null;
   sources: string[] | null;
+  agentStops: string[] | null;
   fps: number | null;
   driver: typeof MOVE_LIMITER_DRIVERS[number] | null;
   kind: typeof MOVE_LIMITER_KINDS[number] | null;
@@ -702,6 +723,7 @@ export function sanitizeClientMoveLimiter(body: unknown): ClientMoveLimiterEvent
     fields: vocabList(b.fields, MOVE_STATE_FIELDS),
     origins: vocabList(b.origins, MOVE_SEND_ORIGINS),
     sources: vocabList(b.sources, MOVEMENT_EVENT_SOURCES),
+    agentStops: vocabList(b.agentStops, AGENT_STOP_REASONS),
     fps: uint(b.fps, 10_000),
     driver: pick(b.driver, MOVE_LIMITER_DRIVERS),
     kind: pick(b.kind, MOVE_LIMITER_KINDS),

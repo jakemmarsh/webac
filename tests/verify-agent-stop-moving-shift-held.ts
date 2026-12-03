@@ -93,13 +93,13 @@ describe('agent stops after a held Shift / Space: no repeated standing MoveToSta
     const page = wiredPage();
     const api = new AgentApi(new PageHost(page));
     const walk = api.move('forward', 0.5);
-    api.stopMoving(); // W up + Stop Moving: the first stop while moving goes at once
-    expect(page.mts()).toHaveLength(3);
+    api.stopMoving(); // W up at once: it tells the server you stand (no identical Stop Moving after it, BUG.agent-stop-moving-repeat-after-keyup)
+    expect(page.mts()).toHaveLength(2);
     api.stopMoving();
     await vi.advanceTimersByTimeAsync(600);
     await walk;
     for (let i = 0; i < 3; i++) api.stopMoving();
-    expect(page.mts()).toHaveLength(3);
+    expect(page.mts()).toHaveLength(2);
     expect(page.limiter).toEqual([]);
   });
 
@@ -118,7 +118,7 @@ describe('the inverse: a stop that changes something still goes at once', () => 
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
-  it('walking (Shift + W held by the agent): the release and the stop both go, and the body stops', () => {
+  it('walking (Shift + W held by the agent): the release goes (one standing MoveToState) and the body stops', () => {
     const page = wiredPage();
     const api = new AgentApi(new PageHost(page));
     api.holdMotion('walk', true);
@@ -127,10 +127,10 @@ describe('the inverse: a stop that changes something still goes at once', () => 
     const before = page.mts().length;
     api.stopMoving();
     expect(page.cam.isMovingForward).toBe(false);
-    expect(page.mts().length).toBe(before + 2);
+    expect(page.mts().length).toBe(before + 1); // W up (BUG.agent-stop-moving-repeat-after-keyup: was W up + an identical Stop Moving)
   });
 
-  it('turning by key (A held by the agent): the stop lets go and goes', () => {
+  it('turning by key (A held by the agent): the stop lets go, and A up is the one MoveToState', () => {
     const page = wiredPage();
     const api = new AgentApi(new PageHost(page));
     page.cam.stopMoving();
@@ -139,7 +139,7 @@ describe('the inverse: a stop that changes something still goes at once', () => 
     const before = page.mts().length;
     api.stopMoving();
     expect(page.cam.isTurningLeft).toBe(false);
-    expect(page.mts().length).toBe(before + 2); // A up + Stop Moving
+    expect(page.mts().length).toBe(before + 1); // A up (was A up + an identical Stop Moving)
   });
 
   it('a player\'s own Stop Moving presses still each send (retail ACCmdInterp case 0x2b), Shift held or not', () => {

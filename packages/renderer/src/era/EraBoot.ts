@@ -30,6 +30,7 @@ import type { DatBlobStore } from '../dat/DatCache.js';
 import { skillTableWithout, type DatOverlay } from '@ac/dat-parser';
 import { EOR_DAT_ROLES, EOR_ERA_ID, ERA_PROFILES, datFileName, eraProfile, ownRoles, type DatRole, type EorDatRole, type EraProfile } from './EraProfiles.js';
 import { perIpLimitsFrom, type World } from '../launcher/worldDirectory.js';
+import { BOOT_REQUEST_ATTEMPT_TIMEOUT_MS, withAttemptTimeout } from '../dat/attemptTimeout.js';
 
 export const ERA_SWITCH_KEY = 'acjs.eraSwitch.v1';
 /** A stashed switch older than this is ignored (a stale tab, a crashed reload). */
@@ -160,8 +161,53 @@ export interface EraDatPlan {
 }
 
 export interface EraDatProbes {
-  /** A HEAD of `url` succeeds (the file is hosted there). */
-  headOk(url: string): Promise<boolean>;
+  /** A HEAD of `url` (the era's `role` file) succeeds (the file is hosted there). */
+  headOk(url: string, role: DatRole): Promise<boolean>;
+}
+
+/** The fetch a probe uses (tests pass a stub). */
+export type ProbeFetch = (url: string, init: { method: 'HEAD'; cache: 'no-store'; signal?: AbortSignal }) => Promise<Pick<Response, 'ok' | 'headers'>>;
+
+/**
+ * A HEAD of `url` answers with what looks like a DAT (not an HTML fallback page,
+ * more than 4 KiB). OBS.boot-stall-open-step: one attempt, limited like the set
+ * pointer's (withAttemptTimeout, BOOT_REQUEST_ATTEMPT_TIMEOUT_MS); a request
+ * with no answer by then is aborted and counts as a failed probe (false), as
+ * a network error always did.
+ */
+export async function headLooksLikeDat(url: string, opts: { fetchFn?: ProbeFetch; timeoutMs?: number } = {}): Promise<boolean> {
+  const fetchFn: ProbeFetch = opts.fetchFn ?? ((u, init) => fetch(u, init));
+  try {
+    const r = await withAttemptTimeout(
+      (signal) => fetchFn(url, { method: 'HEAD', cache: 'no-store', ...(signal ? { signal } : {}) }),
+      opts.timeoutMs ?? BOOT_REQUEST_ATTEMPT_TIMEOUT_MS, `HEAD ${url}`);
+    const type = r.headers.get('content-type') ?? '';
+    const len = Number(r.headers.get('content-length') ?? '0');
+    return r.ok && !type.includes('text/html') && len > 4096;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The era probes main() uses: headLooksLikeDat, and `onProbe(role, true)` as
+ * each probe starts / `(role, false)` once it settled (the boot telemetry's
+ * streamOpen step 'probe': a stalled probe is named by its role, never its URL).
+ */
+export function eraDatProbesWith(opts: { fetchFn?: ProbeFetch; timeoutMs?: number; onProbe?: (role: DatRole, running: boolean) => void } = {}): EraDatProbes {
+  const note = (role: DatRole, running: boolean): void => {
+    try { opts.onProbe?.(role, running); } catch { /* a reporting hook never blocks boot */ }
+  };
+  return {
+    headOk: async (url, role) => {
+      note(role, true);
+      try {
+        return await headLooksLikeDat(url, opts);
+      } finally {
+        note(role, false);
+      }
+    },
+  };
 }
 
 /** The key of the hosted set (and DAT cache namespace) `era` loads: another era's when it shares its files (EraProfile.datsOf). */
@@ -228,7 +274,7 @@ export async function planEraDats(
   const found = await Promise.all(roles.map(async (role): Promise<string | null> => {
     if (streamedWorld && (role === 'worldPortal' || role === 'cell')) return hostedDatUrls(cfg, eraDatsKey(era), role)[0];
     for (const url of hostedDatUrls(cfg, eraDatsKey(era), role)) {
-      if (await probes.headOk(url).catch(() => false)) return url;
+      if (await probes.headOk(url, role).catch(() => false)) return url;
     }
     return null;
   }));

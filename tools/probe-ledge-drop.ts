@@ -39,7 +39,7 @@ import { DEFAULT_VIEWPORT, GPU_ARGS, REMOTE_CHROMIUM, REPO, SWIFTSHADER_ARGS, ad
 import { createRunProfile } from './lib/temp-profile.ts';
 import { judgeKeysState, keysStateJs, type KeysState } from './lib/playthrough-regressions.ts';
 import {
-  DEATH_LINE, LEDGE_ERAS, LEDGE_SPOTS, ledgeEra, ledgeVerdict, sampleTable, spotsFor, telelocCommand, turnDelta,
+  DEATH_LINE, LEDGE_ERAS, LEDGE_SPOTS, ledgeEra, ledgeVerdict, sampleTable, spotsFor, telelocCommand, tripHome, turnDelta,
   type LedgeSample, type LedgeSpot, type LedgeVerdict,
 } from './lib/ledge-drop.ts';
 
@@ -232,11 +232,23 @@ const ctx = await chromium.launchPersistentContext(profile.dir, {
     ? { ...(headed ? {} : { channel: 'chromium' }), args: GPU_ARGS }
     : { args: SWIFTSHADER_ARGS, ...(existsSync(REMOTE_CHROMIUM) ? { executablePath: REMOTE_CHROMIUM } : {}) }),
 });
-profile.setCloser(() => ctx.close());
 const results: RunResult[] = [];
 let code = 0;
+let homePage: Page | null = null;
+// Leave the character in town whatever ends the run (the normal end, an error, a signal): the live gate plays these
+// same accounts, and one left in Mountain Keep dies on its next login (2026-11-08: the ClassicACE play-through failed
+// that way) or skips the gate's vendor, kill and running-jump steps (GATE.char-drift, 2026-12-02).
+const home = tripHome(era.home, {
+  send: async (cmd) => { if (!homePage) throw new Error('no page'); await adminCommand(homePage, cmd); },
+  settle: (ms) => new Promise((r) => setTimeout(r, ms)),
+  log,
+});
+// On a signal: send it home (the server acts on the command as it arrives), then close the browser. temp-profile
+// gives the closer 5 s before it removes the profile and exits.
+profile.setCloser(async () => { await home.run('signal', 2000); await ctx.close(); });
 try {
   const page: Page = ctx.pages()[0] ?? await ctx.newPage();
+  homePage = page;
   page.setDefaultTimeout(120_000);
   page.on('dialog', (d) => void d.dismiss());
   page.on('console', (m) => { const t = m.text(); if (t.startsWith('[AC:Chat] ') && DEATH_LINE.test(t)) { deathLines.push({ at: Date.now(), text: t.slice(10, 200) }); log(`  [chat] ${t.slice(10, 200)}`); } if (/\[TELELOC\]|teleloc|Invalid arguments|must be|access/i.test(t) && t.length < 300) log(`  [page] ${t}`); });
@@ -246,6 +258,7 @@ try {
   if (!inWorld) throw new Error('never entered the world in 6 min');
   await page.waitForFunction('!!window.__acAgent', undefined, { timeout: 30_000 });
   log(`in the world in ${Math.round((Date.now() - t0) / 1000)} s`);
+  home.arm();
   // ClassicACE drops the session on some actions before any movement (tools/ac-agent/eras.ts): step once first.
   await readyKeys(page);
   await page.keyboard.down('KeyW'); await page.waitForTimeout(300); await page.keyboard.up('KeyW');
@@ -262,15 +275,12 @@ try {
       if (v.outcome !== 'PASS' && r.samples.length) for (const row of sampleTable(r.samples, v)) console.log(`      ${row}`);
     }
   }
-  // Leave the character in town: the live gate plays these same accounts, and one left in Mountain Keep
-  // dies on its next login (2026-11-08: the ClassicACE play-through failed that way).
-  log(`  ${era.home}`);
-  await adminCommand(page, era.home);
-  await page.waitForTimeout(8000);
 } catch (e) {
   log(`aborted: ${(e as Error).message}`);
   code = 1;
 } finally {
+  // Never throws: a failed trip home is logged after the abort line above, which stays the reported error.
+  if (await home.run(code ? 'after the abort' : 'end of run')) code ||= 1;
   writeFileSync(join(out, 'results.json'), JSON.stringify({ era: era.key, account, url: url.replace(/password=[^&]*/, 'password=…'), at: new Date().toISOString(), results }, null, 1) + '\n');
   await profile.dispose();
 }

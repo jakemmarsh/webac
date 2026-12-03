@@ -52,7 +52,9 @@ class FakeRenderer implements WarmupRenderer {
     return new Set();
   }
   compileAsync(scene: THREE.Object3D, camera: THREE.Camera, targetScene?: THREE.Scene | null): Promise<unknown> {
-    this.rec('compileAsync', [scene, camera, targetScene]);
+    const items: THREE.Object3D[] = [];
+    scene.traverse(o => { items.push(o); });
+    this.rec('compileAsync', [scene, camera, targetScene, items]);
     return new Promise(res => this.pendingCompiles.push(() => res(scene)));
   }
   initTexture(t: THREE.Texture): void { this.rec('initTexture', [t]); }
@@ -124,7 +126,7 @@ describe('PERF.4 RendererWarmup — while the world is visible', () => {
     expect(h.warm.busy).toBe(false);
   });
 
-  it('during play a newly streamed subtree is compileAsync\'d alone (targetScene = scene) and its geometry uploaded by one 1x1 unlit draw', () => {
+  it('during play a newly streamed subtree\'s drawables are compileAsync\'d (targetScene = scene) and its geometry uploaded by one 1x1 unlit draw', () => {
     const h = harness({ parallel: true, target: new THREE.WebGLRenderTarget(2, 2) });
     const prevTarget = h.r.target;
     const block = new THREE.Group();
@@ -136,8 +138,12 @@ describe('PERF.4 RendererWarmup — while the world is visible', () => {
     h.warm.noteAdded(block);
     h.warm.tick(0);
     expect(h.r.calls.map(c => c.op)).toEqual(['compileAsync', 'render']);
-    const [obj, cam, target] = h.r.calls[0].args;
-    expect(obj).toBe(block);
+    const [obj, cam, target, items] = h.r.calls[0].args;
+    // PERF.first-minute-warmup-phase: the frame's subtrees go through one stand-in root listing their drawables
+    // (one scene light walk a frame, not one per subtree), never the subtree or the scene itself.
+    expect(obj).not.toBe(block);
+    expect(obj).not.toBe(h.scene);
+    expect(items).toEqual([block.children[0]]);
     expect(cam).toBe(h.camera);
     expect(target).toBe(h.scene);
     expect(h.r.calls[0].target).toBeNull(); // compiled for the canvas variant
@@ -446,12 +452,38 @@ describe('PERF.4 RendererWarmup — the cover-time warm (KHR_parallel_shader_com
     const h = harness({ parallel: true });
     h.env.covered = true;
     const block = new THREE.Group();
+    block.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()));
     h.scene.add(block);
     h.warm.noteAdded(block);
     h.warm.tick(0);
+    h.warm.tick(MAX_WAIT_MS); // the cover warm starts: compileAsync(scene) takes the block
+    expect(h.r.ops('compileAsync').map(c => c.args[0])).toEqual([h.scene]);
     h.env.covered = false;
-    h.warm.tick(16);
-    expect(h.r.ops('compileAsync').length).toBe(0);
+    h.warm.tick(MAX_WAIT_MS + 16);
+    expect(h.r.ops('compileAsync').length).toBe(1);
+    expect(h.r.ops('render').length).toBe(0);
+  });
+
+  it('a subtree streamed in after the cover\'s warm started is play-warmed on the first uncovered frame (was dropped)', () => {
+    const h = harness({ parallel: true });
+    h.env.covered = true;
+    h.warm.tick(0);
+    h.warm.tick(MAX_WAIT_MS); // the cover's warm
+    expect(h.r.ops('compileAsync').length).toBe(1);
+    const late = new THREE.Group();
+    late.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial()));
+    h.scene.add(late);
+    h.env.version++;
+    h.warm.noteAdded(late); // the cover's last moments: not QUIET_MS quiet, the cover already warmed once
+    h.warm.tick(MAX_WAIT_MS + 16);
+    expect(h.r.ops('compileAsync').length).toBe(1);
+    h.env.covered = false;
+    h.warm.tick(MAX_WAIT_MS + 32);
+    const play = h.r.ops('compileAsync');
+    expect(play.length).toBe(2);
+    expect(play[1].args[3]).toEqual([late.children[0]]);
+    expect(h.warm.stats.playCompiles).toBe(1);
+    expect(h.warm.stats.playUploadRenders).toBe(1);
   });
 });
 

@@ -35,6 +35,8 @@ export interface MoveLimiterEvent extends Ids {
   origins: string[];
   /** The inputs the recent movement events came from, oldest first. */
   sources: string[];
+  /** BUG.agent-stop-moving-repeat-after-keyup — why each recent agent Stop Moving went out (AgentApi AGENT_STOP_REASONS), oldest first. */
+  agentStops: string[];
   fps: number;
   /** The routine running, if any. */
   driver: RoutineDriver | null;
@@ -54,6 +56,8 @@ export interface MoveLimiterEvent extends Ids {
 
 export interface MoveLimiterContext {
   sources: readonly MovementEventSource[];
+  /** Why each recent agent Stop Moving went out (CameraController.recentAgentStopReasons); absent: none. */
+  agentStops?: readonly string[];
   fps: number;
   routine: { driver: RoutineDriver; kind: RoutineKind } | null;
   txPaced: number | null;
@@ -110,6 +114,7 @@ export class MoveLimiterReporter {
       fields: [...snap.fields],
       origins: [...snap.origins],
       sources: [...c.sources],
+      agentStops: [...(c.agentStops ?? [])],
       fps: Math.max(0, Math.round(c.fps)),
       driver: c.routine?.driver ?? null,
       kind: c.routine?.kind ?? null,

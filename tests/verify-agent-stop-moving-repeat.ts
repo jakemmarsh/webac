@@ -136,7 +136,7 @@ describe('the inverse: a stop that changes something still goes at once', () => 
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
-  it('the agent holding W (a move under way): the release and the stop both go, and the body stops', () => {
+  it('the agent holding W (a move under way): the release goes and the body stops; no identical Stop Moving after it', () => {
     const page = wiredPage();
     const api = new AgentApi(new PageHost(page));
     page.cam.stopMoving(); // already standing as far as the server knows
@@ -145,7 +145,10 @@ describe('the inverse: a stop that changes something still goes at once', () => 
     const before = page.mts().length;
     api.stopMoving();
     expect(page.cam.isMovingForward).toBe(false);
-    expect(page.mts().length).toBe(before + 2); // W up + Stop Moving
+    // W up told the server you stand (BUG.agent-stop-moving-repeat-after-keyup: it was W up + an identical Stop Moving).
+    expect(page.mts().length).toBe(before + 1);
+    const last = page.mts().at(-1);
+    expect(last?.kind === 'moveToState' ? last.raw.forward : 'none').toBeUndefined(); // a standing state
   });
 
   it('autorun on: the agent\'s stop ends it', () => {

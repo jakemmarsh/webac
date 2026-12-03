@@ -113,7 +113,7 @@ async function main(): Promise<number> {
   const args = parsePlaythroughArgs(process.argv.slice(2));
   const plan = withRegressionSteps(playthroughSteps(args.era, { admin: args.admin }), regressionSteps(args.era, { admin: args.admin, keepSpawned: args.keepSpawned }));
   if (args.list) {
-    console.log(`${args.era.label} (${args.era.key}): ${plan.length} steps; --only takes the ids (enter-world${args.admin ? ' and admin-prep' : ''} always run)`);
+    console.log(`${args.era.label} (${args.era.key}): ${plan.length} steps; --only takes the ids (enter-world${args.admin ? ', admin-home (ACE-family eras) and admin-prep' : ''} always run)`);
     for (const s of plan) console.log(`  ${s.id.padEnd(26)} ${s.title}`);
     return 0;
   }
@@ -240,7 +240,7 @@ async function main(): Promise<number> {
   const state = freshState();
   // What this account's runs bought, looted or kept, remembered across runs: the next run's pack-space drops it first.
   const ledgerPath = acquiredLedgerPath(args.era.key, args.bridge, args.account);
-  const stepCtx = { driver, era: args.era, facts: loaded?.facts ?? null, vendorSpots, giveTables, state, log, acquired: fileLedger(ledgerPath) };
+  const stepCtx = { driver, era: args.era, facts: loaded?.facts ?? null, vendorSpots, giveTables, state, log, acquired: fileLedger(ledgerPath), admin: args.admin };
   let res;
   try {
     res = await runPlaythrough(steps, stepCtx, { log });

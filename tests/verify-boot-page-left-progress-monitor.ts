@@ -84,6 +84,19 @@ describe('launch-filter.sh: a boot_slow from a page hidden for most of it', () =
   });
 });
 
+describe('launch-filter.sh: a boot_slow from a page never on screen', () => {
+  // Shape of trace 44430391f0f08c2b (2026-12-02 20:45Z), address replaced: the stream's hidden 4.2 s doesn't cover the 21 s page.
+  const slow = (shown: string) =>
+    `2026-12-02T20:45:12.000Z [INFO]  t="2026-12-02T20:45:12.000Z" event="client_preworld" ip="198.51.100.7" outcome="boot_slow" era="eor" trace="44430391f0f08c2b" build="14218e6444aa" screen="boot" pageMs=20858 screenMs=18279 stage="world_init" progress=100 cache="warm"${shown} stream=[{"scope":"all","ms":4191,"worldCacheMs":0,"phases":{"hiddenMs":4191,"prerenderMs":0}}]`;
+  it('drops one with shownMs=0', () => {
+    expect(filter([slow(' shownMs=0')]).trim()).toBe('');
+  });
+  it('keeps one from a page that was shown, and one from a build without shownMs', () => {
+    expect(filter([slow(' shownMs=500')])).toMatch(/boot_slow/);
+    expect(filter([slow('')])).toMatch(/boot_slow/);
+  });
+});
+
 describe('launch-filter.sh: a Custom… bridge address whose socket never opened', () => {
   // Shapes of traces eb736c1f61d32079 (2026-11-27 02:46Z, open_failed) and a091d98e8838bdae (2026-11-26 21:37Z, open_timeout), address replaced.
   const failed = (server: string, why: string) =>

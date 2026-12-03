@@ -178,6 +178,31 @@ export function patchSplashDependencies(fileId: number, data: ArrayBuffer): numb
   return [];
 }
 
+/**
+ * Every file the splash draws from (PATCH_SPLASH_DAT_FILES and their
+ * patchSplashDependencies, transitively), read through `get`: the same set
+ * the ranged read takes out of a whole portal.dat. BOOT.black-before-splash —
+ * the published sets' `splash` pack holds exactly these (tools/publish-dats-r2.ts),
+ * so a streamed boot draws the same splash from ~0.9 MB instead of waiting
+ * for the 6.7 MB char-select packs. `missing` lists ids `get` could not find.
+ */
+export function splashPackFileIds(get: (fileId: number) => ArrayBuffer | null): { ids: number[]; missing: number[] } {
+  const ids: number[] = [];
+  const missing: number[] = [];
+  const seen = new Set<number>();
+  const queue = PATCH_SPLASH_DAT_FILES.map((id) => id >>> 0);
+  while (queue.length > 0) {
+    const id = queue.shift()! >>> 0;
+    if (id === 0 || seen.has(id)) continue;
+    seen.add(id);
+    const data = get(id);
+    if (!data) { missing.push(id); continue; }
+    ids.push(id);
+    queue.push(...patchSplashDependencies(id, data));
+  }
+  return { ids: ids.sort((a, b) => a - b), missing };
+}
+
 /** Read the splash's files out of portal.dat through `fetchRange`. */
 export async function loadPatchSplashFiles(fetchRange: RangeFetcher): Promise<DatFileSubset> {
   const dat = await RangedDat.open(fetchRange);
@@ -376,37 +401,66 @@ export class PatchEventGate {
  * DATs this boot also downloads) to the meter's running total and sends one
  * Begin with that total; every report sends the new bytes as Downloaded.
  *
- * The set's total grows after that Begin (openStreamingDats adds the pre-world
- * art to DatStore.open's manifest + packs), and the Begin is not re-sent, so
- * the meter's events are unchanged; `grew` hears the added bytes so the boot
- * telemetry's total covers the same bytes its Downloaded count does
- * (a warm boot reported doneKB 6570 of totalKB 5835, build 83c4ab48).
+ * The set's total grows after that Begin: openStreamingDats adds the pre-world
+ * art to DatStore.open's manifest + packs.
+ *
+ * - Art the object cache served (a warm boot): the Begin is not re-sent, so the
+ *   meter's events are what they always were; `grew` hears the added bytes so
+ *   the boot telemetry's total covers the same bytes its Downloaded count does
+ *   (a warm boot reported doneKB 6570 of totalKB 5835, build 83c4ab48).
+ * - Art that downloads (`network`, BUG.patch-meter-art): the growth joins the
+ *   meter's running total and a Begin re-announces it, the way a second set's
+ *   Begin does (AC1999), followed by a Downloaded so the bar and the
+ *   "N% of NK" line are recomputed against it at once. Retail's
+ *   gmDataPatchUI::OnDDDEvent @ 004edff0 takes DDD_PatchtimeBegin as "m_expected =
+ *   the total" and leaves m_recieved alone, so a later Begin re-bases the meter
+ *   on the bytes already in. Without it a cold first visit on a slow link read
+ *   "100% of 6,538K complete..." for 30 s while 4 MB of art still downloaded
+ *   (trace 2fde40b75afe58fb). Bytes earlier told to `grew` are taken back from
+ *   it (a negative `grew`) as they join the meter's total.
  */
 export class StreamedPatchFeed {
   private begun = false;
   private reported = 0;
   /** The set's own total as of its Begin, raised by every later growth. */
   private setTotal = 0;
+  /** Of setTotal, the bytes the meter's running total carries. */
+  private meterShare = 0;
+  /** setTotal - meterShare as told to `grew`. */
+  private grown = 0;
 
   constructor(private readonly o: {
     wholeBytes: number;
     /** Add bytes to the meter's running announced total; returns the new running total. */
     announce: (bytes: number) => number;
     emit: (event: PatchEvent) => void;
+    /** The set's bytes beyond what the meter announced changed by `bytes` (negative: they joined it). */
     grew?: (bytes: number) => void;
   }) {}
 
   /** openStreamingDats' onProgress. */
-  onProgress(done: number, total: number): void {
+  onProgress(done: number, total: number, network = false): void {
     if (!this.begun) {
       this.begun = true;
       this.setTotal = total;
+      this.meterShare = total;
       this.o.emit({ kind: 'begin', expected: this.o.announce(Math.max(0, this.o.wholeBytes) + total) });
     } else if (total > this.setTotal) {
-      this.o.grew?.(total - this.setTotal);
       this.setTotal = total;
     }
+    const beyond = this.setTotal - this.meterShare;
+    let reannounced = false;
+    if (network && beyond > 0) {
+      if (this.grown > 0) { this.o.grew?.(-this.grown); this.grown = 0; }
+      this.meterShare = this.setTotal;
+      this.o.emit({ kind: 'begin', expected: this.o.announce(beyond) });
+      reannounced = true;
+    } else if (beyond > this.grown) {
+      this.o.grew?.(beyond - this.grown);
+      this.grown = beyond;
+    }
     if (done > this.reported) { this.o.emit({ kind: 'downloaded', bytes: done - this.reported }); this.reported = done; }
+    else if (reannounced) this.o.emit({ kind: 'downloaded', bytes: 0 });
   }
 
   /** The set resolved: a set that never reported still announces the whole DATs. */

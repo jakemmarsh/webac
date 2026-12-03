@@ -55,6 +55,12 @@
  *                          byte for byte) and the live pointer with only those three `packs` entries added
  *                          (the whole `world` pack stays named, for older clients). Reads --pack-sets'
  *                          worldPhases (tools/dat-access-sim.ts --boot-set). No DATs needed.
+ *   --splash-only <pointer url>
+ *                          add the `splash` pack (BOOT.black-before-splash: the patch splash's own files,
+ *                          ui/PatchScreen.ts splashPackFileIds, which a client fetches ahead of the boot
+ *                          packs) to a LIVE set and change nothing else: stages the pack (built from the
+ *                          live boot + skeleton packs' bytes) and the live pointer with only `packs.splash`
+ *                          added (upload with tools/upload-stream-set-r2.ts). No DATs needed.
  *   --seed-only <pointer url>
  *                          add --server-seed to a LIVE set and change nothing else: stages the seed object and
  *                          the live pointer plus that seed (upload with tools/upload-stream-set-r2.ts)
@@ -110,6 +116,7 @@ import { FileDatBytes } from '../packages/dat-parser/src/node/FileDatBytes.js';
 import { SKELETON_TYPES, buildAreaIndex, parseAreaIndex, parsePack, parseSetManifest } from '../packages/dat-parser/src/streaming/DatSetFormat.js';
 import { planAreas } from './lib/area-packs.js';
 import { WORLD_SPLIT_ROLES, type WorldSplitRole } from '../packages/renderer/src/dat/streaming/WorldSplit.js';
+import { splashPackFileIds } from '../packages/renderer/src/ui/PatchScreen.js';
 import { planWorldSplit, regionTerrainLeaves } from './lib/world-split.js';
 import { effectLeavesToAdd, effectWeenieRootsFromSqlDir, effectWeenieRootsFromWorldDb, planEffectLeaves } from './lib/effect-leaves.js';
 import { worldDbRoots } from './lib/world-db-roots.js';
@@ -287,7 +294,7 @@ function main(): void {
   const leaves: Record<'portal' | 'highres', Array<{ id: number; p: Planned }>> = { portal: [], highres: [] };
   const packs: Array<{ role: Role; p: Planned; files: number }> = [];
   /** Pointer-only packs (never in the manifest): the world pack's split parts. */
-  const splitPacks: Array<{ role: WorldSplitRole; p: Planned; files: number }> = [];
+  const splitPacks: Array<{ role: WorldSplitRole | 'splash'; p: Planned; files: number }> = [];
   const bundles: Array<{ lb: number; p: Planned }> = [];
 
   // portal: skeleton pack + leaves
@@ -337,6 +344,16 @@ function main(): void {
         const pf = parts[r].map((id) => ({ id, data: byId.get(id)! }));
         splitPacks.push({ role: r, p: putObject(buildPack(pf)), files: pf.length });
       }
+    }
+  }
+  // BOOT.black-before-splash: the patch splash's own files as a pointer-only pack (a copy: boot +
+  // skeleton still carry them for every client), fetched first so the splash draws on a cold visit.
+  if (!ac1999World) {
+    const splash = splashPackFileIds((id) => dbs.portal.getFileData(id));
+    if (splash.missing.length) console.warn(`[publish] splash pack: ${splash.missing.length} splash file(s) not in this portal (${splash.missing.map((id) => `0x${id.toString(16)}`).join(', ')}): no splash pack`);
+    else {
+      const files = splash.ids.map((id) => ({ id, data: read('portal', id) }));
+      splitPacks.push({ role: 'splash', p: putObject(buildPack(files)), files: files.length });
     }
   }
   // A world-only set has no access-simulated world pack, but the client builds the terrain materials
@@ -422,7 +439,7 @@ function main(): void {
   console.log(`\nDAT set ${setName}  (iterations ${JSON.stringify(iterations)})  planned in ${((Date.now() - t0) / 1000).toFixed(0)} s${ac1999World ? `  [1999 world through the overlay; ${untranslatable} file(s) did not translate and are left out]` : ''}`);
   console.log(`  objects: ${objects.size} unique (${dedupedObjects} duplicate payloads deduped), ${mb(all.reduce((s, p) => s + p.size, 0))} raw → ${mb(sum(all))} gzip`);
   console.log(`  leaves:  portal ${leaves.portal.length} (${mb(sum(leaves.portal.map((l) => l.p)))} gz), highres ${leaves.highres.length} (${mb(sum(leaves.highres.map((l) => l.p)))} gz)`);
-  for (const { role, p, files } of packs) console.log(`  pack ${role.padEnd(8)} ${String(files).padStart(6)} files  ${mb(p.size).padStart(9)} raw  ${mb(p.gzSize).padStart(9)} gz  ${p.key}`);
+  for (const { role, p, files } of [...packs, ...splitPacks]) console.log(`  pack ${role.padEnd(8)} ${String(files).padStart(6)} files  ${mb(p.size).padStart(9)} raw  ${mb(p.gzSize).padStart(9)} gz  ${p.key}`);
   const bsz = bundles.map((b) => b.p.gzSize).sort((a, b) => a - b);
   console.log(`  landblock bundles: ${bundles.length} (${mb(sum(bundles.map((b) => b.p)))} gz; median ${(bsz[bsz.length >> 1] / 1024).toFixed(1)} KB, max ${(bsz[bsz.length - 1] / 1024).toFixed(0)} KB${cellOrphans ? `; ${cellOrphans} cell files in blocks without a LandblockInfo` : ''})`);
   if (areaReport) console.log(areaReport);
@@ -684,6 +701,39 @@ async function worldSplitOnly(pointerUrl: string): Promise<void> {
   console.log(`  upload: the objects first (never the pointer: the lead flips it after a live check)`);
 }
 
+/**
+ * --splash-only <pointer url>: add the `splash` pack (BOOT.black-before-splash) to a LIVE set,
+ * changing nothing else. The pack holds the live boot + skeleton packs' own bytes for the splash's
+ * files (ui/PatchScreen.ts splashPackFileIds); the pointer is the live one with `packs.splash` added.
+ * Content-addressed like --world-split-only: a re-run right before the flip stages the same object.
+ */
+async function splashOnly(pointerUrl: string): Promise<void> {
+  const t0 = Date.now();
+  const base = pointerUrl.slice(0, pointerUrl.indexOf('/v1/sets/'));
+  const get = async (url: string) => { const r = await fetch(url, { cache: 'no-store' }); if (!r.ok) throw new Error(`GET ${url}: HTTP ${r.status}`); return new Uint8Array(await r.arrayBuffer()); };
+  const getPack = async (key: string) => parsePack(new Uint8Array(gunzipSync(await get(`${base}/${key}`)))).files;
+  const live = JSON.parse(new TextDecoder().decode(await get(`${pointerUrl}${pointerUrl.includes('?') ? '&' : '?'}cb=${Date.now()}`))) as {
+    set: string; packs: Record<string, { key: string; size: number; gzSize: number; files: number }>; [k: string]: unknown;
+  };
+  for (const r of ['boot', 'skeleton'] as const) if (!live.packs[r]) throw new Error(`--splash-only: ${live.set} has no ${r} pack (an interface or full set is needed)`);
+  const carriers = await Promise.all(['boot', 'skeleton'].map((r) => getPack(live.packs[r].key)));
+  const find = (id: number) => carriers.map((m) => m.get(id)).find((b) => b);
+  const splash = splashPackFileIds((id) => { const b = find(id); return b ? b.slice().buffer : null; });
+  if (splash.missing.length) throw new Error(`--splash-only: ${live.set}'s boot + skeleton packs lack ${splash.missing.map((id) => `0x${id.toString(16)}`).join(', ')}`);
+  stageDir = resolve(opt('--stage', join(tmpdir(), 'acjs-dat-publish', 'splash', live.set))!);
+  if (basename(stageDir) !== live.set) throw new Error(`--stage: the dir must be named ${live.set} (upload-stream-set-r2.ts names the pointer after it)`);
+  writeStage = true;
+  mkdirSync(join(stageDir, 'v1/o'), { recursive: true });
+  mkdirSync(join(stageDir, 'v1/sets'), { recursive: true });
+  const p = putObject(buildPack(splash.ids.map((id) => ({ id, data: find(id)! }))));
+  const pointer = { ...live, packs: { ...live.packs, splash: { key: p.key, size: p.size, gzSize: p.gzSize, files: splash.ids.length } } };
+  writeFileSync(join(stageDir, `v1/sets/${live.set}.json`), JSON.stringify(pointer, null, 2) + '\n');
+  console.log(`\nsplash pack for live set ${live.set}: ${splash.ids.length} files, ${mb(p.size)} raw, ${mb(p.gzSize)} gz  ${p.key}`);
+  console.log(`  (the boot pack it goes ahead of: ${mb(live.packs.boot.gzSize)} gz)`);
+  console.log(`  staged the pack + the pointer in ${stageDir} (${((Date.now() - t0) / 1000).toFixed(0)} s)`);
+  console.log(`  upload: UPLOAD_KEY=… npx tsx tools/upload-stream-set-r2.ts <worker url> --no-pointer ${stageDir}   (the object), then without --no-pointer (the flip)`);
+}
+
 function uploadCommands(setName: string): string[][] {
   const common = ['--s3-no-check-bucket', '--transfers', '64', '--checkers', '64', '--retries', '5', '--stats-one-line', '--stats', '30s'];
   const cmds: string[][] = [
@@ -707,7 +757,9 @@ const areasOnlyUrl = opt('--areas-only');
 const seedOnlyUrl = opt('--seed-only');
 const effectsOnlyUrl = opt('--effects-only');
 const worldSplitOnlyUrl = opt('--world-split-only');
-if (worldSplitOnlyUrl) void worldSplitOnly(worldSplitOnlyUrl).catch((err) => { console.error(err); process.exit(1); });
+const splashOnlyUrl = opt('--splash-only');
+if (splashOnlyUrl) void splashOnly(splashOnlyUrl).catch((err) => { console.error(err); process.exit(1); });
+else if (worldSplitOnlyUrl) void worldSplitOnly(worldSplitOnlyUrl).catch((err) => { console.error(err); process.exit(1); });
 else if (effectsOnlyUrl) void effectsOnly(effectsOnlyUrl).catch((err) => { console.error(err); process.exit(1); });
 else if (areasOnlyUrl) void areasOnly(areasOnlyUrl).catch((err) => { console.error(err); process.exit(1); });
 else if (seedOnlyUrl) void seedOnly(seedOnlyUrl).catch((err) => { console.error(err); process.exit(1); });

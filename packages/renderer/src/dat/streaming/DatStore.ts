@@ -42,6 +42,7 @@
  * file is still in the set, and the next read is an ordinary miss (OPFS hit).
  * Every read returns a copy, so no consumer holds the evicted bytes.
  */
+import { BOOT_REQUEST_ATTEMPT_TIMEOUT_MS, withAttemptTimeout } from '../attemptTimeout.js';
 import { DatDatabase, type DatResidentSource } from '@ac/dat-parser/DatDatabase.js';
 import { noteDatMiss, noteDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import {
@@ -51,7 +52,7 @@ import {
 import { readResponseBytes } from '../readResponseBytes.js';
 import { NullObjectCache, type ObjectCache } from './ObjectCache.js';
 import { streamHandlerCost } from '../../telemetry/MainThreadCost.js';
-import { CacheHealth, type CacheHedgePolicy, DEFAULT_CACHE_HEDGE } from '../CacheHedge.js';
+import { CacheHealth, type CacheHedgePolicy, DEFAULT_CACHE_HEDGE, boundedHas } from '../CacheHedge.js';
 
 const ITERATION_FILE_ID = 0xffff0001;
 
@@ -86,7 +87,14 @@ const EVICT_TO_FRACTION = 0.85;
  * object fetch was retried; the pointer was not, so one dropped request
  * failed the whole boot, and a stalled one held it with no limit.
  */
-export const POINTER_ATTEMPT_TIMEOUT_MS = 8000;
+export const POINTER_ATTEMPT_TIMEOUT_MS = BOOT_REQUEST_ATTEMPT_TIMEOUT_MS;
+
+/**
+ * OBS.boot-stall-open-step — the DatStore.open step a set is in (DatStoreOptions.onOpenStep):
+ * the pointer fetch, then the manifest (the packs load beside it), then the boot packs.
+ */
+export const DATSTORE_OPEN_STEPS = ['pointer', 'manifest', 'packs'] as const;
+export type DatStoreOpenStep = typeof DATSTORE_OPEN_STEPS[number];
 
 /** DatStore.open's own steps (DatStore.openTimings), ms from when each began. */
 export interface DatStoreOpenTimings {
@@ -268,6 +276,9 @@ async function sha256Prefix(bytes: Uint8Array): Promise<string> {
   return s;
 }
 
+/** DatStore.onNetworkFetch: an object's download started / its verified bytes landed. */
+export type NetworkFetchPhase = 'start' | 'done';
+
 /** Bytes moved, for the patch meter and the measurements in docs/dat-streaming.md. */
 export interface DatStoreStats {
   /** Objects / gzip bytes fetched over the network. */
@@ -346,6 +357,12 @@ export interface DatStoreOptions {
   fetchPointer?: (url: string, opts?: { signal?: AbortSignal }) => Promise<unknown>;
   /** One pointer attempt's limit before it is tried again (default POINTER_ATTEMPT_TIMEOUT_MS). */
   pointerTimeoutMs?: number;
+  /**
+   * OBS.boot-stall-open-step — open() entered a step: each pointer attempt as it starts
+   * ('pointer', attempts started so far), then 'manifest' and 'packs' (with the attempts it
+   * took). A reporting hook: what it throws is ignored.
+   */
+  onOpenStep?: (step: DatStoreOpenStep, pointerTries: number) => void;
   cache?: ObjectCache;
   /** Concurrent network fetches (HTTP/2 streams; default DEFAULT_MAX_CONCURRENT). Ignored with `network`. */
   maxConcurrent?: number;
@@ -359,6 +376,13 @@ export interface DatStoreOptions {
   verifyHash?: boolean;
   /** Packs to load before open() resolves (default: all five). */
   packs?: PackRole[];
+  /**
+   * BOOT.black-before-splash — what open() fetches first, given the pointer (default: nothing first:
+   * the manifest and every pack start together). A cold visit on a slow link spent ~20 s of black
+   * screen while the splash's files shared the link with the whole 6.7 MB char-select set. Only the
+   * network waits: cache reads start at once, so a warm boot is unchanged.
+   */
+  lead?: (pointer: DatSetPointer) => OpenLead;
   /** Progress over the packs + manifest: gzip bytes done / total. */
   onProgress?: (doneBytes: number, totalBytes: number) => void;
   /** open(): each pack as it becomes resident (after the manifest), before open() resolves. */
@@ -383,6 +407,21 @@ export { CACHE_HAS_BOUND_MS, CACHE_HEDGE_BASE_MS, CACHE_HEDGE_BYTES_PER_MS, CACH
 
 /** The network load of a hedged read was not needed: the cache delivered first. */
 class HedgeCancelled extends Error {}
+
+/** An optional lead pack (DatStoreOptions.lead) was not downloaded: the cache holds what it stands in for. */
+class LeadNotNeeded extends Error {}
+
+/** DatStoreOptions.lead's answer for one pointer. */
+export interface OpenLead {
+  /** Fetched first; the manifest and every other pack reach the network only once these have landed (or failed). */
+  packs: readonly PackRole[];
+  /**
+   * A lead pack that open() does not itself load (a copy of files other packs carry: the `splash`
+   * pack) is not downloaded when the cache holds every one of these packs: they will be read from
+   * the disk at once. open() never waits for such a pack.
+   */
+  skipIfCached?: readonly PackRole[];
+}
 
 /** One evictable resident unit: a leaf file, or a landblock bundle (all its cell files). */
 interface ResidentUnit {
@@ -421,6 +460,12 @@ export class Ticket {
   yielded = false;
   /** The running attempt was stopped: no first byte in FIRST_BYTE_STALL_MS while the link moved (STREAM.first-byte-stall). */
   stalled = false;
+  /**
+   * BOOT.black-before-splash: awaited once before this load's first network attempt (never before
+   * a cache read). DatStore.open's lead: the other boot objects wait here for the splash's packs, and
+   * an optional lead pack throws LeadNotNeeded when the cache already holds what it stands in for.
+   */
+  beforeNetwork: (() => Promise<void>) | null = null;
   constructor(public priority: FetchPriority) {}
   promote(priority: FetchPriority): void {
     if (priority >= this.priority) return;
@@ -669,6 +714,7 @@ export class DatStore {
   readonly cacheHealth: CacheHealth | null;
   private readonly onError: (detail: string, err: unknown) => void;
   private readonly residentListeners = new Set<(key: FileKey) => void>();
+  private readonly networkListeners = new Set<(ref: ObjectRef, phase: NetworkFetchPhase) => void>();
   /** Files a synchronous read missed that have not landed yet (stats.unresolvedMisses). */
   private readonly missedKeys = new Set<FileKey>();
   /** Evictable units in least-recently-used order (Map insertion order; a touch re-inserts). */
@@ -705,6 +751,11 @@ export class DatStore {
   /** How open() spent its time (zeros for a store made with fromParts). */
   openTimings: DatStoreOpenTimings = { pointerMs: 0, pointerTries: 0, pointerBytes: 0, manifestMs: 0, packsMs: 0 };
 
+  /** The URL an object is fetched from (OBS.cold-art-network matches Resource Timing entries by it). */
+  objectUrl(hash: string): string {
+    return `${this.baseUrl}/${objectKey(hash)}`;
+  }
+
   /** The object root for a pointer URL: everything before "/v1/sets/". */
   static baseUrlOf(pointerUrl: string): string {
     const i = pointerUrl.indexOf('/v1/sets/');
@@ -724,32 +775,90 @@ export class DatStore {
       if (!r.ok) throw new Error(`GET ${url}: HTTP ${r.status}`);
       return r.json();
     });
+    const step = (st: DatStoreOpenStep, tries: number): void => {
+      try { opts.onOpenStep?.(st, tries); } catch { /* a reporting hook never blocks boot */ }
+    };
     const tp = now();
-    const got = await fetchPointerRetried(opts.pointerUrl, fetchPointer, opts.retries ?? 3, opts.pointerTimeoutMs ?? POINTER_ATTEMPT_TIMEOUT_MS);
+    const got = await fetchPointerRetried(opts.pointerUrl, fetchPointer, opts.retries ?? 3, opts.pointerTimeoutMs ?? POINTER_ATTEMPT_TIMEOUT_MS,
+      (tries) => step('pointer', tries));
+    step('manifest', got.tries);
     const pointer = parseSetPointer(got.raw);
     const timings: DatStoreOpenTimings = { pointerMs: Math.round(now() - tp), pointerTries: got.tries, pointerBytes: got.bytes, manifestMs: 0, packsMs: 0 };
     const tm = now();
     const roles = opts.packs ?? (['boot', 'local', 'skeleton', 'world', 'terrain'] as PackRole[]);
-    const total = pointer.manifest.gzSize + roles.reduce((s, r) => s + (pointer.packs[r]?.gzSize ?? 0), 0);
+    const lead = opts.lead?.(pointer) ?? { packs: [] };
+    const leadRoles = [...new Set(lead.packs)].filter((r) => !!pointer.packs[r]);
+    /** Lead packs open() does not itself need (the splash pack): optional, never awaited. */
+    const optional = leadRoles.filter((r) => !roles.includes(r));
+    let optionalBytes = optional.reduce((s, r) => s + pointer.packs[r]!.gzSize, 0);
+    const baseTotal = pointer.manifest.gzSize + roles.reduce((s, r) => s + (pointer.packs[r]?.gzSize ?? 0), 0);
     let done = 0;
-    const tick = (n: number) => { done += n; opts.onProgress?.(done, total); };
-    // The manifest and the packs in parallel (the pointer names the packs).
+    /** Optional lead packs not yet counted in or out of the meter's total. */
+    const pendingOptional = new Set(optional);
+    const tick = (n: number) => { done += n; opts.onProgress?.(done, baseTotal + optionalBytes); };
     const store = new DatStore(base, pointer, { leaves: { portal: new Map(), highres: new Map() }, packs: new Map(), bundles: new Map() }, opts);
     store.openTimings = timings;
-    const manifestBytes = store.loadObject(pointer.manifest, FetchPriority.Critical).then((b) => { tick(pointer.manifest.gzSize); return b; });
+    const added = new Set<PackRole>();
+    const add = (role: PackRole, b: Uint8Array): void => {
+      if (added.has(role)) return;
+      added.add(role);
+      store.addPack(role, b);
+      opts.onPackResident?.(role, store);
+    };
+    // The lead first, alone on the network; each lead pack is resident (and announced) as soon as it
+    // lands, before the manifest: the splash draws from it while the rest downloads.
+    const leadLoads = new Map<PackRole, Promise<Uint8Array>>();
+    for (const role of leadRoles) {
+      const ref = pointer.packs[role]!;
+      const isOptional = optional.includes(role);
+      const skipIfCached = (lead.skipIfCached ?? []).map((r) => pointer.packs[r]).filter((r): r is NonNullable<typeof r> => !!r);
+      const skip = isOptional && skipIfCached.length > 0
+        ? async (): Promise<void> => {
+          if ((await Promise.all(skipIfCached.map((r) => store.cacheHolds(r.hash)))).every(Boolean)) throw new LeadNotNeeded();
+        }
+        : undefined;
+      const load = store.loadObject(ref, FetchPriority.Critical, skip);
+      leadLoads.set(role, load);
+      if (!isOptional) continue; // a needed lead pack is added (or rejects open()) with the others below
+      load.then((b) => {
+        if (!pendingOptional.delete(role)) return; // landed after open(): the packs it copies are resident already
+        tick(ref.gzSize);
+        add(role, b);
+      }, (err) => {
+        if (pendingOptional.delete(role)) { optionalBytes -= ref.gzSize; opts.onProgress?.(done, baseTotal + optionalBytes); }
+        if (!(err instanceof LeadNotNeeded)) store.onError(`optional lead pack ${role} failed; the boot packs carry its files`, err);
+      });
+    }
+    // A needed lead pack is resident as soon as it lands too, before the manifest.
+    for (const role of leadRoles) {
+      if (!optional.includes(role)) leadLoads.get(role)!.then((b) => add(role, b), () => undefined);
+    }
+    const leadSettled: Promise<void> | null = leadRoles.length > 0
+      ? Promise.allSettled([...leadLoads.values()]).then(() => undefined)
+      : null;
+    const behindLead = leadSettled ? () => leadSettled : undefined;
+    // The manifest and the packs in parallel (the pointer names the packs), behind the lead on the network.
+    const manifestBytes = store.loadObject(pointer.manifest, FetchPriority.Critical, behindLead).then((b) => { tick(pointer.manifest.gzSize); return b; });
     const packBytes = roles.map((role) => {
       const ref = pointer.packs[role];
       if (!ref) return Promise.resolve(null);
-      return store.loadObject(ref, FetchPriority.Critical).then((b) => { tick(ref.gzSize); return b; });
+      return (leadLoads.get(role) ?? store.loadObject(ref, FetchPriority.Critical, behindLead)).then((b) => { tick(ref.gzSize); return b; });
     });
     store._manifest = parseSetManifest(await manifestBytes);
     timings.manifestMs = Math.round(now() - tm);
+    step('packs', got.tries);
     // Each pack is resident as soon as it lands (the splash draws from boot + local while a bigger pack is in flight).
     await Promise.all(packBytes.map((p, i) => p.then((b) => {
       if (!b) return;
-      store.addPack(roles[i], b);
-      opts.onPackResident?.(roles[i], store);
+      add(roles[i], b);
     })));
+    // An optional lead still in flight (a returning profile read everything else from the disk) leaves
+    // the meter's total: the files it copies are all resident now, and open() never waits for it.
+    if (pendingOptional.size > 0) {
+      for (const role of pendingOptional) optionalBytes -= pointer.packs[role]!.gzSize;
+      pendingOptional.clear();
+      opts.onProgress?.(done, baseTotal + optionalBytes);
+    }
     timings.packsMs = Math.round(now() - tm);
     return store;
   }
@@ -994,6 +1103,23 @@ export class DatStore {
     return () => this.residentListeners.delete(listener);
   }
 
+  /**
+   * Called when an object goes to the network ('start': the cache did not serve
+   * it, or a slow cache read was hedged) and when its verified bytes land
+   * ('done'). openStreamingDats' patch meter: what a boot step downloads, as
+   * opposed to what the object cache serves.
+   */
+  onNetworkFetch(listener: (ref: ObjectRef, phase: NetworkFetchPhase) => void): () => void {
+    this.networkListeners.add(listener);
+    return () => this.networkListeners.delete(listener);
+  }
+
+  private emitNetwork(ref: ObjectRef, phase: NetworkFetchPhase): void {
+    for (const l of this.networkListeners) {
+      try { l(ref, phase); } catch { /* a listener never breaks the store */ }
+    }
+  }
+
   /** Start collecting misses; every open scope records each miss. */
   beginScope(): MissScope {
     const s = new MissScope();
@@ -1212,14 +1338,18 @@ export class DatStore {
     return { ref, payload: await this.loadObject(ref, FetchPriority.Critical) };
   }
 
-  /** One object's payload: ObjectCache, else network (retried), inflated and verified. Coalesced by hash. */
-  private loadObject(ref: ObjectRef, priority: FetchPriority): Promise<Uint8Array> {
+  /**
+   * One object's payload: ObjectCache, else network (retried), inflated and verified. Coalesced by hash.
+   * `beforeNetwork` (a new load only): awaited before its first network attempt (Ticket.beforeNetwork).
+   */
+  private loadObject(ref: ObjectRef, priority: FetchPriority, beforeNetwork?: () => Promise<void>): Promise<Uint8Array> {
     const inflight = this.objectLoads.get(ref.hash);
     if (inflight) {
       inflight.ticket.promote(priority);
       return inflight.promise;
     }
     const ticket = new Ticket(priority);
+    if (beforeNetwork) ticket.beforeNetwork = beforeNetwork;
     const promise = this.fetchAndVerify(ref, ticket).finally(() => this.objectLoads.delete(ref.hash));
     this.objectLoads.set(ref.hash, { promise, ticket });
     return promise;
@@ -1245,6 +1375,13 @@ export class DatStore {
   private promotePack(role: PackRole, priority: FetchPriority): void {
     const ref = this.manifest.packs.get(role) ?? this.pointer.packs[role];
     if (ref) this.promote(ref.hash, priority);
+  }
+
+  /** Whether the object cache holds `hash` (bounded like the boot's other has() checks; false without a cache). */
+  cacheHolds(hash: string): Promise<boolean> {
+    const cache = this.cache;
+    if (!cache.has || this.cacheHealth?.bypassed) return Promise.resolve(false);
+    return boundedHas((h) => cache.has!(h), hash, this.cacheHedge, this.cacheHealth);
   }
 
   /** Store an object in the cache, never awaited (a slow disk never holds a load); not into a bypassed one. */
@@ -1375,9 +1512,16 @@ export class DatStore {
   private fetchFromNetwork(ref: ObjectRef, ticket: Ticket, cancelled: () => boolean, store: false): Promise<{ payload: Uint8Array; gz: Uint8Array }>;
   private async fetchFromNetwork(ref: ObjectRef, ticket: Ticket, cancelled: (() => boolean) | null, store = true): Promise<Uint8Array | { payload: Uint8Array; gz: Uint8Array }> {
     const isCancelled = (): boolean => cancelled?.() ?? false;
-    const url = `${this.baseUrl}/${objectKey(ref.hash)}`;
+    const url = this.objectUrl(ref.hash);
     let lastErr: unknown = null;
+    if (ticket.beforeNetwork) {
+      const gate = ticket.beforeNetwork;
+      ticket.beforeNetwork = null;
+      await gate();
+      if (isCancelled()) throw new HedgeCancelled();
+    }
     ticket.bytes = ref.gzSize;
+    this.emitNetwork(ref, 'start');
     let resumeAfterYield = false;
     let stallRetried = false;
     for (let attempt = 0; attempt <= this.retries; attempt++) {
@@ -1425,6 +1569,7 @@ export class DatStore {
         const payload = await this.inflateChecked(gz, ref);
         this.stats.netObjects++;
         this.stats.netBytes += gz.byteLength;
+        this.emitNetwork(ref, 'done');
         if (!store) return { payload, gz };
         this.storeInCache(ref.hash, gz);
         return payload;
@@ -1539,30 +1684,24 @@ export class DatStore {
  * The pointer fetch, tried like an object (retries + 1 attempts, 250 ms
  * doubling backoff), each attempt limited to `timeoutMs`: a stalled request
  * is aborted and tried again instead of holding the boot. The bytes are the
- * parsed JSON's length (the fetcher may hand back an object).
+ * parsed JSON's length (the fetcher may hand back an object). `onAttempt`
+ * hears each attempt as it starts (1, 2, …; OBS.boot-stall-open-step).
  */
 export async function fetchPointerRetried(
   url: string, fetchPointer: (url: string, opts?: { signal?: AbortSignal }) => Promise<unknown>, retries: number, timeoutMs: number,
+  onAttempt?: (tries: number) => void,
 ): Promise<{ raw: unknown; tries: number; bytes: number }> {
   let lastErr: unknown = null;
   for (let attempt = 0; attempt <= retries; attempt++) {
     if (attempt > 0) await new Promise((r) => setTimeout(r, 250 * 2 ** (attempt - 1)));
-    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    try { onAttempt?.(attempt + 1); } catch { /* a reporting hook never blocks the fetch */ }
     try {
-      const raw = await Promise.race([
-        fetchPointer(url, ac ? { signal: ac.signal } : {}),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => { ac?.abort(); reject(new Error(`GET ${url}: no answer in ${timeoutMs} ms`)); }, timeoutMs);
-        }),
-      ]);
+      const raw = await withAttemptTimeout((signal) => fetchPointer(url, signal ? { signal } : {}), timeoutMs, `GET ${url}`);
       let bytes = 0;
       try { bytes = JSON.stringify(raw)?.length ?? 0; } catch { bytes = 0; }
       return { raw, tries: attempt + 1, bytes };
     } catch (err) {
       lastErr = err;
-    } finally {
-      if (timer !== null) clearTimeout(timer);
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
