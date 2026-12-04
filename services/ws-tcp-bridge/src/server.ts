@@ -56,7 +56,7 @@ import { BridgeMetrics, type BridgeSnapshot, makeHttpHandler } from './metrics.j
 import type { ServerRegistry } from './serverList.js';
 import type { ServerDirectory } from './serverDirectory.js';
 import { sanitizeClientError } from './clientErrors.js';
-import { sanitizeClientPreworld, traceFromUrl } from './clientPreworld.js';
+import { sanitizeClientPreworld, traceFromUrl, TRACE_PATTERN } from './clientPreworld.js';
 import { isMoveLimiterOutcome, isObjsendOutcome, isPortalOutcome, isWorldOutcome, sanitizeClientMoveLimiter, sanitizeClientObjsend, sanitizeClientPortal, sanitizeClientWorld } from './clientWorld.js';
 import { isRefusalOutcome, sanitizeClientRefusal } from './clientRefusal.js';
 import { isAutomationOutcome, sanitizeClientAutomation } from './clientAutomation.js';
@@ -127,6 +127,17 @@ interface Session {
   bytesFromServer: number;
   bytesToBrowser: number;
   dropped: number;
+  /** The page's random id (?trace=, RELEASE.preworld-outcomes); null when the URL had none or a malformed one. */
+  trace: string | null;
+  /**
+   * A planned handover's socket (?handover=1) that has not adopted its session yet: never superseded
+   * (BUG.egress-cap-own-resume). Once it adopts one it is that session's socket like any other.
+   */
+  handoverPending(): boolean;
+  /** The egress lease this session holds right now (an adopted one included), or null. */
+  egressSessionId(): string | null;
+  /** How long since the page's own code last sent anything (null: never). */
+  browserQuietMs(): number | null;
   close(reason: string, code?: number): Promise<void>;
 }
 
@@ -231,8 +242,38 @@ const READABLE_REFUSALS: Readonly<Record<string, readonly [number, string]>> = {
 };
 
 type Admission =
-  | { ok: true; target: Target | null; protocol: SessionProtocol; egress: EgressLease | null; handover: boolean; release: () => void }
-  | { ok: false; status: number; reason: string; message: string; closeReason?: string };
+  | { ok: true; target: Target | null; protocol: SessionProtocol; egress: EgressLease | null; handover: boolean; release: () => void; supersedes: number[] }
+  | { ok: false; status: number; reason: string; message: string; closeReason?: string; holders?: CapHolder[] };
+
+/** connect_rejected's view of a session that holds a per-address place (an ip_cap refusal's own sessions). */
+interface CapHolder { session: number; sameTrace: boolean; ageMs: number; browserQuietMs: number | null }
+
+/**
+ * BUG.egress-cap-own-resume (prod 2026-12-03, trace 8c361060fdf2d9fb): a page whose socket died (1006
+ * after a 26 s inbound stall) resumed at once with the same trace while the bridge still held its old
+ * session (its ws close came 4 s later), and the world's one-per-address cap refused the resume with
+ * ip_cap, which the client treats as final. The page closes its old socket before it opens a new one
+ * (ClientConnection.connect, Connection1999.connect), so a new game socket from the same page to the
+ * same server means the old one is abandoned. Such holders are superseded: closed (their admission's
+ * slot, per-address and per-server places and egress lease freed, the server sent its Disconnect)
+ * before any cap is counted. Only when all of these hold: the same real IP, the same server, the same
+ * well-formed trace (8+ random characters, TRACE_PATTERN; a missing or malformed one supersedes
+ * nothing), and neither socket is a planned handover's still waiting to adopt its session (that
+ * page keeps its old socket on purpose until the new bridge adopts it; an adopted one is the
+ * session's socket and is superseded like any other). A trace is 64 random bits that never leave the page's
+ * own TLS connections and the bridge's logs, so another page cannot name it, and one that could
+ * would also need the same real address and server: it could end only a session of the same network's
+ * page, which the cap already ties to it.
+ */
+export function supersedesHolder(
+  newcomer: { ip: string; server: string | null; trace: string | null; handover: boolean },
+  holder: { ip: string; server: string | null; trace: string | null; handoverPending: boolean; closed: boolean },
+): boolean {
+  if (newcomer.handover || holder.handoverPending || holder.closed) return false;
+  if (!newcomer.trace || !TRACE_PATTERN.test(newcomer.trace) || holder.trace !== newcomer.trace) return false;
+  if (newcomer.server === null || holder.server === null || newcomer.server.toLowerCase() !== holder.server.toLowerCase()) return false;
+  return newcomer.ip === holder.ip;
+}
 
 export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}): BridgeServer {
   const log = deps.log ?? makeLogger(config.debug);
@@ -241,6 +282,18 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
   const registry = deps.registry;
   if (config.mode === 'multi' && !registry) throw new Error('multi mode needs a ServerRegistry');
   const egress = deps.egress ?? null;
+  // BUG.egress-cap-own-resume: a page's resume reached another bridge process (this one draining) and
+  // superseded the session this process held for it (egress.ts pick): close it, with its Disconnect.
+  egress?.onSuperseded((egressSession) => {
+    for (const s of [...sessions]) {
+      if (s.closed || s.egressSessionId() !== egressSession) continue;
+      log('info', 'session_superseded', {
+        session: s.id, ip: s.ip, server: s.target?.key ?? null, trace: s.trace, by: 'egress_record', egressSession, ageMs: now() - s.openedAt,
+        ...(s.browserQuietMs() !== null ? { browserQuietMs: s.browserQuietMs() } : {}),
+      });
+      void s.close('superseded');
+    }
+  });
 
   const limits = config.limits;
   const perIp = new KeyedCounter();
@@ -449,6 +502,11 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
     }
     if (shuttingDown) return { ok: false, status: 503, reason: 'shutting_down', message: 'Bridge shutting down' };
     if (draining) return { ok: false, status: 503, reason: 'draining', message: 'Bridge is handing over to a new deployment' };
+    // BUG.egress-cap-own-resume: this page's own abandoned session to the same server goes first, so
+    // no cap below counts it against its resume (supersedesHolder).
+    const reqUrl = new URL(req.url ?? '/', 'http://bridge.local');
+    const reqTrace = traceFromUrl(req.url);
+    const supersedes = supersedeOwn(ip, requestedServer(reqUrl), reqTrace, reqUrl.searchParams.get('handover') === '1');
     if (sessions.size + pending >= config.maxConnections) {
       return { ok: false, status: 503, reason: 'global_cap', message: 'Too many connections' };
     }
@@ -458,7 +516,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
     if (!exempt) {
       if (!connectRate.hit(ip)) return { ok: false, status: 429, reason: 'ip_rate', message: 'Too many new connections' };
       if (perIp.get(ip) >= limits.maxSessionsPerIp) {
-        return { ok: false, status: 429, reason: 'ip_cap', message: 'Too many sessions from this address' };
+        return { ok: false, status: 429, reason: 'ip_cap', message: 'Too many sessions from this address', holders: capHolders(ip, null, reqTrace) };
       }
     }
 
@@ -523,13 +581,14 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
       if (serverKey) perServer.inc(serverKey);
       pending++;
       // The session's real destination: a fresh address must get an answer from it (egress.ts pathProbeFor).
-      const got = await egress.acquire(target.key, ip, { protocol, host: target.sendHost, port: target.authPort, spp: target.spp });
+      // The trace lets a holder in another bridge process (a draining one) be superseded too (egress.ts pick).
+      const got = await egress.acquire(target.key, ip, { protocol, host: target.sendHost, port: target.authPort, spp: target.spp }, reqTrace);
       pending--;
       perIp.dec(ip);
       if (serverKey) perServer.dec(serverKey);
       if (!got.ok) {
         return got.refusal === 'ip_cap'
-          ? { ok: false, status: 429, reason: 'egress_ip_cap', message: 'Too many sessions to this server from this address', closeReason: serverIpCapCloseReason(got.perAddress) }
+          ? { ok: false, status: 429, reason: 'egress_ip_cap', message: 'Too many sessions to this server from this address', closeReason: serverIpCapCloseReason(got.perAddress), holders: capHolders(ip, target.key, reqTrace) }
           : { ok: false, status: 503, reason: 'egress_full', message: 'No free egress address for this server' };
       }
       lease = got.lease;
@@ -548,6 +607,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
       protocol,
       egress: lease,
       handover,
+      supersedes,
       release: () => {
         if (released) return;
         released = true;
@@ -556,6 +616,47 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
         lease?.release();
       },
     };
+  }
+
+  /** The server a game socket's URL asks for (its registry id; 'pinned'), or null (probe-only, unknown). */
+  function requestedServer(url: URL): string | null {
+    if (pinned) return pinned.key;
+    const id = url.searchParams.get('server');
+    if (!registry || id === null || id.trim() === '') return null;
+    return registry.lookup(id)?.id ?? null;
+  }
+
+  /**
+   * BUG.egress-cap-own-resume: close this page's own sessions to the same server (supersedesHolder),
+   * releasing everything their admission took, before the newcomer is counted. Returns their ids.
+   */
+  function supersedeOwn(ip: string, server: string | null, trace: string | null, handover: boolean): number[] {
+    const ids: number[] = [];
+    for (const s of [...sessions]) {
+      if (!supersedesHolder({ ip, server, trace, handover }, { ip: s.ip, server: s.target?.key ?? null, trace: s.trace, handoverPending: s.handoverPending(), closed: s.closed })) continue;
+      ids.push(s.id);
+      const egressSession = s.egressSessionId();
+      log('info', 'session_superseded', {
+        session: s.id, ip, server, trace, by: 'same_trace', ageMs: now() - s.openedAt,
+        ...(egressSession ? { egressSession } : {}),
+        ...(s.browserQuietMs() !== null ? { browserQuietMs: s.browserQuietMs() } : {}),
+      });
+      void s.close('superseded');
+    }
+    return ids;
+  }
+
+  /**
+   * An ip_cap refusal's own sessions (same real IP; on an egress world, the same server), for
+   * connect_rejected: tells a second tab (another trace, its page live) from a reload's dying socket
+   * (another trace too, but quiet), which supersede does not cover (BUG.egress-cap-own-resume).
+   */
+  function capHolders(ip: string, server: string | null, trace: string | null): CapHolder[] {
+    const at = now();
+    return [...sessions]
+      .filter((s) => !s.closed && s.ip === ip && s.target !== null && (server === null || s.target.key.toLowerCase() === server.toLowerCase()))
+      .slice(0, 8)
+      .map((s) => ({ session: s.id, sameTrace: trace !== null && s.trace === trace, ageMs: at - s.openedAt, browserQuietMs: s.browserQuietMs() }));
   }
 
   function rejectUpgrade(socket: Duplex, status: number, message: string): void {
@@ -590,7 +691,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
     void admit(req, ip).then((a) => {
       if (!a.ok) {
         metrics.reject(a.reason);
-        log('warn', 'connect_rejected', { ip, reason: a.reason, status: a.status, origin: req.headers.origin, url: req.url });
+        log('warn', 'connect_rejected', { ip, reason: a.reason, status: a.status, origin: req.headers.origin, url: req.url, ...(a.holders ? { holders: a.holders } : {}) });
         const readable = READABLE_REFUSALS[a.reason];
         if (readable && !socket.destroyed) {
           // Accepted only to say why: closed at once, never counted as a session.
@@ -621,7 +722,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
       try {
         wss.handleUpgrade(req, socket, head, (ws) => {
           opened = true;
-          openSession(ws, ip, proxy, a.target, a.protocol, a.release, trace, a.egress, a.handover);
+          openSession(ws, ip, proxy, a.target, a.protocol, a.release, trace, a.egress, a.handover, a.supersedes);
         });
       } catch (err) {
         if (!opened) {
@@ -643,7 +744,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
 
   function openSession(
     ws: WebSocket, ip: string, proxy: { address: string; port: number }, target: Target | null, protocol: SessionProtocol, release: () => void,
-    trace: string | null = null, lease: EgressLease | null = null, handoverOnly = false,
+    trace: string | null = null, lease: EgressLease | null = null, handoverOnly = false, supersedes: number[] = [],
   ): void {
     const id = ++sessionCounter;
     const upLink = makeImpairedLink(config.impairment);
@@ -666,6 +767,10 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
     const session: Session = {
       id, ip, ws, target, udp: null, closed: false, openedAt: now(), aceSessionId: null, protocol, time1999: 0, account: null, relayLinkKey: null,
       packetsUp: 0, packetsDown: 0, bytesFromBrowser: 0, bytesToServer: 0, bytesFromServer: 0, bytesToBrowser: 0, dropped: 0,
+      trace,
+      handoverPending: () => handoverOnly && !adopted,
+      egressSessionId: () => lease?.sessionId ?? null,
+      browserQuietMs: () => (lastBrowserMessageAt === null ? null : now() - lastBrowserMessageAt),
       close: (reason, code) => cleanup(reason, code),
       // Every game session hears it (its tab hands the session over at a safe moment); a probe has nothing to hand over.
       notifyDraining: () => { if (session.target && !isProbe && ws.readyState === WebSocket.OPEN) ws.send(handoverTickets ? DRAINING_HANDOVER_FRAME : DRAINING_FRAME); },
@@ -691,7 +796,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
     // trace: the page's random id (RELEASE.preworld-outcomes), also on its client_preworld lines.
     // egressIp: the address the game server sees for this session (an operator's report names it; this line maps it to `ip`).
     const egressFields = () => (lease ? { egressSlot: lease.localAddress, egressIp: lease.publicIp ?? lease.localAddress } : {});
-    log('info', 'session_open', { session: id, ip, server: target?.key ?? null, protocol, active: sessions.size, ...egressFields(), ...(trace ? { trace } : {}) });
+    log('info', 'session_open', { session: id, ip, server: target?.key ?? null, protocol, active: sessions.size, ...egressFields(), ...(trace ? { trace } : {}), ...(supersedes.length ? { supersedes } : {}) });
     const is1999 = protocol === 'ac1999';
     // The player's address for a server that trusts the bridge (spp.ts). The
     // browser's own source port never reaches the bridge (the edge proxies it), so 0.

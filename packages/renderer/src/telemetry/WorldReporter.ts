@@ -82,6 +82,27 @@ export interface WorldDropDetail {
 /** The bounded connection diagnostics an event carries (boundNetDiagnostics). */
 export type WorldNetDiagnostics = NonNullable<ReturnType<typeof boundNetDiagnostics>>;
 
+/**
+ * OBS.context-loss-timeline — one webglcontextlost of the game canvas in this session, so a session with many
+ * losses (prod 2026-12-03, trace d1505e57eb3885ad: 18 in 23 min, each restored) says when and in what state.
+ */
+export interface ContextLossEntry {
+  /** ms from enter_ok to the loss. */
+  atMs: number;
+  /** ms from the loss to its webglcontextrestored; null when none came by the report. */
+  restoreMs: number | null;
+  /** The page was hidden at the loss. */
+  hidden: boolean;
+  /** Where the player was at the loss. */
+  screen: WorldScreen;
+  /** ms since the last teleport start or end (GameUI's teleport-in-progress edges, teleportEdge); null: none on this page. */
+  sinceTeleportMs: number | null;
+  /** WebGL contexts our own code held at the loss (ContextHealth liveWebGlContexts); null without a source. */
+  glContexts: number | null;
+}
+/** The loss list keeps a session's first this many losses (the bridge's CONTEXT_LOSSES_MAX). */
+export const MAX_CONTEXT_LOSSES = 8;
+
 /** The first-minute window. */
 export const FIRST_MINUTE_MS = 60_000;
 /** A page sends at most this many world events (relogs, resumes). */
@@ -131,6 +152,8 @@ export interface FirstMinuteEvent {
    */
   lostNoticeShown: boolean;
   lostNoticeReload: boolean;
+  /** OBS.context-loss-timeline — the session's first MAX_CONTEXT_LOSSES losses, oldest first (empty: none). */
+  contextLosses: ContextLossEntry[];
   gpu: GpuClass;
   /** devicePixelRatio to the nearest 0.25. */
   dpr: number | null;
@@ -373,6 +396,8 @@ export interface WorldLeftEvent {
    */
   lostNoticeShown: boolean;
   lostNoticeReload: boolean;
+  /** OBS.context-loss-timeline — the session's first MAX_CONTEXT_LOSSES losses, oldest first (empty: none). */
+  contextLosses: ContextLossEntry[];
   errors: number;
   /** Exit 'disconnected': what ended the session, and the socket's close code. */
   endCause?: WorldEndCause | null;
@@ -459,6 +484,8 @@ export interface WorldReporterSources {
   requestLuma?: (done: (sample: LumaSample | null) => void) => void;
   /** BUG.dungeon-login-black — the indoor view now; null outdoors. */
   indoorView?: () => IndoorViewState | null;
+  /** OBS.context-loss-timeline — WebGL contexts our code holds now (ContextHealth liveWebGlContexts), read at a loss. */
+  glContexts?: () => number;
 }
 
 /** A HandlerMeter as the reporter reads it (MainThreadCost). */
@@ -642,6 +669,8 @@ function count(v: unknown, max: number): number | null {
 
 /** A session-length field's cap (the bridge's SESSION_MS: 7 days). */
 const SESSION_CAP_MS = 7 * 24 * 3600_000;
+/** A live-WebGL-context count is sent up to this (the bridge's GL_CONTEXTS_MAX); more reads as the cap. */
+const MAX_GL_CONTEXTS = 64;
 
 function safe<T>(f: (() => T) | undefined, fallback: T): T {
   if (!f) return fallback;
@@ -667,6 +696,11 @@ export class WorldReporter {
   private contextLossCount = 0;
   private contextLostAt: number | null = null;
   private contextRestoredAt: number | null = null;
+  /** OBS.context-loss-timeline — the session's first losses, and the latest loss's entry (null: past the cap, or none). */
+  private contextLosses: ContextLossEntry[] = [];
+  private contextLossEntry: ContextLossEntry | null = null;
+  /** The last teleport start or end on this page (teleportEdge); null: none yet. */
+  private lastTeleportAt: number | null = null;
   /** BUG.webgl-lost-no-notice — the lost-graphics notice showed this session / its Reload was pressed. */
   private lostNoticeShown = false;
   private lostNoticeReload = false;
@@ -871,6 +905,8 @@ export class WorldReporter {
     this.contextLossCount = 0;
     this.contextLostAt = null;
     this.contextRestoredAt = null;
+    this.contextLosses = [];
+    this.contextLossEntry = null;
     this.lostNoticeShown = false;
     this.lostNoticeReload = false;
     this.frames = 0;
@@ -1029,14 +1065,40 @@ export class WorldReporter {
     if (this.enterAt === null) return;
     this.contextLost = true;
     this.contextLossCount++;
-    this.contextLostAt = this.now();
+    const at = this.now();
+    this.contextLostAt = at;
     this.contextRestoredAt = null;
+    // OBS.context-loss-timeline — when, and in what state (read now: a later read would describe the restore).
+    this.contextLossEntry = null;
+    if (this.contextLosses.length < MAX_CONTEXT_LOSSES) {
+      const screen = safe(this.src.screen, 'world' as WorldScreen);
+      const gl = safe(this.src.glContexts, NaN);
+      this.contextLossEntry = {
+        atMs: count(Math.max(0, at - this.enterAt), SESSION_CAP_MS) ?? 0,
+        restoreMs: null,
+        hidden: safe(this.src.hidden, false) === true,
+        screen: (WORLD_SCREENS as readonly string[]).includes(screen) ? screen : 'world',
+        sinceTeleportMs: this.lastTeleportAt === null ? null : count(Math.max(0, at - this.lastTeleportAt), SESSION_CAP_MS),
+        glContexts: count(gl, MAX_GL_CONTEXTS),
+      };
+      this.contextLosses.push(this.contextLossEntry);
+    }
   }
 
   /** The WebGL context came back (webglcontextrestored): the latest loss in this session was restored. */
   contextRestoredNow(): void {
     if (this.enterAt === null || this.contextLostAt === null || this.contextRestoredAt !== null) return;
     this.contextRestoredAt = this.now();
+    if (this.contextLossEntry) this.contextLossEntry.restoreMs = count(this.contextRestoredAt - this.contextLostAt, SESSION_CAP_MS);
+  }
+
+  /**
+   * OBS.context-loss-timeline — a teleport started or ended (GameUI onTeleportInProgressChanged: the portal
+   * tunnel's PortalSpaceRenderer makes and releases its own WebGL context around these). Kept across sessions:
+   * a login's own tunnel counts.
+   */
+  teleportEdge(): void {
+    this.lastTeleportAt = this.now();
   }
 
   /** BUG.webgl-lost-no-notice — the lost-graphics notice went up. */
@@ -1157,6 +1219,7 @@ export class WorldReporter {
         frozenMs: this.freezeEventsSupported ? Math.round(this.frozenMs + this.openFreezeMs(at)) : null,
         lastBeatAgoMs: count(Math.max(0, at - this.lastBeatAt), SESSION_CAP_MS) ?? 0,
         drainWaitMs: count(safe(this.src.drainWaitMs, null), SESSION_CAP_MS),
+        contextLosses: this.contextLossList(),
       });
     }
     this.enterAt = null;
@@ -1265,7 +1328,14 @@ export class WorldReporter {
       cpuProbeMs: this.cpuBest === null ? null : Math.min(CPU_PROBE_MAX_MS, Math.round(this.cpuBest * 10) / 10),
       ...this.viewFields(enterAt),
       ...detail,
+      // Last, as the bridge logs it: the list sits after the head fields the monitor reads.
+      contextLosses: this.contextLossList(),
     });
+  }
+
+  /** OBS.context-loss-timeline — copies of the session's loss entries (a later restore never edits a sent event). */
+  private contextLossList(): ContextLossEntry[] {
+    return this.contextLosses.map((e) => ({ ...e }));
   }
 
   /** BUG.dungeon-login-black — what the canvas showed (the latest luma sample) and the indoor view at the event. */

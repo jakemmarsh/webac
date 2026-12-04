@@ -70,6 +70,8 @@ export interface ClientWorldLeftEvent extends WorldIds {
   /** BUG.webgl-lost-no-notice (renderer ui/ContextLostNotice.ts): the lost-graphics notice showed / its Reload was pressed. */
   lostNoticeShown?: boolean | null;
   lostNoticeReload?: boolean | null;
+  /** OBS.context-loss-timeline — the session's first CONTEXT_LOSSES_MAX game-canvas losses (contextLossesField). */
+  contextLosses?: ClientContextLoss[] | null;
 }
 
 /** The first minute after enter_ok (renderer WorldReporter FirstMinuteEvent). */
@@ -192,6 +194,55 @@ export interface ClientFirstMinuteEvent extends WorldIds {
   /** BUG.webgl-lost-no-notice (renderer ui/ContextLostNotice.ts): the lost-graphics notice showed / its Reload was pressed. */
   lostNoticeShown?: boolean | null;
   lostNoticeReload?: boolean | null;
+  /** OBS.context-loss-timeline — the session's first CONTEXT_LOSSES_MAX game-canvas losses (contextLossesField). */
+  contextLosses?: ClientContextLoss[] | null;
+}
+
+/** OBS.context-loss-timeline — the page sends at most this many losses (renderer WorldReporter MAX_CONTEXT_LOSSES). */
+export const CONTEXT_LOSSES_MAX = 8;
+/** Live WebGL contexts the page counts at a loss: anything above this is not a count of ours. */
+const GL_CONTEXTS_MAX = 64;
+
+/** OBS.context-loss-timeline — one WebGL loss of the game canvas (renderer WorldReporter ContextLossEntry). */
+export interface ClientContextLoss {
+  /** ms from enter_ok to the loss. */
+  atMs: number;
+  /** ms from the loss to its restore; null = not restored by the report. */
+  restoreMs: number | null;
+  /** The page was hidden at the loss. */
+  hidden: boolean | null;
+  screen: typeof WORLD_SCREENS[number] | null;
+  /** ms since the last teleport start or end; null = none on this page. */
+  sinceTeleportMs: number | null;
+  /** WebGL contexts the page's own code held at the loss; null = not counted. */
+  glContexts: number | null;
+}
+
+/**
+ * OBS.context-loss-timeline — the bounded loss list: at most CONTEXT_LOSSES_MAX entries (the rest dropped),
+ * each an object with a whole atMs within a session (others skipped), every other field bounded or null.
+ * Present only when the page sent it (older pages send none); null when it is not an array.
+ */
+function contextLossesField(b: Record<string, unknown>): Pick<ClientFirstMinuteEvent, 'contextLosses'> {
+  if (!('contextLosses' in b)) return {};
+  const v = b.contextLosses;
+  if (!Array.isArray(v)) return { contextLosses: null };
+  const out: ClientContextLoss[] = [];
+  for (const x of v.slice(0, CONTEXT_LOSSES_MAX)) {
+    if (!x || typeof x !== 'object' || Array.isArray(x)) continue;
+    const e = x as Record<string, unknown>;
+    const atMs = uint(e.atMs, SESSION_MS);
+    if (atMs === null) continue;
+    out.push({
+      atMs,
+      restoreMs: uint(e.restoreMs, SESSION_MS),
+      hidden: bool(e.hidden),
+      screen: pick(e.screen, WORLD_SCREENS),
+      sinceTeleportMs: uint(e.sinceTeleportMs, SESSION_MS),
+      glContexts: uint(e.glContexts, GL_CONTEXTS_MAX),
+    });
+  }
+  return { contextLosses: out };
 }
 
 /** TELEMETRY.context-restore — the WebGL loss / restore fields, each only when the page sent it (older pages send none). */
@@ -837,6 +888,8 @@ export function sanitizeClientWorld(body: unknown): ClientWorldEvent | null {
       ...('drainWaitMs' in b ? { drainWaitMs: uint(b.drainWaitMs, SESSION_MS) } : {}),
       // After freezes: the monitor's launch-filter reads "contextLost=true errors=1 freezes=0" in that order.
       ...contextFields(b),
+      // Last: a list of up to 8 objects, after the head fields the monitor reads within its 700-character cut.
+      ...contextLossesField(b),
     };
   }
   return {
@@ -871,5 +924,6 @@ export function sanitizeClientWorld(body: unknown): ClientWorldEvent | null {
     errors: uint(b.errors, 100_000),
     ...dropFields(b),
     ...perfFields(b),
+    ...contextLossesField(b),
   };
 }

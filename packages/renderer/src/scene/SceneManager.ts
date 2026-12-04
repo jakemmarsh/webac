@@ -10,6 +10,7 @@ import { installHiddenSubtreeMatrixSkip } from './HiddenSubtreeMatrixSkip.js';
 import type { MatrixInvariant } from './MatrixInvariant.js';
 import { sampleCanvasLuma, type LumaScratch } from './CanvasLuma.js';
 import type { LumaSample } from '../telemetry/WorldReporter.js';
+import { noteWebGlContext } from '../ui/ContextHealth.js';
 
 /** Retail `Render::znear` (globals.tsv: 0.1; SetFOVRad resets it to 0.1). */
 export const RETAIL_ZNEAR = 0.1;
@@ -172,6 +173,8 @@ export class SceneManager {
     // stencil: building portal punches (world/PortalPunch.ts) mask the terrain.
     // PERF.render-adapt — a software-rendered context has no MSAA (RenderScale.ts).
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: contextAntialias(), stencil: true });
+    // OBS.context-loss-timeline — the game canvas's context, held for the page's life.
+    noteWebGlContext(canvas);
     installMirrorAwareCulling(this.renderer as unknown as MirrorCullingRenderer);
     this.renderer.setClearColor(this.clearColor);
     this.renderer.setPixelRatio(window.devicePixelRatio);

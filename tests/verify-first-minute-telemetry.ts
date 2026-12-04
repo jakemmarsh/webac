@@ -22,6 +22,8 @@ import { resolveBridgeConfig, type BridgeConfig } from '../services/ws-tcp-bridg
 import { createBridgeServer } from '../services/ws-tcp-bridge/src/server';
 import { renderPrometheus } from '../services/ws-tcp-bridge/src/metrics';
 import { CLIENT_PREWORLD_MAX_BODY } from '../services/ws-tcp-bridge/src/clientPreworld';
+import { liveWebGlContexts, noteWebGlContext, releasedWebGlContext } from '../packages/renderer/src/ui/ContextHealth';
+import { probeWebGl2, canCreateWebGl2 } from '../packages/renderer/src/boot/WebGlDiagnosis';
 
 const FIRST_MINUTE_KEYS = [
   'outcome', 'era', 'server', 'trace', 'build', 'exit', 'leftAfterMs', 'resumed', 'startedHidden', 'frames', 'worldFrames',
@@ -43,6 +45,8 @@ const FIRST_MINUTE_KEYS = [
   'contextRestored', 'contextLossCount', 'restoreMs', 'lostForMs',
   // BUG.webgl-lost-no-notice (verify-context-lost-notice.ts): the lost-graphics notice showed / its Reload pressed.
   'lostNoticeShown', 'lostNoticeReload',
+  // OBS.context-loss-timeline: the session's first eight losses (empty with none).
+  'contextLosses',
   // FX.relog-leak (verify-fx-relog-leak.ts): the fx phase's live emitters / scripts / detached holders, null without a source.
   'fxEmitters', 'fxScripts', 'fxDetached',
   // TELEM.first-minute-cover-split (verify-first-minute-main-thread-cost.ts): KHR_parallel_shader_compile, the cover, after-cover counters.
@@ -58,6 +62,7 @@ const WORLD_LEFT_BASE_KEYS = ['outcome', 'era', 'server', 'trace', 'build', 'exi
 const WORLD_LEFT_KEYS = [
   ...WORLD_LEFT_BASE_KEYS, 'hiddenMs', 'freezes', 'frozenMs', 'lastBeatAgoMs', 'drainWaitMs',
   'contextRestored', 'contextLossCount', 'restoreMs', 'lostForMs', 'lostNoticeShown', 'lostNoticeReload',
+  'contextLosses', // OBS.context-loss-timeline
 ].sort();
 
 interface Rig {
@@ -352,6 +357,144 @@ describe('WorldReporter — TELEMETRY.context-restore (did a lost WebGL context 
     expect(Object.keys(old)).not.toContain('lostForMs');
     const bad = sanitizeClientWorld({ outcome: 'first_minute', contextRestored: 'yes', contextLossCount: -1, restoreMs: 1.5, lostForMs: 1e12 })!;
     expect(bad).toMatchObject({ contextRestored: null, contextLossCount: null, restoreMs: null, lostForMs: null });
+  });
+});
+
+describe('WorldReporter — OBS.context-loss-timeline (when each loss came, and in what state)', () => {
+  it('each loss records its time, restore, hidden, screen, ms since the last teleport edge and our live contexts', () => {
+    const g = rig();
+    let gl = 1;
+    g.r.setSources({ glContexts: () => gl });
+    g.r.enteredWorld();
+    const enterAt = g.clock.t;
+    g.state.screen = 'world';
+    run(g, FIRST_MINUTE_MS + 1000, 16, true);
+    // A portal: the tunnel starts (its own context: 2 live), and the loss lands 2 min after it ends.
+    g.r.teleportEdge();
+    g.state.screen = 'portal_space'; gl = 2;
+    g.clock.t += 3000;
+    g.r.teleportEdge();
+    g.state.screen = 'world'; gl = 1;
+    g.clock.t += 120_000;
+    const loss1 = g.clock.t;
+    g.r.contextLostNow();
+    g.clock.t += 5740;
+    g.r.contextRestoredNow();
+    // A second loss while hidden, never restored.
+    g.clock.t += 60_000;
+    g.state.hidden = true;
+    const loss2 = g.clock.t;
+    g.r.contextLostNow();
+    g.clock.t += 1000;
+    g.r.left('logout');
+    const left = g.events.find((e) => e.outcome === 'world_left') as WorldLeftEvent;
+    expect(left.contextLossCount).toBe(2);
+    expect(left.contextLosses).toEqual([
+      { atMs: loss1 - enterAt, restoreMs: 5740, hidden: false, screen: 'world', sinceTeleportMs: 120_000, glContexts: 1 },
+      { atMs: loss2 - enterAt, restoreMs: null, hidden: true, screen: 'world', sinceTeleportMs: 185_740, glContexts: 1 },
+    ]);
+    expect(sanitizeClientWorld(left)).toEqual(left);
+    // The first_minute went out at 60 s, before any loss: an empty list.
+    expect((g.events[0] as FirstMinuteEvent).contextLosses).toEqual([]);
+  });
+
+  it('keeps the first eight of the 18-loss session; the count stays whole; a new session starts empty', () => {
+    const g = rig();
+    g.r.enteredWorld();
+    run(g, FIRST_MINUTE_MS + 1000, 16, true);
+    for (let i = 0; i < 18; i++) {
+      g.clock.t += 60_000;
+      g.r.contextLostNow();
+      g.clock.t += 5000;
+      g.r.contextRestoredNow();
+    }
+    g.r.left('logout');
+    const left = g.events[g.events.length - 1] as WorldLeftEvent;
+    expect(left.contextLossCount).toBe(18);
+    expect(left.contextLosses).toHaveLength(8);
+    expect(left.contextLosses.every((e) => e.restoreMs === 5000)).toBe(true);
+    // No teleport on this page, no glContexts source: null.
+    expect(left.contextLosses[0]).toMatchObject({ sinceTeleportMs: null, glContexts: null });
+    expect(sanitizeClientWorld(left)).toEqual(left);
+    g.r.enteredWorld();
+    g.r.left('logout');
+    expect((g.events[g.events.length - 1] as FirstMinuteEvent).contextLosses).toEqual([]);
+  });
+
+  it('a sent event never changes when a restore lands after it', () => {
+    const g = rig();
+    g.r.enteredWorld();
+    g.r.contextLostNow();
+    run(g, FIRST_MINUTE_MS + 1000, 16, false);
+    const ev = g.events[0] as FirstMinuteEvent;
+    expect(ev.contextLosses).toEqual([expect.objectContaining({ atMs: 0, restoreMs: null, screen: 'portal_space' })]);
+    g.r.contextRestoredNow();
+    expect(ev.contextLosses[0].restoreMs).toBeNull();
+  });
+
+  it('the bridge bounds the list: at most 8, malformed entries skipped, fields nulled, absent when not sent', () => {
+    const entry = { atMs: 1000, restoreMs: 50, hidden: false, screen: 'world', sinceTeleportMs: 10, glContexts: 2 };
+    const many = sanitizeClientWorld({ outcome: 'world_left', exit: 'logout', contextLosses: Array.from({ length: 20 }, () => entry) })!;
+    expect(many.contextLosses).toHaveLength(8);
+    const bad = sanitizeClientWorld({
+      outcome: 'first_minute',
+      contextLosses: [null, 'x', [], { atMs: -1 }, { atMs: 1.5 },
+        { atMs: 5, restoreMs: 1e12, hidden: 'no', screen: '<script>', sinceTeleportMs: -3, glContexts: 999, extra: 'name' }],
+    })!;
+    expect(bad.contextLosses).toEqual([{ atMs: 5, restoreMs: null, hidden: null, screen: null, sinceTeleportMs: null, glContexts: null }]);
+    expect(sanitizeClientWorld({ outcome: 'world_left', contextLosses: 'lots' })!.contextLosses).toBeNull();
+    expect(Object.keys(sanitizeClientWorld({ outcome: 'world_left', exit: 'logout' })!)).not.toContain('contextLosses');
+  });
+
+  it('a first_minute at its largest with eight full losses still fits the route body limit', () => {
+    const g = rig();
+    g.r.setSources({ glContexts: () => 64 });
+    g.r.setGpu('integrated', 'x'.repeat(96));
+    g.r.teleportEdge();
+    g.r.enteredWorld();
+    for (let i = 0; i < 8; i++) {
+      g.state.screen = 'portal_space';
+      g.clock.t += 7000;
+      g.r.contextLostNow();
+      g.clock.t += 999_999;
+      g.r.contextRestoredNow();
+    }
+    g.r.left('logout');
+    const ev = g.events[0] as FirstMinuteEvent;
+    expect(ev.contextLosses).toHaveLength(8);
+    const largest = {
+      ...ev, longestHandlerOp: 'x'.repeat(24), programsAfterCoverKinds: Array.from({ length: 12 }, () => `${'x'.repeat(48)}×9999999`),
+      phaseMs: Object.fromEntries(['nav', 'tags', 'agent', 'routine', 'ub', 'mag', 'physics', 'sweep', 'anim', 'sync'].map((p) => [p, 4999.9])),
+    };
+    expect(JSON.stringify(largest).length).toBeLessThan(CLIENT_PREWORLD_MAX_BODY);
+  });
+});
+
+describe('ContextHealth — our live WebGL context count (the 16-context cap)', () => {
+  it('a capability probe counts its context only until it releases it; one with no WEBGL_lose_context stays counted', () => {
+    const base = liveWebGlContexts();
+    const ctx = (lose: boolean) => {
+      const c = { getExtension: (n: string) => (n === 'WEBGL_lose_context' && lose ? { loseContext: () => {} } : null), getParameter: () => null };
+      return { getContext: (kind: string) => (kind === '2d' ? {} : c), addEventListener: () => {} };
+    };
+    expect(probeWebGl2(() => ctx(true)).webgl2).toBe(true);
+    expect(liveWebGlContexts()).toBe(base);
+    expect(canCreateWebGl2(() => ctx(true))).toBe(true);
+    expect(liveWebGlContexts()).toBe(base);
+    expect(canCreateWebGl2(() => ctx(false))).toBe(true);
+    expect(liveWebGlContexts()).toBe(base + 1);
+  });
+
+  it('note / release by key; a second note of the same canvas counts once', () => {
+    const base = liveWebGlContexts();
+    const a = {}; const b = {};
+    noteWebGlContext(a); noteWebGlContext(a); noteWebGlContext(b);
+    expect(liveWebGlContexts()).toBe(base + 2);
+    releasedWebGlContext(a);
+    releasedWebGlContext(a);
+    expect(liveWebGlContexts()).toBe(base + 1);
+    releasedWebGlContext(b);
+    expect(liveWebGlContexts()).toBe(base);
   });
 });
 

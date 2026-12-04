@@ -49,6 +49,7 @@
  * Page code shared by every era; nothing here is era-specific.
  */
 import { classifyGpu, unmaskedRenderer } from '../telemetry/WorldReporter.js';
+import { noteWebGlContext, releasedWebGlContext } from '../ui/ContextHealth.js';
 
 export const WEBGL_FAILURE_CAUSES = [
   'blocklisted', 'acceleration_disabled', 'gpu_process_unavailable', 'context_lost_after_crash',
@@ -150,6 +151,8 @@ function tryContext(makeCanvas: () => ProbeCanvas, kind: string): { ctx: unknown
       if (typeof m === 'string' && m) status = m;
     });
     ctx = c.getContext(kind);
+    // OBS.context-loss-timeline — a probe's WebGL context counts until releaseGl lets it go.
+    if (ctx && typeof ctx === 'object' && kind !== '2d') noteWebGlContext(ctx);
   } catch (err) {
     ctx = null;
     if (status === null && err instanceof Error && err.message) status = err.message;
@@ -158,7 +161,12 @@ function tryContext(makeCanvas: () => ProbeCanvas, kind: string): { ctx: unknown
 }
 
 function releaseGl(gl: unknown): void {
-  try { ((gl as GlLike).getExtension('WEBGL_lose_context') as { loseContext(): void } | null)?.loseContext(); } catch { /* best effort */ }
+  try {
+    const ext = (gl as GlLike).getExtension('WEBGL_lose_context') as { loseContext(): void } | null;
+    if (!ext) return; // Not released: it stays live until the canvas is collected.
+    ext.loseContext();
+    if (gl && typeof gl === 'object') releasedWebGlContext(gl);
+  } catch { /* best effort */ }
 }
 
 export interface WebGl2Probe {

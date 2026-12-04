@@ -75,6 +75,14 @@ export const PENDING_MARKER_TTL_MS = 30 * 24 * 3600_000;
 export const SESSION_STALE_MS = 120_000;
 /** How often an owner touches its session lock files. */
 export const SESSION_REFRESH_MS = 30_000;
+/**
+ * How often a process looks for its sessions another process superseded (BUG.egress-cap-own-resume:
+ * a page's resume reached the new bridge while a draining one still held its abandoned session).
+ * One readdir of the sessions dir; the holder then closes it (sending the server its Disconnect).
+ */
+export const SUPERSEDE_POLL_MS = 1_000;
+/** A superseded session's tombstone (`<id>.superseded`) its owner never collected (it died) is removed after this. */
+const SUPERSEDED_TOMBSTONE_TTL_MS = SESSION_STALE_MS;
 /** How often the reconciler looks for leaked addresses. */
 export const RECONCILE_INTERVAL_MS = 5 * 60_000;
 /** The tag every bridge-allocated Elastic IP carries; its value is the slot's private IP. */
@@ -911,6 +919,12 @@ interface SessionRecord {
   world: string;
   realIpHash: string;
   slot: string;
+  /**
+   * The salted hash of the page's trace (BUG.egress-cap-own-resume): a later connect from the same
+   * page, real IP and world supersedes this session. Absent: no trace (or a record from an older
+   * bridge), never superseded.
+   */
+  traceHash?: string;
 }
 
 // ─── The manager ───────────────────────────────────────
@@ -1025,6 +1039,9 @@ export class EgressManager {
   private readonly leases = new Map<string, LeaseState>();
   private readonly releaseTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
+  private supersedeTimer: ReturnType<typeof setInterval> | null = null;
+  /** The bridge's handler for a lease of this process that a connect superseded (it closes that session). */
+  private supersededHandler: ((sessionId: string) => void) | null = null;
   private reconcileTimer: ReturnType<typeof setInterval> | null = null;
   /** AWS work under way (attach, detach, reconcile); stop() waits for it. */
   private readonly inflight = new Set<Promise<unknown>>();
@@ -1058,6 +1075,8 @@ export class EgressManager {
     if (this.timers) {
       this.refreshTimer = setInterval(() => this.refresh(), SESSION_REFRESH_MS);
       this.refreshTimer.unref?.();
+      this.supersedeTimer = setInterval(() => this.collectSuperseded(), SUPERSEDE_POLL_MS);
+      this.supersedeTimer.unref?.();
       this.reconcileTimer = setInterval(() => { void this.reconcile(); }, RECONCILE_INTERVAL_MS);
       this.reconcileTimer.unref?.();
     }
@@ -1113,6 +1132,7 @@ export class EgressManager {
     if (this.stopped) { await Promise.allSettled([...this.inflight]); return 'done'; }
     this.stopped = true;
     if (this.refreshTimer) clearInterval(this.refreshTimer);
+    if (this.supersedeTimer) clearInterval(this.supersedeTimer);
     if (this.reconcileTimer) clearInterval(this.reconcileTimer);
     for (const t of this.releaseTimers.values()) clearTimeout(t);
     this.releaseTimers.clear();
@@ -1150,15 +1170,17 @@ export class EgressManager {
    * world's per-address session limit, 'full' when every slot does (or AWS
    * could not give one an address, or egress failed to start). Never throws.
    */
-  async acquire(worldKey: string, realIp: string, target: SessionPath | null = null): Promise<AcquireResult> {
+  async acquire(worldKey: string, realIp: string, target: SessionPath | null = null, trace: string | null = null): Promise<AcquireResult> {
     const world = this.worlds.get(worldKey.toLowerCase());
     if (!world) return { ok: false, refusal: 'full', detail: 'not an egress world' };
     const realIpHash = this.hash('ip', realIpKey(realIp));
+    // Only a well-formed trace (the page's 64 random bits) can ever supersede (BUG.egress-cap-own-resume).
+    const traceHash = trace && /^[a-z0-9]{8,32}$/.test(trace) ? this.hash('trace', trace) : null;
     if (this.failed) return this.refuse(world.key, realIpHash, 'full', `egress unavailable: ${this.failed}`);
     if (this.stopped) return this.refuse(world.key, realIpHash, 'full', 'egress stopped');
     let picked: { slot: EgressSlot; state: LeaseState } | { refusal: EgressRefusal; detail: string };
     try {
-      picked = await this.withLock('alloc.lock', ALLOC_LOCK, async () => this.pick(world, realIpHash));
+      picked = await this.withLock('alloc.lock', ALLOC_LOCK, async () => this.pick(world, realIpHash, traceHash));
     } catch (err) {
       return this.refuse(world.key, realIpHash, 'full', `state: ${(err as Error).message}`);
     }
@@ -1331,8 +1353,17 @@ export class EgressManager {
   }
 
   /** Under alloc.lock: apply the per-real-IP cap, choose a slot and write the session's lock file. */
-  private pick(world: EgressWorld, realIpHash: string): { slot: EgressSlot; state: LeaseState } | { refusal: EgressRefusal; detail: string } {
-    const live = this.liveSessions();
+  private pick(world: EgressWorld, realIpHash: string, traceHash: string | null = null): { slot: EgressSlot; state: LeaseState } | { refusal: EgressRefusal; detail: string } {
+    let live = this.liveSessions();
+    // BUG.egress-cap-own-resume: the same page's session on this world from this real IP is one it
+    // abandoned (the page closes its old socket before opening a new one). The bridge closes its own
+    // such sessions before acquiring (server.ts supersedeOwn); one another process holds (a draining
+    // bridge) is superseded here: its record stops counting now and its owner closes it.
+    if (traceHash) {
+      const own = live.filter((r) => r.world === world.key && r.realIpHash === realIpHash && r.traceHash === traceHash);
+      for (const r of own) this.supersedeRecord(r);
+      if (own.length) live = live.filter((r) => !own.includes(r));
+    }
     const onWorld = live.filter((s) => s.world === world.key);
     const mine = onWorld.filter((s) => s.realIpHash === realIpHash).length;
     if (mine >= world.sessionsPerAddress) return { refusal: 'ip_cap', detail: `real IP holds ${mine} of ${world.sessionsPerAddress} sessions on ${world.key}` };
@@ -1348,13 +1379,54 @@ export class EgressManager {
     const at = this.now();
     const record: SessionRecord = {
       sessionId: `${process.pid}-${randomBytes(6).toString('hex')}`, pid: process.pid, startedAt: at,
-      world: world.key, realIpHash, slot: slot.address,
+      world: world.key, realIpHash, slot: slot.address, ...(traceHash ? { traceHash } : {}),
     };
     const file = path.join(this.dir, 'sessions', `${record.sessionId}.json`);
     writeAtomic(file, JSON.stringify(record), at);
     this.touchActive(slot.address);
     this.cancelReleaseTimer(slot.address);
     return { slot, state: { record, file, released: false, allowed: new Set(), publicIp: null, loginAddr: new Map(), lastNewLogin: null, pathProbe: null } };
+  }
+
+  /**
+   * Under alloc.lock: a session record superseded by its own page's new connect. Its file becomes a
+   * tombstone (no longer a live session, so no cap counts it); a lease of this process is dropped and
+   * handed to the bridge's handler at once, another process's is collected by its owner
+   * (collectSuperseded, every SUPERSEDE_POLL_MS), which closes the session.
+   */
+  private supersedeRecord(r: SessionRecord): void {
+    const file = path.join(this.dir, 'sessions', `${r.sessionId}.json`);
+    const tomb = path.join(this.dir, 'sessions', `${r.sessionId}.superseded`);
+    const mine = this.leases.get(r.sessionId);
+    if (mine) {
+      this.release(mine, 'superseded');
+    } else {
+      try { fs.renameSync(file, tomb); } catch { return; /* ended meanwhile */ }
+      setMtime(tomb, this.now());
+    }
+    this.log('info', 'egress_superseded', { egressSession: r.sessionId, world: r.world, slot: r.slot, realIpHash: r.realIpHash, owner: mine ? 'this_process' : 'other_process', ownerPid: r.pid });
+    this.touchActive(r.slot);
+    if (mine) this.supersededHandler?.(r.sessionId);
+  }
+
+  /** The bridge closes a session of this process whose lease a connect superseded (sessionId: EgressLease.sessionId). */
+  onSuperseded(handler: ((sessionId: string) => void) | null): void { this.supersededHandler = handler; }
+
+  /**
+   * This process's leases another process superseded (their tombstone exists): dropped (the slot's
+   * idle grace starts if nobody else uses it) and handed to the bridge's handler. Returns their ids.
+   */
+  collectSuperseded(): string[] {
+    const out: string[] = [];
+    for (const l of [...this.leases.values()]) {
+      const tomb = path.join(this.dir, 'sessions', `${l.record.sessionId}.superseded`);
+      if (mtimeOf(tomb) === null) continue;
+      unlinkQuiet(tomb);
+      this.release(l, 'superseded');
+      out.push(l.record.sessionId);
+      this.supersededHandler?.(l.record.sessionId);
+    }
+    return out;
   }
 
   /**
@@ -1409,11 +1481,11 @@ export class EgressManager {
     };
   }
 
-  private release(state: LeaseState): void {
+  private release(state: LeaseState, reason?: 'superseded'): void {
     if (state.released) return;
     this.dropLease(state);
     const slot = state.record.slot;
-    this.log('info', 'egress_session_end', { egressSession: state.record.sessionId, world: state.record.world, slot, durationMs: this.now() - state.record.startedAt });
+    this.log('info', 'egress_session_end', { egressSession: state.record.sessionId, world: state.record.world, slot, durationMs: this.now() - state.record.startedAt, ...(reason ? { reason } : {}) });
     try {
       if (this.liveSessions().some((s) => s.slot === slot)) return;
     } catch { /* the reconciler covers it */ }
@@ -1931,8 +2003,14 @@ export class EgressManager {
     try { names = fs.readdirSync(dir); } catch { return out; }
     const now = this.now();
     for (const name of names) {
-      if (!name.endsWith('.json')) continue;
       const file = path.join(dir, name);
+      // A superseded session's tombstone its owner never collected (that process died).
+      if (name.endsWith('.superseded')) {
+        const t = mtimeOf(file);
+        if (t !== null && now - t > SUPERSEDED_TOMBSTONE_TTL_MS) unlinkQuiet(file);
+        continue;
+      }
+      if (!name.endsWith('.json')) continue;
       const m = mtimeOf(file);
       if (m === null) continue;
       if (now - m > SESSION_STALE_MS) {

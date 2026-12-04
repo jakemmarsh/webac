@@ -13,6 +13,7 @@ import { currentObjectAmbientScale, setCellLighting, CULL_NONE_DEFINE } from '..
 import { TELEPORT_ANIM_FPS, fovForViewDistanceRatio } from './PortalSpaceModel.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
 import { renderPixelRatio, renderAdaptConfig, contextAntialias } from '../scene/RenderScale.js';
+import { noteWebGlContext, releasedWebGlContext } from '../ui/ContextHealth.js';
 
 /**
  * PortalSpaceRenderer — retail's portal-space viewport, drawn as the client
@@ -149,6 +150,7 @@ export class PortalSpaceRenderer {
     this.gameFovDeg = gameFovDeg;
     this.aspect = width / height;
     this.renderer = new THREE.WebGLRenderer({ antialias: contextAntialias(), alpha: false });
+    noteWebGlContext(this.renderer.domElement);
     this.renderer.setSize(width, height);
     // PERF.render-adapt — software rendering: no MSAA and a ~720p buffer, as the world (RenderScale.ts).
     this.renderer.setPixelRatio(renderPixelRatio(Math.min(window.devicePixelRatio, 2), width, height, renderAdaptConfig().software));
@@ -332,6 +334,7 @@ export class PortalSpaceRenderer {
     // Mark the deliberate loss so ContextHealth doesn't count it as a fault.
     this.renderer.domElement.dataset.acIntentionalLoss = '1';
     this.renderer.forceContextLoss();
+    releasedWebGlContext(this.renderer.domElement);
   }
 }
 

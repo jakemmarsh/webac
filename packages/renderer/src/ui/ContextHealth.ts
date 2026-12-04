@@ -50,6 +50,24 @@ export function uiCanvasHealth(): { fontSheetBad: number; canvas2dLost: number }
   return { fontSheetBad: fontSheetBadTotal, canvas2dLost: h?.canvas2dLost ?? 0 };
 }
 
+/**
+ * OBS.context-loss-timeline — the WebGL contexts our own code holds: added where one is made (SceneManager's
+ * game canvas, each PortalSpaceRenderer, the capability probe's), removed where we release one
+ * (forceContextLoss / WEBGL_lose_context). A context the browser lost stays counted: it is still ours and
+ * comes back on restore. Chrome keeps 16 live contexts a page and drops the oldest past that, so this count
+ * at a game-canvas loss says whether our own contexts could have pushed it out.
+ */
+const liveGl = new Set<object>();
+
+/** One WebGL context made (key: its canvas or context object). */
+export function noteWebGlContext(key: object): void { liveGl.add(key); }
+
+/** One of our WebGL contexts released on purpose. */
+export function releasedWebGlContext(key: object): void { liveGl.delete(key); }
+
+/** The WebGL contexts our code holds now. */
+export function liveWebGlContexts(): number { return liveGl.size; }
+
 /** A short description of a canvas for logs: id, classes, size. */
 export function describeCanvas(el: unknown): string {
   const c = el as { id?: string; className?: string; width?: number; height?: number } | null;

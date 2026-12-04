@@ -8,7 +8,7 @@
 import { outdoorGroundY, floorSearchFromY, traceGroundAlongPath, interiorGroundY, objectLandingZ, unwalkableTerrainNormal, standsOnTerrain, type OutdoorGroundSources, type ObjectSurfaceSources } from './world/outdoorGround.js';
 import * as THREE from 'three';
 import { installCpuBacked2dCanvases } from './ui/CanvasBacking.js';
-import { installContextHealth, uiCanvasHealth } from './ui/ContextHealth.js';
+import { installContextHealth, uiCanvasHealth, liveWebGlContexts } from './ui/ContextHealth.js';
 import { ContextLostNotice } from './ui/ContextLostNotice.js';
 import { freezeStaticTransform } from './utils/freezeStatic.js';
 import { pageStorage } from './utils/pageStorage.js';
@@ -1434,6 +1434,8 @@ async function main() {
     dpr: () => window.devicePixelRatio,
     canvas: () => ({ width: canvas.clientWidth, height: canvas.clientHeight }),
     hidden: () => document.visibilityState === 'hidden',
+    // OBS.context-loss-timeline — our live WebGL contexts at a game-canvas loss (Chrome's per-page cap is 16).
+    glContexts: liveWebGlContexts,
   });
   // PERF.slow-first-minute-diagnostics — the main-thread work outside frameStep (telemetry/MainThreadCost.ts).
   worldReporter.setHandlerMeters(netHandlerCost, streamHandlerCost);
@@ -6797,7 +6799,10 @@ async function main() {
         }
       }, LOGIN_COMPLETE_GRACE_MS);
     },
-    onTeleportInProgressChanged: (inProgress) => teleportBusy.set(inProgress),
+    onTeleportInProgressChanged: (inProgress) => {
+      teleportBusy.set(inProgress);
+      worldReporter?.teleportEdge(); // OBS.context-loss-timeline — a loss's ms since the last teleport start / end
+    },
     onChatLine: (line: string) => {
       chatLogFile?.lines.push(line);
       // Mag-Tools' combat tracker reads every chat line.
