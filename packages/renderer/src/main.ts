@@ -120,7 +120,7 @@ import { routeGameKeyDown, keyDownConsumed } from './input/GameKeyDown.js';
 import { loadEraKeybinds, saveEraKeybinds, type KeybindStore } from './input/EraKeymaps.js';
 import { stepPowerLevel } from './controllers/PowerBarStep.js';
 import { combatClickSelectRefused } from './controllers/CombatClickSelect.js';
-import { backgroundAppraisalVerdict } from './controllers/BackgroundAppraisal.js';
+import { BackgroundAppraisalQueue, backgroundAppraisalVerdict } from './controllers/BackgroundAppraisal.js';
 import { buildEmoteMotionMap } from './input/EmoteActionMap.js';
 import { PendingCastQueue, type PendingCast } from './magic/PendingCastQueue.js';
 import { handleMagicUpdateSpell, spellbookFromDescription } from './magic/SpellLearn.js';
@@ -5723,6 +5723,38 @@ async function main() {
     }
     return false;
   };
+  /**
+   * BUG.nametag-assess-burst — the one pace for background (quiet) appraisals: UB Assessor's 75 ms gap and 4 on the
+   * wire, nearest first, and none while the outgoing pacer holds sends (controllers/BackgroundAppraisal.ts). The
+   * diagnostics are the worker's last snapshot where the connection runs in one: a soft gate, enough at ≤ 13 / s.
+   */
+  const backgroundAppraisals = new BackgroundAppraisalQueue({
+    send: (guid) => {
+      if (!sendIdentifyAction || !canUseTarget(targetResolves(guid, aceCharGuid, identifyLocations))) return false;
+      quietAppraisals.add(guid >>> 0);
+      sendIdentifyAction(guid, true);
+      return true;
+    },
+    // aceConnection is created further down; nothing is queued before it exists (every caller is in the world).
+    outgoingBusy: () => { try { return (aceConnection.getDiagnostics().txPacedStats?.pending ?? 0) > 0; } catch { return false; } },
+  });
+  /** Queue a quiet look, nearest first: `dist` given, else how far the object is from you (carried: 0). */
+  const queueBackgroundAppraisal = (guid: number, dist?: number): void => {
+    backgroundAppraisals.request(guid, dist ?? backgroundAppraisalDistance(guid));
+  };
+  const backgroundAppraisalDistance = (guid: number): number => {
+    const g = guid >>> 0;
+    if (identifyLocations.inPack(g) || identifyLocations.worn(g) || identifyLocations.inOpenContainer(g) || identifyLocations.forSale?.(g)) return 0;
+    const m = serverObjectManager?.getObject(g)?.mesh;
+    if (!m) return Number.MAX_VALUE;
+    // World positions, as the nametags measure (a dungeon's objects sit under an offset parent).
+    const self = serverObjectManager?.getObject(aceCharGuid ?? myPlayerGuid ?? 0)?.mesh;
+    const p = m.getWorldPosition(bgAppraisalTmpA);
+    if (!self) return Math.hypot(p.x - playerWorldX, p.z - playerWorldZ);
+    return p.distanceTo(self.getWorldPosition(bgAppraisalTmpB));
+  };
+  const bgAppraisalTmpA = new THREE.Vector3();
+  const bgAppraisalTmpB = new THREE.Vector3();
   /** CObjectMaint::GetWeenieObject for the failed-attempt line: name / plural / stack of anything the client knows, the player included. */
   const resolveAttemptFailedObject = (guid: number): AttemptFailedObject | undefined => {
     const own = playerState.inventory.getItem(guid) ?? playerState.equipment.getAll().find((e) => e.id === guid);
@@ -8829,6 +8861,10 @@ async function main() {
   // OBS.preworld-page-left-net — page_left / page_hidden and the given-up waits before the world carry
   // this connection's diagnostics while its socket is open (a list held behind a gap vs never sent).
   preworldReporter?.setNetDiagnostics(() => aceConnection.getDiagnostics());
+  // OBS.portal-fail-net-snapshot — a portal failure / late reply and an objsend_after carry this connection's health at that moment
+  // (server or link lag vs a client bug). Every era: ClientConnection, Connection1999 and the worker client all have it.
+  portalUseReporter?.setNetDiagnostics(() => aceConnection.getDiagnostics());
+  objsendReporter?.setNetDiagnostics(() => aceConnection.getDiagnostics());
   // Close the session when the page really goes (pagehide), so no zombie socket is left.
   // The dirty PlayerModule goes out before the socket closes; the reporters read the
   // screen before the disconnect tears the world down.
@@ -12771,6 +12807,7 @@ async function main() {
         // gmExaminationUI::SetAppraiseInfo @ 004adae0 — the awaited
         // appraisal releases the busy count (GAP.client-busy-cursor-count).
         examineAwait.appraisalReceived(data.guid);
+        backgroundAppraisals.answered(data.guid);
         metaIdentifyAnswers.set(data.guid >>> 0, { success: data.success !== false, at: performance.now() });
         if (metaIdentifyAnswers.size > 500) metaIdentifyAnswers.delete(metaIdentifyAnswers.keys().next().value!);
         if (agentAppraisals.size > 500) agentAppraisals.delete(agentAppraisals.keys().next().value!);
@@ -14807,7 +14844,7 @@ async function main() {
     // Wire up Identify (examine) action for ACE server
     sendIdentifyAction = (guid: number, reappraise = false) => {
       // A player's examine shows the window even if the automation asked for the same object.
-      if (!reappraise) quietAppraisals.delete(guid >>> 0);
+      if (!reappraise) { quietAppraisals.delete(guid >>> 0); backgroundAppraisals.forget(guid); }
       // GAP.88 — mirror Player.cs:265-272's silent target-resolution gate
       // (FindObject returning null → an IdentifyObjectResponse carrying no
       // appraisal data). Same stale-guid rationale as sendUseAction above.
@@ -18738,9 +18775,10 @@ async function main() {
         inventoryPending: (guid) => pendingEquipmentActions.hasPending(guid),
         appraise: (guid, quiet) => {
           examined.delete(guid);
-          if (quiet) quietAppraisals.add(guid >>> 0);
-          // Quiet: sent as a re-appraise, so no busy count is held for a window that won't open.
-          sendIdentifyAction?.(guid, !!quiet);
+          // Quiet: a background look, paced with every other (BackgroundAppraisalQueue), sent as a re-appraise so no
+          // busy count is held for a window that won't open. Not quiet: the agent's own examine, sent at once.
+          if (quiet) queueBackgroundAppraisal(guid);
+          else sendIdentifyAction?.(guid, false);
         },
         backgroundAppraisalAllowed: (guid) => backgroundAppraisalAllowed(guid),
         // AGENT.idle-no-agent-work — an agent is attached: Claude on for this tab (the hosted connector), or the ?agent API.
@@ -20915,8 +20953,7 @@ async function main() {
         if (!nametagNeedsAssess(src.base, src.appraisal, agentAppraisals.has(e.guid >>> 0))) continue;
         if (!backgroundAppraisalAllowed(e.guid)) continue;
         if (!nametagAssess.want(e.guid, e.dist, now)) continue;
-        quietAppraisals.add(e.guid >>> 0);
-        sendIdentifyAction?.(e.guid, true);
+        queueBackgroundAppraisal(e.guid, e.dist);
       }
       nametags.setTags(chosen);
       nametags.follow(nametagPos); // new tags go to their objects now, not a frame at the origin
@@ -20945,6 +20982,8 @@ async function main() {
     framePhases.mark(PHASE.tags);
     // The automation tick marks its own phases (agent, routine, ub, mag).
     if (agentFrameTick && now - agentTickAt >= 100) { agentTickAt = now; agentFrameTick(frameMark, frameRoutineParts); }
+    // BUG.nametag-assess-burst: at most one background appraisal a frame, UB Assessor's pace (BackgroundAppraisal.ts).
+    backgroundAppraisals.pump(now);
     portalUseCheck(now);
     const dt = Math.max(0, now - lastTime) / 1000;
     lastTime = now;

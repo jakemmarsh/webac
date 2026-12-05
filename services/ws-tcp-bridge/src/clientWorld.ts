@@ -403,6 +403,8 @@ function perfFields(b: Record<string, unknown>): Partial<ClientFirstMinuteEvent>
  * movement of the player, teleport or WeenieError, else none / new_try / left_world; `lateReplyMs` = the try → that
  * answer; `lateCode` = its UseDone / WeenieError code or MovementType; `lateActions` = GameActions (not movement) the
  * page sent after the verdict (0: the answer can only be the try's).
+ * OBS.portal-fail-net-snapshot: the four failure outcomes and `portal_late_reply` carry `net`, the connection's
+ * diagnostics when the page built the event, validated by netDiag.ts as world_left's is (absent when none).
  */
 export const PORTAL_OUTCOMES = ['portal_use_failed', 'portal_refused', 'portal_cancelled', 'portal_rim_brush', 'portal_used', 'portal_late_reply'] as const;
 /** The renderer's LATE_REPLY_TYPES (telemetry/PortalUseReporter.ts). */
@@ -482,6 +484,8 @@ export interface ClientPortalUseFailedEvent extends WorldIds {
   chainBreakTypes: number[] | null;
   /** OBS.portal-use-pk-status — the player's raw PlayerKillerStatus (PropertyInt 134) when the watch began; null = unknown. */
   pk: number | null;
+  /** OBS.portal-fail-net-snapshot — the connection's diagnostics at the verdict (netDiag.ts); absent from older pages. */
+  net?: NetDiag;
 }
 
 export interface ClientPortalUsedEvent extends WorldIds {
@@ -503,6 +507,8 @@ export interface ClientPortalLateReplyEvent extends WorldIds {
   lateReplyMs: number | null;
   lateCode: number | null;
   lateActions: number | null;
+  /** OBS.portal-fail-net-snapshot — the connection's diagnostics when the page built the event (netDiag.ts); absent from older pages. */
+  net?: NetDiag;
 }
 
 /** A finite number within ±max, rounded to `decimals` places (metres). */
@@ -537,6 +543,7 @@ function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, 
       lateReplyMs: uint(b.lateReplyMs, PORTAL_WAIT_MS),
       lateCode: uint(b.lateCode, U32),
       lateActions: uint(b.lateActions, 100_000),
+      ...netDiagField(b.net),
     };
   }
   const common = {
@@ -597,6 +604,7 @@ function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, 
     chainBreaks: uint(b.chainBreaks, 10_000),
     chainBreakTypes: Array.isArray(b.chainBreakTypes) ? b.chainBreakTypes.slice(0, PORTAL_MOVE_RECORDS).map((c) => uint(c, U32)).filter((c): c is number => c !== null) : null,
     pk: uint(b.pk, U32),
+    ...netDiagField(b.net),
   };
 }
 
@@ -638,6 +646,8 @@ export interface ClientObjsendEvent extends WorldIds {
   createsNew?: number | null;
   createsKnown?: number | null;
   deletes?: number | null;
+  /** objsend_after only: OBS.portal-fail-net-snapshot — the connection's diagnostics (netDiag.ts); absent from older pages. */
+  net?: NetDiag;
 }
 
 export function isObjsendOutcome(v: unknown): boolean {
@@ -679,7 +689,7 @@ export function sanitizeClientObjsend(body: unknown): ClientObjsendEvent | null 
     pendingLoads: n('pendingLoads'),
     unresolvedMisses: n('unresolvedMisses'),
     portalSpace: bool(b.portalSpace),
-    ...(outcome === 'objsend_after' ? { createsNew: n('createsNew'), createsKnown: n('createsKnown'), deletes: n('deletes') } : {}),
+    ...(outcome === 'objsend_after' ? { createsNew: n('createsNew'), createsKnown: n('createsKnown'), deletes: n('deletes'), ...netDiagField(b.net) } : {}),
   };
 }
 

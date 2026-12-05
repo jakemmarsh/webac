@@ -46,9 +46,15 @@
  * `comptrack resend` is an admin component dump), so main.ts turns the
  * reporter off for the 1999 protocol.
  *
+ * OBS.portal-fail-net-snapshot (2026-12-05): `objsend_after` carries `net`, the session connection's
+ * NetDiagnostics when it is built, bounded as `world_left` carries it (@ac/network boundNetDiagnostics):
+ * createsNew 0 / createsKnown 0 then says whether the server's resend was held up on the link (rxAgoMs,
+ * srvAckAgoMs, txUnacked…) or never came. Absent when no connection gives one.
+ *
  * Privacy: counts, a hex cell, wcids and ItemType bits only. No name, no
  * chat text (the command word is matched, never sent).
  */
+import { boundNetDiagnostics } from '@ac/network';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
 
 export const OBJSEND_OUTCOMES = ['objsend', 'objsend_after'] as const;
@@ -197,6 +203,8 @@ export interface ObjsendEvent extends Ids, ObjsendSnapshot {
   createsNew?: number;
   createsKnown?: number;
   deletes?: number;
+  /** objsend_after only: OBS.portal-fail-net-snapshot — the connection's bounded diagnostics; absent = none known. */
+  net?: NonNullable<ReturnType<typeof boundNetDiagnostics>>;
 }
 
 export interface ObjsendReporterOptions {
@@ -228,11 +236,27 @@ export class ObjsendReporter {
   private seq = 0;
   /** Open windows (an objsend whose after-snapshot has not gone): their create counts. */
   private readonly windows = new Set<{ held: Set<number>; createsNew: number; createsKnown: number; deletes: number }>();
+  /** OBS.portal-fail-net-snapshot — the session connection's getDiagnostics (setNetDiagnostics). */
+  private netDiagnostics: (() => unknown) | null = null;
 
   constructor(private readonly opts: ObjsendReporterOptions) {
     const now = opts.now ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
     this.outbox = new TelemetryOutbox(opts.send ?? defaultTelemetrySend, now, true);
     this.schedule = opts.schedule ?? ((fn, ms) => { setTimeout(fn, ms); });
+  }
+
+  /** OBS.portal-fail-net-snapshot — the session connection's diagnostics (made after the reporter, again on each connect). */
+  setNetDiagnostics(read: (() => unknown) | null): void {
+    this.netDiagnostics = read;
+  }
+
+  /** `{ net }` with the connection's bounded diagnostics now, else nothing. */
+  private netField(): { net?: ObjsendEvent['net'] } {
+    if (!this.netDiagnostics) return {};
+    try {
+      const net = boundNetDiagnostics(this.netDiagnostics());
+      return net ? { net } : {};
+    } catch { return {}; }
   }
 
   /**
@@ -255,7 +279,7 @@ export class ObjsendReporter {
       this.windows.delete(win);
       const after = safe(this.opts.snapshot, null);
       if (!after) return;
-      this.post({ outcome: 'objsend_after', ...this.ids(), seq, ...after, createsNew: win.createsNew, createsKnown: win.createsKnown, deletes: win.deletes });
+      this.post({ outcome: 'objsend_after', ...this.ids(), seq, ...after, createsNew: win.createsNew, createsKnown: win.createsKnown, deletes: win.deletes, ...this.netField() });
     }, OBJSEND_AFTER_MS);
     return true;
   }

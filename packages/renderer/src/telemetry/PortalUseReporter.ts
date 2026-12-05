@@ -171,8 +171,22 @@
  * that starts a watch keeps a 0.2 m outdoor band and is swept over the body's move between 100 ms checks
  * (sweptPortalTouch), so a band walk-in the server takes is counted as `portal_used`.
  */
+import { boundNetDiagnostics } from '@ac/network';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
 import type { MoveToPhase } from '../controllers/MoveToManager.js';
+
+/**
+ * OBS.portal-fail-net-snapshot (2026-12-05) — the connection's health when a failure or a late reply is built.
+ * Prod trace f88a192950efa011 (Frostcull, ACE, end of retail): a walk-in into a Town Network portal (wcid 43065)
+ * ended `portal_use_failed` (overlapped, sentClosest 0.42, sentReached, the fallback Use sent) and the server's
+ * MoveTo came as `portal_late_reply` lateReplyMs 15096; nothing said whether the link or the server was lagging
+ * then. Every failure outcome (`portal_use_failed` / `portal_refused` / `portal_cancelled` / `portal_rim_brush`)
+ * and every `portal_late_reply` now carry `net`: the session connection's NetDiagnostics at that moment, bounded
+ * exactly as `world_left` / the pre-world `dropped` carry it (@ac/network boundNetDiagnostics: rxAgoMs,
+ * srvAckAgoMs, srvAckAdvAgoMs, txUnacked, naks, txRecent…). Absent when no connection is set or it gives none
+ * (never faked). `portal_used` stays light (no `net`).
+ */
+export type PortalNetDiagnostics = NonNullable<ReturnType<typeof boundNetDiagnostics>>;
 
 export const PORTAL_OUTCOMES = ['portal_use_failed', 'portal_refused', 'portal_cancelled', 'portal_rim_brush', 'portal_used', 'portal_late_reply'] as const;
 export type PortalOutcome = typeof PORTAL_OUTCOMES[number];
@@ -730,6 +744,8 @@ export interface PortalUseFailedEvent extends Ids {
    * use's walk on server physics (Player_Tick.cs FastTick, Player_Move2.cs CreateMoveToChain2).
    */
   pk: number | null;
+  /** OBS.portal-fail-net-snapshot — the connection's bounded diagnostics at the verdict; absent = none known. */
+  net?: PortalNetDiagnostics;
 }
 
 export const PORTAL_RIM_BRUSH = 'portal_rim_brush' as const;
@@ -762,6 +778,8 @@ export interface PortalLateReplyEvent extends Ids {
    * answers its own action): 0 = the answer can only be this try's.
    */
   lateActions: number;
+  /** OBS.portal-fail-net-snapshot — the connection's bounded diagnostics when this event was built; absent = none known. */
+  net?: PortalNetDiagnostics;
 }
 
 export type PortalEvent = PortalUseFailedEvent | PortalUsedEvent | PortalLateReplyEvent;
@@ -887,10 +905,30 @@ export class PortalUseReporter {
   private lastSent: SentPoint | null = null;
   /** OBS.portal-use-late-reply — a `portal_use_failed` still listening for a late answer. */
   private late: { trigger: PortalTrigger; wcid: number; startedAt: number; verdictAt: number; waitedMs: number; actions: number } | null = null;
+  /** OBS.portal-fail-net-snapshot — the session connection's getDiagnostics (setNetDiagnostics). */
+  private netDiagnostics: (() => unknown) | null = null;
 
   constructor(private readonly opts: PortalUseReporterOptions) {
     this.now = opts.now ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
     this.outbox = new TelemetryOutbox(opts.send ?? defaultTelemetrySend, this.now, true);
+  }
+
+  /**
+   * OBS.portal-fail-net-snapshot — the session connection's diagnostics (ClientConnection / Connection1999 /
+   * NetWorkerClient getDiagnostics; the connection is made after the reporter, and again on each connect).
+   * null: none (the field is then left out).
+   */
+  setNetDiagnostics(read: (() => unknown) | null): void {
+    this.netDiagnostics = read;
+  }
+
+  /** `{ net }` with the connection's bounded diagnostics now, else nothing. */
+  private netField(): { net?: PortalNetDiagnostics } {
+    if (!this.netDiagnostics) return {};
+    try {
+      const net = boundNetDiagnostics(this.netDiagnostics());
+      return net ? { net } : {};
+    } catch { return {}; }
   }
 
   /** The portal under watch (tests, the agent trace). */
@@ -1218,6 +1256,7 @@ export class PortalUseReporter {
       chainBreaks: w.chainBreaks,
       chainBreakTypes: [...w.chainBreakTypes],
       pk: pkOf(s.pk),
+      ...this.netField(),
     });
     if (outcome === 'portal_use_failed') {
       this.late = { trigger: w.trigger, wcid: u32(s.wcid), startedAt: w.startedAt, verdictAt: at, waitedMs: Math.max(0, Math.round(at - w.startedAt)), actions: 0 };
@@ -1239,6 +1278,7 @@ export class PortalUseReporter {
       lateReplyMs: answered ? Math.max(0, Math.round(this.now() - l.startedAt)) : null,
       lateCode: answered ? code : null,
       lateActions: l.actions,
+      ...this.netField(),
     });
   }
 

@@ -48,3 +48,90 @@ export function backgroundAppraisalVerdict(guid: number, ctx: BackgroundAppraisa
   if (ctx.examineOpen) return 'examine-open';
   return 'send';
 }
+
+/**
+ * BUG.nametag-assess-burst (playwebac.com 2026-12-05 19:23:29Z, Frostcull ACE, trace d93553dd6cb16f3b): the one
+ * pace every background (quiet) appraisal goes through: UB's nametags, the agent's level looks, Mag-Tools' corpse
+ * checks, VTank's loot evaluation, routines, the automation's pack scans. Before this, each caller sent its
+ * IdentifyObjects at once: arriving among a crowd sent one per nametag in a single 250 ms tick, and the outgoing pacer
+ * held 160 of them (pacedTop f7b1:00c8) beside the player's own movement.
+ *
+ * Paced as UtilityBelt's own Assessor, which UB's nametags queue into (UB Tools/Nametags.cs TryAssess →
+ * `UtilityBeltPlugin.Instance.Assessor.Queue(id)`; UB Tools/Assessor.cs, https://gitlab.com/utilitybelt/utilitybelt,
+ * read 2026-12-05): `Queue` adds an id once (`IdentQueue.Contains`), and `Core_RenderFrame` sends one per frame, at
+ * least `assessDelay = 75` ms apart, while fewer than 4 are on the wire ("limit to 4 idents on the wire at any time",
+ * `IdentSent.Count < 4`). An id stays on the wire until its appraisal arrives (`IdentSent.Remove` in the 0xC9
+ * handler) or its 5000 ms deadline passes. Ours, where UB differs:
+ * - Nearest first, not first queued (a crowd's nearest tags fill in first; carried items count as distance 0).
+ * - No resend at the deadline (UB resent every 1.5 s, up to 10 times): ACE answers every IdentifyObject, even for an
+ *   object it cannot find (Player.HandleActionIdentifyObject), and a resend of the same id within 5 s comes back
+ *   "failed" from its rate limit anyway. Each caller keeps its own retry (NametagAssessQueue: 10 tries, 5 s apart).
+ *   A lapsed send only frees its slot.
+ * - Nothing goes while the outgoing pacer holds sends (`outgoingBusy`): a background look never waits in front of
+ *   the player's own actions. At ≤ 13 a second it never fills the pacer itself (100 / s, burst 150; SendPacer.ts).
+ *
+ * The player's own appraisals (the Examine window, a click, E, the window's 0.75 s re-appraisal, the 1999
+ * FellowPanel's row click) never come here: they go at once (sendIdentifyAction), and one for an object queued here
+ * takes it out of the queue (`forget`).
+ */
+export const BACKGROUND_APPRAISAL_GAP_MS = 75;
+export const BACKGROUND_APPRAISAL_MAX_OUTSTANDING = 4;
+export const BACKGROUND_APPRAISAL_TIMEOUT_MS = 5000;
+
+export interface BackgroundAppraisalQueueHost {
+  /** Send the quiet IdentifyObject now; false when it was not sent (the object no longer resolves). */
+  send(guid: number): boolean;
+  /** The outgoing pacer is holding sends: wait. */
+  outgoingBusy?(): boolean;
+}
+
+export class BackgroundAppraisalQueue {
+  /** guid → [distance, order queued]. */
+  private readonly waiting = new Map<number, { dist: number; seq: number }>();
+  /** guid → deadline (ms). */
+  private readonly onWire = new Map<number, number>();
+  private nextAt = -Infinity;
+  private seq = 0;
+
+  constructor(private readonly host: BackgroundAppraisalQueueHost) {}
+
+  /** Queue a quiet appraisal (once per object; a nearer distance moves it up). */
+  request(guid: number, dist = 0): void {
+    const g = guid >>> 0;
+    const d = Number.isFinite(dist) && dist >= 0 ? dist : Number.MAX_VALUE;
+    const w = this.waiting.get(g);
+    if (w) { if (d < w.dist) w.dist = d; return; }
+    this.waiting.set(g, { dist: d, seq: this.seq++ });
+  }
+
+  /** The object's appraisal arrived: its slot is free. */
+  answered(guid: number): void { this.onWire.delete(guid >>> 0); }
+
+  /** The player examined it themselves (sent at once): drop the queued look. */
+  forget(guid: number): void { this.waiting.delete(guid >>> 0); }
+
+  isQueued(guid: number): boolean { return this.waiting.has(guid >>> 0); }
+  get queued(): number { return this.waiting.size; }
+  get outstanding(): number { return this.onWire.size; }
+
+  clear(): void { this.waiting.clear(); this.onWire.clear(); this.nextAt = -Infinity; }
+
+  /** Once a frame: send at most one, when the gap, the wire and the pacer allow. Returns the guid sent, or null. */
+  pump(now: number): number | null {
+    for (const [g, deadline] of this.onWire) if (now >= deadline) this.onWire.delete(g);
+    if (this.waiting.size === 0 || now < this.nextAt || this.onWire.size >= BACKGROUND_APPRAISAL_MAX_OUTSTANDING) return null;
+    if (this.host.outgoingBusy?.()) return null;
+    // Nearest first; the earlier queued on a tie. Objects that no longer resolve are dropped and the next tried.
+    while (this.waiting.size) {
+      let best: number | null = null;
+      let bw: { dist: number; seq: number } | null = null;
+      for (const [g, w] of this.waiting) if (!bw || w.dist < bw.dist || (w.dist === bw.dist && w.seq < bw.seq)) { best = g; bw = w; }
+      this.waiting.delete(best!);
+      if (!this.host.send(best!)) continue;
+      this.onWire.set(best!, now + BACKGROUND_APPRAISAL_TIMEOUT_MS);
+      this.nextAt = now + BACKGROUND_APPRAISAL_GAP_MS;
+      return best!;
+    }
+    return null;
+  }
+}
