@@ -1289,6 +1289,16 @@ export class DungeonCollision {
     });
   }
 
+  /**
+   * BUG.surface-cell-guard-far-rooms — env cell `cellId`'s vertex bounds (AC landblock-global, CellCollision.cellBox),
+   * undefined when the cell is not registered or has no vertices. A walk-in complex's rooms can lie far outside
+   * their own landblock (0x76E901A6: y 290 in 0x76E9's frame, i.e. in 0x76EA), so only the cell itself says where
+   * a body in it can be.
+   */
+  envCellBounds(cellId: number): CellCollision['cellBox'] {
+    return this.envCells.get(cellId >>> 0)?.cellBox;
+  }
+
   /** Whether cell `cellId`'s BSP is registered (BUG.seen-outside-arrival-dungeon-mode). */
   hasCell(cellId: number): boolean {
     return this.cells.has(cellId >>> 0);

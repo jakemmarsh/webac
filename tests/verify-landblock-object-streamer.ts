@@ -686,3 +686,66 @@ describe('SWEEP1006B — DAT statics with a Setup DefaultAnimation are per-objec
     expect(h.detached).toContain(o);
   });
 });
+
+describe('BUG.surface-cell-guard-far-rooms — the block of the room the player is in stays loaded and shown', () => {
+  // A walk-in complex whose rooms lie blocks outside their landblock (end of retail 0x200F's reach 5 blocks
+  // south, 0x2E6C's / 0xF784's 2): the ring follows the body's block, so without a hold the host block was
+  // hidden two blocks off (the player's own room drew nothing) and unloaded past the unload radius (its
+  // cells' collision with it).
+  const portals: PortalSpec[] = [{ flags: 0, otherCellId: 0x100, stabs: [0x100] }];
+  const cellPortals = { 0x100: [0x101], 0x101: [0x100] };
+  const BK = (0x20 << 8) | 0x30;
+  const keep = objectUnloadRadius(RETAIL_FULL_DETAIL_RADIUS);
+  const cellsIn = (h: ReturnType<typeof makeStreamer>) => [...h.cellKeys].filter((k) => (k >>> 16) === 0x2030).sort();
+
+  it('two blocks off: hidden without the hold (was: the room drew nothing), shown with it', () => {
+    const h = makeStreamer({ loadRadius: 8, numCells: 2, portals, cellPortals });
+    h.streamer.loadAround(0x20, 0x30);
+    h.streamer.pump(0x20, 0x32);
+    expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(false);
+    expect(h.streamer.surfaceCellRegistry.has(BK)).toBe(false);
+    const gen = h.streamer.surfaceCellGeneration;
+    h.streamer.holdPlayerCellBlock(BK);
+    expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(true);
+    expect(h.streamer.surfaceCellRegistry.has(BK)).toBe(true);
+    expect(h.streamer.surfaceCellGeneration).toBe(gen + 1);
+    // Block crossings keep it shown.
+    h.streamer.pump(0x21, 0x32);
+    h.streamer.pump(0x21, 0x33);
+    expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(true);
+  });
+
+  it('past the unload radius: unloaded with its cells without the hold, kept with it; released, it goes at once', () => {
+    const plain = makeStreamer({ loadRadius: 8, numCells: 2, portals, cellPortals });
+    plain.streamer.loadAround(0x20, 0x30);
+    expect(cellsIn(plain)).toEqual([0x20300100, 0x20300101]);
+    plain.streamer.pump(0x20, 0x30 + keep + 2);
+    expect(plain.streamer.isBlockLoaded(0x20, 0x30)).toBe(false);
+    expect(cellsIn(plain)).toEqual([]);
+
+    const h = makeStreamer({ loadRadius: 8, numCells: 2, portals, cellPortals });
+    h.streamer.loadAround(0x20, 0x30);
+    h.streamer.holdPlayerCellBlock(BK);
+    for (let dy = 1; dy <= keep + 2; dy++) h.streamer.pump(0x20, 0x30 + dy);
+    expect(h.streamer.isBlockLoaded(0x20, 0x30)).toBe(true);
+    expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(true);
+    expect(cellsIn(h)).toEqual([0x20300100, 0x20300101]);
+    // Out through the door (or a teleport): the hold ends and the far block unloads without waiting for a crossing.
+    h.streamer.holdPlayerCellBlock(-1);
+    expect(h.streamer.isBlockLoaded(0x20, 0x30)).toBe(false);
+    expect(cellsIn(h)).toEqual([]);
+  });
+
+  it('a held block inside the ring changes nothing; releasing it near the player keeps it', () => {
+    const h = makeStreamer({ loadRadius: 8, numCells: 2, portals, cellPortals });
+    h.streamer.loadAround(0x20, 0x30);
+    h.streamer.pump(0x20, 0x30);
+    h.streamer.holdPlayerCellBlock(BK);
+    expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(true);
+    h.streamer.holdPlayerCellBlock(-1);
+    expect(h.streamer.isBlockShown(0x20, 0x30)).toBe(true);
+    expect(h.streamer.isBlockLoaded(0x20, 0x30)).toBe(true);
+    // A block two off stays hidden: only the player's cell's block is held.
+    expect(h.streamer.isBlockShown(0x22, 0x30)).toBe(false);
+  });
+});

@@ -77,6 +77,11 @@ export interface WorldDropDetail {
    * or lost its socket (NET_DIAG_END_CAUSES), bounded field by field.
    */
   net?: unknown;
+  /**
+   * OBS.drop-during-logout — the player had asked to log out and CharacterLogOff had not come
+   * back (SessionLifecycle.logoutPending): the end goes to the Disconnected screen by design.
+   */
+  loggingOut?: boolean;
 }
 
 /** The bounded connection diagnostics an event carries (boundNetDiagnostics). */
@@ -282,6 +287,8 @@ export interface FirstMinuteEvent {
   /** Exit 'disconnected': what ended the session, and the socket's close code (1006 = dropped with no close frame). */
   endCause?: WorldEndCause | null;
   closeCode?: number | null;
+  /** OBS.drop-during-logout — exit 'disconnected' while a logout was pending (present only when true). */
+  loggingOut?: true;
   /** OBS.dm-stall-diagnostics — the connection's state when a silent / closed session ended. */
   net?: WorldNetDiagnostics;
   /**
@@ -402,6 +409,8 @@ export interface WorldLeftEvent {
   /** Exit 'disconnected': what ended the session, and the socket's close code. */
   endCause?: WorldEndCause | null;
   closeCode?: number | null;
+  /** OBS.drop-during-logout — exit 'disconnected' while a logout was pending (present only when true). */
+  loggingOut?: true;
   /** How long the page had been hidden when the session ended; null when it was visible. */
   hiddenMs?: number | null;
   /**
@@ -650,7 +659,7 @@ const MINUTE_CAP_MS = 120_000;
 export const MAX_DRAW_DISTANCE_STEPS = 5;
 
 /** A drop's endCause (closed set) and close code (a WebSocket code, 1000–4999). */
-function dropFields(drop: WorldDropDetail | undefined): { endCause: WorldEndCause | null; closeCode: number | null; net?: WorldNetDiagnostics } {
+function dropFields(drop: WorldDropDetail | undefined): { endCause: WorldEndCause | null; closeCode: number | null; loggingOut?: true; net?: WorldNetDiagnostics } {
   const cause = drop?.endCause;
   const code = drop?.closeCode;
   const endCause = (WORLD_END_CAUSES as readonly string[]).includes(cause ?? '') ? cause as WorldEndCause : null;
@@ -658,6 +667,8 @@ function dropFields(drop: WorldDropDetail | undefined): { endCause: WorldEndCaus
   return {
     endCause,
     closeCode: typeof code === 'number' && Number.isInteger(code) && code >= 1000 && code <= 4999 ? code : null,
+    // OBS.drop-during-logout — present only when true (before net: the monitor cuts long lines).
+    ...(drop?.loggingOut === true ? { loggingOut: true as const } : {}),
     ...(net ? { net } : {}),
   };
 }
@@ -1277,7 +1288,7 @@ export class WorldReporter {
     return { era: safe(this.opts.era, 'unknown'), server: safe(this.opts.server, null), trace: this.opts.trace, build: this.opts.build };
   }
 
-  private sendFirstMinute(exit: WorldExit, at: number, detail: Pick<FirstMinuteEvent, 'endCause' | 'closeCode' | 'net'> = {}): void {
+  private sendFirstMinute(exit: WorldExit, at: number, detail: Pick<FirstMinuteEvent, 'endCause' | 'closeCode' | 'loggingOut' | 'net'> = {}): void {
     const enterAt = this.enterAt!;
     this.minuteSent = true;
     this.pollModal(at);

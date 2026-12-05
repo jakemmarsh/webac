@@ -81,3 +81,40 @@ describe('bridge Docker build inputs', () => {
     for (const f of inputs) expect(shipped(f), `build-push-images.sh's git archive must include ${f}`).toBe(true);
   });
 });
+
+/**
+ * The web image's COPY inputs reach its build context (2026-12-04, main red twice): vite.config.ts began
+ * importing tools/lib/vite-no-reload.ts; the Dockerfile copy and .dockerignore were fixed, but the
+ * `git archive` path list in build-push-images.sh still left it out ("not found" at the COPY).
+ */
+describe('web Docker build inputs', () => {
+  const dockerfile = readFileSync(join(REPO, 'deploy/web/Dockerfile'), 'utf8');
+  const ignore = readFileSync(join(REPO, '.dockerignore'), 'utf8').split('\n').map((l) => l.trim());
+  const config = readFileSync(join(REPO, 'vite.config.ts'), 'utf8');
+  const archived = execFileSync('bash', [join(REPO, 'tools/build-push-images.sh'), '--print-context-paths'], { encoding: 'utf8' })
+    .split('\n').map((l) => l.trim()).filter(Boolean);
+  const shipped = (f: string) => archived.some((p) => f === p || f.startsWith(`${p}/`));
+  // Every local tools/ module vite.config.ts imports (relative specifiers, .ts implied).
+  const toolImports = [...config.matchAll(/from '\.\/(tools\/[^']+)'/g)].map((m) => (m[1].endsWith('.ts') ? m[1] : `${m[1]}.ts`));
+
+  it('vite.config.ts imports at least one tools/ module (the case this guards)', () => {
+    expect(toolImports.length).toBeGreaterThan(0);
+  });
+
+  it('each tools/ module vite.config.ts imports is copied, let through .dockerignore and archived', () => {
+    for (const f of toolImports) {
+      expect(dockerfile.includes(`COPY ${f} ./${f}`), `deploy/web/Dockerfile must COPY ${f}`).toBe(true);
+      expect(ignore.includes(`!${f}`), `.dockerignore must allow ${f}`).toBe(true);
+      expect(shipped(f), `build-push-images.sh's git archive must include ${f}`).toBe(true);
+    }
+  });
+
+  it('every path the web Dockerfile COPYs from the context is in the git archive', () => {
+    const sources = [...dockerfile.matchAll(/^COPY (?!--from)(.+)$/gm)].flatMap((m) => m[1].trim().split(/\s+/).slice(0, -1));
+    expect(sources.length).toBeGreaterThan(0);
+    for (const s of sources) {
+      if (s.includes('*')) continue; // tsconfig*.json: tsconfig.json is listed; globs are matched by docker
+      expect(shipped(s.replace(/\/$/, '')), `build-push-images.sh's git archive must include ${s}`).toBe(true);
+    }
+  });
+});

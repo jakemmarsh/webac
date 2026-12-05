@@ -496,6 +496,11 @@ export interface PreworldEvent {
    */
   openMs?: number;
   hidden?: boolean;
+  /**
+   * OBS.drop-during-logout — 'dropped' only, present (true) only when the player had asked to log
+   * out of the world and CharacterLogOff had not come back: the Disconnected screen by design.
+   */
+  loggingOut?: true;
 }
 
 export interface PreworldReporterOptions {
@@ -1104,9 +1109,12 @@ export class PreworldReporter {
    * when the session went silent or its socket closed (OBS.dm-stall-diagnostics),
    * and whether the page was hidden then (BUG.sleep-close-before-linkcheck).
    */
-  dropped(code: number | null = null, token: string | null = null, net?: unknown): void {
+  dropped(code: number | null = null, token: string | null = null, net?: unknown, loggingOut = false): void {
     const diag = token !== null && NET_DIAG_END_CAUSES.includes(token) ? boundNetDiagnostics(net) : null;
-    this.report('dropped', { code, token: safeToken(token), ...(diag ? { net: diag } : {}), hidden: this.pageHiddenNow() });
+    this.report('dropped', {
+      code, token: safeToken(token), ...(diag ? { net: diag } : {}), hidden: this.pageHiddenNow(),
+      ...(loggingOut === true ? { loggingOut: true as const } : {}),
+    });
   }
 
   // ── Boot (RELEASE.preworld-boot-stage) ───────────────────────────────
@@ -1371,7 +1379,7 @@ export class PreworldReporter {
 
   // ── Transport ────────────────────────────────────────────────────────
 
-  private report(outcome: PreworldOutcome, f: Partial<Pick<PreworldEvent, 'code' | 'table' | 'token' | 'count' | 'sinceEnterMs' | 'net' | 'heritage' | 'handoverMs' | 'reason' | 'path' | 'yieldedMs' | 'retry' | 'why' | 'openMs' | 'hidden' | 'afterRefusal' | 'heldByTab' | 'holderQuery' | 'holders' | 'tabs' | 'holdersClosed' | 'heldMs'>>, withStream = false): void {
+  private report(outcome: PreworldOutcome, f: Partial<Pick<PreworldEvent, 'code' | 'table' | 'token' | 'count' | 'sinceEnterMs' | 'net' | 'heritage' | 'handoverMs' | 'reason' | 'path' | 'yieldedMs' | 'retry' | 'why' | 'openMs' | 'hidden' | 'loggingOut' | 'afterRefusal' | 'heldByTab' | 'holderQuery' | 'holders' | 'tabs' | 'holdersClosed' | 'heldMs'>>, withStream = false): void {
     // OBS.login-after-refusal — every refused attempt, sent or not. A case retry's refusal
     // (case_verbatim / case_lower, LoginCaseFallback) is the page trying the password's other
     // case, not the server refusing what the player typed, so it is not counted.
@@ -1428,6 +1436,7 @@ export class PreworldReporter {
       ...(outcome === 'connect_failed' && f.why ? { why: f.why } : {}),
       ...(outcome === 'connect_failed' && f.openMs !== undefined ? { openMs: f.openMs } : {}),
       ...((outcome === 'connect_failed' || outcome === 'dropped') && f.hidden !== undefined ? { hidden: f.hidden } : {}),
+      ...(outcome === 'dropped' && f.loggingOut === true ? { loggingOut: true as const } : {}),
       ...(outcome === 'char_list' && f.afterRefusal ? { afterRefusal: {
         sameAccount: f.afterRefusal.sameAccount === true,
         samePassword: f.afterRefusal.samePassword === true,

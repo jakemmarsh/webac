@@ -165,7 +165,9 @@ describe('UX.charselect-resume — nothing resumes that should not', () => {
     const lc = new SessionLifecycle();
     lc.noteEnterWorldRequested(GUID);
     lc.noteWorldEntered();
-    lc.noteLoggedOut(); // the logout request (LogoutFlow prepare): inWorld false, the world still drawn
+    lc.noteLogoutRequested(); // the logout request (LogoutFlow prepare): inWorld false, the world still drawn
+    // OBS.drop-during-logout — the drop's telemetry reads this to say the logout was pending.
+    expect(lc.logoutPending).toBe(true);
     expect(armDropResume(lc, state(lc, { screen: screenOf({ gameStarted: true }) }))).toBeNull();
     expect(lc.nextResumeDelay()).toBeNull();
   });

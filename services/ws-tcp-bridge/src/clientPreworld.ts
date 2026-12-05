@@ -301,6 +301,8 @@ export interface ClientPreworldEvent {
    */
   openMs?: number;
   hidden?: boolean;
+  /** OBS.drop-during-logout — 'dropped' only: the session ended while the player's logout was pending (present only when true). */
+  loggingOut?: true;
   /**
    * OBS.login-after-refusal — 'char_list' only: a login to the same world was
    * refused earlier on the page within 10 min (renderer
@@ -432,6 +434,8 @@ export function sanitizeClientPreworld(body: unknown): ClientPreworldEvent | nul
     ...(outcome === 'connect_failed' ? connectFailedOpenFields(b) : {}),
     // BUG.sleep-close-before-linkcheck — whether the page was hidden when the session dropped.
     ...(outcome === 'dropped' && typeof b.hidden === 'boolean' ? { hidden: b.hidden } : {}),
+    // OBS.drop-during-logout — the drop came while a logout was pending: the Disconnected screen by design.
+    ...(outcome === 'dropped' && b.loggingOut === true ? { loggingOut: true as const } : {}),
     ...(outcome === 'chargen_ok' || outcome === 'chargen_refused' ? heritageField(b.heritage) : {}),
   };
 }

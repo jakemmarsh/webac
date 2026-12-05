@@ -46,6 +46,11 @@ export interface AutoEnterSlotLike {
 export class SessionLifecycle {
   private lastEnteredGuid: number | null = null;
   private manualLogout = false;
+  /**
+   * OBS.drop-during-logout — the player asked to log out of the world (the confirmed logout's
+   * request, or Exit Game's logoff) and the server's CharacterLogOff has not come back yet.
+   */
+  private logoutPendingFlag = false;
   private inWorldFlag = false;
   private resumeAttempts = 0;
   private resuming = false;
@@ -330,6 +335,7 @@ export class SessionLifecycle {
     if (guid !== this.createdGuid) this.createdGuid = null;
     this.lastEnteredGuid = guid;
     this.manualLogout = false;
+    this.logoutPendingFlag = false;
     this.inWorldRetries = 0;
     this.holderLeaving = false;
     this.enterSerialN++;
@@ -504,12 +510,32 @@ export class SessionLifecycle {
     this.enterInFlight = false;
     this.enterRequestAt = null;
     this.manualLogout = true;
+    this.logoutPendingFlag = false;
     this.endResume();
+  }
+
+  /**
+   * The player asked to log out of the world (LogoutFlow's prepare, or Exit Game's logoff): as
+   * noteLoggedOut, and the logout stays pending until the server's CharacterLogOff
+   * (noteLoggedOut again), a new enter, or the session's end (noteDisconnected).
+   */
+  noteLogoutRequested(): void {
+    this.noteLoggedOut();
+    this.logoutPendingFlag = true;
+  }
+
+  /**
+   * OBS.drop-during-logout — a logout was requested and CharacterLogOff has not come back: a
+   * drop now goes to the Disconnected screen by design (no resume after a deliberate logout).
+   */
+  get logoutPending(): boolean {
+    return this.logoutPendingFlag;
   }
 
   /** Connection dropped — not a deliberate logout, so a subsequent
    *  reconnect should resume the last-entered character. */
   noteDisconnected(): void {
+    this.logoutPendingFlag = false;
     this.inWorldFlag = false;
     this.enterInFlight = false;
     this.enterRequestAt = null;

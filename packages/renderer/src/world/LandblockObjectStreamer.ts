@@ -536,7 +536,7 @@ export class LandblockObjectStreamer {
     // its buildings and statics blinked out and its collision was gone for
     // the physics steps before the next pump (retail never unloads a block
     // to finish it — its DBObj::Get blocks until the file is local).
-    if (dx <= this.objectRadius && dy <= this.objectRadius) { this.loadNow(blockX, blockY); return; }
+    if (this.inRing(blockX, blockY)) { this.loadNow(blockX, blockY); return; }
     if (dx > this.prefetchRadius || dy > this.prefetchRadius) return;
     this.scheduler.request(blockX, blockY, 0);
   }
@@ -596,7 +596,30 @@ export class LandblockObjectStreamer {
     for (const key of this.awaitingData) this.promoteIfInRing((key >> 8) & 0xff, key & 0xff);
   }
 
+  /**
+   * BUG.surface-cell-guard-far-rooms — the block whose interior cell the player is in (-1 = none) stays loaded
+   * and shown wherever the body is. A walk-in complex's rooms can lie blocks outside their own landblock (end of
+   * retail 0x200F's reach 5 blocks south, 0x2E6C's and 0xF784's 2; Dark Majesty 0xF784's 2), and the ring
+   * follows the body's block: two blocks off, the host block was hidden (its rooms, the player's own, drew
+   * nothing); past the unload radius it was unloaded with its cells' collision, and the player stood
+   * "outdoors" under the terrain. Retail's CellManager keeps the player's cell and its visible cells whatever
+   * the landscape does (CellManager::ChangePosition @ 004559b0: LScape::release_all for a sealed cell, curr_cell kept).
+   */
+  holdPlayerCellBlock(blockKey: number): void {
+    if (blockKey === this.heldBlockKey) return;
+    const prev = this.heldBlockKey;
+    this.heldBlockKey = blockKey;
+    for (const key of [prev, blockKey]) {
+      const block = this.blocks.get(key);
+      if (block) this.setBlockShown(block, this.inRing(block.bx, block.by));
+    }
+    // A released block past the unload radius goes now, as at a block crossing.
+    if (prev >= 0 && this.center) this.unloadDistant(this.center.x, this.center.y);
+  }
+  private heldBlockKey = -1;
+
   private inRing(bx: number, by: number): boolean {
+    if (keyOf(bx, by) === this.heldBlockKey) return true;
     if (!this.center) return true;
     const r = this.objectRadius;
     return Math.abs(bx - this.center.x) <= r && Math.abs(by - this.center.y) <= r;
@@ -1127,6 +1150,7 @@ export class LandblockObjectStreamer {
     const r = this.unloadRadius;
     for (const [blockKey, block] of this.blocks) {
       if (Math.abs(block.bx - centerBlockX) <= r && Math.abs(block.by - centerBlockY) <= r) continue;
+      if (blockKey === this.heldBlockKey) continue; // the player's cell's block (holdPlayerCellBlock)
       this.unloadBlock(blockKey, block);
     }
   }

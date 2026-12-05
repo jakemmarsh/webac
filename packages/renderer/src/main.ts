@@ -9150,10 +9150,13 @@ async function main() {
     // BUG.preworld-link-dead-finish — before the world the drop is a pre-world `dropped` with why
     // (link_dead / client_suspended + the diagnostics), as the socket's own close reports it
     // (onSessionEnded); in the world it is world_left (reportLeft below).
-    if (!sessionLifecycle.inWorld) preworldReporter?.dropped(null, cause, net);
+    // OBS.drop-during-logout — a logout asked for and not yet answered (CharacterLogOff): this drop
+    // goes to the Disconnected screen by design; both reports say so.
+    const loggingOut = sessionLifecycle.logoutPending;
+    if (!sessionLifecycle.inWorld) preworldReporter?.dropped(null, cause, net, loggingOut);
     const verdict = handleUnexpectedDrop({
       lifecycle: sessionLifecycle,
-      reportLeft: () => worldReporter?.left('disconnected', { endCause: cause, net }),
+      reportLeft: () => worldReporter?.left('disconnected', { endCause: cause, net, loggingOut }),
       teardownWorld: () => {
         linkCheck.stop();
         if (gameStarted || gameplayUi.isShown) teardownWorldState();
@@ -9340,7 +9343,8 @@ async function main() {
     cancelProvenLoginRetry();
     worldResumePending = false;
     drainHandover.reset();
-    worldReporter?.left('disconnected', endCause ? { endCause, net } : undefined);
+    // OBS.drop-during-logout — an end that came while a logout was pending says so.
+    worldReporter?.left('disconnected', { ...(endCause ? { endCause, net } : {}), loggingOut: sessionLifecycle.logoutPending });
     sessionLifecycle.noteDisconnected();
     sessionLifecycle.endResume();
     if (gameStarted || gameplayUi.isShown) teardownWorldState();
@@ -9497,15 +9501,21 @@ async function main() {
     // BUG.stale-surface-cell-sent — a position about to name a building room the body is nowhere near went out
     // with the land cell instead: drop the room (the per-frame scan finds the real one) and report it once per
     // cell (ErrorReporter dedupes repeats into a count and caps the page's reports), so prod shows a recurrence.
-    movementSync.onSurfaceCellCorrected = (stale, sent) => {
+    // BUG.surface-cell-guard-far-rooms — judged against the room's own bounds (a walk-in complex's rooms can lie
+    // a block or more outside their landblock: 0x76E901A6 sits in 0x76EA), its block frame only when unregistered.
+    movementSync.surfaceCellBounds = (cellId) => outdoorCollision.envCellBounds(cellId);
+    movementSync.onSurfaceCellCorrected = (stale, sent, outsideBy) => {
       if (currentSurfaceCellId === stale) {
         currentSurfaceCellId = 0;
         surfaceCellZeroFrames = 0;
         outdoorCollision.setBodyCell(0);
       }
       const hex = (n: number) => (n >>> 0).toString(16).padStart(8, '0');
-      console.warn(`[AC] stale surface cell 0x${hex(stale)} in an outgoing position; sent land cell 0x${hex(sent)}`);
-      errorReporter?.report('error', `stale surface cell ${hex(stale)} in an outgoing position (sent ${hex(sent >>> 16 << 16)})`);
+      // The distance in tens of metres keeps ErrorReporter's per-message dedupe working.
+      const out = Math.round(outsideBy / 10) * 10;
+      const how = outdoorCollision.envCellBounds(stale) ? 'room' : 'block';
+      console.warn(`[AC] stale surface cell 0x${hex(stale)} in an outgoing position (${outsideBy.toFixed(1)} m outside its ${how}); sent land cell 0x${hex(sent)}`);
+      errorReporter?.report('error', `stale surface cell ${hex(stale)} in an outgoing position (sent ${hex(sent >>> 16 << 16)}, ~${out} m outside its ${how})`);
     };
 
     // STATS.enchantments-never-populated / STATS.burden-capacity-augs-buffs —
@@ -15346,7 +15356,7 @@ async function main() {
     gameUI.callbacks.onExitGame = () => {
       if (gameStarted) {
         exitToLauncherAfterLogOff = true;
-        sessionLifecycle.noteLoggedOut();
+        sessionLifecycle.noteLogoutRequested();
         releaseGroundObject(); // CleanUpGameUI → SetGroundObject(0, true)
         logOffCharacter(gameUI, aceConnection); // SaveToServer, then the logoff
         return;
@@ -15405,7 +15415,7 @@ async function main() {
     // player killer) later the world fades into portal space.
     const requestLogOffDeps = (): RequestLogOffDeps => ({
       prepare: () => {
-        sessionLifecycle.noteLoggedOut();
+        sessionLifecycle.noteLogoutRequested();
         releaseGroundObject(); // CleanUpGameUI → SetGroundObject(0, true)
       },
       chatLine: () => raiseClientNotice(gameUI, CN.loggingOff, { color: chatColorFor(ChatMessageType.Broadcast) }),
@@ -19348,6 +19358,9 @@ async function main() {
       // deliberate logout: keep the last-entered character so
       // the resume (scheduleResume) re-enters it.
       const wasInWorld = sessionLifecycle.inWorld;
+      // OBS.drop-during-logout — a logout was asked for and CharacterLogOff had not come back: this
+      // end goes to the Disconnected screen by design (no resume after a logout); its reports say so.
+      const loggingOutAtDrop = sessionLifecycle.logoutPending;
       // A session ended under the player: its socket had opened and we did not close it (SessionLiveness.ts).
       const unexpected = sessionDropped(event) || (pageHideDrop && event.everOpened === true);
       // UX.chargen-resume / UX.charselect-resume — a drop in chargen keeps the draft, one at character
@@ -19373,7 +19386,7 @@ async function main() {
       if (event.endCause === 'server_silent' || event.endCause === 'client_suspended' || event.endCause === 'socket_closed') {
         console.warn(`[AC:NET] Session ended (${event.endCause}${event.closeCode ? ` ${event.closeCode}` : ''}) — connection diagnostics: ${JSON.stringify(dropNet)}`);
       }
-      worldReporter?.left('disconnected', { endCause: event.endCause, closeCode: event.closeCode, net: dropNet });
+      worldReporter?.left('disconnected', { endCause: event.endCause, closeCode: event.closeCode, net: dropNet, loggingOut: loggingOutAtDrop });
       sessionLifecycle.noteDisconnected();
       // A teardown that throws must not swallow the drop (the listener loop only logs it): the
       // resume or the Disconnected screen below still runs.
@@ -19395,7 +19408,7 @@ async function main() {
       // chat line was a client diagnostic retail never printed.
       if (unexpected) {
         // Before the world (a resume attempt's session counts: its world_left already went out).
-        if (!wasInWorld) preworldReporter?.dropped(event.closeCode ?? null, event.endCause ?? null, dropNet);
+        if (!wasInWorld) preworldReporter?.dropped(event.closeCode ?? null, event.endCause ?? null, dropNet, loggingOutAtDrop);
         // In the world (or mid-resume): reconnect and re-enter on our own first.
         if (droppedInWorld && scheduleResume({ silentRelogin: silentReloginDrop(event.endCause, activeEra), afterSleep: sleepDrop(event.endCause) })) {
           if (sessionLifecycle.resumingWorld) { worldResumePending = true; drainHandover.onSessionDropped(); }
@@ -21917,6 +21930,9 @@ async function main() {
       // the player's own (DungeonCollision.setBodyCell).
       outdoorCollision.setBodyCell(playerInDungeon ? 0 : currentSurfaceCellId);
       dungeonCollision?.setBodyCell(playerInDungeon ? dungeonLandblockId : 0);
+      // BUG.surface-cell-guard-far-rooms — the block whose room the player is in stays loaded and shown, however
+      // far outside that block the room lies (0x200F's rooms reach 5 blocks south of it).
+      landblockObjects.holdPlayerCellBlock(!playerInDungeon && currentSurfaceCellId !== 0 ? currentSurfaceCellId >>> 16 : -1);
       // DECOMP.interior-objects-culled — an env-cell object draws with its
       // cell (PView::DrawCells), so it follows the cell passes just run.
       if (serverObjectManager) {

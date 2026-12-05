@@ -15,6 +15,8 @@ COPY packages ./packages
 COPY services ./services
 # vite.config.ts imports its dev-server DAT HEAD plugin; the config must resolve to build.
 COPY tools/lib/vite-head-from-stat.ts ./tools/lib/vite-head-from-stat.ts
+# ...and its dev-server no-reload options (tools/lib/vite-no-reload.ts, 9c7e732).
+COPY tools/lib/vite-no-reload.ts ./tools/lib/vite-no-reload.ts
 # --ignore-scripts: the web build needs no native modules (better-sqlite3 is
 # for tools/tests only).
 RUN npm ci --ignore-scripts --no-audit --no-fund

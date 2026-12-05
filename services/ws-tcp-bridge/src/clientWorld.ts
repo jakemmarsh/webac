@@ -53,6 +53,8 @@ export interface ClientWorldLeftEvent extends WorldIds {
   /** Exit 'disconnected': what ended the session, and the browser socket's close code. */
   endCause?: typeof WORLD_END_CAUSES[number] | null;
   closeCode?: number | null;
+  /** OBS.drop-during-logout — the session ended while the player's logout was pending (present only when true). */
+  loggingOut?: true;
   /** How long the page had been hidden at the end (null = visible), and its page-lifecycle freezes. */
   hiddenMs?: number | null;
   freezes?: number | null;
@@ -108,6 +110,8 @@ export interface ClientFirstMinuteEvent extends WorldIds {
   errors: number | null;
   endCause?: typeof WORLD_END_CAUSES[number] | null;
   closeCode?: number | null;
+  /** OBS.drop-during-logout — the session ended while the player's logout was pending (present only when true). */
+  loggingOut?: true;
   /** OBS.dm-stall-diagnostics — the connection's state when a silent / closed session ended (netDiag.ts). */
   net?: NetDiag;
   /** PERF.slow-first-minute-diagnostics (renderer WorldReporter): why a first minute was slow. */
@@ -838,10 +842,12 @@ function closeCode(v: unknown): number | null {
   return n !== null && n >= 1000 ? n : null;
 }
 /** The drop fields, present only when the page sent them (older pages do not). */
-function dropFields(b: Record<string, unknown>): { endCause?: typeof WORLD_END_CAUSES[number] | null; closeCode?: number | null; net?: NetDiag } {
+function dropFields(b: Record<string, unknown>): { endCause?: typeof WORLD_END_CAUSES[number] | null; closeCode?: number | null; loggingOut?: true; net?: NetDiag } {
   return {
     ...('endCause' in b ? { endCause: pick(b.endCause, WORLD_END_CAUSES) } : {}),
     ...('closeCode' in b ? { closeCode: closeCode(b.closeCode) } : {}),
+    // OBS.drop-during-logout — exactly true or absent (tools/monitor/resume-check.py reads loggingOut=true).
+    ...(b.loggingOut === true ? { loggingOut: true as const } : {}),
     ...netDiagField(b.net),
   };
 }

@@ -234,19 +234,44 @@ export function shouldSendPositionEvent(
 }
 
 /**
- * BUG.stale-surface-cell-sent — how far outside its own landblock a surface building's interior cell may put
- * the player's origin in an outgoing position. Every SeenOutside EnvCell of the end-of-retail cell.dat has its
- * origin within x −38..226, y −30..245 of its block (the starter cottages: y −28.5), so a room plus this
- * margin covers them all; a frame past it names a cell the body is not in (Coldeve 2026-11-06: cell
- * 0xA9B40162 at local y −156, the player 200 m away in 0xA9B3).
+ * BUG.stale-surface-cell-sent — how far a body may be from a surface interior cell and still name it in an
+ * outgoing position: the backstop behind DungeonCollision's strayScope, which keeps a cell only within
+ * STRAY_CELL_REACH of it. Past it the position names a cell the body is not in (Coldeve 2026-11-06: cell
+ * 0xA9B40162 at local y −156, the player 200 m away in 0xA9B3), and the land cell goes out instead.
+ *
+ * BUG.surface-cell-guard-far-rooms — measured from the cell's own bounds (MovementSync.surfaceCellBounds), not
+ * from its landblock: the walk-in complexes entered through a building's door have rooms far outside their
+ * block (end of retail: 3,975 walkable cells in 11 blocks lie more than 96 m outside it, 0x200F's to y −927,
+ * 0x76E901A6 at y 290; Dark Majesty 1.1: 790 in 0x1A8E / 0xF784). Measured from the block, the guard told ACE
+ * a player walking in 0x76E9's rooms (prod 2026-12-04) stood on 0x76EA's land cell above them. The block frame
+ * (surfaceCellFrameSane) is only the fallback for a cell whose bounds are unknown.
  */
 export const SURFACE_CELL_FRAME_SLACK = 96;
 
-/** A surface interior cell's frame (origin relative to the cell's landblock) a body could be in. */
+/** A surface interior cell's frame (origin relative to the cell's landblock) a body could be in, the cell's bounds unknown. */
 export function surfaceCellFrameSane(localX: number, localY: number): boolean {
   const lo = -SURFACE_CELL_FRAME_SLACK;
   const hi = 192 + SURFACE_CELL_FRAME_SLACK;
   return localX >= lo && localX < hi && localY >= lo && localY < hi;
+}
+
+/** A surface interior cell's bounds (AC landblock-global x / y; DungeonCollision.envCellBounds). */
+export interface SurfaceCellBounds { minX: number; maxX: number; minY: number; maxY: number }
+
+/**
+ * How far (m, horizontally) the body at AC landblock-global (worldX, worldY) is outside surface interior cell
+ * `cellId`: past its bounds when they are known; else past its block's frame plus the slack, the slack added
+ * back. Either way a value over SURFACE_CELL_FRAME_SLACK means the body is not in it.
+ */
+export function surfaceCellDistance(cellId: number, worldX: number, worldY: number, bounds: SurfaceCellBounds | undefined): number {
+  if (bounds) {
+    const dx = Math.max(bounds.minX - worldX, worldX - bounds.maxX, 0);
+    const dy = Math.max(bounds.minY - worldY, worldY - bounds.maxY, 0);
+    return Math.hypot(dx, dy);
+  }
+  const lx = worldX - ((cellId >>> 24) & 0xFF) * 192;
+  const ly = worldY - ((cellId >>> 16) & 0xFF) * 192;
+  return surfaceCellFrameSane(lx, ly) ? 0 : Math.max(-lx, lx - 192, -ly, ly - 192);
 }
 
 /** BUG.movetostate-burst-abuse-close telemetry: the MovementState fields compared between consecutive sends. */
@@ -270,11 +295,19 @@ export interface MoveLimiterSnapshot {
 export class MovementSync {
   /**
    * BUG.stale-surface-cell-sent — outgoing positions whose surface interior cell could not hold the body
-   * (surfaceCellFrameSane) and went out with the land cell instead, this session.
+   * (surfaceCellDistance) and went out with the land cell instead, this session.
    */
   surfaceCellCorrections = 0;
-  /** Called with the rejected cell and the land cell sent in its place (main.ts drops the cell, reports it). */
-  onSurfaceCellCorrected: ((staleCell: number, sentCell: number) => void) | null = null;
+  /**
+   * Called with the rejected cell, the land cell sent in its place and how far (m) the body was outside the
+   * cell (surfaceCellDistance); main.ts drops the cell and reports it.
+   */
+  onSurfaceCellCorrected: ((staleCell: number, sentCell: number, outsideBy: number) => void) | null = null;
+  /**
+   * BUG.surface-cell-guard-far-rooms — a registered surface interior cell's bounds (main.ts:
+   * outdoorCollision.envCellBounds); absent or undefined = unknown, and the cell's block frame decides.
+   */
+  surfaceCellBounds: ((cellId: number) => SurfaceCellBounds | undefined) | null = null;
   private lastStaleSurfaceCell = 0;
 
   /**
@@ -827,25 +860,28 @@ export class MovementSync {
    * added by sendMoveToState only (AutonomousPositionPack has no such bit).
    */
   private buildPosition(pos: PlayerPosition): MovementPositionFields {
-    const { landblockId, localX, localY, staleSurfaceCell } = this.frameOf(pos);
+    const { landblockId, localX, localY, staleSurfaceCell, outsideBy } = this.frameOf(pos);
     // Counted once per run of frames naming it (a frame builds its position more than once).
     if (staleSurfaceCell !== 0 && staleSurfaceCell !== this.lastStaleSurfaceCell) {
       this.surfaceCellCorrections++;
-      this.onSurfaceCellCorrected?.(staleSurfaceCell, landblockId);
+      this.onSurfaceCellCorrected?.(staleSurfaceCell, landblockId, outsideBy);
     }
     this.lastStaleSurfaceCell = staleSurfaceCell;
     return this.positionFields(pos, landblockId, localX, localY);
   }
 
   /** The cell and landblock-local origin a position names (no side effects). */
-  private frameOf(pos: PlayerPosition): { landblockId: number; localX: number; localY: number; staleSurfaceCell: number } {
+  private frameOf(pos: PlayerPosition): { landblockId: number; localX: number; localY: number; staleSurfaceCell: number; outsideBy: number } {
     let landblockId: number;
     let localX: number;
     let localY: number;
     let surfaceCell = MovementSync.reportSurfaceInteriorCells ? (pos.surfaceCell ?? 0) >>> 0 : 0;
     let staleSurfaceCell = 0;
-    if (!pos.inDungeon && (surfaceCell & 0xFFFF) >= 0x100
-      && !surfaceCellFrameSane(pos.worldX - ((surfaceCell >>> 24) & 0xFF) * 192, pos.worldZ - ((surfaceCell >>> 16) & 0xFF) * 192)) {
+    let outsideBy = 0;
+    if (!pos.inDungeon && (surfaceCell & 0xFFFF) >= 0x100) {
+      outsideBy = surfaceCellDistance(surfaceCell, pos.worldX, pos.worldZ, this.surfaceCellBounds?.(surfaceCell));
+    }
+    if (outsideBy > SURFACE_CELL_FRAME_SLACK) {
       // BUG.stale-surface-cell-sent — never tell the server we are in a room we are nowhere near: the land
       // cell under the body goes out instead (a dungeon's frame is its own: never checked here).
       staleSurfaceCell = surfaceCell;
@@ -877,7 +913,7 @@ export class MovementSync {
       const cellId = cellX * 8 + cellY + 1; // 1-based, row-major
       landblockId = ((lbX << 24) | (lbY << 16) | (cellId & 0xFFFF)) >>> 0;
     }
-    return { landblockId, localX, localY, staleSurfaceCell };
+    return { landblockId, localX, localY, staleSurfaceCell, outsideBy };
   }
 
   private positionFields(pos: PlayerPosition, landblockId: number, localX: number, localY: number): MovementPositionFields {
