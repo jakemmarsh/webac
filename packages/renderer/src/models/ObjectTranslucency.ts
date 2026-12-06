@@ -144,7 +144,16 @@ export function setPartTranslucency(part: THREE.Object3D, value: number): void {
     // CPhysicsPart::SetTranslucency @ 0050e670: draw_state |= 1 — the PART is
     // not drawn; its material is untouched (and may be shared).
     part.userData[PART_HIDDEN_KEY] = true;
-    for (const mesh of meshes) { mesh.visible = false; mesh.userData[PART_UNDRAWN_KEY] = true; }
+    // Only meshes this call hides are marked, so un-hiding gives back exactly
+    // what was drawn. A mesh already hidden by someone else stays hidden: the
+    // base meshes DegradeLod swapped out for a part's degrades[0] GfxObj (a
+    // player's body parts at login, Hidden then UnHide) used to come back on
+    // top of the detailed level, drawing the boxy low-poly body over it.
+    for (const mesh of meshes) {
+      if (!mesh.visible) continue;
+      mesh.visible = false;
+      mesh.userData[PART_UNDRAWN_KEY] = true;
+    }
     return;
   }
   delete part.userData[PART_HIDDEN_KEY];
