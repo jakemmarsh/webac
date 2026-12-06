@@ -35,10 +35,21 @@
  * it waited. A wait dropped by a cancel / newer schedule reports no end; an
  * attempt due while online, or with no grace left, never reports.
  *
+ * BUG.sleep-close-then-freeze-resume — the machine can also go to sleep
+ * AFTER the drop, while the attempt waits (production 2026-12-06: a socket
+ * close handled at once, then Modern Standby). Each of this runner's waits
+ * knows when it was due; one that ran more than THREAD_STALL_MIN_MS past it
+ * (its timer, or the 'online' event after the grace was due) means the page's
+ * thread stopped, so the resume becomes a sleep resume
+ * (SessionLifecycle.noteThreadStopped) and the attempt waits while the tab is
+ * hidden, reported as `onHold('stopped', how late)`. A visible tab is never
+ * held, and a hidden one only until it is shown.
+ *
  * Part of the named automatic-reconnect browser-UX exception (CLAUDE.md).
  */
 import type { SessionLifecycle } from './SessionLifecycle.js';
 import { RESUME_ONLINE_SETTLE_MS } from './RetryPolicy.js';
+import { stoppedAfterDrop } from './UnexpectedDrop.js';
 
 /** The page's view of the network: navigator.onLine and the window's 'online' event. */
 export interface OnlineSource {
@@ -109,10 +120,14 @@ export function documentVisibilitySource(d: {
 }
 
 /** What a held resume attempt reports (PreworldReporter 'resume_held' token). */
-export type ResumeHoldPhase = 'held' | 'released' | 'offline' | 'back_online' | 'offline_grace';
+export type ResumeHoldPhase = 'held' | 'released' | 'offline' | 'back_online' | 'offline_grace' | 'stopped';
 
 export interface ResumeRunnerOptions {
-  lifecycle: Pick<SessionLifecycle, 'resumingAfterDrop' | 'unreachableGraceLeftMs' | 'noteNetworkOut'> & { readonly holdWhileHidden?: boolean };
+  lifecycle: Pick<SessionLifecycle, 'resumingAfterDrop' | 'unreachableGraceLeftMs' | 'noteNetworkOut'> & {
+    readonly holdWhileHidden?: boolean;
+    /** BUG.sleep-close-then-freeze-resume — the page's thread stopped while the resume waited. */
+    noteThreadStopped?(): void;
+  };
   /** Open the attempt's connection (NetConnection.connect with the session's credentials). */
   connect(): void;
   online: OnlineSource;
@@ -121,7 +136,8 @@ export interface ResumeRunnerOptions {
   /**
    * A held attempt. The hidden-tab hold: 'held' when the wait begins, 'released' (with how long) when
    * the page shows. OBS.resume-offline-wait, the offline wait: 'offline' when it begins, then
-   * 'back_online' or 'offline_grace' (with how long).
+   * 'back_online' or 'offline_grace' (with how long). BUG.sleep-close-then-freeze-resume: 'stopped'
+   * (with how late the wait ran) when the page's thread stopped while it waited.
    */
   onHold?(phase: ResumeHoldPhase, heldMs: number): void;
   log?(text: string): void;
@@ -136,6 +152,8 @@ export class ResumeRunner {
   private generation = 0;
   private waiting = false;
   private heldSince: number | null = null;
+  /** When the armed timer was due (BUG.sleep-close-then-freeze-resume), null when none is armed. */
+  private timerDueAt: number | null = null;
 
   constructor(private readonly o: ResumeRunnerOptions) {}
 
@@ -156,19 +174,73 @@ export class ResumeRunner {
     this.arm(delayMs, () => this.due(gen));
   }
 
+  /**
+   * BUG.sleep-close-then-freeze-resume (sweep) — a quiet login retry inside a
+   * resume attempt (main.ts: ProvenLoginRetry's "Client logon failed" retries,
+   * the as-typed case retry) ran `lateMs` past its time. Past
+   * THREAD_STALL_MIN_MS the machine slept while it waited: the resume becomes a
+   * sleep resume and, while the tab is hidden, the retry is taken over as this
+   * runner's attempt, held until the tab is shown (it then connects with the
+   * session's credentials, as every attempt does). True when taken over: the
+   * caller does not connect. False otherwise (no resume, in time, visible): the
+   * caller retries as before.
+   */
+  retryRanLate(lateMs: number): boolean {
+    if (!this.o.lifecycle.resumingAfterDrop || !stoppedAfterDrop(lateMs)) return false;
+    const wasSleep = this.sleepResume();
+    this.o.lifecycle.noteThreadStopped?.();
+    if (!this.sleepResume() || this.o.visibility?.isHidden() !== true) return false;
+    if (!wasSleep) {
+      this.o.log?.(`[AC] ACE: this page stopped for ${Math.round(lateMs / 1000)} s before a login retry (the machine slept) — it waits while the tab is hidden`);
+      this.o.onHold?.('stopped', lateMs);
+    }
+    this.schedule(0);
+    return true;
+  }
+
   /** Drop the pending attempt (and any wait for the network). */
   cancel(): void {
     this.generation++;
     this.waiting = false;
     this.heldSince = null;
-    if (this.timer !== null) (this.o.clearTimer ?? ((t) => clearTimeout(t as ReturnType<typeof setTimeout>)))(this.timer);
-    this.timer = null;
+    this.clearArmed();
     this.unsubscribe?.();
     this.unsubscribe = null;
   }
 
   private arm(ms: number, fn: () => void): void {
-    this.timer = (this.o.setTimer ?? ((f, t) => setTimeout(f, t)))(() => { this.timer = null; fn(); }, ms);
+    this.timerDueAt = this.now() + ms;
+    this.timer = (this.o.setTimer ?? ((f, t) => setTimeout(f, t)))(() => {
+      this.timer = null;
+      this.noteIfStopped();
+      this.timerDueAt = null;
+      fn();
+    }, ms);
+  }
+
+  private sleepResume(): boolean {
+    return this.o.lifecycle.holdWhileHidden === true;
+  }
+
+  private clearArmed(): void {
+    if (this.timer !== null) (this.o.clearTimer ?? ((t) => clearTimeout(t as ReturnType<typeof setTimeout>)))(this.timer);
+    this.timer = null;
+    this.timerDueAt = null;
+  }
+
+  /**
+   * BUG.sleep-close-then-freeze-resume — the armed timer is more than THREAD_STALL_MIN_MS overdue:
+   * the page's thread stopped (the machine slept) while the resume waited. From here the resume
+   * waits while the tab is hidden (SessionLifecycle.holdWhileHidden).
+   */
+  private noteIfStopped(): void {
+    if (this.timerDueAt === null) return;
+    const lateMs = this.now() - this.timerDueAt;
+    if (!stoppedAfterDrop(lateMs) || !this.o.lifecycle.resumingAfterDrop || this.sleepResume()) return;
+    this.o.lifecycle.noteThreadStopped?.();
+    if (!this.sleepResume()) return; // a lifecycle without noteThreadStopped
+    this.o.log?.(`[AC] ACE: this page stopped for ${Math.round(lateMs / 1000)} s while the resume waited (the machine slept) — it waits while the tab is hidden`);
+    this.o.onHold?.('stopped', lateMs);
   }
 
   private now(): number {
@@ -192,8 +264,9 @@ export class ResumeRunner {
       settled = true;
       this.unsubscribe?.();
       this.unsubscribe = null;
-      if (this.timer !== null) (this.o.clearTimer ?? ((t) => clearTimeout(t as ReturnType<typeof setTimeout>)))(this.timer);
-      this.timer = null;
+      // The 'online' event of a machine that slept through the grace: the grace timer is overdue.
+      if (why === 'online') this.noteIfStopped();
+      this.clearArmed();
       this.o.onHold?.(why === 'grace' ? 'offline_grace' : 'back_online', Math.max(0, this.now() - since));
       if (why === 'grace') { this.waiting = false; this.fire(gen); return; }
       this.o.log?.('[AC] ACE: back online — resuming');
@@ -223,6 +296,9 @@ export class ResumeRunner {
 
   private fire(gen: number): void {
     if (gen !== this.generation || !this.o.lifecycle.resumingAfterDrop) return;
+    // BUG.sleep-close-then-freeze-resume — the network wait's own timers found the page stopped:
+    // the attempt now waits while the tab is hidden (then due() runs the network check again).
+    if (this.o.lifecycle.holdWhileHidden === true && this.o.visibility?.isHidden() === true) { this.waiting = false; this.holdUntilVisible(gen); return; }
     this.o.connect();
   }
 }

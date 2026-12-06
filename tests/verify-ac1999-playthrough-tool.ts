@@ -5,7 +5,7 @@ import {
   freshState, killStep, logoutAndBackStep, mergeCreatureFacts, nearestTown, ok, panelStep, parseCreatureDanger, parsePlaythroughArgs,
   parseVendorListing, pickPrey, playthroughSteps, playthroughUrl, preyVerdict, renderReport, runPlaythrough,
   selectSteps, skip, statusLabel, vendorBuyStep,
-  type VendorStockRow, type Place, type MagicFacts, type SkillRow, adminPrepStep, armForKill, castAtSelfStep, castVerdict, magicModeStep, pickCastable, schoolTrained, schoolsToTrain, selfEnchantment, atCreatureSpell, ADMIN_PREP_COMMANDS, acceptedGift, castAtCreatureStep, parseGiveTable, refusedSaleEcho, cellTarget, nearestVendorSpot, sameFloorOnly, vendorSpotsIn, vendorWeenies, giveCandidates, giveStep, planSupplies, preyReachable, saleEcho, vendorSellStep, vendorSuppliesStep, ACE_ADMIN_PREP_COMMANDS, adminPrepCommands, sellableTo, purchaseLanded, refusesMagic, giveTablesFrom, plainCaster, pickCaster,
+  type VendorStockRow, type Place, type MagicFacts, type SkillRow, adminPrepStep, armForKill, castAtSelfStep, castVerdict, magicModeStep, pickCastable, schoolTrained, schoolsToTrain, selfEnchantment, atCreatureSpell, ADMIN_PREP_COMMANDS, acceptedGift, castAtCreatureStep, parseGiveTable, refusedSaleEcho, cellTarget, nearestVendorSpot, sameFloorOnly, vendorSpotsIn, vendorWeenies, giveCandidates, giveStep, giveDefended, planSupplies, preyReachable, saleEcho, vendorSellStep, vendorSuppliesStep, ACE_ADMIN_PREP_COMMANDS, adminPrepCommands, sellableTo, purchaseLanded, refusesMagic, giveTablesFrom, plainCaster, pickCaster, lootRestStep, lootRestVerdict, lootSaidEmpty, lootWalkAwayStep,
 } from '../tools/lib/playthrough.ts';
 import type { AgentItem, AgentSpell } from '../packages/renderer/src/agent/types.ts';
 import type { AgentObject } from '../packages/renderer/src/agent/types.ts';
@@ -1279,5 +1279,118 @@ describe('a plain caster for the magic steps (no Arcane Lore activation requirem
     expect(d.chats).toEqual(['@ci 2472']);
     expect(r.status).toBe('ok');
     expect(r.detail).toContain('@ci 2472: Wand #80001234 in the pack');
+  });
+});
+
+// Live gate 2026-12-05: kill → corpse-open → loot-walk-away answered "Corpse of Brown Rabbit is empty" → loot-rest FAIL
+// "#80000ce4 never opened" 22 s later. ACE rots an empty corpse after 15 s (Corpse.EmptyDecayTime).
+describe('loot-rest after a corpse already seen empty', () => {
+  const CORPSE = 0x80000ce4;
+  const NEVER_OPENED = { ok: false, message: 'Corpse of Brown Rabbit never opened (too far, someone else\'s corpse, or locked)' };
+  const lootDriver = (answers: Array<{ ok: boolean; message: string }>) => new FakeDriver({
+    loot: () => answers.shift(),
+    self: () => ({ heading: 0 }),
+    walkTo: () => ({ ok: true, message: 'arrived' }),
+    observe: () => ({ nearby: [], windows: [] }),
+    close: () => undefined,
+  });
+  const killed = (ctx: StepContext) => { ctx.state.kill = { name: 'Brown Rabbit', guid: 0x80000c00, corpse: CORPSE }; return ctx; };
+
+  it('lootSaidEmpty reads the agent loot\'s empty answers only', () => {
+    expect(lootSaidEmpty({ ok: true, message: 'Corpse of Brown Rabbit is empty' })).toBe(true);
+    expect(lootSaidEmpty({ ok: true, message: 'Corpse of Brown Rabbit: nothing left on it (you took 2 items 5 s ago)' })).toBe(true);
+    expect(lootSaidEmpty({ ok: true, message: 'took Pyreal ×3 from Corpse of Brown Rabbit' })).toBe(false);
+    expect(lootSaidEmpty(NEVER_OPENED)).toBe(false);
+    expect(lootSaidEmpty(null)).toBe(false);
+  });
+
+  it('lootRestVerdict: an empty corpse that never opened is skipped with the reason; one never seen empty still fails', () => {
+    const skipped = lootRestVerdict(NEVER_OPENED, 'Corpse of Brown Rabbit is empty');
+    expect(skipped.status).toBe('skipped');
+    expect(skipped.detail).toContain('the corpse was already empty: "Corpse of Brown Rabbit is empty"');
+    expect(skipped.detail).toContain('15 s');
+    expect(lootRestVerdict(NEVER_OPENED, undefined).status).toBe('fail');
+    expect(lootRestVerdict({ ok: false, message: 'Corpse of Brown Rabbit won\'t open: You do not yet have the right to loot' }, null).status).toBe('fail');
+    expect(lootRestVerdict({ ok: true, message: 'took Pyreal' }, 'x').status).toBe('ok');
+    expect(lootRestVerdict({ ok: false, message: 'Corpse of Brown Rabbit is not in view' }, undefined).status).toBe('skipped');
+  });
+
+  it('the steps together: loot-walk-away notes the empty answer, and loot-rest then skips instead of failing', async () => {
+    const d = lootDriver([{ ok: true, message: 'Corpse of Brown Rabbit is empty' }, NEVER_OPENED]);
+    const ctx = killed(ctxOf(d, 'eor'));
+    expect((await lootWalkAwayStep.run(ctx)).status).toBe('ok');
+    expect(ctx.state.kill?.emptySeen).toBe('Corpse of Brown Rabbit is empty');
+    const r = await lootRestStep.run(ctx);
+    expect(r.status).toBe('skipped');
+    expect(r.detail).toContain('already empty');
+  });
+
+  it('a corpse that held items and won\'t open on the way back still fails', async () => {
+    const d = lootDriver([{ ok: false, message: 'looting Corpse of Brown Rabbit: walked away mid-loot (took 0 of 2 items)' }, NEVER_OPENED]);
+    const ctx = killed(ctxOf(d, 'eor'));
+    await lootWalkAwayStep.run(ctx);
+    expect(ctx.state.kill?.emptySeen).toBeUndefined();
+    expect((await lootRestStep.run(ctx)).status).toBe('fail');
+  });
+});
+
+describe('playthrough: a give stopped by an attack on the way (Dark Majesty live gate, 2026-12-06)', () => {
+  // The Sentry 44 m off, a Chick on the way: the give answered "couldn't get beside Sentry: stopped 43.7 m short: you're
+  // under attack (Critical hit! Chick cuts your abdomen …)", and the step failed on it.
+  const sentry = { guid: 7, name: 'Sentry', kind: 'npc', dist: 44, bearing: 0, relBearing: 0, dz: 0 };
+  const chick = mon('Chick', 2, { guid: 0x80000c1c, level: 1, attackingYou: 3 });
+  const attackedGive = { ok: false, attacked: true, message: "couldn't get beside Sentry: stopped 43.7 m short: you're under attack (Critical hit! Chick cuts your abdomen for 4 points of slashing damage!)" };
+  const noAnswer = { ok: false, message: 'Sentry did not get your Empty Flask (no answer from the server in 17 s, and it is still in your pack: ac_inventory in a moment shows whether it went)' };
+  const driver = (gives: Array<Record<string, unknown>>, fight: { lost?: boolean } = {}) => {
+    const sent: number[] = [];
+    const attacked: number[] = [];
+    const d = new FakeDriver({
+      observe: (o: { filter: string }) => ({ me: null, nearby: o.filter === 'monster' ? [chick] : o.filter === 'npc' ? [sentry] : [], remembered: [], dialogs: [] }),
+      inventory: () => [{ guid: 3, name: 'Empty Flask', where: 'pack', value: 2, appraised: true }],
+      close: () => ({ ok: true, message: 'closed' }),
+      give: (g: number) => { sent.push(g); return gives.shift() ?? { ok: true, message: 'gave 1 Empty Flask to Sentry' }; },
+      attack: (g: number) => { attacked.push(g); return { ok: true, message: 'attacking Chick' }; },
+      // A fight that never ends: each wait is 4 s of the fight's clock.
+      waitFor: () => { if (fight.lost) { d.t += 4000; return []; } return [{ type: 'target-died', text: 'You killed the Chick!', guid: chick.guid }]; },
+      self: () => ({ dead: false, health: { cur: 50, max: 50 } }),
+    });
+    return { d, sent, attacked };
+  };
+
+  it('the attacker is fought, then the give made again: the step judges the second give', async () => {
+    const { d, sent, attacked } = driver([attackedGive, { ok: false, message: "Sentry did not get your Empty Flask; the server said:\n  Sentry doesn't know what to do with that." }]);
+    const r = await giveStep.run(ctxOf(d, 'classicace-customdm'));
+    expect(attacked).toEqual([chick.guid]);
+    expect(sent).toEqual([3, 3]);
+    expect(r.status).toBe('ok');
+    expect(r.detail).toMatch(/^Sentry turned down Empty Flask .*the first give was stopped by Chick, killed before giving again: couldn't get beside Sentry: stopped 43\.7 m short/s);
+  });
+
+  it('a fight that doesn\'t end the attacker skips the step with the reason; a second stop the same way too', async () => {
+    const lost = driver([attackedGive], { lost: true });
+    const r = await giveStep.run(ctxOf(lost.d, 'classicace-customdm'));
+    expect(r.status).toBe('skipped');
+    expect(r.detail).toMatch(/^a Chick attacked on the way to the recipient \(couldn't get beside Sentry: .*\), and fighting it ended lost: not dead after 60 s$/s);
+    const twice = driver([attackedGive, { ok: false, attacked: true, message: "couldn't reach Sentry: the walk there took longer than 40 s and stopped 30.0 m short: you're under attack (on you: Chick)" }]);
+    const s = await giveStep.run(ctxOf(twice.d, 'classicace-customdm'));
+    expect(s.status).toBe('skipped');
+    expect(s.detail).toMatch(/^attacked on the way to the recipient twice: .*after killing Chick: couldn't reach Sentry: the walk there took longer than 40 s/s);
+  });
+
+  it('a real give failure still fails the step, attack or none', async () => {
+    const plain = driver([noAnswer]);
+    const r = await giveStep.run(ctxOf(plain.d, 'classicace-customdm'));
+    expect(r.status).toBe('fail');
+    expect(plain.attacked).toEqual([]);
+    const after = driver([attackedGive, noAnswer]);
+    const f = await giveStep.run(ctxOf(after.d, 'classicace-customdm'));
+    expect(f.status).toBe('fail');
+    expect(f.detail).toMatch(/no answer from the server in 17 s.*the first give was stopped by Chick/s);
+  });
+
+  it('giveDefended hands an answer no attack stopped straight back', async () => {
+    const { d, attacked } = driver([{ ok: true, message: 'gave 1 Empty Flask to Sentry' }]);
+    expect(await giveDefended(ctxOf(d), 3, 7, null)).toEqual({ r: { ok: true, message: 'gave 1 Empty Flask to Sentry' }, note: '' });
+    expect(attacked).toEqual([]);
   });
 });

@@ -51,7 +51,7 @@ import { PhysicsState as AcePhysicsState, EnvironChangeType, ENVIRON_FOG, ENVIRO
 import type { InventoryItem, MtChatSpeech } from '@ac/shared';
 import { InventoryRequestTracker, InventoryRequest, characterOptionIsSet, ObjectDescriptionFlag, itemTypeLabel, vtVcsCategory } from '@ac/shared';
 import type { AttemptFailedObject } from '@ac/shared';
-import { recordInventoryRequestFromAction, handleAttemptFailed, gateInventoryRequestSend, respondToVendorOpen, type InventoryObjectState } from './inventory/InventoryRequests.js';
+import { recordInventoryRequestFromAction, handleAttemptFailed, attemptFailedAnsweredGuids, gateInventoryRequestSend, respondToVendorOpen, type InventoryObjectState } from './inventory/InventoryRequests.js';
 import { smartBoxPhysicsSteps, inventoryRequestRefusalText } from '@ac/shared';
 import { WaterMap, LandWaterType, canAttackTarget, canUseTarget, canAddToTrade, canOpenTrade, getPlayerFormula, spellComponentsSatisfied, appropriateSpellFormula, SPELL_COMPONENT_DID_MAPPER_ID, resolveAllegiancePatron, DEFAULT_WEAPON_SPEED, resolveCombatManeuverTableDid } from '@ac/shared';
 import { SceneManager } from './scene/SceneManager.js';
@@ -413,7 +413,7 @@ import { routeObjectSubject, buildInventoryEntry, WorldObjectRecords, PendingCon
 import { NonWorldObjectRecords, placeKnownObjectByPosition } from './world/NonWorldObjectRecords.js';
 import { setBounded } from './world/BoundedRecords.js';
 import { placementObjectFromRecords } from './inventory/PlacementObjectOf.js';
-import { packSlotCounts } from './agent/packCounts.js';
+import { packSlotCounts, itemSlotRow } from './agent/packCounts.js';
 import { ItemShortcutRestorer, toolbarObjectMoved as toolbarObjectMovedOnBar, isShortcutEligible, shortcutDropRefusal1999, shortcutDropIntoContainer1999, type ShortcutTarget, type ShortcutItemInfo } from './network/itemShortcutRestore.js';
 import { tradeItemEntryFor } from './ui/tradeItemEntry.js';
 import { decidePositionCorrection, blendStep } from './world/PositionCorrection.js';
@@ -421,7 +421,7 @@ import { SessionLifecycle, characterSlotIndex, isAutoEnterTargetStillValid } fro
 import { LoginRefusalMemory } from './session/LoginRefusalMemory.js';
 import { ProvenLoginRetry, firstTimeLoginRetryAllowed, type LoginCredentials } from './session/ProvenLoginRetry.js';
 import { LoginCaseFallback, LoginCaseMemory, passwordCaseFor } from './session/LoginCredentialCase.js';
-import { PageHideClose, armDropResume, pageHideCloseOpts, handleUnexpectedDrop, resumeAttemptRefusalIsFinal, sessionLiveForSend, silentReloginDrop, sleepDrop } from './session/UnexpectedDrop.js';
+import { PageHideClose, armDropResume, pageHideCloseOpts, handleUnexpectedDrop, resumeAttemptRefusalIsFinal, sessionLiveForSend, silentReloginDrop, sleepDrop, stoppedAfterDrop } from './session/UnexpectedDrop.js';
 import { LinkCheck, deadSessionCause, type LinkDeadCause } from './session/LinkCheck.js';
 import { SessionLiveness, sessionDropped, characterListRole } from './session/SessionLiveness.js';
 import { ChargenDraftStore, decideChargenDraft, CHARGEN_DRAFT_OFFER_TEXT, type ChargenDraftOwner } from './session/ChargenResume.js';
@@ -6668,6 +6668,9 @@ async function main() {
     gameUI.hudState.target = null;
     // GAP.84 — retail OnEndCharacterSession resets targetMode to NONE.
     worldTargetModeController.disarm();
+    // BUG.pending-place-stuck sweep — TARGET_MODE_USE_TARGET (an armed kit / key) is that target mode
+    // too: kept, the first click after a relog was taken as its target, under the targeted-use cursor.
+    pendingUseWithTargetGuid = 0;
     socialRefusalMemo?.clear();
     // GAP.client-busy-cursor-count — OnEndCharacterSession @ 00564ad0: m_cBusy = 0.
     teleportBusy.reset();
@@ -6681,6 +6684,13 @@ async function main() {
     // the next one (the automatic reconnect resumes in this page): drop it, or every inventory verb
     // and use of the resumed session reads "You can only move or use one item at a time".
     inventoryRequests.clear();
+    // BUG.pending-place-stuck — and the UI state that waits on those answers: the item lists'
+    // pending cells and waiting ghosts (the inventory re-parents to the new player and the shown
+    // pack goes back to the main pack, CPlayerSystem::Begin @ 0055d410's mOpenContainerID = 0), the
+    // auto-wield's blocked wield (Begin's blockingID / blockedID = 0) and the optimistic-equip rollbacks.
+    gameUI.endCharacterSessionItemLists();
+    pendingAutoWield = null;
+    pendingEquipmentActions.clear();
     stopPlayerMoveTo('teardown'); // world teardown ends a server MoveTo
     pendingTeleport = false;
     lastTeleportArrivalAt = null;
@@ -9140,11 +9150,15 @@ async function main() {
    * BUG.sleep-darkwake-resume-loop — `afterSleep`: the drop was our own stalled thread
    * ('client_suspended', the machine slept): the resume's attempts wait while the tab is hidden
    * (SessionLifecycle.holdWhileHidden, ResumeRunner).
+   * BUG.sleep-close-then-freeze-resume — `stoppedMs`: how long the page's own thread stopped after
+   * the drop, before it was handled (UnexpectedDrop.stoppedAfterDrop): past THREAD_STALL_MIN_MS the
+   * machine slept after the close, and the resume holds the same way (reported as resume_held 'stopped').
    */
-  const scheduleResume = (opts: { unreachable?: boolean; silentRelogin?: boolean; afterSleep?: boolean } = {}): boolean => {
+  const scheduleResume = (opts: { unreachable?: boolean; silentRelogin?: boolean; afterSleep?: boolean; stoppedMs?: number } = {}): boolean => {
     const wasResuming = sessionLifecycle.resumingAfterDrop;
     const givenBack = sessionLifecycle.resumeAttemptsGivenBack;
-    const delay = sessionLifecycle.nextResumeDelay({ unreachable: opts.unreachable, silentRelogin: opts.silentRelogin, afterSleep: opts.afterSleep });
+    const stoppedAfter = !opts.afterSleep && stoppedAfterDrop(opts.stoppedMs);
+    const delay = sessionLifecycle.nextResumeDelay({ unreachable: opts.unreachable, silentRelogin: opts.silentRelogin, afterSleep: opts.afterSleep || stoppedAfter });
     if (delay === null) {
       resumeRunner.cancel();
       // BUG.resume-outage-fast-fail — a resume whose attempts ran out, and how many it gave back to the outage.
@@ -9164,6 +9178,10 @@ async function main() {
       return false;
     }
     console.log(`[AC] ACE: connection lost — reconnecting in ${delay} ms to resume the same character`);
+    if (stoppedAfter) {
+      console.log(`[AC] ACE: this page stopped for ${Math.round((opts.stoppedMs ?? 0) / 1000)} s after the drop (the machine slept) — the resume waits while the tab is hidden`);
+      preworldReporter?.resumeHeld('stopped', opts.stoppedMs ?? 0);
+    }
     aceConnection.disconnect();
     gameUI.hideDisconnectedScreen();
     gameUI.showConnectingScreen();
@@ -13384,7 +13402,8 @@ async function main() {
           (text) => gameUI.displayErrorText(text),
         ));
         // ServerSaysAttemptFailed @ 0058eae0 opens with the waiting clear on the object it ran on.
-        if (attempt.objectId) gameUI.itemRequestAnswered(attempt.objectId);
+        // BUG.pending-place-stuck — and the message's own object, which a forgotten object never resolves to.
+        for (const g of attemptFailedAnsweredGuids(attempt, data.itemGuid)) gameUI.itemRequestAnswered(g);
         let errText = data.errorType ? weenieErrorText(data.errorType) : null;
         // FAITHFUL.558 — a sink text carrying the `_` item-name placeholder
         // (ACE Player_Inventory.cs:1391 sends AttunedItem for a dropped
@@ -18582,11 +18601,9 @@ async function main() {
         }),
         itemSlots: () => {
           const worn = new Set(playerState.equipment.getAll().map((e) => e.id >>> 0));
-          return playerState.inventory.getAll().map((i) => {
-            const o = serverObjectManager?.getObject(i.id >>> 0);
-            const container = i.containerId === aceCharGuid || i.containerId === 0 ? 0 : sidePackGuids.indexOf(i.containerId);
-            return { guid: i.id >>> 0, name: i.name, packSlot: container < 0 ? -1 : container, stack: i.stackSize || 1, maxStack: o?.maxStackSize ?? 1, wcid: o?.weenieClassId ?? 0, isPack: heldIsContainer(i), equipped: worn.has(i.id >>> 0), burden: i.burden ?? o?.burden };
-          });
+          // The carried item's own record first (a pack item has no world object): itemSlotRow.
+          const ctx = { playerGuid: aceCharGuid ?? 0, sidePackGuids, worn, isPack: (i: InventoryItem) => heldIsContainer(i) };
+          return playerState.inventory.getAll().map((i) => itemSlotRow(i, serverObjectManager?.getObject(i.id >>> 0), ctx));
         },
         // A shift-drag of part of a stack into the main pack (metaItemMove's split), as UB's actiontrysplit.
         splitStack: (guid, amount) => {
@@ -19388,7 +19405,7 @@ async function main() {
      * page closed this session on pagehide and has come back from the back/forward cache, so for
      * the player it dropped (session/UnexpectedDrop.ts PageHideClose).
      */
-    const onSessionEnded = (event: ConnectionEvent, pageHideDrop: boolean): void => {
+    const onSessionEnded = (event: ConnectionEvent, pageHideDrop: boolean, stoppedMs = 0): void => {
       console.log(`[AC] ACE: Disconnected (everOpened=${event.everOpened === true}, deliberate=${event.deliberate === true})`);
       // ASSESS — drop the dead world so a reconnect (or the next
       // CharacterList) starts from a clean enter-world path instead
@@ -19448,7 +19465,7 @@ async function main() {
         // Before the world (a resume attempt's session counts: its world_left already went out).
         if (!wasInWorld) preworldReporter?.dropped(event.closeCode ?? null, event.endCause ?? null, dropNet, loggingOutAtDrop);
         // In the world (or mid-resume): reconnect and re-enter on our own first.
-        if (droppedInWorld && scheduleResume({ silentRelogin: silentReloginDrop(event.endCause, activeEra), afterSleep: sleepDrop(event.endCause) })) {
+        if (droppedInWorld && scheduleResume({ silentRelogin: silentReloginDrop(event.endCause, activeEra), afterSleep: sleepDrop(event.endCause), stoppedMs })) {
           if (sessionLifecycle.resumingWorld) { worldResumePending = true; drainHandover.onSessionDropped(); }
           return;
         }
@@ -20108,7 +20125,13 @@ async function main() {
           // browser closes it first when it is unloading the page, and pagehide follows.
           // BUG.visible-close-1001-read-as-drop — on a visible page only a 1001 ("going away") close
           // waits (Firefox closing the tab); ClientConnection and Connection1999 both put the code on the event.
-          pageHideClose.ended((pageHideDrop) => onSessionEnded(event, pageHideDrop), pageHideCloseOpts(event));
+          // BUG.sleep-close-then-freeze-resume — how long the page's thread stopped after the drop, before it
+          // is handled: the end event's own age on arrival (the worker stamps its snapshot; 0 in-thread),
+          // or how late the hold above ran.
+          {
+            const deliveredLateMs = aceConnection.getDiagnostics().snapAgeMs ?? 0;
+            pageHideClose.ended((pageHideDrop, heldLateMs) => onSessionEnded(event, pageHideDrop, Math.max(deliveredLateMs, heldLateMs)), pageHideCloseOpts(event));
+          }
           break;
 
         case 'loginUnanswered': {
@@ -20276,9 +20299,12 @@ async function main() {
                   : `[AC] ACE: "${netNotice.text}" with the password as typed (remembered from an earlier login) — trying it lowercased`);
                 if (provenLoginRetryTimer !== null) clearTimeout(provenLoginRetryTimer);
                 const typed = { account: aceAccount, password: acePassword, url: connectUrl };
+                const caseRetryDueAt = Date.now() + CASE_VERBATIM_RETRY_DELAY_MS;
                 provenLoginRetryTimer = setTimeout(() => {
                   provenLoginRetryTimer = null;
                   if (launcherActive || gameStarted || aceAccount !== typed.account || acePassword !== typed.password || connectUrl !== typed.url) return;
+                  // BUG.sleep-close-then-freeze-resume — a resume's retry the machine slept through waits for the tab.
+                  if (resumeRunner.retryRanLate(Date.now() - caseRetryDueAt)) return;
                   aceConnection.connect(aceAccount, acePassword);
                 }, CASE_VERBATIM_RETRY_DELAY_MS);
                 return true;
@@ -20295,10 +20321,13 @@ async function main() {
                     const why = verdict.kind === 'proven' ? 'a login this page already got in with' : `a first-time login on ${launcherWorld?.emu ?? 'GDLE'}`;
                     console.log(`[AC] ACE: "${netNotice.text}" for ${why} — retrying in ${verdict.delayMs} ms (attempt ${verdict.attempt})`);
                     if (provenLoginRetryTimer !== null) clearTimeout(provenLoginRetryTimer);
+                    const provenRetryDueAt = Date.now() + verdict.delayMs;
                     provenLoginRetryTimer = setTimeout(() => {
                       provenLoginRetryTimer = null;
                       // Gone to the launcher, another tab, or new credentials meanwhile: nothing to retry.
                       if (launcherActive || gameStarted || aceAccount !== typed.account || acePassword !== typed.password) return;
+                      // BUG.sleep-close-then-freeze-resume — a resume's retry the machine slept through waits for the tab.
+                      if (resumeRunner.retryRanLate(Date.now() - provenRetryDueAt)) return;
                       aceConnection.connect(typed.account, typed.password);
                     }, verdict.delayMs);
                     return;

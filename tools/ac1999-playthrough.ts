@@ -122,6 +122,7 @@ async function main(): Promise<number> {
   const out = args.out ?? join(REPO, 'verification', 'ac1999-playthrough', `${started.toISOString().replace(/[:.]/g, '-').replace(/-\d{3}Z$/, 'Z')}-${args.era.key}`);
   mkdirSync(out, { recursive: true });
   const runLog = join(out, 'run.log');
+  const consoleLog = join(out, 'console.log');
   const log = (m: string): void => { console.log(m); appendFileSync(runLog, `${new Date().toISOString()} ${m}\n`); };
   const url = playthroughUrl(args);
   log(`first-hour play-through: ${args.era.label}; account ${args.account}${args.admin ? ' (--admin prep)' : ''}; report in ${out}`);
@@ -156,6 +157,8 @@ async function main(): Promise<number> {
   page.on('console', (m) => {
     const t = m.text();
     consoleLines.push(t);
+    // The page's whole console beside the report, so a failed step can be traced afterwards (GATE.dm-kill-no-swing).
+    try { appendFileSync(consoleLog, `${new Date().toISOString()} ${t}\n`); } catch { /* best effort */ }
     if (consoleLines.length > 8000) consoleLines.splice(0, consoleLines.length - 6000);
     if (t.startsWith('[AC:Chat] ')) sig.chat.push(t.slice(10));
     else if (t.startsWith('[PT:Spew] ')) sig.spew.push(t.slice(10));
@@ -168,7 +171,7 @@ async function main(): Promise<number> {
     if (r.method() !== 'POST' || !/\/client-preworld/.test(r.url())) return;
     try {
       const b = JSON.parse(r.postData() ?? 'null');
-      for (const ev of Array.isArray(b) ? b : [b]) if (ev?.outcome === 'refusal') sig.refusals.push({ source: ev.source, code: ev.code, text: ev.text ?? null, context: ev.context, sink: ev.sink, ...(ev.first === false ? { rollup: true } : {}) });
+      for (const ev of Array.isArray(b) ? b : [b]) if (ev?.outcome === 'refusal') sig.refusals.push({ source: ev.source, code: ev.code, text: ev.text ?? null, context: ev.context, sink: ev.sink, action: typeof ev.action === 'number' ? ev.action : null, ...(ev.first === false ? { rollup: true } : {}) });
     } catch { /* not ours */ }
   });
 

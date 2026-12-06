@@ -172,6 +172,17 @@ export class SessionLifecycle {
     return this.resuming && this.sleepResume;
   }
 
+  /**
+   * BUG.sleep-close-then-freeze-resume — the page's own thread stopped
+   * (longer than THREAD_STALL_MIN_MS) while the resume under way waited for its
+   * next attempt: the machine slept after the drop, so the resume is a sleep
+   * resume from here on (holdWhileHidden), as if the drop had been
+   * 'client_suspended'. Nothing when no resume is under way.
+   */
+  noteThreadStopped(): void {
+    if (this.resuming) this.sleepResume = true;
+  }
+
   /** BUG.resume-outage-fast-fail — attempts the resume under way gave back while the network was out. */
   get resumeAttemptsGivenBack(): number {
     return this.resuming ? this.givenBack : 0;

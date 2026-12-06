@@ -16608,6 +16608,28 @@ export class GameUI {
     this.endPendingInContainer(guid);
   }
 
+  /**
+   * BUG.pending-place-stuck — the character session ended (logout, character
+   * switch, a drop the automatic reconnect resumes in this page). Retail's
+   * item lists never outlive it: CPlayerSystem::OnEndCharacterSession @ 00562870
+   * runs End + Begin (Begin @ 0055d410 sets mOpenContainerID = 0, the main
+   * pack), and the next world entry re-parents the inventory's lists to the new
+   * player (gmInventoryUI::RecvNotice_SetDisplayInventory @ 004a6750 →
+   * ItemList_Flush @ 004e3d60, which drops m_pendingItem). A request the old
+   * session sent is never answered by the new one, so without this its pending
+   * cell (and its waiting ghost) stayed, and every drop on that pack after
+   * the relog read "Already attempting to place … here" (prod 2026-12-05: two
+   * relogs didn't clear it).
+   */
+  endCharacterSessionItemLists(): void {
+    this.pendingPackItem = null;
+    this.containerPendingItem = null;
+    this.itemWaitingGuids.clear();
+    this.selectedPackSlot = 0;
+    if (this.inventoryVisible && this.inventoryPanel) this.renderInventoryPanel();
+    if (this.containerPanel?.isConnected) this.renderContainerPanel();
+  }
+
   /** ItemList_BeginDrag: the dragged pack / paperdoll object waits from the moment the drag starts. */
   private beginItemListDragWaiting(guid: number): void {
     this.setItemWaiting(guid, true);

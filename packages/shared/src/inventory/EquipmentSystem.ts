@@ -266,6 +266,15 @@ export class OptimisticEquipmentTracker {
     this.pending.delete(itemId);
   }
 
+  /**
+   * BUG.pending-place-stuck sweep — the session ended: the next one never answers
+   * these, and its PlayerDescription rebuilds the equipment, so a stale record
+   * must not roll a later failure on the same item back to the old session's state.
+   */
+  clear(): void {
+    this.pending.clear();
+  }
+
   /** Whether itemId has an outstanding optimistic mutation awaiting confirmation. */
   hasPending(itemId: number): boolean {
     return this.pending.has(itemId);

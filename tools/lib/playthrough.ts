@@ -51,6 +51,11 @@ export interface RefusalSeen {
    * Its occurrences were judged where they happened (their spew and chat lines, and the first post): never a problem.
    */
   rollup?: boolean;
+  /**
+   * The GameActionType the client sent within 3 s before a server refusal (the event's `action`, RefusalReporter
+   * SERVER_REFUSAL_ACTION_MS): what the server answered. Null or absent when nothing was sent then.
+   */
+  action?: number | null;
 }
 
 /** What the page said since the last drain. */
@@ -337,10 +342,19 @@ export function assessHealth(probe: ClientProbe, s: Signals, allow: readonly Reg
   const oneItem = [...new Set([...s.spew, ...s.chat].filter((l) => ONE_ITEM_AT_A_TIME.test(l)))];
   for (const l of oneItem) out.push(`"${l}"`);
   const spew = new Set(s.spew);
+  // A server refusal the step expects (allowRefusal) shown in the spew box clears its own spew line, one line per
+  // refusal posted (its first post: the telemetry's roll-ups are not counted, so a repeat stays a problem).
+  const answered = new Map<string, number>();
+  for (const r of s.refusals) {
+    if (r.source !== 'server' || r.sink !== 'spew' || r.rollup || !r.text || !allowRefusal?.(r)) continue;
+    answered.set(r.text, (answered.get(r.text) ?? 0) + 1);
+  }
   for (const l of s.spew) {
     // Notices are not refusals: the client's own notice list and each use's status line ("Approaching %s",
     // "Using the %s"), both from the client's literal tables (RefusalReporter.isSpewNotice, UseObject.ts).
     if (ONE_ITEM_AT_A_TIME.test(l) || isSpewNotice(l) || allowed(l)) continue;
+    const left = answered.get(l) ?? 0;
+    if (left > 0) { answered.set(l, left - 1); continue; }
     out.push(`unexpected refusal (spew): "${l}"`);
   }
   for (const l of s.chat) {
@@ -399,7 +413,11 @@ export interface RunState {
   vendor: { guid: number; name: string } | null;
   bought: { guid: number; name: string } | null;
   /** `spawned`: the --admin prey (a @createliveops creature), not a natural one. */
-  kill: { name: string; guid: number; corpse: number | null; spawned?: boolean } | null;
+  /**
+   * `emptySeen`: a loot answer that found the corpse empty (loot-walk-away's "Corpse of X is empty"): ACE rots an empty
+   * corpse 15 s on (Corpse.EmptyDecayTime, WorldObject_Decay), so loot-rest may find it gone.
+   */
+  kill: { name: string; guid: number; corpse: number | null; spawned?: boolean; emptySeen?: string } | null;
   caster: { guid: number; name: string } | null;
   /** The caster the kill step took off to fight with a weapon or bare hands (the magic-mode step wields it again). */
   unwielded: { guid: number; name: string } | null;
@@ -1263,7 +1281,30 @@ export const vendorSuppliesStep: Step = {
 /** The agent's "nothing happened" end to an attack (AgentApi: no swings either way for 20 s). */
 export const NO_SWINGS = /no swings either way/i;
 
-export interface FightResult { outcome: 'killed' | 'retreated' | 'dead' | 'lost' | 'refused'; detail: string }
+/** GameActionType CancelAttack (0x01B7): what the agent sends to give up an attack (retail CM_Combat::Event_CancelAttack @ 006a99e0). */
+export const CANCEL_ATTACK_ACTION = 0x01b7;
+
+/**
+ * The server's answer to an attack the agent gave up while the server was still running the player to it. ACE and
+ * ClassicACE answer a CancelAttack during the melee run-up (ChargeTo / MoveToObject) with "Action cancelled!":
+ * HandleActionCancelAttack → PhysicsObj.cancel_moveto → MoveToManager.CancelMoveTo(ActionCancelled) →
+ * Player.OnMoveComplete → SendWeenieError(0x36) (Player_Melee.cs, Player_Move.cs). Retail sends the same CancelAttack
+ * when a player gives up (selection change, a movement key: ClientCombatSystem::RecvNotice_SelectionChanged @ 0056bd80,
+ * AbortAutomaticAttack @ 0056ae90), so a player gets the same line. Only this code, as a WeenieError, answering a
+ * CancelAttack the client had just sent; the kill step allows it only after its own give-up (live gate 99e3fd3b667a,
+ * 20effad2d459, 1a3370d21a8d, 48f899318dbc: every ClassicACE 0x36 in the bridge log carried action 439 = 0x1B7).
+ */
+export const answersCancelAttack = (r: RefusalSeen): boolean =>
+  r.source === 'server' && r.code === 'we:0x0036' && r.context === 'weenie_error' && r.action === CANCEL_ATTACK_ACTION;
+
+export interface FightResult {
+  outcome: 'killed' | 'retreated' | 'dead' | 'lost' | 'refused'; detail: string;
+  /**
+   * The agent gave the attack up (its target-lost: no swings for 20 s, the server won't attack it, no way there). Its
+   * CancelAttack draws "Action cancelled!" from ACE / ClassicACE while the run-up is still going (answersCancelAttack).
+   */
+  gaveUp?: boolean;
+}
 
 /** Fight one creature to its death, backing off below half health. `attackArgs` is the attack's options (a wand casts). */
 export async function fight(ctx: StepContext, target: AgentObject, timeoutMs = 120_000): Promise<FightResult> {
@@ -1283,7 +1324,7 @@ export async function fight(ctx: StepContext, target: AgentObject, timeoutMs = 1
       const w = await driver.call<AgentResult>('walkTo', [awayFrom(target.bearing, 40), { flee: true, stopOnAggro: false }], 60_000).catch((e: Error) => ({ ok: false, message: e.message }));
       return { outcome: 'retreated', detail: `health fell to ${Math.round((100 * me.health.cur) / me.health.max)}%: backed off (${msg(w)})` };
     }
-    if (evs.some((e) => e.type === 'target-lost')) return { outcome: 'lost', detail: evs.find((e) => e.type === 'target-lost')!.text };
+    if (evs.some((e) => e.type === 'target-lost')) return { outcome: 'lost', detail: evs.find((e) => e.type === 'target-lost')!.text, gaveUp: true };
     // An attack that stopped (the server ended the swings) is sent once more, as a player clicks again.
     if (!nudged && driver.now() > end - timeoutMs / 2) {
       nudged = true;
@@ -1483,6 +1524,9 @@ export const killStep: Step = {
     let spawned: string | null = null;
     let spawns = 0;
     const spawnedGuids: number[] = [];
+    // An attack given up for no swings ended with the agent's CancelAttack, which the server answers with "Action
+    // cancelled!" while its run-up to the creature is still going (answersCancelAttack): expected after a give-up only.
+    const gaveUp = (): Partial<StepOutcome> => (noSwing.length || f?.gaveUp ? { allowRefusal: answersCancelAttack } : {});
     for (let attempt = 0; attempt < KILL_TRIES; attempt++) {
       let found = await findPrey(ctx, noSwingGuids);
       if (!found.prey && spawns < PREY_SPAWN_TRIES && preySpawnCommand(ctx.era, ctx.admin)) {
@@ -1494,7 +1538,7 @@ export const killStep: Step = {
       }
       if (!found.prey) {
         if (!noSwing.length) return skip(spawned ? `${found.note}; ${spawned}` : found.note, { allow: [ADMIN_SPAWN_CHATTER] });
-        return fail(`ATTACK NEVER SWUNG at ${noSwing.join('; ')}, and no other creature to try (${found.note})`);
+        return fail(`ATTACK NEVER SWUNG at ${noSwing.join('; ')}, and no other creature to try (${found.note})`, gaveUp());
       }
       prey = found.prey;
       if (!armed) {
@@ -1513,16 +1557,16 @@ export const killStep: Step = {
       break;
     }
     if (!prey || !f) return fail('no creature was fought');
-    if (f.outcome === 'lost' && NO_SWINGS.test(f.detail)) return fail(`ATTACK NEVER SWUNG at ${KILL_TRIES} creatures in turn: ${noSwing.join('; ')}`);
-    if (f.outcome === 'dead') return fail(`died fighting ${prey.name}: ${f.detail}`);
-    if (f.outcome === 'refused') return fail(`the attack on ${prey.name} was refused: ${f.detail}`);
+    if (f.outcome === 'lost' && NO_SWINGS.test(f.detail)) return fail(`ATTACK NEVER SWUNG at ${KILL_TRIES} creatures in turn: ${noSwing.join('; ')}`, gaveUp());
+    if (f.outcome === 'dead') return fail(`died fighting ${prey.name}: ${f.detail}`, gaveUp());
+    if (f.outcome === 'refused') return fail(`the attack on ${prey.name} was refused: ${f.detail}`, gaveUp());
     if (noSwing.length) note += ` (after no swings at ${noSwing.map((x) => x.split(' (')[0]).join(', ')})`;
-    if (f.outcome !== 'killed') return skip(`${prey.name}: ${f.detail}`);
+    if (f.outcome !== 'killed') return skip(`${prey.name}: ${f.detail}`, gaveUp());
     await ctx.driver.sleep(2500);
     const c = await observe(ctx, { filter: 'corpse', radius: 40, max: 10 });
     const corpse = c.nearby.filter((x) => x.kind === 'corpse' && x.name.toLowerCase().includes(prey.name.toLowerCase())).sort((a, b) => a.dist - b.dist)[0];
     ctx.state.kill = { name: prey.name, guid: prey.guid, corpse: corpse?.guid ?? null, ...(spawnedGuids.includes(prey.guid) ? { spawned: true } : {}) };
-    return ok(`killed ${prey.name} (${note}): ${f.detail}${corpse ? `; its corpse is #${corpse.guid.toString(16)}` : '; no corpse seen'}`, { screenshots: await shots(ctx, 'kill'), allow: [ADMIN_SPAWN_CHATTER] });
+    return ok(`killed ${prey.name} (${note}): ${f.detail}${corpse ? `; its corpse is #${corpse.guid.toString(16)}` : '; no corpse seen'}`, { screenshots: await shots(ctx, 'kill'), allow: [ADMIN_SPAWN_CHATTER], ...gaveUp() });
   },
 };
 
@@ -1566,12 +1610,31 @@ export const lootWalkAwayStep: Step = {
     const me = await self(ctx);
     const walk = await driver.call<AgentResult>('walkTo', [awayFrom(me?.heading ?? 0, 15), { stopOnAggro: false }], 60_000);
     const l = await loot;
+    if (ctx.state.kill && lootSaidEmpty(l)) ctx.state.kill.emptySeen = msg(l);
     await driver.sleep(1500);
     const o = await observe(ctx, { max: 0 });
     const still = (o.windows ?? []).filter((w) => w.startsWith('Container'));
     return ok(`loot answered "${msg(l)}"; the walk away answered "${msg(walk)}"${still.length ? '; the container window is still open 15 m away' : '; the container window closed'}`, { screenshots: await shots(ctx, 'loot-walk-away') });
   },
 };
+
+/** A loot answer that found the corpse with nothing on it (AgentApi.loot: "X is empty", "nothing left on it"). */
+export const lootSaidEmpty = (r: Pick<AgentResult, 'ok' | 'message'> | null | undefined): boolean =>
+  !!r?.ok && /\bis empty\b|nothing left on it/i.test(r.message);
+
+/**
+ * loot-rest's verdict on its loot answer. A corpse an earlier loot found EMPTY may be gone by now (ACE rots an empty
+ * corpse 15 s on: Corpse.EmptyDecayTime; live gate 2026-12-05: "Corpse of Brown Rabbit is empty", then loot-rest's
+ * "never opened" 22 s later), so its failure to open is a skip saying so. A corpse that held items and won't open still
+ * fails.
+ */
+export function lootRestVerdict(r: Pick<AgentResult, 'ok' | 'message'>, emptySeen: string | null | undefined): { status: StepStatus; detail: string } {
+  const detail = msg(r as AgentResult);
+  if (r.ok || /nothing|empty|no items/i.test(r.message)) return { status: 'ok', detail };
+  if (/not in view|rotted|no corpse/i.test(r.message)) return { status: 'skipped', detail };
+  if (emptySeen) return { status: 'skipped', detail: `${detail} (the corpse was already empty: "${emptySeen}"; ACE rots an empty corpse after 15 s)` };
+  return { status: 'fail', detail };
+}
 
 export const lootRestStep: Step = {
   id: 'loot-rest', title: 'Go back and loot each item', timeoutMs: 150_000,
@@ -1581,9 +1644,8 @@ export const lootRestStep: Step = {
     const r = await ctx.driver.call<AgentResult>('loot', [g, null], 120_000);
     const screenshots = await shots(ctx, 'loot-rest');
     await ctx.driver.call('close', ['container']).catch(() => undefined);
-    if (r.ok || /nothing|empty|no items/i.test(r.message)) return ok(msg(r), { screenshots });
-    if (/not in view|rotted|no corpse/i.test(r.message)) return skip(msg(r), { screenshots });
-    return fail(msg(r), { screenshots });
+    const v = lootRestVerdict(r, ctx.state.kill?.emptySeen);
+    return v.status === 'ok' ? ok(v.detail, { screenshots }) : v.status === 'skipped' ? skip(v.detail, { screenshots }) : fail(v.detail, { screenshots });
   },
 };
 
@@ -1810,8 +1872,9 @@ export const castAtCreatureStep: Step = {
     if (v.kind === 'refused') return fail(`${what}: ${v.line}`, { screenshots, allow: [CAST_MISSED] });
     // The creature comes at you now: finish it (a wand in hand, the attack casts).
     const f = await fight(ctx, prey);
-    if (f.outcome === 'dead') return fail(`died fighting ${prey.name} after the cast: ${f.detail}`, { screenshots, allow: [CAST_MISSED] });
-    return ok(`${what} (${note}): ${msg(r)}${v.kind === 'missed' ? ` (${v.line})` : ''}; then ${f.outcome}: ${f.detail}`, { screenshots, allow: [CAST_MISSED] });
+    const gaveUp = f.gaveUp ? { allowRefusal: answersCancelAttack } : {};
+    if (f.outcome === 'dead') return fail(`died fighting ${prey.name} after the cast: ${f.detail}`, { screenshots, allow: [CAST_MISSED], ...gaveUp });
+    return ok(`${what} (${note}): ${msg(r)}${v.kind === 'missed' ? ` (${v.line})` : ''}; then ${f.outcome}: ${f.detail}`, { screenshots, allow: [CAST_MISSED], ...gaveUp });
   },
 };
 
@@ -2146,6 +2209,32 @@ export function giveCandidates(inv: AgentItem[]): AgentItem[] {
 const NOT_GIVEABLE = /can't be given|cannot be given/i;
 /** The NPC's own no to a gift (ACE WeenieError TradeAiDoesntWant 0x046A, AC1999 the same text). */
 const NPC_TURNED_DOWN = /doesn't know what to do with that|is not accepting gifts|cowers from you/i;
+/** A give stopped on its way to the recipient by something attacking you (AgentApi walkTo / walkWithin). */
+const GIVE_UNDER_ATTACK = /you're under attack|you're losing health/i;
+
+/**
+ * One give, and when a monster stopped its walk to the recipient (the Dark Majesty run's Chick on the way to a
+ * Sentry 44 m off, 2026-12-06), the monster fought first and the give made once more. `skip` when the fight didn't end
+ * it, or the retry was stopped the same way: the step can't say whether the give works. Any other answer is the give's.
+ */
+export async function giveDefended(ctx: StepContext, item: number, npc: number, amount: number | null): Promise<{ r: AgentResult; note: string; gaveUp?: boolean } | { skip: string; gaveUp?: boolean }> {
+  const give = (): Promise<AgentResult> => ctx.driver.call<AgentResult>('give', [item, npc, amount], 90_000);
+  const first = await give();
+  if (first.ok || !(first.attacked === true || GIVE_UNDER_ATTACK.test(first.message))) return { r: first, note: '' };
+  const on = (await observe(ctx, { filter: 'monster', radius: 40, max: 20 })).nearby
+    .filter((x) => x.kind === 'monster' && (x.attackingYou ?? 0) > 0).sort((a, b) => a.dist - b.dist);
+  const target = on[0] ?? (await observe(ctx, { filter: 'monster', radius: 10, max: 5 })).nearby.filter((x) => x.kind === 'monster').sort((a, b) => a.dist - b.dist)[0];
+  if (!target) {
+    const again = await give();
+    if (!again.ok && (again.attacked === true || GIVE_UNDER_ATTACK.test(again.message))) return { skip: `the give was stopped twice by attacks, and no attacker is in view to fight: ${msg(first)}; then: ${msg(again)}` };
+    return { r: again, note: ` (the first give was stopped by an attack with nobody in view after: ${msg(first)})` };
+  }
+  const f = await fight(ctx, target, 60_000);
+  if (f.outcome !== 'killed') return { skip: `a ${target.name} attacked on the way to the recipient (${msg(first)}), and fighting it ended ${f.outcome}: ${f.detail}`, gaveUp: f.gaveUp };
+  const again = await give();
+  if (!again.ok && (again.attacked === true || GIVE_UNDER_ATTACK.test(again.message))) return { skip: `attacked on the way to the recipient twice: ${msg(first)}; after killing ${target.name}: ${msg(again)}` };
+  return { r: again, note: ` (the first give was stopped by ${target.name}, killed before giving again: ${msg(first)})` };
+}
 
 /**
  * What each NPC takes, from the era's world data: an NPC's Give emotes (weenie_properties_emote category 6, ACE
@@ -2216,7 +2305,8 @@ export function acceptedGift(npcs: AgentObject[], inv: AgentItem[], tables: Give
 }
 
 export const giveStep: Step = {
-  id: 'give-npc', title: 'Give an item to an NPC', timeoutMs: 180_000,
+  // Room for a give (80 s at most), a fight with whatever stopped it (60 s) and the give again.
+  id: 'give-npc', title: 'Give an item to an NPC', timeoutMs: 300_000,
   async run(ctx) {
     const o = await observe(ctx, { filter: 'npc', radius: 80, max: 20 });
     const near = o.nearby.filter((x) => x.kind === 'npc');
@@ -2230,10 +2320,12 @@ export const giveStep: Step = {
     const match = acceptedGift(npcs, inv, ctx.giveTables);
     if (match) {
       // One of a stack (a beggar takes a Pyreal: never the whole purse).
-      const r = await ctx.driver.call<AgentResult>('give', [match.item.guid, match.npc.guid, (match.item.stack ?? 1) > 1 ? 1 : null], 90_000);
+      const g = await giveDefended(ctx, match.item.guid, match.npc.guid, (match.item.stack ?? 1) > 1 ? 1 : null);
       const screenshots = await shots(ctx, 'give-npc');
-      if (r.ok) return ok(`gave ${match.item.name} to ${match.npc.name}, who takes it (a Give emote in the world data): ${msg(r)}`, { screenshots, allow: [GIVE_REFUSED] });
-      return fail(`${match.npc.name} has a Give emote for ${match.item.name}, but the give answered: ${msg(r)}`, { screenshots, allow: [GIVE_REFUSED] });
+      if ('skip' in g) return skip(g.skip, { screenshots, allow: [GIVE_REFUSED], ...(g.gaveUp ? { allowRefusal: answersCancelAttack } : {}) });
+      const { r, note } = g;
+      if (r.ok) return ok(`gave ${match.item.name} to ${match.npc.name}, who takes it (a Give emote in the world data): ${msg(r)}${note}`, { screenshots, allow: [GIVE_REFUSED] });
+      return fail(`${match.npc.name} has a Give emote for ${match.item.name}, but the give answered: ${msg(r)}${note}`, { screenshots, allow: [GIVE_REFUSED] });
     }
     const npc = npcs[0];
     // Attuned (PropertyInt 114) travels only in an appraisal: examine the candidates first, as a player would, so one the
@@ -2246,7 +2338,9 @@ export const giveStep: Step = {
     if (!items.length) return skip('nothing giveable held (only worn gear, money, packs, keys, weapons, components, writables, kits, casters, or items worth nothing)', { allow: [GIVE_REFUSED] });
     const tried: string[] = [];
     for (const item of items) {
-      const r = await ctx.driver.call<AgentResult>('give', [item.guid, npc.guid, null], 90_000);
+      const g = await giveDefended(ctx, item.guid, npc.guid, null);
+      if ('skip' in g) return skip(g.skip, { screenshots: await shots(ctx, 'give-npc'), allow: [GIVE_REFUSED], ...(g.gaveUp ? { allowRefusal: answersCancelAttack } : {}) });
+      const r: AgentResult = g.note ? { ...g.r, message: `${g.r.message}${g.note}` } : g.r;
       if (r.ok) return ok(`gave ${item.name} to ${npc.name}: ${msg(r)}${tried.length ? ` (after: ${tried.join('; ')})` : ''}`, { screenshots: await shots(ctx, 'give-npc'), allow: [GIVE_REFUSED] });
       // The NPC's no ("<npc> doesn't know what to do with that.", ACE TradeAiDoesntWant) comes with the client's own
       // attempt-failed line ("The X can't be given", ServerSaysAttemptFailed 0x7e4190): that is the NPC turning it down,

@@ -17,7 +17,7 @@
  * reports the drop again nor schedules a second resume, and it never marks a
  * logout (only SessionLifecycle.noteLoggedOut does), so the resume stands.
  */
-import type { LinkSample } from '@ac/network';
+import { THREAD_STALL_MIN_MS, type LinkSample } from '@ac/network';
 import type { SessionLifecycle } from './SessionLifecycle.js';
 import { deadSessionCause, type LinkDeadCause } from './LinkCheck.js';
 import { HIDDEN_CLOSE_HOLD_MS, VISIBLE_GOING_AWAY_HOLD_MS, WS_CLOSE_GOING_AWAY } from './RetryPolicy.js';
@@ -51,8 +51,28 @@ export function silentReloginDrop(endCause: string | null | undefined, era: { re
  * 'link_dead', a server's Disconnect or NetError. A background or occluded
  * window running automation must come back from those on its own.
  */
-export function sleepDrop(endCause: string | null | undefined): boolean {
-  return endCause === 'client_suspended';
+export function sleepDrop(endCause: string | null | undefined, stoppedMs?: number): boolean {
+  return endCause === 'client_suspended' || stoppedAfterDrop(stoppedMs);
+}
+
+/**
+ * BUG.sleep-close-then-freeze-resume — the page's own thread stopped longer
+ * than THREAD_STALL_MIN_MS (the page's 40 s DISCONNECT_TIME, the threshold the
+ * connections' ThreadStallClock uses) AFTER the drop, before the page acted on
+ * it: one of its own waits ran that much past its time (the worker's end
+ * event reaching the page, PageHideClose's hold, ResumeRunner's delays).
+ * Production 2026-12-06 (trace d93553dd6cb16f3b, Edge on a Windows laptop in
+ * Modern Standby): the socket closed and the page handled the close at once
+ * (no stop before it, so 'socket_closed', not 'client_suspended'), then the
+ * machine slept; the 5 s hidden-close hold ran 7.6 min later and the resume
+ * logged the character in, unattended, from the hidden tab. Such a drop is a
+ * sleep drop too: its resume waits while the tab is hidden. A hidden tab's
+ * timers run late by about a second at most (they are not chained deeply
+ * enough for Chrome's 1-minute intensive throttling), so a background window
+ * that never stopped still resumes hidden.
+ */
+export function stoppedAfterDrop(stoppedMs: number | null | undefined): boolean {
+  return typeof stoppedMs === 'number' && stoppedMs > THREAD_STALL_MIN_MS;
 }
 
 export interface UnexpectedDropHost {
@@ -176,6 +196,7 @@ export class PageHideClose {
   private held: (() => void) | null = null;
   private holdTimer: unknown = null;
   private heldSince = 0;
+  private heldForMs = 0;
   private heldReason = '';
 
   constructor(
@@ -232,26 +253,33 @@ export class PageHideClose {
    * Every other code on a visible page (1006: the network) is the drop at
    * once. Our bridge's shutdown also closes with 1001; no pagehide follows,
    * so the window runs out and it resumes as before, that much later.
+   *
+   * BUG.sleep-close-then-freeze-resume — `handle`'s `stoppedMs`: how far
+   * past its window a held close ran (its timer late, or a send / the page
+   * turning visible after the window should have ended): the page's thread
+   * stopped while it held the drop (stoppedAfterDrop). 0 when nothing was
+   * held, or it ran in time.
    */
-  ended(handle: (pageHideDrop: boolean) => void, opts: { socketDrop?: boolean; closeCode?: number } = {}): void {
-    if (this.state === 'hidden') { this.held = () => handle(true); return; }
+  ended(handle: (pageHideDrop: boolean, stoppedMs: number) => void, opts: { socketDrop?: boolean; closeCode?: number } = {}): void {
+    if (this.state === 'hidden') { this.held = () => handle(true, 0); return; }
     if (this.state === 'none' && opts.socketDrop === true) {
       const hidden = safeHidden(this.env);
       const holdMs = hidden ? this.holdMs : opts.closeCode === WS_CLOSE_GOING_AWAY ? this.goingAwayHoldMs : 0;
       if (holdMs > 0) {
         this.state = 'hiddenDrop';
-        this.held = () => handle(false);
+        this.held = () => handle(false, Math.max(0, this.env.now() - this.heldSince - this.heldForMs));
         this.heldSince = this.env.now();
+        this.heldForMs = holdMs;
         this.heldReason = hidden ? ' under the hidden page' : ` with ${WS_CLOSE_GOING_AWAY} on the visible page`;
         this.holdTimer = this.env.setTimeout(() => { this.holdTimer = null; this.release(); }, holdMs);
         return;
       }
     }
     // A later end while one is held (a stale socket's): ordinary, and the held one keeps its place.
-    if (this.state === 'hiddenDrop') { handle(false); return; }
+    if (this.state === 'hiddenDrop') { handle(false, 0); return; }
     const drop = this.state === 'restored';
     this.state = 'none';
-    handle(drop);
+    handle(drop, 0);
   }
 
   /**

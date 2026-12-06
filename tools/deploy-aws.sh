@@ -31,7 +31,7 @@ set -euo pipefail
 # AWS profile: webac-deploy (a deploy-only IAM key, no login needed; docs/aws-hosting.md) when it is
 # configured, else webac (an `aws login` session). AWS_PROFILE overrides.
 if [ -z "${AWS_PROFILE:-}" ]; then
-  if aws configure get aws_access_key_id --profile webac-deploy >/dev/null 2>&1; then AWS_PROFILE=webac-deploy; else AWS_PROFILE=webac; fi
+  if grep -qs '^\[webac-deploy\]' "${AWS_SHARED_CREDENTIALS_FILE:-$HOME/.aws/credentials}"; then AWS_PROFILE=webac-deploy; else AWS_PROFILE=webac; fi
 fi
 export AWS_PROFILE AWS_REGION="${AWS_REGION:-us-east-1}"
 STACK="${WEBAC_STACK:-webac}"

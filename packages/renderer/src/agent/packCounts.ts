@@ -35,3 +35,32 @@ export function packSlotCounts<T extends PackCountItem>(
     return [{ slot, guid, capacity: ctx.capacityOf(slot, guid), count }];
   });
 }
+
+/** A carried item's inventory record: the fields an item-slot row reads (InventoryItem). */
+export interface ItemSlotSource extends PackCountItem { name: string; stackSize: number; maxStackSize?: number; weenieClassId?: number; burden?: number }
+/** The same facts off a world object (ServerObjectManager), when the client also holds one for that guid. */
+export interface ItemSlotWorld { maxStackSize?: number; weenieClassId?: number; burden?: number }
+
+/**
+ * One row of the agent host's itemSlots() (Autostack / Autocram, ac_merge_stack, a move's full-pack check, Mag-Tools'
+ * pack views): the carried item's pack slot, stack, max stack and weenie class.
+ *
+ * The inventory record is the carried item's own copy, kept current by the server (CreateObject's public description,
+ * SetStackSize): an item in your packs has no world object (an own-inventory CreateObject is never registered, and a
+ * pick-up deletes the ground object), so a row read from the world object alone gave every pack item max stack 1 and
+ * weenie class 0. ac_merge_stack refused all 18 Pyreal merges in a gate character's main pack ("not stacks of the same
+ * thing", 2026-12-06) and Autostack skipped every pack stack. The world object is only a fallback.
+ */
+export function itemSlotRow<T extends ItemSlotSource>(
+  i: T,
+  world: ItemSlotWorld | null | undefined,
+  ctx: { playerGuid: number; sidePackGuids: ReadonlyArray<number>; worn: ReadonlySet<number>; isPack: (item: T) => boolean },
+): { guid: number; name: string; packSlot: number; stack: number; maxStack: number; wcid: number; isPack: boolean; equipped: boolean; burden?: number } {
+  const container = i.containerId === ctx.playerGuid || i.containerId === 0 ? 0 : ctx.sidePackGuids.indexOf(i.containerId);
+  const burden = i.burden ?? world?.burden;
+  return {
+    guid: i.id >>> 0, name: i.name, packSlot: container < 0 ? -1 : container, stack: i.stackSize || 1,
+    maxStack: i.maxStackSize || world?.maxStackSize || 1, wcid: i.weenieClassId || world?.weenieClassId || 0,
+    isPack: ctx.isPack(i), equipped: ctx.worn.has(i.id >>> 0), ...(burden !== undefined ? { burden } : {}),
+  };
+}

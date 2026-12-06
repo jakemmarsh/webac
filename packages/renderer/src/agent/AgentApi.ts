@@ -6145,7 +6145,7 @@ export class AgentApi {
     if (unusable && target0 && (target0.itemType & IT.Creature) && this.harmlessKind(target0.name)) {
       // Walked by us (approach leaves an open-ground walk to the server's MoveTo for a Use, and none is sent here).
       const d0 = this.distanceTo(g);
-      const near = d0 !== null && d0 > AgentApi.BUFFER_STAND_M ? await this.walkTo(g, { within: AgentApi.BUFFER_STAND_M, quietDone: true, ...(opts.flee ? { flee: true } : {}) }) : null;
+      const near = d0 !== null && d0 > AgentApi.BUFFER_STAND_M ? await this.walkWithin(this.walkTo(g, { within: AgentApi.BUFFER_STAND_M, quietDone: true, ...(opts.flee ? { flee: true } : {}) }), g, AgentApi.USE_APPROACH_MS, 'ac_use') : null;
       if (near && !near.ok) return { ok: false, message: `couldn't reach ${name}: ${near.message}${this.dialogNote()}` };
       const d = this.distanceTo(g);
       const casts = this.seenText(target0.name);
@@ -6968,6 +6968,31 @@ export class AgentApi {
     const into = flee && classify(o, false) === 'portal';
     // Quiet: the use (or give, or attack) it serves answers; its own task-done woke a wait before the use had ended.
     return this.walkTo(guid, { within: into ? 0.5 : within, timeoutMs, quietDone: true, ...(flee ? { flee: true } : {}), ...(into ? { enterPortal: true } : {}) });
+  }
+
+  /**
+   * An action's own walk up to its object (a give's, a pick-up's, a loot's), given up after `limitMs`: the walk is
+   * stopped (not left running) and the reply says how far it got and, when something is on you, that you're under
+   * attack. A walk with no time limit gets distance ÷ 3 m/s + 30 s, grown again on every re-plan up to WALK_MAX_MS, and
+   * keeps going through a lone trivial creature's misses and nicks (walkStoppingHit), so an action that awaited it
+   * outlived its caller: the live gate's Dark Majesty give to a Sentry 44 m off with a Chick on the way never answered
+   * inside 95 s, twice (2026-12-06; once the Chick's critical hit stopped the walk at once and the give answered).
+   */
+  private async walkWithin(walk: Promise<AgentResult & { attacked?: boolean }>, guid: number, limitMs: number, what: string): Promise<AgentResult & { attacked?: boolean }> {
+    let result: (AgentResult & { attacked?: boolean }) | undefined;
+    void walk.then((r) => { result = r; });
+    const start = this.host.now();
+    while (result === undefined && this.host.now() - start < limitMs) await sleep(200);
+    if (result !== undefined) return result;
+    // Only the walk itself: a task started since (another order) is not this action's to stop.
+    if (this.task?.kind === 'walk') this.cancelTask(`${what} stopped waiting for it`);
+    const d = this.distanceTo(guid);
+    const short = d !== null ? ` and stopped ${d.toFixed(1)} m short` : '';
+    const on = [...this.attackersOfMe().keys()].map((g) => this.nameOf(g));
+    if (on.length) {
+      return { ok: false, attacked: true, message: `the walk there took longer than ${Math.round(limitMs / 1000)} s${short}: you're under attack (on you: ${on.slice(0, 4).join(', ')}${on.length > 4 ? `, +${on.length - 4} more` : ''}). Fight back (ac_attack / ac_cast) or get away, then try again` };
+    }
+    return { ok: false, message: `the walk there took longer than ${Math.round(limitMs / 1000)} s${short}; ac_walk_to it first (it can take longer), then try again` };
   }
 
   /**
@@ -8788,8 +8813,9 @@ export class AgentApi {
     // The server walks you to it in a straight line: round a wall, the planner's way first (as ac_use does).
     const lying = this.host.object(g);
     if (lying && this.straightStopsShort(lying, 1.5)) {
-      const w = await this.walkTo(g, { within: 1.5 });
-      if (!w.ok) return { ok: false, message: `couldn't reach ${name}: ${w.message}` };
+      // Held to a use's walking time (walkWithin): an unbounded walk outlived the tool's call.
+      const w = await this.walkWithin(this.walkTo(g, { within: 1.5 }), g, AgentApi.USE_APPROACH_MS, 'the pick-up');
+      if (!w.ok) return { ok: false, ...(w.attacked ? { attacked: true } : {}), message: `couldn't reach ${name}: ${w.message}` };
     }
     const broke = await this.breakOffAttack(`${name} not picked up`);
     if (broke && 'ok' in broke) return broke;
@@ -8981,6 +9007,16 @@ export class AgentApi {
   static readonly GIVE_BUSY_RETRY_MS = 3000;
   /** A give that took longer than this ends with a task-done event (a stream player's call answered "still in progress" at 30 s). */
   static readonly GIVE_LATE_MS = 25_000;
+  /**
+   * The longest a give takes, walks, waits and its one retry included (ms): it answers inside the play-through's 90 s
+   * call and the tool's 120 s. Its parts were each bounded but nothing bounded the whole: the walk beside the
+   * recipient alone had distance ÷ 3 m/s + 30 s (60 s at least, grown on re-plans up to 10 min), walking on through a
+   * lone Chick's misses, then up to 17 s for a pending request and 18 s for the answer (the live gate's Dark Majesty
+   * give to a Sentry 44 m off: "give: no answer in 95 s", twice, 2026-12-06).
+   */
+  static readonly GIVE_MAX_MS = 80_000;
+  /** The most of GIVE_MAX_MS a give spends walking to the recipient, every walk of it together (ms). */
+  static readonly GIVE_WALK_MS = 40_000;
 
   /** Give an item, after any pending inventory request clears (the client allows one at a time); reports the reply. */
   async give(item: TargetArg, target: TargetArg, amount: number | null): Promise<AgentResult> {
@@ -8988,14 +9024,14 @@ export class AgentApi {
     // A swing under way refuses the give: broken off first (only once the item and recipient are known).
     const broke = this.resolve(item, 'inventory') !== null && this.resolve(target, 'world') !== null ? await this.breakOffAttack('not given') : null;
     if (broke && 'ok' in broke) return broke;
-    const r = this.noted(await this.giveNow(item, target, amount), broke);
+    const r = this.noted(await this.giveNow(item, target, amount, began + AgentApi.GIVE_MAX_MS), broke);
     // Past the reply deadline the call answered "still in progress … ac_wait types=task-done" and nothing ever said
     // how it ended (the Goggles, 2026-10-16 04:19): this does.
     if (this.host.now() - began > AgentApi.GIVE_LATE_MS) this.push('task-done', `give: ${r.message}`);
     return r;
   }
 
-  private async giveNow(item: TargetArg, target: TargetArg, amount: number | null): Promise<AgentResult> {
+  private async giveNow(item: TargetArg, target: TargetArg, amount: number | null, end: number): Promise<AgentResult> {
     let i = this.need(item, 'inventory', 'item');
     if (typeof i !== 'number') return i;
     const t = this.need(target, 'world', 'recipient');
@@ -9015,8 +9051,25 @@ export class AgentApi {
       }
     }
     const who = this.nameOf(t);
-    const approach = await this.approach(t, 2.5);
-    if (approach && !approach.ok) return { ok: false, message: `couldn't reach ${who}: ${approach.message}` };
+    // What a send needs left of the give's time: the answer's wait and its tail (the rest of the answer).
+    const answerReserve = AgentApi.GIVE_ANSWER_MS + 1200;
+    let walkLeft = AgentApi.GIVE_WALK_MS;
+    // A walk of the give's, held to what is left of its walking time and of the give's own (walkWithin).
+    const walkFor = async (go: () => Promise<AgentResult & { attacked?: boolean }> | null): Promise<(AgentResult & { attacked?: boolean }) | null> => {
+      const from = this.host.now();
+      const limit = Math.min(walkLeft, end - from - answerReserve);
+      if (limit < 1000) {
+        const d = this.distanceTo(t);
+        return { ok: false, message: `no time left to walk there (a give walks ${AgentApi.GIVE_WALK_MS / 1000} s at most)${d !== null ? `; you are ${d.toFixed(1)} m from ${who}` : ''}: ac_walk_to ${who}, then give again` };
+      }
+      const walk = go();
+      if (!walk) return null;
+      const r = await this.walkWithin(walk, t, limit, 'the give');
+      walkLeft -= this.host.now() - from;
+      return r;
+    };
+    const approach = await walkFor(() => this.approach(t, 2.5));
+    if (approach && !approach.ok) return { ok: false, ...(approach.attacked ? { attacked: true } : {}), message: `couldn't reach ${who}: ${approach.message}` };
     const inv = this.host.inventory().find((x) => x.guid === i);
     const had = inv?.stack ?? 1;
     const n = amount ?? had;
@@ -9049,13 +9102,14 @@ export class AgentApi {
       const reach = this.host.objectReach?.(t) ?? 0;
       const gap = this.distanceTo(t);
       if (gap !== null && gap > AgentApi.GIVE_BESIDE_M + reach) {
-        const w = await this.walkTo(t, { within: AgentApi.GIVE_STAND_M });
+        const w = (await walkFor(() => this.walkTo(t, { within: AgentApi.GIVE_STAND_M })))!;
         const after = this.distanceTo(t);
-        if (!w.ok && (after === null || after > 3 + reach)) return { ok: false, message: `couldn't get beside ${who}: ${w.message}` };
+        if (!w.ok && (after === null || after > 3 + reach)) return { ok: false, ...(w.attacked ? { attacked: true } : {}), message: `couldn't get beside ${who}: ${w.message}` };
       }
       // The client takes one inventory request at a time: one still out (an earlier give the server is walking you to
-      // make) is answered within ACE's 15 s.
-      for (let w = 0; w < AgentApi.GIVE_ANSWER_MS / 200 && this.host.busy(); w++) await sleep(200);
+      // make) is answered within ACE's 15 s; never past the give's own time, less its answer's.
+      const busyUntil = Math.min(this.host.now() + AgentApi.GIVE_ANSWER_MS, end - answerReserve);
+      while (this.host.busy() && this.host.now() < busyUntil) await sleep(200);
       const since = this.seqN;
       if (!this.host.give(t, g, n)) {
         const said = this.eventsSince(since).filter((e) => e.type === 'chat' && !e.plugin).map(text);
@@ -9080,12 +9134,14 @@ export class AgentApi {
       // player clicks again, standing beside them: once more.
       lastSince = since;
       if (left() || gaveLine(since)) break;
-      if (!cancelRetried && replies.some((r) => /action cancelled/i.test(r))) { cancelRetried = true; continue; }
+      // A retry is one more send and its answer: only while the give's time holds them.
+      const roomFor = (pause: number): boolean => end - this.host.now() - pause >= answerReserve;
+      if (!cancelRetried && roomFor(0) && replies.some((r) => /action cancelled/i.test(r))) { cancelRetried = true; continue; }
       // "<them> is too busy to accept gifts right now" (ACE _IsTooBusyToAcceptGifts: they were reading a scroll,
       // casting, swinging) or "You can only move or use one item at a time" (another move of yours still out): a
       // player waits a moment and gives again, as Bulwark did by hand twice (stream, 2026-10-16 07:24 UTC). Once.
       const busyLine = replies.find((r) => GIVE_BUSY.test(r));
-      if (!busyRetried && busyLine) {
+      if (!busyRetried && busyLine && roomFor(AgentApi.GIVE_BUSY_RETRY_MS)) {
         busyRetried = true;
         retryNotes.push(`  (the first try was refused: ${busyLine.trim()}; gave again after ${AgentApi.GIVE_BUSY_RETRY_MS / 1000} s)`);
         await sleep(AgentApi.GIVE_BUSY_RETRY_MS);
@@ -9534,6 +9590,43 @@ export class AgentApi {
     if (!merged) return r;
     const [, ...rest] = r.message.split('\n');
     return { ok: true, message: [`moved ${landing!.text(merged, it.stack, `in your ${from}`)} (your ${pack.name})`, ...rest].join('\n') };
+  }
+
+  /**
+   * Merge one stack you carry onto another stack of the same thing, as dragging it onto that stack's cell in the
+   * inventory does (the item list's drop onto an item: a StackableMerge). Done once the target stack grew (all of it
+   * merged: the source's guid is destroyed, ACE InventoryRemoveObject; or part of it, the rest staying put). ACE pays a
+   * vendor sale as new coin stacks and never merges them (Player_Commerce CreatePayoutCoinStacks), so a character that
+   * sells every day ends up with a pack of 3-pyreal stacks; this is how a player gathers them (the live gate's
+   * pack-space step, 2026-12-05: 19 Pyreal stacks in lgateeor's main pack).
+   */
+  async mergeStack(t: TargetArg, onto: TargetArg): Promise<AgentResult> {
+    const g = this.need(t, 'inventory', 'item');
+    if (typeof g !== 'number') return g;
+    const o = this.need(onto, 'inventory', 'item');
+    if (typeof o !== 'number') return o;
+    const name = this.nameOf(g);
+    if (g >>> 0 === o >>> 0) return { ok: false, message: `${name} can't merge onto itself` };
+    const inv = this.inventory();
+    const it = inv.find((i) => i.guid === g), target = inv.find((i) => i.guid === o);
+    if (!it || !target) return { ok: false, message: `${it ? this.nameOf(o) : name} is not in your packs` };
+    if (it.where === 'equipped' || target.where === 'equipped') return { ok: false, message: `${it.where === 'equipped' ? name : target.name} is worn: ac_unequip it first` };
+    const slots = this.host.itemSlots?.();
+    const a = slots?.find((i) => i.guid === g), b = slots?.find((i) => i.guid === o);
+    if (a && b && (a.wcid !== b.wcid || b.maxStack <= 1)) return { ok: false, message: `not merged: ${name} and ${target.name} are not stacks of the same thing` };
+    if (b && b.stack >= b.maxStack) return { ok: false, message: `not merged: your stack of ${b.stack} ${target.name} is full` };
+    if (!this.host.placeItem) return { ok: false, message: 'merging stacks is not available in this client' };
+    const before = new Map(this.host.inventory().map((i) => [i.guid, i.stack ?? 1]));
+    let landing: ReturnType<AgentApi['stackLanding']> | null = null;
+    const r = await this.inventoryRequest(`merged ${name}`, `not merged: ${name}`, () => {
+      const sent = this.host.placeItem!(g, { onto: o });
+      if (sent) landing = this.stackLanding(g, name, before, this.host.lastPlacement?.(g) ?? null);
+      return sent;
+    }, () => !!landing?.landed(), 4000, { item: name });
+    const merged = r.ok ? (landing as ReturnType<AgentApi['stackLanding']> | null)?.landed() : null;
+    if (!merged) return r;
+    const [, ...rest] = r.message.split('\n');
+    return { ok: true, message: [`merged ${landing!.text(merged, it.stack, 'in the stack it came from')}`, ...rest].join('\n') };
   }
 
   /**
@@ -15581,7 +15674,7 @@ export class AgentApi {
     const away = this.host.object(guid);
     if (away && this.released(away) && !opts.walked) {
       const from = this.distanceTo(guid);
-      return this.walkTo(guid, { within: 2 }).then((w) => {
+      return this.walkWithin(this.walkTo(guid, { within: 2 }), guid, AgentApi.USE_APPROACH_MS, 'the loot').then((w) => {
         const back = this.host.object(guid);
         const spot = `where it was last seen${from !== null ? ` (${from.toFixed(0)} m off when you set off)` : ''}`;
         if (!w.ok) return { ok: false, message: `${name} #${guid.toString(16)} is out of sight; walking to ${spot} didn't get there: ${w.message}` };
@@ -15593,7 +15686,7 @@ export class AgentApi {
     // the planner's way first, as ac_use does (Arwic, 2026-10-15).
     const lying = this.host.object(guid);
     if (!opts.walked && lying && this.host.openContainer()?.guid !== guid && this.straightStopsShort(lying, 2)) {
-      return this.walkTo(guid, { within: 2 }).then((w) => (w.ok ? this.loot(guid, match, decide, { ...opts, walked: true }) : { ok: false, message: `couldn't reach ${name}: ${w.message}` }));
+      return this.walkWithin(this.walkTo(guid, { within: 2 }), guid, AgentApi.USE_APPROACH_MS, 'the loot').then((w) => (w.ok ? this.loot(guid, match, decide, { ...opts, walked: true }) : { ok: false, ...(w.attacked ? { attacked: true } : {}), message: `couldn't reach ${name}: ${w.message}` }));
     }
     let re: RegExp | null = null;
     if (match) { try { re = new RegExp(match, 'i'); } catch { re = new RegExp(match.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'); } }
@@ -16475,6 +16568,7 @@ export class AgentApi {
       equip: (t: TargetArg, slot?: string | null) => this.equip(t, slot ?? null),
       unequip: (t: TargetArg) => this.unequip(t),
       moveItem: (t: TargetArg, to?: string | number | null) => this.moveItem(t, to ?? null),
+      mergeStack: (t: TargetArg, onto: TargetArg) => this.mergeStack(t, onto),
       moveItems: (f: string, to?: string | number | null, max?: number) => this.moveItems(f, to ?? null, max ?? 50),
       appraise: (t: TargetArg, o?: { quiet?: boolean } | null) => this.appraise(t, o ?? {}),
       // The kind word (attribute= / vital= / skill=) reaches the raise: the surface dropped it, so raiseKindNote never ran.

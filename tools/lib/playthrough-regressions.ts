@@ -357,12 +357,14 @@ export interface HeldItem {
   guid: number; name: string; wcid: number; container: number; structure?: number; maxStructure?: number; itemsCapacity?: number; itemType: number; validLocations: number;
   /** ITEM_USEABLE, the combat use and the pwd bitfield: what the 1999 shortcut tray reads (shortcutDropRefusal1999). */
   usable?: number; combatUse?: number; objectDescFlags?: number;
+  /** Its stack size and the most a stack of it holds (1: not stackable); the pack-space step merges duplicates. */
+  stack?: number; maxStack?: number;
 }
 export interface HeldState { packs: number[]; items: HeldItem[]; equipped: HeldItem[]; mainCapacity: number; selectedPack: number; open: boolean }
 export const HELD_JS = `(() => { const ui = window.__ac && window.__ac.gameUI; if (!ui) return null;
   const m = (i) => ({ guid: i.id >>> 0, name: i.name, wcid: i.weenieClassId, container: (i.containerId || 0) >>> 0, structure: i.structure, maxStructure: i.maxStructure,
     itemsCapacity: i.itemsCapacity, itemType: (i.itemType || 0) >>> 0, validLocations: ((i.validLocations || 0) | (i.slot || 0)) >>> 0,
-    usable: i.usable, combatUse: i.combatUse, objectDescFlags: i.objectDescFlags });
+    usable: i.usable, combatUse: i.combatUse, objectDescFlags: i.objectDescFlags, stack: i.stackSize, maxStack: i.maxStackSize });
   return { packs: (ui.sidePackGuids || []).map((g) => g >>> 0), items: (ui.inventoryItems || []).map(m), equipped: (ui.equippedItems || []).map(m),
     mainCapacity: ui.inventoryItemsCapacity, selectedPack: ui.selectedPackSlot, open: !!ui.inventoryVisible }; })()`;
 
@@ -618,6 +620,51 @@ export function packSpaceDrops(h: Pick<HeldState, 'packs' | 'items'>, ledger: Ac
   ].slice(0, need);
 }
 
+/** One merge of the pack-space step: the stack `from` dragged onto the stack `onto` (same weenie class). */
+export interface StackMerge { from: number; onto: number; name: string; amount: number; money: boolean }
+
+const isMoney = (i: Pick<HeldItem, 'itemType'>): boolean => ((i.itemType ?? 0) & (0x40 | 0x40000)) !== 0;
+
+/**
+ * Merges of duplicate stacks in the main pack that free its slots, each freeing one: money first (ACE pays every
+ * vendor sale as NEW coin stacks and never merges them, Player_Commerce CreatePayoutCoinStacks +
+ * TryCreateInInventoryWithNetworking, so each run's vendor-sell left one more Pyreal stack: lgateeor held 19, 2026-12-05),
+ * then any other stackable held as more than one stack of one weenie class. Within a class the smallest stack goes onto
+ * the biggest other one with room for ALL of it (a partial merge frees nothing); each merge is planned on the stacks as
+ * the earlier ones leave them. Every money merge is planned (they only ever free slots); other merges stop once `need`
+ * slots are freed in all. Never a side pack's contents, anything worn, or a pack. Nothing is dropped or destroyed: the
+ * coins all stay, in fewer stacks.
+ */
+export function packStackMerges(h: Pick<HeldState, 'packs' | 'items'>, need: number): StackMerge[] {
+  const main = h.packs[0];
+  const packs = new Set(h.packs);
+  const groups = new Map<number, Array<{ guid: number; name: string; stack: number; max: number; money: boolean }>>();
+  for (const i of h.items) {
+    if (i.container !== main || packs.has(i.guid) || !i.wcid) continue;
+    const max = i.maxStack ?? 1, stack = i.stack ?? 1;
+    if (max <= 1 || stack < 1) continue;
+    groups.set(i.wcid, [...(groups.get(i.wcid) ?? []), { guid: i.guid, name: i.name, stack, max, money: isMoney(i) }]);
+  }
+  const ordered = [...groups.entries()].filter(([, g]) => g.length > 1)
+    .sort(([wa, a], [wb, b]) => Number(b[0]!.money) - Number(a[0]!.money) || wa - wb).map(([, g]) => g);
+  const out: StackMerge[] = [];
+  for (const g of ordered) {
+    const money = g[0]!.money;
+    for (;;) {
+      if (!money && out.length >= need) return out;
+      g.sort((a, b) => a.stack - b.stack || b.guid - a.guid);
+      const from = g[0]!;
+      const onto = g.slice(1).reverse().find((x) => x.stack + from.stack <= x.max);
+      if (!onto) break;
+      out.push({ from: from.guid, onto: onto.guid, name: from.name, amount: from.stack, money });
+      onto.stack += from.stack;
+      g.shift();
+      if (g.length < 2) break;
+    }
+  }
+  return out;
+}
+
 /** "Arrow ×3, Bread": names with counts, in first-seen order. */
 function namesCounted(names: string[]): string {
   const n = new Map<string, number>();
@@ -632,8 +679,33 @@ const DROP_WHY: Record<PackSpaceDrop['why'], string> = {
   'earlier-run-supply': 'supplies earlier runs bought',
 };
 
+/** The merge's own lines (the agent's "merged …" answers), expected while pack-space merges stacks. */
+const MERGE_CHATTER = /merg|stack/i;
+
 /**
- * Right after entering the world: free main-pack slots until PACK_SPACE_WANTED are free, dropping only the
+ * Carry out packStackMerges one at a time through the client's drop-onto-a-stack path (agent mergeStack, each waiting
+ * for the server's answer). Returns how many main-pack slots it freed (read back from the client, not assumed) and a
+ * line for the step's detail ("merged 18 Pyreal stacks into 1 (freed 18 slots)"), or '' when there was nothing to merge.
+ */
+async function mergeDuplicateStacks(ctx: StepContext, h: HeldState, need: number): Promise<{ freed: number; text: string }> {
+  const plan = packStackMerges(h, need);
+  if (!plan.length) return { freed: 0, text: '' };
+  const failed: string[] = [];
+  for (const m of plan) {
+    const r = await ctx.driver.call<AgentResult>('mergeStack', [m.from, m.onto], 30_000).catch((e: Error) => ({ ok: false, message: e.message } as AgentResult));
+    if (!r.ok) failed.push(`${m.name} #${m.from.toString(16)} onto #${m.onto.toString(16)}: ${msg(r)}`);
+  }
+  const after = (await held(ctx)) ?? h;
+  const freed = Math.max(0, mainPackFree(after) - mainPackFree(h));
+  const names = namesCounted(plan.map((m) => m.name));
+  const text = `merged ${plan.length} duplicate stack(s) in the main pack (${names}): ${freed} slot(s) freed${failed.length ? `; not merged: ${failed.join('; ')}` : ''}`;
+  ctx.log(`   pack-space: ${text}`);
+  return { freed, text };
+}
+
+/**
+ * Right after entering the world: free main-pack slots until PACK_SPACE_WANTED are free, merging duplicate stacks
+ * first (packStackMerges: the coins each run's sale adds; nothing is lost), then dropping only the
  * play-through's own leftovers (packSpaceDrops); the character's starting gear and anything else stays. It also notes
  * what the character holds, so the run's end records what this run acquired (recordAcquired) for the next one.
  */
@@ -648,10 +720,19 @@ export function packSpaceStep(): Step {
         HELD_AT_START.set(ctx.state, allGuids(h));
         return ok(`${free} of ${h.mainCapacity} main-pack slots free`);
       }
+      // Duplicate stacks first (the coins every vendor-sell adds): merged as a player drags one onto another, nothing lost.
+      const merged = await mergeDuplicateStacks(ctx, h, PACK_SPACE_WANTED - free);
+      const h2 = merged.freed ? ((await held(ctx)) ?? h) : h;
+      free = mainPackFree(h2);
+      const mergeNote = merged.text ? `${merged.text}; ` : '';
+      if (free >= PACK_SPACE_WANTED) {
+        HELD_AT_START.set(ctx.state, allGuids(h2));
+        return ok(`${mergeNote}${free} of ${h.mainCapacity} main-pack slots free`, { allow: [MERGE_CHATTER] });
+      }
       const ledger = ctx.acquired?.load() ?? [];
-      const picks = packSpaceDrops(h, ledger, PACK_SPACE_WANTED - free);
+      const picks = packSpaceDrops(h2, ledger, PACK_SPACE_WANTED - free);
       const left = await dropSpawned(ctx, picks.map((p) => p.guid));
-      const after = (await held(ctx)) ?? h;
+      const after = (await held(ctx)) ?? h2;
       const still = allGuids(after);
       HELD_AT_START.set(ctx.state, still);
       const gone = picks.filter((p) => !still.has(p.guid));
@@ -663,9 +744,9 @@ export function packSpaceStep(): Step {
       const groups = (Object.keys(DROP_WHY) as Array<PackSpaceDrop['why']>)
         .map((w) => ({ w, names: gone.filter((p) => p.why === w).map((p) => p.name) })).filter((g) => g.names.length)
         .map((g) => `${g.names.length} ${DROP_WHY[g.w]} (${namesCounted(g.names)})`);
-      const what = `${groups.length ? `dropped ${groups.join('; ')}` : 'none of the play-through\'s own leftovers to drop'}; ${free} of ${h.mainCapacity} main-pack slots free`;
-      if (free >= PACK_SPACE_WANTED) return ok(what, { allow: [/drop|dropped/i] });
-      return fail(`${what}, ${PACK_SPACE_WANTED} wanted: the rest of the pack is the character's own things (or the drops failed: ${left.join(', ') || 'none'})`, { allow: [/drop|dropped/i] });
+      const what = `${mergeNote}${groups.length ? `dropped ${groups.join('; ')}` : 'none of the play-through\'s own leftovers to drop'}; ${free} of ${h.mainCapacity} main-pack slots free`;
+      if (free >= PACK_SPACE_WANTED) return ok(what, { allow: [/drop|dropped/i, MERGE_CHATTER] });
+      return fail(`${what}, ${PACK_SPACE_WANTED} wanted: the rest of the pack is the character's own things (or the drops failed: ${left.join(', ') || 'none'})`, { allow: [/drop|dropped/i, MERGE_CHATTER] });
     },
   };
 }

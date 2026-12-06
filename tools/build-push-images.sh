@@ -46,7 +46,7 @@ done
 case "$ONLY" in ""|web|bridge) ;; *) usage ;; esac
 
 if [ -z "${AWS_ACCESS_KEY_ID:-}" ] && [ -z "${AWS_PROFILE:-}" ]; then
-  if aws configure get aws_access_key_id --profile webac-deploy >/dev/null 2>&1; then export AWS_PROFILE=webac-deploy; else export AWS_PROFILE=webac; fi
+  if grep -qs '^\[webac-deploy\]' "${AWS_SHARED_CREDENTIALS_FILE:-$HOME/.aws/credentials}"; then export AWS_PROFILE=webac-deploy; else export AWS_PROFILE=webac; fi
 fi
 export AWS_REGION="${AWS_REGION:-us-east-1}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"

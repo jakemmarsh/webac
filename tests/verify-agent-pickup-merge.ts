@@ -175,6 +175,42 @@ describe('BUG.agent-pickup-merge-misreport sweep: moveItem onto a pack that merg
     expect(r).toEqual({ ok: true, message: 'moved 5 Practice Arrow: merged into your stack of 245 (now 250); 15 left in your main pack (your Sack)' });
   });
 
+  it('mergeStack drags one stack onto another (placeItem onto): done when the target grew', async () => {
+    const PACK_ARROWS_2 = 0x80000102;
+    host.inv.push({ guid: PACK_ARROWS_2, name: 'Practice Arrow', where: 'main pack', stack: 30 });
+    host.itemSlots = () => [
+      { guid: PACK_ARROWS, name: 'Practice Arrow', packSlot: 0, stack: 20, maxStack: 250, wcid: 300, isPack: false, equipped: false },
+      { guid: PACK_ARROWS_2, name: 'Practice Arrow', packSlot: 0, stack: 30, maxStack: 250, wcid: 300, isPack: false, equipped: false },
+    ];
+    const asked: unknown[] = [];
+    host.placeItem = (g, to) => { asked.push(to); host.sent.push(`place ${g.toString(16)}`); return true; };
+    host.lastPlacement = () => ({ kind: 'merge', targetId: PACK_ARROWS_2, amount: 20 });
+    const p = api.mergeStack(PACK_ARROWS, PACK_ARROWS_2);
+    await untilSent(api, host, `place ${PACK_ARROWS.toString(16)}`);
+    expect(asked).toEqual([{ onto: PACK_ARROWS_2 }]);
+    host.inv.find((i) => i.guid === PACK_ARROWS_2)!.stack = 50;
+    host.inv = host.inv.filter((i) => i.guid !== PACK_ARROWS);
+    const r = (await settle(api, host, p, 6000))!;
+    expect(r).toEqual({ ok: true, message: 'merged 20 Practice Arrow: merged into your stack of 30 (now 50)' });
+  });
+
+  it('mergeStack refuses different things, a full stack and itself, sending nothing', async () => {
+    host.itemSlots = () => [
+      { guid: PACK_ARROWS, name: 'Practice Arrow', packSlot: 0, stack: 20, maxStack: 250, wcid: 300, isPack: false, equipped: false },
+      { guid: SACK_ARROWS, name: 'Practice Arrow', packSlot: 1, stack: 250, maxStack: 250, wcid: 300, isPack: false, equipped: false },
+    ];
+    let sends = 0;
+    host.placeItem = () => { sends++; return true; };
+    expect((await api.mergeStack(PACK_ARROWS, SACK_ARROWS)).message).toBe('not merged: your stack of 250 Practice Arrow is full');
+    expect((await api.mergeStack(PACK_ARROWS, PACK_ARROWS)).ok).toBe(false);
+    host.itemSlots = () => [
+      { guid: PACK_ARROWS, name: 'Practice Arrow', packSlot: 0, stack: 20, maxStack: 250, wcid: 300, isPack: false, equipped: false },
+      { guid: SACK_ARROWS, name: 'Practice Arrow', packSlot: 1, stack: 5, maxStack: 250, wcid: 301, isPack: false, equipped: false },
+    ];
+    expect((await api.mergeStack(PACK_ARROWS, SACK_ARROWS)).message).toMatch(/not stacks of the same thing/);
+    expect(sends).toBe(0);
+  });
+
   it('a merge that nothing came of still fails', async () => {
     host.placeItem = () => true;
     host.lastPlacement = () => ({ kind: 'merge', targetId: SACK_ARROWS, amount: 5 });

@@ -997,9 +997,13 @@ export class PreworldReporter {
    * or 'offline_grace' (the grace ran out; the attempt went anyway) with `heldMs` = how long it
    * waited. The start is sent while offline, so it waits in the outbox and goes late (lateMs); the
    * end carries the whole fact on its own (heldMs) should the start be lost.
+   *
+   * BUG.sleep-close-then-freeze-resume — token 'stopped' with `heldMs` = how long the page's thread
+   * stopped after the drop (the machine slept after a 'socket_closed' end): the resume became a sleep
+   * resume, and a 'held' / 'released' pair follows when the tab is hidden.
    */
   resumeHeld(phase: ResumeHoldPhase, heldMs: number): void {
-    const ended = phase === 'released' || phase === 'back_online' || phase === 'offline_grace';
+    const ended = phase === 'released' || phase === 'back_online' || phase === 'offline_grace' || phase === 'stopped';
     this.report('resume_held', { token: phase, ...(ended ? { heldMs: Math.max(0, Math.round(heldMs)) } : {}) });
   }
 

@@ -4,6 +4,7 @@ import {
   HOME_MIN_PYREALS, PREY_LIMITS, PREY_SPAWN, SELL_SPAWNS, adminSpawn, emptySignals, eraPlan, freshState, killStep, mergeCreatureFacts,
   OPEN_TURNS, PREY_SPAWN_TRIES, planHomeReturn, preySpawnCommand, preyVerdict, probeOpen, sellSpawnCommand, sellSpawnFor, vendorSellStep,
   FRAGILE_MAX_HEALTH, FRAGILE_MAX_HIT, NO_DATA_FACTS, corpseOpenStep, isOutdoorCell, judgeFact, placeByCell,
+  type RefusalSeen, CANCEL_ATTACK_ACTION, answersCancelAttack, assessHealth, giveDefended,
 } from '../tools/lib/playthrough.ts';
 import { type HeldItem, EQUIP_HELD, EQUIP_MELEE, EQUIP_MISSILE, REGRESSION_WCIDS, SHIELD_SLOT, outdoorCellAt, outdoorCellsAround, pickShield, shieldHandPlan } from '../tools/lib/playthrough-regressions.ts';
 import type { AgentItem, AgentObject } from '../packages/renderer/src/agent/types.ts';
@@ -199,6 +200,61 @@ describe('kill: a safe creature near Holtburg', () => {
     expect(turns).toEqual([90, 90]);
     expect(r.status).toBe('ok');
     expect(r.detail).toMatch(/spawned a Brown Rabbit #8000009b .*walked 10 m E to try again.*\(after no swings at Brown Rabbit\)/);
+  });
+  // Live gate 99e3fd3b667a / 20effad2d459 / 1a3370d21a8d / 48f899318dbc (ClassicACE): the give-up on the first rabbit
+  // sent CancelAttack while the server was still running the character to it, and the server answered "Action
+  // cancelled!" (WeenieError 0x36, the bridge's client_refusal action 439 = 0x1B7). Expected after the step's own give-up only.
+  const cancelAnswer: RefusalSeen = { source: 'server', code: 'we:0x0036', text: 'Action cancelled!', context: 'weenie_error', sink: 'spew', action: CANCEL_ATTACK_ACTION };
+  it('after a give-up, the server\'s "Action cancelled!" answering the CancelAttack is expected; nothing else is', async () => {
+    const { ctx } = field(true, { walled: true });
+    const r = await killStep.run(ctx);
+    expect(r.status).toBe('ok');
+    const s = { ...emptySignals(), spew: ['Action cancelled!'], chat: ['Action cancelled!'], refusals: [cancelAnswer] };
+    expect(assessHealth(HEALTHY, s, r.allow, r.allowRefusal)).toEqual([]);
+    // The same code answering something else (a movement packet, no request at all) is still a problem.
+    for (const action of [0xf61c, null]) {
+      expect(assessHealth(HEALTHY, { ...s, refusals: [{ ...cancelAnswer, action }] }, r.allow, r.allowRefusal)).toEqual([
+        'unexpected refusal (spew): "Action cancelled!"', `client_refusal we:0x0036 (weenie_error, shown: spew): "Action cancelled!"`,
+      ]);
+    }
+  });
+  it('no give-up: the same "Action cancelled!" after a plain kill is a problem', async () => {
+    const chicken: AgentObject = { guid: 0x80000020, name: 'The Chicken', kind: 'monster', dist: 20, bearing: 90, relBearing: 0, dz: 0, level: 4 };
+    const { ctx } = field(true, { natural: [chicken] });
+    const r = await killStep.run(ctx);
+    expect(r.status).toBe('ok');
+    expect(r.allowRefusal).toBeUndefined();
+    const s = { ...emptySignals(), spew: ['Action cancelled!'], refusals: [cancelAnswer] };
+    expect(assessHealth(HEALTHY, s, r.allow, r.allowRefusal)).toHaveLength(2);
+  });
+  it('the same shape on the give walk: a fight with an attacker the agent gives up says so (gaveUp), a kill does not', async () => {
+    const chick: AgentObject = { guid: 0x80000030, name: 'Chick', kind: 'monster', dist: 3, bearing: 0, relBearing: 0, dz: 0, attackingYou: 1 };
+    const giveWith = (ending: { type: string; text: string; guid?: number }) => new FakeDriver({
+      give: () => ({ ok: false, message: "You're under attack!", attacked: true }),
+      observe: () => ({ me: null, nearby: [chick], remembered: [], dialogs: [] }),
+      attack: () => ({ ok: true, message: 'attacking' }),
+      waitFor: () => [ending],
+      self: () => ({ dead: false, health: { cur: 100, max: 100 } }),
+    });
+    const lostD = giveWith({ type: 'target-lost', text: 'Chick #80000030: no swings either way for 20 s (blocked)' });
+    const lost = await giveDefended(ctxOf(lostD, 'classicace-customdm'), 1, 2, null);
+    expect('skip' in lost && lost.gaveUp).toBe(true);
+    let gives = 0;
+    const killedD = giveWith({ type: 'target-died', text: 'You killed the Chick!', guid: chick.guid });
+    killedD.handlers.give = () => (gives++ ? { ok: true, message: 'given' } : { ok: false, message: "You're under attack!", attacked: true });
+    const killed = await giveDefended(ctxOf(killedD, 'classicace-customdm'), 1, 2, null);
+    expect('skip' in killed).toBe(false);
+    expect(killed.gaveUp).toBeUndefined();
+  });
+  it('an expected server refusal clears one spew line per posted refusal; a second line, or a roll-up alone, does not', () => {
+    expect(answersCancelAttack(cancelAnswer)).toBe(true);
+    expect(answersCancelAttack({ ...cancelAnswer, code: 'we:0x0037' })).toBe(false);
+    expect(answersCancelAttack({ ...cancelAnswer, context: 'attack_done' })).toBe(false);
+    expect(answersCancelAttack({ ...cancelAnswer, source: 'client' })).toBe(false);
+    const two = { ...emptySignals(), spew: ['Action cancelled!', 'Action cancelled!'], refusals: [cancelAnswer] };
+    expect(assessHealth(HEALTHY, two, [], answersCancelAttack)).toEqual(['unexpected refusal (spew): "Action cancelled!"']);
+    const rolled = { ...emptySignals(), spew: ['Action cancelled!'], refusals: [{ ...cancelAnswer, rollup: true }] };
+    expect(assessHealth(HEALTHY, rolled, [], answersCancelAttack)).toEqual(['unexpected refusal (spew): "Action cancelled!"']);
   });
   it('in the Grocer (0xA9B4016A, placeOf unknown): it walks out first, and spawns only once in an outdoor cell', async () => {
     const { d, ctx, walks } = field(true, { cell: 0xa9b4016a, place: 'unknown', exitTo: 0xa9b40033 });

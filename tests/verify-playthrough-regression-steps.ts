@@ -14,7 +14,7 @@ import {
   regressionSteps, rowOf, scrollTargetFor, shieldRelogStep, structureBarFraction, usedTool, sidePackFiller, visibleRowsOf, withRegressionSteps,
   WALK_SHORT_METRES, WALK_SHORT_MIN_MOVED, WALK_BEARINGS, judgeWalk, pointAlong, walkPlan, walkShortStep, shortcutTrayRefusal,
   type KeysState, judgeKeysState, readyForKeys, runningJumpCoastStep,
-  PACK_SPACE_WANTED, leavesNoTrace, mainPackFree, packSpaceStep, spawnHeld, acquiredLedgerPath, fileLedger, packSpaceDrops, recordAcquired,
+  PACK_SPACE_WANTED, leavesNoTrace, mainPackFree, packSpaceStep, spawnHeld, acquiredLedgerPath, fileLedger, packSpaceDrops, recordAcquired, packStackMerges,
 } from '../tools/lib/playthrough-regressions.ts';
 
 // The week's player-reported regressions as play-through steps (2026-11-07): the step order, --only, the report,
@@ -627,6 +627,80 @@ describe('a step leaves the character as it found it', () => {
     expect(packSpaceDrops(h as never, ledger, 0)).toEqual([]);
     // No ledger: only filler and spare food / ammo; a lone kind, a weapon, a kit stay.
     expect(packSpaceDrops(h as never, [], 99).map((p) => p.guid)).toEqual([7, 2, 4, 8]);
+  });
+
+  // lgateeor (2026-12-05): "none of the play-through's own leftovers to drop; 14 of 102 main-pack slots free, 15
+  // wanted": 19 Pyreal stacks, one per run's vendor-sell (ACE pays a sale with new coin stacks, CreatePayoutCoinStacks).
+  type HS = HI & { stack?: number; maxStack?: number };
+  const stackOf = (guid: number, wcid: number, name: string, itemType: number, stack: number, maxStack: number, container = MAIN): HS =>
+    ({ ...named(guid, wcid, name, itemType, container), stack, maxStack });
+  const lgateeorCoins = (): HS[] => [
+    stackOf(0x900, 273, 'Pyreal', 0x40, 9998, 25000), stackOf(0x901, 273, 'Pyreal', 0x40, 1155, 25000),
+    ...Array.from({ length: 17 }, (_, i) => stackOf(0x910 + i, 273, 'Pyreal', 0x40, 3, 25000)),
+  ];
+
+  it('packStackMerges: every coin stack merges onto the biggest, smallest first; nothing else, nothing dropped', () => {
+    const SACK = 0x50000002;
+    const h = { packs: [MAIN, SACK], items: [...lgateeorCoins(), stackOf(0x950, 273, 'Pyreal', 0x40, 5, 25000, SACK), named(0x960, 999, 'Thing', 0x80)] };
+    const m = packStackMerges(h as never, 1);
+    // Money is merged in full whatever `need` is: 18 merges, all onto the 9998 stack (it has room for every coin).
+    expect(m).toHaveLength(18);
+    expect(m.every((x) => x.money && x.onto === 0x900 && x.name === 'Pyreal')).toBe(true);
+    expect(new Set(m.map((x) => x.from)).size).toBe(18);
+    expect(m.map((x) => x.from)).not.toContain(0x950); // a side pack's stack stays where it is
+    expect(m.reduce((a, x) => a + x.amount, 0)).toBe(1155 + 17 * 3); // every coin lands; none lost
+    expect(m.at(-1)).toMatchObject({ from: 0x901, amount: 1155 }); // the smallest go first, the 1155 last
+  });
+
+  it('packStackMerges: a stack too big for any other stays; other stackables merge only while slots are wanted; money first', () => {
+    const h = { packs: [MAIN], items: [
+      stackOf(1, 302, 'Arrow', 0x100, 200, 250), stackOf(2, 302, 'Arrow', 0x100, 40, 250), stackOf(3, 302, 'Arrow', 0x100, 30, 250),
+      stackOf(4, 273, 'Pyreal', 0x40, 24000, 25000), stackOf(5, 273, 'Pyreal', 0x40, 2000, 25000), // no room: 26500 > 25000
+      stackOf(6, 273, 'Pyreal', 0x40, 500, 25000),
+      stackOf(7, 304, 'Lead Scarab', 0x1000, 1, 1), stackOf(8, 304, 'Lead Scarab', 0x1000, 1, 1), // not stackable
+    ] };
+    // 500 onto 24000; 2000 fits nowhere; 30 Arrows onto 200; then 40 onto 230 would be 270 > 250.
+    expect(packStackMerges(h as never, 99).map((x) => [x.from, x.onto])).toEqual([[6, 4], [3, 1]]);
+    // No slots wanted: the money still merges, the arrows don't.
+    expect(packStackMerges(h as never, 0).map((x) => [x.from, x.onto])).toEqual([[6, 4]]);
+    // A partial merge frees no slot, so it isn't planned.
+    expect(packStackMerges({ packs: [MAIN], items: [stackOf(1, 302, 'Arrow', 0x100, 200, 250), stackOf(2, 302, 'Arrow', 0x100, 51, 250)] } as never, 5)).toEqual([]);
+  });
+
+  it('pack-space merges the coin stacks through the client\'s merge (mergeStack) before giving up, and says how many slots that freed', async () => {
+    const own = Array.from({ length: 69 }, (_, i) => named(100 + i, 999, `Thing ${i}`, 0x80));
+    const state = { packs: [MAIN], items: [...own, ...lgateeorCoins()] as HS[], equipped: [] as HI[], mainCapacity: 102 };
+    expect(mainPackFree(state as never)).toBe(14);
+    const merges: Array<[number, number]> = [];
+    const { d, dropped } = heldDriver(state, {
+      mergeStack: (from: number, onto: number) => {
+        merges.push([from, onto]);
+        const f = state.items.find((i) => i.guid === from)!, o = state.items.find((i) => i.guid === onto)!;
+        o.stack = (o.stack ?? 1) + (f.stack ?? 1);
+        state.items = state.items.filter((i) => i.guid !== from);
+        return { ok: true, message: `merged ${f.stack} Pyreal` };
+      },
+    });
+    const r = await packSpaceStep().run(ctxOf(d, 'eor'));
+    expect(r.status).toBe('ok');
+    expect(merges).toHaveLength(18);
+    expect(dropped).toEqual([]);
+    const coins = state.items.filter((i) => i.wcid === 273);
+    expect(coins).toHaveLength(1);
+    expect(coins[0]!.stack).toBe(9998 + 1155 + 17 * 3);
+    expect(mainPackFree(state as never)).toBe(32);
+    expect(r.detail).toBe('merged 18 duplicate stack(s) in the main pack (Pyreal ×18): 18 slot(s) freed; 32 of 102 main-pack slots free');
+  });
+
+  it('pack-space: merges the server refuses free nothing, are named, and the step still fails honestly', async () => {
+    const own = Array.from({ length: 69 }, (_, i) => named(100 + i, 999, `Thing ${i}`, 0x80));
+    const state = { packs: [MAIN], items: [...own, ...lgateeorCoins()] as HS[], equipped: [] as HI[], mainCapacity: 102 };
+    const { d, dropped } = heldDriver(state, { mergeStack: () => ({ ok: false, message: 'not merged: Pyreal: no answer from the server in 4 s' }) });
+    const r = await packSpaceStep().run(ctxOf(d, 'eor'));
+    expect(r.status).toBe('fail');
+    expect(dropped).toEqual([]);
+    expect(r.detail).toMatch(/^merged 18 duplicate stack\(s\) in the main pack \(Pyreal ×18\): 0 slot\(s\) freed; not merged: Pyreal #920 onto #900: not merged: Pyreal: no answer/);
+    expect(r.detail).toContain('14 of 102 main-pack slots free, 15 wanted');
   });
 
   it('the run\'s end records what the run acquired after pack-space (not money or packs) and forgets what is gone', async () => {

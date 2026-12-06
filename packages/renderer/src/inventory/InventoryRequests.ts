@@ -230,3 +230,26 @@ export function handleAttemptFailed(
   const cleared = tracker.respond(objectId);
   return { objectId, request, text: text || null, cleared };
 }
+
+/**
+ * BUG.pending-place-stuck — the objects whose waiting ghost and item-list
+ * pending cell a 0x00A0 ends: the object ServerSaysAttemptFailed ran on
+ * (GenItemHolder::ServerSaysAttemptFailed_s @ 004fc520 → each list's
+ * UIElement_ItemList::ServerSaysAttemptFailed @ 004e4c20), and the message's
+ * own object. Retail's object table holds every object the server told it of
+ * until a delete; ours forgets a ground object with the 3D view and a
+ * container's contents with the panel, so a placement of an object the
+ * client no longer has (the server's "Source item not found!") records no
+ * request (UIAttemptPutInContainer's state test) and its failure resolves
+ * nothing: the ghost it showed in the pack never went, and every later drop
+ * there read "Already attempting to place … here". The server naming the
+ * object is its answer for that object. Each is a guid-matched clear, so a
+ * pending cell for any other object stays.
+ */
+export function attemptFailedAnsweredGuids(outcome: AttemptFailedOutcome, messageGuid: number): number[] {
+  const out: number[] = [];
+  for (const g of [outcome.objectId >>> 0, messageGuid >>> 0]) {
+    if (g !== 0 && !out.includes(g)) out.push(g);
+  }
+  return out;
+}
