@@ -21,7 +21,7 @@
 # logged in docs/deploy-overrides.md. In GitHub Actions the workflow's test job is the gate (the
 # live gate can't run there).
 #
-# AWS: AWS_PROFILE (default webac, unless credentials are in the environment, as in
+# AWS: AWS_PROFILE (default webac-deploy when configured, else webac; unless credentials are in the environment, as in
 # CI) and AWS_REGION (default us-east-1). WEBAC_REGISTRY overrides the registry host.
 set -euo pipefail
 
@@ -45,7 +45,9 @@ done
 [ -n "$COMMIT" ] || usage
 case "$ONLY" in ""|web|bridge) ;; *) usage ;; esac
 
-if [ -z "${AWS_ACCESS_KEY_ID:-}" ] && [ -z "${AWS_PROFILE:-}" ]; then export AWS_PROFILE=webac; fi
+if [ -z "${AWS_ACCESS_KEY_ID:-}" ] && [ -z "${AWS_PROFILE:-}" ]; then
+  if aws configure get aws_access_key_id --profile webac-deploy >/dev/null 2>&1; then export AWS_PROFILE=webac-deploy; else export AWS_PROFILE=webac; fi
+fi
 export AWS_REGION="${AWS_REGION:-us-east-1}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 SHA="$(git -C "$REPO" rev-parse --verify "$COMMIT^{commit}")"
