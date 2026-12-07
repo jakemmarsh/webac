@@ -16,6 +16,8 @@ import { AgentApi, type AgentHost } from '../packages/renderer/src/agent/AgentAp
 import { FakeHost, run } from './_harness/agentFake.ts';
 import { parseCreateObject } from '../packages/network/src/MessageSerializer.ts';
 import { buildInventoryEntry } from '../packages/renderer/src/network/objectSubjectRouting.ts';
+import { publicDescFields } from '../packages/renderer/src/agent/inventoryRow.ts';
+import { InventoryManager } from '../packages/shared/src/inventory/InventoryManager.ts';
 
 const CRLF = (lines: string[]) => lines.join('\r\n');
 /** A SalvageCombine block's body as VTClassic writes it (UTLBlock_SalvageCombine.Write). */
@@ -28,20 +30,19 @@ const utlWith = (block: string | null) => {
 };
 
 /** A CreateObject for a salvage bag: WeenieHeaderFlag.Workmanship (0x01000000) float, then MaterialType (0x80000000) u32. */
-function bagCreateObject(workmanship: number | null, material: number): Uint8Array {
+function bagCreateObject(workmanship: number | null, material: number, name = 'Salvage (40)', itemType = 0x40000000, guid = 0x80036667): Uint8Array {
   const b: number[] = [];
   const u8 = (v: number) => b.push(v & 0xff);
   const u16 = (v: number) => { u8(v); u8(v >> 8); };
   const u32 = (v: number) => { u16(v); u16(v >>> 16); };
   const align = () => { while (b.length % 4) u8(0); };
   const flags = (workmanship !== null ? 0x01000000 : 0) | 0x80000000;
-  u32(0x80036667); u8(0x11); u8(0); u8(0); u8(0); align(); u32(0); u32(0);
+  u32(guid); u8(0x11); u8(0); u8(0); u8(0); align(); u32(0); u32(0);
   for (let i = 0; i < 9; i++) u16(0);
   align();
   u32(flags >>> 0);
-  const name = 'Salvage (40)';
   u16(name.length); for (const c of name) u8(c.charCodeAt(0)); align();
-  u16(20983); u16(1); u32(0x40000000); u32(0); align();
+  u16(20983); u16(1); u32(itemType); u32(0); align();
   if (workmanship !== null) { const f = new DataView(new ArrayBuffer(4)); f.setFloat32(0, workmanship, true); for (let i = 0; i < 4; i++) u8(f.getUint8(i)); }
   u32(material);
   return new Uint8Array(b);
@@ -57,6 +58,54 @@ describe('a salvage bag\'s workmanship off the wire', () => {
     expect(none.workmanship).toBeUndefined();
     expect(none.materialType).toBe(61);
     expect(buildInventoryEntry(none).workmanship).toBeUndefined();
+  });
+});
+
+describe('BUG.auto-salvage-no-material (webac#37): a carried weapon keeps its material and workmanship', () => {
+  // ACE SerializeCreateObject (WorldObject_Networking.cs:785, :820): an Acid Hatchet with ItemWorkmanship 8 and
+  // MaterialType 57 is sent with WeenieHeaderFlag.Workmanship (8.0) and MaterialType (57).
+  const HATCHET = 0x80004a01;
+  const hatchet = () => parseCreateObject(bagCreateObject(8, 57, 'Acid Hatchet', 0x1, HATCHET))!;
+
+  it('wire -> inventory record -> agent row: MaterialType and Workmanship reach the row, so the item may be salvaged', () => {
+    const obj = hatchet();
+    expect(obj.materialType).toBe(57);
+    expect(obj.workmanship).toBeCloseTo(8);
+    const inv = new InventoryManager();
+    inv.addItem(buildInventoryEntry({ ...obj, containerId: 0x50000001 }), HATCHET);
+    const row = { guid: HATCHET, name: 'Acid Hatchet', ...publicDescFields(inv.getItem(HATCHET)) };
+    expect(row.materialType).toBe(57);
+    expect(row.workmanship).toBeCloseTo(8);
+    // The appraisal (ACE sends 131 and 105 in it too) says nothing that blocks it.
+    expect(salvageRefusal(row, { int: { 131: 57, 105: 8 }, bool: {} })).toBeNull();
+  });
+
+  it('one helper for worn and carried rows: the same record gives the same fields; Structure 0 of a MaxStructure is kept', () => {
+    const inv = new InventoryManager();
+    inv.addItem(buildInventoryEntry({ ...hatchet(), containerId: 0x50000001 }), HATCHET);
+    const rec = inv.getItem(HATCHET)!;
+    expect(publicDescFields(rec)).toEqual({ materialType: 57, workmanship: expect.closeTo(8), objectDescFlags: rec.objectDescFlags, ...(rec.weenieClassId ? { wcid: rec.weenieClassId } : {}) });
+    expect(publicDescFields({ structure: 0, maxStructure: 50 })).toEqual({ structure: 0 });
+    expect(publicDescFields({ structure: 0 })).toEqual({});
+    // UiEffects: the record's own, else the world object's.
+    expect(publicDescFields({ uiEffects: 0 }, { uiEffects: 1 })).toEqual({ uiEffects: 1 });
+    expect(publicDescFields(undefined, { uiEffects: 1 })).toEqual({ uiEffects: 1 });
+    expect(publicDescFields({ weenieClassId: 20646, uiEffects: 4 }, { uiEffects: 1 })).toEqual({ wcid: 20646, uiEffects: 4 });
+  });
+
+  it('salvageRefusal falls back to the appraisal\'s MaterialType (131) and ItemWorkmanship (105); never past a real refusal', () => {
+    const bare: SalvageItem = { guid: HATCHET, name: 'Acid Hatchet', itemType: 1 };
+    expect(salvageRefusal(bare, { int: { 131: 57, 105: 8 } })).toBeNull();
+    // Neither the description nor the appraisal has one: ACE HandleSalvaging skips it (Player_Crafting.cs:159, :171).
+    expect(salvageRefusal(bare, { int: { 105: 8 } })).toBe('it has no material');
+    expect(salvageRefusal(bare, { int: { 131: 57 } })).toBe('it has no workmanship');
+    expect(salvageRefusal(bare, null)).toBe('it has no material');
+    // The fallback never overrides worn, retained or tinkered.
+    const ints = { 131: 57, 105: 8 };
+    expect(salvageRefusal({ ...bare, equipped: true }, { int: ints })).toBe('it is worn');
+    expect(salvageRefusal({ ...bare, objectDescFlags: 0x01000000 }, { int: ints })).toBe('it is retained');
+    expect(salvageRefusal(bare, { int: ints, bool: { 91: true } })).toBe('it is retained');
+    expect(salvageRefusal(bare, { int: { ...ints, 171: 1 } })).toBe('it has been tinkered');
   });
 });
 
@@ -255,6 +304,18 @@ describe('the routine engine salvages what the loot rules took', () => {
     await step(3000);
     expect(salvaged).toEqual([]);
     expect(reports).toContain('Kept Iron Sword unsalvaged: it has been tinkered');
+  });
+
+  it('BUG.auto-salvage-no-material: a row without the description\'s material is salvaged on its appraisal\'s 131 / 105', async () => {
+    host.inv = [{ guid: UST, name: 'Ust', where: 'main pack', itemType: 0x20000000, wcid: 20646 } as never];
+    const reports: string[] = [];
+    api.routine.onReport = (r) => reports.push(r);
+    examined(0x80003001, { 131: 57, 105: 8 });
+    api.routine.start(profile({ loot: [{ label: 'New Rule', action: 'salvage', match: { name: '^Iron' } }] }));
+    await killAndLoot([{ guid: 0x80003001, name: 'Iron Hatchet' }], () => ({ objectDescFlags: 0 }));
+    await step(3000);
+    expect(reports.some((r) => r.includes('no material'))).toBe(false);
+    expect(salvaged).toEqual([[0x80003001]]);
   });
 
   it('no Ust: warned once, the item kept; a Ust in the pack later salvages it', async () => {

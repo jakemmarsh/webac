@@ -34,6 +34,9 @@ export const RETAINED_FLAG = 0x01000000;
 export const PROP_BOOL_RETAINED = 91;
 /** PropertyInt.NumTimesTinkered. */
 export const PROP_INT_NUM_TIMES_TINKERED = 171;
+/** PropertyInt.MaterialType and PropertyInt.ItemWorkmanship (ACE sends both in an appraisal: [AssessmentProperty]). */
+export const PROP_INT_MATERIAL_TYPE = 131;
+export const PROP_INT_ITEM_WORKMANSHIP = 105;
 /** A full salvage bag's units (ACE TryAddSalvage: MaxStructure ?? 100). */
 export const BAG_UNITS = 100;
 
@@ -61,12 +64,15 @@ export function findUst<T extends SalvageItem>(items: T[]): T | undefined {
 
 /**
  * Whether a carried item a Salvage rule took may go into the Ust: null when it may, else why not.
- * `props` is its appraisal (NumTimesTinkered and Retained are only known from one).
+ * `props` is its appraisal (NumTimesTinkered and Retained are only known from one). Material and workmanship come
+ * from the public description, else the appraisal's MaterialType (131) and ItemWorkmanship (105): ACE
+ * HandleSalvaging (Player_Crafting.cs:159, :171) skips an item whose MaterialType or Workmanship is null, and both
+ * are null exactly when neither the description nor the appraisal carries one.
  */
 export function salvageRefusal(item: SalvageItem, props: { int?: Record<number, number>; bool?: Record<number, boolean> } | null): string | null {
   if (item.equipped) return 'it is worn';
-  if (!item.materialType) return 'it has no material';
-  if (!item.workmanship) return 'it has no workmanship';
+  if (!(item.materialType || props?.int?.[PROP_INT_MATERIAL_TYPE])) return 'it has no material';
+  if (!(item.workmanship || props?.int?.[PROP_INT_ITEM_WORKMANSHIP])) return 'it has no workmanship';
   if (((item.objectDescFlags ?? 0) & RETAINED_FLAG) !== 0 || props?.bool?.[PROP_BOOL_RETAINED]) return 'it is retained';
   if ((props?.int?.[PROP_INT_NUM_TIMES_TINKERED] ?? 0) > 0) return 'it has been tinkered';
   return null;

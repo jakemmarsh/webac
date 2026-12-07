@@ -43,6 +43,11 @@ export const AREAS = {
     captures: ['inventory'],
     why: 'vendors, trade, giving, using and looting items',
   },
+  automation: {
+    steps: ['auto-salvage'],
+    captures: [],
+    why: 'VTank-style automation: routines, loot rules, salvaging (webac#37), the agent inventory rows they read',
+  },
   wield: { steps: ['shield-relog'], captures: ['inventory'], why: 'held items: wield, attach, the paperdoll' },
   movement: { steps: ['walk-short', 'running-jump-coast'], captures: ['hud-overview'], why: 'movement, physics, collision, animation' },
   combat: { steps: ['kill', 'corpse-open', 'loot-walk-away', 'loot-rest'], captures: ['hud-overview'], why: 'attacking, corpses' },
@@ -73,7 +78,7 @@ export const AREAS = {
   broad: {
     steps: [
       'enter-world', 'option-defaults', ...PANEL_STEPS, 'vendor-buy', 'vendor-sell', 'kill', 'corpse-open',
-      'walk-short', 'pack-scroll-sort', 'pack-bars', 'toolbar-relog', 'shield-relog', 'running-jump-coast', 'create-character-click',
+      'walk-short', 'pack-scroll-sort', 'pack-bars', 'toolbar-relog', 'shield-relog', 'auto-salvage', 'running-jump-coast', 'create-character-click',
       'cmd-loc', 'logout-relogin',
     ],
     captures: ['hud-overview', 'inventory', 'inventory-sidepack', 'toolbar-used-kit', 'char-attributes', 'magic-spellbook', 'social-fellowship', 'options-config', 'map'],
@@ -98,6 +103,9 @@ export const PATH_RULES: ReadonlyArray<readonly [glob: string, areas: readonly A
   ['packages/renderer/src/main.ts', ['broad']], ['packages/renderer/src/app.ts', ['broad']], ['packages/renderer/src/GameLoop.ts', ['broad']],
   ['packages/renderer/src/index.ts', ['broad']], ['packages/renderer/src/network/**', ['broad']], ['packages/renderer/src/dat/**', ['broad']],
   ['packages/renderer/src/agent/**', ['broad']], // the API the play-through drives
+  // VTank-style automation (also broad above): webac#37's salvage chain runs in auto-salvage (ACE eras).
+  ['packages/renderer/src/agent/RoutineEngine.ts', ['automation']], ['packages/renderer/src/agent/macro/**', ['automation']],
+  ['packages/renderer/src/agent/inventoryRow.ts', ['automation']], ['packages/shared/src/routines/**', ['automation']],
   ['packages/renderer/src/config/**', ['broad']], ['packages/renderer/src/utils/**', ['broad']],
   ['packages/renderer/src/ui/GameUI.ts', ['broad']], ['packages/renderer/src/ui/UIManager.ts', ['broad']], ['packages/renderer/src/ui/UIHost.ts', ['broad']],
   ['package.json', ['broad']], ['package-lock.json', ['broad']], ['tsconfig*.json', ['broad']], ['vite.config.*', ['broad']], ['index.html', ['broad']],
@@ -113,7 +121,7 @@ export const PATH_RULES: ReadonlyArray<readonly [glob: string, areas: readonly A
   ['packages/renderer/src/player/sidePackOrder.ts', ['inventory']], ['packages/renderer/src/player/deletedOwnedItem.ts', ['inventory']],
   ['packages/renderer/src/ui/wheelScroll.ts', ['inventory']], ['packages/renderer/src/ui/ScrollbarButtons.ts', ['inventory', 'panels']],
   ['packages/renderer/src/ui/Vendor*.ts', ['items']], ['packages/renderer/src/ui/SecureTradePanel.ts', ['items']],
-  ['packages/renderer/src/ui/tradeItemEntry.ts', ['items']], ['packages/renderer/src/ui/SalvagePanel.ts', ['items']],
+  ['packages/renderer/src/ui/tradeItemEntry.ts', ['items']], ['packages/renderer/src/ui/SalvagePanel.ts', ['items', 'automation']],
   ['packages/renderer/src/ui/BookModel.ts', ['items']], ['packages/renderer/src/world/OpenContainerTracker.ts', ['items']],
   ['packages/renderer/src/world/CloseCurrentContainer.ts', ['items']], ['packages/renderer/src/world/ViewContentsRouter.ts', ['items']],
   ['packages/renderer/src/input/UseObject.ts', ['items']], ['packages/renderer/src/input/CorpseCommands.ts', ['items', 'combat']],
@@ -184,7 +192,7 @@ export const PATH_RULES: ReadonlyArray<readonly [glob: string, areas: readonly A
   ['packages/renderer/src/ui/GlobalCursor.ts', ['panels']], ['packages/renderer/src/ui/HudTooltips.ts', ['panels']],
   ['packages/renderer/src/ui/examine/**', ['panels', 'items']], ['packages/renderer/src/ui/Examine*.ts', ['panels', 'items']],
   ['packages/renderer/src/ui/examineHeader.ts', ['panels', 'items']], ['packages/renderer/src/ui/appraisalColors.ts', ['panels', 'items']],
-  ['packages/renderer/src/ui/automation/**', ['panels']], ['packages/renderer/src/ui/magtools/**', ['panels']],
+  ['packages/renderer/src/ui/automation/**', ['panels', 'automation']], ['packages/renderer/src/ui/magtools/**', ['panels']],
 
   // Little or nothing the gate can see beyond the smoke.
   ['packages/renderer/src/audio/**', ['none']], ['packages/renderer/src/telemetry/**', ['none']],

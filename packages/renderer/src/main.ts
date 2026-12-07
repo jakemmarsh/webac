@@ -141,6 +141,7 @@ import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { AgentApi, agentApiEnabled, agentStopMovingReason, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
 import { createHostAttack } from './agent/hostAttack.js';
+import { publicDescFields } from './agent/inventoryRow.js';
 import { withPublicDescription, type AgentAppraisal, type PublicDescription } from './agent/itemRecord.js';
 import { skillKey, skillSpellLines, spellSkillMod } from './agent/spellFamilies.js';
 import { pluginLootSets } from './agent/pluginLootSets.js';
@@ -18530,7 +18531,7 @@ async function main() {
           // (CurrentWieldedLocation) or could be (ValidLocations), and the body it covers (ClothingPriority).
           const gearNums = (i: { validLocations?: number; clothingPriority?: number }) => ({ ...(i.validLocations ? { validLocations: i.validLocations >>> 0 } : {}), ...(i.clothingPriority ? { coverage: i.clothingPriority >>> 0 } : {}) });
           // Worn rows carry the same type label as pack rows (a worn wand had only slot "Held", and the macro's text test missed it).
-          const worn = playerState.equipment.getAll().map((e) => ({ guid: e.id >>> 0, name: e.name, where: 'equipped', slot: slotNames(e.slot) || String(e.slot), mask: Number(e.slot) >>> 0, ...gearNums(e), ...(e.stackSize > 1 ? { stack: e.stackSize } : {}), ...(typeBits(e.id >>> 0) ? { type: itemTypeLabel(typeBits(e.id >>> 0)!), itemType: typeBits(e.id >>> 0) } : {}), ...(ammoOf(e.id >>> 0) ? { ammoType: ammoOf(e.id >>> 0) } : {}), ...(playerState.inventory.getItem(e.id)?.materialType ? { materialType: playerState.inventory.getItem(e.id)!.materialType } : {}) }));
+          const worn = playerState.equipment.getAll().map((e) => ({ guid: e.id >>> 0, name: e.name, where: 'equipped', slot: slotNames(e.slot) || String(e.slot), mask: Number(e.slot) >>> 0, ...gearNums(e), ...(e.stackSize > 1 ? { stack: e.stackSize } : {}), ...(typeBits(e.id >>> 0) ? { type: itemTypeLabel(typeBits(e.id >>> 0)!), itemType: typeBits(e.id >>> 0) } : {}), ...(ammoOf(e.id >>> 0) ? { ammoType: ammoOf(e.id >>> 0) } : {}), ...publicDescFields(playerState.inventory.getItem(e.id), serverObjectManager?.getObject(e.id >>> 0)) }));
           const wornIds = new Set(worn.map((w) => w.guid));
           const held = playerState.inventory.getAll().filter((i) => !wornIds.has(i.id >>> 0)).map((i) => ({
             // A container or a RequiresPackSlot item (a pack, a focus) at the top level sits in the side pack slots, not the main pack.
@@ -18541,17 +18542,10 @@ async function main() {
             ...(i.validLocations ? { fits: slotNames(i.validLocations) } : {}),
             ...gearNums(i),
             ...(ammoOf(i.id >>> 0) ? { ammoType: ammoOf(i.id >>> 0) } : {}),
-            ...(i.weenieClassId ? { wcid: i.weenieClassId } : {}),
-            // UiEffects (a summoning essence's element glow): the carried item's own record, kept current by
-            // PublicUpdatePropertyInt, else a world object's; a pack item need not have one.
-            ...((i.uiEffects || serverObjectManager?.getObject(i.id >>> 0)?.uiEffects) ? { uiEffects: (i.uiEffects || serverObjectManager?.getObject(i.id >>> 0)?.uiEffects)! } : {}),
-            // Salvaging (VTank's Salvage loot action and CombineSalvage): the public description's material,
-            // units, workmanship (a bag's average) and Retained bit. Structure is also uses left (an essence's charges, a
-            // kit's uses), as the server last updated it: 0 of a MaxStructure is said, not dropped (a spent essence read
-            // as unknown and the macro's summon fell back to the examination's 50).
-            ...(i.structure || (i.structure === 0 && i.maxStructure) ? { structure: i.structure } : {}),
-            ...(i.workmanship ? { workmanship: i.workmanship } : {}),
-            ...(i.objectDescFlags !== undefined ? { objectDescFlags: i.objectDescFlags } : {}),
+            // Weenie class, UiEffects (the item's own record, else a world object's) and the salvaging fields
+            // (MaterialType, Structure, Workmanship, the Retained bit): one helper for worn and carried rows
+            // (agent/inventoryRow.ts; BUG.auto-salvage-no-material: carried rows had lost MaterialType).
+            ...publicDescFields(i, serverObjectManager?.getObject(i.id >>> 0)),
           }));
           return [...worn, ...held];
         },

@@ -84,6 +84,19 @@ describe('scopeFor', () => {
     expect(scopeFor([]).areas).toEqual(['smoke']);
     for (const e of ERAS) expect(stepsForEra(scopeFor([]).steps, planIds(e))).toEqual(SMOKE);
   });
+  it('automation (webac#37): the routine engine, the macro, the agent inventory rows and main.ts select auto-salvage in the ACE eras only', () => {
+    for (const p of ['packages/renderer/src/agent/RoutineEngine.ts', 'packages/renderer/src/agent/macro/salvagePlan.ts', 'packages/renderer/src/agent/inventoryRow.ts',
+      'packages/shared/src/routines/RoutineDoc.ts', 'packages/renderer/src/ui/automation/VhsWindow.ts', 'packages/renderer/src/ui/SalvagePanel.ts']) {
+      expect(areasForPath(p), p).toContain('automation');
+    }
+    for (const p of ['packages/renderer/src/agent/macro/salvagePlan.ts', 'packages/renderer/src/agent/inventoryRow.ts', 'packages/renderer/src/main.ts']) {
+      const s = scopeFor([p]);
+      expect(stepsForEra(s.steps, planIds('eor')), p).toContain('auto-salvage');
+      expect(stepsForEra(s.steps, planIds('classicace-customdm')), p).toContain('auto-salvage');
+      expect(stepsForEra(s.steps, planIds('ac1999-retail')), p).not.toContain('auto-salvage');
+    }
+    expect(stepsForEra(scopeFor(['packages/renderer/src/ui/InventoryPanel.ts']).steps, planIds('eor'))).not.toContain('auto-salvage');
+  });
   it('inventory UI: the pack steps and the inventory captures, plus the smoke', () => {
     const s = scopeFor(['packages/renderer/src/ui/InventoryPanel.ts']);
     expect(s.areas).toEqual(['smoke', 'inventory']);

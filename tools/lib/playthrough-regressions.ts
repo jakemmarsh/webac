@@ -13,6 +13,8 @@
  *   shield-relog            webac#26: a wielded shield DRAWS the same pose after a relog as right after equipping
  *                           (acDebug.heldPose: the holding frame and every part's applied placement frame), not the
  *                           same requested placement id (1999 shields fall back from 6 to frame 0)
+ *   auto-salvage            webac#37 (ACE eras only): a VTank Salvage loot rule takes a Rusted Dirk off a spawned chest
+ *                           ("Loot this Container") and the routine puts it into the Ust; never "Kept X unsalvaged"
  *   running-jump-coast      BUG.remote-running-jump-snapback: a running jump with W let go mid-air coasts v / ln 20
  *                           after landing (retail calc_friction @ 0050ee70), not a dead stop
  *   create-character-click  UX.chargen-click-during-texture-load: a Create Character click opens chargen, with
@@ -29,7 +31,8 @@
  * The pure helpers (scroll and drag picking, the meter, coast and chargen-wait verdicts) are tested in
  * tests/verify-playthrough-regression-steps.ts; the steps run live (the lead runs them).
  */
-import type { AgentResult } from '../../packages/renderer/src/agent/types.ts';
+import type { AgentItem, AgentResult } from '../../packages/renderer/src/agent/types.ts';
+import { ALL_MODULES_OFF, type RoutineProfile } from '../../packages/shared/src/routines/index.ts';
 import { capacityBarFraction, structureBarFraction } from '../../packages/renderer/src/ui/structureBar.ts';
 import { type HeldPose, heldPoseDifferences } from '../../packages/renderer/src/models/HeldPose.ts';
 import { INVENTORY_KINDS, compassPoint } from '../../packages/renderer/src/agent/format.ts';
@@ -37,7 +40,7 @@ import { shortcutDropRefusal1999 } from '../../packages/renderer/src/network/ite
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { type AcquiredEntry, type AcquiredLedger, type EraPlan, type Step, type StepContext, type StepOutcome, fail, ok, openHeading, settle, skip, walkOutOfBuilding } from './playthrough.ts';
+import { type AcquiredEntry, type AcquiredLedger, type EraPlan, type Step, type StepContext, type StepOutcome, adminSpawn, fail, ok, openHeading, settle, skip, walkOutOfBuilding } from './playthrough.ts';
 
 // ── Geometry ────────────────────────────────────────────────────────────────
 
@@ -1516,14 +1519,273 @@ export function createCharacterClickStep(): Step {
   };
 }
 
+// ── VTank-style automatic salvaging (webac#37) ─────────────────────────────
+
+/**
+ * webac#37 (Coldeve, 2026-12-06; BUG.auto-salvage-no-material): every item a Salvage loot rule took was kept with
+ * "Kept X unsalvaged: it has no material", because main.ts's agent inventory() rows had lost `materialType`.
+ *
+ * The step plays the whole chain a player's VTank profile runs: a loot rule takes the item off a container
+ * (RoutineEngine lootOne → toSalvage), then between containers salvageUpkeep puts it into the Ust (api.salvage with
+ * the item's inventory row). A kill's corpse holds random loot and ACE refuses any item put into a corpse ("You
+ * cannot put X in that.", Player_Inventory.cs:853), so the item is made certain another way: a Chest is spawned in
+ * front of the character (wcid 143: unlocked, no generator, no create list, in ace_world and ace_world_customdm), the
+ * item goes into it while it is open (PutItemInContainer, the store a drop on the open container's list sends;
+ * Player_Inventory.cs:952 takes it while you view it), and VTank's "Loot this Container" hotkey loots it with the
+ * profile's rules (the hotkey window's own call: VTankWindow.source.lootThis). ACE clears a chest's unmanaged items
+ * 120 s after it was opened (Chest.Reset, Default_ChestResetInterval), so the loot runs at once.
+ *
+ * Only the ACE eras: AC1999 has no salvaging (EraFeatures) and no @ci / @createliveops; the classic GDLE world has
+ * no play-through.
+ */
+export const AUTO_SALVAGE = {
+  /** Ust (CraftTool / TinkeringTool, both ACE worlds): salvageUpkeep's tool (findUst prefers this wcid). */
+  ust: { wcid: 20646, name: 'Ust' },
+  /**
+   * Rusted Dirk: MaterialType (PropertyInt 131) 62 Pyreal and ItemWorkmanship (105) 3 in ace_world and
+   * ace_world_customdm alike; no spells, wield requirements, retained or attuned flags; 200 burden. Salvaged it gives
+   * at least one unit (ACE CalcNumUnits: 1 + floor(skill / 194 × workmanship)), so a bag of Pyreal salvage.
+   */
+  item: { wcid: 23320, name: 'Rusted Dirk', material: 62, workmanship: 3 },
+  /** Chest: spawned for this many seconds (@createliveops' lifespan), so a run that fails leaves nothing standing. */
+  chest: { wcid: 143, name: 'Chest', lifespanS: 300, clearM: 6 },
+} as const;
+
+/** ItemType TinkeringMaterial (ACE ItemType 0x40000000): a salvage bag. */
+export const TINKERING_MATERIAL = 0x40000000;
+
+/** The step runs in this era: an ACE world (end of retail, ClassicACE), which salvages and has the admin spawns. */
+export const autoSalvageSupported = (era: Pick<EraPlan, 'key'>): boolean => era.key === 'eor' || era.key.startsWith('classicace-');
+
+/** The routine the step runs: a rules-only profile with looting on and one Salvage rule for the item, as a player's VTank profile has. */
+export function autoSalvageProfile(itemName: string): RoutineProfile {
+  const exact = `^${itemName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
+  return {
+    name: 'Play-through salvage',
+    modules: { ...ALL_MODULES_OFF, looting: true },
+    initialState: 'Default',
+    states: [{ name: 'Default', rules: [] }],
+    loot: [{ label: `Salvage ${itemName}`, action: 'salvage', match: { name: exact } }],
+    buffSets: [],
+    routes: [],
+  };
+}
+
+/** What the routine said about the item: its notes (status().last) and the chat lines its reports printed. */
+export interface SalvageSaid {
+  /** "Salvaged <name>" (the report) or "salvage <name>: salvaged …" (the note). */
+  salvaged: boolean;
+  /** Why it was kept ("Kept <name> unsalvaged: <why>" / "salvage: kept <name>: <why>"), or null. */
+  kept: string | null;
+  /** "No Ust in your inventory: …" */
+  noUst: boolean;
+  /** The loot rule took it ("Took to salvage <name>"). */
+  took: boolean;
+}
+
+const reEsc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Read the routine's notes and chat lines for the item (RoutineEngine salvageUpkeep / lootOne wording). */
+export function salvageSaid(lines: readonly string[], name: string): SalvageSaid {
+  const n = reEsc(name);
+  const keptRe = new RegExp(`(?:Kept ${n} unsalvaged|salvage: kept ${n}): (.+)$`, 'i');
+  let kept: string | null = null;
+  for (const l of lines) { const m = keptRe.exec(l); if (m) kept = m[1].trim(); }
+  return {
+    salvaged: lines.some((l) => new RegExp(`(?:^|[\\s)\\]:])Salvaged ${n}\\b|salvage ${n}: salvaged\\b`, 'i').test(l)),
+    kept,
+    noUst: lines.some((l) => /No Ust in your inventory/i.test(l)),
+    took: lines.some((l) => new RegExp(`Took to salvage ${n}\\b`, 'i').test(l)),
+  };
+}
+
+/** A salvage bag of `material` that the salvage made: a new guid, or a bag held before that grew. */
+export function newSalvageBag(before: readonly AgentItem[], after: readonly AgentItem[], material: number): AgentItem | null {
+  const was = new Map(before.map((i) => [i.guid, i]));
+  const bags = after.filter((i) => ((i.itemType ?? 0) & TINKERING_MATERIAL) !== 0 && i.materialType === material);
+  return bags.find((b) => !was.has(b.guid)) ?? bags.find((b) => (b.structure ?? 0) > (was.get(b.guid)?.structure ?? 0)) ?? null;
+}
+
+/**
+ * The verdict, while waiting (`final` false: 'pending' until something settles it) and at the end. A kept line (the
+ * webac#37 "it has no material" above all) or a missing Ust fails at once; it passes when the item is gone from the
+ * pack and a bag of its material came, or the routine said it salvaged it and the item is gone.
+ */
+export function judgeAutoSalvage(s: { name: string; said: SalvageSaid; carried: boolean; seenCarried: boolean; bag: AgentItem | null; final: boolean }): { status: 'ok' | 'fail' | 'pending'; detail: string } {
+  const { name, said } = s;
+  if (said.kept) return { status: 'fail', detail: `KEPT UNSALVAGED: "Kept ${name} unsalvaged: ${said.kept}"${/no material/i.test(said.kept) ? ' (webac#37: the inventory row lost its materialType)' : ''}` };
+  if (said.noUst) return { status: 'fail', detail: `the routine found no Ust ("No Ust in your inventory")` };
+  const looted = said.took || s.seenCarried || said.salvaged;
+  if (looted && !s.carried && s.bag) return { status: 'ok', detail: `${name} went into the Ust: ${s.bag.name} (material ${s.bag.materialType}${s.bag.structure !== undefined ? `, ${s.bag.structure} units` : ''}) is in the pack${said.salvaged ? `; the routine said "Salvaged ${name}"` : ''}` };
+  if (said.salvaged && !s.carried) return { status: 'ok', detail: `the routine said "Salvaged ${name}" and it is gone from the pack${s.final ? ' (no new salvage bag seen: merged onto one held?)' : ''}` };
+  if (!s.final) return { status: 'pending', detail: '' };
+  if (!looted) return { status: 'fail', detail: `the Salvage loot rule never took ${name} off the chest` };
+  if (s.carried) return { status: 'fail', detail: `${name} was looted but never salvaged (still in the pack)` };
+  return { status: 'fail', detail: `${name} left the pack, but no salvage bag of its material came and the routine never said "Salvaged ${name}"` };
+}
+
+/** The routine's report lines a player sees, and the setup's chatter: not the client's refusals. */
+export const AUTO_SALVAGE_CHATTER = /salvag|loot this container|took to|chest|ust\b|routine|macro|running|stopped|started/i;
+
+/** The server's open ground container as the client knows it (GameUI.openContainerGuid, set by its ViewContents; 0: none). */
+export const OPEN_CONTAINER_JS = '(() => { const ui = window.__ac && window.__ac.gameUI; return ui ? (ui.openContainerGuid >>> 0) : null; })()';
+const openContainerNow = (ctx: StepContext): Promise<number | null> => ctx.driver.evaluate<number | null>(OPEN_CONTAINER_JS);
+const hex = (g: number | null): string => (g ? `#${g.toString(16)}` : g === 0 ? 'none' : 'unknown');
+
+/** How long a Use's open is waited for (the server walks you there first), and how many Uses are sent. */
+export const CONTAINER_OPEN_WAIT_MS = 10_000;
+export const CONTAINER_OPEN_USES = 2;
+
+/**
+ * Use a ground container until the server has opened it to you: its ViewContents arrived (the client's open container is
+ * this one), not only a window drawn. A Use that brings no ViewContents in CONTAINER_OPEN_WAIT_MS is sent once more; never
+ * while the client says it is open (a Use of a container open to you closes it: Container.ActOnUse).
+ */
+export async function openContainerFor(ctx: StepContext, guid: number): Promise<{ ok: boolean; detail: string }> {
+  const { driver } = ctx;
+  const said: string[] = [];
+  for (let use = 1; use <= CONTAINER_OPEN_USES; use++) {
+    if ((await openContainerNow(ctx)) === guid >>> 0) return { ok: true, detail: said.length ? `${said.join('; ')}; open` : 'already open' };
+    const r = await driver.call<AgentResult>('use', [guid, {}], 60_000).catch((e: Error) => ({ ok: false, message: e.message } as AgentResult));
+    const t0 = driver.now();
+    let now = await openContainerNow(ctx);
+    while (now !== guid >>> 0 && driver.now() - t0 < CONTAINER_OPEN_WAIT_MS) {
+      await driver.sleep(250);
+      now = await openContainerNow(ctx);
+    }
+    if (now === guid >>> 0) {
+      const took = (driver.now() - t0) / 1000;
+      // A moment for the contents' creates behind the ViewContents.
+      await driver.sleep(500);
+      return { ok: true, detail: `${said.length ? `${said.join('; ')}; ` : ''}use ${use}: its ViewContents came ${took.toFixed(1)} s after the use answered` };
+    }
+    said.push(`use ${use} (${msg(r) || 'no answer'}): no ViewContents in ${CONTAINER_OPEN_WAIT_MS / 1000} s (open container: ${hex(now)})`);
+  }
+  return { ok: false, detail: said.join('; ') };
+}
+
+export function autoSalvageStep(opts: RegressionOptions = {}): Step {
+  return {
+    id: 'auto-salvage', title: 'A VTank Salvage loot rule takes an item and salvages it in the Ust (webac#37)', timeoutMs: 240_000,
+    async run(ctx) {
+      const { driver } = ctx;
+      const allow = [ADMIN_CHATTER, AUTO_SALVAGE_CHATTER];
+      if (!autoSalvageSupported(ctx.era)) return skip(`${ctx.era.label} has no salvaging to automate`);
+      const spawn = adminSpawn(ctx.era);
+      const cmds = ADMIN_COMMANDS[ctx.era.key];
+      if (!opts.admin || !spawn || !cmds) return skip('needs --admin (the Ust, the item and the chest are spawned)');
+      const { ust: U, item: I, chest: C } = AUTO_SALVAGE;
+      const inv = (): Promise<AgentItem[]> => driver.call<AgentItem[]>('inventory');
+      const setup: string[] = [];
+      // 1. A Ust in the pack (kept between runs: a tool, like the admin prep's wand).
+      let ust = (await inv()).find((i) => i.wcid === U.wcid && i.where !== 'equipped');
+      if (!ust) {
+        const got = await spawnHeld(ctx, U.wcid, 1);
+        ust = (await inv()).find((i) => got.includes(i.guid));
+        if (!ust) return fail(`${cmds.spawn(U.wcid)} brought no ${U.name} into the pack`, { allow });
+        setup.push(`${cmds.spawn(U.wcid)}: ${U.name} #${ust.guid.toString(16)}`);
+      } else setup.push(`${U.name} #${ust.guid.toString(16)} already held`);
+      // 2. The item, with its material on its pack row (the row webac#37's fix restored).
+      const itemGuid = (await spawnHeld(ctx, I.wcid, 1))[0];
+      if (!itemGuid) return fail(`${cmds.spawn(I.wcid)} brought no ${I.name} into the pack`, { allow });
+      setup.push(`${cmds.spawn(I.wcid)}: ${I.name} #${itemGuid.toString(16)}`);
+      const leftovers = async (): Promise<string> => {
+        if (opts.keepSpawned) return '';
+        if (!(await inv()).some((i) => i.guid === itemGuid)) return '';
+        const r = await driver.call<AgentResult>('drop', [itemGuid], 30_000).catch((e: Error) => ({ ok: false, message: e.message } as AgentResult));
+        return `; dropped the ${I.name} again (${msg(r)})`;
+      };
+      const row = (await inv()).find((i) => i.guid === itemGuid);
+      if (row?.materialType !== I.material) {
+        return fail(`the ${I.name}'s pack row says materialType ${row?.materialType ?? 'none'}, not ${I.material} (webac#37: main.ts inventory() rows lost materialType)${await leftovers()}`, { allow });
+      }
+      // 3. A chest in front of the character, on open ground (ACE places a command's object in front, in its own cell's context).
+      const out = await walkOutOfBuilding(ctx);
+      if (out.place !== 'outdoors') return skip(`${out.note}the character is in ${out.place === 'dungeon' ? 'a dungeon' : 'a building'}, where a spawned chest lands in a room${await leftovers()}`, { allow });
+      const at = await driver.call<{ x: number; y: number; heading: number } | null>('where');
+      const heading = at ? await openHeading(ctx, C.clearM, at) : null;
+      if (heading === null) return skip(`no ${C.clearM} m of open ground in any of eight directions for the chest${await leftovers()}`, { allow });
+      await driver.call('turn', [heading]);
+      await driver.sleep(800);
+      type Near = { guid: number; name: string; kind: string; dist: number };
+      const chests = async (): Promise<Near[]> => (await driver.call<{ nearby: Near[] }>('observe', [{ radius: 20, max: 80 }], 60_000)).nearby.filter((o) => o.name === C.name);
+      const had = new Set((await chests()).map((o) => o.guid));
+      await driver.chat(spawn.inWorld(C.wcid, C.lifespanS));
+      let chest: Near | undefined;
+      for (let i = 0; i < 20 && !chest; i++) { await driver.sleep(500); chest = (await chests()).find((o) => !had.has(o.guid)); }
+      if (!chest) return fail(`${spawn.inWorld(C.wcid, C.lifespanS)} brought no ${C.name} within 10 s${await leftovers()}`, { allow });
+      setup.push(`${spawn.inWorld(C.wcid, C.lifespanS)}: ${C.name} #${chest.guid.toString(16)} ${chest.dist.toFixed(1)} m off`);
+      // 4. Open it and put the item in (the store a drop on the open container's list sends). Only once the server's
+      // ViewContents for this chest has arrived (GameUI.openContainerGuid): the ClassicACE gate run of 2026-12-06 put the
+      // dirk in while the server's walk to the chest was still going ("Using the Chest", then "The Rusted Dirk can't be put
+      // in the container - the container is closed"): ACE and ClassicACE open a chest only in ActOnUse at the walk's end
+      // (Container.ActOnUse → Open → SendInventory), and refuse a put before it (Player_Inventory.cs, TheContainerIsClosed).
+      const opened = await openContainerFor(ctx, chest.guid);
+      setup.push(`opened it (${opened.detail})`);
+      if (!opened.ok) return fail(`the ${C.name} did not open: ${opened.detail}${await leftovers()}`, { allow, screenshots: await shots(ctx, 'auto-salvage-chest') });
+      const sent = await driver.evaluate<boolean>(`!!(window.acDebug && window.acDebug.putInPack && window.acDebug.putInPack(${itemGuid}, ${chest.guid}))`);
+      let inChest = false;
+      for (let i = 0; i < 20 && sent && !inChest; i++) { await driver.sleep(300); inChest = !(await inv()).some((x) => x.guid === itemGuid); }
+      if (!inChest) return fail(`the ${I.name} did not go into the open ${C.name} (${sent ? 'sent; still in the pack after 6 s' : 'acDebug.putInPack missing'}; the client's open container: ${hex(await openContainerNow(ctx))})${await leftovers()}`, { allow });
+      setup.push(`put the ${I.name} into it`);
+      // 5. The routine: start it through the agent API, then VTank's "Loot this Container" on the open chest.
+      const before = await inv();
+      // The routine's log outlives a run: only lines that came after this start count.
+      const prior = new Set((await driver.call<{ last?: string[] }>('routineStatus').catch(() => ({ last: [] }))).last ?? []);
+      const start = await driver.call<AgentResult>('routineStart', [autoSalvageProfile(I.name)]);
+      if (!start.ok) return fail(`routineStart: ${msg(start)}`, { allow });
+      const chatFrom = driver.peek().chat.length;
+      let verdict: ReturnType<typeof judgeAutoSalvage> = { status: 'pending', detail: '' };
+      let notes: string[] = [];
+      try {
+        const lt = await driver.evaluate<{ ok: boolean; message: string } | null>(
+          '(() => { const w = window.__ac && window.__ac.gameUI && window.__ac.gameUI.vtankModel; return w && w.source && w.source.lootThis ? w.source.lootThis() : null; })()');
+        if (!lt?.ok) return fail(`VTank's Loot this Container: ${lt ? lt.message : 'the VTank window\'s source has no lootThis'}`, { allow });
+        // 6. Wait for the loot and the salvage (the appraisal first: up to SALVAGE_EXAMINE_MS), reading what the routine said.
+        let seenCarried = false;
+        const end = driver.now() + 45_000;
+        for (;;) {
+          await driver.sleep(500);
+          const st = await driver.call<{ last?: string[] }>('routineStatus').catch(() => ({ last: [] }));
+          notes = (st.last ?? []).filter((l) => !prior.has(l));
+          const now = await inv();
+          const carried = now.some((x) => x.guid === itemGuid);
+          seenCarried ||= carried;
+          const final = driver.now() >= end;
+          verdict = judgeAutoSalvage({ name: I.name, said: salvageSaid([...notes, ...driver.peek().chat.slice(chatFrom)], I.name), carried, seenCarried, bag: newSalvageBag(before, now, I.material), final });
+          if (verdict.status !== 'pending' || final) break;
+        }
+      } finally {
+        await driver.call('routineStop').catch(() => undefined);
+        await driver.call('close', ['container']).catch(() => undefined);
+      }
+      const screenshots = await shots(ctx, 'auto-salvage');
+      // 7. Cleanup: the bag it made dropped (the Ust is kept), the item dropped if it is still carried.
+      let tidy = await leftovers();
+      if (verdict.status === 'ok' && !opts.keepSpawned) {
+        const bag = newSalvageBag(before, await inv(), I.material);
+        if (bag) { const r = await driver.call<AgentResult>('drop', [bag.guid], 30_000).catch((e: Error) => ({ ok: false, message: e.message } as AgentResult)); tidy += `; dropped ${bag.name} (${msg(r)})`; }
+      }
+      const tail = `${setup.join('; ')}${tidy}`;
+      const said = notes.filter((l) => /salvag|loot this container/i.test(l)).slice(-4);
+      return verdict.status === 'ok'
+        ? ok(`${verdict.detail} (${tail})`, { screenshots, allow: [...allow, /drop/i] })
+        : fail(`${verdict.detail}; routine notes: ${said.length ? said.join(' | ') : notes.slice(-4).join(' | ') || 'none'} (${tail})`, { screenshots, allow: [...allow, /drop/i] });
+    },
+  };
+}
+
 // ── Composition ────────────────────────────────────────────────────────────
 
 /** The regression step ids, in run order (option-defaults runs right after entering the world). */
 export const REGRESSION_STEP_IDS = ['option-defaults', 'pack-space', 'walk-short', 'pack-scroll-sort', 'pack-bars', 'toolbar-relog', 'shield-relog', 'running-jump-coast', 'create-character-click'] as const;
+/** Regression steps only some eras have (autoSalvageSupported): run after shield-relog, before running-jump-coast. */
+export const ERA_REGRESSION_STEP_IDS = ['auto-salvage'] as const;
 
-/** The regression steps for an era (every one exists in all three eras: none is skipped by era). */
-export function regressionSteps(_era: EraPlan, opts: RegressionOptions = {}): Step[] {
+/** The regression steps for an era (all three eras run REGRESSION_STEP_IDS; auto-salvage only where it can salvage). */
+export function regressionSteps(era: EraPlan, opts: RegressionOptions = {}): Step[] {
   return [optionDefaultsStep(), packSpaceStep(), walkShortStep(), ...[packScrollSortStep(opts), packBarsStep(opts), toolbarRelogStep(), shieldRelogStep(opts)].map((s) => leavesNoTrace(s, opts)),
+    ...(autoSalvageSupported(era) ? [autoSalvageStep(opts)] : []),
     runningJumpCoastStep(), createCharacterClickStep()];
 }
 
