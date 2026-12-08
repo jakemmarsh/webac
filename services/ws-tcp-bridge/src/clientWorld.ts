@@ -27,6 +27,18 @@ export const WORLD_MODALS = ['popup', 'message', 'confirm', 'dialog', 'book'] as
 export const GPU_CLASSES = ['integrated', 'discrete', 'software', 'unknown'] as const;
 /** BUG.hidden-tab-session-drop — what ended a dropped session (renderer WorldReporter WORLD_END_CAUSES). */
 export const WORLD_END_CAUSES = ['socket_closed', 'server_disconnect', 'server_net_error', 'server_silent', 'client_suspended', 'local', 'link_dead', 'server_boot', 'account_taken', 'other_tab'] as const;
+/**
+ * OBS.server-boot-source — which message ended an account-level session (renderer WorldReporter
+ * WORLD_BOOT_KINDS), the CharacterError code (BOOT_CODE_MAX) and an AccountBoot reason's closed code
+ * (renderer PreworldReporter BOOT_REASON_TOKENS; never the reason text).
+ */
+export const WORLD_BOOT_KINDS = ['boot', 'banned', 'character_error', 'other_tab'] as const;
+export const BOOT_CODE_MAX = 255;
+export const BOOT_REASON_TOKENS = [
+  'boot_no_reason', 'boot_password_mismatch', 'boot_client_version', 'boot_dat_newer', 'boot_dat_incomplete',
+  'boot_dat_location_missing', 'boot_world_closed', 'boot_forced_logoff_system', 'boot_forced_logoff_admin',
+  'boot_vpn_blocked', 'boot_address_limit', 'boot_admin', 'boot_other',
+] as const;
 
 interface WorldIds {
   era: string | null;
@@ -55,6 +67,10 @@ export interface ClientWorldLeftEvent extends WorldIds {
   closeCode?: number | null;
   /** OBS.drop-during-logout — the session ended while the player's logout was pending (present only when true). */
   loggingOut?: true;
+  /** OBS.server-boot-source — an account-level end's source: which message, the CharacterError code, the AccountBoot reason's closed code. */
+  bootKind?: typeof WORLD_BOOT_KINDS[number] | null;
+  bootCode?: number | null;
+  bootReason?: typeof BOOT_REASON_TOKENS[number] | null;
   /** How long the page had been hidden at the end (null = visible), and its page-lifecycle freezes. */
   hiddenMs?: number | null;
   freezes?: number | null;
@@ -112,6 +128,10 @@ export interface ClientFirstMinuteEvent extends WorldIds {
   closeCode?: number | null;
   /** OBS.drop-during-logout — the session ended while the player's logout was pending (present only when true). */
   loggingOut?: true;
+  /** OBS.server-boot-source — an account-level end's source: which message, the CharacterError code, the AccountBoot reason's closed code. */
+  bootKind?: typeof WORLD_BOOT_KINDS[number] | null;
+  bootCode?: number | null;
+  bootReason?: typeof BOOT_REASON_TOKENS[number] | null;
   /** OBS.dm-stall-diagnostics — the connection's state when a silent / closed session ended (netDiag.ts). */
   net?: NetDiag;
   /** PERF.slow-first-minute-diagnostics (renderer WorldReporter): why a first minute was slow. */
@@ -852,12 +872,20 @@ function closeCode(v: unknown): number | null {
   return n !== null && n >= 1000 ? n : null;
 }
 /** The drop fields, present only when the page sent them (older pages do not). */
-function dropFields(b: Record<string, unknown>): { endCause?: typeof WORLD_END_CAUSES[number] | null; closeCode?: number | null; loggingOut?: true; net?: NetDiag } {
+function dropFields(b: Record<string, unknown>): {
+  endCause?: typeof WORLD_END_CAUSES[number] | null; closeCode?: number | null; loggingOut?: true;
+  bootKind?: typeof WORLD_BOOT_KINDS[number] | null; bootCode?: number | null; bootReason?: typeof BOOT_REASON_TOKENS[number] | null;
+  net?: NetDiag;
+} {
   return {
     ...('endCause' in b ? { endCause: pick(b.endCause, WORLD_END_CAUSES) } : {}),
     ...('closeCode' in b ? { closeCode: closeCode(b.closeCode) } : {}),
     // OBS.drop-during-logout — exactly true or absent (tools/monitor/resume-check.py reads loggingOut=true).
     ...(b.loggingOut === true ? { loggingOut: true as const } : {}),
+    // OBS.server-boot-source — closed sets and a small int; anything else is null (the log line drops nulls).
+    ...('bootKind' in b ? { bootKind: pick(b.bootKind, WORLD_BOOT_KINDS) } : {}),
+    ...('bootCode' in b ? { bootCode: uint(b.bootCode, BOOT_CODE_MAX) } : {}),
+    ...('bootReason' in b ? { bootReason: pick(b.bootReason, BOOT_REASON_TOKENS) } : {}),
     ...netDiagField(b.net),
   };
 }

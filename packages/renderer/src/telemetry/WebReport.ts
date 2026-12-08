@@ -20,6 +20,7 @@
  * the client IP itself.
  */
 import type { WorldListStep } from '../launcher/worldDirectory.js';
+import { clipMiddle, stripUrlQueries } from './ErrorReporter.js';
 import { BROWSER_ID_PATTERN } from './LoginTags.js';
 import { TelemetryOutbox, defaultTelemetrySend } from './TelemetryOutbox.js';
 
@@ -100,7 +101,7 @@ export function browserBrand(nav: NavLike | null | undefined): string {
 export function buildWebReport(input: WebReportInput, nav: NavLike | null | undefined): WebReport {
   const err = input.error as { name?: unknown; message?: unknown } | null | undefined;
   const name = typeof err?.name === 'string' && err.name ? err.name.slice(0, 40) : null;
-  const message = typeof err?.message === 'string' && err.message ? err.message.slice(0, MESSAGE_MAX) : null;
+  const message = typeof err?.message === 'string' && err.message ? clipMiddle(stripUrlQueries(err.message), MESSAGE_MAX) : null;
   return {
     kind: input.kind,
     build: input.build.slice(0, 40),

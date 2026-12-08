@@ -13,14 +13,19 @@
  *  - combat's bestSpell walked the whole book for every family of every monster (combatPlan.ts familySpells).
  * And the macro saw only the first 1,000 spells of the book (spells('', 1000)).
  *
+ * PERF.routine-standby-upkeep (2026-12-08, first_minute 04:11Z, trace 753d5f1e3f40a13d: `upkeep` 11.2 ms a frame with
+ * no macro running, GTX 1050 laptop): the stand-by upkeep's dead check built the whole observation of you (a pack
+ * rebuild per side pack), and a paused run's nav watch did the same. Measured here with a full VirindiTank import.
+ *
  * Shared code in every era: the cost runs over the end-of-retail, Dark Majesty (Classic Dereth 1.1) and AC1999 spell
  * tables where their DATs are present. `PLAN_COST_REPORT=1` prints the per-step numbers.
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { performance as perfHooks } from 'node:perf_hooks';
-import { ALL_MODULES_OFF, EquipMask, emptyVtankData, getPlayerFormula, type RoutineProfile } from '../packages/shared/src/index.ts';
+import { ALL_MODULES_OFF, EquipMask, emptyVtankData, getPlayerFormula, importUsd, type RoutineProfile } from '../packages/shared/src/index.ts';
+import { MACRO_DEFAULTS } from '../packages/renderer/src/agent/RoutineEngine.ts';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import { VtMacro } from '../packages/renderer/src/agent/macro/vtMacro.ts';
 import { KnownSpellRows, knownSpellRow, type KnownSpellTableRow } from '../packages/renderer/src/agent/knownSpellRows.ts';
@@ -28,7 +33,7 @@ import { withPublicDescription, type AgentAppraisal } from '../packages/renderer
 import { MagicController } from '../packages/renderer/src/controllers/MagicController.ts';
 import { ROUTINE_PHASE } from '../packages/renderer/src/telemetry/MainThreadCost.ts';
 import type { AgentItem } from '../packages/renderer/src/agent/types.ts';
-import { FakeHost } from './_harness/agentFake.ts';
+import { FakeHost, run } from './_harness/agentFake.ts';
 import { DAT_PATHS, DAT_SETS_DIR, openDat } from './_harness/dat.js';
 
 const realNow = perfHooks.now.bind(perfHooks);
@@ -136,6 +141,28 @@ function prodLikePlayer(table: Table, opts: { memo: boolean }) {
 }
 type Player = ReturnType<typeof prodLikePlayer>;
 
+/**
+ * PERF.routine-standby-upkeep — a full VirindiTank import as a player keeps it selected in the window: hunter.usd's
+ * tabs grown to a hunting profile's size (81 monster rows naming their weapons by object id, as a .usd made on another
+ * character does; 31 Items-tab rows, 21 consumables, 60 extra buffs), every setting written out, a meta of 20 states ×
+ * 15 rules, 400 loot rules and a 300-point route.
+ */
+function vtankImport(): VtProfile {
+  const base = { name: 'Hunter', modules: { ...ALL_MODULES_OFF, buffs: true, vitals: true, combat: true, looting: true, navigation: true, inventory: true }, initialState: 'Default', states: [], loot: [], buffSets: [], routes: [], macro: true, ruleFiring: 'once', settings: {} } as unknown as RoutineProfile;
+  const imp = importUsd(base, readFileSync(resolve(__dirname, 'fixtures/vtank/hunter.usd'), 'latin1')).value as VtProfile;
+  const v = imp.vtank;
+  for (let i = 0; i < 80; i++) v.monsters.push({ ...v.monsters[0], name: `Monster ${i}`, weapon: null, offhand: null, vt: { weapon: 0x7f000000 + i } });
+  for (let i = 0; i < 30; i++) v.items.push({ name: `Buff Item ${i}` });
+  for (let i = 0; i < 20; i++) v.consumables.push(`Mana Stone ${i}`);
+  for (let i = 0; i < 60; i++) v.extraBuffs.push(`Extra Buff ${i}`);
+  imp.settings = { ...MACRO_DEFAULTS, ...imp.settings };
+  imp.states = Array.from({ length: 20 }, (_, s) => ({ name: s ? `S${s}` : 'Default', rules: Array.from({ length: 15 }, (_, r) => ({ when: [{ kind: 'all', conditions: [{ kind: 'always' }, { kind: 'not', condition: { kind: 'inventory', names: [`X${r}`], count: 2 } }] }], do: [{ kind: 'chat', text: `/vt opt set x ${r}` }] })) })) as never;
+  imp.loot = Array.from({ length: 400 }, (_, i) => ({ action: 'keep', match: { name: `Thing ${i}` } })) as never;
+  imp.routes = [{ name: 'Loop', mode: 'circular', points: Array.from({ length: 300 }, (_, i) => `${(i / 10).toFixed(1)}N, 33.6E`) }];
+  return imp;
+}
+
+
 type Scenario = 'fight' | 'idle' | 'buff due, never lands' | 'component test on';
 function setScenario(pl: Player, vt: VtMacro, sc: Scenario): { combat: boolean; buffing: boolean; idle: boolean } {
   if (sc === 'idle') for (const g of pl.monsters) pl.host.objs.delete(g);
@@ -230,6 +257,56 @@ describe.skipIf(!anyEra)('a VirindiTank step\'s planning cost (needs DAT files)'
       api.routine.stop();
       report.push(`${era.padEnd(14)} routine ${(all / ticks).toFixed(2)} ms/tick, plan ${(plan / ticks).toFixed(2)} ms/tick over ${ticks} ticks (20 s)`);
       if (ASSERT) expect(plan / ticks, era).toBeLessThan(10);
+    }
+    if (REPORT) process.stderr.write(`\n${report.join('\n')}\n`);
+  }, 120_000);
+
+  it('the stand-by upkeep (Run Macro off) and a paused run cost one pack read a step, with a full VirindiTank import', async () => {
+    const report: string[] = [];
+    for (const [era, table] of tables) {
+      const pl = prodLikePlayer(table, { memo: true });
+      // The main pack and seven side packs (main.ts's packs(): Autocram's view, which the observation of you names).
+      (pl.host as unknown as Record<string, unknown>).packs = () => [{ slot: 0, guid: pl.host.me.guid, capacity: 102, count: 60 }, ...Array.from({ length: 7 }, (_, i) => ({ slot: i + 1, guid: pl.carried[140 + i].guid, capacity: 24, count: 10 }))];
+      // No agent attached (Claude off, no relay): the API's idle tick, as for every player who only uses the plugins.
+      (pl.host as unknown as Record<string, unknown>).agentAttached = () => false;
+      // The worn items' examinations every 90 s (manaStep) are answered, as the server does.
+      for (const c of pl.carried) pl.host.appraisals.set(c.guid, c.name);
+      const api = new AgentApi(pl.host);
+      api.routine.tickClock = realNow;
+      // The VirindiTank window's answer (VTankWindow.standbyProfile): the selected profile of the character in the world.
+      const doc = { profiles: [vtankImport()] };
+      api.routine.standby = () => (api.characterName() ? doc.profiles.find((p) => p.name === 'Hunter') ?? null : null);
+      const ticks = 200; // 20 s at the agent tick's 100 ms: 40 steps
+      const steps = (ticks * 100) / 500;
+      const measure = async (): Promise<{ perStep: number; perTick: number; maxTick: number; reads: number }> => {
+        const before = pl.calls.get('inventory') ?? 0;
+        let sum = 0, max = 0;
+        for (let i = 0; i < ticks; i++) {
+          pl.host.t += 100;
+          vi.advanceTimersByTime(100);
+          api.tick();
+          let tick = 0;
+          for (const v of api.routine.tickMs) tick += v;
+          sum += tick;
+          max = Math.max(max, tick);
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        return { perStep: sum / steps, perTick: sum / ticks, maxTick: max, reads: ((pl.calls.get('inventory') ?? 0) - before) / steps };
+      };
+      const off = await measure();
+      api.routine.start(doc.profiles[0]);
+      api.routine.pause();
+      const paused = await measure();
+      api.routine.stop();
+      const line = (r: typeof off) => `${r.perStep.toFixed(2)} ms/step (${r.perTick.toFixed(2)} ms/tick, worst tick ${r.maxTick.toFixed(2)}), host pack reads ${r.reads.toFixed(1)}/step`;
+      report.push(`${era.padEnd(14)} stand-by ${line(off)}\n${''.padEnd(14)} paused   ${line(paused)}`);
+      if (!ASSERT) continue;
+      // Before: 1 + 8 host pack reads a step (the dead check's whole observation: trade notes and each side pack's name)
+      // plus the monsters' weapon names, each a copy of the pack: ~5 ms a step on an M-series Mac.
+      expect(off.reads, era).toBeLessThanOrEqual(1);
+      expect(paused.reads, era).toBeLessThanOrEqual(1);
+      expect(off.perStep, era).toBeLessThan(3);
+      expect(paused.perStep, era).toBeLessThan(3);
     }
     if (REPORT) process.stderr.write(`\n${report.join('\n')}\n`);
   }, 120_000);
@@ -484,5 +561,142 @@ describe('remembered places are written behind (the agent tick, PERF.routine-pla
     for (let i = 0; i < AgentApi.PLACES_SAVE_MS / 100 + 1; i++) tick();
     const saved = new Map<number, { y: number }>(JSON.parse(store.get(`acAgent.places.${host.me.name}`)!));
     expect(saved.get(npcs[0].guid)?.y).toBeCloseTo(npcs[0].y, 5);
+  });
+});
+
+describe('PERF.routine-standby-upkeep: the stand-by upkeep (Run Macro off) and a paused run read only what they use, and nothing goes stale', () => {
+  let host: FakeHost;
+  let api: AgentApi;
+  let reads: number;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    host = new FakeHost();
+    (host as unknown as Record<string, unknown>).spellTableData = () => ({ spells: new Map() });
+    reads = 0;
+    const inv = host.inventory;
+    host.inventory = () => { reads++; return inv(); };
+    api = new AgentApi(host);
+  });
+  afterEach(() => { api.routine.stop(); vi.useRealTimers(); vi.restoreAllMocks(); });
+  const data = (i: Record<number, number>) => ({ int: i, float: {}, string: {}, bool: {}, did: {}, spells: [] });
+  const AMULET = 0x50000081, STONE = 0x50000082;
+  const uses = (): string[] => host.sent.filter((x) => x.startsWith(`usewith ${STONE.toString(16)}`));
+  /** A worn amulet (at `mana` of 1000) and a charged stone, and the window's selected profile for them. */
+  function profile(mana: number, over: { consumables?: string[]; settings?: Record<string, string | number | boolean> } = {}): VtProfile {
+    host.inv = [{ guid: AMULET, name: 'Amulet', where: 'equipped' }, { guid: STONE, name: 'Mana Stone', where: 'main pack' }] as never;
+    host.appraised.push(AMULET, STONE);
+    host.appraisals.set(AMULET, 'Amulet').set(STONE, 'Mana Stone');
+    host.appraisalDatas.set(AMULET, data({ 107: mana, 108: 1000 }));
+    host.appraisalDatas.set(STONE, data({ 107: 5000 }));
+    const v = emptyVtankData();
+    v.consumables = over.consumables ?? ['Mana Stone'];
+    return {
+      name: 'VT', modules: { ...ALL_MODULES_OFF, buffs: true, vitals: true, combat: true, looting: true, navigation: true, inventory: true },
+      initialState: 'Default', states: [{ name: 'Default', rules: [] }], loot: [], buffSets: [], routes: [], macro: true, vtank: v,
+      settings: { EnableBuffing: false, AutoStack: false, AutoFellowManagement: false, ...(over.settings ?? {}) },
+    } as VtProfile;
+  }
+  const step = async (ms: number): Promise<void> => { for (let t = 0; t < ms; t += 100) { run(api, host, 100); await vi.advanceTimersByTimeAsync(100); } };
+
+  it('with M. Charges When Off or RefillWornMana off, nothing of yours is read; on, one read of the pack a step', async () => {
+    for (const off of [{ ManaChargesWhenOff: false }, { RefillWornMana: false }] as Array<Record<string, boolean>>) {
+      const p = profile(100, { settings: off });
+      api.routine.standby = () => p;
+      reads = 0;
+      await step(2000);
+      expect(reads, JSON.stringify(off)).toBe(0);
+      expect(uses()).toEqual([]);
+    }
+    const p = profile(900);
+    api.routine.standby = () => p;
+    reads = 0;
+    await step(2000);
+    // Four steps in two seconds (STEP_MS), not one per tick (20).
+    expect(reads).toBeGreaterThan(0);
+    expect(reads).toBeLessThanOrEqual(4);
+  });
+
+  it('a profile edited in the window reaches the next step: a consumable added in place, the setting switched off and on, a worn item running low', async () => {
+    // The window's selected profile, the same object throughout (VTankWindow edits it in place: the Consumables tab's Add pushes).
+    const p = profile(100, { consumables: [] });
+    api.routine.standby = () => p;
+    await step(1500);
+    expect(uses()).toEqual([]);
+    p.vtank.consumables.push('Mana Stone');
+    await step(600);
+    expect(uses()).toHaveLength(1);
+    // The window's setting change replaces the settings object (VTankWindow's set): off, and the next low item waits.
+    p.settings = { ...p.settings, ManaChargesWhenOff: false };
+    host.sent.length = 0;
+    // The used stone's fresh examination (still charged): usable again.
+    host.appraisalDatas.set(STONE, data({ 107: 4500 }));
+    await step(6000);
+    expect(uses()).toEqual([]);
+    p.settings = { ...p.settings, ManaChargesWhenOff: true };
+    await step(600);
+    expect(uses()).toHaveLength(1);
+    // Topped up; then the amulet runs low again: the stone at the next step after the 4 s look-again.
+    host.sent.length = 0;
+    host.appraisalDatas.set(AMULET, data({ 107: 900, 108: 1000 }));
+    host.appraisalDatas.set(STONE, data({ 107: 4000 }));
+    await step(6000);
+    expect(uses()).toEqual([]);
+    host.appraisalDatas.set(AMULET, data({ 107: 200, 108: 1000 }));
+    await step(600);
+    expect(uses()).toHaveLength(1);
+    // Dead: nothing (the dead check reads only that now).
+    host.sent.length = 0;
+    host.me.dead = true;
+    host.appraisalDatas.set(STONE, data({ 107: 3000 }));
+    await step(6000);
+    expect(uses()).toEqual([]);
+  });
+
+  it('a paused run steps its upkeep at the step cadence, reads the pack once a step, and still tops up at once', async () => {
+    const p = profile(900, { settings: { EnableNav: true } });
+    api.routine.start(p);
+    api.routine.pause();
+    await step(1000);
+    reads = 0;
+    await step(2000);
+    expect(reads).toBeLessThanOrEqual(4);
+    host.appraisalDatas.set(AMULET, data({ 107: 100, 108: 1000 }));
+    await step(600);
+    expect(uses()).toHaveLength(1);
+  });
+
+  it('the observation of you reads the pack once (trade notes and each side pack\'s name), and says the same', () => {
+    host.inv = [
+      { guid: 0x70000001, name: 'Sack', where: 'pack slots' },
+      { guid: 0x70000002, name: 'Bag', where: 'pack slots' },
+      { guid: 0x70000003, name: 'Trade Note (10,000)', where: 'main pack', type: 'Misc', value: 10000 },
+    ] as never;
+    (host as unknown as Record<string, unknown>).packs = () => [
+      { slot: 0, guid: host.me.guid, capacity: 102, count: 1 }, { slot: 1, guid: 0x70000001, capacity: 24, count: 0 }, { slot: 2, guid: 0x70000002, capacity: 24, count: 20 },
+    ];
+    reads = 0;
+    const me = api.self()!;
+    expect(reads).toBe(1);
+    expect(me.packSlots).toEqual({ packs: [{ name: 'main pack', used: 1, capacity: 102, main: true }, { name: 'Sack', used: 0, capacity: 24, main: false }, { name: 'Bag', used: 20, capacity: 24, main: false }], free: 101 + 24 + 4 });
+    // A read after it is fresh: a pack renamed is seen.
+    host.inv = host.inv.map((i) => (i.guid === 0x70000002 ? { ...i, name: 'Pouch' } : i));
+    expect(api.self()!.packSlots!.packs[2].name).toBe('Pouch');
+    expect(api.selfDead()).toBe(false);
+    host.me.dead = true;
+    expect(api.selfDead()).toBe(true);
+  });
+
+  it('an imported .usd\'s monster rows name their weapons from one read of the pack (the first item carried with the id)', () => {
+    const v = emptyVtankData();
+    for (let i = 0; i < 40; i++) v.monsters.push({ ...v.monsters[0], name: `M${i}`, weapon: null, offhand: null, vt: { weapon: i % 2 ? 0x70000010 : 0x7f000000 + i, offhand: 0x70000011 } });
+    const p = { ...profile(900), vtank: v };
+    // Two items with the same id: the first is the one named (as the find it replaced).
+    host.inv = [{ guid: 0x70000010, name: 'Fire Axe', where: 'main pack' }, { guid: 0x70000011, name: 'Buckler', where: 'equipped' }, { guid: 0x70000010, name: 'Other Axe', where: 'main pack' }] as never;
+    const vt = new VtMacro(api, () => host.t);
+    reads = 0;
+    const r = api.readScope(() => (vt as unknown as { resolved: (x: VtProfile) => VtProfile }).resolved(p));
+    expect(reads).toBe(1);
+    expect(r.vtank.monsters.slice(1, 5).map((m) => [m.weapon, m.offhand])).toEqual([[null, 'Buckler'], ['Fire Axe', 'Buckler'], [null, 'Buckler'], ['Fire Axe', 'Buckler']]);
   });
 });

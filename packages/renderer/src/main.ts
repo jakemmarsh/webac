@@ -401,7 +401,7 @@ import {
 import { deliverWeenieError, ATTEMPT_FAILED_NAME_TEMPLATED, abortRepeatAttackOnFailure } from './ui/WeenieErrorNotices.js';
 import { SocialRefusalMemo } from './ui/SocialRefusalLines1999.js';
 import { connectionLostText, characterErrorNotice, connectionFailureNotice, NET_ERROR_STRING_TABLE, REQUEST_TIMEOUT_S, type ConnectionNotice } from './ui/ConnectionNotices.js';
-import { accountEndCause, accountRefusalRoute, characterErrorRoute, disconnectedQuitAction, staleSessionWaitText, type AccountEndCause, type DisconnectedCause } from './session/RefusalRoute.js';
+import { accountEnd, accountRefusalRoute, characterErrorRoute, disconnectedQuitAction, staleSessionWaitText, type AccountEndSource, type DisconnectedCause } from './session/RefusalRoute.js';
 import { characterRestoreRefusalText } from './session/CharacterRestore.js';
 import { CharacterError, runExpr } from '@ac/shared';
 import { ac1999LightCaps, DatLightBudget, lightPoolRanksFromOwner, deviceLightLimit, DEFAULT_FILLER_STEP } from './effects/DatLightBudget.js';
@@ -462,7 +462,7 @@ import { DeferredLogOff, endCharacterSessionConfirmed, isPlayerKiller, requestLo
 import { createNetConnection } from './network/NetWorkerClient.js';
 import { ErrorReporter } from './telemetry/ErrorReporter.js';
 import { launcherConnectFailedReport, reportFromPage, worldListFailedReport } from './telemetry/WebReport.js';
-import { WorldReporter, classifyGpu, unmaskedRenderer, type WorldEndCause } from './telemetry/WorldReporter.js';
+import { WorldReporter, classifyGpu, unmaskedRenderer, type WorldDropDetail, type WorldEndCause } from './telemetry/WorldReporter.js';
 import { FramePhaseTimer, PHASE, ProgramCreationCounter, ProgramKindLog, CompileTrace, netHandlerCost, streamHandlerCost, connectionEventOp, timedAgentTick } from './telemetry/MainThreadCost.js';
 import { AutomationReporter } from './telemetry/AutomationReporter.js';
 import { RefusalReporter, scrubNames, showServerText } from './telemetry/RefusalReporter.js';
@@ -471,7 +471,7 @@ import { ObjsendReporter, countReleasedInView, summarizeObjects, type ObjsendSna
 import { MoveLimiterReporter } from './telemetry/MoveLimiterReporter.js';
 import { PortalUseReporter, bodySpheresFromLayout, isPortalObject, serverReachTolerance, sweptPortalTouch, overlapsPortal, ownMovementTouch, serverFramePoint, type PortalSnapshot, type PortalUseHeld, type MoveToStopReason } from './telemetry/PortalUseReporter.js';
 import { accountTag, browserId, realLocalStorage } from './telemetry/LoginTags.js';
-import { PreworldReporter, bootCacheVerdict, streamedBootStage, type StreamBootPhase, chargenStepName, preworldScreenFor, preworldServerFor, reportConnectAttempts, serverIdFromUrl, type ChargenStepName, type LauncherLeaveReason, type PreworldScreen } from './telemetry/PreworldReporter.js';
+import { PreworldReporter, bootCacheVerdict, bootReasonToken, streamedBootStage, type StreamBootPhase, chargenStepName, preworldScreenFor, preworldServerFor, reportConnectAttempts, serverIdFromUrl, type ChargenStepName, type LauncherLeaveReason, type PreworldScreen } from './telemetry/PreworldReporter.js';
 import { probeCapabilities, showCapabilityScreen, renderAdaptFor, runCapabilityGate, browserCanCreateWebGl2 } from './boot/Capability.js';
 import { setRenderAdaptConfig, contextAntialias } from './scene/RenderScale.js';
 import { DEV_BUILD_ID, UpdateWatcher, decideUpdateAction, reloadAtBreak, updateNoticeAsDialog, updateNoticeText, type Screen } from './update/UpdateWatcher.js';
@@ -9321,7 +9321,7 @@ async function main() {
    * and with OK relaunching the connect cycle for a URL login, as the
    * Disconnected screen's button did (session/RefusalRoute.ts).
    */
-  const raiseAccountRefusal = (text: string, endCause: AccountEndCause): void => {
+  const raiseAccountRefusal = (text: string, source: AccountEndSource): void => {
     const route = accountRefusalRoute({
       inWorld: gameStarted || sessionLifecycle.inWorld,
       resuming: sessionLifecycle.resumingAfterDrop,
@@ -9329,7 +9329,12 @@ async function main() {
     });
     // BUG.old-tab-quit-steals-account — the server or another login ended this account's session:
     // Quit Game goes to the server select, never straight back in (that booted the newer tab).
-    if (route === 'disconnected') { raiseServerDied(text, endCause, undefined, 'account'); return; }
+    // OBS.server-boot-source — the world telemetry says which message ended it (bootKind / bootCode / bootReason).
+    if (route === 'disconnected') {
+      const { endCause, ...boot } = accountEnd(source);
+      raiseServerDied(text, endCause, undefined, 'account', boot);
+      return;
+    }
     if (route === 'launcher') { returnToLauncher(text); return; }
     endRefusedSession();
     console.log(`[AC] ACE: refused before the world — OK relaunches: "${text}"`);
@@ -9393,6 +9398,7 @@ async function main() {
    */
   const raiseServerDied = (
     text: string = connectionLostText(), endCause?: WorldEndCause, net?: NetDiagnostics, cause: DisconnectedCause = 'connection_lost',
+    boot?: Pick<WorldDropDetail, 'bootKind' | 'bootCode' | 'bootReason'>,
   ): void => {
     if (serverDiedShown || gameUI.disconnectedScreenShown) return;
     serverDiedShown = true;
@@ -9400,7 +9406,7 @@ async function main() {
     worldResumePending = false;
     drainHandover.reset();
     // OBS.drop-during-logout — an end that came while a logout was pending says so.
-    worldReporter?.left('disconnected', { ...(endCause ? { endCause, net } : {}), loggingOut: sessionLifecycle.logoutPending });
+    worldReporter?.left('disconnected', { ...(endCause ? { endCause, net } : {}), ...boot, loggingOut: sessionLifecycle.logoutPending });
     sessionLifecycle.noteDisconnected();
     sessionLifecycle.endResume();
     if (gameStarted || gameplayUi.isShown) teardownWorldState();
@@ -9437,7 +9443,7 @@ async function main() {
     // From the world: the Disconnected screen; before it, the OK dialog over the launcher.
     // BUG.second-tab-login-refusal sweep — retail's text, then which window took the account (not
     // the hint to close "any other window": this browser knows it was one of its own tabs).
-    raiseAccountRefusal(stoodDownForOtherTabText(characterErrorNotice(CharacterError.Logon).text.split('\n\n')[0]), accountEndCause({ kind: 'other_tab' }));
+    raiseAccountRefusal(stoodDownForOtherTabText(characterErrorNotice(CharacterError.Logon).text.split('\n\n')[0]), { kind: 'other_tab' });
   };
   /**
    * BUG.second-tab-in-world-refusal — the player, in another tab of this
@@ -9453,7 +9459,7 @@ async function main() {
     if (launcherActive || gameUI.disconnectedScreenShown) return;
     // BUG.second-tab-login-refusal — for another tab's login this tab may be at character select or
     // in chargen: the same route closes the session (the OK dialog before the world).
-    raiseAccountRefusal(reason === 'login' ? LOGGED_OUT_FOR_LOGIN_TEXT : LOGGED_OUT_FOR_OTHER_TAB_TEXT, accountEndCause({ kind: 'other_tab' }));
+    raiseAccountRefusal(reason === 'login' ? LOGGED_OUT_FOR_LOGIN_TEXT : LOGGED_OUT_FOR_OTHER_TAB_TEXT, { kind: 'other_tab' });
   };
   /**
    * A client-side connection failure (ID_ConnectionError_* / ID_NetError_*):
@@ -13687,7 +13693,7 @@ async function main() {
         if (!gameStarted) preworldReporter?.accountBoot(data.reason);
         // From the world: the Disconnected screen; before it, the OK dialog
         // (over the launcher for a launcher login) — session/RefusalRoute.ts.
-        raiseAccountRefusal(text, accountEndCause({ kind: 'boot' }));
+        raiseAccountRefusal(text, { kind: 'boot', reasonToken: bootReasonToken(data.reason) });
       },
       onAccountBanned: (data) => {
         // CPlayerSystem::Handle_AccountBanned @ 00562bd0: retail's own ban
@@ -13697,7 +13703,7 @@ async function main() {
         const text = accountBannedText(data.secondsUntilExpiry, data.reason, Date.now());
         console.warn(`[AC] AccountBanned: ${text}`);
         if (!gameStarted) preworldReporter?.accountBanned(data.secondsUntilExpiry);
-        raiseAccountRefusal(text, accountEndCause({ kind: 'banned' }));
+        raiseAccountRefusal(text, { kind: 'banned' });
       },
       onCharacterDelete: () => {
         // ASSESS — 0xF655 S2C is ACE's delete ACK (CharacterHandler.cs:312):
@@ -20205,7 +20211,7 @@ async function main() {
             if (!gameStarted) preworldReporter?.connectionError(event, notice.token || null);
             if (charError.route === 'account') {
               // TELEMETRY.account-taken-endcause — Logon in the world = the account logged in elsewhere.
-              raiseAccountRefusal(charError.text, accountEndCause({ kind: 'character_error', code }));
+              raiseAccountRefusal(charError.text, { kind: 'character_error', code });
             } else if (charError.route === 'charselect') {
               // BUG.second-tab-in-world-refusal — the 0x0D budget spent: retail's text and the line for the tab seen in the world.
               const charSelectText = inWorldVerdict === 'dialog'

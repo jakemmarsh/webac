@@ -30,6 +30,7 @@
  */
 import { boundNetDiagnostics, NET_DIAG_END_CAUSES } from '@ac/network';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
+import { BOOT_REASON_TOKENS, type BootReasonToken } from './PreworldReporter.js';
 import { FRAME_PHASES, PHASE, ROUTINE_PHASES, opToken, type ProgramKindNote } from './MainThreadCost.js';
 
 /** TELEM.first-minute-after-cover-programs — the most kinds a first_minute names (the bridge's cap too). */
@@ -82,6 +83,37 @@ export interface WorldDropDetail {
    * back (SessionLifecycle.logoutPending): the end goes to the Disconnected screen by design.
    */
   loggingOut?: boolean;
+  /** OBS.server-boot-source — an account-level end's source (session/RefusalRoute.ts accountEnd). */
+  bootKind?: string;
+  bootCode?: number;
+  bootReason?: string;
+}
+
+/**
+ * OBS.server-boot-source — which message ended the account's session (prod 2026-12-08, trace
+ * da72fb35479a0e37: a `server_boot` during a logout 30 s after a bridge handover, and nothing said
+ * whether it was an AccountBoot, a ban or which CharacterError). Closed set, the bridge's too.
+ * Sent only with an account-level endCause (WORLD_BOOT_END_CAUSES).
+ */
+export const WORLD_BOOT_KINDS = ['boot', 'banned', 'character_error', 'other_tab'] as const;
+export type WorldBootKind = typeof WORLD_BOOT_KINDS[number];
+/** The endCauses an account-level end reports (RefusalRoute AccountEndCause). */
+const WORLD_BOOT_END_CAUSES: readonly string[] = ['server_boot', 'account_taken', 'other_tab'];
+/** A CharacterError code as sent: the enum runs 1..0x18; anything past this is not one. */
+export const BOOT_CODE_MAX = 255;
+
+/** The source fields of an account-level end, bounded: bootCode for a CharacterError, bootReason for an AccountBoot. */
+function bootFields(endCause: WorldEndCause | null, drop: WorldDropDetail | undefined): { bootKind?: WorldBootKind; bootCode?: number; bootReason?: BootReasonToken } {
+  if (endCause === null || !WORLD_BOOT_END_CAUSES.includes(endCause)) return {};
+  const kind = WORLD_BOOT_KINDS.find(k => k === drop?.bootKind);
+  if (!kind) return {};
+  const code = drop?.bootCode;
+  const reason = BOOT_REASON_TOKENS.find(t => t === drop?.bootReason);
+  return {
+    bootKind: kind,
+    ...(kind === 'character_error' && typeof code === 'number' && Number.isInteger(code) && code >= 0 && code <= BOOT_CODE_MAX ? { bootCode: code } : {}),
+    ...(kind === 'boot' && reason ? { bootReason: reason } : {}),
+  };
 }
 
 /** The bounded connection diagnostics an event carries (boundNetDiagnostics). */
@@ -289,6 +321,10 @@ export interface FirstMinuteEvent {
   closeCode?: number | null;
   /** OBS.drop-during-logout — exit 'disconnected' while a logout was pending (present only when true). */
   loggingOut?: true;
+  /** OBS.server-boot-source — an account-level end (server_boot / account_taken / other_tab): which message ended it, the CharacterError code, the AccountBoot reason's closed code. */
+  bootKind?: WorldBootKind;
+  bootCode?: number;
+  bootReason?: BootReasonToken;
   /** OBS.dm-stall-diagnostics — the connection's state when a silent / closed session ended. */
   net?: WorldNetDiagnostics;
   /**
@@ -411,6 +447,10 @@ export interface WorldLeftEvent {
   closeCode?: number | null;
   /** OBS.drop-during-logout — exit 'disconnected' while a logout was pending (present only when true). */
   loggingOut?: true;
+  /** OBS.server-boot-source — an account-level end (server_boot / account_taken / other_tab): which message ended it, the CharacterError code, the AccountBoot reason's closed code. */
+  bootKind?: WorldBootKind;
+  bootCode?: number;
+  bootReason?: BootReasonToken;
   /** How long the page had been hidden when the session ended; null when it was visible. */
   hiddenMs?: number | null;
   /**
@@ -659,7 +699,10 @@ const MINUTE_CAP_MS = 120_000;
 export const MAX_DRAW_DISTANCE_STEPS = 5;
 
 /** A drop's endCause (closed set) and close code (a WebSocket code, 1000–4999). */
-function dropFields(drop: WorldDropDetail | undefined): { endCause: WorldEndCause | null; closeCode: number | null; loggingOut?: true; net?: WorldNetDiagnostics } {
+function dropFields(drop: WorldDropDetail | undefined): {
+  endCause: WorldEndCause | null; closeCode: number | null; loggingOut?: true;
+  bootKind?: WorldBootKind; bootCode?: number; bootReason?: BootReasonToken; net?: WorldNetDiagnostics;
+} {
   const cause = drop?.endCause;
   const code = drop?.closeCode;
   const endCause = (WORLD_END_CAUSES as readonly string[]).includes(cause ?? '') ? cause as WorldEndCause : null;
@@ -669,6 +712,8 @@ function dropFields(drop: WorldDropDetail | undefined): { endCause: WorldEndCaus
     closeCode: typeof code === 'number' && Number.isInteger(code) && code >= 1000 && code <= 4999 ? code : null,
     // OBS.drop-during-logout — present only when true (before net: the monitor cuts long lines).
     ...(drop?.loggingOut === true ? { loggingOut: true as const } : {}),
+    // OBS.server-boot-source — never alongside net (an account-level cause is not a NET_DIAG_END_CAUSE).
+    ...bootFields(endCause, drop),
     ...(net ? { net } : {}),
   };
 }
@@ -1288,7 +1333,7 @@ export class WorldReporter {
     return { era: safe(this.opts.era, 'unknown'), server: safe(this.opts.server, null), trace: this.opts.trace, build: this.opts.build };
   }
 
-  private sendFirstMinute(exit: WorldExit, at: number, detail: Pick<FirstMinuteEvent, 'endCause' | 'closeCode' | 'loggingOut' | 'net'> = {}): void {
+  private sendFirstMinute(exit: WorldExit, at: number, detail: Pick<FirstMinuteEvent, 'endCause' | 'closeCode' | 'loggingOut' | 'bootKind' | 'bootCode' | 'bootReason' | 'net'> = {}): void {
     const enterAt = this.enterAt!;
     this.minuteSent = true;
     this.pollModal(at);

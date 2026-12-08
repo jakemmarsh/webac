@@ -639,7 +639,7 @@ describe('RELEASE.error-reporting — POST /client-errors', () => {
     expect(sanitizeClientError({ kind: 'nope', message: 'x' })).toBeNull();
     expect(sanitizeClientError({ kind: 'error' })).toBeNull();
     expect(sanitizeClientError('str')).toBeNull();
-    expect(sanitizeClientError({ kind: 'boot', message: 'm'.repeat(2000) })!.message.length).toBe(501);
+    expect(sanitizeClientError({ kind: 'boot', message: 'm'.repeat(2000) })!.message.length).toBe(500);
   });
 
   it('accepts a report (204, CORS, logged as client_error, counted), rejects junk (400) and floods (429)', async () => {

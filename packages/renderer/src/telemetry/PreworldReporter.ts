@@ -630,7 +630,13 @@ function safeToken(t: string | null | undefined): string | null {
  *    boot_vpn_blocked; a per-address (IP) limit as boot_address_limit.
  *  - GDLE / AC1999 CNetwork::KickClient (Network.cpp): an empty reason (u32 0).
  */
-export function bootReasonToken(reason: string | null | undefined): string {
+export const BOOT_REASON_TOKENS = [
+  'boot_no_reason', 'boot_password_mismatch', 'boot_client_version', 'boot_dat_newer', 'boot_dat_incomplete',
+  'boot_dat_location_missing', 'boot_world_closed', 'boot_forced_logoff_system', 'boot_forced_logoff_admin',
+  'boot_vpn_blocked', 'boot_address_limit', 'boot_admin', 'boot_other',
+] as const;
+export type BootReasonToken = typeof BOOT_REASON_TOKENS[number];
+export function bootReasonToken(reason: string | null | undefined): BootReasonToken {
   const r = reason ?? '';
   if (r === '') return 'boot_no_reason';
   if (r === PASSWORD_MISMATCH_BOOT_REASON) return 'boot_password_mismatch';

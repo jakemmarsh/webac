@@ -89,6 +89,16 @@ function text(v: unknown, max: number): string | null {
   return s.length > max ? `${s.slice(0, max)}…` : s;
 }
 
+/** Like `text`, but keeps head AND tail (a Firefox TypeError names what failed at the end); ≤ max chars. */
+function messageText(v: unknown, max: number): string | null {
+  if (typeof v !== 'string' || v.length === 0) return null;
+  const s = scrubText(v);
+  if (s.length <= max) return s;
+  const keep = max - 3;
+  const head = Math.ceil(keep / 2);
+  return `${s.slice(0, head)} … ${s.slice(s.length - (keep - head))}`;
+}
+
 function int(v: unknown): number | null {
   return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < 1e7 ? v : null;
 }
@@ -98,7 +108,7 @@ export function sanitizeClientError(body: unknown): ClientErrorReport | null {
   if (!body || typeof body !== 'object') return null;
   const b = body as Record<string, unknown>;
   const kind = KINDS.find(k => k === b.kind);
-  const message = text(b.message, 500);
+  const message = messageText(b.message, 500);
   if (!kind || !message) return null;
   const trace = typeof b.trace === 'string' && TRACE_PATTERN.test(b.trace) ? b.trace : null;
   const bid = typeof b.bid === 'string' && BID_PATTERN.test(b.bid) ? b.bid : null;

@@ -1307,9 +1307,13 @@ export class RoutineEngine {
    * other upkeep; docs/vtank-macro-behavior.md §1).
    */
   private offUpkeep(p: RoutineProfile, settings: Record<string, string | number | boolean>): void {
-    if (!p.vtank || !truthySetting(settings.ManaChargesWhenOff) || this.now() - this.lastStep < STEP_MS) return;
+    // PERF.routine-standby-upkeep (2026-12-08): what it does is decided by the settings before anything is read (the
+    // manaStep's own RefillWornMana check, here first), and the dead check reads only that (api.self() built the whole
+    // observation of you: the pack's trade notes and every side pack's name, a full inventory rebuild each, ~25 ms a step
+    // on a GTX 1050 laptop with Run Macro off).
+    if (!p.vtank || !truthySetting(settings.ManaChargesWhenOff) || !truthySetting(settings.RefillWornMana) || this.now() - this.lastStep < STEP_MS) return;
     this.lastStep = this.now();
-    if (this.api.self()?.dead) return;
+    if (this.api.selfDead()) return;
     this.vt ??= new VtMacro(this.api, this.now);
     const m = this.vt.manaStep(p as RoutineProfile & { vtank: NonNullable<RoutineProfile['vtank']> }, settings);
     if (m) { this.busy = true; void m.run().then((r) => this.note(`${m.label}: ${RoutineEngine.resultLine(r)}`)).finally(() => { this.busy = false; }); }
@@ -2208,8 +2212,10 @@ export class RoutineEngine {
     const t = this.now();
     if (t - this.navWatchAt < STEP_MS) return;
     this.navWatchAt = t;
-    const me = this.api.self();
-    if (this.paused || this.hand || !p.macro || !truthySetting(this.settings.EnableNav) || !me || me.dead) { this.navStill = null; return; }
+    // The settings and the run's state first: a paused run, or one with navigation off, reads nothing (the observation of
+    // you rebuilt the pack's rows; PERF.routine-standby-upkeep).
+    const me = this.paused || this.hand || !p.macro || !truthySetting(this.settings.EnableNav) ? null : this.api.self();
+    if (!me || me.dead) { this.navStill = null; return; }
     const s = this.navStill;
     if (!s || Math.hypot(me.pos.x - s.x, me.pos.y - s.y) > NAV_IDLE_M) { this.navStill = { x: me.pos.x, y: me.pos.y, since: t }; this.navLastActing = this.acting; return; }
     if (t - s.since < NAV_IDLE_MS) return;

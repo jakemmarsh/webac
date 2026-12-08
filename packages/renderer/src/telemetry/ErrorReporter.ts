@@ -119,6 +119,24 @@ export function stripUrlQueries(text: string): string {
   return text.replace(/(\b[a-z][a-z0-9+.-]*:\/\/[^\s?#'"`)]*)[?#][^\s'"`)]*?(?=(?::\d+){1,2}(?=[\s)'"`]|$)|[\s'"`)]|$)/gi, '$1');
 }
 
+/** Cap for a reported error message (head + marker + tail). */
+export const ERROR_MESSAGE_MAX = 500;
+const CLIP_MARKER = ' … ';
+
+/**
+ * Clip `text` to at most `max` chars keeping its head AND tail with a marker between
+ * (TELEMETRY.error-message-tail). Firefox starts a TypeError with the uneval'd value
+ * ("({0:3.36, 1:0.5, …}).getFrame is not a function"), so a head-only clip lost the
+ * part naming what failed. Text within `max` is returned unchanged.
+ */
+export function clipMiddle(text: string, max: number): string {
+  if (text.length <= max) return text;
+  if (max <= CLIP_MARKER.length) return text.slice(0, max);
+  const keep = max - CLIP_MARKER.length;
+  const head = Math.ceil(keep / 2);
+  return `${text.slice(0, head)}${CLIP_MARKER}${text.slice(text.length - (keep - head))}`;
+}
+
 export class ErrorReporter {
   private readonly seen = new Map<string, number>();
   private sent = 0;
@@ -178,7 +196,7 @@ export class ErrorReporter {
     webglCause?: string | null; webglStatus?: string | null;
   }, extensionId?: string): void {
     if (!this.opts.endpoint) return;
-    const msg = stripUrlQueries(String(message || 'Unknown error')).slice(0, 500);
+    const msg = clipMiddle(stripUrlQueries(String(message || 'Unknown error')), ERROR_MESSAGE_MAX);
     const source = detail.source ? stripUrlQueries(detail.source) : null;
     const key = `${kind}|${msg}|${source ?? ''}:${detail.line ?? ''}`;
     const prior = this.seen.get(key);

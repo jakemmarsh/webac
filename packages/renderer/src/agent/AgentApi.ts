@@ -5053,7 +5053,15 @@ export class AgentApi {
     return out.sort((a, b) => a.dist - b.dist);
   }
 
-  self(): AgentSelf | null {
+  /**
+   * PERF.routine-standby-upkeep (2026-12-08) — the whole read is one read scope: its trade notes and each side pack's name
+   * read the host's inventory rows, once per pack (a full rebuild of every row each: ~4 ms on an M-series Mac with seven
+   * side packs, ~25 ms a call on a GTX 1050 laptop's CPU, twice a second for the stand-by upkeep's dead check alone).
+   */
+  self(): AgentSelf | null { return this.readScope(() => this.selfRead()); }
+  /** Dead (your host's own flag), without building the rest of {@link self}: false outside the world. */
+  selfDead(): boolean { return !!this.me()?.s.dead; }
+  private selfRead(): AgentSelf | null {
     const me = this.me();
     if (!me) return null;
     const { s } = me;

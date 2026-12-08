@@ -30,6 +30,7 @@
 
 import { CharacterError } from '@ac/shared';
 import { characterErrorNotice, type ConnectionNotice } from '../ui/ConnectionNotices.js';
+import type { WorldBootKind } from '../telemetry/WorldReporter.js';
 
 export interface RefusalContext {
   /** In the world: PlayerCreate arrived (SessionLifecycle.inWorld) or the world is running. */
@@ -120,9 +121,32 @@ export type AccountEndCause = 'account_taken' | 'other_tab' | 'server_boot';
 
 export type AccountEndSource =
   | { kind: 'other_tab' }
-  | { kind: 'boot' }
+  /** `reasonToken`: the boot reason as PreworldReporter.bootReasonToken's closed code, never the text. */
+  | { kind: 'boot'; reasonToken?: string }
   | { kind: 'banned' }
   | { kind: 'character_error'; code: number };
+
+/**
+ * OBS.server-boot-source — an account-level end as the world telemetry reports it: the cause, and
+ * which message ended the session (WorldReporter WORLD_BOOT_KINDS; dropFields bounds each field).
+ */
+export interface AccountEnd {
+  endCause: AccountEndCause;
+  bootKind: WorldBootKind;
+  /** character_error only: the CharacterError code. */
+  bootCode?: number;
+  /** boot only: the reason's closed code (PreworldReporter BOOT_REASON_TOKENS). */
+  bootReason?: string;
+}
+
+export function accountEnd(source: AccountEndSource): AccountEnd {
+  const endCause = accountEndCause(source);
+  switch (source.kind) {
+    case 'character_error': return { endCause, bootKind: 'character_error', bootCode: source.code >>> 0 };
+    case 'boot': return { endCause, bootKind: 'boot', ...(source.reasonToken ? { bootReason: source.reasonToken } : {}) };
+    default: return { endCause, bootKind: source.kind };
+  }
+}
 
 export function accountEndCause(source: AccountEndSource): AccountEndCause {
   switch (source.kind) {

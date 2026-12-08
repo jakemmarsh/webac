@@ -20,6 +20,14 @@ function str(v, max) {
   return typeof v === 'string' && v ? v.slice(0, max) : null;
 }
 
+/** `s` within `max` chars, keeping head and tail around ' … ' (the page's clipMiddle), or null. */
+function clipMiddle(s, max) {
+  if (s === null || s.length <= max) return s;
+  const keep = max - 3;
+  const head = Math.ceil(keep / 2);
+  return `${s.slice(0, head)} … ${s.slice(s.length - (keep - head))}`;
+}
+
 /** A non-negative integer bounded to `max`, or null. */
 function int(v, max) {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.min(Math.round(v), max) : null;
@@ -38,7 +46,7 @@ export function validateReport(body) {
     elapsedMs: int(body.elapsedMs, 86_400_000),
     failedStep: STEPS.has(body.failedStep) ? body.failedStep : null,
     errorName: str(body.errorName, 40),
-    errorMessage: str(body.errorMessage, 120),
+    errorMessage: clipMiddle(str(body.errorMessage, MAX_REPORT_BYTES), 120),
     online: typeof body.online === 'boolean' ? body.online : null,
     bridgeHost: typeof body.bridgeHost === 'string' && /^[a-z0-9.-]{1,253}$/i.test(body.bridgeHost) ? body.bridgeHost : null,
     ua: str(body.ua, 160),

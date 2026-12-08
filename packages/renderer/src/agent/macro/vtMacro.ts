@@ -764,10 +764,13 @@ export class VtMacro {
    * ManaStone.HandleActionUseOnTarget). Worn items' mana is read from their
    * examination (ItemCurMana 107 / ItemMaxMana 108), refreshed every 90 s.
    */
-  manaStep(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>): VtStep | null { return this.api.readScope(() => this.manaStepRead(p, settings)); }
-  private manaStepRead(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>): VtStep | null {
-    p = this.resolved(p);
+  manaStep(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>): VtStep | null {
+    // Off: nothing is read (PERF.routine-standby-upkeep). It reads only the Consumables tab, which resolved() never
+    // changes (resolveVtankIds names the Items tab, the monsters' weapons and the Buffs tab), so it isn't resolved.
     if (!(settings.RefillWornMana === true || settings.RefillWornMana === 'true')) return null;
+    return this.api.readScope(() => this.manaStepRead(p, settings));
+  }
+  private manaStepRead(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>): VtStep | null {
     const pct = Number(settings['RefillWornMana-Item-ManaPercent']) || 33;
     // A stone used since its last examination may be spent (ACE ManaStone: ItemCurMana goes away, or the
     // stone is destroyed): it waits for a fresh examination, asked for 2 s after the use, once the server has
@@ -1688,8 +1691,14 @@ export class VtMacro {
    * (vtankUsd.ts resolveVtankIds; an import without the client keeps object and spell ids).
    */
   private resolved(p: RoutineProfile & { vtank: VtankProfileData }): RoutineProfile & { vtank: VtankProfileData } {
+    // One read of the pack for all the names (an imported .usd's monster rows each name a weapon by id: ~80 rows read and
+    // copied the whole inventory each, every step; PERF.routine-standby-upkeep). The first carried item with the id, as find.
+    let names: Map<number, string> | null = null;
     const v = resolveVtankIds(p.vtank, {
-      objectName: (guid) => this.api.inventory().find((i) => i.guid >>> 0 === guid)?.name,
+      objectName: (guid) => {
+        if (!names) { names = new Map(); for (const i of this.api.inventory()) if (!names.has(i.guid >>> 0)) names.set(i.guid >>> 0, i.name); }
+        return names.get(guid >>> 0);
+      },
       spellName: (id) => this.api.spellTableData()?.spells.get(id)?.name,
     });
     return v === p.vtank ? p : { ...p, vtank: v };
