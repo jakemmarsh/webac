@@ -21,7 +21,7 @@ import { RegionDesc } from '@ac/dat-parser/file-types/RegionDesc.js';
 import { CombatManeuverTable } from '@ac/dat-parser/file-types/CombatManeuverTable.js';
 import { SpellComponentTable } from '@ac/dat-parser/file-types/SpellComponentTable.js';
 import { readDualDidMapper } from '@ac/dat-parser/file-types/DualDidMapper.js';
-import { SpellTable, isProjectileSpellType } from '@ac/dat-parser/file-types/SpellTable.js';
+import { SpellTable } from '@ac/dat-parser/file-types/SpellTable.js';
 // FAITHFUL.476 — `SpellBase` type import dropped; never referenced
 // in this file. Sibling of the orphan-helper cleanup audit.
 import { XpTable } from '@ac/dat-parser/file-types/XpTable.js';
@@ -29,7 +29,7 @@ import { SkillTable } from '@ac/dat-parser/file-types/SkillTable.js';
 import { SecondaryAttributeTable } from '@ac/dat-parser/file-types/SecondaryAttributeTable.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { parseMasterProperty, setMasterPropertyTypes, parseStringTable, registerStringTable, acStringHash, getStringFromTable, getString } from '@ac/dat-parser/file-types/LayoutDesc.js';
-import { targetResolves, type TargetLocations, attemptToOpenTradeNegotiations, RUN_ANIM_SPEED, WALK_ANIM_SPEED, Heritage, TerrainCollision, VitalId, CombatMode, getAutoEnterAttackPlan, Sound, EquipMask, MagicSchool, getPlayerRunRate, getJumpHeight, getJumpVelocity, getJumpStaminaCost, jumpSkillWithStamina, getBurden, AttributeId, ChatMessageType, chatColorFor, resolveChatType, WeenieError, weenieErrorText, substituteWeenieErrorItemName, getMaterialName, ItemType, RadarColor, ParentLocation, VitalKey, AttackHeight, PropertyInt, PropertyInt64, PropertyString, PropertyBool, PropertyAttribute, TradeSide, CharacterGenerationVerificationResponse, characterCreateErrorToken, characterCreateErrorFallbackText, playerText, PlayerKillerStatus, isInteriorCellIndex, landblockX, landblockY, cellIndexOf, formatMapCoord, titleDisplayName, houseTypeName, formatWeenieErrorWithString, weenieErrorWithStringText, PropertyInstanceId, vendorSellPrice, unitValueOf, turbineChannelLabel, turbineChannelMessageType, isPlayerGuid, POSTYPE_LAST_OUTSIDE_DEATH, SPELL_FLAG_SELF_TARGETED, isUseWithTargetItem, resolveLoginPositionRestore, squelchMaskForChatType, isTieSpell, isTieBindConfirmationText, resolveTieBindConfirmation, targetAcquiredDecision, itemListDropSlot, composeHeardEmoteLine, isOwnSoulEmoteEcho, allegianceInfoLines, getAllegianceRankTitle, getAppropriateName } from '@ac/shared';
+import { targetResolves, type TargetLocations, attemptToOpenTradeNegotiations, RUN_ANIM_SPEED, WALK_ANIM_SPEED, Heritage, TerrainCollision, VitalId, CombatMode, getAutoEnterAttackPlan, Sound, EquipMask, getPlayerRunRate, getJumpHeight, getJumpVelocity, getJumpStaminaCost, jumpSkillWithStamina, getBurden, AttributeId, ChatMessageType, chatColorFor, resolveChatType, WeenieError, weenieErrorText, substituteWeenieErrorItemName, getMaterialName, ItemType, RadarColor, ParentLocation, VitalKey, AttackHeight, PropertyInt, PropertyInt64, PropertyString, PropertyBool, PropertyAttribute, TradeSide, CharacterGenerationVerificationResponse, characterCreateErrorToken, characterCreateErrorFallbackText, playerText, PlayerKillerStatus, isInteriorCellIndex, landblockX, landblockY, cellIndexOf, formatMapCoord, titleDisplayName, houseTypeName, formatWeenieErrorWithString, weenieErrorWithStringText, PropertyInstanceId, vendorSellPrice, unitValueOf, turbineChannelLabel, turbineChannelMessageType, isPlayerGuid, POSTYPE_LAST_OUTSIDE_DEATH, isUseWithTargetItem, resolveLoginPositionRestore, squelchMaskForChatType, isTieSpell, isTieBindConfirmationText, resolveTieBindConfirmation, targetAcquiredDecision, itemListDropSlot, composeHeardEmoteLine, isOwnSoulEmoteEcho, allegianceInfoLines, getAllegianceRankTitle, getAppropriateName } from '@ac/shared';
 import type { PendingTieBind } from '@ac/shared';
 import { APPRAISAL_1999_STRING, inqSpellTargetType, appraisedMissileVelocity, foldAppraisalProfiles, mtWornItemOf } from '@ac/shared';
 import { OpenContainerTracker } from './world/OpenContainerTracker.js';
@@ -143,7 +143,8 @@ import { AgentApi, agentApiEnabled, agentStopMovingReason, automationUiEnabled, 
 import { createHostAttack } from './agent/hostAttack.js';
 import { publicDescFields } from './agent/inventoryRow.js';
 import { withPublicDescription, type AgentAppraisal, type PublicDescription } from './agent/itemRecord.js';
-import { skillKey, skillSpellLines, spellSkillMod } from './agent/spellFamilies.js';
+import { skillKey, skillSpellLines } from './agent/spellFamilies.js';
+import { KnownSpellRows } from './agent/knownSpellRows.js';
 import { pluginLootSets } from './agent/pluginLootSets.js';
 import { modeOfStance } from './agent/macro/modeGate.js';
 import type { AgentScreen, AgentSelf } from './agent/types.js';
@@ -441,7 +442,7 @@ import { buildCharacterDelete, buildCharacterRestore } from '../../network/src/M
 import { ABSENT_1999, buildFriendsCommand1999, friendsCommand1999Plan, getString16Wire, setString16Wire, loginWireCredentials } from '@ac/network';
 import { CELL_LENGTH, MAP_TELEPORT_ORIGIN, mapCoordinateText, mapCoordsOfCell } from './ui/MapMarkers.js';
 import { tradeReceiveContainsIn } from './inventory/TradeReceiveContainId.js';
-import { buildSpellExamineModel, inqSkillLevel, spellRangeMeters } from './ui/examine/SpellExamine.js';
+import { buildSpellExamineModel, inqSkillLevel } from './ui/examine/SpellExamine.js';
 import { SpellCharge1999, spellChargeText1999 } from './magic/SpellCharge1999.js';
 import { TalkFocus } from './ui/ChatTalkFocus.js';
 import { MAIN_CHAT_WINDOW_ID } from './ui/FloatyChatModel.js';
@@ -18314,7 +18315,11 @@ async function main() {
       // PERF.long-session-record-caps — the newest EXAMINED_CAP examinations (2-5 quiet ones a kill in a macro session).
       gameUI.showExaminationWindow = (view) => { setBounded(examined, view.guid, examineText(view), EXAMINED_CAP); showExamination(view); };
       recordQuietExamine = (view) => { setBounded(examined, view.guid, examineText(view), EXAMINED_CAP); };
-      const schoolName = (s: MagicSchool): string => ({ [MagicSchool.WarMagic]: 'War', [MagicSchool.LifeMagic]: 'Life', [MagicSchool.ItemEnchantment]: 'Item', [MagicSchool.CreatureEnchantment]: 'Creature', [MagicSchool.VoidMagic]: 'Void' } as Record<number, string>)[s] ?? 'Other';
+      const agentKnownSpells = new KnownSpellRows({
+        book: () => ({ version: magicController.version, spells: () => magicController.knownSpells }),
+        table: () => spellTable ?? null,
+        skillLevel: (id) => inqSkillLevel(playerState.skills, id),
+      });
       const modeName = (): AgentSelf['combatMode'] => ({ [CombatMode.NonCombat]: 'peace', [CombatMode.Melee]: 'melee', [CombatMode.Missile]: 'missile', [CombatMode.Magic]: 'magic' } as Record<number, AgentSelf['combatMode']>)[combatController.mode] ?? 'unknown';
       // Where the object is now (its physics body / render position), not the last UpdatePosition (agent/livePlace.ts).
       // A body that isn't being stepped (lost cell, no mesh, a stalled frame loop) yields to the server's last position.
@@ -18549,20 +18554,9 @@ async function main() {
           }));
           return [...worn, ...held];
         },
-        spells: () => magicController.knownSpells.map((s) => ({
-          id: s.id, name: s.name, school: schoolName(s.school), level: s.level,
-          ...(((spellTable?.spells.get(s.id)?.bitfield ?? 0) & SPELL_FLAG_SELF_TARGETED) ? { self: true } : {}),
-          // SpellFlags.Beneficial (0x4) with a duration: an enchantment that helps (ACE SpellFlags.cs).
-          ...(((spellTable?.spells.get(s.id)?.bitfield ?? 0) & 0x4) && (spellTable?.spells.get(s.id)?.duration ?? 0) !== 0 ? { buff: true } : {}),
-          ...(spellTable?.spells.get(s.id) ? { category: spellTable.spells.get(s.id)!.category, power: spellTable.spells.get(s.id)!.power, duration: spellTable.spells.get(s.id)!.duration ?? 0, targetType: spellTable.spells.get(s.id)!.nonComponentTargetType >>> 0 } : {}),
-          // The skill it raises or lowers, from its description ("Increases the target's Melee Defense skill …").
-          ...((): { skill?: { name: string; raises: boolean } } => { const m = spellSkillMod(spellTable?.spells.get(s.id)?.desc ?? ''); return m ? { skill: { name: m.skill, raises: m.raises } } : {}; })(),
-          // A missile spell (bolts, streaks, arcs, life and enchantment projectiles): walls stop it.
-          ...(isProjectileSpellType(spellTable?.spells.get(s.id)?.metaSpellType ?? 0) ? { projectile: true } : {}),
-          // How far it reaches for you: the spell examine's Range line (DetermineSpellRange), the server's check too.
-          // A reach no rank lengthens: no per-skill part (BaseRangeMod 0: every Aura Other, 25 m) or already at the 75 m cap.
-          ...((): { range?: number; rangeFixed?: boolean } => { const b = spellTable?.spells.get(s.id); const r = b ? spellRangeMeters(b, (id) => inqSkillLevel(playerState.skills, id)) : 0; return r > 0 ? { range: Math.round(r * 10) / 10, ...(b!.baseRangeMod <= 0 || r >= 75 ? { rangeFixed: true } : {}) } : {}; })(),
-        })),
+        // The known-spell rows, kept until the spellbook, the spell table or a magic skill's level changes
+        // (agent/knownSpellRows.ts, PERF.routine-plan-per-frame: rebuilt on every call, twice a second by the macro).
+        spells: () => agentKnownSpells.rows(),
         characterSheet: () => gameUI.agentCharacterSheet(),
         allegiance: () => gameUI.agentAllegiance(),
         fellowship: () => gameUI.agentFellowship(),
@@ -18691,6 +18685,7 @@ async function main() {
         busy: () => busyCount.busy || inventoryRequests.pending !== null || teleportBusy.value,
         // The body's own contact state (GAP.7 falling): ACE refuses a cast or a kit/food/gem use in the air.
         bodyInAir: () => isPlayerAirborne,
+        runRate: () => cameraController.runRate,
         select: (guid) => { selectGuid(guid); return selectedObjectId() === guid; },
         use: (guid) => { if (!sendUseAction || (!serverObjectManager?.getObject(guid) && !inventoryItem(guid))) return false; agentPrimeMoveState(); sendUseAction(guid); return true; },
         // The send's own answer: the client's gate (a pending request, a swing under way) refuses it with its line.

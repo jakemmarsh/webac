@@ -1018,6 +1018,17 @@ export const NO_REPLY_MOVE_MS = 5_000;
  */
 export const EARLY_RESEND_MS: readonly number[] = [1_000, 2_000, 3_000, 4_000];
 
+/**
+ * A socket an early resend or the no-reply move retired stays open this long,
+ * read-only (server.ts retireUdp): nothing it receives reaches the tab and
+ * nothing is sent from it. A datagram from the server on it logs
+ * `egress_late_reply` once, so a server that answers an older login after the
+ * newest one (AC1999 AcceptClientLogin drops the live session for a login from
+ * another endpoint) shows in the logs. Telemetry only; trace 798678d44f1bef6d
+ * (2026-12-07): first reply 18 s after the login, the world went silent 15 s later.
+ */
+export const RETIRED_SOCKET_WATCH_MS = 60_000;
+
 /** moveForNoReply moved the session. */
 export interface NoReplyMoved { from: string; to: string; publicIp: string | null }
 /** moveForNoReply left the session where it was: why, and a fresh address it attached on the way (or null). */

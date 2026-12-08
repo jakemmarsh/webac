@@ -328,6 +328,7 @@ export class Connection1999 implements NetConnection {
       tickAgoMs: this.serviceTimer ? msAgo(now, this.lastServiceAt) : null,
       tickGapMaxMs: Math.round(d.tickGapMax),
       rxFrozenMs: Math.round(this.stallClock.frozenSinceReceive(now)),
+      ...this.stallClock.receiveGaps(),
       ...stallDiagnostics(this.serviceTimer ? this.stallClock.latest(now) : this.stallAtEnd),
       rxPkts: d.rxPkts,
       txPkts: d.txPkts,

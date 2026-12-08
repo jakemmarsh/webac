@@ -65,6 +65,9 @@ beforeEach(() => {
   host.wall = () => false;
   host.me = { ...host.me, guid: ARC, name: 'Claude Arcanist', level: 53, cell: C(0x121), x: 50, y: -650, z: -18, health: { current: 199, max: 199 } };
   host.fellows = fellowsOf();
+  // A level-53 runner's rate (Run ~300: GetRunRate 2.65): Surface 40 m off is within the server's 15 s walk
+  // (AgentApi.serverWalkReachM), so a use of it leaves that walk to the server, as live.
+  host.runRate = () => 2.65;
   // Dungeon cells are sealed (no SeenOutside), the landscape's are not: as the client's cell data says.
   host.cellSealed = (c: number) => (c & 0xffff) >= 0x100;
   api = new AgentApi(host);

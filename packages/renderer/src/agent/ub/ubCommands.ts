@@ -1224,10 +1224,13 @@ export class UbRuntime {
       if (v && this.store.bool('AutoVendor.Enabled') && !this.jobs.has('vendor') && this.vendorProfile(v.name, null)) this.startVendor(null).forEach((l) => h.print(l));
     }
     // Game events: LoginComplete when the world is reached, Logout on leaving it, CharacterDeath on the drop line.
+    // You (h.me(): the agent's whole view of you, the pack's trade notes and slots with it) only when the screen changed:
+    // read every frame, it rebuilt the inventory rows several times a frame (PERF.routine-plan-per-frame, 2026-12-08:
+    // UtilityBelt's tick 9.1 ms a frame, a 370 ms worst frame, for a macro player on a laptop on battery).
     const screen = h.screen();
-    const me = h.me();
-    if (this.lastScreen === null) { this.lastScreen = screen; this.lastName = me?.name ?? null; }
+    if (this.lastScreen === null) { this.lastScreen = screen; this.lastName = h.me()?.name ?? null; }
     if (screen !== this.lastScreen) {
+      const me = h.me();
       if (screen === 'world' && me && this.lastScreen !== 'portal-space') {
         this.fire('Login', { id: me.guid, name: me.name });
         this.fire('LoginComplete', { id: me.guid, name: me.name });

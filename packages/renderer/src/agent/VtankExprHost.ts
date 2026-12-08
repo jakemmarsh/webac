@@ -231,8 +231,8 @@ export function vtankExprHost(api: AgentApi, engine: RoutineEngine, print: (text
     dropItem: (id) => attempt('item', () => api.drop(id)),
     castSpell: (id, target) => attempt('cast', () => api.cast(id, target ?? null)),
     spellName: (id) => api.spellTableData()?.spells.get(id)?.name ?? api.spells('', 100000).find((s) => s.id === id)?.name ?? '',
-    knownSpells: () => api.spells('', 100000).map((s) => s.id),
-    spellKnown: (id) => api.spells('', 100000).some((s) => s.id === id),
+    knownSpells: () => api.knownSpellIds(),
+    spellKnown: (id) => api.knowsSpell(id),
     canCastSpell: (id, kind) => checkSpell(api, setting, id, kind).castable,
     // Your own enchantments: seconds left (a spell with no end counts as a day).
     spellExpiration: (id) => { const e = api.activeSpellsNow().find((x) => x.spellId === id); return e ? Math.min(e.remaining, 86400) : 0; },

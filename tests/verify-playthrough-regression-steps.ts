@@ -12,7 +12,7 @@ import {
   bottomRowAt, capacityBarFraction, coastFromSamples, fillNeeded, freeShortcutSlot, judgeChargenWait, judgeCoast, judgeMeter,
   judgeOptionDefaults, judgeScrollKept, judgeShortcutIcon, lastWield, optionDefaultsFor, optionDefaultsStep, parseWieldLine, pickDragPair,
   regressionSteps, rowOf, scrollTargetFor, shieldRelogStep, structureBarFraction, usedTool, sidePackFiller, visibleRowsOf, withRegressionSteps,
-  WALK_SHORT_METRES, WALK_SHORT_MIN_MOVED, WALK_BEARINGS, judgeWalk, pointAlong, walkPlan, walkShortStep, shortcutTrayRefusal,
+  WALK_SHORT_METRES, WALK_SHORT_MIN_MOVED, WALK_SHORT_TRIES, WALK_BEARINGS, judgeWalk, nextWalkPlan, openWaysFrom, pointAlong, walkPlan, walkShortStep, shortcutTrayRefusal,
   type KeysState, judgeKeysState, readyForKeys, runningJumpCoastStep,
   PACK_SPACE_WANTED, leavesNoTrace, mainPackFree, packSpaceStep, spawnHeld, acquiredLedgerPath, fileLedger, packSpaceDrops, recordAcquired, packStackMerges,
 } from '../tools/lib/playthrough-regressions.ts';
@@ -468,6 +468,53 @@ describe('walk-short: the live gate\'s smoke walk', () => {
   it('a walk that goes nowhere fails, naming the distance', async () => {
     const { d } = walkDriver({ openBearing: 270, moves: false });
     const res = await runPlaythrough([walkShortStep()], ctxOf(d, 'eor'));
+    expect(res.records[0].status).toBe('fail');
+    expect(res.records[0].detail).toContain('moved 0.00 m');
+  });
+  it('openWaysFrom reads the walk\'s "Open ways from here" (20+ m too); nextWalkPlan never repeats a bearing', () => {
+    const said = 'stopped 3.6 m short: no way on SW from here past 2 m (walls). Open ways from here: E 4 m, NE 20+ m, SE 1.5 m';
+    expect(openWaysFrom(said)).toEqual([{ bearing: 90, reach: 4 }, { bearing: 45, reach: 20 }, { bearing: 135, reach: 1.5 }]);
+    expect(openWaysFrom('arrived')).toEqual([]);
+    expect(nextWalkPlan([225], [], said)).toEqual({ bearing: 45, metres: WALK_SHORT_METRES });
+    expect(nextWalkPlan([225, 45], [], said)).toEqual({ bearing: 90, metres: 3.5 });
+    // Nothing named open: the next most open bearing by the probe.
+    expect(nextWalkPlan([225], [{ bearing: 225, reach: 4.2 }, { bearing: 180, reach: 4 }, { bearing: 0, reach: 0 }], 'stuck')).toEqual({ bearing: 180, metres: 3.5 });
+    expect(nextWalkPlan([225], [{ bearing: 225, reach: 4.2 }, { bearing: 0, reach: 1 }], 'stuck')).toBeNull();
+  });
+  it('live gate AC1999 2026-12-07 (beside the Merchant): the SW walk goes nowhere naming E / NE / SE open, the next try walks E and passes', async () => {
+    let at = { x: 100, y: 100 };
+    const asked: unknown[] = [];
+    const reach: Record<number, number> = { 0: 0, 90: 3.9, 180: 4.0, 270: 1.1, 45: 3.9, 135: 3.7, 225: 4.2, 315: 1.2 };
+    const d = new FakeDriver({
+      close: () => undefined,
+      where: () => ({ ...at }),
+      probe: (to: { x: number; y: number }) => {
+        const b = WALK_BEARINGS.find((bb) => { const p = pointAlong(at, bb, WALK_SHORT_METRES); return Math.hypot(p.x - to.x, p.y - to.y) < 0.01; })!;
+        return pointAlong(at, b, reach[b]);
+      },
+      walkTo: (target: unknown) => {
+        asked.push(target);
+        if (target === '3.7m SW') return { ok: false, message: 'stopped 3.6 m short: no way on SW from here past 2 m (walls). Open ways from here: E 4 m, NE 4 m, SE 4 m' };
+        at = pointAlong(at, 90, 3.4);
+        return { ok: true, message: 'arrived' };
+      },
+    });
+    const res = await runPlaythrough([walkShortStep()], ctxOf(d, 'ac1999-retail'));
+    expect(asked).toEqual(['3.7m SW', '3.5m E']);
+    expect(res.records[0].status).toBe('ok');
+    expect(res.records[0].detail).toContain('then "3.5m E"');
+  });
+  it('every try going nowhere fails after WALK_SHORT_TRIES walks, each named', async () => {
+    const asked: unknown[] = [];
+    const d = new FakeDriver({
+      close: () => undefined,
+      where: () => ({ x: 100, y: 100 }),
+      probe: (to: { x: number; y: number }) => to,
+      walkTo: (target: unknown) => { asked.push(target); return { ok: false, message: 'blocked' }; },
+    });
+    const res = await runPlaythrough([walkShortStep()], ctxOf(d, 'eor'));
+    expect(asked).toHaveLength(WALK_SHORT_TRIES);
+    expect(new Set(asked).size).toBe(WALK_SHORT_TRIES);
     expect(res.records[0].status).toBe('fail');
     expect(res.records[0].detail).toContain('moved 0.00 m');
   });

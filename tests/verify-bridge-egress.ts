@@ -26,7 +26,7 @@ import {
 import {
   EgressManager, type EgressManagerOptions, StaticEgressProvider, AwsEgressProvider, discoverImdsSlots, imdsClient, startEgress, sdkEc2Api,
   readLoginAccount, readLoginAccount1999, readLoginAccountEor, readLoginRefusal, SESSION_STALE_MS, EGRESS_TAG,
-  realIpKey, ALLOC_LOCK, RECONCILE_LOCK, PENDING_MARKER_TTL_MS, ATTACH_TRIES, READY_DEADLINE_MS, READY_POLL_MS, EARLY_RESEND_MS, NO_REPLY_MOVE_MS,
+  realIpKey, ALLOC_LOCK, RECONCILE_LOCK, PENDING_MARKER_TTL_MS, ATTACH_TRIES, READY_DEADLINE_MS, READY_POLL_MS, EARLY_RESEND_MS, NO_REPLY_MOVE_MS, RETIRED_SOCKET_WATCH_MS,
   AC1999_TRACKER_LOGIN, PATH_PROBE_POLL_MS, PATH_PROBE_MAX_MS, pathProbePollMs, pathProbeFor, udpReplyProbe, type Ec2Api, type TaggedAddress, type EgressLease, type EgressProvider,
   type NoReplyMove, readLoginCredential1999, loginCredentialShape, loginRefusedFields,
 } from '../services/ws-tcp-bridge/src/egress';
@@ -2653,6 +2653,14 @@ describe('bridge: the no-reply move (one slot on 127.0.0.1; the move itself stub
       expect(resent.rinfo.port).not.toBe(oldPort);
       const logged = cap.lines.find((x) => x.event === 'egress_no_reply_move')!;
       expect(logged.fields).toMatchObject({ from: '127.0.0.1', to: '127.0.0.1' });
+      // The server answering the old socket after the move: noted, never forwarded.
+      const forwarded: number[] = [];
+      a.ws.on('message', (d: Buffer) => forwarded.push(Buffer.from(d).readUInt32LE(0)));
+      server.sock.send(packet(77), oldPort, '127.0.0.1');
+      await until(() => cap.lines.some((x) => x.event === 'egress_late_reply'));
+      expect(cap.lines.find((x) => x.event === 'egress_late_reply')!.fields).toMatchObject({ retired: 'no_reply_move', sinceFirstReplyMs: null });
+      await new Promise((r) => setTimeout(r, 50));
+      expect(forwarded).toEqual([]);
       expect(logged.fields.ms as number).toBeGreaterThanOrEqual(150 - TIMER_SLOP_MS);
       expect(cap.lines.some((x) => x.event === 'egress_no_reply_stay')).toBe(false);
       // Still silent, and later datagrams go out the new way: never a second move, and no early
@@ -2798,10 +2806,12 @@ describe('bridge: early resends while a fresh address has had no reply (EARLY_RE
       expect(server.msgs.slice(2).map((x) => [x.msg.readUInt32LE(0), x.rinfo.port])).toEqual([[2, newPort]]);
       await until(() => Date.now() - t0 > 2_200);
       expect(server.msgs).toHaveLength(3);
-      // A late datagram to the old port reaches nobody (that socket is closed).
+      // A late datagram to the old port never reaches the tab: the retired socket only notes it.
       server.sock.send(packet(99), firstPort, '127.0.0.1');
+      await until(() => cap.lines.some((x) => x.event === 'egress_late_reply'));
       await new Promise((r) => setTimeout(r, 100));
       expect(fromBrowser.map((b) => b.readUInt32LE(0))).not.toContain(99);
+      expect(cap.lines.find((x) => x.event === 'egress_late_reply')!.fields).toMatchObject({ retired: 'early_resend_1', bytes: 24, flags: '0x4' });
       a.ws.close();
       await until(() => cap.lines.some((x) => x.event === 'session_close'));
       expect(cap.lines.find((x) => x.event === 'session_close')!.fields).toMatchObject({ packetsUp: 3, packetsDown: 2 });
@@ -2919,6 +2929,115 @@ describe('bridge: early resends while a fresh address has had no reply (EARLY_RE
     } finally {
       await bridge.shutdown();
       server.close();
+    }
+  });
+});
+
+/** True when a UDP port on 127.0.0.1 can be bound again (its old socket is closed). */
+async function portFree(port: number): Promise<boolean> {
+  const s = dgram.createSocket('udp4');
+  try {
+    await new Promise<void>((resolve, reject) => { s.once('error', reject); s.bind(port, '127.0.0.1', () => resolve()); });
+    return true;
+  } catch { return false; } finally { try { s.close(); } catch { /* */ } }
+}
+
+describe('bridge: retired sockets watched for late replies (RETIRED_SOCKET_WATCH_MS, trace 798678d44f1bef6d)', () => {
+  const packet = (seq: number) => { const b = Buffer.alloc(24); b.writeUInt32LE(seq, 0); b.writeUInt32LE(0x4, 4); return b; };
+  async function start(watchMs: number, offsets: readonly number[] = [100]) {
+    const server = await fakeServer();
+    const cap = capture();
+    const m = new EgressManager({ config: egressConfig(tempDir(), 'pinned:2', ['127.0.0.1']), provider: new StaticEgressProvider(['127.0.0.1']), timers: false });
+    await m.start();
+    const bridge = createBridgeServer(bridgeConfig({}, server.port), { log: cap.log, egress: m, egressNoReplyMs: 10_000, egressEarlyResendMs: offsets, egressRetiredWatchMs: watchMs });
+    return { server, bridge, cap, url: `ws://127.0.0.1:${await bridge.listen()}/` };
+  }
+
+  it('ships a 60 s window', () => {
+    expect(RETIRED_SOCKET_WATCH_MS).toBe(60_000);
+  });
+
+  it('the server answering an old login after the new one: logged once with when, never forwarded; the live socket carries on', async () => {
+    const { server, bridge, cap, url } = await start(10_000);
+    try {
+      const a = await openAs(url, '203.0.113.1');
+      const forwarded: number[] = [];
+      a.ws.on('message', (d: Buffer) => forwarded.push(Buffer.from(d).readUInt32LE(0)));
+      a.ws.send(packet(1));
+      await until(() => server.msgs.length === 2); // the first, and the 100 ms resend from a new socket
+      const [oldPort, livePort] = [server.msgs[0].rinfo.port, server.msgs[1].rinfo.port];
+      expect(livePort).not.toBe(oldPort);
+      server.sock.send(packet(9), livePort, '127.0.0.1');
+      await until(() => forwarded.length === 1);
+      // Now the slow server answers the first login too: three datagrams to the retired socket.
+      const late = packet(50); late.writeUInt32LE(0x40000, 4);
+      server.sock.send(late, oldPort, '127.0.0.1');
+      server.sock.send(packet(51), oldPort, '127.0.0.1');
+      server.sock.send(packet(52), oldPort, '127.0.0.1');
+      await until(() => cap.lines.some((x) => x.event === 'egress_late_reply'));
+      await new Promise((r) => setTimeout(r, 100));
+      const lines = cap.lines.filter((x) => x.event === 'egress_late_reply');
+      expect(lines).toHaveLength(1);
+      expect(lines[0].level).toBe('info');
+      expect(lines[0].fields).toMatchObject({ retired: 'early_resend_1', bytes: 24, flags: '0x40000', egressSlot: '127.0.0.1' });
+      expect(lines[0].fields.ms as number).toBeGreaterThanOrEqual(0);
+      expect(lines[0].fields.sinceFirstReplyMs as number).toBeGreaterThanOrEqual(0);
+      expect(Object.keys(lines[0].fields)).not.toContain('ip');
+      expect(forwarded).toEqual([9]);
+      // Nothing is ever sent from the retired socket, and the live one still works both ways.
+      a.ws.send(packet(2));
+      await until(() => server.msgs.length === 3);
+      expect(server.msgs.map((x) => x.rinfo.port)).toEqual([oldPort, livePort, livePort]);
+      server.sock.send(packet(10), livePort, '127.0.0.1');
+      await until(() => forwarded.length === 2);
+      expect(forwarded).toEqual([9, 10]);
+      // Session close: the retired socket is closed (its port free again), with the whole late count.
+      a.ws.close();
+      await until(() => cap.lines.some((x) => x.event === 'session_close'));
+      expect(await portFree(oldPort)).toBe(true);
+      expect(cap.lines.find((x) => x.event === 'egress_late_reply_end')!.fields).toMatchObject({ retired: 'early_resend_1', packets: 3, bytes: 72 });
+      expect(cap.lines.find((x) => x.event === 'session_close')!.fields).toMatchObject({ packetsDown: 2 });
+    } finally {
+      await bridge.shutdown();
+      server.close();
+    }
+  });
+
+  it('nothing late: nothing logged, and the retired socket closes at the window end', async () => {
+    const { server, bridge, cap, url } = await start(300);
+    try {
+      const a = await openAs(url, '203.0.113.1');
+      a.ws.send(packet(1));
+      await until(() => server.msgs.length === 2);
+      const oldPort = server.msgs[0].rinfo.port;
+      expect(await portFree(oldPort)).toBe(false); // retired, still open and watched
+      server.sock.send(packet(9), server.msgs[1].rinfo.port, '127.0.0.1');
+      await new Promise((res) => a.ws.once('message', res));
+      await until(() => server.msgs[1].at + 450 < Date.now());
+      expect(await portFree(oldPort)).toBe(true);
+      expect(cap.lines.some((x) => x.event === 'egress_late_reply' || x.event === 'egress_late_reply_end')).toBe(false);
+      a.ws.close();
+    } finally {
+      await bridge.shutdown();
+      server.close();
+    }
+  });
+
+  it('a datagram from anywhere but the server is not counted', async () => {
+    const { server, bridge, cap, url } = await start(10_000);
+    const stranger = await fakeServer();
+    try {
+      const a = await openAs(url, '203.0.113.1');
+      a.ws.send(packet(1));
+      await until(() => server.msgs.length === 2);
+      stranger.sock.send(packet(66), server.msgs[0].rinfo.port, '127.0.0.1');
+      await new Promise((r) => setTimeout(r, 150));
+      expect(cap.lines.some((x) => x.event === 'egress_late_reply')).toBe(false);
+      a.ws.close();
+    } finally {
+      await bridge.shutdown();
+      server.close();
+      stranger.close();
     }
   });
 });

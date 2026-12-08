@@ -74,7 +74,8 @@ describe('a give (and a pick-up) answers inside its own time while a walk under 
     expect(tookMs).toBeLessThanOrEqual(AgentApi.GIVE_MAX_MS);
     expect(r!.ok).toBe(false);
     expect(r!.attacked).toBe(true);
-    expect(r!.message).toMatch(/^couldn't get beside Sentry: the walk there took longer than 40 s and stopped 1[67]\.\d m short: you're under attack \(on you: Chick\)\. Fight back/);
+    // The give's first walk (past AgentApi.SERVER_WALK_FAR_M it walks up before sending) says "couldn't reach".
+    expect(r!.message).toMatch(/^couldn't (?:get beside|reach) Sentry: the walk there took longer than 40 s and stopped 1[67]\.\d m short: you're under attack \(on you: Chick\)\. Fight back/);
     expect(sent).toBe(false);
     // The walk is stopped, not left running with nobody waiting for it.
     expect(host.keys.has('KeyW')).toBe(false);

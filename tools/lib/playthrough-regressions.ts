@@ -1422,9 +1422,40 @@ export function walkPlan(reaches: Array<{ bearing: number; reach: number }>): { 
   return { bearing: best.bearing, metres: Math.min(WALK_SHORT_METRES, Math.floor((best.reach - 0.5) * 10) / 10) };
 }
 
+/** How many walks the short walk tries (the most open way, then the next open ways) before it fails. */
+export const WALK_SHORT_TRIES = 3;
+
+/**
+ * The open ways a walk's give-up names ("… Open ways from here: E 4 m, NE 20+ m, SE 4 m"), as bearings and how far each
+ * goes (AgentApi.openWays); [] when it names none.
+ */
+export function openWaysFrom(message: string): Array<{ bearing: number; reach: number }> {
+  const m = /Open ways from here: ((?:[^.;]|\.\d)*)/.exec(message);
+  if (!m) return [];
+  const names = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  const out: Array<{ bearing: number; reach: number }> = [];
+  for (const part of m[1].split(',')) {
+    const w = /^\s*(N|NE|E|SE|S|SW|W|NW)\s+(\d+(?:\.\d+)?)(\+)?\s*m\s*$/.exec(part);
+    if (w) out.push({ bearing: names.indexOf(w[1]) * 45, reach: Number(w[2]) });
+  }
+  return out;
+}
+
+/**
+ * The short walk's next try after a walk that moved less than WALK_SHORT_MIN_MOVED: the most open way the walk itself
+ * named from where it stopped ("Open ways from here"), else the next most open bearing by the probe, never a bearing
+ * already tried. Null when none has WALK_SHORT_MIN_MOVED + 0.5 m open. The live gate's AC1999 walk-short stood beside
+ * the Merchant it had just used, walked SW (open by the collision alone) and the walk, keeping round the Merchant's
+ * body, went nowhere, naming E, NE and SE open (2026-12-07).
+ */
+export function nextWalkPlan(tried: number[], reaches: Array<{ bearing: number; reach: number }>, lastMessage: string): { bearing: number; metres: number } | null {
+  const fresh = (rs: Array<{ bearing: number; reach: number }>) => rs.filter((r) => !tried.includes(r.bearing));
+  return walkPlan(fresh(openWaysFrom(lastMessage))) ?? walkPlan(fresh(reaches));
+}
+
 export function walkShortStep(): Step {
   return {
-    id: 'walk-short', title: 'Walk a few metres: the position follows (the live gate\'s smoke)', timeoutMs: 150_000,
+    id: 'walk-short', title: 'Walk a few metres: the position follows (the live gate\'s smoke)', timeoutMs: 300_000,
     async run(ctx) {
       const { driver } = ctx;
       await driver.call('close', ['all']);
@@ -1437,26 +1468,43 @@ export function walkShortStep(): Step {
         reaches.push({ bearing: b, reach: end ? Math.hypot(end.x - from.x, end.y - from.y) : 0 });
       }
       const plan = walkPlan(reaches);
-      let target: string | number;
-      let how: string;
+      const ways = reaches.map((r) => `${compassPoint(r.bearing)} ${r.reach.toFixed(1)} m`).join(', ');
       if (plan) {
-        target = `${plan.metres}m ${compassPoint(plan.bearing)}`;
-        how = `the most open way (${reaches.map((r) => `${compassPoint(r.bearing)} ${r.reach.toFixed(1)} m`).join(', ')})`;
-      } else {
-        // Boxed in (fast run 5: a fresh AC1999 character in a small room, no way past 3 m): out through the nearest door,
-        // which walk_to routes to.
-        const o = await driver.call<{ nearby: Array<{ guid: number; name: string; kind: string; dist: number }> }>('observe', [{ filter: 'door', radius: 40, max: 5 }]).catch(() => ({ nearby: [] }));
-        const door = o.nearby.filter((x) => x.kind === 'door').sort((x, y) => x.dist - y.dist)[0];
-        if (!door) return fail(`boxed in: no bearing has ${WALK_SHORT_MIN_MOVED + 0.5} m open (${reaches.map((r) => `${compassPoint(r.bearing)} ${r.reach.toFixed(1)} m`).join(', ')}) and no door within 40 m`);
-        target = door.guid;
-        how = `out through ${door.name} ${door.dist.toFixed(0)} m off (no bearing had ${WALK_SHORT_MIN_MOVED + 0.5} m open)`;
+        // The most open way; a walk there that goes nowhere tries the next open ways (nextWalkPlan) before failing.
+        const tries: string[] = [];
+        const tried: number[] = [];
+        let next: { bearing: number; metres: number } | null = plan;
+        let at = from;
+        let last: { from: { x: number; y: number }; to: { x: number; y: number } | null } = { from, to: from };
+        for (let i = 0; next && i < WALK_SHORT_TRIES; i++) {
+          const target = `${next.metres}m ${compassPoint(next.bearing)}`;
+          tried.push(next.bearing);
+          const r = await driver.call<AgentResult>('walkTo', [target, { stopOnAggro: false }], 90_000);
+          await driver.sleep(500);
+          const to = await driver.call<{ x: number; y: number } | null>('where');
+          last = { from: at, to };
+          const said = msg(r) || (r.ok ? 'ok' : 'no answer');
+          tries.push(`"${target}" (${said})${to ? `: moved ${Math.hypot(to.x - at.x, to.y - at.y).toFixed(2)} m` : ''}`);
+          if (!judgeWalk(at, to).length || !to) break;
+          at = to;
+          next = nextWalkPlan(tried, reaches, said);
+        }
+        const screenshots = await shots(ctx, 'walk-short');
+        const problems = judgeWalk(last.from, last.to);
+        const what = `walked ${tries.join(', then ')}, from the most open way (${ways})`;
+        return problems.length ? fail(`${what}: ${problems.join('; ')}`, { screenshots }) : ok(what, { screenshots });
       }
-      const r = await driver.call<AgentResult>('walkTo', [target, { stopOnAggro: false }], 90_000);
+      // Boxed in (fast run 5: a fresh AC1999 character in a small room, no way past 3 m): out through the nearest door,
+      // which walk_to routes to.
+      const o = await driver.call<{ nearby: Array<{ guid: number; name: string; kind: string; dist: number }> }>('observe', [{ filter: 'door', radius: 40, max: 5 }]).catch(() => ({ nearby: [] }));
+      const door = o.nearby.filter((x) => x.kind === 'door').sort((x, y) => x.dist - y.dist)[0];
+      if (!door) return fail(`boxed in: no bearing has ${WALK_SHORT_MIN_MOVED + 0.5} m open (${ways}) and no door within 40 m`);
+      const r = await driver.call<AgentResult>('walkTo', [door.guid, { stopOnAggro: false }], 90_000);
       await driver.sleep(500);
       const to = await driver.call<{ x: number; y: number } | null>('where');
       const screenshots = await shots(ctx, 'walk-short');
       const problems = judgeWalk(from, to);
-      const what = `walked ${typeof target === 'number' ? `to #${target.toString(16)}` : `"${target}"`}, ${how} (${msg(r) || (r.ok ? 'ok' : 'no answer')})`;
+      const what = `walked to #${door.guid.toString(16)}, out through ${door.name} ${door.dist.toFixed(0)} m off (no bearing had ${WALK_SHORT_MIN_MOVED + 0.5} m open) (${msg(r) || (r.ok ? 'ok' : 'no answer')})`;
       return problems.length ? fail(`${what}: ${problems.join('; ')}`, { screenshots })
         : ok(`${what}: moved ${Math.hypot(to!.x - from.x, to!.y - from.y).toFixed(1)} m`, { screenshots });
     },

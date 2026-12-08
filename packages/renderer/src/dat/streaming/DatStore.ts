@@ -42,7 +42,7 @@
  * file is still in the set, and the next read is an ordinary miss (OPFS hit).
  * Every read returns a copy, so no consumer holds the evicted bytes.
  */
-import { BOOT_REQUEST_ATTEMPT_TIMEOUT_MS, withAttemptTimeout } from '../attemptTimeout.js';
+import { BOOT_REQUEST_ATTEMPT_TIMEOUT_MS, BOOT_REQUEST_HEDGE_MS, withAttemptTimeout } from '../attemptTimeout.js';
 import { DatDatabase, type DatResidentSource } from '@ac/dat-parser/DatDatabase.js';
 import { noteDatMiss, noteDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import {
@@ -88,6 +88,13 @@ const EVICT_TO_FRACTION = 0.85;
  * failed the whole boot, and a stalled one held it with no limit.
  */
 export const POINTER_ATTEMPT_TIMEOUT_MS = BOOT_REQUEST_ATTEMPT_TIMEOUT_MS;
+
+/**
+ * BUG.boot-pointer-stall-hedge — a pointer request with no answer this long
+ * gets one more request beside it (not instead of it): above a healthy cold
+ * edge's ~2 s, inside the 8 s attempt.
+ */
+export const POINTER_HEDGE_MS = BOOT_REQUEST_HEDGE_MS;
 
 /**
  * OBS.boot-stall-open-step — the DatStore.open step a set is in (DatStoreOptions.onOpenStep):
@@ -357,6 +364,8 @@ export interface DatStoreOptions {
   fetchPointer?: (url: string, opts?: { signal?: AbortSignal }) => Promise<unknown>;
   /** One pointer attempt's limit before it is tried again (default POINTER_ATTEMPT_TIMEOUT_MS). */
   pointerTimeoutMs?: number;
+  /** A pointer request unanswered this long gets one more beside it (default POINTER_HEDGE_MS; BUG.boot-pointer-stall-hedge). */
+  pointerHedgeMs?: number;
   /**
    * OBS.boot-stall-open-step — open() entered a step: each pointer attempt as it starts
    * ('pointer', attempts started so far), then 'manifest' and 'packs' (with the attempts it
@@ -780,7 +789,7 @@ export class DatStore {
     };
     const tp = now();
     const got = await fetchPointerRetried(opts.pointerUrl, fetchPointer, opts.retries ?? 3, opts.pointerTimeoutMs ?? POINTER_ATTEMPT_TIMEOUT_MS,
-      (tries) => step('pointer', tries));
+      (tries) => step('pointer', tries), opts.pointerHedgeMs ?? POINTER_HEDGE_MS);
     step('manifest', got.tries);
     const pointer = parseSetPointer(got.raw);
     const timings: DatStoreOpenTimings = { pointerMs: Math.round(now() - tp), pointerTries: got.tries, pointerBytes: got.bytes, manifestMs: 0, packsMs: 0 };
@@ -1683,23 +1692,34 @@ export class DatStore {
 /**
  * The pointer fetch, tried like an object (retries + 1 attempts, 250 ms
  * doubling backoff), each attempt limited to `timeoutMs`: a stalled request
- * is aborted and tried again instead of holding the boot. The bytes are the
- * parsed JSON's length (the fetcher may hand back an object). `onAttempt`
- * hears each attempt as it starts (1, 2, …; OBS.boot-stall-open-step).
+ * is aborted and tried again instead of holding the boot. Each attempt is
+ * hedged (BUG.boot-pointer-stall-hedge): a request with no answer after
+ * `hedgeAfterMs` gets one more beside it, the first answer wins and the other
+ * is aborted (attemptTimeout.ts). The bytes are the winning answer's parsed
+ * JSON length (the fetcher may hand back an object), counted once. `tries`
+ * and `onAttempt` count every request started, hedges included (1, 2, …;
+ * OBS.boot-stall-open-step), so the boot telemetry's pointerTries stays the
+ * number of requests sent.
  */
 export async function fetchPointerRetried(
   url: string, fetchPointer: (url: string, opts?: { signal?: AbortSignal }) => Promise<unknown>, retries: number, timeoutMs: number,
-  onAttempt?: (tries: number) => void,
+  onAttempt?: (tries: number) => void, hedgeAfterMs: number = POINTER_HEDGE_MS,
 ): Promise<{ raw: unknown; tries: number; bytes: number }> {
   let lastErr: unknown = null;
+  let requests = 0;
+  const note = (): void => {
+    requests++;
+    try { onAttempt?.(requests); } catch { /* a reporting hook never blocks the fetch */ }
+  };
   for (let attempt = 0; attempt <= retries; attempt++) {
     if (attempt > 0) await new Promise((r) => setTimeout(r, 250 * 2 ** (attempt - 1)));
-    try { onAttempt?.(attempt + 1); } catch { /* a reporting hook never blocks the fetch */ }
+    note();
     try {
-      const raw = await withAttemptTimeout((signal) => fetchPointer(url, signal ? { signal } : {}), timeoutMs, `GET ${url}`);
+      const raw = await withAttemptTimeout((signal) => fetchPointer(url, signal ? { signal } : {}), timeoutMs, `GET ${url}`,
+        { hedgeAfterMs, onHedge: note });
       let bytes = 0;
       try { bytes = JSON.stringify(raw)?.length ?? 0; } catch { bytes = 0; }
-      return { raw, tries: attempt + 1, bytes };
+      return { raw, tries: requests, bytes };
     } catch (err) {
       lastErr = err;
     }

@@ -90,6 +90,13 @@ export class ThreadStallClock {
   /** Sum of the shorter stops (FROZEN_GAP_MIN_MS..THREAD_STALL_MIN_MS) since the last receive, and that receive's time. */
   private frozenSinceRx = 0;
   private lastReceiveAt = 0;
+  /**
+   * BUG.linkdead-busy-main-thread — this session's receive silences that ended: the longest, and how
+   * many lasted past FROZEN_GAP_MIN_MS. Says whether a fatal 40 s silence came alone or after a run of
+   * shorter ones (a link whose downstream keeps stalling while our sends go out).
+   */
+  private rxGapMax = 0;
+  private rxGapCount = 0;
 
   /** A new session: forget past stops; `now` = the loop's start (0 = the first tick starts it). */
   reset(now = 0): void {
@@ -98,6 +105,7 @@ export class ThreadStallClock {
     this.sentAtWake = null;
     this.answered = false;
     this.frozenSinceRx = this.lastReceiveAt = 0;
+    this.rxGapMax = this.rxGapCount = 0;
   }
 
   /** One tick of the loop; `sentSeq` = the last sequence we have sent so far (for serverAcked). */
@@ -115,6 +123,11 @@ export class ThreadStallClock {
 
   /** A packet from the server was handled now: a new silence starts (BUG.linkcheck-verdict-after-freeze). */
   received(now: number): void {
+    if (this.lastReceiveAt) {
+      const gap = now - this.lastReceiveAt;
+      if (gap > this.rxGapMax) this.rxGapMax = gap;
+      if (gap > FROZEN_GAP_MIN_MS) this.rxGapCount++;
+    }
     this.lastReceiveAt = now;
     this.frozenSinceRx = 0;
   }
@@ -138,6 +151,14 @@ export class ThreadStallClock {
     const gap = this.lastTickAt ? now - this.lastTickAt : 0;
     if (gap <= FROZEN_GAP_MIN_MS || gap > THREAD_STALL_MIN_MS || this.lastReceiveAt > this.lastTickAt) return 0;
     return gap;
+  }
+
+  /**
+   * BUG.linkdead-busy-main-thread — the receive silences that ended this session (the one under
+   * way is rxAgoMs): the longest (rxGapMaxMs) and how many passed FROZEN_GAP_MIN_MS (rxGaps).
+   */
+  receiveGaps(): { rxGapMaxMs: number; rxGaps: number } {
+    return { rxGapMaxMs: Math.round(this.rxGapMax), rxGaps: this.rxGapCount };
   }
 
   /** The server acknowledged our packets through `seq` (its AckSequence: the highest it received). */

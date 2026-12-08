@@ -540,6 +540,27 @@ describe('aliases and game events (UB Aliases.cs, GameEvents.cs)', () => {
     expect(deathDrops('hello')).toBeNull();
     expect(fireGameEvent('Logout', {}, [], { chat: () => {}, evaluate: () => '', setVar: () => {} })).toBe(0);
   });
+
+  it('the frame tick reads you only when the screen changes (PERF.routine-plan-per-frame), and the events still fire', async () => {
+    const { ub, h } = setup();
+    await ub.command('/ub events add LoginComplete ChatCommand /in');
+    await ub.command('/ub events add Logout ChatCommand /out');
+    let reads = 0;
+    const me = h.me.bind(h);
+    h.me = () => { reads++; return me(); };
+    h.scr = 'character-select';
+    ub.tick();
+    expect(reads).toBe(1);
+    // In the world, frame after frame: you are not read again (it was the agent's whole view of you, every frame).
+    h.scr = 'world';
+    for (let i = 0; i < 100; i++) ub.tick();
+    expect(reads).toBe(2);
+    expect(h.chats).toEqual(['/in']);
+    h.scr = 'character-select';
+    ub.tick();
+    expect(h.chats).toEqual(['/in', '/out']);
+    expect(reads).toBe(3);
+  });
 });
 
 describe('small commands', () => {

@@ -90,6 +90,20 @@ export interface NetDiagnostics {
   /** Page side only: how old the worker's snapshot was when the page read it (null in-thread). */
   snapAgeMs?: number | null;
   /**
+   * BUG.linkdead-busy-main-thread — the receive silences that ended this session
+   * (ThreadStallClock.receiveGaps; the one under way is rxAgoMs): the longest, and how many
+   * lasted past FROZEN_GAP_MIN_MS. Stamped where each packet reaches the connection.
+   */
+  rxGapMaxMs?: number;
+  rxGaps?: number;
+  /**
+   * BUG.linkdead-busy-main-thread — page side only (NetWorkerClient): the longest the page took
+   * to handle one of the worker's messages after the worker posted it, over the last
+   * PAGE_LAG_WINDOW_MS..2× that. A busy page queues the worker's events (and its link samples)
+   * behind its own work; this names that backlog. Absent in-thread.
+   */
+  pageLagMaxMs?: number;
+  /**
    * OBS.dm-stall-tx-ring — since the server's last ACK of our packets
    * arrived, and since that ACK last moved forward. A server still ACKing an
    * old value (srvAckAgoMs small, srvAckAdvAgoMs large) is alive but not
@@ -205,11 +219,11 @@ export function msAgo(now: number, at: number): number | null {
 const HEX_RE = /^0x[0-9a-f]{1,8}$/;
 const MS_KEYS = [
   'rxAgoMs', 'rxMsgAgoMs', 'rxSeqAgoMs', 'nakAgoMs', 'srvNakAgoMs', 'txAgoMs', 'txSeqAgoMs', 'tickAgoMs', 'snapAgeMs',
-  'srvAckAgoMs', 'srvAckAdvAgoMs', 'rxFrozenMs', 'stallMs', 'stallAgoMs',
+  'srvAckAgoMs', 'srvAckAdvAgoMs', 'rxFrozenMs', 'stallMs', 'stallAgoMs', 'rxGapMaxMs', 'pageLagMaxMs',
 ] as const;
 const COUNT_KEYS = [
   'rxAck', 'rxHigh', 'rxHeld', 'rxMissing', 'fragHeld', 'naks', 'txSeq', 'txUnacked', 'txPaced', 'txAckedBySrv',
-  'srvNaks', 'resent', 'unsatisfied', 'srvRejects', 'wsBuffered', 'tickGapMaxMs', 'rxPkts', 'txPkts', 'rxBytes',
+  'srvNaks', 'resent', 'unsatisfied', 'srvRejects', 'wsBuffered', 'tickGapMaxMs', 'rxPkts', 'txPkts', 'rxBytes', 'rxGaps',
 ] as const;
 const HEX_KEYS = ['rxFlags', 'rxOpcode', 'rxEvent'] as const;
 

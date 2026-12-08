@@ -1262,6 +1262,11 @@ export class RoutineEngine {
    * `fires` is the one that runs. Acts on nothing.
    */
   dryRun(given?: RoutineProfile): Array<{ rule: string; fires: boolean; enabled: boolean; off?: boolean; why: string[] }> {
+    // Every rule's conditions read the same moment (AgentApi.readScope, PERF.routine-plan-per-frame): an item count, an
+    // enchantment or a meta expression's read of the pack, per condition per rule, was a fresh build of the whole list.
+    return this.api.readScope(() => this.dryRunRead(given));
+  }
+  private dryRunRead(given?: RoutineProfile): Array<{ rule: string; fires: boolean; enabled: boolean; off?: boolean; why: string[] }> {
     // Another profile (the relay's ac_routine dryrun) is checked complete; the running one already is (start / update).
     const other = given && given !== this.profile ? normalizeRoutineProfile(given) : given;
     const p = other ?? this.profile;

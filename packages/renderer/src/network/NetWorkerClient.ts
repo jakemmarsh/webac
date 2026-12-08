@@ -25,6 +25,48 @@ export interface NetWorkerEndpoint {
  */
 export const SNAPSHOT_EXTRAPOLATION_MAX_MS = 2000;
 
+/**
+ * BUG.linkdead-busy-main-thread — the window over which the page reports its worst delivery lag of
+ * the worker's messages (pageLagMaxMs covers the last one to two of these).
+ */
+export const PAGE_LAG_WINDOW_MS = 30_000;
+
+/**
+ * BUG.linkdead-busy-main-thread — the longest the page took to handle a worker message after the
+ * worker posted it (now − snap.at on arrival), over the last PAGE_LAG_WINDOW_MS..2× that. The
+ * worker stamps receives where packets arrive (ClientConnection.handlePacket), so a busy page
+ * cannot age rxAgoMs; but its own copy of the link sample, its events and its link check all wait
+ * in the port's queue behind the page's work, and this says how far behind it ran.
+ */
+export class PageLagWindow {
+  private start = 0;
+  private cur = 0;
+  private prev = 0;
+
+  constructor(private readonly windowMs: number = PAGE_LAG_WINDOW_MS) {}
+
+  private roll(now: number): void {
+    if (this.start === 0) { this.start = now; return; }
+    const elapsed = now - this.start;
+    if (elapsed < this.windowMs) return;
+    this.prev = elapsed < 2 * this.windowMs ? this.cur : 0;
+    this.cur = 0;
+    this.start = now;
+  }
+
+  note(now: number, lagMs: number): void {
+    this.roll(now);
+    if (lagMs > this.cur) this.cur = lagMs;
+  }
+
+  max(now: number): number {
+    this.roll(now);
+    return Math.round(Math.max(this.cur, this.prev));
+  }
+
+  reset(): void { this.start = this.cur = this.prev = 0; }
+}
+
 /** Before the worker's first snapshot. */
 const EMPTY_DIAG: NetDiagnostics = {
   rxAgoMs: null, rxMsgAgoMs: null, rxSeqAgoMs: null, rxFlags: null, rxOpcode: null, rxEvent: null,
@@ -39,8 +81,12 @@ export class NetWorkerClient implements NetConnection {
   private url: string;
   private _datIterations = { portal: 0, cell: 0, language: 0 };
   private _loginProfile: LoginProfile;
+  private readonly pageLag = new PageLagWindow();
 
-  constructor(private readonly endpoint: NetWorkerEndpoint, url: string, opts: { loginProfile?: LoginProfile } = {}) {
+  constructor(
+    private readonly endpoint: NetWorkerEndpoint, url: string, opts: { loginProfile?: LoginProfile } = {},
+    private readonly clock: () => number = Date.now,
+  ) {
     this.url = url;
     this._loginProfile = opts.loginProfile ?? EOR_LOGIN_PROFILE;
     endpoint.addEventListener('message', (ev) => this.receive(ev.data));
@@ -52,6 +98,8 @@ export class NetWorkerClient implements NetConnection {
   }
 
   private receive(reply: NetReply): void {
+    const now = this.clock();
+    if (reply.snap.at > 0) this.pageLag.note(now, Math.max(0, now - reply.snap.at));
     this.snap = reply.snap;
     if (reply.t !== 'event') return;
     for (const listener of this.listeners) {
@@ -73,7 +121,7 @@ export class NetWorkerClient implements NetConnection {
   get bridgeUrl(): string { return this.url; }
 
   setUrl(url: string): void { this.url = url; this.post({ t: 'setUrl', url }); }
-  connect(account: string, password: string): void { this.post({ t: 'connect', account, password }); }
+  connect(account: string, password: string): void { this.pageLag.reset(); this.post({ t: 'connect', account, password }); }
 
   disconnect(): void {
     // The page reads isConnected right after (logout, relaunch): false now,
@@ -117,7 +165,7 @@ export class NetWorkerClient implements NetConnection {
    * the same amount. A session that has ended keeps its stop as it stood at
    * the end, not aged (BUG.sleep-close-before-linkcheck: LinkCheck.deadSessionCause).
    */
-  getLinkStatus(now: number = Date.now()): LinkSample {
+  getLinkStatus(now: number = this.clock()): LinkSample {
     const { link, at } = this.snap;
     if (!link.connected) return { connected: false, secondsSinceLastPacket: 0, ...(link.stall ? { stall: link.stall } : {}) };
     const age = Math.min(Math.max(0, now - at), SNAPSHOT_EXTRAPOLATION_MAX_MS);
@@ -133,9 +181,13 @@ export class NetWorkerClient implements NetConnection {
    * the worker's snapshots stopped reaching the page (a stalled worker or
    * page), not that the values went stale on their own.
    */
-  getDiagnostics(now: number = Date.now()): NetDiagnostics {
+  getDiagnostics(now: number = this.clock()): NetDiagnostics {
     const d = this.snap.diag ?? EMPTY_DIAG;
-    return { ...d, snapAgeMs: this.snap.at > 0 ? Math.max(0, Math.round(now - this.snap.at)) : null };
+    return {
+      ...d,
+      snapAgeMs: this.snap.at > 0 ? Math.max(0, Math.round(now - this.snap.at)) : null,
+      pageLagMaxMs: this.pageLag.max(now),
+    };
   }
 
   on(listener: ConnectionListener): void { this.listeners.push(listener); }

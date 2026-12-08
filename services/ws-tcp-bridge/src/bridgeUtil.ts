@@ -598,6 +598,28 @@ export function buildDisconnectPacket(sessionId: number): Buffer {
   return pkt;
 }
 
+/**
+ * BUG.linkdead-busy-main-thread — session_close's account of the server's datagrams that the
+ * browser socket never carried (bytesFromServer − bytesToBrowser): `wsBuffered` the bytes still
+ * queued on the socket at the close (written by us, not yet taken by nginx), `wsBufferedMax` the
+ * most it ever had queued, and the drops (only when any): `backpressureDrops` (queued past
+ * WS_BACKPRESSURE_LIMIT), `closedDrops` / `closedDropBytes` (arrived once the socket was no longer
+ * open). A page whose link check saw 40 s of silence while the server kept sending reads as a
+ * downstream that stopped taking data when wsBuffered / wsBufferedMax are large, and as data that
+ * left the bridge (nginx, the network, the browser) when they are not.
+ */
+export function toBrowserCloseFields(
+  t: { backpressureDrops: number; closedDrops: number; closedDropBytes: number; bufferedMax: number },
+  bufferedNow: number,
+): Record<string, number> {
+  return {
+    wsBuffered: bufferedNow,
+    wsBufferedMax: Math.max(t.bufferedMax, bufferedNow),
+    ...(t.backpressureDrops > 0 ? { backpressureDrops: t.backpressureDrops } : {}),
+    ...(t.closedDrops > 0 ? { closedDrops: t.closedDrops, closedDropBytes: t.closedDropBytes } : {}),
+  };
+}
+
 /** How often the bridge pings each browser socket; a socket silent for a whole interval is ended. */
 export const WS_PING_INTERVAL_MS = 20_000;
 

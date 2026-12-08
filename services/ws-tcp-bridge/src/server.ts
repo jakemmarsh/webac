@@ -48,7 +48,7 @@ import {
   initialAceAddresses,
   normalizeAddress,
   automationAllowed,
-  WsLiveness, WS_PING_INTERVAL_MS,
+  WsLiveness, WS_PING_INTERVAL_MS, toBrowserCloseFields,
 } from './bridgeUtil.js';
 import { type Logger, makeLogger, rateLimitedLog } from './log.js';
 import { AbuseMeter, KeyedCounter, SlidingWindowCounter, TokenBucket, clientIp, isLoopbackAddress } from './limits.js';
@@ -75,7 +75,7 @@ import {
 } from './protocol.js';
 import {
   EARLY_RESEND_MS, type EgressLease, type EgressManager, type LoginCredentialShape, loginCredentialShape, loginRefusedFields,
-  NO_REPLY_MOVE_MS, readLoginAccount, readLoginCredential1999, readLoginRefusal,
+  NO_REPLY_MOVE_MS, RETIRED_SOCKET_WATCH_MS, readLoginAccount, readLoginCredential1999, readLoginRefusal,
 } from './egress.js';
 import { HANDOVER_RELEASE, HANDOVER_TICKET_REQUEST, HandoverTickets, bindWhenFree, type HandoverTicket } from './handover.js';
 
@@ -155,6 +155,8 @@ export interface BridgeDeps {
   egressNoReplyMs?: number;
   /** An egress session with no server byte resends its last datagram at these offsets from its first (default EARLY_RESEND_MS). */
   egressEarlyResendMs?: readonly number[];
+  /** How long a socket an early resend or the no-reply move retired is watched for late replies (default RETIRED_SOCKET_WATCH_MS). */
+  egressRetiredWatchMs?: number;
 }
 
 export interface BridgeServer {
@@ -763,6 +765,11 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
     // these tell a frozen page from a live one; session_close logs their ages (browserQuietMs / serverQuietMs).
     let lastBrowserMessageAt: number | null = null;
     let lastServerDatagramAt: number | null = null;
+    // BUG.linkdead-busy-main-thread — where the server's datagrams that never reached the page went:
+    // dropped for a browser socket backed up past WS_BACKPRESSURE_LIMIT, or arriving once it was no
+    // longer open; and the most the socket ever had queued toward the browser (nginx / the network /
+    // a page not reading). session_close logs them with the socket's queue at the close.
+    const toBrowser = { backpressureDrops: 0, closedDrops: 0, closedDropBytes: 0, bufferedMax: 0 };
 
     const session: Session = {
       id, ip, ws, target, udp: null, closed: false, openedAt: now(), aceSessionId: null, protocol, time1999: 0, account: null, relayLinkKey: null,
@@ -836,11 +843,13 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
       return wireUdp(udp);
     };
 
+    /** The ports a session's server speaks from: a 1999 server from its one port only. */
+    const serverPorts = (t: Target): number[] => (is1999 ? [t.authPort] : [t.authPort, t.worldPort]);
+
     /** The session's socket: what the server sends goes to the tab. */
     function wireUdp(udp: dgram.Socket): dgram.Socket {
       const t = session.target!;
-      // A 1999 server speaks from its one port only.
-      const sourcePorts = is1999 ? [t.authPort] : [t.authPort, t.worldPort];
+      const sourcePorts = serverPorts(t);
       udp.on('error', (err) => {
         log('error', 'udp_error', { session: id, error: err });
         void cleanup('udp_error');
@@ -874,6 +883,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
           }
         }
         if (lease && session.packetsDown === 0 && firstUpAt) {
+          firstReplyAt = now();
           clearEarlyResends();
           log('info', 'egress_first_reply', { session: id, ms: now() - firstUpAt, earlyResends, ...egressFields() });
         }
@@ -913,8 +923,10 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
         }
         // Backpressure: drop the datagram (UDP semantics; the client NAKs).
         downLink.send(() => {
-          if (ws.readyState !== WebSocket.OPEN) return;
+          if (ws.readyState !== WebSocket.OPEN) { toBrowser.closedDrops++; toBrowser.closedDropBytes += msg.length; return; }
+          if (ws.bufferedAmount > toBrowser.bufferedMax) toBrowser.bufferedMax = ws.bufferedAmount;
           if (shouldDropForBackpressure(ws.bufferedAmount)) {
+            toBrowser.backpressureDrops++;
             metrics.drop('backpressure');
             warnBackpressure('warn', 'ws_backpressure_drop', { session: id, buffered: ws.bufferedAmount, limit: WS_BACKPRESSURE_LIMIT });
             return;
@@ -1195,11 +1207,63 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
       forwardGame(buf);
     }
 
-    /** Close the session's socket; the next forwarded datagram binds a new one at the lease's (current) address. */
-    function dropUdp(): void {
+    /**
+     * Let go of the session's socket; the next forwarded datagram binds a new one at the lease's (current)
+     * address. `retired` (an early resend, the no-reply move): the old socket stays open read-only for
+     * RETIRED_SOCKET_WATCH_MS and only logs what the server still sends it (`egress_late_reply`); otherwise
+     * it closes at once.
+     */
+    function dropUdp(retired?: string): void {
       const old = session.udp;
       session.udp = null;
-      if (old) { old.removeAllListeners('error'); old.on('error', () => {}); try { old.close(); } catch { /* closed */ } }
+      if (!old) return;
+      old.removeAllListeners('error'); old.on('error', () => {});
+      old.removeAllListeners('message');
+      if (retired && session.target && !session.closed) { retireUdp(old, retired, session.target); return; }
+      try { old.close(); } catch { /* closed */ }
+    }
+
+    // Retired sockets (dropUdp with a reason): open, read-only, until their window ends or the session
+    // closes; each entry's close() closes the socket and logs what came late.
+    const retiredSockets = new Set<() => void>();
+    /** When the session's live socket first heard the server (egress sessions; null before). */
+    let firstReplyAt: number | null = null;
+    function retireUdp(udp: dgram.Socket, why: string, t: Target): void {
+      const retiredAt = now();
+      const sourcePorts = serverPorts(t);
+      let packets = 0;
+      let bytes = 0;
+      let lastMs = 0;
+      const close = (): void => {
+        if (!retiredSockets.delete(close)) return;
+        clearTimeout(timer);
+        try { udp.close(); } catch { /* closed */ }
+        // The whole of what came late, once, when more than the first datagram did.
+        if (packets > 1) log('info', 'egress_late_reply_end', { session: id, retired: why, packets, bytes, lastMs, ...egressFields() });
+      };
+      const timer = setTimeout(close, deps.egressRetiredWatchMs ?? RETIRED_SOCKET_WATCH_MS);
+      timer.unref?.();
+      retiredSockets.add(close);
+      // Never forwarded, never answered: only noted.
+      udp.on('message', (datagram: Buffer, rinfo: dgram.RemoteInfo) => {
+        if (!config.allowAnyUdpSource && !isFromAce(rinfo, t.sourceAddrs, sourcePorts)) return;
+        const msg = t.spp ? stripSppHeader(datagram) : datagram;
+        if (!msg) return;
+        const at = now();
+        packets++;
+        bytes += msg.length;
+        lastMs = at - retiredAt;
+        if (packets > 1) return;
+        log('info', 'egress_late_reply', {
+          session: id, retired: why, ms: lastMs,
+          sinceFirstReplyMs: firstReplyAt === null ? null : at - firstReplyAt,
+          bytes: msg.length, flags: `0x${readPacketFlags(msg).toString(16)}`,
+          ...egressFields(), ...(trace ? { trace } : {}),
+        });
+      });
+    }
+    function closeRetiredSockets(): void {
+      for (const close of [...retiredSockets]) close();
     }
 
     // An egress session the server never answers (no byte NO_REPLY_MOVE_MS after its first datagram)
@@ -1227,7 +1291,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
           return;
         }
         log('info', 'egress_no_reply_move', { ...fields, to: r.to, toIp: r.publicIp });
-        dropUdp();
+        dropUdp('no_reply_move');
         if (lastUp) forwardGame(lastUp);
       });
     }
@@ -1236,9 +1300,9 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
     // datagram again 1, 2, 3 and 4 s after its first (before the 5 s no-reply move), each from a NEW
     // socket on the same slot and lease. A login whose grant was lost on the way back is ignored from
     // the same port (AC1999 AcceptClientLogin: same endpoint while Connecting); from a new port the
-    // server drops the stale session and answers. The old socket is closed (its late datagrams are
-    // never read); the new one is the session's from then on (replies, grant parsing, counters, the
-    // disconnect at cleanup). Counted as normal upstream packets. They stop at the first server byte,
+    // server drops the stale session and answers. The old socket is retired (dropUdp: watched
+    // read-only for late replies, never forwarded); the new one is the session's from then on
+    // (replies, grant parsing, counters, the disconnect at cleanup). Counted as normal upstream packets. They stop at the first server byte,
     // a close, a move or a slot change, and skip a beat while a login check holds the session.
     const earlyResendTimers: ReturnType<typeof setTimeout>[] = [];
     let earlyResends = 0;
@@ -1254,7 +1318,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
           if (loginCheck || !lastUp) return;
           earlyResends++;
           const n = earlyResends;
-          dropUdp();
+          dropUdp(`early_resend_${n}`);
           const udp = ensureUdp();
           udp.once('listening', () => log('debug', 'egress_early_resend', { session: id, n, port: udp.address().port }));
           forwardGame(lastUp);
@@ -1308,6 +1372,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
       sessions.delete(session);
       if (noReplyTimer) { clearTimeout(noReplyTimer); noReplyTimer = null; }
       clearEarlyResends();
+      closeRetiredSockets();
       routineTokens.sessionEnded(id);
       release();
       // A lease this session adopted in a handover (release() frees only admission's; handed over: a no-op).
@@ -1325,6 +1390,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
         bytesFromBrowser: session.bytesFromBrowser, bytesToServer: session.bytesToServer,
         bytesFromServer: session.bytesFromServer, bytesToBrowser: session.bytesToBrowser,
         packetsUp: session.packetsUp, packetsDown: session.packetsDown, dropped: session.dropped,
+        ...toBrowserCloseFields(toBrowser, ws.bufferedAmount),
         ...(typeof peerCloseCode === 'number' ? { peerCloseCode } : {}),
         active: sessions.size,
       });

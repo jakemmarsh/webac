@@ -12,6 +12,13 @@ import type { SpellDefinition } from '@ac/shared';
 
 export class MagicController {
   private _spellbook: Map<number, SpellDefinition> = new Map();
+  private _version = 0;
+
+  /**
+   * Changes whenever the spellbook does (a spell learned or forgotten, the book replaced or cleared): the agent host's
+   * known-spell rows are kept until it does (agent/knownSpellRows.ts, PERF.routine-plan-per-frame).
+   */
+  get version(): number { return this._version; }
 
   /**
    * Learn a spell (add to spellbook).
@@ -20,6 +27,7 @@ export class MagicController {
   learnSpell(spell: SpellDefinition): boolean {
     if (this._spellbook.has(spell.id)) return false;
     this._spellbook.set(spell.id, spell);
+    this._version++;
     return true;
   }
 
@@ -28,7 +36,9 @@ export class MagicController {
    * @returns false if the spell was not known.
    */
   forgetSpell(spellId: number): boolean {
-    return this._spellbook.delete(spellId);
+    if (!this._spellbook.delete(spellId)) return false;
+    this._version++;
+    return true;
   }
 
   /** Check if a spell is in the spellbook. */
@@ -50,6 +60,7 @@ export class MagicController {
    */
   clear(): void {
     this._spellbook.clear();
+    this._version++;
   }
 
   /**
@@ -60,6 +71,7 @@ export class MagicController {
    */
   replaceSpellbook(spells: Iterable<SpellDefinition>): number {
     this._spellbook.clear();
+    this._version++;
     for (const s of spells) if (!this._spellbook.has(s.id)) this._spellbook.set(s.id, s);
     return this._spellbook.size;
   }

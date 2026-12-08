@@ -31,7 +31,7 @@
 import { PropertyInt, resolveVtankIds, SPELL_FLAG_SELF_TARGETED, vtItemIs, vtOption, vtStoredValue, type PlanItem, type PlanSkill, type PlanSpell, type RoutineProfile, type Stance, type VtankProfileData } from '@ac/shared';
 import { AgentApi } from '../AgentApi.ts';
 import { beyondSetting } from '../beyondVtank.ts';
-import type { AgentItem, AgentResult } from '../types.ts';
+import type { AgentItem, AgentResult, AgentSpell } from '../types.ts';
 import { buffTimeText } from '../format.ts';
 import { buildBuffFamilies, planBuffs, WEAPON_AURAS, type BuffFamilies, type WeaponAura } from './buffPlan.ts';
 import { blowPoints, buildCombatFamilies, indexMonsterTable, petUnusable, planCombat, planPet, type CombatFamilies, type CombatInput, type CombatMonster, type MonsterFacts } from './combatPlan.ts';
@@ -415,7 +415,8 @@ export class VtMacro {
   private lastSettings: Record<string, string | number | boolean> = {};
 
   /** VirindiTank's Peace Mode When Idle, through the mode gate. */
-  peaceStep(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>): VtStep | null {
+  peaceStep(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>): VtStep | null { return this.api.readScope(() => this.peaceStepRead(p, settings)); }
+  private peaceStepRead(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>): VtStep | null {
     p = this.resolved(p);
     this.lastSettings = settings;
     const mode = this.api.self()?.combatMode;
@@ -636,12 +637,29 @@ export class VtMacro {
    */
   private spells(excluded: string[] = []): PlanSpell[] {
     const no = new Set(excluded.map((x) => x.trim().toLowerCase()).filter(Boolean));
+    const known = this.api.knownSpellsAll();
+    // PERF.routine-plan-per-frame — with no component test (no Excluded Scarab Type, the server not known to charge
+    // components) the list depends on the book alone: kept while the agent's known-spell list is the same array. A
+    // component test reads the pack and the formulas the server charges, which change with what you carry: built each step.
+    const plain = !no.size && !this.componentsRequired;
+    if (plain && this.spellList?.from === known) return this.spellList.out.slice();
     const pay = this.componentsRequired ? componentPurse(this.api.inventory()) : null;
-    return this.api.spells('', 1000).flatMap((s) => (s.category === undefined || s.power === undefined || (no.size && this.api.spellComponents(s.id).some((c) => no.has(c.toLowerCase()))) || (pay && !pay(this.api.spellComponents(s.id))) ? [] : [{
-      id: s.id, name: s.name, school: fullSchoolName(s.school), category: s.category, power: s.power, self: !!s.self, buff: !!s.buff, duration: s.duration ?? 0,
-      ...(s.range !== undefined ? { range: s.range } : {}), ...(s.targetType !== undefined ? { targetType: s.targetType } : {}),
-    }]));
+    // The whole book: before 2026-12-08 the first 1,000 spells only (spells('', 1000)), so a high-level book (~1,500) left
+    // a third of its spells, whichever came last in it, out of every planner.
+    const out = known.flatMap((s) => {
+      if (s.category === undefined || s.power === undefined) return [];
+      // The formula the server charges, worked out once for both tests.
+      const c = no.size || pay ? this.api.spellComponents(s.id) : null;
+      return (c && no.size && c.some((x) => no.has(x.toLowerCase()))) || (c && pay && !pay(c)) ? [] : [{
+        id: s.id, name: s.name, school: fullSchoolName(s.school), category: s.category, power: s.power, self: !!s.self, buff: !!s.buff, duration: s.duration ?? 0,
+        ...(s.range !== undefined ? { range: s.range } : {}), ...(s.targetType !== undefined ? { targetType: s.targetType } : {}),
+      }];
+    });
+    this.spellList = plain ? { from: known, out } : null;
+    return plain ? out.slice() : out;
   }
+  /** The planners' spell list with no component test, and the agent's known-spell list it was made from (spells()). */
+  private spellList: { from: readonly AgentSpell[]; out: PlanSpell[] } | null = null;
 
   private skills(): PlanSkill[] { return this.api.skillList(); }
 
@@ -746,7 +764,8 @@ export class VtMacro {
    * ManaStone.HandleActionUseOnTarget). Worn items' mana is read from their
    * examination (ItemCurMana 107 / ItemMaxMana 108), refreshed every 90 s.
    */
-  manaStep(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>): VtStep | null {
+  manaStep(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>): VtStep | null { return this.api.readScope(() => this.manaStepRead(p, settings)); }
+  private manaStepRead(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>): VtStep | null {
     p = this.resolved(p);
     if (!(settings.RefillWornMana === true || settings.RefillWornMana === 'true')) return null;
     const pct = Number(settings['RefillWornMana-Item-ManaPercent']) || 33;
@@ -1056,7 +1075,8 @@ export class VtMacro {
    * list: no fight, no recharge, no crafting, no idle top-off. For while your own walk or follow holds the routine
    * (RoutineEngine.buffWhileYouWalk).
    */
-  buffDueStep(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>): VtStep | null {
+  buffDueStep(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>): VtStep | null { return this.api.readScope(() => this.buffDueStepRead(p, settings)); }
+  private buffDueStepRead(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>): VtStep | null {
     p = this.resolved(p);
     const fam = this.families();
     if (!fam) return null;
@@ -1071,7 +1091,8 @@ export class VtMacro {
     return this.buffStep(p, settings, { buffing: true, idle: false }, fam, spells, this.skills(), me.level, stance, false);
   }
 
-  decide(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, ctx: { combat: boolean; buffing: boolean; idle: boolean }): VtStep | null {
+  decide(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, ctx: { combat: boolean; buffing: boolean; idle: boolean }): VtStep | null { return this.api.readScope(() => this.decideRead(p, settings, ctx)); }
+  private decideRead(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, ctx: { combat: boolean; buffing: boolean; idle: boolean }): VtStep | null {
     p = this.resolved(p);
     const fam = this.families();
     const range = num(settings.AttackDistance, vtOption('AttackDistance')!.default as number);
@@ -1626,7 +1647,8 @@ export class VtMacro {
    * the next; a draw that found nothing, or a switch to magic mode, doesn't. VTank's last rule: the
    * routine engine asks after everything else, the route included.
    */
-  helperStep(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>): VtStep | null {
+  helperStep(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>): VtStep | null { return this.api.readScope(() => this.helperStepRead(p, settings)); }
+  private helperStepRead(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>): VtStep | null {
     p = this.resolved(p);
     if (!opt(settings, 'RandomHelperBuffs') || this.now() < this.helperUntil || this.now() < this.noMagicUntil) return null;
     const table = this.api.spellTableData();

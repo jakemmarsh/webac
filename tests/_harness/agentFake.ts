@@ -32,6 +32,8 @@ export class FakeHost implements AgentHost {
   now = () => this.t;
   screen = () => this.screenName;
   self = () => this.me;
+  /** Your run rate (AgentHost.runRate); unset = the host can't say. */
+  runRate?: () => number;
   /** The server's echo of your position (checkpoints); unset = the host can't say. */
   serverSelfPosition: AgentHost['serverSelfPosition'] = undefined;
   objects = () => this.objs.values();

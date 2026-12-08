@@ -1406,7 +1406,13 @@ here, not having to hardcode behavior").
     that hits you stops it as any hit does (Bulwark L33's follows stopped for L8 trash, 2026-10-16).
   - NPCs and shopkeepers on your storey are disks the walk's probe keeps out of (their body radius + 0.45 m), since the
     probe leaves creatures out and a standing NPC blocks the body like a wall; not the walk's own target, not one on the
-    goal. Doors are matched to a doorway (and to the stall fallbacks) only on its storey (`DOOR_STOREY_M` 1.5 m), and on
+    goal. The agent API's `probe` (diagnostics, and the play-through's walk-short and open-heading checks) is the same
+    view (`walkViewProbe`: portals and NPC bodies as walls; `{ raw: true }` for the collision alone), and so is the
+    check whether a use / pick-up / loot / give walks up first (`straightStopsShort`: an NPC body or another portal on
+    the server's straight line means the planner's way). An offset with no way to its point walks the farthest point
+    the search reached once that gains half the offset (`partialMinGainM`; 4 m for offsets of 8 m or more, as before):
+    "3.6m SW" beside the AC1999 Merchant just used stood still saying "no way on SW past 2 m" (live gate, 2026-12-07).
+    Doors are matched to a doorway (and to the stall fallbacks) only on its storey (`DOOR_STOREY_M` 1.5 m), and on
     ACE a door that stays shut without "The door is locked!" is never called locked (the GDLE family is silent, so two
     silent Uses still try a key there). The Holtburg scriveners, 0xA9B30102 (2026-10-16).
   - `ac_walk_to` keeps 10 m clear of monsters near the way outdoors (15 m of one more than 5 levels above you; not in a
@@ -1509,6 +1515,14 @@ here, not having to hardcode behavior").
   waiting for it)"); a walk judges a door only after the server answered the Use,
   gives a door that ignored its Use (ACE ignores a Use while the door swings) a second try, and never blames a door
   that opened.
+- **Far targets are walked to first (2026-12-07).** Every era's server walks you to what you use, pick up, give to or
+  use an item on for 15 s at most (AC1999 / GDLE `CUseEventData::SetupUse` `_timeout = cur_time + 15.0`, then
+  `WERROR_MOVED_TOO_FAR` "You have moved too far!"; ACE `Player.CreateMoveToChain` `defaultMoveToTimeout`, silently).
+  Past half of that run at your run rate (`AgentApi.serverWalkReachM`: 15 s × 4 m/s × run rate × 0.5, 30 m at least;
+  `AgentHost.runRate` is the client's GetRunRate) the page walks you up first (`ownWalkFirst`, shared by `ac_use`,
+  `ac_vendor` / `ac_buy` / `ac_sell` with `vendor=`, `ac_use_on`, `ac_pick_up`, `ac_loot` and `ac_give`), then sends
+  the action. A use the server still gives up on says "the server gave up on its walk to …", not just the refusal. The
+  live gate's AC1999 vendor step had sent Use from 123 m. Melee `ac_attack` already runs up past 12 m (`ATTACK_RUN_UP_M`).
 - **Doors a lever opens (2026-10-14).** A door whose ItemUseable is No (ACE `doordungeonactivated`, Usable 1; the server
   sends it in the CreateObject) opens only through what is linked to it: a Lever (`leverboxswitch`, a Switch) or a
   Pressure Plate whose `ActivationTarget` is the door (`landblock_instance_link` parent = the door). Retail's own

@@ -580,14 +580,29 @@ function bestSpell(input: CombatInput, fam: CombatFamily | undefined, debuff = f
   const threshold = debuff && numSetting(input.settings, 'DebuffSelectionMethod') === 1 ? -Infinity : numSetting(input.settings, 'SpellDiffExcessThreshold-Hunt');
   const fudge = numSetting(input.settings, 'SpellRangeFudge');
   let best: PlanSpell | null = null;
-  for (const s of input.spells) {
-    if (!fam.ids.has(s.id) || s.self || s.buff) continue;
+  for (const s of familySpells(input.spells, fam)) {
     const skill = schoolSkill(input, s.school);
     if (!skill || skill.training === 'untrained' || s.power + threshold > skill.buffed) continue;
     if (dist !== undefined && !inSpellRange(s, dist, fudge)) continue;
     if (!best || s.power > best.power) best = s;
   }
   return best;
+}
+
+/**
+ * PERF.routine-plan-per-frame (2026-12-08) — the spells you know of a family that are no self spell or buff (bestSpell's
+ * candidates), in the order you know them, worked out once per spell list. bestSpell walked the whole spellbook (~1,500
+ * spells a high-level book) for every family it was asked about: every debuff column of every monster in range, the
+ * element checks and the attack ladder, each step. The list is the planner's input array, so a new list (the next step's)
+ * starts afresh.
+ */
+const familySpellIndex = new WeakMap<readonly PlanSpell[], Map<CombatFamily, PlanSpell[]>>();
+function familySpells(spells: readonly PlanSpell[], fam: CombatFamily): PlanSpell[] {
+  let byFam = familySpellIndex.get(spells);
+  if (!byFam) familySpellIndex.set(spells, (byFam = new Map()));
+  let out = byFam.get(fam);
+  if (!out) byFam.set(fam, (out = spells.filter((s) => fam.ids.has(s.id) && !s.self && !s.buff)));
+  return out;
 }
 
 /**

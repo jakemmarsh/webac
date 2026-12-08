@@ -30,7 +30,7 @@ import type { DatBlobStore } from '../dat/DatCache.js';
 import { skillTableWithout, type DatOverlay } from '@ac/dat-parser';
 import { EOR_DAT_ROLES, EOR_ERA_ID, ERA_PROFILES, datFileName, eraProfile, ownRoles, type DatRole, type EorDatRole, type EraProfile } from './EraProfiles.js';
 import { perIpLimitsFrom, type World } from '../launcher/worldDirectory.js';
-import { BOOT_REQUEST_ATTEMPT_TIMEOUT_MS, withAttemptTimeout } from '../dat/attemptTimeout.js';
+import { BOOT_REQUEST_ATTEMPT_TIMEOUT_MS, BOOT_REQUEST_HEDGE_MS, withAttemptTimeout } from '../dat/attemptTimeout.js';
 
 export const ERA_SWITCH_KEY = 'acjs.eraSwitch.v1';
 /** A stashed switch older than this is ignored (a stale tab, a crashed reload). */
@@ -173,14 +173,19 @@ export type ProbeFetch = (url: string, init: { method: 'HEAD'; cache: 'no-store'
  * more than 4 KiB). OBS.boot-stall-open-step: one attempt, limited like the set
  * pointer's (withAttemptTimeout, BOOT_REQUEST_ATTEMPT_TIMEOUT_MS); a request
  * with no answer by then is aborted and counts as a failed probe (false), as
- * a network error always did.
+ * a network error always did. BUG.boot-pointer-stall-hedge: hedged like the
+ * pointer (a HEAD with no answer after BOOT_REQUEST_HEDGE_MS gets one more
+ * beside it, the first answer wins): a probe is one attempt, so a stalled one
+ * used to wait the full 8 s and then fail, which boots end of retail instead
+ * of the player's era.
  */
-export async function headLooksLikeDat(url: string, opts: { fetchFn?: ProbeFetch; timeoutMs?: number } = {}): Promise<boolean> {
+export async function headLooksLikeDat(url: string, opts: { fetchFn?: ProbeFetch; timeoutMs?: number; hedgeAfterMs?: number } = {}): Promise<boolean> {
   const fetchFn: ProbeFetch = opts.fetchFn ?? ((u, init) => fetch(u, init));
   try {
     const r = await withAttemptTimeout(
       (signal) => fetchFn(url, { method: 'HEAD', cache: 'no-store', ...(signal ? { signal } : {}) }),
-      opts.timeoutMs ?? BOOT_REQUEST_ATTEMPT_TIMEOUT_MS, `HEAD ${url}`);
+      opts.timeoutMs ?? BOOT_REQUEST_ATTEMPT_TIMEOUT_MS, `HEAD ${url}`,
+      { hedgeAfterMs: opts.hedgeAfterMs ?? BOOT_REQUEST_HEDGE_MS });
     const type = r.headers.get('content-type') ?? '';
     const len = Number(r.headers.get('content-length') ?? '0');
     return r.ok && !type.includes('text/html') && len > 4096;

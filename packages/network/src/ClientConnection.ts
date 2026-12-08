@@ -773,6 +773,7 @@ export class ClientConnection {
       tickAgoMs: this.keepaliveTimer ? msAgo(now, this.lastServiceAt) : null,
       tickGapMaxMs: Math.round(this.diagTickGapMax),
       rxFrozenMs: Math.round(this.stallClock.frozenSinceReceive(now)),
+      ...this.stallClock.receiveGaps(),
       ...stallDiagnostics(this.keepaliveTimer ? this.stallClock.latest(now) : this.stallAtEnd),
       rxPkts: this.diagRxPkts,
       txPkts: this.diagTxPkts,

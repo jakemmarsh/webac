@@ -49,7 +49,7 @@ export function createUbHost(api: AgentApi, x: UbHostExtras): UbHost {
       if (!s) return null;
       return { guid: s.guid, name: s.name, heading: s.heading, coords: s.coords, cell: s.cell, pos: s.pos, vitae: x.vitae(), pyreals: s.pyreals ?? 0, unassignedXp: s.xp?.unassigned ?? 0, combatMode: s.combatMode };
     },
-    screen: () => api.status().screen,
+    screen: () => api.currentScreen(),
     selected: () => api.selectedGuid(),
     inventory: () => api.inventory(),
     nearby: (r) => api.nearby(r),

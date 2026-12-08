@@ -11,12 +11,12 @@
 /** "ms ago" fields: 0..7 days, or null (never). */
 export const NET_DIAG_MS_FIELDS = [
   'rxAgoMs', 'rxMsgAgoMs', 'rxSeqAgoMs', 'nakAgoMs', 'srvNakAgoMs', 'txAgoMs', 'txSeqAgoMs', 'tickAgoMs', 'snapAgeMs',
-  'srvAckAgoMs', 'srvAckAdvAgoMs', 'rxFrozenMs', 'stallMs', 'stallAgoMs',
+  'srvAckAgoMs', 'srvAckAdvAgoMs', 'rxFrozenMs', 'stallMs', 'stallAgoMs', 'rxGapMaxMs', 'pageLagMaxMs',
 ] as const;
 /** Counters and sequence numbers: 0..2^32-1. */
 export const NET_DIAG_COUNT_FIELDS = [
   'rxAck', 'rxHigh', 'rxHeld', 'rxMissing', 'fragHeld', 'naks', 'txSeq', 'txUnacked', 'txPaced', 'txAckedBySrv',
-  'srvNaks', 'resent', 'unsatisfied', 'srvRejects', 'wsBuffered', 'tickGapMaxMs', 'rxPkts', 'txPkts', 'rxBytes',
+  'srvNaks', 'resent', 'unsatisfied', 'srvRejects', 'wsBuffered', 'tickGapMaxMs', 'rxPkts', 'txPkts', 'rxBytes', 'rxGaps',
 ] as const;
 /** Header flags / opcodes as "0x" + up to 8 hex digits. */
 export const NET_DIAG_HEX_FIELDS = ['rxFlags', 'rxOpcode', 'rxEvent'] as const;

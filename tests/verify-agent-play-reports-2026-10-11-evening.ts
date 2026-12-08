@@ -113,12 +113,13 @@ describe('agent play reports 2026-10-11 (evening)', () => {
   });
 
   it('a use far off waits on the server\'s walk while you close in (a portal), and never reads as done from 25 m away', async () => {
-    host.add({ guid: 0x7a9b3050, name: 'Portal to Holtburg', objectDescFlags: 0x40000, x: 80, y: 60 });
+    // 28 m off: inside what the server's walk covers in its 15 s (AgentApi.SERVER_WALK_FAR_M), so the use leaves it the walk.
+    host.add({ guid: 0x7a9b3050, name: 'Portal to Holtburg', objectDescFlags: 0x40000, x: 80, y: 48 });
     const p = api.use('Portal to Holtburg');
-    // The server walks you there (its MoveTo) at 3 m/s; the portal takes you once you arrive, after the first 10 s.
+    // The server walks you there (its MoveTo) at 2 m/s; the portal takes you once you arrive, after the first 10 s.
     for (let i = 0; i < 140; i++) {
       host.t += 100;
-      if (host.me.y < 59) host.me.y += 0.3;
+      if (host.me.y < 47) host.me.y += 0.2;
       if (i === 135) api.push('portal', 'entered portal space');
       await vi.advanceTimersByTimeAsync(100);
     }
