@@ -330,6 +330,12 @@ export type CapabilityIssue = typeof CAPABILITY_ISSUES[number];
  * OBS.boot-page-left-progress — the boot-screen outcomes that say whether the page was ever
  * seen (PreworldEvent shownMs / prerendered): each one is read as a visitor's boot only if it was.
  */
+/** UX.slow-server-waiting-line — what the reporter reads of the line (session/SlowServerLine.ts SlowServerLineReport). */
+export interface SlowLineRead { kind: 'answer' | 'list'; shownMs: number; showing: boolean }
+
+/** UX.slow-server-waiting-line — the outcomes that carry slowLine / slowLineShownMs (the bridge's SLOW_LINE_OUTCOMES). */
+export const SLOW_LINE_OUTCOMES: ReadonlySet<PreworldOutcome> = new Set<PreworldOutcome>(['page_left', 'page_hidden', 'char_list', 'login_refused', 'connect_failed', 'dropped']);
+
 export const SHOWN_OUTCOMES: ReadonlySet<PreworldOutcome> = new Set<PreworldOutcome>(['page_left', 'page_hidden', 'boot_slow', 'boot_failed']);
 
 /** A boot still on screen 'boot' this long after the reporter started sends one boot_slow. */
@@ -364,6 +370,16 @@ export interface PreworldEvent {
    */
   sinceLoginMs: number | null;
   sinceEnterMs: number | null;
+  /**
+   * UX.slow-server-waiting-line — SLOW_LINE_OUTCOMES only, when this connect
+   * attempt's "waiting for the server" line showed under Please Wait
+   * (session/SlowServerLine.ts): which wording ('answer': the login had no
+   * answer yet; 'list': answered, the character list late) and how long it
+   * had shown (ms; on char_list / login_refused / connect_failed / dropped,
+   * how long it showed before the attempt ended). Absent when it never showed.
+   */
+  slowLine?: 'answer' | 'list';
+  slowLineShownMs?: number;
   /** RELEASE.preworld-boot-stage — set only while the screen is 'boot' (else null). */
   stage: BootStage | null;
   /**
@@ -437,7 +453,9 @@ export interface PreworldEvent {
    * first-time login on a GDLE world; 'case_verbatim': BUG.login-credential-case,
    * a lowercased password was refused and the page tried it as typed;
    * 'case_lower': UX.login-case-remember, the remembered as-typed form was
-   * refused and the page tried it lowercased). A
+   * refused and the page tried it lowercased; 'server_crash_race':
+   * BUG.ace-login-resend-race, the connection's own fresh login after ACE's
+   * resent-login race, `code` the CharacterError). A
    * retry followed by the trace's char_list is a login the retry rescued.
    */
   retry?: LoginRetryKind;
@@ -498,7 +516,9 @@ export interface PreworldEvent {
   hidden?: boolean;
   /**
    * OBS.drop-during-logout — 'dropped' only, present (true) only when the player had asked to log
-   * out of the world and CharacterLogOff had not come back: the Disconnected screen by design.
+   * out of the world and CharacterLogOff had not come back. UX.logout-drop-resume: a logout to
+   * character select then resumes there (resume_ended logout_restored); Exit Game's logout to the
+   * launcher shows the Disconnected screen.
    */
   loggingOut?: true;
 }
@@ -721,6 +741,7 @@ export class PreworldReporter {
   private readonly bid: string | null;
   /** OBS.preworld-page-left-net — the session connection's getDiagnostics (setNetDiagnostics). */
   private netDiagnostics: (() => unknown) | null = null;
+  private slowServerLine: (() => SlowLineRead | null) | null = null;
   /** OBS.boot-page-left-progress — the page was a prerender when the reporter started. */
   private readonly startedPrerendered: boolean;
   /** On-screen time before the current shown span (ms), and when that span began (null: not shown now). */
@@ -751,6 +772,20 @@ export class PreworldReporter {
    */
   setNetDiagnostics(read: (() => unknown) | null): void {
     this.netDiagnostics = read;
+  }
+
+  /** UX.slow-server-waiting-line — the connecting screen's slow-server line (SlowServerLine.report; made after the reporter). */
+  setSlowServerLine(read: (() => SlowLineRead | null) | null): void {
+    this.slowServerLine = read;
+  }
+
+  /** page_left / page_hidden: the line showing as the player left; the attempt's end outcomes: the line it ended with too. */
+  private slowLineFields(outcome: PreworldOutcome): Pick<PreworldEvent, 'slowLine' | 'slowLineShownMs'> {
+    let r: SlowLineRead | null = null;
+    try { r = this.slowServerLine?.() ?? null; } catch { /* reporting must never throw */ }
+    if (!r || (r.kind !== 'answer' && r.kind !== 'list') || !Number.isFinite(r.shownMs)) return {};
+    if (!r.showing && (outcome === 'page_left' || outcome === 'page_hidden')) return {};
+    return { slowLine: r.kind, slowLineShownMs: Math.max(0, Math.round(r.shownMs)) };
   }
 
   /**
@@ -939,7 +974,7 @@ export class PreworldReporter {
     kind: LoginRetryKind = 'proven', opts: LoginHolderTelemetry = {},
   ): void {
     const count = Math.max(0, Math.min(1000, Math.trunc(attempt)));
-    const retry: LoginRetryKind = kind === 'first_time' || kind === 'case_verbatim' || kind === 'case_lower' ? kind : 'proven';
+    const retry: LoginRetryKind = kind === 'first_time' || kind === 'case_verbatim' || kind === 'case_lower' || kind === 'server_crash_race' ? kind : 'proven';
     const held = { ...(opts.heldByTab === true ? { heldByTab: true as const } : {}), ...holderFields(opts) };
     if (event.serverNetError) {
       this.report('login_retry', {
@@ -974,6 +1009,12 @@ export class PreworldReporter {
    * came back there (the list and the selection; nothing entered). A drop
    * there without it ended on the Disconnected screen.
    *
+   * UX.logout-drop-resume — 'logout_restored': a drop while logging out of the
+   * world to character select came back on character select (the char-select
+   * resume, the logged-out character selected; nothing entered). It follows a
+   * `dropped` (and world_left) with `loggingOut: true`, or a world_left alone
+   * for a logout deferred behind an inventory request.
+   *
    * BUG.resume-loop-unbounded — 'loop_chain_spent': a drop came within
    * RESUME_HEALTHY_MS of a resume that had used every attempt, so no new
    * resume (the Disconnected screen); 'loop_page_cap': RESUME_PAGE_CAP
@@ -989,7 +1030,7 @@ export class PreworldReporter {
    * server that kills a session silently when its account logs in elsewhere
    * (the AC1999 server): no new resume, the Disconnected screen.
    */
-  resumeEnded(reason: 'character_gone' | 'charselect_restored' | 'loop_chain_spent' | 'loop_page_cap' | 'budget_spent' | 'silent_again' | ChargenResumeToken, count?: number): void {
+  resumeEnded(reason: 'character_gone' | 'charselect_restored' | 'logout_restored' | 'loop_chain_spent' | 'loop_page_cap' | 'budget_spent' | 'silent_again' | ChargenResumeToken, count?: number): void {
     this.report('resume_ended', { token: reason, ...(count !== undefined ? { count } : {}) });
   }
 
@@ -1443,6 +1484,7 @@ export class PreworldReporter {
         ...(this.bid ? { bid: this.bid } : {}),
         ...(this.tabId ? { tab: this.tabId } : {}),
       } : {}),
+      ...(SLOW_LINE_OUTCOMES.has(outcome) ? this.slowLineFields(outcome) : {}),
       ...(outcome === 'connect_failed' && f.why ? { why: f.why } : {}),
       ...(outcome === 'connect_failed' && f.openMs !== undefined ? { openMs: f.openMs } : {}),
       ...((outcome === 'connect_failed' || outcome === 'dropped') && f.hidden !== undefined ? { hidden: f.hidden } : {}),

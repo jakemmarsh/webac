@@ -431,6 +431,7 @@ import { DrainHandover } from './session/DrainHandover.js';
 import { ResumeRunner, attemptFoundNoNetwork, documentVisibilitySource, windowOnlineSource } from './session/ResumeRunner.js';
 import { AccountTabGuard, accountSessionKey, openSessionChannel, type LogoutReason } from './session/AccountTabGuard.js';
 import { InWorldEnterWait, LOGGED_OUT_FOR_OTHER_TAB_TEXT } from './session/InWorldHolder.js';
+import { SlowServerLine } from './session/SlowServerLine.js';
 import { LoginHolderWait, LOGGED_OUT_FOR_LOGIN_TEXT, stoodDownForOtherTabText } from './session/LoginHolder.js';
 import { SquelchState } from './session/SquelchState.js';
 import { LastOutsideDeathState } from './session/LastOutsideDeathState.js';
@@ -8841,7 +8842,18 @@ async function main() {
   const pageHideClose = new PageHideClose();
   // BUG.hidden-tab-close-read-as-drop — a socket close held under the hidden page is a drop once the player is back.
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pageHideClose.visible(); });
+  // UX.slow-server-waiting-line — "Waiting for the server to answer…" / the late-list line under
+  // Please Wait once a connect attempt has had nothing back for 4 s (session/SlowServerLine.ts).
+  const slowServerLine = new SlowServerLine({
+    getStatus: () => gameUI.connectingStatusText,
+    setStatus: (text) => gameUI.setConnectingStatus(text),
+    screenShown: () => gameUI.connectingScreenShown,
+    schedule: (fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
+    now: () => Date.now(),
+  });
+  preworldReporter?.setSlowServerLine(() => slowServerLine.report());
   reportConnectAttempts(aceConnection, (account, password) => {
+    slowServerLine.begin();
     sessionLiveness.noteConnectAttempt();
     pageHideClose.connectAttempt();
     // OBS.login-refusal-identity — the attempt's salted world + account tag (never the account itself).
@@ -9206,8 +9218,8 @@ async function main() {
     // BUG.preworld-link-dead-finish — before the world the drop is a pre-world `dropped` with why
     // (link_dead / client_suspended + the diagnostics), as the socket's own close reports it
     // (onSessionEnded); in the world it is world_left (reportLeft below).
-    // OBS.drop-during-logout — a logout asked for and not yet answered (CharacterLogOff): this drop
-    // goes to the Disconnected screen by design; both reports say so.
+    // OBS.drop-during-logout — a logout asked for and not yet answered (CharacterLogOff): both reports
+    // say so. UX.logout-drop-resume — one to character select resumes there (armLogoutResume).
     const loggingOut = sessionLifecycle.logoutPending;
     if (!sessionLifecycle.inWorld) preworldReporter?.dropped(null, cause, net, loggingOut);
     const verdict = handleUnexpectedDrop({
@@ -9235,6 +9247,11 @@ async function main() {
       }) !== null,
     });
     if (verdict === 'resuming' && sessionLifecycle.resumingWorld) { worldResumePending = true; drainHandover.onSessionDropped(); }
+    if (verdict === 'resuming' && sessionLifecycle.resumingLogout) logLogoutDropResume(cause, loggingOut);
+  };
+  /** UX.logout-drop-resume — the page's own line for a drop during a logout that resumes to character select (tools/probe-client-suspend.ts MODE=logout-netdrop reads it). */
+  const logLogoutDropResume = (cause: string | null | undefined, loggingOut: boolean): void => {
+    console.log(`[AC] ACE: connection lost while logging out (${cause ?? 'unknown'}, loggingOut=${loggingOut}) — resuming to character select`);
   };
   /**
    * A bridge deploy (docs/bridge-handover.md): the draining bridge says so on
@@ -9340,8 +9357,6 @@ async function main() {
     console.log(`[AC] ACE: refused before the world — OK relaunches: "${text}"`);
     gameUI.showRefusalDialog(text, relaunchConnectCycle);
   };
-  /** Set by Options → Exit Game in the world: the CharacterLogOff ack goes to the launcher. */
-  let exitToLauncherAfterLogOff = false;
   /**
    * Leave this world for the launcher (server selection): the char-select
    * World box, the char-select EXIT epilogue and Options → Exit Game (after
@@ -9355,7 +9370,6 @@ async function main() {
     linkCheck.stop();
     drainHandover.reset();
     cancelProvenLoginRetry();
-    exitToLauncherAfterLogOff = false;
     accountTabGuard.release();
     sessionLifecycle.noteLoggedOut();
     // UX.chargen-resume — leaving this world (a logout to the server select): no draft follows.
@@ -13726,6 +13740,10 @@ async function main() {
         // (Session.cs:272) re-renders the select screen, and the
         // SessionLifecycle logout intent keeps auto-enter from
         // immediately re-entering.
+        // Options → Exit Game's logoff (SessionLifecycle.logoutToLauncherPending) goes on to the launcher.
+        // UX.logout-drop-resume — kept in the lifecycle, so a drop during that logout forgets it (it
+        // used to outlive the drop and send the player's next logout to the launcher).
+        const exitToLauncherAfterLogOff = sessionLifecycle.logoutToLauncherPending;
         sessionLifecycle.noteLoggedOut();
         // VirindiTank's macro ends with the login (RoutineEngine.loggedOut): stopped before the session's summary goes.
         try { agentLoginTap?.loggedOut(); } catch (e) { console.warn('[AC] routine logout stop threw', e); }
@@ -15419,8 +15437,8 @@ async function main() {
     // (session/LogoutFlow.ts).
     gameUI.callbacks.onExitGame = () => {
       if (gameStarted) {
-        exitToLauncherAfterLogOff = true;
-        sessionLifecycle.noteLogoutRequested();
+        // UX.logout-drop-resume — to the launcher: a drop during this logout shows the Disconnected screen.
+        sessionLifecycle.noteLogoutRequested({ toLauncher: true });
         releaseGroundObject(); // CleanUpGameUI → SetGroundObject(0, true)
         logOffCharacter(gameUI, aceConnection); // SaveToServer, then the logoff
         return;
@@ -15494,7 +15512,8 @@ async function main() {
         spew: (text) => gameUI.displayErrorText(text),
         save: () => gameUI.flushChatOptionsSave(),
         requestPending: inventoryRequests.pending !== null,
-        defer: () => deferredLogOff.defer(),
+        // UX.logout-drop-resume — a drop while the logout waits resumes to character select.
+        defer: () => { deferredLogOff.defer(); sessionLifecycle.noteLogoutDeferred(); },
       });
     };
     // CPlayerSystem::UseTime @ 00563110: a logoff deferred behind an
@@ -18689,6 +18708,8 @@ async function main() {
         bookPage: (index) => gameUI.agentBookPage(index),
         answerDialog: (label, index) => gameUI.agentAnswerDialog(label, index),
         busy: () => busyCount.busy || inventoryRequests.pending !== null || teleportBusy.value,
+        // BUG.routine-use-in-flight — a Use / UseWithTarget not yet answered (BusyCount.useInFlightMs).
+        useInFlightMs: () => busyCount.useInFlightMs(),
         // The body's own contact state (GAP.7 falling): ACE refuses a cast or a kit/food/gem use in the air.
         bodyInAir: () => isPlayerAirborne,
         runRate: () => cameraController.runRate,
@@ -19408,13 +19429,15 @@ async function main() {
       // deliberate logout: keep the last-entered character so
       // the resume (scheduleResume) re-enters it.
       const wasInWorld = sessionLifecycle.inWorld;
-      // OBS.drop-during-logout — a logout was asked for and CharacterLogOff had not come back: this
-      // end goes to the Disconnected screen by design (no resume after a logout); its reports say so.
+      // OBS.drop-during-logout — a logout was asked for and CharacterLogOff had not come back: its
+      // reports say so. UX.logout-drop-resume — a logout to character select resumes there
+      // (armDropResume 'logout'); Exit Game's (to the launcher) shows the Disconnected screen.
       const loggingOutAtDrop = sessionLifecycle.logoutPending;
       // A session ended under the player: its socket had opened and we did not close it (SessionLiveness.ts).
       const unexpected = sessionDropped(event) || (pageHideDrop && event.everOpened === true);
       // UX.chargen-resume / UX.charselect-resume — a drop in chargen keeps the draft, one at character
-      // select keeps the list and selection, one while Entering World waits enters the same character:
+      // select keeps the list and selection, one while Entering World waits enters the same character,
+      // one while logging out to character select lands there (UX.logout-drop-resume):
       // each resumes the same way (session/UnexpectedDrop.ts armDropResume).
       const dropResume = armDropResume(sessionLifecycle, {
         unexpected,
@@ -19462,6 +19485,7 @@ async function main() {
         // In the world (or mid-resume): reconnect and re-enter on our own first.
         if (droppedInWorld && scheduleResume({ silentRelogin: silentReloginDrop(event.endCause, activeEra), afterSleep: sleepDrop(event.endCause), stoppedMs })) {
           if (sessionLifecycle.resumingWorld) { worldResumePending = true; drainHandover.onSessionDropped(); }
+          if (sessionLifecycle.resumingLogout) logLogoutDropResume(event.endCause, loggingOutAtDrop);
           return;
         }
         raiseServerDied();
@@ -19476,6 +19500,9 @@ async function main() {
       // this branch used to print was an invented client diagnostic.
       // ClientConnection already logs the timeout to the console.
       if ((event.type as string) === 'serverTimeout') return;
+      // UX.slow-server-waiting-line — the slow-server line follows the attempt: an answer, the list, or
+      // its end. First, so the char_list / login_refused sent below read the line the attempt ended with.
+      slowServerLine.onConnectionEvent(event);
       switch (event.type) {
         case 'connected':
           console.log('[AC] ACE: WebSocket connected to bridge');
@@ -19570,7 +19597,8 @@ async function main() {
           // UX.chargen-resume — a chargen draft for this world + account + era (any other is dropped here).
           // UX.charselect-resume — a drop at character select lands back there, its selection kept, nothing entered.
           // BUG.resume-loop-unbounded — either resume succeeds here: a drop within RESUME_HEALTHY_MS continues its budget.
-          const { chargen: chargenResume, charSelect: charSelectResume, selection: charSelectResumeSelection } = sessionLifecycle.takeListResume();
+          // UX.logout-drop-resume — a drop while logging out of the world lands here too (a char-select resume).
+          const { chargen: chargenResume, charSelect: charSelectResume, logout: logoutResume, selection: charSelectResumeSelection } = sessionLifecycle.takeListResume();
           // The draft is decided on the session's first list only (a repeat would offer it twice).
           const draftAction = listRole === 'first'
             ? decideChargenDraft(chargenDrafts, chargenDraftOwner(), characterSlots, chargenResume)
@@ -19582,8 +19610,8 @@ async function main() {
           gameUI.showCharacterSelect(characterSlots, aceCharList.slotCount, { selectId: keepSelectedId });
           console.log(`[AC] ACE: ${characterSlots.length} character(s) on ${aceCharList.accountName}`);
           if (charSelectResume) {
-            preworldReporter?.resumeEnded('charselect_restored');
-            console.log(`[AC] ACE: char-select resume — back on character select${charSelectResumeSelection ? ' with the same character selected' : ''}`);
+            preworldReporter?.resumeEnded(logoutResume ? 'logout_restored' : 'charselect_restored');
+            console.log(`[AC] ACE: ${logoutResume ? 'logout' : 'char-select'} resume — ${logoutResume ? 'on character select, where the logout was going' : 'back on character select'}${charSelectResumeSelection ? ' with the same character selected' : ''}`);
           }
           if (chargenResume && draftAction.kind === 'none') preworldReporter?.resumeEnded('chargen_invalid');
           if (draftAction.kind === 'created') {
@@ -20153,6 +20181,13 @@ async function main() {
           const a = event.reconnectAttempt ?? 0;
           const m = event.reconnectMax ?? 0;
           const s = event.reconnectDelaySec ?? 0;
+          if (event.loginRetryReason === 'server_crash_race') {
+            // BUG.ace-login-resend-race — ACE refused a login it was answering twice (a resent
+            // LoginRequest met a slow lookup): one quiet fresh login, Please Wait stays as it is.
+            console.log(`[AC] ACE: resent-login race (CharacterError 0x${(event.characterError ?? 0).toString(16)}) — a fresh login in ${s}s (${a}/${m})`);
+            preworldReporter?.loginRetry(event, CharacterError[event.characterError ?? 0] ?? null, a, 'server_crash_race');
+            break;
+          }
           raiseClientNotice(gameUI, CN.loginRetryWaiting, { text: `Account still logged on server-side — retrying login in ${s}s (attempt ${a}/${m})…` });
           gameUI.setConnectingStatus(staleSessionWaitText(a, m));
           break;
@@ -20192,8 +20227,11 @@ async function main() {
             // ASSESS — "two accounts logged on" with a timed fresh login
             // pending: the connecting screen keeps its Please Wait dialog
             // (the retail Disconnected screen only once the budget is spent).
-            if (code === CharacterError.Logon && event.loginRetryScheduled) {
-              console.log('[AC] ACE: account still logged on — a fresh login is scheduled');
+            // BUG.ace-login-resend-race — likewise ServerCrash1 / 2 from ACE's resent-login race.
+            if (event.loginRetryScheduled) {
+              console.log(code === CharacterError.Logon
+                ? '[AC] ACE: account still logged on — a fresh login is scheduled'
+                : '[AC] ACE: refusal from the resent-login race — a fresh login is scheduled');
               break;
             }
             // CORE.17.k.b — gmUIFlow::RecvNotice_CharacterError @ 0047a7c0:

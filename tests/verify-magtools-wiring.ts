@@ -28,6 +28,8 @@ function fakeGame() {
     slots: [] as Slot[],
     packs: [{ slot: 0, guid: 0x5001, capacity: 102, count: 0 }, { slot: 1, guid: 0x7001, capacity: 24, count: 0 }],
     skills: [{ id: 6, name: 'Healing', training: 'trained' as const, base: 100, buffed: 120 }],
+    /** AgentApi.useInFlight: a use still waiting for the server's answer (BUG.routine-use-in-flight). */
+    useInFlight: false,
   };
   const api = {
     self: () => state.me,
@@ -36,6 +38,7 @@ function fakeGame() {
     packs: () => state.packs,
     itemData: (g: number) => { const s = state.slots.find((x) => x.guid === g); return s?.props ? { int: s.props, float: {}, string: {}, bool: {}, did: {}, spells: [] } : null; },
     skillList: () => state.skills,
+    useInFlight: () => state.useInFlight,
     placeItem: (g: number, to: { packSlot: number } | { onto: number }) => { calls.push(`place ${g.toString(16)} ${JSON.stringify(to)}`); return { ok: true, message: '' }; },
     appraise: (g: number) => { calls.push(`appraise ${g.toString(16)}`); return Promise.resolve({ ok: true, message: '' }); },
     backgroundAppraise: (g: number) => { calls.push(`appraise ${g.toString(16)}`); return true; },
@@ -364,6 +367,19 @@ describe('Autopack', () => {
     m.rt.tick();
     expect(m.g.calls).toEqual([]);
     busy = false;
+    m.rt.tick();
+    expect(m.g.calls).toEqual(['place 30 {"packSlot":1}']);
+  });
+  it('it waits while a use waits for the server\'s answer (a move now would cancel the server\'s walk: BUG.routine-use-in-flight)', () => {
+    const m = runtime();
+    m.setSets({ 'Default.AutoPack': [keepUpTo('Mana Stone', 1)] });
+    m.g.state.slots = [{ guid: 0x30, name: 'Mana Stone', packSlot: 0, stack: 1, maxStack: 1, isPack: false, equipped: false }];
+    m.g.state.useInFlight = true;
+    expect(m.rt.startAutopack()).toBe(true);
+    m.rt.tick();
+    m.rt.tick();
+    expect(m.g.calls).toEqual([]);
+    m.g.state.useInFlight = false;
     m.rt.tick();
     expect(m.g.calls).toEqual(['place 30 {"packSlot":1}']);
   });

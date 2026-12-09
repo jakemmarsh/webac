@@ -7,12 +7,21 @@ only for the upload. Source: `worker.js` (its header lists the API and the key
 allowlist). Before 2026-10-06 the Worker existed only in sessions' temp dirs;
 it is kept here so the next upload doesn't rebuild it.
 
+A handful of objects plus a pointer (the AC1999 server seed) needs no Worker:
+`bash tools/ac1999-seed-refresh.sh … --upload` (or `node tools/lib/r2-direct-upload.mjs <stage dir>`) puts them with
+`npx wrangler@4 r2 object put --remote` and the wrangler OAuth login: whoami first, every object 404s through the CDN
+first (never overwritten), each read back byte-identical through the CDN before the pointer goes up, then the pointer
+read back (docs/dat-streaming.md, the AC1999 seed refresh). The Worker and its `UPLOAD_KEY` (keychain item
+`webac-upload-key`) are for large sets.
+
 ```bash
 cd tools/r2-uploader
 npx wrangler@3 login                                   # OAuth in the browser (Jake's Cloudflare account)
 # ALLOWED_SETS: comma-separated set-name prefixes this deploy may write (raw sets, stream objects, pointers)
 npx wrangler@3 deploy --var ALLOWED_SETS:ac1999-       # prints the workers.dev URL
 openssl rand -hex 24 | tee /tmp/upload-key | npx wrangler@3 secret put UPLOAD_KEY
+#   or, with the key in the keychain (docs/dat-streaming.md "The upload key"; the upload tool then reads it itself):
+#   security find-generic-password -s webac-upload-key -a webac -w | npx wrangler@3 secret put UPLOAD_KEY
 cd ../..
 # a raw set (immutable: a new release gets a new set name)
 UPLOAD_KEY=$(cat /tmp/upload-key) npx tsx tools/upload-era-set-r2.ts <worker url> <set> <dir> <file…>

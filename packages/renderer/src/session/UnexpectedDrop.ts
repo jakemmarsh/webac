@@ -96,10 +96,14 @@ export interface UnexpectedDropHost {
   armPreworldResume?(): boolean;
 }
 
-/** End a session found dead by the page: resume it from the world when possible, else the Disconnected screen. */
+/**
+ * End a session found dead by the page: resume it from the world when possible, else the Disconnected screen.
+ * UX.logout-drop-resume — a logout to character select under way (even one deferred in the world)
+ * resumes to character select first (armLogoutResume), never back into the world.
+ */
 export function handleUnexpectedDrop(host: UnexpectedDropHost): 'resuming' | 'server_died' {
   const { lifecycle } = host;
-  if (lifecycle.inWorld || lifecycle.resumingAfterDrop || host.armPreworldResume?.() === true) {
+  if (armLogoutResume(lifecycle) || lifecycle.inWorld || lifecycle.resumingAfterDrop || host.armPreworldResume?.() === true) {
     host.reportLeft();
     lifecycle.noteDisconnected();
     host.teardownWorld();
@@ -117,19 +121,37 @@ export function handleUnexpectedDrop(host: UnexpectedDropHost): 'resuming' | 'se
  *    server: the resume enters the character the player chose (the world resume);
  *  - 'charselect': a drop at character select: the resume lands back there,
  *    the list and the selection kept, nothing entered;
+ *  - 'logout': UX.logout-drop-resume (Jake, 2026-12-08) — a drop while logging
+ *    out of the world to character select (the logout asked for and
+ *    CharacterLogOff not back, or deferred behind an inventory request): the
+ *    character-select resume, landing where the logout was going with that
+ *    character selected; nothing entered (armLogoutResume);
  *  - null: nothing to resume (our own close, or a screen with no proven
- *    session: the connecting screen before the list, a drop while logging out
- *    of the world, the launcher, the Disconnected screen). The caller shows
- *    the Disconnected screen for an unexpected end, as before.
+ *    session: the connecting screen before the list, a drop during Exit
+ *    Game's logout to the launcher, the launcher, the Disconnected screen).
+ *    The caller shows the Disconnected screen for an unexpected end, as before.
  *
  * Retail had no reconnect: every drop showed the Disconnected screen. The
- * in-world, chargen and char-select resumes are named browser-UX exceptions
- * (CLAUDE.md). A deliberate exit (Exit, a logout, leaving for the launcher)
+ * in-world, chargen, char-select and logout resumes are named browser-UX
+ * exceptions (CLAUDE.md). A deliberate exit (Exit, leaving for the launcher)
  * and every server refusal close the session from our side first
- * (main.ts endRefusedSession / leaveForLauncher), so their end is not
- * `unexpected` (SessionLiveness.sessionDropped) and nothing is armed.
+ * (main.ts endRefusedSession / leaveForLauncher / raiseAccountRefusal), so
+ * their end is not `unexpected` (SessionLiveness.sessionDropped) and nothing
+ * is armed; a logout's own normal end is CharacterLogOff, not a drop.
  */
-export type DropResumeKind = 'world' | 'chargen' | 'enter' | 'charselect';
+export type DropResumeKind = 'world' | 'chargen' | 'enter' | 'charselect' | 'logout';
+
+/**
+ * UX.logout-drop-resume — a logout to character select is under way
+ * (SessionLifecycle.logoutToCharSelectPending) and no resume is: arm the
+ * character-select resume for it (SessionLifecycle.beginLogoutResume). True
+ * when armed. Read before noteDisconnected (which clears the logout).
+ */
+export function armLogoutResume(lifecycle: SessionLifecycle): boolean {
+  if (lifecycle.resumingAfterDrop || !lifecycle.logoutToCharSelectPending) return false;
+  lifecycle.beginLogoutResume();
+  return true;
+}
 
 export interface DropResumeState {
   /** The session ended under the player (SessionLiveness.sessionDropped). */
@@ -148,6 +170,8 @@ export interface DropResumeState {
 
 export function armDropResume(lifecycle: SessionLifecycle, s: DropResumeState): DropResumeKind | null {
   if (!s.unexpected) return null;
+  // UX.logout-drop-resume — the player was logging out to character select: land there, never in the world.
+  if (armLogoutResume(lifecycle)) return 'logout';
   if (s.wasInWorld || lifecycle.resumingAfterDrop) return 'world';
   // BUG.beforeunload-silent-disconnect (sweep) — the 'disconnected' handler runs inside the
   // connection's listener loop, which only console-logs a throw (NetWorkerClient.receive): a

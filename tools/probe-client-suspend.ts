@@ -57,6 +57,20 @@
  * CLOSE_AFTER_MS (1800) later: pagehide must win (no drop handled, no resume).
  * KEEP=1 keeps the page: the character-select resume must still run.
  *
+ * MODE=logout-netdrop (UX.logout-drop-resume) enters the world, logs out the
+ * way a player does (the mouse on the indicator-strip X, then Yes on the
+ * ID_Client_EndCharacterSessionConfirm dialog), and kills the relay
+ * DROP_AFTER_MS (400) after Yes, before the server's CharacterLogOff; the relay
+ * comes back NET_BACK_S (5) later. Passes only on the page's own lines: the
+ * drop handled with no "CharacterLogOff" before it, "connection lost while
+ * logging out (…, loggingOut=true) — resuming to character select", a new
+ * session's character list and "logout resume — on character select", no
+ * Disconnected screen, no character entered, and the page on character select.
+ * EXIT=1 drops during Options → Exit Game's logout instead (the mouse on the
+ * toolbar's Options, the Gameplay tab, Exit Game): the Disconnected screen
+ * (no resume); then its Quit Game logs in again, Enter goes back into the world,
+ * and an ordinary X logout must land on character select, not the launcher.
+ *
  *   AC_BASE=http://localhost:<vite>/ AC_ACCOUNT=testacjs3 PAUSE_S=50 npx tsx tools/probe-client-suspend.ts [--gpu]
  *   Another era: BRIDGE_PORT=<that era's bridge> AC_URL='http://localhost:<vite>/?ace&bridge=x&account=…&password=…&era=<id>'
  *
@@ -70,7 +84,7 @@ import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Page } from 'playwright';
-import { openSession, gameUrl, inWorld, waitForWorld, sessionArgs, IN_CHARGEN_JS } from './lib/game-session.js';
+import { openSession, gameUrl, inWorld, waitForWorld, waitForCharSelect, sessionArgs, IN_CHARGEN_JS, PRESS_CHARSEL_ENTER_JS, isTrue } from './lib/game-session.js';
 
 const PAUSE_S = Number(process.env.PAUSE_S ?? 50);
 /** The bridge to relay to, and how long the "network" stays down after the machine wakes. */
@@ -131,6 +145,10 @@ async function main(): Promise<void> {
     }
     if (MODE === 'charselect-freeze') {
       await runCharSelectFreeze(page, lines);
+      return;
+    }
+    if (MODE === 'logout-netdrop') {
+      await runLogoutNetdrop(page, lines, (r) => { relay = r; }, relay);
       return;
     }
     if (MODE === 'hidden-close') {
@@ -374,6 +392,131 @@ async function runCharSelectSilent(page: Page, lines: string[], relay: ChildProc
   const atCharSelect = await page.evaluate("window.__ac.gameUI.ui.currentScreen === 'character-select' && !window.__ac.gameUI.connectingScreenShown").catch(() => false);
   const pass = caught && newSession && !disconnected && !!atCharSelect;
   console.log(`RESULT charselect-silent caught=${caught} (after ${caughtAfterS} s) new_session=${newSession} at_char_select=${atCharSelect} disconnected=${disconnected} => ${pass ? 'PASS' : 'FAIL'}`);
+  process.exitCode = pass ? 0 : 1;
+}
+
+/** A real mouse click at the centre of the element `elJs` evaluates to (false when it is not laid out). */
+async function mouseClick(page: Page, elJs: string): Promise<boolean> {
+  const box = await page.evaluate(`(() => { const e = ${elJs}; if (!e) return null; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null; })()`).catch(() => null) as { x: number; y: number } | null;
+  if (!box) return false;
+  await page.mouse.click(box.x, box.y);
+  return true;
+}
+
+/**
+ * A logout to character select as a player does it: the indicator strip's X, else Options →
+ * Gameplay → Exit to Character Selection (an era whose HUD has no X), then Yes on the confirmation
+ * dialog (DAT element 0x17, else the first dialog button); else the End Character Session key
+ * (Shift+Escape, which skips the dialog, as retail's HandleKeyPress @ 0x004e9df0 does).
+ */
+async function logoutThroughX(page: Page): Promise<boolean> {
+  let via = 'the X';
+  if (!(await mouseClick(page, "document.getElementById('hud-indicator-logout')"))) {
+    via = 'Options → Exit to Character Selection';
+    await mouseClick(page, "document.getElementById('tb-opt')");
+    await page.waitForTimeout(500);
+    await mouseClick(page, `document.querySelector('[data-options-tab="gameplay"]')`);
+    await page.waitForTimeout(500);
+    if (!(await mouseClick(page, "[...document.querySelectorAll('.options-action-btn')].find((e) => e.dataset.optionsAction === 'Exit to Character Selection')"))) {
+      console.log('logout via the End Character Session key (Shift+Escape)');
+      await page.keyboard.press('Shift+Escape');
+      return true;
+    }
+  }
+  await page.waitForTimeout(400);
+  const yes = await mouseClick(page, "(() => { const h = window.__ac.gameUI.confirmationDialogHandle; return (h && h.elements && h.elements.get(0x17)) || document.querySelector('.ac-dialog-button'); })()");
+  console.log(`logout via ${via}, Yes ${yes ? 'clicked' : 'NOT found'}`);
+  return yes;
+}
+
+/** Options → Gameplay → Exit Game, by mouse. */
+async function exitGameThroughOptions(page: Page): Promise<boolean> {
+  if (!(await mouseClick(page, "document.getElementById('tb-opt')"))) return false;
+  await page.waitForTimeout(500);
+  await mouseClick(page, `document.querySelector('[data-options-tab="gameplay"]')`);
+  await page.waitForTimeout(500);
+  return mouseClick(page, "[...document.querySelectorAll('.options-action-btn')].find((e) => e.dataset.optionsAction === 'Exit Game')");
+}
+
+/**
+ * MODE=logout-netdrop (UX.logout-drop-resume): see the header. EXIT=1 is the Exit Game inverse
+ * plus a second ordinary logout (the stale exit-to-launcher flag once outlived such a drop).
+ */
+async function runLogoutNetdrop(page: Page, lines: string[], setRelay: (r: ChildProcess) => void, relay: ChildProcess): Promise<void> {
+  const exit = process.env.EXIT === '1';
+  const dropAfterMs = Number(process.env.DROP_AFTER_MS ?? 400);
+  const CHAR_LIST = /\[AC\] ACE: Got character list/;
+  const LOGOFF_DONE = /CharacterLogOff — back to character select/;
+  const ENTERED = /Entering world with character|we are in the world/;
+  const count = (re: RegExp): number => lines.filter((l) => re.test(l)).length;
+  const waitLine = async (re: RegExp, ms: number, atLeast = 1): Promise<boolean> => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) { if (count(re) >= atLeast) return true; await page.waitForTimeout(250); }
+    return false;
+  };
+  const atCharSelect = (): Promise<boolean> => isTrue(page, "window.__ac.gameUI.ui.currentScreen === 'character-select' && !window.__ac.gameUI.connectingScreenShown && !window.__ac.gameUI.disconnectedScreenShown");
+  await page.goto(gameUrl({ cb: 'logout-netdrop' }), { waitUntil: 'load' });
+  if (!(await waitForWorld(page, { timeoutMs: 240_000 }))) throw new Error('never entered the world');
+  console.log('in world; settling 10 s');
+  await page.waitForTimeout(10_000);
+  const listsBefore = count(CHAR_LIST);
+  const logoffsBefore = count(LOGOFF_DONE);
+  const enteredBefore = count(ENTERED);
+  const started = exit ? await exitGameThroughOptions(page) : await logoutThroughX(page);
+  if (!started) throw new Error(exit ? 'could not click Options → Exit Game' : 'could not click the logout X / Yes');
+  await page.waitForTimeout(dropAfterMs);
+  const logoffBeforeDrop = count(LOGOFF_DONE) > logoffsBefore;
+  console.log(`${exit ? 'Exit Game' : 'logout'} under way; cutting the network ${dropAfterMs} ms after; back in ${NET_BACK_S} s`);
+  relay.kill('SIGKILL');
+  const handled = await waitLine(/\[AC\] ACE: Disconnected \(/, 10_000);
+  await new Promise((r) => setTimeout(r, NET_BACK_S * 1000));
+  setRelay(spawn(process.execPath, ['-e', RELAY_JS], { stdio: 'ignore' }));
+  if (!exit) {
+    const resumeLine = lines.find((l) => /connection lost while logging out \([a-z_]+, loggingOut=true\) — resuming to character select/.test(l));
+    const newSession = await waitLine(CHAR_LIST, 60_000, listsBefore + 1);
+    const restored = newSession && (await waitLine(/logout resume — on character select/, 10_000));
+    await page.waitForTimeout(3000);
+    const disconnected = lines.some((l) => /Disconnected screen/.test(l));
+    const entered = count(ENTERED) > enteredBefore;
+    const onCharSelect = await atCharSelect();
+    const pass = !logoffBeforeDrop && handled && !!resumeLine && newSession && restored && !disconnected && !entered && onCharSelect;
+    console.log(`RESULT logout-netdrop logoff_before_drop=${logoffBeforeDrop} drop_handled=${handled} logout_resume_line=${!!resumeLine} new_session=${newSession} logout_restored=${restored} disconnected=${disconnected} entered=${entered} at_char_select=${onCharSelect} => ${pass ? 'PASS' : logoffBeforeDrop ? 'INCONCLUSIVE (CharacterLogOff came before the drop: lower DROP_AFTER_MS)' : 'FAIL'}`);
+    process.exitCode = pass ? 0 : 1;
+    return;
+  }
+  // EXIT=1: no resume, the Disconnected screen.
+  const disconnected = await waitLine(/Disconnected screen/, 30_000);
+  const resumed = lines.some((l) => /resuming to character select|reconnecting in \d+ ms/.test(l));
+  // Quit Game logs in again (a lost connection relaunches), then Enter, then an ordinary X logout.
+  const listsNow = count(CHAR_LIST);
+  if (disconnected) await mouseClick(page, "document.getElementById('disconnected-quit')");
+  const relogged = disconnected && (await waitLine(CHAR_LIST, 90_000, listsNow + 1));
+  // Back in only on the page's own PlayerCreate line after Quit Game: inWorld() reads the collision
+  // body, which keeps its last position at character select (it read true there on the first live run).
+  const worldLinesAfterQuit = count(/we are in the world/);
+  if (relogged) {
+    await waitForCharSelect(page, { timeoutMs: 30_000, reloadEveryMs: 0 });
+    let pressed = false;
+    for (let t = 0; t < 30 && !pressed && count(/we are in the world/) === worldLinesAfterQuit; t++) { await page.waitForTimeout(1000); pressed = await isTrue(page, PRESS_CHARSEL_ENTER_JS); }
+    console.log(`character select after Quit Game; ENTER ${pressed ? 'pressed' : 'NOT pressed'}`);
+  }
+  const backIn = relogged && (await waitLine(/we are in the world/, 120_000, worldLinesAfterQuit + 1));
+  let secondOk = false;
+  let toLauncher = false;
+  if (backIn) {
+    await page.waitForTimeout(8000);
+    const logoffs = count(LOGOFF_DONE);
+    // The X must be there in the world: no Options / Shift+Escape fallback for this check.
+    for (let t = 0; t < 20 && !(await isTrue(page, "(() => { const e = document.getElementById('hud-indicator-logout'); if (!e) return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; })()")); t++) await page.waitForTimeout(500);
+    if (await logoutThroughX(page)) {
+      const done = await waitLine(LOGOFF_DONE, 60_000, logoffs + 1);
+      await page.waitForTimeout(3000);
+      toLauncher = lines.some((l) => /leaving this world for the launcher/.test(l));
+      secondOk = done && !toLauncher && (await waitForCharSelect(page, { timeoutMs: 20_000, reloadEveryMs: 0 }));
+    }
+  }
+  const pass = !logoffBeforeDrop && handled && disconnected && !resumed && backIn && secondOk;
+  console.log(`RESULT logout-netdrop EXIT=1 logoff_before_drop=${logoffBeforeDrop} drop_handled=${handled} disconnected=${disconnected} resumed=${resumed} relogged=${relogged} back_in_world=${backIn} second_logout_char_select=${secondOk} went_to_launcher=${toLauncher} => ${pass ? 'PASS' : 'FAIL'}`);
   process.exitCode = pass ? 0 : 1;
 }
 

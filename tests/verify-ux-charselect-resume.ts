@@ -161,15 +161,25 @@ describe('UX.charselect-resume — nothing resumes that should not', () => {
     expect(resumeAttemptRefusalIsFinal(null)).toBe(false);
   });
 
-  it('a drop while logging out of the world (the world still up) is not a char-select resume', () => {
+  it("a drop while logging out of the world: to character select it is the logout resume (UX.logout-drop-resume); Exit Game's arms nothing", () => {
     const lc = new SessionLifecycle();
     lc.noteEnterWorldRequested(GUID);
     lc.noteWorldEntered();
     lc.noteLogoutRequested(); // the logout request (LogoutFlow prepare): inWorld false, the world still drawn
     // OBS.drop-during-logout — the drop's telemetry reads this to say the logout was pending.
     expect(lc.logoutPending).toBe(true);
-    expect(armDropResume(lc, state(lc, { screen: screenOf({ gameStarted: true }) }))).toBeNull();
-    expect(lc.nextResumeDelay()).toBeNull();
+    // Jake, 2026-12-08: lands on character select, never back in the world.
+    expect(armDropResume(lc, state(lc, { screen: screenOf({ gameStarted: true }) }))).toBe('logout');
+    expect(lc.nextResumeDelay()).not.toBeNull();
+    expect(lc.resumingCharSelect).toBe(true);
+    expect(lc.resumingWorld).toBe(false);
+    // Options → Exit Game's logout goes to the launcher: its drop shows the Disconnected screen as before.
+    const ex = new SessionLifecycle();
+    ex.noteEnterWorldRequested(GUID);
+    ex.noteWorldEntered();
+    ex.noteLogoutRequested({ toLauncher: true });
+    expect(armDropResume(ex, state(ex, { screen: screenOf({ gameStarted: true }) }))).toBeNull();
+    expect(ex.nextResumeDelay()).toBeNull();
   });
 
   it('the connecting screen (no list yet, or Please Wait up), the launcher, portal space and the Disconnected screen arm nothing', () => {

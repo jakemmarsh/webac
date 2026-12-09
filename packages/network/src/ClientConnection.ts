@@ -154,7 +154,8 @@ export type ConnectionEventType =
   // ASSESS: scheduled fresh-login retry after CharacterError.Logon ("two
   // accounts logged on") — ACE holds the account until the abandoned
   // session's player logoff + cleanup completes (~10-60s), so a timed
-  // retry recovers without a manual page reload.
+  // retry recovers without a manual page reload. Also ACE's resent-login
+  // race (BUG.ace-login-resend-race, loginRetryReason 'server_crash_race').
   | 'loginRetry'
   // BUG.second-tab-login-refusal — the login has gone unanswered a while (no
   // ConnectRequest / grant, no refusal) and still resends: some GDLE builds
@@ -211,6 +212,9 @@ export type ConnectionEventType =
  *    which keeps its closeCode;
  *  - 'local': our own disconnect().
  */
+/** Why the connection logs in again on its own (ClientConnection.scheduleLoginRetryAfterReject). */
+export type LoginRetryReason = 'stale_session' | 'server_crash_race';
+
 export type DisconnectCause = 'socket_closed' | 'server_disconnect' | 'server_net_error' | 'server_silent' | 'client_suspended' | 'local';
 
 export interface ConnectionEvent {
@@ -221,6 +225,12 @@ export interface ConnectionEvent {
   reconnectAttempt?: number;
   reconnectMax?: number;
   reconnectDelaySec?: number;
+  /**
+   * On type==='loginRetry': what the retry recovers from. 'stale_session': ACE's "account in use"
+   * (CharacterError.Logon); 'server_crash_race': ACE's resent-login race (BUG.ace-login-resend-race),
+   * with `characterError` the refusal's code.
+   */
+  loginRetryReason?: LoginRetryReason;
   /** On type==='timeSync': the value is the world clock's anchor (the 1999 connect grant), replacing any earlier one. */
   clockAnchor?: boolean;
   /**
@@ -245,7 +255,11 @@ export interface ConnectionEvent {
   closeCode?: number;
   /** CORE.17.k.b — on type==='error' from a CharacterError (0xF659): the code. */
   characterError?: number;
-  /** CORE.17.k.b — on a CharacterError.Logon: a timed fresh login is already scheduled. */
+  /**
+   * CORE.17.k.b — on a CharacterError: a timed fresh login is already scheduled (CharacterError.Logon,
+   * or ServerCrash1 / 2 from ACE's resent-login race: BUG.ace-login-resend-race), so the page keeps
+   * Please Wait up instead of the refusal.
+   */
   loginRetryScheduled?: boolean;
   /**
    * CORE.17.k.b — on a client-side connection failure: the retail
@@ -853,6 +867,7 @@ export class ClientConnection {
   connect(account: string, password: string): void {
     this.lastAccount = account;
     this.lastPassword = password;
+    this.serverCrashRaceRetries = 0; // BUG.ace-login-resend-race — each page-level login gets its own budget
     this.doConnect(account, password);
   }
 
@@ -873,6 +888,23 @@ export class ClientConnection {
   static readonly MAX_LOGIN_REJECT_RETRIES = 40;
   private loginRejectRetryAttempts = 0;
   /**
+   * BUG.ace-login-resend-race — ACE runs each LoginRequest's account lookup as a Task
+   * (AuthenticationHandler.HandleLoginRequest, reference/ACE/Source/ACE.Server/Network/Handlers/
+   * AuthenticationHandler.cs:45) and keeps the session in AuthLoginRequest until one finishes (:232), so
+   * a resent LoginRequest that reaches it meanwhile (the 2 s resend, retail's
+   * ClientNet::LogonUseTime @ 00544a10, over a lookup or a server stall longer than that) starts a
+   * second lookup on the same session (NetworkManager.FindOrCreateSession, one session per endpoint;
+   * Session.CheckState lets a LoginRequest through in AuthLoginRequest). The first sends the
+   * ConnectRequest and discards the seeds; the next finds them gone and terminates the session with
+   * CharacterError.ServerCrash1 (AuthenticationHandler.cs:105-110, SessionTerminationReason.BadHandshake):
+   * "The server has disconnected." Retail met the same. A fresh login on a new socket (a new endpoint, a
+   * new session) gets in once the terminated session is dropped 2 s later, so the stale-session retry's
+   * wait fits. Its own budget, per page-level connect(): each resume attempt or proven-login retry
+   * gets two, and none of them spends the "account in use" budget.
+   */
+  static readonly MAX_SERVER_CRASH_RACE_RETRIES = 2;
+  private serverCrashRaceRetries = 0;
+  /**
    * This socket's login succeeded (a CharacterList arrived). A Logon error
    * after that is not a refused login but ACE booting this session because
    * the account logged in elsewhere (account_login_boots_in_use): never
@@ -887,17 +919,24 @@ export class ClientConnection {
    * a full fresh login every LOGIN_REJECT_RETRY_MS until it succeeds or the
    * budget runs out.
    */
-  private scheduleLoginRetryAfterReject(): boolean {
+  private scheduleLoginRetryAfterReject(reason: LoginRetryReason = 'stale_session', characterError?: number): boolean {
     // The one reconnect this connection makes on its own: the stale-session
     // login retry is the initial-login recovery path (a resume's attempt meets
     // it too); every other reconnect is the page's resume (docs/reconnect.md).
     // disconnect() clears loginRejectRetryTimer explicitly.
     if (this.loginRejectRetryTimer) return true;
-    if (this.loginRejectRetryAttempts >= ClientConnection.MAX_LOGIN_REJECT_RETRIES) {
-      console.warn('[AC:NET] Giving up on stale-session login retries — reload the page to try again.');
+    const race = reason === 'server_crash_race';
+    const used = race ? this.serverCrashRaceRetries : this.loginRejectRetryAttempts;
+    const max = race ? ClientConnection.MAX_SERVER_CRASH_RACE_RETRIES : ClientConnection.MAX_LOGIN_REJECT_RETRIES;
+    if (used >= max) {
+      console.warn(race
+        ? '[AC:NET] The server refused the resent login again — showing its refusal.'
+        : '[AC:NET] Giving up on stale-session login retries — reload the page to try again.');
       return false;
     }
-    this.loginRejectRetryAttempts++;
+    const attempt = used + 1;
+    if (race) this.serverCrashRaceRetries = attempt;
+    else this.loginRejectRetryAttempts = attempt;
     // BUG.multi-tab-login-pingpong — the refused login's socket is done (ACE
     // terminated that session); close it now rather than at the retry, so the
     // wait doesn't hold one of the player's bridge sessions (per-IP cap).
@@ -907,14 +946,16 @@ export class ClientConnection {
     this.detachSocket();
     this.emit({
       type: 'loginRetry',
-      reconnectAttempt: this.loginRejectRetryAttempts,
-      reconnectMax: ClientConnection.MAX_LOGIN_REJECT_RETRIES,
+      reconnectAttempt: attempt,
+      reconnectMax: max,
       reconnectDelaySec: ClientConnection.LOGIN_REJECT_RETRY_MS / 1000,
+      loginRetryReason: reason,
+      ...(characterError !== undefined ? { characterError } : {}),
     });
     this.loginRejectRetryTimer = setTimeout(() => {
       this.loginRejectRetryTimer = null;
       // A socket the page did not ask for: say so (a live probe could not tell what opened it, 2026-10-29).
-      console.log(`[AC:NET] Stale-session login retry ${this.loginRejectRetryAttempts}: opening a new session socket`);
+      console.log(`[AC:NET] ${race ? 'Resent-login race' : 'Stale-session'} login retry ${attempt}: opening a new session socket`);
       this.doConnect(this.lastAccount, this.lastPassword);
     }, ClientConnection.LOGIN_REJECT_RETRY_MS);
     return true;
@@ -2166,6 +2207,7 @@ export class ClientConnection {
           // A character list means the login fully succeeded — clear any
           // pending stale-session retry budget (ASSESS).
           this.loginRejectRetryAttempts = 0;
+          this.serverCrashRaceRetries = 0;
           this.sessionPastLogin = true;
           if (this.loginRejectRetryTimer) {
             clearTimeout(this.loginRejectRetryTimer);
@@ -2259,7 +2301,14 @@ export class ClientConnection {
           // pending, so the renderer can pick the retail surface (Disconnected
           // screen / char-select dialog) when it is not.
           // Booted after a successful login (the account logged in elsewhere): the Disconnected screen, no retry.
-          const loginRetryScheduled = errorCode === CharacterError.Logon && !this.sessionPastLogin && this.scheduleLoginRetryAfterReject();
+          // BUG.ace-login-resend-race — ServerCrash1 / 2 before the list, on a socket that resent its
+          // LoginRequest: ACE's duplicate-lookup race (MAX_SERVER_CRASH_RACE_RETRIES). Without a resend
+          // (a real shutdown refusal, NetworkManager.cs:107/112) it stays retail's refusal.
+          const resendRace = (errorCode === CharacterError.ServerCrash1 || errorCode === CharacterError.ServerCrash2) &&
+            !this.sessionPastLogin && this.loginRetryCount >= 1;
+          const loginRetryScheduled = !this.sessionPastLogin && (
+            errorCode === CharacterError.Logon ? this.scheduleLoginRetryAfterReject()
+              : resendRace ? this.scheduleLoginRetryAfterReject('server_crash_race', errorCode) : false);
           this.emit({ type: 'error', error: `Server: ${userText}`, characterError: errorCode, loginRetryScheduled });
           break;
         }

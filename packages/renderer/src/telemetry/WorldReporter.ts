@@ -80,7 +80,8 @@ export interface WorldDropDetail {
   net?: unknown;
   /**
    * OBS.drop-during-logout — the player had asked to log out and CharacterLogOff had not come
-   * back (SessionLifecycle.logoutPending): the end goes to the Disconnected screen by design.
+   * back (SessionLifecycle.logoutPending). UX.logout-drop-resume: a logout to character select
+   * then resumes there (resume_ended logout_restored); Exit Game's shows the Disconnected screen.
    */
   loggingOut?: boolean;
   /** OBS.server-boot-source — an account-level end's source (session/RefusalRoute.ts accountEnd). */

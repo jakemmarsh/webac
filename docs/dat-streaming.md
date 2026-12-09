@@ -769,6 +769,48 @@ UPLOAD_KEY=… npx tsx tools/upload-stream-set-r2.ts <worker url> dat-sets/strea
 
 A full republish of the 1999 set takes the same `--server-seed`; without it the new pointer lists no seeds.
 
+**Refreshing the seed is one command** (BUG.ac1999-seed-stale, 2026-12-08: the seed sat at 10007 while the AC1999 server
+project shipped migrations 0008-0012, so every fresh browser waited for the push again, 15-57 s, and nothing noticed):
+
+```
+bash tools/ac1999-seed-refresh.sh --capture ~/Downloads/ac1999-push-capture.json --upload
+#   or --server-dats <the server's patched DATs>, or --dat-root <the AC1999 project's era folders> (runs upstream dat_patch.py)
+```
+
+It fetches the AC1999 project, reads the iteration it ships (10000 + its newest `migrations/release` number), builds the
+seed (a capture taken over the live seed is merged with it), refuses one that isn't upstream's level or is older than
+the live seed, compares it with the live seed, stages it into `dat-sets/stream-stage/seed/<set>` (gitignored), and
+uploads only when asked, else stops and prints the upload command.
+
+The upload (`--upload`, `tools/lib/r2-direct-upload.mjs`) goes straight to R2 with `npx wrangler@4 r2 object put
+--remote` and wrangler's OAuth login, no Worker and no key (2026-12-08: the 10012 seed went live this way). The script
+runs `npx wrangler@4 whoami` before anything else and stops with `npx wrangler@4 login` when it isn't logged in. Then:
+each staged `v1/o` object must 404 through the CDN with a cache-busting query (an object is never overwritten; one
+already there byte-identical, from a run that stopped before the pointer, is skipped; different bytes stop the run),
+is put (`application/octet-stream`, `public, max-age=31536000, immutable`), and is read back byte-identical through
+`https://dats.playwebac.com/<key>?cb=…` BEFORE the pointer `v1/sets/<set>.json` is put (`application/json`,
+`public, max-age=60`) and read back the same way. Reads use curl (python urllib gets 403 from Cloudflare). After a
+successful upload the script empties `tools/monitor/ac1999-seed-ack` (commit that) and prints the monitor's line, which
+should now say the live seed matches upstream. `node tools/lib/r2-direct-upload.mjs <stage>` runs the upload alone.
+`--upload-worker <url>` takes the Worker route below instead, for a large set. The hourly monitor
+(`tools/monitor/check.sh`, `tools/lib/ac1999-seed-freshness.mjs`) raises "ac1999 server seed behind upstream" while the
+live `serverSeeds.ac1999` is below upstream's newest migration. Upstream's migrations need reference-era DATs (000229,
+000822, dm, fireinthesky) that we don't hold, so `--dat-root` works only once someone has them; a capture is the usual source.
+
+**The upload key** (`tools/lib/upload-key.ts`) is only for the Worker route (`--upload-worker`,
+`upload-stream-set-r2.ts`); the default `--upload` needs none. `upload-stream-set-r2.ts` takes `UPLOAD_KEY` from the environment, else from
+the macOS login keychain, so it is never typed or printed. One-time setup (prompts for the value, so it stays out of
+shell history; `-U` replaces an existing one):
+
+```
+security add-generic-password -s webac-upload-key -a webac -w
+```
+
+Give the short-lived uploader Worker the same value without printing it:
+`security find-generic-password -s webac-upload-key -a webac -w | npx wrangler@3 secret put UPLOAD_KEY`
+(tools/r2-uploader/README.md). `npx tsx tools/upload-stream-set-r2.ts --check-key` says whether a key is available
+without reading it.
+
 The 1999 world shares no objects with end of retail (every file is a 1999 file), so `--known` saves nothing here.
 Tests: `tests/verify-ac1999-world-set.ts` builds the real set into a temp stage and drives DatStore, StreamingDats,
 Ac1999World and Chargen1999 over it. The EraBoot, StreamingDats, CellGate and SoundPlayer cases live in their existing

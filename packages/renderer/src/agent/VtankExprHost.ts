@@ -152,7 +152,8 @@ export function vtankExprHost(api: AgentApi, engine: RoutineEngine, print: (text
   // is not attempted (false), as VTank's would not be while busy; the lane frees when the call ends, however it ends.
   const lanes = new Set<'item' | 'cast'>();
   const attempt = (lane: 'item' | 'cast', start: () => Promise<unknown>): boolean => {
-    if (lanes.has(lane) || (lane === 'item' && game.busy?.())) return false;
+    // BUG.routine-use-in-flight — the item lane is closed too while a use waits for the server's answer.
+    if (lanes.has(lane) || (lane === 'item' && (game.busy?.() || api.useInFlight()))) return false;
     let p: Promise<unknown>;
     try { p = start(); } catch { return false; }
     lanes.add(lane);

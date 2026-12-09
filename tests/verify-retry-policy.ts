@@ -37,5 +37,7 @@ describe('RetryPolicy', () => {
     expect(P.WS_OPEN_TIMEOUT_MS).toBe(NET_WS_OPEN_TIMEOUT_MS);
     expect(P.LOGIN_REJECT_RETRY_MS).toBe(ClientConnection.LOGIN_REJECT_RETRY_MS);
     expect(P.MAX_LOGIN_REJECT_RETRIES).toBe(ClientConnection.MAX_LOGIN_REJECT_RETRIES);
+    expect(P.MAX_SERVER_CRASH_RACE_RETRIES).toBe(ClientConnection.MAX_SERVER_CRASH_RACE_RETRIES);
+    expect(P.MAX_SERVER_CRASH_RACE_RETRIES).toBe(2);
   });
 });

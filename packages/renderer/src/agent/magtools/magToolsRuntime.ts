@@ -180,7 +180,8 @@ export class MagToolsRuntime {
       place: (id, to) => api.placeItem(id, 'pack' in to ? { packSlot: to.pack } : { onto: to.onto }).ok,
       appraise: (id) => { void api.appraise(id, { quiet: true }); },
       print: (t) => x.print(mtLine(t)),
-      busy: () => x.tidyBusy?.() ?? false,
+      // BUG.routine-use-in-flight — and while a use waits for the server's answer (a move now would cancel its walk).
+      busy: () => (x.tidyBusy?.() ?? false) || api.useInFlight(),
     }, now);
     this.tradeAdd = new MtAutoTradeAdd({
       inventory: () => api.inventory().map((i) => ({ id: i.guid >>> 0, name: i.name, equipped: i.where === 'equipped' })),

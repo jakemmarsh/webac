@@ -384,6 +384,12 @@ export interface AgentHost {
   /** True while an attack, cast or inventory request is in flight (the client refuses overlapping ones). */
   busy(): boolean;
   /**
+   * BUG.routine-use-in-flight — ms since a Use / UseWithTarget (yours by hand, Claude's or a routine's) went out with no
+   * answer yet (the busy count it raised, released by the server's UseDone: ui/BusyCount.ts useInFlightMs); null when
+   * none. Absent: the host can't say (never in flight).
+   */
+  useInFlightMs?(): number | null;
+  /**
    * True while your body is in the air (a jump, or a drop off a ledge: the client's own contact state). ACE refuses a
    * cast, a kit, food or a gem used then (Player_Magic: IsJumping → "You can't do that while in the air!"). Absent:
    * the host can't say.
@@ -1871,10 +1877,12 @@ export class AgentApi {
   /** Split `amount` off a stack into the main pack (VTank splits a stack before a recipe that uses one on itself; UB's AutoVendor before selling part). */
   splitStack(guid: number, amount: number): AgentResult {
     if (!this.host.splitStack) return { ok: false, message: 'splitting stacks is not available' };
+    if (this.useInFlight()) return { ok: false, message: `not split: ${AgentApi.USE_IN_FLIGHT_NOTE}` };
     return this.host.splitStack(guid, amount) ? { ok: true, message: `splitting ${amount} off #${guid.toString(16)}` } : { ok: false, message: 'the split was refused' };
   }
   placeItem(guid: number, to: { packSlot: number } | { onto: number }): AgentResult {
     if (!this.host.placeItem) return { ok: false, message: 'moving items is not available' };
+    if (this.useInFlight()) return { ok: false, message: `not moved: ${AgentApi.USE_IN_FLIGHT_NOTE}` };
     return this.host.placeItem(guid, to) ? { ok: true, message: 'onto' in to ? `merging #${guid.toString(16)} onto #${to.onto.toString(16)}` : `moving #${guid.toString(16)} to pack ${to.packSlot}` } : { ok: false, message: 'the move was refused' };
   }
   /** Every fellow, with where they are when the client can see them (an observation line). */
@@ -7444,6 +7452,7 @@ export class AgentApi {
   }
 
   useOn(item: TargetArg, target: TargetArg): AgentResult {
+    if (this.useInFlight()) return { ok: false, message: `not used: ${AgentApi.USE_IN_FLIGHT_NOTE}` };
     const i = this.need(item, 'inventory', 'item');
     if (typeof i !== 'number') return i;
     const t = this.need(target, 'any', 'target');
@@ -7981,6 +7990,20 @@ export class AgentApi {
    * count, which the server's UseDone releases. Sent sooner, the server answers "You're too busy!" (ACE Player IsBusy).
    */
   static readonly BUSY_WAIT_MS = 10_000;
+  /**
+   * BUG.routine-use-in-flight (prod 2026-12-08, trace 3259f25a00880b83): a use still waiting for the server's answer, for
+   * up to BUSY_WAIT_MS after it went out. ACE walks you to a used portal, door, NPC or corpse (Player_Move.cs
+   * CreateMoveToChain), and any other Use, UseWithTarget or pickup sent meanwhile stops that walk (Player_Use.cs
+   * HandleActionUseItem → StopExistingMoveToChains; the chain's callback(false) answers UseDone(0) and the portal is
+   * never used): a routine's next item action waits while this holds. Capped, so a UseDone that never comes (a death
+   * mid-walk, a lost packet) holds nothing for more than BUSY_WAIT_MS; a teleport or the session's end clears it.
+   */
+  useInFlight(): boolean {
+    const ms = this.host.useInFlightMs?.() ?? null;
+    return ms !== null && ms < AgentApi.BUSY_WAIT_MS;
+  }
+  /** The line a routine's item action that waited (or was refused) for a use in flight says. */
+  static readonly USE_IN_FLIGHT_NOTE = 'a use is still waiting for the server\'s answer (another item action now would cancel its walk)';
   /** Wait while the client is busy (a cast, kit, drink or other use in flight, yours or your routine's); how long it waited (ms). */
   private async waitNotBusy(maxMs = AgentApi.BUSY_WAIT_MS): Promise<number> {
     const t0 = this.host.now();

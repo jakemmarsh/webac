@@ -752,6 +752,20 @@ export class RoutineEngine {
     }
   }
 
+  /**
+   * BUG.routine-use-in-flight (prod 2026-12-08 19:50Z, trace 3259f25a00880b83): a portal used from 22 m while a macro
+   * ran got no teleport. ACE walked the player toward it, and three item actions sent during the walk (two Uses and a
+   * PutItemInContainer) each stopped ACE's move-to chain (Player_Use.cs HandleActionUseItem → StopExistingMoveToChains;
+   * the chain's callback(false) → UseDone(0)). While a Use / UseWithTarget waits for its UseDone (AgentApi.useInFlight:
+   * the client's busy count, capped at BUSY_WAIT_MS), no new step starts; the run's log says so once per wait.
+   */
+  private useHeld(): boolean {
+    if (!this.api.useInFlight()) { this.useHeldNoted = false; return false; }
+    if (!this.useHeldNoted && this.profile) { this.useHeldNoted = true; this.note('holding: a use is waiting for the server\'s answer'); }
+    return true;
+  }
+  private useHeldNoted = false;
+
   /** Whether the player's own action holds the routine now (handOver). */
   isHeld(): boolean {
     const h = this.hand;
@@ -1381,7 +1395,7 @@ export class RoutineEngine {
   private tickStep(): void {
     const p = this.profile;
     if (!p) {
-      if (this.busy) return;
+      if (this.busy || this.useHeld()) return;
       // Run Macro never on, or stopped (StopMacroOnDeath): the stand-by profile's upkeep. Its upkeep steps at most every
       // STEP_MS, so the stand-by profile is asked for no more often: the window's answer read the character's name off a
       // full observation, every frame, for every automation player not running a macro (PERF.agent-tick-cost, 2026-10-21).
@@ -1400,7 +1414,10 @@ export class RoutineEngine {
       this.watchNavIdle(p);
     });
     if (this.busy) return;
-    if (this.lootThisGuid !== null) {
+    // A use waiting for the server's answer (yours by hand, Claude's, or this routine's own portal, door or NPC): nothing
+    // that sends an item action starts until it is answered (BUG.routine-use-in-flight).
+    const useHeld = this.useHeld();
+    if (this.lootThisGuid !== null && !useHeld) {
       const guid = this.lootThisGuid;
       this.lootThisGuid = null;
       const at = this.api.look({ radius: 60, max: 60 }).nearby.find((o) => o.guid === guid);
@@ -1411,7 +1428,7 @@ export class RoutineEngine {
         .finally(() => { this.busy = false; });
       return;
     }
-    if (this.paused) { this.part(ROUTINE_PHASE.upkeep, () => this.offUpkeep(p, this.settings)); return; }
+    if (this.paused) { if (!useHeld) this.part(ROUTINE_PHASE.upkeep, () => this.offUpkeep(p, this.settings)); return; }
     if (this.isHeld()) { this.part(ROUTINE_PHASE.plan, () => this.buffWhileYouWalk(p)); return; }
     const t = this.now();
     if (t - this.lastStep < STEP_MS) return;
@@ -1448,6 +1465,8 @@ export class RoutineEngine {
         return;
       }
     }
+    // After the death check (StopMacroOnDeath never waits on a walk the death ended) and the watchdog's state change.
+    if (useHeld) return;
     // Enable Meta off (VirindiTank): the rules don't run; the macro still does.
     if (!truthySetting(this.settings.EnableMeta)) { if (p.macro) this.macroStep(p); else if (!this.part(ROUTINE_PHASE.loot, () => this.lootUpkeep(p))) this.switchLull(p); return; }
     const verdicts = this.part(ROUTINE_PHASE.meta, () => this.dryRun());

@@ -25,6 +25,10 @@
  *   • UX.charselect-resume (2026-11-05): the same reconnect for a drop at
  *     character select (or while its Entering World waits), landing back on
  *     character select with the list and the selection; nothing is entered.
+ *   • UX.logout-drop-resume (Jake, 2026-12-08): the same character-select
+ *     reconnect for a drop while logging out of the world to character
+ *     select (the logout asked for, CharacterLogOff not back yet): it lands
+ *     where the logout was going, never back in the world.
  *
  * Every schedule it applies is in RetryPolicy.ts; docs/reconnect.md maps the paths.
  */
@@ -51,6 +55,13 @@ export class SessionLifecycle {
    * request, or Exit Game's logoff) and the server's CharacterLogOff has not come back yet.
    */
   private logoutPendingFlag = false;
+  /** UX.logout-drop-resume — the pending logout is Exit Game's (to the launcher), not one to character select. */
+  private logoutToLauncherFlag = false;
+  /**
+   * UX.logout-drop-resume — the confirmed logout to character select waits behind an inventory
+   * request (LogoutFlow DeferredLogOff): still in the world, but the player asked to leave it.
+   */
+  private logoutDeferredFlag = false;
   private inWorldFlag = false;
   private resumeAttempts = 0;
   private resuming = false;
@@ -81,6 +92,8 @@ export class SessionLifecycle {
   private charSelectResume = false;
   /** The character selected at character select when it dropped (CharacterSlot.id), restored on the list. */
   private charSelectSelection: string | undefined = undefined;
+  /** UX.logout-drop-resume — the char-select resume under way began from a drop during a logout (beginLogoutResume). */
+  private logoutResume = false;
   /** BUG.sleep-darkwake-resume-loop — the resume under way began from the machine sleeping (holdWhileHidden). */
   private sleepResume = false;
   private inWorldRetries = 0;
@@ -267,6 +280,7 @@ export class SessionLifecycle {
     this.chargenResume = false;
     this.charSelectResume = false;
     this.charSelectSelection = undefined;
+    this.logoutResume = false;
   }
 
   /**
@@ -306,6 +320,27 @@ export class SessionLifecycle {
     return this.resuming && this.charSelectResume;
   }
 
+  /**
+   * UX.logout-drop-resume (Jake, 2026-12-08) — the connection dropped while the
+   * player was logging out of the world to character select
+   * (logoutToCharSelectPending): the character-select resume
+   * (beginCharSelectResume), with the character being logged out selected. The
+   * same attempts, budget, page cap and holds (nextResumeDelay, ResumeRunner);
+   * the list lands on character select and nothing is entered, so the logout's
+   * intent is kept. Retail showed the Disconnected screen. Call before
+   * nextResumeDelay; nothing while a resume is under way.
+   */
+  beginLogoutResume(): void {
+    if (this.resuming) return;
+    this.beginCharSelectResume(this.lastEnteredGuid !== null ? String(this.lastEnteredGuid >>> 0) : undefined);
+    this.logoutResume = true;
+  }
+
+  /** The resume under way began from a drop during a logout (beginLogoutResume): a char-select resume. */
+  get resumingLogout(): boolean {
+    return this.resuming && this.charSelectResume && this.logoutResume;
+  }
+
   /** The selection a character-select resume restores (undefined when none was selected). */
   get charSelectResumeSelection(): string | undefined {
     return this.charSelectResume ? this.charSelectSelection : undefined;
@@ -317,12 +352,13 @@ export class SessionLifecycle {
    * (noteResumeRestored), and says which it was and the selection to restore.
    * A world resume goes on (it ends at PlayerCreate, noteWorldEntered).
    */
-  takeListResume(now: number = Date.now()): { chargen: boolean; charSelect: boolean; selection: string | undefined } {
+  takeListResume(now: number = Date.now()): { chargen: boolean; charSelect: boolean; logout: boolean; selection: string | undefined } {
     const chargen = this.resumingChargen;
     const charSelect = this.resumingCharSelect;
+    const logout = this.resumingLogout;
     const selection = this.charSelectResumeSelection;
     if (chargen || charSelect) this.noteResumeRestored(now);
-    return { chargen, charSelect, selection };
+    return { chargen, charSelect, logout, selection };
   }
 
   /** The resume under way re-enters a character (an in-world drop, or one while entering): not chargen, not char select. */
@@ -347,6 +383,8 @@ export class SessionLifecycle {
     this.lastEnteredGuid = guid;
     this.manualLogout = false;
     this.logoutPendingFlag = false;
+    this.logoutToLauncherFlag = false;
+    this.logoutDeferredFlag = false;
     this.inWorldRetries = 0;
     this.holderLeaving = false;
     this.enterSerialN++;
@@ -517,36 +555,77 @@ export class SessionLifecycle {
   /** The player deliberately logged off (or the server logged us off) —
    *  the next CharacterList should stay at character select. */
   noteLoggedOut(): void {
+    this.leaveWorldForLogout();
+    this.logoutPendingFlag = false;
+    this.logoutToLauncherFlag = false;
+    this.endResume();
+  }
+
+  private leaveWorldForLogout(): void {
     this.inWorldFlag = false;
     this.enterInFlight = false;
     this.enterRequestAt = null;
     this.manualLogout = true;
-    this.logoutPendingFlag = false;
-    this.endResume();
+    this.logoutDeferredFlag = false;
   }
 
   /**
-   * The player asked to log out of the world (LogoutFlow's prepare, or Exit Game's logoff): as
-   * noteLoggedOut, and the logout stays pending until the server's CharacterLogOff
-   * (noteLoggedOut again), a new enter, or the session's end (noteDisconnected).
+   * The player asked to log out of the world (LogoutFlow's prepare, or Exit Game's logoff,
+   * `toLauncher`): out of the world, no world resume, and the logout stays pending until the
+   * server's CharacterLogOff (noteLoggedOut), a new enter, or the session's end (noteDisconnected).
+   *
+   * UX.logout-drop-resume — unlike noteLoggedOut it keeps the record of a recent resume (its
+   * budget within RESUME_HEALTHY_MS, the page cap, the silent-again window): a drop before
+   * CharacterLogOff runs the character-select resume (beginLogoutResume) on the same budget, as
+   * any drop does. CharacterLogOff's noteLoggedOut clears it as before.
    */
-  noteLogoutRequested(): void {
-    this.noteLoggedOut();
+  noteLogoutRequested(opts: { toLauncher?: boolean } = {}): void {
+    this.leaveWorldForLogout();
+    this.clearResume();
     this.logoutPendingFlag = true;
+    this.logoutToLauncherFlag = opts.toLauncher === true;
   }
 
   /**
-   * OBS.drop-during-logout — a logout was requested and CharacterLogOff has not come back: a
-   * drop now goes to the Disconnected screen by design (no resume after a deliberate logout).
+   * UX.logout-drop-resume — the confirmed logout to character select was deferred behind an
+   * inventory request (LogoutFlow DeferredLogOff): still in the world until RequestLogOff runs
+   * (noteLogoutRequested), but a drop meanwhile resumes to character select, not into the world.
+   * Cleared by the logout request itself, CharacterLogOff, a new enter and the session's end.
+   */
+  noteLogoutDeferred(): void {
+    if (this.inWorldFlag) this.logoutDeferredFlag = true;
+  }
+
+  /**
+   * OBS.drop-during-logout — a logout was requested and CharacterLogOff has not come back
+   * (either kind: to character select, or Exit Game's to the launcher). Telemetry's
+   * `loggingOut`. Whether a drop now resumes: logoutToCharSelectPending.
    */
   get logoutPending(): boolean {
     return this.logoutPendingFlag;
+  }
+
+  /** UX.logout-drop-resume — the pending logout is Exit Game's: its CharacterLogOff goes to the launcher. */
+  get logoutToLauncherPending(): boolean {
+    return this.logoutPendingFlag && this.logoutToLauncherFlag;
+  }
+
+  /**
+   * UX.logout-drop-resume — a logout to character select is under way (requested and not
+   * answered, or deferred behind an inventory request): a drop now runs the character-select
+   * resume (UnexpectedDrop.armLogoutResume). Exit Game's logout is not one: the player was
+   * leaving for the launcher, and its drop shows the Disconnected screen as before.
+   */
+  get logoutToCharSelectPending(): boolean {
+    return (this.logoutPendingFlag && !this.logoutToLauncherFlag) || this.logoutDeferredFlag;
   }
 
   /** Connection dropped — not a deliberate logout, so a subsequent
    *  reconnect should resume the last-entered character. */
   noteDisconnected(): void {
     this.logoutPendingFlag = false;
+    this.logoutToLauncherFlag = false;
+    this.logoutDeferredFlag = false;
     this.inWorldFlag = false;
     this.enterInFlight = false;
     this.enterRequestAt = null;

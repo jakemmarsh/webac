@@ -73,6 +73,8 @@ export interface TidyApi {
   itemSlots(): InvItem[];
   packs(): InvPack[];
   placeItem(guid: number, to: { packSlot: number } | { onto: number }): { ok: boolean; message: string };
+  /** BUG.routine-use-in-flight — a use still waiting for the server's answer (AgentApi.useInFlight): no move goes out. */
+  useInFlight?(): boolean;
 }
 
 /**
@@ -103,6 +105,9 @@ export class InventoryTidy {
    * 'idle' (nothing to do).
    */
   step(mode: { autostack: boolean; autocram: boolean }): { kind: 'moved' | 'waiting' | 'abandoned' | 'idle'; text?: string } {
+    // A use in flight (yours or the routine's): a move now would cancel the server's walk to it. Nothing is planned or
+    // counted against the items; the next step looks again.
+    if (this.api.useInFlight?.()) return { kind: 'waiting' };
     const items = this.api.itemSlots();
     if (this.pending) {
       if (this.sig(this.pending.guids, items) !== this.pending.sig) {

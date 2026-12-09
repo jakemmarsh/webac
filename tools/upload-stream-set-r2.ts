@@ -10,6 +10,11 @@
  *   3. the pointer v1/sets/<set>.json LAST (max-age=60, application/json).
  *
  *   UPLOAD_KEY=… npx tsx tools/upload-stream-set-r2.ts <worker url> [--known <stage dir>] <stage dir> [<stage dir>…]
+ *     Without UPLOAD_KEY in the environment the key comes from the macOS keychain (service
+ *     webac-upload-key, account webac; tools/lib/upload-key.ts), never typed or printed. One-time:
+ *       security add-generic-password -s webac-upload-key -a webac -w
+ *   npx tsx tools/upload-stream-set-r2.ts --check-key
+ *     exit 0 when a key is available (env or keychain), 1 when not; reads no value.
  *     e.g. --known $TMPDIR/acjs-dat-publish/eol-p2072-c982-h497-l994 $TMPDIR/acjs-dat-publish/classicace-infiltration-1.9
  *   --no-pointer: objects only (steps 1–2); the pointer stays as it is, so a
  *   new object set can be measured from the bucket before it goes live
@@ -28,8 +33,14 @@
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { resolveUploadKey, uploadKeyAvailable, UPLOAD_KEY_SETUP } from './lib/upload-key.js';
 
 const argv = process.argv.slice(2);
+if (argv[0] === '--check-key') {
+  const ok = uploadKeyAvailable();
+  console.log(ok ? 'upload key: available' : `upload key: none (set UPLOAD_KEY, or once: ${UPLOAD_KEY_SETUP})`);
+  process.exit(ok ? 0 : 1);
+}
 const knownAt = argv.indexOf('--known');
 const knownDir = knownAt >= 0 ? argv.splice(knownAt, 2)[1] : null;
 const noPointerAt = argv.indexOf('--no-pointer');
@@ -37,11 +48,17 @@ const writePointer = noPointerAt < 0;
 if (!writePointer) argv.splice(noPointerAt, 1);
 const [workerUrl, ...stageDirs] = argv;
 const known = new Set(knownDir ? readdirSync(join(knownDir, 'v1/o')).map((h) => `v1/o/${h}`) : []);
-const key = process.env.UPLOAD_KEY;
-if (!workerUrl || !stageDirs.length || !key) {
-  console.error('usage: UPLOAD_KEY=… npx tsx tools/upload-stream-set-r2.ts <worker url> <stage dir>…');
+if (!workerUrl || !stageDirs.length) {
+  console.error('usage: [UPLOAD_KEY=…] npx tsx tools/upload-stream-set-r2.ts <worker url> <stage dir>…');
   process.exit(2);
 }
+const resolved = resolveUploadKey();
+if (!resolved.ok) {
+  console.error(`[upload] ${resolved.reason}`);
+  process.exit(2);
+}
+const key = resolved.key;
+console.log(`[upload] key from ${resolved.from === 'env' ? 'UPLOAD_KEY' : 'the keychain'}`);
 const BATCH = 10;
 /** Bytes per /batch body: area packs reach 12 MB, and a Worker request body is capped at 100 MB. */
 const BATCH_BYTES = 24 * 1024 * 1024;

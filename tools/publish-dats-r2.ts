@@ -543,7 +543,7 @@ async function areasOnly(pointerUrl: string): Promise<void> {
   console.log(`\nareas for live set ${live.set} (${inPacks.size} leaves already in its boot / world / ui packs), ${((Date.now() - t0) / 1000).toFixed(0)} s`);
   console.log(report);
   console.log(`  staged ${objects.size} objects + the pointer in ${stageDir}`);
-  console.log(`  upload: UPLOAD_KEY=… npx tsx tools/upload-stream-set-r2.ts <worker url> ${stageDir}`);
+  console.log(`  upload: node tools/lib/r2-direct-upload.mjs ${stageDir}   (wrangler@4 login; or the Worker: UPLOAD_KEY=… npx tsx tools/upload-stream-set-r2.ts <worker url> ${stageDir})`);
 }
 
 /**
@@ -641,7 +641,7 @@ async function seedOnly(pointerUrl: string): Promise<void> {
   const e = pointer.serverSeeds[serverSeed.id] as { key: string; size: number; gzSize: number; iterations: { portal: number; cell: number } };
   console.log(`\nserver seed ${serverSeed.id} for live set ${live.set}: ${e.key}, ${e.size} bytes (${e.gzSize} gz), server iterations ${e.iterations.portal} / ${e.iterations.cell}`);
   console.log(`  staged the seed object + the pointer in ${stageDir}`);
-  console.log(`  upload: UPLOAD_KEY=… npx tsx tools/upload-stream-set-r2.ts <worker url> ${stageDir}`);
+  console.log(`  upload: node tools/lib/r2-direct-upload.mjs ${stageDir}   (wrangler@4 login; or the Worker: UPLOAD_KEY=… npx tsx tools/upload-stream-set-r2.ts <worker url> ${stageDir})`);
 }
 
 /** tools/dat-access-sim.ts --boot-set's output. */

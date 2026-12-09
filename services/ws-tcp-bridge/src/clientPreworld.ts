@@ -50,8 +50,11 @@ export const HANDOVER_PATHS = ['adopt', 'relogin'] as const;
  * refused; the page tries it as typed, renderer session/LoginCredentialCase.ts)
  * or 'case_lower' (UX.login-case-remember: the as-typed form remembered from
  * an earlier page was refused; the page tries it lowercased).
+ * BUG.ace-login-resend-race — or 'server_crash_race' (ACE refused a login it
+ * was answering twice with CharacterError ServerCrash1 / 2; the connection logs
+ * in once more on a fresh socket).
  */
-export const LOGIN_RETRY_KINDS = ['proven', 'first_time', 'case_verbatim', 'case_lower'] as const;
+export const LOGIN_RETRY_KINDS = ['proven', 'first_time', 'case_verbatim', 'case_lower', 'server_crash_race'] as const;
 
 /**
  * BUG.resume-hung-socket — a 'connect_failed''s cause when the page knows the
@@ -292,6 +295,13 @@ export interface ClientPreworldEvent {
   holders?: number;
   tabs?: number;
   holdersClosed?: number;
+  /**
+   * UX.slow-server-waiting-line — SLOW_LINE_OUTCOMES only: the connecting
+   * screen's "waiting for the server" line showed ('answer': the login had no
+   * answer; 'list': answered, the character list late) and for how long (ms).
+   */
+  slowLine?: typeof SLOW_LINE_KINDS[number];
+  slowLineShownMs?: number;
   /** 'connect_failed' only: the network was out (CONNECT_FAILED_CAUSES). */
   why?: typeof CONNECT_FAILED_CAUSES[number];
   /**
@@ -377,6 +387,17 @@ export const NET_DIAG_OUTCOMES: ReadonlySet<PreworldOutcome> = new Set<PreworldO
   'dropped', 'page_left', 'page_hidden', 'connect_failed', 'login_refused', 'chargen_refused', 'enter_refused',
 ]);
 
+/** UX.slow-server-waiting-line — the outcomes that may carry slowLine / slowLineShownMs (renderer PreworldReporter SLOW_LINE_OUTCOMES). */
+export const SLOW_LINE_OUTCOMES: ReadonlySet<PreworldOutcome> = new Set<PreworldOutcome>(['page_left', 'page_hidden', 'char_list', 'login_refused', 'connect_failed', 'dropped']);
+export const SLOW_LINE_KINDS = ['answer', 'list'] as const;
+
+/** `{ slowLine, slowLineShownMs }` when the kind is known and the ms a whole number within a day; else nothing. */
+export function slowLineFields(b: Record<string, unknown>): Pick<ClientPreworldEvent, 'slowLine' | 'slowLineShownMs'> {
+  const slowLine = pick(b.slowLine, SLOW_LINE_KINDS);
+  const slowLineShownMs = uint(b.slowLineShownMs, 24 * 3600_000);
+  return slowLine && slowLineShownMs !== null ? { slowLine, slowLineShownMs } : {};
+}
+
 /**
  * OBS.boot-page-left-progress — the outcomes that may carry shownMs / prerendered
  * (renderer PreworldReporter SHOWN_OUTCOMES), and only from the 'boot' screen.
@@ -430,6 +451,7 @@ export function sanitizeClientPreworld(body: unknown): ClientPreworldEvent | nul
     ...(outcome === 'login_refused' || outcome === 'login_retry' ? holderQueryFields(b) : {}),
     ...(IDENTITY_OUTCOMES.has(outcome) ? identityFields(b) : {}),
     ...(outcome === 'char_list' ? afterRefusalField(b.afterRefusal) : {}),
+    ...(SLOW_LINE_OUTCOMES.has(outcome) ? slowLineFields(b) : {}),
     ...(outcome === 'connect_failed' ? connectFailedWhyField(b.why) : {}),
     ...(outcome === 'connect_failed' ? connectFailedOpenFields(b) : {}),
     // BUG.sleep-close-before-linkcheck — whether the page was hidden when the session dropped.

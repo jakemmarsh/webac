@@ -56,11 +56,18 @@ export const BUSY_COUNT_ACTIONS: ReadonlySet<GameActionType> = new Set([
   GameActionType.Sell,
 ]);
 
+/** The sends that start a use the server may walk you to (ACE / GDLE / the 1999 server's move-to before the use). */
+export const USE_ACTIONS: ReadonlySet<GameActionType> = new Set([GameActionType.Use, GameActionType.UseWithTarget]);
+
 export class BusyCount {
   private count = 0;
+  private useAt: number | null = null;
 
-  /** `onEdge` is UpdateCursorState: called when the count crosses 0 ↔ 1. */
-  constructor(private readonly onEdge: () => void) {}
+  /**
+   * `onEdge` is UpdateCursorState: called when the count crosses 0 ↔ 1. `now` (ms) times the use in flight
+   * (useInFlightMs); the page's performance.now() unless a test sets its own.
+   */
+  constructor(private readonly onEdge: () => void, private readonly now: () => number = () => performance.now()) {}
 
   /** m_cBusy. */
   get value(): number { return this.count; }
@@ -75,17 +82,32 @@ export class BusyCount {
   /** DecrementBusyCount @ 00564890 / Handle_Item__UseDone's inline decrement (floored at 0, see above). */
   decrement(): void {
     if (this.count === 0) return;
-    if (--this.count === 0) this.onEdge();
+    if (--this.count === 0) { this.useAt = null; this.onEdge(); }
   }
 
   /** The increment that follows a Use / UseWithTarget / cast / Buy / Sell send. */
   noteActionSent(actionType: GameActionType): void {
-    if (BUSY_COUNT_ACTIONS.has(actionType)) this.increment();
+    if (!BUSY_COUNT_ACTIONS.has(actionType)) return;
+    if (USE_ACTIONS.has(actionType)) this.useAt = this.now();
+    this.increment();
+  }
+
+  /**
+   * BUG.routine-use-in-flight — ms since the last Use / UseWithTarget went out, while the count it raised has not
+   * come back to 0 (its UseDone, or the session's end); null when no use is in flight. Not retail's: the retail
+   * client gates the player's own uses only on a pending inventory request (ItemHolder::UseObject @ 00588a80 →
+   * IsPlayerReadyToMakeInventoryRequest @ 0058d050), never on m_cBusy. The automation reads it (AgentApi.useInFlight):
+   * a server walk to the used object is cancelled by any other Use or pickup (ACE Player_Use.cs HandleActionUseItem
+   * StopExistingMoveToChains), so a routine waits for the answer before its next item action.
+   */
+  useInFlightMs(): number | null {
+    return this.useAt === null || this.count === 0 ? null : Math.max(0, this.now() - this.useAt);
   }
 
   /** OnEndCharacterSession @ 00564ad0: m_cBusy = 0, then UpdateCursorState. */
   reset(): void {
     this.count = 0;
+    this.useAt = null;
     this.onEdge();
   }
 }

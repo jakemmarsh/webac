@@ -68,6 +68,10 @@ export class FakeHost implements AgentHost {
   breakAllegiance = (name?: string) => { this.sent.push(`break ${name ?? 'patron'}`); return null; };
   openContainer = () => this.container;
   busy = () => false;
+  /** A Use / UseWithTarget not yet answered, ms since it went out (AgentHost.useInFlightMs); unset = the host can't say. */
+  useInFlightMs?: () => number | null;
+  /** Split part of a stack off (AgentHost.splitStack); unset = the host can't split. */
+  splitStack?: AgentHost['splitStack'];
   dialogList: Array<{ text: string; buttons: string[] }> = [];
   cameraBoom = () => ({ min: 2.5, max: 2.75 });
   buffs: Array<{ spellId?: number; name: string; remaining: number; beneficial?: boolean }> = [];

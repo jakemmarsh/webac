@@ -243,3 +243,16 @@ export { WS_OPEN_TIMEOUT_MS };
  */
 export const LOGIN_REJECT_RETRY_MS = ClientConnection.LOGIN_REJECT_RETRY_MS;
 export const MAX_LOGIN_REJECT_RETRIES = ClientConnection.MAX_LOGIN_REJECT_RETRIES;
+
+/**
+ * ACE's resent-login race: CharacterError ServerCrash1 / 2 ("The server has disconnected") before the
+ * character list, on a socket that resent its LoginRequest → the connection logs in again on a fresh
+ * socket after LOGIN_REJECT_RETRY_MS (the terminated session drops 2 s after the refusal) → after
+ * MAX_SERVER_CRASH_RACE_RETRIES, retail's refusal. Its own budget per page-level login (each resume
+ * attempt or proven-login retry gets its own; the account-in-use budget is untouched). Without a resend
+ * the refusal is ACE's real one (shutting down) and shows at once. Please Wait stays up meanwhile;
+ * `login_retry` retry=server_crash_race. BUG.ace-login-resend-race: ACE runs each LoginRequest's lookup
+ * as a Task and a second one on the same session finds its seeds discarded
+ * (AuthenticationHandler.cs:105-110); retail's 2 s resend (ClientNet::LogonUseTime @ 00544a10) met it too.
+ */
+export const MAX_SERVER_CRASH_RACE_RETRIES = ClientConnection.MAX_SERVER_CRASH_RACE_RETRIES;
