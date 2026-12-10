@@ -46,7 +46,7 @@ import { DAT_PATHS, DAT_SETS_DIR, openDat } from './_harness/dat.js';
 
 const R1999 = eraClientRules(eraProfile('ac1999-retail'));
 const EOR = eraClientRules(eraProfile('eor'));
-const CLASSIC = ['classic-dereth', 'classic-dereth-1-0', 'classicace-customdm', 'classicace-infiltration']
+const CLASSIC = ['classic-dereth', 'classic-dereth-1-0', 'classicace-customdm', 'classicace-infiltration', 'darkdestiny']
   .map((id) => [id, eraClientRules(eraProfile(id))] as const);
 
 /** Run a material's onBeforeCompile the way WebGLPrograms does. */

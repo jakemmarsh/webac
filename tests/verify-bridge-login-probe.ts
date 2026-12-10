@@ -18,6 +18,7 @@ import { openDat, DAT_PATHS } from './_harness/dat.js';
 import { buildProbeLoginRequest, readLoginVerdict, udpProbeLogin, type LoginVerdict, type ProbeLogin } from '../services/ws-tcp-bridge/src/loginProbe';
 import { ERA_LOGIN_LITERALS, EraDetector, DETECTION_TTL_MS, type Detection } from '../services/ws-tcp-bridge/src/eraDetect';
 import { buildDirectory, withDetection, ServerDirectory } from '../services/ws-tcp-bridge/src/serverDirectory';
+import { SERVER_COMPAT } from '../services/ws-tcp-bridge/src/serverCompat';
 import { readPacketFlags } from '../services/ws-tcp-bridge/src/bridgeUtil';
 import type { ServerEntry } from '../services/ws-tcp-bridge/src/serverList';
 
@@ -131,14 +132,31 @@ describe('udpProbeLogin against a local server', () => {
 });
 
 describe('era literals', () => {
+  // An era that is another era's login on a world's own DAT set (Dark Destiny: Infiltration's "i104") has no
+  // literal of its own: the bridge overlay names it per world, with the era detection finds as `loginEra`.
+  const overlayNamed = new Map(Object.values(SERVER_COMPAT.byId).filter((c) => c.era && c.loginEra).map((c) => [c.era!, c.loginEra!]));
+
   it('match the client\'s era profiles exactly: every account-password profile, end of retail first', () => {
     expect(ERA_LOGIN_LITERALS[0]).toEqual({ version: '1802', era: null });
     const fromProfiles = Object.values(ERA_PROFILES)
-      .filter((p) => p.id !== EOR_ERA_ID && p.login.authStyle === 'account-password')
+      .filter((p) => p.id !== EOR_ERA_ID && p.login.authStyle === 'account-password' && !overlayNamed.has(p.id))
       .map((p) => [p.login.clientVersion, p.id]).sort();
     const fromBridge = ERA_LOGIN_LITERALS.slice(1).map((l) => [l.version, l.era]).sort();
     expect(fromBridge).toEqual(fromProfiles);
     expect(new Set(ERA_LOGIN_LITERALS.map((l) => l.version)).size).toBe(ERA_LOGIN_LITERALS.length);
+  });
+
+  it('an overlay-named era logs in exactly as the era detection finds for it, on other DATs', () => {
+    expect([...overlayNamed]).toEqual([['darkdestiny', 'classicace-infiltration']]);
+    for (const [id, loginEra] of overlayNamed) {
+      const own = ERA_PROFILES[id], base = ERA_PROFILES[loginEra];
+      expect(own.login).toEqual(base.login);
+      expect(own.stringWire).toBe(base.stringWire);
+      expect(ERA_LOGIN_LITERALS.find((l) => l.era === loginEra)?.version).toBe(own.login.clientVersion);
+      // No literal ever names it: detection alone can never send a world to this era.
+      expect(ERA_LOGIN_LITERALS.some((l) => l.era === id)).toBe(false);
+      expect(own.own.portal!.iterations).not.toBe(base.own.portal!.iterations);
+    }
   });
 
   it('ClassicACE Infiltration: "i104" with portal 10006 / cell 10001 / language 10002', () => {
@@ -242,6 +260,42 @@ describe('directory merge', () => {
       .toMatchObject({ era: 'classicace-customdm', compat: 'beta', compatNote: 'Dark Majesty era' });
     expect(buildDirectory([dek], new Map(), new Map(), { now: 0, detected: () => era('classicace-infiltration', 'Dark Majesty era') })[0])
       .toMatchObject({ era: 'classicace-infiltration', compat: 'beta', compatNote: 'Dark Majesty era' });
+  });
+
+  it('Dark Destiny (Infiltration\'s login on its own DATs): detecting "i104" never sends it to stock Infiltration, and never sends a stock world to it', async () => {
+    const DD = '0c4eec44-a1cc-44b9-84b3-9df3e283e54b';
+    const DOCTIDE = '1528da56-f52c-4e84-947c-a814255c7a23';
+    const servers = [srv(DD, 'ACE', 'dd.example.org'), srv(DOCTIDE, 'ACE', 'doc.example.org'), srv('newinf', 'ACE', 'new.example.org')];
+    // The real detector against scripted servers that all accept "i104", then the real directory merge.
+    const calls: string[] = [];
+    const d = new EraDetector({ probe: scriptedProbe({ 'dd.example.org': 'i104', 'doc.example.org': 'i104', 'new.example.org': 'i104' }, calls), resolve: async (h) => h, sleep: async () => {} });
+    const before = Object.fromEntries(buildDirectory(servers, new Map(), new Map(), { now: 0, detected: (id) => d.get(id) }).map((r) => [r.id, r]));
+    // Before any probe answers: the overlay alone.
+    expect(before[DD]).toMatchObject({ era: 'darkdestiny', compat: 'beta', compatNote: 'Dark Majesty era', compatReason: null });
+    await d.sweep(servers, () => true);
+    expect(d.get(DD)).toMatchObject({ kind: 'era', era: 'classicace-infiltration', version: 'i104' });
+    const rows = Object.fromEntries(buildDirectory(servers, new Map(), new Map(), { now: 0, detected: (id) => d.get(id) }).map((r) => [r.id, r]));
+    expect(rows[DD]).toMatchObject({ era: 'darkdestiny', compat: 'beta', compatNote: 'Dark Majesty era', compatReason: null });
+    expect(rows[DOCTIDE]).toMatchObject({ era: 'classicace-infiltration', compat: 'beta', compatNote: 'Dark Majesty era' });
+    expect(rows.newinf).toMatchObject({ era: 'classicace-infiltration', compat: 'beta' });
+    // Every row's era is one the client can load.
+    for (const r of Object.values(rows)) expect(ERA_PROFILES[r.era!]).toBeDefined();
+  });
+
+  it('Dark Destiny follows detection when its server stops answering Infiltration\'s login', () => {
+    const dd = SERVER_COMPAT.byId['0c4eec44-a1cc-44b9-84b3-9df3e283e54b'];
+    expect(dd).toEqual({ compat: 'beta', note: 'Dark Majesty era', era: 'darkdestiny', loginEra: 'classicace-infiltration' });
+    expect(withDetection(dd, undefined)).toBe(dd);
+    expect(withDetection(dd, era('classicace-infiltration', 'Dark Majesty era'))).toBe(dd);
+    // It moved to CustomDM's literal, or to end of retail: the detected era, nothing of the overlay's left.
+    expect(withDetection(dd, era('classicace-customdm', 'Dark Majesty era'))).toEqual({ compat: 'beta', note: 'Dark Majesty era', era: 'classicace-customdm' });
+    expect(withDetection(dd, era(null))).toEqual({ compat: 'ok' });
+    // It refuses every literal we know (a new one): not enterable, rather than a boot.
+    expect(withDetection(dd, { kind: 'unsupported', classicAce: true, at: 0 })).toEqual({ compat: 'incompatible', note: 'Unsupported client version' });
+    // A world with no overlay entry never gets the Dark Destiny era from any detection result.
+    for (const lit of ERA_LOGIN_LITERALS) {
+      expect(withDetection({ compat: 'ok' }, era(lit.era, lit.note ?? null)).era).not.toBe('darkdestiny');
+    }
   });
 
   it('buildDirectory serves the detected era to the launcher', () => {

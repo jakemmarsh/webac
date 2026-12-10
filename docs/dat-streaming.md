@@ -663,6 +663,7 @@ era's name:
 | `classicace-infiltration-1.9` | dat-sets/classicace-infiltration-1.9 (portal 10006 / cell 10001 / local 10002, highres = EoR) | 50,971 / 530 MB |
 | `classicace-customdm-1.60` | dat-sets/classicace-customdm-1.60 (portal 20044 / cell 20011 / local 20011, highres = EoR) | 51,459 / 531 MB |
 | `classic-dereth-1.1` | portal + cell from dat-sets/classic-dereth-1.1; local + highres = EoR | 50,960 / 538 MB |
+| `darkdestiny-1.3` | dat-sets/darkdestiny-1.3 (portal 10086 / cell 10009 / local 10002, highres = EoR's files); Dark Destiny's own release, republished per release (docs/dark-majesty-support.md). Streamed only: no raw whole DATs. `--world-db none` | see the publish run |
 
 `npx tsx tools/publish-dats-r2.ts --dat-dir <dir> --set <name> [--stage-only | --execute]`. Byte-identical files with
 end of retail dedupe in the bucket by hash, and each pointer carries its own `dats` headers (no EoL fallback).
@@ -769,6 +770,10 @@ UPLOAD_KEY=… npx tsx tools/upload-stream-set-r2.ts <worker url> dat-sets/strea
 
 A full republish of the 1999 set takes the same `--server-seed`; without it the new pointer lists no seeds.
 
+**The seed refreshes itself** (2026-12-09): `npx tsx tools/ac1999-seed-autosync.ts`, run daily by launchd on Jake's Mac, checks
+freshness, logs in once to capture the push when the seed is behind, and runs the refresh below with `--upload`
+(docs/ac1999-support.md, "The seed refreshes itself": keychain setup, exit codes, log). By hand:
+
 **Refreshing the seed is one command** (BUG.ac1999-seed-stale, 2026-12-08: the seed sat at 10007 while the AC1999 server
 project shipped migrations 0008-0012, so every fresh browser waited for the push again, 15-57 s, and nothing noticed):
 
@@ -790,7 +795,7 @@ already there byte-identical, from a run that stopped before the pointer, is ski
 is put (`application/octet-stream`, `public, max-age=31536000, immutable`), and is read back byte-identical through
 `https://dats.playwebac.com/<key>?cb=…` BEFORE the pointer `v1/sets/<set>.json` is put (`application/json`,
 `public, max-age=60`) and read back the same way. Reads use curl (python urllib gets 403 from Cloudflare). After a
-successful upload the script empties `tools/monitor/ac1999-seed-ack` (commit that) and prints the monitor's line, which
+successful upload the script empties `tools/monitor/ac1999-seed-ack` (commit that; not under `AC1999_SEED_KEEP_ACK=1`, which the autosync sets) and prints the monitor's line, which
 should now say the live seed matches upstream. `node tools/lib/r2-direct-upload.mjs <stage>` runs the upload alone.
 `--upload-worker <url>` takes the Worker route below instead, for a large set. The hourly monitor
 (`tools/monitor/check.sh`, `tools/lib/ac1999-seed-freshness.mjs`) raises "ac1999 server seed behind upstream" while the

@@ -13,7 +13,7 @@ import {
   parseTreeStatsStatus, parsePlayerCounts, buildDirectory, compareEntries, ServerDirectory, withDetection,
   POPULATION_MAX_AGE_MS, TREESTATS_STATUS_URL, TREESTATS_COUNTS_URL, type DirectoryEntry,
 } from '../services/ws-tcp-bridge/src/serverDirectory';
-import { compatFor, CUSTOM_DATS, SERVER_COMPAT, VPN_BLOCK } from '../services/ws-tcp-bridge/src/serverCompat';
+import { compatFor, DARK_DESTINY as DARK_DESTINY_COMPAT, SERVER_COMPAT, VPN_BLOCK } from '../services/ws-tcp-bridge/src/serverCompat';
 import { worldEnterBlock, worldFromEntry } from '../packages/renderer/src/launcher/worldDirectory';
 import { BridgeMetrics, makeHttpHandler, type BridgeSnapshot } from '../services/ws-tcp-bridge/src/metrics';
 
@@ -184,43 +184,51 @@ describe('worlds whose VPN check refuses the bridge (survey 2026-10-12, docs/ope
   });
 });
 
-describe('COMPAT.dark-destiny-custom-dats: a world on its own custom DAT files is refused at ENTER', () => {
+describe('COMPAT.dark-destiny-hosted-dats: Dark Destiny is entered on its own hosted DAT set', () => {
   const DARK_DESTINY = '0c4eec44-a1cc-44b9-84b3-9df3e283e54b';
-  const REASON = "It uses its own custom game files, which webAC doesn't have.";
   // A working ClassicACE Infiltration world (Doctide's id; detected classicace-infiltration).
   const DOCTIDE = '1528da56-f52c-4e84-947c-a814255c7a23';
   const infiltration = { kind: 'era' as const, era: 'classicace-infiltration', version: 'i104', note: 'Dark Majesty era', at: 0 };
 
-  it('Dark Destiny alone carries CUSTOM_DATS, with its own reason (not the VPN one)', () => {
+  it('Dark Destiny alone carries the darkdestiny era (any id casing); other ClassicACE worlds keep detection', () => {
     for (const id of [DARK_DESTINY, DARK_DESTINY.toUpperCase()]) {
-      expect(compatFor(id, 'ACE')).toEqual({ compat: 'incompatible', note: 'Custom game files', reason: REASON });
+      expect(compatFor(id, 'ACE')).toBe(DARK_DESTINY_COMPAT);
     }
-    const custom = Object.entries(SERVER_COMPAT.byId).filter(([, c]) => c === CUSTOM_DATS).map(([id]) => id);
-    expect(custom).toEqual([DARK_DESTINY]);
-    expect(CUSTOM_DATS.reason).not.toEqual(VPN_BLOCK.reason);
-    // Other ClassicACE worlds keep their own entries / detection.
+    expect(DARK_DESTINY_COMPAT).toMatchObject({ compat: 'beta', era: 'darkdestiny' });
+    const own = Object.entries(SERVER_COMPAT.byId).filter(([, c]) => c.era === 'darkdestiny').map(([id]) => id);
+    expect(own).toEqual([DARK_DESTINY]);
     expect(compatFor(DOCTIDE, 'ACE')).toEqual({ compat: 'ok' });
   });
 
-  it('bridge row to launcher: ENTER on Dark Destiny explains, an Infiltration world that works is still enterable', () => {
+  it('bridge row to launcher: ENTER on Dark Destiny is allowed on its era, and Doctide stays on stock Infiltration', () => {
     const servers: ServerEntry[] = [
       ...fixtureServers(),
       { id: DARK_DESTINY, name: 'Dark Destiny', emu: 'ACE', host: 'dd.example.org', port: 9000, source: 'list' },
       { id: DOCTIDE, name: 'Doctide', emu: 'ACE', host: 'doctide.example.org', port: 9000, source: 'list' },
     ];
-    // Both detected as Infiltration: the block stands over detection, Doctide stays open.
+    // Both answer Infiltration's "i104": only Dark Destiny loads the Dark Destiny set.
     const rows = buildDirectory(servers, new Map(), new Map(), { now: NOW, detected: () => infiltration });
     const byName = Object.fromEntries(rows.map(e => [e.name, e]));
-    expect(byName['Dark Destiny']).toMatchObject({
-      compat: 'incompatible', compatNote: 'Custom game files', compatReason: REASON, era: 'classicace-infiltration',
-    });
+    expect(byName['Dark Destiny']).toMatchObject({ compat: 'beta', compatNote: 'Dark Majesty era', compatReason: null, era: 'darkdestiny' });
     expect(byName.Doctide).toMatchObject({ compat: 'beta', compatReason: null, era: 'classicace-infiltration' });
+    // The row carries nothing the launcher's reader doesn't know (loginEra stays on the bridge).
+    expect(Object.keys(byName['Dark Destiny']).sort()).toEqual(Object.keys(byName.Doctide).sort());
     // Through the client's JSON reader and ENTER gate, as the launcher runs them.
     const dd = worldFromEntry(JSON.parse(JSON.stringify(byName['Dark Destiny'])));
-    expect(worldEnterBlock(dd)).toBe(
-      "Dark Destiny can't be played from webAC yet: it uses its own custom game files, which webAC doesn't have. Pick another world for now.");
+    expect(dd?.era).toBe('darkdestiny');
+    expect(worldEnterBlock(dd)).toBeNull();
     const doc = worldFromEntry(JSON.parse(JSON.stringify(byName.Doctide)));
+    expect(doc?.era).toBe('classicace-infiltration');
     expect(worldEnterBlock(doc)).toBeNull();
+  });
+
+  it('a world refused with its own reason still explains at ENTER (the mechanism a new custom-DAT world would use)', () => {
+    const blocked = { compat: 'incompatible' as const, note: 'Custom game files', reason: "It uses its own custom game files, which webAC doesn't have." };
+    const rows = buildDirectory([{ id: 'x', name: 'Elsewhere', emu: 'ACE', host: 'x.example.org', port: 9000, source: 'list' }], new Map(), new Map(),
+      { now: NOW, compat: { byId: { x: blocked }, byEmu: {} }, detected: () => infiltration });
+    expect(rows[0]).toMatchObject({ compat: 'incompatible', compatNote: 'Custom game files', compatReason: blocked.reason, era: 'classicace-infiltration' });
+    expect(worldEnterBlock(worldFromEntry(JSON.parse(JSON.stringify(rows[0]))))).toBe(
+      "Elsewhere can't be played from webAC yet: it uses its own custom game files, which webAC doesn't have. Pick another world for now.");
   });
 });
 

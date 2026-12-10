@@ -60,6 +60,16 @@ export const AGENT_ERAS: Record<string, AgentEra> = {
     access: { container: 'classicace-infiltration-db', client: CLASSICACE_ROOT, table: 'ace_auth_infiltration.account', column: 'accessLevel', nameColumn: 'accountName', player: 0 },
     notes: 'ClassicACE crashes if the first action after entering is a ranged attack/use before any movement: move first.',
   },
+  darkdestiny: {
+    // The same local ClassicACE Infiltration instance, started on the Dark Destiny data files:
+    // CLASSICACE_RULESET=Infiltration CLASSICACE_DAT_DIR=dat-sets/darkdestiny-1.3 (stock ClassicACE only
+    // warns about unexpected iterations at startup, DatManager.cs; its DDD check then wants that set's
+    // iterations, as the live server does). The world DB is stock Infiltration's: no Dark Destiny content.
+    id: 'darkdestiny', label: 'Dark Destiny data on local ClassicACE Infiltration', ports: [9220, 9221], bridgeEra: 'darkdestiny',
+    access: { container: 'classicace-infiltration-db', client: CLASSICACE_ROOT, table: 'ace_auth_infiltration.account', column: 'accessLevel', nameColumn: 'accountName', player: 0 },
+    accountTag: 'dd',
+    notes: 'ClassicACE crashes if the first action after entering is a ranged attack/use before any movement: move first.',
+  },
   'classic-dereth': {
     id: 'classic-dereth', label: 'Dark Majesty era: GDL Classic Dereth', ports: [9210, 9211], bridgeEra: 'classic-dereth',
     access: null,

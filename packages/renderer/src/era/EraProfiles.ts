@@ -175,6 +175,39 @@ export const ERA_PROFILES: Readonly<Record<string, EraProfile>> = Object.freeze(
     heritages: DARK_MAJESTY_HERITAGES,
   },
   /**
+   * Dark Destiny (ClassicACE on the Infiltration ruleset with its own DAT
+   * release; docs/dark-majesty-support.md, "Custom-DAT worlds"): Infiltration's
+   * login and wire ("i104", account-password, UTF-8 strings) on the operators'
+   * set. Release 1.3: portal 10086, cell 10009, language 10002 (Infiltration
+   * 1.9's contents, file for file); highres holds end of retail's files. Its server
+   * boots a client whose iterations are below its own OR above them
+   * (ClassicACE DDDHandler.cs DDD_InterrogationResponse, dat_older_warning_msg
+   * / dat_newer_warning_msg), so these three numbers are the hosted release's
+   * and change with it. The login literal is Infiltration's, so live detection
+   * (bridge eraDetect.ts) can only name 'classicace-infiltration': this era is
+   * the bridge overlay's, per world (serverCompat.ts DARK_DESTINY).
+   *
+   * Heritages: the page lists Aluvian, Gharu'ndim and Sho as on Infiltration
+   * (the language DAT is Infiltration's, which blanks the other ten labels).
+   * The set's CharGen adds heritage 14 "Golem", but with no sex, no template
+   * and no start area, and the heritage page layout (0x21000046) has no row
+   * for it: their client cannot create one, and neither can ours. Its name
+   * still reads from CharGen wherever a heritage id is shown.
+   */
+  darkdestiny: {
+    id: 'darkdestiny',
+    name: 'Dark Destiny',
+    login: { clientVersion: 'i104', authStyle: 'account-password' },
+    stringWire: 'ace',
+    own: {
+      portal: { iterations: 10086, entry: null },
+      cell: { iterations: 10009, entry: null },
+      local: { iterations: 10002, entry: null },
+    },
+    source: "the Dark Destiny data files its operators publish (the server's Discord)",
+    heritages: DARK_MAJESTY_HERITAGES,
+  },
+  /**
    * Classic Dereth 1.1 (GDL-Classic on its README's set; 1.0 servers such as Seedsow and
    * Snowreap use the profile below): replaces only the
    * portal and cell. The portal keeps the end-of-retail iteration 2072 —

@@ -5,9 +5,12 @@ export const PATCH_ITERATION_BASE: number;
 export const AC1999_SEED_SERVER_ID: string;
 export const AC1999_POINTER_URL: string;
 export const AC1999_REFRESH_COMMAND: string;
+export const AC1999_AUTOSYNC_COMMAND: string;
+export const AC1999_AUTOSYNC_LOG: string;
+export const AC1999_AUTOSYNC_HINT: string;
 export interface UpstreamLevel { migration: number; name: string; iteration: number }
 export interface SeedEntry { key?: string; iterations?: { portal?: number; cell?: number } }
-export type Freshness = { state: 'current' | 'stale' | 'missing' | 'ahead'; line: string };
+export type Freshness = { state: 'current' | 'stale' | 'missing' | 'ahead'; line: string; live: { portal: number; cell: number } | null };
 export type FetchLike = (url: string) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
 export function upstreamLevelFromMigrations(names: readonly string[]): UpstreamLevel | null;
 export function seedFreshness(pointer: { serverSeeds?: Record<string, SeedEntry> }, upstream: UpstreamLevel, serverId?: string): Freshness;

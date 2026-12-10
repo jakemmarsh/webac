@@ -138,7 +138,8 @@ results="$(printf '%s\n' "$rows" | awk -v v="$verify" 'NF { print $0 "\t" v }' \
 printf '%s\n' "$results"
 
 # The era aliases Jake's checkout has (dat/sets/<era> -> ../../dat-sets/<set>), for the tests that read them.
-for alias in ac1999-retail:ac1999-retail classic-dereth:classic-dereth-1.1 classicace-customdm:classicace-customdm-1.60 classicace-infiltration:classicace-infiltration-1.9; do
+# (Dark Destiny has no raw set to download: it is hosted as a streamed set only. Its alias is made when the files are there.)
+for alias in ac1999-retail:ac1999-retail classic-dereth:classic-dereth-1.1 classicace-customdm:classicace-customdm-1.60 classicace-infiltration:classicace-infiltration-1.9 darkdestiny:darkdestiny-1.3; do
   name="${alias%%:*}" set="${alias#*:}"
   [ -d "$REPO/dat-sets/$set" ] || continue
   [ -e "$REPO/dat/sets/$name" ] || [ -L "$REPO/dat/sets/$name" ] && continue

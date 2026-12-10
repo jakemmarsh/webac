@@ -19,8 +19,10 @@
  * yet (Jake, 2026-10-06: a returning Doctide visitor sat through a 1.1 GB
  * download before the world list showed).
  *
- * A classic DAT is hosted, like end of retail's: the runtime config's
- * `eraAssetBases[era]` (production: dats.playwebac.com/v1/raw/<set>), else
+ * A classic DAT is hosted, like end of retail's: as the era's streamed set
+ * (`eraDatSets[era]`, production's path; then no whole file is needed or
+ * probed: planEraDats), else whole at the runtime config's
+ * `eraAssetBases[era]` (dats.playwebac.com/v1/raw/<set>) or
  * `<assetBase>/sets/<era>/` (local dev serves dat/sets/ → dat-sets/). Files
  * the era does not replace load from the end-of-retail URLs, unchanged.
  * Players never supply files (Jake, 2026-10-06: no data-file prompt).
@@ -269,15 +271,21 @@ export async function planEraDats(
     sources[role] = { kind: 'url', url: assetUrl(cfg, `/${datFileName(null, role)}`) };
   }
   const missing: DatRole[] = [];
-  // A world served by the era's own streamed set (eraStreamPlan) needs no hosted whole file.
-  const streamedWorld = era.own.worldPortal && eraStreamPlan(era, cfg).world;
+  // A role the era's own streamed set serves (eraStreamPlan) needs no hosted whole file, so it is
+  // not probed: main() reads a streamed role from the set and never opens this URL. An era with its
+  // own world portal (AC1999) streams its world portal and cell from its set (its interface is end
+  // of retail's); any other era's set serves every role it owns. Dark Destiny is hosted as a
+  // streamed set alone (docs/dark-majesty-support.md); with no set configured, or under ?rawDats,
+  // every role is probed and loads whole as before.
+  const ownSet = !!eraStreamPlan(era, cfg).world;
+  const streamedRole = (role: DatRole): boolean => ownSet && (!era.own.worldPortal || role === 'worldPortal' || role === 'cell');
   // BOOT.side-tables-off-critical-path sweep — the roles probe in parallel
   // (each role still tries its own URLs in preference order): these HEADs
   // block the `era` boot stage, and one after another a cold edge paid
   // each round trip in turn.
   const roles = ownRoles(era);
   const found = await Promise.all(roles.map(async (role): Promise<string | null> => {
-    if (streamedWorld && (role === 'worldPortal' || role === 'cell')) return hostedDatUrls(cfg, eraDatsKey(era), role)[0];
+    if (streamedRole(role)) return hostedDatUrls(cfg, eraDatsKey(era), role)[0];
     for (const url of hostedDatUrls(cfg, eraDatsKey(era), role)) {
       if (await probes.headOk(url, role).catch(() => false)) return url;
     }

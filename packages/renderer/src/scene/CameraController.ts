@@ -71,8 +71,22 @@ function removeFrom(list: string[], entry: string): void {
 export const MOVEMENT_EVENT_SOURCES = [
   'key_down', 'key_up', 'autorun', 'stop_moving', 'mouse_left', 'mouse_turn', 'mouse_look', 'agent_key_down', 'agent_key_up',
   'mouse_stop_moving', 'ui_stop_moving', 'agent_stop_moving', 'synthetic_stop_moving', 'synthetic_key_down', 'synthetic_key_up',
-  'synthetic_autorun', 'mouse_button_down', 'mouse_button_up',
+  'synthetic_autorun', 'mouse_button_down', 'mouse_button_up', 'mouse_look_key', 'mouse_look_unlock', 'mouse_look_blur',
 ] as const;
+/**
+ * OBS.mouse-look-toggle-source (2026-12-09 20:12Z, EoR, build 76a6c945d3e1: a `repeat` limiter whose last five sources
+ * were `mouse_look`, agent=false, 144 fps): what turned mouse-look on or off. Under Use Mouse Turning every toggle sends
+ * one movement event, as retail's CameraSet::ToggleMouseLook @ 00457490 does, so five in 250 ms means five toggles; only
+ * presses and releases of the control should make them, and two of ours come from the browser instead. `mouse_look`
+ * stays a mouse button (the bound control, or the right button under Use Mouse Turning); `mouse_look_key` a key (Toggle
+ * Mouselook / the alternate camera mode, press or release); `mouse_look_unlock` the browser dropping pointer lock
+ * (pointerlockchange: Esc, or an exit we asked for landing after the next press); `mouse_look_blur` the window losing
+ * focus.
+ */
+export type MouseLookBy = 'button' | 'key' | 'unlock' | 'blur';
+const MOUSE_LOOK_SOURCE: Readonly<Record<MouseLookBy, MovementEventSource>> = {
+  button: 'mouse_look', key: 'mouse_look_key', unlock: 'mouse_look_unlock', blur: 'mouse_look_blur',
+};
 /** Who pressed a simulated key: the player's own input (the debug simulateKey, tests) or the agent API. */
 export type SimulatedKeyBy = 'player' | 'agent';
 /**
@@ -1035,7 +1049,7 @@ export class CameraController {
       document.addEventListener('pointerlockchange', () => {
         if (!document.pointerLockElement && this.mouseLookActive) {
           this.mouseLookButton = null;
-          this.setMouseLook(false);
+          this.setMouseLook(false, 'unlock');
         }
       });
     }
@@ -1140,7 +1154,7 @@ export class CameraController {
    * extents reset when it turns on. Retail hides the cursor and restores it
    * where it was (CInputManager_WIN32 mlb_Remember); pointer lock is that.
    */
-  setMouseLook(active: boolean): void {
+  setMouseLook(active: boolean, by: MouseLookBy = 'button'): void {
     if (this.mouseLookActive === active) return;
     this.mouseLookActive = active;
     // With Use Mouse Turning, ToggleMouseLook also moves the player
@@ -1150,7 +1164,7 @@ export class CameraController {
     // either way (@ 00457490), the mouse turn's stop included.
     const turning = CameraController.useMouseTurning;
     if (!active) { if (turning) this.mouseTurn = null; else this.setMouseTurn(null); }
-    if (turning) this.raiseMovementEvent('mouse_look');
+    if (turning) this.raiseMovementEvent(MOUSE_LOOK_SOURCE[by]);
     if (active) {
       this.mouseLookExtentX = 0;
       this.mouseLookExtentY = 0;

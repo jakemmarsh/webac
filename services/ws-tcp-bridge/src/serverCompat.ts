@@ -7,7 +7,8 @@
  * (serverDirectory.withDetection). An era here is the fallback until
  * detection answers (a known ClassicACE world that was offline), and the
  * only source for servers that can't be detected (GDL-Classic has no
- * version check). The client loads that era's DATs and login for them
+ * version check) or whose era is a detected era's login on the world's own
+ * DAT files (Dark Destiny: `loginEra`, which detection confirms). The client loads that era's DATs and login for them
  * (docs/dark-majesty-support.md); GDL/GDLE servers speak
  * the same EoL protocol but have not been played end to end yet
  * (RELEASE.gdle-e2e-session), so they carry a beta label.
@@ -28,6 +29,15 @@ export interface CompatEntry {
    * absent = end of retail. The client loads that era's DATs and login.
    */
   era?: string;
+  /**
+   * The era live detection finds for this world when `era` is that era's
+   * login on the world's own DAT set (Dark Destiny: Infiltration's "i104" on
+   * its operators' files). The login probe (eraDetect.ts) names a version
+   * literal, so it can only ever answer `loginEra`; that answer confirms
+   * `era` instead of replacing it (serverDirectory.withDetection). Any other
+   * answer (the world moved to another ruleset) replaces it as usual.
+   */
+  loginEra?: string;
   /** Short reason shown as a chip in the launcher's world details. */
   note?: string;
   /**
@@ -208,23 +218,22 @@ export const VPN_BLOCK: CompatEntry = {
 };
 
 /**
- * A world that runs its own custom DAT files (newer iterations than the set
- * webAC serves for its era). ClassicACE's DDD handshake boots a client whose
- * DATs are behind the server's when DAT patching is off (DDDHandler.cs
- * DDD_InterrogationResponse: clientIsMissingIterations, boot " because " +
- * dat_older_warning_msg, which the Infiltration and CustomDM rulesets set to
- * "The location you are attempting to enter is not present in your data
- * files"), right after the character list, every login. We can't serve
- * files we don't have, so ENTER is refused with this reason instead. Remove
- * the entry if the operator publishes the files and webAC hosts them as an
- * era DAT set. tools/probe-world-access.ts re-checks a world.
+ * Dark Destiny (ClassicACE, Infiltration ruleset: "Hybrid classic/custom
+ * experience. Diverts from Infiltration"): its operators publish their own
+ * DAT releases, and its DDD handshake boots a client whose iterations differ
+ * from the server's (ClassicACE DDDHandler.cs DDD_InterrogationResponse:
+ * " because The location you are attempting to enter is not present in your
+ * data files" for a client behind; prod 2026-11-03, telemetry token
+ * boot_dat_location_missing). webAC hosts the release as the 'darkdestiny'
+ * era's set (renderer era/EraProfiles.ts; Jake's OK, 2026-12-09), so the
+ * world is entered on that era. It answers Infiltration's "i104", which
+ * detection reads as 'classicace-infiltration' (`loginEra`): that confirms
+ * this entry, never replaces it. When the operators ship a newer release the
+ * boot returns until the new set is hosted: tools/monitor/check.sh names it
+ * (docs/dark-majesty-support.md, "Publishing a new Dark Destiny release").
  */
-export const CUSTOM_DATS: CompatEntry = {
-  compat: 'incompatible',
-  note: 'Custom game files',
-  // Fits the launcher's 2-line details note; worldEnterBlock lower-cases the first letter.
-  reason: "It uses its own custom game files, which webAC doesn't have.",
-};
+export const DARK_DESTINY_ERA = 'darkdestiny';
+export const DARK_DESTINY: CompatEntry = { compat: 'beta', note: CLASSIC_ERA_NOTE, era: DARK_DESTINY_ERA, loginEra: 'classicace-infiltration' };
 
 export const SERVER_COMPAT: CompatOverlay = {
   byId: {
@@ -256,14 +265,8 @@ export const SERVER_COMPAT: CompatOverlay = {
     // reason boot_vpn_blocked and a per-IP limit boot_address_limit, so the
     // next refusal says which (COMPAT.jawntide-vpn-block).
     '19c05a84-551c-428e-859e-9ea2fd06592e': VPN_BLOCK, // JawnTide
-    // ClassicACE Infiltration-era ("Hybrid classic/custom experience. Diverts from
-    // Infiltration"). Prod 2026-11-03: a player booted 0.5 s after char_list with
-    // " because The location you are attempting to enter is not present in your
-    // data files" (ClassicACE's dat_older_warning_msg: our DATs are behind its
-    // custom set; telemetry boot_other then, boot_dat_location_missing now), and
-    // tools/probe-world-access.ts reproduced it with a fresh account through
-    // playwebac.com (COMPAT.dark-destiny-custom-dats).
-    '0c4eec44-a1cc-44b9-84b3-9df3e283e54b': CUSTOM_DATS, // Dark Destiny
+    // Its own DAT releases, hosted as the 'darkdestiny' era (DARK_DESTINY).
+    '0c4eec44-a1cc-44b9-84b3-9df3e283e54b': DARK_DESTINY, // Dark Destiny
     // Two accounts / two sessions per IP (AC1999_PUBLIC_COMPAT). serverList.AC1999_PUBLIC_SERVER.id.
     ac1999: AC1999_PUBLIC_COMPAT,
     // One character in the world per address (DREAMWEAVE_COMPAT).

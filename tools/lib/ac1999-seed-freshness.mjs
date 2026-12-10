@@ -17,6 +17,11 @@ export const PATCH_ITERATION_BASE = 10000;
 export const AC1999_SEED_SERVER_ID = 'ac1999';
 export const AC1999_POINTER_URL = 'https://dats.playwebac.com/v1/sets/ac1999-retail-world-p102-c67.json';
 export const AC1999_REFRESH_COMMAND = 'bash tools/ac1999-seed-refresh.sh --capture <ac1999-push-capture.json> --upload';
+/** The daily job on Jake's Mac that refreshes a seed that is behind (tools/ac1999-seed-autosync.ts, docs/ac1999-support.md). */
+export const AC1999_AUTOSYNC_COMMAND = 'npx tsx tools/ac1999-seed-autosync.ts';
+export const AC1999_AUTOSYNC_LOG = '~/Library/Logs/webac/ac1999-seed-autosync.log';
+/** What a finding says to do: nothing for a day (the autosync refreshes it), then where to look. */
+export const AC1999_AUTOSYNC_HINT = `The daily autosync on Jake's Mac refreshes it (no action for a day; it also waits while the public server has not deployed the migration). Still behind after a day: read ${AC1999_AUTOSYNC_LOG} on the Mac (its last line names the fix), or run it by hand there: ${AC1999_AUTOSYNC_COMMAND}`;
 
 /** The newest migration among file names like "0012-bandit-castle.py", or null when there is none. */
 export function upstreamLevelFromMigrations(names) {
@@ -35,17 +40,17 @@ export function seedFreshness(pointer, upstream, serverId = AC1999_SEED_SERVER_I
   const e = pointer.serverSeeds?.[serverId];
   const p = e?.iterations?.portal, c = e?.iterations?.cell;
   if (!e || typeof p !== 'number' || typeof c !== 'number') {
-    return { state: 'missing', line: `FINDING ac1999 seed missing: the live pointer lists no "${serverId}" seed; upstream ships ${upstream.iteration} (${upstream.name}). Refresh: ${AC1999_REFRESH_COMMAND}` };
+    return { state: 'missing', line: `FINDING ac1999 seed missing: the live pointer lists no "${serverId}" seed; upstream ships ${upstream.iteration} (${upstream.name}). ${AC1999_AUTOSYNC_HINT}`, live: null };
   }
   const live = Math.max(p, c);
   if (live < upstream.iteration) {
     const behind = upstream.migration - (live - PATCH_ITERATION_BASE);
-    return { state: 'stale', line: `FINDING ac1999 seed stale: live seed ${p} / ${c}, upstream ships ${upstream.iteration} (${upstream.name}; ${behind} migration(s) behind): fresh browsers wait for the server's push again. Refresh: ${AC1999_REFRESH_COMMAND}` };
+    return { state: 'stale', line: `FINDING ac1999 seed stale: live seed ${p} / ${c}, upstream ships ${upstream.iteration} (${upstream.name}; ${behind} migration(s) behind): fresh browsers wait for the server's push again. ${AC1999_AUTOSYNC_HINT}`, live: { portal: p, cell: c } };
   }
   if (live > upstream.iteration) {
-    return { state: 'ahead', line: `ac1999 seed: live ${p} / ${c} is past upstream's newest migration (${upstream.name}): a migration was withdrawn? (not a finding)` };
+    return { state: 'ahead', line: `ac1999 seed: live ${p} / ${c} is past upstream's newest migration (${upstream.name}): a migration was withdrawn? (not a finding)`, live: { portal: p, cell: c } };
   }
-  return { state: 'current', line: `ac1999 seed: live ${p} / ${c} matches upstream ${upstream.name}` };
+  return { state: 'current', line: `ac1999 seed: live ${p} / ${c} matches upstream ${upstream.name}`, live: { portal: p, cell: c } };
 }
 
 /** Upstream's migration file names (GitLab API, public project). */

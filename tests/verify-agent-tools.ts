@@ -128,6 +128,10 @@ describe('agent eras', async () => {
   });
   it('era sessions keep the base profile\'s character name and a short era account', () => {
     expect(eraAccount('agentclaude', AGENT_ERAS['classicace-infiltration'])).toBe('agentclaudein');
+    // Dark Destiny data on the same local Infiltration server: its own accounts, the same demotion.
+    expect(eraAccount('agentclaude', AGENT_ERAS.darkdestiny)).toBe('agentclaudedd');
+    expect(AGENT_ERAS.darkdestiny).toMatchObject({ id: 'darkdestiny', bridgeEra: 'darkdestiny', ports: AGENT_ERAS['classicace-infiltration'].ports });
+    expect(AGENT_ERAS.darkdestiny.access).toEqual(AGENT_ERAS['classicace-infiltration'].access);
     expect(defaultCharacterName('claude')).toBe('Claude');
   });
 

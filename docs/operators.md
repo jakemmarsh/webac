@@ -240,15 +240,16 @@ that era's data and are labelled "Dark Majesty era"
 ## If your world runs its own data files
 
 webAC serves one DAT set per era (end of retail, the classic Dark Majesty
-sets, 1999). A world on its own custom DAT files with newer iterations boots
-every webAC player right after the character list (ClassicACE: "The location
-you are attempting to enter is not present in your data files"). Such a world
-is listed with a "Custom game files" chip and ENTER is refused with "It uses
-its own custom game files, which webAC doesn't have." (`CUSTOM_DATS` in
-services/ws-tcp-bridge/src/serverCompat.ts; Dark Destiny as of 2026-11-03).
+sets, 1999). A world on its own custom DAT files boots every webAC player
+right after the character list (ClassicACE: "The location you are attempting
+to enter is not present in your data files") unless webAC hosts that world's
+files as its own set. Dark Destiny's are hosted that way (since 2026-12-09):
+players enter it like any other world, and when its operators publish a new
+release we re-publish the set (players are booted in between).
 If you'd like webAC players on your world, open an issue: with a download of
 your data files and permission to host them, we can look at adding them as a data
-set for your world. Note that DAT patching (`EnableDATPatching`) only carries files whose per-file
+set for your world. A stable download address, or a note when a release ships,
+keeps the gap short. Note that DAT patching (`EnableDATPatching`) only carries files whose per-file
 iteration is newer than the client's: a tool that leaves changed files at iteration 0 makes patching send
 nothing, so the full set is what we would host.
 

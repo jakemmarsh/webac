@@ -478,11 +478,16 @@ function buildAreas(dbs: Record<DatName, DatDatabase>, inPacks: ReadonlySet<numb
   world?.close();
   process.stderr.write('\n');
   // Only files the set publishes as leaves (a file that did not translate, e.g. in the 1999 world, is not one).
-  const leafPack = (ids: number[]) => putObject(buildPack(ids.filter((id) => !leaves || leaves.has(id)).map((id) => ({ id, data: read('portal', id) }))));
+  // A custom set can name a file its portal does not hold (Dark Destiny 1.3: a cell's 0x0100281E); retail draws
+  // nothing for it, the client's walk finds no such leaf, so no pack carries it.
+  const absent = new Set<number>();
+  const held = (id: number) => dbs.portal.hasFile(id) || (absent.add(id), false);
+  const leafPack = (ids: number[]) => putObject(buildPack(ids.filter((id) => (!leaves || leaves.has(id)) && held(id)).map((id) => ({ id, data: read('portal', id) }))));
   const ref = (p: Planned) => ({ hash: hex(p.hash), size: p.size, gzSize: p.gzSize });
   const common = plan.common.length ? leafPack(plan.common) : null;
   const tiles = [...plan.tiles].map(([tile, ids]) => ({ tile, p: leafPack(ids) }));
   const index = putObject(buildAreaIndex(areaTile, common ? { ...ref(common), files: plan.common.length } : null, tiles.map(({ tile, p }) => ({ tile, ref: ref(p) }))));
+  if (absent.size) console.warn(`[publish] area packs: ${absent.size} referenced file(s) the portal does not hold, left out: ${[...absent].slice(0, 20).map((id) => '0x' + (id >>> 0).toString(16)).join(' ')}${absent.size > 20 ? ' …' : ''}`);
   const tsz = tiles.map((t) => t.p.gzSize).sort((a, b) => a - b);
   const report = `  area packs: ${tiles.length} tiles of ${areaTile}x${areaTile} (${mb(tiles.reduce((s, t) => s + t.p.gzSize, 0))} gz; median ${(tsz[tsz.length >> 1] / 1024).toFixed(0)} KB, max ${mb(tsz[tsz.length - 1])}), `
     + `${world ? '' : '(no world DB) '}common ${plan.common.length} leaves (with ${effects.leaves.length} effect leaves) ${mb(common?.gzSize ?? 0)} gz (> ${areaCommon} landblocks), index ${(index.gzSize / 1024).toFixed(0)} KB gz ${index.key}; planned in ${((Date.now() - ta) / 1000).toFixed(0)} s`;

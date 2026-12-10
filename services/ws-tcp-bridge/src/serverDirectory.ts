@@ -124,8 +124,12 @@ export function withDetection(c: CompatEntry, d: Detection | undefined): CompatE
     const detected = withDetection({ ...c, compat: 'ok', note: undefined, reason: undefined }, d);
     return { ...detected, compat: 'incompatible', note: c.note, reason: c.reason };
   }
-  // Drop what the overlay said about the era (its era, beta label and data note).
-  const { era: overlayEra, note, compat, ...rest } = c;
+  // A world on its own DAT set under another era's login (CompatEntry.loginEra): the probe can
+  // only name that login's era, so finding it confirms the overlay's era. Replacing it would load
+  // the stock set, and the server boots every client whose DATs are not its own.
+  if (d.kind === 'era' && c.era !== undefined && c.loginEra !== undefined && d.era === c.loginEra) return c;
+  // Drop what the overlay said about the era (its era, its login's era, beta label and data note).
+  const { era: overlayEra, loginEra: _loginEra, note, compat, ...rest } = c;
   const base: CompatEntry = overlayEra === undefined ? c : { ...rest, compat: 'ok' };
   if (d.kind === 'unsupported') return { ...base, compat: 'incompatible', note: 'Unsupported client version' };
   if (d.era === null) return base;

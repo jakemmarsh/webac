@@ -139,13 +139,13 @@ describe('ac1999 seed freshness (monitor)', () => {
     expect(upstreamLevelFromMigrations(['README.md'])).toBeNull();
   });
 
-  it('a live seed behind upstream is a FINDING naming the refresh command', () => {
+  it('a live seed behind upstream is a FINDING naming the autosync that refreshes it', () => {
     const up = upstreamLevelFromMigrations(MIGS)!;
     const f = seedFreshness(pointer(10007, 10007), up);
     expect(f.state).toBe('stale');
     expect(f.line).toMatch(/^FINDING ac1999 seed stale: live seed 10007 \/ 10007, upstream ships 10012/);
     expect(f.line).toContain('5 migration(s) behind');
-    expect(f.line).toContain('tools/ac1999-seed-refresh.sh');
+    expect(f.line).toContain('tools/ac1999-seed-autosync.ts');
   });
 
   it('current, ahead and missing', () => {
@@ -281,7 +281,7 @@ describe('direct R2 upload (r2-direct-upload.mjs)', () => {
     } finally { rmSync(resolve(dir, '..'), { recursive: true, force: true }); }
   });
 
-  it('the monitor finding names the direct upload', () => {
+  it('the manual refresh command is the direct upload', () => {
     expect(AC1999_REFRESH_COMMAND).toBe('bash tools/ac1999-seed-refresh.sh --capture <ac1999-push-capture.json> --upload');
   });
 });

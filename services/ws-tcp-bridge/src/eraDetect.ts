@@ -14,6 +14,12 @@
  * Servers.xml carries no era field, and GDL/GDLE servers have no version
  * check, so those (Seedsow, Snowreap) stay in the serverCompat overlay.
  * 1999 worlds (an AC1999 era in the overlay) are never probed.
+ *
+ * A literal names a login, not a DAT set. A world that speaks one era's login
+ * on its own DAT release (Dark Destiny: "i104" on its operators' files) has no
+ * literal here; the overlay names its era and the era this probe finds for it
+ * (CompatEntry.loginEra), and serverDirectory.withDetection keeps the
+ * overlay's era when the probe answers that one.
  */
 import type { Logger } from './log.js';
 import type { ProbeLogin } from './loginProbe.js';
@@ -29,7 +35,8 @@ export interface EraLiteral {
 }
 
 /**
- * Every account-password era profile's login literal, end of retail first.
+ * Every account-password era profile's login literal, end of retail first,
+ * one era per literal (never an overlay-named era such as 'darkdestiny').
  * tests/verify-bridge-login-probe.ts holds this equal to ERA_PROFILES.
  */
 export const ERA_LOGIN_LITERALS: readonly EraLiteral[] = Object.freeze([

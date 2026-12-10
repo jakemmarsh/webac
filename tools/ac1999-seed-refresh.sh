@@ -32,6 +32,9 @@
 #                npx wrangler@3 deploy --var ALLOWED_SETS:ac1999-
 #                security find-generic-password -s webac-upload-key -a webac -w | npx wrangler@3 secret put UPLOAD_KEY
 #   after    a successful upload empties tools/monitor/ac1999-seed-ack (commit that) and prints the monitor's line.
+#            AC1999_SEED_KEEP_ACK=1 (the unattended autosync, tools/ac1999-seed-autosync.ts) leaves the file alone:
+#            the monitor reads it only while the seed is behind at exactly that level, so a level that is live
+#            needs no clearing, and an unattended run never dirties the checkout it runs from.
 #
 # Options: --pristine <dir> (default dat-sets/ac1999-retail here, else the main checkout's), --manifests <dir>
 # (verify against the server's manifests too), --upstream <git dir> (default reference/ac1999), --allow-behind.
@@ -54,7 +57,7 @@ while [ $# -gt 0 ]; do
     --upload-worker) upload=worker; worker="${2:-}"; [ "$worker" = - ] && worker="${UPLOAD_WORKER_URL:-}"; shift $(( $# > 1 ? 2 : 1 ))
       [ -n "$worker" ] || { echo "--upload-worker needs a URL (or - with \$UPLOAD_WORKER_URL set)" >&2; exit 2; } ;;
     --allow-behind) allow_behind=1; shift ;;
-    -h|--help) sed -n '2,37p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -155,7 +158,10 @@ case "$upload" in
   *) echo "STOPPED before the upload: no --upload. Then: $direct_cmd"; exit 0 ;;
 esac
 # The level the monitor was told to wait for is live now: clear the acknowledgement (an empty file).
-: > "$repo/tools/monitor/ac1999-seed-ack"
-echo "cleared tools/monitor/ac1999-seed-ack (commit it)"
+if [ "${AC1999_SEED_KEEP_ACK:-}" = 1 ]; then echo "tools/monitor/ac1999-seed-ack left as it is (AC1999_SEED_KEEP_ACK=1)"
+else
+  : > "$repo/tools/monitor/ac1999-seed-ack"
+  echo "cleared tools/monitor/ac1999-seed-ack (commit it)"
+fi
 echo "== after"
 node "$repo/tools/lib/ac1999-seed-freshness.mjs" || true

@@ -37,7 +37,9 @@ const lines: string[] = [];
 page.on('console', (m) => { if (/AC:Era|launcher|ERROR|error/i.test(m.text())) lines.push(m.text().slice(0, 200)); });
 // Production hides the debug globals: read the era from the boot log and the DAT requests.
 const classicRequests: string[] = [];
-page.on('request', (r) => { if (/\/v1\/raw\/classic/.test(r.url())) classicRequests.push(r.url()); });
+// An era with a streamed set reads only that set's pointer and objects (planEraDats probes no whole DAT then);
+// without one it reads whole files under /v1/raw/<set>. End of retail's own set and side tables (eol-…) are not the era's.
+page.on('request', (r) => { if (/\/v1\/(raw|sets)\/(?!eol-)/.test(new URL(r.url()).pathname)) classicRequests.push(r.url()); });
 
 // 1. The world is listed with its era (an end-of-retail boot, as every page load is now).
 await page.goto(base, { waitUntil: 'commit' });
@@ -57,7 +59,7 @@ const bootLine = lines.find((l) => /\[AC:Era\] booting/.test(l)) ?? '';
 console.log('boot:', bootLine);
 console.log('classic DAT requests:', [...new Set(classicRequests.map((u) => u.replace(/\?.*$/, '')))].join(', '));
 check(booted && /booting (?!End of Retail)/.test(bootLine), `?era=${era} booted that era and reached the launcher`);
-check(classicRequests.some((u) => u.includes('/v1/raw/')), 'its own files came from the hosted sets');
+check(classicRequests.length > 0, 'its own files came from the hosted sets');
 check(await page.locator('[data-element-id="0x15"]').count() === 0, 'no data-files prompt');
 await page.screenshot({ path: `${out}/prod-era-boot.png` });
 console.log(lines.join('\n'));

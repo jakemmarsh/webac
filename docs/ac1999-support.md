@@ -156,9 +156,90 @@ The power bar's Recklessness band follows the data: it shows only when the world
   - Why a seed and not a world set built at the server's level: the set is shared by every 1999 server and stays the pristine baseline every server can diff from. A set at 10006 would leave a server with no manifest for 10006 (our local server, any other operator's) answering "can't sync" and the client stamped with content that server never served. A seed is per server and can be replaced or withdrawn without rebuilding 54 MB of set.
   - The login reports the newest state the client fully holds (BUG.ac1999-stored-patches-beat-newer-seed, 2026-11-02). Stored patches with no seed are a complete difference from the base: they are kept when they are at or past the seed's level in both DATs (the pointer's `serverSeeds` entry says the level, so the seed isn't fetched), or when the seed fails to load. A seed above them in either DAT replaces them, and they are set aside, never layered (the next persist removes their files). Before this fix "stored patches always win" kept a Safari that stored 10006 on an earlier visit reporting 10006 under the 10007 seed, and the server pushed it the difference (2026-11-02 16:38Z, ~600 KB, 11.9 s). A server's iterations only rise, so two of its states are ordered in both DATs; a mixed pair (a server reset) takes the seed. A push with a file that won't inflate is neither adopted nor stored. A seed applies only where nothing better is stored (none, incomplete, an empty baseline manifest, or older). A state built on a seed records it (`seed` in the manifest) and comes back only with that same seed; with another or none it is set aside and the next persist starts fresh. A server that moved past the seed's level sends its diff from the seed's iteration (it keeps every manifest it served), applied and stored over the seed.
   - The seed's bytes must be the server's to the byte, or a client is stamped up to date with wrong content and never repaired. Check every seed before staging: `compare` against a capture of a real push (`tools/ac1999-dat-seed.ts snippet`, pasted into DevTools at character select on a fresh profile, downloads what the browser stored), or `verify --server-manifests` against the server's own manifests.
-  - Sources here: `~/.ac1999-mac-wine` holds a retail client synced by the public server at 10006 (2026-10-12): 44 portal + 22 cell records, 556 KB raw, 131 KB gz; its plan matches migrations 0001-0006 (2 changed + 42 FITS-added portal records, 22 FITS-added cell records). Upstream added 0007 (Halloween, 196 portal records from the 2001-09-12 Dark Majesty dat, 2026-10-29), so the public server is likely at 10007 now; we hold no DM dat, so its seed has to come from a capture. Refresh with `tools/ac1999-seed-refresh.sh` (docs/dat-streaming.md); the monitor flags a seed behind upstream's newest migration (BUG.ac1999-seed-stale, 2026-12-08: live 10007, upstream 10012).
+  - Sources here: `~/.ac1999-mac-wine` holds a retail client synced by the public server at 10006 (2026-10-12): 44 portal + 22 cell records, 556 KB raw, 131 KB gz; its plan matches migrations 0001-0006 (2 changed + 42 FITS-added portal records, 22 FITS-added cell records). Upstream added 0007 (Halloween, 196 portal records from the 2001-09-12 Dark Majesty dat, 2026-10-29), so the public server is likely at 10007 now; we hold no DM dat, so its seed has to come from a capture. Refresh: the daily `tools/ac1999-seed-autosync.ts` ("The seed refreshes itself" below), or by hand `tools/ac1999-seed-refresh.sh` (docs/dat-streaming.md); the monitor flags a seed behind upstream's newest migration (BUG.ac1999-seed-stale, 2026-12-08: live 10007, upstream 10012).
 - **DAT patches are always zlib.** `Client.cpp SendDatFile` runs `compress2` on every file. So a compressed length equal to the raw length is no proof the file is stored. `inflateAc1999Patch` inflates first, and uses the bytes as stored only when inflating fails or gives the wrong length and the two lengths are equal.
 - **Jump position.** The end-of-retail Jump carries no position. The codec sends the newest of two: our last MoveToState / AutonomousPosition position, or the server's last `0xF748` for our own guid (a teleport or a force-position snap). The jump is not stale after standing still: MovementSync sends a MoveToState at every jump charge (CommenceJump), carrying the current spot. The server snaps us back if the jump position is 10 m or more from its own, and its own position is whichever of those two it applied last.
+
+## The seed refreshes itself (TOOL.ac1999-seed-autosync, 2026-12-09)
+
+The server seed above goes stale whenever the AC1999 project releases DAT migrations (BUG.ac1999-seed-stale: it sat at
+10007 while the server ran 10012, and every fresh browser waited 15-57 s for the push). On 2026-12-08 the refresh was
+done by hand (Jake logged in, a scratch script captured). `tools/ac1999-seed-autosync.ts` now does all of it:
+
+```
+npx tsx tools/ac1999-seed-autosync.ts [--force] [--dry-run] [--no-upload]
+```
+
+0. **Freshness, no browser** (`tools/lib/ac1999-seed-freshness.mjs`: GitLab's public tree for upstream's newest
+   migration, and the live pointer). Current: exit 0, nothing else happens. This is all a normal day's run does.
+   `--force` goes on anyway.
+1. **Preflight, before any login**: the keychain item exists (attributes only), `npx wrangler@4 whoami` is logged in,
+   6 GB free for the run's profile, the pristine 1999 DATs (`dat-sets/ac1999-retail`, here or in the main checkout),
+   Playwright's Chromium. A miss stops the run with its exact fix; no login is spent.
+2. **One login**: headless Chromium on a fresh profile (`createRunProfile`, deleted at the end; a fresh profile
+   matters, it takes the live seed and stores only what the server sends on top, which the refresh merges), open
+   https://playwebac.com/, click the AC1999 world's row (and check it is the only selected row before anything is
+   typed), type the account and password with the mouse and keyboard, ENTER. The page reloads into the 1999 era and
+   logs in. At character select it waits for `[AC:1999] server DAT patches: N of N file(s) applied (portal P, cell C)`
+   (N equal on both sides) and for the stored manifest in OPFS to read P / C, runs the capture snippet
+   (`CAPTURE_SNIPPET`, the same as `ac1999-dat-seed.ts snippet`), leaves the page (its socket closes as a closed tab's
+   does) and closes the browser. It never enters or creates a character.
+3. **Refresh**: `bash tools/ac1999-seed-refresh.sh --capture <file> --upload` with its own rules (upstream's level,
+   never older than the live seed, objects never overwritten, pointer last and read back). `--no-upload` stops it
+   before the upload. A capture below upstream's level (the server deployed only some of the migrations) still goes
+   live (`--allow-behind`).
+
+`--dry-run` runs steps 0 and 1 (the preflight even when the seed is current) and prints what a real run would do: no
+keychain secret is read, no browser starts.
+
+**Rules it holds** (tests/verify-ac1999-seed-autosync.ts drives the real decision code with a fake page, keychain and lock):
+
+- **One login per run, never a retry.** The AC1999 server allows 2 accounts / 2 sessions per address and bans abuse.
+  A refusal (the OK dialog or the Disconnected screen before character select) ends the run with exit 20 and the
+  server's text; run it again by hand only after checking the account. The page's own built-in retries are the
+  product's, not the tool's: on the AC1999 world a first-time login gets none, except the single as-typed retry of a
+  password with capitals (BUG.login-credential-case).
+- **No push at character select = the server has nothing past the live seed.** The client prints
+  `server DAT patches: 0 of 0 file(s) applied` then (it prints the line for an empty sync answer too; a first live run
+  on 2026-12-09 misread that as a partial push), or no line at all. With the seed current that is exit 0; when upstream
+  merged a migration the public server has not deployed yet it is exit 11, and the next day's run looks again (one
+  login a day while that lasts).
+- **A push applied in part (N of M) is not captured** (the client does not store it either): exit 1.
+- **Credentials** come from the macOS keychain item `webac-ac1999-sync` (the account is the item's account attribute,
+  the password its secret), read inside the tool's process at step 2 (`security find-generic-password -s
+  webac-ac1999-sync`, then the same with `-w`, output captured), and typed into the page. They are in no child's argv,
+  no URL, no log line, error text or capture file: nothing records the page (no screenshots, video, HAR or trace), only
+  the patches line and the era boot line are kept from the console, and every line written goes through a redactor
+  (as given, any case, URL-encoded, JSON-escaped). A capture that held either would not be written.
+  One-time setup, which prompts for the password. **`-w` must be LAST**: before `-U` it stores the literal "-U" as the
+  password without a word (the tool names that case):
+
+  ```
+  security add-generic-password -s webac-ac1999-sync -a "<account>" -U -w
+  ```
+- **One run at a time**: `~/Library/Caches/webac/ac1999-seed-autosync.lock` holds the owner's pid; a dead owner's
+  lock is taken over.
+
+**Exit codes**: 0 current (nothing to do; also a `--dry-run` or `--no-upload` that went through) · 10 refreshed (a new
+seed is live) · 11 waiting (the server has not deployed upstream's migration) · 12 another run holds the lock · 20
+needs Jake (login refused, wrangler logged out, keychain item missing or unusable) · 1 failed. The last line of each
+run in the log is `exit <code> (<name>)`, and the line before it says why.
+
+**Log**: `~/Library/Logs/webac/ac1999-seed-autosync.log` (every run appends; never credentials).
+
+**Daily trigger** (launchd, like the GPU jobs: `tools/install-local-gpu-perf.sh`): `bash tools/install-ac1999-seed-autosync.sh`
+installs `com.webac.ac1999-seed-autosync`, which runs `tools/ac1999-seed-autosync.sh` at load and every day at 09:40
+local (a run missed asleep fires on wake); `--uninstall` removes it; `launchctl kickstart gui/$(id -u)/com.webac.ac1999-seed-autosync`
+runs it now. The job runs from the checkout the installer was run from: install it from the main checkout
+(`~/repos/acjs`), which stays put and holds `dat-sets/ac1999-retail` and `node_modules`. It writes only gitignored
+files there (`dat-sets/ac1999-seeds/`, `dat-sets/stream-stage/seed/`).
+
+**The monitor and the ack file.** The hourly monitor's finding ("ac1999 server seed behind upstream") now says the
+autosync handles it and to read the log if it is still behind after a day. `tools/monitor/ac1999-seed-ack` (a level
+the monitor should not stop on) is read only while the seed is behind at exactly that level, so once that level is
+live it is ignored and a newer upstream migration counts again: it never needs clearing for correctness. A manual
+`ac1999-seed-refresh.sh` still empties it (commit that); the autosync runs the script with `AC1999_SEED_KEEP_ACK=1`,
+so an unattended run leaves the checkout clean and nothing has to reach main.
 
 ## Client actions (audit 2026-10-06)
 

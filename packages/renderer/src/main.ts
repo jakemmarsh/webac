@@ -20664,11 +20664,11 @@ async function main() {
     altCameraDown: () => {
       altCameraHeld = true;
       syncActiveInputMaps();
-      cameraController.setMouseLook(true);
+      cameraController.setMouseLook(true, 'key');
     },
     mouseLookDown: () => {
       mouseLookKeyHeld = true;
-      cameraController.setMouseLook(true);
+      cameraController.setMouseLook(true, 'key');
     },
     toggleChatEntry: () => {
       const chatInput = document.getElementById('chat-input') as HTMLInputElement | null;
@@ -20813,12 +20813,12 @@ async function main() {
       cameraController.stopRaiseLower();
     } else if (id === ACT.ToggleMouselook && mouseLookKeyHeld) {
       mouseLookKeyHeld = false;
-      cameraController.setMouseLook(false);
+      cameraController.setMouseLook(false, 'key');
     } else if (id === ACT.ToggleAlternateCameraMode && altCameraHeld) {
       altCameraHeld = false;
       syncActiveInputMaps();
       cameraController.stopRotate();
-      cameraController.setMouseLook(false);
+      cameraController.setMouseLook(false, 'key');
     }
   };
   document.addEventListener('keyup', (e) => { releaseAction(keybinds.resolveOrBare(eventToCode(e))); });
@@ -20842,7 +20842,7 @@ async function main() {
   window.addEventListener('blur', () => {
     cameraController.releaseAllKeys();
     cameraController.stopHeldActions();
-    cameraController.setMouseLook(false);
+    cameraController.setMouseLook(false, 'blur');
     mouseLookKeyHeld = false;
     if (altCameraHeld) { altCameraHeld = false; syncActiveInputMaps(); }
   });
