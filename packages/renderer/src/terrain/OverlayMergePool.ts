@@ -134,9 +134,8 @@ export class OverlayMergePool {
     applyPortalPunchMask(entry.material);
     mesh.name = entry.name;
     mesh.renderOrder = overlayRenderOrder(entry.rank);
-    // World-space vertices; bounding sphere spans the loaded region so
-    // frustum culling never rejects — skip the test (and its bound upkeep).
-    mesh.frustumCulled = false;
+    // Frustum-culled (three's default) against the geometry's bounding
+    // sphere, which buildMergedGeometry computes for every rebuild.
     mesh.visible = this.visible;
     this.scene.add(mesh);
     freezeStaticTransform(mesh);
@@ -182,6 +181,13 @@ export class OverlayMergePool {
     geom.setAttribute('uv1', new THREE.BufferAttribute(uv1, 2));
     geom.setIndex(new THREE.BufferAttribute(indices, 1));
     geom.computeVertexNormals();
+    // PERF.terrain-frustum-cull — most keys cover a few blocks on one side of
+    // the viewer (Holtburg, radius 8: 20-63 of ~135 overlay meshes lie wholly
+    // outside the frustum at each heading). Geometry is only ever replaced
+    // whole (flush), so this sphere always holds every vertex. three already
+    // computed it for the transparent sort (projectObject reads the geometry
+    // sphere's centre), so the sort keys are the same as before.
+    geom.computeBoundingSphere();
     return geom;
   }
 

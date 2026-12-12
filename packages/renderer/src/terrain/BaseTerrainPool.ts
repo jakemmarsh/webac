@@ -149,8 +149,8 @@ export class BaseTerrainPool {
         mesh.name = BASE_TERRAIN_POOL_NAME;
         // First opaque draw after the sky; portal punches follow (PortalPunch.ts).
         mesh.renderOrder = TERRAIN_RENDER_ORDER;
-        // Spans the loaded region: the frustum test would never reject it.
-        mesh.frustumCulled = false;
+        // Frustum-culled (three's default) against the geometry's bounding
+        // sphere, which buildGeometry computes for every rebuild.
         mesh.visible = this.visible;
         this.scene.add(mesh);
         freezeStaticTransform(mesh);
@@ -222,6 +222,12 @@ export class BaseTerrainPool {
     geom.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
     geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
     geom.setIndex(new THREE.BufferAttribute(indices, 1));
+    // PERF.terrain-frustum-cull — a material's blocks often sit on one side
+    // of the viewer, so the frustum test does reject pool meshes (Holtburg,
+    // radius 8: 1-5 of ~20 per heading). Geometry is only ever replaced
+    // whole (flush), so this sphere always holds every vertex, heights
+    // included; the mesh's frozen matrix places it.
+    geom.computeBoundingSphere();
     return geom;
   }
 }

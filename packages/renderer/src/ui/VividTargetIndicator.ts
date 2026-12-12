@@ -332,6 +332,17 @@ export function objectBoundingStatus(
 export type ImageUrlFn = (img: RgbaImage) => string | null;
 
 /**
+ * Set the inline styles of `el` that differ from what it already declares.
+ * The indicator is placed every frame; a selection that has not moved on
+ * screen writes nothing. Compared against the element's own declared value
+ * (no layout read), so there is no second copy to go stale.
+ */
+function setChangedStyles(el: HTMLElement, styles: Partial<Record<'left' | 'top' | 'width' | 'height' | 'display', string>>): void {
+  const style = el.style as unknown as Record<string, string>;
+  for (const [prop, value] of Object.entries(styles)) if (style[prop] !== value) style[prop] = value;
+}
+
+/**
  * The DOM side: the on-screen group with its four corners and the off-screen
  * arrow, each a background image of the colourised DAT surface.
  */
@@ -396,11 +407,11 @@ export class VividTargetIndicatorView {
         this.colorKey = painted && noDatMissSince(missEpoch) ? key : '';
       }
       const p = frame.placement;
-      Object.assign(this.onScreen.style, { left: `${p.x}px`, top: `${p.y}px`, width: `${p.w}px`, height: `${p.h}px`, display: 'block' });
-      this.offScreen.style.display = 'none';
+      setChangedStyles(this.onScreen, { left: `${p.x}px`, top: `${p.y}px`, width: `${p.w}px`, height: `${p.h}px`, display: 'block' });
+      setChangedStyles(this.offScreen, { display: 'none' });
       return;
     }
-    this.onScreen.style.display = 'none';
+    setChangedStyles(this.onScreen, { display: 'none' });
     if (frame.kind === 'offscreen') {
       if (frame.image !== this.offImage || key !== this.offColorKey) {
         const missEpoch = datMissEpoch();
@@ -410,9 +421,9 @@ export class VividTargetIndicatorView {
         this.offImage = painted ? frame.image : 0;
         this.offColorKey = painted ? key : '';
       }
-      Object.assign(this.offScreen.style, { left: `${frame.x}px`, top: `${frame.y}px`, display: 'block' });
+      setChangedStyles(this.offScreen, { left: `${frame.x}px`, top: `${frame.y}px`, display: 'block' });
       return;
     }
-    this.offScreen.style.display = 'none';
+    setChangedStyles(this.offScreen, { display: 'none' });
   }
 }

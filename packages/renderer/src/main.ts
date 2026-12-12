@@ -241,6 +241,7 @@ import { LayoutRenderer } from './ui/LayoutRenderer.js';
 import { UITextureLoader } from './ui/UITextureLoader.js';
 import { CursorManager, resolveWorldCursorName, breakModeCursorDid } from './ui/CursorManager.js';
 import { setGlobalCursor } from './ui/GlobalCursor.js';
+import { CanvasViewportRect } from './scene/CanvasViewportRect.js';
 import { installRetailFog } from './effects/RetailFog.js';
 import { BusyCount, ExamineAwait, InventoryRequestBusy, TeleportBusy } from './ui/BusyCount.js';
 import { WorldTargetModeController, isOneClickMode, oneClickPressRoute, swallowPress, fellowRowPress } from './input/WorldTargetMode.js';
@@ -2299,6 +2300,9 @@ async function main() {
   // No pointer lock — cursor stays visible (AC-style keyboard turning)
   window.addEventListener('resize', () => sceneManager.resize(window.innerWidth, window.innerHeight));
   sceneManager.resize(window.innerWidth, window.innerHeight);
+  // PERF.frame-loop-layout-reads — the canvas rect the frame loop reads (the
+  // mouse-over find, the target indicator), refreshed when it can have changed.
+  const canvasViewport = new CanvasViewportRect(canvas);
 
   // Texture/material pipeline
   // The world's textures, and the interface's (UITextureLoader, fonts,
@@ -4978,7 +4982,7 @@ async function main() {
   function hoverWorldAt(clientX: number, clientY: number, dragging: boolean): void {
     if (!gameStarted || !sceneManager.renderer) return;
 
-    const rect = sceneManager.renderer!.domElement.getBoundingClientRect();
+    const rect = canvasViewport.get();
     mouseNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     mouseNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     raycaster.setFromCamera(mouseNdc, sceneManager.camera);
@@ -7058,7 +7062,7 @@ async function main() {
     drawn.updateWorldMatrix(true, false);
     drawn.localToWorld(vtiCenter);
     const radius = sel ? sel.radius * drawn.getWorldScale(vtiScale).y : 0.1;
-    const rect = sceneManager.renderer.domElement.getBoundingClientRect();
+    const rect = canvasViewport.get();
     const status = objectBoundingStatus(vtiCenter, radius, vtiCamera, rect.width, rect.height);
     const frame = vtiFrame(status, rect.width, rect.height);
     if (frame.kind === 'onscreen') { frame.placement.x += rect.left; frame.placement.y += rect.top; }
@@ -22237,6 +22241,7 @@ async function main() {
   // __ac bridge below is, so GameUI sees them exactly when it used to.
   gameUI.setUIHost({
     get renderer() { return sceneManager.renderer; },
+    retainPrograms: () => { sceneManager.programRetention.retainNew(); },
     characterModelBuilder,
     // UX.chargen-preview-no-placeholder — the builder reads the world portal: its set's closure walker.
     prefetchPortalFiles: worldStreamingDats

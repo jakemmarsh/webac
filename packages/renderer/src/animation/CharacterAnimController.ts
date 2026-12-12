@@ -23,9 +23,10 @@ const SIDESTEP_AND_TURN: ReadonlySet<number> = new Set([MotionCommand.SideStepRi
  * Power-bar charge durations (seconds), extracted from the EoL retail
  * acclient.exe .rdata section (ClientCombatSystem::ATTACK_POWERUP_TIME /
  * DUAL_WIELD_POWERUP_TIME globals, doubles at .rdata+0x3cfc8/+0x3cfd0).
- * GetPowerBarLevel/GetJumpPowerLevel (acclient-decompiled.c:353426-353613)
- * compute fill as elapsed-wall-clock / duration, selecting the dual-wield
- * duration only when the player's current combat style is DualWieldCombat.
+ * GetPowerBarLevel @ 0x0056ade0 / GetJumpPowerLevel @ 0x0056b050 compute
+ * the fill as (Timer::cur_time − buildStartTime) / duration, selecting the
+ * dual-wield duration only when the player's current combat style is
+ * DualWieldCombat. The 1999 client (0x004f90c0) divides by 1.0 always.
  */
 const ATTACK_POWERUP_TIME = 1.0;
 const DUAL_WIELD_POWERUP_TIME = 0.8;
@@ -619,12 +620,17 @@ export class CharacterAnimController {
     }
     this._wasJumpHeld = input.isJumpHeld;
 
-    // Accumulate power while held — elapsed wall-clock time / duration,
-    // matching ClientCombatSystem::GetPowerBarLevel (framerate-independent).
+    // ClientCombatSystem::GetPowerBarLevel @ 0x0056ade0 (the 1999 client:
+    // 0x004f90c0): (Timer::cur_time − buildStartTime) / duration, returned as
+    // a float. The frame deltas summed here are the frame clock's elapsed
+    // time since the press (dt is this frame's time less the last frame's),
+    // so the level is the same at any frame rate. Summed in double precision
+    // a full hold can land a few 1e-14 under the duration; retail's single-
+    // precision level is exactly 1.0 there, and so is this one.
     if (this._jumpCharging) {
       if (input.isJumpHeld) {
         this._jumpChargeElapsed += dt;
-        this._jumpPower = Math.min(this._jumpChargeElapsed / jumpChargeSeconds(this.currentStanceId), 1.0);
+        this._jumpPower = Math.min(Math.fround(this._jumpChargeElapsed / jumpChargeSeconds(this.currentStanceId)), 1.0);
       } else {
         // Space released — jump will be triggered by main.ts (needs physics access)
         // Don't clear here — main.ts reads jumpCharging and calls triggerJump()

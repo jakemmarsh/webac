@@ -44,6 +44,20 @@ export const PART_UNDRAWN_KEY = 'acPartUndrawn';
  * streamed GfxObj not resident) still carries it to its rebuilt successor.
  */
 const PART_HIDDEN_KEY = 'acPartHidden';
+/**
+ * userData key on a part's level-0 base mesh: the degrade system swapped it
+ * out (the part draws another gfxobj[deg_level], models/DegradeLod.ts).
+ * BUG.lod-double-draw-after-unhide — the no-draw bit and the level swap are
+ * separate hides: a base mesh draws only when neither is set.
+ */
+const LEVEL_HIDDEN_KEY = 'acLevelHidden';
+
+/** The degrade system shows (`drawn`) or swaps out one of a part's level-0 base meshes. */
+export function setBaseLevelDrawn(mesh: THREE.Object3D, drawn: boolean): void {
+  if (drawn) delete mesh.userData[LEVEL_HIDDEN_KEY]; else mesh.userData[LEVEL_HIDDEN_KEY] = true;
+  mesh.visible = drawn && !mesh.userData[PART_UNDRAWN_KEY];
+}
+
 /** PartMaterialState.PART_SCRIPT_MATERIAL_KEY (that module imports this one): a part's PhysicsScript luminous / diffuse record. */
 const PART_SCRIPT_MATERIAL_KEY = 'acScriptPartMaterial';
 
@@ -150,7 +164,7 @@ export function setPartTranslucency(part: THREE.Object3D, value: number): void {
   delete part.userData[PART_HIDDEN_KEY];
   const cur = (part.userData[PART_TRANSLUCENCY_KEY] as number | undefined) ?? DEFAULT_TRANSLUCENCY;
   for (const mesh of meshes) {
-    if (mesh.userData[PART_UNDRAWN_KEY]) { mesh.visible = true; delete mesh.userData[PART_UNDRAWN_KEY]; }
+    if (mesh.userData[PART_UNDRAWN_KEY]) { mesh.visible = !mesh.userData[LEVEL_HIDDEN_KEY]; delete mesh.userData[PART_UNDRAWN_KEY]; }
   }
   if (cur === t) return;
   part.userData[PART_TRANSLUCENCY_KEY] = t;
@@ -316,15 +330,37 @@ export function morphTranslucencyToOriginal(root: THREE.Object3D): THREE.Materia
 }
 
 /**
+ * A copy's part draws gfxobj[0], whatever degrade level the world object it was cloned from is at
+ * (the copy is a fresh CPhysicsObj in a close-up viewport; DegradeLod never sees it). `part` carries
+ * DegradeLod's cloned record: every `lod_N` holder but `lod_0` is hidden, and where level 0 is the
+ * part's own base meshes their level swap is undone. Flags of the copy's own nodes only.
+ */
+function drawLevelZero(part: THREE.Object3D): void {
+  const rec = part.userData.acDegrade as { level: number; level0IsBase?: boolean } | undefined;
+  if (!rec) return;
+  rec.level = 0;
+  for (const c of part.children) {
+    const lod = /^lod_(\d+)$/.exec(c.name);
+    if (lod) c.visible = lod[1] === '0';
+    if (!rec.level0IsBase) continue;
+    for (const base of lod ? (lod[1] === '0' ? c.children : []) : [c]) {
+      if (base.userData[LEVEL_HIDDEN_KEY]) setBaseLevelDrawn(base, true);
+    }
+  }
+}
+
+/**
  * A copy drawing the object whole (the paperdoll, the examine figure): the
  * parts the live object has at translucency 1 are drawn again (their
- * PART_UNDRAWN_KEY meshes shown). The materials are the caller's business.
+ * PART_UNDRAWN_KEY meshes shown), each at its level 0 (drawLevelZero). The
+ * materials are the caller's business.
  */
 export function drawAllParts(root: THREE.Object3D): void {
   root.traverse((o) => {
     delete o.userData[PART_HIDDEN_KEY];
+    drawLevelZero(o);
     if (!o.userData[PART_UNDRAWN_KEY]) return;
-    o.visible = true;
+    o.visible = !o.userData[LEVEL_HIDDEN_KEY];
     delete o.userData[PART_UNDRAWN_KEY];
   });
 }

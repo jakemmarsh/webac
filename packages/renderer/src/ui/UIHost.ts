@@ -27,6 +27,13 @@ export interface UIHostCameraConfig {
 export interface UIHost {
   /** The shared WebGL renderer the examine / chargen / paperdoll previews render offscreen with. */
   readonly renderer?: THREE.WebGLRenderer | null;
+  /**
+   * Hold the shader programs an offscreen view's draw just compiled
+   * (scene/ProgramRetention.ts). Called after the draw and before the view
+   * disposes its per-draw material copies, whose programs three.js would
+   * otherwise destroy and relink on the next redraw.
+   */
+  retainPrograms?(): void;
   /** Builds the chargen preview character (CORE.17.k.b.b.a.e). */
   readonly characterModelBuilder?: CharacterModelBuilder | null;
   /**

@@ -1132,6 +1132,7 @@ export class ServerObjectManager {
     obj.collisionHeight = cyl.height;
     obj.physicsSpheres = setupPhysicsSpheres(setup, scale);
     obj.transitionShape = remoteBodyShape(setup, scale);
+    if (obj.physics) obj.physics.numSphere = setup?.spheres?.length ?? 0;
     obj.blockRadius = (obj.itemType & ItemType.Creature) !== 0 ? creatureBlockRadius(setup, scale) : 0;
   }
 

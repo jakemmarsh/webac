@@ -54,3 +54,32 @@ describe('launch-filter.sh: leaving the Disconnected screen after an account tak
     expect(out).toMatch(/outcome="page_left"/);
   });
 });
+
+/**
+ * MON.takeover-first-minute — a takeover inside the session's first minute is reported by the world
+ * reporter's first_minute (exit="disconnected" + endCause), never by world_left (WorldReporter.left).
+ * Shape of production trace 7bb6c649dc8d767c (2026-12-12 11:28Z: a second tab of the same browser
+ * logged in to the account 2.4 s after this one entered; ACE's CharacterError.Logon then landed on
+ * the Disconnected screen), addresses replaced.
+ */
+const firstMinuteLeft = (trace: string, endCause: string) =>
+  `2026-12-12T11:28:25 [INFO]  t="2026-12-12T11:28:25.180Z" event="client_world" ip="198.51.100.7" outcome="first_minute" era="eor" server="26d9ec3d-9fbf-4fda-95f9-8d87e005ae3a" trace="${trace}" build="c6b3bd611a00" eid="d2a0f366c711" exit="disconnected" leftAfterMs=2411 resumed=false startedHidden=false frames=38 worldFrames=0 errors=0 endCause="${endCause}"`;
+
+const logonCharError = (trace: string) =>
+  `2026-12-12T11:28:25 [INFO]  t="2026-12-12T11:28:25.216Z" event="client_preworld" ip="198.51.100.7" outcome="char_error" era="eor" server="26d9ec3d-9fbf-4fda-95f9-8d87e005ae3a" trace="${trace}" build="c6b3bd611a00" screen="disconnected" code=1 token="ID_CHAR_ERROR_LOGON" pageMs=20392 screenMs=0 sinceLoginMs=8419 eid="a5313b8429a4"`;
+
+describe('launch-filter.sh: a takeover inside the first minute in the world', () => {
+  it('drops the Logon char_error of a tab whose first_minute ended other_tab / account_taken', () => {
+    for (const cause of ['other_tab', 'account_taken']) {
+      const out = filter([firstMinuteLeft('7bb6c649dc8d767c', cause), logonCharError('7bb6c649dc8d767c')]);
+      expect(out).not.toMatch(/outcome="char_error"/);
+    }
+  });
+
+  it('keeps the Logon char_error after a first_minute that ended any other way, or on another trace', () => {
+    expect(filter([firstMinuteLeft('7bb6c649dc8d767c', 'server_boot'), logonCharError('7bb6c649dc8d767c')]))
+      .toMatch(/outcome="char_error"/);
+    expect(filter([firstMinuteLeft('7bb6c649dc8d767c', 'other_tab'), logonCharError('aaaabbbbccccdddd')]))
+      .toMatch(/outcome="char_error".*trace="aaaabbbbccccdddd"/);
+  });
+});

@@ -39,6 +39,9 @@ import { ServerObjectManager } from '../packages/renderer/src/world/ServerObject
 import { PhysicsState } from '@ac/shared';
 import type { CreateObjectData } from '@ac/network';
 
+/** The human Setup 0x02000001's spheres: a body retail's UpdateObjectInternal @ 0x005156b0 moves (none = it only turns). */
+const HUMAN_SPHERES = [{ origin: { x: 0, y: 0, z: 0.475 }, radius: 0.48 }, { origin: { x: 0, y: 0, z: 1.35 }, radius: 0.48 }];
+
 const HAVE_DAT = existsSync(DAT_PATHS.portal);
 const HUMAN = 0x09000001;
 
@@ -344,7 +347,7 @@ describe.skipIf(!HAVE_DAT)('MOVE.chunked-motion-judder — remote players / crea
   async function drivePeer(hz: number, motion: Uint8Array): Promise<{ sim: number[]; draw: number[]; yawDraw: number[]; dts: number[] }> {
     const { AnimatedEntity } = await import('../packages/renderer/src/animation/AnimatedEntity.js');
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
+    const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: HUMAN_SPHERES }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (som as any).buildMesh = () => new THREE.Group();
     som.setPlayerGuid(0x50000001);

@@ -543,6 +543,11 @@ export class RemotePhysicsObject implements PositionHost {
    * fall ends at (env.landingZ — its spheres on the desk top or floor).
    */
   private settle: { landZ: number } | null = null;
+  /**
+   * `CPartArray::GetNumSphere` — the Setup's sphere count (0 also for an object with no part array:
+   * its Setup cannot load); null until the object's parts are built. See `update`.
+   */
+  numSphere: number | null = null;
   /** Elapsed time not yet stepped by the physics (under MIN_QUANTUM). */
   private physicsCarry = 0;
   /**
@@ -855,6 +860,14 @@ export class RemotePhysicsObject implements PositionHost {
         quantumMoved.yaw = wrapAngle(yawOf(frame.orientation) - byaw);
       }
     }
+    // BUG.sphereless-object-drift — UpdateObjectInternal @ 0x005156b0: an object with no part array
+    // or no spheres takes the new frame with its origin put back (set_frame): it only turns. Its
+    // velocity has integrated, and the PositionManager below still blips it to a server position.
+    const sphereless = this.numSphere === 0;
+    if (sphereless) {
+      frame.origin = { ...this.pos };
+      quantumMoved.x = quantumMoved.y = quantumMoved.z = 0;
+    }
     // BUG.remote-creature-obstacle-collision — UpdateObjectInternal @ 005156b0: a frame that moved
     // goes through CPhysicsObj::transition @ 00512dc0 from where the object stands; a blocked one
     // keeps its origin (set_frame), a slid one ends where the sphere path did. An interpolated step
@@ -884,7 +897,9 @@ export class RemotePhysicsObject implements PositionHost {
       }
     }
     let outdoor = isOutdoorCell(this.cell);
-    if (this.contact) {
+    if (sphereless) {
+      // No transition: no cell change, no ground to follow, leave or land on.
+    } else if (this.contact) {
       // The transition finds the body's cell from where it moved to
       // (CTransition::check_other_cells / find_cell_list): a creature
       // walking on its own MoveTo into the ramp under a statue is in the

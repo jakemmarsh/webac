@@ -267,8 +267,34 @@ function applySkyPass(mat: THREE.MeshLambertMaterial, surf: ParticleSurface, pas
 }
 
 /** One instanced draw: a (GfxObj, surface) submesh of the emitter's chain. */
+/**
+ * PERF.particle-frustum-cull — one emitter draw, frustum-tested per render
+ * against a sphere around the instances last written (writeInstances).
+ *
+ * The test is three's own hook (Object3D.intersectsFrustum, called by
+ * WebGLRenderer.projectObject for a frustumCulled object) with our sphere,
+ * not InstancedMesh.boundingSphere: three.js 0.186 sorts the transparent list
+ * by that sphere's centre, computed once on the mesh's first visit and never
+ * again, so writing it would re-order translucent draws. The first-visit
+ * compute is kept here, at the same point, so every sort key is unchanged.
+ */
+export class ParticleDrawMesh extends THREE.InstancedMesh<THREE.BufferGeometry, THREE.MeshLambertMaterial> {
+  /** Encloses every written instance, in this mesh's own space; radius < 0 when none is written. */
+  readonly cullSphere = new THREE.Sphere(new THREE.Vector3(), -1);
+  private static readonly tmpSphere = new THREE.Sphere();
+
+  override intersectsFrustum(frustum: THREE.Frustum | THREE.FrustumArray): boolean {
+    if (this.boundingSphere === null) this.computeBoundingSphere();
+    if (this.count === 0 || this.cullSphere.radius < 0) return false;
+    if (!(frustum instanceof THREE.Frustum)) return true;
+    return frustum.intersectsSphere(ParticleDrawMesh.tmpSphere.copy(this.cullSphere).applyMatrix4(this.matrixWorld));
+  }
+}
+
 interface ParticleDraw {
-  mesh: THREE.InstancedMesh;
+  mesh: ParticleDrawMesh;
+  /** The geometry's reach from an instance's origin at scale 1 (|sphere centre| + radius). */
+  reach: number;
   alpha: THREE.InstancedBufferAttribute;
   surface: ParticleSurface;
   /** The landscape-pass material (built at construction). */
@@ -353,6 +379,8 @@ export class ParticleSystem {
   private readonly drawsByGfx: number[][];
   /** Instances written per draw this frame (scratch). */
   private readonly drawCounts: number[];
+  /** Per draw: the written instances' min x, y, z, max x, y, z and largest scaled reach (scratch). */
+  private readonly drawBounds: Float64Array;
   private readonly maxDegradeDistance: number;
   /** Per-particle simulated state (three.js axes; system space). */
   private positions: Float32Array;
@@ -410,18 +438,20 @@ export class ParticleSystem {
         geometry.setAttribute('instanceAlpha', alpha);
         const surf = sub.surface;
         const material = makeParticleMaterial(surf, tint, 'object', true, this.fades);
-        const mesh = new THREE.InstancedMesh(geometry, material, maxPts);
+        const mesh = new ParticleDrawMesh(geometry, material, maxPts);
         mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
         mesh.count = 0;
-        mesh.frustumCulled = false;
         mesh.name = `particle_gfx${gfxIndex}`;
+        if (geometry.boundingSphere === null) geometry.computeBoundingSphere();
+        const reach = geometry.boundingSphere!.center.length() + geometry.boundingSphere!.radius;
         this.drawsByGfx[gfxIndex].push(this.draws.length);
-        this.draws.push({ mesh, alpha, surface: surf, landscape: material, cell: null,
+        this.draws.push({ mesh, reach, alpha, surface: surf, landscape: material, cell: null,
           delayed: particleDrawsFromDelayedList(surf, this.fades) });
         this.drawRoot.add(mesh);
       }
     });
     this.drawCounts = this.draws.map(() => 0);
+    this.drawBounds = new Float64Array(this.draws.length * 7);
     this.root.add(this.drawRoot);
 
     // Initial burst — ParticleEmitter::InitEnd @ 0051d400 emits
@@ -487,6 +517,8 @@ export class ParticleSystem {
     this.skyPass = { ...pass };
     for (const d of this.draws) {
       d.mesh.renderOrder = pass.renderOrder;
+      // Sky objects are never frustum-culled (SkyboxRenderer); neither are their emitters.
+      d.mesh.frustumCulled = false;
       for (const m of [d.landscape, d.cell]) if (m) applySkyPass(m, d.surface, pass);
     }
     this.writeInstances();
@@ -1111,6 +1143,7 @@ export class ParticleSystem {
     const degrades = gfx.degrades;
     const counts = this.drawCounts;
     counts.fill(0);
+    const bounds = this.drawBounds;
 
     const viewer = this.viewerInSystem();
     const emitter = this.emitterPosition();
@@ -1197,6 +1230,17 @@ export class ParticleSystem {
           const n = counts[di]++;
           d.mesh.setMatrixAt(n, m);
           d.alpha.setX(n, alpha);
+          const b = di * 7;
+          const reach = Math.abs(s) * d.reach;
+          if (n === 0) {
+            bounds[b] = bounds[b + 3] = pos.x; bounds[b + 1] = bounds[b + 4] = pos.y; bounds[b + 2] = bounds[b + 5] = pos.z;
+            bounds[b + 6] = reach;
+          } else {
+            if (pos.x < bounds[b]) bounds[b] = pos.x; else if (pos.x > bounds[b + 3]) bounds[b + 3] = pos.x;
+            if (pos.y < bounds[b + 1]) bounds[b + 1] = pos.y; else if (pos.y > bounds[b + 4]) bounds[b + 4] = pos.y;
+            if (pos.z < bounds[b + 2]) bounds[b + 2] = pos.z; else if (pos.z > bounds[b + 5]) bounds[b + 5] = pos.z;
+            if (reach > bounds[b + 6]) bounds[b + 6] = reach;
+          }
         }
       }
     }
@@ -1206,6 +1250,16 @@ export class ParticleSystem {
       d.mesh.count = counts[di];
       d.mesh.instanceMatrix.needsUpdate = true;
       d.alpha.needsUpdate = true;
+      // The cull sphere: the instance origins' box, grown by the farthest any
+      // instance's geometry reaches at its scale (any orientation), plus the
+      // float32 rounding of the stored matrices.
+      const sphere = d.mesh.cullSphere;
+      if (counts[di] === 0) { sphere.radius = -1; continue; }
+      const b = di * 7;
+      const hx = (bounds[b + 3] - bounds[b]) / 2, hy = (bounds[b + 4] - bounds[b + 1]) / 2, hz = (bounds[b + 5] - bounds[b + 2]) / 2;
+      sphere.center.set(bounds[b] + hx, bounds[b + 1] + hy, bounds[b + 2] + hz);
+      const r = Math.sqrt(hx * hx + hy * hy + hz * hz) + bounds[b + 6];
+      sphere.radius = r + 1e-6 * (Math.abs(sphere.center.x) + Math.abs(sphere.center.y) + Math.abs(sphere.center.z) + r);
     }
   }
 

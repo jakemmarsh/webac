@@ -8804,6 +8804,8 @@ export class GameUI {
     const { min, max } = threeBoxToAc(box);
     const camera = buildCreatureModeCamera(examineCameraPosition(min, max, w, h), w, h, CREATURE_MODE_FOV_DEGREES, 200);
     renderSceneToCanvas(renderer, scene, camera, canvas);
+    // PERF.ui-view-program-relink — before the copies go: their programs stay linked for the next redraw.
+    this.uiHost?.retainPrograms?.();
     for (const m of copies) m.dispose();
   }
 
@@ -15196,6 +15198,11 @@ export class GameUI {
     renderer.render(scene, camera);
     renderer.setRenderTarget(currentTarget);
     renderer.setClearAlpha(currentClear);
+    // PERF.ui-view-program-relink — the doll's material copies are disposed
+    // below, and three.js destroys a program with its last material: every
+    // equip change relinked the doll's programs. Held, they are found again
+    // by key on the next redraw.
+    this.uiHost?.retainPrograms?.();
 
     // A lost context draws and reads nothing: keep the portrait already
     // showing (redrawRendererViews repaints it when the context returns).
@@ -37566,15 +37573,19 @@ export class GameUI {
   tagHudTooltip(el: HTMLElement, text: string | null | undefined, rootId = HUD_TOOLTIP_ROOT): void {
     if (!text) { this.clearHudTooltip(el); return; }
     const hover = this.ensureHudTooltipMachine();
+    // PERF.hover-tooltip-dom-writes — the world's find re-tags the 3D view
+    // every frame: an unchanged tooltip writes no attribute.
     const changed = el.dataset.acTooltipText !== text;
-    el.dataset.acTooltipText = text;
-    el.dataset.acTooltipRoot = rootId.toString(16);
+    if (changed) el.dataset.acTooltipText = text;
+    const root = rootId.toString(16);
+    if (el.dataset.acTooltipRoot !== root) el.dataset.acTooltipRoot = root;
     if (changed) hover.tooltipChanged(el);
   }
 
   /** UIElement::ClearTooltip + the SetTooltipOn bit cleared: the element shows no tooltip. */
   clearHudTooltip(el: HTMLElement): void {
     const had = el.dataset.acTooltipText !== undefined;
+    if (!had && el.dataset.acTooltipRoot === undefined) return; // nothing to clear: no write
     delete el.dataset.acTooltipText;
     delete el.dataset.acTooltipRoot;
     if (had) this.hudTooltipHover?.tooltipChanged(el);

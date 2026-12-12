@@ -263,7 +263,7 @@ describe('road overlays pool across landblocks', () => {
     expect(pos[0]).toBe(0);
     expect(pos[8 * 3]).toBe(192);
     expect(mesh.position.length()).toBe(0);
-    expect(mesh.frustumCulled).toBe(false);
+    expect(mesh.frustumCulled).toBe(true); // PERF.terrain-frustum-cull (verify-perf-terrain-frustum-cull.ts)
     const m = mesh.material as THREE.MeshLambertMaterial;
     expect(m.transparent).toBe(false);
     expect(m.polygonOffsetFactor).toBe(-1);

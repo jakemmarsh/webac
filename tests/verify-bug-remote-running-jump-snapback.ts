@@ -48,6 +48,9 @@ import { adjustMotion, HoldKey } from '../packages/renderer/src/world/RemoteMoti
 import { quatForHeading } from '../packages/renderer/src/world/Heading.js';
 import type { DatDatabase } from '@ac/dat-parser';
 
+/** The human Setup 0x02000001's spheres: a body retail's UpdateObjectInternal @ 0x005156b0 moves (none = it only turns). */
+const HUMAN_SPHERES = [{ origin: { x: 0, y: 0, z: 0.475 }, radius: 0.48 }, { origin: { x: 0, y: 0, z: 1.35 }, radius: 0.48 }];
+
 const FIXTURE = resolve(__dirname, 'fixtures/movement-ab/retail-sweep-2026-10-08.json');
 const haveFixture = existsSync(FIXTURE);
 const haveDat = existsSync(DAT_PATHS.portal);
@@ -289,7 +292,7 @@ interface ObserverTrack { t: number; x: number; y: number }
 /** The observer: a ServerObjectManager with the peer's real human sequence, fed the relayed bytes through ServerMessageHandler. */
 function observe(portal: DatDatabase, relayed: Relayed[], endMs: number): ObserverTrack[] {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
+  const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: HUMAN_SPHERES }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   (som as any).buildMesh = () => new THREE.Group();
   som.setPlayerGuid(0x50000001);
@@ -400,7 +403,7 @@ describe.skipIf(!haveDat || !haveFixture)('two clients: the observer\'s copy of 
 describe('a remote creature\'s jump (an NPC or monster: VectorUpdate with a still state) still coasts on landing', () => {
   it('the copy lands and slides v / ln 20 on the walkable (retail RemotePhysics, unchanged)', () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
+    const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: HUMAN_SPHERES }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (som as any).buildMesh = () => new THREE.Group();
     som.setPlayerGuid(0x50000001);

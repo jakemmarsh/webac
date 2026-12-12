@@ -81,9 +81,12 @@ function fakeAnimated() {
   return { entity: { motionManager: mm, update }, played, removed: () => removedLinks };
 }
 
+/** The human Setup 0x02000001's spheres: a body retail's UpdateObjectInternal @ 0x005156b0 moves (none = it only turns). */
+const HUMAN_SPHERES = [{ origin: { x: 0, y: 0, z: 0.475 }, radius: 0.48 }, { origin: { x: 0, y: 0, z: 1.35 }, radius: 0.48 }];
+
 function rig() {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: [] }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
+  const som = new ServerObjectManager({ loadSetupModel: () => ({ radius: 0.5, height: 1.8, cylSpheres: [], spheres: HUMAN_SPHERES }) } as any, {} as any, { add: () => {}, remove: () => {} } as any);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   (som as any).buildMesh = () => new THREE.Group();
   som.setPlayerGuid(0x50000001);

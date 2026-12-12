@@ -5,6 +5,7 @@ import { GfxObj } from '@ac/dat-parser/file-types/GfxObj.js';
 import { GfxObjDegradeInfo, type GfxObjLOD } from '@ac/dat-parser/file-types/GfxObjDegradeInfo.js';
 import { LruMap } from '../utils/LruMap.js';
 import { inheritPartState } from './PartMaterialState.js';
+import { setBaseLevelDrawn } from './ObjectTranslucency.js';
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 
 /**
@@ -666,12 +667,12 @@ export class DegradeLod {
       level0IsBase: chain.levelIds[0] === gfxObjId,
       level: 0,
     };
-    part.userData.acDegrade = { infoId: chain.infoId, levels: chain.levelIds.length, level: 0 };
+    part.userData.acDegrade = { infoId: chain.infoId, levels: chain.levelIds.length, level: 0, level0IsBase: entry.level0IsBase };
     this.parts.add(entry);
     if (!entry.level0IsBase) {
       // The part draws gfxobj[0] = degrades[0].gfxobj_id from its first
       // frame: swap the base meshes for that GfxObj now (INVALID → nothing).
-      for (const m of entry.base) m.visible = false;
+      for (const m of entry.base) setBaseLevelDrawn(m, false);
       const h0 = this.holderFor(entry, 0);
       if (h0) h0.visible = true;
     }
@@ -836,7 +837,7 @@ export class DegradeLod {
     // Hide the previous level.
     if (entry.level === 0) {
       const h0 = entry.holders[0];
-      if (h0) h0.visible = false; else for (const m of entry.base) m.visible = false;
+      if (h0) h0.visible = false; else for (const m of entry.base) setBaseLevelDrawn(m, false);
     } else {
       const h = entry.holders[entry.level];
       if (h) h.visible = false;
@@ -850,7 +851,7 @@ export class DegradeLod {
         if (h0) h0.visible = true;
       } else {
         const h0 = entry.holders[0];
-        if (h0) h0.visible = true; else for (const m of entry.base) m.visible = true;
+        if (h0) h0.visible = true; else for (const m of entry.base) setBaseLevelDrawn(m, true);
       }
       return;
     }
