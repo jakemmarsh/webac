@@ -6,7 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   probeWebGl2, classifyWebGlFailure, cleanWebGlStatus, detectHelpPlatform, webgl2HelpText,
-  WEBGL_FAILURE_CAUSES, type WebGlFailureCause, type HelpPlatform,
+  WEBGL_FAILURE_CAUSES, crashBlockWaitText, crashBlockGaveUpText, type WebGlFailureCause, type HelpPlatform,
 } from '../packages/renderer/src/boot/WebGlDiagnosis.js';
 import { capabilityProblems, probeCapabilities } from '../packages/renderer/src/boot/Capability.js';
 import { ErrorReporter } from '../packages/renderer/src/telemetry/ErrorReporter.js';
@@ -275,6 +275,22 @@ describe('BOOT.webgl2-diagnosis — the advice per cause and platform', () => {
       const o = at('context_lost_after_crash', nav);
       expect(o).toContain('After a graphics crash, the browser turns graphics off for this site for up to two minutes.');
       expect(o).not.toMatch(/Chrome|Edge|restart/);
+    }
+    // UX.webgl-crash-wait-screen — the wait plate's sentences name the same browser, send nobody to
+    // Reload or a restart, and the gave-up text asks for Reload without saying the game continues by itself.
+    for (const nav of [CHROME_WIN, EDGE_WIN, FIREFOX_WIN, SAFARI_MAC]) {
+      const platform = detectHelpPlatform(nav);
+      const name = platform.browser === 'edge' ? 'Edge' : platform.browser === 'chrome' ? 'Chrome' : 'the browser';
+      const wait = crashBlockWaitText(platform);
+      expect(wait).toEqual([
+        `After a graphics crash, ${name} turns graphics off for this site for up to two minutes.`,
+        'The game keeps trying and starts by itself when they come back. Reloading the page won\'t make it faster.',
+      ]);
+      expect(wait.join(' ')).not.toMatch(/press Reload|restart|quit the browser|can't run/i);
+      const gaveUp = crashBlockGaveUpText(platform);
+      expect(gaveUp).toContain(`After a graphics crash, ${name} turns graphics off for this site, usually for up to two minutes.`);
+      expect(gaveUp).toContain('They have not come back yet. Press Reload to try again.');
+      expect(gaveUp).not.toMatch(/continue by itself|keeps trying/);
     }
     // The other causes keep their wording: the unknown cause still names the restart.
     expect(at('unknown', CHROME_WIN)).toMatch(/quit the browser completely and start it again/);

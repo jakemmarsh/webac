@@ -108,6 +108,9 @@ describe('BUG.webgl-lost-no-notice — the lost-graphics notice', () => {
     for (const line of contextLostNoticeText(true)) expect(text).toContain(line);
     expect(text).toContain('You are still connected');
     expect(text).toContain('You will need to log in again.');
+    // UX.webgl-crash-wait-screen — a reload after a real GPU crash lands in Chromium's crash block, so the notice says so.
+    expect(text).toContain('After reloading, the game may take up to two minutes to start while the browser turns graphics back on.');
+    expect(contextLostNoticeText(true)).toHaveLength(4);
     const btn = p.querySelector('button.context-lost-reload') as HTMLButtonElement;
     expect(btn.textContent).toBe('Reload');
     // Over the world, not a wall: only the plate takes the mouse.
@@ -126,6 +129,8 @@ describe('BUG.webgl-lost-no-notice — the lost-graphics notice', () => {
     expect(text).toContain('The browser reset its graphics');
     expect(text).not.toContain('still connected');
     expect(text).toContain('Press Reload to bring the graphics back.');
+    expect(text).toContain('After reloading, the game may take up to two minutes to start');
+    expect(plate()!.querySelector('button.context-lost-reload')).not.toBeNull();
   });
 
   it('does not take the focus from the chat box (the next Enter must not reload)', () => {

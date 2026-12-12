@@ -194,6 +194,23 @@ describe('ServerObjectManager.lineOfFire: the missile sweep from your body to th
     som.missileLocalPlayer = () => null;
     expect(som.roomAhead(0, 3)).toBeNull();
   });
+
+  // webac#38 (2026-12-10): an object out of the world keeps its mesh and last place; lineOfFire skips it, roomAhead didn't,
+  // so an item picked up (or released out of range, or a lost cell's) where you stood blocked every summon.
+  it('roomAhead: an object out of the world (picked up, parented, released) or in a lost cell takes no room', () => {
+    const som = makeSOM();
+    som.missileEnvironmentSweep = () => null;
+    const swept: number[] = [];
+    som.missileObjectSweep = (o, from, to) => { swept.push(o.guid); return { t: (101.5 - from.y) / (to.y - from.y), normal: null }; };
+    put(som, 0x70000002, 100, 101.5, 10, { itemType: ItemType.Misc, physicsState: 0, outOfWorld: true });
+    put(som, 0x70000003, 100, 101.5, 10, { itemType: ItemType.Misc, physicsState: 0, lostCell: true });
+    expect(som.roomAhead(0, 3)).toBe(true);
+    expect(swept).toEqual([]);
+    // Back in the world (a new position), it blocks again.
+    (som as unknown as { objects: Map<number, ServerObject> }).objects.get(0x70000002)!.outOfWorld = false;
+    expect(som.roomAhead(0, 3)).toBe(false);
+    expect(swept).toEqual([0x70000002]);
+  });
 });
 
 describe('isProjectileSpellType: which spells fly as missiles (the spell table MetaSpellType)', () => {

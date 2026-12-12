@@ -63,7 +63,7 @@ function ubToggleLine(lines: string[]): string[] {
 export function vtankHotkeys(win: VTankWindow): VhsHotkey[] {
   // A key pressed before the window ever loaded the routines loads them first (the profile and its settings live there).
   const vt = (name: string, description: string, defaultCode: string | null, run: () => string[] | Promise<string[]>): VhsHotkey =>
-    ({ id: `VTank/${name}`, plugin: 'VTank', name, description, defaultCode, run: async () => { if (!win.document) await win.load(() => {}); return win.document ? run() : [win.message || 'Your routines have not loaded.']; } });
+    ({ id: `VTank/${name}`, plugin: 'VTank', name, description, defaultCode, run: async () => { if (!win.ready) await win.load(() => {}); return win.ready ? run() : [win.message || 'Your routines have not loaded.']; } });
   const out: VhsHotkey[] = [
     vt('Start/Stop', 'Starts or stops the macro.', 'Pause', () => {
       const on = !win.macroOn;

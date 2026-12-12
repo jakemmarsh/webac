@@ -386,6 +386,38 @@ function crashBlockText(browser: HelpBrowser): string {
     + 'If it keeps happening, update your graphics driver.';
 }
 
+/** "Chrome" / "Edge" / "the browser", as the crash-block texts name it. */
+function crashBlockBrowserName(browser: HelpBrowser): string {
+  return browser === 'edge' ? 'Edge' : browser === 'chrome' ? 'Chrome' : 'the browser';
+}
+
+/**
+ * UX.webgl-crash-wait-screen — the wait plate's sentences while the page waits the block out
+ * (Capability.ts crashWaitPlate; its heading and live line are there). Reload is neither offered nor
+ * suggested: Chromium times the block from the crash, so a reload can't shorten it.
+ */
+export function crashBlockWaitText(platform: HelpPlatform): string[] {
+  return [
+    `After a graphics crash, ${crashBlockBrowserName(platform.browser)} turns graphics off for this site for up to two minutes.`,
+    'The game keeps trying and starts by itself when they come back. Reloading the page won\'t make it faster.',
+  ];
+}
+
+/**
+ * UX.webgl-crash-wait-screen — the capability screen's WebGL text once the wait gave up: the page has
+ * stopped trying, so it no longer says the game continues by itself.
+ */
+export function crashBlockGaveUpText(platform: HelpPlatform): string {
+  const mobile = platform.os === 'android' || platform.os === 'ios';
+  return [
+    INTRO,
+    `After a graphics crash, ${crashBlockBrowserName(platform.browser)} turns graphics off for this site, usually for up to two minutes.`,
+    'They have not come back yet. Press Reload to try again.',
+    mobile ? 'If it keeps happening, close the browser completely and open it again, or restart the phone or tablet.'
+      : 'If it keeps happening, update your graphics driver.',
+  ].join(' ');
+}
+
 const RESTART = 'If the game worked before in this browser, quit the browser completely and start it again: after a '
   + 'graphics crash the browser turns graphics off for the site until it restarts';
 

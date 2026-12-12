@@ -1533,12 +1533,18 @@ async function main() {
       }
       capReporter.bootStage('capability_prompt');
     },
-    show: (issues, recovered) => showCapabilityScreen(document, issues, undefined, recovered),
+    show: (issues, wait) => showCapabilityScreen(document, issues, undefined, wait),
     canCreateWebGl2: () => browserCanCreateWebGl2(document),
     timers: { setTimeout: (fn, ms) => window.setTimeout(fn, ms), now: () => performance.now() },
-    waited: (r) => {
+    // UX.webgl-crash-wait-screen — the wait plate, its budget carried across this tab's reloads.
+    store: pageStorage('session'),
+    waitStarted: (episode) => {
+      console.warn(`[AC] WebGL 2 is blocked after a graphics crash: waiting up to ${Math.round(episode.budgetMs / 1000)} s (reloads during this wait: ${episode.reloads})`);
+      capReporter.webglWait('started', 0, episode.reloads);
+    },
+    waited: (r, episode) => {
       console.warn(`[AC] WebGL 2 after a graphics crash: ${r.recovered ? 'back' : 'still blocked'} after ${Math.round(r.waitedMs / 1000)} s`);
-      capReporter.webglWait(r.recovered ? 'recovered' : 'gave_up', r.waitedMs);
+      capReporter.webglWait(r.recovered ? 'recovered' : 'gave_up', r.waitedMs, episode.reloads);
     },
   });
   preworldReporter.bootStage('era');
@@ -18531,6 +18537,7 @@ async function main() {
         missileLineOfFire: (guid, shot) => serverObjectManager?.missileArcOfFire(guid, shot) ?? null,
         // Room for a summoned pet to appear (the automation's Summon Pets; VirindiTank's 3 m check).
         roomAhead: (heading, metres) => serverObjectManager?.roomAhead(heading, metres) ?? null,
+        roomAheadInfo: (heading, metres) => serverObjectManager?.roomAheadInfo(heading, metres) ?? null,
         cellSees: (from, to) => {
           if ((from >>> 16) !== (to >>> 16) || (from & 0xffff) < 0x100 || (to & 0xffff) < 0x100) return null;
           if (from === to) return true;

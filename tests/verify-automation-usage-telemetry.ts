@@ -15,12 +15,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import {
-  AutomationReporter, MAX_AUTOMATION_EVENTS, MAX_ROUTINE_EVENTS, importKind, routineKind,
+  AutomationReporter, MAX_AUTOMATION_EVENTS, MAX_ROUTINE_EVENTS, PET_EVENTS, importKind, routineKind,
   type AutomationEvent, type AutomationSummaryEvent,
 } from '../packages/renderer/src/telemetry/AutomationReporter.ts';
 import { WorldReporter } from '../packages/renderer/src/telemetry/WorldReporter.ts';
 import { ALL_MODULES_OFF, EXAMPLE_HUNT_PROFILE, type RoutineProfile } from '../packages/shared/src/routines/index.ts';
-import { sanitizeClientAutomation, isAutomationOutcome, GOARROW_REPLIES as BRIDGE_GOARROW_REPLIES } from '../services/ws-tcp-bridge/src/clientAutomation.ts';
+import { sanitizeClientAutomation, isAutomationOutcome, GOARROW_REPLIES as BRIDGE_GOARROW_REPLIES, PET_EVENTS as BRIDGE_PET_EVENTS } from '../services/ws-tcp-bridge/src/clientAutomation.ts';
 import { GOARROW_REPLIES } from '../packages/shared/src/goarrow/commands.ts';
 import { CLIENT_PREWORLD_MAX_BODY } from '../services/ws-tcp-bridge/src/clientPreworld.ts';
 import { resolveBridgeConfig, type BridgeConfig } from '../services/ws-tcp-bridge/src/bridgeUtil.ts';
@@ -216,6 +216,7 @@ describe('AutomationReporter — the session summary', () => {
       runMs: 600_000, running: true, errors: 0,
       imports: { ok: 0, partial: 1, failed: 0 }, importKinds: ['met', 'nav'],
       goarrow: Object.fromEntries(GOARROW_REPLIES.map((k) => [k, 0])) as AutomationSummaryEvent['goarrow'],
+      pet: Object.fromEntries(PET_EVENTS.map((k) => [k, 0])) as AutomationSummaryEvent['pet'],
     } satisfies AutomationSummaryEvent & { eid: string });
     expect(sanitizeClientAutomation(sum)).toEqual(sum);
     expect(JSON.stringify(sum).length).toBeLessThan(CLIENT_PREWORLD_MAX_BODY);
@@ -273,6 +274,33 @@ describe('AutomationReporter — the session summary', () => {
     g.r.goArrowReply('help');
     g.world.left('logout');
     expect(byOutcome(g.events, 'automation_summary')[1]!.goarrow).toMatchObject({ help: 1, to_unknown: 0 });
+  });
+
+  // BUG.pet-summon-room-stale-object (webac#38): what Summon Pets did, so "it stopped summoning" has a cause next time.
+  it('Summon Pets is counted per session by what it did or what held it (closed tokens), and passes the bridge; all three eras\' pages send the same shape', () => {
+    expect([...BRIDGE_PET_EVENTS]).toEqual([...PET_EVENTS]);
+    for (const [era, server] of [['eor', 'coldeve'], ['dm', 'harvestgain'], ['ac1999', 'ac1999']] as const) {
+      const g = rig(era, server);
+      g.world.enteredWorld();
+      // Outside a run nothing is counted (the macro only summons while it runs).
+      g.r.routine({ type: 'pet', event: 'summoned' });
+      g.r.routine({ type: 'start', profile: profile({ macro: true }), driver: 'player' });
+      for (const e of ['summoned', 'summoned', 'room_wall', 'room_wall', 'room_wall', 'room_object', 'no_answer'] as const) g.r.routine({ type: 'pet', event: e });
+      g.r.routine({ type: 'pet', event: 'a wall 2 m ahead' as never });
+      g.world.left('logout');
+      const [sum] = byOutcome(g.events, 'automation_summary');
+      expect(sum.pet).toEqual({ summoned: 2, no_answer: 1, room_wall: 3, room_object: 1, refused: 0, not_sent: 0, mastery: 0, none_listed: 0, unusable: 0 });
+      expect(Object.keys(sum.pet)).toEqual([...PET_EVENTS]);
+      expect(sanitizeClientAutomation(sum)).toEqual(sum);
+      expect(JSON.stringify(sum)).not.toContain('ahead');
+      // The next session starts at zero.
+      g.world.enteredWorld();
+      g.world.left('logout');
+      expect(byOutcome(g.events, 'automation_summary')[1]!.pet.room_wall).toBe(0);
+    }
+    // The bridge keeps only the known tokens, as counts.
+    const junk = sanitizeClientAutomation({ outcome: 'automation_summary', pet: { summoned: 3, room_wall: 'x', 'Door 1.4 m': 9 } }) as { pet: Record<string, number> };
+    expect(junk.pet).toEqual({ summoned: 3, no_answer: 0, room_wall: 0, room_object: 0, refused: 0, not_sent: 0, mastery: 0, none_listed: 0, unusable: 0 });
   });
 
   it('helpers: a profile\'s kind and a file\'s import kind', () => {

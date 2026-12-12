@@ -1057,10 +1057,14 @@ export class PreworldReporter {
   /**
    * BUG.webgl-crash-block-wait — the boot's quiet wait for WebGL 2 after a graphics-crash block
    * (boot/Capability.ts runCapabilityGate) ended: token 'recovered' (the boot went on) or 'gave_up'
-   * (the screen stayed), with `heldMs` = how long it waited.
+   * (the failure plate with Reload), with `heldMs` = how long this page waited.
+   * UX.webgl-crash-wait-screen — token 'started' when the wait plate first shows (no `heldMs`), so a
+   * player who left during the wait is told from a screen that never showed. Every token carries
+   * `count` = this tab's reloads that landed on the wait while it was already running.
    */
-  webglWait(result: 'recovered' | 'gave_up', waitedMs: number): void {
-    this.report('webgl_wait', { token: result, heldMs: Math.max(0, Math.round(waitedMs)) });
+  webglWait(result: 'started' | 'recovered' | 'gave_up', waitedMs: number, reloads = 0): void {
+    const count = Math.max(0, Math.min(1000, Math.trunc(reloads)));
+    this.report('webgl_wait', { token: result, count, ...(result !== 'started' ? { heldMs: Math.max(0, Math.round(waitedMs)) } : {}) });
   }
 
   /**

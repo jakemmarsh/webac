@@ -10,7 +10,7 @@
  *   drove it, why it ended and how long it ran (state changes only, capped
  *   per page);
  * - automation_summary: what one world session did (the bar, the windows
- *   opened, runs, run time, imports, what GoArrow answered);
+ *   opened, runs, run time, imports, what GoArrow answered, what Summon Pets did);
  * - nav_idle: a run with navigation on stood still (a closed reason, indoors
  *   or not, the route's point count; BUG.vtank-nav-stands-still).
  * - routines_store: the routines store merged another tab's or device's
@@ -48,6 +48,8 @@ export const NAV_IDLE_REASONS = ['no_route', 'empty_route', 'route_done', 'modul
 /** What the routines store did, and which store (renderer AutomationReporter ROUTINE_STORE_WHATS / _MODES). */
 export const ROUTINE_STORE_WHATS = ['merged', 'unreadable'] as const;
 export const ROUTINE_STORE_MODES = ['bridge', 'local'] as const;
+/** What the macro's Summon Pets did or was held by, counted per session (renderer AutomationReporter PET_EVENTS; the test pins them equal). */
+export const PET_EVENTS = ['summoned', 'no_answer', 'room_wall', 'room_object', 'refused', 'not_sent', 'mastery', 'none_listed', 'unusable'] as const;
 /** What GoArrow answered the player, counted per session (@ac/shared GOARROW_REPLIES; the test pins them equal). */
 export const GOARROW_REPLIES = [
   'help', 'arrow_on', 'arrow_off', 'no_map', 'to_set', 'to_waited', 'to_unknown', 'route_set', 'reset', 'lock',
@@ -95,6 +97,7 @@ export interface ClientAutomationSummary extends Ids {
   imports: Record<typeof IMPORT_OUTCOMES[number], number> | null;
   importKinds: Array<typeof IMPORT_KINDS[number]> | null;
   goarrow: Record<typeof GOARROW_REPLIES[number], number> | null;
+  pet: Record<typeof PET_EVENTS[number], number> | null;
 }
 export interface ClientRoutinesStore extends Ids { outcome: 'routines_store'; what: typeof ROUTINE_STORE_WHATS[number] | null; mode: typeof ROUTINE_STORE_MODES[number] | null }
 export type ClientAutomationEvent = ClientAutomationOffered | ClientRoutineStarted | ClientRoutineStopped | ClientRoutineError | ClientAutomationSummary | ClientNavIdle | ClientRoutinesStore;
@@ -186,6 +189,7 @@ export function sanitizeClientAutomation(body: unknown): ClientAutomationEvent |
         imports: counts(b.imports, IMPORT_OUTCOMES, MAX_COUNT),
         importKinds: pickList(b.importKinds, IMPORT_KINDS),
         goarrow: counts(b.goarrow, GOARROW_REPLIES, MAX_COUNT),
+        pet: counts(b.pet, PET_EVENTS, MAX_COUNT),
       };
   }
 }

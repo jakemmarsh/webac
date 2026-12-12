@@ -924,7 +924,7 @@ export class ServerObjectManager {
       }
       for (const other of this.objects.values()) {
         if (other === obj || !(other.itemType & ItemType.Creature) || other.guid === this.localPlayerGuid) continue;
-        if (other.wielderId || !other.physics?.inCell || other.outOfWorld || !other.mesh) continue;
+        if (other.wielderId || !other.physics?.inCell || other.outOfWorld || other.lostCell || !other.mesh) continue;
         if (other.physicsState & PhysicsState.Static) continue;
         if (Math.hypot(other.worldX - obj.worldX, other.worldZ - obj.worldZ) >= reach) continue;
         const model = this.objectPhysics(other.setupId);
@@ -3678,6 +3678,14 @@ export class ServerObjectManager {
         if (o.guid === guid || !o.mesh) continue;
         const kind = classifyMissileObstacle(o.physicsState, missileState);
         if (kind === 'ignore') continue;
+        // Only objects in a cell (FindObjCollisions runs on the objects of the
+        // cells the missile crosses): a wielded / held object is parented to
+        // its wielder (CPhysicsObj::set_parent leaves the cell's object
+        // list), and one that left the world or whose cell was released
+        // (leave_world @ 0x005155a0, leave_visibility @ 0x00514220) is in
+        // none, creature or not (BUG.pet-summon-room-stale-object sweep: a
+        // creature frozen in a released cell stopped arrows at its last spot).
+        if (o.wielderId || !ServerObjectManager.inWorldForMissiles(o)) continue;
         const d = Math.hypot(o.worldX - from.x, o.worldZ - from.y);
         // A creature with a physics BSP collides by its parts, like any object (below).
         if ((o.itemType & ItemType.Creature) && !(o.physicsState & PhysicsState.HasPhysicsBSP)) {
@@ -3700,9 +3708,6 @@ export class ServerObjectManager {
         // weenie object (a closed door, a chest, a lifestone) obstructs a
         // missile too: FindObjCollisions runs on any object in the cells the
         // missile crosses, with its Setup's BSP / CylSpheres / Spheres.
-        // A wielded / held object is parented to its wielder, not in a cell
-        // (CPhysicsObj::set_parent leaves the cell's object list).
-        if (o.wielderId || !ServerObjectManager.inWorldForMissiles(o)) continue;
         if (!this.missileObjectSweep || d > reach + ServerObjectManager.MISSILE_OBJECT_REACH) continue;
         best = nearestContact(best, applyObstacleKind(this.missileObjectSweep(o, from, to, radius), kind, o.guid));
       }
@@ -3930,12 +3935,21 @@ export class ServerObjectManager {
 
   /**
    * Is there room `dist` metres ahead of our character along the compass
-   * `headingDeg` (0 north, 90 east), at body height? The same walls, terrain
-   * and solid objects {@link lineOfFire} sweeps (creatures left out). The
-   * automation's pet summon asks it (VirindiTank checks 3 m of room before a
-   * summon: the pet appears there). null when our body isn't known.
+   * `headingDeg` (0 north, 90 east), at body height? The same sweep
+   * {@link lineOfFire} makes ({@link missileSegmentContact}: walls, terrain
+   * and the solid objects in a cell; creatures left out). The automation's pet
+   * summon asks it (VirindiTank checks 3 m of room before a summon: the pet
+   * appears there). `room` false comes with what is in the way (`blocker`: the
+   * object's name, else a wall / the floor / the ceiling; `object` when it is
+   * a server object) and about how far ahead of you it is (`at`, m). null when
+   * our body isn't known.
+   *
+   * BUG.pet-summon-room-stale-object (webac#38, 2026-12-10): this had its own
+   * copy of the object loop without the in-cell rule, so an object that had
+   * left the world (picked up, or its cell released) still took the room from
+   * where its record last stood.
    */
-  roomAhead(headingDeg: number, dist: number, radius = 0.4): boolean | null {
+  roomAheadInfo(headingDeg: number, dist: number, radius = 0.4): { room: boolean; blocker?: string; object?: boolean; at?: number } | null {
     const me = this.missileLocalPlayer?.();
     if (!me || !this.missileEnvironmentSweep) return null;
     const rad = (headingDeg * Math.PI) / 180;
@@ -3944,14 +3958,14 @@ export class ServerObjectManager {
     const z = me.z + me.height * 0.5;
     const from = { x: me.x + u.x * startOff, y: me.y + u.y * startOff, z };
     const to = { x: from.x + u.x * dist, y: from.y + u.y * dist, z };
-    let best = this.missileEnvironmentSweep(from, to, radius);
-    for (const s of this.objects.values()) {
-      if (s.guid === this.playerGuid || !s.mesh || s.wielderId || (s.itemType & ItemType.Creature)) continue;
-      if (classifyMissileObstacle(s.physicsState, PhysicsState.Missile) === 'ignore' || !this.missileObjectSweep) continue;
-      if (Math.hypot(s.worldX - from.x, s.worldZ - from.y) > dist + radius + ServerObjectManager.MISSILE_OBJECT_REACH) continue;
-      best = nearestContact(best, this.missileObjectSweep(s, from, to, radius));
-    }
-    return !(best && best.t < 1);
+    const hit = this.missileSegmentContact(from, to, radius, 0);
+    if (!hit || hit.t >= 1) return { room: true };
+    return { room: false, blocker: this.missileBlockerName(hit), object: hit.objectGuid !== undefined, at: Math.round((startOff + dist * hit.t + radius) * 10) / 10 };
+  }
+
+  /** {@link roomAheadInfo}'s answer alone: true / false, null when our body isn't known. */
+  roomAhead(headingDeg: number, dist: number, radius = 0.4): boolean | null {
+    return this.roomAheadInfo(headingDeg, dist, radius)?.room ?? null;
   }
 
   /** openLineSpot's margin (m) on the bolt's radius: suggested spots clear corners by this much more than ACE needs. */

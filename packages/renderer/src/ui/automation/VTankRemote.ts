@@ -37,25 +37,32 @@ export const VT_REMOTE_SWITCHES: Array<{ label: string; option: string; x: numbe
 ];
 
 export function renderVTankRemote(body: HTMLElement, kit: VTankKit, win: VTankWindow, redraw: () => void, showMain: () => void): void {
+  const after = () => redraw();
+  // The routines not here to edit yet (loading, a failed load, another character's): the switches are drawn
+  // off and dimmed, change nothing, and the line below says why (BUG.vtank-edit-before-load). The model
+  // refuses the edit itself; a click after a failed load tries the load again. The macro's own On still
+  // shows a run and can stop it. Asked before anything is built: a load started here redraws the remote.
+  const ready = win.shownReady(redraw);
   body.innerHTML = '';
   const root = tag(document.createElement('div'), { vtank: 'remote' });
   Object.assign(root.style, { position: 'absolute', left: '0', top: '0', right: '0', bottom: '0' });
   body.appendChild(root);
-  const after = () => redraw();
   for (const s of VT_REMOTE_SWITCHES) {
-    const on = s.option ? win.isOn(s.option) : win.macroOn;
+    const on = s.option ? ready && win.isOn(s.option) : win.macroOn;
+    const live = ready || (!s.option && on);
     const r = document.createElement('div');
     Object.assign(r.style, { display: 'flex', alignItems: 'center', gap: '5px' });
     r.appendChild(kit.check(on, (v) => { if (s.option) win.setValue(s.option, v, after); else win.runMacro(v, after); }));
-    r.appendChild(kit.text(s.label, { color: kit.colors.text }));
-    root.appendChild(at(tag(r, { vtankRemoteSwitch: s.option || 'RunMacro', on: on ? '1' : '0' }), s.x, s.y));
+    r.appendChild(kit.text(s.label, { color: live ? kit.colors.text : kit.colors.dim }));
+    root.appendChild(at(tag(r, { vtankRemoteSwitch: s.option || 'RunMacro', on: on ? '1' : '0', ...(live ? {} : { disabled: '1' }) }), s.x, s.y));
   }
   const say = (r: { ok: boolean; message: string }) => { win.message = r.ok ? '' : r.message; redraw(); };
   root.appendChild(at(tag(kit.flatButton('F', () => say(win.source.status().running ? win.source.forceBuff() : { ok: false, message: 'Turn the macro on to buff.' }), 44, 24), { vtank: 'remote-force-buff' }), 6, 108));
   root.appendChild(at(tag(kit.flatButton('CF', () => say(win.source.cancelForceBuff()), 44, 24), { vtank: 'remote-cancel-force-buff' }), 55, 108));
   root.appendChild(at(tag(kit.flatButton('FC', () => win.followSelected(after), 44, 24), { vtank: 'remote-follow' }), 104, 108));
   root.appendChild(at(tag(kit.flatButton('M', showMain, 22, 18), { vtank: 'remote-main' }), 120, 82));
-  if (win.message) root.appendChild(at(tag(kit.text(win.message, { color: kit.colors.warn, maxWidth: 136 }), { vtank: 'remote-message' }), 2, 134));
+  const line = win.message || (ready ? '' : 'Loading…');
+  if (line) root.appendChild(at(tag(kit.text(line, { color: kit.colors.warn, maxWidth: 136 }), { vtank: 'remote-message' }), 2, 134));
 }
 
 /** Where the history list was scrolled (null: at the bottom, following), per history. */

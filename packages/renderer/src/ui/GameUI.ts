@@ -24954,7 +24954,7 @@ export class GameUI {
     const src = this.automationModel.source;
     const st = src.status();
     const stats = src.stats();
-    const key = JSON.stringify([st.running, st.paused, st.state, st.acting, st.profile, (st.spent ?? []).join(','), stats.kills, stats.kept, stats.left, stats.sold, stats.deaths, stats.rebuffs, Math.floor(stats.xpGained), this.automationModel.onStatsTab ? Math.floor(src.now() / 1000) : 0, this.vtankModel?.activity.lines.at(-1) ?? '', this.vtankModel?.activity.lines.length ?? 0]);
+    const key = JSON.stringify([st.running, st.paused, st.state, st.acting, st.profile, (st.spent ?? []).join(','), stats.kills, stats.kept, stats.left, stats.sold, stats.deaths, stats.rebuffs, Math.floor(stats.xpGained), this.automationModel.onStatsTab ? Math.floor(src.now() / 1000) : 0, this.vtankModel?.activity.lines.at(-1) ?? '', this.vtankModel?.activity.lines.length ?? 0, this.vtankModel?.ready ?? false]);
     if (key === this.automationShownKey) return;
     this.automationShownKey = key;
     if (this.automationPanelVisible) this.renderAutomationBody();

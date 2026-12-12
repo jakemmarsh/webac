@@ -112,6 +112,38 @@ describe('synthetic door: set_ethereal(0) holds a door that closes on our charac
     expect(isEthereal(r)).toBe(false);
   });
 
+  // BUG.pet-summon-room-stale-object sweep (2026-12-10): one in-cell rule. A creature whose cell was released
+  // (CPhysicsObj::leave_visibility @ 0x00514220: in no cell until it comes back) is not among the objects
+  // CObjCell::check_collisions @ 0x0052b7b0 walks, so its frozen record holds no door; back in a loaded cell it does.
+  it('a creature frozen in a released cell does not hold the door; back in view it does', () => {
+    const r = openDoorWithPlayerInside();
+    standAt(r, 5, 5);
+    const CREATURE_SETUP = 0x02000f02;
+    r.som.objectPhysics = (id) => (id === CREATURE_SETUP
+      ? { parts: [], hasPhysicsBSP: false, cylSpheres: [], spheres: [{ origin: { x: 0, y: 0, z: 0.5 }, radius: 0.5 }], sortingSphere: { origin: { x: 0, y: 0, z: 0.5 }, radius: 0.5 } }
+      : synPhysics(id));
+    const d = door(r);
+    // The same spot in the doorway, in a neighbouring cell of the door's landblock.
+    const otherCell = ((d.position!.landblock & 0xffff0000) | (((d.position!.landblock & 0xffff) === 0x0101) ? 0x0102 : 0x0101)) >>> 0;
+    r.som.createObject(objectData({
+      guid: 0x80001235, name: 'Drudge', weenieClassId: 1, itemType: 0x10, setupId: CREATURE_SETUP,
+      position: { ...d.position!, landblock: otherCell, y: d.position!.y + 1 },
+    }));
+    r.som.updateObjectMaint((cell) => (cell >>> 0) !== otherCell, 0);
+    expect(r.som.getObject(0x80001235)!.lostCell).toBe(true);
+    r.som.handleMovementEvent(motionEvent(r.guid, OFF) as never);
+    tick(r.som, 2);
+    expect(isEthereal(r)).toBe(false);
+    // Reopen, the cell loads again, and the creature holds the closing door as any other.
+    r.som.handleMovementEvent(motionEvent(r.guid, ON) as never);
+    tick(r.som, 2);
+    r.som.updateObjectMaint(() => true, 1);
+    expect(r.som.getObject(0x80001235)!.lostCell).toBe(false);
+    r.som.handleMovementEvent(motionEvent(r.guid, OFF) as never);
+    tick(r.som, 2);
+    expect(isEthereal(r)).toBe(true);
+  });
+
   it('a SetState 0x10008 still clears Ethereal while the player overlaps (set_state is unconditional)', () => {
     const r = openDoorWithPlayerInside();
     r.som.handleMovementEvent(motionEvent(r.guid, OFF) as never);

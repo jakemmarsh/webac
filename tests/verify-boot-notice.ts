@@ -123,6 +123,37 @@ describe('BOOT.notice-plate — the boot notice plate (behaviour)', () => {
     expect(resolved).toBe(false);
   });
 
+  it('UX.webgl-crash-wait-screen — the crash-block wait is the same plate with no button row: same size, colours, outline and layer', async () => {
+    const overlay = createLoadingOverlay() as HTMLElement;
+    doc().body.appendChild(overlay);
+    const { crashBlockWaitText, crashBlockGaveUpText } = await import('../packages/renderer/src/boot/WebGlDiagnosis.js');
+    const platform = { os: 'windows', browser: 'chrome' } as const;
+    const crash = { ...ok, webgl2: false, webgl2Failure: { cause: 'context_lost_after_crash', status: null }, platform };
+    const timers = { setTimeout: () => 0, now: () => 0 };
+    void showCapabilityScreen(doc(), capabilityProblems(crash), () => {}, {
+      result: new Promise(() => {}), startedAt: 0, budgetMs: 150_000, probeMs: 10_000, timers,
+      waitText: crashBlockWaitText(platform), gaveUpText: crashBlockGaveUpText(platform),
+    });
+    const screen = doc().getElementById('capability-screen')!;
+    const plate = screen.querySelector('.boot-notice-plate') as HTMLElement;
+    expect(screen.classList.contains('boot-notice')).toBe(true);
+    expect(screen.style.zIndex).toBe(zLayer(ZLayer.BOOT_NOTICE));
+    expect(Number(screen.style.zIndex)).toBeGreaterThan(Number(overlay.style.zIndex));
+    expect(plate.style.width).toBe(`${BOOT_NOTICE_GEOMETRY.plateWidth}px`);
+    expect(plate.style.minHeight).toBe(`${BOOT_NOTICE_GEOMETRY.plateBaseHeight}px`);
+    expect(normColor(plate.style.color)).toBe(normColor(cssFromArgb(DIALOG_TEXT_TEMPLATE.colorArgb)));
+    expect(plate.style.textShadow).toBe(outlineTextShadow(DIALOG_TEXT_TEMPLATE.outlineColorArgb));
+    expect(plate.style.backgroundColor).toBe(normColor(cssRgbaFromArgb(BOOT_NOTICE_COLORS.plateFill.argb)));
+    expect(screen.querySelector('.boot-notice-title')?.textContent).toBe('Waiting for graphics to come back');
+    expect(screen.querySelector('.boot-notice-buttons')).toBeNull();
+    expect(screen.querySelectorAll('button')).toHaveLength(0);
+    // The live line is one more paragraph of the plate's own text style (no style of its own).
+    const live = screen.querySelector('.capability-wait-live') as HTMLElement;
+    expect(live.classList.contains('boot-notice-paragraph')).toBe(true);
+    expect(live.style.color).toBe('');
+    expect(live.style.font).toBe('');
+  });
+
   it('capability, soft problem: "Before you continue", Continue anyway focused, and it hands the page back', async () => {
     const prompt = showCapabilityScreen(doc(), capabilityProblems({ ...ok, deviceMemoryGb: 2, finePointer: false }));
     const screen = doc().getElementById('capability-screen')!;

@@ -1280,6 +1280,49 @@ describe.skipIf(!existsSync(PORTAL))('VirindiTank\'s macro over the real spell t
         expect(host.sent.filter((x) => x === `use ${ESSENCE.toString(16)}`)).toHaveLength(1);
       });
 
+      // BUG.pet-summon-room-stale-object (webac#38, 2026-12-10): a summon held for want of room said nothing.
+      it('no room ahead: the History says what is in the way, once each time the room is lost or the blocker changes; then summons', async () => {
+        skulker();
+        serverAnswers(); // the bolts land, so the fight (and the skulker) lasts the test
+        withSummoning();
+        const data = essence();
+        let cooldownOver = false;
+        let room: { room: boolean; blocker?: string; object?: boolean; at?: number } | null = { room: false, blocker: 'a wall', at: 2.1 };
+        // The server's cooldown enchantment answers a summon at once (ACE: with the charge update).
+        (host as unknown as { cooldownRemaining: (id: number) => number }).cooldownRemaining = (cid) => (cid === 213 && !cooldownOver && host.sent.includes(`use ${ESSENCE.toString(16)}`) ? 45 : 0);
+        (host as unknown as { roomAheadInfo: () => typeof room }).roomAheadInfo = () => room;
+        const pets: string[] = [];
+        api.routine.onLifecycle = (e) => { if (e.type === 'pet') pets.push(e.event); };
+        api.routine.start(vt({ vtank: data, settings }));
+        const lines = () => api.routine.history().filter((h) => /Summon Pets: no room ahead/.test(h));
+        const uses = () => host.sent.filter((x) => x === `use ${ESSENCE.toString(16)}`).length;
+        await step(8000);
+        expect(uses()).toBe(0);
+        expect(lines()).toHaveLength(1);
+        expect(lines()[0]).toContain('Fire Grievver Essence (50) waits: a wall about 2.1 m ahead of you leaves no room for the pet');
+        // The fight goes on meanwhile (the hold takes one step, not the macro).
+        expect(host.sent.some((x) => x.startsWith('attack 80005001') || x.startsWith('cast '))).toBe(true);
+        // Something else in the way now (you turned): said again, as an object.
+        room = { room: false, blocker: 'Door', object: true, at: 1.4 };
+        await step(4000);
+        expect(lines()).toHaveLength(2);
+        expect(lines()[1]).toContain('Door about 1.4 m ahead of you');
+        expect(uses()).toBe(0);
+        // Room: the summon goes out, and the server's cooldown answers it.
+        room = { room: true };
+        await step(12_000);
+        expect(uses()).toBe(1);
+        expect(lines()).toHaveLength(2);
+        // The cooldown over with the same wall ahead again: a new hold, said again.
+        cooldownOver = true;
+        room = { room: false, blocker: 'a wall', at: 2.1 };
+        await step(50_000);
+        expect(uses()).toBe(1);
+        // (The History keeps its newest lines only: the two earlier ones have scrolled off; the events below count all three.)
+        expect(lines().at(-1)).toContain('a wall about 2.1 m ahead of you');
+        expect(pets).toEqual(['room_wall', 'room_object', 'summoned', 'room_wall']);
+      });
+
       it('an essence of another Summoning Mastery than yours (the server\'s PropertyInt 362 for you) is not used', async () => {
         skulker();
         withSummoning();

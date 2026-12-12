@@ -1443,3 +1443,207 @@ describe('VTank window: the message line has its own place; lists keep their scr
     expect(scroller(t.body, '[data-vtank="waypoints"]').scrollTop).toBe(30);
   });
 });
+
+/**
+ * BUG.vtank-edit-before-load (production 2026-12-12, end of retail): a switch changed 12 s after entering the
+ * world, while the routine document was still loading, threw "not loaded" out of the click and the change was
+ * lost. Without the loaded document (loading, a failed load, another character's) the windows draw no live
+ * control, every edit is refused without changing or saving anything, and the controls come back with the
+ * stored values once the load lands. Shared code: the same in every era.
+ */
+describe('BUG.vtank-edit-before-load: no edit without the loaded document', () => {
+  type LoadResult = Awaited<ReturnType<VTankSource['load']>>;
+  /** A window whose source answers each load only when the test says (`answer`), for the character `who.ch`. */
+  async function gated(doc: RoutineDoc) {
+    const f = fakeSource(doc);
+    const who = { ch: 'Claude' as string | null };
+    f.source.character = () => who.ch;
+    const waiting: Array<{ resolve: (r: LoadResult) => void; reject: (e: unknown) => void }> = [];
+    let loads = 0;
+    f.source.load = () => { loads++; return new Promise<LoadResult>((resolve, reject) => { waiting.push({ resolve, reject }); }); };
+    const win = new W.VTankWindow(fakeKit(), f.source, { open: () => {}, close: () => {} });
+    const body = document.createElement('div');
+    const redraw = () => win.render(body, 794, 189, redraw);
+    const { renderVTankRemote } = await import('../packages/renderer/src/ui/automation/VTankRemote.js');
+    const remote = document.createElement('div');
+    const drawRemote = () => renderVTankRemote(remote, fakeKit(), win, drawRemote, () => {});
+    const settle = () => new Promise((r) => setTimeout(r, 0));
+    const answer = async (r: LoadResult = { ok: true, doc: structuredClone(doc) }) => { waiting.shift()!.resolve(r); await settle(); };
+    const refuse = async (e: Error) => { waiting.shift()!.reject(e); await settle(); };
+    const sw = (name: string) => remote.querySelector(`[data-vtank-remote-switch="${name}"]`) as HTMLElement;
+    /** Every edit a control or a key can make, as the windows call them. */
+    const everyEdit = async () => {
+      win.setValue('EnableLooting', true, () => {});
+      win.runMacro(true, () => {});
+      f.select({ name: 'Bob', kind: 'player' });
+      win.followSelected(() => {});
+      win.addWaypoint({ coords: '42.1N, 33.6E', step: null }, () => {});
+      win.newLootProfile('Loot 1');
+      win.editRule('Default', 0, () => {});
+      await win.useTemplate(W.VT_DEFAULT_PROFILE, () => {});
+      await win.loadMetaFrom('Runback', () => {});
+      win.changed(() => {});
+    };
+    return { ...f, who, win, body, redraw, remote, drawRemote, answer, refuse, sw, everyEdit, loads: () => loads, pending: () => waiting.length };
+  }
+
+  it('an edit while the document loads does not throw, changes nothing and saves nothing; the load landing brings the controls back with the stored values', async () => {
+    const t = await gated(docWith(meta()));
+    // In the world: the engine asks for the stand-by profile, which starts the load (as production did).
+    expect(t.win.standbyProfile()).toBeNull();
+    expect(t.win.ready).toBe(false);
+    t.redraw();
+    t.drawRemote();
+    expect(t.loads()).toBe(1);
+    // The main window: the message alone. The remote: every switch off and marked, 'Loading…' under them.
+    expect(t.body.querySelectorAll('[data-vtank-option], [data-vtank="run-macro"]').length).toBe(0);
+    expect(texts(t.body)).toContain('Loading…');
+    for (const s of ['RunMacro', 'EnableMeta', 'EnableBuffing', 'EnableCombat', 'EnableNav', 'EnableLooting', 'FollowAroundCorners', 'TargetLock']) {
+      expect(t.sw(s).dataset.disabled, s).toBe('1');
+      expect(t.sw(s).dataset.on, s).toBe('0');
+    }
+    expect((t.remote.querySelector('[data-vtank="remote-message"]') as HTMLElement).dataset.text).toBe('Loading…');
+    // The production path (the switch's own handler), then every other edit.
+    expect(() => t.win.setValue('EnableLooting', true, t.drawRemote)).not.toThrow();
+    (t.sw('EnableLooting').querySelector('[data-check]') as HTMLElement).click();
+    (t.sw('RunMacro').querySelector('[data-check]') as HTMLElement).click();
+    await t.everyEdit();
+    await flush();
+    expect(t.win.document).toBeNull();
+    expect(t.win.busyEditing).toBe(false);
+    expect(t.saved).toEqual([]);
+    expect(t.calls).toEqual([]);
+    // One load, joined by every refused edit: not one request per click.
+    expect(t.loads()).toBe(1);
+
+    await t.answer();
+    expect(t.win.ready).toBe(true);
+    // No "Default" profile made over the stored document; the stored values show, in both windows, and edit.
+    expect(t.win.document!.profiles.map((p) => p.name)).toEqual(['Runback']);
+    expect((t.body.querySelector('[data-vtank-option="AttackDistance"]') as HTMLInputElement).value).toBe('20');
+    expect(t.sw('EnableCombat').dataset.on).toBe('1');
+    expect(t.sw('EnableCombat').dataset.disabled).toBeUndefined();
+    expect(t.remote.querySelector('[data-vtank="remote-message"]')).toBeNull();
+    (t.sw('EnableLooting').querySelector('[data-check]') as HTMLElement).click();
+    expect(t.sw('EnableLooting').dataset.on).toBe('1');
+    await flush();
+    expect(t.saved).toHaveLength(1);
+    expect(t.saved[0].profiles.map((p) => p.name)).toEqual(['Runback']);
+    expect(t.saved[0].profiles[0].settings).toEqual({ EnableCombat: true, EnableNav: true, AttackDistance: 20, EnableLooting: true });
+    expect(t.saved[0].profiles[0].states).toEqual(meta().states);
+  });
+
+  it('a /vt command and a hotkey wait for the load; when it fails they say so and change nothing', async () => {
+    const t = await gated(docWith(meta()));
+    const cmd = t.win.command('/vt opt set EnableLooting true');
+    const { vtankHotkeys } = await import('../packages/renderer/src/ui/automation/VhsWindow.js');
+    const key = vtankHotkeys(t.win).find((h) => h.id === 'VTank/Target lock')!.run();
+    await t.answer({ ok: false, message: 'The bridge could not be reached.' });
+    expect(await cmd).toEqual(['The bridge could not be reached.']);
+    expect(await key).toEqual(['The bridge could not be reached.']);
+    expect(t.loads()).toBe(1);
+    await flush();
+    expect(t.saved).toEqual([]);
+    expect(t.win.document).toBeNull();
+  });
+
+  it('a failed load: its reason shows, edits are refused and try the load again; the next good load makes the window editable', async () => {
+    const t = await gated(docWith(meta()));
+    const opened = t.win.opened(t.redraw);
+    await t.answer({ ok: false, message: 'The bridge could not be reached.' });
+    await opened;
+    t.drawRemote();
+    expect(t.win.ready).toBe(false);
+    expect(texts(t.body)).toContain('The bridge could not be reached.');
+    expect(t.body.querySelectorAll('[data-vtank-option]').length).toBe(0);
+    expect((t.remote.querySelector('[data-vtank="remote-message"]') as HTMLElement).dataset.text).toBe('The bridge could not be reached.');
+    // Drawing again does not ask again (the reason stays up); an edit does, once.
+    t.redraw();
+    t.drawRemote();
+    expect(t.loads()).toBe(1);
+    (t.sw('TargetLock').querySelector('[data-check]') as HTMLElement).click();
+    await t.everyEdit();
+    expect(t.loads()).toBe(2);
+    expect(texts(t.body)).toContain('Loading…');
+    // The store throwing instead of answering is a failed load too, not an uncaught rejection.
+    await t.refuse(new Error('network down'));
+    expect(t.win.ready).toBe(false);
+    expect(t.win.message).toContain('network down');
+    await flush();
+    expect(t.saved).toEqual([]);
+    expect(t.calls).toEqual([]);
+    expect(t.win.document).toBeNull();
+
+    // Reopened: the load answers, and the window edits the stored document.
+    const again = t.win.opened(t.redraw);
+    await t.answer();
+    await again;
+    expect(t.win.ready).toBe(true);
+    expect(t.win.message).toBe('');
+    expect((t.body.querySelector('[data-vtank-option="EnableCombat"]') as HTMLElement).dataset.on).toBe('1');
+    (t.body.querySelector('[data-vtank-option="EnableLooting"] [data-check]') as HTMLElement).click();
+    (t.body.querySelector('[data-vtank="run-macro"] [data-check]') as HTMLElement).click();
+    expect(t.calls).toContain('run Runback');
+    await flush();
+    expect(t.saved.at(-1)!.profiles.map((p) => p.name)).toEqual(['Runback']);
+    expect(t.saved.at(-1)!.profiles[0].settings).toMatchObject({ EnableCombat: true, AttackDistance: 20, EnableLooting: true });
+  });
+
+  it('another character enters: the first one\'s document is not edited or shown, its pending save keeps its own choice, and the new load is editable', async () => {
+    const doc = docWith({ ...meta(), name: 'Other' }, { ...meta(), name: 'Mine' });
+    doc.characters = { Claude: 'Mine' };
+    const t = await gated(doc);
+    const opened = t.win.opened(t.redraw);
+    await t.answer();
+    await opened;
+    expect(t.win.profile()?.name).toBe('Mine');
+    // An edit, and the other character is in before its save goes (inside the 400 ms).
+    t.win.setValue('EnableLooting', true, t.redraw);
+    t.who.ch = 'Alt';
+    expect(t.win.ready).toBe(false);
+    const before = JSON.stringify(t.win.document);
+    await t.everyEdit();
+    expect(JSON.stringify(t.win.document)).toBe(before);
+    expect(t.calls.filter((c) => c.startsWith('run'))).toEqual([]);
+    // The window shows no control of the first character's document, and the load for the new one is out (once).
+    expect(t.body.querySelectorAll('[data-vtank-option]').length).toBe(0);
+    expect(t.pending()).toBe(1);
+    await flush();
+    // The save that was pending went, as the first character's: its choice under its own name, none for the other.
+    expect(t.saved).toHaveLength(1);
+    expect(t.saved[0].selected).toEqual({ Claude: 'Mine' });
+    expect(t.saved[0].profiles.find((p) => p.name === 'Mine')!.settings).toMatchObject({ EnableLooting: true });
+    await t.answer();
+    expect(t.win.ready).toBe(true);
+    expect(t.win.profile()?.name).toBe('Other');
+    expect((t.body.querySelector('[data-vtank-option="EnableLooting"]') as HTMLElement).dataset.on).toBe('0');
+    (t.body.querySelector('[data-vtank-option="EnableLooting"] [data-check]') as HTMLElement).click();
+    await flush();
+    expect(t.saved).toHaveLength(2);
+    expect(t.saved[1].profiles.find((p) => p.name === 'Other')!.settings).toMatchObject({ EnableLooting: true });
+    expect(t.saved[1].selected).toMatchObject({ Alt: 'Other' });
+  });
+
+  it('a running macro can still be stopped from the remote while the document is being loaded again', async () => {
+    const t = await gated(docWith(meta()));
+    const opened = t.win.opened(t.redraw);
+    await t.answer();
+    await opened;
+    t.win.runMacro(true, () => {});
+    expect(t.calls).toEqual(['run Runback']);
+    // A reload (/vt refresh) is out: the options wait, the run's own switch stays live.
+    const refresh = t.win.command('/vt refresh');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(t.win.ready).toBe(false);
+    t.drawRemote();
+    expect(t.sw('RunMacro').dataset.on).toBe('1');
+    expect(t.sw('RunMacro').dataset.disabled).toBeUndefined();
+    expect(t.sw('EnableCombat').dataset.disabled).toBe('1');
+    (t.sw('RunMacro').querySelector('[data-check]') as HTMLElement).click();
+    expect(t.calls).toEqual(['run Runback', 'pause']);
+    while (t.pending()) await t.answer();
+    await refresh;
+    expect(t.win.ready).toBe(true);
+    expect(t.sw('EnableCombat').dataset.disabled).toBeUndefined();
+  });
+});

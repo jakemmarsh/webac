@@ -1606,6 +1606,7 @@ export class RoutineEngine {
     vt.rebuffed = () => { this.stats.rebuffs++; };
     vt.picked = () => this.handPick;
     vt.followLeash = () => this.followLeashNow();
+    vt.onPet = (event) => this.lifecycle({ type: 'pet', event });
     for (const name of vt.kills()) { this.kills.push({ name, at: this.now() }); this.kills = this.kills.slice(-KILLS_KEPT); this.stats.kills++; }
     return vt;
   }

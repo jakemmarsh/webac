@@ -23,7 +23,8 @@
  * - automation_summary: when a world session ends (WorldReporter's end of
  *   session, every exit), what the session did: the bar shown / toggled /
  *   clicked, the plugin windows opened (closed id list), runs by driver and
- *   stop reason, total run time, action errors and VirindiTank imports.
+ *   stop reason, total run time, action errors, VirindiTank imports and what
+ *   Summon Pets did (summons and holds per cause).
  *   Sent only when the session used something.
  * - nav_idle: a run with navigation on whose character hasn't moved for
  *   RoutineEngine's NAV_IDLE_MS, with a closed reason (no route, empty route,
@@ -88,6 +89,17 @@ export type RoutineErrorPlace = typeof ROUTINE_ERROR_PLACES[number];
  */
 export const NAV_IDLE_REASONS = ['no_route', 'empty_route', 'route_done', 'module_off', 'far', 'no_path', 'held', 'fighting', 'looting', 'buffing', 'other'] as const;
 export type NavIdleReason = typeof NAV_IDLE_REASONS[number];
+
+/**
+ * What the VTank macro's Summon Pets did or was held by, counted per world session (VtMacro.onPet;
+ * BUG.pet-summon-room-stale-object, webac#38: "summoning stops after a while" left nothing to read). `summoned`: a use
+ * the server answered with the cooldown or a charge gone; `no_answer`: a use sent with neither that nor a refusal
+ * within a second (the macro's own cooldown clock runs all the same). Each hold counts once per History line it wrote: no room ahead for the pet (a wall, floor
+ * or ceiling / a named object), the server refused the use, the client couldn't send it, the essence is another
+ * Summoning Mastery's, no essence on the Items tab, none of the listed ones usable.
+ */
+export const PET_EVENTS = ['summoned', 'no_answer', 'room_wall', 'room_object', 'refused', 'not_sent', 'mastery', 'none_listed', 'unusable'] as const;
+export type PetEvent = typeof PET_EVENTS[number];
 /** nav_idle events a page sends at most (one per reason per run, besides). */
 export const MAX_NAV_IDLE_EVENTS = 6;
 /** A VirindiTank import: everything carried over, some of it switched off, or nothing read. */
@@ -117,7 +129,9 @@ export type RoutineLifecycleEvent =
   | { type: 'stop'; reason: RoutineStopReason }
   | { type: 'error'; where: RoutineErrorPlace }
   /** Navigation on and the character still for NAV_IDLE_MS: why, indoors (a dungeon or building), the loaded route's point count. */
-  | { type: 'nav_idle'; reason: NavIdleReason; indoors: boolean; points: number };
+  | { type: 'nav_idle'; reason: NavIdleReason; indoors: boolean; points: number }
+  /** The macro's Summon Pets summoned, or said why it didn't (counted in the session's summary). */
+  | { type: 'pet'; event: PetEvent };
 
 interface Ids { era: string; server: string | null; trace: string; build: string }
 
@@ -185,6 +199,8 @@ export interface AutomationSummaryEvent extends Ids {
    * whether players reach a destination (to_set / to_waited) or keep hitting an error (2026-11-03).
    */
   goarrow: Record<GoArrowReply, number>;
+  /** Summon Pets this session, per {@link PET_EVENTS} (all 0 when no macro summoned or held one). */
+  pet: Record<PetEvent, number>;
 }
 
 export interface RoutinesStoreEvent extends Ids {
@@ -228,6 +244,7 @@ function safe<T>(f: () => T, fallback: T): T {
 const zeroStarts = (): Record<RoutineDriver, number> => ({ player: 0, agent: 0 });
 const zeroStops = (): Record<RoutineStopReason, number> => ({ player: 0, agent: 0, died: 0, rule: 0, replaced: 0, fault: 0, logout: 0 });
 const zeroImports = (): Record<ImportOutcome, number> => ({ ok: 0, partial: 0, failed: 0 });
+const zeroPet = (): Record<PetEvent, number> => Object.fromEntries(PET_EVENTS.map((k) => [k, 0])) as Record<PetEvent, number>;
 const zeroGoArrow = (): Record<GoArrowReply, number> => Object.fromEntries(GOARROW_REPLIES.map((k) => [k, 0])) as Record<GoArrowReply, number>;
 
 export class AutomationReporter {
@@ -263,6 +280,7 @@ export class AutomationReporter {
   private errors = 0;
   private imports = zeroImports();
   private goarrow = zeroGoArrow();
+  private pet = zeroPet();
   private importKinds = new Set<ImportKind>();
 
   constructor(private readonly opts: AutomationReporterOptions) {
@@ -337,6 +355,10 @@ export class AutomationReporter {
     }
     const run = this.run;
     if (!run) return;
+    if (e.type === 'pet') {
+      if (this.enterAt !== null && (PET_EVENTS as readonly string[]).includes(e.event)) this.pet[e.event]++;
+      return;
+    }
     if (e.type === 'nav_idle') {
       if (!(NAV_IDLE_REASONS as readonly string[]).includes(e.reason) || this.navIdleSent >= MAX_NAV_IDLE_EVENTS) return;
       const points = Number.isInteger(e.points) && e.points >= 0 ? Math.min(e.points, 10_000) : 0;
@@ -378,6 +400,7 @@ export class AutomationReporter {
     this.runMs = 0;
     this.errors = 0;
     this.goarrow = zeroGoArrow();
+    this.pet = zeroPet();
     if (this.run) { this.run.countedFrom = at; this.kinds.add(this.run.kind); }
     // Imports made at character select (the editor is open there too) count in the session that follows.
   }
@@ -409,6 +432,7 @@ export class AutomationReporter {
         imports: { ...this.imports },
         importKinds: IMPORT_KINDS.filter((k) => this.importKinds.has(k)),
         goarrow: { ...this.goarrow },
+        pet: { ...this.pet },
       });
     }
     this.imports = zeroImports();

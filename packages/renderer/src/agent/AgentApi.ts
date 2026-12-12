@@ -346,6 +346,11 @@ export interface AgentHost {
    * terrain and solid objects a missile collides with, swept `metres` along the compass `heading`. null: can't tell.
    */
   roomAhead?(heading: number, metres: number): boolean | null;
+  /**
+   * {@link roomAhead} with what is in the way when there is no room: its name (an object's, else a wall / the floor /
+   * the ceiling), whether it is an object, and about how far ahead of you (m). null when the client can't tell.
+   */
+  roomAheadInfo?(heading: number, metres: number): { room: boolean; blocker?: string; object?: boolean; at?: number } | null;
   /** The era's special ammunition: [name, UseSpecialAmmo mask] (tools/build-ammo-tables.ts). */
   specialAmmoTable?(): Promise<Array<[string, number]> | null>;
   /** The era's spell table (the macro's planners build spell families from it). */
@@ -1854,6 +1859,14 @@ export class AgentApi {
   }
   /** Whether there is room `metres` straight ahead of you (null: can't tell). */
   roomAhead(metres: number): boolean | null { const me = this.self(); return me ? this.host.roomAhead?.(me.heading, metres) ?? null : null; }
+  /** {@link roomAhead} naming what is in the way (the host's roomAheadInfo; a host with only roomAhead gives the bare answer). */
+  roomAheadInfo(metres: number): { room: boolean; blocker?: string; object?: boolean; at?: number } | null {
+    const me = this.self();
+    if (!me) return null;
+    if (this.host.roomAheadInfo) return this.host.roomAheadInfo(me.heading, metres);
+    const room = this.host.roomAhead?.(me.heading, metres) ?? null;
+    return room === null ? null : { room };
+  }
   async specialAmmoTable(): Promise<Array<[string, number]> | null> { return (await this.host.specialAmmoTable?.()) ?? null; }
   /** Your enchantments now, with each spell's family and level from the spell table (the buff planner). */
   activeSpellsNow(): Array<{ spellId?: number; name: string; category?: number; power?: number; remaining: number }> {

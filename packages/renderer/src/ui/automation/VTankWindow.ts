@@ -587,7 +587,8 @@ export class VTankWindow {
   constructor(private readonly kit: VTankKit, readonly source: VTankSource, private readonly dialogs: VTankDialogs) {
     this.loot = new VtLootEditor({
       kit, dialogs,
-      profile: () => this.profile(),
+      // Nothing to edit while the document isn't here (ready): the editor's edits would go nowhere.
+      profile: () => (this.ready ? this.profile() : null),
       changed: () => this.changed(() => {}),
       redraw: () => this.redrawWindow(),
       giveFile: (f) => this.giveFile(f),
@@ -620,6 +621,42 @@ export class VTankWindow {
   private saving = false;
   private lastCheck = -Infinity;
   private checking: Promise<boolean> | null = null;
+  /** The load that is out (source.load() not answered yet), and the redraws to run when it lands. */
+  private loading: Promise<void> | null = null;
+  private loadRedraws = new Set<() => void>();
+
+  /**
+   * The account's document is here for the character now in the world, and no load is about to replace it:
+   * the only state the windows' controls edit in (BUG.vtank-edit-before-load, production 2026-12-12: a switch
+   * changed 12 s after entering the world, the document still loading, threw "not loaded" and the change was
+   * lost). Otherwise (loading, a load that failed, a character change not loaded for yet) the windows draw
+   * the message line alone, and every edit is refused without touching or saving anything.
+   */
+  get ready(): boolean { return this.doc !== null && this.loading === null && this.loadedFor === this.source.character(); }
+
+  /**
+   * An edit may go ahead (ready). When not, nothing is changed: the message line says why ('Loading…'), and
+   * with no load out one starts, so a failed load is tried again by the click that needed it and the controls
+   * come back when it lands.
+   */
+  private editable(redraw: () => void): boolean {
+    if (this.ready) return true;
+    void this.load(redraw);
+    return false;
+  }
+
+  /**
+   * A window is drawing itself: false while there is no document to show or edit. With no load out and none
+   * failed (a failed load's reason stays on the message line until a tab click or a control clears it), the
+   * load starts here, so a window left open across a character change never sits on a stale document.
+   */
+  shownReady(redraw: () => void): boolean {
+    if (this.ready) return true;
+    // A load out: this window is drawn again when it lands. None out and none failed: it starts here.
+    if (this.loading) this.loadRedraws.add(redraw);
+    else if (!this.message) void this.load(redraw);
+    return false;
+  }
 
   /**
    * Edits here that the store doesn't have yet, or an editor open on the document (the meta rule editor, the
@@ -722,10 +759,29 @@ export class VTankWindow {
     await this.refreshStored();
   }
 
-  async load(redraw: () => void): Promise<void> {
+  /**
+   * Load the account's document for the character in the world. One load at a time: a call while one is out
+   * joins it (its redraw runs when it lands too). The main window is redrawn at both ends, so no control
+   * drawn from the document being replaced stays on screen.
+   */
+  load(redraw: () => void): Promise<void> {
+    this.loadRedraws.add(redraw);
+    if (this.loading) { redraw(); return this.loading; }
     this.message = 'Loading…';
-    redraw();
-    const r = await this.source.load();
+    const all = () => { for (const f of new Set([...this.loadRedraws, this.redrawWindow])) f(); };
+    const run = this.loadOnce().finally(() => {
+      this.loading = null;
+      all();
+      this.loadRedraws.clear();
+    });
+    this.loading = run;
+    all();
+    return run;
+  }
+
+  private async loadOnce(): Promise<void> {
+    let r: Awaited<ReturnType<VTankSource['load']>>;
+    try { r = await this.source.load(); } catch (e) { r = { ok: false, message: `Your routines could not be loaded (${e instanceof Error ? e.message : String(e)}).` }; }
     if (r.ok) {
       this.doc = r.doc as RoutineDoc;
       this.base = structuredClone(this.doc);
@@ -737,15 +793,18 @@ export class VTankWindow {
       // The profile this character last chose (BUG.routine-settings-reset), else its Mine only one, else the first.
       this.profileName = this.source.status().profile ?? startingProfile(this.doc, ch);
       this.message = '';
-    } else this.message = r.message;
-    redraw();
+    } else this.message = r.message || 'Your routines could not be loaded.';
   }
 
   /** The macro settings profile shown (VirindiTank's "Macro Settings"). */
   profile(): RoutineProfile | null { return this.doc?.profiles.find((p) => p.name === this.profileName) ?? null; }
   private running(): boolean { const s = this.source.status(); return s.running && s.profile === this.profileName; }
 
-  /** A profile to edit: the shown one, or a new "Default" one (VTank always has a profile). */
+  /**
+   * A profile to edit: the shown one, or a new "Default" one (VTank always has a profile). Only with the
+   * document loaded: every way in checks `editable` / `ready` first, since a "Default" made over a document
+   * that has not loaded would be saved over the player's stored settings.
+   */
   private ensureProfile(): RoutineProfile {
     let p = this.profile();
     if (p) return p;
@@ -759,6 +818,8 @@ export class VTankWindow {
 
   /** VirindiTank saves every change at once: apply it to the run, then save the account's document (debounced). */
   changed(redraw: () => void): void {
+    // Nothing is marked or saved without the loaded document (an editor left open over a load, a character change).
+    if (!this.ready) { redraw(); return; }
     this.unsaved = true;
     this.editGen++;
     const p = this.profile();
@@ -784,8 +845,10 @@ export class VTankWindow {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
     this.doc.schemaVersion = ROUTINE_SCHEMA_VERSION;
     this.doc.updatedAt = new Date(this.source.now() > 1e12 ? this.source.now() : Date.now()).toISOString();
-    // The profile shown is this character's choice, kept for its next login (BUG.routine-settings-reset).
-    const ch = this.source.character();
+    // The profile shown is this character's choice, kept for its next login (BUG.routine-settings-reset): the
+    // character the document was loaded for, so a save still pending when another character enters never
+    // writes this one's choice as the other's.
+    const ch = this.loadedFor;
     if (ch && this.profileName && this.doc.profiles.some((p) => p.name === this.profileName) && this.doc.selected?.[ch] !== this.profileName) {
       this.doc.selected = { ...(this.doc.selected ?? {}), [ch]: this.profileName };
     }
@@ -859,6 +922,7 @@ export class VTankWindow {
   }
 
   setValue(name: string, v: string | number | boolean, redraw: () => void): void {
+    if (!this.editable(redraw)) return;
     const p = this.macroProfile();
     const key = vtOption(name)?.name ?? name;
     p.settings = { ...(p.settings ?? {}), [key]: v };
@@ -880,6 +944,8 @@ export class VTankWindow {
 
   render(body: HTMLElement, w: number, h: number, redraw: () => void): void {
     this.redrawWindow = redraw;
+    // Before anything is built: a load started here draws the window itself (its 'Loading…').
+    const ready = this.shownReady(redraw);
     // A list keeps its place across the rebuild (a pick in Advanced Options' combo box re-rendered it at the top,
     // 2026-11-17): each list box is keyed by its view (VTankWindow.list), so another tab's list starts at the top.
     const scroll = captureScroll(body);
@@ -897,7 +963,7 @@ export class VTankWindow {
     // The window's message line: in the tab strip's free space, right of the tabs, so it never covers a control
     // (it was drawn over the tab's bottom row, 2026-11-17). One line; the whole text is its tooltip. A message
     // belongs to the view it came from: changing tabs or opening / closing Advanced Options clears it.
-    if (this.doc && this.message) {
+    if (ready && this.message) {
       const line = el('div', { flex: '1 1 auto', minWidth: '0', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', paddingLeft: '12px' }, { vtank: 'message' });
       line.title = this.message;
       const t = kit.text(this.message, { color: kit.colors.warn });
@@ -908,7 +974,8 @@ export class VTankWindow {
     root.appendChild(tabs);
     const area = el('div', { position: 'absolute', left: '0', top: '18px', width: `${w}px`, height: `${h - 18}px` });
     root.appendChild(area);
-    if (!this.doc) { area.appendChild(at(kit.text(this.message || 'Loading…', { color: kit.colors.dim }), 8, 8)); return; }
+    // No document to edit (loading, a failed load, another character's): the message alone, no controls.
+    if (!ready) { area.appendChild(at(tag(kit.text(this.message || 'Loading…', { color: kit.colors.dim }), { vtank: 'not-loaded' }), 8, 8)); return; }
     const ch = h - 18;
     if (this.advanced) this.renderAdvanced(area, w, ch, redraw);
     else if (this.tab === 'options') this.renderOptions(area, w, ch, redraw);
@@ -1039,6 +1106,8 @@ export class VTankWindow {
 
   /** Run Macro: on starts the profile (or resumes it); off pauses it, as VirindiTank's switch does. */
   runMacro(on: boolean, redraw: () => void): void {
+    // Starting needs the profile; stopping never does.
+    if (on && !this.editable(redraw)) return;
     const st = this.source.status();
     let r: { ok: boolean; message: string };
     if (on) r = this.running() && st.paused ? this.source.resume() : st.running && st.profile !== this.profileName ? { ok: false, message: `"${st.profile}" is running` } : this.source.run(this.ensureProfile());
@@ -1203,6 +1272,7 @@ export class VTankWindow {
 
   /** Add a waypoint where the insert menu says (Add to End / Insert Above / Insert Below the selected one). */
   addWaypoint(wp: Waypoint, redraw: () => void): void {
+    if (!this.editable(redraw)) return;
     const r = this.ensureRoute();
     const wps = routeWaypoints(r);
     const sel = this.waypoint;
@@ -1611,6 +1681,7 @@ export class VTankWindow {
 
   /** Edit Meta Rule (Vtguide-meta.png): condition and its state on the left, the action on the right, Close. */
   editRule(state: string, index: number, redraw: () => void): void {
+    if (!this.editable(redraw)) return;
     this.editing = { state, index };
     this.ruleHelp = null;
     // One dialog at a time: the loot editor gives way.
@@ -1810,6 +1881,7 @@ export class VTankWindow {
    * Mine only on (BBG: "[By char]: Creates a profile for that character only, same as Toggling Mine Only").
    */
   async useTemplate(which: string, redraw: () => void): Promise<void> {
+    if (!this.editable(redraw)) return;
     const doc = this.doc;
     const ch = this.source.character();
     if (!doc) return;
@@ -1916,6 +1988,7 @@ export class VTankWindow {
    * profile had stays in its list.
    */
   followSelected(redraw: () => void): void {
+    if (!this.editable(redraw)) return;
     const s = this.source.selection();
     if (!s || s.kind !== 'player') { this.message = 'Select the player to follow first.'; redraw(); return; }
     const p = this.ensureProfile();
@@ -1946,6 +2019,7 @@ export class VTankWindow {
   /** Looting's New: "/vt loot new " in the chat box to finish (VTank CHG .172); with no chat box, "Loot N" at once. */
   lootNew(): void {
     if (this.kit.pasteChat) { this.kit.pasteChat('/vt loot new '); return; }
+    if (!this.editable(this.redrawWindow)) return;
     const q = this.ensureProfile();
     let i = 1;
     while (q.lootSets?.[`Loot ${i}`]) i++;
@@ -1954,6 +2028,7 @@ export class VTankWindow {
 
   /** A blank loot profile under `name`, made the Looting profile and opened in the loot editor. */
   newLootProfile(name: string): void {
+    if (!this.editable(this.redrawWindow)) return;
     const p = this.ensureProfile();
     p.lootSets = { ...(p.lootSets ?? {}), [name]: [] };
     p.lootSet = name;
@@ -1995,6 +2070,7 @@ export class VTankWindow {
    * has rules no other profile keeps, is asked about first (VTank's lived in its .met file; ours only here).
    */
   async loadMetaFrom(name: string, redraw: () => void): Promise<void> {
+    if (!this.editable(redraw)) return;
     const doc = this.doc;
     const from = doc?.profiles.find((x) => x.name === name);
     if (!doc || !from) return;
@@ -2051,10 +2127,10 @@ export class VTankWindow {
    */
   async importFiles(files: Array<{ name: string; text: string }>): Promise<string[]> {
     if (!files.length) return [];
-    if (!this.doc) await this.load(() => {});
+    if (!this.ready) await this.load(() => {});
     else await this.refreshStored(5000);
     const doc = this.doc;
-    if (!doc) return [this.message || 'Your routines have not loaded.'];
+    if (!doc || !this.ready) return [this.message || 'Your routines have not loaded.'];
     const names = this.kit.names?.() ?? {};
     const S = this.ensureProfile();
     type In = { file: string; stem: string; name: string; text: string };
@@ -2274,11 +2350,11 @@ export class VTankWindow {
     // whose load can take seconds or fail (no token, bridge unreachable). Before, a failed load answered
     // every /ub line (/ub dungeonmaps too) with "Your routines have not loaded." and a hung one answered nothing.
     if (/^\s*\/ub(\s|$)/i.test(line)) return this.ubCommand(line);
-    if (!this.doc) await this.load(() => {});
+    if (!this.ready) await this.load(() => {});
     // A command reads the document and may save it: take in one stored elsewhere first, so it isn't saved over.
     else await this.refreshStored(5000);
     const doc = this.doc;
-    if (!doc) return [this.message || 'Your routines have not loaded.'];
+    if (!doc || !this.ready) return [this.message || 'Your routines have not loaded.'];
     const extra = await this.toolCommand(line);
     if (extra) return extra;
     const args = line.trim().replace(/^\/(vt|vtank)\s*/i, '').split(/\s+/).filter(Boolean);

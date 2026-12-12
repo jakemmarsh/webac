@@ -47,6 +47,9 @@ export const CONTEXT_LOST_NOTICE_GRACE_MS = 10_000;
 
 export const CONTEXT_LOST_NOTICE_ID = 'context-lost-notice';
 
+/** The notice's last line, on every screen: what a reload after a graphics crash can lead into. */
+export const CONTEXT_LOST_RELOAD_WAIT_LINE = 'After reloading, the game may take up to two minutes to start while the browser turns graphics back on.';
+
 /**
  * The notice's lines. `inWorld`: a world session is up (the character is in
  * the game). A reload goes back to the launcher, which remembers the world
@@ -61,6 +64,9 @@ export function contextLostNoticeText(inWorld: boolean): string[] {
   } else {
     lines.push('Press Reload to bring the graphics back.');
   }
+  // UX.webgl-crash-wait-screen — after a real GPU crash the reload lands in Chromium's crash block
+  // (boot/Capability.ts waits it out), so the notice says the wait may come before the game does.
+  lines.push(CONTEXT_LOST_RELOAD_WAIT_LINE);
   return lines;
 }
 

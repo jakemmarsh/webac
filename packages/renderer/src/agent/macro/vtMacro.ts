@@ -57,6 +57,7 @@ import type { DrainRow } from './drainPlan.ts';
 import { itemCastLine } from './itemDebuffs.ts';
 import { useWouldPutOn } from './itemUse.ts';
 import { isSummoningEssence, petRefusal, planPetRefill, SUMMONING_SKILL } from './petRefill.ts';
+import type { PetEvent } from '../../telemetry/AutomationReporter.ts';
 import { carriedWeaponKind, wieldedWeapon, wornShield, type WieldedKind } from './wieldedWeapon.ts';
 
 /** A spell that dispels negative Life Magic (by its description in the era's own SpellTable). */
@@ -821,7 +822,9 @@ export class VtMacro {
    * - a refused summon waits REFUSED_RETRY_MS before it is tried again; one refused for its Summoning Mastery
    *   ("You must be a Naturalist to use the …": ACE sends no essence's mastery, so this is the only word of
    *   it) is left out until your mastery changes, and the next essence is tried;
-   * - there is no room 3 m ahead for the pet to appear (the client's collision sweep; can't tell = room).
+   * - there is no room 3 m ahead for the pet to appear (the client's collision sweep; can't tell = room). The History
+   *   says so once, naming what is in the way, each time the room is lost (petRoomHeld; before 2026-12-10 it held in
+   *   silence: webac#38).
    * A summon that works has no reply line (ACE PetDevice.ActOnUse: the charges and the cooldown change), so
    * it is used as a routine uses a carried item and the fight goes on, not ac_use's 10 s wait for a reply.
    * When nothing can be summoned with a fight in pet range, the History says why once (petSilence).
@@ -850,40 +853,68 @@ export class VtMacro {
     const who = { ...(me ? { level: me.level } : {}), ...(mastery !== undefined ? { mastery } : {}) };
     const pet = planPet({ ...base, monsters }, { range, minMonsters, devices, ...who });
     if (!pet) return this.petSilence(p, base, monsters, listed, { range, minMonsters, ...who });
-    if (this.api.roomAhead(3) === false) return null;
+    const room = this.api.roomAheadInfo(VtMacro.PET_ROOM_M);
+    if (room && !room.room) return this.petRoomHeld(room, pet.device.name);
+    this.petRoomSaid = null;
     return { label: `pet: ${pet.why}`, run: async () => {
       // Held until the server answers; a refusal waits REFUSED_RETRY_MS, a summon its cooldown.
       this.petRetryAt = this.now() + 5_000;
       const since = this.api.currentSeq();
       const res = await this.api.useCarried(pet.device.guid);
       // The client couldn't send it: the same a moment later, so it waits as a refused buff item does (BUG.autowield-full-pack-spam sweep).
-      if (!res.ok) { this.petRetryAt = this.now() + VtMacro.REFUSED_RETRY_MS; return res; }
+      if (!res.ok) { this.petRetryAt = this.now() + VtMacro.REFUSED_RETRY_MS; this.onPet?.('not_sent'); return res; }
       // ACE answers a refusal with a line before its UseDone; a summon with the cooldown enchantment and the charge update.
       const cd = itemCooldown(pet.device);
       const left = pet.device.ints?.[PropertyInt.Structure];
       let refusal: ReturnType<typeof petRefusal> = null;
+      // The server's own sign of a summon (the cooldown enchantment or a charge gone) seen in time, for the telemetry.
+      let answered = false;
       for (let w = 0; w < VtMacro.PET_ANSWER_POLLS; w++) {
         refusal = petRefusal(this.api.eventsSince(since).flatMap((e) => (e.type === 'chat' || e.type === 'use-failed' ? [e.text.replace(/^\(\w+\) /, '')] : [])), pet.device.name);
         if (refusal) break;
-        if (cd && this.api.cooldownRemaining(cd.id) > 0) break;
+        if (cd && this.api.cooldownRemaining(cd.id) > 0) { answered = true; break; }
         const now = this.api.inventory().find((i) => i.guid === pet.device.guid)?.structure;
-        if (left !== undefined && now !== undefined && now < left) break;
+        if (left !== undefined && now !== undefined && now < left) { answered = true; break; }
         await new Promise((ok) => setTimeout(ok, 100));
       }
       if (refusal?.mastery) {
         // Never this essence again while your mastery is what it is; the next listed one at once.
         this.petWrongMastery.set(pet.device.name.toLowerCase(), refusal.mastery);
         this.petRetryAt = this.now();
+        this.onPet?.('mastery');
         return { ok: false, message: `${res.message}\n  ${refusal.line}: ${pet.device.name} needs a ${refusal.mastery} (your Summoning Mastery isn't), so it is left out from now on` };
       }
       if (refusal) {
         this.petRetryAt = this.now() + VtMacro.REFUSED_RETRY_MS;
+        this.onPet?.('refused');
         return { ok: false, message: `${res.message}\n  the server refused it: ${refusal.line} (tried again in ${VtMacro.REFUSED_RETRY_MS / 1000} s)` };
       }
       if (cd) this.cooldownUntil.set(cd.id, this.now() + cd.seconds * 1000);
       this.petRetryAt = this.now();
+      this.onPet?.(answered ? 'summoned' : 'no_answer');
       return res;
     } };
+  }
+  /** VirindiTank's room check before a summon (m ahead of you: the pet appears there; ACE Pet.Init places it in front of you). */
+  static readonly PET_ROOM_M = 3;
+  /** What took the room for a pet when the History last said so (null: there was room at the last look). */
+  private petRoomSaid: string | null = null;
+  /** Summon Pets summoned, or wrote why it didn't (RoutineEngine counts them for the session's telemetry: PET_EVENTS). */
+  onPet?: (event: PetEvent) => void;
+
+  /**
+   * No room ahead for the pet: the History says what is in the way, once each time the room is lost or the thing in
+   * the way changes (webac#38: a summon held this way said nothing, for as long as you faced the wall). Nothing is
+   * turned or moved for it: the next summon goes out when the fight has you facing open floor.
+   */
+  private petRoomHeld(room: { blocker?: string; object?: boolean; at?: number }, device: string): VtStep | null {
+    const what = room.blocker ?? 'something';
+    if (this.petRoomSaid === what) return null;
+    this.petRoomSaid = what;
+    this.onPet?.(room.object ? 'room_object' : 'room_wall');
+    const where = room.at !== undefined ? ` about ${room.at} m ahead of you` : ' ahead of you';
+    const message = `${device} waits: ${what}${where} leaves no room for the pet (VTank wants ${VtMacro.PET_ROOM_M} m clear in front of you, where it appears); it is summoned once you face open floor`;
+    return { label: 'Summon Pets: no room ahead for the pet', run: async () => ({ ok: true, message }) };
   }
   /** How many 100 ms looks a summon takes for the server's answer before going on (a refusal comes with the UseDone). */
   static readonly PET_ANSWER_POLLS = 10;
@@ -926,6 +957,7 @@ export class VtMacro {
       if (waiting.some((i) => t - (this.petLookAt.get(i.guid) ?? t) < 3000)) return null;
       const carried = [...new Set(inv.filter((i) => !tab.has(i.name.toLowerCase()) && isSummoningEssence({ ints: this.api.itemData(i.guid)?.int })).map((i) => i.name))];
       this.petSaid.add('none');
+      this.onPet?.('none_listed');
       const message = carried.length
         ? `you carry ${carried.join(', ')}: add ${carried.length > 1 ? 'one' : 'it'} with Add on the Items tab (VTank summons only the pets listed there; choosing [Default] on the Profiles tab again lists the essences you carry)`
         : 'nothing to summon with (VTank summons only the pets listed on the Items tab)';
@@ -939,6 +971,7 @@ export class VtMacro {
     const key = `unusable:${why.join('|')}`;
     if (this.petSaid.has(key)) return null;
     this.petSaid.add(key);
+    this.onPet?.('unusable');
     return { label: 'Summon Pets: no essence on the Items tab you can use', run: async () => ({ ok: true, message: why.join('; ') }) };
   }
 
