@@ -22,6 +22,16 @@ describe('launch-filter.sh: clean closes with the bridge buffer fields', () => {
   it('still drops the older bridge line without them', () => {
     expect(run([close('')])).not.toContain('5667074fdfc950c8');
   });
+  it('drops a clean close with one trailing ack-sized datagram (2026-12-13, traces b630d6478e078c81 / ab5b20b29761502c)', () => {
+    expect(run([close(' wsBuffered=0 wsBufferedMax=0 closedDrops=1 closedDropBytes=28')])).not.toContain('5667074fdfc950c8');
+    expect(run([close(' wsBuffered=0 wsBufferedMax=0 closedDrops=1 closedDropBytes=24')])).not.toContain('5667074fdfc950c8');
+    expect(run([close(' wsBuffered=0 wsBufferedMax=0 closedDrops=1 closedDropBytes=60', 1001)])).not.toContain('5667074fdfc950c8');
+  });
+  it('keeps a close with more or larger trailing datagrams', () => {
+    expect(run([close(' wsBuffered=0 wsBufferedMax=0 closedDrops=1 closedDropBytes=61')])).toContain('5667074fdfc950c8');
+    expect(run([close(' wsBuffered=0 wsBufferedMax=0 closedDrops=2 closedDropBytes=48')])).toContain('5667074fdfc950c8');
+    expect(run([close(' wsBuffered=0 wsBufferedMax=0 closedDrops=180 closedDropBytes=77537')])).toContain('5667074fdfc950c8');
+  });
   it('keeps a close that dropped datagrams', () => {
     expect(run([close(' wsBuffered=0 wsBufferedMax=2000000 backpressureDrops=12')])).toContain('5667074fdfc950c8');
   });
