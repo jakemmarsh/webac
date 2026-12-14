@@ -151,6 +151,10 @@ def collect(source, window_start=None):
         ev, out, t = o.get('event'), o.get('outcome'), str(o['t'])
         if ev not in COUNTED:
             continue
+        # Somebody's own build of the public source (build "local-<ms>", never a deployed build) reports to our
+        # bridge too; it is not a visit to playwebac.com (2026-12-14: 46 such addresses against 14 real ones).
+        if str(o.get('build') or '').startswith('local-'):
+            continue
         key = (t, ev, ip, out, o.get('session'))
         if key in seen_keys:
             continue
