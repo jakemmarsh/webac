@@ -41,7 +41,8 @@
 
 import * as THREE from 'three';
 import { partMeshes } from '../models/ObjectTranslucency.js';
-import { applyRetailLighting, retailLightingKindOf, setMaterialLuminosity, srgbToLinear } from '../models/RetailLighting.js';
+import { setMaterialLuminosity, srgbToLinear } from '../models/RetailLighting.js';
+import { disposeOwnedMaterials, ownedCopyOf } from '../models/MaterialOwnership.js';
 
 /** `SearchReason` (acclient.pdb): why the SmartBox looked for an object. */
 export const enum SearchReason {
@@ -199,10 +200,17 @@ function isLitMaterial(m: THREE.Material): m is THREE.MeshLambertMaterial {
  * material (MaterialFactory caches one instance per surface). A clone drops
  * `onBeforeCompile`, so the retail shading is re-applied to it.
  */
-export function copyLitMaterial(m: THREE.Material): THREE.Material {
+export function copyLitMaterial(m: THREE.Material, geometry?: THREE.BufferGeometry): THREE.Material {
   // CORE.17.q.b — the copy stays in the pass its part is drawn in (a
   // creature inside a cell keeps the no-sun `cellobject` set while selected).
-  return applyRetailLighting(m.clone(), retailLightingKindOf(m) ?? 'object');
+  // BUG.selected-cell-copy-stuck-in-cell-pass — through the one CopyMaterial
+  // recipe (MaterialOwnership.ownedCopyOf): a `cellobject` variant is copied
+  // as the variant of the part's own copy of its base, so setCellLighting can
+  // take the copy back to the landscape pass. A bare clone of the variant had
+  // no base: a figure cloned while its object blinked (the examine portrait,
+  // the paperdoll) stayed sunless under the viewport's DISTANT_LIGHT and
+  // linked `cellobject` programs for that scene.
+  return ownedCopyOf(m, geometry);
 }
 
 /**
@@ -242,7 +250,7 @@ export function setObjectLighting(root: THREE.Object3D, levels: LightingLevels, 
     if (!copies.has(child)) {
       const original = child.material as THREE.Material | THREE.Material[];
       copies.set(child, original);
-      child.material = Array.isArray(original) ? original.map(copyLitMaterial) : copyLitMaterial(original);
+      child.material = Array.isArray(original) ? original.map(m => copyLitMaterial(m, child.geometry)) : copyLitMaterial(original, child.geometry);
     }
     const mats: THREE.Material[] = Array.isArray(child.material) ? child.material : [child.material];
     for (const m of mats) if (applyLightingLevels(m, levels)) applied++;
@@ -260,8 +268,8 @@ export function restoreObjectLighting(copies: LightingCopies): void {
   for (const [mesh, original] of copies) {
     const current = mesh.material as THREE.Material | THREE.Material[];
     if (current !== original) {
-      if (Array.isArray(current)) current.forEach((m) => m.dispose());
-      else current.dispose();
+      // The copies, and the own base an in-cell copy was made from (disposeOwnedMaterials).
+      disposeOwnedMaterials(current);
       mesh.material = original;
     }
   }

@@ -32,6 +32,22 @@ export function buildCreatureModeScene(model: THREE.Object3D, direction: AcVec3,
 }
 
 /**
+ * PERF.prewarm-lightless-variants — what a program drawn in a CreatureMode
+ * viewport is keyed on besides its material: this scene's lights (ambient +
+ * one directional, no point lights), no fog, and a render target (linear
+ * colour space, where the canvas is sRGB). The cover warm compiles the
+ * viewport figures' programs against it (models/PlayWarmSet `viewport`,
+ * RendererWarmup WARM_VIEW_KEY). The paperdoll's scene (GameUI
+ * renderPaperdollToElement) has the same lights. Nothing is drawn into the target.
+ */
+export function creatureModeWarmView(): { scene: THREE.Scene; target: THREE.WebGLRenderTarget } {
+  return {
+    scene: buildCreatureModeScene(new THREE.Group(), [0, 1, 0], 1),
+    target: new THREE.WebGLRenderTarget(1, 1, { format: THREE.RGBAFormat }),
+  };
+}
+
+/**
  * The renderer's WebGL context is lost right now (a GPU reset, a driver
  * crash, the browser reclaiming the context). Its draws and reads are
  * no-ops then: a readback returns zeros.

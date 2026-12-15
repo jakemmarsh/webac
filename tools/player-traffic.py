@@ -165,6 +165,11 @@ def collect(source, window_start=None):
             day[d]['peak'] = max(day[d]['peak'], int(active))  # every session, ours included: the bridge's load
         if not ip or ip in OURS or ip.startswith('10.') or ip.startswith('127.'):
             continue
+        # A probe-only socket (no ?server: the relay link, or any page that opens the bridge and leaves) is not a
+        # visit by itself: a visitor is an address whose page reported, or that opened a game session
+        # (2026-12-14: 245 addresses opened nothing but ~100 ms probe sockets, from 09:00Z on).
+        if ev == 'session_open' and not o.get('server'):
+            continue
         if ev == 'session_close':
             if window_start and d < window_start:
                 continue

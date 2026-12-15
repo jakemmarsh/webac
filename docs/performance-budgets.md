@@ -203,6 +203,53 @@ counted every update), so the lit variant never changes. Then
 `scene/RendererWarmup` (cover-time textures + compileAsync + 1×1 sweep; during
 play, new subtrees get compileAsync + a 1×1 unlit geometry-upload draw) sticks.
 
+**Programs no scene holds at cover time (PERF.cellobject-prewarm, 2026-12-13).**
+A `cellobject` material exists only once something draws in an env cell, a
+faded copy only once a part fades, so a cover outdoors compiled neither and
+play linked them: on Windows / D3D11 p90 280 ms, max 1,345 ms per
+`Lambert/cellobject:*` program (78 point lights looped in the vertex stage).
+`models/PlayWarmSet` is the fixed set of them (4 lit bases × cell, cell
+instanced, cell faded, landscape faded, viewport, plus an emitter's five
+draws (blended, Additive, alpha-tested, solid, solid Additive:
+PERF.prewarm-particle-variant) and a portal punch's two meshes = 27 drawables, never in the scene; 16 until
+2026-12-14). Emitters are made in play with their own materials and never go
+through `noteAdded`, so only the set guarantees their programs;
+every cover warm compiles it (`RendererWarmup` `warmSet`). When a new lit
+material state is added (a new key input: a define, a map slot, an instanced
+path), add its drawable there, and extend
+tests/verify-perf-cellobject-prewarm.ts, which draws the real paths on the
+stub GL and fails if play creates a program. To see what still links in play,
+read the `first_minute` after-cover kinds (`+n` = no warm compiled it).
+
+**What a kind label hides, and the four other ways a program is made in play
+(PERF.prewarm-lightless-variants, 2026-12-14).** `programKindLabel` leaves out
+the render target's colour space, the geometry's normal / uv1 attributes and
+flat shading, so two programs can share a label. The first day of the set
+named these, all proven on the stub GL (tests/verify-perf-prewarm-play-keys.ts):
+
+- `Lambert/object:*.d1` with no `.p78`: a UI viewport (paperdoll, examine
+  portrait). Its own scene (one distant light, no point lights, no fog) and a
+  render target, read back in the same frame, so the link is waited for even
+  with parallel compile. Not a light state gone wrong. The `viewport`
+  drawables carry `WARM_VIEW_KEY` (that scene + a target,
+  `creatureModeWarmView`) and `RendererWarmup` compiles them there.
+- `Lambert/cellobject:*.d1`: a bug, not a variant. A selection-lighting copy
+  of a cell variant had no base, so the viewport's `setCellLighting(false)`
+  could not move it to the landscape pass (also a sunless figure). Copies go
+  through `MaterialOwnership.ownedCopyOf` now.
+- `Basic:o` drawn by the play-time upload draw: three.js keys its override
+  material on the geometry's normal and uv1-3 attributes. `uploadKind`
+  includes them; the set's portal punch gives the no-normals kind, and the
+  KHR cover warm compiles one override program per kind in the scene (the
+  sliced warm always did).
+- `Lambert/landscape:*+n`: the merged terrain meshes were added to the scene
+  without `noteAdded`. `BaseTerrainPool` / `OverlayMergePool.onMeshAdded` now
+  hand them to the play-time warm.
+
+Programs with no `+w` / `+n` suffix were made by a compile, not a draw
+(streamed content's play-time warm, or a later cover in the same minute):
+expected, and off the main thread with parallel compile.
+
 | config | turning programs added | turning >50 / >100 ms | turning max |
 |---|---|---|---|
 | main (no warm, step padding), 2 runs | +156, +78 | 8/4, 5/0 | 208, 76 ms |

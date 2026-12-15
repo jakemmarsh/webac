@@ -114,6 +114,16 @@ function harness(opts: { parallel?: boolean; target?: THREE.WebGLRenderTarget | 
 
 const flush = () => new Promise(res => setTimeout(res, 0));
 
+/**
+ * The compiles of world content (the scene, or a batch against the scene). The
+ * cover warm's other compileAsync is the play-time upload draw's override
+ * program, one object per upload kind in the scene, with the upload camera
+ * (PERF.prewarm-lightless-variants; tests/verify-perf-prewarm-play-keys.ts).
+ */
+function worldCompiles(h: { r: { ops(op: string): { args: unknown[]; target?: unknown }[] }; camera: THREE.Camera }) {
+  return h.r.ops('compileAsync').filter(c => c.args[1] === h.camera);
+}
+
 describe('PERF.4 RendererWarmup — while the world is visible', () => {
   it('uncovered: no texture upload, no scene compile, no warm render — even after requestWarm and content changes', () => {
     const h = harness({ parallel: true });
@@ -303,7 +313,7 @@ describe('PERF.4 RendererWarmup — the cover-time warm (KHR_parallel_shader_com
     expect(inits).not.toContain(h.pendingTex);
 
     // 2. compileAsync of the whole scene with the real camera, against the canvas
-    const compiles = h.r.ops('compileAsync');
+    const compiles = worldCompiles(h);
     expect(compiles.length).toBe(1);
     expect(compiles[0].args[0]).toBe(h.scene);
     expect(compiles[0].args[1]).toBe(h.camera);
@@ -410,11 +420,11 @@ describe('PERF.4 RendererWarmup — the cover-time warm (KHR_parallel_shader_com
     for (; t < MAX_WAIT_MS; t += 16) {
       h.env.version++;
       h.warm.tick(t);
-      expect(h.r.ops('compileAsync').length).toBe(0);
+      expect(worldCompiles(h).length).toBe(0);
     }
     h.env.version++;
     h.warm.tick(t);
-    expect(h.r.ops('compileAsync').length).toBe(1);
+    expect(worldCompiles(h).length).toBe(1);
   });
 
   it('re-warms when more content lands under the same cover, and on the next arrival (requestWarm)', async () => {
@@ -429,12 +439,12 @@ describe('PERF.4 RendererWarmup — the cover-time warm (KHR_parallel_shader_com
     expect(h.warm.stats.coverWarms).toBe(1);
     // Same content, still covered: nothing more.
     h.warm.tick((t += 1000));
-    expect(h.r.ops('compileAsync').length).toBe(1);
+    expect(worldCompiles(h).length).toBe(1);
     // A landblock finishes loading under the cover.
     h.env.version++;
     h.warm.tick((t += 16));
     h.warm.tick((t += QUIET_MS));
-    expect(h.r.ops('compileAsync').length).toBe(2);
+    expect(worldCompiles(h).length).toBe(2);
     h.r.resolveCompiles();
     await flush();
     for (let i = 0; i < WARM_HEADINGS + 2; i++) h.warm.tick((t += 16));
@@ -445,7 +455,7 @@ describe('PERF.4 RendererWarmup — the cover-time warm (KHR_parallel_shader_com
     h.env.covered = true;
     h.warm.tick((t += 16));
     h.warm.tick((t += QUIET_MS));
-    expect(h.r.ops('compileAsync').length).toBe(3);
+    expect(worldCompiles(h).length).toBe(3);
   });
 
   it('under the cover, play-time subtree compiles are subsumed by the full warm', () => {
@@ -457,10 +467,10 @@ describe('PERF.4 RendererWarmup — the cover-time warm (KHR_parallel_shader_com
     h.warm.noteAdded(block);
     h.warm.tick(0);
     h.warm.tick(MAX_WAIT_MS); // the cover warm starts: compileAsync(scene) takes the block
-    expect(h.r.ops('compileAsync').map(c => c.args[0])).toEqual([h.scene]);
+    expect(worldCompiles(h).map(c => c.args[0])).toEqual([h.scene]);
     h.env.covered = false;
     h.warm.tick(MAX_WAIT_MS + 16);
-    expect(h.r.ops('compileAsync').length).toBe(1);
+    expect(worldCompiles(h).length).toBe(1);
     expect(h.r.ops('render').length).toBe(0);
   });
 
@@ -469,17 +479,17 @@ describe('PERF.4 RendererWarmup — the cover-time warm (KHR_parallel_shader_com
     h.env.covered = true;
     h.warm.tick(0);
     h.warm.tick(MAX_WAIT_MS); // the cover's warm
-    expect(h.r.ops('compileAsync').length).toBe(1);
+    expect(worldCompiles(h).length).toBe(1);
     const late = new THREE.Group();
     late.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial()));
     h.scene.add(late);
     h.env.version++;
     h.warm.noteAdded(late); // the cover's last moments: not QUIET_MS quiet, the cover already warmed once
     h.warm.tick(MAX_WAIT_MS + 16);
-    expect(h.r.ops('compileAsync').length).toBe(1);
+    expect(worldCompiles(h).length).toBe(1);
     h.env.covered = false;
     h.warm.tick(MAX_WAIT_MS + 32);
-    const play = h.r.ops('compileAsync');
+    const play = worldCompiles(h);
     expect(play.length).toBe(2);
     expect(play[1].args[3]).toEqual([late.children[0]]);
     expect(h.warm.stats.playCompiles).toBe(1);

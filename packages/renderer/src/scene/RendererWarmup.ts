@@ -45,8 +45,9 @@
  * ~2 s (RELEASE.streaming-charselect-weight, 2026-10-05: one rendered frame
  * in 8 s of gate on SwiftShader; 2.6 s vs 0.5 s on the real GPU). The queue
  * drains after the frame's DatLightBudget update, so the programs carry the
- * pinned point-light total every later frame keys on, and compiles each
- * subtree for both sun states (outdoors, and a sealed cell's sun-off).
+ * pinned point-light total every later frame keys on. (There is one sun
+ * state: a cell's no-sun pass is a material kind, `cellobject`, not a light
+ * count; models/PlayWarmSet holds those.)
  *
  * Without KHR_parallel_shader_compile (Firefox has none: PERF.firefox-cover-
  * compile-stall) compileAsync is no help: three.js reports every program
@@ -63,6 +64,18 @@
  * total), each new program's link waited for at once (getUniforms) so its
  * cost lands in that frame and not in a later draw. A frame stops after
  * WARM_SLICE_BUDGET_MS; the tunnel draws between frames.
+ *
+ * The scene at cover time does not hold every program play needs
+ * (PERF.cellobject-prewarm): a `cellobject` material exists only once
+ * something draws in an env cell, a faded copy only once a part fades, and on
+ * Windows / D3D11 each such program linked in play cost up to 1.3 s (the
+ * vertex stage loops the whole light pool). `warmSet` (models/PlayWarmSet: a
+ * fixed 27 drawables, never in the scene) is compiled by every cover warm
+ * against the scene's lights and fog: with KHR_parallel_shader_compile as a
+ * second compileAsync the sweep does not wait for; without it as extra units
+ * of the sliced warm, one link a frame, after the scene's own programs. Each
+ * drawable's play-time upload program (the override material, per object
+ * kind) is compiled with it.
  *
  * Outside the cover (landblocks streaming in during play) the frame's newly
  * added subtrees get one compileAsync together, only when
@@ -115,6 +128,13 @@ export interface RendererWarmupOptions {
    * object, once per base material, after the scene itself.
    */
   variantFor?: (object: THREE.Object3D, material: THREE.Material) => THREE.Material | null;
+  /**
+   * Drawables outside the scene whose programs play will need and no scene
+   * holds at cover time (main.ts: models/PlayWarmSet, the `cellobject` and
+   * faded variants). Every cover warm compiles them against the scene's
+   * lights and fog; they are never drawn. The same objects each call.
+   */
+  warmSet?: () => readonly THREE.Object3D[];
 }
 
 /** Yaw headings the warm sweep renders (each covers WARM_H_FOV_DEG > 360/N). */
@@ -191,10 +211,42 @@ function materialsOf(o: THREE.Object3D): THREE.Material[] {
 }
 
 /**
+ * userData key on a warmSet drawable that play draws in ANOTHER scene, into a
+ * render target (a UI viewport: the paperdoll, the examine portrait). Its
+ * value is that scene and a target (WarmView); the warm compiles the drawable
+ * there, so its program carries that scene's lights and no fog, and the
+ * target's colour space. Without it: the world scene, the canvas.
+ */
+export const WARM_VIEW_KEY = 'acWarmView';
+export interface WarmView { scene: THREE.Scene; target: THREE.WebGLRenderTarget }
+
+function warmViewOf(o: THREE.Object3D): WarmView | null {
+  return (o.userData?.[WARM_VIEW_KEY] as WarmView | undefined) ?? null;
+}
+
+/** `items` split by where play draws them: null = the world scene. */
+function byWarmView(items: readonly THREE.Object3D[]): Map<WarmView | null, THREE.Object3D[]> {
+  const out = new Map<WarmView | null, THREE.Object3D[]>();
+  for (const o of items) {
+    const view = warmViewOf(o);
+    let list = out.get(view);
+    if (!list) { list = []; out.set(view, list); }
+    list.push(o);
+  }
+  return out;
+}
+
+/**
  * What three.js keys a program on from the OBJECT (not its material), for
  * the play-time upload draw's one override material: instancing (and its
- * colours / morphs), batching, skinning and morph targets
- * (WebGLPrograms.getParameters). Objects of one kind share that draw's program.
+ * colours / morphs), batching, skinning, morph targets, and the geometry's
+ * normal / uv1-3 attributes (WebGLPrograms.getParameters: vertexNormals,
+ * vertexUv1s..3s). Objects of one kind share that draw's program.
+ *
+ * PERF.prewarm-lightless-variants — the attributes were missing: a portal
+ * punch (position only) took a second `Basic:o` program the warm never
+ * compiled (production 2026-12-14: `Basic:o+n` after the cover in 3 of 9
+ * first minutes).
  */
 export function uploadKind(o: THREE.Object3D): string {
   const x = o as THREE.Object3D & {
@@ -209,6 +261,7 @@ export function uploadKind(o: THREE.Object3D): string {
     x.isBatchedMesh ? 'b' : '', x.isBatchedMesh && x._colorsTexture ? 'bc' : '', x.isSkinnedMesh ? 's' : '',
     morph.position ? `mp${morph.position.length}` : '', morph.normal ? 'mn' : '', morph.color ? 'mc' : '',
     x.isPoints && g?.attributes.uv ? 'pu' : '',
+    g && !g.attributes.normal ? 'nn' : '', g?.attributes.uv1 ? 'u1' : '', g?.attributes.uv2 ? 'u2' : '', g?.attributes.uv3 ? 'u3' : '',
   ].join('.');
 }
 
@@ -388,6 +441,8 @@ export class RendererWarmup {
     coverWarms: 0, sweepRenders: 0, texturesInitialized: 0, playCompiles: 0, playUploadRenders: 0, precompiles: 0,
     /** Sliced warms (no KHR_parallel_shader_compile): frames run, compile batches, programs linked, longest frame (ms). */
     sliceSteps: 0, slicedBatches: 0, slicedLinks: 0, sliceMaxStepMs: 0, sliceRefreshes: 0, uploadKindsLinked: 0, variantsCompiled: 0,
+    /** warmSet drawables handed to a compile (both paths; a later cover's repeat counts again). */
+    warmSetCompiled: 0,
     /** Play-time drawables left out of the compile (already compiled for their key); frames that left subtrees for the next (the per-frame cap). */
     playSkipped: 0, playDeferredFrames: 0,
   };
@@ -403,7 +458,14 @@ export class RendererWarmup {
    * upload draw's program per object kind, and the variants
    * (RendererWarmupOptions.variantFor) of the materials it compiled.
    */
-  private readonly pendingExtras: Array<{ upload: THREE.Object3D } | { object: THREE.Object3D; material: THREE.Material; variant: THREE.Material }> = [];
+  private readonly pendingExtras: Array<
+    { upload: THREE.Object3D; detached?: boolean }
+    | { object: THREE.Object3D; material: THREE.Material; variant: THREE.Material }
+    | { warm: readonly THREE.Object3D[] }> = [];
+  /** The sliced cover job's warmSet units are queued (once per cover). */
+  private warmSetQueued = false;
+  /** warmSet drawables a sliced warm has compiled once (a later cover re-checks them all in one compile). */
+  private readonly warmSetLinked = new WeakSet<THREE.Object3D>();
   private readonly variantQueued = new WeakSet<THREE.Material>();
   private readonly uploadBatch = new WarmBatchRoot();
   private readonly playBatch = new WarmBatchRoot();
@@ -583,12 +645,70 @@ export class RendererWarmup {
     } finally {
       this.renderer.setRenderTarget(prevTarget);
     }
+    // The programs no scene holds yet (warmSet): started beside the scene's, never waited for.
+    this.compileWarmSetAsync();
     const startSweep = () => {
       if (gen !== this.generation || this.phase !== 'compiling') return;
       this.phase = 'sweeping';
       this.sweepIndex = 0;
     };
     compiled.then(startSweep, startSweep);
+  }
+
+  /**
+   * PERF.cellobject-prewarm — the warmSet under a KHR cover warm: one
+   * compileAsync of the set against the scene (its lights, its fog; a
+   * viewport drawable against its own scene and target), and one of the
+   * play-time upload draw's override program per upload kind in the scene and
+   * the set (a plain mesh, an instanced one, one without normals), each kind
+   * once per page. Programs are created at once and
+   * linked off the main thread; nothing waits for them, so the cover is no
+   * longer for it. A set already compiled for this scene state costs the key
+   * checks and the compile's one walk for the scene's lights.
+   */
+  private compileWarmSetAsync(): void {
+    const items = this.opts.warmSet?.() ?? [];
+    const r = this.renderer;
+    const prevTarget = r.getRenderTarget();
+    try {
+      // Each drawable where play draws it: the world scene on the canvas, or its viewport's scene and target (WARM_VIEW_KEY).
+      for (const [view, group] of byWarmView(items)) {
+        r.setRenderTarget(view ? view.target : null);
+        this.playBatch.items = group;
+        try {
+          r.compileAsync(this.playBatch, this.camera, view ? view.scene : this.scene).catch(() => { /* warm is best-effort */ });
+        } finally {
+          this.playBatch.items = [];
+        }
+      }
+      this.stats.warmSetCompiled += items.length;
+      // One object per upload kind, drawn as the upload pass draws it: the
+      // override material, no lights, no fog. The scene's own kinds (as the
+      // sliced warm always took them), then the set's; a kind compiled under
+      // an earlier cover is skipped.
+      const reps = new Map<string, THREE.Mesh>();
+      const take = (o: THREE.Object3D): void => {
+        const kind = uploadKind(o);
+        if (!this.uploadKindsLinked.has(kind) && !reps.has(kind)) reps.set(kind, o as THREE.Mesh);
+      };
+      this.scene.traverse(o => { if (isDrawable(o)) take(o); });
+      for (const o of items) if (!warmViewOf(o)) take(o);
+      if (reps.size === 0) return;
+      const saved = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
+      this.uploadRoot.children = [];
+      r.setRenderTarget(null);
+      try {
+        for (const [kind, m] of reps) { this.uploadKindsLinked.add(kind); saved.set(m, m.material); m.material = this.uploadMaterial; }
+        this.uploadBatch.items = [...reps.values()];
+        r.compileAsync(this.uploadBatch, this.uploadCamera, this.uploadRoot).catch(() => { /* warm is best-effort */ });
+        this.stats.uploadKindsLinked += reps.size;
+      } finally {
+        this.uploadBatch.items = [];
+        for (const [m, material] of saved) m.material = material;
+      }
+    } finally {
+      r.setRenderTarget(prevTarget);
+    }
   }
 
   /**
@@ -619,6 +739,7 @@ export class RendererWarmup {
       this.generation++;
       this.pendingAdded.length = 0; // the job's snapshot holds them
       this.coverJob = new SlicedWarmJob(this.scene, this.scene, this.camera, this.everCompiled);
+      this.warmSetQueued = false;
     }
     const job = this.coverJob;
     this.absorbNewContent(job);
@@ -631,6 +752,10 @@ export class RendererWarmup {
     }
     for (const [kind, rep] of job.takeNewKinds()) if (!this.uploadKindsLinked.has(kind)) this.pendingExtras.push({ upload: rep });
     this.queueVariants(job.takeNewObjects());
+    if (!this.warmSetQueued) {
+      this.warmSetQueued = true;
+      this.queueWarmSet();
+    }
     if (this.pendingExtras.length > 0) {
       if (!ranJob) this.stepExtras();
       if (this.pendingExtras.length > 0) {
@@ -656,7 +781,11 @@ export class RendererWarmup {
    *  - each variantFor material on its object (a server object's faded copy:
    *    the three Lambert programs the live Firefox A/B of 91941a857 linked in
    *    one 673 ms frame right after the tunnel, to be confirmed by
-   *    CompileTrace's details).
+   *    CompileTrace's details);
+   *  - the warmSet (PERF.cellobject-prewarm), last: each drawable its own
+   *    unit the first time (one link a frame), all in one unit under a later
+   *    cover (their programs exist; a changed scene state relinks them there),
+   *    and the upload draw's program for each object kind it holds.
    */
   private stepExtras(): void {
     const r = this.renderer;
@@ -669,8 +798,27 @@ export class RendererWarmup {
       while (this.pendingExtras.length > 0 && (first || this.clock() - start < WARM_SLICE_BUDGET_MS)) {
         first = false;
         const unit = this.pendingExtras.shift()!;
+        if ('warm' in unit) {
+          // Never in the scene, drawn by nothing: compiled as they are, against the scene's lights and fog
+          // (a viewport drawable: against its own scene, into its target; WARM_VIEW_KEY).
+          for (const [view, group] of byWarmView(unit.warm)) {
+            r.setRenderTarget(view ? view.target : null);
+            this.uploadBatch.items = group;
+            try {
+              r.compile(this.uploadBatch, this.camera, view ? view.scene : this.scene);
+            } finally {
+              this.uploadBatch.items = [];
+            }
+          }
+          r.setRenderTarget(null);
+          for (const o of unit.warm) this.warmSetLinked.add(o);
+          this.stats.warmSetCompiled += unit.warm.length;
+          this.linkNewPrograms();
+          continue;
+        }
         const target = 'upload' in unit ? unit.upload : unit.object;
-        if (!attachedTo(target, this.scene)) continue; // another object of its kind comes with the next refresh
+        // Another object of its kind comes with the next refresh (a warmSet drawable is never attached).
+        if (!('upload' in unit && unit.detached) && !attachedTo(target, this.scene)) continue;
         const m = target as THREE.Mesh;
         const material = m.material;
         if ('upload' in unit) {
@@ -694,16 +842,43 @@ export class RendererWarmup {
         }
         if ('upload' in unit) this.stats.uploadKindsLinked++;
         else this.stats.variantsCompiled++;
-        for (const p of r.info.programs ?? []) {
-          if (this.linked.has(p)) continue;
-          this.linked.add(p);
-          p.getUniforms();
-          this.stats.slicedLinks++;
-        }
+        this.linkNewPrograms();
       }
     } finally {
       r.setRenderTarget(prevTarget);
     }
+  }
+
+  /** Wait for every program a sliced warm has not waited for yet (getUniforms), in this frame. */
+  private linkNewPrograms(): void {
+    for (const p of this.renderer.info.programs ?? []) {
+      if (this.linked.has(p)) continue;
+      this.linked.add(p);
+      p.getUniforms();
+      this.stats.slicedLinks++;
+    }
+  }
+
+  /** The warmSet as units of the sliced cover warm (stepExtras), after everything the scene itself needs. */
+  private queueWarmSet(): void {
+    const items = this.opts.warmSet?.() ?? [];
+    if (items.length === 0) return;
+    // Units a cover that lifted early left behind are queued afresh below.
+    for (let i = this.pendingExtras.length - 1; i >= 0; i--) {
+      const u = this.pendingExtras[i];
+      if ('warm' in u || ('upload' in u && u.detached)) this.pendingExtras.splice(i, 1);
+    }
+    const again: THREE.Object3D[] = [];
+    for (const o of items) {
+      if (this.warmSetLinked.has(o)) again.push(o);
+      else this.pendingExtras.push({ warm: [o] });
+      if (warmViewOf(o)) continue; // a viewport drawable is never in the upload draw
+      const kind = uploadKind(o);
+      if (!this.uploadKindsLinked.has(kind) && !this.pendingExtras.some(u => 'upload' in u && uploadKind(u.upload) === kind)) {
+        this.pendingExtras.push({ upload: o, detached: true });
+      }
+    }
+    if (again.length > 0) this.pendingExtras.push({ warm: again });
   }
 
   /**

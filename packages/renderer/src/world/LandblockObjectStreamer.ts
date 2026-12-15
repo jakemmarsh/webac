@@ -54,6 +54,7 @@ import { DegradeLod } from '../models/DegradeLod.js';
 import { disposeObjectTree } from '../models/MaterialOwnership.js';
 import { placementFrameOf, PLACEMENT_RESTING } from '../models/SetupModelGroup.js';
 import { createPortalPunch, retailPortalPunchDrawn } from './PortalPunch.js';
+import { buildGateFlood, cellReachBox, type CellPortalView, type GateCellData } from '../scene/IndoorView.js';
 import { tagStaticScriptAnchor } from './StaticScriptDriver.js';
 import { tagStaticDefaultAnimation } from './StaticAnimationDriver.js';
 import type { InstanceEntry } from '../terrain/SceneryInstancer.js';
@@ -279,6 +280,17 @@ export function resolveBuildingGatePolys(
     deps.warn.warn(`building 0x${(building.modelId >>> 0).toString(16)} doorway gates unresolved`, err);
   }
   return result;
+}
+
+/**
+ * PERF.portal-view-narrowing — note a built cell mesh that holds a light
+ * (SurfaceCellBlock.lit): narrowing never hides such a cell, so its lights
+ * stay in the light lists and three.js keeps collecting them.
+ */
+export function registerCellLights(cells: Pick<SurfaceCellBlock<THREE.Object3D>, 'lit'>, idx: number, mesh: THREE.Object3D): void {
+  let lit = false;
+  mesh.traverse((o) => { if ((o as THREE.Light).isLight) lit = true; });
+  if (lit) (cells.lit ??= new Set()).add(idx);
 }
 
 /**
@@ -753,6 +765,8 @@ export class LandblockObjectStreamer {
     block.objects.push(mesh);
     block.raycastMeshes.push(mesh);
     block.cells!.meshes.set(idx, mesh);
+    registerCellLights(block.cells!, idx, mesh);
+    try { (block.cells!.reach ??= new Map()).set(idx, cellReachBox(mesh)); } catch { block.cells!.reach?.delete(idx); }
     this._cellMeshesBuilt++;
     return mesh;
   }
@@ -1058,6 +1072,22 @@ export class LandblockObjectStreamer {
           d.warn.warn(`EnvCell 0x${cellId.toString(16)} failed to build`, err);
         }
         yield;
+      }
+      // PERF.portal-view-narrowing — each gate's cells' portals and bounds, for the view through its
+      // polygon (scene/IndoorView.ts). A gate whose data does not resolve is never narrowed.
+      const gateGraphs = new Map<number, CellPortalView[] | null>();
+      const gateCellData = (cellId: number): GateCellData | null => {
+        try {
+          const coll = d.envCells.getCellCollisionData(cellId);
+          const env = coll ? d.envCells.loadEnvCell(cellId) : null;
+          return coll && env ? {
+            cellStruct: coll.cellStruct, position: coll.position,
+            outsidePortalPolygonIds: coll.outsidePortalPolygonIds ?? [], cellPortals: env.cellPortals,
+          } : null;
+        } catch { return null; }
+      };
+      for (const gate of blockGates) {
+        try { gate.flood = buildGateFlood(gate, prefix, gateCellData, gateGraphs); } catch { gate.flood = null; }
       }
     }
 

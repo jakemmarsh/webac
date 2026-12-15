@@ -145,7 +145,7 @@ describe('PERF.first-minute-warmup-phase — the play-time compile of streamed s
     const h = setup({ covered: true });
     const calls: THREE.Object3D[] = [];
     const orig = h.renderer.compileAsync.bind(h.renderer);
-    h.renderer.compileAsync = (s: THREE.Object3D, c: THREE.Camera, t?: THREE.Scene | null) => { calls.push(s); return orig(s, c, t); };
+    h.renderer.compileAsync = (s: THREE.Object3D, c: THREE.Camera, t?: THREE.Scene | null) => { if (c === h.camera) calls.push(s); return orig(s, c, t); }; // world compiles; the upload draw's override program has its own camera
     h.warm.requestWarm();
     for (let i = 0; i < 5; i++) streamIn(h, h.lit);
     for (let t = 16; t <= 2000; t += 16) h.warm.tick(t);

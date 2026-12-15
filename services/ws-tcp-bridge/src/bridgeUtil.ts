@@ -484,6 +484,36 @@ export function isOriginAllowed(origin: string | undefined, allowed: string[] | 
   return LOOPBACK_HOSTNAMES.has(url.hostname);
 }
 
+/** The longest `origin` a log line carries (the header is the client's to choose). */
+export const LOG_ORIGIN_MAX = 120;
+
+/**
+ * OBS.bridge-origin-logging — the `origin` log field for a request whose page is not our own site
+ * (2026-12-14: 245 addresses opened only probe sockets and 91 posted telemetry from `local-<ms>`
+ * builds, and no line named the page). Returns `{}` (no field) for an origin listed in
+ * BRIDGE_ALLOWED_ORIGINS, and always when no list names our site (unset or `*`: a dev bridge).
+ * Otherwise `{ origin }`: scheme + host only (never a path or query), printable ASCII without
+ * quotes or backslashes (anything else becomes `?`), at most LOG_ORIGIN_MAX chars. A loopback
+ * origin is admitted by isOriginAllowed but is not our site, so it is named. A request without an
+ * Origin header gives `origin: "none"` only when `noneWhenMissing` (probe-only sockets and
+ * telemetry posts; game sessions from non-browser clients have always come without one).
+ * Observability only: admission is isOriginAllowed's alone.
+ */
+export function foreignOriginField(origin: string | string[] | undefined, allowed: string[] | '*', noneWhenMissing: boolean): { origin?: string } {
+  if (allowed === '*' || allowed.length === 0) return {};
+  const raw = (Array.isArray(origin) ? origin[0] : origin) ?? '';
+  if (raw.trim() === '') return noneWhenMissing ? { origin: 'none' } : {};
+  // Bounded before any parsing: the header can be as long as Node's header limit allows.
+  const head = raw.slice(0, 2048).trim();
+  if (allowed.includes(head.replace(/\/+$/, '').toLowerCase())) return {};
+  let text = head;
+  try {
+    const url = new URL(head);
+    if (url.host) text = `${url.protocol}//${url.host}`;
+  } catch { /* not a URL: the sanitised text itself */ }
+  return { origin: text.replace(/[^\x21-\x7e]|["\\]/g, '?').slice(0, LOG_ORIGIN_MAX) };
+}
+
 /** Strip the IPv4-mapped-IPv6 prefix Node reports on dual-stack sockets. */
 export function normalizeAddress(address: string): string {
   const a = address.toLowerCase();

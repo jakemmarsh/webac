@@ -58,7 +58,7 @@ import { SceneManager } from './scene/SceneManager.js';
 import { CameraController } from './scene/CameraController.js';
 import { CAMERA_DEFAULT_PIVOT_Z, CAMERA_IN_HEAD_Y, TRACK_TARGET_OFFSET_Z, blipResetsViewer, cameraPlayerTranslucency } from './scene/RetailCamera.js';
 import { surfaceViewerCell, surfaceViewerDistance, type SurfaceViewerWorld } from './scene/ViewerBoom.js';
-import { cameraGateView, cellPortalGraph, outsidePortalPolygons, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
+import { cameraGateView, cellPortalGraph, outsidePortalPolygons, PortalViewNarrowing, type IndoorViewContext, type PortalGraph, type PortalPolygon } from './scene/IndoorView.js';
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { RendererWarmup, PARALLEL_COMPILE_EXT } from './scene/RendererWarmup.js';
 import { applyViewerFade } from './scene/ViewerFade.js';
@@ -208,7 +208,7 @@ import { Ac1999PatchProgress } from './era/Ac1999PatchProgress.js';
 import { eraPortalOverlay, eraStreamPlan, eraUnavailableText, forgetImportedEraFiles, eraSwitchReloadUrl, eraDatProbesWith, planEraDats, resolveBootEra, stashEraSwitch, takeEraSwitch, type DatSource, type EraDatPlan, type EraStreamPlan, type EraSwitch } from './era/EraBoot.js';
 import { EnvCellRenderer } from './world/EnvCellRenderer.js';
 import {
-  applySurfaceCellVisibility, objectCellDrawn, type SurfaceView} from './world/buildingCells.js';
+  applySurfaceCellVisibility, objectCellDrawn, portalViewNarrowingApplies, surfaceCellShown, surfaceCellView, type SurfaceView} from './world/buildingCells.js';
 import { DungeonRenderer } from './world/DungeonRenderer.js';
 import { placementFrameOf, PLACEMENT_RESTING } from './models/SetupModelGroup.js';
 import { DungeonCollision, type CollisionMoveState } from './world/DungeonCollision.js';
@@ -383,6 +383,8 @@ import { PendingCombatMode, playerInReadyPosition, getAttackTarget, incompatible
 import { tracksCombatTarget, isObjectAttackable } from './input/InteractionSystem.js';
 import { selectionQueryFor } from './ui/ToolbarSelection.js';
 import { PHYSICS_STATE_KEY, fadedMaterialVariant } from './models/ObjectTranslucency.js';
+import { buildPlayWarmSet } from './models/PlayWarmSet.js';
+import { creatureModeWarmView } from './ui/CreatureViewRender.js';
 import { decideUseObject, BF_VENDOR, usingItemEffects, USAGE_CONFIRMATION_TEXT, type UseSubject, COMPONENT_PACKS_DID_MAPPER_ID, isComponentPack, containedUseSubject, ownedUseSubject, type OwnedUseItem } from './input/UseObject.js';
 import { targetCompatibleWithObject } from './input/TargetCompatible.js';
 import { resolveUseTarget, type UseTargetObject, type UseTargetRecord } from './input/UseTargetObject.js';
@@ -2681,6 +2683,7 @@ async function main() {
   // PERF.4 — renderer warm-up: textures, shader programs and a 1×1 sweep
   // behind the portal-space cover (scene/RendererWarmup.ts).
   if (sceneManager.renderer) {
+    let playWarmSet: THREE.Object3D[] | null = null;
     rendererWarmup = new RendererWarmup(sceneManager.renderer, sceneManager.scene, sceneManager.camera, {
       isCovered: () => gameUI.portalSpaceCovering,
       contentVersion: () => landblockObjects.totalModelsPlaced + sceneManager.scene.children.length,
@@ -2698,9 +2701,17 @@ async function main() {
         if (!v) { v = fadedMaterialVariant(material, (object as THREE.Mesh).geometry); fadedVariants.set(material, v); }
         return v;
       },
+      // PERF.cellobject-prewarm — the `cellobject` and faded programs no scene
+      // holds at cover time (models/PlayWarmSet). Built at the first cover
+      // warm, after the era's point-light rule is set, and kept for the page.
+      // PERF.prewarm-lightless-variants — with the UI viewports' figure
+      // programs (their own scene and target) and a portal punch's.
+      warmSet: () => (playWarmSet ??= buildPlayWarmSet(creatureModeWarmView())),
     });
     const warm = rendererWarmup;
     compileTrace.warmedMaterial = m => warm.compiledMaterial(m);
+    // PERF.prewarm-lightless-variants — merged terrain meshes take the play-time warm like other streamed content.
+    terrainRenderer.onMeshAdded = m => warm.noteAdded(m);
   }
 
   // Skybox
@@ -2867,6 +2878,22 @@ async function main() {
   let surfaceCellZeroFrames = 0;          // debounce for transient containment misses
   // CORE.14.b.1 — reused per-frame view state for portal gating (alloc-free)
   let surfacePortalGatingEnabled = true; // acDebug A/B toggle for verification
+  // PERF.portal-view-narrowing — outdoors, an open gate shows only the cells (and the objects in them)
+  // the view through its polygon reaches, as retail's PView::DrawCells @ 0x005a4840 draws a cell only
+  // in its portal views. On (Jake, 2026-12-14): ours never clips a cell to its view, so the old rule
+  // also showed cells through a shell's gaps (an open eave, a coarse degrade level); narrowing takes
+  // those strips away, as retail does (tests/verify-perf-portal-view-narrowing.ts, whole-picture sweep;
+  // tools/probe-portal-narrowing.ts). acDebug.setPortalViewNarrowing(false) is the old rule.
+  let portalViewNarrowingEnabled = true;
+  let portalViewObjectTestEnabled = true;
+  const portalViewNarrowing = new PortalViewNarrowing();
+  /** The surface rule narrowed this frame: the cells' views are this frame's (surfaceCellView). */
+  let surfaceViewsNarrowed = false;
+  const objectInCellView = (cellId: number, x: number, y: number, z: number, radius: number): boolean => {
+    const rect = surfaceCellView(surfaceCellRegistry, cellId);
+    return !rect || portalViewNarrowing.sphereInView(x, y, z, radius, rect);
+  };
+  const surfaceCellShownById = (cellId: number): boolean => surfaceCellShown(surfaceCellRegistry, cellId);
   const surfaceCamPos = new THREE.Vector3();
   const surfacePvs = new Set<number>();
   const surfaceView: SurfaceView = {
@@ -2939,6 +2966,11 @@ async function main() {
     const cam = sceneManager.camera;
     cam.updateMatrixWorld();
     cameraGateView(cam, surfaceView);
+    // PERF.portal-view-narrowing — only for a player AND a camera outdoors: with either in a cell the
+    // frame is the indoor one (PVS, the indoor view), drawn exactly as before.
+    surfaceViewsNarrowed = portalViewNarrowingApplies(
+      portalViewNarrowingEnabled, surfacePortalGatingEnabled, currentSurfaceCellId, indoorViewCellId);
+    surfaceView.narrow = surfaceViewsNarrowed ? portalViewNarrowing.setCamera(cam) : undefined;
     applySurfaceCellVisibility(surfaceCellRegistry, playerBlockKey, surfacePvs,
       surfacePortalGatingEnabled ? surfaceView : undefined);
   }
@@ -17266,7 +17298,7 @@ async function main() {
       /** CORE.14.b — live surface interior-cell visibility state. */
       surfaceCellState: () => {
         let visibleCells = 0, hiddenCells = 0, stabCells = 0;
-        let gateCount = 0, alwaysOpenGates = 0;
+        let gateCount = 0, alwaysOpenGates = 0, floodableGates = 0, viewCells = 0;
         for (const block of surfaceCellRegistry.values()) {
           stabCells += block.stabSet.size;
           for (const mesh of block.meshes.values()) {
@@ -17275,7 +17307,9 @@ async function main() {
           for (const gate of block.gates ?? []) {
             gateCount++;
             if (gate.polys.length === 0) alwaysOpenGates++;
+            if (gate.flood) floodableGates++;
           }
+          viewCells += block.views?.size ?? 0;
         }
         return {
           currentCellId: currentSurfaceCellId,
@@ -17283,10 +17317,25 @@ async function main() {
           visibleCells, hiddenCells, stabCells,
           // CORE.14.b.1 — per-portal doorway gates
           gateCount, alwaysOpenGates,
+          // PERF.portal-view-narrowing — the last surface pass: on, gates flooded / left whole, cells with a view
+          narrowing: surfaceViewsNarrowed,
+          narrowedGates: surfaceViewsNarrowed ? portalViewNarrowing.narrowedGates : 0,
+          wholeGates: surfaceViewsNarrowed ? portalViewNarrowing.wholeGates : 0,
+          floodableGates, viewCells,
         };
       },
       /** CORE.14.b.1 — A/B toggle for the doorway-gate rule (verification). */
       setPortalGating: (on: boolean) => { surfacePortalGatingEnabled = !!on; return surfacePortalGatingEnabled; },
+      /**
+       * PERF.portal-view-narrowing — A/B switch: false draws every cell of an open gate and every object
+       * in a drawn cell (the pre-change frame). `objects` (default: the same) switches only the object
+       * sphere test, so the cells' and the objects' share can be told apart.
+       */
+      setPortalViewNarrowing: (on: boolean, objects: boolean = on) => {
+        portalViewNarrowingEnabled = !!on;
+        portalViewObjectTestEnabled = !!objects;
+        return { cells: portalViewNarrowingEnabled, objects: portalViewNarrowingEnabled && portalViewObjectTestEnabled };
+      },
       /** CORE.14.b.1 — deterministic camera yaw for perf/visual captures. */
       setPlayerYaw: (yaw: number) => {
         cameraController.playerYaw = yaw;
@@ -22020,6 +22069,8 @@ async function main() {
       // first (constant-time while standing inside it), else scan the
       // registered cells. The player's feet (camera minus eye height) is
       // the tested origin, matching ACE Position.Frame.Origin semantics.
+      // PERF.portal-view-narrowing — set again by the surface rule when it narrows this frame.
+      surfaceViewsNarrowed = false;
       if (playerInDungeon && dungeonCollision) {
         const foundCell = dungeonCollision.findCellContaining(
           playerWorldX, playerWorldZ, playerFeetY, dungeonLandblockId);
@@ -22051,7 +22102,11 @@ async function main() {
         const dungeonDrawn = playerInDungeon && activeDungeonGroup
           ? (cellId: number) => dungeonRenderer.isCellDrawn(cellId) : null;
         serverObjectManager.updateInteriorVisibility(
-          (cellId) => objectCellDrawn(cellId, dungeonDrawn, surfaceCellRegistry));
+          (cellId) => objectCellDrawn(cellId, dungeonDrawn, surfaceCellRegistry),
+          // PERF.portal-view-narrowing — ...and, in a cell seen through a building portal, only inside its view.
+          surfaceViewsNarrowed && portalViewObjectTestEnabled ? objectInCellView : undefined,
+          // ...and one the narrowing alone keeps off screen keeps its lights.
+          surfaceViewsNarrowed ? surfaceCellShownById : undefined);
       }
 
       framePhases.mark(PHASE.stream);

@@ -290,7 +290,8 @@ describe('PERF.firefox-cover-compile-stall — with KHR_parallel_shader_compile 
     const h = warmHarness({ parallel: true });
     const calls: unknown[] = [];
     const compileAsync = h.renderer.compileAsync.bind(h.renderer);
-    h.renderer.compileAsync = (s, c, t) => { calls.push(s); return compileAsync(s, c, t); };
+    // World content only: the upload draw's override program is compiled with its own camera (PERF.prewarm-lightless-variants).
+    h.renderer.compileAsync = (s, c, t) => { if (c === h.camera) calls.push(s); return compileAsync(s, c, t); };
     await untilWarmStarts(h);
     expect(calls).toEqual([h.scene]);
     expect(h.stub.log.linkWaits).toBe(0);
@@ -355,7 +356,7 @@ describe('PERF.firefox-cover-compile-stall — an arrival warm does not wait for
     const h = warmHarness({ parallel: true });
     let compiles = 0;
     const compileAsync = h.renderer.compileAsync.bind(h.renderer);
-    h.renderer.compileAsync = (s, c, t) => { compiles++; return compileAsync(s, c, t); };
+    h.renderer.compileAsync = (s, c, t) => { if (c === h.camera) compiles++; return compileAsync(s, c, t); };
     h.env.covered = true;
     // The login gate's cover: warmed once while the hold waited.
     for (let i = 0; i < Math.ceil(MAX_WAIT_MS / FRAME_MS) + 2; i++) { h.env.version++; h.frame(); await settle(); }

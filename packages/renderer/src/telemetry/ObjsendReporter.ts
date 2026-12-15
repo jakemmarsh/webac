@@ -92,6 +92,7 @@ export interface ObjsendObject {
   lostCell?: boolean;
   outOfWorld?: boolean;
   _culledByCell?: boolean;
+  _culledByView?: boolean;
   mesh: { visible: boolean; parent: unknown } | null;
 }
 
@@ -141,7 +142,7 @@ export function summarizeObjects(
     if (o.lostCell) why = 'lostCell';
     else if (!o.mesh) { if (o.setupId) why = 'noMesh'; }
     else if (!o.mesh.parent) why = 'detached';
-    else if (o._culledByCell) { c.culledByCell++; continue; }
+    else if (o._culledByCell || o._culledByView) { c.culledByCell++; continue; }
     else if (!o.mesh.visible) why = 'invisible';
     if (!why) continue;
     c[why]++;

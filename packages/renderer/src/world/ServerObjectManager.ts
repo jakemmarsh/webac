@@ -401,6 +401,17 @@ export interface ServerObject {
    */
   _culledByCell?: boolean;
   /**
+   * PERF.portal-view-narrowing — not drawn because the view through the
+   * building's portal does not reach it, while its cell is one the old rule
+   * draws: it is still in a visible cell, so its lights stay in the lists
+   * (flagged not-drawn like a NoDraw object, effects/ObjectLights).
+   */
+  _culledByView?: boolean;
+  /** PERF.portal-view-narrowing — the cached view sphere (ServerObjectManager.viewSphereRadius). */
+  _viewSphereRadius?: number;
+  _viewSphereMesh?: THREE.Object3D;
+  _viewSphereAge?: number;
+  /**
    * FAITHFUL.581 — Public vital state from `GameMessagePublicUpdateVital`
    * (0x02E8). Tracks Health/Stamina/Mana current + max for any visible
    * object the server actively broadcasts to us (NPCs in combat range,
@@ -739,6 +750,12 @@ export function restoreHeldAttachments(root: THREE.Object3D, held: HeldAttachmen
   }
   return orphans;
 }
+
+/** PERF.portal-view-narrowing — metres added to an object's view sphere (viewSphereRadius). */
+export const VIEW_SPHERE_PAD = 2;
+/** ...and how many tests one measurement serves (about 1.5 s of frames). */
+const VIEW_SPHERE_REFRESH = 90;
+const viewSphereBox = new THREE.Box3();
 
 export class ServerObjectManager {
   private objects = new Map<number, ServerObject>();
@@ -2266,8 +2283,9 @@ export class ServerObjectManager {
     // An object that left the world (PickupEvent / ParentEvent) is in no
     // cell either (DECOMP.pickup-event-ignored).
     const culled = !!obj._culledByCell || !!obj.lostCell || !!obj.outOfWorld;
-    obj.mesh.visible = !hidden && !culled;
-    setObjectNoDraw(obj.mesh, hidden && !culled);
+    const outOfView = !!obj._culledByView;
+    obj.mesh.visible = !hidden && !culled && !outOfView;
+    setObjectNoDraw(obj.mesh, (hidden || outOfView) && !culled);
   }
 
   /**
@@ -2612,8 +2630,17 @@ export class ServerObjectManager {
    * renderer holds the cell (then nothing is culled). Land-cell objects are
    * never culled here. Call once per frame after the cell visibility pass.
    * Still respects PHYSICS_HIDE_MASK (Hidden 0x4000 | NoDraw 0x20).
+   *
+   * `cellShown(objCellId)` (PERF.portal-view-narrowing): the old rule draws
+   * the cell this frame though the narrowed rule may not. An object the
+   * narrowing alone keeps off screen (its cell narrowed away, or itself
+   * outside the cell's view) is not drawn but keeps its lights.
    */
-  updateInteriorVisibility(cellDrawn: (objCellId: number) => boolean | undefined): void {
+  updateInteriorVisibility(
+    cellDrawn: (objCellId: number) => boolean | undefined,
+    inCellView?: (objCellId: number, x: number, y: number, z: number, radius: number) => boolean,
+    cellShown?: (objCellId: number) => boolean,
+  ): void {
     for (const obj of this.objects.values()) {
       if (!obj.mesh) continue;
       // The object's own cell (CPhysicsObj::cell): its physics follows it between the server's positions
@@ -2621,11 +2648,51 @@ export class ServerObjectManager {
       const objCellId = (obj.physics?.inCell ? obj.physics.cell : obj.objCellId) ?? 0;
       // BUG.bunker-terrain-over-stairs — the cell the indoor view's passes sort this object by (scene/IndoorView.ts).
       obj.mesh.userData.objCellId = objCellId;
-      obj._culledByCell = isInteriorCellIndex(objCellId & 0xffff) && objCellId !== 0
-        && cellDrawn(objCellId) === false;
+      const interior = isInteriorCellIndex(objCellId & 0xffff) && objCellId !== 0;
+      obj._culledByCell = interior && cellDrawn(objCellId) === false;
+      obj._culledByView = false;
+      if (obj._culledByCell && cellShown?.(objCellId)) {
+        obj._culledByCell = false;
+        obj._culledByView = true;
+      }
+      // PERF.portal-view-narrowing — a cell seen from outdoors through a building portal draws an object
+      // only when it reaches into the cell's view (RenderDeviceD3D::DrawMesh @ 0x005a0860 tests each
+      // part's drawing sphere, Render::viewconeCheck @ 0x0054c250); ours tests one generous sphere
+      // about the whole object. Only a mesh placed in the scene root: its position is its world position.
+      if (inCellView && interior && !obj._culledByCell && !obj._culledByView && obj.mesh.parent && !obj.mesh.parent.parent) {
+        const p = obj.mesh.position;
+        obj._culledByView = !inCellView(objCellId, p.x, p.y, p.z, this.viewSphereRadius(obj));
+      }
       // Combine with the physicsState hide bits (Hidden | NoDraw).
       this.applyVisibility(obj);
     }
+  }
+
+  /**
+   * PERF.portal-view-narrowing — a radius about the mesh's origin that holds
+   * the whole drawn object in any pose: the farthest corner of its current
+   * world box, half as much again, plus VIEW_SPHERE_PAD for what the box
+   * does not hold (a swung weapon, an effect playing on it). Re-measured
+   * when the mesh is replaced and every VIEW_SPHERE_REFRESH calls.
+   */
+  private viewSphereRadius(obj: ServerObject): number {
+    const mesh = obj.mesh!;
+    if (obj._viewSphereMesh === mesh && (obj._viewSphereAge = (obj._viewSphereAge ?? 0) + 1) < VIEW_SPHERE_REFRESH) {
+      return obj._viewSphereRadius!;
+    }
+    let r = 0;
+    viewSphereBox.setFromObject(mesh);
+    if (!viewSphereBox.isEmpty()) {
+      const p = mesh.position;
+      const dx = Math.max(p.x - viewSphereBox.min.x, viewSphereBox.max.x - p.x, 0);
+      const dy = Math.max(p.y - viewSphereBox.min.y, viewSphereBox.max.y - p.y, 0);
+      const dz = Math.max(p.z - viewSphereBox.min.z, viewSphereBox.max.z - p.z, 0);
+      r = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    }
+    obj._viewSphereMesh = mesh;
+    obj._viewSphereAge = 0;
+    // A box that is not finite (an unbounded child) keeps the object always in view.
+    return (obj._viewSphereRadius = Number.isFinite(r) ? r * 1.5 + VIEW_SPHERE_PAD : Infinity);
   }
 
   /** Get objects near a world position within radius. */

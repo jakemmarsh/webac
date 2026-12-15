@@ -182,6 +182,12 @@ export class TerrainRenderer {
     }), 'landscape');
   }
 
+  /** Each merged terrain mesh as its pool adds it to the scene (BaseTerrainPool / OverlayMergePool.onMeshAdded). */
+  set onMeshAdded(fn: ((mesh: THREE.Object3D) => void) | null) {
+    this.basePool.onMeshAdded = fn;
+    this.overlayPool.onMeshAdded = fn;
+  }
+
   /**
    * Register a callback fired once per loaded landblock — returns the Object3Ds
    * that should be disposed when the landblock unloads. Used for DAT-driven

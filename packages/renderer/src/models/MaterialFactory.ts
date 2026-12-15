@@ -236,6 +236,53 @@ export function applySurfaceMaterialState(mat: THREE.Material, st: SurfaceMateri
   if (st.alphaTest > 0) mat.userData[AUTO_ALPHA_REF_KEY] = true;
 }
 
+/** What a lit (non-Luminous, non-Additive) Surface contributes to its material. */
+export interface LitSurfaceSpec {
+  /** Surface.type (SurfaceType flags). */
+  type: number;
+  translucency: number;
+  /** The bound texture (Base1Image / Base1ClipMap), or null for a solid colour. */
+  texture: THREE.Texture | null;
+  colorValue: number;
+  luminosity: number;
+  /** One-sided (SidesType 2 / 3); otherwise the CULL_NONE two-copy draw. */
+  frontSide: boolean;
+}
+
+/**
+ * The material of a lit Surface in the landscape pass (`object` kind):
+ * MaterialFactory's Lambert branch, and the base of every `cellobject`
+ * variant (RetailLighting.cellObjectVariantOf). The cover warm's fixed
+ * program set (PlayWarmSet) builds its materials through this same function,
+ * so their three.js program keys are a real surface's by construction.
+ */
+export function createLitSurfaceMaterial(spec: LitSurfaceSpec): THREE.MeshLambertMaterial {
+  const params: THREE.MeshLambertMaterialParameters = {};
+  if (spec.texture) {
+    params.map = spec.texture;
+  } else {
+    params.color = spec.colorValue || 0xcccccc;
+  }
+
+  // VISUAL.lifestone-crystal-glow — `D3DPolyRender::RenderMeshSubset` @
+  // 0059ca10 (decomp :399334) draws any surface with `luminosity > 0` with
+  // D3D Emissive = grey(luminosity), whatever its type flags: the emissive
+  // joins the clamped vertex colour that modulates the texel (RetailLighting).
+  // 570 lit surfaces carry one, e.g. the lifestone crystal 0x080011DE (0.75).
+  // Env-cell geometry ignores it (EnvCellRenderer: burned-in static lights).
+  const luminosity = spec.luminosity > 0 ? spec.luminosity : 0;
+  if (luminosity > 0) params.emissive = new THREE.Color(luminosity, luminosity, luminosity);
+
+  params.side = spec.frontSide ? THREE.FrontSide : THREE.DoubleSide;
+  // CORE.17.e — every lit world object shades with the retail equation
+  // (clamp01 Σ light, gamma-space modulate, SetWorldAmbientLight's
+  // ambient boost). Luminous/Additive surfaces are unlit (Basic).
+  const material = new THREE.MeshLambertMaterial(params);
+  applySurfaceMaterialState(material, surfaceMaterialState(spec.type, spec.translucency, spec.texture));
+  if (luminosity > 0) material.userData[SURFACE_LUMINOSITY_KEY] = luminosity;
+  return applyRetailLighting(material, 'object');
+}
+
 /**
  * RENDER.alpha-ref-follows-bound-texture — SetSurface reads the ref from the
  * texture BOUND for the draw (`curr_texture_is_set`, `m_pPalette`): when
@@ -601,30 +648,10 @@ export class MaterialFactory {
       return applySamplerBias(basic);
     }
 
-    const params: THREE.MeshLambertMaterialParameters = {};
-    if (texture) {
-      params.map = texture;
-    } else {
-      params.color = surface.colorValue || 0xcccccc;
-    }
-
-    // VISUAL.lifestone-crystal-glow — `D3DPolyRender::RenderMeshSubset` @
-    // 0059ca10 (decomp :399334) draws any surface with `luminosity > 0` with
-    // D3D Emissive = grey(luminosity), whatever its type flags: the emissive
-    // joins the clamped vertex colour that modulates the texel (RetailLighting).
-    // 570 lit surfaces carry one, e.g. the lifestone crystal 0x080011DE (0.75).
-    // Env-cell geometry ignores it (EnvCellRenderer: burned-in static lights).
-    const luminosity = surface.luminosity > 0 ? surface.luminosity : 0;
-    if (luminosity > 0) params.emissive = new THREE.Color(luminosity, luminosity, luminosity);
-
-    params.side = frontSide ? THREE.FrontSide : THREE.DoubleSide;
-    // CORE.17.e — every lit world object shades with the retail equation
-    // (clamp01 Σ light, gamma-space modulate, SetWorldAmbientLight's
-    // ambient boost). Luminous/Additive surfaces above are unlit (Basic).
-    const material = new THREE.MeshLambertMaterial(params);
-    applySurfaceMaterialState(material, surfaceMaterialState(surface.type, surface.translucency, texture));
-    if (luminosity > 0) material.userData[SURFACE_LUMINOSITY_KEY] = luminosity;
-    return applyRetailLighting(material, 'object');
+    return createLitSurfaceMaterial({
+      type: surface.type, translucency: surface.translucency, texture,
+      colorValue: surface.colorValue, luminosity: surface.luminosity, frontSide,
+    });
   }
 
   /**

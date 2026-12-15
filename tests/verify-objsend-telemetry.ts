@@ -105,6 +105,12 @@ describe('summarizeObjects', () => {
     });
   });
 
+  it('an object the portal-view narrowing keeps off screen counts as culled with its cell, not as unrendered', () => {
+    const c = summarizeObjects([obj({ guid: 20, _culledByView: true, mesh: { visible: false, parent: scene } })], { x: 0, z: 0, guid: PLAYER });
+    expect(c.culledByCell).toBe(1);
+    expect(c.unrendered).toBe(0);
+  });
+
   it('keeps five of each, most common first', () => {
     const many = [1, 2, 2, 3, 3, 3, 4, 5, 6, 7].map((w, i) => obj({ guid: 100 + i, weenieClassId: w, itemType: w, mesh: null }));
     const c = summarizeObjects(many, { x: 0, z: 0, guid: PLAYER });

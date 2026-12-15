@@ -64,6 +64,15 @@ interface PoolEntry {
 
 export class OverlayMergePool {
   private scene: THREE.Scene;
+  /**
+   * PERF.prewarm-lightless-variants — called with each mesh the pool adds to
+   * the scene (one per material, kept across rebuilds): main.ts hands it to
+   * RendererWarmup.noteAdded, as every other streamed mesh is, so a terrain
+   * material first met in play compiles off the main thread instead of in
+   * the frame that first draws it (production 2026-12-14:
+   * `Lambert/landscape:m2o+n` after the cover).
+   */
+  onMeshAdded: ((mesh: THREE.Object3D) => void) | null = null;
   private entries = new Map<string, PoolEntry>();
   private visible = true;
 
@@ -139,6 +148,7 @@ export class OverlayMergePool {
     mesh.visible = this.visible;
     this.scene.add(mesh);
     freezeStaticTransform(mesh);
+    this.onMeshAdded?.(mesh);
     return mesh;
   }
 

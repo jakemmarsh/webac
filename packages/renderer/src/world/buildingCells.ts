@@ -17,6 +17,7 @@
  * inside: current cell + its VisibleCells PVS (CObjCell::draw_visible),
  * which the renderer applies per-frame elsewhere.
  */
+import type { GateFlood } from '../scene/IndoorView.js';
 
 /** Minimal shape of a building as parsed from LandblockInfo (BuildInfo). */
 export interface BuildingPortalRef {
@@ -129,7 +130,15 @@ export interface GatePortalPoly {
   /** bounding sphere of the polygon, for the frustum test */
   center: Vec3;
   radius: number;
+  /** PERF.portal-view-narrowing — the polygon itself (AC world coords, winding order), for the exact clip. */
+  verts?: readonly Vec3[];
 }
+
+/** A rectangle of normalised device coordinates, -1..1 on both axes. */
+export interface ClipRect { x0: number; y0: number; x1: number; y1: number }
+
+/** The whole view: the viewer's own cell draws everywhere (DrawInside copies the full screen into its view). */
+export const FULL_VIEW: Readonly<ClipRect> = Object.freeze({ x0: -1, y0: -1, x1: 1, y1: 1 });
 
 /** One CBldPortal's gate: the cells it opens + its doorway polygon(s). */
 export interface BuildingGate {
@@ -143,6 +152,30 @@ export interface BuildingGate {
    * portal: shown exactly while the gate is open.
    */
   punch?: { visible: boolean } | null;
+  /** PERF.portal-view-narrowing — the CBldPortal's other_cell_id (interior index), the cell its polygon opens on. */
+  entryCell?: number;
+  /**
+   * PERF.portal-view-narrowing — the gate's cells' portals and bounds
+   * (scene/IndoorView.ts buildGateFlood). Absent (cell data not loaded, no
+   * polygon): the gate is never narrowed, all its cells draw while it is open.
+   */
+  flood?: GateFlood | null;
+}
+
+/**
+ * PERF.portal-view-narrowing — retail's view through a building portal
+ * (PView::ConstructView (CBldPortal) @ 0x005a59a0 → ConstructView (CEnvCell)
+ * @ 0x005a57b0), implemented by scene/IndoorView.ts PortalViewNarrowing.
+ */
+export interface GateNarrower {
+  /**
+   * The cells an OPEN gate shows this frame, added to `views` (cell index →
+   * the screen rectangle it is seen in; a cell already there grows) and, for
+   * cells that draw whole, to `whole`. False: the gate cannot be narrowed
+   * (no data, eye in the portal plane or among its cells); the caller then
+   * draws every cell of the gate.
+   */
+  flood(gate: BuildingGate, views: Map<number, ClipRect>, whole: Set<number>, reach?: ReadonlyMap<number, Float64Array>): boolean;
 }
 
 /** Camera view for gating, in AC world coordinates. */
@@ -159,6 +192,12 @@ export interface SurfaceView {
   viewpoints: Vec3[];
   /** frustum planes, inward normals: n·p + d >= 0 inside */
   frustum: GatePlane[];
+  /**
+   * PERF.portal-view-narrowing — when set, an open gate shows only the
+   * cells the view through its polygon reaches (GateNarrower). Set only for
+   * a single camera viewpoint outdoors; absent: every cell of an open gate.
+   */
+  narrow?: GateNarrower;
 }
 
 /** Client F_EPSILON — in-plane viewers PASS (conservative superset). */
@@ -226,6 +265,7 @@ export function makeGatePortalPoly(verts: Vec3[], portalFlags: number): GatePort
     requirePositive: (portalFlags & 0x2) !== 0,
     center,
     radius: Math.sqrt(r2),
+    verts,
   };
 }
 
@@ -255,7 +295,10 @@ export function buildBuildingGates(
       const poly = makeGatePortalPoly(verts, portal.flags);
       if (poly) polys.push(poly);
     }
-    gates.push({ cells: [...cellSet], polys, punch: makePunch?.(i) ?? null });
+    gates.push({
+      cells: [...cellSet], polys, punch: makePunch?.(i) ?? null,
+      entryCell: isInteriorIndex(portal.otherCellId, numCells) ? portal.otherCellId : undefined,
+    });
   }
   return gates;
 }
@@ -299,6 +342,36 @@ export interface SurfaceCellBlock<M extends { visible: boolean } = { visible: bo
    * whose doorway polygon is on screen; otherwise the full stab set draws.
    */
   gates?: BuildingGate[];
+  /**
+   * PERF.portal-view-narrowing — this frame's screen rectangle of each cell
+   * the narrowed gates draw (FULL_VIEW for a cell some gate draws whole).
+   * Empty unless the last applySurfaceCellVisibility call narrowed
+   * (view.narrow); the objects in a cell are tested against it
+   * (surfaceCellView).
+   */
+  views?: Map<number, ClipRect>;
+  /**
+   * PERF.portal-view-narrowing — the box of what each built cell mesh draws
+   * (cellReachBox), so a cell whose objects reach out of it still draws
+   * where they show. A cell without one is narrowed by its portals alone.
+   */
+  reach?: Map<number, Float64Array>;
+  /**
+   * PERF.portal-view-narrowing — the cells whose built mesh holds a light
+   * (a lamp, a candle: EnvCellRenderer's DAT lights hang under the cell).
+   * A light under a hidden cell leaves the light lists and three.js skips
+   * it, so narrowing never hides one of these: it draws whole whenever the
+   * old rule draws it, and what it lights (the shell, the ground, the cells
+   * beside it) stays lit as before.
+   */
+  lit?: Set<number>;
+  /**
+   * PERF.portal-view-narrowing — the cells of this frame's open gates: what
+   * the old rule draws. Empty unless the last applySurfaceCellVisibility
+   * call narrowed. An object in one of these that the narrowing does not
+   * draw keeps its lights (surfaceCellShown).
+   */
+  shown?: Set<number>;
 }
 
 /**
@@ -325,7 +398,29 @@ export function applySurfaceCellVisibility<M extends { visible: boolean }>(
   const openCells = new Set<number>();
   for (const [blockKey, block] of registry) {
     const inPlayerBlock = blockKey === playerBlockKey;
-    if (view && block.gates) {
+    block.views?.clear();
+    block.shown?.clear();
+    if (view?.narrow && block.gates) {
+      // PERF.portal-view-narrowing — each open gate shows the cells the view through its polygon reaches.
+      const narrow = view.narrow;
+      const views = (block.views ??= new Map<number, ClipRect>());
+      const shown = (block.shown ??= new Set<number>());
+      openCells.clear();
+      for (const gate of block.gates) {
+        const open = gateOpen(gate, view);
+        if (open) {
+          for (const c of gate.cells) shown.add(c);
+          if (!narrow.flood(gate, views, openCells, block.reach)) for (const c of gate.cells) openCells.add(c);
+        }
+        if (gate.punch) gate.punch.visible = open;
+      }
+      for (const c of openCells) views.set(c, FULL_VIEW);
+      // A cell that carries lights is never narrowed away: its lights light what stays on screen.
+      if (block.lit) for (const c of block.lit) if (shown.has(c)) views.set(c, FULL_VIEW);
+      for (const [idx, mesh] of block.meshes) {
+        mesh.visible = views.has(idx) || (inPlayerBlock && pvs.has(idx));
+      }
+    } else if (view && block.gates) {
       openCells.clear();
       for (const gate of block.gates) {
         const open = gateOpen(gate, view);
@@ -360,6 +455,47 @@ export function surfaceCellDrawn<M extends { visible: boolean }>(
   const block = registry.get(cellId >>> 16);
   if (!block) return undefined;
   return block.meshes.get(cellId & 0xffff)?.visible ?? false;
+}
+
+/**
+ * PERF.portal-view-narrowing — whether this frame's surface pass narrows:
+ * only with the switch and the doorway gates on, the player outdoors
+ * (`playerCellId` 0) and the camera outdoors (`cameraCellId` 0, the indoor
+ * view's cell). With the player or the camera in a cell the frame is drawn
+ * as before: the player's PVS, the indoor view (scene/IndoorView.ts) and the
+ * whole stab list of every open gate.
+ */
+export function portalViewNarrowingApplies(
+  enabled: boolean, gatingEnabled: boolean, playerCellId: number, cameraCellId: number,
+): boolean {
+  return enabled && gatingEnabled && playerCellId === 0 && cameraCellId === 0;
+}
+
+/**
+ * PERF.portal-view-narrowing — the screen rectangle a surface cell is drawn
+ * in this frame (`cellId` is the full id): FULL_VIEW for a cell drawn whole,
+ * undefined when the last pass did not narrow it (nothing to test against).
+ * Retail tests each part of an object in the cell against the cell's views
+ * (RenderDeviceD3D::DrawMesh @ 0x005a0860 → Render::viewconeCheck @
+ * 0x0054c250 over Render::PortalList, the cell's portal_view).
+ */
+export function surfaceCellView<M extends { visible: boolean }>(
+  registry: Map<number, SurfaceCellBlock<M>>,
+  cellId: number,
+): Readonly<ClipRect> | undefined {
+  return registry.get(cellId >>> 16)?.views?.get(cellId & 0xffff);
+}
+
+/**
+ * PERF.portal-view-narrowing — whether the old rule draws this surface cell
+ * this frame (a cell of an open gate), whatever the narrowing made of it.
+ * False when the surface pass did not narrow.
+ */
+export function surfaceCellShown<M extends { visible: boolean }>(
+  registry: Map<number, SurfaceCellBlock<M>>,
+  cellId: number,
+): boolean {
+  return registry.get(cellId >>> 16)?.shown?.has(cellId & 0xffff) ?? false;
 }
 
 /**

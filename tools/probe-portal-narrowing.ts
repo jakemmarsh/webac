@@ -84,7 +84,48 @@ const slice = async (on: boolean): Promise<{ draws: number; render: number; task
 };
 
 let bad = 0;
+/** WALK='<teleloc args>|<yaw rad>|<steps>;…': walk through a doorway in short steps, checking pixels at each stop, there and back. */
+const walks = (process.env.WALK ?? '').split(';').map((x) => x.trim()).filter(Boolean);
+const stopCheck = async (label: string): Promise<void> => {
+  await sw(false); await page.waitForTimeout(500);
+  await page.evaluate(VISIBLE);
+  await sw(true); await page.waitForTimeout(500);
+  await page.evaluate(HIDDEN);
+  const px = await page.evaluate(PIXELS) as { hidden: number; callsOn: number; callsAll: number; diff: number; maxD: number; self: number; byKind?: unknown; state: { narrowedGates?: number; wholeGates?: number; currentCellId?: number; narrowing?: boolean } | null };
+  if (px.diff || px.self) bad++;
+  if (shots) await page.screenshot({ path: `${shots}/walk-${label.replace(/\W+/g, '_')}.png` });
+  console.log(`STEP ${label}: cell ${px.state?.currentCellId ? '0x' + (px.state.currentCellId >>> 0).toString(16) : 'outdoors'} hides ${px.hidden} nodes (${px.callsAll - px.callsOn} draws) DIFF ${px.diff}px${px.diff ? ` max ${px.maxD} ${JSON.stringify(px.byKind).slice(0, 200)}` : ''} self ${px.self} gates ${px.state?.narrowedGates ?? '?'}/${px.state?.wholeGates ?? '?'}`);
+};
 try {
+  for (const [wi, w] of walks.entries()) {
+    const [loc, yaw, steps] = w.split('|');
+    await adminCommand(page, `@teleloc ${loc}`);
+    await page.waitForTimeout(12000);
+    for (const dir of [0, 1]) {
+      await page.evaluate(`window.acDebug.setPlayerYaw(${Number(yaw) + dir * Math.PI})`);
+      await page.waitForTimeout(1500);
+      for (let i = 0; i <= Number(steps ?? 12); i++) {
+        await stopCheck(`w${wi} ${dir ? 'back' : 'in'} ${String(i).padStart(2, '0')}`);
+        await page.keyboard.down('w'); await page.waitForTimeout(Number(process.env.STEP_MS ?? 350)); await page.keyboard.up('w');
+        await page.waitForTimeout(500);
+      }
+    }
+  }
+  // AGENT_WALK='<teleloc start>|<target>;<target>…' (page opened with &agent): the agent API walks (it opens doors) while pixels are checked about once a second.
+  if (process.env.AGENT_WALK) {
+    const [start, targets] = process.env.AGENT_WALK.split('|');
+    await adminCommand(page, `@teleloc ${start}`); await page.waitForTimeout(12000);
+    for (const [ti, tgt] of targets.split(';').entries()) {
+      await page.evaluate(`(() => { window.__pvnWalk = 'walking'; window.__acAgent.walkTo(${JSON.stringify(tgt.trim())}).then((r) => { window.__pvnWalk = 'done ' + JSON.stringify(r).slice(0, 160); }, (e) => { window.__pvnWalk = 'error ' + e; }); })()`);
+      for (let i = 0; i < 45; i++) {
+        await stopCheck(`a${ti} ${String(i).padStart(2, '0')}`);
+        if ((await page.evaluate('window.__pvnWalk') as string) !== 'walking') break;
+      }
+      console.log(`WALK ${tgt}: ${await page.evaluate('window.__pvnWalk')}`);
+      await stopCheck(`a${ti} end`);
+    }
+  }
+  if ((walks.length || process.env.AGENT_WALK) && !process.env.TELES) teles.length = 0;
   for (const tele of teles) {
     if (tele !== 'here') { await adminCommand(page, tele); await page.waitForTimeout(10000); } // 'here': where the character stands (servers without the admin command)
     const tot = { off: 0, on: 0, n: 0, diff: 0, hidden: 0 };

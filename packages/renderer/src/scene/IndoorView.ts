@@ -42,7 +42,12 @@
  * against it, as an ordinary frame would.
  */
 import * as THREE from 'three';
-import { makeGatePortalPoly, type GatePlane, type SurfaceView } from '../world/buildingCells.js';
+import {
+  FULL_VIEW, makeGatePortalPoly,
+  type BuildingGate, type ClipRect, type GateNarrower, type GatePlane, type SurfaceView,
+} from '../world/buildingCells.js';
+
+export { FULL_VIEW, type ClipRect };
 
 /** Which pass a top-level scene child draws in: the landscape backdrop, the viewer's cells, or both (lights). */
 export type IndoorPass = 'outside' | 'inside' | 'both';
@@ -89,12 +94,6 @@ export interface IndoorViewContext {
    */
   cellClip?: ReadonlyMap<number, ClipRect>;
 }
-
-/** A rectangle of normalised device coordinates, -1..1 on both axes. */
-export interface ClipRect { x0: number; y0: number; x1: number; y1: number }
-
-/** The whole view: the viewer's own cell draws everywhere (DrawInside copies the full screen into its view). */
-export const FULL_VIEW: Readonly<ClipRect> = Object.freeze({ x0: -1, y0: -1, x1: 1, y1: 1 });
 
 /** One CCellPortal of a cell, placed in the world. */
 export interface CellPortalView {
@@ -227,11 +226,14 @@ function clipAgainst(ax: number, ay: number, aw: number, k: number): void {
  * the parent rectangle's four sides, in clip space) and the rectangle bounds
  * what is left. It is cut at the eye (w > 0), never at the near plane: a
  * portal nearer than the near distance still opens on everything past it.
+ * `lift` raises the polygon (three +Y) before it is projected.
  */
-export function portalClipRect(verts: readonly THREE.Vector3[], viewProj: THREE.Matrix4, parent: ClipRect, out: ClipRect): boolean {
+export function portalClipRect(
+  verts: readonly THREE.Vector3[], viewProj: THREE.Matrix4, parent: Readonly<ClipRect>, out: ClipRect, lift = 0,
+): boolean {
   clipUsed = 0;
   clipIn.length = 0;
-  for (const v of verts) clipIn.push(clipVec().set(v.x, v.y, v.z, 1).applyMatrix4(viewProj));
+  for (const v of verts) clipIn.push(clipVec().set(v.x, v.y + lift, v.z, 1).applyMatrix4(viewProj));
   clipAgainst(0, 0, 1, -CLIP_W_EPSILON); // w >= eps
   clipAgainst(1, 0, -parent.x0, 0); // x >= x0·w
   clipAgainst(-1, 0, parent.x1, 0); // x <= x1·w
@@ -280,40 +282,387 @@ export function floodIndoorView(
   if (!graph.has(viewerCell)) return out;
   floodViewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
   camera.getWorldPosition(floodEye);
-  // three world (X, Y, Z) = AC (x, z, y).
-  const ex = floodEye.x, ey = floodEye.z, ez = floodEye.y;
   out.set(viewerCell, { ...FULL_VIEW });
   floodTodo.length = 0;
   floodTodo.push(viewerCell);
+  // three world (X, Y, Z) = AC (x, z, y).
+  floodPortalViews(graph, floodViewProj, floodEye.x, floodEye.z, floodEye.y, out, floodTodo, newClipRect, 0, 0, 0);
+  return out;
+}
+
+const newClipRect = (): ClipRect => ({ x0: 0, y0: 0, x1: 0, y1: 0 });
+const liftRect: ClipRect = { x0: 0, y0: 0, x1: 0, y1: 0 };
+
+/**
+ * The flood itself (PView::ConstructView (CEnvCell) @ 005a57b0's todo loop):
+ * from the cells in `todo`, each already holding its rectangle in `out`,
+ * through the portals of `graph`; the eye is in AC world coordinates.
+ * `slack` widens the in-plane band of the open-side test, `lift` also clips
+ * each polygon raised by that much (three +Y) and takes both rectangles, and
+ * `pad` grows every rectangle found (kept inside the rectangle of the cell
+ * it is seen from): all three are 0 for the indoor view, whose cells draw
+ * under a scissor.
+ */
+function floodPortalViews(
+  graph: PortalGraph, viewProj: THREE.Matrix4, ex: number, ey: number, ez: number,
+  out: Map<number, ClipRect>, todo: number[], newRect: () => ClipRect,
+  slack: number, lift: number, pad: number,
+): void {
+  const band = PORTAL_PLANE_EPSILON + slack;
   // Each push grows a rectangle; the bound only guards degenerate data.
-  for (let guard = 0; floodTodo.length > 0 && guard < 4096; guard++) {
-    const cell = floodTodo.pop()!;
+  for (let guard = 0; todo.length > 0 && guard < 4096; guard++) {
+    const cell = todo.pop()!;
     const rect = out.get(cell)!;
     for (const p of graph.get(cell) ?? []) {
       if (p.other === 0xffff || !graph.has(p.other)) continue;
       if (p.plane) {
         const d = p.plane.nx * ex + p.plane.ny * ey + p.plane.nz * ez + p.plane.d;
-        if (p.requirePositive ? d < -PORTAL_PLANE_EPSILON : d > PORTAL_PLANE_EPSILON) continue;
-        const inPlane = Math.abs(d) <= PORTAL_PLANE_EPSILON;
-        if (inPlane) Object.assign(floodRect, rect);
-        else if (!portalClipRect(p.verts, floodViewProj, rect, floodRect)) continue;
+        if (p.requirePositive ? d < -band : d > band) continue;
+        const inPlane = Math.abs(d) <= band;
+        if (inPlane) copyRect(floodRect, rect);
+        else {
+          const seen = portalClipRect(p.verts, viewProj, rect, floodRect);
+          if (lift !== 0 && portalClipRect(p.verts, viewProj, rect, liftRect, lift)) {
+            if (seen) growRect(floodRect, liftRect); else copyRect(floodRect, liftRect);
+          } else if (!seen) continue;
+          if (pad !== 0) {
+            floodRect.x0 = Math.max(floodRect.x0 - pad, rect.x0);
+            floodRect.y0 = Math.max(floodRect.y0 - pad, rect.y0);
+            floodRect.x1 = Math.min(floodRect.x1 + pad, rect.x1);
+            floodRect.y1 = Math.min(floodRect.y1 + pad, rect.y1);
+          }
+        }
       } else {
-        Object.assign(floodRect, rect);
+        copyRect(floodRect, rect);
       }
       const had = out.get(p.other);
       if (!had) {
-        out.set(p.other, { ...floodRect });
-        floodTodo.push(p.other);
-      } else if (floodRect.x0 < had.x0 || floodRect.y0 < had.y0 || floodRect.x1 > had.x1 || floodRect.y1 > had.y1) {
-        had.x0 = Math.min(had.x0, floodRect.x0);
-        had.y0 = Math.min(had.y0, floodRect.y0);
-        had.x1 = Math.max(had.x1, floodRect.x1);
-        had.y1 = Math.max(had.y1, floodRect.y1);
-        floodTodo.push(p.other);
+        out.set(p.other, copyRect(newRect(), floodRect));
+        todo.push(p.other);
+      } else if (growRect(had, floodRect)) {
+        todo.push(p.other);
       }
     }
   }
-  return out;
+}
+
+function copyRect(to: ClipRect, from: Readonly<ClipRect>): ClipRect {
+  to.x0 = from.x0; to.y0 = from.y0; to.x1 = from.x1; to.y1 = from.y1;
+  return to;
+}
+
+/** Grow `to` to hold `from`; false when it already did (and `to` is untouched). */
+function growRect(to: ClipRect, from: Readonly<ClipRect>): boolean {
+  if (!(from.x0 < to.x0 || from.y0 < to.y0 || from.x1 > to.x1 || from.y1 > to.y1)) return false;
+  to.x0 = Math.min(to.x0, from.x0);
+  to.y0 = Math.min(to.y0, from.y0);
+  to.x1 = Math.max(to.x1, from.x1);
+  to.y1 = Math.max(to.y1, from.y1);
+  return true;
+}
+
+// ── PERF.portal-view-narrowing — a building's cells seen from outdoors ─────
+//
+// Retail (decompiled end-of-retail client) draws a building's interior from
+// the landscape only through its portals:
+//   - BSPPORTAL::portal_draw_portals_only @ 0x0053d870 walks the shell's
+//     drawing BSP and hands each portal polygon to PView::DrawPortal @
+//     0x005a5ab0, which pushes a view on every cell of the CBldPortal's
+//     stab_list (PView::add_views @ 0x005a5210) and calls
+//     PView::ConstructView (CBldPortal) @ 0x005a59a0.
+//   - ConstructView (CBldPortal): the viewer must be strictly on the
+//     portal's open side (IN_PLANE draws nothing); PView::GetClip @
+//     0x005a4320 projects the polygon and clips it to the current view
+//     (ACRender::polyClipFinish @ 0x006b6d00: cut at w < F_EPSILON, the eye,
+//     then against each edge of the view polygon); Render::copy_view @
+//     0x0054dfc0 stores what is left as a view of other_cell_id (points
+//     within a pixel merged; fewer than 3 left: no view) with one plane per
+//     edge through the eye. No view, no cells.
+//   - ConstructView (CEnvCell) @ 0x005a57b0 then floods: PView::InitCell @
+//     0x005a4b70 marks the portals the viewer is on the open side of (the
+//     entry portal never; in-plane counts as open), PView::ClipPortals @
+//     0x005a5520 clips each of them to each view of the cell and adds what
+//     is left as a view of the cell behind it (when the two cells' polygons
+//     differ, PView::OtherPortalClip @ 0x005a5400 clips to the far one too),
+//     only into cells that hold a pushed view (the stab_list).
+//   - PView::DrawCells @ 0x005a4840 draws exactly the cells that got a view
+//     (cell_draw_list): the cell's mesh once (RenderDeviceD3D::DrawEnvCell @
+//     0x0059f170), then its objects (DrawObjCell @ 0x005a1a40 → DrawPartCell
+//     @ 0x005a07a0) with Render::PortalList set to the cell's views:
+//     RenderDeviceD3D::DrawMesh @ 0x005a0860 draws a part only when
+//     Render::viewconeCheck @ 0x0054c250 finds its GfxObj's drawing sphere
+//     not wholly behind any edge plane of at least one view.
+// Ours keeps one screen rectangle per cell, the bound of retail's view
+// polygons (the indoor flood's model, floodPortalViews), so it never draws
+// less than retail; where our renderer differs from retail's it draws more:
+//   - cells are raised 5 cm against z-fighting, so each portal is clipped
+//     raised as well and the two rectangles joined;
+//   - the eye among a gate's cells (GATE_NEAR_MARGIN) or in a building
+//     portal's plane leaves that gate drawn whole, as before;
+//   - the cells next to the entry cell take the doorway's whole rectangle
+//     (the entry cell is often a doorway's thickness, and a ray in at the
+//     polygon's edge passes beside its inner portal);
+//   - retail draws an object with every cell it overlaps, ours draws a
+//     cell's own objects with that cell only, so a cell whose drawn box
+//     (cellReachBox) reaches out of its vertices draws whenever that box
+//     crosses the doorway's rectangle;
+//   - a cell no portal chain reaches from the entry cell draws whole.
+
+/** EnvCellRenderer.createCellMesh raises every cell this much against z-fighting with the terrain. */
+const CELL_LIFT = 0.05;
+/** The band around a portal plane in which the raised opening can be seen from either side. */
+const LIFT_SLACK = CELL_LIFT + 0.01;
+/** Rectangle growth, NDC: two pixels at 1000 px (rasterisation edges, the float32 divide). */
+const VIEW_PAD = 0.004;
+/** An eye this close to the box of a gate's cells (metres) is "among them": the gate is not narrowed. */
+export const GATE_NEAR_MARGIN = 2;
+
+/** How far past its cell's vertices a cell's drawn box must reach to count as reaching out of it, metres. */
+const REACH_EPSILON = 0.02;
+/** Slack round a cell's drawn box in the doorway test, metres. */
+const REACH_PAD = 0.1;
+const reachBox3 = new THREE.Box3();
+
+/**
+ * The box of everything a cell's mesh draws (its surfaces and its own objects), three world
+ * coordinates: minX, minY, minZ, maxX, maxY, maxZ. Taken when the mesh is built (SurfaceCellBlock.reach).
+ */
+export function cellReachBox(mesh: THREE.Object3D): Float64Array {
+  const b = reachBox3.setFromObject(mesh);
+  return new Float64Array([b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z]);
+}
+
+/** What narrowing needs of one gate (BuildingGate.flood). */
+export interface GateFlood {
+  /** The gate's cells' portals (cellPortalGraph), only cells of the gate. */
+  graph: PortalGraph;
+  /** gate.polys' polygons in three world coordinates, same order. */
+  doorways: readonly (readonly THREE.Vector3[])[];
+  /** Cells of the gate no portal chain inside the gate reaches from its entry cell: drawn whole with it. */
+  loose: readonly number[];
+  /** The box of the gate's cells' vertices, AC world coordinates. */
+  min: { x: number; y: number; z: number };
+  max: { x: number; y: number; z: number };
+  /** Each cell's own box, three world coordinates: minX, minY, minZ, maxX, maxY, maxZ. */
+  boxes: ReadonlyMap<number, Float64Array>;
+}
+
+/** The cell data buildGateFlood reads (EnvCellRenderer.getCellCollisionData). */
+export type GateCellData = CellPortalData;
+
+/**
+ * A gate's flood data from its cells' DAT data, or null when it cannot be
+ * narrowed: no entry cell, a polygon unresolved, or a cell's data not
+ * loaded. `prefix` is the landblock's 0xXXYY0000; `graphCache` shares the
+ * cells' portals between the gates of one landblock.
+ */
+export function buildGateFlood(
+  gate: BuildingGate, prefix: number, data: (cellId: number) => GateCellData | null,
+  graphCache?: Map<number, CellPortalView[] | null>,
+): GateFlood | null {
+  const entry = gate.entryCell;
+  if (entry === undefined || gate.polys.length === 0 || !gate.cells.includes(entry)) return null;
+  const doorways: THREE.Vector3[][] = [];
+  for (const poly of gate.polys) {
+    if (!poly.verts || poly.verts.length < 3) return null;
+    doorways.push(poly.verts.map((v) => new THREE.Vector3(v.x, v.z, v.y)));
+  }
+  const graph = new Map<number, CellPortalView[]>();
+  const boxes = new Map<number, Float64Array>();
+  const min = { x: Infinity, y: Infinity, z: Infinity };
+  const max = { x: -Infinity, y: -Infinity, z: -Infinity };
+  const q = new THREE.Quaternion();
+  const p = new THREE.Vector3();
+  for (const idx of gate.cells) {
+    const cellId = (prefix | idx) >>> 0;
+    let portals = graphCache?.get(idx);
+    if (portals === undefined) {
+      portals = cellPortalGraph([cellId], data)?.get(idx) ?? null;
+      graphCache?.set(idx, portals);
+    }
+    const d = portals ? data(cellId) : null;
+    if (!portals || !d) return null;
+    graph.set(idx, portals);
+    const box = new Float64Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
+    boxes.set(idx, box);
+    const offX = ((cellId >>> 24) & 0xff) * 192;
+    const offY = ((cellId >>> 16) & 0xff) * 192;
+    const o = d.position.orientation;
+    q.set(o.x, o.y, o.z, o.w);
+    for (const v of d.cellStruct.vertexArray.vertices.values()) {
+      p.set(v.origin.x, v.origin.y, v.origin.z).applyQuaternion(q);
+      const x = offX + d.position.origin.x + p.x, y = offY + d.position.origin.y + p.y, z = d.position.origin.z + p.z;
+      if (x < min.x) min.x = x;
+      if (x > max.x) max.x = x;
+      if (y < min.y) min.y = y;
+      if (y > max.y) max.y = y;
+      if (z < min.z) min.z = z;
+      if (z > max.z) max.z = z;
+      // three (x, up, y)
+      if (x < box[0]) box[0] = x;
+      if (z < box[1]) box[1] = z;
+      if (y < box[2]) box[2] = y;
+      if (x > box[3]) box[3] = x;
+      if (z > box[4]) box[4] = z;
+      if (y > box[5]) box[5] = y;
+    }
+  }
+  // Connectivity inside the gate, sides ignored: what the flood can ever reach.
+  const reached = new Set<number>([entry]);
+  const todo = [entry];
+  while (todo.length > 0) {
+    for (const cp of graph.get(todo.pop()!) ?? []) {
+      if (cp.other !== 0xffff && graph.has(cp.other) && !reached.has(cp.other)) { reached.add(cp.other); todo.push(cp.other); }
+    }
+  }
+  return { graph, doorways, loose: gate.cells.filter((c) => !reached.has(c)), min, max, boxes };
+}
+
+const sphereRow = [0, 0, 0, 0];
+
+/**
+ * The view through each open building portal, for one camera
+ * (GateNarrower; see the block comment above). setCamera once a frame, then
+ * applySurfaceCellVisibility floods each open gate; sphereInView answers
+ * for the objects in a cell afterwards. Nothing is allocated per frame once
+ * the rectangle pool has grown.
+ */
+export class PortalViewNarrowing implements GateNarrower {
+  private readonly viewProj = new THREE.Matrix4();
+  private readonly eye = new THREE.Vector3();
+  private readonly pool: ClipRect[] = [];
+  private used = 0;
+  private readonly start: ClipRect = { x0: 0, y0: 0, x1: 0, y1: 0 };
+  private readonly polyRect: ClipRect = { x0: 0, y0: 0, x1: 0, y1: 0 };
+  private readonly todo: number[] = [];
+  private readonly takeRect = (): ClipRect => (this.pool[this.used] ??= newClipRect(), this.pool[this.used++]);
+  /** Gates flooded / left whole since setCamera (debug counters). */
+  narrowedGates = 0;
+  wholeGates = 0;
+
+  /** Start a frame: the camera the gates are seen from. Every rectangle handed out before is reused. */
+  setCamera(camera: THREE.Camera): this {
+    this.viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    camera.getWorldPosition(this.eye);
+    this.used = 0;
+    this.narrowedGates = 0;
+    this.wholeGates = 0;
+    return this;
+  }
+
+  flood(gate: BuildingGate, views: Map<number, ClipRect>, whole: Set<number>, reach?: ReadonlyMap<number, Float64Array>): boolean {
+    const f = gate.flood;
+    // three world (X, Y, Z) = AC (x, z, y).
+    const ex = this.eye.x, ey = this.eye.z, ez = this.eye.y;
+    if (!f || gate.polys.length === 0 || f.doorways.length !== gate.polys.length
+      // The eye among the gate's cells (a camera pulled into a doorway or a room while the player is
+      // outdoors): what shows is not only what the portal shows. Draw the gate as before.
+      || (ex >= f.min.x - GATE_NEAR_MARGIN && ex <= f.max.x + GATE_NEAR_MARGIN
+        && ey >= f.min.y - GATE_NEAR_MARGIN && ey <= f.max.y + GATE_NEAR_MARGIN
+        && ez >= f.min.z - GATE_NEAR_MARGIN && ez <= f.max.z + GATE_NEAR_MARGIN)) {
+      this.wholeGates++;
+      return false;
+    }
+    const start = this.start;
+    let seen = false;
+    for (let i = 0; i < gate.polys.length; i++) {
+      const poly = gate.polys[i];
+      const d = poly.plane.nx * ex + poly.plane.ny * ey + poly.plane.nz * ez + poly.plane.d;
+      // In the polygon's plane: retail draws nothing (IN_PLANE), gateOpen lets it through. Stay with gateOpen.
+      if (Math.abs(d) <= PORTAL_PLANE_EPSILON) { this.wholeGates++; return false; }
+      if (poly.requirePositive ? d < 0 : d > 0) continue;
+      if (!portalClipRect(f.doorways[i], this.viewProj, FULL_VIEW, this.polyRect)) continue;
+      if (seen) growRect(start, this.polyRect); else copyRect(start, this.polyRect);
+      seen = true;
+    }
+    this.narrowedGates++;
+    // No polygon left on screen from its open side: no view, no cells (ConstructView returns 0).
+    if (!seen) return true;
+    start.x0 = Math.max(start.x0 - VIEW_PAD, -1);
+    start.y0 = Math.max(start.y0 - VIEW_PAD, -1);
+    start.x1 = Math.min(start.x1 + VIEW_PAD, 1);
+    start.y1 = Math.min(start.y1 + VIEW_PAD, 1);
+    const entry = gate.entryCell!;
+    this.todo.length = 0;
+    this.seed(views, entry, start);
+    // The entry cell is often a doorway's thickness, and the building's polygon is its outer face:
+    // a ray in at the polygon's edge passes beside the inner portal (0xA9B4 0x13B: under it, onto a
+    // floor cell). So the cells next to the entry cell take the doorway's whole rectangle, not the
+    // inner portal's; narrowing by portals starts one cell further in.
+    for (const p of f.graph.get(entry) ?? []) {
+      if (p.other !== 0xffff && f.graph.has(p.other)) this.seed(views, p.other, start);
+    }
+    floodPortalViews(f.graph, this.viewProj, ex, ey, ez, views, this.todo, this.takeRect, LIFT_SLACK, CELL_LIFT, VIEW_PAD);
+    for (const c of f.loose) whole.add(c);
+    // A cell whose own objects reach out of it (a cellar's stair through the hatch above, 0xC6A9
+    // 0x1A3) shows where no portal of its own does. Retail draws such an object with every cell it
+    // overlaps; ours draws it with its own cell only, so that cell draws whenever its drawn box
+    // crosses the doorway's rectangle.
+    if (reach) {
+      let planes = false;
+      for (const c of gate.cells) {
+        const r = reach.get(c);
+        if (!r || views.has(c) || whole.has(c)) continue;
+        const b = f.boxes.get(c);
+        if (b && !(r[0] < b[0] - REACH_EPSILON || r[1] < b[1] - REACH_EPSILON || r[2] < b[2] - REACH_EPSILON
+          || r[3] > b[3] + REACH_EPSILON || r[4] > b[4] + CELL_LIFT + REACH_EPSILON || r[5] > b[5] + REACH_EPSILON)) continue;
+        if (!planes) { this.setRectPlanes(start); planes = true; }
+        if (this.boxInPlanes(r)) views.set(c, copyRect(this.takeRect(), start));
+      }
+    }
+    return true;
+  }
+
+  private seed(views: Map<number, ClipRect>, cell: number, rect: Readonly<ClipRect>): void {
+    const had = views.get(cell);
+    if (!had) views.set(cell, copyRect(this.takeRect(), rect));
+    else growRect(had, rect);
+    // Always walked: another gate's flood may have covered this rectangle over other cells.
+    this.todo.push(cell);
+  }
+
+  private readonly planes = new Float64Array(16);
+  private setRectPlanes(rect: Readonly<ClipRect>): void {
+    const e = this.viewProj.elements;
+    for (let side = 0; side < 4; side++) {
+      const r = side >> 1;
+      const sign = (side & 1) === 0 ? 1 : -1;
+      const bound = side === 0 ? rect.x0 : side === 1 ? rect.x1 : side === 2 ? rect.y0 : rect.y1;
+      for (let c = 0; c < 4; c++) this.planes[side * 4 + c] = sign * (e[r + c * 4] - bound * e[3 + c * 4]);
+    }
+  }
+  private boxInPlanes(b: Float64Array): boolean {
+    const pad = REACH_PAD;
+    for (let side = 0; side < 4; side++) {
+      const a = this.planes[side * 4], bb = this.planes[side * 4 + 1], c = this.planes[side * 4 + 2], d = this.planes[side * 4 + 3];
+      // the corner farthest along the plane normal
+      const x = a >= 0 ? b[3] + pad : b[0] - pad, y = bb >= 0 ? b[4] + pad : b[1] - pad, z = c >= 0 ? b[5] + pad : b[2] - pad;
+      if (a * x + bb * y + c * z + d < 0) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Whether a sphere (three world coordinates) reaches into the view
+   * `rect`: Render::viewconeCheck @ 0x0054c250 with the rectangle's four
+   * sides as the view's edge planes (each through the eye). False only when
+   * the sphere is wholly outside one side.
+   */
+  sphereInView(x: number, y: number, z: number, radius: number, rect: Readonly<ClipRect>): boolean {
+    if (rect === FULL_VIEW) return true;
+    const e = this.viewProj.elements;
+    // Clip-space x >= x0·w, x <= x1·w, y >= y0·w, y <= y1·w as planes: ±(row − bound·row3)·p >= 0.
+    for (let side = 0; side < 4; side++) {
+      const r = side >> 1; // 0: x, 1: y
+      const sign = (side & 1) === 0 ? 1 : -1;
+      const bound = side === 0 ? rect.x0 : side === 1 ? rect.x1 : side === 2 ? rect.y0 : rect.y1;
+      for (let c = 0; c < 4; c++) sphereRow[c] = sign * (e[r + c * 4] - bound * e[3 + c * 4]);
+      const len = Math.sqrt(sphereRow[0] * sphereRow[0] + sphereRow[1] * sphereRow[1] + sphereRow[2] * sphereRow[2]);
+      if (len < 1e-12) continue;
+      if ((sphereRow[0] * x + sphereRow[1] * y + sphereRow[2] * z + sphereRow[3]) / len < -radius) return false;
+    }
+    return true;
+  }
 }
 
 /** A portal polygon's vertices in three world coordinates, in winding order. */

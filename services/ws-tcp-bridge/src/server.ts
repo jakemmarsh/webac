@@ -44,6 +44,7 @@ import {
   readConnectRequestClientId,
   buildDisconnectPacket,
   isOriginAllowed,
+  foreignOriginField,
   isFromAce,
   initialAceAddresses,
   normalizeAddress,
@@ -392,6 +393,8 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
   const tokenSweep = setInterval(() => routineTokens.sweep(), 60_000);
   tokenSweep.unref?.();
 
+  // OBS.bridge-origin-logging: a telemetry post from a page that is not our site names its origin ("none": no header).
+  const telemetryOrigin = (req: http.IncomingMessage) => foreignOriginField(req.headers.origin, config.allowedOrigins, true);
   const baseHandler = makeHttpHandler(metrics, snapshot, {
     metricsToken: config.metricsToken,
     clientErrors: (body, req) => {
@@ -401,7 +404,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
       if (!report) return 400;
       if (recentEventIds.repeat(report.eid)) return 204;
       metrics.clientError(report.kind);
-      log('warn', 'client_error', { ip, ...report });
+      log('warn', 'client_error', { ip, ...report, ...telemetryOrigin(req) });
       return 204;
     },
     clientPreworld: (body, req) => {
@@ -413,7 +416,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
         if (!aev) return 400;
         if (recentEventIds.repeat(aev.eid)) return 204;
         metrics.clientAutomationEvent(aev.outcome);
-        log('info', 'client_automation', { ip, ...Object.fromEntries(Object.entries(aev).filter(([, v]) => v !== null)) });
+        log('info', 'client_automation', { ip, ...Object.fromEntries(Object.entries(aev).filter(([, v]) => v !== null)), ...telemetryOrigin(req) });
         return 204;
       }
       // TELEMETRY.refusal-events — a refusal the player saw (clientRefusal.ts): one client_refusal line.
@@ -423,7 +426,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
         if (!rev) return 400;
         if (recentEventIds.repeat(rev.eid)) return 204;
         metrics.clientPreworldEvent(rev.outcome);
-        log('info', 'client_refusal', { ip, ...Object.fromEntries(Object.entries(rev).filter(([, v]) => v !== null)) });
+        log('info', 'client_refusal', { ip, ...Object.fromEntries(Object.entries(rev).filter(([, v]) => v !== null)), ...telemetryOrigin(req) });
         return 204;
       }
       const portal = body && typeof body === 'object' && isPortalOutcome((body as { outcome?: unknown }).outcome);
@@ -438,7 +441,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
         if (!lev) return 400;
         if (recentEventIds.repeat(lev.eid)) return 204;
         metrics.clientPreworldEvent(lev.outcome);
-        log('info', 'client_world', { ip, ...Object.fromEntries(Object.entries(lev).filter(([, v]) => v !== null)) });
+        log('info', 'client_world', { ip, ...Object.fromEntries(Object.entries(lev).filter(([, v]) => v !== null)), ...telemetryOrigin(req) });
         return 204;
       }
       if (objsend) {
@@ -446,7 +449,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
         if (!oev) return 400;
         if (recentEventIds.repeat(oev.eid)) return 204;
         metrics.clientPreworldEvent(oev.outcome);
-        log('info', 'client_world', { ip, ...Object.fromEntries(Object.entries(oev).filter(([, v]) => v !== null)) });
+        log('info', 'client_world', { ip, ...Object.fromEntries(Object.entries(oev).filter(([, v]) => v !== null)), ...telemetryOrigin(req) });
         return 204;
       }
       // TELEMETRY.portal-use-failed — a portal that did nothing / the normal path's timing: also a client_world line.
@@ -455,7 +458,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
         if (!pev) return 400;
         if (recentEventIds.repeat(pev.eid)) return 204;
         metrics.clientPreworldEvent(pev.outcome);
-        log('info', 'client_world', { ip, ...Object.fromEntries(Object.entries(pev).filter(([, v]) => v !== null)) });
+        log('info', 'client_world', { ip, ...Object.fromEntries(Object.entries(pev).filter(([, v]) => v !== null)), ...telemetryOrigin(req) });
         return 204;
       }
       // RELEASE.first-minute — the page's in-world events share the route (clientWorld.ts): one client_world line.
@@ -464,7 +467,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
         if (!wev) return 400;
         if (recentEventIds.repeat(wev.eid)) return 204;
         metrics.clientPreworldEvent(wev.outcome);
-        log('info', 'client_world', { ip, ...Object.fromEntries(Object.entries(wev).filter(([, v]) => v !== null)) });
+        log('info', 'client_world', { ip, ...Object.fromEntries(Object.entries(wev).filter(([, v]) => v !== null)), ...telemetryOrigin(req) });
         return 204;
       }
       const ev = sanitizeClientPreworld(body);
@@ -472,7 +475,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
       if (recentEventIds.repeat(ev.eid)) return 204;
       metrics.clientPreworldEvent(ev.outcome);
       // One line, only the fields the event carries.
-      log('info', 'client_preworld', { ip, ...Object.fromEntries(Object.entries(ev).filter(([, v]) => v !== null)) });
+      log('info', 'client_preworld', { ip, ...Object.fromEntries(Object.entries(ev).filter(([, v]) => v !== null)), ...telemetryOrigin(req) });
       return 204;
     },
     servers: deps.directory ? () => deps.directory!.body() : null,
@@ -724,7 +727,8 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
       try {
         wss.handleUpgrade(req, socket, head, (ws) => {
           opened = true;
-          openSession(ws, ip, proxy, a.target, a.protocol, a.release, trace, a.egress, a.handover, a.supersedes);
+          // OBS.bridge-origin-logging: a missing Origin is named only on a probe-only socket.
+          openSession(ws, ip, proxy, a.target, a.protocol, a.release, trace, a.egress, a.handover, a.supersedes, foreignOriginField(req.headers.origin, config.allowedOrigins, a.target === null));
         });
       } catch (err) {
         if (!opened) {
@@ -746,7 +750,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
 
   function openSession(
     ws: WebSocket, ip: string, proxy: { address: string; port: number }, target: Target | null, protocol: SessionProtocol, release: () => void,
-    trace: string | null = null, lease: EgressLease | null = null, handoverOnly = false, supersedes: number[] = [],
+    trace: string | null = null, lease: EgressLease | null = null, handoverOnly = false, supersedes: number[] = [], originField: { origin?: string } = {},
   ): void {
     const id = ++sessionCounter;
     const upLink = makeImpairedLink(config.impairment);
@@ -803,7 +807,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
     // trace: the page's random id (RELEASE.preworld-outcomes), also on its client_preworld lines.
     // egressIp: the address the game server sees for this session (an operator's report names it; this line maps it to `ip`).
     const egressFields = () => (lease ? { egressSlot: lease.localAddress, egressIp: lease.publicIp ?? lease.localAddress } : {});
-    log('info', 'session_open', { session: id, ip, server: target?.key ?? null, protocol, active: sessions.size, ...egressFields(), ...(trace ? { trace } : {}), ...(supersedes.length ? { supersedes } : {}) });
+    log('info', 'session_open', { session: id, ip, server: target?.key ?? null, protocol, active: sessions.size, ...egressFields(), ...(trace ? { trace } : {}), ...(supersedes.length ? { supersedes } : {}), ...originField });
     const is1999 = protocol === 'ac1999';
     // The player's address for a server that trusts the bridge (spp.ts). The
     // browser's own source port never reaches the bridge (the edge proxies it), so 0.
