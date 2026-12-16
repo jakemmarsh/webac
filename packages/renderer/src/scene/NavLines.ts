@@ -102,19 +102,30 @@ export function navLinesKey(route: NavLinesRoute | null): string {
   return `${route.circular ? 'c' : 'l'}|${route.current}|${route.radius}|${route.outdoor ? 'o' : 'd'}|${route.points.map((p) => `${r(p.x)},${r(p.z)},${r(p.y)}${p.noLegOut ? '!' : ''}`).join(';')}`;
 }
 
+/**
+ * The overlay's line object, not yet in a scene: an opaque vertex-coloured
+ * LineBasicMaterial on LineSegments. PERF.prewarm-leftovers — it enters the
+ * world scene in play (update(), the first time the switch is on with a
+ * route), so no cover scene holds its program; models/PlayWarmSet builds its
+ * compile target through this same function.
+ */
+export function createNavLinesObject(): THREE.LineSegments {
+  const mat = new THREE.LineBasicMaterial({ vertexColors: true, depthTest: true, transparent: false });
+  const object = new THREE.LineSegments(new THREE.BufferGeometry(), mat);
+  object.name = 'vtank-nav-lines';
+  object.frustumCulled = false;
+  object.visible = false;
+  object.renderOrder = 10;
+  return object;
+}
+
 /** The one line object in the scene. `update(null)` hides it. */
 export class NavLinesOverlay {
   readonly object: THREE.LineSegments;
   private key = '';
 
   constructor(private readonly scene: THREE.Object3D) {
-    const geom = new THREE.BufferGeometry();
-    const mat = new THREE.LineBasicMaterial({ vertexColors: true, depthTest: true, transparent: false });
-    this.object = new THREE.LineSegments(geom, mat);
-    this.object.name = 'vtank-nav-lines';
-    this.object.frustumCulled = false;
-    this.object.visible = false;
-    this.object.renderOrder = 10;
+    this.object = createNavLinesObject();
   }
 
   /** Whether the last update rebuilt the buffer (for tests: an unchanged route costs nothing). */

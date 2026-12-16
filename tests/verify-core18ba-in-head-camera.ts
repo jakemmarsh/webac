@@ -16,6 +16,9 @@ import {
 } from '../packages/renderer/src/scene/RetailCamera.js';
 import { applyViewerFade, viewerFadeLevel, withoutViewerFade } from '../packages/renderer/src/scene/ViewerFade.js';
 import { ACT } from '../packages/renderer/src/input/KeybindDefaults.js';
+import { SurfaceType } from '../packages/dat-parser/src/file-types/Surface.js';
+import { createLitSurfaceMaterial } from '../packages/renderer/src/models/MaterialFactory.js';
+import { cellObjectVariantOf, retailLightingKindOf } from '../packages/renderer/src/models/RetailLighting.js';
 
 describe('CORE.18.b.a retail camera translucency curve', () => {
   it('uses the .rdata constants', () => {
@@ -81,6 +84,32 @@ describe('CORE.18.b.a applyViewerFade', () => {
     // Not faded: just the callback.
     const plain = playerLike();
     expect(withoutViewerFade(plain.root, () => 7)).toBe(7);
+  });
+
+  it('BUG.viewer-fade-drops-retail-lighting: the faded copy keeps the retail lighting patch, its kind and its program key part', () => {
+    for (const inCell of [false, true]) {
+      const base = createLitSurfaceMaterial({
+        type: SurfaceType.Base1Solid, translucency: 0, texture: null, colorValue: 0x808080, luminosity: 0, frontSide: true,
+      });
+      const geometry = new THREE.BoxGeometry();
+      const worn = inCell ? cellObjectVariantOf(base, geometry) : base;
+      const mesh = new THREE.Mesh(geometry, worn);
+      const root = new THREE.Group();
+      root.add(mesh);
+      applyViewerFade(root, 0.5);
+      const faded = mesh.material as THREE.MeshLambertMaterial;
+      expect(faded).not.toBe(worn);
+      expect(faded.transparent).toBe(true);
+      // Before: undefined (three.js's stock Lambert) and the default key, onBeforeCompile's source text.
+      expect(retailLightingKindOf(faded)).toBe(inCell ? 'cellobject' : 'object');
+      expect(faded.onBeforeCompile).toBe(worn.onBeforeCompile);
+      expect(faded.customProgramCacheKey()).toBe(worn.customProgramCacheKey());
+      expect(faded.customProgramCacheKey()).toContain(inCell ? 'cellobject' : 'object');
+      // The worn material is untouched.
+      expect(worn.transparent).toBe(false);
+      applyViewerFade(root, 0);
+      expect(mesh.material).toBe(worn);
+    }
   });
 
   it('never writes to the shared (cached) material', () => {

@@ -10,6 +10,13 @@
  * the switch (a few ms) is lost like any UDP loss and recovered by the
  * protocol's own NAK / retransmit.
  *
+ * Between step 3 and step 4 no socket reaches the server: the old bridge has
+ * let go and the new socket carries nothing until `adopted`. A sequenced
+ * packet the connection builds in that window (`holding`) is kept in its own
+ * retransmit cache as always and named in a HandoverHold; the connection
+ * writes those to the new socket, in sequence order, the moment it swaps
+ * (BUG.handover-window-send-dropped).
+ *
  *   1. old socket: 'handoverTicket' → {"handoverTicket":{"ticket":…}}
  *   2. new socket (same URL + handover=1): {"adopt":ticket} → {"adopt":{"ok":true}}
  *   3. old socket: 'handoverRelease' (the old bridge closes the UDP socket, no Disconnect)
@@ -95,6 +102,13 @@ export class SocketHandover {
   }
 
   get active(): boolean { return !this.finished; }
+
+  /**
+   * The old bridge was told to let go and the new one has not answered
+   * `adopted` yet: nothing written to either socket reaches the server.
+   * False again inside switchTo (the new socket carries the session).
+   */
+  get holding(): boolean { return this.released && !this.finished; }
 
   start(): void {
     if (this.o.old.readyState !== OPEN) { this.fail('not_connected'); return; }
@@ -189,6 +203,40 @@ export class SocketHandover {
     this.dropNew();
     this.o.done({ ok: false, stage: this.stage, reason, released: this.released, ms: Math.round(this.now() - this.started) });
   }
+}
+
+/**
+ * The sequenced packets a connection built while its handover was `holding`
+ * (BUG.handover-window-send-dropped): their sequence numbers, oldest first.
+ * The bytes stay in the connection's retransmit cache; on the swap the
+ * connection writes the ones still cached to the new socket. Past MAX a
+ * packet is only cached, as if lost on the wire: the server asks for it again
+ * once a later sequence arrives. MAX keeps the swap's write under the
+ * bridge's message burst (400, bridgeUtil.ts msgBurst) with room for the
+ * pacer's own (SendPacer.BURST = 150).
+ */
+export class HandoverHold {
+  static readonly MAX = 200;
+  private seqs: number[] = [];
+  /** Packets past MAX that this connection's holds left to the server's resend request. */
+  overflowed = 0;
+
+  get size(): number { return this.seqs.length; }
+
+  add(sequence: number): void {
+    if (this.seqs.length >= HandoverHold.MAX) { this.overflowed++; return; }
+    this.seqs.push(sequence);
+  }
+
+  /** The held sequences, oldest first; the hold is empty afterwards. */
+  take(): number[] {
+    const out = this.seqs;
+    this.seqs = [];
+    return out;
+  }
+
+  /** The session ended, or a new one starts: nothing held may reach another session. */
+  clear(): void { this.seqs = []; }
 }
 
 function parseAnswer(text: string, key: 'adopt' | 'adopted'): { ok: boolean; reason: string } {

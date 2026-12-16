@@ -53,7 +53,7 @@ import { OrderedFragmentBuffer } from './OrderedFragmentBuffer.js';
 import { FragmentAssembler } from './FragmentAssembler.js';
 import { MAX_SERVER_PACKET_SIZE } from './PacketBuilder.js';
 import { LinkStatusAverages } from './LinkStatusAverages.js';
-import { SocketHandover, type HandoverResult, type HandoverSocket } from './SocketHandover.js';
+import { SocketHandover, HandoverHold, type HandoverResult, type HandoverSocket } from './SocketHandover.js';
 import { armOpenTimeout, WS_OPEN_TIMEOUT_MS } from './WsOpenTimeout.js';
 import { type NetDiagnostics, TxRing, hex32, joinLabels, messageLabel, msAgo, stallDiagnostics } from './NetDiagnostics.js';
 import { ThreadStallClock, silenceIsOwnStall, socketEndCause, type LinkSample, type ThreadStall } from './ThreadStall.js';
@@ -620,6 +620,11 @@ export class ClientConnection {
   private diagTxPkts = 0;
   private diagRxBytes = 0;
   private diagRxAt = 0;
+  /** OBS.portal-teleport-unseen — messages dropped at or behind the fragment gate, sequences the gate gave up on, packets whose fragment walk was aborted, and the last PlayerTeleport dispatched. */
+  private diagFragDropped = 0;
+  private diagFragSkipped = 0;
+  private diagPktAborts = 0;
+  private diagRxTeleportAt = 0;
   /** OBS.dm-stall-tx-ring — our last sequenced packets and the server's ACKs of them. */
   private readonly diagTx = new TxRing();
   /** The socket whose end was already reported with 'disconnected' (so the
@@ -718,8 +723,9 @@ export class ClientConnection {
     return this.connectionData.state;
   }
 
+  /** The session is up: its socket is open, or a planned handover is between its two sockets (the session lives on). */
   get isConnected(): boolean {
-    return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+    return this.canSequence();
   }
 
   /**
@@ -769,6 +775,10 @@ export class ClientConnection {
       rxHeld: this.orderedBuffer.bufferedCount,
       rxMissing: this.collectMissingServerSeqs().length,
       fragHeld: this.orderedFragments.bufferedCount + this.fragmentAssembler.pendingCount,
+      fragDropped: this.diagFragDropped,
+      fragSkipped: this.diagFragSkipped,
+      pktAborts: this.diagPktAborts,
+      rxTeleportAgoMs: msAgo(now, this.diagRxTeleportAt),
       nakAgoMs: msAgo(now, this.diagNakAt),
       naks: this.diagNaks,
       txSeq: this.packetSequence,
@@ -804,6 +814,7 @@ export class ClientConnection {
     this.diagSrvNakAt = this.diagSrvNaks = this.diagResent = this.diagUnsatisfied = this.diagSrvRejects = 0;
     this.diagTxAt = this.diagTxSeqAt = this.diagTickGapMax = 0;
     this.diagRxPkts = this.diagTxPkts = this.diagRxBytes = 0;
+    this.diagFragDropped = this.diagFragSkipped = this.diagPktAborts = this.diagRxTeleportAt = 0;
   }
 
   /** A packet went out on the socket (`sequenced`: it carries a fresh client sequence). */
@@ -1104,10 +1115,14 @@ export class ClientConnection {
         const socket = ws as unknown as WebSocket;
         this.ws = socket;
         this.attachSocket(socket, true);
+        this.flushHandoverHold(socket);
         for (const frame of early) this.receiveFrame(frame);
       },
       done: (r) => {
         if (this.handoverRun === run) this.handoverRun = null;
+        // A handover that did not move the session has no socket to write the held packets to: after the
+        // release the session is ending (and its cache with it); before it nothing was held.
+        if (!r.ok) this.handoverHold.clear();
         this.emit({ type: 'handover', data: r });
         // The old bridge let go of the session's socket and the new one never took it: the session is gone.
         if (!r.ok && r.released && this.ws === old) {
@@ -1124,7 +1139,57 @@ export class ClientConnection {
   private cancelHandover(): void {
     const run = this.handoverRun;
     this.handoverRun = null;
+    this.handoverHold.clear();
     run?.cancel();
+  }
+
+  /**
+   * BUG.handover-window-send-dropped — the sequenced packets built while the
+   * handover was holding (SocketHandover.holding): no socket reached the
+   * server then, so they were cached and not written.
+   */
+  private readonly handoverHold = new HandoverHold();
+
+  /**
+   * The socket a packet can go out on now: the session's open one, and not
+   * while a handover holds (the old bridge has let go of the server's socket,
+   * so a write there is thrown away; the new one forwards nothing yet).
+   */
+  private wireSocket(): WebSocket | null {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN || this.handoverRun?.holding) return null;
+    return ws;
+  }
+
+  /**
+   * A sequenced packet, already cached for retransmit: write it, or hold it
+   * for the handover's new socket.
+   */
+  private transmitSequenced(sequence: number, buf: Uint8Array): void {
+    const ws = this.wireSocket();
+    if (!ws) {
+      if (this.handoverRun?.holding) this.handoverHold.add(sequence);
+      return;
+    }
+    ws.send(buf.buffer);
+    this.noteSent(true);
+    this.linkStatusAverages.countSent(); // SharedNet::SendPacket: PacketsSentCounter (9)
+  }
+
+  /**
+   * The handover moved the session to `socket`: write what was held, oldest
+   * first, before anything else goes out on it. Each packet took its sequence
+   * and ISAAC key when it was built, so the server reads them in order; one
+   * the cache has since dropped is NAKed like any lost packet.
+   */
+  private flushHandoverHold(socket: WebSocket): void {
+    for (const seq of this.handoverHold.take()) {
+      const cached = this.sentPacketCache.get(seq);
+      if (!cached) continue;
+      socket.send(cached);
+      this.noteSent(true);
+      this.linkStatusAverages.countSent();
+    }
   }
 
   /** Reset every send/receive sequence counter and buffer (new session). */
@@ -1132,6 +1197,7 @@ export class ClientConnection {
     this.packetSequence = 1; // ACE expects first C2S fragment packet to be seq=2
     this.fragmentSequence = 0;
     this.sentPacketCache.clear();
+    this.handoverHold.clear();
     this.sendPacer.clear();
     this.fragmentAssembler.reset();
     this.orderedBuffer.reset();
@@ -1324,7 +1390,7 @@ export class ClientConnection {
   }
 
   sendCharacterLogOff(): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (!this.canSequence()) return;
     const buf = new Uint8Array(4);
     new DataView(buf.buffer).setUint32(0, 0xF653, true); // CharacterLogOff opcode
     this.sendMessage(buf);
@@ -1473,6 +1539,7 @@ export class ClientConnection {
     // Partial messages that will never complete: tell the fragment gate.
     for (const seq of this.fragmentAssembler.evictStale(ClientConnection.STALE_FRAGMENT_MS, now)) {
       console.warn(`[AC:FRAG] Evicting stale partial message fragSeq=${seq} (incomplete after ${ClientConnection.STALE_FRAGMENT_MS / 1000}s)`);
+      this.diagFragSkipped++;
       for (const ready of this.orderedFragments.skip(seq)) this.processMessage(ready);
     }
     this.checkFragmentGateStall(now, anyMissing);
@@ -1509,6 +1576,7 @@ export class ClientConnection {
     const stuckAt = this.orderedFragments.lowestBufferedSequence;
     if (stuckAt === null) return;
     console.warn(`[AC:FRAG] Fragment sequence(s) ${this.orderedFragments.lastSequence + 1}..${stuckAt - 1} lost with their packet — skipping ahead`);
+    this.diagFragSkipped += Math.max(0, stuckAt - 1 - this.orderedFragments.lastSequence);
     const ready = this.orderedFragments.acceptGap(stuckAt);
     this.fragmentAssembler.discardThrough(this.orderedFragments.lastSequence);
     for (const msg of ready) this.processMessage(msg);
@@ -1894,13 +1962,14 @@ export class ClientConnection {
     const uncached: number[] = [];
     const retransmitOne = (seq: number) => {
       const cached = this.sentPacketCache.get(seq);
-      if (!cached || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
-        console.warn(`[AC:PKT] Cannot retransmit seq=${seq} — not in cache`);
+      const ws = this.wireSocket();
+      if (!cached || !ws) {
+        console.warn(`[AC:PKT] Cannot retransmit seq=${seq} — ${cached ? 'no socket to the server' : 'not in cache'}`);
         return;
       }
 
       PKT_DEBUG && console.log(`[AC:PKT] Retransmitting seq=${seq} (${cached.length}B) [exact cached bytes]`);
-      this.ws.send(cached);
+      ws.send(cached);
       this.noteSent(false);
       this.diagResent++;
       // SharedNet::SendPacket counts (9, 1); FlowQueue::TransmitAcks counts
@@ -2054,6 +2123,7 @@ export class ClientConnection {
         // packet end indicates a truncated/garbled walk. Abort the packet.
         if (fragment.header.size < FRAGMENT_HEADER_SIZE || offset + fragment.header.size > data.length) {
           console.warn(`[AC:PKT] Corrupt fragment size=${fragment.header.size} at offset=${offset} (packet len=${data.length}) — aborting packet`);
+          this.diagPktAborts++;
           break;
         }
         offset += fragment.header.size;
@@ -2150,6 +2220,7 @@ export class ClientConnection {
     // dispatched in order.
     if (fragment.header.sequence <= this.orderedFragments.lastSequence) {
       PKT_DEBUG && console.log(`[AC:FRAG] Fragment seq=${fragment.header.sequence} is behind the gate (${this.orderedFragments.lastSequence}) — dropping`);
+      this.diagFragDropped++;
       return;
     }
 
@@ -2177,6 +2248,7 @@ export class ClientConnection {
       PKT_DEBUG && console.log(`[AC:FRAG] Fragment seq=${fragment.header.sequence} out of order (lastReceivedFragmentSequence=${this.orderedFragments.lastSequence}), buffering`);
       return;
     }
+    if (result.verdict === 'stale') this.diagFragDropped++;
     for (const ready of result.ready) {
       this.processMessage(ready);
     }
@@ -2190,6 +2262,7 @@ export class ClientConnection {
       const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
       this.diagRxOpcode = dv.getUint32(0, true);
       this.diagRxEvent = this.diagRxOpcode === 0xF7B0 && data.length >= 16 ? dv.getUint32(12, true) : -1; // F7B0, guid, sequence, event type
+      if (this.diagRxOpcode === 0xF751) this.diagRxTeleportAt = this.diagRxMsgAt; // PlayerTeleport
     }
     PKT_DEBUG && console.log(`[AC:PKT:DBG] deserialized: type=${msg.type} opcode=0x${(msg.opcode ?? 0).toString(16)}`);
 
@@ -2366,7 +2439,9 @@ export class ClientConnection {
    * Pre-handshake packets (LoginRequest, ConnectResponse) also use cleartext/seq=0.
    */
   private sendPacket(flags: PacketHeaderFlags, payload: Uint8Array, sequence?: number): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    // Unsequenced (acks, NAKs): each goes again on its own timer, so one a handover's hold stops is simply not sent.
+    const ws = this.wireSocket();
+    if (!ws) return;
 
     const totalSize = PACKET_HEADER_SIZE + payload.length;
     const buf = new Uint8Array(totalSize);
@@ -2401,7 +2476,7 @@ export class ClientConnection {
 
     // Don't cache control packets (they use seq=0, no retransmission needed)
 
-    this.ws.send(buf.buffer);
+    ws.send(buf.buffer);
     this.noteSent(false);
     this.linkStatusAverages.countSent(); // SharedNet::SendPacket: PacketsSentCounter (9)
   }
@@ -2416,7 +2491,8 @@ export class ClientConnection {
    * retransmit like any sequenced packet.
    */
   private sendFlowKeepalive(): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    // Skipped whole (no sequence taken) while no socket reaches the server: its clock would be stale by the swap.
+    if (!this.wireSocket()) return;
     if (this.connectionData.state < SessionState.AuthConnected || !this.connectionData.cryptoClient) return;
 
     const clientTime = (performance.now() - this.echoEpochMs) / 1000;
@@ -2445,10 +2521,8 @@ export class ClientConnection {
       const oldest = Math.min(...this.sentPacketCache.keys());
       this.sentPacketCache.delete(oldest);
     }
-    this.ws.send(buf.buffer);
-    this.noteSent(true);
+    this.transmitSequenced(header.sequence, buf);
     this.diagTx.sent(header.sequence, header.flags, 'ts+echo', Date.now());
-    this.linkStatusAverages.countSent();
   }
 
   /**
@@ -2464,13 +2538,25 @@ export class ClientConnection {
   static readonly MAX_PACKET_FRAGMENT_BYTES = MAX_SERVER_PACKET_SIZE;
 
   /**
+   * A game message may take its sequence number and ISAAC key now: the
+   * session's socket is open, or a handover holds (the packet is then cached
+   * and written to the new socket on the swap; BUG.handover-window-send-dropped:
+   * it used to be dropped here with no sequence, so nothing ever resent it).
+   * On a socket that is simply closed the session is over and the message is dropped.
+   */
+  private canSequence(): boolean {
+    if (this.handoverRun?.holding) return true;
+    return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+  }
+
+  /**
    * Send a message's fragments, packed into as many packets as needed (each
    * ≤ MAX_PACKET_FRAGMENT_BYTES of fragments). Every packet gets its own
    * sequence number and its own ISAAC key, consumed in sequence order — ACE
    * verifies each against its CryptoSystem key window (ClientPacket.VerifyCRC).
    */
   private sendFragmentPacket(fragments: Fragment[]): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (!this.canSequence()) return;
 
     let batch: Fragment[] = [];
     let batchBytes = 0;
@@ -2492,7 +2578,7 @@ export class ClientConnection {
    * Uses ACE formula: Header.Checksum = headerChecksum + (payloadChecksum ^ issacXor)
    */
   private sendOneFragmentPacket(fragments: Fragment[], fragmentsSize: number): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    if (!this.canSequence()) return;
 
     const totalSize = PACKET_HEADER_SIZE + fragmentsSize;
     const buf = new Uint8Array(totalSize);
@@ -2549,10 +2635,8 @@ export class ClientConnection {
       this.sentPacketCache.delete(oldest);
     }
 
-    this.ws.send(buf.buffer);
-    this.noteSent(true);
+    this.transmitSequenced(header.sequence, buf);
     this.diagTx.sent(header.sequence, header.flags,
       joinLabels(fragments.map(f => (f.header.index === 0 ? messageLabel(f.data) : 'cont'))), Date.now());
-    this.linkStatusAverages.countSent(); // SharedNet::SendPacket: PacketsSentCounter (9)
   }
 }

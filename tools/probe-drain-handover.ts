@@ -30,12 +30,19 @@ const B_PORT = Number(process.env.B_PORT ?? 9591);
 const TARGET = (process.env.PROBE_TARGET ?? '127.0.0.1 9000 9001').split(' ');
 const SECRET = process.env.BRIDGE_HANDOVER_SECRET ?? 'probe-drain-handover-secret-0123456789abcdef';
 const OUT = process.env.OUT ?? '/tmp';
+/** BUG.handover-window-send-dropped: hold B's frames this long and say chat lines through the window. */
+const WINDOW_MS = Number(process.env.PROBE_WINDOW_MS ?? 0);
+/** ms between the chat lines (the AC1999 server mutes a fast talker: use 1500 there). */
+const SAY_MS = Number(process.env.PROBE_SAY_MS ?? 300);
 
 let frontTarget = A_PORT;
 /** nginx's role: each new TCP connection goes to the current target; open ones stay where they are. */
 const front = createServer((c: Socket) => {
   const u = connect(frontTarget, '127.0.0.1');
-  c.pipe(u); u.pipe(c);
+  // PROBE_WINDOW_MS widens the handover's no-socket window: B's frames (its `adopted` among them) reach the page late.
+  const late = frontTarget === B_PORT ? WINDOW_MS : 0;
+  c.pipe(u);
+  if (late > 0) u.on('data', (d) => { setTimeout(() => { if (!c.destroyed) c.write(d); }, late); }); else u.pipe(c);
   const end = () => { c.destroy(); u.destroy(); };
   c.on('error', end); u.on('error', end); c.on('close', end); u.on('close', end);
 });
@@ -89,6 +96,19 @@ async function main(): Promise<void> {
     frontTarget = B_PORT;
     const t0 = Date.now();
     console.log('front door → B; SIGTERM bridge A');
+    if (WINDOW_MS > 0) {
+      await page.evaluate((sayMs) => {
+        const w = window as unknown as { __hw: { sent: string[]; held: string[] }; __aceConnection?: { handoverRun?: { holding?: boolean } }; acDebug: { sendChat(t: string): void } };
+        w.__hw = { sent: [], held: [] };
+        let n = 0;
+        const id = setInterval(() => {
+          const holding = !!w.__aceConnection?.handoverRun?.holding;
+          const tag = `hw${++n}x${holding ? 'H' : 'o'}`;
+          w.acDebug.sendChat(tag); w.__hw.sent.push(tag); if (holding) w.__hw.held.push(tag);
+          if (n >= Math.ceil(13_200 / sayMs)) clearInterval(id);
+        }, sayMs);
+      }, SAY_MS);
+    }
     a.proc.kill('SIGTERM');
     const adopted = await until(() => b!.lines.some((l) => l.includes('handover_adopted')), 60_000);
     const ms = Date.now() - t0;
@@ -103,6 +123,17 @@ async function main(): Promise<void> {
         return (ag?.routineStatus?.().last ?? []).filter((l) => /server switch/.test(l)).join(' | ') || 'none';
       }).catch(() => 'unknown')
       : null;
+    if (WINDOW_MS > 0) {
+      await page.waitForTimeout(22_000);
+      const w = await page.evaluate(`(() => {
+        const g = window; const ev = g.__acAgent.events(0); const text = ev.filter((e) => e.type === 'chat').map((e) => e.text).join(' | ');
+        const count = (t) => (text.match(new RegExp(t + '(?![0-9A-Za-z])', 'g')) || []).length;
+        const d = g.__aceConnection && g.__aceConnection.getDiagnostics ? g.__aceConnection.getDiagnostics() : {};
+        return { sent: g.__hw.sent.length, held: g.__hw.sent.filter((t, i) => count(t) === 0), shown: g.__hw.sent.map(count), txUnacked: d.txUnacked ?? null, sample: text.slice(-160) };
+      })()`) as { sent: number; held: string[]; shown: number[]; txUnacked: number | null; sample: string };
+      const missing = w.shown.filter((n) => n === 0).length; const twice = w.shown.filter((n) => n > 1).length;
+      console.log(`WINDOW sent=${w.sent} missing=${missing} [${w.held.join(' ')}] more_than_once=${twice} txUnacked=${w.txUnacked} tail=${JSON.stringify(w.sample)}`);
+    }
     console.log(`RESULT handover_adopted=${adopted} after_sigterm_ms=${ms} session_broke=${broke} still_in_world=${still}${yielded !== null ? ` macro_yielded="${yielded}"` : ''}`);
     process.exitCode = adopted && !broke && still ? 0 : 1;
   } finally {

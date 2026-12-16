@@ -70,7 +70,7 @@
  * something draws in an env cell, a faded copy only once a part fades, and on
  * Windows / D3D11 each such program linked in play cost up to 1.3 s (the
  * vertex stage loops the whole light pool). `warmSet` (models/PlayWarmSet: a
- * fixed 27 drawables, never in the scene) is compiled by every cover warm
+ * fixed 32 drawables, never in the scene) is compiled by every cover warm
  * against the scene's lights and fog: with KHR_parallel_shader_compile as a
  * second compileAsync the sweep does not wait for; without it as extra units
  * of the sliced warm, one link a frame, after the scene's own programs. Each

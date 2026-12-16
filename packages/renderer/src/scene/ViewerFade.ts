@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { setObjectNoDraw } from '../effects/ObjectLights.js';
+import { inheritRetailLighting } from '../models/RetailLighting.js';
 
 /**
  * CORE.18.b.a — the camera's translucency on the player's own model
@@ -22,6 +23,10 @@ const LEVEL_KEY = 'viewerFadeLevel';
 
 function cloneForFade(m: THREE.Material): THREE.Material {
   const c = m.clone();
+  // BUG.viewer-fade-drops-retail-lighting — Material.clone() drops onBeforeCompile: the fading player drew
+  // with three.js's stock Lambert (its own light equation, and a program no warm compiles) until the
+  // patch and its kind (`object` / `cellobject`) were carried over.
+  inheritRetailLighting(m, c);
   c.userData.viewerFadeBaseOpacity = m.opacity;
   c.transparent = true;
   return c;

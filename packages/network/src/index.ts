@@ -186,7 +186,7 @@ export { ClientConnection, parseAgentCall, parsePairingReply, parseRelayLinkNoti
 export { BRIDGE_CLOSE_IP_CAP, BRIDGE_CLOSE_WORLD_FULL, BRIDGE_CLOSE_NEW_ACCOUNT_CAP, BRIDGE_CLOSE_NEW_ACCOUNT_UNAVAILABLE, BridgeRefusalError, bridgeRefusalFromClose, bridgeRefusalOf, bridgeRefusalPerAddress, BRIDGE_SERVER_IP_CAP_REASON, type BridgeRefusal } from './BridgeRefusal.js';
 export type { ConnectionEventType, ConnectionEvent, ConnectionListener, DisconnectCause, LoginRetryReason, BridgeHealth, HealthSocketLike, RoutinesGrant, PairingReply, RelayLinkNotice, AgentCallFrame, ServerNetError } from './ClientConnection.js';
 export { hostClientConnection, NET_SNAPSHOT_INTERVAL_MS } from './NetWorker.js';
-export { SocketHandover, handoverUrl, HANDOVER_TICKET_REQUEST, HANDOVER_RELEASE, HANDOVER_TICKET_TIMEOUT_MS, HANDOVER_ADOPT_TIMEOUT_MS, HANDOVER_BIND_TIMEOUT_MS } from './SocketHandover.js';
+export { SocketHandover, HandoverHold, handoverUrl, HANDOVER_TICKET_REQUEST, HANDOVER_RELEASE, HANDOVER_TICKET_TIMEOUT_MS, HANDOVER_ADOPT_TIMEOUT_MS, HANDOVER_BIND_TIMEOUT_MS } from './SocketHandover.js';
 export type { HandoverResult, HandoverSocket, HandoverStage, SocketHandoverOptions } from './SocketHandover.js';
 export { WS_OPEN_TIMEOUT_MS, WS_CONNECTING, armOpenTimeout, type OpeningSocket } from './WsOpenTimeout.js';
 export { createConnection } from './createConnection.js';

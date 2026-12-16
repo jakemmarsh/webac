@@ -37,7 +37,7 @@ import type { NetConnection } from '../NetWorker.js';
 import { type NetDiagnostics, TxRing, hex32, messageLabel, msAgo, stallDiagnostics } from '../NetDiagnostics.js';
 import type { DisconnectCause } from '../ClientConnection.js';
 import { bridgeRefusalFromClose, bridgeRefusalPerAddress } from '../BridgeRefusal.js';
-import { SocketHandover, type HandoverResult, type HandoverSocket } from '../SocketHandover.js';
+import { SocketHandover, HandoverHold, type HandoverResult, type HandoverSocket } from '../SocketHandover.js';
 import { armOpenTimeout, WS_OPEN_TIMEOUT_MS } from '../WsOpenTimeout.js';
 import { Adapter1999, Group1999 } from './Adapter1999.js';
 import { codecs1999 } from './codecs/index.js';
@@ -262,6 +262,7 @@ export class Connection1999 implements NetConnection {
     this.fragmentSequence = 2;
     this.flowBytes = 0;
     this.resendCache.clear();
+    this.handoverHold.clear();
     this.sendPacer.clear();
     this.awaitingCreate = false;
     this.enterWorldGranted = false;
@@ -276,7 +277,8 @@ export class Connection1999 implements NetConnection {
   }
 
   get bridgeUrl(): string { return this.url; }
-  get isConnected(): boolean { return this.granted && this.ws?.readyState === WebSocket.OPEN; }
+  /** As ClientConnection.isConnected: a planned handover between its two sockets is still the live session. */
+  get isConnected(): boolean { return this.granted && (this.ws?.readyState === WebSocket.OPEN || this.handoverRun?.holding === true); }
   /** Server packets whose checksum didn't verify (should stay 0). */
   get badChecksums(): number { return this.checksumFailures; }
 
@@ -487,10 +489,12 @@ export class Connection1999 implements NetConnection {
         const socket = ws as unknown as WebSocket;
         this.ws = socket;
         this.attach(socket, true);
+        this.flushHandoverHold();
         for (const frame of early) this.handleDatagram(new Uint8Array(frame as ArrayBuffer));
       },
       done: (r) => {
         if (this.handoverRun === run) this.handoverRun = null;
+        if (!r.ok) this.handoverHold.clear();
         this.emit({ type: 'handover', data: r });
         // The old bridge let go of the session's socket and the new one never took it: the session is gone.
         if (!r.ok && r.released && this.ws === old) {
@@ -507,7 +511,23 @@ export class Connection1999 implements NetConnection {
   private cancelHandover(): void {
     const run = this.handoverRun;
     this.handoverRun = null;
+    this.handoverHold.clear();
     run?.cancel();
+  }
+
+  /** As ClientConnection.handoverHold: the data packets built while the handover was holding (BUG.handover-window-send-dropped). */
+  private readonly handoverHold = new HandoverHold();
+
+  /** The handover moved the session to the new socket: write what was held, oldest first (first sends, not resends). */
+  private flushHandoverHold(): void {
+    const now = Date.now();
+    for (const seq of this.handoverHold.take()) {
+      const entry = this.resendCache.get(seq);
+      if (!entry) continue;
+      entry.lastSent = now;
+      this.raw(entry.packet);
+      this.diag.txSeqAt = this.diag.txAt;
+    }
   }
 
   private stopLoginTimer(): void {
@@ -569,7 +589,9 @@ export class Connection1999 implements NetConnection {
   }
 
   private raw(packet: Uint8Array): void {
-    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    // Nothing reaches the server while a handover holds (SocketHandover.holding): acks and resend lists
+    // go again on their own timers, and data packets are held for the new socket (sendData).
+    if (this.ws?.readyState !== WebSocket.OPEN || this.handoverRun?.holding) return;
     this.ws.send(packet);
     this.diag.txAt = Date.now();
     this.diag.txPkts++;
@@ -902,8 +924,10 @@ export class Connection1999 implements NetConnection {
       flowWord: this.flowBytes, body: fragment, xor: this.clientKeys.forSequence(seq),
     });
     this.resendCache.set(seq, { packet, lastSent: Date.now() });
-    this.raw(packet);
-    this.diag.txSeqAt = this.diag.txAt;
+    // BUG.handover-window-send-dropped — cached and never written, it waited for a resend list that only
+    // a later data packet could provoke: held, it goes on the new socket at the swap.
+    if (this.handoverRun?.holding) this.handoverHold.add(seq);
+    else { this.raw(packet); this.diag.txSeqAt = this.diag.txAt; }
     this.diagTx.sent(seq, F1999.Referral | F1999.Checksum, what, Date.now());
   }
 

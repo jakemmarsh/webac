@@ -423,6 +423,8 @@ function perfFields(b: Record<string, unknown>): Partial<ClientFirstMinuteEvent>
  * movement of the player, teleport or WeenieError, else none / new_try / left_world; `lateReplyMs` = the try → that
  * answer; `lateCode` = its UseDone / WeenieError code or MovementType; `lateActions` = GameActions (not movement) the
  * page sent after the verdict (0: the answer can only be the try's).
+ * OBS.portal-fail-teleport-state: the four failure outcomes carry `tp` (PortalTeleportState): was a LoginComplete
+ * owed when the portal did nothing, and was the server still echoing the player's positions.
  * OBS.portal-fail-net-snapshot: the four failure outcomes and `portal_late_reply` carry `net`, the connection's
  * diagnostics when the page built the event, validated by netDiag.ts as world_left's is (absent when none).
  */
@@ -506,6 +508,63 @@ export interface ClientPortalUseFailedEvent extends WorldIds {
   pk: number | null;
   /** OBS.portal-fail-net-snapshot — the connection's diagnostics at the verdict (netDiag.ts); absent from older pages. */
   net?: NetDiag;
+  /** OBS.portal-fail-teleport-state — the page's teleport ledger at the verdict; absent from older pages. */
+  tp?: PortalTeleportState;
+}
+
+/**
+ * OBS.portal-fail-teleport-state — the page's teleport ledger (renderer telemetry/TeleportLedger.ts): PlayerTeleports
+ * received, their arrivals applied and LoginCompletes sent this world session; whether a LoginComplete is owed (the
+ * server still holds the player Teleporting by the page's doing); ms since each; the last teleport's kind; and the
+ * age (ms) and distance (m 0.1, from the last position sent) of the server's last echo of the player's position.
+ */
+export const PORTAL_TELEPORT_KINDS = ['portal', 'other'] as const;
+export interface PortalTeleportState {
+  tpRecv: number | null;
+  tpPlaced: number | null;
+  lcSent: number | null;
+  lcOwed: boolean | null;
+  tpMs: number | null;
+  placedMs: number | null;
+  lcMs: number | null;
+  tpKind: typeof PORTAL_TELEPORT_KINDS[number] | null;
+  echoMs: number | null;
+  echoDist: number | null;
+  /**
+   * OBS.portal-teleport-unseen — own position updates whose teleport stamp was newer than the page's with no
+   * PlayerTeleport pending, PlayerTeleports ignored outside a world session, and the session event gate's hold
+   * (ms, null = not holding) with the server messages queued behind it. Absent from older pages.
+   */
+  echoTp?: number | null;
+  tpIgnored?: number | null;
+  gateMs?: number | null;
+  gateQueued?: number | null;
+}
+const TELEPORT_COUNT_MAX = 9999;
+const TELEPORT_MS_MAX = 86_400_000;
+
+/** `{ tp }` validated field by field, or nothing when the page sent none. */
+function teleportStateField(v: unknown): { tp?: PortalTeleportState } {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
+  const t = v as Record<string, unknown>;
+  return {
+    tp: {
+      tpRecv: uint(t.tpRecv, TELEPORT_COUNT_MAX),
+      tpPlaced: uint(t.tpPlaced, TELEPORT_COUNT_MAX),
+      lcSent: uint(t.lcSent, TELEPORT_COUNT_MAX),
+      lcOwed: bool(t.lcOwed),
+      tpMs: uint(t.tpMs, TELEPORT_MS_MAX),
+      placedMs: uint(t.placedMs, TELEPORT_MS_MAX),
+      lcMs: uint(t.lcMs, TELEPORT_MS_MAX),
+      tpKind: pick(t.tpKind, PORTAL_TELEPORT_KINDS),
+      echoMs: uint(t.echoMs, TELEPORT_MS_MAX),
+      echoDist: metres(t.echoDist, 100_000, 1),
+      ...('echoTp' in t ? { echoTp: uint(t.echoTp, TELEPORT_COUNT_MAX) } : {}),
+      ...('tpIgnored' in t ? { tpIgnored: uint(t.tpIgnored, TELEPORT_COUNT_MAX) } : {}),
+      ...('gateMs' in t ? { gateMs: uint(t.gateMs, TELEPORT_MS_MAX) } : {}),
+      ...('gateQueued' in t ? { gateQueued: uint(t.gateQueued, TELEPORT_COUNT_MAX) } : {}),
+    },
+  };
 }
 
 export interface ClientPortalUsedEvent extends WorldIds {
@@ -625,6 +684,7 @@ function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, 
     chainBreakTypes: Array.isArray(b.chainBreakTypes) ? b.chainBreakTypes.slice(0, PORTAL_MOVE_RECORDS).map((c) => uint(c, U32)).filter((c): c is number => c !== null) : null,
     pk: uint(b.pk, U32),
     ...netDiagField(b.net),
+    ...teleportStateField(b.tp),
   };
 }
 

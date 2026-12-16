@@ -6341,6 +6341,7 @@ async function main() {
     lastTeleportArrivalAt = performance.now();
     portalCheckPlaced = true; // BUG.portal-walkin-without-moving — an arrival is no walk-in
     portalUseReporter?.positionPlaced(serverFramePoint(landblock, x, y, z)); // BUG.portal-rim-brush-telemetry
+    portalUseReporter?.teleportArrived(); // OBS.portal-fail-teleport-state
     // ASSESS — a teleport supersedes any in-flight smooth correction.
     activeCorrection = null;
     playerStepSmoother.reset();
@@ -9580,6 +9581,7 @@ async function main() {
     send: () => {
       loginCompleteOutstanding = false;
       aceConnection.sendMessage(buildLoginComplete(++aceActionSequence), GameMessageGroup.SecureWeenieQueue);
+      portalUseReporter?.loginCompleteSent(); // OBS.portal-fail-teleport-state
       console.log('[AC] Sent LoginComplete (teleport animation finished)');
       chatOptionsRepair.loginCompleteSent();
       questTracker.loginComplete(String(aceCharGuid ?? worldCharacterName ?? ''));
@@ -10936,6 +10938,10 @@ async function main() {
         if (aceCharGuid !== null && data.guid === aceCharGuid && movementSync) {
           // Not applied to us (below), but kept: where the server has us (VirindiTank's checkpoints wait for it).
           serverSelfEcho = { cell: data.landblock >>> 0, x: data.x, y: data.y, z: data.z, at: performance.now() };
+          // OBS.portal-fail-teleport-state — ACE echoes each position it accepts; none while it holds us Teleporting.
+          // OBS.portal-teleport-unseen — a newer teleport stamp with no PlayerTeleport pending: retail teleports on it alone.
+          portalUseReporter?.serverEcho(serverFramePoint(data.landblock, data.x, data.y, data.z),
+            !pendingTeleport && isSequenceNewer(data.teleportSequence, movementSync.teleportSequence));
           // CORE.2 — retail self-position gate. The decompiled retail client
           // (SmartBox::HandleReceivedPosition @ 00453fd0) applies a received
           // position to the SELF player ONLY when the ObjectForcePosition
@@ -11012,6 +11018,7 @@ async function main() {
         // outlive the teardown into the next login's first position update.
         if (!inWorldSession()) {
           console.log('[AC] ACE: PlayerTeleport outside a world session — ignored');
+          portalUseReporter?.teleportIgnored(); // OBS.portal-teleport-unseen
           return;
         }
         loginCompleteOutstanding = true;
@@ -20587,6 +20594,8 @@ async function main() {
       afterRelease: () => { tunnelOpenedByGate = false; dddStatus.end(); releaseGateBackgroundHold(); console.log('[AC:DatStream] portal-space gate: released'); },
     });
     blockingForCells = () => sessionEventGate.isHolding;
+    // OBS.portal-teleport-unseen — a portal failure says whether server messages sit behind a hold.
+    portalUseReporter?.setEventGate(() => ({ heldMs: sessionEventGate.heldMs, queued: sessionEventGate.queuedCount }));
     exposeDebugGlobal('__sessionEventGate', sessionEventGate);
     aceConnection.on(sessionEventGate.push);
 

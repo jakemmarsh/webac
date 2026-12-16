@@ -306,12 +306,15 @@ export interface GatedEventQueueOptions<E> {
    * tunnel it opened) is undone here either way.
    */
   afterRelease?: () => void;
+  /** The clock for heldMs (performance.now). */
+  now?: () => number;
 }
 
 /** The blocking_for_cells stop: holds the session's events while a gate prefetches. */
 export class GatedEventQueue<E> {
   private readonly queue: E[] = [];
   private holding = false;
+  private heldAt = 0;
   /** Holds started (tests / probes). */
   holds = 0;
 
@@ -319,6 +322,9 @@ export class GatedEventQueue<E> {
 
   get isHolding(): boolean { return this.holding; }
   get queuedCount(): number { return this.queue.length; }
+  /** OBS.portal-teleport-unseen — how long the hold in progress has run (ms); null = not holding. */
+  get heldMs(): number | null { return this.holding ? Math.max(0, this.clock() - this.heldAt) : null; }
+  private clock(): number { return (this.opts.now ?? (() => performance.now()))(); }
 
   /** The listener to register on the session. */
   readonly push = (event: E): void => {
@@ -362,6 +368,7 @@ export class GatedEventQueue<E> {
 
   private hold(gate: Promise<unknown>): void {
     this.holding = true;
+    this.heldAt = this.clock();
     this.holds++;
     const release = () => {
       if (!this.holding) return; // cleared meanwhile

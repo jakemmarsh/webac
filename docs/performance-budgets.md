@@ -211,8 +211,10 @@ play linked them: on Windows / D3D11 p90 280 ms, max 1,345 ms per
 `models/PlayWarmSet` is the fixed set of them (4 lit bases × cell, cell
 instanced, cell faded, landscape faded, viewport, plus an emitter's five
 draws (blended, Additive, alpha-tested, solid, solid Additive:
-PERF.prewarm-particle-variant) and a portal punch's two meshes = 27 drawables, never in the scene; 16 until
-2026-12-14). Emitters are made in play with their own materials and never go
+PERF.prewarm-particle-variant), a portal punch's two meshes, a clip-map surface on a plain mesh
+(one-sided and two-sided), the empty part (GfxObj 0x010001EC) in a UI viewport (textured, and the 1999
+DAT's solid one) and the nav lines (PERF.prewarm-leftovers) = 32 drawables, never in the scene; 16 until
+2026-12-14, 27 until 2026-12-15). Emitters are made in play with their own materials and never go
 through `noteAdded`, so only the set guarantees their programs;
 every cover warm compiles it (`RendererWarmup` `warmSet`). When a new lit
 material state is added (a new key input: a define, a map slot, an instanced
@@ -220,6 +222,21 @@ path), add its drawable there, and extend
 tests/verify-perf-cellobject-prewarm.ts, which draws the real paths on the
 stub GL and fails if play creates a program. To see what still links in play,
 read the `first_minute` after-cover kinds (`+n` = no warm compiled it).
+
+**Reading a leftover kind back to its draw (PERF.prewarm-leftovers, 2026-12-15).**
+The label's flags name one material state, and usually only one path in our
+code makes it: `a` on a Lambert is a Base1ClipMap surface (nothing else turns
+the alpha test on); no `o`, no `a`, no `.p78` is a blended surface in a UI
+viewport, and on a human figure that is the empty part (0x010001EC, parts
+17-33 of Setup 0x02000001: alpha 0, still a draw), not hair (`ma` / `ma2`);
+`LineBasic` is the nav lines (the only line material); no `f` on a material
+that fogs means the player has Disable Distance Fog on. Then ask the DAT how
+common the state is before adding a drawable (a census of GfxObj surfaces by
+state and sidedness, over all GfxObjs, the creature weenies' Setups and the
+ClothingTable models; counts in models/PlayWarmSet's header). An AC1999 label
+carries `+software1999` after the kind (`Lambert/object+software1999:…`): one
+without it on a 1999 session is a material built under the wrong point-light
+rule, which no set drawable covers.
 
 **What a kind label hides, and the four other ways a program is made in play
 (PERF.prewarm-lightless-variants, 2026-12-14).** `programKindLabel` leaves out

@@ -40,6 +40,17 @@ export interface NetDiagnostics {
   rxMissing: number;
   /** Messages the fragment gate holds plus partial multi-fragment messages. */
   fragHeld: number;
+  /**
+   * OBS.portal-teleport-unseen — game messages this connection received and did not dispatch:
+   * `fragDropped` = messages (or fragments of one) at or behind the fragment gate, `fragSkipped` = fragment
+   * sequences the gate gave up waiting for (the 2 s stall skip, a 30 s partial), `pktAborts` = packets whose
+   * fragment walk stopped on a bad size. `rxTeleportAgoMs`: since this connection last dispatched a
+   * PlayerTeleport (0xF751); null = none. Absent from connections that do not count them (AC1999).
+   */
+  fragDropped?: number;
+  fragSkipped?: number;
+  pktAborts?: number;
+  rxTeleportAgoMs?: number | null;
   /** Since we last asked the server to resend (RequestRetransmit), and how many such requests this session. */
   nakAgoMs: number | null;
   naks: number;
@@ -219,11 +230,12 @@ export function msAgo(now: number, at: number): number | null {
 const HEX_RE = /^0x[0-9a-f]{1,8}$/;
 const MS_KEYS = [
   'rxAgoMs', 'rxMsgAgoMs', 'rxSeqAgoMs', 'nakAgoMs', 'srvNakAgoMs', 'txAgoMs', 'txSeqAgoMs', 'tickAgoMs', 'snapAgeMs',
-  'srvAckAgoMs', 'srvAckAdvAgoMs', 'rxFrozenMs', 'stallMs', 'stallAgoMs', 'rxGapMaxMs', 'pageLagMaxMs',
+  'srvAckAgoMs', 'srvAckAdvAgoMs', 'rxFrozenMs', 'stallMs', 'stallAgoMs', 'rxGapMaxMs', 'pageLagMaxMs', 'rxTeleportAgoMs',
 ] as const;
 const COUNT_KEYS = [
   'rxAck', 'rxHigh', 'rxHeld', 'rxMissing', 'fragHeld', 'naks', 'txSeq', 'txUnacked', 'txPaced', 'txAckedBySrv',
   'srvNaks', 'resent', 'unsatisfied', 'srvRejects', 'wsBuffered', 'tickGapMaxMs', 'rxPkts', 'txPkts', 'rxBytes', 'rxGaps',
+  'fragDropped', 'fragSkipped', 'pktAborts',
 ] as const;
 const HEX_KEYS = ['rxFlags', 'rxOpcode', 'rxEvent'] as const;
 

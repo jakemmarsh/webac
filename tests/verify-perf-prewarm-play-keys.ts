@@ -26,6 +26,18 @@
  * Holtburg tavern, 2026-12-15): a solid-colour Additive particle, with its
  * fogged twin the default script of static objects in cell.dat. Warmed too.
  *
+ * PERF.prewarm-leftovers (2026-12-15) — the three kinds still linked after the
+ * cover, one a session, each drawn here by its real path:
+ *
+ *  - `Lambert/object:maf2.p78.d1+n`: a Base1ClipMap surface on a plain mesh
+ *    (hair, fur, a banner) arriving when the cover's scene held none.
+ *  - `Lambert/object:m.d1+n`: the EMPTY PART (GfxObj 0x010001EC, parts 17-33
+ *    of the human Setup 0x02000001) in the paperdoll / examine viewport: a
+ *    Base1ClipMap | Translucent surface at translucency 1, blended at alpha 0.
+ *    The 1999 DAT's is solid. The DAT facts are pinned at the end of this file.
+ *  - `LineBasic:vo.p78.d1+n`: VirindiTank's nav lines (scene/NavLines), added
+ *    to the scene in play, on a page with Disable Distance Fog on.
+ *
  * Both directions: every warmed program's key is the key three.js gives the
  * real material in play state (the real light pool: DatLightBudget under
  * fixedLightCount, 78 point lights), in end of retail's and AC1999's
@@ -34,12 +46,26 @@
  * Shipped code on a real THREE.WebGLRenderer over the recording stub context:
  * three.js's own WebGLPrograms computes every key.
  */
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, beforeAll } from 'vitest';
 import * as THREE from 'three';
 import { SurfaceType } from '../packages/dat-parser/src/file-types/Surface.js';
 import { RendererWarmup, PARALLEL_COMPILE_EXT, uploadKind } from '../packages/renderer/src/scene/RendererWarmup.js';
 import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
-import { buildPlayWarmSet, PLAY_WARM_PARTICLE_NAMES, PLAY_WARM_PUNCH_NAMES } from '../packages/renderer/src/models/PlayWarmSet.js';
+import {
+  buildPlayWarmSet, EMPTY_PART_SURFACE_TYPES, PLAY_WARM_CLIP_NAMES, PLAY_WARM_EMPTY_PART_NAMES, PLAY_WARM_NAV_LINES_NAME,
+  PLAY_WARM_PARTICLE_NAMES, PLAY_WARM_PUNCH_NAMES,
+} from '../packages/renderer/src/models/PlayWarmSet.js';
+import { NavLinesOverlay } from '../packages/renderer/src/scene/NavLines.js';
+import { Surface } from '../packages/dat-parser/src/file-types/Surface.js';
+import { GfxObj } from '../packages/dat-parser/src/file-types/GfxObj.js';
+import { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel.js';
+import { DatReader } from '../packages/dat-parser/src/DatReader.js';
+import { ac1999PortalOverlay } from '../packages/dat-parser/src/era1999/Ac1999Overlay.js';
+import { DatDatabase } from '../packages/dat-parser/src/DatDatabase.js';
+import { FileDatBytes } from '../packages/dat-parser/src/node/FileDatBytes.js';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { DAT_PATHS, DAT_SETS_DIR, openDat } from './_harness/dat.js';
 import { createLitSurfaceMaterial } from '../packages/renderer/src/models/MaterialFactory.js';
 import {
   cellObjectVariantOf, pointLightRule, retailLightingKindOf, setCellLighting, type PointLightRule,
@@ -107,6 +133,38 @@ function serverObject(): THREE.Group {
   return root;
 }
 
+/** A figure as ModelRenderer builds its parts: one mesh per material, under a `part_N` node each. */
+function figure(materials: THREE.Material[]): THREE.Group {
+  const root = new THREE.Group();
+  root.userData[PHYSICS_STATE_KEY] = 0;
+  materials.forEach((m, i) => {
+    const part = new THREE.Group();
+    part.name = `part_${i}`;
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(), m);
+    mesh.frustumCulled = false;
+    part.add(mesh);
+    root.add(part);
+  });
+  return root;
+}
+
+/** A creature with clip-map parts (hair, fur): MaterialFactory's lit material for a Base1ClipMap surface, one-sided and two-sided. */
+function clipCreature(): THREE.Group {
+  return figure([true, false].map(frontSide => markSharedMaterial(createLitSurfaceMaterial({
+    type: SurfaceType.Base1ClipMap, translucency: 0, texture: tex(), colorValue: 0, luminosity: 0, frontSide,
+  }))));
+}
+
+/**
+ * A figure's empty parts (GfxObj 0x010001EC: one one-sided polygon at translucency 1): end of retail's textured
+ * surface (0x08000015, type 0x14) and the 1999 DAT's solid one (0x0800047E, type 0x11).
+ */
+function emptyParts(): THREE.Group {
+  return figure(EMPTY_PART_SURFACE_TYPES.map(type => markSharedMaterial(createLitSurfaceMaterial({
+    type, translucency: 1, texture: (type & SurfaceType.Base1Solid) !== 0 ? null : tex(), colorValue: 0, luminosity: 0, frontSide: true,
+  }))));
+}
+
 function instancedFurniture(): THREE.Group {
   const group = new THREE.Group();
   for (const m of litSurfaces()) {
@@ -163,7 +221,7 @@ const fakeCanvas = { width: 8, height: 8, getContext: () => null } as unknown as
 type Programs = Map<string, unknown>;
 const meshesOf = (root: THREE.Object3D): THREE.Mesh[] => {
   const out: THREE.Mesh[] = [];
-  root.traverse(o => { if ((o as THREE.Mesh).isMesh) out.push(o as THREE.Mesh); });
+  root.traverse(o => { if ((o as THREE.Mesh).isMesh || (o as THREE.Line).isLine) out.push(o as THREE.Mesh); });
   return out;
 };
 const materialsOf = (roots: readonly THREE.Object3D[]): THREE.Material[] =>
@@ -174,11 +232,13 @@ const materialsOf = (roots: readonly THREE.Object3D[]): THREE.Material[] =>
  * fog), the real DatLightBudget under fixedLightCount with the era's caps,
  * the viewer light, a sun; one outdoor creature. Then one whole cover warm.
  */
-async function world(era: Era, parallel: boolean, withSet = true) {
+async function world(era: Era, parallel: boolean, withSet = true, fog = true) {
   pointLightRule.value = era.rule;
   const clock = { ms: 0 };
   const { renderer, stub } = createStubRenderer(64, 64, { extensions: parallel ? [PARALLEL_COMPILE_EXT] : [] });
   const sm = new SceneManager({ fogColor: 0x808080, fogNear: 100, fogFar: 500 });
+  // Disable Distance Fog (CharacterOption 0x30), applied at startup: the scene has no fog from the first cover on.
+  if (!fog) sm.setFogEnabled(false);
   const scene = sm.scene;
   const camera = sm.camera;
   camera.position.set(0, 0, 10);
@@ -274,7 +334,18 @@ function play(h: Awaited<ReturnType<typeof world>>) {
   for (const s of systems) { h.scene.remove(s.object3D); s.dispose(); }
   const later = emitters();
   made.particlesLater = h.frame(() => { for (const s of later) { h.scene.add(s.object3D); drawn.push(s.object3D); } });
-  return { made, drawn };
+  // PERF.prewarm-leftovers — a creature with clip-map parts walks in, drawn the frame it arrives.
+  const hairy = clipCreature(); drawn.push(hairy);
+  made.clipSpawn = h.frame(() => { h.scene.add(hairy); });
+  // The doll of a figure with empty parts (every human: Setup 0x02000001 parts 17-33).
+  const emptyDoll = h.viewport(emptyParts());
+  made.viewportEmptyParts = emptyDoll.created; drawn.push(emptyDoll.clone);
+  // Show Nav Lines goes on with a route loaded: the overlay adds its line object to the scene itself.
+  const nav = new NavLinesOverlay(h.scene); drawn.push(nav.object);
+  made.navLines = h.frame(() => nav.update(
+    { points: [{ x: 0, z: 0, y: 0 }, { x: 4, z: 0, y: 0 }], circular: false, current: 0, radius: 1, outdoor: false }, () => 0));
+  expect(nav.object.parent).toBe(h.scene);
+  return { made, drawn, hairy, emptyDoll: emptyDoll.clone, nav: nav.object };
 }
 
 const total = (m: Record<string, string[]>) => Object.values(m).flat();
@@ -284,12 +355,12 @@ afterEach(() => { pointLightRule.value = 'd3d'; });
 for (const era of ERAS) {
   for (const parallel of [true, false]) {
     describe(`PERF.prewarm-lightless-variants — ${era.name}, ${parallel ? 'KHR compileAsync' : 'sliced warm'}`, () => {
-      it('the world carries the real pool total, and the warm set is 27 drawables', async () => {
+      it('the world carries the real pool total, and the warm set is 32 drawables', async () => {
         const h = await world(era, parallel);
         let points = 0;
         h.scene.traverseVisible(o => { if ((o as THREE.PointLight).isPointLight) points++; });
         expect(points).toBe(POOL_TOTAL);
-        expect(h.set.length).toBe(27);
+        expect(h.set.length).toBe(32);
         const lit = h.programs().map(p => programKindLabel(p)).filter(l => l.startsWith('Lambert/') && l.includes('.p'));
         expect(lit.length).toBeGreaterThan(0);
         for (const l of lit) expect(l).toContain(`.p${POOL_TOTAL}.d1`);
@@ -300,7 +371,7 @@ for (const era of ERAS) {
         const { made } = play(h);
         expect(made).toEqual({
           viewportOutdoor: [], enterCell: [], fadeInCell: [], fadeOutdoors: [], viewportInCell: [], streamed: [], streamedDrawn: [],
-          particles: [], particlesLater: [],
+          particles: [], particlesLater: [], clipSpawn: [], viewportEmptyParts: [], navLines: [],
         });
       });
 
@@ -330,8 +401,13 @@ for (const era of ERAS) {
         expect(made.particles.sort()).toEqual(['i2x', 'if2x', 'maif2x', 'mi2x', 'mif2x'].map(k => `${particle}:${k}${p}`));
         // Without the set nothing holds them: the next emitters link all five again.
         expect(made.particlesLater.sort()).toEqual(made.particles);
-        // 4 viewport + 4 cell + 4 + 4 faded + 4 instanced + 2 punch + 2 upload + 5 particle (twice): the 27 set programs and the 2 upload ones.
-        expect(total(made).length).toBe(34);
+        // PERF.prewarm-leftovers: the clip-map mesh (production's `maf2`), the empty part in the viewport (`m.d1`; solid in the 1999 DAT), the nav lines.
+        expect(made.clipSpawn.sort()).toEqual(['maf', 'maf2'].map(k => `${kind('object')}:${k}${p}`));
+        expect(made.viewportEmptyParts.sort()).toEqual(['', 'm'].map(k => `${kind('object')}:${k}.d1`));
+        expect(made.navLines).toEqual([`LineBasic:vfo${p}`]);
+        // 4 viewport + 4 cell + 4 + 4 faded + 4 instanced + 2 punch + 2 upload + 5 particle (twice) + 2 clip + 2 empty part + 1 line:
+        // the 32 set programs and the 2 upload ones.
+        expect(total(made).length).toBe(39);
       });
 
       it('each set drawable\'s program key is the key the real material gets in play, and the set holds no key play never draws with', async () => {
@@ -342,14 +418,20 @@ for (const era of ERAS) {
         for (const [name, keys] of setKeys) expect(keys.length, name).toBe(name.startsWith('warm:cell:') || name.startsWith('warm:cell-instanced:') ? 2 : 1);
         expect(PLAY_WARM_PARTICLE_NAMES.every(n => setKeys.has(n))).toBe(true);
         const before = h.programs().length;
-        const { drawn } = play(h);
+        const { drawn, hairy, emptyDoll, nav } = play(h);
         expect(h.programs().length).toBe(before);
         const playKeys = new Set(materialsOf(drawn).flatMap(m => h.keysOf(m)));
         // Forward and reverse at once: every set key is a key a play material drew with.
         const unused = [...setKeys].filter(([, keys]) => !keys.every(k => playKeys.has(k))).map(([name]) => name);
         expect(unused).toEqual([]);
-        // The 27 drawables are 27 different programs: none of the set is a duplicate of another.
-        expect(new Set([...setKeys.values()].flat()).size).toBe(27);
+        // The 32 drawables are 32 different programs: none of the set is a duplicate of another.
+        expect(new Set([...setKeys.values()].flat()).size).toBe(32);
+        // PERF.prewarm-leftovers: each new drawable's key is the one key its real material drew with, and no other.
+        const keysDrawnBy = (root: THREE.Object3D) => new Set(materialsOf([root]).flatMap(m => h.keysOf(m)));
+        expect(keysDrawnBy(hairy)).toEqual(new Set(PLAY_WARM_CLIP_NAMES.flatMap(n => setKeys.get(n)!)));
+        expect(keysDrawnBy(emptyDoll)).toEqual(new Set(PLAY_WARM_EMPTY_PART_NAMES.flatMap(n => setKeys.get(n)!)));
+        expect(keysDrawnBy(nav)).toEqual(new Set(setKeys.get(PLAY_WARM_NAV_LINES_NAME)!));
+        expect([keysDrawnBy(hairy).size, keysDrawnBy(emptyDoll).size, keysDrawnBy(nav).size]).toEqual([2, 2, 1]);
         // A particle material draws with a set program and nothing else: play's emitters have no key the set lacks.
         const particleKeys = new Set(PLAY_WARM_PARTICLE_NAMES.flatMap(n => setKeys.get(n)!));
         const emitterKeys = materialsOf(drawn.filter(o => meshesOf(o).some(m => m.name.startsWith('particle_gfx')))).flatMap(m => h.keysOf(m));
@@ -363,6 +445,86 @@ for (const era of ERAS) {
       });
     });
   }
+}
+
+describe('PERF.prewarm-leftovers — Disable Distance Fog on (production\'s `LineBasic:vo.p78.d1+n`)', () => {
+  for (const parallel of [true, false]) {
+    it(`${parallel ? 'KHR compileAsync' : 'sliced warm'}: the set is compiled against the fogless scene, and the same play creates no program`, async () => {
+      const h = await world(ERAS[0], parallel, true, false);
+      expect(h.scene.fog).toBeNull();
+      const { made } = play(h);
+      expect(total(made)).toEqual([]);
+    });
+  }
+
+  it('the control: without the set the nav lines link production\'s program, and no other line program exists', async () => {
+    const h = await world(ERAS[0], true, false, false);
+    const { made } = play(h);
+    expect(made.navLines).toEqual([`LineBasic:vo.p${POOL_TOTAL}.d1`]);
+    expect(h.programs().map(p => programKindLabel(p)).filter(l => l.startsWith('Line'))).toEqual(made.navLines);
+  });
+});
+
+/**
+ * The DAT facts the `viewport-empty` drawables stand on: which GfxObj the empty part is, where a figure holds it,
+ * and that MaterialFactory's lit material for its surface is the set's (blended, no alpha test, one-sided, alpha 0).
+ */
+const ERA_SETS = [
+  { name: 'end of retail', portal: DAT_PATHS.portal, overlay: false, humanEmptyParts: 17, surface: 0x08000015, type: EMPTY_PART_SURFACE_TYPES[0] },
+  {
+    name: 'Dark Majesty (classic-dereth-1.1)', portal: resolve(DAT_SETS_DIR, 'classic-dereth-1.1/client_portal.dat'), overlay: false,
+    humanEmptyParts: 17, surface: 0x08000015, type: EMPTY_PART_SURFACE_TYPES[0],
+  },
+  {
+    name: 'AC1999', portal: resolve(DAT_SETS_DIR, 'ac1999-retail/portal.dat'), overlay: true,
+    humanEmptyParts: 0, surface: 0x0800047e, type: EMPTY_PART_SURFACE_TYPES[1],
+  },
+];
+const EMPTY_PART_GFXOBJ = 0x010001ec;
+const HUMAN_SETUP = 0x02000001;
+
+for (const set of ERA_SETS) {
+  describe.skipIf(!existsSync(set.portal))(`PERF.prewarm-leftovers — the empty part in the ${set.name} DAT`, () => {
+    let db: DatDatabase;
+    beforeAll(() => {
+      if (set.overlay) {
+        db = new DatDatabase(new FileDatBytes(set.portal));
+        db.setOverlay(ac1999PortalOverlay());
+      } else {
+        db = openDat(set.portal);
+      }
+    });
+
+    it('GfxObj 0x010001EC is one one-sided polygon of a surface at translucency 1, and the human Setup holds it where the era does', () => {
+      const gfx = new GfxObj(new DatReader(db.getFileData(EMPTY_PART_GFXOBJ)!));
+      expect(gfx.polygons.length).toBe(1);
+      // SidesType 1 (CULL_NONE) is the two-sided draw (GfxObjMesh); this one is not.
+      expect(gfx.polygons[0].sidesType).not.toBe(1);
+      expect(gfx.surfaces).toEqual([set.surface]);
+      const surface = Surface.read(new DatReader(db.getFileData(set.surface)!));
+      expect(surface.type).toBe(set.type);
+      expect(surface.translucency).toBe(1);
+      const human = new SetupModel(new DatReader(db.getFileData(HUMAN_SETUP)!));
+      expect(human.parts.filter(p => p === EMPTY_PART_GFXOBJ).length).toBe(set.humanEmptyParts);
+      if (set.humanEmptyParts > 0) expect(human.parts.slice(17)).toEqual(new Array(17).fill(EMPTY_PART_GFXOBJ));
+
+      // The lit material of that surface, one-sided: the state the set's `viewport-empty` drawable has, key input for key input.
+      const textured = (surface.type & SurfaceType.Base1Solid) === 0;
+      const real = createLitSurfaceMaterial({
+        type: surface.type, translucency: surface.translucency, texture: textured ? tex() : null,
+        colorValue: surface.colorValue, luminosity: surface.luminosity, frontSide: true,
+      });
+      const warm = buildPlayWarmSet(creatureModeWarmView())
+        .find(o => o.name === PLAY_WARM_EMPTY_PART_NAMES[textured ? 0 : 1]) as THREE.Mesh;
+      const w = warm.material as THREE.MeshLambertMaterial;
+      const state = (m: THREE.MeshLambertMaterial) => [
+        m.type, m.transparent, m.alphaTest, m.blending, m.side, m.opacity, m.map !== null, m.fog, m.vertexColors, retailLightingKindOf(m),
+        m.customProgramCacheKey(),
+      ];
+      expect(state(w)).toEqual(state(real));
+      expect(state(real).slice(1, 7)).toEqual([true, 0, THREE.NormalBlending, THREE.FrontSide, 0, textured]);
+    });
+  });
 }
 
 describe('PERF.prewarm-lightless-variants — a selected creature in a cell, drawn in a viewport (BUG.selected-cell-copy-stuck-in-cell-pass)', () => {

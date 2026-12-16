@@ -18,7 +18,11 @@ import { describe, it, expect, afterEach } from 'vitest';
 import * as THREE from 'three';
 import { SurfaceType } from '../packages/dat-parser/src/file-types/Surface.js';
 import { RendererWarmup, PARALLEL_COMPILE_EXT, WARM_VIEW_KEY } from '../packages/renderer/src/scene/RendererWarmup.js';
-import { buildPlayWarmSet, PLAY_WARM_KINDS, PLAY_WARM_PARTICLE_NAMES, PLAY_WARM_PUNCH_NAMES } from '../packages/renderer/src/models/PlayWarmSet.js';
+import {
+  buildPlayWarmSet, PLAY_WARM_CLIP_NAMES, PLAY_WARM_EMPTY_PART_NAMES, PLAY_WARM_KINDS, PLAY_WARM_NAV_LINES_NAME, PLAY_WARM_PARTICLE_NAMES,
+  PLAY_WARM_PUNCH_NAMES,
+} from '../packages/renderer/src/models/PlayWarmSet.js';
+import { NavLinesOverlay } from '../packages/renderer/src/scene/NavLines.js';
 import { createLitSurfaceMaterial } from '../packages/renderer/src/models/MaterialFactory.js';
 import {
   cellObjectVariantOf, pointLightRule, retailLightingKindOf, setCellLighting,
@@ -201,12 +205,56 @@ describe('PERF.cellobject-prewarm — the fixed set (models/PlayWarmSet)', () =>
     // PERF.prewarm-lightless-variants: 16 drawables before (4 × cell, cell-instanced, cell-faded, object-faded), 22 now.
     expect(PLAY_WARM_KINDS.length).toBe(5);
     // PERF.prewarm-particle-variant: 27 with an emitter's five draws.
-    expect(set.length).toBe(4 * PLAY_WARM_KINDS.length + PLAY_WARM_PARTICLE_NAMES.length + PLAY_WARM_PUNCH_NAMES.length);
-    expect(set.length).toBe(27);
+    // PERF.prewarm-leftovers: 32 with a clip-map surface's two meshes, the empty part's two viewport draws and the nav lines.
+    expect(set.length).toBe(4 * PLAY_WARM_KINDS.length + PLAY_WARM_PARTICLE_NAMES.length + PLAY_WARM_PUNCH_NAMES.length
+      + PLAY_WARM_CLIP_NAMES.length + PLAY_WARM_EMPTY_PART_NAMES.length + 1);
+    expect(set.length).toBe(32);
     expect(new Set(set.map(o => o.name)).size).toBe(set.length);
+    // The upload draw's no-normals representative is the punch (the lines are never in that draw): the lines come after it.
+    expect(set.map(o => o.name).indexOf(PLAY_WARM_NAV_LINES_NAME)).toBeGreaterThan(set.map(o => o.name).indexOf(PLAY_WARM_PUNCH_NAMES[1]));
     for (const o of set) {
       const mesh = o as THREE.Mesh;
       expect(o.parent).toBeNull();
+      if (o.name === PLAY_WARM_NAV_LINES_NAME) {
+        // NavLinesOverlay's own object kind and material state, with the attributes its update() writes.
+        const overlay = new NavLinesOverlay(new THREE.Scene()).object;
+        const mat = mesh.material as THREE.LineBasicMaterial;
+        const live = overlay.material as THREE.LineBasicMaterial;
+        expect((o as THREE.LineSegments).isLineSegments).toBe(true);
+        expect(mat).toBeInstanceOf(THREE.LineBasicMaterial);
+        expect([mat.vertexColors, mat.transparent, mat.fog, mat.blending]).toEqual([live.vertexColors, live.transparent, live.fog, live.blending]);
+        expect(mat.vertexColors).toBe(true);
+        expect(Object.keys(mesh.geometry.attributes).sort()).toEqual(['color', 'position']);
+        expect(mesh.geometry.attributes.color.itemSize).toBe(3);
+        expect(o.userData[WARM_VIEW_KEY]).toBeUndefined();
+        continue;
+      }
+      if (PLAY_WARM_CLIP_NAMES.includes(o.name) || PLAY_WARM_EMPTY_PART_NAMES.includes(o.name)) {
+        const mat = mesh.material as THREE.MeshLambertMaterial;
+        const clip = PLAY_WARM_CLIP_NAMES.includes(o.name);
+        expect(mat).toBeInstanceOf(THREE.MeshLambertMaterial);
+        expect(retailLightingKindOf(mat)).toBe('object');
+        expect(Object.keys(mesh.geometry.attributes).sort()).toEqual(['normal', 'position', 'uv']);
+        expect((o as THREE.InstancedMesh).isInstancedMesh === true).toBe(false);
+        // Both draw from the blended list; only the clip-map surface keeps its alpha test, and it never takes the cell pass.
+        expect(mat.transparent).toBe(true);
+        expect(mat.alphaTest > 0).toBe(clip);
+        expect(drawsFromDelayedList(mat)).toBe(true);
+        expect(cellObjectVariantOf(mat, mesh.geometry)).toBe(mat);
+        if (clip) {
+          expect(mat.side).toBe(o.name.endsWith('front') ? THREE.FrontSide : THREE.DoubleSide);
+          expect(mat.map).not.toBeNull();
+          expect(o.userData[WARM_VIEW_KEY]).toBeUndefined();
+        } else {
+          // The empty part: one-sided, alpha 0 (translucency 1), compiled in the viewport's scene.
+          expect(mat.side).toBe(THREE.FrontSide);
+          expect(mat.opacity).toBe(0);
+          expect(mat.map === null).toBe(o.name.endsWith('solid'));
+          expect(o.userData[WARM_VIEW_KEY]).toBe(view);
+        }
+        expect(isSharedMaterial(mat)).toBe(false);
+        continue;
+      }
       if (PLAY_WARM_PUNCH_NAMES.includes(o.name)) {
         // The punch's own shared unlit materials, on its position-only geometry.
         expect(mesh.material).toBe(o.name === 'warm:punch:mark' ? portalPunchMarkMaterial() : portalPunchEraseMaterial());
@@ -275,10 +323,10 @@ for (const parallel of [true, false]) {
       });
       expect(h.stub.log.programsCreated).toBe(created0);
       if (!parallel) expect(h.stub.log.linkWaits).toBe(links0);
-      expect(h.warm.stats.warmSetCompiled).toBe(27);
+      expect(h.warm.stats.warmSetCompiled).toBe(32);
     });
 
-    it('the warm compiled exactly the 12 cellobject programs, the 4 faded landscape ones, the 4 viewport ones, the punch\'s 2 and an emitter\'s 5, each with its own scene\'s lights and fog in its key', async () => {
+    it('the warm compiled exactly the 12 cellobject programs, the 4 faded landscape ones, the 4 viewport ones, the punch\'s 2, an emitter\'s 5, a clip-map mesh\'s 2, the empty part\'s 2 and the nav lines\' 1, each with its own scene\'s lights and fog in its key', async () => {
       const without = await warmThenUncover({ parallel, warmSet: false });
       const withSet = await warmThenUncover({ parallel, warmSet: true });
       const base = new Set(without.labels());
@@ -291,11 +339,15 @@ for (const parallel of [true, false]) {
       const punch = [`Basic:2o${p}`, `Basic/portal-punch:2o${p}`];
       // An emitter's draws: blended, Additive (no fog), alpha-tested (production's `maif2x`), solid, solid Additive (the tavern's `i2x`).
       const particle = ['mif2x', 'mi2x', 'maif2x', 'if2x', 'i2x'].map(k => `Lambert/object+ParticleAlph:${k}${p}`);
-      expect(extra).toEqual([...cell, ...faded, ...viewport, ...punch, ...particle, 'Basic:io'].sort());
+      // PERF.prewarm-leftovers: a clip-map surface's mesh (production's `maf2`), the empty part in the viewport (`m.d1`), the nav lines.
+      const clip = ['maf', 'maf2'].map(k => `Lambert/object:${k}${p}`);
+      const emptyPart = ['', 'm'].map(k => `Lambert/object:${k}.d1`);
+      const lines = [`LineBasic:vfo${p}`];
+      expect(extra).toEqual([...cell, ...faded, ...viewport, ...punch, ...particle, ...clip, ...emptyPart, ...lines, 'Basic:io'].sort());
       // The upload draw's programs: a mesh (the scene has one, so both runs), an instanced mesh, a mesh without normals (the punch).
       expect(without.labels().filter(l => l === 'Basic:o').length).toBe(1);
       expect(withSet.labels().filter(l => l === 'Basic:o').length).toBe(2);
-      expect(withSet.labels().length - without.labels().length).toBe(29);
+      expect(withSet.labels().length - without.labels().length).toBe(34);
     });
 
     it('fog off (the player\'s Disable Distance Fog): the set follows the scene, so the fog-less kinds (`m`, `m2`) are the ones warmed', async () => {
@@ -336,7 +388,7 @@ for (const parallel of [true, false]) {
       expect(h.stub.log.programsCreated).toBe(created0);
       if (!parallel) expect(h.stub.log.linkWaits).toBe(links0);
       expect(h.set()).toBe(set);
-      expect(h.warm.stats.warmSetCompiled).toBe(54);
+      expect(h.warm.stats.warmSetCompiled).toBe(64);
     });
   });
 }
@@ -372,8 +424,8 @@ describe('PERF.cellobject-prewarm — what the warm set costs the cover', () => 
     env.covered = true;
     warm.requestWarm();
     for (let i = 0; i < 400 && !(warm.stats.sweepRenders >= 5 && !warm.busy); i++) tick();
-    // The 5 done before come back as one unit (5), the other 22 one each: 5 + 5 + 22, none twice.
-    expect(warm.stats.warmSetCompiled).toBe(32);
+    // The 5 done before come back as one unit (5), the other 27 one each: 5 + 5 + 27, none twice.
+    expect(warm.stats.warmSetCompiled).toBe(37);
     const created = stub.log.programsCreated;
     renderer.render(w.scene, w.camera);
     expect(stub.log.programsCreated).toBe(created);

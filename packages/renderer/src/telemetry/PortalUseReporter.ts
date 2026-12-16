@@ -174,6 +174,7 @@
 import { boundNetDiagnostics } from '@ac/network';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
 import type { MoveToPhase } from '../controllers/MoveToManager.js';
+import { TeleportLedger, type EventGateState, type TeleportState } from './TeleportLedger.js';
 
 /**
  * OBS.portal-fail-net-snapshot (2026-12-05) — the connection's health when a failure or a late reply is built.
@@ -185,6 +186,14 @@ import type { MoveToPhase } from '../controllers/MoveToManager.js';
  * exactly as `world_left` / the pre-world `dropped` carry it (@ac/network boundNetDiagnostics: rxAgoMs,
  * srvAckAgoMs, srvAckAdvAgoMs, txUnacked, naks, txRecent…). Absent when no connection is set or it gives none
  * (never faked). `portal_used` stays light (no `net`).
+ *
+ * OBS.portal-fail-teleport-state (2026-12-15): is the server still Teleporting, and is it taking our positions?
+ * Prod (ACE, end of retail, three sessions on two servers): a walk-in proven inside the portal, and a Use answered
+ * UseDone(0) in 135 ms, with no teleport, WeenieError or chat line on a healthy link; a relog cured it. ACE's
+ * Portal.CheckUseRequirements refuses silently while player.Teleporting, which only our LoginComplete clears. The
+ * four failure outcomes now carry `tp` (TeleportLedger.ts): PlayerTeleports received, arrivals applied and
+ * LoginCompletes sent this world session, whether one is owed, the ms since each, the last teleport's kind, and
+ * the age and distance of the server's last echo of our position.
  */
 export type PortalNetDiagnostics = NonNullable<ReturnType<typeof boundNetDiagnostics>>;
 
@@ -746,6 +755,11 @@ export interface PortalUseFailedEvent extends Ids {
   pk: number | null;
   /** OBS.portal-fail-net-snapshot — the connection's bounded diagnostics at the verdict; absent = none known. */
   net?: PortalNetDiagnostics;
+  /**
+   * OBS.portal-fail-teleport-state — the session's teleport ledger at the verdict (TeleportLedger.ts): was a
+   * LoginComplete owed (the server still Teleporting by our doing), and is the server taking our positions.
+   */
+  tp: TeleportState;
 }
 
 export const PORTAL_RIM_BRUSH = 'portal_rim_brush' as const;
@@ -907,6 +921,9 @@ export class PortalUseReporter {
   private late: { trigger: PortalTrigger; wcid: number; startedAt: number; verdictAt: number; waitedMs: number; actions: number } | null = null;
   /** OBS.portal-fail-net-snapshot — the session connection's getDiagnostics (setNetDiagnostics). */
   private netDiagnostics: (() => unknown) | null = null;
+  /** OBS.portal-fail-teleport-state — PlayerTeleports, their arrivals, LoginCompletes and position echoes this world session. */
+  private readonly ledger = new TeleportLedger();
+  private eventGate: (() => EventGateState | null) | null = null;
 
   constructor(private readonly opts: PortalUseReporterOptions) {
     this.now = opts.now ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
@@ -1140,6 +1157,7 @@ export class PortalUseReporter {
 
   /** PlayerTeleport: the server took us (portal space starts). The watch ends well; overlaps re-baseline. */
   teleported(): void {
+    this.ledger.teleportReceived(this.now(), this.watch ? 'portal' : 'other');
     this.lateReply('teleport', null);
     this.overlapping = null;
     this.early = null;
@@ -1157,8 +1175,30 @@ export class PortalUseReporter {
     });
   }
 
+  /** OBS.portal-fail-teleport-state — the position update after a PlayerTeleport was applied (main.ts handleTeleportToPosition). */
+  teleportArrived(): void { this.ledger.arrivalPlaced(this.now()); }
+
+  /** OBS.portal-fail-teleport-state — the LoginComplete game action went to the connection. */
+  loginCompleteSent(): void { this.ledger.loginCompleteSent(this.now()); }
+
+  /** OBS.portal-fail-teleport-state — the server sent our own position (an UpdatePosition for the player; server frame). */
+  serverEcho(p: SentPoint | null, teleportAhead = false): void { this.ledger.selfEcho(this.now(), p, teleportAhead); }
+
+  /** OBS.portal-teleport-unseen — a PlayerTeleport main.ts ignored (no world session). */
+  teleportIgnored(): void { this.ledger.teleportIgnored(); }
+
+  /** OBS.portal-teleport-unseen — the session event gate's state (main.ts: GatedEventQueue heldMs / queuedCount); null: none. */
+  setEventGate(read: (() => EventGateState | null) | null): void { this.eventGate = read; }
+  private gateState(): EventGateState | null {
+    try { return this.eventGate?.() ?? null; } catch { return null; }
+  }
+
+  /** The teleport ledger now (tests, probes). */
+  teleportState(): TeleportState { return this.ledger.state(this.now(), this.lastSent, this.gateState()); }
+
   /** Entered or left the world (any way): a watch from the last session is dropped unreported. */
   reset(): void {
+    this.ledger.entered();
     this.lateReply('left_world', null);
     this.watch = null;
     this.overlapping = null;
@@ -1257,6 +1297,7 @@ export class PortalUseReporter {
       chainBreakTypes: [...w.chainBreakTypes],
       pk: pkOf(s.pk),
       ...this.netField(),
+      tp: this.ledger.state(at, this.lastSent, this.gateState()),
     });
     if (outcome === 'portal_use_failed') {
       this.late = { trigger: w.trigger, wcid: u32(s.wcid), startedAt: w.startedAt, verdictAt: at, waitedMs: Math.max(0, Math.round(at - w.startedAt)), actions: 0 };

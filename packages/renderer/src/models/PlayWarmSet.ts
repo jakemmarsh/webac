@@ -120,6 +120,45 @@
  * programs (a particle draw is an instanced mesh with normals, the cell
  * furniture's kind).
  *
+ * PERF.prewarm-leftovers (2026-12-15) — the three kinds production still
+ * linked after the cover, one a session, each traced to its draw:
+ *
+ *  - `clip` (`Lambert/object:maf2.p78.d1+n`): a Base1ClipMap surface on a
+ *    plain mesh. The only lit state with an alpha test: surfaceDrawState turns
+ *    it on for Base1ClipMap alone, a fade turns it off, and ViewerFade's copy
+ *    of one keeps the same key. Hair, fur, a banner, a fence: 1,374 GfxObjs
+ *    draw one double-sided and 432 one-sided at end of retail / Dark Majesty
+ *    (125 and 39 of the creature weenies' parts; 138 and 58 ClothingTable
+ *    models), 310 and 38 in the 1999 DAT. Scenery draws them instanced
+ *    (another key), so the cover's scene holds the mesh program only when a
+ *    creature or static with such a part is already there. Both sides; never
+ *    `cellobject` (drawsFromDelayedList), so one program each serves a cell too.
+ *  - `viewport-empty` (`Lambert/object:m.d1+n`, the kind seen most): the EMPTY
+ *    PART. GfxObj 0x010001EC is one polygon of surface 0x08000015, type 0x14
+ *    (Base1ClipMap | Translucent) at translucency 1: SetSurface @ 0x0059c4d0
+ *    blends it with the alpha test off at alpha 0, so it draws nothing, in the
+ *    blended list, one-sided. The human Setup 0x02000001 holds it in parts
+ *    17-33 (107 of the world DB's 336 creature / vendor Setups hold it, and every player),
+ *    and 78 ClothingTable models are or hold such a surface. In the world its
+ *    key is the faded landscape copy's (`object-faded`, in the set since the
+ *    start); in the paperdoll / examine viewport it is one more sun-only
+ *    program, which every human figure's first draw linked. The 1999 DAT's
+ *    0x010001EC is surface 0x0800047E, type 0x11 (Base1Solid | Translucent) at
+ *    translucency 1, put on a part by a ClothingTable (its human Setup has 17
+ *    parts and no empty ones): the solid twin. Both, in the viewport's scene.
+ *    (The first reading of this label, 2026-12-14, was hair or a translucent
+ *    creature, "depends on the figure"; hair is `ma` / `ma2`.)
+ *  - `nav-lines` (`LineBasic:vo.p78.d1+n`): scene/NavLines, the only line
+ *    material we make. Its object enters the scene in play (the automation
+ *    window's Show Nav Lines with a route loaded), past RendererWarmup.noteAdded.
+ *    Built by createNavLinesObject. No `f` in production's label: that player
+ *    has Disable Distance Fog on (scene.fog null); the set compiles against
+ *    the scene's fog either way.
+ *
+ * So 4 × 5 + 2 + 5 + 2 + 2 + 1 = 32 drawables and programs. The line's upload
+ * kind is the punch's (no normals), and it is never in the upload draw: still
+ * three upload programs.
+ *
  * Not in the set (decided, not forgotten): the
  * `cellobject+ParticleAlphaNoCut` particle (a non-fading Base1Image surface
  * whose parent is tagged in a cell). Of its six emitters, five are the
@@ -130,8 +169,10 @@
  * No weenie Setup, script table or animation hook plays any of the six.
  * Env-cell wall programs (`envcell`: their
  * materials are per cell, built by EnvCellRenderer); a viewport figure's
- * blended or clip-map surfaces (hair, a translucent creature: one small
- * sun-only program each, and which exist depends on the figure); the terrain
+ * other blended or clip-map surfaces (hair: `ma` / `ma2`; a translucent
+ * creature or a two-sided blended clothing model: `m2`; one small sun-only
+ * program each, which exist depends on the figure, and none has been seen
+ * after the cover since the empty part was told apart from them); the terrain
  * (its meshes go through RendererWarmup.noteAdded like other streamed content).
  */
 import * as THREE from 'three';
@@ -142,6 +183,7 @@ import { authoredMaterialCopy, fadedMaterialVariant } from './ObjectTranslucency
 import { createPortalPunch } from '../world/PortalPunch.js';
 import { WARM_VIEW_KEY, type WarmView } from '../scene/RendererWarmup.js';
 import { makeParticleMaterial } from '../effects/ParticleSystem.js';
+import { createNavLinesObject } from '../scene/NavLines.js';
 import type { ParticleSurface } from '../effects/ParticleGfx.js';
 
 /** What a warm-set drawable stands for (its `name` is `warm:<what>:<map|solid>:<front|double>`). */
@@ -157,6 +199,20 @@ export const PLAY_WARM_PUNCH_NAMES: readonly string[] = ['warm:punch:mark', 'war
 export const PLAY_WARM_PARTICLE_NAMES: readonly string[] = [
   'warm:particle:blended', 'warm:particle:additive', 'warm:particle:clip', 'warm:particle:solid', 'warm:particle:solid-additive',
 ];
+
+/** A Base1ClipMap surface on a plain mesh in the world (`warm:clip:<front|double>`): the alpha-tested lit program. */
+export const PLAY_WARM_CLIP_NAMES: readonly string[] = ['warm:clip:front', 'warm:clip:double'];
+/**
+ * The empty part (GfxObj 0x010001EC) of a figure in a UI viewport (`warm:viewport-empty:<map|solid>`): end of
+ * retail's and Dark Majesty's textured surface, the 1999 DAT's solid one.
+ */
+export const PLAY_WARM_EMPTY_PART_NAMES: readonly string[] = ['warm:viewport-empty:map', 'warm:viewport-empty:solid'];
+/** The empty part's surface types: 0x14 (0x08000015) and 0x11 (the 1999 DAT's 0x0800047E), both at translucency 1. */
+export const EMPTY_PART_SURFACE_TYPES: readonly number[] = [
+  SurfaceType.Base1ClipMap | SurfaceType.Translucent, SurfaceType.Base1Solid | SurfaceType.Translucent,
+];
+/** VirindiTank's Show Nav Lines (scene/NavLines): the one line program. */
+export const PLAY_WARM_NAV_LINES_NAME = 'warm:nav-lines';
 
 /** A triangle with the attributes every DAT mesh has (ModelRenderer.createMesh: position, normal, uv). */
 function warmGeometry(): THREE.BufferGeometry {
@@ -176,9 +232,10 @@ function warmTexture(): THREE.DataTexture {
 }
 
 /**
- * The fixed set: 4 lit bases × PLAY_WARM_KINDS, an emitter's five draws and
- * a portal punch's two meshes, each a detached Mesh / InstancedMesh. `view`: the UI viewports'
- * scene and target, which the `viewport` drawables are compiled in.
+ * The fixed set: 4 lit bases × PLAY_WARM_KINDS, a clip-map surface's two meshes, the empty part's two viewport
+ * draws, an emitter's five draws, a portal punch's two meshes and the nav lines, each a detached Mesh /
+ * InstancedMesh / LineSegments. `view`: the UI viewports' scene and target, which the `viewport` and
+ * `viewport-empty` drawables are compiled in.
  */
 export function buildPlayWarmSet(view: WarmView): THREE.Object3D[] {
   const geometry = warmGeometry();
@@ -210,6 +267,26 @@ export function buildPlayWarmSet(view: WarmView): THREE.Object3D[] {
       add('viewport', viewport);
     }
   }
+  // A clip-map surface (hair, fur, a banner) on a creature's or static's own mesh: MaterialFactory's lit branch as it is.
+  [true, false].forEach((frontSide, i) => {
+    const clip = createLitSurfaceMaterial({
+      type: SurfaceType.Base1ClipMap, translucency: 0, texture, colorValue: 0xcccccc, luminosity: 0, frontSide,
+    });
+    const mesh = new THREE.Mesh(geometry, clip);
+    mesh.name = PLAY_WARM_CLIP_NAMES[i];
+    out.push(mesh);
+  });
+  // The empty part of a doll / portrait figure: its one-sided surface at translucency 1, as authoredMaterialCopy hands it over.
+  EMPTY_PART_SURFACE_TYPES.forEach((type, i) => {
+    const textured = (type & SurfaceType.Base1Solid) === 0;
+    const empty = createLitSurfaceMaterial({
+      type, translucency: 1, texture: textured ? texture : null, colorValue: 0xcccccc, luminosity: 0, frontSide: true,
+    });
+    const mesh = new THREE.Mesh(geometry, authoredMaterialCopy(empty));
+    mesh.userData[WARM_VIEW_KEY] = view;
+    mesh.name = PLAY_WARM_EMPTY_PART_NAMES[i];
+    out.push(mesh);
+  });
   // An emitter's draw as ParticleSystem builds it: the surface's material on an InstancedMesh whose geometry carries instanceAlpha.
   const particleGeometry = geometry.clone();
   particleGeometry.setAttribute('instanceAlpha', new THREE.InstancedBufferAttribute(new Float32Array([1]), 1));
@@ -239,5 +316,12 @@ export function buildPlayWarmSet(view: WarmView): THREE.Object3D[] {
       out.push(mesh);
     });
   }
+  // The nav lines' object as NavLinesOverlay makes it, with the two attributes its update() writes (position, RGB colour).
+  // After the punch: both are the upload draw's no-normals kind, and the punch is the one that draw ever holds.
+  const lines = createNavLinesObject();
+  lines.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0]), 3));
+  lines.geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array([1, 1, 1, 1, 1, 1]), 3));
+  lines.name = PLAY_WARM_NAV_LINES_NAME;
+  out.push(lines);
   return out;
 }
