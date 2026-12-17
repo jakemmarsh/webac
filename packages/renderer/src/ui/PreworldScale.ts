@@ -17,6 +17,8 @@
  * aspect-preserving monitor shows for a 4:3 mode).
  */
 
+import { attachUiSampling, type UiSamplingWindow } from './UiSampling.js';
+
 export const PREWORLD_WIDTH = 800;
 export const PREWORLD_HEIGHT = 600;
 
@@ -42,6 +44,10 @@ export function preworldPlacement(viewportWidth: number, viewportHeight: number)
  * Fix `inner` as an 800x600 frame scaled and centred in the window; keeps it
  * placed across resizes until the returned cleanup runs. The caller paints
  * the bars (its host's background) black.
+ *
+ * The frame is its own UI-sampling surface (ui/UiSampling.ts,
+ * BUG.ui-text-garbled-zoomed-out): its pixels are sampled smoothly only while
+ * scale x devicePixelRatio is under 1, whatever the page around it does.
  */
 export function attachPreworldScale(inner: HTMLElement, win: Window = window): () => void {
   Object.assign(inner.style, {
@@ -49,15 +55,23 @@ export function attachPreworldScale(inner: HTMLElement, win: Window = window): (
     position: 'fixed', overflow: 'hidden',
     transformOrigin: 'left top',
   });
+  const sampling = attachUiSampling(
+    inner, () => preworldPlacement(win.innerWidth, win.innerHeight).scale,
+    win as unknown as UiSamplingWindow, { nested: true, followResize: false },
+  );
   const update = (): void => {
     const p = preworldPlacement(win.innerWidth, win.innerHeight);
     inner.style.left = `${p.left}px`;
     inner.style.top = `${p.top}px`;
     inner.style.transform = `scale(${p.scale})`;
+    sampling.update();
   };
   update();
   // Deferred second pass in case viewport dimensions settle after layout.
   if (typeof win.requestAnimationFrame === 'function') win.requestAnimationFrame(update);
   win.addEventListener('resize', update);
-  return () => win.removeEventListener('resize', update);
+  return () => {
+    win.removeEventListener('resize', update);
+    sampling.detach();
+  };
 }

@@ -126,7 +126,9 @@ describe('bridge origin logging (OBS.bridge-origin-logging)', () => {
     expect(await upgrade(port, '/connect', 'https://evil.example')).toContain('403');
     expect(await upgrade(port, '/connect?server=local', 'https://evil.example')).toContain('403');
     expect(opens(lines)).toHaveLength(0);
-    expect(lines.filter(l => l.event === 'connect_rejected').map(l => l.fields.reason)).toEqual(['origin', 'origin']);
+    // One line per origin + route a minute (SEC.bridge-origin-all-routes): the second refusal is counted, not logged.
+    expect(lines.filter(l => l.event === 'connect_rejected').map(l => l.fields.reason)).toEqual(['origin']);
+    expect(bridge!.metrics.rejects.get('origin')).toBe(2);
   });
 
   it('a bridge with no allowlist (dev, or "*") names no origin at all', async () => {
@@ -138,17 +140,21 @@ describe('bridge origin logging (OBS.bridge-origin-logging)', () => {
     for (const l of lines) expect('origin' in l.fields).toBe(false);
   });
 
-  it('telemetry: own origin adds nothing; a foreign page is named by host only; no Origin reads "none"', async () => {
+  it('telemetry: own origin adds nothing; a loopback page is named by host only; no Origin reads "none"; a foreign page is refused and named', async () => {
     const { port, lines } = await start();
     const pre = () => lines.filter(l => l.event === 'client_preworld');
     expect(await post(port, '/client-preworld', { ...PREWORLD, pageMs: 1 }, OURS)).toContain('204');
-    expect(await post(port, '/client-preworld', { ...PREWORLD, pageMs: 2 }, 'https://Fork.Example:8443')).toContain('204');
+    expect(await post(port, '/client-preworld', { ...PREWORLD, pageMs: 2 }, 'http://LocalHost:8443')).toContain('204');
     expect(await post(port, '/client-preworld', { ...PREWORLD, pageMs: 3 })).toContain('204');
-    await until(() => pre().length === 3);
+    // SEC.bridge-origin-all-routes: a page the allowlist refuses posts no telemetry; connect_rejected names it.
+    expect(await post(port, '/client-preworld', { ...PREWORLD, pageMs: 4 }, 'https://Fork.Example:8443/path?q=1')).toContain('403');
+    await until(() => pre().length === 3 && lines.some(l => l.event === 'connect_rejected'));
     const byMs = (ms: number) => pre().find(l => l.fields.pageMs === ms)!.fields;
     expect('origin' in byMs(1)).toBe(false);
-    expect(byMs(2).origin).toBe('https://fork.example:8443');
+    expect(byMs(2).origin).toBe('http://localhost:8443');
     expect(byMs(3).origin).toBe('none');
+    expect(pre().some(l => l.fields.pageMs === 4)).toBe(false);
+    expect(lines.find(l => l.event === 'connect_rejected')!.fields).toMatchObject({ reason: 'origin', status: 403, origin: 'https://fork.example:8443', url: '/client-preworld' });
 
     expect(await post(port, '/client-errors', { kind: 'boot', message: 'a' }, OURS)).toContain('204');
     expect(await post(port, '/client-errors', { kind: 'boot', message: 'b' }, 'http://localhost:5173')).toContain('204');
@@ -161,9 +167,10 @@ describe('bridge origin logging (OBS.bridge-origin-logging)', () => {
   it('a hostile Origin header (2,000 chars, quotes, spaces, high bytes) is logged sanitised and truncated', async () => {
     const { port, lines } = await start();
     const hostile = `x" level="error" event="fake\\ \xff\xe9 ${'A'.repeat(2000)}`;
-    expect(await post(port, '/client-preworld', PREWORLD, hostile)).toContain('204');
-    await until(() => lines.some(l => l.event === 'client_preworld'));
-    const origin = lines.find(l => l.event === 'client_preworld')!.fields.origin as string;
+    expect(await post(port, '/client-preworld', PREWORLD, hostile)).toContain('403');
+    await until(() => lines.some(l => l.event === 'connect_rejected'));
+    expect(lines.some(l => l.event === 'client_preworld')).toBe(false);
+    const origin = lines.find(l => l.event === 'connect_rejected')!.fields.origin as string;
     expect(origin).toHaveLength(LOG_ORIGIN_MAX);
     expect(origin).toMatch(PRINTABLE);
     expect(origin).not.toMatch(/["\\]/);

@@ -31,16 +31,37 @@ export function makeLogger(debug: boolean): Logger {
 /** Wrap a logger so a given event logs at most once per intervalMs, adding a
  *  `suppressed` count of the calls swallowed since the last line. */
 export function rateLimitedLog(log: Logger, intervalMs: number, now: () => number = Date.now): Logger {
-  let last = -Infinity;
-  let suppressed = 0;
-  return (level, event, fields) => {
+  const keyed = keyedRateLimitedLog(log, intervalMs, now, 1);
+  return (level, event, fields) => keyed('', level, event, fields);
+}
+
+export type KeyedLogger = (key: string, level: LogLevel, event: string, fields?: LogFields) => void;
+
+/**
+ * rateLimitedLog per key: each key logs at most once per intervalMs, and its next line carries the
+ * `suppressed` count of the calls swallowed since. At most `maxKeys` keys are tracked (a key can be
+ * the client's to choose): when full, keys quiet for a whole interval are forgotten, and if none
+ * is, the new key shares one overflow slot, so the log stays bounded whatever the keys are.
+ */
+export function keyedRateLimitedLog(log: Logger, intervalMs: number, now: () => number = Date.now, maxKeys = 512): KeyedLogger {
+  const slots = new Map<string, { last: number; suppressed: number }>();
+  const overflow = { last: -Infinity, suppressed: 0 };
+  return (key, level, event, fields) => {
     const t = now();
-    if (t - last >= intervalMs) {
-      log(level, event, suppressed > 0 ? { ...fields, suppressed } : fields);
-      last = t;
-      suppressed = 0;
+    let slot = slots.get(key);
+    if (!slot) {
+      if (slots.size >= maxKeys) {
+        for (const [k, s] of slots) if (t - s.last >= intervalMs) slots.delete(k);
+      }
+      if (slots.size >= maxKeys) slot = overflow;
+      else { slot = { last: -Infinity, suppressed: 0 }; slots.set(key, slot); }
+    }
+    if (t - slot.last >= intervalMs) {
+      log(level, event, slot.suppressed > 0 ? { ...fields, suppressed: slot.suppressed } : fields);
+      slot.last = t;
+      slot.suppressed = 0;
     } else {
-      suppressed++;
+      slot.suppressed++;
     }
   };
 }

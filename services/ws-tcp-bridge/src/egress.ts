@@ -44,11 +44,27 @@
  *   slots/<ip>.lock               mutex around one slot's address changes
  *   slots/<ip>.addr.json          the slot's public address (AWS allocation)
  *   slots/<ip>.active             mtime = the slot's last acquire or release
+ *   standby.json                  the one warm standby (below): {owner, slot,
+ *                                 allocationId, publicIp, at, path}; its owner
+ *                                 touches it every 30 s, stale after 120 s
  *   accounts/<world>/known/<h>    accounts that reached a character list
  *   accounts/<world>/by-ip/<ip>/<h>  per real IP: 'pending' (a login for an
  *                                 unknown account went through; counts until
  *                                 its character list resolves it, 30 days at
  *                                 most) or 'created' (it made the account)
+ *
+ * Warm standby (BRIDGE_EGRESS_STANDBY, default 1): one address is kept
+ * attached to a slot with no session and already proven ready, so the next
+ * session that would have waited for a new address (about 5 s: associate,
+ * then the dead window) takes it at once, and a replacement is made ready in
+ * the background. It is an ordinary slot address with one more file naming
+ * it: standby.json keeps it past the idle grace while its owner (the newest
+ * started bridge process) is alive. A session landing on that slot removes
+ * the file, checks the address once more (STANDBY_RECHECK_MS) and from then
+ * on the address lives and is released like any other. There is never more
+ * than one, across processes: the file is single and written under
+ * alloc.lock. A standby whose owner died stops being protected once the file
+ * is stale, and the idle release or the reconciler gives it back.
  *
  * Mutexes are files made with exclusive create holding a random token; the
  * holder touches its file while it works, a crashed holder's file goes stale
@@ -164,10 +180,11 @@ export interface EgressProvider {
   detach(h: HeldAddress): Promise<void>;
   /**
    * After a fresh attach: wait until `held` passes traffic from `slot` both
-   * ways (checkip, then `path` when given: the world's own server answering).
+   * ways (checkip, then `path` when given: the world's own server answering),
+   * for `deadlineMs` at most (default READY_DEADLINE_MS).
    * null: this provider doesn't check (static, or no probe configured).
    */
-  awaitReady?(slot: EgressSlot, held: HeldAddress, path?: PathProbe | null): Promise<ReadyResult | null>;
+  awaitReady?(slot: EgressSlot, held: HeldAddress, path?: PathProbe | null, deadlineMs?: number): Promise<ReadyResult | null>;
   /** This instance's tagged addresses ([] for static). */
   listTagged(): Promise<TaggedAddress[]>;
 }
@@ -202,10 +219,34 @@ export type EgressProbe = (localAddress: string, timeoutMs: number) => Promise<s
 
 /** Echoes the source address it sees, so an answer naming the new address proves the NAT mapping works both ways. */
 export const CHECKIP_URL = 'https://checkip.amazonaws.com/';
-/** Readiness: a probe every 250 ms, each given 1 s, for 10 s in all (the dead window measured 1.7-3.2 s). */
+/**
+ * Readiness: a probe STARTS every 250 ms, each given 1 s, for 10 s in all (the
+ * dead window measured 1.7-3.2 s). Probes overlap: a request sent while the
+ * address is still dead is lost and only ends at its 1 s timeout, and waiting
+ * for that before the next try made ready times step by 1.25 s (prod,
+ * 2026-12: 2.5 / 3.8 / 5.0 s). Now the first probe started after the address
+ * opens answers, so readiness is seen within one 250 ms gap of it, about
+ * 0.5 s sooner on average and up to 1 s.
+ *
+ * The load on checkip stays small and bounded: 4 requests a second, at most
+ * READY_MAX_CONCURRENT in flight, only for a NEW address, and at most
+ * READY_DEADLINE_MS / READY_POLL_MS = 40 in all for one that never opens
+ * (typically 8-14 for a 1.7-3.2 s window; it was at most 8). Each is one
+ * small GET on its own connection, closed at its timeout.
+ */
 export const READY_POLL_MS = 250;
 export const READY_PROBE_TIMEOUT_MS = 1_000;
 export const READY_DEADLINE_MS = 10_000;
+/** Checkip requests in flight at once, at most: one request's longest life (its 1 s timeout plus the 250 ms guard) over the poll gap. */
+export const READY_MAX_CONCURRENT = 5;
+/**
+ * A standby address is checked again when a session takes it (it may have sat
+ * for hours): checkip, and the world's path probe when the standby was not
+ * confirmed against that server, for this long at most. A healthy address
+ * answers the first request. One that does not is given back and the session
+ * gets a new address the usual way.
+ */
+export const STANDBY_RECHECK_MS = 1_500;
 
 /** The real probe: an HTTPS GET to `url` from `localAddress`, its trimmed body. */
 export function checkIpProbe(url = CHECKIP_URL): EgressProbe {
@@ -596,33 +637,58 @@ export class AwsEgressProvider implements EgressProvider {
   }
 
   /**
-   * Probe from the slot until the answer names the held address, or
-   * READY_DEADLINE_MS passes (a failed or slow probe counts as not yet).
+   * Probe from the slot until an answer names the held address, or
+   * `deadlineMs` passes (a failed or slow probe counts as not yet). A probe
+   * starts every READY_POLL_MS whether or not the earlier ones have ended
+   * (READY_MAX_CONCURRENT at most in flight); the first that names the address
+   * decides it.
    */
-  async awaitReady(slot: EgressSlot, held: HeldAddress, path: PathProbe | null = null): Promise<ReadyResult | null> {
+  async awaitReady(slot: EgressSlot, held: HeldAddress, path: PathProbe | null = null, deadlineMs = READY_DEADLINE_MS): Promise<ReadyResult | null> {
     const probe = this.opts.probe;
     if (!probe && !path) return null;
     const now = this.opts.now ?? Date.now;
     const sleep = this.opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
     const started = now();
     let checkip: ReadyResult | null = null;
-    for (let attempts = 1; probe; attempts++) {
-      let last: string;
-      try {
-        last = (await withTimeout(probe(slot.address, READY_PROBE_TIMEOUT_MS), READY_PROBE_TIMEOUT_MS + 250, 'checkip')).trim();
-      } catch (err) {
-        last = awsErrorCode(err);
+    if (probe) {
+      const run: { won: { ms: number; attempts: number } | null; attempts: number; last: string } = { won: null, attempts: 0, last: 'no answer' };
+      let signalWon = () => {};
+      const wonSignal = new Promise<void>((r) => { signalWon = r; });
+      const inflight = new Set<Promise<void>>();
+      const launch = () => {
+        run.attempts++;
+        const p: Promise<void> = withTimeout(probe(slot.address, READY_PROBE_TIMEOUT_MS), READY_PROBE_TIMEOUT_MS + 250, 'checkip').then(
+          (answer) => {
+            if (run.won) return;
+            run.last = answer.trim();
+            if (run.last === held.publicIp) { run.won = { ms: now() - started, attempts: run.attempts }; signalWon(); }
+          },
+          (err) => { if (!run.won) run.last = awsErrorCode(err); },
+        ).finally(() => { inflight.delete(p); });
+        inflight.add(p);
+      };
+      for (;;) {
+        if (inflight.size < READY_MAX_CONCURRENT) launch();
+        // One turn of the event loop before the gap starts, so a probe that ends at once is read first.
+        await new Promise<void>((r) => setImmediate(r));
+        if (run.won) break;
+        if (now() - started + READY_POLL_MS >= deadlineMs) {
+          // Out of time: no new probe. Those still out get their own timeout, as the last one always did.
+          await Promise.all([...inflight]);
+          if (run.won) break;
+          return { ready: false, ms: now() - started, attempts: run.attempts, last: run.last, probe: 'checkip' };
+        }
+        await Promise.race([sleep(READY_POLL_MS), wonSignal]);
+        if (run.won) break;
       }
-      const ms = now() - started;
-      if (last === held.publicIp) { checkip = { ready: true, ms, attempts, last, probe: 'checkip' }; break; }
-      if (ms + READY_POLL_MS >= READY_DEADLINE_MS) return { ready: false, ms, attempts, last, probe: 'checkip' };
-      await sleep(READY_POLL_MS);
+      const won = run.won!;
+      checkip = { ready: true, ms: won.ms, attempts: won.attempts, last: held.publicIp, probe: 'checkip' };
     }
     if (!path) return checkip;
     // Checkip passed (inside AWS): give the world's own server a chance to answer too. Best-effort:
     // no reply leaves the address ready on checkip's word (pathUnconfirmed), never not-ready.
     const before = checkip?.ms ?? 0;
-    const r = await path.run(slot.address, Math.min(PATH_PROBE_MAX_MS, READY_DEADLINE_MS - before));
+    const r = await path.run(slot.address, Math.min(PATH_PROBE_MAX_MS, deadlineMs - before));
     const ip = checkip ? { checkipMs: checkip.ms, checkipAttempts: checkip.attempts } : {};
     if (r.ok) return { ready: true, ms: before + r.ms, attempts: r.attempts, last: r.last, probe: path.name, ...ip, sockets: r.sockets, replySocket: r.replySocket };
     return {
@@ -972,7 +1038,33 @@ interface LeaseState {
   allowed: Set<string>;
   /** The session's world's path probe (pathProbeFor), run on every fresh address it gets; null: checkip only. */
   pathProbe: PathProbe | null;
+  /** The standby this session was just put on (takeStandby): its address is checked once more before use (ensureAddress). */
+  standby: StandbyRecord | null;
+  /** The session was put on the slot a standby is still being made ready on: it waits for that attach. */
+  standbyWarming: boolean;
 }
+
+/**
+ * standby.json: the one warm standby address. `allocationId` null: a process
+ * is making it ready on `slot` (a claim, so two processes never warm two).
+ */
+interface StandbyRecord {
+  /** The manager (a random token per process start: container PIDs repeat) that keeps it fresh. */
+  owner: string;
+  slot: string;
+  allocationId: string | null;
+  publicIp: string | null;
+  /** When it became ready (or the warm began), manager clock. */
+  at: number;
+  /** `host:port` of the world server whose path probe answered through it; null: checkip only. */
+  path: string | null;
+}
+
+/** Where a session's address came from (egress_acquire `source`). */
+export type AddressSource = 'standby' | 'standby_warming' | 'reuse' | 'cold' | 'static';
+
+/** ensureStandby's answer. */
+export type StandbyOutcome = 'off' | 'have' | 'warmed' | 'none' | 'taken' | 'failed';
 
 export interface EgressManagerOptions {
   config: EgressConfig;
@@ -1061,6 +1153,15 @@ export class EgressManager {
   private stopped = false;
   /** Why start() failed: every egress world is then refused as full. */
   private failed: string | null = null;
+  /** BRIDGE_EGRESS_STANDBY (0: none, and nothing below ever allocates). */
+  private readonly standbyCount: number;
+  /** This process's name in standby.json. */
+  private readonly token = randomBytes(8).toString('hex');
+  /** The standby pass under way (one at a time), and whether another was asked for meanwhile. */
+  private warming: Promise<StandbyOutcome> | null = null;
+  private rewarm = false;
+  /** The newest session's path probe: a standby is confirmed against that world server too. */
+  private lastPathProbe: PathProbe | null = null;
 
   constructor(private readonly opts: EgressManagerOptions) {
     this.worlds = opts.config.worlds;
@@ -1069,6 +1170,7 @@ export class EgressManager {
     this.log = opts.log ?? (() => {});
     this.now = opts.now ?? Date.now;
     this.timers = opts.timers ?? true;
+    this.standbyCount = opts.provider.name === 'static' ? 0 : Math.min(1, Math.max(0, opts.config.standby ?? 0));
   }
 
   /** Discover the slots, prepare the state dir, reconcile once and start the timers. Throws when there is no usable slot. */
@@ -1083,12 +1185,16 @@ export class EgressManager {
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([first, new Promise<void>((r) => { timer = setTimeout(r, this.opts.startReconcileMs ?? 15_000); timer.unref?.(); })]);
     clearTimeout(timer);
+    // After the reconcile (it frees what a dead process left), in the background: logins never wait for it.
+    // (A turn later: a start that startWithRetry retried clears its failure only once this returns.)
+    void first.then(() => { setImmediate(() => { void this.ensureStandby('start'); }); });
     if (this.timers) {
       this.refreshTimer = setInterval(() => this.refresh(), SESSION_REFRESH_MS);
       this.refreshTimer.unref?.();
       this.supersedeTimer = setInterval(() => this.collectSuperseded(), SUPERSEDE_POLL_MS);
       this.supersedeTimer.unref?.();
-      this.reconcileTimer = setInterval(() => { void this.reconcile(); }, RECONCILE_INTERVAL_MS);
+      // The same pass keeps the standby: a failed warm, or one given back by a bridge that stopped, is retried here.
+      this.reconcileTimer = setInterval(() => { void this.reconcile().then(() => this.ensureStandby('periodic')); }, RECONCILE_INTERVAL_MS);
       this.reconcileTimer.unref?.();
     }
   }
@@ -1150,6 +1256,12 @@ export class EgressManager {
     await Promise.allSettled([...this.inflight]);
     for (const l of this.leases.values()) { l.released = true; unlinkQuiet(l.file); }
     this.leases.clear();
+    // This process's standby goes back with the rest (another live bridge's is left to it: releaseIfIdle 'busy').
+    const standby = this.readStandby();
+    if (standby?.owner === this.token) {
+      unlinkQuiet(this.standbyFile());
+      if (standby.allocationId) this.log('info', 'egress_standby', { action: 'released', slot: standby.slot, publicIp: standby.publicIp, why: 'shutdown', heldMs: this.now() - standby.at });
+    }
     if (this.opts.provider.name === 'static' || this.failed) return 'done';
     const slots = new Set([...this.slots.map((s) => s.address), ...this.recordedSlots()]);
     for (const slot of this.spentFirst(slots)) await this.releaseIfIdle(slot, 0);
@@ -1203,9 +1315,11 @@ export class EgressManager {
     const { state } = picked;
     // A fresh address must answer from the session's own world server too (pathProbeFor), on every attach this session makes.
     state.pathProbe = target ? (this.opts.pathProbeFor ?? pathProbeFor)(target.protocol, target) : null;
+    if (state.pathProbe) this.lastPathProbe = state.pathProbe;
     this.leases.set(state.record.sessionId, state);
     const started = this.now();
     let held: HeldAddress | null = null;
+    const info: { source?: AddressSource } = {};
     const tried = new Set<string>();
     for (;;) {
       // stop() began meanwhile: no new address for a bridge on its way out.
@@ -1215,7 +1329,7 @@ export class EgressManager {
       }
       tried.add(slot.address);
       try {
-        held = await this.track(this.ensureAddress(slot, undefined, state.pathProbe));
+        held = await this.track(this.ensureAddress(slot, undefined, state.pathProbe, { state, info }));
         break;
       } catch (err) {
         const failedSlot = slot.address;
@@ -1246,6 +1360,9 @@ export class EgressManager {
     this.log('info', 'egress_acquire', {
       egressSession: state.record.sessionId, world: world.key, slot: slot.address, publicIp: lease.publicIp,
       realIpHash, ms: this.now() - started,
+      // standby: the warm standby's address; standby_warming: one still being made ready (waited for the rest);
+      // reuse: the slot already held it; cold: attached now (associate + the readiness wait).
+      source: info.source ?? 'static',
     });
     return { ok: true, lease };
   }
@@ -1295,6 +1412,8 @@ export class EgressManager {
           .sort((a, b) => a.count - b.count)[0];
         if (held) {
           this.moveSession(state, held.sl.address, isStatic ? null : held.addr);
+          // The standby: through ensureAddress below, which checks it once more (and replaces a dead one).
+          if (state.standby) return { allocate: held.sl };
           return held.sl;
         }
         const free = isStatic ? null : this.freeSlot(state);
@@ -1307,7 +1426,7 @@ export class EgressManager {
       let attached: string | null = null;
       if ('allocate' in plan) {
         try {
-          const h = await this.track(this.ensureAddress(plan.allocate, room, state.pathProbe));
+          const h = await this.track(this.ensureAddress(plan.allocate, room, state.pathProbe, { state }));
           state.publicIp = h?.publicIp ?? null;
           attached = state.publicIp;
         } catch (err) {
@@ -1360,6 +1479,7 @@ export class EgressManager {
     this.touchActive(from);
     this.touchActive(alt.address);
     this.cancelReleaseTimer(alt.address);
+    this.takeStandby(alt.address, state);
     return alt;
   }
 
@@ -1380,11 +1500,16 @@ export class EgressManager {
     if (mine >= world.sessionsPerAddress) return { refusal: 'ip_cap', detail: `real IP holds ${mine} of ${world.sessionsPerAddress} sessions on ${world.key}` };
     // Fewest sessions on this world first (one player per address while any is free), then a
     // slot that already holds an address (no new allocation), then the configured order.
+    // Among equals the standby comes last: an address another session left (in its grace) is used first, and the standby kept.
+    // A slot a standby is being made ready on counts as holding one: the session waits for the rest of that attach.
+    const standby = this.readStandby();
+    const standbySlot = standby?.allocationId ? standby.slot : null;
+    const warmingSlot = standby && !standby.allocationId && this.standbyFresh() ? standby.slot : null;
     const ranked = this.slots
       // held: 0 an address that may still create accounts, 1 a spent one (fine for existing accounts), 2 none yet.
-      .map((slot, i) => ({ slot, i, count: onWorld.filter((s) => s.slot === slot.address).length, held: this.readAddr(slot.address) ? (this.slotSpent(slot.address, world) ? 1 : 0) : 2 }))
+      .map((slot, i) => ({ slot, i, count: onWorld.filter((s) => s.slot === slot.address).length, held: this.readAddr(slot.address) ? (this.slotSpent(slot.address, world) ? 1 : 0) : (slot.address === warmingSlot ? 0 : 2), standby: slot.address === standbySlot ? 1 : 0 }))
       .filter((c) => c.count < world.sessionsPerAddress)
-      .sort((a, b) => a.count - b.count || a.held - b.held || a.i - b.i);
+      .sort((a, b) => a.count - b.count || a.held - b.held || a.standby - b.standby || a.i - b.i);
     if (ranked.length === 0) return { refusal: 'full', detail: `all ${this.slots.length} slots carry ${world.sessionsPerAddress} sessions on ${world.key}` };
     const slot = ranked[0].slot;
     const at = this.now();
@@ -1396,7 +1521,9 @@ export class EgressManager {
     writeAtomic(file, JSON.stringify(record), at);
     this.touchActive(slot.address);
     this.cancelReleaseTimer(slot.address);
-    return { slot, state: { record, file, released: false, allowed: new Set(), publicIp: null, loginAddr: new Map(), lastNewLogin: null, pathProbe: null } };
+    const state: LeaseState = { record, file, released: false, allowed: new Set(), publicIp: null, loginAddr: new Map(), lastNewLogin: null, pathProbe: null, standby: null, standbyWarming: false };
+    this.takeStandby(slot.address, state);
+    return { slot, state };
   }
 
   /**
@@ -1476,7 +1603,7 @@ export class EgressManager {
     const held = this.readAddr(record.slot);
     const state: LeaseState = {
       record, file, released: false, allowed: new Set(), publicIp: held?.publicIp ?? null,
-      loginAddr: new Map(), lastNewLogin: null, pathProbe: null,
+      loginAddr: new Map(), lastNewLogin: null, pathProbe: null, standby: null, standbyWarming: false,
     };
     this.leases.set(sessionId, state);
     this.touchActive(record.slot);
@@ -1534,6 +1661,15 @@ export class EgressManager {
       try {
         return await this.withLock(this.slotLockName(slot), SLOT_LOCK, async () => {
           if (this.liveSessions().some((s) => s.slot === slot)) return 'busy' as const;
+          // A live process's standby is kept past the grace (its own stop() drops the file first). Never an
+          // address retired for losing replies: one promoted to standby since its session left goes all the same.
+          const standby = this.standbyOn(slot);
+          if (standby && why === 'no_reply') {
+            unlinkQuiet(this.standbyFile());
+            this.log('info', 'egress_standby', { action: 'dropped', slot, publicIp: standby.publicIp, why: 'no_reply' });
+          } else if (standby) {
+            return 'busy' as const;
+          }
           const idle = this.now() - (mtimeOf(this.activeFile(slot)) ?? 0);
           if (idle < graceMs) { this.scheduleRelease(slot, graceMs - idle); return 'busy' as const; }
           const held = this.readAddr(slot);
@@ -1576,22 +1712,44 @@ export class EgressManager {
    * The slot's public address: the one already held (by either process: it
    * has carried traffic, so no probe), else a new one, used only once it
    * passes traffic (awaitReady: checkip, then `path` when given, best-effort). A new
-   * address that never does is given back and one more tried; when that one
-   * fails too, this throws 'NotReady' as a failed attach does.
+   * address that never does is given back and one more tried (`attempts`: how
+   * many in all, default 2); when the last fails too, this throws 'NotReady'
+   * as a failed attach does. `state`: the session it is for. When that
+   * session was just put on the standby, the held address is checked once
+   * more first (standbyStillGood); one that fails is given back and a new one
+   * attached as for any other slot. `info.source` says which it was.
    */
-  private async ensureAddress(slot: EgressSlot, accept?: (publicIp: string) => boolean, path: PathProbe | null = null): Promise<HeldAddress | null> {
-    if (this.opts.provider.name === 'static') return null;
+  private async ensureAddress(
+    slot: EgressSlot, accept?: (publicIp: string) => boolean, path: PathProbe | null = null,
+    opts: { state?: LeaseState; attempts?: number; info?: { source?: AddressSource; path?: string | null } } = {},
+  ): Promise<HeldAddress | null> {
+    const { state, info } = opts;
+    if (this.opts.provider.name === 'static') { if (info) info.source = 'static'; return null; }
     return this.withLock(this.slotLockName(slot.address), SLOT_LOCK, async () => {
       const have = this.readAddr(slot.address);
-      // Held and carrying traffic already: no wait.
-      if (have?.associationId && !have.releasing) return have;
-      if (have) {
+      const standby = state?.standby && state.standby.slot === slot.address ? state.standby : null;
+      if (state) state.standby = null;
+      const dead: string[] = [];
+      if (have?.associationId && !have.releasing) {
+        if (!standby || standby.allocationId !== have.allocationId) {
+          // Held and carrying traffic already (or made ready by the standby warm this waited for): no wait.
+          if (info) info.source = state?.standbyWarming ? 'standby_warming' : 'reuse';
+          return have;
+        }
+        if (await this.standbyStillGood(slot, have, standby, path)) {
+          if (info) info.source = 'standby';
+          return have;
+        }
+        dead.push(have.publicIp);
+        await this.detachHeld(slot.address, have, 'standby_dead', null);
+      } else if (have) {
         // An exit mid-attach or mid-release left this one: give it back, by its listed association.
         const listed = (await this.opts.provider.listTagged()).find((t) => t.allocationId === have.allocationId) ?? null;
         if (listed) await this.detachHeld(slot.address, have, 'unfinished', listed);
         else unlinkQuiet(this.addrFile(slot.address));
       }
-      const dead: string[] = [];
+      if (info) info.source = 'cold';
+      const tries = opts.attempts ?? 2;
       for (let attempt = 1; ; attempt++) {
         // AWS hands a just-released address back first: never the dead one again.
         const held = await this.attachFresh(slot, (ip) => !dead.includes(ip) && (accept?.(ip) ?? true));
@@ -1610,12 +1768,13 @@ export class EgressManager {
             this.log('warn', 'egress_path_unconfirmed', { slot: slot.address, publicIp: held.publicIp, target: `${path.target.host}:${path.target.port}`, probe: path.name, ms: u.ms, attempts: u.attempts, sockets: u.sockets, last: u.last });
           }
           this.log('info', 'egress_ready', { slot: slot.address, publicIp: held.publicIp, ...fields });
+          if (info) info.path = path && ready.probe === path.name ? `${path.target.host}:${path.target.port}` : null;
           return held;
         }
         this.log('warn', 'egress_not_ready', { slot: slot.address, publicIp: held.publicIp, allocationId: held.allocationId, ...fields, last: ready.last, attempt });
         dead.push(held.publicIp);
         await this.detachHeld(slot.address, held, 'not_ready', null);
-        if (attempt >= 2) throw Object.assign(new Error(`${slot.address}: no new address passed traffic`), { name: 'NotReady' });
+        if (attempt >= tries) throw Object.assign(new Error(`${slot.address}: no new address passed traffic`), { name: 'NotReady' });
       }
     });
   }
@@ -1645,6 +1804,197 @@ export class EgressManager {
     this.writeAddr(slot.address, held);
     this.log('info', 'egress_associate', { slot: slot.address, eni: slot.eni, publicIp: held.publicIp, allocationId: held.allocationId, ms: this.now() - started });
     return held;
+  }
+
+  // ── Warm standby ──
+
+  private standbyFile(): string { return path.join(this.dir, 'standby.json'); }
+
+  private readStandby(): StandbyRecord | null {
+    try {
+      const r = JSON.parse(fs.readFileSync(this.standbyFile(), 'utf8')) as StandbyRecord;
+      return typeof r?.slot === 'string' && typeof r.owner === 'string' ? r : null;
+    } catch { return null; }
+  }
+
+  private writeStandby(r: StandbyRecord): void {
+    writeAtomic(this.standbyFile(), JSON.stringify(r), this.now());
+  }
+
+  /** standby.json was touched by a live owner (SESSION_STALE_MS, as a session file). */
+  private standbyFresh(): boolean {
+    const m = mtimeOf(this.standbyFile());
+    return m !== null && this.now() - m <= SESSION_STALE_MS;
+  }
+
+  /**
+   * The ready standby a live process keeps on `slot`, or null: the record
+   * names this slot and the very address the slot's record holds, associated
+   * and not on its way out. Anything else (a stale file, an address released
+   * or replaced since) protects nothing.
+   */
+  private standbyOn(slot: string): StandbyRecord | null {
+    const r = this.readStandby();
+    if (!r || r.slot !== slot || !r.allocationId || !this.standbyFresh()) return null;
+    const addr = this.readAddr(slot);
+    return addr && addr.allocationId === r.allocationId && addr.associationId && !addr.releasing ? r : null;
+  }
+
+  /**
+   * Under alloc.lock, as a session is put on `slot`: if the standby is there
+   * it stops being one (the file goes; the address is the session's now and
+   * ends like any other), the session remembers it for its one more check
+   * (ensureAddress), and a replacement is started in the background. A slot
+   * still being warmed keeps its claim: the session waits for that attach
+   * under the slot's lock, and the warm sees the session and lets go.
+   */
+  private takeStandby(slot: string, state: LeaseState): void {
+    const r = this.readStandby();
+    if (!r || r.slot !== slot) return;
+    if (!r.allocationId) { state.standbyWarming = this.standbyFresh(); return; }
+    const live = this.standbyOn(slot);
+    unlinkQuiet(this.standbyFile());
+    if (live) state.standby = live;
+    else this.log('info', 'egress_standby', { action: 'dropped', slot, publicIp: r.publicIp, why: 'stale' });
+    // Off this lock: the pass takes alloc.lock itself.
+    if (this.standbyCount > 0) setImmediate(() => { void this.ensureStandby('replace'); });
+  }
+
+  /**
+   * Under the slot's lock, as a session takes the standby: it may have sat
+   * for hours, so checkip must still name it, and the session's own world
+   * server answer through it unless the standby was confirmed against that
+   * server already (STANDBY_RECHECK_MS in all; a path probe with no reply is
+   * best-effort, as for a new address). False: it no longer passes traffic.
+   */
+  private async standbyStillGood(slot: EgressSlot, have: HeldAddress, standby: StandbyRecord, path: PathProbe | null): Promise<boolean> {
+    const needPath = path && standby.path !== `${path.target.host}:${path.target.port}` ? path : null;
+    let r: ReadyResult | null | undefined;
+    try {
+      r = await this.opts.provider.awaitReady?.(slot, have, needPath, STANDBY_RECHECK_MS);
+    } catch (err) {
+      r = { ready: false, ms: 0, attempts: 0, last: awsErrorCode(err), probe: 'checkip' };
+    }
+    const fields = {
+      slot: slot.address, publicIp: have.publicIp, heldMs: this.now() - standby.at,
+      ...(r ? { recheckMs: r.ms, probe: r.probe, attempts: r.attempts, ...(r.pathUnconfirmed ? { pathUnconfirmed: true } : {}) } : {}),
+    };
+    if (r && !r.ready) {
+      this.log('warn', 'egress_standby', { action: 'dead', ...fields, last: r.last, note: 'given back; the session gets a new address' });
+      return false;
+    }
+    this.log('info', 'egress_standby', { action: 'handed_out', ...fields });
+    return true;
+  }
+
+  /**
+   * Make sure the one standby exists (BRIDGE_EGRESS_STANDBY 1): keep the
+   * live one, take over one whose owner died (or, at start, the older
+   * bridge's: the newest process serves new sessions), else promote an idle
+   * address a session just left (it has carried traffic; nothing to
+   * allocate), else attach a new one on a free slot and wait until it is
+   * ready, exactly as for a session. Runs in the background (start, after a
+   * hand-out, every reconcile pass), one pass at a time; a failure is logged
+   * and retried at the next pass, and sessions meanwhile attach their own
+   * address as before. Never throws.
+   */
+  ensureStandby(reason: 'start' | 'replace' | 'periodic' | 'manual' = 'manual'): Promise<StandbyOutcome> {
+    if (this.standbyCount < 1 || this.opts.provider.name === 'static' || this.stopped || this.failed) return Promise.resolve('off');
+    if (this.warming) {
+      // A hand-out during a pass that had already seen the old standby: go round once more after it.
+      if (reason === 'replace') this.rewarm = true;
+      return this.warming;
+    }
+    const pass: Promise<StandbyOutcome> = this.track(this.standbyPass(reason).catch((err): StandbyOutcome => {
+      this.log('warn', 'egress_standby', { action: 'failed', reason: `state:${awsErrorCode(err)}`, trigger: reason });
+      return 'failed';
+    })).then((outcome) => {
+      this.warming = null;
+      if ((this.rewarm || outcome === 'taken') && !this.stopped) { this.rewarm = false; return this.ensureStandby('replace'); }
+      return outcome;
+    });
+    this.warming = pass;
+    return pass;
+  }
+
+  private async standbyPass(trigger: string): Promise<StandbyOutcome> {
+    const started = this.now();
+    type Plan = 'have' | 'none' | { warm: EgressSlot };
+    const plan = await this.withLock('alloc.lock', ALLOC_LOCK, async (): Promise<Plan> => {
+      if (this.stopped) return 'have';
+      const live = this.liveSessions();
+      const sessionless = (slot: string) => !live.some((s) => s.slot === slot);
+      const working = (slot: string) => { const h = this.readAddr(slot); return h?.associationId && !h.releasing ? h : null; };
+      const r = this.readStandby();
+      if (r) {
+        const fresh = this.standbyFresh();
+        // Another process is making one ready.
+        if (!r.allocationId && fresh && r.owner !== this.token) return 'have';
+        const valid = !!r.allocationId && working(r.slot)?.allocationId === r.allocationId && sessionless(r.slot) && this.slots.some((s) => s.address === r.slot);
+        if (valid) {
+          if (fresh && (r.owner === this.token || trigger !== 'start')) return 'have';
+          // Its owner died, or this is the newest bridge (the one new sessions reach): keep it fresh from here.
+          this.writeStandby({ ...r, owner: this.token });
+          this.touchActive(r.slot);
+          this.cancelReleaseTimer(r.slot);
+          this.log('info', 'egress_standby', { action: 'adopted', slot: r.slot, publicIp: r.publicIp, from: fresh ? 'live_owner' : 'dead_owner', trigger });
+          return 'have';
+        }
+        // A dead warmer's claim, or a record whose address is gone or in use.
+        unlinkQuiet(this.standbyFile());
+        if (r.allocationId) this.log('info', 'egress_standby', { action: 'dropped', slot: r.slot, publicIp: r.publicIp, why: 'invalid', trigger });
+      }
+      // An address a session left moments ago (in its idle grace) is ready already.
+      const idle = this.slots.find((sl) => sessionless(sl.address) && working(sl.address) && !this.slotSpent(sl.address));
+      if (idle) {
+        const h = working(idle.address)!;
+        this.writeStandby({ owner: this.token, slot: idle.address, allocationId: h.allocationId, publicIp: h.publicIp, at: this.now(), path: null });
+        this.touchActive(idle.address);
+        this.cancelReleaseTimer(idle.address);
+        this.log('info', 'egress_standby', { action: 'warmed', via: 'promoted', slot: idle.address, publicIp: h.publicIp, ms: 0, trigger });
+        return 'have';
+      }
+      const free = this.slots.find((sl) => sessionless(sl.address) && !this.readAddr(sl.address));
+      if (!free) return 'none';
+      // The claim: other processes wait for this warm; the slot counts as active from now.
+      this.writeStandby({ owner: this.token, slot: free.address, allocationId: null, publicIp: null, at: this.now(), path: null });
+      this.touchActive(free.address);
+      return { warm: free };
+    });
+    if (plan === 'have') return 'have';
+    if (plan === 'none') {
+      this.log('debug', 'egress_standby', { action: 'skipped', why: 'no_free_slot', trigger });
+      return 'none';
+    }
+    const slot = plan.warm;
+    const mine = (r: StandbyRecord | null) => !!r && r.owner === this.token && r.slot === slot.address && !r.allocationId;
+    const info: { source?: AddressSource; path?: string | null } = {};
+    let held: HeldAddress | null;
+    try {
+      // One attempt: a session that lands on this slot meanwhile waits on its lock, and must not wait out two dead addresses.
+      held = await this.ensureAddress(slot, undefined, this.lastPathProbe, { attempts: 1, info });
+    } catch (err) {
+      await this.withLock('alloc.lock', ALLOC_LOCK, async () => { if (mine(this.readStandby())) unlinkQuiet(this.standbyFile()); }).catch(() => {});
+      this.log('warn', 'egress_standby', { action: 'failed', slot: slot.address, reason: `aws:${awsErrorCode(err)}`, ms: this.now() - started, trigger, note: 'sessions attach their own address meanwhile; retried at the next reconcile pass' });
+      return 'failed';
+    }
+    return this.withLock('alloc.lock', ALLOC_LOCK, async (): Promise<StandbyOutcome> => {
+      const r = this.readStandby();
+      const busy = this.liveSessions().some((s) => s.slot === slot.address);
+      if (!held || !mine(r) || busy || this.stopped) {
+        // A session took the slot while it warmed (the address is that session's), or the bridge is
+        // stopping, or the claim was lost: no standby record, and the address ends like any other.
+        if (mine(r)) unlinkQuiet(this.standbyFile());
+        this.touchActive(slot.address);
+        if (!busy) this.scheduleRelease(slot.address, this.graceMs);
+        this.log('info', 'egress_standby', { action: 'not_kept', slot: slot.address, publicIp: held?.publicIp ?? null, why: busy ? 'session_took_it' : this.stopped ? 'stopping' : 'claim_lost', trigger });
+        return busy ? 'taken' : 'failed';
+      }
+      this.writeStandby({ owner: this.token, slot: slot.address, allocationId: held.allocationId, publicIp: held.publicIp, at: this.now(), path: info.path ?? null });
+      this.touchActive(slot.address);
+      this.log('info', 'egress_standby', { action: 'warmed', via: info.source === 'cold' ? 'attached' : 'held', slot: slot.address, publicIp: held.publicIp, ms: this.now() - started, trigger });
+      return 'warmed';
+    });
   }
 
   // ── Reconcile ──
@@ -1733,7 +2083,7 @@ export class EgressManager {
       await this.detachListed(slot, t, 'orphan');
       out.released++;
     }
-    if (held && listedHeld && !live && idle) {
+    if (held && listedHeld && !live && idle && !this.standbyOn(slot)) {
       await this.detachHeld(slot, held, 'idle', listedHeld);
       out.released++;
     }
@@ -1802,6 +2152,8 @@ export class EgressManager {
         const alt = this.slotWithCreationRoom(world, state);
         if (alt) {
           this.moveSession(state, alt.address, this.readAddr(alt.address)?.publicIp ?? null);
+          // The standby: as a newly allocated address below, so ensureAddress checks it once more (and replaces a dead one).
+          if (state.standby) { this.writeMarker(ipMarker); return { allocate: alt }; }
           verdict = 'moved';
         } else {
           const free = this.opts.provider.name === 'static' ? null : this.freeSlot(state);
@@ -1820,7 +2172,7 @@ export class EgressManager {
     let verdict: LoginVerdict;
     if (typeof plan === 'object') {
       try {
-        const held = await this.track(this.ensureAddress(plan.allocate, (ip) => this.addrCount(world, ip) < world.accountsPerAddress!, state.pathProbe));
+        const held = await this.track(this.ensureAddress(plan.allocate, (ip) => this.addrCount(world, ip) < world.accountsPerAddress!, state.pathProbe, { state }));
         if (state.released) return 'new_account_cap';
         state.publicIp = held?.publicIp ?? null;
         await this.withLock('alloc.lock', ALLOC_LOCK, async () => { this.addLoginAddr(state, world, ah); state.lastNewLogin = ah; });
@@ -1971,6 +2323,8 @@ export class EgressManager {
     this.touchActive(from);
     this.touchActive(slot);
     this.cancelReleaseTimer(slot);
+    state.standby = null;
+    this.takeStandby(slot, state);
     if (!this.liveSessions().some((s) => s.slot === from)) this.scheduleRelease(from, this.graceMs);
   }
 
@@ -2004,6 +2358,13 @@ export class EgressManager {
   refresh(): void {
     const at = this.now();
     for (const l of this.leases.values()) setMtime(l.file, at);
+    // The standby this process owns stays live, and its slot counts as active (a bridge build from
+    // before the standby knows only the idle grace, and would give it back during a deploy's drain).
+    const standby = this.readStandby();
+    if (standby?.owner === this.token) {
+      setMtime(this.standbyFile(), at);
+      if (standby.allocationId) this.touchActive(standby.slot);
+    }
   }
 
   /** Every live session record across processes; stale ones (a dead process's) are removed. */

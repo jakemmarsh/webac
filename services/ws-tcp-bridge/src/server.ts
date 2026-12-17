@@ -44,6 +44,8 @@ import {
   readConnectRequestClientId,
   buildDisconnectPacket,
   isOriginAllowed,
+  originCheckExempt,
+  logOriginText,
   foreignOriginField,
   isFromAce,
   initialAceAddresses,
@@ -51,7 +53,7 @@ import {
   automationAllowed,
   WsLiveness, WS_PING_INTERVAL_MS, toBrowserCloseFields,
 } from './bridgeUtil.js';
-import { type Logger, makeLogger, rateLimitedLog } from './log.js';
+import { type Logger, keyedRateLimitedLog, makeLogger, rateLimitedLog } from './log.js';
 import { AbuseMeter, KeyedCounter, SlidingWindowCounter, TokenBucket, clientIp, isLoopbackAddress } from './limits.js';
 import { BridgeMetrics, type BridgeSnapshot, makeHttpHandler } from './metrics.js';
 import type { ServerRegistry } from './serverList.js';
@@ -238,6 +240,8 @@ export const CLOSE_NEW_ACCOUNT_UNAVAILABLE_REASON = 'new_account_unavailable';
  * An egress world's per-real-IP session cap has the bridge's ip_cap code and
  * its own reason (the admission's `closeReason`: serverIpCapCloseReason).
  */
+/** connect_rejected reason="origin": at most one line per origin + route in this long (the next one counts the rest). */
+export const ORIGIN_REJECT_LOG_MS = 60_000;
 const READABLE_REFUSALS: Readonly<Record<string, readonly [number, string]>> = {
   ip_cap: [CLOSE_IP_CAP, CLOSE_IP_CAP_REASON],
   egress_ip_cap: [CLOSE_IP_CAP, CLOSE_SERVER_IP_CAP_REASON],
@@ -489,8 +493,25 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
   if (oauth) log(oauth.persistent ? 'info' : 'warn', 'mcp_oauth_on', { tokens: oauth.persistent ? 'sealed' : 'this-process', allowlist: config.mcpAccounts.length });
   const relayOn = mcpTokens.size > 0 || !!oauth;
   const mcpAuth = (t: string) => { const dev = mcpTokens.get(t); if (dev) return { keys: [dev], scope: 'any' as const }; return oauth?.resolve(t) ?? null; };
+  // ─── The origin rule (SEC.bridge-origin-all-routes): one check for every upgrade and every page-called HTTP route ───
+  const originAllowed = (req: http.IncomingMessage): boolean => isOriginAllowed(req.headers.origin || undefined, config.allowedOrigins);
+  // Every visitor of a re-hosted copy repeats the same refusals: one line a minute per origin + route, the next one carrying `suppressed`.
+  const warnOriginRejected = keyedRateLimitedLog(log, ORIGIN_REJECT_LOG_MS, now);
+  function logOriginRejected(ip: string, req: http.IncomingMessage): void {
+    const origin = logOriginText(req.headers.origin);
+    const url = (req.url ?? '/').slice(0, 300);
+    warnOriginRejected(`${origin} ${req.headers.upgrade ? 'ws' : 'http'} ${url.split('?')[0]}`, 'warn', 'connect_rejected', { ip, reason: 'origin', status: 403, origin, url });
+  }
   const httpServer = http.createServer((req, res) => {
     const path = new URL(req.url ?? '/', 'http://bridge.local').pathname;
+    if (!originCheckExempt(path, !config.mcpConnectPage) && !originAllowed(req)) {
+      metrics.reject('origin');
+      logOriginRejected(clientIp(req.socket.remoteAddress, req.headers, config.trustProxyHops, config.clientIpHeader), req);
+      // No CORS header, so the page's fetch fails as a CORS error; a preflight (OPTIONS) is refused the same way.
+      res.writeHead(403, { 'content-type': 'text/plain', 'cache-control': 'no-store' });
+      res.end('Origin not allowed\n');
+      return;
+    }
     if (path === '/routines') return handleRoutines(req, res, routineTokens, routineStore);
     if (oauth && (path.startsWith('/.well-known/oauth') || path.startsWith('/oauth/'))) { void handleOAuth(req, res, oauth, config.mcpConnectPage).then((handled) => { if (!handled) baseHandler(req, res); }).catch((e) => { log('warn', 'oauth_error', { error: String((e as Error)?.message ?? e) }); if (!res.headersSent) { res.writeHead(500); res.end(); } }); return; }
     if (path === '/mcp' && relayOn) { void handleMcp(req, res, mcpAuth, relay, oauth ? `${oauth.resource.replace(/\/mcp$/, '')}/.well-known/oauth-protected-resource` : null).catch((e) => { log('warn', 'mcp_error', { error: String((e as Error)?.message ?? e) }); if (!res.headersSent) { res.writeHead(500); res.end(); } }); return; }
@@ -501,8 +522,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
   // ─── Admission ─────────────────────────────────────
 
   async function admit(req: http.IncomingMessage, ip: string): Promise<Admission> {
-    const origin = req.headers.origin;
-    if (!isOriginAllowed(origin || undefined, config.allowedOrigins)) {
+    if (!originAllowed(req)) {
       return { ok: false, status: 403, reason: 'origin', message: 'Origin not allowed' };
     }
     if (shuttingDown) return { ok: false, status: 503, reason: 'shutting_down', message: 'Bridge shutting down' };
@@ -696,7 +716,8 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
     void admit(req, ip).then((a) => {
       if (!a.ok) {
         metrics.reject(a.reason);
-        log('warn', 'connect_rejected', { ip, reason: a.reason, status: a.status, origin: req.headers.origin, url: req.url, ...(a.holders ? { holders: a.holders } : {}) });
+        if (a.reason === 'origin') logOriginRejected(ip, req);
+        else log('warn', 'connect_rejected', { ip, reason: a.reason, status: a.status, origin: req.headers.origin, url: req.url, ...(a.holders ? { holders: a.holders } : {}) });
         const readable = READABLE_REFUSALS[a.reason];
         if (readable && !socket.destroyed) {
           // Accepted only to say why: closed at once, never counted as a session.

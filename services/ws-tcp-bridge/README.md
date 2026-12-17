@@ -83,7 +83,7 @@ frozen page shows as a large `browserQuietMs` on a socket that never timed out.
 | `BRIDGE_HOST` | 127.0.0.1 | Listen address (`0.0.0.0` in the Docker image) |
 | `BRIDGE_MODE` | pinned | `multi` enables `?server=<id>` (ignored when a target is pinned) |
 | `BRIDGE_TARGET` | — | Pinned target `host:port` (world port = port+1); same as the positional args |
-| `BRIDGE_ALLOWED_ORIGINS` | — | Extra browser Origins allowed (comma list, or `*`). Loopback origins and clients without an Origin always pass. **Set this to the client's origin in production** |
+| `BRIDGE_ALLOWED_ORIGINS` | — | Extra browser Origins allowed (comma list, or `*`). Loopback origins and clients without an Origin always pass. **Set this to the client's origin in production**. The one rule covers every entry a page uses (since 2026-12-17): every WebSocket upgrade (game and probe-only), the telemetry posts, `/servers`, `/healthz`, `/routines`, `/metrics`, the connect screen's `/oauth/authorize/status` + `/decision`, and unknown paths. A request with an Origin the rule refuses gets 403 with no CORS header and a `connect_rejected` `reason="origin"` line (one a minute per origin + route, the next carrying `suppressed`). Left open to any origin, each behind its own token or code: `/mcp`, `/.well-known/oauth-*`, `/oauth/register`, `/oauth/token`, `/oauth/revoke`, `/oauth/authorize` (MCP clients call them, some from their own web origin); a bridge without `BRIDGE_CONNECT_PAGE` also leaves the two pairing calls open for its own pairing page |
 | `BRIDGE_TRUST_PROXY` | off | Trusted proxy hops in front of the bridge (`1`/`true` = one). Only then is `X-Forwarded-For` used for the client IP (the Nth entry from the right). Set to `1` behind one proxy (playwebac.com: nginx) |
 | `BRIDGE_CLIENT_IP_HEADER` | unset | With `BRIDGE_TRUST_PROXY`, a single-value header the edge overwrites with the client address, preferred over `X-Forwarded-For`. playwebac.com: `x-real-ip`, which its nginx overwrites with the TCP peer (deploy/aws/host/nginx-webac.conf). Prefer such a header wherever the edge appends itself to `X-Forwarded-For`, as Railway's did, since hop counting would then pick the edge |
 | `BRIDGE_MAX_CONNECTIONS` | 500 | Global concurrent sessions |
@@ -114,6 +114,7 @@ frozen page shows as a large `browserQuietMs` on a socket that never timed out.
 | `BRIDGE_EGRESS_SLOTS` | aws: discovered | Comma list of local IPv4s to bind sessions to. `aws` default: every secondary private IPv4 on every ENI of the instance (IMDSv2), never an ENI's primary address. Required for `static` |
 | `BRIDGE_EGRESS_DIR` | `/var/lib/webac/egress` | State shared by every bridge process on the host (both sides of a blue/green drain): lock files, the hash salt, the account sets. Must be writable by the bridge's user (uid 1000 in the image) |
 | `BRIDGE_EGRESS_GRACE_SECONDS` | 120 | How long a slot keeps its address after its last session ends (a new session inside it reuses the address) |
+| `BRIDGE_EGRESS_STANDBY` | 1 (aws) | Warm standby addresses (below): `1` keeps one address attached and proven ready with no session on it, so the next session that needs a new address takes it at once (about $3.60 a month at $0.005 per address-hour). `0` = none: every new address is attached when its session opens (about 5 s). Only 0 or 1; anything else stops the bridge from starting. Always 0 on the `static` provider |
 | `BRIDGE_CAPTURE` | — | Append inbound datagrams to a replay-corpus file. **Refused when `NODE_ENV=production`** |
 | `BRIDGE_DEBUG` | off | Per-packet debug logs |
 | `BRIDGE_LATENCY_MS` / `BRIDGE_JITTER_MS` / `BRIDGE_LOSS_PCT` / `BRIDGE_IMPAIR_SEED` | off | Simulated network impairment (test harness) |
@@ -296,8 +297,16 @@ A freshly associated Elastic IP passes no traffic for a few seconds after
 host), and every datagram sent in that window is silently
 lost: an AC1999 client that logs in at 0 s and 2 s got nothing back and gave
 up. So after a fresh association the bridge polls
-`https://checkip.amazonaws.com/` bound to the slot's private IP (every
-250 ms, 1 s per request, 10 s in all) until the answer names it. Checkip
+`https://checkip.amazonaws.com/` bound to the slot's private IP (a request
+starts every 250 ms, each given 1 s, 10 s in all) until an answer names it.
+The requests overlap (2026-12-17): one sent while the address is dead is
+lost and only ends at its 1 s timeout, and waiting for it before the next
+try made ready times step by 1.25 s (prod: 2.5 / 3.8 / 5.0 s). Now the
+first request started after the address opens answers, so readiness is seen
+within 250 ms of it: about 0.5 s sooner on average, up to 1 s. At most 5
+are in flight (`READY_MAX_CONCURRENT`), 4 start a second, and one address
+gets at most 40 in all (typically 8-14; it was at most 8), only when it is
+new, so checkip never sees more than a short burst per new address. Checkip
 is inside AWS, so that proves only the address's path inside AWS: it can
 pass about 1 s before the path to outside hosts opens in both directions.
 So a world with a path probe (`pathProbeFor(protocol, target)`, egress.ts)
@@ -379,6 +388,79 @@ which shows whether a rotation is what got answered. (A 500 ms same-port
 schedule, tried 2026-10-17, made it worse: 9 of 16 sessions slow, against
 3 of 18 before, since only a port change rescues a lost grant.)
 
+### Warm standby (`BRIDGE_EGRESS_STANDBY`, default 1)
+
+A session that needs a new address waits about 5 s before its socket opens
+(prod, 72 h to 2026-12-17: 72 of 226 acquires; ~2.6 s for AssociateAddress,
+then the dead window and the readiness check). So the bridge keeps ONE
+address attached to a slot with no session and already proven ready. The
+next session that would have attached a new address is put on that slot and
+takes the address at once, and a replacement is made ready in the background
+on another free slot. Cost: one more address held around the clock, about
+$3.60 a month. `BRIDGE_EGRESS_STANDBY=0` turns it off and restores the
+attach-on-demand behaviour exactly.
+
+It is an ordinary slot address with one more file naming it,
+`standby.json` in `BRIDGE_EGRESS_DIR` (`{owner, slot, allocationId,
+publicIp, at, path}`), so everything else (tags, the per-slot record, the
+slot lock, the reconciler, the idle release) treats it as before:
+
+- **One, across processes.** The file is single and only written under
+  `alloc.lock`. A pass (`ensureStandby`: at start, after each hand-out, and
+  after every 5-minute reconcile) keeps a live standby, else takes over one
+  whose owner died, else promotes an idle address a session just left (it
+  has carried traffic; nothing is allocated), else writes a claim and
+  attaches a new address on a free slot. With no free slot there is no
+  standby (`action: skipped`, debug) and sessions share as before. The
+  standby never takes a slot from a session: slot choice counts sessions
+  only, and the standby's slot is the first choice for a session that would
+  otherwise attach (among equals, an address in its idle grace is used first
+  and the standby kept).
+- **Never handed out unready.** It becomes the standby only after the same
+  readiness check as a session's address (checkip, then the newest session's
+  world path probe). When a session takes it, it is checked once more under
+  the slot's lock: checkip, and the session's own world server unless the
+  standby was confirmed against that server, for `STANDBY_RECHECK_MS`
+  (1.5 s) at most; a healthy address answers the first request. One that
+  fails is released (`egress_release` why `standby_dead`) and the session
+  gets a new address the usual way. A session that lands on the slot while
+  the standby is still attaching waits on the slot's lock for the rest of
+  that attach (`source: standby_warming`). The new-account move and the
+  no-reply move may take the standby too, through the same check.
+- **Kept alive by its owner, released with it.** The owner (a random token
+  per process start) touches the file every 30 s; while it is fresh, the
+  idle release, the reconciler and another bridge's shutdown leave that
+  address alone. On shutdown the owner removes its file and the address
+  goes back at once with the other idle ones (`action: released`). An owner
+  that died stops touching it: after 120 s the file protects nothing, and
+  the idle release or the next reconcile pass (this or any later process)
+  gives the address back, or a restarted bridge takes it over if it comes
+  up first. A record whose address was released or replaced behind its back
+  protects nothing either and is dropped at the next pass.
+- **Two bridges during a deploy drain.** The new bridge takes the record
+  over at its start (`action: adopted from: live_owner`), since it is the
+  one new sessions reach; the old bridge then no longer owns it, leaves it
+  at its shutdown, and never warms a second while the record is live. If a
+  draining bridge still owns one when it stops, it releases it and the new
+  bridge's next pass warms one.
+- **Failure costs nothing.** A warm that fails (`AddressLimitExceeded`, an
+  address that never passes traffic: one try, not two) is logged
+  (`action: failed`, warn), leaves no record and no address, and is retried
+  at the next reconcile pass. Sessions meanwhile attach their own address
+  as before.
+- An address the no-reply move retired is released even if a pass had
+  promoted it (`action: dropped why: no_reply`).
+
+`egress_acquire` carries `source`: `standby` (took the standby), `reuse`
+(the slot already held an address), `standby_warming` (waited for the rest
+of a standby's attach), `cold` (attached now), with `ms` = the wait.
+`egress_standby` logs every change: `action` = `warmed` (`via: attached` /
+`promoted` / `held`, `ms`, `trigger: start` / `replace` / `periodic`),
+`handed_out` (`heldMs`, `recheckMs`, `probe`, `attempts`), `adopted`,
+`released`, `dropped`, `not_kept` (a session took the slot while it
+warmed, or the bridge is stopping), `failed`, `dead` (warn), `skipped`
+(debug). The prod monitor's filter shows `failed` and `dead`.
+
 If egress can't start (no IMDS, no secondary IPs, a `BRIDGE_EGRESS_SLOTS`
 address that isn't one), the bridge logs `egress_start_failed` at error
 level and keeps running: its egress worlds are refused as `world_full`, every
@@ -389,7 +471,8 @@ Logs: `egress_start` (or `egress_start_failed`), `egress_acquire` /
 `egress_associate` (slot, public IP, timings), `egress_ready` /
 `egress_not_ready` (the readiness check), `egress_path_unconfirmed`, `egress_session_end`,
 `egress_early_resend` / `egress_first_reply`, `egress_no_reply_move` / `egress_no_reply_stay`,
-`egress_release` (`why`: idle, shutdown, orphan, unfinished, failed_attach, not_ready, no_reply),
+`egress_release` (`why`: idle, shutdown, orphan, unfinished, failed_attach, not_ready, no_reply, standby_dead),
+`egress_standby` (the warm standby, above),
 `egress_fallback`, `egress_moved` (a new-account login left a spent address), `egress_stop_deadline`, `egress_refused`
 (reason, e.g. `aws:AddressLimitExceeded`), `egress_reconcile`,
 `egress_account_known` (`created` true when it counted), `egress_session_error`

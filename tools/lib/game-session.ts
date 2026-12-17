@@ -64,6 +64,8 @@ export interface SessionOptions {
   /** CDP endpoint to attach to (also `--attach [endpoint]` / AC_ATTACH). */
   attach?: string;
   viewport?: { width: number; height: number };
+  /** devicePixelRatio of the page (a browser zoom: 0.75 = zoomed out to 75%). Not with `attach`. */
+  deviceScaleFactor?: number;
   /** Default action timeout — SwiftShader ReadPixels stalls exceed Playwright's 30 s. */
   timeoutMs?: number;
   /** Forward matching page console lines to stdout. */
@@ -144,7 +146,7 @@ export async function openSession(opts: SessionOptions = {}): Promise<{ browser:
     if (opts.viewport) await page.setViewportSize(opts.viewport);
   } else {
     browser = await launchBrowser(opts);
-    page = await browser.newPage({ viewport: opts.viewport ?? DEFAULT_VIEWPORT, ...(opts.bypassCSP ? { bypassCSP: true } : {}) });
+    page = await browser.newPage({ viewport: opts.viewport ?? DEFAULT_VIEWPORT, ...(opts.deviceScaleFactor ? { deviceScaleFactor: opts.deviceScaleFactor } : {}), ...(opts.bypassCSP ? { bypassCSP: true } : {}) });
   }
   if (opts.initScript) await page.addInitScript(opts.initScript);
   page.setDefaultTimeout(opts.timeoutMs ?? 120_000);

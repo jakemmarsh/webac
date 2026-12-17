@@ -217,10 +217,18 @@ export interface EgressConfig {
   slots: string[] | null;
   /** BRIDGE_EGRESS_GRACE_SECONDS × 1000: how long an idle slot keeps its public address. */
   graceMs: number;
+  /**
+   * BRIDGE_EGRESS_STANDBY: how many addresses are kept attached and proven ready with no session
+   * on them, so the next session that needs a new address takes one at once (egress.ts, "Warm
+   * standby"). 0 or 1; absent = 0 (none: every new address is attached when its session opens).
+   */
+  standby?: number;
 }
 
 export const DEFAULT_EGRESS_DIR = '/var/lib/webac/egress';
 export const DEFAULT_EGRESS_GRACE_MS = 120_000;
+/** BRIDGE_EGRESS_STANDBY's default: one warm standby address (about $3.60 a month at $0.005 per address-hour). */
+export const DEFAULT_EGRESS_STANDBY = 1;
 
 /** BRIDGE_EGRESS_SERVERS → worlds; throws on a malformed entry (a typo must not silently turn the feature off). */
 export function parseEgressServers(raw: string | undefined): Map<string, EgressWorld> {
@@ -250,12 +258,18 @@ export function resolveEgressConfig(env: Record<string, string | undefined>): Eg
   }
   if (provider === 'static' && slotsRaw.length === 0) throw new Error('BRIDGE_EGRESS_PROVIDER=static needs BRIDGE_EGRESS_SLOTS');
   const grace = env.BRIDGE_EGRESS_GRACE_SECONDS === undefined ? NaN : Number(env.BRIDGE_EGRESS_GRACE_SECONDS);
+  const standbyRaw = env.BRIDGE_EGRESS_STANDBY?.trim();
+  if (standbyRaw !== undefined && standbyRaw !== '' && standbyRaw !== '0' && standbyRaw !== '1') {
+    throw new Error(`BRIDGE_EGRESS_STANDBY must be 0 or 1, got "${env.BRIDGE_EGRESS_STANDBY}"`);
+  }
   return {
     worlds,
     provider,
     dir: env.BRIDGE_EGRESS_DIR?.trim() || DEFAULT_EGRESS_DIR,
     slots: slotsRaw.length ? slotsRaw : null,
     graceMs: Number.isFinite(grace) && grace >= 0 ? Math.round(grace * 1000) : DEFAULT_EGRESS_GRACE_MS,
+    // The static provider holds no addresses, so there is nothing to keep warm.
+    standby: provider === 'static' ? 0 : standbyRaw === undefined || standbyRaw === '' ? DEFAULT_EGRESS_STANDBY : Number(standbyRaw),
   };
 }
 
@@ -468,10 +482,15 @@ function parseAllowedOrigins(value: string | undefined): string[] | '*' {
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
 /**
- * Whether a WebSocket upgrade's Origin may open a session: no Origin (a
- * non-browser client), any http(s) origin on a loopback host, or one listed
- * in BRIDGE_ALLOWED_ORIGINS. Stops an arbitrary web page the user visits from
+ * Whether a request's Origin may use the bridge: no Origin (a non-browser
+ * client), any http(s) origin on a loopback host, or one listed in
+ * BRIDGE_ALLOWED_ORIGINS. Stops an arbitrary web page the user visits from
  * driving the bridge (and the ACE account behind it) from their browser.
+ * The one origin rule: every WebSocket upgrade (game and probe-only sockets)
+ * and every HTTP route a page calls goes through it (SEC.bridge-origin-all-routes,
+ * 2026-12-17: a re-hosted copy of the client was refused its game socket, but
+ * its telemetry posts and world-list fetches were still answered). The only
+ * routes outside it are originCheckExempt's.
  */
 export function isOriginAllowed(origin: string | undefined, allowed: string[] | '*'): boolean {
   if (origin === undefined || origin === '') return true;
@@ -482,6 +501,22 @@ export function isOriginAllowed(origin: string | undefined, allowed: string[] | 
   try { url = new URL(normalized); } catch { return false; }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
   return LOOPBACK_HOSTNAMES.has(url.hostname);
+}
+
+/**
+ * HTTP routes the origin rule does not cover, because their callers are not our page: MCP clients
+ * (some run in a browser on their own origin) find and use the hosted connector through `/mcp`,
+ * `/.well-known/oauth-*`, `/oauth/register`, `/oauth/token` and `/oauth/revoke`, each gated by its
+ * own token or code, and `/oauth/authorize` is a browser navigation. The pairing calls
+ * (`/oauth/authorize/status`, `/oauth/authorize/decision`) come from the game's connect screen, so
+ * they are covered, except on a bridge that serves its own pairing page (`ownPairingPage`: no
+ * BRIDGE_CONNECT_PAGE), whose same-origin POST carries the bridge's own public origin.
+ * Everything else (telemetry posts, /servers, /healthz, /routines, /metrics, unknown paths) is covered.
+ */
+export function originCheckExempt(path: string, ownPairingPage: boolean): boolean {
+  if (path === '/mcp' || path.startsWith('/.well-known/oauth')) return true;
+  if (path === '/oauth/authorize/status' || path === '/oauth/authorize/decision') return ownPairingPage;
+  return path.startsWith('/oauth/');
 }
 
 /** The longest `origin` a log line carries (the header is the client's to choose). */
@@ -506,12 +541,18 @@ export function foreignOriginField(origin: string | string[] | undefined, allowe
   // Bounded before any parsing: the header can be as long as Node's header limit allows.
   const head = raw.slice(0, 2048).trim();
   if (allowed.includes(head.replace(/\/+$/, '').toLowerCase())) return {};
+  return { origin: logOriginText(head) };
+}
+
+/** An Origin header as a log line carries it: scheme + host only, printable ASCII without quotes or backslashes, at most LOG_ORIGIN_MAX chars. */
+export function logOriginText(origin: string | string[] | undefined): string {
+  const head = ((Array.isArray(origin) ? origin[0] : origin) ?? '').slice(0, 2048).trim();
   let text = head;
   try {
     const url = new URL(head);
     if (url.host) text = `${url.protocol}//${url.host}`;
   } catch { /* not a URL: the sanitised text itself */ }
-  return { origin: text.replace(/[^\x21-\x7e]|["\\]/g, '?').slice(0, LOG_ORIGIN_MAX) };
+  return text.replace(/[^\x21-\x7e]|["\\]/g, '?').slice(0, LOG_ORIGIN_MAX);
 }
 
 /** Strip the IPv4-mapped-IPv6 prefix Node reports on dual-stack sockets. */

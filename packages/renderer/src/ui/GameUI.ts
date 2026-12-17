@@ -274,6 +274,7 @@ import { ACFontRenderer, OUTLINE_NEIGHBOUR_OFFSETS } from './ACFontRenderer.js';
 import { placeScrollbarButtons, bindHotClick, hotClickTiming, buttonVisualState } from './ScrollbarButtons.js';
 import { outlineCssFromArgb, DEFAULT_TEXT_OUTLINE_ARGB } from './TextOutline.js';
 import { attachPreworldScale as attachPreworldScaleShared } from './PreworldScale.js';
+import { attachUiSampling } from './UiSampling.js';
 import { debugBag } from '../utils/debugGlobals.js';
 import { ConnectScreen, type ConnectApi, type ConnectOutcome } from '../launcher/ConnectScreen.js';
 import { LauncherScreen, type LauncherKit, type LauncherOptions, type LauncherChoice } from '../launcher/LauncherScreen.js';
@@ -3823,6 +3824,11 @@ export class GameUI {
     };
     updateHUDScale();
     window.addEventListener('resize', updateHUDScale);
+    // BUG.ui-text-garbled-zoomed-out — the page is one UI-sampling surface (the
+    // HUD, tooltips, and the dialogs and ghosts appended to <body>): smooth
+    // sampling only while devicePixelRatio x the HUD's scale is under 1.
+    // Pre-world frames decide for themselves (PreworldScale.ts).
+    attachUiSampling(document.documentElement, () => this.hudScaleFactor());
     // CORE.5.c — dock panels RESIZE to the dock slot (retail
     // UIElement::UpdateForParentSizeChange cascades on display-size
     // change), so re-render any open dock panel when the viewport

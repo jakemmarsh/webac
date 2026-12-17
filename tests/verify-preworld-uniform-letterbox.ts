@@ -25,6 +25,10 @@ import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const domWindow: any = await loadDomWindow({ innerWidth: 1920, innerHeight: 1080 });
+// happy-dom backs a MediaQueryList 'change' listener with a window resize listener of its own, and the
+// frame's UI-sampling surface (ui/UiSampling.ts) arms one resolution query. These tests count the frame's
+// own resize listener; the query's arming and removal are covered in verify-bug-ui-text-garbled-zoomed-out.ts.
+domWindow.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
 
 const DOM_GLOBALS = ['window', 'document', 'localStorage', 'HTMLElement', 'Node', 'Event', 'MouseEvent', 'requestAnimationFrame'] as const;
 
