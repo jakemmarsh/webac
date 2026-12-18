@@ -1158,6 +1158,16 @@ export class WorldReporter {
     this.lastTeleportAt = this.now();
   }
 
+  /**
+   * TELEM.move-limiter-stall-context — ms since the last teleport start / end in this world session, or since the
+   * world came up when there was none (the move_limiter event's sincePortalMs). Null outside the world.
+   */
+  sinceTeleportOrEnterMs(): number | null {
+    if (this.enterAt === null) return null;
+    const from = this.lastTeleportAt !== null && this.lastTeleportAt > this.enterAt ? this.lastTeleportAt : this.enterAt;
+    return Math.max(0, Math.round(this.now() - from));
+  }
+
   /** BUG.webgl-lost-no-notice — the lost-graphics notice went up. */
   lostNoticeShownNow(): void {
     if (this.enterAt !== null) this.lostNoticeShown = true;

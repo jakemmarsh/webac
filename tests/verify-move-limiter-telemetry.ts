@@ -9,7 +9,8 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 import { MovementSync, type MovementState, type PlayerPosition } from '../packages/renderer/src/network/MovementSync.js';
-import { MoveLimiterReporter, type MoveLimiterEvent } from '../packages/renderer/src/telemetry/MoveLimiterReporter.ts';
+import { MoveLimiterReporter, RecentFrames, FRAME_WINDOW_MS, type MoveLimiterEvent } from '../packages/renderer/src/telemetry/MoveLimiterReporter.ts';
+import { WorldReporter } from '../packages/renderer/src/telemetry/WorldReporter.ts';
 import { isMoveLimiterOutcome, sanitizeClientMoveLimiter, MOVEMENT_EVENT_SOURCES as BRIDGE_MOVEMENT_EVENT_SOURCES } from '../services/ws-tcp-bridge/src/clientWorld.ts';
 import { MOVEMENT_EVENT_SOURCES } from '../packages/renderer/src/scene/CameraController.js';
 import { dispatchGameAction, type ActionHost, type ActionInput } from '../packages/renderer/src/input/ActionDispatch.js';
@@ -117,6 +118,124 @@ describe('move_limiter: one event the first time a limiter engages in a session'
     })!;
     expect(clean).toMatchObject({ limiter: null, recent: null, fields: ['forward'], origins: ['event'], sources: ['key_up'], fps: null, driver: null, kind: 'macro' });
     expect(sanitizeClientMoveLimiter({ outcome: 'portal_used' })).toBeNull();
+  });
+});
+
+/**
+ * TELEM.move-limiter-stall-context — the page as main.ts wires it: frameStep notes each frame in RecentFrames, the
+ * world session and teleport edges go to WorldReporter, key events send at once on the page's own clock.
+ */
+function stallPage(hidden = false) {
+  const posted: MoveLimiterEvent[] = [];
+  let seq = 0;
+  let clock = 1000;
+  const sync = new MovementSync({ sendMessage: () => {} } as never, () => ++seq, () => seq);
+  const cam = new CameraController(new THREE.PerspectiveCamera());
+  cam.onMovementEvent = () => sync.sendMovementEventNow(stateOf(cam), POS, clock);
+  const frames = new RecentFrames();
+  const world = new WorldReporter({ endpoint: null, build: 'test', trace: 'abcdef0123456789', era: () => 'eor', server: () => null, now: () => clock, send: () => {} });
+  const reporter = new MoveLimiterReporter({
+    endpoint: 'https://bridge.example/__client', build: 'test', trace: 'abcdef0123456789', era: () => 'eor', server: () => null,
+    context: () => ({ sources: cam.recentMovementEventSources, fps: 1, routine: null, txPaced: 0, sincePortalMs: world.sinceTeleportOrEnterMs(), frames: frames.read(clock), hidden }),
+    now: () => clock,
+    send: (_url, body) => { posted.push(JSON.parse(body) as MoveLimiterEvent); },
+  });
+  sync.onLimiter = (kind, snap) => { reporter.engage(kind, snap); };
+  world.onSessionStart(() => { reporter.sessionStarted(); frames.reset(); });
+  return { sync, cam, frames, world, reporter, posted, advance: (ms: number) => { clock += ms; }, now: () => clock, frame: () => frames.note(clock) };
+}
+
+describe('TELEM.move-limiter-stall-context: the event says whether the page was stalling', () => {
+  it('a page drawing one frame a second that lets queued keys out in one burst: ~1 s frames, a ~0 ms span, ms since the portal', () => {
+    const p = stallPage();
+    p.world.enteredWorld();
+    for (let i = 0; i < 120; i++) { p.advance(16); p.frame(); } // a normal start
+    p.advance(5000); p.world.teleportEdge(); p.advance(3000); p.world.teleportEdge(); // a portal: tunnel in, tunnel out
+    p.advance(29_000); p.frame();
+    p.advance(1000); p.frame();
+    p.advance(950); p.frame();
+    p.advance(1050); // the frame still open: 1050 ms and counting when the queued keys run
+    for (let i = 0; i < 40; i++) { p.cam.simulateKeyDown('KeyW'); p.cam.simulateKeyUp('KeyW'); }
+    expect(p.posted).toHaveLength(1);
+    const ev = p.posted[0];
+    expect(ev).toMatchObject({ limiter: 'budget', recent: MovementSync.MOVE_TO_STATE_BUDGET, fps: 1, hidden: false, burstSpanMs: 0, lastFrameMs: 950, maxFrameMs: 1050, sincePortalMs: 32_000 });
+    // The bridge keeps each new field as sent.
+    const clean = sanitizeClientMoveLimiter({ ...ev, eid: '0123456789ab' })!;
+    expect(clean).toMatchObject({ sincePortalMs: 32_000, lastFrameMs: 950, maxFrameMs: 1050, hidden: false, burstSpanMs: 0 });
+  });
+
+  it('a real flood on a page at 60 fps reads apart: short frames and a span across the budget window', () => {
+    const p = stallPage();
+    p.world.enteredWorld();
+    for (let i = 0; i < 400 && !p.posted.length; i++) {
+      p.advance(16); p.frame();
+      p.cam.simulateKeyDown('KeyW'); p.cam.simulateKeyUp('KeyW');
+    }
+    expect(p.posted).toHaveLength(1);
+    const ev = p.posted[0];
+    expect(ev.limiter).toBe('budget');
+    expect(ev.lastFrameMs).toBe(16);
+    expect(ev.maxFrameMs).toBe(16);
+    expect(ev.burstSpanMs).toBeGreaterThanOrEqual(100);
+    expect(ev.burstSpanMs).toBeLessThan(MovementSync.MOVE_TO_STATE_BUDGET_MS);
+    // No teleport this session: counted from the world entry.
+    expect(ev.sincePortalMs).toBe(p.now() - 1000);
+  });
+
+  it('a hidden tab says so', () => {
+    const p = stallPage(true);
+    p.world.enteredWorld();
+    for (let i = 0; i < 40; i++) { p.cam.simulateKeyDown('KeyW'); p.cam.simulateKeyUp('KeyW'); }
+    expect(p.posted[0]).toMatchObject({ hidden: true, lastFrameMs: null, maxFrameMs: null });
+    expect(sanitizeClientMoveLimiter({ ...p.posted[0], eid: '0123456789ab' })).toMatchObject({ hidden: true, lastFrameMs: null, maxFrameMs: null });
+  });
+
+  it('a context without the new readings (an engagement outside the world) sends nulls; the pacer path carries them too', () => {
+    const p = page();
+    expect(p.reporter.engage('pacer', { recent: 0, fields: [], origins: [] })).toBe(true);
+    expect(p.posted[0]).toMatchObject({ sincePortalMs: null, lastFrameMs: null, maxFrameMs: null, hidden: null, burstSpanMs: null });
+    const q = stallPage();
+    q.world.enteredWorld();
+    q.frame(); q.advance(700); q.frame(); q.advance(40);
+    q.cam.simulateKeyDown('KeyW'); q.advance(30); q.cam.simulateKeyUp('KeyW');
+    // main.ts's once-a-second pacer look: the same reporter with MovementSync's snapshot.
+    q.reporter.engage('pacer', q.sync.limiterSnapshot(q.now()));
+    expect(q.posted[0]).toMatchObject({ limiter: 'pacer', recent: 2, burstSpanMs: 30, lastFrameMs: 700, maxFrameMs: 700, hidden: false, sincePortalMs: 770 });
+  });
+
+  it('WorldReporter.sinceTeleportOrEnterMs: null outside the world, a login tunnel before the entry does not count, each edge restarts it', () => {
+    const p = stallPage();
+    expect(p.world.sinceTeleportOrEnterMs()).toBeNull();
+    p.world.teleportEdge(); // the login's own tunnel, before the world is up
+    p.advance(500); p.world.enteredWorld();
+    p.advance(250);
+    expect(p.world.sinceTeleportOrEnterMs()).toBe(250);
+    p.world.teleportEdge(); p.advance(40);
+    expect(p.world.sinceTeleportOrEnterMs()).toBe(40);
+    p.world.left('logout');
+    expect(p.world.sinceTeleportOrEnterMs()).toBeNull();
+  });
+
+  it('RecentFrames: the last interval, the longest of the last 2 s with the open gap, old stalls forgotten, a reset', () => {
+    const f = new RecentFrames();
+    expect(f.read(0)).toEqual({ lastFrameMs: null, maxFrameMs: null });
+    f.note(100);
+    expect(f.read(130)).toEqual({ lastFrameMs: null, maxFrameMs: 30 });
+    f.note(900); // an 800 ms stall
+    for (let t = 916; t <= 2884; t += 16) f.note(t);
+    expect(f.read(2890)).toEqual({ lastFrameMs: 16, maxFrameMs: 800 }); // the stall ended 1990 ms ago: in the window
+    f.note(2900);
+    expect(f.read(2900)).toEqual({ lastFrameMs: 16, maxFrameMs: 16 }); // 2000 ms ago: out
+    expect(f.read(2900 + 3 * FRAME_WINDOW_MS).maxFrameMs).toBe(3 * FRAME_WINDOW_MS); // nothing drawn since
+    f.note(2000); // the clock went back
+    expect(f.read(2010)).toEqual({ lastFrameMs: null, maxFrameMs: 10 });
+    f.reset();
+    expect(f.read(2010)).toEqual({ lastFrameMs: null, maxFrameMs: null });
+  });
+
+  it('the bridge drops malformed readings', () => {
+    const clean = sanitizeClientMoveLimiter({ outcome: 'move_limiter', sincePortalMs: -1, lastFrameMs: 16.7, maxFrameMs: '900', hidden: 'yes', burstSpanMs: 1e12 })!;
+    expect(clean).toMatchObject({ sincePortalMs: null, lastFrameMs: null, maxFrameMs: null, hidden: null, burstSpanMs: null });
   });
 });
 

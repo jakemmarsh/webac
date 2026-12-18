@@ -472,7 +472,7 @@ import { AutomationReporter } from './telemetry/AutomationReporter.js';
 import { RefusalReporter, scrubNames, showServerText } from './telemetry/RefusalReporter.js';
 import { knownObjectNames, pendingRequestDetail, castRefusalDetail, selectionRefusalDetail, CastPressTracker, type RefusalDetail, type PlacedObject } from './telemetry/RefusalTemplates.js';
 import { ObjsendReporter, countReleasedInView, summarizeObjects, type ObjsendSnapshot } from './telemetry/ObjsendReporter.js';
-import { MoveLimiterReporter } from './telemetry/MoveLimiterReporter.js';
+import { MoveLimiterReporter, RecentFrames } from './telemetry/MoveLimiterReporter.js';
 import { PortalUseReporter, bodySpheresFromLayout, isPortalObject, serverReachTolerance, sweptPortalTouch, overlapsPortal, ownMovementTouch, serverFramePoint, type PortalSnapshot, type PortalUseHeld, type MoveToStopReason } from './telemetry/PortalUseReporter.js';
 import { accountTag, browserId, realLocalStorage } from './telemetry/LoginTags.js';
 import { PreworldReporter, bootCacheVerdict, bootReasonToken, streamedBootStage, type StreamBootPhase, chargenStepName, preworldScreenFor, preworldServerFor, reportConnectAttempts, serverIdFromUrl, type ChargenStepName, type LauncherLeaveReason, type PreworldScreen } from './telemetry/PreworldReporter.js';
@@ -910,6 +910,8 @@ let objsendReporter: ObjsendReporter | null = null;
 let moveLimiterReporter: MoveLimiterReporter | null = null;
 /** The frame rate last measured (frameStep's once-a-second count), for the move_limiter event. */
 let measuredFps = 0;
+/** TELEM.move-limiter-stall-context — the last 2 s of frame times (frameStep notes each), for the move_limiter event. */
+const moveLimiterFrames = new RecentFrames();
 /** What the movement-event sources and the connection's pacer count are read from (set once the world's pieces exist). */
 let moveLimiterSources: () => readonly import('./scene/CameraController.js').MovementEventSource[] = () => [];
 /** BUG.agent-stop-moving-repeat-after-keyup — why each recent agent Stop Moving went out (move_limiter agentStops). */
@@ -1490,10 +1492,10 @@ async function main() {
     trace: preworldReporter.trace,
     era: () => activeEra.id,
     server: () => preworldServer(),
-    context: () => ({ sources: moveLimiterSources(), agentStops: moveLimiterAgentStops(), fps: measuredFps, routine: automationReporter?.runningRoutine ?? null, txPaced: moveLimiterTxPaced(), paced: moveLimiterPaced(), agent: moveLimiterAgent() }),
+    context: () => ({ sources: moveLimiterSources(), agentStops: moveLimiterAgentStops(), fps: measuredFps, routine: automationReporter?.runningRoutine ?? null, txPaced: moveLimiterTxPaced(), paced: moveLimiterPaced(), agent: moveLimiterAgent(), sincePortalMs: worldReporter?.sinceTeleportOrEnterMs() ?? null, frames: moveLimiterFrames.read(performance.now()), hidden: document.visibilityState === 'hidden' }),
   });
   moveLimiterReporter.install(window, document);
-  { const ml = moveLimiterReporter; worldReporter.onSessionStart(() => ml.sessionStarted()); }
+  { const ml = moveLimiterReporter; worldReporter.onSessionStart(() => { ml.sessionStarted(); moveLimiterFrames.reset(); }); }
   refusalReporter = new RefusalReporter({
     endpoint: PreworldReporter.endpointFor(runtimeConfig.bridgeUrl),
     build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
@@ -21108,6 +21110,7 @@ async function main() {
   /** One frame of the game; `draw` false runs everything but the 3D draw (the background beat). */
   function frameStep(draw: boolean, frameTime?: number) {
     const workStart = performance.now();
+    moveLimiterFrames.note(workStart); // TELEM.move-limiter-stall-context
     framePhases.begin(workStart);
     compileTrace.frameBegin();
     const now = frameClock.next(frameTime, workStart);

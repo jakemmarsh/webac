@@ -290,6 +290,8 @@ export interface MoveLimiterSnapshot {
   fields: MoveStateField[];
   /** The recent sends' callers, oldest first. */
   origins: MoveSendOrigin[];
+  /** TELEM.move-limiter-stall-context — ms between the first and the last of the `recent` sends (absent: not measured). */
+  spanMs?: number;
 }
 
 export class MovementSync {
@@ -486,7 +488,9 @@ export class MovementSync {
     for (let i = 1; i < s.length; i++) {
       for (const f of MOVE_STATE_FIELDS) if (s[i].state[f] !== s[i - 1].state[f]) diff.add(f);
     }
-    return { recent: this.recentMoveToStates.length, fields: MOVE_STATE_FIELDS.filter((f) => diff.has(f)), origins: s.map((x) => x.origin) };
+    const r = this.recentMoveToStates;
+    const spanMs = r.length ? Math.max(0, r[r.length - 1] - r[0]) : 0;
+    return { recent: r.length, fields: MOVE_STATE_FIELDS.filter((f) => diff.has(f)), origins: s.map((x) => x.origin), spanMs };
   }
 
   private limiterEngaged(kind: 'budget' | 'repeat', now: number): void {

@@ -813,6 +813,8 @@ const MOVE_LIST_MAX = 16;
  */
 const PACED_LABEL = /^(?:[0-9a-f]{1,8}(?::[0-9a-f]{1,8})?|other|unknown|short)$/;
 const PACED_TOP_MAX = 8;
+/** TELEM.move-limiter-stall-context — the most a move_limiter ms field may read (a week, as pacedDrainMs). */
+const MOVE_LIMITER_MS_MAX = 7 * 24 * 3600_000;
 
 export interface ClientMoveLimiterEvent extends WorldIds {
   outcome: typeof MOVE_LIMITER_OUTCOMES[number];
@@ -831,6 +833,14 @@ export interface ClientMoveLimiterEvent extends WorldIds {
   pacedDrainMs: number | null;
   pacedPending: number | null;
   agent: boolean | null;
+  /** TELEM.move-limiter-stall-context — ms since the last teleport edge or the world entry. */
+  sincePortalMs: number | null;
+  /** The last frame interval and the longest of the last 2 s (ms), and whether the page was hidden. */
+  lastFrameMs: number | null;
+  maxFrameMs: number | null;
+  hidden: boolean | null;
+  /** ms between the first and the last of the `recent` sends. */
+  burstSpanMs: number | null;
 }
 
 /** The pacer's held-label histogram: well-formed entries only (others dropped); null when not an array. */
@@ -879,6 +889,11 @@ export function sanitizeClientMoveLimiter(body: unknown): ClientMoveLimiterEvent
     pacedDrainMs: uint(b.pacedDrainMs, 7 * 24 * 3600_000),
     pacedPending: uint(b.pacedPending, U32),
     agent: bool(b.agent),
+    sincePortalMs: uint(b.sincePortalMs, MOVE_LIMITER_MS_MAX),
+    lastFrameMs: uint(b.lastFrameMs, MOVE_LIMITER_MS_MAX),
+    maxFrameMs: uint(b.maxFrameMs, MOVE_LIMITER_MS_MAX),
+    hidden: bool(b.hidden),
+    burstSpanMs: uint(b.burstSpanMs, MOVE_LIMITER_MS_MAX),
   };
 }
 
