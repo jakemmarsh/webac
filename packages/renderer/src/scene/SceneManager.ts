@@ -28,6 +28,14 @@ export interface SceneManagerConfig {
 }
 
 /**
+ * The range of SceneManager.fogOff: the fog factor is 0 for every distance a
+ * camera can draw (far planes are a few km; these are 1e30 m). WebGL 2
+ * fragment shaders have highp floats, which hold them.
+ */
+export const FOG_OFF_NEAR = 1e30;
+export const FOG_OFF_FAR = 2e30;
+
+/**
  * SceneManager — sets up and manages the Three.js scene, camera, and renderer.
  *
  * The scene and camera are always available (they work without WebGL).
@@ -50,7 +58,7 @@ export class SceneManager {
   private gameFovDeg: number;
   /** FAITHFUL.490 — saved THREE.Fog reference for DisableDistanceFog
    *  CharacterOption (0x30). When the player disables distance fog,
-   *  `scene.fog` is set to null and `savedFog` holds the previous
+   *  `scene.fog` is set to `fogOff` (draws nothing) and `savedFog` holds the previous
    *  instance so re-enabling restores it. Live fog-color/range
    *  updates from indoor/outdoor transitions (main.ts:2659+,
    *  4003+, 4040+) all null-check `scene.fog`, so they harmlessly
@@ -73,16 +81,59 @@ export class SceneManager {
   private fogSystemDisabled = false;
   private systemStashedFog: THREE.Fog | null = null;
 
+  /**
+   * PERF.fog-off-keeps-programs — what `scene.fog` holds while no fog is
+   * drawn (Disable Distance Fog, the Map View): a fog whose range starts
+   * beyond anything drawn, so the fog factor (effects/RetailFog: clamp((d −
+   * near) / (far − near), 0, 1)) is exactly 0 and every pixel keeps its
+   * colour. It used to be `null`, and three.js keys every program on the
+   * scene having a fog: turning fog off (or on) in play gave every material
+   * in view a new program, each compiled and linked in the frame that first
+   * drew it, warmed or not (stub-GL repro: every visible lit program again;
+   * production 2026-12-14, an AC1999 session, where only the Map View turns
+   * fog off: 23 programs after the cover, 15 on objects already in the
+   * world, all without the fog bit). With one fog state in the key, the
+   * programs the cover warm compiled are the ones both states draw with.
+   */
+  readonly fogOff = new THREE.Fog(0x000000, FOG_OFF_NEAR, FOG_OFF_FAR);
+
+  /** The world fog while it is drawn; null while fog is off (`scene.fog` is `fogOff` then) or the scene has none. */
+  get drawnFog(): THREE.Fog | null {
+    const fog = this.scene.fog;
+    return fog === this.fogOff ? null : (fog as THREE.Fog | null);
+  }
+
+  /**
+   * REVIEW TOOLING (PERF.fog-off-keeps-programs; delete when the branch is
+   * judged) — the old behaviour in the same build, for a same-frame A/B:
+   * while set, fog off puts `null` in `scene.fog`, as main did. Off by
+   * default. Flipping it while fog is off swaps what stands in at once.
+   * tools/lib/perf-toggles.ts `fog-off-null`; `?fogOffNull=1` on a debug page.
+   */
+  private fogOffIsNull = false;
+  get reviewFogOffNull(): boolean { return this.fogOffIsNull; }
+  set reviewFogOffNull(asNull: boolean) {
+    if (asNull === this.fogOffIsNull) return;
+    // Fog is off when the stand-in is in place, or (old behaviour) the scene's fog is null with one put by.
+    const off = this.scene.fog === this.fogOff
+      || (this.scene.fog === null && (this.systemStashedFog !== null || this.savedFog !== null));
+    this.fogOffIsNull = asNull;
+    if (off) this.scene.fog = this.offStandIn;
+  }
+  /** What `scene.fog` holds while no fog is drawn. */
+  private get offStandIn(): THREE.Fog | null { return this.fogOffIsNull ? null : this.fogOff; }
+
   /** FAITHFUL.490 — toggle distance fog. */
   setFogEnabled(enabled: boolean): void {
     if (enabled) {
-      if (this.savedFog && !this.scene.fog && !this.systemStashedFog) {
+      if (this.savedFog && !this.drawnFog && !this.systemStashedFog) {
         this.scene.fog = this.savedFog;
       }
     } else {
-      if (this.scene.fog) {
-        this.savedFog = this.scene.fog as THREE.Fog;
-        this.scene.fog = null;
+      const fog = this.drawnFog;
+      if (fog) {
+        this.savedFog = fog;
+        this.scene.fog = this.offStandIn;
       } else if (this.systemStashedFog) {
         // Hidden by the fog system: keep it for re-enabling, not for the restore.
         this.savedFog = this.systemStashedFog;
@@ -102,16 +153,17 @@ export class SceneManager {
     }
     const stashed = this.systemStashedFog;
     this.systemStashedFog = null;
-    if (stashed && !this.scene.fog) this.scene.fog = stashed;
+    if (stashed && !this.drawnFog) this.scene.fog = stashed;
   }
 
   /** The fog system is disabled (Map View). */
   get isFogSystemDisabled(): boolean { return this.fogSystemDisabled; }
 
   private suppressFogWhileSystemDisabled(): void {
-    if (!this.fogSystemDisabled || !this.scene.fog) return;
-    this.systemStashedFog = this.scene.fog as THREE.Fog;
-    this.scene.fog = null;
+    const fog = this.drawnFog;
+    if (!this.fogSystemDisabled || !fog) return;
+    this.systemStashedFog = fog;
+    this.scene.fog = this.offStandIn;
   }
 
   constructor(config?: SceneManagerConfig) {

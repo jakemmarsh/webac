@@ -18,7 +18,7 @@
  * BRIDGE_LATENCY_MS=75 BRIDGE_JITTER_MS=15 BRIDGE_LOSS_PCT=2 npx tsx services/ws-tcp-bridge/src/bridge.ts 9091
  */
 import * as fs from 'fs';
-import { resolveBridgeConfig } from './bridgeUtil.js';
+import { resolveBridgeConfig, TOOL_KEY_MIN_LENGTH } from './bridgeUtil.js';
 import { makeLogger } from './log.js';
 import { ServerRegistry, ac1999Overlay, mergeOverlays, parseOverlay, type ServerOverlay } from './serverList.js';
 import { createBridgeServer } from './server.js';
@@ -114,7 +114,15 @@ async function main(): Promise<void> {
     trustProxyHops: config.trustProxyHops,
     impairment: config.impairment,
     perPacketLogging: config.debug,
+    // The origin rule in force (bridgeUtil originVerdict). The tool key is only ever named as set or not.
+    origins: config.allowedOrigins === '*' ? 'any' : config.allowedOrigins.length === 0 ? 'dev (no list)' : config.allowedOrigins.length,
+    requireOrigin: config.requireOrigin,
+    loopbackOrigins: config.allowedOrigins === '*' || config.allowedOrigins.length === 0 || config.allowLoopbackOrigins,
+    toolKey: config.toolKey ? 'set' : 'unset',
   });
+  if ((process.env.BRIDGE_TOOL_KEY ?? '').trim() !== '' && !config.toolKey) {
+    log('warn', 'tool_key_ignored', { why: `BRIDGE_TOOL_KEY is shorter than ${TOOL_KEY_MIN_LENGTH} characters: no key admits` });
+  }
 
   // BRIDGE_DRAIN_SECONDS (default 0 = shut down at once, as before): on
   // SIGTERM (a deploy), refuse new connections and let open sessions play on

@@ -8,6 +8,7 @@ import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { DRAW_CATEGORIES, drawCategory, drawLabel, emptyTally, tallyDraws, topZeroLabels, zeroPixelFrameSrc, type DrawRow, type ZeroPixelFrame } from '../tools/lib/draw-categories.js';
 import { BUILTIN_TOGGLES, FRAME_SAMPLER_SRC, resolveToggle, type SampledSlice } from '../tools/lib/perf-toggles.js';
+import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
 
 /** A mesh named names[0] under groups named names[1..] (outermost last); returns its name chain, nearest first, as the probe's page code collects it. */
 function chainOf(...names: string[]): string[] {
@@ -291,5 +292,22 @@ describe('perf toggles', () => {
     expect(furniture.frustumCulled).toBe(true);
     run(t.on, window);
     expect(particle.frustumCulled).toBe(true);
+  });
+
+  it('fog-off-null (review tooling): off puts the real SceneManager on the old scene.fog = null, on puts the stand-in back', () => {
+    const sm = new SceneManager({ fogColor: 0x808080 });
+    const fog = sm.scene.fog;
+    const window = { __ac: { sceneManager: sm } };
+    const t = resolveToggle({ TOGGLE: 'fog-off-null' });
+    expect(run(t.off, window)).toBe('world'); // fog drawn: nothing to swap yet
+    sm.setFogSystemDisabled(true); // the Map View
+    expect(sm.scene.fog).toBeNull();
+    expect(run(t.on, window)).toBe('fogOff');
+    expect(run(t.off, window)).toBe('null');
+    expect(run(t.on, window)).toBe('fogOff');
+    sm.setFogSystemDisabled(false);
+    expect(sm.scene.fog).toBe(fog);
+    // A build without the switch (main) says so instead of comparing a build against itself.
+    expect(() => run(t.off, { __ac: { sceneManager: { scene: sm.scene } } })).toThrow(/no reviewFogOffNull/);
   });
 });

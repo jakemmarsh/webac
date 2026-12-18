@@ -3,6 +3,7 @@
  * so they are importable/unit-testable (bridge.ts starts a server on import).
  */
 
+import { createHash, timingSafeEqual } from 'crypto';
 import { homedir, tmpdir } from 'os';
 import { join } from 'path';
 import { DEFAULT_SERVERS_URL, DEFAULT_SERVERS_REFRESH_MS } from './serverList.js';
@@ -83,11 +84,20 @@ export interface BridgeConfig {
   /** Per-packet console logging (BRIDGE_DEBUG env) — off by default; the
    *  logging overhead is real at combat packet rates. */
   debug: boolean;
-  /** Browser Origins allowed to open a session, beyond the loopback ones
-   *  (BRIDGE_ALLOWED_ORIGINS, comma-separated exact origins); '*' allows any.
-   *  A missing Origin header (node ws clients, CLI tools) is always allowed —
-   *  browsers always send one, so the check only stops other web pages. */
+  /** Browser Origins allowed to use the bridge (BRIDGE_ALLOWED_ORIGINS,
+   *  comma-separated exact origins); '*' allows any. With none listed (a dev
+   *  bridge) loopback origins and requests without an Origin pass; once the
+   *  list names a site, originVerdict's strict rules apply. */
   allowedOrigins: string[] | '*';
+  /** SEC.bridge-own-sites-only — what a request WITHOUT an Origin header gets when
+   *  allowedOrigins names a site (BRIDGE_REQUIRE_ORIGIN): 'observe' (the default)
+   *  admits it and logs `origin_missing`; 'enforce' refuses it; 'off' admits it silently. */
+  requireOrigin: RequireOrigin;
+  /** Loopback origins stay admitted beside a named allowlist (BRIDGE_ALLOW_LOOPBACK_ORIGINS=1; off by default). */
+  allowLoopbackOrigins: boolean;
+  /** Our own non-browser tools' way past the origin rule (BRIDGE_TOOL_KEY, sent as the
+   *  `x-webac-tool-key` header). null = no key admits. Never logged. */
+  toolKey: string | null;
   /** ws maxPayload (BRIDGE_MAX_PAYLOAD bytes). */
   maxPayload: number;
   /** Concurrent WebSocket client cap (BRIDGE_MAX_CONNECTIONS). */
@@ -411,6 +421,9 @@ export function resolveBridgeConfig(
     aceWorldPort,
     debug: env.BRIDGE_DEBUG === '1' || env.BRIDGE_DEBUG === 'true',
     allowedOrigins: parseAllowedOrigins(env.BRIDGE_ALLOWED_ORIGINS),
+    requireOrigin: parseRequireOrigin(env.BRIDGE_REQUIRE_ORIGIN),
+    allowLoopbackOrigins: env.BRIDGE_ALLOW_LOOPBACK_ORIGINS === '1' || env.BRIDGE_ALLOW_LOOPBACK_ORIGINS === 'true',
+    toolKey: parseToolKey(env.BRIDGE_TOOL_KEY),
     maxPayload: positiveInt(env.BRIDGE_MAX_PAYLOAD, DEFAULT_WS_MAX_PAYLOAD),
     maxConnections: positiveInt(env.BRIDGE_MAX_CONNECTIONS, DEFAULT_MAX_CONNECTIONS),
     allowAnyUdpSource: env.BRIDGE_ALLOW_ANY_UDP_SOURCE === '1' || env.BRIDGE_ALLOW_ANY_UDP_SOURCE === 'true',
@@ -481,26 +494,113 @@ function parseAllowedOrigins(value: string | undefined): string[] | '*' {
 
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
+export type RequireOrigin = 'off' | 'observe' | 'enforce';
+
+/** BRIDGE_REQUIRE_ORIGIN: `enforce` / `off`; anything else (unset, a typo) is `observe`, which refuses nobody. */
+function parseRequireOrigin(value: string | undefined): RequireOrigin {
+  const v = (value ?? '').trim().toLowerCase();
+  return v === 'enforce' || v === 'off' ? v : 'observe';
+}
+
+/** The shortest BRIDGE_TOOL_KEY the bridge takes: a shorter one is ignored (no key admits), so a guessable key never opens the wall. */
+export const TOOL_KEY_MIN_LENGTH = 24;
+/** The request header our own tools send the key in. */
+export const TOOL_KEY_HEADER = 'x-webac-tool-key';
+
+function parseToolKey(value: string | undefined): string | null {
+  const v = (value ?? '').trim();
+  return v.length >= TOOL_KEY_MIN_LENGTH ? v : null;
+}
+
 /**
- * Whether a request's Origin may use the bridge: no Origin (a non-browser
- * client), any http(s) origin on a loopback host, or one listed in
- * BRIDGE_ALLOWED_ORIGINS. Stops an arbitrary web page the user visits from
- * driving the bridge (and the ACE account behind it) from their browser.
- * The one origin rule: every WebSocket upgrade (game and probe-only sockets)
- * and every HTTP route a page calls goes through it (SEC.bridge-origin-all-routes,
- * 2026-12-17: a re-hosted copy of the client was refused its game socket, but
- * its telemetry posts and world-list fetches were still answered). The only
- * routes outside it are originCheckExempt's.
+ * Whether a request's `x-webac-tool-key` is the bridge's BRIDGE_TOOL_KEY: 'ok', 'wrong' (a key was
+ * sent and it is not ours), or 'none' (no header, or the bridge has no key: then no key admits and a
+ * sent one is ignored, so a tool that got its key before the bridge did behaves as it always has).
+ * Compared in constant time over SHA-256 digests, so neither the key's length nor its content leaks.
  */
-export function isOriginAllowed(origin: string | undefined, allowed: string[] | '*'): boolean {
-  if (origin === undefined || origin === '') return true;
-  if (allowed === '*') return true;
+export function toolKeyVerdict(header: string | string[] | undefined, key: string | null): 'ok' | 'wrong' | 'none' {
+  const sent = ((Array.isArray(header) ? header[0] : header) ?? '').trim();
+  if (key === null || sent === '') return 'none';
+  const a = createHash('sha256').update(sent).digest();
+  const b = createHash('sha256').update(key).digest();
+  return timingSafeEqual(a, b) ? 'ok' : 'wrong';
+}
+
+/** The origin rule's inputs: BridgeConfig's three fields. */
+export interface OriginPolicy {
+  allowedOrigins: string[] | '*';
+  requireOrigin: RequireOrigin;
+  allowLoopbackOrigins: boolean;
+}
+
+/**
+ * 'allowed'       admitted;
+ * 'none_observed' admitted, no Origin header, on a bridge that will refuse it once BRIDGE_REQUIRE_ORIGIN=enforce (logged);
+ * 'none'          refused: no Origin header;
+ * 'loopback'      refused: a page served from the visitor's own machine;
+ * 'foreign'       refused: any other origin (another site, `null`, an extension, a non-http scheme).
+ */
+export type OriginVerdict = 'allowed' | 'none_observed' | 'none' | 'loopback' | 'foreign';
+
+/**
+ * The one origin rule: every WebSocket upgrade (game and probe-only sockets) and every HTTP route a
+ * page calls goes through it (SEC.bridge-origin-all-routes, 2026-12-17: a re-hosted copy of the
+ * client was refused its game socket, but its telemetry posts and world-list fetches were still
+ * answered). The only routes outside it are originCheckExempt's. It stops a page that is not ours
+ * from driving the bridge (and the game account behind it) from a visitor's browser.
+ *
+ * No list (BRIDGE_ALLOWED_ORIGINS unset: local dev, the gate, every local probe): a request without
+ * an Origin and any http(s) loopback origin pass; every other origin is refused. `*` refuses nobody.
+ *
+ * A list that names a site (production) is strict (SEC.bridge-own-sites-only, 2026-12-17): only the
+ * listed origins are our site. A browser sends Origin on every WebSocket handshake and every
+ * cross-site fetch, and our page is always cross-site to the bridge, so there
+ *   - a loopback origin is a copy served from someone's own machine: refused unless allowLoopbackOrigins;
+ *   - a missing Origin is not a browser on our site: per requireOrigin it is admitted and logged
+ *     ('observe'), refused ('enforce') or admitted ('off'). `healthCheck` (a plain request for
+ *     /healthz: the container's HEALTHCHECK, the deploy agent, uptime checks) always passes without one.
+ * Our own non-browser tools pass with the tool key instead (toolKeyVerdict), which the caller checks.
+ * Best effort: a non-browser client can send any Origin it likes.
+ */
+export function originVerdict(origin: string | undefined, policy: OriginPolicy, healthCheck = false): OriginVerdict {
+  const allowed = policy.allowedOrigins;
+  if (allowed === '*') return 'allowed';
+  const strict = allowed.length > 0;
+  if (origin === undefined || origin.trim() === '') {
+    if (!strict || healthCheck || policy.requireOrigin === 'off') return 'allowed';
+    return policy.requireOrigin === 'enforce' ? 'none' : 'none_observed';
+  }
   const normalized = origin.trim().replace(/\/+$/, '').toLowerCase();
-  if (allowed.includes(normalized)) return true;
+  if (allowed.includes(normalized)) return 'allowed';
   let url: URL;
-  try { url = new URL(normalized); } catch { return false; }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
-  return LOOPBACK_HOSTNAMES.has(url.hostname);
+  try { url = new URL(normalized); } catch { return 'foreign'; }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return 'foreign';
+  if (!LOOPBACK_HOSTNAMES.has(url.hostname)) return 'foreign';
+  return !strict || policy.allowLoopbackOrigins ? 'allowed' : 'loopback';
+}
+
+/** Whether originVerdict admits the request. `policy` may be the bare allowlist: then the defaults apply (observe; no loopback beside a named list). */
+export function isOriginAllowed(origin: string | undefined, policy: OriginPolicy | string[] | '*', healthCheck = false): boolean {
+  const p: OriginPolicy = policy === '*' || Array.isArray(policy) ? { allowedOrigins: policy, requireOrigin: 'observe', allowLoopbackOrigins: false } : policy;
+  const v = originVerdict(origin, p, healthCheck);
+  return v === 'allowed' || v === 'none_observed';
+}
+
+/**
+ * The caller kind an `origin_missing` line names, from the User-Agent: enough to tell our curl
+ * checks, Node tools and Python scripts from a browser that sent no Origin. Never the header itself.
+ */
+export function userAgentFamily(ua: string | string[] | undefined): string {
+  const s = ((Array.isArray(ua) ? ua[0] : ua) ?? '').slice(0, 512).toLowerCase();
+  if (s === '') return 'none';
+  if (s.startsWith('curl/')) return 'curl';
+  if (s.startsWith('wget/')) return 'wget';
+  if (s.includes('python')) return 'python';
+  if (s.startsWith('node') || s.includes('undici')) return 'node';
+  if (s.startsWith('go-http-client')) return 'go';
+  if (/bot|crawl|spider|monitor|uptime|pingdom|statuscake/.test(s)) return 'bot';
+  if (s.startsWith('mozilla/')) return 'browser';
+  return 'other';
 }
 
 /**
@@ -511,7 +611,8 @@ export function isOriginAllowed(origin: string | undefined, allowed: string[] | 
  * (`/oauth/authorize/status`, `/oauth/authorize/decision`) come from the game's connect screen, so
  * they are covered, except on a bridge that serves its own pairing page (`ownPairingPage`: no
  * BRIDGE_CONNECT_PAGE), whose same-origin POST carries the bridge's own public origin.
- * Everything else (telemetry posts, /servers, /healthz, /routines, /metrics, unknown paths) is covered.
+ * Everything else (telemetry posts, /servers, /healthz, /routines, /metrics, unknown paths) is covered;
+ * /healthz alone answers a request with no Origin in every mode (originVerdict's `healthCheck`).
  */
 export function originCheckExempt(path: string, ownPairingPage: boolean): boolean {
   if (path === '/mcp' || path.startsWith('/.well-known/oauth')) return true;
@@ -529,7 +630,7 @@ export const LOG_ORIGIN_MAX = 120;
  * BRIDGE_ALLOWED_ORIGINS, and always when no list names our site (unset or `*`: a dev bridge).
  * Otherwise `{ origin }`: scheme + host only (never a path or query), printable ASCII without
  * quotes or backslashes (anything else becomes `?`), at most LOG_ORIGIN_MAX chars. A loopback
- * origin is admitted by isOriginAllowed but is not our site, so it is named. A request without an
+ * origin is not our site, so it is named (admitted only with BRIDGE_ALLOW_LOOPBACK_ORIGINS). A request without an
  * Origin header gives `origin: "none"` only when `noneWhenMissing` (probe-only sockets and
  * telemetry posts; game sessions from non-browser clients have always come without one).
  * Observability only: admission is isOriginAllowed's alone.

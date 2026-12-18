@@ -102,8 +102,8 @@ describe('bridge origin logging (OBS.bridge-origin-logging)', () => {
     for (const l of opens(lines)) expect('origin' in l.fields).toBe(false);
   });
 
-  it('session_open: a page that is not ours (a loopback dev build) is named by scheme and host only', async () => {
-    const { port, lines } = await start();
+  it('session_open: a page that is not ours (a loopback dev build on a bridge that admits them) is named by scheme and host only', async () => {
+    const { port, lines } = await start({ BRIDGE_ALLOW_LOOPBACK_ORIGINS: '1' });
     expect(await upgrade(port, '/connect', 'http://localhost:5173')).toContain('101');
     expect(await upgrade(port, '/connect?server=local', 'http://127.0.0.1:4173')).toContain('101');
     await until(() => opens(lines).length === 2);
@@ -141,7 +141,7 @@ describe('bridge origin logging (OBS.bridge-origin-logging)', () => {
   });
 
   it('telemetry: own origin adds nothing; a loopback page is named by host only; no Origin reads "none"; a foreign page is refused and named', async () => {
-    const { port, lines } = await start();
+    const { port, lines } = await start({ BRIDGE_ALLOW_LOOPBACK_ORIGINS: '1' });
     const pre = () => lines.filter(l => l.event === 'client_preworld');
     expect(await post(port, '/client-preworld', { ...PREWORLD, pageMs: 1 }, OURS)).toContain('204');
     expect(await post(port, '/client-preworld', { ...PREWORLD, pageMs: 2 }, 'http://LocalHost:8443')).toContain('204');
@@ -201,10 +201,10 @@ describe('bridge origin logging (OBS.bridge-origin-logging)', () => {
     expect(longHost.startsWith('https://aaaa')).toBe(true);
   });
 
-  it('foreignOriginField never decides admission: isOriginAllowed is as it was', () => {
+  it('foreignOriginField never decides admission: the origin rule does (a loopback page is not ours beside a named list)', () => {
     expect(isOriginAllowed(undefined, ALLOWED)).toBe(true);
     expect(isOriginAllowed(OURS, ALLOWED)).toBe(true);
-    expect(isOriginAllowed('http://localhost:5173', ALLOWED)).toBe(true);
+    expect(isOriginAllowed('http://localhost:5173', ALLOWED)).toBe(false);
     expect(isOriginAllowed('https://evil.example', ALLOWED)).toBe(false);
   });
 });

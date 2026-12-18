@@ -26,6 +26,7 @@
  */
 import { launchBrowser, waitForWorld } from './lib/game-session.ts';
 import type { Page } from 'playwright';
+import { toolKeyHeaders } from './lib/tool-key.mjs';
 
 const argv = process.argv.slice(2);
 const flag = (name: string, dflt: string) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : dflt; };
@@ -39,7 +40,7 @@ if (accounts.length === 0) { console.error('usage: measure-bandwidth.ts --bridge
 
 const metricsUrl = BRIDGE.replace(/^ws/, 'http').replace(/\/connect.*$/, '').replace(/\/$/, '') + '/metrics?format=json';
 type Bytes = { ws_in: number; udp_out: number; udp_in: number; ws_out: number };
-async function bytes(): Promise<Bytes> { return ((await (await fetch(metricsUrl)).json()) as { bytes: Bytes }).bytes; }
+async function bytes(): Promise<Bytes> { return ((await (await fetch(metricsUrl, { headers: toolKeyHeaders(metricsUrl) })).json()) as { bytes: Bytes }).bytes; }
 const log = (s: string) => console.log(`[bw ${new Date().toISOString().slice(11, 19)}] ${s}`);
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 const say = (page: Page, text: string) => page.evaluate((t) => (window as unknown as { acDebug: { sendChat(t: string): void } }).acDebug.sendChat(t), text);

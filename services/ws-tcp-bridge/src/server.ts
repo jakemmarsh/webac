@@ -43,8 +43,11 @@ import {
   readPacketId,
   readConnectRequestClientId,
   buildDisconnectPacket,
-  isOriginAllowed,
+  originVerdict,
   originCheckExempt,
+  toolKeyVerdict,
+  userAgentFamily,
+  TOOL_KEY_HEADER,
   logOriginText,
   foreignOriginField,
   isFromAce,
@@ -242,6 +245,12 @@ export const CLOSE_NEW_ACCOUNT_UNAVAILABLE_REASON = 'new_account_unavailable';
  */
 /** connect_rejected reason="origin": at most one line per origin + route in this long (the next one counts the rest). */
 export const ORIGIN_REJECT_LOG_MS = 60_000;
+/** origin_missing (BRIDGE_REQUIRE_ORIGIN=observe): at most one line per route + caller kind in this long. */
+export const ORIGIN_MISSING_LOG_MS = 10 * 60_000;
+/** The routes an origin_missing line names; any other path is "other", so a scanner's paths never become log keys. */
+const ORIGIN_OBSERVED_ROUTES: ReadonlySet<string> = new Set(['/', '/connect', '/servers', '/metrics', '/routines', '/client-errors', '/client-preworld', '/oauth/authorize/status', '/oauth/authorize/decision']);
+/** Why the origin rule refused: another site's origin, no Origin header, a loopback page, or a wrong tool key. */
+type OriginRefusal = 'foreign' | 'none' | 'loopback' | 'tool_key';
 const READABLE_REFUSALS: Readonly<Record<string, readonly [number, string]>> = {
   ip_cap: [CLOSE_IP_CAP, CLOSE_IP_CAP_REASON],
   egress_ip_cap: [CLOSE_IP_CAP, CLOSE_SERVER_IP_CAP_REASON],
@@ -250,7 +259,7 @@ const READABLE_REFUSALS: Readonly<Record<string, readonly [number, string]>> = {
 
 type Admission =
   | { ok: true; target: Target | null; protocol: SessionProtocol; egress: EgressLease | null; handover: boolean; release: () => void; supersedes: number[] }
-  | { ok: false; status: number; reason: string; message: string; closeReason?: string; holders?: CapHolder[] };
+  | { ok: false; status: number; reason: string; message: string; closeReason?: string; holders?: CapHolder[]; originWhy?: OriginRefusal };
 
 /** connect_rejected's view of a session that holds a per-address place (an ip_cap refusal's own sessions). */
 interface CapHolder { session: number; sameTrace: boolean; ageMs: number; browserQuietMs: number | null }
@@ -494,23 +503,48 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
   const relayOn = mcpTokens.size > 0 || !!oauth;
   const mcpAuth = (t: string) => { const dev = mcpTokens.get(t); if (dev) return { keys: [dev], scope: 'any' as const }; return oauth?.resolve(t) ?? null; };
   // ─── The origin rule (SEC.bridge-origin-all-routes): one check for every upgrade and every page-called HTTP route ───
-  const originAllowed = (req: http.IncomingMessage): boolean => isOriginAllowed(req.headers.origin || undefined, config.allowedOrigins);
-  // Every visitor of a re-hosted copy repeats the same refusals: one line a minute per origin + route, the next one carrying `suppressed`.
+  // SEC.bridge-own-sites-only: beside a named allowlist a loopback origin is refused, a request with no
+  // Origin is observed or refused (BRIDGE_REQUIRE_ORIGIN), and our own tools pass with the tool key.
   const warnOriginRejected = keyedRateLimitedLog(log, ORIGIN_REJECT_LOG_MS, now);
-  function logOriginRejected(ip: string, req: http.IncomingMessage): void {
-    const origin = logOriginText(req.headers.origin);
+  const noteOriginMissing = keyedRateLimitedLog(log, ORIGIN_MISSING_LOG_MS, now);
+  /** Why the origin rule refuses this request, or null when it admits it. An admitted request with no Origin that `enforce` would refuse is logged (origin_missing). */
+  function originRefusal(req: http.IncomingMessage, ip: string): OriginRefusal | null {
+    const key = toolKeyVerdict(req.headers[TOOL_KEY_HEADER], config.toolKey);
+    if (key === 'wrong') return 'tool_key';
+    const url = new URL(req.url ?? '/', 'http://bridge.local');
+    const upgrade = !!req.headers.upgrade;
+    const verdict = originVerdict(req.headers.origin || undefined, config, !upgrade && url.pathname === '/healthz');
+    if (verdict === 'none_observed') {
+      // Who still arrives without an Origin, before enforce: one line per route + caller kind + key, the next one counting the rest.
+      const route = ORIGIN_OBSERVED_ROUTES.has(url.pathname) ? url.pathname : 'other';
+      const kind = !upgrade ? 'http' : url.searchParams.get('server') ? 'ws_game' : 'ws_probe';
+      const ua = userAgentFamily(req.headers['user-agent']);
+      noteOriginMissing(`${kind} ${route} ${ua} ${key}`, 'info', 'origin_missing', { ip, mode: 'observe', kind, route, ua, toolKey: key === 'ok' });
+    }
+    if (key === 'ok' || verdict === 'allowed' || verdict === 'none_observed') return null;
+    return verdict;
+  }
+  // Every visitor of a re-hosted copy repeats the same refusals: one line a minute per origin + route, the next one carrying `suppressed`.
+  function logOriginRejected(ip: string, req: http.IncomingMessage, why: OriginRefusal): void {
+    const origin = req.headers.origin ? logOriginText(req.headers.origin) : 'none';
     const url = (req.url ?? '/').slice(0, 300);
-    warnOriginRejected(`${origin} ${req.headers.upgrade ? 'ws' : 'http'} ${url.split('?')[0]}`, 'warn', 'connect_rejected', { ip, reason: 'origin', status: 403, origin, url });
+    // `rule` names the strict refusals (no Origin, a loopback page, a wrong tool key); another site's line is as it was.
+    const rule = why === 'foreign' ? {} : { rule: why };
+    warnOriginRejected(`${why} ${origin} ${req.headers.upgrade ? 'ws' : 'http'} ${url.split('?')[0]}`, 'warn', 'connect_rejected', { ip, reason: 'origin', status: 403, origin, ...rule, url });
   }
   const httpServer = http.createServer((req, res) => {
     const path = new URL(req.url ?? '/', 'http://bridge.local').pathname;
-    if (!originCheckExempt(path, !config.mcpConnectPage) && !originAllowed(req)) {
-      metrics.reject('origin');
-      logOriginRejected(clientIp(req.socket.remoteAddress, req.headers, config.trustProxyHops, config.clientIpHeader), req);
-      // No CORS header, so the page's fetch fails as a CORS error; a preflight (OPTIONS) is refused the same way.
-      res.writeHead(403, { 'content-type': 'text/plain', 'cache-control': 'no-store' });
-      res.end('Origin not allowed\n');
-      return;
+    if (!originCheckExempt(path, !config.mcpConnectPage)) {
+      const ip = clientIp(req.socket.remoteAddress, req.headers, config.trustProxyHops, config.clientIpHeader);
+      const why = originRefusal(req, ip);
+      if (why) {
+        metrics.reject('origin');
+        logOriginRejected(ip, req, why);
+        // No CORS header, so the page's fetch fails as a CORS error; a preflight (OPTIONS) is refused the same way.
+        res.writeHead(403, { 'content-type': 'text/plain', 'cache-control': 'no-store' });
+        res.end('Origin not allowed\n');
+        return;
+      }
     }
     if (path === '/routines') return handleRoutines(req, res, routineTokens, routineStore);
     if (oauth && (path.startsWith('/.well-known/oauth') || path.startsWith('/oauth/'))) { void handleOAuth(req, res, oauth, config.mcpConnectPage).then((handled) => { if (!handled) baseHandler(req, res); }).catch((e) => { log('warn', 'oauth_error', { error: String((e as Error)?.message ?? e) }); if (!res.headersSent) { res.writeHead(500); res.end(); } }); return; }
@@ -522,9 +556,8 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
   // ─── Admission ─────────────────────────────────────
 
   async function admit(req: http.IncomingMessage, ip: string): Promise<Admission> {
-    if (!originAllowed(req)) {
-      return { ok: false, status: 403, reason: 'origin', message: 'Origin not allowed' };
-    }
+    const originWhy = originRefusal(req, ip);
+    if (originWhy) return { ok: false, status: 403, reason: 'origin', message: 'Origin not allowed', originWhy };
     if (shuttingDown) return { ok: false, status: 503, reason: 'shutting_down', message: 'Bridge shutting down' };
     if (draining) return { ok: false, status: 503, reason: 'draining', message: 'Bridge is handing over to a new deployment' };
     // BUG.egress-cap-own-resume: this page's own abandoned session to the same server goes first, so
@@ -716,7 +749,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
     void admit(req, ip).then((a) => {
       if (!a.ok) {
         metrics.reject(a.reason);
-        if (a.reason === 'origin') logOriginRejected(ip, req);
+        if (a.reason === 'origin') logOriginRejected(ip, req, a.originWhy ?? 'foreign');
         else log('warn', 'connect_rejected', { ip, reason: a.reason, status: a.status, origin: req.headers.origin, url: req.url, ...(a.holders ? { holders: a.holders } : {}) });
         const readable = READABLE_REFUSALS[a.reason];
         if (readable && !socket.destroyed) {

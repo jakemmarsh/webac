@@ -217,7 +217,7 @@ async function main(): Promise<void> {
     for (const s of p.skyEmitters) { const f = []; s.object3D.traverse((o) => { if (o.isMesh) f.push(o.material.fog); });
       out.push({ name: s.object3D.name, fogEnabled: s.fogEnabled, additive: s.draws.map((d) => d.surface.additive), materialFog: f }); }
     const sm = { fogged: 0, unfogged: 0 }; const g = window.__ac.skybox && window.__ac.skybox.skyObjectsGroup; if (g) g.traverse((o) => { if (o.isMesh) { if (o.material.fog) sm.fogged++; else sm.unfogged++; } });
-    return { override: p.skyFogOverrideActive, sceneFog: !!window.__ac.sceneManager.scene.fog, envFog: window.__ac.sceneManager.hasEnvironFog, skyObjectMeshes: sm, emitters: out }; })()`;
+    return { override: p.skyFogOverrideActive, sceneFog: !!window.__ac.sceneManager.drawnFog, envFog: window.__ac.sceneManager.hasEnvironFog, skyObjectMeshes: sm, emitters: out }; })()`;
   const fogBefore = await page.evaluate(skyFog);
   await page.screenshot({ path: `${OUT}/sky-before.jpg` });
   await adminCommand(page, '@setlbenviron RedFog');

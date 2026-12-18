@@ -25,6 +25,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomInt } from 'node:crypto';
 import WebSocket from 'ws';
+import { toolKeyHeaders } from './lib/tool-key.mjs';
 import { ClientConnection, type ConnectionEvent } from '../packages/network/src/ClientConnection.js';
 import { buildCharacterCreate, parseCharacterList } from '../packages/network/src/MessageSerializer.js';
 import { GameMessageGroup } from '../packages/network/src/GameMessageGroup.js';
@@ -51,7 +52,7 @@ mkdirSync(out, { recursive: true });
 
 // Origin header: the hosted bridge admits only the deployed page's origin.
 class OriginWebSocket extends WebSocket {
-  constructor(url: string, protocols?: string | string[]) { super(url, protocols, { headers: { Origin: origin } }); }
+  constructor(url: string, protocols?: string | string[]) { super(url, protocols, { headers: { Origin: origin, ...toolKeyHeaders(url) } }); }
 }
 (globalThis as { WebSocket?: unknown }).WebSocket = OriginWebSocket;
 

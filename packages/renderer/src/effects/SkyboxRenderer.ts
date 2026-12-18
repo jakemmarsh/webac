@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { SkyDesc, SkyTimeOfDay, DayGroup, GameTime, SkyObject } from '@ac/dat-parser/file-types/RegionDesc.js';
 import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
 import type { ModelRenderer } from '../models/ModelRenderer.js';
+import { disposeOwnedGeometry } from '../models/MaterialOwnership.js';
 import {
   DUNGEON_AMBIENT_COLOR, DUNGEON_LIGHT_MINIMUM, LSCAPE_LIGHT_MINIMUM, setRetailLightLevels,
   applyRetailLighting, setSkyDiffuse, lightColourRule,
@@ -1809,7 +1810,7 @@ export class SkyboxRenderer {
     for (const entry of this.skyObjectEntries) {
       entry.mesh.traverse(child => {
         if (child instanceof THREE.Mesh) {
-          child.geometry?.dispose();
+          disposeOwnedGeometry(child.geometry); // PERF.part-geometry-share
           if (child.material instanceof THREE.Material) child.material.dispose();
         }
       });

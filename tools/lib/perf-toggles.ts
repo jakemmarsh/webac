@@ -13,11 +13,31 @@ const frustumToggle = (collect: string): { on: string; off: string } => ({
   on: `(() => { const was = (window.__perfToggleWas ??= new WeakMap()); const ms = ${collect}; for (const m of ms) { if (was.has(m)) m.frustumCulled = was.get(m); } return ms.length; })()`,
 });
 
+/** SceneManager.reviewFogOffNull, then what scene.fog holds. */
+function fogOffNullExpr(asNull: boolean): string {
+  return `(() => { const sm = window.__ac.sceneManager; if (!('reviewFogOffNull' in sm)) throw new Error('this build has no reviewFogOffNull (not the fog-off review branch)'); sm.reviewFogOffNull = ${asNull}; const f = sm.scene.fog; return f === null ? 'null' : f === sm.fogOff ? 'fogOff' : 'world'; })()`;
+}
+
 export const BUILTIN_TOGGLES: Record<string, { on: string; off: string }> = {
   /** PERF.terrain-frustum-cull: the base terrain pool and the merged overlay pool. */
   'terrain-cull': frustumToggle('(() => { const tr = window.__ac.terrainRenderer; return [...tr.baseTerrainPool.meshes, ...tr.overlayMergePool.meshes]; })()'),
   /** PERF.particle-frustum-cull: particle draw meshes (instanced meshes with a cullSphere). */
   'particle-cull': frustumToggle('(() => { const out = []; window.__ac.sceneManager.scene.traverse((o) => { if (o.isInstancedMesh && o.cullSphere) out.push(o); }); return out; })()'),
+  /**
+   * PERF.fog-off-keeps-programs (review tooling): on = fog off keeps a fog that
+   * draws nothing in scene.fog (the branch); off = fog off nulls scene.fog (main).
+   * Changes something only while fog is off (the Map View, or Disable Distance
+   * Fog). Each side returns what scene.fog holds after: 'null' | 'fogOff' | 'world'.
+   */
+  'fog-off-null': { off: fogOffNullExpr(true), on: fogOffNullExpr(false) },
+  /**
+   * PERF.part-geometry-share: off gives every plain mesh in the scene its own geometry (the path before
+   * the change) and builds new ones that way; on shares the cached geometries again. Returns meshes changed.
+   */
+  'geometry-share': {
+    on: 'window.__ac.modelRenderer.setGeometrySharing(true, window.__ac.sceneManager.scene)',
+    off: 'window.__ac.modelRenderer.setGeometrySharing(false, window.__ac.sceneManager.scene)',
+  },
 };
 
 /**

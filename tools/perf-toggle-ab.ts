@@ -14,7 +14,7 @@
  * `noise`. The place's verdict is the median render time's.
  *
  * Usage (env; AC_URL / AC_BASE / AC_ACCOUNT … as tools/lib/game-session.ts):
- *   TOGGLE=terrain-cull | particle-cull      a built-in (tools/lib/perf-toggles.ts)
+ *   TOGGLE=terrain-cull | particle-cull | fog-off-null   a built-in (tools/lib/perf-toggles.ts)
  *   AB_ON='<js>' AB_OFF='<js>'               or a snippet pair evaluated in the page
  *   TELES='@telepoi Holtburg|@telepoi Arwic' places (admin accounts); none = where the character stands
  *   THROTTLE=4                               CDP CPU throttle (Emulation.setCPUThrottlingRate)

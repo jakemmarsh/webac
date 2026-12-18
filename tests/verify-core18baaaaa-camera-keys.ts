@@ -353,7 +353,9 @@ describe('CORE.18.b.a.a.a.a.a — SceneManager fog system (SmartBox::DisableFogg
     const fog = fogOf(sm);
     expect(fog).not.toBeNull();
     sm.setFogSystemDisabled(true);
-    expect(sm.scene.fog).toBeNull();
+    expect(sm.drawnFog).toBeNull();
+    // PERF.fog-off-keeps-programs — the scene keeps A fog (program keys unchanged) that draws nothing.
+    expect(sm.scene.fog).toBe(sm.fogOff);
     expect(sm.isFogSystemDisabled).toBe(true);
     sm.setFogSystemDisabled(false);
     expect(sm.scene.fog).toBe(fog);
@@ -365,14 +367,14 @@ describe('CORE.18.b.a.a.a.a.a — SceneManager fog system (SmartBox::DisableFogg
     sm.setFogSystemDisabled(true);
     sm.setFogEnabled(false);
     sm.setFogSystemDisabled(false);
-    expect(sm.scene.fog).toBeNull();
+    expect(sm.drawnFog).toBeNull();
     sm.setFogEnabled(true);
     expect(sm.scene.fog).toBe(fog);
     // Enabling it while the system is off keeps it hidden until the system is back.
     sm.setFogEnabled(false);
     sm.setFogSystemDisabled(true);
     sm.setFogEnabled(true);
-    expect(sm.scene.fog).toBeNull();
+    expect(sm.drawnFog).toBeNull();
     sm.setFogSystemDisabled(false);
     expect(sm.scene.fog).toBe(fog);
   });
@@ -392,14 +394,14 @@ describe('CORE.18.b.a.a.a.a.a — SceneManager fog system (SmartBox::DisableFogg
     sm.setFogSystemDisabled(true);
     sky.setEnvironOverride({ fogColor: 0xff0000, fogMin: 1, fogMax: 50, ambientColor: 0xff0000, ambientLevel: 0.4 });
     for (let i = 0; i < 40; i++) sky.update(0.8);
-    expect(sm.scene.fog).toBeNull();
+    expect(sm.drawnFog).toBeNull();
     sm.setFogSystemDisabled(false);
     expect(fogOf(sm)).toBe(fog);
     expect(fog.far).toBe(50);
     sm.setFogSystemDisabled(true);
     sky.setEnvironOverride(null);
     sky.update(0.8);
-    expect(sm.scene.fog).toBeNull();
+    expect(sm.drawnFog).toBeNull();
     sm.setFogSystemDisabled(false);
     expect(sm.scene.fog).toBe(fog);
     expect(fog.far).toBe(1000);

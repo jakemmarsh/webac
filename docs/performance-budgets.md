@@ -262,6 +262,11 @@ named these, all proven on the stub GL (tests/verify-perf-prewarm-play-keys.ts):
 - `Lambert/landscape:*+n`: the merged terrain meshes were added to the scene
   without `noteAdded`. `BaseTerrainPool` / `OverlayMergePool.onMeshAdded` now
   hand them to the play-time warm.
+- Every material again without `f`: fog turned off in play (Map View, Disable
+  Distance Fog) set `scene.fog = null`, and every program is keyed on the
+  scene having a fog. `SceneManager.fogOff` (a fog whose factor is 0) stands
+  in, so both states share programs; read the drawn fog with
+  `sceneManager.drawnFog`, never `scene.fog`.
 
 Programs with no `+w` / `+n` suffix were made by a compile, not a draw
 (streamed content's play-time warm, or a later cover in the same minute):

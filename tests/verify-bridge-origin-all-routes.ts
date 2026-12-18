@@ -5,8 +5,10 @@
  *
  * Both directions, per route, on the real bridge (createBridgeServer) over real sockets:
  *   - an Origin the allowlist refuses gets 403 everywhere a page calls, and one connect_rejected line;
- *   - an allowed origin, a loopback dev origin and a request with NO Origin header (curl, the
- *     monitor, health checks, Node tools, the site build) get exactly the answer they got before.
+ *   - an allowed origin and (while BRIDGE_REQUIRE_ORIGIN is the default `observe`) a request with NO
+ *     Origin header get exactly the answer they got before.
+ * SEC.bridge-own-sites-only (tests/verify-bridge-own-sites-only.ts) made the rule strict beside a named
+ * list: a loopback origin is refused there, and `enforce` refuses a missing Origin.
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import * as http from 'http';
@@ -20,8 +22,8 @@ type Line = { level: string; event: string; fields: Record<string, unknown> };
 const OURS = 'https://playwebac.com';
 const FOREIGN = 'https://copy.rehost.example';
 const LOCAL = 'http://localhost:5173';
-/** The callers that must keep working: our site, a Vite dev page (any port, either loopback name), and no Origin at all. */
-const LEGIT: (string | undefined)[] = [OURS, LOCAL, 'http://127.0.0.1:4173', undefined];
+/** The callers that must keep working on a production-shaped bridge: our site, its staging host, and (in observe mode) no Origin at all. */
+const LEGIT: (string | undefined)[] = [OURS, 'https://next.playwebac.com', undefined];
 
 function config(env: Record<string, string> = {}): BridgeConfig {
   const c = resolveBridgeConfig([], {
@@ -107,7 +109,7 @@ describe('the origin allowlist covers every browser-facing bridge route (SEC.bri
   ];
   const HOSTED = { BRIDGE_MCP: 'on', BRIDGE_CONNECT_PAGE: `${OURS}/` };
 
-  it.each(PAGE_ROUTES)('%s: allowed, loopback and absent Origins get the usual answer', async (_name, method, path, opts, usual) => {
+  it.each(PAGE_ROUTES)('%s: allowed and absent Origins get the usual answer', async (_name, method, path, opts, usual) => {
     const { port, lines } = await start(HOSTED);
     for (const origin of LEGIT) {
       const r = await call(port, method, path, origin, opts);
@@ -176,6 +178,14 @@ describe('the origin allowlist covers every browser-facing bridge route (SEC.bri
     expect((await call(port, 'GET', '/servers', 'https://bridge.hosted.example')).status).toBe(403);
   });
 
+  it.each(PAGE_ROUTES)('%s: a dev bridge (no allowlist) takes a loopback page and a request with no Origin', async (_name, method, path, opts, usual) => {
+    const { port, lines } = await start({ ...HOSTED, BRIDGE_ALLOWED_ORIGINS: '', BRIDGE_CONNECT_PAGE: `${LOCAL}/` });
+    for (const origin of [LOCAL, 'http://127.0.0.1:4173', undefined]) {
+      expect((await call(port, method, path, origin, opts)).status, `Origin ${origin ?? '(none)'}`).toBe(usual);
+    }
+    expect(lines.filter(l => l.event === 'connect_rejected' || l.event === 'origin_missing')).toHaveLength(0);
+  });
+
   it('BRIDGE_ALLOWED_ORIGINS=* (a dev bridge) refuses nobody, as for the game socket', async () => {
     const { port, lines } = await start({ BRIDGE_ALLOWED_ORIGINS: '*' });
     expect((await call(port, 'GET', '/servers', FOREIGN)).status).toBe(200);
@@ -241,9 +251,12 @@ describe('originCheckExempt', () => {
     expect(isOriginAllowed(undefined, allowed)).toBe(true);
     expect(isOriginAllowed('', allowed)).toBe(true);
     expect(isOriginAllowed(`${OURS.toUpperCase()}/`, allowed)).toBe(true);
-    expect(isOriginAllowed('http://localhost:5173', allowed)).toBe(true);
-    expect(isOriginAllowed('https://127.0.0.1:8443', allowed)).toBe(true);
-    expect(isOriginAllowed('http://[::1]:5173', allowed)).toBe(true);
+    // Beside a named list a loopback page is not our site; with no list (dev) it is admitted.
+    expect(isOriginAllowed('http://localhost:5173', allowed)).toBe(false);
+    expect(isOriginAllowed('https://127.0.0.1:8443', allowed)).toBe(false);
+    expect(isOriginAllowed('http://[::1]:5173', allowed)).toBe(false);
+    expect(isOriginAllowed('http://localhost:5173', [])).toBe(true);
+    expect(isOriginAllowed('http://[::1]:5173', [])).toBe(true);
     expect(isOriginAllowed(FOREIGN, allowed)).toBe(false);
     expect(isOriginAllowed(FOREIGN, [])).toBe(false);
     expect(isOriginAllowed(FOREIGN, '*')).toBe(true);

@@ -295,13 +295,14 @@ describe('ModelRenderer.geometryCache — bounded LRU', () => {
     expect(m1).not.toBeNull();
     expect(m2).not.toBeNull();
     expect(mr.cacheSize).toBe(1);
-    // second createMesh only re-reads the GfxObj for its surface list — the
-    // geometry build is served from cache
-    expect(calls.length).toBe(callsAfterFirst + 1);
+    // PERF.part-geometry-share — the second createMesh reads nothing: the
+    // GfxObj's surface batches are cached with their geometries
+    expect(calls.length).toBe(callsAfterFirst);
 
-    // both meshes share the SAME cached position array (zero-copy reuse)
+    // both meshes draw the SAME cached geometry (one set of GPU buffers)
     const g1 = (m1!.children[0] as THREE.Mesh).geometry;
     const g2 = (m2!.children[0] as THREE.Mesh).geometry;
+    expect(g1).toBe(g2);
     expect(g1.getAttribute('position').array).toBe(g2.getAttribute('position').array);
     expect(g1.getIndex()!.count).toBe(3); // one triangle
   });

@@ -19,7 +19,7 @@ import { DUNGEON } from './capture-scenes.js';
 const OUT = join(REPO, 'verification', 'sylsfear-canopy-bright-cards');
 mkdirSync(OUT, { recursive: true });
 
-const FOG_JS = `(() => { const a = window.__ac; const f = a.sceneManager.scene.fog; const s = a.skybox;
+const FOG_JS = `(() => { const a = window.__ac; const f = a.sceneManager.drawnFog; const s = a.skybox;
   return { sealed: s.isSealedInterior, tod: Math.round(s.currentTimeOfDay * 1000) / 1000,
     fog: f ? { c: f.color.getHexString('srgb'), near: Math.round(f.near * 10) / 10, far: Math.round(f.far * 10) / 10 } : null }; })()`;
 

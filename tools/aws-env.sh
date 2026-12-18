@@ -19,7 +19,7 @@ case "$op" in
   show)
     printf '%s\n' "$current" | awk -F= 'NF {
       k=$1; v=substr($0, length(k)+2)
-      if (k ~ /SECRET|TOKEN|PASSWORD|ACCOUNTS/) v="<" length(v) " chars>"
+      if (k ~ /SECRET|TOKEN|PASSWORD|ACCOUNTS|_KEY$/) v="<" length(v) " chars>"
       print k "=" v }'
     exit 0 ;;
   set|unset) ;;

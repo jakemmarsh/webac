@@ -12,7 +12,7 @@
  *   SPOT='@teleloc 0x… [x y z]'  STAGES=30,60,120  THROTTLE=4  SAMPLE_MS=6000  MIX=185:5,188:4,4099:4,7:5,192:2
  */
 import { adminCommand, deleteSpawnsNear, enterWorld } from './lib/game-session.ts';
-import { FRAME_SAMPLER_SRC, type SampledSlice } from './lib/perf-toggles.ts';
+import { BUILTIN_TOGGLES, FRAME_SAMPLER_SRC, type SampledSlice } from './lib/perf-toggles.ts';
 import { median, percentile } from './lib/perf-stats.ts';
 
 const spot = process.env.SPOT ?? '@teleloc 0x9E440021 [100.5 13.0 33.6]';
@@ -76,9 +76,11 @@ for (const target of stages) {
 // AB_SWITCHES='sceneManager.matrixDirtySkip,sceneManager.offscreenSkip': with the whole crowd up, a same-frame
 // pixel A/B (all listed switches on vs off, 16 headings x 3 pitches) and an interleaved A / A' / B at the throttle
 // for each switch and for all together (window.__ac.<path> = true is "on").
+// AB_SWITCHES=geometry-share (or crowd-instancing): a built-in toggle by name instead of a path.
 const switches = (process.env.AB_SWITCHES ?? '').split(',').map((x) => x.trim()).filter(Boolean);
 if (switches.length) {
-  const setJs = (paths: string[], on: boolean) => paths.map((q) => `window.__ac.${q} = ${on};`).join(' ');
+  // A name in tools/lib/perf-toggles.ts BUILTIN_TOGGLES (geometry-share, crowd-instancing) runs that toggle's snippet.
+  const setJs = (paths: string[], on: boolean) => paths.map((q) => (BUILTIN_TOGGLES[q] ? `${BUILTIN_TOGGLES[q][on ? 'on' : 'off']};` : `window.__ac.${q} = ${on};`)).join(' ');
   const px = await page.evaluate(`(() => {
     const ac = window.__ac, sm = ac.sceneManager, r = sm.renderer, gl = r.getContext(), cam = sm.camera;
     const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;

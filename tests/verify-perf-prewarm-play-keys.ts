@@ -50,7 +50,7 @@ import { describe, it, expect, afterEach, beforeAll } from 'vitest';
 import * as THREE from 'three';
 import { SurfaceType } from '../packages/dat-parser/src/file-types/Surface.js';
 import { RendererWarmup, PARALLEL_COMPILE_EXT, uploadKind } from '../packages/renderer/src/scene/RendererWarmup.js';
-import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
+import { SceneManager, FOG_OFF_NEAR } from '../packages/renderer/src/scene/SceneManager.js';
 import {
   buildPlayWarmSet, EMPTY_PART_SURFACE_TYPES, PLAY_WARM_CLIP_NAMES, PLAY_WARM_EMPTY_PART_NAMES, PLAY_WARM_NAV_LINES_NAME,
   PLAY_WARM_PARTICLE_NAMES, PLAY_WARM_PUNCH_NAMES,
@@ -232,12 +232,15 @@ const materialsOf = (roots: readonly THREE.Object3D[]): THREE.Material[] =>
  * fog), the real DatLightBudget under fixedLightCount with the era's caps,
  * the viewer light, a sun; one outdoor creature. Then one whole cover warm.
  */
-async function world(era: Era, parallel: boolean, withSet = true, fog = true) {
+async function world(era: Era, parallel: boolean, withSet = true, fog = true, fogOffNull = false) {
   pointLightRule.value = era.rule;
   const clock = { ms: 0 };
   const { renderer, stub } = createStubRenderer(64, 64, { extensions: parallel ? [PARALLEL_COMPILE_EXT] : [] });
   const sm = new SceneManager({ fogColor: 0x808080, fogNear: 100, fogFar: 500 });
-  // Disable Distance Fog (CharacterOption 0x30), applied at startup: the scene has no fog from the first cover on.
+  // Disable Distance Fog (CharacterOption 0x30), applied at startup: no fog is drawn from the first cover on.
+  // PERF.fog-off-keeps-programs: scene.fog is then the stand-in that draws nothing; `fogOffNull` is the build
+  // production's label came from (scene.fog null), kept reachable by the review switch.
+  sm.reviewFogOffNull = fogOffNull;
   if (!fog) sm.setFogEnabled(false);
   const scene = sm.scene;
   const camera = sm.camera;
@@ -448,21 +451,26 @@ for (const era of ERAS) {
 }
 
 describe('PERF.prewarm-leftovers — Disable Distance Fog on (production\'s `LineBasic:vo.p78.d1+n`)', () => {
-  for (const parallel of [true, false]) {
-    it(`${parallel ? 'KHR compileAsync' : 'sliced warm'}: the set is compiled against the fogless scene, and the same play creates no program`, async () => {
-      const h = await world(ERAS[0], parallel, true, false);
-      expect(h.scene.fog).toBeNull();
+  // fogOffNull: the build production's label came from (fog off = scene.fog null). Without it, PERF.fog-off-keeps-programs:
+  // fog off keeps a fog that draws nothing, so the programs are the fog-on ones (`f` in the label).
+  for (const fogOffNull of [false, true]) {
+    for (const parallel of [true, false]) {
+      it(`${fogOffNull ? 'scene.fog null (old)' : 'the no-op fog'}, ${parallel ? 'KHR compileAsync' : 'sliced warm'}: the set is compiled against the scene as fog-off leaves it, and the same play creates no program`, async () => {
+        const h = await world(ERAS[0], parallel, true, false, fogOffNull);
+        if (fogOffNull) expect(h.scene.fog).toBeNull();
+        else expect((h.scene.fog as THREE.Fog).near).toBe(FOG_OFF_NEAR);
+        const { made } = play(h);
+        expect(total(made)).toEqual([]);
+      });
+    }
+
+    it(`${fogOffNull ? 'scene.fog null (old)' : 'the no-op fog'}, the control: without the set the nav lines link ${fogOffNull ? 'production\'s program' : 'the fog-on program'}, and no other line program exists`, async () => {
+      const h = await world(ERAS[0], true, false, false, fogOffNull);
       const { made } = play(h);
-      expect(total(made)).toEqual([]);
+      expect(made.navLines).toEqual([`LineBasic:v${fogOffNull ? '' : 'f'}o.p${POOL_TOTAL}.d1`]);
+      expect(h.programs().map(p => programKindLabel(p)).filter(l => l.startsWith('Line'))).toEqual(made.navLines);
     });
   }
-
-  it('the control: without the set the nav lines link production\'s program, and no other line program exists', async () => {
-    const h = await world(ERAS[0], true, false, false);
-    const { made } = play(h);
-    expect(made.navLines).toEqual([`LineBasic:vo.p${POOL_TOTAL}.d1`]);
-    expect(h.programs().map(p => programKindLabel(p)).filter(l => l.startsWith('Line'))).toEqual(made.navLines);
-  });
 });
 
 /**

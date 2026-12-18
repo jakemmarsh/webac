@@ -152,8 +152,10 @@
  *    material we make. Its object enters the scene in play (the automation
  *    window's Show Nav Lines with a route loaded), past RendererWarmup.noteAdded.
  *    Built by createNavLinesObject. No `f` in production's label: that player
- *    has Disable Distance Fog on (scene.fog null); the set compiles against
- *    the scene's fog either way.
+ *    had Disable Distance Fog on, which nulled scene.fog in that build
+ *    (PERF.fog-off-keeps-programs: it now keeps a fog that draws nothing, so
+ *    the label gains the `f`); the set compiles against the scene's fog
+ *    either way.
  *
  * So 4 × 5 + 2 + 5 + 2 + 2 + 1 = 32 drawables and programs. The line's upload
  * kind is the punch's (no normals), and it is never in the upload draw: still

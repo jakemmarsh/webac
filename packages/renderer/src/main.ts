@@ -2209,6 +2209,8 @@ async function main() {
     fogNear: 300,
     fogFar: 1800,
   });
+  // REVIEW TOOLING (PERF.fog-off-keeps-programs; delete when the branch is judged): ?fogOffNull=1 starts with main's old fog-off (scene.fog = null). Dev / debug pages only.
+  if (urlOverridesEnabled() && new URLSearchParams(window.location.search).get('fogOffNull') === '1') sceneManager.reviewFogOffNull = true;
   sceneManager.initRenderer(canvas);
   // CORE.17.h.g.c — the Anisotropic filtering choice runs at the device cap
   // (retail leaves D3DSAMP_MAXANISOTROPY at the driver value).
@@ -2621,6 +2623,8 @@ async function main() {
     const out = {
       families,
       templates: sceneryInstancer.sweep(live.geometries) + buildingInstancer.sweep(live.geometries),
+      // PERF.part-geometry-share — after the instancers let go of their templates (the same geometries).
+      geometries: modelRenderer.sweepGeometries(live.geometries),
       materials: materialFactory.sweep(live.materials),
       textures: textureManager.sweep(live.textures),
     };

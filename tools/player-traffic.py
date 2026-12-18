@@ -119,7 +119,10 @@ def cloudwatch(since, use_cache=True):
 def server_names():
     """World id -> name: the bridge's live /servers, else the site's saved snapshot."""
     try:
-        with urllib.request.urlopen(SERVERS_URL, timeout=10) as r:
+        # No Origin from Python: the bridge takes the tool key instead (WEBAC_TOOL_KEY; tools/lib/tool-key.mjs).
+        key = os.environ.get('WEBAC_TOOL_KEY', '').strip()
+        req = urllib.request.Request(SERVERS_URL, headers={'x-webac-tool-key': key} if key else {})
+        with urllib.request.urlopen(req, timeout=10) as r:
             feed = json.load(r)
     except Exception:
         try:

@@ -1458,3 +1458,16 @@ UPLOAD_KEY=… npx tsx tools/upload-stream-set-r2.ts <worker url> /tmp/acjs-dat-
 
 A dry stage against the live pointer (2026-12-02) built 46 files, 3.9 MB raw, 0.92 MB gzip, object
 `v1/o/cbcb23a7055a0d34`, from the live boot + skeleton packs. A full publish (`main()`) builds the pack from the DATs.
+
+## Other sites are refused at the edge (2026-12-17)
+
+`dats.playwebac.com` keeps its `*` CORS policy (one cached copy per file, no `Vary`), so the bucket cannot tell sites
+apart. A Cloudflare custom security rule on the `playwebac.com` zone does it before the cache: "dats: block other sites"
+(Security → Security rules), action Block, for a request to host `dats.playwebac.com` that carries an `Origin` header
+which is not `https://playwebac.com`, `https://www.playwebac.com`, `https://next.playwebac.com`, or one starting
+`http://localhost` / `http://127.0.0.1` (local dev against the hosted sets). A request with no `Origin` (curl, our
+tools, cloud sessions) passes: this stops other sites' pages, which cannot forge the header; it is not access control.
+A new site of ours (another hostname) must be added to the rule or its players get 403s on every data file.
+Checked from outside after deploy: foreign origins, `null` and look-alike hosts 403 on set JSON and raw ranges; ours,
+localhost and no-Origin 200 / 206; playwebac.com loaded 209 data files in a browser. In zsh pass the header as an
+array (`h=(-H "Origin: $o")`); `${o:+-H "Origin: $o"}` is one word and sends no header.

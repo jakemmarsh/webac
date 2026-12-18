@@ -35,6 +35,39 @@ export function isSharedMaterial(material: THREE.Material): boolean {
   return sharedMaterials.has(material) || sharedMaterials.has(cellObjectBaseOf(material));
 }
 
+/**
+ * PERF.part-geometry-share — who owns a geometry. ModelRenderer hands ONE
+ * cached BufferGeometry per (GfxObj, surface batch) to every mesh drawing it
+ * (retail: every CPhysicsPart of a GfxObj draws the one DBObj). The same two
+ * rules as for materials: a mesh's teardown never disposes a shared geometry,
+ * and a per-object change to vertex data takes a clone first (nothing in the
+ * renderer writes a GfxObj geometry in place; ParticleSystem clones). A
+ * geometry the cache has let go (ModelRenderer.sweepGeometries / an eviction)
+ * is unmarked, so whatever still holds it owns it again.
+ */
+const sharedGeometries = new WeakSet<THREE.BufferGeometry>();
+
+/** Register a geometry as shared (cache-owned); returns it for chaining. */
+export function markSharedGeometry<T extends THREE.BufferGeometry>(geometry: T): T {
+  sharedGeometries.add(geometry);
+  return geometry;
+}
+
+/** The cache no longer owns `geometry`: its holders do. */
+export function unmarkSharedGeometry(geometry: THREE.BufferGeometry): void {
+  sharedGeometries.delete(geometry);
+}
+
+/** True while `geometry` belongs to ModelRenderer's cache. */
+export function isSharedGeometry(geometry: THREE.BufferGeometry | null | undefined): boolean {
+  return !!geometry && sharedGeometries.has(geometry);
+}
+
+/** Dispose a mesh's geometry unless a cache owns it. */
+export function disposeOwnedGeometry(geometry: THREE.BufferGeometry | null | undefined): void {
+  if (geometry && !sharedGeometries.has(geometry)) geometry.dispose();
+}
+
 /** Dispose the owned materials in a mesh's material slot; shared ones are left alone. */
 export function disposeOwnedMaterials(material: THREE.Material | THREE.Material[] | null | undefined): void {
   if (!material) return;
@@ -50,9 +83,9 @@ export function disposeOwnedMaterials(material: THREE.Material | THREE.Material[
 }
 
 /**
- * Free a removed subtree's GPU resources with the ownership rule above:
- * per-mesh geometry is disposed, owned materials are disposed, shared
- * materials are not. Instancer/pool output (`userData.sharedResources`)
+ * Free a removed subtree's GPU resources with the ownership rules above:
+ * owned geometry and owned materials are disposed, shared (cache-owned)
+ * geometry and materials are not. Instancer/pool output (`userData.sharedResources`)
  * shares its template geometry + materials, so only its instance buffer goes.
  */
 export function disposeObjectTree(root: THREE.Object3D): void {
@@ -62,7 +95,7 @@ export function disposeObjectTree(root: THREE.Object3D): void {
       return;
     }
     if (child instanceof THREE.Mesh || child instanceof THREE.Points || child instanceof THREE.Line) {
-      child.geometry?.dispose();
+      disposeOwnedGeometry(child.geometry);
       disposeOwnedMaterials(child.material as THREE.Material | THREE.Material[]);
     }
   });

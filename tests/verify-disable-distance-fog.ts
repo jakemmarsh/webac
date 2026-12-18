@@ -11,7 +11,8 @@
  *  - SceneManager keeps a `savedFog: THREE.Fog | null` field
  *    (assigned in the constructor when fog is set up).
  *  - `setFogEnabled(enabled)`: when `false`, saves `scene.fog` and
- *    nulls it; when `true`, restores `scene.fog` from `savedFog`.
+ *    swaps in `fogOff` (a fog that draws nothing; `drawnFog` is null); when
+ *    `true`, restores `scene.fog` from `savedFog`.
  *  - Live fog-color/range updates in main.ts (dungeon enter at
  *    line ~2659, surface enter at ~4040, etc.) all null-check
  *    `scene.fog`, so they harmlessly skip while disabled.
@@ -29,7 +30,9 @@ import { eraClientRules } from '../packages/renderer/src/era/EraFeatures.js';
 import { eraProfile } from '../packages/renderer/src/era/EraProfiles.js';
 import { resolve } from 'node:path';
 import * as THREE from 'three';
-import { SceneManager } from '../packages/renderer/src/scene/SceneManager.js';
+import { SceneManager, FOG_OFF_NEAR, FOG_OFF_FAR } from '../packages/renderer/src/scene/SceneManager.js';
+import { patchFogFragment } from '../packages/renderer/src/effects/RetailFog.js';
+import { createStubRenderer } from './_harness/stubGl.js';
 import { SkyboxRenderer } from '../packages/renderer/src/effects/SkyboxRenderer.js';
 
 const REPO = resolve(__dirname, '..');
@@ -61,13 +64,15 @@ describe('FAITHFUL.490 — SceneManager.setFogEnabled', () => {
     expect([fog.color.getHex(), fog.near, fog.far]).toEqual([0x8899aa, 100, 1500]);
   });
 
-  it('setFogEnabled(false) nulls scene.fog; setFogEnabled(true) restores the same instance', () => {
+  it('setFogEnabled(false) draws no fog (scene.fog is the no-op fogOff, PERF.fog-off-keeps-programs); setFogEnabled(true) restores the same instance', () => {
     const sm = make();
     const fog = sm.scene.fog;
     sm.setFogEnabled(false);
-    expect(sm.scene.fog).toBeNull();
+    expect(sm.drawnFog).toBeNull();
+    expect(sm.scene.fog).toBe(sm.fogOff);
+    expect(fog).not.toBe(sm.fogOff);
     sm.setFogEnabled(false);
-    expect(sm.scene.fog).toBeNull();
+    expect(sm.drawnFog).toBeNull();
     sm.setFogEnabled(true);
     expect(sm.scene.fog).toBe(fog);
     sm.setFogEnabled(true);
@@ -96,7 +101,7 @@ describe('FAITHFUL.490 — SceneManager.setFogEnabled', () => {
     sky.setFogEnabled(false);
     sky.setEnvironOverride({ fogColor: 0xff0000, fogMin: 1, fogMax: 50, ambientColor: 0xff0000, ambientLevel: 0.4 });
     for (let i = 0; i < 40; i++) sky.update(0.8);
-    expect(sm.scene.fog).toBeNull();
+    expect(sm.drawnFog).toBeNull();
     expect(fog.far).toBe(1500); // the fog branch never ran
     sm.setFogEnabled(true);
     sky.setFogEnabled(true);
@@ -161,5 +166,92 @@ describe('FAITHFUL.490 citations', () => {
   });
   it('main.ts cites FAITHFUL.490', () => {
     expect(MAIN).toMatch(/FAITHFUL\.490/);
+  });
+});
+
+describe('PERF.fog-off-keeps-programs — turning fog off or on in play keeps every program', () => {
+  /** A lit and an unlit mesh drawn through the real SceneManager scene on a real WebGLRenderer (stub context). */
+  function drawn() {
+    const { renderer } = createStubRenderer(64, 64);
+    const sm = new SceneManager({ fogColor: 0x808080, fogNear: 100, fogFar: 500 });
+    sm.camera.position.set(0, 0, 10);
+    sm.camera.updateMatrixWorld(true);
+    sm.scene.add(new THREE.DirectionalLight(0xffffff, 1));
+    for (const m of [new THREE.MeshLambertMaterial(), new THREE.MeshBasicMaterial()]) {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(), m);
+      mesh.frustumCulled = false;
+      sm.scene.add(mesh);
+    }
+    const frame = (act: () => void): number => {
+      const before = (renderer.info.programs ?? []).length;
+      act();
+      renderer.render(sm.scene, sm.camera);
+      return (renderer.info.programs ?? []).length - before;
+    };
+    return { sm, frame };
+  }
+
+  it('Map View and Disable Distance Fog, in any order, create no program', () => {
+    const { sm, frame } = drawn();
+    const fog = sm.scene.fog;
+    expect(frame(() => { /* first draw */ })).toBe(2);
+    expect(frame(() => sm.setFogSystemDisabled(true))).toBe(0);
+    expect(sm.drawnFog).toBeNull();
+    expect(frame(() => sm.setFogEnabled(false))).toBe(0);
+    expect(frame(() => sm.setFogSystemDisabled(false))).toBe(0);
+    expect(sm.drawnFog).toBeNull();
+    expect(frame(() => sm.setFogEnabled(true))).toBe(0);
+    expect(sm.scene.fog).toBe(fog);
+    // What `scene.fog = null` did (the old fog-off): every material in view takes a new program.
+    expect(frame(() => { sm.scene.fog = null; })).toBe(2);
+  });
+
+  it('review switch: reviewFogOffNull restores the old fog-off (scene.fog null) and flips live in both fog-off states', () => {
+    const { sm, frame } = drawn();
+    const fog = sm.scene.fog;
+    expect(sm.reviewFogOffNull).toBe(false);
+    expect(frame(() => { /* first draw */ })).toBe(2);
+    // Flipped while fog is drawn: nothing changes until fog goes off.
+    sm.reviewFogOffNull = true;
+    expect(sm.scene.fog).toBe(fog);
+    expect(frame(() => sm.setFogEnabled(false))).toBe(2); // the old behaviour: the no-fog programs
+    expect(sm.scene.fog).toBeNull();
+    expect(sm.drawnFog).toBeNull();
+    // Flipped while fog is off (Disable Distance Fog): the stand-in swaps in place, and back.
+    sm.reviewFogOffNull = false;
+    expect(sm.scene.fog).toBe(sm.fogOff);
+    expect(frame(() => { /* same programs as with fog */ })).toBe(0);
+    sm.reviewFogOffNull = true;
+    expect(sm.scene.fog).toBeNull();
+    sm.setFogEnabled(true);
+    expect(sm.scene.fog).toBe(fog);
+    // The Map View's fog-off, old behaviour, then flipped under it.
+    sm.setFogSystemDisabled(true);
+    expect(sm.scene.fog).toBeNull();
+    sm.reviewFogOffNull = false;
+    expect(sm.scene.fog).toBe(sm.fogOff);
+    sm.setFogSystemDisabled(false);
+    expect(sm.scene.fog).toBe(fog);
+    // A scene that never had a fog keeps null on either side.
+    const bare = new SceneManager();
+    bare.reviewFogOffNull = true;
+    bare.reviewFogOffNull = false;
+    expect(bare.scene.fog).toBeNull();
+  });
+
+  it('the fog that stands in draws nothing: its factor is exactly 0 at every distance, in the shipped fog expression', () => {
+    // effects/RetailFog: fogFar > fogNear ? clamp((d - near) / (far - near), 0, 1) : step(near, d)
+    expect(patchFogFragment(THREE.ShaderChunk.fog_fragment)).toContain('fogFar > fogNear ? clamp( ( vFogDepth - fogNear ) / ( fogFar - fogNear ), 0.0, 1.0 )');
+    const f32 = Math.fround;
+    const factor = (d: number) => Math.min(1, Math.max(0, f32(f32(f32(d) - f32(FOG_OFF_NEAR)) / f32(f32(FOG_OFF_FAR) - f32(FOG_OFF_NEAR)))));
+    expect(FOG_OFF_FAR).toBeGreaterThan(FOG_OFF_NEAR);
+    expect(Number.isFinite(f32(FOG_OFF_FAR))).toBe(true);
+    for (const d of [0, 0.1, 1, 500, 5000, 1e6, 1e9]) expect(factor(d)).toBe(0);
+    const sm = new SceneManager({ fogColor: 0x808080 });
+    expect([sm.fogOff.near, sm.fogOff.far]).toEqual([FOG_OFF_NEAR, FOG_OFF_FAR]);
+    // The sky's fog writes go to the world fog it was handed, never to the stand-in.
+    sm.setFogEnabled(false);
+    expect(sm.scene.fog).toBe(sm.fogOff);
+    expect(sm.fogOff.color.getHex()).toBe(0x000000);
   });
 });

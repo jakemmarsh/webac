@@ -12,7 +12,7 @@ import { OverlayMergePool, type PooledOverlayBucket } from './OverlayMergePool.j
 import { BaseTerrainPool } from './BaseTerrainPool.js';
 import { applyRetailLighting } from '../models/RetailLighting.js';
 import { textureSamplerPrefs, EOL_REGION_BASE_TEX_SIZE } from '../models/TextureSamplerPrefs.js';
-import { disposeOwnedMaterials } from '../models/MaterialOwnership.js';
+import { disposeOwnedGeometry, disposeOwnedMaterials } from '../models/MaterialOwnership.js';
 import {
   cellAlphaUVs, cellPalCode, terrainBlend, roadCodes, roadCornersFromMask,
   findTerrainAlpha, findRoadAlpha,
@@ -1057,7 +1057,8 @@ export class TerrainRenderer {
       if (child instanceof THREE.InstancedMesh) child.dispose();
       return;
     }
-    child.geometry.dispose();
+    // PERF.part-geometry-share — a ModelRenderer geometry is shared the same way.
+    disposeOwnedGeometry(child.geometry);
     // REND.shared-cached-material-disposed-faded — a MaterialFactory-cached
     // material is shared with every other mesh drawing that surface.
     disposeOwnedMaterials(child.material as THREE.Material | THREE.Material[]);

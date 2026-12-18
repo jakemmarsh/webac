@@ -40,6 +40,11 @@ Pick one:
      npx tsx services/ws-tcp-bridge/src/bridge.ts
    ```
 
+   With `BRIDGE_ALLOWED_ORIGINS` set, only the listed sites' pages get in: a page served from
+   `localhost` is refused (`BRIDGE_ALLOW_LOOPBACK_ORIGINS=1` admits it, for your own testing), and
+   `BRIDGE_REQUIRE_ORIGIN=enforce` also refuses scripts that send no Origin header (the default only
+   logs them; `/healthz` always answers a plain request).
+
    Put it behind TLS (`wss://`). Players then use **Custom…** in the launcher
    with your bridge's address. The packets come from your own machine, so
    your per-IP rules see the bridge's local address. Set

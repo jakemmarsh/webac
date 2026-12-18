@@ -35,6 +35,7 @@ import { randomBytes, randomInt } from 'node:crypto';
 import { chromium, type Page } from 'playwright';
 import { GPU_ARGS, DEFAULT_VIEWPORT, typeIntoLauncherField } from './lib/game-session.js';
 import { createRunProfile } from './lib/temp-profile.js';
+import { toolKeyHeaders } from './lib/tool-key.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name: string, dflt: string): string => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] ?? dflt : dflt; };
@@ -73,7 +74,7 @@ function playerName(): string {
 
 async function main(): Promise<void> {
   mkdirSync(out, { recursive: true });
-  const servers = (await (await fetch(`${BRIDGE}/servers`)).json()) as { servers: World[] };
+  const servers = (await (await fetch(`${BRIDGE}/servers`, { headers: toolKeyHeaders(BRIDGE) })).json()) as { servers: World[] };
   const worlds = servers.servers.filter((w) =>
     emus.has(w.emu) && (only.size === 0 || only.has(w.name.toLowerCase())) && !skip.has(w.name.toLowerCase()));
   console.log(`${worlds.length} worlds → ${out}`);

@@ -15,6 +15,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { toolKeyHeaders } from '../lib/tool-key.mjs';
 import { FACTS, PAGES, SITE, SOURCE_URL, ISSUES_URL, BRIDGE_SERVERS_URL, INDEXNOW_KEY, eraLabel, eraKey, softwareLabel, worksLabel } from './facts.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -544,7 +545,8 @@ async function main() {
   const repo = path.resolve(HERE, '../..');
   const snapshot = path.join(HERE, 'servers-snapshot.json');
   if (process.argv.includes('--refresh')) {
-    const res = await fetch(BRIDGE_SERVERS_URL);
+    // No Origin from Node: the bridge takes the tool key instead (WEBAC_TOOL_KEY, tools/lib/tool-key.mjs).
+    const res = await fetch(BRIDGE_SERVERS_URL, { headers: toolKeyHeaders(BRIDGE_SERVERS_URL) });
     if (!res.ok) throw new Error(`${BRIDGE_SERVERS_URL}: HTTP ${res.status}`);
     const feed = await res.json();
     fs.writeFileSync(snapshot, JSON.stringify(feed, null, 2) + '\n');
