@@ -174,7 +174,7 @@ import { RelayLink, type LinkSocket } from './agent/relayLink.js';
 import { BackgroundTicker } from './scene/BackgroundTicker.js';
 import { installWorkerTimers, makeTimersWorker } from './scene/workerTimers.js';
 import { ClaudeControl, isTakeoverInput } from './agent/claudeControl.js';
-import { UNPAIR_FRAME, pairFrame, pairingLine, parsePairingCommand, readRelayOptIn, readRevokedBefore, relayOptInKey, writeRelayOptIn, writeRevokedBefore } from './agent/claudePairing.js';
+import { ClaudeAttach, claudeStatusLine, UNPAIR_FRAME, pairFrame, pairingLine, parsePairingCommand, readRelayOptIn, readRevokedBefore, relayOptInKey, writeRelayOptIn, writeRevokedBefore } from './agent/claudePairing.js';
 import { MACRO_DEFAULTS, VT_COMMAND, mapCoordsText } from './agent/RoutineEngine.js';
 import { vtankExprHost, vtankExpressions, type MetaGame, type MetaGameObject } from './agent/VtankExprHost.js';
 import { QuestTracker } from './agent/questTracker.js';
@@ -473,6 +473,7 @@ import { RefusalReporter, scrubNames, showServerText } from './telemetry/Refusal
 import { knownObjectNames, pendingRequestDetail, castRefusalDetail, selectionRefusalDetail, CastPressTracker, type RefusalDetail, type PlacedObject } from './telemetry/RefusalTemplates.js';
 import { ObjsendReporter, countReleasedInView, summarizeObjects, type ObjsendSnapshot } from './telemetry/ObjsendReporter.js';
 import { MoveLimiterReporter, RecentFrames } from './telemetry/MoveLimiterReporter.js';
+import { AttackRepeatReporter, type AttackBodyState } from './telemetry/AttackRepeatReporter.js';
 import { PortalUseReporter, bodySpheresFromLayout, isPortalObject, serverReachTolerance, sweptPortalTouch, overlapsPortal, ownMovementTouch, serverFramePoint, type PortalSnapshot, type PortalUseHeld, type MoveToStopReason } from './telemetry/PortalUseReporter.js';
 import { accountTag, browserId, realLocalStorage } from './telemetry/LoginTags.js';
 import { PreworldReporter, bootCacheVerdict, bootReasonToken, streamedBootStage, type StreamBootPhase, chargenStepName, preworldScreenFor, preworldServerFor, reportConnectAttempts, serverIdFromUrl, type ChargenStepName, type LauncherLeaveReason, type PreworldScreen } from './telemetry/PreworldReporter.js';
@@ -908,6 +909,10 @@ let portalUseReporter: PortalUseReporter | null = null;
 let objsendReporter: ObjsendReporter | null = null;
 /** BUG.movetostate-burst-abuse-close: the session's first outgoing-limiter engagement (telemetry/MoveLimiterReporter.ts). */
 let moveLimiterReporter: MoveLimiterReporter | null = null;
+/** TELEM.attack-repeat-ended: why a running repeat ended, and a body the server still holds after it (telemetry/AttackRepeatReporter.ts). */
+let attackRepeatReporter: AttackRepeatReporter | null = null;
+let attackRepeatBody: () => AttackBodyState = () => ({ forward: null, heldByServer: null, motionsPending: null, controlledByServer: null, moveToActive: null });
+let attackRepeatTargetAlive: (guid: number) => boolean = () => true;
 /** The frame rate last measured (frameStep's once-a-second count), for the move_limiter event. */
 let measuredFps = 0;
 /** TELEM.move-limiter-stall-context — the last 2 s of frame times (frameStep notes each), for the move_limiter event. */
@@ -1496,6 +1501,17 @@ async function main() {
   });
   moveLimiterReporter.install(window, document);
   { const ml = moveLimiterReporter; worldReporter.onSessionStart(() => { ml.sessionStarted(); moveLimiterFrames.reset(); }); }
+  attackRepeatReporter = new AttackRepeatReporter({
+    endpoint: PreworldReporter.endpointFor(runtimeConfig.bridgeUrl),
+    build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
+    trace: preworldReporter.trace,
+    era: () => activeEra.id,
+    server: () => preworldServer(),
+    body: () => attackRepeatBody(),
+    targetAlive: (guid) => attackRepeatTargetAlive(guid),
+  });
+  attackRepeatReporter.install(window, document);
+  { const ar = attackRepeatReporter; worldReporter.onSessionStart(() => ar.sessionStarted()); }
   refusalReporter = new RefusalReporter({
     endpoint: PreworldReporter.endpointFor(runtimeConfig.bridgeUrl),
     build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
@@ -7460,7 +7476,10 @@ async function main() {
   // movement key event; with the server in control it then stops the body
   // (CPhysicsObj::StopCompletely: the server MoveTo cancelled locally, Ready);
   // LoseControlToServer's FinishJump drops a jump charge.
-  cameraController.onAbortAutomaticAttack = () => attackRequest?.abortAutomaticAttack();
+  cameraController.onAbortAutomaticAttack = () => {
+    attackRepeatReporter?.releasing('move_key'); // TELEM.attack-repeat-ended: before the key can leave the pose
+    attackRequest?.abortAutomaticAttack('take_control');
+  };
   cameraController.onTakeControlFromServer = () => {
     stopPlayerMoveTo('input');
     animController?.stopCompletely(cameraController);
@@ -14379,7 +14398,7 @@ async function main() {
             combatController.setCombatMode(mode);
             gameUI.hudState.combatMode = mode;
             updateWorldCursor(); // GAP.84
-            attackRequest?.reset();
+            attackRequest?.reset('mode_refused');
             console.log(`[AC] ChangeCombatMode refused by the server: back to ${CombatMode[mode]}`);
           },
           stance: () => animController?.stanceId ?? 0,
@@ -15014,7 +15033,7 @@ async function main() {
       }
       unconfirmedCombatMode.sent(combatController.mode, animController?.stanceId ?? 0, mode, performance.now());
       combatController.setCombatMode(mode);
-      attackRequest?.reset();
+      attackRequest?.reset('mode_change');
       gameUI.hudState.combatMode = mode;
       updateWorldCursor(); // GAP.84
       // ClientCombatSystem::SetCombatMode @ 0056be30 only sends the request:
@@ -15211,7 +15230,18 @@ async function main() {
       maybeStopCompletely: () => { if (eraRules.attackStopsAlways) stopCompletelyImpl(stopCompletelyDeps); else maybeStopCompletely(); },
       // webac#16 — the AC1999 server starts every repeat with CommenceAttack (AttackEventData.cpp Update).
       serverCommencesRepeats: () => activeEra?.login.protocol === 'ac1999',
+      // TELEM.attack-repeat-ended — telemetry only.
+      onRepeatEnded: (info) => attackRepeatReporter?.ended(info),
+      onAttackPress: () => attackRepeatReporter?.releasing('attack_press'),
     });
+    attackRepeatBody = () => ({
+      forward: animController ? animController.interpretedForwardCommand(cameraController) : null,
+      heldByServer: animController ? animController.forwardHeldByServer(cameraController) : null,
+      motionsPending: animController?.motionsPending ?? null,
+      controlledByServer: cameraController.controlledByServer,
+      moveToActive: playerMoveTo ? playerMoveTo.movementType !== 0 : false,
+    });
+    attackRepeatTargetAlive = (guid) => !!serverObjectManager?.getObject(guid) && !serverObjectManager.isDying(guid);
     // webac#16 — live triage: the attack state machine and the body's interpreted forward / server substate.
     exposeDebugGlobal('__attackRequest', attackRequest);
     exposeDebugGlobal('__attackAnimState', () => ({
@@ -18322,7 +18352,8 @@ async function main() {
       open: (url) => new WebSocket(url) as unknown as LinkSocket,
       onCall: (call, reply) => runRelayCall(call as RelayCall, reply),
       onPairing: (r) => onPairingReply(r),
-      onLinked: () => relayState(),
+      // The new deployment has never seen this tab: its state, then the Claude connections it joined (claudeAttach).
+      onLinked: () => { relayState(); claudeAttach.present(); },
       log: (text) => console.warn(`[AC:relay-link] ${text}`),
       // Only a tab with Claude on follows a drain (a pairing code typed later links on demand: sendPairing).
       wanted: () => tabRelay.on,
@@ -18336,12 +18367,17 @@ async function main() {
     // Claude switched on: this page's timers move to a worker's unthrottled clock (scene/workerTimers.ts).
     const claudeTimers = () => { if (tabRelay.on) installWorkerTimers(window, makeTimersWorker); };
     const setRelayOn = (on: boolean) => { tabRelay.on = on || relayDevOptIn; writeRelayOptIn(relayStorage, relayKey(), on); claudeTimers(); relayState(); };
+    const sayPairing = (text: string) => gameUI.addSystemMessage(text, chatColorFor(ChatMessageType.System), ChatMessageType.System);
+    // UX.connector-pairing-follows-player — `/automation claude on` in a tab on another server or account joins the
+    // Claude connection this browser paired before (agent/claudePairing.ts; docs/hosted-agent-connector.md §2.4).
+    const claudeAttach = new ClaudeAttach({ storage: relayStorage, bridgeUrl: () => connectUrl, optInKey: relayKey, send: (t) => sendPairingFrame(t), say: sayPairing });
     pairingChat = (line) => {
       const cmd = parsePairingCommand(line);
       if (!cmd) return false;
       const say = (text: string) => gameUI.addSystemMessage(text, chatColorFor(ChatMessageType.System), ChatMessageType.System);
       if (cmd.kind === 'status') {
-        say(pairingLine({ kind: 'status', on: tabRelay.on }));
+        // On: what the bridge confirmed, not the opt-in alone (the tab can't see whether a connection covers this account).
+        say(tabRelay.on ? claudeStatusLine(claudeAttach.confirmed) : pairingLine({ kind: 'status', on: false }));
         if (tabRelay.on) {
           const goal = ((relaySurface?.status as (() => { goal?: string | null }) | undefined)?.()?.goal) ?? null;
           say(claudeControl.summary(goal));
@@ -18350,8 +18386,8 @@ async function main() {
       } else if (cmd.kind === 'switch') {
         setRelayOn(cmd.on);
         // On: register afresh, following the relay to a new bridge deployment if this one is draining.
-        if (cmd.on) relayLink.relink();
-        say(pairingLine(cmd));
+        // The line waits for the bridge's answer: whether this tab is on a Claude connection, or why not.
+        if (cmd.on) { relayLink.relink(); claudeAttach.ask(); } else say(pairingLine(cmd));
       }
       else if (cmd.kind === 'pause') say(claudeControl.pause());
       else if (cmd.kind === 'resume') say(claudeControl.resume());
@@ -18363,6 +18399,7 @@ async function main() {
     };
     setInterval(() => relayState(false), 10_000);
     function onPairingReply(r: PairingReply): void {
+      if (claudeAttach.onReply(r) || r.kind === 'owner' || r.kind === 'attached') return;
       // A code the bridge accepted is the player's opt-in for this account; unpairing already switched it off.
       if (r.kind === 'paired' && r.ok) { setRelayOn(true); startAgent(false); }
       if (r.kind === 'unpaired' && r.ok && r.at) { writeRevokedBefore(relayStorage, relayKey(), r.at); relayState(); }
@@ -18373,7 +18410,7 @@ async function main() {
       if (e.type === 'agentPairing') { onPairingReply(e.data as PairingReply); return; }
       if (e.type === 'relayLink') { relayLink.onNotice(e.data as RelayLinkNotice); return; }
       // The session moved to the new deployment (session/DrainHandover.ts): the game socket carries the relay there again.
-      if (e.type === 'handover') { if ((e.data as HandoverResult).ok) relayLink.reset(); return; }
+      if (e.type === 'handover') { if ((e.data as HandoverResult).ok) { relayLink.reset(); relayState(); claudeAttach.present(); } return; }
       if (e.type === 'routinesGrant') routineSync.onGrant(e.data as RoutinesGrant | null, e.error);
       else if (e.type === 'automationAccess') { automationReporter?.automationAccess(e.data === true); if (e.data === true) { startAgent(false); showAutomationUi(); } }
       // The bridge's preview flag: telemetry only (the bar and the Decal plugins follow automationAccess; Jake, 2026-11-03).
@@ -18383,7 +18420,7 @@ async function main() {
         worldCharacterName = null;
         // The bridge registers this tab for its account on the CharacterList: tell it whether the relay is on
         // (this account's kept opt-in, now that the server has named the account).
-        setTimeout(() => { tabRelay.on = relayDevOptIn || readRelayOptIn(relayStorage, relayKey()); claudeTimers(); relayState(); }, 500);
+        setTimeout(() => { tabRelay.on = relayDevOptIn || readRelayOptIn(relayStorage, relayKey()); claudeTimers(); relayState(); claudeAttach.newSession(); claudeAttach.present(); }, 500);
         // Logged in: ask once whether this account has the automation UI (dev builds always do).
         if (!automationUiEnabled(urlOverridesEnabled())) aceConnection.requestRoutinesGrant();
       } else if (e.type === 'disconnected') {
@@ -20847,7 +20884,7 @@ async function main() {
           relinquishUiFocus: () => active?.blur(),
           isStandingStill: () => animController ? animController.isStandingStill(cameraController) : !cameraController.isMoving,
           repeatAttackInProgress: () => attackRequest?.repeatAttackInProgress() ?? false,
-          abortAutomaticAttack: () => attackRequest?.abortAutomaticAttack(),
+          abortAutomaticAttack: () => attackRequest?.abortAutomaticAttack('escape'),
           // attemptOpenVendorID: this client opens a vendor on the server's
           // ApproachVendor reply with no pending-open state to clear.
           vendorOpenPending: () => false,
@@ -21173,6 +21210,7 @@ async function main() {
       // held attack's power bar builds each frame (and a release that came
       // before the slider power swings once the bar reaches it).
       attackRequest?.useTime();
+      attackRepeatReporter?.tick(); // TELEM.attack-repeat-ended
       pendingCombatModeTick?.();
       deferredLogOffTick?.();
       // HC-14 — 1999's hourglass while an inventory request waits (PanelUI_Global_Loop).

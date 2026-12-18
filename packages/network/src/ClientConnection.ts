@@ -79,9 +79,46 @@ export function parseAgentCall(text: string): AgentCallFrame | null {
   } catch { return null; }
 }
 
-/** AGENT.hosted-mcp-connector, step 3 — the bridge's answer to a pairing code or an unpair, or null. */
-export interface PairingReply { kind: 'paired' | 'unpaired'; ok: boolean; message: string; /** unpaired: the bridge's time of the unpair (the tab's revokedBefore). */ at?: number }
+/**
+ * AGENT.hosted-mcp-connector, step 3 — the bridge's answer to a pairing code or an unpair, or null. Also
+ * (UX.connector-pairing-follows-player, docs/hosted-agent-connector.md §2.4) the owner token the bridge hands a
+ * paired tab (`owner`), and its answer to a tab asking to join a Claude connection (`attached`).
+ */
+export type PairingReply =
+  | { kind: 'paired' | 'unpaired'; ok: boolean; message: string; /** unpaired: the bridge's time of the unpair (the tab's revokedBefore). */ at?: number }
+  | { kind: 'owner'; id: string; token: string }
+  | {
+    kind: 'attached'; ok: boolean;
+    /** own: the account was already on the connection; attached: it was added (or put back after a reconnect). */
+    state: 'own' | 'attached' | null;
+    /** Why not: allowlist, unpaired, no-character, full, ended, invalid, no-connector, login. */
+    reason: string | null;
+    /** The player asked (`/automation claude on`): the answer is a chat line. A reconnect's is silent. */
+    say: boolean;
+    /** The attachments this tab keeps now (null: the bridge couldn't say, keep what it has). */
+    held: string[] | null;
+    /** Positions of the owner tokens sent that are no use any more. */
+    dead: number[];
+  };
 export function parsePairingReply(text: string): PairingReply | null {
+  if (text.startsWith('{"claudeOwner"')) {
+    try {
+      const o = (JSON.parse(text) as { claudeOwner?: { id?: unknown; token?: unknown } }).claudeOwner;
+      return o && typeof o.id === 'string' && o.id && typeof o.token === 'string' && o.token ? { kind: 'owner', id: o.id, token: o.token } : null;
+    } catch { return null; }
+  }
+  if (text.startsWith('{"claudeAttached"')) {
+    try {
+      const r = (JSON.parse(text) as { claudeAttached?: { ok?: unknown; state?: unknown; reason?: unknown; say?: unknown; held?: unknown; dead?: unknown } }).claudeAttached;
+      if (!r || typeof r !== 'object') return null;
+      const ok = r.ok === true && (r.state === 'own' || r.state === 'attached');
+      return {
+        kind: 'attached', ok, state: ok ? r.state as 'own' | 'attached' : null, reason: ok ? null : typeof r.reason === 'string' ? r.reason : 'invalid', say: r.say === true,
+        held: Array.isArray(r.held) ? r.held.filter((x): x is string => typeof x === 'string') : null,
+        dead: Array.isArray(r.dead) ? r.dead.filter((x): x is number => Number.isInteger(x)) : [],
+      };
+    } catch { return null; }
+  }
   if (!text.startsWith('{"paired"') && !text.startsWith('{"unpaired"')) return null;
   try {
     const j = JSON.parse(text) as { paired?: { ok?: unknown; message?: unknown; at?: unknown }; unpaired?: { ok?: unknown; message?: unknown; at?: unknown } };

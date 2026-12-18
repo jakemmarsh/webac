@@ -897,6 +897,75 @@ export function sanitizeClientMoveLimiter(body: unknown): ClientMoveLimiterEvent
   };
 }
 
+/**
+ * TELEM.attack-repeat-ended — a Repeat Attacks chain that ended on the client for a reason other than its target
+ * dying (attack_repeat_ended), and a body the server's Aim / Reload still held after it (attack_repeat_stuck).
+ * renderer telemetry/AttackRepeatReporter.ts; closed vocabularies, numbers and booleans only.
+ */
+export const ATTACK_REPEAT_OUTCOMES = ['attack_repeat_ended', 'attack_repeat_stuck'] as const;
+/** renderer controllers/AttackRequest.ts REPEAT_END_REASONS. */
+export const REPEAT_END_REASONS = [
+  'ready_wait', 'not_ready', 'commence_wait', 'attack_done_error', 'repeat_off', 'selection', 'take_control',
+  'weenie_error', 'escape', 'jump', 'mode_change', 'mode_refused', 'reset', 'abort', 'unknown',
+] as const;
+const ATTACK_REPEAT_MODES = ['melee', 'missile', 'none'] as const;
+/** renderer AttackRepeatReporter STUCK_ENDED_BY. */
+export const STUCK_ENDED_BY = ['attack_press', 'move_key', 'none_yet'] as const;
+/** The most an attack_repeat ms field may read (a day). */
+const ATTACK_REPEAT_MS_MAX = 24 * 3600_000;
+
+export interface ClientAttackRepeatEvent extends WorldIds {
+  outcome: typeof ATTACK_REPEAT_OUTCOMES[number];
+  reason: typeof REPEAT_END_REASONS[number] | null;
+  /** The AttackDone / WeenieError code. */
+  error: number | null;
+  mode: typeof ATTACK_REPEAT_MODES[number] | null;
+  /** AttackDone {0} received during the repeat. */
+  shots: number | null;
+  sinceDoneMs: number | null;
+  sinceCommenceMs: number | null;
+  sinceSentMs: number | null;
+  /** The interpreted forward command (lowercase hex). */
+  forward: string | null;
+  heldByServer: boolean | null;
+  motionsPending: boolean | null;
+  controlledByServer: boolean | null;
+  moveToActive: boolean | null;
+  /** attack_repeat_stuck only. */
+  stuckMs: number | null;
+  endedBy: typeof STUCK_ENDED_BY[number] | null;
+}
+
+export function isAttackRepeatOutcome(v: unknown): boolean {
+  return pick(v, ATTACK_REPEAT_OUTCOMES) !== null;
+}
+
+/** Validate a posted attack_repeat_ended / attack_repeat_stuck event field by field; null when it is not one. */
+export function sanitizeClientAttackRepeat(body: unknown): ClientAttackRepeatEvent | null {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  const b = body as Record<string, unknown>;
+  const outcome = pick(b.outcome, ATTACK_REPEAT_OUTCOMES);
+  if (!outcome) return null;
+  const stuck = outcome === 'attack_repeat_stuck';
+  return {
+    outcome, ...worldIds(b),
+    reason: pick(b.reason, REPEAT_END_REASONS),
+    error: uint(b.error, 0xffff),
+    mode: pick(b.mode, ATTACK_REPEAT_MODES),
+    shots: uint(b.shots, 100_000),
+    sinceDoneMs: uint(b.sinceDoneMs, ATTACK_REPEAT_MS_MAX),
+    sinceCommenceMs: uint(b.sinceCommenceMs, ATTACK_REPEAT_MS_MAX),
+    sinceSentMs: uint(b.sinceSentMs, ATTACK_REPEAT_MS_MAX),
+    forward: match(b.forward, /^[0-9a-f]{1,8}$/),
+    heldByServer: bool(b.heldByServer),
+    motionsPending: bool(b.motionsPending),
+    controlledByServer: bool(b.controlledByServer),
+    moveToActive: bool(b.moveToActive),
+    stuckMs: stuck ? uint(b.stuckMs, ATTACK_REPEAT_MS_MAX) : null,
+    endedBy: stuck ? pick(b.endedBy, STUCK_ENDED_BY) : null,
+  };
+}
+
 export type ClientWorldEvent = ClientFirstMinuteEvent | ClientWorldLeftEvent;
 export type ClientPortalEvent = ClientPortalUseFailedEvent | ClientPortalUsedEvent | ClientPortalLateReplyEvent;
 

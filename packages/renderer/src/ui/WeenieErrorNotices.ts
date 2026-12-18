@@ -95,7 +95,8 @@ export const FAILURE_ABORTS_REPEAT_ATTACK: ReadonlySet<number> = new Set([0x23, 
 /** The two ClientCombatSystem calls HandleFailureEvent's abort branch makes (AttackRequestController). */
 export interface RepeatAttackControl {
   repeatAttackInProgress(): boolean;
-  abortAutomaticAttack(): void;
+  /** TELEM.attack-repeat-ended: the reason and the failure code go to the repeat's end telemetry. */
+  abortAutomaticAttack(reason?: 'weenie_error', error?: number): void;
 }
 
 /**
@@ -107,7 +108,7 @@ export interface RepeatAttackControl {
 export function abortRepeatAttackOnFailure(code: number, combat: RepeatAttackControl | null | undefined): boolean {
   if (!combat || !FAILURE_ABORTS_REPEAT_ATTACK.has(code)) return false;
   if (!combat.repeatAttackInProgress()) return false;
-  combat.abortAutomaticAttack();
+  combat.abortAutomaticAttack('weenie_error', code);
   return true;
 }
 

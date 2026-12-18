@@ -45,9 +45,17 @@ export function scopeRefusal(scope: 'any' | string[], inWorld: string | null, me
 }
 
 /** Who a bearer token plays: its account keys (several when multiboxing) and, for a paired grant, its character scope. */
-export type McpAuth = (token: string) => { keys: string[]; scope: 'any' | string[]; createdAt?: number } | null;
+export type McpAuth = (token: string) => { keys: string[]; scope: 'any' | string[]; createdAt?: number; /** Accounts added after pairing: each one's own character scope (oauth.ts attach). */ scopes?: Record<string, 'any' | string[]> } | null;
 
 const accountOf = (key: string): string => key.slice(key.lastIndexOf(':') + 1);
+/**
+ * What a linked account is called (ac_status, account=): its account name, or "server:account" when
+ * another account on the connection has the same name on another server.
+ */
+export function accountLabel(key: string, keys: string[]): string {
+  const a = accountOf(key);
+  return keys.some((k) => k !== key && accountOf(k) === a) ? key : a;
+}
 
 /**
  * Which linked tab a call goes to. One account: that one. Several (multiboxing): the one `name`
@@ -55,11 +63,12 @@ const accountOf = (key: string): string => key.slice(key.lastIndexOf(':') + 1);
  * Claude on, else a refusal that lists them.
  */
 export function pickTab(keys: string[], relay: Pick<AgentRelay, 'entry'>, name?: string): { key: string } | { error: string } {
-  const list = keys.map((k) => { const c = relay.entry(k)?.character; return c ? `${accountOf(k)} (${c})` : accountOf(k); }).join(', ');
+  const list = keys.map((k) => { const c = relay.entry(k)?.character; return c ? `${accountLabel(k, keys)} (${c})` : accountLabel(k, keys); }).join(', ');
   // A name always has to match: an account unpaired since must not fall through to another tab.
   if (name && name.trim()) {
     const n = name.trim().toLowerCase();
-    const k = keys.find((x) => accountOf(x) === n) ?? keys.find((x) => relay.entry(x)?.character?.toLowerCase() === n);
+    // "server:account" first (two servers, one account name), then the account, then the character in the world.
+    const k = keys.find((x) => x.toLowerCase() === n) ?? keys.find((x) => accountOf(x) === n) ?? keys.find((x) => relay.entry(x)?.character?.toLowerCase() === n);
     return k ? { key: k } : { error: `no tab on this connection is account or character "${name.trim()}" (it plays ${list}; an account unpaired in the game leaves the connection)` };
   }
   if (keys.length === 1) return { key: keys[0] };
@@ -83,12 +92,13 @@ export async function handleMcp(req: IncomingMessage, res: ServerResponse, auth0
   for await (const c of req) { size += (c as Buffer).length; if (size > MAX_BODY) { send(413, { error: 'too large' }); return; } chunks.push(c as Buffer); }
   let body: unknown;
   try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { send(400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }); return; }
-  const view = (k: string) => { const e = relay.entry(k); return { account: accountOf(k), tab: (!e ? 'none' : e.relayOn ? 'on' : 'off') as 'none' | 'on' | 'off', character: e?.character ?? null, screen: e?.screen ?? null }; };
+  const view = (k: string) => { const e = relay.entry(k); return { account: accountLabel(k, who.keys), tab: (!e ? 'none' : e.relayOn ? 'on' : 'off') as 'none' | 'on' | 'off', character: e?.character ?? null, screen: e?.screen ?? null }; };
+  const scopeOf = (k: string): 'any' | string[] => who.scopes?.[k] ?? who.scope;
   const callerFor = (picked: { key: string } | { error: string }): ToolCaller => ({
     notice: null,
     // Below claude.ai's per-call tool timeout (undocumented; docs/hosted-agent-connector.md §3).
     maxWaitMs: HOSTED_MAX_WAIT_MS,
-    connection: () => ({ ...view('key' in picked ? picked.key : who.keys[0]), characters: who.scope, ...(who.keys.length > 1 ? { linked: who.keys.map(view) } : {}) }),
+    connection: () => ({ ...view('key' in picked ? picked.key : who.keys[0]), characters: scopeOf('key' in picked ? picked.key : who.keys[0]), ...(who.keys.length > 1 ? { linked: who.keys.map(view) } : {}) }),
     forTab: (name: string) => callerFor(pickTab(who.keys, relay, name)),
     call: <T>(method: string, args?: unknown[], timeoutMs?: number) => {
       if (!('key' in picked)) return Promise.reject(new Error(picked.error));
@@ -96,7 +106,7 @@ export async function handleMcp(req: IncomingMessage, res: ServerResponse, auth0
       const e = relay.entry(key);
       // The tab unpaired after this grant was made (it remembers across bridge restarts).
       if (who.createdAt !== undefined && e && who.createdAt < e.revokedBefore) return Promise.reject(new Error('this connection was disconnected in the game (/automation unpair); connect Claude again'));
-      const why = scopeRefusal(who.scope, e?.character ?? null, method, args ?? []);
+      const why = scopeRefusal(scopeOf(key), e?.character ?? null, method, args ?? []);
       if (why) return Promise.reject(new Error(why));
       // Every call answers within HOSTED_CALL_MS (under Claude's per-call tool timeout); a longer walk or use keeps going in the game (relayTab.ts).
       return relay.call(key, method, args ?? [], Math.min(timeoutMs ?? 30_000, HOSTED_CALL_MS)) as Promise<T>;

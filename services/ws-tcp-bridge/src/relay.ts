@@ -29,6 +29,8 @@ export interface RelayEntry {
   character: string | null;
   screen: string | null;
   pending: Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>;
+  /** The grants (OwnerOffer.id) whose owner token this connection was already sent. */
+  ownerSent: Set<string>;
   /** Slices of big answers still arriving, by call id. */
   parts: Map<number, { n: number; slices: Array<string | undefined> }>;
   updatedAt: number;
@@ -61,6 +63,10 @@ export function parseRelayFrame(text: string): { kind: 'result'; id: number; ok:
 /** Calls per account (docs/hosted-agent-connector.md §6): a 20-call burst, 10/s sustained, 50,000 a day. */
 export const RATE = { burst: 20, perSec: 10, perDay: 50_000 };
 
+/** No tab is logged in on the account the call names (ac_status says the same: tools/ac-agent/tools.ts). */
+export const OTHER_TAB_HINT = 'If the game is open on another server or account, the player types /automation claude on in that tab.';
+export const NOT_OPEN = `your game is not open: log in on playwebac.com in a browser tab, then try again. ${OTHER_TAB_HINT}`;
+
 export const DISCONNECTED = 'the game disconnected; it reconnects on its own. Call ac_status, then retry';
 
 export class AgentRelay {
@@ -77,7 +83,7 @@ export class AgentRelay {
     if (old && old.peer !== peer) this.remove(old.peer);
     const existing = this.byPeer.get(peer);
     if (existing) { existing.key = key; this.byKey.set(key, existing); return existing; }
-    const e: RelayEntry = { peer, key, relayOn: false, revokedBefore: 0, parts: new Map(), character: null, screen: null, pending: new Map(), updatedAt: this.now() };
+    const e: RelayEntry = { peer, key, relayOn: false, revokedBefore: 0, ownerSent: new Set(), parts: new Map(), character: null, screen: null, pending: new Map(), updatedAt: this.now() };
     this.byKey.set(key, e);
     this.byPeer.set(peer, e);
     return e;
@@ -133,6 +139,9 @@ export class AgentRelay {
 
   entry(key: string): RelayEntry | undefined { return this.byKey.get(key); }
 
+  /** This session's own entry (not another session's that holds the same account). */
+  entryOf(peer: RelayPeer): RelayEntry | undefined { return this.byPeer.get(peer); }
+
   /** Whether this session is the one the relay calls for its account. */
   holds(peer: RelayPeer): boolean { return this.byPeer.has(peer); }
 
@@ -155,7 +164,7 @@ export class AgentRelay {
   /** Call the tab's agent API (`method` on window.__acAgent); rejects with why when it can't. */
   call(key: string, method: string, args: unknown[] = [], deadlineMs = 30_000): Promise<unknown> {
     const e = this.byKey.get(key);
-    if (!e) return Promise.reject(new Error('your game is not open: log in on playwebac.com in a browser tab, then try again'));
+    if (!e) return Promise.reject(new Error(NOT_OPEN));
     if (!e.relayOn) return Promise.reject(new Error('Claude is paired but this tab has Claude switched off'));
     const limited = this.overLimit(key);
     if (limited) return Promise.reject(new Error(limited));

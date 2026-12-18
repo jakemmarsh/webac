@@ -160,6 +160,13 @@ world). Of 34 online worlds:
   Rechecked 2026-11-23 from the AWS address (`tools/probe-world-access.ts
   --only Conquest,AChard --recheck-blocked`, one fresh account each): both
   still refuse, with the same texts (Conquest in the world, AChard at login).
+  JawnTide was a third from 2026-10-29 (every login booted from the old
+  address); rechecked 2026-12-18 from the AWS address, a fresh account entered
+  the world and stayed, so it is open again, as a world with a per-address
+  rule (two accounts logged in per person; docs/per-ip-worlds.md). Its welcome
+  notice says "No VPNs or proxies": the probe lists such a notice as RULES and
+  counts only a refusal's wording as BLOCKED
+  (`tools/lib/world-access-classify.ts`).
 - **1 unclear:** Modclaim completes the handshake but never sends the
   character list (2+ minutes, twice); a silent block or a server problem.
   Not marked: nothing it sent names a VPN or IP check.

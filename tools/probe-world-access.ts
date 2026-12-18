@@ -9,7 +9,10 @@
  * Character → Summary → a name → FINISH (the client enters the world on its
  * own after a create), then listen for 25 s. Outcome per world:
  *   login-failed (the client's connection-failure text), no-char-select,
- *   create-failed, in-world, and any server text matching a block pattern.
+ *   create-failed, in-world, and BLOCKED when any server text is a refusal
+ *   (tools/lib/world-access-classify.ts: "not permitted", "disallowed",
+ *   "You have been booted"). A world's rules notice ("No VPNs or proxies",
+ *   "Max 2 accounts per person") is listed as RULES, never as a block.
  * Server text is read from the bridge WebSocket's inbound frames (AC strings
  * are plain CP1252 inside the payload), so nothing debug-only is needed.
  *
@@ -36,6 +39,7 @@ import { chromium, type Page } from 'playwright';
 import { GPU_ARGS, DEFAULT_VIEWPORT, typeIntoLauncherField } from './lib/game-session.js';
 import { createRunProfile } from './lib/temp-profile.js';
 import { toolKeyHeaders } from './lib/tool-key.mjs';
+import { classifyWorldAccess } from './lib/world-access-classify.js';
 
 const args = process.argv.slice(2);
 const opt = (name: string, dflt: string): string => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] ?? dflt : dflt; };
@@ -48,14 +52,11 @@ const emus = new Set(list(opt('emu', 'ACE,GDL,GDLE')));
 const BRIDGE = opt('bridge-http', 'https://bridge.playwebac.com');
 const recheckBlocked = args.includes('--recheck-blocked');
 
-/** Server text that means the world refused us. */
-export const BLOCK_PATTERN = /vpn|proxy|not permitted|banned|blocked|too many (connections|accounts|sessions)|same ip|multiple accounts|ip address/i;
-
 interface World { id: string; name: string; emu: string; online: boolean | null; population: number | null; era: string | null; compat?: string; compatReason?: string | null }
 interface Result {
   world: string; emu: string; population: number | null;
   outcome: 'skipped' | 'launcher-refused' | 'login-failed' | 'no-char-select' | 'create-failed' | 'in-world' | 'error';
-  blocked: boolean; serverText: string[]; failure?: string; seconds: number; shot?: string;
+  blocked: boolean; rules?: string[]; serverText: string[]; failure?: string; seconds: number; shot?: string;
 }
 
 /** Printable CP1252 runs of 16+ characters in a frame: the strings a server sent. */
@@ -160,7 +161,9 @@ async function main(): Promise<void> {
         }
       }
       r.serverText = [...new Set(frames)].filter((s) => /[a-z]{3,} [a-z]{2,}/i.test(s)).slice(0, 40);
-      r.blocked = r.serverText.some((s) => BLOCK_PATTERN.test(s)) || BLOCK_PATTERN.test(r.failure ?? '');
+      const verdict = classifyWorldAccess(r.serverText, r.failure);
+      r.blocked = verdict.blocked;
+      if (verdict.rules.length) r.rules = verdict.rules;
       r.shot = join(out, `${w.name.replace(/[^A-Za-z0-9]/g, '_')}.png`);
       await page.screenshot({ path: r.shot });
     } catch (e) {
@@ -168,7 +171,7 @@ async function main(): Promise<void> {
     }
     r.seconds = Math.round((Date.now() - t0) / 1000);
     results.push(r);
-    console.log(`${w.name.padEnd(20)} ${r.outcome.padEnd(15)} ${r.blocked ? 'BLOCKED' : ''} ${r.failure ?? ''}`.trimEnd());
+    console.log(`${w.name.padEnd(20)} ${r.outcome.padEnd(15)} ${r.blocked ? 'BLOCKED' : r.rules ? 'RULES' : ''} ${r.failure ?? ''}`.trimEnd());
     writeFileSync(join(out, 'report.json'), JSON.stringify(results, null, 2));
   }
   await profile.dispose();

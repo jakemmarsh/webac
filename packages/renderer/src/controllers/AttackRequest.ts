@@ -73,6 +73,48 @@ export const COMMENCE_WAIT = 3.0;
 /** HandleAttackDoneEvent's |requested − slider| threshold (___real_3c23d70a). */
 const POWER_EPSILON = 0.01;
 
+/**
+ * TELEM.attack-repeat-ended — why a running repeat ended (the `attack_repeat_ended` event's `reason`; the bridge's
+ * allowlist is the same list). One token per path that clears repeatAttacking:
+ *   ready_wait        UseTime's cancel, the body still in the server's Aim / Reload after SERVER_READY_WAIT
+ *   not_ready         UseTime's cancel, out of the ready position for any other reason (walking forward / back)
+ *   commence_wait     no CommenceAttack COMMENCE_WAIT after the automatic build parked
+ *   attack_done_error AttackDone with a code other than 0 (`error` carries it)
+ *   repeat_off        AttackDone {0} with the Repeat Attacks option turned off meanwhile
+ *   selection         RecvNotice_SelectionChanged
+ *   take_control      a movement key (TakeControlFromServer's AbortAutomaticAttack)
+ *   weenie_error      a WeenieError that aborts the repeat (`error` carries it)
+ *   escape            Escape's AbortAutomaticAttack
+ *   jump              CommenceJump
+ *   mode_change       the player changed combat mode (reset)
+ *   mode_refused      the server refused a combat mode change (reset)
+ *   reset             any other reset
+ *   abort             AbortAutomaticAttack from a caller that named no reason
+ *   unknown           repeatAttacking cleared with no reason: a path this list misses (tests fail on it)
+ */
+export const REPEAT_END_REASONS = [
+  'ready_wait', 'not_ready', 'commence_wait', 'attack_done_error', 'repeat_off', 'selection', 'take_control',
+  'weenie_error', 'escape', 'jump', 'mode_change', 'mode_refused', 'reset', 'abort', 'unknown',
+] as const;
+export type RepeatEndReason = typeof REPEAT_END_REASONS[number];
+
+/** TELEM.attack-repeat-ended — what the controller knows when a running repeat ends. */
+export interface RepeatEndInfo {
+  reason: RepeatEndReason;
+  /** The AttackDone / WeenieError code, when the reason has one. */
+  error: number | null;
+  /** The combat mode the repeat's last attack was sent in. */
+  mode: 'melee' | 'missile' | null;
+  /** The repeat's target (for the reporter's "did it die" test; never sent). */
+  target: number;
+  /** AttackDone {0} received during this repeat. */
+  shots: number;
+  /** ms since this repeat's last AttackDone / CommenceAttack / attack sent; null when there was none. */
+  sinceDoneMs: number | null;
+  sinceCommenceMs: number | null;
+  sinceSentMs: number | null;
+}
+
 export const NO_TARGET_TEXT = 'You must select a valid combat target before attacking';
 
 export type AttackHeightName = 'high' | 'medium' | 'low';
@@ -181,6 +223,10 @@ export interface AttackRequestDeps {
   finishJump?(): void;
   /** The server is known to send CommenceAttack on every repeat (the AC1999 server). Absent → learned when one arrives. */
   serverCommencesRepeats?(): boolean;
+  /** TELEM.attack-repeat-ended — a running repeat ended (telemetry only; nothing reads a result). */
+  onRepeatEnded?(info: RepeatEndInfo): void;
+  /** TELEM.attack-repeat-ended — an attack press is about to stand the body still (before MaybeStopCompletely). */
+  onAttackPress?(): void;
 }
 
 export class AttackRequestController {
@@ -201,7 +247,14 @@ export class AttackRequestController {
   automaticBuildParkedAt = 0;
   /** The server starts each repeat with CommenceAttack (seen once, or serverCommencesRepeats). */
   serverCommencesRepeats = false;
-  repeatAttacking = false;
+  private repeating = false;
+  /** TELEM.attack-repeat-ended — this repeat's counters (seconds on deps.now's clock; 0: none yet). */
+  private repeatShots = 0;
+  private repeatTarget = 0;
+  private repeatMode: 'melee' | 'missile' | null = null;
+  private repeatSentAt = 0;
+  private repeatCommenceAt = 0;
+  private repeatDoneAt = 0;
   /** attackInProgress: CommenceAttack received, AttackDone not yet. */
   attackInProgress = false;
   /** targetWillinglyLost: the selection was dropped by Escape, so no AutoTarget. */
@@ -219,6 +272,44 @@ export class AttackRequestController {
   constructor(private readonly deps: AttackRequestDeps) {
     this.serverCommencesRepeats = !!deps.serverCommencesRepeats?.();
     this.latchAdvancedCombatMode();
+  }
+
+  /** repeatAttacking (+0x44): the server is repeating the attack on its own. */
+  get repeatAttacking(): boolean { return this.repeating; }
+  /**
+   * Code in this class ends a repeat through endRepeat(reason). A plain `repeatAttacking = false` still works and is
+   * reported as 'unknown', so a path added without a reason shows in the telemetry (and fails
+   * tests/verify-attack-repeat-ended-telemetry.ts).
+   */
+  set repeatAttacking(v: boolean) {
+    if (v) this.beginRepeat();
+    else this.endRepeat('unknown');
+  }
+
+  private beginRepeat(): void {
+    if (this.repeating) return;
+    this.repeating = true;
+    this.repeatShots = 0;
+    this.repeatTarget = 0;
+    this.repeatMode = null;
+    this.repeatSentAt = 0;
+    this.repeatCommenceAt = 0;
+    this.repeatDoneAt = 0;
+  }
+
+  /** TELEM.attack-repeat-ended — the one place a repeat ends: clears the flag and says why. */
+  private endRepeat(reason: RepeatEndReason, error: number | null = null): void {
+    if (!this.repeating) return;
+    this.repeating = false;
+    if (!this.deps.onRepeatEnded) return;
+    try {
+      const now = this.deps.now();
+      const since = (at: number): number | null => (at === 0 ? null : Math.max(0, Math.round((now - at) * 1000)));
+      this.deps.onRepeatEnded({
+        reason, error, mode: this.repeatMode, target: this.repeatTarget, shots: this.repeatShots,
+        sinceDoneMs: since(this.repeatDoneAt), sinceCommenceMs: since(this.repeatCommenceAt), sinceSentMs: since(this.repeatSentAt),
+      });
+    } catch { /* telemetry never changes the attack */ }
   }
 
   /**
@@ -260,6 +351,7 @@ export class AttackRequestController {
     // cmdinterp->FinishJump() (+0x50), then MaybeStopCompletely() (+0xc0): an
     // attack request abandons a jump charge and stands the player still
     // (held movement keys need a fresh press).
+    try { this.deps.onAttackPress?.(); } catch { /* telemetry only */ }
     this.deps.finishJump?.();
     this.deps.maybeStopCompletely?.();
     this.currentBuildIsAutomatic = false;
@@ -306,7 +398,7 @@ export class AttackRequestController {
       && this.deps.now() - this.automaticBuildParkedAt >= COMMENCE_WAIT) {
       // webac#16 — the server's repeat ended without saying so (COMMENCE_WAIT).
       this.automaticBuildParkedAt = 0;
-      this.abortAutomaticAttack();
+      this.abortAutomaticAttack('commence_wait');
       this.hidePowerBar();
     }
     if (this.buildInProgress && this.powerBarMode !== 0) {
@@ -345,7 +437,7 @@ export class AttackRequestController {
         // forward / back): with Repeat Attacks on the attack is cancelled.
         if (this.deps.autoRepeat()) {
           this.deps.sendCancelAttack();
-          this.repeatAttacking = false;
+          if (this.repeating) this.endRepeat(this.currentBuildIsAutomatic && this.deps.forwardHeldByServer?.() ? 'ready_wait' : 'not_ready');
         }
         if (!this.attackRequestInProgress) {
           this.hidePowerBar();
@@ -375,12 +467,16 @@ export class AttackRequestController {
     if (this.attackInProgress) this.deps.decrementBusyCount?.();
     this.attackInProgress = false;
     this.attackServerResponsePending = false;
+    if (this.repeating) {
+      this.repeatDoneAt = this.deps.now();
+      if (errorCode === 0) this.repeatShots++;
+    }
     // BUG.ac1999-melee-never-swings — a refusal while repeating is AbortAutomaticAttack, which
     // sends CancelAttack (EoL @ 0056c500 → 0056ae90 → CM_Combat::Event_CancelAttack; 1999
     // @ 0x004f8bb0 → 0x004f94b0 → 0x004f9530). The AC1999 server refuses a request without
     // touching the repeat it is running (Monster.cpp TryMeleeAttack "too soon"), so without the
     // cancel that repeat went on unseen while this client had stopped.
-    if (errorCode !== 0 && this.repeatAttacking) this.abortAutomaticAttack();
+    if (errorCode !== 0 && this.repeatAttacking) this.abortAutomaticAttack('attack_done_error', errorCode);
     if (!this.attackRequestInProgress && !this.advancedCombatMode && this.deps.autoRepeat() && this.repeatAttacking) {
       const slider = this.deps.sliderPower();
       if (Math.abs(this.requestedAttackPower - slider) > POWER_EPSILON) {
@@ -395,7 +491,7 @@ export class AttackRequestController {
         this.automaticBuildBeganAt = this.deps.now();
       }
     } else {
-      this.repeatAttacking = false;
+      this.endRepeat('repeat_off');
       this.hidePowerBar();
     }
     if (this.attackRequestInProgress && !this.buildInProgress && !this.attackServerResponsePending) {
@@ -424,6 +520,7 @@ export class AttackRequestController {
   handleCommenceAttack(): void {
     if (this.currentBuildIsAutomatic && this.repeatAttacking) this.serverCommencesRepeats = true;
     this.automaticBuildParkedAt = 0;
+    if (this.repeating) this.repeatCommenceAt = this.deps.now();
     this.attackInProgress = true;
     this.attackServerResponsePending = true;
     if (!this.attackRequestInProgress) {
@@ -492,7 +589,7 @@ export class AttackRequestController {
       && (this.attackInProgress || this.powerBarMode === 1)
       && (this.attackServerResponsePending || this.attackRequestInProgress || this.attackInProgress || this.repeatAttacking)) {
       this.deps.sendCancelAttack();
-      this.repeatAttacking = false;
+      this.endRepeat('selection');
       if (this.buildInProgress && this.powerBarMode === 1) this.hidePowerBar();
     }
     if (selectedId !== 0) return;
@@ -516,7 +613,7 @@ export class AttackRequestController {
   }
 
   /** Leaving combat, dying, teleporting: drop the request and the bar. */
-  reset(): void {
+  reset(reason: RepeatEndReason = 'reset'): void {
     this.automaticBuildParkedAt = 0;
     this.attackRequestInProgress = false;
     // Retail clears attackInProgress only in HandleAttackDoneEvent (and
@@ -527,7 +624,7 @@ export class AttackRequestController {
     this.attackServerResponsePending = false;
     this.attackWhenResponseReceived = false;
     this.attackWhenResponseReceivedPower = 0;
-    this.repeatAttacking = false;
+    this.endRepeat(reason);
     this.currentBuildIsAutomatic = false;
     this.hidePowerBar();
   }
@@ -542,7 +639,12 @@ export class AttackRequestController {
     if (this.deps.inReadyPosition()) {
       if (attackable && mode) {
         this.deps.sendAttack(mode, target, height, this.requestedAttackPower);
-        if (this.deps.autoRepeat()) this.repeatAttacking = true;
+        if (this.deps.autoRepeat()) {
+          this.beginRepeat();
+          this.repeatTarget = target;
+          this.repeatMode = mode;
+          this.repeatSentAt = this.deps.now();
+        }
         this.attackServerResponsePending = true;
       } else {
         this.deps.showError(NO_TARGET_TEXT);
@@ -584,8 +686,8 @@ export class AttackRequestController {
   }
 
   /** AbortAutomaticAttack's local half: the repeat ends and a combat build's bar hides. */
-  private stopRepeating(): void {
-    this.repeatAttacking = false;
+  private stopRepeating(reason: RepeatEndReason, error: number | null): void {
+    this.endRepeat(reason, error);
     if (this.buildInProgress && this.powerBarMode === 1) this.hidePowerBar();
   }
 
@@ -617,10 +719,10 @@ export class AttackRequestController {
    * / repeatAttacking set, send CancelAttack, end the repeat, and hide the
    * power bar when a combat build is running. Otherwise nothing.
    */
-  abortAutomaticAttack(): void {
+  abortAutomaticAttack(reason: RepeatEndReason = 'abort', error: number | null = null): void {
     if (!(this.attackServerResponsePending || this.attackRequestInProgress || this.attackInProgress || this.repeatAttacking)) return;
     this.deps.sendCancelAttack();
-    this.stopRepeating();
+    this.stopRepeating(reason, error);
   }
 
   /**
@@ -632,7 +734,7 @@ export class AttackRequestController {
   commenceJump(): void {
     if (this.deps.autoRepeat()) {
       this.deps.sendCancelAttack();
-      this.repeatAttacking = false;
+      this.endRepeat('jump');
     }
     // SendNotice_SetPowerbarLevel(powerBarMode, 0.0), then the bar becomes
     // the jump bar (BeginPowerbar(PBM_JUMP), the caller's): no Finish.

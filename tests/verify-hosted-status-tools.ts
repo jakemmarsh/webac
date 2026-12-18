@@ -126,7 +126,7 @@ describe('the tools through a hosted caller', () => {
   it('ac_status: the bridge\'s view alone when no tab is open; with the tab, its screen and characters', async () => {
     const none = caller('none', null);
     const t1 = await TOOL_CALLER.run(none.c, () => tool('ac_status').run({}));
-    expect(t1.text).toBe('account jake; this connection plays any of its characters\ngame: not open. The player logs in at playwebac.com in a browser tab; Claude cannot log in.');
+    expect(t1.text).toBe('account jake; this connection plays any of its characters\ngame: not open. The player logs in at playwebac.com in a browser tab; Claude cannot log in. If the game is open on another server or account, the player types /automation claude on in that tab.');
     expect(none.calls).toEqual([]);
     const { api } = selectHost();
     const on = caller('on', api, ['Jake']);

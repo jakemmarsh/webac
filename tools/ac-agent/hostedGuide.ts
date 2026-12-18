@@ -12,7 +12,7 @@ START
 - Several accounts (multiboxing): if the player typed the pairing code in more than one tab, ac_status lists each account's tab. Every tool then takes account=<account or the character in the world there> to pick which one acts. Drive them one call at a time; a call without account= is refused while more than one tab has Claude on.
 - ac_journal: notes you (or an earlier you) left for this character. Read them before deciding anything.
 - ac_goal text=… tells the player what you're doing (a line in their chat). Update it when the plan changes.
-- If a call says the game is not open or Claude is switched off, tell the player (they type /automation claude on in the game).
+- If a call says the game is not open or Claude is switched off, tell the player (they type /automation claude on in the game). A tab on another server or account joins this connection the same way.
 
 LOOK
 - ac_look (screenshot of the 3D view + the observation) whenever you arrive somewhere new or the list doesn't tell you what a place is like. ac_observe for the text alone: vitals, map coords, facing, target, nearby objects nearest-first with distance and direction, dialogs, remembered places, new chat. Its long lists (buffs, gear spells, corpses) print in full once, then short while they stay the same (what ends soonest, what landed or dropped, any protection missing): ac_observe full=true lists everything.

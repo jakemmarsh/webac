@@ -179,6 +179,31 @@ export const DREAMWEAVE_COMPAT: CompatEntry = {
 };
 
 /**
+ * JawnTide (ACE, a DocTide fork; play.jawntide.com:9000): "Max 2 accounts per
+ * person logged in at a time. No VPNs or proxies." (its login popup,
+ * 2026-12-18; a chat line the same day says 3, so the stricter 2 is used).
+ * From the old Railway address every webAC login was booted (prod logs
+ * 2026-10-22..29: 9 login_refused, token boot_other, 0 char_list), so it was
+ * listed VPN_BLOCK (COMPAT.jawntide-vpn-block). From the AWS address,
+ * 2026-12-18, tools/probe-world-access.ts --only JawnTide --recheck-blocked
+ * made a fresh account and character and stayed in the world for the whole
+ * listen with no boot, so it is enterable again (COMPAT.jawntide-open).
+ * The per-person rule is counted per source address, which every webAC player
+ * would share: sessions 2. No account-creation cap is known (accounts 0).
+ * Per-session egress (BRIDGE_EGRESS_SERVERS `19c05a84-…:2`) drops the
+ * warning and the limits, as for AC1999 and DreamWeave: the bridge then lets
+ * two sessions in per real player address. If its boots return
+ * (boot_vpn_blocked / boot_address_limit from this world: docs/monitoring.md),
+ * list it VPN_BLOCK again.
+ */
+export const JAWNTIDE_COMPAT: CompatEntry = {
+  compat: 'ok',
+  // Fits the launcher's 2-line details note, like DreamWeave's.
+  warning: 'Only two webAC players can be on this world at a time.',
+  perIpLimits: { accounts: 0, sessions: 2 },
+};
+
+/**
  * Eras the end-of-retail login probe (eraDetect.ts) must never touch: a 1999
  * server speaks another protocol and auto-creates an account for any login.
  */
@@ -256,15 +281,9 @@ export const SERVER_COMPAT: CompatOverlay = {
     // At login: "You have been booted from Asheron's Call Connections from
     // VPN / proxy disallowed by server policy."
     '9d17ce44-7db5-40c1-b7bb-a01c9de21d00': VPN_BLOCK, // AChard
-    // ACE (a DocTide fork), play.jawntide.com:9000. Prod logs 2026-10-22..29: 9
-    // login_refused with token boot_other across 6 players, 0 char_list, 0
-    // enter_ok; its version check passes (a login probe gets AccountDoesntExist).
-    // Its website: "Connections: No VPNs or proxies" and "Up to 2 accounts
-    // logged in at a time per person". The boot text itself wasn't captured
-    // (the client logs only the token); bootReasonToken now codes a VPN / proxy
-    // reason boot_vpn_blocked and a per-IP limit boot_address_limit, so the
-    // next refusal says which (COMPAT.jawntide-vpn-block).
-    '19c05a84-551c-428e-859e-9ea2fd06592e': VPN_BLOCK, // JawnTide
+    // Up to two accounts logged in per person (JAWNTIDE_COMPAT); its VPN check
+    // no longer refuses the bridge (2026-12-18).
+    '19c05a84-551c-428e-859e-9ea2fd06592e': JAWNTIDE_COMPAT, // JawnTide
     // Its own DAT releases, hosted as the 'darkdestiny' era (DARK_DESTINY).
     '0c4eec44-a1cc-44b9-84b3-9df3e283e54b': DARK_DESTINY, // Dark Destiny
     // Two accounts / two sessions per IP (AC1999_PUBLIC_COMPAT). serverList.AC1999_PUBLIC_SERVER.id.

@@ -111,7 +111,7 @@ export function formatStatus(conn: HostedConnection | null, tab: AgentStatus | n
   }
   if (conn) {
     lines.push(`account ${conn.account}; this connection plays ${conn.characters === 'any' ? 'any of its characters' : `only ${conn.characters.join(', ')}`}`);
-    if (conn.tab === 'none') lines.push('game: not open. The player logs in at playwebac.com in a browser tab; Claude cannot log in.');
+    if (conn.tab === 'none') lines.push('game: not open. The player logs in at playwebac.com in a browser tab; Claude cannot log in. If the game is open on another server or account, the player types /automation claude on in that tab.');
     else if (conn.tab === 'off') lines.push('game: open, but Claude is switched off in that tab (the player types /automation pair or /automation claude)');
   }
   if (tab) {

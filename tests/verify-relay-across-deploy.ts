@@ -9,6 +9,7 @@
  * RelayLink and TabRelay over real WebSockets, and the real /mcp handler.
  */
 import { afterEach, describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import * as dgram from 'dgram';
 import { WebSocket } from 'ws';
 import { resolveBridgeConfig, type BridgeConfig } from '../services/ws-tcp-bridge/src/bridgeUtil';
@@ -162,6 +163,58 @@ describe('the connector follows the tab across a bridge deploy', () => {
     expect(t.link.send(JSON.stringify({ pair: code }))).toBe(true);
     await replied;
     expect(JSON.parse(replies[0])).toMatchObject({ kind: 'paired', ok: true });
+  }, 15_000);
+
+  // UX.connector-pairing-follows-player (docs/hosted-agent-connector.md §2.4): a tab that joined a Claude connection
+  // with `/automation claude on` is known to the new deployment only once it presents its attachment over the link.
+  it('a tab added to a Claude connection follows the drain: its attachment goes over the link, and the new deployment plays it', async () => {
+    const env = await bridgePair();
+    const t = await tabOn(env);
+    // The grant was paired with another account; its tokens are sealed with the secret both bridges hold.
+    const offers: Array<{ mint(): string }> = [];
+    const o = new OAuthServer({ issuer: 'https://bridge.test', allow: [], secret: SECRET, onGrant: (x) => offers.push(x) });
+    const cb = 'http://127.0.0.1:5555/cb';
+    const clientId = (o.register({ redirect_uris: [cb], client_name: 'Test' }).body as { client_id: string }).client_id;
+    const verifier = 'v'.repeat(43);
+    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    const a = await o.authorize(new URLSearchParams({ response_type: 'code', client_id: clientId, redirect_uri: cb, code_challenge: challenge, code_challenge_method: 'S256' }));
+    if (!a.ok) throw new Error(a.error);
+    o.pair(a.pending.code, 'local-eor:mainaccount', null);
+    const code = new URL(o.decide(a.pending.reqId, true, false).redirect!).searchParams.get('code')!;
+    const tok = (await o.tokenRequest({ grant_type: 'authorization_code', code, code_verifier: verifier, client_id: clientId, redirect_uri: cb })).body as { access_token: string };
+    const play = (port: number) => fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${tok.access_token}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'ac_observe', arguments: { account: 'agentclaude' } } }),
+    }).then((r) => r.json()).then((j) => j.result as { isError?: boolean; content: Array<{ text: string }> });
+
+    // `/automation claude on` on the game socket (bridge A): joined, and A plays it.
+    const joined = await new Promise<{ ok: boolean; held: string[] }>((res) => {
+      const on = (d: Buffer, binary: boolean) => { if (binary) return; const f = JSON.parse(d.toString()); if (f.claudeAttached) { t.game.off('message', on); res(f.claudeAttached); } };
+      t.game.on('message', on);
+      t.game.send(JSON.stringify({ claudeAttach: { owner: [offers[0].mint()], held: [], say: true } }));
+    });
+    expect(joined).toMatchObject({ ok: true, state: 'attached' });
+    expect((await play(env.portA)).isError).toBeUndefined();
+    // The deploy: B has never seen the attachment.
+    expect((await play(env.portB)).content[0].text).toMatch(/no tab on this connection is account or character "agentclaude"/);
+    void env.a.drain(60_000);
+    await until(() => t.link.linked);
+    const replies: Array<{ kind: string; ok?: boolean; say?: boolean; held?: string[] | null }> = [];
+    (t.link as unknown as { o: { onPairing: (r: unknown) => void } }).o.onPairing = (r) => { replies.push(r as never); };
+    // As main.ts's onLinked does (ClaudeAttach.present): the attachment, over the link.
+    expect(t.link.send(JSON.stringify({ claudeAttach: { owner: [], held: joined.held, say: false } }))).toBe(true);
+    await until(() => replies.length > 0);
+    expect(replies[0]).toMatchObject({ kind: 'attached', ok: true, state: 'attached', say: false });
+    expect(replies[0].held).toHaveLength(1);
+    const obs = await play(env.portB);
+    expect(obs.isError).toBeUndefined();
+    expect(obs.content[0].text).not.toMatch(/not open|switched off|no tab/);
+    // A relay link vouches for one account: another account's attachment presented over it is refused.
+    const foreign = o.attach(offers[0].mint(), 'local-eor:someoneelse', null).held!;
+    replies.length = 0;
+    t.link.send(JSON.stringify({ claudeAttach: { owner: [], held: [foreign], say: false } }));
+    await until(() => replies.length > 0);
+    expect(replies[0]).toMatchObject({ kind: 'attached', ok: false, reason: 'invalid', held: [] });
   }, 15_000);
 
   it('a ticket from a bridge with another secret, or a forged one, is refused; a live bridge hands no link', async () => {

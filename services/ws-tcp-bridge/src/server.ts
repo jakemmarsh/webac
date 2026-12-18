@@ -63,7 +63,7 @@ import type { ServerRegistry } from './serverList.js';
 import type { ServerDirectory } from './serverDirectory.js';
 import { sanitizeClientError } from './clientErrors.js';
 import { sanitizeClientPreworld, traceFromUrl, TRACE_PATTERN } from './clientPreworld.js';
-import { isMoveLimiterOutcome, isObjsendOutcome, isPortalOutcome, isWorldOutcome, sanitizeClientMoveLimiter, sanitizeClientObjsend, sanitizeClientPortal, sanitizeClientWorld } from './clientWorld.js';
+import { isAttackRepeatOutcome, isMoveLimiterOutcome, isObjsendOutcome, isPortalOutcome, isWorldOutcome, sanitizeClientAttackRepeat, sanitizeClientMoveLimiter, sanitizeClientObjsend, sanitizeClientPortal, sanitizeClientWorld } from './clientWorld.js';
 import { isRefusalOutcome, sanitizeClientRefusal } from './clientRefusal.js';
 import { isAutomationOutcome, sanitizeClientAutomation } from './clientAutomation.js';
 import { RecentEventIds } from './eventIds.js';
@@ -73,7 +73,7 @@ import { compatFor } from './serverCompat.js';
 import { RoutineTokens, handleRoutines, readCharacterList, readCharacterList1999 } from './routines.js';
 import { AgentRelay, accountKey, type RelayPeer } from './relay.js';
 import { handleMcp, parseMcpTokens } from './mcpHttp.js';
-import { OAuthServer } from './oauth.js';
+import { MAX_LINKED_ACCOUNTS, OAuthServer, type OwnerOffer } from './oauth.js';
 import { handleOAuth } from './oauthHttp.js';
 import { RoutineStore } from './routineStore.js';
 import {
@@ -448,7 +448,18 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
       const objsend = body && typeof body === 'object' && isObjsendOutcome((body as { outcome?: unknown }).outcome);
       // BUG.movetostate-burst-abuse-close — move_limiter (renderer MoveLimiterReporter: one per world session) shares it too.
       const limiter = body && typeof body === 'object' && isMoveLimiterOutcome((body as { outcome?: unknown }).outcome);
-      if (!(portal || objsend || limiter ? clientPortalRate : clientPreworldRate).hit(ip)) return 429;
+      // TELEM.attack-repeat-ended — attack_repeat_ended / attack_repeat_stuck (renderer AttackRepeatReporter: 6 + 4 per
+      // 10 min per page) share it as well.
+      const attackRepeat = body && typeof body === 'object' && isAttackRepeatOutcome((body as { outcome?: unknown }).outcome);
+      if (!(portal || objsend || limiter || attackRepeat ? clientPortalRate : clientPreworldRate).hit(ip)) return 429;
+      if (attackRepeat) {
+        const rev = sanitizeClientAttackRepeat(body);
+        if (!rev) return 400;
+        if (recentEventIds.repeat(rev.eid)) return 204;
+        metrics.clientPreworldEvent(rev.outcome);
+        log('info', 'client_world', { ip, ...Object.fromEntries(Object.entries(rev).filter(([, v]) => v !== null)), ...telemetryOrigin(req) });
+        return 204;
+      }
       if (limiter) {
         const lev = sanitizeClientMoveLimiter(body);
         if (!lev) return 400;
@@ -497,11 +508,24 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
   const mcpTokens = parseMcpTokens(config.mcpTokens);
   const relay = new AgentRelay(now);
   // Step 3: OAuth pairing (BRIDGE_MCP=on). Tokens are sealed with BRIDGE_MCP_SECRET, so nothing is stored.
-  const oauth = config.mcpOAuth ? new OAuthServer({ issuer: config.mcpPublicUrl || `http://127.0.0.1:${config.wsPort}`, allow: config.mcpAccounts, now, secret: config.mcpSecret, fetchJson: async (u) => (await fetch(u, { signal: AbortSignal.timeout(5000) })).json() }) : null;
+  /**
+   * UX.connector-pairing-follows-player — a grant's own tabs (logged in, Claude on, not unpaired since) get its
+   * owner token once per connection, when the grant is made and whenever Claude calls: another tab of that browser
+   * can then join the grant with `/automation claude on` (docs/hosted-agent-connector.md §2.4). The token is never logged.
+   */
+  const offerOwner = (offer: OwnerOffer): void => {
+    for (const k of offer.keys) {
+      const e = relay.entry(k);
+      if (!e || !e.relayOn || e.ownerSent.has(offer.id) || offer.createdAt < e.revokedBefore) continue;
+      e.ownerSent.add(offer.id);
+      try { e.peer.send(JSON.stringify({ claudeOwner: { id: offer.id, token: offer.mint() } })); } catch { /* the socket is closing */ }
+    }
+  };
+  const oauth = config.mcpOAuth ? new OAuthServer({ issuer: config.mcpPublicUrl || `http://127.0.0.1:${config.wsPort}`, allow: config.mcpAccounts, now, secret: config.mcpSecret, fetchJson: async (u) => (await fetch(u, { signal: AbortSignal.timeout(5000) })).json(), onGrant: offerOwner }) : null;
   // Without the secret every pairing ends with this process (and isn't shared with the other bridge during a drain).
   if (oauth) log(oauth.persistent ? 'info' : 'warn', 'mcp_oauth_on', { tokens: oauth.persistent ? 'sealed' : 'this-process', allowlist: config.mcpAccounts.length });
   const relayOn = mcpTokens.size > 0 || !!oauth;
-  const mcpAuth = (t: string) => { const dev = mcpTokens.get(t); if (dev) return { keys: [dev], scope: 'any' as const }; return oauth?.resolve(t) ?? null; };
+  const mcpAuth = (t: string) => { const dev = mcpTokens.get(t); if (dev) return { keys: [dev], scope: 'any' as const }; const who = oauth?.resolve(t) ?? null; if (who) { const offer = oauth!.ownerOffer(t); if (offer) offerOwner(offer); } return who; };
   // ─── The origin rule (SEC.bridge-origin-all-routes): one check for every upgrade and every page-called HTTP route ───
   // SEC.bridge-own-sites-only: beside a named allowlist a loopback origin is refused, a request with no
   // Origin is observed or refused (BRIDGE_REQUIRE_ORIGIN), and our own tools pass with the tool key.
@@ -1158,6 +1182,27 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
           }
           if (key) log('info', unpair ? 'mcp_unpair' : 'mcp_pair', { session: id, ok: r.ok });
           ws.send(JSON.stringify(unpair ? { unpaired: r } : { paired: r }));
+          return;
+        }
+        // `/automation claude on` in a tab whose account a Claude connection doesn't play yet (owner tokens), or a tab
+        // putting its attachment back after a reconnect (held): as for a pairing code, only from a session the server
+        // has logged in (or a relay link it vouched for), and for that session's own account.
+        if (pairText.startsWith('{"claudeAttach"')) {
+          const key = relayKeyOf();
+          let f: { owner?: unknown; held?: unknown; say?: unknown } = {};
+          try { f = (JSON.parse(pairText) as { claudeAttach?: typeof f }).claudeAttach ?? {}; } catch { /* not JSON */ }
+          const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, MAX_LINKED_ACCOUNTS) : []);
+          const say = f.say === true;
+          let r: Record<string, unknown>;
+          if (!oauth) r = { ok: false, reason: 'no-connector', say };
+          else if (!key) r = { ok: false, reason: 'login', say };
+          else {
+            // The character in the world and the tab's own unpair time come from this session's state, not another session of the account.
+            const e = relay.entryOf(relayPeer);
+            r = { ...oauth.attachAll(list(f.owner), list(f.held), key, e?.character ?? null, e?.revokedBefore ?? 0), say };
+          }
+          if (key) log('info', 'mcp_attach', { session: id, ok: r.ok === true, ...(typeof r.reason === 'string' ? { reason: r.reason } : {}), ...(typeof r.state === 'string' ? { state: r.state } : {}) });
+          ws.send(JSON.stringify({ claudeAttached: r }));
           return;
         }
         if (buf.toString('utf8').trim().toLowerCase() === 'health') {

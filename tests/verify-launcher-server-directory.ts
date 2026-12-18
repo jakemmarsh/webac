@@ -134,17 +134,24 @@ describe('compat overlay', () => {
 describe('worlds whose VPN check refuses the bridge (survey 2026-10-12, docs/operators.md)', () => {
   const CONQUEST = '2d7bfb40-7726-4951-b65f-b4948807e602';
   const ACHARD = '9D17CE44-7DB5-40C1-B7BB-A01C9DE21D00'; // Servers.xml spells it upper-case
-  // COMPAT.jawntide-vpn-block: "Connections: No VPNs or proxies"; every webAC login booted (2026-10-29).
+  // COMPAT.jawntide-open (2026-12-18): JawnTide's check no longer refuses the bridge; it left this list
+  // (tests/verify-jawntide-open.ts has its per-address rule).
   const JAWNTIDE = '19c05a84-551c-428e-859e-9ea2fd06592e';
 
-  it('Conquest, AChard and JawnTide are refused with a reason; no other world is', () => {
-    for (const id of [CONQUEST, ACHARD, JAWNTIDE, JAWNTIDE.toUpperCase()]) {
+  it('Conquest and AChard are refused with a reason; no other world is (JawnTide no longer)', () => {
+    for (const id of [CONQUEST, ACHARD]) {
       expect(compatFor(id, 'ACE')).toEqual({
         compat: 'incompatible', note: 'Blocks webAC', reason: "Its VPN check refuses webAC players. We're working on a fix.",
       });
     }
     const blocked = Object.entries(SERVER_COMPAT.byId).filter(([, c]) => c === VPN_BLOCK).map(([id]) => id).sort();
-    expect(blocked).toEqual([CONQUEST, ACHARD.toLowerCase(), JAWNTIDE].sort());
+    expect(blocked).toEqual([CONQUEST, ACHARD.toLowerCase()].sort());
+    const refused = Object.entries(SERVER_COMPAT.byId).filter(([, c]) => c.compat === 'incompatible').map(([id]) => id).sort();
+    expect(refused).toEqual(blocked);
+    for (const id of [JAWNTIDE, JAWNTIDE.toUpperCase()]) {
+      expect(compatFor(id, 'ACE').compat).toBe('ok');
+      expect(compatFor(id, 'ACE').reason).toBeUndefined();
+    }
     // Only a refused world carries a reason.
     for (const c of [...Object.values(SERVER_COMPAT.byId), ...Object.values(SERVER_COMPAT.byEmu)]) {
       if (c.reason) expect(c.compat).toBe('incompatible');
@@ -159,11 +166,12 @@ describe('worlds whose VPN check refuses the bridge (survey 2026-10-12, docs/ope
       { id: JAWNTIDE, name: 'JawnTide', emu: 'ACE', host: 'jawntide.example.org', port: 9000, source: 'list' },
     ];
     const byName = Object.fromEntries(buildDirectory(servers, new Map(), new Map(), { now: NOW }).map(e => [e.name, e]));
-    for (const n of ['AChard', 'Conquest', 'JawnTide']) {
+    for (const n of ['AChard', 'Conquest']) {
       expect(byName[n]).toMatchObject({
         compat: 'incompatible', compatNote: 'Blocks webAC', compatReason: "Its VPN check refuses webAC players. We're working on a fix.", era: null,
       });
     }
+    expect(byName.JawnTide).toMatchObject({ compat: 'ok', compatReason: null });
     expect(byName.Coldeve.compatReason).toBeNull();
     expect(byName.Seedsow.compatReason).toBeNull();
   });
