@@ -23,6 +23,16 @@ Parameters:
       Secondary private IPv4s on the primary interface. Each one can carry a per-session
       Elastic IP for an egress world (BRIDGE_EGRESS_SERVERS). t4g.small allows 3 here
       (4 per interface); more capacity means another interface (docs/aws-hosting.md).
+  EgressExtraInterfaces:
+    Type: Number
+    Default: 0
+    AllowedValues: [0, 1, 2]
+    Description: >-
+      Network interfaces attached for egress only, each with EgressSlots + 1 addresses,
+      all of them slots (the bridge uses an added interface's first address too). The
+      instance type caps the count (t4g.small: 3 interfaces, so 2 here = 3 + 4 + 4 = 11
+      slots). Attaching or detaching one never stops the instance; the bridge finds the
+      slots when it next starts (docs/aws-hosting.md).
   RepoSsh:
     Type: String
     Default: git@github.com:jakemmarsh/acjs.git
@@ -44,6 +54,8 @@ Parameters:
     Description: The repository whose main-branch CI may push images (owner/name).
 
 Conditions:
+  HasEgressInterface1: !Not [!Equals [!Ref EgressExtraInterfaces, 0]]
+  HasEgressInterface2: !Equals [!Ref EgressExtraInterfaces, 2]
   CreateGitHubOidcProvider: !Equals [!Ref GitHubOidcProviderArn, '']
 
 Resources:
@@ -295,6 +307,48 @@ Resources:
           git sparse-checkout set --no-cone /deploy/ /services/ws-tcp-bridge/railway.json
           git checkout -f origin/main
           bash deploy/aws/host/bootstrap.sh
+
+  # Egress-only interface 1 (EgressExtraInterfaces): same subnet and security group as the
+  # primary one; Amazon Linux configures a hot-attached interface and its routes by itself.
+  EgressInterface1:
+    Type: AWS::EC2::NetworkInterface
+    Condition: HasEgressInterface1
+    Properties:
+      Description: webac egress slots 1
+      SubnetId: !Ref Subnet
+      GroupSet: [!Ref SecurityGroup]
+      SecondaryPrivateIpAddressCount: !Ref EgressSlots
+      Tags: [{ Key: Name, Value: webac-egress-1 }]
+
+  EgressInterface1Attachment:
+    Type: AWS::EC2::NetworkInterfaceAttachment
+    Condition: HasEgressInterface1
+    Properties:
+      InstanceId: !Ref Instance
+      NetworkInterfaceId: !Ref EgressInterface1
+      DeviceIndex: '1'
+      DeleteOnTermination: false
+
+  # Egress-only interface 2 (EgressExtraInterfaces): same subnet and security group as the
+  # primary one; Amazon Linux configures a hot-attached interface and its routes by itself.
+  EgressInterface2:
+    Type: AWS::EC2::NetworkInterface
+    Condition: HasEgressInterface2
+    Properties:
+      Description: webac egress slots 2
+      SubnetId: !Ref Subnet
+      GroupSet: [!Ref SecurityGroup]
+      SecondaryPrivateIpAddressCount: !Ref EgressSlots
+      Tags: [{ Key: Name, Value: webac-egress-2 }]
+
+  EgressInterface2Attachment:
+    Type: AWS::EC2::NetworkInterfaceAttachment
+    Condition: HasEgressInterface2
+    Properties:
+      InstanceId: !Ref Instance
+      NetworkInterfaceId: !Ref EgressInterface2
+      DeviceIndex: '2'
+      DeleteOnTermination: false
 
   PublicAddress:
     Type: AWS::EC2::EIP

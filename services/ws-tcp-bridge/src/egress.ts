@@ -519,10 +519,13 @@ export function imdsClient(fetchFn: FetchFn = fetch as unknown as FetchFn, base 
 export interface ImdsInstance { instanceId: string; enis: string[]; slots: EgressSlot[] }
 
 /**
- * Every secondary private IPv4 on every ENI attached to this instance, with
- * its ENI. Each ENI's first local-ipv4s entry is its primary address, never a
- * slot: the primary ENI's primary address carries the instance's own public
- * address, which everything else (the WebSocket listener, other worlds) uses.
+ * The addresses sessions can leave from, each with its ENI. On the primary ENI
+ * (device-number 0) these are its secondary private IPv4s: its first
+ * local-ipv4s entry is the instance's primary address, which carries the
+ * instance's own public address and everything else (the WebSocket listener,
+ * other worlds). An ENI attached for egress (any other device number) has no
+ * such use, so every address on it is a slot, its first one included. An ENI
+ * whose device number IMDS doesn't give is treated as the primary one.
  */
 export async function discoverImdsInstance(imds: (p: string) => Promise<string>): Promise<ImdsInstance> {
   const instanceId = await imds('instance-id');
@@ -532,8 +535,10 @@ export async function discoverImdsInstance(imds: (p: string) => Promise<string>)
   for (const mac of macs) {
     const eni = await imds(`network/interfaces/macs/${mac}/interface-id`);
     enis.push(eni);
+    const device = await imds(`network/interfaces/macs/${mac}/device-number`).then((d) => d.trim(), () => '0');
     const ips = (await imds(`network/interfaces/macs/${mac}/local-ipv4s`)).split('\n').map((s) => s.trim()).filter(Boolean);
-    for (const address of ips.slice(1)) slots.push({ address, eni });
+    const egressOnly = /^\d+$/.test(device) && Number(device) > 0;
+    for (const address of egressOnly ? ips : ips.slice(1)) slots.push({ address, eni });
   }
   return { instanceId, enis, slots };
 }
@@ -584,7 +589,7 @@ export class AwsEgressProvider implements EgressProvider {
     if (!this.opts.slots) return all;
     return this.opts.slots.map((address) => {
       const found = all.find((s) => s.address === address);
-      if (!found) throw new Error(`BRIDGE_EGRESS_SLOTS: ${address} is not a secondary private IPv4 of this instance`);
+      if (!found) throw new Error(`BRIDGE_EGRESS_SLOTS: ${address} is not an egress address of this instance (a secondary private IPv4, or any address of an added interface)`);
       return found;
     });
   }

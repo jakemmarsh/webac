@@ -64,12 +64,18 @@ export interface HandoverTicket {
 }
 
 /**
- * The host's identity: its name and its own IPv4 addresses. Every bridge
- * container on the AWS host shares the host's network (and so these); a
- * bridge elsewhere can't bind the port, and the server would see another
- * address anyway.
+ * The host's identity. BRIDGE_HANDOVER_HOST names it when set (the AWS host
+ * pins it, docs/bridge-handover.md): the computed one below changes whenever
+ * the host's addresses do (a network interface attached for egress, a Docker
+ * network coming or going), and two deployments that computed it on either
+ * side of such a change would refuse every handover as `other_host`.
+ * Otherwise: its name and its own IPv4 addresses. Every bridge container on
+ * the AWS host shares the host's network (and so these); a bridge elsewhere
+ * can't bind the port, and the server would see another address anyway.
  */
-export function handoverHostId(): string {
+export function handoverHostId(env: NodeJS.ProcessEnv = process.env): string {
+  const pinned = (env.BRIDGE_HANDOVER_HOST ?? '').trim();
+  if (pinned) return pinned;
   const addrs: string[] = [];
   for (const list of Object.values(os.networkInterfaces())) {
     for (const a of list ?? []) if (a.family === 'IPv4' && !a.internal) addrs.push(a.address);

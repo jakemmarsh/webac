@@ -17,7 +17,7 @@ import * as dgram from 'dgram';
 import { WebSocket } from 'ws';
 import { resolveBridgeConfig, type BridgeConfig } from '../services/ws-tcp-bridge/src/bridgeUtil';
 import { createBridgeServer, DRAINING_FRAME, DRAINING_HANDOVER_FRAME, type BridgeServer } from '../services/ws-tcp-bridge/src/server';
-import { HandoverTickets, bindWhenFree, HANDOVER_TICKET_MS } from '../services/ws-tcp-bridge/src/handover';
+import { HandoverTickets, bindWhenFree, handoverHostId, HANDOVER_TICKET_MS } from '../services/ws-tcp-bridge/src/handover';
 import { sanitizeClientPreworld } from '../services/ws-tcp-bridge/src/clientPreworld';
 import { SocketHandover, handoverUrl, type HandoverResult, type HandoverSocket } from '../packages/network/src/SocketHandover';
 import { parseRelayLinkNotice } from '../packages/network/src/ClientConnection';
@@ -237,6 +237,18 @@ describe('planned bridge handover', () => {
 });
 
 describe('handover tickets', () => {
+  it('BRIDGE_HANDOVER_HOST pins the host id, so a ticket from before an address change still opens', () => {
+    const computed = handoverHostId({});
+    expect(computed).toMatch(/^[0-9a-f]{32}$/);
+    expect(handoverHostId({ BRIDGE_HANDOVER_HOST: '  ' })).toBe(computed);
+    // The old deployment computed its id; the new one, started after an interface was attached, is pinned to it.
+    const pinned = handoverHostId({ BRIDGE_HANDOVER_HOST: ` ${computed} ` });
+    expect(pinned).toBe(computed);
+    const fields = { target: 'pinned', protocol: 'eor' as const, address: '0.0.0.0', port: 50000, aceSessionId: 7, time1999: 0, account: null, egress: null, trace: null };
+    const before = new HandoverTickets(SECRET, () => 1, computed);
+    expect(new HandoverTickets(SECRET, () => 1, handoverHostId({ BRIDGE_HANDOVER_HOST: 'host-after-change' })).open(before.issue(fields))).toEqual({ ok: false, reason: 'other_host' });
+    expect(new HandoverTickets(SECRET, () => 1, pinned).open(before.issue(fields))).toMatchObject({ ok: true });
+  });
   it('open once, on the same host, before they expire', () => {
     let now = 1_000_000;
     const a = new HandoverTickets(SECRET, () => now, 'host-a');

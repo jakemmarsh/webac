@@ -425,7 +425,7 @@ function fakeEc2() {
   return { api, calls, addresses, fail, hooks, foreign, recycled };
 }
 
-/** IMDSv2 for an instance with a primary ENI (primary 10.0.1.10 + 2 secondaries) and a second ENI (primary + 1 secondary). */
+/** IMDSv2 for an instance with a primary ENI (primary 10.0.1.10 + 2 secondaries) and a second ENI IMDS gives no device number for (primary + 1 secondary). */
 function fakeImds(): (p: string) => Promise<string> {
   const data: Record<string, string> = {
     'instance-id': 'i-self',
@@ -447,16 +447,36 @@ async function awsManager(dir: string, servers: string, api: Ec2Api, clock = fak
 }
 
 describe('AWS provider (fake EC2 API + IMDS)', () => {
-  it('discovers every secondary private IPv4 with its ENI, never an ENI\'s primary address', async () => {
+  it('discovers the primary ENI\'s secondary addresses and every address of an ENI added for egress', async () => {
     expect(await discoverImdsSlots(fakeImds())).toEqual([
       { address: '10.0.1.11', eni: 'eni-primary' },
       { address: '10.0.1.12', eni: 'eni-primary' },
       { address: '10.0.2.21', eni: 'eni-second' },
     ]);
+    // Production's shape: 3 secondaries on device 0, then two attached interfaces of 4 addresses each = 11 slots.
+    const prod: Record<string, string> = {
+      'instance-id': 'i-self',
+      'network/interfaces/macs/': 'aa/\nbb/\ncc/',
+      'network/interfaces/macs/aa/interface-id': 'eni-a', 'network/interfaces/macs/aa/device-number': '0',
+      'network/interfaces/macs/aa/local-ipv4s': '10.0.1.10\n10.0.1.11\n10.0.1.12\n10.0.1.13',
+      'network/interfaces/macs/bb/interface-id': 'eni-b', 'network/interfaces/macs/bb/device-number': '1',
+      'network/interfaces/macs/bb/local-ipv4s': '10.0.1.20\n10.0.1.21\n10.0.1.22\n10.0.1.23',
+      'network/interfaces/macs/cc/interface-id': 'eni-c', 'network/interfaces/macs/cc/device-number': '2',
+      'network/interfaces/macs/cc/local-ipv4s': '10.0.1.30\n10.0.1.31\n10.0.1.32\n10.0.1.33',
+    };
+    const found = await discoverImdsSlots(async (p) => { if (!(p in prod)) throw new Error(`IMDS ${p}: HTTP 404`); return prod[p]; });
+    expect(found.map((s) => s.address)).toEqual([
+      '10.0.1.11', '10.0.1.12', '10.0.1.13',
+      '10.0.1.20', '10.0.1.21', '10.0.1.22', '10.0.1.23',
+      '10.0.1.30', '10.0.1.31', '10.0.1.32', '10.0.1.33',
+    ]);
+    expect(found.filter((s) => s.eni === 'eni-b')).toHaveLength(4);
+    // The instance's own address is never a slot, wherever IMDS lists its interface.
+    expect(found.some((s) => s.address === '10.0.1.10')).toBe(false);
     // BRIDGE_EGRESS_SLOTS narrows them, and must name real secondaries.
     const p = new AwsEgressProvider({ ec2: fakeEc2().api, slots: ['10.0.2.21'], imds: fakeImds() });
     expect(await p.discoverSlots()).toEqual([{ address: '10.0.2.21', eni: 'eni-second' }]);
-    await expect(new AwsEgressProvider({ ec2: fakeEc2().api, slots: ['10.0.1.10'], imds: fakeImds() }).discoverSlots()).rejects.toThrow(/not a secondary/);
+    await expect(new AwsEgressProvider({ ec2: fakeEc2().api, slots: ['10.0.1.10'], imds: fakeImds() }).discoverSlots()).rejects.toThrow(/not an egress address/);
   });
 
   it('the real SDK client sends the documented EC2 requests (imported on first use)', async () => {

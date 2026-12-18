@@ -3,6 +3,7 @@
 #
 #   bash tools/aws-stack.sh            # create, or update with the current parameter values
 #   bash tools/aws-stack.sh EgressSlots=3 InstanceType=t4g.small
+#   bash tools/aws-stack.sh EgressExtraInterfaces=2   # two more interfaces of egress slots, no restart
 #   bash tools/aws-stack.sh GitHubOidcProviderArn=arn:aws:iam::<acct>:oidc-provider/token.actions.githubusercontent.com
 #                                      # when the account already has GitHub's OIDC provider
 #
@@ -20,7 +21,7 @@ if aws cloudformation describe-stacks --stack-name "$STACK" >/dev/null 2>&1; the
   # Parameters the stack already has keep their value; one the template added since takes
   # its default unless given here (UsePreviousValue on a new key fails the update).
   existing=" $(aws cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].Parameters[].ParameterKey' --output text | tr '\t' ' ') "
-  for k in AmiId InstanceType AvailabilityZone EgressSlots RepoSsh BudgetEmail BudgetUsd GitHubOidcProviderArn GitHubRepo; do
+  for k in AmiId InstanceType AvailabilityZone EgressSlots EgressExtraInterfaces RepoSsh BudgetEmail BudgetUsd GitHubOidcProviderArn GitHubRepo; do
     v=""; for o in ${overrides[@]+"${overrides[@]}"}; do [[ "$o" == "$k="* ]] && v="${o#*=}"; done
     if [ -n "$v" ]; then params+=("ParameterKey=$k,ParameterValue=$v")
     elif [[ "$existing" == *" $k "* ]]; then params+=("ParameterKey=$k,UsePreviousValue=true"); fi
