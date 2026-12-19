@@ -218,13 +218,35 @@ export function castListArg(v: unknown): Array<number | string> {
   return parts.map((x) => x.trim()).filter(Boolean).map((x) => (/^\d+$/.test(x) ? Number(x) : x));
 }
 
+/** until_health as a fraction: a fraction (0.4) or a percent (40), as vitals_below takes: until_health=0.4 was read as 0.4% (2026-10-12). */
+export function healthMarkArg(v: unknown): number | undefined {
+  const h = v === undefined || v === null || v === '' || !Number.isFinite(Number(v)) ? undefined : Number(v);
+  return h === undefined ? undefined : Math.min(Math.max(h > 1 ? h / 100 : h, 0), 1);
+}
+
+/** ac_sell all=true's arguments as the page's sellAll options. */
+export function sellAllArgs(a: Record<string, any>): { match?: string; keep?: string; notes?: true; maxVendors?: number; dryRun?: true } {
+  const yes = (v: unknown): boolean => v === true || v === 'true';
+  const n = a.max_vendors === undefined || a.max_vendors === null || a.max_vendors === '' || !Number.isFinite(Number(a.max_vendors)) ? undefined : Number(a.max_vendors);
+  return { ...(a.match ? { match: String(a.match) } : {}), ...(a.keep ? { keep: String(a.keep) } : {}), ...(yes(a.notes) ? { notes: true as const } : {}), ...(n !== undefined ? { maxVendors: n } : {}), ...(yes(a.dry_run) ? { dryRun: true as const } : {}) };
+}
+
+/** ac_hunt's arguments as the page's hunt options. */
+export function huntArgs(a: Record<string, any>): { height?: string; power?: number; untilHealth?: number; loot?: false; match?: string; maxMs?: number } {
+  const num = (v: unknown): number | undefined => (v === undefined || v === null || v === '' || !Number.isFinite(Number(v)) ? undefined : Number(v));
+  const mark = healthMarkArg(a.until_health), power = num(a.power), t = num(a.max_s);
+  return {
+    ...(a.height ? { height: String(a.height) } : {}), ...(power !== undefined ? { power } : {}), ...(mark !== undefined ? { untilHealth: mark } : {}),
+    ...(a.loot === false || a.loot === 'false' ? { loot: false as const } : {}), ...(a.match ? { match: String(a.match) } : {}), ...(t !== undefined ? { maxMs: t * 1000 } : {}),
+  };
+}
+
 /** ac_cast's repeat arguments as the page's CastRepeatOptions (null: a single cast). */
 export function castRepeatArgs(a: Record<string, any>): { repeat: true; untilHealth?: number; maxCasts?: number; maxMs?: number } | null {
   if (!(a.repeat === true || a.repeat === 'true')) return null;
   const num = (v: unknown): number | undefined => (v === undefined || v === null || v === '' || !Number.isFinite(Number(v)) ? undefined : Number(v));
   const h = num(a.until_health), n = num(a.max_casts), t = num(a.max_s);
-  // A fraction (0.4) or a percent (40), as vitals_below takes: until_health=0.4 was read as 0.4% (2026-10-12).
-  const frac = h === undefined ? undefined : Math.min(Math.max(h > 1 ? h / 100 : h, 0), 1);
+  const frac = healthMarkArg(h);
   return { repeat: true, ...(frac !== undefined ? { untilHealth: frac } : {}), ...(n !== undefined ? { maxCasts: n } : {}), ...(t !== undefined ? { maxMs: t * 1000 } : {}) };
 }
 
@@ -790,6 +812,9 @@ export const TOOLS: AgentTool[] = [
     item: { type: 'string', description: 'Item id or name in your inventory.' },
     target: { type: 'string', description: 'Target id or name ("self" for yourself).' },
   }, ['item', 'target'], (a) => [guidOrName(a.item), String(a.target) === 'self' ? 'self' : guidOrName(a.target)]),
+  act('ac_heal', 'Heal yourself with a healing kit, start to finish, in one call: use this instead of ac_use_on with a kit. It picks the kit expected to restore the most at the health you are missing (this server\'s own roll and heal range, from your Healing skill and each kit\'s appraisal, asked quietly), goes to peace mode first where your stance has no bandaging motion (AC1999 combat stances), uses the kit again after "You fail to heal yourself" (tries= uses at most, default 3, 6 at the outside; it stops at the first success and never on any other answer), and starts the attack it broke off again. One answer: health before → after and gained, each use\'s result, the kit picked with its chance to succeed, and, when a potion or food you carry restores more for certain than the kit is expected to, that. With no kit or Healing untrained it says what else restores health. A kit takes about 5 s a use and you are hit meanwhile: step out of reach first when you can.', {
+    tries: { type: 'number', description: 'Uses of a kit at most while the roll fails (default 3, at most 6).' },
+  }, [], (a) => [{ tries: a.tries === undefined || a.tries === null || a.tries === '' ? null : Number(a.tries) }]),
   act('ac_walk_to', 'Walk/run to an object, map coordinates ("42.1N, 33.6E"), a distance and direction from where you stand ("10m north", "25 m NE", "10m NNW", "10m 330°", "5m ahead", "3 m left"; map coordinates: 0.1 = 24 m), or a room of the dungeon or building you are in by its cell id (target=0x01850148: a room of your dungeon, or a room or outdoor cell of any landblock on the landscape, through its building\'s door; world-query and lore print cell ids in hex). A fellow out of your sight in a dungeon is walked to where they were last seen (it says so, and whether they are there now). Paths round walls and through doorways, and jumps or drops off ledges, across gaps and onto platforms where no walk leads (never a fall your health can\'t take); the result says when it jumped or dropped. Returns when you arrive, get stuck, or after timeout; check ac_observe after. Being hit stops it unless the way on leads away from everything hitting you, you are going to a fellow with monsters on them, or flee=true (running away). A monster starting to come at you (running at you, turning to face you, closing in) stops it too, while it is still metres off, naming it, its level and distance (stop_on_aggro=false walks on); one 10+ levels under you whose kind has done nothing that hurt is walked past and named; with your routine running, only a pack (3+ at once near your level), a caster whose spells hurt you or a heavy hitter stops it. Indoors it stops short of monsters asleep that it would come near (they wake together) only when 3+ are near your level, or one is 15+ above you (your routine running: 6+); it names those it walked past. Outdoors it keeps 10 m clear of monsters near the way (15 m of one well above your level) and says which it went round; when no way keeps clear it walks past them and says so (avoid_monsters=false walks straight). It names a fellow left far behind; stay_with=<fellow> keeps you together: you run as always, and stop to wait whenever they fall stay_within behind, until they are beside you (and it says when they stopped or went elsewhere). To keep up with someone, use ac_follow.', {
     target: { type: 'string', description: 'Object id (#…), nearby object name (of several with that name, the one a walk reaches), map coordinates like "42.1N, 33.6E", an offset like "10m north" / "5m ahead" (compass N…NW, or ahead / back / left / right of your facing), or a cell id (0x039C0104: that room; a building\'s room or an outdoor cell of any landblock on the landscape too).' },
     within: { type: 'number', description: 'Stop this close, metres (default 2: beside it, on its floor). 5 or more is a range to stand at (a bolt\'s, a pull\'s): the straight distance, whatever floor it is on, and the answer says when the line to it is blocked.' },
@@ -892,13 +917,19 @@ export const TOOLS: AgentTool[] = [
   },
   {
     name: 'ac_sell',
-    description: 'Sell an item from your inventory to a vendor: the open window, or vendor=<the vendor> (its window is opened first, walking there, as ac_vendor target= does; with no window open the one vendor within 12 m opens by itself). items= sells several: the window is opened once (one walk), then every whole stack goes in ONE sale (one payout, as dragging them all onto the sell list and pressing Sell), each answered on its own line.',
+    description: 'all=true SELLS YOUR LOOT ACROSS THE VENDORS IN VIEW in one call, with one answer (use it after a hunt instead of ac_inventory filter=sell + ac_vendor per shopkeeper + ac_sell items= each): it offers every pack item a vendor pays for EXCEPT what is worn or wielded (never sold), money, trade notes, packs, unsellable / attuned / bonded items, keys, gems, scrolls and books, spell components, mana stones, salvage, food, potions and healing kits, and ammunition for the weapon you hold (keep=<regex> keeps more by name; match=<regex> offers only those names; dry_run=true answers the plan and sells nothing: run it first when unsure). It goes to the open window, then to vendors whose window you have opened this session and that buy something left, nearest first, then to vendors never opened (what they buy is unknown until their window opens; it is never guessed), max_vendors at most (default 4), within 80 m; each vendor gets one sale. It stops when a monster attacks you or a walk is interrupted. The answer lists what sold where and for how much, what was NOT sold and which vendors were not visited (known or unknown), and what was kept and why. notes=true then turns the purse into trade notes at a vendor visited that sells them: the largest note you can afford, again while one is affordable (5 at most), each with its price over its face value. Without all=: sell an item from your inventory to a vendor: the open window, or vendor=<the vendor> (its window is opened first, walking there, as ac_vendor target= does; with no window open the one vendor within 12 m opens by itself). items= sells several: the window is opened once (one walk), then every whole stack goes in ONE sale (one payout, as dragging them all onto the sell list and pressing Sell), each answered on its own line.',
     props: {
       ...PROFILE_PROP,
       item: { type: 'string', description: 'Inventory item name or id.' },
       items: { type: 'string', description: 'Several items to sell: names or ids separated by commas ("Studded Leather Basinet, #8000c1d2"; a comma inside parentheses or quotes is part of the name), or a JSON list. Each is sold whole; with one name, amount= says how many of its stack.' },
       amount: { type: 'number', description: 'For stacks (default: whole stack): of item=, or of the one name items= gives. count= and quantity= are the same.' },
       vendor: { type: 'string', description: 'The vendor to sell to: name or id. Default: the window open, else the one vendor beside you.' },
+      all: { type: 'boolean', description: 'Sell all loot across the vendors in view (see the description). item=, items=, amount= and vendor= are not used with it.' },
+      keep: { type: 'string', description: 'With all=true: regex of item names to keep as well ("Yumi|Shortbow").' },
+      match: { type: 'string', description: 'With all=true: regex of item names; only these are offered.' },
+      notes: { type: 'boolean', description: 'With all=true: afterwards buy the largest trade notes the purse affords (the answer says each one\'s cost over its face value).' },
+      max_vendors: { type: 'number', description: 'With all=true: vendors visited at most (default 4, at most 8).' },
+      dry_run: { type: 'boolean', description: 'With all=true: answer the plan (what would be offered, what is kept and why, what is known of each vendor) and sell nothing.' },
       target: { type: 'string', description: 'The vendor (as vendor=) when item= or items= names what to sell, else the item.' },
     },
     aliases: { count: 'amount', quantity: 'amount' },
@@ -906,6 +937,10 @@ export const TOOLS: AgentTool[] = [
     required: [],
     async run(a) {
       const c = callerFor(a.profile);
+      if (a.all === true || a.all === 'true') {
+        const r = await c.call<AgentResult>('sellAll', [sellAllArgs(a)], 300_000);
+        return withNotice(c, { text: r.message, ...(r.ok ? {} : { isError: true }) });
+      }
       const { vendor, item } = vendorAndItem(a);
       // The vendor goes last, and only when given, so a page from before it (it takes none) still answers.
       const tail = vendor === null ? [] : [guidOrName(vendor)];
@@ -959,6 +994,15 @@ export const TOOLS: AgentTool[] = [
     far: { type: 'boolean', description: 'Melee only: go for a target on another floor (a storey up or down indoors), or one more than 12 m off, even though the run there leaves a fellow standing on your floor (or at your side) behind. Default off: such an attack is refused with where it is, the way there, and what to do instead.' },
     drop: { type: 'boolean', description: 'Melee only: the run-up may drop off a ledge or down a floor opening (one way) while a fellow stands on your floor: use it with them beside you and told (/f), so they come down after you. Default off: such a run-up is refused (or stops at the edge) saying how far it drops and who stays up; far=true alone does not allow it.' },
   }, [], (a) => [a.target === undefined ? null : guidOrName(a.target), { height: a.height, power: a.power, ...(a.next === true || a.next === 'true' ? { next: true } : {}), ...(a.far === true || a.far === 'true' ? { far: true } : {}), ...(a.drop === true || a.drop === 'true' ? { drop: true } : {}) }]),
+  act('ac_hunt', 'One fight from the pull to the loot, in one call with one answer: use it for a single monster you mean to kill alone, instead of ac_attack + ac_wait + ac_loot. It attacks as ac_attack does (a bow, crossbow, atlatl or thrown weapon shoots from where it has a shot and closes in itself; melee runs up; the stance is set) at power= and height=, watches ten times a second, and when the target dies loots its corpse (match= as ac_loot; loot=false to leave it). It STOPS AT ONCE, breaking the attack or the loot off, when anything other than the target attacks you (a hit or a miss) or your health is under until_health; the target\'s own blows never stop it. With two or more already attacking you, or your health already under the mark, no attack is made. The answer says what happened: the kill with the fight\'s tally (your attacks, the hits on you), what was looted (and a gear check on armor taken), your vitals, and why it stopped. After a stop you are where the fight left you with the attack off: decide (ac_heal, ac_attack the newcomer, ac_walk_to away). Not for a pack, a fellowship fight or a caster\'s spells: ac_attack next=true / ac_cast repeat=true.', {
+    target: { type: 'string', description: 'Creature id or name (default: current target, else the nearest monster).' },
+    power: { type: 'number', description: 'Power/accuracy 0..1 (default 0.6).' },
+    height: { type: 'string', description: 'high | medium | low (default: what connected on its kind before, else by its size).', enum: ['high', 'medium', 'low'] },
+    until_health: { type: 'number', description: 'Stop when your health is below this, a fraction (0.5) or percent (50) (default 0.6).' },
+    loot: { type: 'boolean', description: 'Loot the corpse after the kill (default true).' },
+    match: { type: 'string', description: 'Regex of item names to take from the corpse (default: all).' },
+    max_s: { type: 'number', description: 'Give up after this many seconds (default 180, at most 480).' },
+  }, [], (a) => [a.target === undefined ? null : guidOrName(a.target), huntArgs(a)], 600_000),
   act('ac_cast', 'Cast a spell by name or id at a target (or yourself). Switches to magic stance first. One cast per call, unless repeat=true: then it keeps casting the same spell at the same target, each as soon as the client lets you (as a player pressing the bolt key again does), and answers one summary (each cast\'s result, damage dealt, your vitals, why it stopped). It stops when the target dies or goes, your mana won\'t pay for another, the server refuses a cast (no line of fire, out of range, too busy twice), your health falls below until_health (default 60%: heal before the next bolt, a fragile caster earlier still), a monster other than the target that is real danger starts attacking you (it casts spells, one of its hits took 10% or more of your health, or it is above your level and none of its kind has hit you yet, or 15+ levels above; a milder one, a higher-level one whose hits stayed under 10% included, is cast on through and named under "joined in meanwhile"), or after max_casts / max_s; any other action or ac_stop_moving stops it too. A long repeat answers "still in progress": ac_wait types=task-done,target-died hears the summary.', {
     spell: { type: 'string', description: 'Spell name (e.g. "Flame Bolt I") or id. A name without a level ("Heal Self") casts the highest level of it you know that you can land (75%+ past the fizzle roll, else the likeliest), and the reply says which.' },
     target: { type: 'string', description: 'Target id/name, or "self" (default: current target for hostile spells, else self).' },
@@ -970,8 +1014,8 @@ export const TOOLS: AgentTool[] = [
   }, [], (a) => (a.spells !== undefined && a.spells !== null && a.spells !== ''
     ? [castListArg(a.spells), a.target === undefined ? null : (String(a.target) === 'self' ? 'self' : guidOrName(a.target)), null]
     : [a.spell === undefined || a.spell === null ? '' : /^\d+$/.test(String(a.spell)) ? Number(a.spell) : String(a.spell), a.target === undefined ? null : (String(a.target) === 'self' ? 'self' : guidOrName(a.target)), castRepeatArgs(a)]), 640_000),
-  act('ac_pick_up', 'Pick up an item from the ground or from an open container/corpse into your pack.', { item: { type: 'string', description: 'Item id or name.' } }, ['item'], (a) => [guidOrName(a.item)]),
-  act('ac_loot', 'Open a corpse/chest and take everything (or only items whose name matches).', {
+  act('ac_pick_up', 'Pick up an item from the ground or from an open container/corpse into your pack. A piece of armor, clothing or a shield that comes in is compared with what you wear where it would go (a "gear check" line: armor by body part now and with it on, BETTER / WORSE / MIXED, what would go bare); nothing is put on.', { item: { type: 'string', description: 'Item id or name.' } }, ['item'], (a) => [guidOrName(a.item)]),
+  act('ac_loot', 'Open a corpse/chest and take everything (or only items whose name matches). Armor, clothing or a shield taken is compared with what you wear where it would go (a "gear check" line per piece, up to 3: armor by body part now and with it on, BETTER / WORSE / MIXED, what would go bare; the pieces are appraised quietly for it); nothing is put on: ac_equip wears one.', {
     target: { type: 'string', description: 'Corpse/chest id or name (default: nearest corpse).' },
     container: { type: 'string', description: 'Same as target (older name).' },
     match: { type: 'string', description: 'Regex of item names to take (default: all).' },
@@ -982,7 +1026,7 @@ export const TOOLS: AgentTool[] = [
     target: { type: 'string', description: 'Recipient id or name.' },
     amount: { type: 'number', description: 'For stacks (default: whole stack).' },
   }, ['item', 'target'], (a) => [guidOrName(a.item), guidOrName(a.target), a.amount ?? null]),
-  act('ac_equip', 'Wield or wear an item from your pack. Without slot= the client picks the place, as a double-click does: a free wrist or ring finger when one is free (the right first), and with both taken it replaces the RIGHT one. slot= puts it on that paperdoll slot, as dragging it there does: whatever is in that slot is taken off into your pack first. The reply names the slot it went to and anything it took off.', {
+  act('ac_equip', 'Wield or wear an item from your pack. Without slot= the client picks the place, as a double-click does: a free wrist or ring finger when one is free (the right first), and with both taken it replaces the RIGHT one. slot= puts it on that paperdoll slot, as dragging it there does: whatever is in that slot is taken off into your pack first. The reply names the slot it went to and anything it took off, and for armor the armor level of the new piece against what came off (both appraised quietly first) with any body part left bare. To see the comparison BEFORE wearing: ac_gear, or the gear check on ac_loot / ac_pick_up.', {
     item: { type: 'string', description: 'Item id or name (its material too: "Bronze Bracelet").' },
     slot: { type: 'string', description: 'Paperdoll slot: left wrist, right wrist, left ring, right ring, neck, weapon, shield, missile, ammo, held, two-handed, trinket, cloak (or an EquipMask name, e.g. WristWearLeft). Armor and clothing go where they fit whatever you name.' },
   }, ['item'], (a) => [guidOrName(a.item), a.slot ?? null]),

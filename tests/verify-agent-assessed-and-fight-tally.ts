@@ -158,13 +158,15 @@ describe('the fight tally on a kill', () => {
     return read.then((evs) => expect(evs.map((e) => e.text)).toEqual([`${tally}; Lich #8000a009 is on you (1× in 10 s); you have attacked it since (ac_attack after this kill)`]));
   });
 
-  it('no attack of yours in the lines (only blows on you): the event is as it was', () => {
+  // Until 2026-12-19 such an event carried no summary at all: a one-arrow kill (the server sends no hit line for a
+  // killing blow) said nothing of the four hits another monster had landed meanwhile.
+  it('no hit line of yours before it died (a kill in one blow, only blows on you): the summary says so, with the hits on you', () => {
     const since = api.observe().seq;
     api.attack(WASP);
     run(api, host, 300, { physics: false });
     api.pushChat('Red Phyntos Wasp stings you for 5 points of piercing damage!', 0x15);
     kill();
-    expect(died(since)).toEqual(['Red Phyntos Wasp #8000a001 died']);
+    expect(died(since)).toEqual(['Red Phyntos Wasp #8000a001 died [fight: no hit line of yours before it died (a kill in one blow sends none), hits on you meanwhile: 1 for 5 (Red Phyntos Wasp 1 for 5), now HP 50/50, ST 80/80]']);
   });
 
   it('a creature you had no attack order on: its death says no tally', () => {

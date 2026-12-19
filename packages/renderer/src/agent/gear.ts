@@ -230,6 +230,89 @@ export function gearNote(it: AgentItem, items: readonly AgentItem[]): string {
   return out.join('; ');
 }
 
+/**
+ * The worn pieces a wear of `it` would take off: those whose ClothingPriority (coverage) shares a bit with its own, as
+ * the wear is refused until they are off (retail AutoWearIsLegal @ 0055ef40: "You must remove your … to wear that";
+ * AgentApi.equip takes each off first); for a piece, or a worn one, that sent no coverage, the EquipMask overlap stands
+ * in (ACE Player_Inventory.TryEquipObject: an item on any of its slots comes off). A shield: whatever holds the shield
+ * slot.
+ */
+export function wearReplaces(it: AgentItem, items: readonly AgentItem[]): AgentItem[] {
+  const vl = it.validLocations ?? 0, cov = it.coverage ?? 0;
+  return worn(items).filter((w) => w.guid !== it.guid && (cov && w.coverage ? (w.coverage & cov) !== 0 : ((w.mask ?? 0) & vl) !== 0));
+}
+
+/** A wearable armor piece or shield (clothing and armor on the body slots, or a shield): what {@link wearCompare} compares. */
+export function isArmorPiece(it: AgentItem): boolean {
+  const vl = it.validLocations ?? 0;
+  if (vl & BODY_BITS) return true;
+  return (vl & SHIELD_BIT) !== 0 && (vl & (0x100000 | 0x400000 | 0x1000000 | 0x2000000)) === 0;
+}
+
+export interface WearCompare {
+  /** What wearing it would do, part by part, with the verdict. One line. */
+  text: string;
+  /** better / worse on every part it changes, the same, mixed, or unknown (an armor level not appraised yet). */
+  verdict: 'better' | 'worse' | 'same' | 'mixed' | 'unknown';
+  /** The pieces whose armor level no appraisal has said yet (the new one, or worn ones on the parts it changes). */
+  unappraised: AgentItem[];
+}
+
+/**
+ * AGENT.gear-compare (2026-12-19) — a pack piece of armor or clothing against what is worn where it would go, by body
+ * part: the armor on a part is the ArmorLevel of every worn piece covering it, added up (ACE Creature_BodyPart
+ * GetArmorLayers; gear.ts header), so the comparison is that sum now against that sum with the piece on and what it
+ * takes off ({@link wearReplaces}) gone. Armor levels are the appraisals' (ArmorLevel 28, with the item's enchantments:
+ * ACE AppraiseInfo); an appraised piece with none counts 0. With any of them not appraised the verdict is "unknown"
+ * and the pieces to appraise are named: nothing is guessed. Null for anything that is no armor piece, or already worn.
+ * Information only: nothing is equipped.
+ */
+export function wearCompare(it: AgentItem, items: readonly AgentItem[]): WearCompare | null {
+  if (it.where === 'equipped' || !isArmorPiece(it)) return null;
+  const vl = it.validLocations ?? 0;
+  const on = worn(items);
+  const known = (x: AgentItem): boolean => x.armorLevel !== undefined || !!x.appraised;
+  const al = (x: AgentItem): number => x.armorLevel ?? 0;
+  const head = `${tag(it)} (${known(it) ? `AL ${al(it)}` : 'AL ?'})`;
+  if (!(vl & BODY_BITS)) {
+    // A shield: one slot, its armor level against the one held.
+    const held = on.filter((w) => ((w.mask ?? 0) & SHIELD_BIT) !== 0);
+    const blocked = shieldRefusal(it, items);
+    if (blocked) return { text: `${head}: can't go on now: ${blocked}`, verdict: 'unknown', unappraised: [] };
+    if (!held.length) return { text: `${head}: your shield slot is EMPTY: wearing it adds a shield`, verdict: 'better', unappraised: known(it) ? [] : [it] };
+    const un = [it, ...held].filter((x) => !known(x));
+    if (un.length) return { text: `${head} against your ${held.map(tag).join(', ')}: not compared: no appraisal of ${un.map(tag).join(' and ')} yet (ac_appraise)`, verdict: 'unknown', unappraised: un };
+    const was = held.reduce((t, w) => t + al(w), 0), d = al(it) - was;
+    const verdict = d > 0 ? 'better' : d < 0 ? 'worse' : 'same';
+    return { text: `${head} against your ${held.map((w) => `${tag(w)} (AL ${al(w)})`).join(', ')}: ${d > 0 ? `BETTER by ${d}` : d < 0 ? `WORSE by ${-d}` : 'the same armor level'}`, verdict, unappraised: [] };
+  }
+  const mine = partsOf(it, vl);
+  const off = wearReplaces(it, items);
+  const kept = on.filter((w) => !off.includes(w));
+  const covers = (w: AgentItem, p: BodyPart): boolean => partsOf(w, w.mask ?? 0).includes(p);
+  const parts = BODY_PARTS.filter((p) => mine.includes(p) || off.some((w) => covers(w, p)));
+  const touching = on.filter((w) => parts.some((p) => covers(w, p)));
+  const un = [it, ...touching].filter((x) => !known(x));
+  const offText = off.length ? `takes off ${off.map((w) => `${tag(w)} (${known(w) ? `AL ${al(w)}` : 'AL ?'}${partsOf(w, w.mask ?? 0).length > 1 ? `, covers ${partsOf(w, w.mask ?? 0).map((p) => p.name).join(' + ')}` : ''})`).join(' and ')}` : 'takes nothing off';
+  const bare = parts.filter((p) => !mine.includes(p) && !kept.some((w) => covers(w, p))).map((p) => p.name);
+  const bareText = bare.length ? `; would leave BARE: ${bare.join(', ')}` : '';
+  const what = `${head} covers ${mine.map((p) => p.name).join(' + ')}; wearing it ${offText}`;
+  if (un.length) return { text: `${what}${bareText}; armor not compared: no appraisal of ${un.map(tag).join(' and ')} yet (ac_appraise)`, verdict: 'unknown', unappraised: un };
+  const rows = parts.map((p) => {
+    const before = on.filter((w) => covers(w, p)).reduce((t, w) => t + al(w), 0);
+    const after = kept.filter((w) => covers(w, p)).reduce((t, w) => t + al(w), 0) + (mine.includes(p) ? al(it) : 0);
+    return { name: p.name, before, after };
+  });
+  const up = rows.filter((r) => r.after > r.before), down = rows.filter((r) => r.after < r.before);
+  const verdict = up.length && !down.length ? 'better' : down.length && !up.length ? 'worse' : !up.length && !down.length ? 'same' : 'mixed';
+  const byPart = rows.map((r) => `${r.name} ${r.before} → ${r.after}`).join(', ');
+  const say = verdict === 'better' ? 'BETTER on every part it changes'
+    : verdict === 'worse' ? 'WORSE on every part it changes'
+      : verdict === 'same' ? 'the same armor on every part'
+        : `MIXED: better on ${up.map((r) => r.name).join(', ')}; worse on ${down.map((r) => r.name).join(', ')}`;
+  return { text: `${what}${bareText}; armor by part (everything covering it, added up): ${byPart}: ${say}`, verdict, unappraised: [] };
+}
+
 /** The observe line's facts: bare body parts, and pack items that would cover one. */
 export function gearEmptyFacts(items: readonly AgentItem[]): { slots: string[]; packFits: string[] } | null {
   if (!items.some((i) => i.where === 'equipped' && i.mask !== undefined)) return null;

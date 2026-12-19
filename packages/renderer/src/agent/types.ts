@@ -63,6 +63,8 @@ export interface AgentObject {
    * emulator's assessment lists a creature's spells (ACE AppraiseInfo.BuildSpells returns at once for a Creature).
    */
   assessed?: string;
+  /** Not assessed itself: what the assessment of another creature of its name and level said this session ("max health 40"). */
+  kindAssessed?: string;
   /**
    * The target only: a wall, the ground or a solid object stands this far (m) along the straight line to it, so a
    * bolt or arrow would hit that instead (the client's own missile collision; creatures are not counted).
@@ -341,6 +343,11 @@ export interface AgentObservation {
    * 'routineSupplies'. ac_observe full=true prints every one in full. Absent: all in full.
    */
   brief?: string[];
+  /**
+   * Tasks (a walk, a follow, an attack) that ended since your last look and that no wait handed you, oldest first,
+   * each with how long ago: an observe is a look, so the next wait starts after them.
+   */
+  tasksEnded?: string[];
   /** Buffs on you at your last look that are gone now (expired, dispelled): named, never only counted. */
   buffsGone?: string[];
   /** Chat / system lines since the previous observe (or the last N on the first call). */

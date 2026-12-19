@@ -278,7 +278,8 @@ describe('2. the next target after a kill', () => {
       const after = host.sent.filter((s) => s.startsWith('attack ')).slice(-1)[0];
       expect(after, `${host.sent.join('\n')}\n${api.routine.history().join('\n')}`).toMatch(new RegExp(`^attack ${PRISTINE.toString(16)}`));
       const died = (await api.waitFor({ types: ['target-died'], sinceSeq: since }, 0))[0];
-      expect(died.text).toMatch(new RegExp(`died; Pristine Doll #${PRISTINE.toString(16)} is on you \\(1× in 10 s\\); since the kill your routine "Bulwark fights" attacked it$`));
+    // Since 2026-12-19 a kill with no hit line of yours still carries the fight summary when something hit you meanwhile.
+      expect(died.text).toMatch(new RegExp(`died \\[fight: no hit line of yours before it died [^\\]]*hits on you meanwhile: 1 for 9 \\(Pristine Doll 1 for 9\\)[^\\]]*\\]; Pristine Doll #${PRISTINE.toString(16)} is on you \\(1× in 10 s\\); since the kill your routine "Bulwark fights" attacked it$`));
       // As pushed, before the pick: the routine's word, not "but you are not attacking it".
       const raw = api.eventsSince(since).find((e) => e.type === 'target-died')!.text;
       expect(raw).toMatch(/; your routine "Bulwark fights" picks the next target itself \(one on a fellow first, then one hitting you\): ac_wait, or ac_attack target=#800086d1 to choose it yourself$/);

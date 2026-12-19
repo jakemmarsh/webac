@@ -185,6 +185,8 @@ export class FakeHost implements AgentHost {
   chatPose: AgentHost['chatPose'] = undefined;
   clientCommand: AgentHost['clientCommand'] = undefined;
   missileLineOfFire: AgentHost['missileLineOfFire'] = undefined;
+  missileLaunchSpeed: AgentHost['missileLaunchSpeed'] = undefined;
+  stanceHasMotion: AgentHost['stanceHasMotion'] = undefined;
   routeTo: Array<{ x: number; y: number; z: number }> | null = null;
   /** The floorless cells between two rooms no route joins (cellPath routeBarrier); unset = the host can't say. */
   routeBarrier: AgentHost['routeBarrier'] = undefined;

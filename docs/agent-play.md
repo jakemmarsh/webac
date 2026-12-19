@@ -169,6 +169,12 @@ between them returns at once. `chat_match` alone waits only for a matching line 
 tell" lines); `types=tell` waits for tells sent to you (not your own). Together they are OR: `types=…,tell
 chat_match="] Name says"` wakes on any tell to you and on Name's /f and channel lines. (Until 2026-10-13 they were AND,
 so that wait, the stream brief's own, slept through every /f line: "missed chat wakeups" in the second rehearsal.)
+Nothing falls in the gap between calls (2026-12-19): a wait that asked for other things and stepped over a task's end
+or an attack at you (it counts on from the newest event it handed back) leaves them for the next wait that asks for
+them, and `ac_observe`, which is a look too, prints `ENDED since your last look: <task>: <how it ended> (N s ago)` for
+every task that ended since the last look and that no wait handed you. On AC1999 the "attacked" event, the attackers
+list and a walk's stop for a hit are read from the client's one Combat channel (0x06) by the line's words; end of
+retail's CombatEnemy (0x15) is read as before.
 `ac_use` on a letter or book returns its text, every page. Item names match the way the game says them in chat:
 "Pine Lugian Hammer" finds your "Lugian Hammer". A name in your pack beats one you wear, so `ac_drop` takes the
 spare. Drops and equips made together go out one at a time, as the client allows (2026-10-10).
@@ -1699,7 +1705,9 @@ here, not having to hardcode behavior").
   (0xA9B40141) reached only through counters: the route ends at the street outside his service window 0x14F
   (`cellPath.counterSpot`), not through the shop's 1 m counter sill. A buy you can't afford says the price and your
   purse (ACE BuyItems_ValidateTransaction refuses with no words); trade notes don't pay (SpendCurrency). A vendor id from
-  an earlier listing is found again by its name (ACE re-ids the stock on every open), and a decimal id is read as one.
+  an earlier listing buys nothing and is answered with that name's items now, ids and prices (the stock gets new ids
+  on every open; until 2026-12-19 it was "found again by its name", which bought another item of the name), and a
+  decimal id is read as one.
   A portal whose server walk never moved you is walked into; walk_to a portal stops beside it. A dying creature is
   `DYING`, never "hp 32%". The line of fire names what blocks it and counts only objects in the world (not held items or
   released ones); an offline sweep of Dungeon Fern's cells and statics from the DAT (30,000 pairs with a clear waist-high
@@ -1770,6 +1778,14 @@ here, not having to hardcode behavior").
   was assessed. Every era sends the same profile (ACE `CreatureProfile`: Health / HealthMax even on a failed roll,
   the rest with ShowAttributes; the AC1999 adapter builds it too); on the AC1999 server no quiet look is sent
   (webac#20), so the line shows after an `ac_appraise`.
+  - *The kind, once one of it is known (2026-12-19, AGENT.known-monster-facts).* An archer asked for "level, max health
+    and damage per hit" on the nearby list. Level was already there (`[monster L6]`), an assessed creature's own health
+    too, and `seen: … hits up to N` for the kind's biggest blow. Added: a creature not assessed itself reads `its kind
+    assessed: max health 40` when another of its **name and level** was assessed this session (`AgentApi.kindHealth`;
+    two of them with different health read `35–40`; another level of the same name reads nothing, since it is another
+    weenie), and the kind's blows read as a range once two sizes landed on you (`seen: hits 4–9`, `seenKinds.minHit`,
+    kept per character like the rest). Nothing is guessed: a record from before the least was measured keeps
+    `hits up to N`. The numbers are the server's own lines and assessment replies in every era.
   - *No spells before the first cast.* No assessment lists a creature's spells: ACE `AppraiseInfo.BuildSpells`
     returns at once for a Creature, and the 1999 spell-name string belongs to the item section. `seen: casts …`
     (below) stays the only source, after the fact. A creature's spell book lives only in the server's database.
@@ -1840,6 +1856,88 @@ here, not having to hardcode behavior").
   110–120 is ACE's (and retail's) sigmoid, SkillCheck.GetMagicSkillChance (factor 0.07, difficulty = Power 100):
   67–80% success before Vitae, about 48% with 10% Vitae on the skill. All three eras share this code (the walk, names,
   casts and attack messages); nothing era-specific.
+
+- **Gear check on what comes in (2026-12-19, AGENT.gear-compare).** An archer asked that a looted piece be compared
+  with what is worn. `ac_gear` already had each pack piece's note (`gearNote`) and `ac_equip` its swap text
+  (`equipSwapText`), but both read "appraise … to compare" until the caller had appraised each piece. Now
+  `gear.ts wearCompare` compares armor **by body part** (the sum of every worn piece covering the part, ACE
+  `Creature_BodyPart` GetArmorLayers, now against with the piece on and what it takes off gone: `wearReplaces`, the
+  coverage rule `equip` already applies) and says BETTER / WORSE / MIXED / the same, and which parts would go bare.
+  `ac_loot` and `ac_pick_up` add it as a `gear check` line for each armor, clothing or shield piece that came in (at
+  most 3 a call), after a quiet appraisal of the piece and the worn ones on the parts it changes (at most 6 requests,
+  1 s, each item asked once a session: `AgentApi.gearAppraise`); `ac_equip` makes the same quiet appraisal first, so
+  its swap text has both armor levels. Nothing is ever put on by the check. An armor level no appraisal has said is
+  "not compared", never guessed; weapons and jewelry get no check. The same in all three eras (AC1999's ObjectCreate
+  carries ValidLocations and Priority, its appraisal ArmorLevel). A routine's own loot and equip are unchanged (the
+  check is on the player's calls only).
+
+- **`ac_heal`: one healing-kit heal (2026-12-19, AGENT.heal).** A kit heal was a look for the kit, a stance change, an
+  `ac_use_on`, another after "You fail to heal yourself", and `ac_attack` again. `AgentApi.heal` strings together what
+  was there: the quiet restorative appraisal, `useOnNow` (busy / jump waits, `peaceForKit` where the stance has no
+  bandaging motion, the server's answer awaited) and `breakOffAttack` / `noted` (the attack starts again after).
+  - *The pick* (`pickHealKit`): of the appraised health kits, the most expected health at what is missing now
+    (`rechargePlan.kitExpectedGain` = chance to succeed × the middle of the heal range, capped at the missing), the
+    lower HealkitMod on an exact tie. The rule is the server family's (`host.fallServer`, read off the wire):
+    ACE / ClassicACE Healer.cs DoSkillCheck + GetHealAmount (Healing + BoostValue, × 1.1 trained / 1.5 specialized,
+    against missing × 2, × 1.1 in a combat stance; heals Healing × HealkitMod × 0.2..0.5); GDL / GDLE / the AC1999
+    server Healer.cpp:147-205 (Healing + BoostValue with no training multiplier, against missing × 2 × heal_combat_mod
+    (default 1.3, Config.cpp:387) in a combat stance; heals boosted / 10 .. boosted × HealkitMod / 3.5). The macro's kit
+    choice (`planRecharge`) now gets the family too, so its Healing-kit threshold reads the right chance on GDLE worlds.
+  - *Bounded.* `tries=` uses at most (3 by default, 6 at the outside); only "You fail to heal yourself" is used again;
+    silence, a refusal, death, full health or the first success end it. Full health, no kit or Healing untrained use
+    nothing and say what else restores health.
+  - *A potion or food* whose appraisal says it restores more for certain than the kit is expected to is named in the
+    answer (`restoreBoost`: its own BoostValue; no ranking constants).
+  - With Healing untrained `restoreOptions` offers no kit at all (every caller: the low-health hints and ac_heal's
+    "Instead:"), since both servers refuse one; ac_heal then names only what works, or says to rest or buy potions.
+  - The vitals hints (`restoreOptions`) now read "a kit: ac_heal (…; you carry …)" and no longer say "restores up to N"
+    of a kit (a kit's BoostValue is its roll bonus, not what it restores).
+  - A heal that runs past a call's early answer ("still in progress", 30 s for a stream player) raises its answer
+    as a `task-done` event ("heal: …", `saidLate`, the late-use rule), so `ac_wait` hands it back.
+  - Limits: an operator's own `heal_combat_mod` / `heal_variance` are not visible to the client (the defaults are
+    assumed for the chance said); the GDLE family's ± heal_variance and both families' critical heal are left out of
+    the range said.
+
+- **`ac_hunt`: one fight from the pull to the loot (2026-12-19, AGENT.hunt).** An archer's kill was `ac_attack`, an
+  `ac_wait`, a look for who had joined, `ac_loot`, and a health check between each. `AgentApi.hunt` is no second
+  fight: it calls `attack` (its own closing: a missile weapon moves to a shot, melee runs up) and, on the target's
+  `target-died`, `loot` on the corpse where it fell (`corpseAtLastSpot`, waited for up to 6 s). Meanwhile it watches,
+  ten times a second, what the answers' ATTACKED line reads (`attackersOfMe`, the events) and stops at once
+  (`stopAttacking`, or the loot's task cancelled) when anything other than the target attacks you (hit or miss) or
+  your health is under `until_health` (default 0.6, the repeat cast's). The target's own blows never stop it. Two or
+  more on you already, or health already under the mark: no attack is made; one other on you: the attack is broken
+  off at once and said. Also ends on the attack's own `target-lost` (out of ammunition, no clear shot, …), `max_s`
+  (180 s, at most 480), or another order taking the attack's place. One answer: the kill with the kill event's fight
+  tally, the loot's own answer (and the gear check), `hitsOnYouText`, vitals, the limits, why it stopped. Stricter
+  than `ac_cast repeat=true` on purpose (that one casts on through a mild newcomer; a hunt is one fight). Like
+  `ac_heal` it is no task of its own: past a call's early answer its end is a `task-done` "hunt: …" (`saidLate`).
+  Same in every era: nothing in it is era-keyed (the attack and loot under it are the era-aware parts).
+
+- **`ac_sell all=true`: the loot across the vendors in view (2026-12-19, AGENT.sell-all).** Selling a hunt's loot was
+  `ac_inventory filter=sell`, an `ac_vendor` per shopkeeper to learn what it buys, and an `ac_sell items=` each.
+  `AgentApi.sellAll` reuses the sale: a vendor's window opens as any sale opens it (`vendorReadyForTrade`), and each
+  vendor gets one list sale (`sellListBody`).
+  - *What is offered* (`sellAllKeeps`): `filter=sell`'s rule (`isSellable`: never anything worn or wielded, money,
+    trade notes, packs, valueless, unsellable or Retained items), minus what a player keeps whatever a vendor pays: the
+    junk rule's `KEEP_TYPES` (keys, gems, scrolls and books, spell components, mana stones, salvage), attuned or bonded
+    items, food, potions and healing kits, ammunition for the launcher held (same AmmoType, goes in the ammunition
+    slot). `keep=<regex>` keeps more; `match=<regex>` offers only those names; `dry_run=true` is the plan with nothing
+    sold. The answer lists what was kept and why.
+  - *What a vendor takes*: the client's own sell-list rule (`vendorSellRejectionReason`) on the merchandise ItemType
+    mask its ApproachVendor sent (`AgentVendor.buys`), remembered per vendor id for the session once its window has
+    been seen (`vendorsSeen`, noted by `ac_vendor` too). A vendor never opened is unknown: it is visited to find out
+    (nearest first, after the known ones that take something left) or named in the answer as "what they buy is
+    unknown"; nothing is guessed from its name.
+  - *Bounds*: vendors within 80 m, `max_vendors` 4 by default (8 at most); stops when a monster attacks you or a walk
+    is interrupted.
+  - *`notes=true`*: at a visited vendor that sells trade notes, the largest note the purse affords is bought with the
+    existing buy (`buyReported`), again while one is affordable (5 at most). Each line says the price paid (the purse's
+    drop) over the face (the amount the note's own name carries): "575 pyreals: 75 over its face of 500 (15.0%)".
+  - *Every item not sold has its reason on its own line*: the vendor it was offered to and the server's words (or
+    that it said none), the visited vendors that do not buy its kind, a vendor that buys it but was not reached
+    (max_vendors, the stop), vendors in range not opened yet (unknown), or that no known vendor in range takes it.
+  - On a GDLE-family world a vendor that does not deal in magical items refuses anything with mana; the line says so.
+  - Same code in every era; the profile, the item types and values are the server's.
 
 ## What makes it play, not automation (Claude's view, 2026-10-07)
 
@@ -2262,3 +2360,65 @@ identify themselves.
 - **2026-10-17 18:48Z / 19:18Z, Tusker Habitat (0x5B47) and Viamontian Lab (0x0068):** a follow beside its leader stops at the first hit, flee or not (getting there is done; a leader with monsters on them no longer keeps you standing in the pile), and a walk to a mobbed fellow stops once the hits take you under half. A walk being hit never stands still for a `stay_with` fellow. `stop_on_aggro=false` (walk_to, follow) walks on through hits too, as flee does; the critical stop still applies. A repeat cast already under its `until_health` makes one cast and ends there, saying so (never a refusal for a threshold you set). `use` with a loose restorative name ("Health Potion") while that vital is under 60% (or something is on you) uses the strongest you carry (BoostValue from an appraisal, else price per unit) and says which; otherwise it asks, strongest first. Stamina 0 is ACE's IsExhausted: no defense (every attack lands) and a crawl for a run, and each attack at you in a combat stance costs a point; an "EXHAUSTED" vitals-low wakes any wait while something is on you, and observe's header marks it. A walk's own notes (hit on the way, waited for a fellow) are in its task-done too. Dungeon statics that are only a CylSphere (the Tusker Habitat pole 0x020009A3) collide for movement and line of fire, as ACE's projectile physics has them (tools/ace-physics-harness pairs: 236/237 agree). A way round a doorway no search gets into that is 3× and 10+ doorways longer waits for one wide search for the goal first.
 - **2026-10-17 19:50–20:53Z, Al-Jalima and Mountain Keep (0x01D2):** an ACE buy makes a new stack (it never tops up one you carry; retail's pack shows two icons), so `buy` now says where the goods went and what you carry of them in all ("in your main pack: #8000e175 x12 (a new stack); you carry 15 Stamina Elixir in all, in 2 stacks"), and a use's stack line names the other stacks ("gone from your pack: Stamina Elixir (and 12 more in another stack: #8000e175 x12)"). Bulwark's 12 elixirs sat unused all hour behind the old 3-stack's "gone from your pack". A vendor's shop opens after it turns to you (ACE Vendor.ActOnUse: ApproachVendor after Rotate's time), and your own status lines ("You're no longer protected by the Lifestone's magic!", "… has expired.") are no use's answer (`SELF_STATUS_LINE`): a use waits for the vendor's window. Aggro "closing" counts on your floor only. `raise` with `attribute=` / `vital=` / `skill=` naming the other kind raises it and says which it raised and the other by name, from the DAT's SecondaryAttributeTable ("raised Maximum Stamina: a vital, not an attribute; the attribute that feeds it is Endurance").
 - **2026-10-18 04:11–05:13Z, doll dungeon 0x029E and Aerbax Haven 0x029F:** the server moves you along the straight line between two AutonomousPositions (ACE `UpdatePlayerPosition` → `update_object_server`), at most a second apart, so a walk round a portal's disk in a corridor never entered the disk while the server's chord ran 0.5 m from the portal (Bulwark through Aerbax Haven #7029e002; reproduced on the cell DAT). Near a portal that isn't the goal the walk now reports the body's place at each bend (`AgentHost.reportPosition`, `portalAvoid.chordNeedsReport`), jumps' take-offs included. A slow frame's run (the page looked every ~0.5 s) is walked for the last metres when one stride would carry it past the reach (`strideSlow`), and a walk to a point turns back once it is 1 m past (`OVERSHOOT_PAST_M`): no more "run past it a little" at cell middles. An offset into rock keeps the farthest open point as its goal through stalls (it went back to the point in the rock: "stuck … walls all round"). A follow doesn't stop for sleepers its leader stands about as near to. A spell named by its skill points to retail's line ("Melee Defense spells are called Invulnerability: Invulnerability Other V", `spellFamilies.ts` from the spell table's descriptions). A second attack order on the same target (the routine resuming after your hand-over) no longer loses its target-died, and no attack request goes at a target that is no longer attackable (the client's "You must select a valid combat target").
+
+- **2026-12-19, an AC1999 level 4-5 archer's two hours on prod (eight reports, one batch):**
+  - *Shots at a target above you.* The agent's arc is the server's (launch at 0.75 of your height, the same gravity),
+    with the launch speed now the server family's own: ACE ×1 / ×1.2 (fast missiles), the GDLE family (AC1999 server,
+    GDL, GDLE) ×0.9 / ×1.25 (`MissileRange.missileLaunchSpeed`). What it does not model is the server's aim at a moving
+    target (both lead it along its velocity with Lead Missile Targets on). So after 3 shots in a row "hit the
+    environment" at a target beyond the flat range (where the arc rises under 0.5 m: `missileFlatRange`): a target that
+    moved 2 m+ during them gets a hold of fire until it is inside that range or stands still (at most 12 s, twice); a
+    still one gets a walk TOWARD it to inside that range (halfway first), never a sidestep at the same distance, and
+    the reply says "closing to within ~N m". Near targets keep the sidestep.
+  - *Food counts as a restorative by its data*, not its name: ItemType Food with BoosterEnum (int 89: 2 health, 4
+    stamina, 6 mana) and BoostValue (int 90) from its appraisal. Food not appraised yet is named ("food you carry that
+    may restore it … Fried Steak ×2") and appraised quietly, so the next warning counts it.
+  - *The deaths line reads every loss line*: ACE's "You've lost 4,948 Pyreals, your Sword, and your Shield!" and
+    the AC1999 server's "You've lost 56 Pyreals and your Studded Leather Boots!" (no comma), coins only, items only,
+    several items; and a loss line that arrives before the client sees the death is kept for it.
+  - *A healing kit on yourself in a combat stance, AC1999.* The 1999 human motion table links the bandaging motion
+    (SkillHealSelf 0x1000010E) out of combat only; the server starts it anyway and ends the use in silence after 15 s.
+    `ac_use_on` / `ac_use` (and a routine's kit) ask the live motion table (`stanceMotion.styleHasAction`): where the
+    stance lacks it they go to peace mode first and say so (you are left in peace; `ac_attack` goes back). End of retail
+    and Dark Majesty tables have it in every fighting stance: nothing changes there. Any use-on the server ends with
+    nothing done is answered when its UseDone comes ("the server ended the use … nothing came of it"), not after 10 s.
+  - *`ac_sell` / `ac_buy` with the vendor far off are one task.* Past the reply deadline the one `task-done` is the
+    trade's own answer ("sell: (used X to open its window) sold Y for N pyreals", or "sell: nothing sold: …" with the
+    reason); the use that opened the window raises none of its own.
+  - *Burden.* A buy, loot or pick-up that takes you over 100% adds "BURDEN now N% (was M%): …" with the servers' rule:
+    run, jump and Melee / Missile Defense ×(200% − burden), ×0 at 200%, nothing more into the pack past 300% (ACE
+    `EncumbranceSystem.GetBurdenMod`; the GDLE family's `Calc_BurdenMod` / `CalculateLoadImpactOnDefense` /
+    `RefuseIfOverloaded`). `ac_attack` says "BURDEN N%: …" while you are over.
+  - *`ac_attack` names who else is near*: monsters not in the fight yet within 20 m of you or of the target, by name,
+    count and distance ("NOT IN THE FIGHT YET, within 20 m …").
+- **2026-12-19, the same archer's death (hits taken between calls):** four hits from a second monster across a kill,
+  a loot and a walk, health 33 to 8, and the first word was the walk's "losing health".
+  - *Every action's answer leads with the attacks since the last answer*: "ATTACKED since your last call's answer: 4
+    attacks at you, hits 4 for 29 (Brown Armoredillo 4 for 29); health now 8/33 (24%); 1 attacking you: …". One place
+    (`AgentApi.surface()`: every `{ ok, message }` answer leaves through it), said once, and it takes nothing from
+    `ac_wait types=attacked` (its own cursor, `attackedToldSeq`; an observe and a wait that handed attacks back count
+    as told). "Who is attacking you" is the same text a wait's pile-up head uses (`attackingYouText`).
+  - *A loot, pick-up, give or trade begun with something on you* says "UNDER ATTACK when this began (it went ahead): …"
+    first and still happens (a corpse loot is a second or two; fight or leave is the player's call).
+  - *A walk's stop for a hit says your health*: "stopped N m short: you're under attack (<the hit line>; health
+    28/37)", at the first damaging hit. The rule from 2026-10-11 stays: a walk whose way leads away from everything
+    hitting you keeps going and says "hit on the way" (as do `flee=true` and `stop_on_aggro=false`); stopping those
+    was tried here and broke that report's case. A walk's head line is the attacks from before it set off (its own
+    answer says the ones on its way), and a stop that already names the hit has no head. A monster attacking you is
+    no longer a disk the route "goes round".
+  - *Every kill of a target you had an order on carries the fight summary*: a kill with no hit line of yours (one blow:
+    the server sends the death line only) says so, with the hits on you and your vitals, whenever something hit you
+    meanwhile (no hit line of yours and nothing at you: nothing to sum up, most often someone else's kill).
+  - *A vendor id is only the item it names in the open window.* `ac_buy` with an id from an earlier opening bought
+    the first item of the old id's name (the 110 trade note for the 550's id). Now: "Banker has no #… in the stock now
+    open … It was Trade Note then; on sale now under that name: #… Trade Note 110, #… Trade Note 550 …", nothing
+    bought. A name that fits several differing items (name or price) is refused with the same list; identical rows are
+    one choice, and an exact name wins over a longer one. Inventory ids (sell, give, use_on, move_item) never fell
+    back to a name: a number is that object or a refusal.
+  - *`ac_equip` says what the server took off.* A wear sends GetAndWieldItem alone; the server takes off the piece on
+    that slot and says so after the wield's own answer, so the answer read the worn list too early. It now waits (up
+    to 1.6 s, only while two pieces share a slot) and adds, when a slot is left bare: "(Leather Leggings #… covered
+    UpperLegArmor + LowerLegArmor and is in your main pack: UpperLegArmor is bare now)".
+  - On AC1999 the attackers list, "next=true: nothing else is on you" and the walk's stop for a hit were all blind
+    until the Combat-channel fix above (same day): all three read `attackersOfMe` / the attacked events.
+

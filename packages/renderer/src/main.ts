@@ -31,7 +31,7 @@ import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { parseMasterProperty, setMasterPropertyTypes, parseStringTable, registerStringTable, acStringHash, getStringFromTable, getString } from '@ac/dat-parser/file-types/LayoutDesc.js';
 import { targetResolves, type TargetLocations, attemptToOpenTradeNegotiations, RUN_ANIM_SPEED, WALK_ANIM_SPEED, Heritage, TerrainCollision, VitalId, CombatMode, getAutoEnterAttackPlan, Sound, EquipMask, getPlayerRunRate, getJumpHeight, getJumpVelocity, getJumpStaminaCost, jumpSkillWithStamina, getBurden, AttributeId, ChatMessageType, chatColorFor, resolveChatType, WeenieError, weenieErrorText, substituteWeenieErrorItemName, getMaterialName, ItemType, RadarColor, ParentLocation, VitalKey, AttackHeight, PropertyInt, PropertyInt64, PropertyString, PropertyBool, PropertyAttribute, TradeSide, CharacterGenerationVerificationResponse, characterCreateErrorToken, characterCreateErrorFallbackText, playerText, PlayerKillerStatus, isInteriorCellIndex, landblockX, landblockY, cellIndexOf, formatMapCoord, titleDisplayName, houseTypeName, formatWeenieErrorWithString, weenieErrorWithStringText, PropertyInstanceId, vendorSellPrice, unitValueOf, turbineChannelLabel, turbineChannelMessageType, isPlayerGuid, POSTYPE_LAST_OUTSIDE_DEATH, isUseWithTargetItem, resolveLoginPositionRestore, squelchMaskForChatType, isTieSpell, isTieBindConfirmationText, resolveTieBindConfirmation, targetAcquiredDecision, itemListDropSlot, composeHeardEmoteLine, isOwnSoulEmoteEcho, allegianceInfoLines, getAllegianceRankTitle, getAppropriateName } from '@ac/shared';
 import type { PendingTieBind } from '@ac/shared';
-import { APPRAISAL_1999_STRING, inqSpellTargetType, appraisedMissileVelocity, foldAppraisalProfiles, mtWornItemOf } from '@ac/shared';
+import { APPRAISAL_1999_STRING, inqSpellTargetType, appraisedMissileVelocity, missileLaunchSpeed, foldAppraisalProfiles, mtWornItemOf } from '@ac/shared';
 import { OpenContainerTracker } from './world/OpenContainerTracker.js';
 import { routeViewContents } from './world/ViewContentsRouter.js';
 import { closeCurrentContainer, releaseGroundObject as releaseGroundObjectState } from './world/CloseCurrentContainer.js';
@@ -201,6 +201,7 @@ import { MatrixInvariant, matrixInvariantRequested } from './scene/MatrixInvaria
 import { accountBootLoginText, bridgeHttpOrigin, bridgeUrlWithServer, loadWorldDirectory, loginFailureText, perIpCharacterLimit, type World } from './launcher/worldDirectory.js';
 import { charselWorldName, eraSwitchFor, eraSwitchLogin, launcherEraTarget, launcherLogin, resumableEraSwitch, type LauncherEnter, type LauncherLogin } from './launcher/launcherLogin.js';
 import { EOR_ERA_ID, eraProfile, missileServerFor, type DatRole, type EraProfile } from './era/EraProfiles.js';
+import { styleHasAction } from './agent/stanceMotion.js';
 import { eraClientRules, unsupportedFeatures, correctedOptionsWord, type EraFeature, type EraClientRules } from './era/EraFeatures.js';
 import { setAgentTownsEra } from './agent/towns.js';
 import { Ac1999World, ac1999SeedSource, ac1999ServerKey, type Ac1999PatchEvent, type Ac1999SeedSource } from './era/Ac1999World.js';
@@ -18667,6 +18668,14 @@ async function main() {
         // tilts the spawn point by the aim motion, the GDLE family (GDL / GDLE, the AC1999 server) starts it at
         // Height × 0.75 on the straight line to the aim point (BUG.agent-missile-melee-floor).
         missileLineOfFire: (guid, shot) => serverObjectManager?.missileArcOfFire(guid, { ...shot, server: missileServerFor(getString16Wire()) }) ?? null,
+        // Whether your motion table has an action in the stance you are in (a kit's bandaging: the AC1999 table has it out of combat only).
+        stanceHasMotion: (motion) => {
+          const mm = playerAnimated?.motionManager;
+          const table = mm?.activeMotionTable;
+          return mm && table ? styleHasAction(table, mm.currentStyleId, motion) : null;
+        },
+        // The same family's launch speed from the launcher's MaximumVelocity (ACE × 1 / × 1.2 fast; the GDLE family × 0.9 / × 1.25).
+        missileLaunchSpeed: (maximumVelocity, fast) => missileLaunchSpeed(missileServerFor(getString16Wire()), maximumVelocity, fast),
         // Room for a summoned pet to appear (the automation's Summon Pets; VirindiTank's 3 m check).
         roomAhead: (heading, metres) => serverObjectManager?.roomAhead(heading, metres) ?? null,
         roomAheadInfo: (heading, metres) => serverObjectManager?.roomAheadInfo(heading, metres) ?? null,

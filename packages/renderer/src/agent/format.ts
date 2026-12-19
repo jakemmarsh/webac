@@ -93,6 +93,7 @@ export function formatObject(o: AgentObject): string {
     if (o.comingAtYou) bits.push(o.comingAtYouStuck ? `AIMED AT YOU BUT NOT REACHING YOU (${o.comingAtYou})` : `COMING AT YOU (${o.comingAtYou})`);
   }
   if (o.assessed) bits.push(`assessed: ${o.assessed}`);
+  else if (o.kindAssessed) bits.push(`its kind assessed: ${o.kindAssessed}`);
   if (o.seen) bits.push(`seen: ${o.seen}`);
   if (o.lineOfFireBlockedAt !== undefined) bits.push(`no line of fire: blocked ${o.lineOfFireBlockedAt.toFixed(1)} m along it${o.lineOfFireBlocker ? ` by ${o.lineOfFireBlocker}` : ''} (${o.lineOfFireArc ? 'your arrow\'s arc would hit that' : 'a bolt or arrow would hit that'})`);
   if (o.seenAgo !== undefined) bits.push(`last seen ${seenAgoText(o.seenAgo)} ago`);
@@ -284,6 +285,7 @@ export function formatObservation(obs: AgentObservation): string {
   const exhausted = !me.dead && me.stamina.max > 0 && me.stamina.cur === 0 ? ' (EXHAUSTED: no defense, every attack lands; a crawl for a run)' : '';
   out.push(`${me.name} (L${me.level})${me.dead ? '  ** DEAD **' : ''}  HP ${v(me.health)}  ST ${v(me.stamina)}${exhausted}  MA ${v(me.mana)}  mode ${me.combatMode}`);
   out.push(`at ${me.coords ?? 'indoors'}  cell ${me.cell}  facing ${Math.round(me.heading)}° (${compassPoint(me.heading)})${me.task ? `  task: ${me.task}` : ''}`);
+  if (obs.tasksEnded?.length) for (const t of obs.tasksEnded) out.push(`ENDED since your last look: ${t}`);
   if (obs.vitae) out.push(obs.vitae);
   // Coins and trade notes together (moneyLine: what a death takes, what a vendor takes as payment).
   if (me.pyreals !== undefined || me.tradeNotes || me.burden || me.xp) out.push(`${moneyLine(me.pyreals, me.tradeNotes, me.level, brief.has('money'))}${me.burden ? `  burden ${me.burden}` : ''}${me.xp ? `  unassigned xp ${me.xp.unassigned.toLocaleString('en-US')}${me.xp.unassigned >= 1000 ? ' (spend it: ac_raise)' : ''}` : ''}`);
@@ -488,7 +490,7 @@ export const INVENTORY_KINDS: Readonly<Record<string, (it: AgentItem) => boolean
  * and lockpicks (0x4000), gems (portal gems and quest stones are Gems: 0x800), books, notes and scrolls (Writable
  * 0x2000), packs (0x200), spell components (0x1000), mana stones (0x80000) and salvage (0x40000000).
  */
-const KEEP_TYPES = 0x40 | 0x40000 | 0x4000 | 0x800 | 0x2000 | 0x200 | 0x1000 | 0x80000 | 0x40000000;
+export const KEEP_TYPES = 0x40 | 0x40000 | 0x4000 | 0x800 | 0x2000 | 0x200 | 0x1000 | 0x80000 | 0x40000000;
 
 /**
  * Junk: what no vendor will buy, so it only takes a slot and burden. ACE's sale (Player_Commerce

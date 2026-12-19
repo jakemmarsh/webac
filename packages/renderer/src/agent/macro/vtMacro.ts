@@ -1215,6 +1215,8 @@ export class VtMacro {
       // Items-tab casters whose own spell recharges (wands, Healer's Heart): rechargePlan's caster items.
       // One whose use was just refused waits (itemHeld), so it isn't wielded and used again at every step.
       casterItems: this.tabItems(p).filter((i) => ((i.itemType ?? 0) & 0x8000) !== 0 && !this.itemHeldNow(`i${i.guid}`)), level: me.level,
+      // The world's server family: a kit's success chance is ACE's rule or the GDLE family's (kitSuccessChance).
+      server: this.api.serverFamily(),
     });
     // The same potion, elixir or food again within RECHARGE_REUSE_MS and its vital no higher than before the last one: that
     // use didn't land (a refusal, a busy client), so it is held for that long rather than sent twice a second. "Bulwark

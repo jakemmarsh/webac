@@ -115,6 +115,8 @@ export interface RechargeInput {
   casterItems?: PlanItem[];
   /** Your level, for an item's UseRequiresLevel. */
   level?: number;
+  /** The server family, for a kit's success chance (kitSuccessChance); ACE's rule when unset. */
+  server?: ServerFamily;
 }
 
 export type RechargeAction =
@@ -251,13 +253,58 @@ export function skillChance(skill: number, difficulty: number, factor = 0.03): n
   return Math.min(1, Math.max(0, chance));
 }
 
+/** The server family a world runs: ACE / ClassicACE, or the GDLE family (GDL, GDLE, the AC1999 server). Their kit rules differ. */
+export type ServerFamily = 'ace' | 'gdle';
+
+/**
+ * The GDLE family's combat-stance difficulty multiplier for a kit: the server's `heal_combat_mod` setting, whose
+ * default this is (reference/ac1999/Server/Source/Config.cpp:387). An operator may set another: the chance said for a
+ * combat stance on such a world is the default's.
+ */
+export const GDLE_HEAL_COMBAT_MOD = 1.3;
+
+/**
+ * What a successful use of a kit restores before a critical ("expertly") heal, least to most, never more than is
+ * missing (both servers cap it there).
+ *  - ACE Healer.GetHealAmount (Healer.cs:257-285): Healing × HealkitMod × a roll in 0.2..0.5.
+ *  - The GDLE family, CHealerUseEvent::GetHealAmount (reference/ac1999/Server/Source/Healer.cpp:188-205): a roll in
+ *    (Healing + BoostValue) / 10 .. round((Healing + BoostValue) × HealkitMod / 3.5), then × 1 ± heal_variance (not
+ *    counted here: it averages out).
+ */
+export function kitHealRange(healing: PlanSkill | undefined, kitBoost: number, kitMod: number, server: ServerFamily = 'ace'): { min: number; max: number } {
+  if (!healing || healing.training === 'untrained') return { min: 0, max: 0 };
+  if (server === 'gdle') {
+    const boosted = healing.buffed + kitBoost;
+    return { min: Math.trunc(boosted / 10), max: Math.round((boosted * kitMod) / 3.5) };
+  }
+  const base = healing.buffed * kitMod;
+  return { min: base * 0.2, max: base * 0.5 };
+}
+
+/**
+ * What one use of a kit is expected to restore at this much missing: its chance to succeed times the middle of its
+ * heal range, capped at what is missing. The measure a one-call heal picks a kit by (AgentApi.heal): a weak kit is
+ * not chosen for a wound it will fail on, and on an exact tie the caller keeps the better kit.
+ */
+export function kitExpectedGain(healing: PlanSkill | undefined, kitBoost: number, kitMod: number, missing: number, stance: Stance, server: ServerFamily = 'ace'): { chance: number; min: number; max: number; expected: number } {
+  const chance = kitSuccessChance(healing, kitBoost, missing, stance, server);
+  const r = kitHealRange(healing, kitBoost, kitMod, server);
+  return { chance, min: r.min, max: r.max, expected: chance * Math.min(missing, (r.min + r.max) / 2) };
+}
+
 /**
  * A kit's success chance, ACE Healer.DoSkillCheck (Healer.cs:240-255):
  * effective = round((Healing + kit BoostValue) × (1.5 specialized | 1.1 trained)),
  * difficulty = round(missing × 2 × (1.0 peace | 1.1 combat stances)). C# Math.Round is half-to-even.
  */
-export function kitSuccessChance(healing: PlanSkill | undefined, kitBoost: number, missing: number, stance: Stance): number {
-  if (!healing || healing.training === 'untrained') return 0; // Healer.cs:51 YouArentTrainedInHealing
+export function kitSuccessChance(healing: PlanSkill | undefined, kitBoost: number, missing: number, stance: Stance, server: ServerFamily = 'ace'): number {
+  if (!healing || healing.training === 'untrained') return 0; // Healer.cs:51 YouArentTrainedInHealing; Healer.cpp:35 WERROR_HEAL_NOT_TRAINED
+  if (server === 'gdle') {
+    // reference/ac1999/Server/Source/Healer.cpp:147-158: skill + BoostValue, no training multiplier, against
+    // trunc(missing × 2 × combat mod), on the same curve (PhatSDK/Support/SkillChecks.cpp:6-11, factor 0.03).
+    const difficulty = Math.max(0, Math.trunc(missing * 2 * (stance === 'peace' ? 1.0 : GDLE_HEAL_COMBAT_MOD)));
+    return skillChance(healing.buffed + kitBoost, difficulty);
+  }
   const trainedMod = healing.training === 'specialized' ? 1.5 : 1.1;
   const combatMod = stance === 'peace' ? 1.0 : 1.1;
   const effective = roundHalfToEven((healing.buffed + kitBoost) * trainedMod);
@@ -353,7 +400,7 @@ function bestKit(ctx: Ctx, v: Vital, useStance: Stance): { item: PlanItem; chanc
     if (!isKit(item) || !boosts(item, v)) continue;
     const uses = item.ints?.[PropertyInt.Structure] ?? Infinity; // unlimited kits carry no Structure
     if (uses <= 0) continue;
-    const chance = kitSuccessChance(healing, item.ints?.[PropertyInt.BoostValue] ?? 0, missing, useStance);
+    const chance = kitSuccessChance(healing, item.ints?.[PropertyInt.BoostValue] ?? 0, missing, useStance, ctx.input.server);
     if (chance < floor) continue;
     ok.push({ item, chance, mod: item.floats?.[PropertyFloat.HealkitMod] ?? 1, uses });
   }

@@ -290,7 +290,7 @@ describe('2. the heal hints offer what the character can do (Bulwark, no magic, 
     const { host, api } = setup([], [...kits, { guid: 0x80002001, name: 'Healing Kit', where: 'pack', stack: 3, value: 60 }, { guid: 0x80003001, name: 'Potion of Healing', where: 'Pack', stack: 19, value: 170 * 19 }]);
     const r = await fleeToCritical(host, api);
     expect(r.critical, r.message).toBe(true);
-    expect(r.message).toMatch(/Heal or keep running\? Heal now \(a kit: ac_use item="Excellent Healing Kit" \(you carry 18; also Healing Kit ×3\), or a potion: ac_use item="Potion of Healing" \(you carry 19\)\), or run on/);
+    expect(r.message).toMatch(/Heal or keep running\? Heal now \(a kit: ac_heal \(picks the kit, uses a failed roll again; you carry Excellent Healing Kit ×18, Healing Kit ×3\), or a potion: ac_use item="Potion of Healing" \(you carry 19\)\), or run on/);
     expect(r.message).not.toMatch(/Heal Self/);
   }, 30_000);
 
@@ -298,10 +298,10 @@ describe('2. the heal hints offer what the character can do (Bulwark, no magic, 
     const { host, api } = setup([{ id: 1162, name: 'Heal Self V', school: 'Life Magic', level: 5, self: true }], [KITS]);
     Object.assign(host, { spellTableData: () => ({ spells: new Map([[1162, { name: 'Heal Self V', desc: '', category: 67, school: 4, bitfield: 0, power: 200, baseMana: 30 }]]) }) });
     host.me.mana = { current: 60, max: 98 };
-    expect(api.restoreOptions('health').text).toBe('ac_cast spell="Heal Self" target=self (Heal Self V; you\'re standing, as a cast needs); or a kit: ac_use item="Excellent Healing Kit" (you carry 1)');
+    expect(api.restoreOptions('health').text).toBe('ac_cast spell="Heal Self" target=self (Heal Self V; you\'re standing, as a cast needs); or a kit: ac_heal (picks the kit, uses a failed roll again; you carry Excellent Healing Kit ×1)');
     // Without the mana for a cast: the kit, and why not the spell.
     host.me.mana = { current: 12, max: 98 };
-    expect(api.restoreOptions('health').text).toBe('a kit: ac_use item="Excellent Healing Kit" (you carry 1) (you know Heal Self V but have 12 mana, and it costs up to 30)');
+    expect(api.restoreOptions('health').text).toBe('a kit: ac_heal (picks the kit, uses a failed roll again; you carry Excellent Healing Kit ×1) (you know Heal Self V but have 12 mana, and it costs up to 30)');
   });
 
   it('nothing to heal with and no heal spell: said so (no suggestion it cannot follow)', async () => {

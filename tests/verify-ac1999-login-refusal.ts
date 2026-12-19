@@ -107,10 +107,17 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.spyOn(console, 'log').mockImplementation(() => {});
 });
-afterEach(() => { g.WebSocket = saved; vi.useRealTimers(); vi.restoreAllMocks(); });
+// Every connection a test opened is closed before the fake WebSocket goes away: a login's real 2 s resend
+// timer otherwise fires after the test (a slow, loaded run) and throws on the missing global.
+const opened: Connection1999[] = [];
+afterEach(() => {
+  for (const c of opened.splice(0)) { try { c.disconnect(); } catch { /* already closed */ } }
+  g.WebSocket = saved; vi.useRealTimers(); vi.restoreAllMocks();
+});
 
 function start(account = 'acct', password = 'pw'): { conn: Connection1999; events: ConnectionEvent[]; sock: FakeSocket } {
   const conn = new Connection1999('ws://bridge');
+  opened.push(conn);
   const events: ConnectionEvent[] = [];
   conn.on((e) => events.push(e));
   conn.connect(account, password);

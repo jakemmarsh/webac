@@ -246,7 +246,7 @@ describe('6. a kind seen hitting you only for 0 doesn\'t stop a walk', () => {
     api.pushChat('Sufut Zefir hits your chest for 5 points of bludgeoning damage!', 0x15);
     expect(api.zeroDamageKind({ guid: 1, name: 'Sufut Zefir', level: 50 })).toBe(false);
     // The same count reaches the kind's seen text and the nick rule: hit for 0 is not "never seen hitting".
-    expect(api.seenText('Sufut Zefir')).toMatch(/hits up to 5/);
+    expect(api.seenText('Sufut Zefir')).toMatch(/hits 0–5/); // the 0s are its least (AGENT.known-monster-facts)
   });
 
   it('a Zefir L50 (you L54) coming at you, its kind seen hitting 14 times for 0: walked on past (18:05:56Z)', async () => {
@@ -257,7 +257,8 @@ describe('6. a kind seen hitting you only for 0 doesn\'t stop a walk', () => {
     host.add({ guid: 0x80004300, name: 'Sufut Zefir', itemType: 0x10, objectDescFlags: 0x10, x: 100, y: 20, level: 50, seeks: { guid: ME, kind: 'move' } });
     const chase = (): void => { const o = host.objs.get(0x80004300)!; const dx = host.me.x - o.x, dy = host.me.y - o.y, d = Math.hypot(dx, dy); if (d > 3) { o.x += (dx / d) * 0.3; o.y += (dy / d) * 0.3; } };
     const r = await settle(api, host, (api.surface() as { walkTo: (t: string, o?: object) => Promise<AgentResult> }).walkTo('Chest', {}), 40_000, chase);
-    expect(r?.message).toMatch(/^arrived/);
+    // Since 2026-12-19 an answer leads with the attacks at you since the last answer (AGENT.attacked-on-answers).
+    expect(r?.message).toMatch(/^ATTACKED since your last call's answer: [^\n]*\narrived/);
   });
 
   it('…the same Zefir with nothing seen of its kind still stops the walk, as before', async () => {

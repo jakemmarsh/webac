@@ -242,7 +242,8 @@ describe('4. after an attack target dies, who is on you and that you aren\'t att
     run(api, host, 1000, { physics: false });
     const evs = api.eventsSince(since);
     const died = evs.find((e) => e.type === 'target-died');
-    expect(died?.text).toBe('Drudge Lurker #800011e2 died; Lich #8000be07 is on you (2× in 10 s) and is your selection now (Auto Target picked it), but you are not attacking it: ac_attack target=#8000be07 to fight it');
+    // Since 2026-12-19 a kill with no hit line of yours still carries the fight summary when something hit you meanwhile.
+    expect(died?.text).toBe('Drudge Lurker #800011e2 died [fight: no hit line of yours before it died (a kill in one blow sends none), hits on you meanwhile: 2 for 2 (Lich 2 for 2), now HP 50/50, ST 80/80]; Lich #8000be07 is on you (2× in 10 s) and is your selection now (Auto Target picked it), but you are not attacking it: ac_attack target=#8000be07 to fight it');
     expect(evs.find((e) => e.type === 'task-done')?.text).toMatch(/Drudge Lurker #800011e2 is dead; Lich #8000be07 is on you/);
     expect(host.sent.filter((x) => x.startsWith(`attack ${B.toString(16)}`))).toEqual([]);
   });

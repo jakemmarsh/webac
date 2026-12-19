@@ -65,6 +65,31 @@ export function getProjectileSpeed(maximumVelocity: number | null | undefined, u
   return Math.min(v, PHYSICS_MAX_VELOCITY);
 }
 
+/** The GDLE family's speed factors (combat/AttackEventData.h MISSILE_SLOW_SPEED / MISSILE_FAST_SPEED; Seedsow AttackManager). */
+export const GDLE_MISSILE_SLOW_SPEED = 0.9;
+export const GDLE_MISSILE_FAST_SPEED = 1.25;
+
+/**
+ * The speed a server family launches a missile at, from the launcher's MaximumVelocity. ACE: {@link getProjectileSpeed}
+ * (× 1, or × 1.2 with Use Fast Missiles). The GDLE family (GDL / GDLE worlds and the AC1999 server,
+ * CMissileAttackEvent::FireMissile): × 0.9, or × 1.25 with Use Fast Missiles; a missing velocity is 20 there too. Its
+ * arc's flight time is distance / this speed, so a slower launch lobs higher: with ACE's factor on a GDLE-family
+ * server the agent's arc sat lower than the one the server flew (BUG.agent-missile-uphill, 2026-12-19).
+ */
+export function missileLaunchSpeed(server: 'ace' | 'gdle', maximumVelocity: number | null | undefined, useFastMissiles = false): number {
+  if (server !== 'gdle') return getProjectileSpeed(maximumVelocity, useFastMissiles);
+  return Math.min((maximumVelocity || DEFAULT_MAX_VELOCITY) * (useFastMissiles ? GDLE_MISSILE_FAST_SPEED : GDLE_MISSILE_SLOW_SPEED), PHYSICS_MAX_VELOCITY);
+}
+
+/**
+ * The range (m) within which a missile at `speed` rises no more than `rise` above the straight line to its aim point.
+ * Both families' arcs peak g·t² / 8 above the chord at mid-flight (t the flight time, about distance / speed), so
+ * within speed × √(8 · rise / g) the arrow flies nearly straight and what the server leads or lobs matters little.
+ */
+export function missileFlatRange(speed: number, rise: number): number {
+  return speed > 0 && rise > 0 ? speed * Math.sqrt((8 * rise) / MISSILE_GRAVITY) : 0;
+}
+
 /** Player_Missile.GetAimHeight: the divisor of the target's height the missile is aimed at (high 1, medium 2, low 3). */
 export function missileAimDivisor(height: 'high' | 'medium' | 'low'): number {
   return height === 'high' ? 1 : height === 'low' ? 3 : 2;

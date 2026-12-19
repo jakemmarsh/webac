@@ -114,20 +114,26 @@ export function parseFellowDied(text: string): string | null {
 export interface DeathLoss { pyreals: number; items: string[] }
 
 /**
- * "You've lost 1,556 Pyreals, and your Necklace!" / "You've lost 778 Pyreals, your Bracelet, and your Necklace!" /
- * "You've lost your Necklace!" (ACE Player_Death.DropMessage; AC1999 Player.cpp sendLostItemMessage), or null.
+ * The "You've lost …" line, or null. Both servers' forms:
+ * - ACE Player_Death.DropMessage (end of retail, Dark Majesty): every entry after the first joined with ", " and the
+ *   last with ", and ": "You've lost 1,556 Pyreals, and your Necklace!", "You've lost 778 Pyreals, your Bracelet, and
+ *   your Necklace!", "You've lost your Necklace!", a stack as "your 5 Mana Stones".
+ * - AC1999 Player.cpp sendLostItemMessage: the last item joined with " and " and no comma: "You've lost 56 Pyreals and
+ *   your Studded Leather Boots!", "You've lost 56 Pyreals, your Bracelet and your Necklace!", "You've lost your Bracelet
+ *   and your Necklace!", "You've lost 1 Pyreal!"; a stack by its plural name alone ("your Mana Stones").
+ * An " and " inside an item's own name is kept: only one before "your …" or before the coins separates entries.
  */
 export function parseDeathLoss(text: string): DeathLoss | null {
   const m = /^You've lost (.+)!$/.exec(text.trim());
   if (!m) return null;
   let pyreals = 0;
   const items: string[] = [];
-  for (let part of m[1].split(/, /)) {
-    part = part.replace(/^and /, '').trim();
+  for (let part of m[1].split(/,\s+|\s+and\s+(?=your\s|[\d,]+ Pyreals?$)/)) {
+    part = part.replace(/^and\s+/, '').trim();
     if (!part) continue;
     const coins = /^([\d,]+) Pyreals?$/.exec(part);
     if (coins) { pyreals += Number(coins[1].replace(/,/g, '')); continue; }
-    items.push(part.replace(/^your /, ''));
+    items.push(part.replace(/^your\s+/, ''));
   }
   return { pyreals, items };
 }

@@ -33,7 +33,7 @@ describe('observe: what a kind of creature was seen doing to you', () => {
     api.pushChat('Lich cast Bafflement Other II on you', 0x07);
     api.pushChat('You lose 0 points of health due to Lich casting Drain Health Other II on you', 0x07);
     api.pushChat('You resist the spell cast by Lich', 0x07);
-    const want = 'casts Frost Bolt II (40), Bafflement Other II, Drain Health Other II; hits up to 6';
+    const want = 'casts Frost Bolt II (40), Bafflement Other II, Drain Health Other II; hits 3–6'; // the range of its two blows (AGENT.known-monster-facts)
     expect(api.seenText('Lich')).toBe(want);
     host.select(LICH);
     const obs = api.observe();
@@ -42,7 +42,7 @@ describe('observe: what a kind of creature was seen doing to you', () => {
     expect(obs.nearby.find((o) => o.guid === LICH2)?.seen).toBe(want);
     expect(obs.nearby.find((o) => o.guid === DRUDGE)?.seen).toBeUndefined();
     const text = formatObservation(obs);
-    expect(text).toMatch(/target: #80004542\s+Lich\s+\[monster L20\]\s.*seen: casts Frost Bolt II \(40\), Bafflement Other II, Drain Health Other II; hits up to 6/);
+    expect(text).toMatch(/target: #80004542\s+Lich\s+\[monster L20\]\s.*seen: casts Frost Bolt II \(40\), Bafflement Other II, Drain Health Other II; hits 3–6/);
   });
 
   it('a monster heard speaking spell words casts, the spell unnamed; your own hits and a fellow\'s buff on you say nothing', () => {

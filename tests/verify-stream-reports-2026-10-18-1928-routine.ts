@@ -204,7 +204,8 @@ describe('3. a mana or stamina drain is no health taken: a doll that drains mana
     api.routine.start(fight());
     const p = walkTo();
     const r = await settle(api, host, p, 40_000, doll());
-    expect(r?.message, r?.message).toMatch(/^arrived/);
+    // Since 2026-12-19 an answer leads with the attacks at you since the last answer (AGENT.attacked-on-answers).
+    expect(r?.message, r?.message).toMatch(/^ATTACKED since your last call's answer: [^\n]*\narrived/);
     expect(r?.message).not.toMatch(/took 22 of your 205 health/);
   });
 
@@ -213,7 +214,8 @@ describe('3. a mana or stamina drain is no health taken: a doll that drains mana
     api.routine.start(fight());
     const p = walkTo();
     const r = await settle(api, host, p, 15_000, doll());
-    expect(r?.message).toMatch(/^stopped [\d.]+ m short: Innocent Doll #8000dd24 \(level 50\) is coming at you/);
+    // Since 2026-12-19 an answer leads with the attacks at you since the last answer (AGENT.attacked-on-answers).
+    expect(r?.message).toMatch(/^ATTACKED since your last call's answer: [^\n]*\nstopped [\d.]+ m short: Innocent Doll #8000dd24 \(level 50\) is coming at you/);
     expect(r?.message).toMatch(/\(its kind's Drain Health Other III took 22 of your 205 health; your routine "[^"]+" takes mild ones\)\./);
   });
 

@@ -321,7 +321,7 @@ describe('agent play reports 2026-10-12 (night)', () => {
     });
   });
 
-  describe('7, 9. buying: not enough pyreals is said, stale ids are found by name', () => {
+  describe('7, 9. buying: not enough pyreals is said, a stale id is said', () => {
     const HEALER = 0x7a9b4011;
     beforeEach(() => {
       host.add({ guid: HEALER, name: 'Thelnoth Cort the Healer', itemType: 0x10, objectDescFlags: 0x200, x: 81, y: 20 });
@@ -338,18 +338,18 @@ describe('agent play reports 2026-10-12 (night)', () => {
       expect(host.sent.filter((s) => s.startsWith('buy'))).toEqual([]);
       expect(api.vendorView().message).toMatch(/sells \(Pyreals; you have 1,500, and only coins pay: trade notes don't\)/);
     });
-    it('an id from an earlier listing buys the same item by name, and says the id changed', async () => {
+    // Until 2026-12-19 the stale id bought "the same item by name"; with several items of one name that bought another
+    // item (tests/verify-agent-vendor-ids-and-equip-covers.ts). Now it buys nothing and gives the id to use.
+    it('an id from an earlier listing buys nothing: it says ids change per opening and gives the item\'s id now', async () => {
       host.me.pyreals = 10_000;
       api.vendorView();
       host.vendorOpen!.items = [{ guid: 0x80009001, name: 'Willpower Other IV', price: 2000 }, { guid: 0x80009002, name: 'Focus Other IV', price: 2000 }] as never;
-      const vb = host.vendorBuy;
-      host.vendorBuy = (g: number, n: number) => { host.me.pyreals! -= 2000; return vb(g, n); };
-      const p = api.buyReported(0x80007001);
-      const r = (await settle(api, host, p, 20_000))!;
-      expect(host.sent).toContain('buy 80009001 x1');
-      expect(r.message).toMatch(/#80007001 was Willpower Other IV's id in an earlier listing: .* it is #80009001 now/);
+      const r = await api.buyReported(0x80007001);
+      expect(r.ok).toBe(false);
+      expect(host.sent.filter((x) => x.startsWith('buy'))).toEqual([]);
+      expect(r.message).toMatch(/has no #80007001 in the stock now open: a vendor's stock gets new ids each time its window opens.*It was Willpower Other IV then; on sale now under that name: #80009001 Willpower Other IV 2000\. Buy by one of these ids/);
       // An unknown old id says what to do.
-      expect((await api.buyReported(0x80001234)).message).toMatch(/doesn't sell #80001234: the id may be from an earlier listing/);
+      expect((await api.buyReported(0x80001234)).message).toMatch(/has no #80001234 in the stock now open: .*; ac_vendor lists the current ids/);
     });
     it('ac_buy takes an id in decimal (a JSON number: 2147494839 is 0x80002BB7), as observe printed it', async () => {
       const seen: unknown[][] = [];

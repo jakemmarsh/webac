@@ -21,9 +21,13 @@ import { skillKey, spellLineName } from './spellFamilies.js';
 import { assessedText, type AssessedVitals } from './itemRecord.js';
 import { BODY_RADIUS_M, PORTAL_REPORT_NEAR_M, STEP_CLEAR_M, avoidDisks, chordNeedsReport, portalGuard, portalStepThreat, type AvoidDisk } from './portalAvoid.js';
 import { PathSearch, SKIP_TAKEOFF_M, floorPlan, onGoalLevel, straightWalk, type JumpSearch, type NavPoint, type NavProbe, type NavStep, type PlanResult } from './navPlanner.js';
-import { BUFF_LOW_S, buffTimeText, compassPoint, filterInventory, isJunk, isSellable, MANA_STONE_CHARGING, PACK_SLOTS_LOW, unplacedText } from './format.ts';
-import { BODY_BITS, casterGap, equipSwapText, gearEmptyFacts, shieldRefusal } from './gear.ts';
+import { BUFF_LOW_S, buffTimeText, compassPoint, filterInventory, isJunk, isSellable, KEEP_TYPES, MANA_STONE_CHARGING, PACK_SLOTS_LOW, unplacedText } from './format.ts';
+import { BODY_BITS, casterGap, equipSwapText, gearEmptyFacts, isArmorPiece, shieldRefusal, wearCompare, wearReplaces } from './gear.ts';
 import { routineSuppliesMissing, supplyOf } from './macro/routineSupplies.ts';
+import { kitExpectedGain, type ServerFamily } from './macro/rechargePlan.ts';
+/** ACE Skill.Healing (ACE.Entity/Enum/Skill.cs; @ac/shared SkillId.Healing). */
+const SKILL_HEALING = 21;
+import { MOTION_SKILL_HEAL_SELF } from './stanceMotion.ts';
 import { itemsText, lossText, parseDeathBroadcast, parseDeathLoss, parseFellowDied, parseVictimDeathLine, type DeathLoss } from './deathLines.ts';
 import { APPRAISAL_SKILL_NAMES, ATTRIBUTE_NAMES, VITAL_NAMES } from '../ui/examine/appraisalFormat.js';
 import { dropDamage, fallBudget, fallModelFor, GRAVITY, isDrop, reaimJump, safeDropHeight, type FlightBody, type JumpKit, type JumpSpec } from './jumpPlan.js';
@@ -35,7 +39,8 @@ import { PAPERDOLL_WEARABLE_MASK as WEARABLE_BITS } from '../inventory/Paperdoll
 import { SELF_TARGETABLE_TYPE_MASK } from '../ui/SpellShortcutBar.js';
 import { type SocialRequest, isSocialRefusal, isSocialRefusalCode } from './socialRefusal.js';
 import type { PlanSpell, RoutineProfile } from '@ac/shared';
-import { parseMapCoordsText, isPartialMapCoordsText, missileShot, getProjectileSpeed, DEFAULT_MAX_VELOCITY, MATERIAL_NAMES, EquipMask, WeenieError, weenieErrorText, type MissileShot } from '@ac/shared';
+import { vendorSellRejectionReason } from '@ac/shared';
+import { parseMapCoordsText, isPartialMapCoordsText, missileShot, getProjectileSpeed, missileFlatRange, DEFAULT_MAX_VELOCITY, MATERIAL_NAMES, EquipMask, WeenieError, weenieErrorText, type MissileShot } from '@ac/shared';
 import { RoutineEngine, type ItemPalette } from './RoutineEngine.ts';
 import type { AgentTickMarks } from '../telemetry/MainThreadCost.ts';
 import type { RoutineSyncResult } from './RoutineSync.ts';
@@ -220,6 +225,16 @@ export interface AgentHost {
    * object on it, null when it reaches; `noArc` when no arc reaches at that speed. Absent / null: unknown.
    */
   missileLineOfFire?(guid: number, shot: { speed: number; aim?: AttackHeightName }): { dist: number; blockedAt: number | null; blocker?: string; blockerGuid?: number; noArc?: boolean } | null;
+  /**
+   * The speed (m/s) this world's server launches a missile at, from the launcher's MaximumVelocity and Use Fast Missiles
+   * (shared missileLaunchSpeed: ACE × 1 / × 1.2, the GDLE family × 0.9 / × 1.25). Absent: ACE's.
+   */
+  missileLaunchSpeed?(maximumVelocity: number, useFastMissiles: boolean): number;
+  /**
+   * Whether your character's motion table has `motion` (a MotionCommand id) as an action in the stance you are in now
+   * (stanceMotion.styleHasAction on the live table). null / absent: not known.
+   */
+  stanceHasMotion?(motion: number): boolean | null;
   /**
    * Dungeon sight: whether interior cell `to` is `from` itself or in its VisibleCells (the EnvCell's PVS, which
    * ACE's ObjectMaint uses to decide what it sends); null when unknown or not both interior cells of one landblock.
@@ -1012,7 +1027,7 @@ export function isPlaceRecord(v: unknown): v is PlaceRecord {
 }
 
 /** A carried item as a use's before / after reads it (AgentApi.packMark). */
-interface PackMark { name: string; stack: number; worn: boolean; stackable?: boolean }
+interface PackMark { name: string; stack: number; worn: boolean; stackable?: boolean; itemType?: number; wcid?: number }
 
 interface Task {
   label: string;
@@ -2391,6 +2406,12 @@ export class AgentApi {
   private fellowDeathLog: Array<{ at: number; wall: number; name: string; lb: number; killer: string | null }> = [];
   /** The last victim line ("Olthoi Harvester slays you …"), for the death it announces. */
   private victimLine: { killer: string | null; at: number } | null = null;
+  /**
+   * A "You've lost …" line that came before the death it belongs to was logged. The AC1999 server builds the corpse and
+   * sends the line inside OnDeath itself (Player.cpp OnDeath → doNormalDeath → dropItems → sendLostItemMessage), so it
+   * can reach the client ahead of the tick that sees the death; ACE sends it after the death animation.
+   */
+  private earlyLoss: { loss: DeathLoss; at: number } | null = null;
   /** The last bystander line naming a fellow's killer, for the "Your fellow … has died!" that follows. */
   private fellowKillLine: { victim: string; killer: string; at: number } | null = null;
   /** How long a death's lines (victim line, "You've lost …") count as that death's. */
@@ -2434,8 +2455,11 @@ export class AgentApi {
     // What you wore as you fell: ACE Player_Death.Die sends Health 0 at once and makes the corpse (moving the dropped
     // items out of your inventory) only after the death animation, so the worn set is still whole here.
     const worn = this.hostInventory().filter((i) => i.where === 'equipped').map((i) => i.name);
-    const rec = { at: this.host.now(), wall: this.wallNow(), lb, cell: s.cell >>> 0, place: this.placeOfCell(s.cell >>> 0, self?.coords ?? null), killer, ...(killer && this.levelByName(killer) ? { killerLevel: this.levelByName(killer) } : {}), myLevel, loss: null, worn };
+    const early = this.earlyLoss && this.host.now() - this.earlyLoss.at < AgentApi.DEATH_LINE_MS ? this.earlyLoss.loss : null;
+    this.earlyLoss = null;
+    const rec = { at: this.host.now(), wall: this.wallNow(), lb, cell: s.cell >>> 0, place: this.placeOfCell(s.cell >>> 0, self?.coords ?? null), killer, ...(killer && this.levelByName(killer) ? { killerLevel: this.levelByName(killer) } : {}), myLevel, loss: early as DeathLoss | null, worn };
     this.deathLog.push(rec);
+    if (early) this.noteMyCorpse(rec);
     if (this.deathLog.length > 50) this.deathLog.shift();
     const n = this.deathLog.length;
     const here = this.deathLog.filter((d) => d.lb === lb).length;
@@ -2443,7 +2467,7 @@ export class AgentApi {
     out.push(killer ? `killed by ${killer} (${rec.killerLevel ? `level ${rec.killerLevel}` : 'level not known'}; you are level ${myLevel})` : `killer not named (you are level ${myLevel})`);
     const earlier = this.deathLog.slice(0, -1);
     if (earlier.length) out.push(`before this: ${earlier.map((d) => this.deathText(d, true)).join('; ')}`);
-    out.push(`what this one cost comes in the "You've lost …" line (observe's deaths line lists it)`);
+    out.push(early ? `this one cost ${lossText(early)}` : `what this one cost comes in the "You've lost …" line (observe's deaths line lists it)`);
     return out.join('; ');
   }
 
@@ -2473,6 +2497,8 @@ export class AgentApi {
     if (loss) {
       const last = this.deathLog[this.deathLog.length - 1];
       if (last && now - last.at < AgentApi.DEATH_LINE_MS && !last.loss) { last.loss = loss; this.noteMyCorpse(last); }
+      // No death logged for it yet: the line came first (AC1999). The death seen within DEATH_LINE_MS takes it.
+      else if (!this.lastDead) this.earlyLoss = { loss, at: now };
       return;
     }
     const fellows = (this.host.fellows?.() ?? []).map((f) => f.name);
@@ -2865,6 +2891,22 @@ export class AgentApi {
    * A chat/system line the client displayed. main.ts taps gameUI.addSystemMessage into this; `plugin` names the plugin
    * that printed it (the line's VCS preset: Mag-Tools' item info), which keeps it out of every action's reply.
    */
+  /**
+   * Whether a chat line is an attack at you (a hit, a miss or your evade). The end-of-retail client posts those as
+   * CombatEnemy (0x15: HandleDefenderNotificationEvent @ 0x0056c920, HandleEvasionDefenderNotificationEvent @
+   * 0x0056c620). The 1999 client posts all four combat notifications on one channel, Combat (0x06:
+   * Net_HandleAttackerNotification @ 0x004cd7f0 and its siblings; ServerMessageText.defenderNotificationLine), so
+   * there the incoming ones are told by their words: "You evaded <name>!", or a line not about your own blow that
+   * lands on "you" / "your <part>" for points. Read by type alone, an AC1999 character was never "attacked": no
+   * attacked event, no attackers, and a walk never stopped for a hit (BUG.agent-1999-attacked-channel, 2026-12-19).
+   */
+  static incomingAttackLine(text: string, type?: number): boolean {
+    if (type === 0x15) return true;
+    if (type !== 0x06) return false;
+    if (/^You evaded .+!$/.test(text)) return true;
+    return !/^(?:[A-Z][\w ]*! +)*You\b/.test(text) && /\b(?:you|your [\w ]+?) for [\d,]+ points?\b/.test(text);
+  }
+
   pushChat(text: string, type?: number, plugin?: string): void {
     const clean = text.replace(/\s+$/, '');
     if (!clean) return;
@@ -2897,6 +2939,8 @@ export class AgentApi {
     // Something attacked you: every incoming swing or spell is a CombatEnemy (0x15) line ("… hits you",
     // "… misses you", "You evaded …"), a 0-damage hit included, so an agent can wait on being attacked
     // instead of on vitals-low.
+    // The 1999 client posts them on its one Combat channel (0x06): told there by their words (incomingAttackLine).
+    if (AgentApi.incomingAttackLine(clean, type)) type = 0x15;
     if (type === 0x15) {
       const before = new Set(this.attackersOfMe().keys());
       const who = this.attackerOf(clean);
@@ -2945,7 +2989,30 @@ export class AgentApi {
    * which a player reads as they come: no world-DB or hidden stats. Jake's archer judged Tusker Worshippers from a DB
    * read, and the pair met Dungeon Fern's liches (Frost Bolt II for 40) as if they were drudges (2026-10-12).
    */
-  private seenKinds = new Map<string, { spells: Map<string, number>; maxHit: number; words: boolean; hits?: number }>();
+  private seenKinds = new Map<string, { spells: Map<string, number>; maxHit: number; words: boolean; hits?: number; minHit?: number }>();
+  /**
+   * AGENT.known-monster-facts (2026-12-19) — the maximum health each kind of creature showed when one was assessed this
+   * session, by name and level (one name covers creatures of several levels, each its own weenie with its own health:
+   * the level tells them apart, as the client's own data does). Only what an assessment's reply carried (ACE
+   * AppraiseInfo's CreatureProfile HealthMax; the AC1999 server's profile the same), kept as the least and most seen:
+   * two of a name and level with different health are said as a range, never averaged.
+   */
+  private kindHealth = new Map<string, { min: number; max: number }>();
+  static readonly KIND_HEALTH_KEEP = 300;
+  private noteKindHealth(name: string, level: number | undefined, healthMax: number): void {
+    if (!(healthMax > 0)) return;
+    const k = `${name.toLowerCase()}|${level ?? 0}`;
+    const e = this.kindHealth.get(k);
+    if (e) { e.min = Math.min(e.min, healthMax); e.max = Math.max(e.max, healthMax); return; }
+    this.kindHealth.set(k, { min: healthMax, max: healthMax });
+    if (this.kindHealth.size > AgentApi.KIND_HEALTH_KEEP) this.kindHealth.delete(this.kindHealth.keys().next().value!);
+  }
+  /** "max health 40" (or "max health 35–40") for a creature of this name and level assessed earlier this session; null when none was. */
+  kindHealthText(name: string, level: number | undefined): string | null {
+    const e = this.kindHealth.get(`${name.toLowerCase()}|${level ?? 0}`);
+    return e ? `max health ${e.min === e.max ? e.max : `${e.min}–${e.max}`}` : null;
+  }
+
   /** Blows of a kind counted up to this (seenKinds.hits): enough to say "hit you N times, for 0 each". */
   static readonly SEEN_KIND_HITS_CAP = 50;
   /**
@@ -2966,9 +3033,9 @@ export class AgentApi {
     try {
       const raw = globalThis.localStorage?.getItem(key);
       if (!raw) return;
-      for (const [k, v] of JSON.parse(raw) as Array<[string, { spells: Array<[string, number]>; maxHit: number; words: boolean; hits?: number }]>) {
+      for (const [k, v] of JSON.parse(raw) as Array<[string, { spells: Array<[string, number]>; maxHit: number; words: boolean; hits?: number; minHit?: number }]>) {
         if (this.seenKinds.has(k)) continue;
-        this.seenKinds.set(k, { spells: new Map(v.spells), maxHit: v.maxHit ?? 0, words: !!v.words, ...(v.hits ? { hits: v.hits } : {}) });
+        this.seenKinds.set(k, { spells: new Map(v.spells), maxHit: v.maxHit ?? 0, words: !!v.words, ...(v.hits ? { hits: v.hits } : {}), ...(typeof v.minHit === 'number' ? { minHit: v.minHit } : {}) });
       }
     } catch { /* storage blocked or unreadable: this session's sightings only */ }
   }
@@ -2976,7 +3043,7 @@ export class AgentApi {
     const key = this.seenKindsKey();
     if (!key) return;
     try {
-      const rows = [...this.seenKinds].slice(-AgentApi.SEEN_KINDS_KEEP).map(([k, v]) => [k, { spells: [...v.spells], maxHit: v.maxHit, words: v.words, ...(v.hits ? { hits: v.hits } : {}) }]);
+      const rows = [...this.seenKinds].slice(-AgentApi.SEEN_KINDS_KEEP).map(([k, v]) => [k, { spells: [...v.spells], maxHit: v.maxHit, words: v.words, ...(v.hits ? { hits: v.hits } : {}), ...(v.minHit !== undefined ? { minHit: v.minHit } : {}) }]);
       globalThis.localStorage?.setItem(key, JSON.stringify(rows));
     } catch { /* storage blocked */ }
   }
@@ -2994,13 +3061,19 @@ export class AgentApi {
       const k = n.toLowerCase();
       let e = this.seenKinds.get(k);
       if (!e) { e = { spells: new Map(), maxHit: 0, words: false }; this.seenKinds.set(k, e); }
-      const before = JSON.stringify([e.words, e.maxHit, e.spells.get(spell ?? ''), e.hits]);
+      const before = JSON.stringify([e.words, e.maxHit, e.spells.get(spell ?? ''), e.hits, e.minHit]);
       if (spell === '') e.words = true;
       // A line naming another vital proves the spell takes no health: a number stored for it before (read as health) goes.
       else if (spell) e.spells.set(spell, notHealth ? 0 : Math.max(e.spells.get(spell) ?? 0, dmg));
       // A blow: its size, and how many were seen (a kind that hit 14 times for 0 is not one never seen hitting).
-      else { e.maxHit = Math.max(e.maxHit, dmg); e.hits = Math.min(AgentApi.SEEN_KIND_HITS_CAP, (e.hits ?? 0) + 1); }
-      if (JSON.stringify([e.words, e.maxHit, e.spells.get(spell ?? ''), e.hits]) !== before) this.saveSeenKinds();
+      // The smallest too, from the first blow counted with it on (a record kept by an older session has blows it never
+      // measured the least of: its range stays unsaid, never guessed).
+      else {
+        if (!e.hits) e.minHit = dmg;
+        else if (e.minHit !== undefined) e.minHit = Math.min(e.minHit, dmg);
+        e.maxHit = Math.max(e.maxHit, dmg); e.hits = Math.min(AgentApi.SEEN_KIND_HITS_CAP, (e.hits ?? 0) + 1);
+      }
+      if (JSON.stringify([e.words, e.maxHit, e.spells.get(spell ?? ''), e.hits, e.minHit]) !== before) this.saveSeenKinds();
     };
     let m: RegExpExecArray | null;
     // "Lich freezes you for 40 points with Frost Bolt II." (a war spell's damage line, CombatEnemy)
@@ -3100,7 +3173,9 @@ export class AgentApi {
     const parts: string[] = [];
     if (spells.length) parts.push(`casts ${spells.slice(0, 4).map(([s, d]) => (d > 0 ? `${s} (${d})` : s)).join(', ')}${spells.length > 4 ? ` +${spells.length - 4} more` : ''}`);
     else if (e.words) parts.push('casts spells (heard its spell words)');
-    if (e.maxHit > 0) parts.push(`hits up to ${e.maxHit}`);
+    // The range of its blows on you, when more than one size was seen (AGENT.known-monster-facts): "hits 4–9".
+    if (e.maxHit > 0 && e.minHit !== undefined && e.minHit < e.maxHit) parts.push(`hits ${e.minHit}–${e.maxHit}`);
+    else if (e.maxHit > 0) parts.push(`hits up to ${e.maxHit}`);
     else if (e.hits) parts.push(`hit you ${e.hits >= AgentApi.SEEN_KIND_HITS_CAP ? `${e.hits}+` : e.hits} time${e.hits === 1 ? '' : 's'}, for 0 each`);
     return parts.length ? parts.join('; ') : null;
   }
@@ -3238,7 +3313,48 @@ export class AgentApi {
    * refusal retail shows no text for still reaches the player's report ({@link useOutcome}).
    */
   pushUseDone(code: number, name: string, text: string | null): void {
+    this.useDoneN++;
     if (code) this.push('use-failed', text ? `${text} (${name})` : `${name} (no message shown)`);
+  }
+  /** UseDones received so far, with or without an error: a use notes it when sent, so "ended with nothing done" is told from "no answer". */
+  private useDoneN = 0;
+
+  /** How long a kit's use waits for the change to peace mode to take (ms). */
+  static readonly PEACE_FOR_KIT_MS = 4000;
+
+  /**
+   * A healing kit by its data (not food; an appraisal with BoosterEnum 2 / 4 / 6 and a positive BoostValue, as ACE
+   * Healer.cs and the AC1999 server's Healer.cpp read them), else by its name (supplyOf).
+   */
+  private isHealingKit(i: number): boolean {
+    const it = this.hostInventory().find((x) => x.guid === i);
+    if (!it || ((it.itemType ?? 0) & AgentApi.ITEM_TYPE_FOOD)) return false;
+    // Its public description's Healer bit, when the server sent one.
+    if (((it.objectDescFlags ?? this.host.object(i)?.objectDescFlags ?? 0) & AgentApi.OBJ_DESC_HEALER) !== 0) return true;
+    const a = this.host.appraisalData?.(i);
+    if (a && (a.int[90] ?? 0) > 0 && [2, 4, 6].includes(a.int[89] ?? 0)) return true;
+    return supplyOf(it.name)?.kind === 'kits';
+  }
+
+  /**
+   * Before a healing kit is used on yourself in a combat stance whose motion table has no bandaging motion (the AC1999
+   * human table: SkillHealSelf out of combat only; stanceMotion.ts): peace mode first, as a player there does. Sent in
+   * the combat stance, the AC1999 server starts a motion that never plays and ends the use in silence 15 s later
+   * (ac_use_on answered "no reply within 10 s" twice to an archer in missile stance, 2026-12-19). Null: nothing to do
+   * (another item or target, already in peace, or the stance has the motion: end of retail, Dark Majesty); a note for
+   * the reply; or the refusal when the change did not take.
+   */
+  private async peaceForKit(i: number, t: number, what: string): Promise<{ note: string } | AgentResult | null> {
+    const me = this.host.self();
+    if (!me || (t >>> 0) !== (me.guid >>> 0) || me.combatMode === 'peace' || !this.isHealingKit(i)) return null;
+    if (this.host.stanceHasMotion?.(MOTION_SKILL_HEAL_SELF) !== false) return null;
+    const was = me.combatMode;
+    const why = `on this world a kit's bandaging can only be done out of a combat stance (your ${was} stance has no such motion; sent from it, the server ends the use in silence after 15 s)`;
+    this.host.setCombatMode('peace');
+    const end = this.host.now() + AgentApi.PEACE_FOR_KIT_MS;
+    while ((this.host.self()?.combatMode !== 'peace' || this.host.busy()) && this.host.now() < end) await sleep(100);
+    if (this.host.self()?.combatMode !== 'peace') return { ok: false, message: `${what}: ${why}, and the change to peace mode did not take within ${Math.round(AgentApi.PEACE_FOR_KIT_MS / 1000)} s. ac_combat_mode mode=peace, then use it again` };
+    return { note: `(went to peace mode first: ${why}. You are in peace mode now; ac_attack goes back into combat)` };
   }
 
   /**
@@ -3347,7 +3463,7 @@ export class AgentApi {
     const slots = new Map((this.host.itemSlots?.() ?? []).map((r) => [r.guid >>> 0, r]));
     return new Map(this.hostInventory().map((i) => {
       const row = slots.get(i.guid >>> 0);
-      return [i.guid, { name: i.name, stack: i.stack ?? 1, worn: i.where === 'equipped', ...(row ? { stackable: row.maxStack > 1 } : {}) }];
+      return [i.guid, { name: i.name, stack: i.stack ?? 1, worn: i.where === 'equipped', ...(row ? { stackable: row.maxStack > 1 } : {}), ...(i.itemType !== undefined ? { itemType: i.itemType } : {}), ...(i.wcid !== undefined ? { wcid: i.wcid } : {}) }];
     }));
   }
 
@@ -3409,7 +3525,7 @@ export class AgentApi {
     for (const [g, i] of mark.inv) {
       const now = after.inv.get(g);
       if (now && now.stack === i.stack) continue;
-      const sup = supplyOf(i.name);
+      const sup = this.restorativeOf({ guid: g, name: i.name, where: 'pack', itemType: i.itemType, wcid: i.wcid });
       if (!sup || !meNow || vitalSaid.has(sup.vital)) continue;
       const v = meNow[sup.vital];
       if (v.max > 0) { out.push(`${sup.vital} now ${v.current}/${v.max}${v.current >= v.max ? ' (full)' : ''}`); vitalSaid.add(sup.vital); }
@@ -4236,7 +4352,9 @@ export class AgentApi {
     const asked = filter.sinceSeq;
     const since = asked !== undefined && asked !== null && asked <= this.seqN ? asked : Math.min(this.lookSeq, this.seqN);
     const start = this.host.now();
-    let evs = await this.waitFor({ ...filter, sinceSeq: since }, timeoutMs);
+    // Events an earlier wait passed over (it asked for other types; `unheard`) are still news to this one.
+    const carried = this.unheard.size ? this.deliverable(this.events.filter((e) => (e.seq > since || this.unheard.has(e.seq)) && this.matches(e, filter))) : [];
+    let evs = carried.length ? carried : await this.waitFor({ ...filter, sinceSeq: since }, timeoutMs);
     // A portal wait answered only by the trip's start ("entered portal space") while you are still in portal space is
     // waiting for the arrival: the use already said you went in ("ac_wait types=portal for the arrival"). It answered
     // at once with the last trip's "arrived" and this one's "entered", unread since, and observe then showed portal
@@ -4252,11 +4370,47 @@ export class AgentApi {
         evs = [...evs, ...more];
       }
     }
-    this.lookSeq = Math.max(this.lookSeq, ...evs.map((e) => e.seq));
+    const look = Math.max(this.lookSeq, ...evs.map((e) => e.seq));
+    // What this wait steps over without handing it back because it asked for other things: kept for the next wait
+    // that asks (and a task's end for the next observe). Ones it asked for and left out (stale by now) are not.
+    const got = new Set(evs.map((e) => e.seq));
+    for (const s of got) this.unheard.delete(s);
+    // Attacks this wait handed back are told: an action's answer after it leads only with later ones (attackedHead).
+    for (const e of evs) if (e.type === 'attacked') this.attackedToldSeq = Math.max(this.attackedToldSeq, e.seq);
+    for (const e of this.events) {
+      if (e.seq <= since || e.seq > look || got.has(e.seq) || !AgentApi.CARRIED_EVENTS.has(e.type) || this.matches(e, filter)) continue;
+      this.unheard.add(e.seq);
+    }
+    const oldest = this.events[0]?.seq ?? 0;
+    for (const s of this.unheard) if (s < oldest) this.unheard.delete(s);
+    this.lookSeq = look;
     for (const e of evs) if (e.type === 'chat' && e.seq > this.chatCursor) this.chatByWait.add(e.seq);
     if (!evs.length) { const quiet = this.routineMovedText(start); return quiet ? [{ seq: since, t: Math.round(this.host.now()), type: 'now', text: quiet }] : evs; }
     const head = this.pileUpHead(evs, since);
     return head ? [head, ...evs] : evs;
+  }
+
+  /**
+   * Events a wait stepped over because it asked for other types (BUG.agent-wait-gap, 2026-12-19): a wait counts from the
+   * newest event the last one handed back, so a walk's end or a hit that came before that event, and that the earlier
+   * wait had not asked for, was never handed to any wait ("the walk had stopped and nothing woke the agent"). Their seqs
+   * are kept here until a wait that asks for them hands them back (still through deliverable: a threat from a creature
+   * dead or gone since is left out), or the player's own observe shows how things stand now.
+   */
+  private unheard = new Set<number>();
+  /** The event types kept in `unheard`: a task's end, and what came at you. Chat is the observe's; the rest is state an observe shows. */
+  static readonly CARRIED_EVENTS: ReadonlySet<AgentEvent['type']> = new Set(['task-done', 'attacked', 'aggro', 'attackers-up', 'cast-at-you', 'target-died']);
+
+  /**
+   * For the player's observe: the tasks that ended since their last look and were not handed to a wait, each with how
+   * long ago. An observe counts as a look (the next wait starts after it), and it printed no task's end, only "task:"
+   * while one ran: a walk stopped by an attack between a wait and an observe was never said (2026-12-19).
+   */
+  private tasksEndedSince(sinceLook: number): string[] {
+    const now = this.host.now();
+    return this.events
+      .filter((e) => e.type === 'task-done' && (e.seq > sinceLook || this.unheard.has(e.seq)) && !this.answeredTaskDone(e))
+      .map((e) => `${e.text} (${Math.max(0, Math.round((now - e.t) / 1000))} s ago)`);
   }
 
   /**
@@ -4279,6 +4433,53 @@ export class AgentApi {
     return `nothing you waited for came within ${secs} s; meanwhile your routine${r.profile ? ` "${r.profile}"` : ''} ${runs.map((x) => (x.n > 1 ? `${x.text} (${x.n} times)` : x.text)).join(', then ')} on its own${where}`;
   }
 
+  /** "2 attacking you: Name #id (3× in 10 s), …" or "nothing attacking you": a pile-up's head and an answer's hit line share it. */
+  private attackingYouText(): string {
+    const on = [...this.attackersOfMe().entries()];
+    const hex = (g: number): string => `#${(g >>> 0).toString(16)}`;
+    return on.length
+      ? `${on.length} attacking you: ${on.slice(0, 4).map(([g, n]) => `${this.nameOf(g)} ${hex(g)} (${n}× in 10 s)`).join(', ')}${on.length > 4 ? `, +${on.length - 4} more` : ''}`
+      : 'nothing attacking you';
+  }
+
+  /** The newest event the player has been told the attacks up to: by an action's answer (attackedHead), an observe, or a wait that handed them back. */
+  private attackedToldSeq = 0;
+
+  /**
+   * The first line of an action's answer when something attacked you since the last answer (AGENT.attacked-on-answers,
+   * 2026-12-19): how many attacks, the damage by attacker (hitsOnYouText), your health now and who is on you
+   * (attackingYouText, as a wait's pile-up head says it). An archer's health went 33 → 8 across a loot and a walk with
+   * four hits in the log and not a word on either answer. Said once: the next answer counts from this one. It takes
+   * nothing from a wait (its own count, lookSeq and `unheard`, is untouched: ac_wait types=attacked still hands the
+   * events over); an observe, and a wait that handed attacks back, count as told. Null when nothing came at you.
+   */
+  private attackedHead(): string | null {
+    const since = Math.min(this.attackedToldSeq, this.seqN);
+    this.attackedToldSeq = this.seqN;
+    const n = this.events.filter((e) => e.seq > since && e.type === 'attacked').length;
+    if (!n) return null;
+    const hits = this.hitsOnYouText(since).replace(/^hits on you meanwhile: /, '');
+    const me = this.host.self();
+    const hp = me && me.health.max > 0 ? `; health now ${me.health.current}/${me.health.max} (${Math.round((100 * me.health.current) / me.health.max)}%)` : '';
+    return `ATTACKED since your last call's answer: ${n} attack${n === 1 ? '' : 's'} at you, ${hits ? `hits ${hits}` : 'none did damage'}${hp}; ${this.attackingYouText()}`;
+  }
+
+  /**
+   * The first line of a long non-combat action's answer (a loot, a pick-up, a give, a trade) begun with something
+   * attacking you: who, and your health then. The action still goes ahead, as a player's click would (a corpse loot
+   * takes a second or two, and what to do about the attacker is the player's call); null when nothing is on you.
+   */
+  private underAttackAtStart(): string | null {
+    if (!this.attackersOfMe().size) return null;
+    const me = this.host.self();
+    return `UNDER ATTACK when this began (it went ahead): ${this.attackingYouText()}${me ? `, health ${me.health.current}/${me.health.max}` : ''}. Fight back (ac_attack) or get away (ac_walk_to flee=true)`;
+  }
+
+  /** The surface's calls whose answers do not lead with attacks: the looks (they show them their own way) and plain reads. */
+  static readonly NO_ATTACK_HEAD = new Set(['version', 'observe', 'self', 'vitals', 'events', 'waitFor', 'wait', 'status', 'acting', 'goal', 'screenshot', 'journalLoad', 'journalSave', 'routinePause', 'routineResume', 'routineStats', 'routineStatus', 'routineDryRun', 'logout']);
+  /** The long non-combat actions that say an attacker already on you first (underAttackAtStart). */
+  static readonly WARN_UNDER_ATTACK = new Set(['loot', 'pickUp', 'give', 'buy', 'sell', 'sellList', 'sellAll', 'vendorAt']);
+
   /** A wait whose oldest event is this old (ms) when it is read starts with how things stand now (pileUpHead). */
   static readonly PILED_UP_MS = 10_000;
 
@@ -4300,9 +4501,7 @@ export class AgentApi {
     const pc = (v: { current: number; max: number }): string => `${v.current}/${v.max} (${v.max > 0 ? Math.round((100 * v.current) / v.max) : 0}%)`;
     const parts: string[] = [];
     const on = [...this.attackersOfMe().entries()];
-    parts.push(on.length
-      ? `${on.length} attacking you: ${on.slice(0, 4).map(([g, n]) => `${this.nameOf(g)} ${hex(g)} (${n}× in 10 s)`).join(', ')}${on.length > 4 ? `, +${on.length - 4} more` : ''}`
-      : 'nothing attacking you');
+    parts.push(this.attackingYouText());
     const onSet = new Set(on.map(([g]) => g));
     const coming = this.comingAt(me.s.guid).filter((c) => !onSet.has(c.guid) && !this.comingAtYouText(c).stuck);
     if (coming.length) parts.push(`coming at you: ${coming.slice(0, 3).map((c) => `${c.name} ${hex(c.guid)} ${c.dist.toFixed(0)} m ${compassPoint(c.bearing)}`).join(', ')}${coming.length > 3 ? `, +${coming.length - 3} more` : ''}`);
@@ -4393,7 +4592,13 @@ export class AgentApi {
     if ((o.itemType & IT.Creature) && this.diedShown(o.guid)) obj.dying = true;
     if (obj.kind === 'monster') { const seen = this.seenText(o.name); if (seen) obj.seen = seen; }
     // What an assessment of it said (yours, or observe's quiet level look), on its line from then on.
-    if (obj.kind === 'monster') { const a = assessedText(this.appraisalOf(o.guid)?.creature); if (a) obj.assessed = a; }
+    if (obj.kind === 'monster') {
+      const c = this.appraisalOf(o.guid)?.creature;
+      const a = assessedText(c);
+      if (a) { obj.assessed = a; this.noteKindHealth(o.name, o.level, c!.healthMax); }
+      // Not assessed itself, and another of its name and level was this session: what that one's assessment said.
+      else { const k = this.kindHealthText(o.name, o.level); if (k) obj.kindAssessed = k; }
+    }
     if (o.guid === this.host.targetGuid() && !obj.dying) {
       const h = this.host.targetHealth();
       if (h !== undefined) obj.health = Math.round(h * 100) / 100;
@@ -5236,7 +5441,13 @@ export class AgentApi {
    * snapshot(), which leaves this record alone.
    */
   playerObserve(o: ObserveOptions = {}): AgentObservation {
+    const ended = this.tasksEndedSince(this.lookSeq);
     const obs = this.observe({ ...o, levels: true });
+    // It lists who is attacking you and the lines: told (attackedHead).
+    this.attackedToldSeq = this.seqN;
+    // This look shows how things stand: what earlier waits stepped over is history after it.
+    this.unheard.clear();
+    if (ended.length) obs.tasksEnded = ended.slice(-4);
     if (obs.screen !== 'world' || !obs.me) return obs;
     const now = this.host.now();
     const brief: string[] = [];
@@ -5883,6 +6094,77 @@ export class AgentApi {
     return null;
   }
 
+  /** ACE ItemType.Food (0x20): everything eaten or drunk (Food.cs), potions and cooked food alike. */
+  static readonly ITEM_TYPE_FOOD = 0x20;
+
+  /**
+   * What food restores, from the item's own data and not its name: BoosterEnum (PropertyInt 89, a PropertyAttribute2nd:
+   * Health 2, Stamina 4, Mana 6) with a positive BoostValue (90), as ACE Food.BoostVital applies them, from an appraisal
+   * of it or of another of its weenie you carry. Only for ItemType Food (a healing kit carries a BoostValue too, and is
+   * no drink). Null when no appraisal has said: a Fried Steak restores stamina and nothing in its name says so
+   * (BUG.agent-food-not-counted, 2026-12-19: "you carry nothing to restore stamina with" over a pack with steak in it).
+   */
+  private foodEffect(i: AgentItem): { vital: 'health' | 'stamina' | 'mana'; boost: number } | null {
+    if (!((i.itemType ?? 0) & AgentApi.ITEM_TYPE_FOOD)) return null;
+    const read = (g: number): { vital: 'health' | 'stamina' | 'mana'; boost: number } | null => {
+      const a = this.host.appraisalData?.(g);
+      const boost = a?.int[90], which = a?.int[89];
+      const vital = which === 2 ? 'health' : which === 4 ? 'stamina' : which === 6 ? 'mana' : null;
+      return vital && boost !== undefined && boost > 0 ? { vital, boost } : null;
+    };
+    const own = read(i.guid);
+    if (own || i.wcid === undefined) return own;
+    for (const o of this.hostInventory()) {
+      if (o.guid !== i.guid && o.wcid === i.wcid) { const b = read(o.guid); if (b) return b; }
+    }
+    return null;
+  }
+
+  /**
+   * The vital an item restores and whether it is a kit or something eaten or drunk: what its appraisal says when it is
+   * food and one is in (the data wins over the name), else what its name says (supplyOf). Null for anything else.
+   */
+  private restorativeOf(i: AgentItem): { vital: 'health' | 'stamina' | 'mana'; kind: 'kits' | 'drinks' } | null {
+    const data = this.foodEffect(i);
+    if (data) return { vital: data.vital, kind: 'drinks' };
+    return supplyOf(i.name);
+  }
+
+  /** Food you carry whose name says no vital and that no appraisal has described: what it restores is not known yet. */
+  private unknownFood(): AgentItem[] {
+    const seen = new Set<string>();
+    return this.hostInventory().filter((i) => {
+      if (i.where === 'equipped' || !((i.itemType ?? 0) & AgentApi.ITEM_TYPE_FOOD) || supplyOf(i.name) || this.foodEffect(i)) return false;
+      // An appraisal that is in and names no vital with a positive boost: known, and no restorative (a buff food, an ale).
+      if (this.host.appraisalData?.(i.guid)) return false;
+      const k = i.wcid !== undefined ? `w${i.wcid}` : i.name.toLowerCase();
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  }
+
+  /** How many kinds of unappraised food one call asks the server about. */
+  static readonly FOOD_APPRAISE_MAX = 6;
+
+  /**
+   * Asks the server (quietly) what each kind of unappraised food you carry restores, so restoreOptions can count it.
+   * One request per kind, at most FOOD_APPRAISE_MAX a call, each kind asked once a session.
+   */
+  private appraiseUnknownFood(): AgentItem[] {
+    if (!this.host.appraisalData) return [];
+    const asked: AgentItem[] = [];
+    for (const i of this.unknownFood()) {
+      if (asked.length >= AgentApi.FOOD_APPRAISE_MAX) break;
+      if (this.foodAsked.has(i.guid)) continue;
+      this.foodAsked.add(i.guid);
+      this.host.appraise(i.guid, true);
+      asked.push(i);
+    }
+    return asked;
+  }
+  private foodAsked = new Set<number>();
+
   /**
    * Restoratives of one vital, strongest first, each with what says so. By what they restore when every one's is known
    * (appraised); else all by value per unit, the only thing every public description carries. Never one basis for some
@@ -5940,6 +6222,164 @@ export class AgentApi {
     return { pick: ranked[0].item, others: ranked.slice(1).map((r) => r.item), vital, why: ranked[0].why, frac, loose };
   }
 
+  /** The world's server family (ACE / ClassicACE, or GDL / GDLE / the AC1999 server): the host's own reading of the wire (fallServer). */
+  serverFamily(): ServerFamily { return this.host.fallServer?.() ?? 'ace'; }
+
+  /** Uses of a kit one ac_heal makes at most (tries=), by default and at the outside. */
+  static readonly HEAL_TRIES_DEFAULT = 3;
+  static readonly HEAL_TRIES_MAX = 6;
+  /** The server's two answers to a kit on yourself, both families (ACE Healer.cs DoHealing; AC1999 Healer.cpp NotifyUser). */
+  static readonly HEAL_DONE = /^You (?:expertly )?heal yourself for ([\d,]+) /i;
+  static readonly HEAL_FAILED = /^You fail to heal yourself\b/i;
+
+  /**
+   * The health kits you carry with what their appraisals say: BoostValue (PropertyInt 90: added to your Healing for
+   * the roll), HealkitMod (PropertyFloat 100: scales what a success restores) and the uses left (Structure 92), from
+   * an appraisal of the kit or of another of its weenie. Null fields: no appraisal has said.
+   */
+  private healKits(): Array<{ item: AgentItem; boost: number | null; mod: number | null; uses: number | null }> {
+    const inv = this.hostInventory().filter((i) => i.where !== 'equipped');
+    const out: Array<{ item: AgentItem; boost: number | null; mod: number | null; uses: number | null }> = [];
+    for (const item of inv) {
+      if (!this.isHealingKit(item.guid)) continue;
+      const own = this.appraisalOf(item.guid);
+      const d = own ?? (item.wcid !== undefined ? inv.filter((o) => o.guid !== item.guid && o.wcid === item.wcid).map((o) => this.appraisalOf(o.guid)).find((x) => !!x) ?? null : null);
+      // A stamina or mana kit is no heal: by its BoosterEnum when appraised, else by what its name says.
+      const which = d?.int[89];
+      if (which !== undefined ? which !== 2 : (supplyOf(item.name)?.vital ?? 'health') !== 'health') continue;
+      const uses = own?.int[92] ?? item.structure ?? null;
+      if (uses === 0) continue;
+      out.push({ item, boost: d ? d.int[90] ?? 0 : null, mod: d ? d.float?.[100] ?? 1 : null, uses });
+    }
+    return out;
+  }
+
+  /**
+   * The kit a heal uses now, and why: of the kits whose appraisal is in, the one expected to restore the most at the
+   * health you are missing (rechargePlan kitExpectedGain: the server family's own success roll and heal range, with
+   * your Healing skill), the weaker kit on a tie (the lower HealkitMod, then the fewer uses left: the better kit is
+   * kept). With no appraised kit, or a host that can't say your Healing, the first kit carried, said as unranked.
+   */
+  private pickHealKit(missing: number, stance: 'peace' | 'combat'): { item: AgentItem; why: string; expected: number | null } | null {
+    const kits = this.healKits();
+    if (!kits.length) return null;
+    const healing = this.host.skillList?.().find((k) => k.id === SKILL_HEALING);
+    const known = kits.filter((k) => k.boost !== null && k.mod !== null);
+    if (!healing || !known.length) {
+      const k = known[0] ?? kits[0];
+      return { item: k.item, expected: null, why: `${k.item.name} (not ranked: ${!healing ? 'this client can\'t say your Healing skill' : 'no appraisal of a kit of yours has come in yet'}; the first one you carry)` };
+    }
+    const server = this.serverFamily();
+    const rows = known.map((k) => ({ k, o: kitExpectedGain(healing, k.boost!, k.mod!, missing, stance === 'peace' ? 'peace' : 'melee', server) }))
+      .sort((a, b) => b.o.expected - a.o.expected || a.k.mod! - b.k.mod! || (a.k.uses ?? Infinity) - (b.k.uses ?? Infinity));
+    const say = (r: typeof rows[number]): string => `${Math.round(r.o.chance * 100)}% to succeed, restores ${Math.round(r.o.min)}–${Math.round(r.o.max)}`;
+    const top = rows[0];
+    const names = new Set<string>([top.k.item.name]);
+    const others = rows.slice(1).filter((r) => !names.has(r.k.item.name) && names.add(r.k.item.name)).slice(0, 2).map((r) => `${r.k.item.name} ${say(r)}`);
+    const unranked = kits.length - known.length;
+    return {
+      item: top.k.item, expected: top.o.expected,
+      why: `${top.k.item.name}: ${say(top)} at ${missing} missing in ${stance === 'peace' ? 'peace mode' : 'a combat stance'} with your Healing ${healing.buffed}${top.k.uses !== null ? `; ${top.k.uses} use${top.k.uses === 1 ? '' : 's'} left` : ''}`
+        + `${others.length ? ` (the most expected health of your kits; also ${others.join('; ')})` : ''}${unranked ? ` (${unranked} more kit${unranked === 1 ? '' : 's'} not appraised yet, not ranked)` : ''}`,
+    };
+  }
+
+  /**
+   * AGENT.heal (2026-12-19) — ac_heal: one healing-kit heal of yourself from start to finish. An AC1999 archer's heal
+   * was a look for the kit, a stance change, a use-on, a second use-on after "You fail to heal yourself", and an attack
+   * again. Every step is the existing one: the kits and what they restore come from their appraisals (asked quietly
+   * when missing, as the restorative ranking does), the pick is {@link pickHealKit}, the use is ac_use_on's own
+   * (useOnNow: waits out a busy client or a jump, goes to peace mode first where the stance has no bandaging motion,
+   * peaceForKit), and the attack it broke off starts again after (breakOffAttack / noted). A failed roll ("You fail
+   * to heal yourself") is used again, `tries` uses at most; any other answer ends it. It stops at the first success.
+   * When a potion or food you carry restores more for certain than the kit is expected to, the answer says so.
+   */
+  async heal(opts: { tries?: number | null } = {}): Promise<AgentResult> {
+    const me = this.host.self();
+    if (!me) return { ok: false, message: 'not in the world' };
+    if (me.dead) return { ok: false, message: 'you are dead' };
+    const tries = Math.min(Math.max(Math.floor(opts.tries ?? AgentApi.HEAL_TRIES_DEFAULT), 1), AgentApi.HEAL_TRIES_MAX);
+    const h0 = me.health.current;
+    if (me.health.max > 0 && h0 >= me.health.max) return { ok: false, message: `not healed: your health is full (${h0}/${me.health.max})` };
+    const healing = this.host.skillList?.().find((k) => k.id === SKILL_HEALING);
+    const options = (): string => this.restoreOptions('health').text;
+    // Both server families refuse a kit from an untrained hand (ACE Healer.cs:51 YouArentTrainedInHealing; the AC1999
+    // server's Healer.cpp:35 WERROR_HEAL_NOT_TRAINED).
+    // What else restores health: restoreOptions leaves a kit out when Healing is untrained, and there is none to offer when none is carried.
+    const instead = (): string => { const o = options(); return o ? ` Instead: ${o}` : ' You carry nothing else that restores health, and know no spell that does: rest (health comes back standing or sitting, faster lying down), or buy potions or food from a vendor'; };
+    if (healing && healing.training === 'untrained') return { ok: false, message: `not healed: Healing is not trained, and the server refuses a kit from an untrained hand (your kits are of no use to you until it is trained).${instead()}` };
+    if (!this.healKits().length) return { ok: false, message: `not healed: you carry no healing kit.${instead()}` };
+    // What each kit and health potion restores, asked quietly where no appraisal says (bounded, one wait).
+    if (this.host.appraisalData) {
+      const drinks = this.hostInventory().filter((i) => i.where !== 'equipped' && this.restorativeOf(i)?.vital === 'health' && this.restorativeOf(i)?.kind === 'drinks');
+      const ask = [...this.healKits().filter((k) => k.boost === null).map((k) => k.item), ...drinks.filter((i) => this.restoreBoost(i, 'health') === null)]
+        .filter((i) => !this.healAsked.has(i.guid)).slice(0, AgentApi.FOOD_APPRAISE_MAX);
+      for (const i of ask) { this.healAsked.add(i.guid); this.host.appraise(i.guid, true); }
+      for (let w = 0; ask.length && w < AgentApi.RESTORATIVE_APPRAISE_MS / 100 && ask.some((i) => !this.host.appraisalData!(i.guid)); w++) await sleep(100);
+    }
+    const broke = await this.breakOffAttack('not healed');
+    if (broke && 'ok' in broke) return broke;
+    const lines: string[] = [];
+    let used = 0, failed = 0, done = false, why = '', firstPick: string | null = null, potion = '', lastKit: AgentItem | null = null;
+    for (; used < tries && !done;) {
+      const now = this.host.self();
+      if (!now || now.dead) { why = 'you died'; break; }
+      const missing = now.health.max - now.health.current;
+      if (missing <= 0) { why = 'your health is full'; done = true; break; }
+      // The stance the roll is made in: peace when the kit takes you there (no bandaging motion in this stance), else as you stand.
+      const toPeace = now.combatMode !== 'peace' && this.host.stanceHasMotion?.(MOTION_SKILL_HEAL_SELF) === false;
+      const pick = this.pickHealKit(missing, now.combatMode === 'peace' || toPeace ? 'peace' : 'combat');
+      if (!pick) { why = used ? 'no kit is left' : 'you carry no healing kit'; break; }
+      if (firstPick === null) {
+        firstPick = pick.why;
+        // A potion or food whose appraisal says it restores more, for certain, than this kit is expected to.
+        const drink = this.hostInventory().filter((i) => i.where !== 'equipped' && this.restorativeOf(i)?.vital === 'health' && this.restorativeOf(i)?.kind === 'drinks')
+          .map((i) => ({ i, boost: this.restoreBoost(i, 'health') })).filter((x): x is { i: AgentItem; boost: number } => x.boost !== null).sort((a, b) => b.boost - a.boost)[0];
+        if (drink && pick.expected !== null && Math.min(missing, drink.boost) > pick.expected) {
+          potion = `the better option you carry: ${drink.i.name} restores ${drink.boost} for certain (${Math.min(missing, drink.boost)} of the ${missing} you were missing), against about ${Math.round(pick.expected)} expected from the kit: ac_use item="${drink.i.name}"`;
+        }
+      }
+      lastKit = pick.item;
+      const before = now.health.current;
+      const r = await this.useOnNow(pick.item.guid, now.guid, pick.item.name, 'yourself');
+      used++;
+      const out = r.message.split('\n').map((l) => l.trim());
+      const after = this.host.self();
+      const gained = (after?.health.current ?? before) - before;
+      lines.push(`use ${used} (${pick.item.name} #${pick.item.guid.toString(16)}): ${out.slice(1).join(' / ') || out[0]}`);
+      if (after?.dead || /you died before it finished/.test(r.message)) { why = 'you died'; break; }
+      if (out.some((l) => AgentApi.HEAL_DONE.test(l)) || gained > 0) { done = true; break; }
+      if (out.some((l) => AgentApi.HEAL_FAILED.test(l))) { failed++; continue; }
+      // Anything else (a refusal, silence, "already at full health") is no failed roll: using the kit again would only repeat it.
+      why = 'the server\'s answer was no failed roll, so it was not used again';
+      break;
+    }
+    const end = this.host.self();
+    const h1 = end?.health.current ?? h0;
+    const gain = h1 - h0;
+    if (!done && !why) why = `${failed} use${failed === 1 ? '' : 's'} failed the roll (tries=${tries}; each is a fresh roll, harder the more health is missing)`;
+    const head = done
+      ? `healed ${gain > 0 ? gain : 0}: health ${h0}/${me.health.max} → ${h1}/${end?.health.max ?? me.health.max} with ${lastKit?.name ?? 'a kit'} (${used} use${used === 1 ? '' : 's'}${failed ? `, ${failed} failed the roll first` : ''})`
+      : `not healed${gain > 0 ? ` by a kit (health ${h0} → ${h1} meanwhile)` : gain < 0 ? `: health ${h0} → ${h1}` : `: health ${h1}/${end?.health.max ?? me.health.max}`}; ${why} (${used} use${used === 1 ? '' : 's'})`;
+    const tail = !done && why !== 'you died' ? [`  now: ${options()}`] : [];
+    const r: AgentResult = { ok: done, message: [head, ...lines.map((l) => `  ${l}`), ...(firstPick ? [`  picked ${firstPick}`] : []), ...(potion ? [`  ${potion}`] : []), ...tail].join('\n') };
+    return this.noted(r, broke, true);
+  }
+  /**
+   * A one-call action that is no task of its own (ac_heal, ac_hunt): when it took longer than a use may before its call
+   * is answered "still in progress" (USE_LATE_MS, as a late use's end is said), its answer is raised as a task-done
+   * event too, so a caller whose call was answered early still gets it from ac_wait.
+   */
+  private async saidLate(label: string, act: Promise<AgentResult>): Promise<AgentResult> {
+    const began = this.host.now();
+    const r = await act;
+    if (this.host.now() - began > AgentApi.USE_LATE_MS) this.push('task-done', `${label}: ${r.message}`);
+    return r;
+  }
+
+  /** Kits and potions a heal already asked the server about (each once a session). */
+  private healAsked = new Set<number>();
+
   /** A self spell that restores each vital (its family name, as ac_cast takes it: the highest level you can land is cast). */
   static readonly RESTORE_SPELLS: Readonly<Record<'health' | 'stamina' | 'mana', ReadonlyArray<{ family: string; re: RegExp }>>> = {
     health: [{ family: 'Heal Self', re: /\bHeal Self\b/i }],
@@ -5975,7 +6415,7 @@ export class AgentApi {
     const best = (kind: 'kits' | 'drinks'): string | null => {
       const byName = new Map<string, { item: AgentItem; n: number }>();
       for (const i of items) {
-        const s = supplyOf(i.name);
+        const s = this.restorativeOf(i);
         if (!s || s.vital !== vital || s.kind !== kind) continue;
         const k = i.name.toLowerCase(), had = byName.get(k);
         byName.set(k, { item: had?.item ?? i, n: (had?.n ?? 0) + Math.max(1, i.stack ?? 1) });
@@ -5986,17 +6426,34 @@ export class AgentApi {
       const top = ranked[0];
       // What it restores when an appraisal says, up front: "a Potion of Healing restored only 15" was its 25 clamped at full.
       const amt = top ? this.restoreBoost(top.item, vital) : null;
+      // A kit is ac_heal's (it picks the kit by the server's roll, handles the stance and a failed roll). A kit's
+      // BoostValue is added to the Healing roll, not what it restores, so no "restores up to" is said of one.
+      if (top && kind === 'kits') return `ac_heal (picks the kit, uses a failed roll again; you carry ${ranked.slice(0, 3).map((r) => `${r.item.name} ×${r.n}`).join(', ')})`;
       return top ? `ac_use item="${top.item.name}" (${amt !== null ? `restores up to ${amt}; ` : ''}you carry ${top.n}${ranked.length > 1 ? `; also ${ranked.slice(1, 3).map((r) => `${r.item.name} ×${r.n}`).join(', ')}` : ''})` : null;
     };
-    const kit = vital === 'health' ? best('kits') : null;
+    // A kit only where it can work: both server families refuse one from an untrained hand (ACE Healer.cs:51
+    // YouArentTrainedInHealing; the AC1999 server's Healer.cpp:35), so with Healing untrained no kit is offered here,
+    // whatever is carried. ("not healed: Healing is not trained … Instead: a kit: ac_heal (…)", live AC1999 2026-12-19.)
+    const healingUntrained = this.host.skillList?.().find((k) => k.id === SKILL_HEALING)?.training === 'untrained';
+    const kit = vital === 'health' && !healingUntrained ? best('kits') : null;
     const drink = best('drinks');
     const carried = [kit && `a kit: ${kit}`, drink && `a potion: ${drink}`].filter(Boolean).join(', or ');
     const what = vital === 'health' ? 'heal with' : `restore ${vital} with`;
+    // Food whose name says no vital and that nothing has appraised may restore this one (a Fried Steak: stamina). It is
+    // asked about now and named, never passed over as "nothing".
+    const unknown = this.unknownFood();
+    this.appraiseUnknownFood();
+    const count = (i: AgentItem): number => this.hostInventory().filter((o) => o.where !== 'equipped' && (i.wcid !== undefined ? o.wcid === i.wcid : o.name === i.name)).reduce((a, o) => a + Math.max(1, o.stack ?? 1), 0);
+    const food = unknown.length
+      ? `food you carry that may restore it (what each restores is not appraised yet; asked the server now, and ac_appraise says): ${unknown.slice(0, 4).map((i) => `${i.name} ×${count(i)}`).join(', ')}${unknown.length > 4 ? ` and ${unknown.length - 4} more` : ''}`
+      : '';
     const text = spell
       ? `${spell}${carried ? `; or ${carried}` : ''}`
       : carried
         ? `${carried}${spellShort ? ` (${spellShort})` : ''}`
-        : `you carry nothing to ${what}${spellShort ? ` and ${spellShort}` : ' and know no spell for it'}`;
+        : food
+          ? `${food}${spellShort ? ` (${spellShort})` : ''}`
+          : `you carry nothing to ${what}${spellShort ? ` and ${spellShort}` : ' and know no spell for it'}`;
     return { text, spell, kit, drink };
   }
 
@@ -7022,7 +7479,10 @@ export class AgentApi {
     const busyWaited = this.host.busy() ? await this.waitNotBusy() : 0;
     // In the air (a jump, a walk's drop): ACE refuses a kit used then (Healer: "You can't do that while in the air!").
     const airWaited = this.host.bodyInAir?.() ? await this.waitLanded() : 0;
-    const r = await this.useOnSend(i, t, itemName, targetName);
+    const peace = await this.peaceForKit(i, t, `${itemName} not used on ${targetName}`);
+    if (peace && 'ok' in peace) return peace;
+    const sent = await this.useOnSend(i, t, itemName, targetName);
+    const r = peace ? { ...sent, message: `${sent.message}\n  ${peace.note}` } : sent;
     const w = this.waitedText(busyWaited, airWaited);
     return w ? { ...r, message: r.message.replace(/^([^\n:]*)/, `$1${w}`) } : r;
   }
@@ -7030,13 +7490,15 @@ export class AgentApi {
   private async useOnSend(i: number, t: number, itemName: string, targetName: string): Promise<AgentResult> {
     const since = this.seqN;
     const weN = this.weenieErrorN;
+    const doneN = this.useDoneN;
     const mark = this.useMark();
     if (!this.host.useWithTarget(i, t)) {
       const said = this.replyLines(since);
       return { ok: false, message: `${itemName} not used on ${targetName}: your client refused to send it${said.length ? ` (${said.join('; ')})` : ' (another use or item move of yours is still waiting for the server)'}` };
     }
-    // As a plain use: your own status lines arriving meanwhile (a spell expiring) are no answer to the use.
-    await this.settle(() => this.useOutcome(mark, since).some((l) => !AgentApi.SELF_STATUS_LINE.test(l)));
+    // As a plain use: your own status lines arriving meanwhile (a spell expiring) are no answer to the use. The server's
+    // UseDone is an answer too: a use it ends with nothing done is said at once, not waited on for 10 s.
+    await this.settle(() => this.useDoneN !== doneN || this.useOutcome(mark, since).some((l) => !AgentApi.SELF_STATUS_LINE.test(l)));
     const out = this.useOutcome(mark, since);
     const head = `used ${itemName} on ${targetName}`;
     // Death cut it short: the lines after are the death and the portal back ("In Portal Space"), not the use's answer
@@ -7044,7 +7506,15 @@ export class AgentApi {
     if (this.eventsSince(since).some((e) => e.type === 'death') || this.host.self()?.dead) {
       return { ok: false, message: [`${head}: you died before it finished (it did not take)`, ...out.map((l) => `  ${l}`)].join('\n') };
     }
-    if (!out.length) return { ok: true, message: `${head}; no reply within 10 s (it may need you closer, or does nothing on that)` };
+    if (!out.length) {
+      // What the silence most likely is, from where you stand: a combat stance (a kit's bandaging and other use motions
+      // are played from the stance you are in, and a stance without one ends the use with no word).
+      const mode = this.host.self()?.combatMode;
+      const stance = mode && mode !== 'peace' ? ` You are in ${mode} stance: a use whose motion that stance lacks ends like this; ac_combat_mode mode=peace, then use it again.` : '';
+      return this.useDoneN !== doneN
+        ? { ok: true, message: `${head}: the server ended the use (UseDone, no error) and nothing came of it: no message, no change to you or your pack.${stance || ' It does nothing on that target, or the target needs nothing from it.'}` }
+        : { ok: true, message: `${head}: no answer from the server within 10 s (no UseDone, no message, no change).${stance || ' It may need you closer, or does nothing on that.'}` };
+    }
     const gaveUp = this.serverWalkGaveUpNote(out, weN, t, targetName);
     if (gaveUp) return { ok: false, message: [`${head}:`, ...out.map((l) => `  ${l}`), `  ${gaveUp.replace(/use it again/, `use ${itemName} on it again`)}`].join('\n') };
     const poured = await this.manaPouredLine(t, out);
@@ -7556,6 +8026,11 @@ export class AgentApi {
     if (typeof i !== 'number') return i;
     const t = this.need(target, 'any', 'target');
     if (typeof t !== 'number') return t;
+    // A kit on yourself from a stance with no bandaging motion (peaceForKit; this call can't wait for a stance change).
+    const me = this.host.self();
+    if (me && (t >>> 0) === (me.guid >>> 0) && me.combatMode !== 'peace' && this.isHealingKit(i) && this.host.stanceHasMotion?.(MOTION_SKILL_HEAL_SELF) === false) {
+      return { ok: false, message: `${this.nameOf(i)} not used: on this world a kit's bandaging can only be done out of a combat stance (your ${me.combatMode} stance has no such motion, and the server would end the use in silence after 15 s). Go to peace mode first` };
+    }
     return this.host.useWithTarget(i, t)
       ? { ok: true, message: `using ${this.nameOf(i)} on ${this.nameOf(t)}` }
       : { ok: false, message: 'use-with refused' };
@@ -7592,6 +8067,9 @@ export class AgentApi {
     // A use or cast still under way (yours by hand, or the last one's motion): the server would answer "You're too busy!".
     if (this.host.busy()) await this.waitNotBusy();
     if (this.host.bodyInAir?.()) await this.waitLanded();
+    // A kit on yourself in a stance with no bandaging motion (the AC1999 table): peace first (peaceForKit).
+    const peace = !plain && t !== null ? await this.peaceForKit(i, t, `${what} not used`) : null;
+    if (peace && 'ok' in peace) return peace;
     const sent = plain ? this.host.use(i) : this.host.useWithTarget(i, t!);
     if (!sent) return { ok: false, message: `${what} not used: your client refused to send it (another use or item move of yours is still waiting for the server)` };
     const end = this.host.now() + AgentApi.RESUME_ATTACK_WAIT_MS;
@@ -8825,7 +9303,7 @@ export class AgentApi {
    * a namesake fought in the same seconds is counted with it): your hits and their damage, its evades and resists,
    * missiles that hit the environment (those name no one: all since the order), the damage you took from anyone
    * (hitsOnYouText), your health and stamina now, and the ammunition still wielded. '' when no order of yours was on
-   * it, the order's tally was already said, or no attack of yours shows in the lines (a kill someone else made). It
+   * it, the order's tally was already said, or the lines show no attack of yours and no damage to you. It
    * holds no "; ": the event's later notes are parsed from "; <name> #id is on you" on.
    */
   private fightTallyText(guid: number, name: string): string {
@@ -8846,14 +9324,19 @@ export class AgentApi {
       else if (/\bresists? your spell\b/i.test(t)) resisted++;
     }
     const attacks = hits + evaded + resisted + env;
-    if (!attacks) return '';
     const onYou = this.hitsOnYouText(since);
+    // Nothing of yours in the lines and nothing landed on you: nothing to sum up (a kill someone else made, most often).
+    if (!attacks && !onYou) return '';
     this.fightTold.set(g, since);
     if (this.fightTold.size > 100) this.fightTold.delete(this.fightTold.keys().next().value!);
     const parts = [`${hits} hit${hits === 1 ? '' : 's'} for ${dealt}`, ...(evaded ? [`${evaded} evaded`] : []), ...(resisted ? [`${resisted} resisted`] : []), ...(env ? [`${env} hit the environment`] : [])];
     const me = this.host.self();
     const ammo = this.inventory().find((it) => it.where === 'equipped' && (((it.mask ?? 0) & 0x800000) !== 0 || /ammo/i.test(it.slot ?? '')));
-    return ` [fight: ${attacks} attack${attacks === 1 ? '' : 's'} (${parts.join(', ')}), ${onYou || 'no damage to you'}`
+    // No line of yours at it since the order: it died of a blow the server sent no hit line for (a kill in one blow
+    // sends its death line only), or of someone else's. Said as that, with the rest: a one-arrow kill's event carried no
+    // summary at all, and with it went the four hits another monster had landed meanwhile (AC1999, 2026-12-19).
+    const yours = attacks ? `${attacks} attack${attacks === 1 ? '' : 's'} (${parts.join(', ')})` : 'no hit line of yours before it died (a kill in one blow sends none)';
+    return ` [fight: ${yours}, ${onYou || 'no damage to you'}`
       + (me ? `, now HP ${me.health.current}/${me.health.max}, ST ${me.stamina.current}/${me.stamina.max}` : '')
       + (ammo ? `, ${ammo.stack ?? 1} ${ammo.name} left` : '') + ']';
   }
@@ -9527,6 +10010,8 @@ export class AgentApi {
     const blocked = it ? shieldRefusal(it, inv) : null;
     if (blocked) return { ok: false, message: `not equipped: ${name}: ${blocked}` };
     const before = new Set(inv.filter((i) => i.where === 'equipped').map((i) => i.guid));
+    // Where each was worn, as of now (a host may hand back the same objects, changed, later).
+    const wornAt = new Map(inv.filter((i) => i.where === 'equipped').map((i) => [i.guid, i.mask ?? 0]));
     // Armor or clothing worn on several body slots at once (ACE: its ValidLocations is where it is worn) over two or more
     // pieces: each comes off first, as a player drags each off the paperdoll. The double-click frees ONE blocker and sends
     // the wield (CPlayerSystem::AutoWield, AutoWield.ts), so the server refused the rest ("You must remove your Chainmail
@@ -9542,6 +10027,11 @@ export class AgentApi {
     const covering = byCoverage
       ? inv.filter((i) => i.where === 'equipped' && i.guid !== g && ((i.coverage ?? 0) & cov) !== 0)
       : vl & BODY_BITS ? inv.filter((i) => i.where === 'equipped' && i.guid !== g && ((i.mask ?? 0) & vl) !== 0) : [];
+    // The piece and what it takes off, appraised quietly first when no appraisal has described them: the answer then
+    // compares their armor levels itself instead of asking for two ac_appraise calls after the swap (AGENT.gear-compare).
+    // Only for the player's own equip: a routine's equip goes out at once, as before.
+    if (it && this.handCalls > 0 && isArmorPiece(it)) await this.gearAppraise([g]);
+    const rowsBefore = this.inventory().map((i) => ({ ...i }));
     const tookOff: string[] = [];
     if (covering.length >= (byCoverage ? 1 : 2)) {
       for (const h of covering) {
@@ -9564,6 +10054,16 @@ export class AgentApi {
       const notes = [...tookOff, ...gone.map((o) => `${o.name} #${o.guid.toString(16)} came off on the way (the double-click takes off what holds the first of its slots, then wields): it is in your pack`)];
       return notes.length ? { ...r, message: [r.message, ...notes.map((t) => `  ${t}`)].join('\n') } : r;
     }
+    // A worn piece on a slot the new one now holds: the server takes it off (a wear sends GetAndWieldItem alone, and
+    // takes nothing off itself), and its word of that can come after the wield's own answer. Read at once, the list of
+    // what came off was empty: Leather Greaves went on and the two-slot leggings over the same shins were in the pack
+    // unsaid (AC1999, 2026-12-19). So the wear state is given a moment to settle before it is read.
+    const clash = (): boolean => {
+      const worn = this.hostInventory().filter((i) => i.where === 'equipped');
+      const m = worn.find((i) => i.guid === g)?.mask ?? 0;
+      return !!m && worn.some((i) => i.guid !== g && before.has(i.guid) && ((i.mask ?? 0) & m) !== 0);
+    };
+    for (let w = 0; w < AgentApi.EQUIP_SETTLE_MS / 200 && clash(); w++) await sleep(200);
     // Name the place it went and anything it took off, so a swap that picked the wrong wrist reads as one.
     const now = this.hostInventory();
     const at = now.find((i) => i.guid === g);
@@ -9572,8 +10072,81 @@ export class AgentApi {
     // A wield is what turns an item's spells back on after its mana ran out (TryEquipObjectWithNetworking).
     this.manaOut.delete(g >>> 0);
     const spells = await this.itemSpellsLine(g, it);
-    const swap = equipSwapText(g, inv, now);
-    return { ok: true, message: r.message.replace(`equipped ${name}`, `equipped ${name}${where ? ` (${where})` : ''}${off.length ? `, taking off ${off.map((o) => `${o.name} #${o.guid.toString(16)}`).join(', ')} into your pack` : ''}`) + (swap ? `\n  ${swap}` : '') + this.pairSwapNote(at?.mask ?? 0, off, now) + spells };
+    const swap = equipSwapText(g, rowsBefore, this.inventory());
+    return { ok: true, message: r.message.replace(`equipped ${name}`, `equipped ${name}${where ? ` (${where})` : ''}${off.length ? `, taking off ${off.map((o) => `${o.name} #${o.guid.toString(16)}`).join(', ')} into your pack` : ''}`) + (swap ? `\n  ${swap}` : '') + this.pairSwapNote(at?.mask ?? 0, off, now) + this.bareAfterEquip(off, wornAt, now) + spells };
+  }
+
+  /** How many quiet appraisals one gear comparison asks for (the piece and the worn ones where it would go), and how long it waits for them. */
+  static readonly GEAR_COMPARE_APPRAISE_MAX = 6;
+  static GEAR_COMPARE_APPRAISE_MS = 1000;
+  /** How many pieces one answer compares (a corpse's whole wardrobe is named, the rest left to ac_gear). */
+  static readonly GEAR_COMPARE_PIECES_MAX = 3;
+  /** Pieces already asked about quietly for a comparison (each once a session: a server that never answers is not asked again). */
+  private gearAsked = new Set<number>();
+
+  /**
+   * Quiet appraisals for a gear comparison: `pieces` and every worn piece on the body parts each would change, those
+   * no appraisal has described yet, at most GEAR_COMPARE_APPRAISE_MAX a call and each once a session, then a wait of up
+   * to GEAR_COMPARE_APPRAISE_MS for the answers (as the food and restorative looks do). Nothing opens on screen.
+   */
+  private async gearAppraise(pieces: number[]): Promise<void> {
+    if (!this.host.appraisalData) return;
+    const rows = this.inventory();
+    const want: number[] = [];
+    for (const g of pieces) {
+      const it = rows.find((i) => i.guid === g);
+      if (!it || it.where === 'equipped' || !isArmorPiece(it)) continue;
+      for (const u of [it, ...(wearCompare(it, rows)?.unappraised ?? []), ...wearReplaces(it, rows)]) {
+        if (this.host.appraisalData(u.guid) || this.gearAsked.has(u.guid) || want.includes(u.guid)) continue;
+        if (want.length >= AgentApi.GEAR_COMPARE_APPRAISE_MAX) break;
+        want.push(u.guid);
+      }
+    }
+    if (!want.length) return;
+    for (const g of want) { this.gearAsked.add(g); this.host.appraise(g, true); }
+    for (let w = 0; w < AgentApi.GEAR_COMPARE_APPRAISE_MS / 100 && want.some((g) => !this.host.appraisalData!(g)); w++) await sleep(100);
+  }
+
+  /**
+   * AGENT.gear-compare (2026-12-19) — what came into your pack that could be worn as armor, against what you wear
+   * where it would go (gear.ts wearCompare), for a loot's or pick-up's answer. "" when nothing wearable came in.
+   * Information only: nothing is put on (ac_equip does that, and says what the swap did).
+   */
+  private async gearCompared<T extends AgentResult>(act: Promise<T> | T): Promise<T> {
+    const before = new Set(this.hostInventory().map((i) => i.guid));
+    const r = await act;
+    const fresh = this.hostInventory().filter((i) => !before.has(i.guid) && i.where !== 'equipped' && isArmorPiece(i));
+    if (!fresh.length) return r;
+    const some = fresh.slice(0, AgentApi.GEAR_COMPARE_PIECES_MAX);
+    await this.gearAppraise(some.map((i) => i.guid));
+    const rows = this.inventory();
+    const lines = some.map((i) => wearCompare(rows.find((x) => x.guid === i.guid) ?? i, rows)?.text).filter((x): x is string => !!x);
+    if (!lines.length) return r;
+    const more = fresh.length > some.length ? `\n    (+${fresh.length - some.length} more wearable piece${fresh.length - some.length === 1 ? '' : 's'}: ac_gear lists each against what you wear)` : '';
+    return { ...r, message: `${r.message}\n  gear check (nothing was put on; ac_equip wears a piece):\n${lines.map((l) => `    ${l}`).join('\n')}${more}` };
+  }
+
+  /** How long a wear's answer waits for the piece it displaced to leave the worn list (the server's own take-off). */
+  static readonly EQUIP_SETTLE_MS = 1600;
+
+  /**
+   * After an equip that took pieces off: each piece that left a body slot with nothing on it now, with all it covered,
+   * where it is, and the slots left bare. "equipped Leather Greaves, taking off Leather Leggings" did not say the
+   * leggings had covered the thighs too (AC1999, 2026-12-19). Read from the wear state after the server's answers; ''
+   * when every slot that lost a piece has another on it.
+   */
+  private bareAfterEquip(off: AgentItem[], wornAt: Map<number, number>, now: AgentItem[]): string {
+    const worn = now.filter((i) => i.where === 'equipped').reduce((m, i) => m | (i.mask ?? 0), 0);
+    const lines: string[] = [];
+    for (const o of off) {
+      const was = (wornAt.get(o.guid) ?? 0) & BODY_BITS;
+      const bare = was & ~worn;
+      if (!bare) continue;
+      const cur = now.find((i) => i.guid === o.guid);
+      const where = !cur ? 'no longer among what you carry' : cur.where === 'pack' || cur.where === 'main pack' ? 'in your main pack' : `in your ${cur.where}`;
+      lines.push(`\n  (${o.name} #${o.guid.toString(16)} covered ${slotText(was)} and is ${where}: ${slotText(bare)} ${bare & (bare - 1) ? 'are' : 'is'} bare now)`);
+    }
+    return lines.join('');
   }
 
   /** A wrist or ring pair: [right, left] EquipMask bits, and the slot= words for each. */
@@ -10003,7 +10576,12 @@ export class AgentApi {
     this.host.appraise(g, opts.quiet);
     for (let i = 0; i < 40; i++) {
       const text = this.host.appraisal(g);
-      if (text) return { ok: true, message: text, ...(this.host.appraisalData?.(g) ? { data: this.host.appraisalData(g) } : {}) };
+      if (text) {
+        // A creature's assessment: its kind's maximum health is known from here on (kindHealthText), seen again or not.
+        const c = this.host.appraisalData?.(g)?.creature, o = this.host.object(g);
+        if (c && o) this.noteKindHealth(o.name, o.level, c.healthMax);
+        return { ok: true, message: text, ...(this.host.appraisalData?.(g) ? { data: this.host.appraisalData(g) } : {}) };
+      }
       await new Promise((r) => setTimeout(r, 250));
     }
     return { ok: false, message: `no appraisal reply for ${this.nameOf(g)}` };
@@ -10288,20 +10866,248 @@ export class AgentApi {
     return { opened: `(used ${this.nameOf(g)} to open its window${open ? `; ${open.name}'s was the one open` : ''})` };
   }
 
-  /** {@link vendorReady} then `act`, the window's opening said first. */
-  private async atVendor(vendor: TargetArg | null | undefined, act: () => Promise<AgentResult>): Promise<AgentResult> {
-    const ready = await this.vendorReady(vendor);
-    if (ready && 'ok' in ready) return ready;
-    const r = await act();
-    return ready ? { ...r, message: `${ready.opened}\n${r.message}` } : r;
+  /**
+   * {@link vendorReady} as one step of a buy or sale: the use that walks there and opens the window says no end of its
+   * own (use's late "use: …" task-done). The trade is the task, and its one task-done says how the trade ended.
+   */
+  private async vendorReadyForTrade(vendor?: TargetArg | null): Promise<{ opened: string } | AgentResult | null> {
+    this.useDepth++;
+    try { return await this.vendorReady(vendor); } finally { this.useDepth--; if (this.useDepth === 0) this.portalUsing = null; }
+  }
+
+  /**
+   * The walk to the vendor, its window and the buy or sale as ONE task with one answer (BUG.agent-vendor-trade-one-task,
+   * 2026-12-19). A sell or buy with the vendor far off answered "still in progress" at the caller's deadline, and the
+   * only task-done that followed was the use's ("use: … window opened"): whether anything was sold or bought was told
+   * to no one, and it sometimes had not been (the walk cut off by the player's next call). Past the deadline the trade's
+   * own answer is the task-done now: what was sold or bought, read from the pack and the purse (sell, buyOnce), or that
+   * nothing was and why.
+   */
+  private async atVendor(what: 'buy' | 'sell', vendor: TargetArg | null | undefined, act: () => Promise<AgentResult>): Promise<AgentResult> {
+    const began = this.host.now();
+    const ready = await this.vendorReadyForTrade(vendor);
+    let r: AgentResult;
+    if (ready && 'ok' in ready) r = { ok: false, message: `nothing ${what === 'buy' ? 'bought' : 'sold'}: ${ready.message}` };
+    else {
+      const done = await act();
+      r = ready ? { ...done, message: `${ready.opened}\n${done.message}` } : done;
+    }
+    if (this.host.now() - began > AgentApi.VENDOR_LIST_LATE_MS) this.push('task-done', `${what}: ${r.message}`);
+    return r;
   }
 
   /** ac_buy / ac_sell with a vendor: its window first (vendorReady), then the buy or sale. */
   buyAt(item: TargetArg, amount: number | null, vendor?: TargetArg | null): Promise<AgentResult> {
-    return this.atVendor(vendor, () => this.buyReported(item, amount ?? 1));
+    return this.atVendor('buy', vendor, () => this.buyReported(item, amount ?? 1));
   }
   sellAt(item: TargetArg, amount: number | null, vendor?: TargetArg | null): Promise<AgentResult> {
-    return this.atVendor(vendor, () => this.sell(item, amount));
+    return this.atVendor('sell', vendor, () => this.sell(item, amount));
+  }
+
+  /**
+   * What each vendor whose window this session has seen buys (its VendorProfile, AgentVendor.buys) and whether it
+   * sells trade notes, by vendor id. Nothing is kept of a vendor never opened: what it buys is not known, and is said so.
+   */
+  private vendorsSeen = new Map<number, { name: string; itemTypes: number | null; notes: boolean }>();
+  /** Note the open vendor window's profile (vendorsSeen). */
+  private noteVendorOpen(): void {
+    const v = this.host.vendor();
+    if (!v) return;
+    this.vendorsSeen.set(v.guid >>> 0, { name: v.name, itemTypes: v.buys ? v.buys.itemTypes : this.vendorsSeen.get(v.guid >>> 0)?.itemTypes ?? null, notes: v.items.some((i) => VENDOR_KINDS.note(i)) });
+  }
+
+  /** ac_sell all=true: vendors visited at most by default and at the outside, how far off one may stand (m), and note buys at most. */
+  static readonly SELL_ALL_VENDORS = 4;
+  static readonly SELL_ALL_VENDORS_MAX = 8;
+  static readonly SELL_ALL_RADIUS_M = 80;
+  static readonly SELL_ALL_NOTE_BUYS = 5;
+
+  /**
+   * Why a sell-all keeps a pack item, or null when it is offered for sale. The base is ac_inventory filter=sell's own
+   * rule (format.ts isSellable: never anything equipped, never money, trade notes or packs, nothing of no value, nothing
+   * the server marks unsellable or Retained). A sell-all sells unattended, so it also keeps what a player keeps whatever
+   * a vendor pays: the junk rule's kept kinds (KEEP_TYPES: keys, gems, scrolls and books, spell components, mana
+   * stones, salvage), attuned or bonded items, food, potions and healing kits, and ammunition for the launcher you hold.
+   */
+  private sellAllKeeps(it: AgentItem, launcherAmmo: Set<number>, keep: RegExp | null): string | null {
+    if (it.where === 'equipped') return 'worn or wielded';
+    if (!isSellable(it)) return it.unsellable ? 'the server says it is unsellable' : !(it.value && it.value > 0) ? 'no value' : 'money, a trade note, a pack or a retained item';
+    if (it.attuned || it.bonded) return it.attuned ? 'attuned' : 'bonded';
+    const t = it.itemType ?? 0;
+    if (t & KEEP_TYPES) return 'a kind kept (key, gem, scroll or book, spell component, mana stone, salvage)';
+    if ((t & AgentApi.ITEM_TYPE_FOOD) || this.restorativeOf(it) || this.isHealingKit(it.guid)) return 'food, a potion or a healing kit';
+    // Ammunition, not a second launcher: it goes in the ammunition slot (EquipMask MissileAmmo 0x800000), or, where the
+    // row carries no slots, it is a stack.
+    const ammo = it.validLocations !== undefined ? (it.validLocations & 0x800000) !== 0 : (it.stack ?? 0) > 0;
+    if (ammo && it.ammoType !== undefined && launcherAmmo.has(it.ammoType)) return 'ammunition for the weapon you hold';
+    if (keep?.test(it.name)) return 'keep=';
+    return null;
+  }
+
+  /**
+   * AGENT.sell-all (2026-12-19) — ac_sell all=true: sell the loot in your packs across the vendors in view, one answer.
+   * An AC1999 archer sold a hunt's loot as an ac_inventory filter=sell, an ac_vendor per shopkeeper to learn what it
+   * buys, and an ac_sell items= each. The parts are the existing ones: the candidates are filter=sell's rule plus the
+   * kept kinds ({@link sellAllKeeps}); each vendor's window is opened as any sale opens it ({@link vendorReadyForTrade}:
+   * the walk, the use); what a vendor takes is the client's own sell-list rule on the profile the server sent
+   * (vendorSellRejectionReason on AgentVendor.buys); each vendor gets ONE sale ({@link sellListBody}).
+   *
+   * The route: the window open now, then vendors whose profile this session has seen and that take something left,
+   * nearest first, then vendors never opened (what they buy is unknown until their window opens: they are visited
+   * nearest first to find out, never guessed), `maxVendors` at most. It stops when nothing is left, when a walk is
+   * interrupted, or when a monster attacks you.
+   *
+   * `notes`: afterwards, at a vendor visited that sells them, the largest trade note the purse affords is bought,
+   * again while one is affordable (SELL_ALL_NOTE_BUYS at most), by {@link buyReported}; the answer says each note's
+   * price over its face (the face is the amount the note's own name carries; the price the vendor's row).
+   * `dryRun`: the plan only (what would be offered, what is kept and why, the vendors and what is known of them).
+   */
+  async sellAll(opts: { match?: string | null; keep?: string | null; notes?: boolean; maxVendors?: number | null; dryRun?: boolean } = {}): Promise<AgentResult> {
+    const me0 = this.host.self();
+    if (!me0) return { ok: false, message: 'not in the world' };
+    let match: RegExp | null = null, keep: RegExp | null = null;
+    try { match = opts.match ? new RegExp(opts.match, 'i') : null; keep = opts.keep ? new RegExp(opts.keep, 'i') : null; } catch (e) { return { ok: false, message: `nothing sold: match= / keep= is not a regular expression (${(e as Error).message})` }; }
+    const maxVendors = Math.min(Math.max(Math.floor(opts.maxVendors ?? AgentApi.SELL_ALL_VENDORS), 1), AgentApi.SELL_ALL_VENDORS_MAX);
+    const tag = (i: { name: string; guid: number; stack?: number }): string => `${i.name}${(i.stack ?? 1) > 1 ? ` ×${i.stack}` : ''} #${i.guid.toString(16)}`;
+    const rows = this.inventory();
+    const launcherAmmo = new Set(rows.filter((i) => i.where === 'equipped' && i.ammoType !== undefined).map((i) => i.ammoType!));
+    const kept = new Map<string, string[]>();
+    let left: AgentItem[] = [];
+    for (const it of rows) {
+      if (it.where === 'equipped') continue;
+      const why = this.sellAllKeeps(it, launcherAmmo, keep);
+      if (why === null && match && !match.test(it.name)) continue;
+      if (why === null) { left.push(it); continue; }
+      // Said: what a vendor would have paid for and was kept. Valueless and unsellable things are not a sale's business.
+      if (isSellable(it)) kept.set(why, [...(kept.get(why) ?? []), tag(it)]);
+    }
+    const keptLines = [...kept].map(([why, list]) => `kept (${why}): ${list.slice(0, 8).join(', ')}${list.length > 8 ? `, and ${list.length - 8} more` : ''}`);
+    this.noteVendorOpen();
+    const takes = (g: number, it: AgentItem): boolean | null => {
+      const types = this.vendorsSeen.get(g >>> 0)?.itemTypes;
+      return types === null || types === undefined ? null : vendorSellRejectionReason({ value: it.value ?? 0, itemType: it.itemType ?? 0 }, { merchandiseItemTypes: types }) === null;
+    };
+    const inView = (): Array<{ guid: number; name: string; dist: number; bearing: number }> => this.nearby(AgentApi.SELL_ALL_RADIUS_M).filter((o) => o.kind === 'vendor').map((o) => ({ guid: o.guid >>> 0, name: o.name, dist: o.dist, bearing: o.bearing }));
+    const where = (v: { name: string; guid: number; dist: number; bearing: number }): string => `${v.name} #${v.guid.toString(16)} (${v.dist.toFixed(0)} m ${compassPoint(v.bearing)})`;
+    const visited = new Set<number>();
+    /** The next vendor to go to: the open one, then a known one that takes something left (nearest), then one never opened (nearest). */
+    const next = (): { guid: number; name: string; known: boolean } | null => {
+      const open = this.host.vendor();
+      if (open && !visited.has(open.guid >>> 0)) return { guid: open.guid >>> 0, name: open.name, known: true };
+      const around = inView().filter((v) => !visited.has(v.guid)).sort((a, b) => a.dist - b.dist);
+      const known = around.find((v) => left.some((it) => takes(v.guid, it) === true));
+      if (known) return { ...known, known: true };
+      const unknown = around.find((v) => !this.vendorsSeen.has(v.guid) || this.vendorsSeen.get(v.guid)!.itemTypes === null);
+      return unknown ? { ...unknown, known: false } : null;
+    };
+    if (!left.length) return { ok: false, message: [`nothing to sell: no pack item is one a sell-all offers${match ? ` and matches match=` : ''}`, ...keptLines.map((l) => `  ${l}`)].join('\n') };
+    if (opts.dryRun) {
+      const vs = inView().sort((a, b) => a.dist - b.dist);
+      return {
+        ok: true,
+        message: [`sell-all plan (nothing sold: dry_run): ${left.length} item${left.length === 1 ? '' : 's'} to offer: ${left.map(tag).join(', ')}`,
+          ...keptLines.map((l) => `  ${l}`),
+          ...(vs.length ? vs.map((v) => { const n = left.filter((it) => takes(v.guid, it) === true); return `  ${where(v)}: ${!this.vendorsSeen.has(v.guid) || this.vendorsSeen.get(v.guid)!.itemTypes === null ? 'what it buys is unknown (its window has not been opened this session)' : n.length ? `takes ${n.length}: ${n.map((i) => i.name).join(', ')}` : 'takes none of them'}`; })
+            : [`  no vendor within ${AgentApi.SELL_ALL_RADIUS_M} m`])].join('\n'),
+      };
+    }
+    const began = this.host.now();
+    const purse0 = this.host.self()?.pyreals ?? 0;
+    const lines: string[] = [];
+    let soldN = 0, stopped = '';
+    const has = (g: number): boolean => this.hostInventory().some((i) => i.guid === g);
+    /** Per item left: the vendors it was offered to that did not take it, with the server's words when it said any. */
+    const offeredTo = new Map<number, string[]>();
+    while (left.length && visited.size < maxVendors) {
+      if (this.attackersOfMe().size) { stopped = `stopped: ${this.attackingYouText()} (a sell-all does not trade through a fight)`; break; }
+      const v = next();
+      if (!v) break;
+      visited.add(v.guid);
+      const ready = await this.vendorReadyForTrade(v.guid);
+      if (ready && 'ok' in ready) {
+        lines.push(`${v.name} #${v.guid.toString(16)}: window not opened: ${ready.message.split('\n').map((l) => l.trim()).filter(Boolean).slice(-1)[0]}`);
+        if (/interrupted/.test(ready.message)) { stopped = 'stopped: the walk to a vendor was interrupted (another order took its place)'; break; }
+        continue;
+      }
+      this.noteVendorOpen();
+      const offer = left.filter((it) => takes(v.guid, it) !== false);
+      if (!offer.length) { lines.push(`${v.name} #${v.guid.toString(16)}: ${v.known ? 'takes' : 'its window opened: it takes'} none of what is left`); continue; }
+      const before = this.host.self()?.pyreals ?? 0;
+      const r = await this.sellListBody(offer.map((i) => i.guid), null, v.guid);
+      const gone = offer.filter((i) => !has(i.guid));
+      const paid = (this.host.self()?.pyreals ?? 0) - before;
+      soldN += gone.length;
+      left = left.filter((i) => has(i.guid));
+      const refused = r.message.split('\n').map((l) => l.trim()).filter((l) => AgentApi.SELL_REFUSAL.test(l) && !/^sold \d+ of /.test(l)).slice(0, 3);
+      for (const i of offer) {
+        if (!has(i.guid)) continue;
+        const words = refused.filter((l) => l.includes(i.name));
+        const magic = this.host.vendor()?.buys?.magic === false && this.serverFamily() === 'gdle';
+        offeredTo.set(i.guid, [...(offeredTo.get(i.guid) ?? []), `${v.name} was offered it and did not take it (${words.length ? `the server: ${words.join(' / ')}` : refused.length ? `the server on that sale: ${refused.join(' / ')}` : `the server said nothing of it${magic ? '; this vendor does not deal in magical items, and on this server such a vendor refuses anything with mana' : ''}`})`]);
+      }
+      lines.push(`${v.name} #${v.guid.toString(16)}: ${gone.length ? `sold ${gone.length} for ${paid.toLocaleString('en-US')} pyreals: ${gone.map(tag).join(', ')}` : 'sold nothing'}${offer.length > gone.length ? `; would not take ${offer.filter((i) => has(i.guid)).map((i) => i.name).join(', ')}${refused.length ? ` (${refused.join(' / ')})` : ''}${this.host.vendor()?.buys?.magic === false && this.serverFamily() === 'gdle' ? ' (this vendor does not deal in magical items, and on this server such a vendor refuses anything with mana)' : ''}` : ''}`);
+    }
+    // What is left, and whether anyone in view might still take it.
+    const unvisited = inView().filter((v) => !visited.has(v.guid)).sort((a, b) => a.dist - b.dist);
+    const unknown = unvisited.filter((v) => !this.vendorsSeen.has(v.guid) || this.vendorsSeen.get(v.guid)!.itemTypes === null);
+    const tail: string[] = [];
+    if (left.length) {
+      // Each with its reason: who was offered it, who does not buy its kind, who might and was not reached.
+      const kindOf = (it: AgentItem): string => it.type ?? `item type 0x${(it.itemType ?? 0).toString(16)}`;
+      const names = (gs: number[]): string => gs.map((g) => this.vendorsSeen.get(g)?.name ?? this.nameOf(g)).join(', ');
+      const around = inView().length;
+      tail.push(`NOT sold (${left.length}):`);
+      for (const it of left) {
+        const why: string[] = [...(offeredTo.get(it.guid) ?? [])];
+        const wont = [...visited].filter((g) => takes(g, it) === false);
+        if (wont.length) why.push(`${names(wont)} ${wont.length === 1 ? 'does' : 'do'} not buy its kind (${kindOf(it)})`);
+        const takers = unvisited.filter((v) => takes(v.guid, it) === true);
+        if (takers.length) why.push(`${takers.map(where).join(', ')} ${takers.length === 1 ? 'buys' : 'buy'} its kind but ${takers.length === 1 ? 'was' : 'were'} not reached (${stopped ? stopped.replace(/^stopped: /, '') : `max_vendors=${maxVendors}`})`);
+        else if (unknown.length) why.push(`${unknown.length} vendor${unknown.length === 1 ? '' : 's'} in range not opened yet (${stopped ? stopped.replace(/^stopped: /, '') : `max_vendors=${maxVendors}`}): what ${unknown.length === 1 ? 'it buys' : 'they buy'} is unknown`);
+        else if (!around) why.push(`no vendor within ${AgentApi.SELL_ALL_RADIUS_M} m (walk to a town, or name one: ac_sell items=… vendor=…)`);
+        else why.push(`no known vendor within ${AgentApi.SELL_ALL_RADIUS_M} m takes it`);
+        tail.push(`  ${tag(it)}: ${why.join('; ')}`);
+      }
+      const could = unvisited.filter((v) => left.some((it) => takes(v.guid, it) === true));
+      if (could.length) tail.push(`not visited (max_vendors=${maxVendors}${stopped ? ', or the stop' : ''}), and known to take some of it: ${could.map(where).join(', ')}`);
+      if (unknown.length) tail.push(`not visited, what they buy is unknown (never opened this session): ${unknown.map(where).join(', ')}`);
+    }
+    const gained = (this.host.self()?.pyreals ?? 0) - purse0;
+    // The notes: at a visited vendor that sells them, the largest the purse affords, while one is affordable.
+    const noteLines: string[] = [];
+    if (opts.notes && !stopped) {
+      const open = this.host.vendor();
+      const shop = open && this.vendorsSeen.get(open.guid >>> 0)?.notes ? open.guid >>> 0 : [...visited].find((g) => this.vendorsSeen.get(g)?.notes) ?? null;
+      if (shop === null) noteLines.push(`notes: no vendor visited sells trade notes (ac_observe filter=vendor; most shopkeepers do): none bought`);
+      else {
+        const ready = this.host.vendor()?.guid === shop ? null : await this.vendorReadyForTrade(shop);
+        if (ready && 'ok' in ready) noteLines.push(`notes: ${this.nameOf(shop)}'s window did not open again: none bought`);
+        else {
+          let bought = 0;
+          for (; bought < AgentApi.SELL_ALL_NOTE_BUYS; bought++) {
+            const v = this.host.vendor();
+            const purse = this.host.self()?.pyreals ?? 0;
+            if (!v || (v.currency && !/^pyreals?$/i.test(v.currency))) { if (!bought) noteLines.push(`notes: ${v ? `${v.name} trades in ${v.currency}, not pyreals` : 'the window closed'}: none bought`); break; }
+            const face = (name: string): number | null => { const m = /\(([\d,]+)\)/.exec(name); return m ? Number(m[1].replace(/,/g, '')) : null; };
+            const notes = v.items.filter((i) => VENDOR_KINDS.note(i) && i.price <= purse).sort((a, b) => (face(b.name) ?? b.price) - (face(a.name) ?? a.price));
+            if (!notes.length) { if (!bought) noteLines.push(`notes: none bought: your ${purse.toLocaleString('en-US')} pyreals afford no trade note ${v.name} sells (the cheapest: ${v.items.filter((i) => VENDOR_KINDS.note(i)).sort((a, b) => a.price - b.price).map((i) => `${i.name} at ${i.price.toLocaleString('en-US')}`)[0] ?? 'none listed'})`); break; }
+            const n = notes[0], f = face(n.name);
+            const r = await this.buyReported(n.guid, 1);
+            const spent = purse - (this.host.self()?.pyreals ?? purse);
+            if (!r.ok || spent <= 0) { noteLines.push(`notes: ${n.name} not bought: ${r.message.split('\n')[0]}`); break; }
+            noteLines.push(`notes: bought ${n.name} from ${v.name} for ${spent.toLocaleString('en-US')} pyreals${f !== null ? `: ${(spent - f).toLocaleString('en-US')} over its face of ${f.toLocaleString('en-US')} (${((spent / f - 1) * 100).toFixed(1)}%)` : ' (its name carries no face amount to compare)'}`);
+          }
+        }
+      }
+    } else if (opts.notes) noteLines.push('notes: none bought (the sell-all stopped first)');
+    const purse = this.host.self()?.pyreals;
+    const r: AgentResult = {
+      ok: soldN > 0,
+      message: [`sell-all: sold ${soldN} item${soldN === 1 ? '' : 's'} at ${lines.filter((l) => /: sold \d/.test(l)).length} vendor${lines.filter((l) => /: sold \d/.test(l)).length === 1 ? '' : 's'} for ${gained.toLocaleString('en-US')} pyreals${purse !== undefined ? ` (purse now ${purse.toLocaleString('en-US')})` : ''}${stopped ? `; ${stopped}` : ''}`,
+        ...lines.map((l) => `  ${l}`), ...tail.map((l) => `  ${l}`), ...keptLines.map((l) => `  ${l}`), ...noteLines.map((l) => `  ${l}`)].join('\n'),
+    };
+    if (this.host.now() - began > AgentApi.VENDOR_LIST_LATE_MS) this.push('task-done', `sell: ${r.message}`);
+    return r;
   }
 
   /** A list sold or bought one by one longer than this ends with a task-done event (a stream player's call answers at 30 s). */
@@ -10325,7 +11131,7 @@ export class AgentApi {
   private async sellListBody(items: TargetArg[], amount: number | null, vendor?: TargetArg | null): Promise<AgentResult> {
     // As the call named it: an id as #hex (the tool hands ids over as numbers).
     const label = (t: TargetArg): string => (typeof t === 'number' ? `#${(t >>> 0).toString(16)}` : String(t));
-    const ready = await this.vendorReady(vendor);
+    const ready = await this.vendorReadyForTrade(vendor);
     if (ready && 'ok' in ready) return { ok: false, message: `sold 0 of ${items.length}: ${ready.message}` };
     const head = ready ? `${ready.opened}\n` : '';
     const lines = new Map<number, string>();
@@ -10401,6 +11207,7 @@ export class AgentApi {
     const f = (filter ?? '').trim();
     const v = f ? { ...v0, items: v0.items.filter((i) => vendorItemMatches(i, f)) } : v0;
     for (const i of v0.items) this.vendorSeen.set(i.guid >>> 0, i.name);
+    this.noteVendorOpen();
     if (f && !v.items.length) return { ok: true, message: `${v0.name} sells nothing matching "${f}" (${v0.items.length} item${v0.items.length === 1 ? '' : 's'} in all: ac_vendor with no filter lists them; kinds: ${Object.keys(VENDOR_KINDS).join(', ')})` };
     // A service (ItemType TYPE_SERVICE) is a spell the vendor casts on you as you pay (ACE Vendor.ApplyService), not a
     // scroll: Arcanist and Bulwark both took the Healer's "Coordination Other IV" for scrolls (2026-10-12).
@@ -10414,23 +11221,36 @@ export class AgentApi {
   private vendorSeen = new Map<number, string>();
 
   /**
-   * The vendor's item a buy names: by name, or by id. An id from an earlier listing (ACE gives a vendor's stock new
-   * ids every time the window opens: "doesn't sell '2147494839'", Arcanist, 2026-10-12) is found again by its name.
+   * The vendor's item a buy names: by its id in the listing now open, or by a name that picks out one item.
+   *
+   * An id is only ever the item it names in the open window's stock. A vendor's stock gets new ids every time the
+   * window opens (ACE and the 1999 server alike), and an id from an earlier listing used to be "found again by its
+   * name": with several items of one name (trade notes of different denominations) that bought the first of the
+   * name, the 110-pyreal note for an id that had been the 550 one (AC1999, 2026-12-19). Now it refuses, listing what
+   * is on sale under that name with today's ids and prices. A name that fits several items which differ (in name or
+   * price) refuses the same way; several identical ones (same name, same price) are one choice.
    */
   private vendorItem(v: NonNullable<ReturnType<AgentHost['vendor']>>, item: TargetArg): { item: NonNullable<ReturnType<AgentHost['vendor']>>['items'][number]; note: string } | AgentResult {
-    for (const i of v.items) this.vendorSeen.set(i.guid >>> 0, i.name);
-    const want = typeof item === 'string' ? item.replace(/^#/, '').toLowerCase() : null;
+    type Stock = NonNullable<ReturnType<AgentHost['vendor']>>['items'][number];
+    const want = typeof item === 'string' ? item.replace(/^#/, '').trim().toLowerCase() : null;
     const id = typeof item === 'number' ? item >>> 0 : want && /^(0x)?[0-9a-f]{6,8}$/.test(want) && /[0-9]/.test(want) ? parseInt(want.replace(/^0x/, ''), 16) >>> 0 : null;
+    const was = id !== null ? this.vendorSeen.get(id) : undefined;
+    for (const i of v.items) this.vendorSeen.set(i.guid >>> 0, i.name);
+    const list = (items: Stock[]): string => items.slice(0, 12).map((i) => `#${i.guid.toString(16)} ${i.name} ${i.price}${i.stack && i.stack > 1 ? ` (stack ${i.stack})` : ''}`).join(', ') + (items.length > 12 ? `, +${items.length - 12} more` : '');
     if (id !== null) {
       const byId = v.items.find((i) => (i.guid >>> 0) === id);
       if (byId) return { item: byId, note: '' };
-      const was = this.vendorSeen.get(id);
-      const again = was ? v.items.find((i) => i.name === was) : undefined;
-      if (again) return { item: again, note: `(#${id.toString(16)} was ${was}'s id in an earlier listing: the vendor's stock gets new ids each time it opens; it is #${again.guid.toString(16)} now)` };
-      return { ok: false, message: `${v.name} doesn't sell #${id.toString(16)}${was ? ` (it was ${was} in an earlier listing, and isn't for sale now)` : ': the id may be from an earlier listing (a vendor\'s stock gets new ids each time it opens); ac_vendor lists the current ones'}` };
+      const now = was ? v.items.filter((i) => i.name === was) : [];
+      const head = `${v.name} has no #${id.toString(16)} in the stock now open: a vendor's stock gets new ids each time its window opens, so an id from an earlier listing names nothing now (nothing was bought)`;
+      if (now.length) return { ok: false, message: `${head}. It was ${was} then; on sale now under that name: ${list(now)}. Buy by one of these ids` };
+      return { ok: false, message: `${head}${was ? `. It was ${was} then, and none of that name is on sale now` : ''}; ac_vendor lists the current ids` };
     }
-    const it = v.items.find((i) => i.name.toLowerCase() === want) ?? (want ? v.items.find((i) => i.name.toLowerCase().includes(want)) : undefined);
-    return it ? { item: it, note: '' } : { ok: false, message: `${v.name} doesn't sell "${item}"` };
+    if (!want) return { ok: false, message: `${v.name} doesn't sell "${item}"` };
+    const exact = v.items.filter((i) => i.name.toLowerCase() === want);
+    const fits = exact.length ? exact : v.items.filter((i) => i.name.toLowerCase().includes(want));
+    if (!fits.length) return { ok: false, message: `${v.name} doesn't sell "${item}"` };
+    if (fits.every((i) => i.name === fits[0].name && i.price === fits[0].price)) return { item: fits[0], note: '' };
+    return { ok: false, message: `"${String(item).trim()}" fits ${fits.length} things ${v.name} sells, which differ (nothing was bought): ${list(fits)}. Buy by one of these ids` };
   }
 
   /**
@@ -11880,11 +12700,14 @@ export class AgentApi {
       if (monsterCache && now - monsterCache.at < 500) return monsterCache.disks;
       const me = this.me(), gl = goal();
       const disks: Array<AvoidDisk & { guid: number; label: string }> = [];
+      // One already attacking you is no sleeper to keep 10 m clear of: it comes with you. A walk "went round Brown
+      // Armoredillo, keeping 10+ m clear" while that armoredillo was hitting the walker (AC1999, 2026-12-19).
+      const onMe = this.attackersOfMe();
       // Outdoors only: in a dungeon's or building's corridors no way keeps 10 m clear, and every search for one would be
       // seconds standing still among the monsters.
       if (me && (me.s.cell & 0xffff) < 0x100) {
         for (const o of this.host.objects()) {
-          if (!(o.itemType & IT.Creature) || !o.cell || (o.cell & 0xffff) >= 0x100 || o.lost || o.wielderId || o.containerId || o.guid === targetGuid) continue;
+          if (!(o.itemType & IT.Creature) || !o.cell || (o.cell & 0xffff) >= 0x100 || o.lost || o.wielderId || o.containerId || o.guid === targetGuid || onMe.has(o.guid)) continue;
           if (classify(o, this.host.isAttackable(o.guid)) !== 'monster' || this.host.isDying(o.guid) || this.dyingSeen.has(o.guid)) continue;
           // One seen only buffing you (harmlessKind) is not kept clear of, nor one under half your level (trivialFoe).
           if (this.harmlessKind(o.name) || this.trivialFoe(o)) continue;
@@ -12582,7 +13405,7 @@ export class AgentApi {
           const followApart = follow && Math.abs(gl.z === undefined ? 0 : me.s.z - gl.z) >= AgentApi.FLOOR_APART_M && this.floorsApply(me.s.cell, goalLocal()?.cell ?? undefined);
           if (follow && !followApart && (standing || d <= within + AgentApi.FOLLOW_SLACK_M)) {
             release();
-            const why = hit ? `you're under attack (${hit.text})` : `you're losing health (${hp.current}/${hp.max})`;
+            const why = hit ? `you're under attack (${hit.text}; health ${hp.current}/${hp.max})` : `you're losing health (${hp.current}/${hp.max})`;
             const on = [...this.attackersOfMe().keys()].map((g) => this.nameOf(g));
             return { ok: false, attacked: true, message: `stopped following ${this.nameOf(targetGuid)}: you're beside them (${d.toFixed(1)} m) and ${why}${on.length ? `; on you: ${on.slice(0, 4).join(', ')}${on.length > 4 ? `, +${on.length - 4} more` : ''}` : ''}${featText()}. Fight back (ac_cast / ac_attack), heal, or get away (ac_walk_to flee=true); ac_follow again when it's over.` };
           }
@@ -12595,7 +13418,7 @@ export class AgentApi {
             if (!underAttack) { underAttack = hit ? hit.text : `health ${hp.current}/${hp.max}`; underAttackFrom = { ...me.g }; underAttackAt = now; searchingAtHit = !!search && travelled < AgentApi.FLED_MIN_M; this.trace(`walk: under attack, keeping on (${away})`); }
           } else {
             release();
-            const why = hit ? `you're under attack (${hit.text})` : `you're losing health (${hp.current}/${hp.max})`;
+            const why = hit ? `you're under attack (${hit.text}; health ${hp.current}/${hp.max})` : `you're losing health (${hp.current}/${hp.max})`;
             return { ok: false, message: `stopped ${d.toFixed(1)} m short: ${why}${featText()}. Fight back (ac_attack / ac_cast), heal, or get away (ac_walk_to with flee=true keeps going while hit), then walk again.`, attacked: true };
           }
         }
@@ -15287,8 +16110,31 @@ export class AgentApi {
     if (!this.host.missileLineOfFire) return null;
     const l = this.missileLauncher();
     const v = l ? this.host.appraisalData?.(l.guid)?.maxVelocity : undefined;
-    const speed = getProjectileSpeed(v ?? DEFAULT_MAX_VELOCITY, this.host.playerOption?.(0x2b) === true);
-    return this.host.missileLineOfFire(guid, { speed, aim });
+    return this.host.missileLineOfFire(guid, { speed: this.missileSpeed(), aim });
+  }
+
+  /** The speed the server launches your launcher's missile at (host.missileLaunchSpeed: the server family's own factor; ACE's without it). */
+  private missileSpeed(): number {
+    const l = this.missileLauncher();
+    const v = (l ? this.host.appraisalData?.(l.guid)?.maxVelocity : undefined) ?? DEFAULT_MAX_VELOCITY;
+    const fast = this.host.playerOption?.(0x2b) === true; // PlayerOption UseFastMissiles
+    return this.host.missileLaunchSpeed?.(v, fast) ?? getProjectileSpeed(v, fast);
+  }
+
+  /** An arrow within missileFlatRange of this rise (m) over the straight line counts as flying straight. */
+  static readonly MISSILE_FLAT_RISE_M = 0.5;
+  /** A target that moved this far (m) while a streak of arrows hit the environment was missed because it moved. */
+  static readonly MISSILE_MOVED_M = 2;
+  /** How long fire is held for a moving target to come within the flat range or stand still (ms), and how often an attack holds. */
+  static readonly MISSILE_HOLD_MS = 12_000;
+  static readonly MISSILE_HOLDS = 2;
+  /** Held fire resumes when the target moved less than this (m) over the last MISSILE_STILL_MS. */
+  static readonly MISSILE_STILL_M = 0.5;
+  static readonly MISSILE_STILL_MS = 1_500;
+
+  /** The range (m) inside which your launcher's arrow flies nearly straight (shared missileFlatRange at MISSILE_FLAT_RISE_M). */
+  private missileFlatRangeM(): number {
+    return missileFlatRange(this.missileSpeed(), AgentApi.MISSILE_FLAT_RISE_M);
   }
 
   /** "your Shortbow's ~59 m", or the arc's shorter reach when the target is well above you. */
@@ -15588,9 +16434,208 @@ export class AgentApi {
    * combat bar's own setting (VirindiTank with AutoAttackPower off). Default 0.6.
    */
   attack(target: TargetArg, opts: { height?: AttackHeightName; power?: number | 'bar'; next?: boolean; far?: boolean; drop?: boolean; stayNear?: { name: string; within: number } } = {}): AgentResult {
-    const r = this.attackNow(target, opts);
-    if (!r.ok && opts.next) this.chain = null;
+    const r0 = this.attackNow(target, opts);
+    if (!r0.ok && opts.next) this.chain = null;
+    // What a player sees before a pull: who else stands near, and a pack too heavy to fight or run with.
+    const notes = r0.ok ? [this.idleNearText(this.attackTarget), this.overBurdenedText()].filter((x): x is string => !!x) : [];
+    const r = notes.length ? { ...r0, message: `${r0.message}\n  ${notes.join('\n  ')}` } : r0;
     return r.ok && opts.next ? { ...r, message: `${r.message}\n  next=true: when it dies, the next monster on you (or on a fellow within ${AgentApi.CHAIN_FELLOW_M} m) is attacked, and the target-died event says which` } : r;
+  }
+
+  /** ac_hunt: how long one hunt may take by default and at the outside (max_s), ms. */
+  static readonly HUNT_MAX_MS = 180_000;
+  static readonly HUNT_MAX_MS_CAP = 480_000;
+  /** How long a hunt waits for the corpse of its kill to appear where the monster stood (the server makes it as the death animation ends), ms. */
+  static readonly HUNT_CORPSE_WAIT_MS = 6000;
+  /** An attack that ended with neither a death nor a reason is given this long for its word to come (a loss said only once a corpse fails to appear), ms. */
+  static readonly HUNT_SILENT_END_MS = 5000;
+
+  /**
+   * AGENT.hunt (2026-12-19) — ac_hunt: one fight from the pull to the loot, with one answer. An AC1999 archer's kill
+   * was an attack, a wait, a look for who else had joined, a loot, and a check of health between each. Nothing here is
+   * a second fight: the attack is {@link attack} (it closes to a shot or to melee by what you hold, as ac_attack does),
+   * the loot is {@link loot}, and what stops it is read from the same places the answers' ATTACKED line is
+   * ({@link attackersOfMe}, the events). The hunt only watches, ten times a second, and stops the fight AT ONCE
+   * ({@link stopAttacking}, or the loot's task cancelled) when
+   *  - anything other than the target attacks you (a hit or a miss; one already on you when asked means no attack is made), or
+   *  - your health is under `untilHealth` (a fraction; the repeat cast's default, CAST_REPEAT_HEALTH).
+   * The target's own blows never stop it: that is the fight asked for. Its answer says what happened: the kill (with
+   * the fight tally the kill event carries), what was looted, the blows you took, and why it stopped.
+   */
+  async hunt(target: TargetArg, opts: { height?: AttackHeightName; power?: number | 'bar'; untilHealth?: number | null; loot?: boolean; match?: string | null; maxMs?: number | null } = {}): Promise<AgentResult> {
+    const v0 = this.host.self();
+    if (!v0) return { ok: false, message: 'not in the world' };
+    if (v0.dead) return { ok: false, message: 'you are dead' };
+    const untilHealth = Math.min(Math.max(opts.untilHealth ?? AgentApi.CAST_REPEAT_HEALTH, 0), 1);
+    const maxMs = Math.min(Math.max(opts.maxMs ?? AgentApi.HUNT_MAX_MS, 5000), AgentApi.HUNT_MAX_MS_CAP);
+    const pct = (f: number): string => `${Math.round(f * 100)}%`;
+    const limits = `limits: any attacker but the target, health below ${pct(untilHealth)} (until_health), ${Math.round(maxMs / 1000)} s (max_s)`;
+    const underMark = (): string | null => {
+      const v = this.host.self();
+      return v && v.health.max > 0 && v.health.current / v.health.max < untilHealth ? `your health is ${v.health.current}/${v.health.max} (${pct(v.health.current / v.health.max)}), below the ${pct(untilHealth)} mark (until_health)` : null;
+    };
+    const low = underMark();
+    if (low) return { ok: false, message: `not hunted: ${low}, so no attack was made. Heal first (${this.restoreOptions('health').text}), or pass a lower until_health` };
+    // The target, as ac_attack would resolve it, to tell it from anything else on you before any attack is made.
+    const others = (tg: number): Array<[number, number]> => [...this.attackersOfMe()].filter(([g]) => g !== tg && !this.host.isDying(g));
+    const sayOthers = (xs: Array<[number, number]>): string => xs.map(([g, n]) => `${this.nameOf(g)} #${g.toString(16)} (${n}× in ${AgentApi.ATTACKER_WINDOW_MS / 1000} s; ${this.attackerSeenText(this.nameOf(g))})`).join(', ');
+    // Two or more on you already: at least one is not the target, whichever it is. No attack is made.
+    const pre = others(0);
+    if (pre.length >= 2) return { ok: false, message: `not hunted: ${sayOthers(pre)} are attacking you already, and a hunt is one fight: no attack was made. Deal with them first (ac_attack), or get clear` };
+    const startSeq = this.seqN;
+    const start = this.host.now();
+    const r0 = this.attack(target, { ...(opts.height ? { height: opts.height } : {}), ...(opts.power !== undefined ? { power: opts.power } : {}) });
+    if (!r0.ok) return { ok: false, message: `not hunted: ${r0.message}` };
+    const guid = this.attackTarget;
+    const name = this.nameOf(guid);
+    const tag = `${name} #${guid.toString(16)}`;
+    const answer = (ok: boolean, head: string, more: string[] = []): AgentResult => {
+      const v = this.host.self();
+      const onYou = this.hitsOnYouText(startSeq);
+      return {
+        ok,
+        message: [head, ...more.map((l) => `  ${l}`), ...(onYou ? [`  ${onYou}`] : ['  no damage to you during it']),
+          ...(v ? [`  you: health ${v.health.current}/${v.health.max}, stamina ${v.stamina.current}/${v.stamina.max}, mana ${v.mana.current}/${v.mana.max}`] : []), `  ${limits}`].join('\n'),
+      };
+    };
+    const on0 = others(guid);
+    if (on0.length) {
+      this.stopAttacking();
+      return answer(false, `not hunted: ${sayOthers(on0)} ${on0.length === 1 ? 'is' : 'are'} already attacking you, and a hunt is one fight: the attack on ${tag} was broken off at once. Deal with ${on0.length === 1 ? 'it' : 'them'} first (ac_attack), or get clear`);
+    }
+    const mine = (): AgentEvent | undefined => this.eventsSince(startSeq).find((e) => (e.type === 'target-died' || e.type === 'target-lost') && e.guid === guid);
+    /** Why the hunt must stop now, or null. */
+    const stopWhy = (): string | null => {
+      const v = this.host.self();
+      if (!v || v.dead) return 'you died';
+      const on = others(guid);
+      if (on.length) return `${sayOthers(on)} attacked you: a second attacker`;
+      return underMark();
+    };
+    let silentSince: number | null = null;
+    let died: AgentEvent | undefined;
+    for (;;) {
+      const e = mine();
+      if (e?.type === 'target-died') { died = e; break; }
+      if (e) return answer(false, `hunt of ${tag} ended with no kill: ${e.text.replace(/^(\(\w+\) )?/, '')}`);
+      const why = stopWhy();
+      if (why) {
+        if (why !== 'you died') this.stopAttacking();
+        return answer(false, `hunt of ${tag} STOPPED, no kill: ${why}. The attack was broken off at once; nothing was looted`, [`it is ${this.host.object(guid) && !this.host.isDying(guid) ? 'still alive' : 'gone from view'}${this.healthNote(guid)}`]);
+      }
+      if (this.host.now() - start >= maxMs) {
+        if (this.attackTarget === guid) this.stopAttacking();
+        return answer(false, `hunt of ${tag} stopped, no kill: ${Math.round(maxMs / 1000)} s passed (max_s). The attack was broken off`, [`it is ${this.host.object(guid) && !this.host.isDying(guid) ? 'still alive' : 'gone from view'}${this.healthNote(guid)}`]);
+      }
+      // The attack over with no word of the target: another order took its place (a walk, a stop), or its word is still to come.
+      if (this.attackTarget !== guid) {
+        silentSince ??= this.host.now();
+        if (this.host.now() - silentSince >= AgentApi.HUNT_SILENT_END_MS) return answer(false, `hunt of ${tag} ended with no kill: the attack on it ended (another order took its place, or it was stopped)${this.attackTarget ? `; you are now attacking ${this.nameOf(this.attackTarget)}` : ''}`);
+      } else silentSince = null;
+      await sleep(100);
+    }
+    const kill = `killed ${died.text.replace(/^(\(\w+\) )?/, '').replace(new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} #${guid.toString(16)} died`), `${tag}`)} (${Math.round((this.host.now() - start) / 1000)} s)`;
+    if (opts.loot === false) return answer(true, `hunt of ${tag}: ${kill}`, ['not looted (loot=false)']);
+    // The corpse where it stood: the server makes it as the death ends. Watched for a second attacker meanwhile.
+    let corpse: { guid: number } | null = null;
+    for (const end = this.host.now() + AgentApi.HUNT_CORPSE_WAIT_MS; ;) {
+      const why = stopWhy();
+      if (why) return answer(true, `hunt of ${tag}: ${kill}; STOPPED before the loot: ${why}. Nothing was looted`);
+      corpse = this.corpseAtLastSpot(guid);
+      if (corpse || this.host.now() >= end) break;
+      await sleep(100);
+    }
+    if (!corpse) return answer(true, `hunt of ${tag}: ${kill}`, [`not looted: no corpse of it came into view where it fell within ${AgentApi.HUNT_CORPSE_WAIT_MS / 1000} s (a monster that leaves none, or it lies out of sight: ac_observe filter=corpse)`]);
+    const tasksBefore = this.tasksStarted;
+    const looting = this.loot(corpse.guid, opts.match ?? null);
+    const lootTask = this.tasksStarted !== tasksBefore ? this.task : null;
+    let lootOut: AgentResult | null = null;
+    let stopped: string | null = null;
+    void looting.then((x) => { lootOut = x; });
+    while (!lootOut) {
+      const why = stopWhy();
+      if (why && !stopped) { stopped = why; if (lootTask && this.task === lootTask) this.cancelTask(`hunt stopped: ${why}`); }
+      await sleep(100);
+    }
+    const lootLines = (lootOut as AgentResult).message.split('\n').map((l) => l.trim()).filter(Boolean);
+    return answer(true, `hunt of ${tag}: ${kill}${stopped ? `; STOPPED during the loot: ${stopped}. The loot was broken off at once` : ''}`, [`loot (corpse #${corpse.guid.toString(16)}): ${lootLines[0]}`, ...lootLines.slice(1).map((l) => `  ${l}`)]);
+  }
+
+  /** For a hunt's answer: ", at N% health" of a creature whose health the client knows, else nothing. */
+  private healthNote(guid: number): string {
+    const h = this.host.targetGuid() === guid ? this.host.targetHealth() : undefined;
+    return typeof h === 'number' ? `, at ${Math.round(h * 100)}% health` : '';
+  }
+
+  /** ac_attack names the monsters not yet in the fight that stand this near you or your target (m, straight line). */
+  static readonly ATTACK_IDLE_NEAR_M = 20;
+
+  /**
+   * For an attack's reply: the monsters not in the fight yet (not coming at or attacking you or a fellow, not in a combat
+   * stance) within ATTACK_IDLE_NEAR_M of you or of the target, by name with how many and how near; null when none. An
+   * archer shooting one of a camp found the others on it only when they arrived (2026-12-19). The same reading of
+   * "not awake" as a walk's pack stop (sleepersNear), trivial kinds left out as there.
+   */
+  private idleNearText(target: number): string | null {
+    const me = this.me();
+    if (!me || !target) return null;
+    const t = this.host.object(target);
+    const tg = t?.cell && !this.released(t) ? { ...toGlobal(t.cell, t.x, t.y), z: t.z } : null;
+    const awake = this.engagedWithUs();
+    const near = AgentApi.ATTACK_IDLE_NEAR_M;
+    const found: Array<{ name: string; d: number; of: 'you' | 'it' }> = [];
+    for (const o of this.nearby(near * 3 + 30)) {
+      if (o.kind !== 'monster' || o.dying || o.guid === target || awake.has(o.guid)) continue;
+      if (this.trivialFoe(o) || this.nickOnlyKind(o) || this.zeroDamageKind(o)) continue;
+      if (this.host.object(o.guid)?.combatStance) continue;
+      const dMe = Math.hypot(o.dist, o.dz);
+      const b = o.bearing / DEG;
+      const dIt = tg ? Math.hypot(me.g.x + o.dist * Math.sin(b) - tg.x, me.g.y + o.dist * Math.cos(b) - tg.y, me.s.z + o.dz - tg.z) : Infinity;
+      if (Math.min(dMe, dIt) > near) continue;
+      found.push(dMe <= dIt ? { name: o.name, d: dMe, of: 'you' } : { name: o.name, d: dIt, of: 'it' });
+    }
+    if (!found.length) return null;
+    found.sort((a, b) => a.d - b.d);
+    const groups = new Map<string, Array<{ d: number; of: 'you' | 'it' }>>();
+    for (const f of found) groups.set(f.name, [...(groups.get(f.name) ?? []), f]);
+    const parts = [...groups].slice(0, 5).map(([name, list]) => `${name}${list.length > 1 ? ` ×${list.length}` : ''} (${list.slice(0, 3).map((x) => `${x.d.toFixed(0)} m from ${x.of}`).join(', ')}${list.length > 3 ? ', …' : ''})`);
+    const more = groups.size > 5 ? `, +${groups.size - 5} more kinds` : '';
+    return `NOT IN THE FIGHT YET, within ${near} m of you or of ${t?.name ?? 'it'}: ${found.length} monster${found.length === 1 ? '' : 's'}: ${parts.join(', ')}${more}. A fight this near can bring them in: pull it away first, or be ready for them (ac_wait types=aggro,attacked)`;
+  }
+
+  /**
+   * What carrying over your capacity costs, as both server families apply it; null at 100% or under. ACE
+   * EncumbranceSystem.GetBurdenMod: 1 below 100%, (2 − burden) up to 200%, 0 from there; it multiplies the skill part of
+   * your run rate and your jump height (MovementSystem.GetRunRate / GetJumpHeight) and your Melee and Missile Defense
+   * (Creature_Combat.GetEffectiveDefenseSkill), and nothing more goes into your pack past 300% of capacity
+   * (Player_Inventory.HasEnoughBurdenToAddToInventory: "You are too encumbered to carry that!"). The GDLE family, the
+   * AC1999 server included, has the same three (WeenieObject.cpp Calc_BurdenMod / CalculateLoadImpactOnDefense;
+   * Monster.cpp RefuseIfOverloaded at EncumbranceSystem::MaxCarryLoad 3.0).
+   */
+  static burdenCostText(pct: number): string | null {
+    if (!(pct > 100)) return null;
+    const mod = pct < 200 ? 2 - pct / 100 : 0;
+    return `over 100% the server scales your running and jumping (the part your Run and Jump skills give) and your Melee and Missile Defense by (200% − burden): ×${mod.toFixed(2)} now${mod > 0 ? ', ×0 at 200%' : ''}; past 300% nothing more can be picked up. Sell or drop something (ac_inventory filter=sell)`;
+  }
+
+  /** For an attack's reply while you carry over your capacity; null otherwise. */
+  private overBurdenedText(): string | null {
+    const pct = this.host.burdenPercent();
+    const cost = AgentApi.burdenCostText(pct);
+    return cost ? `BURDEN ${Math.round(pct)}%: ${cost}` : null;
+  }
+
+  /**
+   * A buy, a loot or a pick-up whose weight took your burden over 100%: one line on its answer saying so and what it
+   * costs (burdenCostText). Said at the crossing only; under 100% before and after, or over it already, the answer is
+   * as it was (ac_attack says it while it lasts).
+   */
+  private async burdenCrossing<T extends AgentResult>(act: Promise<T> | T): Promise<T> {
+    const before = this.host.burdenPercent();
+    const r = await act;
+    const after = this.host.burdenPercent();
+    const cost = before <= 100 ? AgentApi.burdenCostText(after) : null;
+    return cost ? { ...r, message: `${r.message}\n  BURDEN now ${Math.round(after)}% (was ${Math.round(before)}%): ${cost}` } : r;
   }
 
   private attackNow(target: TargetArg, opts: { height?: AttackHeightName; power?: number | 'bar'; next?: boolean; far?: boolean; drop?: boolean; stayNear?: { name: string; within: number } }): AgentResult {
@@ -15717,9 +16762,11 @@ export class AgentApi {
     // Where shots hit the environment twice running (the server's own verdict on that spot), and the moves made since.
     const badSpots: Array<{ x: number; y: number }> = [];
     let relocations = 0;
+    // Times fire was held for a target that moved while the arrows flew (BUG.agent-missile-uphill).
+    let leadHolds = 0;
     // Shots of this order the server said hit the environment, over every spot (the ends say what it spent).
     let envTotal = 0;
-    let closeIn: (why: string, relocate?: boolean) => void = () => {};
+    let closeIn: (why: string, relocate?: boolean, within?: number) => void = () => {};
     // Melee approaches the server gave up on (or left stuck) that were run up to with the walk planner instead: one.
     let approachRetries = 0;
     let retryApproach: (why: string) => void = () => {};
@@ -15772,6 +16819,16 @@ export class AgentApi {
       // Creature_Missile: the arrow met a wall, the ground or a lip before the target); a blow or evade resets it.
       let envHits = 0;
       let envSeq = startSeq;
+      // Where the target stood when the current streak of environment hits began, and fire held for it since (ms clock).
+      let streakAt: { x: number; y: number; z: number } | null = null;
+      let hold: { since: number; markAt: number; mark: { x: number; y: number; z: number } | null } | null = null;
+      const targetAt = (): { x: number; y: number; z: number } | null => {
+        const o = this.host.object(guid);
+        if (!o || !o.cell) return null;
+        const g = toGlobal(o.cell, o.x, o.y);
+        return { x: g.x, y: g.y, z: o.z };
+      };
+      const apart = (a: { x: number; y: number; z: number } | null, b: { x: number; y: number; z: number } | null): number => (a && b ? Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) : 0);
       const envLine = (text: string): boolean => HIT_ENVIRONMENT.test(text.replace(/^\([a-z]+\) /i, '').trim());
       // As a player does: try the next height on the combat bar (medium → low → high → medium).
       const nextHeight = (why: string, now: number): void => {
@@ -15850,7 +16907,7 @@ export class AgentApi {
         if (ranged) {
           for (const e of this.events) {
             if (e.seq <= envSeq || e.type !== 'chat') continue;
-            if (envLine(e.text)) { envHits++; envTotal++; }
+            if (envLine(e.text)) { if (envHits === 0) streakAt = targetAt(); envHits++; envTotal++; }
             // Only a shot of yours that reached it (a hit, its evade) says the line is open. Its blows on you name it too
             // and proved nothing: a Gnawer Shreth biting through a closed door reset the count after every arrow, and 17
             // went into the door with the two-in-a-row rule reached twice (Rithwic Crypt, AC1999, 2026-12-18).
@@ -15871,15 +16928,52 @@ export class AgentApi {
               if (this.attackTarget === guid) { this.attackTarget = 0; this.push('target-lost', `${name} #${guid.toString(16)}: no clear shot: ${door} (${envTotal} shots hit the environment)`, guid); }
               return { ok: false, message: `${envHits} shots in a row hit the environment (${envTotal} spent on ${name} this way): ${door}. The attack stopped (it can still hit you through the door: a monster's melee checks distance, not doors).` };
             }
+            const flat = this.missileFlatRangeM();
+            const farOff = !!sh && sh.shot.dist > flat;
+            // It moved while those arrows flew: they landed where it was, or where the server led it to (both servers
+            // lead a moving target along its velocity with Lead Missile Targets on: ACE Creature_Missile
+            // GetProjectileVelocity, the GDLE family's CalculateMissileVelocity; a creature running down a slope at you is
+            // led to a point above the ground it will be on). No spot is at fault: hold fire until it is near enough
+            // for the arrow to fly straight, or it stands still. An archer spent three spots and gave the attack up on
+            // monsters charging down at him from 20-55 m (AC1999, 2026-12-19).
+            const moved = apart(streakAt, targetAt());
+            if (farOff && moved >= AgentApi.MISSILE_MOVED_M && leadHolds < AgentApi.MISSILE_HOLDS) {
+              leadHolds++;
+              if (me) badSpots.pop(); // not the spot's fault
+              envHits = 0; streakAt = null;
+              hold = { since: now, markAt: now, mark: targetAt() };
+              sent = false; idleSince = null; quietSince = null; lastActivity = now;
+              this.push('chat', `(system) [Agent] holding fire on ${name}: ${AgentApi.MISSILE_ENV_HITS_TO_MOVE} shots in a row hit the environment while it moved ${moved.toFixed(0)} m (${sh!.shot.dist.toFixed(0)} m away; an arrow takes about ${(sh!.shot.dist / this.missileSpeed()).toFixed(1)} s to land there, and the server aims at where it was or leads it along its motion, which on a slope is off the ground it runs on). Shooting again when it is within ~${Math.round(flat)} m, where the arrow flies nearly straight, or when it stands still`, guid);
+              return null;
+            }
             const what = `${envHits} shots in a row hit the environment: something between you and ${name}${sh ? ` (${sh.shot.dist.toFixed(1)} m away${Math.abs(sh.shot.rise) >= 2 ? `, ${Math.abs(sh.shot.rise).toFixed(0)} m ${sh.shot.rise > 0 ? 'above' : 'below'} your bow` : ''})` : ''} stops the arrows (a ledge's lip, a wall, the ceiling)`;
             if (relocations < AgentApi.MISSILE_RELOCATIONS) {
               relocations++;
-              void Promise.resolve().then(() => { if (!this.task && this.host.object(guid) && !this.host.isDying(guid)) { this.attackTarget = guid; closeIn(`${what}; moving off this spot to where the arc is clear`, true); } });
-              return { ok: false, message: `${what}; moving off this spot to find a clear shot` };
+              // Far off, the client's arc test passed here and the server's arrows still hit: the two arcs differ at this
+              // range, and a step aside changes nothing. Close the distance instead: half way, then to the flat range.
+              const within = farOff ? (relocations >= AgentApi.MISSILE_RELOCATIONS ? flat : Math.max(flat, sh!.shot.dist / 2)) : null;
+              const how = within !== null
+                ? `closing to within ~${Math.round(within)} m of it (the arc test called this shot clear, so the server's arc is not the one tested at this range; inside ~${Math.round(flat)} m an arrow flies nearly straight)`
+                : 'moving off this spot to where the arc is clear';
+              void Promise.resolve().then(() => { if (!this.task && this.host.object(guid) && !this.host.isDying(guid)) { this.attackTarget = guid; closeIn(`${what}; ${how}`, true, within ?? undefined); } });
+              return { ok: false, message: within !== null ? `${what}; ${how}` : `${what}; moving off this spot to find a clear shot` };
             }
             if (this.attackTarget === guid) { this.attackTarget = 0; this.push('target-lost', `${name} #${guid.toString(16)}: no clear shot: your arrows hit the environment from ${badSpots.length} spots (${envTotal} shots)`, guid); }
             return { ok: false, message: `${what}. Moved ${relocations} time${relocations === 1 ? '' : 's'} and the arrows still hit it: no clear shot from anywhere tried; the attack stopped after ${envTotal} shots that hit the environment. Shoot from level with it or above it with nothing between (step up to the edge, or go down to its floor), or pick another target.` };
           }
+        }
+        if (hold) {
+          const d = dist3();
+          if (now - hold.markAt >= AgentApi.MISSILE_STILL_MS) {
+            const at = targetAt();
+            const still = apart(hold.mark, at) < AgentApi.MISSILE_STILL_M;
+            hold.mark = at; hold.markAt = now;
+            if (still) { this.push('chat', `(system) [Agent] ${name} stands still: shooting again`, guid); hold = null; }
+          }
+          if (hold && d !== null && d <= this.missileFlatRangeM()) { this.push('chat', `(system) [Agent] ${name} is within ${d.toFixed(0)} m: shooting again`, guid); hold = null; }
+          if (hold && now - hold.since >= AgentApi.MISSILE_HOLD_MS) { this.push('chat', `(system) [Agent] ${name} is still moving after ${Math.round(AgentApi.MISSILE_HOLD_MS / 1000)} s: shooting again`, guid); hold = null; }
+          if (hold) { lastActivity = now; quietSince = null; return null; }
+          lastActivity = now; envSeq = this.seqN;
         }
         // Every end of the attack is an event the attack's suggested wait hears (target-died / target-lost): an attack
         // that gave up quietly left \`ac_wait types=target-died,target-lost,…\` asleep for 45 s with no hits (a "phantom"
@@ -16093,7 +17187,7 @@ export class AgentApi {
     if (ranged) {
       // Close in only until the target is in reach with a clear line, then shoot (never to arm's length on purpose:
       // the walk's own goal of 2.5 m is the last resort for a line that never opens).
-      closeIn = (why: string, relocate = false): void => {
+      closeIn = (why: string, relocate = false, within?: number): void => {
         let checked = -Infinity;
         const until = (): string | null => {
           const now = this.host.now();
@@ -16104,6 +17198,8 @@ export class AgentApi {
           if (me && badSpots.some((b) => Math.hypot(me.g.x - b.x, me.g.y - b.y) < AgentApi.MISSILE_RELOCATE_M)) return null;
           const sh = this.missileShotAt(guid, height, AgentApi.MISSILE_APPROACH_MARGIN);
           if (!sh || !sh.shot.inRange || (refusedAt !== null && sh.shot.dist > refusedAt * AgentApi.MISSILE_APPROACH_MARGIN)) return null;
+          // After arrows the arc test passed hit the environment from far off: not before the distance is closed.
+          if (within !== undefined && sh.shot.dist > within) return null;
           const clear = this.missileLineClear(guid, height);
           if (clear.open) return `${name} is in range (${sh.shot.dist.toFixed(1)} m) with a clear shot`;
           // It reached you meanwhile: shoot it where you stand (never through a closed door).
@@ -17144,6 +18240,8 @@ export class AgentApi {
       select: (t: TargetArg) => this.select(t),
       use: (t: TargetArg, o?: { flee?: boolean | null }) => this.use(t, o?.flee ? { flee: true } : {}),
       useOn: (i: TargetArg, t: TargetArg) => this.useOnReported(i, t),
+      // ac_heal: the kit picked, the stance, a failed roll used again, the attack resumed (heal).
+      heal: (o?: { tries?: number | null } | null) => this.saidLate('heal', this.heal(o ?? {})),
       // ac_walk_to / ac_follow: a monster starting to come at you answers the walk (stop_on_aggro=false walks on), and a
       // walk keeps clear of monsters near the way (avoid_monsters=false walks straight).
       // drop=true reaches the walk: the surface's own option list left it out, so `walk_to … stay_with=… drop=true` stopped
@@ -17156,12 +18254,15 @@ export class AgentApi {
       stopMoving: () => this.stopMoving(),
       combatMode: (m: string) => this.combatMode(m),
       attack: (t: TargetArg, o?: { height?: AttackHeightName; power?: number | 'bar'; next?: boolean; far?: boolean; drop?: boolean }) => this.attack(t, o),
+      // ac_hunt: one fight to the loot, stopped at once by a second attacker or low health (hunt).
+      hunt: (t: TargetArg, o?: { height?: AttackHeightName; power?: number | 'bar'; untilHealth?: number | null; loot?: boolean; match?: string | null; maxMs?: number | null } | null) => this.saidLate('hunt', this.gearCompared(this.burdenCrossing(this.hunt(t, o ?? {})))),
       // spells= (a list): castList, one after another on one target (ac_cast spells="A, B, C").
       cast: (s: number | string | Array<number | string>, t: TargetArg, o?: CastRepeatOptions | null) => (Array.isArray(s) ? this.castList(s, t)
         : s === '' || s === undefined || s === null ? Promise.resolve({ ok: false, message: 'cast takes spell= (one spell) or spells= (a comma-separated list, cast in order on one target)' })
         : this.cast(s, t, o ?? undefined)),
-      pickUp: (t: TargetArg) => this.pickUp(t),
-      loot: (c: TargetArg, m: string | null) => this.loot(c, m),
+      // A wearable piece that came in is compared with what you wear where it would go (gearCompared; nothing is put on).
+      pickUp: (t: TargetArg) => this.gearCompared(this.burdenCrossing(this.pickUp(t))),
+      loot: (c: TargetArg, m: string | null) => this.gearCompared(this.burdenCrossing(this.loot(c, m))),
       drop: (t: TargetArg) => this.drop(t),
       give: (i: TargetArg, t: TargetArg, n: number | null) => this.give(i, t, n),
       equip: (t: TargetArg, slot?: string | null) => this.equip(t, slot ?? null),
@@ -17183,10 +18284,12 @@ export class AgentApi {
       // Turquoise Taper his trade refuses ("That item cannot be sold here", the client's own InqAcceptability).
       vendorData: () => this.vendorData(),
       // A vendor named (or the one beside you, with no window open): its window first (vendorReady).
-      buy: (i: TargetArg, n?: number | null, v?: TargetArg | null) => this.buyAt(i, n ?? null, v ?? null),
+      buy: (i: TargetArg, n?: number | null, v?: TargetArg | null) => this.burdenCrossing(this.buyAt(i, n ?? null, v ?? null)),
       sell: (i: TargetArg, n?: number | null, v?: TargetArg | null) => this.sellAt(i, n ?? null, v ?? null),
       // ac_sell items= / ac_buy items=: the window opened once, then the whole list (sellListAt: one sale for the whole stacks).
       sellList: (items: TargetArg[], n?: number | null, v?: TargetArg | null) => this.sellListAt(items, n ?? null, v ?? null),
+      // ac_sell all=true: the loot across the vendors in view, one answer (sellAll).
+      sellAll: (o?: { match?: string | null; keep?: string | null; notes?: boolean; maxVendors?: number | null; dryRun?: boolean } | null) => this.burdenCrossing(this.sellAll(o ?? {})),
       vendorReady: async (v?: TargetArg | null) => { const r = await this.vendorReady(v ?? null); return r === null ? { ok: true, message: '' } : 'ok' in r ? r : { ok: true, message: r.opened }; },
       trade: (a?: string | null, i?: TargetArg) => this.trade(a ?? 'view', i ?? null),
       trace: (s?: number | null) => this.traceView(s ?? 30),
@@ -17211,6 +18314,30 @@ export class AgentApi {
       journalLoad: () => this.host.journalLoad?.() ?? null,
       journalSave: (j: unknown) => { if (!this.host.journalSave?.(j)) throw new Error('this browser blocks storage, so the journal can\'t be kept'); return true; },
     };
+    // Every answer that is an action's result ({ ok, message }) leaves through here: it leads with the attacks at you
+    // since the last answer (attackedHead), and a long non-combat action with the attacker already on you when it began.
+    for (const k of Object.keys(s)) {
+      const f = s[k];
+      if (typeof f !== 'function' || AgentApi.NO_ATTACK_HEAD.has(k)) continue;
+      const lead = (r: unknown, pre: string | null, before?: string | null): unknown => {
+        if (!r || typeof r !== 'object' || typeof (r as AgentResult).ok !== 'boolean' || typeof (r as AgentResult).message !== 'string') return r;
+        // An answer that is itself "stopped: you're under attack (who, health)" has said it (`attacked`): told, no second line.
+        const now = this.attackedHead();
+        const head = before !== undefined ? before : (r as { attacked?: boolean }).attacked ? null : now;
+        const lines = [head, pre].filter((x): x is string => !!x);
+        return lines.length ? { ...(r as AgentResult), message: `${lines.join('\n')}\n${(r as AgentResult).message}` } : r;
+      };
+      // A walk's own answer says the hits on its way ("hit on the way (…)", "stopped …: you're under attack (…)"): its
+      // head is what came at you before it set off, and its end counts as told.
+      const walk = k === 'walkTo' || k === 'follow';
+      s[k] = (...a: unknown[]) => {
+        const pre = AgentApi.WARN_UNDER_ATTACK.has(k) ? this.underAttackAtStart() : null;
+        const before = walk ? this.attackedHead() : null;
+        const r = (f as (...x: unknown[]) => unknown)(...a);
+        const done = (x: unknown): unknown => (walk ? lead(x, pre, before) : lead(x, pre));
+        return r && typeof (r as PromiseLike<unknown>).then === 'function' ? (r as Promise<unknown>).then(done) : done(r);
+      };
+    }
     // The player's own moves, fights, uses and trades hold a running routine while they run (RoutineEngine.handOver).
     for (const k of HAND_COMMANDS) {
       const f = s[k] as (...a: unknown[]) => unknown;
@@ -17258,7 +18385,7 @@ export function agentStopMovingReason(s: AgentStopState): AgentStopReason | null
 }
 
 /** The agent surface's commands that move, fight, use or trade: a running routine holds while one runs (handOver). */
-const HAND_COMMANDS = ['use', 'useOn', 'walkTo', 'follow', 'turn', 'move', 'jump', 'stopMoving', 'combatMode', 'attack', 'cast', 'pickUp', 'loot', 'drop', 'give', 'equip', 'unequip', 'vendorAt', 'vendorReady', 'buy', 'sell', 'sellList', 'trade'] as const;
+const HAND_COMMANDS = ['use', 'useOn', 'heal', 'hunt', 'walkTo', 'follow', 'turn', 'move', 'jump', 'stopMoving', 'combatMode', 'attack', 'cast', 'pickUp', 'loot', 'drop', 'give', 'equip', 'unequip', 'vendorAt', 'vendorReady', 'buy', 'sell', 'sellList', 'sellAll', 'trade'] as const;
 
 /**
  * `?agent` turns the agent API on, on every build including playwebac.com

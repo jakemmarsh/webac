@@ -80,7 +80,8 @@ describe('1. a target-died note read after you attacked that monster says so', (
     // The switch 0.5 s later, then the wait.
     expect(api.attack(B).ok).toBe(true);
     const evs = await api.waitFor({ types: ['target-died'], sinceSeq: since }, 0);
-    expect(evs[0].text).toBe('Essa Sclavus #80005869 died; Essa Sclavus #800051ad is on you (1× in 10 s); you have attacked it since (ac_attack after this kill)');
+    // Since 2026-12-19 a kill with no hit line of yours still carries the fight summary when something hit you meanwhile.
+    expect(evs[0].text).toBe('Essa Sclavus #80005869 died [fight: no hit line of yours before it died (a kill in one blow sends none), hits on you meanwhile: 1 for 0 (Essa Sclavus 1 for 0), now HP 50/50, ST 80/80]; Essa Sclavus #800051ad is on you (1× in 10 s); you have attacked it since (ac_attack after this kill)');
   });
 
   it('read with no attack since, the note stands', async () => {
@@ -320,7 +321,8 @@ describe('8. ac_attack next=true chains to the next monster on you', () => {
     await Promise.resolve(); await Promise.resolve();
     run(api, host, 1500, { physics: false });
     const died = api.eventsSince(since).find((e) => e.type === 'target-died');
-    expect(died?.text).toBe('Essa Sclavus #8000601c died; next=true: attacking Sata Sclavus #80005f4b now (on you, 1× in 10 s)');
+    // Since 2026-12-19 a kill with no hit line of yours still carries the fight summary when something hit you meanwhile.
+    expect(died?.text).toBe('Essa Sclavus #8000601c died [fight: no hit line of yours before it died (a kill in one blow sends none), hits on you meanwhile: 1 for 0 (Sata Sclavus 1 for 0), now HP 50/50, ST 80/80]; next=true: attacking Sata Sclavus #80005f4b now (on you, 1× in 10 s)');
     expect(sentAt(B).length).toBeGreaterThan(0);
   });
 

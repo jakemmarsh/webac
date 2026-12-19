@@ -420,7 +420,8 @@ describe('5. a walk your routine covers: a pack of mild monsters well below you 
     const p = walkTo();
     const gs = chasers([['Dark Marionette', 35]]);
     const r = await settle(api, host, p, 15_000, chase(gs));
-    expect(r?.message).toMatch(/^stopped [\d.]+ m short: Dark Marionette #80007a00 \(level 35\) is coming at you/);
+    // Since 2026-12-19 an answer leads with the attacks at you since the last answer (AGENT.attacked-on-answers).
+    expect(r?.message).toMatch(/^ATTACKED since your last call's answer: [^\n]*\nstopped [\d.]+ m short: Dark Marionette #80007a00 \(level 35\) is coming at you/);
     expect(r?.message).toMatch(/\(its kind's Lightning Bolt III took 110 of your 192 health; your routine "[^"]+" takes mild ones\)\./);
   });
 

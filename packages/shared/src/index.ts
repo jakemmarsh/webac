@@ -106,7 +106,7 @@ export {
   SPELL_PROJ_HEIGHT, SPELL_PROJ_CLOSE_CYL_DIST, cylinderDistance, boltLaunch,
 } from './combat/MissileRange.js';
 export type { MissileShot, MissileArc, BoltLaunch, MissileServer } from './combat/MissileRange.js';
-export { gdleMissileArc, gdleMissileAimFraction, GDLE_PROJ_SPAWN_HEIGHT, GDLE_PROJ_SPAWN_MARGIN } from './combat/MissileRange.js';
+export { gdleMissileArc, gdleMissileAimFraction, GDLE_PROJ_SPAWN_HEIGHT, GDLE_PROJ_SPAWN_MARGIN, missileLaunchSpeed, missileFlatRange, GDLE_MISSILE_SLOW_SPEED, GDLE_MISSILE_FAST_SPEED } from './combat/MissileRange.js';
 export { isAmmoLauncherCombatStyle, canFireMissile } from './combat/MissileAmmo.js';
 export { canAttackTarget } from './combat/AttackTargetGate.js';
 export { canUseTarget, targetResolves, type TargetLocations } from './systems/UseTargetGate.js';

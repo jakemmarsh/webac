@@ -179,7 +179,8 @@ describe('3. walks stop for what comes at you near your level, not for sleepers 
     host.add({ guid: 0x8000cdb5, name: 'Dark Marionette', itemType: 0x10, objectDescFlags: 0x10, x: 100, y: 20, level: 35, seeks: { guid: ME, kind: 'move' } });
     const chase = () => { const o = host.objs.get(0x8000cdb5)!; const dx = host.me.x - o.x, dy = host.me.y - o.y, d = Math.hypot(dx, dy); if (d > 3) { o.x += (dx / d) * 0.3; o.y += (dy / d) * 0.3; } };
     const r = await settleRun(api, host, (api.surface() as { walkTo: (t: string, o?: object) => Promise<AgentResult> }).walkTo('Chest', {}), 15_000, chase);
-    expect(r?.message).toMatch(/^stopped [\d.]+ m short: Dark Marionette #8000cdb5 \(level 35\) is coming at you, \d+ m E \(running at you\) \(its kind's Frost Bolt III took 56 of your 186 health\)\. Fight it, get away/);
+    // Since 2026-12-19 an answer leads with the attacks at you since the last answer (AGENT.attacked-on-answers).
+    expect(r?.message).toMatch(/^ATTACKED since your last call's answer: [^\n]*\nstopped [\d.]+ m short: Dark Marionette #8000cdb5 \(level 35\) is coming at you, \d+ m E \(running at you\) \(its kind's Frost Bolt III took 56 of your 186 health\)\. Fight it, get away/);
   });
 
   it('a 1-point scratch with your routine running walks on (was "stopped 2.5 m short: you\'re under attack")', async () => {
