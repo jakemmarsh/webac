@@ -21,12 +21,13 @@
  *   npx tsx tools/probe-login-version.ts --all ws://localhost:9096 [versions…]
  * Default versions: 1802 i104 c118 c111 (docs/dark-majesty-support.md).
  */
-import WebSocket from 'ws';
+import { installKeyedWebSocket } from './lib/keyed-websocket.js';
 import { ClientConnection, type ConnectionEvent } from '../packages/network/src/ClientConnection.js';
 import { GameMessageOpcode } from '../packages/network/src/GameMessageOpcode.js';
 import { parseServersXml } from '../services/ws-tcp-bridge/src/serverList.js';
 
-(globalThis as { WebSocket?: unknown }).WebSocket ??= WebSocket;
+// The `ws` client, with the tool key for our own bridge (no Origin from Node; tools/lib/tool-key.mjs).
+installKeyedWebSocket();
 
 const args = process.argv.slice(2);
 const all = args[0] === '--all';

@@ -4,7 +4,7 @@
  * per-session egress at two sessions per address.
  *
  * From the old Railway address every webAC login there was booted, so it was
- * listed VPN_BLOCK (COMPAT.jawntide-vpn-block). From the AWS address,
+ * refused as a VPN block (COMPAT.jawntide-vpn-block). From the AWS address,
  * tools/probe-world-access.ts --only JawnTide --recheck-blocked made a fresh
  * account and character and stayed in the world unbooted. The probe still
  * printed BLOCKED, because its one pattern matched the words of the world's
@@ -20,7 +20,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { describe, it, expect, afterAll } from 'vitest';
 import {
-  compatFor, SERVER_COMPAT, JAWNTIDE_COMPAT, VPN_BLOCK, DREAMWEAVE_COMPAT, AC1999_PUBLIC_COMPAT,
+  compatFor, SERVER_COMPAT, JAWNTIDE_COMPAT, DREAMWEAVE_COMPAT, AC1999_PUBLIC_COMPAT,
 } from '../services/ws-tcp-bridge/src/serverCompat';
 import { buildDirectory } from '../services/ws-tcp-bridge/src/serverDirectory';
 import type { ServerEntry } from '../services/ws-tcp-bridge/src/serverList';
@@ -58,18 +58,17 @@ describe('COMPAT.jawntide-open — the compat entry', () => {
       compat: 'ok', warning: 'Only two webAC players can be on this world at a time.',
       perIpLimits: { accounts: 0, sessions: 2 },
     });
-    expect(JAWNTIDE_COMPAT).not.toBe(VPN_BLOCK);
+    expect(JAWNTIDE_COMPAT.compat).not.toBe('incompatible');
     expect(JAWNTIDE_COMPAT.reason).toBeUndefined();
     // End of retail: no era or registration on the entry.
     expect(JAWNTIDE_COMPAT.era).toBeUndefined();
     expect(JAWNTIDE_COMPAT.registration).toBeUndefined();
   });
 
-  it('Conquest and AChard are still refused; DreamWeave and AC1999 keep their rules', () => {
-    expect(compatFor(CONQUEST_ID, 'ACE')).toBe(VPN_BLOCK);
-    expect(compatFor(ACHARD_ID.toUpperCase(), 'ACE')).toBe(VPN_BLOCK);
-    expect(VPN_BLOCK.compat).toBe('incompatible');
-    expect(Object.values(SERVER_COMPAT.byId).filter((c) => c.compat === 'incompatible')).toHaveLength(2);
+  it('Conquest and AChard reopened the same day with no rule (COMPAT.conquest-achard-open); DreamWeave and AC1999 keep their rules', () => {
+    expect(compatFor(CONQUEST_ID, 'ACE')).toEqual({ compat: 'ok' });
+    expect(compatFor(ACHARD_ID.toUpperCase(), 'ACE')).toEqual({ compat: 'ok' });
+    expect(Object.values(SERVER_COMPAT.byId).filter((c) => c.compat === 'incompatible')).toHaveLength(0);
     expect(DREAMWEAVE_COMPAT.perIpLimits).toEqual({ accounts: 0, sessions: 0, characters: 1 });
     expect(AC1999_PUBLIC_COMPAT.perIpLimits).toEqual({ accounts: 2, sessions: 2 });
   });
@@ -83,7 +82,7 @@ describe('COMPAT.jawntide-open — its /servers row and what the launcher reads'
       compat: 'ok', compatReason: null, compatWarning: 'Only two webAC players can be on this world at a time.',
       perIpLimits: { accounts: 0, sessions: 2 }, era: null,
     });
-    for (const n of ['Conquest', 'AChard']) expect(byName[n]).toMatchObject({ compat: 'incompatible', compatNote: 'Blocks webAC', perIpLimits: null });
+    for (const n of ['Conquest', 'AChard']) expect(byName[n]).toMatchObject({ compat: 'ok', compatNote: null, compatReason: null, compatWarning: null, perIpLimits: null });
     expect(byName.Coldeve).toMatchObject({ compat: 'ok', compatWarning: null, perIpLimits: null });
 
     const jt = worldOf(JT_ENTRY);

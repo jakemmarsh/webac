@@ -4830,6 +4830,43 @@ export class GameUI {
   }
 
   /**
+   * The drag icon of an object the player holds (ACCWeenieObject::GetDragIcon):
+   * one spec for every source that picks it up, so a worn item dragged off the
+   * figure (gmPaperDollUI::PrepareDragIcon @ 004a4580) and off its slot
+   * (UIElement_ItemList::PrepareDragIcon @ 004e2a50) show the same icon.
+   */
+  heldItemDragIconSpec(item: Pick<InventoryItem, 'iconDid' | 'iconOverlayDid' | 'iconUnderlayDid' | 'itemType' | 'uiEffects'>): ItemIconSpec {
+    return { iconDid: item.iconDid ?? 0, overlayDid: item.iconOverlayDid, underlayDid: item.iconUnderlayDid,
+      itemType: item.itemType, effects: item.uiEffects };
+  }
+
+  /**
+   * BUG.paperdoll-figure-drag-ghost — a cell dragged out of an owner's list of
+   * the player's own items (the vendor sell list, the salvage list, a
+   * slumlord payment list). UIElement_ItemList::ItemList_BeginDrag @ 004e32d0
+   * starts the drag with the item's drag icon (PrepareDragIcon,
+   * StartDragandDrop at (0x10, 0x10)) and only then notifies the owner
+   * (SendNotice_ItemListBeginDrag), whose handler takes the entry off its
+   * list: the drag carries the player's own item on to wherever it is
+   * released. `leaveList` runs after the browser has started the drag (a
+   * re-render inside dragstart removes the source and cancels it).
+   */
+  private beginOwnedListDragOut(guid: number, dt: DataTransfer | null, leaveList: () => void): void {
+    this.worldDragGuid = 0;
+    this.dragSourceSlot = null;
+    const packItem = this.inventoryItems.find((i) => i.id === guid);
+    // A worn item on the list is not a pack drag.
+    this.dragItemGuid = packItem ? guid : 0;
+    const held = packItem ?? this.equippedItems.find((i) => i.id === guid);
+    if (dt && held) {
+      dt.effectAllowed = 'move';
+      dt.setData('text/plain', `inv:0x${guid.toString(16)}`);
+      this.setItemDragImage(dt, this.heldItemDragIconSpec(held));
+    }
+    setTimeout(leaveList, 0);
+  }
+
+  /**
    * VISUAL.spell-icon-composite — ClientMagicSystem::GetSpellIcon @ 00568bf0:
    * the spell's CompositeSpellIcon surface (ui/SpellIconComposite.ts: the
    * scarab power-level backdrop, the icon, the Reversed / NonReversed tint
@@ -16962,8 +16999,7 @@ export class GameUI {
             if (e.dataTransfer) {
               e.dataTransfer.effectAllowed = 'move';
               e.dataTransfer.setData('text/plain', `equip:${equipped.slot}`);
-              this.setItemDragImage(e.dataTransfer, { iconDid: equipped.iconDid ?? 0, overlayDid: equipped.iconOverlayDid,
-                underlayDid: equipped.iconUnderlayDid, itemType: equipped.itemType, effects: equipped.uiEffects });
+              this.setItemDragImage(e.dataTransfer, this.heldItemDragIconSpec(equipped));
             }
             this.beginItemListDragWaiting(equipped.id);
           });
@@ -17098,6 +17134,11 @@ export class GameUI {
           if (e.dataTransfer) {
             e.dataTransfer.effectAllowed = 'move';
             e.dataTransfer.setData('text/plain', `equip:${worn.slot}`);
+            // BUG.paperdoll-figure-drag-ghost — PrepareDragIcon @ 004a4580 puts the
+            // worn item's GetDragIcon on m_dragIcon, and the 0x21 branch hands
+            // it to StartDragandDrop at (0x10, 0x10): the slot drag's icon.
+            // Without it the browser snapshots the empty band (no ghost).
+            this.setItemDragImage(e.dataTransfer, this.heldItemDragIconSpec(worn));
           }
         });
         dragBand.addEventListener('dragend', () => {
@@ -17360,8 +17401,7 @@ export class GameUI {
               if (e.dataTransfer) {
                 e.dataTransfer.effectAllowed = 'move';
                 e.dataTransfer.setData('text/plain', `inv:0x${packItem.id.toString(16)}`);
-                this.setItemDragImage(e.dataTransfer, { iconDid: packItem.iconDid ?? 0, overlayDid: packItem.iconOverlayDid,
-                  underlayDid: packItem.iconUnderlayDid, itemType: packItem.itemType, effects: packItem.uiEffects });
+                this.setItemDragImage(e.dataTransfer, this.heldItemDragIconSpec(packItem));
               }
               this.beginItemListDragWaiting(packItem.id);
             });
@@ -17692,8 +17732,7 @@ export class GameUI {
             if (e.dataTransfer) {
               e.dataTransfer.effectAllowed = 'move';
               e.dataTransfer.setData('text/plain', `inv:0x${item.id.toString(16)}`);
-              this.setItemDragImage(e.dataTransfer, { iconDid: item.iconDid ?? 0, overlayDid: item.iconOverlayDid,
-                underlayDid: item.iconUnderlayDid, itemType: item.itemType, effects: item.uiEffects });
+              this.setItemDragImage(e.dataTransfer, this.heldItemDragIconSpec(item));
             }
             this.beginItemListDragWaiting(item.id);
           });
@@ -33367,25 +33406,20 @@ export class GameUI {
    * toolbar, the 3D view. A lowered split size is refused first ("You cannot
    * split items from this panel") and reset to the whole stack.
    */
-  beginSellListDrag(guid: number): void {
+  beginSellListDrag(guid: number, dt: DataTransfer | null = null): void {
     const d = this.vendorData;
     const at = d.sellList.findIndex((e) => e.guid === guid);
     if (at === -1) return;
-    this.worldDragGuid = 0;
-    this.dragSourceSlot = null;
-    // A worn item on the sell list is not a pack drag (it was index -1 before).
-    this.dragItemGuid = this.inventoryItems.some((i) => i.id === guid) ? guid : 0;
     if (this.toolbarSplitSize < this.toolbarMaxSplitSize) {
       this.displayErrorText('You cannot split items from this panel');
       this.setToolbarSplitSize(this.toolbarMaxSplitSize);
     }
-    // After the browser has taken the drag image from the cell (a re-render now would cancel the drag).
-    setTimeout(() => {
+    this.beginOwnedListDragOut(guid, dt, () => {
       const i = d.sellList.findIndex((e) => e.guid === guid);
       if (i === -1) return;
       d.sellList.splice(i, 1);
       if (this.vendorVisible) this.renderVendorPanel();
-    }, 0);
+    });
   }
 
   private populateVendorSellingPage(handle: LayoutHandle): void {
@@ -33430,9 +33464,9 @@ export class GameUI {
           d.sellList.splice(d.sellList.indexOf(x.entry), 1);
           this.renderVendorPanel();
         },
-        onDragStart: (it, idx) => {
+        onDragStart: (it, idx, dt) => {
           const x = entries[idx];
-          if (x) this.beginSellListDrag(x.entry.guid);
+          if (x) this.beginSellListDrag(x.entry.guid, dt);
         },
       });
 
@@ -33547,7 +33581,7 @@ export class GameUI {
       onExamine?: (item: (typeof items)[number], idx: number) => void;
       onDoubleClick?: (item: (typeof items)[number], idx: number) => void;
       /** The owner's RecvNotice_ItemListBeginDrag (a drag out of the list). */
-      onDragStart?: (item: (typeof items)[number], idx: number) => void;
+      onDragStart?: (item: (typeof items)[number], idx: number, dt: DataTransfer | null) => void;
       /** The cell's hover text, or null for none (vendorHoverText). */
       hoverText?: (item: (typeof items)[number], idx: number) => string | null;
     },
@@ -33660,7 +33694,7 @@ export class GameUI {
       if (gestures?.onDragStart) {
         const onDragStart = gestures.onDragStart;
         cell.draggable = true;
-        cell.addEventListener('dragstart', () => onDragStart(item, idx));
+        cell.addEventListener('dragstart', (e) => onDragStart(item, idx, e.dataTransfer));
       }
       strip.appendChild(cell);
     }
@@ -34243,7 +34277,9 @@ export class GameUI {
         this.onExamineObject?.(item.id);
       });
       cell.draggable = true;
-      cell.addEventListener('dragstart', () => this.removeSalvageItem(item.id));
+      cell.addEventListener('dragstart', (e) => {
+        this.beginOwnedListDragOut(item.id, e.dataTransfer, () => this.removeSalvageItem(item.id));
+      });
       row.appendChild(cell);
     }
     listEl.appendChild(row);
@@ -36156,7 +36192,10 @@ export class GameUI {
             if (inv) this.selectHeldItem(inv);
             if (item.guid !== undefined) this.onExamineObject?.(item.guid);
           },
-          onDragStart: (item) => { if (item.guid !== undefined) this.removeHousePaymentItem(op, item.guid); },
+          onDragStart: (item, _idx, dt) => {
+            const guid = item.guid;
+            if (guid !== undefined) this.beginOwnedListDragOut(guid, dt, () => this.removeHousePaymentItem(op, guid));
+          },
         },
       );
     } else {
@@ -36173,7 +36212,9 @@ export class GameUI {
           if (inv) this.selectHeldItem(inv);
         });
         cell.draggable = true;
-        cell.addEventListener('dragstart', () => this.removeHousePaymentItem(op, p.guid));
+        cell.addEventListener('dragstart', (e) => {
+          this.beginOwnedListDragOut(p.guid, e.dataTransfer, () => this.removeHousePaymentItem(op, p.guid));
+        });
         listEl.appendChild(cell);
       }
     }

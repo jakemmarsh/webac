@@ -1386,6 +1386,9 @@ export function doorOnTheWay(p: { x: number; y: number }, me: { x: number; y: nu
   return ahead && segmentDistance(p, me, aim) < 6;
 }
 
+/** The server's out-of-ammunition line (WeenieError 0x3F8; the same text in every era). */
+const OUT_OF_AMMUNITION = /^You are out of ammunition!?$/i;
+
 /** A move this far in one tick is a teleport (a portal, a recall), not a walk: a run covers about 1.2 m a tick. */
 const PORTAL_JUMP_M = 40;
 
@@ -15487,6 +15490,9 @@ export class AgentApi {
       let idleSince: number | null = null;
       // When the loop first held a send for your body being in the air (null: not holding).
       let airSince: number | null = null;
+      // When the loop first held a send for the client's busy count (null: not holding), and whether its overrun was said.
+      let busySince: number | null = null;
+      let busyHeldSaid = false;
       let sent = false;
       // The first request's time and the straight distance to it then (the stuck-approach test).
       let sentAt: number | null = null;
@@ -15551,6 +15557,14 @@ export class AgentApi {
           const next = this.afterKill(guid);
           if (this.attackTarget === guid) { this.attackTarget = 0; this.dyingSeen.delete(guid); this.push('target-died', `${name} #${guid.toString(16)} died${next}`, guid); }
           return { ok: true, message: `${name} #${guid.toString(16)} is dead${next}` };
+        }
+        // Out of ammunition: the server says so and puts you in peace (ACE Player_Missile; the AC1999 server's
+        // FireMissile), and no request can loose anything until arrows are wielded. The order ends with the reason: it
+        // stayed "attacking" in peace, in silence (a bow on the AC1999 server, 2026-12-18).
+        if (this.events.some((e) => e.seq > startSeq && e.type === 'chat' && OUT_OF_AMMUNITION.test(e.text.replace(/^\([a-z]+\) /i, '').trim()))) {
+          this.host.cancelAttack();
+          if (this.attackTarget === guid) { this.attackTarget = 0; this.push('target-lost', `${name} #${guid.toString(16)}: you are out of ammunition`, guid); }
+          return { ok: false, message: `out of ammunition: the attack on ${name} stopped and the server put you in peace. ac_equip more (ac_inventory lists them), then ac_attack again` };
         }
         if (!this.host.object(guid)) {
           noteReach();
@@ -15755,7 +15769,25 @@ export class AgentApi {
         // HandleActionTargetedMeleeAttack: IsBusy, set for a kit's bandaging or a drink's motion), and that line read as the
         // kit failing: the routine's Adept Healing Kit healed 81 at 07:14:43.9, the re-sent attack at 42.7 drew the
         // refusal, and Bulwark kitted again by hand (Aerbax Haven, 2026-10-18).
-        if (this.host.busy()) { idleSince = null; quietSince = null; lastActivity = now; return null; }
+        // Held for BUSY_WAIT_MS at most, as every other wait on the busy count is (waitNotBusy): a count nothing releases
+        // (BUG.commence-twice-busy-pin: the AC1999 server's second CommenceAttack; a UseDone that never comes) held
+        // every attack for ever, in silence, with the 20 s give-up reset each tick ("attacking", no arrow, no line: a bow
+        // on the public AC1999 server, 2026-12-18). Past it the attack goes out, as the attack key's does (neither
+        // client gates an attack on the busy count), and says so once.
+        if (this.host.busy() && (busySince === null || now - busySince < AgentApi.BUSY_WAIT_MS)) {
+          busySince ??= now; idleSince = null; quietSince = null; lastActivity = now; return null;
+        }
+        if (busySince !== null) {
+          const ms = now - busySince;
+          const still = this.host.busy();
+          if (still && !busyHeldSaid) {
+            busyHeldSaid = true;
+            this.trace(`attack: ${name} #${guid.toString(16)} held ${(ms / 1000).toFixed(1)} s by the busy count, sent anyway`);
+            this.push('chat', `(system) [Agent] the attack on ${name} #${guid.toString(16)} waited ${(ms / 1000).toFixed(1)} s for a cast or use that never finished (the hourglass is still up) and goes out anyway`, guid);
+          }
+          // Still busy: the hold stays spent (no second wait); free again: the next use or cast gets a whole wait.
+          if (!still) busySince = null;
+        }
         // In the air (a jump, a drop of the run-up or of a walk just before): ACE refuses an attack then (Player_Melee
         // HandleActionTargetedMeleeAttack / Player_Missile: "You can't do that while in the air!"), as it refuses a cast
         // (2026-10-19 16:11:35Z). Held up to LAND_WAIT_MS, then sent whatever; the wait is said once it goes out.

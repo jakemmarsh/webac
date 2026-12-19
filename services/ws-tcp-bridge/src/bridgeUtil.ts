@@ -557,18 +557,20 @@ export type OriginVerdict = 'allowed' | 'none_observed' | 'none' | 'loopback' | 
  * cross-site fetch, and our page is always cross-site to the bridge, so there
  *   - a loopback origin is a copy served from someone's own machine: refused unless allowLoopbackOrigins;
  *   - a missing Origin is not a browser on our site: per requireOrigin it is admitted and logged
- *     ('observe'), refused ('enforce') or admitted ('off'). `healthCheck` (a plain request for
- *     /healthz: the container's HEALTHCHECK, the deploy agent, uptime checks) always passes without one.
+ *     ('observe'), refused ('enforce') or admitted ('off'). `noOrigin` names the two requests that
+ *     pass without one even under 'enforce' (noOriginRoute): 'health' (or true) always and unlogged,
+ *     'telemetry' admitted and still logged ('none_observed').
  * Our own non-browser tools pass with the tool key instead (toolKeyVerdict), which the caller checks.
  * Best effort: a non-browser client can send any Origin it likes.
  */
-export function originVerdict(origin: string | undefined, policy: OriginPolicy, healthCheck = false): OriginVerdict {
+export function originVerdict(origin: string | undefined, policy: OriginPolicy, noOrigin: boolean | NoOriginRoute = false): OriginVerdict {
   const allowed = policy.allowedOrigins;
   if (allowed === '*') return 'allowed';
   const strict = allowed.length > 0;
   if (origin === undefined || origin.trim() === '') {
+    const healthCheck = noOrigin === true || noOrigin === 'health';
     if (!strict || healthCheck || policy.requireOrigin === 'off') return 'allowed';
-    return policy.requireOrigin === 'enforce' ? 'none' : 'none_observed';
+    return policy.requireOrigin === 'enforce' && noOrigin !== 'telemetry' ? 'none' : 'none_observed';
   }
   const normalized = origin.trim().replace(/\/+$/, '').toLowerCase();
   if (allowed.includes(normalized)) return 'allowed';
@@ -580,10 +582,47 @@ export function originVerdict(origin: string | undefined, policy: OriginPolicy, 
 }
 
 /** Whether originVerdict admits the request. `policy` may be the bare allowlist: then the defaults apply (observe; no loopback beside a named list). */
-export function isOriginAllowed(origin: string | undefined, policy: OriginPolicy | string[] | '*', healthCheck = false): boolean {
+export function isOriginAllowed(origin: string | undefined, policy: OriginPolicy | string[] | '*', noOrigin: boolean | NoOriginRoute = false): boolean {
   const p: OriginPolicy = policy === '*' || Array.isArray(policy) ? { allowedOrigins: policy, requireOrigin: 'observe', allowLoopbackOrigins: false } : policy;
-  const v = originVerdict(origin, p, healthCheck);
+  const v = originVerdict(origin, p, noOrigin);
   return v === 'allowed' || v === 'none_observed';
+}
+
+/**
+ * The two kinds of request a strict bridge answers without an Origin header even under
+ * BRIDGE_REQUIRE_ORIGIN=enforce (SEC.bridge-own-sites-enforce-ready), or null for every other:
+ *   'health'    a plain request for /healthz (the container's HEALTHCHECK, the deploy agent, uptime
+ *               checks): answered in every mode, never logged;
+ *   'telemetry' a POST to /client-errors or /client-preworld. Our page sends these as `no-cors`
+ *               keepalive fetches and beacons (TelemetryOutbox.defaultTelemetrySend), and some
+ *               players' browsers send such a POST with no Origin while their world-list fetch and
+ *               sockets carry ours (production 2026-12-17/18: 7 of 2028 pre-world reports, four page
+ *               loads, three builds). Refusing them would drop real players' reports, so they stay
+ *               admitted and logged (`origin_missing mode="enforce"`). The routes only write a
+ *               validated, size-capped, rate-limited log line and return nothing. A preflight
+ *               (OPTIONS) is a CORS request and always has an Origin: it is not included.
+ * A WebSocket upgrade on either path is a socket, not one of these.
+ */
+export type NoOriginRoute = 'health' | 'telemetry';
+export const TELEMETRY_POST_ROUTES: ReadonlySet<string> = new Set(['/client-errors', '/client-preworld']);
+export function noOriginRoute(method: string | undefined, path: string, upgrade: boolean): NoOriginRoute | null {
+  if (upgrade) return null;
+  if (path === '/healthz') return 'health';
+  if (method === 'POST' && TELEMETRY_POST_ROUTES.has(path)) return 'telemetry';
+  return null;
+}
+
+/**
+ * Which browser a `ua="browser"` origin_missing line came from: engine + major version
+ * (`firefox/68`, `safari/15`, `chrome/131`, `edge/131`), or 'other'. It names the browsers that
+ * send our telemetry POST without an Origin; never the header itself.
+ */
+export function browserFamily(ua: string | string[] | undefined): string {
+  const s = ((Array.isArray(ua) ? ua[0] : ua) ?? '').slice(0, 512).toLowerCase();
+  const m = /\b(edg|edga|edgios)\/(\d{1,4})/.exec(s) ?? /\b(firefox|fxios)\/(\d{1,4})/.exec(s) ?? /\b(chrome|crios)\/(\d{1,4})/.exec(s);
+  if (m) return `${m[1].startsWith('edg') ? 'edge' : m[1] === 'fxios' ? 'firefox' : m[1] === 'crios' ? 'chrome' : m[1]}/${m[2]}`;
+  const safari = /\bversion\/(\d{1,4})[\d.]* (?:mobile\/\S+ )?safari\//.exec(s);
+  return safari ? `safari/${safari[1]}` : 'other';
 }
 
 /**
@@ -612,7 +651,8 @@ export function userAgentFamily(ua: string | string[] | undefined): string {
  * they are covered, except on a bridge that serves its own pairing page (`ownPairingPage`: no
  * BRIDGE_CONNECT_PAGE), whose same-origin POST carries the bridge's own public origin.
  * Everything else (telemetry posts, /servers, /healthz, /routines, /metrics, unknown paths) is covered;
- * /healthz alone answers a request with no Origin in every mode (originVerdict's `healthCheck`).
+ * /healthz answers a request with no Origin in every mode, and so do the two telemetry POSTs
+ * (noOriginRoute).
  */
 export function originCheckExempt(path: string, ownPairingPage: boolean): boolean {
   if (path === '/mcp' || path.startsWith('/.well-known/oauth')) return true;

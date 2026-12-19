@@ -92,9 +92,17 @@ const POWER_EPSILON = 0.01;
  *   abort             AbortAutomaticAttack from a caller that named no reason
  *   unknown           repeatAttacking cleared with no reason: a path this list misses (tests fail on it)
  */
+/** WeenieError YouAreOutOfAmmunition (ACE.Entity/Enum/WeenieError.cs; the AC1999 server's WERROR_COMBAT_OUT_OF_AMMO). */
+export const OUT_OF_AMMO_ERROR = 0x3f8;
+/** Its text, as ACE sends it in a transient string (Player_Missile.cs). */
+export const OUT_OF_AMMO_TEXT = 'You are out of ammunition!';
+
 export const REPEAT_END_REASONS = [
   'ready_wait', 'not_ready', 'commence_wait', 'attack_done_error', 'repeat_off', 'selection', 'take_control',
   'weenie_error', 'escape', 'jump', 'mode_change', 'mode_refused', 'reset', 'abort', 'unknown',
+  // The server said "You are out of ammunition!" during the repeat (noteOutOfAmmunition): whatever then ended it
+  // (an AttackDone code, the stance change, a cancel) is reported under this reason, with that end's code.
+  'out_of_ammo',
 ] as const;
 export type RepeatEndReason = typeof REPEAT_END_REASONS[number];
 
@@ -109,6 +117,11 @@ export interface RepeatEndInfo {
   target: number;
   /** AttackDone {0} received during this repeat. */
   shots: number;
+  /**
+   * BUG.commence-twice-busy-pin — CommenceAttacks received during this repeat while the one before had no AttackDone
+   * yet (each would have left the busy count one up for the session).
+   */
+  recommences: number;
   /** ms since this repeat's last AttackDone / CommenceAttack / attack sent; null when there was none. */
   sinceDoneMs: number | null;
   sinceCommenceMs: number | null;
@@ -250,6 +263,8 @@ export class AttackRequestController {
   private repeating = false;
   /** TELEM.attack-repeat-ended — this repeat's counters (seconds on deps.now's clock; 0: none yet). */
   private repeatShots = 0;
+  private repeatRecommences = 0;
+  private repeatOutOfAmmo = false;
   private repeatTarget = 0;
   private repeatMode: 'melee' | 'missile' | null = null;
   private repeatSentAt = 0;
@@ -286,10 +301,21 @@ export class AttackRequestController {
     else this.endRepeat('unknown');
   }
 
+  /**
+   * The server's out-of-ammunition notice (WeenieError 0x3F8 from GDLE and the AC1999 server; ACE's transient string
+   * of the same text). Telemetry only: neither client ends a repeat on it (0x3F8 is not one of HandleFailureEvent's
+   * five abort codes), so nothing about the attack changes here.
+   */
+  noteOutOfAmmunition(): void {
+    if (this.repeating) this.repeatOutOfAmmo = true;
+  }
+
   private beginRepeat(): void {
     if (this.repeating) return;
     this.repeating = true;
     this.repeatShots = 0;
+    this.repeatRecommences = 0;
+    this.repeatOutOfAmmo = false;
     this.repeatTarget = 0;
     this.repeatMode = null;
     this.repeatSentAt = 0;
@@ -305,8 +331,11 @@ export class AttackRequestController {
     try {
       const now = this.deps.now();
       const since = (at: number): number | null => (at === 0 ? null : Math.max(0, Math.round((now - at) * 1000)));
+      // TELEM.attack-repeat-ended — a repeat the server ran out of ammunition in ends as that, whatever ended it.
+      if (this.repeatOutOfAmmo) { reason = 'out_of_ammo'; error ??= OUT_OF_AMMO_ERROR; }
       this.deps.onRepeatEnded({
         reason, error, mode: this.repeatMode, target: this.repeatTarget, shots: this.repeatShots,
+        recommences: this.repeatRecommences,
         sinceDoneMs: since(this.repeatDoneAt), sinceCommenceMs: since(this.repeatCommenceAt), sinceSentMs: since(this.repeatSentAt),
       });
     } catch { /* telemetry never changes the attack */ }
@@ -516,11 +545,26 @@ export class AttackRequestController {
    * release now queues (attackWhenResponseReceived) instead of swinging.
    * Every CommenceAttack ends with IncrementBusyCount (the Wait cursor until
    * AttackDone), the request-in-progress early-out included.
+   *
+   * BUG.commence-twice-busy-pin (ours, a named browser-UX exception): both
+   * clients increment on every CommenceAttack (end of retail @ 0056ad20, 1999
+   * @ 0x004f8dc0) and AttackDone gives back one count behind the one
+   * attackInProgress flag (@ 0056c500, 1999 @ 0x004f8bb0), so a second
+   * CommenceAttack with no AttackDone between leaves a count nothing ever
+   * releases: the hourglass until the session ends. The AC1999 server (and
+   * GDLE, the same AttackManager) does send that: a missile repeat's only
+   * AttackDone is the one behind its Reload's motion-done (AttackManager.cpp
+   * OnMotionDone; CMissileAttackEvent::ShouldNotifyAttackDone is false), while
+   * the next CommenceAttack goes out when the charge clock, power + 1 s, runs
+   * out (AttackEventData.cpp Update), Reload finished or not. The attack in
+   * progress holds one count however often the server commences it.
    */
   handleCommenceAttack(): void {
     if (this.currentBuildIsAutomatic && this.repeatAttacking) this.serverCommencesRepeats = true;
     this.automaticBuildParkedAt = 0;
     if (this.repeating) this.repeatCommenceAt = this.deps.now();
+    const counted = this.attackInProgress;
+    if (counted && this.repeating) this.repeatRecommences++;
     this.attackInProgress = true;
     this.attackServerResponsePending = true;
     if (!this.attackRequestInProgress) {
@@ -529,7 +573,7 @@ export class AttackRequestController {
       this.buildInProgress = false;
       this.buildStartTime = 0;
     }
-    this.deps.incrementBusyCount?.();
+    if (!counted) this.deps.incrementBusyCount?.();
   }
 
   /** HandleDefenderNotificationEvent @ 0056c920 / HandleEvasionDefenderNotificationEvent @ 0056c620. */

@@ -572,6 +572,20 @@ describe('GameUI — a sell-list entry drags off the list and on as the player\'
     expect(ui.vendorData.sellList).toEqual([]);
   });
 
+  it('BUG.paperdoll-figure-drag-ghost — the sell-list drag shows the item\'s drag icon at (16, 16) (ItemList_BeginDrag → PrepareDragIcon), the pack drag\'s own', () => {
+    const specs: unknown[] = [];
+    const real = ui.itemDragIconCanvas;
+    ui.itemDragIconCanvas = (spec: unknown) => { specs.push(spec); return domWindow.document.createElement('canvas'); };
+    const images: Array<[number, number]> = [];
+    try {
+      ui.beginSellListDrag(SWORD, { setData: () => {}, setDragImage: (_el: unknown, x: number, y: number) => { images.push([x, y]); } });
+    } finally {
+      ui.itemDragIconCanvas = real;
+    }
+    expect(specs).toEqual([ui.heldItemDragIconSpec(ui.inventoryItems.find((i: { id: number }) => i.id === SWORD))]);
+    expect(images).toEqual([[16, 16]]);
+  });
+
   it('a lowered split size is refused and reset: "You cannot split items from this panel"', () => {
     const shown: string[] = [];
     const spy = vi.spyOn(ui, 'displayErrorText').mockImplementation((t: unknown) => { shown.push(String(t)); });

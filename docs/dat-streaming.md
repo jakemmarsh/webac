@@ -663,7 +663,7 @@ era's name:
 | `classicace-infiltration-1.9` | dat-sets/classicace-infiltration-1.9 (portal 10006 / cell 10001 / local 10002, highres = EoR) | 50,971 / 530 MB |
 | `classicace-customdm-1.60` | dat-sets/classicace-customdm-1.60 (portal 20044 / cell 20011 / local 20011, highres = EoR) | 51,459 / 531 MB |
 | `classic-dereth-1.1` | portal + cell from dat-sets/classic-dereth-1.1; local + highres = EoR | 50,960 / 538 MB |
-| `darkdestiny-1.3` | dat-sets/darkdestiny-1.3 (portal 10086 / cell 10009 / local 10002, highres = EoR's files); Dark Destiny's own release, republished per release (docs/dark-majesty-support.md). Streamed only: no raw whole DATs. `--world-db none` | see the publish run |
+| `darkdestiny-1.4` | dat-sets/darkdestiny-1.4 (portal 10121 / cell 10010 / local 10002, highres = EoR's files); Dark Destiny's own release, republished per release (docs/dark-majesty-support.md). Streamed only: no raw whole DATs. `--world-db none` | see the publish run |
 
 `npx tsx tools/publish-dats-r2.ts --dat-dir <dir> --set <name> [--stage-only | --execute]`. Byte-identical files with
 end of retail dedupe in the bucket by hash, and each pointer carries its own `dats` headers (no EoL fallback).

@@ -184,7 +184,7 @@ export const DREAMWEAVE_COMPAT: CompatEntry = {
  * 2026-12-18; a chat line the same day says 3, so the stricter 2 is used).
  * From the old Railway address every webAC login was booted (prod logs
  * 2026-10-22..29: 9 login_refused, token boot_other, 0 char_list), so it was
- * listed VPN_BLOCK (COMPAT.jawntide-vpn-block). From the AWS address,
+ * refused as a VPN block (COMPAT.jawntide-vpn-block). From the AWS address,
  * 2026-12-18, tools/probe-world-access.ts --only JawnTide --recheck-blocked
  * made a fresh account and character and stayed in the world for the whole
  * listen with no boot, so it is enterable again (COMPAT.jawntide-open).
@@ -194,7 +194,7 @@ export const DREAMWEAVE_COMPAT: CompatEntry = {
  * warning and the limits, as for AC1999 and DreamWeave: the bridge then lets
  * two sessions in per real player address. If its boots return
  * (boot_vpn_blocked / boot_address_limit from this world: docs/monitoring.md),
- * list it VPN_BLOCK again.
+ * refuse it again (REOPENED WORLDS, below).
  */
 export const JAWNTIDE_COMPAT: CompatEntry = {
   compat: 'ok',
@@ -227,20 +227,39 @@ function gdleWebRegistration(name: string, url: string): CompatEntry {
 }
 
 /**
- * A world whose anti-VPN / IP-reputation check refuses the hosted bridge's
- * egress (a cloud data-centre address), so it refuses every webAC player.
- * Listed, but ENTER is refused with this reason instead of leaving players
- * held in portal space or booted at login. Remove the entry once the
- * operator exempts the bridge (docs/operators.md, "If your world blocks VPNs
- * or proxies"); tools/probe-world-access.ts re-checks a world.
+ * REOPENED WORLDS. No world is refused for a VPN / proxy check today.
+ *
+ * From 2026-10-12 three worlds' anti-VPN / IP-reputation checks refused the
+ * hosted bridge's address (then Railway's), so every webAC player, and each
+ * was listed `compat: 'incompatible'`, note "Blocks webAC", with the reason
+ * "Its VPN check refuses webAC players. We're working on a fix." (the
+ * launcher refused ENTER with it instead of leaving players held in portal
+ * space or booted at login):
+ * - Conquest (2d7bfb40-7726-4951-b65f-b4948807e602), blocked 2026-10-12: in
+ *   the world, chat "VPN/Proxy connections are not permitted on this server.
+ *   Please disconnect from your VPN and try again.", held in portal space.
+ *   Still refused on the 2026-11-23 recheck. Reopened 2026-12-18.
+ * - AChard (9d17ce44-7db5-40c1-b7bb-a01c9de21d00), blocked 2026-10-12: at
+ *   login, "You have been booted from Asheron's Call Connections from VPN /
+ *   proxy disallowed by server policy." Still refused on the 2026-11-23
+ *   recheck. Reopened 2026-12-18.
+ * - JawnTide, blocked 2026-10-29, reopened 2026-12-18 with a per-address rule
+ *   (JAWNTIDE_COMPAT).
+ * The 2026-12-18 survey (tools/probe-world-access.ts --recheck-blocked
+ * through playwebac.com from the AWS address, a fresh account and character
+ * on each) entered Conquest and AChard in about 45 s with no boot and no
+ * VPN / proxy text; neither stated a per-address rule, so they have no entry
+ * here and ride the default: compat ok on the shared address, no
+ * perIpLimits (COMPAT.conquest-achard-open).
+ *
+ * If a world's check refuses webAC again (a boot_vpn_blocked /
+ * boot_address_limit token from it, or a run of boot_other with no
+ * char_list: docs/monitoring.md), list it in SERVER_COMPAT.byId again as an
+ * `incompatible` entry with that note and reason (CompatEntry.reason;
+ * serverDirectory.withDetection keeps the reason over era detection), and
+ * take it out of BRIDGE_EGRESS_SERVERS if it is there. docs/operators.md,
+ * "If your world blocks VPNs or proxies".
  */
-export const VPN_BLOCK: CompatEntry = {
-  compat: 'incompatible',
-  note: 'Blocks webAC',
-  // Fits the launcher's 2-line details note. The long-term fix: an ACE change so a
-  // trusted relay (the bridge) can pass the player's real address to the VPN check.
-  reason: "Its VPN check refuses webAC players. We're working on a fix.",
-};
 
 /**
  * Dark Destiny (ClassicACE, Infiltration ruleset: "Hybrid classic/custom
@@ -274,13 +293,8 @@ export const SERVER_COMPAT: CompatOverlay = {
     // Web-form registration only (byId wins over byEmu, so these repeat GDLE_BETA).
     'a7502ac9-0cec-4caf-b81c-b3eb40a4689a': gdleWebRegistration('Reefcull', 'http://reefcull.gdleac.com/'),
     'f023fbf9-caab-4745-8205-81c4d7c061ad': gdleWebRegistration('Harvestbud', 'http://harvestbud.gdleac.com/'),
-    // VPN/proxy checks that refuse the bridge (tools/probe-world-access.ts, 2026-10-12).
-    // In the world, chat: "VPN/Proxy connections are not permitted on this
-    // server. Please disconnect from your VPN and try again."; held in portal space.
-    '2d7bfb40-7726-4951-b65f-b4948807e602': VPN_BLOCK, // Conquest
-    // At login: "You have been booted from Asheron's Call Connections from
-    // VPN / proxy disallowed by server policy."
-    '9d17ce44-7db5-40c1-b7bb-a01c9de21d00': VPN_BLOCK, // AChard
+    // Conquest and AChard were refused here as VPN blocks 2026-10-12..12-18
+    // (REOPENED WORLDS, above); they have no entry now.
     // Up to two accounts logged in per person (JAWNTIDE_COMPAT); its VPN check
     // no longer refuses the bridge (2026-12-18).
     '19c05a84-551c-428e-859e-9ea2fd06592e': JAWNTIDE_COMPAT, // JawnTide

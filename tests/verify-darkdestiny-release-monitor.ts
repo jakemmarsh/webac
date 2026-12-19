@@ -50,7 +50,7 @@ describe('dat-release.py: a DAT-version boot from Dark Destiny', () => {
     ]);
     const lines = out.trim().split('\n');
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatch(/^FINDING darkdestiny release: Dark Destiny has a newer DAT release than darkdestiny-1\.3; Jake pastes the new Mega link/);
+    expect(lines[0]).toMatch(/^FINDING darkdestiny release: Dark Destiny has a newer DAT release than darkdestiny-1\.4; Jake pastes the new Mega link/);
     expect(lines[0]).toContain('3 session(s) booted, first 2026-12-20T03:01:00');
     expect(lines[0]).not.toMatch(/198\.51\.100\.7/);
   });
@@ -62,13 +62,13 @@ describe('dat-release.py: a DAT-version boot from Dark Destiny', () => {
 
   it('names the set from the config it is given (the next release needs no script change)', () => {
     const cfg = path.join(dir, 'next.json');
-    writeFileSync(cfg, JSON.stringify({ eraDatSets: { darkdestiny: 'https://dats.example.org/v1/sets/darkdestiny-1.4.json' } }));
-    expect(run([refused({ token: 'boot_dat_location_missing' })], { config: cfg })).toContain('newer DAT release than darkdestiny-1.4;');
+    writeFileSync(cfg, JSON.stringify({ eraDatSets: { darkdestiny: 'https://dats.example.org/v1/sets/darkdestiny-1.5.json' } }));
+    expect(run([refused({ token: 'boot_dat_location_missing' })], { config: cfg })).toContain('newer DAT release than darkdestiny-1.5;');
   });
 
   it('says so when the server is BEHIND the hosted set (boot_dat_newer), as its own line', () => {
     const out = run([refused({ token: 'boot_dat_newer' })]);
-    expect(out).toMatch(/^FINDING darkdestiny release: Dark Destiny's server runs OLDER DATs than darkdestiny-1\.3/);
+    expect(out).toMatch(/^FINDING darkdestiny release: Dark Destiny's server runs OLDER DATs than darkdestiny-1\.4/);
     expect(out).not.toContain('Jake pastes');
   });
 
@@ -85,8 +85,8 @@ describe('dat-release.py: a DAT-version boot from Dark Destiny', () => {
 
   it('an ack holding the hosted set\'s name quiets it; an ack for an earlier set, or an empty one, does not', () => {
     const boots = [refused({ token: 'boot_dat_location_missing' })];
-    expect(run(boots, { ack: 'darkdestiny-1.3\n' })).toMatch(/^ACKNOWLEDGED darkdestiny release: Dark Destiny has a newer DAT release than darkdestiny-1\.3/);
-    expect(run(boots, { ack: 'darkdestiny-1.2\n' })).toMatch(/^FINDING darkdestiny release/);
+    expect(run(boots, { ack: 'darkdestiny-1.4\n' })).toMatch(/^ACKNOWLEDGED darkdestiny release: Dark Destiny has a newer DAT release than darkdestiny-1\.4/);
+    expect(run(boots, { ack: 'darkdestiny-1.3\n' })).toMatch(/^FINDING darkdestiny release/);
     expect(run(boots, { ack: '' })).toMatch(/^FINDING darkdestiny release/);
   });
 });

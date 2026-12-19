@@ -10,6 +10,7 @@
  * Then point a game page (or tools/ac-agent `bridge=`) at ws://localhost:9601.
  */
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
+import { bridgeSocketHeaders } from '../lib/keyed-websocket.js';
 
 const [target, ...maps] = process.argv.slice(2);
 if (!target || maps.length === 0) {
@@ -21,7 +22,8 @@ for (const m of maps) {
   const [port, ip] = m.split('=');
   const wss = new WebSocketServer({ port: Number(port), host: '127.0.0.1' });
   wss.on('connection', (client, req) => {
-    const upstream = new WebSocket(`${target}${req.url ?? '/'}`, { headers: { 'x-real-ip': ip } });
+    // The proxy drops the page's Origin: it passes it on, with the tool key for our own bridge.
+    const upstream = new WebSocket(`${target}${req.url ?? '/'}`, { headers: { 'x-real-ip': ip, ...bridgeSocketHeaders(target, req.headers.origin) } });
     const queued: Array<[RawData, boolean]> = [];
     client.on('message', (d, isBinary) => {
       if (upstream.readyState === WebSocket.OPEN) upstream.send(d, { binary: isBinary });

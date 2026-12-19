@@ -26,10 +26,10 @@ import {
   buildModifyCharacterSquelchPayload, buildFriendsCommand1999, BinaryWriter,
 } from '../../packages/network/src/index.js';
 import type { ConnectionEvent, GameMessage } from '../../packages/network/src/index.js';
-import { WebSocket as NodeWebSocket } from 'ws';
+import { installKeyedWebSocket } from '../lib/keyed-websocket.js';
 
-// Node 20 has no global WebSocket; the bridge's `ws` package stands in.
-(globalThis as { WebSocket?: unknown }).WebSocket ??= NodeWebSocket;
+// The `ws` client, with the tool key for our own bridge (no Origin from Node; tools/lib/tool-key.mjs).
+installKeyedWebSocket();
 
 const args = process.argv.slice(2);
 const opt = (n: string) => { const i = args.indexOf(n); return i > -1 ? args[i + 1] : undefined; };

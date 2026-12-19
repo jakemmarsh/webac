@@ -906,7 +906,7 @@ export const ATTACK_REPEAT_OUTCOMES = ['attack_repeat_ended', 'attack_repeat_stu
 /** renderer controllers/AttackRequest.ts REPEAT_END_REASONS. */
 export const REPEAT_END_REASONS = [
   'ready_wait', 'not_ready', 'commence_wait', 'attack_done_error', 'repeat_off', 'selection', 'take_control',
-  'weenie_error', 'escape', 'jump', 'mode_change', 'mode_refused', 'reset', 'abort', 'unknown',
+  'weenie_error', 'escape', 'jump', 'mode_change', 'mode_refused', 'reset', 'abort', 'unknown', 'out_of_ammo',
 ] as const;
 const ATTACK_REPEAT_MODES = ['melee', 'missile', 'none'] as const;
 /** renderer AttackRepeatReporter STUCK_ENDED_BY. */
@@ -922,6 +922,8 @@ export interface ClientAttackRepeatEvent extends WorldIds {
   mode: typeof ATTACK_REPEAT_MODES[number] | null;
   /** AttackDone {0} received during the repeat. */
   shots: number | null;
+  /** CommenceAttacks that arrived with the one before unanswered (BUG.commence-twice-busy-pin). */
+  recommences: number | null;
   sinceDoneMs: number | null;
   sinceCommenceMs: number | null;
   sinceSentMs: number | null;
@@ -953,6 +955,7 @@ export function sanitizeClientAttackRepeat(body: unknown): ClientAttackRepeatEve
     error: uint(b.error, 0xffff),
     mode: pick(b.mode, ATTACK_REPEAT_MODES),
     shots: uint(b.shots, 100_000),
+    recommences: uint(b.recommences, 100_000),
     sinceDoneMs: uint(b.sinceDoneMs, ATTACK_REPEAT_MS_MAX),
     sinceCommenceMs: uint(b.sinceCommenceMs, ATTACK_REPEAT_MS_MAX),
     sinceSentMs: uint(b.sinceSentMs, ATTACK_REPEAT_MS_MAX),

@@ -165,7 +165,7 @@ describe('/servers/', () => {
     const answer = d.querySelector('.answer')!.textContent!;
     expect(answer).toContain('There are 8 public');
     expect(answer).toContain('works with 7 of them');
-    expect(answer).toContain('Conquest block');
+    expect(answer).toContain('works with 7 of them in your browser; Conquest blocks its relay.');
     expect(answer).not.toMatch(/play any of them/i);
   });
 
@@ -203,7 +203,7 @@ describe('page facts', () => {
   it('llms.txt names every page, the blocked and register-first worlds, and the developer pointer', () => {
     const llms = readFileSync(join(out, 'llms.txt'), 'utf8');
     for (const p of PAGES) expect(llms).toContain(`https://playwebac.com${p.path}`);
-    expect(llms).toContain('Conquest block its relay');
+    expect(llms).toContain('webAC can enter all but 1 (Conquest blocks its relay).');
     expect(llms).toContain('Reefcull need registration');
     expect(llms).toContain('## For developers and AI coding agents');
     const full = readFileSync(join(out, 'llms-full.txt'), 'utf8');
@@ -236,5 +236,45 @@ describe('lastmod', () => {
     expect(after['/servers/'].date).toBe('2026-10-20');
     expect(after['/mac-linux/'].date).toBe('2026-10-17');
     writeFileSync(lastmodFile, JSON.stringify(dates));
+  });
+});
+
+describe('no world blocks webAC (COMPAT.conquest-achard-open, 2026-12-18)', () => {
+  // Conquest and AChard reopened; the feed then has no refused world. The sentences that named the
+  // blocked worlds must not be left with an empty list ("all but 0 … ( refuse its relay)").
+  let dir: string;
+  const open = { ...FEED, servers: FEED.servers.map((s) => (s.name === 'Conquest' ? { ...s, compat: 'ok', compatNote: null, compatReason: null } : s)) };
+  const doc = (p: string) => new DOMParser().parseFromString(readFileSync(join(dir, p, 'index.html'), 'utf8'), 'text/html');
+  const LEFTOVER = /block its relay|blocks its relay|refuses? its relay|all but 0|Blocks webAC|\(\s*(?:refuse|block)|;\s*block/;
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'site-pages-open-'));
+    cpSync(join(ROOT, 'deploy/web/site/about'), join(dir, 'about'), { recursive: true });
+    cpSync(join(ROOT, 'deploy/web/site/og-image.jpg'), join(dir, 'og-image.jpg'));
+    await buildSite({ outDir: dir, feed: open, today: '2026-12-18', lastmodFile: join(dir, 'lastmod.json') });
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('the servers page offers Conquest and says all the listed worlds work', () => {
+    const d = doc('/servers/');
+    const row = d.querySelector('tr#conquest')!;
+    expect(row.querySelector('.works')!.textContent).toBe('Yes');
+    expect(row.querySelector('.play a')!.getAttribute('href')).toBe('/?world=Conquest');
+    expect(d.querySelector('.answer')!.textContent).toContain('webAC works with all 8 of them in your browser.');
+    const text = d.body.textContent!;
+    expect(text).toContain('webAC can enter all of the listed worlds.');
+    for (const t of [text, JSON.stringify(ldGraph(d))]) expect(t).not.toMatch(LEFTOVER);
+    // The other labels are untouched.
+    expect(d.querySelector('tr#reefcull .works')!.textContent).toBe('Register first (beta)');
+    expect(d.querySelector('tr#nexus .works')!.textContent).toBe('Offline now');
+  });
+
+  it('llms.txt and the about page say the same, and still name the register-first world', () => {
+    const llms = readFileSync(join(dir, 'llms.txt'), 'utf8');
+    expect(llms).toContain('webAC can enter all of them. Reefcull need registration');
+    const full = readFileSync(join(dir, 'llms-full.txt'), 'utf8');
+    for (const t of [llms, full]) expect(t).not.toMatch(LEFTOVER);
+    const about = doc('/about/');
+    expect(about.body.textContent).toContain('all 8 worlds on the community list');
+    expect(about.body.textContent).not.toMatch(LEFTOVER);
   });
 });

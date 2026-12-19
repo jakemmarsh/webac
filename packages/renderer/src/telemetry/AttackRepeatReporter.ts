@@ -8,7 +8,8 @@
  *
  *   attack_repeat_ended — a running repeat (AttackRequestController.repeatAttacking, so at least one attack went out
  *     with the option on) ended for a reason other than its target dying: the path (`reason`, AttackRequest.ts
- *     REPEAT_END_REASONS), the AttackDone / WeenieError code, the mode, the AttackDone {0} count, the ms since the
+ *     REPEAT_END_REASONS), the AttackDone / WeenieError code, the mode, the AttackDone {0} count, the count of
+ *     CommenceAttacks that came with the one before unanswered (`recommences`, BUG.commence-twice-busy-pin), the ms since the
  *     repeat's last AttackDone / CommenceAttack / send, and the body at that moment (interpreted forward command,
  *     held by the server, motions pending, server control, a MoveTo running). Posted TARGET_DEATH_GRACE_MS later, so
  *     a kill whose AttackDone arrives a moment before the death is not reported.
@@ -56,6 +57,8 @@ export interface AttackRepeatEvent extends Ids {
   error: number | null;
   mode: 'melee' | 'missile' | 'none';
   shots: number;
+  /** CommenceAttacks that arrived with the one before unanswered (RepeatEndInfo.recommences). */
+  recommences: number;
   sinceDoneMs: number | null;
   sinceCommenceMs: number | null;
   sinceSentMs: number | null;
@@ -178,6 +181,7 @@ export class AttackRepeatReporter {
       error: typeof info.error === 'number' && Number.isInteger(info.error) && info.error >= 0 ? info.error : null,
       mode: info.mode ?? 'none',
       shots: Math.max(0, Math.round(info.shots)),
+      recommences: Math.max(0, Math.round(info.recommences ?? 0)),
       sinceDoneMs: info.sinceDoneMs,
       sinceCommenceMs: info.sinceCommenceMs,
       sinceSentMs: info.sinceSentMs,

@@ -188,11 +188,31 @@ describe('GAP.22 — salvage panel flow (behavioral)', () => {
     expect(states.get(SLOT.button)).toBe(0xd);
   });
 
-  it('dragging a queued cell out removes it (RecvNotice_ItemListBeginDrag → RemoveItem)', () => {
+  it('dragging a queued cell out removes it (RecvNotice_ItemListBeginDrag → RemoveItem) and the drag carries the item with its drag icon (ItemList_BeginDrag @ 004e32d0)', async () => {
     ui.showSalvagePanel(UST_GUID);
     dragInventoryIndex(1);
     dropOnList();
-    cells('item')[0].dispatchEvent(new domWindow.Event('dragstart', { bubbles: true }));
+    // BUG.paperdoll-figure-drag-ghost — the cell re-rendered inside dragstart, so the drag had no icon and carried nothing.
+    const specs: unknown[] = [];
+    const realCanvas = ui.itemDragIconCanvas;
+    ui.itemDragIconCanvas = (spec: unknown) => { specs.push(spec); return domWindow.document.createElement('canvas'); };
+    const images: Array<[number, number]> = [];
+    const ev = new domWindow.Event('dragstart', { bubbles: true });
+    ev.dataTransfer = { setData: () => {}, setDragImage: (_el: unknown, x: number, y: number) => { images.push([x, y]); } };
+    const cell = cells('item')[0];
+    try {
+      cell.dispatchEvent(ev);
+    } finally {
+      ui.itemDragIconCanvas = realCanvas;
+    }
+    const loot = ui.inventoryItems.find((i: { id: number }) => i.id === LOOT_GUID);
+    expect(specs).toEqual([ui.heldItemDragIconSpec(loot)]);
+    expect(images).toEqual([[16, 16]]);
+    expect(ui.dragItemGuid).toBe(LOOT_GUID);
+    // The source cell is still mounted while the browser starts the drag …
+    expect(cell.isConnected).toBe(true);
+    // … and the entry leaves the list right after.
+    await new Promise((r) => setTimeout(r, 0));
     expect(ui.getSalvageQueue()).toEqual([]);
   });
 

@@ -21,6 +21,7 @@
 import { firefox, chromium } from 'playwright';
 import { WebSocketServer, WebSocket } from 'ws';
 import { gameUrl } from './lib/game-session.js';
+import { bridgeSocketHeaders } from './lib/keyed-websocket.js';
 
 const which = process.argv[2] === 'chromium' ? 'chromium' : 'firefox';
 const mode = process.argv[3] ?? 'relay1001';
@@ -34,7 +35,8 @@ let relay: WebSocketServer | null = null;
 if (useRelay) {
   relay = new WebSocketServer({ port: RELAY_PORT, host: '127.0.0.1' });
   relay.on('connection', (client, req) => {
-    const upstream = new WebSocket(`${BRIDGE}${req.url ?? '/'}`);
+    // The relay drops the page's Origin: it passes it on, with the tool key for our own bridge.
+    const upstream = new WebSocket(`${BRIDGE}${req.url ?? '/'}`, { headers: bridgeSocketHeaders(BRIDGE, req.headers.origin) });
     const queued: Array<{ data: unknown; binary: boolean }> = [];
     pageSockets.add(client);
     upstream.on('open', () => { for (const q of queued.splice(0)) upstream.send(q.data as Buffer, { binary: q.binary }); });

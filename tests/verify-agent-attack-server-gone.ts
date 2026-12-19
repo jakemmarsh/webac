@@ -76,6 +76,99 @@ describe('attacking a target the server has finished with', () => {
   });
 });
 
+// BUG.commence-twice-busy-pin — the attack loop held every send while the client's busy count was up, with no limit:
+// a count nothing released (the AC1999 server's second CommenceAttack) left "attacking" with nothing sent, for ever.
+describe('an attack held by the busy count', () => {
+  let host: FakeHost;
+  let api: AgentApi;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    host = new FakeHost();
+    api = new AgentApi(host);
+    host.me.combatMode = 'missile';
+    host.add({ guid: 0x8000c72a, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 21.5 });
+    host.attack = (g: number) => { host.sent.push(`attack ${g.toString(16)}`); };
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('waits for a use that ends, then sends (unchanged)', () => {
+    let busy = true;
+    host.busy = () => busy;
+    const since = api.observe().seq;
+    api.attack('Drudge Skulker');
+    run(api, host, 3000, { physics: false });
+    expect(host.sent.filter((x) => x.startsWith('attack '))).toEqual([]);
+    busy = false;
+    run(api, host, 500, { physics: false });
+    expect(host.sent.filter((x) => x.startsWith('attack '))).toEqual(['attack 8000c72a']);
+    expect(api.eventsSince(since).some((e) => /never finished/.test(e.text))).toBe(false);
+  });
+
+  it('a busy count that never comes down holds it BUSY_WAIT_MS, then it goes out and says so once', () => {
+    host.busy = () => true;
+    const since = api.observe().seq;
+    api.attack('Drudge Skulker');
+    run(api, host, AgentApi.BUSY_WAIT_MS - 500, { physics: false });
+    expect(host.sent.filter((x) => x.startsWith('attack '))).toEqual([]);
+    run(api, host, 1000, { physics: false });
+    expect(host.sent.filter((x) => x.startsWith('attack '))).toEqual(['attack 8000c72a']);
+    // Still busy: later sends of the same attack are not held again, and the line is not repeated.
+    run(api, host, 6000, { physics: false });
+    expect(host.sent.filter((x) => x.startsWith('attack ')).length).toBeGreaterThan(1);
+    const said = api.eventsSince(since).filter((e) => /waited 10\.\d s for a cast or use that never finished/.test(e.text));
+    expect(said.length).toBe(1);
+  });
+});
+
+// The local AC1999 server, 2026-12-18: the last arrow went, the server put the character in peace, and the order
+// stayed "attacking" with nothing sent.
+describe('out of ammunition ends the attack order', () => {
+  let host: FakeHost;
+  let api: AgentApi;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    host = new FakeHost();
+    api = new AgentApi(host);
+    host.me.combatMode = 'missile';
+    host.add({ guid: 0x8000c72a, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: 80, y: 21.5 });
+    host.attack = (g: number) => { host.sent.push(`attack ${g.toString(16)}`); };
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('the server\'s line stops it with the reason, and an attack ordered after it goes out', () => {
+    const since = api.observe().seq;
+    api.attack('Drudge Skulker');
+    run(api, host, 1000, { physics: false });
+    expect(host.sent.filter((x) => x.startsWith('attack '))).toEqual(['attack 8000c72a']);
+    api.pushChat('You are out of ammunition!', 0x1a);
+    host.me.combatMode = 'peace';
+    run(api, host, 300, { physics: false });
+    const ev = api.eventsSince(since);
+    expect(ev.filter((e) => e.type === 'target-lost').map((e) => e.text)).toEqual(['Drudge Skulker #8000c72a: you are out of ammunition']);
+    expect(ev.some((e) => e.type === 'task-done' && /out of ammunition/.test(e.text))).toBe(true);
+    expect(api.hasTask).toBe(false);
+    expect(host.sent).toContain('cancel');
+    // Arrows wielded again: a new order sends at once; the old line is not read again.
+    host.me.combatMode = 'missile';
+    host.sent.length = 0;
+    const again = api.observe().seq;
+    expect(api.attack('Drudge Skulker').ok).toBe(true);
+    run(api, host, 1000, { physics: false });
+    expect(host.sent.filter((x) => x.startsWith('attack '))).toEqual(['attack 8000c72a']);
+    expect(api.eventsSince(again).some((e) => e.type === 'target-lost')).toBe(false);
+  });
+
+  it('a line about someone else\'s arrows or an ordinary miss does not', () => {
+    const since = api.observe().seq;
+    api.attack('Drudge Skulker');
+    run(api, host, 500, { physics: false });
+    api.pushChat('Rytheran says, "You are out of ammunition!"', 0x02);
+    api.pushChat('Drudge Skulker evaded your attack.', 0x16);
+    run(api, host, 500, { physics: false });
+    expect(api.eventsSince(since).some((e) => e.type === 'target-lost')).toBe(false);
+  });
+});
+
 describe('a fellow out of sight in a dungeon (Bulwark, 2026-10-11)', () => {
   const DUNGEON = 0x01d90000;
   let host: FakeHost;

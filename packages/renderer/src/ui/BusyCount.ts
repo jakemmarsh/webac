@@ -24,7 +24,10 @@
  *   after every Use, cast and Buy / Sell, success or failure);
  *   - ClientCombatSystem::HandleCommenceAttackEvent @ 0056ad20 (increment,
  *     unconditional) / HandleAttackDoneEvent @ 0056c500 (decrement only while
- *     attackInProgress) — AttackRequestController;
+ *     attackInProgress) — AttackRequestController. Ours counts an attack in
+ *     progress once (BUG.commence-twice-busy-pin): retail's pair leaves one
+ *     count up for the session when a second CommenceAttack comes before the
+ *     AttackDone, which the AC1999 server's missile repeat sends;
  *   - CPlayerSystem::SetTeleportInProgress @ 0055d580 (edge-triggered): set
  *     by gmSmartBoxUI::UseTime when the teleport starts, cleared at the end
  *     of TAS_WORLD_FADE_IN with SendLoginCompleteNotification;

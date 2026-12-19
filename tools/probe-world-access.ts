@@ -25,8 +25,9 @@
  *   npx tsx tools/probe-world-access.ts [--url https://playwebac.com/] [--out dir]
  *       [--only Name,Name] [--skip Name,Name] [--emu ACE,GDL,GDLE] [--recheck-blocked]
  *
- * Worlds the bridge marks as refused (compat 'incompatible', e.g. the VPN
- * blocks in services/ws-tcp-bridge/src/serverCompat.ts) are reported as
+ * Worlds the bridge marks as refused (compat 'incompatible', e.g. a VPN
+ * block listed in services/ws-tcp-bridge/src/serverCompat.ts; none since
+ * 2026-12-18, when Conquest, AChard and JawnTide reopened) are reported as
  * `launcher-refused` and skipped, since the launcher refuses ENTER. To check
  * whether an operator has lifted a block, pass --recheck-blocked (with
  * --only Name): the page's /servers answer is rewritten so the world is

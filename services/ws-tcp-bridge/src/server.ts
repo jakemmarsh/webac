@@ -47,6 +47,8 @@ import {
   originCheckExempt,
   toolKeyVerdict,
   userAgentFamily,
+  browserFamily,
+  noOriginRoute,
   TOOL_KEY_HEADER,
   logOriginText,
   foreignOriginField,
@@ -250,6 +252,8 @@ export const ORIGIN_MISSING_LOG_MS = 10 * 60_000;
 /** The routes an origin_missing line names; any other path is "other", so a scanner's paths never become log keys. */
 const ORIGIN_OBSERVED_ROUTES: ReadonlySet<string> = new Set(['/', '/connect', '/servers', '/metrics', '/routines', '/client-errors', '/client-preworld', '/oauth/authorize/status', '/oauth/authorize/decision']);
 /** Why the origin rule refused: another site's origin, no Origin header, a loopback page, or a wrong tool key. */
+/** The methods an origin_missing line names; any other is "other". */
+const ORIGIN_OBSERVED_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'POST', 'OPTIONS']);
 type OriginRefusal = 'foreign' | 'none' | 'loopback' | 'tool_key';
 const READABLE_REFUSALS: Readonly<Record<string, readonly [number, string]>> = {
   ip_cap: [CLOSE_IP_CAP, CLOSE_IP_CAP_REASON],
@@ -537,13 +541,16 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
     if (key === 'wrong') return 'tool_key';
     const url = new URL(req.url ?? '/', 'http://bridge.local');
     const upgrade = !!req.headers.upgrade;
-    const verdict = originVerdict(req.headers.origin || undefined, config, !upgrade && url.pathname === '/healthz');
-    if (verdict === 'none_observed') {
-      // Who still arrives without an Origin, before enforce: one line per route + caller kind + key, the next one counting the rest.
+    const verdict = originVerdict(req.headers.origin || undefined, config, noOriginRoute(req.method, url.pathname, upgrade) ?? false);
+    if (verdict === 'none_observed' && !(key === 'ok' && config.requireOrigin === 'enforce')) {
+      // Who arrives without an Origin: before enforce, everyone it would refuse; under enforce, the
+      // telemetry posts it still admits. One line per route + method + caller kind + key, the next one counting the rest.
       const route = ORIGIN_OBSERVED_ROUTES.has(url.pathname) ? url.pathname : 'other';
       const kind = !upgrade ? 'http' : url.searchParams.get('server') ? 'ws_game' : 'ws_probe';
       const ua = userAgentFamily(req.headers['user-agent']);
-      noteOriginMissing(`${kind} ${route} ${ua} ${key}`, 'info', 'origin_missing', { ip, mode: 'observe', kind, route, ua, toolKey: key === 'ok' });
+      const method = ORIGIN_OBSERVED_METHODS.has(req.method ?? '') ? req.method! : 'other';
+      const browser = ua === 'browser' ? { browser: browserFamily(req.headers['user-agent']) } : {};
+      noteOriginMissing(`${kind} ${route} ${method} ${ua} ${browser.browser ?? ''} ${key}`, 'info', 'origin_missing', { ip, mode: config.requireOrigin, kind, route, method, ua, ...browser, toolKey: key === 'ok' });
     }
     if (key === 'ok' || verdict === 'allowed' || verdict === 'none_observed') return null;
     return verdict;

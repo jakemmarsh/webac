@@ -273,7 +273,7 @@ import { MoveToManager, MoveType, performServerMovement, serverMovementStarts, s
 import { adjustMotion, applyInterpretedMotion, removeInterpretedMotion, readyMotion, HoldKey, sequenceRootVelocity } from './world/RemoteMotion.js';
 import { localSequenceStep } from './player/LocalSequenceStep.js';
 import { headingForYaw, yawForHeading } from './world/Heading.js';
-import { AttackRequestController, attackHeightForAction, attackDoneEndsChain, DUAL_WIELD_COMBAT_STYLE, type AttackHeightName } from './controllers/AttackRequest.js';
+import { AttackRequestController, attackHeightForAction, attackDoneEndsChain, DUAL_WIELD_COMBAT_STYLE, OUT_OF_AMMO_ERROR, OUT_OF_AMMO_TEXT, type AttackHeightName } from './controllers/AttackRequest.js';
 import {
   selectNextCompassItem, selectCycle, fellowIterationOrder, selectNextFellow, selectPreviousFellow,
   SelectionType, type SelectCycle, type SelectNextCandidate, type SelectNextContext, type SelectNextReference, selectNextReference} from './controllers/SelectNext.js';
@@ -11421,6 +11421,7 @@ async function main() {
         // DECOMP.transient-string-notice — Handle_Communication__TransientString
         // @ 0057d460: AddTextToScroll(text, 0x1a) — the spew-box notice.
         showServerText(refusalReporter, 'transient', data.message, null, () => addTextToScroll(gameUI, transientStringLine(data.message)));
+        if (data.message.trim() === OUT_OF_AMMO_TEXT) attackRequest?.noteOutOfAmmunition(); // ACE Player_Missile.cs:253
         // BUG.nonpositional-human-table-sounds — no chime: retail's client
         // plays nothing for a transient string (audio/RetailLocalSounds).
       },
@@ -13703,6 +13704,7 @@ async function main() {
         // Same retail handler as onCommunicationTransientString
         // (DECOMP.transient-string-notice): the 0x1a spew-box notice.
         showServerText(refusalReporter, 'transient', data.message, null, () => addTextToScroll(gameUI, transientStringLine(data.message)));
+        if (data.message.trim() === OUT_OF_AMMO_TEXT) attackRequest?.noteOutOfAmmunition();
       },
 
       // FAITHFUL.581 — `GameMessagePublicUpdatePosition` (0x02DC) ships
@@ -14378,6 +14380,7 @@ async function main() {
         // refused with no text (ui/SilentRefusalLines1999.ts): end of retail's line for the code.
         // BUG.ac1999-server-no-mtable-data — HandleFailureEvent's first step (both clients): a repeat attack ends on
         // 0x23 / 0x36 / 0x3e / 0x43 / 0x3f7. 0x43 (the AC1999 server's healing kit in a combat stance) prints nothing.
+        if (data.errorType === OUT_OF_AMMO_ERROR) attackRequest?.noteOutOfAmmunition(); // TELEM.attack-repeat-ended: out_of_ammo
         abortRepeatAttackOnFailure(data.errorType, attackRequest);
         const departure = socialRefusalMemo?.lineFor(data.errorType, performance.now(), (g) => serverObjectManager?.getObject(g)?.name) ?? null;
         const silentLine = departure ? null : eraRules.silentRefusalLines?.get(data.errorType) ?? null;

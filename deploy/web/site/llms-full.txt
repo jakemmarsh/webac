@@ -3,7 +3,7 @@
 > webAC is an unofficial, free, open-source Asheron's Call client that runs in the browser at https://playwebac.com. Nothing to install and no game files to download: players pick a world from the community server list and log in with the account they already have on that world.
 
 - Asheron's Call (Turbine, released 2 November 1999): the official servers closed on 31 January 2017; community servers run it today.
-- Servers: 46 public worlds on the community list (ThwargLauncher's list) as of 17 October 2026. webAC can enter all but 2 (Conquest and AChard block its relay). Reefcull and Harvestbud need registration on their website first.
+- Servers: 46 public worlds on the community list (ThwargLauncher's list) as of 17 October 2026. webAC can enter all of them. Reefcull and Harvestbud need registration on their website first.
 - Eras: end of retail (2017; ACE servers), the classic Dark Majesty era (before Throne of Destiny) and AC1999 (the 1999 launch). GDLE, classic and 1999 worlds are in beta. Classic and 1999 worlds are shown with webAC's end-of-retail interface.
 - Browsers: a current Chrome, Edge, Firefox or Safari on a desktop or laptop; needs WebGL 2 and a mouse. Phones and tablets are not supported. Works on Windows, Mac (Apple silicon included) and Linux.
 - Add-ons: No Decal, but webAC has its own VTank-style automation window and a Virindi Views-style plugin bar, plus Splitpea on AC1999.
@@ -110,11 +110,11 @@ It plays the existing community worlds with the account you already have there, 
 # Asheron's Call servers
 
 URL: https://playwebac.com/servers/
-Last updated: 2026-12-01
+Last updated: 2026-12-18
 
 Server list and player counts as of 22:14 UTC, 17 October 2026. This page refreshes them live when it can.
 
-There are 46 public Asheron's Call servers on the community list. By the TreeStats plugin's counts, the busiest right now are Coldeve (about 700 players), InfiniteLeaftide (about 320 players) and FrostfACE (about 300 players). webAC works with 44 of them in your browser; Conquest and AChard block its relay.
+There are 46 public Asheron's Call servers on the community list. By the TreeStats plugin's counts, the busiest right now are Coldeve (about 700 players), InfiniteLeaftide (about 320 players) and FrostfACE (about 300 players). webAC works with all 46 of them in your browser.
 
 ## Which world should I pick?
 
@@ -143,7 +143,7 @@ Asheron's Call public servers
 | Coldeve | End of retail | PvE | ACE | 700 | Yes | Play | A PVE AC Server evolving to provide a end of retail experience running ACEmulator. |
 | InfiniteLeaftide | End of retail | PvE | ACE | 320 | Yes | Play | Inifinite Level and Enlightenment, an Infinite Extended Retail Experience. Custom content, constant development and active community! |
 | FrostfACE | End of retail | PvE | ACE | 300 | Yes | Play | New accounts include lvl 275 starter characters. Retail character restoration also supported. |
-| Conquest | End of retail | PvE | ACE | 230 | Blocks webAC | | Custom PvE server with live events, deep crafting, active development, and PK system. |
+| Conquest | End of retail | PvE | ACE | 230 | Yes | Play | Custom PvE server with live events, deep crafting, active development, and PK system. |
 | Reefcull | End of retail | PvE | GDLE | 220 | Register first (beta) | Play | A PVE Server thats goal is to mimic end of game retail. |
 | DreamWeave | End of retail | PvE | ACE | 110 | Yes | Play | PvE server pushing unmodified end-of-retail ToD to the limit. Lore driven, new class abilities, new crafting system, tons of QOL, up-to-date wiki. |
 | PortalStorm | End of retail | PvE | ACE | 100 | Yes | Play | 15 Tiers, 10 Enlightenments, Infinite Lum Augs, Optional Hard Mode, Custom Skills, Years of custom content. |
@@ -165,7 +165,7 @@ Asheron's Call public servers
 | Harvestagain | End of retail | PvE | ACE | 1 | Yes | Play | A PVE Server. End of Retail. QoL Additions and some Content. |
 | Soulclaim | End of retail | PvE | ACE | 0 | Yes | Play | 1.5x XP/Luminance - 2x Quest XP/Luminance - Custom starting items and content. |
 | AC1999 | 1999 launch | | AC1999 | – | Yes (beta) | Play | The world as it launched in November 1999, run by the AC1999 project. |
-| AChard | End of retail | PvP | ACE | – | Blocks webAC | | ACE EOR PVP Server/Custom PK Content/PK Kill Rankings |
+| AChard | End of retail | PvP | ACE | – | Yes | Play | ACE EOR PVP Server/Custom PK Content/PK Kill Rankings |
 | ACPrime | End of retail | PvE | ACE | – | Yes | Play | A PvE 'no grinding' group of players. |
 | Asheron4Fun.com | End of retail | PvE | ACE | – | Yes | Play | A PVE ACE server with End of Retail + easy mode content. |
 | Buadren AC | End of retail | PvE | ACE | – | Yes | Play | End of retail with quality of life additions. Small community - see discord! |
@@ -190,13 +190,13 @@ Asheron's Call public servers
 ## Questions
 
 ### How many Asheron's Call servers are there?
-The community server list that ThwargLauncher reads has 46 public worlds, and a few more run outside it. webAC can enter all but 2 of the listed worlds (Conquest and AChard refuse its relay).
+The community server list that ThwargLauncher reads has 46 public worlds, and a few more run outside it. webAC can enter all of the listed worlds.
 
 ### Which is the most popular server?
 By the player counts the TreeStats plugin reports, Coldeve (about 700 players). Those counts are a floor: only players running the plugin are counted.
 
 ### Are there PvP servers?
-Yes. The Type column marks them; PvP worlds include Snowreap, CABA, Doctide, Ebontide and FunkyTown PK.
+Yes. The Type column marks them; PvP worlds include Snowreap, AChard, CABA, Doctide and Ebontide.
 
 ### Can I play these servers in my browser?
 Yes, with webAC: pick the world in its launcher, or use the Play link beside it here. GDLE, classic and 1999 worlds are in beta.
@@ -270,9 +270,9 @@ No. webAC needs a desktop or laptop browser and a mouse; phones and tablets aren
 # Which Asheron's Call should you play?
 
 URL: https://playwebac.com/eras/
-Last updated: 2026-12-01
+Last updated: 2026-12-18
 
-Last updated 1 December 2026
+Last updated 18 December 2026
 
 Community servers run Asheron's Call from three points in its history: the end of retail (the game as Turbine left it in 2017), the classic Dark Majesty era before Throne of Destiny, and AC1999, the original launch. webAC plays all three in the browser and loads each era's own game data, so you never install a second client.
 
@@ -282,7 +282,7 @@ Asheron's Call eras on community servers
 
 | Era | What it is | Worlds | In webAC |
 
-| End of retail | Every expansion and the final interface, as the servers closed in 2017 | 39 worlds, including Coldeve, InfiniteLeaftide, FrostfACE | Yes |
+| End of retail | Every expansion and the final interface, as the servers closed in 2017 | 41 worlds, including Coldeve, InfiniteLeaftide, FrostfACE | Yes |
 
 | Dark Majesty (classic) | The world and rules before Throne of Destiny | Seedsow, Snowreap, Dekarutide and Unfamiliar Shores | Yes (beta) |
 
@@ -320,11 +320,11 @@ Not with webAC: it loads each era's data for you. With the original client, clas
 # About webAC
 
 URL: https://playwebac.com/about/
-Last updated: 2026-10-17
+Last updated: 2026-12-18
 
 ## What is webAC?
 
-Last updated 17 October 2026
+Last updated 18 December 2026
 
 webAC is an unofficial, free, open-source game client for Asheron's Call, Turbine's 1999 MMORPG, that runs entirely in your web browser. It connects to the community's servers, the same worlds you would reach with the original client and ThwargLauncher, and it uses your existing account on them.
 
@@ -343,7 +343,7 @@ Yes. Open playwebac.com in a current Chrome, Edge, Firefox or Safari on a deskto
 Yes, and on Linux: see Asheron's Call on Mac and Linux.
 
 ### Which servers does webAC work with?
-ACE (ACEmulator) servers running the end-of-retail game, classic Dark Majesty-era servers, AC1999, and GDLE servers: 44 of the 46 worlds on the community list. GDLE, classic and 1999 worlds are in beta. The server list shows which work.
+ACE (ACEmulator) servers running the end-of-retail game, classic Dark Majesty-era servers, AC1999, and GDLE servers: all 46 worlds on the community list. GDLE, classic and 1999 worlds are in beta. The server list shows which work.
 
 ### Do I need to install anything or download the game files?
 No. webAC streams the game data it needs as you play and your browser caches it, so you are in the world usually under a minute after opening the page.

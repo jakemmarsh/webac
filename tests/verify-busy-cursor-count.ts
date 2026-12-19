@@ -16,7 +16,8 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { GameActionType } from '@ac/network';
-import { CombatMode } from '@ac/shared';
+import { CombatMode, InventoryRequestTracker, INVENTORY_REQUEST_ATTACKING_TEXT } from '@ac/shared';
+import { gateInventoryRequestSend } from '../packages/renderer/src/inventory/InventoryRequests.js';
 import { BusyCount, ExamineAwait, TeleportBusy, BUSY_COUNT_ACTIONS } from '../packages/renderer/src/ui/BusyCount.js';
 import { resolveWorldCursorName } from '../packages/renderer/src/ui/CursorManager.js';
 import { AttackRequestController, type AttackRequestDeps } from '../packages/renderer/src/controllers/AttackRequest.js';
@@ -177,6 +178,106 @@ describe('AttackRequestController: HandleCommenceAttackEvent / HandleAttackDoneE
     expect(c.attackRequestInProgress).toBe(true);
     c.handleCommenceAttack();
     expect(busy.value).toBe(1);
+  });
+
+  // BUG.commence-twice-busy-pin — the AC1999 server's missile repeat: its charge clock sends the next
+  // CommenceAttack whether or not the Reload's AttackDone went out (AttackEventData.cpp Update,
+  // AttackManager.cpp OnMotionDone). Both retail clients counted each one and gave back one.
+  it('a second CommenceAttack with no AttackDone between holds the one count, and AttackDone releases it', () => {
+    const { c, busy } = attack();
+    c.handleCommenceAttack();
+    c.handleCommenceAttack();
+    c.handleCommenceAttack();
+    expect(busy.value).toBe(1);
+    expect(c.attackInProgress).toBe(true);
+    c.handleAttackDone(0);
+    expect(busy.value).toBe(0);
+    expect(busy.busy).toBe(false);
+  });
+
+  it('commence, done, commence, done: each attack is counted and released once (every era\'s normal chain)', () => {
+    const { c, busy } = attack();
+    for (let i = 0; i < 3; i++) {
+      c.handleCommenceAttack();
+      expect(busy.value).toBe(1);
+      c.handleAttackDone(0);
+      expect(busy.value).toBe(0);
+    }
+  });
+
+  it('a doubled CommenceAttack leaves another action\'s count alone (a use in flight keeps its hourglass)', () => {
+    const { c, busy } = attack();
+    busy.noteActionSent(GameActionType.Use);
+    c.handleCommenceAttack();
+    c.handleCommenceAttack();
+    expect(busy.value).toBe(2);
+    c.handleAttackDone(0x36);
+    expect(busy.value).toBe(1); // the use's, until its UseDone
+    busy.decrement();
+    expect(busy.busy).toBe(false);
+  });
+
+  it('a doubled CommenceAttack then a reset (the mode change that ends it) leaves nothing held', () => {
+    const { c, busy } = attack();
+    c.handleCommenceAttack();
+    c.handleCommenceAttack();
+    c.reset('mode_change');
+    expect(busy.value).toBe(0);
+    // The AttackDone that follows the reset releases nothing more.
+    c.handleAttackDone(0x43);
+    expect(busy.value).toBe(0);
+  });
+
+  // The local AC1999 server, 2026-12-18: the last arrow went at 23:24:01.7 (0x3F8, the server's switch to peace, no
+  // Reload so no AttackDone), the repeat's charge ran out at 23:24:03.3 (a second CommenceAttack, then 0x3F8 and
+  // AttackDone 0x43 from the Aim the peace stance has no motion for). Wired as main.ts wires the two events: the
+  // inventory tracker's attackInProgress beside the controller.
+  describe('out of ammunition mid-repeat (CommenceAttack, last arrow, CommenceAttack, AttackDone 0x43)', () => {
+    function wired() {
+      const { c, busy } = attack();
+      const tracker = new InventoryRequestTracker();
+      const lines: string[] = [];
+      const commence = (): void => { tracker.setAttackInProgress(true); c.handleCommenceAttack(); };
+      const done = (code: number): void => { tracker.setAttackInProgress(false); c.handleAttackDone(code); };
+      const wieldMayGo = (): boolean => gateInventoryRequestSend(tracker, GameActionType.GetAndWieldItem, (t) => lines.push(t));
+      return { c, busy, tracker, lines, commence, done, wieldMayGo };
+    }
+
+    it('releases the attack and the busy count, and the wield asked for next is sent', () => {
+      const w = wired();
+      w.commence();
+      w.c.noteOutOfAmmunition();
+      w.commence();
+      w.c.noteOutOfAmmunition();
+      w.done(0x43);
+      expect(w.busy.value).toBe(0);
+      expect(w.busy.busy).toBe(false);
+      expect(w.c.attackInProgress).toBe(false);
+      expect(w.tracker.attackInProgress).toBe(false);
+      expect(w.wieldMayGo()).toBe(true);
+      expect(w.lines).toEqual([]);
+    });
+
+    it('the next attack is counted and released as any other', () => {
+      const w = wired();
+      w.commence(); w.commence(); w.done(0x43);
+      w.commence();
+      expect(w.busy.value).toBe(1);
+      w.done(0);
+      expect(w.busy.value).toBe(0);
+    });
+
+    it('a swing really under way still refuses the wield with retail\'s line, sent or shown nowhere', () => {
+      const w = wired();
+      w.commence();
+      expect(w.wieldMayGo()).toBe(false);
+      expect(w.lines).toEqual([INVENTORY_REQUEST_ATTACKING_TEXT]);
+      // …and through a doubled CommenceAttack, until the AttackDone.
+      w.commence();
+      expect(w.wieldMayGo()).toBe(false);
+      w.done(0);
+      expect(w.wieldMayGo()).toBe(true);
+    });
   });
 
   it('an AttackDone with no attack in progress releases nothing', () => {

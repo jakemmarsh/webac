@@ -43,7 +43,9 @@ Pick one:
    With `BRIDGE_ALLOWED_ORIGINS` set, only the listed sites' pages get in: a page served from
    `localhost` is refused (`BRIDGE_ALLOW_LOOPBACK_ORIGINS=1` admits it, for your own testing), and
    `BRIDGE_REQUIRE_ORIGIN=enforce` also refuses scripts that send no Origin header (the default only
-   logs them; `/healthz` always answers a plain request).
+   logs them; `/healthz` always answers a plain request, and the page's telemetry posts to
+   `/client-errors` and `/client-preworld` are still taken without one, because some browsers send
+   them that way).
 
    Put it behind TLS (`wss://`). Players then use **Custom…** in the launcher
    with your bridge's address. The packets come from your own machine, so
@@ -128,9 +130,11 @@ address if you want to screen players yourself.
 listed with a "Blocks webAC" chip and the line "Its VPN check refuses webAC
 players. We're working on a fix." in its details, and ENTER is refused with
 that reason, so nobody makes an account there only to sit in portal space or
-be booted
-(`VPN_BLOCK` entries in services/ws-tcp-bridge/src/serverCompat.ts; Conquest
-and AChard as of 2026-10-12).
+be booted (an `incompatible` entry with that `reason` in
+services/ws-tcp-bridge/src/serverCompat.ts, "REOPENED WORLDS"). No world is
+listed that way as of 2026-12-18: Conquest and AChard were from 2026-10-12
+and JawnTide from 2026-10-29, and all three let a fresh webAC account in on
+2026-12-18.
 
 **The long-term fix** we're working on: a change to the server software
 ([ACEmulator/ACE#4508](https://github.com/ACEmulator/ACE/pull/4508), not merged yet;
@@ -153,13 +157,23 @@ world). Of 34 online worlds:
   Frostcull, FrostfACE, Harvestagain, InfiniteLeaftide, Jellocull, LeafDawn,
   Leafdawning, Levistras, Mistwood, Morgentau, PortalStorm, Shadowgain,
   Shadowland, Soulclaim, Sundering, The Tower, Thistlecrown.
-- **2 block the bridge as a VPN:** Conquest (in the world: chat line, held in
+- **2 blocked the bridge as a VPN (open again since 2026-12-18):** Conquest (in the world: chat line, held in
   portal space) and AChard (at login: "You have been booted… Connections from
-  VPN / proxy disallowed by server policy"). Both are now marked "Blocks
-  webAC" and refused at ENTER (above).
+  VPN / proxy disallowed by server policy"). Both were marked "Blocks
+  webAC" and refused at ENTER (above) until 2026-12-18.
   Rechecked 2026-11-23 from the AWS address (`tools/probe-world-access.ts
   --only Conquest,AChard --recheck-blocked`, one fresh account each): both
   still refuse, with the same texts (Conquest in the world, AChard at login).
+  Rechecked 2026-12-18 (the same tool, `--recheck-blocked`, a fresh account
+  and character on each of the 36 online worlds): both answered the login,
+  created a character and entered the world in about 45 s with no boot and no
+  VPN / proxy text (Conquest's welcome: "Welcome to Conquest! Please check
+  out our rules on discord…"; AChard's is its version notes), and neither
+  stated a per-address rule. Both are open again, as plain ACE worlds on the
+  shared address (COMPAT.conquest-achard-open). 33 of the 36 entered; the
+  three that did not are Reefcull and Harvestbud (website registration, as
+  the launcher says) and Dark Destiny (a newer DAT release than the hosted
+  set; docs/dark-majesty-support.md).
   JawnTide was a third from 2026-10-29 (every login booted from the old
   address); rechecked 2026-12-18 from the AWS address, a fresh account entered
   the world and stayed, so it is open again, as a world with a per-address

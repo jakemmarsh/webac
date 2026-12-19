@@ -104,6 +104,9 @@ const PATHS: Array<[RepeatEndReason, number | null, RigOptions, (r: Rig) => void
   ['mode_refused', null, {}, (r) => r.attack.reset('mode_refused')],
   ['reset', null, {}, (r) => r.attack.reset()],
   ['abort', null, {}, (r) => r.attack.abortAutomaticAttack()],
+  // The server's out-of-ammunition notice during the repeat: whatever ends it then is reported as out_of_ammo.
+  ['out_of_ammo', 0x43, {}, (r) => { r.attack.noteOutOfAmmunition(); r.attack.handleAttackDone(0x43); }],
+  ['out_of_ammo', 0x3f8, {}, (r) => { r.attack.noteOutOfAmmunition(); r.setMode(null); r.attack.reset('mode_change'); }],
 ];
 
 describe('every path that ends a running repeat names itself', () => {
@@ -340,6 +343,76 @@ describe('attack_repeat_ended / attack_repeat_stuck: what the page posts', () =>
     r.reporter.sessionStarted();
     r.run(5000);
     expect(r.posted.length).toBe(before + 2);
+  });
+});
+
+// BUG.commence-twice-busy-pin — the AC1999 server's charge clock sends the next CommenceAttack whether or not the
+// Reload's AttackDone went out; the repeat's end says how many came that way.
+describe('recommences: CommenceAttacks that came with the one before unanswered', () => {
+  it('a normal commence / done chain reports 0', () => {
+    const r = rig();
+    r.firstShot();
+    r.attack.handleAttackDone(0);
+    r.run(600);
+    r.attack.handleCommenceAttack();
+    r.attack.handleAttackDone(0x36);
+    expect(r.ends[0]).toMatchObject({ reason: 'attack_done_error', recommences: 0 });
+    r.run(TARGET_DEATH_GRACE_MS + 100);
+    expect(r.posted[0]).toMatchObject({ outcome: 'attack_repeat_ended', recommences: 0 });
+  });
+
+  it('two more CommenceAttacks before any AttackDone report 2, and the next repeat starts from 0', () => {
+    const r = rig();
+    r.firstShot();
+    r.attack.handleCommenceAttack();
+    r.attack.handleCommenceAttack();
+    r.attack.reset('mode_change'); // the server's out-of-ammunition switch to peace
+    expect(r.ends[0]).toMatchObject({ reason: 'mode_change', recommences: 2 });
+    r.run(TARGET_DEATH_GRACE_MS + 100);
+    expect(r.posted[0]).toMatchObject({ outcome: 'attack_repeat_ended', reason: 'mode_change', recommences: 2 });
+    r.sent.length = 0;
+    r.firstShot();
+    r.attack.handleAttackDone(0x36);
+    expect(r.ends[1]).toMatchObject({ recommences: 0 });
+  });
+
+  it('the bridge keeps a whole count and drops anything else', () => {
+    expect(sanitizeClientAttackRepeat({ outcome: 'attack_repeat_ended', recommences: 2 })).toMatchObject({ recommences: 2 });
+    expect(sanitizeClientAttackRepeat({ outcome: 'attack_repeat_ended', recommences: 1.5 })).toMatchObject({ recommences: null });
+    expect(sanitizeClientAttackRepeat({ outcome: 'attack_repeat_ended', recommences: 'many' })).toMatchObject({ recommences: null });
+    expect(sanitizeClientAttackRepeat({ outcome: 'attack_repeat_ended' })).toMatchObject({ recommences: null });
+  });
+});
+
+describe('out_of_ammo: the notice marks only the repeat it came in', () => {
+  it('a notice with no repeat running marks nothing, and the repeat after an out-of-ammunition one is clean', () => {
+    const r = rig();
+    r.attack.noteOutOfAmmunition(); // no repeat yet
+    r.firstShot();
+    r.attack.handleAttackDone(0x36);
+    expect(r.ends[0]).toMatchObject({ reason: 'attack_done_error', error: 0x36 });
+    r.sent.length = 0;
+    r.firstShot();
+    r.attack.noteOutOfAmmunition();
+    r.attack.handleAttackDone(0x43);
+    expect(r.ends[1]).toMatchObject({ reason: 'out_of_ammo', error: 0x43 });
+    r.sent.length = 0;
+    r.firstShot();
+    r.attack.handleAttackDone(0x36);
+    expect(r.ends[2]).toMatchObject({ reason: 'attack_done_error', error: 0x36 });
+  });
+
+  it('the notice itself ends nothing (neither client aborts a repeat on 0x3F8)', () => {
+    const r = rig();
+    r.firstShot();
+    r.attack.noteOutOfAmmunition();
+    expect(r.attack.repeatAttacking).toBe(true);
+    expect(r.ends).toHaveLength(0);
+    expect(abortRepeatAttackOnFailure(0x3f8, r.attack)).toBe(false);
+  });
+
+  it('the bridge keeps the reason', () => {
+    expect(sanitizeClientAttackRepeat({ outcome: 'attack_repeat_ended', reason: 'out_of_ammo', error: 0x43 })).toMatchObject({ reason: 'out_of_ammo', error: 0x43 });
   });
 });
 

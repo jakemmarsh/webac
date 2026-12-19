@@ -14,7 +14,7 @@
  *    ApplyPartSelectionLighting @ 004a3ca0, UpdatePartSelectionLighting
  *    @ 004a4360, ListenToElementMessage @ 004a5c30.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import { existsSync } from 'node:fs';
 import { EquipMask } from '@ac/shared';
 import {
@@ -269,5 +269,97 @@ describe('GameUI — worn-item selection (behavioral)', () => {
     at('contextmenu', 50, 50);  // chest, nothing worn → the player, examined
     at('click', 5, 200);        // black → no hit
     expect(clicks).toEqual([[HELM, false], [PLAYER, true]]);
+  });
+
+  /**
+   * BUG.paperdoll-figure-drag-ghost — gmPaperDollUI::ListenToElementMessage @
+   * 004a5c30, message 0x21 on the band 0x100001d6: GetPaperDollItemUnderMouse,
+   * PrepareDragIcon @ 004a4580 (the worn object's GetDragIcon, as
+   * UIElement_ItemList::PrepareDragIcon @ 004e2a50 takes for a slot) and
+   * StartDragandDrop(m_dragIcon, 0x10, 0x10).
+   */
+  describe('the drag icon of a worn item', () => {
+    const HELM_LOOK = { iconDid: 0x06001234, iconOverlayDid: 0x06005678, iconUnderlayDid: 0x06009abc, itemType: 0x2, uiEffects: 0x1 };
+    const HELM_SPEC = { iconDid: 0x06001234, overlayDid: 0x06005678, underlayDid: 0x06009abc, itemType: 0x2, effects: 0x1 };
+    let specs: unknown[];
+    let images: Array<[unknown, number, number]>;
+    let data: string[];
+    let canvas: HTMLElement;
+    let realCanvas: unknown;
+
+    beforeEach(() => {
+      ui.setInventoryData(
+        [item(0x8000aaaa, 'Dagger')],
+        [{ ...item(HELM, 'Helm'), ...HELM_LOOK, slot: EquipMask.HeadWear, clothingPriority: 0x4000 }],
+        10, 15000,
+      );
+      specs = []; images = []; data = [];
+      canvas = domWindow.document.createElement('canvas');
+      realCanvas = ui.itemDragIconCanvas;
+      ui.itemDragIconCanvas = (spec: unknown) => { specs.push(spec); return canvas; };
+    });
+    afterEach(() => { ui.itemDragIconCanvas = realCanvas; });
+
+    const dragStart = (el: HTMLElement, clientX = 0, clientY = 0) => {
+      const ev = new domWindow.MouseEvent('dragstart', { clientX, clientY, bubbles: true, cancelable: true });
+      ev.dataTransfer = {
+        setData: (_type: string, value: string) => { data.push(value); },
+        setDragImage: (el2: unknown, x: number, y: number) => { images.push([el2, x, y]); },
+      };
+      el.dispatchEvent(ev);
+      return ev;
+    };
+
+    /** The portrait view with the head blue in the top rows and black elsewhere; the band drawn at 2x. */
+    const figureBand = (): { band: HTMLElement; at: (x: number, y: number) => Event } => {
+      ui.inventorySlotsView = false;
+      ui.renderInventoryPanel();
+      const map = new Uint8Array(100 * 214 * 4);
+      for (let y = 0; y < 214; y++) {
+        for (let x = 0; x < 100; x++) {
+          const o = (y * 100 + x) * 4;
+          map[o + 3] = 255;
+          if (x >= 40 && x < 60 && y < 30) map[o + 2] = 255;
+          else if (x >= 30 && x < 70 && y >= 30 && y < 80) map[o + 1] = 255;
+        }
+      }
+      ui.paperdollHitMap = { width: 100, height: 214, data: map };
+      const band = paperdoll().querySelector('[data-element-id="0x100001d6"]') as HTMLElement;
+      band.getBoundingClientRect = () => ({ left: 100, top: 50, width: 200, height: 428, right: 300, bottom: 478, x: 100, y: 50, toJSON() {} }) as DOMRect;
+      return { band, at: (x, y) => dragStart(band, 100 + x * 2, 50 + y * 2) };
+    };
+
+    it('a slot drag sets the worn item\'s drag icon at (16, 16)', () => {
+      const ev = dragStart(headSlot());
+      expect(ev.defaultPrevented).toBe(false);
+      expect(specs).toEqual([HELM_SPEC]);
+      expect(images).toEqual([[canvas, 16, 16]]);
+      expect(data).toEqual([`equip:${EquipMask.HeadWear}`]);
+    });
+
+    it('a figure drag over the worn item sets the same icon as its slot drag, at the same hotspot', () => {
+      dragStart(headSlot());
+      const slotSpec = specs[0];
+      specs = []; images = []; data = [];
+      const ev = figureBand().at(50, 10);
+      expect(ev.defaultPrevented).toBe(false);
+      expect(specs).toEqual([slotSpec]);
+      expect(specs).toEqual([HELM_SPEC]);
+      expect(images).toEqual([[canvas, 16, 16]]);
+      expect(data).toEqual([`equip:${EquipMask.HeadWear}`]);
+      expect(ui.worldDropSource()).toEqual({ kind: 'equipped', slot: EquipMask.HeadWear });
+    });
+
+    it('a figure drag with nothing worn under the pointer (the player) or off the figure never starts: no icon, no payload', () => {
+      const { at } = figureBand();
+      for (const [x, y] of [[50, 50], [5, 200]]) {
+        const ev = at(x, y);
+        expect(ev.defaultPrevented).toBe(true);
+      }
+      expect(specs).toEqual([]);
+      expect(images).toEqual([]);
+      expect(data).toEqual([]);
+      expect(ui.worldDropSource()).toBeNull();
+    });
   });
 });

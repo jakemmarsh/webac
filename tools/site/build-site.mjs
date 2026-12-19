@@ -260,7 +260,7 @@ function servers(ctx) {
       + `<td class="about">${esc(r.description || '')}</td></tr>`;
   };
   const faqs = [
-    ["How many Asheron's Call servers are there?", `The community server list that ThwargLauncher reads has ${S.total} public worlds, and a few more run outside it. webAC can enter all but ${blocked.length} of the listed worlds (${list(blocked)} refuse its relay).`],
+    ["How many Asheron's Call servers are there?", `The community server list that ThwargLauncher reads has ${S.total} public worlds, and a few more run outside it. ${blocked.length ? `webAC can enter all but ${blocked.length} of the listed worlds (${list(blocked)} ${blocked.length === 1 ? 'refuses' : 'refuse'} its relay).` : 'webAC can enter all of the listed worlds.'}`],
     ['Which is the most popular server?', `By the player counts the TreeStats plugin reports, ${busiest[0]}. Those counts are a floor: only players running the plugin are counted.`],
     ['Are there PvP servers?', `Yes. The Type column marks them; PvP worlds include ${list(S.rows.filter((r) => r.type === 'PvP' && r.works.key !== 'blocked').slice(0, 5).map((r) => esc(r.name)))}.`],
     ['Can I play these servers in my browser?', `Yes, with webAC: pick the world in its launcher, or use the Play link beside it here. ${FACTS.betaNote}.`],
@@ -268,7 +268,7 @@ function servers(ctx) {
   const body = `
 <section class="panel" aria-label="The short answer">
 <p class="updated">Server list and player counts as of <time datetime="${S.updatedAt}">${vol(fmtTime(S.updatedAt))}</time>. This page refreshes them live when it can.</p>
-<p class="answer"><strong>There are ${S.total} public Asheron's Call servers</strong> on the community list. By the TreeStats plugin's counts, the busiest ${vol(`right now are ${list(busiest)}`)}. webAC works with ${playable.length} of them in your browser; ${list(blocked)} block its relay.</p>
+<p class="answer"><strong>There are ${S.total} public Asheron's Call servers</strong> on the community list. By the TreeStats plugin's counts, the busiest ${vol(`right now are ${list(busiest)}`)}. ${blocked.length ? `webAC works with ${playable.length} of them in your browser; ${list(blocked)} ${blocked.length === 1 ? 'blocks' : 'block'} its relay.` : `webAC works with all ${playable.length} of them in your browser.`}</p>
 </section>
 <section class="panel" id="choose">
 <h2>Which world should I pick?</h2>
@@ -408,7 +408,7 @@ function about(ctx) {
   const faqs = [
     ["Can I play Asheron's Call in a web browser?", `Yes. Open <a href="/">playwebac.com</a> in ${FACTS.browsers}, pick a world from the public server list, log in with your account on that world, and play. There is no client, launcher or game-file download. More in <a href="${href('how-to-play')}">how to play</a>.`],
     ["Can I play Asheron's Call on a Mac?", `Yes, and on Linux: see <a href="${href('mac-linux')}">Asheron's Call on Mac and Linux</a>.`],
-    ['Which servers does webAC work with?', `ACE (ACEmulator) servers running the end-of-retail game, classic Dark Majesty-era servers, AC1999, and GDLE servers: ${S.total - S.blocked.length} of the ${S.total} worlds on the community list. ${FACTS.betaNote}. The <a href="${href('servers')}">server list</a> shows which work.`],
+    ['Which servers does webAC work with?', `ACE (ACEmulator) servers running the end-of-retail game, classic Dark Majesty-era servers, AC1999, and GDLE servers: ${S.blocked.length ? `${S.total - S.blocked.length} of the ${S.total}` : `all ${S.total}`} worlds on the community list. ${FACTS.betaNote}. The <a href="${href('servers')}">server list</a> shows which work.`],
     ['Do I need to install anything or download the game files?', `No. webAC streams the game data it needs as you play and your browser caches it, so you are in the world ${FACTS.timeToWorld} after opening the page.`],
     ['Do I need a new account?', 'No. Use the account you already have on the world you play. Many worlds create your account the first time you log in; a few ask you to register on their website first, and the launcher says which.'],
     ['What happens to my login and data?', "Your login travels from your browser to webAC's relay over an encrypted connection, and the relay passes it to the world's server using AC's own protocol. It is never logged or stored. webAC has no accounts database: your characters live on the server you play on. Basic connection logs (IP address, world, session length) and anonymous crash reports are kept, with no analytics, cookies or trackers. Your settings, keybinds and window layout are saved in your own browser."],
@@ -449,7 +449,7 @@ function llmsTxt(S) {
 > webAC is an unofficial, free, open-source Asheron's Call client that runs in the browser at ${SITE}. Nothing to install and no game files to download: players pick a world from the community server list and log in with the account they already have on that world.
 
 - Asheron's Call (Turbine, released ${FACTS.released}): the official servers closed on ${FACTS.shutdown}; community servers run it today.
-- Servers: ${S.total} public worlds on the community list (ThwargLauncher's list) as of ${fmtDate(S.updatedAt)}. webAC can enter all but ${S.blocked.length} (${list(S.blocked.map((r) => r.name))} block its relay). ${list(S.register.map((r) => r.name))} need registration on their website first.
+- Servers: ${S.total} public worlds on the community list (ThwargLauncher's list) as of ${fmtDate(S.updatedAt)}. ${S.blocked.length ? `webAC can enter all but ${S.blocked.length} (${list(S.blocked.map((r) => r.name))} ${S.blocked.length === 1 ? 'blocks' : 'block'} its relay).` : 'webAC can enter all of them.'} ${list(S.register.map((r) => r.name))} need registration on their website first.
 - Eras: end of retail (2017; ACE servers), the classic Dark Majesty era (before Throne of Destiny) and AC1999 (the 1999 launch). ${FACTS.betaNote}. Classic and 1999 worlds are shown with webAC's end-of-retail interface.
 - Browsers: ${FACTS.browsers}; needs ${FACTS.needs}. Phones and tablets are not supported. Works on Windows, Mac (Apple silicon included) and Linux.
 - Add-ons: ${FACTS.addons}.

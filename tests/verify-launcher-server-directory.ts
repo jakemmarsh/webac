@@ -13,7 +13,7 @@ import {
   parseTreeStatsStatus, parsePlayerCounts, buildDirectory, compareEntries, ServerDirectory, withDetection,
   POPULATION_MAX_AGE_MS, TREESTATS_STATUS_URL, TREESTATS_COUNTS_URL, type DirectoryEntry,
 } from '../services/ws-tcp-bridge/src/serverDirectory';
-import { compatFor, DARK_DESTINY as DARK_DESTINY_COMPAT, SERVER_COMPAT, VPN_BLOCK } from '../services/ws-tcp-bridge/src/serverCompat';
+import { compatFor, DARK_DESTINY as DARK_DESTINY_COMPAT, SERVER_COMPAT, type CompatEntry } from '../services/ws-tcp-bridge/src/serverCompat';
 import { worldEnterBlock, worldFromEntry } from '../packages/renderer/src/launcher/worldDirectory';
 import { BridgeMetrics, makeHttpHandler, type BridgeSnapshot } from '../services/ws-tcp-bridge/src/metrics';
 
@@ -131,34 +131,32 @@ describe('compat overlay', () => {
   });
 });
 
-describe('worlds whose VPN check refuses the bridge (survey 2026-10-12, docs/operators.md)', () => {
+describe('worlds whose VPN check refused the bridge (survey 2026-10-12, docs/operators.md) are open again', () => {
   const CONQUEST = '2d7bfb40-7726-4951-b65f-b4948807e602';
   const ACHARD = '9D17CE44-7DB5-40C1-B7BB-A01C9DE21D00'; // Servers.xml spells it upper-case
-  // COMPAT.jawntide-open (2026-12-18): JawnTide's check no longer refuses the bridge; it left this list
+  // COMPAT.jawntide-open (2026-12-18): JawnTide's check no longer refuses the bridge
   // (tests/verify-jawntide-open.ts has its per-address rule).
   const JAWNTIDE = '19c05a84-551c-428e-859e-9ea2fd06592e';
+  // The entry a refused world carried, and carries again if its check returns (serverCompat.ts, REOPENED WORLDS).
+  const REFUSED: CompatEntry = { compat: 'incompatible', note: 'Blocks webAC', reason: "Its VPN check refuses webAC players. We're working on a fix." };
 
-  it('Conquest and AChard are refused with a reason; no other world is (JawnTide no longer)', () => {
-    for (const id of [CONQUEST, ACHARD]) {
-      expect(compatFor(id, 'ACE')).toEqual({
-        compat: 'incompatible', note: 'Blocks webAC', reason: "Its VPN check refuses webAC players. We're working on a fix.",
-      });
+  it('Conquest and AChard are plain ACE worlds again (COMPAT.conquest-achard-open); no world is refused', () => {
+    for (const id of [CONQUEST, CONQUEST.toUpperCase(), ACHARD, ACHARD.toLowerCase()]) {
+      expect(compatFor(id, 'ACE')).toEqual({ compat: 'ok' });
+      expect(SERVER_COMPAT.byId[id.toLowerCase()]).toBeUndefined();
     }
-    const blocked = Object.entries(SERVER_COMPAT.byId).filter(([, c]) => c === VPN_BLOCK).map(([id]) => id).sort();
-    expect(blocked).toEqual([CONQUEST, ACHARD.toLowerCase()].sort());
-    const refused = Object.entries(SERVER_COMPAT.byId).filter(([, c]) => c.compat === 'incompatible').map(([id]) => id).sort();
-    expect(refused).toEqual(blocked);
     for (const id of [JAWNTIDE, JAWNTIDE.toUpperCase()]) {
       expect(compatFor(id, 'ACE').compat).toBe('ok');
       expect(compatFor(id, 'ACE').reason).toBeUndefined();
     }
-    // Only a refused world carries a reason.
+    // Nothing in the overlay refuses ENTER or carries a refusal's reason.
     for (const c of [...Object.values(SERVER_COMPAT.byId), ...Object.values(SERVER_COMPAT.byEmu)]) {
-      if (c.reason) expect(c.compat).toBe('incompatible');
+      expect(c.compat).not.toBe('incompatible');
+      expect(c.reason).toBeUndefined();
     }
   });
 
-  it('their /servers rows say why; open worlds carry compatReason null', () => {
+  it('their /servers rows are open worlds: compat ok, no chip, reason, warning or per-address rule', () => {
     const servers: ServerEntry[] = [
       ...fixtureServers(),
       { id: ACHARD, name: 'AChard', emu: 'ACE', host: 'achard.example.org', port: 9000, source: 'list' },
@@ -168,16 +166,18 @@ describe('worlds whose VPN check refuses the bridge (survey 2026-10-12, docs/ope
     const byName = Object.fromEntries(buildDirectory(servers, new Map(), new Map(), { now: NOW }).map(e => [e.name, e]));
     for (const n of ['AChard', 'Conquest']) {
       expect(byName[n]).toMatchObject({
-        compat: 'incompatible', compatNote: 'Blocks webAC', compatReason: "Its VPN check refuses webAC players. We're working on a fix.", era: null,
+        compat: 'ok', compatNote: null, compatReason: null, compatWarning: null, perIpLimits: null, era: null,
+        registration: null, registrationUrl: null,
       });
     }
     expect(byName.JawnTide).toMatchObject({ compat: 'ok', compatReason: null });
     expect(byName.Coldeve.compatReason).toBeNull();
     expect(byName.Seedsow.compatReason).toBeNull();
+    expect(Object.values(byName).filter((e) => e.compat === 'incompatible')).toEqual([]);
   });
 
-  it('the block stands over live era detection (AChard boots the probe as it boots players)', () => {
-    const blocked = { ...VPN_BLOCK };
+  it('a refused entry stands over live era detection (AChard booted the probe as it booted players)', () => {
+    const blocked = { ...REFUSED };
     // The probe is booted for every literal: still the VPN reason, not "Unsupported client version".
     expect(withDetection(blocked, { kind: 'unsupported', classicAce: false, at: 0 }))
       .toEqual({ compat: 'incompatible', note: 'Blocks webAC', reason: "Its VPN check refuses webAC players. We're working on a fix." });

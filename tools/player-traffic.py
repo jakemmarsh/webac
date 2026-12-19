@@ -116,11 +116,31 @@ def cloudwatch(since, use_cache=True):
             yield o
 
 
+def tool_key(env=None):
+    """The bridge tool key, or '': WEBAC_TOOL_KEY, else the first line of WEBAC_TOOL_KEY_FILE /
+    ~/.webac/tool-key when only its owner can read it (tools/lib/tool-key.mjs has the same rule).
+    Read only: never created, printed or logged here."""
+    env = os.environ if env is None else env
+    key = env.get('WEBAC_TOOL_KEY', '').strip()
+    if key:
+        return key
+    home = env.get('HOME', '').strip()
+    path = env.get('WEBAC_TOOL_KEY_FILE', '').strip() or (os.path.join(home, '.webac', 'tool-key') if home else '')
+    try:
+        st = os.stat(path)
+        if not path or not os.path.isfile(path) or st.st_mode & 0o077:
+            return ''
+        with open(path) as f:
+            return f.readline().strip()
+    except Exception:
+        return ''
+
+
 def server_names():
     """World id -> name: the bridge's live /servers, else the site's saved snapshot."""
     try:
-        # No Origin from Python: the bridge takes the tool key instead (WEBAC_TOOL_KEY; tools/lib/tool-key.mjs).
-        key = os.environ.get('WEBAC_TOOL_KEY', '').strip()
+        # No Origin from Python: the bridge takes the tool key instead (tools/lib/tool-key.mjs).
+        key = tool_key()
         req = urllib.request.Request(SERVERS_URL, headers={'x-webac-tool-key': key} if key else {})
         with urllib.request.urlopen(req, timeout=10) as r:
             feed = json.load(r)
