@@ -142,7 +142,7 @@ import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { AgentApi, agentApiEnabled, agentStopMovingReason, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
 import { createHostAttack } from './agent/hostAttack.js';
 import { publicDescFields } from './agent/inventoryRow.js';
-import { withPublicDescription, type AgentAppraisal, type PublicDescription } from './agent/itemRecord.js';
+import { creatureVitals, withPublicDescription, type AgentAppraisal, type PublicDescription } from './agent/itemRecord.js';
 import { skillKey, skillSpellLines } from './agent/spellFamilies.js';
 import { KnownSpellRows } from './agent/knownSpellRows.js';
 import { pluginLootSets } from './agent/pluginLootSets.js';
@@ -200,7 +200,7 @@ import { urlOverridesEnabled } from './config/urlOverrides.js';
 import { MatrixInvariant, matrixInvariantRequested } from './scene/MatrixInvariant.js';
 import { accountBootLoginText, bridgeHttpOrigin, bridgeUrlWithServer, loadWorldDirectory, loginFailureText, perIpCharacterLimit, type World } from './launcher/worldDirectory.js';
 import { charselWorldName, eraSwitchFor, eraSwitchLogin, launcherEraTarget, launcherLogin, resumableEraSwitch, type LauncherEnter, type LauncherLogin } from './launcher/launcherLogin.js';
-import { EOR_ERA_ID, eraProfile, type DatRole, type EraProfile } from './era/EraProfiles.js';
+import { EOR_ERA_ID, eraProfile, missileServerFor, type DatRole, type EraProfile } from './era/EraProfiles.js';
 import { eraClientRules, unsupportedFeatures, correctedOptionsWord, type EraFeature, type EraClientRules } from './era/EraFeatures.js';
 import { setAgentTownsEra } from './agent/towns.js';
 import { Ac1999World, ac1999SeedSource, ac1999ServerKey, type Ac1999PatchEvent, type Ac1999SeedSource } from './era/Ac1999World.js';
@@ -462,7 +462,7 @@ import { accountBannedText, connectionFailureRecovery } from './session/AccountB
 import { characterMessageAccount } from './session/ServerAccountName.js';
 import { createSplitpea } from './ui/splitpea/SplitpeaPlugin.js';
 import { logOffCharacter, installUnloadSessionClose, ChatOptionsRepair } from './session/PlayerModuleSave.js';
-import { DeferredLogOff, endCharacterSessionConfirmed, isPlayerKiller, requestLogOff, type RequestLogOffDeps } from './session/LogoutFlow.js';
+import { DeferredLogOff, endCharacterSessionOutcome, isPlayerKiller, requestLogOff, type RequestLogOffDeps } from './session/LogoutFlow.js';
 import { createNetConnection } from './network/NetWorkerClient.js';
 import { ErrorReporter } from './telemetry/ErrorReporter.js';
 import { launcherConnectFailedReport, reportFromPage, worldListFailedReport } from './telemetry/WebReport.js';
@@ -473,7 +473,7 @@ import { RefusalReporter, scrubNames, showServerText } from './telemetry/Refusal
 import { knownObjectNames, pendingRequestDetail, castRefusalDetail, selectionRefusalDetail, CastPressTracker, type RefusalDetail, type PlacedObject } from './telemetry/RefusalTemplates.js';
 import { ObjsendReporter, countReleasedInView, summarizeObjects, type ObjsendSnapshot } from './telemetry/ObjsendReporter.js';
 import { MoveLimiterReporter, RecentFrames } from './telemetry/MoveLimiterReporter.js';
-import { AttackRepeatReporter, type AttackBodyState } from './telemetry/AttackRepeatReporter.js';
+import { AttackRepeatReporter, type AttackBodyState, type SelectionKind } from './telemetry/AttackRepeatReporter.js';
 import { PortalUseReporter, bodySpheresFromLayout, isPortalObject, serverReachTolerance, sweptPortalTouch, overlapsPortal, ownMovementTouch, serverFramePoint, type PortalSnapshot, type PortalUseHeld, type MoveToStopReason } from './telemetry/PortalUseReporter.js';
 import { accountTag, browserId, realLocalStorage } from './telemetry/LoginTags.js';
 import { PreworldReporter, bootCacheVerdict, bootReasonToken, streamedBootStage, type StreamBootPhase, chargenStepName, preworldScreenFor, preworldServerFor, reportConnectAttempts, serverIdFromUrl, type ChargenStepName, type LauncherLeaveReason, type PreworldScreen } from './telemetry/PreworldReporter.js';
@@ -913,6 +913,9 @@ let moveLimiterReporter: MoveLimiterReporter | null = null;
 let attackRepeatReporter: AttackRepeatReporter | null = null;
 let attackRepeatBody: () => AttackBodyState = () => ({ forward: null, heldByServer: null, motionsPending: null, controlledByServer: null, moveToActive: null });
 let attackRepeatTargetAlive: (guid: number) => boolean = () => true;
+/** TELEM.attack-repeat-stuck-early-check: the kind of the selected object and the combat style (never which object). */
+let attackRepeatSelectionKind: () => SelectionKind = () => 'none';
+let attackRepeatCombatStyle: () => number | null = () => null;
 /** The frame rate last measured (frameStep's once-a-second count), for the move_limiter event. */
 let measuredFps = 0;
 /** TELEM.move-limiter-stall-context — the last 2 s of frame times (frameStep notes each), for the move_limiter event. */
@@ -1509,6 +1512,8 @@ async function main() {
     server: () => preworldServer(),
     body: () => attackRepeatBody(),
     targetAlive: (guid) => attackRepeatTargetAlive(guid),
+    selectionKind: () => attackRepeatSelectionKind(),
+    combatStyle: () => attackRepeatCombatStyle(),
   });
   attackRepeatReporter.install(window, document);
   { const ar = attackRepeatReporter; worldReporter.onSessionStart(() => ar.sessionStarted()); }
@@ -9943,7 +9948,10 @@ async function main() {
       playerMoveTo = new MoveToManager(host);
       return playerMoveTo;
     };
-    serverObjectManager.onLocalPlayerServerMotion = () => cameraController.loseControlToServer();
+    serverObjectManager.onLocalPlayerServerMotion = (note) => {
+      attackRepeatReporter?.serverMotion(note); // TELEM.attack-repeat-stuck-early-check: telemetry only
+      cameraController.loseControlToServer();
+    };
     // The player's stance is the style of the server's movement (retail sets
     // no style on a combat-mode change). A weapon-table guess made a Lugian
     // Hammer, missing from weenie-combat-styles.json, HandCombat: no swings.
@@ -12942,6 +12950,8 @@ async function main() {
           // profile says Unknown (WeaponTime < 0), and its velocity is no stat. ACE's 1.0 / GDLE's 0 "no velocity
           // stored" placeholder is the 20 m/s those servers throw with (appraisedMissileVelocity), not a 0.1 m reach.
           ...(data.weaponProfile && data.weaponProfile.weaponTime >= 0 ? { maxVelocity: appraisedMissileVelocity(data.weaponProfile.maxVelocity, data.weaponProfile.maxVelocityEstimated ?? 0) } : {}),
+          // A creature's vitals as assessed: the agent's lists say them on its line from then on (AGENT.assessed-on-observe).
+          ...(data.creatureProfile ? { creature: creatureVitals(data.creatureProfile) } : {}),
         });
         const obj = serverObjectManager?.getObject(data.guid);
         // FAITHFUL.385 — Mirror Level from IdentifyResponse onto the
@@ -15187,7 +15197,7 @@ async function main() {
       currentStyle: () => (getDualWieldItem() ? DUAL_WIELD_COMBAT_STYLE : 0),
       sliderPower: () => gameUI.getCombatPowerLevel(),
       autoRepeat: () => !!gameUI.optionsSettings.repeatAttacks,
-      sendAttack: (_mode, target, height, power) => initiateMeleeAttack(target, power, height),
+      sendAttack: (_mode, target, height, power) => { attackRepeatReporter?.attackSent(); initiateMeleeAttack(target, power, height); },
       setPowerBarLevel: (level) => gameUI.setCombatPowerBarLevel(level),
       // webac#2 — the Advanced Combat Interface option (CharacterOptions1
       // 0x1000): SetCombatMode latches it; its builds drive the floaty power
@@ -15245,6 +15255,15 @@ async function main() {
       moveToActive: playerMoveTo ? playerMoveTo.movementType !== 0 : false,
     });
     attackRepeatTargetAlive = (guid) => !!serverObjectManager?.getObject(guid) && !serverObjectManager.isDying(guid);
+    // TELEM.attack-repeat-stuck-early-check — kinds only: a creature in the world, a pack / worn item, anything else.
+    attackRepeatSelectionKind = () => {
+      const id = selectedObjectId();
+      if (id === 0) return 'none';
+      if (heldItemById(id)) return 'item';
+      const obj = serverObjectManager?.getObject(id);
+      return obj && (obj.itemType & ItemType.Creature) !== 0 ? 'creature' : 'other';
+    };
+    attackRepeatCombatStyle = () => animController?.stanceId ?? null;
     // webac#16 — live triage: the attack state machine and the body's interpreted forward / server substate.
     exposeDebugGlobal('__attackRequest', attackRequest);
     exposeDebugGlobal('__attackAnimState', () => ({
@@ -15593,8 +15612,8 @@ async function main() {
       requested: () => gameUI.noteLogOffRequested(isPlayerKiller(playerPKStatus)),
     });
     gameUI.callbacks.onLogout = () => {
-      if (!gameStarted) return;
-      endCharacterSessionConfirmed({
+      if (!gameStarted) return 'not-in-world';
+      return endCharacterSessionOutcome({
         ...requestLogOffDeps(),
         onGround: !isPlayerAirborne,
         spew: (text) => gameUI.displayErrorText(text),
@@ -18640,7 +18659,10 @@ async function main() {
         lineOfFireOpenSpot: (guid) => serverObjectManager?.openLineSpot(guid) ?? null,
         lineOfFireFrom: (guid, from) => serverObjectManager?.lineOfFireFrom(guid, from) ?? null,
         // An arrow's or bolt's real path: the server's ballistic arc from its spawn point (ServerObjectManager.missileArcOfFire).
-        missileLineOfFire: (guid, shot) => serverObjectManager?.missileArcOfFire(guid, shot) ?? null,
+        // The server family launches it its own way (the string wire names the family, as fallServer below): ACE
+        // tilts the spawn point by the aim motion, the GDLE family (GDL / GDLE, the AC1999 server) starts it at
+        // Height × 0.75 on the straight line to the aim point (BUG.agent-missile-melee-floor).
+        missileLineOfFire: (guid, shot) => serverObjectManager?.missileArcOfFire(guid, { ...shot, server: missileServerFor(getString16Wire()) }) ?? null,
         // Room for a summoned pet to appear (the automation's Summon Pets; VirindiTank's 3 m check).
         roomAhead: (heading, metres) => serverObjectManager?.roomAhead(heading, metres) ?? null,
         roomAheadInfo: (heading, metres) => serverObjectManager?.roomAheadInfo(heading, metres) ?? null,

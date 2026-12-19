@@ -14,11 +14,13 @@ describe('skill display under vitae', () => {
     expect(skillVitaeModifier(627, 0.6)).toBe(376 - 627);
     expect(skillVitaeModifier(627, 1)).toBe(0);
   });
-  it('the list row stays green under vitae alone; a real debuff turns it red', () => {
-    expect(skillRowTone(376, 627, 0.6)).toBe('raised');
-    expect(skillRowTone(627, 627, 1)).toBe('raised');
+  it('the list row is plain when unenchanted and under vitae alone (SkillInfoRegion::Update @ 004f1ae0: index 0); a real debuff turns it red, a buff green', () => {
+    expect(skillRowTone(376, 627, 0.6)).toBe('plain');
+    expect(skillRowTone(627, 627, 1)).toBe('plain');
     expect(skillRowTone(360, 627, 0.6)).toBe('lowered');
     expect(skillRowTone(600, 627, 1)).toBe('lowered');
+    expect(skillRowTone(650, 627, 1)).toBe('raised');
+    expect(skillRowTone(396, 627, 0.6)).toBe('raised');
   });
   it('the footer: "<name>: <value>", the vitae part in colour 3, a buff delta in green', () => {
     expect(skillFooterTitleRuns('Heavy Weapons', 376, 627, 0.6)).toEqual([

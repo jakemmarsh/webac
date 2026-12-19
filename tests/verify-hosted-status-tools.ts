@@ -55,7 +55,7 @@ describe('the tab: status, entering the world, the goal line', () => {
     host.screenName = 'world';
     host.me = { ...host.me, name: 'Jake' };
     expect(await api.enterWorld('jake')).toEqual({ ok: true, message: 'already in the world as Jake' });
-    expect(await api.enterWorld('Jakemule')).toMatchObject({ ok: false, message: 'Jake is in the world; log out to character select first' });
+    expect(await api.enterWorld('Jakemule')).toMatchObject({ ok: false, message: 'Jake is in the world; log out to character select first (ac_logout)' });
     expect(entered).toEqual([]);
   });
 
@@ -136,7 +136,7 @@ describe('the tools through a hosted caller', () => {
     expect(off.text).toMatch(/Claude is switched off in that tab/);
   });
 
-  it('ac_enter_world, ac_goal; ac_wait is capped at 20 s for the hosted connector', async () => {
+  it('ac_enter_world, ac_goal; ac_wait is capped at 60 s for the hosted connector', async () => {
     const { api } = selectHost();
     const on = caller('on', api);
     expect((await TOOL_CALLER.run(on.c, () => tool('ac_enter_world').run({ character: 'Jake' }))).text).toBe('in the world as Jake');
@@ -145,9 +145,9 @@ describe('the tools through a hosted caller', () => {
     expect(await TOOL_CALLER.run(on.c, () => tool('ac_status').run({}))).toMatchObject({ text: expect.stringContaining('screen: world; in the world: Jake\ngoal: level to 10') });
     const waits = caller('on', null);
     waits.c.call = async <T>(method: string, args: unknown[] = [], timeoutMs?: number) => { waits.calls.push({ method, args, timeoutMs }); return [] as T; };
-    expect((await TOOL_CALLER.run(waits.c, () => tool('ac_wait').run({ timeout_s: 120 }))).text).toBe('(nothing within 20 s)\n(timeout_s=120 was cut to 20 s, the longest one wait runs: call ac_wait again to keep waiting)');
-    // ac_wait asks the page's wait (counting from the last look), capped at the hosted 20 s.
-    expect(waits.calls[0]).toMatchObject({ method: 'wait', args: [expect.anything(), 20_000] });
+    expect((await TOOL_CALLER.run(waits.c, () => tool('ac_wait').run({ timeout_s: 120 }))).text).toBe('(nothing within 60 s)\n(timeout_s=120 was cut to 60 s, the longest one wait runs: call ac_wait again to keep waiting)');
+    // ac_wait asks the page's wait (counting from the last look), capped at the hosted 60 s (20 s until 2026-12-18: verify-hosted-wait-cap.ts).
+    expect(waits.calls[0]).toMatchObject({ method: 'wait', args: [expect.anything(), 60_000] });
     // A tab on an older build through the relay ("unknown method wait") falls back to waitFor.
     const old = caller('on', null);
     old.c.call = async <T>(method: string, args: unknown[] = [], timeoutMs?: number) => {
@@ -155,7 +155,7 @@ describe('the tools through a hosted caller', () => {
       if (method === 'wait') throw new Error('unknown method wait');
       return [] as T;
     };
-    expect((await TOOL_CALLER.run(old.c, () => tool('ac_wait').run({ timeout_s: 120 }))).text).toBe('(nothing within 20 s)\n(timeout_s=120 was cut to 20 s, the longest one wait runs: call ac_wait again to keep waiting)');
+    expect((await TOOL_CALLER.run(old.c, () => tool('ac_wait').run({ timeout_s: 120 }))).text).toBe('(nothing within 60 s)\n(timeout_s=120 was cut to 60 s, the longest one wait runs: call ac_wait again to keep waiting)');
     expect(old.calls.map((c) => c.method)).toEqual(['wait', 'waitFor']);
   });
 

@@ -64,9 +64,19 @@ function guidOrName(v: unknown): number | string {
 /**
  * The longest one ac_wait runs, in seconds. The stream players' Bash tool gives up on a command at 120 s and
  * backgrounds it (a `wait timeout_s=120`, 2026-10-16), so a wait plus the CLI's start-up and the RPC's 5 s margin
- * stays well under that. The hosted connector caps lower still (its maxWaitMs).
+ * stays well under that. The hosted connector caps lower still (AC_WAIT_HOSTED_MAX_S, its maxWaitMs).
  */
 export const AC_WAIT_MAX_S = 100;
+/**
+ * The longest one ac_wait runs through the hosted connector (the bridge's /mcp), in seconds. claude.ai and Claude
+ * Desktop give a connector's tool call 240 s (claude.com/docs/connectors/building, "Design within the size and timeout
+ * limits": "Tool call timeout: 240 seconds per tool call"; read 2026-12-18), and nothing of ours between Claude and the
+ * tab cuts a held request sooner (bridge.playwebac.com is DNS-only, nginx proxy_read_timeout 1d). 60 s is a quarter of
+ * that, and a call that long has answered through Claude Desktop before (a 60 s use, 2026-10-10). It was 20 s from
+ * 2026-10-10, set when the limit was not documented: a 1.3 km walk took ten empty waits (2026-12-18). Only the wait
+ * is longer: it wakes on anything that happens. Acting calls still answer within 22 s (mcpHttp.ts HOSTED_CALL_MS).
+ */
+export const AC_WAIT_HOSTED_MAX_S = 60;
 
 // A target that died or went before the cast or swing (targetGone) is an expected outcome, not an error: the CLI's exit
 // code stays 0 and MCP's isError unset ("gone from view" read as a failure in a stream player's Bash, 2026-10-16 12:53).
@@ -633,7 +643,7 @@ export const TOOLS: AgentTool[] = [
       mana_below: { type: 'number', description: 'Likewise for mana (no mark unless given).' },
       stamina_below: { type: 'number', description: 'Likewise for stamina (no mark unless given).' },
       chat_match: { type: 'string', description: 'Wake on chat lines matching this regex (case-insensitive), e.g. a partner\'s name or "] Name says" for their /f and channel lines; never on your own speech. Alone it waits only for such a line; with types it also wakes on those types (with tell: any tell to you, or a matching line).' },
-      timeout_s: { type: 'number', description: `Seconds (default 20, max ${AC_WAIT_MAX_S}: a call always answers before a 120 s tool limit; a longer value is cut to ${AC_WAIT_MAX_S} s and the reply says so; call it again to keep waiting).` },
+      timeout_s: { type: 'number', description: `Seconds (default 20; max ${AC_WAIT_HOSTED_MAX_S} through the hosted connector, ${AC_WAIT_MAX_S} on the local server: a call always answers before the tool-call limit; a longer value is cut to that maximum and the reply says so; call it again to keep waiting).` },
       since_seq: { type: 'number', description: 'Only events after this seq (default: since your last ac_observe or ac_wait).' },
     },
     async run(a) {
@@ -705,6 +715,16 @@ export const TOOLS: AgentTool[] = [
     async run(a) {
       const c = callerFor(a.profile);
       return withNotice(c, result(await c.call<AgentResult>('enterWorld', [String(a.character ?? '')], 70_000)));
+    },
+  },
+  {
+    name: 'ac_logout',
+    description: 'Log the character out of the world to character select, as the player does (Options → Exit to Character Selection, confirmed). A real logout: the server saves the character, and the game does not reconnect by itself. Get somewhere safe first: the character stays in the world until the server finishes the logout. Refused in portal space or mid-air, and with monsters attacking unless force=true (it names them). Waits for character select (about 18 s); a slower logout (a player killer\'s takes about 20 s longer) answers what it is waiting on: call ac_logout again to keep waiting (it is asked only once) or ac_status to see the screen. ac_enter_world enters again.',
+    props: { ...PROFILE_PROP, force: { type: 'boolean', description: 'Log out even with monsters attacking you (default false: refused, naming them).' } },
+    required: [],
+    async run(a) {
+      const c = callerFor(a.profile);
+      return withNotice(c, result(await c.call<AgentResult>('leaveWorld', [a.force === true], 25_000)));
     },
   },
   {

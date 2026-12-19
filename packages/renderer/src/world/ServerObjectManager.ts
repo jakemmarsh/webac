@@ -41,7 +41,7 @@ import type { UpdatePositionData, AutonomousPositionData, ObjDescEventData, Move
 import { wavePrefetch } from '../audio/WavePrefetch.js';
 import type { TerrainCollision } from '@ac/shared';
 import { showableOnRadar } from '../ui/RadarBlips.js';
-import { PhysicsState, ItemType, MovementType, ObjectDescriptionFlag, isInteriorCellIndex, landblockX, landblockY, PropertyInt, HUGE_QUANTUM, type PlayScript, missileArc, missileArcPoint, DEFAULT_PROJECTILE_RADIUS, boltLaunch } from '@ac/shared';
+import { PhysicsState, ItemType, MovementType, ObjectDescriptionFlag, isInteriorCellIndex, landblockX, landblockY, PropertyInt, HUGE_QUANTUM, type PlayScript, missileArc, missileArcPoint, DEFAULT_PROJECTILE_RADIUS, boltLaunch, GDLE_PROJ_SPAWN_HEIGHT, type MissileServer } from '@ac/shared';
 import { hiddenEdgeScript, PHYSICS_STATE_CTOR_DEFAULT } from '../effects/HiddenStateScripts.js';
 import { setObjectLighting, restoreObjectLighting, type LightingCopies, type LightingLevels } from './SelectionLighting.js';
 import { setCellLighting } from '../models/RetailLighting.js';
@@ -849,7 +849,7 @@ export class ServerObjectManager {
    * (ACSmartBox::DispatchSmartBoxEvent 0xF74C) then calls cmdinterp
    * LoseControlToServer — main.ts → CameraController.loseControlToServer.
    */
-  onLocalPlayerServerMotion: (() => void) | null = null;
+  onLocalPlayerServerMotion: ((note: { movementType: number; forwardCommand: number }) => void) | null = null;
   /**
    * The style of a non-autonomous movement for our own character
    * (CPhysics::SetObjectMovement @ 00509690 applies it to the player like
@@ -2930,7 +2930,7 @@ export class ServerObjectManager {
       || parsed.movementType === MovementType.TurnToObject || parsed.movementType === MovementType.TurnToHeading;
     if (guid === this.localPlayerGuid) {
       if (parsed.autonomous) return;
-      if (live) this.onLocalPlayerServerMotion?.();
+      if (live) this.onLocalPlayerServerMotion?.({ movementType: parsed.movementType, forwardCommand: parsed.forwardCommand });
       if (isServerMove) {
         // unpack_movement @ 00524440 DoMotions the movement's style first for
         // every object, a MoveTo / TurnTo included (a melee approach begun in peace).
@@ -3804,7 +3804,7 @@ export class ServerObjectManager {
    * mage through a timed door took its bolts in silence (2026-10-14). `blockedAt` is the ground distance (m) from you to where the bolt dies, null when it reaches the
    * target. null when the target or our body isn't known.
    */
-  lineOfFire(guid: number, radius = DEFAULT_PROJECTILE_RADIUS): { dist: number; blockedAt: number | null; blocker?: string; beforeSpawn?: boolean; spawnAhead?: number; serverSpot?: { dist: number; dz: number } } | null {
+  lineOfFire(guid: number, radius = DEFAULT_PROJECTILE_RADIUS): { dist: number; blockedAt: number | null; blocker?: string; blockerGuid?: number; beforeSpawn?: boolean; spawnAhead?: number; serverSpot?: { dist: number; dz: number } } | null {
     const o = this.objects.get(guid);
     const me = this.missileLocalPlayer?.();
     if (!o || !me || !this.missileEnvironmentSweep) return null;
@@ -3838,7 +3838,7 @@ export class ServerObjectManager {
    * line by walking to Bulwark after six of his 40 "no line of fire" refusals in Mountain Keep (2026-10-17 07:14–08:16Z),
    * while the 3 m open-spot search found a spot only once. null when either object or our body isn't known.
    */
-  lineOfFireFrom(guid: number, fromGuid: number, radius = DEFAULT_PROJECTILE_RADIUS): { dist: number; blockedAt: number | null; blocker?: string } | null {
+  lineOfFireFrom(guid: number, fromGuid: number, radius = DEFAULT_PROJECTILE_RADIUS): { dist: number; blockedAt: number | null; blocker?: string; blockerGuid?: number } | null {
     const o = this.objects.get(guid);
     const at = this.objects.get(fromGuid);
     const me = this.missileLocalPlayer?.();
@@ -3851,7 +3851,7 @@ export class ServerObjectManager {
    * you and the spawn point (`spawnAhead` m out, ground distance): the bolt starts past it and can't see back to you
    * (ACE IsProjectileVisible), so stepping off the wall, not nearer the target, opens the line.
    */
-  private boltPathFrom(me: { x: number; y: number; z: number; radius: number; height: number; physicsRadius?: number }, o: ServerObject, radius: number): { dist: number; blockedAt: number | null; blocker?: string; beforeSpawn?: boolean; spawnAhead?: number } {
+  private boltPathFrom(me: { x: number; y: number; z: number; radius: number; height: number; physicsRadius?: number }, o: ServerObject, radius: number): { dist: number; blockedAt: number | null; blocker?: string; blockerGuid?: number; beforeSpawn?: boolean; spawnAhead?: number } {
     const feet = { x: o.worldX, y: o.worldZ, z: o.worldY };
     const dist = Math.hypot(feet.x - me.x, feet.y - me.y);
     const bolt = boltLaunch({
@@ -3865,7 +3865,7 @@ export class ServerObjectManager {
     const back = this.missileSegmentContact(bolt.eye, bolt.origin, radius, guid);
     if (back && back.t < 1) {
       const spawnAhead = Math.round(Math.hypot(bolt.origin.x - me.x, bolt.origin.y - me.y) * 10) / 10;
-      return { dist, blockedAt: ground(bolt.eye, bolt.origin, back.t), blocker: this.missileBlockerName(back), beforeSpawn: true, spawnAhead };
+      return { dist, blockedAt: ground(bolt.eye, bolt.origin, back.t), ...this.missileBlocker(back), beforeSpawn: true, spawnAhead };
     }
     // The flight, to the target's two-thirds point. A spawn point already inside the target hits at once (ACE's entry
     // collision). Otherwise an obstacle anywhere up to that point blocks, even one our copy of the target overlaps:
@@ -3874,7 +3874,7 @@ export class ServerObjectManager {
     if (this.missileTargetContact(o, bolt.origin, bolt.aim, radius) === 0) return { dist, blockedAt: null };
     const best = this.missileSegmentContact(bolt.origin, bolt.aim, radius, guid);
     if (!best || best.t >= 1) return { dist, blockedAt: null };
-    return { dist, blockedAt: ground(bolt.origin, bolt.aim, best.t), blocker: this.missileBlockerName(best) };
+    return { dist, blockedAt: ground(bolt.origin, bolt.aim, best.t), ...this.missileBlocker(best) };
   }
 
   /**
@@ -3957,6 +3957,11 @@ export class ServerObjectManager {
       : n && Math.abs(n.z) > 0.7 ? (n.z < 0 ? 'the ceiling' : 'the floor or ground') : 'a wall';
   }
 
+  /** {@link missileBlockerName}, with the object's guid when the contact is a server object (a closed door, a chest). */
+  private missileBlocker(c: MissileContact): { blocker: string; blockerGuid?: number } {
+    return { blocker: this.missileBlockerName(c), ...(c.objectGuid !== undefined ? { blockerGuid: c.objectGuid } : {}) };
+  }
+
   /**
    * Would an arrow, bolt or thrown weapon reach `guid` from here? Unlike a bolt (which flies straight: lineOfFire), a
    * missile flies the server's arc ({@link missileArc}: ACE Player_Missile spawns it 2 × (your radius + its own) in
@@ -3966,8 +3971,20 @@ export class ServerObjectManager {
    * back to your eye, so a spawn point through a wall or over a lip is caught). `blockedAt` is the ground distance (m)
    * from you to the first contact, null when the arc reaches the target. `noArc`: no arc reaches it at this speed (the
    * server's "Out of Range!"). null when the target or our body isn't known.
+   *
+   * BUG.agent-missile-melee-floor: `shot.server` 'gdle' flies the GDLE family's launch instead (GDL / GDLE worlds and
+   * the AC1999 server, gdleMissileArc: from Height × 0.75, pushed straight at the aim point, no aim tilt, no
+   * IsProjectileVisible; the stretch from Height × 0.75 to the spawn point is swept as the start of the flight). ACE's
+   * 75° down tilt starts the arrow at shin height 0.3 m ahead, so on the AC1999 server a Shreth on a ramp a step below
+   * the archer read "the floor or ground 0.6 m out" (Cave of Alabree 0xA4B4, 2026-12-18).
+   *
+   * BUG.agent-missile-closed-door: walls and ground are swept up to the target's surface; a solid server object (a
+   * closed door) is swept on to the aim point inside the target, as {@link boltPathFrom} does. The server's target
+   * can't stand inside a closed door, so a door our copy of the target overlaps is in front of it: a Gnawer Shreth
+   * pressed against a closed Door 0.4 m nearer than its centre read "clear" (the sweep stopped at its surface, short
+   * of the door) and 17 arrows hit the environment (Rithwic Crypt 0x01CD, AC1999, 2026-12-18).
    */
-  missileArcOfFire(guid: number, shot: { speed: number; aim?: 'high' | 'medium' | 'low'; projectileRadius?: number }): { dist: number; blockedAt: number | null; blocker?: string; noArc?: boolean } | null {
+  missileArcOfFire(guid: number, shot: { speed: number; aim?: 'high' | 'medium' | 'low'; projectileRadius?: number; server?: MissileServer }): { dist: number; blockedAt: number | null; blocker?: string; blockerGuid?: number; noArc?: boolean } | null {
     const o = this.objects.get(guid);
     const me = this.missileLocalPlayer?.();
     if (!o || !me || !this.missileEnvironmentSweep) return null;
@@ -3978,26 +3995,37 @@ export class ServerObjectManager {
       // GetProjectileSpawnOrigin: your physics radius (the first collision sphere's), not the Setup radius.
       from: { x: me.x, y: me.y, z: me.z }, to: feet, speed: shot.speed, shooterHeight: me.height, shooterRadius: me.physicsRadius ?? me.radius,
       targetHeight: Math.max(o.collisionHeight, 0.6), aim: shot.aim ?? 'medium', projectileRadius: radius,
+      // The GDLE family pushes the spawn point by the Setup radius (CPhysicsObj::GetRadius), with no aim tilt.
+      server: shot.server, shooterSetupRadius: me.radius,
     });
     if (!arc) return { dist, blockedAt: null, noArc: true };
     const ground = (p: V3): number => Math.round(Math.hypot(p.x - me.x, p.y - me.y) * 10) / 10;
-    // IsProjectileVisible: the spawn point must see you (at eye height less the projectile's own height).
-    const eye = { x: me.x, y: me.y, z: me.z + me.height - radius * 2 };
+    // ACE IsProjectileVisible: the spawn point must see you (at eye height less the projectile's own height). The
+    // GDLE family has no such test: its missile is placed along the line from Height × 0.75 over your feet (the
+    // AC1999 server stops that push at a wall or door, CPhysicsObj::clamp_dist_to_clear_path), so that stretch is
+    // swept as the start of the flight.
+    const eye = shot.server === 'gdle' ? { x: me.x, y: me.y, z: me.z + me.height * GDLE_PROJ_SPAWN_HEIGHT } : { x: me.x, y: me.y, z: me.z + me.height - radius * 2 };
     const back = this.missileSegmentContact(eye, arc.origin, radius, guid);
-    if (back && back.t < 1) return { dist, blockedAt: ground({ x: eye.x + (arc.origin.x - eye.x) * back.t, y: eye.y + (arc.origin.y - eye.y) * back.t, z: 0 }), blocker: this.missileBlockerName(back) };
+    if (back && back.t < 1) return { dist, blockedAt: ground({ x: eye.x + (arc.origin.x - eye.x) * back.t, y: eye.y + (arc.origin.y - eye.y) * back.t, z: 0 }), ...this.missileBlocker(back) };
     // The arc, in pieces of about a metre, up to the target's surface (it is no obstacle to itself).
     const endOff = Math.max(o.collisionRadius, 0.3) + radius;
     const len = Math.hypot(arc.aim.x - arc.origin.x, arc.aim.y - arc.origin.y, arc.aim.z - arc.origin.z);
-    if (len <= endOff) return { dist, blockedAt: null };
-    const tEnd = arc.time * (1 - endOff / len);
-    const n = Math.max(6, Math.ceil((len - endOff) / 1));
+    const at = (a: V3, b: V3, t: number): number => ground({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: 0 });
     let prev = arc.origin;
-    for (let i = 1; i <= n; i++) {
-      const p = missileArcPoint(arc, (tEnd * i) / n);
-      const c = this.missileSegmentContact(prev, p, radius, guid);
-      if (c && c.t < 1) return { dist, blockedAt: ground({ x: prev.x + (p.x - prev.x) * c.t, y: prev.y + (p.y - prev.y) * c.t, z: 0 }), blocker: this.missileBlockerName(c) };
-      prev = p;
+    if (len > endOff) {
+      const tEnd = arc.time * (1 - endOff / len);
+      const n = Math.max(6, Math.ceil((len - endOff) / 1));
+      for (let i = 1; i <= n; i++) {
+        const p = missileArcPoint(arc, (tEnd * i) / n);
+        const c = this.missileSegmentContact(prev, p, radius, guid);
+        if (c && c.t < 1) return { dist, blockedAt: at(prev, p, c.t), ...this.missileBlocker(c) };
+        prev = p;
+      }
     }
+    // Inside the target's body, to its aim point: only a solid object (a closed door) counts, not the wall or floor it
+    // stands against. Also when the spawn point already touches our copy of the target: with a door between, it isn't there.
+    const c = this.missileSegmentContact(prev, arc.aim, radius, guid);
+    if (c && c.t < 1 && c.objectGuid !== undefined) return { dist, blockedAt: at(prev, arc.aim, c.t), ...this.missileBlocker(c) };
     return { dist, blockedAt: null };
   }
 

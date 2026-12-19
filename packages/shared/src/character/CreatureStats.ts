@@ -184,6 +184,80 @@ export function getSkillCurrent(
 }
 
 /**
+ * What the retail client's own panels measure a stat's enchantments by: the
+ * vitae modifier and the enchantments' part, in the client's arithmetic.
+ */
+export interface ClientEnchantParts {
+  /** GetVitaeModifier (skill @ 004f0fa0, vital @ 004f1130): ftol(raw x vitae) - raw, 0 without a below-1.0 vitae. */
+  vitaeModifier: number;
+  /** InqX(raw 0) - vitae modifier - InqX(raw 1): above 0 the row is green, below 0 red, 0 plain. */
+  enchantDelta: number;
+}
+
+/**
+ * The retail client's enchanted value against its raw one, as its stat rows
+ * compare them (SkillInfoRegion::Update @ 004f1ae0, Attribute2ndInfoRegion::
+ * Update @ 004f19e0). The client truncates (CEnchantmentRegistry::EnchantSkill
+ * @ 005947b0 / EnchantAttribute2nd @ 00594670: vitae, then the multiplicative
+ * and additive lists, then _ftol2) where ACE's CreatureSkill.Current /
+ * CreatureVital.MaxValue round, so the server-style value cannot stand in for
+ * it: 77 under 8 % vitae is 70 to the client and 71 to ACE, and the row would
+ * read "raised" by the 1.
+ *  - `raw`: InqX(raw 1), no enchantment of any kind.
+ *  - `total`: the same sum over the enchanted attributes (what the client
+ *    hands to the registry).
+ *  - `afterEnchant`: what the client adds after the registry and only when
+ *    not raw (a skill's Jack of All Trades +5 and specialization aura).
+ *  - `floor`: the least enchanted value (a vital's 5, or 1 under 5).
+ */
+export function clientEnchantParts(
+  raw: number, total: number, vitae: number, multiplier: number, additives: number, afterEnchant = 0, floor = 0,
+): ClientEnchantParts {
+  let v = f32(total);
+  if (vitae !== 1.0) v = f32(v * vitae);
+  v = f32(f32(v * multiplier) + additives);
+  if (v <= 0.5) v = 0;
+  const current = Math.max(floor, Math.trunc(v)) + afterEnchant;
+  const vitaeModifier = vitae < 1 ? Math.trunc(f32(f32(raw) * vitae)) - raw : 0;
+  return { vitaeModifier, enchantDelta: current - vitaeModifier - raw };
+}
+
+/**
+ * A skill's ClientEnchantParts, per the retail client's CACQualities::InqSkill
+ * @ 00592660: raw 1 is InqSkillBaseLevel @ 00592140 (the attribute formula
+ * over raw attributes) + the ranks + the init level + PropertyInt 365 (all
+ * skills) + 10 for the skill family's mastery augmentation (300 / 301 / 302).
+ * Raw 0 takes the formula over enchanted attributes, runs EnchantSkill, and
+ * then adds +5 when PropertyInt 326 (Jack of All Trades) is set and 2 x
+ * PropertyInt 344 on a specialized skill. Those two are in the current value
+ * and NOT in the raw one, so retail draws every skill of such a character
+ * green and words its line " (+5)".
+ * ACE's Enlightenment bonus (CreatureSkill.GetAugBonus_Base) is server-side
+ * and absent from the client's InqSkill; it is in both sides here, so it
+ * cancels.
+ */
+export function getSkillClientParts(
+  skills: SkillSystem,
+  skillId: number,
+  skillTable: Map<number, SkillBase>,
+  attributes: AttributeSystem,
+  enchantments?: EnchantmentManager | null,
+  mods?: PlayerStatMods | null,
+): ClientEnchantParts {
+  const advancementClass = skills.getAdvancementClass(skillId);
+  const augBase = mods ? getSkillAugBonusBase(skillId, advancementClass, mods) : 0;
+  const raw = skills.getBase(skillId, skillTable, attributes) + augBase;
+  const total = skills.getBaseWith(skillId, skillTable, (id) => getAttributeCurrent(attributes, id, enchantments)) + augBase;
+  return clientEnchantParts(
+    raw, total,
+    mods && enchantments ? enchantments.getVitae() : 1.0,
+    enchantments ? enchantments.getSkillModMultiplier(skillId) : 1.0,
+    enchantments ? enchantments.getSkillModAdditive(skillId) : 0,
+    mods ? getSkillAugBonusCurrent(advancementClass, mods) : 0,
+  );
+}
+
+/**
  * ACE Player.GetEncumbranceCapacity (Player_Inventory.cs:46-51) — the BUFFED
  * Strength (`Attributes[Strength].Current`) through EncumbranceSystem.
  * EncumbranceCapacity with the Increased Carrying Capacity augmentation count.

@@ -13,6 +13,7 @@
  * so each own DAT also names a directory entry whose size differs.
  */
 import { EOR_LOGIN_PROFILE, type LoginProfile, type String16Wire } from '@ac/network';
+import type { MissileServer } from '@ac/shared';
 
 /** The end-of-retail DAT roles: every era loads each one (its own file or end of retail's). */
 export type EorDatRole = 'portal' | 'cell' | 'local' | 'highres';
@@ -342,3 +343,14 @@ export function roleForHeader(dataSet: number, dataSubset: number): EorDatRole |
 }
 
 const HIGHRES_SUBSET = 0x69466948;
+
+/**
+ * Which server family launches a missile on this wire ({@link string16WireFor} names the family): ACE and ClassicACE
+ * (UTF-8) tilt the spawn point by the aim motion and solve a ballistic arc (Creature_Missile.cs); the GDLE family
+ * (GDL / GDLE worlds and the AC1999 server, Windows-1252) starts it at Height × 0.75 on the straight line to the aim
+ * point (CMissileAttackEvent::CalculateSpawnPosition). The agent's pre-shot test follows the server's own launch
+ * (ServerObjectManager.missileArcOfFire; BUG.agent-missile-melee-floor).
+ */
+export function missileServerFor(wire: String16Wire): MissileServer {
+  return wire === 'ace' ? 'ace' : 'gdle';
+}

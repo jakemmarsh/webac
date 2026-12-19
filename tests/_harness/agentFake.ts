@@ -138,7 +138,7 @@ export class FakeHost implements AgentHost {
   appraise = (g: number, quiet?: boolean) => { this.appraised.push(g); this.appraiseCalls.push({ guid: g, quiet: !!quiet }); };
   appraisal = (g: number) => (this.appraised.includes(g) ? this.appraisals.get(g) ?? null : null);
   /** Identify data by guid (int/float/… properties and spell names), shown once appraised. */
-  appraisalDatas = new Map<number, { int: Record<number, number>; float: Record<number, number>; string: Record<number, string>; bool: Record<number, boolean>; did: Record<number, number>; spells: string[]; spellIds?: number[]; activeSpellIds?: number[]; maxVelocity?: number }>();
+  appraisalDatas = new Map<number, { int: Record<number, number>; float: Record<number, number>; string: Record<number, string>; bool: Record<number, boolean>; did: Record<number, number>; spells: string[]; spellIds?: number[]; activeSpellIds?: number[]; maxVelocity?: number; creature?: { health: number; healthMax: number; stamina?: number; staminaMax?: number; mana?: number; manaMax?: number } }>();
   appraisalData = (g: number) => (this.appraised.includes(g) ? this.appraisalDatas.get(g) ?? null : null);
   /** Palettes by id (0xRRGGBB entries); a missing one reads as not loaded yet. */
   palettes = new Map<number, number[]>();

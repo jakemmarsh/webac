@@ -899,10 +899,11 @@ export function sanitizeClientMoveLimiter(body: unknown): ClientMoveLimiterEvent
 
 /**
  * TELEM.attack-repeat-ended — a Repeat Attacks chain that ended on the client for a reason other than its target
- * dying (attack_repeat_ended), and a body the server's Aim / Reload still held after it (attack_repeat_stuck).
+ * dying (attack_repeat_ended), a body the server's Aim / Reload still held after it (attack_repeat_stuck), and how
+ * a hold reported as `none_yet` ended (attack_repeat_stuck_end, TELEM.attack-repeat-stuck-early-check).
  * renderer telemetry/AttackRepeatReporter.ts; closed vocabularies, numbers and booleans only.
  */
-export const ATTACK_REPEAT_OUTCOMES = ['attack_repeat_ended', 'attack_repeat_stuck'] as const;
+export const ATTACK_REPEAT_OUTCOMES = ['attack_repeat_ended', 'attack_repeat_stuck', 'attack_repeat_stuck_end'] as const;
 /** renderer controllers/AttackRequest.ts REPEAT_END_REASONS. */
 export const REPEAT_END_REASONS = [
   'ready_wait', 'not_ready', 'commence_wait', 'attack_done_error', 'repeat_off', 'selection', 'take_control',
@@ -910,7 +911,10 @@ export const REPEAT_END_REASONS = [
 ] as const;
 const ATTACK_REPEAT_MODES = ['melee', 'missile', 'none'] as const;
 /** renderer AttackRepeatReporter STUCK_ENDED_BY. */
-export const STUCK_ENDED_BY = ['attack_press', 'move_key', 'none_yet'] as const;
+export const STUCK_ENDED_BY = ['attack_press', 'move_key', 'none_yet', 'server_ready', 'still_held', 'page_left', 'other'] as const;
+/** renderer AttackRepeatReporter SELECTION_KINDS / WEAPON_CLASSES. */
+export const ATTACK_REPEAT_SELECTION_KINDS = ['creature', 'item', 'other', 'none'] as const;
+export const ATTACK_REPEAT_WEAPON_CLASSES = ['bow', 'crossbow', 'atlatl', 'thrown', 'melee', 'magic', 'peace', 'other'] as const;
 /** The most an attack_repeat ms field may read (a day). */
 const ATTACK_REPEAT_MS_MAX = 24 * 3600_000;
 
@@ -933,22 +937,35 @@ export interface ClientAttackRepeatEvent extends WorldIds {
   motionsPending: boolean | null;
   controlledByServer: boolean | null;
   moveToActive: boolean | null;
-  /** attack_repeat_stuck only. */
+  /** The kind of object selected when the repeat ended, and the combat style (weapon class + style id, hex). */
+  selection: typeof ATTACK_REPEAT_SELECTION_KINDS[number] | null;
+  weapon: typeof ATTACK_REPEAT_WEAPON_CLASSES[number] | null;
+  style: string | null;
+  /** attack_repeat_stuck / attack_repeat_stuck_end only. */
   stuckMs: number | null;
   endedBy: typeof STUCK_ENDED_BY[number] | null;
+  /** Since the repeat ended: server motions applied to the player, attacks sent, attack presses, movement-key events. */
+  serverMotionsSinceEnd: number | null;
+  sinceServerMotionMs: number | null;
+  /** The last server motion's forward command as sent (hex, 16 bits) and its movement type. */
+  lastServerForward: string | null;
+  lastServerMoveType: number | null;
+  attacksSentSinceEnd: number | null;
+  attackPresses: number | null;
+  moveKeys: number | null;
 }
 
 export function isAttackRepeatOutcome(v: unknown): boolean {
   return pick(v, ATTACK_REPEAT_OUTCOMES) !== null;
 }
 
-/** Validate a posted attack_repeat_ended / attack_repeat_stuck event field by field; null when it is not one. */
+/** Validate a posted attack_repeat_ended / attack_repeat_stuck / attack_repeat_stuck_end event field by field; null when it is not one. */
 export function sanitizeClientAttackRepeat(body: unknown): ClientAttackRepeatEvent | null {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
   const b = body as Record<string, unknown>;
   const outcome = pick(b.outcome, ATTACK_REPEAT_OUTCOMES);
   if (!outcome) return null;
-  const stuck = outcome === 'attack_repeat_stuck';
+  const stuck = outcome !== 'attack_repeat_ended';
   return {
     outcome, ...worldIds(b),
     reason: pick(b.reason, REPEAT_END_REASONS),
@@ -964,8 +981,18 @@ export function sanitizeClientAttackRepeat(body: unknown): ClientAttackRepeatEve
     motionsPending: bool(b.motionsPending),
     controlledByServer: bool(b.controlledByServer),
     moveToActive: bool(b.moveToActive),
+    selection: pick(b.selection, ATTACK_REPEAT_SELECTION_KINDS),
+    weapon: pick(b.weapon, ATTACK_REPEAT_WEAPON_CLASSES),
+    style: match(b.style, /^[0-9a-f]{1,4}$/),
     stuckMs: stuck ? uint(b.stuckMs, ATTACK_REPEAT_MS_MAX) : null,
     endedBy: stuck ? pick(b.endedBy, STUCK_ENDED_BY) : null,
+    serverMotionsSinceEnd: stuck ? uint(b.serverMotionsSinceEnd, 100_000) : null,
+    sinceServerMotionMs: stuck ? uint(b.sinceServerMotionMs, ATTACK_REPEAT_MS_MAX) : null,
+    lastServerForward: stuck ? match(b.lastServerForward, /^[0-9a-f]{1,4}$/) : null,
+    lastServerMoveType: stuck ? uint(b.lastServerMoveType, 255) : null,
+    attacksSentSinceEnd: stuck ? uint(b.attacksSentSinceEnd, 100_000) : null,
+    attackPresses: stuck ? uint(b.attackPresses, 100_000) : null,
+    moveKeys: stuck ? uint(b.moveKeys, 100_000) : null,
   };
 }
 

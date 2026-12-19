@@ -18,6 +18,7 @@
  * = yaw + 180° (tools/lib/cell-path.ts yawToward).
  */
 import { skillKey, spellLineName } from './spellFamilies.js';
+import { assessedText, type AssessedVitals } from './itemRecord.js';
 import { BODY_RADIUS_M, PORTAL_REPORT_NEAR_M, STEP_CLEAR_M, avoidDisks, chordNeedsReport, portalGuard, portalStepThreat, type AvoidDisk } from './portalAvoid.js';
 import { PathSearch, SKIP_TAKEOFF_M, floorPlan, onGoalLevel, straightWalk, type JumpSearch, type NavPoint, type NavProbe, type NavStep, type PlanResult } from './navPlanner.js';
 import { BUFF_LOW_S, buffTimeText, compassPoint, filterInventory, isJunk, isSellable, MANA_STONE_CHARGING, PACK_SLOTS_LOW, unplacedText } from './format.ts';
@@ -38,6 +39,7 @@ import { parseMapCoordsText, isPartialMapCoordsText, missileShot, getProjectileS
 import { RoutineEngine, type ItemPalette } from './RoutineEngine.ts';
 import type { AgentTickMarks } from '../telemetry/MainThreadCost.ts';
 import type { RoutineSyncResult } from './RoutineSync.ts';
+import type { ConfirmedLogoutOutcome } from '../session/LogoutFlow.js';
 import { vtankExprHost, vtankExpressions } from './VtankExprHost.ts';
 import { CAST_NOT_LANDED, SPELL_NOT_KNOWN } from './macro/castReply.ts';
 import { fellowVitaeText, vitaeBuffName, vitaeHeadline, VITAE_SPELL, type FellowshipXpState, type VitaeState } from './vitaeFacts.ts';
@@ -204,7 +206,7 @@ export interface AgentHost {
    * last placed it (a storey or several metres) and the line to the server's spot is blocked: the server flies the bolt
    * there. `dist` is then to the server's spot; `dz` its height from you.
    */
-  lineOfFire?(guid: number): { dist: number; blockedAt: number | null; blocker?: string; beforeSpawn?: boolean; spawnAhead?: number; serverSpot?: { dist: number; dz: number } } | null;
+  lineOfFire?(guid: number): { dist: number; blockedAt: number | null; blocker?: string; blockerGuid?: number; beforeSpawn?: boolean; spawnAhead?: number; serverSpot?: { dist: number; dz: number } } | null;
   /**
    * The nearest spot (metres east / north of you, within a few metres, reachable in a straight step on your floor) from
    * which a bolt's line to `guid` is open; null when there is none or it isn't known.
@@ -217,7 +219,7 @@ export interface AgentHost {
    * you, at `speed` m/s, aimed at `aim` height): `blockedAt` is the ground distance (m) to the first wall, ground or solid
    * object on it, null when it reaches; `noArc` when no arc reaches at that speed. Absent / null: unknown.
    */
-  missileLineOfFire?(guid: number, shot: { speed: number; aim?: AttackHeightName }): { dist: number; blockedAt: number | null; blocker?: string; noArc?: boolean } | null;
+  missileLineOfFire?(guid: number, shot: { speed: number; aim?: AttackHeightName }): { dist: number; blockedAt: number | null; blocker?: string; blockerGuid?: number; noArc?: boolean } | null;
   /**
    * Dungeon sight: whether interior cell `to` is `from` itself or in its VisibleCells (the EnvCell's PVS, which
    * ACE's ObjectMaint uses to decide what it sends); null when unknown or not both interior cells of one landblock.
@@ -517,7 +519,7 @@ export interface AgentHost {
   /** Appraisal text once the server has answered, else null. */
   appraisal(guid: number): string | null;
   /** The appraisal's property maps and spell names (loot rules on item properties), when one arrived. */
-  appraisalData?(guid: number): { int: Record<number, number>; float: Record<number, number>; string: Record<number, string>; bool: Record<number, boolean>; did: Record<number, number>; spells: string[]; /** The item's own spells (its spell book), by id. */ spellIds?: number[]; /** The enchantments on it now (sent with 0x80000000, AppraiseInfo.EnchantmentMask). */ activeSpellIds?: number[]; /** A weapon's WeaponProfile MaxVelocity (a launcher's MaximumVelocity, a thrown weapon's from your Strength): its range. */ maxVelocity?: number } | null;
+  appraisalData?(guid: number): { int: Record<number, number>; float: Record<number, number>; string: Record<number, string>; bool: Record<number, boolean>; did: Record<number, number>; spells: string[]; /** The item's own spells (its spell book), by id. */ spellIds?: number[]; /** The enchantments on it now (sent with 0x80000000, AppraiseInfo.EnchantmentMask). */ activeSpellIds?: number[]; /** A weapon's WeaponProfile MaxVelocity (a launcher's MaximumVelocity, a thrown weapon's from your Strength): its range. */ maxVelocity?: number; /** A creature's vitals as its assessment gave them (itemRecord.ts creatureVitals). */ creature?: AssessedVitals } | null;
   /** A character option as the server last sent it (CharacterOptions1/2 by PlayerOption code, e.g. UseFastMissiles 0x2B); undefined: not known. */
   playerOption?(code: number): boolean | undefined;
   /**
@@ -595,7 +597,11 @@ export interface AgentHost {
   raise(stat: string, upTo?: number): AgentResult & { name?: string; from?: number; to?: number; cost?: number; reached?: boolean; shifts?: Array<{ name: string; from: number; to: number }> };
   /** Train an untrained skill with skill credits (the skills panel's train button). */
   trainSkill(skill: string): AgentResult & { name?: string; cost?: number };
-  logout(): void;
+  /**
+   * The confirmed logout to character select (GameUI.callbacks.onLogout): what it did (session/LogoutFlow.ts
+   * endCharacterSessionOutcome), 'not-in-world' when there is no world to leave; nothing returned = sent.
+   */
+  logout(): ConfirmedLogoutOutcome | 'not-in-world' | void;
   /** The account's routines on the bridge (RoutineSync; AGENT.routine-store-auth). */
   accountRoutines?: { load(): Promise<RoutineSyncResult>; save(doc: unknown): Promise<RoutineSyncResult> };
   /** The account's characters on the select screen (AGENT.hosted-mcp-connector ac_status / ac_enter_world). */
@@ -1388,6 +1394,8 @@ export function doorOnTheWay(p: { x: number; y: number }, me: { x: number; y: nu
 
 /** The server's out-of-ammunition line (WeenieError 0x3F8; the same text in every era). */
 const OUT_OF_AMMUNITION = /^You are out of ammunition!?$/i;
+/** The server's refusal of an attack at 0 stamina (WeenieError YouAreTooFatiguedToAttack 0x3F7; the same text in every era). */
+const TOO_FATIGUED = /^You are too fatigued to attack!?$/i;
 
 /** A move this far in one tick is a teleport (a portal, a recall), not a walk: a run covers about 1.2 m a tick. */
 const PORTAL_JUMP_M = 40;
@@ -1740,7 +1748,7 @@ export class AgentApi {
   /** Every creature the client showed starting to die (its Dead motion), with its name and when (killedRecently's guid). */
   private sawDying = new Map<number, { name: string; at: number }>();
   /** Watched targets that vanished without a seen death: guid → name and when (resolved within 3 s). */
-  private pendingLoss = new Map<number, { name: string; at: number; lost?: string; prefix?: string }>();
+  private pendingLoss = new Map<number, { name: string; at: number; lost?: string; prefix?: string; attack?: true }>();
   /** When each corpse came into view (corpseAtLastSpot: a corpse that was lying there before is no new death). */
   private corpseSeenAt = new Map<number, number>();
   /** A corpse this near where a monster was last seen (m, across; on its floor) is its own. */
@@ -2016,6 +2024,13 @@ export class AgentApi {
   // ── events ──
 
   push(type: AgentEvent['type'], text: string, guid?: number, chatType?: number, fellow?: number): void {
+    // A kill of a creature you had an attack order on: its event carries the fight's tally (fightTallyText), right
+    // after "died": the notes that follow it are read from the text's end (onYouNow, attackedSince).
+    if (type === 'target-died' && guid !== undefined) {
+      const m = /^(.*?) #[0-9a-f]+ died/.exec(text);
+      const tally = m ? this.fightTallyText(guid, m[1]) : '';
+      if (m && tally) text = `${m[0]}${tally}${text.slice(m[0].length)}`;
+    }
     const e: AgentEvent = { seq: ++this.seqN, t: Math.round(this.host.now()), type, text, ...(guid !== undefined ? { guid } : {}), ...(chatType !== undefined ? { chatType } : {}), ...(fellow !== undefined ? { fellow } : {}) };
     this.events.push(e);
     if (this.events.length > RING) this.events.splice(0, this.events.length - RING);
@@ -3532,6 +3547,8 @@ export class AgentApi {
    * ac_attack next=true: the attack whose target's death starts the next attack (its guid, the swing settings, and the
    * task it runs as). Retail's Auto Target only selects the next attacker (AttackRequest.autoTarget); the chain is the
    * agent's own opt-in, so a tank's every kill needn't wait on a fresh ac_attack (Bulwark, Sclavus camp, 2026-10-16).
+   * `label` is the task the attack runs as: a swing's or a shot's "attacking X", a caster's repeat of its spell
+   * (castAttack sets it), so a kill settled while that task still runs is not taken for another order of yours.
    */
   private chain: { guid: number; opts: { height?: AttackHeightName; power?: number | 'bar' }; label: string } | null = null;
   /** The chain's answer for the last kill it saw (several paths see one death): dead guid → its note. */
@@ -3581,6 +3598,8 @@ export class AgentApi {
     }
     return best ? { guid: best.guid, why: best.why } : null;
   }
+  /** The task a repeated cast runs as (castRepeat; a caster's attack chain knows its own task by it). */
+  private static castRepeatLabel(spell: string, target: string): string { return `casting ${spell} at ${target} (repeat)`; }
   /** next=true takes a monster on a fellow only this near you (m). */
   static readonly CHAIN_FELLOW_M = 30;
 
@@ -4114,7 +4133,8 @@ export class AgentApi {
       const lost = released
         ? `${name} #${guid.toString(16)} is out of your client's sight (${this.releasedWhy({ guid, name, itemType: IT.Creature, objectDescFlags: 0, cell: null, x: 0, y: 0, z: 0 }, true)})${seen ? `; last seen ${this.lastSeenText({ guid: guid >>> 0, name, cell: seen.cell, x: seen.x, y: seen.y, z: seen.z, agoS: Math.max(0, Math.round((this.host.now() - seen.at) / 1000)) })}` : ''}, not fled: ${blocked ? `${blocked}; let it come to you` : `ac_attack target=#${guid.toString(16)} goes to where it was`}`
         : undefined;
-      this.pendingLoss.set(guid, { name, at: this.host.now(), ...(lost ? { lost } : {}) });
+      // `attack`: it was your attack target, so its death settled there is a kill of it (afterKill: next=true's chain).
+      this.pendingLoss.set(guid, { name, at: this.host.now(), ...(lost ? { lost } : {}), ...(guid === this.attackTarget ? { attack: true as const } : {}) });
     }
     if (guid === this.watchedTarget) this.watchedTarget = 0;
     if (guid === this.attackTarget) this.attackTarget = 0;
@@ -4372,6 +4392,8 @@ export class AgentApi {
     // as often a namesake's (diedShown).
     if ((o.itemType & IT.Creature) && this.diedShown(o.guid)) obj.dying = true;
     if (obj.kind === 'monster') { const seen = this.seenText(o.name); if (seen) obj.seen = seen; }
+    // What an assessment of it said (yours, or observe's quiet level look), on its line from then on.
+    if (obj.kind === 'monster') { const a = assessedText(this.appraisalOf(o.guid)?.creature); if (a) obj.assessed = a; }
     if (o.guid === this.host.targetGuid() && !obj.dying) {
       const h = this.host.targetHealth();
       if (h !== undefined) obj.health = Math.round(h * 100) / 100;
@@ -6022,7 +6044,7 @@ export class AgentApi {
     const screen = this.host.screen();
     const inWorld = this.host.self()?.name ?? null;
     if ((screen === 'world' || screen === 'portal-space') && inWorld) {
-      return inWorld.toLowerCase() === want.toLowerCase() ? { ok: true, message: `already in the world as ${inWorld}` } : { ok: false, message: `${inWorld} is in the world; log out to character select first` };
+      return inWorld.toLowerCase() === want.toLowerCase() ? { ok: true, message: `already in the world as ${inWorld}` } : { ok: false, message: `${inWorld} is in the world; log out to character select first (ac_logout)` };
     }
     if (screen !== 'character-select') return { ok: false, message: `not at character select (the screen is ${screen})` };
     if (!this.host.enterCharacter) return { ok: false, message: 'this client cannot enter the world for you' };
@@ -6036,6 +6058,67 @@ export class AgentApi {
       if (sc === 'world' && me) return { ok: true, message: `in the world as ${me.name}` };
     }
     return { ok: false, message: `still not in the world after ${Math.round(timeoutMs / 1000)} s (screen: ${this.host.screen()})` };
+  }
+
+  /** ac_logout's request (host clock) while its character select has not shown: asked once, a repeat call waits for the same one. */
+  private logoutAsked: { at: number; deferred: boolean } | null = null;
+  /** How long one ac_logout waits for character select: under the hosted connector's 22 s call deadline (mcpHttp HOSTED_CALL_MS). */
+  static readonly LOGOUT_WAIT_MS = 18_000;
+  /** A request this old with the character still in the world went nowhere: the next ac_logout asks again. */
+  static readonly LOGOUT_STALE_MS = 90_000;
+
+  /**
+   * AGENT.logout — log the character out of the world to character select, by the confirmed logout the Options panel's
+   * Exit to Character Selection reaches through its Yes (host.logout: GameUI.callbacks.onLogout, session/LogoutFlow.ts;
+   * retail gmGamePlayUI::UseTime @ 0x004ea3a0 → CPlayerSystem::LogOffCharacter @ 0x00563520). A deliberate logout, so
+   * no reconnect follows it (SessionLifecycle.noteLogoutRequested). The server decides the rest in every era: this
+   * waits for its CharacterLogOff to bring character select up and says how long that took, or what it still waits on.
+   * Refused in portal space and (unless `force`) with monsters attacking, named. Asked once: a call while one is
+   * pending only waits (a hosted call answers within 22 s; a player killer's logout takes longer).
+   */
+  async leaveWorld(force = false, timeoutMs = AgentApi.LOGOUT_WAIT_MS): Promise<AgentResult> {
+    const screen = this.host.screen();
+    if (screen === 'character-select') { this.logoutAsked = null; return { ok: true, message: 'already at character select (nobody is in the world)' }; }
+    if (screen !== 'world' && screen !== 'portal-space') { this.logoutAsked = null; return { ok: false, message: `not in the world (the screen is ${screen})` }; }
+    const name = this.host.self()?.name ?? 'the character';
+    const start = this.host.now();
+    let asked = this.logoutAsked && start - this.logoutAsked.at < AgentApi.LOGOUT_STALE_MS ? this.logoutAsked : null;
+    let pressed = '';
+    if (!asked) {
+      // The world fade of a logout is portal space too, but that one is ours and handled above.
+      if (screen === 'portal-space') return { ok: false, message: 'in portal space: wait until you arrive (ac_wait), then log out' };
+      const hex = (g: number) => `#${g.toString(16)}`;
+      const on = [
+        ...[...this.attackersOfMe()].sort((a, b) => b[1] - a[1]).map(([g, n]) => `${this.nameOf(g)} ${hex(g)} (${n}× in 10 s)`),
+        ...this.attackersUnplaced().map((u) => unplacedText(u)),
+      ];
+      if (on.length && !force) {
+        return { ok: false, message: `${on.length} attacking ${name}: ${on.join(', ')}. The character stays in the world, and can be hit, until the server finishes the logout: get clear first (ac_walk_to flee=true), or ac_logout force=true to log out anyway` };
+      }
+      this.cancelTask('logging out');
+      const r = this.routine.status();
+      if (r.running) this.routine.stop('stopped', 'agent');
+      const did = this.host.logout();
+      if (did === 'not-in-world') return { ok: false, message: 'not in the world' };
+      // gmGamePlayUI::UseTime's refusal: nothing was sent or latched, so a later call is judged afresh.
+      if (did === 'mid-air') return { ok: false, message: 'not logged out: the client refuses a logout off the ground ("Cannot log off while in mid-air."). Land, then ac_logout again' };
+      asked = this.logoutAsked = { at: start, deferred: did === 'deferred' };
+      pressed = `${r.running ? `routine ${r.profile} stopped; ` : ''}${on.length ? `logged out with ${on.length} attacking (${on.join(', ')}); ` : ''}`;
+    }
+    const end = start + timeoutMs;
+    for (;;) {
+      const sc = this.host.screen();
+      if (sc === 'character-select') {
+        this.logoutAsked = null;
+        const s = Math.max(0, Math.round((this.host.now() - asked.at) / 1000));
+        return { ok: true, message: `${pressed}${name} is logged out: the server sent the session back to character select ${s} s after the logout was asked. ac_enter_world character=<name> enters again` };
+      }
+      if (this.host.now() >= end) break;
+      await sleep(250);
+    }
+    const s = Math.round((this.host.now() - asked.at) / 1000);
+    const why = asked.deferred ? ' (it waits behind an item request\'s reply and goes out by itself once that comes)' : '';
+    return { ok: false, message: `${pressed}logout asked ${s} s ago${why}; the server has not logged ${name} out yet (screen: ${this.host.screen()}). It is asked once: ac_logout again keeps waiting for it, ac_status shows the screen. A player killer's logout takes about 20 s longer` };
   }
 
   /** Claude's goal line, shown to the player (an empty text clears it). */
@@ -8715,7 +8798,8 @@ export class AgentApi {
     const by = new Map<string, { n: number; dmg: number }>();
     let n = 0, dmg = 0;
     for (const e of this.eventsSince(seq)) {
-      if (e.type !== 'chat') continue;
+      // Never someone's words: a player saying "You hit … for 50 points" counted as a blow on you.
+      if (e.type !== 'chat' || AgentApi.spokenEvent(e)) continue;
       const text = e.text.replace(/^\(\w+\) /, '');
       if (!incomingCombat(text)) continue;
       const m = /\bfor ([\d,]+) points?\b/i.exec(text);
@@ -8728,6 +8812,50 @@ export class AgentApi {
     }
     if (!n) return '';
     return `hits on you meanwhile: ${n} for ${dmg} (${[...by].map(([w, k]) => `${w} ${k.n} for ${k.dmg}`).join(', ')})`;
+  }
+
+  /** The attack order (attackOrders' seq) whose fight tally a target-died event already carried, by guid: said once. */
+  private fightTold = new Map<number, number>();
+
+  /**
+   * AGENT.fight-tally (2026-12-18) — " [fight: 7 attacks (5 hits for 38, 2 evaded), hits on you meanwhile: 3 for 21
+   * (Red Phyntos Wasp 3 for 21), now HP 23/44, ST 31/60, 112 Arrow left]": what the fight with a creature you had an
+   * attack order on came to, for its target-died event. Counted from the lines the server sent since that order (the
+   * newest ac_attack at it, or a next=true chain's), by the creature's name as those lines give it (they carry no id:
+   * a namesake fought in the same seconds is counted with it): your hits and their damage, its evades and resists,
+   * missiles that hit the environment (those name no one: all since the order), the damage you took from anyone
+   * (hitsOnYouText), your health and stamina now, and the ammunition still wielded. '' when no order of yours was on
+   * it, the order's tally was already said, or no attack of yours shows in the lines (a kill someone else made). It
+   * holds no "; ": the event's later notes are parsed from "; <name> #id is on you" on.
+   */
+  private fightTallyText(guid: number, name: string): string {
+    const g = guid >>> 0;
+    const since = this.attackOrders.get(g);
+    if (since === undefined || this.fightTold.get(g) === since) return '';
+    const lname = name.replace(/^the /i, '').toLowerCase();
+    let hits = 0, dealt = 0, evaded = 0, resisted = 0, env = 0;
+    for (const e of this.eventsSince(since)) {
+      if (e.type !== 'chat' || e.plugin || AgentApi.spokenEvent(e)) continue;
+      const t = e.text.replace(/^\([a-z]+\) /i, '').trim();
+      if (HIT_ENVIRONMENT.test(t)) { env++; continue; }
+      if (!lname || !t.toLowerCase().includes(lname)) continue;
+      // Yours start "You …" after retail's prefixes (CombatDialog: "Critical hit!", "Sneak Attack!", "Recklessness!").
+      const m = /^you\b.*\bfor ([\d,]+) points?\b/i.exec(t.replace(/^(?:[A-Z][\w ]*! )+/, ''));
+      if (m) { hits++; dealt += Number(m[1].replace(/,/g, '')); }
+      else if (/\bevaded your attack\b/i.test(t)) evaded++;
+      else if (/\bresists? your spell\b/i.test(t)) resisted++;
+    }
+    const attacks = hits + evaded + resisted + env;
+    if (!attacks) return '';
+    const onYou = this.hitsOnYouText(since);
+    this.fightTold.set(g, since);
+    if (this.fightTold.size > 100) this.fightTold.delete(this.fightTold.keys().next().value!);
+    const parts = [`${hits} hit${hits === 1 ? '' : 's'} for ${dealt}`, ...(evaded ? [`${evaded} evaded`] : []), ...(resisted ? [`${resisted} resisted`] : []), ...(env ? [`${env} hit the environment`] : [])];
+    const me = this.host.self();
+    const ammo = this.inventory().find((it) => it.where === 'equipped' && (((it.mask ?? 0) & 0x800000) !== 0 || /ammo/i.test(it.slot ?? '')));
+    return ` [fight: ${attacks} attack${attacks === 1 ? '' : 's'} (${parts.join(', ')}), ${onYou || 'no damage to you'}`
+      + (me ? `, now HP ${me.health.current}/${me.health.max}, ST ${me.stamina.current}/${me.stamina.max}` : '')
+      + (ammo ? `, ${ammo.stack ?? 1} ${ammo.name} left` : '') + ']';
   }
 
   /** "hits up to 1" / "no damage to you yet": what a kind of monster was seen doing to you, for a repeat's summary. */
@@ -8824,7 +8952,7 @@ export class AgentApi {
         ].join('\n'),
       };
     };
-    const done = this.startTask(`casting ${s.name} at ${name} (repeat)`, () => null, () => { cancelled = true; }, {
+    const done = this.startTask(AgentApi.castRepeatLabel(s.name, name), () => null, () => { cancelled = true; }, {
       kind: 'cast-repeat', interrupted: (why) => summary(`interrupted (${why})`),
     });
     const task = this.task!;
@@ -9930,6 +10058,8 @@ export class AgentApi {
    * take minutes a few ms a frame: Arcanist stood 4 minutes outside the Holtburg archmage's house, 2026-10-10.
    */
   static readonly SEARCH_WALL_MS = 30_000;
+  /** A search the walk has stood through this long (ms) is said on the task's progress line ("standing 12 s while it searches …"). */
+  static readonly SEARCH_SAID_MS = 3000;
   /**
    * The far search, outdoors: when the wide box (35 m) holds no way, one A* on a 2 m grid with an 80 m margin round
    * start and goal. Arwic's north wall (landblock 0xC6A9, the wall line at local y ≈ 98) has its gates 80 m west and
@@ -10637,6 +10767,21 @@ export class AgentApi {
     const on = (ref: number) => rooms.filter((f) => dungeon || Math.abs(f.z - ref) <= AgentApi.COORDS_STOREY_M).sort((a, b) => Math.abs(a.z - ref) - Math.abs(b.z - ref))[0];
     const best = (land !== undefined && land !== null ? on(land) : undefined) ?? on(z ?? s.z);
     if (best) return { cell: best.cell, x, y, z: best.z };
+    // Out on the landscape, a point in another landblock: that landblock's own buildings (its frame). Only your own
+    // landblock's were looked at, so a point inside a building just over the border stayed a point on the landscape
+    // until you stood in its landblock, and the walk's last leg ran into the building's wall and stood searching:
+    // walk_to "7.6N, 58.4E" (a South Rithwic Outpost building, landblock 0xC888) stood 51 m short in 0xC889001A for over
+    // a minute (AC1999, 2026-12-18). Only a cell known to be a building's (SeenOutside), never a dungeon's under the land.
+    if (!dungeon && (s.cell & 0xffff) < 0x100 && g.x >= 0 && g.y >= 0) {
+      const lb2 = (((Math.floor(g.x / LANDBLOCK_SIZE) & 0xff) << 24) | ((Math.floor(g.y / LANDBLOCK_SIZE) & 0xff) << 16)) >>> 0;
+      if (lb2 !== lb) {
+        const o2 = toGlobal(lb2, 0, 0), x2 = g.x - o2.x, y2 = g.y - o2.y;
+        const rooms2 = (this.host.floorsAt?.(lb2, x2, y2) ?? []).filter((f) => (f.cell & 0xffff) >= 0x100 && this.host.cellSealed?.(f.cell) === false);
+        const on2 = (ref: number) => rooms2.filter((f) => Math.abs(f.z - ref) <= AgentApi.COORDS_STOREY_M).sort((a, b) => Math.abs(a.z - ref) - Math.abs(b.z - ref))[0];
+        const best2 = (land !== undefined && land !== null ? on2(land) : undefined) ?? on2(z ?? s.z);
+        if (best2) return { cell: best2.cell, x: x2, y: y2, z: best2.z };
+      }
+    }
     return dungeon && near ? 'no-room' : null;
   }
 
@@ -12362,9 +12507,11 @@ export class AgentApi {
         const was = walkLb;
         walkLb = lbNow;
         const gc = goalLocal()?.cell ?? 0;
-        if (was !== 0 && !route.length && !search && !jumping && !doorDetour && (gc & 0xffff) >= 0x100 && ((gc ^ lbNow) & 0xffff0000) === 0) {
+        // Its own landblock, or (out on the landscape) any landblock: a map point resolves to a neighbouring landblock's
+        // building once that landblock's cells are read (coordsCell), and its route is planned from here (planRoute).
+        if (was !== 0 && !route.length && !search && !jumping && !doorDetour && (gc & 0xffff) >= 0x100 && (((gc ^ lbNow) & 0xffff0000) === 0 || (me.s.cell & 0xffff) < 0x100)) {
           plan();
-          if (route.length) this.trace(`walk: into landblock 0x${(lbNow >>> 16).toString(16)}; the doorway route to the goal is ${route.length} doorway(s)`);
+          if (route.length) this.trace(`walk: into landblock 0x${(lbNow >>> 16).toString(16)}; the doorway route to the goal${((gc ^ lbNow) & 0xffff0000) !== 0 ? ` (in landblock 0x${(gc >>> 16).toString(16)})` : ''} is ${route.length} doorway(s)`);
           if (search) return null;
         }
       }
@@ -12381,6 +12528,13 @@ export class AgentApi {
         if (indoorsNow && !goalInHere && !follow && !route.length && !search && !jumping && !doorDetour && !directWide) {
           plan();
           if (route.length) this.trace(`walk: into a building's rooms (cell 0x${(me.s.cell >>> 0).toString(16)}) off the doorway route; the way on by its doorways is ${route.length} doorway(s)`);
+          if (search) return null;
+        }
+        // Out of a building onto the landscape with the goal in another building's rooms and no route left (the way out
+        // was the route): that building's doorway route from here, as a walk set off from the street gets (planRoute).
+        if (!indoorsNow && (gIn & 0xffff) >= 0x100 && !this.inDungeon(me.s.cell) && !route.length && !search && !jumping && !doorDetour && !directWide) {
+          plan();
+          if (route.length) this.trace(`walk: out on the landscape; the doorway route to the goal's building is ${route.length} doorway(s)`);
           if (search) return null;
         }
       }
@@ -13925,7 +14079,11 @@ export class AgentApi {
         const me = this.me(), g = goal();
         if (!me || !g) return null;
         const d = Math.hypot(g.x - me.g.x, g.y - me.g.y);
-        return d < 1 ? null : `${d.toFixed(0)} m ${compassPoint(bearing(me.g, g))} to go`;
+        // Standing while a search for a way round runs (the body holds still for it, up to SEARCH_WALL_MS a search): said,
+        // so "walking to … (51 m S to go)" three looks running isn't read as a walk that hung (AC1999, 2026-12-18).
+        const stood = search && timed === search ? this.host.now() - timedAt : 0;
+        const searching = stood >= AgentApi.SEARCH_SAID_MS ? `; standing ${Math.round(stood / 1000)} s while it searches for a way round` : '';
+        return d < 1 ? null : `${d.toFixed(0)} m ${compassPoint(bearing(me.g, g))} to go${searching}`;
       },
     }).then((r0) => {
       const { afterApplied, ...r } = r0 as AgentResult & { afterApplied?: boolean };
@@ -14448,20 +14606,30 @@ export class AgentApi {
     this.lastNoRoute = null;
     if (!s || !s.cell) return [];
     const interior = (c: number): boolean => (c & 0xffff) >= 0x100;
-    const lb = (s.cell & 0xffff0000) >>> 0;
+    // From the landscape to a room of a building in ANOTHER landblock: that building's own doorway route, planned in its
+    // landblock's frame (the route from outdoors is the building's outside doorway and its rooms; where you stand only
+    // picks the doorway). It used to have none until you stood in the building's landblock ("walk at it"), and a
+    // building within a stretch of the border was never reached that way: the last leg was a straight line into its
+    // wall, and the walk stood through every search (30 s, 30 s, 60 s, 30 s) with its door shut 29 m off. walk_to
+    // Brentsella the Collector (0xC8880112) from 0xC8890011, and walk_to "7.6N, 58.4E" from 0xC889001A, each stood over
+    // a minute, "walking to …" (AC1999, South Rithwic Outpost, 2026-12-18). Never a dungeon's cell (no walk reaches one).
+    const cross = !!o && !!o.cell && interior(o.cell) && !interior(s.cell) && ((o.cell ^ s.cell) & 0xffff0000) !== 0;
+    if (cross && this.host.cellSealed?.(o!.cell!) === true) return [];
+    const lb = ((cross ? o!.cell! : s.cell) & 0xffff0000) >>> 0;
     const origin = toGlobal(lb, 0, 0);
-    // The goal in our landblock's frame. An outdoor goal (coordinates, or an object on the
+    // Where you stand, in that frame (outside 0–192 when the frame is another landblock's).
+    const at = cross ? ((g) => ({ x: g.x - origin.x, y: g.y - origin.y, z: s.z }))(toGlobal(s.cell, s.x, s.y)) : { x: s.x, y: s.y, z: s.z };
+    // The goal in the frame's landblock. An outdoor goal (coordinates, or an object on the
     // landscape or in another landblock) is "outside" (cell index 1) at its offset from our origin.
     let toCell: number, to: { x: number; y: number; z: number };
     if (o && o.cell && (o.cell & 0xffff0000) >>> 0 === lb) { toCell = o.cell; to = { x: o.x, y: o.y, z: o.z }; }
-    else if (o && o.cell && interior(o.cell) && !interior(s.cell)) return []; // inside a building of another landblock: walk at it
     else {
       // Outdoors (or into another landblock, a building there included: from inside ours, its doorways first,
       // and that building's own route once its landblock is ours; leaving the Holtburg scrivener tower's upper
       // floor for a fellow in the next landblock found "no walkable way" with no route out, 2026-10-11).
  toCell = (lb | 0x0001) >>> 0; to = { x: gl.x - origin.x, y: gl.y - origin.y, z: s.z }; }
     // Each end in the room whose floor its feet stand on (feetCell), not the one the server names for it.
-    const fromCell = this.feetCell(s.cell, s);
+    const fromCell = cross ? (lb | 0x0001) >>> 0 : this.feetCell(s.cell, s);
     toCell = this.feetCell(toCell, to, s.z);
     // Landscape to landscape is a straight line, unless an end in this landblock stands on a building's balcony (an
     // outdoor surface reached only through the building: cellPath perchExits). The Master Scrivener of War Magic on
@@ -14470,7 +14638,7 @@ export class AgentApi {
     const outdoorPair = !interior(fromCell) && !interior(toCell);
     const inBlock = (p: { x: number; y: number }): boolean => p.x >= 0 && p.y >= 0 && p.x < LANDBLOCK_SIZE && p.y < LANDBLOCK_SIZE;
     // (Two outdoor ends share a landcell as often as not: the scrivener and the street under him are both 0x49B60006.)
-    if (outdoorPair ? !(inBlock(to) && inBlock(s)) : fromCell === toCell) return [];
+    if (outdoorPair ? !(inBlock(to) && inBlock(at)) : fromCell === toCell) return [];
     const kit = this.jumpKit();
     const maxDrop = kit ? safeDropHeight(fallBudget(s.health), kit.fall) : 0;
     // The widest gap your running jump crosses with room to land: a route may leap a rift between two floors.
@@ -14484,7 +14652,7 @@ export class AgentApi {
     const skip = avoid.map((c) => ({ x: c.x - origin.x, y: c.y - origin.y, z: c.z }));
     // The leaps your own jump failed here this session (leapsFailed): left out, so a walk that needs one says so at once.
     const noLeap = jumpAcross > 0 ? this.failedLeapsIn(lb).map((l) => ({ x: l.x - origin.x, y: l.y - origin.y, z: l.z })) : [];
-    const routeWith = (cl: Array<{ x: number; y: number; z: number }>, drop = maxDrop) => this.host.route(fromCell, { x: s.x, y: s.y, z: s.z }, toCell, to, { maxDrop: drop, ...(jumpAcross > 0 ? { jumpAcross } : {}), ...(cl.length ? { closed: cl } : {}), ...(skip.length ? { avoid: skip } : {}), ...(noLeap.length ? { noLeapTo: noLeap } : {}) });
+    const routeWith = (cl: Array<{ x: number; y: number; z: number }>, drop = maxDrop) => this.host.route(fromCell, at, toCell, to, { maxDrop: drop, ...(jumpAcross > 0 ? { jumpAcross } : {}), ...(cl.length ? { closed: cl } : {}), ...(skip.length ? { avoid: skip } : {}), ...(noLeap.length ? { noLeapTo: noLeap } : {}) });
     // A walk that won't take a one-way drop on its own (a melee run-up, or stay_with, without drop=true) goes by a way
     // with none when there is one, however much longer: the shortest way, by a drop, only stopped it at the edge.
     const dropless = noDropFirst && maxDrop > 0 ? routeWith(shut, 0) : null;
@@ -14501,7 +14669,7 @@ export class AgentApi {
     // Both ends in this landblock's rooms with no route between: what stands between them (a rift, a shaft), for the
     // walk's answer (barrierNote).
     this.lastNoRoute = !pts && interior(fromCell) && interior(toCell) && ((fromCell ^ toCell) & 0xffff0000) === 0
-      ? { fromCell, toCell, maxDrop, from: { x: s.x, y: s.y, z: s.z }, to, ...(jumpAcross > 0 ? { jumpAcross } : {}), ...(noLeap.length ? { noLeapTo: noLeap } : {}) } : null;
+      ? { fromCell, toCell, maxDrop, from: at, to, ...(jumpAcross > 0 ? { jumpAcross } : {}), ...(noLeap.length ? { noLeapTo: noLeap } : {}) } : null;
     // A doorway is reached at its floor (feet height), not at its centroid halfway up the opening.
     // The last point is the goal itself, unless the goal is across a counter: then it is where to stand (cellPath.counterSpot).
     return pts ? (pts[pts.length - 1]?.across ? pts : pts.slice(0, -1)).map((p) => ({
@@ -14879,6 +15047,23 @@ export class AgentApi {
     return Math.hypot(t.x - me.g.x, t.y - me.g.y) <= 4;
   }
 
+  /**
+   * `guid` is on you: within 4 m (heights and all) and hitting you now, or come at you to within its reach
+   * (comingAt's `on`). An archer shoots such a target from where he stands whatever the client's arc test says (the
+   * server judges the arrow, and two "hit the environment" answers end or move the attack): a player with a bow
+   * shoots the monster at his feet. Four Gnawer Shreths bit an archer to death at a cave mouth, 1.4–2.3 m off and a
+   * step below him, while the attack "closed in" on a target already there because the arc test said the floor was
+   * in the way (Cave of Alabree 0xA4B4, AC1999, 2026-12-18).
+   */
+  private onYouInReach(guid: number): boolean {
+    const o = this.host.object(guid);
+    const me = this.me();
+    if (!o || !o.cell || !me) return false;
+    const t = toGlobal(o.cell, o.x, o.y);
+    if (Math.hypot(t.x - me.g.x, t.y - me.g.y, o.z - me.s.z) > 4) return false;
+    return this.attackersOfMe().has(guid) || this.comingAt(me.s.guid).some((c) => c.guid === guid && c.on);
+  }
+
   /** A ranged attack fires from where you stand within this share of the server's limits (a little in hand for lag). */
   static readonly MISSILE_FIRE_MARGIN = 0.97;
   /** Closing in stops this far inside them (a tenth in hand for a target that moves). */
@@ -14889,6 +15074,16 @@ export class AgentApi {
   static readonly MISSILE_RELOCATE_M = 2.5;
   /** Spots tried after the first before the attack gives up on a clear shot. */
   static readonly MISSILE_RELOCATIONS = 2;
+  /** A move off such a spot shorter than this (m) is no move: the attack ends instead of shooting from there again. */
+  static readonly MISSILE_RELOCATED_MIN_M = 1;
+  /** A closed door this near the straight line to a target (m, across) whose arrows hit the environment is named as what stops them. */
+  static readonly SHOT_DOOR_NEAR_LINE_M = 1;
+  /**
+   * While an attack is on, stamina falling below this fraction raises a vitals-low (each attack spends stamina; at 0
+   * the server gives no defense and refuses attacks). The EXHAUSTED alarm at 0 was the only word: an archer went
+   * 41 → 0 on 17 shots with nothing said (Rithwic Crypt, AC1999, 2026-12-18).
+   */
+  static readonly ATTACK_STAMINA_LOW = 0.25;
 
   /** The wielded launcher or thrown weapon (ItemType MissileWeapon 0x100 in the missile-weapon slot, not the ammo). */
   private missileLauncher(): AgentItem | null {
@@ -15031,6 +15226,8 @@ export class AgentApi {
           continue;
         }
         this.turn(guid);
+        // The chain's own task from here is the repeat (afterKill: a kill settled while it runs starts the next attack).
+        if (this.chain?.guid === guid) this.chain.label = AgentApi.castRepeatLabel(pick.spell.name, name);
         const r = await this.castRepeat(pick.spell.id, guid, { untilHealth: 0, maxCasts: 100, maxMs: 120_000 }, { keepOnAttackers: true });
         if (/stopped: interrupted/.test(r.message.split('\n')[0])) return; // another order (or a pull breaking off) ended it
         if (dead()) {
@@ -15107,16 +15304,56 @@ export class AgentApi {
    * A clear line for a missile (host.lineOfFire: walls, ground and solid objects; creatures left out). Unknown, it
    * is clear unless doorways lie between (a dungeon room away), which a missile can't turn through.
    */
-  private missileLineClear(guid: number, aim: AttackHeightName = 'medium'): { open: boolean; why: string } {
+  private missileLineClear(guid: number, aim: AttackHeightName = 'medium'): { open: boolean; why: string; door?: number } {
     // The arc the server will fly it on (from its spawn point in front of you), when the host can sample it: a straight
     // eye line over a ledge's lip said "clear" while every arrow hit the lip (Azreath, Vengeance Caverns, 2026-10-12).
     const arc = this.missileArcOfFire(guid, aim);
-    if (arc && !arc.noArc) return arc.blockedAt === null ? { open: true, why: '' } : { open: false, why: `no clear shot: the arrow's arc would hit ${arc.blocker ?? 'something'} ${arc.blockedAt.toFixed(1)} m out` };
+    // A closed door on it is named, with what opens the line: "the arc would hit Door" sent an archer to stand at the
+    // door and shoot it (Rithwic Crypt 0x01CD, AC1999, 2026-12-18).
+    const door = (b: { blockedAt: number | null; blockerGuid?: number }): { open: false; why: string; door: number } | null => {
+      const d = b.blockerGuid !== undefined ? this.host.object(b.blockerGuid) : null;
+      return d && b.blockedAt !== null && classify(d, false) === 'door' ? { open: false, door: d.guid, why: `no clear shot: ${this.closedDoorInWay(d, b.blockedAt)}` } : null;
+    };
+    if (arc && !arc.noArc) return arc.blockedAt === null ? { open: true, why: '' } : door(arc) ?? { open: false, why: `no clear shot: the arrow's arc would hit ${arc.blocker ?? 'something'} ${arc.blockedAt.toFixed(1)} m out` };
     const lof = this.host.lineOfFire?.(guid);
-    if (lof) return lof.blockedAt === null ? { open: true, why: '' } : { open: false, why: `no clear line of fire (${lof.blocker ?? 'a wall, the ground or an object'} ${lof.blockedAt.toFixed(1)} m out)` };
+    if (lof) return lof.blockedAt === null ? { open: true, why: '' } : door(lof) ?? { open: false, why: `no clear line of fire (${lof.blocker ?? 'a wall, the ground or an object'} ${lof.blockedAt.toFixed(1)} m out)` };
     const o = this.host.object(guid);
     if (o && o.cell && this.planRoute(toGlobal(o.cell, o.x, o.y), o).length) return { open: false, why: 'doorways between you (no straight line through them)' };
     return { open: true, why: '' };
+  }
+
+  /** "a closed Door #701cd036 1.4 m ahead is in the way: open it (ac_use target=#701cd036) or go round". */
+  private closedDoorInWay(d: AgentHostObject, ahead: number): string {
+    const id = `#${(d.guid >>> 0).toString(16)}`;
+    return `a closed ${d.name || 'Door'} ${id} ${ahead.toFixed(1)} m ahead is in the way: ${this.notByHand(d) ? 'it does not open by hand (look for the lever or plate that works it), so go round or let the target come out' : `open it (ac_use target=${id}) or go round`}`;
+  }
+
+  /**
+   * The closed door that stops a shot at `guid`: the one the line test met (missileLineClear), else, for arrows the
+   * server has said hit the environment, a closed door on your storey within SHOT_DOOR_NEAR_LINE_M of the straight line
+   * between you and it (the client's test can miss one: a door model not loaded yet, a target standing through it).
+   * Only asked after the server's own "hit the environment", so a door beside a clear line refuses no shot.
+   */
+  private shotDoor(guid: number, aim: AttackHeightName): string | null {
+    const clear = this.missileLineClear(guid, aim);
+    if (clear.door !== undefined) return clear.why.replace(/^no clear shot: /, '');
+    const t = this.host.object(guid);
+    const me = this.me();
+    if (!t?.cell || !me) return null;
+    const tg = toGlobal(t.cell, t.x, t.y);
+    const lx = tg.x - me.g.x, ly = tg.y - me.g.y, len = Math.hypot(lx, ly);
+    if (len < 0.1) return null;
+    let best: { d: AgentHostObject; along: number } | null = null;
+    for (const d of this.host.objects()) {
+      if (!d.cell || d.physicsState === undefined || (d.physicsState & PHYSICS_ETHEREAL) !== 0 || classify(d, false) !== 'door') continue;
+      if (Math.abs(d.z - me.s.z) >= AgentApi.DOOR_STOREY_M) continue;
+      const g = toGlobal(d.cell, d.x, d.y);
+      const along = ((g.x - me.g.x) * lx + (g.y - me.g.y) * ly) / len;
+      const across = Math.abs((g.x - me.g.x) * ly - (g.y - me.g.y) * lx) / len;
+      if (along <= 0 || along >= len || across > AgentApi.SHOT_DOOR_NEAR_LINE_M) continue;
+      if (!best || along < best.along) best = { d, along };
+    }
+    return best ? this.closedDoorInWay(best.d, best.along) : null;
   }
 
   /**
@@ -15410,7 +15647,7 @@ export class AgentApi {
         const why = o && !this.released(o) ? r.message.replace(/^walking to [^:]*: /, '') : null;
         const lost = `${lastSpot.name} #${guid.toString(16)}: no attack: ${why ?? 'it is not in sight at the spot where it was last seen (it moved on, or died out of sight)'}`;
         // Not there: a corpse of it there (now, or within the next 3 s as the server makes it) is its death, said as one.
-        if (!why && !this.host.isDying(guid)) { this.pendingLoss.set(guid, { name: lastSpot.name, at: this.host.now(), lost }); return; }
+        if (!why && !this.host.isDying(guid)) { this.pendingLoss.set(guid, { name: lastSpot.name, at: this.host.now(), lost, attack: true }); return; }
         this.push('target-lost', lost, guid);
       });
       const why = foeAgo === null ? '' : `, but it attacked ${foeAgo === 0 ? 'just now' : `${foeAgo} s ago`}`;
@@ -15480,6 +15717,8 @@ export class AgentApi {
     // Where shots hit the environment twice running (the server's own verdict on that spot), and the moves made since.
     const badSpots: Array<{ x: number; y: number }> = [];
     let relocations = 0;
+    // Shots of this order the server said hit the environment, over every spot (the ends say what it spent).
+    let envTotal = 0;
     let closeIn: (why: string, relocate?: boolean) => void = () => {};
     // Melee approaches the server gave up on (or left stuck) that were run up to with the walk planner instead: one.
     let approachRetries = 0;
@@ -15566,6 +15805,17 @@ export class AgentApi {
           if (this.attackTarget === guid) { this.attackTarget = 0; this.push('target-lost', `${name} #${guid.toString(16)}: you are out of ammunition`, guid); }
           return { ok: false, message: `out of ammunition: the attack on ${name} stopped and the server put you in peace. ac_equip more (ac_inventory lists them), then ac_attack again` };
         }
+        // At 0 stamina the server refuses every attack ("You are too fatigued to attack!", WeenieError 0x3F7; ACE
+        // Player_Melee / Player_Missile, the AC1999 server alike) and nothing goes out until stamina is back: the order
+        // ends saying so, as out of ammunition does, instead of asking on in silence. Melee and missile alike.
+        if (this.weenieErrors.some((w) => w.at >= start && w.code === WeenieError.YouAreTooFatiguedToAttack)
+          || this.events.some((e) => e.seq > startSeq && e.type === 'chat' && TOO_FATIGUED.test(e.text.replace(/^\([a-z]+\) /i, '').trim()))) {
+          this.host.cancelAttack();
+          const st = this.host.self()?.stamina;
+          const why = `too fatigued to attack${st ? ` (stamina ${st.current}/${st.max})` : ''}: the server refuses every attack at 0 stamina and gives you no defense`;
+          if (this.attackTarget === guid) { this.attackTarget = 0; this.push('target-lost', `${name} #${guid.toString(16)}: you are ${why}`, guid); }
+          return { ok: false, message: `${why}. The attack on ${name} stopped. Bring stamina back first (${this.restoreOptions('stamina').text}; it regenerates faster out of a combat stance), then ac_attack again` };
+        }
         if (!this.host.object(guid)) {
           noteReach();
           // objectRemoved (tick) decides died vs lost: the death start, a kill line or the corpse.
@@ -15600,8 +15850,11 @@ export class AgentApi {
         if (ranged) {
           for (const e of this.events) {
             if (e.seq <= envSeq || e.type !== 'chat') continue;
-            if (envLine(e.text)) envHits++;
-            else if (combatLineNames(e.text, name)) envHits = 0;
+            if (envLine(e.text)) { envHits++; envTotal++; }
+            // Only a shot of yours that reached it (a hit, its evade) says the line is open. Its blows on you name it too
+            // and proved nothing: a Gnawer Shreth biting through a closed door reset the count after every arrow, and 17
+            // went into the door with the two-in-a-row rule reached twice (Rithwic Crypt, AC1999, 2026-12-18).
+            else if (e.text.startsWith('(combat)') && swingReached(e.text, name)) envHits = 0;
           }
           envSeq = this.seqN;
           if (envHits >= AgentApi.MISSILE_ENV_HITS_TO_MOVE) {
@@ -15612,14 +15865,20 @@ export class AgentApi {
             const me = this.me();
             if (me) badSpots.push({ x: me.g.x, y: me.g.y });
             const sh = this.missileShotAt(guid, height, 1);
+            // A closed door on the line: no other spot on this side of it is better. The attack ends, naming it.
+            const door = this.shotDoor(guid, height);
+            if (door) {
+              if (this.attackTarget === guid) { this.attackTarget = 0; this.push('target-lost', `${name} #${guid.toString(16)}: no clear shot: ${door} (${envTotal} shots hit the environment)`, guid); }
+              return { ok: false, message: `${envHits} shots in a row hit the environment (${envTotal} spent on ${name} this way): ${door}. The attack stopped (it can still hit you through the door: a monster's melee checks distance, not doors).` };
+            }
             const what = `${envHits} shots in a row hit the environment: something between you and ${name}${sh ? ` (${sh.shot.dist.toFixed(1)} m away${Math.abs(sh.shot.rise) >= 2 ? `, ${Math.abs(sh.shot.rise).toFixed(0)} m ${sh.shot.rise > 0 ? 'above' : 'below'} your bow` : ''})` : ''} stops the arrows (a ledge's lip, a wall, the ceiling)`;
             if (relocations < AgentApi.MISSILE_RELOCATIONS) {
               relocations++;
               void Promise.resolve().then(() => { if (!this.task && this.host.object(guid) && !this.host.isDying(guid)) { this.attackTarget = guid; closeIn(`${what}; moving off this spot to where the arc is clear`, true); } });
               return { ok: false, message: `${what}; moving off this spot to find a clear shot` };
             }
-            if (this.attackTarget === guid) { this.attackTarget = 0; this.push('target-lost', `${name} #${guid.toString(16)}: no clear shot: your arrows hit the environment from ${badSpots.length} spots`, guid); }
-            return { ok: false, message: `${what}. Moved ${relocations} time${relocations === 1 ? '' : 's'} and the arrows still hit it: no clear shot from anywhere tried. Shoot from level with it or above it with nothing between (step up to the edge, or go down to its floor), or pick another target.` };
+            if (this.attackTarget === guid) { this.attackTarget = 0; this.push('target-lost', `${name} #${guid.toString(16)}: no clear shot: your arrows hit the environment from ${badSpots.length} spots (${envTotal} shots)`, guid); }
+            return { ok: false, message: `${what}. Moved ${relocations} time${relocations === 1 ? '' : 's'} and the arrows still hit it: no clear shot from anywhere tried; the attack stopped after ${envTotal} shots that hit the environment. Shoot from level with it or above it with nothing between (step up to the edge, or go down to its floor), or pick another target.` };
           }
         }
         // Every end of the attack is an event the attack's suggested wait hears (target-died / target-lost): an attack
@@ -15846,11 +16105,28 @@ export class AgentApi {
           const sh = this.missileShotAt(guid, height, AgentApi.MISSILE_APPROACH_MARGIN);
           if (!sh || !sh.shot.inRange || (refusedAt !== null && sh.shot.dist > refusedAt * AgentApi.MISSILE_APPROACH_MARGIN)) return null;
           const clear = this.missileLineClear(guid, height);
-          return clear.open ? `${name} is in range (${sh.shot.dist.toFixed(1)} m) with a clear shot` : null;
+          if (clear.open) return `${name} is in range (${sh.shot.dist.toFixed(1)} m) with a clear shot`;
+          // It reached you meanwhile: shoot it where you stand (never through a closed door).
+          return clear.door === undefined && this.onYouInReach(guid) ? `${name} is on you (${sh.shot.dist.toFixed(1)} m)` : null;
         };
         this.push('chat', `(system) [Agent] closing in on ${name}: ${why}`);
         void this.runUpTo(guid, { within: 2.5, timeoutMs: 90_000, until }).then((r) => {
-          if (r.ok || r.attacked) { fight(); return; }
+          if (r.ok || r.attacked) {
+            const mine = this.attackTarget === guid && !!this.host.object(guid);
+            const end = (lost: string): void => { this.attackTarget = 0; this.push('target-lost', `${name} #${guid.toString(16)}: ${lost}`, guid); };
+            // The walk's last resort (2.5 m off, measured through whatever stands between) is no shot through a closed
+            // door: every arrow from there is the door's.
+            const clear = mine ? this.missileLineClear(guid, height) : null;
+            if (clear?.door !== undefined) { end(`${clear.why}${envTotal ? ` (${envTotal} shots hit the environment)` : ''}: not shooting at it through the door`); return; }
+            // A move off a spot the arrows hit from that barely moved (the target already within the walk's 2.5 m).
+            const at = this.me();
+            if (mine && relocate && at && badSpots.some((b) => Math.hypot(at.g.x - b.x, at.g.y - b.y) < AgentApi.MISSILE_RELOCATED_MIN_M)) {
+              end(`no clear shot: ${envTotal} shots hit the environment from here and there is no better spot to move to (it is already beside you): something between you stops the arrows. Go round to its side, let it come to you, or pick another target`);
+              return;
+            }
+            fight();
+            return;
+          }
           if (!/interrupted/.test(r.message) && this.attackTarget === guid) {
             this.attackTarget = 0;
             this.push('target-lost', relocate
@@ -15871,6 +16147,12 @@ export class AgentApi {
         if (shot.inRange && clear.open) {
           fight();
           return `shooting at ${name} (#${guid.toString(16)}) from here: ${shot.dist.toFixed(1)} m away, within ${reach}${sh.estimated}`;
+        }
+        // On you (hitting you, or come at you to within reach): shot from here whatever the arc test says, a closed door
+        // apart. The server's own "hit the environment" is the judge (two in a row move or end the attack, above).
+        if (shot.inRange && clear.door === undefined && this.onYouInReach(guid)) {
+          fight();
+          return `shooting at ${name} (#${guid.toString(16)}) from here: it is on you, ${shot.dist.toFixed(1)} m away. The client's test says ${clear.why.replace(/^no clear (?:shot|line of fire):? ?/, '')}, but the server decides that for a target at your feet: two shots in a row that hit the environment move the attack off this spot or end it`;
         }
         const why = !shot.inRange ? `${shot.dist.toFixed(1)} m away, out of ${reach}${sh.estimated}` : `${shot.dist.toFixed(1)} m away and in range, but ${clear.why}`;
         closeIn(why);
@@ -15908,7 +16190,7 @@ export class AgentApi {
           // At its last-seen spot after the client let it go on the way, and it isn't in sight there: a corpse of it there
           // (now, or within 3 s) is its death, else it moved on (pendingLoss).
           this.attackTarget = 0;
-          this.pendingLoss.set(guid, { name, at: this.host.now(), lost: `${name} #${guid.toString(16)}: no attack: it went out of your client's sight on the run-up, and it is not in sight at the spot where it was last seen (it moved on, or died out of sight)` });
+          this.pendingLoss.set(guid, { name, at: this.host.now(), lost: `${name} #${guid.toString(16)}: no attack: it went out of your client's sight on the run-up, and it is not in sight at the spot where it was last seen (it moved on, or died out of sight)`, attack: true });
           return;
         }
         if (r.ok || r.attacked) { fight(); return; }
@@ -16674,6 +16956,11 @@ export class AgentApi {
         const on = this.attackersOfMe().size;
         this.pushVital('vitals-low', `stamina 0/${s.stamina.max}: EXHAUSTED. The server gives you no defense now (every attack at you lands) and runs you at a crawl; in a combat stance each attack thrown at you costs 1 stamina, so it stays at 0 while they swing${on ? ` (${on} on you)` : ''}. Bring it back: ${this.restoreOptions('stamina').text}; out of a combat stance (peace mode) attacks at you cost none and it regenerates`, { k: 'stamina', mark: 1e-6, critical: on > 0 });
       }
+      // An attack on: one warning as stamina falls below ATTACK_STAMINA_LOW, before the 0 that ends it.
+      else if (this.attackTarget && s.stamina.max > 0 && !s.dead && s.stamina.current > 0 && this.lastStamina !== null
+        && s.stamina.current / s.stamina.max < AgentApi.ATTACK_STAMINA_LOW && this.lastStamina / s.stamina.max >= AgentApi.ATTACK_STAMINA_LOW) {
+        this.pushVital('vitals-low', `stamina ${s.stamina.current}/${s.stamina.max} (${Math.round((s.stamina.current / s.stamina.max) * 100)}%): below ${Math.round(AgentApi.ATTACK_STAMINA_LOW * 100)}% while attacking. Each attack spends stamina; at 0 the server gives you no defense and refuses your attacks ("You are too fatigued to attack!"). Bring it back: ${this.restoreOptions('stamina').text}; or stop the attack (ac_stop_moving) and rest out of a combat stance`, { k: 'stamina', mark: AgentApi.ATTACK_STAMINA_LOW });
+      }
       this.lastStamina = s.stamina.current;
       this.checkVitalWaits(s);
       this.tickVitalSeq = null;
@@ -16759,8 +17046,18 @@ export class AgentApi {
       const corpse = !!atSpot || (!this.monsterSeen.has(g) && (fresh.some((o) => o.name === `Corpse of ${p.name}`) || [...this.host.objects()].some((o) => o.name === `Corpse of ${p.name}` && this.isNearbyNew(o))));
       if (corpse || (!this.gone.get(g)?.released && this.killedRecently(p.name, 0, g))) {
         this.pendingLoss.delete(g);
-        this.push('target-died', `${p.prefix ?? ''}${p.name} #${g.toString(16)} died${atSpot ? `: its corpse #${atSpot.guid.toString(16)} lies where it was last seen, ${atSpot.dist.toFixed(0)} m ${compassPoint(atSpot.bearing)}` : ''}`, g);
-      } else if (now - p.at > 3000) { this.pendingLoss.delete(g); this.push('target-lost', p.lost ?? `${p.name} #${g.toString(16)} went out of view (fled, or you moved away)`, g); }
+        // A death the client never showed start (the AC1999 server deletes the creature outright; one that died out of
+        // sight), settled by its corpse or kill line: your attack target's is a kill like any other, so next=true's chain
+        // goes on from it (BUG.agent-attack-next-unseen-death: a bow on the AC1999 server, 2026-12-18, where the kill
+        // ended "is gone", the target-died named no next target and a Drudge Skulker on the archer went unanswered).
+        // Not when another attack order came since (the 3 s this can take).
+        const after = p.attack && (!this.attackTarget || this.attackTarget === g) ? this.afterKill(g) : '';
+        this.push('target-died', `${p.prefix ?? ''}${p.name} #${g.toString(16)} died${atSpot ? `: its corpse #${atSpot.guid.toString(16)} lies where it was last seen, ${atSpot.dist.toFixed(0)} m ${compassPoint(atSpot.bearing)}` : ''}${after}`, g);
+      } else if (now - p.at > 3000) {
+        this.pendingLoss.delete(g);
+        if (this.chain?.guid === g) this.chain = null; // lost, not killed: nothing for next=true to follow
+        this.push('target-lost', p.lost ?? `${p.name} #${g.toString(16)} went out of view (fled, or you moved away)`, g);
+      }
     }
     const dialogs = this.host.dialogs();
     for (const d of dialogs.slice(this.lastDialogCount)) this.push('dialog', `[${d.buttons.join('/')}] ${d.text}`);
@@ -16908,6 +17205,7 @@ export class AgentApi {
       logout: () => this.logout(),
       status: () => this.status(),
       enterWorld: (n: string) => this.enterWorld(n),
+      leaveWorld: (force?: boolean | null) => this.leaveWorld(force === true),
       goal: (t: string) => this.setGoal(t),
       screenshot: async () => { const s = (await this.host.screenshot?.()) ?? null; if (!s) throw new Error('no 3D view to capture (not in the world, or in portal space)'); return s; },
       journalLoad: () => this.host.journalLoad?.() ?? null,

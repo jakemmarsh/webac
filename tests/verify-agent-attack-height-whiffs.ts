@@ -59,7 +59,8 @@ describe('melee attacks whose swings pass over the target (AC1999 cone height)',
     run(api, host, 15_000, { physics: false });
     const evs = api.eventsSince(since);
     expect(evs.some((e) => e.type === 'target-lost')).toBe(false);
-    expect(evs.filter((e) => e.type === 'target-died').map((e) => e.text)).toEqual([`Desert Rabbit #${RABBIT.toString(16)} died`]);
+    // With the fight's tally since 2026-12-18 (verify-agent-assessed-and-fight-tally.ts): the one low swing that landed.
+    expect(evs.filter((e) => e.type === 'target-died').map((e) => e.text)).toEqual([`Desert Rabbit #${RABBIT.toString(16)} died [fight: 1 attack (1 hit for 5), no damage to you, now HP 50/50, ST 80/80]`]);
     expect(swings.slice(0, 3)).toEqual(['medium', 'medium', 'medium']);
     expect(swings[3]).toBe('low');
     expect(host.sent).toContain('height low');

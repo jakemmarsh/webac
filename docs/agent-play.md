@@ -93,7 +93,16 @@ Claude plays the character in a game tab you logged in yourself. No daemon, no P
 2. Open the game with `?relay` (dev builds) and log in.
 3. `claude mcp add --transport http ac-tab http://localhost:<bridge-port>/mcp --header "Authorization: Bearer <token>"`.
 
-Start with `ac_status`: it shows the account, the characters this connection may play, whether the tab is open with Claude on, the screen and the goal. At character select, `ac_enter_world character=<name>` enters the way the player does. `ac_goal` puts a line in the player's chat. Hosted, `ac_wait` waits at most 25 s per call, and each account gets a 20-call burst, then 10 calls a second (50,000 a day).
+Start with `ac_status`: it shows the account, the characters this connection may play, whether the tab is open with Claude on, the screen and the goal. At character select, `ac_enter_world character=<name>` enters the way the player does. `ac_logout` leaves the world for character select (below). `ac_goal` puts a line in the player's chat. Hosted, `ac_wait` waits at most 25 s per call, and each account gets a 20-call burst, then 10 calls a second (50,000 a day).
+
+**Logging out: `ac_logout`** (AGENT.logout, 2026-12-18; local and hosted). Before it, an agent asked to "get somewhere safe and log off" could only leave the character standing: retail's logout is a button on the Options panel, and the hosted tools have no click.
+- The path: the confirmed logout that Options → Exit to Character Selection reaches through its Yes (`GameUI.callbacks.onLogout` → `LogoutFlow.endCharacterSessionOutcome`; retail gmGamePlayUI::UseTime @ 0x004ea3a0 → CPlayerSystem::LogOffCharacter @ 0x00563520 → RequestLogOff @ 0x00562dd0). Only the Yes / No dialog is skipped, as retail's End Character Session key skips it. It is the deliberate logout, so no reconnect follows (`SessionLifecycle.noteLogoutRequested`); a drop while it waits lands on character select, as for a player (UX.logout-drop-resume).
+- It returns once character select shows, with the seconds the server took. `ac_status` then says `screen: character-select`, and `ac_enter_world` enters again.
+- One call waits 18 s (`AgentApi.LOGOUT_WAIT_MS`, under the hosted 22 s call deadline). A slower logout (a player killer's is about 20 s longer) answers what it waits on. The logout is asked once: `ac_logout` again only keeps waiting (`AgentApi.leaveWorld`; a request 90 s old with the character still in the world is asked again).
+- Refused, with the reason: not in the world; in portal space; mid-air (the client's own "Cannot log off while in mid-air."); and with monsters attacking in the last 10 s, which it names. `force=true` logs out anyway and says who was on the character. The character stays in the world, and can be hit, until the server finishes the logout, so walk somewhere safe first.
+- It cancels the agent's walk or fight and stops a running routine. It is an acting call: refused while the player has control.
+- Eras: one path for all three, no era branch. The client sends CharacterLogOff (0xF653) and waits for the server's. What the character does meanwhile is the server's: ACE plays the LogOut motion; the AC1999 server plays the Sanctuary gesture, since the 1999 tables have no LogOut motion (docs/ac1999-support.md). The tool reports only the time to character select.
+- Tests: `tests/verify-agent-logout.ts`.
 
 The connector serves the CLI's tools. Only `ac_start` / `ac_stop` / `ac_sessions` (the player logs in; `ac_status` / `ac_enter_world` stand in) and `ac_click` stay local (`ac_click` also drags: `to_x` / `to_y` release point, e.g. `modifiers=ctrl` to move the VVS bar; and `text=` types into the box the click focused with the real keyboard, `\n` for Enter: `ac_press` sends synthetic key events to the page and can't fill a text box). How the others work through the tab:
 - `ac_look` / `ac_screenshot`: the tab's own 3D view. Panels and chat aren't in it.
@@ -104,7 +113,8 @@ Claude also gets the full play guide as the connector's instructions (`tools/ac-
 
 **Call timing:**
 - Acting calls run one at a time; reads answer at once.
-- Every call answers within about 22 s, under Claude's tool timeout. A longer walk or use keeps going in the game and answers "still in progress"; `ac_wait types=task-done` follows it.
+- Every acting call answers within about 22 s. A longer walk or use keeps going in the game and answers "still in progress"; `ac_wait types=task-done` follows it.
+- `ac_wait` sleeps up to 60 s here (`timeout_s`; 100 s on the local server), and wakes at once on what it waits for. It was 20 s until 2026-12-18, set before Claude's limit was documented, and a 1.3 km walk took ten empty waits. Claude gives a connector's tool call 240 s (claude.com/docs/connectors/building, "Design within the size and timeout limits"). Only the wait is longer (`tools.ts` `AC_WAIT_HOSTED_MAX_S`, `mcpHttp.ts` `hostedCallDeadlineMs`): a walk that blocked its call for a minute would leave Claude deaf to the game meanwhile. A wait runs beside the acting calls in the tab, not in their line (`relayTab.ts` `WAIT_METHOD`), so an attack sent with it starts at once.
 - Big answers (screenshots) cross the bridge in slices under its 64 KB WebSocket cap.
 
 **Covered or hidden windows:** Chrome stops a hidden, minimized or covered window's frames and throttles its timers. That froze Claude's walks whenever Claude Desktop was in front. The CLI's Playwright browser runs with that throttling switched off. Two fixes:
@@ -1265,6 +1275,14 @@ here, not having to hardcode behavior").
   selects the next attacker (AttackRequest.autoTarget), it never swings at it, so a plain `ac_attack` stops at the kill.
   Why: Bulwark re-issued `ac_attack` after every Essa at the Sclavus camp (report 12:56Z, "re-attacking after every
   single kill"). The same in all three eras (the attack path is shared).
+  A kill the client never saw start chains too (BUG.agent-attack-next-unseen-death, 2026-12-18): the AC1999 server
+  deletes a killed creature with no Dead motion, and a creature can die out of the client's sight in any era, so the
+  kill is settled up to 3 s later by its corpse or kill line (`pendingLoss`). That target-died now asks the chain as
+  every other one does ("… died: its corpse #… lies where it was last seen, 8 m N; next=true: attacking … now"), the
+  attack task itself having ended "is gone (dead or out of view …)". A target that turns out lost, not killed, ends
+  the chain. A caster's chain knows its repeat task as its own, so a kill settled while the repeat still runs goes on
+  (before, the event said "attacking … now" and nothing was cast). Seen first with a bow on the AC1999 server: the
+  kill named no next target and a second Drudge Skulker in melee on the archer went unanswered.
 - **A melee attack doesn't leave your fellow's floor (2026-10-16).** Indoors, `ac_attack` at a monster a storey up or
   down (4 m or more, observe's "ON ANOTHER FLOOR") is refused while a fellow in view stands on your floor within 30 m: the run-up would be a climb or a
   drop away from them. The refusal says where it is, the way there (`floorRoute`: the doorway route's length, its drops
@@ -1716,7 +1734,58 @@ here, not having to hardcode behavior").
   tries, said in an `[Agent]` line) before it says who blocks. The guides say to commit to an exit early: monsters
   body-block. All three eras share this code; nothing era-specific (the 1999 server's missile flight is its own, but
   the "hit the environment" words are the same, targetTracker.HIT_ENVIRONMENT).
+  **Closed doors (2026-12-18, BUG.agent-missile-closed-door; Rithwic Crypt 0x01CD, AC1999: 17 arrows into a closed
+  Door with a Gnawer Shreth biting through it).** (1) `missileArcOfFire` sweeps solid server objects on through the
+  target's body to its aim point (walls and floors still end at its surface), as the bolt's line does: a creature
+  pressed against a door overlaps it in our view, and the sweep used to stop short of the door. Line results carry
+  `blockerGuid`. (2) A door on the line is named: "no clear shot: a closed Door #701cd036 1.4 m ahead is in the way:
+  open it (ac_use target=#701cd036) or go round" (or that it doesn't open by hand). A close-in that arrives with the
+  door still on the line ends target-lost instead of shooting. (3) Only a shot of yours that reached the target
+  resets the environment-hit count (its blows on you used to, so the count never reached two). After two in a row:
+  a closed door on or within 1 m of the line ends the attack naming it and the arrows spent (`shotDoor`; this check
+  runs only after the server's own verdict, so a side door never refuses a shot); a move off the spot of under 1 m
+  ends it too; else the two moves as before, and every end says how many shots hit the environment. (4) Stamina:
+  while an attack is on, falling below 25% raises one `vitals-low` (`ATTACK_STAMINA_LOW`), and the server's "You are
+  too fatigued to attack!" (WeenieError 0x3F7) ends the attack, melee or missile, with target-lost and what restores it.
+  **A target at your feet (2026-12-18, BUG.agent-missile-melee-floor; Cave of Alabree 0xA4B4, AC1999: four Gnawer
+  Shreths bit an archer to death from a ramp a step below him while the attack "closed in" on "the arrow's arc would
+  hit the floor or ground 0.6 m out").** (1) The pre-shot test flies the launch of the server family in use
+  (`missileServerFor(getString16Wire())` → `missileArc({ server })`). ACE / ClassicACE: as before (the spawn point
+  2 × (radius + arrow) ahead, tilted by the aim motion; a 75° down aim starts the arrow 0.3 m ahead at shin height).
+  GDLE, GDL and the AC1999 server (`gdleMissileArc`; CMissileAttackEvent::CalculateSpawnPosition /
+  CalculateTargetPosition / CalculateMissileVelocity): from Height × 0.75 over your feet, pushed Setup radius + arrow
+  radius + 0.1 along the straight line to the aim point (Height × 1/6 low, 1/2 medium, 5/6 high), velocity offset / t
+  with z + g·t / 2. On the cave's real cells the ACE launch refuses 229 of 676 floor-to-ramp pairs within 2.4 m as
+  "the floor or ground", the GDLE launch 150 (targets under the floor's lip); flat ground and the Old Warehouse
+  (0x0165) agree on both. (2) A target that is on you (within 4 m, heights and all, and hitting you or come at you to
+  within reach: `onYouInReach`) is shot from where you stand whatever the test says, a closed door apart; the reply
+  says so, and the server's "hit the environment" twice in a row moves or ends the attack as above. A close-in stops
+  and shoots when the target reaches you.
 
+- **What an assessment said, on the monster's line (2026-12-18).** A level-6 archer died to Red Phyntos Wasps (Frost
+  Bolt I) knowing only their name and level. A monster's line now carries `assessed: max health 40`, and
+  `, stamina 60, mana 30` (maximums) when the assessment succeeded, from any Assess Creature answer the client has for
+  that creature: `ac_appraise`, the player's own examine, or observe's quiet level look (`itemRecord.ts`
+  `creatureVitals` / `assessedText`, `AgentObject.assessed`). Current values are left out: they were true when it
+  was assessed. Every era sends the same profile (ACE `CreatureProfile`: Health / HealthMax even on a failed roll,
+  the rest with ShowAttributes; the AC1999 adapter builds it too); on the AC1999 server no quiet look is sent
+  (webac#20), so the line shows after an `ac_appraise`.
+  - *No spells before the first cast.* No assessment lists a creature's spells: ACE `AppraiseInfo.BuildSpells`
+    returns at once for a Creature, and the 1999 spell-name string belongs to the item section. `seen: casts …`
+    (below) stays the only source, after the fact. A creature's spell book lives only in the server's database.
+  - *No aim-height hint.* Checked for "aim high at flying things": the Red Phyntos Wasp's Setup 0x02001121 has the
+    same ground-up collision spheres as a human (z 0.49 and 1.17, r 0.5; height 1.68), so collision geometry does not
+    mark a flyer, and ACE aims a missile at `target.Height / GetAimHeight` and picks the body part from the server's
+    body-part table (the wasp's is even at every height). Only its selection sphere (z 1.44, r 0.42) sits high. A
+    hint from that would be a guess, so none was built.
+- **The fight's tally on a kill (2026-12-18).** The `target-died` event of a creature you had an attack order on
+  says, right after "died": `[fight: 7 attacks (5 hits for 38, 2 evaded, 1 hit the environment), hits on you
+  meanwhile: 3 for 21 (Red Phyntos Wasp 3 for 21), now HP 23/44, ST 31/60, 112 Arrow left]` (`AgentApi.fightTallyText`,
+  added in `push`). It is counted from the server's lines since the newest attack order on it, by the creature's name
+  (the lines carry no id, so a namesake fought in the same seconds is counted with it; "hit the environment" lines
+  name no one). No order of yours, or no attack of yours in the lines: the event is as before. The notes after it
+  ("X is on you …", "next=true: …") still end the text, and the tally holds no "; " (those notes are parsed from
+  there). The attack call's own answer does not carry it.
 - **What a kind of creature was seen doing (2026-10-12).** Jake's archer judged Tusker Worshippers (level-V bolts) from a
   world-DB read, and the pair met Dungeon Fern's liches (Frost Bolt II for 40) as if they were drudges. observe now
   adds `seen: casts Frost Bolt II (40), Drain Health Other II; hits up to 6` to every monster of a name, and its target
@@ -1943,6 +2012,17 @@ uses the client's own movement collision:
    doorway (`RouteOptions.closed`), and it is never tried twice. No way at all: a closed door **on the way** (in a doorway still ahead on the route, or ahead
    on the line to the leg's aim; never the one you stand in or one off to the side), then a wide search
    straight for the goal (jumps included). Stalls back off, sidestep, and give up on the fifth.
+   **A building in the next landblock** (2026-12-18, BUG.walk-neighbour-building-stall): from the landscape, a goal
+   in a room of a building in ANOTHER landblock gets that building's doorway route at once, planned in the
+   building's landblock frame (`planRoute`: `host.route` asked with `fromCell` = that landblock's outdoor cell and
+   where you stand in its frame, outside 0–192), and map coordinates over a building of another landblock resolve
+   to its room (`coordsCell`, only a cell `cellSealed` says is a building's). Before, both waited until you stood
+   in the building's landblock, and a building within a last leg of the border was never reached: the leg was a
+   straight line into its wall and the walk stood through the search ladder (30 s + 30 s + 60 s + 30 s wall
+   clocks) with its door shut 29 m off (AC1999 South Rithwic Outpost: walk_to "7.6N, 58.4E" and walk_to
+   Brentsella the Collector each stood over a minute, the task still "walking to …"). use / give / attack
+   run-ups plan with the same route. While a walk stands for a search, its task line says so after 3 s:
+   `walking to X (51 m S to go; standing 12 s while it searches for a way round)`.
    A walk that ends stuck where an earlier walk toward (about) the same goal ended says so ("this route
    keeps ending here …: walk 2 toward there to stop at this spot"), with the open ways from there.
 6. **Arrival.** `within` (default 2) under 5 m means beside it on its floor; 5 m or more is a range to stand at, by

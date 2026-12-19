@@ -452,7 +452,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
       const objsend = body && typeof body === 'object' && isObjsendOutcome((body as { outcome?: unknown }).outcome);
       // BUG.movetostate-burst-abuse-close — move_limiter (renderer MoveLimiterReporter: one per world session) shares it too.
       const limiter = body && typeof body === 'object' && isMoveLimiterOutcome((body as { outcome?: unknown }).outcome);
-      // TELEM.attack-repeat-ended — attack_repeat_ended / attack_repeat_stuck (renderer AttackRepeatReporter: 6 + 4 per
+      // TELEM.attack-repeat-ended — attack_repeat_ended / attack_repeat_stuck / attack_repeat_stuck_end (renderer AttackRepeatReporter: 6 + 4 + 4 per
       // 10 min per page) share it as well.
       const attackRepeat = body && typeof body === 'object' && isAttackRepeatOutcome((body as { outcome?: unknown }).outcome);
       if (!(portal || objsend || limiter || attackRepeat ? clientPortalRate : clientPreworldRate).hit(ip)) return 429;

@@ -57,7 +57,7 @@ import { CREATURE_EXAMINE_ELEMENTS, STAT_VALUE_COLORS, MISC_INFO_COLORS, type Cr
 import { wheelScrollPixels } from './wheelScroll.js';
 import { pageStorage } from '../utils/pageStorage.js';
 import { COMBAT_WINDOW, combatWindowPlacement, combatBarPageVisible } from './CombatWindow.js';
-import { skillFooterTitleRuns, skillRowTone, statLineRuns1999, skillPanelCensusIds, FOOTER_TITLE_COLORS, argbToCss, type TextRun } from './SkillDisplay.js';
+import { skillFooterTitleRuns, statLineRuns1999, statRowValueColor, statEnchanted1999, skillPanelCensusIds, FOOTER_TITLE_COLORS, STAT_ROW_VALUE_COLORS, argbToCss, type TextRun } from './SkillDisplay.js';
 import { AutomationPanel, hudStripText, type AutomationKit, type RoutineEditor } from './automation/AutomationPanel.js';
 import { VTankWindow, type VTankKit, type VTankSource } from './automation/VTankWindow.js';
 import { attachVTankFileDrop, guardPageFileDrops, pickVTankFiles } from './automation/vtankFileIn.js';
@@ -506,7 +506,7 @@ import {
 } from './CharselListRows.js';
 import { ChatHistoryState } from '../session/ChatHistoryState.js';
 import {
-  LogOffRequest, END_CHARACTER_SESSION_CONFIRM_TOKEN, END_CHARACTER_SESSION_CONFIRM_FALLBACK,
+  LogOffRequest, END_CHARACTER_SESSION_CONFIRM_TOKEN, END_CHARACTER_SESSION_CONFIRM_FALLBACK, type ConfirmedLogoutOutcome,
 } from '../session/LogoutFlow.js';
 import type { CharacterSlot } from './CharacterSelect.js';
 import { HUD } from './HUD.js';
@@ -919,15 +919,12 @@ export const AC_COLORS = {
   // in either case, since neither is a retail LayoutDesc-driven widget.
   error: '#b44',           // Invalid/error state (red)
   success: '#4a7c2e',      // Valid/success state (green)
-  // GAP.81: confirmed via reference/images/hud/character-panel-skills.jpg (native-res
-  // pixel sample, avg ~#569841 of the brightest green cluster) that retail's in-game
-  // Skills-tab value numbers are ONE uniform green regardless of Specialized/Trained/
-  // Untrained status -- skillTrained is that color, used for skill values (all groups),
-  // the chargen character-summary "trained skill" name tint, and (as of this cycle,
-  // see resolveChargenSkillRowStyle) the chargen Skills-step row marker/name for any
-  // trained-or-better skill. The former skillSpecialized (brown)/skillUntrained (grey)
-  // per-status hues were dropped: gmCGSkillsPage never sets font color per status in
-  // the decompiled client, and LayoutDesc 0x21000048 has zero Color properties.
+  // The DAT-less fallback of the options sliders' thumb (addPanelScrollbar), a green
+  // sampled from reference/images/hud/character-panel-skills.jpg (~#569841). It is NOT
+  // a skill value colour: GAP.81 read that screenshot (a buffed character) as "skill
+  // values are one uniform green", which was wrong (BUG.stat-row-plain-unbuffed,
+  // 2026-12-18): SkillInfoRegion::Update @ 004f1ae0 draws a skill value white unless
+  // enchantments raise (green) or lower (red) it, in the row template's own p27.
   skillTrained: '#4a8c3e',
   // Presence indicator — fellowship/allegiance/social online roster. GAP.81:
   // re-derived from the real "on" checkbox-bullet texture 0x06004d17 (the
@@ -1232,7 +1229,7 @@ export interface GameUICallbacks {
    *  Options → Exit to Character Selection reach it through Yes on the
    *  ID_Client_EndCharacterSessionConfirm dialog (requestEndCharacterSession);
    *  the End Character Session key (0x10000026) calls it directly. */
-  onLogout?: () => void;
+  onLogout?: () => ConfirmedLogoutOutcome | 'not-in-world' | void;
   /** GAP.indicator-bar-interactive — a strip indicator was clicked. Retail
    *  indicators are plain UIElement_Buttons: HandleButtonClick @ 00471e50
    *  fires the element's DAT InputAction (attribute 0x12, layout 0x21000071)
@@ -1329,6 +1326,9 @@ export interface PlayerStateLike {
    *  bonuses). Optional; absent ⇒ skills.getTotal for both. */
   getSkillCurrent?(id: number, skillTable: Map<number, SkillBase>): number;
   getSkillBase?(id: number, skillTable: Map<number, SkillBase>): number;
+  /** The retail client's own vitae modifier and enchantment delta of a skill / a vital's maximum (PlayerState). */
+  getSkillRowParts?(id: number, skillTable: Map<number, SkillBase>): { vitaeModifier: number; enchantDelta: number };
+  getVitalRowParts?(id: number): { vitaeModifier: number; enchantDelta: number };
   skills: {
     getAllSkillIds(): number[];
     getAdvancementClass(id: number): number;
@@ -2687,11 +2687,15 @@ export class GameUI {
     totalXp: number; unassignedXp: number; xpToNextLevel: number; skillCredits: number;
     availableLuminance: bigint; maximumLuminance: bigint;
     /** xp: the XP spent (ExperienceSpent), which prices the next raise; absent ⇒ table[raises]. */
-    attributes: Record<string, { base: number; buffed: number; raises: number; xp?: number }>;
-    vitals: Record<string, { current: number; max: number; raises: number; xp?: number; baseMax?: number }>;
+    attributes: Record<string, { base: number; buffed: number; raises: number; xp?: number; /** A raise was sent and the next one's price can't be worked out here: it comes with the server's update (statAfterRaise). */ priceAwaitsServer?: boolean }>;
+    /** parts: the retail client's own vitae modifier / enchantment delta of the maximum (the row's tone). */
+    vitals: Record<string, { current: number; max: number; raises: number; xp?: number; baseMax?: number; parts?: { vitaeModifier: number; enchantDelta: number } }>;
     // sac — the raw CACQualities SKILL_ADVANCEMENT_CLASS of the server's
     // skill record; undefined when PlayerDescription carried no record.
-    skills: Array<{ id: number; name: string; status: string; base: number; effective: number; raises: number; sac?: number; pp?: number }>;
+    // base / effective — ACE CreatureSkill.Base / Current (the numbers shown).
+    // parts — the retail client's own vitae modifier / enchantment delta
+    // (CACQualities::InqSkill @ 00592660), which tone the row and word the line.
+    skills: Array<{ id: number; name: string; status: string; base: number; effective: number; raises: number; sac?: number; pp?: number; parts?: { vitaeModifier: number; enchantDelta: number } }>;
   } = {
     name: 'Unknown', level: 1, heritage: 'Aluvian', gender: 'Male', pkStatus: 'Non-Player Killer',
     heritageId: 1, genderId: 1,
@@ -5225,7 +5229,7 @@ export class GameUI {
    * asset in the same ID family (0x06004c60/63/66 nearby is a navy 3-slice
    * piece used for the skills-panel scrollbar, but BOTH chat-options.jpg and
    * character-panel-skills.jpg actually show a solid GREEN thumb in retail)
-   * — reuses the already-DAT/screenshot-derived AC_COLORS.skillTrained green
+   * — reuses the screenshot-sampled AC_COLORS.skillTrained green
    * (same source image family) rather than the mismatched navy asset or a
    * freshly invented hex.
    */
@@ -21764,13 +21768,7 @@ export class GameUI {
    * the 1999 InfoBox::SetBase's " (+0)" test (statLineRuns1999).
    */
   private statEnchanted(statType: number, key: number): boolean {
-    for (const e of this.activeEnchantments.values()) {
-      if (e.isCooldown || e.isVitae) continue;
-      const type = e.statModType ?? 0;
-      if ((type & 0x800000) !== 0) continue;
-      if ((type & statType) && (e.statModKey ?? -1) === key) return true;
-    }
-    return false;
+    return statEnchanted1999(this.activeEnchantments.values(), statType, key);
   }
 
   private renderCharPanelFresh(): void {
@@ -22220,6 +22218,35 @@ export class GameUI {
   }
 
   /**
+   * BUG.agent-raise-folded-attribute — an attribute / vital record as it stands once a raise of `cost` is paid, for
+   * pricing the raise after it before the server's update arrives (ac_raise times=, AutoXp's plan).
+   *
+   * A record with a starting value (ACE, GDLE, a 1999 record with an honest f1) just banks the XP: ranks + 1,
+   * xp + cost, and statRaiseCosts prices the next step from it.
+   *
+   * The AC1999 server sends an attribute with no starting value: the whole value as its ranks, and an xp chosen so
+   * that XpTable[value + 1] − xp is the step for the ranks really bought, XpTable[bought + 1] − invested
+   * (AC1999::Remap1999AttributeForWire; the 1999 client reads the value from that field). Banking the cost into such
+   * a record leaves XpTable[value + 2] − XpTable[value + 1], the table's step at the VALUE: Strength 41 → 42 for 167
+   * priced the next raise 4,556 (the 42nd step) where the server wanted 224 (prod, AC1999, 2026-12-18). The server's
+   * next record is XpTable[value + 2] − (the step after the one just paid), so the ranks bought are read back from
+   * the price: the one table step equal to it. A price that is no whole step (XP banked short of a rank) or that
+   * matches no single step leaves the ranks unknown: `priceAwaitsServer`, and nothing is priced until the update.
+   */
+  static statAfterRaise(table: number[] | undefined, rec: { raises: number; xp?: number }, startingValue: number, cost: number): { raises: number; xp?: number; priceAwaitsServer?: boolean } {
+    const { raises, xp } = rec;
+    const folded = !!table && startingValue === 0 && raises > 0 && xp !== undefined && xp !== table[raises];
+    if (!folded) return { raises: raises + 1, xp: (xp ?? table?.[raises] ?? 0) + cost };
+    const price = table[raises + 1] - xp;
+    const bought: number[] = [];
+    for (let r = 0; r <= raises && r + 1 < table.length; r++) if (table[r + 1] - table[r] === price) bought.push(r);
+    if (price !== cost || bought.length !== 1 || raises + 2 >= table.length) return { raises: raises + 1, priceAwaitsServer: true };
+    const r = bought[0];
+    const nextStep = r + 2 < table.length ? table[r + 2] - table[r + 1] : 0; // 0: the ranks are at the table's end
+    return { raises: raises + 1, xp: table[raises + 2] - nextStep };
+  }
+
+  /**
    * CORE.7 — the selection-footer content model for the active tab, or null
    * when nothing is selected (→ prompt footer). Mirrors the four retail
    * footer builders:
@@ -22442,7 +22469,7 @@ export class GameUI {
       `${c.name}  level ${c.level}  ${c.heritage} ${c.gender}  ${c.pkStatus}`,
       `XP ${c.totalXp.toLocaleString()} total, ${c.unassignedXp.toLocaleString()} unassigned, ${c.xpToNextLevel.toLocaleString()} to next level; ${c.skillCredits} skill credits`,
       ...GameUI.nextSkillCreditsLine(this.xpCostTables.levelSkillCredits, c.level),
-      'Attributes: ' + Object.entries(c.attributes).map(([k, a]) => `${ATTRIBUTE_LABELS[k] ?? k} ${a.buffed}${a.buffed !== a.base ? ` (base ${a.base}${this.statCauses(0x1, ATTRIBUTE_IDS[k] ?? 0)})` : ''}${next(GameUI.statRaiseCosts(this.xpCostTables.attribute, a.raises ?? 0, a.xp).cost1)}`).join(', '),
+      'Attributes: ' + Object.entries(c.attributes).map(([k, a]) => `${ATTRIBUTE_LABELS[k] ?? k} ${a.buffed}${a.buffed !== a.base ? ` (base ${a.base}${this.statCauses(0x1, ATTRIBUTE_IDS[k] ?? 0)})` : ''}${a.priceAwaitsServer ? '' : next(GameUI.statRaiseCosts(this.xpCostTables.attribute, a.raises ?? 0, a.xp).cost1)}`).join(', '),
       'Vitals: ' + Object.entries(c.vitals).map(([k, v]) => `${k} ${v.current}/${v.max}${next(GameUI.statRaiseCosts(this.xpCostTables.vital, v.raises ?? 0, v.xp).cost1)}`).join(', '),
     ];
     for (const status of ['Specialized', 'Trained']) {
@@ -22531,12 +22558,20 @@ export class GameUI {
       const label = ATTRIBUTE_LABELS[attr] ?? attr;
       const at = reached(label, data?.base ?? 0);
       if (at) return at;
+      // The raise before this one left no price to read (statAfterRaise): the server's update brings it.
+      if (data?.priceAwaitsServer) return { ok: false, message: `the price of the next ${label} raise comes with the server's answer to the one just sent; raise again once it has (a moment)` };
       const no = afford(cost1, label);
       if (no) return no;
       this.raiseCallbacks.onRaiseAttribute?.(GameUI.ATTR_WIRE_IDS[attr], cost1);
       const from = data?.base ?? 0;
       const shifts = GameUI.attributeRaiseSkillShifts(GameUI.ATTR_WIRE_IDS[attr], this.charInfo.attributes, this.charInfo.skills, this.skillTable?.skills);
-      if (data) { data.xp = (data.xp ?? this.xpCostTables.attribute?.[data.raises] ?? 0) + cost1; data.raises++; data.base++; data.buffed++; }
+      if (data) {
+        const after = GameUI.statAfterRaise(this.xpCostTables.attribute, data, data.base - data.raises, cost1);
+        data.raises = after.raises;
+        data.xp = after.xp;
+        if (after.priceAwaitsServer) data.priceAwaitsServer = true;
+        data.base++; data.buffed++;
+      }
       const r = raised(label, from, cost1);
       return shifts.length ? { ...r, shifts } : r;
     }
@@ -22617,13 +22652,14 @@ export class GameUI {
     if (attr || vital) {
       const table = attr ? this.xpCostTables.attribute : this.xpCostTables.vital;
       const rec = attr ? this.charInfo.attributes[attr] : this.charInfo.vitals[vital!];
-      let raises = rec?.raises ?? 0;
-      let xp = rec?.xp;
-      for (let i = 0; i < steps; i++, raises++) {
-        const c = GameUI.statRaiseCosts(table, raises, xp).cost1;
+      // An attribute's starting value decides how its record banks a raise (statAfterRaise); a vital's record is plain.
+      const start = attr ? (this.charInfo.attributes[attr]?.base ?? 0) - (rec?.raises ?? 0) : -1;
+      let at: { raises: number; xp?: number; priceAwaitsServer?: boolean } = { raises: rec?.raises ?? 0, xp: rec?.xp, priceAwaitsServer: attr ? this.charInfo.attributes[attr]?.priceAwaitsServer : undefined };
+      for (let i = 0; i < steps && !at.priceAwaitsServer; i++) {
+        const c = GameUI.statRaiseCosts(table, at.raises, at.xp).cost1;
         if (c <= 0) break;
         out.push(c);
-        xp = (xp ?? table?.[raises] ?? 0) + c;
+        at = GameUI.statAfterRaise(table, at, start, c);
       }
       return out;
     }
@@ -22734,7 +22770,7 @@ export class GameUI {
         // A 1999 world words it as InfoBox::SetBase @ 0x00544a70 ("War Magic 80 (+10)").
         titleRuns: this.statLineMode === 'ac1999'
           ? statLineRuns1999({ kind: 'skill', name: skill.name, value: skill.effective, base: skill.base, enchanted: this.statEnchanted(0x10, skill.id) }, this.lastVitaeMultiplier)
-          : skillFooterTitleRuns(skill.name, skill.effective, skill.base, this.lastVitaeMultiplier),
+          : skillFooterTitleRuns(skill.name, skill.effective, skill.base, this.lastVitaeMultiplier, skill.parts),
         line1Label: this.clientText(T.xpToRaiseSkill), line1Value: fmtCost(costs.cost1),
         line2Label: unassigned, line2Value: availXp.toLocaleString(),
         raiseEnabled: costs.cost1 > 0 && costs.cost1 <= availXp,
@@ -23088,8 +23124,26 @@ export class GameUI {
   }
 
   /** A stat-row text drawn as its template desc draws it (entry `colorIndex` of its p27); `fallback` without the DAT. */
-  private statRowText(text: string, ref: string, colorIndex: number, fallback: string): HTMLElement {
-    return this.datTextStyleFor(ref) ? this.renderDatText(text, ref, undefined, { colorIndex }) : this.renderACText(text, fallback);
+  private statRowText(text: string, ref: string, colorIndex: number, fallback: string, color?: string): HTMLElement {
+    return this.datTextStyleFor(ref) ? this.renderDatText(text, ref, undefined, { colorIndex, color }) : this.renderACText(text, color ?? fallback);
+  }
+
+  /**
+   * BUG.ac1999-stat-row-colour — a list row's value in the era's colour
+   * (eraClientRules().statRowColours, ui/SkillDisplay.ts statRowValueColor):
+   * entry `colorIndex` of 0x1000012b's p27 (white, green, red), or the 1999
+   * client's own colour over it; without the DAT, the p27's colours
+   * (STAT_ROW_VALUE_COLORS). `vitae` is the vitae multiplier the stat's base
+   * was read without (1 when the base already carries it).
+   */
+  private statRowValue(
+    text: string, stat: Parameters<typeof statRowValueColor>[1], vitae: number = this.lastVitaeMultiplier,
+  ): HTMLElement {
+    const c = statRowValueColor(this.clientRules.statRowColours, stat, vitae);
+    const color = c.argb === undefined ? undefined : argbToCss(c.argb);
+    const el = this.statRowText(text, STAT_ROW_VALUE_REF, c.colorIndex, argbToCss(STAT_ROW_VALUE_COLORS[c.colorIndex]), color);
+    if (color) { el.dataset.acStatTone = String(c.colorIndex); el.dataset.acStatColor = color; }
+    return el;
   }
 
   /**
@@ -23179,10 +23233,10 @@ export class GameUI {
       // not "base (buffed)".
       const valContainer = document.createElement('div');
       Object.assign(valContainer.style, { display: 'flex', gap: '4px', alignItems: 'center' });
-      // Entry 0 / 1 / 2 of 0x1000012b's p27 colour table.
-      const tone = data.buffed > data.base ? 1 : data.buffed < data.base ? 2 : 0;
-      valContainer.appendChild(this.statRowText(`${data.buffed}`, STAT_ROW_VALUE_REF, tone,
-        [AC_COLORS.white, AC_COLORS.socialOnlineGreen, AC_COLORS.squelchTypeAccount][tone]));
+      // Entry 0 / 1 / 2 of 0x1000012b's p27 colour table (AttributeInfoRegion::Update @ 004f1910).
+      // A 1999 world: the 1999 row's rule and colours (statRowValue).
+      valContainer.appendChild(this.statRowValue(`${data.buffed}`,
+        { kind: 'attribute', value: data.buffed, base: data.base, enchanted: this.statEnchanted(0x1, GameUI.ATTR_WIRE_IDS[attr]) }));
 
       // CORE.7 — no per-row '+' affordance: retail raises via row-select +
       // footer raise buttons (gmAttributeUI::UpdateSelection @ 0049dee0 →
@@ -23255,7 +23309,13 @@ export class GameUI {
       container.appendChild(this.makeStatListRow(
         this.makeVitalIcon(v.icon, v.color),
         v.label,
-        this.statRowText(`${data.current}/${data.max}`, STAT_ROW_VALUE_REF, 0, AC_COLORS.white),
+        // Attribute2ndInfoRegion::Update @ 004f19e0: toned by the maximum, its
+        // vitae modifier taken out, against the raw maximum (white / green /
+        // red); the 1999 row the same by its own rule (0x005b2a60). Without a
+        // raw maximum the row stays plain unless an enchantment is known.
+        this.statRowValue(`${data.current}/${data.max}`,
+          { kind: 'vital', value: data.current, max: data.max, base: data.baseMax ?? data.max, enchanted: this.statEnchanted(0x2, vitalId), enchantDelta: data.parts?.enchantDelta },
+          data.baseMax === undefined ? 1 : this.lastVitaeMultiplier),
         {
           key: `vital:${vitalId}`,
           // SkillSystem::InqAttribute2ndDescription @ 005c8f70 — "(formula)\neffect".
@@ -23288,18 +23348,6 @@ export class GameUI {
       Unusable: 'rgb(30,28,28)',
     };
     return { background: bandBg[status] ?? 'rgb(36,30,24)' };
-  }
-
-  /**
-   * GAP.81 — retail renders the skills-tab value number in ONE uniform green
-   * regardless of Specialized/Trained/Untrained status (character-panel-skills.jpg,
-   * native-res sample: 82/82/65/115 under Specialized, 13/47/110/10/13/60/60/10
-   * under Trained, and 40 under Untrained all render the same green, avg ~#569841
-   * of the brightest cluster — close to AC_COLORS.skillTrained). Previously this
-   * used AC_COLORS.textMed (tan), which retail does not.
-   */
-  static skillValueColor(): string {
-    return AC_COLORS.skillTrained;
   }
 
   /**
@@ -23414,12 +23462,14 @@ export class GameUI {
         const valEl = document.createElement('div');
         Object.assign(valEl.style, { display: 'flex', gap: '3px', alignItems: 'center' });
         // BUG.skill-values-red-under-vitae — SkillInfoRegion::Update @ 004f1ae0:
-        // ONE number ("%d"), green unless something OTHER than vitae lowered
-        // it (then red). The old "(base)" suffix was invented.
-        const lowered = skillRowTone(skill.effective, skill.base, this.lastVitaeMultiplier) === 'lowered';
-        // 0x1000012b's p27: entry 1 bright green, entry 2 red (lowered).
-        valEl.appendChild(this.statRowText(`${skill.effective}`, STAT_ROW_VALUE_REF, lowered ? 2 : 1,
-          lowered ? argbToCss(FOOTER_TITLE_COLORS[2]) : GameUI.skillValueColor()));
+        // ONE number ("%d") in 0x1000012b's p27: entry 0 white, entry 1 green
+        // when enchantments raise it, entry 2 red when they lower it; vitae is
+        // taken out first, so vitae alone leaves it white
+        // (BUG.stat-row-plain-unbuffed). The old "(base)" suffix was invented.
+        // A 1999 world (BUG.ac1999-stat-row-colour): the 1999 row @ 0x005b2930,
+        // the same rule in the 1999 client's colours.
+        valEl.appendChild(this.statRowValue(`${skill.effective}`,
+          { kind: 'skill', value: skill.effective, base: skill.base, enchanted: this.statEnchanted(0x10, skill.id), enchantDelta: skill.parts?.enchantDelta }));
 
         // CORE.7 — the interim inline 'Train'/'+' buttons (GAP.76) are
         // replaced by the retail select-to-raise flow: every row (all four
@@ -37248,6 +37298,9 @@ export class GameUI {
       const base = this.skillTable && state.getSkillBase
         ? state.getSkillBase(id, this.skillTable.skills)
         : total;
+      // The row's tone and the line's " (+n)" come from the client's own
+      // arithmetic, not from effective - base (BUG.stat-row-plain-unbuffed).
+      const parts = this.skillTable && state.getSkillRowParts ? state.getSkillRowParts(id, this.skillTable.skills) : undefined;
       const pp = hasRecord ? state.skills.getExperienceSpent?.(id) : undefined;
       skillList.push({
         id, name, raises,
@@ -37255,6 +37308,7 @@ export class GameUI {
         base, effective,
         sac: hasRecord ? advClass : undefined,
         ...(pp !== undefined ? { pp } : {}),
+        ...(parts ? { parts } : {}),
       });
     }
     skillList.sort((a, b) => a.name.localeCompare(b.name));
@@ -37286,7 +37340,8 @@ export class GameUI {
     const vitalRaise = (id: number): { raises: number; xp?: number } => {
       const xp = state.vitals?.getExperienceSpent?.(id);
       const baseMax = state.getVitalBaseMax?.(id);
-      return { raises: state.vitals?.getRaises(id) ?? 0, ...(xp !== undefined ? { xp } : {}), ...(baseMax !== undefined ? { baseMax } : {}) };
+      const parts = state.getVitalRowParts?.(id);
+      return { raises: state.vitals?.getRaises(id) ?? 0, ...(xp !== undefined ? { xp } : {}), ...(baseMax !== undefined ? { baseMax } : {}), ...(parts ? { parts } : {}) };
     };
     this.charInfo = {
       name: state.name,

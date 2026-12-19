@@ -16,7 +16,18 @@
  *   attack_repeat_stuck — STUCK_CHECK_MS after a repeat ended the body is still in the server's Aim / Reload
  *     (`endedBy: none_yet`), or an attack press / movement key released it after STUCK_RELEASE_MIN_MS
  *     (`endedBy: attack_press | move_key`, `stuckMs` = how long it had been held). The same fields, the body read at
- *     that moment. This is the event that names the bug; the target dying does not suppress it.
+ *     that moment. This is the event that names the bug; the target dying does not suppress it. It also says what
+ *     happened since the repeat ended: the server motions applied to the player (`serverMotionsSinceEnd`, the last
+ *     one's forward command and movement type, `sinceServerMotionMs`), attacks sent (`attacksSentSinceEnd`), attack
+ *     presses and movement-key events (`attackPresses`, `moveKeys`).
+ *   attack_repeat_stuck_end — TELEM.attack-repeat-stuck-early-check (2026-12-19): after a `none_yet` the body is
+ *     watched on (STUCK_END_WATCH_MS) and how the hold ended is posted once: `server_ready` (a server motion took the
+ *     body out of the pose), `attack_press` / `move_key` (the body left the pose within INPUT_RELEASE_WINDOW_MS of
+ *     one), `other` (it left the pose with none of those, or another repeat ended first), `still_held` (the watch
+ *     ran out), `page_left` (the page was hidden or closed with the body still held). `stuckMs` = ms since the
+ *     repeat ended. The same fields and counters, read at that moment.
+ *   Every event also carries `selection` (the kind of object selected when the repeat ended: the NEW selection for
+ *   `reason=selection`) and `weapon` / `style` (the combat style's weapon class and its id).
  *
  * Closed vocabularies, numbers and booleans only: no names, no object ids (the bridge checks each field:
  * clientWorld.ts sanitizeClientAttackRepeat). At most ENDED_PER_WINDOW + STUCK_PER_WINDOW per CAP_WINDOW_MS per page
@@ -34,8 +45,12 @@ export const STUCK_RELEASE_MIN_MS = 1000;
 export const CAP_WINDOW_MS = 10 * 60_000;
 export const ENDED_PER_WINDOW = 6;
 export const STUCK_PER_WINDOW = 4;
+/** How long after a `none_yet` the held body is watched for how the hold ends. */
+export const STUCK_END_WATCH_MS = 30_000;
+/** A body that leaves the pose this soon after an attack press / movement key was released by it. */
+export const INPUT_RELEASE_WINDOW_MS = 250;
 
-export const STUCK_ENDED_BY = ['attack_press', 'move_key', 'none_yet'] as const;
+export const STUCK_ENDED_BY = ['attack_press', 'move_key', 'none_yet', 'server_ready', 'still_held', 'page_left', 'other'] as const;
 export type StuckEndedBy = typeof STUCK_ENDED_BY[number];
 
 /** The player's body, as window.__attackAnimState reads it. */
@@ -49,10 +64,40 @@ export interface AttackBodyState {
   moveToActive: boolean | null;
 }
 
+/** The kind of object selected (never which one). */
+export const SELECTION_KINDS = ['creature', 'item', 'other', 'none'] as const;
+export type SelectionKind = typeof SELECTION_KINDS[number];
+/** The weapon class of a combat style (MotionStance, ACE.Entity/Enum/MotionStance.cs). */
+export const WEAPON_CLASSES = ['bow', 'crossbow', 'atlatl', 'thrown', 'melee', 'magic', 'peace', 'other'] as const;
+export type WeaponClass = typeof WEAPON_CLASSES[number];
+
+/** MotionStance → weapon class: Bow 0x3f, Crossbow 0x41, Atlatl 0x13b, Sling 0x43 / ThrownWeapon 0x47 / ThrownShield 0x13c. */
+export function weaponClassOfStyle(style: number | null): WeaponClass | null {
+  if (typeof style !== 'number' || !Number.isFinite(style) || style === 0) return null;
+  switch (style & 0xffff) {
+    case 0x3f: return 'bow';
+    case 0x41: return 'crossbow';
+    case 0x13b: return 'atlatl';
+    case 0x43: case 0x47: case 0x13c: return 'thrown';
+    case 0x3c: case 0x3e: case 0x40: case 0x44: case 0x45: case 0x46: return 'melee';
+    case 0x49: return 'magic';
+    case 0x3d: return 'peace';
+    default: return 'other';
+  }
+}
+
+/** One live non-autonomous server movement applied to the player (ServerObjectManager.onLocalPlayerServerMotion). */
+export interface ServerMotionNote {
+  /** MovementType: 0 an interpreted state, 6-9 a MoveTo / TurnTo. */
+  movementType: number;
+  /** The interpreted state's forward command as sent (low 16 bits; 0 = left out, which reads as Ready). */
+  forwardCommand: number;
+}
+
 interface Ids { era: string; server: string | null; trace: string; build: string }
 
 export interface AttackRepeatEvent extends Ids {
-  outcome: 'attack_repeat_ended' | 'attack_repeat_stuck';
+  outcome: 'attack_repeat_ended' | 'attack_repeat_stuck' | 'attack_repeat_stuck_end';
   reason: RepeatEndReason;
   error: number | null;
   mode: 'melee' | 'missile' | 'none';
@@ -68,9 +113,24 @@ export interface AttackRepeatEvent extends Ids {
   motionsPending: boolean | null;
   controlledByServer: boolean | null;
   moveToActive: boolean | null;
-  /** attack_repeat_stuck only: ms since the repeat ended, and what released the body (none_yet: still held). */
+  /** The kind of object selected when the repeat ended (the new selection, for reason `selection`). */
+  selection: SelectionKind | null;
+  /** The combat style when the repeat ended: its weapon class, and its id (lowercase hex of the low 16 bits). */
+  weapon: WeaponClass | null;
+  style: string | null;
+  /** attack_repeat_stuck / _stuck_end only: ms since the repeat ended, and what released the body (none_yet: still held). */
   stuckMs?: number;
   endedBy?: StuckEndedBy;
+  /** attack_repeat_stuck / _stuck_end only, all counted since the repeat ended. */
+  serverMotionsSinceEnd?: number;
+  /** ms since the last server motion applied to the player, before or after the end (null: none this session). */
+  sinceServerMotionMs?: number | null;
+  /** That motion's forward command as sent (hex; 0 = left out = Ready) and movement type (0 state, 6-9 MoveTo / TurnTo). */
+  lastServerForward?: string | null;
+  lastServerMoveType?: number | null;
+  attacksSentSinceEnd?: number;
+  attackPresses?: number;
+  moveKeys?: number;
 }
 
 export interface AttackRepeatReporterOptions {
@@ -83,6 +143,10 @@ export interface AttackRepeatReporterOptions {
   body: () => AttackBodyState;
   /** The object is present and not dying (the "did the target die" test). */
   targetAlive: (guid: number) => boolean;
+  /** The kind of the object selected now. */
+  selectionKind?: () => SelectionKind;
+  /** The player's combat style now (MotionStance id). */
+  combatStyle?: () => number | null;
   now?: () => number;
   send?: TelemetrySend;
 }
@@ -93,7 +157,20 @@ function safe<T>(f: () => T, fallback: T): T {
 
 const NO_BODY: AttackBodyState = { forward: null, heldByServer: null, motionsPending: null, controlledByServer: null, moveToActive: null };
 
-interface Ended { at: number; info: RepeatEndInfo; body: AttackBodyState }
+interface Ended {
+  at: number; info: RepeatEndInfo; body: AttackBodyState;
+  selection: SelectionKind | null; style: number | null;
+  /** Since the repeat ended. */
+  serverMotions: number; attacksSent: number; attackPresses: number; moveKeys: number;
+  /** The last attack press / movement key since the end. */
+  lastInput: { by: 'attack_press' | 'move_key'; at: number } | null;
+  /** The last server motion since the end. */
+  lastServerAt: number | null;
+  /** `none_yet` was posted: the hold's end is still owed (attack_repeat_stuck_end). */
+  afterNoneYet: boolean;
+  /** The last tick that read the body still held (after `none_yet`). */
+  heldSeenAt: number;
+}
 
 export class AttackRepeatReporter {
   private readonly outbox: TelemetryOutbox;
@@ -104,6 +181,9 @@ export class AttackRepeatReporter {
   private watch: Ended | null = null;
   private readonly endedPosts: number[] = [];
   private readonly stuckPosts: number[] = [];
+  private readonly stuckEndPosts: number[] = [];
+  /** The last server motion applied to the player this session. */
+  private lastServer: { at: number; note: ServerMotionNote } | null = null;
   /** Events posted / held back by the caps (tests, debugging). */
   posted = 0;
   capped = 0;
@@ -117,12 +197,31 @@ export class AttackRepeatReporter {
   sessionStarted(): void {
     this.pendingEnd = null;
     this.watch = null;
+    this.lastServer = null;
+  }
+
+  /** A live non-autonomous server movement was applied to the player. Telemetry only. */
+  serverMotion(note: ServerMotionNote): void {
+    const at = this.now();
+    this.lastServer = { at, note: { movementType: note.movementType, forwardCommand: note.forwardCommand } };
+    if (this.watch) { this.watch.serverMotions++; this.watch.lastServerAt = at; }
+  }
+
+  /** A TargetedMelee / MissileAttack went out. Telemetry only. */
+  attackSent(): void {
+    if (this.watch) this.watch.attacksSent++;
   }
 
   /** AttackRequestDeps.onRepeatEnded: a running repeat ended. */
   ended(info: RepeatEndInfo): void {
     if (this.pendingEnd) this.settleEnd(this.pendingEnd);
-    const e: Ended = { at: this.now(), info: { ...info }, body: { ...safe(this.opts.body, NO_BODY) } };
+    this.endHold('other'); // a hold still watched when another repeat ends: its end is not lost
+    const e: Ended = {
+      at: this.now(), info: { ...info }, body: { ...safe(this.opts.body, NO_BODY) },
+      selection: this.opts.selectionKind ? safe<SelectionKind | null>(this.opts.selectionKind, null) : null,
+      style: this.opts.combatStyle ? safe(this.opts.combatStyle, null) : null,
+      serverMotions: 0, attacksSent: 0, attackPresses: 0, moveKeys: 0, lastInput: null, lastServerAt: null, afterNoneYet: false, heldSeenAt: 0,
+    };
     this.pendingEnd = e;
     this.watch = e;
   }
@@ -134,7 +233,14 @@ export class AttackRepeatReporter {
   releasing(by: 'attack_press' | 'move_key'): void {
     const w = this.watch;
     if (!w) return;
+    if (by === 'attack_press') w.attackPresses++; else w.moveKeys++;
     const held = this.now() - w.at;
+    if (w.afterNoneYet) {
+      // Already reported as stuck: whether this input frees the body is read from the body (tick). At end of retail
+      // an attack press under server control does not (MaybeStopCompletely @ 006b3b90).
+      w.lastInput = { by, at: this.now() };
+      return;
+    }
     if (held < STUCK_RELEASE_MIN_MS) {
       // An attack press starts a new attack: its own Aim is not this repeat's. A movement key leaves the pose.
       this.watch = null;
@@ -151,11 +257,38 @@ export class AttackRepeatReporter {
     const p = this.pendingEnd;
     if (p && now - p.at >= TARGET_DEATH_GRACE_MS) this.settleEnd(p);
     const w = this.watch;
-    if (w && now - w.at >= STUCK_CHECK_MS) {
-      this.watch = null;
+    if (w && w.afterNoneYet) {
       const body = safe(this.opts.body, NO_BODY);
-      if (body.heldByServer === true) this.postStuck(w, body, now - w.at, 'none_yet');
+      if (body.heldByServer !== true) {
+        const input = w.lastInput && now - w.lastInput.at <= INPUT_RELEASE_WINDOW_MS ? w.lastInput.by : null;
+        // A server motion since the last read that saw the body held took it out of the pose.
+        const byServer = w.lastServerAt !== null && w.lastServerAt >= w.heldSeenAt;
+        this.watch = null;
+        this.postStuckEnd(w, body, now - w.at, input ?? (byServer ? 'server_ready' : 'other'));
+      } else if (now - w.at >= STUCK_CHECK_MS + STUCK_END_WATCH_MS) {
+        this.watch = null;
+        this.postStuckEnd(w, body, now - w.at, 'still_held');
+      } else {
+        w.heldSeenAt = now;
+      }
+    } else if (w && now - w.at >= STUCK_CHECK_MS) {
+      const body = safe(this.opts.body, NO_BODY);
+      if (body.heldByServer === true && this.postStuck(w, body, now - w.at, 'none_yet')) {
+        w.afterNoneYet = true;
+        w.heldSeenAt = now;
+      } else {
+        this.watch = null;
+      }
     }
+  }
+
+  /** The page is hidden or leaving, or another repeat ended: a hold still watched after `none_yet` ends here. */
+  private endHold(by: 'page_left' | 'other'): void {
+    const w = this.watch;
+    if (!w || !w.afterNoneYet) return;
+    this.watch = null;
+    const body = safe(this.opts.body, NO_BODY);
+    this.postStuckEnd(w, body, this.now() - w.at, body.heldByServer === true ? by : 'other');
   }
 
   /** The grace is over (or another repeat ended): report unless the target died. */
@@ -163,19 +296,41 @@ export class AttackRepeatReporter {
     if (this.pendingEnd === e) this.pendingEnd = null;
     if (e.info.target !== 0 && !safe(() => this.opts.targetAlive(e.info.target), true)) return;
     if (!this.allow(this.endedPosts, ENDED_PER_WINDOW)) return;
-    this.post({ outcome: 'attack_repeat_ended', ...this.ids(), ...this.fields(e.info, e.body) });
+    this.post({ outcome: 'attack_repeat_ended', ...this.ids(), ...this.fields(e, e.body) });
   }
 
-  private postStuck(e: Ended, body: AttackBodyState, heldMs: number, by: StuckEndedBy): void {
-    if (!this.allow(this.stuckPosts, STUCK_PER_WINDOW)) return;
-    this.post({ outcome: 'attack_repeat_stuck', ...this.ids(), ...this.fields(e.info, body), stuckMs: Math.max(0, Math.round(heldMs)), endedBy: by });
+  private postStuck(e: Ended, body: AttackBodyState, heldMs: number, by: StuckEndedBy): boolean {
+    if (!this.allow(this.stuckPosts, STUCK_PER_WINDOW)) return false;
+    this.post({ outcome: 'attack_repeat_stuck', ...this.ids(), ...this.fields(e, body), ...this.since(e), stuckMs: Math.max(0, Math.round(heldMs)), endedBy: by });
+    return true;
+  }
+
+  /** One per posted `none_yet` (so at most STUCK_PER_WINDOW per window as well). */
+  private postStuckEnd(e: Ended, body: AttackBodyState, heldMs: number, by: StuckEndedBy): void {
+    if (!this.allow(this.stuckEndPosts, STUCK_PER_WINDOW)) return;
+    this.post({ outcome: 'attack_repeat_stuck_end', ...this.ids(), ...this.fields(e, body), ...this.since(e), stuckMs: Math.max(0, Math.round(heldMs)), endedBy: by });
+  }
+
+  /** What happened since the repeat ended. */
+  private since(e: Ended): Pick<AttackRepeatEvent, 'serverMotionsSinceEnd' | 'sinceServerMotionMs' | 'lastServerForward' | 'lastServerMoveType' | 'attacksSentSinceEnd' | 'attackPresses' | 'moveKeys'> {
+    const s = this.lastServer;
+    return {
+      serverMotionsSinceEnd: e.serverMotions,
+      sinceServerMotionMs: s ? Math.max(0, Math.round(this.now() - s.at)) : null,
+      lastServerForward: s && Number.isInteger(s.note.forwardCommand) && s.note.forwardCommand >= 0 ? (s.note.forwardCommand & 0xffff).toString(16) : null,
+      lastServerMoveType: s && Number.isInteger(s.note.movementType) && s.note.movementType >= 0 && s.note.movementType <= 255 ? s.note.movementType : null,
+      attacksSentSinceEnd: e.attacksSent,
+      attackPresses: e.attackPresses,
+      moveKeys: e.moveKeys,
+    };
   }
 
   private ids(): Ids {
     return { era: safe(this.opts.era, 'unknown'), server: safe(this.opts.server, null), trace: this.opts.trace, build: this.opts.build };
   }
 
-  private fields(info: RepeatEndInfo, body: AttackBodyState): Omit<AttackRepeatEvent, 'outcome' | keyof Ids | 'stuckMs' | 'endedBy'> {
+  private fields(e: Ended, body: AttackBodyState): Pick<AttackRepeatEvent, 'reason' | 'error' | 'mode' | 'shots' | 'recommences' | 'sinceDoneMs' | 'sinceCommenceMs' | 'sinceSentMs' | 'forward' | 'heldByServer' | 'motionsPending' | 'controlledByServer' | 'moveToActive' | 'selection' | 'weapon' | 'style'> {
+    const info = e.info;
     return {
       reason: info.reason,
       error: typeof info.error === 'number' && Number.isInteger(info.error) && info.error >= 0 ? info.error : null,
@@ -190,6 +345,9 @@ export class AttackRepeatReporter {
       motionsPending: body.motionsPending,
       controlledByServer: body.controlledByServer,
       moveToActive: body.moveToActive,
+      selection: e.selection && (SELECTION_KINDS as readonly string[]).includes(e.selection) ? e.selection : null,
+      weapon: weaponClassOfStyle(e.style),
+      style: typeof e.style === 'number' && Number.isFinite(e.style) && e.style !== 0 ? (e.style & 0xffff).toString(16) : null,
     };
   }
 
@@ -212,7 +370,7 @@ export class AttackRepeatReporter {
   /** online → retry; a hidden page sends what waits (keepalive fetch), a leaving one by beacon. */
   install(win: Pick<Window, 'addEventListener'>, doc: Pick<Document, 'addEventListener'> & { visibilityState?: string }): void {
     this.outbox.install(win);
-    win.addEventListener('pagehide', () => this.outbox.retry(true));
-    doc.addEventListener('visibilitychange', () => { if (doc.visibilityState === 'hidden') this.outbox.retry(true); });
+    win.addEventListener('pagehide', () => { this.endHold('page_left'); this.outbox.retry(true); });
+    doc.addEventListener('visibilitychange', () => { if (doc.visibilityState === 'hidden') { this.endHold('page_left'); this.outbox.retry(true); } });
   }
 }

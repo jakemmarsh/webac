@@ -173,7 +173,10 @@ export interface MissileArc {
 export function missileArc(o: {
   from: V3; to: V3; speed: number; shooterHeight: number; shooterRadius: number; targetHeight: number;
   aim?: 'high' | 'medium' | 'low'; projectileRadius?: number;
+  /** The server family that launches it: ACE (the default), or 'gdle' ({@link gdleMissileArc}; then `shooterSetupRadius` is its push). */
+  server?: MissileServer; shooterSetupRadius?: number;
 }): MissileArc | null {
+  if (o.server === 'gdle') return gdleMissileArc({ ...o, shooterRadius: o.shooterSetupRadius ?? o.shooterRadius });
   const aim = { x: o.to.x, y: o.to.y, z: o.to.z + o.targetHeight / missileAimDivisor(o.aim ?? 'medium') };
   const eye = { x: o.from.x, y: o.from.y, z: o.from.z + o.shooterHeight * PROJ_SPAWN_HEIGHT };
   const aimShot = solveBallisticArc(eye, o.speed, aim);
@@ -192,6 +195,52 @@ export function missileArc(o: {
   const shot = solveBallisticArc(origin, o.speed, aim);
   if (!shot) return null;
   return { origin, velocity: shot.velocity, time: shot.time, aim, aimLevelDeg };
+}
+
+/** Which server's launch a missile follows: ACE (end of retail, ClassicACE), or the GDLE family (GDL / GDLE worlds and the AC1999 server). */
+export type MissileServer = 'ace' | 'gdle';
+
+/** CMissileAttackEvent::CalculateSpawnPosition: the missile starts at the shooter's feet + GetHeight × 0.75 … */
+export const GDLE_PROJ_SPAWN_HEIGHT = 0.75;
+/** … pushed (GetRadius + the missile's radius + 0.1) along the straight line to the aim point. */
+export const GDLE_PROJ_SPAWN_MARGIN = 0.1;
+
+/** CMissileAttackEvent::CalculateTargetPosition: the aim point is the target's feet + GetHeight × 1/6 (low), 1/2 (medium), 5/6 (high). */
+export function gdleMissileAimFraction(height: 'high' | 'medium' | 'low'): number {
+  return height === 'high' ? 5 / 6 : height === 'low' ? 1 / 6 : 1 / 2;
+}
+
+/**
+ * The path the GDLE family flies an arrow, bolt or thrown weapon along (GDLE / ClassicDereth / Seedsow and the AC1999
+ * server share it: combat/MissileAttackEventData.cpp CMissileAttackEvent::CalculateTargetPosition, CalculateSpawnPosition
+ * and CalculateMissileVelocity). No aim-motion tilt and no arc solver: the missile starts at the shooter's feet +
+ * Height × 0.75, pushed (the shooter's Setup radius + its own + 0.1) straight toward the aim point (so for a creature
+ * at your feet it starts above your knee, pointing down at it, where ACE's 75° aim tilt starts it at your shin), and
+ * leaves at offset / t with z raised by g·t / 2, t = distance / speed: a parabola that meets the aim point at t,
+ * nearly straight at short range. `shooterRadius` is the Setup radius (CPhysicsObj::GetRadius), not the body sphere's.
+ * Null only when the spawn height and the aim point coincide. A led (moving) target is not modelled, as for ACE.
+ */
+export function gdleMissileArc(o: {
+  from: V3; to: V3; speed: number; shooterHeight: number; shooterRadius: number; targetHeight: number;
+  aim?: 'high' | 'medium' | 'low'; projectileRadius?: number;
+}): MissileArc | null {
+  const aim = { x: o.to.x, y: o.to.y, z: o.to.z + o.targetHeight * gdleMissileAimFraction(o.aim ?? 'medium') };
+  const start = { x: o.from.x, y: o.from.y, z: o.from.z + o.shooterHeight * GDLE_PROJ_SPAWN_HEIGHT };
+  const dx = aim.x - start.x, dy = aim.y - start.y, dz = aim.z - start.z;
+  const len = Math.hypot(dx, dy, dz);
+  if (!(len > 1e-4) || !(o.speed > 0)) return null;
+  // The push is not capped at the target: a target nearer than it has the missile start past its centre, inside it.
+  const push = o.shooterRadius + (o.projectileRadius ?? DEFAULT_PROJECTILE_RADIUS) + GDLE_PROJ_SPAWN_MARGIN;
+  const origin = { x: start.x + (dx / len) * push, y: start.y + (dy / len) * push, z: start.z + (dz / len) * push };
+  const ox = aim.x - origin.x, oy = aim.y - origin.y, oz = aim.z - origin.z;
+  const dist = Math.hypot(ox, oy, oz);
+  const time = dist / o.speed;
+  const velocity = time > 0 ? { x: ox / time, y: oy / time, z: oz / time + (MISSILE_GRAVITY * time) / 2 } : { x: 0, y: 0, z: 0 };
+  const vl = Math.hypot(velocity.x, velocity.y, velocity.z);
+  // The aim motion (CalculateAttackMotion): the velocity's true angle, in 15° steps.
+  const deg = vl > 0 ? (Math.asin(velocity.z / vl) * 180) / Math.PI : 0;
+  const aimLevelDeg = Math.max(-90, Math.min(90, Math.round(deg / 15) * 15)) || 0;
+  return { origin, velocity, time, aim, aimLevelDeg };
 }
 
 /** Where a projectile on `arc` is `t` seconds after launch (gravity 9.8 down). */

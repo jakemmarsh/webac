@@ -45,6 +45,8 @@ import { XpTable } from '../packages/dat-parser/src/file-types/XpTable.js';
 import { transcodeXpTable1999 } from '../packages/dat-parser/src/era1999/Tables1999.js';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { openDat } from './_harness/dat.js';
+import { AgentApi } from '../packages/renderer/src/agent/AgentApi.js';
+import { FakeHost } from './_harness/agentFake.js';
 
 const GUID = 0x50000003;
 
@@ -312,6 +314,156 @@ describe('GameUI: the shared character panel prices and raises a 1999 attribute,
   });
 });
 
+
+/**
+ * BUG.agent-raise-folded-attribute (prod, AC1999, 2026-12-18) — `ac_raise stat=Strength times=2` with 442 XP and
+ * Strength 41 [+1: 167 xp] answered "Strength 41 → 42 (1 raise, 167 XP) …; stopped: raising Strength costs 4,556 XP;
+ * you have 275 unassigned", while the sheet then read [+1: 224 xp] and a second call raised it for 224.
+ *
+ * The cause: between the raises of one call no server update arrives, so GameUI.agentRaise priced the next raise from
+ * its own bookkeeping, ranks + 1 and xp + cost. The AC1999 server's attribute record is not {ranks, xp spent}: it is
+ * {the VALUE, 0, an xp that makes the price the next step} (AC1999::Remap1999AttributeForWire, ported above as
+ * remap1999), so banking the cost left XpTable[value + 2] − XpTable[value + 1], the table's step at the value (the
+ * 42nd, 4,556), not the step after the one bought (224). Vitals (plain {ranks, start, xp}) and skills were right.
+ *
+ * These drive the real AgentApi.raise over the real GameUI.agentRaise, with the player described through the real
+ * adapter by the AC1999 server's own bytes, and replay each price sent through the server's spend.
+ */
+describe('ac_raise times= on the AC1999 server\'s attribute record prices each raise as the server will', () => {
+  const T = curve(240);
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  function world(T: number[], init: number, raises: number, invested: number, xp: number, era: 'ac1999' | 'ace' = 'ac1999'): { api: AgentApi; g: any; sent: Array<[number, number]>; ps: PlayerState; reply: () => void } {
+    const ps = new PlayerState();
+    const describePlayer = (r: number, inv: number): void => {
+      if (era === 'ac1999') {
+        const w = remap1999(init, r, inv, T);
+        apply(ps, adapter().inbound(msg(0x26, (m) => m.u32(GUID).u32(1).u32(w.f0).u32(w.f1).u32(w.f2)), 4));
+      } else { // ACE / GDLE: {ranks, startingValue, ExperienceSpent}
+        ps.attributes.setInnate(AttributeId.Strength, init);
+        ps.attributes.setRaises(AttributeId.Strength, r);
+        ps.attributes.setExperienceSpent(AttributeId.Strength, inv);
+      }
+    };
+    describePlayer(raises, invested);
+    ps.xp.setXp(BigInt(xp), BigInt(xp));
+    const sent: Array<[number, number]> = [];
+    const c = domWindow.document.createElement('div');
+    domWindow.document.body.appendChild(c);
+    const g = new GameUIClass(c);
+    g.setRaiseCallbacks({ onRaiseAttribute: (id: number, cost: number) => sent.push([id, cost]) }, { attribute: T, vital: T, trainedSkill: T, specializedSkill: T });
+    g.syncFromPlayerState(ps);
+    const host = new FakeHost();
+    host.raise = (s: string, upTo?: number) => g.agentRaise(s, upTo);
+    host.characterSheet = () => g.agentCharacterSheet();
+    // The server's answer to everything sent so far (ClientEvents.cpp SpendAttributeXP), as its next 0x26 + the XP left.
+    const reply = (): void => {
+      let a = { raises, invested };
+      let left = xp;
+      for (const [, cost] of sent) { a = serverSpend(a, cost, T); left -= cost; }
+      describePlayer(a.raises, a.invested);
+      ps.xp.setXp(BigInt(xp), BigInt(left));
+      g.syncFromPlayerState(ps);
+    };
+    return { api: new AgentApi(host), g, sent, ps, reply };
+  }
+  /** What the server makes of the prices sent: the ranks it ends at, and the XP it took. */
+  const served = (sent: Array<[number, number]>, raises: number, invested: number): { raises: number; spent: number } => {
+    let a = { raises, invested };
+    for (const [, cost] of sent) a = serverSpend(a, cost, T);
+    return { raises: a.raises, spent: a.invested - invested };
+  };
+
+  it('the report: Strength 41 (40 + 1 raise) with 442 XP, times=2 → both raises (167 + 224), not "stopped" at the table\'s 42nd step', () => {
+    const w = world(T, 40, 1, T[1], 442);
+    const r = w.api.raise('Strength', 2);
+    expect(r.message.split(';')[0]).toBe('Strength 41 → 43 (2 raises: 167 + 224 = 391 XP)');
+    expect(r.message).not.toContain('stopped');
+    expect(w.sent).toEqual([[1, 167], [1, 224]]);
+    expect(w.g.charInfo.unassignedXp).toBe(51);
+    // A third is truly out of reach, at the real price.
+    expect(w.api.raise('Strength', 1).message).toBe('raising Strength costs 283 XP; you have 51 unassigned');
+    // The wrong price was the table's step at the value: what plain banking leaves, and more than the 275 left.
+    expect(GameUIClass.statRaiseCosts(T, 42, remap1999(40, 1, T[1], T).f2 + 167).cost1).toBe(T[43] - T[42]);
+    expect(T[43] - T[42]).toBeGreaterThan(275);
+  });
+
+  it('XP for both: two raises at 167 + 224, each the server\'s expected price, and the record kept is the server\'s next one', () => {
+    const w = world(T, 40, 1, T[1], 442 + 224);
+    expect(w.api.raise('Strength', 2).message.split(';')[0]).toBe('Strength 41 → 43 (2 raises: 167 + 224 = 391 XP)');
+    expect(w.sent).toEqual([[1, 167], [1, 224]]);
+    expect(served(w.sent, 1, T[1])).toEqual({ raises: 3, spent: 391 });
+    const mine = w.g.charInfo.attributes.strength;
+    const theirs = remap1999(40, 3, T[3], T);
+    expect([mine.raises, mine.xp, mine.base]).toEqual([theirs.f0, theirs.f2, 43]);
+    expect(w.g.charInfo.unassignedXp).toBe(275);
+    // The server's update changes nothing the client had not already worked out.
+    w.reply();
+    expect([w.g.charInfo.attributes.strength.raises, w.g.charInfo.attributes.strength.xp, w.g.charInfo.unassignedXp]).toEqual([theirs.f0, theirs.f2, 275]);
+  });
+
+  it('never overspends, and stops only where the XP truly ends: times=50 raises exactly what the server could be paid for', () => {
+    for (const xp of [166, 167, 390, 391, 5000, 60000]) {
+      const w = world(T, 40, 1, T[1], xp);
+      const r = w.api.raise('Strength', 50);
+      let want = 0, left = xp;
+      while (want < 50 && T[1 + want + 1] - T[1 + want] <= left) { left -= T[1 + want + 1] - T[1 + want]; want++; }
+      expect(w.sent.map(([, c]) => c)).toEqual(Array.from({ length: want }, (_, i) => T[i + 2] - T[i + 1]));
+      expect(served(w.sent, 1, T[1])).toEqual({ raises: 1 + want, spent: xp - left });
+      expect(w.g.charInfo.unassignedXp).toBe(left);
+      expect(r.ok).toBe(want > 0);
+      if (want < 50) expect(r.message).toContain(`raising Strength costs ${(T[want + 2] - T[want + 1]).toLocaleString()} XP; you have ${left.toLocaleString()} unassigned`);
+    }
+  });
+
+  it('XP banked short of a rank: the first raise pays the rest, then the price waits for the server (no guess is sent)', () => {
+    const w = world(T, 40, 1, T[1] + 60, 5000);
+    const r = w.api.raise('Strength', 3);
+    expect(w.sent).toEqual([[1, 107]]);
+    expect(r.message).toContain('Strength 41 → 42 (1 raise, 107 XP)');
+    expect(r.message).toContain('stopped: the price of the next Strength raise comes with the server\'s answer');
+    expect(w.g.agentCharacterSheet()).toMatch(/Strength 42(,|$)/m); // no [+1: …] it cannot stand behind
+    expect(w.g.agentRaiseCosts('Strength', 3)).toEqual([]);
+    w.reply();
+    expect(w.g.agentCharacterSheet()).toContain('Strength 42 [+1: 224 xp]');
+    expect(w.api.raise('Strength', 2).message.split(';')[0]).toBe('Strength 42 → 44 (2 raises: 224 + 283 = 507 XP)');
+    expect(served(w.sent, 1, T[1] + 60).raises).toBe(4);
+  });
+
+  it('the plan AutoXp reads (agentRaiseCosts) lists the same prices, and sends nothing', () => {
+    const w = world(T, 40, 1, T[1], 442);
+    expect(w.g.agentRaiseCosts('Strength', 4)).toEqual([167, 224, 283, 341]);
+    expect(w.sent).toEqual([]);
+  });
+
+  it('end of retail and Dark Majesty (ACE / GDLE records with a starting value) raise as before', () => {
+    const w = world(T, 40, 1, T[1], 442 + 224, 'ace');
+    expect(w.api.raise('Strength', 5).message).toContain('Strength 41 → 43 (2 raises: 167 + 224 = 391 XP)');
+    expect(w.api.raise('Strength', 1).message).toBe('raising Strength costs 283 XP; you have 275 unassigned');
+    expect(w.sent).toEqual([[1, 167], [1, 224]]);
+    expect([w.g.charInfo.attributes.strength.raises, w.g.charInfo.attributes.strength.xp]).toEqual([3, T[3]]);
+    expect(w.g.agentRaiseCosts('Strength', 2)).toEqual([283, 341]);
+    // A record with a starting value and XP banked short of a rank (the 1999 client's own {f0, f1, f2}): plain banking.
+    expect(GameUIClass.statAfterRaise(T, { raises: 5, xp: T[5] + 30 }, 10, T[6] - T[5] - 30)).toEqual({ raises: 6, xp: T[6] });
+    expect(GameUIClass.statAfterRaise(T, { raises: 5 }, 10, T[6] - T[5])).toEqual({ raises: 6, xp: T[6] });
+  });
+
+  it('vitals and skills in a 1999 world (plain records) price every raise of a times= as before', () => {
+    const w = world(T, 40, 1, T[1], 100000);
+    const sentVital: number[] = [];
+    const sentSkill: number[] = [];
+    w.g.setRaiseCallbacks({ onRaiseVital: (_id: number, c: number) => sentVital.push(c), onRaiseSkill: (_id: number, c: number) => sentSkill.push(c) }, { attribute: T, vital: T, trainedSkill: T, specializedSkill: T });
+    // 0x29 {f0 4, f1 0, cp, current}: four ranks bought, the XP exactly theirs.
+    apply(w.ps, adapter().inbound(msg(0x29, (m) => m.u32(GUID).u32(1).u32(4).u32(0).u32(T[4]).u32(36)), 4));
+    w.g.syncFromPlayerState(w.ps);
+    expect(w.api.raise('Health', 3).message).toContain('3 raises');
+    expect(sentVital).toEqual([T[5] - T[4], T[6] - T[5], T[7] - T[6]]);
+    w.g.charInfo.skills.push({ id: 2, name: 'Bow', status: 'Trained', base: 70, effective: 70, raises: 3, pp: T[3] });
+    expect(w.api.raise('Bow', 3).message).toContain('Bow 70 → 73 (3 raises');
+    expect(sentSkill).toEqual([T[4] - T[3], T[5] - T[4], T[6] - T[5]]);
+  });
+});
+
 const AC1999 = resolve(__dirname, '..', 'dat-sets', 'ac1999-retail');
 describe.skipIf(!existsSync(resolve(AC1999, 'portal.dat')))('the real 1999 XpTable', () => {
   let T: number[] = [];
@@ -328,5 +480,17 @@ describe.skipIf(!existsSync(resolve(AC1999, 'portal.dat')))('the real 1999 XpTab
     apply(ps, adapter().inbound(msg(0x26, (m) => m.u32(GUID).u32(1).u32(w.f0).u32(w.f1).u32(w.f2)), 4));
     expect(GameUIClass.statRaiseCosts(T, ps.attributes.getRaises(AttributeId.Strength), ps.attributes.getExperienceSpent(AttributeId.Strength)).cost1)
       .toBe(T[16] - T[15]);
+  });
+
+  it('BUG.agent-raise-folded-attribute: the 4,556 of the report is this table\'s 42nd step, and the raise after 41 → 42 prices 224', () => {
+    expect(T[43] - T[42]).toBe(4556);
+    const steps = T.slice(1).map((v, i) => v - T[i]);
+    expect(new Set(steps).size).toBe(steps.length); // every step differs, so a price names its rank
+    const w = remap1999(40, 1, T[1], T);
+    // Plain banking (the bug): the step at the value.
+    expect(GameUIClass.statRaiseCosts(T, 42, w.f2 + 167).cost1).toBe(4556);
+    const after = GameUIClass.statAfterRaise(T, { raises: w.f0, xp: w.f2 }, 0, 167);
+    expect(after).toEqual({ raises: 42, xp: remap1999(40, 2, T[2], T).f2 });
+    expect(GameUIClass.statRaiseCosts(T, after.raises, after.xp).cost1).toBe(224);
   });
 });

@@ -16,7 +16,7 @@ import { AttributeId, type AttributeSystem } from './AttributeSystem.js';
 import { roundHalfAwayFromZero } from '../util/round.js';
 import type { SkillFormula } from '@ac/dat-parser';
 import { computeSkillFormula } from './SkillSystem.js';
-import { getAttributeCurrent, type PlayerStatMods } from './CreatureStats.js';
+import { getAttributeCurrent, clientEnchantParts, type PlayerStatMods, type ClientEnchantParts } from './CreatureStats.js';
 import type { EnchantmentManager } from '../magic/EnchantmentManager.js';
 
 export enum VitalId {
@@ -265,6 +265,33 @@ export class VitalSystem {
     const iTotal = roundHalfAwayFromZero(Math.fround(fTotal + additives));
     const minVital = total >= 5 ? 5 : 1;
     return Math.max(minVital, iTotal);
+  }
+
+  /**
+   * The maximum's ClientEnchantParts (CreatureStats.clientEnchantParts): the
+   * retail client's InqAttribute2nd(max, raw 0) @ 00592020 through
+   * CEnchantmentRegistry::EnchantAttribute2nd @ 00594670 (vitae, the lists,
+   * truncated, floored at 5 or at 1 under 5) against raw 1, as
+   * Attribute2ndInfoRegion::Update @ 004f19e0 compares them.
+   */
+  getMaxClientParts(id: VitalId, attributes: AttributeSystem): ClientEnchantParts {
+    const vital = this.vitals.get(id);
+    if (!vital) return { vitaeModifier: 0, enchantDelta: 0 };
+    const ctx = this.statContext?.() ?? null;
+    const ench = ctx?.enchantments ?? null;
+    const mods = ctx?.mods ?? null;
+    const extra = mods && id === VitalId.Health ? mods.enlightenment * 2 + mods.gearMaxHealth : 0;
+    const fixed = vital.startingValue + vital.raises + extra;
+    const raw = fixed + this.formulaValue(id, (attr: AttributeId) => attributes.getCurrent(attr));
+    const total = ench ? fixed + this.formulaValue(id, (attr: AttributeId) => getAttributeCurrent(attributes, attr, ench)) : raw;
+    const key = VITAL_MAX_KEY[id];
+    return clientEnchantParts(
+      raw, total,
+      mods && ench ? ench.getVitae() : 1.0,
+      ench ? ench.getVitalModMultiplier(key) : 1.0,
+      ench ? ench.getVitalModAdditive(key) : 0,
+      0, raw >= 5 ? 5 : 1,
+    );
   }
 
   /** The enchanted max (ACE CreatureVital.MaxValue = GetMaxValue(true)). */

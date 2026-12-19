@@ -68,19 +68,40 @@ describe('VISUAL.48 — colored skill section banners', () => {
   });
 });
 
-describe('GAP.81 — skill value color is one uniform green, not per-status text tinting', () => {
-  it('skillValueColor returns AC_COLORS.skillTrained regardless of caller context', () => {
-    expect(GameUI.skillValueColor()).toBe(AC_COLORS.skillTrained);
+describe('BUG.stat-row-plain-unbuffed — a skill value is toned by its enchantments, never by its status', () => {
+  // SkillInfoRegion::Update @ 004f1ae0: SetTextWithFont(text, 0, index), index 0
+  // (white) unless the value without vitae is above (1, green) or below (2, red)
+  // the raw skill. GAP.81's "one uniform green" came from a buffed character's
+  // screenshot.
+  const colourOf = (list: HTMLElement, text: string): string => {
+    const span = ([...list.querySelectorAll('span')] as HTMLElement[]).find((e) => e.textContent === text);
+    expect(span, text).toBeTruthy();
+    return span!.style.color;
+  };
+
+  it('an unenchanted value is white in every group; a raised one is green', () => {
+    const list = renderSkills();
+    const white = norm('#ffffff');
+    expect(colourOf(list, '300')).toBe(norm('#00ff00')); // War Magic 300 over a raw 250
+    expect(colourOf(list, '120')).toBe(white); // Trained, unenchanted
+    expect(colourOf(list, '65')).toBe(white); // Untrained, unenchanted
+    expect(colourOf(list, '0')).toBe(white); // Unusable
   });
 
-  it('every rendered skill value (all four groups) uses the shared skillValueColor — no per-status tint', () => {
-    const list = renderSkills();
-    const want = norm(GameUI.skillValueColor());
-    for (const s of SKILLS) {
-      const span = ([...list.querySelectorAll('span')] as HTMLElement[]).find((e) => e.textContent === `${s.effective}`);
-      expect(span, s.name).toBeTruthy();
-      expect(span!.style.color, s.name).toBe(want);
+  it('a lowered value is red', () => {
+    H.ui.charInfo.skills = [{ id: 6, name: 'Melee Defense', status: 'Trained', effective: 100, base: 120 }];
+    const list = H.win.document.createElement('div');
+    H.ui.renderSkillsTab(list);
+    expect(colourOf(list, '100')).toBe(norm('#ff0000'));
+  });
+
+  it('the status never tints the value: the same unenchanted number is white as Specialized, Trained or Untrained', () => {
+    for (const status of ['Specialized', 'Trained', 'Untrained']) {
+      H.ui.charInfo.skills = [{ id: 6, name: 'Melee Defense', status, effective: 77, base: 77 }];
+      const list = H.win.document.createElement('div');
+      H.ui.renderSkillsTab(list);
+      expect(colourOf(list, '77'), status).toBe(norm('#ffffff'));
     }
-    expect(want).not.toBe(norm(AC_COLORS.textMed));
+    expect((GameUI as unknown as Record<string, unknown>).skillValueColor).toBeUndefined();
   });
 });

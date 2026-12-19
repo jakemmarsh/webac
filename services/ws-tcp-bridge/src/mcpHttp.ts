@@ -8,7 +8,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { handle, type RpcRequest } from '../../../tools/ac-agent/mcp-server.js';
-import { TOOL_CALLER, type ToolCaller } from '../../../tools/ac-agent/tools.js';
+import { AC_WAIT_HOSTED_MAX_S, TOOL_CALLER, type ToolCaller } from '../../../tools/ac-agent/tools.js';
 import type { AgentRelay } from './relay.ts';
 
 /** "token=server:account,token2=server:account2" → token → account key. */
@@ -27,9 +27,19 @@ export function parseMcpTokens(spec: string | undefined): Map<string, string> {
 }
 
 const MAX_BODY = 1 << 20;
-export const HOSTED_MAX_WAIT_MS = 20_000;
-/** The longest a hosted call runs before answering (an ac_wait of HOSTED_MAX_WAIT_MS, plus margin). */
+/** The longest one hosted ac_wait sleeps (tools.ts AC_WAIT_HOSTED_MAX_S: under Claude's documented 240 s per tool call). */
+export const HOSTED_MAX_WAIT_MS = AC_WAIT_HOSTED_MAX_S * 1000;
+/**
+ * The longest any other hosted call runs before answering: a walk or use past it keeps going in the game and says
+ * "still in progress" (relayTab.ts), so Claude is never deaf to the game for longer while it acts. A wait is the
+ * exception (hostedCallDeadlineMs): it wakes on what happens, as the local daemon's does (callDeadline.ts).
+ */
 export const HOSTED_CALL_MS = 22_000;
+/** A hosted call's deadline: a wait's own timeout plus its margin (up to HOSTED_MAX_WAIT_MS + 5 s), any other call HOSTED_CALL_MS at most. */
+export function hostedCallDeadlineMs(method: string, timeoutMs?: number): number {
+  const asked = timeoutMs ?? 30_000;
+  return method === 'wait' || method === 'waitFor' ? Math.min(asked, HOSTED_MAX_WAIT_MS + 5000) : Math.min(asked, HOSTED_CALL_MS);
+}
 
 /**
  * A grant for some characters plays only those: refused while another is in
@@ -96,7 +106,7 @@ export async function handleMcp(req: IncomingMessage, res: ServerResponse, auth0
   const scopeOf = (k: string): 'any' | string[] => who.scopes?.[k] ?? who.scope;
   const callerFor = (picked: { key: string } | { error: string }): ToolCaller => ({
     notice: null,
-    // Below claude.ai's per-call tool timeout (undocumented; docs/hosted-agent-connector.md §3).
+    // Below claude.ai's per-call tool timeout (240 s; docs/hosted-agent-connector.md §3).
     maxWaitMs: HOSTED_MAX_WAIT_MS,
     connection: () => ({ ...view('key' in picked ? picked.key : who.keys[0]), characters: scopeOf('key' in picked ? picked.key : who.keys[0]), ...(who.keys.length > 1 ? { linked: who.keys.map(view) } : {}) }),
     forTab: (name: string) => callerFor(pickTab(who.keys, relay, name)),
@@ -108,8 +118,8 @@ export async function handleMcp(req: IncomingMessage, res: ServerResponse, auth0
       if (who.createdAt !== undefined && e && who.createdAt < e.revokedBefore) return Promise.reject(new Error('this connection was disconnected in the game (/automation unpair); connect Claude again'));
       const why = scopeRefusal(scopeOf(key), e?.character ?? null, method, args ?? []);
       if (why) return Promise.reject(new Error(why));
-      // Every call answers within HOSTED_CALL_MS (under Claude's per-call tool timeout); a longer walk or use keeps going in the game (relayTab.ts).
-      return relay.call(key, method, args ?? [], Math.min(timeoutMs ?? 30_000, HOSTED_CALL_MS)) as Promise<T>;
+      // Every acting call answers within HOSTED_CALL_MS; a longer walk or use keeps going in the game (relayTab.ts). A wait sleeps its own timeout.
+      return relay.call(key, method, args ?? [], hostedCallDeadlineMs(method, timeoutMs)) as Promise<T>;
     },
   });
   const caller = callerFor(pickTab(who.keys, relay));

@@ -58,6 +58,12 @@ export interface AgentObject {
    */
   seen?: string;
   /**
+   * Monsters only: what an Assess Creature answer for this very creature said (ac_appraise, the player's own examine,
+   * or observe's quiet level look): "max health 40", and ", stamina 60, mana 30" when the assessment succeeded. No
+   * emulator's assessment lists a creature's spells (ACE AppraiseInfo.BuildSpells returns at once for a Creature).
+   */
+  assessed?: string;
+  /**
    * The target only: a wall, the ground or a solid object stands this far (m) along the straight line to it, so a
    * bolt or arrow would hit that instead (the client's own missile collision; creatures are not counted).
    */

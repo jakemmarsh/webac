@@ -13,7 +13,7 @@ import {
   VitaeSystem,
   PropertyInt,
   PropertyBool,
-  playerStatModsFromIntProps, getAttributeCurrent, getSkillCurrent, getSkillBaseValue,
+  playerStatModsFromIntProps, getAttributeCurrent, getSkillCurrent, getSkillBaseValue, getSkillClientParts, type ClientEnchantParts,
   getPlayerEncumbranceCapacity,
 } from '@ac/shared';
 import type { InventoryItem, Skill, PlayerStatMods } from '@ac/shared';
@@ -330,6 +330,20 @@ export class PlayerState {
   /** ACE CreatureSkill.Base — unbuffed, with GetAugBonus_Base (CreatureSkill.cs:136-151). */
   getSkillBase(id: number, skillTable: Map<number, SkillBase>): number {
     return getSkillBaseValue(this.skills, id, skillTable, this.attributes, this.statMods);
+  }
+
+  /**
+   * What the retail client's skill row and stat line measure this skill's
+   * enchantments by (CACQualities::InqSkill @ 00592660 raw 0 against raw 1,
+   * the vitae modifier taken out): CreatureStats.getSkillClientParts.
+   */
+  getSkillRowParts(id: number, skillTable: Map<number, SkillBase>): ClientEnchantParts {
+    return getSkillClientParts(this.skills, id, skillTable, this.attributes, this.enchantments, this.statMods);
+  }
+
+  /** The same for a vital's maximum (VitalId 1/2/3): VitalSystem.getMaxClientParts. */
+  getVitalRowParts(id: VitalId): ClientEnchantParts {
+    return this.vitals.getMaxClientParts(id, this.attributes);
   }
 
   /**

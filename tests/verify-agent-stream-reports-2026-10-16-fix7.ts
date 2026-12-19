@@ -82,7 +82,7 @@ describe('2. ac_wait answers inside a 120 s tool limit', () => {
     expect(c.calls[0]).toMatchObject({ method: 'wait', args: [expect.anything(), 100_000], timeoutMs: 105_000 });
     expect((await TOOL_CALLER.run(c, () => tool('ac_wait').run({ timeout_s: 45 }))).text).toBe('(nothing within 45 s)');
     expect(c.calls[1].args[1]).toBe(45_000);
-    expect(String((tool('ac_wait').props.timeout_s as { description: string }).description)).toContain('max 100');
+    expect(String((tool('ac_wait').props.timeout_s as { description: string }).description)).toContain('100 on the local server');
   });
 });
 

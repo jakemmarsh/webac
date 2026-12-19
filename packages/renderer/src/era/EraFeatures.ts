@@ -338,6 +338,17 @@ export interface EraClientRules {
    */
   statLineText: 'eor' | 'ac1999';
   /**
+   * How the character panel's list rows colour a value (BUG.ac1999-stat-row-colour;
+   * ui/SkillDisplay.ts statRowValueColor). Both clients draw a value plain unless
+   * enchantments move it (green raised, red lowered; vitae alone never colours it). End of
+   * retail: the row template's p27 white / green / red (SkillInfoRegion::Update @ 004f1ae0,
+   * AttributeInfoRegion::Update @ 004f1910, Attribute2ndInfoRegion::Update @ 004f19e0). The
+   * 1999 client.exe's one row class (value setters @ 0x005b2930 / 0x005b2a60): the text's own
+   * colour (UI+0x1a8, 0xd2d2c8), green (UI+0x1a4) also when the enchantments cancel out, red
+   * (UI+0x1a0).
+   */
+  statRowColours: 'eor' | 'ac1999';
+  /**
    * How many spell-bar tabs (favourite spell lists) the magic bar has (BUG.ac1999-spell-tabs,
    * webac#5). End of retail: eight (gmSpellcastingUI's tab ids 0x100000a3-a9 + 0x100005c2,
    * RecvNotice_PlayerDescReceived @ 004c69a0 loops all 8; the Dark Majesty local DATs carry the
@@ -1260,7 +1271,7 @@ export function correctedOptionsWord(word: number, fix: OptionsWordFix | null): 
 }
 
 const EOR_CLIENT_RULES: EraClientRules = Object.freeze({
-  castStopsMovement: true, attackStopsAlways: false, actionStampCompare: 'eor' as const, combatModeCheck: 'eor' as const, spellResearch: false, splitpea: false, decalPlugins: true, vendorBuyOneMask: 0x0dc41cb0, appraisalText: 'eor' as const, statLineText: 'eor' as const, spellBarTabs: 8, shortcutSlots: 18, toolbarTabSlots: null, characterInfoText: 'eor' as const, spellBarArrows: 'pair' as const,
+  castStopsMovement: true, attackStopsAlways: false, actionStampCompare: 'eor' as const, combatModeCheck: 'eor' as const, spellResearch: false, splitpea: false, decalPlugins: true, vendorBuyOneMask: 0x0dc41cb0, appraisalText: 'eor' as const, statLineText: 'eor' as const, statRowColours: 'eor' as const, spellBarTabs: 8, shortcutSlots: 18, toolbarTabSlots: null, characterInfoText: 'eor' as const, spellBarArrows: 'pair' as const,
   chatToggle: 'server' as const,
   talismanTargetTypes: TALISMAN_TARGET_TYPES_EOR,
   spellSelfTargetableTypeMask: 0x8107,
@@ -1342,7 +1353,7 @@ const EOR_CLIENT_RULES: EraClientRules = Object.freeze({
   worldEntryVersionLine: null,
 });
 const AC1999_CLIENT_RULES: EraClientRules = Object.freeze({
-  castStopsMovement: false, attackStopsAlways: true, actionStampCompare: 'ac1999' as const, combatModeCheck: 'ac1999' as const, spellResearch: true, splitpea: true, decalPlugins: false, vendorBuyOneMask: 0x14b0, appraisalText: 'ac1999' as const, statLineText: 'ac1999' as const, spellBarTabs: 1, shortcutSlots: 9, toolbarTabSlots: AC1999_TOOLBAR_TABS, characterInfoText: 'ac1999' as const, spellBarArrows: 'ends' as const,
+  castStopsMovement: false, attackStopsAlways: true, actionStampCompare: 'ac1999' as const, combatModeCheck: 'ac1999' as const, spellResearch: true, splitpea: true, decalPlugins: false, vendorBuyOneMask: 0x14b0, appraisalText: 'ac1999' as const, statLineText: 'ac1999' as const, statRowColours: 'ac1999' as const, spellBarTabs: 1, shortcutSlots: 9, toolbarTabSlots: AC1999_TOOLBAR_TABS, characterInfoText: 'ac1999' as const, spellBarArrows: 'ends' as const,
   chatToggle: 'local' as const,
   talismanTargetTypes: TALISMAN_TARGET_TYPES_1999, // @ 0x5e4150
   spellSelfTargetableTypeMask: 0, // UI ObjectCompatibleWithSpellTargetType @ 0x4d20c0

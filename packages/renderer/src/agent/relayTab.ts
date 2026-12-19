@@ -8,6 +8,11 @@
  * - Acting calls one at a time, in arrival order; reading calls (READ_METHODS)
  *   answer at once, so an observe never waits behind a long walk (Claude
  *   sends calls in parallel, and a queued one timed out on Claude's side).
+ *   A wait (ac_wait) is not in that line either (WAIT_METHOD): it acts on
+ *   nothing, and a 60 s wait ahead of an attack sent with it would hold the
+ *   attack past the bridge's own deadline for it (deadline + 5 s), which then
+ *   answered "no answer from the game" while the attack ran later. It is
+ *   still gated as Claude's call (refused while the player has control).
  * - An acting call past its deadline keeps going in the game and answers
  *   "still in progress" (ok): the hosted connector keeps every call under
  *   Claude's tool timeout, and the task's own task-done event (ac_wait)
@@ -17,6 +22,9 @@
 import { READ_METHODS, stillInProgressMessage } from './claudeControl.js';
 
 export interface RelayCall { id: number; method: string; args: unknown[]; deadlineMs: number }
+
+/** The agent surface's wait (ac_wait): it sleeps until an event, so it runs beside the acting calls, not in their line. */
+export const WAIT_METHOD = 'wait';
 
 /**
  * The bridge caps one WebSocket message at 64 KB (BRIDGE_MAX_PAYLOAD), sized for game packets; a
@@ -51,7 +59,7 @@ export class TabRelay {
 
   /** Run a call; its answer goes back the way it came (`send`: the game socket by default, or a relay link). */
   handle(call: RelayCall, send: (text: string) => void = this.send): Promise<void> {
-    if (READ_METHODS.has(call.method)) return this.run(call, send).catch(() => {});
+    if (READ_METHODS.has(call.method) || call.method === WAIT_METHOD) return this.run(call, send).catch(() => {});
     this.chain = this.chain.then(() => this.run(call, send)).catch(() => {});
     return this.chain;
   }

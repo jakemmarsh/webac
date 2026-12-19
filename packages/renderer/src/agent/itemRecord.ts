@@ -30,6 +30,32 @@ export interface AgentAppraisal {
   at?: number;
   /** A weapon's WeaponProfile MaxVelocity (a launcher's MaximumVelocity, a thrown weapon's from your Strength): its range. */
   maxVelocity?: number;
+  /** A creature's vitals as its assessment gave them (creatureVitals). */
+  creature?: AssessedVitals;
+}
+
+/**
+ * What an Assess Creature answer says of a creature's vitals: the examine panel's Health row always (ACE
+ * CreatureProfile writes Health / HealthMax even when the skill roll fails), Stamina and Mana only from a successful
+ * one (CreatureProfileFlags.ShowAttributes 0x8). The AC1999 adapter builds the same profile (Inventory1999.ts).
+ */
+export interface AssessedVitals { health: number; healthMax: number; stamina?: number; staminaMax?: number; mana?: number; manaMax?: number }
+
+/** The vitals of an IdentifyObjectResponse's creature profile (ServerMessageHandler IdentifyResponseData.creatureProfile); undefined: no profile. */
+export function creatureVitals(p: { health: number; healthMax: number; attributes?: { stamina: number; mana: number; staminaMax: number; manaMax: number } } | null | undefined): AssessedVitals | undefined {
+  if (!p) return undefined;
+  const a = p.attributes;
+  return { health: p.health, healthMax: p.healthMax, ...(a ? { stamina: a.stamina, staminaMax: a.staminaMax, mana: a.mana, manaMax: a.manaMax } : {}) };
+}
+
+/**
+ * An assessed creature's line for the agent's lists: "max health 40" (any assessment), ", stamina 60, mana 30" (their
+ * maximums, a successful one). Maximums only: the current values were true when it was assessed, and a list printed
+ * minutes later would pass them off as now. Null: no profile, or one with no health (an NPC that looks like an object).
+ */
+export function assessedText(v: AssessedVitals | null | undefined): string | null {
+  if (!v || !(v.healthMax > 0)) return null;
+  return `max health ${v.healthMax}${v.staminaMax !== undefined && v.manaMax !== undefined ? `, stamina ${v.staminaMax}, mana ${v.manaMax}` : ''}`;
 }
 
 /**

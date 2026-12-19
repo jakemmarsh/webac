@@ -190,3 +190,18 @@ export function endCharacterSessionConfirmed(d: ConfirmedLogoutDeps): boolean {
   d.requested();
   return true;
 }
+
+/**
+ * What a confirmed logout did, for a caller that has to say so (the agent's
+ * ac_logout): `sent` RequestLogOff went out, `deferred` it waits behind an
+ * inventory request (DeferredLogOff sends it), `mid-air` gmGamePlayUI::UseTime
+ * @ 0x004ea3a0 refused it with LOG_OFF_MID_AIR_TEXT and latched nothing.
+ */
+export type ConfirmedLogoutOutcome = 'sent' | 'deferred' | 'mid-air';
+
+/** {@link endCharacterSessionConfirmed}, with what it did: the same path in the same order, nothing added. */
+export function endCharacterSessionOutcome(d: ConfirmedLogoutDeps): ConfirmedLogoutOutcome {
+  const outcome: ConfirmedLogoutOutcome = !d.onGround ? 'mid-air' : d.requestPending ? 'deferred' : 'sent';
+  endCharacterSessionConfirmed(d);
+  return outcome;
+}

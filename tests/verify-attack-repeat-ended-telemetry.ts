@@ -330,9 +330,11 @@ describe('attack_repeat_ended / attack_repeat_stuck: what the page posts', () =>
     expect(r.posted.filter(e => e.outcome === 'attack_repeat_stuck')).toHaveLength(STUCK_PER_WINDOW);
     expect(r.reporter.capped).toBe(24 - ENDED_PER_WINDOW - STUCK_PER_WINDOW);
     r.run(CAP_WINDOW_MS);
-    const before = r.posted.length;
+    // attack_repeat_stuck_end (how a none_yet hold ended) has its own tests: verify-attack-repeat-stuck-outcome.ts.
+    const count = () => r.posted.filter(e => e.outcome !== 'attack_repeat_stuck_end').length;
+    const before = count();
     endOne();
-    expect(r.posted.length).toBe(before + 2);
+    expect(count()).toBe(before + 2);
 
     r.setForward('ready');
     r.attack.reset();
@@ -342,7 +344,7 @@ describe('attack_repeat_ended / attack_repeat_stuck: what the page posts', () =>
     r.attack.onSelectionChanged(0x80005678);
     r.reporter.sessionStarted();
     r.run(5000);
-    expect(r.posted.length).toBe(before + 2);
+    expect(count()).toBe(before + 2);
   });
 });
 
@@ -418,7 +420,7 @@ describe('out_of_ammo: the notice marks only the repeat it came in', () => {
 
 describe('the bridge: attack_repeat events are client_world lines with closed fields', () => {
   it('drops anything outside the vocabularies and keeps stuck-only fields off the ended event', () => {
-    expect([...ATTACK_REPEAT_OUTCOMES]).toEqual(['attack_repeat_ended', 'attack_repeat_stuck']);
+    expect([...ATTACK_REPEAT_OUTCOMES]).toEqual(['attack_repeat_ended', 'attack_repeat_stuck', 'attack_repeat_stuck_end']);
     expect(sanitizeClientAttackRepeat({ outcome: 'move_limiter' })).toBeNull();
     expect(sanitizeClientAttackRepeat(null)).toBeNull();
     const clean = sanitizeClientAttackRepeat({
