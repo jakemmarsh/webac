@@ -466,7 +466,7 @@ import { DeferredLogOff, endCharacterSessionOutcome, isPlayerKiller, requestLogO
 import { createNetConnection } from './network/NetWorkerClient.js';
 import { ErrorReporter } from './telemetry/ErrorReporter.js';
 import { launcherConnectFailedReport, reportFromPage, worldListFailedReport } from './telemetry/WebReport.js';
-import { WorldReporter, classifyGpu, unmaskedRenderer, type WorldDropDetail, type WorldEndCause } from './telemetry/WorldReporter.js';
+import { WorldReporter, classifyGpu, pageResourceSources, unmaskedRenderer, type WorldDropDetail, type WorldEndCause } from './telemetry/WorldReporter.js';
 import { FramePhaseTimer, PHASE, ProgramCreationCounter, ProgramKindLog, CompileTrace, netHandlerCost, streamHandlerCost, connectionEventOp, timedAgentTick } from './telemetry/MainThreadCost.js';
 import { AutomationReporter } from './telemetry/AutomationReporter.js';
 import { RefusalReporter, scrubNames, showServerText } from './telemetry/RefusalReporter.js';
@@ -1452,6 +1452,8 @@ async function main() {
     hidden: () => document.visibilityState === 'hidden',
     // OBS.context-loss-timeline — our live WebGL contexts at a game-canvas loss (Chrome's per-page cap is 16).
     glContexts: liveWebGlContexts,
+    // TELEM.resource-beat — the JS heap and DOM size, read once per 15 visible minutes in the world.
+    ...pageResourceSources(document, performance as Performance & { memory?: { usedJSHeapSize?: unknown } }),
   });
   // PERF.slow-first-minute-diagnostics — the main-thread work outside frameStep (telemetry/MainThreadCost.ts).
   worldReporter.setHandlerMeters(netHandlerCost, streamHandlerCost);
@@ -12876,6 +12878,7 @@ async function main() {
         // Any other code, ACE's end-of-swing ActionCancelled (0x36)
         // included, ends the repeat; retail prints nothing for it (a
         // rejection's text arrives as its own WeenieError, CORE.17.k.c).
+        attackRepeatReporter?.attackEvent('done', data.errorType); // TELEM.attack-repeat-stuck-trail: telemetry only
         attackRequest?.handleAttackDone(data.errorType);
         if (attackDoneEndsChain(data.errorType, !!gameUI.optionsSettings.repeatAttacks)) meleeApproachTarget = null;
       },
@@ -12886,6 +12889,7 @@ async function main() {
         // an item while attacking".
         inventoryRequests.setAttackInProgress(true);
         console.log('[CommenceAttack]');
+        attackRepeatReporter?.attackEvent('commence'); // TELEM.attack-repeat-stuck-trail: telemetry only
         attackRequest?.handleCommenceAttack();
       },
 
@@ -15207,7 +15211,7 @@ async function main() {
       setAdvancedPowerBarLevel: (level) => gameUI.setPowerBarLevelIfShowing(['melee', 'missile'], level),
       finishAdvancedPowerBar: () => gameUI.finishPowerBar(['melee', 'missile']),
       showError: (text) => gameUI.displayErrorText(text),
-      sendCancelAttack: () => { if (sendGameAction) sendGameAction(GameActionType.CancelAttack, new Uint8Array(0)); },
+      sendCancelAttack: () => { attackRepeatReporter?.cancelSent(); if (sendGameAction) sendGameAction(GameActionType.CancelAttack, new Uint8Array(0)); },
       autoTarget: () => !!gameUI.optionsSettings.autoTarget,
       lastAttacker: () => lastAttackerGuid ?? 0,
       objectPresent: (guid) => !!serverObjectManager?.getObject(guid),

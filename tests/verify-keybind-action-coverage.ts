@@ -16,7 +16,7 @@
  * (0x26000000) names, and requires the shipped dispatcher to handle it, or a
  * held-movement key, or an entry on UNHANDLED_BINDABLE_ACTIONS with a reason.
  */
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatReader, ActionMap } from '@ac/dat-parser';
@@ -384,16 +384,22 @@ describe('GameUI page toggles (DoVisibilityToggleAction semantics)', () => {
 });
 
 describe('GameUI.togglePlayerOption — PlayerModule::Set<Option>(!<Option>)', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
   function fake(settings: Record<string, boolean>) {
     const sent: Array<[number, boolean]> = [];
     const painted: string[] = [];
+    // The shown checkboxes are found in the document by data-option-key (BUG.f4-panel-dom-leak;
+    // the real DOM path is tests/verify-f4-panel-dom-leak.ts). One shows Repeat Attacks, one another option.
+    const gem = { dataset: { optionKey: 'repeatAttacks' } } as unknown as HTMLElement;
+    const other = { dataset: { optionKey: 'autoTarget' } } as unknown as HTMLElement;
+    vi.stubGlobal('document', { querySelectorAll: () => [gem, other] });
     const ui = {
       optionsSettings: { ...settings },
       optionsPanelVisible: false, socialPanelVisible: false,
       saveOptionsSettings() {},
       callbacks: { onCharacterOptionToggle: (code: number, on: boolean) => { sent.push([code, on]); } },
       characterSettingApplyHook: (key: string) => (key === 'sideBySideVitals' ? () => painted.push('vitals') : undefined),
-      optionGemPainters: new Map([['repeatAttacks', new Set([() => painted.push('gem')])]]),
+      optionGemPainters: new WeakMap<HTMLElement, () => void>([[gem, () => painted.push('gem')], [other, () => painted.push('other gem')]]),
       renderOptionsPanel() {}, renderSocialPanel() {},
     };
     return { ui, sent, painted };

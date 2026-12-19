@@ -6,6 +6,8 @@
  * pre-world route, `POST /client-preworld`, with outcome `first_minute`
  * (one per world entry: at 60 s in the world, or when the player leaves
  * sooner) or `world_left` (a session that outlived its first minute ended).
+ * TELEM.resource-beat: `resource_beat` is the page's live resource counts, one
+ * per 15 min of page-visible time in the world and one at a WebGL loss.
  * Each accepted event becomes one JSON log line, `client_world`, carrying the
  * page's `trace` id like client_preworld and session_open do.
  *
@@ -17,7 +19,9 @@ import { TRACE_PATTERN, lateField } from './clientPreworld.js';
 import { eidField } from './eventIds.js';
 import { netDiagField, type NetDiag } from './netDiag.js';
 
-export const WORLD_OUTCOMES = ['first_minute', 'world_left'] as const;
+export const WORLD_OUTCOMES = ['first_minute', 'world_left', 'resource_beat'] as const;
+/** TELEM.resource-beat — why a beat went out (renderer WorldReporter RESOURCE_BEAT_WHYS). */
+export const RESOURCE_BEAT_WHYS = ['interval', 'context_lost'] as const;
 export type WorldOutcome = typeof WORLD_OUTCOMES[number];
 export const WORLD_EXITS = ['closed_tab', 'hidden', 'logout', 'disconnected', 'still_in'] as const;
 /** world_left's exits: a real end of the session (never a hidden tab or still_in). */
@@ -240,7 +244,43 @@ export interface ClientContextLoss {
   sinceTeleportMs: number | null;
   /** WebGL contexts the page's own code held at the loss; null = not counted. */
   glContexts: number | null;
+  /** TELEM.resource-beat — the page's age at the loss, ms since page load; only when the page sent it. */
+  pageMs?: number | null;
 }
+
+/**
+ * TELEM.resource-beat — the page's live resource counts (renderer WorldReporter ResourceBeatEvent): whole
+ * numbers in bounds and closed sets only. Read growth across the beats of one trace (docs/monitoring.md).
+ */
+export interface ClientResourceBeatEvent extends WorldIds {
+  outcome: 'resource_beat';
+  why: typeof RESOURCE_BEAT_WHYS[number] | null;
+  /** The page's beat number, from 1. */
+  beat: number | null;
+  /** ms since page load / since this session's enter_ok / page-visible in the world on this page. */
+  pageMs: number | null;
+  sessionMs: number | null;
+  visibleMs: number | null;
+  textures: number | null;
+  geometries: number | null;
+  programs: number | null;
+  sceneObjects: number | null;
+  serverObjects: number | null;
+  /** The JS heap in use, MiB (Chrome only). */
+  heapMb: number | null;
+  domNodes: number | null;
+  domCanvases: number | null;
+  glContexts: number | null;
+  fxEmitters: number | null;
+  fxScripts: number | null;
+  fxDetached: number | null;
+  contextLossCount: number | null;
+  landblock: string | null;
+  screen: typeof WORLD_SCREENS[number] | null;
+  hidden: boolean | null;
+}
+/** The page sends at most this many beats (renderer WorldReporter MAX_RESOURCE_BEATS). */
+export const RESOURCE_BEATS_MAX = 64;
 
 /**
  * OBS.context-loss-timeline — the bounded loss list: at most CONTEXT_LOSSES_MAX entries (the rest dropped),
@@ -264,6 +304,7 @@ function contextLossesField(b: Record<string, unknown>): Pick<ClientFirstMinuteE
       screen: pick(e.screen, WORLD_SCREENS),
       sinceTeleportMs: uint(e.sinceTeleportMs, SESSION_MS),
       glContexts: uint(e.glContexts, GL_CONTEXTS_MAX),
+      ...('pageMs' in e ? { pageMs: uint(e.pageMs, SESSION_MS) } : {}),
     });
   }
   return { contextLosses: out };
@@ -953,6 +994,10 @@ export interface ClientAttackRepeatEvent extends WorldIds {
   attacksSentSinceEnd: number | null;
   attackPresses: number | null;
   moveKeys: number | null;
+  /** TELEM.attack-repeat-stuck-trail: the unbroken hold's ms, times the body left the pose, the event trail. */
+  heldMs: number | null;
+  releases: number | null;
+  trail: string | null;
 }
 
 export function isAttackRepeatOutcome(v: unknown): boolean {
@@ -993,10 +1038,14 @@ export function sanitizeClientAttackRepeat(body: unknown): ClientAttackRepeatEve
     attacksSentSinceEnd: stuck ? uint(b.attacksSentSinceEnd, 100_000) : null,
     attackPresses: stuck ? uint(b.attackPresses, 100_000) : null,
     moveKeys: stuck ? uint(b.moveKeys, 100_000) : null,
+    heldMs: stuck ? uint(b.heldMs, ATTACK_REPEAT_MS_MAX) : null,
+    releases: stuck ? uint(b.releases, 100_000) : null,
+    // `<ms from the end>:<m<style>.<forward>.<type> | d<code> | c | a | x>`, comma separated: hex, digits and those letters only.
+    trail: stuck ? match(b.trail, /^[-0-9a-f:.,mx]{0,400}$/) : null,
   };
 }
 
-export type ClientWorldEvent = ClientFirstMinuteEvent | ClientWorldLeftEvent;
+export type ClientWorldEvent = ClientFirstMinuteEvent | ClientWorldLeftEvent | ClientResourceBeatEvent;
 export type ClientPortalEvent = ClientPortalUseFailedEvent | ClientPortalUsedEvent | ClientPortalLateReplyEvent;
 
 function pick<T extends string>(v: unknown, allowed: readonly T[]): T | null {
@@ -1092,6 +1141,33 @@ export function sanitizeClientWorld(body: unknown): ClientWorldEvent | null {
   const outcome = pick(b.outcome, WORLD_OUTCOMES);
   if (!outcome) return null;
   const ids = worldIds(b);
+  if (outcome === 'resource_beat') {
+    // The counts first: the monitor cuts a line at 700 characters.
+    return {
+      outcome, ...ids,
+      why: pick(b.why, RESOURCE_BEAT_WHYS),
+      beat: uint(b.beat, RESOURCE_BEATS_MAX),
+      pageMs: uint(b.pageMs, SESSION_MS),
+      sessionMs: uint(b.sessionMs, SESSION_MS),
+      visibleMs: uint(b.visibleMs, SESSION_MS),
+      textures: uint(b.textures, 10_000_000),
+      geometries: uint(b.geometries, 10_000_000),
+      programs: uint(b.programs, 100_000),
+      sceneObjects: uint(b.sceneObjects, 10_000_000),
+      serverObjects: uint(b.serverObjects, 1_000_000),
+      heapMb: uint(b.heapMb, 1_000_000),
+      domNodes: uint(b.domNodes, 10_000_000),
+      domCanvases: uint(b.domCanvases, 1_000_000),
+      glContexts: uint(b.glContexts, GL_CONTEXTS_MAX),
+      fxEmitters: uint(b.fxEmitters, 1_000_000),
+      fxScripts: uint(b.fxScripts, 1_000_000),
+      fxDetached: uint(b.fxDetached, 1_000_000),
+      contextLossCount: uint(b.contextLossCount, 100_000),
+      landblock: match(b.landblock, /^[0-9a-f]{4}$/),
+      screen: pick(b.screen, WORLD_SCREENS),
+      hidden: bool(b.hidden),
+    };
+  }
   if (outcome === 'world_left') {
     return {
       outcome, ...ids,

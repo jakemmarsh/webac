@@ -1,0 +1,331 @@
+/**
+ * TELEM.resource-beat — the page's live resource counts over a long session
+ * (telemetry/WorldReporter.ts `resource_beat` → POST /client-preworld → one
+ * `client_world` line, services/ws-tcp-bridge/src/clientWorld.ts).
+ *
+ * Prod 2026-12: one Chrome / macOS machine lost its WebGL context ~140 min
+ * after each page load, and the only resource counts prod had were the
+ * first minute's. Drives the real reporter with a fake clock and visibility
+ * the way main.ts does (enteredWorld, the 1 s tick, hidden() / visible(),
+ * contextLostNow), checks every payload against the bridge's sanitizer and
+ * drives the real bridge route. Nothing here is era-specific: the era id
+ * comes from the same closure in every era, and each is pinned.
+ */
+import { describe, it, expect } from 'vitest';
+import {
+  WorldReporter, pageResourceSources, RESOURCE_BEAT_VISIBLE_MS, MAX_RESOURCE_BEATS, MAX_WORLD_EVENTS, FIRST_MINUTE_MS,
+  RESOURCE_BEAT_WHYS, type WorldEvent, type ResourceBeatEvent, type WorldLeftEvent,
+} from '../packages/renderer/src/telemetry/WorldReporter';
+import {
+  sanitizeClientWorld, RESOURCE_BEATS_MAX, RESOURCE_BEAT_WHYS as BRIDGE_WHYS, type ClientResourceBeatEvent, type ClientWorldLeftEvent,
+} from '../services/ws-tcp-bridge/src/clientWorld';
+import { CLIENT_PREWORLD_MAX_BODY } from '../services/ws-tcp-bridge/src/clientPreworld';
+import { resolveBridgeConfig } from '../services/ws-tcp-bridge/src/bridgeUtil';
+import { createBridgeServer } from '../services/ws-tcp-bridge/src/server';
+
+interface Res { textures: number; geometries: number; programs: number; scene: number; server: number; heap: number | null; dom: number; canvases: number; gl: number; landblock: number | null }
+
+function rig(era = 'eor', opts: { resourceBeatMs?: number; endpoint?: string | null } = {}) {
+  const events: WorldEvent[] = [];
+  const clock = { t: 5000 };
+  const state = { hidden: false };
+  const res: Res = { textures: 310, geometries: 1200, programs: 41, scene: 5200, server: 140, heap: 412, dom: 2300, canvases: 9, gl: 1, landblock: 0xa9b4 };
+  const reads = { sceneObjects: 0, domNodes: 0 };
+  const r = new WorldReporter({
+    endpoint: opts.endpoint === undefined ? 'http://x/client-preworld' : opts.endpoint,
+    build: 'abc1234', trace: 'feedc0de12345678', era: () => era, server: () => 'coldeve',
+    now: () => clock.t, send: (_u, b) => { events.push(JSON.parse(b) as WorldEvent); },
+    ...(opts.resourceBeatMs !== undefined ? { resourceBeatMs: opts.resourceBeatMs } : {}),
+  });
+  r.setSources({
+    screen: () => 'world', hidden: () => state.hidden, errors: () => 0, landblock: () => res.landblock,
+    rendererState: () => ({ programs: res.programs, geometries: res.geometries, textures: res.textures }),
+    sceneObjects: () => { reads.sceneObjects++; return res.scene; },
+    serverObjects: () => res.server,
+    fxState: () => ({ emitters: 12, scripts: 3, detached: 0 }),
+    glContexts: () => res.gl,
+    heapMb: () => res.heap,
+    domNodes: () => { reads.domNodes++; return res.dom; },
+    domCanvases: () => res.canvases,
+  });
+  /** Run the page's 1 s tick for `ms`. */
+  const ticks = (ms: number, every = 1000): void => {
+    const end = clock.t + ms;
+    while (clock.t < end) { clock.t += every; r.tick(); }
+  };
+  const hide = (): void => { state.hidden = true; r.hidden(); };
+  const show = (): void => { state.hidden = false; r.visible(); };
+  const beats = (): ResourceBeatEvent[] => events.filter((e): e is ResourceBeatEvent => e.outcome === 'resource_beat');
+  return { r, events, clock, state, res, reads, ticks, hide, show, beats };
+}
+
+describe('WorldReporter — resource_beat every 15 visible minutes in the world', () => {
+  it('sends one beat per 15 min with whole-number counts, the page and session ages, and passes the bridge whole', () => {
+    const g = rig();
+    g.r.enteredWorld();
+    const enterAt = g.clock.t;
+    g.ticks(RESOURCE_BEAT_VISIBLE_MS - 1000);
+    expect(g.beats()).toEqual([]);
+    g.ticks(1000);
+    expect(g.beats()).toHaveLength(1);
+    const b = g.beats()[0];
+    expect(b).toEqual({
+      outcome: 'resource_beat', era: 'eor', server: 'coldeve', trace: 'feedc0de12345678', build: 'abc1234', eid: expect.any(String),
+      why: 'interval', beat: 1,
+      pageMs: enterAt + RESOURCE_BEAT_VISIBLE_MS, sessionMs: RESOURCE_BEAT_VISIBLE_MS, visibleMs: RESOURCE_BEAT_VISIBLE_MS,
+      textures: 310, geometries: 1200, programs: 41, sceneObjects: 5200, serverObjects: 140, heapMb: 412,
+      domNodes: 2300, domCanvases: 9, glContexts: 1, fxEmitters: 12, fxScripts: 3, fxDetached: 0,
+      contextLossCount: 0, landblock: 'a9b4', screen: 'world', hidden: false,
+    });
+    for (const [k, v] of Object.entries(b)) if (typeof v === 'number') expect(Number.isInteger(v), k).toBe(true);
+    expect(sanitizeClientWorld(b)).toEqual(b);
+    expect(JSON.stringify(b).length).toBeLessThan(CLIENT_PREWORLD_MAX_BODY / 4);
+
+    // Growth shows across beats of the one trace.
+    g.res.textures = 480; g.res.heap = 655; g.res.dom = 9100;
+    g.ticks(RESOURCE_BEAT_VISIBLE_MS);
+    expect(g.beats()).toHaveLength(2);
+    expect(g.beats()[1]).toMatchObject({ beat: 2, textures: 480, heapMb: 655, domNodes: 9100, visibleMs: 2 * RESOURCE_BEAT_VISIBLE_MS });
+  });
+
+  it('samples only at a beat: the sources are read once per 15 min, never per tick', () => {
+    const g = rig();
+    g.r.enteredWorld();
+    g.ticks(RESOURCE_BEAT_VISIBLE_MS - 1000);
+    // (first_minute reads sceneObjects once, at 60 s.)
+    expect(g.reads).toEqual({ sceneObjects: 1, domNodes: 0 });
+    g.ticks(1000);
+    expect(g.reads).toEqual({ sceneObjects: 2, domNodes: 1 });
+  });
+
+  it('hidden time never counts, and coming back owes no catch-up beat', () => {
+    const g = rig();
+    g.r.enteredWorld();
+    g.ticks(10 * 60_000);
+    g.hide();
+    // Three hours in the background, ticks throttled to one a minute.
+    g.ticks(3 * 3600_000, 60_000);
+    expect(g.beats()).toEqual([]);
+    g.show();
+    g.ticks(4 * 60_000);
+    expect(g.beats()).toEqual([]);
+    g.ticks(60_000 + 5000);
+    expect(g.beats()).toHaveLength(1);
+    expect(g.beats()[0].visibleMs).toBeGreaterThanOrEqual(RESOURCE_BEAT_VISIBLE_MS);
+    expect(g.beats()[0].visibleMs).toBeLessThanOrEqual(RESOURCE_BEAT_VISIBLE_MS + 10_000);
+    expect(g.beats()[0].sessionMs).toBeGreaterThan(3 * 3600_000);
+  });
+
+  it('a tick that ran late (the machine slept with the tab in front) counts as one stall, not as the gap', () => {
+    const g = rig();
+    g.r.enteredWorld();
+    g.ticks(60_000);
+    g.clock.t += 8 * 3600_000; // asleep: no tick ran
+    g.r.tick();
+    expect(g.beats()).toEqual([]);
+    g.ticks(RESOURCE_BEAT_VISIBLE_MS - 60_000 - 5000 - 1000);
+    expect(g.beats()).toEqual([]);
+    g.ticks(1000);
+    expect(g.beats()).toHaveLength(1);
+  });
+
+  it('the visible clock is the page\'s: a relog does not restart it, and nothing is sent outside the world', () => {
+    const g = rig();
+    g.r.enteredWorld();
+    g.ticks(10 * 60_000);
+    g.r.left('logout');
+    // An hour at character select: not in the world.
+    g.ticks(3600_000);
+    expect(g.beats()).toEqual([]);
+    g.r.enteredWorld();
+    const enterAt = g.clock.t;
+    g.ticks(5 * 60_000);
+    expect(g.beats()).toHaveLength(1);
+    expect(g.beats()[0]).toMatchObject({ beat: 1, sessionMs: 5 * 60_000, visibleMs: RESOURCE_BEAT_VISIBLE_MS, pageMs: enterAt + 5 * 60_000 });
+  });
+
+  it('heapMb is left out where the browser has no performance.memory; a missing source reads null', () => {
+    const g = rig();
+    g.res.heap = null;
+    g.res.landblock = null;
+    g.r.enteredWorld();
+    g.ticks(RESOURCE_BEAT_VISIBLE_MS);
+    const b = g.beats()[0];
+    expect('heapMb' in b).toBe(false);
+    expect(b.landblock).toBeNull();
+    expect(sanitizeClientWorld(b)).toEqual({ ...b, heapMb: null });
+    const got: WorldEvent[] = [];
+    let t = 0;
+    const bare = new WorldReporter({ endpoint: 'http://x/y', build: 'b', trace: 'feedc0de12345678', era: () => 'eor', server: () => null, now: () => t, send: (_u, body) => { got.push(JSON.parse(body) as WorldEvent); }, resourceBeatMs: 2000 });
+    bare.enteredWorld();
+    t = 1000; bare.tick(); t = 2000; bare.tick();
+    expect(got[0]).toMatchObject({ outcome: 'resource_beat', textures: null, geometries: null, programs: null, sceneObjects: null, serverObjects: null, domNodes: null, domCanvases: null, glContexts: null });
+  });
+
+  it('has its own budget: 64 beats a page, none of them spending the world events\' 20', () => {
+    const g = rig('eor', { resourceBeatMs: 2000 });
+    g.r.enteredWorld();
+    g.ticks(2000 * (MAX_RESOURCE_BEATS + 10));
+    expect(g.beats()).toHaveLength(MAX_RESOURCE_BEATS);
+    expect(MAX_RESOURCE_BEATS).toBe(RESOURCE_BEATS_MAX);
+    expect(g.beats()[MAX_RESOURCE_BEATS - 1].beat).toBe(MAX_RESOURCE_BEATS);
+    expect(sanitizeClientWorld(g.beats()[MAX_RESOURCE_BEATS - 1])).toEqual(g.beats()[MAX_RESOURCE_BEATS - 1]);
+    // The world events' budget is untouched: 20 of them still go.
+    g.r.left('logout');
+    for (let i = 0; i < 30; i++) { g.r.enteredWorld(); g.r.left('logout'); }
+    expect(g.events.filter((e) => e.outcome !== 'resource_beat')).toHaveLength(MAX_WORLD_EVENTS);
+  });
+
+  it('sends nothing without an endpoint', () => {
+    const g = rig('eor', { endpoint: null, resourceBeatMs: 2000 });
+    g.r.enteredWorld();
+    g.ticks(10_000);
+    g.r.contextLostNow();
+    expect(g.events).toEqual([]);
+  });
+
+  it.each(['eor', 'dm', 'ac1999'])('the beat is the same in every era (%s)', (era) => {
+    const one = (e: string): Record<string, unknown> => {
+      const g = rig(e);
+      g.r.enteredWorld();
+      g.ticks(RESOURCE_BEAT_VISIBLE_MS);
+      const { eid: _eid, ...rest } = g.beats()[0] as unknown as Record<string, unknown>;
+      return rest;
+    };
+    expect(one(era)).toEqual({ ...one('eor'), era });
+  });
+});
+
+describe('WorldReporter — a WebGL loss carries the page age and the counts at the loss', () => {
+  it('a loss sends a context_lost beat at once, and its timeline entry has pageMs (the ~140 min machine)', () => {
+    const g = rig();
+    g.r.enteredWorld();
+    const enterAt = g.clock.t;
+    g.ticks(140 * 60_000);
+    expect(g.beats()).toHaveLength(9);
+    g.res.textures = 2900; g.res.gl = 2;
+    g.clock.t += 400;
+    const lossAt = g.clock.t;
+    g.r.contextLostNow();
+    const lossBeat = g.beats()[9];
+    expect(lossBeat).toMatchObject({
+      why: 'context_lost', beat: 10, pageMs: lossAt, sessionMs: lossAt - enterAt, textures: 2900, glContexts: 2, contextLossCount: 1, heapMb: 412, domNodes: 2300,
+    });
+    expect(sanitizeClientWorld(lossBeat)).toEqual(lossBeat);
+    // A loss does not restart the 15 min clock: the next interval beat comes at 150 min, not 15 min after the loss.
+    g.ticks(9 * 60_000);
+    expect(g.beats()).toHaveLength(10);
+    g.ticks(60_000);
+    expect(g.beats()).toHaveLength(11);
+    expect(g.beats()[10]).toMatchObject({ why: 'interval', beat: 11, contextLossCount: 1 });
+    g.r.left('closed_tab');
+    const left = g.events[g.events.length - 1] as WorldLeftEvent;
+    expect(left.outcome).toBe('world_left');
+    expect(left.contextLosses).toEqual([{ atMs: lossAt - enterAt, restoreMs: null, hidden: false, screen: 'world', sinceTeleportMs: null, glContexts: 2, pageMs: lossAt }]);
+    expect(sanitizeClientWorld(left)).toEqual(left);
+  });
+
+  it('only a session\'s first eight losses send a beat (the 18-losses-in-23-min session)', () => {
+    const g = rig();
+    g.r.enteredWorld();
+    g.ticks(FIRST_MINUTE_MS + 1000);
+    for (let i = 0; i < 18; i++) { g.clock.t += 60_000; g.r.contextLostNow(); g.clock.t += 5000; g.r.contextRestoredNow(); }
+    const lost = g.beats().filter((b) => b.why === 'context_lost');
+    expect(lost).toHaveLength(8);
+    expect(lost.map((b) => b.contextLossCount)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  });
+
+  it('a loss outside the world sends nothing', () => {
+    const g = rig();
+    g.r.contextLostNow();
+    expect(g.events).toEqual([]);
+  });
+});
+
+describe('pageResourceSources — the DOM and heap readers main.ts hands the reporter', () => {
+  it('counts elements and canvases and rounds the heap to MiB', () => {
+    const asked: string[] = [];
+    const doc = { getElementsByTagName: (n: string) => { asked.push(n); return { length: n === '*' ? 4321 : n === 'canvas' ? 7 : 0 }; } };
+    const s = pageResourceSources(doc, { memory: { usedJSHeapSize: 300.4 * 1024 * 1024 } });
+    expect(asked).toEqual([]); // nothing is read until a beat asks
+    expect(s.domNodes!()).toBe(4321);
+    expect(s.domCanvases!()).toBe(7);
+    expect(s.heapMb!()).toBe(300);
+    expect(asked).toEqual(['*', 'canvas']);
+  });
+  it('reads null where performance.memory is missing (Firefox, Safari) or not a number, and with no document', () => {
+    expect(pageResourceSources(null, {}).heapMb!()).toBeNull();
+    expect(pageResourceSources(null, null).heapMb!()).toBeNull();
+    expect(pageResourceSources(null, { memory: { usedJSHeapSize: 'lots' } }).heapMb!()).toBeNull();
+    expect(pageResourceSources(null, { memory: { usedJSHeapSize: -1 } }).heapMb!()).toBeNull();
+    expect(pageResourceSources(null, null).domNodes!()).toBeNull();
+    expect(pageResourceSources(undefined, null).domCanvases!()).toBeNull();
+  });
+});
+
+describe('the bridge — resource_beat', () => {
+  const good = {
+    outcome: 'resource_beat', era: 'dm', server: 'seedsow', trace: 'feedc0de12345678', build: 'abc1234', eid: 'abcdef012345',
+    why: 'interval', beat: 3, pageMs: 2_700_000, sessionMs: 2_650_000, visibleMs: 2_700_000,
+    textures: 310, geometries: 1200, programs: 41, sceneObjects: 5200, serverObjects: 140, heapMb: 412,
+    domNodes: 2300, domCanvases: 9, glContexts: 1, fxEmitters: 12, fxScripts: 3, fxDetached: 0,
+    contextLossCount: 0, landblock: 'a9b4', screen: 'world', hidden: false,
+  };
+
+  it('keeps a real payload whole and the closed sets match the page\'s', () => {
+    expect(sanitizeClientWorld(good)).toEqual(good);
+    expect([...BRIDGE_WHYS]).toEqual([...RESOURCE_BEAT_WHYS]);
+  });
+
+  it('numbers only, whole and in bounds: anything else is null, and unknown fields are dropped', () => {
+    const bad = sanitizeClientWorld({
+      ...good, why: 'because', beat: 65, pageMs: -1, sessionMs: 1.5, visibleMs: 8 * 24 * 3600_000,
+      textures: '310', geometries: 10_000_001, programs: NaN, sceneObjects: Infinity, serverObjects: null, heapMb: 1_000_001,
+      domNodes: [2300], domCanvases: { n: 9 }, glContexts: 65, fxEmitters: -1, fxScripts: 0.5, fxDetached: true,
+      contextLossCount: 100_001, landblock: 'A9B4<script>', screen: 'bank', hidden: 'no',
+      account: 'someone', name: 'Player Name', ip: '203.0.113.9', gpuName: 'Apple M1', exit: 'logout', contextLosses: [{ atMs: 1 }],
+    }) as ClientResourceBeatEvent;
+    expect(bad).toEqual({
+      outcome: 'resource_beat', era: 'dm', server: 'seedsow', trace: 'feedc0de12345678', build: 'abc1234', eid: 'abcdef012345',
+      why: null, beat: null, pageMs: null, sessionMs: null, visibleMs: null,
+      textures: null, geometries: null, programs: null, sceneObjects: null, serverObjects: null, heapMb: null,
+      domNodes: null, domCanvases: null, glContexts: null, fxEmitters: null, fxScripts: null, fxDetached: null,
+      contextLossCount: null, landblock: null, screen: null, hidden: null,
+    });
+  });
+
+  it('a loss entry\'s pageMs: kept when whole and in bounds, null otherwise, absent from an older page\'s entry', () => {
+    const entry = { atMs: 1000, restoreMs: 50, hidden: false, screen: 'world', sinceTeleportMs: 10, glContexts: 2 };
+    const out = sanitizeClientWorld({ outcome: 'world_left', exit: 'logout', contextLosses: [entry, { ...entry, pageMs: 8_400_000 }, { ...entry, pageMs: '8400000' }, { ...entry, pageMs: -5 }] }) as ClientWorldLeftEvent;
+    expect(out.contextLosses).toEqual([entry, { ...entry, pageMs: 8_400_000 }, { ...entry, pageMs: null }, { ...entry, pageMs: null }]);
+  });
+
+  it('the route logs one client_world line (nulls left out) and counts it by outcome', async () => {
+    const logs: Array<[string, string, Record<string, unknown>]> = [];
+    const c = resolveBridgeConfig([], { BRIDGE_SERVERS_URL: 'none', BRIDGE_SERVERS_CACHE: 'none' });
+    c.wsPort = 0;
+    const bridge = createBridgeServer(c, { log: (level, event, fields) => { logs.push([level, event, fields ?? {}]); } });
+    const port = await bridge.listen();
+    try {
+      const post = (body: string) => fetch(`http://127.0.0.1:${port}/client-preworld`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body });
+      const g = rig('ac1999');
+      g.res.heap = null;
+      g.r.enteredWorld();
+      g.ticks(RESOURCE_BEAT_VISIBLE_MS);
+      const beat = g.beats()[0];
+      expect((await post(JSON.stringify(beat))).status).toBe(204);
+      const line = logs.find((l) => l[1] === 'client_world' && l[2].outcome === 'resource_beat')!;
+      expect(line[0]).toBe('info');
+      const { ip, ...fields } = line[2];
+      expect(ip).toEqual(expect.any(String));
+      expect(fields).toEqual(Object.fromEntries(Object.entries(beat).filter(([, v]) => v !== null)));
+      expect(Object.keys(fields)).not.toContain('heapMb');
+      expect(bridge.metrics.clientPreworld.get('resource_beat')).toBe(1);
+      // The same event resent (the outbox's retry) logs once.
+      expect((await post(JSON.stringify(beat))).status).toBe(204);
+      expect(logs.filter((l) => l[2].outcome === 'resource_beat')).toHaveLength(1);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+});

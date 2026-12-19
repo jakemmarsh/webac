@@ -38,7 +38,7 @@ function rig(era = 'eor') {
   const raw: string[] = [];
   const r = new WorldReporter({
     endpoint: 'http://x/client-preworld', build: 'abc1234', trace: 'da72fb35479a0e37', era: () => era, server: () => 'coldeve',
-    now: () => clock.t, send: (_u, b) => { raw.push(b); events.push(JSON.parse(b) as WorldEvent); },
+    now: () => clock.t, send: (_u, b) => { const e = JSON.parse(b) as WorldEvent; if (e.outcome !== 'resource_beat') { raw.push(b); events.push(e); } }, // resource beats (a loss sends one) are tests/verify-resource-beat.ts's
   });
   return { r, clock, events, raw };
 }

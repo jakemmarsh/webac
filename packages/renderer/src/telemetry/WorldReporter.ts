@@ -19,6 +19,12 @@
  * A session that outlives the first minute sends one light `world_left` when
  * it ends (closed tab / logout / drop) with its length.
  *
+ * TELEM.resource-beat: while in the world the page also sends a `resource_beat`
+ * per 15 min of page-visible time, and one at each of a session's first eight
+ * game-canvas WebGL losses: the renderer's live textures / geometries /
+ * programs, scene and server objects, the JS heap, the DOM's size and the
+ * page's age, so growth over a long session shows in prod (ResourceBeatEvent).
+ *
  * Overhead: frame() runs every rendered frame and only bumps counters in
  * preallocated storage (a fixed 1 ms frame-time histogram); everything else
  * is polled once a second or computed when the event is built.
@@ -137,9 +143,68 @@ export interface ContextLossEntry {
   sinceTeleportMs: number | null;
   /** WebGL contexts our own code held at the loss (ContextHealth liveWebGlContexts); null without a source. */
   glContexts: number | null;
+  /** TELEM.resource-beat — the page's age at the loss, ms since page load (the reporter's clock). */
+  pageMs: number;
 }
 /** The loss list keeps a session's first this many losses (the bridge's CONTEXT_LOSSES_MAX). */
 export const MAX_CONTEXT_LOSSES = 8;
+
+/**
+ * TELEM.resource-beat — a `resource_beat` goes out after every this much page-visible time in the world
+ * (the page's total, across its world sessions; hidden time never counts and never catches up).
+ */
+export const RESOURCE_BEAT_VISIBLE_MS = 15 * 60_000;
+/** A page sends at most this many resource beats (16 h of visible play), a budget apart from MAX_WORLD_EVENTS. */
+export const MAX_RESOURCE_BEATS = 64;
+/** Why a beat went out: the visible-time interval, or a WebGL loss of the game canvas (sampled at the loss). */
+export const RESOURCE_BEAT_WHYS = ['interval', 'context_lost'] as const;
+export type ResourceBeatWhy = typeof RESOURCE_BEAT_WHYS[number];
+
+/**
+ * TELEM.resource-beat — the page's live resource counts, low-rate, so a long session's growth shows in prod
+ * (prod 2026-12: one Chrome / macOS machine lost its WebGL context ~140 min after each page load; the
+ * first_minute counts are one sample). Whole numbers only; a count with no source is null.
+ */
+export interface ResourceBeatEvent {
+  outcome: 'resource_beat';
+  era: string;
+  server: string | null;
+  trace: string;
+  build: string;
+  why: ResourceBeatWhy;
+  /** This page's beat number, from 1. */
+  beat: number;
+  /** ms since page load (the reporter's clock: performance.now()). */
+  pageMs: number;
+  /** ms since this world session's enter_ok. */
+  sessionMs: number;
+  /** Page-visible ms in the world on this page so far (every session). */
+  visibleMs: number;
+  /** three.js renderer.info: live textures, geometries, programs. */
+  textures: number | null;
+  geometries: number | null;
+  programs: number | null;
+  /** Object3Ds under the world scene, and live server objects. */
+  sceneObjects: number | null;
+  serverObjects: number | null;
+  /** performance.memory.usedJSHeapSize in MiB (Chrome only; absent elsewhere). */
+  heapMb?: number;
+  /** Elements in the document, and the <canvas> elements among them. */
+  domNodes: number | null;
+  domCanvases: number | null;
+  /** WebGL contexts our own code holds (ContextHealth liveWebGlContexts). */
+  glContexts: number | null;
+  /** The fx phase's live emitters / scripts / detached holders (PhysicsScriptPlayer.fxState). */
+  fxEmitters: number | null;
+  fxScripts: number | null;
+  fxDetached: number | null;
+  /** This session's game-canvas WebGL losses so far (a context_lost beat counts its own). */
+  contextLossCount: number;
+  /** The player's landblock ("xxyy"): beats of one trace in one landblock with rising counts = growth, not travel. */
+  landblock: string | null;
+  screen: WorldScreen;
+  hidden: boolean;
+}
 
 /** The first-minute window. */
 export const FIRST_MINUTE_MS = 60_000;
@@ -480,7 +545,7 @@ export interface WorldLeftEvent {
   net?: WorldNetDiagnostics;
 }
 
-export type WorldEvent = FirstMinuteEvent | WorldLeftEvent;
+export type WorldEvent = FirstMinuteEvent | WorldLeftEvent | ResourceBeatEvent;
 
 /** What main.ts supplies; each is read only when an event is built or once a second. */
 export interface WorldReporterSources {
@@ -536,6 +601,29 @@ export interface WorldReporterSources {
   indoorView?: () => IndoorViewState | null;
   /** OBS.context-loss-timeline — WebGL contexts our code holds now (ContextHealth liveWebGlContexts), read at a loss. */
   glContexts?: () => number;
+  /** TELEM.resource-beat — the JS heap in use, MiB (pageResourceSources); null where the browser has no performance.memory. */
+  heapMb?: () => number | null;
+  /** TELEM.resource-beat — elements in the document / its <canvas> elements (pageResourceSources), read at a beat. */
+  domNodes?: () => number | null;
+  domCanvases?: () => number | null;
+}
+
+/**
+ * TELEM.resource-beat — the page-level readers a beat uses, for main.ts's setSources. Each is one read of a
+ * live collection's length or a number the browser keeps; none is called outside a beat.
+ */
+export function pageResourceSources(
+  doc: { getElementsByTagName(name: string): { length: number } } | null | undefined,
+  perf: { memory?: { usedJSHeapSize?: unknown } } | null | undefined,
+): Pick<WorldReporterSources, 'heapMb' | 'domNodes' | 'domCanvases'> {
+  return {
+    heapMb: () => {
+      const used = perf?.memory?.usedJSHeapSize;
+      return typeof used === 'number' && Number.isFinite(used) && used >= 0 ? Math.round(used / (1024 * 1024)) : null;
+    },
+    domNodes: () => (doc ? doc.getElementsByTagName('*').length : null),
+    domCanvases: () => (doc ? doc.getElementsByTagName('canvas').length : null),
+  };
 }
 
 /** A HandlerMeter as the reporter reads it (MainThreadCost). */
@@ -628,6 +716,8 @@ export interface WorldReporterOptions {
   send?: TelemetrySend;
   /** The CPU probe (tests swap it); cpuProbeMs by default. */
   cpuProbe?: () => number;
+  /** TELEM.resource-beat — the visible time between beats (tests shorten it); RESOURCE_BEAT_VISIBLE_MS by default. */
+  resourceBeatMs?: number;
 }
 
 /**
@@ -835,6 +925,13 @@ export class WorldReporter {
   private frozenAt: number | null = null;
   /** The last 1 s tick this session (the enter until one runs): when the page's JavaScript last ran on its own. */
   private lastBeatAt = 0;
+  /**
+   * TELEM.resource-beat — page-visible ms in the world on this page (every session), the part of it since the
+   * last interval beat, and the beats sent. Page-wide: a relog or resume does not restart the clock.
+   */
+  private worldVisibleMs = 0;
+  private sinceBeatVisibleMs = 0;
+  private beats = 0;
 
   constructor(private readonly opts: WorldReporterOptions) {
     this.now = opts.now ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
@@ -1137,8 +1234,11 @@ export class WorldReporter {
         screen: (WORLD_SCREENS as readonly string[]).includes(screen) ? screen : 'world',
         sinceTeleportMs: this.lastTeleportAt === null ? null : count(Math.max(0, at - this.lastTeleportAt), SESSION_CAP_MS),
         glContexts: count(gl, MAX_GL_CONTEXTS),
+        pageMs: count(at, SESSION_CAP_MS) ?? 0,
       };
       this.contextLosses.push(this.contextLossEntry);
+      // TELEM.resource-beat — the counts at the loss (renderer.info and the DOM are plain reads; no GL call).
+      this.sendResourceBeat('context_lost', at);
     }
   }
 
@@ -1197,7 +1297,19 @@ export class WorldReporter {
     this.outbox.retry();
     if (this.enterAt === null) return;
     const at = this.now();
+    // TELEM.resource-beat — visible time only, and a tick that ran late (a throttled or sleeping page) counts as one
+    // stall at most, so a wake or a tab coming forward never owes a burst of beats.
+    const sinceTick = at - this.lastBeatAt;
     this.lastBeatAt = at;
+    if (this.hiddenSince === null && sinceTick > 0) {
+      const visible = Math.min(sinceTick, STALL_MS);
+      this.worldVisibleMs += visible;
+      this.sinceBeatVisibleMs += visible;
+      if (this.sinceBeatVisibleMs >= (this.opts.resourceBeatMs ?? RESOURCE_BEAT_VISIBLE_MS)) {
+        this.sinceBeatVisibleMs = 0;
+        this.sendResourceBeat('interval', at);
+      }
+    }
     this.pollModal(at);
     if (!this.minuteSent && this.cpuSamples < CPU_PROBE_SAMPLES && at >= this.cpuNextAt) {
       this.cpuSamples++;
@@ -1398,6 +1510,43 @@ export class WorldReporter {
       // Last, as the bridge logs it: the list sits after the head fields the monitor reads.
       contextLosses: this.contextLossList(),
     });
+  }
+
+  /**
+   * TELEM.resource-beat — one sample of the page's live resource counts. Called from the 1 s tick once per
+   * RESOURCE_BEAT_VISIBLE_MS of visible time and at a game-canvas WebGL loss, never per frame.
+   */
+  private sendResourceBeat(why: ResourceBeatWhy, at: number): void {
+    if (this.enterAt === null || !this.opts.endpoint || this.beats >= MAX_RESOURCE_BEATS) return;
+    this.beats++;
+    const rs = safe(this.src.rendererState, null);
+    const fx = safe(this.src.fxState, null);
+    const heap = count(safe(this.src.heapMb, null), 1_000_000);
+    const screen = safe(this.src.screen, 'world' as WorldScreen);
+    const ev: ResourceBeatEvent = {
+      outcome: 'resource_beat', ...this.ids(), why,
+      beat: this.beats,
+      pageMs: count(at, SESSION_CAP_MS) ?? 0,
+      sessionMs: count(at - this.enterAt, SESSION_CAP_MS) ?? 0,
+      visibleMs: count(this.worldVisibleMs, SESSION_CAP_MS) ?? 0,
+      textures: count(rs?.textures, 10_000_000),
+      geometries: count(rs?.geometries, 10_000_000),
+      programs: count(rs?.programs, 100_000),
+      sceneObjects: count(safe(this.src.sceneObjects, null), 10_000_000),
+      serverObjects: count(safe(this.src.serverObjects, null), 1_000_000),
+      ...(heap !== null ? { heapMb: heap } : {}),
+      domNodes: count(safe(this.src.domNodes, null), 10_000_000),
+      domCanvases: count(safe(this.src.domCanvases, null), 1_000_000),
+      glContexts: count(safe(this.src.glContexts, NaN), MAX_GL_CONTEXTS),
+      fxEmitters: count(fx?.emitters, 1_000_000),
+      fxScripts: count(fx?.scripts, 1_000_000),
+      fxDetached: count(fx?.detached, 1_000_000),
+      contextLossCount: this.contextLossCount,
+      landblock: landblockHex(safe(this.src.landblock, null)),
+      screen: (WORLD_SCREENS as readonly string[]).includes(screen) ? screen : 'world',
+      hidden: safe(this.src.hidden, false) === true,
+    };
+    this.outbox.post(this.opts.endpoint, JSON.stringify(ev));
   }
 
   /** OBS.context-loss-timeline — copies of the session's loss entries (a later restore never edits a sent event). */

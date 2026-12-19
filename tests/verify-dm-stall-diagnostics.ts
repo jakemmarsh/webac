@@ -463,7 +463,7 @@ describe('OBS.dm-stall-diagnostics — the bridge validates net field by field',
   it('client_world keeps net on both outcomes; client_preworld only on the drop / leave / given-up-wait outcomes; events without it are unchanged', () => {
     const base = { era: 'dm', server: 'snowreap', trace: 'feedc0de12345678', build: 'abc1234' };
     const left = sanitizeClientWorld({ ...base, outcome: 'world_left', exit: 'disconnected', sessionMs: 240_000, endCause: 'link_dead', net: { rxAck: 5, rxAgoMs: 40_100 } });
-    expect(left?.net).toEqual({ rxAck: 5, rxAgoMs: 40_100 });
+    expect((left as { net?: unknown } | null)?.net).toEqual({ rxAck: 5, rxAgoMs: 40_100 });
     const old = sanitizeClientWorld({ ...base, outcome: 'world_left', exit: 'disconnected', sessionMs: 240_000 });
     expect(old && 'net' in old).toBe(false);
     const pre = sanitizeClientPreworld({ ...base, outcome: 'char_list', count: 2, net: { rxAck: 5 } });

@@ -849,7 +849,7 @@ export class ServerObjectManager {
    * (ACSmartBox::DispatchSmartBoxEvent 0xF74C) then calls cmdinterp
    * LoseControlToServer — main.ts → CameraController.loseControlToServer.
    */
-  onLocalPlayerServerMotion: ((note: { movementType: number; forwardCommand: number }) => void) | null = null;
+  onLocalPlayerServerMotion: ((note: { movementType: number; forwardCommand: number; style?: number }) => void) | null = null;
   /**
    * The style of a non-autonomous movement for our own character
    * (CPhysics::SetObjectMovement @ 00509690 applies it to the player like
@@ -2930,7 +2930,7 @@ export class ServerObjectManager {
       || parsed.movementType === MovementType.TurnToObject || parsed.movementType === MovementType.TurnToHeading;
     if (guid === this.localPlayerGuid) {
       if (parsed.autonomous) return;
-      if (live) this.onLocalPlayerServerMotion?.({ movementType: parsed.movementType, forwardCommand: parsed.forwardCommand });
+      if (live) this.onLocalPlayerServerMotion?.({ movementType: parsed.movementType, forwardCommand: parsed.forwardCommand, style: parsed.styleIndex });
       if (isServerMove) {
         // unpack_movement @ 00524440 DoMotions the movement's style first for
         // every object, a MoveTo / TurnTo included (a melee approach begun in peace).

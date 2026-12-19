@@ -211,7 +211,7 @@ describe('BUG.webgl-lost-no-notice — telemetry', () => {
     const t = { now: 1000 };
     const r = new WorldReporter({
       endpoint: 'http://x/client-preworld', build: 'abc1234', trace: 'feedc0de12345678', era: () => 'eor', server: () => 'coldeve',
-      now: () => t.now, send: (_u, b) => { events.push(JSON.parse(b) as WorldEvent); },
+      now: () => t.now, send: (_u, b) => { const e = JSON.parse(b) as WorldEvent; if (e.outcome !== 'resource_beat') events.push(e); }, // resource beats (a loss sends one) are tests/verify-resource-beat.ts's
     });
     return { r, events, t };
   }

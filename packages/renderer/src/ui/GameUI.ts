@@ -3828,6 +3828,7 @@ export class GameUI {
     };
     updateHUDScale();
     window.addEventListener('resize', updateHUDScale);
+    window.addEventListener('resize', () => this.recentreDialogsOnWholePixels());
     // BUG.ui-text-garbled-zoomed-out — the page is one UI-sampling surface (the
     // HUD, tooltips, and the dialogs and ghosts appended to <body>): smooth
     // sampling only while devicePixelRatio x the HUD's scale is under 1.
@@ -19438,20 +19439,21 @@ export class GameUI {
     this.saveOptionsSettings();
     this.callbacks.onCharacterOptionToggle?.(code, on);
     this.characterSettingApplyHook(key)?.(on);
-    for (const paint of this.optionGemPainters.get(key) ?? []) paint();
+    for (const el of document.querySelectorAll<HTMLElement>('[data-option-key]')) {
+      if (el.dataset.optionKey === key) this.optionGemPainters.get(el)?.();
+    }
     if (this.optionsPanelVisible) this.renderOptionsPanel();
     if (this.socialPanelVisible) this.renderSocialPanel();
     return true;
   }
 
-  /** The checkbox gems showing each option (combat bar, social panes): repainted when a key flips it. */
-  private readonly optionGemPainters = new Map<string, Set<() => void>>();
-  private registerOptionGem(key: string, el: HTMLElement, paint: () => void): void {
-    let set = this.optionGemPainters.get(key);
-    if (!set) { set = new Set(); this.optionGemPainters.set(key, set); }
-    const guarded = (): void => { if (el.isConnected) paint(); else set!.delete(guarded); };
-    set.add(guarded);
-  }
+  /**
+   * The repaint of each checkbox gem showing an option (combat bar, social panes), run when a key
+   * flips the option. Keyed weakly by the checkbox (found in the document by its data-option-key),
+   * so a closed panel's rows are not kept: a registry of closures held every Fellowship page ever
+   * opened (BUG.f4-panel-dom-leak, 228 nodes + 42 listeners per F4 open / close).
+   */
+  private readonly optionGemPainters = new WeakMap<HTMLElement, () => void>();
 
   setCharacterOptionLocal(optionKey: string, value: boolean): boolean {
     if (!(optionKey in this.optionsSettings)) return false;
@@ -29089,7 +29091,7 @@ export class GameUI {
       if (this.optionsPanelVisible) this.renderOptionsPanel();
     });
     paintGem();
-    this.registerOptionGem(key, chk, paintGem);
+    this.optionGemPainters.set(chk, paintGem);
   }
 
   /**
@@ -31905,7 +31907,7 @@ export class GameUI {
       if (this.optionsPanelVisible) this.renderOptionsPanel();
     });
     paintGem();
-    this.registerOptionGem(key, chk, paintGem);
+    this.optionGemPainters.set(chk, paintGem);
   }
 
   /** Get the current combat power level (0-1). */
@@ -37932,18 +37934,24 @@ export class GameUI {
    * ("to" read "lo", "No" read "Nu"). Re-placed on window resizes while up.
    */
   private centerDialogOnWholePixels(el: HTMLElement): void {
-    const place = (): void => {
-      if (!el.isConnected) { window.removeEventListener('resize', place); return; }
-      const w = parseFloat(el.style.width) || el.offsetWidth;
-      const h = parseFloat(el.style.height) || el.offsetHeight;
-      el.style.left = `${calcJustification(w, window.innerWidth, window.innerWidth, 1)}px`;
-      el.style.top = `${calcJustification(h, window.innerHeight, window.innerHeight, 1)}px`;
-      el.style.transform = 'none';
-    };
-    place();
-    if (el.dataset.wholePixelCentred) return;
     el.dataset.wholePixelCentred = '1';
-    window.addEventListener('resize', place);
+    this.placeDialogOnWholePixels(el);
+  }
+  private placeDialogOnWholePixels(el: HTMLElement): void {
+    if (!el.isConnected) return;
+    const w = parseFloat(el.style.width) || el.offsetWidth;
+    const h = parseFloat(el.style.height) || el.offsetHeight;
+    el.style.left = `${calcJustification(w, window.innerWidth, window.innerWidth, 1)}px`;
+    el.style.top = `${calcJustification(h, window.innerHeight, window.innerHeight, 1)}px`;
+    el.style.transform = 'none';
+  }
+  /**
+   * The window resized: every centred dialog that is up, found by its mark. One listener for the
+   * page (the constructor's), not one per dialog: a per-dialog listener left only at the first
+   * resize after its dialog closed, and until then kept the closed dialog (BUG.f4-panel-dom-leak sweep).
+   */
+  private recentreDialogsOnWholePixels(): void {
+    for (const el of document.querySelectorAll<HTMLElement>('[data-whole-pixel-centred]')) this.placeDialogOnWholePixels(el);
   }
 
   /**

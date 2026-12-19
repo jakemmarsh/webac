@@ -26,6 +26,15 @@
  *     one), `other` (it left the pose with none of those, or another repeat ended first), `still_held` (the watch
  *     ran out), `page_left` (the page was hidden or closed with the body still held). `stuckMs` = ms since the
  *     repeat ended. The same fields and counters, read at that moment.
+ *   TELEM.attack-repeat-stuck-trail (2026-12-19): the first new-build stuck event read the body at two moments
+ *     only, and the server had sent four motions between them (a Reload 12 ms before the second read), so "held"
+ *     was never shown to be one hold. Both stuck events now say so: `heldMs` (how long the body has been in the
+ *     server's Aim / Reload without a break, read every frame since the repeat ended), `releases` (times it left
+ *     the pose since the end), and `trail`: the last TRAIL_MAX things the server and this client did from
+ *     TRAIL_BEFORE_MS before the end until now, oldest first, each `<ms from the end>:<what>` with what =
+ *     `m<style>.<forward>.<movement type>` a server motion applied to the player (hex style index and forward
+ *     command as sent, 0 = left out), `d<code>` an AttackDone (hex code), `c` a CommenceAttack, `a` an attack
+ *     request sent, `x` a CancelAttack sent.
  *   Every event also carries `selection` (the kind of object selected when the repeat ended: the NEW selection for
  *   `reason=selection`) and `weapon` / `style` (the combat style's weapon class and its id).
  *
@@ -49,6 +58,10 @@ export const STUCK_PER_WINDOW = 4;
 export const STUCK_END_WATCH_MS = 30_000;
 /** A body that leaves the pose this soon after an attack press / movement key was released by it. */
 export const INPUT_RELEASE_WINDOW_MS = 250;
+/** TELEM.attack-repeat-stuck-trail — how many trail entries a stuck event carries, and how far before the end they reach. */
+export const TRAIL_MAX = 20;
+export const TRAIL_BEFORE_MS = 4000;
+const TRAIL_KEEP = 48;
 
 export const STUCK_ENDED_BY = ['attack_press', 'move_key', 'none_yet', 'server_ready', 'still_held', 'page_left', 'other'] as const;
 export type StuckEndedBy = typeof STUCK_ENDED_BY[number];
@@ -92,6 +105,8 @@ export interface ServerMotionNote {
   movementType: number;
   /** The interpreted state's forward command as sent (low 16 bits; 0 = left out, which reads as Ready). */
   forwardCommand: number;
+  /** The movement's style index as sent (low 16 bits of the MotionStance; 0 = none). */
+  style?: number;
 }
 
 interface Ids { era: string; server: string | null; trace: string; build: string }
@@ -131,6 +146,10 @@ export interface AttackRepeatEvent extends Ids {
   attacksSentSinceEnd?: number;
   attackPresses?: number;
   moveKeys?: number;
+  /** TELEM.attack-repeat-stuck-trail: ms the body has been held without a break, times it left the pose since the end, and the trail. */
+  heldMs?: number;
+  releases?: number;
+  trail?: string;
 }
 
 export interface AttackRepeatReporterOptions {
@@ -170,6 +189,9 @@ interface Ended {
   afterNoneYet: boolean;
   /** The last tick that read the body still held (after `none_yet`). */
   heldSeenAt: number;
+  /** When the body's current unbroken hold began (null: not held at the last read), and the times it left the pose. */
+  heldFrom: number | null;
+  releases: number;
 }
 
 export class AttackRepeatReporter {
@@ -184,6 +206,8 @@ export class AttackRepeatReporter {
   private readonly stuckEndPosts: number[] = [];
   /** The last server motion applied to the player this session. */
   private lastServer: { at: number; note: ServerMotionNote } | null = null;
+  /** TELEM.attack-repeat-stuck-trail — the last TRAIL_KEEP server motions, attack events and sends this session. */
+  private trail: { at: number; what: string }[] = [];
   /** Events posted / held back by the caps (tests, debugging). */
   posted = 0;
   capped = 0;
@@ -198,17 +222,37 @@ export class AttackRepeatReporter {
     this.pendingEnd = null;
     this.watch = null;
     this.lastServer = null;
+    this.trail = [];
+  }
+
+  private note(what: string): void {
+    this.trail.push({ at: this.now(), what });
+    if (this.trail.length > TRAIL_KEEP) this.trail.shift();
+  }
+
+  /** The server's AttackDone (its code) or CommenceAttack (code null) arrived. Telemetry only. */
+  attackEvent(kind: 'done' | 'commence', code: number | null = null): void {
+    if (kind === 'commence') this.note('c');
+    else this.note(`d${typeof code === 'number' && Number.isInteger(code) && code >= 0 ? (code & 0xffff).toString(16) : '0'}`);
+  }
+
+  /** A CancelAttack went out. Telemetry only. */
+  cancelSent(): void {
+    this.note('x');
   }
 
   /** A live non-autonomous server movement was applied to the player. Telemetry only. */
   serverMotion(note: ServerMotionNote): void {
     const at = this.now();
     this.lastServer = { at, note: { movementType: note.movementType, forwardCommand: note.forwardCommand } };
+    const hex = (v: number | undefined): string => (typeof v === 'number' && Number.isInteger(v) && v >= 0 ? (v & 0xffff).toString(16) : '0');
+    this.note(`m${hex(note.style)}.${hex(note.forwardCommand)}.${hex(note.movementType & 0xff)}`);
     if (this.watch) { this.watch.serverMotions++; this.watch.lastServerAt = at; }
   }
 
   /** A TargetedMelee / MissileAttack went out. Telemetry only. */
   attackSent(): void {
+    this.note('a');
     if (this.watch) this.watch.attacksSent++;
   }
 
@@ -221,7 +265,9 @@ export class AttackRepeatReporter {
       selection: this.opts.selectionKind ? safe<SelectionKind | null>(this.opts.selectionKind, null) : null,
       style: this.opts.combatStyle ? safe(this.opts.combatStyle, null) : null,
       serverMotions: 0, attacksSent: 0, attackPresses: 0, moveKeys: 0, lastInput: null, lastServerAt: null, afterNoneYet: false, heldSeenAt: 0,
+      heldFrom: null, releases: 0,
     };
+    if (e.body.heldByServer === true) e.heldFrom = e.at;
     this.pendingEnd = e;
     this.watch = e;
   }
@@ -248,6 +294,7 @@ export class AttackRepeatReporter {
     }
     const body = safe(this.opts.body, NO_BODY);
     this.watch = null;
+    this.readHold(w, body);
     if (body.heldByServer === true) this.postStuck(w, body, held, by);
   }
 
@@ -257,8 +304,11 @@ export class AttackRepeatReporter {
     const p = this.pendingEnd;
     if (p && now - p.at >= TARGET_DEATH_GRACE_MS) this.settleEnd(p);
     const w = this.watch;
+    // TELEM.attack-repeat-stuck-trail — the hold is read every frame while a repeat's end is watched.
+    const read = w ? safe(this.opts.body, NO_BODY) : NO_BODY;
+    if (w) this.readHold(w, read);
     if (w && w.afterNoneYet) {
-      const body = safe(this.opts.body, NO_BODY);
+      const body = read;
       if (body.heldByServer !== true) {
         const input = w.lastInput && now - w.lastInput.at <= INPUT_RELEASE_WINDOW_MS ? w.lastInput.by : null;
         // A server motion since the last read that saw the body held took it out of the pose.
@@ -272,13 +322,23 @@ export class AttackRepeatReporter {
         w.heldSeenAt = now;
       }
     } else if (w && now - w.at >= STUCK_CHECK_MS) {
-      const body = safe(this.opts.body, NO_BODY);
+      const body = read;
       if (body.heldByServer === true && this.postStuck(w, body, now - w.at, 'none_yet')) {
         w.afterNoneYet = true;
         w.heldSeenAt = now;
       } else {
         this.watch = null;
       }
+    }
+  }
+
+  /** One read of the body for the watched end: the unbroken hold's start, and each time the body left the pose. */
+  private readHold(w: Ended, body: AttackBodyState): void {
+    if (body.heldByServer === true) {
+      if (w.heldFrom === null) w.heldFrom = this.now();
+    } else if (w.heldFrom !== null) {
+      w.heldFrom = null;
+      w.releases++;
     }
   }
 
@@ -312,9 +372,13 @@ export class AttackRepeatReporter {
   }
 
   /** What happened since the repeat ended. */
-  private since(e: Ended): Pick<AttackRepeatEvent, 'serverMotionsSinceEnd' | 'sinceServerMotionMs' | 'lastServerForward' | 'lastServerMoveType' | 'attacksSentSinceEnd' | 'attackPresses' | 'moveKeys'> {
+  private since(e: Ended): Pick<AttackRepeatEvent, 'serverMotionsSinceEnd' | 'sinceServerMotionMs' | 'lastServerForward' | 'lastServerMoveType' | 'attacksSentSinceEnd' | 'attackPresses' | 'moveKeys' | 'heldMs' | 'releases' | 'trail'> {
     const s = this.lastServer;
+    const trail = this.trail.filter((t) => t.at >= e.at - TRAIL_BEFORE_MS).slice(-TRAIL_MAX);
     return {
+      heldMs: e.heldFrom === null ? 0 : Math.max(0, Math.round(this.now() - e.heldFrom)),
+      releases: e.releases,
+      trail: trail.map((t) => `${Math.round(t.at - e.at)}:${t.what}`).join(','),
       serverMotionsSinceEnd: e.serverMotions,
       sinceServerMotionMs: s ? Math.max(0, Math.round(this.now() - s.at)) : null,
       lastServerForward: s && Number.isInteger(s.note.forwardCommand) && s.note.forwardCommand >= 0 ? (s.note.forwardCommand & 0xffff).toString(16) : null,

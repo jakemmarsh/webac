@@ -17,7 +17,7 @@ import {
   type WorldEvent, type FirstMinuteEvent, type WorldLeftEvent, type WorldModal, type WorldScreen,
 } from '../packages/renderer/src/telemetry/WorldReporter';
 import { ErrorReporter } from '../packages/renderer/src/telemetry/ErrorReporter';
-import { sanitizeClientWorld } from '../services/ws-tcp-bridge/src/clientWorld';
+import { sanitizeClientWorld, type ClientFirstMinuteEvent, type ClientWorldLeftEvent } from '../services/ws-tcp-bridge/src/clientWorld';
 import { resolveBridgeConfig, type BridgeConfig } from '../services/ws-tcp-bridge/src/bridgeUtil';
 import { createBridgeServer } from '../services/ws-tcp-bridge/src/server';
 import { renderPrometheus } from '../services/ws-tcp-bridge/src/metrics';
@@ -78,7 +78,7 @@ function rig(era = 'eor', server: string | null = 'coldeve', endpoint: string | 
   const state: Rig['state'] = { screen: 'portal_space', modal: null, moving: false, misses: 3, errors: 2, hidden: false };
   const r = new WorldReporter({
     endpoint, build: 'abc1234', trace: 'feedc0de12345678', era: () => era, server: () => server,
-    now: () => clock.t, send: (_u, b) => { events.push(JSON.parse(b) as WorldEvent); },
+    now: () => clock.t, send: (_u, b) => { const e = JSON.parse(b) as WorldEvent; if (e.outcome !== 'resource_beat') events.push(e); }, // resource beats (a loss sends one) are tests/verify-resource-beat.ts's
   });
   r.setSources({
     screen: () => state.screen, modal: () => state.modal, moving: () => state.moving,
@@ -390,8 +390,8 @@ describe('WorldReporter — OBS.context-loss-timeline (when each loss came, and 
     const left = g.events.find((e) => e.outcome === 'world_left') as WorldLeftEvent;
     expect(left.contextLossCount).toBe(2);
     expect(left.contextLosses).toEqual([
-      { atMs: loss1 - enterAt, restoreMs: 5740, hidden: false, screen: 'world', sinceTeleportMs: 120_000, glContexts: 1 },
-      { atMs: loss2 - enterAt, restoreMs: null, hidden: true, screen: 'world', sinceTeleportMs: 185_740, glContexts: 1 },
+      { atMs: loss1 - enterAt, restoreMs: 5740, hidden: false, screen: 'world', sinceTeleportMs: 120_000, glContexts: 1, pageMs: loss1 },
+      { atMs: loss2 - enterAt, restoreMs: null, hidden: true, screen: 'world', sinceTeleportMs: 185_740, glContexts: 1, pageMs: loss2 },
     ]);
     expect(sanitizeClientWorld(left)).toEqual(left);
     // The first_minute went out at 60 s, before any loss: an empty list.
@@ -434,15 +434,15 @@ describe('WorldReporter — OBS.context-loss-timeline (when each loss came, and 
 
   it('the bridge bounds the list: at most 8, malformed entries skipped, fields nulled, absent when not sent', () => {
     const entry = { atMs: 1000, restoreMs: 50, hidden: false, screen: 'world', sinceTeleportMs: 10, glContexts: 2 };
-    const many = sanitizeClientWorld({ outcome: 'world_left', exit: 'logout', contextLosses: Array.from({ length: 20 }, () => entry) })!;
+    const many = sanitizeClientWorld({ outcome: 'world_left', exit: 'logout', contextLosses: Array.from({ length: 20 }, () => entry) }) as ClientWorldLeftEvent;
     expect(many.contextLosses).toHaveLength(8);
     const bad = sanitizeClientWorld({
       outcome: 'first_minute',
       contextLosses: [null, 'x', [], { atMs: -1 }, { atMs: 1.5 },
         { atMs: 5, restoreMs: 1e12, hidden: 'no', screen: '<script>', sinceTeleportMs: -3, glContexts: 999, extra: 'name' }],
-    })!;
+    }) as ClientFirstMinuteEvent;
     expect(bad.contextLosses).toEqual([{ atMs: 5, restoreMs: null, hidden: null, screen: null, sinceTeleportMs: null, glContexts: null }]);
-    expect(sanitizeClientWorld({ outcome: 'world_left', contextLosses: 'lots' })!.contextLosses).toBeNull();
+    expect((sanitizeClientWorld({ outcome: 'world_left', contextLosses: 'lots' }) as ClientWorldLeftEvent).contextLosses).toBeNull();
     expect(Object.keys(sanitizeClientWorld({ outcome: 'world_left', exit: 'logout' })!)).not.toContain('contextLosses');
   });
 
@@ -575,7 +575,7 @@ describe('sanitizeClientWorld', () => {
 
   it("world_left keeps only a real session end and its own fields", () => {
     expect(sanitizeClientWorld({ outcome: 'world_left', exit: 'still_in', sessionMs: 5 })).toMatchObject({ exit: null, sessionMs: 5 });
-    expect(sanitizeClientWorld({ outcome: 'world_left', exit: 'hidden' })!.exit).toBeNull();
+    expect((sanitizeClientWorld({ outcome: 'world_left', exit: 'hidden' }) as ClientWorldLeftEvent).exit).toBeNull();
     const left = sanitizeClientWorld({ outcome: 'world_left', exit: 'logout', sessionMs: 90_000, keys: 5, frames: 10, gpu: 'discrete', eid: 'abcdef012345' })!;
     expect(left).toMatchObject({ exit: 'logout', sessionMs: 90_000 });
     expect(Object.keys(left).sort()).toEqual(WORLD_LEFT_BASE_KEYS);

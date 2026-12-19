@@ -81,7 +81,7 @@ function lossSession(restoreAfterMs: number | null, end: 'logout' | 'closed_tab'
   let errors = 0;
   const r = new WorldReporter({
     endpoint: 'http://x/client-preworld', build: 'b1', trace: '9f8e7d6c5b4a3210', era: () => 'dm', server: () => 'seedsow',
-    now: () => clock.t, send: (_u, b) => { events.push(JSON.parse(b) as WorldEvent); },
+    now: () => clock.t, send: (_u, b) => { const e = JSON.parse(b) as WorldEvent; if (e.outcome !== 'resource_beat') events.push(e); }, // resource beats (a loss sends one) are tests/verify-resource-beat.ts's
   });
   r.setSources({ screen: () => 'world', errors: () => errors });
   r.enteredWorld();
@@ -130,7 +130,7 @@ function shortDrop(endCause: string): WorldEvent {
   const clock = { t: 1000 };
   const r = new WorldReporter({
     endpoint: 'http://x/client-preworld', build: 'b1', trace: 'ac6e6987479b6043', era: () => 'eor', server: () => 'coldeve',
-    now: () => clock.t, send: (_u, b) => { events.push(JSON.parse(b) as WorldEvent); },
+    now: () => clock.t, send: (_u, b) => { const e = JSON.parse(b) as WorldEvent; if (e.outcome !== 'resource_beat') events.push(e); }, // resource beats (a loss sends one) are tests/verify-resource-beat.ts's
   });
   r.setSources({ screen: () => 'world', errors: () => 0 });
   r.enteredWorld();
