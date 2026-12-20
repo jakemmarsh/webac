@@ -34,7 +34,15 @@
  *     TRAIL_BEFORE_MS before the end until now, oldest first, each `<ms from the end>:<what>` with what =
  *     `m<style>.<forward>.<movement type>` a server motion applied to the player (hex style index and forward
  *     command as sent, 0 = left out), `d<code>` an AttackDone (hex code), `c` a CommenceAttack, `a` an attack
- *     request sent, `x` a CancelAttack sent.
+ *     request sent, `x` a CancelAttack sent (and j / q / g / l, below).
+ *   TELEM.attack-repeat-stuck-jump-net (2026-12-20): a `reason=jump` stuck event (the server's next shot began
+ *     60 ms after the CancelAttack, then no Ready for 873 ms) could not say whether the player ever left the ground
+ *     (a server motion drops a jump charge: CommandInterpreter::LoseControlToServer @ 006b3170) or whether the
+ *     server's messages had stopped arriving. Every event now carries `airborne` (the body is off the ground at the
+ *     read); the stuck events `airMs` (ms off the ground since the repeat ended, read every frame) and `net` (the
+ *     connection's bounded diagnostics at the read, as portal_use_failed carries them: rxAgoMs, rxHeld, rxMissing,
+ *     stallMs...); and the trail four more marks, read once a frame: `j` a jump charge began, `q` it ended without
+ *     the body leaving the ground (dropped or refused), `g` the body left the ground, `l` it landed.
  *   Every event also carries `selection` (the kind of object selected when the repeat ended: the NEW selection for
  *   `reason=selection`) and `weapon` / `style` (the combat style's weapon class and its id).
  *
@@ -44,6 +52,7 @@
  */
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
 import type { RepeatEndInfo, RepeatEndReason } from '../controllers/AttackRequest.js';
+import { boundNetDiagnostics } from '@ac/network';
 
 /** How long an ended repeat waits for its target's death before it is reported. */
 export const TARGET_DEATH_GRACE_MS = 1000;
@@ -75,6 +84,12 @@ export interface AttackBodyState {
   motionsPending: boolean | null;
   controlledByServer: boolean | null;
   moveToActive: boolean | null;
+}
+
+/** The jump state now (CharacterAnimController.jumpCharging / .airborne). */
+export interface AttackJumpState {
+  charging: boolean;
+  airborne: boolean;
 }
 
 /** The kind of object selected (never which one). */
@@ -133,6 +148,8 @@ export interface AttackRepeatEvent extends Ids {
   /** The combat style when the repeat ended: its weapon class, and its id (lowercase hex of the low 16 bits). */
   weapon: WeaponClass | null;
   style: string | null;
+  /** TELEM.attack-repeat-stuck-jump-net: the body is off the ground at the read (null: not known). */
+  airborne: boolean | null;
   /** attack_repeat_stuck / _stuck_end only: ms since the repeat ended, and what released the body (none_yet: still held). */
   stuckMs?: number;
   endedBy?: StuckEndedBy;
@@ -150,6 +167,9 @@ export interface AttackRepeatEvent extends Ids {
   heldMs?: number;
   releases?: number;
   trail?: string;
+  /** TELEM.attack-repeat-stuck-jump-net: ms the body was off the ground since the repeat ended, and the connection at the read. */
+  airMs?: number;
+  net?: NonNullable<ReturnType<typeof boundNetDiagnostics>>;
 }
 
 export interface AttackRepeatReporterOptions {
@@ -166,6 +186,8 @@ export interface AttackRepeatReporterOptions {
   selectionKind?: () => SelectionKind;
   /** The player's combat style now (MotionStance id). */
   combatStyle?: () => number | null;
+  /** The jump state now, read once a frame (the trail's j / q / g / l marks, `airborne`, `airMs`). */
+  jump?: () => AttackJumpState;
   now?: () => number;
   send?: TelemetrySend;
 }
@@ -192,6 +214,9 @@ interface Ended {
   /** When the body's current unbroken hold began (null: not held at the last read), and the times it left the pose. */
   heldFrom: number | null;
   releases: number;
+  /** ms the body was off the ground since the end, and the last frame that read it. */
+  airMs: number;
+  airReadAt: number;
 }
 
 export class AttackRepeatReporter {
@@ -208,6 +233,10 @@ export class AttackRepeatReporter {
   private lastServer: { at: number; note: ServerMotionNote } | null = null;
   /** TELEM.attack-repeat-stuck-trail — the last TRAIL_KEEP server motions, attack events and sends this session. */
   private trail: { at: number; what: string }[] = [];
+  /** The jump state at the last frame (null: not read yet this session). */
+  private lastJump: AttackJumpState | null = null;
+  /** The session connection's getDiagnostics (setNetDiagnostics). */
+  private netDiagnostics: (() => unknown) | null = null;
   /** Events posted / held back by the caps (tests, debugging). */
   posted = 0;
   capped = 0;
@@ -223,6 +252,42 @@ export class AttackRepeatReporter {
     this.watch = null;
     this.lastServer = null;
     this.trail = [];
+    this.lastJump = null;
+  }
+
+  /** The session connection's diagnostics (made after the reporter, again on each connect). Telemetry only. */
+  setNetDiagnostics(read: (() => unknown) | null): void {
+    this.netDiagnostics = read;
+  }
+
+  /** `{ net }` with the connection's bounded diagnostics now, else nothing. */
+  private netField(): { net?: AttackRepeatEvent['net'] } {
+    if (!this.netDiagnostics) return {};
+    try {
+      const net = boundNetDiagnostics(this.netDiagnostics());
+      return net ? { net } : {};
+    } catch { return {}; }
+  }
+
+  /** Once a frame: the jump state's changes go on the trail, and a watched end counts its time off the ground. */
+  private readJump(): void {
+    if (!this.opts.jump) return;
+    const j = safe<AttackJumpState | null>(this.opts.jump, null);
+    if (!j) return;
+    const now = { charging: j.charging === true, airborne: j.airborne === true };
+    const was = this.lastJump;
+    this.lastJump = now;
+    const w = this.watch;
+    if (w) {
+      const t = this.now();
+      if (was?.airborne && now.airborne) w.airMs += Math.max(0, t - w.airReadAt);
+      w.airReadAt = t;
+    }
+    if (!was) return;
+    if (!was.charging && now.charging) this.note('j');
+    if (!was.airborne && now.airborne) this.note('g');
+    else if (was.charging && !now.charging) this.note('q'); // the charge ended with the body still on the ground
+    if (was.airborne && !now.airborne) this.note('l');
   }
 
   private note(what: string): void {
@@ -265,7 +330,7 @@ export class AttackRepeatReporter {
       selection: this.opts.selectionKind ? safe<SelectionKind | null>(this.opts.selectionKind, null) : null,
       style: this.opts.combatStyle ? safe(this.opts.combatStyle, null) : null,
       serverMotions: 0, attacksSent: 0, attackPresses: 0, moveKeys: 0, lastInput: null, lastServerAt: null, afterNoneYet: false, heldSeenAt: 0,
-      heldFrom: null, releases: 0,
+      heldFrom: null, releases: 0, airMs: 0, airReadAt: this.now(),
     };
     if (e.body.heldByServer === true) e.heldFrom = e.at;
     this.pendingEnd = e;
@@ -301,6 +366,7 @@ export class AttackRepeatReporter {
   /** Once per frame. */
   tick(): void {
     const now = this.now();
+    this.readJump();
     const p = this.pendingEnd;
     if (p && now - p.at >= TARGET_DEATH_GRACE_MS) this.settleEnd(p);
     const w = this.watch;
@@ -361,23 +427,24 @@ export class AttackRepeatReporter {
 
   private postStuck(e: Ended, body: AttackBodyState, heldMs: number, by: StuckEndedBy): boolean {
     if (!this.allow(this.stuckPosts, STUCK_PER_WINDOW)) return false;
-    this.post({ outcome: 'attack_repeat_stuck', ...this.ids(), ...this.fields(e, body), ...this.since(e), stuckMs: Math.max(0, Math.round(heldMs)), endedBy: by });
+    this.post({ outcome: 'attack_repeat_stuck', ...this.ids(), ...this.fields(e, body), ...this.since(e), stuckMs: Math.max(0, Math.round(heldMs)), endedBy: by, ...this.netField() });
     return true;
   }
 
   /** One per posted `none_yet` (so at most STUCK_PER_WINDOW per window as well). */
   private postStuckEnd(e: Ended, body: AttackBodyState, heldMs: number, by: StuckEndedBy): void {
     if (!this.allow(this.stuckEndPosts, STUCK_PER_WINDOW)) return;
-    this.post({ outcome: 'attack_repeat_stuck_end', ...this.ids(), ...this.fields(e, body), ...this.since(e), stuckMs: Math.max(0, Math.round(heldMs)), endedBy: by });
+    this.post({ outcome: 'attack_repeat_stuck_end', ...this.ids(), ...this.fields(e, body), ...this.since(e), stuckMs: Math.max(0, Math.round(heldMs)), endedBy: by, ...this.netField() });
   }
 
   /** What happened since the repeat ended. */
-  private since(e: Ended): Pick<AttackRepeatEvent, 'serverMotionsSinceEnd' | 'sinceServerMotionMs' | 'lastServerForward' | 'lastServerMoveType' | 'attacksSentSinceEnd' | 'attackPresses' | 'moveKeys' | 'heldMs' | 'releases' | 'trail'> {
+  private since(e: Ended): Pick<AttackRepeatEvent, 'serverMotionsSinceEnd' | 'sinceServerMotionMs' | 'lastServerForward' | 'lastServerMoveType' | 'attacksSentSinceEnd' | 'attackPresses' | 'moveKeys' | 'heldMs' | 'releases' | 'trail' | 'airMs'> {
     const s = this.lastServer;
     const trail = this.trail.filter((t) => t.at >= e.at - TRAIL_BEFORE_MS).slice(-TRAIL_MAX);
     return {
       heldMs: e.heldFrom === null ? 0 : Math.max(0, Math.round(this.now() - e.heldFrom)),
       releases: e.releases,
+      airMs: Math.max(0, Math.round(e.airMs)),
       trail: trail.map((t) => `${Math.round(t.at - e.at)}:${t.what}`).join(','),
       serverMotionsSinceEnd: e.serverMotions,
       sinceServerMotionMs: s ? Math.max(0, Math.round(this.now() - s.at)) : null,
@@ -393,7 +460,7 @@ export class AttackRepeatReporter {
     return { era: safe(this.opts.era, 'unknown'), server: safe(this.opts.server, null), trace: this.opts.trace, build: this.opts.build };
   }
 
-  private fields(e: Ended, body: AttackBodyState): Pick<AttackRepeatEvent, 'reason' | 'error' | 'mode' | 'shots' | 'recommences' | 'sinceDoneMs' | 'sinceCommenceMs' | 'sinceSentMs' | 'forward' | 'heldByServer' | 'motionsPending' | 'controlledByServer' | 'moveToActive' | 'selection' | 'weapon' | 'style'> {
+  private fields(e: Ended, body: AttackBodyState): Pick<AttackRepeatEvent, 'reason' | 'error' | 'mode' | 'shots' | 'recommences' | 'sinceDoneMs' | 'sinceCommenceMs' | 'sinceSentMs' | 'forward' | 'heldByServer' | 'motionsPending' | 'controlledByServer' | 'moveToActive' | 'airborne' | 'selection' | 'weapon' | 'style'> {
     const info = e.info;
     return {
       reason: info.reason,
@@ -409,6 +476,7 @@ export class AttackRepeatReporter {
       motionsPending: body.motionsPending,
       controlledByServer: body.controlledByServer,
       moveToActive: body.moveToActive,
+      airborne: this.opts.jump ? (safe<AttackJumpState | null>(this.opts.jump, null)?.airborne ?? null) : null,
       selection: e.selection && (SELECTION_KINDS as readonly string[]).includes(e.selection) ? e.selection : null,
       weapon: weaponClassOfStyle(e.style),
       style: typeof e.style === 'number' && Number.isFinite(e.style) && e.style !== 0 ? (e.style & 0xffff).toString(16) : null,

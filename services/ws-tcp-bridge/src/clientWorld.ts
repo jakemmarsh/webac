@@ -998,6 +998,10 @@ export interface ClientAttackRepeatEvent extends WorldIds {
   heldMs: number | null;
   releases: number | null;
   trail: string | null;
+  /** TELEM.attack-repeat-stuck-jump-net: off the ground at the read; ms off the ground since the end; the connection at the read. */
+  airborne: boolean | null;
+  airMs: number | null;
+  net?: NetDiag;
 }
 
 export function isAttackRepeatOutcome(v: unknown): boolean {
@@ -1026,6 +1030,7 @@ export function sanitizeClientAttackRepeat(body: unknown): ClientAttackRepeatEve
     motionsPending: bool(b.motionsPending),
     controlledByServer: bool(b.controlledByServer),
     moveToActive: bool(b.moveToActive),
+    airborne: bool(b.airborne),
     selection: pick(b.selection, ATTACK_REPEAT_SELECTION_KINDS),
     weapon: pick(b.weapon, ATTACK_REPEAT_WEAPON_CLASSES),
     style: match(b.style, /^[0-9a-f]{1,4}$/),
@@ -1040,8 +1045,10 @@ export function sanitizeClientAttackRepeat(body: unknown): ClientAttackRepeatEve
     moveKeys: stuck ? uint(b.moveKeys, 100_000) : null,
     heldMs: stuck ? uint(b.heldMs, ATTACK_REPEAT_MS_MAX) : null,
     releases: stuck ? uint(b.releases, 100_000) : null,
-    // `<ms from the end>:<m<style>.<forward>.<type> | d<code> | c | a | x>`, comma separated: hex, digits and those letters only.
-    trail: stuck ? match(b.trail, /^[-0-9a-f:.,mx]{0,400}$/) : null,
+    // `<ms from the end>:<m<style>.<forward>.<type> | d<code> | c | a | x | j | q | g | l>`, comma separated: hex, digits and those letters only.
+    trail: stuck ? match(b.trail, /^[-0-9a-f:.,mxjqgl]{0,400}$/) : null,
+    airMs: stuck ? uint(b.airMs, ATTACK_REPEAT_MS_MAX) : null,
+    ...(stuck ? netDiagField(b.net) : {}),
   };
 }
 

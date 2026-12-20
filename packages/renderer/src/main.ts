@@ -474,7 +474,7 @@ import { RefusalReporter, scrubNames, showServerText } from './telemetry/Refusal
 import { knownObjectNames, pendingRequestDetail, castRefusalDetail, selectionRefusalDetail, CastPressTracker, type RefusalDetail, type PlacedObject } from './telemetry/RefusalTemplates.js';
 import { ObjsendReporter, countReleasedInView, summarizeObjects, type ObjsendSnapshot } from './telemetry/ObjsendReporter.js';
 import { MoveLimiterReporter, RecentFrames } from './telemetry/MoveLimiterReporter.js';
-import { AttackRepeatReporter, type AttackBodyState, type SelectionKind } from './telemetry/AttackRepeatReporter.js';
+import { AttackRepeatReporter, type AttackBodyState, type AttackJumpState, type SelectionKind } from './telemetry/AttackRepeatReporter.js';
 import { PortalUseReporter, bodySpheresFromLayout, isPortalObject, serverReachTolerance, sweptPortalTouch, overlapsPortal, ownMovementTouch, serverFramePoint, type PortalSnapshot, type PortalUseHeld, type MoveToStopReason } from './telemetry/PortalUseReporter.js';
 import { accountTag, browserId, realLocalStorage } from './telemetry/LoginTags.js';
 import { PreworldReporter, bootCacheVerdict, bootReasonToken, streamedBootStage, type StreamBootPhase, chargenStepName, preworldScreenFor, preworldServerFor, reportConnectAttempts, serverIdFromUrl, type ChargenStepName, type LauncherLeaveReason, type PreworldScreen } from './telemetry/PreworldReporter.js';
@@ -917,6 +917,7 @@ let attackRepeatTargetAlive: (guid: number) => boolean = () => true;
 /** TELEM.attack-repeat-stuck-early-check: the kind of the selected object and the combat style (never which object). */
 let attackRepeatSelectionKind: () => SelectionKind = () => 'none';
 let attackRepeatCombatStyle: () => number | null = () => null;
+let attackRepeatJump: () => AttackJumpState = () => ({ charging: false, airborne: false });
 /** The frame rate last measured (frameStep's once-a-second count), for the move_limiter event. */
 let measuredFps = 0;
 /** TELEM.move-limiter-stall-context — the last 2 s of frame times (frameStep notes each), for the move_limiter event. */
@@ -1517,6 +1518,7 @@ async function main() {
     targetAlive: (guid) => attackRepeatTargetAlive(guid),
     selectionKind: () => attackRepeatSelectionKind(),
     combatStyle: () => attackRepeatCombatStyle(),
+    jump: () => attackRepeatJump(),
   });
   attackRepeatReporter.install(window, document);
   { const ar = attackRepeatReporter; worldReporter.onSessionStart(() => ar.sessionStarted()); }
@@ -8965,6 +8967,7 @@ async function main() {
   // (server or link lag vs a client bug). Every era: ClientConnection, Connection1999 and the worker client all have it.
   portalUseReporter?.setNetDiagnostics(() => aceConnection.getDiagnostics());
   objsendReporter?.setNetDiagnostics(() => aceConnection.getDiagnostics());
+  attackRepeatReporter?.setNetDiagnostics(() => aceConnection.getDiagnostics()); // TELEM.attack-repeat-stuck-jump-net
   // Close the session when the page really goes (pagehide), so no zombie socket is left.
   // The dirty PlayerModule goes out before the socket closes; the reporters read the
   // screen before the disconnect tears the world down.
@@ -15270,6 +15273,8 @@ async function main() {
       return obj && (obj.itemType & ItemType.Creature) !== 0 ? 'creature' : 'other';
     };
     attackRepeatCombatStyle = () => animController?.stanceId ?? null;
+    // TELEM.attack-repeat-stuck-jump-net — the jump charge and the body off the ground (CMotionInterp LeaveGround / HitGround).
+    attackRepeatJump = () => ({ charging: animController?.jumpCharging ?? false, airborne: animController?.airborne ?? false });
     // webac#16 — live triage: the attack state machine and the body's interpreted forward / server substate.
     exposeDebugGlobal('__attackRequest', attackRequest);
     exposeDebugGlobal('__attackAnimState', () => ({
