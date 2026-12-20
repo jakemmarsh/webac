@@ -447,7 +447,8 @@ const CHAR_ERROR_ROWS: ReadonlyMap<number, CharErrorRow> = new Map<number, CharE
   // ACE sends LOGON_SERVER_FULL for a full world, for its per-IP session cap
   // (MaximumAllowedSessionsPerIPAddress, NetworkManager.cs:143: every webAC player shares
   // the bridge's address), a closed world and a shutdown (CharacterHandler.cs). Retail's
-  // text already says to try later; the line adds the way out.
+  // text already says to try later; the line adds the way out. On a world known to have the
+  // per-address rule, a refusal of the login says so instead (worldDirectory loginFailureText).
   [CharacterError.LogonServerFull, { token: 'ID_CHAR_ERROR_LOGON_SERVER_FULL', surface: 'disconnected', nextStep: LOGON_SERVER_FULL_HINT }],
   [CharacterError.EnterGameCharacterLocked, { token: 'ID_CHAR_ERROR_ENTER_GAME_CHARACTER_LOCKED', surface: 'dialog' }],
   [CharacterError.SubscriptionExpired, { token: 'ID_CHAR_ERROR_SUBSCRIPTION_EXPIRED', surface: 'disconnected' }],

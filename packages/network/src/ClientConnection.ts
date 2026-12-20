@@ -299,6 +299,13 @@ export interface ConnectionEvent {
    */
   loginRetryScheduled?: boolean;
   /**
+   * On a CharacterError: it came before this socket's CharacterList, so it refuses the login itself
+   * (ACE NetworkManager's LoginRequest rejects: a full world, its per-address session cap) and is not
+   * a later refusal of an enter or create on an accepted login (CharacterHandler sends the same codes
+   * for a closed world or a shutdown). BUG.levistras-per-ip-session-cap.
+   */
+  beforeCharacterList?: boolean;
+  /**
    * CORE.17.k.b — on a client-side connection failure: the retail
    * ClientNet NetError token (table 0x23000010) that names it, e.g.
    * 'ID_ConnectionError_ClientTimedOutServer'.
@@ -2419,7 +2426,7 @@ export class ClientConnection {
           const loginRetryScheduled = !this.sessionPastLogin && (
             errorCode === CharacterError.Logon ? this.scheduleLoginRetryAfterReject()
               : resendRace ? this.scheduleLoginRetryAfterReject('server_crash_race', errorCode) : false);
-          this.emit({ type: 'error', error: `Server: ${userText}`, characterError: errorCode, loginRetryScheduled });
+          this.emit({ type: 'error', error: `Server: ${userText}`, characterError: errorCode, loginRetryScheduled, beforeCharacterList: !this.sessionPastLogin });
           break;
         }
 

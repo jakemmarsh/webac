@@ -427,7 +427,7 @@ import { SessionLifecycle, characterSlotIndex, isAutoEnterTargetStillValid } fro
 import { LoginRefusalMemory } from './session/LoginRefusalMemory.js';
 import { ProvenLoginRetry, firstTimeLoginRetryAllowed, type LoginCredentials } from './session/ProvenLoginRetry.js';
 import { LoginCaseFallback, LoginCaseMemory, passwordCaseFor } from './session/LoginCredentialCase.js';
-import { PageHideClose, armDropResume, pageHideCloseOpts, handleUnexpectedDrop, resumeAttemptRefusalIsFinal, sessionLiveForSend, silentReloginDrop, sleepDrop, stoppedAfterDrop } from './session/UnexpectedDrop.js';
+import { PageHideClose, armDropResume, pageHideCloseOpts, handleUnexpectedDrop, resumeAttemptCharacterError, resumeAttemptRefusalIsFinal, sessionLiveForSend, silentReloginDrop, sleepDrop, stoppedAfterDrop } from './session/UnexpectedDrop.js';
 import { LinkCheck, deadSessionCause, type LinkDeadCause } from './session/LinkCheck.js';
 import { SessionLiveness, sessionDropped, characterListRole } from './session/SessionLiveness.js';
 import { ChargenDraftStore, decideChargenDraft, CHARGEN_DRAFT_OFFER_TEXT, type ChargenDraftOwner } from './session/ChargenResume.js';
@@ -9414,10 +9414,11 @@ async function main() {
    * and with OK relaunching the connect cycle for a URL login, as the
    * Disconnected screen's button did (session/RefusalRoute.ts).
    */
-  const raiseAccountRefusal = (text: string, source: AccountEndSource): void => {
+  const raiseAccountRefusal = (text: string, source: AccountEndSource, opts: { resumeSpent?: boolean } = {}): void => {
     const route = accountRefusalRoute({
       inWorld: gameStarted || sessionLifecycle.inWorld,
-      resuming: sessionLifecycle.resumingAfterDrop,
+      // `resumeSpent`: the resume's last attempt was refused (its budget just ended it): still a resume's refusal.
+      resuming: sessionLifecycle.resumingAfterDrop || opts.resumeSpent === true,
       launcherLogin: !urlLogin.autoLogin,
     });
     // BUG.old-tab-quit-steals-account — the server or another login ended this account's session:
@@ -20389,15 +20390,33 @@ async function main() {
             // are the OK dialog over the launcher, and an unlisted code ends
             // the Entering World wait with the generic dialog instead of
             // leaving it up forever (session/RefusalRoute.ts).
+            // BUG.levistras-per-ip-session-cap — a resume attempt refused at login with LogonServerFull on a
+            // world with a per-address session rule: this page's own dead session can still hold its place,
+            // so it is a failed attempt (the next one on the resume's schedule), and the refusal only once
+            // the attempts are spent (UnexpectedDrop.resumeAttemptCharacterError). Reported per attempt, as
+            // a resume's NetError refusals are.
+            const resumeVerdict = resumeAttemptCharacterError(event, launcherWorld, sessionLifecycle.resumingAfterDrop, () => {
+              preworldReporter?.connectionError(event, characterErrorNotice(code).token || null);
+              return scheduleResume();
+            });
+            if (resumeVerdict === 'retrying') {
+              console.log('[AC] ACE: resume attempt refused by the per-address session rule (LogonServerFull) — the next attempt is scheduled');
+              break;
+            }
             // The enter is over (a refusal the player can answer by trying again).
             if (!sessionLifecycle.inWorld) { sessionLifecycle.noteEnterRefused(); enterRequestTimer.cancel(); }
             const inWorldNow = gameStarted || sessionLifecycle.inWorld;
-            const charError = characterErrorRoute(code, { inWorld: inWorldNow, connecting: gameUI.connectingScreenShown });
+            // BUG.levistras-per-ip-session-cap — a LogonServerFull that refuses the login on a world with a
+            // per-address session rule reads as that rule (ACE's form of the AC1999 server's ServerFull).
+            const charError = characterErrorRoute(code, {
+              inWorld: inWorldNow, connecting: gameUI.connectingScreenShown,
+              loginRefused: event.beforeCharacterList === true, world: launcherWorld,
+            });
             const notice = charError.notice;
-            if (!gameStarted) preworldReporter?.connectionError(event, notice.token || null);
+            if (!gameStarted && resumeVerdict !== 'spent') preworldReporter?.connectionError(event, notice.token || null);
             if (charError.route === 'account') {
               // TELEMETRY.account-taken-endcause — Logon in the world = the account logged in elsewhere.
-              raiseAccountRefusal(charError.text, { kind: 'character_error', code });
+              raiseAccountRefusal(charError.text, { kind: 'character_error', code }, { resumeSpent: resumeVerdict === 'spent' });
             } else if (charError.route === 'charselect') {
               // BUG.second-tab-in-world-refusal — the 0x0D budget spent: retail's text and the line for the tab seen in the world.
               const charSelectText = inWorldVerdict === 'dialog'

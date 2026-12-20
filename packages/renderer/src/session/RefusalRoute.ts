@@ -30,6 +30,7 @@
 
 import { CharacterError } from '@ac/shared';
 import { characterErrorNotice, type ConnectionNotice } from '../ui/ConnectionNotices.js';
+import { loginFailureText, type World } from '../launcher/worldDirectory.js';
 import type { WorldBootKind } from '../telemetry/WorldReporter.js';
 
 export interface RefusalContext {
@@ -92,10 +93,24 @@ export function genericEnterRefusalText(): string {
  * connect yet). A refusal there has no character select to return to, so a
  * would-be char-select dialog ends the connect as an account-level refusal
  * does (an OK alone would leave Please Wait up with nothing behind it).
+ *
+ * `loginRefused`: the code refused the login itself, before this connect's
+ * character list (ConnectionEvent.beforeCharacterList). Such an
+ * account-level refusal is worded for the launcher's `world` like a NetError
+ * login refusal (worldDirectory loginFailureText): a LogonServerFull on a
+ * world with a per-address session rule is that rule, a resume's attempt
+ * included (the Disconnected screen shows the same text). After the list
+ * the same code is ACE's closed world or shutdown, and keeps retail's text.
  */
-export function characterErrorRoute(code: number, ctx: { inWorld: boolean; connecting?: boolean }): CharacterErrorRoute {
+export function characterErrorRoute(
+  code: number,
+  ctx: { inWorld: boolean; connecting?: boolean; loginRefused?: boolean; world?: Pick<World, 'name' | 'registration' | 'registrationUrl' | 'perIpLimits'> | null },
+): CharacterErrorRoute {
   const notice = characterErrorNotice(code);
-  if (notice.surface === 'disconnected') return { route: 'account', text: notice.text, notice };
+  if (notice.surface === 'disconnected') {
+    const text = ctx.loginRefused ? loginFailureText(notice, ctx.world ?? null, false) : notice.text;
+    return { route: 'account', text, notice };
+  }
   if (notice.surface === 'none' && ctx.inWorld) return { route: 'none', text: notice.text, notice };
   const text = notice.surface === 'dialog' ? notice.text : genericEnterRefusalText();
   if (!ctx.inWorld && ctx.connecting) return { route: 'account', text, notice };

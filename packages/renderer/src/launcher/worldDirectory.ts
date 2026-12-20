@@ -392,8 +392,10 @@ export function perIpLogonFailedText(limits: PerIpLimits): string {
 
 /**
  * The line under a ServerFull on a world that caps the sessions online at
- * once from one address (max_sessions_per_ip): every webAC player counts
- * against the same cap, so the server is "full" for webAC only.
+ * once from one address (the AC1999 server's max_sessions_per_ip, as a
+ * NetError; ACE's MaximumAllowedSessionsPerIPAddress, as CharacterError
+ * LogonServerFull): every webAC player counts against the same cap, so the
+ * server is "full" for webAC only.
  */
 export function perIpServerFullText(limits: PerIpLimits): string {
   const n = limits.sessions;
@@ -509,6 +511,15 @@ export interface LoginFailureContext {
  * account online elsewhere (silentAccountOnlineWorld), with no tab of this
  * browser holding it (`context.silentUnansweredNoTab`), carries
  * ACCOUNT_ONLINE_ELSEWHERE_HINT (UX.gdl-silent-login-hint).
+ *
+ * ACE's form of a refused login is a CharacterError, not a NetError
+ * (session/RefusalRoute.ts characterErrorRoute passes those through here,
+ * with `inWorld` false only for a refusal of the login itself, before the
+ * character list). Its text arrives with its own next step and is returned
+ * as is, except LOGON_SERVER_FULL on a world with a per-address session
+ * rule: ACE sends it for MaximumAllowedSessionsPerIPAddress
+ * (NetworkManager.cs:119-143), so it reads as the NetError ServerFull does
+ * there (BUG.levistras-per-ip-session-cap).
  */
 export function loginFailureText(
   notice: { readonly token: string; readonly text: string },
@@ -542,6 +553,8 @@ export function loginFailureText(
   if (!inWorld && limits) {
     if (notice.token === 'ID_ConnectionError_ClientLogOnFailed' && limits.accounts > 0) return `${notice.text}\n\n${perIpLogonFailedText(limits)}`;
     if (notice.token === 'ID_ConnectionError_ServerFull' && limits.sessions > 0) return `${notice.text}\n\n${perIpServerFullText(limits)}`;
+    // The CharacterError's text carries LOGON_SERVER_FULL_HINT after a blank line: the per-address line replaces it.
+    if (notice.token === 'ID_CHAR_ERROR_LOGON_SERVER_FULL' && limits.sessions > 0) return `${notice.text.split('\n\n')[0]}\n\n${perIpServerFullText(limits)}`;
   }
   if (inWorld || !LOGIN_REFUSED_TOKENS.has(notice.token)) return withNextStep(notice.text, NET_ERROR_NEXT_STEP[notice.token]);
   if (world && worldRegistrationText(world)) return loginTimeoutText(notice.text, world);

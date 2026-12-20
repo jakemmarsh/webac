@@ -176,6 +176,7 @@ async function charSelect(): Promise<void> {
   await dialog('net-logon-failed-per-ip', 'STR_LOGIN_FAILED on a per-IP-capped world', `return ${WD}.loginFailureText(${notice('ID_ConnectionError_ClientLogOnFailed')}, ${perIp}, false)`);
   await dialog('net-server-full', 'Server full (STR_LOGIN_SERVER_FULL)', `return ${WD}.loginFailureText(${notice('ID_ConnectionError_ServerFull')}, ${world}, false)`);
   await dialog('net-server-full-per-ip', 'Server full on a per-IP-capped world', `return ${WD}.loginFailureText(${notice('ID_ConnectionError_ServerFull')}, ${perIp}, false)`);
+  await dialog('char-error-server-full-per-ip', "ACE's LogonServerFull (0x15) at login on a per-IP-capped world", `return ${WD}.loginFailureText(${CN}.characterErrorNotice(0x15), ${perIp}, false)`);
   await dialog('net-version-mismatch', 'Client version refused (NetVersionMismatch)', `return ${WD}.loginFailureText(${notice('ID_ConnectionError_NetVersionMismatch')}, ${world}, false)`);
   await dialog('net-server-closed', 'AC1999 server goes silent after granting (ServerClosedConnection)', `return ${WD}.loginFailureText(${notice('ID_ConnectionError_ServerClosedConnection')}, ${world}, false)`);
   for (const r of ['ip_cap', 'world_full', 'new_account_cap', 'new_account_unavailable']) {

@@ -204,6 +204,31 @@ export const JAWNTIDE_COMPAT: CompatEntry = {
 };
 
 /**
+ * Levistras (ACE, end of retail): three sessions online at once per source
+ * address (BUG.levistras-per-ip-session-cap). Prod bridge logs 2026-12-20
+ * 01:07-01:12Z: three webAC sessions (three accounts, three browsers) were in
+ * its world; a fourth player's login was refused nine times in five minutes
+ * with CharacterError 0x15 (LogonServerFull), and a fresh throwaway login
+ * through playwebac.com at 01:14Z got the same refusal while the world list
+ * showed 76 online, so the world itself was not full. ACE sends that code for
+ * its per-address cap (NetworkManager.cs:119-143,
+ * MaximumAllowedSessionsPerIPAddress: a login is let in while the address has
+ * fewer sessions than the cap). The world's own description says "2 account
+ * limit"; what was observed is three in and the fourth refused, so sessions 3.
+ * No account-creation cap is known (accounts 0).
+ * The client reads the 0x15 at login as the shared rule
+ * (renderer launcher/worldDirectory.ts loginFailureText). Per-session egress
+ * (BRIDGE_EGRESS_SERVERS `689438de-…:3`) would drop both, as for the others;
+ * it is not set (docs/per-ip-worlds.md).
+ */
+export const LEVISTRAS_COMPAT: CompatEntry = {
+  compat: 'ok',
+  // Fits the launcher's 2-line details note, like DreamWeave's.
+  warning: 'Only three webAC players can be on this world at a time.',
+  perIpLimits: { accounts: 0, sessions: 3 },
+};
+
+/**
  * Eras the end-of-retail login probe (eraDetect.ts) must never touch: a 1999
  * server speaks another protocol and auto-creates an account for any login.
  */
@@ -302,6 +327,8 @@ export const SERVER_COMPAT: CompatOverlay = {
     '0c4eec44-a1cc-44b9-84b3-9df3e283e54b': DARK_DESTINY, // Dark Destiny
     // Two accounts / two sessions per IP (AC1999_PUBLIC_COMPAT). serverList.AC1999_PUBLIC_SERVER.id.
     ac1999: AC1999_PUBLIC_COMPAT,
+    // Three sessions online per address (LEVISTRAS_COMPAT).
+    '689438de-0109-4a01-9d2b-d47c0b2bc0e9': LEVISTRAS_COMPAT, // Levistras
     // One character in the world per address (DREAMWEAVE_COMPAT).
     '1f069f0d-1b2a-421b-a723-297486a82cd7': DREAMWEAVE_COMPAT, // DreamWeave
   },

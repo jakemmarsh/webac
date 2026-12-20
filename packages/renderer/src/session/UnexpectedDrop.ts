@@ -18,6 +18,7 @@
  * logout (only SessionLifecycle.noteLoggedOut does), so the resume stands.
  */
 import { THREAD_STALL_MIN_MS, type LinkSample } from '@ac/network';
+import { CharacterError } from '@ac/shared';
 import type { SessionLifecycle } from './SessionLifecycle.js';
 import { deadSessionCause, type LinkDeadCause } from './LinkCheck.js';
 import { HIDDEN_CLOSE_HOLD_MS, VISIBLE_GOING_AWAY_HOLD_MS, WS_CLOSE_GOING_AWAY } from './RetryPolicy.js';
@@ -405,11 +406,52 @@ export function sessionLiveForSend(
  * attempt: a server that does not take this client's version will not take
  * it 5 or 10 s later (the Disconnected screen says to reload). Every other
  * failed attempt (no socket, a timeout, "Client logon failed", the account
- * still logged on) can clear and is retried on RESUME_DELAYS_MS.
+ * still logged on) can clear and is retried on RESUME_DELAYS_MS. Those are
+ * NetErrors; a CharacterError ends a resume unless
+ * resumeAttemptRefusalIsRetried names it.
  */
 export const RESUME_FINAL_REFUSAL_TOKENS: ReadonlySet<string> = new Set(['ID_ConnectionError_NetVersionMismatch']);
 
 /** A resume attempt failed with `token` (the ConnectionNotice token): stop resuming. */
 export function resumeAttemptRefusalIsFinal(token: string | null | undefined): boolean {
   return !!token && RESUME_FINAL_REFUSAL_TOKENS.has(token);
+}
+
+/**
+ * BUG.levistras-per-ip-session-cap — a resume attempt's CharacterError that
+ * is a failed attempt like any other, not the account-level end every other
+ * CharacterError is: ACE's LogonServerFull (0x15) refusing the login itself
+ * (before the character list) on a world with a per-address session rule
+ * (`perIpLimits.sessions > 0`, which every webAC player shares). After a
+ * drop the player's own dead session can hold their place for some seconds
+ * (prod 2026-12-20, Levistras: a player's own relogs were refused at +0 s
+ * and +11 s and got in at +22 s), so the next attempt may pass. Never on a
+ * world without the rule (a full world stays full), nor after the list
+ * (ACE's closed world or shutdown).
+ */
+export function resumeAttemptRefusalIsRetried(
+  refusal: { readonly characterError?: number; readonly beforeCharacterList?: boolean },
+  world: { readonly perIpLimits?: { readonly sessions: number } | null } | null | undefined,
+): boolean {
+  return refusal.characterError === CharacterError.LogonServerFull && refusal.beforeCharacterList === true
+    && (world?.perIpLimits?.sessions ?? 0) > 0;
+}
+
+/**
+ * What a CharacterError does to the resume under way: 'retrying' (a refusal
+ * resumeAttemptRefusalIsRetried names, and `scheduleNext` granted the next
+ * attempt on the resume's own schedule, RESUME_DELAYS_MS), 'spent' (such a
+ * refusal with no attempt left: the Disconnected screen, with the refusal's
+ * text), or 'ends' (no resume under way, or any other CharacterError: handled
+ * as before, an account-level one ends the resume at once). `scheduleNext` is
+ * only called for a retried refusal of a resume under way.
+ */
+export function resumeAttemptCharacterError(
+  refusal: { readonly characterError?: number; readonly beforeCharacterList?: boolean },
+  world: { readonly perIpLimits?: { readonly sessions: number } | null } | null | undefined,
+  resuming: boolean,
+  scheduleNext: () => boolean,
+): 'retrying' | 'spent' | 'ends' {
+  if (!resuming || !resumeAttemptRefusalIsRetried(refusal, world)) return 'ends';
+  return scheduleNext() ? 'retrying' : 'spent';
 }

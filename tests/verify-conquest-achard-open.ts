@@ -92,8 +92,10 @@ describe('COMPAT.conquest-achard-open — the overlay', () => {
       compat: 'beta', note: 'GDLE: beta',
       registration: 'Register on the Harvestbud website first (lower-case names only).', registrationUrl: 'http://harvestbud.gdleac.com/',
     });
-    // The same ids as before the change, minus the two reopened worlds.
-    expect(Object.keys(SERVER_COMPAT.byId)).toHaveLength(10);
+    // The same ids as before the change, minus the two reopened worlds; plus Levistras's
+    // per-address session rule since (BUG.levistras-per-ip-session-cap, 2026-12-20).
+    expect(Object.keys(SERVER_COMPAT.byId)).toHaveLength(11);
+    expect(SERVER_COMPAT.byId['689438de-0109-4a01-9d2b-d47c0b2bc0e9']).toMatchObject({ compat: 'ok', perIpLimits: { accounts: 0, sessions: 3 } });
     expect(Object.keys(SERVER_COMPAT.byEmu).sort()).toEqual(['AC1999', 'GDL', 'GDLE']);
   });
 });
