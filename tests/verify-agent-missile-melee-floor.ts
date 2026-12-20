@@ -291,7 +291,9 @@ describe('ac_attack with a bow at a target that is on you (Cave of Alabree, AC19
     }
   });
 
-  it('the server is the judge: two "hit the environment" answers end the attack with the count (no third arrow)', async () => {
+  // 2026-12-20 (AGENT.archer-hour item 11): two such answers ended the attack on a monster alive and in melee, the
+  // worst moment to stop. On you, it shoots on: MISSILE_ON_YOU_BLIND_SHOTS while no arrow has reached it, then ends.
+  it('the server is the judge: with it on you and no arrow reaching it, the attack shoots on for 6 "hit the environment" answers, then ends with the count', async () => {
     shreth(1.9, 1);
     host.missileLineOfFire = () => FLOOR;
     run(api, host, 100); bitten(); run(api, host, 100);
@@ -299,9 +301,32 @@ describe('ac_attack with a bow at a target that is on you (Cave of Alabree, AC19
     run(api, host, 100);
     hitEnvironment(); bitten(); run(api, host, 1600);
     hitEnvironment(); bitten(); run(api, host, 200);
+    // Not ended at two: said, and the next arrow goes out.
+    expect(texts('target-lost')).toEqual([]);
+    expect(texts('chat').filter((t) => /\[Agent\] 2 shots in a row hit the environment with Gnawer Shreth on you \([\d.]+ m\), 2 this fight: none has reached it yet \(the attack ends at 6 if none does\)\. Shooting on: it is in melee with you and there is no better spot\. ac_combat_mode mode=melee fights it hand to hand instead/.test(t))).toHaveLength(1);
+    run(api, host, 1600);
+    expect(shots().length).toBeGreaterThanOrEqual(3);
+    for (let i = 0; i < 4; i++) { hitEnvironment(); bitten(); run(api, host, 1600); }
     await settle(20_000);
-    expect(shots()).toHaveLength(2);
-    expect(texts('target-lost')).toEqual([expect.stringMatching(/Gnawer Shreth #600207fe: no clear shot: 2 shots hit the environment from here and there is no better spot to move to/)]);
+    const spent = shots().length;
+    expect(texts('target-lost')).toEqual([expect.stringMatching(/Gnawer Shreth #600207fe: no clear shot: 6 shots hit the environment from here and there is no better spot to move to/)]);
+    await settle(5000);
+    expect(shots().length).toBe(spent);
+  });
+
+  it('once an arrow of this attack has reached it, environment hits with it on you never end the attack', async () => {
+    shreth(1.9, 1);
+    host.missileLineOfFire = () => FLOOR;
+    run(api, host, 100); bitten(); run(api, host, 100);
+    api.attack('Gnawer Shreth');
+    run(api, host, 100);
+    api.pushChat('You hit Gnawer Shreth for 5 points of piercing damage!', 0x06); host.pending = false; api.pushAttackDone(); run(api, host, 1600);
+    for (let i = 0; i < 10; i++) { hitEnvironment(); bitten(); run(api, host, 1600); }
+    await settle(3000);
+    expect(texts('target-lost')).toEqual([]);
+    expect(host.sent).not.toContain('cancel');
+    expect(shots().length).toBeGreaterThanOrEqual(8); // well past the two that used to end it and the six a blind fight gets
+    expect(texts('chat').some((t) => /hit the environment with Gnawer Shreth on you .*your arrows have reached it from here, so the line is open\. Shooting on/.test(t))).toBe(true);
   });
 
   it('it reaches you while the attack is closing in on a blocked line: the shooting starts', async () => {

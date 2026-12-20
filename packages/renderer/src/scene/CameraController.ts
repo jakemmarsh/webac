@@ -1479,8 +1479,11 @@ export class CameraController {
    * movement stay in sync (both scale by runRate).
    *
    * @param dt Delta time in seconds
+   * @param bodyHeld The player's PhysicsState has Hidden (portal space, until the server answers LoginComplete):
+   *   CPhysicsObj::UpdatePositionInternal @ 00512c30 then skips CPartArray::Update, so the sequence does not
+   *   advance and gives no offset or turn. The camera's own look and zoom go on; the body neither turns nor moves.
    */
-  update(dt: number): void {
+  update(dt: number, bodyHeld = false): void {
     // CameraSet::UpdateCamera: a held zoom key ticks Closer / Farther with
     // the time since the last tick.
     if (this.heldZoom !== 0) this.zoomTick(this.heldZoom < 0, dt);
@@ -1498,6 +1501,10 @@ export class CameraController {
     this.mouseDeltaX = 0;
     this.mouseDeltaY = 0;
     this.updateViewPitch();
+    if (bodyHeld) {
+      this.camera.rotation.set(this.appliedViewPitch, this.yaw, 0, 'YXZ');
+      return;
+    }
 
     // Keyboard turning — turns the player (A/D keys)
     let turnRate = BASE_TURN_RATE;

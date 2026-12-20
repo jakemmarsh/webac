@@ -21,9 +21,17 @@
  * after the PlayerDescription is applied (@ 346045).
  */
 
+/**
+ * Which of the three sends put a LoginComplete on the wire (telemetry, TeleportLedger `lcVia`):
+ * 'anim' at the teleport animation's end, 'contents' once a pending send's contained objects arrived,
+ * 'valve' by the safety valve.
+ */
+export const LOGIN_COMPLETE_VIAS = ['anim', 'contents', 'valve'] as const;
+export type LoginCompleteVia = typeof LOGIN_COMPLETE_VIAS[number];
+
 export interface LoginCompleteDeps {
   /** Queue the LoginComplete game action. */
-  send(): void;
+  send(via: LoginCompleteVia): void;
 }
 
 export class LoginCompleteNotifier {
@@ -109,8 +117,9 @@ export class LoginCompleteNotifier {
    */
   sendLoginCompleteNotification(): void {
     if (this.playerExists && this.allContainedObjectsExist()) {
+      const via: LoginCompleteVia = this.pending ? 'contents' : 'anim';
       this.pending = false;
-      this.deps.send();
+      this.deps.send(via);
       return;
     }
     this.pending = true;
@@ -132,7 +141,7 @@ export class LoginCompleteNotifier {
     if (!this.pending || !this.playerExists) return null;
     const missing = this.missingContained();
     this.pending = false;
-    this.deps.send();
+    this.deps.send('valve');
     return missing;
   }
 

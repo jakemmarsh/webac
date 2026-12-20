@@ -813,6 +813,13 @@ export interface EraClientRules {
   /** The trade-note rates (ShopSystem::SellPrice / BuyPrice; VTE-1). */
   promissoryNoteRates: PromissoryNoteRates;
   /**
+   * The era's servers' death rule for coins, for what the agent tools say of a purse: a death drops half your pyreals
+   * above this level. 5 on ACE and GDL / GDLE (ACE Player_Death.GetNumCoinsDropped; the GDL family's
+   * CPlayerWeenie death, `level > 5`); 0 on the AC1999 server, whose doNormalDeath takes half at every level
+   * (reference/ac1999/Server/Source/Player.cpp, coinDropFraction 0.5 with no level test).
+   */
+  deathCoinLossAboveLevel: number;
+  /**
    * The vendor's client-side sell gate (VendorProfile::InqAcceptability; VTE-6). End of retail
    * ('eor', @ 005d1a90): a Retained item is refused, a trade note is exempt from max_value. The 1999
    * client.exe ('ac1999', VendorProfile_InqAcceptability @ 0x005e1920): type mask, a zero unit
@@ -1337,6 +1344,7 @@ const EOR_CLIENT_RULES: EraClientRules = Object.freeze({
   vendorDropNeedsWholeStack: true,
   useWithTargetText: EOR_USE_WITH_TARGET_TEXT,
   promissoryNoteRates: PROMISSORY_NOTE_RATES_EOR,
+  deathCoinLossAboveLevel: 5,
   vendorAcceptability: 'eor' as const,
   vendorTypeFilters: EOR_VENDOR_TYPE_FILTERS,
   // ItemExamineUI::SetInscription @ 004ae2f0 (acclient.exe 0x3af564).
@@ -1442,6 +1450,7 @@ const AC1999_CLIENT_RULES: EraClientRules = Object.freeze({
   vendorDropNeedsWholeStack: false, // ItemHolder_AttemptPlaceIn3D → 0x004d00d0
   useWithTargetText: AC1999_USE_WITH_TARGET_TEXT,
   promissoryNoteRates: PROMISSORY_NOTE_RATES_1999, // ShopSystem_SellPrice @ 0x5f3ce0 / BuyPrice @ 0x5f3c70
+  deathCoinLossAboveLevel: 0, // the AC1999 server's doNormalDeath: half at every level
   vendorAcceptability: 'ac1999' as const, // VendorProfile_InqAcceptability @ 0x5e1920
   vendorTypeFilters: AC1999_VENDOR_TYPE_FILTERS,
   // ItemExaminePanel_SetInscription @ 0x0050b2e0: "(inscribe here)", centred in the block.

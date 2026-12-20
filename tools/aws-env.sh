@@ -10,7 +10,12 @@
 #
 # The host reads it on a forced deploy: bash tools/deploy-aws.sh --force --only bridge
 set -euo pipefail
-export AWS_PROFILE="${AWS_PROFILE:-webac}" AWS_REGION="${AWS_REGION:-us-east-1}"
+# The webac-deploy key reads and writes these (policy statement ServiceEnv, 2026-12-20), so no
+# `aws login` is needed; without that key it falls back to the webac login session.
+if [ -z "${AWS_PROFILE:-}" ]; then
+  if grep -qs '^\[webac-deploy\]' "${AWS_SHARED_CREDENTIALS_FILE:-$HOME/.aws/credentials}"; then AWS_PROFILE=webac-deploy; else AWS_PROFILE=webac; fi
+fi
+export AWS_PROFILE AWS_REGION="${AWS_REGION:-us-east-1}"
 op="${1:?usage: aws-env.sh show|set|unset web|bridge …}"; svc="${2:?service: web|bridge}"; shift 2
 name="/webac/$svc/env"
 current="$(aws ssm get-parameter --name "$name" --with-decryption --query Parameter.Value --output text 2>/dev/null || true)"

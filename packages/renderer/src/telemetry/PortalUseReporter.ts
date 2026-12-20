@@ -174,7 +174,7 @@
 import { boundNetDiagnostics } from '@ac/network';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
 import type { MoveToPhase } from '../controllers/MoveToManager.js';
-import { TeleportLedger, type EventGateState, type TeleportState } from './TeleportLedger.js';
+import { TeleportLedger, type EventGateState, type TeleportLcVia, type TeleportState } from './TeleportLedger.js';
 
 /**
  * OBS.portal-fail-net-snapshot (2026-12-05) — the connection's health when a failure or a late reply is built.
@@ -1179,7 +1179,16 @@ export class PortalUseReporter {
   teleportArrived(): void { this.ledger.arrivalPlaced(this.now()); }
 
   /** OBS.portal-fail-teleport-state — the LoginComplete game action went to the connection. */
-  loginCompleteSent(): void { this.ledger.loginCompleteSent(this.now()); }
+  loginCompleteSent(via: TeleportLcVia | null = null): void { this.ledger.loginCompleteSent(this.now(), via); }
+
+  /** BUG.portal-space-body-not-held — our own PhysicsState's Hidden bit (main.ts applyPlayerPhysicsState). */
+  ownHidden(hidden: boolean): void { this.ledger.ownHidden(hidden); }
+
+  /** BUG.portal-space-body-not-held — a frame in which our own physics moved the body (main.ts, after the substeps). */
+  bodyMoved(): void { this.ledger.bodyMoved(); }
+
+  /** BUG.portal-space-body-not-held — a tunnel viewport mounted (GameUI onPortalTunnelMounted). */
+  tunnelMounted(ok: boolean): void { this.ledger.tunnelMounted(ok); }
 
   /** OBS.portal-fail-teleport-state — the server sent our own position (an UpdatePosition for the player; server frame). */
   serverEcho(p: SentPoint | null, teleportAhead = false): void { this.ledger.selfEcho(this.now(), p, teleportAhead); }

@@ -33,7 +33,7 @@ import { connectionFailureRecovery } from '../packages/renderer/src/session/Acco
 import { accountRefusalRoute, characterErrorRoute, disconnectedQuitAction } from '../packages/renderer/src/session/RefusalRoute';
 import { loginFailureText } from '../packages/renderer/src/launcher/worldDirectory';
 import {
-  AccountTabGuard, accountSessionKey, type SessionChannelLike,
+  AccountTabGuard, accountSessionKey, CLAIM_SETTLE_MS, type SessionChannelLike,
 } from '../packages/renderer/src/session/AccountTabGuard';
 import {
   bridgeRefusalNotice, connectionFailureNotice, BRIDGE_IP_CAP_TEXT, BRIDGE_IP_CAP_TOKEN,
@@ -110,6 +110,19 @@ function opcodePacket(seq: number, opcode: number, fragSeq: number, arg?: number
   writeFragment(frag, payload, 0);
   return serverPacket(seq, PacketHeaderFlags.BlobFragments, payload);
 }
+
+/** ACE's ConnectRequest (PacketOutboundConnectRequest), as SendLoginRequestReject sends before its CharacterError. */
+function aceConnectRequest(): Uint8Array {
+  const payload = new Uint8Array(32);
+  const v = new DataView(payload.buffer);
+  v.setFloat64(0, 12345.0, true);
+  payload.fill(7, 8, 16);
+  v.setUint32(16, 0x0007, true);
+  payload.set([1, 2, 3, 4], 20);
+  payload.set([5, 6, 7, 8], 24);
+  return serverPacket(0, PacketHeaderFlags.ConnectRequest, payload);
+}
+const ERR_LOGON_SERVER_FULL = 0x15;
 
 const URL_COLDEVE = 'wss://bridge.example/connect?server=coldeve';
 
@@ -209,6 +222,62 @@ describe('AccountTabGuard — the latest login wins across tabs', () => {
     expect(a.stoodDown).toBe(1);
     expect(b.stoodDown).toBe(0);
     expect(FakeWebSocket.openCount).toBe(1);
+  });
+
+  // MON.ace-reject-connectrequest-claim — prod Levistras 2026-12-20 17:50:28Z (traces 6bc38da662ae657f,
+  // 88110e91caaec9fb): ACE's per-address cap answered a new tab's login with a ConnectRequest and then
+  // LogonServerFull (NetworkManager.SendLoginRequestReject), and the handshake's claim logged out the
+  // player's other tab on that account.
+  it("ACE's refusal after its ConnectRequest (per-address cap) never displaces the tab holding the account", () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    let t = 1_000;
+    const hub = new FakeChannelHub();
+    const a = makeTab(hub, 'tab-a', 'Player1', () => t);
+    const b = makeTab(hub, 'tab-b', 'Player1', () => t);
+    const wsA = connectTab(a);
+    wsA.serverSends(opcodePacket(2, CHARACTER_LIST, 0));
+    expect(a.guard.heldKey).not.toBeNull();
+
+    t += 60_000;
+    const wsB = connectTab(b);
+    wsB.serverSends(aceConnectRequest());
+    expect(b.events.some(e => e.type === 'handshakeComplete')).toBe(true);
+    wsB.serverSends(opcodePacket(2, CHARACTER_ERROR, 0, ERR_LOGON_SERVER_FULL));
+    expect(b.events.find(e => e.type === 'error')).toMatchObject({ characterError: ERR_LOGON_SERVER_FULL });
+    vi.advanceTimersByTime(CLAIM_SETTLE_MS * 5);
+    expect(a.stoodDown).toBe(0);
+    expect(wsA.closed).toBe(false);
+    expect(a.guard.heldKey).not.toBeNull();
+    expect(b.guard.heldKey).toBeNull();
+  });
+
+  it('a handshake with no refusal still claims once it settles (the AC1999 / GDL push before the list)', () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    let t = 1_000;
+    const hub = new FakeChannelHub();
+    const a = makeTab(hub, 'tab-a', 'Player1', () => t);
+    const b = makeTab(hub, 'tab-b', 'Player1', () => t);
+    const wsA = connectTab(a);
+    wsA.serverSends(opcodePacket(2, CHARACTER_LIST, 0));
+
+    t += 60_000;
+    const wsB = connectTab(b);
+    wsB.serverSends(aceConnectRequest());
+    vi.advanceTimersByTime(CLAIM_SETTLE_MS - 1);
+    expect(a.stoodDown).toBe(0);
+    vi.advanceTimersByTime(1);
+    expect(a.stoodDown).toBe(1);
+    expect(wsA.closed).toBe(true);
+    expect(b.guard.heldKey).not.toBeNull();
+    // The list after the claim does not claim twice.
+    wsB.serverSends(opcodePacket(2, CHARACTER_LIST, 0));
+    expect(a.stoodDown).toBe(1);
   });
 
   it('the genuine phantom case: with no other tab holding the account, a refused login still retries', () => {

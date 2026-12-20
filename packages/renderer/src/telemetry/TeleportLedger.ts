@@ -43,12 +43,28 @@
  * gate, `tpIgnored`); both old with `echoDist` far or `echoTp` > 0 = the server moved us and no PlayerTeleport
  * was dispatched (`fragDropped` / `fragSkipped` / `pktAborts` > 0 = ours dropped it; all 0 = it never arrived).
  *
- * Privacy: counts, durations, one distance and a closed token. No position, cell, name or guid.
+ * BUG.portal-space-body-not-held (2026-12-20) — the cause the fields above pointed at: a key held in portal space
+ * moved the body while the server still had it Hidden and Teleporting (a 5.3 m walk through a portal's centre,
+ * unseen, on local ACE; 44.5 m unechoed in prod), because nothing held a Hidden body as retail does
+ * (CPhysicsObj::UpdatePositionInternal @ 0x00512c30). These say whether that hold and its exit worked:
+ * - `hidden`: the player's own PhysicsState has Hidden now. True long after `lcMs` = the server never answered
+ *   our LoginComplete with the un-hiding SetState (it still has us Teleporting), and the body is held.
+ * - `moveOwed`: frames this session in which our own physics moved the body while a LoginComplete was owed.
+ *   0 since the fix; > 0 = a server that leaves the player un-Hidden while it waits for LoginComplete.
+ * - `lcVia`: how the last LoginComplete went out: 'anim' at the teleport animation's end, 'contents' once the
+ *   contained objects a pending send waited for arrived, 'valve' by the 15 s safety valve.
+ * - `tunFailed` / `tunFails`: the last tunnel viewport's renderer could not start (no WebGL context), and how
+ *   many did on this page (not reset by a world entry). The animation's timing no longer depends on it.
+ *
+ * Privacy: counts, durations, one distance and closed tokens. No position, cell, name or guid.
  * Eras: all three; GDLE and the AC1999 server take the same LoginComplete (Movement1999.ts passes 0xA1 through).
  */
 
 export const TELEPORT_KINDS = ['portal', 'other'] as const;
 export type TeleportKind = typeof TELEPORT_KINDS[number];
+/** LoginCompleteNotifier's LOGIN_COMPLETE_VIAS (kept in step by tests/verify-portal-space-body-held.ts). */
+export const TELEPORT_LC_VIAS = ['anim', 'contents', 'valve'] as const;
+export type TeleportLcVia = typeof TELEPORT_LC_VIAS[number];
 
 /** Counts are capped (a macro's session teleports thousands of times). */
 export const TELEPORT_COUNT_MAX = 9999;
@@ -73,6 +89,11 @@ export interface TeleportState {
   tpIgnored: number;
   gateMs: number | null;
   gateQueued: number;
+  hidden: boolean;
+  moveOwed: number;
+  lcVia: TeleportLcVia | null;
+  tunFailed: boolean | null;
+  tunFails: number;
 }
 
 /** The session event gate now (GatedEventQueue.heldMs / queuedCount). */
@@ -99,6 +120,13 @@ export class TeleportLedger {
   private echo: Point | null = null;
   private echoTp = 0;
   private tpIgnored = 0;
+  /** Not reset by a world entry: the player's CreateObject (which sets it) can come either side of it. */
+  private hidden = false;
+  private moveOwed = 0;
+  private lcVia: TeleportLcVia | null = null;
+  /** Page-wide (a login's tunnel can mount before the world entry resets the rest). */
+  private tunFailed: boolean | null = null;
+  private tunFails = 0;
 
   /** A world entry: the server holds a new login Teleporting until its LoginComplete (Player_Networking.cs:25). */
   entered(): void {
@@ -114,6 +142,8 @@ export class TeleportLedger {
     this.echo = null;
     this.echoTp = 0;
     this.tpIgnored = 0;
+    this.moveOwed = 0;
+    this.lcVia = null;
   }
 
   /** PlayerTeleport (0xF751). */
@@ -131,10 +161,23 @@ export class TeleportLedger {
   }
 
   /** The LoginComplete game action went to the connection. */
-  loginCompleteSent(now: number): void {
+  loginCompleteSent(now: number, via: TeleportLcVia | null = null): void {
     this.lcSent = bump(this.lcSent);
     this.lcOwed = false;
     this.lcAt = now;
+    this.lcVia = via !== null && (TELEPORT_LC_VIAS as readonly string[]).includes(via) ? via : null;
+  }
+
+  /** Our own PhysicsState's Hidden bit (the CreateObject's, then every SetState on our guid). */
+  ownHidden(hidden: boolean): void { this.hidden = hidden === true; }
+
+  /** A frame in which our own physics moved the body; counted while a LoginComplete is owed. */
+  bodyMoved(): void { if (this.lcOwed) this.moveOwed = bump(this.moveOwed); }
+
+  /** A tunnel viewport mounted; `ok` false = its renderer could not start. */
+  tunnelMounted(ok: boolean): void {
+    this.tunFailed = ok !== true;
+    if (this.tunFailed) this.tunFails = bump(this.tunFails);
   }
 
   /** A PlayerTeleport the handler ignored (no world session). */
@@ -172,6 +215,11 @@ export class TeleportLedger {
       tpIgnored: this.tpIgnored,
       gateMs: held === null ? null : Math.min(TELEPORT_MS_MAX, Math.max(0, Math.round(held))),
       gateQueued: Math.min(TELEPORT_COUNT_MAX, Math.max(0, Math.round(queued))),
+      hidden: this.hidden,
+      moveOwed: this.moveOwed,
+      lcVia: this.lcVia,
+      tunFailed: this.tunFailed,
+      tunFails: this.tunFails,
     };
   }
 }

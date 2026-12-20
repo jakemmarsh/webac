@@ -2422,3 +2422,28 @@ identify themselves.
   - On AC1999 the attackers list, "next=true: nothing else is on you" and the walk's stop for a hit were all blind
     until the Combat-channel fix above (same day): all three read `attackersOfMe` / the attacked events.
 
+- **An hour of an AC1999 archer, 13 reports and a wish (2026-12-20, AGENT.archer-hour-1220; progress.md has the evidence per item).**
+  - *Walks.* One set of stop rules, `AgentApi.askedWalkRules()`: ac_walk_to and every vendor walk (ac_vendor target=,
+    ac_buy / ac_sell vendor=, ac_sell all=true) use it. A vendor walk that stops answers "<vendor>'s window not
+    opened: the walk there (N m still to go) …" and opens or trades nothing. An action's own walk (use, use-on,
+    give, pick-up, loot: `ACTION_WALK`) stops for a damaging hit and for a monster that STARTS coming at you on the
+    way; it does not route round monsters, and one already swinging at you is the hit rule's.
+  - *Casters.* A kind one of whose spells took health from you (`seenKinds`, the only source: no description or
+    appraisal carries a spell book) is kept clear of by `casterClearM`: 30 m, or 5 m past the farthest it was seen
+    casting from, at most 45 (the walk's answer says "it casts: N m"); the aggro stop takes it with no level wait.
+  - *What is coming.* A kill's note and every loot / pick-up / give / trade answer name a monster coming at you
+    that has not hit yet (COMING AT YOU …). A next=true chain does not attack one still on its way.
+  - *Stance.* ac_combat_mode with an attack running ends the attack (and a use's pending restart). A kit's answer is
+    never a monster's swing line.
+  - *Archery.* "hit the environment" is every non-target collision, the ground included (both server families), so a
+    streak at a target that moved is its movement: inside the flat range the attack shoots on (twice an order). With
+    the target on you the attack shoots on too: without limit once an arrow has reached it, else 6 shots.
+  - *Tally.* Counted from the fight's first order (an order again within 2 min is the same fight); the killing blow
+    sends no damage line on either family and the tally says so.
+  - *Burden.* ac_inventory says each item's burden; a stack's follows its count; over 100% observe names the heaviest.
+  - *Money.* The money line's note and death facts come from the era's rules (AC1999: 110% to buy, face only at the
+    issuing vendor, 80% elsewhere; half the coins at every level).
+  - *Appraisals.* The page keeps what you carry or wear appraised whatever else is looked at (`rememberAppraisal`),
+    and ac_equip slot= reads them as plain ac_equip does.
+  - *Resting.* `ac_wait stamina_above=0.8 health_above=0.9`: a `rested` event when every mark is met; aggro and an
+    attack wake it first.

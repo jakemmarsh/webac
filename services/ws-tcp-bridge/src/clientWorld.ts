@@ -580,7 +580,18 @@ export interface PortalTeleportState {
   tpIgnored?: number | null;
   gateMs?: number | null;
   gateQueued?: number | null;
+  /**
+   * BUG.portal-space-body-not-held — the player's own PhysicsState has Hidden now (the body is held), frames its
+   * own physics moved the body while a LoginComplete was owed, how the last LoginComplete went out, and whether the
+   * last tunnel viewport's renderer failed to start (with the page's count of those). Absent from older pages.
+   */
+  hidden?: boolean | null;
+  moveOwed?: number | null;
+  lcVia?: typeof PORTAL_LC_VIAS[number] | null;
+  tunFailed?: boolean | null;
+  tunFails?: number | null;
 }
+export const PORTAL_LC_VIAS = ['anim', 'contents', 'valve'] as const;
 const TELEPORT_COUNT_MAX = 9999;
 const TELEPORT_MS_MAX = 86_400_000;
 
@@ -604,6 +615,11 @@ function teleportStateField(v: unknown): { tp?: PortalTeleportState } {
       ...('tpIgnored' in t ? { tpIgnored: uint(t.tpIgnored, TELEPORT_COUNT_MAX) } : {}),
       ...('gateMs' in t ? { gateMs: uint(t.gateMs, TELEPORT_MS_MAX) } : {}),
       ...('gateQueued' in t ? { gateQueued: uint(t.gateQueued, TELEPORT_COUNT_MAX) } : {}),
+      ...('hidden' in t ? { hidden: bool(t.hidden) } : {}),
+      ...('moveOwed' in t ? { moveOwed: uint(t.moveOwed, TELEPORT_COUNT_MAX) } : {}),
+      ...('lcVia' in t ? { lcVia: pick(t.lcVia, PORTAL_LC_VIAS) } : {}),
+      ...('tunFailed' in t ? { tunFailed: bool(t.tunFailed) } : {}),
+      ...('tunFails' in t ? { tunFails: uint(t.tunFails, TELEPORT_COUNT_MAX) } : {}),
     },
   };
 }

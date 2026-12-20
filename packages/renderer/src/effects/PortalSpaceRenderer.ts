@@ -243,6 +243,11 @@ export class PortalSpaceRenderer {
     }
   }
 
+  /** The animation is resident and started: `animFrame` is its real frame (else 0, and GameUI reads the clock). */
+  get animationPlaying(): boolean {
+    return this.animStart !== null && !!this.anim && this.anim.partFrames.length > 0;
+  }
+
   /** The tunnel animation's current frame number (CPhysicsObj::get_curr_frame_number). */
   get animFrame(): number {
     if (this.animStart === null || !this.anim) return 0;

@@ -9,6 +9,32 @@
  * it is non-zero (:785; ItemWorkmanship / NumItemsInMaterial, WorldObject_Properties.cs:1560).
  */
 
+/** How many appraisals the page keeps for the agent tools (main.ts agentAppraisals). */
+export const APPRAISALS_KEPT = 500;
+
+/**
+ * Keep an appraisal in the page's store, newest last, dropping the oldest once past `cap`: never one `keep` names
+ * (what you carry or wear), and an item appraised again counts as new.
+ *
+ * AGENT.equip-al-not-appraised (AC1999, prod 2026-12-20): ac_equip's swap line read "AL ? (not appraised)" for a coat
+ * appraised a moment before and a shirt appraised earlier. The store dropped its first-inserted key on every answer
+ * past 500, creatures' quiet level looks included, and a Map keeps a re-set key at its first place: a piece first
+ * appraised early in a long session was the next one out as soon as it was appraised again.
+ */
+export function rememberAppraisal<T>(store: Map<number, T>, guid: number, value: T, keep: (guid: number) => boolean, cap = APPRAISALS_KEPT): void {
+  const g = guid >>> 0;
+  store.delete(g);
+  store.set(g, value);
+  if (store.size <= cap) return;
+  let drop = store.size - cap;
+  for (const k of store.keys()) {
+    if (drop <= 0) break;
+    if (k === g || keep(k)) continue;
+    store.delete(k);
+    drop--;
+  }
+}
+
 /** What an inventory record (InventoryManager's InventoryItem, filled by buildInventoryEntry) holds of these. */
 export interface PublicDescRecord {
   weenieClassId?: number;
@@ -18,6 +44,7 @@ export interface PublicDescRecord {
   maxStructure?: number;
   workmanship?: number;
   objectDescFlags?: number;
+  burden?: number;
 }
 
 export interface PublicDescFields {
@@ -27,6 +54,8 @@ export interface PublicDescFields {
   structure?: number;
   workmanship?: number;
   objectDescFlags?: number;
+  /** Burden units (the whole stack's): worn rows carry it as carried rows do, since armor is most of a load. */
+  burden?: number;
 }
 
 /**
@@ -45,5 +74,6 @@ export function publicDescFields(rec: PublicDescRecord | undefined | null, fallb
   if (rec.structure || (rec.structure === 0 && rec.maxStructure)) out.structure = rec.structure;
   if (rec.workmanship) out.workmanship = rec.workmanship;
   if (rec.objectDescFlags !== undefined) out.objectDescFlags = rec.objectDescFlags;
+  if (rec.burden) out.burden = rec.burden;
   return out;
 }

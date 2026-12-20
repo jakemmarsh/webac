@@ -81,6 +81,8 @@ describe('OBS.portal-fail-teleport-state: the ledger on a portal failure', () =>
       tpMs: 61_000 + PORTAL_REPLY_MS, placedMs: 61_000 + PORTAL_REPLY_MS, lcMs: 61_000 - 4200 + PORTAL_REPLY_MS,
       tpKind: 'portal', echoMs: null, echoDist: null,
       echoTp: 0, tpIgnored: 0, gateMs: null, gateQueued: 0,
+      // BUG.portal-space-body-not-held (tests/verify-portal-space-body-held.ts): this rig reports no Hidden state, tunnel or send path.
+      hidden: false, moveOwed: 0, lcVia: null, tunFailed: null, tunFails: 0,
     });
   });
 
@@ -177,6 +179,8 @@ describe('OBS.portal-fail-teleport-state: the ledger on a portal failure', () =>
     expect(r.teleportState()).toEqual({
       tpRecv: 0, tpPlaced: 0, lcSent: 0, lcOwed: true, tpMs: null, placedMs: null, lcMs: null, tpKind: null, echoMs: null, echoDist: null,
       echoTp: 0, tpIgnored: 0, gateMs: null, gateQueued: 0,
+      // BUG.portal-space-body-not-held (tests/verify-portal-space-body-held.ts): this rig reports no Hidden state, tunnel or send path.
+      hidden: false, moveOwed: 0, lcVia: null, tunFailed: null, tunFails: 0,
     });
   });
 
@@ -220,7 +224,7 @@ describe('OBS.portal-fail-teleport-state: the ledger on a portal failure', () =>
     l.selfEcho(0, { x: 0, y: 0, z: 0 });
     const s = l.state(TELEPORT_MS_MAX * 3, { x: 1e9, y: 0, z: 0 });
     expect(s).toMatchObject({ tpRecv: TELEPORT_COUNT_MAX, tpPlaced: TELEPORT_COUNT_MAX, lcSent: TELEPORT_COUNT_MAX, tpMs: TELEPORT_MS_MAX, echoMs: TELEPORT_MS_MAX, echoDist: 99_999 });
-    expect(Object.keys(s).sort()).toEqual(['echoDist', 'echoMs', 'echoTp', 'gateMs', 'gateQueued', 'lcMs', 'lcOwed', 'lcSent', 'placedMs', 'tpIgnored', 'tpKind', 'tpMs', 'tpPlaced', 'tpRecv']);
+    expect(Object.keys(s).sort()).toEqual(['echoDist', 'echoMs', 'echoTp', 'gateMs', 'gateQueued', 'hidden', 'lcMs', 'lcOwed', 'lcSent', 'lcVia', 'moveOwed', 'placedMs', 'tpIgnored', 'tpKind', 'tpMs', 'tpPlaced', 'tpRecv', 'tunFailed', 'tunFails']);
     for (const v of Object.values(s)) expect(['number', 'boolean', 'string'].includes(typeof v) || v === null).toBe(true);
   });
 });

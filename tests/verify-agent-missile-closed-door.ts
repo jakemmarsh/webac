@@ -158,16 +158,20 @@ describe('ac_attack with a bow at a target behind a closed door (Rithwic Crypt, 
     expect(shots()).toHaveLength(2);
   });
 
-  it('B: no door seen and the target already beside you: the move off the spot goes nowhere, so the attack ends with the count instead of shooting on', async () => {
+  // 2026-12-20: with it on you the attack no longer ends at two (the worst moment to stop): it ends at
+  // MISSILE_ON_YOU_BLIND_SHOTS when no arrow of the attack has reached it, which a door the client cannot see still is.
+  it('B: no door seen and the target on you: no arrow reaches it, so after 6 into the environment the attack ends with the count instead of shooting on', async () => {
     shreth(1.8);
     host.missileLineOfFire = () => ({ dist: 1.8, blockedAt: null });
     api.attack('Gnawer Shreth');
     run(api, host, 100);
-    hitEnvironment(); bitten(); run(api, host, 1600);
-    hitEnvironment(); run(api, host, 200);
+    for (let i = 0; i < 6; i++) { hitEnvironment(); bitten(); run(api, host, 1600); }
     await settle(20_000);
-    expect(shots()).toHaveLength(2);
-    expect(texts('target-lost')).toEqual([expect.stringMatching(/Gnawer Shreth #80007201: no clear shot: 2 shots hit the environment from here and there is no better spot to move to/)]);
+    const spent = shots().length;
+    expect(spent).toBeLessThanOrEqual(7);
+    expect(texts('target-lost')).toEqual([expect.stringMatching(/Gnawer Shreth #80007201: no clear shot: 6 shots hit the environment from here and there is no better spot to move to/)]);
+    await settle(5000);
+    expect(shots().length).toBe(spent);
   });
 
   it('pin: one stray environment hit, then a hit of yours: the attack goes on', () => {

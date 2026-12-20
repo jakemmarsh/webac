@@ -91,13 +91,13 @@ describe('a buy or sale with the vendor far off is one task with one answer', ()
       if (!cut && host.t - t0 > 20_000) { cut = true; api.stopMoving(); }
     }))!;
     expect(r.ok).toBe(false);
-    expect(r.message).toMatch(/^nothing sold: Peddler's vendor window did not open/);
+    expect(r.message).toMatch(/^nothing sold: Peddler's window not opened: the walk there \(\d+ m still to go\) interrupted/);
     expect(host.me.pyreals).toBe(500);
     expect(host.inv.some((i) => i.guid === GEM)).toBe(true);
     expect(host.sent.some((s) => s.startsWith('sell '))).toBe(false);
     const done = taskDones().filter((t) => /^(sell|use): /.test(t));
     expect(done).toHaveLength(1);
-    expect(done[0]).toMatch(/^sell: nothing sold: Peddler's vendor window did not open/);
+    expect(done[0]).toMatch(/^sell: nothing sold: Peddler's window not opened: the walk there \(\d+ m still to go\) interrupted/);
   });
 
   it('a vendor beside you answers its own call: no task-done at all', async () => {

@@ -19,8 +19,8 @@ import type { InventoryItem, EquippedItem, SpellDefinition, NameFilterRules, Tab
 import { SPELLBOOK_FILTERS_DEFAULT, isSpellbookFilteredOut, spellbookLevelBit, spellbookOrder, spellbookNameOrder, spellbookSchoolBit, toggleSpellbookFilter, spellbookDeleteConfirmText, spellbookFilterOptions, spellbookPageSplit, type SpellbookFilterOptions } from './spellbookFilter.js';
 import { MagicSchool, magicSchoolColor, magicSchoolColorRGBA, LUMINANCE_MIN_LEVEL, getAppropriateName, StartingTown, SPELL_COMPONENT_DID_MAPPER_ID } from '@ac/shared';
 import { contractProgressText, contractTimedText, contractRepeatLeft, type ContractTiming } from '@ac/shared';
-import { TeleportAnimation, TeleportAnimState, PORTAL_SPACE_NOTICE } from '../effects/PortalSpaceModel.js';
-import { PortalSpaceRenderer, portalSpaceHookSound } from '../effects/PortalSpaceRenderer.js';
+import { TeleportAnimation, TeleportAnimState, PORTAL_SPACE_NOTICE, TELEPORT_ANIM_FRAMES } from '../effects/PortalSpaceModel.js';
+import { PortalSpaceRenderer, portalSpaceHookSound, portalAnimFrame } from '../effects/PortalSpaceRenderer.js';
 import { getAllegianceRankTitle, getDefaultCombatMode, encodeWindows1252, characterCreateErrorToken, characterCreateErrorFallbackText, playerText, CharacterGenerationVerificationResponse } from '@ac/shared';
 import type { ChargenBlockReason } from '../telemetry/PreworldReporter.js';
 import { SHIPPED_DEFAULT_LANDSCAPE_DRAW_DISTANCE } from '../world/LandscapeDrawDistance.js';
@@ -1251,6 +1251,10 @@ export interface GameUICallbacks {
    *  TAS_OFF at the end of TAS_WORLD_FADE_IN (gmSmartBoxUI::UseTime
    *  @ 004d6e30 → CPlayerSystem::SendLoginCompleteNotification). */
   onTeleportAnimationFinished?: () => void;
+  /** BUG.portal-space-body-not-held — the tunnel viewport mounted; `ok` false = its renderer could not start
+   *  (no WebGL context to spare). Telemetry only (TeleportLedger `tunFailed`): the animation's timing does
+   *  not depend on it (tunnelAnimFrame). */
+  onPortalTunnelMounted?: (ok: boolean) => void;
   /** GAP.client-busy-cursor-count — CPlayerSystem::SetTeleportInProgress
    *  @ 0055d580: true when the tunnel starts (gmSmartBoxUI::UseTime with
    *  BeginTeleportAnimation(TAS_TUNNEL)), false with the TAS_OFF step
@@ -6706,8 +6710,8 @@ export class GameUI {
     }
     // PERF.firefox-cover-compile-stall — an arrival's tunnel waits (≤ retail's 5 s) for the world's sliced GPU warm; a logoff's never.
     const holdForWarm = !this.logOffFadeRunning && (this.uiHost?.portalTunnelHold?.() ?? false);
-    const f = this.teleportAnim.update(now, this.portalSpaceRenderer?.animFrame ?? 0, holdForWarm);
-    if (f.tunnelShown) this.mountPortalSpaceTunnel();
+    const f = this.teleportAnim.update(now, this.tunnelAnimFrame(now), holdForWarm);
+    if (f.tunnelShown) this.mountPortalSpaceTunnel(now);
     if (f.postNotice) this.displayErrorText(PORTAL_SPACE_NOTICE);
     if (this.portalSpaceRenderer && f.tunnelVisible) {
       this.portalSpaceRenderer.setView(f.rollDeg, f.viewDistanceRatio);
@@ -6737,8 +6741,10 @@ export class GameUI {
    * the world and nothing else: the HUD, the spew strip with "In Portal
    * Space - Please Wait..." included, paints over it (ZLayer.PORTAL_TUNNEL).
    */
-  private mountPortalSpaceTunnel(): void {
+  private mountPortalSpaceTunnel(now: number = this.portalClock()): void {
     this.unmountPortalSpaceTunnel();
+    this.tunnelStartedAt = now;
+    let rendererOk = false;
     const overlay = document.createElement('div');
     overlay.id = 'portal-space-tunnel';
     this.portalSpaceOverlay = overlay;
@@ -6748,6 +6754,7 @@ export class GameUI {
     });
     document.body.appendChild(overlay);
     try {
+      if (this.forcePortalTunnelFailure) throw new Error('forced by the dev tunnelFail switch');
       const psRenderer = new PortalSpaceRenderer(
         window.innerWidth, window.innerHeight,
         this.psSetupModelRenderer, this.uiPortalDb, this.uiHost?.gameFov,
@@ -6765,15 +6772,44 @@ export class GameUI {
         if (snd && this.soundPlayer) void this.soundPlayer.playFromCenter(snd.waveId, snd.volume, 'effects');
       };
       psRenderer.startAnimation();
+      rendererOk = true;
     } catch (err) {
+      // The black overlay still covers the world, and the animation keeps retail's timing off the clock
+      // (tunnelAnimFrame); only the tunnel picture is missing.
       console.error('[AC] Portal space renderer failed:', err);
     }
+    this.callbacks.onPortalTunnelMounted?.(rendererOk);
     const onResize = () => this.portalSpaceRenderer?.resize(window.innerWidth, window.innerHeight);
     window.addEventListener('resize', onResize);
     (overlay as unknown as { _resizeCleanup?: () => void })._resizeCleanup = onResize;
   }
 
+  /**
+   * Dev tooling only (main.ts sets it from `?tunnelFail` where URL overrides are on, and acDebug): the tunnel's
+   * renderer fails to start, as it does on a machine with no WebGL context to spare, so a live probe can run
+   * that path. Never set on a deployed page.
+   */
+  forcePortalTunnelFailure = false;
+  /** The portal clock (s) when the tunnel viewport last appeared: frame 0 of its animation. */
+  private tunnelStartedAt: number | null = null;
+
+  /**
+   * The tunnel animation's current frame (CPhysicsObj::set_sequence_animation at TELEPORT_ANIM_FPS, read by
+   * gmSmartBoxUI::UseTime @ 004d6e30 for TAS_TUNNEL_CONTINUE's release). The renderer's while it plays the
+   * animation; with no renderer (its WebGL context could not be made) or its animation not resident yet, the
+   * same loop off the clock: TELEPORT_ANIM_FRAMES frames at TELEPORT_ANIM_FPS from the moment the tunnel
+   * appeared. BUG.portal-space-body-not-held — it read 0 there, so CONTINUE never met its release window and
+   * always ran the 5 s maximum: LoginComplete went out up to 3 s later than retail's, on exactly the machines
+   * short of graphics memory.
+   */
+  private tunnelAnimFrame(now: number): number {
+    const r = this.portalSpaceRenderer;
+    if (r?.animationPlaying) return r.animFrame;
+    return this.tunnelStartedAt === null ? 0 : portalAnimFrame(now - this.tunnelStartedAt, TELEPORT_ANIM_FRAMES);
+  }
+
   private unmountPortalSpaceTunnel(): void {
+    this.tunnelStartedAt = null;
     if (this.portalSpaceRenderer) {
       this.portalSpaceRenderer.dispose();
       this.portalSpaceRenderer = null;

@@ -22,8 +22,10 @@
  * login with no live tab behind it (a genuine phantom) keeps its retry: no tab
  * answers, so nothing stands down.
  *
- * The claim goes out once the server let the login in ('handshakeComplete',
- * its ConnectRequest / the AC1999 grant, or a character list) or answered it
+ * The claim goes out once the server let the login in (a character list, or
+ * its ConnectRequest / the AC1999 grant with no refusal within
+ * CLAIM_SETTLE_MS: ACE sends a ConnectRequest ahead of its pre-auth
+ * refusals, MON.ace-reject-connectrequest-claim) or answered it
  * with ACE's CharacterError.Logon (ACE has then booted the other session
  * already), never when the socket opens: a connection the bridge refused
  * before it reached the server (its per-IP cap) must not displace the tab
@@ -71,6 +73,14 @@ interface ClaimSourceEvent {
 
 /** ACE's CharacterError.Logon (0x1, @ac/shared): the "account in use" answer that already booted the other session. */
 const CHARACTER_ERROR_LOGON = 0x1;
+
+/**
+ * MON.ace-reject-connectrequest-claim — how long a claim started by the server's handshake waits
+ * for a refusal before it goes out. ACE flushes its reject's CharacterError with the ConnectRequest
+ * (prod Levistras 2026-12-20: ~50 ms apart); the AC1999 server drops the old session silently and
+ * the old tab finds that only at its 40 s link check, so 1 s keeps the claim ahead of any resume.
+ */
+export const CLAIM_SETTLE_MS = 1_000;
 
 /**
  * The key a session is held under: the bridge URL that names the server
@@ -369,23 +379,41 @@ export class AccountTabGuard {
    */
   watch(connection: ClaimSource, key: () => string | null): void {
     let pending: string | null = null;
-    connection.on((event) => {
-      const e = event as ClaimSourceEvent;
-      switch (e.type) {
-        case 'serverReached': pending = key(); return;
-        case 'handshakeComplete':
-        case 'characterList':
-          break;
-        case 'error':
-          if (e.serverNetError) { pending = null; return; }
-          if (e.characterError !== CHARACTER_ERROR_LOGON) return;
-          break;
-        case 'disconnected': pending = null; return;
-        default: return;
-      }
+    // MON.ace-reject-connectrequest-claim — ACE answers every login it refuses before authenticating
+    // (its per-address cap and shutdown: LogonServerFull / ServerCrash1) with a ConnectRequest and then
+    // the CharacterError (NetworkManager.SendLoginRequestReject), so a handshake alone is not proof the
+    // login got in: the claim it starts settles for CLAIM_SETTLE_MS, and a refusal or a closed socket
+    // in that time drops it. A character list or ACE's CharacterError.Logon claims at once.
+    let settle = 0;
+    const later = this.opts.setTimeout ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
+    const claimNow = (): void => {
+      settle++;
       const k = pending;
       pending = null;
       if (k) this.claim(k);
+    };
+    const drop = (): void => { settle++; pending = null; };
+    connection.on((event) => {
+      const e = event as ClaimSourceEvent;
+      switch (e.type) {
+        case 'serverReached': settle++; pending = key(); return;
+        case 'handshakeComplete': {
+          if (!pending) return;
+          const mine = ++settle;
+          later(() => { if (settle === mine) claimNow(); }, CLAIM_SETTLE_MS);
+          return;
+        }
+        case 'characterList': claimNow(); return;
+        case 'error':
+          if (e.serverNetError) { drop(); return; }
+          if (e.characterError === CHARACTER_ERROR_LOGON) { claimNow(); return; }
+          // Any other CharacterError before the claim is a refusal of this login (ACE's per-address
+          // cap, a shutdown): never displace a tab for it.
+          if (e.characterError !== undefined) drop();
+          return;
+        case 'disconnected': drop(); return;
+        default: return;
+      }
     });
   }
 

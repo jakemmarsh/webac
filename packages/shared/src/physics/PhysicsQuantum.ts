@@ -105,15 +105,30 @@ export function physicsQuantumDelta(deltaTime: number): number {
  * portal-space gate holds for a destination's cells nothing in the physics
  * world moves, the player included (no fall, slide, run or turn at the spot
  * the teleport left). Once the hold ends (the arrival position applied, the
- * cells resident) physics runs again, through the rest of the tunnel:
- * SmartBox::Hide only stops SmartBox::Draw, so the player falls or slides
- * through TAS_TUNNEL_CONTINUE / TAS_TUNNEL_FADE_OUT as retail did.
+ * cells resident) CPhysics::UseTime runs again, through the rest of the
+ * tunnel: SmartBox::Hide only stops SmartBox::Draw.
+ *
+ * `playerHidden` (BUG.portal-space-body-not-held): the player's own
+ * PhysicsState has Hidden (0x4000). CPhysicsObj::UpdatePositionInternal
+ * @ 00512c30 (the 1999 client's @ 0x00434c40) skips CPartArray::Update (the
+ * sequence, whose root offset is the walk, the run and the turn) and
+ * UpdatePhysicsInternal (velocity, gravity) for a Hidden object, so its frame
+ * stays where it is. Every server sets Hidden on the player with the
+ * PlayerTeleport and at login, and clears it only when the client's
+ * LoginComplete arrives (ACE Player_Location.cs:724 / :759, Player.cs:134;
+ * GDLE and the AC1999 server CPhysicsObj::EnterPortal / ExitPortal), and
+ * until then drops every position the client sends (ACE Player_Tick.cs:417).
+ * So retail's body waits at the arrival point through TAS_TUNNEL_CONTINUE and
+ * both fades: no run, turn, fall or slide. An earlier reading here had it
+ * fall and slide behind the tunnel; that missed the Hidden test, and let a
+ * key held in portal space walk the body metres from where the server had
+ * it, through a portal the server then never saw it touch.
  *
  * A held frame's time is consumed. Retail's update_object would integrate a
  * hold shorter than HUGE_QUANTUM on release (update_time is not advanced
  * while UseTime is skipped); the teleport resets the position at that moment
  * anyway, so the catch-up is not reproduced.
  */
-export function smartBoxPhysicsSteps(deltaTime: number, blockingForCells: boolean): number[] {
-  return blockingForCells ? [] : physicsQuantumSteps(deltaTime);
+export function smartBoxPhysicsSteps(deltaTime: number, blockingForCells: boolean, playerHidden = false): number[] {
+  return blockingForCells || playerHidden ? [] : physicsQuantumSteps(deltaTime);
 }

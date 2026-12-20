@@ -52,7 +52,7 @@ import type { InventoryItem, MtChatSpeech } from '@ac/shared';
 import { InventoryRequestTracker, InventoryRequest, characterOptionIsSet, ObjectDescriptionFlag, itemTypeLabel, vtVcsCategory } from '@ac/shared';
 import type { AttemptFailedObject } from '@ac/shared';
 import { recordInventoryRequestFromAction, handleAttemptFailed, attemptFailedAnsweredGuids, gateInventoryRequestSend, respondToVendorOpen, type InventoryObjectState } from './inventory/InventoryRequests.js';
-import { smartBoxPhysicsSteps, inventoryRequestRefusalText } from '@ac/shared';
+import { smartBoxPhysicsSteps, MAX_QUANTUM, inventoryRequestRefusalText } from '@ac/shared';
 import { WaterMap, LandWaterType, canAttackTarget, canUseTarget, canAddToTrade, canOpenTrade, getPlayerFormula, spellComponentsSatisfied, appropriateSpellFormula, SPELL_COMPONENT_DID_MAPPER_ID, resolveAllegiancePatron, DEFAULT_WEAPON_SPEED, resolveCombatManeuverTableDid } from '@ac/shared';
 import { SceneManager } from './scene/SceneManager.js';
 import { CameraController } from './scene/CameraController.js';
@@ -141,7 +141,7 @@ import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { AgentApi, agentApiEnabled, agentStopMovingReason, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
 import { createHostAttack } from './agent/hostAttack.js';
-import { publicDescFields } from './agent/inventoryRow.js';
+import { publicDescFields, rememberAppraisal } from './agent/inventoryRow.js';
 import { creatureVitals, withPublicDescription, type AgentAppraisal, type PublicDescription } from './agent/itemRecord.js';
 import { skillKey, skillSpellLines } from './agent/spellFamilies.js';
 import { KnownSpellRows } from './agent/knownSpellRows.js';
@@ -6907,6 +6907,7 @@ async function main() {
 
     // FAITHFUL.270 — chat sniffer for client-side /logging. Fires for every
     // line appended to the chat panel (addChatMessage + addSystemMessage).
+    onPortalTunnelMounted: (ok) => { portalUseReporter?.tunnelMounted(ok); },
     onTeleportAnimationFinished: () => {
       loginCompleteNotifier.sendLoginCompleteNotification();
       if (!loginCompleteNotifier.isPending) return;
@@ -9614,12 +9615,15 @@ async function main() {
     },
     schedule: (fn, ms) => { setTimeout(fn, ms); },
   });
+  // BUG.portal-space-body-not-held — probe tooling: `?tunnelFail=1` makes the portal-space tunnel's renderer fail
+  // to start, as on a machine with no WebGL context to spare. Dev / URL-overrides builds only (never a deployed page).
+  if (urlOverridesEnabled() && new URLSearchParams(window.location.search).get('tunnelFail') === '1') gameUI.forcePortalTunnelFailure = true;
   const loginCompleteNotifier = new LoginCompleteNotifier({
-    send: () => {
+    send: (via) => {
       loginCompleteOutstanding = false;
       aceConnection.sendMessage(buildLoginComplete(++aceActionSequence), GameMessageGroup.SecureWeenieQueue);
-      portalUseReporter?.loginCompleteSent(); // OBS.portal-fail-teleport-state
-      console.log('[AC] Sent LoginComplete (teleport animation finished)');
+      portalUseReporter?.loginCompleteSent(via); // OBS.portal-fail-teleport-state
+      console.log(`[AC] Sent LoginComplete (${via === 'anim' ? 'teleport animation finished' : via === 'contents' ? 'contained objects arrived' : 'safety valve'})`);
       chatOptionsRepair.loginCompleteSent();
       questTracker.loginComplete(String(aceCharGuid ?? worldCharacterName ?? ''));
       // Mag-Tools' On Login Complete commands and Open Main Pack On Login (once per login).
@@ -10423,6 +10427,9 @@ async function main() {
     const applyPlayerPhysicsState = (state: number): void => {
       const script = hiddenEdgeScript(playerPhysicsState, state);
       playerPhysicsState = state;
+      // BUG.portal-space-body-not-held — the bit that holds the body (the frame loop's bodyHidden).
+      portalUseReporter?.ownHidden((state & AcePhysicsState.Hidden) !== 0);
+      if (script !== null) console.log(`[AC] Own PhysicsState ${(state & AcePhysicsState.Hidden) !== 0 ? 'Hidden: the body is held until the server un-hides it' : 'un-Hidden: the body is free'}`);
       // CPhysicsPart::SetTranslucency @ 0050e670 reads the owner's Cloaked bit.
       if (playerModel) playerModel.userData[PHYSICS_STATE_KEY] = state;
       if (script !== null && aceCharGuid !== null) handlePlayScript(aceCharGuid, script, 1.0, true);
@@ -12942,12 +12949,12 @@ async function main() {
         backgroundAppraisals.answered(data.guid);
         metaIdentifyAnswers.set(data.guid >>> 0, { success: data.success !== false, at: performance.now() });
         if (metaIdentifyAnswers.size > 500) metaIdentifyAnswers.delete(metaIdentifyAnswers.keys().next().value!);
-        if (agentAppraisals.size > 500) agentAppraisals.delete(agentAppraisals.keys().next().value!);
         // ACE sends a weapon's damage / variance / offense / damage mod and armor's resistances only in the
         // Weapon / Armor profiles; Decal-keyed readers (Mag-Tools' item line, loot rules, the macro's ammo pick)
         // look them up as properties (Damage 44, DamageVariance 22, ArmorModVs* 13–19 …), so they are written in.
         const folded = foldAppraisalProfiles(Object.fromEntries(data.propertiesInt ?? []), Object.fromEntries(data.propertiesFloat ?? []), data.weaponProfile, data.armorProfile);
-        agentAppraisals.set(data.guid >>> 0, {
+        // Newest last, and what you carry or wear is never dropped for a creature's level look (rememberAppraisal).
+        rememberAppraisal(agentAppraisals, data.guid, {
           int: folded.int, float: folded.float,
           string: Object.fromEntries(data.propertiesString ?? []), bool: Object.fromEntries(data.propertiesBool ?? []),
           did: Object.fromEntries(data.propertiesDataID ?? []),
@@ -12961,7 +12968,7 @@ async function main() {
           ...(data.weaponProfile && data.weaponProfile.weaponTime >= 0 ? { maxVelocity: appraisedMissileVelocity(data.weaponProfile.maxVelocity, data.weaponProfile.maxVelocityEstimated ?? 0) } : {}),
           // A creature's vitals as assessed: the agent's lists say them on its line from then on (AGENT.assessed-on-observe).
           ...(data.creatureProfile ? { creature: creatureVitals(data.creatureProfile) } : {}),
-        });
+        }, (g) => !!playerState.inventory.getItem(g));
         const obj = serverObjectManager?.getObject(data.guid);
         // FAITHFUL.385 — Mirror Level from IdentifyResponse onto the
         // ServerObject + live HUD target frame. Pre-fix the HUD target
@@ -16069,6 +16076,10 @@ async function main() {
       cursorState: () => ({ name: lastCursorName, busy: busyCount.value, teleport: teleportBusy.value, awaitingAppraisal: examineAwait.awaitingId }),
       /** Show the portal-space transition overlay. Call hidePortalSpace() to dismiss. */
       showPortalSpace: () => { gameUI.showPortalSpace(); },
+      /** BUG.portal-space-body-not-held — make every later tunnel's renderer fail to start (or stop doing so). */
+      failPortalTunnel: (on = true) => { gameUI.forcePortalTunnelFailure = on; return on; },
+      /** The session's teleport ledger (TeleportLedger: lcOwed, hidden, moveOwed, lcVia, tunFailed, ...). */
+      teleportState: () => portalUseReporter?.teleportState() ?? null,
       hidePortalSpace: () => { gameUI.endPortalSpace(); },
       /** Re-show the DAT loading/connecting splash with sample status (it normally
        *  flashes by because DATs are OPFS-cached). Call hideLoadingScreen() to dismiss. */
@@ -17346,6 +17357,8 @@ async function main() {
       collisionState: () => ({
         /** False while ACE still holds us Hidden in a login / teleport (no LoginComplete sent yet). */
         loginComplete: !loginCompleteOutstanding,
+        /** BUG.portal-space-body-not-held — the server has our body Hidden: it does not move until the un-hiding SetState. */
+        bodyHeld: (playerPhysicsState & AcePhysicsState.Hidden) !== 0,
         inDungeon: playerInDungeon,
         /** The cell of the last AutonomousPosition sent (0 before the first): where the server has the player. */
         cellId: movementSync?.lastSentCellId ?? 0,
@@ -18633,6 +18646,9 @@ async function main() {
             pyreals: playerState.coinValue,
             // The inventory strip's burden (server EncumbranceVal / capacity, gmBackpackUI::SetLoadLevel).
             burden: gameUI['burdenMax'] ? `${Math.round((gameUI['burdenCurrent'] / gameUI['burdenMax']) * 100)}% (${gameUI['burdenCurrent']}/${gameUI['burdenMax']})` : undefined,
+            // The era's money rules for the money line: what a trade note sells and buys for (the client's own vendor
+            // pricing) and from what level a death takes half the coins.
+            moneyRules: { noteSell: eraRules.promissoryNoteRates.sell, noteIssuerBuy: eraRules.promissoryNoteRates.issuerBuy, noteForeignBuy: eraRules.promissoryNoteRates.foreignBuy, coinLossAboveLevel: eraRules.deathCoinLossAboveLevel },
             xpTotal: Number(playerState.totalXp), xpUnassigned: Number(playerState.availableXp),
             xpToNext: gameUI['charInfo'].xpToNextLevel,
             // The portal XpTable's (0x0E000018) total for the current level, the start of the panel's XP meter.
@@ -21283,8 +21299,18 @@ async function main() {
       // RECON.transition-stepup-stepdown-port.a.a — no CPhysics::UseTime
       // while the portal-space gate holds for the destination's cells
       // (SmartBox::UseTime @ 00455410); it runs again once the arrival is
-      // applied, through the rest of the tunnel, as retail's did.
-      const physSteps = smartBoxPhysicsSteps(dt, blockingForCells());
+      // applied.
+      // BUG.portal-space-body-not-held — and none for our own body while the
+      // server has it Hidden (CPhysicsObj::UpdatePositionInternal @ 00512c30):
+      // from the PlayerTeleport (or the login's CreateObject) until the server
+      // answers our LoginComplete with the un-hiding SetState, it drops every
+      // position we send, so the body waits where the server has it. The one
+      // state, the server's own; nothing here times it out.
+      const cellsHold = blockingForCells();
+      const bodyHidden = (playerPhysicsState & AcePhysicsState.Hidden) !== 0;
+      const physSteps = smartBoxPhysicsSteps(dt, cellsHold, bodyHidden);
+      // The camera's own look and zoom go on behind a Hidden body (the tunnel's two fades show the world).
+      if (bodyHidden && !cellsHold) cameraController.update(Math.min(dt, MAX_QUANTUM), true);
       let physDt = 0;
       for (const s of physSteps) physDt += s;
       frameStats.frames++;
@@ -21355,6 +21381,9 @@ async function main() {
           camPos.z = prevCamZ;
         }
       } // end physics substep (ACE MaxQuantum chunking)
+      // BUG.portal-space-body-not-held — a frame in which our own physics moved the body: the ledger counts
+      // the ones that fall while a LoginComplete is owed (`tp.moveOwed`; 0 now that a Hidden body is held).
+      if (playerWorldX !== prePhysicsPlayerX || playerWorldZ !== prePhysicsPlayerZ) portalUseReporter?.bodyMoved();
 
       // ASSESS — in-flight server position correction: ease toward the
       // authoritative target over a few frames so small corrections don't

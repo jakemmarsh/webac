@@ -115,9 +115,16 @@ export interface AgentSelf {
   task: string | null;
   dead: boolean;
   burden?: string;
+  /**
+   * Over 100% burden: the heaviest things you carry or wear, heaviest first (each row's burden is its whole stack's),
+   * so the line that says you are over also says what to shed.
+   */
+  heaviest?: Array<{ name: string; burden: number; stack?: number; worn?: boolean }>;
   pyreals?: number;
   /** Trade notes carried (format.ts tradeNotesOf: by each row's Value), when any. */
   tradeNotes?: { value: number; count: number; unpriced: number };
+  /** The era's money rules (format.ts MoneyRules), when the host says them; without them the end-of-retail ones are said. */
+  moneyRules?: { noteSell: number; noteIssuerBuy: number; noteForeignBuy: number; coinLossAboveLevel: number };
   xp?: { total: number; unassigned: number };
   /** Item slots: the main pack's and each side pack's (AgentPackSlots); unset when the host can't say. */
   packSlots?: AgentPackSlots;
@@ -198,6 +205,8 @@ export interface AgentEvent {
     | 'fellow-low'
     /** One of your enchantments ended ("<Spell> has expired."), or an item spell on your gear did (ACE's "The spell … on … has expired."). */
     | 'buff-expired'
+    /** Your vitals are back at or above every mark a wait gave (ac_wait health_above / stamina_above / mana_above). */
+    | 'rested'
     /**
      * Not an event: the head of a wait whose events piled up while the player wasn't waiting (AgentApi.PILED_UP_MS):
      * how things stand as of the read (who is on you, who died since, your target and vitals), before the events.
@@ -416,6 +425,11 @@ export interface AgentItem {
   inside?: number;
   stack?: number;
   value?: number;
+  /**
+   * Burden units of the whole row (a stack's is all of it), from its public description. The client, like retail's
+   * (ServerSaysSetStackSize @ 0058cc40 sets the stack and the value only), keeps the figure the description carried
+   * while a stack shrinks or grows, so the agent scales it by the stack since (AgentApi.stackBurden).
+   */
   burden?: number;
   /** Equipped slot names when worn/wielded. */
   slot?: string;
@@ -532,4 +546,11 @@ export interface AgentWaitFilter {
   staminaBelow?: number;
   /** Wake (as fellow-low) when a fellow's health falls below this fraction (default mark without it: 0.6). */
   fellowBelow?: number;
+  /**
+   * "Wait until rested": wake (as rested) once every one of these given is at or above its fraction of max. Such a
+   * wait also wakes on aggro and attacked, whatever types it names (resting is when a monster walking up matters).
+   */
+  healthAbove?: number;
+  staminaAbove?: number;
+  manaAbove?: number;
 }

@@ -108,7 +108,7 @@ describe('the fight tally on a kill', () => {
     host.me.stamina.current = 61;
     kill();
     expect(died(since)).toEqual([
-      'Red Phyntos Wasp #8000a001 died [fight: 3 attacks (2 hits for 30, 1 evaded), hits on you meanwhile: 2 for 12 (Red Phyntos Wasp 2 for 12), now HP 38/50, ST 61/80]',
+      'Red Phyntos Wasp #8000a001 died [fight: 3 attacks (2 hits for 30, 1 evaded; the killing blow sends no line, so it is not in these), hits on you meanwhile: 2 for 12 (Red Phyntos Wasp 2 for 12), now HP 38/50, ST 61/80]',
     ]);
   });
 
@@ -125,7 +125,7 @@ describe('the fight tally on a kill', () => {
     kill();
     const d = died(since);
     expect(d).toHaveLength(1);
-    expect(d[0]).toBe('Red Phyntos Wasp #8000a001 died [fight: 2 attacks (1 hit for 14, 1 hit the environment), no damage to you, now HP 50/50, ST 80/80, 78 Arrow left]');
+    expect(d[0]).toBe('Red Phyntos Wasp #8000a001 died [fight: 2 attacks (1 hit for 14, 1 hit the environment; the killing blow sends no line, so it is not in these), no damage to you, now HP 50/50, ST 80/80, 78 Arrow left]');
   });
 
   it('only lines since your attack order, never a player\'s words, and a namesake\'s kill of another kind is not counted', () => {
@@ -138,7 +138,7 @@ describe('the fight tally on a kill', () => {
     api.pushChat('You hit Red Phyntos Wasp for 6 points of piercing damage!', 0x16);
     kill();
     // Bob's words are neither your hit nor a blow on you.
-    expect(died(since)[0]).toContain(' [fight: 1 attack (1 hit for 6), no damage to you,');
+    expect(died(since)[0]).toContain(' [fight: 1 attack (1 hit for 6; the killing blow sends no line, so it is not in these), no damage to you,');
   });
 
   it('the tally sits right after "died": the notes after it still end the text, and a late read rewrites them', () => {
@@ -149,7 +149,7 @@ describe('the fight tally on a kill', () => {
     api.pushChat('You hit Red Phyntos Wasp for 6 points of piercing damage!', 0x16);
     api.pushChat('Lich hits you for 4 points of slashing damage!', 0x15);
     kill();
-    const tally = 'Red Phyntos Wasp #8000a001 died [fight: 1 attack (1 hit for 6), hits on you meanwhile: 1 for 4 (Lich 1 for 4), now HP 50/50, ST 80/80]';
+    const tally = 'Red Phyntos Wasp #8000a001 died [fight: 1 attack (1 hit for 6; the killing blow sends no line, so it is not in these), hits on you meanwhile: 1 for 4 (Lich 1 for 4), now HP 50/50, ST 80/80]';
     expect(died(since)).toEqual([`${tally}; Lich #8000a009 is on you (1× in 10 s), but you are not attacking it: ac_attack target=#8000a009 to fight it`]);
     // Attacked since, then read by a wait: the note at the end is rewritten as before, the tally kept.
     api.attack(0x8000a009);

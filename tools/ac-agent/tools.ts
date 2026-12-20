@@ -307,10 +307,18 @@ export function waitFilter(a: Record<string, any>): { types?: string[]; chatMatc
   // A fellow's health mark: a fellow-low wait.
   const fellowBelow = mark(a.fellow_below);
   if (types && fellowBelow !== undefined && !types.includes('fellow-low')) types = [...types, 'fellow-low'];
+  // "Wait until rested": marks a vital must be back at. With no types named it is a rest and nothing else wakes it but
+  // the rested event, a monster coming at you and an attack (death and critical health wake every wait).
+  const rest = { healthAbove: mark(a.health_above), staminaAbove: mark(a.stamina_above), manaAbove: mark(a.mana_above) };
+  if (Object.values(rest).some((m) => m !== undefined)) {
+    const add = ['rested', 'aggro', 'attacked'];
+    types = types ? [...types, ...add.filter((t) => !types!.includes(t))] : chatMatch ? types : add;
+  }
   return {
     ...(types ? { types } : {}), ...(chatMatch ? { chatMatch } : {}), ...(since !== undefined && Number.isFinite(since) ? { sinceSeq: since } : {}),
     ...Object.fromEntries(Object.entries(marks).filter(([, m]) => m !== undefined)),
     ...(fellowBelow !== undefined ? { fellowBelow } : {}),
+    ...Object.fromEntries(Object.entries(rest).filter(([, m]) => m !== undefined)),
   };
 }
 
@@ -656,7 +664,7 @@ export const TOOLS: AgentTool[] = [
   },
   {
     name: 'ac_wait',
-    description: 'Sleep until something happens instead of polling: returns as soon as a matching event arrives (chat, tell, death, target-died, task-done, vitals-low, attacked, attackers-up, cast-at-you, aggro, fellow-aggro, fellow-low, buff-expired, object-added, level-up, portal), or after timeout. It counts from your last ac_observe or ac_wait, so something that arrived since then (a tell between your observe and this wait) returns at once. Use after starting a walk or an attack.',
+    description: 'Sleep until something happens instead of polling: returns as soon as a matching event arrives (chat, tell, death, target-died, task-done, vitals-low, attacked, attackers-up, cast-at-you, aggro, fellow-aggro, fellow-low, buff-expired, rested, object-added, level-up, portal), or after timeout. It counts from your last ac_observe or ac_wait, so something that arrived since then (a tell between your observe and this wait) returns at once. Use after starting a walk or an attack.',
     props: {
       ...PROFILE_PROP,
       types: { type: 'string', description: 'Comma-separated event types to wake on (default: any). Whatever you ask, a wait always wakes on your death and on your health reaching the critical line (under 40%, and again at each further 10% fall: a vitals-low saying CRITICAL). Types: chat, dialog, task-done, target-died, target-lost, vitals-low (health below half, or below vitals_below; also any single hit taking over a quarter of your health), attacked (any incoming attack, even a 0-damage hit or a miss), attackers-up (one more creature is attacking you than a moment ago), cast-at-you (a spell landed on, missed or was resisted by you, or a creature nearby spoke a spell\'s words), aggro (a monster started coming at you: running at you, turned to face you, or closing in; its name, level and distance, before it hits; one that then gets no closer for 20 s, stuck or behind a wall it can\'t path round, or that stays a floor up or down for 8 s, is said once and then stays quiet until it comes 3 m nearer on your floor or attacks), fellow-aggro (a monster started coming at or fighting one of your fellows), fellow-low (a fellow\'s health fell below 60%, or below fellow_below, or one hit took a quarter of it), buff-expired (one of your buffs ended, or an item spell on your gear did: which, and the others with 2 min or less left), death, object-added, portal, level-up, screen.' },
@@ -664,6 +672,9 @@ export const TOOLS: AgentTool[] = [
       fellow_below: { type: 'number', description: 'fellow-low mark for your fellows\' health for this wait: a fraction (0.7) or percent (70). Default 0.6 (always on). A fragile caster partner at about 70% is the time to heal them.' },
       mana_below: { type: 'number', description: 'Likewise for mana (no mark unless given).' },
       stamina_below: { type: 'number', description: 'Likewise for stamina (no mark unless given).' },
+      health_above: { type: 'number', description: 'WAIT UNTIL RESTED: wake (a "rested" event) once health is back at or above this mark (a fraction 0.8 or percent 80). With stamina_above / mana_above too, once ALL of them are. Such a wait also wakes on aggro (a monster coming at you) and attacked, and with no types named on nothing else, so it is the way to rest between fights: ac_wait stamina_above=0.8 health_above=0.9 timeout_s=60, again until it says rested. Vitals come back faster out of a combat stance (ac_combat_mode mode=peace).' },
+      stamina_above: { type: 'number', description: 'Likewise for stamina.' },
+      mana_above: { type: 'number', description: 'Likewise for mana.' },
       chat_match: { type: 'string', description: 'Wake on chat lines matching this regex (case-insensitive), e.g. a partner\'s name or "] Name says" for their /f and channel lines; never on your own speech. Alone it waits only for such a line; with types it also wakes on those types (with tell: any tell to you, or a matching line).' },
       timeout_s: { type: 'number', description: `Seconds (default 20; max ${AC_WAIT_HOSTED_MAX_S} through the hosted connector, ${AC_WAIT_MAX_S} on the local server: a call always answers before the tool-call limit; a longer value is cut to that maximum and the reply says so; call it again to keep waiting).` },
       since_seq: { type: 'number', description: 'Only events after this seq (default: since your last ac_observe or ac_wait).' },
@@ -683,7 +694,7 @@ export const TOOLS: AgentTool[] = [
   },
   {
     name: 'ac_inventory',
-    description: 'Your inventory: first the gear slots (the paperdoll: head, chest … feet, neck, wrists, rings, shield, weapon, ammo, each with what you wear there and its armor level, or EMPTY), then the main pack and side packs with ids; each wearable pack item says the slots it would fill (EMPTY ones named), what it would replace, its armor level against yours, and its wield requirements once appraised.',
+    description: 'Your inventory: first the gear slots (the paperdoll: head, chest … feet, neck, wrists, rings, shield, weapon, ammo, each with what you wear there and its armor level, or EMPTY), then the main pack and side packs with ids; each wearable pack item says the slots it would fill (EMPTY ones named), what it would replace, its armor level against yours, and its wield requirements once appraised. Each item says its burden in burden units (a stack\'s is the whole stack\'s), so an over-burdened pack shows what to shed.',
     props: { ...PROFILE_PROP, filter: { type: 'string', description: 'Only some items, each with where it is: a kind (weapon, armor, clothing, jewelry, scroll, book, kit, potion, food, salvage, gem, key, component, pack, manastone, money, worn; junk = carried items no vendor buys (value 0) that aren\'t money, keys, gems, writables, packs, components, mana stones or salvage; sell = what a vendor pays for, most valuable first) or text in the name ("Healing"). Default: everything, gear first. The first line counts your pack slots (main pack and each side pack): a loot finding none free is refused per item ("… is completely full!") whatever your burden.' } },
     async run(a) {
       const c = callerFor(a.profile);
@@ -856,7 +867,7 @@ export const TOOLS: AgentTool[] = [
     // Without target= a read of the open window ('vendor', READ_METHODS); with one, an action ('vendorAt': walks there
     // and uses the vendor as ac_use does, so it takes its turn with the other acting calls and the player's control).
     name: 'ac_vendor',
-    description: 'List what a vendor sells, with prices: the open vendor window, or target=<the vendor> (opened first with the same use ac_use makes, walking there, when it isn\'t the one open).',
+    description: 'List what a vendor sells, with prices: the open vendor window, or target=<the vendor> (opened first with the same use ac_use makes, walking there, when it isn\'t the one open). The walk there stops by ac_walk_to\'s own rules (a monster that starts coming at you, a damaging hit, 2 or more not yet awake ahead indoors) and then nothing is opened: the answer says what stopped it; deal with it and call again. ac_buy / ac_sell with vendor= walk the same way.',
     props: {
       ...PROFILE_PROP,
       target: { type: 'string', description: 'The vendor: name or id. Default: the vendor window already open.' },
@@ -985,7 +996,7 @@ export const TOOLS: AgentTool[] = [
     walk: { type: 'boolean', description: 'A walking (shorter) jump.' },
   }, [], (a) => [{ holdMs: a.hold_ms === undefined ? undefined : Number(a.hold_ms), forward: a.forward === true || a.forward === 'true', walk: a.walk === true || a.walk === 'true' }]),
   act('ac_stop_moving', 'Stop any movement or walk task, and (as retail\'s Stop Moving does) the server\'s own run-up to a melee target: you stop where you are and the attack is cancelled.', {}, [], () => []),
-  act('ac_combat_mode', 'Switch stance: peace, melee, missile or magic (wields what you have equipped for it).', { mode: { type: 'string', description: 'peace | melee | missile | magic', enum: ['peace', 'melee', 'missile', 'magic'] } }, ['mode'], (a) => [String(a.mode)]),
+  act('ac_combat_mode', 'Switch stance: peace, melee, missile or magic (wields what you have equipped for it). With an attack of yours running, a change of stance ends that attack (its next shot or swing would put the old stance back) and says so; ac_attack starts it again.', { mode: { type: 'string', description: 'peace | melee | missile | magic', enum: ['peace', 'melee', 'missile', 'magic'] } }, ['mode'], (a) => [String(a.mode)]),
   act('ac_attack', 'Attack a creature with your weapon (switches to the right stance, faces it and keeps swinging until it dies, you stop, or the timeout). Melee runs up to it first; indoors, a target on another floor whose run-up would leave a fellow on your floor behind is refused unless far=true, and so is one more than 12 m off whose run-up would leave a fellow at your side more than 15 m behind. With a bow, crossbow, atlatl or thrown weapon it shoots from where you stand when the target is in your weapon\'s reach (its examine Range; less uphill, where the arc falls short) with a clear line, and otherwise closes in only until it is: the reply says which, with the distance and your reach. "Out of Range!" from the server closes in further (twice at most). With a wand, staff or orb wielded (or in magic mode) it fights with spells: the best War or Void attack spell you know and can cast (bolt, arc, or a streak to finish), chosen as the VirindiTank macro chooses, cast again and again until it dies, closing in first only when the spell can\'t reach or a wall is in the way; the reply names the spell, or says why there is none. Use ac_wait for target-died.', {
     target: { type: 'string', description: 'Creature id or name (default: current target, else the nearest monster).' },
     height: { type: 'string', description: 'high | medium | low (default medium)', enum: ['high', 'medium', 'low'] },

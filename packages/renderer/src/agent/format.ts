@@ -288,7 +288,7 @@ export function formatObservation(obs: AgentObservation): string {
   if (obs.tasksEnded?.length) for (const t of obs.tasksEnded) out.push(`ENDED since your last look: ${t}`);
   if (obs.vitae) out.push(obs.vitae);
   // Coins and trade notes together (moneyLine: what a death takes, what a vendor takes as payment).
-  if (me.pyreals !== undefined || me.tradeNotes || me.burden || me.xp) out.push(`${moneyLine(me.pyreals, me.tradeNotes, me.level, brief.has('money'))}${me.burden ? `  burden ${me.burden}` : ''}${me.xp ? `  unassigned xp ${me.xp.unassigned.toLocaleString('en-US')}${me.xp.unassigned >= 1000 ? ' (spend it: ac_raise)' : ''}` : ''}`);
+  if (me.pyreals !== undefined || me.tradeNotes || me.burden || me.xp) out.push(`${moneyLine(me.pyreals, me.tradeNotes, me.level, brief.has('money'), me.moneyRules)}${me.burden ? `  burden ${me.burden}${heaviestText(me.heaviest)}` : ''}${me.xp ? `  unassigned xp ${me.xp.unassigned.toLocaleString('en-US')}${me.xp.unassigned >= 1000 ? ' (spend it: ac_raise)' : ''}` : ''}`);
   if (me.packSlots) out.push(packSlotsText(me.packSlots));
   for (const [i, d] of obs.dialogs.entries()) out.push(`DIALOG ${i} [${d.buttons.join(' / ')}]: ${d.text.replace(/\s+/g, ' ')}`);
   if (obs.dialogs.length) out.push('  (answer or dismiss each with ac_dialog, e.g. button=OK; a dialog stays up until you do)');
@@ -398,6 +398,8 @@ export function formatInventory(items: AgentItem[]): string {
         it.fits && it.where !== 'equipped' ? `fits ${it.fits}` : '',
         // The public description's Value is already the whole stack's (ACE sets Value = StackUnitValue × StackSize).
         it.value ? `value ${it.value.toLocaleString('en-US')}` : '',
+        // Burden units, the whole stack's (144 arrows are one row and one figure).
+        it.burden ? `burden ${it.burden.toLocaleString('en-US')}` : '',
         it.unsellable ? 'unsellable: no vendor buys it' : '',
         itemMarks(it),
         school ? (it.where === 'pack slots' || it.where === 'main pack' ? `${school} focus: in use` : `${school} focus: NOT in use inside ${it.where}; it counts only in your own pack slots`) : '',
@@ -582,6 +584,32 @@ export function formatSpells(spells: AgentSpell[], max = Infinity): string {
 
 // ── money: coins and trade notes ──
 
+/**
+ * An era's money rules as the money line says them: what a vendor charges for a trade note and pays for one, as shares
+ * of its face value (the era client's own vendor pricing: EraClientRules.promissoryNoteRates), and the level above
+ * which a death takes half the coins (EraClientRules.deathCoinLossAboveLevel).
+ */
+export interface MoneyRules { noteSell: number; noteIssuerBuy: number; noteForeignBuy: number; coinLossAboveLevel: number }
+/** End of retail and Dark Majesty (ACE Vendor.GetBuyCost / GetSellCost; the GDL family's Vendor.cpp): 115% to buy, face value back at any vendor that buys notes. */
+export const MONEY_RULES_EOR: MoneyRules = Object.freeze({ noteSell: 1.15, noteIssuerBuy: 1, noteForeignBuy: 1, coinLossAboveLevel: 5 });
+
+const sharePct = (x: number): string => `${Math.round(x * 100)}%`;
+/**
+ * What selling a note back pays. One rate everywhere (end of retail, Dark Majesty): its face value at any vendor that
+ * buys notes. Two rates (the 1999 client: face at the vendor that issued it, 80% at any other; a 100 note sold for 80,
+ * AC1999 prod 2026-12-20): both said, and where the issuer is read.
+ */
+function noteSaleText(r: MoneyRules): string {
+  if (r.noteForeignBuy >= r.noteIssuerBuy) return `sell a note to a vendor (most buy them) for ${r.noteIssuerBuy === 1 ? 'its face value' : `${sharePct(r.noteIssuerBuy)} of its face value`} in coins`;
+  return `sell a note for coins, but a note pays ${r.noteIssuerBuy === 1 ? 'its face value' : `${sharePct(r.noteIssuerBuy)} of face`} only at the vendor that issued it and ${sharePct(r.noteForeignBuy)} at any other (a note's appraisal says so: ac_appraise); a new note costs ${sharePct(r.noteSell)} of face`;
+}
+
+/** "; heaviest: Iron Ore x10 3,000, Platemail Hauberk (worn) 2,200 (burden units; …)" after an over-100% burden figure, or ''. */
+function heaviestText(h: Array<{ name: string; burden: number; stack?: number; worn?: boolean }> | undefined): string {
+  if (!h?.length) return '';
+  return `; heaviest: ${h.map((i) => `${i.name}${i.stack ? ` x${i.stack}` : ''}${i.worn ? ' (worn)' : ''} ${i.burden.toLocaleString('en-US')}`).join(', ')} (burden units; ac_inventory lists every item's)`;
+}
+
 /** ACE ItemType Money (0x40: coin stacks, WeenieType Coin) and PromissoryNote (0x40000: trade notes). */
 const ITEM_MONEY = 0x40;
 const ITEM_PROMISSORY_NOTE = 0x40000;
@@ -625,20 +653,20 @@ export function coinsOf(items: readonly AgentItem[]): number | null {
  * `level` gates the death fact (level 5 and under drops no coins). `brief`: the sums alone (the facts were said at a
  * look a moment ago).
  */
-export function moneyLine(coins: number | null | undefined, notes: TradeNotes | null | undefined, level?: number, brief = false): string {
+export function moneyLine(coins: number | null | undefined, notes: TradeNotes | null | undefined, level?: number, brief = false, rules: MoneyRules = MONEY_RULES_EOR): string {
   const fmt = (x: number): string => x.toLocaleString('en-US');
   const c = coins ?? null;
   const n = notes && notes.count ? notes : null;
   const coinText = c === null ? '? in coins' : `${fmt(c)} in coins`;
-  const deathRisk = c !== null && c >= 1000 && (level === undefined || level > 5);
+  const deathRisk = c !== null && c >= 1000 && (level === undefined || level > rules.coinLossAboveLevel);
   if (!n) {
-    return `money: ${coinText}, no trade notes${deathRisk && !brief ? ' (half your coins are lost if you die; trade notes, bought from most vendors, are kept on death)' : ''}`;
+    return `money: ${coinText}, no trade notes${deathRisk && !brief ? ` (half your coins are lost if you die; trade notes, bought from most vendors, are kept on death)` : ''}`;
   }
   const unpriced = n.unpriced ? `, ${n.unpriced} of unknown value` : '';
   const total = c !== null ? ` = ${fmt(c + n.value)}${n.unpriced ? '+' : ''}` : '';
   const facts = [
     ...(deathRisk ? ['half your coins are lost if you die, notes are kept'] : ['notes are kept on death']),
-    'vendors take only coins as payment: sell a note to a vendor (most buy them) for its face value in coins',
+    `vendors take only coins as payment: ${noteSaleText(rules)}`,
   ];
   // `brief`: the facts were said at a look a moment ago (AgentObservation.brief), the sums only now.
   return `money: ${coinText} + ${fmt(n.value)} in trade notes (${n.count} note${n.count === 1 ? '' : 's'}${unpriced})${total}${brief ? '' : ` (${facts.join('; ')})`}`;
