@@ -15,7 +15,9 @@
  *     a kill whose AttackDone arrives a moment before the death is not reported.
  *   attack_repeat_stuck — STUCK_CHECK_MS after a repeat ended the body is still in the server's Aim / Reload
  *     (`endedBy: none_yet`), or an attack press / movement key released it after STUCK_RELEASE_MIN_MS
- *     (`endedBy: attack_press | move_key`, `stuckMs` = how long it had been held). The same fields, the body read at
+ *     (`endedBy: attack_press | move_key`). In both the body must have been in the pose WITHOUT A BREAK for
+ *     STUCK_RELEASE_MIN_MS (TELEM.attack-repeat-stuck-unbroken-hold, below). `stuckMs` = ms since the repeat ended
+ *     (not the hold's length: that is `heldMs`). The same fields, the body read at
  *     that moment. This is the event that names the bug; the target dying does not suppress it. It also says what
  *     happened since the repeat ended: the server motions applied to the player (`serverMotionsSinceEnd`, the last
  *     one's forward command and movement type, `sinceServerMotionMs`), attacks sent (`attacksSentSinceEnd`), attack
@@ -43,6 +45,14 @@
  *     connection's bounded diagnostics at the read, as portal_use_failed carries them: rxAgoMs, rxHeld, rxMissing,
  *     stallMs...); and the trail four more marks, read once a frame: `j` a jump charge began, `q` it ended without
  *     the body leaving the ground (dropped or refused), `g` the body left the ground, `l` it landed.
+ *   TELEM.attack-repeat-stuck-unbroken-hold (2026-12-20): the stuck rule measured the time since the repeat ENDED,
+ *     not how long the body had been held. Prod: a bow repeat ended with the body Ready, the player went to peace
+ *     and back, the server's fresh Reload arrived at +1736 and an attack press 18 ms later posted `attack_press
+ *     stuckMs=1754 heldMs=0`: a 19 ms hold, no stall. Now a stuck event needs one unbroken hold of
+ *     STUCK_RELEASE_MIN_MS (the hold `heldMs` already tracked, read every frame): a press / key that finds a
+ *     younger hold posts nothing, and at STUCK_CHECK_MS a body held for less is watched on until that hold is
+ *     STUCK_RELEASE_MIN_MS old (then `none_yet`, so at most STUCK_RELEASE_MIN_MS late) or breaks (nothing). A body
+ *     held from the end, or from within STUCK_CHECK_MS - STUCK_RELEASE_MIN_MS of it, posts when it did before.
  *   Every event also carries `selection` (the kind of object selected when the repeat ended: the NEW selection for
  *   `reason=selection`) and `weapon` / `style` (the combat style's weapon class and its id).
  *
@@ -58,7 +68,10 @@ import { boundNetDiagnostics } from '@ac/network';
 export const TARGET_DEATH_GRACE_MS = 1000;
 /** How long after a repeat ended the body is checked for a server-held Aim / Reload. */
 export const STUCK_CHECK_MS = 2000;
-/** An attack press / movement key that releases a held body sooner than this is a normal reload finishing. */
+/**
+ * A body in the server's Aim / Reload for less than this, without a break, is a normal shot / reload finishing: an
+ * attack press / movement key that releases it sooner posts nothing, and neither does the STUCK_CHECK_MS read.
+ */
 export const STUCK_RELEASE_MIN_MS = 1000;
 export const CAP_WINDOW_MS = 10 * 60_000;
 export const ENDED_PER_WINDOW = 6;
@@ -224,7 +237,7 @@ export class AttackRepeatReporter {
   private readonly now: () => number;
   /** The ended repeat waiting out TARGET_DEATH_GRACE_MS. */
   private pendingEnd: Ended | null = null;
-  /** The ended repeat whose body is watched until STUCK_CHECK_MS. */
+  /** The ended repeat whose body is watched until STUCK_CHECK_MS (longer while a hold younger than STUCK_RELEASE_MIN_MS runs, and after `none_yet`). */
   private watch: Ended | null = null;
   private readonly endedPosts: number[] = [];
   private readonly stuckPosts: number[] = [];
@@ -339,28 +352,26 @@ export class AttackRepeatReporter {
 
   /**
    * An attack press or a movement key is about to stand the body still (call before it does). A body the server
-   * still held STUCK_RELEASE_MIN_MS after the repeat ended is the stall, released by hand.
+   * has held without a break for STUCK_RELEASE_MIN_MS since the repeat ended is the stall, released by hand.
    */
   releasing(by: 'attack_press' | 'move_key'): void {
     const w = this.watch;
     if (!w) return;
     if (by === 'attack_press') w.attackPresses++; else w.moveKeys++;
-    const held = this.now() - w.at;
+    const sinceEnd = this.now() - w.at;
     if (w.afterNoneYet) {
       // Already reported as stuck: whether this input frees the body is read from the body (tick). At end of retail
       // an attack press under server control does not (MaybeStopCompletely @ 006b3b90).
       w.lastInput = { by, at: this.now() };
       return;
     }
-    if (held < STUCK_RELEASE_MIN_MS) {
-      // An attack press starts a new attack: its own Aim is not this repeat's. A movement key leaves the pose.
-      this.watch = null;
-      return;
-    }
-    const body = safe(this.opts.body, NO_BODY);
+    // An attack press starts a new attack: its own Aim is not this repeat's. A movement key leaves the pose.
     this.watch = null;
+    if (sinceEnd < STUCK_RELEASE_MIN_MS) return;
+    const body = safe(this.opts.body, NO_BODY);
     this.readHold(w, body);
-    if (body.heldByServer === true) this.postStuck(w, body, held, by);
+    // A hold younger than the threshold (a Reload the server sent a moment ago) is not the stall.
+    if (this.unbrokenHoldMs(w) >= STUCK_RELEASE_MIN_MS) this.postStuck(w, body, sinceEnd, by);
   }
 
   /** Once per frame. */
@@ -389,13 +400,22 @@ export class AttackRepeatReporter {
       }
     } else if (w && now - w.at >= STUCK_CHECK_MS) {
       const body = read;
-      if (body.heldByServer === true && this.postStuck(w, body, now - w.at, 'none_yet')) {
+      if (body.heldByServer !== true) {
+        this.watch = null;
+      } else if (this.unbrokenHoldMs(w) < STUCK_RELEASE_MIN_MS) {
+        // Held, but only since a moment ago: watched on until this hold is old enough to be the stall, or breaks.
+      } else if (this.postStuck(w, body, now - w.at, 'none_yet')) {
         w.afterNoneYet = true;
         w.heldSeenAt = now;
       } else {
         this.watch = null;
       }
     }
+  }
+
+  /** How long the body has been in the server's pose without a break, as of the last readHold (0: not held). */
+  private unbrokenHoldMs(w: Ended): number {
+    return w.heldFrom === null ? 0 : Math.max(0, this.now() - w.heldFrom);
   }
 
   /** One read of the body for the watched end: the unbroken hold's start, and each time the body left the pose. */
@@ -425,16 +445,16 @@ export class AttackRepeatReporter {
     this.post({ outcome: 'attack_repeat_ended', ...this.ids(), ...this.fields(e, e.body) });
   }
 
-  private postStuck(e: Ended, body: AttackBodyState, heldMs: number, by: StuckEndedBy): boolean {
+  private postStuck(e: Ended, body: AttackBodyState, sinceEndMs: number, by: StuckEndedBy): boolean {
     if (!this.allow(this.stuckPosts, STUCK_PER_WINDOW)) return false;
-    this.post({ outcome: 'attack_repeat_stuck', ...this.ids(), ...this.fields(e, body), ...this.since(e), stuckMs: Math.max(0, Math.round(heldMs)), endedBy: by, ...this.netField() });
+    this.post({ outcome: 'attack_repeat_stuck', ...this.ids(), ...this.fields(e, body), ...this.since(e), stuckMs: Math.max(0, Math.round(sinceEndMs)), endedBy: by, ...this.netField() });
     return true;
   }
 
   /** One per posted `none_yet` (so at most STUCK_PER_WINDOW per window as well). */
-  private postStuckEnd(e: Ended, body: AttackBodyState, heldMs: number, by: StuckEndedBy): void {
+  private postStuckEnd(e: Ended, body: AttackBodyState, sinceEndMs: number, by: StuckEndedBy): void {
     if (!this.allow(this.stuckEndPosts, STUCK_PER_WINDOW)) return;
-    this.post({ outcome: 'attack_repeat_stuck_end', ...this.ids(), ...this.fields(e, body), ...this.since(e), stuckMs: Math.max(0, Math.round(heldMs)), endedBy: by, ...this.netField() });
+    this.post({ outcome: 'attack_repeat_stuck_end', ...this.ids(), ...this.fields(e, body), ...this.since(e), stuckMs: Math.max(0, Math.round(sinceEndMs)), endedBy: by, ...this.netField() });
   }
 
   /** What happened since the repeat ended. */

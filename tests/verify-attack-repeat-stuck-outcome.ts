@@ -16,7 +16,7 @@ import { existsSync } from 'node:fs';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import type { RepeatEndInfo } from '../packages/renderer/src/controllers/AttackRequest.js';
 import {
-  AttackRepeatReporter, INPUT_RELEASE_WINDOW_MS, SELECTION_KINDS, STUCK_CHECK_MS, STUCK_ENDED_BY, STUCK_END_WATCH_MS, STUCK_PER_WINDOW,
+  AttackRepeatReporter, INPUT_RELEASE_WINDOW_MS, SELECTION_KINDS, STUCK_CHECK_MS, STUCK_ENDED_BY, STUCK_END_WATCH_MS, STUCK_PER_WINDOW, STUCK_RELEASE_MIN_MS,
   WEAPON_CLASSES, weaponClassOfStyle, type AttackBodyState, type AttackRepeatEvent, type SelectionKind,
 } from '../packages/renderer/src/telemetry/AttackRepeatReporter.js';
 import {
@@ -89,7 +89,10 @@ describe('attack_repeat_stuck says what happened since the repeat ended', () => 
     expect(stuck.sinceServerMotionMs).toBeLessThan(300 + STUCK_CHECK_MS + 100);
   });
 
-  it('a new shot\'s Reload sampled at 2 s reads differently: an attack sent and server motions since the end, the last one recent', () => {
+  // TELEM.attack-repeat-stuck-unbroken-hold (2026-12-20): a Reload 0.4 s old at the 2 s read is no longer posted; it is
+  // watched until it has been held STUCK_RELEASE_MIN_MS (posted, with the counters that tell it from one old Reload) or
+  // its Ready comes (nothing).
+  const newShot = () => {
     const r = rig();
     r.reporter.serverMotion({ movementType: 0, forwardCommand: 0x16 });
     r.reporter.ended(END);
@@ -103,10 +106,30 @@ describe('attack_repeat_stuck says what happened since the repeat ended', () => 
     r.reporter.serverMotion({ movementType: 0, forwardCommand: 0x16 }); // the new shot's Reload
     r.setHeld(true);
     r.run(STUCK_CHECK_MS - 1600 + 20);
+    expect(r.of('attack_repeat_stuck')).toEqual([]);
+    return r;
+  };
+
+  it('a new shot\'s Reload met by the 2 s read is not a stall: its Ready 0.5 s after it, nothing posted', () => {
+    const r = newShot();
+    r.run(100);
+    r.reporter.serverMotion({ movementType: 0, forwardCommand: 0x03 });
+    r.setHeld(false);
+    r.run(STUCK_END_WATCH_MS + 10_000);
+    expect(r.of('attack_repeat_stuck')).toEqual([]);
+    expect(r.of('attack_repeat_stuck_end')).toEqual([]);
+  });
+
+  it('a new shot\'s Reload never followed by a Ready reads differently from one old Reload: an attack sent and server motions since the end, held just over the threshold', () => {
+    const r = newShot();
+    r.run(STUCK_RELEASE_MIN_MS - 400);
     const stuck = r.of('attack_repeat_stuck');
     expect(stuck).toHaveLength(1);
     expect(stuck[0]).toMatchObject({ endedBy: 'none_yet', serverMotionsSinceEnd: 4, attacksSentSinceEnd: 1, lastServerForward: '16', lastServerMoveType: 0, attackPresses: 0 });
-    expect(stuck[0].sinceServerMotionMs).toBeLessThan(500);
+    expect(stuck[0].heldMs).toBeGreaterThanOrEqual(STUCK_RELEASE_MIN_MS);
+    expect(stuck[0].heldMs).toBeLessThan(STUCK_RELEASE_MIN_MS + 40);
+    expect(stuck[0].sinceServerMotionMs).toBeLessThan(STUCK_RELEASE_MIN_MS + 60);
+    expect(stuck[0].stuckMs).toBeLessThan(1600 + STUCK_RELEASE_MIN_MS + 60);
   });
 
   it('the last server motion is named when it was a MoveTo / TurnTo, and absent before any arrived this session', () => {
