@@ -13,12 +13,24 @@
  * the CharacterList has passed, else {"routines":null,"reason":…}. The token
  * opens GET / PUT /routines (Authorization: Bearer) for that one server and
  * account while the session lives, and ten minutes after it ends.
+ *
+ * BUG.routines-401-during-drain (2026-12-20): during a deploy the session's
+ * WebSocket is still on the draining bridge while nginx sends every HTTP
+ * request, /routines included, to the new one, which had never heard of the
+ * token: every load, save and 30 s re-check answered 401 until the session
+ * was handed over or cut (up to BRIDGE_DRAIN_SECONDS). With the secret two
+ * deployments share (handover.ts) the token is sealed instead: it names the
+ * server and account and expires SEALED_TOKEN_TTL_MS after it was made, and
+ * any deployment with the secret opens it. Such a token is not tied to the
+ * session's life: the page asks for a new one before it runs out
+ * (`ttlMs` in the grant). Without the secret, tokens are as before.
  */
 import { randomBytes } from 'crypto';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { readPacketFlags } from './bridgeUtil.js';
 import { F1999, HEADER_SIZE_1999, optionBytes1999, readFragments1999 } from '../../../packages/network/src/era1999/Packet1999.js';
 import type { RoutineStore } from './routineStore.js';
+import type { Sealer } from './oauth.js';
 
 const HEADER_SIZE = 20;
 const FRAGMENT_HEADER_SIZE = 16;
@@ -153,14 +165,25 @@ export function readCharacterList1999(buf: Buffer): CharacterListInfo | null {
 
 interface Grant { server: string; account: string; sessionId: number; expiresAt: number | null }
 
+/** How long a sealed token opens /routines. The page renews at half this (RoutineSync). */
+export const SEALED_TOKEN_TTL_MS = 30 * 60_000;
+const SEALED_PREFIX = 'rt1';
+/** A bearer token: 48 hex (kept by this process) or a sealed one (`rt1.<iv>.<body>`, base64url). */
+const BEARER = /^Bearer\s+([0-9a-f]{48}|rt1\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{22,1024})$/i;
+
 /** Tokens the bridge issued to logged-in sessions: one per session, valid until TOKEN_GRACE_MS after it ends. */
 export class RoutineTokens {
   private readonly grants = new Map<string, Grant>();
   private readonly bySession = new Map<number, string>();
 
-  constructor(private readonly now: () => number = Date.now) {}
+  /** `sealer`: the secret the deployments share (handover.ts). With it tokens are sealed, and this keeps none. */
+  constructor(private readonly now: () => number = Date.now, private readonly sealer: Sealer | null = null) {}
+
+  /** A sealed token's life, for the grant (`ttlMs`); null when tokens live with the session. */
+  get ttlMs(): number | null { return this.sealer ? SEALED_TOKEN_TTL_MS : null; }
 
   issue(sessionId: number, server: string, account: string): string {
+    if (this.sealer) return this.sealer.seal(SEALED_PREFIX, { s: server, a: account, e: this.now() + SEALED_TOKEN_TTL_MS });
     const had = this.bySession.get(sessionId);
     if (had) {
       const g = this.grants.get(had);
@@ -183,7 +206,12 @@ export class RoutineTokens {
   }
 
   lookup(token: string): { server: string; account: string } | null {
-    const g = this.grants.get(token);
+    if (token.startsWith(`${SEALED_PREFIX}.`)) {
+      const t = this.sealer?.open<{ s?: unknown; a?: unknown; e?: unknown }>(SEALED_PREFIX, token);
+      if (!t || typeof t.s !== 'string' || typeof t.a !== 'string' || typeof t.e !== 'number' || !(this.now() <= t.e)) return null;
+      return { server: t.s, account: t.a };
+    }
+    const g = this.grants.get(token.toLowerCase());
     if (!g) return null;
     if (g.expiresAt !== null && this.now() > g.expiresAt) { this.grants.delete(token); return null; }
     return { server: g.server, account: g.account };
@@ -211,8 +239,8 @@ export function handleRoutines(req: IncomingMessage, res: ServerResponse, tokens
   if (req.method === 'OPTIONS') { res.writeHead(204, cors); res.end(); return; }
   if (!store) return send(404, { error: 'routines are not kept on this bridge' });
   if (req.method !== 'GET' && req.method !== 'PUT') return send(405, { error: 'method not allowed' });
-  const auth = /^Bearer\s+([0-9a-f]{48})$/i.exec(req.headers.authorization ?? '');
-  const who = auth ? tokens.lookup(auth[1].toLowerCase()) : null;
+  const auth = BEARER.exec(req.headers.authorization ?? '');
+  const who = auth ? tokens.lookup(auth[1]) : null;
   if (!who) return send(401, { error: 'log in to the game first: the token comes from your session' });
   if (req.method === 'GET') {
     const doc = store.get(who.server, who.account);

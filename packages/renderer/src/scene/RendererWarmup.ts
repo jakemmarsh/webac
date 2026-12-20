@@ -114,6 +114,14 @@ export interface RendererWarmupOptions {
   /** True while an opaque loading cover (portal space) hides the world canvas. */
   isCovered: () => boolean;
   /**
+   * The renderer's WebGL context is lost (BUG.warmup-on-lost-context). Nothing is warmed then: a lost context
+   * links nothing, and three.js's compileAsync polls every 10 ms until its programs are ready, which on a lost
+   * context is never, one more poller for each frame that streamed something in. A hidden tab an agent drives
+   * keeps streaming for as long as the loss lasts (prod 2026-12-20: 51 min). A restored context is rebuilt by
+   * three.js at the next draw; the next cover warms the scene again.
+   */
+  isContextLost?: () => boolean;
+  /**
    * A number that changes whenever world content is added (models placed,
    * scene children). The cover-time warm re-runs when it moves, once it has
    * been stable for QUIET_MS.
@@ -576,6 +584,14 @@ export class RendererWarmup {
 
   /** Call once per frame, before the regular scene render. */
   tick(nowMs: number): void {
+    if (this.opts.isContextLost?.()) {
+      // Nothing to compile or upload into; what streamed in meanwhile is drawn (and linked) after a restore.
+      this.pendingAdded.length = 0;
+      if (this.phase !== 'idle') { this.phase = 'idle'; this.generation++; }
+      this.coverJob = null;
+      this.dirty = true;
+      return;
+    }
     const version = this.opts.contentVersion();
     if (version !== this.lastVersion) {
       this.lastVersion = version;

@@ -17,11 +17,12 @@
  */
 import { TRACE_PATTERN, lateField } from './clientPreworld.js';
 import { eidField } from './eventIds.js';
+import { WEBGL_FAILURE_CAUSES } from './clientErrors.js';
 import { netDiagField, type NetDiag } from './netDiag.js';
 
 export const WORLD_OUTCOMES = ['first_minute', 'world_left', 'resource_beat'] as const;
 /** TELEM.resource-beat — why a beat went out (renderer WorldReporter RESOURCE_BEAT_WHYS). */
-export const RESOURCE_BEAT_WHYS = ['interval', 'context_lost'] as const;
+export const RESOURCE_BEAT_WHYS = ['interval', 'context_lost', 'hidden'] as const;
 export type WorldOutcome = typeof WORLD_OUTCOMES[number];
 export const WORLD_EXITS = ['closed_tab', 'hidden', 'logout', 'disconnected', 'still_in'] as const;
 /** world_left's exits: a real end of the session (never a hidden tab or still_in). */
@@ -92,6 +93,7 @@ export interface ClientWorldLeftEvent extends WorldIds {
   /** BUG.webgl-lost-no-notice (renderer ui/ContextLostNotice.ts): the lost-graphics notice showed / its Reload was pressed. */
   lostNoticeShown?: boolean | null;
   lostNoticeReload?: boolean | null;
+  lostProbe?: typeof LOST_PROBES[number];
   /** OBS.context-loss-timeline — the session's first CONTEXT_LOSSES_MAX game-canvas losses (contextLossesField). */
   contextLosses?: ClientContextLoss[] | null;
 }
@@ -222,6 +224,7 @@ export interface ClientFirstMinuteEvent extends WorldIds {
   /** BUG.webgl-lost-no-notice (renderer ui/ContextLostNotice.ts): the lost-graphics notice showed / its Reload was pressed. */
   lostNoticeShown?: boolean | null;
   lostNoticeReload?: boolean | null;
+  lostProbe?: typeof LOST_PROBES[number];
   /** OBS.context-loss-timeline — the session's first CONTEXT_LOSSES_MAX game-canvas losses (contextLossesField). */
   contextLosses?: ClientContextLoss[] | null;
 }
@@ -270,6 +273,9 @@ export interface ClientResourceBeatEvent extends WorldIds {
   heapMb: number | null;
   domNodes: number | null;
   domCanvases: number | null;
+  /** Width × height summed over the document's canvases; offscreen view renders since page load. */
+  canvasPx: number | null;
+  viewRenders: number | null;
   glContexts: number | null;
   fxEmitters: number | null;
   fxScripts: number | null;
@@ -311,7 +317,10 @@ function contextLossesField(b: Record<string, unknown>): Pick<ClientFirstMinuteE
 }
 
 /** TELEMETRY.context-restore — the WebGL loss / restore fields, each only when the page sent it (older pages send none). */
-function contextFields(b: Record<string, unknown>): Pick<ClientFirstMinuteEvent, 'contextRestored' | 'contextLossCount' | 'restoreMs' | 'lostForMs' | 'lostNoticeShown' | 'lostNoticeReload'> {
+/** OBS.context-lost-probe — the page's LOST_PROBES: a new WebGL 2 context at the lost-graphics notice, 'ok' or why not. */
+export const LOST_PROBES = ['ok', ...WEBGL_FAILURE_CAUSES] as const;
+
+function contextFields(b: Record<string, unknown>): Pick<ClientFirstMinuteEvent, 'contextRestored' | 'contextLossCount' | 'restoreMs' | 'lostForMs' | 'lostNoticeShown' | 'lostNoticeReload' | 'lostProbe'> {
   return {
     ...('contextRestored' in b ? { contextRestored: bool(b.contextRestored) } : {}),
     ...('contextLossCount' in b ? { contextLossCount: uint(b.contextLossCount, 100_000) } : {}),
@@ -319,6 +328,7 @@ function contextFields(b: Record<string, unknown>): Pick<ClientFirstMinuteEvent,
     ...('lostForMs' in b ? { lostForMs: uint(b.lostForMs, SESSION_MS) } : {}),
     ...('lostNoticeShown' in b ? { lostNoticeShown: bool(b.lostNoticeShown) } : {}),
     ...('lostNoticeReload' in b ? { lostNoticeReload: bool(b.lostNoticeReload) } : {}),
+    ...(pick(b.lostProbe, LOST_PROBES) ? { lostProbe: pick(b.lostProbe, LOST_PROBES)! } : {}),
   };
 }
 
@@ -469,7 +479,15 @@ function perfFields(b: Record<string, unknown>): Partial<ClientFirstMinuteEvent>
  * OBS.portal-fail-net-snapshot: the four failure outcomes and `portal_late_reply` carry `net`, the connection's
  * diagnostics when the page built the event, validated by netDiag.ts as world_left's is (absent when none).
  */
-export const PORTAL_OUTCOMES = ['portal_use_failed', 'portal_refused', 'portal_cancelled', 'portal_rim_brush', 'portal_used', 'portal_late_reply'] as const;
+export const PORTAL_OUTCOMES = ['portal_use_failed', 'portal_refused', 'portal_cancelled', 'portal_rim_brush', 'portal_used', 'portal_late_reply', 'portal_unasked_move'] as const;
+/**
+ * OBS.unasked-server-move (2026-12-20) — `portal_unasked_move`: the server placed the player with no portal try
+ * watched (renderer PortalUseReporter UNASKED_MOVE). `via`: `tp` a PlayerTeleport that landed within 50 m, `blip` a
+ * forced position (no tunnel), `recreate` the player's own CreateObject again; `dist` / `dz` m from the last position
+ * the server was sent; `sameBlock`; `indoors` (the placement's cell is an interior one); `transition` (a forced
+ * position that changed the page's movement mode); `tp` the teleport ledger.
+ */
+export const PORTAL_UNASKED_VIAS = ['tp', 'blip', 'recreate'] as const;
 /** The renderer's LATE_REPLY_TYPES (telemetry/PortalUseReporter.ts). */
 export const PORTAL_LATE_REPLY_TYPES = ['use_done', 'server_move', 'teleport', 'weenie_error', 'none', 'new_try', 'left_world'] as const;
 export const PORTAL_TRIGGERS = ['use', 'walk_in'] as const;
@@ -634,6 +652,17 @@ export interface ClientPortalUsedEvent extends WorldIds {
   attempts: number | null;
 }
 
+export interface ClientPortalUnaskedMoveEvent extends WorldIds {
+  outcome: 'portal_unasked_move';
+  via: typeof PORTAL_UNASKED_VIAS[number] | null;
+  dist: number | null;
+  dz: number | null;
+  sameBlock: boolean | null;
+  indoors: boolean | null;
+  transition: boolean | null;
+  tp?: PortalTeleportState;
+}
+
 export interface ClientPortalLateReplyEvent extends WorldIds {
   outcome: 'portal_late_reply';
   trigger: typeof PORTAL_TRIGGERS[number] | null;
@@ -669,6 +698,18 @@ export function sanitizeClientPortal(body: unknown): ClientPortalEvent | null {
 }
 
 function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, b: Record<string, unknown>): ClientPortalEvent {
+  if (outcome === 'portal_unasked_move') {
+    return {
+      outcome, ...ids,
+      via: pick(b.via, PORTAL_UNASKED_VIAS),
+      dist: metres(b.dist, 100_000, 1),
+      dz: metres(b.dz, 100_000, 1),
+      sameBlock: bool(b.sameBlock),
+      indoors: bool(b.indoors),
+      transition: bool(b.transition),
+      ...teleportStateField(b.tp),
+    };
+  }
   if (outcome === 'portal_late_reply') {
     return {
       outcome, ...ids,
@@ -1069,7 +1110,7 @@ export function sanitizeClientAttackRepeat(body: unknown): ClientAttackRepeatEve
 }
 
 export type ClientWorldEvent = ClientFirstMinuteEvent | ClientWorldLeftEvent | ClientResourceBeatEvent;
-export type ClientPortalEvent = ClientPortalUseFailedEvent | ClientPortalUsedEvent | ClientPortalLateReplyEvent;
+export type ClientPortalEvent = ClientPortalUseFailedEvent | ClientPortalUsedEvent | ClientPortalLateReplyEvent | ClientPortalUnaskedMoveEvent;
 
 function pick<T extends string>(v: unknown, allowed: readonly T[]): T | null {
   return allowed.find(a => a === v) ?? null;
@@ -1181,6 +1222,8 @@ export function sanitizeClientWorld(body: unknown): ClientWorldEvent | null {
       heapMb: uint(b.heapMb, 1_000_000),
       domNodes: uint(b.domNodes, 10_000_000),
       domCanvases: uint(b.domCanvases, 1_000_000),
+      canvasPx: uint(b.canvasPx, 2_147_483_647),
+      viewRenders: uint(b.viewRenders, 1_000_000_000),
       glContexts: uint(b.glContexts, GL_CONTEXTS_MAX),
       fxEmitters: uint(b.fxEmitters, 1_000_000),
       fxScripts: uint(b.fxScripts, 1_000_000),

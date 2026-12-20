@@ -95,7 +95,7 @@ describe('the gear view: the paperdoll as text', () => {
       { guid: 1, name: 'Shirt', where: 'equipped', mask: SHIRT_SLOTS, coverage: 0x8 | 0x20 | 0x40 },
     ];
     const text = formatGear(items);
-    expect(text).toContain('  chest:      Shirt #1 (AL ? (appraise it to see); covers chest, upper arms, lower arms)  (clothing only: no armor over it)');
+    expect(text).toContain('  chest:      Shirt #1 (AL not appraised (ac_appraise it); covers chest, upper arms, lower arms)  (clothing only: no armor over it)');
     expect(text).toContain('  abdomen:    EMPTY');
   });
 
@@ -104,8 +104,8 @@ describe('the gear view: the paperdoll as text', () => {
       { guid: 1, name: 'Leather Cap', where: 'equipped', mask: HEAD_WEAR },
       { guid: 2, name: 'Iron Helm', where: 'main pack', validLocations: HEAD_WEAR },
     ];
-    expect(formatGear(items)).toContain('  head:       Leather Cap #1 (AL ? (appraise it to see))');
-    expect(gearNote(items[1], items)).toBe('covers head; replaces your Leather Cap #1 (AL ?); appraise it to see its armor level and wield requirements');
+    expect(formatGear(items)).toContain('  head:       Leather Cap #1 (AL not appraised (ac_appraise it))');
+    expect(gearNote(items[1], items)).toBe('covers head; replaces your Leather Cap #1 (AL not appraised); appraise it to see its armor level and wield requirements');
   });
 
   it('observe names the bare body parts and the pack items that would cover one', () => {

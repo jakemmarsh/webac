@@ -32,6 +32,12 @@ export interface AgentAppraisal {
   maxVelocity?: number;
   /** A creature's vitals as its assessment gave them (creatureVitals). */
   creature?: AssessedVitals;
+  /**
+   * The server answered the appraisal as failed (IdentifyResponse success 0: the AC1999 server's skill roll, which
+   * then sends the item with its numbers stripped). What it lacks is unknown, not absent: no armor level here is no
+   * "armor level 0", and food with no boost here is not "restores nothing".
+   */
+  failed?: boolean;
 }
 
 /**

@@ -57,15 +57,21 @@ describe('BUG.5 — char select does not resurrect over the game screen', () => 
     expect(screens.querySelector('.char-slot')).toBeTruthy();
   });
 
-  it('showGame hides the screens container and shows the HUD', () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let slot: any;
+
+  it('showGame hides the screens container, empties it (BUG.preworld-dom-survives-world) and shows the HUD', () => {
+    slot = screens.querySelector('.char-slot');
+    expect(slot).toBeTruthy();
     ui.showGame();
     expect(screens.style.display).toBe('none');
     expect(hud.style.display).toBe('block');
+    // The world replaces character select: nothing of it stays in the document.
+    expect(screens.children.length).toBe(0);
+    expect(slot.isConnected).toBe(false);
   });
 
-  it('a stray click on the hidden .char-slot does NOT resurrect character select', () => {
-    const slot = screens.querySelector('.char-slot');
-    expect(slot).toBeTruthy();
+  it('a stray (queued) click on the old .char-slot does NOT resurrect character select', () => {
     // Real DOM event through the real handler — the pre-fix path called
     // renderCharacterSelect() and flipped screens back to display:block.
     slot.dispatchEvent(new domWindow.MouseEvent('click', { bubbles: true }));

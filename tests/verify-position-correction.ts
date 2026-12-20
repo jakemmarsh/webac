@@ -254,6 +254,62 @@ describe('decidePositionCorrection — dungeon handling', () => {
   });
 });
 
+/**
+ * BUG.forced-position-tunnel-in-buildings (2026-12-20) — prod, an end-of-retail ACE fork: a character walking up the
+ * stairs of a Rithwic building (upper room 0xC98C010D) got the portal-space tunnel and came out in the same room.
+ * A surface building's rooms are interior cells the client walks in OUTDOOR mode, so "interior cell while not in
+ * dungeon mode" read as a context change and a forced position ran the teleport path, tunnel and all. Retail blips a
+ * forced position (SmartBox::HandleReceivedPosition @ 0x00453fd0 → BlipPlayer @ 0x00453940 → PlayerPositionUpdated(0)
+ * @ 0x00453870) and begins the tunnel only when position_update_complete is cleared (a PlayerTeleport @ 0x00452150
+ * or a newer teleport stamp), never for a blip. The context is now the client's movement mode at the server's cell
+ * (ServerPosition.interiorMode, from world/arrivalMode.ts), and main.ts runs a forced 'teleport' as a blip.
+ */
+describe('decidePositionCorrection — forced positions and the movement mode at the server\'s cell', () => {
+  const ROOM = 0xC98C010D; // the upper room: an interior cell with SeenOutside, walked in outdoor mode
+  const STAIR = 0xC98C010B;
+  const BX = 0xC9 * 192;
+  const BZ = 0x8C * 192;
+  const inBuilding = outdoors(BX + 100, BZ + 60, 6);
+
+  it('a forced position inside a surface building the client walks in outdoor mode is a snap: no transition', () => {
+    for (const [dx, dz] of [[0.3, 0], [3, 0], [6, 4], [0, 9]] as const) {
+      const d = decidePositionCorrection(inBuilding, { cellId: ROOM, x: 100 + dx, y: 60, z: 6 + dz, interiorMode: false }, FORCED);
+      expect(d.contextChanged).toBe(false);
+      expect(d.isInterior).toBe(false);
+      expect(d.action).toBe('snap');
+    }
+    // Between two rooms of the building, and out through the door to the landscape cell: all one mode.
+    expect(decidePositionCorrection(inBuilding, { cellId: STAIR, x: 98, y: 60, z: 3, interiorMode: false }, FORCED).action).toBe('snap');
+    expect(decidePositionCorrection(inBuilding, { cellId: 0xC98C0021, x: 110, y: 60, z: 0 }, FORCED).action).toBe('snap');
+  });
+
+  it('without the mode (the cell index alone) the same forced position still reads as a context change', () => {
+    const d = decidePositionCorrection(inBuilding, { cellId: ROOM, x: 100.3, y: 60, z: 6 }, FORCED);
+    expect(d.contextChanged).toBe(true);
+    expect(d.action).toBe('teleport');
+  });
+
+  it('the other direction: a forced position across a real mode change still takes the full transition', () => {
+    // Outdoor mode → a sealed interior cell (or a surface cell the outdoor collision does not hold).
+    const sealed = decidePositionCorrection(inBuilding, { cellId: 0xC98C0150, x: 100, y: 60, z: -12, interiorMode: true }, FORCED);
+    expect(sealed.contextChanged).toBe(true);
+    expect(sealed.action).toBe('teleport');
+    // Interior mode → a surface building room walked in outdoor mode, a few metres away.
+    const out = decidePositionCorrection(inDungeon(BX + 100, BZ + 60, 6, 0xC98C0150), { cellId: ROOM, x: 101, y: 60, z: 6, interiorMode: false }, FORCED);
+    expect(out.contextChanged).toBe(true);
+    expect(out.action).toBe('teleport');
+    // Interior mode → another block's interior.
+    const other = decidePositionCorrection(inDungeon(BX + 100, BZ + 60, 6, 0xC98C0150), { cellId: 0x01940120, x: 30, y: 40, z: 6, interiorMode: true }, FORCED);
+    expect(other.action).toBe('teleport');
+  });
+
+  it('interior mode, same block: a forced position stays a snap whatever the mode flag says about the cell', () => {
+    const d = decidePositionCorrection(inDungeon(BX + 100, BZ + 60, 6, 0xC98C0150), { cellId: 0xC98C0151, x: 103, y: 60, z: 6, interiorMode: true }, FORCED);
+    expect(d.contextChanged).toBe(false);
+    expect(d.action).toBe('snap');
+  });
+});
+
 describe('blendStep — smooth correction easing', () => {
   it('moves toward the target without overshooting', () => {
     const s = blendStep(0, 0, 10, 0, 1 / 60);

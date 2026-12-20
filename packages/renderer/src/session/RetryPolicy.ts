@@ -13,6 +13,21 @@
  */
 import { ClientConnection, WS_OPEN_TIMEOUT_MS } from '@ac/network';
 
+// ── The routines store's background re-check (docs/reconnect.md, path 10) ──
+
+/**
+ * The 30 s background re-check of the account's stored routines (RoutineSync.check) answered 401 with a
+ * token the bridge had just given → the next re-checks wait these (by how many refusals in a row; the last
+ * repeats) and ask nothing meanwhile → never gives up; a load or save the player asks for goes at once, and
+ * any answer other than a refusal, or a new session, clears it. The player sees nothing.
+ *
+ * Prod 2026-12-20: during a bridge deploy the session's socket was still on the draining bridge, which gave
+ * the token, while /routines went to the new one, which refused it: two requests every tick for the whole
+ * drain (BUG.routines-401-during-drain). Sealed tokens end that cause; this bounds any other refusal (a
+ * draining bridge on an older build, a secret changed between deployments) to five pairs in a 15 min drain.
+ */
+export const ROUTINES_REFUSED_BACKOFF_MS: readonly number[] = Object.freeze([60_000, 120_000, 300_000]);
+
 // ── Resume after an unexpected drop (world, entering, chargen, character select) ──
 // SessionLifecycle.nextResumeDelay decides each attempt; ResumeRunner runs it.
 

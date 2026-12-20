@@ -34,9 +34,11 @@ import { dropDamage, fallBudget, fallModelFor, GRAVITY, isDrop, reaimJump, safeD
 import type { RouteCutOff, RouteGap } from './cellPath.js';
 import { CELL_LENGTH, mapCoordinateText, mapCoordsOfCell } from '../ui/MapMarkers.js';
 import { IN_TOWN_UNITS, nearestTownOf, townInName } from './towns.js';
+import { ammoInUse, ammoLowText, spareAmmo } from './ammo.js';
 import { USEABLE_NO, isUseable, isUseableTargeted } from '../input/UseObject.js';
 import { PAPERDOLL_WEARABLE_MASK as WEARABLE_BITS } from '../inventory/PaperdollDragObject.js';
 import { SELF_TARGETABLE_TYPE_MASK } from '../ui/SpellShortcutBar.js';
+import { closestSpellNames, spellBarsText, tabLabel, tabLine, tabsHolding, type SpellBarsState } from './spellBars.ts';
 import { type SocialRequest, isSocialRefusal, isSocialRefusalCode } from './socialRefusal.js';
 import type { PlanSpell, RoutineProfile } from '@ac/shared';
 import { vendorSellRejectionReason } from '@ac/shared';
@@ -52,7 +54,8 @@ import { buildCombatFamilies, casterAttackSpell, indexMonsterTable, type CombatF
 import { fullSchoolName } from './macro/vtMacro.ts';
 import { HIT_ENVIRONMENT } from './macro/targetTracker.ts';
 import { magicSkillChance } from './magicChance.ts';
-import { coinsOf, moneyLine, pctBelowText, tradeNotesOf } from './format.ts';
+import { coinsOf, moneyLine, noteFaceOf, pctBelowText, slotHogs, tradeNotesOf, type TradeNotes } from './format.ts';
+import { parseOwnHitLine, ZeroHitRun, ZERO_HITS_TO_STOP, ZERO_HITS_TO_STOP_ATTACK } from './ownHitLine.ts';
 import type {
   AgentChatKind, AgentChatLine, AgentDialog, AgentEvent, AgentTrade, AgentTracePoint, AgentVendor, AgentItem, AgentObject, AgentObjectKind, AgentObservation,
   AgentPackSlots, AgentResult, AgentScreen, AgentSelf, AgentStatus, AgentSpell, AgentVitals, AgentWaitFilter,
@@ -256,6 +259,12 @@ export interface AgentHost {
   carriedGuids(): Set<number>;
   inventory(): AgentItem[];
   spells(): AgentSpell[];
+  /** The spell bars as the game UI holds them (each of the era's tabs, spell ids in order) and the open tab; null before they are loaded. */
+  spellBars?(): SpellBarsState | null;
+  /** Put a known spell on tab `tab` (0-based) at cell `slot` (0-based; −1 = the end) through the bar's own drop path; false when the UI refused. */
+  spellBarAdd?(tab: number, spellId: number, slot: number): boolean;
+  /** Take a spell off tab `tab` (0-based) through the bar's own remove path; false when it was not there. */
+  spellBarRemove?(tab: number, spellId: number): boolean;
   characterSheet(): string;
   /**
    * Walk the player's body from `from` toward `to` with the client's own movement collision (agent
@@ -536,7 +545,7 @@ export interface AgentHost {
   /** Appraisal text once the server has answered, else null. */
   appraisal(guid: number): string | null;
   /** The appraisal's property maps and spell names (loot rules on item properties), when one arrived. */
-  appraisalData?(guid: number): { int: Record<number, number>; float: Record<number, number>; string: Record<number, string>; bool: Record<number, boolean>; did: Record<number, number>; spells: string[]; /** The item's own spells (its spell book), by id. */ spellIds?: number[]; /** The enchantments on it now (sent with 0x80000000, AppraiseInfo.EnchantmentMask). */ activeSpellIds?: number[]; /** A weapon's WeaponProfile MaxVelocity (a launcher's MaximumVelocity, a thrown weapon's from your Strength): its range. */ maxVelocity?: number; /** A creature's vitals as its assessment gave them (itemRecord.ts creatureVitals). */ creature?: AssessedVitals } | null;
+  appraisalData?(guid: number): { int: Record<number, number>; float: Record<number, number>; string: Record<number, string>; bool: Record<number, boolean>; did: Record<number, number>; spells: string[]; /** The item's own spells (its spell book), by id. */ spellIds?: number[]; /** The enchantments on it now (sent with 0x80000000, AppraiseInfo.EnchantmentMask). */ activeSpellIds?: number[]; /** A weapon's WeaponProfile MaxVelocity (a launcher's MaximumVelocity, a thrown weapon's from your Strength): its range. */ maxVelocity?: number; /** A creature's vitals as its assessment gave them (itemRecord.ts creatureVitals). */ creature?: AssessedVitals; /** The server answered the appraisal as failed (itemRecord.ts AgentAppraisal.failed): what it lacks is unknown. */ failed?: boolean } | null;
   /** A character option as the server last sent it (CharacterOptions1/2 by PlayerOption code, e.g. UseFastMissiles 0x2B); undefined: not known. */
   playerOption?(code: number): boolean | undefined;
   /**
@@ -1557,7 +1566,7 @@ export class AgentApi {
     const m = AgentApi.CORPSE_LINE.exec(line.trim());
     const p = m ? parseMapCoords(m[1]) : null;
     if (!p) return;
-    this.corpseMark = { x: p.x, y: p.y, at: this.host.now(), rotMs: AgentApi.corpseRotSeconds(this.host.self()?.level ?? 1) * 1000, guid: null, lost: false, nearSince: null, nearAt: null };
+    this.corpseMark = { x: p.x, y: p.y, at: this.host.now(), rotMs: AgentApi.corpseRotSeconds(this.selfNow()?.level ?? 1) * 1000, guid: null, lost: false, nearSince: null, nearAt: null };
     // The same death's corpse record (the line follows the "You've lost …" line): the server's own spot for it.
     const c = this.myCorpses[this.myCorpses.length - 1];
     if (c && !c.coords && this.wallNow() - c.wall < 2 * AgentApi.DEATH_LINE_MS) { c.coords = m![1].trim(); this.saveMyCorpses(); }
@@ -1583,7 +1592,7 @@ export class AgentApi {
   static readonly CORPSE_FORGET_MS = 2 * 3600_000;
 
   private myCorpsesKey(): string | null {
-    const s = this.host.self();
+    const s = this.selfNow();
     return s?.name ? `acAgent.corpses.${s.name}` : null;
   }
   private loadMyCorpses(): void {
@@ -1615,7 +1624,7 @@ export class AgentApi {
 
   /** Ties each remembered corpse to the "Corpse of <you>" in view in its landblock, and notes one that left while in view. */
   private settleMyCorpses(): void {
-    const me = this.host.self();
+    const me = this.selfNow();
     if (!me) return;
     const now = this.wallNow();
     const before = JSON.stringify(this.myCorpses);
@@ -1645,7 +1654,7 @@ export class AgentApi {
    */
   private ownCorpseNote(guid: number, names: string[], leftN?: number): string {
     if (!names.length) return '';
-    const me = this.host.self();
+    const me = this.selfNow();
     this.loadMyCorpses();
     this.settleMyCorpses();
     const rec = this.myCorpses.find((c) => c.guid === guid);
@@ -1728,7 +1737,7 @@ export class AgentApi {
       if (o.cell && !o.containerId && !o.wielderId) { const g = toGlobal(o.cell, o.x, o.y); c.x = g.x; c.y = g.y; }
       return;
     }
-    const me = this.host.self();
+    const me = this.selfNow();
     if (!me) return;
     const mine = `corpse of ${me.name}`.toLowerCase();
     for (const o of this.host.objects()) {
@@ -1889,7 +1898,7 @@ export class AgentApi {
   /** Whether a bolt or arrow from you to `guid` would hit something first (the line-of-fire test); null when the client can't tell. */
   lineOfFireBlocked(guid: number): boolean | null {
     // In missile mode the shot is an arrow on the server's arc, not a straight bolt.
-    const arc = this.host.self()?.combatMode === 'missile' ? this.missileArcOfFire(guid, this.host.attackHeight?.() ?? 'medium') : null;
+    const arc = this.selfNow()?.combatMode === 'missile' ? this.missileArcOfFire(guid, this.host.attackHeight?.() ?? 'medium') : null;
     if (arc && !arc.noArc) return arc.blockedAt !== null;
     const lof = this.host.lineOfFire?.(guid);
     return lof ? lof.blockedAt !== null : null;
@@ -1971,7 +1980,7 @@ export class AgentApi {
       const last = this.fellowLastSeen(f.guid);
       const arriving = last ? null : this.fellowArrivingText();
       // Last placed in another space (sealedApart): where, not a distance across it.
-      const me = this.host.self();
+      const me = this.selfNow();
       const elsewhere = !last && at?.cell && me?.cell && this.sealedApart(me.cell, at.cell)
         ? `the client last placed them in ${this.dungeonish(at.cell) ? `another dungeon (landblock 0x${(at.cell >>> 16).toString(16).toUpperCase().padStart(4, '0')})` : 'the landscape, outside this dungeon'}, where nothing of theirs reaches you; they may be on their way (ask in /f)` : null;
       return { name: f.name, healthPct, ...(last ? { lastSeen: this.lastSeenText(last) } : {}), ...(elsewhere ? { elsewhere } : arriving ? { arriving } : {}) };
@@ -2184,7 +2193,7 @@ export class AgentApi {
     for (const [seq, o] of this.vitalEvents) if (seq > e.seq && o.k === about.k && o.fellow === about.fellow && (o.hit === about.hit || (o.crossed && !about.hit)) && (o.critical || !about.critical)) return true;
     let v: { cur: number; max: number } | null = null;
     if (about.fellow === undefined) {
-      const s = this.host.self();
+      const s = this.selfNow();
       if (s) v = { cur: s[about.k].current, max: s[about.k].max };
     } else {
       const f = (this.host.fellows?.() ?? []).find((x) => x.guid === about.fellow);
@@ -2656,7 +2665,7 @@ export class AgentApi {
    */
   private gearCastsFor: string | null = null;
   private gearCastsKey(): string | null {
-    const s = this.host.self();
+    const s = this.selfNow();
     return s?.name ? `acAgent.gearCasts.${s.name}` : null;
   }
   private loadGearCasts(): void {
@@ -2907,7 +2916,7 @@ export class AgentApi {
     const carried = this.hostInventory().find((i) => i.name.toLowerCase() === item!.toLowerCase());
     const boost = carried ? this.restoreBoost(carried, v) : null;
     if (boost === null || got.n >= boost) return '';
-    const me = this.host.self();
+    const me = this.selfNow();
     const full = !!me && me[v].max > 0 && me[v].current >= me[v].max;
     return ` (it restores up to ${boost}${full ? `: you were only ${got.n} short of full` : ''})`;
   }
@@ -3052,7 +3061,7 @@ export class AgentApi {
   private seenKindsFor: string | null = null;
   static readonly SEEN_KINDS_KEEP = 300;
   private seenKindsKey(): string | null {
-    const s = this.host.self();
+    const s = this.selfNow();
     return s?.name ? `acAgent.seenKinds.${s.name}` : null;
   }
   private loadSeenKinds(): void {
@@ -3381,15 +3390,15 @@ export class AgentApi {
    * the reply; or the refusal when the change did not take.
    */
   private async peaceForKit(i: number, t: number, what: string): Promise<{ note: string } | AgentResult | null> {
-    const me = this.host.self();
+    const me = this.selfNow();
     if (!me || (t >>> 0) !== (me.guid >>> 0) || me.combatMode === 'peace' || !this.isHealingKit(i)) return null;
     if (this.host.stanceHasMotion?.(MOTION_SKILL_HEAL_SELF) !== false) return null;
     const was = me.combatMode;
     const why = `on this world a kit's bandaging can only be done out of a combat stance (your ${was} stance has no such motion; sent from it, the server ends the use in silence after 15 s)`;
     this.host.setCombatMode('peace');
     const end = this.host.now() + AgentApi.PEACE_FOR_KIT_MS;
-    while ((this.host.self()?.combatMode !== 'peace' || this.host.busy()) && this.host.now() < end) await sleep(100);
-    if (this.host.self()?.combatMode !== 'peace') return { ok: false, message: `${what}: ${why}, and the change to peace mode did not take within ${Math.round(AgentApi.PEACE_FOR_KIT_MS / 1000)} s. ac_combat_mode mode=peace, then use it again` };
+    while ((this.selfNow()?.combatMode !== 'peace' || this.host.busy()) && this.host.now() < end) await sleep(100);
+    if (this.selfNow()?.combatMode !== 'peace') return { ok: false, message: `${what}: ${why}, and the change to peace mode did not take within ${Math.round(AgentApi.PEACE_FOR_KIT_MS / 1000)} s. ac_combat_mode mode=peace, then use it again` };
     return { note: `(went to peace mode first: ${why}. You are in peace mode now; ac_attack goes back into combat)` };
   }
 
@@ -3505,7 +3514,7 @@ export class AgentApi {
 
   /** What a use can change, read before it: vitals, carried items, known spells, the enchantments on you. */
   private useMark(target?: number): { vit: Record<string, number>; inv: Map<number, PackMark>; spells: Set<number>; buffs: Map<string, number>; target?: number; open?: boolean; doors: Map<number, boolean> } {
-    const me = this.host.self();
+    const me = this.selfNow();
     const t = target !== undefined ? this.host.object(target) : null;
     // A door's open state (PhysicsState Ethereal): a player sees it slide open or shut.
     const open = t && t.physicsState !== undefined && classify(t, false) === 'door' ? (t.physicsState & PHYSICS_ETHEREAL) !== 0 : undefined;
@@ -3557,7 +3566,7 @@ export class AgentApi {
     // A potion, food or kit used up one: where its vital stands now, said even when a hit in the same moment ate the
     // change. Bulwark's Potion of Healing answered only its "restores 15" and the stack count, as he stood full at 184/184
     // (a hit for 15 the same second), and he went on as if at 45% (2026-10-18 21:31:28Z).
-    const meNow = this.host.self();
+    const meNow = this.selfNow();
     for (const [g, i] of mark.inv) {
       const now = after.inv.get(g);
       if (now && now.stack === i.stack) continue;
@@ -3697,7 +3706,7 @@ export class AgentApi {
    * TurnToObject, which ACE, GDLE and the AC1999 server all send for a chase.
    */
   comingNotOnYou(except?: number): ReturnType<AgentApi['comingAt']> {
-    const me = this.host.self();
+    const me = this.selfNow();
     if (!me) return [];
     const hitting = this.attackersOfMe();
     return this.comingAt(me.guid).filter((x) => (except === undefined || x.guid >>> 0 !== except >>> 0) && !hitting.has(x.guid)
@@ -4319,7 +4328,7 @@ export class AgentApi {
       // a "Corpse of <name>" appearing in the next 3 s settles it as a kill (tick).
       // Seen in this space only: a spot in the dungeon you portalled out of is no distance from where you are now.
       const seen0 = released ? this.monsterSeen.get(guid >>> 0) : undefined;
-      const myCell = this.host.self()?.cell;
+      const myCell = this.selfNow()?.cell;
       const seen = seen0 && myCell && !this.apartSpaces(myCell, seen0.cell) ? seen0 : undefined;
       // The suggested attack walks to its spot: not when no walk gets there (a locked door the only way, no route).
       const blocked = seen ? this.noWalkTo({ guid: guid >>> 0, name, cell: seen.cell, x: seen.x, y: seen.y, z: seen.z }) : null;
@@ -4538,7 +4547,7 @@ export class AgentApi {
     const n = this.events.filter((e) => e.seq > since && e.type === 'attacked').length;
     if (!n) return null;
     const hits = this.hitsOnYouText(since).replace(/^hits on you meanwhile: /, '');
-    const me = this.host.self();
+    const me = this.selfNow();
     const hp = me && me.health.max > 0 ? `; health now ${me.health.current}/${me.health.max} (${Math.round((100 * me.health.current) / me.health.max)}%)` : '';
     return `ATTACKED since your last call's answer: ${n} attack${n === 1 ? '' : 's'} at you, ${hits ? `hits ${hits}` : 'none did damage'}${hp}; ${this.attackingYouText()}`;
   }
@@ -4550,7 +4559,7 @@ export class AgentApi {
    */
   private underAttackAtStart(): string | null {
     if (!this.attackersOfMe().size) return null;
-    const me = this.host.self();
+    const me = this.selfNow();
     return `UNDER ATTACK when this began (it went ahead): ${this.attackingYouText()}${me ? `, health ${me.health.current}/${me.health.max}` : ''}. Fight back (ac_attack) or get away (ac_walk_to flee=true)`;
   }
 
@@ -4633,7 +4642,7 @@ export class AgentApi {
     return new Promise((resolve) => {
       const w = { filter, since, resolve, timer: setTimeout(() => { this.dropWaiter(w); resolve([]); }, timeoutMs) };
       this.waiters.push(w);
-      const s = this.host.self();
+      const s = this.selfNow();
       if (s && (filter.healthBelow != null || filter.manaBelow != null || filter.staminaBelow != null)) { this.vitalWaitStart.set(w, this.vitalFracs(s)); this.checkVitalWaits(s); }
       if (filter.fellowBelow != null) this.fellowWaitStart.set(w, new Map((this.host.fellows?.() ?? []).filter((f) => f.health.max > 0).map((f) => [f.guid, f.health.cur / f.health.max])));
       if (s && (filter.healthAbove != null || filter.staminaAbove != null || filter.manaAbove != null)) this.checkRestWaits(s);
@@ -4642,8 +4651,22 @@ export class AgentApi {
 
   // ── perception ──
 
-  private me(): { s: AgentHostSelf; g: { x: number; y: number }; heading: number } | null {
+  /**
+   * You, where your body stands this frame. AgentHost.self() gives the last position the client SENT the server, and
+   * inside the 1 s position-event window (MovementSync shouldSendPositionEvent: no cell change, the same contact plane)
+   * a run on a level floor sends none, so indoors it trails the body by up to a second of running, and a body the
+   * server has just set down elsewhere by as long. Everything the agent measures from itself (a walk's "arrived (N m
+   * from …)", a look's distances, the collision probes' start and its height) reads the body (AgentHost.bodyPosition),
+   * one position for all of them. A host without bodyPosition: self() is the body.
+   */
+  private selfNow(): AgentHostSelf | null {
     const s = this.host.self();
+    const b = s ? this.host.bodyPosition?.() : null;
+    return s && b && b.cell ? { ...s, cell: b.cell >>> 0, x: b.x, y: b.y, z: b.z } : s;
+  }
+
+  private me(): { s: AgentHostSelf; g: { x: number; y: number }; heading: number } | null {
+    const s = this.selfNow();
     if (!s || !s.cell) return null;
     return { s, g: toGlobal(s.cell, s.x, s.y), heading: yawToCompass(s.yaw) };
   }
@@ -4871,7 +4894,7 @@ export class AgentApi {
    * `short`: the reason alone, for a line that says the rest itself.
    */
   private releasedWhy(o: AgentHostObject, short = false): string {
-    const me = this.host.self();
+    const me = this.selfNow();
     const dungeon = !!me?.cell && (me.cell & 0xffff) >= 0x100 && this.host.cellSealed?.(me.cell) !== false;
     const why = `your client let it go: ${dungeon ? 'in a dungeon you see only the rooms in sight of yours, and it is in one yours can\'t see' : 'too far from you for the server to keep you updated'}`;
     if (short) return why;
@@ -4926,7 +4949,7 @@ export class AgentApi {
   private fellowBeside(o: AgentHostObject): boolean {
     if (!o.cell || o.heardAt === undefined || this.host.now() - o.heardAt >= AgentApi.FELLOW_KEEP_MS) return false;
     if (!(this.host.fellows?.() ?? []).some((f) => (f.guid >>> 0) === (o.guid >>> 0))) return false;
-    const me = this.host.self();
+    const me = this.selfNow();
     if (!me?.cell || this.otherSpace(me.cell, o.cell)) return false;
     const a = toGlobal(me.cell, me.x, me.y), b = toGlobal(o.cell, o.x, o.y);
     return Math.hypot(a.x - b.x, a.y - b.y) <= AgentApi.FELLOW_KEEP_M && Math.abs(me.z - o.z) < 3;
@@ -4947,7 +4970,7 @@ export class AgentApi {
     if (!f) return null;
     if (this.nearby(600).some((o) => o.guid >>> 0 === f.guid >>> 0)) return null;
     const o = this.host.object(f.guid);
-    const me = this.host.self();
+    const me = this.selfNow();
     // The client's object, or (once the client has destroyed it: ObjectMaint deletes an object 25 s out of view, as
     // retail's CObjectMaint does) the spot the agent kept from when it last saw them. "follow Claude Arcanist" answered
     // "in your fellowship but not in view" with no lead, 45 s after Bulwark's run-up had taken him out of her sight
@@ -5234,7 +5257,7 @@ export class AgentApi {
    * 21:28Z, and his own at 21:44Z), as a fellow's walk did before fellowLastSeen.
    */
   monsterLastSeen(t: TargetArg): { guid: number; name: string; cell: number; x: number; y: number; z: number; agoS: number } | null {
-    const me = this.host.self();
+    const me = this.selfNow();
     if (!me?.cell) return null;
     let g: number | null = null;
     const hex = typeof t === 'string' ? /^\s*(?:#|0x)([0-9a-f]{1,8})\s*$/i.exec(t) : null;
@@ -5345,7 +5368,7 @@ export class AgentApi {
    * 2026-10-16): it is left behind, not a target.
    */
   private leftBehind(o: AgentHostObject | null | undefined): boolean {
-    const me = this.host.self();
+    const me = this.selfNow();
     if (!o?.cell || !me?.cell || o.wielderId || o.containerId) return false;
     if (this.otherSpace(me.cell, o.cell)) return true;
     return !inUpdateRange(me.cell, o.cell);
@@ -5420,12 +5443,18 @@ export class AgentApi {
     if (s.moneyRules) out.moneyRules = s.moneyRules;
     // Over 100%: what weighs most, so the line says what to sell, drop or store (AGENT.burden-per-item).
     if (s.burden && this.host.burdenPercent() > 100) {
+      // What it costs, on the figure itself: the attack's reply said it, the look did not (AGENT.burden-on-observe).
+      const effect = AgentApi.burdenEffectText(this.host.burdenPercent());
+      if (effect) out.burdenEffect = effect;
       const heavy = this.inventory().filter((i) => (i.burden ?? 0) > 0).sort((a, b) => (b.burden ?? 0) - (a.burden ?? 0)).slice(0, AgentApi.HEAVIEST_SAID);
       if (heavy.length) out.heaviest = heavy.map((i) => ({ name: i.name, burden: i.burden!, ...(i.stack && i.stack > 1 ? { stack: i.stack } : {}), ...(i.where === 'equipped' ? { worn: true } : {}) }));
     }
     if (s.xpTotal !== undefined) out.xp = { total: s.xpTotal, unassigned: s.xpUnassigned ?? 0 };
     const slots = this.packSlots();
     if (slots) out.packSlots = slots;
+    // The ammunition slot nearly empty while a missile weapon is ready (ammo.ts): what is left and what the pack holds for it.
+    const low = this.missileStance() ? ammoLowText(this.hostInventory()) : null;
+    if (low) out.ammoLow = low;
     return out;
   }
 
@@ -5441,7 +5470,11 @@ export class AgentApi {
         name: p.slot === 0 ? 'main pack' : (this.hostInventory().find((i) => i.guid === p.guid)?.name ?? this.host.object(p.guid)?.name ?? `side pack ${p.slot}`),
         used: p.count, capacity: p.capacity, main: p.slot === 0,
       }));
-      return { packs, free: packs.reduce((t, p) => t + Math.max(0, p.capacity - p.used), 0) };
+      const free = packs.reduce((t, p) => t + Math.max(0, p.capacity - p.used), 0);
+      // Few slots left: what takes the most of them, by name (44 single trade notes had the main pack at 101/102,
+      // AC1999 prod 2026-12-20). A stack is one slot; side packs and foci sit in the container slots, not these.
+      const most = free <= AgentApi.PACK_SLOTS_LOW ? slotHogs(this.hostInventory()) : [];
+      return { packs, free, ...(most.length ? { most } : {}) };
     }
     if (!this.host.freePackSlots) return null;
     const free = this.host.freePackSlots();
@@ -5481,7 +5514,7 @@ export class AgentApi {
   vitals(): AgentVitals | null {
     const me = this.self();
     if (!me) return null;
-    const host = this.host.self();
+    const host = this.selfNow();
     return {
       name: me.name, level: me.level, health: me.health, stamina: me.stamina, mana: me.mana,
       xp: me.xp ? { ...me.xp, toNext: host?.xpToNext ?? null, levelStart: host?.xpLevelStart ?? null } : null,
@@ -5823,7 +5856,9 @@ export class AgentApi {
       const al = d.int[28];
       const reqs = this.wieldRequirements(d.int);
       const mana = d.int[108] !== undefined && d.int[108] > 0 ? { mana: { cur: d.int[107] ?? 0, max: d.int[108] } } : {};
-      return { ...it, appraised: true, ...(al !== undefined ? { armorLevel: al } : {}), ...(reqs.length ? { wieldReqs: reqs } : {}), ...mana, ...marks };
+      // A failed appraisal (AgentAppraisal.failed) describes nothing it lacks: not "appraised", so no "no armor level".
+      const state = d.failed && al === undefined ? { appraisalFailed: true } : { appraised: true };
+      return { ...it, ...state, ...(al !== undefined ? { armorLevel: al } : {}), ...(reqs.length ? { wieldReqs: reqs } : {}), ...mana, ...marks };
     });
   }
   /**
@@ -5863,7 +5898,7 @@ export class AgentApi {
         case 1: case 2: out.push({ text: `Wield requires ${base}${skillName(what)} ${diff}`, ...(this.host.skill ? { met: !!sk && (req === 1 ? sk.buffed : sk.base) >= diff } : {}) }); break;
         case 3: case 4: out.push({ text: `Wield requires ${base}${ATTRIBUTE_NAMES[what] ?? `attribute ${what}`} ${diff}` }); break;
         case 5: case 6: out.push({ text: `Wield requires ${base}${VITAL_NAMES[what] ?? `vital ${what}`} ${diff}` }); break;
-        case 7: { const lvl = this.host.self()?.level; out.push({ text: `Wield requires level ${diff}`, ...(lvl !== undefined ? { met: lvl >= diff } : {}) }); break; }
+        case 7: { const lvl = this.selfNow()?.level; out.push({ text: `Wield requires level ${diff}`, ...(lvl !== undefined ? { met: lvl >= diff } : {}) }); break; }
         case 8: {
           // AdvancementClass: untrained 1, trained 2, specialized 3.
           const k = skills.find((x) => x.id === what);
@@ -5882,7 +5917,105 @@ export class AgentApi {
     // skill reads as such: Armor Self VI (power 250) listed for Arcanist's Life Magic ~217 fizzled nearly every time
     // (Sclavus camp, 2026-10-16 12:37).
     const all = this.spellsWithChance();
-    return (f ? all.filter((s) => s.name.toLowerCase().includes(f) || s.school.toLowerCase().includes(f)) : all).slice(0, max);
+    const out = (f ? all.filter((s) => s.name.toLowerCase().includes(f) || s.school.toLowerCase().includes(f)) : all).slice(0, max);
+    // Which spell-bar tabs each is on (ac_spells off_bar=true: the ones on none), when the host can read the bars.
+    const bars = this.host.spellBars?.() ?? null;
+    return bars ? out.map((s) => ({ ...s, bars: tabsHolding(bars, s.id) })) : out;
+  }
+
+  // ── spell bars (ac_spell_bar) ──
+
+  private static readonly NO_SPELL_BARS = 'the spell bars can\'t be read here (the game page is from before this tool, or you are not in the world yet): reload the game tab';
+
+  /** The bars, in the world (the character's description sets them on entering) and when the host can read them; else null. */
+  private barsNow(): SpellBarsState | null { const sc = this.host.screen(); return sc === 'world' || sc === 'portal-space' ? this.host.spellBars?.() ?? null : null; }
+
+  /** ac_spell_bar action=list: every tab the era has with its slots in order, and how many known spells are on none. */
+  spellBars(): string {
+    const bars = this.barsNow();
+    return bars ? spellBarsText(bars, this.host.spells()) : AgentApi.NO_SPELL_BARS;
+  }
+
+  /** The 0-based tab a 1-based `tab` argument names (none given: the open tab), or why not. */
+  private spellBarTab(bars: SpellBarsState, tab: number | null | undefined): number | AgentResult {
+    if (tab === null || tab === undefined) return bars.open;
+    const n = bars.tabs.length;
+    if (!Number.isInteger(tab) || tab < 1 || tab > n) {
+      return { ok: false, message: n <= 1 ? `this era has one spell bar and no tabs (tab=${tab}): leave tab out` : `no spell-bar tab ${tab}: the tabs are 1 to ${n}` };
+    }
+    return tab - 1;
+  }
+
+  /** A known spell for the bars by id or name (ac_cast's resolver), or why not, with the nearest names you do know. */
+  private spellForBar(spell: number | string): AgentSpell | AgentResult {
+    if (spell === '' || spell === null || spell === undefined) return { ok: false, message: 'spell= names no spell (a name or id from ac_spells)' };
+    const r = this.findSpell(spell);
+    if (!('ok' in r)) return r;
+    const generic = ' (ac_spells lists yours)';
+    if (!r.message.endsWith(generic)) return r;
+    const near = typeof spell === 'string' ? closestSpellNames(this.host.spells(), spell) : [];
+    return { ok: false, message: `${r.message.slice(0, -generic.length)}: only spells in your spellbook go on a bar${near.length ? `; the closest you know: ${near.join(', ')}` : generic}` };
+  }
+
+  /**
+   * ac_spell_bar action=add: a known spell onto a tab (default the open one) at a 1-based slot (default the end; the
+   * spell there and those after it move right), through the spellbook drag's drop (host.spellBarAdd). A spell already
+   * on the tab is not doubled: with no slot, or its own, nothing changes; with another slot it moves there, as a drop
+   * of it does in the client (0x004c7060).
+   */
+  spellBarAdd(spell: number | string, tab?: number | null, slot?: number | null): AgentResult {
+    const bars = this.barsNow();
+    if (!bars || !this.host.spellBarAdd) return { ok: false, message: AgentApi.NO_SPELL_BARS };
+    const t = this.spellBarTab(bars, tab);
+    if (typeof t !== 'number') return t;
+    const s = this.spellForBar(spell);
+    if ('ok' in s) return s;
+    if (slot !== null && slot !== undefined && (!Number.isInteger(slot) || slot < 1)) return { ok: false, message: `slot=${slot}: slots count from 1 (leave it out for the end)` };
+    const label = tabLabel(t, bars.tabs.length);
+    const nameOf = (id: number): string => this.host.spells().find((k) => k.id === id)?.name ?? `spell ${id}`;
+    const now = (): string => { const b = this.host.spellBars?.() ?? bars; return tabLine(b, t, nameOf); };
+    const list = bars.tabs[t];
+    const at = list.indexOf(s.id);
+    // The slot it would end at: past the end is the end (and a spell moving within the tab leaves its old slot first).
+    const last = at === -1 ? list.length : list.length - 1;
+    const want = slot === null || slot === undefined ? null : Math.min(slot - 1, last);
+    if (at !== -1 && (want === null || want === at)) return { ok: true, message: `${s.name} is already on ${label} at slot ${at + 1}: nothing changed. ${now()}` };
+    // The cell a drop lands on, in the list as it stands (the client shifts an index past the spell's old slot down by one).
+    const cell = want === null ? -1 : at !== -1 && at < want ? want + 1 : want;
+    if (!this.host.spellBarAdd(t, s.id, cell)) return { ok: false, message: `${s.name} was not added to ${label}: the game refused it` };
+    const got = (this.host.spellBars?.()?.tabs[t] ?? []).indexOf(s.id);
+    if (got === -1) return { ok: false, message: `${s.name} was not added to ${label}: it is not on the bar after the drop` };
+    return { ok: true, message: `${at !== -1 ? `moved ${s.name} from slot ${at + 1} to slot ${got + 1} on ${label}` : `added ${s.name} to ${label} at slot ${got + 1}`}. ${now()}` };
+  }
+
+  /**
+   * ac_spell_bar action=remove: a spell off a tab (default the open one) through the bar's own remove
+   * (host.spellBarRemove). A spell no longer in the spellbook can still be named by its id.
+   */
+  spellBarRemove(spell: number | string, tab?: number | null): AgentResult {
+    const bars = this.barsNow();
+    if (!bars || !this.host.spellBarRemove) return { ok: false, message: AgentApi.NO_SPELL_BARS };
+    const t = this.spellBarTab(bars, tab);
+    if (typeof t !== 'number') return t;
+    const label = tabLabel(t, bars.tabs.length);
+    const known = this.host.spells();
+    const nameOf = (id: number): string => known.find((k) => k.id === id)?.name ?? `spell ${id}`;
+    let id: number; let name: string;
+    if (typeof spell === 'number' && bars.tabs[t].includes(spell)) { id = spell; name = nameOf(spell); }
+    else {
+      // Among the spells on this tab first ("Flame Bolt" is the Flame Bolt that is there), then the whole book.
+      const here = known.filter((k) => bars.tabs[t].includes(k.id));
+      const m = typeof spell === 'string' && spell.trim() ? matchSpell(here, spell, null) : null;
+      const s = m && !('candidates' in m) ? m : this.spellForBar(spell);
+      if ('ok' in s) return s;
+      id = s.id; name = s.name;
+    }
+    if (!bars.tabs[t].includes(id)) {
+      const on = tabsHolding(bars, id);
+      return { ok: false, message: `${name} is not on ${label}${bars.tabs.length > 1 ? (on.length ? ` (it is on tab ${on.join(', ')}: pass tab=)` : ' (it is on no tab)') : ''}. ${tabLine(bars, t, nameOf)}` };
+    }
+    if (!this.host.spellBarRemove(t, id)) return { ok: false, message: `${name} was not removed from ${label}: the game refused it` };
+    return { ok: true, message: `removed ${name} from ${label}. ${tabLine(this.host.spellBars?.() ?? bars, t, nameOf)}` };
   }
 
   /**
@@ -5925,9 +6058,20 @@ export class AgentApi {
   }
 
   /** Trade notes carried, in every pack and side pack (format.ts tradeNotesOf, by Value), or null with none. */
-  private tradeNotes(): { value: number; count: number; unpriced: number } | null {
+  private tradeNotes(): TradeNotes | null {
     const n = tradeNotesOf(this.hostInventory());
-    return n.count ? n : null;
+    if (!n.count) return null;
+    // Bigger notes than the biggest carried, as vendors' own lists showed them this session (noteFacesSeen): never a
+    // denomination table of ours, which would differ by era.
+    this.noteVendorNotes(this.host.vendor());
+    const bigger = [...this.noteFacesSeen].filter((f) => f > (n.biggest ?? 0)).sort((a, b) => a - b);
+    return bigger.length ? { ...n, biggerSold: bigger } : n;
+  }
+
+  /** Trade-note face values seen for sale in vendors' lists this session (a row named "<…> Note (<face>)"). */
+  private noteFacesSeen = new Set<number>();
+  private noteVendorNotes(v: AgentVendor | null): void {
+    for (const it of v?.items ?? []) { const f = noteFaceOf(it.name); if (f) this.noteFacesSeen.add(f); }
   }
 
   /**
@@ -5935,7 +6079,7 @@ export class AgentApi {
    * (format.ts moneyLine). Arcanist's sheet said nothing of the 10,000 note in his pack (Jake, 2026-10-18).
    */
   private moneySheetLine(): string | null {
-    const s = this.host.self();
+    const s = this.selfNow();
     const items = this.hostInventory();
     const coins = s?.pyreals ?? coinsOf(items);
     const notes = tradeNotesOf(items);
@@ -5959,7 +6103,7 @@ export class AgentApi {
   private vitaeLine(brief = false): string | null {
     const v = this.host.vitae?.() ?? null;
     if (!v) return null;
-    const s = this.host.self();
+    const s = this.selfNow();
     // Short (playerObserve: the same percentage, said in full a moment ago): what it costs and the XP that clears it.
     if (brief) return vitaeHeadline(v, { health: s?.health.max ?? 0, stamina: s?.stamina.max ?? 0, mana: s?.mana.max ?? 0 }, null, true);
     const dist = new Map((this.host.fellows?.() ?? []).length ? this.fellowsAt().filter((f) => f.dist !== undefined).map((f) => [f.name, f.dist!] as [string, number]) : []);
@@ -5993,9 +6137,9 @@ export class AgentApi {
     if (t === null || t === undefined || t === '') return null;
     if (typeof t === 'number') return t >>> 0;
     const name = t.trim();
-    if (/^(self|me|myself)$/i.test(name)) return this.host.self()?.guid ?? null;
+    if (/^(self|me|myself)$/i.test(name)) return this.selfNow()?.guid ?? null;
     // Your own name means you (ac_use_on target="Claude Bulwark" with a healing kit, 2026-10-11).
-    const self = this.host.self();
+    const self = this.selfNow();
     if (self && where !== 'inventory' && name.toLowerCase() === self.name.toLowerCase()) return self.guid >>> 0;
     let inv: { item: AgentItem; score: number } | null = null;
     if (where !== 'world') {
@@ -6081,7 +6225,7 @@ export class AgentApi {
    * the Holtburg lifestone, ~290 m from the Healer's shop at 42.4N 32.2E (Arcanist, Bulwark, 2026-10-16 07:05, 23:18Z).
    */
   private notInViewHint(): string {
-    const s = this.host.self();
+    const s = this.selfNow();
     if (!s?.cell || (s.cell & 0xffff) >= 0x100) return '';
     return ' (from out here a shopkeeper or other NPC inside a building is not in view: the server sends a building\'s insides only once you are at its door or in sight of its rooms. Walk to the building by its map coordinates ("42.4N, 32.2E"), or to the cell id of the room it stands in (walk_to target=0xXXYYCCCC: a world-DB obj_Cell_Id), then name it)';
   }
@@ -6105,6 +6249,46 @@ export class AgentApi {
     if (!others.length) return '';
     const shown = others.slice(0, 3).map((x) => `${x.name} #${x.guid.toString(16)} ${x.dist.toFixed(0)} m ${compassPoint(x.bearing)}`);
     return ` (${others.length + 1} in view are named like "${q}"; also ${shown.join(', ')}${others.length > 3 ? ', …' : ''}: name one or its #id for another)`;
+  }
+
+  /**
+   * AGENT.item-name-resolver (2026-12-20) — the one rule every tool that takes an item of yours by NAME goes by
+   * (drop, give, sell, trade, equip, unequip, use, use-on, move, merge). {@link need} finds it (a pack item before a
+   * worn one of the same name: resolve). On top of that:
+   * - `parting` (the item leaves you: "sell", "drop", "give", "trade"): a name only a WORN item answers is refused,
+   *   naming it and its slot, never taken off your body and sold on a name ("Studded Leather Boots", one worn and
+   *   one looted, AC1999 prod 2026-12-20); and for your own call, two or more unworn single items of that exact name
+   *   that differ in what a player would choose by (value, armor level, workmanship, material, burden, mana) are
+   *   listed with their ids instead of one being picked. Stacks, and items alike in all of those, are any-of-them.
+   * - `preferWorn` (ac_unequip): the worn one of that name, when one is.
+   * An id is always that item: nothing here applies to it.
+   */
+  private needItem(t: TargetArg, o: { parting?: string; preferWorn?: boolean; byHand?: boolean } = {}): number | AgentResult {
+    const g = this.need(t, 'inventory', 'item');
+    if (typeof g !== 'number' || typeof t !== 'string' || /^#?(0x)?[0-9a-f]{8}$/i.test(t.trim())) return g;
+    const rows = this.inventory();
+    const it = rows.find((i) => i.guid === g);
+    if (!it) return g;
+    const same = rows.filter((i) => i.name.toLowerCase() === it.name.toLowerCase());
+    const tag = (i: AgentItem): string => `#${i.guid.toString(16)}`;
+    if (o.preferWorn) return it.where === 'equipped' ? g : same.find((i) => i.where === 'equipped')?.guid ?? g;
+    if (!o.parting) return g;
+    // A drop of the only one, worn, goes on: it says "it was worn: taken off and dropped" (2026-10-10), and the item
+    // lies at your feet. A sale, a gift or a trade offer hands it to someone else: refused by name.
+    if (it.where === 'equipped' && o.parting !== 'drop') {
+      return { ok: false, message: `not ${o.parting === 'sell' ? 'sold' : o.parting === 'drop' ? 'dropped' : o.parting === 'give' ? 'given' : 'offered'}: the only ${it.name} you have is the one you are wearing (${tag(it)}${it.mask ? `, ${slotText(it.mask)}` : ''}). To ${o.parting} it anyway, take it off first (ac_unequip) or pass its id (item=${tag(it)})` };
+    }
+    if (!(o.byHand ?? this.handCalls > 0)) return g;
+    const singles = same.filter((i) => i.where !== 'equipped' && (i.stack ?? 1) <= 1);
+    if (singles.length < 2 || (it.stack ?? 1) > 1) return g;
+    const facts = (i: AgentItem): string => [
+      i.armorLevel !== undefined ? `AL ${i.armorLevel}` : '', i.value ? `value ${i.value.toLocaleString('en-US')}` : '',
+      i.workmanship ? `workmanship ${i.workmanship}` : '', i.materialType && MATERIAL_NAMES[i.materialType] ? MATERIAL_NAMES[i.materialType] : '',
+      i.burden ? `burden ${i.burden}` : '', i.mana ? `mana ${i.mana.cur}/${i.mana.max}` : '',
+    ].filter(Boolean).join(', ');
+    if (new Set(singles.map(facts)).size < 2) return g;
+    const wornToo = same.filter((i) => i.where === 'equipped');
+    return { ok: false, message: `"${t.trim()}" is ${singles.length} different items in your packs: ${singles.slice(0, 6).map((i) => `${tag(i)} (${facts(i) || 'nothing known of it'}${i.where && i.where !== 'main pack' ? `, in ${i.where}` : ''})`).join('; ')}${singles.length > 6 ? `; +${singles.length - 6} more` : ''}${wornToo.length ? `; and you wear ${wornToo.map(tag).join(', ')} (not offered)` : ''}. Pass the id of the one to ${o.parting} (item=#…)` };
   }
 
   private need(t: TargetArg, where: 'world' | 'inventory' | 'any', what: string, foeOk = false, corpseSpotOk = false): number | AgentResult {
@@ -6247,7 +6431,11 @@ export class AgentApi {
     return this.hostInventory().filter((i) => {
       if (i.where === 'equipped' || !((i.itemType ?? 0) & AgentApi.ITEM_TYPE_FOOD) || supplyOf(i.name) || this.foodEffect(i)) return false;
       // An appraisal that is in and names no vital with a positive boost: known, and no restorative (a buff food, an ale).
-      if (this.host.appraisalData?.(i.guid)) return false;
+      // A FAILED appraisal says nothing either way (the AC1999 server strips a failed one's BoosterEnum / BoostValue:
+      // ObjectMsgs.cpp IdentifyObjectFail): the food stays unknown, and named. "you carry nothing to restore stamina
+      // with" over Bread, Cabbage, Apple and Cheese was this (AC1999 prod, 2026-12-20).
+      const a = this.host.appraisalData?.(i.guid);
+      if (a && !a.failed) return false;
       const k = i.wcid !== undefined ? `w${i.wcid}` : i.name.toLowerCase();
       if (seen.has(k)) return false;
       seen.add(k);
@@ -6325,7 +6513,7 @@ export class AgentApi {
     const loose = this.looseItemMatches(name);
     if (loose.length < 2) return null;
     const vital = this.looseVital(name, loose);
-    const me = this.host.self();
+    const me = this.selfNow();
     if (!vital || !me || !me[vital].max) return null;
     const frac = me[vital].current / me[vital].max;
     if (!(frac < AgentApi.VITALS_LOW_DEFAULT || (vital === 'health' && this.attackersOfMe().size > 0))) return null;
@@ -6406,7 +6594,7 @@ export class AgentApi {
    * When a potion or food you carry restores more for certain than the kit is expected to, the answer says so.
    */
   async heal(opts: { tries?: number | null } = {}): Promise<AgentResult> {
-    const me = this.host.self();
+    const me = this.selfNow();
     if (!me) return { ok: false, message: 'not in the world' };
     if (me.dead) return { ok: false, message: 'you are dead' };
     const tries = Math.min(Math.max(Math.floor(opts.tries ?? AgentApi.HEAL_TRIES_DEFAULT), 1), AgentApi.HEAL_TRIES_MAX);
@@ -6433,7 +6621,7 @@ export class AgentApi {
     const lines: string[] = [];
     let used = 0, failed = 0, done = false, why = '', firstPick: string | null = null, potion = '', lastKit: AgentItem | null = null;
     for (; used < tries && !done;) {
-      const now = this.host.self();
+      const now = this.selfNow();
       if (!now || now.dead) { why = 'you died'; break; }
       const missing = now.health.max - now.health.current;
       if (missing <= 0) { why = 'your health is full'; done = true; break; }
@@ -6455,7 +6643,7 @@ export class AgentApi {
       const r = await this.useOnNow(pick.item.guid, now.guid, pick.item.name, 'yourself');
       used++;
       const out = r.message.split('\n').map((l) => l.trim());
-      const after = this.host.self();
+      const after = this.selfNow();
       const gained = (after?.health.current ?? before) - before;
       lines.push(`use ${used} (${pick.item.name} #${pick.item.guid.toString(16)}): ${out.slice(1).join(' / ') || out[0]}`);
       if (after?.dead || /you died before it finished/.test(r.message)) { why = 'you died'; break; }
@@ -6465,7 +6653,7 @@ export class AgentApi {
       why = 'the server\'s answer was no failed roll, so it was not used again';
       break;
     }
-    const end = this.host.self();
+    const end = this.selfNow();
     const h1 = end?.health.current ?? h0;
     const gain = h1 - h0;
     if (!done && !why) why = `${failed} use${failed === 1 ? '' : 's'} failed the roll (tries=${tries}; each is a fresh roll, harder the more health is missing)`;
@@ -6506,7 +6694,7 @@ export class AgentApi {
    * a kit a moment later than he could have, and died before it took (2026-10-18 16:58:09Z).
    */
   restoreOptions(vital: 'health' | 'stamina' | 'mana'): { text: string; spell: string | null; kit: string | null; drink: string | null } {
-    const me = this.host.self();
+    const me = this.selfNow();
     let spell: string | null = null;
     let spellShort = '';
     for (const f of AgentApi.RESTORE_SPELLS[vital]) {
@@ -6555,8 +6743,10 @@ export class AgentApi {
     const unknown = this.unknownFood();
     this.appraiseUnknownFood();
     const count = (i: AgentItem): number => this.hostInventory().filter((o) => o.where !== 'equipped' && (i.wcid !== undefined ? o.wcid === i.wcid : o.name === i.name)).reduce((a, o) => a + Math.max(1, o.stack ?? 1), 0);
+    // Each one's appraisal failed (a server with an appraise roll): asking again is the player's to do, eating one tells.
+    const allFailed = unknown.length > 0 && unknown.every((i) => this.host.appraisalData?.(i.guid)?.failed);
     const food = unknown.length
-      ? `food you carry that may restore it (what each restores is not appraised yet; asked the server now, and ac_appraise says): ${unknown.slice(0, 4).map((i) => `${i.name} ×${count(i)}`).join(', ')}${unknown.length > 4 ? ` and ${unknown.length - 4} more` : ''}`
+      ? `food you carry that may restore it (${allFailed ? 'your appraisal of each failed, so what it restores is not known: ac_appraise tries again, or eat one (ac_use) and watch the vital' : 'what each restores is not appraised yet; asked the server now, and ac_appraise says'}): ${unknown.slice(0, 4).map((i) => `${i.name} ×${count(i)}`).join(', ')}${unknown.length > 4 ? ` and ${unknown.length - 4} more` : ''}`
       : '';
     const text = spell
       ? `${spell}${carried ? `; or ${carried}` : ''}`
@@ -6582,7 +6772,7 @@ export class AgentApi {
   }
 
   private nameOf(guid: number): string {
-    if (guid === this.host.self()?.guid) return 'yourself';
+    if (guid === this.selfNow()?.guid) return 'yourself';
     // An item in an open chest or corpse is listed in the container's window, not always as a world object: its name from
     // there (a pick-up out of a chest read "picked up 20 #80000443", BUG.agent-pickup-merge-misreport).
     return this.host.object(guid)?.name ?? this.hostInventory().find((i) => i.guid === guid)?.name
@@ -6602,7 +6792,7 @@ export class AgentApi {
   /** AGENT.hosted-mcp-connector step 2 — where the tab is: screen, character, the account's characters, the goal. */
   status(): AgentStatus {
     const screen = this.host.screen();
-    return { screen, character: screen === 'world' || screen === 'portal-space' ? this.host.self()?.name ?? null : null, characters: this.host.characterList?.() ?? [], goal: this.goal };
+    return { screen, character: screen === 'world' || screen === 'portal-space' ? this.selfNow()?.name ?? null : null, characters: this.host.characterList?.() ?? [], goal: this.goal };
   }
 
   /** Enter the world from character select as a player does: that character's row, then Enter. Claude never creates or deletes characters. */
@@ -6610,7 +6800,7 @@ export class AgentApi {
     const want = String(name ?? '').trim();
     if (!want) return { ok: false, message: 'name the character to enter as' };
     const screen = this.host.screen();
-    const inWorld = this.host.self()?.name ?? null;
+    const inWorld = this.selfNow()?.name ?? null;
     if ((screen === 'world' || screen === 'portal-space') && inWorld) {
       return inWorld.toLowerCase() === want.toLowerCase() ? { ok: true, message: `already in the world as ${inWorld}` } : { ok: false, message: `${inWorld} is in the world; log out to character select first (ac_logout)` };
     }
@@ -6622,7 +6812,7 @@ export class AgentApi {
     while (this.host.now() < end) {
       await sleep(250);
       const sc = this.host.screen();
-      const me = this.host.self();
+      const me = this.selfNow();
       if (sc === 'world' && me) return { ok: true, message: `in the world as ${me.name}` };
     }
     return { ok: false, message: `still not in the world after ${Math.round(timeoutMs / 1000)} s (screen: ${this.host.screen()})` };
@@ -6648,7 +6838,7 @@ export class AgentApi {
     const screen = this.host.screen();
     if (screen === 'character-select') { this.logoutAsked = null; return { ok: true, message: 'already at character select (nobody is in the world)' }; }
     if (screen !== 'world' && screen !== 'portal-space') { this.logoutAsked = null; return { ok: false, message: `not in the world (the screen is ${screen})` }; }
-    const name = this.host.self()?.name ?? 'the character';
+    const name = this.selfNow()?.name ?? 'the character';
     const start = this.host.now();
     let asked = this.logoutAsked && start - this.logoutAsked.at < AgentApi.LOGOUT_STALE_MS ? this.logoutAsked : null;
     let pressed = '';
@@ -6829,7 +7019,7 @@ export class AgentApi {
    */
   private vitalsLoweredText(): string | null {
     const t = this.host.spellTableData?.();
-    const s = this.host.self();
+    const s = this.selfNow();
     if (!t || !s) return null;
     const feeds = this.host.vitalAttributes?.() ?? null;
     const vitals = ['health', 'stamina', 'mana'] as const;
@@ -6882,8 +7072,8 @@ export class AgentApi {
     if (typeof g0 !== 'number') return g0;
     // Yourself (your name, or self): nothing to double-click. An item on you is use_on with target=self. A use of
     // "Claude Bulwark" answered "can't use #500000a4 (not known to the client)" (Aerbax Haven, 2026-10-18 08:52:26Z).
-    const meGuid = this.host.self()?.guid;
-    if (meGuid !== undefined && g0 >>> 0 === meGuid >>> 0) return { ok: false, message: `${this.host.self()?.name ?? 'that'} is you: there is nothing to use. To use an item on yourself (a healing kit, a mana stone), ac_use_on item=<the item> target=self; a kit used plainly (ac_use target=<the kit>) also goes on you` };
+    const meGuid = this.selfNow()?.guid;
+    if (meGuid !== undefined && g0 >>> 0 === meGuid >>> 0) return { ok: false, message: `${this.selfNow()?.name ?? 'that'} is you: there is nothing to use. To use an item on yourself (a healing kit, a mana stone), ac_use_on item=<the item> target=self; a kit used plainly (ac_use target=<the kit>) also goes on you` };
     // Of several of that name (a dungeon's Exits), the one a walk reaches.
     const g = this.reachableNamesake(g0, t);
     const name = this.nameOf(g);
@@ -6925,7 +7115,7 @@ export class AgentApi {
     }
     const portalCell = target0?.cell ?? place?.cell;
     const flee = opts.flee === true || isPortal;
-    const began = { seq: this.seqN, cell: this.host.self()?.cell ?? 0, at: this.host.now() };
+    const began = { seq: this.seqN, cell: this.selfNow()?.cell ?? 0, at: this.host.now() };
     // A portal you came through, now somewhere else (the walk up to it went in, or your routine's Follow took it): it
     // already took you. "use Portal to Town Network" after a walk_to that stepped into it answered "that is outside this
     // dungeon … No walk gets there" from inside the Town Network (Bulwark, 2026-10-16 04:48, and the Lytelthorpe portal
@@ -6965,7 +7155,7 @@ export class AgentApi {
     // ("Choose a target for the Excellent Healing Kit", ItemHolder::UseObject), and the next selection takes it: the
     // routine's pick of a Marionette did, and the server answered "You can't heal that!" while Bulwark was at 40%
     // (Aerbax Haven, 2026-10-18 07:14:46–47Z). A kit for someone else is use_on with target=.
-    const me = this.host.self()?.guid;
+    const me = this.selfNow()?.guid;
     if (row && me !== undefined && ((row.objectDescFlags ?? target0?.objectDescFlags ?? 0) & AgentApi.OBJ_DESC_HEALER) !== 0) {
       const r = await this.useOnNow(g, me, name, 'yourself');
       return this.noted({ ...r, message: `${r.message}\n  (a healing kit used with no target goes on you; ac_use_on item="${name}" target=<fellow> heals someone else)` }, broke, true);
@@ -7024,7 +7214,7 @@ export class AgentApi {
     const walk = await this.walkTo(g, { within: 1, timeoutMs: 20_000 });
     const d1 = this.distanceTo(g);
     if (!walk.ok && (d1 === null || d1 >= d0 - 0.5)) return first;
-    const again = await this.useNow(g, name, opts, target0, { seq: this.seqN, cell: this.host.self()?.cell ?? 0 });
+    const again = await this.useNow(g, name, opts, target0, { seq: this.seqN, cell: this.selfNow()?.cell ?? 0 });
     const why = `the first use left you ${d0.toFixed(1)} m from ${name}, at the edge of its reach, and no shop stayed open (a vendor closes its shop to anyone beyond its use radius); walked up to ${d1 !== null ? `${d1.toFixed(1)} m` : 'it'} and used it again`;
     if (this.host.vendor()?.guid === g) return { ok: true, message: `${again.message}\n  (${why})` };
     return { ok: false, message: `${again.message}\n  (${why}; it still opened no shop. The first use answered:\n${first.message.split('\n').map((l) => `  ${l}`).join('\n')})` };
@@ -7111,7 +7301,7 @@ export class AgentApi {
    * in from its use radius): an arrival from the trip before, a landblock change or a recall is no trip by `g`.
    */
   private portedSince(began: { seq: number; cell: number }, g: number): string | null {
-    const here = this.host.self()?.cell ?? 0;
+    const here = this.selfNow()?.cell ?? 0;
     const entry = this.eventsSince(began.seq).find((e) => e.type === 'portal' && e.text === AgentApi.PORTAL_ENTERED && (e.guid === undefined || this.samePortal(e.guid, g)));
     if (!entry) return null;
     if (this.host.screen() === 'portal-space') return 'you are in portal space (ac_wait types=portal for the arrival)';
@@ -7128,7 +7318,7 @@ export class AgentApi {
     if (!this.host.use(g)) {
       // A remembered place, not in view: say where it is rather than "not known to the client".
       const pl = this.places.get(g);
-      if (pl) return { ok: false, message: `${pl.name} #${g.toString(16)} is a place you remember, not in view now${this.otherSpace(this.host.self()?.cell ?? 0, pl.cell) ? ' (it is somewhere else: another dungeon or the landscape)' : ''}; walk there first, or ac_observe filter=${pl.kind} for one here` };
+      if (pl) return { ok: false, message: `${pl.name} #${g.toString(16)} is a place you remember, not in view now${this.otherSpace(this.selfNow()?.cell ?? 0, pl.cell) ? ' (it is somewhere else: another dungeon or the landscape)' : ''}; walk there first, or ac_observe filter=${pl.kind} for one here` };
       return { ok: false, message: `can't use #${g.toString(16)} (not known to the client)` };
     }
     const reacted = (): string | null => {
@@ -7285,7 +7475,7 @@ export class AgentApi {
     const g = (this.host.fellows?.() ?? []).find((f) => f.name.toLowerCase() === name.toLowerCase())?.guid;
     const o = g !== undefined ? this.host.object(g) : null;
     // Placed in another space (through a portal ahead of you): no place on your way at all.
-    const me = this.host.self();
+    const me = this.selfNow();
     if (o?.cell && me?.cell && this.apartSpaces(me.cell, o.cell)) return null;
     if (o?.cell) return { ...toGlobal(o.cell, o.x, o.y), z: o.z };
     const ls = this.fellowLastSeen(name);
@@ -7328,7 +7518,7 @@ export class AgentApi {
    * reach on your floor (only slow, or busy).
    */
   private stayWithSplit(name: string, here: { x: number; y: number; z: number }, probe: NavProbe | undefined): string | null {
-    const s = this.host.self();
+    const s = this.selfNow();
     if (!s?.cell || (s.cell & 0xffff) < 0x100) return null;
     const at = this.stayWithObject(name);
     if (!at) return null;
@@ -7491,7 +7681,7 @@ export class AgentApi {
     if (!nt) return '';
     // Indoors the landscape is not in the way: in a cellar or the drudge statues' ramps it is the ground
     // overhead (BUG.bunker-sealed-at-ground).
-    const here = this.host.self();
+    const here = this.selfNow();
     if (here && (here.cell & 0xffff) >= 0x100) return '';
     const d = Math.hypot(to.x - from.x, to.y - from.y);
     if (d < 1) return '';
@@ -7574,7 +7764,7 @@ export class AgentApi {
     const itemName = this.nameOf(i), targetName = this.nameOf(t);
     // A target out in the world (a fellow to heal, a door to unlock) is walked to by the server, in 15 s at most: up to it
     // first when that walk can't make it or a wall is in its line, as ac_use does (approach; ownWalkFirst).
-    if (t >>> 0 !== (this.host.self()?.guid ?? -1) >>> 0 && !this.host.carriedGuids().has(t)) {
+    if (t >>> 0 !== (this.selfNow()?.guid ?? -1) >>> 0 && !this.host.carriedGuids().has(t)) {
       const a = await this.approachWithin(t, 2.5, AgentApi.USE_APPROACH_MS);
       if (a && !a.ok) return { ok: false, message: `${itemName} not used on ${targetName}: couldn't reach ${targetName}: ${a.message}${this.dialogNote()}` };
     }
@@ -7628,13 +7818,13 @@ export class AgentApi {
     const head = `used ${itemName} on ${targetName}`;
     // Death cut it short: the lines after are the death and the portal back ("In Portal Space"), not the use's answer
     // (a healing kit on Bulwark, 2026-10-12).
-    if (this.eventsSince(since).some((e) => e.type === 'death') || this.host.self()?.dead) {
+    if (this.eventsSince(since).some((e) => e.type === 'death') || this.selfNow()?.dead) {
       return { ok: false, message: [`${head}: you died before it finished (it did not take)`, ...out.map((l) => `  ${l}`)].join('\n') };
     }
     if (!out.length) {
       // What the silence most likely is, from where you stand: a combat stance (a kit's bandaging and other use motions
       // are played from the stance you are in, and a stance without one ends the use with no word).
-      const mode = this.host.self()?.combatMode;
+      const mode = this.selfNow()?.combatMode;
       const stance = mode && mode !== 'peace' ? ` You are in ${mode} stance: a use whose motion that stance lacks ends like this; ac_combat_mode mode=peace, then use it again.` : '';
       return this.useDoneN !== doneN
         ? { ok: true, message: `${head}: the server ended the use (UseDone, no error) and nothing came of it: no message, no change to you or your pack.${stance || ' It does nothing on that target, or the target needs nothing from it.'}` }
@@ -7962,7 +8152,7 @@ export class AgentApi {
   /** Jumps and drops the planner may take, with the fall damage your health allows now. */
   private jumpSearch(): JumpSearch | null {
     const kit = this.jumpKit();
-    const s = this.host.self();
+    const s = this.selfNow();
     return kit && s ? { kit, maxDamage: fallBudget(s.health) } : null;
   }
 
@@ -8162,7 +8352,7 @@ export class AgentApi {
     const t = this.need(target, 'any', 'target');
     if (typeof t !== 'number') return t;
     // A kit on yourself from a stance with no bandaging motion (peaceForKit; this call can't wait for a stance change).
-    const me = this.host.self();
+    const me = this.selfNow();
     if (me && (t >>> 0) === (me.guid >>> 0) && me.combatMode !== 'peace' && this.isHealingKit(i) && this.host.stanceHasMotion?.(MOTION_SKILL_HEAL_SELF) === false) {
       return { ok: false, message: `${this.nameOf(i)} not used: on this world a kit's bandaging can only be done out of a combat stance (your ${me.combatMode} stance has no such motion, and the server would end the use in silence after 15 s). Go to peace mode first` };
     }
@@ -8192,7 +8382,7 @@ export class AgentApi {
       if (typeof g !== 'number') return g;
       t = g;
     }
-    const me = this.host.self()?.guid;
+    const me = this.selfNow()?.guid;
     const u = this.host.object(i)?.useability;
     const plain = t === null || (t === me && u !== undefined && !isUseableTargeted(u));
     const name = this.nameOf(i);
@@ -8224,7 +8414,7 @@ export class AgentApi {
     // too. An AC1999 archer went to peace for a healing kit and the attack's restart had him in missile stance again
     // before the kit was used, twice (prod, 2026-12-20). The attack ends here; ac_attack starts it again.
     this.stanceOrders++;
-    const was = this.host.self()?.combatMode;
+    const was = this.selfNow()?.combatMode;
     let ended = '';
     if ((this.attackTarget || this.chain) && was !== m) {
       const on = this.attackTarget ? this.nameOf(this.attackTarget) : this.chain ? this.nameOf(this.chain.guid) : '';
@@ -8398,7 +8588,7 @@ export class AgentApi {
    */
   private resumeAttackAfterUse(guid: number): string | null {
     const o = this.host.object(guid);
-    if (!o || this.host.isDying(guid) || this.host.self()?.dead) return null;
+    if (!o || this.host.isDying(guid) || this.selfNow()?.dead) return null;
     const name = this.nameOf(guid);
     const ordered = this.tasksStarted;
     const stances = this.stanceOrders;
@@ -8406,7 +8596,7 @@ export class AgentApi {
       const end = this.host.now() + AgentApi.RESUME_ATTACK_WAIT_MS;
       while (this.host.busy() && this.host.now() < end) await sleep(200);
       if (this.tasksStarted !== ordered || this.stanceOrders !== stances || this.task || this.attackTarget) return;
-      if (!this.host.object(guid) || this.host.isDying(guid) || this.host.self()?.dead) return;
+      if (!this.host.object(guid) || this.host.isDying(guid) || this.selfNow()?.dead) return;
       const r = this.attack(guid);
       if (!r.ok) this.push('chat', `(system) [Agent] the attack on ${name} #${guid.toString(16)} didn't start again after the use: ${r.message}`);
     })();
@@ -8552,7 +8742,7 @@ export class AgentApi {
     let cancelled = false;
     let stop = '';
     const summary = (why: string): AgentResult => {
-      const v = this.host.self();
+      const v = this.selfNow();
       const left = list.length - landed.length - failed.length;
       return {
         ok: landed.length > 0,
@@ -8572,7 +8762,7 @@ export class AgentApi {
     const task = this.task!;
     const finish = (r: AgentResult): void => { if (this.task === task) { this.task = null; task.resolve(r); } };
     const danger = (): string | null => {
-      const me = this.host.self();
+      const me = this.selfNow();
       if (!me || me.dead) return 'you died';
       if (me.health.max > 0 && me.health.current < me.health.max * AgentApi.CAST_LIST_MIN_HEALTH) return `your health is ${me.health.current}/${me.health.max}, under ${Math.round(AgentApi.CAST_LIST_MIN_HEALTH * 100)}%`;
       const fresh = [...this.attackersOfMe().keys()].filter((g) => !onAtStart.has(g));
@@ -8592,15 +8782,15 @@ export class AgentApi {
         if (stop) break;
         const need = costOf(sp);
         // Mana first, the routine's way: Stamina to Mana Self (it costs no mana to cast for its gain).
-        for (let i = 0; need && i < AgentApi.CAST_LIST_MANA_TRIES && (this.host.self()?.mana.current ?? 0) < need.cost; i++) {
-          const before = this.host.self()?.mana.current ?? 0;
+        for (let i = 0; need && i < AgentApi.CAST_LIST_MANA_TRIES && (this.selfNow()?.mana.current ?? 0) < need.cost; i++) {
+          const before = this.selfNow()?.mana.current ?? 0;
           const r = await this.castOnce('Stamina to Mana Self', 'self');
           if (cancelled) return;
-          const after = this.host.self()?.mana.current ?? 0;
+          const after = this.selfNow()?.mana.current ?? 0;
           restores.push(r.ok ? `Stamina to Mana Self ${after - before >= 0 ? `+${after - before}` : 'cast'}` : `Stamina to Mana Self failed (${AgentApi.castFailReason(r.message)})`);
           if (!r.ok && /don't know|no spell matching/i.test(r.message)) break;
         }
-        if (need && (this.host.self()?.mana.current ?? 0) < need.cost) { stop = `mana ${this.host.self()?.mana.current ?? 0} won't pay for ${need.name} (up to ${need.cost}), and Stamina to Mana didn't make it up`; break; }
+        if (need && (this.selfNow()?.mana.current ?? 0) < need.cost) { stop = `mana ${this.selfNow()?.mana.current ?? 0} won't pay for ${need.name} (up to ${need.cost}), and Stamina to Mana didn't make it up`; break; }
         stop = danger() ?? '';
         if (stop) break;
         const r = await this.castOnce(sp, target, { abort: () => cancelled, sent: false, lines: [], refused: [], byHand });
@@ -8677,7 +8867,7 @@ export class AgentApi {
   }
 
   private namesYou(target: TargetArg): boolean {
-    const me = this.host.self();
+    const me = this.selfNow();
     if (typeof target === 'string') return /^(self|me|myself)$/i.test(target.trim()) || (!!me && target.trim().toLowerCase() === me.name.toLowerCase());
     return typeof target === 'number' && !!me && (target >>> 0) === (me.guid >>> 0);
   }
@@ -8769,7 +8959,7 @@ export class AgentApi {
     this.host.spellNotKnown?.(s.id);
     const note = `the server says you don't know ${s.name} (spell ${s.id}): it is not in this character's spellbook on the server, so it is out of your spell list now and neither your routine nor ac_cast tries it again (it comes back if you learn it)`;
     this.push('chat', `(system) [Agent] ${note[0].toUpperCase()}${note.slice(1)}`);
-    return { ok: false, message: `${s.name} not cast${tg && tg !== this.host.self()?.guid ? ` at ${this.nameOf(tg)}` : ''}: ${note}` };
+    return { ok: false, message: `${s.name} not cast${tg && tg !== this.selfNow()?.guid ? ` at ${this.nameOf(tg)}` : ''}: ${note}` };
   }
 
   /** Casts asked for and not yet answered (yours sent together): each waits for the one before (waitNotBusy). */
@@ -8789,7 +8979,7 @@ export class AgentApi {
     const tg: number | null = t;
     // A target that is gone (dead, or out of view) is never swapped for yourself: the client would select you
     // and the server answer "You cannot cast this spell upon yourself" (Lightning Streak II, 2026-10-10).
-    const me = this.host.self()?.guid;
+    const me = this.selfNow()?.guid;
     const gone = (g: number): string | null => {
       if (g === me) return null;
       // Your own carried items are no world objects (main.ts keeps them out of the object manager), but a spell goes on
@@ -8808,7 +8998,7 @@ export class AgentApi {
     if (tg) { const why = gone(tg); if (why) return { ok: false, targetGone: true, message: why }; }
     // The cast enters magic mode first; a mode the client refuses is no cast (it was: ACE dropped a bare-handed mage back
     // to peace each time while the stance stayed magic, with no spell bar, Arcanist 2026-10-16).
-    if (this.host.self()?.combatMode !== 'magic') {
+    if (this.selfNow()?.combatMode !== 'magic') {
       const refused = this.host.combatModeRefusal?.('magic');
       if (refused) return { ok: false, message: `${s.name} not cast: ${refused}` };
     }
@@ -9282,7 +9472,7 @@ export class AgentApi {
     const seen = this.seenKinds.get(name.toLowerCase());
     // A tenth of the health you have now, not of your most: hits of 17 on a mage at 131 of 175 are 13% of what is left
     // and were cast on through as 9.7% (Arcanist, Olthoi, 2026-10-17 22:36:51–56Z; he died 22 s later).
-    const h = this.host.self()?.health;
+    const h = this.selfNow()?.health;
     const base = h && h.max > 0 ? (h.current > 0 ? Math.min(h.current, h.max) : h.max) : 0;
     // A spell of its kind's that hurt is named first: "it casts Lightning Vulnerability Other III, Slowness Other III"
     // was the stop's reason for an Innocent Doll whose kind's bolts had taken 54 and 56 a moment before (Arcanist,
@@ -9310,7 +9500,7 @@ export class AgentApi {
   /** Whether a monster's level (examined, or its kind's) is ROUTINE_PACK_BELOW_LEVELS or more under yours. Unknown: no. */
   private wellBelowYou(c: { guid: number; name: string; level?: number }): boolean {
     const lv = this.levelOf(c);
-    const mine = this.self()?.level ?? this.host.self()?.level ?? 0;
+    const mine = this.self()?.level ?? this.selfNow()?.level ?? 0;
     return lv !== undefined && mine > 0 && lv <= mine - AgentApi.ROUTINE_PACK_BELOW_LEVELS;
   }
 
@@ -9387,7 +9577,7 @@ export class AgentApi {
     const on = [...this.attackersOfMe().keys()];
     if (!on.length) return null;
     if (!this.routineCoversWalk()) return 'being hit';
-    const h = this.host.self()?.health;
+    const h = this.selfNow()?.health;
     if (h && h.max > 0 && h.current < h.max * AgentApi.VITALS_LOW_DEFAULT) return `health ${h.current}/${h.max}, under ${Math.round(AgentApi.VITALS_LOW_DEFAULT * 100)}%`;
     const who = on.map((g) => ({ guid: g, name: this.nameOf(g), level: this.nearby(80).find((o) => o.guid === g)?.level }));
     for (const c of who) { const why = this.walkDanger(c.guid); if (why) return `${c.name}: ${why}`; }
@@ -9404,7 +9594,7 @@ export class AgentApi {
 
   /** A monster's examined level and yours, for {@link attackerDanger}. */
   private levelsOf(g: number): { lvl?: number; mine?: number } {
-    return { lvl: this.nearby(80).find((o) => o.guid === g)?.level, mine: this.self()?.level ?? this.host.self()?.level };
+    return { lvl: this.nearby(80).find((o) => o.guid === g)?.level, mine: this.self()?.level ?? this.selfNow()?.level };
   }
 
   /**
@@ -9475,8 +9665,9 @@ export class AgentApi {
       if (HIT_ENVIRONMENT.test(t)) { env++; continue; }
       if (!lname || !t.toLowerCase().includes(lname)) continue;
       // Yours start "You …" after retail's prefixes (CombatDialog: "Critical hit!", "Sneak Attack!", "Recklessness!").
-      const m = /^you\b.*\bfor ([\d,]+) points?\b/i.exec(t.replace(/^(?:[A-Z][\w ]*! )+/, ''));
-      if (m) { hits++; dealt += Number(m[1].replace(/,/g, '')); }
+      // (parseOwnHitLine: the weapon line the client builds and the servers' spell line.)
+      const hit = parseOwnHitLine(t);
+      if (hit) { hits++; dealt += hit.damage; }
       else if (/\bevaded your attack\b/i.test(t)) evaded++;
       else if (/\bresists? your spell\b/i.test(t)) resisted++;
     }
@@ -9487,7 +9678,7 @@ export class AgentApi {
     this.fightTold.set(g, since);
     if (this.fightTold.size > 100) this.fightTold.delete(this.fightTold.keys().next().value!);
     const parts = [`${hits} hit${hits === 1 ? '' : 's'} for ${dealt}`, ...(evaded ? [`${evaded} evaded`] : []), ...(resisted ? [`${resisted} resisted`] : []), ...(env ? [`${env} hit the environment`] : [])];
-    const me = this.host.self();
+    const me = this.selfNow();
     const ammo = this.inventory().find((it) => it.where === 'equipped' && (((it.mask ?? 0) & 0x800000) !== 0 || /ammo/i.test(it.slot ?? '')));
     // No line of yours at it since the order: it died of a blow the server sent no hit line for (a kill in one blow
     // sends its death line only), or of someone else's. Said as that, with the rest: a one-arrow kill's event carried no
@@ -9496,7 +9687,10 @@ export class AgentApi {
     // target is still alive after it (Player_Combat.cs:157, `damageEvent.HasDamage && target.IsAlive`), and the GDLE
     // family (the AC1999 server, Dark Majesty worlds) sends the kill's own text in its place (WeenieObject.cpp, the
     // killed branch above NotifyAttackerEvent). So the damage counted is always short of its health by that blow.
-    const yours = attacks ? `${attacks} attack${attacks === 1 ? '' : 's'} (${parts.join(', ')}; the killing blow sends no line, so it is not in these)` : 'no hit line of yours before it died (a kill in one blow sends none)';
+    // Worded as a count BEFORE the kill: "1 hit for 9" on a 15-health monster read as arrows gone uncounted, when the
+    // 9 and the blow that killed it are the whole fight (AC1999 prod, 2026-12-20). Same on every server family: ACE
+    // Player_Combat.cs:157, ClassicACE Player_Combat.cs:215, the AC1999 server's WeenieObject.cpp OnDealtDamage.
+    const yours = attacks ? `${attacks} attack${attacks === 1 ? '' : 's'} before the killing blow (${parts.join(', ')}; then the blow that killed it, which the server sends as the death line with no damage figure)` : 'no hit line of yours before it died (a kill in one blow sends none)';
     return ` [fight: ${yours}, ${onYou || 'no damage to you'}`
       + (me ? `, now HP ${me.health.current}/${me.health.max}, ST ${me.stamina.current}/${me.stamina.max}` : '')
       + (ammo ? `, ${ammo.stack ?? 1} ${ammo.name} left` : '') + ']';
@@ -9526,7 +9720,7 @@ export class AgentApi {
     if ('ok' in s) return Promise.resolve(s);
     const t = this.castTarget(s, target);
     if (t !== null && typeof t !== 'number') return Promise.resolve(t);
-    const me = this.host.self()?.guid;
+    const me = this.selfNow()?.guid;
     if (t === null || t === me) return Promise.resolve({ ok: false, message: `repeat casts at a target, not at yourself: cast ${s.name} on yourself one at a time` });
     const tg = t;
     const name = this.nameOf(tg);
@@ -9536,7 +9730,7 @@ export class AgentApi {
     // grazed Arcanist to death (Viamontian Lab, 2026-10-17 19:18:23Z): a call never comes back empty because of a
     // threshold the caller set (the coordinator's ruling). Before 2026-10-17 04:1xZ it said "0 times (repeat)", read as a
     // failed cast; now the one cast is made and reported.
-    const v0 = this.host.self();
+    const v0 = this.selfNow();
     const startedUnder = !!v0 && !!v0.health.max && untilHealth > 0 && v0.health.current / v0.health.max < untilHealth;
     const maxCasts = Math.min(Math.max(Math.floor(opts.maxCasts ?? AgentApi.CAST_REPEAT_MAX_CASTS), 1), 100);
     const maxMs = Math.min(Math.max(opts.maxMs ?? AgentApi.CAST_REPEAT_MAX_MS, 1000), 600_000);
@@ -9565,7 +9759,7 @@ export class AgentApi {
     // regeneration ("mana 290/290" after a run of Flame Bolts gave no start to compare with, Arcanist, 2026-10-17).
     const manaAtStart = v0?.mana.current;
     const summary = (why: string): AgentResult => {
-      const v = this.host.self();
+      const v = this.selfNow();
       const manaNote = v && manaAtStart !== undefined && casts.length ? ` (${manaAtStart} when this began${v.mana.current >= manaAtStart ? ': no net drop on the bar' : `: ${manaAtStart - v.mana.current} down, net of regeneration`})` : '';
       const exhausted = v && v.stamina.max > 0 && v.stamina.current === 0
         ? ` (EXHAUSTED: at 0 stamina the server gives you no defense, so every attack at you lands, and runs you at a crawl; stamina first: ${this.restoreOptions('stamina').text})`
@@ -9614,6 +9808,8 @@ export class AgentApi {
     let lastNamed = true;
     void (async () => {
       let busyRun = 0, quietRun = 0, noHitRun = 0;
+      // AGENT.zero-damage-stop — hits for 0 in a row on the target (a resist is no hit and counts for nothing).
+      const zero = new ZeroHitRun();
       for (;;) {
         if (cancelled) return;
         const gone = targetGone();
@@ -9624,7 +9820,7 @@ export class AgentApi {
         }
         if (casts.length >= maxCasts) return finish(summary(`${maxCasts} casts made (max_casts)`));
         if (this.host.now() - start >= maxMs) return finish(summary(`${Math.round(maxMs / 1000)} s passed (max_s)`));
-        const v = this.host.self();
+        const v = this.selfNow();
         if (v && v.health.max && v.health.current / v.health.max < untilHealth && (casts.length > 0 || !startedUnder)) {
           if (startedUnder) return finish(summary(`your own until_health: your health was already under the ${pct(untilHealth)}${opts.untilHealth === undefined ? ' default' : ' you set'} when this began (${v0!.health.current}/${v0!.health.max}), so one cast was made and the repeat ended there; it is ${v.health.current}/${v.health.max} (${pct(v.health.current / v.health.max)}) now. Heal, or pass a lower until_health (until_health=0.1) to keep casting at this health`));
           return finish(summary(`your health is ${v.health.current}/${v.health.max} (${pct(v.health.current / v.health.max)}), below the ${pct(untilHealth)} you set (until_health)`));
@@ -9705,8 +9901,10 @@ export class AgentApi {
         const hitsBefore = hits;
         for (const l of lines) {
           // Your bolt's damage line: "You scorch Drudge Skulker for 40 points with Flame Bolt I." (after retail's prefixes).
-          const m = /^you \w+ .+ for ([\d,]+) points? with\b/i.exec(l.replace(/^(?:[A-Z][\w ]*! )+/, ''));
-          if (m) { damage += Number(m[1].replace(/,/g, '')); hits++; }
+          const hit = parseOwnHitLine(l);
+          if (hit?.spell === undefined) continue;
+          damage += hit.damage; hits++;
+          if (hit.target.toLowerCase() === name.toLowerCase()) zero.note(hit);
         }
         const wasResisted = lines.some((l) => /resists your spell/i.test(l)), wasFizzled = lines.some((l) => /fizzle/i.test(l));
         if (wasResisted) resisted++;
@@ -9726,7 +9924,7 @@ export class AgentApi {
           continue;
         }
         noHitRun = 0;
-        const spent = manaBefore - (this.host.self()?.mana.current ?? manaBefore);
+        const spent = manaBefore - (this.selfNow()?.mana.current ?? manaBefore);
         if (spent > 0) minSpent = Math.min(minSpent, spent);
         // The cast's own line first ("Casting Flame Bolt V"), then its outcome (the damage, a resist, the kill), then the
         // rest: the first two lines as they came read "Casting Flame Bolt V; You're Exhausted!" for a bolt that did 86,
@@ -9735,6 +9933,12 @@ export class AgentApi {
         const outcomeLines = lines.filter((l) => !/^casting\b/i.test(l) && CAST_OUTCOME.test(l));
         const brief = [...castLine, ...outcomeLines, ...lines.filter((l) => !castLine.includes(l) && !outcomeLines.includes(l))].slice(0, 2).join('; ');
         casts.push(brief.length > 160 ? `${brief.slice(0, 157)}...` : brief);
+        // AGENT.zero-damage-stop — two landed hits running for 0: it is immune to this element (a fire-immune crystal
+        // took seven Flame Bolt III "for 0 points" to max_casts, end of retail ACE, 2026-12-20). The end is the task's
+        // task-done event, so an ac_wait hears it after the call has answered "still in progress".
+        if (!killed && zero.run >= ZERO_HITS_TO_STOP) {
+          return finish(summary(`${name} takes no damage from ${zero.element || s.name} (${zero.run} hits for 0 with ${s.name}): try another element`));
+        }
       }
     })().catch((e) => finish(summary(`error: ${String((e as Error)?.message ?? e)}`)));
     return done;
@@ -9944,7 +10148,7 @@ export class AgentApi {
   static readonly INVENTORY_CONFIRM_MS = 1200;
 
   async drop(t: TargetArg): Promise<AgentResult> {
-    const g = this.need(t, 'inventory', 'item');
+    const g = this.needItem(t, { parting: 'drop' });
     if (typeof g !== 'number') return g;
     const name = this.nameOf(g);
     const it = this.hostInventory().find((i) => i.guid === g);
@@ -10003,18 +10207,19 @@ export class AgentApi {
   /** Give an item, after any pending inventory request clears (the client allows one at a time); reports the reply. */
   async give(item: TargetArg, target: TargetArg, amount: number | null): Promise<AgentResult> {
     const began = this.host.now();
+    const byHand = this.handCalls > 0;
     // A swing under way refuses the give: broken off first (only once the item and recipient are known).
     const broke = this.resolve(item, 'inventory') !== null && this.resolve(target, 'world') !== null ? await this.breakOffAttack('not given') : null;
     if (broke && 'ok' in broke) return broke;
-    const r = this.noted(await this.giveNow(item, target, amount, began + AgentApi.GIVE_MAX_MS), broke);
+    const r = this.noted(await this.giveNow(item, target, amount, began + AgentApi.GIVE_MAX_MS, byHand), broke);
     // Past the reply deadline the call answered "still in progress … ac_wait types=task-done" and nothing ever said
     // how it ended (the Goggles, 2026-10-16 04:19): this does.
     if (this.host.now() - began > AgentApi.GIVE_LATE_MS) this.push('task-done', `give: ${r.message}`);
     return r;
   }
 
-  private async giveNow(item: TargetArg, target: TargetArg, amount: number | null, end: number): Promise<AgentResult> {
-    let i = this.need(item, 'inventory', 'item');
+  private async giveNow(item: TargetArg, target: TargetArg, amount: number | null, end: number, byHand = false): Promise<AgentResult> {
+    let i = this.needItem(item, { parting: 'give', byHand });
     if (typeof i !== 'number') return i;
     const t = this.need(target, 'world', 'recipient');
     if (typeof t !== 'number') return t;
@@ -10581,7 +10786,7 @@ export class AgentApi {
    * free a slot). There was no way to do it but dropping the item on the ground (Arcanist, 2026-10-16).
    */
   unequip(t: TargetArg): Promise<AgentResult> {
-    const g = this.need(t, 'inventory', 'item');
+    const g = this.needItem(t, { preferWorn: true });
     if (typeof g !== 'number') return Promise.resolve(g);
     const name = this.nameOf(g);
     const it = this.hostInventory().find((i) => i.guid === g);
@@ -11113,7 +11318,8 @@ export class AgentApi {
     return this.atVendor('buy', vendor, () => this.buyReported(item, amount ?? 1));
   }
   sellAt(item: TargetArg, amount: number | null, vendor?: TargetArg | null): Promise<AgentResult> {
-    return this.atVendor('sell', vendor, () => this.sell(item, amount));
+    const byHand = this.handCalls > 0;
+    return this.atVendor('sell', vendor, () => this.sell(item, amount, byHand));
   }
 
   /**
@@ -11175,7 +11381,7 @@ export class AgentApi {
    * `dryRun`: the plan only (what would be offered, what is kept and why, the vendors and what is known of them).
    */
   async sellAll(opts: { match?: string | null; keep?: string | null; notes?: boolean; maxVendors?: number | null; dryRun?: boolean } = {}): Promise<AgentResult> {
-    const me0 = this.host.self();
+    const me0 = this.selfNow();
     if (!me0) return { ok: false, message: 'not in the world' };
     let match: RegExp | null = null, keep: RegExp | null = null;
     try { match = opts.match ? new RegExp(opts.match, 'i') : null; keep = opts.keep ? new RegExp(opts.keep, 'i') : null; } catch (e) { return { ok: false, message: `nothing sold: match= / keep= is not a regular expression (${(e as Error).message})` }; }
@@ -11224,7 +11430,7 @@ export class AgentApi {
       };
     }
     const began = this.host.now();
-    const purse0 = this.host.self()?.pyreals ?? 0;
+    const purse0 = this.selfNow()?.pyreals ?? 0;
     const lines: string[] = [];
     let soldN = 0, stopped = '';
     const has = (g: number): boolean => this.hostInventory().some((i) => i.guid === g);
@@ -11246,10 +11452,10 @@ export class AgentApi {
       this.noteVendorOpen();
       const offer = left.filter((it) => takes(v.guid, it) !== false);
       if (!offer.length) { lines.push(`${v.name} #${v.guid.toString(16)}: ${v.known ? 'takes' : 'its window opened: it takes'} none of what is left`); continue; }
-      const before = this.host.self()?.pyreals ?? 0;
+      const before = this.selfNow()?.pyreals ?? 0;
       const r = await this.sellListBody(offer.map((i) => i.guid), null, v.guid);
       const gone = offer.filter((i) => !has(i.guid));
-      const paid = (this.host.self()?.pyreals ?? 0) - before;
+      const paid = (this.selfNow()?.pyreals ?? 0) - before;
       soldN += gone.length;
       left = left.filter((i) => has(i.guid));
       const refused = r.message.split('\n').map((l) => l.trim()).filter((l) => AgentApi.SELL_REFUSAL.test(l) && !/^sold \d+ of /.test(l)).slice(0, 3);
@@ -11286,7 +11492,7 @@ export class AgentApi {
       if (could.length) tail.push(`not visited (max_vendors=${maxVendors}${stopped ? ', or the stop' : ''}), and known to take some of it: ${could.map(where).join(', ')}`);
       if (unknown.length) tail.push(`not visited, what they buy is unknown (never opened this session): ${unknown.map(where).join(', ')}`);
     }
-    const gained = (this.host.self()?.pyreals ?? 0) - purse0;
+    const gained = (this.selfNow()?.pyreals ?? 0) - purse0;
     // The notes: at a visited vendor that sells them, the largest the purse affords, while one is affordable.
     const noteLines: string[] = [];
     if (opts.notes && !stopped) {
@@ -11300,21 +11506,21 @@ export class AgentApi {
           let bought = 0;
           for (; bought < AgentApi.SELL_ALL_NOTE_BUYS; bought++) {
             const v = this.host.vendor();
-            const purse = this.host.self()?.pyreals ?? 0;
+            const purse = this.selfNow()?.pyreals ?? 0;
             if (!v || (v.currency && !/^pyreals?$/i.test(v.currency))) { if (!bought) noteLines.push(`notes: ${v ? `${v.name} trades in ${v.currency}, not pyreals` : 'the window closed'}: none bought`); break; }
             const face = (name: string): number | null => { const m = /\(([\d,]+)\)/.exec(name); return m ? Number(m[1].replace(/,/g, '')) : null; };
             const notes = v.items.filter((i) => VENDOR_KINDS.note(i) && i.price <= purse).sort((a, b) => (face(b.name) ?? b.price) - (face(a.name) ?? a.price));
             if (!notes.length) { if (!bought) noteLines.push(`notes: none bought: your ${purse.toLocaleString('en-US')} pyreals afford no trade note ${v.name} sells (the cheapest: ${v.items.filter((i) => VENDOR_KINDS.note(i)).sort((a, b) => a.price - b.price).map((i) => `${i.name} at ${i.price.toLocaleString('en-US')}`)[0] ?? 'none listed'})`); break; }
             const n = notes[0], f = face(n.name);
             const r = await this.buyReported(n.guid, 1);
-            const spent = purse - (this.host.self()?.pyreals ?? purse);
+            const spent = purse - (this.selfNow()?.pyreals ?? purse);
             if (!r.ok || spent <= 0) { noteLines.push(`notes: ${n.name} not bought: ${r.message.split('\n')[0]}`); break; }
             noteLines.push(`notes: bought ${n.name} from ${v.name} for ${spent.toLocaleString('en-US')} pyreals${f !== null ? `: ${(spent - f).toLocaleString('en-US')} over its face of ${f.toLocaleString('en-US')} (${((spent / f - 1) * 100).toFixed(1)}%)` : ' (its name carries no face amount to compare)'}`);
           }
         }
       }
     } else if (opts.notes) noteLines.push('notes: none bought (the sell-all stopped first)');
-    const purse = this.host.self()?.pyreals;
+    const purse = this.selfNow()?.pyreals;
     const r: AgentResult = {
       ok: soldN > 0,
       message: [`sell-all: sold ${soldN} item${soldN === 1 ? '' : 's'} at ${lines.filter((l) => /: sold \d/.test(l)).length} vendor${lines.filter((l) => /: sold \d/.test(l)).length === 1 ? '' : 's'} for ${gained.toLocaleString('en-US')} pyreals${purse !== undefined ? ` (purse now ${purse.toLocaleString('en-US')})` : ''}${stopped ? `; ${stopped}` : ''}`,
@@ -11337,12 +11543,12 @@ export class AgentApi {
    */
   async sellListAt(items: TargetArg[], amount: number | null, vendor?: TargetArg | null): Promise<AgentResult> {
     const began = this.host.now();
-    const r = await this.sellListBody(items, amount, vendor);
+    const r = await this.sellListBody(items, amount, vendor, this.handCalls > 0);
     if (this.host.now() - began > AgentApi.VENDOR_LIST_LATE_MS) this.push('task-done', `sell: ${r.message}`);
     return r;
   }
 
-  private async sellListBody(items: TargetArg[], amount: number | null, vendor?: TargetArg | null): Promise<AgentResult> {
+  private async sellListBody(items: TargetArg[], amount: number | null, vendor?: TargetArg | null, byHand = false): Promise<AgentResult> {
     // As the call named it: an id as #hex (the tool hands ids over as numbers).
     const label = (t: TargetArg): string => (typeof t === 'number' ? `#${(t >>> 0).toString(16)}` : String(t));
     const ready = await this.vendorReadyForTrade(vendor);
@@ -11351,7 +11557,7 @@ export class AgentApi {
     const lines = new Map<number, string>();
     const resolved: Array<{ index: number; guid: number }> = [];
     items.forEach((t, index) => {
-      const g = this.need(t, 'inventory', 'item');
+      const g = this.needItem(t, { parting: 'sell', byHand });
       if (typeof g !== 'number') { lines.set(index, `${label(t)}: ${g.message.replace(/\n/g, '\n    ')}`); return; }
       // A name given twice is two of that name (as one sale after another took the next one of it); an id twice is one.
       if (resolved.some((x) => x.guid === g)) {
@@ -11371,7 +11577,7 @@ export class AgentApi {
     if (whole.length > 1 && this.host.vendorSellMany && this.host.vendor()) {
       for (let w = 0; w < 30 && this.host.busy(); w++) await sleep(200);
       const since = this.seqN;
-      const purse = this.host.self()?.pyreals ?? 0;
+      const purse = this.selfNow()?.pyreals ?? 0;
       const names = new Map(whole.map((x) => [x.guid, this.nameOf(x.guid)]));
       const sent = new Set(this.host.vendorSellMany(whole.map((x) => x.guid)));
       const gone = (g: number): boolean => !this.hostInventory().some((i) => i.guid === g);
@@ -11381,7 +11587,7 @@ export class AgentApi {
       for (let w = 0; w < 40 && [...sent].some((g) => !gone(g)) && !refusal(); w++) await sleep(200);
       await sleep(400);
       const said = this.replyLines(since);
-      const gained = (this.host.self()?.pyreals ?? 0) - purse;
+      const gained = (this.selfNow()?.pyreals ?? 0) - purse;
       for (const x of whole) {
         const name = names.get(x.guid) ?? `#${x.guid.toString(16)}`;
         if (!sent.has(x.guid)) { lines.set(x.index, `${label(items[x.index])}: the vendor won't take ${name}`); continue; }
@@ -11416,6 +11622,7 @@ export class AgentApi {
    * filter=stamina" was refused as an unknown argument (Arcanist, 2026-10-16 23:18Z), as inventory takes filter=.
    */
   vendorView(filter?: string | null): AgentResult {
+    this.noteVendorNotes(this.host.vendor());
     const v0 = this.host.vendor();
     if (!v0) return { ok: false, message: 'no vendor window is open (ac_use the vendor first)' };
     const f = (filter ?? '').trim();
@@ -11426,7 +11633,7 @@ export class AgentApi {
     // A service (ItemType TYPE_SERVICE) is a spell the vendor casts on you as you pay (ACE Vendor.ApplyService), not a
     // scroll: Arcanist and Bulwark both took the Healer's "Coordination Other IV" for scrolls (2026-10-12).
     const services = v.items.some((i) => i.service);
-    const purse = this.host.self()?.pyreals;
+    const purse = this.selfNow()?.pyreals;
     return { ok: true, message: [`${v.name} sells${f ? ` (only those matching "${f}": ${v.items.length} of ${v0.items.length})` : ''} (${v.currency}${purse !== undefined && (!v.currency || /^pyreals?$/i.test(v.currency)) ? `; you have ${purse.toLocaleString('en-US')}, and only coins pay: trade notes don't` : ''}):`, ...v.items.map((i) => `  #${i.guid.toString(16)} ${i.name}  ${i.price}${i.stack && i.stack > 1 ? `  (stack ${i.stack})` : ''}${i.service ? `  (service: ${v.name} casts it on you when you buy it; not a scroll)` : ''}`),
       ...(services ? ['  (a service lands on whoever buys it; buy one at a time, the vendor casts each before the next)'] : [])].join('\n') };
   }
@@ -11526,19 +11733,19 @@ export class AgentApi {
     for (let w = 0; w < 50 && this.host.busy(); w++) await sleep(200);
     const n = Math.max(1, amount);
     const since = this.seqN;
-    const purse = this.host.self()?.pyreals ?? 0;
+    const purse = this.selfNow()?.pyreals ?? 0;
     // Too little money: ACE's BuyItems_ValidateTransaction refuses with no words at all (CoinValue < total price), and
     // the walk-away read "no answer … may be busy" and was tried again (Arcanist, Willpower IV at Thelnoth, 2026-10-12).
     // The vendor window shows the price and your pyreals, so a player sees it before clicking.
     const cost = it.price * n;
     const pyrealShop = !v.currency || /^pyreals?$/i.test(v.currency);
-    const purseKnown = this.host.self()?.pyreals !== undefined;
+    const purseKnown = this.selfNow()?.pyreals !== undefined;
     if (pyrealShop && purseKnown && cost > purse) {
       return { ok: false, message: `${n > 1 ? `${n} ` : ''}${it.name} was not bought: not enough pyreals: it costs ${cost.toLocaleString('en-US')}, you have ${purse.toLocaleString('en-US')}${AgentApi.NOTES_NOTE}` };
     }
     const before = new Map(this.hostInventory().map((i) => [i.guid, i.stack ?? 1]));
     const lines = (): string[] => this.eventsSince(since).filter((e) => (e.type === 'chat' && !e.plugin) || e.type === 'use-failed').map((e) => e.text.replace(/^\(\w+\) /, ''));
-    const paid = (): number => purse - (this.host.self()?.pyreals ?? purse);
+    const paid = (): number => purse - (this.selfNow()?.pyreals ?? purse);
     const got = (): boolean => this.hostInventory().some((i) => (before.get(i.guid) ?? 0) < (i.stack ?? 1));
     const refused = (): boolean => this.eventsSince(since).some((e) => e.type === 'use-failed');
     if (!this.host.vendorBuy(it.guid, n)) return { ok: false, message: `${v.name} won't sell ${it.name}: the buy was refused` };
@@ -11556,8 +11763,8 @@ export class AgentApi {
       return { ok: true, message: [`bought ${name}${paid() > 0 ? ` for ${paid()} pyreals` : ''}${landed}`, ...(restamped ? [`  ${restamped}`] : []), ...lines().map((l) => `  ${l}`)].join('\n') };
     }
     const why = lines();
-    if (pyrealShop && purseKnown && cost > (this.host.self()?.pyreals ?? purse)) {
-      return { ok: false, message: `${name} was not bought: not enough pyreals: it costs ${cost.toLocaleString('en-US')}, you have ${(this.host.self()?.pyreals ?? purse).toLocaleString('en-US')}${AgentApi.NOTES_NOTE}` };
+    if (pyrealShop && purseKnown && cost > (this.selfNow()?.pyreals ?? purse)) {
+      return { ok: false, message: `${name} was not bought: not enough pyreals: it costs ${cost.toLocaleString('en-US')}, you have ${(this.selfNow()?.pyreals ?? purse).toLocaleString('en-US')}${AgentApi.NOTES_NOTE}` };
     }
     return { ok: false, message: [`${name} was not bought (no money taken)`, ...(why.length ? why.map((l) => `  ${l}`) : [`  no answer from ${v.name}: it may be busy (a service it is still casting); try again in a few seconds`])].join('\n') };
   }
@@ -11584,21 +11791,21 @@ export class AgentApi {
    */
   static readonly SELL_REFUSAL = /\bunsellable\b|\bcannot be sold\b|\bcan't be sold\b|\btransaction failed\b|\btoo encumbered\b|\bfree pack space\b|\btoo busy\b|\bwon't (buy|take)\b|\bcannot\b|\bunable\b|\brefuse/i;
 
-  async sell(item: TargetArg, amount: number | null = null): Promise<AgentResult> {
+  async sell(item: TargetArg, amount: number | null = null, byHand?: boolean): Promise<AgentResult> {
     if (!this.host.vendor()) return { ok: false, message: 'no vendor window is open (ac_use the vendor first)' };
-    const g = this.need(item, 'inventory', 'item');
+    const g = this.needItem(item, { parting: 'sell', byHand });
     if (typeof g !== 'number') return g;
     const inv = this.hostInventory().find((i) => i.guid === g);
     const n = amount ?? inv?.stack ?? 1;
     const name = this.nameOf(g);
     for (let w = 0; w < 30 && this.host.busy(); w++) await sleep(200);
     const since = this.seqN;
-    const purse = this.host.self()?.pyreals ?? 0;
+    const purse = this.selfNow()?.pyreals ?? 0;
     const said = (): string[] => this.replyLines(since);
     if (!this.host.vendorSell(g, n)) return { ok: false, message: `the vendor won't take ${name}${said().length ? `: ${said().join(' ')}` : ''}` };
     // Part of a stack: the split-off stack is sold once it arrives and the original stays, smaller.
     const partial = inv !== undefined && n < (inv.stack ?? 1);
-    const sold = (): boolean => (partial ? (this.host.self()?.pyreals ?? 0) > purse : !this.hostInventory().some((i) => i.guid === g));
+    const sold = (): boolean => (partial ? (this.selfNow()?.pyreals ?? 0) > purse : !this.hostInventory().some((i) => i.guid === g));
     // Wait for the sale's own answer: the item gone (or, for part of a stack, the coins), or the server's refusal. The
     // client's own notices on the way are no answer: "Splitting the Trade Notes (250,000) before selling them" and the
     // split-off stack arriving came before the sale did, and the sell reported "not sold" for a note that sold (Jake,
@@ -11608,7 +11815,7 @@ export class AgentApi {
     for (let w = 0; w < (partial ? 50 : 30) && !sold() && !refusal(); w++) await sleep(200);
     await sleep(400);
     const gone = sold();
-    const gained = (this.host.self()?.pyreals ?? 0) - purse;
+    const gained = (this.selfNow()?.pyreals ?? 0) - purse;
     if (gone) return { ok: true, message: [`sold ${partial ? `${n} of ` : ''}${name}${gained > 0 ? ` for ${gained} pyreals` : ''}`, ...said()].join('\n') };
     // "The Academy Dirk is unsellable.": no vendor buys it (not this vendor's trade alone), so filter=sell leaves it out.
     if (said().some((l) => /\bis unsellable\b/i.test(l))) this.unsellableSeen.add(g >>> 0);
@@ -11623,7 +11830,7 @@ export class AgentApi {
       return { ok: true, message: `trading with ${t.partner}\n  you offer: ${t.yours.join(', ') || 'nothing'}${t.youAccepted ? '  (accepted)' : ''}\n  they offer: ${t.theirs.join(', ') || 'nothing'}${t.theyAccepted ? '  (accepted)' : ''}` };
     }
     if (action === 'add') {
-      const g = this.need(item, 'inventory', 'item');
+      const g = this.needItem(item, { parting: 'trade' });
       if (typeof g !== 'number') return g;
       return this.host.tradeAction('add', g) ? { ok: true, message: `offering ${this.nameOf(g)}` } : { ok: false, message: 'add refused' };
     }
@@ -11783,7 +11990,7 @@ export class AgentApi {
    * else null (the landscape). A host that can't say keeps a dungeon walk to a near point in your own cell.
    */
   private coordsCell(g: { x: number; y: number }, z?: number): { cell: number; x: number; y: number; z: number } | 'no-room' | null {
-    const s = this.host.self();
+    const s = this.selfNow();
     if (!s || !s.cell) return null;
     const lb = (s.cell & 0xffff0000) >>> 0;
     const o = toGlobal(lb, 0, 0), x = g.x - o.x, y = g.y - o.y;
@@ -11893,7 +12100,7 @@ export class AgentApi {
   private cellTargetOf(t: number | string): number | null {
     if (!this.host.cellPoint) return null;
     const n = typeof t === 'number' ? t >>> 0 : /^\s*0x[0-9a-f]{8}\s*$/i.test(t) ? parseInt(t.trim().slice(2), 16) >>> 0 : null;
-    const mine = this.host.self()?.cell;
+    const mine = this.selfNow()?.cell;
     if (n === null || this.host.object(n) || this.places.has(n) || !mine) return null;
     const c = n & 0xffff;
     if (!((c >= 0x100 && c <= 0xfffd) || (c >= 1 && c <= 0x40))) return null;
@@ -11934,7 +12141,7 @@ export class AgentApi {
    * instead of "that is outside this dungeon" (Arcanist, Mountain Keep, 2026-10-19 15:31:18Z).
    */
   private cameThroughNote(g: number): string | null {
-    const t = this.lastTrip, c = this.host.self()?.cell ?? 0;
+    const t = this.lastTrip, c = this.selfNow()?.cell ?? 0;
     if (!t || !c || ((c & 0xffff0000) >>> 0) !== t.toLb) return null;
     const o = this.host.object(g);
     if (!(o && classify(o, false) === 'portal') && this.places.get(g)?.kind !== 'portal' && g >>> 0 !== t.guid) return null;
@@ -11971,7 +12178,7 @@ export class AgentApi {
    * (lastNoRoute, lastLockedOnly) is left as it was.
    */
   private wayOnFootM(h: { cell?: number | null; x: number; y: number; z: number } & Partial<AgentHostObject>): number {
-    const s = this.host.self();
+    const s = this.selfNow();
     if (!s?.cell || !h.cell) return Infinity;
     const me = toGlobal(s.cell, s.x, s.y);
     const at = toGlobal(h.cell, h.x, h.y);
@@ -12001,7 +12208,7 @@ export class AgentApi {
   private reachableNamesake(g: number, query: TargetArg): number {
     this.namesakeChoice = '';
     if (typeof query !== 'string') return g;
-    const s = this.host.self(), o = this.host.object(g) ?? this.remembered(g);
+    const s = this.selfNow(), o = this.host.object(g) ?? this.remembered(g);
     if (!s?.cell || !o?.cell || (s.cell & 0xffff) < 0x100) return g;
     const name = o.name.toLowerCase();
     const me = toGlobal(s.cell, s.x, s.y);
@@ -12253,8 +12460,8 @@ export class AgentApi {
         const at = this.storeyCellNear(to, meNow.s.z);
         goalLocal = () => {
           // No room near the point (an offset into rock): the cell you are in now, never the one you started in.
-          const cell = at ? at.cell : this.host.self()?.cell ?? meNow.s.cell, o = toGlobal(cell, 0, 0);
-          return { guid: 0, name: String(target), itemType: 0, objectDescFlags: 0, cell, x: to.x - o.x, y: to.y - o.y, z: at ? at.z : this.host.self()?.z ?? meNow.s.z };
+          const cell = at ? at.cell : this.selfNow()?.cell ?? meNow.s.cell, o = toGlobal(cell, 0, 0);
+          return { guid: 0, name: String(target), itemType: 0, objectDescFlags: 0, cell, x: to.x - o.x, y: to.y - o.y, z: at ? at.z : this.selfNow()?.z ?? meNow.s.z };
         };
       }
       label = `walking ${offset.dist} m ${compassPoint(b)}`;
@@ -12265,7 +12472,7 @@ export class AgentApi {
       let at: ReturnType<AgentApi['coordsCell']> = null;
       let atLb = -1;
       const where = (): { cell: number; x: number; y: number; z: number } | null => {
-        const s = this.host.self();
+        const s = this.selfNow();
         const lb = s?.cell ? (s.cell & 0xffff0000) >>> 0 : 0;
         if (lb !== atLb) { atLb = lb; at = this.coordsCell(coords, opts.z); }
         return typeof at === 'object' ? at : null;
@@ -12284,12 +12491,12 @@ export class AgentApi {
       // A cell id: a room (its floor under its middle) or an outdoor cell (its middle), in any landblock. A room in another
       // landblock is walked to by the landscape and then its building's doorways (each stretch plans the route again).
       const hex = `0x${cellTarget.toString(16).toUpperCase().padStart(8, '0')}`;
-      const myCell = this.host.self()?.cell ?? 0;
+      const myCell = this.selfNow()?.cell ?? 0;
       const sameLb = ((myCell ^ cellTarget) & 0xffff0000) === 0;
       const outdoorCell = (cellTarget & 0xffff) < 0x100;
       const lbOrigin = toGlobal(cellTarget, 0, 0);
       const placeOf = (): { x: number; y: number; z: number } | null => {
-        if (outdoorCell) { const m = AgentApi.outdoorCellMiddle(cellTarget); return { ...m, z: this.host.self()?.z ?? 0 }; }
+        if (outdoorCell) { const m = AgentApi.outdoorCellMiddle(cellTarget); return { ...m, z: this.selfNow()?.z ?? 0 }; }
         return this.host.cellPoint?.(cellTarget) ?? null;
       };
       let pt = placeOf();
@@ -12354,7 +12561,10 @@ export class AgentApi {
         const r = this.host.objectReach?.(g) ?? 0;
         const isPortal = (o ? classify(o, false) : this.places.get(g)?.kind) === 'portal';
         if (r <= reachKnown + 0.01 && (!isPortal || portalKnown)) return;
-        const w = isPortal && !opts.enterPortal ? Math.max(baseWithin + r, (r || AgentApi.PORTAL_REACH_UNKNOWN_M) + AgentApi.PORTAL_CLEARANCE_M + 0.7) : baseWithin + r;
+        // A walk INTO a portal goes for its middle: the server's touch (the portal's sphere + the body's) lies inside its
+        // reach, and "within 0.5 m of its reach" measured from the body ends outside it. (Measured from the last
+        // position sent, as before AGENT.self-is-the-body, the body was up to a second's run past that and through.)
+        const w = isPortal ? (opts.enterPortal ? baseWithin : Math.max(baseWithin + r, (r || AgentApi.PORTAL_REACH_UNKNOWN_M) + AgentApi.PORTAL_CLEARANCE_M + 0.7)) : baseWithin + r;
         if (reachKnown >= 0 && w > within + 0.01) this.trace(`walk: ${this.nameOf(g)}'s reach is known now (${r.toFixed(2)} m${isPortal ? ', a portal' : ''}): arriving within ${w.toFixed(1)} m of its middle, not ${within.toFixed(1)}`);
         reachKnown = Math.max(reachKnown, r);
         portalKnown ||= isPortal;
@@ -12548,6 +12758,8 @@ export class AgentApi {
     // When that first hit came, and whether the walk had set off yet (a leg still being searched stands still).
     let underAttackAt = 0;
     let searchingAtHit = false;
+    // The body jumped more than PORTAL_JUMP_M in a tick since (a portal, a recall): distances from before it mean nothing.
+    let walkTeleported = false;
     // Hits the walk walked on through (walkStoppingHit: nothing, or a nick from a trivial foe or a lone attacker).
     const shrugged = { n: 0, damage: 0, from: new Set<string>(), seen: new Set<number>() };
     let fledM = 0;
@@ -12575,7 +12787,7 @@ export class AgentApi {
     // Where your fellows were when the walk began: one left far behind is named in the result.
     const fellowsAtStart = new Map(this.fellowsAt().filter((f) => f.dist !== undefined).map((f) => [f.name, f.dist!]));
     // The cell the walk set off from: a walk that ends in another space went through a portal (a use's walk into one).
-    const startCell = this.host.self()?.cell ?? 0;
+    const startCell = this.selfNow()?.cell ?? 0;
     // Where the body was last tick: a portal (or any teleport) moves it tens of metres or more at once;
     // walking over a landblock's edge outdoors, or out through a building's doorway, never does.
     let lastAt = this.me()?.g ?? null;
@@ -12585,22 +12797,22 @@ export class AgentApi {
     let wasSlow = false;
     // The way this walk has come (global m, feet height), a point every TRAIL_STEP_M: stay_with's fellow standing on it
     // is on your way (they can come the way you came), not in another branch of the rooms.
-    const wayCame: Array<{ x: number; y: number; z: number }> = startAt ? [{ x: startAt.x, y: startAt.y, z: this.host.self()?.z ?? 0 }] : [];
+    const wayCame: Array<{ x: number; y: number; z: number }> = startAt ? [{ x: startAt.x, y: startAt.y, z: this.selfNow()?.z ?? 0 }] : [];
     // The landblock the body was in last tick: crossing into another one plans the doorway route again.
-    let walkLb = ((this.host.self()?.cell ?? 0) & 0xffff0000) >>> 0;
+    let walkLb = ((this.selfNow()?.cell ?? 0) & 0xffff0000) >>> 0;
     // Whether the body stood in a building's rooms (an interior cell of a landscape landblock) last tick: a far walk's
     // stretch that leads in through an open door is planned out again by the doorways (below).
-    let walkIndoors = ((c) => (c & 0xffff) >= 0x100 && !this.inDungeon(c))(this.host.self()?.cell ?? 0);
+    let walkIndoors = ((c) => (c & 0xffff) >= 0x100 && !this.inDungeon(c))(this.selfNow()?.cell ?? 0);
     // How far the body has moved in all (a follow that never got moving says so).
     let travelled = 0;
     // Being attacked, or losing health, ends the walk (unless the caller fights its way on).
     const sinceSeq = this.seqN;
-    const startHealth = this.host.self()?.health.current ?? 0;
+    const startHealth = this.selfNow()?.health.current ?? 0;
     // The critical line this walk stops at (critical): CRITICAL_HEALTH, or for a walk asked already under it (the player
     // chose to run on) CRITICAL_RUN_ON_FRAC lower than where it began.
-    const startFrac = ((h) => (h && h.max > 0 ? h.current / h.max : 1))(this.host.self()?.health);
+    const startFrac = ((h) => (h && h.max > 0 ? h.current / h.max : 1))(this.selfNow()?.health);
     const critFloor = startFrac < AgentApi.CRITICAL_HEALTH ? startFrac - AgentApi.CRITICAL_RUN_ON_FRAC : AgentApi.CRITICAL_HEALTH;
-    let critLastHp: number | null = this.host.self()?.health.current ?? null;
+    let critLastHp: number | null = this.selfNow()?.health.current ?? null;
     // Monsters already coming at you when the walk was asked for: you walked knowing, so they don't stop it (stopOnAggro).
     // Those coming at you a moment ago and out of your sight now count too (comingSeen): the same chase, known. A held Dread
     // out of Bulwark's view when his walk set off came back into it "running at you" and stopped the walk (2026-10-18 02:28:26Z).
@@ -12727,7 +12939,7 @@ export class AgentApi {
     // Only this landblock's: a door is a wall only where it stands. Every locked door of the session went into doorsTried,
     // so a walk stuck in a Dryreach building (0xDA750108) answered "tried the door #701d2021, which stayed shut" for
     // Mountain Keep's vault door, found locked the day before in landblock 0x01D2 (Bulwark, 2026-10-17 11:12:42Z).
-    const lbAtStart = ((this.host.self()?.cell ?? 0) & 0xffff0000) >>> 0;
+    const lbAtStart = ((this.selfNow()?.cell ?? 0) & 0xffff0000) >>> 0;
     for (const d of this.lockedClosed(this.me()?.g)) {
       if (((d.cell & 0xffff0000) >>> 0) !== lbAtStart) continue;
       lockedAtStart.add(d.guid);
@@ -13253,7 +13465,7 @@ export class AgentApi {
     };
     // The first doorway route's climb above both ends (plan), for the answer.
     let routeClimb: { up: number; down: number; drops: number; dropM: number } | null = null;
-    const me0z = this.host.self()?.z ?? null;
+    const me0z = this.selfNow()?.z ?? null;
     const plan = (): void => {
       const gl = goal();
       route = gl && !directWide ? this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst) : [];
@@ -13295,7 +13507,7 @@ export class AgentApi {
     // plan yet, both ends on the landscape: a stretch there is planned 35 m at a time anyway).
     const leaderShift = (): { moved: number; room: boolean } | null => {
       if (!tracks || !leaderPlanned) return null;
-      const gl = goal(), lo = goalLocal(), s = this.host.self();
+      const gl = goal(), lo = goalLocal(), s = this.selfNow();
       if (!gl || !lo?.cell || !s?.cell) return null;
       if ((s.cell & 0xffff) < 0x100 && (lo.cell & 0xffff) < 0x100) return null;
       const moved = Math.hypot(gl.x - leaderPlanned.x, gl.y - leaderPlanned.y, (gl.z ?? lo.z) - leaderPlanned.z);
@@ -13364,16 +13576,22 @@ export class AgentApi {
         // 22:42:57–22:43:11Z): the walk arrived, the getting away did not.
         const cost = this.hitsOnYouText(sinceSeq).replace(/^hits on you meanwhile: /, '');
         const kept = r.ok ? this.nearby(12).filter((o) => o.kind === 'monster' && !o.dying && o.dist <= AgentApi.FLEE_KEPT_UP_M && this.attackersOfMe().has(o.guid)) : [];
-        const hp = this.host.self()?.health;
+        const hp = this.selfNow()?.health;
         const keptText = kept.length
           ? `, and you did NOT get clear: ${kept.length} kept up with you and ${kept.length === 1 ? 'is' : 'are'} on you now (${kept.slice(0, 4).map((o) => `${o.name} ${o.dist.toFixed(1)} m`).join(', ')}${kept.length > 4 ? `, +${kept.length - 4} more` : ''})${hp ? `, health ${hp.current}/${hp.max}` : ''}: heal, or run on (they are as fast as you)`
           : '';
         // How far from the first hit you stand at the end, not the farthest you ever got: a hemmed-in step back or a
         // server correction can take back what the run made.
         const meEnd = this.me();
-        const nowM = underAttackFrom && meEnd ? Math.hypot(meEnd.g.x - underAttackFrom.x, meEnd.g.y - underAttackFrom.y) : fledM;
-        const back = fledM - nowM > AgentApi.FLED_MIN_M ? ` (${fledM.toFixed(0)} m at the farthest; you stand ${nowM.toFixed(0)} m from where the first hit came now)` : '';
-        notes.push(nowM >= AgentApi.FLED_MIN_M
+        // A teleport since the first hit (a portal this walk or its use took, a recall): where you stand now is another
+        // place, and the metres between the two are no run. "you kept going 38416 m" was a dungeon's Surface portal
+        // used with a monster on the archer (AC1999 prod, 2026-12-20). Said as the trip it was.
+        const tripped = walkTeleported || this.teleportAt >= underAttackAt;
+        const nowM = tripped ? fledM : underAttackFrom && meEnd ? Math.hypot(meEnd.g.x - underAttackFrom.x, meEnd.g.y - underAttackFrom.y) : fledM;
+        const back = !tripped && fledM - nowM > AgentApi.FLED_MIN_M ? ` (${fledM.toFixed(0)} m at the farthest; you stand ${nowM.toFixed(0)} m from where the first hit came now)` : '';
+        notes.push(tripped
+          ? `hit on the way (${underAttack}); ${AgentApi.tookYouThroughText(this.portalStepped?.name ?? (this.lastTrip && this.lastTrip.entered >= underAttackAt ? this.lastTrip.name : null), this.host.screen() === 'portal-space' ? null : meEnd ? { coords: this.self()?.coords ?? null, cell: meEnd.s.cell } : null)}${cost ? `; on the way: ${cost}` : ''}${keptText}`
+          : nowM >= AgentApi.FLED_MIN_M
           ? `hit on the way (${underAttack}); you kept going ${nowM.toFixed(0)} m${back}${cost ? `; on the way: ${cost}` : ''}${keptText}`
           : `hit on the way (${underAttack}), and you did NOT get away: you moved ${nowM.toFixed(1)} m${back} in the ${((this.host.now() - underAttackAt) / 1000).toFixed(1)} s after the first hit${searchingAtHit && fledM < AgentApi.NOT_SET_OFF_M ? ' (the walk had not set off yet: it was still searching for a way, the straight line being blocked)' : ''}`);
       }
@@ -13419,7 +13637,7 @@ export class AgentApi {
         // You went through a portal on the way (a use of one walks into it): they are where you left, not behind you.
         // "Claude Bulwark is 213 m away now (was 5 m): they fell behind" after Arcanist took the Aerbax Haven portal
         // first; Bulwark stood where she had left him, and came through 10 s later (2026-10-18 18:56:20Z).
-        const nowCell = this.host.self()?.cell ?? 0;
+        const nowCell = this.selfNow()?.cell ?? 0;
         if (f.dist === undefined && startCell && nowCell && this.apartSpaces(startCell, nowCell)) {
           notes.push(`${f.name} is still in the place you left (${was.toFixed(0)} m from you when this walk set off; you went through a portal and they haven't come through yet): wait for them at the arrival, or tell them in /f`);
           continue;
@@ -13626,7 +13844,8 @@ export class AgentApi {
       /** How near the stretch run since the last tick came to `p` (horizontal metres). */
       const onTheWay = (p: { x: number; y: number }): number => Math.min(Math.hypot(p.x - me.g.x, p.y - me.g.y), segmentDistance(p, tickFrom, me.g));
       if (moved <= PORTAL_JUMP_M) travelled += moved;
-      if (underAttackFrom && moved <= PORTAL_JUMP_M) fledM = Math.max(fledM, Math.hypot(me.g.x - underAttackFrom.x, me.g.y - underAttackFrom.y));
+      if (moved > PORTAL_JUMP_M) walkTeleported = true;
+      if (underAttackFrom && !walkTeleported) fledM = Math.max(fledM, Math.hypot(me.g.x - underAttackFrom.x, me.g.y - underAttackFrom.y));
       if (moved > PORTAL_JUMP_M && d > 50) {
         release();
         const where = `you're now in ${(me.s.cell & 0xffff) >= 0x100 ? 'an interior' : 'the open'} (cell 0x${(me.s.cell >>> 0).toString(16)})`;
@@ -15223,7 +15442,7 @@ export class AgentApi {
    */
   private lostFellowSpot(guid: number, place: { cell: number; x: number; y: number; z: number; heardAt?: number } | null): NonNullable<ReturnType<AgentApi['fellowLastSeen']>> | null {
     const f = (this.host.fellows?.() ?? []).find((x) => x.guid >>> 0 === guid >>> 0);
-    const me = this.host.self();
+    const me = this.selfNow();
     if (!f || !place || !me?.cell) return null;
     // On the landscape too, while the placement is fresh (FELLOW_LANDSCAPE_LAST_MS) and no portal took them
     // (fellowPortal): out of the client's range is not gone, and their last spot is the way they went. A follow there
@@ -15356,7 +15575,7 @@ export class AgentApi {
    * hits are counted in `shrugged` for the result.
    */
   private walkStoppingHit(sinceSeq: number, stopOnAggro: boolean, shrugged: { n: number; damage: number; from: Set<string>; seen: Set<number> }): AgentEvent | null {
-    const max = this.host.self()?.health.max ?? 0;
+    const max = this.selfNow()?.health.max ?? 0;
     for (const e of this.events) {
       if (e.seq <= sinceSeq || e.type !== 'attacked') continue;
       if (shrugged.seen.has(e.seq)) continue;
@@ -15381,7 +15600,7 @@ export class AgentApi {
    * Monougas and Banderling Scouts, Bulwark 2026-10-16; the pack stop's rule, 646945ad). Unknown levels count as a threat.
    */
   trivialFoe(c: { guid: number; name: string; level?: number }): boolean {
-    const mine = this.host.self()?.level ?? 0;
+    const mine = this.selfNow()?.level ?? 0;
     const lv = this.levelOf(c);
     return mine > 0 && lv !== undefined && lv * 2 < mine;
   }
@@ -15419,7 +15638,7 @@ export class AgentApi {
    * 11:18–11:25Z), each time to wake and come at him for 0–2 a blow. From what was seen only; an unknown level counts.
    */
   nickOnlyKind(c: { guid: number; name: string; level?: number }): boolean {
-    const mine = this.host.self();
+    const mine = this.selfNow();
     const lv = this.levelOf(c);
     if (!mine || !mine.level || lv === undefined || lv >= mine.level) return false;
     this.loadSeenKinds();
@@ -15442,7 +15661,7 @@ export class AgentApi {
     const e = this.seenKinds.get(c.name.toLowerCase());
     if (!e || e.maxHit > 0 || (e.hits ?? 0) < AgentApi.ZERO_HIT_KIND_MIN) return false;
     for (const [spell, dmg] of e.spells) if (dmg > 0 && !this.spellTakesNoHealth(spell)) return false;
-    const mine = this.self()?.level ?? this.host.self()?.level ?? 0;
+    const mine = this.self()?.level ?? this.selfNow()?.level ?? 0;
     const lv = this.levelOf(c);
     return !(lv !== undefined && mine > 0 && lv >= mine + AgentApi.CAST_REPEAT_FAR_ABOVE_LEVELS);
   }
@@ -15466,7 +15685,7 @@ export class AgentApi {
     // No routine: a monster asleep isn't coming at you, and the walk keeps clear of it (avoid_monsters), so only a pack
     // (ROUTINE_WALK_PACK+ not well below you) or one far above your level stops the walk. Two Innocent Dolls asleep 22 m
     // off stopped Arcanist's (L53) walk out of Aerbax Haven, and he walked on with avoid_monsters=false (2026-10-18 21:03:45Z).
-    const mine = this.self()?.level ?? this.host.self()?.level ?? 0;
+    const mine = this.self()?.level ?? this.selfNow()?.level ?? 0;
     const farAbove = pack.some(({ o }) => { const lv = this.levelOf(o); return lv !== undefined && mine > 0 && lv >= mine + AgentApi.CAST_REPEAT_FAR_ABOVE_LEVELS; });
     if (farAbove || weighty.length >= AgentApi.ROUTINE_WALK_PACK) return null;
     return weighty.length ? `no pack (under ${AgentApi.ROUTINE_WALK_PACK} near your level)` : `all ${AgentApi.ROUTINE_PACK_BELOW_LEVELS}+ levels under yours`;
@@ -15626,7 +15845,7 @@ export class AgentApi {
     }
     const g = this.need(target, 'world', 'player');
     if (typeof g !== 'number') return Promise.resolve(g);
-    if (g === this.host.self()?.guid) return Promise.resolve({ ok: false, message: 'you can\'t follow yourself' });
+    if (g === this.selfNow()?.guid) return Promise.resolve({ ok: false, message: 'you can\'t follow yourself' });
     const o = this.host.object(g);
     if (!o || !(o.itemType & IT.Creature)) return Promise.resolve({ ok: false, message: `${this.nameOf(g)} isn't someone you can follow` });
     const within = Math.max(1.5, opts.within ?? 4);
@@ -15685,7 +15904,7 @@ export class AgentApi {
    * plan the drop, none).
    */
   private planRoute(gl: { x: number; y: number }, o: AgentHostObject | null, closed: Array<{ x: number; y: number; z: number }> = [], avoid: Array<{ x: number; y: number; z: number }> = [], quiet = false, noDropFirst = false): RouteStep[] {
-    const s = this.host.self();
+    const s = this.selfNow();
     this.lastNoRoute = null;
     if (!s || !s.cell) return [];
     const interior = (c: number): boolean => (c & 0xffff) >= 0x100;
@@ -15771,7 +15990,7 @@ export class AgentApi {
    * reaches it" from the height alone, while walk_to reached Bulwark 6 m down (Mountain Keep, 2026-10-16).
    */
   floorRoute(o: AgentHostObject, noDropFirst = false): { len: number; drops: number; dropM: number; dropLandZ?: number; leaps: number; lowZ?: number } | 'none' | { locked: string } | null {
-    const s = this.host.self();
+    const s = this.selfNow();
     if (!s?.cell || !o.cell || ((s.cell ^ o.cell) & 0xffff0000) !== 0 || (o.cell & 0xffff) < 0x100 || (s.cell & 0xffff) < 0x100) return null;
     const saved = this.lastNoRoute;
     try {
@@ -15817,7 +16036,7 @@ export class AgentApi {
   /** How long a failed leap stays out of your routes (ms): your jump changes only with your buffs and your Jump skill. */
   static readonly LEAP_FAILED_MS = 30 * 60_000;
   private noteLeapFailed(p: { x: number; y: number; z?: number; leap?: number }, how: 'no-takeoff' | 'short'): void {
-    const s = this.host.self();
+    const s = this.selfNow();
     if (!s?.cell || p.leap === undefined) return;
     const lb = (s.cell & 0xffff0000) >>> 0;
     const now = this.host.now();
@@ -15848,7 +16067,7 @@ export class AgentApi {
    */
   static readonly LEAP_REGRID: ReadonlyArray<readonly [number, number]> = [[0.3, 0], [0, 0.6], [-0.3, 0], [0, -0.3], [0.3, 0.6], [-0.3, -0.6]];
   private noteLeapMade(from: { x: number; y: number; z: number }, to: { x: number; y: number; z: number }): void {
-    const s = this.host.self();
+    const s = this.selfNow();
     if (!s?.cell) return;
     // Only a jump that carried across (a hop on the spot, or one up a step, is no gap).
     if (Math.hypot(to.x - from.x, to.y - from.y) < 3) return;
@@ -15917,7 +16136,7 @@ export class AgentApi {
    */
   private cutOffNote(force = false): string | null {
     const nr = this.lastNoRoute;
-    const s = this.host.self();
+    const s = this.selfNow();
     if (!nr || !s || !nr.from || !nr.to || !this.host.routeCutOff) return null;
     const cut = this.host.routeCutOff(nr.fromCell, nr.from, nr.toCell, nr.to, { maxDrop: nr.maxDrop, ...(nr.jumpAcross ? { jumpAcross: nr.jumpAcross } : {}), ...(nr.noLeapTo?.length ? { noLeapTo: nr.noLeapTo } : {}) });
     if (!cut) return null;
@@ -15998,7 +16217,7 @@ export class AgentApi {
    */
   private barrierNote(toCell?: number): string | null {
     const nr = this.lastNoRoute;
-    const s = this.host.self();
+    const s = this.selfNow();
     if (!nr || !s || !this.host.routeBarrier || (toCell !== undefined && (toCell >>> 0) !== (nr.toCell >>> 0))) return null;
     const gaps = this.host.routeBarrier(nr.fromCell, nr.toCell, { maxDrop: nr.maxDrop });
     const g0 = gaps?.find((q) => q.acrossToGoal || q.downToGoal) ?? null;
@@ -16185,7 +16404,7 @@ export class AgentApi {
    */
   private casterStance(): boolean {
     if (this.wieldedCaster()) return true;
-    return this.host.self()?.combatMode === 'magic'
+    return this.selfNow()?.combatMode === 'magic'
       && !this.hostInventory().some((i) => i.where === 'equipped' && ((i.itemType ?? 0) & 0x101) !== 0 && !/Ammo/i.test(i.slot ?? ''));
   }
 
@@ -16215,7 +16434,7 @@ export class AgentApi {
     const dist = at && me ? Math.hypot(at.x - me.g.x, at.y - me.g.y) : 0;
     const relBearing = at && me ? Math.round(relDeg(bearing(me.g, at) - me.heading)) : 0;
     const caster = this.wieldedCaster();
-    const v = this.host.self();
+    const v = this.selfNow();
     const health = this.host.targetGuid() === guid ? this.host.targetHealth() : undefined;
     const pick = casterAttackSpell({
       spells, skills: this.skillList(), items: caster ? [{ guid: caster.guid, name: caster.name, equipped: true, ...(caster.itemType ? { itemType: caster.itemType } : {}) }] : [], itemNames: [],
@@ -16294,12 +16513,12 @@ export class AgentApi {
       return false;
     };
     const fight = async (): Promise<void> => {
-      if (this.host.self()?.combatMode !== 'magic') {
+      if (this.selfNow()?.combatMode !== 'magic') {
         const refused = this.host.combatModeRefusal?.('magic');
         if (refused) { lost(`no cast: ${refused}`); return; }
         this.host.setCombatMode('magic');
-        for (let w = 0; w < 50 && this.host.self()?.combatMode !== 'magic'; w++) { await sleep(100); if (!live()) return; }
-        if (this.host.self()?.combatMode !== 'magic') { lost(`the server didn't put you in magic mode in 5 s${this.wieldedCaster() ? '' : ' (no wand, staff or orb wielded)'}`); return; }
+        for (let w = 0; w < 50 && this.selfNow()?.combatMode !== 'magic'; w++) { await sleep(100); if (!live()) return; }
+        if (this.selfNow()?.combatMode !== 'magic') { lost(`the server didn't put you in magic mode in 5 s${this.wieldedCaster() ? '' : ' (no wand, staff or orb wielded)'}`); return; }
       }
       for (let closeIns = 0; live(); ) {
         const far = blockedWhy();
@@ -16334,13 +16553,13 @@ export class AgentApi {
       }
     };
     void fight().catch((e) => lost(`error: ${String((e as Error)?.message ?? e)}`));
-    const modeNote = this.host.self()?.combatMode === 'magic' ? '' : ' (switching to magic mode first)';
+    const modeNote = this.selfNow()?.combatMode === 'magic' ? '' : ' (switching to magic mode first)';
     return { ok: true, message: `casting ${pick.spell.name} at ${name} (#${guid.toString(16)}): ${pick.why}, chosen as the macro chooses${modeNote}${this.targetWhere(guid)}; ac_wait types=target-died,target-lost,vitals-low,death,task-done${this.otherAttackersNote(guid)}` };
   }
 
   /** Attacking would shoot: missile mode, or peace mode with a missile weapon wielded (the attack enters its stance). */
   private missileStance(): boolean {
-    const m = this.host.self()?.combatMode;
+    const m = this.selfNow()?.combatMode;
     return m === 'missile' || (m === 'peace' && !!this.missileLauncher());
   }
 
@@ -16351,7 +16570,7 @@ export class AgentApi {
    */
   private missileShotAt(guid: number, aim: AttackHeightName, margin: number): { shot: MissileShot; launcher: string; estimated: string } | null {
     const o = this.host.object(guid);
-    const s = this.host.self();
+    const s = this.selfNow();
     if (!o || !o.cell || !s || !s.cell) return null;
     const t = toGlobal(o.cell, o.x, o.y), m = toGlobal(s.cell, s.x, s.y);
     const l = this.missileLauncher();
@@ -16701,7 +16920,8 @@ export class AgentApi {
     const r0 = this.attackNow(target, opts);
     if (!r0.ok && opts.next) this.chain = null;
     // What a player sees before a pull: who else stands near, and a pack too heavy to fight or run with.
-    const notes = r0.ok ? [this.idleNearText(this.attackTarget), this.overBurdenedText()].filter((x): x is string => !!x) : [];
+    // (The ammunition slot nearly empty, with what in the pack fits the launcher: ammo.ts.)
+    const notes = r0.ok ? [this.idleNearText(this.attackTarget), this.overBurdenedText(), this.missileStance() ? ammoLowText(this.hostInventory()) : null].filter((x): x is string => !!x) : [];
     const r = notes.length ? { ...r0, message: `${r0.message}\n  ${notes.join('\n  ')}` } : r0;
     return r.ok && opts.next ? { ...r, message: `${r.message}\n  next=true: when it dies, the next monster on you (or on a fellow within ${AgentApi.CHAIN_FELLOW_M} m) is attacked, and the target-died event says which` } : r;
   }
@@ -16727,7 +16947,7 @@ export class AgentApi {
    * the fight tally the kill event carries), what was looted, the blows you took, and why it stopped.
    */
   async hunt(target: TargetArg, opts: { height?: AttackHeightName; power?: number | 'bar'; untilHealth?: number | null; loot?: boolean; match?: string | null; maxMs?: number | null } = {}): Promise<AgentResult> {
-    const v0 = this.host.self();
+    const v0 = this.selfNow();
     if (!v0) return { ok: false, message: 'not in the world' };
     if (v0.dead) return { ok: false, message: 'you are dead' };
     const untilHealth = Math.min(Math.max(opts.untilHealth ?? AgentApi.CAST_REPEAT_HEALTH, 0), 1);
@@ -16735,7 +16955,7 @@ export class AgentApi {
     const pct = (f: number): string => `${Math.round(f * 100)}%`;
     const limits = `limits: any attacker but the target, health below ${pct(untilHealth)} (until_health), ${Math.round(maxMs / 1000)} s (max_s)`;
     const underMark = (): string | null => {
-      const v = this.host.self();
+      const v = this.selfNow();
       return v && v.health.max > 0 && v.health.current / v.health.max < untilHealth ? `your health is ${v.health.current}/${v.health.max} (${pct(v.health.current / v.health.max)}), below the ${pct(untilHealth)} mark (until_health)` : null;
     };
     const low = underMark();
@@ -16754,7 +16974,7 @@ export class AgentApi {
     const name = this.nameOf(guid);
     const tag = `${name} #${guid.toString(16)}`;
     const answer = (ok: boolean, head: string, more: string[] = []): AgentResult => {
-      const v = this.host.self();
+      const v = this.selfNow();
       const onYou = this.hitsOnYouText(startSeq);
       return {
         ok,
@@ -16770,7 +16990,7 @@ export class AgentApi {
     const mine = (): AgentEvent | undefined => this.eventsSince(startSeq).find((e) => (e.type === 'target-died' || e.type === 'target-lost') && e.guid === guid);
     /** Why the hunt must stop now, or null. */
     const stopWhy = (): string | null => {
-      const v = this.host.self();
+      const v = this.selfNow();
       if (!v || v.dead) return 'you died';
       const on = others(guid);
       if (on.length) return `${sayOthers(on)} attacked you: a second attacker`;
@@ -16880,6 +17100,53 @@ export class AgentApi {
     if (!(pct > 100)) return null;
     const mod = pct < 200 ? 2 - pct / 100 : 0;
     return `over 100% the server scales your running and jumping (the part your Run and Jump skills give) and your Melee and Missile Defense by (200% − burden): ×${mod.toFixed(2)} now${mod > 0 ? ', ×0 at 200%' : ''}; past 300% nothing more can be picked up. Sell or drop something (ac_inventory filter=sell)`;
+  }
+
+  /**
+   * "a portal (Surface) took you through to 42.1N, 33.6E" / "… to an interior (cell 0x…)" / "… (still in portal
+   * space)": how a result names a move that was a teleport, in place of a distance measured across it.
+   */
+  static tookYouThroughText(portal: string | null, at: { coords: string | null; cell: number } | null): string {
+    const by = portal ? `${portal} took you through` : 'a teleport took you';
+    if (!at) return `${by} (still in portal space: ac_wait types=portal for the arrival)`;
+    const where = at.coords ?? `${(at.cell & 0xffff) >= 0x100 ? 'an interior' : 'the open'} (cell 0x${(at.cell >>> 0).toString(16).toUpperCase().padStart(8, '0')})`;
+    return `${by} to ${where}: you are in another place now, not a run's distance from the fight`;
+  }
+
+  /** "Melee and Missile Defense, run and jump ×0.85" for observe's burden figure over 100% (burdenCostText's factor); null otherwise. */
+  static burdenEffectText(pct: number): string | null {
+    if (!(pct > 100)) return null;
+    const mod = pct < 200 ? 2 - pct / 100 : 0;
+    return `over 100%: your Melee and Missile Defense and the skill part of your run and jump are ×${mod.toFixed(2)}${mod > 0 ? ' (×0 at 200%)' : ''}`;
+  }
+
+  /** Times one target's attack wielded a fresh stack of ammunition (a bound: a server that refuses the stack ends it). */
+  static readonly AMMO_REWIELDS_MAX = 4;
+  private ammoRewieldN = new Map<number, number>();
+  private ammoRewields(guid: number): number { return this.ammoRewieldN.get(guid >>> 0) ?? 0; }
+
+  /**
+   * Out of ammunition with more in the pack: wield `stack`, then send the attack on `guid` again, unless something else
+   * was ordered meanwhile (a walk, another attack, a stop, a stance change) or it or you died. A wield the server
+   * refuses ends it with target-lost and the reason.
+   */
+  private rewieldAmmoThenAttack(guid: number, name: string, stack: number, what: string, opts: Parameters<AgentApi['attack']>[1]): void {
+    const stances = this.stanceOrders;
+    const lost = (why: string): void => { this.push('target-lost', `${name} #${guid.toString(16)}: you are out of ammunition, and ${why}`, guid); };
+    void (async () => {
+      // The attack task that asked for this ends first (its return is the task's answer).
+      await sleep(0);
+      const ordered = this.tasksStarted;
+      const end = this.host.now() + AgentApi.RESUME_ATTACK_WAIT_MS;
+      while (this.host.busy() && this.host.now() < end) await sleep(200);
+      const r = await this.equip(stack);
+      if (!r.ok) { lost(`wielding ${what} failed: ${r.message.split('\n')[0]}`); return; }
+      if (this.tasksStarted !== ordered || this.stanceOrders !== stances || this.task || this.attackTarget) return;
+      if (!this.host.object(guid) || this.host.isDying(guid) || this.selfNow()?.dead) return;
+      this.push('chat', `(system) [Agent] out of ammunition: wielded ${what} and attacking ${name} #${guid.toString(16)} again`);
+      const a = this.attack(guid, opts);
+      if (!a.ok) lost(`${what} is wielded but the attack did not start again: ${a.message.split('\n')[0]}`);
+    })();
   }
 
   /** For an attack's reply while you carry over your capacity; null otherwise. */
@@ -17049,6 +17316,8 @@ export class AgentApi {
     // Melee approaches the server gave up on (or left stuck) that were run up to with the walk planner instead: one.
     let approachRetries = 0;
     let retryApproach: (why: string) => void = () => {};
+    // What the launcher was firing when the order began (ammo.ts): the stack to look for more of once it runs out.
+    const firing = ranged ? ammoInUse(this.hostInventory()) : null;
     const fight = (): void => {
       const start = this.host.now();
       const startSeq = this.seqN;
@@ -17098,6 +17367,10 @@ export class AgentApi {
       // Creature_Missile: the arrow met a wall, the ground or a lip before the target); a blow or evade resets it.
       let envHits = 0;
       let envSeq = startSeq;
+      // AGENT.zero-damage-stop — your weapon hits on it for 0 in a row (ownHitLine.ts), read from this seq on.
+      const zero = new ZeroHitRun();
+      let zeroSeq = startSeq;
+      let zeroWarned = 0;
       // Where the target stood when the current streak of environment hits began, and fire held for it since (ms clock).
       let streakAt: { x: number; y: number; z: number } | null = null;
       let hold: { since: number; markAt: number; mark: { x: number; y: number; z: number } | null } | null = null;
@@ -17138,8 +17411,20 @@ export class AgentApi {
         // stayed "attacking" in peace, in silence (a bow on the AC1999 server, 2026-12-18).
         if (this.events.some((e) => e.seq > startSeq && e.type === 'chat' && OUT_OF_AMMUNITION.test(e.text.replace(/^\([a-z]+\) /i, '').trim()))) {
           this.host.cancelAttack();
-          if (this.attackTarget === guid) { this.attackTarget = 0; this.push('target-lost', `${name} #${guid.toString(16)}: you are out of ammunition`, guid); }
-          return { ok: false, message: `out of ammunition: the attack on ${name} stopped and the server put you in peace. ac_equip more (ac_inventory lists them), then ac_attack again` };
+          // More of it in the pack (ammo.ts spareAmmo: the launcher's own kind, or the very stack's name): wielded, and
+          // the attack sent again, as a player drags the next stack on and presses Attack. The order ended here with
+          // other Arrow stacks in the pack and a monster closing (AC1999 prod, 2026-12-20).
+          const spare = spareAmmo(this.hostInventory(), firing)[0];
+          if (spare && this.attackTarget === guid && this.ammoRewields(guid) < AgentApi.AMMO_REWIELDS_MAX) {
+            this.ammoRewieldN.set(guid, this.ammoRewields(guid) + 1);
+            if (this.ammoRewieldN.size > 50) this.ammoRewieldN.delete(this.ammoRewieldN.keys().next().value!);
+            const what = `${spare.stack ?? 1} ${spare.name} #${spare.guid.toString(16)}`;
+            this.attackTarget = 0;
+            this.rewieldAmmoThenAttack(guid, name, spare.guid, what, opts);
+            return { ok: true, message: `out of ammunition on ${name}: wielding ${what} from your pack and attacking it again (its target-died / target-lost events follow as before)` };
+          }
+          if (this.attackTarget === guid) { this.attackTarget = 0; this.push('target-lost', `${name} #${guid.toString(16)}: you are out of ammunition${firing ? ` (no more ${firing.name}, and nothing else in your pack that your weapon fires)` : ''}`, guid); }
+          return { ok: false, message: `out of ammunition: the attack on ${name} stopped and the server put you in peace. ${spare ? `ac_equip item=#${spare.guid.toString(16)} (${spare.stack ?? 1} ${spare.name} in your pack), then ac_attack again` : `Nothing in your pack is known to fit your weapon${firing ? ` (it was firing ${firing.name})` : ''}: ac_equip another kind if you carry one (ac_inventory lists them), then ac_attack again`}` };
         }
         // At 0 stamina the server refuses every attack ("You are too fatigued to attack!", WeenieError 0x3F7; ACE
         // Player_Melee / Player_Missile, the AC1999 server alike) and nothing goes out until stamina is back: the order
@@ -17147,7 +17432,7 @@ export class AgentApi {
         if (this.weenieErrors.some((w) => w.at >= start && w.code === WeenieError.YouAreTooFatiguedToAttack)
           || this.events.some((e) => e.seq > startSeq && e.type === 'chat' && TOO_FATIGUED.test(e.text.replace(/^\([a-z]+\) /i, '').trim()))) {
           this.host.cancelAttack();
-          const st = this.host.self()?.stamina;
+          const st = this.selfNow()?.stamina;
           const why = `too fatigued to attack${st ? ` (stamina ${st.current}/${st.max})` : ''}: the server refuses every attack at 0 stamina and gives you no defense`;
           if (this.attackTarget === guid) { this.attackTarget = 0; this.push('target-lost', `${name} #${guid.toString(16)}: you are ${why}`, guid); }
           return { ok: false, message: `${why}. The attack on ${name} stopped. Bring stamina back first (${this.restoreOptions('stamina').text}; it regenerates faster out of a combat stance), then ac_attack again` };
@@ -17157,7 +17442,7 @@ export class AgentApi {
           // objectRemoved (tick) decides died vs lost: the death start, a kill line or the corpse.
           return this.gone.get(guid)?.died || this.dyingSeen.has(guid) ? { ok: true, message: `${name} #${guid.toString(16)} is dead` } : { ok: false, message: `${name} #${guid.toString(16)} is gone (dead or out of view: see the target-died / target-lost event)` };
         }
-        if (this.host.self()?.dead) return { ok: false, message: 'you died' };
+        if (this.selfNow()?.dead) return { ok: false, message: 'you died' };
         // Its health read 0 (your selection) is its death before the Dead motion comes. A kill line naming its name is not:
         // kill lines carry no id, and ACE sends one before the dying creature's Dead motion, so a namesake's line came while
         // nothing yet showed which creature it was (#8000c3b3 at 80% "died" with #8000c320's line, 2026-10-17 15:56:39Z).
@@ -17182,6 +17467,28 @@ export class AgentApi {
           }
           if (this.attackTarget === guid) { this.attackTarget = 0; this.push('target-lost', `${name} #${guid.toString(16)}: Out of Range! (the server) at ${here}, three times: your shots can't reach it from where you can get to`, guid); }
           return { ok: false, message: `Out of Range! (the server): ${name} is ${here}; closed in twice and the server still won't launch at it (out of your ${sh?.launcher ?? 'weapon'}'s reach, or too far above you for the arc). Pick another target.` };
+        }
+        // AGENT.zero-damage-stop — landed hits for 0 in a row. Two: said once per run (the attack goes on: a weak blow
+        // against heavy armour rounds to 0 now and then). ZERO_HITS_TO_STOP_ATTACK with no hit of this order doing any
+        // damage: it can never kill, so the order ends, as it does for arrows that keep hitting the environment.
+        {
+          for (const e of this.events) {
+            if (e.seq <= zeroSeq || e.type !== 'chat' || e.plugin || AgentApi.spokenEvent(e)) continue;
+            const hit = parseOwnHitLine(e.text);
+            if (hit && hit.spell === undefined && hit.target.toLowerCase() === name.toLowerCase()) zero.note(hit);
+          }
+          zeroSeq = this.seqN;
+          if (zero.run < ZERO_HITS_TO_STOP) zeroWarned = 0;
+          const what = `your ${zero.element ? `${zero.element} damage` : 'weapon'} does no damage to ${name}`;
+          if (zero.run >= ZERO_HITS_TO_STOP_ATTACK && zero.damaging === 0) {
+            this.host.cancelAttack();
+            if (this.attackTarget === guid) { this.attackTarget = 0; this.push('target-lost', `${name} #${guid.toString(16)}: ${what} (${zero.run} hits for 0, none for more)`, guid); }
+            return { ok: false, message: `${what}: ${zero.run} hits in a row landed for 0 and none did any, so this attack can never kill it. The attack stopped. Use a weapon of another damage type (ac_inventory lists each weapon's), a spell of another element, or leave it` };
+          }
+          if (zero.run >= ZERO_HITS_TO_STOP && zeroWarned !== zero.run && (zeroWarned === 0 || zero.run % ZERO_HITS_TO_STOP_ATTACK === 0)) {
+            zeroWarned = zero.run;
+            this.push('chat', `(system) [Agent] ${what} (${zero.run} hits in a row for 0${zero.damaging ? `, after ${zero.damaging} that did some: its armour is taking these, not immunity` : `; the attack ends at ${ZERO_HITS_TO_STOP_ATTACK} if none does any`}): another damage type may get through`, guid);
+          }
         }
         if (ranged) {
           for (const e of this.events) {
@@ -17295,7 +17602,7 @@ export class AgentApi {
         // The server's melee approach gave up ("Unable to move to object!", "You charged too far!") or is stuck (no swing,
         // no AttackDone, no nearer): its MoveTo is a straight line, which a ramp's edge, a ledge or a step-down can stop
         // where the walk planner finds a way (down the ramp, off the edge). Run up with the planner and attack once more.
-        if (!ranged && this.host.self()?.combatMode === 'melee') {
+        if (!ranged && this.selfNow()?.combatMode === 'melee') {
           const failed = this.weenieErrors.find((w) => w.at >= start && w.about === null && AgentApi.APPROACH_FAILED.has(w.code));
           const stuck = !failed && sentAt !== null && now - sentAt >= AgentApi.APPROACH_STALL_MS
             && !this.attackDones.some((d) => d.at >= start)
@@ -17397,7 +17704,7 @@ export class AgentApi {
         // after the attack request) and no swing has been made: Bulwark's attack on a Commander 3–4 m off was switched to
         // "high" 5.5 s in with no swing yet, and the cancel that switch sends drew the server's "Action cancelled!" (ACE
         // answers a cancelled approach so), Shreth camp 0x5779, 2026-10-17 11:54:01–07Z.
-        else if (this.host.self()?.combatMode === 'melee' && !this.host.busy() && this.withinMeleeReach(guid) && !this.attackDones.some((d) => d.at >= start && d.cancel)
+        else if (this.selfNow()?.combatMode === 'melee' && !this.host.busy() && this.withinMeleeReach(guid) && !this.attackDones.some((d) => d.at >= start && d.cancel)
           && this.attackDones.some((d) => d.at >= start && d.seq >= heightSeq && d.swung)) {
           quietSince ??= now;
           if (now - quietSince >= AgentApi.QUIET_SWING_MS && ++quietHeights >= 3) {
@@ -17669,7 +17976,7 @@ export class AgentApi {
     }
     let re: RegExp | null = null;
     if (match) { try { re = new RegExp(match, 'i'); } catch { re = new RegExp(match.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'); } }
-    const leftCombat = this.host.self()?.combatMode !== 'peace';
+    const leftCombat = this.selfNow()?.combatMode !== 'peace';
     if (leftCombat) this.host.setCombatMode('peace'); // a Use while an attack is in flight is refused
     const start = this.host.now();
     let phase: 'settle' | 'open' | 'take' = 'settle';
@@ -17738,7 +18045,7 @@ export class AgentApi {
         // pendingCombatMode) and goes out later, and arriving during the server's walk to the corpse it ended that
         // MoveTo (ACE: the walk fails unless you already stand within reach), so the Use answered done and nothing
         // opened. Bulwark's loots right after kills, 3.7 m off, all failed that way (2026-10-12).
-        const s = this.host.self();
+        const s = this.selfNow();
         const peaceful = !leftCombat || (s?.combatMode === 'peace' && (!s.serverMode || s.serverMode === 'peace'));
         if (now - start < 1500 || this.host.busy() || (!peaceful && now - start < AgentApi.LOOT_PEACE_WAIT_MS)) return null;
         useSeq = this.seqN;
@@ -18007,10 +18314,8 @@ export class AgentApi {
     return this.agentKeys.has('KeyW') && this.agentKeys.has('ShiftLeft') !== this.paceShift(true);
   }
   private sentinelMe(): ReturnType<AgentApi['me']> {
-    const me = this.me();
-    const b = me ? this.host.bodyPosition?.() : null;
-    if (!me || !b || !b.cell) return me;
-    return { ...me, s: { ...me.s, cell: b.cell >>> 0, x: b.x, y: b.y, z: b.z }, g: toGlobal(b.cell, b.x, b.y) };
+    // me() is the body now (selfNow), for every reader.
+    return this.me();
   }
   /** Portals this near are checked by the sentinel; farther, no stride of any pace reaches one. */
   static readonly SENTINEL_SCAN_M = 30;
@@ -18244,7 +18549,7 @@ export class AgentApi {
     marks?.routineStart();
     this.routine.tick();
     marks?.routineEnd(this.routine.tickMs);
-    const s = this.host.self();
+    const s = this.selfNow();
     if (s) {
       if (s.dead && !this.lastDead) this.push('death', this.recordDeath(s));
       this.lastDead = s.dead;
@@ -18274,7 +18579,7 @@ export class AgentApi {
     this.lastDialogCount = this.host.dialogs().length;
     const screen = this.host.screen();
     if (this.lastScreen !== 'unknown') this.lastScreen = screen;
-    const s = this.host.self();
+    const s = this.selfNow();
     this.lastHealthFrac = s && s.health.max ? s.health.current / s.health.max : 1;
     this.lastHealthCur = s ? s.health.current : null;
     this.lastStamina = s ? s.stamina.current : null;
@@ -18299,7 +18604,7 @@ export class AgentApi {
     const now = this.host.now();
     const t = this.task;
     // Death ends whatever you were doing: a walk or use must not carry on after the respawn.
-    if (t && this.host.self()?.dead) {
+    if (t && this.selfNow()?.dead) {
       this.task = null;
       t.cancel();
       t.resolve(t.interrupted?.('you died') ?? { ok: false, message: `${t.label}: you died` });
@@ -18314,7 +18619,7 @@ export class AgentApi {
     }
     // Whatever moved the body this look (the task, the routine, a held key), it never runs into a portal it wasn't sent to.
     this.enforcePortalSentinel(now, true);
-    const s = this.host.self();
+    const s = this.selfNow();
     if (s && s.cell && now - this.lastTraceAt >= 500) {
       this.lastTraceAt = now;
       const g = toGlobal(s.cell, s.x, s.y);
@@ -18511,7 +18816,7 @@ export class AgentApi {
         // Through a portal yourself: the fellows' portals seen before are spent (each is taken, or now in another space).
         this.fellowPortalTaken.clear();
       } else if (this.lastScreen === 'portal-space') {
-        const c = this.host.self()?.cell ?? 0, p = this.portalStepped;
+        const c = this.selfNow()?.cell ?? 0, p = this.portalStepped;
         if (p && c && ((c ^ p.cell) & 0xffff0000) !== 0) this.portalTrips.set((c & 0xffff0000) >>> 0, p);
         // The trip just made, for a use or walk of the portal you came through (cameThroughNote); a recall or a trip by no
         // portal you could name is no trip by one.
@@ -18539,6 +18844,10 @@ export class AgentApi {
       wait: (f?: AgentWaitFilter, ms?: number) => this.wait(f, ms),
       inventory: () => this.inventory(),
       spells: (f?: string, max?: number) => this.spells(f, max),
+      // ac_spell_bar: the bars read, and a spell put on or taken off a tab through the bar's own paths.
+      spellBars: () => this.spellBars(),
+      spellBarAdd: (s: number | string, t?: number | null, n?: number | null) => this.spellBarAdd(s, t, n),
+      spellBarRemove: (s: number | string, t?: number | null) => this.spellBarRemove(s, t),
       characterSheet: () => this.characterSheet(),
       corpses: () => this.corpsesLine(),
       allegiance: async () => { if (this.host.refreshSocial) { this.host.refreshSocial('allegiance'); await sleep(1200); } return this.allegiance(); },

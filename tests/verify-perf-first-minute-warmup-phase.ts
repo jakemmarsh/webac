@@ -30,7 +30,7 @@ import { FRAME_PHASES, PHASE } from '../packages/renderer/src/telemetry/MainThre
 import { sanitizeClientWorld } from '../services/ws-tcp-bridge/src/clientWorld.js';
 import { CLIENT_PREWORLD_MAX_BODY } from '../services/ws-tcp-bridge/src/clientPreworld.js';
 
-function setup(opts: { parallel?: boolean; covered?: boolean } = {}) {
+function setup(opts: { parallel?: boolean; covered?: boolean; lost?: () => boolean } = {}) {
   const { renderer, stub } = createStubRenderer(64, 64, { extensions: opts.parallel === false ? [] : [PARALLEL_COMPILE_EXT] });
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 2000);
@@ -50,6 +50,7 @@ function setup(opts: { parallel?: boolean; covered?: boolean } = {}) {
   const warm = new RendererWarmup(renderer, scene, camera, {
     isCovered: () => env.covered,
     contentVersion: () => env.version,
+    isContextLost: opts.lost,
   });
   // The arrival's programs exist before play (programsAfterCover 0 in the production report).
   renderer.render(scene, camera);
@@ -74,6 +75,46 @@ function countSceneWalks(scene: THREE.Scene): { walks: number } {
   scene.traverseVisible = (cb: (o: THREE.Object3D) => unknown) => { n.walks++; orig(cb); };
   return n;
 }
+
+describe('BUG.warmup-on-lost-context — nothing is warmed while the WebGL context is lost', () => {
+  it('subtrees streamed in during a loss start no compile and no upload draw, frame after frame; after the restore, warming goes on', () => {
+    const state = { lost: false };
+    const h = setup({ lost: () => state.lost });
+    const walks = countSceneWalks(h.scene);
+    streamIn(h, h.lit);
+    h.warm.tick(16);
+    expect(h.warm.stats.playCompiles).toBe(1);
+    expect(h.warm.stats.playUploadRenders).toBe(1);
+    // Lost (a hidden tab keeps streaming while an agent travels): 200 frames, each with new subtrees.
+    state.lost = true;
+    walks.walks = 0;
+    for (let f = 0; f < 200; f++) { streamIn(h, new THREE.MeshLambertMaterial()); h.warm.tick(32 + f * 50); }
+    expect(walks.walks).toBe(0); // no compile() call: no 10 ms ready-poller left behind per frame
+    expect(h.warm.stats.playCompiles).toBe(1);
+    expect(h.warm.stats.playUploadRenders).toBe(1);
+    // Restored: what streamed in during the loss is three.js's to rebuild at its first draw; new arrivals warm again.
+    state.lost = false;
+    h.warm.tick(20_000);
+    expect(h.warm.stats.playCompiles).toBe(1);
+    streamIn(h, new THREE.MeshLambertMaterial());
+    h.warm.tick(20_016);
+    expect(h.warm.stats.playCompiles).toBe(2);
+    expect(h.warm.stats.playUploadRenders).toBe(2);
+  });
+
+  it('a cover-time warm under way is dropped at the loss and the scene is warmed again under the next cover', () => {
+    const state = { lost: false };
+    const h = setup({ covered: true, lost: () => state.lost });
+    h.env.version++;
+    h.warm.tick(10);
+    state.lost = true;
+    h.warm.tick(5000);
+    expect(h.warm.busy).toBe(false);
+    state.lost = false;
+    for (let t = 5016; t < 9000 && !h.warm.busy; t += 16) h.warm.tick(t);
+    expect(h.warm.busy).toBe(true);
+  });
+});
 
 describe('PERF.first-minute-warmup-phase — the play-time compile of streamed subtrees', () => {
   it('walks the scene for lights once a frame, however many subtrees streamed in that frame', () => {

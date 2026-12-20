@@ -6,6 +6,7 @@
  * the account itself: the token decides whose routines these are.
  */
 import type { RoutinesGrant } from '@ac/network';
+import { ROUTINES_REFUSED_BACKOFF_MS } from '../session/RetryPolicy.js';
 import { emptyRoutineDoc, mergeRoutineDocs, normalizeRoutineDoc, upgradeStoredLootRules, validateRoutineDoc, type RoutineDoc } from '@ac/shared';
 
 /** Browser storage for a bridge that keeps no routines: one document per server + account, in this browser only. */
@@ -36,6 +37,10 @@ export type RoutineCheckResult = { ok: true; unchanged: true } | RoutineSyncResu
 
 const GRANT_WAIT_MS = 5000;
 
+/** The refusal check() answers while it backs off (ROUTINES_REFUSED_BACKOFF_MS): nothing was asked. */
+export const ROUTINES_BACKING_OFF = 'the bridge refused the routines token; waiting before asking again';
+const TOKEN_REFUSED = 'the bridge refused the token';
+
 /**
  * What the store did that a player could read as their routines resetting (telemetry; closed tokens only):
  * `merged` — a save found the stored document changed since this page's copy (another tab or device) and kept
@@ -53,10 +58,18 @@ export class RoutineSync {
   onStoreEvent: ((e: RoutineStoreEvent) => void) | null = null;
   private storeEvent(e: RoutineStoreEvent): void { try { this.onStoreEvent?.(e); } catch { /* telemetry's fault stays its own */ } }
 
+  /** When the grant in hand arrived (a sealed token is renewed at half its `ttlMs`, before it can be refused). */
+  private grantAt = 0;
+  /** Token refusals in a row, and until when the background re-check asks nothing (ROUTINES_REFUSED_BACKOFF_MS). */
+  private refusals = 0;
+  private refusedUntil = 0;
+
   constructor(
     private readonly connection: () => RoutineSyncConnection | null,
     private readonly fetchFn: typeof fetch = (...a) => fetch(...a),
     private readonly storage: () => RoutineLocalStore | null = () => { try { return globalThis.localStorage ?? null; } catch { return null; } },
+    private readonly now: () => number = Date.now,
+    private readonly refusedBackoffMs: readonly number[] = ROUTINES_REFUSED_BACKOFF_MS,
   ) {}
 
   /** The bridge keeps none: load / save in this browser (validated as the bridge would). */
@@ -95,13 +108,16 @@ export class RoutineSync {
   /** Feed the connection's 'routinesGrant' events here. */
   onGrant(grant: RoutinesGrant | null, reason?: string): void {
     this.grant = grant;
+    this.grantAt = this.now();
     const w = this.waiters;
     this.waiters = [];
     for (const f of w) f({ grant, reason: reason ?? null });
   }
 
   /** A new session (relog, other account): the old token is not ours any more. */
-  reset(): void { this.grant = null; }
+  reset(): void { this.grant = null; this.clearRefusals(); }
+
+  private clearRefusals(): void { this.refusals = 0; this.refusedUntil = 0; }
 
   private requestGrant(): Promise<{ grant: RoutinesGrant | null; reason: string | null }> {
     const conn = this.connection();
@@ -121,6 +137,8 @@ export class RoutineSync {
     const conn = this.connection();
     if (!conn) return { ok: false, message: 'not connected' };
     for (let attempt = 0; attempt < 2; attempt++) {
+      // A sealed token past half its life: a new one now, so it is never refused for age.
+      if (this.grant?.ttlMs !== undefined && this.now() - this.grantAt > this.grant.ttlMs / 2) this.grant = null;
       if (!this.grant) {
         const g = await this.requestGrant();
         if (!g.grant) return { ok: false, message: `no routines token: ${g.reason ?? 'refused'}` };
@@ -141,6 +159,13 @@ export class RoutineSync {
         return { ok: false, message: `bridge unreachable: ${(e as Error).message}` };
       }
       if (res.status === 401 && attempt === 0) { this.grant = null; continue; } // expired: ask again once
+      if (res.status === 401) {
+        // Refused with a token the bridge just gave: the background re-check waits before asking again.
+        this.refusedUntil = this.now() + this.refusedBackoffMs[Math.min(this.refusals, this.refusedBackoffMs.length - 1)];
+        this.refusals++;
+        return { ok: false, message: TOKEN_REFUSED };
+      }
+      this.clearRefusals();
       const json = await res.json().catch(() => null) as { error?: string; unchanged?: boolean; updatedAt?: string; issues?: Array<{ path: string; message: string }> } | null;
       if (res.ok && since !== undefined && json?.unchanged === true) return { ok: true, unchanged: true };
       if (res.ok && (!json || typeof json !== 'object' || Array.isArray(json))) {
@@ -151,7 +176,7 @@ export class RoutineSync {
       if (res.status === 422 && json?.issues) return { ok: false, message: 'not saved: the routine has problems', issues: json.issues };
       return { ok: false, message: json?.error ?? `bridge answered ${res.status}` };
     }
-    return { ok: false, message: 'the bridge refused the token' };
+    return { ok: false, message: TOKEN_REFUSED };
   }
 
   /**
@@ -171,6 +196,13 @@ export class RoutineSync {
    * {unchanged} with no body to speak of; an older bridge sends the whole document (the caller compares).
    */
   async check(since: string): Promise<RoutineCheckResult> {
+    // The background re-check (every 30 s): after a refused token it asks nothing until the wait is over.
+    if (this.now() < this.refusedUntil) return { ok: false, message: ROUTINES_BACKING_OFF };
+    return this.checkNow(since);
+  }
+
+  /** check() without the wait: a save's own look at the store goes whenever the player saves. */
+  private async checkNow(since: string): Promise<RoutineCheckResult> {
     const r = await this.call('GET', undefined, since);
     if (r.ok && !('unchanged' in r)) { upgradeStoredLootRules(r.doc); normalizeRoutineDoc(r.doc); }
     return r;
@@ -185,7 +217,7 @@ export class RoutineSync {
    */
   async save(doc: unknown, base?: RoutineDoc | null): Promise<RoutineSyncResult> {
     if (base && typeof base.updatedAt === 'string' && doc && typeof doc === 'object') {
-      const now = await this.check(base.updatedAt);
+      const now = await this.checkNow(base.updatedAt);
       if (now.ok && !('unchanged' in now) && now.doc && typeof now.doc === 'object' && Array.isArray((now.doc as RoutineDoc).profiles)) {
         const merged = mergeRoutineDocs(base, doc as RoutineDoc, now.doc as RoutineDoc);
         if (!validateRoutineDoc(merged).length) {

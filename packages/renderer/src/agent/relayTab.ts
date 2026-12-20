@@ -112,3 +112,16 @@ export class TabRelay {
 export function relayStateBeat(force: boolean, relayOn: boolean, frame: string, lastSent: string | null): boolean {
   return force || relayOn || frame !== lastSent;
 }
+
+/**
+ * The character a relay state frame names: the one whose row was entered, and in the world without it, the name the
+ * world itself shows (the agent's own status reads that one). The bridge's view of a tab came from the entered row
+ * alone, which a character list arriving after the enter clears: ac_status then listed that tab as just "world" beside
+ * a second tab "in the world as <name>", and a call picking its tab by that name went to the other (hosted connector,
+ * prod 2026-12-20). Null outside the world: at character select nobody is in it.
+ */
+export function relayStateCharacter(entered: string | null, screen: string | null, worldName: string | null | undefined): string | null {
+  if (entered) return entered;
+  const name = (worldName ?? '').trim();
+  return (screen === 'world' || screen === 'portal-space') && name ? name : null;
+}

@@ -437,7 +437,7 @@ describe('stream supervisor (fake players, daemons and clock)', () => {
       await sup.run();
       expect(h.procs.map((x) => x.profile).sort()).toEqual(['mage', 'soldier']);
       const mage = h.procs.find((x) => x.profile === 'mage')!;
-      expect(mage.env).toEqual({ AC_AGENT_PROFILE: 'mage', CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_SILENT_TURN_REMINDER: '0', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '100000' });
+      expect(mage.env).toEqual({ AC_AGENT_PROFILE: 'mage', AC_AUDIO: '1', CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_SILENT_TURN_REMINDER: '0', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '100000' });
       expect(mage.args[mage.args.indexOf('--append-system-prompt') + 1]).toMatch(/^Brief for Claude Arcanist \(mage\) with Claude Bulwark\./);
       expect(mage.p.sent[0]).toMatch(/Segment 1[\s\S]*mage journal/);
       expect(mage.p.sent.slice(1).every((t) => /still live/.test(t))).toBe(true);
@@ -819,7 +819,7 @@ describe('player sessions: a small working directory, not the repo', () => {
   const cfg = parseStreamConfig(CAST);
   it('the session env turns off CLAUDE.md files and auto-memory and bounds the context', () => {
     expect(playerEnv(cfg, cfg.characters[1])).toEqual({
-      AC_AGENT_PROFILE: 'soldier', CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_SILENT_TURN_REMINDER: '0', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '100000',
+      AC_AGENT_PROFILE: 'soldier', AC_AUDIO: '1', CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_SILENT_TURN_REMINDER: '0', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '100000',
     });
     // quietNudgeSeconds null: no supervisor quiet nudge, so Claude Code's own reminder stays as it is.
     const quietOff = cfgWith({ segment: { ...CAST.segment, quietNudgeSeconds: null } });

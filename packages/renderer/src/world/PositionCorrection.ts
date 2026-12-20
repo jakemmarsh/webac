@@ -21,6 +21,20 @@
  *     forced) → 'teleport': the caller must run the full geometry
  *     transition path. Small-delta context flips (on-foot surface-building
  *     doorways) stay positional — no portal-space flash.
+ *     "Interior" is the client's movement MODE at the server's cell
+ *     (`ServerPosition.interiorMode`, world/arrivalMode.ts), not the cell
+ *     index: a surface building's rooms are interior cells the client walks
+ *     in outdoor mode, so a forced position inside one is a plain snap
+ *     (BUG.forced-position-tunnel-in-buildings, 2026-12-20: it ran the
+ *     teleport path, tunnel and all, on every forced position in a building).
+ *     Retail has one cell array and no such transition, and a forced
+ *     position never starts its tunnel: SmartBox::HandleReceivedPosition
+ *     @ 0x00453fd0 → BlipPlayer @ 0x00453940 → PlayerPositionUpdated(0, …)
+ *     @ 0x00453870, which leaves position_update_complete alone (the tunnel
+ *     begins when SmartBox::teleport_in_progress @ 0x00451c20 turns true,
+ *     gmSmartBoxUI::UseTime @ 0x004d6e30). So the caller runs a 'teleport'
+ *     that came from a forced position as a blip: the geometry transition
+ *     with no tunnel, no LoginComplete and the client's own heading.
  *   • forced → 'snap'.
  *   • horizontal delta ≥ snapAbove → 'snap' (too far to hide a lerp).
  *   • interior vertical delta ≥ interiorFloorDelta → 'snap' (server says
@@ -46,6 +60,12 @@ export interface ServerPosition {
   x: number;
   y: number;
   z: number;
+  /**
+   * The client's movement mode at this cell (world/arrivalMode.ts, confirmed against the outdoor collision): true =
+   * interior mode (a sealed cell, or a surface cell the outdoor collision does not hold), false = outdoor mode (the
+   * landscape and every registered surface-building room). Omitted: by the cell index.
+   */
+  interiorMode?: boolean;
 }
 
 /** Client-side position state at the moment the correction arrives. */
@@ -95,7 +115,7 @@ export interface CorrectionDecision {
   /** Server height (AC z) in Three.js Y. */
   worldY: number;
   worldZ: number;
-  /** Server cell is an interior EnvCell (0x0100-0xFFFD index). */
+  /** The server's cell puts the client in interior mode (`ServerPosition.interiorMode`; else an EnvCell index 0x0100-0xFFFD). */
   isInterior: boolean;
   /** interior↔exterior flip, or a different dungeon landblock. */
   contextChanged: boolean;
@@ -123,7 +143,7 @@ export function decidePositionCorrection(
 ): CorrectionDecision {
   const { worldX, worldZ } = serverPositionToWorld(server.cellId, server.x, server.y);
   const worldY = server.z;
-  const isInterior = isInteriorCellIndex(cellIndexOf(server.cellId));
+  const isInterior = server.interiorMode ?? isInteriorCellIndex(cellIndexOf(server.cellId));
 
   // Different "space": interior↔exterior, or a different dungeon landblock
   // (high 16 bits of the cell id select the 0xXXYY block).

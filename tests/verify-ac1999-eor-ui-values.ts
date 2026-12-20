@@ -480,9 +480,12 @@ for (const [era, rules] of [['ac1999-retail', R1999], ['eor', EOR]] as const) {
     });
 
     it(is1999 ? '8h. the heritage line is "(Sex Heritage Template)" from the server strings' : '8h. the heritage line stays "Sex Heritage"', () => {
+      // The page's own gender / heritage (the PlayerDescription's ints; BUG.char-panel-unknown-name: no made-up default).
+      H.ui.charInfo.gender = 'Male';
+      H.ui.charInfo.heritage = 'Aluvian';
       H.ui.setCharacterStrings({ sex: 'Female', heritage: "Gharu'ndim", template: 'Blademaster' });
       if (is1999) expect(H.ui.charHeritageLine()).toBe("(Female Gharu'ndim Blademaster)");
-      else expect(H.ui.charHeritageLine()).toMatch(/^\S+ \S/); // gmStatManagementUI: "Male Aluvian", no parentheses, no template
+      else expect(H.ui.charHeritageLine()).toBe('Male Aluvian'); // gmStatManagementUI: no parentheses, no template
       expect(H.ui.charHeritageLine().includes('Blademaster')).toBe(is1999);
       // A string the server didn't send is left out (StatRegion_UpdateFromPlayerDesc's InqString guards).
       H.ui.setCharacterStrings({ sex: 'Female', heritage: "Gharu'ndim" });

@@ -139,14 +139,14 @@ const FMT = (n: number) => n.toLocaleString('en-US');
 
 describe('money: coins and trade notes, counted by Value in every pack', () => {
   it('Bulwark: 405,000 in 112 notes across the main pack and a side pack; 2,350 in coins; the look-alike name is not counted', () => {
-    expect(tradeNotesOf(bulwarkInv())).toEqual({ value: 405_000, count: 112, unpriced: 0 });
+    expect(tradeNotesOf(bulwarkInv())).toEqual({ value: 405_000, count: 112, unpriced: 0, slots: 5, biggest: 100_000 });
     expect(coinsOf(bulwarkInv())).toBe(2350);
-    expect(tradeNotesOf(arcanistInv())).toEqual({ value: 10_000, count: 1, unpriced: 0 });
+    expect(tradeNotesOf(arcanistInv())).toEqual({ value: 10_000, count: 1, unpriced: 0, slots: 1, biggest: 10_000 });
     expect(coinsOf(arcanistInv())).toBe(1150);
     // Rows with no type bits at all (an old tab): coins unknown, not 0.
     expect(coinsOf([{ guid: 1, name: 'Pyreal', where: 'main pack', value: 5 }])).toBeNull();
     // A note whose Value hasn't arrived is counted as a note, its worth said unknown.
-    expect(tradeNotesOf([{ guid: 1, name: 'Trade Note (500)', where: 'main pack', itemType: NOTE }])).toEqual({ value: 0, count: 1, unpriced: 1 });
+    expect(tradeNotesOf([{ guid: 1, name: 'Trade Note (500)', where: 'main pack', itemType: NOTE }])).toEqual({ value: 0, count: 1, unpriced: 1, slots: 1 });
   });
 
   it('the money line says coins + notes = total and what ACE does with each', () => {
@@ -166,7 +166,7 @@ describe('money: coins and trade notes, counted by Value in every pack', () => {
     const text = formatObservation(api.observe());
     expect(text).toContain('money: 1,781 in coins + 405,000 in trade notes (112 notes) = 406,781 (half your coins are lost if you die, notes are kept; vendors take only coins as payment');
     expect(text).not.toMatch(/^pyreals /m);
-    expect(api.self()?.tradeNotes).toEqual({ value: 405_000, count: 112, unpriced: 0 });
+    expect(api.self()?.tradeNotes).toEqual({ value: 405_000, count: 112, unpriced: 0, slots: 5, biggest: 100_000 });
     host.inv = [];
     expect(api.self()?.tradeNotes).toBeUndefined();
   });

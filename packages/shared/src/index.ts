@@ -135,7 +135,7 @@ export {
 } from './combat/CombatManeuverTableSelection.js';
 export { AttackConditions } from './combat/AttackConditions.js';
 export {
-  DamageLocation, damageLocationLabel, combatSeverityTier, combatVerb,
+  DamageLocation, damageLocationLabel, combatSeverityTier, combatVerb, combatVerbDamageType,
   formatAttackerChat, formatDefenderChat, formatDefenderNotificationLog,
 } from './combat/CombatDialog.js';
 

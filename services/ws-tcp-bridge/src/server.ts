@@ -75,7 +75,7 @@ import { compatFor } from './serverCompat.js';
 import { RoutineTokens, handleRoutines, readCharacterList, readCharacterList1999 } from './routines.js';
 import { AgentRelay, accountKey, type RelayPeer } from './relay.js';
 import { handleMcp, parseMcpTokens } from './mcpHttp.js';
-import { MAX_LINKED_ACCOUNTS, OAuthServer, type OwnerOffer } from './oauth.js';
+import { MAX_LINKED_ACCOUNTS, OAuthServer, Sealer, type OwnerOffer } from './oauth.js';
 import { handleOAuth } from './oauthHttp.js';
 import { RoutineStore } from './routineStore.js';
 import {
@@ -405,7 +405,9 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
 
   // ─── Routines (AGENT.routine-store-auth): pinned servers are local-<era>, the id agent tools use ───
   const routineStore = config.routinesDir ? new RoutineStore(config.routinesDir) : null;
-  const routineTokens = new RoutineTokens(now);
+  // Sealed with the secret two deployments share, so a token the draining bridge gave opens /routines on the
+  // new one (BUG.routines-401-during-drain); without the secret, tokens are this process's own.
+  const routineTokens = new RoutineTokens(now, config.handoverSecret ? new Sealer(config.handoverSecret) : null);
   const routinesServer = (t: Target): string => (t.key === 'pinned' ? `local-${config.era ?? 'eor'}` : t.key);
   const tokenSweep = setInterval(() => routineTokens.sweep(), 60_000);
   tokenSweep.unref?.();
@@ -1236,7 +1238,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
           const who = session.target && session.account ? { server: routinesServer(session.target), account: session.account } : {};
           ws.send(JSON.stringify(reason || !session.target || !session.account
             ? { routines: null, reason, automation, preview, ...who }
-            : { routines: { token: routineTokens.issue(id, routinesServer(session.target), session.account), server: routinesServer(session.target), account: session.account }, automation, preview }));
+            : { routines: { token: routineTokens.issue(id, routinesServer(session.target), session.account), server: routinesServer(session.target), account: session.account, ...(routineTokens.ttlMs !== null ? { ttlMs: routineTokens.ttlMs } : {}) }, automation, preview }));
         }
         return;
       }

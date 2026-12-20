@@ -51,12 +51,9 @@
 import { classifyGpu, unmaskedRenderer } from '../telemetry/WorldReporter.js';
 import { noteWebGlContext, releasedWebGlContext } from '../ui/ContextHealth.js';
 
-export const WEBGL_FAILURE_CAUSES = [
-  'blocklisted', 'acceleration_disabled', 'gpu_process_unavailable', 'context_lost_after_crash',
-  'webgl1_only', 'no_webgl', 'unknown', 'disabled_by_policy', 'webgl2_blocked', 'webgl_turned_off',
-  'blocked_in_page',
-] as const;
-export type WebGlFailureCause = typeof WEBGL_FAILURE_CAUSES[number];
+// The set lives in a leaf module: telemetry/WorldReporter reads it at top level, and this module imports WorldReporter.
+import { WEBGL_FAILURE_CAUSES, type WebGlFailureCause } from './WebGlFailureCauses.js';
+export { WEBGL_FAILURE_CAUSES, type WebGlFailureCause };
 
 export interface WebGlFailure {
   cause: WebGlFailureCause;

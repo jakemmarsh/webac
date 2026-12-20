@@ -8,6 +8,7 @@
  */
 import { HOSTED_GUIDE } from './hostedGuide.ts';
 import { createInterface } from 'node:readline';
+import { createHash } from 'node:crypto';
 import { LOCAL_ONLY_TOOLS, TOOLS, TOOL_BY_NAME, inputSchema, missingRequired, unknownArgs, type ToolOutput } from './tools.ts';
 
 const SERVER_INFO = { name: 'acjs-agent', version: '0.1.0' };
@@ -50,6 +51,22 @@ export function hostedInputSchema(t: Parameters<typeof inputSchema>[0]): Record<
 export function hostedArgs(a: Record<string, unknown>): Record<string, unknown> {
   const pick = a.account ?? a.profile;
   return pick === undefined || pick === null || pick === '' ? { ...a, profile: undefined } : { ...a, profile: String(pick) };
+}
+
+/** The tools the hosted connector serves, by name (tools/list's, in its order). */
+export function hostedToolNames(): string[] { return TOOLS.filter((t) => !LOCAL_ONLY_TOOLS.has(t.name)).map((t) => t.name); }
+
+/**
+ * The hosted tool set's version: 8 hex digits over what a client can call (each tool's name and argument names), so a
+ * reworded description is no new version and an added tool or argument is. A Claude session keeps the tool list it
+ * read when the connector connected; the bridge has no channel to push `notifications/tools/list_changed` down (POST
+ * /mcp answers JSON, there is no GET stream), so the version rides the MCP session id and ac_status says when the
+ * session's is older (mcpHttp.ts).
+ */
+export function hostedToolsVersion(): string {
+  const h = createHash('sha256');
+  for (const t of TOOLS) if (!LOCAL_ONLY_TOOLS.has(t.name)) h.update(`${t.name}(${Object.keys((hostedInputSchema(t).properties ?? {}) as Record<string, unknown>).sort().join(',')})\n`);
+  return h.digest('hex').slice(0, 8);
 }
 
 export async function handle(req: RpcRequest, opts: { hosted?: boolean } = {}): Promise<unknown | null> {

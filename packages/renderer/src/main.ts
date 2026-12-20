@@ -10,6 +10,7 @@ import * as THREE from 'three';
 import { installCpuBacked2dCanvases } from './ui/CanvasBacking.js';
 import { installContextHealth, uiCanvasHealth, liveWebGlContexts } from './ui/ContextHealth.js';
 import { ContextLostNotice } from './ui/ContextLostNotice.js';
+import { probeWebGl2 } from './boot/WebGlDiagnosis.js';
 import { freezeStaticTransform } from './utils/freezeStatic.js';
 import { pageStorage } from './utils/pageStorage.js';
 import { readResponseBytes } from './dat/readResponseBytes.js';
@@ -139,8 +140,10 @@ import { rangedSpeechInRange } from './chat/RangedSpeechGate.js';
 import { PingLatencyTracker } from './network/PingLatencyTracker.js';
 import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
+import { buildForcedOwnPositionMessage, type ForcedOwnPosition } from './network/ForcedOwnPosition.js';
 import { AgentApi, agentApiEnabled, agentStopMovingReason, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
 import { createHostAttack } from './agent/hostAttack.js';
+import { agentBurdenPercent, agentBurdenText } from './agent/burdenLine.js';
 import { publicDescFields, rememberAppraisal } from './agent/inventoryRow.js';
 import { creatureVitals, withPublicDescription, type AgentAppraisal, type PublicDescription } from './agent/itemRecord.js';
 import { skillKey, skillSpellLines } from './agent/spellFamilies.js';
@@ -169,7 +172,8 @@ import { cellIdRange, cellStandPoint, floorsAt, findRouteViaOutside, loadCellGra
 import { RoutineSync } from './agent/RoutineSync.js';
 import { isAutomationCommand } from './ui/automation/AutomationPanel.js';
 import { bridgeConnectApi } from './launcher/ConnectScreen.js';
-import { TabRelay, relayStateBeat, type RelayCall } from './agent/relayTab.js';
+import { TabRelay, relayStateBeat, relayStateCharacter, type RelayCall } from './agent/relayTab.js';
+import { appraisalToKeep, packAppraisals, restoreAppraisals } from './agent/appraisalKeep.js';
 import { RelayLink, type LinkSocket } from './agent/relayLink.js';
 import { BackgroundTicker } from './scene/BackgroundTicker.js';
 import { installWorkerTimers, makeTimersWorker } from './scene/workerTimers.js';
@@ -385,7 +389,7 @@ import { tracksCombatTarget, isObjectAttackable } from './input/InteractionSyste
 import { selectionQueryFor } from './ui/ToolbarSelection.js';
 import { PHYSICS_STATE_KEY, fadedMaterialVariant } from './models/ObjectTranslucency.js';
 import { buildPlayWarmSet } from './models/PlayWarmSet.js';
-import { creatureModeWarmView } from './ui/CreatureViewRender.js';
+import { creatureModeWarmView, rendererContextLost, viewRenderCount } from './ui/CreatureViewRender.js';
 import { decideUseObject, BF_VENDOR, usingItemEffects, USAGE_CONFIRMATION_TEXT, type UseSubject, COMPONENT_PACKS_DID_MAPPER_ID, isComponentPack, containedUseSubject, ownedUseSubject, type OwnedUseItem } from './input/UseObject.js';
 import { targetCompatibleWithObject } from './input/TargetCompatible.js';
 import { resolveUseTarget, type UseTargetObject, type UseTargetRecord } from './input/UseTargetObject.js';
@@ -423,6 +427,7 @@ import { packSlotCounts, itemSlotRow } from './agent/packCounts.js';
 import { ItemShortcutRestorer, toolbarObjectMoved as toolbarObjectMovedOnBar, isShortcutEligible, shortcutDropRefusal1999, shortcutDropIntoContainer1999, type ShortcutTarget, type ShortcutItemInfo } from './network/itemShortcutRestore.js';
 import { tradeItemEntryFor } from './ui/tradeItemEntry.js';
 import { decidePositionCorrection, blendStep } from './world/PositionCorrection.js';
+import { placeForcedBody } from './world/ForcedPlacement.js';
 import { SessionLifecycle, characterSlotIndex, isAutoEnterTargetStillValid } from './session/SessionLifecycle.js';
 import { LoginRefusalMemory } from './session/LoginRefusalMemory.js';
 import { ProvenLoginRetry, firstTimeLoginRetryAllowed, type LoginCredentials } from './session/ProvenLoginRetry.js';
@@ -475,7 +480,7 @@ import { knownObjectNames, pendingRequestDetail, castRefusalDetail, selectionRef
 import { ObjsendReporter, countReleasedInView, summarizeObjects, type ObjsendSnapshot } from './telemetry/ObjsendReporter.js';
 import { MoveLimiterReporter, RecentFrames } from './telemetry/MoveLimiterReporter.js';
 import { AttackRepeatReporter, type AttackBodyState, type AttackJumpState, type SelectionKind } from './telemetry/AttackRepeatReporter.js';
-import { PortalUseReporter, bodySpheresFromLayout, isPortalObject, serverReachTolerance, sweptPortalTouch, overlapsPortal, ownMovementTouch, serverFramePoint, type PortalSnapshot, type PortalUseHeld, type MoveToStopReason } from './telemetry/PortalUseReporter.js';
+import { PortalUseReporter, bodySpheresFromLayout, isPortalObject, serverReachTolerance, sweptPortalTouch, overlapsPortal, ownMovementTouch, serverFramePoint, type PortalSnapshot, type PortalUseHeld, type MoveToStopReason, type UnaskedMoveVia } from './telemetry/PortalUseReporter.js';
 import { accountTag, browserId, realLocalStorage } from './telemetry/LoginTags.js';
 import { PreworldReporter, bootCacheVerdict, bootReasonToken, streamedBootStage, type StreamBootPhase, chargenStepName, preworldScreenFor, preworldServerFor, reportConnectAttempts, serverIdFromUrl, type ChargenStepName, type LauncherLeaveReason, type PreworldScreen } from './telemetry/PreworldReporter.js';
 import { probeCapabilities, showCapabilityScreen, renderAdaptFor, runCapabilityGate, browserCanCreateWebGl2 } from './boot/Capability.js';
@@ -515,6 +520,10 @@ const awaitedAppraisals = new Set<number>();
 let recordQuietExamine: ((view: Parameters<GameUI['showExaminationWindow']>[0]) => void) | null = null;
 /** The agent's examinations (agent/itemRecord.ts): automation reads them through agentItemRecord, which adds the public description. */
 const agentAppraisals = new Map<number, AgentAppraisal>();
+// AGENT.appraisals-survive-reload — set where the agent's storage key is known (the Claude relay block): write the
+// carried items' appraisals to this tab's sessionStorage (debounced), and put them back after a reload.
+let agentAppraisalsChanged: (guid: number) => void = () => {};
+let agentAppraisalsRestore: () => void = () => {};
 import { openStreamingDats, type StreamScope, type StreamingDats } from './dat/streaming/StreamingDats.js';
 import { FetchPriority, NetworkLink, fileKey, splitFileKey } from './dat/streaming/DatStore.js';
 import { PreviewBuildHold } from './ui/PreviewBuildHold.js';
@@ -1454,6 +1463,7 @@ async function main() {
     hidden: () => document.visibilityState === 'hidden',
     // OBS.context-loss-timeline — our live WebGL contexts at a game-canvas loss (Chrome's per-page cap is 16).
     glContexts: liveWebGlContexts,
+    viewRenders: viewRenderCount,
     // TELEM.resource-beat — the JS heap and DOM size, read once per 15 visible minutes in the world.
     ...pageResourceSources(document, performance as Performance & { memory?: { usedJSHeapSize?: unknown } }),
   });
@@ -1464,7 +1474,11 @@ async function main() {
   new ContextLostNotice(canvas, {
     doc: document,
     inWorld: () => worldReporter?.inWorld ?? false,
-    onShown: () => worldReporter?.lostNoticeShownNow(),
+    // OBS.context-lost-probe — could the browser make a NEW WebGL 2 context right now? One quiet attempt on a
+    // throwaway canvas (released at once), so the report says whether a reload would work or the site is blocked.
+    onShown: () => worldReporter?.lostNoticeShownNow((() => {
+      try { return probeWebGl2(() => document.createElement('canvas')).failure?.cause ?? 'ok'; } catch { return null; }
+    })()),
     onReload: () => { worldReporter?.lostNoticeReloadNow(); preworldReporter?.leavingForReload('context_lost'); },
   });
   // PERF.slow-minute-power-evidence — battery / mains power, asked once now and never awaited.
@@ -2718,6 +2732,7 @@ async function main() {
     let playWarmSet: THREE.Object3D[] | null = null;
     rendererWarmup = new RendererWarmup(sceneManager.renderer, sceneManager.scene, sceneManager.camera, {
       isCovered: () => gameUI.portalSpaceCovering,
+      isContextLost: () => (sceneManager.renderer ? rendererContextLost(sceneManager.renderer) : false),
       contentVersion: () => landblockObjects.totalModelsPlaced + sceneManager.scene.children.length,
       // PERF.firefox-cover-compile-stall — a server object's parts draw a faded
       // copy of their surfaces whenever it fades (materialize, death, cloak):
@@ -6369,11 +6384,18 @@ async function main() {
    * Handle a server-initiated teleport (portal use, recall, death respawn).
    * Transitions between outdoor↔indoor, repositions camera, loads new area.
    */
-  function handleTeleportToPosition(landblock: number, x: number, y: number, z: number, rw: number, rx: number, ry: number, rz: number): void {
+  function handleTeleportToPosition(landblock: number, x: number, y: number, z: number, rw: number, rx: number, ry: number, rz: number, via: UnaskedMoveVia = 'tp'): void {
+    // BUG.forced-position-tunnel-in-buildings — a forced position that needs this full transition is still retail's
+    // blip (SmartBox::BlipPlayer @ 0x00453940 → PlayerPositionUpdated(0, …) @ 0x00453870): position_update_complete
+    // is untouched, so no tunnel begins (gmSmartBoxUI::UseTime @ 0x004d6e30), no LoginComplete follows one, and the
+    // body keeps its own heading (HandleReceivedPosition @ 0x00453fd0 sets the client's heading on the frame first).
+    const blip = via === 'blip';
     lastTeleportArrivalAt = performance.now();
     portalCheckPlaced = true; // BUG.portal-walkin-without-moving — an arrival is no walk-in
+    // OBS.unasked-server-move — applyServerPositionCorrection reports a blip itself (snaps included).
+    if (!blip) portalUseReporter?.serverMoved(via, serverFramePoint(landblock, x, y, z), { indoors: isInteriorCellIndex(cellIndexOf(landblock)) });
     portalUseReporter?.positionPlaced(serverFramePoint(landblock, x, y, z)); // BUG.portal-rim-brush-telemetry
-    portalUseReporter?.teleportArrived(); // OBS.portal-fail-teleport-state
+    if (!blip) portalUseReporter?.teleportArrived(); // OBS.portal-fail-teleport-state
     // ASSESS — a teleport supersedes any in-flight smooth correction.
     activeCorrection = null;
     playerStepSmoother.reset();
@@ -6403,9 +6425,11 @@ async function main() {
     const worldX = lbX * 192 + x;
     const worldZ = lbY * 192 + y; // AC Y → our Z
 
-    // Show portal space transition
-    showArrivalTunnel();
-    rendererWarmup?.requestWarm(); // PERF.4 — prewarm the destination under the cover
+    // Show portal space transition (never for a blip: no cover to warm under either)
+    if (!blip) {
+      showArrivalTunnel();
+      rendererWarmup?.requestWarm(); // PERF.4 — prewarm the destination under the cover
+    }
 
     // BUG.invented-portal-burst-and-spell-effects — no local arrival burst:
     // the materialize effect is our table's UnHide script, played when the
@@ -6437,7 +6461,7 @@ async function main() {
     // heading: the retail frame after '@teleloc … 0.9969 0 0 -0.0785' faces
     // NNE (verification/retail-client/ab/retail-chest-closed.png). The yaw is
     // π − θ (scene/AcHeading.ts), not θ.
-    const teleportYaw = yawFromAcQuaternion(rw, rx, ry, rz);
+    const teleportYaw = blip ? cameraController.playerYaw : yawFromAcQuaternion(rw, rx, ry, rz);
     arrivalYaw = teleportYaw;
 
     // The surface-cell state restarts at the destination (a surface arrival
@@ -6577,7 +6601,9 @@ async function main() {
     // before the render loop next ticks.
     gameUI.hudState.isIndoors = radarIsIndoors(playerInDungeon, currentSurfaceCellId);
 
-    // The destination position is applied: EndTeleportAnimation (see startGame).
+    // The destination position is applied: EndTeleportAnimation (see startGame). A blip began no tunnel, and must
+    // not end one a real teleport has running.
+    if (blip) return;
     portalSpaceHideTimer.cancel();
     gameUI.endPortalSpace();
   }
@@ -6613,12 +6639,20 @@ async function main() {
         inDungeon: playerInDungeon,
         dungeonCellId: dungeonLandblockId,
       },
-      { cellId: landblock, x, y, z },
+      // BUG.forced-position-tunnel-in-buildings — the context is the client's movement mode at the server's cell, not
+      // the cell index: a surface building's rooms are walked in outdoor mode (arrivalMode.ts), so a forced position
+      // inside one is a snap, as retail's blip is everywhere.
+      {
+        cellId: landblock, x, y, z,
+        interiorMode: confirmSurfaceArrival(arrivalMode(landblock, isCellSeenOutside), (id) => outdoorCollision.hasCell(id)).kind === 'interior',
+      },
       { moving, forced },
     );
     // BUG.portal-walkin-without-moving — a server placement is no walk-in.
     if (decision.action !== 'ignore') {
       portalCheckPlaced = true;
+      // OBS.unasked-server-move — before positionPlaced: it measures from the last position the server was sent.
+      if (forced) portalUseReporter?.serverMoved('blip', serverFramePoint(landblock, x, y, z), { indoors: isInteriorCellIndex(cellIndexOf(landblock)), transition: decision.action === 'teleport' });
       // BUG.portal-rim-brush-telemetry — the server's own placement starts the sent path again, unswept.
       portalUseReporter?.positionPlaced(serverFramePoint(landblock, x, y, z));
     }
@@ -6626,16 +6660,18 @@ async function main() {
       case 'ignore':
         return;
       case 'teleport':
-        // Interior↔exterior flip (or a different dungeon block) — needs the
-        // full geometry transition, so route through the teleport path.
-        console.log(`[AC] Position correction → context change, teleporting to 0x${landblock.toString(16)}`);
-        handleTeleportToPosition(landblock, x, y, z, rw, rx, ry, rz);
+        // Outdoor world ↔ sealed interior (or a different dungeon block) — needs the
+        // full geometry transition, so route through the teleport path, as a blip (no tunnel).
+        console.log(`[AC] Position correction → mode change, blip to 0x${landblock.toString(16)} (no tunnel)`);
+        handleTeleportToPosition(landblock, x, y, z, rw, rx, ry, rz, 'blip');
         return;
       case 'snap': {
         activeCorrection = null;
         const preSnapPos = { x: playerWorldX, y: currentFeetY(), z: playerWorldZ };
         playerWorldX = decision.worldX;
         playerWorldZ = decision.worldZ;
+        // Where the body ends: the server's spot, or the placement's (BUG.forced-position-embedded-body).
+        let snapX = decision.worldX, snapZ = decision.worldZ, snapY = z;
         // BUG.updateposition-velocity-dropped — PositionPack.HasVelocity is
         // only set for a nonzero PhysicsObj.Velocity (mid jump/fall/knockback,
         // PositionPack.cs BuildFlags); its absence IS an explicit zero. A snap
@@ -6671,11 +6707,21 @@ async function main() {
           // the server reported — never 0xXXYYFFFF — so AutonomousPosition
           // keeps telling ACE we're inside the dungeon.
           dungeonLandblockId = landblock;
-          dungeonFloorY = z;
-          lastFloorAwareGroundY = z;
-          const { localX, localY } = dungeonRenderer.worldToLocal(decision.worldX, decision.worldZ);
+          // BUG.forced-position-embedded-body — the body rests where its spheres fit (retail's blip placement,
+          // world/ForcedPlacement.ts); airborne, it stays at the server's spot.
+          dungeonCollision?.setBodyCell(landblock);
+          const seat = hasVelocity ? null : placeForcedBody(dungeonCollision, () => z, decision.worldX, decision.worldZ, z, playerStepDownHeight);
+          if (seat && seat.placed !== 'none') {
+            console.log(`[AC] Forced position placed (${seat.placed}): feet ${z.toFixed(2)} → ${(seat.groundY ?? z).toFixed(2)}`);
+            playerWorldX = snapX = seat.x;
+            playerWorldZ = snapZ = seat.z;
+            snapY = seat.groundY ?? z;
+          }
+          dungeonFloorY = snapY;
+          lastFloorAwareGroundY = snapY;
+          const { localX, localY } = dungeonRenderer.worldToLocal(snapX, snapZ);
           dungeonRenderer.updateStream(localX, localY);
-          cameraController.setPosition(decision.worldX, z + EYE_HEIGHT, decision.worldZ);
+          cameraController.setPosition(snapX, snapY + EYE_HEIGHT, snapZ);
         } else {
           terrainRenderer.update(decision.worldX, decision.worldZ);
           feedTerrainCollision(decision.worldX, decision.worldZ);
@@ -6685,11 +6731,29 @@ async function main() {
           currentSurfaceCellId = outdoorCollision.nextBodyCell(0, decision.worldX, decision.worldZ, z);
           surfaceCellZeroFrames = 0;
           outdoorCollision.setBodyCell(currentSurfaceCellId);
-          const gy = outdoorGroundY(outdoorGroundSources, decision.worldX, decision.worldZ, z);
-          lastFloorAwareGroundY = gy ?? z;
+          let gy = outdoorGroundY(outdoorGroundSources, decision.worldX, decision.worldZ, z);
+          // BUG.forced-position-embedded-body — the body rests where its spheres fit (retail's blip placement,
+          // world/ForcedPlacement.ts): on a stair at the feet sphere's contact, not sunk to the tread's plane under its
+          // centre, and out of a wall's margin or from under a tread. Airborne, it stays at the server's spot.
+          if (!hasVelocity) {
+            const seat = placeForcedBody(outdoorCollision, (px, pz, from) => outdoorGroundY(outdoorGroundSources, px, pz, from),
+              decision.worldX, decision.worldZ, z, playerStepDownHeight);
+            if (seat.placed !== 'none') {
+              console.log(`[AC] Forced position placed (${seat.placed}): feet ${(gy ?? z).toFixed(2)} → ${(seat.groundY ?? z).toFixed(2)}`);
+              gy = seat.groundY;
+              if (seat.placed === 'moved') {
+                playerWorldX = snapX = seat.x;
+                playerWorldZ = snapZ = seat.z;
+                currentSurfaceCellId = outdoorCollision.nextBodyCell(currentSurfaceCellId, snapX, snapZ, gy ?? z);
+                outdoorCollision.setBodyCell(currentSurfaceCellId);
+              }
+            }
+          }
+          snapY = gy ?? z;
+          lastFloorAwareGroundY = snapY;
           // Airborne: stay at the server's real height (z), not the terrain
           // snap — the character may legitimately be well above the ground.
-          cameraController.setPosition(decision.worldX, (hasVelocity ? z : (gy ?? z)) + EYE_HEIGHT, decision.worldZ);
+          cameraController.setPosition(snapX, (hasVelocity ? z : snapY) + EYE_HEIGHT, snapZ);
         }
         // CORE.18.b.a.a.a — SmartBox::BlipPlayer → PlayerPositionUpdated(0,
         // distance): a blip farther than the player's autonomy blip distance
@@ -6830,6 +6894,13 @@ async function main() {
     gameUI.clearEnchantments();
     // STATS.enchantments-never-populated — the stat-math registry too.
     playerState.enchantments.clearRegistry();
+    // BUG.char-panel-unknown-name — the character page's identity (name, heritage line, PK line,
+    // titles) is this character's: the next one's panel never opens on it. Its own
+    // PlayerDescription / title list refill them (onPlayerDescription → playerDescriptionReceived).
+    playerState.name = '';
+    playerState.heritage = 0;
+    playerState.gender = 0;
+    gameUI.clearCharacterInfo();
     // Dungeon geometry + lighting — mirror handleTeleportToPosition's
     // dungeon-exit branch so an outdoor re-entry isn't fog-black.
     if (activeDungeonGroup) {
@@ -9626,6 +9697,7 @@ async function main() {
       console.log(`[AC] Sent LoginComplete (${via === 'anim' ? 'teleport animation finished' : via === 'contents' ? 'contained objects arrived' : 'safety valve'})`);
       chatOptionsRepair.loginCompleteSent();
       questTracker.loginComplete(String(aceCharGuid ?? worldCharacterName ?? ''));
+      agentAppraisalsRestore();
       // Mag-Tools' On Login Complete commands and Open Main Pack On Login (once per login).
       magTools?.loginComplete();
     },
@@ -11486,6 +11558,7 @@ async function main() {
         loginCompleteNotifier.notePlayerDescriptionFrom(desc);
         if (!desc) {
           console.warn('[PlayerDesc] Full parser failed — using raw-extracted properties only');
+          gameUI.playerDescriptionReceived(playerState, xpTable?.characterLevelXpList);
           return;
         }
         console.log(`[PlayerDesc] Parsed: name="${desc.name}" level=${desc.level} XP=${desc.totalExperience}`);
@@ -11954,9 +12027,15 @@ async function main() {
             const icon = sb?.icon ?? 0;
             gameUI.addEnchantment({ ...enchantment, name, iconId: icon });
           }
-          gameUI.syncFromPlayerState(playerState, xpTable?.characterLevelXpList);
           console.log(`[PlayerDesc] Restored ${desc.enchantments.length} active enchantment(s) from login registry`);
         }
+        // BUG.char-panel-unknown-name — gmStatManagementUI::RecvNotice_PlayerDescReceived
+        // @ 004efcf0: the character page is rebuilt from every description. This
+        // sync sat inside the enchantments branch above, so a character with no
+        // enchantment (every new one) reached the HUD with the page's data never
+        // filled, and a Character panel restored open on arrival (restoreUIState
+        // runs before the first frame's sync) read "Unknown" until a stat changed.
+        gameUI.playerDescriptionReceived(playerState, xpTable?.characterLevelXpList);
 
         // BUG.last-outside-death-login-snapshot-dropped — a character who
         // died outdoors in a PRIOR session has that position shipped here
@@ -12054,7 +12133,9 @@ async function main() {
         playerState.applyServerIntProp(data.key, val, data.removed);
         // CORE.17.d — the radar's Threat blip shape compares the local
         // player's own PK / PKLite bits against each object's.
-        if (data.key === PropertyInt.PlayerKillerStatus) playerPKStatus = val;
+        // ...and the character page's PK line follows it (gmStatManagementUI::OnQualityChanged
+        // @ 004efd70 → UpdatePKStatus @ 004f00a0); it was set from the PlayerDescription only.
+        if (data.key === PropertyInt.PlayerKillerStatus) { playerPKStatus = val; gameUI.setPKStatus(val); gameUI.refreshCharPanel(); }
         if (data.key === PropertyInt.Level) {
           const oldLevel = playerState.level;
           playerState.level = val;
@@ -12954,7 +13035,9 @@ async function main() {
         // look them up as properties (Damage 44, DamageVariance 22, ArmorModVs* 13–19 …), so they are written in.
         const folded = foldAppraisalProfiles(Object.fromEntries(data.propertiesInt ?? []), Object.fromEntries(data.propertiesFloat ?? []), data.weaponProfile, data.armorProfile);
         // Newest last, and what you carry or wear is never dropped for a creature's level look (rememberAppraisal).
-        rememberAppraisal(agentAppraisals, data.guid, {
+        rememberAppraisal(agentAppraisals, data.guid, appraisalToKeep(agentAppraisals.get(data.guid >>> 0), {
+          // A failed appraisal (the AC1999 server's skill roll) lacks the item's numbers: unknown, not absent.
+          ...(data.success === false ? { failed: true } : {}),
           int: folded.int, float: folded.float,
           string: Object.fromEntries(data.propertiesString ?? []), bool: Object.fromEntries(data.propertiesBool ?? []),
           did: Object.fromEntries(data.propertiesDataID ?? []),
@@ -12968,7 +13051,8 @@ async function main() {
           ...(data.weaponProfile && data.weaponProfile.weaponTime >= 0 ? { maxVelocity: appraisedMissileVelocity(data.weaponProfile.maxVelocity, data.weaponProfile.maxVelocityEstimated ?? 0) } : {}),
           // A creature's vitals as assessed: the agent's lists say them on its line from then on (AGENT.assessed-on-observe).
           ...(data.creatureProfile ? { creature: creatureVitals(data.creatureProfile) } : {}),
-        }, (g) => !!playerState.inventory.getItem(g));
+        }), (g) => !!playerState.inventory.getItem(g));
+        agentAppraisalsChanged(data.guid);
         const obj = serverObjectManager?.getObject(data.guid);
         // FAITHFUL.385 — Mirror Level from IdentifyResponse onto the
         // ServerObject + live HUD target frame. Pre-fix the HUD target
@@ -16078,6 +16162,18 @@ async function main() {
       showPortalSpace: () => { gameUI.showPortalSpace(); },
       /** BUG.portal-space-body-not-held — make every later tunnel's renderer fail to start (or stop doing so). */
       failPortalTunnel: (on = true) => { gameUI.forcePortalTunnelFailure = on; return on; },
+      /**
+       * BUG.forced-position-tunnel-in-buildings — a forced position, as a server sends one: an UpdatePosition for
+       * the player with the ObjectForcePosition stamp advanced, as bytes through the message handler the network
+       * feeds (so onUpdatePosition and applyServerPositionCorrection run as they do for a real one). The server
+       * knows nothing of it: its next real position stands. `{ cell, x, y, z }`, cell = the full cell id.
+       */
+      forceOwnPosition: (pos: ForcedOwnPosition) => {
+        if (aceCharGuid === null || !movementSync) return { ok: false, why: 'not in the world' };
+        const msg = buildForcedOwnPositionMessage(aceCharGuid, pos, movementSync);
+        serverMessageHandler.handleMessage(msg);
+        return { ok: true, forcePositionSequence: movementSync.forcePositionSequence };
+      },
       /** The session's teleport ledger (TeleportLedger: lcOwed, hidden, moveOwed, lcVia, tunFailed, ...). */
       teleportState: () => portalUseReporter?.teleportState() ?? null,
       hidePortalSpace: () => { gameUI.endPortalSpace(); },
@@ -18380,7 +18476,8 @@ async function main() {
     let relayStateSent: string | null = null;
     const relayState = (force = true) => {
       if (!aceConnection.isConnected) return;
-      const state = tabRelay.stateFrame(worldCharacterName, tabScreen(), readRevokedBefore(relayStorage, relayKey()));
+      const screenNow = tabScreen();
+      const state = tabRelay.stateFrame(relayStateCharacter(worldCharacterName, screenNow, gameUI['charInfo'].name), screenNow, readRevokedBefore(relayStorage, relayKey()));
       if (!relayStateBeat(force, tabRelay.on, state, relayStateSent)) return;
       relayStateSent = state;
       aceConnection.sendBridgeText(state);
@@ -18410,6 +18507,30 @@ async function main() {
     tabRelay.on = relayDevOptIn;
     const relayKey = () => relayOptInKey(connectUrl, characterMessageAccount(aceServerAccount, aceAccount));
     const relayStorage = (() => { try { return window.localStorage; } catch { return null; } })();
+    /** The character the agent's per-character storage is keyed by (relayStateCharacter: the one in the world). */
+    const agentCharacterKey = (): string => (relayStateCharacter(worldCharacterName, tabScreen(), gameUI['charInfo'].name) ?? '').toLowerCase();
+    // AGENT.appraisals-survive-reload (agent/appraisalKeep.ts): only while an agent reads them (Claude on, or the
+    // local agent API exposed), in this tab's sessionStorage, per bridge + account + character.
+    {
+      const store = (() => { try { return window.sessionStorage; } catch { return null; } })();
+      const key = (): string | null => { const c = agentCharacterKey(); return c ? `acjs.agentAppraisals:${relayKey()}:${c}` : null; };
+      const carried = (g: number): boolean => !!playerState.inventory.getItem(g) || playerState.equipment.getAll().some((e) => (e.id >>> 0) === (g >>> 0));
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      agentAppraisalsChanged = (guid) => {
+        if (timer !== null || !store || !(agentApiExposed || tabRelay.on) || !carried(guid)) return;
+        timer = setTimeout(() => {
+          timer = null;
+          const k = key();
+          if (!k) return;
+          try { store.setItem(k, packAppraisals(agentAppraisals, carried)); } catch { /* full or blocked: memory only */ }
+        }, 1500);
+      };
+      agentAppraisalsRestore = () => {
+        const k = key();
+        if (!k || !store) return;
+        try { restoreAppraisals(agentAppraisals, store.getItem(k), carried); } catch { /* blocked */ }
+      };
+    }
     // Claude switched on: this page's timers move to a worker's unthrottled clock (scene/workerTimers.ts).
     const claudeTimers = () => { if (tabRelay.on) installWorkerTimers(window, makeTimersWorker); };
     const setRelayOn = (on: boolean) => { tabRelay.on = on || relayDevOptIn; writeRelayOptIn(relayStorage, relayKey(), on); claudeTimers(); relayState(); };
@@ -18645,7 +18766,8 @@ async function main() {
             ...(serverCombatMode ? { serverMode: serverCombatMode } : {}),
             pyreals: playerState.coinValue,
             // The inventory strip's burden (server EncumbranceVal / capacity, gmBackpackUI::SetLoadLevel).
-            burden: gameUI['burdenMax'] ? `${Math.round((gameUI['burdenCurrent'] / gameUI['burdenMax']) * 100)}% (${gameUI['burdenCurrent']}/${gameUI['burdenMax']})` : undefined,
+            // Never below 0: retail's load is 0 for a negative EncumbranceVal (agentBurdenText).
+            burden: agentBurdenText(gameUI['burdenCurrent'], gameUI['burdenMax']),
             // The era's money rules for the money line: what a trade note sells and buys for (the client's own vendor
             // pricing) and from what level a death takes half the coins.
             moneyRules: { noteSell: eraRules.promissoryNoteRates.sell, noteIssuerBuy: eraRules.promissoryNoteRates.issuerBuy, noteForeignBuy: eraRules.promissoryNoteRates.foreignBuy, coinLossAboveLevel: eraRules.deathCoinLossAboveLevel },
@@ -18662,7 +18784,7 @@ async function main() {
         cooldownRemaining: (id) => gameUI.agentCooldownRemaining(id),
         // Side packs and foci sit in the container slots, not item slots (ACE Container.CountPackItems: !UseBackpackSlot).
         freePackSlots: () => Math.max(0, playerState.itemsCapacity - playerState.inventory.getAll().filter((i) => (i.containerId === aceCharGuid || i.containerId === 0) && !heldIsContainer(i) && !playerState.equipment.getAll().some((e) => e.id === i.id)).length),
-        burdenPercent: () => (gameUI['burdenMax'] ? (gameUI['burdenCurrent'] / gameUI['burdenMax']) * 100 : 0),
+        burdenPercent: () => agentBurdenPercent(gameUI['burdenCurrent'], gameUI['burdenMax']),
         cameraBoom: () => {
           const r = Number.isFinite(agentCameraBoom.min) ? { min: agentCameraBoom.min, max: agentCameraBoom.max } : null;
           agentCameraBoom.min = Infinity;
@@ -18752,6 +18874,11 @@ async function main() {
         // The known-spell rows, kept until the spellbook, the spell table or a magic skill's level changes
         // (agent/knownSpellRows.ts, PERF.routine-plan-per-frame: rebuilt on every call, twice a second by the macro).
         spells: () => agentKnownSpells.rows(),
+        // AGENT.spell-bars — the bars as the game UI holds them, edited through its own drop / remove paths (which
+        // send AddSpellFavorite / RemoveSpellFavorite).
+        spellBars: () => gameUI.agentSpellBars(),
+        spellBarAdd: (tab: number, spellId: number, slot: number) => gameUI.agentSpellBarAdd(tab, spellId, slot),
+        spellBarRemove: (tab: number, spellId: number) => gameUI.agentSpellBarRemove(tab, spellId),
         characterSheet: () => gameUI.agentCharacterSheet(),
         allegiance: () => gameUI.agentAllegiance(),
         fellowship: () => gameUI.agentFellowship(),
@@ -19181,11 +19308,13 @@ async function main() {
         showGoal: (text) => { if (text) gameUI.addSystemMessage(`[Claude] Goal: ${text}`, chatColorFor(ChatMessageType.System), ChatMessageType.System); },
         screenshot: () => sceneManager.captureNextFrame(),
         // The hosted connector's journal: this browser, per bridge + account + character.
+        // (agentCharacterKey: the character in the world even when the entered row's name was cleared; a journal
+        // written under the empty name before that is still read.)
         journalLoad: () => {
-          try { const raw = localStorage.getItem(`${relayKey()}:journal:${(worldCharacterName ?? '').toLowerCase()}`); return raw ? JSON.parse(raw) : null; } catch { return null; }
+          try { const raw = localStorage.getItem(`${relayKey()}:journal:${agentCharacterKey()}`) ?? localStorage.getItem(`${relayKey()}:journal:`); return raw ? JSON.parse(raw) : null; } catch { return null; }
         },
         journalSave: (j) => {
-          try { localStorage.setItem(`${relayKey()}:journal:${(worldCharacterName ?? '').toLowerCase()}`, JSON.stringify(j)); return true; } catch { return false; }
+          try { localStorage.setItem(`${relayKey()}:journal:${agentCharacterKey()}`, JSON.stringify(j)); return true; } catch { return false; }
         },
       };
       const agentApi = new AgentApi(agentHost);
@@ -19218,7 +19347,7 @@ async function main() {
         },
         attribute: (id) => (id >= 1 && id <= 6 ? { base: playerState.attributes.getCurrent(id as AttributeId), buffed: playerState.getAttributeCurrent(id as AttributeId) } : null),
         vitae: () => Math.round((1 - playerState.vitae.vitaePenalty) * 100),
-        burden: () => (gameUI['burdenMax'] ? Math.round((gameUI['burdenCurrent'] / gameUI['burdenMax']) * 100) : 0),
+        burden: () => Math.round(agentBurdenPercent(gameUI['burdenCurrent'], gameUI['burdenMax'])),
         busy: () => inventoryRequests.pendingObjectId !== 0,
         worldName: () => launcherWorldName ?? '',
         openContainerId: () => openContainerGuid || null,
@@ -19911,6 +20040,11 @@ async function main() {
               sessionLifecycle.noteEnterWorldRequested(aceCharGuid);
               // GDLE can refuse it (0x0D) while the new character's first save is queued: quick retries (SessionLifecycle.noteCharacterCreated).
               sessionLifecycle.noteCharacterCreated(aceCharGuid);
+              // BUG.char-panel-unknown-name sweep — the per-character scope (chat recall, panel and
+              // floaty-window positions, the PlayerModule's chat options) was set only by a
+              // character-select entry, so a character entered straight from creation kept the
+              // last character's (BUG.chat-history-leaks-across-characters) or the unscoped one.
+              gameUI.setChatHistoryScope(aceAccount, response.characterName ?? '');
               gameUI.noteWorldSessionStart();
               preworldReporter?.enterRequested();
               sendEnterWorldRequest();
@@ -20051,6 +20185,11 @@ async function main() {
             // CORE.17.m — heritage picks the retail paperdoll camera
             // (gmPaperDollUI::UpdateForRace); PlayerDescription seeded it.
             gameUI.setInventoryOwner(obj.name, obj.iconId, playerState.heritage);
+            // BUG.char-panel-unknown-name — retail's character page reads the name off this weenie
+            // (UpdateCharacterInfo @ 004f0770 → ACCWeenieObject::GetObjectName @ 0058ea10). Ours keeps the
+            // PlayerDescription's Name string (ACE's weenie name adds "+" for a plussed character, and
+            // chat / fellowship matching use the bare name), so the weenie's fills in only a missing one.
+            if (!playerState.name && obj.name) { playerState.name = obj.name; gameUI.playerDescriptionReceived(playerState, xpTable?.characterLevelXpList); }
             // A shortcut to the main pack still waiting on the player's weenie binds now (SetDelayedShortcutNum).
             itemShortcutRestorer.onItemKnown(obj.guid, { ...playerShortcutItem(), name: obj.name || playerState.name || '' });
             // GDLE: our position packs must carry the instance/teleport/
@@ -20076,7 +20215,7 @@ async function main() {
             // If game already started, this is a teleport (portal, recall, death respawn)
             if (gameStarted) {
               console.log(`[AC] ACE: Re-creation of player at 0x${pos.landblock.toString(16)} — treating as teleport`);
-              handleTeleportToPosition(pos.landblock, pos.x, pos.y, pos.z, pos.rw, pos.rx, pos.ry, pos.rz);
+              handleTeleportToPosition(pos.landblock, pos.x, pos.y, pos.z, pos.rw, pos.rx, pos.ry, pos.rz, 'recreate');
               // Still rebuild appearance below
             } else {
               // First time — convert position and start the game

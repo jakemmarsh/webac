@@ -288,8 +288,9 @@ export function formatObservation(obs: AgentObservation): string {
   if (obs.tasksEnded?.length) for (const t of obs.tasksEnded) out.push(`ENDED since your last look: ${t}`);
   if (obs.vitae) out.push(obs.vitae);
   // Coins and trade notes together (moneyLine: what a death takes, what a vendor takes as payment).
-  if (me.pyreals !== undefined || me.tradeNotes || me.burden || me.xp) out.push(`${moneyLine(me.pyreals, me.tradeNotes, me.level, brief.has('money'), me.moneyRules)}${me.burden ? `  burden ${me.burden}${heaviestText(me.heaviest)}` : ''}${me.xp ? `  unassigned xp ${me.xp.unassigned.toLocaleString('en-US')}${me.xp.unassigned >= 1000 ? ' (spend it: ac_raise)' : ''}` : ''}`);
+  if (me.pyreals !== undefined || me.tradeNotes || me.burden || me.xp) out.push(`${moneyLine(me.pyreals, me.tradeNotes, me.level, brief.has('money'), me.moneyRules)}${me.burden ? `  burden ${me.burden}${me.burdenEffect ? ` (${me.burdenEffect})` : ''}${heaviestText(me.heaviest)}` : ''}${me.xp ? `  unassigned xp ${me.xp.unassigned.toLocaleString('en-US')}${me.xp.unassigned >= 1000 ? ' (spend it: ac_raise)' : ''}` : ''}`);
   if (me.packSlots) out.push(packSlotsText(me.packSlots));
+  if (me.ammoLow) out.push(me.ammoLow);
   for (const [i, d] of obs.dialogs.entries()) out.push(`DIALOG ${i} [${d.buttons.join(' / ')}]: ${d.text.replace(/\s+/g, ' ')}`);
   if (obs.dialogs.length) out.push('  (answer or dismiss each with ac_dialog, e.g. button=OK; a dialog stays up until you do)');
   const good = (obs.buffs ?? []).filter((b) => b.beneficial !== false);
@@ -457,7 +458,8 @@ export function packSlotsText(p: AgentPackSlots): string {
     : '';
   const head = `pack slots: ${each ? `${each} (${p.free} free)` : `${p.free} free in the main pack`}${move}`;
   if (p.free > PACK_SLOTS_LOW) return head;
-  return `${head}  LOW: an item with no slot left is refused ("… is completely full!") whatever your burden; drop or sell some first (ac_inventory filter=junk lists what no vendor buys, filter=sell what they do)`;
+  const most = p.most?.length ? `  taking the most slots: ${p.most.map((m) => `${m.name} ×${m.slots}`).join(', ')}.` : '';
+  return `${head}${most}  LOW: an item with no slot left is refused ("… is completely full!") whatever your burden; drop or sell some first (ac_inventory filter=junk lists what no vendor buys, filter=sell what they do)`;
 }
 
 /**
@@ -571,6 +573,14 @@ export function formatTrace(points: AgentTracePoint[]): string {
 }
 
 /** The spell list, the first `max` of them, then how many more matched (a silent cut hid spells, 2026-10-16). */
+/**
+ * ac_spells off_bar=true: the spells on none of your spell bars (what a spell just learned is, until someone puts it
+ * on one). Null when the page did not say which bars each spell is on (a page from before the bars read).
+ */
+export function spellsOffBar(spells: AgentSpell[]): AgentSpell[] | null {
+  return spells.some((s) => s.bars !== undefined) ? spells.filter((s) => s.bars !== undefined && !s.bars.length) : null;
+}
+
 export function formatSpells(spells: AgentSpell[], max = Infinity): string {
   if (!spells.length) return '(no matching spells)';
   const shown = spells.slice(0, Math.max(1, max));
@@ -578,7 +588,9 @@ export function formatSpells(spells: AgentSpell[], max = Infinity): string {
   // A spell your skill makes a gamble says its odds (the fizzle formula; 90% or better says nothing).
   const odds = (s: AgentSpell): string => (s.castChance !== undefined && s.castChance < 0.9
     ? `  ${s.castChance < 0.01 ? 'under 1%' : `${Math.round(s.castChance * 100)}%`} to cast (your skill ${s.schoolSkill ?? '?'} vs difficulty ${s.power ?? '?'})` : '');
-  return shown.map((s) => `  ${s.id}  ${s.name}  [${s.school}${s.level ? ` L${s.level}` : ''}]${s.range ? `  range ${s.range} m` : ''}${odds(s)}`).join('\n')
+  // The spell-bar tabs it is on, when the page says them (ac_spell_bar edits the bars).
+  const bar = (s: AgentSpell): string => (s.bars?.length ? `  on bar tab ${s.bars.join(', ')}` : '');
+  return shown.map((s) => `  ${s.id}  ${s.name}  [${s.school}${s.level ? ` L${s.level}` : ''}]${s.range ? `  range ${s.range} m` : ''}${bar(s)}${odds(s)}`).join('\n')
     + (more > 0 ? `\n  … ${more} more match (${spells.length} in all): narrow the filter or pass max=${spells.length}` : '');
 }
 
@@ -615,7 +627,45 @@ const ITEM_MONEY = 0x40;
 const ITEM_PROMISSORY_NOTE = 0x40000;
 
 /** Trade notes carried: their worth in all (each row's Value: a stack's is its units × face value), how many, and rows with no Value known. */
-export interface TradeNotes { value: number; count: number; unpriced: number }
+export interface TradeNotes {
+  value: number; count: number; unpriced: number;
+  /** Pack slots the notes take (rows: a stack is one). */
+  slots?: number;
+  /** The biggest face value carried (a row's Value over its stack). */
+  biggest?: number;
+  /** Face values bigger than that seen for sale in a vendor's list this session (AgentApi.noteFacesSeen), smallest first. */
+  biggerSold?: number[];
+}
+
+/**
+ * Notes in this many pack slots or more: the money line says so and how to hold the same money in fewer. A purse of a
+ * few stacked notes (112 notes in 5 slots, the 2026-10-18 stream) is not that problem and reads as it always did.
+ */
+export const NOTE_SLOTS_SAID = 10;
+
+/**
+ * A trade note's face value from a vendor row's name ("Trade Note (5,000)" → 5000), or null for anything else: the
+ * name is the server's own for that weenie, so the sizes on sale are read per world and era, never from a table here.
+ */
+export function noteFaceOf(name: string): number | null {
+  const m = /\bnote\b[^()]*\(([\d,. ]+)\)\s*$/i.exec(name.trim());
+  if (!m) return null;
+  const n = Number(m[1].replace(/[,. ]/g, ''));
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/**
+ * What takes the most item slots: carried rows that take a slot of their own (not worn, not a side pack or anything
+ * in the container slots), counted by name, the top three of two slots or more. A stack counts once.
+ */
+export function slotHogs(items: readonly AgentItem[]): Array<{ name: string; slots: number }> {
+  const by = new Map<string, number>();
+  for (const it of items) {
+    if (it.where === 'equipped' || it.where === 'pack slots' || ((it.itemType ?? 0) & 0x200) !== 0) continue;
+    by.set(it.name, (by.get(it.name) ?? 0) + 1);
+  }
+  return [...by].filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name, slots]) => ({ name, slots }));
+}
 
 /**
  * The trade notes in every pack and side pack (an inventory row's ItemType PromissoryNote 0x40000), counted by each
@@ -629,7 +679,9 @@ export function tradeNotesOf(items: readonly AgentItem[]): TradeNotes {
   for (const it of items) {
     if (((it.itemType ?? 0) & ITEM_PROMISSORY_NOTE) === 0) continue;
     n.count += it.stack ?? 1;
-    if (it.value !== undefined && it.value > 0) n.value += it.value; else n.unpriced += it.stack ?? 1;
+    n.slots = (n.slots ?? 0) + 1;
+    if (it.value !== undefined && it.value > 0) { n.value += it.value; n.biggest = Math.max(n.biggest ?? 0, Math.round(it.value / Math.max(1, it.stack ?? 1))); }
+    else n.unpriced += it.stack ?? 1;
   }
   return n;
 }
@@ -668,6 +720,15 @@ export function moneyLine(coins: number | null | undefined, notes: TradeNotes | 
     ...(deathRisk ? ['half your coins are lost if you die, notes are kept'] : ['notes are kept on death']),
     `vendors take only coins as payment: ${noteSaleText(rules)}`,
   ];
+  // Many small notes fill a pack (44 singles: 44 slots, AC1999 prod 2026-12-20): the slots they take, and that bigger
+  // notes hold the same money in fewer, with the sizes a vendor's list showed when one was seen.
+  const slots = n.slots ?? 0;
+  if (slots >= NOTE_SLOTS_SAID) {
+    facts.push(`your notes take ${slots} pack slots: bigger notes hold the same money in fewer (${n.biggerSold?.length
+      ? `vendors' lists this session showed notes of ${n.biggerSold.map(fmt).join(', ')}`
+      : "a vendor's list shows the sizes it sells: ac_vendor"}; sell small ones and buy a bigger one, at the rates above)`);
+  }
+  const inSlots = slots >= NOTE_SLOTS_SAID ? ` in ${slots} pack slots` : '';
   // `brief`: the facts were said at a look a moment ago (AgentObservation.brief), the sums only now.
-  return `money: ${coinText} + ${fmt(n.value)} in trade notes (${n.count} note${n.count === 1 ? '' : 's'}${unpriced})${total}${brief ? '' : ` (${facts.join('; ')})`}`;
+  return `money: ${coinText} + ${fmt(n.value)} in trade notes (${n.count} note${n.count === 1 ? '' : 's'}${inSlots}${unpriced})${total}${brief ? '' : ` (${facts.join('; ')})`}`;
 }

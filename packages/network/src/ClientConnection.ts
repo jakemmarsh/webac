@@ -63,9 +63,11 @@ import type { GameMessage, CharacterCreateResponseData, CharacterRestoreResponse
 /**
  * What the bridge grants for /routines (services/ws-tcp-bridge/src/routines.ts). `local`: the bridge
  * keeps no routines (production), so the page keeps them in browser storage under this server and
- * account, both as the game server reported them; `token` is empty then.
+ * account, both as the game server reported them; `token` is empty then. `ttlMs`: the token runs out
+ * this long after it was granted (a sealed token, which any deployment sharing the bridge's secret
+ * opens: BUG.routines-401-during-drain); absent, it lives with the session.
  */
-export interface RoutinesGrant { token: string; server: string; account: string; local?: true }
+export interface RoutinesGrant { token: string; server: string; account: string; local?: true; ttlMs?: number }
 
 /** The bridge's `{"routines": …}` text answer, or null for any other text. */
 /** AGENT.hosted-mcp-connector — a relay call frame from the bridge (services/ws-tcp-bridge/src/relay.ts), or null. */
@@ -159,7 +161,8 @@ export function parseRoutinesGrant(text: string): { grant: RoutinesGrant | null;
   const preview = o.preview === true;
   if (r && typeof r === 'object' && typeof (r as RoutinesGrant).token === 'string' && typeof (r as RoutinesGrant).account === 'string' && typeof (r as RoutinesGrant).server === 'string') {
     const g = r as RoutinesGrant;
-    return { grant: { token: g.token, server: g.server, account: g.account }, reason: null, automation, preview };
+    const ttl = typeof g.ttlMs === 'number' && Number.isFinite(g.ttlMs) && g.ttlMs > 0 ? { ttlMs: g.ttlMs } : {};
+    return { grant: { token: g.token, server: g.server, account: g.account, ...ttl }, reason: null, automation, preview };
   }
   if (r === null && typeof o.server === 'string' && typeof o.account === 'string' && reason === 'routines are not kept on this bridge') {
     return { grant: { token: '', server: o.server, account: o.account, local: true }, reason: null, automation, preview };

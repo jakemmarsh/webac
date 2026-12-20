@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hostClientConnection, parseRoutinesGrant, type ConnectionEvent, type NetCommand, type NetReply, type RoutinesGrant } from '@ac/network';
 import { NetWorkerClient, type NetWorkerEndpoint } from '../packages/renderer/src/network/NetWorkerClient.js';
-import { RoutineSync, localRoutinesKey, routinesHttpUrl } from '../packages/renderer/src/agent/RoutineSync.js';
+import { ROUTINES_BACKING_OFF, RoutineSync, localRoutinesKey, routinesHttpUrl } from '../packages/renderer/src/agent/RoutineSync.js';
 import { EXAMPLE_HUNT_PROFILE, emptyRoutineDoc } from '../packages/shared/src/routines/index.js';
 
 class FakeWebSocket {
@@ -90,6 +90,113 @@ describe('the routines grant over the game socket', () => {
     // A text frame is never fed to the packet parser (it used to be read as an empty packet).
     expect(s.events.some((e) => e.type === 'error')).toBe(false);
     s.stop();
+  });
+});
+
+describe('RoutineSync and a refused token (BUG.routines-401-during-drain)', () => {
+  /** A bridge whose socket side always grants `state.token` and whose /routines answers `state.status`. */
+  function rig(opts: { ttlMs?: number } = {}) {
+    const state = { t: 1_000_000, status: 401, token: 'tok-a', grants: 0 };
+    const fetched: Array<{ url: string; auth: string }> = [];
+    const sync: RoutineSync = new RoutineSync(
+      () => ({ bridgeUrl: 'wss://bridge.example/', requestRoutinesGrant: () => { state.grants++; queueMicrotask(() => sync.onGrant({ token: state.token, server: 'coldeve', account: 'someone', ...(opts.ttlMs ? { ttlMs: opts.ttlMs } : {}) })); } }),
+      (async (url: string, init: { headers: Record<string, string> }) => {
+        fetched.push({ url, auth: init.headers.authorization });
+        return state.status === 401
+          ? new Response('{"error":"log in to the game first"}', { status: 401 })
+          : new Response(JSON.stringify(url.includes('since=') ? { unchanged: true } : emptyRoutineDoc('coldeve', 'someone')), { status: 200 });
+      }) as unknown as typeof fetch,
+      () => null,
+      () => state.t,
+    );
+    return { sync, state, fetched };
+  }
+  const SINCE = '2026-12-20T18:00:00.000Z';
+
+  it('the background re-check asks twice (the token, then a new one), then waits 1 / 2 / 5 / 5 min instead of asking every tick', async () => {
+    const { sync, state, fetched } = rig();
+    const start = state.t;
+    expect(await sync.check(SINCE)).toEqual({ ok: false, message: 'the bridge refused the token' });
+    expect(fetched).toHaveLength(2); // what prod showed each tick: two requests, the same since
+    expect(fetched[0].url).toBe(`https://bridge.example/routines?since=${encodeURIComponent(SINCE)}`);
+    expect(fetched[1].url).toBe(fetched[0].url);
+    // Every 30 s tick for 20 minutes: when did it ask?
+    const askedAt: number[] = [];
+    for (let asked = fetched.length; state.t - start < 20 * 60_000;) {
+      state.t += 30_000;
+      const r = await sync.check(SINCE);
+      if (fetched.length > asked) { expect(fetched.length).toBe(asked + 2); asked = fetched.length; askedAt.push((state.t - start) / 60_000); }
+      else expect(r).toEqual({ ok: false, message: ROUTINES_BACKING_OFF });
+    }
+    expect(askedAt).toEqual([1, 3, 8, 13, 18]); // minutes: waits of 1, 2, 5, 5, 5
+    // A 15 min drain: 5 pairs (0, 1, 3, 8, 13 min), where asking every 30 s made 30.
+    expect(askedAt.filter((m) => m < 15).length + 1).toBe(5);
+  });
+
+  it('a load or save the player asks for goes at once during the wait, and a good answer ends it', async () => {
+    const { sync, state, fetched } = rig();
+    await sync.check(SINCE);
+    expect(fetched).toHaveLength(2);
+    state.t += 1000;
+    expect((await sync.load()).ok).toBe(false); // still refused, but asked
+    expect(fetched).toHaveLength(4);
+    state.status = 200;
+    state.t += 1000;
+    expect(await sync.check(SINCE)).toEqual({ ok: false, message: ROUTINES_BACKING_OFF });
+    expect((await sync.load()).ok).toBe(true);
+    expect(await sync.check(SINCE)).toEqual({ ok: true, unchanged: true });
+    // The count starts over: the next refusal waits one minute again, not five.
+    state.status = 401;
+    await sync.check(SINCE);
+    state.t += 60_000;
+    const n = fetched.length;
+    await sync.check(SINCE);
+    expect(fetched.length).toBe(n + 2);
+  });
+
+  it('a new token alone does not end the wait (a bridge that seals makes a new one every time); a new session does', async () => {
+    const { sync, state, fetched } = rig();
+    await sync.check(SINCE);
+    state.t += 1000;
+    sync.onGrant({ token: 'tok-b', server: 'coldeve', account: 'someone' });
+    expect(await sync.check(SINCE)).toEqual({ ok: false, message: ROUTINES_BACKING_OFF });
+    expect(fetched).toHaveLength(2);
+    sync.reset();
+    state.status = 200;
+    state.token = 'tok-c';
+    expect(await sync.check(SINCE)).toEqual({ ok: true, unchanged: true });
+    expect(fetched[fetched.length - 1].auth).toBe('Bearer tok-c');
+  });
+
+  it('a sealed token (ttlMs) is renewed past half its life, before the bridge could refuse it for age', async () => {
+    const { sync, state, fetched } = rig({ ttlMs: 30 * 60_000 });
+    state.status = 200;
+    await sync.check(SINCE);
+    expect(state.grants).toBe(1);
+    state.t += 15 * 60_000;
+    await sync.check(SINCE);
+    expect(state.grants).toBe(1); // exactly half: still this one
+    state.token = 'tok-renewed';
+    state.t += 1;
+    expect(await sync.check(SINCE)).toEqual({ ok: true, unchanged: true });
+    expect(state.grants).toBe(2);
+    expect(fetched.map((f) => f.auth)).toEqual(['Bearer tok-a', 'Bearer tok-a', 'Bearer tok-renewed']);
+    // Without ttlMs (a token that lives with the session) nothing is renewed by age.
+    const plain = rig();
+    plain.state.status = 200;
+    await plain.sync.check(SINCE);
+    plain.state.t += 24 * 3600_000;
+    await plain.sync.check(SINCE);
+    expect(plain.state.grants).toBe(1);
+  });
+
+  it('the grant carries ttlMs only when the bridge sends a usable one', () => {
+    expect(parseRoutinesGrant('{"routines":{"token":"rt1.a.b","server":"coldeve","account":"someone","ttlMs":1800000}}')?.grant)
+      .toEqual({ token: 'rt1.a.b', server: 'coldeve', account: 'someone', ttlMs: 1_800_000 });
+    for (const bad of ['"30m"', '0', '-5', 'null']) {
+      expect(parseRoutinesGrant(`{"routines":{"token":"ab","server":"coldeve","account":"someone","ttlMs":${bad}}}`)?.grant)
+        .toEqual({ token: 'ab', server: 'coldeve', account: 'someone' });
+    }
   });
 });
 

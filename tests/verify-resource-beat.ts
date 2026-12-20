@@ -47,6 +47,8 @@ function rig(era = 'eor', opts: { resourceBeatMs?: number; endpoint?: string | n
     heapMb: () => res.heap,
     domNodes: () => { reads.domNodes++; return res.dom; },
     domCanvases: () => res.canvases,
+    canvasPx: () => 1_234_567.2,
+    viewRenders: () => 42,
   });
   /** Run the page's 1 s tick for `ms`. */
   const ticks = (ms: number, every = 1000): void => {
@@ -74,7 +76,7 @@ describe('WorldReporter — resource_beat every 15 visible minutes in the world'
       why: 'interval', beat: 1,
       pageMs: enterAt + RESOURCE_BEAT_VISIBLE_MS, sessionMs: RESOURCE_BEAT_VISIBLE_MS, visibleMs: RESOURCE_BEAT_VISIBLE_MS,
       textures: 310, geometries: 1200, programs: 41, sceneObjects: 5200, serverObjects: 140, heapMb: 412,
-      domNodes: 2300, domCanvases: 9, glContexts: 1, fxEmitters: 12, fxScripts: 3, fxDetached: 0,
+      domNodes: 2300, domCanvases: 9, canvasPx: 1_234_567, viewRenders: 42, glContexts: 1, fxEmitters: 12, fxScripts: 3, fxDetached: 0,
       contextLossCount: 0, landblock: 'a9b4', screen: 'world', hidden: false,
     });
     for (const [k, v] of Object.entries(b)) if (typeof v === 'number') expect(Number.isInteger(v), k).toBe(true);
@@ -98,22 +100,47 @@ describe('WorldReporter — resource_beat every 15 visible minutes in the world'
     expect(g.reads).toEqual({ sceneObjects: 2, domNodes: 1 });
   });
 
-  it('hidden time never counts, and coming back owes no catch-up beat', () => {
+  it('hidden time never counts as visible, and coming back owes no catch-up beat', () => {
     const g = rig();
     g.r.enteredWorld();
     g.ticks(10 * 60_000);
     g.hide();
-    // Three hours in the background, ticks throttled to one a minute.
-    g.ticks(3 * 3600_000, 60_000);
+    // Just under three hours in the background, ticks throttled to one a minute (each counts as one 5 s stall).
+    g.ticks(179 * 60_000, 60_000);
     expect(g.beats()).toEqual([]);
     g.show();
     g.ticks(4 * 60_000);
     expect(g.beats()).toEqual([]);
     g.ticks(60_000 + 5000);
     expect(g.beats()).toHaveLength(1);
+    expect(g.beats()[0].why).toBe('interval');
     expect(g.beats()[0].visibleMs).toBeGreaterThanOrEqual(RESOURCE_BEAT_VISIBLE_MS);
     expect(g.beats()[0].visibleMs).toBeLessThanOrEqual(RESOURCE_BEAT_VISIBLE_MS + 10_000);
-    expect(g.beats()[0].sessionMs).toBeGreaterThan(3 * 3600_000);
+    expect(g.beats()[0].sessionMs).toBeGreaterThan(179 * 60_000);
+  });
+
+  it('a hidden page that keeps running (an agent plays it in the background) beats every 15 min as `hidden`; a frozen one never', () => {
+    const g = rig();
+    g.r.enteredWorld();
+    g.ticks(5 * 60_000);
+    g.hide();
+    // Four hours hidden with the 1 s tick running: 16 beats, all `hidden`, visibleMs unmoved.
+    g.ticks(4 * 3600_000);
+    expect(g.beats().map((b) => b.why)).toEqual(Array.from({ length: 16 }, () => 'hidden'));
+    expect(g.beats().every((b) => b.hidden === true && b.visibleMs === 5 * 60_000)).toBe(true);
+    expect(g.beats()[1].sessionMs - g.beats()[0].sessionMs).toBe(RESOURCE_BEAT_VISIBLE_MS);
+    expect(sanitizeClientWorld(g.beats()[0])).toMatchObject({ outcome: 'resource_beat', why: 'hidden', hidden: true });
+    // Frozen for eight hours (no tick), then one tick: one stall's worth, no beat.
+    const n = g.beats().length;
+    g.clock.t += 8 * 3600_000;
+    g.r.tick();
+    expect(g.beats()).toHaveLength(n);
+    // Visible again: the visible count carries on from its 5 minutes; the hidden time bought no `interval` beat.
+    g.show();
+    g.ticks(10 * 60_000 - 1000);
+    expect(g.beats()).toHaveLength(n);
+    g.ticks(1000);
+    expect(g.beats().at(-1)!.why).toBe('interval');
   });
 
   it('a tick that ran late (the machine slept with the tab in front) counts as one stall, not as the gap', () => {
@@ -159,7 +186,7 @@ describe('WorldReporter — resource_beat every 15 visible minutes in the world'
     const bare = new WorldReporter({ endpoint: 'http://x/y', build: 'b', trace: 'feedc0de12345678', era: () => 'eor', server: () => null, now: () => t, send: (_u, body) => { got.push(JSON.parse(body) as WorldEvent); }, resourceBeatMs: 2000 });
     bare.enteredWorld();
     t = 1000; bare.tick(); t = 2000; bare.tick();
-    expect(got[0]).toMatchObject({ outcome: 'resource_beat', textures: null, geometries: null, programs: null, sceneObjects: null, serverObjects: null, domNodes: null, domCanvases: null, glContexts: null });
+    expect(got[0]).toMatchObject({ outcome: 'resource_beat', textures: null, geometries: null, programs: null, sceneObjects: null, serverObjects: null, domNodes: null, domCanvases: null, canvasPx: null, viewRenders: null, glContexts: null });
   });
 
   it('has its own budget: 64 beats a page, none of them spending the world events\' 20', () => {
@@ -245,13 +272,18 @@ describe('WorldReporter — a WebGL loss carries the page age and the counts at 
 describe('pageResourceSources — the DOM and heap readers main.ts hands the reporter', () => {
   it('counts elements and canvases and rounds the heap to MiB', () => {
     const asked: string[] = [];
-    const doc = { getElementsByTagName: (n: string) => { asked.push(n); return { length: n === '*' ? 4321 : n === 'canvas' ? 7 : 0 }; } };
+    // Seven canvases: five 100×16 text runs, one released (0×0), one whose size can't be read.
+    const canvases = [...Array.from({ length: 5 }, () => ({ width: 100, height: 16 })), { width: 0, height: 0 }, {}];
+    const doc = { getElementsByTagName: (n: string): ArrayLike<{ width?: unknown; height?: unknown }> => { asked.push(n); return n === 'canvas' ? canvases : { length: n === '*' ? 4321 : 0 }; } };
     const s = pageResourceSources(doc, { memory: { usedJSHeapSize: 300.4 * 1024 * 1024 } });
     expect(asked).toEqual([]); // nothing is read until a beat asks
     expect(s.domNodes!()).toBe(4321);
     expect(s.domCanvases!()).toBe(7);
     expect(s.heapMb!()).toBe(300);
     expect(asked).toEqual(['*', 'canvas']);
+    expect(s.canvasPx!()).toBe(8000); // 5 × 100 × 16: one walk of the canvases, at a beat only
+    expect(asked).toEqual(['*', 'canvas', 'canvas']);
+    expect(pageResourceSources(null, null).canvasPx!()).toBeNull();
   });
   it('reads null where performance.memory is missing (Firefox, Safari) or not a number, and with no document', () => {
     expect(pageResourceSources(null, {}).heapMb!()).toBeNull();
@@ -263,12 +295,37 @@ describe('pageResourceSources — the DOM and heap readers main.ts hands the rep
   });
 });
 
+describe('viewRenderCount — offscreen view renders, for the beat', () => {
+  it('counts each renderSceneToCanvas that draws, and none while the context is lost', async () => {
+    const THREE = await import('three');
+    const { renderSceneToCanvas, viewRenderCount } = await import('../packages/renderer/src/ui/CreatureViewRender.js');
+    let lost = false;
+    const renderer = {
+      getContext: () => ({ isContextLost: () => lost }),
+      getRenderTarget: () => null, getClearAlpha: () => 1, setClearAlpha: () => {}, setRenderTarget: () => {},
+      clear: () => {}, render: () => {}, readRenderTargetPixels: () => {},
+    } as unknown as import('three').WebGLRenderer;
+    const put: number[] = [];
+    const canvas = {
+      width: 4, height: 2,
+      getContext: () => ({ createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }), putImageData: () => { put.push(1); } }),
+    } as unknown as HTMLCanvasElement;
+    const before = viewRenderCount();
+    for (let i = 0; i < 3; i++) expect(renderSceneToCanvas(renderer, new THREE.Scene(), new THREE.PerspectiveCamera(), canvas)).toBe(true);
+    expect(viewRenderCount()).toBe(before + 3);
+    expect(put).toHaveLength(3);
+    lost = true;
+    expect(renderSceneToCanvas(renderer, new THREE.Scene(), new THREE.PerspectiveCamera(), canvas)).toBe(false);
+    expect(viewRenderCount()).toBe(before + 3);
+  });
+});
+
 describe('the bridge — resource_beat', () => {
   const good = {
     outcome: 'resource_beat', era: 'dm', server: 'seedsow', trace: 'feedc0de12345678', build: 'abc1234', eid: 'abcdef012345',
     why: 'interval', beat: 3, pageMs: 2_700_000, sessionMs: 2_650_000, visibleMs: 2_700_000,
     textures: 310, geometries: 1200, programs: 41, sceneObjects: 5200, serverObjects: 140, heapMb: 412,
-    domNodes: 2300, domCanvases: 9, glContexts: 1, fxEmitters: 12, fxScripts: 3, fxDetached: 0,
+    domNodes: 2300, domCanvases: 9, canvasPx: 1_234_567, viewRenders: 42, glContexts: 1, fxEmitters: 12, fxScripts: 3, fxDetached: 0,
     contextLossCount: 0, landblock: 'a9b4', screen: 'world', hidden: false,
   };
 
@@ -281,7 +338,7 @@ describe('the bridge — resource_beat', () => {
     const bad = sanitizeClientWorld({
       ...good, why: 'because', beat: 65, pageMs: -1, sessionMs: 1.5, visibleMs: 8 * 24 * 3600_000,
       textures: '310', geometries: 10_000_001, programs: NaN, sceneObjects: Infinity, serverObjects: null, heapMb: 1_000_001,
-      domNodes: [2300], domCanvases: { n: 9 }, glContexts: 65, fxEmitters: -1, fxScripts: 0.5, fxDetached: true,
+      domNodes: [2300], domCanvases: { n: 9 }, canvasPx: 2_147_483_648, viewRenders: '7', glContexts: 65, fxEmitters: -1, fxScripts: 0.5, fxDetached: true,
       contextLossCount: 100_001, landblock: 'A9B4<script>', screen: 'bank', hidden: 'no',
       account: 'someone', name: 'Player Name', ip: '203.0.113.9', gpuName: 'Apple M1', exit: 'logout', contextLosses: [{ atMs: 1 }],
     }) as ClientResourceBeatEvent;
@@ -289,7 +346,7 @@ describe('the bridge — resource_beat', () => {
       outcome: 'resource_beat', era: 'dm', server: 'seedsow', trace: 'feedc0de12345678', build: 'abc1234', eid: 'abcdef012345',
       why: null, beat: null, pageMs: null, sessionMs: null, visibleMs: null,
       textures: null, geometries: null, programs: null, sceneObjects: null, serverObjects: null, heapMb: null,
-      domNodes: null, domCanvases: null, glContexts: null, fxEmitters: null, fxScripts: null, fxDetached: null,
+      domNodes: null, domCanvases: null, canvasPx: null, viewRenders: null, glContexts: null, fxEmitters: null, fxScripts: null, fxDetached: null,
       contextLossCount: null, landblock: null, screen: null, hidden: null,
     });
   });

@@ -27,7 +27,7 @@ import { SHIPPED_DEFAULT_LANDSCAPE_DRAW_DISTANCE } from '../world/LandscapeDrawD
 import { RETAIL_DEGRADE_PREFS } from '../models/DegradeLod.js';
 import { horizontalListCellCount } from '../world/OpenContainerTracker.js';
 import { getFellowshipXpShareDisplayPercent, deltaTimeToString } from '@ac/shared';
-import { ChatMessageType } from '@ac/shared';
+import { ChatMessageType, getBurden } from '@ac/shared';
 import { cooldownDecile, cooldownOverlayTextureId, cooldownRemainingSeconds } from './cooldownMeter.js';
 import { structureBarFraction, capacityBarFraction, CAPACITY_BAR_BG_TEXTURE, CAPACITY_BAR_FILL_TEXTURE, STRUCTURE_BAR_BG_TEXTURE, STRUCTURE_BAR_FILL_TEXTURE, STRUCTURE_BAR_X, STRUCTURE_BAR_Y, STRUCTURE_BAR_W, STRUCTURE_BAR_H, STRUCTURE_BAR_ICON_SIZE } from './structureBar.js';
 import { resolveHeritageDisplayName } from '../utils/heritageDisplayName.js';
@@ -268,6 +268,7 @@ import {
   eraClientRules, resolveClientText, EOR_TRAIN_SKILL_CONFIRM, ERA_DEFAULTED_OPTION_KEYS, type EraClientRules, type ClientText,
 } from '../era/EraFeatures.js';
 import { EncumbranceNotice, type EncumbranceNoticeRules } from './EncumbranceNotice.js';
+import { releaseCanvases } from './CanvasRelease.js';
 import { ERA_OPTIONAL_UI_SOUNDS, eraTextureDetail, eraTexturePrefs, landscapeDetailTexturesOption, landscapeDrawDistanceOption, landscapeMinAmbient, sliderBrightness, textureFilteringOption, trimChatLog } from '../era/EraWorldRules.js';
 import { viewerLightLevel, type ViewerLightLevel } from '../effects/ViewerLight.js';
 import { ACFontRenderer, OUTLINE_NEIGHBOUR_OFFSETS } from './ACFontRenderer.js';
@@ -2700,21 +2701,50 @@ export class GameUI {
     // parts — the retail client's own vitae modifier / enchantment delta
     // (CACQualities::InqSkill @ 00592660), which tone the row and word the line.
     skills: Array<{ id: number; name: string; status: string; base: number; effective: number; raises: number; sac?: number; pp?: number; parts?: { vitaeModifier: number; enchantDelta: number } }>;
-  } = {
-    name: 'Unknown', level: 1, heritage: 'Aluvian', gender: 'Male', pkStatus: 'Non-Player Killer',
-    heritageId: 1, genderId: 1,
-    totalXp: 0, unassignedXp: 0, xpToNextLevel: 1000, skillCredits: 0,
-    availableLuminance: 0n, maximumLuminance: 0n,
-    attributes: {
-      strength: { base: 10, buffed: 10, raises: 0 }, endurance: { base: 10, buffed: 10, raises: 0 },
-      coordination: { base: 10, buffed: 10, raises: 0 }, quickness: { base: 10, buffed: 10, raises: 0 },
-      focus: { base: 10, buffed: 10, raises: 0 }, self: { base: 10, buffed: 10, raises: 0 },
-    },
-    vitals: {
-      health: { current: 100, max: 100, raises: 0 }, stamina: { current: 100, max: 100, raises: 0 }, mana: { current: 100, max: 100, raises: 0 },
-    },
-    skills: [],
-  };
+  } = GameUI.blankCharInfo();
+  /**
+   * BUG.char-panel-unknown-name — the character page before the server has
+   * described the character. Retail draws nothing it was not told:
+   * gmStatManagementUI::UpdateCharacterInfo @ 004f0770 takes the name from the
+   * player's own weenie (ACCWeenieObject::GetObjectName @ 0058ea10: empty
+   * while the weenie is unknown) and AppraisalSystem::InqGenderHeritageDisplay
+   * @ 005b5ae0 leaves out a gender / heritage of 0. It was a made-up
+   * "Unknown" / Male / Aluvian / Non-Player Killer, which a panel restored
+   * open on arrival showed for a character with no enchantments. The numbers
+   * are only what the rows' arithmetic needs before the first sync.
+   */
+  private static blankCharInfo(): GameUI['charInfo'] {
+    return {
+      name: '', level: 1, heritage: '', gender: '', pkStatus: '',
+      heritageId: 0, genderId: 0,
+      totalXp: 0, unassignedXp: 0, xpToNextLevel: 1000, skillCredits: 0,
+      availableLuminance: 0n, maximumLuminance: 0n,
+      attributes: {
+        strength: { base: 10, buffed: 10, raises: 0 }, endurance: { base: 10, buffed: 10, raises: 0 },
+        coordination: { base: 10, buffed: 10, raises: 0 }, quickness: { base: 10, buffed: 10, raises: 0 },
+        focus: { base: 10, buffed: 10, raises: 0 }, self: { base: 10, buffed: 10, raises: 0 },
+      },
+      vitals: {
+        health: { current: 100, max: 100, raises: 0 }, stamina: { current: 100, max: 100, raises: 0 }, mana: { current: 100, max: 100, raises: 0 },
+      },
+      skills: [],
+    };
+  }
+  /** PropertyInt.PlayerKillerStatus as the server last gave it (null: not yet); syncFromPlayerState words it. */
+  private pkStatusValue: number | null = null;
+  /**
+   * The character session ended (logout, drop): nothing of that character is
+   * left for the next one's panel. Retail's gmStatManagementUI goes with the
+   * gameplay UI and is built anew for the next character.
+   */
+  clearCharacterInfo(): void {
+    this.charInfo = GameUI.blankCharInfo();
+    this.pkStatusValue = null;
+    this.charStrings = {};
+    this.availableTitles = [];
+    this.activeTitleId = -1;
+    this.selectedTitleId = -1;
+  }
   // Titles data
   private availableTitles: Array<{ id: number; name: string }> = [];
   private activeTitleId = -1; // currently active title, -1 = none
@@ -6479,6 +6509,21 @@ export class GameUI {
     }
   }
 
+  /**
+   * BUG.preworld-dom-survives-world — the world has replaced character select / character creation: their
+   * elements, canvases, edit fields, layout handle and the chargen 3D views (animators and tick) go.
+   * Only from showGame(): while the tunnel covers a pre-world screen (showPortalSpace) an enter can still be
+   * refused, and the screen is then needed as it was.
+   */
+  private closePreWorldScreens(): void {
+    this.resetChargenAppearanceView();
+    for (const field of this.chargenEditFields.splice(0)) field.destroy();
+    this.charselHandle?.destroy();
+    this.charselHandle = null;
+    releaseCanvases(this.screenContainer);
+    this.screenContainer.replaceChildren();
+  }
+
   /** The running portal-space hold's download count (setRuntimeDDDStatus), null when none. */
   private runtimeDDD: { done: number; total: number } | null = null;
 
@@ -6492,8 +6537,17 @@ export class GameUI {
     // replaces it. Hiding the container left them in the document, so every
     // world session after a char-select entry reported a 'dialog' modal for
     // its whole length (first-minute telemetry) and agents read an "Entering
-    // World" dialog. The container is hidden, so nothing visible changes.
-    for (const id of ['charsel-enteringworld', 'charsel-pleasewait']) this.screenContainer.querySelector(`#${id}`)?.remove();
+    // World" dialog.
+    // BUG.preworld-dom-survives-world (2026-12-20) — the same goes for the
+    // whole pre-world screen. Gameplay replaces it (RecvNotice_BeginEnterWorld
+    // @ 004e79f0 queues the gameplay UI mode; the character-management and
+    // chargen UIs are destroyed), and ours only hid it: a world entered from
+    // chargen's Summary page kept the page, its 3D view canvas and the view's
+    // idle-animation tick, which went on drawing the figure with the game's
+    // renderer every frame for the whole world session. The container is
+    // hidden, so nothing visible changes; every way back (character select,
+    // chargen, the Disconnected screen) builds its screen anew.
+    this.closePreWorldScreens();
     this.hudContainer.style.display = 'block';
     this.renderHUD();
     this.renderViewportFrame();
@@ -8975,6 +9029,14 @@ export class GameUI {
       const preview = this.screenContainer.querySelector('.chargen-preview-canvas');
       const summary = preview ? null : this.screenContainer.querySelector('.chargen-summary-canvas');
       if (!preview && !summary) { this.chargenAppearanceTick = 0; return; }
+      // BUG.preworld-dom-survives-world — the screen is hidden (the login tunnel covers it while the world
+      // loads): nothing to draw. The loop's clock keeps time without the offscreen render; a screen shown
+      // again draws on its next frame, and showGame() ends the views for good.
+      if (this.screenContainer.style.display === 'none') {
+        last = nowSeconds();
+        this.chargenAppearanceTick = requestAnimationFrame(step);
+        return;
+      }
       const now = nowSeconds();
       const dt = this.chargenAnimPinned ? 0 : now - last;
       last = now;
@@ -14520,9 +14582,8 @@ export class GameUI {
    */
   clearChatPanel(): void {
     if (!this.chatMessages) return;
-    while (this.chatMessages.firstChild) {
-      this.chatMessages.removeChild(this.chatMessages.firstChild);
-    }
+    releaseCanvases(this.chatMessages);
+    this.chatMessages.replaceChildren();
   }
 
   // FAITHFUL.473 — `addChatMessage` kept as a public API (no
@@ -14624,7 +14685,7 @@ export class GameUI {
   clearChatWindow(windowId: number): void {
     if (windowId === 0 || windowId === MAIN_CHAT_WINDOW_ID) this.clearChatPanel();
     for (const inst of this.floatyChatInstances) {
-      if (windowId === 0 || inst.def.windowId === windowId) inst.logEl.replaceChildren();
+      if (windowId === 0 || inst.def.windowId === windowId) { releaseCanvases(inst.logEl); inst.logEl.replaceChildren(); }
     }
   }
 
@@ -14920,6 +14981,16 @@ export class GameUI {
     }
   }
 
+  /**
+   * The load every burden display reads: retail's EncumbranceSystem::Load @ 0x004fcc40 through
+   * CACQualities::InqLoad @ 0x0058f130, which is 0 for a negative EncumbranceVal (a server can hold one;
+   * BUG.negative-burden-display), so the strip, the indicator and the encumbrance notice never see a load below 0.
+   * 0 while no capacity is known.
+   */
+  private burdenLoad(): number {
+    return this.burdenMax > 0 ? getBurden(this.burdenMax, this.burdenCurrent) : 0;
+  }
+
   /** Update burden display values (called when PropertyInt.EncumbranceVal updates). */
   setBurden(current: number, max: number): void {
     this.burdenCurrent = current;
@@ -14944,7 +15015,7 @@ export class GameUI {
   private fillInventoryBurdenReadout(): boolean {
     const r = this.inventoryBurdenReadout;
     if (!r || !r.text.isConnected) return false;
-    const load = this.burdenMax > 0 ? this.burdenCurrent / this.burdenMax : 0;
+    const load = this.burdenLoad();
     const loadFrac = Math.min(1, Math.max(0, load / 3));
     // VISUAL.inventory-burden-label-dim — SetLoadLevel only SetText()s
     // m_burdenText (0x100001d8): no load-tier recolour (FAITHFUL.479's
@@ -14987,7 +15058,7 @@ export class GameUI {
   // load < 1.0 → 0xe (0x060074a2), 1.0 ≤ load < 2.0 → 0xf (0x060074a3),
   // load ≥ 2.0 → 0x10 (0x060074a4); no load (InqLoad fails) → 0xe.
   private updateBurdenIndicator(): void {
-    const load = this.burdenMax > 0 ? this.burdenCurrent / this.burdenMax : 0;
+    const load = this.burdenLoad();
     this.encumbranceNotice?.onLoad(load, performance.now() / 1000);
     const state = load < 1 ? 0xe : load >= 2 ? 0x10 : 0xf;
     if (this.burdenIndicatorState === state) return;
@@ -19830,14 +19901,42 @@ export class GameUI {
 
   /** SpellCastSubMenu::RemoveSpellFromMenu @ 004c68f0 on the open tab: Event_RemoveSpellFavorite, the selection cleared when it was this spell. */
   removeSpellFromBar(spellId: number): void {
-    const bar = this.activeSpellBarTab;
+    this.removeSpellFavoriteFromTab(this.activeSpellBarTab, spellId);
+  }
+
+  /** RemoveSpellFromMenu @ 004c68f0 on tab `bar`'s sub-menu (each tab has its own); false when the spell is not on it (nothing sent). */
+  private removeSpellFavoriteFromTab(bar: number, spellId: number): boolean {
+    if (bar < 0 || bar >= this.spellBarTabCount) return false;
     const m = this.spellBarSubMenu(bar);
-    if (m.removeSpell(spellId) === -1) return;
+    if (m.removeSpell(spellId) === -1) return false;
     this.commitSpellBarSubMenu(bar, m);
     this.spellCallbacks.onRemoveSpellFavorite?.(spellId, bar);
     this.updateEndowmentIcon();
     this.updateCastButtonTooltip();
     this.refreshSpellBarPanel();
+    return true;
+  }
+
+  /** AGENT.spell-bars — the era's spell-bar tabs as the bar holds them now (spell ids in order) and the open tab. */
+  agentSpellBars(): { tabs: number[][]; open: number } {
+    return { tabs: Array.from({ length: this.spellBarTabCount }, (_, t) => this.spellBarTabSpellIds(t)), open: this.activeSpellBarTab };
+  }
+
+  /**
+   * AGENT.spell-bars — a known spell put on tab `tab` at cell `slotIdx` (−1 = the end) as a spellbook drag's drop
+   * does it (addSpellFavoriteToTab: AddFavorite @ 004c7060, a spell already on the tab moves). False: not a spell
+   * in the spellbook, or no such tab in this era.
+   */
+  agentSpellBarAdd(tab: number, spellId: number, slotIdx: number): boolean {
+    const spell = this.knownSpells.find((s) => s.id === spellId);
+    if (!spell || !Number.isInteger(tab) || tab < 0 || tab >= this.spellBarTabCount) return false;
+    this.addSpellFavoriteToTab(tab, spell, slotIdx);
+    return true;
+  }
+
+  /** AGENT.spell-bars — a spell taken off tab `tab` as picking its shortcut up does (RemoveSpellFromMenu @ 004c68f0). False: not on it. */
+  agentSpellBarRemove(tab: number, spellId: number): boolean {
+    return Number.isInteger(tab) && this.removeSpellFavoriteFromTab(tab, spellId);
   }
 
   /**
@@ -21738,6 +21837,18 @@ export class GameUI {
     this.refreshCharPanel();
   }
 
+  /**
+   * BUG.char-panel-unknown-name — gmStatManagementUI::RecvNotice_PlayerDescReceived
+   * @ 004efcf0 → Update @ 004f0020: the whole page (name, heritage line, PK
+   * status, XP, every row) is redrawn from the description as it arrives.
+   * Ours synced only when the description carried an enchantment and never
+   * redrew, so a panel open on arrival kept whatever it was drawn with.
+   */
+  playerDescriptionReceived(state: PlayerStateLike, levelXpTable?: bigint[]): void {
+    this.syncFromPlayerState(state, levelXpTable);
+    this.refreshCharPanel();
+  }
+
   // FAITHFUL.471 — `setCharacterInfo` removed. It was a defined-but-
   // uncalled orphan: main.ts uses `syncFromPlayerState` (GameUI.ts:
   // ~10420) which fully replaces `this.charInfo` from a PlayerState
@@ -21747,6 +21858,9 @@ export class GameUI {
 
   /** Set PK status text for character panel display. */
   setPKStatus(pkStatusValue: number): void {
+    // Kept: syncFromPlayerState rebuilds charInfo every frame and put
+    // 'Non-Player Killer' back over this, so a PK's page read NPK.
+    this.pkStatusValue = pkStatusValue;
     this.charInfo.pkStatus = playerKillerStatusLabel(pkStatusValue);
     // (CORE.5.b — the FAITHFUL.256 pk-status indicator was a wrong-premise
     // reading of strip element 0x100000f3, which is actually
@@ -22044,9 +22158,9 @@ export class GameUI {
       const parts = [s.sex || this.charInfo.gender, s.heritage || this.charInfo.heritage, s.template].filter((p) => !!p);
       return `(${parts.join(' ')})`;
     }
-    const base = `${this.charInfo.gender} ${this.charInfo.heritage}`;
+    // InqGenderHeritageDisplay @ 005b5ae0 leaves out a gender / heritage the character does not have (0).
     const title = this.availableTitles.find((t) => t.id === this.activeTitleId)?.name;
-    return title ? `${base} ${title}` : base;
+    return [this.charInfo.gender, this.charInfo.heritage, title].filter((p) => !!p).join(' ');
   }
 
   private renderStatPaneNative(body: HTMLElement, kind: 'attributes' | 'skills'): void {
@@ -37240,7 +37354,8 @@ export class GameUI {
     // "Olthoi Soldier", "Olthoi Spitter", "Umbraen"). The raw DAT name is
     // only used as a fallback for an unrecognized heritage id.
     const datHeritageName = this.charGen?.heritageGroups.get(state.heritage)?.name;
-    const heritageName = resolveHeritageDisplayName(state.heritage, datHeritageName);
+    // No heritage yet (0): nothing, as InqGenderHeritageDisplay @ 005b5ae0 (not the table's "Unknown").
+    const heritageName = state.heritage > 0 ? resolveHeritageDisplayName(state.heritage, datHeritageName) : '';
     // Per ACE Gender enum (reference/ACE/Source/ACE.Entity/Enum/Gender.cs):
     //   Invalid = 0, Male = 1, Female = 2.
     // Pre-FAITHFUL.279 this map was `{ 0: 'Female', 1: 'Male' }` — wrong on
@@ -37385,13 +37500,14 @@ export class GameUI {
       name: state.name,
       level: state.level,
       heritage: heritageName,
-      gender: genderMap[state.gender] ?? 'Unknown',
+      gender: genderMap[state.gender] ?? '',
       // VISUAL3.43 — numeric heritage/gender for the allegiance rank-title
       // lookup (the display strings above are DAT names like 'Aun Tumerok',
       // not clean enum keys, so the title helper needs the raw enum values).
       heritageId: state.heritage,
       genderId: state.gender,
-      pkStatus: 'Non-Player Killer',
+      // gmStatManagementUI::UpdatePKStatus @ 004f00a0: the player's own PK / PKLite state, else NPK.
+      pkStatus: this.pkStatusValue === null ? '' : playerKillerStatusLabel(this.pkStatusValue),
       totalXp: Number(state.xp.totalXp),
       unassignedXp: Number(state.xp.availableXp),
       xpToNextLevel: xpToNext,

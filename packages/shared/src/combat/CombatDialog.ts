@@ -138,6 +138,18 @@ export function combatVerb(damageType: number, severity: number): CombatVerbPair
 }
 
 /**
+ * The damage type a hit line's verb belongs to (either form, any case), from the same table; null for a verb no
+ * type has ("hit", a restore's). The servers pick a spell line's verb from this table too (ACE Strings.GetAttackVerb).
+ */
+export function combatVerbDamageType(verb: string): number | null {
+  const v = verb.toLowerCase();
+  for (const [type, tiers] of Object.entries(COMBAT_VERB_TABLE)) {
+    if (tiers.some(([base, third]) => base === v || third === v)) return Number(type);
+  }
+  return null;
+}
+
+/**
  * The "<type> " damage-type word in a hit line: retail runs
  * `AppraisalSystem::DamageTypeToString` (the appraisal names, "Electrical" /
  * "Prismatic", "/"-joined for a multi-type mask), `_strlwr`s it and appends

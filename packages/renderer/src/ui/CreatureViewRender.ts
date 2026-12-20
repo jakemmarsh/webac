@@ -60,6 +60,17 @@ export function rendererContextLost(renderer: Pick<THREE.WebGLRenderer, 'getCont
   }
 }
 
+/** Offscreen view renders since the page loaded (each makes a render target and reads it back). */
+let viewRenders = 0;
+
+/**
+ * TELEM.resource-beat — how many offscreen view renders (chargen views, the paperdoll, the barber) this page
+ * has made. Each is a render target made, drawn, read back and disposed on the game's renderer, so a count
+ * that climbs by thousands between beats in the world is a view redrawing every frame behind the game
+ * (BUG.preworld-dom-survives-world).
+ */
+export function viewRenderCount(): number { return viewRenders; }
+
 /**
  * Render `scene` from `camera` offscreen at the canvas size and copy it into
  * the canvas (transparent clear). False, and the canvas untouched, while the
@@ -72,6 +83,7 @@ export function renderSceneToCanvas(
 ): boolean {
   if (rendererContextLost(renderer)) return false;
   const w = canvas.width, h = canvas.height;
+  viewRenders++;
   const renderTarget = new THREE.WebGLRenderTarget(w, h, { format: THREE.RGBAFormat });
   const prevTarget = renderer.getRenderTarget();
   const prevAlpha = renderer.getClearAlpha();

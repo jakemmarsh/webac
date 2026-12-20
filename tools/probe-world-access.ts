@@ -166,6 +166,8 @@ async function main(): Promise<void> {
       r.blocked = verdict.blocked;
       if (verdict.rules.length) r.rules = verdict.rules;
       r.shot = join(out, `${w.name.replace(/[^A-Za-z0-9]/g, '_')}.png`);
+      // PROBE_KEYS="F12": keys pressed before the screenshot (e.g. open the inventory to read the burden strip).
+      for (const k of (process.env.PROBE_KEYS ?? '').split(',').filter(Boolean)) { await page.keyboard.press(k); await page.waitForTimeout(1500); }
       await page.screenshot({ path: r.shot });
     } catch (e) {
       r.failure = (e as Error).message.slice(0, 300);

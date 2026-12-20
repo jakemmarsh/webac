@@ -208,6 +208,8 @@ export function claudeArgs(cfg: StreamConfig, c: CharacterConfig, system: string
 export function playerEnv(cfg: StreamConfig, c: CharacterConfig): Record<string, string> {
   return {
     AC_AGENT_PROFILE: c.profile,
+    // The stream is watched with sound; every other test browser is muted (tools/lib/game-session.ts MUTE_ARGS).
+    AC_AUDIO: '1',
     CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
     CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
     // Claude Code's own "The user hasn't heard from you in a while" reminder came every few silent turns, during long

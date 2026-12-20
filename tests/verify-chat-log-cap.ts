@@ -74,4 +74,54 @@ describe('chat log cap: end of retail counts glyphs (10000 → 7500)', () => {
     expect(d.children[0].textContent).toBe('l101');
     expect(EOR_WORLD_RULES.chatHistory.unit).toBe('glyphs');
   });
+
+  // BUG.preworld-dom-survives-world — the log's canvases over a long session: bounded by the cap, and a
+  // trimmed message's canvases give their pixels back at once (every line kept still has its own).
+  const canvasLine = (text: string, n: number): HTMLElement => {
+    const msg = H.win.document.createElement('div');
+    const c = H.win.document.createElement('canvas') as unknown as HTMLCanvasElement;
+    c.width = 7 * text.length; c.height = 16;
+    c.dataset.acChatText = text;
+    c.dataset.n = String(n);
+    msg.appendChild(c);
+    return msg as unknown as HTMLElement;
+  };
+  const canvasesOf = (root: Element): HTMLCanvasElement[] => Array.from(root.querySelectorAll('canvas')) as unknown as HTMLCanvasElement[];
+
+  for (const [era, cap] of [['end of retail', EOR_WORLD_RULES.chatHistory], ['1999', AC1999_WORLD_RULES.chatHistory]] as const) {
+    it(`${era}: 20000 appended lines never hold more canvases than the cap allows, trimmed ones are released, shown ones are not`, () => {
+      const d = H.win.document.createElement('div');
+      H.container.appendChild(d);
+      const all: HTMLCanvasElement[] = [];
+      let peak = 0;
+      for (let i = 0; i < 20000; i++) {
+        const line = canvasLine('line of chat text', i); // 17 glyphs + "\n" = 18
+        all.push(line.firstElementChild as HTMLCanvasElement);
+        d.appendChild(line);
+        trimChatLog(d, cap);
+        peak = Math.max(peak, d.children.length);
+      }
+      // glyphs: at most 10000 / 18 (+ the one that crossed); lines: at most 300.
+      expect(peak).toBeLessThanOrEqual(cap.unit === 'glyphs' ? Math.floor(cap.max / 18) + 1 : cap.max);
+      const kept = new Set(canvasesOf(d));
+      expect(kept.size).toBe(d.children.length);
+      let released = 0;
+      for (const c of all) {
+        if (kept.has(c)) { expect(c.width).toBe(7 * 17); expect(c.height).toBe(16); } // still shown: never blanked
+        else { expect(c.width).toBe(0); expect(c.height).toBe(0); released++; }
+      }
+      expect(released).toBe(20000 - kept.size);
+      // The newest line is the last one appended.
+      expect((d.lastElementChild!.firstElementChild as HTMLElement).dataset.n).toBe('19999');
+      d.remove();
+    });
+  }
+
+  it('/clear releases the main log\'s canvases', () => {
+    const lines = [canvasLine('one', 0), canvasLine('two', 1)];
+    for (const l of lines) log.appendChild(l);
+    H.ui.clearChatPanel();
+    expect(log.children.length).toBe(0);
+    for (const l of lines) expect((l.firstElementChild as HTMLCanvasElement).width).toBe(0);
+  });
 });

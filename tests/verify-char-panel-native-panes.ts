@@ -169,6 +169,10 @@ describe('CORE.6 — native pane renderers (behavioral)', () => {
 
   it('attributes pane: header/XP/level/footer bound into the chrome, rows hosted in the list', () => {
     ui.charInfo.name = 'Test Char';
+    // The header is what the server described (BUG.char-panel-unknown-name: no made-up Male Aluvian NPK).
+    ui.charInfo.gender = 'Male';
+    ui.charInfo.heritage = 'Aluvian';
+    ui.setPKStatus(0x02); // PlayerKillerStatus.NPK
     ui.charInfo.level = 1;
     ui.charInfo.skillCredits = 52;
     const body = statPaneScaffold();

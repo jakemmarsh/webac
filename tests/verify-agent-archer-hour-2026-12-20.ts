@@ -293,7 +293,7 @@ describe('with the fake host', () => {
       s.attack(TARGET); // the same fight, ordered again
       run(api, host, 300, { physics: false });
       api.pushChat('You hit Drudge Slinker for 11 points of piercing damage!', 0x16);
-      expect(await tally()).toMatch(/Drudge Slinker #80006001 died \[fight: 3 attacks \(2 hits for 20, 1 evaded; the killing blow sends no line, so it is not in these\), /);
+      expect(await tally()).toMatch(/Drudge Slinker #80006001 died \[fight: 3 attacks before the killing blow \(2 hits for 20, 1 evaded; then the blow that killed it, which the server sends as the death line with no damage figure\), /);
     });
 
     it('the other way: a fight with the same creature over two minutes ago is not counted in', async () => {
@@ -305,7 +305,7 @@ describe('with the fake host', () => {
       s.attack(TARGET);
       run(api, host, 300, { physics: false });
       api.pushChat('You hit Drudge Slinker for 11 points of piercing damage!', 0x16);
-      expect(await tally()).toMatch(/\[fight: 1 attack \(1 hit for 11; the killing blow sends no line, so it is not in these\)/);
+      expect(await tally()).toMatch(/\[fight: 1 attack before the killing blow \(1 hit for 11; then the blow that killed it, which the server sends as the death line with no damage figure\)/);
     });
   });
 
@@ -414,7 +414,7 @@ describe('with the fake host', () => {
       host.me.burden = '130% (13000/10000)';
       host.burdenPercent = () => 130;
       run(api, host, 200, { physics: false });
-      expect(formatObservation(api.observe())).toMatch(/burden 130% \(13000\/10000\); heaviest: Iron Ore x10 3,000, Platemail Hauberk \(worn\) 2,200, Arrow x144 \(worn\) 1,440, Rusty Key 10 \(burden units; ac_inventory lists every item's\)/);
+      expect(formatObservation(api.observe())).toMatch(/burden 130% \(13000\/10000\) \(over 100%: your Melee and Missile Defense and the skill part of your run and jump are ×0\.70 \(×0 at 200%\)\); heaviest: Iron Ore x10 3,000, Platemail Hauberk \(worn\) 2,200, Arrow x144 \(worn\) 1,440, Rusty Key 10 \(burden units; ac_inventory lists every item's\)/);
     });
   });
 

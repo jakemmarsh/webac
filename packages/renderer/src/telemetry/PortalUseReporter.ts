@@ -371,6 +371,26 @@ export const LATE_REPLY_WINDOW_MS = 30_000;
 export const LATE_REPLY_TYPES = ['use_done', 'server_move', 'teleport', 'weenie_error', 'none', 'new_try', 'left_world'] as const;
 export type LateReplyType = typeof LATE_REPLY_TYPES[number];
 export const MAX_USED_EVENTS = 30;
+/**
+ * OBS.unasked-server-move (2026-12-20) — the server placed the player and no portal try was being watched. Prod, an
+ * end-of-retail ACE fork: a character walking up a building's stairs got the portal-space tunnel and came out ~4 s
+ * later in the same room, and nothing sent said which server message began it. One `portal_unasked_move` per placement:
+ * - `via` `tp`: a PlayerTeleport (0xF751) that ended no watched portal try and arrived within UNASKED_SHORT_HOP_M of
+ *   the last position the server was sent (the tunnel is retail's: SmartBox::HandlePlayerTeleport @ 0x00452150). A
+ *   recall, a death or a command that lands farther is not reported.
+ * - `via` `blip`: a forced position (the ObjectForcePosition stamp advanced; retail's SmartBox::BlipPlayer
+ *   @ 0x00453940, no tunnel). `transition` = it crossed between the outdoor world and a sealed interior, so the page
+ *   rebuilt its geometry (still no tunnel since BUG.forced-position-tunnel-in-buildings).
+ * - `via` `recreate`: the player's own CreateObject came again in the world (the page runs its arrival, tunnel included).
+ * `dist` / `dz`: m (0.1) from the last position the server was sent to the placement, 3-D and vertical (signed);
+ * `sameBlock`: both in one landblock; `indoors`: the placement's cell is an interior (EnvCell) one; `tp`: the ledger.
+ * Privacy: distances and closed tokens only (no position, cell, name or guid). At most MAX_UNASKED_EVENTS per page.
+ */
+export const UNASKED_MOVE = 'portal_unasked_move' as const;
+export const UNASKED_MOVE_VIAS = ['tp', 'blip', 'recreate'] as const;
+export type UnaskedMoveVia = typeof UNASKED_MOVE_VIAS[number];
+export const UNASKED_SHORT_HOP_M = 50;
+export const MAX_UNASKED_EVENTS = 6;
 /** WeenieError codes kept per event. */
 export const MAX_ERROR_CODES = 4;
 /** A chat template's longest. */
@@ -796,7 +816,19 @@ export interface PortalLateReplyEvent extends Ids {
   net?: PortalNetDiagnostics;
 }
 
-export type PortalEvent = PortalUseFailedEvent | PortalUsedEvent | PortalLateReplyEvent;
+/** OBS.unasked-server-move — see UNASKED_MOVE. */
+export interface PortalUnaskedMoveEvent extends Ids {
+  outcome: typeof UNASKED_MOVE;
+  via: UnaskedMoveVia;
+  dist: number | null;
+  dz: number | null;
+  sameBlock: boolean | null;
+  indoors: boolean;
+  transition: boolean;
+  tp: TeleportState;
+}
+
+export type PortalEvent = PortalUseFailedEvent | PortalUsedEvent | PortalLateReplyEvent | PortalUnaskedMoveEvent;
 
 export interface PortalUseReporterOptions {
   endpoint: string | null;
@@ -908,6 +940,10 @@ export class PortalUseReporter {
   private watch: Watch | null = null;
   private failedSent = 0;
   private usedSent = 0;
+  private unaskedSent = 0;
+  /** OBS.unasked-server-move — the last position sent before the pending PlayerTeleport, and whether it ended no watch. */
+  private tpFrom: SentPoint | null = null;
+  private tpUnasked = false;
   /** guid → when its last event went (the per-portal rate). */
   private readonly lastEventAt = new Map<number, number>();
   /** Portals the body overlapped at the last check; null = take the next check as the baseline (after a teleport, at entry). */
@@ -1158,6 +1194,8 @@ export class PortalUseReporter {
   /** PlayerTeleport: the server took us (portal space starts). The watch ends well; overlaps re-baseline. */
   teleported(): void {
     this.ledger.teleportReceived(this.now(), this.watch ? 'portal' : 'other');
+    this.tpFrom = this.lastSent;
+    this.tpUnasked = !this.watch;
     this.lateReply('teleport', null);
     this.overlapping = null;
     this.early = null;
@@ -1172,6 +1210,36 @@ export class PortalUseReporter {
     this.post({
       outcome: 'portal_used', ...this.ids(), trigger: w.trigger, wcid: u32(w.snap.wcid),
       ms: Math.max(0, Math.round(at - w.startedAt)), useSent: w.useSent, serverWalk: w.serverWalk, attempts: w.attempts,
+    });
+  }
+
+  /**
+   * OBS.unasked-server-move — the server placed the player at `to` (server frame): call it before positionPlaced.
+   * `indoors`: the placement's cell is an interior one; `transition`: a forced position that changed the movement mode.
+   */
+  serverMoved(via: UnaskedMoveVia, to: SentPoint | null, o: { indoors: boolean; transition?: boolean }): void {
+    const from = via === 'tp' ? this.tpFrom : this.lastSent;
+    if (via === 'tp') {
+      const unasked = this.tpUnasked;
+      this.tpFrom = null;
+      this.tpUnasked = false;
+      if (!unasked) return;
+    }
+    const ok = (q: SentPoint | null): q is SentPoint => !!q && Number.isFinite(q.x) && Number.isFinite(q.y) && Number.isFinite(q.z);
+    const known = ok(from) && ok(to);
+    const dist = known ? Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z) : null;
+    if (via === 'tp' && (dist === null || dist > UNASKED_SHORT_HOP_M)) return;
+    if (this.unaskedSent >= MAX_UNASKED_EVENTS) return;
+    this.unaskedSent++;
+    const m = (v: number): number => Math.round(Math.max(-99_999, Math.min(99_999, v)) * 10) / 10 + 0;
+    this.post({
+      outcome: UNASKED_MOVE, ...this.ids(), via,
+      dist: dist === null ? null : m(dist),
+      dz: known ? m(to.z - from.z) : null,
+      sameBlock: known ? Math.floor(from.x / 192) === Math.floor(to.x / 192) && Math.floor(from.y / 192) === Math.floor(to.y / 192) : null,
+      indoors: o.indoors === true,
+      transition: o.transition === true,
+      tp: this.teleportState(),
     });
   }
 

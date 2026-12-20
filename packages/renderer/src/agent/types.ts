@@ -120,9 +120,13 @@ export interface AgentSelf {
    * so the line that says you are over also says what to shed.
    */
   heaviest?: Array<{ name: string; burden: number; stack?: number; worn?: boolean }>;
+  /** Over 100% burden: what the server scales by it and the factor now (AgentApi.burdenEffectText). */
+  burdenEffect?: string;
   pyreals?: number;
   /** Trade notes carried (format.ts tradeNotesOf: by each row's Value), when any. */
-  tradeNotes?: { value: number; count: number; unpriced: number };
+  tradeNotes?: { value: number; count: number; unpriced: number; slots?: number; biggest?: number; biggerSold?: number[] };
+  /** The ammunition slot is nearly empty with a missile weapon ready: what is left and what the pack holds for it (ammo.ts ammoLowText). */
+  ammoLow?: string;
   /** The era's money rules (format.ts MoneyRules), when the host says them; without them the end-of-retail ones are said. */
   moneyRules?: { noteSell: number; noteIssuerBuy: number; noteForeignBuy: number; coinLossAboveLevel: number };
   xp?: { total: number; unassigned: number };
@@ -140,6 +144,8 @@ export interface AgentPackSlots {
   packs: Array<{ name: string; used: number; capacity: number; main: boolean }>;
   /** Free slots in all of them. */
   free: number;
+  /** With few slots free: the item names taking the most slots, most first (format.ts slotHogs). */
+  most?: Array<{ name: string; slots: number }>;
 }
 
 /**
@@ -481,6 +487,11 @@ export interface AgentItem {
   manaStone?: { charged: boolean; mana?: number; efficiency?: number };
   /** ArmorLevel (PropertyInt 28) from its appraisal: what the examine window shows, enchantments included. */
   armorLevel?: number;
+  /**
+   * The only appraisal of it the server answered as failed (AgentAppraisal.failed): `appraised` is not set, and what
+   * the appraisal lacks (an armor level, what food restores) is unknown, not absent.
+   */
+  appraisalFailed?: boolean;
   /** Its wield requirements from its appraisal, in the examine window's words; `met` when your character sheet says. */
   wieldReqs?: Array<{ text: string; met?: boolean }>;
 }
@@ -518,6 +529,8 @@ export interface AgentSpell {
   castChance?: number;
   /** The school's buffed skill that chance is for. */
   schoolSkill?: number;
+  /** The spell-bar tabs it is on (1-based; empty: on none). Unset when the host can't read the bars. */
+  bars?: number[];
 }
 
 /** Result of every action: ok + a human line the LLM can read. */

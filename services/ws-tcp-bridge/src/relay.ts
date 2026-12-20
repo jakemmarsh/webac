@@ -80,13 +80,31 @@ export class AgentRelay {
   /** A logged-in session's tab (the latest login of an account replaces the earlier one, as the server does). */
   register(peer: RelayPeer, key: string): RelayEntry {
     const old = this.byKey.get(key);
-    if (old && old.peer !== peer) this.remove(old.peer);
+    if (old && old.peer !== peer) this.supersede(old);
     const existing = this.byPeer.get(peer);
+    // (A superseded entry of this same socket, still answering old calls, becomes the account's again.)
     if (existing) { existing.key = key; this.byKey.set(key, existing); return existing; }
     const e: RelayEntry = { peer, key, relayOn: false, revokedBefore: 0, ownerSent: new Set(), parts: new Map(), character: null, screen: null, pending: new Map(), updatedAt: this.now() };
     this.byKey.set(key, e);
     this.byPeer.set(peer, e);
     return e;
+  }
+
+  /**
+   * Another socket now carries the account's relay (the tab's relay link to a new deployment, a handover, or a newer
+   * login): new calls go there, and the calls already sent down this one keep waiting for its answer. The tab answers
+   * on the socket a call came down (relayTab.ts handle's `send`), so a wait in flight when the tab linked afresh was
+   * failed as "the game disconnected" by a game that never left (hosted connector, prod 2026-12-20). The entry goes
+   * with its last pending call, or when the socket closes (`remove`: then they do fail, as before).
+   */
+  private supersede(e: RelayEntry): void {
+    if (this.byKey.get(e.key) === e) this.byKey.delete(e.key);
+    if (!e.pending.size) this.byPeer.delete(e.peer);
+  }
+
+  /** A superseded entry (no longer its account's) with nothing left to answer is let go. */
+  private settle(e: RelayEntry): void {
+    if (!e.pending.size && this.byKey.get(e.key) !== e && this.byPeer.get(e.peer) === e) this.byPeer.delete(e.peer);
   }
 
   /** The session closed: its calls fail with the reconnect advice. */
@@ -111,6 +129,9 @@ export class AgentRelay {
     const e = this.byPeer.get(peer);
     if (!e) return true;
     e.updatedAt = this.now();
+    // A superseded socket only answers the calls it was sent: the account's state is the newer socket's. With the
+    // newer one gone (it closed first), this one is the account's again.
+    if (f.kind === 'state' && this.byKey.get(e.key) !== e) { if (this.byKey.has(e.key)) return true; this.byKey.set(e.key, e); }
     if (f.kind === 'state') { e.relayOn = f.relay; e.character = f.character; e.screen = f.screen; e.revokedBefore = f.revokedBefore; return true; }
     if (f.kind === 'part') {
       // Only for a call still waiting; the slices join back into the agentResult text.
@@ -133,6 +154,7 @@ export class AgentRelay {
     if (!p) return true;
     e.pending.delete(f.id);
     clearTimeout(p.timer);
+    this.settle(e);
     if (f.ok) p.resolve(f.result); else p.reject(new Error(f.error ?? 'the call failed'));
     return true;
   }
@@ -143,7 +165,7 @@ export class AgentRelay {
   entryOf(peer: RelayPeer): RelayEntry | undefined { return this.byPeer.get(peer); }
 
   /** Whether this session is the one the relay calls for its account. */
-  holds(peer: RelayPeer): boolean { return this.byPeer.has(peer); }
+  holds(peer: RelayPeer): boolean { const e = this.byPeer.get(peer); return !!e && this.byKey.get(e.key) === e; }
 
   /** Why this account's next call must wait, or null (and the call is counted). */
   overLimit(key: string): string | null {
@@ -171,7 +193,7 @@ export class AgentRelay {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       // The tab enforces the deadline on its side too; this one covers a tab that went quiet.
-      const timer = setTimeout(() => { e.pending.delete(id); e.parts.delete(id); reject(new Error(`no answer from the game in ${Math.round((deadlineMs + 5000) / 1000)} s`)); }, deadlineMs + 5000);
+      const timer = setTimeout(() => { e.pending.delete(id); e.parts.delete(id); this.settle(e); reject(new Error(`no answer from the game in ${Math.round((deadlineMs + 5000) / 1000)} s`)); }, deadlineMs + 5000);
       e.pending.set(id, { resolve, reject, timer });
       try { e.peer.send(JSON.stringify({ agent: { id, method, args, deadlineMs } })); } catch (err) { clearTimeout(timer); e.pending.delete(id); reject(err as Error); }
     });

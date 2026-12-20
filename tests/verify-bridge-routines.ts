@@ -14,7 +14,8 @@ import { gunzipSync } from 'zlib';
 import { WebSocket } from 'ws';
 import { automationAllowed, resolveBridgeConfig, type BridgeConfig } from '../services/ws-tcp-bridge/src/bridgeUtil';
 import { createBridgeServer, type BridgeServer } from '../services/ws-tcp-bridge/src/server';
-import { RoutineTokens, TOKEN_GRACE_MS, readCharacterListAccount, readCharacterListAccount1999 } from '../services/ws-tcp-bridge/src/routines';
+import { RoutineTokens, SEALED_TOKEN_TTL_MS, TOKEN_GRACE_MS, readCharacterListAccount, readCharacterListAccount1999 } from '../services/ws-tcp-bridge/src/routines';
+import { Sealer } from '../services/ws-tcp-bridge/src/oauth';
 import { EXAMPLE_HUNT_PROFILE, emptyRoutineDoc } from '../packages/shared/src/routines/index';
 
 function str16(s: string): Buffer {
@@ -82,6 +83,39 @@ describe('routine tokens', () => {
     t += 2;
     expect(tokens.lookup(a)).toBeNull();
     expect(tokens.lookup('f'.repeat(48))).toBeNull();
+  });
+});
+
+describe('sealed routine tokens (BUG.routines-401-during-drain): one deployment\'s token opens /routines on another', () => {
+  const SECRET = 'handover '.repeat(5);
+  it('a token the draining bridge made is good on the new one with the same secret, until its TTL; never with another secret', () => {
+    let t = 1_000_000;
+    const old = new RoutineTokens(() => t, new Sealer(SECRET));
+    const fresh = new RoutineTokens(() => t, new Sealer(SECRET));
+    const stranger = new RoutineTokens(() => t, new Sealer('another-secret-that-is-also-32-chars-long!'));
+    const plain = new RoutineTokens(() => t);
+    expect(old.ttlMs).toBe(SEALED_TOKEN_TTL_MS);
+    expect(plain.ttlMs).toBeNull();
+    const tok = old.issue(7, 'coldeve', 'someaccount');
+    expect(tok).toMatch(/^rt1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+    expect(fresh.lookup(tok)).toEqual({ server: 'coldeve', account: 'someaccount' });
+    expect(stranger.lookup(tok)).toBeNull();
+    expect(plain.lookup(tok)).toBeNull();
+    // Tampered, or another kind of sealed value under the same secret: refused.
+    expect(fresh.lookup(tok.slice(0, -2) + (tok.endsWith('AA') ? 'BB' : 'AA'))).toBeNull();
+    expect(fresh.lookup(new Sealer(SECRET).seal('h1', { s: 'coldeve', a: 'someaccount', e: t + 1000 }).replace(/^h1/, 'rt1'))).toBeNull();
+    // The old session ending changes nothing for a sealed token; its TTL does.
+    old.sessionEnded(7);
+    t += SEALED_TOKEN_TTL_MS;
+    expect(fresh.lookup(tok)).not.toBeNull();
+    t += 1;
+    expect(fresh.lookup(tok)).toBeNull();
+    expect(old.lookup(tok)).toBeNull();
+    // A process-kept token (no secret) is as before, and unknown to the other process.
+    const hex = plain.issue(1, 'coldeve', 'someaccount');
+    expect(hex).toMatch(/^[0-9a-f]{48}$/);
+    expect(plain.lookup(hex)).not.toBeNull();
+    expect(fresh.lookup(hex)).toBeNull();
   });
 });
 
@@ -174,6 +208,53 @@ describe('/routines through the bridge', () => {
     expect((await fetch(base, { headers: auth })).status).toBe(200);
     clock += TOKEN_GRACE_MS + 1;
     expect((await fetch(base, { headers: auth })).status).toBe(401);
+  });
+
+  it('during a deploy: the session is on the draining bridge, /routines goes to the new one, and its token opens it there', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bridge-routines-drain-'));
+    udp = dgram.createSocket('udp4');
+    const got: dgram.RemoteInfo[] = [];
+    udp.on('message', (_m, r) => got.push(r));
+    await new Promise<void>((r) => udp!.bind(0, '127.0.0.1', () => r()));
+    const srvPort = udp.address().port;
+    const secret = { BRIDGE_HANDOVER_SECRET: 'handover '.repeat(5) };
+    let clock = Date.now();
+    const start = (env: Record<string, string>) => createBridgeServer(config({ BRIDGE_ROUTINES_DIR: dir, ...env }, srvPort), { log: silent, now: () => clock });
+    bridge = start(secret); // the old deployment: the session's socket is here
+    const newer = start(secret); // the new deployment: nginx sends HTTP here
+    const noSecret = start({}); // a deployment without the secret
+    try {
+      const oldPort = await bridge.listen();
+      const newBase = `http://127.0.0.1:${await newer.listen()}/routines`;
+      const noSecretBase = `http://127.0.0.1:${await noSecret.listen()}/routines`;
+      const ws = await open(`ws://127.0.0.1:${oldPort}/`);
+      const pkt = Buffer.alloc(24); pkt.writeUInt32LE(0x10000, 4);
+      ws.send(pkt);
+      await until(() => got.length > 0);
+      udp.send(characterListPacket('agentclaude', ['Claude']), got[0].port, got[0].address);
+      let r: any = null;
+      for (let i = 0; i < 50 && !r?.routines; i++) { r = await textReply(ws, 'routines'); if (!r.routines) await new Promise((x) => setTimeout(x, 20)); }
+      expect(r.routines).toMatchObject({ server: 'local-eor', account: 'agentclaude', ttlMs: SEALED_TOKEN_TTL_MS });
+      const auth = { authorization: `Bearer ${r.routines.token}` };
+      // The new deployment never saw this session, and serves its account's routines: read, write, re-check.
+      const doc = { ...emptyRoutineDoc('local-eor', 'agentclaude'), profiles: [EXAMPLE_HUNT_PROFILE] };
+      const put = await fetch(newBase, { method: 'PUT', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify(doc) });
+      expect(put.status).toBe(200);
+      const stamped = (await put.json()).updatedAt as string;
+      expect(await (await fetch(`${newBase}?since=${encodeURIComponent(stamped)}`, { headers: auth })).json()).toEqual({ unchanged: true, updatedAt: stamped });
+      expect((await (await fetch(`http://127.0.0.1:${oldPort}/routines`, { headers: auth })).json()).profiles).toHaveLength(1);
+      // Only for its own account, and not on a deployment without the secret.
+      expect((await fetch(newBase, { method: 'PUT', headers: auth, body: JSON.stringify({ ...doc, account: 'testacjs' }) })).status).toBe(422);
+      expect((await fetch(noSecretBase, { headers: auth })).status).toBe(401);
+      expect((await fetch(newBase, { headers: { authorization: 'Bearer rt1.AAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAAAA' } })).status).toBe(401);
+      // It runs out by its TTL, session or no session.
+      clock += SEALED_TOKEN_TTL_MS + 1;
+      expect((await fetch(newBase, { headers: auth })).status).toBe(401);
+      ws.close();
+    } finally {
+      await newer.shutdown();
+      await noSecret.shutdown();
+    }
   });
 
   it('the automation UI allowlist: by the account the server reported, per server or any server', async () => {

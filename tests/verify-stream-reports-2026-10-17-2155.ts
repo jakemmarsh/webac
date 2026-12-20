@@ -172,7 +172,7 @@ describe('8. equip says what the swap does to your armor; loot from your corpse 
     swapOn(GREAVES, LEGGINGS);
     const r = await settle(api, host, api.equip(GREAVES.guid), 10_000);
     expect(r?.ok).toBe(true);
-    expect(r?.message).toContain('taking off Platemail Leggings #800008b0 (AL ? (not appraised), covers upper legs + lower legs) for Studded Leather Greaves #80004301 (AL ? (not appraised), covers lower legs)');
+    expect(r?.message).toContain('taking off Platemail Leggings #800008b0 (AL not appraised, covers upper legs + lower legs) for Studded Leather Greaves #80004301 (AL not appraised, covers lower legs)');
     expect(r?.message).toContain('appraise Studded Leather Greaves #80004301 and Platemail Leggings #800008b0 to compare armor levels (ac_appraise)');
     expect(r?.message).toContain('leaves your upper legs (only Trousers) with no armor');
   });

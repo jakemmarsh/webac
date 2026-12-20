@@ -110,7 +110,18 @@ function partsOf(it: AgentItem, mask: number): BodyPart[] {
   return BODY_PARTS.filter((p) => (mask & (p.wear | p.armor)) !== 0);
 }
 
-const alText = (it: AgentItem): string => (it.armorLevel !== undefined ? `AL ${it.armorLevel}` : 'AL ?');
+/**
+ * An item's armor level as text. A number only when an appraisal gave one; "no armor level" only when an appraisal
+ * that succeeded gave none (clothing); otherwise "AL not appraised", never a 0 or a "?" that reads as one: after a
+ * reload of the tab every worn piece read "(no armor level)" and Slippers "AL 0" compared equal to boots nothing had
+ * appraised (AC1999, prod 2026-12-20). A failed appraisal (the AC1999 server's skill roll) says so.
+ */
+export function alLabel(it: AgentItem): string {
+  if (it.armorLevel !== undefined) return `AL ${it.armorLevel}`;
+  if (it.appraised) return 'no armor level';
+  return it.appraisalFailed ? 'AL not appraised: your last appraisal of it failed (ac_appraise tries again)' : 'AL not appraised';
+}
+const alText = alLabel;
 
 /** "Leather Gauntlets #80000d74" */
 const tag = (it: AgentItem): string => `${it.name} #${it.guid.toString(16)}`;
@@ -154,7 +165,7 @@ export function gearView(items: readonly AgentItem[]): GearView {
       if (described.has(w.guid)) return `${w.name} (above)`;
       described.add(w.guid);
       const parts = partsOf(w, w.mask ?? 0).map((p) => p.name);
-      const al = w.armorLevel !== undefined ? `AL ${w.armorLevel}` : w.appraised ? 'no armor level' : 'AL ? (appraise it to see)';
+      const al = w.armorLevel !== undefined || w.appraised ? alLabel(w) : `${alLabel(w)} (ac_appraise it)`;
       return `${tag(w)} (${al}${parts.length > 1 ? `; covers ${parts.join(', ')}` : ''})`;
     });
     // A part with two layers and only clothing on it (a shirt, no armor over it).
@@ -273,7 +284,7 @@ export function wearCompare(it: AgentItem, items: readonly AgentItem[]): WearCom
   const on = worn(items);
   const known = (x: AgentItem): boolean => x.armorLevel !== undefined || !!x.appraised;
   const al = (x: AgentItem): number => x.armorLevel ?? 0;
-  const head = `${tag(it)} (${known(it) ? `AL ${al(it)}` : 'AL ?'})`;
+  const head = `${tag(it)} (${alLabel(it)})`;
   if (!(vl & BODY_BITS)) {
     // A shield: one slot, its armor level against the one held.
     const held = on.filter((w) => ((w.mask ?? 0) & SHIELD_BIT) !== 0);
@@ -284,7 +295,7 @@ export function wearCompare(it: AgentItem, items: readonly AgentItem[]): WearCom
     if (un.length) return { text: `${head} against your ${held.map(tag).join(', ')}: not compared: no appraisal of ${un.map(tag).join(' and ')} yet (ac_appraise)`, verdict: 'unknown', unappraised: un };
     const was = held.reduce((t, w) => t + al(w), 0), d = al(it) - was;
     const verdict = d > 0 ? 'better' : d < 0 ? 'worse' : 'same';
-    return { text: `${head} against your ${held.map((w) => `${tag(w)} (AL ${al(w)})`).join(', ')}: ${d > 0 ? `BETTER by ${d}` : d < 0 ? `WORSE by ${-d}` : 'the same armor level'}`, verdict, unappraised: [] };
+    return { text: `${head} against your ${held.map((w) => `${tag(w)} (${alLabel(w)})`).join(', ')}: ${d > 0 ? `BETTER by ${d}` : d < 0 ? `WORSE by ${-d}` : 'the same armor level'}`, verdict, unappraised: [] };
   }
   const mine = partsOf(it, vl);
   const off = wearReplaces(it, items);
@@ -293,7 +304,7 @@ export function wearCompare(it: AgentItem, items: readonly AgentItem[]): WearCom
   const parts = BODY_PARTS.filter((p) => mine.includes(p) || off.some((w) => covers(w, p)));
   const touching = on.filter((w) => parts.some((p) => covers(w, p)));
   const un = [it, ...touching].filter((x) => !known(x));
-  const offText = off.length ? `takes off ${off.map((w) => `${tag(w)} (${known(w) ? `AL ${al(w)}` : 'AL ?'}${partsOf(w, w.mask ?? 0).length > 1 ? `, covers ${partsOf(w, w.mask ?? 0).map((p) => p.name).join(' + ')}` : ''})`).join(' and ')}` : 'takes nothing off';
+  const offText = off.length ? `takes off ${off.map((w) => `${tag(w)} (${alLabel(w)}${partsOf(w, w.mask ?? 0).length > 1 ? `, covers ${partsOf(w, w.mask ?? 0).map((p) => p.name).join(' + ')}` : ''})`).join(' and ')}` : 'takes nothing off';
   const bare = parts.filter((p) => !mine.includes(p) && !kept.some((w) => covers(w, p))).map((p) => p.name);
   const bareText = bare.length ? `; would leave BARE: ${bare.join(', ')}` : '';
   const what = `${head} covers ${mine.map((p) => p.name).join(' + ')}; wearing it ${offText}`;
@@ -402,7 +413,7 @@ export function equipSwapText(guid: number, before: readonly AgentItem[], after:
   const lines: string[] = [];
   const body = (it: AgentItem): boolean => ((it.mask ?? 0) & BODY_BITS) !== 0 || ((it.validLocations ?? 0) & BODY_BITS) !== 0;
   const parts = (it: AgentItem): string[] => partsOf(it, it.mask ?? it.validLocations ?? 0).map((p) => p.name);
-  const al = (it: AgentItem): string => (it.armorLevel !== undefined ? `AL ${it.armorLevel}` : it.appraised ? 'no armor level' : 'AL ? (not appraised)');
+  const al = alLabel;
   const desc = (it: AgentItem): string => { const ps = parts(it); return `${tag(it)} (${al(it)}${ps.length ? `, covers ${ps.join(' + ')}` : ''})`; };
   const armorOff = off.filter(body);
   if (put && body(put) && armorOff.length) {

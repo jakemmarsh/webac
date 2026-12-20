@@ -86,6 +86,10 @@ describe('the relay pieces', () => {
     const p = relay.call(key, 'observe', [{ radius: 30 }], 1000);
     expect(sent.at(-1)).toMatch(/^a \{"agent":\{"id":\d+,"method":"observe","args":\[\{"radius":30\}\],"deadlineMs":1000\}\}$/);
     relay.register(b, key);
+    // The replaced tab's call in flight is not failed by the new login (2026-12-20: a tab joining returned "the game
+    // disconnected" for a wait on a tab that never left); only that socket's own close fails it.
+    await expect(Promise.race([p, new Promise((r) => setTimeout(() => r('pending'), 20))])).resolves.toBe('pending');
+    relay.remove(a);
     await expect(p).rejects.toThrow(DISCONNECTED);
     await expect(relay.call(key, 'observe')).rejects.toThrow('switched off');
     relay.onText(b, '{"agentState":{"relay":"on"}}');

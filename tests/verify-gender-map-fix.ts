@@ -73,7 +73,9 @@ describe('GameUI gender display (FAITHFUL.279, behavioural)', () => {
     expect(genderLabel(Gender.Female)).toBe('Female');
   });
 
-  it('Invalid (0) is NOT Female (the pre-fix { 0: \'Female\' } literal) — it falls back to "Unknown"', () => {
-    expect(genderLabel(Gender.Invalid)).toBe('Unknown');
+  it('Invalid (0) is NOT Female (the pre-fix { 0: \'Female\' } literal) — it is left out, as retail', () => {
+    // AppraisalSystem::InqGenderHeritageDisplay @ 005b5ae0 writes no gender word for 0
+    // (BUG.char-panel-unknown-name: it was a made-up "Unknown").
+    expect(genderLabel(Gender.Invalid)).toBe('');
   });
 });

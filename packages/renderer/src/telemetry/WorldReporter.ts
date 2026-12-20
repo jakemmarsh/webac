@@ -37,6 +37,8 @@
 import { boundNetDiagnostics, NET_DIAG_END_CAUSES } from '@ac/network';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
 import { BOOT_REASON_TOKENS, type BootReasonToken } from './PreworldReporter.js';
+// The leaf module, never boot/WebGlDiagnosis.js: that one imports this file (BUG.webgl-causes-init-cycle).
+import { WEBGL_FAILURE_CAUSES } from '../boot/WebGlFailureCauses.js';
 import { FRAME_PHASES, PHASE, ROUTINE_PHASES, opToken, type ProgramKindNote } from './MainThreadCost.js';
 
 /** TELEM.first-minute-after-cover-programs — the most kinds a first_minute names (the bridge's cap too). */
@@ -156,8 +158,16 @@ export const MAX_CONTEXT_LOSSES = 8;
 export const RESOURCE_BEAT_VISIBLE_MS = 15 * 60_000;
 /** A page sends at most this many resource beats (16 h of visible play), a budget apart from MAX_WORLD_EVENTS. */
 export const MAX_RESOURCE_BEATS = 64;
-/** Why a beat went out: the visible-time interval, or a WebGL loss of the game canvas (sampled at the loss). */
-export const RESOURCE_BEAT_WHYS = ['interval', 'context_lost'] as const;
+/**
+ * Why a beat went out: the visible-time interval, a WebGL loss of the game canvas (sampled at the loss), or
+ * `hidden`: the same interval of time the page spent hidden in the world WITH ITS TICK RUNNING (a tab an
+ * agent or a routine plays in the background: the frame step runs there without drawing, scene/BackgroundTicker.ts,
+ * and it streams, uploads and frees like a visible one). Prod 2026-12-20: a tab driven hidden for hours lost
+ * its context twice and had sent no interval beat, so nothing showed what it held before the losses. A tick
+ * that ran late still counts as one stall at most: a frozen or sleeping page adds nothing, and a hidden page
+ * whose timers the browser slowed to one a minute beats every three hours.
+ */
+export const RESOURCE_BEAT_WHYS = ['interval', 'context_lost', 'hidden'] as const;
 export type ResourceBeatWhy = typeof RESOURCE_BEAT_WHYS[number];
 
 /**
@@ -165,6 +175,18 @@ export type ResourceBeatWhy = typeof RESOURCE_BEAT_WHYS[number];
  * (prod 2026-12: one Chrome / macOS machine lost its WebGL context ~140 min after each page load; the
  * first_minute counts are one sample). Whole numbers only; a count with no source is null.
  */
+/**
+ * OBS.context-lost-probe — when the lost-graphics notice went up, could the browser make a new WebGL 2 context?
+ * 'ok', or boot/WebGlDiagnosis.ts's cause ('context_lost_after_crash' = Chromium's crash block on the site).
+ * 'ok' with the game context still lost means the browser has graphics again and only this context is gone.
+ */
+export const LOST_PROBES = ['ok', ...WEBGL_FAILURE_CAUSES] as const;
+export type LostProbe = typeof LOST_PROBES[number];
+
+/** Bounds of a beat's canvasPx (2^31 px = 8 GiB of RGBA) and viewRenders. */
+export const MAX_CANVAS_PX = 2_147_483_647;
+export const MAX_VIEW_RENDERS = 1_000_000_000;
+
 export interface ResourceBeatEvent {
   outcome: 'resource_beat';
   era: string;
@@ -192,6 +214,10 @@ export interface ResourceBeatEvent {
   /** Elements in the document, and the <canvas> elements among them. */
   domNodes: number | null;
   domCanvases: number | null;
+  /** The pixels those canvases hold between them (sum of width × height; × 4 = bytes of backing store). */
+  canvasPx: number | null;
+  /** Offscreen view renders since page load (CreatureViewRender.viewRenderCount): each a render target + readback. */
+  viewRenders: number | null;
   /** WebGL contexts our own code holds (ContextHealth liveWebGlContexts). */
   glContexts: number | null;
   /** The fx phase's live emitters / scripts / detached holders (PhysicsScriptPlayer.fxState). */
@@ -255,6 +281,8 @@ export interface FirstMinuteEvent {
    */
   lostNoticeShown: boolean;
   lostNoticeReload: boolean;
+  /** OBS.context-lost-probe — a new WebGL 2 context at the notice: 'ok' or the cause (LOST_PROBES); absent with no notice. */
+  lostProbe?: LostProbe;
   /** OBS.context-loss-timeline — the session's first MAX_CONTEXT_LOSSES losses, oldest first (empty: none). */
   contextLosses: ContextLossEntry[];
   gpu: GpuClass;
@@ -505,6 +533,8 @@ export interface WorldLeftEvent {
    */
   lostNoticeShown: boolean;
   lostNoticeReload: boolean;
+  /** OBS.context-lost-probe — a new WebGL 2 context at the notice: 'ok' or the cause (LOST_PROBES); absent with no notice. */
+  lostProbe?: LostProbe;
   /** OBS.context-loss-timeline — the session's first MAX_CONTEXT_LOSSES losses, oldest first (empty: none). */
   contextLosses: ContextLossEntry[];
   errors: number;
@@ -606,6 +636,10 @@ export interface WorldReporterSources {
   /** TELEM.resource-beat — elements in the document / its <canvas> elements (pageResourceSources), read at a beat. */
   domNodes?: () => number | null;
   domCanvases?: () => number | null;
+  /** TELEM.resource-beat — width × height summed over the document's canvases (pageResourceSources), read at a beat. */
+  canvasPx?: () => number | null;
+  /** TELEM.resource-beat — offscreen view renders since page load (CreatureViewRender.viewRenderCount). */
+  viewRenders?: () => number;
 }
 
 /**
@@ -613,9 +647,9 @@ export interface WorldReporterSources {
  * live collection's length or a number the browser keeps; none is called outside a beat.
  */
 export function pageResourceSources(
-  doc: { getElementsByTagName(name: string): { length: number } } | null | undefined,
+  doc: { getElementsByTagName(name: string): ArrayLike<{ width?: unknown; height?: unknown }> } | null | undefined,
   perf: { memory?: { usedJSHeapSize?: unknown } } | null | undefined,
-): Pick<WorldReporterSources, 'heapMb' | 'domNodes' | 'domCanvases'> {
+): Pick<WorldReporterSources, 'heapMb' | 'domNodes' | 'domCanvases' | 'canvasPx'> {
   return {
     heapMb: () => {
       const used = perf?.memory?.usedJSHeapSize;
@@ -623,6 +657,16 @@ export function pageResourceSources(
     },
     domNodes: () => (doc ? doc.getElementsByTagName('*').length : null),
     domCanvases: () => (doc ? doc.getElementsByTagName('canvas').length : null),
+    canvasPx: () => {
+      if (!doc) return null;
+      const list = doc.getElementsByTagName('canvas');
+      let px = 0;
+      for (let i = 0; i < list.length; i++) {
+        const w = list[i].width, h = list[i].height;
+        if (typeof w === 'number' && typeof h === 'number' && w > 0 && h > 0) px += w * h;
+      }
+      return px;
+    },
   };
 }
 
@@ -850,6 +894,7 @@ export class WorldReporter {
   private lastTeleportAt: number | null = null;
   /** BUG.webgl-lost-no-notice — the lost-graphics notice showed this session / its Reload was pressed. */
   private lostNoticeShown = false;
+  private lostProbe: LostProbe | null = null;
   private lostNoticeReload = false;
   private frames = 0;
   private worldFrames = 0;
@@ -931,6 +976,7 @@ export class WorldReporter {
    */
   private worldVisibleMs = 0;
   private sinceBeatVisibleMs = 0;
+  private sinceBeatHiddenMs = 0;
   private beats = 0;
 
   constructor(private readonly opts: WorldReporterOptions) {
@@ -1062,6 +1108,7 @@ export class WorldReporter {
     this.contextLosses = [];
     this.contextLossEntry = null;
     this.lostNoticeShown = false;
+    this.lostProbe = null;
     this.lostNoticeReload = false;
     this.frames = 0;
     this.worldFrames = 0;
@@ -1268,9 +1315,14 @@ export class WorldReporter {
     return Math.max(0, Math.round(this.now() - from));
   }
 
-  /** BUG.webgl-lost-no-notice — the lost-graphics notice went up. */
-  lostNoticeShownNow(): void {
-    if (this.enterAt !== null) this.lostNoticeShown = true;
+  /**
+   * BUG.webgl-lost-no-notice — the lost-graphics notice went up. `probe` (OBS.context-lost-probe): whether a
+   * new WebGL 2 context could be made at that moment, 'ok' or why not (a LOST_PROBES token).
+   */
+  lostNoticeShownNow(probe?: string | null): void {
+    if (this.enterAt === null) return;
+    this.lostNoticeShown = true;
+    this.lostProbe = (LOST_PROBES as readonly string[]).includes(probe ?? '') ? probe as LostProbe : null;
   }
 
   /** BUG.webgl-lost-no-notice — the player pressed the notice's Reload (the pagehide's report carries it). */
@@ -1279,7 +1331,7 @@ export class WorldReporter {
   }
 
   /** TELEMETRY.context-restore — the loss / restore fields at `at`. */
-  private contextFields(at: number): Pick<FirstMinuteEvent, 'contextRestored' | 'contextLossCount' | 'restoreMs' | 'lostForMs' | 'lostNoticeShown' | 'lostNoticeReload'> {
+  private contextFields(at: number): Pick<FirstMinuteEvent, 'contextRestored' | 'contextLossCount' | 'restoreMs' | 'lostForMs' | 'lostNoticeShown' | 'lostNoticeReload' | 'lostProbe'> {
     const lostAt = this.contextLostAt;
     const restoredAt = this.contextRestoredAt;
     return {
@@ -1289,6 +1341,7 @@ export class WorldReporter {
       lostForMs: lostAt !== null && restoredAt === null ? count(Math.max(0, at - lostAt), SESSION_CAP_MS) : null,
       lostNoticeShown: this.lostNoticeShown,
       lostNoticeReload: this.lostNoticeReload,
+      ...(this.lostProbe !== null ? { lostProbe: this.lostProbe } : {}),
     };
   }
 
@@ -1308,6 +1361,13 @@ export class WorldReporter {
       if (this.sinceBeatVisibleMs >= (this.opts.resourceBeatMs ?? RESOURCE_BEAT_VISIBLE_MS)) {
         this.sinceBeatVisibleMs = 0;
         this.sendResourceBeat('interval', at);
+      }
+    } else if (sinceTick > 0) {
+      // Hidden and running (RESOURCE_BEAT_WHYS 'hidden'): its own count, so visibleMs stays visible time.
+      this.sinceBeatHiddenMs += Math.min(sinceTick, STALL_MS);
+      if (this.sinceBeatHiddenMs >= (this.opts.resourceBeatMs ?? RESOURCE_BEAT_VISIBLE_MS)) {
+        this.sinceBeatHiddenMs = 0;
+        this.sendResourceBeat('hidden', at);
       }
     }
     this.pollModal(at);
@@ -1537,6 +1597,8 @@ export class WorldReporter {
       ...(heap !== null ? { heapMb: heap } : {}),
       domNodes: count(safe(this.src.domNodes, null), 10_000_000),
       domCanvases: count(safe(this.src.domCanvases, null), 1_000_000),
+      canvasPx: count(safe(this.src.canvasPx, null), MAX_CANVAS_PX),
+      viewRenders: count(safe(this.src.viewRenders, NaN), MAX_VIEW_RENDERS),
       glContexts: count(safe(this.src.glContexts, NaN), MAX_GL_CONTEXTS),
       fxEmitters: count(fx?.emitters, 1_000_000),
       fxScripts: count(fx?.scripts, 1_000_000),

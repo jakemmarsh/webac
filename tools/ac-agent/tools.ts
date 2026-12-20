@@ -5,7 +5,7 @@
  * front ends get it.
  */
 import {
-  filterInventory, formatEvents, formatInventory, formatInventoryFiltered, formatObservation, formatSpells, formatTrace, packSlotsText,
+  filterInventory, formatEvents, formatInventory, formatInventoryFiltered, formatObservation, formatSpells, formatTrace, spellsOffBar, packSlotsText,
 } from '../../packages/renderer/src/agent/format.ts';
 import type { AgentEvent, AgentItem, AgentPackSlots, AgentObservation, AgentResult, AgentSpell, AgentStatus, AgentTracePoint } from '../../packages/renderer/src/agent/types.ts';
 import { formatGear } from '../../packages/renderer/src/agent/gear.ts';
@@ -109,6 +109,22 @@ export interface HostedConnection {
   screen: string | null;
   /** Multiboxing: every tab this connection plays (tools take account= to pick one). */
   linked?: Array<{ account: string; tab: 'none' | 'off' | 'on'; character: string | null; screen: string | null }>;
+  /**
+   * The tool set this bridge serves now (mcp-server.ts hostedToolsVersion) and, when this Claude session read its
+   * tool list from an older one (its MCP session id says which), the names served now.
+   */
+  tools?: { version: string; count: number; changedSince?: string[] };
+}
+
+/** A linked tab's row in ac_status: where it is, with its own character when it has one in the world. */
+function linkedRowText(l: { tab: 'none' | 'off' | 'on'; character: string | null; screen: string | null }): string {
+  if (l.tab === 'none') return 'not open';
+  if (l.tab === 'off') return 'open, Claude switched off';
+  const inWorld = l.screen === 'world' || l.screen === 'portal-space';
+  if (l.character) return `in the world as ${l.character}`;
+  // In the world with no name from the tab yet: said as that, never as the bare screen ("world").
+  if (inWorld) return 'in the world (its character\'s name has not reached the bridge yet: ac_status account=<this account> reads it from the tab)';
+  return l.screen === 'character-select' ? 'at character select' : l.screen ?? 'open';
 }
 
 /** ac_status's text, from the bridge's view and the tab's own (either can be missing). */
@@ -117,7 +133,10 @@ export function formatStatus(conn: HostedConnection | null, tab: AgentStatus | n
   if (conn?.linked && conn.linked.length > 1) {
     // Multiboxing: every linked tab, then this one's detail.
     lines.push(`this connection plays ${conn.linked.length} accounts, one tab each; pass account= to pick (the account, or its character in the world):`);
-    for (const l of conn.linked) lines.push(`  ${l.account}: ${l.tab === 'none' ? 'not open' : l.tab === 'off' ? 'open, Claude switched off' : l.character ? `in the world as ${l.character}` : (l.screen ?? 'open')}`);
+    for (const l of conn.linked) lines.push(`  ${l.account}: ${linkedRowText(l)}`);
+    // Two tabs with one character name (one per account or server): account= by the name would be a guess.
+    const names = conn.linked.map((l) => l.character?.toLowerCase()).filter((n): n is string => !!n);
+    if (new Set(names).size < names.length) lines.push('  (two of these characters share a name: pick with account=<the account>, not the character)');
   }
   if (conn) {
     lines.push(`account ${conn.account}; this connection plays ${conn.characters === 'any' ? 'any of its characters' : `only ${conn.characters.join(', ')}`}`);
@@ -134,6 +153,12 @@ export function formatStatus(conn: HostedConnection | null, tab: AgentStatus | n
     if (tab.control === 'player') lines.push('control: the player took over. Acting calls are refused until they have been idle 60 s; reading still works.');
     else if (tab.control === 'paused') lines.push('control: paused by the player. Every call is refused until they type /automation resume.');
   } else if (tabError && (!conn || conn.tab === 'on')) lines.push(`game: ${tabError}`);
+  if (conn?.tools) {
+    const t = conn.tools;
+    lines.push(t.changedSince
+      ? `tools: the bridge was updated after this Claude session connected, and its tool set changed (set ${t.version}, ${t.count} tools now: ${t.changedSince.join(', ')}). Claude reads the tool list when the connector connects, and the bridge has no way to push a new one: if a tool named here or in the guide is missing from yours, ask the player to disconnect and reconnect the WebAC connector in Claude (Settings → Connectors), or to start a new conversation; the game tab needs nothing.`
+      : `tools: ${t.count} in this connector (set ${t.version})`);
+  }
   return lines.join('\n');
 }
 /** The caller for this request when one is set (the hosted connector runs each MCP call inside one). */
@@ -432,6 +457,8 @@ export function routineSettings(raw: unknown): { settings: Record<string, string
 /** ac_routines' actions; list is what a bare `routines` does (both stream players typed `./ac routines`, 2026-10-16). */
 export const ROUTINES_ACTIONS = ['list', 'show', 'explain', 'example', 'validate', 'set', 'import', 'export'] as const;
 /** ac_routine's actions; status is what a bare `routine` does. */
+/** ac_spell_bar's actions. */
+export const SPELL_BAR_ACTIONS = ['list', 'add', 'remove'] as const;
 export const ROUTINE_ACTIONS = ['run', 'pause', 'resume', 'stop', 'status', 'dryrun'] as const;
 /** The action asked for, or the default when none was given ("unknown action undefined" before, 2026-10-16). */
 export function routinesAction(a: unknown, fallback = 'list'): string {
@@ -721,15 +748,43 @@ export const TOOLS: AgentTool[] = [
   },
   {
     name: 'ac_spells',
-    description: 'Spells in your spellbook, optionally filtered by name/school text. Lists the first `max`, then says how many more match (narrow the filter or raise max to see them).',
-    props: { ...PROFILE_PROP, filter: { type: 'string', description: 'Text to match (e.g. "Flame Bolt", "Life", "Self").' }, max: { type: 'number', description: 'Default 40.' } },
+    description: 'Spells in your spellbook, optionally filtered by name/school text, each with the spell-bar tabs it is on. Lists the first `max`, then says how many more match (narrow the filter or raise max to see them).',
+    props: { ...PROFILE_PROP, filter: { type: 'string', description: 'Text to match (e.g. "Flame Bolt", "Life", "Self").' }, max: { type: 'number', description: 'Default 40.' }, off_bar: { type: 'boolean', description: 'Only the spells on none of your spell bars (ac_spell_bar adds them).' } },
     // Every match from the page, cut here so the reply can say what was left out: filter=Other stopped at 40 with
     // the Swift Killer Others and silently dropped every Blood Drinker Other after them (2026-10-16).
-    async run(a) { return { text: formatSpells(await callerFor(a.profile).call<AgentSpell[]>('spells', [a.filter ?? '', 100_000]), Number(a.max ?? 40) || 40) }; },
+    async run(a) {
+      const all = await callerFor(a.profile).call<AgentSpell[]>('spells', [a.filter ?? '', 100_000]);
+      const max = Number(a.max ?? 40) || 40;
+      if (!a.off_bar) return { text: formatSpells(all, max) };
+      const off = spellsOffBar(all);
+      if (!off) return { text: 'the spell bars can\'t be read here (the game page is from before ac_spell_bar): reload the game tab', isError: true };
+      return { text: off.length ? `${off.length} of ${all.length}${a.filter ? ' matching' : ''} known spells on no spell bar:\n${formatSpells(off, max)}` : `every ${a.filter ? 'matching ' : ''}spell you know is on a spell bar` };
+    },
+  },
+  {
+    name: 'ac_spell_bar',
+    description: 'Your spell bars (the favourite-spell tabs the player casts from), kept on the server with the character: action=list shows each tab\'s spells in slot order and how many known spells are on none; add puts a known spell on a tab; remove takes one off. Edits go through the game\'s own spell bar. After learning spells, put the ones worth casting on a bar so the player finds them there.',
+    props: {
+      ...PROFILE_PROP,
+      action: { type: 'string', description: 'list (the default) | add | remove', enum: [...SPELL_BAR_ACTIONS] },
+      spell: { type: 'string', description: 'For add/remove: the spell\'s name or id, as ac_cast takes it.' },
+      tab: { type: 'number', description: 'The tab, 1 to 8 (default: the open tab). The 1999 era has one bar: leave it out.' },
+      slot: { type: 'number', description: 'For add: the slot, from 1; the spell there and those after it move right (default: the end). A spell already on the tab moves there.' },
+    },
+    async run(a) {
+      const c = callerFor(a.profile);
+      const action = routinesAction(a.action, 'list');
+      const num = (v: unknown): number | null => (v === undefined || v === null || v === '' ? null : Number(v));
+      if (action === 'list') return { text: await c.call<string>('spellBars') };
+      if (action !== 'add' && action !== 'remove') return { text: `unknown action "${action}": ${SPELL_BAR_ACTIONS.join(' | ')}`, isError: true };
+      if (a.spell === undefined || a.spell === null || String(a.spell).trim() === '') return { text: `action=${action} needs spell= (a name or id from ac_spells)`, isError: true };
+      const spell = /^\d+$/.test(String(a.spell).trim()) ? Number(a.spell) : String(a.spell);
+      return withNotice(c, result(await c.call<AgentResult>(action === 'add' ? 'spellBarAdd' : 'spellBarRemove', action === 'add' ? [spell, num(a.tab), num(a.slot)] : [spell, num(a.tab)])));
+    },
   },
   {
     name: 'ac_status',
-    description: 'Where things stand: which account and characters this connection plays, whether the game tab is open and has Claude on, the screen (character select / world / portal space), the character in the world, and your goal line. Call it first, and after any "not open" or "disconnected" error.',
+    description: 'Where things stand: which account and characters this connection plays, whether the game tab is open and has Claude on, the screen (character select / world / portal space), the character in the world, and your goal line. Call it first, and after any "not open" or "disconnected" error. Its last line is the connector\'s tool set: when it says the bridge\'s tools changed after this session connected, a tool it names that you do not have needs the player to reconnect the connector in Claude (the tool list is read when the connector connects).',
     props: { ...PROFILE_PROP },
     async run(a) {
       const c = callerFor(a.profile);
@@ -1014,7 +1069,7 @@ export const TOOLS: AgentTool[] = [
     match: { type: 'string', description: 'Regex of item names to take from the corpse (default: all).' },
     max_s: { type: 'number', description: 'Give up after this many seconds (default 180, at most 480).' },
   }, [], (a) => [a.target === undefined ? null : guidOrName(a.target), huntArgs(a)], 600_000),
-  act('ac_cast', 'Cast a spell by name or id at a target (or yourself). Switches to magic stance first. One cast per call, unless repeat=true: then it keeps casting the same spell at the same target, each as soon as the client lets you (as a player pressing the bolt key again does), and answers one summary (each cast\'s result, damage dealt, your vitals, why it stopped). It stops when the target dies or goes, your mana won\'t pay for another, the server refuses a cast (no line of fire, out of range, too busy twice), your health falls below until_health (default 60%: heal before the next bolt, a fragile caster earlier still), a monster other than the target that is real danger starts attacking you (it casts spells, one of its hits took 10% or more of your health, or it is above your level and none of its kind has hit you yet, or 15+ levels above; a milder one, a higher-level one whose hits stayed under 10% included, is cast on through and named under "joined in meanwhile"), or after max_casts / max_s; any other action or ac_stop_moving stops it too. A long repeat answers "still in progress": ac_wait types=task-done,target-died hears the summary.', {
+  act('ac_cast', 'Cast a spell by name or id at a target (or yourself). Switches to magic stance first. One cast per call, unless repeat=true: then it keeps casting the same spell at the same target, each as soon as the client lets you (as a player pressing the bolt key again does), and answers one summary (each cast\'s result, damage dealt, your vitals, why it stopped). It stops when the target dies or goes, your mana won\'t pay for another, the server refuses a cast (no line of fire, out of range, too busy twice), your health falls below until_health (default 60%: heal before the next bolt, a fragile caster earlier still), a monster other than the target that is real danger starts attacking you (it casts spells, one of its hits took 10% or more of your health, or it is above your level and none of its kind has hit you yet, or 15+ levels above; a milder one, a higher-level one whose hits stayed under 10% included, is cast on through and named under "joined in meanwhile"), two hits in a row land for 0 ("takes no damage from fire: try another element"; a resist is not a hit for 0), or after max_casts / max_s; any other action or ac_stop_moving stops it too. A long repeat answers "still in progress": ac_wait types=task-done,target-died hears the summary.', {
     spell: { type: 'string', description: 'Spell name (e.g. "Flame Bolt I") or id. A name without a level ("Heal Self") casts the highest level of it you know that you can land (75%+ past the fizzle roll, else the likeliest), and the reply says which.' },
     target: { type: 'string', description: 'Target id/name, or "self" (default: current target for hostile spells, else self).' },
     repeat: { type: 'boolean', description: 'Keep casting it at the target until a stop condition (not on yourself).' },
@@ -1031,13 +1086,13 @@ export const TOOLS: AgentTool[] = [
     container: { type: 'string', description: 'Same as target (older name).' },
     match: { type: 'string', description: 'Regex of item names to take (default: all).' },
   }, [], (a) => { const t = a.target ?? a.container; return [t === undefined ? null : guidOrName(t), a.match ?? null]; }, 90_000),
-  act('ac_drop', 'Drop an item from your inventory on the ground.', { item: { type: 'string', description: 'Item id or name.' } }, ['item'], (a) => [guidOrName(a.item)]),
+  act('ac_drop', 'Drop an item from your inventory on the ground. By name it takes the one in your packs before the one you wear; when the only one is worn it is taken off and dropped, and the answer says so. A name several different pack items share is answered with their ids to pick from. ac_give, ac_sell and ac_trade add resolve names the same way, and refuse a name only a worn item has (take it off first, or pass its id).', { item: { type: 'string', description: 'Item id or name.' } }, ['item'], (a) => [guidOrName(a.item)]),
   act('ac_give', 'Give an item to an NPC or player (quest turn-ins work this way). A give refused because one of you was busy ("too busy to accept gifts", "one item at a time") is tried once more after 3 s; the reply says so.', {
     item: { type: 'string', description: 'Item id or name.' },
     target: { type: 'string', description: 'Recipient id or name.' },
     amount: { type: 'number', description: 'For stacks (default: whole stack).' },
   }, ['item', 'target'], (a) => [guidOrName(a.item), guidOrName(a.target), a.amount ?? null]),
-  act('ac_equip', 'Wield or wear an item from your pack. Without slot= the client picks the place, as a double-click does: a free wrist or ring finger when one is free (the right first), and with both taken it replaces the RIGHT one. slot= puts it on that paperdoll slot, as dragging it there does: whatever is in that slot is taken off into your pack first. The reply names the slot it went to and anything it took off, and for armor the armor level of the new piece against what came off (both appraised quietly first) with any body part left bare. To see the comparison BEFORE wearing: ac_gear, or the gear check on ac_loot / ac_pick_up.', {
+  act('ac_equip', 'Wield or wear an item from your pack. Without slot= the client picks the place, as a double-click does: a free wrist or ring finger when one is free (the right first), and with both taken it replaces the RIGHT one. slot= puts it on that paperdoll slot, as dragging it there does: whatever is in that slot is taken off into your pack first. The reply names the slot it went to and anything it took off, and for armor the armor level of the new piece against what came off (both appraised quietly first) with any body part left bare. To see the comparison BEFORE wearing: ac_gear, or the gear check on ac_loot / ac_pick_up. Ammunition: the ammunition slot holds one stack, and wielding a stack of the kind already there adds it to that stack (seen on AC1999: two Arrow stacks became one in the slot); a missile attack that runs out wields the next stack your weapon fires from your pack by itself and attacks on.', {
     item: { type: 'string', description: 'Item id or name (its material too: "Bronze Bracelet").' },
     slot: { type: 'string', description: 'Paperdoll slot: left wrist, right wrist, left ring, right ring, neck, weapon, shield, missile, ammo, held, two-handed, trinket, cloak (or an EquipMask name, e.g. WristWearLeft). Armor and clothing go where they fit whatever you name.' },
   }, ['item'], (a) => [guidOrName(a.item), a.slot ?? null]),

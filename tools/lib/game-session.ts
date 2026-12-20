@@ -49,14 +49,19 @@ export const REMOTE_CHROMIUM = '/opt/pw-browsers/chromium';
 export const HOST_RESOLVER_ARGS = process.env.AC_HOST_RESOLVER_RULES ? [`--host-resolver-rules=${process.env.AC_HOST_RESOLVER_RULES}`] : [];
 
 /** SwiftShader flags: headless WebGL without a GPU. */
-export const SWIFTSHADER_ARGS = ['--enable-unsafe-swiftshader', '--use-angle=swiftshader', ...HOST_RESOLVER_ARGS];
+/**
+ * Test browsers make no sound (Jake, 2026-12-20: test sessions played game audio over whatever he was
+ * listening to). The page's audio still runs, so sound probes read the same state; AC_AUDIO=1 lets it out.
+ */
+export const MUTE_ARGS: string[] = process.env.AC_AUDIO === '1' ? [] : ['--mute-audio'];
+export const SWIFTSHADER_ARGS = ['--enable-unsafe-swiftshader', '--use-angle=swiftshader', ...HOST_RESOLVER_ARGS, ...MUTE_ARGS];
 /**
  * Real-GPU launch: the full-Chromium headless channel with the blocklist off
  * — the recipe tools/measure-perf.ts --gpu proved (CORE.14.d). A headed launch
  * hangs under the local harness, so this stays headless; no SwiftShader
  * opt-in, so a machine without a GPU fails loudly instead of falling back.
  */
-export const GPU_ARGS = ['--ignore-gpu-blocklist', ...HOST_RESOLVER_ARGS];
+export const GPU_ARGS = ['--ignore-gpu-blocklist', ...HOST_RESOLVER_ARGS, ...MUTE_ARGS];
 
 export interface SessionOptions {
   /** Real GPU instead of SwiftShader (also `--gpu` / AC_GPU=1). */

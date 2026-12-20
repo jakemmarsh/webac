@@ -243,6 +243,25 @@ describe('BUG.webgl-lost-no-notice — telemetry', () => {
     expect(events.at(-1)).toMatchObject({ outcome: 'first_minute', lostNoticeShown: false, lostNoticeReload: false });
   });
 
+  it('OBS.context-lost-probe: the notice\'s fresh-WebGL probe rides on the report, a closed set, absent when not probed', () => {
+    for (const [probe, kept] of [['ok', 'ok'], ['context_lost_after_crash', 'context_lost_after_crash'], ['gpu_process_unavailable', 'gpu_process_unavailable'], ['a made-up reason', undefined], [null, undefined], [undefined, undefined]] as const) {
+      const { r, events, t } = reporter();
+      r.enteredWorld();
+      t.now += 2000; r.contextLostNow();
+      t.now += CONTEXT_LOST_NOTICE_GRACE_MS; r.lostNoticeShownNow(probe);
+      r.left('closed_tab');
+      expect(events[0]).toMatchObject({ lostNoticeShown: true });
+      expect((events[0] as { lostProbe?: string }).lostProbe).toBe(kept);
+      expect((sanitizeClientWorld(events[0]) as { lostProbe?: string }).lostProbe).toBe(kept);
+      // The next session starts without it.
+      r.enteredWorld();
+      r.left('logout');
+      expect(events.at(-1)).not.toHaveProperty('lostProbe');
+    }
+    // The bridge keeps only its own tokens.
+    expect(sanitizeClientWorld({ outcome: 'world_left', exit: 'logout', lostNoticeShown: true, lostProbe: '<b>ok</b>' })).not.toHaveProperty('lostProbe');
+  });
+
   it('outside the world the reporter records nothing; an older page\'s event keeps no notice keys at the bridge', () => {
     const { r, events } = reporter();
     r.lostNoticeShownNow();

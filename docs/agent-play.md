@@ -982,6 +982,10 @@ heal and hand control back on danger. The brief only listed a routine beside tho
     itself holds are touched: a player's own movement never is. Its trace line: `portal sentinel: …; let go of KeyW`.
     `ac_move`'s answer names its stop too ("…; the portal sentinel let go of KeyW 2.2 m from Drudge Hideout #7a9b3000 …";
     BUG.drudge-hideout-portal-stop, 2026-11-06: a bare "forward for 3s" beside a portal was taken for a collision wall).
+    Since AGENT.self-is-the-body (2026-12-20) every agent read of its own place is the body this frame
+    (`AgentApi.selfNow`): a walk's "arrived (N m from …)", observe's distances and the collision probes' start, so an
+    "arrived" and the next look can't disagree by a second's run or by a position the server just forced. A walk INTO
+    a portal (`enterPortal`) now goes for the portal's middle, not "0.5 m inside its reach".
     It measures from the body's place this frame (`AgentHost.bodyPosition`, not self(), which is the last position sent
     and stays at a run's start for up to a second), and a portal whose Setup isn't built yet counts the stock portal
     radius 1.92 m (`PORTAL_REACH_UNKNOWN_M`), not 1 m (BUG.agent-sentinel-first-approach, 2026-11-21: the first move
@@ -1265,7 +1269,11 @@ here, not having to hardcode behavior").
   refuses a cast (no line of fire, out of range, "too busy" twice running, no reply twice), your health is below
   `until_health` (default 60% since 2026-10-14), a monster that wasn't hitting you when it started (attackersOfMe), isn't the target
   and is real danger starts to (since 2026-10-15: it casts, one hit of its kind took 10% or more of your health, or its
-  examined level is above yours; milder ones are cast on through and named under "joined in meanwhile"), or after
+  examined level is above yours; milder ones are cast on through and named under "joined in meanwhile"), two hits
+  in a row landed for 0 (since 2026-12-20, AGENT.zero-damage-stop: "<target> takes no damage from fire (2 hits for 0
+  with Flame Bolt III): try another element"; the element is the damage line's verb read back through the shared verb
+  table, a resist is no hit, any damage above 0 starts the count again; `ac_attack` says "your slashing damage does
+  no damage to <target>" at two weapon hits for 0 and ends at four when no hit of the order did any), or after
   `max_casts` (20) / `max_s` (120). It is a task like a walk: another action, `ac_stop_moving` or
   your death ends it with the summary so far, and a long one answers "still in progress" with the summary on
   task-done. A single cast replaces it. Why: Bulwark's `ac_attack` is one call and the server keeps swinging (a
@@ -1530,6 +1538,21 @@ here, not having to hardcode behavior").
   DetermineSpellRange reads InqSkillLevel (ranks + init level, no attributes or buffs), as ACE's check does, so the
   spell examine's Range line now uses that too. A skill raise names the next one's price; "creature" picks Creature
   Enchantment over Assess Creature. A cheaper first raise is XP already in the skill (cost = table[rank+1] − spent).
+- **Spell bars (2026-12-20, AGENT.spell-bars).** `ac_spell_bar` reads and edits the character's spell bars, so spells
+  an agent learns are on a bar when the human next plays: `action=list` (each tab, slots in order, and how many known
+  spells are on none), `action=add spell=<name or id> [tab=<1-8>] [slot=<n>]`, `action=remove spell=… [tab=…]`; tab
+  defaults to the open one, slot to the end. `ac_spells` says the tabs each spell is on and `off_bar=true` lists the
+  ones on none. **Keep the bars current after learning spells.** It acts through the bar's own paths
+  (`GameUI.agentSpellBarAdd` / `agentSpellBarRemove` → the spellbook drag's drop and the shortcut pick-up →
+  AddSpellFavorite 0x01E3 / RemoveSpellFavorite 0x01E4), never a packet beside the UI, so the visible bar, the
+  client's list and the server agree. A spell already on the tab is not doubled: with no slot (or its own) nothing
+  changes; with another slot it moves, as a drop of it does in retail (0x004c7060 removes it first). Only spells in
+  the spellbook (ACE refuses others: `HandleActionAddSpellFavorite` checks `SpellIsKnown`); an unknown name is
+  refused with the nearest names you know. Names resolve as `ac_cast`'s do. Eras: end of retail and Dark Majesty
+  have eight tabs (ACE / ClassicACE `CharacterPropertiesSpellBar`, the GDL family's `favorite_spells_[8]`); AC1999
+  has one bar and no tabs (`eraClientRules().spellBarTabs` = 1; its server keeps `favorite_spells_[0]`), so `tab=2`
+  there is refused in words. Every era's server stores them. Not covered: the item quick slots (the toolbar's 18 / 9
+  shortcuts), which hold items by id and are filled by the player's own drags; task AGENT.shortcut-bar.
 - **Windows.** A panel gmPanelUI hands back when the one over it closes (a book over the Character panel, closed or
   dropped by its range check after a portal) is listed as `Character (back when the Book over it closed)`.
 - **Waits, places, walks.** `types=chat,tell` wakes on every chat line (tell only narrows a wait without chat);
@@ -2447,3 +2470,46 @@ identify themselves.
     and ac_equip slot= reads them as plain ac_equip does.
   - *Resting.* `ac_wait stamina_above=0.8 health_above=0.9`: a `rested` event when every mark is met; aggro and an
     attack wake it first.
+- **The same archer's second list, and two tabs on one connection (2026-12-20, AGENT.archer-hour-2; progress.md has the evidence per item).**
+  - *New tools in a running Claude session.* `/mcp` answers each POST with JSON and holds no stream, so it cannot
+    send `notifications/tools/list_changed` and declares no `listChanged`. Claude reads the tool list when the
+    connector connects. What the bridge does: the `Mcp-Session-Id` it issues at `initialize` carries the tool set's
+    version (`hostedToolsVersion`: a hash of the hosted tool names and arguments), and ac_status's last line says
+    when the set served now is another one. Then the player disconnects and reconnects the WebAC connector in Claude
+    (Settings → Connectors) or starts a new conversation; the game tab needs nothing. "No logout tool" was this:
+    ac_logout has been a hosted tool since 2026-12-19.
+  - *Unknown armor level.* "AL not appraised", never 0 and never "no armor level" (which only a successful appraisal
+    with no armor level says); nothing is compared against it. An AC1999 appraisal that fails the skill roll comes
+    back with success 0 and its numbers stripped: the row is `appraisalFailed`, the label says so, and it never
+    replaces an appraisal that succeeded (`appraisalToKeep`).
+  - *Appraisals across a reload.* What you carry keeps its appraisal in this tab's sessionStorage, per world +
+    account + character, the newest 200 (`agent/appraisalKeep.ts`); only while Claude or the agent API is on.
+  - *Failed-appraisal food.* The same stripped answer made Bread, Cabbage, Apple and Cheese read as "appraised,
+    restores nothing" and the stamina warning say "you carry nothing". A failed appraisal is not knowledge: the food
+    is named as food that may restore it.
+  - *Tally.* "N attacks before the killing blow (…; then the blow that killed it, which the server sends as the
+    death line with no damage figure)": a 15-health monster dead after "1 hit for 9" is one counted hit plus the
+    kill, on every server family (ACE Player_Combat.cs DamageTarget sends the attacker line only while the target
+    is alive; the AC1999 server's OnDealtDamage sends the killer event in its place).
+  - *Ammunition.* `agent/ammo.ts`: at 5 or fewer in the slot, observe and ac_attack say AMMUNITION LOW and what the
+    pack holds for the weapon. Out of ammunition with such a stack in the pack: the attack wields it and goes on
+    (up to 4 times an order). What fits is the items' own AmmoType where both carry one, else only the very
+    ammunition that was in the slot, by name (AC1999 rows carry no AmmoType); never another kind. Wielding a stack
+    of the kind already in the slot adds to it (seen on AC1999).
+  - *A walk that teleports.* A walk hit on the way and then taken through a portal says "<portal> took you through
+    to <place>", not "you kept going 38416 m".
+  - *Items by name.* One resolver for the tools that part with an item (`needItem`: ac_drop, ac_give, ac_sell, the
+    sell list, ac_trade add): the pack item before the worn one (as before), a name only a worn item has is refused
+    with its id by give, sell and trade (a drop of it goes on and says "it was worn", as since 2026-10-10), and several pack items of one name that differ (armor level, value, workmanship, material, burden,
+    mana) are answered with their ids when the call is the player's own. ac_unequip by name takes the worn one (it
+    took the pack copy and answered "is not worn").
+  - *Pack slots and notes.* With 5 or fewer slots free the pack line names what takes the most slots. With notes in
+    10 slots or more the money line says how many, and which bigger notes vendors' lists showed this session (read
+    from the vendor rows' own names, `noteFaceOf`; no table of ours).
+  - *Burden.* Over 100% observe's burden figure carries what it costs: Melee and Missile Defense and the skill part
+    of run and jump × (200% − burden).
+  - *Two tabs.* Each ac_status row names its own character: the tab's state frame falls back to the world's own
+    character name when a later character list cleared the entered one (`relayStateCharacter`), and a tab in the
+    world with no name is said as that. A character name two tabs share never picks a tab (pass the account). A
+    tab registering again no longer fails the calls in flight on the socket it replaces (`AgentRelay.supersede`);
+    only that socket's close does. With several tabs a failed call starts with its account.

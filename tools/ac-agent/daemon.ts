@@ -26,7 +26,7 @@ import { createServer as createNetServer } from 'node:net';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { chromium, type Browser, type Page } from 'playwright';
-import { AT_CHAR_SELECT_JS, HOST_RESOLVER_ARGS, REMOTE_CHROMIUM, REPO, createCharacterIfNeeded, waitForWorld } from '../lib/game-session.ts';
+import { AT_CHAR_SELECT_JS, HOST_RESOLVER_ARGS, MUTE_ARGS, REMOTE_CHROMIUM, REPO, createCharacterIfNeeded, waitForWorld } from '../lib/game-session.ts';
 import { READ_PAGE_STORAGE_JS, gameOriginOf, mergePageStorage, pageStorageFile, readPageStorage, restorePageStorageScript, writePageStorage, type SavedPageStorage } from './pageStorage.ts';
 import { STATE_DIR, accountForProfile, clearInfo, listInfos, logFile, pickStaleSnapshots, readInfo, writeInfo } from './state.ts';
 import { type AgentEra, agentEra, eraAccount } from './eras.ts';
@@ -420,7 +420,8 @@ async function main(): Promise<void> {
       headless: args.headless,
       // The cloud container's preinstalled Chromium (a pinned Playwright may expect another build).
       ...(existsSync(REMOTE_CHROMIUM) ? { executablePath: REMOTE_CHROMIUM } : args.headless ? { channel: 'chromium' } : {}),
-      args: ['--ignore-gpu-blocklist', `--window-size=1290,860`, ...HOST_RESOLVER_ARGS],
+      // A local test session is silent (AC_AUDIO=1 lets it out); a window on the live site is the player's own and keeps its sound.
+      args: ['--ignore-gpu-blocklist', `--window-size=1290,860`, ...HOST_RESOLVER_ARGS, ...(/\/\/(localhost|127\.0\.0\.1)[:/]/.test(base ?? '') ? MUTE_ARGS : [])],
     });
     page = await browser.newPage({ viewport: { width: 1280, height: 760 } });
     // A human's own keys, clicks and wheel in this window (trusted events; the agent drives the game through its API,

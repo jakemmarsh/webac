@@ -9,6 +9,7 @@ import { Sound } from '@ac/shared';
 import type { TextureSamplingRule } from '../models/TextureSamplerPrefs.js';
 import type { LightColourRule, PointLightRule } from '../models/RetailLighting.js';
 import type { LightPoolRule } from '../effects/DatLightBudget.js';
+import { releaseCanvases } from '../ui/CanvasRelease.js';
 
 /** The chargen "you have unspent credits" requesters (gmCharGenMainUI::DoFinish / the 1999 CG pages). */
 export interface ChargenCreditWarnings {
@@ -391,11 +392,12 @@ export function chatLineGlyphs(line: Element): number {
  * Trim a chat log to the era's history cap (EraWorldRules.chatHistory). By glyphs (end of retail),
  * whole messages go from the top until no more than `trimTo` glyphs remain, once the log passes
  * `max`; retail beheads at the line break nearest the cut, which keeps whole lines the same way.
+ * A trimmed message's text canvases are released (CanvasRelease): it is never shown again.
  */
 export function trimChatLog(log: Element, cap: EraWorldRules['chatHistory']): void {
   if (cap.unit === 'lines') {
     if (log.children.length <= cap.max) return;
-    while (log.children.length > cap.trimTo) log.removeChild(log.children[0]);
+    while (log.children.length > cap.trimTo) releaseCanvases(log.removeChild(log.children[0]));
     return;
   }
   let total = 0;
@@ -405,7 +407,7 @@ export function trimChatLog(log: Element, cap: EraWorldRules['chatHistory']): vo
   while (total > cap.trimTo && log.children.length > 1) {
     const first = log.children[0];
     total -= chatLineGlyphs(first);
-    log.removeChild(first);
+    releaseCanvases(log.removeChild(first));
   }
 }
 

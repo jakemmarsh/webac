@@ -2180,6 +2180,73 @@ export class DungeonCollision {
     return below;
   }
 
+  /** The cells a cell's portals lead to (its EnvCell's portal list), or null for a cell not loaded. */
+  cellNeighbors(cellId: number): readonly number[] | null {
+    return this.envCells.get(cellId >>> 0)?.neighbors ?? null;
+  }
+
+  /**
+   * BUG.forced-position-embedded-body — where the player's body rests when the server sets it down at
+   * (worldX, worldZ) with its feet at `feetY` (a forced position: SmartBox::BlipPlayer @ 0x00453940 →
+   * CPhysicsObj::SetPositionSimple @ 0x005162b0, flags 0x1012 = Teleport | Slide | SendPositionEvent →
+   * CTransition::find_placement_position @ 0x0050c170). Retail inserts the body's spheres there as a Placement; where
+   * they overlap anything, find_placement_pos @ 0x0050ba50 (placement_allows_sliding, set by Slide) tries rings round
+   * the spot, 4 m ÷ ceil(4 / r) apart out to 4 m, 2 × ceil(ring × π × step / r) headings on each, and takes the first
+   * place the body fits; then the spheres step down onto the contact plane.
+   *
+   * Ours, on the BSP floors (cells, building shells, statics):
+   *  - the seat: the feet sphere lowered from r × (1 / FloorZ − 1) above `feetY` (the most a sphere resting on a
+   *    walkable slope stands above the slope under its centre) rests where stepDownContact rests it. Seated at the
+   *    slope's own height under the centre (the centre-point floor search), the sphere is 0.21 m inside a 46° stair,
+   *    every step into or along the slope collides, and getBodyFloorHeight keeps that height from frame to frame.
+   *    Deliberate: retail starts the sphere at the server's height and slides it off a slope it is sunk in; ours
+   *    lifts it in place, nearer the server's spot;
+   *  - the body does not fit there (bodyFitsAt: inside a wall's margin, under a stair's tread): retail's rings, each
+   *    spot seated the same way, the first one it fits at, in the spot's own cell or one its portals lead to (never
+   *    a room beyond a wall).
+   * Null where no BSP walkable is within reach under the spot (terrain, open air, no cells loaded): the caller's
+   * ground rule stands. `moved`: the rings moved it. Call with the body's cell set (setBodyCell).
+   */
+  findBodyPlacement(
+    worldX: number, worldZ: number, feetY: number, stepDownHeight: number,
+  ): { x: number; z: number; y: number; moved: boolean } | null {
+    if (this.cells.size === 0) return null;
+    const lift = this.bodySphereRadius * (1 / FLOOR_WALKABLE_Z - 1);
+    const seat = (x: number, z: number) => this.stepDownContact(x, z, feetY + lift, stepDownHeight + lift);
+    const here = seat(worldX, worldZ);
+    if (!here) return null;
+    if (here.fits) return { x: worldX, z: worldZ, y: here.y, moved: false };
+    const home = this.findCellContaining(worldX, worldZ, feetY + this.lowerSphereHeight, this.bodyCell || this.lastShellCell);
+    const reach = home ? new Set<number>([home, ...(this.envCells.get(home)?.neighbors ?? [])]) : null;
+    // find_placement_pos: a sphere under 0.125 m searches 2 m in half steps; one under 0.48 m counts as 0.48 m.
+    const small = this.bodySphereRadius < 0.125;
+    const rad = small ? this.bodySphereRadius : Math.max(this.bodySphereRadius, 0.48);
+    const total = small ? 2 : 4;
+    const stepDist = (4 / rad) * (small ? 0.5 : 1);
+    if (stepDist > 1) {
+      const rings = Math.ceil(stepDist);
+      const perRing = total / rings;
+      const radPerRing = (Math.PI * perRing) / rad;
+      let dist = 0, turned = 0;
+      for (let i = 0; i < rings; i++) {
+        dist += perRing;
+        turned += radPerRing;
+        const headings = Math.ceil(turned) * 2;
+        for (let j = 0; j < headings; j++) {
+          // Frame::set_heading: 0 = north (+y), clockwise.
+          const h = ((360 / headings) * j * Math.PI) / 180;
+          const x = worldX + Math.sin(h) * dist, z = worldZ + Math.cos(h) * dist;
+          const c = seat(x, z);
+          if (!c?.fits) continue;
+          const cell = this.findCellContaining(x, z, c.y + this.lowerSphereHeight, home);
+          if (reach ? !reach.has(cell) : cell !== 0) continue;
+          return { x, z, y: c.y, moved: true };
+        }
+      }
+    }
+    return { x: worldX, z: worldZ, y: here.y, moved: false };
+  }
+
   /**
    * CTransition::step_down @ 0050b3d0 → BSPTREE::step_sphere_down
    * @ 0053a210 → find_walkable for the BSP sources, for a body whose feet

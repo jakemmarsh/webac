@@ -477,7 +477,7 @@ describe('through the bridge: paired on end of retail, then `/automation claude 
     expect(back.held).toHaveLength(1);
     const status2 = await mcp(second.port, tok.access_token, 'ac_status');
     expect(status2).toContain('  coldworld:playerone: not open');
-    expect(status2).toContain('  ac1999-world:playerone: character-select');
+    expect(status2).toContain('  ac1999-world:playerone: at character select');
     tabB2.state('Oldchar');
     await sleep(40);
     // With only that tab open Claude needs no account=.
