@@ -62,6 +62,7 @@ import { AutomationPanel, hudStripText, type AutomationKit, type RoutineEditor }
 import { VTankWindow, type VTankKit, type VTankSource } from './automation/VTankWindow.js';
 import { attachVTankFileDrop, guardPageFileDrops, pickVTankFiles } from './automation/vtankFileIn.js';
 import { renderVvsText, vvsFieldStyle, VVS_COLORS, VVS_TAB_PX } from './automation/vvsText.js';
+import { releaseCanvas } from './CanvasBacking.js';
 import { renderUbMainWindow, UB_MAIN_SIZE, type UbMainSource } from './automation/UbMainWindow.js';
 import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js';
 import { DECAL_PLUGINS_LABEL, DECAL_PLUGINS_OPTION_KEY, readDecalPlugins, writeDecalPlugins } from './automation/DecalPlugins.js';
@@ -15396,7 +15397,7 @@ export class GameUI {
     // A re-render (the part blink) replaces the previous frame in place.
     canvas.dataset.paperdollPortrait = '';
     const previous = container.querySelector(':scope > canvas[data-paperdoll-portrait]');
-    if (previous) previous.replaceWith(canvas);
+    if (previous) { previous.replaceWith(canvas); releaseCanvas(previous as HTMLCanvasElement); }
     else container.appendChild(canvas);
 
     // Cleanup

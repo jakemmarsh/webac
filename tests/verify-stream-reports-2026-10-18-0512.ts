@@ -455,6 +455,9 @@ describe('8. a spell named by its skill points to the line retail calls it', () 
     host.spells = () => known;
     host.add({ guid: 0x500000a4, name: 'Claude Bulwark', itemType: 0x10, objectDescFlags: 0x8, x: 82, y: 20 });
     const api = new AgentApi(host);
+    // The server casts it: its words come back (a cast with no sign of the server at all is "not cast").
+    const send = host.cast;
+    host.cast = (id, t) => { const r = send(id, t); api.pushChat('You say, "Equin Opaj"', 0x11); return r; };
     // Since 2026-10-19 it is cast as that line (it was only pointed to, and "Melee Defense Other" in a list on Bulwark
     // went uncast): the highest Invulnerability Other you land, the line's name said.
     const r = await api.cast('Melee Defense Other', 'Claude Bulwark');

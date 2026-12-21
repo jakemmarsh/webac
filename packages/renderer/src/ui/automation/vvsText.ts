@@ -25,6 +25,8 @@
  * Roman isn't installed.
  */
 
+import { trackTextCanvas } from '../CanvasBacking.js';
+
 export const VVS_FONT_FACE = '"Times New Roman", Tinos, "Liberation Serif", serif';
 /** Labels, buttons, text boxes, list rows, titles. */
 export const VVS_TEXT_PX = 11;
@@ -80,31 +82,37 @@ export function renderVvsText(text: string, color: string = VVS_COLORS.text, opt
   const px = opts.px ?? VVS_TEXT_PX;
   const font = vvsFont(px, opts);
   const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d');
-  const lineH = vvsLineHeight(px);
-  const ascent = Math.round(px * 0.891);
-  if (ctx) ctx.font = font;
-  const adv = new Map<string, number>();
-  const advance = (ch: string) => { let a = adv.get(ch); if (a === undefined) { a = ctx ? ctx.measureText(ch).width : px / 2; adv.set(ch, a); } return a; };
-  const measure = (s: string) => vvsGlyphXs(s, advance, px).at(-1)!;
-  const lines = opts.maxWidth ? vvsWrap(text, opts.maxWidth, measure) : [text];
-  const pad = opts.shadow ? 1 : 0;
-  canvas.width = Math.max(1, ...lines.map((l) => measure(l) + 1)) + pad;
-  canvas.height = Math.max(1, lineH * lines.length) + pad;
-  if (ctx) {
-    // Resizing the canvas reset its state.
-    ctx.font = font;
-    ctx.textBaseline = 'alphabetic';
-    const draw = (fill: string, d: number) => {
-      ctx.fillStyle = fill;
-      lines.forEach((l, i) => {
-        const xs = vvsGlyphXs(l, advance, px);
-        [...l].forEach((ch, k) => { if (ch !== ' ') ctx.fillText(ch, xs[k]! + d, ascent + i * lineH + d); });
-      });
-    };
-    if (opts.shadow) draw(opts.shadow, 1);
-    draw(color, 0);
-  }
+  // Sizes and draws the canvas: now, and again if it comes back into the document after its backing was
+  // released (CanvasBacking trackTextCanvas).
+  const draw = (): void => {
+    const ctx = canvas.getContext('2d');
+    const lineH = vvsLineHeight(px);
+    const ascent = Math.round(px * 0.891);
+    if (ctx) ctx.font = font;
+    const adv = new Map<string, number>();
+    const advance = (ch: string) => { let a = adv.get(ch); if (a === undefined) { a = ctx ? ctx.measureText(ch).width : px / 2; adv.set(ch, a); } return a; };
+    const measure = (s: string) => vvsGlyphXs(s, advance, px).at(-1)!;
+    const lines = opts.maxWidth ? vvsWrap(text, opts.maxWidth, measure) : [text];
+    const pad = opts.shadow ? 1 : 0;
+    canvas.width = Math.max(1, ...lines.map((l) => measure(l) + 1)) + pad;
+    canvas.height = Math.max(1, lineH * lines.length) + pad;
+    if (ctx) {
+      // Resizing the canvas reset its state.
+      ctx.font = font;
+      ctx.textBaseline = 'alphabetic';
+      const pass = (fill: string, d: number) => {
+        ctx.fillStyle = fill;
+        lines.forEach((l, i) => {
+          const xs = vvsGlyphXs(l, advance, px);
+          [...l].forEach((ch, k) => { if (ch !== ' ') ctx.fillText(ch, xs[k]! + d, ascent + i * lineH + d); });
+        });
+      };
+      if (opts.shadow) pass(opts.shadow, 1);
+      pass(color, 0);
+    }
+  };
+  draw();
+  trackTextCanvas(canvas, draw);
   Object.assign(canvas.style, { display: 'block', width: `${canvas.width}px`, height: `${canvas.height}px` });
   canvas.dataset.acRunText = text;
   canvas.dataset.vvsText = String(px);

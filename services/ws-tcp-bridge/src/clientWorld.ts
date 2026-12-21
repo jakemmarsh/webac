@@ -604,6 +604,8 @@ export interface PortalTeleportState {
    * last tunnel viewport's renderer failed to start (with the page's count of those). Absent from older pages.
    */
   hidden?: boolean | null;
+  /** OBS.portal-own-physics-state — the player's own PhysicsState bits as the server last sent them. Absent from older pages. */
+  ownState?: number | null;
   moveOwed?: number | null;
   lcVia?: typeof PORTAL_LC_VIAS[number] | null;
   tunFailed?: boolean | null;
@@ -634,6 +636,7 @@ function teleportStateField(v: unknown): { tp?: PortalTeleportState } {
       ...('gateMs' in t ? { gateMs: uint(t.gateMs, TELEPORT_MS_MAX) } : {}),
       ...('gateQueued' in t ? { gateQueued: uint(t.gateQueued, TELEPORT_COUNT_MAX) } : {}),
       ...('hidden' in t ? { hidden: bool(t.hidden) } : {}),
+      ...('ownState' in t ? { ownState: uint(t.ownState, 0xffff_ffff) } : {}),
       ...('moveOwed' in t ? { moveOwed: uint(t.moveOwed, TELEPORT_COUNT_MAX) } : {}),
       ...('lcVia' in t ? { lcVia: pick(t.lcVia, PORTAL_LC_VIAS) } : {}),
       ...('tunFailed' in t ? { tunFailed: bool(t.tunFailed) } : {}),

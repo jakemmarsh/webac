@@ -1077,6 +1077,10 @@ interface CastInfo {
   refused: string[];
   /** Asked for by the player (a list cast's later spells run after the surface's call has returned). */
   byHand?: boolean;
+  /** False when the server showed no sign of casting it: no spell words, no outcome line, no mana spent ({@link AgentApi.serverDidNotCast}). */
+  serverCast?: boolean;
+  /** The server told the cast's outcome (its "You cast" line, the damage, the restore, the kill): what a list counts as landed. */
+  confirmed?: boolean;
 }
 
 /** A cast line that ends a repeat: the server or client refusing it (a resist or a fizzle is a cast that went out). */
@@ -8739,17 +8743,21 @@ export class AgentApi {
     const byHand = this.handCalls > 0;
     const tname = target === null || target === undefined || target === '' || this.namesYou(target) ? 'yourself' : typeof target === 'number' ? this.nameOf(target) : String(target);
     const landed: string[] = [], failed: string[] = [], restores: string[] = [];
+    // Sent and answered by nothing that says it landed (its words at most): never counted as landed.
+    const unconfirmed: string[] = [];
     let cancelled = false;
     let stop = '';
     const summary = (why: string): AgentResult => {
       const v = this.selfNow();
-      const left = list.length - landed.length - failed.length;
+      const tried = landed.length + failed.length + unconfirmed.length;
+      const left = list.length - tried;
       return {
         ok: landed.length > 0,
         message: [
-          `cast ${landed.length + failed.length} of ${list.length} on ${tname}: ${landed.length} landed${failed.length ? `, ${failed.length} didn't` : ''}${why ? `; stopped: ${why}${left ? ` (${left} not cast: ${list.slice(list.length - left).join(', ')})` : ''}` : ''}`,
+          `cast ${tried} of ${list.length} on ${tname}: ${landed.length} landed${failed.length ? `, ${failed.length} didn't` : ''}${unconfirmed.length ? `, ${unconfirmed.length} not confirmed` : ''}${why ? `; stopped: ${why}${left ? ` (${left} not cast: ${list.slice(list.length - left).join(', ')})` : ''}` : ''}`,
           ...(landed.length ? [`  landed: ${landed.join(', ')}`] : []),
           ...(failed.length ? [`  didn't: ${failed.join('; ')}`] : []),
+          ...(unconfirmed.length ? [`  not confirmed (the server sent no line saying it landed: check ac_observe's buffs before counting on it): ${unconfirmed.join(', ')}`] : []),
           ...(restores.length ? [`  mana: ${restores.join(', ')}`] : []),
           ...(v ? [`  you: health ${v.health.current}/${v.health.max}, stamina ${v.stamina.current}/${v.stamina.max}, mana ${v.mana.current}/${v.mana.max}`] : []),
         ].join('\n'),
@@ -8757,10 +8765,11 @@ export class AgentApi {
     };
     const done = this.startTask(`casting ${list.length} spells on ${tname}`, () => null, () => { cancelled = true; }, {
       kind: 'cast-repeat', interrupted: (why) => summary(`interrupted (${why})`),
-      progress: () => `${landed.length + failed.length} of ${list.length} cast`,
+      progress: () => `${landed.length + failed.length + unconfirmed.length} of ${list.length} cast`,
     });
     const task = this.task!;
     const finish = (r: AgentResult): void => { if (this.task === task) { this.task = null; task.resolve(r); } };
+    let notCastRun = 0;
     const danger = (): string | null => {
       const me = this.selfNow();
       if (!me || me.dead) return 'you died';
@@ -8793,14 +8802,19 @@ export class AgentApi {
         if (need && (this.selfNow()?.mana.current ?? 0) < need.cost) { stop = `mana ${this.selfNow()?.mana.current ?? 0} won't pay for ${need.name} (up to ${need.cost}), and Stamina to Mana didn't make it up`; break; }
         stop = danger() ?? '';
         if (stop) break;
-        const r = await this.castOnce(sp, target, { abort: () => cancelled, sent: false, lines: [], refused: [], byHand });
+        const info: CastInfo = { abort: () => cancelled, sent: false, lines: [], refused: [], byHand };
+        const r = await this.castOnce(sp, target, info);
         if (cancelled) return;
-        const name = /^casting (.+?) (?:at|on) /.exec(r.message)?.[1] ?? String(sp);
-        if (r.ok) landed.push(this.castListLabel(name, r.message));
+        const name = /^casting (.+?) (?:at|on) /.exec(r.message)?.[1] ?? /^(.+?) not cast\b/.exec(r.message)?.[1] ?? String(sp);
+        if (r.ok && info.confirmed) landed.push(this.castListLabel(name, r.message));
+        else if (r.ok) unconfirmed.push(name);
         else {
           const why = AgentApi.castFailReason(r.message);
           failed.push(`${name}: ${why.toLowerCase().startsWith(`${name.toLowerCase()} not cast`) ? why.slice(name.length + 1) : why}`);
         }
+        // Two running the server never cast: the rest would go the same way (3 s each), so the list stops and says so.
+        notCastRun = info.sent && info.serverCast === false ? notCastRun + 1 : 0;
+        if (notCastRun >= 2) { stop = 'the server cast neither of the last two (see their reasons): the rest would go the same way'; break; }
       }
       if (!cancelled) finish(summary(stop));
     })();
@@ -8962,6 +8976,42 @@ export class AgentApi {
     return { ok: false, message: `${s.name} not cast${tg && tg !== this.selfNow()?.guid ? ` at ${this.nameOf(tg)}` : ''}: ${note}` };
   }
 
+  /** How long a cast waits for the server to take a magic mode asked for again ({@link confirmMagicMode}), ms. */
+  static readonly MAGIC_MODE_CONFIRM_MS = 3000;
+  /**
+   * The client shows magic mode and the server's own word (the stance of its movement for you, or its CombatMode) is
+   * another mode: ask for magic again and wait for the server to say it. Nothing when the server agrees or has said
+   * nothing yet (a host that can't say: the cast goes out as before), or when the client is not in magic (the cast's
+   * own switch into magic waits for the server: main.ts castOnceMagicTaken).
+   */
+  private magicModeOutOfStep(): boolean {
+    const v = this.selfNow();
+    return !!v && v.combatMode === 'magic' && v.serverMode !== undefined && v.serverMode !== 'magic' && v.serverMode !== 'unknown';
+  }
+  private async confirmMagicMode(): Promise<void> {
+    const out = (): boolean => this.magicModeOutOfStep();
+    this.trace(`cast: the client is in magic mode and the server says ${this.selfNow()?.serverMode}: asking for magic mode again`);
+    this.host.setCombatMode('magic');
+    const end = this.host.now() + AgentApi.MAGIC_MODE_CONFIRM_MS;
+    while (out() && this.host.now() < end) await sleep(200);
+  }
+  /**
+   * Why a cast the server showed no sign of (no spell words, no mana spent, no line, no refusal) was not cast, and
+   * what to do. The server's mode when it has said one; magic mode is asked for again when the client thinks it is in
+   * it, so the next cast finds the server there.
+   */
+  private serverDidNotCast(): string {
+    const v = this.selfNow();
+    const head = 'the server did not cast it (no spell words, no mana spent, no reply)';
+    if (!v) return head;
+    const server = v.serverMode !== undefined && v.serverMode !== 'unknown' ? v.serverMode : null;
+    if (v.combatMode !== 'magic') return `${head}: you are in ${v.combatMode} mode, not magic${this.wieldedCaster() ? '' : ' (no wand, staff or orb wielded)'}. ac_combat_mode mode=magic, then cast again`;
+    // The client says magic: ask the server for it again, whatever it last said.
+    this.host.setCombatMode('magic');
+    if (server && server !== 'magic') return `${head}: the server has you in ${server} mode, not magic (your client showed magic: the two were out of step), and it drops a cast from any other mode without a word. Magic mode was asked for again: cast again`;
+    return `${head}. Most likely the server does not have you in magic mode (it drops a cast from any other mode without a word)${this.wieldedCaster() ? '' : ', and no wand, staff or orb is wielded'}. Magic mode was asked for again: cast again, and if it repeats, ac_combat_mode mode=peace then mode=magic`;
+  }
+
   /** Casts asked for and not yet answered (yours sent together): each waits for the one before (waitNotBusy). */
   private castCallsOpen = 0;
   /** One cast; `info` (the repeat's) learns whether it went out and what came back, and can stop it before it goes. */
@@ -9066,7 +9116,16 @@ export class AgentApi {
     }
     // A repeat stopped (replaced, stopped, you died) while this cast waited: nothing more goes out.
     if (info?.abort()) return { ok: false, message: `${s.name} not cast: stopped` };
+    // AGENT.cast-reports-landed-unconfirmed — the client's magic mode is its own word until the server's stance or
+    // CombatMode says so. A client in magic over a server that says another mode (it was: a relog in the same page kept
+    // the last session's mode, 2026-12-21) has every cast dropped without a word, so the mode is asked for again and
+    // the server's answer waited for before the cast goes out.
+    if (this.magicModeOutOfStep()) {
+      await this.confirmMagicMode();
+      if (info?.abort()) return { ok: false, message: `${s.name} not cast: stopped` };
+    }
     const since = this.seqN;
+    const manaAtSend = this.selfNow()?.mana.current ?? null;
     const weSince = this.weenieErrorN;
     const sentInPortal = this.host.screen() === 'portal-space';
     // How far the target was as the cast went out: the server checks the range again when the windup ends (ACE
@@ -9122,6 +9181,25 @@ export class AgentApi {
     const refused = refusals();
     if (info) { info.lines = said(); info.refused = refused; }
     if (notKnown()) return this.spellNotKnownResult(s, tg);
+    // AGENT.cast-reports-landed-unconfirmed — did the server cast it at all? Its signs: your spell words ("You say, …",
+    // sent as the windup starts on every server), an outcome line of yours, mana spent, or the target dying. With none
+    // (and no refusal), the server dropped the request: ACE answers a cast from any mode but magic with a bare UseDone
+    // (Player_Magic.HandleActionCastTargetedSpell, "CombatMode mismatch"). Lines about what hit YOU meanwhile are no
+    // sign: with a monster swinging at the mage, seven uncast buffs read "7 landed" and an uncast bolt at 1 m "a wall
+    // or door between you" (end of retail ACE, 2026-12-21).
+    const own = said().filter((l) => !incomingCombat(l) && !EXHAUSTED_LINE.test(l));
+    const manaNow = this.selfNow()?.mana.current ?? null;
+    const serverCast = own.some((l) => /^You say, /.test(l)) || own.some((l) => outcome.test(l))
+      || (manaAtSend !== null && manaNow !== null && manaNow < manaAtSend) || died();
+    // Still busy: the server has not ended the request (its UseDone frees the client), so it may yet cast it. Not
+    // counted as landed by a list, and not called uncast.
+    const unanswered = !serverCast && !refused.length && this.host.busy();
+    if (unanswered) return { ok: true, message: `${head} (no reply yet: the server has not answered the cast; ac_wait for the result)` };
+    if (info) info.serverCast = serverCast || refused.length > 0;
+    if (!serverCast && !refused.length) {
+      const rest = said();
+      return { ok: false, serverSilent: true, message: [`${s.name} not cast${tg && tg !== me ? ` at ${tname}` : ''}${picked ? ` (${picked})` : ''}${this.waitedText(busyWaited0, airWaited)}: ${this.serverDidNotCast()}`, ...(rest.length ? ['  (said meanwhile, not about this cast:)', ...rest.map((l) => `  ${l}`)] : [])].join('\n') };
+    }
     if (refused.length) {
       // The refusal's own text (when the client showed one) is already in the chat lines: say it once, as the refusal.
       const lines = said().filter((l) => !refused.some((r) => r.startsWith(l.split(' (not this cast: ')[0])));
@@ -9141,13 +9219,15 @@ export class AgentApi {
     // "Out of Range!" (ACE Player_Magic: farther than the spell's range for you): say how far it reaches, as its
     // examine's Range line does, and how far the target is (Arcanist at 11 m with Creature buffs, 2026-10-11).
     if (tg && tg !== me && s.range && lines.some((l) => /out of range/i.test(l))) lines.push(`(${this.reachNote(s, tg, this.spellDistanceTo(tg))}${this.movedOffNote(s, sentDist, this.spellDistanceTo(tg))})`);
-    if (!lines.length) return { ok: true, message: `${head} (no reply yet: a wand/orb wielded and magic mode are needed; ac_wait for the result)` };
+    // (The target died with nothing said: the kill was the outcome, yours or another's.)
+    if (!lines.length) return { ok: true, message: `${head} (${died() ? `${tname} died or went as it was cast; nothing else was said` : 'the server took its mana, and no line about it has come yet: ac_wait for the result'})` };
     // The outcome first (a fizzle, a resist, the damage, the kill), then the rest: a fizzle printed last after the
     // incantation was cut off by \`| head\` and read as a landed buff (Arcanist, 2026-10-12). Lines about what hit YOU
     // meanwhile are not the cast's outcome.
     const key = lines.filter((l) => outcome.test(l) && !/^you say\b/i.test(l) && !incomingCombat(l));
     let verdict = '';
-    if (!key.length && died()) { verdict = `${tname} died`; this.noteDead(tg!); this.noteKillTold(tg!, 'cast'); }
+    let killed = false;
+    if (!key.length && died()) { killed = true; verdict = `${tname} died`; this.noteDead(tg!); this.noteKillTold(tg!, 'cast'); }
     if (!key.length && !verdict && s.projectile && tg && tg !== me) {
       // A bolt that went out ("Casting …") with no damage line, no resist and no kill: nothing the server told you of
       // landed. Seven point-blank Flame Bolts at a Spikey Armoredillo read as casts while it killed the mage (2026-10-12).
@@ -9203,6 +9283,7 @@ export class AgentApi {
     const cover = byHand ? this.routineCoverNote(s, !!tg && tg !== me, lines) : null;
     if (cover) verdict = verdict ? `${verdict}; ${cover}` : cover;
     const rest = lines.filter((l) => !key.includes(l));
+    if (info) info.confirmed = key.length > 0 || killed;
     // A resist ("X resists your spell": ACE TryResistSpell, the same words on GDLE / 1999) or an immune target
     // didn't take, and ACE's "You don't have all the components" is a refusal: none of them is a landed cast.
     return { ok: !lines.some((l) => CAST_NOT_LANDED.test(l)), message: [head, ...key, ...(verdict ? [verdict] : []), ...rest].map((l, i) => (i ? `  ${l}` : l)).join('\n') };
@@ -9891,6 +9972,14 @@ export class AgentApi {
           return finish(summary(`${refusal}${note ? ` ${note}` : ''}`));
         }
         if (goneNow && !lines.length) lines.push(goneNow);
+        // The server showed no sign of casting it (castOnce: no words, no mana, no line of its own): said as that, never
+        // as a bolt that missed. Its reason (the server's mode) is the single cast's own first line.
+        if (!killed && info.serverCast === false) {
+          const why = r.message.split('\n')[0].replace(/^.*? not cast[^:]*: /, '');
+          casts.push(why);
+          if (++quietRun >= 2) return finish(summary(`the server cast neither of the last 2: ${why}`));
+          continue;
+        }
         if (!lines.length) {
           casts.push('no reply (a wand or orb wielded and magic mode are needed)');
           if (++quietRun >= 2) return finish(summary('no reply to 2 casts running (a wand or orb wielded and magic mode are needed)'));
@@ -16518,7 +16607,10 @@ export class AgentApi {
         if (refused) { lost(`no cast: ${refused}`); return; }
         this.host.setCombatMode('magic');
         for (let w = 0; w < 50 && this.selfNow()?.combatMode !== 'magic'; w++) { await sleep(100); if (!live()) return; }
-        if (this.selfNow()?.combatMode !== 'magic') { lost(`the server didn't put you in magic mode in 5 s${this.wieldedCaster() ? '' : ' (no wand, staff or orb wielded)'}`); return; }
+        // The client is in magic at once (it commits the mode as it asks): the server's own word, when the host passes
+        // it on, is waited for too, for the same 5 s in all (AGENT.cast-reports-landed-unconfirmed).
+        for (let w = 0; w < 50 && this.magicModeOutOfStep(); w++) { await sleep(100); if (!live()) return; }
+        if (this.selfNow()?.combatMode !== 'magic' || this.magicModeOutOfStep()) { lost(`the server didn't put you in magic mode in 5 s${this.wieldedCaster() ? '' : ' (no wand, staff or orb wielded)'}`); return; }
       }
       for (let closeIns = 0; live(); ) {
         const far = blockedWhy();
@@ -18824,6 +18916,10 @@ export class AgentApi {
         this.portalStepped = null;
         this.push('portal', 'arrived');
       }
+      // Out of the world (a logout to character select, a dropped session): the enchantments the next entry's login
+      // brings were on the character before it, and are no casts of this page's. Kept, a relog in the same page listed
+      // every one of them as "just landed" beside casts the server never made (AGENT.cast-reports-landed-unconfirmed).
+      if (screen !== 'world' && screen !== 'portal-space') { this.buffLanded.clear(); this.buffLandedSeen = false; }
       this.push('screen', screen);
       this.lastScreen = screen;
     }

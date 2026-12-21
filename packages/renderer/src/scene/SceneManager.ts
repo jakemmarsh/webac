@@ -11,6 +11,7 @@ import type { MatrixInvariant } from './MatrixInvariant.js';
 import { sampleCanvasLuma, type LumaScratch } from './CanvasLuma.js';
 import type { LumaSample } from '../telemetry/WorldReporter.js';
 import { noteWebGlContext } from '../ui/ContextHealth.js';
+import { releaseCanvas } from '../ui/CanvasBacking.js';
 
 /** Retail `Render::znear` (globals.tsv: 0.1; SetFOVRad resets it to 0.1). */
 export const RETAIL_ZNEAR = 0.1;
@@ -393,6 +394,8 @@ export class SceneManager {
       out.height = Math.round(src.height * scale);
       out.getContext('2d')?.drawImage(src, 0, 0, out.width, out.height);
       jpeg = out.toDataURL('image/jpeg', 0.75).replace(/^data:image\/jpeg;base64,/, '');
+      // One of these per ac_look / ac_screenshot: give its backing back now, not at a GC.
+      releaseCanvas(out);
     }
     for (const w of waiting) w(jpeg);
   }

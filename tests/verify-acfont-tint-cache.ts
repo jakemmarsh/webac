@@ -99,8 +99,12 @@ describe('ACFontRenderer tinted text', () => {
   it('keeps a bounded number of tinted sheets', () => {
     const r = renderer();
     for (let i = 0; i < 200; i++) r.renderTextToCanvas('A', `rgb(${i},0,0)`);
-    const sheets = created.filter((c) => c.width === 32);
+    const labels = created.filter((c) => c.width === 6);
+    const sheets = created.filter((c) => !labels.includes(c));
     expect(sheets.length).toBe(200);           // each new colour tints once…
+    // …and only the cached ones keep a backing: an evicted tint is released (0 x 0), not left to a GC.
+    expect(sheets.filter((c) => c.width === 32)).toHaveLength(48);
+    expect(sheets.filter((c) => c.width === 0 && c.height === 0)).toHaveLength(152);
     created = [];
     r.renderTextToCanvas('A', 'rgb(199,0,0)');  // …a recent one is still cached
     expect(created).toHaveLength(1);

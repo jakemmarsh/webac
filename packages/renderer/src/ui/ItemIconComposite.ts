@@ -42,6 +42,7 @@ import type { DidMapper } from '@ac/dat-parser/file-types/DidMapper.js';
 import { readDidMapper } from '@ac/dat-parser/file-types/DidMapper.js';
 import { DatReader } from '@ac/dat-parser/DatReader.js';
 import { AC1999_OVERLAY_KIND } from '@ac/dat-parser/era1999/Ac1999Overlay.js';
+import { releaseCanvas } from './CanvasBacking.js';
 
 /** Master-map enum → UIIconBackgrounds (the per-ITEM_TYPE backdrops). */
 export const UI_ICON_BACKGROUNDS_MASTER_ENUM = 0x10000004;
@@ -307,5 +308,7 @@ export function iconRgbaToDataURL(img: IconRgba): string | null {
   const imageData = ctx.createImageData(img.width, img.height);
   imageData.data.set(img.data);
   ctx.putImageData(imageData, 0, 0);
-  return canvas.toDataURL('image/png');
+  const url = canvas.toDataURL('image/png');
+  releaseCanvas(canvas);
+  return url;
 }

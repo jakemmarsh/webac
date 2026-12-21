@@ -7,7 +7,7 @@
  */
 import { outdoorGroundY, floorSearchFromY, traceGroundAlongPath, interiorGroundY, objectLandingZ, unwalkableTerrainNormal, standsOnTerrain, type OutdoorGroundSources, type ObjectSurfaceSources } from './world/outdoorGround.js';
 import * as THREE from 'three';
-import { installCpuBacked2dCanvases } from './ui/CanvasBacking.js';
+import { installCpuBacked2dCanvases, installTextCanvasRetirement } from './ui/CanvasBacking.js';
 import { installContextHealth, uiCanvasHealth, liveWebGlContexts } from './ui/ContextHealth.js';
 import { ContextLostNotice } from './ui/ContextLostNotice.js';
 import { probeWebGl2 } from './boot/WebGlDiagnosis.js';
@@ -384,7 +384,7 @@ import { worldHoverHint1999 } from './ui/HudTooltips.js';
 import { eraLandscapeRadius, eraTextureDetail, eraTexturePrefs } from './era/EraWorldRules.js';
 import { selfHitUnderRay } from './world/PickOcclusion.js';
 import { WorldHoverFind } from './controllers/WorldHoverFind.js';
-import { PendingCombatMode, playerInReadyPosition, getAttackTarget, incompatibleCombatModeRefusal, combatModeRefusalReason, READY_WEAPON_SLOTS, UnconfirmedCombatMode, combatModeOfStance, followModeRefusal, castOnceMagicTaken } from './controllers/CombatModeChange.js';
+import { PendingCombatMode, beginCombatSession, playerInReadyPosition, getAttackTarget, incompatibleCombatModeRefusal, combatModeRefusalReason, READY_WEAPON_SLOTS, UnconfirmedCombatMode, combatModeOfStance, followModeRefusal, castOnceMagicTaken } from './controllers/CombatModeChange.js';
 import { tracksCombatTarget, isObjectAttackable } from './input/InteractionSystem.js';
 import { selectionQueryFor } from './ui/ToolbarSelection.js';
 import { PHYSICS_STATE_KEY, fadedMaterialVariant } from './models/ObjectTranslucency.js';
@@ -536,6 +536,7 @@ import { CASE_VERBATIM_RETRY_DELAY_MS, RESUME_HEALTHY_MS, RESUME_PAGE_CAP, RESUM
 
 // BUG.ui-text-blank-iosurface-exhaustion — CPU-backed 2D canvases before any UI exists.
 installCpuBacked2dCanvases();
+installTextCanvasRetirement();
 // Count graphics-context losses for tooling and logs (ContextHealth.ts).
 installContextHealth();
 
@@ -4960,6 +4961,9 @@ async function main() {
    * which puts the client back in the mode the server kept (onWeenieError).
    */
   const unconfirmedCombatMode = new UnconfirmedCombatMode();
+  // ClientCombatSystem::pendingCombatMode and PlayerInReadyPosition @ 0056b820
+  // (controllers/CombatModeChange.ts, SWEEP1006B.player-input.entering-melee-missile-mode-never).
+  const pendingCombatMode = new PendingCombatMode();
   const serverModeOf = (m: CombatMode): AgentSelf['combatMode'] => ({ [CombatMode.NonCombat]: 'peace', [CombatMode.Melee]: 'melee', [CombatMode.Missile]: 'missile', [CombatMode.Magic]: 'magic' } as Record<number, AgentSelf['combatMode']>)[m] ?? 'unknown';
   /** CPlayerSystem::loggingOff (session/LogoutFlow.ts DeferredLogOff) and its UseTime check. */
   const deferredLogOff = new DeferredLogOff();
@@ -6819,6 +6823,22 @@ async function main() {
     examineAwait.reset();
     inventoryRequestBusy.reset();
     busyCount.reset();
+    // BUG.stale-combat-mode-after-relog — ClientCombatSystem::OnEndCharacterSession @ 0056af30 runs
+    // Begin @ 0056a460: every character session starts in NonCombat with no pending mode, no attack
+    // request and no cast in flight. Every server logs a character in at peace and most don't say so
+    // (ACE's CombatMode is no stored property; GDLE strips COMBAT_MODE_INT from the login profile), so
+    // the PlayerDescription's "if present" seed left a relog or resume in this page in the last
+    // session's mode: the HUD said magic, the server had NonCombat and dropped every cast silently.
+    // A planned bridge handover never comes here (same server session: session/DrainHandover.ts).
+    // (An attack in progress gives its busy count back: BusyCount's decrement floors at 0.)
+    attackRequest?.reset();
+    beginCombatSession({
+      setMode: (mode) => { combatController.setCombatMode(mode); gameUI.hudState.combatMode = mode; updateWorldCursor(); },
+      pending: pendingCombatMode,
+      unconfirmed: unconfirmedCombatMode,
+      forgetServerMode: () => { serverCombatMode = undefined; },
+    });
+    pendingCastHooks.__clearPendingCasts?.(); // a cast the ended session sent is answered by no one
     combatController.autoAttack = false;
     meleeApproachTarget = resetMeleeChain();
     inventoryRequests.resetAttack(); // CORE.17.k.c.a.a — ClientCombatSystem::Begin starts a session with no attack in progress
@@ -6901,6 +6921,12 @@ async function main() {
     playerState.heritage = 0;
     playerState.gender = 0;
     gameUI.clearCharacterInfo();
+    // BUG.stale-combat-mode-after-relog sweep — and the values its PlayerDescription seeds only when
+    // it carries them (augmentations, Enlightenment, luminance ratings, society ranks, patron: the
+    // raw int mirror feeds the stat math), so the next character never computes with this one's.
+    playerState.endCharacterSession();
+    gameUI.setHousePurchaseTimestamp(0);
+    playerAfk = false; // PropertyBool.Afk is [Ephemeral]: a login starts not away
     // Dungeon geometry + lighting — mirror handleTeleportToPosition's
     // dungeon-exit branch so an outdoor re-entry isn't fog-black.
     if (activeDungeonGroup) {
@@ -10501,6 +10527,7 @@ async function main() {
       playerPhysicsState = state;
       // BUG.portal-space-body-not-held — the bit that holds the body (the frame loop's bodyHidden).
       portalUseReporter?.ownHidden((state & AcePhysicsState.Hidden) !== 0);
+      portalUseReporter?.ownState(state); // OBS.portal-own-physics-state
       if (script !== null) console.log(`[AC] Own PhysicsState ${(state & AcePhysicsState.Hidden) !== 0 ? 'Hidden: the body is held until the server un-hides it' : 'un-Hidden: the body is free'}`);
       // CPhysicsPart::SetTranslucency @ 0050e670 reads the owner's Cloaked bit.
       if (playerModel) playerModel.userData[PHYSICS_STATE_KEY] = state;
@@ -15107,7 +15134,6 @@ async function main() {
     // ClientCombatSystem::pendingCombatMode and PlayerInReadyPosition
     // @ 0056b820 (controllers/CombatModeChange.ts). ACE always gives a
     // player a CombatTable (PlayerDesc DID 4), so melee's table test holds.
-    const pendingCombatMode = new PendingCombatMode();
     const playerReadyForCombatModeChange = (): boolean => !animController || playerInReadyPosition({
       mode: combatController.mode,
       motionsPending: animController.motionsPending,

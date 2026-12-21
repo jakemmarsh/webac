@@ -7,6 +7,7 @@
  */
 import type { TextureManager } from '../models/TextureManager.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
+import { releaseCanvas } from './CanvasBacking.js';
 
 export class UITextureLoader {
   private textureManager: TextureManager;
@@ -88,6 +89,7 @@ export class UITextureLoader {
     ctx.putImageData(imageData, 0, 0);
 
     const url = canvas.toDataURL('image/png');
+    releaseCanvas(canvas);
     if (noDatMissSince(missEpoch)) this.dataUrlCache.set(key, url);
     return url;
   }
@@ -119,6 +121,7 @@ export class UITextureLoader {
     outCanvas.height = height;
     const outCtx = outCanvas.getContext('2d')!;
     outCtx.drawImage(srcCanvas, 0, 0, width, height);
+    releaseCanvas(srcCanvas);
 
     if (noDatMissSince(missEpoch)) this.canvasCache.set(key, outCanvas);
     return outCanvas;
@@ -220,6 +223,7 @@ export class UITextureLoader {
     if (r > 0 && b > 0) {
       ctx.drawImage(srcCanvas, sw - r, sh - b, r, b, width - r, height - b, r, b);
     }
+    releaseCanvas(srcCanvas);
 
     if (noDatMissSince(missEpoch)) this.canvasCache.set(key, outCanvas);
     return outCanvas;

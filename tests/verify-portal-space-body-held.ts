@@ -455,6 +455,23 @@ describe('the teleport ledger (`tp`) says how the hold went', () => {
     expect(kept.tp).toEqual(good.tp);
     const junk = sanitizeClientPortal({ ...good, tp: { ...good.tp, hidden: 'yes', moveOwed: -3, lcVia: 'Bob the Player', tunFailed: 1, tunFails: 1e9 } }) as unknown as { tp: Record<string, unknown> };
     expect(junk.tp).toMatchObject({ hidden: null, moveOwed: null, lcVia: null, tunFailed: null, tunFails: null });
+    // OBS.portal-own-physics-state — our own PhysicsState as the server last sent it: ACE's Player.Teleport
+    // state (Hidden | IgnoreCollisions, ReportCollisions clear) against the materialized one (ReportCollisions set).
+    expect(good.tp.ownState).toBeNull();           // this rig fed only ownHidden
+    r.ownState(ACE_TELEPORTING);
+    expect(r.teleportState()!.ownState).toBe(ACE_TELEPORTING >>> 0);
+    expect((r.teleportState()!.ownState! & PhysicsState.ReportCollisions)).toBe(0);
+    r.ownState(ACE_MATERIALIZED);
+    expect((r.teleportState()!.ownState! & PhysicsState.ReportCollisions)).not.toBe(0);
+    r.reset();                                     // a world entry keeps it, as `hidden` (the CreateObject can come first)
+    expect(r.teleportState()!.ownState).toBe(ACE_MATERIALIZED >>> 0);
+    const withState = { ...good, tp: { ...good.tp, ownState: ACE_MATERIALIZED >>> 0 } };
+    expect((sanitizeClientPortal(withState) as unknown as { tp: Record<string, unknown> }).tp.ownState).toBe(ACE_MATERIALIZED >>> 0);
+    for (const bad of [-1, 1.5, 2 ** 32, '3084', null]) {
+      expect((sanitizeClientPortal({ ...good, tp: { ...good.tp, ownState: bad } }) as unknown as { tp: Record<string, unknown> }).tp.ownState).toBeNull();
+    }
+    const { ownState: _s, ...noState } = good.tp;
+    expect('ownState' in (sanitizeClientPortal({ ...good, tp: noState }) as unknown as { tp: Record<string, unknown> }).tp).toBe(false);
     const { hidden: _a, moveOwed: _b, lcVia: _c, tunFailed: _d, tunFails: _e, ...olderTp } = good.tp;
     const older = sanitizeClientPortal({ ...good, tp: olderTp }) as unknown as { tp: Record<string, unknown> };
     for (const k of ['hidden', 'moveOwed', 'lcVia', 'tunFailed', 'tunFails']) expect(k in older.tp).toBe(false);

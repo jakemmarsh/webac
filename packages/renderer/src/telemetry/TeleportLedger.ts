@@ -49,6 +49,12 @@
  * (CPhysicsObj::UpdatePositionInternal @ 0x00512c30). These say whether that hold and its exit worked:
  * - `hidden`: the player's own PhysicsState has Hidden now. True long after `lcMs` = the server never answered
  *   our LoginComplete with the un-hiding SetState (it still has us Teleporting), and the body is held.
+ * - `ownState` (OBS.portal-own-physics-state, 2026-12-20): the player's own PhysicsState as the server last sent
+ *   it (our CreateObject, then every SetState on our guid), null before the first. ACE's walk-in fires only from the
+ *   player's side of the collision report, and only while the player's state has ReportCollisions (0x8)
+ *   (PhysicsObj.report_object_collision; Player.Teleport clears it, OnTeleportComplete sets it again unless the
+ *   player is cloaked). A silent walk-in with a fresh echo and 0x8 clear here = the server's copy of us could not
+ *   collide; 0x8 set = that arm is ruled out.
  * - `moveOwed`: frames this session in which our own physics moved the body while a LoginComplete was owed.
  *   0 since the fix; > 0 = a server that leaves the player un-Hidden while it waits for LoginComplete.
  * - `lcVia`: how the last LoginComplete went out: 'anim' at the teleport animation's end, 'contents' once the
@@ -90,6 +96,8 @@ export interface TeleportState {
   gateMs: number | null;
   gateQueued: number;
   hidden: boolean;
+  /** Our own PhysicsState bits as the server last sent them (uint32); null = none yet. */
+  ownState: number | null;
   moveOwed: number;
   lcVia: TeleportLcVia | null;
   tunFailed: boolean | null;
@@ -122,6 +130,8 @@ export class TeleportLedger {
   private tpIgnored = 0;
   /** Not reset by a world entry: the player's CreateObject (which sets it) can come either side of it. */
   private hidden = false;
+  /** Not reset by a world entry, as `hidden`. */
+  private ownStateBits: number | null = null;
   private moveOwed = 0;
   private lcVia: TeleportLcVia | null = null;
   /** Page-wide (a login's tunnel can mount before the world entry resets the rest). */
@@ -171,6 +181,9 @@ export class TeleportLedger {
   /** Our own PhysicsState's Hidden bit (the CreateObject's, then every SetState on our guid). */
   ownHidden(hidden: boolean): void { this.hidden = hidden === true; }
 
+  /** Our own PhysicsState, whole (the same two sources as ownHidden). */
+  ownState(state: number): void { this.ownStateBits = Number.isFinite(state) ? state >>> 0 : null; }
+
   /** A frame in which our own physics moved the body; counted while a LoginComplete is owed. */
   bodyMoved(): void { if (this.lcOwed) this.moveOwed = bump(this.moveOwed); }
 
@@ -216,6 +229,7 @@ export class TeleportLedger {
       gateMs: held === null ? null : Math.min(TELEPORT_MS_MAX, Math.max(0, Math.round(held))),
       gateQueued: Math.min(TELEPORT_COUNT_MAX, Math.max(0, Math.round(queued))),
       hidden: this.hidden,
+      ownState: this.ownStateBits,
       moveOwed: this.moveOwed,
       lcVia: this.lcVia,
       tunFailed: this.tunFailed,

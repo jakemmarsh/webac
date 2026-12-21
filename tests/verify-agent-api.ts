@@ -1387,7 +1387,10 @@ describe('AgentApi', () => {
     host.add({ guid: 0x80000081, name: 'Aluvian Wand', itemType: 0x100, x: 80, y: 21 });
     const bolt = api.cast('flame bolt', 'Drudge Skulker');
     await vi.advanceTimersByTimeAsync(3500);
-    expect((await bolt).ok).toBe(true);
+    // AGENT.cast-reports-landed-unconfirmed — it went out and the server showed no sign of it: not cast, said as that.
+    const br = await bolt;
+    expect(br.ok).toBe(false);
+    expect(br.message).toMatch(/^Flame Bolt I not cast at Drudge Skulker: the server did not cast it \(no spell words, no mana spent, no reply\)/);
     expect(host.sent).toContain('cast 27 80000080');
     // The selection is the wand (after a use): a self-only spell still goes on you.
     host.target = 0x80000081;

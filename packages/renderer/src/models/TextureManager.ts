@@ -9,6 +9,7 @@ import { PortalFileType } from '@ac/dat-parser/DatFileType.js';
 import { LruMap } from '../utils/LruMap.js';
 import { textureSamplerPrefs, isPalettedImage, markPalettedImage, type TextureKind, type HiResSource, type RgbaImage } from './TextureSamplerPrefs.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
+import { releaseCanvas } from '../ui/CanvasBacking.js';
 
 /** Which SurfaceTexture level to decode: the portal level (retail's High, the last entry) or level 0 (the highres level). */
 export type SurfaceTextureLevel = 'portal' | 'hires';
@@ -551,7 +552,9 @@ export class TextureManager {
     const imageData = ctx.createImageData(width, height);
     imageData.data.set(data);
     ctx.putImageData(imageData, 0, 0);
-    return canvas.toDataURL('image/png');
+    const url = canvas.toDataURL('image/png');
+    releaseCanvas(canvas);
+    return url;
   }
 
   /**

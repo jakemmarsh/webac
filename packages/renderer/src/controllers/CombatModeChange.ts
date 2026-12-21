@@ -274,6 +274,34 @@ export class UnconfirmedCombatMode {
   }
 }
 
+/** What a character session's start resets: the client's mode (controller, HUD, cursor) and what waits on a mode change. */
+export interface CombatSessionClient {
+  setMode(mode: CombatMode): void;
+  pending: PendingCombatMode;
+  unconfirmed: UnconfirmedCombatMode;
+  /** Forget the mode the last session's server had the player in (its stance / CombatMode int). */
+  forgetServerMode(): void;
+}
+
+/**
+ * BUG.stale-combat-mode-after-relog — the mode part of ClientCombatSystem::Begin
+ * @ 0056a460, which OnEndCharacterSession @ 0056af30 runs: combatMode =
+ * NONCOMBAT_COMBAT_MODE, pendingCombatMode = UNDEF. Every server starts a login
+ * at peace: ACE's Creature constructor (Creature.cs:91; its CombatMode is no
+ * stored property, so the PlayerDescription carries none), GDLE (ObjectMsgs.cpp
+ * strips COMBAT_MODE_INT from the login profile) and the AC1999 server
+ * (Player.cpp SetLoginPlayerQualities sets it NonCombat, and sends it). A server
+ * that does send a mode with the login (its CombatMode int, AC1999) is followed
+ * after this, as before. The server's word of the last session (and a change
+ * that session never answered) says nothing about this one.
+ */
+export function beginCombatSession(c: CombatSessionClient): void {
+  c.pending.clear();
+  c.unconfirmed.clear();
+  c.forgetServerMode();
+  c.setMode(CombatMode.NonCombat);
+}
+
 /** What following a refused mode touches: the client's mode (controller, HUD, cursor) and the body's stance. */
 export interface CombatModeFollower {
   setMode(mode: CombatMode): void;

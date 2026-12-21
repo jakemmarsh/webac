@@ -150,7 +150,9 @@ describe.skipIf(!existsSync(PORTAL))('1 and 2. the routine fights what is on you
   });
 
   it('2. a 1.5 s self buff\'s log line says "(took 1.5 s)"; the 2 s bar left it without one', async () => {
-    castMs = 1500;
+    // (The cast's own wait runs on the page timers, which this harness advances with the host clock: 3 s of it pass in
+    // 1.5 s here, so the server's line comes just inside it.)
+    castMs = 1400;
     api.routine.start(vt());
     await step(4000);
     const log = api.routine.history().join('\n');

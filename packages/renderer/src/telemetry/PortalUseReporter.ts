@@ -1251,6 +1251,8 @@ export class PortalUseReporter {
 
   /** BUG.portal-space-body-not-held — our own PhysicsState's Hidden bit (main.ts applyPlayerPhysicsState). */
   ownHidden(hidden: boolean): void { this.ledger.ownHidden(hidden); }
+  /** OBS.portal-own-physics-state — our own PhysicsState, whole (does the server's copy of us report collisions?). */
+  ownState(state: number): void { this.ledger.ownState(state); }
 
   /** BUG.portal-space-body-not-held — a frame in which our own physics moved the body (main.ts, after the substeps). */
   bodyMoved(): void { this.ledger.bodyMoved(); }

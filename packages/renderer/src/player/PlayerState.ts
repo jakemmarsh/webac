@@ -275,6 +275,32 @@ export class PlayerState {
     else this.serverIntProps.set(key, value);
   }
 
+  /**
+   * BUG.stale-combat-mode-after-relog sweep — the per-character values the login's PlayerDescription
+   * seeds only when it carries them (a server sends a property only when the character has it):
+   * back to a new page's defaults when a character session ends, so the next character in this
+   * page never keeps the last one's augmentations, Enlightenment, luminance ratings, society
+   * ranks, patron or pyreals (the stat math reads serverIntProps: statMods).
+   */
+  static readonly SESSION_SEEDED = [
+    'coinValue', 'numDeaths', 'vitaeCpPool', 'serverEncumbranceCapacity', 'containersCapacity', 'itemsCapacity',
+    'ageSeconds', 'faction1Bits', 'societyRankCelhan', 'societyRankEldweb', 'societyRankRadblo', 'allegianceRank',
+    'advocateLevel', 'deathLevel', 'chessRank', 'chessTotalGames', 'chessGamesWon', 'chessGamesLost',
+    'housePurchaseTimestamp', 'aetheriaBitfield', 'gearMaxHealth', 'enlightenment', 'lumAugDamageRating',
+    'lumAugDamageReductionRating', 'lumAugCritDamageRating', 'lumAugCritReductionRating', 'lumAugSurgeEffectRating',
+    'lumAugSurgeChanceRating', 'lumAugItemManaUsage', 'lumAugItemManaGain', 'lumAugVitality', 'lumAugHealingRating',
+    'lumAugSkilledCraft', 'lumAugSkilledSpec', 'lumAugNoDestroyCraft', 'lumAugAllSkills', 'availableLuminance',
+    'maximumLuminance', 'itemTotalXp', 'isAdvocate', 'spellComponentsRequired', 'isPsr', 'ignoreHouseBarriers',
+    'combatTableId', 'patronGuid', 'monarchGuid', 'allegianceGuid',
+  ] as const satisfies ReadonlyArray<keyof PlayerState>;
+
+  endCharacterSession(): void {
+    const fresh = new PlayerState();
+    const self = this as unknown as Record<string, unknown>;
+    for (const k of PlayerState.SESSION_SEEDED) self[k] = fresh[k];
+    this.serverIntProps.clear();
+  }
+
   // Core systems — mutable so initFromCreation can replace them
   attributes: AttributeSystem;
   vitals: VitalSystem;

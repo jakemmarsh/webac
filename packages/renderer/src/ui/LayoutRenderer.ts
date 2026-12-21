@@ -64,6 +64,12 @@ interface LabelPaint {
   color?: string;
   desc?: OutlineDescLike | null;
   stateId?: number;
+  /**
+   * The font renderers the last paint depended on: the one its font asked for
+   * and the one that drew it (the UI font when the asked one was not ready).
+   * Absent until painted. A heal of any other renderer leaves the label be.
+   */
+  fonts?: ReadonlyArray<ACFontRenderer | null>;
 }
 
 /**
@@ -473,7 +479,7 @@ export class LayoutRenderer {
   private watchHeal(renderer: ACFontRenderer | null): void {
     if (!renderer || this.healWatched.has(renderer) || typeof renderer.onHeal !== 'function') return;
     this.healWatched.add(renderer);
-    renderer.onHeal(() => this.repaintAllLabels());
+    renderer.onHeal(() => this.repaintAllLabels(renderer));
   }
 
   /**
@@ -481,8 +487,13 @@ export class LayoutRenderer {
    * text, colour, desc and state. Labels are otherwise painted only when their
    * text or state changes, so a label that took the fallback while the font
    * was missing or rebuilding kept it for the session. Returns the count.
+   *
+   * With `healed` (a font renderer's heal), only the labels whose last paint
+   * depended on that renderer are redrawn. Every heal used to redraw every
+   * label of every font, so a GPU reset that healed five fonts made five whole
+   * sets of label canvases in one burst (BUG.text-canvas-backing-churn).
    */
-  repaintAllLabels(): number {
+  repaintAllLabels(healed?: ACFontRenderer): number {
     let n = 0;
     for (const ref of [...this.labelElements]) {
       const el = ref.deref();
@@ -490,6 +501,8 @@ export class LayoutRenderer {
       const label = this.labelTexts.get(el);
       // Destroyed panels are skipped (as replayMissedMedia does).
       if (!label || !el.isConnected) continue;
+      // A label with no renderer to its name (a fallback span) is redrawn by any heal, as before.
+      if (healed && label.fonts && !label.fonts.includes(healed) && !label.fonts.includes(null)) continue;
       this.paintText(el, label.text, label.color, label.desc, label.stateId);
       n++;
     }
@@ -524,10 +537,11 @@ export class LayoutRenderer {
    * — falling back to the UI font when the DID does not load or no resolver
    * is installed (retail's `SetFontDID` on a null font keeps the old one).
    */
-  private rendererForFont(fontDid: number): ACFontRenderer | null {
+  private rendererForFont(fontDid: number, asked?: Array<ACFontRenderer | null>): ACFontRenderer | null {
     if (fontDid === DEFAULT_TEXT_FONT_DID || !this.fontResolver) return this.fontRenderer;
     const resolved = this.fontResolver(fontDid);
     this.watchHeal(resolved);
+    asked?.push(resolved);
     return resolved?.isReady ? resolved : this.fontRenderer;
   }
 
@@ -1812,7 +1826,11 @@ export class LayoutRenderer {
     const color = stateColorArgb !== undefined ? cssFromArgb(stateColorArgb)
       : (callerColor ?? (style ? cssFromArgb(style.colorArgb) : undefined));
     const fontDid = style ? style.font : DEFAULT_TEXT_FONT_DID;
-    const fontRenderer = this.rendererForFont(fontDid);
+    const fonts: Array<ACFontRenderer | null> = [];
+    const fontRenderer = this.rendererForFont(fontDid, fonts);
+    fonts.push(fontRenderer);
+    const painted = this.labelTexts.get(el);
+    if (painted) painted.fonts = fonts;
     const drawnFont = fontRenderer && fontRenderer !== this.fontRenderer ? fontDid : DEFAULT_TEXT_FONT_DID;
 
     const wrapper = document.createElement('div');

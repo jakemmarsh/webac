@@ -1662,9 +1662,11 @@ export class VtMacro {
    * misses. A cast the client never sent (no line of fire, the target gone) is no attempt.
    */
   private noteCastAt(guid: number, name: string, health: number | undefined, res: AgentResult, spellName: string, ts: TrackerSettings): void {
-    const lines = castReplyLines(res);
+    // A cast that went out and the server showed no sign of (AgentApi: serverSilent) is an attempt with no answer;
+    // the lines under it are others' (what was said meanwhile), not its reply.
+    const lines = res.serverSilent ? [] : castReplyLines(res);
     if (lines.some((l) => INVALID_TARGET.test(l))) { this.notices.push(this.targets.invalid(guid, name, ts)); return; }
-    if (!res.ok && !lines.length) return;
+    if (!res.ok && !lines.length && !res.serverSilent) return;
     if (lines.length) this.targets.answered(guid);
     else {
       const ghost = this.targets.silent(guid, name, health, ts);

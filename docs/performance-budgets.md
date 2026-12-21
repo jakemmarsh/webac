@@ -399,6 +399,27 @@ UI, combat or chat, so nothing caught it.
 - Tinted text draws from cached tinted glyph sheets (`ACFontRenderer`). That
   cut UI canvas churn by 46% with identical pixels.
 
+**2026-12-20, BUG.text-canvas-backing-churn.** CPU backing was not enough:
+prod chrome://gpu still logged "Failed to allocate IOSurface of size 7x18 /
+115x16 / 364x16 …" by the hundred before the GPU process died (a tab an agent
+had driven for hours, mostly hidden). A drawn 2D canvas holds a GPU shared
+image whether or not it is `willReadFrequently`, until it is collected, and the
+UI replaces text and rebuilds panels by making new canvases. Now:
+- A text canvas out of the document holds no backing (`CanvasBacking.ts`
+  `trackTextCanvas` / `installTextCanvasRetirement`): a MutationObserver sets
+  a removed text canvas to 0 x 0 in the same task's microtasks, and draws it
+  again from its own recipe if the node is put back. Every `ACFontRenderer`
+  and `renderVvsText` canvas is registered. Other canvases (radar, map,
+  paperdoll, UB map labels drawn from but never attached) are not touched.
+- Temp canvases are released after use with `releaseCanvas` (data-URL encodes,
+  the agent's screenshot, evicted or dropped glyph tints, the replaced
+  paperdoll portrait). New code that makes a canvas it will drop does the same.
+- A font heal repaints only that font's labels, and a GPU reset heals each
+  font once, not once per tint.
+- Live counts: `textCanvasCounts()` (tracked / retired / revived). To check a
+  build: `ioclasscount IOSurface` before and after opening and closing panels
+  for a minute with the tab hidden; the count should return, not climb.
+
 **`tools/perf-soak.ts` is now a session soak.** At each stop it runs the route,
 cycles every panel with the retail default keys, fights a spawned Drudge
 Skulker in combat mode, and sends chat. `--minutes N` repeats the route for a

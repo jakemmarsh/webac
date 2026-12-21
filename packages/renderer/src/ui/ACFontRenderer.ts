@@ -1,6 +1,7 @@
 import type { ACFont, FontCharDesc } from '@ac/dat-parser/file-types/ACFont.js';
 import { calcJustification } from './UIElementTextLayout.js';
 import { noteFontSheetBad } from './ContextHealth.js';
+import { releaseCanvas, trackTextCanvas } from './CanvasBacking.js';
 
 export interface GlyphLayout {
   charDesc: FontCharDesc;
@@ -167,7 +168,7 @@ export class ACFontRenderer {
    */
   initSpritesheet(width: number, height: number, rgbaData: Uint8Array): void {
     this.foregroundSource = { width, height, data: rgbaData, probe: firstInkedAlpha(rgbaData) };
-    this.tintedSheets.clear();
+    this.dropForeground();
     this.spritesheetCanvas = this.buildSheet(this.foregroundSource);
     this.settle();
   }
@@ -190,6 +191,7 @@ export class ACFontRenderer {
     if (!ctx || !sheetHasInk(canvas, src.probe)) {
       noteFontSheetBad();
       this.unhealthy = true;
+      releaseCanvas(canvas);
       return null;
     }
     this.watchContext(canvas);
@@ -200,17 +202,58 @@ export class ACFontRenderer {
   private watchContext(canvas: HTMLCanvasElement): void {
     const target = canvas as unknown as { addEventListener?: (type: string, l: () => void) => void };
     if (typeof target.addEventListener !== 'function') return;
-    target.addEventListener('contextlost', () => this.dropSheets());
+    // A sheet already dropped says nothing about the ones in use. A GPU reset
+    // sends one contextlost and one contextrestored per sheet and per tint,
+    // and each restore used to drop the sheets just rebuilt and heal again:
+    // every label repainted once per tint (BUG.text-canvas-backing-churn).
+    // Now the first lost drops them (kept alive, so their restores still
+    // come), the first restore rebuilds, and the rest find the sheets whole.
+    target.addEventListener('contextlost', () => { if (this.holdsSheet(canvas)) this.dropSheets(false); });
     target.addEventListener('contextrestored', () => {
-      this.dropSheets();
+      if (this.holdsSheet(canvas)) this.dropSheets();
+      else if (!this.unhealthy) return;
       this.lastRebuildAt = -Infinity;
       this.rebuildMissing();
     });
   }
 
-  /** Forget every built sheet (the sources stay): the next isReady rebuilds them. */
-  private dropSheets(): void {
+  /** Whether `canvas` is one of the sheets or tints in use now. */
+  private holdsSheet(canvas: HTMLCanvasElement): boolean {
+    if (canvas === this.spritesheetCanvas || canvas === this.backgroundCanvas) return true;
+    for (const t of this.tintedSheets.values()) if (t === canvas) return true;
+    for (const t of this.tintedBackgrounds.values()) if (t === canvas) return true;
+    return false;
+  }
+
+  /** Forget every tint in `cache`, giving each one's backing back. */
+  private clearTints(cache: Map<string, HTMLCanvasElement>): void {
+    const old = [...cache.values()];
+    cache.clear();
+    for (const t of old) releaseCanvas(t);
+  }
+
+  /** Forget the foreground / background sheet and its tints, backing released. */
+  private dropForeground(): void {
+    const old = this.spritesheetCanvas;
+    this.spritesheetCanvas = null;
+    this.clearTints(this.tintedSheets);
+    releaseCanvas(old);
+  }
+  private dropBackground(): void {
+    const old = this.backgroundCanvas;
+    this.backgroundCanvas = null;
+    this.clearTints(this.tintedBackgrounds);
+    releaseCanvas(old);
+  }
+
+  /**
+   * Forget every built sheet (the sources stay): the next isReady rebuilds
+   * them. `release` false leaves the canvases as they are (a lost context
+   * holds no backing, and resizing one could cost it its restore event).
+   */
+  private dropSheets(release = true): void {
     this.unhealthy = true;
+    if (release) { this.dropForeground(); this.dropBackground(); return; }
     this.spritesheetCanvas = null;
     this.backgroundCanvas = null;
     this.tintedSheets.clear();
@@ -244,11 +287,11 @@ export class ACFontRenderer {
     if (now - this.lastRebuildAt < ACFontRenderer.rebuildIntervalMs) return this.spritesheetCanvas !== null;
     this.lastRebuildAt = now;
     if (!this.spritesheetCanvas && this.foregroundSource) {
-      this.tintedSheets.clear();
+      this.clearTints(this.tintedSheets);
       this.spritesheetCanvas = this.buildSheet(this.foregroundSource);
     }
     if (!this.backgroundCanvas && this.backgroundSource) {
-      this.tintedBackgrounds.clear();
+      this.clearTints(this.tintedBackgrounds);
       this.backgroundCanvas = this.buildSheet(this.backgroundSource);
     }
     this.settle();
@@ -280,14 +323,19 @@ export class ACFontRenderer {
       noteFontSheetBad();
       if (src && !sheetHasInk(sheet, src.probe)) {
         this.unhealthy = true;
-        if (isBackground) { this.backgroundCanvas = null; this.tintedBackgrounds.clear(); }
-        else { this.spritesheetCanvas = null; this.tintedSheets.clear(); }
+        if (isBackground) this.dropBackground();
+        else this.dropForeground();
       }
       return t;
     }
     this.watchContext(t);
     cache.set(color, t);
-    if (cache.size > TINT_CACHE_MAX) cache.delete(cache.keys().next().value as string);
+    if (cache.size > TINT_CACHE_MAX) {
+      const oldest = cache.keys().next().value as string;
+      const evicted = cache.get(oldest);
+      cache.delete(oldest);
+      releaseCanvas(evicted);
+    }
     return t;
   }
 
@@ -314,7 +362,7 @@ export class ACFontRenderer {
    */
   initBackgroundSpritesheet(width: number, height: number, rgbaData: Uint8Array): void {
     this.backgroundSource = { width, height, data: rgbaData, probe: firstInkedAlpha(rgbaData) };
-    this.tintedBackgrounds.clear();
+    this.dropBackground();
     this.backgroundCanvas = this.buildSheet(this.backgroundSource);
     this.settle();
   }
@@ -441,20 +489,24 @@ export class ACFontRenderer {
    * negative margins (`GameUI.renderACText`).
    */
   renderTextToCanvas(text: string, color?: string, scale = 1, outlineColor?: string): HTMLCanvasElement {
-    const layout = this.layoutText(text);
-    const pad = outlineColor ? this.outlinePadding : { x: 0, y: 0 };
     const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.ceil((layout.width + 2 * pad.x) * scale));
-    canvas.height = Math.max(1, Math.ceil((layout.height + 2 * pad.y) * scale));
-    const ctx = canvas.getContext('2d')!;
+    // Sizes and draws the canvas: now, and again if it comes back into the
+    // document after its backing was released (CanvasBacking trackTextCanvas).
+    const draw = (): void => {
+      const layout = this.layoutText(text);
+      const pad = outlineColor ? this.outlinePadding : { x: 0, y: 0 };
+      canvas.width = Math.max(1, Math.ceil((layout.width + 2 * pad.x) * scale));
+      canvas.height = Math.max(1, Math.ceil((layout.height + 2 * pad.y) * scale));
+      const ctx = canvas.getContext('2d')!;
 
-    if (scale !== 1) {
-      ctx.scale(scale, scale);
-    }
+      if (scale !== 1) {
+        ctx.scale(scale, scale);
+      }
 
-    if (layout.glyphs.length > 0) this.renderToCanvas(ctx, text, pad.x, pad.y, color, outlineColor);
-
-    return canvas;
+      if (layout.glyphs.length > 0) this.renderToCanvas(ctx, text, pad.x, pad.y, color, outlineColor);
+    };
+    draw();
+    return trackTextCanvas(canvas, draw);
   }
 
   /**
@@ -515,7 +567,9 @@ export class ACFontRenderer {
    */
   renderTextToDataURL(text: string, color?: string, scale = 1): string {
     const canvas = this.renderTextToCanvas(text, color, scale);
-    return canvas.toDataURL('image/png');
+    const url = canvas.toDataURL('image/png');
+    releaseCanvas(canvas);
+    return url;
   }
 
   /**
@@ -556,66 +610,70 @@ export class ACFontRenderer {
    * colour.
    */
   renderWrappedRunsToCanvas(runs: ReadonlyArray<{ text: string; color?: string }>, maxWidth: number, scale = 1, outlineColor?: string, hJustify: number = 2): HTMLCanvasElement {
-    const text = runs.map(r => r.text).join('');
-    // CORE.17.s.a — the row pitch is the font's maxCharHeight and nothing
-    // more: Glyph::SetFont @ 004749a0 gives every glyph m_height =
-    // Font::maxCharHeight, GlyphList::Recalculate @ 00473800 closes each
-    // line with m_nLineHeight = its tallest glyph, and UIElement_Text::
-    // DrawSelf @ 00467aa0 advances y by that line height (no leading — the
-    // former "+2px line spacing" made 16px chat rows 18px, 4 rows in the
-    // 73px log where retail fits 4 full + a clipped fifth).
-    const lineHeight = this.lineHeight;
-    const effectiveMax = maxWidth / scale;
-    const lines = this.wrapText(text, effectiveMax);
-    const pad = outlineColor ? this.outlinePadding : { x: 0, y: 0 };
-
-    // Calculate total dimensions using layoutText for accuracy
-    const totalHeight = lines.length * lineHeight;
-    let totalWidth = 0;
-    const lineWidths: number[] = [];
-    for (const line of lines) {
-      const layout = this.layoutText(line);
-      lineWidths.push(layout.width);
-      if (layout.width > totalWidth) totalWidth = layout.width;
-    }
-    const avail = Math.max(totalWidth, effectiveMax);
-
-    // Use maxWidth as minimum canvas width to prevent clipping
-    const canvasWidth = Math.max(1, Math.ceil((Math.max(totalWidth, effectiveMax) + 2 * pad.x) * scale));
-
     const canvas = document.createElement('canvas');
-    canvas.width = canvasWidth;
-    canvas.height = Math.max(1, Math.ceil((totalHeight + 2 * pad.y) * scale));
-    const ctx = canvas.getContext('2d')!;
+    // Sizes and draws the canvas: now, and again if it comes back into the
+    // document after its backing was released (CanvasBacking trackTextCanvas).
+    const draw = (): void => {
+      const text = runs.map(r => r.text).join('');
+      // CORE.17.s.a — the row pitch is the font's maxCharHeight and nothing
+      // more: Glyph::SetFont @ 004749a0 gives every glyph m_height =
+      // Font::maxCharHeight, GlyphList::Recalculate @ 00473800 closes each
+      // line with m_nLineHeight = its tallest glyph, and UIElement_Text::
+      // DrawSelf @ 00467aa0 advances y by that line height (no leading — the
+      // former "+2px line spacing" made 16px chat rows 18px, 4 rows in the
+      // 73px log where retail fits 4 full + a clipped fifth).
+      const lineHeight = this.lineHeight;
+      const effectiveMax = maxWidth / scale;
+      const lines = this.wrapText(text, effectiveMax);
+      const pad = outlineColor ? this.outlinePadding : { x: 0, y: 0 };
 
-    if (scale !== 1) {
-      ctx.scale(scale, scale);
-    }
+      // Calculate total dimensions using layoutText for accuracy
+      const totalHeight = lines.length * lineHeight;
+      let totalWidth = 0;
+      const lineWidths: number[] = [];
+      for (const line of lines) {
+        const layout = this.layoutText(line);
+        lineWidths.push(layout.width);
+        if (layout.width > totalWidth) totalWidth = layout.width;
+      }
+      const avail = Math.max(totalWidth, effectiveMax);
 
-    if (this.isReady) {
-      const spans = lineSourceSpans(text, lines);
-      // Run boundaries in the concatenated text: runs[k] covers [ends[k-1], ends[k]).
-      const ends: number[] = [];
-      let acc = 0;
-      for (const r of runs) { acc += r.text.length; ends.push(acc); }
-      let y = pad.y;
-      lines.forEach((line, i) => {
-        const x0 = pad.x + calcJustification(Math.floor(lineWidths[i]), avail, avail, hJustify);
-        const start = spans[i];
-        let k = 0;
-        let off = 0;
-        while (off < line.length) {
-          while (k < ends.length - 1 && start + off >= ends[k]) k++;
-          const segEnd = Math.min(line.length, ends[k] - start);
-          const seg = line.slice(off, segEnd > off ? segEnd : line.length);
-          this.renderToCanvas(ctx, seg, x0 + this.measureText(line.slice(0, off)), y, runs[k].color, outlineColor);
-          off += seg.length;
-        }
-        y += lineHeight;
-      });
-    }
+      // Use maxWidth as minimum canvas width to prevent clipping
+      const canvasWidth = Math.max(1, Math.ceil((Math.max(totalWidth, effectiveMax) + 2 * pad.x) * scale));
 
-    return canvas;
+      canvas.width = canvasWidth;
+      canvas.height = Math.max(1, Math.ceil((totalHeight + 2 * pad.y) * scale));
+      const ctx = canvas.getContext('2d')!;
+
+      if (scale !== 1) {
+        ctx.scale(scale, scale);
+      }
+
+      if (this.isReady) {
+        const spans = lineSourceSpans(text, lines);
+        // Run boundaries in the concatenated text: runs[k] covers [ends[k-1], ends[k]).
+        const ends: number[] = [];
+        let acc = 0;
+        for (const r of runs) { acc += r.text.length; ends.push(acc); }
+        let y = pad.y;
+        lines.forEach((line, i) => {
+          const x0 = pad.x + calcJustification(Math.floor(lineWidths[i]), avail, avail, hJustify);
+          const start = spans[i];
+          let k = 0;
+          let off = 0;
+          while (off < line.length) {
+            while (k < ends.length - 1 && start + off >= ends[k]) k++;
+            const segEnd = Math.min(line.length, ends[k] - start);
+            const seg = line.slice(off, segEnd > off ? segEnd : line.length);
+            this.renderToCanvas(ctx, seg, x0 + this.measureText(line.slice(0, off)), y, runs[k].color, outlineColor);
+            off += seg.length;
+          }
+          y += lineHeight;
+        });
+      }
+    };
+    draw();
+    return trackTextCanvas(canvas, draw);
   }
 
   /**

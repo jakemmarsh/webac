@@ -2513,3 +2513,10 @@ identify themselves.
     world with no name is said as that. A character name two tabs share never picks a tab (pass the account). A
     tab registering again no longer fails the calls in flight on the socket it replaces (`AgentRelay.supersede`);
     only that socket's close does. With several tabs a failed call starts with its account.
+  - *A cast the server never made (2026-12-21).* A cast counts on the server's word only: your spell words, an
+    outcome line of yours, mana spent, or the target dying. With none of them and no refusal, the answer is "X not
+    cast: the server did not cast it" with the server's mode when the host knows it (a client in magic over a server
+    in peace has every cast dropped with a bare UseDone on ACE), and magic mode is asked for again. `spells=` counts
+    "landed" only on the server's outcome line, lists words-only casts as "not confirmed" and stops after two the
+    server never cast; the repeat stops the same way and never calls such a cast a miss. The buffs line's "just
+    landed" times start afresh when the page leaves the world (a relog's login enchantments are no new casts).

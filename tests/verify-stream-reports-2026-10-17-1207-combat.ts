@@ -135,6 +135,7 @@ describe('stream reports 2026-10-17 12:07 (combat, cast, sell, vitals)', () => {
         const k = ++n;
         // 11:20:30 and 11:20:38: "Casting Flame Bolt V" and the words, no damage line; Bulwark's crush kills it at 39.6.
         api.pushChat('Casting Flame Bolt V', 0x1a);
+        api.pushChat('You say, "Zojak Quafeth"', 0x11);
         if (k === 2) setTimeout(() => host.dying.add(BEARER), 1200);
         return true;
       };

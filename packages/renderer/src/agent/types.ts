@@ -542,6 +542,8 @@ export interface AgentResult {
    * outcome in a fight, which the tools answer as no error (ok stays false for the page's own callers).
    */
   targetGone?: boolean;
+  /** A cast that went out and the server showed no sign of casting (no spell words, no mana spent, no line, no refusal). */
+  serverSilent?: boolean;
   [k: string]: unknown;
 }
 
