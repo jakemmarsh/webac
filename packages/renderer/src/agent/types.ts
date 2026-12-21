@@ -244,6 +244,8 @@ export interface AgentStatus {
   goal: string | null;
   /** Who acts (agent/claudeControl.ts): Claude, the player who took over, or paused by the player. Absent locally. */
   control?: 'claude' | 'player' | 'paused';
+  /** POLICY.no-automation-worlds: the world forbids automation; the line to tell the player. Every call that acts is refused with it (the reading ones answer). */
+  policy?: string;
 }
 
 export interface AgentObservation {

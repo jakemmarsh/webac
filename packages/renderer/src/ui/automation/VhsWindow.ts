@@ -28,6 +28,7 @@
  * (era/EraFeatures, the 1999 absent list).
  */
 import { UB_SETTING_DEFAULTS } from '../../agent/ub/ubSettings.js';
+import { ubSettingActs } from '../../agent/ServerAutomationPolicy.js';
 import type { VTankKit, VTankWindow } from './VTankWindow.js';
 import type { VhsHotkey, VhsHotkeys } from './vhsHotkeys.js';
 
@@ -59,11 +60,15 @@ function ubToggleLine(lines: string[]): string[] {
   return m ? [`Toggle Hotkey Pressed: ${m[1]} = ${m[2].toLowerCase() === 'true' ? 'True' : 'False'}`] : lines;
 }
 
-/** Every hotkey the plugins register now. */
+/**
+ * Every hotkey the plugins register now. `acts` marks those that act for the player or set up the macro (all of
+ * VTank's, UtilityBelt's AutoTrade / AutoVendor toggles, Mag-Tools' two); VTankWindow.offeredHotkeys leaves those
+ * out on a world that forbids automation (POLICY.no-automation-worlds).
+ */
 export function vtankHotkeys(win: VTankWindow): VhsHotkey[] {
   // A key pressed before the window ever loaded the routines loads them first (the profile and its settings live there).
   const vt = (name: string, description: string, defaultCode: string | null, run: () => string[] | Promise<string[]>): VhsHotkey =>
-    ({ id: `VTank/${name}`, plugin: 'VTank', name, description, defaultCode, run: async () => { if (!win.ready) await win.load(() => {}); return win.ready ? run() : [win.message || 'Your routines have not loaded.']; } });
+    ({ acts: true, id: `VTank/${name}`, plugin: 'VTank', name, description, defaultCode, run: async () => { if (!win.ready) await win.load(() => {}); return win.ready ? run() : [win.message || 'Your routines have not loaded.']; } });
   const out: VhsHotkey[] = [
     vt('Start/Stop', 'Starts or stops the macro.', 'Pause', () => {
       const on = !win.macroOn;
@@ -96,7 +101,7 @@ export function vtankHotkeys(win: VTankWindow): VhsHotkey[] {
   for (const t of UB_TOGGLE_HOTKEYS) {
     const has = t.setting === 'VTank.VitalSharing' ? win.ubNetAvailable() : ub && UB_SETTING_DEFAULTS[t.setting] !== undefined;
     if (!has) continue;
-    out.push({ id: `UtilityBelt/${t.title}`, plugin: 'UtilityBelt', name: t.title, description: t.description, defaultCode: null, run: async () => ubToggleLine(await win.command(`/ub opt toggle ${t.setting}`)) });
+    out.push({ ...(ubSettingActs(t.setting) ? { acts: true } : {}), id: `UtilityBelt/${t.title}`, plugin: 'UtilityBelt', name: t.title, description: t.description, defaultCode: null, run: async () => ubToggleLine(await win.command(`/ub opt toggle ${t.setting}`)) });
   }
   // Other plugins' (Mag-Tools' Pack Inventory and One Touch Heal, preview UI).
   for (const h of win.source.pluginHotkeys?.() ?? []) out.push(h);

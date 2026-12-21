@@ -14,7 +14,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   WorldReporter, pageResourceSources, RESOURCE_BEAT_VISIBLE_MS, MAX_RESOURCE_BEATS, MAX_WORLD_EVENTS, FIRST_MINUTE_MS,
-  RESOURCE_BEAT_WHYS, type WorldEvent, type ResourceBeatEvent, type WorldLeftEvent,
+  RESOURCE_BEAT_WHYS, CANVAS_OWNER_LABEL, type WorldEvent, type ResourceBeatEvent, type WorldLeftEvent,
 } from '../packages/renderer/src/telemetry/WorldReporter';
 import {
   sanitizeClientWorld, RESOURCE_BEATS_MAX, RESOURCE_BEAT_WHYS as BRIDGE_WHYS, type ClientResourceBeatEvent, type ClientWorldLeftEvent,
@@ -31,8 +31,9 @@ function rig(era = 'eor', opts: { resourceBeatMs?: number; endpoint?: string | n
   const state = { hidden: false };
   const res: Res = { textures: 310, geometries: 1200, programs: 41, scene: 5200, server: 140, heap: 412, dom: 2300, canvases: 9, gl: 1, landblock: 0xa9b4 };
   const reads = { sceneObjects: 0, domNodes: 0 };
-  const text: { now: { tracked: number; retired: number; revived: number; backed: number } | null; peak: number; peakReads: number } =
-    { now: { tracked: 5000, retired: 4700, revived: 12, backed: 180 }, peak: 240, peakReads: 0 };
+  type TextWindow = { settledPeak: number; loose: number | null; loosePeak: number | null; burst: number; burstAt: string | null; peakAt: string | null };
+  const text: { now: { tracked: number; retired: number; revived: number; backed: number } | null; peak: number; peakReads: number; window: TextWindow | null; windowReads: number } =
+    { now: { tracked: 5000, retired: 4700, revived: 12, backed: 180 }, peak: 240, peakReads: 0, window: { settledPeak: 200, loose: 3, loosePeak: 5, burst: 60, burstAt: '#hud-chat:e0x1000004a', peakAt: null }, windowReads: 0 };
   const r = new WorldReporter({
     endpoint: opts.endpoint === undefined ? 'http://x/client-preworld' : opts.endpoint,
     build: 'abc1234', trace: 'feedc0de12345678', era: () => era, server: () => 'coldeve',
@@ -52,7 +53,9 @@ function rig(era = 'eor', opts: { resourceBeatMs?: number; endpoint?: string | n
     canvasPx: () => 1_234_567.2,
     textCanvases: () => text.now,
     textCanvasPeak: () => { const p = text.peak; text.peakReads++; text.peak = text.now?.backed ?? 0; return p; },
+    textCanvasWindow: () => { text.windowReads++; return text.window; },
     viewRenders: () => 42,
+    viewCanvases: () => ({ tracked: 77, backed: 6 }),
   });
   /** Run the page's 1 s tick for `ms`. */
   const ticks = (ms: number, every = 1000): void => {
@@ -80,7 +83,7 @@ describe('WorldReporter — resource_beat every 15 visible minutes in the world'
       why: 'interval', beat: 1,
       pageMs: enterAt + RESOURCE_BEAT_VISIBLE_MS, sessionMs: RESOURCE_BEAT_VISIBLE_MS, visibleMs: RESOURCE_BEAT_VISIBLE_MS,
       textures: 310, geometries: 1200, programs: 41, sceneObjects: 5200, serverObjects: 140, heapMb: 412,
-      domNodes: 2300, domCanvases: 9, canvasPx: 1_234_567, textCanvases: 180, textCanvasPeak: 240, textCanvasesMade: 5000, textCanvasesRetired: 4700, textCanvasesRevived: 12, viewRenders: 42, glContexts: 1, fxEmitters: 12, fxScripts: 3, fxDetached: 0,
+      domNodes: 2300, domCanvases: 9, canvasPx: 1_234_567, textCanvases: 180, textCanvasPeak: 240, textCanvasesMade: 5000, textCanvasesRetired: 4700, textCanvasesRevived: 12, textCanvasSettledPeak: 200, textCanvasLoose: 3, textCanvasLoosePeak: 5, textCanvasBurst: 60, textCanvasBurstAt: '#hud-chat:e0x1000004a', textCanvasPeakAt: null, viewCanvases: 6, viewCanvasesMade: 77, viewRenders: 42, glContexts: 1, fxEmitters: 12, fxScripts: 3, fxDetached: 0,
       contextLossCount: 0, landblock: 'a9b4', screen: 'world', hidden: false,
     });
     for (const [k, v] of Object.entries(b)) if (typeof v === 'number') expect(Number.isInteger(v), k).toBe(true);
@@ -299,6 +302,47 @@ describe('TELEM.text-canvas-counts — the text canvases on a beat', () => {
   });
 });
 
+describe('TELEM.text-canvas-peak-source — the settled peak, loose canvases and owners on a beat', () => {
+  it('a one-task storm reads as a high raw peak beside a small settled peak, with the burst and its owner', () => {
+    const g = rig();
+    g.r.enteredWorld();
+    g.text.peak = 3328;
+    g.text.window = { settledPeak: 290, loose: 0, loosePeak: 2, burst: 3100, burstAt: 'automation-panel:vvs-text', peakAt: null };
+    g.ticks(RESOURCE_BEAT_VISIBLE_MS);
+    const b = g.beats()[0];
+    expect(b).toMatchObject({ textCanvasPeak: 3328, textCanvasSettledPeak: 290, textCanvasLoose: 0, textCanvasLoosePeak: 2, textCanvasBurst: 3100, textCanvasBurstAt: 'automation-panel:vvs-text', textCanvasPeakAt: null });
+    expect(g.text.windowReads).toBe(1); // read at the beat only, never per tick or per frame
+    expect(sanitizeClientWorld(b)).toEqual(b);
+    // A real pile-up: the settled peak is the raw peak, and the holder is named.
+    g.text.window = { settledPeak: 3300, loose: 2900, loosePeak: 2950, burst: 4, burstAt: null, peakAt: 'loose' };
+    g.r.contextLostNow();
+    expect(g.beats()[1]).toMatchObject({ why: 'context_lost', textCanvasSettledPeak: 3300, textCanvasLoose: 2900, textCanvasLoosePeak: 2950, textCanvasBurst: 4, textCanvasBurstAt: null, textCanvasPeakAt: 'loose' });
+    expect(sanitizeClientWorld(g.beats()[1])).toEqual(g.beats()[1]);
+  });
+  it('a label that is not an identifier never leaves the page, and never passes the bridge', () => {
+    const g = rig();
+    g.r.enteredWorld();
+    for (const bad of ['two words', 'a'.repeat(41), '', 'x<script>', 'q="1"', 'tab\there']) {
+      g.text.window = { settledPeak: 1, loose: null, loosePeak: null, burst: 1, burstAt: bad, peakAt: bad };
+      g.ticks(RESOURCE_BEAT_VISIBLE_MS);
+      const b = g.beats()[g.beats().length - 1];
+      expect(b, bad).toMatchObject({ textCanvasBurstAt: null, textCanvasPeakAt: null, textCanvasLoose: null, textCanvasLoosePeak: null });
+      expect(sanitizeClientWorld({ ...b, textCanvasBurstAt: bad, textCanvasPeakAt: bad }), bad).toMatchObject({ textCanvasBurstAt: null, textCanvasPeakAt: null });
+    }
+    for (const ok of ['#hud-chat:e0x1000004a', 'p0x21000031:e0x10000048', 'automation-panel:vvs-text', '.char-slot', 'loose', 'a'.repeat(40)]) {
+      expect(CANVAS_OWNER_LABEL.test(ok), ok).toBe(true);
+      expect(sanitizeClientWorld({ outcome: 'resource_beat', textCanvasBurstAt: ok, textCanvasPeakAt: ok }), ok).toMatchObject({ textCanvasBurstAt: ok, textCanvasPeakAt: ok });
+    }
+  });
+  it('no window source (an older wiring, or one that throws) reads null', () => {
+    const g = rig();
+    g.r.setSources({ textCanvasWindow: () => { throw new Error('x'); } });
+    g.r.enteredWorld();
+    g.ticks(RESOURCE_BEAT_VISIBLE_MS);
+    expect(g.beats()[0]).toMatchObject({ textCanvases: 180, textCanvasSettledPeak: null, textCanvasLoose: null, textCanvasLoosePeak: null, textCanvasBurst: null, textCanvasBurstAt: null, textCanvasPeakAt: null });
+  });
+});
+
 describe('CanvasBacking — how many text canvases hold a backing', () => {
   it('counts a canvas in when made or revived and out when retired or collected, and keeps the peak until it is taken', async () => {
     const { trackTextCanvas, settleTextCanvases, textCanvasCounts, takeTextCanvasBackedPeak, noteTextCanvasCollected } =
@@ -331,6 +375,94 @@ describe('CanvasBacking — how many text canvases hold a backing', () => {
     expect(takeTextCanvasBackedPeak()).toBe(base.backed + 6);
     expect(textCanvasCounts().backedPeak).toBe(base.backed + 2);
     expect(takeTextCanvasBackedPeak()).toBe(base.backed + 2);
+  });
+
+  // TELEM.text-canvas-peak-source
+  it('the settled peak counts only what is still backed at a settled moment; the raw peak counts the mid-task high', async () => {
+    const { trackTextCanvas, settleTextCanvases, textCanvasCounts, takeTextCanvasBackedPeak, takeTextCanvasWindow, noteTextCanvasFrame } =
+      await import('../packages/renderer/src/ui/CanvasBacking.js');
+    const node = (connected: boolean) => ({ nodeType: 1, nodeName: 'CANVAS', isConnected: connected, width: 100, height: 16 });
+    let now = 1_000_000;
+    const frame = (): void => { now += 16; noteTextCanvasFrame(now); };
+    frame();
+    takeTextCanvasBackedPeak();
+    const loose = takeTextCanvasWindow().loose!; // what earlier tests left out of the document
+    const base = textCanvasCounts().backed;
+    // One task: a 30-row panel built 100 times, each build but the last removed again before the task ends.
+    let rows: Array<ReturnType<typeof node>> = [];
+    const removed: unknown[] = [];
+    for (let build = 0; build < 100; build++) {
+      for (const r of rows) { r.isConnected = false; removed.push(r); }
+      rows = Array.from({ length: 30 }, () => trackTextCanvas(node(true), () => {}));
+    }
+    expect(textCanvasCounts()).toMatchObject({ backed: base + 3000, backedPeak: base + 3000 });
+    // The task ends: the observer settles what it removed (and the build that stays, which changes nothing).
+    expect(settleTextCanvases([...removed, ...rows])).toBe(2970);
+    frame(); // the next frame's top: the page is settled
+    expect(takeTextCanvasBackedPeak()).toBe(base + 3000);
+    expect(takeTextCanvasWindow()).toMatchObject({ settledPeak: base + 30, loose, loosePeak: loose });
+
+    // Left attached across frames: the settled peak is the raw peak.
+    const kept = Array.from({ length: 50 }, () => trackTextCanvas(node(true), () => {}));
+    frame();
+    expect(takeTextCanvasBackedPeak()).toBe(base + 80);
+    expect(takeTextCanvasWindow()).toMatchObject({ settledPeak: base + 80, loose });
+    // Beat reset: the next window starts from the count now, and stays there with nothing new.
+    for (const k of kept.slice(0, 40)) k.isConnected = false;
+    expect(settleTextCanvases(kept)).toBe(40);
+    frame();
+    expect(takeTextCanvasWindow()).toMatchObject({ settledPeak: base + 80, burst: 0, burstAt: null, peakAt: null });
+    expect(takeTextCanvasWindow()).toMatchObject({ settledPeak: base + 40 });
+    for (const r of [...rows, ...kept]) r.isConnected = false;
+    settleTextCanvases([...rows, ...kept]);
+    expect(textCanvasCounts().backed).toBe(base);
+  });
+
+  it('a canvas made and never attached is loose until it is attached or retired; the loose peak is kept per window', async () => {
+    const { trackTextCanvas, settleTextCanvases, takeTextCanvasWindow, noteTextCanvasFrame } = await import('../packages/renderer/src/ui/CanvasBacking.js');
+    const node = (connected: boolean) => ({ nodeType: 1, nodeName: 'CANVAS', isConnected: connected, width: 100, height: 16 });
+    let now = 2_000_000;
+    /** The next frame top a second on: the loose count is taken at most once a second. */
+    const second = (): void => { now += 1000; noteTextCanvasFrame(now); };
+    second();
+    const base = takeTextCanvasWindow().loose!;
+    const made = Array.from({ length: 8 }, () => trackTextCanvas(node(false), () => {}));
+    trackTextCanvas(made[0], () => {}); // drawn again by its owner: still one canvas
+    expect(takeTextCanvasWindow()).toMatchObject({ loose: base + 8, loosePeak: base + 8 });
+    // Three are attached; two are retired (found out of the document by a settle).
+    for (const c of made.slice(0, 3)) c.isConnected = true;
+    expect(settleTextCanvases(made.slice(3, 5))).toBe(2);
+    second();
+    expect(takeTextCanvasWindow()).toMatchObject({ loose: base + 3, loosePeak: base + 8 });
+    expect(takeTextCanvasWindow()).toMatchObject({ loose: base + 3, loosePeak: base + 3 });
+    // Within a second of the last count a frame does not count again; the beat's own read always does.
+    const late = trackTextCanvas(node(false), () => {});
+    now += 16; noteTextCanvasFrame(now);
+    for (const c of [late, ...made.slice(5)]) c.isConnected = true;
+    expect(takeTextCanvasWindow()).toMatchObject({ loose: base, loosePeak: base + 3 });
+    // An attached one that leaves the document is retired by the settle, not loose; drawn again while out, it is.
+    made[0].isConnected = false;
+    expect(settleTextCanvases([made[0]])).toBe(1);
+    expect(takeTextCanvasWindow().loose).toBe(base);
+    trackTextCanvas(made[0], () => {});
+    expect(takeTextCanvasWindow().loose).toBe(base + 1);
+    expect(settleTextCanvases([made[0]])).toBe(1);
+    expect(takeTextCanvasWindow().loose).toBe(base);
+    for (const c of [late, ...made]) c.isConnected = false;
+    settleTextCanvases([late, ...made]);
+  });
+
+  it('the loose list holds no canvas alive: a dropped one is collected and counted out', async () => {
+    const { trackTextCanvas, takeTextCanvasWindow } = await import('../packages/renderer/src/ui/CanvasBacking.js');
+    const gc = (globalThis as { gc?: () => void }).gc;
+    const base = takeTextCanvasWindow().loose!;
+    const refs: Array<WeakRef<object>> = [];
+    (() => { for (let i = 0; i < 20; i++) refs.push(new WeakRef(trackTextCanvas({ nodeType: 1, nodeName: 'CANVAS', isConnected: false, width: 9, height: 9 }, () => {}))); })();
+    expect(takeTextCanvasWindow().loose).toBe(base + 20);
+    if (typeof gc !== 'function') return; // without --expose-gc the hold can't be forced; the list is WeakRefs by type
+    for (let i = 0; i < 50 && refs.some((r) => r.deref()); i++) { await new Promise((r) => setTimeout(r, 5)); gc(); }
+    expect(refs.filter((r) => r.deref())).toHaveLength(0);
+    expect(takeTextCanvasWindow().loose).toBe(base);
   });
 });
 
@@ -390,7 +522,7 @@ describe('the bridge — resource_beat', () => {
     outcome: 'resource_beat', era: 'dm', server: 'seedsow', trace: 'feedc0de12345678', build: 'abc1234', eid: 'abcdef012345',
     why: 'interval', beat: 3, pageMs: 2_700_000, sessionMs: 2_650_000, visibleMs: 2_700_000,
     textures: 310, geometries: 1200, programs: 41, sceneObjects: 5200, serverObjects: 140, heapMb: 412,
-    domNodes: 2300, domCanvases: 9, canvasPx: 1_234_567, textCanvases: 180, textCanvasPeak: 240, textCanvasesMade: 5000, textCanvasesRetired: 4700, textCanvasesRevived: 12, viewRenders: 42, glContexts: 1, fxEmitters: 12, fxScripts: 3, fxDetached: 0,
+    domNodes: 2300, domCanvases: 9, canvasPx: 1_234_567, textCanvases: 180, textCanvasPeak: 240, textCanvasesMade: 5000, textCanvasesRetired: 4700, textCanvasesRevived: 12, textCanvasSettledPeak: 200, textCanvasLoose: 3, textCanvasLoosePeak: 5, textCanvasBurst: 60, textCanvasBurstAt: '#hud-chat:e0x1000004a', textCanvasPeakAt: null, viewCanvases: 6, viewCanvasesMade: 77, viewRenders: 42, glContexts: 1, fxEmitters: 12, fxScripts: 3, fxDetached: 0,
     contextLossCount: 0, landblock: 'a9b4', screen: 'world', hidden: false,
   };
 
@@ -403,7 +535,7 @@ describe('the bridge — resource_beat', () => {
     const bad = sanitizeClientWorld({
       ...good, why: 'because', beat: 65, pageMs: -1, sessionMs: 1.5, visibleMs: 8 * 24 * 3600_000,
       textures: '310', geometries: 10_000_001, programs: NaN, sceneObjects: Infinity, serverObjects: null, heapMb: 1_000_001,
-      domNodes: [2300], domCanvases: { n: 9 }, canvasPx: 2_147_483_648, textCanvases: 10_000_001, textCanvasPeak: '240', textCanvasesMade: -1, textCanvasesRetired: 1.5, textCanvasesRevived: 1_000_000_001, viewRenders: '7', glContexts: 65, fxEmitters: -1, fxScripts: 0.5, fxDetached: true,
+      domNodes: [2300], domCanvases: { n: 9 }, canvasPx: 2_147_483_648, textCanvases: 10_000_001, textCanvasPeak: '240', textCanvasesMade: -1, textCanvasesRetired: 1.5, textCanvasesRevived: 1_000_000_001, textCanvasSettledPeak: 10_000_001, textCanvasLoose: -3, textCanvasLoosePeak: '5', textCanvasBurst: 1.5, textCanvasBurstAt: 'Some Player says hi', textCanvasPeakAt: '#' + 'a'.repeat(40), viewCanvases: 10_000_001, viewCanvasesMade: '77', viewRenders: '7', glContexts: 65, fxEmitters: -1, fxScripts: 0.5, fxDetached: true,
       contextLossCount: 100_001, landblock: 'A9B4<script>', screen: 'bank', hidden: 'no',
       account: 'someone', name: 'Player Name', ip: '203.0.113.9', gpuName: 'Apple M1', exit: 'logout', contextLosses: [{ atMs: 1 }],
     }) as ClientResourceBeatEvent;
@@ -411,7 +543,7 @@ describe('the bridge — resource_beat', () => {
       outcome: 'resource_beat', era: 'dm', server: 'seedsow', trace: 'feedc0de12345678', build: 'abc1234', eid: 'abcdef012345',
       why: null, beat: null, pageMs: null, sessionMs: null, visibleMs: null,
       textures: null, geometries: null, programs: null, sceneObjects: null, serverObjects: null, heapMb: null,
-      domNodes: null, domCanvases: null, canvasPx: null, textCanvases: null, textCanvasPeak: null, textCanvasesMade: null, textCanvasesRetired: null, textCanvasesRevived: null, viewRenders: null, glContexts: null, fxEmitters: null, fxScripts: null, fxDetached: null,
+      domNodes: null, domCanvases: null, canvasPx: null, textCanvases: null, textCanvasPeak: null, textCanvasesMade: null, textCanvasesRetired: null, textCanvasesRevived: null, textCanvasSettledPeak: null, textCanvasLoose: null, textCanvasLoosePeak: null, textCanvasBurst: null, textCanvasBurstAt: null, textCanvasPeakAt: null, viewCanvases: null, viewCanvasesMade: null, viewRenders: null, glContexts: null, fxEmitters: null, fxScripts: null, fxDetached: null,
       contextLossCount: null, landblock: null, screen: null, hidden: null,
     });
   });

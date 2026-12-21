@@ -74,7 +74,7 @@ export interface ArrowHudHost {
   hide(): void;
   /** Route stepping set a new destination (the same route at another index). */
   setTarget(t: GoArrowTarget): void;
-  /** Overrides for tests: how an image loads, how a canvas is made, which sheets exist. */
+  /** Overrides for tests: how an image loads (the HUD owns what it is given, and closes a replaced one), how a canvas is made, which sheets exist. */
   loadImage?(url: string): Promise<CanvasImageSource>;
   createCanvas?(w: number, h: number): HTMLCanvasElement;
   sheets?(): readonly GoArrowSheet[];
@@ -256,6 +256,10 @@ export class ArrowHud {
       if (this.loading !== want.name) return;
       this.loading = null;
       this.sheet = want;
+      // The arrow set changed: the old set's decoded picture is this HUD's alone (loadBundledImage decodes one
+      // per load) and is not drawn again, so its memory goes now, not at a garbage collection.
+      const old = this.image as { close?: () => void } | null;
+      if (old && old !== img) old.close?.();
       this.image = img;
       this.update();
     }, () => {

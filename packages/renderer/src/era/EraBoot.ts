@@ -121,6 +121,7 @@ function stashedWorld(raw: unknown): World | null {
     // new era still explains itself (loginFailureText).
     ...('compatWarning' in r ? { compatWarning: strOrNull(r.compatWarning) } : {}),
     ...('perIpLimits' in r ? { perIpLimits: perIpLimitsFrom(r.perIpLimits) } : {}),
+    ...(typeof r.noAutomationNote === 'string' ? { noAutomationNote: r.noAutomationNote } : {}),
   };
 }
 

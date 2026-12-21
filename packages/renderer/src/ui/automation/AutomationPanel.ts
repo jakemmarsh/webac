@@ -33,6 +33,7 @@ import {
   type RoutineDoc, type RoutineProfile, type RoutineRule, type RoutineState,
 } from '@ac/shared';
 import type { RoutineStats, RoutineStatus } from '../../agent/RoutineEngine.js';
+import { keepOrReplaceTextCanvas } from '../CanvasBacking.js';
 
 export interface MenuItem { label: string; value: string; hint?: string; group?: string }
 
@@ -283,6 +284,23 @@ export function hudStripText(status: RoutineStatus, st: RoutineStats, now: numbe
   };
 }
 
+/**
+ * A kit text a window changes while it stays up (BUG.automation-window-canvas-churn): `old` when it already
+ * shows `text` this way, else `kit.text`'s new one in old's place (CanvasBacking keepOrReplaceTextCanvas).
+ * `old` null: a new one, remembered.
+ */
+export function keepKitText(kit: Pick<AutomationKit, 'text'>, old: HTMLElement | null | undefined, text: string, o: { color?: string; maxWidth?: number } = {}): HTMLElement {
+  return keepOrReplaceTextCanvas(old, JSON.stringify(['text', text, o.color ?? '', o.maxWidth ?? '']), () => kit.text(text, o));
+}
+
+/** The status box's second line (the docked panel). */
+function statusSubText(status: RoutineStatus, prof: RoutineProfile | null): string {
+  return status.running
+    ? (status.paused ? 'Nothing will act until you resume' : status.acting ? `Acting: ${status.acting}` : 'Watching for a rule to fire')
+    : prof ? `Starts in ${prof.initialState}` : '';
+}
+const sessionHeader = (st: RoutineStats, now: number): string => (st.startedAt === null ? 'This session · not started' : `This session · ${fmtDuration(now - st.startedAt)}`);
+
 const el = (tag: string, style: Partial<CSSStyleDeclaration> = {}, data: Record<string, string> = {}): HTMLElement => {
   const e = document.createElement(tag);
   Object.assign(e.style, style);
@@ -362,8 +380,54 @@ export class AutomationPanel {
     this.openEditor(this.editor);
   }
 
+  /**
+   * What the drawn panel takes from the run, less the texts paintLive changes in place (the "Acting:" line; the
+   * Stats tab's clock and values). The once-a-second tick redraws the panel only when this differs from the
+   * key it was drawn with (BUG.automation-window-canvas-churn: it was rebuilt on every line the macro logged).
+   */
+  private liveKey(): string {
+    const { source } = this;
+    if (this.tab === 'stats') {
+      const st = source.stats();
+      return JSON.stringify(['stats', st.startedAt === null, statsRows(st, source.now()).map(([k]) => k)]);
+    }
+    const status = source.status();
+    const prof = this.profile();
+    return JSON.stringify(['main', this.loading, this.message, this.selected, this.doc?.profiles.map((p) => p.name), status.running, status.paused, status.state,
+      statusSubText(status, prof) !== '', prof ? [prof.name, MODULES.map((m) => [prof.modules[m.key], moduleSummary(prof, m.key)])] : null]);
+  }
+  private drawnLive = '';
+  private subEl: HTMLElement | null = null;
+  private statEls: { header: HTMLElement; values: Map<string, HTMLElement>; w: number } | null = null;
+  /** The panel shows something other than what it was drawn for: it needs a whole redraw. */
+  get liveStale(): boolean { return this.liveKey() !== this.drawnLive; }
+
+  /** The texts that follow the run from second to second, changed where they are (the panel drawn and not stale). */
+  paintLive(): void {
+    const { kit, source } = this;
+    const c = kit.colors;
+    if (this.tab === 'stats') {
+      const els = this.statEls;
+      if (!els || !els.header.isConnected) return;
+      const st = source.stats();
+      els.header = keepOrReplaceTextCanvas(els.header, JSON.stringify(['header', sessionHeader(st, source.now())]), () => kit.header(sessionHeader(st, source.now())));
+      for (const [k, v] of statsRows(st, source.now())) {
+        const old = els.values.get(k);
+        if (old) els.values.set(k, keepKitText(kit, old, v, { color: c.text, maxWidth: els.w - 120 }));
+      }
+      return;
+    }
+    if (!this.subEl?.isConnected) return;
+    const sub = statusSubText(source.status(), this.profile());
+    if (sub) this.subEl = keepKitText(kit, this.subEl, sub, { color: c.dim, maxWidth: this.subW });
+  }
+  private subW = 0;
+
   render(body: HTMLElement, w: number, h: number, redraw: () => void): void {
     body.innerHTML = '';
+    this.subEl = null;
+    this.statEls = null;
+    this.drawnLive = this.liveKey();
     const { kit } = this;
     const root = el('div', { position: 'absolute', left: '0', top: '0', width: `${w}px`, height: `${h}px` }, { automation: 'panel' });
     body.appendChild(root);
@@ -408,10 +472,8 @@ export class AutomationPanel {
     sb.appendChild(kit.dot(status.running && !status.paused));
     const lines = col(1);
     lines.appendChild(kit.text(status.running ? `${status.paused ? 'Paused' : 'Running'}: ${status.state}` : 'Stopped', { color: status.running ? (status.paused ? c.warn : c.good) : c.text }));
-    const sub = status.running
-      ? (status.paused ? 'Nothing will act until you resume' : status.acting ? `Acting: ${status.acting}` : 'Watching for a rule to fire')
-      : prof ? `Starts in ${prof.initialState}` : '';
-    if (sub) lines.appendChild(kit.text(sub, { color: c.dim, maxWidth: w - 50 }));
+    const sub = statusSubText(status, prof);
+    if (sub) { this.subW = w - 50; this.subEl = keepKitText(kit, null, sub, { color: c.dim, maxWidth: w - 50 }); lines.appendChild(this.subEl); }
     sb.appendChild(lines);
     box.appendChild(sb);
     inner.appendChild(box);
@@ -458,20 +520,26 @@ export class AutomationPanel {
     const { kit, source } = this;
     const c = kit.colors;
     const st = source.stats();
-    inner.appendChild(kit.header(st.startedAt === null ? 'This session · not started' : `This session · ${fmtDuration(source.now() - st.startedAt)}`));
+    const header = keepOrReplaceTextCanvas(null, JSON.stringify(['header', sessionHeader(st, source.now())]), () => kit.header(sessionHeader(st, source.now())));
+    inner.appendChild(header);
     const rows = statsRows(st, source.now());
+    const values = new Map<string, HTMLElement>();
+    this.statEls = { header, values, w };
     for (const [k, v] of rows) {
       const r = flexRow(10);
       tag(r, { automationStat: k });
       r.style.justifyContent = 'space-between';
       r.appendChild(kit.text(k, { color: c.dim }));
-      r.appendChild(kit.text(v, { color: c.text, maxWidth: w - 120 }));
+      const value = keepKitText(kit, null, v, { color: c.text, maxWidth: w - 120 });
+      values.set(k, value);
+      r.appendChild(value);
       inner.appendChild(r);
       inner.appendChild(kit.separator());
     }
     const btns = flexRow(4);
     btns.appendChild(tag(kit.button('Reset', () => { source.resetStats(); redraw(); }, { width: 100 }), { automation: 'reset-stats' }));
-    btns.appendChild(tag(kit.button('Report to chat', () => { for (const [k, v] of rows) source.report(`${k}: ${v}`); }, { width: 150 }), { automation: 'report-stats' }));
+    // The values as of the click (the rows above are kept up to date in place: paintLive).
+    btns.appendChild(tag(kit.button('Report to chat', () => { for (const [k, v] of statsRows(source.stats(), source.now())) source.report(`${k}: ${v}`); }, { width: 150 }), { automation: 'report-stats' }));
     inner.appendChild(btns);
   }
 }
@@ -602,8 +670,27 @@ export class RoutineEditor {
     return outcome;
   }
 
+  /**
+   * What the drawn editor takes from the run (the Routine tab's live strip, lit state and acting rule, its
+   * History; the Buffs tab's time left; the Loot tab's carried items). The once-a-second tick redraws the
+   * editor only when this differs from the key it was drawn with (BUG.automation-window-canvas-churn).
+   */
+  private liveKey(): string {
+    const { source } = this;
+    if (!this.profile()) return '';
+    if (this.tab === 'buffs') return JSON.stringify(['buffs', source.buffs()]);
+    if (this.tab === 'loot') return JSON.stringify(['loot', source.items()]);
+    if (this.tab !== 'routine') return this.tab;
+    const st = source.status();
+    const here = st.running && st.profile === this.profileName;
+    return JSON.stringify(['routine', here, here ? [st.paused, st.state, st.acting, st.lastChange, st.stateSince !== undefined ? fmtSpan(source.now() - st.stateSince) : ''] : 0, this.showHistory ? source.history().slice(-60) : 0]);
+  }
+  private drawnLive = '';
+  get liveStale(): boolean { return this.liveKey() !== this.drawnLive; }
+
   render(body: HTMLElement, w: number, h: number, redraw: () => void, close: () => void, pickFiles?: () => void, exportDoc?: () => void): void {
     body.innerHTML = '';
+    this.drawnLive = this.liveKey();
     const { kit } = this;
     const c = kit.colors;
     const touch = () => { this.dirty = true; this.note = ''; redraw(); };

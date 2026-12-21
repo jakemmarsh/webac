@@ -74,6 +74,18 @@ export interface World {
    * (loginFailureText; perIpInWorldText for an enter). null/absent: none known.
    */
   perIpLimits?: PerIpLimits | null;
+  /**
+   * POLICY.no-automation-worlds — the world's operators forbid automation (the bridge's list): the chip the
+   * details box shows. webAC's automation tools are off there (the bridge enforces it; this is only the
+   * launcher's word for it). null/absent: no such rule.
+   */
+  noAutomationNote?: string | null;
+}
+
+/** A /servers row's (or a stashed world's) automation chip: a short printable note, or null. */
+export function noAutomationNoteFrom(v: unknown): string | null {
+  const note = (v as { note?: unknown } | null | undefined)?.note;
+  return typeof note === 'string' && /^[\x20-\x7e]{1,24}$/.test(note.trim()) ? note.trim() : null;
 }
 
 /** A server's per-IP caps (0 = unlimited): the bridge's CompatEntry.perIpLimits. */
@@ -172,6 +184,8 @@ export function worldFromEntry(raw: unknown): World | null {
     era: eraIdFrom(r.era),
     compatWarning: compat === 'incompatible' ? null : str(r.compatWarning),
     perIpLimits: perIpLimitsFrom(r.perIpLimits),
+    // Only a world that has the rule carries the field (every other World is as it was).
+    ...(noAutomationNoteFrom(r.automation) ? { noAutomationNote: noAutomationNoteFrom(r.automation) } : {}),
   };
 }
 

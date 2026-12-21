@@ -107,8 +107,13 @@ export interface HostedConnection {
   tab: 'none' | 'off' | 'on';
   character: string | null;
   screen: string | null;
+  /**
+   * POLICY.no-automation-worlds: the tab is on a world whose operators forbid automation; the line to tell the
+   * player (the bridge's NO_AUTOMATION_CONNECTOR_LINE). Every tool call for it is refused with the same line.
+   */
+  policy?: string;
   /** Multiboxing: every tab this connection plays (tools take account= to pick one). */
-  linked?: Array<{ account: string; tab: 'none' | 'off' | 'on'; character: string | null; screen: string | null }>;
+  linked?: Array<{ account: string; tab: 'none' | 'off' | 'on'; character: string | null; screen: string | null; policy?: string }>;
   /**
    * The tool set this bridge serves now (mcp-server.ts hostedToolsVersion) and, when this Claude session read its
    * tool list from an older one (its MCP session id says which), the names served now.
@@ -117,7 +122,8 @@ export interface HostedConnection {
 }
 
 /** A linked tab's row in ac_status: where it is, with its own character when it has one in the world. */
-function linkedRowText(l: { tab: 'none' | 'off' | 'on'; character: string | null; screen: string | null }): string {
+function linkedRowText(l: { tab: 'none' | 'off' | 'on'; character: string | null; screen: string | null; policy?: string }): string {
+  if (l.policy) return `no tools here. ${l.policy}`;
   if (l.tab === 'none') return 'not open';
   if (l.tab === 'off') return 'open, Claude switched off';
   const inWorld = l.screen === 'world' || l.screen === 'portal-space';
@@ -140,9 +146,11 @@ export function formatStatus(conn: HostedConnection | null, tab: AgentStatus | n
   }
   if (conn) {
     lines.push(`account ${conn.account}; this connection plays ${conn.characters === 'any' ? 'any of its characters' : `only ${conn.characters.join(', ')}`}`);
-    if (conn.tab === 'none') lines.push('game: not open. The player logs in at playwebac.com in a browser tab; Claude cannot log in. If the game is open on another server or account, the player types /automation claude on in that tab.');
+    if (conn.policy) lines.push(`game: ${conn.policy} Tell the player; nothing else is wrong, and Claude can still play their characters on other servers.`);
+    else if (conn.tab === 'none') lines.push('game: not open. The player logs in at playwebac.com in a browser tab; Claude cannot log in. If the game is open on another server or account, the player types /automation claude on in that tab.');
     else if (conn.tab === 'off') lines.push('game: open, but Claude is switched off in that tab (the player types /automation pair or /automation claude)');
   }
+  if (tab?.policy && !conn?.policy) lines.push(`game: ${tab.policy} Tools that only read (observe, inventory, map) still answer; every tool that acts is refused on this server. Tell the player.`);
   if (tab) {
     lines.push(`screen: ${tab.screen}${tab.character ? `; in the world: ${tab.character}` : ''}`);
     if (tab.screen === 'character-select') {
@@ -152,7 +160,7 @@ export function formatStatus(conn: HostedConnection | null, tab: AgentStatus | n
     if (tab.goal) lines.push(`goal: ${tab.goal}`);
     if (tab.control === 'player') lines.push('control: the player took over. Acting calls are refused until they have been idle 60 s; reading still works.');
     else if (tab.control === 'paused') lines.push('control: paused by the player. Every call is refused until they type /automation resume.');
-  } else if (tabError && (!conn || conn.tab === 'on')) lines.push(`game: ${tabError}`);
+  } else if (tabError && (!conn || (conn.tab === 'on' && !conn.policy))) lines.push(`game: ${tabError}`);
   if (conn?.tools) {
     const t = conn.tools;
     lines.push(t.changedSince
@@ -791,7 +799,7 @@ export const TOOLS: AgentTool[] = [
       const conn = c.connection?.() ?? null;
       let tab: AgentStatus | null = null;
       let err: string | null = null;
-      if (!conn || conn.tab === 'on') { try { tab = await c.call<AgentStatus>('status'); } catch (e) { err = (e as Error).message; } }
+      if (!conn || (conn.tab === 'on' && !conn.policy)) { try { tab = await c.call<AgentStatus>('status'); } catch (e) { err = (e as Error).message; } }
       return withNotice(c, { text: formatStatus(conn, tab, err) || '(no status)' });
     },
   },

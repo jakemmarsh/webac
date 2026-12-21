@@ -16,6 +16,7 @@ import { lootRuleFor, needsExamination, type ItemProps } from '../RoutineEngine.
 import { decalObjectClass } from '../decalObjectClass.ts';
 import { ChatMessageType, MtChatLogger, MtCommandLists, MtCorpseTracker, MtInventoryTracker, MtPlayerTracker, mtCopyInventoryInfo, mtIsIncantation, mtItemInfo, mtLine, type MtCommandScope, type MtInventoryExportItem, type MtInventoryToolItem, type MtTextStore } from '@ac/shared';
 import type { VhsHotkey } from '../../ui/automation/vhsHotkeys.ts';
+import { mtCommandActs } from '../ServerAutomationPolicy.ts';
 
 /** What `/mt` and the ident lines need beyond the agent API (main.ts). */
 export interface MagToolsExtras {
@@ -33,6 +34,13 @@ export interface MagToolsExtras {
   selectedGuid(): number | null;
   /** Whether this account has preview UI (Mag-Tools is gated with the bar). */
   enabled(): boolean;
+  /**
+   * POLICY.no-automation-worlds — the line to answer with while the world forbids automation, else null (absent: never).
+   * While set, the trackers, loggers, filters, item info and inventory tools run as before; nothing acts: no login /
+   * periodic commands, Open Main Pack On Login, Log Out on Death, Autopack, auto trade add / accept, One Touch
+   * Heal or its hotkeys, and of `/mt` only `opt` and `test` (MT_INFORM_VERBS).
+   */
+  actingBlock?(): string | null;
   /** Your character's name (the combat tracker's "me"), and the key the persistent stats are kept under. */
   me(): string;
   who(): string;
@@ -364,7 +372,8 @@ export class MagToolsRuntime {
     const fromPlayer = sp ? sp.kind !== 'emote' && (sp.self === true || sp.senderClass === 'player' || sp.senderClass == null) : line.type === ChatMessageType.OutgoingTell;
     this.chatLogger.add({ text: line.text, type: line.type, fromPlayer });
     const isSay = line.speech ? line.speech.kind === 'say' : / says, "/.test(line.text) || line.text.startsWith('You say, ');
-    if (mtIsAutopackTrigger(line.text, this.x.me(), isSay)) { this.startAutopack(); return true; }
+    // The trigger line packs (and is hidden) only where Mag-Tools may act; elsewhere it is an ordinary line.
+    if (this.acts() && mtIsAutopackTrigger(line.text, this.x.me(), isSay)) { this.startAutopack(); return true; }
     return this.filter.hides(line, mtEnabledFilters(this.options)) !== null;
   }
 
@@ -373,11 +382,14 @@ export class MagToolsRuntime {
     return this.x.enabled() && mtHidesStatusText(text, mtEnabledFilters(this.options)) !== null;
   }
 
+  /** Mag-Tools may act for the player: it is on, and the world has no rule against automation. */
+  private acts(): boolean { return this.x.enabled() && (this.x.actingBlock?.() ?? null) === null; }
+
   /** The character logged in (PlayerCreate): queue the On Login commands. */
   loggedIn(): void {
     this.awaitingLoginComplete = true;
     if (!this.x.enabled()) return;
-    this.loginCommands.login();
+    if (this.acts()) this.loginCommands.login();
     // The trackers and the chat log read back this character's stored copies; Inv. Items starts over.
     this.corpses.load();
     this.players.load();
@@ -391,7 +403,7 @@ export class MagToolsRuntime {
   loginComplete(): void {
     if (!this.awaitingLoginComplete) return;
     this.awaitingLoginComplete = false;
-    if (!this.x.enabled()) return;
+    if (!this.acts()) return;
     this.loginCommands.loginComplete(this.now());
     const me = this.api.self();
     if (me && mtOpenMainPackOnLogin(this.options)) void this.api.use(me.guid);
@@ -410,16 +422,23 @@ export class MagToolsRuntime {
 
   /** Your own character died: Log Out on Death. */
   died(): void {
-    if (this.x.enabled() && mtLogOutOnDeath(this.options, true)) this.api.logout();
+    if (this.acts() && mtLogOutOnDeath(this.options, true)) this.api.logout();
   }
 
   /** Every 100 ms (main.ts's agent tick): one queued login / periodic command, a periodic check, one Autopack step, one trade add. */
   tick(): void {
     if (!this.x.enabled()) { if (this.autopacker.running) this.autopacker.stop(); return; }
-    this.loginCommands.tick(this.now(), mtMinuteOfDay(this.clock()));
-    this.loginCommands.frame();
-    if (this.autopacker.running) this.autopacker.step();
-    if (this.tradeAdd.running) this.tradeAdd.step();
+    if (this.acts()) {
+      this.loginCommands.tick(this.now(), mtMinuteOfDay(this.clock()));
+      this.loginCommands.frame();
+      if (this.autopacker.running) this.autopacker.step();
+      if (this.tradeAdd.running) this.tradeAdd.step();
+    } else {
+      // A world that forbids automation (the rule may arrive mid-session): queued commands go, the packer and the trade add stop.
+      this.loginCommands.logout();
+      if (this.autopacker.running) this.autopacker.stop();
+      if (this.tradeAdd.running) this.tradeAdd.ended();
+    }
     this.trackInventory();
   }
 
@@ -433,11 +452,11 @@ export class MagToolsRuntime {
 
   /** `/mt autopack`, the Pack Inventory hotkey or a trigger line. Silent without a profile. True when it started, or starts once the stored routines are re-checked. */
   startAutopack(): boolean {
-    if (!this.x.enabled()) return false;
+    if (!this.acts()) return false;
     // The routines changed elsewhere since they loaded: start with the stored AutoPack profile, not the old copy.
     const fresh = this.x.freshenRoutines?.() ?? null;
     if (!fresh) return this.autopacker.start();
-    void fresh.catch(() => {}).then(() => { if (this.x.enabled()) this.autopacker.start(); });
+    void fresh.catch(() => {}).then(() => { if (this.acts()) this.autopacker.start(); });
     return true;
   }
 
@@ -467,7 +486,7 @@ export class MagToolsRuntime {
 
   /** What VirindiTank's tidy must respect (InventoryTidy.keepIn): every item a Keep # rule places, with its packs. Empty when Autopack has no profile. */
   autopackPlacement(): ReadonlyMap<number, readonly number[]> {
-    if (!this.x.enabled() || !this.autopackRules()) return new Map();
+    if (!this.acts() || !this.autopackRules()) return new Map();
     return mtAutopackPlacement(this.packItems(), (i) => this.keepPacks(i));
   }
 
@@ -491,7 +510,7 @@ export class MagToolsRuntime {
 
   private tradeAddOpened(e: { initiatorGuid: number; partner: string }): void {
     const me = this.api.self();
-    this.tradeAdd.opened({ enabled: this.x.enabled() && this.options.bool('AutoTradeAdd.Enabled'), iInitiated: !!me && (e.initiatorGuid >>> 0) === (me.guid >>> 0), partner: e.partner });
+    this.tradeAdd.opened({ enabled: this.acts() && this.options.bool('AutoTradeAdd.Enabled'), iInitiated: !!me && (e.initiatorGuid >>> 0) === (me.guid >>> 0), partner: e.partner });
   }
 
   /** AcceptTrade: someone pressed Accept. Accept too when it was a whitelisted partner (Auto Trade Accept). */
@@ -500,7 +519,7 @@ export class MagToolsRuntime {
     const me = this.api.self();
     if (!t || !me) return;
     const who = (whoGuid >>> 0) === (me.guid >>> 0) ? me.name : (whoGuid >>> 0) === t.partnerGuid ? t.partner : '';
-    if (this.tradeAccept.accepted({ enabled: this.x.enabled() && this.options.bool('AutoTradeAccept.Enabled'), whoAccepted: who, me: me.name, partner: t.partner, whitelist: readMtTradeWhitelist(this.storage) })) this.api.trade('accept');
+    if (this.tradeAccept.accepted({ enabled: this.acts() && this.options.bool('AutoTradeAccept.Enabled'), whoAccepted: who, me: me.name, partner: t.partner, whitelist: readMtTradeWhitelist(this.storage) })) this.api.trade('accept');
   }
 
   /** CloseTrade: the trade ended. */
@@ -510,7 +529,7 @@ export class MagToolsRuntime {
 
   /** One press of One Touch Heal: a kit on yourself or healing food, by mtOneTouchHeal. Lines for chat (none on success). */
   oneTouchHeal(): string[] {
-    if (!this.x.enabled()) return [];
+    if (!this.acts()) return [];
     const me = this.api.self();
     if (!me) return [];
     const healing = this.api.skillList().find((s) => s.name.toLowerCase() === 'healing');
@@ -543,8 +562,8 @@ export class MagToolsRuntime {
   hotkeys(): VhsHotkey[] {
     if (!this.x.enabled()) return [];
     return [
-      { id: 'Mag-Tools/Pack Inventory', plugin: 'Mag-Tools', name: 'Pack Inventory', description: 'Packs your inventory by the AutoPack loot profile.', defaultCode: 'Ctrl+KeyP', run: () => { this.startAutopack(); return []; } },
-      { id: 'Mag-Tools/One Touch Heal', plugin: 'Mag-Tools', name: 'One Touch Heal', description: 'Heals you with a healing kit or healing food.', defaultCode: null, run: () => this.oneTouchHeal() },
+      { acts: true, id: 'Mag-Tools/Pack Inventory', plugin: 'Mag-Tools', name: 'Pack Inventory', description: 'Packs your inventory by the AutoPack loot profile.', defaultCode: 'Ctrl+KeyP', run: () => { this.startAutopack(); return []; } },
+      { acts: true, id: 'Mag-Tools/One Touch Heal', plugin: 'Mag-Tools', name: 'One Touch Heal', description: 'Heals you with a healing kit or healing food.', defaultCode: null, run: () => this.oneTouchHeal() },
     ];
   }
 
@@ -595,6 +614,9 @@ export class MagToolsRuntime {
   /** A typed chat line: true when `/mt` took it (its lines printed). */
   chat(line: string): boolean {
     if (!this.x.enabled()) return false;
+    // A world that forbids automation: the verbs that act answer with its line (`/mt opt` and `/mt test` go on).
+    const block = this.x.actingBlock?.() ?? null;
+    if (block !== null && mtCommandActs(line)) { this.x.print(block); return true; }
     // `/mt autopack` (spec §10.26): start the packer; silent without a profile.
     if (/^\s*\/mt\s+autopack\s*$/i.test(line)) { this.startAutopack(); return true; }
     const out = this.commands.command(line);

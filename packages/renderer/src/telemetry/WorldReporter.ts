@@ -229,6 +229,27 @@ export interface ResourceBeatEvent {
   textCanvasesMade: number | null;
   textCanvasesRetired: number | null;
   textCanvasesRevived: number | null;
+  /**
+   * TELEM.text-canvas-peak-source — what the raw peak was made of (CanvasBacking takeTextCanvasWindow), each since
+   * the previous beat: the highest count at a settled moment (nothing left to retire: after the observer's settle,
+   * at a frame's top, at the beat); canvases backed but out of the document now and at most; the most canvases one
+   * observer delivery retired and the UI that owned them; the UI holding most of them at the settled peak. Labels
+   * are element ids / layout ids / class names (LABEL_PATTERN), never text.
+   */
+  textCanvasSettledPeak: number | null;
+  textCanvasLoose: number | null;
+  textCanvasLoosePeak: number | null;
+  textCanvasBurst: number | null;
+  textCanvasBurstAt: string | null;
+  textCanvasPeakAt: string | null;
+  /**
+   * AUDIT.canvas2d-other-kinds — the kept 2D canvases that are not text (CanvasBacking viewCanvasCounts: the 3D
+   * views, the map, plugin maps, the radar): those holding a backing now, in the document or not, and how many
+   * were ever registered. A HUD holds four, each open panel one; `viewCanvases` climbing with the total means
+   * they are not being released.
+   */
+  viewCanvases: number | null;
+  viewCanvasesMade: number | null;
   /** Offscreen view renders since page load (CreatureViewRender.viewRenderCount): each a render target + readback. */
   viewRenders: number | null;
   /** WebGL contexts our own code holds (ContextHealth liveWebGlContexts). */
@@ -657,6 +678,10 @@ export interface WorldReporterSources {
    */
   textCanvases?: () => { tracked: number; retired: number; revived: number; backed: number } | null;
   textCanvasPeak?: () => number | null;
+  /** TELEM.text-canvas-peak-source — the window's settled peak, loose count and burst / peak owners (CanvasBacking takeTextCanvasWindow: reading starts the next window). Read at a beat only. */
+  textCanvasWindow?: () => { settledPeak: number; loose: number | null; loosePeak: number | null; burst: number; burstAt: string | null; peakAt: string | null } | null;
+  /** AUDIT.canvas2d-other-kinds — the view canvases' counters (CanvasBacking viewCanvasCounts). Read at a beat only. */
+  viewCanvases?: () => { tracked: number; backed: number } | null;
   /** TELEM.resource-beat — offscreen view renders since page load (CreatureViewRender.viewRenderCount). */
   viewRenders?: () => number;
 }
@@ -873,6 +898,11 @@ function dropFields(drop: WorldDropDetail | undefined): {
 }
 
 /** A count as sent: a whole number 0..max (clamped), else null. */
+/** TELEM.text-canvas-peak-source — a text-canvas owner label: ids, layout ids and class names only. */
+export const CANVAS_OWNER_LABEL = /^[A-Za-z0-9_#.:-]{1,40}$/;
+function canvasOwnerLabel(v: unknown): string | null {
+  return typeof v === 'string' && CANVAS_OWNER_LABEL.test(v) ? v : null;
+}
 function count(v: unknown, max: number): number | null {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.min(max, Math.round(v)) : null;
 }
@@ -1603,6 +1633,8 @@ export class WorldReporter {
     const heap = count(safe(this.src.heapMb, null), 1_000_000);
     const screen = safe(this.src.screen, 'world' as WorldScreen);
     const text = safe(this.src.textCanvases, null);
+    const textWindow = safe(this.src.textCanvasWindow, null);
+    const views = safe(this.src.viewCanvases, null);
     const ev: ResourceBeatEvent = {
       outcome: 'resource_beat', ...this.ids(), why,
       beat: this.beats,
@@ -1623,6 +1655,14 @@ export class WorldReporter {
       textCanvasesMade: count(text?.tracked, MAX_TEXT_CANVASES_TOTAL),
       textCanvasesRetired: count(text?.retired, MAX_TEXT_CANVASES_TOTAL),
       textCanvasesRevived: count(text?.revived, MAX_TEXT_CANVASES_TOTAL),
+      textCanvasSettledPeak: count(textWindow?.settledPeak, MAX_TEXT_CANVASES),
+      textCanvasLoose: count(textWindow?.loose, MAX_TEXT_CANVASES),
+      textCanvasLoosePeak: count(textWindow?.loosePeak, MAX_TEXT_CANVASES),
+      textCanvasBurst: count(textWindow?.burst, MAX_TEXT_CANVASES),
+      textCanvasBurstAt: canvasOwnerLabel(textWindow?.burstAt),
+      textCanvasPeakAt: canvasOwnerLabel(textWindow?.peakAt),
+      viewCanvases: count(views?.backed, MAX_TEXT_CANVASES),
+      viewCanvasesMade: count(views?.tracked, MAX_TEXT_CANVASES_TOTAL),
       viewRenders: count(safe(this.src.viewRenders, NaN), MAX_VIEW_RENDERS),
       glContexts: count(safe(this.src.glContexts, NaN), MAX_GL_CONTEXTS),
       fxEmitters: count(fx?.emitters, 1_000_000),

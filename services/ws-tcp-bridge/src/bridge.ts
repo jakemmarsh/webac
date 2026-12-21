@@ -78,6 +78,8 @@ async function main(): Promise<void> {
       detector,
       // A world whose sessions each get their own address no longer shares its per-address caps.
       egressWorlds: config.egress ? new Set(config.egress.worlds.keys()) : undefined,
+      // POLICY.no-automation-worlds: these rows carry the launcher's "No automation" chip.
+      noAutomation: config.noAutomationServers,
       // AC1999 worlds: no feed reports them, so `online` comes from a tracker-login probe (webac#22).
       // BRIDGE_ERA_PROBE=off turns this off too (no probe datagrams leave the bridge).
       reachability: process.env.BRIDGE_ERA_PROBE === 'off' ? undefined : new WorldReachability({

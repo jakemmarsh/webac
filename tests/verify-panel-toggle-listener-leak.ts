@@ -26,6 +26,7 @@
  *    document and elements still in the document do not grow.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { settleTextCanvases } from '../packages/renderer/src/ui/CanvasBacking.js';
 import { existsSync } from 'node:fs';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
@@ -273,6 +274,24 @@ describe.skipIf(!hasDats)('panel open / close on the real GameUI leaves no liste
       return `${e.target === fx.win ? 'window' : e.target === fx.win.document ? 'document' : `${t.nodeName}#${t.id ?? ''}`} ${e.type} @ ${frameOf(e.stack)}`;
     }))).toBe(0);
     tracker.live.length = 0;
+  });
+
+  // AUDIT.canvas2d-other-kinds — the map picture is a kept 2D canvas, a new one per open.
+  it('Map (F10): a closed map\'s canvas gives its backing back; each open map\'s canvas is whole', () => {
+    const seen: HTMLCanvasElement[] = [];
+    for (let i = 0; i < 5; i++) {
+      ui.toggleMapPanel();
+      const c = ui.mapCanvas as HTMLCanvasElement;
+      expect(c.isConnected).toBe(true);
+      settleTextCanvases([c]);                   // open: never released
+      expect([c.width, c.height]).toEqual([257, 267]);
+      seen.push(c);
+      ui.toggleMapPanel();
+      settleTextCanvases([c]);                   // what the document observer does when the panel leaves
+      expect([c.width, c.height]).toEqual([0, 0]);
+    }
+    expect(new Set(seen).size).toBe(5);
+    expect(ui.mapCanvas).toBeNull();
   });
 
   it('scrollbar bindings do not pile up: after every panel has been opened and closed again and again, no more are left than after once', async () => {

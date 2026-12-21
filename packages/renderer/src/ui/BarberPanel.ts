@@ -37,7 +37,7 @@ import {
 import { buildCreatureModeCamera } from './CreatureViewCamera.js';
 import { buildCreatureModeScene, renderSceneToCanvas } from './CreatureViewRender.js';
 import type { UIHost } from './UIHost.js';
-import { onCanvasRestored } from './CanvasBacking.js';
+import { trackViewCanvas } from './CanvasBacking.js';
 import { PreviewBuildHold } from './PreviewBuildHold.js';
 import type * as THREE from 'three';
 
@@ -97,7 +97,8 @@ export class BarberPanel {
       Object.assign(c.style, { position: 'absolute', left: '0', top: '0', width: '100%', height: '100%', pointerEvents: 'none' });
       viewport.appendChild(c);
       this.canvas = c;
-      onCanvasRestored(c, () => { if (!this.closed && this.canvas === c) this.paint(); });
+      // Redrawn when its 2D context is restored; its backing released when the closed panel leaves the document.
+      trackViewCanvas(c, () => { if (this.canvas === c) this.redrawPreview(); });
     } else {
       this.canvas = null;
     }
@@ -355,6 +356,16 @@ export class BarberPanel {
   }
 
   /** gmCG3DView::Update / SetPlayerHeading — redraw when the face or the heading changed. */
+  /**
+   * The view's canvas or the renderer lost its pixels (a context came back): draw the figure already built
+   * again. paint() alone skips a view whose revision and heading are the ones drawn.
+   */
+  redrawPreview(): void {
+    if (this.closed) return;
+    this.drawnRevision = -1;
+    this.drawPreview();
+  }
+
   private drawPreview(): void {
     const m = this.model;
     if (!this.canvas || !this.deps.renderPreview) return;

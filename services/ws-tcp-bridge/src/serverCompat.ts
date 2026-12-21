@@ -229,6 +229,74 @@ export const LEVISTRAS_COMPAT: CompatEntry = {
 };
 
 /**
+ * POLICY.no-automation-worlds — worlds whose operators forbid botting / macroing. On these everything of
+ * webAC's that acts for the player is off for every account, whatever the account allowlists say
+ * (BRIDGE_AUTOMATION_ACCOUNTS / BRIDGE_PREVIEW_ACCOUNTS / BRIDGE_MCP_ACCOUNTS): the bridge answers the
+ * page's `routines` request with no token and the policy (server.ts), refuses the world's /routines store
+ * (routines.ts), and the Claude connector refuses pairing, attaching and every tool call for a tab there
+ * (mcpHttp.ts). The page keeps what only shows information (the plugin bar, maps, trackers, HUDs) and takes
+ * down what acts (renderer agent/ServerAutomationPolicy.ts; Jake, 2026-12-21: "only forbid literal automation,
+ * not informational stuff"). A world property, not an era's or an account's.
+ *
+ * Keyed by Servers.xml id (lower-case). An entry needs evidence from the server's own operators: its
+ * server-list description, its site or Discord rules, or the operator asking (docs/operators.md), with
+ * the date it was read. An operator's change can be applied without a code deploy:
+ * BRIDGE_NO_AUTOMATION_SERVERS (parseNoAutomationServers). docs/automation-and-plugins.md, "Server policy".
+ */
+export interface NoAutomationWorld {
+  /** The world's name, for readers of this list. */
+  name: string;
+  /** What the operators said, and where. */
+  evidence: string;
+  /** When it was read (YYYY-MM-DD). */
+  date: string;
+}
+
+export const NO_AUTOMATION_WORLDS: Readonly<Record<string, NoAutomationWorld>> = {
+  '689438de-0109-4a01-9d2b-d47c0b2bc0e9': {
+    name: 'Levistras',
+    evidence: 'Its own description in the public server list (acresources/serverslist Servers.xml): "A 100% Botting-Free PvE Server! Open access! 2 account limit"',
+    date: '2026-12-21',
+  },
+};
+
+/** The policy's closed token (the routines answer's `policy`, the page's `automation_offered` telemetry). */
+export const NO_AUTOMATION_POLICY = 'no-automation';
+/** The routines answer's `reason` and the /routines store's refusal. */
+export const NO_AUTOMATION_REASON = 'this server does not allow automation';
+/** The one line the page shows a player who reaches for something that acts there (the routines answer's `policyMessage`). */
+export const NO_AUTOMATION_PAGE_LINE = "This server doesn't allow automation, so webAC's macros and Claude tools are off here.";
+/** What the Claude connector answers for a tab on such a world (a pairing code, `/automation claude on`, every tool call, ac_status). */
+export const NO_AUTOMATION_CONNECTOR_LINE = "This server does not allow automation; webAC's Claude tools are off here.";
+/** The launcher's details note for such a world with no other warning (serverDirectory.buildDirectory). */
+// Jake's wording (2026-12-21) was "No automation: macros and Claude tools are off here; information tools still work.";
+// the note has two lines (about 64 characters on playwebac.com), and the chip beside it already says "No automation".
+export const NO_AUTOMATION_LAUNCHER_LINE = 'No macros or Claude tools here; information tools still work.';
+/** The launcher's meta-row chip for such a world. */
+export const NO_AUTOMATION_NOTE = 'No automation';
+
+/**
+ * The worlds where automation is off: the committed list, changed by BRIDGE_NO_AUTOMATION_SERVERS, a
+ * comma-separated list of server ids (the routines server key: a Servers.xml id, or `local-<era>` on a
+ * pinned bridge). A bare id adds a world; `-<id>` takes a committed one off (its operators allow
+ * automation again) until the list itself is edited. Unset or empty: the committed list. Lower-cased.
+ */
+export function parseNoAutomationServers(spec: string | undefined, committed: Readonly<Record<string, NoAutomationWorld>> = NO_AUTOMATION_WORLDS): Set<string> {
+  const out = new Set(Object.keys(committed).map((k) => k.toLowerCase()));
+  for (const part of (spec ?? '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean)) {
+    if (part.startsWith('-')) out.delete(part.slice(1).trim());
+    else out.add(part);
+  }
+  return out;
+}
+
+/** The server part of a relay / routines account key (`server:account`, relay.ts accountKey). */
+export function serverOfAccountKey(key: string): string {
+  const i = key.lastIndexOf(':');
+  return (i < 0 ? key : key.slice(0, i)).toLowerCase();
+}
+
+/**
  * Eras the end-of-retail login probe (eraDetect.ts) must never touch: a 1999
  * server speaks another protocol and auto-creates an account for any login.
  */

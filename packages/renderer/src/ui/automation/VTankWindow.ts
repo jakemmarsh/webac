@@ -25,15 +25,16 @@ import type { RoutineStatus } from '../../agent/RoutineEngine.js';
 import { matchMonsterRow } from '../../agent/macro/combatPlan.js';
 import { addAllPeas } from '../../agent/macro/peaPlan.js';
 import { dispelOptionsAvailable } from '../../agent/macro/vtMacro.js';
-import { type AutomationKit, type AutomationSource, type MenuItem, newProfile } from './AutomationPanel.js';
+import { type AutomationKit, type AutomationSource, type MenuItem, keepKitText, newProfile } from './AutomationPanel.js';
 import { metaCommand, type AutomationTools } from './metaCommands.js';
 import { generateLoadout, type LoadoutInput } from '../../agent/macro/defaultLoadout.js';
 import { VtActivity, vtStatusText } from './vtActivity.js';
 import { VT_ACTION_HELP, VT_CONDITION_HELP } from './metaHelp.js';
-import { renderVTankHistory, renderVTankRemote, VT_HISTORY_SIZE, VT_REMOTE_SIZE } from './VTankRemote.js';
+import { renderVTankHistory, renderVTankRemote, VT_HISTORY_SIZE, VT_REMOTE_SIZE, VT_REMOTE_SWITCHES } from './VTankRemote.js';
 import { VtLootEditor } from './lootEditor.js';
 import { ubNetCommand, type UbNet } from '../../agent/ubNet.js';
 import { VhsHotkeys, type RetailKeys, type VhsHotkey, type VhsStorage } from './vhsHotkeys.js';
+import { pluginCommandActs } from '../../agent/ServerAutomationPolicy.js';
 import { captureScroll, restoreScroll } from '../ScrollKeep.js';
 import { renderVhsAddVvs, renderVhsWindow, VHS_ADD_VVS_SIZE, VHS_SIZE, vtankHotkeys } from './VhsWindow.js';
 
@@ -160,7 +161,12 @@ export interface VTankDialogs {
   openDesktop?(title: string, w: number, h: number, draw: (body: HTMLElement, redraw: () => void, close: () => void) => void, onClosed?: () => void): void;
   close(): void;
   /** A window of its own (the Action History, the remote), by key; opening an open one brings it back as it is. */
-  window?(key: string, title: string, w: number, h: number, draw: (body: HTMLElement, redraw: () => void, close: () => void) => void): void;
+  /**
+   * `live`: what the window shows of the run, as plain data. The host's once-a-second tick redraws the window
+   * only when it changed since the last draw; without it the tick leaves the window alone (it redraws itself
+   * on its own changes).
+   */
+  window?(key: string, title: string, w: number, h: number, draw: (body: HTMLElement, redraw: () => void, close: () => void) => void, live?: () => unknown): void;
   closeWindow?(key: string): void;
   /** Show or hide the main window (the remote's M, the Options tab's Remote). */
   showMain?(on: boolean): void;
@@ -595,7 +601,7 @@ export class VTankWindow {
       newProfile: () => { this.lootNew(); this.redrawWindow(); },
     });
     this.hotkeys = new VhsHotkeys({
-      list: () => vtankHotkeys(this),
+      list: () => this.offeredHotkeys(),
       storage: () => this.kit.storage?.() ?? null,
       who: () => { const ch = this.source.character(); return ch ? { world: this.kit.world?.() ?? '', character: ch } : null; },
       retail: () => this.kit.retailKeys?.() ?? null,
@@ -942,10 +948,74 @@ export class VTankWindow {
     }
   }
 
+  /** The waypoint the running macro walks to next on route `r` (-1: none). */
+  private currentWaypoint(r: Route | null, st: RoutineStatus): number {
+    return this.running() && st.nav && r && st.nav.route === r.name && !st.nav.done ? st.nav.point : -1;
+  }
+
+  /**
+   * What the drawn view takes from the run, less what paintLive changes in place (the Options tab's status
+   * line, the Route tab's current waypoint). The once-a-second tick redraws the window only when this differs
+   * from the key it was drawn with (BUG.automation-window-canvas-churn: the window was rebuilt whatever tab was
+   * open on every line the macro logged, about once a second for a whole run). Every edit, tab click and load
+   * redraws by itself as before.
+   */
+  private liveKey(): string {
+    const st = this.source.status();
+    const running = this.running();
+    const view = this.advanced ? 'advanced' : this.tab;
+    const parts: unknown[] = [
+      this.ready, this.message, view, this.profileName, this.source.character(), running, st.running, st.paused, st.profile,
+      // A running macro's settings (a meta rule sets them): every tab shows some.
+      running ? VT_OPTIONS.map((o) => this.source.setting(o.name)) : 0,
+      // What the era has (its tables load after the window can open): options and columns come and go with it.
+      this.source.hasSkill?.('Summoning'), this.source.hasSkill?.('Void Magic'), this.source.hasSpell?.(2934), !!this.source.spellTable?.(),
+    ];
+    if (view === 'meta') parts.push(st.state, running ? st.spent ?? [] : 0);
+    if (view === 'route') {
+      const r = this.route();
+      parts.push(r?.name, r?.mode, r?.mode === 'follow' ? [r.follow, running && st.follow ? [st.follow.target, st.follow.inSight] : 0] : 0);
+    }
+    return JSON.stringify(parts);
+  }
+  private drawnLive = '';
+  /** The Route tab's rows as drawn: which one is marked current. */
+  private drawnWaypoint = -1;
+  /** The window shows something other than what it was drawn for: it needs a whole redraw. */
+  get liveStale(): boolean { return this.liveKey() !== this.drawnLive; }
+
+  /** What follows the run from second to second, changed where it is (the window drawn in `body` and not stale). */
+  paintLive(body: HTMLElement): void {
+    if (!this.ready || this.advanced) return;
+    const { kit } = this;
+    const c = kit.colors;
+    const st = this.source.status();
+    if (this.tab === 'options') {
+      const box = body.querySelector<HTMLElement>('[data-vtank="status"]');
+      if (box) keepKitText(kit, box.firstElementChild as HTMLElement | null, vtStatusText(st, this.running()), { color: c.dim });
+    } else if (this.tab === 'route') {
+      const r = this.route();
+      if (!r || r.mode === 'follow') return;
+      const current = this.currentWaypoint(r, st);
+      if (current === this.drawnWaypoint) return;
+      const wps = routeWaypoints(r);
+      for (const i of [this.drawnWaypoint, current]) {
+        const line = i >= 0 ? body.querySelector<HTMLElement>(`[data-vtank-waypoint="${i}"]`) : null;
+        const wp = wps[i];
+        if (!line || !wp) continue;
+        if (i === current) line.dataset.current = '1'; else delete line.dataset.current;
+        keepKitText(kit, line.firstElementChild as HTMLElement | null, `${i + 1}. ${waypointText(wp)}`, { color: i === current ? c.good : c.text });
+      }
+      this.drawnWaypoint = current;
+    }
+  }
+
   render(body: HTMLElement, w: number, h: number, redraw: () => void): void {
     this.redrawWindow = redraw;
     // Before anything is built: a load started here draws the window itself (its 'Loading…').
     const ready = this.shownReady(redraw);
+    this.drawnLive = this.liveKey();
+    this.drawnWaypoint = -1;
     // A list keeps its place across the rebuild (a pick in Advanced Options' combo box re-rendered it at the top,
     // 2026-11-17): each list box is keyed by its view (VTankWindow.list), so another tab's list starts at the top.
     const scroll = captureScroll(body);
@@ -1100,7 +1170,7 @@ export class VTankWindow {
     if (this.dialogs.window) area.appendChild(at(tag(kit.flatButton('Remote', () => this.openRemote(), 60), { vtank: 'remote' }), 626, 89));
     if (this.dialogs.window) area.appendChild(at(tag(kit.flatButton('Hotkeys', () => this.openHotkeys(), 60), { vtank: 'hotkeys' }), 692, 89));
     const status = el('div', { position: 'absolute', left: '560px', top: '111px', width: '170px', height: '16px', overflow: 'hidden', whiteSpace: 'nowrap' }, { vtank: 'status' });
-    status.appendChild(kit.text(vtStatusText(st, this.running()), { color: c.dim }));
+    status.appendChild(keepKitText(kit, null, vtStatusText(st, this.running()), { color: c.dim }));
     area.appendChild(status);
   }
 
@@ -1295,10 +1365,9 @@ export class VTankWindow {
     const listH = h - 44;
     const box = el('div', { position: 'absolute', left: '0', top: '18px', width: '370px', height: `${listH}px` }, { vtank: 'waypoints' });
     const list = el('div', { display: 'flex', flexDirection: 'column', paddingRight: '18px' });
-    const here = this.source.status().running ? null : null;
-    void here;
     const st = this.source.status();
-    const current = this.running() && st.nav && r && st.nav.route === r.name && !st.nav.done ? st.nav.point : -1;
+    const current = this.currentWaypoint(r, st);
+    this.drawnWaypoint = r?.mode === 'follow' ? -1 : current;
     if (r?.mode === 'follow') {
       // Out of sight, the macro stands still until the leader is back; the line says so.
       const lost = this.running() && st.follow && st.follow.target === r.follow && !st.follow.inSight;
@@ -1307,7 +1376,7 @@ export class VTankWindow {
       const line = kit.row(i === this.waypoint, () => { this.waypoint = i; redraw(); });
       tag(line, { vtankWaypoint: String(i), ...(i === current ? { current: '1' } : {}) });
       // The point the macro walks to next shows in the "good" colour (VTank marks the current waypoint).
-      line.appendChild(kit.text(`${i + 1}. ${waypointText(wp)}`, { color: i === current ? c.good : c.text }));
+      line.appendChild(keepKitText(kit, null, `${i + 1}. ${waypointText(wp)}`, { color: i === current ? c.good : c.text }));
       list.appendChild(line);
     });
     box.appendChild(list);
@@ -1924,17 +1993,38 @@ export class VTankWindow {
     this.activity.observe(this.source.status(), this.running(), this.source.history(), (line) => this.source.report(line));
   }
 
+  /**
+   * POLICY.no-automation-worlds — the line to answer with while the world forbids automation (GameUI), else null.
+   * While it is set this window, its remote and Action History are not opened (GameUI), `/vt` answers with the
+   * line, the hotkeys that act are not offered, and the only window a hotkey can toggle is the hotkey list.
+   */
+  actingBlock: () => string | null = () => null;
+
+  /** The hotkeys offered now: every one, or on a world that forbids automation those that only show or hide something. */
+  offeredHotkeys(): VhsHotkey[] {
+    const all = vtankHotkeys(this);
+    return this.actingBlock() === null ? all : all.filter((h) => !h.acts);
+  }
+
+  /** A hotkey that acts is bound to this key but not offered here (the world forbids automation): the key would have fired it. */
+  actingHotkeyBlockedOn(code: string): boolean {
+    return this.actingBlock() !== null && this.hotkeys.boundTo(code, vtankHotkeys(this).filter((h) => h.acts));
+  }
+
   /** The Action History window (Options → History). */
   openHistory(): void {
+    if (this.actingBlock() !== null) return;
     if (!this.dialogs.window) { this.message = this.activity.lines.slice(-3).join(' · '); return; }
-    this.dialogs.window('history', 'Action History', VT_HISTORY_SIZE.w, VT_HISTORY_SIZE.h, (body, redraw) => renderVTankHistory(body, this.kit, this.activity, vtStatusText(this.source.status(), this.running()), redraw));
+    this.dialogs.window('history', 'Action History', VT_HISTORY_SIZE.w, VT_HISTORY_SIZE.h, (body, redraw) => renderVTankHistory(body, this.kit, this.activity, vtStatusText(this.source.status(), this.running()), redraw),
+      () => [this.activity.lines.length, this.activity.lines[0], this.activity.lines.at(-1), vtStatusText(this.source.status(), this.running())]);
   }
 
   /** The remote (Options → Remote): the main window gives way to it; its M brings the main window back. */
   openRemote(): void {
-    if (!this.dialogs.window) return;
+    if (!this.dialogs.window || this.actingBlock() !== null) return;
     this.dialogs.showMain?.(false);
-    this.dialogs.window('remote', 'Automation', VT_REMOTE_SIZE.w, VT_REMOTE_SIZE.h, (body, redraw, close) => renderVTankRemote(body, this.kit, this, redraw, () => { close(); this.dialogs.showMain?.(true); }));
+    this.dialogs.window('remote', 'Automation', VT_REMOTE_SIZE.w, VT_REMOTE_SIZE.h, (body, redraw, close) => renderVTankRemote(body, this.kit, this, redraw, () => { close(); this.dialogs.showMain?.(true); }),
+      () => [this.ready, this.message, this.macroOn, VT_REMOTE_SWITCHES.map((sw) => (sw.option ? this.ready && this.isOn(sw.option) : 0))]);
   }
 
   /** The hotkey window (Options → Hotkeys, /vt hotkeys): VHS's list with Set, Unset, Reset and Add VVS. */
@@ -1959,11 +2049,13 @@ export class VTankWindow {
     const d = this.dialogs;
     if (!d.window || !d.closeWindow || !d.isOpen) return [];
     const open = (k: string) => d.isOpen!(k);
+    const hotkeys = { title: 'Hotkeys', toggle: () => { if (open('hotkeys')) d.closeWindow!('hotkeys'); else this.openHotkeys(); } };
+    if (this.actingBlock() !== null) return [hotkeys];
     return [
       { title: 'Automation', toggle: () => d.showMain?.(!open('main')) },
       { title: 'Action History', toggle: () => { if (open('history')) d.closeWindow!('history'); else this.openHistory(); } },
       { title: 'Remote', toggle: () => { if (open('remote')) { d.closeWindow!('remote'); d.showMain?.(true); } else this.openRemote(); } },
-      { title: 'Hotkeys', toggle: () => { if (open('hotkeys')) d.closeWindow!('hotkeys'); else this.openHotkeys(); } },
+      hotkeys,
     ];
   }
 
@@ -2349,6 +2441,9 @@ export class VTankWindow {
     // UtilityBelt's /ub lines need none of VTank's routines: they run without waiting on the routine store,
     // whose load can take seconds or fail (no token, bridge unreachable). Before, a failed load answered
     // every /ub line (/ub dungeonmaps too) with "Your routines have not loaded." and a hung one answered nothing.
+    // A world that forbids automation: VirindiTank's commands and the /ub verbs that act answer with its line.
+    const block = this.actingBlock();
+    if (block !== null && pluginCommandActs(line)) return [block];
     if (/^\s*\/ub(\s|$)/i.test(line)) return this.ubCommand(line);
     if (!this.ready) await this.load(() => {});
     // A command reads the document and may save it: take in one stored elsewhere first, so it isn't saved over.

@@ -166,6 +166,9 @@ export class RoutineSync {
         return { ok: false, message: TOKEN_REFUSED };
       }
       this.clearRefusals();
+      // POLICY.no-automation-worlds: the world's routines are not served (a rule newer than this token). The next
+      // call asks for a grant again, and that answer carries the rule to the page.
+      if (res.status === 403) this.grant = null;
       const json = await res.json().catch(() => null) as { error?: string; unchanged?: boolean; updatedAt?: string; issues?: Array<{ path: string; message: string }> } | null;
       if (res.ok && since !== undefined && json?.unchanged === true) return { ok: true, unchanged: true };
       if (res.ok && (!json || typeof json !== 'object' || Array.isArray(json))) {

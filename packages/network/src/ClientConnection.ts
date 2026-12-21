@@ -148,13 +148,28 @@ export function parseRelayLinkNotice(text: string): RelayLinkNotice | null {
   } catch { return null; }
 }
 
-export function parseRoutinesGrant(text: string): { grant: RoutinesGrant | null; reason: string | null; automation: boolean; preview: boolean } | null {
+/**
+ * POLICY.no-automation-worlds — the world's operators forbid automation (the bridge's routines answer names
+ * it: services/ws-tcp-bridge/src/serverCompat.ts NO_AUTOMATION_WORLDS). `policy` is the bridge's closed token,
+ * `message` its line for the player (null: the page's own wording).
+ */
+export interface AutomationPolicyNotice { policy: string; message: string | null }
+
+export function parseRoutinesGrant(text: string): { grant: RoutinesGrant | null; reason: string | null; automation: boolean; preview: boolean; /** Present only when the world forbids automation. */ policy?: AutomationPolicyNotice } | null {
   let j: unknown;
   try { j = JSON.parse(text); } catch { return null; }
   if (!j || typeof j !== 'object' || !('routines' in j)) return null;
-  const o = j as { routines: unknown; reason?: unknown; automation?: unknown; preview?: unknown; server?: unknown; account?: unknown };
+  const o = j as { routines: unknown; reason?: unknown; automation?: unknown; preview?: unknown; server?: unknown; account?: unknown; policy?: unknown; policyMessage?: unknown; offered?: unknown };
   const r = o.routines;
   const reason = typeof o.reason === 'string' ? o.reason : null;
+  // POLICY.no-automation-worlds — the world forbids automation: no grant is read, whatever else the answer says.
+  // What the page is offered there (its information tools; nothing that acts) is the answer's `offered`, what the
+  // account lists would have given: the answer's own `automation` / `preview` are false for pages older than the rule.
+  if (typeof o.policy === 'string' && /^[a-z0-9-]{1,32}$/.test(o.policy)) {
+    const message = typeof o.policyMessage === 'string' && /^[\x20-\x7e]{1,200}$/.test(o.policyMessage) ? o.policyMessage : null;
+    const offered = o.offered && typeof o.offered === 'object' ? o.offered as { automation?: unknown; preview?: unknown } : {};
+    return { grant: null, reason: reason ?? 'this server does not allow automation', automation: offered.automation === true, preview: offered.preview === true, policy: { policy: o.policy, message } };
+  }
   // AGENT.automation-allowlist — the bridge allowlists this account for the automation UI.
   const automation = o.automation === true;
   // Preview features (the Virindi Views bar): accounts the bridge lets try UI before everyone gets it.
@@ -168,6 +183,20 @@ export function parseRoutinesGrant(text: string): { grant: RoutinesGrant | null;
     return { grant: { token: '', server: o.server, account: o.account, local: true }, reason: null, automation, preview };
   }
   return { grant: null, reason: reason ?? 'no grant', automation, preview };
+}
+
+/**
+ * The events one routines answer becomes, in order (both connection classes emit these): the world's
+ * automation rule first (data = AutomationPolicyNotice | null, so the page knows it before it is offered
+ * anything), then the grant, then the two offers.
+ */
+export function routinesAnswerEvents(a: NonNullable<ReturnType<typeof parseRoutinesGrant>>): ConnectionEvent[] {
+  return [
+    { type: 'automationPolicy', data: a.policy ?? null },
+    { type: 'routinesGrant', data: a.grant, error: a.reason ?? undefined },
+    { type: 'automationAccess', data: a.automation },
+    { type: 'previewAccess', data: a.preview },
+  ];
 }
 
 export type ConnectionEventType =
@@ -217,6 +246,9 @@ export type ConnectionEventType =
   // AGENT.routine-store-auth — the bridge's answer to requestRoutinesGrant():
   // data = { token, server, account } | null, error = its reason when null.
   | 'routinesGrant'
+  // POLICY.no-automation-worlds — sent with every routines answer, before the grant: data = AutomationPolicyNotice
+  // when the world's operators forbid automation, else null.
+  | 'automationPolicy'
   // AGENT.automation-allowlist — sent with every routines answer: data = true when the bridge
   // allowlists this account for the automation UI.
   | 'automationAccess'
@@ -891,9 +923,7 @@ export class ClientConnection {
     if (this.handoverRun?.onOldText(text)) return;
     const grant = parseRoutinesGrant(text);
     if (grant) {
-      this.emit({ type: 'routinesGrant', data: grant.grant, error: grant.reason ?? undefined });
-      this.emit({ type: 'automationAccess', data: grant.automation });
-      this.emit({ type: 'previewAccess', data: grant.preview });
+      for (const e of routinesAnswerEvents(grant)) this.emit(e);
       return;
     }
     const call = parseAgentCall(text);

@@ -700,8 +700,10 @@ export class MovementSync {
    * BUG.portal-rim-brush-telemetry — every position that went out (MoveToState, a soul-emote MoveToState,
    * AutonomousPosition): cell + origin in that cell's landblock frame. The server sweeps the player between
    * consecutive ones, so their path is where it can collide (main.ts: the portal telemetry).
+   * TELEM.unasked-move-place-and-contact — `kind` ('ap' AutonomousPosition, 'mts' MoveToState) and `contact`, the
+   * contact bit that message carried (ACE keeps its LastGroundPos only from an AutonomousPosition with it set).
    */
-  onPositionSent: ((frame: { cellId: number; x: number; y: number; z: number }) => void) | null = null;
+  onPositionSent: ((frame: { cellId: number; x: number; y: number; z: number; kind: 'ap' | 'mts'; contact: boolean }) => void) | null = null;
 
   private sendMoveToState(state: MovementState, pos: PlayerPosition, now: number): void {
     const motion: RawMotionStateFields = {
@@ -733,7 +735,7 @@ export class MovementSync {
     const msg = serializeGameAction(seq, GameActionType.MoveToState, payload);
     this.connection.sendMessage(msg, GameMessageGroup.SmartboxQueue);
     this.onMoveToStateSent?.();
-    this.positionWentOut(fields);
+    this.positionWentOut(fields, 'mts');
   }
 
   /**
@@ -810,14 +812,14 @@ export class MovementSync {
     const msg = serializeGameAction(this.actionSequence(), GameActionType.MoveToState, payload);
     this.connection.sendMessage(msg, GameMessageGroup.SmartboxQueue);
     this.onMoveToStateSent?.();
-    this.positionWentOut(fields);
+    this.positionWentOut(fields, 'mts');
   }
 
   /** onPositionSent, guarded: a listener's throw never breaks a send. */
-  private positionWentOut(fields: MovementPositionFields): void {
+  private positionWentOut(fields: MovementPositionFields, kind: 'ap' | 'mts'): void {
     const cb = this.onPositionSent;
     if (!cb) return;
-    try { cb({ cellId: fields.landblockId >>> 0, x: fields.x, y: fields.y, z: fields.z }); } catch { /* telemetry only */ }
+    try { cb({ cellId: fields.landblockId >>> 0, x: fields.x, y: fields.y, z: fields.z, kind, contact: fields.contact === true }); } catch { /* telemetry only */ }
   }
 
   // ─── AutonomousPosition ─────────────────────────────────────
@@ -836,7 +838,7 @@ export class MovementSync {
       contactPlane: this.contactPlaneOf(pos),
     };
     this.autonomousPositionsSent++;
-    this.positionWentOut(fields);
+    this.positionWentOut(fields, 'ap');
   }
 
   /** The last AutonomousPosition's position (null before the first) — for probes/tests. */

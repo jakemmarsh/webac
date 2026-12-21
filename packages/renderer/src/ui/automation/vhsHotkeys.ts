@@ -38,6 +38,12 @@ export interface VhsHotkey {
   defaultCode: string | null;
   /** What pressing it does; lines for chat. */
   run(): string[] | Promise<string[]>;
+  /**
+   * It acts for the player, or sets up what does (the macro, its target lock, attack height and meta state, looting,
+   * packing, healing, AutoVendor / AutoTrade): not offered on a world that forbids automation (POLICY.no-automation-worlds).
+   * Absent: it only shows or hides something.
+   */
+  acts?: boolean;
 }
 
 /** What the model reads of retail's bindings (KeybindRegistry fits). */
@@ -249,6 +255,13 @@ export class VhsHotkeys {
    * when the hotkeys took it: a Set waiting for its key, or a hotkey's key
    * that retail doesn't bind exactly.
    */
+  /** One of `among` (default: the hotkeys offered now) is bound to this key and would fire on it (no retail action owns the key). Fires nothing. */
+  boundTo(code: string, among: readonly VhsHotkey[] = this.deps.list()): boolean {
+    const retail = this.deps.retail();
+    if (retail && retail.ownersOf(code).length) return false;
+    return among.some((x) => this.codeOf(x) === code);
+  }
+
   onKey(code: string, repeat = false): boolean {
     if (this.capturing && !this.windowOpen()) { this.capturing = null; this.message = ''; }
     if (this.capturing) {

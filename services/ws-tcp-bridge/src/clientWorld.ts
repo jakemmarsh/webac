@@ -284,6 +284,20 @@ export interface ClientResourceBeatEvent extends WorldIds {
   textCanvasesMade: number | null;
   textCanvasesRetired: number | null;
   textCanvasesRevived: number | null;
+  /**
+   * TELEM.text-canvas-peak-source — since the previous beat: the highest count at a settled moment, canvases
+   * backed but out of the document (now / at most), the largest single retirement and the UI that owned it, the UI
+   * holding most canvases at the settled peak (labels: ids, layout ids, class names). Null from an older page.
+   */
+  textCanvasSettledPeak: number | null;
+  textCanvasLoose: number | null;
+  textCanvasLoosePeak: number | null;
+  textCanvasBurst: number | null;
+  textCanvasBurstAt: string | null;
+  textCanvasPeakAt: string | null;
+  /** AUDIT.canvas2d-other-kinds — kept non-text 2D canvases (views, maps, radar) backed now / ever registered. Null from a page older than 2026-12-21. */
+  viewCanvases: number | null;
+  viewCanvasesMade: number | null;
   viewRenders: number | null;
   glContexts: number | null;
   fxEmitters: number | null;
@@ -495,8 +509,15 @@ export const PORTAL_OUTCOMES = ['portal_use_failed', 'portal_refused', 'portal_c
  * forced position (no tunnel), `recreate` the player's own CreateObject again; `dist` / `dz` m from the last position
  * the server was sent; `sameBlock`; `indoors` (the placement's cell is an interior one); `transition` (a forced
  * position that changed the page's movement mode); `tp` the teleport ledger.
+ * TELEM.unasked-move-place-and-contact (2026-12-21): `cell` / `fromCell` (world cells, a place in the game, not a
+ * person), and the ground contact the server had been sent: `contactSent`, `contactMs`, `apMs`, `groundDz`, with the
+ * page's own `airborne` / `animAirborne` (renderer UNASKED_MOVE has the reading).
+ * TELEM.unasked-move-last-sends (2026-12-21): `mtsMs` / `jumpMs` (ms since the page's last MoveToState / Jump sent)
+ * and `mtsDist` (m from that MoveToState's position to the last position sent).
  */
 export const PORTAL_UNASKED_VIAS = ['tp', 'blip', 'recreate'] as const;
+/** A cell id as the page sends it (renderer cellHex). */
+const CELL_HEX = /^[0-9a-f]{8}$/;
 /** The renderer's LATE_REPLY_TYPES (telemetry/PortalUseReporter.ts). */
 export const PORTAL_LATE_REPLY_TYPES = ['use_done', 'server_move', 'teleport', 'weenie_error', 'none', 'new_try', 'left_world'] as const;
 export const PORTAL_TRIGGERS = ['use', 'walk_in'] as const;
@@ -672,6 +693,27 @@ export interface ClientPortalUnaskedMoveEvent extends WorldIds {
   sameBlock: boolean | null;
   indoors: boolean | null;
   transition: boolean | null;
+  /** TELEM.unasked-move-place-and-contact (2026-12-21) — the placement's cell and the last sent position's, 8 hex digits. */
+  cell: string | null;
+  fromCell: string | null;
+  /** The last AutonomousPosition's contact flag, ms since one with contact / since any, and the sent z over the last contact z (m). */
+  contactSent: boolean | null;
+  contactMs: number | null;
+  apMs: number | null;
+  groundDz: number | null;
+  airborne: boolean | null;
+  animAirborne: boolean | null;
+  /**
+   * TELEM.unasked-move-own-recall (2026-12-21) — ms from the page's own recall request (a recall action, a cast of a
+   * spell that moves its caster), its player's death and its last Use to the PlayerTeleport (`tp`) or the placement.
+   */
+  recallMs: number | null;
+  diedMs: number | null;
+  useMs: number | null;
+  /** TELEM.unasked-move-last-sends (2026-12-21) — ms since the last MoveToState / Jump sent, and that MoveToState's distance (m) from the last position sent. */
+  mtsMs: number | null;
+  mtsDist: number | null;
+  jumpMs: number | null;
   tp?: PortalTeleportState;
 }
 
@@ -719,6 +761,20 @@ function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, 
       sameBlock: bool(b.sameBlock),
       indoors: bool(b.indoors),
       transition: bool(b.transition),
+      cell: match(b.cell, CELL_HEX),
+      fromCell: match(b.fromCell, CELL_HEX),
+      contactSent: bool(b.contactSent),
+      contactMs: uint(b.contactMs, 86_400_000),
+      apMs: uint(b.apMs, 86_400_000),
+      groundDz: metres(b.groundDz, 100_000, 1),
+      airborne: bool(b.airborne),
+      animAirborne: bool(b.animAirborne),
+      recallMs: uint(b.recallMs, 86_400_000),
+      diedMs: uint(b.diedMs, 86_400_000),
+      useMs: uint(b.useMs, 86_400_000),
+      mtsMs: uint(b.mtsMs, 86_400_000),
+      mtsDist: metres(b.mtsDist, 100_000, 1),
+      jumpMs: uint(b.jumpMs, 86_400_000),
       ...teleportStateField(b.tp),
     };
   }
@@ -1240,6 +1296,14 @@ export function sanitizeClientWorld(body: unknown): ClientWorldEvent | null {
       textCanvasesMade: uint(b.textCanvasesMade, 1_000_000_000),
       textCanvasesRetired: uint(b.textCanvasesRetired, 1_000_000_000),
       textCanvasesRevived: uint(b.textCanvasesRevived, 1_000_000_000),
+      textCanvasSettledPeak: uint(b.textCanvasSettledPeak, 10_000_000),
+      textCanvasLoose: uint(b.textCanvasLoose, 10_000_000),
+      textCanvasLoosePeak: uint(b.textCanvasLoosePeak, 10_000_000),
+      textCanvasBurst: uint(b.textCanvasBurst, 10_000_000),
+      textCanvasBurstAt: match(b.textCanvasBurstAt, /^[A-Za-z0-9_#.:-]{1,40}$/),
+      textCanvasPeakAt: match(b.textCanvasPeakAt, /^[A-Za-z0-9_#.:-]{1,40}$/),
+      viewCanvases: uint(b.viewCanvases, 10_000_000),
+      viewCanvasesMade: uint(b.viewCanvasesMade, 1_000_000_000),
       viewRenders: uint(b.viewRenders, 1_000_000_000),
       glContexts: uint(b.glContexts, GL_CONTEXTS_MAX),
       fxEmitters: uint(b.fxEmitters, 1_000_000),

@@ -38,6 +38,7 @@ import { shadeThumbTop } from '../packages/renderer/src/ui/ChargenColorWheel.js'
 import { buildFinishBarberPayload, parseFinishBarberPayload } from '../packages/network/src/MessageSerializer.js';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
+import { canvasContextEvent, settleTextCanvases } from '../packages/renderer/src/ui/CanvasBacking.js';
 
 const hasDats = existsSync(DAT_PATHS.portal) && existsSync(DAT_PATHS.local);
 
@@ -503,6 +504,68 @@ describe.skipIf(!hasDats)('GAP.barber-ui-retail — GameUI.openBarberPanel rende
     click(el(BARBER_ELEMENTS.cancel));
     expect(ui.barberPanelEl).toBeNull();
     expect(applied).toBe(0);
+  });
+
+  // AUDIT.canvas2d-other-kinds — the page's 3D view is a kept 2D canvas.
+  it('a context that came back redraws the view from the figure already built; paint() alone skips an unchanged view', () => {
+    ui.openBarberPanel(data, { heritage: 1, gender: 1 }, () => {});
+    const panel = ui.barberPanel;
+    const view = q('canvas[data-barber-view]') as HTMLCanvasElement;
+    expect([view.width, view.height].every((n) => n > 0)).toBe(true);
+    const drawn: Array<[unknown, number]> = [];
+    panel.deps.renderPreview = (c: unknown, m: { viewRevision: number }) => { drawn.push([c, m.viewRevision]); };
+    const revision = panel.model.viewRevision;
+    panel.paint();
+    expect(drawn).toEqual([]);                     // drawn at open and unchanged since: paint() skips it
+    // The view's own 2D context lost and restored (a GPU-process crash clears it).
+    canvasContextEvent('contextlost', view);
+    expect(canvasContextEvent('contextrestored', view)).toBe(true);
+    expect(drawn).toEqual([[view, revision]]);     // the same figure (no new revision), drawn again
+    // The renderer's WebGL context restored (GameUI.redrawRendererViews).
+    ui.redrawRendererViews();
+    expect(drawn).toEqual([[view, revision], [view, revision]]);
+    click(el(BARBER_ELEMENTS.cancel));
+    panel.redrawPreview();
+    expect(drawn).toHaveLength(2);                 // closed: nothing draws
+  });
+
+  it('a closed page\'s view canvas gives its backing back; the next page\'s view is whole', () => {
+    ui.openBarberPanel(data, { heritage: 1, gender: 1 }, () => {});
+    const first = q('canvas[data-barber-view]') as HTMLCanvasElement;
+    const size = [first.width, first.height];
+    const firstRoot = ui.barberPanelEl as HTMLElement;
+    settleTextCanvases([firstRoot]);                     // open: never released
+    expect([first.width, first.height]).toEqual(size);
+    ui.openBarberPanel(data, { heritage: 1, gender: 1 }, () => {});   // replaces the first page
+    const second = q('canvas[data-barber-view]') as HTMLCanvasElement;
+    expect(second).not.toBe(first);
+    settleTextCanvases([firstRoot, ui.barberPanelEl]);
+    expect([first.width, first.height]).toEqual([0, 0]);
+    expect([second.width, second.height]).toEqual(size);
+    click(el(BARBER_ELEMENTS.cancel));
+  });
+
+  it('the HUD\'s kept canvases (radar disc, coordinates, debug lines): a rebuilt HUD releases the old set and the new set is whole', () => {
+    const hudSet = (): HTMLCanvasElement[] => [ui.hudContainer.querySelector('#radar-canvas'), ui.coordCanvas, ui.fpsCanvas, ui.posCanvas];
+    const old = hudSet();
+    const sizes = old.map((c) => [c.width, c.height]);
+    expect(sizes).toEqual([[120, 120], [120, 18], [120, 18], [220, 18]]);
+    settleTextCanvases(old);                             // shown: never released
+    expect(old.map((c) => [c.width, c.height])).toEqual(sizes);
+    ui.renderHUD();
+    const fresh = hudSet();
+    for (let i = 0; i < 4; i++) expect(fresh[i]).not.toBe(old[i]);
+    settleTextCanvases([...old, ...fresh]);
+    expect(old.map((c) => [c.width, c.height])).toEqual([[0, 0], [0, 0], [0, 0], [0, 0]]);
+    expect(fresh.map((c) => [c.width, c.height])).toEqual(sizes);
+    // Put back (nothing does this today): each returns at its size.
+    const host = domWindow.document.createElement('div');
+    domWindow.document.body.appendChild(host);
+    host.append(...old);
+    settleTextCanvases(old);
+    expect(old.map((c) => [c.width, c.height])).toEqual(sizes);
+    host.remove();
+    settleTextCanvases(old);
   });
 
   it('the hand-built modal is gone', () => {

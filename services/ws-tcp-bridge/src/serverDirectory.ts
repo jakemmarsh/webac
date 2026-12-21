@@ -19,7 +19,7 @@
  */
 import type { Logger } from './log.js';
 import type { FetchText, ServerEntry } from './serverList.js';
-import { type Compat, type CompatEntry, type CompatOverlay, type PerIpLimits, NO_PROBE_ERAS, SERVER_COMPAT, compatFor } from './serverCompat.js';
+import { type Compat, type CompatEntry, type CompatOverlay, type PerIpLimits, NO_AUTOMATION_LAUNCHER_LINE, NO_AUTOMATION_NOTE, NO_AUTOMATION_POLICY, NO_PROBE_ERAS, SERVER_COMPAT, compatFor } from './serverCompat.js';
 import type { Detection, EraDetector } from './eraDetect.js';
 import type { WorldReachability } from './worldProbe.js';
 
@@ -58,6 +58,12 @@ export interface DirectoryEntry {
   compatWarning: string | null;
   /** CompatEntry.perIpLimits: the server's per-address caps, which all webAC players share; else null. */
   perIpLimits: PerIpLimits | null;
+  /**
+   * POLICY.no-automation-worlds — present only on a world whose operators forbid automation
+   * (serverCompat.NO_AUTOMATION_WORLDS / BRIDGE_NO_AUTOMATION_SERVERS): the policy token and the launcher's
+   * chip. Every other row is as it was (no field).
+   */
+  automation?: { policy: string; note: string };
 }
 
 export interface DirectoryBody {
@@ -147,6 +153,8 @@ export function buildDirectory(
     now: number; compat?: CompatOverlay; detected?: (id: string) => Detection | undefined; egressWorlds?: ReadonlySet<string>;
     /** The bridge's own reachability probe (worldProbe.ts), for a world the status feed has no row for. */
     reachable?: (id: string) => ServerStatus | undefined;
+    /** Worlds where automation is off (serverCompat.parseNoAutomationServers; lower-case ids). Absent: none. */
+    noAutomation?: ReadonlySet<string>;
   },
 ): DirectoryEntry[] {
   const entries = servers.map((s): DirectoryEntry => {
@@ -162,6 +170,10 @@ export function buildDirectory(
     // the bridge applies the per-address caps per player, so the shared-cap warning and limits no longer hold.
     const egress = opts.egressWorlds?.has(s.id.toLowerCase()) ?? false;
     const c: CompatEntry = egress ? { ...detected, warning: undefined, perIpLimits: undefined } : detected;
+    // POLICY.no-automation-worlds: the chip always; the full line where the details note is free (a world with a
+    // per-address warning keeps that one in the note's two lines, and the chip says the rest).
+    const noAutomation = opts.noAutomation?.has(s.id.toLowerCase()) ?? false;
+    const warning = c.warning ?? (noAutomation ? NO_AUTOMATION_LAUNCHER_LINE : undefined);
     return {
       id: s.id,
       name: s.name,
@@ -179,8 +191,9 @@ export function buildDirectory(
       registration: c.registration ?? null,
       registrationUrl: c.registrationUrl ?? null,
       era: c.era ?? null,
-      compatWarning: c.compat === 'incompatible' ? null : c.warning ?? null,
+      compatWarning: c.compat === 'incompatible' ? null : warning ?? null,
       perIpLimits: c.perIpLimits ? { ...c.perIpLimits } : null,
+      ...(noAutomation ? { automation: { policy: NO_AUTOMATION_POLICY, note: NO_AUTOMATION_NOTE } } : {}),
     };
   });
   return entries.sort(compareEntries);
@@ -202,6 +215,8 @@ export interface ServerDirectoryOptions {
   egressWorlds?: ReadonlySet<string>;
   /** Reachability of the never-probed worlds (AC1999; worldProbe.ts), swept after each refresh. */
   reachability?: WorldReachability;
+  /** Worlds where automation is off (BridgeConfig.noAutomationServers): their rows say so. */
+  noAutomation?: ReadonlySet<string>;
 }
 
 /** Cached TreeStats feeds + the merged body for GET /servers. */
@@ -302,6 +317,7 @@ export class ServerDirectory {
       servers: buildDirectory(this.opts.servers(), this.status, this.counts, {
         now: this.now(), compat: this.opts.compat, detected: this.opts.detector && ((id) => this.opts.detector!.get(id)), egressWorlds: this.opts.egressWorlds,
         reachable: this.opts.reachability && ((id) => this.opts.reachability!.get(id)),
+        noAutomation: this.opts.noAutomation,
       }),
     };
   }

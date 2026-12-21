@@ -46,7 +46,7 @@
  */
 import * as THREE from 'three';
 import { decalObjectClass } from '../agent/decalObjectClass.js';
-import { canvasLossEpoch } from '../ui/CanvasBacking.js';
+import { canvasLossEpoch, releaseCanvas } from '../ui/CanvasBacking.js';
 import { UB_NAMETAG_TYPES, type UbNametagType, type UbSettingValue } from '../agent/ub/ubSettings.js';
 
 /** The most tags drawn at once (the nearest). */
@@ -323,7 +323,11 @@ export function nametagTextureFromCanvas(canvas: HTMLCanvasElement): { texture: 
   // reads backwards; the texture is flipped once to cancel it (the first live look showed every tag backwards).
   texture.repeat.x = -1;
   texture.offset.x = 1;
-  return { texture, width: canvas.width, height: canvas.height };
+  const width = canvas.width, height = canvas.height;
+  // AUDIT.canvas2d-other-kinds — the canvas is this texture's alone, and a changed line (a health ticker) gets
+  // a new texture: once the old one is disposed nothing uploads from its canvas again, so its backing goes now.
+  texture.addEventListener('dispose', () => releaseCanvas(canvas));
+  return { texture, width, height };
 }
 
 interface Line { sprite: THREE.Sprite; key: string; aspect: number }

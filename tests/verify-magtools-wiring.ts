@@ -596,12 +596,20 @@ describe('GameUI hands the window the runtime\'s sources', () => {
       // Closed and reopened inside the second: one ticker, not two.
       H.ui.toggleMagToolsWindow();
       H.ui.toggleMagToolsWindow();
+      // The ticker looks at the Mana tab once a second (MagToolsWindow.tick reads the footer's text once a look);
+      // it no longer redraws the window (BUG.automation-window-canvas-churn).
       const again = H.ui.vtankWindows.get('magtools');
-      let ticks = 0;
+      let redrawn = 0;
       const orig2 = again.redraw;
-      again.redraw = () => { ticks++; orig2(); };
+      again.redraw = () => { redrawn++; orig2(); };
+      let ticks = 0;
+      const unretained = m.rt.mana.unretainedText.bind(m.rt.mana);
+      m.rt.mana.unretainedText = () => { ticks++; return unretained(); };
+      const root = again.el.querySelector('[data-mt="window"]');
       vi.advanceTimersByTime(3000);
       expect(ticks).toBe(3);
+      expect(redrawn).toBe(0);
+      expect(again.el.querySelector('[data-mt="window"]')).toBe(root);
       H.ui.toggleMagToolsWindow();
       vi.advanceTimersByTime(2000);
       H.ui.setMagTools(null);

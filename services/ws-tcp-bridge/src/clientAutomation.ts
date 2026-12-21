@@ -36,6 +36,8 @@ export const PLUGIN_WINDOWS = [
   'ub-main', 'ub-dungeon', 'ub-landscape', 'goarrow', 'goarrow-arrow', 'vcs', 'magtools',
   'reporter', 'status-hud', 'status-hud-config', 'virindi-uis', 'splitpea', 'splitpea-edit', 'other',
 ] as const;
+/** The world rules an automation_offered may name (serverCompat.NO_AUTOMATION_POLICY). */
+export const AUTOMATION_POLICIES = ['no-automation'] as const;
 export const ROUTINE_DRIVERS = ['player', 'agent'] as const;
 export const ROUTINE_KINDS = ['macro', 'meta', 'rules'] as const;
 export const ROUTINE_STOP_REASONS = ['player', 'agent', 'died', 'rule', 'replaced', 'fault', 'logout'] as const;
@@ -69,7 +71,7 @@ interface Ids {
 type Driver = typeof ROUTINE_DRIVERS[number];
 type Kind = typeof ROUTINE_KINDS[number];
 
-export interface ClientAutomationOffered extends Ids { outcome: 'automation_offered'; automation: boolean | null; preview: boolean | null }
+export interface ClientAutomationOffered extends Ids { outcome: 'automation_offered'; automation: boolean | null; preview: boolean | null; /** POLICY.no-automation-worlds: the world forbids automation; absent otherwise. */ policy?: typeof AUTOMATION_POLICIES[number] }
 export interface ClientRoutineStarted extends Ids { outcome: 'routine_started'; kind: Kind | null; driver: Driver | null; nav: boolean | null; loot: boolean | null; example: boolean | null }
 export interface ClientRoutineStopped extends Ids {
   outcome: 'routine_stopped'; kind: Kind | null; driver: Driver | null; reason: typeof ROUTINE_STOP_REASONS[number] | null; runMs: number | null; errors: number | null;
@@ -152,7 +154,10 @@ export function sanitizeClientAutomation(body: unknown): ClientAutomationEvent |
   };
   switch (outcome) {
     case 'automation_offered':
-      return { outcome, ...ids, automation: bool(b.automation), preview: bool(b.preview) };
+    {
+      const policy = pick(b.policy, AUTOMATION_POLICIES);
+      return { outcome, ...ids, automation: bool(b.automation), preview: bool(b.preview), ...(policy ? { policy } : {}) };
+    }
     case 'routine_started':
       return { outcome, ...ids, kind: pick(b.kind, ROUTINE_KINDS), driver: pick(b.driver, ROUTINE_DRIVERS), nav: bool(b.nav), loot: bool(b.loot), example: bool(b.example) };
     case 'routine_stopped':

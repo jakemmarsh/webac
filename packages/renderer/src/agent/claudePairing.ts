@@ -125,6 +125,8 @@ export function attachLine(e: { ok: true; state: 'own' | 'attached' } | { ok: fa
     case 'full': return `${head}one connection plays at most 8 accounts.`;
     case 'no-connector': return `${head}this server has no Claude connector.`;
     case 'login': return `${head}log in first.`;
+    // POLICY.no-automation-worlds: the world's operators forbid automation (the bridge's list).
+    case 'no-automation': return "This server doesn't allow automation, so webAC's macros and Claude tools are off here.";
     default: return `${head}the connection paired from this browser has ended. To connect, ${NEW_CODE}`;
   }
 }

@@ -7,6 +7,7 @@ import { createHash, timingSafeEqual } from 'crypto';
 import { homedir, tmpdir } from 'os';
 import { join } from 'path';
 import { DEFAULT_SERVERS_URL, DEFAULT_SERVERS_REFRESH_MS } from './serverList.js';
+import { parseNoAutomationServers } from './serverCompat.js';
 
 // AC packet header flags
 export const FLAG_CONNECT_REQUEST = 0x00040000;
@@ -169,6 +170,14 @@ export interface BridgeConfig {
    * Empty: nobody.
    */
   previewAccounts: string[];
+  /**
+   * POLICY.no-automation-worlds — the worlds (routines server keys, lower-case) whose operators forbid
+   * automation: serverCompat.NO_AUTOMATION_WORLDS as changed by BRIDGE_NO_AUTOMATION_SERVERS (`<id>` adds,
+   * `-<id>` takes a committed one off). There the account lists above grant nothing, the /routines store
+   * and the Claude connector refuse, and the launcher row says so. Absent (a config built by hand): the
+   * committed list.
+   */
+  noAutomationServers?: ReadonlySet<string>;
   /**
    * AGENT.hosted-mcp-connector — BRIDGE_MCP_DEV_TOKENS: `token=server:account,…`. Each bearer token
    * lets an MCP client (Claude Code) play that account's own open tab through /mcp. Empty: no /mcp.
@@ -461,6 +470,7 @@ export function resolveBridgeConfig(
     metricsToken: env.BRIDGE_METRICS_TOKEN || null,
     routinesDir: resolveRoutinesDir(env, production),
     automationAccounts: (env.BRIDGE_AUTOMATION_ACCOUNTS ?? '').split(',').map((x) => x.trim()).filter(Boolean),
+    noAutomationServers: parseNoAutomationServers(env.BRIDGE_NO_AUTOMATION_SERVERS),
     mcpTokens: env.BRIDGE_MCP_DEV_TOKENS ?? '',
     mcpOAuth: (env.BRIDGE_MCP ?? '').toLowerCase() === 'on',
     mcpPublicUrl: (env.BRIDGE_PUBLIC_URL ?? '').replace(/\/+$/, ''),

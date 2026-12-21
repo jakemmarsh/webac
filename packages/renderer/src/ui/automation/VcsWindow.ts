@@ -62,6 +62,11 @@ export interface VcsActionHost {
   /** Run a line as though typed in the chat box (gameUI.callbacks.onChatSend). */
   chat(line: string): void;
   now(): number;
+  /**
+   * POLICY.no-automation-worlds — false on a world that forbids automation: an action still plays its sound, but
+   * its ChatBox Do and tell forwarding (lines typed for the player when a chat line matches) do not run. Absent: true.
+   */
+  acting?(): boolean;
 }
 
 /** Your own outgoing lines: never forwarded or acted on, so a rule can't feed itself. */
@@ -82,6 +87,7 @@ export class VcsActions {
     if (prev !== undefined && now - prev < VCS_ACTION_MIN_MS) return false;
     this.last.set(a.id, now);
     if (a.sound) this.host.playWave(a.sound);
+    if (this.host.acting?.() === false) return true;
     if (a.chatboxDo.trim()) this.host.chat(a.chatboxDo.trim());
     // Tell forwarding (ours: VCS's forwarded format is unknown): `/t <target>, <line>`.
     if (a.tellTarget.trim()) this.host.chat(`/t ${a.tellTarget.trim()}, ${text}`);
@@ -109,6 +115,8 @@ export interface VcsWindowHost {
   sounds(): Array<{ label: string; wave: number }>;
   /** Preview a picked sound. */
   playWave(wave: number): void;
+  /** False on a world that forbids automation: the Actions page offers the sound only (no ChatBox Do or tell forwarding box). Absent: true. */
+  acting?(): boolean;
 }
 
 /** Spec coordinates are the screenshot's, frame included: the body starts at (6, 29). */
@@ -307,14 +315,17 @@ function actionsTab(page: HTMLElement, kit: VTankKit, model: VcsModel, st: VcsUi
   }, { search: true }), 247);
   sound.dataset.vcs = 'action-sound';
   page.appendChild(place(sound, 44, 244));
-  page.appendChild(label('ChatBox Do (Executed as though you had typed it in', 12, 268));
-  const doBox = kit.input(ed.chatboxDo, 279, (v) => { ed.chatboxDo = v; });
-  doBox.dataset.vcs = 'action-do';
-  page.appendChild(sized(doBox, 12, 291, 278, 293));
-  page.appendChild(label('Tell forwarding target (character name)', 12, 299));
-  const tell = kit.input(ed.tellTarget, 279, (v) => { ed.tellTarget = v; });
-  tell.dataset.vcs = 'action-tell';
-  page.appendChild(sized(tell, 12, 291, 309, 325));
+  // The two boxes that type for the player are not offered where the world forbids automation (a kept action keeps its values).
+  if (host.acting?.() !== false) {
+    page.appendChild(label('ChatBox Do (Executed as though you had typed it in', 12, 268));
+    const doBox = kit.input(ed.chatboxDo, 279, (v) => { ed.chatboxDo = v; });
+    doBox.dataset.vcs = 'action-do';
+    page.appendChild(sized(doBox, 12, 291, 278, 293));
+    page.appendChild(label('Tell forwarding target (character name)', 12, 299));
+    const tell = kit.input(ed.tellTarget, 279, (v) => { ed.tellTarget = v; });
+    tell.dataset.vcs = 'action-tell';
+    page.appendChild(sized(tell, 12, 291, 309, 325));
+  }
   const create = kit.flatButton(ed.id === null ? 'Create' : 'Change', () => {
     const n = parseInt(ed.idText, 10);
     if (!(n > 0)) return;

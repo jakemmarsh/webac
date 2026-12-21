@@ -7,7 +7,7 @@
  */
 import { outdoorGroundY, floorSearchFromY, traceGroundAlongPath, interiorGroundY, objectLandingZ, unwalkableTerrainNormal, standsOnTerrain, type OutdoorGroundSources, type ObjectSurfaceSources } from './world/outdoorGround.js';
 import * as THREE from 'three';
-import { canvasRestoreCounts, installCanvasRestore, installCpuBacked2dCanvases, installTextCanvasRetirement, takeTextCanvasBackedPeak, textCanvasCounts } from './ui/CanvasBacking.js';
+import { canvasRestoreCounts, installCanvasRestore, installCpuBacked2dCanvases, installTextCanvasRetirement, noteTextCanvasFrame, takeTextCanvasBackedPeak, takeTextCanvasWindow, textCanvasCounts, viewCanvasCounts } from './ui/CanvasBacking.js';
 import { installContextHealth, uiCanvasHealth, liveWebGlContexts } from './ui/ContextHealth.js';
 import { ContextLostNotice } from './ui/ContextLostNotice.js';
 import { probeWebGl2 } from './boot/WebGlDiagnosis.js';
@@ -141,6 +141,7 @@ import { PingLatencyTracker } from './network/PingLatencyTracker.js';
 import { GameActions } from './network/GameActions.js';
 import { pageDebugToolsEnabled, harnessDegMulPin } from './utils/debugTools.js';
 import { buildForcedOwnPositionMessage, type ForcedOwnPosition } from './network/ForcedOwnPosition.js';
+import { NO_AUTOMATION_POLICY, ServerAutomationPolicy, gateAgentSurface, pluginCommandActs } from './agent/ServerAutomationPolicy.js';
 import { AgentApi, agentApiEnabled, agentStopMovingReason, automationUiEnabled, doorFacing, fixtureReach, parseMapCoords, toGlobal as agentToGlobal, yawToCompass, type AgentHost, type AgentHostObject, type AgentPlacementSent } from './agent/AgentApi.js';
 import { createHostAttack } from './agent/hostAttack.js';
 import { agentBurdenPercent, agentBurdenText } from './agent/burdenLine.js';
@@ -355,7 +356,7 @@ import {
   buildChangeStoragePermissionPayload,
   buildAddFriendPayload,
   buildRemoveFriendPayload} from '@ac/network';
-import type { PacedStats, NetDiagnostics, ConnectionEvent, CharacterListData, CharacterCreateResponseData, CharacterRestoreResponseData, CreateObjectData, GameMessage, SetCharacterOptionsFields, RoutinesGrant, PairingReply, RelayLinkNotice, HandoverResult, DatPatchProgressEvent } from '@ac/network';
+import type { PacedStats, NetDiagnostics, ConnectionEvent, CharacterListData, CharacterCreateResponseData, CharacterRestoreResponseData, CreateObjectData, GameMessage, SetCharacterOptionsFields, RoutinesGrant, AutomationPolicyNotice, PairingReply, RelayLinkNotice, HandoverResult, DatPatchProgressEvent } from '@ac/network';
 import { ServerMessageHandler } from './network/ServerMessageHandler.js';
 import { applySetStackSize } from './network/applySetStackSize.js';
 import { getObjectSplitSize } from './inventory/dragSplit.js';
@@ -1471,6 +1472,10 @@ async function main() {
     // TELEM.text-canvas-counts — the UI's text canvases that hold a backing (counters; no DOM walk).
     textCanvases: textCanvasCounts,
     textCanvasPeak: takeTextCanvasBackedPeak,
+    // TELEM.text-canvas-peak-source — the settled peak, loose canvases and burst / peak owners since the last beat.
+    textCanvasWindow: takeTextCanvasWindow,
+    // AUDIT.canvas2d-other-kinds — the kept non-text 2D canvases (views, maps, radar) that hold a backing.
+    viewCanvases: viewCanvasCounts,
   });
   // PERF.slow-first-minute-diagnostics — the main-thread work outside frameStep (telemetry/MainThreadCost.ts).
   worldReporter.setHandlerMeters(netHandlerCost, streamHandlerCost);
@@ -6401,7 +6406,7 @@ async function main() {
     lastTeleportArrivalAt = performance.now();
     portalCheckPlaced = true; // BUG.portal-walkin-without-moving — an arrival is no walk-in
     // OBS.unasked-server-move — applyServerPositionCorrection reports a blip itself (snaps included).
-    if (!blip) portalUseReporter?.serverMoved(via, serverFramePoint(landblock, x, y, z), { indoors: isInteriorCellIndex(cellIndexOf(landblock)) });
+    if (!blip) portalUseReporter?.serverMoved(via, serverFramePoint(landblock, x, y, z), { indoors: isInteriorCellIndex(cellIndexOf(landblock)), cell: landblock, airborne: isPlayerAirborne, animAirborne: animController?.airborne ?? null });
     portalUseReporter?.positionPlaced(serverFramePoint(landblock, x, y, z)); // BUG.portal-rim-brush-telemetry
     if (!blip) portalUseReporter?.teleportArrived(); // OBS.portal-fail-teleport-state
     // ASSESS — a teleport supersedes any in-flight smooth correction.
@@ -6660,7 +6665,7 @@ async function main() {
     if (decision.action !== 'ignore') {
       portalCheckPlaced = true;
       // OBS.unasked-server-move — before positionPlaced: it measures from the last position the server was sent.
-      if (forced) portalUseReporter?.serverMoved('blip', serverFramePoint(landblock, x, y, z), { indoors: isInteriorCellIndex(cellIndexOf(landblock)), transition: decision.action === 'teleport' });
+      if (forced) portalUseReporter?.serverMoved('blip', serverFramePoint(landblock, x, y, z), { indoors: isInteriorCellIndex(cellIndexOf(landblock)), transition: decision.action === 'teleport', cell: landblock, airborne: isPlayerAirborne, animAirborne: animController?.airborne ?? null });
       // BUG.portal-rim-brush-telemetry — the server's own placement starts the sent path again, unswept.
       portalUseReporter?.positionPlaced(serverFramePoint(landblock, x, y, z));
     }
@@ -8735,6 +8740,9 @@ async function main() {
   let aceServerAccount: string | null = null;
   // AGENT.hosted-mcp-connector: the chat side of pairing Claude (set where the tab relay is built).
   let pairingChat: ((line: string) => boolean) | null = null;
+  // POLICY.no-automation-worlds — whether this session's world forbids automation (the bridge's routines answer;
+  // agent/ServerAutomationPolicy.ts). Every way of acting for the player reads it.
+  const serverAutomation = new ServerAutomationPolicy();
   // The agent API's tick (every 100 ms), run from the frame step once the agent starts.
   let agentFrameTick: ((mark: (phase: number) => void, routineParts?: (ms: ArrayLike<number>) => void) => void) | null = null;
   let connectUrl = urlLogin.server ? bridgeUrlWithServer(bridgeUrl, urlLogin.server) : bridgeUrl;
@@ -9763,7 +9771,7 @@ async function main() {
     // BUG.portal-use-held-keys — a MoveToState while a Use is unanswered cancels ACE's walk (PORTAL_CANCELLED).
     movementSync.onMoveToStateSent = () => { portalCheckMoveSent = true; portalUseReporter?.movementSent(); };
     // BUG.portal-rim-brush-telemetry — the path the server sweeps the player along (where it can collide with a portal).
-    movementSync.onPositionSent = (f) => portalUseReporter?.positionSent(serverFramePoint(f.cellId, f.x, f.y, f.z));
+    movementSync.onPositionSent = (f) => portalUseReporter?.positionSent(serverFramePoint(f.cellId, f.x, f.y, f.z), { cell: f.cellId, kind: f.kind, contact: f.contact });
     // BUG.stale-surface-cell-sent — a position about to name a building room the body is nowhere near went out
     // with the land cell instead: drop the room (the per-frame scan finds the real one) and report it once per
     // cell (ErrorReporter dedupes repeats into a count and caps the page's reports), so prod shows a recurrence.
@@ -15438,6 +15446,8 @@ async function main() {
       // client never stopped on a cast (eraClientRules).
       if (eraRules.castStopsMovement) maybeStopCompletely();
       pendingCasts.push(spellId, targetGuid);
+      // TELEM.unasked-move-own-recall — a recall / sending spell is the player's own teleport request (the era's SpellTable type).
+      portalUseReporter?.castSent(spellTable?.spells.get(spellId)?.metaSpellType ?? null, targetGuid, aceCharGuid);
       if (targetGuid !== null) {
         // Targeted spell: CastTargetedSpell (0x004A)
         // Payload: targetGuid(uint32) + spellId(uint32)
@@ -16157,6 +16167,13 @@ async function main() {
       // AGENT.vtank-window: /automation opens the VirindiTank-style window; /automation panel, the docked panel.
       // AGENT.vtank-window: VirindiTank's /vt commands, handled by the automation window's model.
       // AGENT.hosted-mcp-connector: /automation pair|unpair|claude connects Claude (its own allowlist, on the bridge).
+      // POLICY.no-automation-worlds — on a world that forbids automation the plugin commands that act (VirindiTank's,
+      // /automation, the acting /ub and /mt verbs) and the Claude commands answer with the one line; the ones that only
+      // show information go on below. Where the plugins are off anyway they stay retail's unknown command.
+      if (serverAutomation.forbidden && pluginCommandActs(message) && (gameUI.serverAutomationBlock !== null || parsePairingCommand(message))) {
+        gameUI.sayServerAutomationBlock();
+        return;
+      }
       if (pairingChat?.(message)) return;
       // UtilityBelt's aliases (agent/ub/aliases.ts), where the automation is (as /ub itself): an "eat" alias keeps the line.
       if (gameUI.automationAvailable && ubRuntime?.onChatSend(message)) return;
@@ -17486,6 +17503,8 @@ async function main() {
       },
       /** TELEM.text-canvas-counts — the UI's text canvases (CanvasBacking): tools/perf-soak.ts samples it. */
       textCanvases: textCanvasCounts,
+      /** AUDIT.canvas2d-other-kinds — the kept non-text 2D canvases (CanvasBacking viewCanvasCounts). */
+      viewCanvases: viewCanvasCounts,
       /** BUG.text-blank-after-gpu-crash — 2D canvases lost / redrawn on restore / never restored (CanvasBacking). */
       canvasRestore: canvasRestoreCounts,
       collisionState: () => ({
@@ -18470,6 +18489,8 @@ async function main() {
     let agentApiExposed = false;
     let enableAutomationUi: (() => void) | null = null;
     let automationUiOn = false;
+    /** Stop whatever the agent API has going (a routine, a walk): set once the API exists. */
+    let stopAgentActing: (() => void) | null = null;
     const showAutomationUi = (): void => { if (!automationUiOn && enableAutomationUi) { automationUiOn = true; enableAutomationUi(); } };
     // AGENT.hosted-mcp-connector — this tab answers the bridge's /mcp relay once it opts in:
     // `/automation pair CODE` in chat (step 3; kept per bridge + account), or ?relay on a dev build.
@@ -18493,6 +18514,21 @@ async function main() {
     });
     let claudeStillActing: (claudeRoutine: boolean) => boolean = () => false;
     const tabRelay = new TabRelay((t) => aceConnection.sendBridgeText(t), () => relaySurface, claudeControl);
+    /**
+     * Claude's switch for this tab: the kept opt-in (or ?relay on a dev build), never on a world that forbids
+     * automation (POLICY.no-automation-worlds): there the tab reports Claude off and runs no relay call (the
+     * bridge refuses them first with the rule's own line).
+     */
+    const relayWanted = (optIn: boolean): boolean => !serverAutomation.forbidden && (optIn || relayDevOptIn);
+    // The world's rule arrived or went (every routines answer): the plugin layer follows (GameUI), a routine or walk
+    // in flight stops, and Claude's switch goes off here / comes back as the player left it.
+    serverAutomation.onChange((line) => {
+      gameUI.setServerAutomationPolicy(line);
+      if (line !== null) stopAgentActing?.();
+      tabRelay.on = relayWanted(readRelayOptIn(relayStorage, relayKey()));
+      claudeTimers();
+      relayState();
+    });
     // BUG.pacer-burst-telemetry: the move_limiter event says whether an agent was attached (as agentAttached below).
     moveLimiterAgent = () => agentApiExposed || tabRelay.on;
     // Trusted input only (a script's synthetic events are not the player): a moving / fighting key outside
@@ -18571,7 +18607,7 @@ async function main() {
     }
     // Claude switched on: this page's timers move to a worker's unthrottled clock (scene/workerTimers.ts).
     const claudeTimers = () => { if (tabRelay.on) installWorkerTimers(window, makeTimersWorker); };
-    const setRelayOn = (on: boolean) => { tabRelay.on = on || relayDevOptIn; writeRelayOptIn(relayStorage, relayKey(), on); claudeTimers(); relayState(); };
+    const setRelayOn = (on: boolean) => { tabRelay.on = relayWanted(on); writeRelayOptIn(relayStorage, relayKey(), on); claudeTimers(); relayState(); };
     const sayPairing = (text: string) => gameUI.addSystemMessage(text, chatColorFor(ChatMessageType.System), ChatMessageType.System);
     // UX.connector-pairing-follows-player — `/automation claude on` in a tab on another server or account joins the
     // Claude connection this browser paired before (agent/claudePairing.ts; docs/hosted-agent-connector.md §2.4).
@@ -18615,7 +18651,10 @@ async function main() {
       if (e.type === 'agentPairing') { onPairingReply(e.data as PairingReply); return; }
       if (e.type === 'relayLink') { relayLink.onNotice(e.data as RelayLinkNotice); return; }
       // The session moved to the new deployment (session/DrainHandover.ts): the game socket carries the relay there again.
-      if (e.type === 'handover') { if ((e.data as HandoverResult).ok) { relayLink.reset(); relayState(); claudeAttach.present(); } return; }
+      // The new deployment may know a rule the old one didn't (POLICY.no-automation-worlds): ask it.
+      if (e.type === 'handover') { if ((e.data as HandoverResult).ok) { relayLink.reset(); relayState(); claudeAttach.present(); aceConnection.requestRoutinesGrant(); } return; }
+      // POLICY.no-automation-worlds — first of a routines answer's events: the world's rule (or none).
+      if (e.type === 'automationPolicy') { const n = e.data as AutomationPolicyNotice | null; automationReporter?.automationPolicy(n ? NO_AUTOMATION_POLICY : null); serverAutomation.set(n); return; }
       if (e.type === 'routinesGrant') routineSync.onGrant(e.data as RoutinesGrant | null, e.error);
       else if (e.type === 'automationAccess') { automationReporter?.automationAccess(e.data === true); if (e.data === true) { startAgent(false); showAutomationUi(); } }
       // The bridge's preview flag: telemetry only (the bar and the Decal plugins follow automationAccess; Jake, 2026-11-03).
@@ -18625,9 +18664,10 @@ async function main() {
         worldCharacterName = null;
         // The bridge registers this tab for its account on the CharacterList: tell it whether the relay is on
         // (this account's kept opt-in, now that the server has named the account).
-        setTimeout(() => { tabRelay.on = relayDevOptIn || readRelayOptIn(relayStorage, relayKey()); claudeTimers(); relayState(); claudeAttach.newSession(); claudeAttach.present(); }, 500);
-        // Logged in: ask once whether this account has the automation UI (dev builds always do).
-        if (!automationUiEnabled(urlOverridesEnabled())) aceConnection.requestRoutinesGrant();
+        setTimeout(() => { tabRelay.on = relayWanted(readRelayOptIn(relayStorage, relayKey())); claudeTimers(); relayState(); claudeAttach.newSession(); claudeAttach.present(); }, 500);
+        // Logged in: ask once whether this account has the automation UI (dev builds always do), and on any build
+        // when the last world forbade automation (its rule must not outlive it: the answer clears or keeps it).
+        if (!automationUiEnabled(urlOverridesEnabled()) || serverAutomation.forbidden) aceConnection.requestRoutinesGrant();
       } else if (e.type === 'disconnected') {
         routineSync.reset();
         // The reconnect lands on a live bridge, which carries the relay on the game socket again.
@@ -19507,6 +19547,7 @@ async function main() {
         },
         toggleMap: (which) => ubMaps.toggle(which),
       }), ubStore, questTracker);
+      ubRuntime.actingBlock = () => serverAutomation.line;
       magTools = new MagToolsRuntime(agentApi, {
         // Through Virindi Chat System's MagTools presets: item info is IDs, the rest CommandLine (Mag-Tools' own split).
         print: (text, ident) => gameUI.addSystemMessage(text, chatColorFor(ident ? ChatMessageType.Abuse : ChatMessageType.System), ident ? ChatMessageType.Abuse : ChatMessageType.System, 0, null, { plugin: 'MagTools', category: ident ? 'IDs' : 'CommandLine' }),
@@ -19525,6 +19566,7 @@ async function main() {
         lootRules: () => (agentApi.routine.loadedProfile ?? gameUI.automationStandbyProfile())?.loot ?? null,
         selectedGuid: () => { const g = agentApi.selectedGuid(); return g === null ? null : g >>> 0; },
         enabled: () => gameUI.automationAvailable,
+        actingBlock: () => serverAutomation.line,
         me: () => playerState.name || '',
         who: () => `${launcherWorldName ?? ''}.${worldCharacterName ?? ''}`,
         combatStore: () => { try { return globalThis.localStorage ?? null; } catch { return null; } },
@@ -19605,6 +19647,8 @@ async function main() {
       }));
       agentApi.routine.expressions = vtankExpressions(metaHost);
       relaySurface = agentApi.surface() as unknown as Record<string, unknown>;
+      stopAgentActing = () => { if (agentApi.routine.status().running) agentApi.routine.stop('this server does not allow automation', 'player'); if (agentApi.hasTask) agentApi.stopMoving(); };
+      if (serverAutomation.forbidden) stopAgentActing();
       claudeStillActing = (claudeRoutine) => agentApi.hasTask || (claudeRoutine && agentApi.routine.status().running);
       // ac_status also says who has control (the tab's ClaudeControl).
       relaySurface.status = () => ({ ...agentApi.status(), control: claudeControl.paused ? 'paused' : claudeControl.control });
@@ -19661,7 +19705,7 @@ async function main() {
           stats: () => agentApi.routine.statsNow(),
           current: () => agentApi.routine.current(),
           // The player's windows and /vt commands (OBS.automation-usage: driver 'player'; the agent API's are 'agent').
-          run: (p) => agentApi.routine.start(p, 'player'),
+          run: (p) => (serverAutomation.line !== null ? { ok: false, message: serverAutomation.line } : agentApi.routine.start(p, 'player')),
           pause: () => agentApi.routine.pause(),
           resume: () => agentApi.routine.resume(),
           stop: () => agentApi.routine.stop('stopped', 'player'),
@@ -19747,7 +19791,8 @@ async function main() {
       }
       if (automationUiEnabled(urlOverridesEnabled())) showAutomationUi();
       if (exposeApi) {
-        (window as unknown as { __acAgent: unknown }).__acAgent = agentApi.surface();
+        // POLICY.no-automation-worlds: on a world that forbids automation the methods that act refuse with the line (the reading ones answer).
+        (window as unknown as { __acAgent: unknown }).__acAgent = gateAgentSurface(agentApi.surface(), () => serverAutomation.line);
         console.log('[AC:Agent] window.__acAgent ready (docs/agent-play.md)');
       }
     }
@@ -21299,6 +21344,8 @@ async function main() {
   // performance.now() at the callback: that one also counts however late the
   // callback ran, so evenly presented frames advanced the world unevenly.
   function animate(frameTime?: number) {
+    // TELEM.text-canvas-peak-source — first in the frame: every earlier task's DOM changes are settled (counters only).
+    noteTextCanvasFrame(frameTime ?? performance.now());
     requestAnimationFrame(animate);
     backgroundTicker.frame();
     frameStep(true, frameTime);

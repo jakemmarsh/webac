@@ -106,7 +106,14 @@ export function pickTab(keys: string[], relay: Pick<AgentRelay, 'entry'>, name?:
   return { error: `this connection plays several tabs: ${list}. Pass account= (the account, or the character in the world there).` };
 }
 
-export async function handleMcp(req: IncomingMessage, res: ServerResponse, auth0: McpAuth, relay: AgentRelay, resourceMetadata: string | null = null): Promise<void> {
+export async function handleMcp(
+  req: IncomingMessage, res: ServerResponse, auth0: McpAuth, relay: AgentRelay, resourceMetadata: string | null = null,
+  /**
+   * POLICY.no-automation-worlds: what to answer for an account key whose world forbids automation, or null.
+   * Every tool call for that tab is refused with it (nothing reaches the tab), and ac_status says it.
+   */
+  policy: (key: string) => string | null = () => null,
+): Promise<void> {
   const send = (status: number, body?: unknown, headers: Record<string, string> = {}) => {
     res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers });
     res.end(body === undefined ? '' : JSON.stringify(body));
@@ -120,7 +127,7 @@ export async function handleMcp(req: IncomingMessage, res: ServerResponse, auth0
   for await (const c of req) { size += (c as Buffer).length; if (size > MAX_BODY) { send(413, { error: 'too large' }); return; } chunks.push(c as Buffer); }
   let body: unknown;
   try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { send(400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }); return; }
-  const view = (k: string) => { const e = relay.entry(k); return { account: accountLabel(k, who.keys), tab: (!e ? 'none' : e.relayOn ? 'on' : 'off') as 'none' | 'on' | 'off', character: e?.character ?? null, screen: e?.screen ?? null }; };
+  const view = (k: string) => { const e = relay.entry(k); const p = policy(k); return { account: accountLabel(k, who.keys), tab: (!e ? 'none' : e.relayOn ? 'on' : 'off') as 'none' | 'on' | 'off', character: e?.character ?? null, screen: e?.screen ?? null, ...(p ? { policy: p } : {}) }; };
   const tabName = (k: string): string => { const c = relay.entry(k)?.character; return `account ${accountLabel(k, who.keys)}${c ? ` (${c})` : ''}`; };
   const scopeOf = (k: string): 'any' | string[] => who.scopes?.[k] ?? who.scope;
   // The tool list this session read at its initialize, against the one served now (a bridge deploy since).
@@ -136,6 +143,9 @@ export async function handleMcp(req: IncomingMessage, res: ServerResponse, auth0
     call: <T>(method: string, args?: unknown[], timeoutMs?: number) => {
       if (!('key' in picked)) return Promise.reject(new Error(picked.error));
       const key = picked.key;
+      // The tab's world forbids automation: refused here, whatever the grant or the tab's switch says.
+      const forbidden = policy(key);
+      if (forbidden) return Promise.reject(new Error(forbidden));
       const e = relay.entry(key);
       // The tab unpaired after this grant was made (it remembers across bridge restarts).
       if (who.createdAt !== undefined && e && who.createdAt < e.revokedBefore) return Promise.reject(new Error('this connection was disconnected in the game (/automation unpair); connect Claude again'));

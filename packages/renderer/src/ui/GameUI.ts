@@ -62,8 +62,8 @@ import { AutomationPanel, hudStripText, type AutomationKit, type RoutineEditor }
 import { VTankWindow, type VTankKit, type VTankSource } from './automation/VTankWindow.js';
 import { attachVTankFileDrop, guardPageFileDrops, pickVTankFiles } from './automation/vtankFileIn.js';
 import { renderVvsText, vvsFieldStyle, VVS_COLORS, VVS_TAB_PX } from './automation/vvsText.js';
-import { onCanvasRestored, releaseCanvas } from './CanvasBacking.js';
-import { renderUbMainWindow, UB_MAIN_SIZE, type UbMainSource } from './automation/UbMainWindow.js';
+import { keepOrReplaceTextCanvas, releaseCanvas, trackViewCanvas } from './CanvasBacking.js';
+import { renderUbMainWindow, ubMainButtons, UB_MAIN_SIZE, type UbMainSource } from './automation/UbMainWindow.js';
 import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js';
 import { DECAL_PLUGINS_LABEL, DECAL_PLUGINS_OPTION_KEY, readDecalPlugins, writeDecalPlugins } from './automation/DecalPlugins.js';
 import { eraCharacterPageDefaults, readEraOptionValues, writeEraOptionValues, type OptionsEra } from './EraOptionPrefs.js';
@@ -74,12 +74,13 @@ import { SPLITPEA_EDIT_KEY, SPLITPEA_FRAME, type SplitpeaPlugin } from './splitp
 import { MagToolsWindow, MT_FRAME, MT_WINDOW } from './magtools/MagToolsWindow.js';
 import type { MagToolsRuntime } from '../agent/magtools/magToolsRuntime.js';
 import { mtOptionWired } from '../agent/magtools/mtWired.js';
+import { mtOptionActs, ubSettingActs } from '../agent/ServerAutomationPolicy.js';
 import type { GoArrowRuntime } from './goarrow/goArrowRuntime.js';
 import { renderGoArrowWindow } from './goarrow/GoArrowWindow.js';
 import { goArrowGlyphUrl } from './goarrow/ArrowHud.js';
 import { VCS_FRAME, VCS_TITLE, VcsActions, newVcsUiState, renderVcsWindow, vcsAcPreset } from './automation/VcsWindow.js';
 import { VcsModel, VCS_MAIN, VCS_MAGTOOLS_PRESETS, VCS_VTANK_PRESETS } from '@ac/shared';
-import { REPORTER_ICON, REPORTER_SIZE, STATUS_HUD_CONFIG_SIZE, StatusHudModel, VIRINDI_UIS_SIZE, renderReporterWindow, renderStatusHud, renderStatusHudConfig, renderVirindiUis } from './automation/StatusHud.js';
+import { REPORTER_ICON, REPORTER_SIZE, STATUS_HUD_CONFIG_SIZE, StatusHudModel, type StatusHudChange, VIRINDI_UIS_SIZE, renderReporterWindow, renderStatusHud, renderStatusHudConfig, renderVirindiUis } from './automation/StatusHud.js';
 import { REPORTER_HUD_PLUGIN, ReporterXp, type ReporterReads } from '@ac/shared';
 import type { UbMapUi, UbMapWhich } from './maps/UbMaps.js';
 /** UtilityBelt's map windows as GameUI drives them (UbMaps). */
@@ -1718,7 +1719,7 @@ export class GameUI {
     };
     if (this.screenContainer.querySelector('.chargen-preview-canvas')) step('chargen preview', () => this.renderChargenPreview(false));
     if (this.screenContainer.querySelector('.chargen-summary-canvas')) step('chargen summary', () => this.renderChargenSummaryView(false));
-    step('barber', () => this.barberPanel?.paint());
+    step('barber', () => this.barberPanel?.redrawPreview());
     step('paperdoll', () => this.onPlayerObjDescChanged());
     const examine = this.examinePreviewLast;
     if (examine?.canvas.isConnected) step('examine', () => this.renderExaminePreview(examine.canvas, examine.model));
@@ -2897,7 +2898,6 @@ export class GameUI {
   private automationEditorEl: HTMLDivElement | null = null;
   private automationStrip: HTMLDivElement | null = null;
   private automationTimer: ReturnType<typeof setInterval> | null = null;
-  private automationShownKey = '';
   private automationEditorRedraw: (() => void) | null = null;
   // AGENT.vtank-window — the default automation surface: the VirindiTank-style window and its Edit Meta Rule window.
   private vtankModel: VTankWindow | null = null;
@@ -4843,7 +4843,10 @@ export class GameUI {
     const entry = this.renderedIconCache.get(renderIconsKey(resolveRenderIconsDids(spec, this.iconEnumMaps)));
     const rgba = entry?.dragRgba;
     if (!rgba) return null;
-    const canvas = document.createElement('canvas');
+    // AUDIT.canvas2d-other-kinds — one canvas for every drag (a new one per drag was dropped still backed): one
+    // drag runs at a time, and the browser has taken the last drag's picture long before the next starts.
+    const canvas = this.dragIconCanvas ??= document.createElement('canvas');
+    // Sizing it clears it, same size or not.
     canvas.width = rgba.width;
     canvas.height = rgba.height;
     const ctx = canvas.getContext('2d');
@@ -4853,6 +4856,7 @@ export class GameUI {
     ctx.putImageData(data, 0, 0);
     return canvas;
   }
+  private dragIconCanvas: HTMLCanvasElement | null = null;
 
   /**
    * BUG.drag-ghost-missing — every item drag shows the item's drag icon at
@@ -8916,8 +8920,9 @@ export class GameUI {
    */
   private renderExaminePreview(canvas: HTMLCanvasElement, model: THREE.Group): void {
     this.examinePreviewLast = { canvas, model };
-    // Its own 2D context restored (a GPU-process crash clears it, often after the WebGL restore drew it): draw it again.
-    onCanvasRestored(canvas, () => { const last = this.examinePreviewLast; if (last?.canvas === canvas) this.renderExaminePreview(canvas, last.model); });
+    // Its own 2D context restored (a GPU-process crash clears it, often after the WebGL restore drew it): draw it
+    // again. Out of the document (the window closed, or the next examine replaced it) its backing is released.
+    trackViewCanvas(canvas, () => { const last = this.examinePreviewLast; if (last?.canvas === canvas) this.renderExaminePreview(canvas, last.model); });
     const renderer = this.uiHost?.renderer;
     if (!renderer) return;
     const w = canvas.width, h = canvas.height;
@@ -8962,7 +8967,8 @@ export class GameUI {
   private renderChargenPreview(rebuild: boolean): void {
     const canvas = this.screenContainer.querySelector('.chargen-preview-canvas') as HTMLCanvasElement | null;
     if (!canvas) return;
-    onCanvasRestored(canvas, () => this.renderChargenPreview(false));
+    // A page re-render drops this canvas for a new one: released on leaving the document (CanvasBacking).
+    trackViewCanvas(canvas, () => this.renderChargenPreview(false));
     const view = this.chargenAppearanceViewFor();
     const pos = acToThree(view.currentPosition);
     this.renderChargenModelInto(canvas, rebuild, {
@@ -10862,7 +10868,7 @@ export class GameUI {
   private renderChargenSummaryView(rebuild = true): void {
     const canvas = this.screenContainer.querySelector('.chargen-summary-canvas') as HTMLCanvasElement | null;
     if (!canvas) return;
-    onCanvasRestored(canvas, () => this.renderChargenSummaryView(false));
+    trackViewCanvas(canvas, () => this.renderChargenSummaryView(false));
     // Heading 180 = facing the camera (AC heading 0 is +y, the camera sits
     // at −y looking +y). CORE.18.f — placed through the world's (x, z, y)
     // mapping (camera at three z = AC y, looking +z) and drawn by a
@@ -12450,7 +12456,9 @@ export class GameUI {
     });
     radarContainer.appendChild(this.coordCanvas);
     // Drawn only when the text changes: a restored (cleared) context draws it on the next HUD update.
-    onCanvasRestored(this.coordCanvas, () => { this.lastCoordText = ''; });
+    trackViewCanvas(this.coordCanvas, () => { this.lastCoordText = ''; });
+    // The disc is drawn every frame: nothing to redraw, only its backing to give back when the HUD is rebuilt.
+    trackViewCanvas(radarCanvas, () => {});
     // Lock-UI button — DAT el 0x10000619 (6,6) 27x27. gmRadarUI::
     // UpdateLockedStatus @ 004d7680: LockUI on → state 0x10000063 (closed
     // padlock 0x060074b7) + drag button hidden; off → state 0x10000064
@@ -12578,6 +12586,9 @@ export class GameUI {
     this.posCanvas.height = 18;
     Object.assign(this.posCanvas.style, { imageRendering: 'pixelated', width: '220px', height: '18px' });
     this.debugOverlay.appendChild(this.posCanvas);
+    // Both are drawn on every HUD update while the overlay shows; a rebuilt HUD's old pair gives its backing back.
+    trackViewCanvas(this.fpsCanvas, () => {});
+    trackViewCanvas(this.posCanvas, () => {});
     // Hint text — AC bitmap font
     const debugHint = this.renderACText('WASD = move | Mouse = look | F3 = debug', AC_COLORS.textDim);
     debugHint.style.marginTop = '3px';
@@ -15407,7 +15418,8 @@ export class GameUI {
     // A re-render (the part blink) replaces the previous frame in place.
     canvas.dataset.paperdollPortrait = '';
     // Its 2D context restored after a loss (cleared): render the doll again (a new canvas replaces this one).
-    onCanvasRestored(canvas, () => this.onPlayerObjDescChanged());
+    // Out of the document (the inventory closed) its backing is released.
+    trackViewCanvas(canvas, () => this.onPlayerObjDescChanged());
     const previous = container.querySelector(':scope > canvas[data-paperdoll-portrait]');
     if (previous) { previous.replaceWith(canvas); releaseCanvas(previous as HTMLCanvasElement); }
     else container.appendChild(canvas);
@@ -24013,7 +24025,8 @@ export class GameUI {
       width: `${mapW}px`, height: `${mapH}px`,
     });
     this.mapCanvas = mapCanvas;
-    onCanvasRestored(mapCanvas, () => { if (this.mapCanvas === mapCanvas) this.updateMapMarkers(); });
+    // Out of the document (the panel closed or rebuilt) its backing is released (CanvasBacking).
+    trackViewCanvas(mapCanvas, () => { if (this.mapCanvas === mapCanvas) this.updateMapMarkers(); });
 
     // VISUAL.77/.25/.103 — load the real in-game Dereth map (0x0600127d): the
     // full-color landmass with all town/dungeon/landmark pictograms AND the
@@ -25086,13 +25099,14 @@ export class GameUI {
       open: (t, w, h, draw, onClosed) => this.openVTankDialog(t, w, h, draw, onClosed), close: () => this.closeVTankDialog(),
       openDesktop: (t, w, h, draw, onClosed) => this.openDesktopDialog(t, w, h, draw, onClosed),
       // The Action History and the remote: windows of their own beside the main one.
-      window: (key, t, w, h, draw) => this.openVTankAux(key, t, w, h, draw, key === 'hotkeys' ? { icon: VHS_ICON_PNG } : {}), closeWindow: (key) => this.closeVTankAux(key),
+      window: (key, t, w, h, draw, live) => this.openVTankAux(key, t, w, h, draw, { ...(key === 'hotkeys' ? { icon: VHS_ICON_PNG } : {}), ...(live ? { live } : {}) }), closeWindow: (key) => this.closeVTankAux(key),
       showMain: (on) => { if (on) this.openVTankWindow(); else this.closeVTankWindow(); },
       isOpen: (key) => (key === 'main' ? this.vtankEl !== null : this.vtankWindows.has(key)),
     }) : null;
+    if (this.vtankModel) this.vtankModel.actingBlock = () => this.serverAutomationLine;
     if (this.automationTimer) clearInterval(this.automationTimer);
     this.automationTimer = source ? setInterval(() => this.tickAutomation(), 1000) : null;
-    this.startUbNet(source);
+    this.startUbNet(this.decalPluginsOn ? source : null);
     this.updateAutomationStrip();
     // The bar is up from login wherever the automation is.
     this.refreshVvsBar();
@@ -25122,8 +25136,9 @@ export class GameUI {
         const v = (k: string) => ({ cur: this.charInfo.vitals[k]?.current ?? 0, max: this.charInfo.vitals[k]?.max ?? 0 });
         return { name, world: this.worldName ?? '', vitals: { health: v('health'), stamina: v('stamina'), mana: v('mana') }, coords: source.coords() };
       },
-      // A broadcast command runs as if typed here (/vt, /ub and retail commands alike).
-      run: (command) => this.callbacks.onChatSend?.(command),
+      // A broadcast command runs as if typed here (/vt, /ub and retail commands alike): another tab typing for this
+      // character, so not on a world that forbids automation (the clients list and vital sharing go on).
+      run: (command) => { if (this.serverAutomationLine === null) this.callbacks.onChatSend?.(command); },
       report: (line) => source.report(line),
     });
     this.ubNet = net;
@@ -25148,11 +25163,33 @@ export class GameUI {
   /** The plugins are here: the automation exists on this client and Enable Decal Plugins is on (webac#18). Gates /vt, /ub, /mt, /goarrow and /automation. */
   get automationAvailable(): boolean { return this.automationModel !== null && this.decalPluginsOn; }
 
-  /** A key pressed in the world, offered to the automation hotkeys (vhsHotkeys.ts) before retail's unbound-key handling. */
-  automationHotkey(code: string, repeat = false): boolean { return this.decalPluginsOn ? this.vtankModel?.hotkeys.onKey(code, repeat) ?? false : false; }
+  /**
+   * The plugins may ACT for the player here: they are here, and the world's operators don't forbid automation
+   * (POLICY.no-automation-worlds; setServerAutomationPolicy). The one gate, derived from the one policy input,
+   * for everything that moves, fights, casts, loots, uses, trades, packs or types on its own: the VirindiTank
+   * window, its remote, Action History, panel and editor, the macro and its stand-by profile, meta views, the
+   * hotkeys that act, the acting /vt /ub /mt commands, VCS's typed actions, a broadcast from another tab.
+   * What only shows information reads `automationAvailable` as before.
+   */
+  get actingAutomationAvailable(): boolean { return this.automationAvailable && this.serverAutomationLine === null; }
 
-  /** The routine engine's stand-by profile (M. Charges When Off while the macro is off): the VirindiTank window's selection. */
-  automationStandbyProfile(): ReturnType<VTankWindow['standbyProfile']> { return this.vtankModel?.standbyProfile() ?? null; }
+  /**
+   * A key pressed in the world, offered to the automation hotkeys (vhsHotkeys.ts) before retail's unbound-key handling.
+   * On a world that forbids automation the hotkeys that only show or hide something work as ever; a key bound to
+   * one that acts says so once (it would have been a silent nothing) and goes on to retail's handling.
+   */
+  automationHotkey(code: string, repeat = false): boolean {
+    if (!this.decalPluginsOn) return false;
+    const m = this.vtankModel;
+    if (m?.actingHotkeyBlockedOn(code)) { if (!repeat) this.sayServerAutomationBlock(); return false; }
+    return m?.hotkeys.onKey(code, repeat) ?? false;
+  }
+
+  /**
+   * The routine engine's stand-by profile (M. Charges When Off while the macro is off): the VirindiTank window's
+   * selection. None while the plugins are off or the world forbids automation: nothing acts for the player.
+   */
+  automationStandbyProfile(): ReturnType<VTankWindow['standbyProfile']> { return this.decalPluginsOn && this.serverAutomationLine === null ? this.vtankModel?.standbyProfile() ?? null : null; }
 
   /**
    * Re-check the account's stored routines before a plugin acts on the stand-by loot sets for the player
@@ -25175,7 +25212,7 @@ export class GameUI {
   }
 
   toggleAutomationPanel(): void {
-    if (!this.automationModel || !this.decalPluginsOn) return;
+    if (!this.actingAutomationAvailable) return;
     this.setPanelsWindowPanel(AUTOMATION_PANEL, !this.automationPanelVisible);
   }
 
@@ -25188,7 +25225,7 @@ export class GameUI {
 
   /** `/automation` and the HUD strip: the VirindiTank-style window (the default surface). */
   toggleAutomationWindow(): void {
-    if (!this.vtankModel || !this.decalPluginsOn) return;
+    if (!this.vtankModel || !this.actingAutomationAvailable) return;
     if (this.vtankEl) this.closeVTankWindow();
     else this.openVTankWindow();
   }
@@ -25207,7 +25244,18 @@ export class GameUI {
     }
   }
 
-  /** Once a second: the open panel's status / stats and the HUD strip follow the run. */
+  /**
+   * Once a second: the open windows and the HUD strip follow the run.
+   *
+   * BUG.automation-window-canvas-churn (prod 2026-12-21: 118,165 text canvases made in 30 min of a macro, about
+   * 65 a second, then the WebGL context was lost). Every window used to be rebuilt from nothing whenever one
+   * coarse key changed, and the key held the acting rule and the last history line, so in a run it changed
+   * every second. Now each window answers for itself: its model's `liveStale` (what the open view takes from
+   * the run differs from what it was drawn with) asks for a whole redraw, and otherwise `paintLive` changes
+   * the one or two texts that follow the run where they are. A small window gives `live` (openVTankAux) or is
+   * left alone. A window that is not open does nothing here. Never under the player's typing or an open menu
+   * (that redraw waits: the window stays stale until focus leaves).
+   */
   private tickAutomation(): void {
     this.updateAutomationStrip();
     this.tickReporter();
@@ -25215,38 +25263,49 @@ export class GameUI {
     // The VirindiTank window's activity (its status line, the Action History, /vt log) is watched whether or
     // not a window is open, as VTank logs with its window closed.
     this.vtankModel?.observe();
-    // Routines changed outside this page (another tab or device, the bridge's files): a cheap re-check every 30 s.
-    void this.vtankModel?.refreshStored(30_000)?.then((changed) => { const d = this.vtankModel?.document; if (changed && d) this.automationPanelTakes(d); });
+    // Routines changed outside this page (another tab or device, the bridge's files): a cheap re-check every 30 s
+    // (none on a world that forbids automation: the store is not served there).
+    if (this.serverAutomationLine === null) void this.vtankModel?.refreshStored(30_000)?.then((changed) => { const d = this.vtankModel?.document; if (changed && d) this.automationPanelTakes(d); });
     if (!this.automationPanelVisible && !this.automationEditorEl && !this.vtankEl && !this.vtankWindows.size) return;
-    // Redraw only when what the panel shows changed (state, acting rule, counters; the clock on the Stats tab).
-    const src = this.automationModel.source;
-    const st = src.status();
-    const stats = src.stats();
-    const key = JSON.stringify([st.running, st.paused, st.state, st.acting, st.profile, (st.spent ?? []).join(','), stats.kills, stats.kept, stats.left, stats.sold, stats.deaths, stats.rebuffs, Math.floor(stats.xpGained), this.automationModel.onStatsTab ? Math.floor(src.now() / 1000) : 0, this.vtankModel?.activity.lines.at(-1) ?? '', this.vtankModel?.activity.lines.length ?? 0, this.vtankModel?.ready ?? false]);
-    if (key === this.automationShownKey) return;
-    this.automationShownKey = key;
-    if (this.automationPanelVisible) this.renderAutomationBody();
+    const quiet = (el: HTMLElement) => !el.contains(document.activeElement) && !this.automationMenuEl;
+    if (this.automationPanelVisible) {
+      if (this.automationModel.liveStale) this.renderAutomationBody();
+      else this.automationModel.paintLive();
+    }
     // The editor's live strip follows the run, but never under the player's typing or an open menu.
     const ed = this.automationEditorEl;
-    if (ed && this.automationEditorRedraw && !ed.contains(document.activeElement) && !this.automationMenuEl) this.automationEditorRedraw();
+    if (ed && this.automationEditorRedraw && this.automationModel.editor?.liveStale && quiet(ed)) this.automationEditorRedraw();
     const vt = this.vtankEl;
-    if (vt && this.vtankRedraw && !vt.contains(document.activeElement) && !this.automationMenuEl) this.vtankRedraw();
-    for (const w of this.vtankWindows.values()) if (!w.el.contains(document.activeElement) && !this.automationMenuEl) w.redraw();
+    if (vt && this.vtankRedraw && this.vtankModel && quiet(vt)) {
+      if (this.vtankModel.liveStale) this.vtankRedraw();
+      else this.vtankModel.paintLive(vt);
+    }
+    for (const w of this.vtankWindows.values()) if (w.live && quiet(w.el) && JSON.stringify(w.live()) !== w.drawnLive) w.redraw();
   }
 
-  /** The VirindiTank window's own small windows (the Action History, the remote), by key. */
-  private vtankWindows = new Map<string, { el: HTMLDivElement; redraw: () => void }>();
+  /** The VirindiTank window's own small windows (the Action History, the remote) and the other plugins' windows, by key. */
+  private vtankWindows = new Map<string, { el: HTMLDivElement; redraw: () => void; live?: () => unknown; drawnLive: string }>();
 
-  private openVTankAux(key: string, title: string, W: number, H: number, draw: (body: HTMLElement, redraw: () => void, close: () => void) => void, frame: { icon?: number | string | 'none'; titleExtra?: HTMLElement } = {}): void {
+  /**
+   * `frame.live`: what the window shows of the run or of the other windows, as plain data; tickAutomation
+   * redraws the window when it differs from what the last draw (anyone's) saw. Without it the tick never
+   * redraws the window: it redraws on its own changes (a click, its model's onChange, a tracker's).
+   */
+  private openVTankAux(key: string, title: string, W: number, H: number, draw: (body: HTMLElement, redraw: () => void, close: () => void) => void, frame: { icon?: number | string | 'none'; titleExtra?: HTMLElement; live?: () => unknown } = {}): void {
     const open = this.vtankWindows.get(key);
     if (open) { open.redraw(); return; }
     const { win, body } = this.buildVTankFrame(title, W, H, `acjs.vtank.${key}`, () => this.closeVTankAux(key), frame);
     win.dataset.vtankAux = key;
     win.style.zIndex = '9010';
     const close = () => this.closeVTankAux(key);
-    const redraw = () => redrawKeepingFocus(body, () => draw(body, redraw, close));
+    const entry: { el: HTMLDivElement; redraw: () => void; live?: () => unknown; drawnLive: string } = { el: win, redraw: () => {}, live: frame.live, drawnLive: '' };
+    const redraw = () => {
+      if (entry.live) entry.drawnLive = JSON.stringify(entry.live());
+      redrawKeepingFocus(body, () => draw(body, redraw, close));
+    };
+    entry.redraw = redraw;
     this.hudContainer.appendChild(win);
-    this.vtankWindows.set(key, { el: win, redraw });
+    this.vtankWindows.set(key, entry);
     redraw();
     this.vvsWindowShown();
     this.pluginUsage?.windowOpened(key);
@@ -25281,7 +25340,8 @@ export class GameUI {
     const store = this.ubSettings;
     const isBool = (s: string) => { const k = store?.name(s); if (!k) return null; try { return typeof store!.get(k) === 'boolean' ? k : null; } catch { return null; } };
     return {
-      has: (s) => (s === 'VTank.VitalSharing' ? !!this.ubNet : !!isBool(s)),
+      // A setting whose tool acts (AutoVendor, AutoTrade) has no button on a world that forbids automation.
+      has: (s) => (this.serverAutomationLine !== null && ubSettingActs(s) ? false : s === 'VTank.VitalSharing' ? !!this.ubNet : !!isBool(s)),
       value: (s) => (s === 'VTank.VitalSharing' ? !!this.ubNet?.vitalSharing : !!store && store.bool(s)),
       toggle: (s) => {
         if (s === 'VTank.VitalSharing') {
@@ -25307,7 +25367,9 @@ export class GameUI {
     if (this.vtankWindows.has('ub-main')) { this.closeVTankAux('ub-main'); return; }
     const src = this.ubMainSource();
     const say = (lines: string[]) => { for (const l of lines) this.addSystemMessage(`[UB] ${l}`, chatColorFor(ChatMessageType.System), ChatMessageType.System); };
-    this.openVTankAux('ub-main', 'UtilityBelt', UB_MAIN_SIZE.w + 12, UB_MAIN_SIZE.h + 35, (body, redraw) => renderUbMainWindow(body, this.vtankKit(), src, redraw, say), { icon: UB_ICON_PNG });
+    this.openVTankAux('ub-main', 'UtilityBelt', UB_MAIN_SIZE.w + 12, UB_MAIN_SIZE.h + 35, (body, redraw) => renderUbMainWindow(body, this.vtankKit(), src, redraw, say),
+      // A setting flipped elsewhere (/ub opt set, a hotkey) shows on its button within the second.
+      { icon: UB_ICON_PNG, live: () => ubMainButtons(src).map((b) => src.value(b.setting)) });
   }
   get ubMainWindowOpen(): boolean { return this.vtankWindows.has('ub-main'); }
 
@@ -25348,7 +25410,7 @@ export class GameUI {
   setReporterReads(reads: ReporterReads | null): void {
     this.reporter = reads ? new ReporterXp(reads) : null;
     this.reporterResetPending = !!reads;
-    this.statusHud.onChange = () => this.redrawStatusWindows();
+    this.statusHud.onChange = (what) => this.redrawStatusWindows(what);
     this.refreshVvsBar();
   }
 
@@ -25362,7 +25424,8 @@ export class GameUI {
     if (this.reporterResetPending) { r.reset(); if (r.started) this.reporterResetPending = false; }
     if (!r.started) return;
     r.tick();
-    for (const [entry, value] of r.hudEntries()) this.statusHud.update(REPORTER_HUD_PLUGIN, entry, value);
+    // One onChange for the eight (StatusHudModel.batch), and only if one the player chose changed.
+    this.statusHud.batch(() => { for (const [entry, value] of r.hudEntries()) this.statusHud.update(REPORTER_HUD_PLUGIN, entry, value); });
   }
 
   private reporterSay(line: string): void { this.addSystemMessage(`[VR] ${line}`, chatColorFor(ChatMessageType.OutgoingTell), ChatMessageType.OutgoingTell); }
@@ -25407,13 +25470,15 @@ export class GameUI {
   toggleVirindiUis(): void {
     if (this.vtankWindows.has('virindi-uis')) { this.closeVTankAux('virindi-uis'); return; }
     this.openVTankAux('virindi-uis', 'Virindi UIs', VIRINDI_UIS_SIZE.w, VIRINDI_UIS_SIZE.h, (body, redraw) => renderVirindiUis(body, this.vtankKit(), [
-      ...(this.vtankModel ? [{ label: 'VT MiniRemote', on: this.vtankWindows.has('remote'), toggle: () => { if (this.vtankWindows.has('remote')) this.closeVTankAux('remote'); else this.vtankModel?.openRemote(); } }] : []),
+      ...(this.vtankModel && this.serverAutomationLine === null ? [{ label: 'VT MiniRemote', on: this.vtankWindows.has('remote'), toggle: () => { if (this.vtankWindows.has('remote')) this.closeVTankAux('remote'); else this.vtankModel?.openRemote(); } }] : []),
       { label: 'Status HUD', on: this.vtankWindows.has('status-hud'), toggle: () => this.toggleStatusHud() },
-    ], redraw), { icon: VIRINDI_UIS_ICON_PNG });
+    ], redraw), { icon: VIRINDI_UIS_ICON_PNG, live: () => [!!this.vtankModel && this.serverAutomationLine === null, this.vtankWindows.has('remote'), this.vtankWindows.has('status-hud')] });
   }
 
-  private redrawStatusWindows(): void {
-    for (const k of ['status-hud', 'status-hud-config']) this.vtankWindows.get(k)?.redraw();
+  /** The Status HUD's model changed: the HUD for its rows, the config for its list (an open window only). */
+  private redrawStatusWindows(what: StatusHudChange): void {
+    if (what.hud) this.vtankWindows.get('status-hud')?.redraw();
+    if (what.config) this.vtankWindows.get('status-hud-config')?.redraw();
   }
 
   // ── Virindi Chat System 5 (@ac/shared vcs5.ts, automation/VcsWindow.ts; preview UI) ──
@@ -25426,6 +25491,7 @@ export class GameUI {
     // ChatBox Do and tell forwarding run as though typed in the chat box.
     chat: (line) => this.callbacks.onChatSend?.(line),
     now: () => performance.now(),
+    acting: () => this.serverAutomationLine === null,
   });
 
   private playVcsWave(wave: number): void {
@@ -25453,7 +25519,7 @@ export class GameUI {
   toggleVcsWindow(): void {
     if (this.vtankWindows.has('vcs')) { this.closeVTankAux('vcs'); return; }
     if (!this.automationAvailable) return;
-    this.openVTankAux('vcs', VCS_TITLE, VCS_FRAME.w, VCS_FRAME.h, (body, redraw) => renderVcsWindow(body, this.vtankKit(), this.vcs, this.vcsUi, { sounds: () => this.vcsSounds(), playWave: (w) => this.playVcsWave(w) }, redraw), { icon: VCS_ICON_PNG });
+    this.openVTankAux('vcs', VCS_TITLE, VCS_FRAME.w, VCS_FRAME.h, (body, redraw) => renderVcsWindow(body, this.vtankKit(), this.vcs, this.vcsUi, { sounds: () => this.vcsSounds(), playWave: (w) => this.playVcsWave(w), acting: () => this.serverAutomationLine === null }, redraw), { icon: VCS_ICON_PNG });
   }
 
   /**
@@ -25526,20 +25592,25 @@ export class GameUI {
       inventoryTracker: rt.inventoryTracker,
       chatLog: { logger: rt.chatLogger, fileName: () => rt.chatLogFileName(), download: (name, text) => kit.download(name, text) },
       inventory: { items: () => rt.inventoryToolItems(), select: (id) => rt.selectInventoryItem(id), copy: (which) => { void rt.copyInventory(which, (name, text) => kit.download(name, text)); } },
-      commands: { lists: rt.commandLists, character: () => rt.characterScope(), server: () => rt.serverScope() },
+      // The login / periodic command lists and the trade whitelist set up what acts: not offered on a world that
+      // forbids automation (POLICY.no-automation-worlds), nor are the options whose feature acts (mtOptionActs).
+      commands: { lists: rt.commandLists, character: () => (this.serverAutomationLine === null ? rt.characterScope() : null), server: () => (this.serverAutomationLine === null ? rt.serverScope() : null) },
       // Misc → Options' Auto Trade Accept whitelist editor (the regexes the accept path reads).
-      tradeWhitelist: { read: () => rt.tradeWhitelist(), write: (p) => rt.setTradeWhitelist(p), print: (line) => rt.x.print(line) },
+      ...(this.serverAutomationLine === null ? { tradeWhitelist: { read: () => rt.tradeWhitelist(), write: (p: string[]) => rt.setTradeWhitelist(p), print: (line: string) => rt.x.print(line) } } : {}),
       redraw,
       // Only options whose feature runs here (no dead-end UI): magToolsRuntime mtOptionWired.
-      optionShown: (d) => mtOptionWired(d),
+      optionShown: (d) => mtOptionWired(d) && !(this.serverAutomationLine !== null && mtOptionActs(d.path)),
     });
-    this.openVTankAux('magtools', MT_WINDOW.title, MT_FRAME.w, MT_FRAME.h, (body) => win!.render(body), { icon: MT_WINDOW.icon });
-    // The mana column counts down between appraisals: redraw once a second while open.
+    const mt: { body: HTMLElement | null } = { body: null };
+    this.openVTankAux('magtools', MT_WINDOW.title, MT_FRAME.w, MT_FRAME.h, (body) => { mt.body = body; win!.render(body); }, { icon: MT_WINDOW.icon });
+    // The mana column counts down between appraisals: once a second while open, the Mana tab's changed cells
+    // (MagToolsWindow.tick; the whole window was redrawn every second whatever tab was open).
     // One ticker however often the window is closed and opened (a reopen within the second used to leave the old one running too).
     if (this.magToolsTick !== null) clearInterval(this.magToolsTick);
     const tick = setInterval(() => {
       if (!this.vtankWindows.has('magtools')) { clearInterval(tick); if (this.magToolsTick === tick) this.magToolsTick = null; return; }
-      redraw();
+      const b = mt.body;
+      if (b && win) redrawKeepingFocus(b, () => win!.tick(b));
     }, 1000);
     this.magToolsTick = tick;
   }
@@ -25598,7 +25669,8 @@ export class GameUI {
   private vvsBarEntries(): VvsBarEntry[] {
     const out: VvsBarEntry[] = [];
     if (this.vtankModel) {
-      out.push({ id: 'vtank', plugin: 'VirindiTank', title: 'Automation', icon: { url: VTANK_ICON_PNG }, open: this.vtankEl !== null, toggle: () => this.toggleAutomationWindow() });
+      // VirindiTank's own entry is the macro's window: not on a world that forbids automation.
+      if (this.serverAutomationLine === null) out.push({ id: 'vtank', plugin: 'VirindiTank', title: 'Automation', icon: { url: VTANK_ICON_PNG }, open: this.vtankEl !== null, toggle: () => this.toggleAutomationWindow() });
       out.push({ id: 'vhs', plugin: 'Virindi Hotkey System', title: 'Hotkeys', icon: { url: VHS_ICON_PNG }, open: this.vtankWindows.has('hotkeys'), toggle: () => { if (this.vtankWindows.has('hotkeys')) this.closeVTankAux('hotkeys'); else this.vtankModel?.openHotkeys(); } });
     }
     const store = this.ubSettings;
@@ -25646,10 +25718,51 @@ export class GameUI {
   /** What the plugins were last set to, so a change (the row, Reset, Defaults) unloads or brings them back once. */
   private decalPluginsApplied: boolean | null = null;
 
-  /** Decal's plugins are on: the player's choice for this era, else the era's default (EraClientRules.decalPlugins). */
+  /** Decal's plugins are on: the Config row's value, the player's choice for this era, else the era's default (EraClientRules.decalPlugins). */
   get decalPluginsOn(): boolean {
     const v = this.optionsSettings[DECAL_PLUGINS_OPTION_KEY];
     return typeof v === 'boolean' ? v : this.clientRules.decalPlugins;
+  }
+
+  /** The world forbids automation: the line to show a player who reaches for it. null: no such rule here. */
+  private serverAutomationLine: string | null = null;
+  private serverAutomationSaidAt = -Infinity;
+
+  /**
+   * The bridge said whether this world forbids automation (main.ts, with every routines answer;
+   * POLICY.no-automation-worlds, agent/ServerAutomationPolicy.ts). The rule forbids what acts for the player
+   * and leaves what only shows information: `actingAutomationAvailable` is derived from it. A rule arriving
+   * closes what is the macro's (the VirindiTank window, its remote, Action History, the docked panel, the
+   * editor, meta views), stops a running macro, and redraws what stays (the bar without VirindiTank's entry,
+   * the open plugin windows without their acting controls). The rule going (another world) brings the entry
+   * and the controls back. The player's Enable Decal Plugins choice is not touched, and its row stays.
+   */
+  setServerAutomationPolicy(line: string | null): void {
+    if (line === this.serverAutomationLine) return;
+    this.serverAutomationLine = line;
+    if (line !== null) this.unloadActingWindows();
+    // Open windows draw for the new rule: Mag-Tools is rebuilt (its tabs and options are chosen as it opens).
+    if (this.vtankWindows.has('magtools')) { this.closeVTankAux('magtools'); this.toggleMagToolsWindow(); }
+    for (const w of [...this.vtankWindows.values()]) w.redraw();
+    this.refreshVvsBar();
+    this.updateAutomationStrip();
+  }
+
+  /**
+   * The line for a player reaching for something that acts on a world that forbids automation, or null when the
+   * world has no such rule or the plugins are off anyway (their own choice, or an era without them: then a plugin
+   * command stays retail's unknown command, as for a player without Decal).
+   */
+  get serverAutomationBlock(): string | null { return this.decalPluginsOn ? this.serverAutomationLine : null; }
+
+  /** Say the world's rule in chat (an acting plugin command, a key bound to an acting hotkey): one line, not again within 3 s. */
+  sayServerAutomationBlock(): void {
+    const line = this.serverAutomationLine;
+    if (line === null) return;
+    const now = performance.now();
+    if (now - this.serverAutomationSaidAt < 3000) return;
+    this.serverAutomationSaidAt = now;
+    this.addSystemMessage(line, chatColorFor(ChatMessageType.System), ChatMessageType.System);
   }
 
   /** Set once per page load after setClientRules: read this era's kept choice (or its default) onto the Config row. */
@@ -25693,26 +25806,36 @@ export class GameUI {
    */
   private applyDecalPlugins(keep = true): void {
     const on = this.decalPluginsOn;
+    if (keep && this.decalPluginsEra !== null) writeDecalPlugins(GameUI.browserStorage, this.decalPluginsEra, on);
     const was = this.decalPluginsApplied;
     this.decalPluginsApplied = on;
     if (was === on) return;
-    if (keep && this.decalPluginsEra !== null) writeDecalPlugins(GameUI.browserStorage, this.decalPluginsEra, on);
     if (!on) this.unloadPluginWindows();
+    // UtilityBelt's tab networking belongs to the plugins: it runs only while they are on.
+    this.startUbNet(on ? this.vtankModel?.source ?? null : null);
     this.refreshVvsBar();
     this.updateAutomationStrip();
   }
 
   /** Close everything the plugins have on screen; a macro the player runs stops (its window is gone). */
   private unloadPluginWindows(): void {
+    this.unloadActingWindows();
+    for (const k of [...this.vtankWindows.keys()]) this.closeVTankAux(k);
+    this.ubMaps?.closeAll();
+  }
+
+  /** Close what sets up or runs the macro (VirindiTank's window, remote and Action History, the docked panel, the editor, meta views) and stop a running one. */
+  private unloadActingWindows(): void {
     if (this.automationPanelVisible) this.setPanelsWindowPanel(AUTOMATION_PANEL, false);
     this.closeAutomationEditor();
     this.closeVTankWindow();
-    for (const k of [...this.vtankWindows.keys()]) this.closeVTankAux(k);
-    this.ubMaps?.closeAll();
+    for (const k of GameUI.ACTING_AUX_WINDOWS) this.closeVTankAux(k);
     this.closeAllMetaViews();
     const src = this.automationModel?.source;
     if (src?.status().running) src.stop();
   }
+  /** VirindiTank's own small windows (VTankWindow.openRemote / openHistory): the macro's, so closed with its window by a world's rule. */
+  private static readonly ACTING_AUX_WINDOWS = ['remote', 'history'] as const;
 
   /** Put the plugin elements renderHUD swept off the HUD layer back on it (the bar, VirindiTank's windows, UB's maps, meta views). */
   private reattachPluginLayers(): void {
@@ -25932,9 +26055,9 @@ export class GameUI {
 
   /** The HUD strip under the vitals while a routine runs: state dot, "Running · Hunt", XP/h and time. Click opens the panel. */
   private updateAutomationStrip(): void {
-    const src = this.decalPluginsOn ? this.automationModel?.source ?? null : null;
+    const src = this.actingAutomationAvailable ? this.automationModel?.source ?? null : null;
     const t = src ? hudStripText(src.status(), src.stats(), src.now()) : null;
-    if (!t) { this.automationStrip?.remove(); this.automationStrip = null; return; }
+    if (!t) { this.automationStrip?.remove(); this.automationStrip = null; this.automationStripParts = null; return; }
     if (!this.automationStrip) {
       const strip = document.createElement('div');
       strip.dataset.automationStrip = '1';
@@ -25944,18 +26067,42 @@ export class GameUI {
       this.automationStrip = strip;
     }
     const strip = this.automationStrip;
+    // BUG.automation-window-canvas-churn — the strip was emptied and its two texts drawn anew every second.
+    // Each part is now kept while what it shows is the same: the place (written when the vitals moved), the dot
+    // (its colour), the state text, and the XP/h · time text (which does change each second of a run).
     const v = this.vitalsContainer;
-    strip.style.left = v ? v.style.left : '8px';
-    strip.style.top = v ? `${(parseInt(v.style.top, 10) || 0) + (parseInt(v.style.height, 10) || 0) + 2}px` : '60px';
-    strip.dataset.state = t.state;
-    strip.innerHTML = '';
+    const left = v ? v.style.left : '8px';
+    const top = v ? `${(parseInt(v.style.top, 10) || 0) + (parseInt(v.style.height, 10) || 0) + 2}px` : '60px';
+    if (strip.style.left !== left) strip.style.left = left;
+    if (strip.style.top !== top) strip.style.top = top;
+    if (strip.dataset.state !== t.state) strip.dataset.state = t.state;
+    // The DAT font or the dot's texture may arrive after the strip is first drawn: both are part of what is shown.
+    const font = this.fontRenderer?.isReady ? 1 : 0;
+    let parts = this.automationStripParts;
+    if (!parts || parts.dot.parentNode !== strip || parts.state.parentNode !== strip || parts.sub.parentNode !== strip) {
+      strip.innerHTML = '';
+      const dot = document.createElement('div');
+      Object.assign(dot.style, { width: '13px', height: '13px', flexShrink: '0' });
+      strip.appendChild(dot);
+      parts = this.automationStripParts = {
+        dot, color: null,
+        state: keepOrReplaceTextCanvas(null, `strip-state\u0000${font}\u0000${t.state}`, () => this.renderACText(t.state, AC_COLORS.white)),
+        sub: keepOrReplaceTextCanvas(null, `strip-sub\u0000${font}\u0000${t.sub}`, () => this.renderACText(t.sub, AC_COLORS.textMed)),
+      };
+      strip.appendChild(parts.state);
+      strip.appendChild(parts.sub);
+    }
     const dotTex = this.getTexURL(t.color === 'good' ? 0x06004d17 : 0x06004d15);
-    const dot = document.createElement('div');
-    Object.assign(dot.style, { width: '13px', height: '13px', flexShrink: '0', ...(dotTex ? { backgroundImage: `url(${dotTex})`, backgroundSize: '100% 100%' } : { background: t.color === 'good' ? AC_COLORS.onlineGreen : AC_COLORS.goldDim }) });
-    strip.appendChild(dot);
-    strip.appendChild(this.renderACText(t.state, AC_COLORS.white));
-    strip.appendChild(this.renderACText(t.sub, AC_COLORS.textMed));
+    const dotKey = `${t.color}\u0000${dotTex ?? ''}`;
+    if (parts.color !== dotKey) {
+      parts.color = dotKey;
+      parts.dot.style.background = dotTex ? '' : t.color === 'good' ? AC_COLORS.onlineGreen : AC_COLORS.goldDim;
+      if (dotTex) Object.assign(parts.dot.style, { backgroundImage: `url(${dotTex})`, backgroundSize: '100% 100%' });
+    }
+    parts.state = keepOrReplaceTextCanvas(parts.state, `strip-state\u0000${font}\u0000${t.state}`, () => this.renderACText(t.state, AC_COLORS.white));
+    parts.sub = keepOrReplaceTextCanvas(parts.sub, `strip-sub\u0000${font}\u0000${t.sub}`, () => this.renderACText(t.sub, AC_COLORS.textMed));
   }
+  private automationStripParts: { dot: HTMLDivElement; color: string | null; state: HTMLElement; sub: HTMLElement } | null = null;
 
   /** Retail parts for AutomationPanel (see its AutomationKit). */
   private automationKit(): AutomationKit {
@@ -26434,7 +26581,7 @@ export class GameUI {
 
   /** A meta's view (VirindiTank's Create View): a VVS-framed window of its buttons at their XML places. */
   openMetaView(name: string, view: { title: string; width: number; height: number; buttons: Array<{ name: string; left: number; top: number; width: number; height: number; text: string }> }, click: (b: { name: string; left: number; top: number; width: number; height: number; text: string }) => void): void {
-    if (!this.decalPluginsOn) return; // no Decal, no VVS views
+    if (!this.decalPluginsOn || this.serverAutomationLine !== null) return; // no Decal, no VVS views; a meta runs nowhere on a world that forbids automation
     // The same view again (a rule that fires on every step) stays as it is: no flicker, no lost place.
     const sig = JSON.stringify(view);
     if (this.metaViews.get(name)?.dataset.metaViewSig === sig) return;

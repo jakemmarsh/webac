@@ -24,7 +24,7 @@
  */
 import { characterErrorMessage } from '@ac/shared';
 import {
-  parseAgentCall, parsePairingReply, parseRelayLinkNotice, parseRoutinesGrant, probeBridgeHealth, type BridgeHealth, type ConnectionEvent, type ConnectionListener,
+  parseAgentCall, parsePairingReply, parseRelayLinkNotice, parseRoutinesGrant, probeBridgeHealth, routinesAnswerEvents, type BridgeHealth, type ConnectionEvent, type ConnectionListener,
 } from '../ClientConnection.js';
 import type { GameMessageGroup } from '../GameMessageGroup.js';
 import { EOR_LOGIN_PROFILE, loginWireCredentials, type LoginProfile } from '../LoginProfile.js';
@@ -426,11 +426,7 @@ export class Connection1999 implements NetConnection {
         if (this.handoverRun?.onOldText(ev.data)) return;
         // Bridge text: the routines grant (AGENT.routine-store-auth); health answers are ignored.
         const grant = parseRoutinesGrant(ev.data);
-        if (grant) {
-          this.emit({ type: 'routinesGrant', data: grant.grant, error: grant.reason ?? undefined });
-          this.emit({ type: 'automationAccess', data: grant.automation });
-          this.emit({ type: 'previewAccess', data: grant.preview });
-        }
+        if (grant) for (const e of routinesAnswerEvents(grant)) this.emit(e);
         const call = grant ? null : parseAgentCall(ev.data);
         if (call) this.emit({ type: 'agentCall', data: call });
         const pairing = grant || call ? null : parsePairingReply(ev.data);

@@ -160,6 +160,115 @@ corner, selected `#3d382d`; small grey bevel buttons; retail serif face (mock us
 
 Player names, stats and file names in the mock are sample data; the spell names are real EoL spells.
 
+## Server policy: worlds that forbid automation (as built, 2026-12-21, POLICY.no-automation-worlds)
+
+Some community servers forbid botting / macroing. On those, what **acts for the player** is off for every
+account, whatever the account allowlists say (`BRIDGE_AUTOMATION_ACCOUNTS`, `BRIDGE_PREVIEW_ACCOUNTS`,
+`BRIDGE_MCP_ACCOUNTS`), and what **only shows information** stays (Jake, 2026-12-21: "only forbid literal
+automation, not informational stuff"). The first build the same day turned the whole plugin layer off; this
+replaced it.
+
+**The list** is `NO_AUTOMATION_WORLDS` in `services/ws-tcp-bridge/src/serverCompat.ts`, beside the other
+per-world facts, keyed by Servers.xml id. Each entry carries its evidence and the date it was read.
+
+| World | Evidence | Read |
+|---|---|---|
+| Levistras (`689438de-0109-4a01-9d2b-d47c0b2bc0e9`) | Its own server-list description: "A 100% Botting-Free PvE Server! Open access! 2 account limit" | 2026-12-21 |
+
+**Evidence needed to add a world:** the operators' own words: the world's server-list description, its site
+or Discord rules, or the operator asking (docs/operators.md, "If your world doesn't allow automation"). Not a
+player's say-so, and not a guess from the ruleset. Record the words and the date in the entry.
+
+**Adding or removing a world**
+
+- In code: add or delete the entry in `NO_AUTOMATION_WORLDS` (and the table above), then a normal bridge deploy.
+- Without a code deploy: the bridge env `BRIDGE_NO_AUTOMATION_SERVERS`, a comma-separated list of server
+  ids. A bare id adds a world; `-<id>` takes a committed one off (`parseNoAutomationServers`). Unset: the
+  committed list. It takes effect when the bridge restarts; follow it with the code edit so the list and the
+  env don't drift.
+
+**One input, two gates.** The page holds the bridge's answer in `agent/ServerAutomationPolicy.ts`; GameUI
+takes it as `serverAutomationLine` (`setServerAutomationPolicy`). `automationAvailable` (the plugin layer is
+loaded: the account is offered it and Enable Decal Plugins is on) is unchanged by the rule.
+`actingAutomationAvailable` is that and no rule; everything that acts reads it or the same line
+(`VTankWindow.actingBlock`, `UbRuntime.actingBlock`, `MagToolsExtras.actingBlock`, the VCS hosts' `acting`).
+The classification of commands, settings, options and agent methods is one file, ServerAutomationPolicy.ts.
+There is no second list of worlds or plugins.
+
+**The bridge is the authority** for the store, tokens and the connector:
+
+| Path | How it is closed |
+|---|---|
+| The page's offer (`routines` WebSocket request) | No token; `policy: "no-automation"`, `policyMessage`; `automation: false, preview: false` (what a page older than the rule reads: nothing offered there); `offered: {automation, preview}` is what the lists would have given, which this page uses to build its information tools (server.ts; `parseRoutinesGrant`) |
+| The `/routines` store | 403 `{error, policy}` for that world, also for a token made before the rule (routines.ts `handleRoutines`) |
+| The Claude connector: pairing code, `/automation claude on`, relay link | Refused for a tab on that world |
+| The Claude connector: tool calls | `/mcp` refuses every call for that tab with "This server does not allow automation; webAC's Claude tools are off here."; `ac_status` says the same instead of failing. The whole connector is off, its reading tools too: it exists to play the character |
+
+**What acts and what informs, per plugin** (the gate's place in the code is the last column)
+
+| Plugin / feature | On a listed world | Gate |
+|---|---|---|
+| VirindiTank: the window (every tab: macro, meta, nav, loot, buffs, options), MiniRemote, Action History, the docked Automation panel, the routine editor and its import / export, meta views, the HUD strip, the stand-by profile (M. Charges When Off) | **Gone.** Every tab sets up or runs the macro, so nothing useful is left of the window without a run; Action History lists only what the macro did. A run in flight stops when the rule arrives | GameUI `unloadActingWindows`, `toggleAutomationWindow` / `toggleAutomationPanel` / `openMetaView` / `automationStandbyProfile`; the bar's `vtank` entry (`vvsBarEntries`); VTankWindow `openRemote` / `openHistory` |
+| `/vt`, `/vtank` (all of it), `/automation` (window, panel, pair, claude, pause, resume, unpair) | **Acts**: the one line | ServerAutomationPolicy `pluginCommandActs`; main.ts chat gate; VTankWindow `command` |
+| `/automation bar` | Stays (shows or hides the bar) | `pluginCommandActs` |
+| Virindi Views bar | Stays, without VirindiTank's entry | GameUI `vvsBarEntries` |
+| Virindi Hotkey System window | Stays. Lists and fires only hotkeys that don't act: UtilityBelt's display toggles (NameTags, DungeonMaps, VitalSharing; OverlayMapToggle, VisualNav and Debug where their setting exists) and Toggle:Hotkeys | VTankWindow `offeredHotkeys`, `vvsWindows` |
+| Hotkeys: VTank's (Start/Stop, Target lock, Loot this Container, attack heights, meta states), UtilityBelt's AutoTrade / AutoVendor / AutoVendorTestMode, Mag-Tools' Pack Inventory and One Touch Heal | **Acts**: not listed; a key the player bound to one says the one line (`VhsHotkey.acts`) | VhsWindow `vtankHotkeys`; magToolsRuntime `hotkeys`; GameUI `automationHotkey` |
+| UtilityBelt window | Stays, without the Auto Vendor / Auto Trade buttons | GameUI `ubMainSource.has` + `ubSettingActs` |
+| UtilityBelt dungeon and landscape maps, nametags, visual nav lines, vital sharing, `/ub netclients` | Stays | — |
+| `/ub` verbs that read: (none), `help`, `pos`, `id`, `vitae`, `propertydump`, `date`, `dateutc`, `calcdamage`, `tinkcalc`, `getjob`, `myquests`, `quests`, `dungeonmaps`, `landscapemaps`, `opt`, `listvars`, `listpvars`, `listgvars`, `count`, `netclients` | Stays | `UB_INFORM_VERBS` |
+| Every other `/ub` verb (use, select, give, ig, follow, portal, face, jump, combat state, delay, mexec, close, quit, logout, autovendor, vendor, equip, xp, alias, events, prepclick, playeroption, fellow, login, swear / break allegiance, autotinker, autostack, autocram, clearbugged, bc, bct), and any verb added later until it is listed | **Acts**: the one line | ubCommands `command` (`ubCommandActs`) |
+| UtilityBelt's aliases, game events, delayed commands, queued jobs, prepclick, AutoVendor on a vendor's opening, commands broadcast from another tab | **Acts**: not run (queued ones are dropped) | ubCommands `onChatSend`, `fire`, `tick`; GameUI UbNet `run` |
+| Mag-Tools window: Trackers (mana, combat, corpse, player), Loggers, Tools → Inventory, the chat and status filters, item info on identify | Stays | — |
+| Mag-Tools: Tools → Character / Server (login and periodic commands), the trade whitelist, and the options Auto Trade Add / Accept, Open Main Pack On Login, Log Out On Death | **Acts**: tabs and rows not drawn; nothing runs | GameUI `toggleMagToolsWindow` (`commands`, `tradeWhitelist`, `optionShown` + `mtOptionActs`); magToolsRuntime `acts()` |
+| Mag-Tools autopack (its hotkey, `/mt autopack`, its trigger line), One Touch Heal | **Acts**: nothing runs | magToolsRuntime `startAutopack`, `oneTouchHeal`, `chatLine` path |
+| `/mt`, `/mt opt …`, `/mt test` | Stays | `MT_INFORM_VERBS` |
+| Every other `/mt` verb | **Acts**: the one line | magToolsRuntime `chat` (`mtCommandActs`) |
+| Virindi Chat System: routing, colours, hiding, sounds | Stays | — |
+| VCS actions: ChatBox Do, forward as a tell | **Acts**: not run, and the two boxes are not drawn (a kept action keeps its values) | VcsWindow `VcsActions.fire`, `renderVcsWindow` (`acting`) |
+| GoArrow (the arrow, its HUD, `/goarrow`, its location links) | Stays | — |
+| Status HUD and its config, VirindiReporter, the Virindi UIs menu (without VT MiniRemote), Splitpea (AC1999) | Stays | GameUI `toggleVirindiUis` |
+| Config → Enable Decal Plugins | Stays, and works: off takes the information tools away too | — |
+| `?agent` (`window.__acAgent`, the local agent tools) | The methods that read answer (`AGENT_READ_METHODS`: status, observe, self, vitals, events, wait / waitFor, inventory, spells, spellBars, characterSheet, corpses, map, probe, where, itemPalettes, keys, vendor, vendorData, trace, routineStats, routineStatus, acting, screenshot, journalLoad); every other method, and any added later, throws the line; `status` carries it as `policy` | ServerAutomationPolicy `gateAgentSurface`; main.ts |
+
+**Calls that could go the other way** (each is one line to move):
+
+- *Action History* is gone with the macro (it shows only the macro's own actions; there are none).
+- *All of `/vt`* answers with the line, its read-only subcommands too: they describe a macro that
+  can't run.
+- *`/ub opt`* stays for every setting, the acting tools' too: setting one changes nothing while its tool is off.
+- *`/ub select`, `/ub equip list`, `/ub xp test`, `/ub login list`, `/ub playeroption list`, `/ub alias list`*
+  are refused with their verb, though those forms only list or select.
+- *GoArrow's "send my location" links and VirindiReporter's Report buttons* stay: one click by the player
+  types one line they chose.
+- *VCS sounds* stay (they play a sound; they don't act in the world).
+- *UtilityBelt vital sharing* stays (it shows other tabs' vitals; it sends none of the player's commands).
+- *The agent API's `appraise` and `allegiance`* are refused (each sends a request to the server); `wait` and
+  `screenshot` answer.
+- *The hosted connector* is refused whole, its reading tools included.
+
+**In the page** the answer arrives with every routines answer (the `automationPolicy` event, before the
+grant), so it follows the session: logging out to the launcher and entering another world sets or clears it,
+and what acts is taken down or brought back without a reload (open information windows redraw with or
+without their acting controls). A page asks again after a planned handover to a new bridge deployment, and
+the store's 403 makes it ask again, so a rule deployed mid-session reaches open tabs. The player's Enable
+Decal Plugins choice is never changed or written by the rule.
+
+**The player sees** one line where they reach for a tool that acts ("This server doesn't allow automation, so
+webAC's macros and Claude tools are off here."), a "No automation" chip in the launcher's details box for
+that world, and, when the world has no other warning, "No macros or Claude tools here; information tools
+still work." where the new-player hint goes (the note's two lines hold about 64 characters).
+
+**Telemetry:** the page's `automation_offered` event carries `policy: "no-automation"` on such a world (the
+bridge's `client_automation` line), with `automation` / `preview` as the lists have them; `routine_started`
+for that world should go to zero.
+
+**Not covered:** a tab loaded before the web deploy that added this reads only `automation: false`: one that
+arrives on the world is offered nothing there (no information tools until it reloads), and one that already
+had the plugin layer keeps all of it until it reloads. The bridge-side refusals (the store, the connector)
+hold for both at once. A routine the rule stops reports stop reason `player`. Mag-Tools' periodic commands
+start again at the next login after a rule clears, not at once.
+
 ## 8. Sources
 
 - AC Fandom wiki (via API): Plugins, Buff Bot, Portal Bot, Trading, Combat Macro, Envoys and the Code of Conduct,

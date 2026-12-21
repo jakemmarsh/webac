@@ -56,19 +56,42 @@ export function installCpuBacked2dCanvases(proto: Patchable =
  */
 type Sizable = { width: number; height: number };
 
-/** Drop `canvas`'s backing store now (0 x 0). For a canvas nothing will draw from or show again. */
+/**
+ * Drop `canvas`'s backing store now (0 x 0). For a canvas nothing will draw from or show again. A registered
+ * canvas (trackTextCanvas / trackViewCanvas) is counted out as retired, and is drawn again by its own function
+ * if it ever comes back into the document.
+ */
 export function releaseCanvas(canvas: Sizable | null | undefined): void {
   if (!canvas) return;
+  const entry = textCanvases.get(canvas);
+  if (entry && !entry.state.retired) {
+    if (!entry.state.text && (canvas.width > 0 || canvas.height > 0)) entry.size = { width: canvas.width, height: canvas.height };
+    entry.state.retired = true;
+    backedLess(entry.state.text);
+    (entry.state.text ? counts : viewCounts).retired++;
+    forgetLoss(canvas);
+  }
   try { canvas.width = 0; canvas.height = 0; } catch { /* a canvas that cannot resize keeps its backing */ }
 }
 
-/** What the page knows of one text canvas without holding it: the collection callback gets this, never the canvas. */
-interface TextCanvasState { retired: boolean }
+/**
+ * What the page knows of one registered canvas without holding it: the collection callback gets this, never the
+ * canvas. `text`: a DAT-font or VVS text canvas (trackTextCanvas); false: a view (trackViewCanvas).
+ */
+interface TextCanvasState { retired: boolean; text: boolean }
 /** Draws a canvas again. Returning false says "not drawn yet" (its font is rebuilding): retryUnfinishedCanvasRedraws runs it again. */
 export type CanvasRedraw = () => void | boolean;
-interface TextCanvas { redraw: CanvasRedraw; state: TextCanvasState; /** lossEpoch when it was last drawn. */ epoch: number }
+interface TextCanvas {
+  redraw: CanvasRedraw; state: TextCanvasState; /** lossEpoch when it was last drawn. */ epoch: number;
+  /** A view canvas's size when its backing was released: put back before its redraw (a text canvas's redraw sizes it). */
+  size?: { width: number; height: number };
+}
+/** Every registered canvas, text and view. */
 const textCanvases = new WeakMap<object, TextCanvas>();
 const counts = { tracked: 0, retired: 0, revived: 0 };
+/** AUDIT.canvas2d-other-kinds — the same three totals for view canvases (trackViewCanvas), and those backed now. */
+const viewCounts = { tracked: 0, retired: 0, revived: 0 };
+let viewBacked = 0;
 /**
  * TELEM.text-canvas-counts — text canvases that hold a backing now: made and
  * neither retired nor collected, in the document or not. Each is one GPU
@@ -80,10 +103,10 @@ let backed = 0;
 let backedPeak = 0;
 
 /** A tracked canvas was garbage-collected (the FinalizationRegistry's callback; exported for tests). */
-export function noteTextCanvasCollected(state: { retired: boolean }): void {
+export function noteTextCanvasCollected(state: { retired: boolean; text?: boolean }): void {
   if (state.retired) return;
   state.retired = true; // counted out once
-  if (backed > 0) backed--;
+  backedLess(state.text !== false);
 }
 type Registry = { register(target: object, held: TextCanvasState): void };
 const collected: Registry | null = (() => {
@@ -91,9 +114,15 @@ const collected: Registry | null = (() => {
   return typeof Ctor === 'function' ? new Ctor(noteTextCanvasCollected) : null;
 })();
 
-function nowBacked(): void {
+function nowBacked(text = true): void {
+  if (!text) { viewBacked++; return; }
   backed++;
   if (backed > backedPeak) backedPeak = backed;
+}
+
+function backedLess(text: boolean): void {
+  if (!text) { if (viewBacked > 0) viewBacked--; return; }
+  if (backed > 0) backed--;
 }
 
 /**
@@ -102,21 +131,85 @@ function nowBacked(): void {
  * (retireRemovedTextCanvases); `redraw` draws it again if it comes back.
  */
 export function trackTextCanvas<T extends object>(canvas: T, redraw: CanvasRedraw): T {
+  return track(canvas, redraw, true);
+}
+
+/**
+ * AUDIT.canvas2d-other-kinds (2026-12-21) — the same for a kept canvas that is not text: a 3D view copied into
+ * a 2D canvas (examine, paperdoll, chargen, barber), the map, a plugin's map, the radar. These were dropped
+ * to the garbage collector still backed, one per examine / panel open / chargen click, as the text canvases
+ * were. Out of the document its backing is released; if it comes back it gets the size it had and `redraw`,
+ * which must draw the whole canvas (it also runs when the canvas's 2D context is restored after a loss, as
+ * onCanvasRestored's). Registering again (each render of a view does) only replaces the redraw.
+ * Not counted with the text canvases: viewCanvasCounts.
+ */
+export function trackViewCanvas<T extends object>(canvas: T, redraw: CanvasRedraw): T {
+  return track(canvas, redraw, false);
+}
+
+function track<T extends object>(canvas: T, redraw: CanvasRedraw, text: boolean): T {
   const had = textCanvases.get(canvas);
   if (had) {
-    // Registered again (drawn afresh by its owner): it holds a backing again.
-    if (had.state.retired) { had.state.retired = false; nowBacked(); }
+    // Registered again (drawn afresh by its owner): it holds a backing again. A view's owner does not size it,
+    // so a released view registered again while still 0 x 0 stays retired (settleTextCanvases revives it).
+    if (had.state.retired && (text || (canvas as Partial<Sizable>).width !== 0 || (canvas as Partial<Sizable>).height !== 0)) {
+      had.state.retired = false;
+      had.size = undefined;
+      nowBacked(had.state.text);
+      if (had.state.text) noteUnattached(canvas);
+    }
     had.redraw = redraw;
     had.epoch = lossEpoch;
     return canvas;
   }
-  counts.tracked++;
-  const state: TextCanvasState = { retired: false };
+  (text ? counts : viewCounts).tracked++;
+  const state: TextCanvasState = { retired: false, text };
   textCanvases.set(canvas, { redraw, state, epoch: lossEpoch });
-  nowBacked();
+  nowBacked(text);
+  if (text) noteUnattached(canvas);
   // `state` never refers to the canvas, so the registry does not keep it alive.
   collected?.register(canvas, state);
   return canvas;
+}
+
+/**
+ * BUG.automation-window-canvas-churn (2026-12-21) — the one way to change a text that is already drawn: keep the
+ * canvas when it shows the same thing, else put a new one in its place.
+ *
+ * `sig` names everything the drawing depends on (the text, its colour, its font and wrap width). With `old`
+ * drawn for the same `sig`, `old` comes back untouched: no canvas is made, and its tracking, its backing and
+ * its own redraw (a 2D context restore, a font heal) stay as they were. Otherwise `make()` draws the new one;
+ * it takes `old`'s place in the tree, its inline position and whatever data-* tags the caller had put on it,
+ * and `old`'s backing is released at once (counted as retired). With no `old` it only makes and remembers.
+ * A window that redraws on a timer draws its changing texts through this, so a second in which nothing it
+ * shows changed makes nothing.
+ */
+const drawnAs = new WeakMap<object, string>();
+type Replaceable = {
+  style: Record<string, string>; dataset: Record<string, string | undefined>;
+  replaceWith?: (next: never) => void; parentNode?: unknown;
+};
+const PLACE_STYLES = ['position', 'left', 'top', 'right', 'bottom'] as const;
+export function keepOrReplaceTextCanvas<T extends object>(old: T | null | undefined, sig: string, make: () => T): T {
+  if (old && drawnAs.get(old) === sig) return old;
+  const next = make();
+  drawnAs.set(next, sig);
+  if (!old || (old as unknown) === next) return next;
+  const from = old as unknown as Replaceable;
+  const to = next as unknown as Replaceable;
+  for (const p of PLACE_STYLES) if (from.style?.[p] && !to.style[p]) to.style[p] = from.style[p]!;
+  for (const [k, v] of Object.entries(from.dataset ?? {})) if (v !== undefined && to.dataset[k] === undefined) to.dataset[k] = v;
+  if (from.parentNode && typeof from.replaceWith === 'function') from.replaceWith(next as never);
+  if (typeof (old as { getContext?: unknown }).getContext === 'function') releaseCanvas(old as unknown as Sizable);
+  return next;
+}
+
+/**
+ * View canvases registered, retired and revived (running totals) and those holding a backing now, in the
+ * document or not. The resource beat's `viewCanvases`; probes and tests.
+ */
+export function viewCanvasCounts(): { tracked: number; retired: number; revived: number; backed: number } {
+  return { ...viewCounts, backed: viewBacked };
 }
 
 /**
@@ -150,27 +243,29 @@ function collectTextCanvases(node: NodeLike, into: Set<object>): void {
  * or removed from the document) by where it is NOW: out of the document, its
  * backing is released; back in after that, it is drawn again. A subtree only
  * moved (removed and re-added) is left alone. Returns how many changed.
+ * `retiredInto` (the observer's burst count) gets the canvases this call retired.
  */
-export function settleTextCanvases(nodes: Iterable<unknown>): number {
+export function settleTextCanvases(nodes: Iterable<unknown>, retiredInto?: object[]): number {
   const touched = new Set<object>();
   for (const n of nodes) collectTextCanvases(n as NodeLike, touched);
   let changed = 0;
   for (const canvas of touched) {
     const entry = textCanvases.get(canvas)!;
     const connected = (canvas as NodeLike).isConnected === true;
+    const text = entry.state.text;
     if (!connected && !entry.state.retired) {
-      entry.state.retired = true;
-      if (backed > 0) backed--;
-      // Out of the document its restore event never reaches the window: coming back draws it anyway.
-      forgetLoss(canvas);
+      // Counts it out, remembers a view's size, and forgets a loss (out of the document its restore event never
+      // reaches the window: coming back draws it anyway).
       releaseCanvas(canvas as Sizable);
-      counts.retired++;
+      if (text) retiredInto?.push(canvas);
       changed++;
     } else if (connected && entry.state.retired) {
       entry.state.retired = false;
-      nowBacked();
+      nowBacked(text);
+      const size = entry.size;
+      if (size) { entry.size = undefined; (canvas as Sizable).width = size.width; (canvas as Sizable).height = size.height; }
       redrawCanvas(canvas);
-      counts.revived++;
+      (text ? counts : viewCounts).revived++;
       changed++;
     } else if (connected && entry.epoch !== lossEpoch && !lostCanvases.has(canvas)) {
       // Drawn before a 2D context loss it sat out of the document for (so neither event was seen here), and
@@ -183,7 +278,204 @@ export function settleTextCanvases(nodes: Iterable<unknown>): number {
   return changed;
 }
 
-type ObserverCtor = new (cb: (records: Array<{ addedNodes: Iterable<unknown>; removedNodes: Iterable<unknown> }>) => void) => { observe(target: unknown, opts: unknown): void };
+/**
+ * TELEM.text-canvas-peak-source (2026-12-21; telemetry only) — where a high text-canvas count comes from.
+ *
+ * `backedPeak` is bumped as each canvas is made, so a panel rebuilt 100 times inside one script task reads as
+ * 100 builds held, though the observer retires 99 of them before the browser can paint. Three more readings
+ * tell a one-task burst from a pile-up and say whose canvases they were:
+ *  - the SETTLED peak: the highest `backed` at a moment nothing is left to retire: right after the observer
+ *    settled a delivery, at the top of an animation frame (noteTextCanvasFrame: every earlier task's removals
+ *    are delivered by then) and at the beat's own read;
+ *  - LOOSE canvases: backed and not in the document at such a moment (made and never attached, or drawn again
+ *    by their owner while detached). No removal record ever names them, so only a garbage collection frees
+ *    their backing: the shape of BUG.text-canvas-backing-churn. Held as WeakRefs from when they are made until
+ *    they are first seen attached, retired or collected; counted at most once a second, at a frame's top, and
+ *    at the beat (sampled, so a loose peak between two samples is missed);
+ *  - the largest single settle of the window (canvases retired by one observer delivery) and the UI that
+ *    owned them, and the UI holding the most backed canvases when the settled peak was set.
+ * A label is built from element ids, data-panel / data-layout-id / data-element-id values, data-* attribute
+ * names and class names only (ownerLabel): never text content. Nothing here holds a canvas strongly past the
+ * call that reads it.
+ */
+let settledPeak = 0;
+/** The settled count `peakAt` was read at: it is read again only once the peak has grown by a quarter. */
+let peakAtCount = 0;
+let peakAt: string | null = null;
+let burst = 0;
+let burstAt: string | null = null;
+/** Canvases made (or backed again while retired) and not yet seen attached, retired or collected. */
+let unattached: Array<WeakRef<object>> = [];
+let compactAt = 4096;
+let loose = 0;
+let loosePeak = 0;
+let looseScanAt = -Infinity;
+let watchedDoc: { querySelectorAll?: (sel: string) => Iterable<unknown> } | null = null;
+/** A settled peak below this carries no `peakAt`; a settle below TEXT_CANVAS_BURST_LABEL_FLOOR no `burstAt`. */
+export const TEXT_CANVAS_PEAK_LABEL_FLOOR = 500;
+export const TEXT_CANVAS_BURST_LABEL_FLOOR = 32;
+const LOOSE_SCAN_MS = 1000;
+const LABEL_SAMPLE = 64;
+const LABEL_MAX = 40;
+
+function noteUnattached(canvas: object): void {
+  if (typeof WeakRef !== 'function') return;
+  unattached.push(new WeakRef(canvas));
+  // No frame for a long time (a hidden tab): drop the attached and retired ones so the list stays bounded.
+  if (unattached.length >= compactAt) scanLoose(false);
+}
+
+/** Count the loose canvases and forget every other entry. O(canvases made since the last scan + loose ones). */
+function scanLoose(settled: boolean): void {
+  const keep: Array<WeakRef<object>> = [];
+  const seen = new Set<object>(); // this call only
+  for (const ref of unattached) {
+    const canvas = ref.deref();
+    if (!canvas || seen.has(canvas)) continue;
+    const entry = textCanvases.get(canvas);
+    if (!entry || !entry.state.text || entry.state.retired || (canvas as NodeLike).isConnected === true) continue;
+    seen.add(canvas);
+    keep.push(ref);
+  }
+  unattached = keep;
+  compactAt = Math.max(4096, keep.length * 2 + 1024);
+  loose = keep.length;
+  if (settled && loose > loosePeak) loosePeak = loose;
+}
+
+type OwnerNode = {
+  nodeType?: number; parentNode?: unknown;
+  getAttribute?: (name: string) => string | null; getAttributeNames?: () => string[];
+};
+
+/**
+ * A short name for the UI a canvas sits in, from identifiers the code wrote: the nearest ancestor with an id
+ * (`#hud-chat`), a panel or layout root (`p0x21000031`, `l0x…`) or an automation window (`automation-panel`,
+ * `vtank-window`, `vtank-aux-history`, `floaty-chat-2`: the attribute's name, and for the last two its key),
+ * then what is nearest the canvas: a layout element id (`e0x1000004a`), else a data-* attribute's NAME, else a
+ * class. `resume` carries a removed subtree's root on to the parent it was removed from. Null when nothing
+ * names it.
+ */
+function ownerLabel(canvas: object, resume?: Map<unknown, unknown>): string | null {
+  let root: string | null = null;
+  let nearEl: string | null = null;
+  let nearData: string | null = null;
+  let nearCls: string | null = null;
+  let node: OwnerNode | null = canvas as OwnerNode;
+  for (let depth = 0; depth < 48 && node && !root; depth++) {
+    if (node.nodeType === 1 && typeof node.getAttribute === 'function') {
+      const above = depth > 0;
+      const id = above ? node.getAttribute('id') : null;
+      const panel = above && !id ? node.getAttribute('data-panel') : null;
+      const layout = above && !id && !panel ? node.getAttribute('data-layout-id') : null;
+      if (id) root = `#${id}`;
+      else if (panel) root = `p${panel}`;
+      else if (layout) root = `l${layout}`;
+      else {
+        for (const name of node.getAttributeNames?.() ?? []) {
+          if (!name.startsWith('data-') || name.startsWith('data-ac-') || name === 'data-element-id') continue;
+          if (above && (name.startsWith('data-automation-') || name === 'data-vtank-window')) { root = name.slice(5); break; }
+          // The two window attributes whose VALUE is a key the code wrote (openVTankAux's key, the floaty chat's index).
+          if (above && (name === 'data-vtank-aux' || name === 'data-floaty-chat')) { root = `${name.slice(5)}-${node.getAttribute(name) ?? ''}`; break; }
+          nearData ??= name.slice(5);
+        }
+        if (above && !nearEl) { const e = node.getAttribute('data-element-id'); if (e) nearEl = `e${e}`; }
+        if (above && !nearCls) {
+          const cls = (node.getAttribute('class') ?? '').split(/\s+/).find((c) => c && c !== 'layout-text');
+          if (cls) nearCls = `.${cls}`;
+        }
+      }
+    }
+    node = ((node.parentNode ?? resume?.get(node)) as OwnerNode | null | undefined) ?? null;
+  }
+  const near = nearEl ?? nearData ?? nearCls;
+  const label = root && near ? `${root}:${near}` : root ?? near;
+  return label ? label.replace(/[^A-Za-z0-9_#.:-]/g, '_').slice(0, LABEL_MAX) : null;
+}
+
+/** The commonest ownerLabel among up to LABEL_SAMPLE of `canvases`, evenly spaced. */
+function commonestOwner(canvases: object[], resume?: Map<unknown, unknown>): string | null {
+  const stride = Math.max(1, Math.ceil(canvases.length / LABEL_SAMPLE));
+  const tally = new Map<string, number>();
+  let best: string | null = null;
+  let bestN = 0;
+  for (let i = 0; i < canvases.length; i += stride) {
+    const label = ownerLabel(canvases[i], resume);
+    if (!label) continue;
+    const n = (tally.get(label) ?? 0) + 1;
+    tally.set(label, n);
+    if (n > bestN) { best = label; bestN = n; }
+  }
+  return best;
+}
+
+/** Who holds the backed canvases now: `loose` when most are out of the document, else the commonest owner in it. */
+function backedOwner(): string | null {
+  scanLoose(false);
+  const inDoc: object[] = [];
+  if (typeof watchedDoc?.querySelectorAll === 'function') {
+    for (const c of watchedDoc.querySelectorAll('canvas')) {
+      const entry = textCanvases.get(c as object);
+      if (entry && entry.state.text && !entry.state.retired) inDoc.push(c as object);
+    }
+  }
+  return loose > inDoc.length ? 'loose' : commonestOwner(inDoc);
+}
+
+/** A moment with nothing left to retire: `backed` now is what the page really holds. One comparison, almost always. */
+function noteSettled(): void {
+  if (backed <= settledPeak) return;
+  settledPeak = backed;
+  if (backed < TEXT_CANVAS_PEAK_LABEL_FLOOR || backed < peakAtCount * 1.25) return;
+  peakAtCount = backed;
+  try { peakAt = backedOwner(); } catch { peakAt = null; }
+}
+
+/**
+ * The top of an animation frame (main.ts animate, before anything else runs): every earlier task's DOM changes
+ * have been settled, so the count is a settled one. Also counts the loose canvases, at most once a second.
+ * Cost per frame: two comparisons; the loose count is O(canvases made since the last one + loose ones).
+ */
+export function noteTextCanvasFrame(now: number): void {
+  noteSettled();
+  if (now >= looseScanAt && now - looseScanAt < LOOSE_SCAN_MS) return;
+  looseScanAt = now;
+  scanLoose(true);
+}
+
+export interface TextCanvasWindow {
+  /** The highest settled `backed` since the last take (never below `backed` now). */
+  settledPeak: number;
+  /** Backed canvases out of the document now, and the most counted at once since the last take; null without WeakRef. */
+  loose: number | null;
+  loosePeak: number | null;
+  /** The most canvases one observer delivery retired since the last take, and their owner (null below the floor). */
+  burst: number;
+  burstAt: string | null;
+  /** The owner of most backed canvases when the settled peak was set (null below the floor). */
+  peakAt: string | null;
+}
+
+/**
+ * The window's readings, and the start of the next window. The caller is at a settled moment itself (the
+ * resource beat: a timer's or an event's own task), so the count now is one more settled sample.
+ */
+export function takeTextCanvasWindow(): TextCanvasWindow {
+  noteSettled();
+  scanLoose(true);
+  const weak = typeof WeakRef === 'function';
+  const out: TextCanvasWindow = { settledPeak, loose: weak ? loose : null, loosePeak: weak ? loosePeak : null, burst, burstAt, peakAt };
+  settledPeak = backed;
+  peakAtCount = 0;
+  peakAt = null;
+  burst = 0;
+  burstAt = null;
+  loosePeak = loose;
+  return out;
+}
+
+type MutationLike = { addedNodes: Iterable<unknown>; removedNodes: Iterable<unknown>; target?: unknown };
+type ObserverCtor = new (cb: (records: MutationLike[]) => void) => { observe(target: unknown, opts: unknown): void };
 const RETIRING = Symbol.for('acjs.textCanvasRetirement');
 
 /**
@@ -205,10 +497,25 @@ export function installTextCanvasRetirement(
       for (const n of r.removedNodes) nodes.push(n);
       for (const n of r.addedNodes) nodes.push(n);
     }
-    settleTextCanvases(nodes);
+    const retiredNow: object[] = []; // this delivery only
+    settleTextCanvases(nodes, retiredNow);
+    // TELEM.text-canvas-peak-source — counters only from here on.
+    if (retiredNow.length > burst) {
+      burst = retiredNow.length;
+      burstAt = null;
+      if (burst >= TEXT_CANVAS_BURST_LABEL_FLOOR) {
+        try {
+          const from = new Map<unknown, unknown>();
+          for (const r of records) for (const n of r.removedNodes) from.set(n, r.target);
+          burstAt = commonestOwner(retiredNow, from);
+        } catch { burstAt = null; }
+      }
+    }
+    noteSettled();
   });
   observer.observe(d.documentElement, { childList: true, subtree: true });
   d[RETIRING] = true;
+  watchedDoc = d as { querySelectorAll?: (sel: string) => Iterable<unknown> };
   return true;
 }
 

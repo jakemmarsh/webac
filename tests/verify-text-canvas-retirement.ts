@@ -23,7 +23,8 @@ import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/
 import { ACFont } from '../packages/dat-parser/src/file-types/ACFont.ts';
 import { ACFontRenderer } from '../packages/renderer/src/ui/ACFontRenderer.ts';
 import {
-  installTextCanvasRetirement, releaseCanvas, settleTextCanvases, textCanvasCounts, trackTextCanvas,
+  installTextCanvasRetirement, noteTextCanvasFrame, releaseCanvas, settleTextCanvases, takeTextCanvasBackedPeak, takeTextCanvasWindow,
+  textCanvasCounts, trackTextCanvas, TEXT_CANVAS_BURST_LABEL_FLOOR, TEXT_CANVAS_PEAK_LABEL_FLOOR,
 } from '../packages/renderer/src/ui/CanvasBacking.ts';
 import { renderVvsText } from '../packages/renderer/src/ui/automation/vvsText.ts';
 import { iconRgbaToDataURL } from '../packages/renderer/src/ui/ItemIconComposite.ts';
@@ -102,7 +103,15 @@ const holdsNothing = (c: HTMLCanvasElement): boolean => c.width === 0 && c.heigh
 /** The font's own sheets (the 32 px glyph sheet and its tints), not label canvases. */
 const isSheet = (c: HTMLCanvasElement): boolean => c.width === 32;
 /** Let the document's MutationObserver deliver. */
-const delivered = (): Promise<void> => new Promise((r) => setTimeout(r, 5));
+/** Waits for the observer's delivery: 5 ms, then (given `until`) on until it holds, up to 2 s. A fixed 5 ms was not
+ * enough under a loaded full run. (The 2026-12-21 gate failures with nothing retired at all were not timing: the
+ * happy-dom had dropped the observer's callback at a garbage collection, see keepObserverCallbacks in _harness/dom.ts.) */
+const delivered = async (until?: () => boolean): Promise<void> => {
+  for (let i = 0; i < 400; i++) {
+    await new Promise((r) => setTimeout(r, 5));
+    if (!until || until()) return;
+  }
+};
 
 beforeAll(() => {
   installDomGlobals(domWindow, DOM_GLOBALS, saved);
@@ -253,6 +262,23 @@ describe('installTextCanvasRetirement — label and panel re-renders hold one bu
     expect(installTextCanvasRetirement({ documentElement: {} }, undefined)).toBe(false);
   });
 
+  it('the observer outlives a garbage collection (tests/_harness/dom.ts keeps the callback happy-dom holds weakly)', async () => {
+    const v8 = await import('node:v8');
+    const vm = await import('node:vm');
+    v8.setFlagsFromString('--expose-gc');
+    const gc = vm.runInNewContext('gc') as () => void;
+    for (let i = 0; i < 4; i++) { gc(); await new Promise((r) => setTimeout(r, 0)); }
+    const el = host();
+    const c = trackTextCanvas(document.createElement('canvas'), () => {});
+    c.width = 8; c.height = 8;
+    el.appendChild(c);
+    await delivered();
+    el.removeChild(c);
+    await delivered(() => c.width === 0);
+    expect([c.width, c.height]).toEqual([0, 0]);          // retired by the observer, after the collections
+    el.remove();
+  });
+
   it('one label painted 40 times, same text then changing text: 40 canvases made each way, one left backed', async () => {
     const lr = new LayoutRenderer({} as never, {} as never, readyFont());
     for (const texts of [Array.from({ length: 40 }, () => 'AB'), Array.from({ length: 40 }, (_, i) => 'AB'.repeat(1 + (i % 5)))]) {
@@ -261,7 +287,7 @@ describe('installTextCanvasRetirement — label and panel re-renders hold one bu
       made = [];
       for (const t of texts) paint(lr, el, t);
       expect(made).toHaveLength(40);
-      await delivered();
+      await delivered(() => backed() === 1);
       expect(backed()).toBe(1);
       const shown = el.querySelector('.layout-text > canvas') as HTMLCanvasElement;
       expect(shown).toBe(made[39]);
@@ -286,22 +312,212 @@ describe('installTextCanvasRetirement — label and panel re-renders hold one bu
     const rowsMade = made.filter((c) => !isSheet(c));
     expect(rowsMade).toHaveLength(300);
     expect(backed(rowsMade)).toBe(300);                   // before the observer runs: every build still backed
-    await delivered();
+    await delivered(() => backed(rowsMade.filter((c) => !c.isConnected)) === 0);
     expect(backed(rowsMade.filter((c) => !c.isConnected))).toBe(0);
     expect(backed(rowsMade.filter((c) => c.isConnected))).toBe(60);
     for (const c of list.querySelectorAll('canvas')) expect(inked(c as HTMLCanvasElement)).toBeGreaterThan(0);
 
     // The panel closes: nothing of it stays backed. Shown again later (the same nodes), every row draws again.
     list.remove();
-    await delivered();
+    await delivered(() => rowsMade.every(holdsNothing));
     expect(rowsMade.every(holdsNothing)).toBe(true);
     document.body.appendChild(list);
-    await delivered();
+    await delivered(() => [...list.querySelectorAll('canvas')].every((c) => inked(c as HTMLCanvasElement) > 0));
     const rows = [...list.querySelectorAll('canvas')] as HTMLCanvasElement[];
     expect(rows).toHaveLength(60);
     expect(rows.map((c) => c.width)).toEqual(Array.from({ length: 30 }, () => [12, 6]).flat());
     for (const c of rows) expect(inked(c)).toBeGreaterThan(0);
     list.remove();
+  });
+});
+
+/**
+ * TELEM.text-canvas-peak-source — the raw peak counts canvases as they are made, mid-task; the settled peak, the
+ * loose count and the owner labels say what it was made of. Real DOM, the real observer.
+ */
+describe('TELEM.text-canvas-peak-source — settled peak, loose canvases and who owned a burst', () => {
+  const LABEL = /^[A-Za-z0-9_#.:-]{1,40}$/;
+  /** Text every label below is drawn from: none of it may reach an owner label. */
+  const SECRET = 'BABAAB';
+  let now = 5_000_000;
+  /** The top of the next animation frame, a second on (the loose count is taken at most once a second). */
+  const frame = (): void => { now += 1000; noteTextCanvasFrame(now); };
+  /** Start a window: everything earlier taken. */
+  const fresh = (): { backed: number; loose: number } => {
+    frame();
+    takeTextCanvasBackedPeak();
+    const loose = takeTextCanvasWindow().loose!;
+    return { backed: textCanvasCounts().backed, loose };
+  };
+  const backedIs = (n: number) => (): boolean => textCanvasCounts().backed === n;
+  const el = (tag: string, attrs: Record<string, string> = {}, parent?: Element): HTMLElement => {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    (parent ?? document.body).appendChild(e);
+    return e;
+  };
+  /** A row as LayoutRenderer leaves one: a text element carrying its text as an attribute, the canvas inside. */
+  const row = (font: ACFontRenderer, into: Element): HTMLCanvasElement => {
+    const r = document.createElement('div');
+    r.setAttribute('data-element-id', '0x1000004a');
+    r.setAttribute('data-ac-text', SECRET);
+    r.setAttribute('title', SECRET);
+    const span = document.createElement('span');
+    span.className = 'layout-text';
+    span.textContent = SECRET;
+    const c = font.renderTextToCanvas(SECRET, '#ffffff');
+    span.appendChild(c);
+    r.appendChild(span);
+    into.appendChild(r);
+    return c;
+  };
+  const fontWithSheet = (): ACFontRenderer => { const f = readyFont(); f.renderTextToCanvas('A', '#ffffff'); return f; }; // the tinted sheet is made here
+
+  beforeAll(() => { installTextCanvasRetirement(document, domWindow.MutationObserver); });
+
+  it('a list rebuilt 100 times inside one task: a large raw peak, a small settled peak, and the burst names the list', async () => {
+    const font = fontWithSheet();
+    const hud = el('div', { id: 'hud-chat' });
+    const list = el('div', { class: 'spew-item extra' }, hud);
+    const base = fresh();
+    for (let build = 0; build < 100; build++) {
+      list.replaceChildren();
+      for (let i = 0; i < 10; i++) row(font, list);
+    }
+    expect(textCanvasCounts().backedPeak).toBe(base.backed + 1000);      // counted as made, mid-task
+    await delivered(backedIs(base.backed + 10));
+    frame();
+    expect(takeTextCanvasBackedPeak()).toBe(base.backed + 1000);
+    const w = takeTextCanvasWindow();
+    expect(w).toMatchObject({ settledPeak: base.backed + 10, loose: base.loose, loosePeak: base.loose, burst: 990, peakAt: null });
+    expect(w.burstAt).toBe('#hud-chat:e0x1000004a');
+    expect(w.burstAt).toMatch(LABEL);
+    expect(w.burstAt).not.toContain(SECRET);
+    hud.remove();
+    await delivered(backedIs(base.backed));
+    expect(textCanvasCounts().backed).toBe(base.backed);
+  });
+
+  it('canvases left in the document across frames: the settled peak equals the raw peak', async () => {
+    const font = fontWithSheet();
+    const panel = el('div', { 'data-panel': '0x21000031' });
+    const base = fresh();
+    for (let i = 0; i < 40; i++) row(font, panel);
+    frame();
+    expect(takeTextCanvasBackedPeak()).toBe(base.backed + 40);
+    expect(takeTextCanvasWindow()).toMatchObject({ settledPeak: base.backed + 40, loose: base.loose, burst: 0, burstAt: null });
+    // The next window starts from what is held now; a burst below the floor carries its count and no label.
+    const few = TEXT_CANVAS_BURST_LABEL_FLOOR - 1;
+    for (const r of [...panel.children].slice(0, few)) r.remove();
+    await delivered(backedIs(base.backed + 40 - few));
+    const w = takeTextCanvasWindow();
+    expect(w).toMatchObject({ settledPeak: base.backed + 40, burstAt: null });
+    expect(w.burst).toBeGreaterThan(0);
+    expect(w.burst).toBeLessThanOrEqual(few);
+    expect(takeTextCanvasWindow()).toMatchObject({ settledPeak: base.backed + 40 - few, burst: 0, burstAt: null });
+    panel.remove();
+    await delivered(backedIs(base.backed));
+    expect(takeTextCanvasWindow()).toMatchObject({ burst: 40 - few, burstAt: null });
+  });
+
+  it('a canvas made and never attached is loose; attached, or retired, it is not', async () => {
+    const font = fontWithSheet();
+    const base = fresh();
+    const loose = Array.from({ length: 5 }, () => font.renderTextToCanvas(SECRET, '#ffffff'));
+    const offscreen = document.createElement('div');       // a panel built and kept out of the document
+    for (let i = 0; i < 3; i++) row(font, offscreen);
+    frame();
+    expect(takeTextCanvasWindow()).toMatchObject({ loose: base.loose + 8, loosePeak: base.loose + 8, settledPeak: base.backed + 8 });
+    // Two are attached, and the panel goes into the document: none of those is loose any more.
+    const host = el('div', { id: 'game-hud' });
+    host.append(loose[0], loose[1], offscreen);
+    frame();
+    expect(takeTextCanvasWindow()).toMatchObject({ loose: base.loose + 3, loosePeak: base.loose + 8 });
+    // One leaves the document again: the observer retires it, so it is not loose either.
+    loose[0].remove();
+    await delivered(() => holdsNothing(loose[0]));
+    frame();
+    expect(takeTextCanvasWindow()).toMatchObject({ loose: base.loose + 3, loosePeak: base.loose + 3 });
+    // The other three are let go without ever being attached: retired by hand here (in the page, a collection).
+    expect(settleTextCanvases(loose.slice(2))).toBe(3);
+    expect(takeTextCanvasWindow().loose).toBe(base.loose);
+    host.remove();
+    await delivered(backedIs(base.backed));
+    expect(textCanvasCounts().backed).toBe(base.backed);
+  });
+
+  it('a settled peak past the floor names who holds most of the canvases: a window, or "loose"', async () => {
+    const font = fontWithSheet();
+    const base = fresh();
+    const n = TEXT_CANVAS_PEAK_LABEL_FLOOR + 40;
+    // An automation window with n lines of VVS text, beside a small panel.
+    const win = el('div', { 'data-automation-panel': '1' });
+    const body = el('div', { style: 'position:absolute' }, win);
+    for (let i = 0; i < n; i++) body.appendChild(renderVvsText(SECRET));
+    const small = el('div', { 'data-layout-id': '0x21000024' });
+    for (let i = 0; i < 20; i++) row(font, small);
+    frame();
+    const w = takeTextCanvasWindow();
+    expect(w.settledPeak).toBe(base.backed + n + 20);
+    expect(w.peakAt).toBe('automation-panel:vvs-text');
+    expect(w.peakAt).toMatch(LABEL);
+    // Taken: no label until a new peak passes the floor again.
+    frame();
+    expect(takeTextCanvasWindow()).toMatchObject({ settledPeak: base.backed + n + 20, peakAt: null });
+    win.remove();
+    await delivered(backedIs(base.backed + 20));
+    expect(takeTextCanvasWindow()).toMatchObject({ burst: n, burstAt: 'automation-panel:vvs-text', peakAt: null });
+
+    // Most of them out of the document: the holder is "loose".
+    const kept = Array.from({ length: base.backed + n }, () => renderVvsText(SECRET));
+    frame();
+    expect(takeTextCanvasWindow()).toMatchObject({ loose: base.loose + kept.length, peakAt: 'loose' });
+    expect(settleTextCanvases(kept)).toBe(kept.length);
+    small.remove();
+    await delivered(backedIs(base.backed));
+    expect(textCanvasCounts().backed).toBe(base.backed);
+  });
+
+  it('labels come from ids, layout ids, attribute names and classes: a long id is cut, odd characters are replaced, text is never read', async () => {
+    const font = fontWithSheet();
+    const base = fresh();
+    const per = TEXT_CANVAS_BURST_LABEL_FLOOR;
+    const cases: Array<[HTMLElement, HTMLElement, string | null]> = [];
+    const add = (outer: Record<string, string>, inner: Record<string, string>, label: string | null): void => {
+      const o = el('div', outer);
+      const i = el('div', inner, o);
+      for (let k = 0; k < per; k++) {
+        const s = document.createElement('span');
+        s.textContent = SECRET;
+        s.setAttribute('data-ac-text', SECRET);
+        s.appendChild(font.renderTextToCanvas(SECRET, '#ffffff'));
+        i.appendChild(s);
+      }
+      cases.push([o, i, label]);
+    };
+    add({ id: 'x'.repeat(60) }, {}, `#${'x'.repeat(39)}`);
+    add({ id: 'odd id/with "things"' }, { class: 'char-slot' }, '#odd_id_with__things_:.char-slot');
+    add({ 'data-panel': '0x21000033' }, { 'data-vcs': SECRET }, 'p0x21000033:vcs');
+    add({ 'data-layout-id': '0x2100002b' }, { 'data-element-id': '0x10000205', class: 'options-list-row' }, 'l0x2100002b:e0x10000205');
+    add({}, { class: 'layout-text ac-book-menu-row' }, '.ac-book-menu-row');
+    add({ 'data-vtank-aux': 'history' }, { 'data-vtank': SECRET }, 'vtank-aux-history:vtank');
+    add({ 'data-floaty-chat': '2', 'data-ac-chat-text': SECRET }, {}, 'floaty-chat-2');
+    add({ 'data-vtank-window': '1' }, { 'data-element-id': '0x10000048' }, 'vtank-window:e0x10000048');
+    add({ title: SECRET }, { 'aria-label': SECRET }, null);
+    frame();
+    takeTextCanvasWindow();
+    let left = cases.length;
+    for (const [outer, inner, label] of cases) {
+      inner.replaceChildren();                             // the lines leave; their parent stays in the document
+      left--;
+      await delivered(backedIs(base.backed + left * per));
+      const w = takeTextCanvasWindow();
+      expect(w.burst, String(label)).toBe(per);
+      expect(w.burstAt, String(label)).toBe(label);
+      if (w.burstAt) { expect(w.burstAt).toMatch(LABEL); expect(w.burstAt).not.toContain(SECRET); }
+      outer.remove();
+    }
+    expect(textCanvasCounts().backed).toBe(base.backed);
   });
 });
 

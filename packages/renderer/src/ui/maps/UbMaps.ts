@@ -17,7 +17,7 @@
  * Height set the size; reopen to apply).
  */
 import type { VTankKit } from '../automation/VTankWindow.js';
-import { canvasLossEpoch, onCanvasRestored, releaseCanvas } from '../CanvasBacking.js';
+import { canvasLossEpoch, releaseCanvas, trackViewCanvas } from '../CanvasBacking.js';
 import { argbBytes, argbCss, type UbMapSettings } from './ubMapSettings.js';
 import {
   buildDungeonMap, isDungeonCell, layerOf, layerTint, markerClassOf, markerLabel, zFromSlider, zSliderPosition,
@@ -133,14 +133,29 @@ export class UbMaps {
   }
 
   private texts = new Map<string, HTMLCanvasElement | null>();
-  /** Label canvases, cached (UB's TextureCache.GetText). */
+  /** CanvasBacking's loss epoch the cached labels were drawn in. */
+  private textsEpoch = canvasLossEpoch();
+  /** Labels cached now (tests). */
+  get cachedTexts(): number { return this.texts.size; }
+  /** Drop every cached label, each one's backing given back now (they are drawn from, never in the document). */
+  private dropTexts(): void {
+    for (const c of this.texts.values()) releaseCanvas(c);
+    this.texts.clear();
+  }
+  /**
+   * Label canvases, cached (UB's TextureCache.GetText). Every caller draws the label at once and keeps nothing.
+   * They are kept out of the document, so a 2D context loss clears them with no event the page sees: after
+   * one, they are drawn afresh.
+   */
   text(text: string, color: string): HTMLCanvasElement | null {
+    const epoch = canvasLossEpoch();
+    if (epoch !== this.textsEpoch) { this.textsEpoch = epoch; this.dropTexts(); }
     const k = `${color}\u0000${text}`;
     let c = this.texts.get(k);
     if (c === undefined) {
       c = this.ui.textCanvas(text, color);
       if (c) {
-        if (this.texts.size > 600) this.texts.clear();
+        if (this.texts.size > 600) this.dropTexts();
         this.texts.set(k, c);
       }
     }
@@ -259,8 +274,9 @@ abstract class MapWindowBase {
     c.dataset.ubMapCanvas = this.key;
     area.appendChild(c);
     this.canvas = c;
-    // A restored 2D context comes back cleared: draw the map again on the next beat.
-    onCanvasRestored(c, () => { this.dirty = true; });
+    // A restored 2D context comes back cleared: draw the map again on the next beat. A canvas a re-render or
+    // a closed window dropped gives its backing back on leaving the document (CanvasBacking).
+    trackViewCanvas(c, () => { this.dirty = true; });
     return c;
   }
 

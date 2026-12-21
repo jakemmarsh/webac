@@ -384,13 +384,104 @@ export const MAX_USED_EVENTS = 30;
  * - `via` `recreate`: the player's own CreateObject came again in the world (the page runs its arrival, tunnel included).
  * `dist` / `dz`: m (0.1) from the last position the server was sent to the placement, 3-D and vertical (signed);
  * `sameBlock`: both in one landblock; `indoors`: the placement's cell is an interior (EnvCell) one; `tp`: the ledger.
- * Privacy: distances and closed tokens only (no position, cell, name or guid). At most MAX_UNASKED_EVENTS per page.
+ *
+ * TELEM.unasked-move-place-and-contact (2026-12-21) — where it happened and what ground contact the server had been
+ * told. Prod, stock ACE: a blip 31.5 m away and 11.5 m down, same landblock, outdoors. ACE's only cause for that is
+ * its z-pos check (Player_Tick.cs:459-490): the requested position is in LastGroundPos's landblock and over 10 m above
+ * it, over 1 s after the last jump, and its own physics has the player off a walkable; LastGroundPos is set only by an
+ * AutonomousPosition whose contact byte is set (GameActionAutonomousPosition.cs:25-28). Read from ACE, not reproduced.
+ * - `cell` / `fromCell`: the placement's cell and the cell of the last position sent, 8 hex digits (null: none sent).
+ * - `contactSent`: the contact flag of the last AutonomousPosition sent; `apMs`: ms since it; `contactMs`: ms since
+ *   the last one sent with contact set. All null when none went out since the last arrival (world entry, a
+ *   PlayerTeleport and its arrival, the player's own CreateObject). A forced position does not start them again: ACE
+ *   keeps LastGroundPos across its own reset.
+ * - `groundDz`: z of the last position sent (MoveToState or AutonomousPosition) minus z of the last AutonomousPosition
+ *   sent with contact set, m (0.1): the number ACE compares with 10.
+ * - `airborne`: the movement code had the body off the ground at the event (the flag the contact byte is built from);
+ *   `animAirborne`: the motion interp was off the ground (LeaveGround without HitGround: in the air or sliding).
+ * Privacy: distances, world cells (a place in the game world) and closed tokens only (no position, name or guid).
+ * At most MAX_UNASKED_EVENTS per page.
+ *
+ * TELEM.unasked-move-own-recall (2026-12-21) — did the player (or the game's rules) ask for it? Prod, stock ACE, end
+ * of retail: three characters each got `via` `tp` 13.8-18.2 m into cell 0x01AC011F, which holds a Life Stone in the
+ * stock world: their own lifestone recalls (or deaths) from within 50 m of the stone, reported as unasked.
+ * - `recallMs`: ms since the page last sent a request that teleports its own player other than a portal Use: a
+ *   recall game action (SELF_TELEPORT_ACTIONS) or a cast of a spell whose SpellTable type moves the caster
+ *   (castTeleportsCaster). null: none since the last arrival, or the server refused it (RECALL_REFUSAL_CODES).
+ * - `diedMs`: ms since the page saw its own player die (tick's `dead` turning true: the flag the death handling
+ *   runs on). null: no death since the last arrival.
+ * - `useMs`: ms since the page last sent a Use / UseWithTarget of any object (an NPC, lever or gem whose use
+ *   teleports). Context only, never a verdict: most Uses teleport nobody.
+ * For `tp` the three are measured to the PlayerTeleport (the time the server took to act; the wait in portal space
+ * is not in them); for `blip` / `recreate` to the placement. They start again at each arrival, as the contact fields do.
+ * Telemetry only: nothing is sent differently.
+ *
+ * TELEM.unasked-move-last-sends (2026-12-21) — which of our own sends could the server have answered? The AC1999
+ * server forces a position from three places only (read from its source, not reproduced): a MoveToState whose
+ * position is 10 m or more from its copy, a Jump 10 m or more from it, an AutonomousPosition 25 m or more from it.
+ * `apMs` covers the third; these cover the other two, in every era (the sends are the shared ones):
+ * - `mtsMs`: ms since the last MoveToState sent (MovementSync's 'mts' positions, a soul emote's included).
+ * - `mtsDist`: m (0.1) from the position that MoveToState carried to the last position sent (the `from` of `dist`),
+ *   measured the way `dist` is (sentDistance); 0 = the MoveToState was the last position sent.
+ * - `jumpMs`: ms since the last Jump action sent (GameActionType.Jump 0xF61B, through actionSent).
+ * null: none since the last arrival (they share the contact fields' ledger, so they start again where those do, and
+ * `via` `tp` reads the sends before the PlayerTeleport). Telemetry only.
  */
 export const UNASKED_MOVE = 'portal_unasked_move' as const;
 export const UNASKED_MOVE_VIAS = ['tp', 'blip', 'recreate'] as const;
 export type UnaskedMoveVia = typeof UNASKED_MOVE_VIAS[number];
 export const UNASKED_SHORT_HOP_M = 50;
 export const MAX_UNASKED_EVENTS = 6;
+/**
+ * TELEM.unasked-move-own-recall — the GameActions that ask the server to teleport the sender (@ac/network
+ * GameActionType; ACE Player_Location.cs HandleActionTeleToHouse / TeleToLifestone / TeleToMarketPlace /
+ * RecallAllegianceHometown / TeleToMansion / TeleToPkArena / TeleToPklArena): TeleToPklArena 0x0026, TeleToPkArena
+ * 0x0027, TeleToLifestone 0x0063, TeleToHouse 0x0262, TeleToMansion 0x0278, TeleToMarketPlace 0x028D,
+ * RecallAllegianceHometown 0x02AB. Every sender (the chat commands, main.ts's arena helpers) goes through
+ * serializeTrackedGameAction → actionSent. The 1999 command table has none of them (lifestone recall was a spell).
+ */
+export const SELF_TELEPORT_ACTIONS: ReadonlySet<number> = new Set([0x0026, 0x0027, 0x0063, 0x0262, 0x0278, 0x028d, 0x02ab]);
+/**
+ * The WeenieErrors with which ACE's recall handlers refuse or cancel a recall (Player_Location.cs:59-640): the
+ * recall the page asked for is not coming, so `recallMs` goes back to null and a later server teleport is not read
+ * as the player's own. YoureTooBusy (0x001D) is left out: a second /ls during a running recall draws it and the
+ * first recall still happens. A refusal outside this list (ACE's "not attuned to a sanctuary" chat line, another
+ * emulator's own answer) leaves `recallMs` running; the reader's time bound is what limits it.
+ */
+export const RECALL_REFUSAL_CODES: ReadonlySet<number> = new Set([
+  0x0414, // YouAreNotInAllegiance
+  0x047f, // YouMustOwnHouseToUseCommand
+  0x0480, // YourMonarchDoesNotOwnAMansionOrVilla
+  0x0481, // YourMonarchsHouseIsNotAMansionOrVilla
+  0x0482, // YourMonarchHasClosedTheMansion
+  0x0498, // YouHaveMovedTooFar (the recall's own end check: over 8 m from where it began)
+  0x04cc, // YouHaveBeenInPKBattleTooRecently
+  0x054c, // YourAllegianceDoesNotHaveHometown
+  0x055d, // ExitTrainingAcademyToUseCommand
+  0x055f, // OnlyPKsMayUseCommand
+  0x0560, // OnlyPKLiteMayUseCommand
+  0x0593, // OlthoiCanOnlyRecallToLifestone
+]);
+/** GameActionType.UseWithTarget. */
+const ACTION_USE_WITH_TARGET = 0x0035;
+/** TELEM.unasked-move-last-sends — GameActionType.Jump. */
+const ACTION_JUMP = 0xf61b;
+/** SpellTable MetaSpellType (ACE SpellType.cs; the 1999 table uses the same numbers): PortalRecall, PortalSending, FellowPortalSending. */
+const SPELL_PORTAL_RECALL = 6;
+const SPELL_PORTAL_SENDING = 8;
+const SPELL_FELLOW_PORTAL_SENDING = 13;
+
+/**
+ * TELEM.unasked-move-own-recall — a cast of this spell teleports its caster, read from the era's SpellTable type
+ * (never a list of spell ids): PortalRecall (lifestone / portal / tie recalls) and PortalSending (lifestone
+ * sending, the town and dungeon recalls) cast with no target or on ourselves, and FellowPortalSending on anyone
+ * (the caster is in the fellowship it sends). PortalSummon is not one: its portal is then used, a watched try.
+ */
+export function castTeleportsCaster(metaSpellType: number | null | undefined, target: number | null, self: number | null): boolean {
+  if (metaSpellType === SPELL_FELLOW_PORTAL_SENDING) return true;
+  if (metaSpellType !== SPELL_PORTAL_RECALL && metaSpellType !== SPELL_PORTAL_SENDING) return false;
+  return target === null || (self !== null && target >>> 0 === self >>> 0);
+}
 /** WeenieError codes kept per event. */
 export const MAX_ERROR_CODES = 4;
 /** A chat template's longest. */
@@ -453,6 +544,38 @@ export function bodySpheresFromLayout(
 
 /** A point in the server's frame: east, north, up (m), landblock × 192 m + the cell-local offset. */
 export interface SentPoint { x: number; y: number; z: number }
+/** TELEM.unasked-move-place-and-contact — what a sent position was: its cell, its message and its contact flag. */
+export interface SentPositionInfo { cell: number; kind: 'ap' | 'mts'; contact: boolean }
+/** What the server has been sent since the last arrival (see UNASKED_MOVE). */
+interface SentContact {
+  cell: number | null; z: number | null;
+  apAt: number | null; apContact: boolean | null;
+  groundAt: number | null; groundZ: number | null;
+  /** TELEM.unasked-move-last-sends — the last MoveToState (when, and the position it carried) and the last Jump. */
+  mtsAt: number | null; mtsPoint: SentPoint | null;
+  jumpAt: number | null;
+}
+const noSends = (): SentContact => ({ cell: null, z: null, apAt: null, apContact: null, groundAt: null, groundZ: null, mtsAt: null, mtsPoint: null, jumpAt: null });
+const finiteSentPoint = (q: SentPoint | null): q is SentPoint => !!q && Number.isFinite(q.x) && Number.isFinite(q.y) && Number.isFinite(q.z);
+/** The 3-D distance (m) between two server-frame points: `dist` and `mtsDist` of `portal_unasked_move`. null: one is unknown. */
+export function sentDistance(a: SentPoint | null, b: SentPoint | null): number | null {
+  return finiteSentPoint(a) && finiteSentPoint(b) ? Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) : null;
+}
+/** TELEM.unasked-move-own-recall — when the page last asked for a teleport of its own, died, or used something, since the last arrival. */
+interface AskedFor { recallAt: number | null; diedAt: number | null; useAt: number | null }
+const nothingAsked = (): AskedFor => ({ recallAt: null, diedAt: null, useAt: null });
+
+/**
+ * `sameBlock` of `portal_unasked_move`: by the two cell ids' landblocks when both are known, else by the server-frame
+ * points. A dungeon's cells keep local origins outside 0..192 (its rooms are laid out past the landblock's square),
+ * so two rooms of one dungeon can fall in different 192 m squares (MON.unasked-move-dungeon-sameblock: prod
+ * 2026-12-21, 0x01AC011B -> 0x01AC011F read sameBlock=false).
+ */
+export function sameLandblock(fromCell: number | null, toCell: number | null, from: SentPoint | null, to: SentPoint | null): boolean | null {
+  if (fromCell !== null && toCell !== null && Number.isFinite(fromCell) && Number.isFinite(toCell)) return (fromCell >>> 16) === (toCell >>> 16);
+  if (!from || !to) return null;
+  return Math.floor(from.x / 192) === Math.floor(to.x / 192) && Math.floor(from.y / 192) === Math.floor(to.y / 192);
+}
 
 /** The server frame of a cell id + its local origin (a dungeon's cells share their landblock's frame). */
 export function serverFramePoint(cellId: number, x: number, y: number, z: number): SentPoint {
@@ -825,6 +948,22 @@ export interface PortalUnaskedMoveEvent extends Ids {
   sameBlock: boolean | null;
   indoors: boolean;
   transition: boolean;
+  cell: string | null;
+  fromCell: string | null;
+  contactSent: boolean | null;
+  contactMs: number | null;
+  apMs: number | null;
+  groundDz: number | null;
+  airborne: boolean | null;
+  animAirborne: boolean | null;
+  /** TELEM.unasked-move-own-recall — ms since the page's own recall request / its player's death / its last Use; null = none. */
+  recallMs: number | null;
+  diedMs: number | null;
+  useMs: number | null;
+  /** TELEM.unasked-move-last-sends — ms since the last MoveToState sent, its position's distance from the last position sent (m), ms since the last Jump sent; null = none. */
+  mtsMs: number | null;
+  mtsDist: number | null;
+  jumpMs: number | null;
   tp: TeleportState;
 }
 
@@ -955,6 +1094,13 @@ export class PortalUseReporter {
   /** BUG.portal-rim-brush-telemetry — the last two points of the path the server was told (prev → last is its latest swept move). */
   private prevSent: SentPoint | null = null;
   private lastSent: SentPoint | null = null;
+  /** TELEM.unasked-move-place-and-contact — the sends since the last arrival, and those a PlayerTeleport ended. */
+  private sends: SentContact = noSends();
+  private tpSends: SentContact | null = null;
+  /** TELEM.unasked-move-own-recall — what was asked for since the last arrival, and that as a PlayerTeleport found it (with its time). */
+  private asked: AskedFor = nothingAsked();
+  private tpAsked: (AskedFor & { at: number }) | null = null;
+  private wasDead = false;
   /** OBS.portal-use-late-reply — a `portal_use_failed` still listening for a late answer. */
   private late: { trigger: PortalTrigger; wcid: number; startedAt: number; verdictAt: number; waitedMs: number; actions: number } | null = null;
   /** OBS.portal-fail-net-snapshot — the session connection's getDiagnostics (setNetDiagnostics). */
@@ -1064,9 +1210,21 @@ export class PortalUseReporter {
    * A position went out to the server (MoveToState or AutonomousPosition, server frame): the server sweeps the
    * player from the last one to it (BUG.portal-rim-brush-telemetry).
    */
-  positionSent(p: SentPoint): void {
+  positionSent(p: SentPoint, info?: SentPositionInfo): void {
     if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.z)) return;
     const pt = { x: p.x, y: p.y, z: p.z };
+    const s = this.sends;
+    s.cell = info && Number.isFinite(info.cell) ? info.cell >>> 0 : null;
+    s.z = p.z;
+    if (info?.kind === 'ap') {
+      const at = this.now();
+      s.apAt = at;
+      s.apContact = info.contact === true;
+      if (s.apContact) { s.groundAt = at; s.groundZ = p.z; }
+    } else if (info?.kind === 'mts') {
+      s.mtsAt = this.now();
+      s.mtsPoint = pt;
+    }
     if (this.lastSent) this.sentSegment(this.lastSent, pt);
     this.prevSent = this.lastSent;
     this.lastSent = pt;
@@ -1146,13 +1304,26 @@ export class PortalUseReporter {
    */
   actionSent(actionType: number, useTarget?: number): void {
     if (this.late) this.late.actions++;
+    const t = u32(actionType);
+    // TELEM.unasked-move-own-recall — the page's own recall request, and its last Use of anything.
+    if (SELF_TELEPORT_ACTIONS.has(t)) this.asked.recallAt = this.now();
+    else if (t === ACTION_USE || t === ACTION_USE_WITH_TARGET) this.asked.useAt = this.now();
+    // TELEM.unasked-move-last-sends — our own Jump, kept with the positions sent.
+    else if (t === ACTION_JUMP) this.sends.jumpAt = this.now();
     const w = this.watch;
     if (!w || w.firstSendAt === null) return;
-    const t = u32(actionType);
     if (!CHAIN_BREAK_ACTIONS.has(t)) return;
     if (t === ACTION_USE && useTarget !== undefined && u32(useTarget) === w.guid) return;
     w.chainBreaks++;
     if (w.chainBreakTypes.length < MAX_MOVE_RECORDS) w.chainBreakTypes.push(t);
+  }
+
+  /**
+   * TELEM.unasked-move-own-recall — a spell cast went out (main.ts sendCastAction): its SpellTable type, its target
+   * (null: untargeted) and our own guid. One that teleports its caster (castTeleportsCaster) counts as a recall request.
+   */
+  castSent(metaSpellType: number | null | undefined, target: number | null, self: number | null): void {
+    if (castTeleportsCaster(metaSpellType, target, self)) this.asked.recallAt = this.now();
   }
 
   /** UseDone came back (0 = done). */
@@ -1169,6 +1340,8 @@ export class PortalUseReporter {
 
   /** A WeenieError or WeenieErrorWithString came back (its code only). */
   weenieError(code: number): void {
+    // TELEM.unasked-move-own-recall — the server refused or cancelled the recall: no teleport of our asking is coming.
+    if (RECALL_REFUSAL_CODES.has(u32(code))) this.asked.recallAt = null;
     const w = this.watch;
     if (!w) {
       this.lateReply('weenie_error', u32(code));
@@ -1197,6 +1370,9 @@ export class PortalUseReporter {
   teleported(): void {
     this.ledger.teleportReceived(this.now(), this.watch ? 'portal' : 'other');
     this.tpFrom = this.lastSent;
+    this.tpSends = this.sends;
+    this.sends = noSends();
+    this.tpAsked = { ...this.asked, at: this.now() };
     this.tpUnasked = !this.watch;
     this.lateReply('teleport', null);
     this.overlapping = null;
@@ -1219,34 +1395,61 @@ export class PortalUseReporter {
    * OBS.unasked-server-move — the server placed the player at `to` (server frame): call it before positionPlaced.
    * `indoors`: the placement's cell is an interior one; `transition`: a forced position that changed the movement mode.
    */
-  serverMoved(via: UnaskedMoveVia, to: SentPoint | null, o: { indoors: boolean; transition?: boolean }): void {
+  serverMoved(
+    via: UnaskedMoveVia, to: SentPoint | null,
+    o: { indoors: boolean; transition?: boolean; cell?: number | null; airborne?: boolean | null; animAirborne?: boolean | null },
+  ): void {
     const from = via === 'tp' ? this.tpFrom : this.lastSent;
+    const s = (via === 'tp' ? this.tpSends : this.sends) ?? noSends();
+    const asked = via === 'tp' ? this.tpAsked : { ...this.asked, at: this.now() };
     if (via === 'tp') {
       const unasked = this.tpUnasked;
       this.tpFrom = null;
+      this.tpSends = null;
+      this.tpAsked = null;
       this.tpUnasked = false;
       if (!unasked) return;
     }
-    const ok = (q: SentPoint | null): q is SentPoint => !!q && Number.isFinite(q.x) && Number.isFinite(q.y) && Number.isFinite(q.z);
-    const known = ok(from) && ok(to);
-    const dist = known ? Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z) : null;
+    const known = finiteSentPoint(from) && finiteSentPoint(to);
+    const dist = sentDistance(from, to);
+    const mtsDist = sentDistance(s.mtsPoint, from);
     if (via === 'tp' && (dist === null || dist > UNASKED_SHORT_HOP_M)) return;
     if (this.unaskedSent >= MAX_UNASKED_EVENTS) return;
     this.unaskedSent++;
     const m = (v: number): number => Math.round(Math.max(-99_999, Math.min(99_999, v)) * 10) / 10 + 0;
+    const at = this.now();
+    const before = (end: number, t: number | null): number | null => (t === null ? null : Math.min(86_400_000, Math.max(0, Math.round(end - t))));
+    const since = (t: number | null): number | null => before(at, t);
     this.post({
       outcome: UNASKED_MOVE, ...this.ids(), via,
       dist: dist === null ? null : m(dist),
       dz: known ? m(to.z - from.z) : null,
-      sameBlock: known ? Math.floor(from.x / 192) === Math.floor(to.x / 192) && Math.floor(from.y / 192) === Math.floor(to.y / 192) : null,
+      sameBlock: sameLandblock(s.cell, o.cell ?? null, known ? from : null, known ? to : null),
       indoors: o.indoors === true,
       transition: o.transition === true,
+      cell: cellHex(o.cell ?? null),
+      fromCell: cellHex(s.cell),
+      contactSent: s.apContact,
+      contactMs: since(s.groundAt),
+      apMs: since(s.apAt),
+      groundDz: s.z !== null && s.groundZ !== null ? m(s.z - s.groundZ) : null,
+      airborne: typeof o.airborne === 'boolean' ? o.airborne : null,
+      animAirborne: typeof o.animAirborne === 'boolean' ? o.animAirborne : null,
+      recallMs: asked ? before(asked.at, asked.recallAt) : null,
+      diedMs: asked ? before(asked.at, asked.diedAt) : null,
+      useMs: asked ? before(asked.at, asked.useAt) : null,
+      mtsMs: since(s.mtsAt),
+      mtsDist: mtsDist === null ? null : m(mtsDist),
+      jumpMs: since(s.jumpAt),
       tp: this.teleportState(),
     });
   }
 
-  /** OBS.portal-fail-teleport-state — the position update after a PlayerTeleport was applied (main.ts handleTeleportToPosition). */
-  teleportArrived(): void { this.ledger.arrivalPlaced(this.now()); }
+  /**
+   * OBS.portal-fail-teleport-state — the position update after a PlayerTeleport was applied (main.ts
+   * handleTeleportToPosition; the player's own CreateObject in the world too). The contact history starts again.
+   */
+  teleportArrived(): void { this.ledger.arrivalPlaced(this.now()); this.sends = noSends(); this.asked = nothingAsked(); }
 
   /** OBS.portal-fail-teleport-state — the LoginComplete game action went to the connection. */
   loginCompleteSent(via: TeleportLcVia | null = null): void { this.ledger.loginCompleteSent(this.now(), via); }
@@ -1292,6 +1495,10 @@ export class PortalUseReporter {
     this.early = null;
     this.prevSent = null;
     this.lastSent = null;
+    this.sends = noSends();
+    this.tpSends = null;
+    this.asked = nothingAsked();
+    this.tpAsked = null;
     this.outOfWorld = true;
   }
 
@@ -1305,6 +1512,11 @@ export class PortalUseReporter {
     this.early = null;
     this.prevSent = null;
     this.lastSent = null;
+    this.sends = noSends();
+    this.tpSends = null;
+    this.asked = nothingAsked();
+    this.tpAsked = null;
+    this.wasDead = false;
   }
 
   /**
@@ -1321,9 +1533,15 @@ export class PortalUseReporter {
   }): void {
     this.outbox.retry();
     if (this.late && this.now() - this.late.verdictAt >= LATE_REPLY_WINDOW_MS) this.lateReply('none', null);
+    const st = typeof state === 'boolean' ? { serverWalking: state, playerMoving: false, dead: false, moveTo: null } : state;
+    // TELEM.unasked-move-own-recall — the moment the page's player died (a bare boolean says nothing of death).
+    if (typeof state !== 'boolean') {
+      const dead = st.dead === true;
+      if (dead && !this.wasDead) this.asked.diedAt = this.now();
+      this.wasDead = dead;
+    }
     const w = this.watch;
     if (!w) return;
-    const st = typeof state === 'boolean' ? { serverWalking: state, playerMoving: false, dead: false, moveTo: null } : state;
     if (st.dead) { this.watch = null; return; }
     const at = this.now();
     if (st.moveTo && w.move && w.move.end === null) {

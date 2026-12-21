@@ -26,6 +26,7 @@ import { noteDatMiss, noteDatMissResolved, DAT_ARRIVAL_COALESCE_MS } from '../pa
 import { PreviewBuildHold } from '../packages/renderer/src/ui/PreviewBuildHold.js';
 import { scriptedRandomSource } from '../packages/renderer/src/ui/ChargenRandomize.js';
 import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
+import { settleTextCanvases } from '../packages/renderer/src/ui/CanvasBacking.js';
 import { openDat, DAT_PATHS } from './_harness/dat.js';
 
 /** A WebGLRenderer double: records each draw's mesh count; `lost` drives isContextLost. */
@@ -44,6 +45,14 @@ function fakeRenderer(state: { lost: boolean; draws: number[] }, domElement: unk
       state.draws.push(n);
     },
   };
+}
+
+/** fakeRenderer that also records the size of each frame read back (w, h), i.e. the canvas size a view was drawn at. */
+function sizedRenderer(state: { lost: boolean; draws: number[] }, domElement: unknown, reads: Array<[number, number]>) {
+  const r = fakeRenderer(state, domElement);
+  const read = r.readRenderTargetPixels;
+  r.readRenderTargetPixels = (t: unknown, x: number, y: number, w: number, h: number, out: Uint8Array) => { reads.push([w, h]); read(t, x, y, w, h, out); };
+  return r;
 }
 
 /** A 2D canvas double that keeps what was put into it. */
@@ -160,6 +169,68 @@ describe('GameUI redraws its offscreen views when the context is restored', () =
     const before = state.draws.length;
     glCanvas.dispatchEvent(new H.win.Event('webglcontextrestored'));
     expect(state.draws.length).toBeGreaterThan(before);
+  });
+
+  // AUDIT.canvas2d-other-kinds — each page re-render (every appearance click) and each examine makes a new view
+  // canvas; the one it replaces was dropped to the garbage collector still backed.
+  it('a re-rendered chargen page releases the view canvas it replaced; the one showing keeps its size and is drawn', () => {
+    const ui = H.ui;
+    const glCanvas = H.win.document.createElement('canvas');
+    const state = { lost: false, draws: [] as number[] };
+    const reads: Array<[number, number]> = [];
+    const figure = new THREE.Group();
+    figure.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()));
+    ui.setUIHost({
+      renderer: sizedRenderer(state, glCanvas, reads),
+      characterModelBuilder: { buildCharacterModel: () => figure.clone(), getChargenClothingColors: () => null },
+      appearanceManager: { loadPaletteColors: () => null, loadPaletteSet: () => null },
+    });
+    ui.chargenRandomSource = scriptedRandomSource([0], [0]);
+    ui.showCharacterCreate();
+    ui.wizard.currentStep = 3; // Appearance
+    const seen: HTMLCanvasElement[] = [];
+    for (let i = 0; i < 6; i++) {
+      ui.renderCharacterCreate();
+      seen.push(H.container.querySelector('.chargen-preview-canvas') as HTMLCanvasElement);
+    }
+    expect(new Set(seen).size).toBe(6);
+    const drawsBefore = state.draws.length;
+    settleTextCanvases(seen);                      // what the document observer does after each re-render
+    const showing = seen[5];
+    expect(seen.slice(0, 5).map((c) => [c.width, c.height])).toEqual(Array(5).fill([0, 0]));
+    expect([showing.width, showing.height]).toEqual([245, 371]);
+    expect(showing.isConnected).toBe(true);
+    expect(state.draws.length).toBe(drawsBefore);  // the showing view was not touched
+    // A render asked for now draws at the view's size, not at 0 x 0.
+    ui.renderChargenPreview(false);
+    expect(reads.at(-1)).toEqual([245, 371]);
+  });
+
+  it('an examine view out of the document is released, and comes back at its size, drawn again', () => {
+    const ui = H.ui;
+    const glCanvas = H.win.document.createElement('canvas');
+    const state = { lost: false, draws: [] as number[] };
+    const reads: Array<[number, number]> = [];
+    const figure = new THREE.Group();
+    figure.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()));
+    ui.setUIHost({ renderer: sizedRenderer(state, glCanvas, reads), characterModelBuilder: null, appearanceManager: null });
+    const view = H.win.document.createElement('canvas');
+    view.width = 300; view.height = 265;
+    H.container.appendChild(view);
+    ui.renderExaminePreview(view, figure);
+    expect(reads).toEqual([[300, 265]]);
+    settleTextCanvases([view]);                    // showing: never released
+    expect([view.width, view.height]).toEqual([300, 265]);
+    view.remove();                                 // the window closed, or the next examine replaced it
+    settleTextCanvases([view]);
+    expect([view.width, view.height]).toEqual([0, 0]);
+    expect(reads).toHaveLength(1);
+    H.container.appendChild(view);
+    settleTextCanvases([view]);
+    expect([view.width, view.height]).toEqual([300, 265]);
+    expect(reads).toEqual([[300, 265], [300, 265]]);
+    view.remove();
+    settleTextCanvases([view]);
   });
 
   it('a new renderer canvas moves the listener (the old canvas no longer redraws)', () => {

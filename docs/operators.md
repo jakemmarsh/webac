@@ -279,6 +279,27 @@ keeps the gap short. Note that DAT patching (`EnableDATPatching`) only carries f
 iteration is newer than the client's: a tool that leaves changed files at iteration 0 makes patching send
 nothing, so the full set is what we would host.
 
+## If your world doesn't allow automation
+
+webAC ships its own plugin layer (a VTank-style macro window, hotkeys, UtilityBelt- and Mag-Tools-style
+helpers, an agent connector). If your world's rules forbid botting or macroing, we turn off everything in it
+that acts for the player on your world: the macro window, its routines, hotkeys and stored profiles, the
+helpers that move, fight, cast, loot, use, trade, vendor, pack or type on their own, and the agent connector.
+Their chat commands and keys do nothing there but say the server doesn't allow them.
+
+What only shows information stays: a status HUD, a route arrow, dungeon and landscape maps, name tags, XP and
+mana trackers, chat colours and filters. If your rules forbid those too, tell us and we'll take them off as
+well.
+
+Worlds are added from the operators' own words: your server-list description, your site or Discord rules, or
+you asking. Open an issue (or tell us where your rules are posted) and we'll add your world the same day; the
+same route turns it back on if your rules change. The current list, with the evidence for each entry, is in
+`services/ws-tcp-bridge/src/serverCompat.ts` (`NO_AUTOMATION_WORLDS`), and the full table of what is off and
+what stays is in docs/automation-and-plugins.md, "Server policy". Today: Levistras ("A 100% Botting-Free PvE
+Server!").
+
+This covers webAC's own tools only. It can't stop a player running other software against your server.
+
 ## Opting out
 
 If you don't want your world listed in the browser launcher, open an issue

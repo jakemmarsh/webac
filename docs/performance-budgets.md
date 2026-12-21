@@ -420,6 +420,33 @@ UI replaces text and rebuilds panels by making new canvases. Now:
   = holding a backing now, attached or not; `acDebug.textCanvases()` in the
   page). The check of a build is the surface soak below.
 
+**2026-12-21, BUG.automation-window-canvas-churn: the creation rate is a budget too.**
+Retiring a dropped canvas bounds how many are held, not how many are made. Prod
+(Edge / Windows / integrated GPU, a build with the retirement fix): a macro run
+with the MiniRemote open made 118,165 text canvases in 30 min (about 65 a
+second; a player without the macro makes about 4) and lost the WebGL context at
+minute 32. The plugin windows rebuilt themselves from nothing on the
+once-a-second tick whatever had changed. Now a window is rebuilt only when what
+it shows of the run changed, and the texts that follow the run are replaced one
+at a time (`CanvasBacking.ts` `keepOrReplaceTextCanvas`; `keepVvsText`,
+`keepKitText`).
+- **Expected `textCanvasesMade` per second with a macro running**, from
+  `tests/verify-automation-canvas-churn.ts` (the real GameUI tick, happy-dom),
+  before → after, the windows named open and nothing else:
+  MiniRemote + Status HUD (4 rows) + Reporter 52 → 1.0; VirindiTank window on
+  Options 41 → 1.0, on Route with 60 waypoints 81 → 0.7; Action History +
+  Virindi UIs 6 → 3.0; Mag-Tools on Trackers / Mana with 12 items 43 → 1.5, on
+  any other tab → 0; every window closed 0. The plugin layer's share of a
+  session should be **under 5 a second** with any of these open; chat lines
+  the macro causes come on top (one canvas a wrapped row). A `resource_beat`
+  whose `textCanvasesMade` grows by more than about 20 a second between beats
+  is a window rebuilding on a timer again: look at `textCanvasBurstAt`.
+- **New timer-driven UI follows the same rule:** nothing is rebuilt when what
+  it draws is unchanged, a closed window does no work, and a changing text is
+  drawn through `keepOrReplaceTextCanvas` so an unchanged second makes nothing.
+- Not measured in a browser yet (owed live): the real rate on the deployed
+  build, and whether the context loss stops with it.
+
 ### GPU surfaces: the soak that counts them (TOOL.gpu-surface-soak, 2026-12-21)
 
 No sweep caught that bug because nothing counted 2D canvas surfaces: textures,
@@ -453,6 +480,29 @@ AC_BASE=http://localhost:<port>/ npx tsx tools/perf-soak.ts --stops 8 [--loss=gp
   (after the sweep and a GC) is within baseline + 25% + 100. The JSON
   (`verification/perf/soak-*.json`) has `surfaces: { baseline, min, max, final,
   ceiling, returnBound }`.
+- **What the page counts** (`resource_beat`, `acDebug`): `textCanvases` (DAT-font
+  and VVS text canvases holding a backing) and, since AUDIT.canvas2d-other-kinds
+  (2026-12-21), `viewCanvases` / `viewCanvasesMade`: the kept 2D canvases that
+  are not text (the examine / paperdoll / chargen / barber 3D views, the map,
+  the UB map windows, the radar disc, its coordinates and the two debug lines),
+  backed now and ever registered (`CanvasBacking.viewCanvasCounts`,
+  `acDebug.viewCanvases()`; every soak sample carries `viewCanvases`). A HUD
+  holds four and each open view one more, so in the world it reads 4 to about
+  8; a count that climbs with `viewCanvasesMade` means views are not released
+  when they leave the document. Not counted (bounded by construction): the
+  font glyph sheets and tints (48 a font), nametag line canvases (one per
+  shown line, at most 128, released with their texture), the UB map label
+  cache (600, released on eviction), the one drag-icon canvas, the go-arrow.
+- **What this soak does not exercise** (each makes canvases the text step never
+  touches; check them by hand with `acDebug.viewCanvases()` and the surface
+  count when one changes): examining creatures and players (one 3D view per
+  examine), character creation's appearance and summary views (one per click),
+  the barber, the UB map windows and their labels, UB nametags (off by
+  default), item drags, the go-arrow, vendor and trade lists, a big inventory's
+  icons (data URLs, no kept canvas), and the AC1999 and Dark Majesty panels
+  (the run is end of retail). `--surfaces-only` presses F8 / F9 / F12 only: the
+  paperdoll view is the one view canvas it makes (one per F12). The full soak
+  also opens the map (F10).
 - **Reference numbers** (2026-12-20, 144 toggles, a visible tab, the M-series
   GPU): the old code swings 500-1730 from a 155 idle and fails the return; the
   fix stays 177-184 from a 141 idle. A normal HUD holds a few hundred; the
@@ -484,7 +534,10 @@ AC_BASE=http://localhost:<port>/ npx tsx tools/perf-soak.ts --stops 8 [--loss=gp
   `tests/verify-gpu-surface-soak.ts`.
 - **Prod side** (TELEM.text-canvas-counts): every `resource_beat` carries
   `textCanvases` / `textCanvasPeak` and the monitor flags a session at 3000+
-  (docs/monitoring.md).
+  (docs/monitoring.md). TELEM.text-canvas-peak-source adds the settled peak
+  (`textCanvasSettledPeak`: what was still held once the observer had run),
+  loose canvases and the owner labels, so a one-task rebuild burst is told
+  from a pile-up (docs/monitoring.md, "Reading a text-canvas peak").
 
 **`tools/perf-soak.ts` is now a session soak.** At each stop it runs the route,
 cycles every panel with the retail default keys, fights a spawned Drudge

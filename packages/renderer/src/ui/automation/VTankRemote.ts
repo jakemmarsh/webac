@@ -16,6 +16,7 @@
  *   current status, the session's history (newest at the bottom; scrolled up,
  *   it holds still; at the bottom it follows), and Clear.
  */
+import { keepKitText } from './AutomationPanel.js';
 import type { VtActivity } from './vtActivity.js';
 import type { VTankKit, VTankWindow } from './VTankWindow.js';
 
@@ -112,10 +113,7 @@ export function renderVTankHistory(body: HTMLElement, kit: VTankKit, activity: V
     const sync = historyRowSync(view.shown, activity.lines);
     if (sync) {
       if (current !== view.currentText) {
-        const next = tag(kit.text(current, { color: c.text, maxWidth: W - 80 }), { vtank: 'history-current' });
-        at(next, 66, 4);
-        view.current.replaceWith(next);
-        view.current = next;
+        view.current = keepKitText(kit, view.current, current, { color: c.text, maxWidth: W - 80 });
         view.currentText = current;
       }
       if (sync.drop || sync.append) {
@@ -135,7 +133,7 @@ export function renderVTankHistory(body: HTMLElement, kit: VTankKit, activity: V
   if (prevBox) { const p = scroller(prevBox); held.set(activity, p.scrollTop + p.clientHeight >= p.scrollHeight - 2 ? null : p.scrollTop); }
   body.innerHTML = '';
   body.appendChild(at(kit.text('Current:', { color: c.dim }), 6, 4));
-  const cur = at(tag(kit.text(current, { color: c.text, maxWidth: W - 80 }), { vtank: 'history-current' }), 66, 4);
+  const cur = at(tag(keepKitText(kit, null, current, { color: c.text, maxWidth: W - 80 }), { vtank: 'history-current' }), 66, 4);
   body.appendChild(cur);
   const box = tag(document.createElement('div'), { vtank: 'history-list' });
   Object.assign(box.style, { position: 'absolute', left: '6px', top: '24px', width: `${W - 12}px`, height: `${H - 54}px` });

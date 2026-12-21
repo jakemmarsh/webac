@@ -25,6 +25,7 @@ import { buyList, sellList, testModeLines, vendorRound } from './autoVendor.ts';
 import { equipPlan, profileFromWorn, toTakeOff } from './equipProfiles.ts';
 import { exportXpPolicy, flattenXpPlan, importXpPolicy, planXp, xpTargetLabel } from './autoXp.ts';
 import { parseMyQuestsLine, type QuestTracker } from '../questTracker.ts';
+import { ubCommandActs } from '../ServerAutomationPolicy.ts';
 import { bestGraniteIron, bloodThirstBonus, planTinkers, tinkerChance, tinkerRule, TINKER_SKILL_NAMES, type TinkerBag, type TinkerRow, type TinkerStep } from './tinker.ts';
 
 export interface UbSelf { guid: number; name: string; heading: number; coords: string | null; cell: string; pos: { x: number; y: number; z: number }; vitae: number; pyreals: number; unassignedXp: number; combatMode: string }
@@ -246,9 +247,18 @@ export class UbRuntime {
    * A `/ub …` line, answered with chat lines (later lines come through host.print), or null when it isn't
    * one. `lootRules` is the automation window's loot-set lookup, when it has a profile loaded.
    */
+  /**
+   * POLICY.no-automation-worlds — the line to answer with while the world forbids automation (main.ts), else null.
+   * While it is set only the verbs that read or show run (UB_INFORM_VERBS); aliases, game events, delayed
+   * commands, prepclick and AutoVendor on a vendor's opening do nothing.
+   */
+  actingBlock: () => string | null = () => null;
+
   async command(line: string, lootRules?: (name: string) => LootRule[] | null): Promise<string[] | null> {
     const m = /^\s*[/@]+ub(?:\s+(.*))?$/i.exec(line);
     if (!m) return null;
+    const block = this.actingBlock();
+    if (block !== null && ubCommandActs(line)) return [block];
     if (lootRules) this.lootContext = lootRules;
     const rest = (m[1] ?? '').trim();
     const sp = rest.indexOf(' ');
@@ -931,13 +941,13 @@ export class UbRuntime {
    * (the line goes no further). Aliases can't recurse into themselves past a few levels.
    */
   onChatSend(line: string): boolean {
-    if (!this.store.bool('Aliases.Enabled') || !this.store.data.aliases.length || this.aliasDepth > 3) return false;
+    if (this.actingBlock() !== null || !this.store.bool('Aliases.Enabled') || !this.store.data.aliases.length || this.aliasDepth > 3) return false;
     this.aliasDepth++;
     try { return applyAliases(line, this.store.data.aliases, this.runner()); } finally { this.aliasDepth--; }
   }
 
   private fire(event: UbGameEventType, vars: Record<string, string | number>): void {
-    if (!this.store.bool('GameEvents.Enabled')) return;
+    if (this.actingBlock() !== null || !this.store.bool('GameEvents.Enabled')) return;
     fireGameEvent(event, vars, this.store.data.events, this.runner());
   }
 
@@ -1206,6 +1216,9 @@ export class UbRuntime {
   tick(): void {
     const h = this.host;
     const t = h.now();
+    // A world that forbids automation: nothing queued or armed acts (a rule that arrived mid-session drops them, and every job stops).
+    const acting = this.actingBlock() === null;
+    if (!acting) { this.delayed.length = 0; this.prepClick = null; for (const j of this.jobs.values()) j.cancelled = true; }
     while (this.delayed.length && this.delayed[0]!.at <= t) h.chat(this.delayed.shift()!.line);
     if (this.prepClick) {
       const d = h.dialogs();
@@ -1221,7 +1234,7 @@ export class UbRuntime {
     const v = h.vendor();
     if ((v?.guid ?? null) !== this.vendorSeen) {
       this.vendorSeen = v?.guid ?? null;
-      if (v && this.store.bool('AutoVendor.Enabled') && !this.jobs.has('vendor') && this.vendorProfile(v.name, null)) this.startVendor(null).forEach((l) => h.print(l));
+      if (acting && v && this.store.bool('AutoVendor.Enabled') && !this.jobs.has('vendor') && this.vendorProfile(v.name, null)) this.startVendor(null).forEach((l) => h.print(l));
     }
     // Game events: LoginComplete when the world is reached, Logout on leaving it, CharacterDeath on the drop line.
     // You (h.me(): the agent's whole view of you, the pack's trade notes and slots with it) only when the screen changed:

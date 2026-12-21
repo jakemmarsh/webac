@@ -14,7 +14,8 @@
  * world on their own line; world events stay one shape per world entry.
  *
  * Events, on state changes only:
- * - automation_offered: the bridge's routines answer (automation / preview UI
+ * - automation_offered: the bridge's routines answer (with `policy: 'no-automation'` when the world's
+ *   operators forbid automation, POLICY.no-automation-worlds) (automation / preview UI
  *   on for this account). Once per page per distinct answer.
  * - routine_started / routine_stopped (with a closed reason and the run's
  *   length) / routine_error (the first failed action of a run, a closed
@@ -139,6 +140,8 @@ export interface AutomationOfferedEvent extends Ids {
   outcome: 'automation_offered';
   automation: boolean;
   preview: boolean;
+  /** POLICY.no-automation-worlds: present only when the world forbids automation (the bridge's rule took effect). */
+  policy?: 'no-automation';
 }
 export interface RoutineStartedEvent extends Ids {
   outcome: 'routine_started';
@@ -259,6 +262,8 @@ export class AutomationReporter {
   private automation: boolean | null = null;
   private preview: boolean | null = null;
   private offeredSent: string | null = null;
+  /** The world forbids automation (the bridge's routines answer; main.ts 'automationPolicy', before the two offers). */
+  private policy: 'no-automation' | null = null;
 
   // ── The run going now ──
   private run: { kind: RoutineKind; driver: RoutineDriver; startedAt: number; countedFrom: number; errors: number; errorSent: boolean } | null = null;
@@ -293,6 +298,9 @@ export class AutomationReporter {
 
   // ── The bridge's routines answer (main.ts 'automationAccess' then 'previewAccess') ──
 
+  /** The world's automation rule with this answer: 'no-automation', or null for none. */
+  automationPolicy(policy: string | null): void { this.policy = policy === 'no-automation' ? 'no-automation' : null; }
+
   /** The automation UI is (not) offered to this account. */
   automationAccess(on: boolean): void { this.automation = on === true; }
 
@@ -300,10 +308,10 @@ export class AutomationReporter {
   previewAccess(on: boolean): void {
     this.preview = on === true;
     const automation = this.automation ?? false;
-    const key = `${automation}/${this.preview}`;
+    const key = `${automation}/${this.preview}${this.policy ? `/${this.policy}` : ''}`;
     if (key === this.offeredSent) return;
     this.offeredSent = key;
-    this.post({ outcome: 'automation_offered', ...this.ids(), automation, preview: this.preview });
+    this.post({ outcome: 'automation_offered', ...this.ids(), automation, preview: this.preview, ...(this.policy ? { policy: this.policy } : {}) });
   }
 
   // ── The plugin bar and windows (GameUI.pluginUsage) ──

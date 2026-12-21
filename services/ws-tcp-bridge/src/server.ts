@@ -71,7 +71,7 @@ import { isAutomationOutcome, sanitizeClientAutomation } from './clientAutomatio
 import { RecentEventIds } from './eventIds.js';
 import { type LookupFn, resolveTarget } from './targets.js';
 import { encodeSppHeader, stripSppHeader } from './spp.js';
-import { compatFor } from './serverCompat.js';
+import { compatFor, NO_AUTOMATION_CONNECTOR_LINE, NO_AUTOMATION_PAGE_LINE, NO_AUTOMATION_POLICY, NO_AUTOMATION_REASON, parseNoAutomationServers, serverOfAccountKey } from './serverCompat.js';
 import { RoutineTokens, handleRoutines, readCharacterList, readCharacterList1999 } from './routines.js';
 import { AgentRelay, accountKey, type RelayPeer } from './relay.js';
 import { handleMcp, parseMcpTokens } from './mcpHttp.js';
@@ -409,6 +409,16 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
   // new one (BUG.routines-401-during-drain); without the secret, tokens are this process's own.
   const routineTokens = new RoutineTokens(now, config.handoverSecret ? new Sealer(config.handoverSecret) : null);
   const routinesServer = (t: Target): string => (t.key === 'pinned' ? `local-${config.era ?? 'eor'}` : t.key);
+  // POLICY.no-automation-worlds — worlds whose operators forbid automation (serverCompat.NO_AUTOMATION_WORLDS,
+  // BRIDGE_NO_AUTOMATION_SERVERS): no routines token or store and no Claude connector there; the page keeps only its
+  // information tools (the routines answer's `policy`).
+  const noAutomation = config.noAutomationServers ?? parseNoAutomationServers(undefined);
+  /** A routines server key's world forbids automation. */
+  const serverForbidsAutomation = (server: string): boolean => noAutomation.has(server.toLowerCase());
+  /** The session's target world forbids automation (its id, or a pinned bridge's `local-<era>`). */
+  const targetForbidsAutomation = (t: Target | null): boolean => !!t && (noAutomation.has(t.key.toLowerCase()) || serverForbidsAutomation(routinesServer(t)));
+  /** The connector's answer for an account key (`server:account`) on such a world, or null. */
+  const connectorPolicy = (key: string | null): string | null => (key && serverForbidsAutomation(serverOfAccountKey(key)) ? NO_AUTOMATION_CONNECTOR_LINE : null);
   const tokenSweep = setInterval(() => routineTokens.sweep(), 60_000);
   tokenSweep.unref?.();
 
@@ -579,9 +589,9 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
         return;
       }
     }
-    if (path === '/routines') return handleRoutines(req, res, routineTokens, routineStore);
+    if (path === '/routines') return handleRoutines(req, res, routineTokens, routineStore, (server) => (serverForbidsAutomation(server) ? { error: NO_AUTOMATION_REASON, policy: NO_AUTOMATION_POLICY } : null));
     if (oauth && (path.startsWith('/.well-known/oauth') || path.startsWith('/oauth/'))) { void handleOAuth(req, res, oauth, config.mcpConnectPage).then((handled) => { if (!handled) baseHandler(req, res); }).catch((e) => { log('warn', 'oauth_error', { error: String((e as Error)?.message ?? e) }); if (!res.headersSent) { res.writeHead(500); res.end(); } }); return; }
-    if (path === '/mcp' && relayOn) { void handleMcp(req, res, mcpAuth, relay, oauth ? `${oauth.resource.replace(/\/mcp$/, '')}/.well-known/oauth-protected-resource` : null).catch((e) => { log('warn', 'mcp_error', { error: String((e as Error)?.message ?? e) }); if (!res.headersSent) { res.writeHead(500); res.end(); } }); return; }
+    if (path === '/mcp' && relayOn) { void handleMcp(req, res, mcpAuth, relay, oauth ? `${oauth.resource.replace(/\/mcp$/, '')}/.well-known/oauth-protected-resource` : null, connectorPolicy).catch((e) => { log('warn', 'mcp_error', { error: String((e as Error)?.message ?? e) }); if (!res.headersSent) { res.writeHead(500); res.end(); } }); return; }
     return baseHandler(req, res);
   });
   const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: config.maxPayload });
@@ -1169,10 +1179,13 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
         if (pairText.startsWith('{"relayHello"')) {
           let ticket = '';
           try { ticket = String((JSON.parse(pairText) as { relayHello?: unknown }).relayHello ?? ''); } catch { /* not JSON */ }
-          const key = oauth && relayOn ? oauth.openRelayTicket(ticket) : null;
+          const opened = oauth && relayOn ? oauth.openRelayTicket(ticket) : null;
+          // A tab on a world that forbids automation links no relay (POLICY.no-automation-worlds).
+          const linkRefused = connectorPolicy(opened);
+          const key = linkRefused ? null : opened;
           if (key) { session.relayLinkKey = key; relay.register(relayPeer, key); }
-          log('info', 'relay_link', { session: id, ok: !!key });
-          ws.send(JSON.stringify({ relayLinked: key ? { ok: true } : { ok: false, message: 'the relay-link ticket was refused' } }));
+          log('info', 'relay_link', { session: id, ok: !!key, ...(linkRefused ? { policy: NO_AUTOMATION_POLICY } : {}) });
+          ws.send(JSON.stringify({ relayLinked: key ? { ok: true } : { ok: false, message: linkRefused ?? 'the relay-link ticket was refused' } }));
           return;
         }
         // A pairing code typed in the game, or an unpair (step 3): only from a session the server has logged in (or a relay link it vouched for).
@@ -1182,6 +1195,8 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
           let r: { ok: boolean; message: string; at?: number };
           if (!oauth) r = { ok: false, message: 'this server has no Claude connector' };
           else if (!key) r = { ok: false, message: 'log in first' };
+          // POLICY.no-automation-worlds: no pairing from a tab on a world that forbids automation (an unpair still goes through).
+          else if (!unpair && connectorPolicy(key)) r = { ok: false, message: connectorPolicy(key)! };
           // `at` (this bridge's clock) is what the tab keeps as its revokedBefore.
           else if (unpair) { oauth.revokeAccount(key); r = { ok: true, message: 'every Claude connection for this account is revoked', at: now() }; }
           else {
@@ -1205,6 +1220,8 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
           let r: Record<string, unknown>;
           if (!oauth) r = { ok: false, reason: 'no-connector', say };
           else if (!key) r = { ok: false, reason: 'login', say };
+          // POLICY.no-automation-worlds: a tab on a world that forbids automation joins no Claude connection.
+          else if (connectorPolicy(key)) r = { ok: false, reason: 'no-automation', say };
           else {
             // The character in the world and the tab's own unpair time come from this session's state, not another session of the account.
             const e = relay.entryOf(relayPeer);
@@ -1226,13 +1243,22 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
           ws.close();
         } else if (buf.toString('utf8').trim().toLowerCase() === 'routines') {
           // A token for /routines once the server has logged this session in (routines.ts).
-          const reason = !routineStore ? 'routines are not kept on this bridge'
-            : !session.target ? 'not connected to a server'
-            : !session.account ? 'not logged in yet' : null;
           // AGENT.automation-allowlist — whether this (server-reported) account gets the automation UI.
           const automation = !!session.target && !!session.account && automationAllowed(config.automationAccounts, routinesServer(session.target), session.account);
           // Preview UI (BRIDGE_PREVIEW_ACCOUNTS): the same rule over its own list; an empty list is nobody.
           const preview = !!session.target && !!session.account && automationAllowed(config.previewAccounts, routinesServer(session.target), session.account);
+          // POLICY.no-automation-worlds — the world's operators forbid automation: no token is issued and no routines
+          // are served, whatever the account lists say. `policy` / `policyMessage` tell the page, which keeps what only
+          // shows information and takes down what acts; `offered` is what the lists would have given (the page offers
+          // its information tools by it). `automation` / `preview` stay false, so a page from before this rule (it reads
+          // only those) offers nothing there.
+          if (targetForbidsAutomation(session.target)) {
+            ws.send(JSON.stringify({ routines: null, reason: NO_AUTOMATION_REASON, automation: false, preview: false, policy: NO_AUTOMATION_POLICY, policyMessage: NO_AUTOMATION_PAGE_LINE, offered: { automation, preview } }));
+            return;
+          }
+          const reason = !routineStore ? 'routines are not kept on this bridge'
+            : !session.target ? 'not connected to a server'
+            : !session.account ? 'not logged in yet' : null;
           // A bridge that keeps no routines still names the logged-in account, so the page keeps them in
           // its own browser storage under it (AGENT.automation-allowlist; RoutineSync's local mode).
           const who = session.target && session.account ? { server: routinesServer(session.target), account: session.account } : {};

@@ -230,7 +230,11 @@ export class RoutineTokens {
  * the issues when invalid. 401 without a valid token. CORS is open (the page
  * and the bridge differ in origin); the bearer token is the gate.
  */
-export function handleRoutines(req: IncomingMessage, res: ServerResponse, tokens: RoutineTokens, store: RoutineStore | null): void {
+export function handleRoutines(
+  req: IncomingMessage, res: ServerResponse, tokens: RoutineTokens, store: RoutineStore | null,
+  /** POLICY.no-automation-worlds: why this server's routines are not served (403), or null. A token made before the policy opens nothing. */
+  refuse: (server: string) => { error: string; policy: string } | null = () => null,
+): void {
   const cors = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, PUT', 'access-control-allow-headers': 'authorization, content-type' };
   const send = (status: number, body: unknown) => {
     res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...cors });
@@ -242,6 +246,8 @@ export function handleRoutines(req: IncomingMessage, res: ServerResponse, tokens
   const auth = BEARER.exec(req.headers.authorization ?? '');
   const who = auth ? tokens.lookup(auth[1]) : null;
   if (!who) return send(401, { error: 'log in to the game first: the token comes from your session' });
+  const refused = refuse(who.server);
+  if (refused) return send(403, refused);
   if (req.method === 'GET') {
     const doc = store.get(who.server, who.account);
     // ?since=<updatedAt> (the page re-checking for a change made elsewhere): the same document is not sent again.

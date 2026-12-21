@@ -110,6 +110,8 @@ interface Sample {
   gpuSurfaces: number | null;
   /** The UI's text canvases holding a backing now (acDebug.textCanvases; -1 on a build without it). */
   textCanvases: number;
+  /** The kept non-text 2D canvases holding a backing now (acDebug.viewCanvases: views, map, radar; -1 on a build without it). */
+  viewCanvases: number;
   frames: FrameStats;
   /** What else used the machine at this sample (hostContention). */
   host?: SampleHost;
@@ -172,6 +174,7 @@ async function sample(stop: string, phase: string): Promise<void> {
     return JSON.stringify({ geometries: r.info.memory.geometries, textures: r.info.memory.textures, programs: (r.info.programs || []).length, calls: r.info.render.calls, triangles: r.info.render.triangles,
       serverObjects: a.serverObjectManager.getAllObjects().size, sceneChildren: a.sceneManager.scene.children.length, scripts: a.physicsScriptPlayer ? a.physicsScriptPlayer.activeCount : -1, fps: avg ? 1000 / avg : 0,
       textCanvases: (window.acDebug && window.acDebug.textCanvases) ? window.acDebug.textCanvases().backed : -1,
+      viewCanvases: (window.acDebug && window.acDebug.viewCanvases) ? window.acDebug.viewCanvases().backed : -1,
       canvasCreated: window.__soakCanvases || 0, domCanvases: [...document.querySelectorAll('canvas')].filter((c) => !c.closest('#hud-chat')).length, frameMs: f }); })()`) as string);
   const health = await healthSignals(page);
   const { frameMs, ...rest } = s;
@@ -348,7 +351,7 @@ async function lossStep(mode: LossMode): Promise<LossReport> {
 const loss = LOSS === 'none' ? null : await lossStep(LOSS);
 
 writeFileSync(file, JSON.stringify({ renderer, stops: STOPS, visited, minutes: MINUTES, session: SESSION, surfacesOnly: SURFACES_ONLY, textRounds: TEXT_ROUNDS, surfaces, loss, samples }, null, 1) + '\n');
-const keys: Array<keyof Sample> = ['heapMB', 'procRssMB', 'geometries', 'textures', 'programs', 'serverObjects', 'sceneChildren', 'scripts', 'nodes', 'listeners', 'domCanvases', 'canvasCreated', 'textCanvases', 'gpuSurfaces', 'webglLost', 'canvas2dLost'];
+const keys: Array<keyof Sample> = ['heapMB', 'procRssMB', 'geometries', 'textures', 'programs', 'serverObjects', 'sceneChildren', 'scripts', 'nodes', 'listeners', 'domCanvases', 'canvasCreated', 'textCanvases', 'viewCanvases', 'gpuSurfaces', 'webglLost', 'canvas2dLost'];
 console.log(`renderer: ${renderer}   stops: ${STOPS}   samples: ${samples.length}`);
 console.log('metric'.padEnd(14) + 'start'.padStart(9) + 'max'.padStart(9) + 'end(gc)'.padStart(9) + '  per-stop idle values');
 for (const k of keys) {

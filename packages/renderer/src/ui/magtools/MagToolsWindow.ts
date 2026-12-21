@@ -56,6 +56,7 @@ import {
   mtLine, mtTradeWhitelistAdd,
 } from '@ac/shared';
 import type { VTankKit } from '../automation/VTankWindow.js';
+import { keepKitText } from '../automation/AutomationPanel.js';
 
 /** The window: mainView.xml `<view title="Mag-Tools" width="320" height="460" icon="8712">`. */
 export const MT_WINDOW = { title: 'Mag-Tools', w: 320, h: 460, icon: 0x06002208 } as const;
@@ -376,9 +377,49 @@ export class MagToolsWindow {
     else this.renderInvItems(area, ah);
   }
 
+  /** The Mana list as drawn: each listed row's item, icons and state (what paintMana cannot change in place). */
+  private manaDrawn: string[] = [];
+  private static manaShape(r: { id: number; icon: number | undefined; state: string; stateIcon: number }): string {
+    return `${r.id}/${r.icon ?? ''}/${r.state}/${r.stateIcon}`;
+  }
+
+  /**
+   * The once-a-second look (the Mana list's time column counts down between appraisals). Only Trackers → Mana
+   * shows anything that moves by the clock, so with another tab open nothing is done; there, the rows drawn
+   * stay and only the cells whose text changed are replaced (BUG.automation-window-canvas-churn: the whole
+   * window was rebuilt every second whatever tab was open). Rows added, gone, reordered or in another state:
+   * the window is drawn again. Every other change reaches the window through the host's redraw as before.
+   */
+  tick(body: HTMLElement): void {
+    const area = body.querySelector<HTMLElement>('[data-mt-page="trackers/mana"]');
+    if (!area) return;
+    if (!this.paintMana(area)) this.render(body);
+  }
+
+  private paintMana(area: HTMLElement): boolean {
+    const { kit, host } = this;
+    const c = kit.colors;
+    const rows = host.mana.rows().filter((r) => !r.hidden);
+    const lines = Array.from(area.querySelectorAll<HTMLElement>('[data-mt-mana-row]'));
+    if (rows.length !== lines.length || rows.length !== this.manaDrawn.length) return false;
+    for (let i = 0; i < rows.length; i++) if (MagToolsWindow.manaShape(rows[i]!) !== this.manaDrawn[i] || lines[i]!.dataset.mtManaRow !== String(rows[i]!.id)) return false;
+    rows.forEach((r, i) => {
+      for (const [col, text] of [['ManaItemName', r.name], ['ManaItemMana', r.mana], ['ManaItemTime', r.time]] as const) {
+        const cell = lines[i]!.querySelector<HTMLElement>(`[data-mt-col="${col}"]`);
+        if (cell) keepKitText(kit, cell.firstElementChild as HTMLElement | null, text, { color: c.text });
+      }
+    });
+    for (const [name, text] of [['ManaTotal', host.mana.manaNeededText()], ['UnretainedTotal', host.mana.unretainedText()]] as const) {
+      const old = area.querySelector<HTMLElement>(`[data-mt="${name}"]`);
+      if (old) keepKitText(kit, old, text, { color: c.text });
+    }
+    return true;
+  }
+
   private renderMana(area: HTMLElement): void {
     const { kit, host } = this;
     const c = kit.colors;
+    this.manaDrawn = [];
     // ManaList 0,0,320,380.
     const listBox = box(0, 0, MT_WINDOW.w, 380, { mtList: 'mana' });
     const list = document.createElement('div');
@@ -386,6 +427,7 @@ export class MagToolsWindow {
     const [wIcon, wName, wState, wMana, wTime] = MT_MANA_COLUMNS.map((col) => col.width);
     for (const r of host.mana.rows()) {
       if (r.hidden) continue;
+      this.manaDrawn.push(MagToolsWindow.manaShape(r));
       const line = tag(kit.row(false), { mtManaRow: String(r.id), state: r.state });
       Object.assign(line.style, { position: 'relative', height: `${ROW_H}px`, minHeight: `${ROW_H}px` });
       let x = 0;
@@ -397,20 +439,20 @@ export class MagToolsWindow {
         x += w;
       };
       cell(r.icon !== undefined ? kit.icon(r.icon, 16) : null, wIcon!, 'ManaItemIcon');
-      cell(kit.text(r.name, { color: c.text }), wName!, 'ManaItemName');
+      cell(keepKitText(kit, null, r.name, { color: c.text }), wName!, 'ManaItemName');
       cell(tag(kit.icon(r.stateIcon, 16), { mtStateIcon: String(r.stateIcon) }), wState!, 'ManaItemActive');
-      cell(kit.text(r.mana, { color: c.text }), wMana!, 'ManaItemMana');
-      cell(kit.text(r.time, { color: c.text }), wTime!, 'ManaItemTime');
+      cell(keepKitText(kit, null, r.mana, { color: c.text }), wMana!, 'ManaItemMana');
+      cell(keepKitText(kit, null, r.time, { color: c.text }), wTime!, 'ManaItemTime');
       list.appendChild(line);
     }
     listBox.appendChild(list);
     area.appendChild(listBox);
     kit.list(listBox);
     // Footer: ManaTotal 5,385; ManaRecharge 125,386; UnretainedTotal 200,385.
-    area.appendChild(tag(at(kit.text(host.mana.manaNeededText(), { color: c.text }), 5, 385), { mt: 'ManaTotal' }));
+    area.appendChild(tag(at(keepKitText(kit, null, host.mana.manaNeededText(), { color: c.text }), 5, 385), { mt: 'ManaTotal' }));
     const recharge = host.options.def('ManaManagement.AutoRecharge');
     if (recharge && this.shown(recharge)) area.appendChild(at(this.checkLabel(recharge), 125, 386));
-    area.appendChild(tag(at(kit.text(host.mana.unretainedText(), { color: c.text }), 200, 385), { mt: 'UnretainedTotal' }));
+    area.appendChild(tag(at(keepKitText(kit, null, host.mana.unretainedText(), { color: c.text }), 200, 385), { mt: 'UnretainedTotal' }));
   }
 
   /** A checkbox and its text (a mainView.xml CheckBox), bound to an option. */

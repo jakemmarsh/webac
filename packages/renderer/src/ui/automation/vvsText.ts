@@ -25,7 +25,7 @@
  * Roman isn't installed.
  */
 
-import { trackTextCanvas } from '../CanvasBacking.js';
+import { keepOrReplaceTextCanvas, trackTextCanvas } from '../CanvasBacking.js';
 
 export const VVS_FONT_FACE = '"Times New Roman", Tinos, "Liberation Serif", serif';
 /** Labels, buttons, text boxes, list rows, titles. */
@@ -72,13 +72,62 @@ export function vvsLineHeight(px: number): number {
 }
 
 /**
+ * Each font's glyph advances, measured once (BUG.automation-window-canvas-churn: every label used to measure
+ * every one of its letters again, on a new map per call). Bounded: VVS_ADVANCE_FONTS fonts (the windows use
+ * about six: 9, 11 and 13 px, GoArrow's bold and italic), VVS_ADVANCE_GLYPHS glyphs each; past either, the
+ * oldest font's map goes, or the glyph is measured and not kept. Forgotten whole when the document's fonts
+ * change (a web font arriving would change every advance), so nothing measured with a fallback face is kept.
+ */
+export const VVS_ADVANCE_FONTS = 24;
+export const VVS_ADVANCE_GLYPHS = 2048;
+const advances = new Map<string, Map<string, number>>();
+let fontsWatched: unknown = null;
+function advancesFor(font: string): Map<string, number> {
+  const fonts = (globalThis as { document?: { fonts?: { addEventListener?: (type: string, fn: () => void) => void } } }).document?.fonts;
+  if (fonts && fonts !== fontsWatched && typeof fonts.addEventListener === 'function') {
+    fontsWatched = fonts;
+    advances.clear();
+    fonts.addEventListener('loadingdone', () => { advances.clear(); vvsFontEpoch++; });
+  }
+  let m = advances.get(font);
+  if (!m) {
+    if (advances.size >= VVS_ADVANCE_FONTS) advances.delete(advances.keys().next().value as string);
+    m = new Map();
+    advances.set(font, m);
+  }
+  return m;
+}
+/** Bumped when the document's fonts change: part of every vvsTextSig, so a kept canvas is drawn again in the new face. */
+let vvsFontEpoch = 0;
+/** Fonts and glyphs remembered now (tests). */
+export function vvsAdvanceCacheSize(): { fonts: number; glyphs: number } {
+  let glyphs = 0;
+  for (const m of advances.values()) glyphs += m.size;
+  return { fonts: advances.size, glyphs };
+}
+
+type VvsTextOpts = { px?: number; maxWidth?: number; shadow?: string; bold?: boolean; italic?: boolean };
+/** Everything a renderVvsText canvas depends on, as one string (keepOrReplaceTextCanvas's `sig`). */
+export function vvsTextSig(text: string, color: string = VVS_COLORS.text, opts: VvsTextOpts = {}): string {
+  return [vvsFontEpoch, vvsFont(opts.px ?? VVS_TEXT_PX, opts), color, opts.maxWidth ?? '', opts.shadow ?? '', text].join('\u0000');
+}
+/**
+ * `old` when it already shows this text this way, else a new renderVvsText canvas in its place (old's place,
+ * position and tags; old's backing released). `old` null: a new canvas, remembered. Text a window changes on a
+ * timer is drawn and changed through this (CanvasBacking keepOrReplaceTextCanvas).
+ */
+export function keepVvsText(old: HTMLCanvasElement | null | undefined, text: string, color: string = VVS_COLORS.text, opts: VvsTextOpts = {}): HTMLCanvasElement {
+  return keepOrReplaceTextCanvas(old, vvsTextSig(text, color, opts), () => renderVvsText(text, color, opts));
+}
+
+/**
  * `text` drawn as VVS draws it, on a canvas sized to the text (wrapped to
  * `maxWidth` when given; with `shadow`, a 1 px drop shadow in that colour, as
  * DxTexture.BeginText's shadowSize 1 for UB's map labels). The canvas carries
  * the run in data-ac-run-text, as the DAT-font runs do, for tests and the
  * capture tools.
  */
-export function renderVvsText(text: string, color: string = VVS_COLORS.text, opts: { px?: number; maxWidth?: number; shadow?: string; bold?: boolean; italic?: boolean } = {}): HTMLCanvasElement {
+export function renderVvsText(text: string, color: string = VVS_COLORS.text, opts: VvsTextOpts = {}): HTMLCanvasElement {
   const px = opts.px ?? VVS_TEXT_PX;
   const font = vvsFont(px, opts);
   const canvas = document.createElement('canvas');
@@ -89,8 +138,10 @@ export function renderVvsText(text: string, color: string = VVS_COLORS.text, opt
     const lineH = vvsLineHeight(px);
     const ascent = Math.round(px * 0.891);
     if (ctx) ctx.font = font;
-    const adv = new Map<string, number>();
-    const advance = (ch: string) => { let a = adv.get(ch); if (a === undefined) { a = ctx ? ctx.measureText(ch).width : px / 2; adv.set(ch, a); } return a; };
+    // A lost context measures nothing useful, and no context measures nothing at all: neither is remembered.
+    const usable = !!ctx && !(ctx as { isContextLost?: () => boolean }).isContextLost?.();
+    const adv = usable ? advancesFor(font) : new Map<string, number>();
+    const advance = (ch: string) => { let a = adv.get(ch); if (a === undefined) { a = ctx ? ctx.measureText(ch).width : px / 2; if (adv.size < VVS_ADVANCE_GLYPHS) adv.set(ch, a); } return a; };
     const measure = (s: string) => vvsGlyphXs(s, advance, px).at(-1)!;
     const lines = opts.maxWidth ? vvsWrap(text, opts.maxWidth, measure) : [text];
     const pad = opts.shadow ? 1 : 0;

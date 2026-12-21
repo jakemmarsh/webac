@@ -43,7 +43,34 @@ export async function loadDomWindow(size: DomWindowSize = { innerWidth: 1024, in
   if (typeof mod?.Window !== 'function') {
     throw new Error(`tests/_harness/dom.ts: ${HAPPY_DOM_PKG} loaded but exports no Window constructor`);
   }
-  return new mod.Window(size);
+  const win = new mod.Window(size);
+  keepObserverCallbacks(win);
+  return win;
+}
+
+const OBSERVE_KEPT = Symbol.for('acjs.tests.observeKeepsCallback');
+
+/**
+ * happy-dom (20.10.2, lib/mutation-observer/MutationObserverListener.js) gives the observed node only a WeakRef to
+ * the listener's callback, and nothing else holds that function: after any garbage collection the observer stops
+ * delivering for good. A browser's observed node keeps its observer. Under a loaded full run that made DOM tests
+ * fail at random (the 2026-12-21 gate: tests/verify-text-canvas-retirement.ts, nothing retired, twice). While
+ * observe() builds its listener, WeakRef is a strong holder, so the callback lives as long as the node's
+ * registration does; disconnect() still removes it.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function keepObserverCallbacks(win: any): void {
+  const proto = win?.MutationObserver?.prototype;
+  if (!proto || typeof proto.observe !== 'function' || proto[OBSERVE_KEPT]) return;
+  const observe = proto.observe;
+  class Held<T extends object> { readonly #v: T; constructor(v: T) { this.#v = v; } deref(): T { return this.#v; } }
+  proto.observe = function (this: unknown, ...args: unknown[]): unknown {
+    const g = globalThis as { WeakRef: unknown };
+    const real = g.WeakRef;
+    g.WeakRef = Held;
+    try { return observe.apply(this, args); } finally { g.WeakRef = real; }
+  };
+  proto[OBSERVE_KEPT] = true;
 }
 
 /**
