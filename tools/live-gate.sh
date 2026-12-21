@@ -34,11 +34,17 @@
 # server is up only while its steps run:
 #   playthrough-eor                tools/ac1999-playthrough.ts --era eor                  ACE           bridge :9097
 #   screen-eor                     tools/screen-regression-eras.sh --ui (ERAS=eor)        ACE           bridge :9097
+#   surfaces-eor (FULL tier only)  tools/perf-soak.ts --surfaces-only                     ACE           bridge :9097
 #   playthrough-classicace-customdm  … --era classicace-customdm                          ClassicACE    bridge :9098
 #   screen-classicace-customdm     … (ERAS=classicace-customdm)                           ClassicACE    bridge :9098
 #   screen-classic-dereth          … (ERAS=classic-dereth)                                GDL-Classic   bridge :9099
 #   playthrough-ac1999-retail      … --era ac1999-retail (the tool's default era)         AC1999 server bridge :9312
 #   screen-ac1999-retail           … (ERAS=ac1999-retail; AC1999 lane added 2026-11-07)  AC1999 server bridge :9312
+# surfaces-eor (TOOL.gpu-surface-soak, 2026-12-21) counts the IOSurfaces this browser's GPU process holds through
+# 144 panel toggles and a graphics loss (docs/performance-budgets.md "GPU surfaces"): BUG.text-canvas-backing-churn
+# climbed to the GPU process's 16,384 limit with every other count flat. It judges surfaces only on a Mac with the
+# real GPU (with --no-gpu, or off macOS, it runs the workload and says the surface budgets did not run), which is
+# why it is not in the fast tier: the play-throughs and screen captures never count surfaces.
 # The play-throughs run on a Vite this script starts from this checkout (HEAD); the screen regression
 # starts its own two (the base build and HEAD). Accounts: the play-through's per-era defaults
 # (the gate's own lgate99 / lgateeor / lgatedm, created on first use; LIVE_GATE_ACCOUNT_<AC1999|EOR|DM> override) and the screen
@@ -75,7 +81,7 @@ cd "$ROOT"
 . "$ROOT/tools/lib/deploy-gate.sh"
 MAIN="$(cd "$(git rev-parse --path-format=absolute --git-common-dir)/.." && pwd)"
 
-ALL_STEPS=(playthrough-eor screen-eor playthrough-classicace-customdm screen-classicace-customdm screen-classic-dereth playthrough-ac1999-retail screen-ac1999-retail)
+ALL_STEPS=(playthrough-eor screen-eor surfaces-eor playthrough-classicace-customdm screen-classicace-customdm screen-classic-dereth playthrough-ac1999-retail screen-ac1999-retail)
 FAST_STEPS=(playthrough-eor screen-eor playthrough-classicace-customdm screen-classic-dereth playthrough-ac1999-retail screen-ac1999-retail)
 PLAN=0 RESUME=0 BASE_REF="" EXPECT="" ONLY="" FAST=0 KEEP_SERVERS="" NO_GPU="${LIVE_GATE_NO_GPU:-}" BASE_CACHE_ON=1
 usage() { sed -n '6,15p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
@@ -109,7 +115,7 @@ if [ -n "$ONLY" ]; then
 fi
 
 # ── Each step's era: server containers, start/stop, bridge port and target ──
-step_era() { case "$1" in playthrough-*) echo "${1#playthrough-}" ;; screen-*) echo "${1#screen-}" ;; esac; }
+step_era() { case "$1" in playthrough-*) echo "${1#playthrough-}" ;; screen-*) echo "${1#screen-}" ;; surfaces-*) echo "${1#surfaces-}" ;; esac; }
 era_containers() { case "$1" in
   eor) echo "ace-db ace-server" ;; classicace-customdm) echo "classicace-db classicace-server" ;;
   classic-dereth) echo "gdl-classic-db gdl-classic-server" ;; ac1999-retail) echo "acjs-ac1999-db acjs-ac1999-server" ;; esac; }
@@ -450,6 +456,15 @@ run_step() {
       SCREEN_CAPTURES="$caps" ERAS="$era" EOR_BRIDGE="ws://localhost:$(era_bridge eor | cut -d' ' -f1)" CACE_BRIDGE="ws://localhost:$(era_bridge classicace-customdm | cut -d' ' -f1)" \
         GDL_BRIDGE="ws://localhost:$(era_bridge classic-dereth | cut -d' ' -f1)" AC1999_BRIDGE="ws://localhost:$(era_bridge ac1999-retail | cut -d' ' -f1)" run_cmd "$step" "$log" bash tools/screen-regression-eras.sh "${args[@]}"; rc=$?
       [ -f "$report" ] && cp "$report" "$RUN/$step-report.md" && report="$RUN/$step-report.md" ;;
+    surfaces-*)
+      [ -n "${LIVE_GATE_NO_STACK:-}" ] || ensure_vite || return 1
+      acct="$(era_account "$era")"
+      [ -n "${LIVE_GATE_NO_STACK:-}" ] || ensure_account "$era" "$acct" "$port" "$step"
+      args=(--surfaces-only)
+      [ -n "$NO_GPU" ] && args+=(--swiftshader)
+      say "$step: AC_BASE=http://localhost:${VITE_PORT:-0}/ AC_BRIDGE=ws://localhost:$port AC_ACCOUNT=$acct npx tsx tools/perf-soak.ts ${args[*]}"
+      run_cmd "$step" "$log" env AC_BASE="http://localhost:${VITE_PORT:-0}/" AC_BRIDGE="ws://localhost:$port" AC_ACCOUNT="$acct" AC_PASSWORD="$acct" npx tsx tools/perf-soak.ts "${args[@]}"; rc=$?
+      report="$log" ;;
   esac
   record "$step" "$([ "$rc" = 0 ] && echo pass || echo fail)" "$(( $(date +%s) - t0 ))" "${report#"$ROOT"/}"
   return "$rc"

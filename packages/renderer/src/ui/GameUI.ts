@@ -62,7 +62,7 @@ import { AutomationPanel, hudStripText, type AutomationKit, type RoutineEditor }
 import { VTankWindow, type VTankKit, type VTankSource } from './automation/VTankWindow.js';
 import { attachVTankFileDrop, guardPageFileDrops, pickVTankFiles } from './automation/vtankFileIn.js';
 import { renderVvsText, vvsFieldStyle, VVS_COLORS, VVS_TAB_PX } from './automation/vvsText.js';
-import { releaseCanvas } from './CanvasBacking.js';
+import { onCanvasRestored, releaseCanvas } from './CanvasBacking.js';
 import { renderUbMainWindow, UB_MAIN_SIZE, type UbMainSource } from './automation/UbMainWindow.js';
 import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js';
 import { DECAL_PLUGINS_LABEL, DECAL_PLUGINS_OPTION_KEY, readDecalPlugins, writeDecalPlugins } from './automation/DecalPlugins.js';
@@ -532,6 +532,7 @@ import { isRetailContainer, sideContainerFixedSlots } from '../inventory/RetailI
 import { ITEM_LIST_DROP_STRINGS } from '../inventory/ItemHolderPlacement.js';
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
 import { PanelPressGuard } from './PanelPressGuard.js';
+import { DatScrollbarBindings } from './DatScrollbarBindings.js';
 import { sharedDoubleClick } from './DoubleClickAcrossRedraw.js';
 import { captureScroll, restoreScroll, unrestoredScroll, type ScrollSnapshot } from './ScrollKeep.js';
 
@@ -2285,7 +2286,7 @@ export class GameUI {
   } = {};
   // Context menu / split dialog / tooltip
   /** REND.gameui-listener-observer-leaks — live bindDatScrollbarWidget bindings, by column. */
-  private datScrollbarBindings = new Map<HTMLElement, { dispose: () => void; seenConnected: boolean }>();
+  private datScrollbarBindings = new DatScrollbarBindings();
   // CORE.17.k.b.b.a.g — the in-game HUD tooltips (UIElementManager's hover
   // machine over the elements carrying data-ac-tooltip-text: inventory
   // items, paperdoll slots, spell shortcuts, the radar), drawn as the
@@ -8915,6 +8916,8 @@ export class GameUI {
    */
   private renderExaminePreview(canvas: HTMLCanvasElement, model: THREE.Group): void {
     this.examinePreviewLast = { canvas, model };
+    // Its own 2D context restored (a GPU-process crash clears it, often after the WebGL restore drew it): draw it again.
+    onCanvasRestored(canvas, () => { const last = this.examinePreviewLast; if (last?.canvas === canvas) this.renderExaminePreview(canvas, last.model); });
     const renderer = this.uiHost?.renderer;
     if (!renderer) return;
     const w = canvas.width, h = canvas.height;
@@ -8959,6 +8962,7 @@ export class GameUI {
   private renderChargenPreview(rebuild: boolean): void {
     const canvas = this.screenContainer.querySelector('.chargen-preview-canvas') as HTMLCanvasElement | null;
     if (!canvas) return;
+    onCanvasRestored(canvas, () => this.renderChargenPreview(false));
     const view = this.chargenAppearanceViewFor();
     const pos = acToThree(view.currentPosition);
     this.renderChargenModelInto(canvas, rebuild, {
@@ -10858,6 +10862,7 @@ export class GameUI {
   private renderChargenSummaryView(rebuild = true): void {
     const canvas = this.screenContainer.querySelector('.chargen-summary-canvas') as HTMLCanvasElement | null;
     if (!canvas) return;
+    onCanvasRestored(canvas, () => this.renderChargenSummaryView(false));
     // Heading 180 = facing the camera (AC heading 0 is +y, the camera sits
     // at −y looking +y). CORE.18.f — placed through the world's (x, z, y)
     // mapping (camera at three z = AC y, looking +z) and drawn by a
@@ -12444,6 +12449,8 @@ export class GameUI {
       backgroundSize: '120px 18px',
     });
     radarContainer.appendChild(this.coordCanvas);
+    // Drawn only when the text changes: a restored (cleared) context draws it on the next HUD update.
+    onCanvasRestored(this.coordCanvas, () => { this.lastCoordText = ''; });
     // Lock-UI button — DAT el 0x10000619 (6,6) 27x27. gmRadarUI::
     // UpdateLockedStatus @ 004d7680: LockUI on → state 0x10000063 (closed
     // padlock 0x060074b7) + drag button hidden; off → state 0x10000064
@@ -14856,6 +14863,9 @@ export class GameUI {
       this.inventoryPanel = null;
       this.inventoryBurdenReadout = null;
       this.panelsWindowFrameHandle = null;
+      // BUG.panel-toggle-listener-leak — a field left pointing into the closed panel keeps the whole panel
+      // (every cell and its listeners) until the next open.
+      this.paperdollPortraitEl = null;
       // REND.gameui-listener-observer-leaks — the closed panel's scrollbars.
       this.sweepDatScrollbarBindings();
     }
@@ -15396,6 +15406,8 @@ export class GameUI {
     });
     // A re-render (the part blink) replaces the previous frame in place.
     canvas.dataset.paperdollPortrait = '';
+    // Its 2D context restored after a loss (cleared): render the doll again (a new canvas replaces this one).
+    onCanvasRestored(canvas, () => this.onPlayerObjDescChanged());
     const previous = container.querySelector(':scope > canvas[data-paperdoll-portrait]');
     if (previous) { previous.replaceWith(canvas); releaseCanvas(previous as HTMLCanvasElement); }
     else container.appendChild(canvas);
@@ -15531,14 +15543,13 @@ export class GameUI {
     // column/viewport listeners would otherwise stack — a second wheel
     // handler double-steps) and any binding whose column has since been
     // detached from the document (a rebuilt panel's old bar).
-    this.sweepDatScrollbarBindings(columnEl);
-    const binding = { dispose: (): void => {}, seenConnected: columnEl.isConnected };
-    this.datScrollbarBindings.set(columnEl, binding);
+    this.sweepDatScrollbarBindings();
+    const { binding, release } = this.datScrollbarBindings.bind(columnEl);
     const disposers: Array<() => void> = [];
     binding.dispose = () => {
       for (const d of disposers) d();
       disposers.length = 0;
-      if (this.datScrollbarBindings.get(columnEl) === binding) this.datScrollbarBindings.delete(columnEl);
+      release();
     };
 
     columnEl.innerHTML = '';
@@ -15764,18 +15775,15 @@ export class GameUI {
   }
 
   /**
-   * REND.gameui-listener-observer-leaks — dispose the DAT-scrollbar binding
-   * on `rebinding` (about to be re-bound) and every binding whose column was
-   * live once and is no longer in the document (its panel was rebuilt or
-   * closed). A column built detached (floaty chat windows render before
-   * they are appended) is kept until it has been seen connected.
+   * REND.gameui-listener-observer-leaks — dispose every DAT-scrollbar binding
+   * whose column was live once and is no longer in the document (its panel
+   * was rebuilt or closed). A column built detached (floaty chat windows
+   * render before they are appended) is kept until it has been seen
+   * connected, held weakly so one never seen goes with its panel
+   * (DatScrollbarBindings).
    */
-  private sweepDatScrollbarBindings(rebinding?: HTMLElement): void {
-    for (const [col, b] of [...this.datScrollbarBindings]) {
-      if (col === rebinding) { b.dispose(); continue; }
-      if (col.isConnected) b.seenConnected = true;
-      else if (b.seenConnected) b.dispose();
-    }
+  private sweepDatScrollbarBindings(): void {
+    this.datScrollbarBindings.sweep();
   }
 
   /* ================================================================ */
@@ -19142,6 +19150,7 @@ export class GameUI {
       }
       this.magicPanel = null;
       this.panelsWindowFrameHandle = null;
+      this.sweepDatScrollbarBindings();
     }
   }
 
@@ -23771,6 +23780,9 @@ export class GameUI {
       }
       this.mapPanel = null;
       this.mapPlayerMarker = null; this.mapHouseIcon = null; this.mapCoordsText = null;
+      // BUG.panel-toggle-listener-leak — as renderMapPanel's own clean-up: nothing points into the closed panel.
+      this.mapCanvas = null;
+      this.mapImage = null;
       this.panelsWindowFrameHandle = null;
     }
   }
@@ -24001,6 +24013,7 @@ export class GameUI {
       width: `${mapW}px`, height: `${mapH}px`,
     });
     this.mapCanvas = mapCanvas;
+    onCanvasRestored(mapCanvas, () => { if (this.mapCanvas === mapCanvas) this.updateMapMarkers(); });
 
     // VISUAL.77/.25/.103 — load the real in-game Dereth map (0x0600127d): the
     // full-color landmass with all town/dungeon/landmark pictograms AND the

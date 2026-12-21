@@ -129,7 +129,8 @@ const LOCAL_NETWORK_ARGS = ['--disable-features=LocalNetworkAccessChecks,BlockIn
 
 export async function launchBrowser(opts: Pick<SessionOptions, 'gpu' | 'bypassCSP'> = {}): Promise<Browser> {
   const extra = opts.bypassCSP ? LOCAL_NETWORK_ARGS : [];
-  if (opts.gpu) return chromium.launch({ headless: true, channel: 'chromium', args: [...GPU_ARGS, ...extra] });
+  // AC_HEADED=1: a visible window on the real GPU (the surface soak's reference numbers were measured in one).
+  if (opts.gpu) return chromium.launch({ headless: process.env.AC_HEADED !== '1', channel: 'chromium', args: [...GPU_ARGS, ...extra] });
   return chromium.launch({
     args: [...SWIFTSHADER_ARGS, ...extra],
     ...(existsSync(REMOTE_CHROMIUM) ? { executablePath: REMOTE_CHROMIUM } : {}),

@@ -48,6 +48,52 @@ function session(): WorldEvent[] {
   return events;
 }
 
+const TEXT_CANVASES = path.join(__dirname, '..', 'tools', 'monitor', 'text-canvases.py');
+function textCanvasFindings(lines: string[], args: string[] = []): string[] {
+  return execFileSync('python3', [TEXT_CANVASES, ...args], { input: `${lines.join('\n')}\n` }).toString().split('\n').filter(Boolean);
+}
+/** One trace's beats with the given text-canvas readings (now, peak since the previous beat). */
+function beatsWith(trace: string, readings: Array<[number, number]>): WorldEvent[] {
+  const events: WorldEvent[] = [];
+  const clock = { t: 1000 };
+  let i = 0;
+  const r = new WorldReporter({
+    endpoint: 'http://x/client-preworld', build: 'b1', trace, era: () => 'eor', server: () => 'coldeve',
+    now: () => clock.t, send: (_u, b) => { events.push(JSON.parse(b) as WorldEvent); },
+  });
+  r.setSources({
+    screen: () => 'world', errors: () => 0,
+    textCanvases: () => ({ tracked: 40_000, retired: 100, revived: 0, backed: readings[i][0] }),
+    textCanvasPeak: () => readings[i++][1],
+  });
+  r.enteredWorld();
+  for (let t = 0; t < RESOURCE_BEAT_VISIBLE_MS * readings.length; t += 1000) { clock.t += 1000; r.tick(); }
+  return events.filter((e) => e.outcome === 'resource_beat');
+}
+
+describe('text-canvases.py and TELEM.text-canvas-counts', () => {
+  it('a page holding 3000+ text canvases (now or at its peak) is a finding with its trace; a normal HUD is not', () => {
+    const normal = beatsWith('1111111111111111', [[180, 240], [184, 2999]]).map(worldLine);
+    const climbing = beatsWith('2222222222222222', [[900, 1200], [3000, 3000], [12_500, 12_700]]).map(worldLine);
+    const storm = beatsWith('3333333333333333', [[190, 9000]]).map(worldLine);
+    expect(climbing[1]).toMatch(/ textCanvases=3000 textCanvasPeak=3000 textCanvasesMade=40000 textCanvasesRetired=100 textCanvasesRevived=0 /);
+    const out = textCanvasFindings([...normal, ...climbing, ...storm]);
+    expect(out).toHaveLength(2); // one line per trace, its worst beat, worst first
+    expect(out[0]).toMatch(/^FINDING text canvases >= 3000: trace="2222222222222222" .* beat=3 .*textCanvases=12500 textCanvasPeak=12700 /);
+    expect(out[1]).toMatch(/^FINDING text canvases >= 3000: trace="3333333333333333" .*textCanvases=190 textCanvasPeak=9000 /);
+    expect(out.join()).not.toContain('ip=');
+    expect(textCanvasFindings(normal)).toEqual([]);
+    expect(textCanvasFindings(normal, ['--min', '2999'])).toHaveLength(1);
+    // The launch filter still treats every beat as routine: the finding has its own section in check.sh.
+    expect(filter([...climbing, ...storm])).not.toContain('resource_beat');
+  });
+  it('a beat from an older page (no text-canvas fields) is never a finding', () => {
+    const old = session().filter((e) => e.outcome === 'resource_beat').map(worldLine);
+    expect(old.join()).not.toContain('textCanvases');
+    expect(textCanvasFindings(old)).toEqual([]);
+  });
+});
+
 describe('launch-filter.sh and TELEM.resource-beat', () => {
   it('beats are routine (interval and context_lost alike); the unrestored loss still alerts on world_left', () => {
     const evs = session();

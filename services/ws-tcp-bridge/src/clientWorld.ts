@@ -275,6 +275,15 @@ export interface ClientResourceBeatEvent extends WorldIds {
   domCanvases: number | null;
   /** Width × height summed over the document's canvases; offscreen view renders since page load. */
   canvasPx: number | null;
+  /**
+   * TELEM.text-canvas-counts — the UI's text canvases holding a backing now / the peak since the previous beat /
+   * running totals made, retired, revived. Absent from the log line of a page older than 2026-12-21 (null).
+   */
+  textCanvases: number | null;
+  textCanvasPeak: number | null;
+  textCanvasesMade: number | null;
+  textCanvasesRetired: number | null;
+  textCanvasesRevived: number | null;
   viewRenders: number | null;
   glContexts: number | null;
   fxEmitters: number | null;
@@ -1226,6 +1235,11 @@ export function sanitizeClientWorld(body: unknown): ClientWorldEvent | null {
       domNodes: uint(b.domNodes, 10_000_000),
       domCanvases: uint(b.domCanvases, 1_000_000),
       canvasPx: uint(b.canvasPx, 2_147_483_647),
+      textCanvases: uint(b.textCanvases, 10_000_000),
+      textCanvasPeak: uint(b.textCanvasPeak, 10_000_000),
+      textCanvasesMade: uint(b.textCanvasesMade, 1_000_000_000),
+      textCanvasesRetired: uint(b.textCanvasesRetired, 1_000_000_000),
+      textCanvasesRevived: uint(b.textCanvasesRevived, 1_000_000_000),
       viewRenders: uint(b.viewRenders, 1_000_000_000),
       glContexts: uint(b.glContexts, GL_CONTEXTS_MAX),
       fxEmitters: uint(b.fxEmitters, 1_000_000),

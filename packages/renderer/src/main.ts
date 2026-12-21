@@ -7,7 +7,7 @@
  */
 import { outdoorGroundY, floorSearchFromY, traceGroundAlongPath, interiorGroundY, objectLandingZ, unwalkableTerrainNormal, standsOnTerrain, type OutdoorGroundSources, type ObjectSurfaceSources } from './world/outdoorGround.js';
 import * as THREE from 'three';
-import { installCpuBacked2dCanvases, installTextCanvasRetirement } from './ui/CanvasBacking.js';
+import { canvasRestoreCounts, installCanvasRestore, installCpuBacked2dCanvases, installTextCanvasRetirement, takeTextCanvasBackedPeak, textCanvasCounts } from './ui/CanvasBacking.js';
 import { installContextHealth, uiCanvasHealth, liveWebGlContexts } from './ui/ContextHealth.js';
 import { ContextLostNotice } from './ui/ContextLostNotice.js';
 import { probeWebGl2 } from './boot/WebGlDiagnosis.js';
@@ -537,6 +537,7 @@ import { CASE_VERBATIM_RETRY_DELAY_MS, RESUME_HEALTHY_MS, RESUME_PAGE_CAP, RESUM
 // BUG.ui-text-blank-iosurface-exhaustion — CPU-backed 2D canvases before any UI exists.
 installCpuBacked2dCanvases();
 installTextCanvasRetirement();
+installCanvasRestore();
 // Count graphics-context losses for tooling and logs (ContextHealth.ts).
 installContextHealth();
 
@@ -1467,6 +1468,9 @@ async function main() {
     viewRenders: viewRenderCount,
     // TELEM.resource-beat — the JS heap and DOM size, read once per 15 visible minutes in the world.
     ...pageResourceSources(document, performance as Performance & { memory?: { usedJSHeapSize?: unknown } }),
+    // TELEM.text-canvas-counts — the UI's text canvases that hold a backing (counters; no DOM walk).
+    textCanvases: textCanvasCounts,
+    textCanvasPeak: takeTextCanvasBackedPeak,
   });
   // PERF.slow-first-minute-diagnostics — the main-thread work outside frameStep (telemetry/MainThreadCost.ts).
   worldReporter.setHandlerMeters(netHandlerCost, streamHandlerCost);
@@ -6807,6 +6811,7 @@ async function main() {
     // RELEASE.first-minute — every way out of the world comes through here; the call sites
     // name the exit first, so this only closes a session none of them named.
     worldReporter?.left('disconnected');
+    portalUseReporter?.worldLeft();
     // Combat/target chain — same 4-step clear as FAITHFUL.459-461 plus the
     // FAITHFUL.463 melee-approach trio.
     currentTargetGuid = null;
@@ -9075,7 +9080,7 @@ async function main() {
   installUnloadSessionClose(window, {
     module: gameUI, connection: aceConnection,
     reporter: {
-      pageUnloading: () => { preworldReporter?.pageUnloading(); worldReporter?.left('closed_tab'); },
+      pageUnloading: () => { preworldReporter?.pageUnloading(); worldReporter?.left('closed_tab'); portalUseReporter?.worldLeft(); },
       pageRestored: () => preworldReporter?.pageRestored(),
     },
     after: () => pageStorage('session').setItem('aceDisconnectTime', Date.now().toString()),
@@ -9295,6 +9300,7 @@ async function main() {
     // TELEMETRY.account-taken-endcause — our own deliberate disconnect (a world still up here ends
     // by our hand, not a drop); a no-op when the session already ended.
     worldReporter?.left('disconnected', { endCause: 'local' });
+    portalUseReporter?.worldLeft();
     if (gameStarted || gameplayUi.isShown) teardownWorldState();
     aceConnection.disconnect();
     gameUI.hideDisconnectedScreen();
@@ -9401,7 +9407,7 @@ async function main() {
     if (!sessionLifecycle.inWorld) preworldReporter?.dropped(null, cause, net, loggingOut);
     const verdict = handleUnexpectedDrop({
       lifecycle: sessionLifecycle,
-      reportLeft: () => worldReporter?.left('disconnected', { endCause: cause, net, loggingOut }),
+      reportLeft: () => { worldReporter?.left('disconnected', { endCause: cause, net, loggingOut }); portalUseReporter?.worldLeft(); },
       teardownWorld: () => {
         linkCheck.stop();
         if (gameStarted || gameplayUi.isShown) teardownWorldState();
@@ -9599,6 +9605,7 @@ async function main() {
     drainHandover.reset();
     // OBS.drop-during-logout — an end that came while a logout was pending says so.
     worldReporter?.left('disconnected', { ...(endCause ? { endCause, net } : {}), ...boot, loggingOut: sessionLifecycle.logoutPending });
+    portalUseReporter?.worldLeft();
     sessionLifecycle.noteDisconnected();
     sessionLifecycle.endResume();
     if (gameStarted || gameplayUi.isShown) teardownWorldState();
@@ -13961,6 +13968,7 @@ async function main() {
         // VirindiTank's macro ends with the login (RoutineEngine.loggedOut): stopped before the session's summary goes.
         try { agentLoginTap?.loggedOut(); } catch (e) { console.warn('[AC] routine logout stop threw', e); }
         worldReporter?.left('logout');
+        portalUseReporter?.worldLeft();
         gameUI.noteLogOffExecuted(); // ExecuteLogOff: logOffRequested = false
         magTools?.loggedOut();
         if (gameStarted || gameplayUi.isShown) teardownWorldState();
@@ -17476,6 +17484,10 @@ async function main() {
           { itemTypes: 0xFFFFFFFF, minValue: -1, maxValue: -1 }, // debug vendor: takes anything with value
         );
       },
+      /** TELEM.text-canvas-counts — the UI's text canvases (CanvasBacking): tools/perf-soak.ts samples it. */
+      textCanvases: textCanvasCounts,
+      /** BUG.text-blank-after-gpu-crash — 2D canvases lost / redrawn on restore / never restored (CanvasBacking). */
+      canvasRestore: canvasRestoreCounts,
       collisionState: () => ({
         /** False while ACE still holds us Hidden in a login / teleport (no LoginComplete sent yet). */
         loginComplete: !loginCompleteOutstanding,
@@ -19785,6 +19797,7 @@ async function main() {
         console.warn(`[AC:NET] Session ended (${event.endCause}${event.closeCode ? ` ${event.closeCode}` : ''}) — connection diagnostics: ${JSON.stringify(dropNet)}`);
       }
       worldReporter?.left('disconnected', { endCause: event.endCause, closeCode: event.closeCode, net: dropNet, loggingOut: loggingOutAtDrop });
+      portalUseReporter?.worldLeft();
       sessionLifecycle.noteDisconnected();
       // A teardown that throws must not swallow the drop (the listener loop only logs it): the
       // resume or the Disconnected screen below still runs.

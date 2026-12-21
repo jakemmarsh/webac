@@ -127,6 +127,36 @@ describe('OBS.portal-use-late-reply: what the server said after a portal_use_fai
     expect(b.late()[0]).toMatchObject({ lateReplyType: 'left_world', lateReplyMs: null });
   });
 
+  it('BUG.portal-watch-outlives-session: a try the session drop ended is never judged on the resume', () => {
+    // Production 2026-12-21 (trace edac057c13c2f39f): a walk-in begun just before the page saw the bridge's
+    // hard-cut close was judged portal_use_failed on the resume's connection, and the new login's
+    // TurbineChatIsEnabled (0x051D) read as its portal_late_reply.
+    const g = rig();
+    g.r.useAttempt(GATEWAY, gatewayObj, true);
+    g.run(1_000);
+    g.r.worldLeft();
+    expect(g.r.watching).toBeNull();
+    g.run(PORTAL_REPLY_MS * 2);
+    g.r.weenieError(0x051d);
+    expect(g.events).toEqual([]);
+    // Out of the world (char select, the resume's Entering World) no try starts.
+    g.r.useAttempt(GATEWAY, gatewayObj, true);
+    expect(g.r.watching).toBeNull();
+    // The next world entry watches again.
+    g.r.reset();
+    g.r.useAttempt(GATEWAY, gatewayObj, true);
+    expect(g.r.watching).toBe(GATEWAY);
+    g.run(PORTAL_REPLY_MS + 100);
+    expect(g.events.map((e) => e.outcome)).toEqual(['portal_use_failed']);
+    // A window still open at the drop ends left_world at once.
+    const b = rig();
+    b.failedUse();
+    b.r.worldLeft();
+    expect(b.late()[0]).toMatchObject({ lateReplyType: 'left_world', lateReplyMs: null });
+    b.r.weenieError(0x051d);
+    expect(b.late()).toHaveLength(1);
+  });
+
   it('only a portal_use_failed listens: a refusal, a portal_used or no event at all leaves nothing to follow', () => {
     const refused = rig();
     refused.r.useAttempt(GATEWAY, gatewayObj, true);

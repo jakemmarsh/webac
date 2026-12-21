@@ -224,7 +224,7 @@ function collect(job, out, logFile, startedAt) {
     const f = newest(join(JOB_WT, 'verification/perf'), /^soak-.*\.json$/);
     keep(f);
     if (f) r.renderer = JSON.parse(readFileSync(f, 'utf8')).renderer ?? null;
-    r.headline = tail.filter((l) => /soak budget|SOAK BUDGET|running fps|HOST CONTENDED/.test(l)).join(' · ') || null;
+    r.headline = tail.filter((l) => /soak budget|SOAK BUDGET|running fps|HOST CONTENDED|^GPU surfaces/.test(l)).join(' · ') || null;
   } else if (job.kind === 'screen-regression') {
     const rep = join(JOB_WT, 'verification/screen-regression/report.md');
     keep(rep);

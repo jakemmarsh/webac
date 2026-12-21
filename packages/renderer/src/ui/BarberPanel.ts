@@ -37,6 +37,7 @@ import {
 import { buildCreatureModeCamera } from './CreatureViewCamera.js';
 import { buildCreatureModeScene, renderSceneToCanvas } from './CreatureViewRender.js';
 import type { UIHost } from './UIHost.js';
+import { onCanvasRestored } from './CanvasBacking.js';
 import { PreviewBuildHold } from './PreviewBuildHold.js';
 import type * as THREE from 'three';
 
@@ -96,6 +97,7 @@ export class BarberPanel {
       Object.assign(c.style, { position: 'absolute', left: '0', top: '0', width: '100%', height: '100%', pointerEvents: 'none' });
       viewport.appendChild(c);
       this.canvas = c;
+      onCanvasRestored(c, () => { if (!this.closed && this.canvas === c) this.paint(); });
     } else {
       this.canvas = null;
     }

@@ -46,6 +46,7 @@
  */
 import * as THREE from 'three';
 import { decalObjectClass } from '../agent/decalObjectClass.js';
+import { canvasLossEpoch } from '../ui/CanvasBacking.js';
 import { UB_NAMETAG_TYPES, type UbNametagType, type UbSettingValue } from '../agent/ub/ubSettings.js';
 
 /** The most tags drawn at once (the nearest). */
@@ -374,7 +375,9 @@ export class NametagOverlay {
   private setLine(l: Line, text: string | null, argb: number, size: number): boolean {
     if (!text || size <= 0) { l.sprite.visible = false; return false; }
     const { css, alpha } = argbToCss(argb);
-    const key = `${css}|${text}`;
+    // The texture's source is a 2D canvas kept out of the document: a context loss clears it unseen, and the
+    // WebGL restore would upload it blank. The loss count in the key draws it again.
+    const key = `${canvasLossEpoch()}|${css}|${text}`;
     if (key !== l.key) {
       const t = this.textures(text, css);
       if (!t) { l.sprite.visible = false; return false; }

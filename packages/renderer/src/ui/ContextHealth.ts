@@ -12,8 +12,9 @@
  *   `healthSignals` / `assertHealthy`), and each loss is logged once.
  *
  * Recovery: THREE's WebGLRenderer prevents the default on loss and rebuilds on
- * restore. UI text canvases are CPU-backed (CanvasBacking.ts), so a GPU reset
- * no longer blanks them. When the browser never restores the game canvas,
+ * restore. UI 2D canvases are CPU-backed (CanvasBacking.ts), but a GPU-process
+ * crash still loses and clears them: each is drawn again on its own restore
+ * (CanvasBacking installCanvasRestore). When the browser never restores the game canvas,
  * ContextLostNotice.ts tells the player and offers Reload (BUG.webgl-lost-no-notice).
  */
 export interface ContextHealth {

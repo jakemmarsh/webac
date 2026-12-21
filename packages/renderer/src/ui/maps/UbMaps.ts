@@ -17,6 +17,7 @@
  * Height set the size; reopen to apply).
  */
 import type { VTankKit } from '../automation/VTankWindow.js';
+import { canvasLossEpoch, onCanvasRestored, releaseCanvas } from '../CanvasBacking.js';
 import { argbBytes, argbCss, type UbMapSettings } from './ubMapSettings.js';
 import {
   buildDungeonMap, isDungeonCell, layerOf, layerTint, markerClassOf, markerLabel, zFromSlider, zSliderPosition,
@@ -258,6 +259,8 @@ abstract class MapWindowBase {
     c.dataset.ubMapCanvas = this.key;
     area.appendChild(c);
     this.canvas = c;
+    // A restored 2D context comes back cleared: draw the map again on the next beat.
+    onCanvasRestored(c, () => { this.dirty = true; });
     return c;
   }
 
@@ -747,6 +750,8 @@ class LandscapeMapWindow extends MapWindowBase {
   private painted = 0;
   /** The picture is whole (its builder's 16 MB of pixels let go; the canvas stays for the session). */
   private pictureDone = false;
+  /** CanvasBacking's loss epoch when the picture was started. */
+  private pictureEpoch = 0;
   private table: MapTable | null = null;
   private drag: { x: number; y: number; ox: number; oy: number } | null = null;
   private hover: { name: string; x: number; y: number } | null = null;
@@ -769,6 +774,22 @@ class LandscapeMapWindow extends MapWindowBase {
     if (!t) return;
     this.builder = new TerrainMapBuilder((x, y) => t.read(x, y), t.heightTable, terrainPalette(t.terrainColors, t.road));
     this.picture = this.maps.ui.canvas(TERRAIN_MAP_SIZE, TERRAIN_MAP_SIZE);
+    this.painted = 0;
+    this.pictureEpoch = canvasLossEpoch();
+  }
+
+  /**
+   * The picture is a canvas kept out of the document, so a 2D context loss (a GPU-process crash) clears it with no
+   * event the page sees. When the page has seen a loss since it was started, it is built again.
+   */
+  private rebuildPictureAfterLoss(): void {
+    if (!this.picture || this.pictureEpoch === canvasLossEpoch()) return;
+    releaseCanvas(this.picture);
+    this.picture = null;
+    this.builder = null;
+    this.pictureDone = false;
+    this.painted = 0;
+    this.dirty = true;
   }
 
   /** Pixels of the picture built so far, onto its canvas. */
@@ -850,6 +871,7 @@ class LandscapeMapWindow extends MapWindowBase {
 
   protected update(): void {
     // The Region and landblocks are there once you are in the world (a window opened before then starts here).
+    this.rebuildPictureAfterLoss();
     if (!this.builder && !this.pictureDone) this.startPicture();
     this.paintPicture();
     if (this.follow) {

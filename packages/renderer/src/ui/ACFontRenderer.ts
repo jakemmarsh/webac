@@ -1,7 +1,7 @@
 import type { ACFont, FontCharDesc } from '@ac/dat-parser/file-types/ACFont.js';
 import { calcJustification } from './UIElementTextLayout.js';
 import { noteFontSheetBad } from './ContextHealth.js';
-import { releaseCanvas, trackTextCanvas } from './CanvasBacking.js';
+import { releaseCanvas, retryUnfinishedCanvasRedraws, trackTextCanvas } from './CanvasBacking.js';
 
 export interface GlyphLayout {
   charDesc: FontCharDesc;
@@ -269,6 +269,8 @@ export class ACFontRenderer {
     for (const listener of [...this.healListeners]) {
       try { listener(); } catch (e) { console.warn('[AC] font heal listener failed:', e); }
     }
+    // Text canvases restored after a 2D context loss while the sheets were still down drew nothing: now they can.
+    retryUnfinishedCanvasRedraws();
   }
 
   /**
@@ -492,8 +494,10 @@ export class ACFontRenderer {
     const canvas = document.createElement('canvas');
     // Sizes and draws the canvas: now, and again if it comes back into the
     // document after its backing was released (CanvasBacking trackTextCanvas).
-    const draw = (): void => {
+    // False when the glyph sheets were not there to draw from: a redraw after a context loss is run again on the heal.
+    const draw = (): boolean => {
       const layout = this.layoutText(text);
+      const ready = layout.glyphs.length === 0 || this.isReady;
       const pad = outlineColor ? this.outlinePadding : { x: 0, y: 0 };
       canvas.width = Math.max(1, Math.ceil((layout.width + 2 * pad.x) * scale));
       canvas.height = Math.max(1, Math.ceil((layout.height + 2 * pad.y) * scale));
@@ -504,6 +508,7 @@ export class ACFontRenderer {
       }
 
       if (layout.glyphs.length > 0) this.renderToCanvas(ctx, text, pad.x, pad.y, color, outlineColor);
+      return ready && (layout.glyphs.length === 0 || this.spritesheetCanvas !== null);
     };
     draw();
     return trackTextCanvas(canvas, draw);
@@ -613,7 +618,8 @@ export class ACFontRenderer {
     const canvas = document.createElement('canvas');
     // Sizes and draws the canvas: now, and again if it comes back into the
     // document after its backing was released (CanvasBacking trackTextCanvas).
-    const draw = (): void => {
+    // False when the glyph sheets were not there to draw from: a redraw after a context loss is run again on the heal.
+    const draw = (): boolean => {
       const text = runs.map(r => r.text).join('');
       // CORE.17.s.a — the row pitch is the font's maxCharHeight and nothing
       // more: Glyph::SetFont @ 004749a0 gives every glyph m_height =
@@ -649,7 +655,8 @@ export class ACFontRenderer {
         ctx.scale(scale, scale);
       }
 
-      if (this.isReady) {
+      const ready = this.isReady;
+      if (ready) {
         const spans = lineSourceSpans(text, lines);
         // Run boundaries in the concatenated text: runs[k] covers [ends[k-1], ends[k]).
         const ends: number[] = [];
@@ -671,6 +678,7 @@ export class ACFontRenderer {
           y += lineHeight;
         });
       }
+      return ready && this.spritesheetCanvas !== null;
     };
     draw();
     return trackTextCanvas(canvas, draw);

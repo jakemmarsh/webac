@@ -186,6 +186,9 @@ export type LostProbe = typeof LOST_PROBES[number];
 /** Bounds of a beat's canvasPx (2^31 px = 8 GiB of RGBA) and viewRenders. */
 export const MAX_CANVAS_PX = 2_147_483_647;
 export const MAX_VIEW_RENDERS = 1_000_000_000;
+/** Bounds of a beat's text-canvas gauges (live now / peak) and running totals (made / retired / revived). */
+export const MAX_TEXT_CANVASES = 10_000_000;
+export const MAX_TEXT_CANVASES_TOTAL = 1_000_000_000;
 
 export interface ResourceBeatEvent {
   outcome: 'resource_beat';
@@ -216,6 +219,16 @@ export interface ResourceBeatEvent {
   domCanvases: number | null;
   /** The pixels those canvases hold between them (sum of width × height; × 4 = bytes of backing store). */
   canvasPx: number | null;
+  /**
+   * TELEM.text-canvas-counts — the UI's 2D text canvases (CanvasBacking textCanvasCounts): those holding a backing
+   * now, in the document or not (each is a GPU surface on Chrome for macOS: BUG.text-canvas-backing-churn), the
+   * highest that count reached since the previous beat, and the running totals made / retired / revived.
+   */
+  textCanvases: number | null;
+  textCanvasPeak: number | null;
+  textCanvasesMade: number | null;
+  textCanvasesRetired: number | null;
+  textCanvasesRevived: number | null;
   /** Offscreen view renders since page load (CreatureViewRender.viewRenderCount): each a render target + readback. */
   viewRenders: number | null;
   /** WebGL contexts our own code holds (ContextHealth liveWebGlContexts). */
@@ -638,6 +651,12 @@ export interface WorldReporterSources {
   domCanvases?: () => number | null;
   /** TELEM.resource-beat — width × height summed over the document's canvases (pageResourceSources), read at a beat. */
   canvasPx?: () => number | null;
+  /**
+   * TELEM.text-canvas-counts — the text canvases' counters (CanvasBacking textCanvasCounts), and the peak of
+   * `backed` since the last read (takeTextCanvasBackedPeak: reading it starts the next peak). Read at a beat only.
+   */
+  textCanvases?: () => { tracked: number; retired: number; revived: number; backed: number } | null;
+  textCanvasPeak?: () => number | null;
   /** TELEM.resource-beat — offscreen view renders since page load (CreatureViewRender.viewRenderCount). */
   viewRenders?: () => number;
 }
@@ -1583,6 +1602,7 @@ export class WorldReporter {
     const fx = safe(this.src.fxState, null);
     const heap = count(safe(this.src.heapMb, null), 1_000_000);
     const screen = safe(this.src.screen, 'world' as WorldScreen);
+    const text = safe(this.src.textCanvases, null);
     const ev: ResourceBeatEvent = {
       outcome: 'resource_beat', ...this.ids(), why,
       beat: this.beats,
@@ -1598,6 +1618,11 @@ export class WorldReporter {
       domNodes: count(safe(this.src.domNodes, null), 10_000_000),
       domCanvases: count(safe(this.src.domCanvases, null), 1_000_000),
       canvasPx: count(safe(this.src.canvasPx, null), MAX_CANVAS_PX),
+      textCanvases: count(text?.backed, MAX_TEXT_CANVASES),
+      textCanvasPeak: count(safe(this.src.textCanvasPeak, null), MAX_TEXT_CANVASES),
+      textCanvasesMade: count(text?.tracked, MAX_TEXT_CANVASES_TOTAL),
+      textCanvasesRetired: count(text?.retired, MAX_TEXT_CANVASES_TOTAL),
+      textCanvasesRevived: count(text?.revived, MAX_TEXT_CANVASES_TOTAL),
       viewRenders: count(safe(this.src.viewRenders, NaN), MAX_VIEW_RENDERS),
       glContexts: count(safe(this.src.glContexts, NaN), MAX_GL_CONTEXTS),
       fxEmitters: count(fx?.emitters, 1_000_000),

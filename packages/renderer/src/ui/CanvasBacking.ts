@@ -12,7 +12,8 @@
  * CPU-backed canvases were meant never to take an IOSurface. Prod 2026-12-20
  * says they still do while they are drawn and alive (the same small sizes fail
  * to allocate, and they get contextlost at a GPU reset), so the count of live
- * canvases is bounded too: see releaseCanvas / trackTextCanvas below. These
+ * canvases is bounded too: see releaseCanvas / trackTextCanvas below, and each
+ * is drawn again after such a loss (installCanvasRestore, at the end). These
  * are small, so software raster costs nothing visible, and getImageData /
  * texture uploads get faster.
  *
@@ -61,24 +62,78 @@ export function releaseCanvas(canvas: Sizable | null | undefined): void {
   try { canvas.width = 0; canvas.height = 0; } catch { /* a canvas that cannot resize keeps its backing */ }
 }
 
-interface TextCanvas { redraw: () => void; retired: boolean }
+/** What the page knows of one text canvas without holding it: the collection callback gets this, never the canvas. */
+interface TextCanvasState { retired: boolean }
+/** Draws a canvas again. Returning false says "not drawn yet" (its font is rebuilding): retryUnfinishedCanvasRedraws runs it again. */
+export type CanvasRedraw = () => void | boolean;
+interface TextCanvas { redraw: CanvasRedraw; state: TextCanvasState; /** lossEpoch when it was last drawn. */ epoch: number }
 const textCanvases = new WeakMap<object, TextCanvas>();
 const counts = { tracked: 0, retired: 0, revived: 0 };
+/**
+ * TELEM.text-canvas-counts — text canvases that hold a backing now: made and
+ * neither retired nor collected, in the document or not. Each is one GPU
+ * shared image on Chrome for macOS, so this is the number that climbed to the
+ * GPU process's surface limit. Kept by counting (a canvas made, retired,
+ * revived, collected); nothing walks the DOM for it.
+ */
+let backed = 0;
+let backedPeak = 0;
+
+/** A tracked canvas was garbage-collected (the FinalizationRegistry's callback; exported for tests). */
+export function noteTextCanvasCollected(state: { retired: boolean }): void {
+  if (state.retired) return;
+  state.retired = true; // counted out once
+  if (backed > 0) backed--;
+}
+type Registry = { register(target: object, held: TextCanvasState): void };
+const collected: Registry | null = (() => {
+  const Ctor = (globalThis as { FinalizationRegistry?: new (cb: (held: TextCanvasState) => void) => Registry }).FinalizationRegistry;
+  return typeof Ctor === 'function' ? new Ctor(noteTextCanvasCollected) : null;
+})();
+
+function nowBacked(): void {
+  backed++;
+  if (backed > backedPeak) backedPeak = backed;
+}
 
 /**
  * Register a text canvas with the one function that sizes and draws it.
  * While the canvas is out of the document its backing is released
  * (retireRemovedTextCanvases); `redraw` draws it again if it comes back.
  */
-export function trackTextCanvas<T extends object>(canvas: T, redraw: () => void): T {
-  if (!textCanvases.has(canvas)) counts.tracked++;
-  textCanvases.set(canvas, { redraw, retired: false });
+export function trackTextCanvas<T extends object>(canvas: T, redraw: CanvasRedraw): T {
+  const had = textCanvases.get(canvas);
+  if (had) {
+    // Registered again (drawn afresh by its owner): it holds a backing again.
+    if (had.state.retired) { had.state.retired = false; nowBacked(); }
+    had.redraw = redraw;
+    had.epoch = lossEpoch;
+    return canvas;
+  }
+  counts.tracked++;
+  const state: TextCanvasState = { retired: false };
+  textCanvases.set(canvas, { redraw, state, epoch: lossEpoch });
+  nowBacked();
+  // `state` never refers to the canvas, so the registry does not keep it alive.
+  collected?.register(canvas, state);
   return canvas;
 }
 
-/** Text canvases registered, retired (backing released on leaving the document) and revived (redrawn on coming back): probes and tests. */
-export function textCanvasCounts(): { tracked: number; retired: number; revived: number } {
-  return { ...counts };
+/**
+ * Text canvases registered, retired (backing released on leaving the document) and revived (redrawn on coming
+ * back), all running totals; `backed` = those holding a backing now, attached or not (without a
+ * FinalizationRegistry, a collected canvas stays counted); `backedPeak` = its highest value since the last
+ * takeTextCanvasBackedPeak. Probes, tests and the resource beat.
+ */
+export function textCanvasCounts(): { tracked: number; retired: number; revived: number; backed: number; backedPeak: number } {
+  return { ...counts, backed, backedPeak };
+}
+
+/** The highest `backed` since the last call (or page load); the next peak starts from the count now. One reader: the resource beat. */
+export function takeTextCanvasBackedPeak(): number {
+  const peak = backedPeak;
+  backedPeak = backed;
+  return peak;
 }
 
 type NodeLike = { nodeType?: number; nodeName?: string; isConnected?: boolean; querySelectorAll?: (sel: string) => Iterable<unknown> };
@@ -103,15 +158,25 @@ export function settleTextCanvases(nodes: Iterable<unknown>): number {
   for (const canvas of touched) {
     const entry = textCanvases.get(canvas)!;
     const connected = (canvas as NodeLike).isConnected === true;
-    if (!connected && !entry.retired) {
-      entry.retired = true;
+    if (!connected && !entry.state.retired) {
+      entry.state.retired = true;
+      if (backed > 0) backed--;
+      // Out of the document its restore event never reaches the window: coming back draws it anyway.
+      forgetLoss(canvas);
       releaseCanvas(canvas as Sizable);
       counts.retired++;
       changed++;
-    } else if (connected && entry.retired) {
-      entry.retired = false;
-      try { entry.redraw(); } catch (e) { console.warn('[AC] text canvas redraw failed:', e); }
+    } else if (connected && entry.state.retired) {
+      entry.state.retired = false;
+      nowBacked();
+      redrawCanvas(canvas);
       counts.revived++;
+      changed++;
+    } else if (connected && entry.epoch !== lossEpoch && !lostCanvases.has(canvas)) {
+      // Drawn before a 2D context loss it sat out of the document for (so neither event was seen here), and
+      // never retired: it comes in blank. One redraw.
+      redrawCanvas(canvas);
+      restoreCounts.redrawn++;
       changed++;
     }
   }
@@ -144,5 +209,122 @@ export function installTextCanvasRetirement(
   });
   observer.observe(d.documentElement, { childList: true, subtree: true });
   d[RETIRING] = true;
+  return true;
+}
+
+/**
+ * BUG.text-blank-after-gpu-crash (2026-12-21; OBS.canvas2d-lost-despite-cpu-backing) — a 2D canvas whose context
+ * was lost and restored is drawn again.
+ *
+ * A GPU-process crash on Chrome for macOS sends `contextlost` to every drawn 2D canvas, CPU-backed or not, and
+ * `contextrestored` when its context is usable again; the canvas comes back cleared. Labels the font heal repaints
+ * (LayoutRenderer.repaintAllLabels, the chat logs) were fine because the heal makes new canvases. Every other
+ * canvas that is drawn once and kept stayed blank: text runs GameUI places itself, the radar's coordinates, the
+ * map, the offscreen figure views (measured: 97 inked before the crash, 90 after, the rest blank for good).
+ *
+ * One path for all of them: two capture-phase listeners on the window (the events do not bubble, but they are
+ * captured), and the redraw each canvas was registered with: a text canvas's own (trackTextCanvas), or
+ * onCanvasRestored's for a canvas that is not text. A canvas is redrawn once per loss, on ITS restore; a canvas
+ * that was never lost is not touched, a retired (0 x 0) or detached one is not revived. A canvas out of the
+ * document gets neither event here: a text canvas is redrawn when it comes back in (settleTextCanvases).
+ */
+const restoreRedraws = new WeakMap<object, CanvasRedraw>();
+/** Canvases that got contextlost and no contextrestored yet. */
+const lostCanvases = new WeakSet<object>();
+/** Bumped at every 2D contextlost seen: a text canvas last drawn in an older epoch may have lost its pixels unseen. */
+let lossEpoch = 0;
+const restoreCounts = { lost: 0, redrawn: 0, unrestored: 0 };
+/** Canvases whose redraw said "not yet" (false), for retryUnfinishedCanvasRedraws. */
+let unfinished: Array<WeakRef<object>> = [];
+const isUnfinished = new WeakSet<object>();
+
+/** Counts the 2D context losses the page has seen: a canvas kept out of the document compares it to know its pixels may be gone. */
+export function canvasLossEpoch(): number { return lossEpoch; }
+
+/** Register the redraw of a kept canvas that is not a text canvas (a map, a figure view): run when its 2D context is restored. */
+export function onCanvasRestored<T extends object>(canvas: T, redraw: CanvasRedraw): T {
+  restoreRedraws.set(canvas, redraw);
+  return canvas;
+}
+
+function forgetLoss(canvas: object): void {
+  if (!lostCanvases.delete(canvas)) return;
+  if (restoreCounts.unrestored > 0) restoreCounts.unrestored--;
+}
+
+/** Run `canvas`'s registered redraw if it is in the document and not retired. True when it ran. */
+function redrawCanvas(canvas: object): boolean {
+  const text = textCanvases.get(canvas);
+  const redraw = text ? text.redraw : restoreRedraws.get(canvas);
+  if (!redraw || text?.state.retired || (canvas as NodeLike).isConnected !== true) return false;
+  if (text) text.epoch = lossEpoch;
+  let done: void | boolean = true;
+  try { done = redraw(); } catch (e) { console.warn('[AC] canvas redraw failed:', e); }
+  if (done === false && !isUnfinished.has(canvas) && typeof WeakRef === 'function') {
+    isUnfinished.add(canvas);
+    unfinished.push(new WeakRef(canvas));
+  }
+  return true;
+}
+
+/**
+ * One 2D context event on `target` (the window's capture listeners; exported for tests). `contextlost` on a
+ * registered canvas is remembered; its `contextrestored` redraws it, once. Returns true when a redraw ran.
+ */
+export function canvasContextEvent(type: string, target: unknown): boolean {
+  const canvas = target as object | null;
+  if (!canvas || typeof canvas !== 'object') return false;
+  if (type === 'contextlost') {
+    lossEpoch++;
+    if ((textCanvases.has(canvas) || restoreRedraws.has(canvas)) && !lostCanvases.has(canvas)) {
+      lostCanvases.add(canvas);
+      restoreCounts.lost++;
+      restoreCounts.unrestored++;
+    }
+    return false;
+  }
+  if (type !== 'contextrestored' || !lostCanvases.has(canvas)) return false;
+  forgetLoss(canvas);
+  if (!redrawCanvas(canvas)) return false;
+  restoreCounts.redrawn++;
+  return true;
+}
+
+/**
+ * Run again the redraws that answered "not yet" (a text canvas restored while its font's sheets were still
+ * rebuilding). ACFontRenderer calls this when a font heals. Returns how many ran.
+ */
+export function retryUnfinishedCanvasRedraws(): number {
+  if (!unfinished.length) return 0;
+  const again = unfinished;
+  unfinished = [];
+  let n = 0;
+  for (const ref of again) {
+    const canvas = ref.deref();
+    if (!canvas) continue;
+    isUnfinished.delete(canvas);
+    if (redrawCanvas(canvas)) n++;
+  }
+  return n;
+}
+
+/**
+ * Registered canvases that lost a 2D context (`lost`), redraws run for a restore (`redrawn`), canvases lost with
+ * no restore seen yet (`unrestored`: above 0 long after a loss means the browser never restored them, or they
+ * left the document untracked) and redraws waiting on a font (`unfinished`). Running totals; probes and tests.
+ */
+export function canvasRestoreCounts(): { lost: number; redrawn: number; unrestored: number; unfinished: number } {
+  return { ...restoreCounts, unfinished: unfinished.length };
+}
+
+type EventWindow = { addEventListener(type: string, listener: (e: { target: unknown }) => void, capture: boolean): void } & Record<symbol, unknown>;
+const RESTORING = Symbol.for('acjs.canvasRestore');
+
+/** Listen on `win` (capture) for 2D context losses and restores of registered canvases. Idempotent per window. */
+export function installCanvasRestore(win: unknown = (globalThis as { window?: unknown }).window): boolean {
+  const w = win as EventWindow | undefined;
+  if (!w || typeof w.addEventListener !== 'function' || w[RESTORING]) return false;
+  for (const type of ['contextlost', 'contextrestored']) w.addEventListener(type, (e) => { canvasContextEvent(type, e.target); }, true);
+  w[RESTORING] = true;
   return true;
 }

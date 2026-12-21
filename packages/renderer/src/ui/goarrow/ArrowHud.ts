@@ -43,6 +43,7 @@ import {
   type GoCoords,
 } from '@ac/shared';
 import { GOARROW_SHEETS, type GoArrowSheet } from './arrows/sheets.js';
+import { onCanvasRestored } from '../CanvasBacking.js';
 
 /** The close box (Icons/Window/CloseBox.png, MIT) and GoArrow's toolbar glyph (Icons/Toolbar/GoArrow.png, MIT). */
 export const goArrowCloseBoxUrl = (): string => new URL('./arrows/close-box.png', import.meta.url).href;
@@ -185,6 +186,8 @@ export class ArrowHud {
     this.canvas.height = GOARROW_HUD_HEIGHT;
     Object.assign(this.canvas.style, { display: 'block', width: `${GOARROW_HUD_WIDTH}px`, height: `${GOARROW_HUD_HEIGHT}px` });
     this.root.appendChild(this.canvas);
+    // A restored 2D context comes back cleared: paint the same plan again.
+    onCanvasRestored(this.canvas, () => { this.key = ''; this.update(); });
     parent.appendChild(this.root);
     const on = <K extends keyof WindowEventMap>(type: K, fn: (e: WindowEventMap[K]) => void) => {
       const l = fn as EventListener;

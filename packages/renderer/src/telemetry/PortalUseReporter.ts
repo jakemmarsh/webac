@@ -950,6 +950,8 @@ export class PortalUseReporter {
   private overlapping: Set<number> | null = null;
   /** A portal refusal that came with no watch running; the next watch to start within PORTAL_EARLY_REFUSAL_MS takes it. */
   private early: EarlyRefusal | null = null;
+  /** BUG.portal-watch-outlives-session — between worldLeft() and the next entry's reset(): no watch starts. */
+  private outOfWorld = false;
   /** BUG.portal-rim-brush-telemetry — the last two points of the path the server was told (prev → last is its latest swept move). */
   private prevSent: SentPoint | null = null;
   private lastSent: SentPoint | null = null;
@@ -1275,8 +1277,27 @@ export class PortalUseReporter {
   /** The teleport ledger now (tests, probes). */
   teleportState(): TeleportState { return this.ledger.state(this.now(), this.lastSent, this.gateState()); }
 
+  /**
+   * BUG.portal-watch-outlives-session — the world session ended (a drop, a logout, the tab closing): a try
+   * the dead session could not carry is dropped unreported and a late-reply window ends `left_world`, and no
+   * watch starts until the next world entry (reset()). Production 2026-12-21 (trace edac057c13c2f39f, a
+   * bridge drain's hard cut): a walk-in begun in the 1.5 s between the bridge's close and the page seeing it
+   * was judged `portal_use_failed` 5 s later on the resume's new connection, and the new login's
+   * TurbineChatIsEnabled (WeenieError 0x051D) read as its `portal_late_reply`.
+   */
+  worldLeft(): void {
+    this.lateReply('left_world', null);
+    this.watch = null;
+    this.overlapping = null;
+    this.early = null;
+    this.prevSent = null;
+    this.lastSent = null;
+    this.outOfWorld = true;
+  }
+
   /** Entered or left the world (any way): a watch from the last session is dropped unreported. */
   reset(): void {
+    this.outOfWorld = false;
     this.ledger.entered();
     this.lateReply('left_world', null);
     this.watch = null;
@@ -1420,6 +1441,7 @@ export class PortalUseReporter {
   }
 
   private begin(guid: number, trigger: PortalTrigger, at: number, sent: boolean, held: PortalUseHeld | null): void {
+    if (this.outOfWorld) return;
     const snap = safe(() => this.opts.snapshot(guid >>> 0), null);
     if (!snap) return;
     // A walk-in reaches only a portal that reports collisions (walkInActs); a Gateway must be used.

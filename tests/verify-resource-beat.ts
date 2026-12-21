@@ -31,6 +31,8 @@ function rig(era = 'eor', opts: { resourceBeatMs?: number; endpoint?: string | n
   const state = { hidden: false };
   const res: Res = { textures: 310, geometries: 1200, programs: 41, scene: 5200, server: 140, heap: 412, dom: 2300, canvases: 9, gl: 1, landblock: 0xa9b4 };
   const reads = { sceneObjects: 0, domNodes: 0 };
+  const text: { now: { tracked: number; retired: number; revived: number; backed: number } | null; peak: number; peakReads: number } =
+    { now: { tracked: 5000, retired: 4700, revived: 12, backed: 180 }, peak: 240, peakReads: 0 };
   const r = new WorldReporter({
     endpoint: opts.endpoint === undefined ? 'http://x/client-preworld' : opts.endpoint,
     build: 'abc1234', trace: 'feedc0de12345678', era: () => era, server: () => 'coldeve',
@@ -48,6 +50,8 @@ function rig(era = 'eor', opts: { resourceBeatMs?: number; endpoint?: string | n
     domNodes: () => { reads.domNodes++; return res.dom; },
     domCanvases: () => res.canvases,
     canvasPx: () => 1_234_567.2,
+    textCanvases: () => text.now,
+    textCanvasPeak: () => { const p = text.peak; text.peakReads++; text.peak = text.now?.backed ?? 0; return p; },
     viewRenders: () => 42,
   });
   /** Run the page's 1 s tick for `ms`. */
@@ -58,7 +62,7 @@ function rig(era = 'eor', opts: { resourceBeatMs?: number; endpoint?: string | n
   const hide = (): void => { state.hidden = true; r.hidden(); };
   const show = (): void => { state.hidden = false; r.visible(); };
   const beats = (): ResourceBeatEvent[] => events.filter((e): e is ResourceBeatEvent => e.outcome === 'resource_beat');
-  return { r, events, clock, state, res, reads, ticks, hide, show, beats };
+  return { r, events, clock, state, res, reads, text, ticks, hide, show, beats };
 }
 
 describe('WorldReporter — resource_beat every 15 visible minutes in the world', () => {
@@ -76,7 +80,7 @@ describe('WorldReporter — resource_beat every 15 visible minutes in the world'
       why: 'interval', beat: 1,
       pageMs: enterAt + RESOURCE_BEAT_VISIBLE_MS, sessionMs: RESOURCE_BEAT_VISIBLE_MS, visibleMs: RESOURCE_BEAT_VISIBLE_MS,
       textures: 310, geometries: 1200, programs: 41, sceneObjects: 5200, serverObjects: 140, heapMb: 412,
-      domNodes: 2300, domCanvases: 9, canvasPx: 1_234_567, viewRenders: 42, glContexts: 1, fxEmitters: 12, fxScripts: 3, fxDetached: 0,
+      domNodes: 2300, domCanvases: 9, canvasPx: 1_234_567, textCanvases: 180, textCanvasPeak: 240, textCanvasesMade: 5000, textCanvasesRetired: 4700, textCanvasesRevived: 12, viewRenders: 42, glContexts: 1, fxEmitters: 12, fxScripts: 3, fxDetached: 0,
       contextLossCount: 0, landblock: 'a9b4', screen: 'world', hidden: false,
     });
     for (const [k, v] of Object.entries(b)) if (typeof v === 'number') expect(Number.isInteger(v), k).toBe(true);
@@ -186,7 +190,7 @@ describe('WorldReporter — resource_beat every 15 visible minutes in the world'
     const bare = new WorldReporter({ endpoint: 'http://x/y', build: 'b', trace: 'feedc0de12345678', era: () => 'eor', server: () => null, now: () => t, send: (_u, body) => { got.push(JSON.parse(body) as WorldEvent); }, resourceBeatMs: 2000 });
     bare.enteredWorld();
     t = 1000; bare.tick(); t = 2000; bare.tick();
-    expect(got[0]).toMatchObject({ outcome: 'resource_beat', textures: null, geometries: null, programs: null, sceneObjects: null, serverObjects: null, domNodes: null, domCanvases: null, canvasPx: null, viewRenders: null, glContexts: null });
+    expect(got[0]).toMatchObject({ outcome: 'resource_beat', textures: null, geometries: null, programs: null, sceneObjects: null, serverObjects: null, domNodes: null, domCanvases: null, canvasPx: null, textCanvases: null, textCanvasPeak: null, textCanvasesMade: null, textCanvasesRetired: null, textCanvasesRevived: null, viewRenders: null, glContexts: null });
   });
 
   it('has its own budget: 64 beats a page, none of them spending the world events\' 20', () => {
@@ -269,6 +273,67 @@ describe('WorldReporter — a WebGL loss carries the page age and the counts at 
   });
 });
 
+describe('TELEM.text-canvas-counts — the text canvases on a beat', () => {
+  it('each beat carries the count now and the peak since the previous beat; a loss beat carries them too', () => {
+    const g = rig();
+    g.r.enteredWorld();
+    g.ticks(RESOURCE_BEAT_VISIBLE_MS);
+    expect(g.beats()[0]).toMatchObject({ why: 'interval', textCanvases: 180, textCanvasPeak: 240 });
+    expect(g.text.peakReads).toBe(1); // read at the beat only, never per tick
+    // A rebuild storm between beats: the count is back down by the beat, the peak still shows it.
+    g.text.peak = 9000;
+    g.text.now = { tracked: 30_000, retired: 29_700, revived: 12, backed: 190 };
+    g.r.contextLostNow();
+    expect(g.beats()[1]).toMatchObject({ why: 'context_lost', textCanvases: 190, textCanvasPeak: 9000, textCanvasesMade: 30_000, textCanvasesRetired: 29_700 });
+    g.ticks(RESOURCE_BEAT_VISIBLE_MS);
+    expect(g.beats()[2]).toMatchObject({ textCanvases: 190, textCanvasPeak: 190 });
+    for (const b of g.beats()) expect(sanitizeClientWorld(b)).toEqual(b);
+  });
+  it('no source (or one that throws) reads null', () => {
+    const g = rig();
+    g.text.now = null;
+    g.r.setSources({ textCanvasPeak: () => { throw new Error('x'); } });
+    g.r.enteredWorld();
+    g.ticks(RESOURCE_BEAT_VISIBLE_MS);
+    expect(g.beats()[0]).toMatchObject({ textCanvases: null, textCanvasPeak: null, textCanvasesMade: null, textCanvasesRetired: null, textCanvasesRevived: null });
+  });
+});
+
+describe('CanvasBacking — how many text canvases hold a backing', () => {
+  it('counts a canvas in when made or revived and out when retired or collected, and keeps the peak until it is taken', async () => {
+    const { trackTextCanvas, settleTextCanvases, textCanvasCounts, takeTextCanvasBackedPeak, noteTextCanvasCollected } =
+      await import('../packages/renderer/src/ui/CanvasBacking.js');
+    const node = (connected: boolean) => ({ nodeType: 1, nodeName: 'CANVAS', isConnected: connected, width: 100, height: 16 });
+    takeTextCanvasBackedPeak();
+    const base = textCanvasCounts();
+    expect(base.backedPeak).toBe(base.backed);
+    // Six made and never attached (the old churn: dropped to the collector) all hold a backing.
+    const made = Array.from({ length: 6 }, () => trackTextCanvas(node(false), () => {}));
+    expect(textCanvasCounts()).toMatchObject({ tracked: base.tracked + 6, backed: base.backed + 6, backedPeak: base.backed + 6 });
+    // Registered twice: one canvas.
+    trackTextCanvas(made[0], () => {});
+    expect(textCanvasCounts().backed).toBe(base.backed + 6);
+    // Four are found out of the document: retired, 0 x 0, counted out.
+    expect(settleTextCanvases(made.slice(0, 4))).toBe(4);
+    expect(made[0]).toMatchObject({ width: 0, height: 0 });
+    expect(textCanvasCounts()).toMatchObject({ backed: base.backed + 2, backedPeak: base.backed + 6, retired: base.retired + 4 });
+    // One comes back.
+    made[1].isConnected = true;
+    expect(settleTextCanvases([made[1]])).toBe(1);
+    expect(textCanvasCounts()).toMatchObject({ backed: base.backed + 3, revived: base.revived + 1 });
+    // The collector takes one that still held its backing (counted out once) and one already retired (no change).
+    const live = { retired: false };
+    noteTextCanvasCollected(live);
+    noteTextCanvasCollected(live);
+    noteTextCanvasCollected({ retired: true });
+    expect(textCanvasCounts().backed).toBe(base.backed + 2);
+    // Taking the peak returns the storm's high and starts the next one from now.
+    expect(takeTextCanvasBackedPeak()).toBe(base.backed + 6);
+    expect(textCanvasCounts().backedPeak).toBe(base.backed + 2);
+    expect(takeTextCanvasBackedPeak()).toBe(base.backed + 2);
+  });
+});
+
 describe('pageResourceSources — the DOM and heap readers main.ts hands the reporter', () => {
   it('counts elements and canvases and rounds the heap to MiB', () => {
     const asked: string[] = [];
@@ -325,7 +390,7 @@ describe('the bridge — resource_beat', () => {
     outcome: 'resource_beat', era: 'dm', server: 'seedsow', trace: 'feedc0de12345678', build: 'abc1234', eid: 'abcdef012345',
     why: 'interval', beat: 3, pageMs: 2_700_000, sessionMs: 2_650_000, visibleMs: 2_700_000,
     textures: 310, geometries: 1200, programs: 41, sceneObjects: 5200, serverObjects: 140, heapMb: 412,
-    domNodes: 2300, domCanvases: 9, canvasPx: 1_234_567, viewRenders: 42, glContexts: 1, fxEmitters: 12, fxScripts: 3, fxDetached: 0,
+    domNodes: 2300, domCanvases: 9, canvasPx: 1_234_567, textCanvases: 180, textCanvasPeak: 240, textCanvasesMade: 5000, textCanvasesRetired: 4700, textCanvasesRevived: 12, viewRenders: 42, glContexts: 1, fxEmitters: 12, fxScripts: 3, fxDetached: 0,
     contextLossCount: 0, landblock: 'a9b4', screen: 'world', hidden: false,
   };
 
@@ -338,7 +403,7 @@ describe('the bridge — resource_beat', () => {
     const bad = sanitizeClientWorld({
       ...good, why: 'because', beat: 65, pageMs: -1, sessionMs: 1.5, visibleMs: 8 * 24 * 3600_000,
       textures: '310', geometries: 10_000_001, programs: NaN, sceneObjects: Infinity, serverObjects: null, heapMb: 1_000_001,
-      domNodes: [2300], domCanvases: { n: 9 }, canvasPx: 2_147_483_648, viewRenders: '7', glContexts: 65, fxEmitters: -1, fxScripts: 0.5, fxDetached: true,
+      domNodes: [2300], domCanvases: { n: 9 }, canvasPx: 2_147_483_648, textCanvases: 10_000_001, textCanvasPeak: '240', textCanvasesMade: -1, textCanvasesRetired: 1.5, textCanvasesRevived: 1_000_000_001, viewRenders: '7', glContexts: 65, fxEmitters: -1, fxScripts: 0.5, fxDetached: true,
       contextLossCount: 100_001, landblock: 'A9B4<script>', screen: 'bank', hidden: 'no',
       account: 'someone', name: 'Player Name', ip: '203.0.113.9', gpuName: 'Apple M1', exit: 'logout', contextLosses: [{ atMs: 1 }],
     }) as ClientResourceBeatEvent;
@@ -346,7 +411,7 @@ describe('the bridge — resource_beat', () => {
       outcome: 'resource_beat', era: 'dm', server: 'seedsow', trace: 'feedc0de12345678', build: 'abc1234', eid: 'abcdef012345',
       why: null, beat: null, pageMs: null, sessionMs: null, visibleMs: null,
       textures: null, geometries: null, programs: null, sceneObjects: null, serverObjects: null, heapMb: null,
-      domNodes: null, domCanvases: null, canvasPx: null, viewRenders: null, glContexts: null, fxEmitters: null, fxScripts: null, fxDetached: null,
+      domNodes: null, domCanvases: null, canvasPx: null, textCanvases: null, textCanvasPeak: null, textCanvasesMade: null, textCanvasesRetired: null, textCanvasesRevived: null, viewRenders: null, glContexts: null, fxEmitters: null, fxScripts: null, fxDetached: null,
       contextLossCount: null, landblock: null, screen: null, hidden: null,
     });
   });

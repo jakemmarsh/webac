@@ -416,9 +416,75 @@ UI replaces text and rebuilds panels by making new canvases. Now:
   paperdoll portrait). New code that makes a canvas it will drop does the same.
 - A font heal repaints only that font's labels, and a GPU reset heals each
   font once, not once per tint.
-- Live counts: `textCanvasCounts()` (tracked / retired / revived). To check a
-  build: `ioclasscount IOSurface` before and after opening and closing panels
-  for a minute with the tab hidden; the count should return, not climb.
+- Live counts: `textCanvasCounts()` (tracked / retired / revived, and `backed`
+  = holding a backing now, attached or not; `acDebug.textCanvases()` in the
+  page). The check of a build is the surface soak below.
+
+### GPU surfaces: the soak that counts them (TOOL.gpu-surface-soak, 2026-12-21)
+
+No sweep caught that bug because nothing counted 2D canvas surfaces: textures,
+geometries, DOM nodes and the heap were flat while the GPU process's IOSurface
+count climbed to its 16,384 limit. **The live gate's fast tier cannot see this
+class**: its play-throughs and screen captures never count surfaces, and on
+SwiftShader (`--no-gpu`, the cloud) there is no GPU process holding them the
+way a player's Chrome does. This soak is the check, on a Mac with the real GPU.
+
+```
+# The surface check alone: text step + graphics loss, about 4 min. Exit 2 = a budget breached.
+AC_BASE=http://localhost:<port>/ AC_BRIDGE=ws://localhost:9090 npx tsx tools/perf-soak.ts --surfaces-only
+# The same with a REAL GPU-process crash (crashes the GPU process of the browser the tool itself launched):
+AC_BASE=http://localhost:<port>/ AC_BRIDGE=ws://localhost:9090 npx tsx tools/perf-soak.ts --surfaces-only --loss=gpu-process
+# The whole session soak (route, panels, combat, chat) also samples surfaces and ends with the loss step:
+AC_BASE=http://localhost:<port>/ npx tsx tools/perf-soak.ts --stops 8 [--loss=gpu-process]
+```
+
+- **The probe** (`tools/lib/gpu-surfaces.ts`): `vmmap --summary <pid>` of the
+  GPU process, the `IOSurface` row's last column (the region count). The GPU
+  process is the `--type=gpu-process` child of the browser the tool launched,
+  found by parent pid (other Chromes run on the Mac; never a name pattern).
+  Null off macOS or when vmmap fails; the budgets then do not run and the tool
+  says so (a `--surfaces-only` run on a Mac with no reading fails).
+- **The text step** (`--text-rounds N`, default 24): Attributes (F8), Skills
+  (F9) and Inventory (F12) opened and closed each round (144 toggles) with chat
+  lines between, a reading after every round. Every sample of the route soak
+  carries `gpuSurfaces` and `textCanvases` too.
+- **Budgets** (real GPU, macOS; exit 2): the count never passes the ceiling
+  (1500: the pre-fix client peaked at 3944 in this workload and the fixed one at 261, 2026-12-20; `--surface-ceiling N` or `AC_SURFACE_CEILING`), and the end sample
+  (after the sweep and a GC) is within baseline + 25% + 100. The JSON
+  (`verification/perf/soak-*.json`) has `surfaces: { baseline, min, max, final,
+  ceiling, returnBound }`.
+- **Reference numbers** (2026-12-20, 144 toggles, a visible tab, the M-series
+  GPU): the old code swings 500-1730 from a 155 idle and fails the return; the
+  fix stays 177-184 from a 141 idle. A normal HUD holds a few hundred; the
+  prod crash loop climbed about 100 a second.
+- **The graphics-loss step** runs after the end sample (so the zero-loss
+  budget above never sees it). `--loss=webgl` (the default on the real GPU):
+  `WEBGL_lose_context` `loseContext()` on the game canvas, `restoreContext()`
+  2 s later; page-level. `--loss=gpu-process`: opens `chrome://gpucrash` in a
+  second tab of the tool's own browser (CDP `Browser.crashGpuProcess` if that
+  leaves it running), which crashes that browser's GPU process: run it only
+  against the tool's own throwaway browser, which is the only one it can
+  reach. `--loss=none` skips it (the default with `--swiftshader`). Checks,
+  60 s after the loss (`lossStepFailures`): (a) every surface reading of the
+  last 20 s is within baseline + 25% + 100 and the count rises by at most 50
+  over those 20 s; (b) the game canvas has its context back, or the
+  lost-graphics notice (`#context-lost-notice`) is showing; (c) text is drawn:
+  the visible 2D canvases with ink and with none are counted before and after.
+  The real crash is the strict mode, because it is the one that reproduces the
+  2026-12-20 loop (2D canvases get `contextlost`, fonts heal, labels repaint):
+  the GPU process must have a new pid, the page must have counted a loss, no
+  added blank canvas is allowed (2 in webgl mode), 90% of the inked canvases
+  must be back (75%), and a missing surface reading fails instead of skipping.
+- **Where it runs.** Every `perf-soak` job of the GPU worker (the daily
+  60-minute run included) now samples surfaces and ends with the webgl loss
+  step. The live gate's FULL tier has the step `surfaces-eor`
+  (`perf-soak.ts --surfaces-only` on the gate's account). Not the fast tier.
+- `AC_HEADED=1` opens a visible window instead of headless Chromium (the
+  reference numbers were measured in a visible tab). Tests:
+  `tests/verify-gpu-surface-soak.ts`.
+- **Prod side** (TELEM.text-canvas-counts): every `resource_beat` carries
+  `textCanvases` / `textCanvasPeak` and the monitor flags a session at 3000+
+  (docs/monitoring.md).
 
 **`tools/perf-soak.ts` is now a session soak.** At each stop it runs the route,
 cycles every panel with the retail default keys, fights a spawned Drudge
