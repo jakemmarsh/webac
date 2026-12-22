@@ -255,7 +255,7 @@ describe('WorldReporter — a WebGL loss carries the page age and the counts at 
     g.r.left('closed_tab');
     const left = g.events[g.events.length - 1] as WorldLeftEvent;
     expect(left.outcome).toBe('world_left');
-    expect(left.contextLosses).toEqual([{ atMs: lossAt - enterAt, restoreMs: null, hidden: false, screen: 'world', sinceTeleportMs: null, glContexts: 2, pageMs: lossAt }]);
+    expect(left.contextLosses).toEqual([expect.objectContaining({ atMs: lossAt - enterAt, restoreMs: null, hidden: false, screen: 'world', sinceTeleportMs: null, glContexts: 2, pageMs: lossAt })]);
     expect(sanitizeClientWorld(left)).toEqual(left);
   });
 

@@ -615,6 +615,13 @@ export class DungeonCollision {
    * (bspTestMovement, obstacleTestMovement) put the body spheres this much higher, where retail's are.
    */
   private get restFloat(): number { return Math.max(0, this.bodySphereRadius - this.bodySphereHeights[0]); }
+  /**
+   * BUG.wire-origin-rest-height — how far above the floor point under it retail's body origin stands on level
+   * ground (restFloat: the feet sphere rests its radius off the plane and its centre is lowerSphereHeight above
+   * the origin; 5 mm for every player Setup). Our feet height is the floor's, so the origin MovementSync sends
+   * is this much above it.
+   */
+  get originRestHeight(): number { return this.restFloat; }
   private bodySphereHeights: readonly [number, number] = [
     DungeonCollision.LOWER_SPHERE_HEIGHT,
     DungeonCollision.UPPER_SPHERE_HEIGHT,

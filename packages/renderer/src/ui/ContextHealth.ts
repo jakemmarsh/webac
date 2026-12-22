@@ -59,12 +59,31 @@ export function uiCanvasHealth(): { fontSheetBad: number; canvas2dLost: number }
  * at a game-canvas loss says whether our own contexts could have pushed it out.
  */
 const liveGl = new Set<object>();
+/** OBS.context-loss-reentry — every WebGL context our code made on this page, and when it last released one. */
+let glMade = 0;
+let glLastReleaseAt: number | null = null;
+const pageNow = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
 /** One WebGL context made (key: its canvas or context object). */
-export function noteWebGlContext(key: object): void { liveGl.add(key); }
+export function noteWebGlContext(key: object): void {
+  if (!liveGl.has(key)) glMade++;
+  liveGl.add(key);
+}
 
 /** One of our WebGL contexts released on purpose. */
-export function releasedWebGlContext(key: object): void { liveGl.delete(key); }
+export function releasedWebGlContext(key: object, now: number = pageNow()): void {
+  if (liveGl.delete(key)) glLastReleaseAt = now;
+}
+
+/**
+ * OBS.context-loss-reentry — the WebGL contexts our code has made since the page loaded (the game canvas's, one
+ * per portal-space tunnel, the capability probe's) and the ms since it last released one on purpose (the
+ * tunnel's forceContextLoss at its teardown; null: none yet). Read at a game-canvas loss: a loss a few ms after
+ * a release points at the release, one seconds later does not.
+ */
+export function webGlContextHistory(now: number = pageNow()): { made: number; sinceReleaseMs: number | null } {
+  return { made: glMade, sinceReleaseMs: glLastReleaseAt === null ? null : Math.max(0, Math.round(now - glLastReleaseAt)) };
+}
 
 /** The WebGL contexts our code holds now. */
 export function liveWebGlContexts(): number { return liveGl.size; }

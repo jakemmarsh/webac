@@ -147,7 +147,41 @@ export interface ContextLossEntry {
   glContexts: number | null;
   /** TELEM.resource-beat — the page's age at the loss, ms since page load (the reporter's clock). */
   pageMs: number;
+  /**
+   * OBS.context-loss-reentry (2026-12-22) — what tells a loss on a later world entry of a page apart: which
+   * entry of the page this session is (1 = the first), and ms since the previous world session on this page
+   * ended (null on the first).
+   */
+  entry: number;
+  sinceLeftMs: number | null;
+  /** A teleport animation was running at the loss (the last teleportEdge was a start); null: no edge yet. */
+  tp: boolean | null;
+  /** ms since our code last released a WebGL context on purpose (the tunnel's teardown); null: none, or no source. */
+  tunnelMs: number | null;
+  /** WebGL contexts our code made on this page so far (the game canvas's + one per tunnel + probes); null without a source. */
+  glMade: number | null;
+  /**
+   * 2D canvas contexts the page lost from the second before this loss to 3 s after it (or its restore / the
+   * report, whichever is first). Over 0: the whole GPU process went (Chrome loses and clears 2D canvases with
+   * it); 0: only this WebGL context. Null without a source.
+   */
+  c2dLost: number | null;
+  /**
+   * renderer.info's growth over the 2-3 s before the loss (programs, geometries, textures made, less those
+   * disposed; never below 0): the upload burst the driver was handed. Null before the session's third second
+   * or without a source.
+   */
+  progNew: number | null;
+  geoNew: number | null;
+  texNew: number | null;
 }
+
+/** OBS.context-loss-reentry — the 1 s samples kept for a loss's growth window, and how long a loss counts 2D losses. */
+const LOSS_SAMPLES = 5;
+const LOSS_GROWTH_MS = 2000;
+const LOSS_C2D_WINDOW_MS = 3000;
+const MAX_WORLD_ENTRIES = 100_000;
+const MAX_LOSS_COUNT = 1_000_000;
 /** The loss list keeps a session's first this many losses (the bridge's CONTEXT_LOSSES_MAX). */
 export const MAX_CONTEXT_LOSSES = 8;
 
@@ -665,6 +699,8 @@ export interface WorldReporterSources {
   indoorView?: () => IndoorViewState | null;
   /** OBS.context-loss-timeline — WebGL contexts our code holds now (ContextHealth liveWebGlContexts), read at a loss. */
   glContexts?: () => number;
+  /** OBS.context-loss-reentry — contexts made on this page and ms since our last deliberate release (ContextHealth webGlContextHistory), read at a loss. */
+  glHistory?: () => { made: number; sinceReleaseMs: number | null } | null;
   /** TELEM.resource-beat — the JS heap in use, MiB (pageResourceSources); null where the browser has no performance.memory. */
   heapMb?: () => number | null;
   /** TELEM.resource-beat — elements in the document / its <canvas> elements (pageResourceSources), read at a beat. */
@@ -941,6 +977,14 @@ export class WorldReporter {
   private contextLossEntry: ContextLossEntry | null = null;
   /** The last teleport start or end on this page (teleportEdge); null: none yet. */
   private lastTeleportAt: number | null = null;
+  /** OBS.context-loss-reentry — the last edge's direction, this page's world entries, and when the last one ended. */
+  private teleportRunning: boolean | null = null;
+  private worldEntries = 0;
+  private lastLeftAt: number | null = null;
+  /** The tick's last samples (newest last), and the latest loss's 2D-loss baseline. */
+  private lossSamples: Array<{ at: number; programs: number; geometries: number; textures: number }> = [];
+  private c2dAtTick: number | null = null;
+  private lossC2dBase: number | null = null;
   /** BUG.webgl-lost-no-notice — the lost-graphics notice showed this session / its Reload was pressed. */
   private lostNoticeShown = false;
   private lostProbe: LostProbe | null = null;
@@ -1156,6 +1200,10 @@ export class WorldReporter {
     this.contextRestoredAt = null;
     this.contextLosses = [];
     this.contextLossEntry = null;
+    this.worldEntries++;
+    this.lossSamples = [];
+    this.c2dAtTick = null;
+    this.lossC2dBase = null;
     this.lostNoticeShown = false;
     this.lostProbe = null;
     this.lostNoticeReload = false;
@@ -1331,6 +1379,7 @@ export class WorldReporter {
         sinceTeleportMs: this.lastTeleportAt === null ? null : count(Math.max(0, at - this.lastTeleportAt), SESSION_CAP_MS),
         glContexts: count(gl, MAX_GL_CONTEXTS),
         pageMs: count(at, SESSION_CAP_MS) ?? 0,
+        ...this.lossReentryFields(at),
       };
       this.contextLosses.push(this.contextLossEntry);
       // TELEM.resource-beat — the counts at the loss (renderer.info and the DOM are plain reads; no GL call).
@@ -1343,6 +1392,57 @@ export class WorldReporter {
     if (this.enterAt === null || this.contextLostAt === null || this.contextRestoredAt !== null) return;
     this.contextRestoredAt = this.now();
     if (this.contextLossEntry) this.contextLossEntry.restoreMs = count(this.contextRestoredAt - this.contextLostAt, SESSION_CAP_MS);
+    this.settleLossC2d(this.contextRestoredAt, true);
+  }
+
+  /** OBS.context-loss-reentry — the fields of a loss that say what led up to it (read at the loss). */
+  private lossReentryFields(at: number): Pick<ContextLossEntry, 'entry' | 'sinceLeftMs' | 'tp' | 'tunnelMs' | 'glMade' | 'c2dLost' | 'progNew' | 'geoNew' | 'texNew'> {
+    const hist = safe(this.src.glHistory, null);
+    const c2d = safe(this.src.uiCanvasHealth, null)?.canvas2dLost;
+    const c2dNow = typeof c2d === 'number' && Number.isFinite(c2d) ? c2d : null;
+    // 2D losses of the same GPU reset can come just before the WebGL event: count from the last tick's total.
+    this.lossC2dBase = c2dNow === null ? null : Math.min(c2dNow, this.c2dAtTick ?? c2dNow);
+    // The newest sample at least LOSS_GROWTH_MS old (ticks are 1 s apart, so 2-3 s back).
+    let base: { programs: number; geometries: number; textures: number } | null = null;
+    for (const s of this.lossSamples) if (at - s.at >= LOSS_GROWTH_MS) base = s;
+    const cur = base ? safe(this.src.rendererState, null) : null;
+    const grew = (a: number | undefined, b: number | undefined): number | null =>
+      typeof a === 'number' && typeof b === 'number' ? count(Math.max(0, a - b), MAX_LOSS_COUNT) : null;
+    return {
+      entry: count(this.worldEntries, MAX_WORLD_ENTRIES) ?? 0,
+      sinceLeftMs: this.lastLeftAt === null ? null : count(Math.max(0, at - this.lastLeftAt), SESSION_CAP_MS),
+      tp: this.teleportRunning,
+      tunnelMs: count(hist?.sinceReleaseMs, SESSION_CAP_MS),
+      glMade: count(hist?.made, MAX_LOSS_COUNT),
+      c2dLost: this.lossC2dBase === null ? null : count(Math.max(0, c2dNow! - this.lossC2dBase), MAX_LOSS_COUNT),
+      progNew: grew(cur?.programs, base?.programs),
+      geoNew: grew(cur?.geometries, base?.geometries),
+      texNew: grew(cur?.textures, base?.textures),
+    };
+  }
+
+  /**
+   * OBS.context-loss-reentry — bring the latest loss's 2D-loss count up to date (the 2D events of one GPU reset
+   * arrive around the WebGL one), until its restore or LOSS_C2D_WINDOW_MS after it; `last` closes it.
+   */
+  private settleLossC2d(at: number, last = false): void {
+    const e = this.contextLossEntry;
+    if (!e || this.lossC2dBase === null || this.contextLostAt === null) return;
+    const c2d = safe(this.src.uiCanvasHealth, null)?.canvas2dLost;
+    if (typeof c2d === 'number' && Number.isFinite(c2d)) e.c2dLost = count(Math.max(0, c2d - this.lossC2dBase), MAX_LOSS_COUNT);
+    if (last || at - this.contextLostAt >= LOSS_C2D_WINDOW_MS) this.lossC2dBase = null;
+  }
+
+  /** OBS.context-loss-reentry — one sample a tick in the world: renderer.info's counts and the page's 2D losses (plain reads). */
+  private sampleForLoss(at: number): void {
+    this.settleLossC2d(at);
+    const c2d = safe(this.src.uiCanvasHealth, null)?.canvas2dLost;
+    this.c2dAtTick = typeof c2d === 'number' && Number.isFinite(c2d) ? c2d : null;
+    if (!this.src.rendererState) return;
+    const r = safe(this.src.rendererState, null);
+    if (!r) return;
+    this.lossSamples.push({ at, programs: r.programs, geometries: r.geometries, textures: r.textures });
+    if (this.lossSamples.length > LOSS_SAMPLES) this.lossSamples.shift();
   }
 
   /**
@@ -1350,8 +1450,9 @@ export class WorldReporter {
    * tunnel's PortalSpaceRenderer makes and releases its own WebGL context around these). Kept across sessions:
    * a login's own tunnel counts.
    */
-  teleportEdge(): void {
+  teleportEdge(inProgress?: boolean): void {
     this.lastTeleportAt = this.now();
+    if (typeof inProgress === 'boolean') this.teleportRunning = inProgress;
   }
 
   /**
@@ -1419,6 +1520,7 @@ export class WorldReporter {
         this.sendResourceBeat('hidden', at);
       }
     }
+    this.sampleForLoss(at);
     this.pollModal(at);
     if (!this.minuteSent && this.cpuSamples < CPU_PROBE_SAMPLES && at >= this.cpuNextAt) {
       this.cpuSamples++;
@@ -1489,6 +1591,8 @@ export class WorldReporter {
   left(exit: 'closed_tab' | 'logout' | 'disconnected', drop?: WorldDropDetail): void {
     if (this.enterAt === null) return;
     const at = this.now();
+    this.settleLossC2d(at, true);
+    this.lastLeftAt = at;
     const detail = exit === 'disconnected' ? dropFields(drop) : {};
     if (!this.minuteSent) {
       this.sendFirstMinute(exit, at, detail);
@@ -1568,6 +1672,7 @@ export class WorldReporter {
   private sendFirstMinute(exit: WorldExit, at: number, detail: Pick<FirstMinuteEvent, 'endCause' | 'closeCode' | 'loggingOut' | 'bootKind' | 'bootCode' | 'bootReason' | 'net'> = {}): void {
     const enterAt = this.enterAt!;
     this.minuteSent = true;
+    this.settleLossC2d(at);
     this.pollModal(at);
     const rel = (t: number | null): number | null => (t === null ? null : Math.max(0, Math.round(t - enterAt)));
     const screen = safe(this.src.screen, 'world' as WorldScreen);

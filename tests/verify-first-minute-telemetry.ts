@@ -22,7 +22,7 @@ import { resolveBridgeConfig, type BridgeConfig } from '../services/ws-tcp-bridg
 import { createBridgeServer } from '../services/ws-tcp-bridge/src/server';
 import { renderPrometheus } from '../services/ws-tcp-bridge/src/metrics';
 import { CLIENT_PREWORLD_MAX_BODY } from '../services/ws-tcp-bridge/src/clientPreworld';
-import { liveWebGlContexts, noteWebGlContext, releasedWebGlContext } from '../packages/renderer/src/ui/ContextHealth';
+import { liveWebGlContexts, noteWebGlContext, releasedWebGlContext, webGlContextHistory } from '../packages/renderer/src/ui/ContextHealth';
 import { probeWebGl2, canCreateWebGl2 } from '../packages/renderer/src/boot/WebGlDiagnosis';
 
 const FIRST_MINUTE_KEYS = [
@@ -390,8 +390,8 @@ describe('WorldReporter — OBS.context-loss-timeline (when each loss came, and 
     const left = g.events.find((e) => e.outcome === 'world_left') as WorldLeftEvent;
     expect(left.contextLossCount).toBe(2);
     expect(left.contextLosses).toEqual([
-      { atMs: loss1 - enterAt, restoreMs: 5740, hidden: false, screen: 'world', sinceTeleportMs: 120_000, glContexts: 1, pageMs: loss1 },
-      { atMs: loss2 - enterAt, restoreMs: null, hidden: true, screen: 'world', sinceTeleportMs: 185_740, glContexts: 1, pageMs: loss2 },
+      expect.objectContaining({ atMs: loss1 - enterAt, restoreMs: 5740, hidden: false, screen: 'world', sinceTeleportMs: 120_000, glContexts: 1, pageMs: loss1 }),
+      expect.objectContaining({ atMs: loss2 - enterAt, restoreMs: null, hidden: true, screen: 'world', sinceTeleportMs: 185_740, glContexts: 1, pageMs: loss2 }),
     ]);
     expect(sanitizeClientWorld(left)).toEqual(left);
     // The first_minute went out at 60 s, before any loss: an empty list.
@@ -419,6 +419,118 @@ describe('WorldReporter — OBS.context-loss-timeline (when each loss came, and 
     g.r.enteredWorld();
     g.r.left('logout');
     expect((g.events[g.events.length - 1] as FirstMinuteEvent).contextLosses).toEqual([]);
+  });
+
+  // OBS.context-loss-reentry — prod 2026-12-21/22: two losses on a page's 2nd / 3rd world entry, 6-7 s after a
+  // teleport edge. These fields say which entry, how long after the logout and the tunnel's teardown, whether the
+  // whole GPU process went (2D canvases lost with it) and what the renderer was handed in the seconds before.
+  it('a loss on a later entry says which entry, ms since the logout and the tunnel teardown, and the upload burst before it', () => {
+    const g = rig();
+    const info = { programs: 40, geometries: 900, textures: 300 };
+    let c2d = 0;
+    let released: number | null = null;
+    let made = 1;
+    g.r.setSources({
+      glContexts: () => 1,
+      glHistory: () => ({ made, sinceReleaseMs: released === null ? null : g.clock.t - released }),
+      rendererState: () => ({ ...info }),
+      uiCanvasHealth: () => ({ fontSheetBad: 0, canvas2dLost: c2d }),
+    });
+    // First entry: a tunnel, then a quiet minute and a logout.
+    g.r.teleportEdge(true); made++;
+    g.r.enteredWorld();
+    run(g, 5000, 16, false);
+    released = g.clock.t;
+    g.r.teleportEdge(false);
+    run(g, 20_000, 16, true);
+    g.r.left('logout');
+    const leftAt = g.clock.t;
+    // Second entry 5 s later: tunnel up, torn down 5.8 s in, finished 1 s after; the world streams in.
+    g.clock.t += 5000;
+    g.r.teleportEdge(true); made++;
+    g.r.enteredWorld();
+    run(g, 5800, 16, false);
+    released = g.clock.t;
+    run(g, 1000, 16, true);
+    g.r.teleportEdge(false);
+    run(g, 4000, 16, true);
+    // A burst in the last two seconds: 12 programs, 400 geometries, 90 textures.
+    run(g, 1000, 16, true);
+    info.programs += 12; info.geometries += 400; info.textures += 90;
+    g.clock.t += 1200;
+    const lossAt = g.clock.t;
+    g.r.contextLostNow();
+    g.clock.t += 1017;
+    g.r.contextRestoredNow();
+    g.r.left('closed_tab');
+    const ev = g.events[g.events.length - 1] as FirstMinuteEvent;
+    expect(ev.contextLosses).toHaveLength(1);
+    const e = ev.contextLosses[0];
+    expect(e).toMatchObject({
+      entry: 2, sinceLeftMs: lossAt - leftAt, tp: false, tunnelMs: lossAt - released, glMade: 3,
+      c2dLost: 0, progNew: 12, geoNew: 400, texNew: 90, restoreMs: 1017,
+    });
+    expect(e.sinceTeleportMs).toBeLessThan(e.tunnelMs!);
+    expect(sanitizeClientWorld(ev)).toEqual(ev);
+  });
+
+  it('2D canvases lost around the loss are counted (the GPU process went): just before it, and up to its restore', () => {
+    const g = rig();
+    let c2d = 4; // older losses on this page: not this loss's
+    g.r.setSources({ uiCanvasHealth: () => ({ fontSheetBad: 0, canvas2dLost: c2d }) });
+    g.r.enteredWorld();
+    run(g, FIRST_MINUTE_MS + 3000, 16, true);
+    g.r.tick();
+    c2d += 30; // the reset's 2D events that fire ahead of the WebGL one
+    g.clock.t += 200;
+    g.r.contextLostNow();
+    c2d += 50; // and after it
+    g.clock.t += 900;
+    g.r.contextRestoredNow();
+    c2d += 7; // a later, separate loss: not counted
+    g.clock.t += 60_000;
+    g.r.tick();
+    // A second loss of only the WebGL context.
+    g.r.contextLostNow();
+    g.clock.t += 5000;
+    g.r.tick();
+    g.r.left('logout');
+    const left = g.events[g.events.length - 1] as WorldLeftEvent;
+    expect(left.contextLosses.map((e) => e.c2dLost)).toEqual([80, 0]);
+    // First entry of the page, no teleport edge with a direction, no history source, no renderer source.
+    expect(left.contextLosses[0]).toMatchObject({ entry: 1, sinceLeftMs: null, tp: null, tunnelMs: null, glMade: null, progNew: null, geoNew: null, texNew: null });
+    expect(sanitizeClientWorld(left)).toEqual(left);
+  });
+
+  it('a loss in the session\'s first two seconds has no growth window; a count that fell reads 0', () => {
+    const g = rig();
+    const info = { programs: 40, geometries: 900, textures: 300 };
+    g.r.setSources({ rendererState: () => ({ ...info }) });
+    g.r.enteredWorld();
+    run(g, 1500, 16, true);
+    g.r.contextLostNow();
+    run(g, 4000, 16, true);
+    info.geometries -= 500; info.programs += 3;
+    g.r.contextLostNow();
+    g.r.left('closed_tab');
+    const ev = g.events[g.events.length - 1] as FirstMinuteEvent;
+    expect(ev.contextLosses[0]).toMatchObject({ progNew: null, geoNew: null, texNew: null, c2dLost: null });
+    expect(ev.contextLosses[1]).toMatchObject({ progNew: 3, geoNew: 0, texNew: 0 });
+  });
+
+  it('the bridge bounds the re-entry fields and leaves them out for a page that did not send them', () => {
+    const base = { atMs: 5, restoreMs: 1, hidden: false, screen: 'world', sinceTeleportMs: 1, glContexts: 1 };
+    const ev = sanitizeClientWorld({
+      outcome: 'world_left', exit: 'logout',
+      contextLosses: [
+        { ...base, entry: 3, sinceLeftMs: 5000, tp: false, tunnelMs: 7200, glMade: 9, c2dLost: 0, progNew: 12, geoNew: 400, texNew: 90 },
+        { ...base, entry: -1, sinceLeftMs: 1.5, tp: 'yes', tunnelMs: 1e15, glMade: '9', c2dLost: -2, progNew: 1e9, geoNew: null, texNew: {} },
+        base,
+      ],
+    }) as ClientWorldLeftEvent;
+    expect(ev.contextLosses![0]).toEqual({ ...base, entry: 3, sinceLeftMs: 5000, tp: false, tunnelMs: 7200, glMade: 9, c2dLost: 0, progNew: 12, geoNew: 400, texNew: 90 });
+    expect(ev.contextLosses![1]).toEqual({ ...base, entry: null, sinceLeftMs: null, tp: null, tunnelMs: null, glMade: null, c2dLost: null, progNew: null, geoNew: null, texNew: null });
+    expect(ev.contextLosses![2]).toEqual(base);
   });
 
   it('a sent event never changes when a restore lands after it', () => {
@@ -495,6 +607,23 @@ describe('ContextHealth — our live WebGL context count (the 16-context cap)', 
     expect(liveWebGlContexts()).toBe(base + 1);
     releasedWebGlContext(b);
     expect(liveWebGlContexts()).toBe(base);
+  });
+
+  it('OBS.context-loss-reentry: the history counts each context made once and times the last real release', () => {
+    const made = webGlContextHistory(0).made;
+    const game = {}; const tunnel1 = {}; const tunnel2 = {};
+    noteWebGlContext(game); noteWebGlContext(game);
+    noteWebGlContext(tunnel1);
+    expect(webGlContextHistory(0).made).toBe(made + 2);
+    releasedWebGlContext(tunnel1, 5000);
+    expect(webGlContextHistory(12_200).sinceReleaseMs).toBe(7200);
+    // A release of a context not held (a second dispose) does not move the time.
+    releasedWebGlContext(tunnel1, 9000);
+    expect(webGlContextHistory(12_200).sinceReleaseMs).toBe(7200);
+    noteWebGlContext(tunnel2);
+    releasedWebGlContext(tunnel2, 12_000);
+    expect(webGlContextHistory(12_200)).toEqual({ made: made + 3, sinceReleaseMs: 200 });
+    releasedWebGlContext(game, 12_000);
   });
 });
 

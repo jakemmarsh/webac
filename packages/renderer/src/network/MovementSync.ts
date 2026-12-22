@@ -865,13 +865,25 @@ export class MovementSync {
 
   /**
    * Where the body stands now, in the frame an AutonomousPosition would name it (cell + landblock-local origin, z the
-   * feet), without sending anything or counting telemetry. lastSentFrame is the last one SENT, which inside the 1 s
+   * origin's: the feet plus originRest), without sending anything or counting telemetry. lastSentFrame is the last one SENT, which inside the 1 s
    * position-event window lags a run by metres (shouldSendPositionEvent); the agent's portal sentinel reads this one.
    */
   peekFrame(pos: PlayerPosition): { cellId: number; x: number; y: number; z: number } {
     const f = this.frameOf(pos);
-    return { cellId: f.landblockId >>> 0, x: f.localX, y: f.localY, z: pos.groundY };
+    return { cellId: f.landblockId >>> 0, x: f.localX, y: f.localY, z: pos.groundY + this.originRest() };
   }
+
+  /**
+   * BUG.wire-origin-rest-height — metres from the feet height (PlayerPosition.groundY, the floor under the body) up
+   * to the body's origin as retail's physics holds it, added to every position sent. Retail's feet sphere rests its
+   * full radius off the floor (CPolygon::adjust_sphere_to_plane @ 0x00538210) and its centre is a little less than
+   * that above the origin (Setup 0x02000001: radius 0.48, centre z 0.475), so a standing retail body reports
+   * z = floor + 0.005; ours reported the floor itself, which puts a server's copy of the body 5 mm into the floor.
+   * The AC1999 server tests each position it is sent against its own collision (its local log: every MoveToState of
+   * a standing body 0.005 m from its copy and refused by the sweep). main.ts feeds the player's own value
+   * (DungeonCollision.originRestHeight, from the Setup and scale); 0 until it does.
+   */
+  originRest: () => number = () => 0;
 
   /**
    * GAP.7 — bit 0 of the trailing ContactLongJump byte now reflects the
@@ -947,7 +959,7 @@ export class MovementSync {
       landblockId,
       x: localX,          // AC X = local X within landblock
       y: localY,          // AC Y = local Y within landblock (from Three.js Z)
-      z: pos.groundY,      // AC Z = height
+      z: pos.groundY + this.originRest(), // AC Z = the origin's height (feet + originRest)
       qw: q.qw,
       qx: q.qx,
       qy: q.qy,

@@ -338,8 +338,10 @@ const MAX_AFTER_REFUSALS = 1000;
 /**
  * The route's body limit (client_preworld and client_world share it). 4 KiB since
  * OBS.dm-stall-tx-ring: a worst-case first_minute with a full txRecent ring is ~2.4 KiB.
+ * 6 KiB since OBS.context-loss-reentry (2026-12-22): eight losses with their re-entry fields
+ * bring a worst-case first_minute to ~5 KiB (it was ~4.05 KiB, at the old limit).
  */
-export const CLIENT_PREWORLD_MAX_BODY = 4 * 1024;
+export const CLIENT_PREWORLD_MAX_BODY = 6 * 1024;
 
 /** A random page id: what the client puts on its WebSocket URL and on each event. */
 export const TRACE_PATTERN = /^[a-z0-9]{8,32}$/;

@@ -400,7 +400,7 @@ export const MAX_USED_EVENTS = 30;
  * - `airborne`: the movement code had the body off the ground at the event (the flag the contact byte is built from);
  *   `animAirborne`: the motion interp was off the ground (LeaveGround without HitGround: in the air or sliding).
  * Privacy: distances, world cells (a place in the game world) and closed tokens only (no position, name or guid).
- * At most MAX_UNASKED_EVENTS per page.
+ * At most MAX_UNASKED_EVENTS per page (a restated arrival has its own cap: MON.unasked-move-arrival-restated below).
  *
  * TELEM.unasked-move-own-recall (2026-12-21) — did the player (or the game's rules) ask for it? Prod, stock ACE, end
  * of retail: three characters each got `via` `tp` 13.8-18.2 m into cell 0x01AC011F, which holds a Life Stone in the
@@ -451,14 +451,45 @@ export const MAX_USED_EVENTS = 30;
  *   nothing); `smType` / `smFwd` / `smMs`: the last non-autonomous movement the server sent for our own body (its
  *   MovementType, its forward command's low 16 bits, ms since). Our body does not follow a type-0 forward command.
  * - `castMs`: ms since the last spell cast sent.
+ * TELEM.unasked-move-echo-trail (2026-12-22) — the server's own copy, as it told us. The AC1999 server sends our own
+ * position back after every AutonomousPosition it handles and once a second while its copy moves (Movement_UpdatePos),
+ * so the positions it echoed before the snap say whether its copy was with us and left, or never came along.
+ * - `echo`: the last echoes before the snap (at most 8, oldest first, none older than 10 s), each `[ms, d, dz, ap]`:
+ *   ms before the snap, m (0.1) from the echoed position to the last position we had sent WHEN IT ARRIVED, the echoed
+ *   z minus that position's z, and the ms that position had been sent before the echo (null: none sent).
+ *   `d` near 0 then growing with nothing sent between = its simulation carried the copy off; `d` large throughout a
+ *   run of our sends = our positions were not being applied (dropped, or its placement failed).
  * null: none since the last arrival (they share the contact fields' ledger, so they start again where those do, and
  * `via` `tp` reads the sends before the PlayerTeleport). Telemetry only.
+ *
+ * MON.unasked-move-arrival-restated (2026-12-22) — a forced position that only says the arrival point again. Prod, end
+ * of retail, one ACE fork (four events, three sessions): `via` `blip` `dist` 0 `dz` 0 with `mtsDist` 0, 19.6-62 s after
+ * a PlayerTeleport, the LoginComplete still owed (`tp.lcOwed`) and the server's own state for us already un-Hidden
+ * (`tp.hidden` false, `tp.ownState` 0x400408). Stock ACE cannot send it: it takes the next ObjectForcePosition stamp in
+ * two places only (Player_Tick.cs:488 the z check, Player.cs:1148 the PKLite bump), drops every position while
+ * Teleporting (Player_Tick.cs:417) and un-hides only on LoginComplete (Player_Location.cs:740-760). So that server
+ * ends a slow teleport itself and forces the position it teleported to. Nothing moves and the tunnel is still up.
+ * Such an event (`isArrivalRestated`) is still sent, but under its own cap (MAX_UNASKED_RESTATED_EVENTS), so a session
+ * of slow teleports does not use up the page's MAX_UNASKED_EVENTS before a real snap. A forced position that follows
+ * a MoveToState from somewhere else (`mtsDist` not 0: our own stale send) is not one. The AC1999 server's forced
+ * position under a second after its PlayerTeleport (`tp.hidden` true; OBS.ac1999-blips-after-portal, cause unproven)
+ * shares the cap; the monitor's filter drops only the un-Hidden kind.
  */
 export const UNASKED_MOVE = 'portal_unasked_move' as const;
 export const UNASKED_MOVE_VIAS = ['tp', 'blip', 'recreate'] as const;
 export type UnaskedMoveVia = typeof UNASKED_MOVE_VIAS[number];
 export const UNASKED_SHORT_HOP_M = 50;
 export const MAX_UNASKED_EVENTS = 6;
+/** MON.unasked-move-arrival-restated — the page's cap for forced positions that only restate an unfinished teleport's arrival. */
+export const MAX_UNASKED_RESTATED_EVENTS = 3;
+/**
+ * MON.unasked-move-arrival-restated — a forced position that put the player where the unfinished teleport had put
+ * them: the LoginComplete is owed, the placement is the last position sent (`dist` and `dz` 0 as reported, 0.1 m)
+ * and so was the last MoveToState (`mtsDist` 0: nothing of ours since the arrival named another spot).
+ */
+export function isArrivalRestated(o: { via: UnaskedMoveVia; dist: number | null; dz: number | null; mtsDist: number | null; lcOwed: boolean }): boolean {
+  return o.via === 'blip' && o.lcOwed === true && o.dist === 0 && o.dz === 0 && o.mtsDist === 0;
+}
 /**
  * TELEM.unasked-move-own-recall — the GameActions that ask the server to teleport the sender (@ac/network
  * GameActionType; ACE Player_Location.cs HandleActionTeleToHouse / TeleToLifestone / TeleToMarketPlace /
@@ -593,6 +624,10 @@ interface SentContact {
   smType: number | null; smFwd: number | null; smAt: number | null;
   castAt: number | null;
 }
+/** TELEM.unasked-move-echo-trail */
+export type EchoEntry = [ms: number, d: number | null, dz: number | null, ap: number | null];
+const ECHO_KEPT = 8;
+const ECHO_MAX_AGE_MS = 10_000;
 const MOTION_CODE = /^[fbostre]{0,7}$/;
 const RECENT_SENDS_MS = 5000;
 const recentCount = (times: number[], at: number): number => {
@@ -1026,6 +1061,8 @@ export interface PortalUnaskedMoveEvent extends Ids {
   smFwd: number | null;
   smMs: number | null;
   castMs: number | null;
+  /** TELEM.unasked-move-echo-trail — see UNASKED_MOVE. */
+  echo: EchoEntry[];
   tp: TeleportState;
 }
 
@@ -1142,6 +1179,7 @@ export class PortalUseReporter {
   private failedSent = 0;
   private usedSent = 0;
   private unaskedSent = 0;
+  private restatedSent = 0;
   /** OBS.unasked-server-move — the last position sent before the pending PlayerTeleport, and whether it ended no watch. */
   private tpFrom: SentPoint | null = null;
   private tpUnasked = false;
@@ -1484,9 +1522,15 @@ export class PortalUseReporter {
     const dist = sentDistance(from, to);
     const mtsDist = sentDistance(s.mtsPoint, from);
     if (via === 'tp' && (dist === null || dist > UNASKED_SHORT_HOP_M)) return;
-    if (this.unaskedSent >= MAX_UNASKED_EVENTS) return;
-    this.unaskedSent++;
     const m = (v: number): number => Math.round(Math.max(-99_999, Math.min(99_999, v)) * 10) / 10 + 0;
+    // MON.unasked-move-arrival-restated — its own cap: it never spends a real snap's.
+    if (isArrivalRestated({ via, dist: dist === null ? null : m(dist), dz: known ? m(to.z - from.z) : null, mtsDist: mtsDist === null ? null : m(mtsDist), lcOwed: this.ledger.owed })) {
+      if (this.restatedSent >= MAX_UNASKED_RESTATED_EVENTS) return;
+      this.restatedSent++;
+    } else {
+      if (this.unaskedSent >= MAX_UNASKED_EVENTS) return;
+      this.unaskedSent++;
+    }
     const at = this.now();
     const before = (end: number, t: number | null): number | null => (t === null ? null : Math.min(86_400_000, Math.max(0, Math.round(end - t))));
     const since = (t: number | null): number | null => before(at, t);
@@ -1528,6 +1572,9 @@ export class PortalUseReporter {
       smFwd: s.smFwd,
       smMs: since(s.smAt),
       castMs: since(s.castAt),
+      echo: this.echoes.filter((e) => at - e.at <= ECHO_MAX_AGE_MS && at >= e.at).map((e): EchoEntry => [
+        Math.round(at - e.at), dOrNull(e.d), dOrNull(e.dz), e.sentAt === null ? null : Math.max(0, Math.round(e.at - e.sentAt)),
+      ]),
       tp: this.teleportState(),
     });
   }
@@ -1536,7 +1583,7 @@ export class PortalUseReporter {
    * OBS.portal-fail-teleport-state — the position update after a PlayerTeleport was applied (main.ts
    * handleTeleportToPosition; the player's own CreateObject in the world too). The contact history starts again.
    */
-  teleportArrived(): void { this.ledger.arrivalPlaced(this.now()); this.sends = noSends(); this.asked = nothingAsked(); }
+  teleportArrived(): void { this.ledger.arrivalPlaced(this.now()); this.sends = noSends(); this.asked = nothingAsked(); this.echoes = []; }
 
   /** OBS.portal-fail-teleport-state — the LoginComplete game action went to the connection. */
   loginCompleteSent(via: TeleportLcVia | null = null): void { this.ledger.loginCompleteSent(this.now(), via); }
@@ -1561,7 +1608,22 @@ export class PortalUseReporter {
   tunnelMounted(ok: boolean): void { this.ledger.tunnelMounted(ok); }
 
   /** OBS.portal-fail-teleport-state — the server sent our own position (an UpdatePosition for the player; server frame). */
-  serverEcho(p: SentPoint | null, teleportAhead = false): void { this.ledger.selfEcho(this.now(), p, teleportAhead); }
+  serverEcho(p: SentPoint | null, teleportAhead = false): void {
+    const at = this.now();
+    this.ledger.selfEcho(at, p, teleportAhead);
+    if (!finiteSentPoint(p)) return;
+    // TELEM.unasked-move-echo-trail — measured now, against what the server had been sent when it said this.
+    const ours = this.lastSent;
+    const sentAt = Math.max(this.sends.apAt ?? -Infinity, this.sends.mtsAt ?? -Infinity);
+    this.echoes.push({
+      at,
+      d: finiteSentPoint(ours) ? sentDistance(p, ours) : null,
+      dz: finiteSentPoint(ours) ? p.z - ours.z : null,
+      sentAt: Number.isFinite(sentAt) ? sentAt : null,
+    });
+    if (this.echoes.length > ECHO_KEPT) this.echoes.shift();
+  }
+  private echoes: Array<{ at: number; d: number | null; dz: number | null; sentAt: number | null }> = [];
 
   /** OBS.portal-teleport-unseen — a PlayerTeleport main.ts ignored (no world session). */
   teleportIgnored(): void { this.ledger.teleportIgnored(); }

@@ -8,7 +8,7 @@
 import { outdoorGroundY, floorSearchFromY, traceGroundAlongPath, interiorGroundY, objectLandingZ, unwalkableTerrainNormal, standsOnTerrain, type OutdoorGroundSources, type ObjectSurfaceSources } from './world/outdoorGround.js';
 import * as THREE from 'three';
 import { canvasRestoreCounts, installCanvasRestore, installCpuBacked2dCanvases, installTextCanvasRetirement, noteTextCanvasFrame, takeTextCanvasBackedPeak, takeTextCanvasWindow, textCanvasCounts, viewCanvasCounts } from './ui/CanvasBacking.js';
-import { installContextHealth, uiCanvasHealth, liveWebGlContexts } from './ui/ContextHealth.js';
+import { installContextHealth, uiCanvasHealth, liveWebGlContexts, webGlContextHistory } from './ui/ContextHealth.js';
 import { ContextLostNotice } from './ui/ContextLostNotice.js';
 import { probeWebGl2 } from './boot/WebGlDiagnosis.js';
 import { freezeStaticTransform } from './utils/freezeStatic.js';
@@ -1466,6 +1466,8 @@ async function main() {
     hidden: () => document.visibilityState === 'hidden',
     // OBS.context-loss-timeline — our live WebGL contexts at a game-canvas loss (Chrome's per-page cap is 16).
     glContexts: liveWebGlContexts,
+    // OBS.context-loss-reentry — contexts made on this page and ms since the last tunnel teardown, at a loss.
+    glHistory: () => webGlContextHistory(),
     viewRenders: viewRenderCount,
     // TELEM.resource-beat — the JS heap and DOM size, read once per 15 visible minutes in the world.
     ...pageResourceSources(document, performance as Performance & { memory?: { usedJSHeapSize?: unknown } }),
@@ -6212,6 +6214,8 @@ async function main() {
     return groundY;
   }
 
+  /** The pointer or a drag left the world canvas: the hover label goes. */
+  const onCanvasPointerGone = (): void => { hoverFind.leave(); };
   function startGame(startX: number, startZ: number, surfaceArrival: { cellId: number; z: number } | null = null) {
     // Show portal space transition while world loads
     showArrivalTunnel();
@@ -6322,8 +6326,10 @@ async function main() {
     sceneManager.renderer!.domElement.addEventListener(WORLD_SELECT_EVENT, onCanvasSelectPress);
     sceneManager.renderer!.domElement.addEventListener('dblclick', onCanvasDblClick);
     sceneManager.renderer!.domElement.addEventListener('mousemove', onCanvasMouseMove);
-    sceneManager.renderer!.domElement.addEventListener('mouseleave', () => { hoverFind.leave(); });
-    sceneManager.renderer!.domElement.addEventListener('dragleave', () => { hoverFind.leave(); });
+    // One function for both, so a later world entry of the page adds no second copy (the two arrow functions
+    // here were new on every startGame: two more listeners on the game canvas per relog).
+    sceneManager.renderer!.domElement.addEventListener('mouseleave', onCanvasPointerGone);
+    sceneManager.renderer!.domElement.addEventListener('dragleave', onCanvasPointerGone);
     sceneManager.renderer!.domElement.addEventListener('dragover', onCanvasDragOver);
     sceneManager.renderer!.domElement.addEventListener('mouseup', worldRightClick.onCanvasMouseUp);
 
@@ -7029,7 +7035,7 @@ async function main() {
     },
     onTeleportInProgressChanged: (inProgress) => {
       teleportBusy.set(inProgress);
-      worldReporter?.teleportEdge(); // OBS.context-loss-timeline — a loss's ms since the last teleport start / end
+      worldReporter?.teleportEdge(inProgress); // OBS.context-loss-timeline — a loss's ms since the last teleport start / end
     },
     onChatLine: (line: string) => {
       chatLogFile?.lines.push(line);
@@ -9761,6 +9767,9 @@ async function main() {
       () => aceActionSequence,
     );
     // Its limiters' first engagement this session is reported (move_limiter).
+    // BUG.wire-origin-rest-height: positions go out at the origin's height, where retail's body stands (5 mm above
+    // the floor for a player Setup), not at the floor's.
+    movementSync.originRest = () => outdoorCollision.originRestHeight;
     movementSync.onLimiter = (kind, snap) => { moveLimiterReporter?.engage(kind, snap); };
     moveLimiterSources = () => cameraController.recentMovementEventSources;
     moveLimiterAgentStops = () => cameraController.recentAgentStopReasons;
@@ -11139,7 +11148,7 @@ async function main() {
             // PlayerTeleported first calls SetAutoRun(0, 1): a portal ends
             // autorun (with its "AutoRun OFF" line when it was on).
             cameraController.setAutoRun(false);
-            movementSync.sendMovementEventNow(syncMovementStateNow(), syncPositionNow(data.z), undefined, 'arrival');
+            movementSync.sendMovementEventNow(syncMovementStateNow(), syncPositionNow(data.z - movementSync.originRest()), undefined, 'arrival');
             return;
           }
           // Forced only (Player_Tick.cs:487-489: Location=LastGroundPos +

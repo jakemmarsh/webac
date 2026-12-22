@@ -249,7 +249,25 @@ export interface ClientContextLoss {
   glContexts: number | null;
   /** TELEM.resource-beat — the page's age at the loss, ms since page load; only when the page sent it. */
   pageMs?: number | null;
+  /**
+   * OBS.context-loss-reentry — each only when the page sent it: which world entry of the page (1 = first), ms
+   * since the previous world session ended, a teleport animation running, ms since the page last released a
+   * WebGL context of its own (the tunnel's teardown), WebGL contexts made on the page, 2D canvas contexts lost
+   * around this loss (over 0 = the GPU process went), and renderer.info's growth over the 2-3 s before it.
+   */
+  entry?: number | null;
+  sinceLeftMs?: number | null;
+  tp?: boolean | null;
+  tunnelMs?: number | null;
+  glMade?: number | null;
+  c2dLost?: number | null;
+  progNew?: number | null;
+  geoNew?: number | null;
+  texNew?: number | null;
 }
+/** OBS.context-loss-reentry — bounds of the counts above. */
+const LOSS_ENTRIES_MAX = 100_000;
+const LOSS_COUNT_MAX = 1_000_000;
 
 /**
  * TELEM.resource-beat — the page's live resource counts (renderer WorldReporter ResourceBeatEvent): whole
@@ -334,6 +352,15 @@ function contextLossesField(b: Record<string, unknown>): Pick<ClientFirstMinuteE
       sinceTeleportMs: uint(e.sinceTeleportMs, SESSION_MS),
       glContexts: uint(e.glContexts, GL_CONTEXTS_MAX),
       ...('pageMs' in e ? { pageMs: uint(e.pageMs, SESSION_MS) } : {}),
+      ...('entry' in e ? { entry: uint(e.entry, LOSS_ENTRIES_MAX) } : {}),
+      ...('sinceLeftMs' in e ? { sinceLeftMs: uint(e.sinceLeftMs, SESSION_MS) } : {}),
+      ...('tp' in e ? { tp: bool(e.tp) } : {}),
+      ...('tunnelMs' in e ? { tunnelMs: uint(e.tunnelMs, SESSION_MS) } : {}),
+      ...('glMade' in e ? { glMade: uint(e.glMade, LOSS_COUNT_MAX) } : {}),
+      ...('c2dLost' in e ? { c2dLost: uint(e.c2dLost, LOSS_COUNT_MAX) } : {}),
+      ...('progNew' in e ? { progNew: uint(e.progNew, LOSS_COUNT_MAX) } : {}),
+      ...('geoNew' in e ? { geoNew: uint(e.geoNew, LOSS_COUNT_MAX) } : {}),
+      ...('texNew' in e ? { texNew: uint(e.texNew, LOSS_COUNT_MAX) } : {}),
     });
   }
   return { contextLosses: out };
@@ -742,6 +769,8 @@ export interface ClientPortalUnaskedMoveEvent extends WorldIds {
   smFwd: number | null;
   smMs: number | null;
   castMs: number | null;
+  /** TELEM.unasked-move-echo-trail (2026-12-22) — the server's last echoes of our own position before the snap: [ms before, m from what we had sent, dz, ms that send was old]. */
+  echo: Array<[number, number | null, number | null, number | null]> | null;
   tp?: PortalTeleportState;
 }
 
@@ -759,6 +788,18 @@ export interface ClientPortalLateReplyEvent extends WorldIds {
 }
 
 /** A finite number within ±max, rounded to `decimals` places (metres). */
+/** TELEM.unasked-move-echo-trail — at most 8 entries of [ms, m, m, ms]; an entry that is not that shape is left out. */
+function echoTrail(v: unknown): Array<[number, number | null, number | null, number | null]> | null {
+  if (!Array.isArray(v)) return null;
+  const out: Array<[number, number | null, number | null, number | null]> = [];
+  for (const e of v.slice(0, 8)) {
+    if (!Array.isArray(e) || e.length !== 4) continue;
+    const ms = uint(e[0], 10_000);
+    if (ms === null) continue;
+    out.push([ms, metres(e[1], 100_000, 1), metres(e[2], 100_000, 1), uint(e[3], 86_400_000)]);
+  }
+  return out;
+}
 function metres(v: unknown, max: number, decimals: 1 | 2): number | null {
   if (typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > max) return null;
   const k = decimals === 2 ? 100 : 10;
@@ -819,6 +860,7 @@ function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, 
       smFwd: uint(b.smFwd, 0xffff),
       smMs: uint(b.smMs, 86_400_000),
       castMs: uint(b.castMs, 86_400_000),
+      echo: echoTrail(b.echo),
       ...teleportStateField(b.tp),
     };
   }

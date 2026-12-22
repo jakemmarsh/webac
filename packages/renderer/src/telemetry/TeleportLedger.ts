@@ -138,6 +138,9 @@ export class TeleportLedger {
   private tunFailed: boolean | null = null;
   private tunFails = 0;
 
+  /** The login or a PlayerTeleport has had no LoginComplete sent after it (`lcOwed`). */
+  get owed(): boolean { return this.lcOwed; }
+
   /** A world entry: the server holds a new login Teleporting until its LoginComplete (Player_Networking.cs:25). */
   entered(): void {
     this.tpRecv = 0;
