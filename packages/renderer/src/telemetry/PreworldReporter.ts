@@ -36,6 +36,7 @@ import { TelemetryOutbox, defaultTelemetrySend, markPageLeaving, type TelemetryS
 import type { LoginRetryKind } from '../session/ProvenLoginRetry.js';
 import type { AfterRefusal } from '../session/LoginRefusalMemory.js';
 import type { LoginHolderTelemetry } from '../session/LoginHolder.js';
+import { VISIT_SOURCE_PATTERN } from './VisitSource.js';
 import { ACCOUNT_TAG_PATTERN, BROWSER_ID_PATTERN, wireTabId } from './LoginTags.js';
 import { type BootNetSummary, boundBootNet } from '../dat/streaming/BootNetTiming.js';
 
@@ -405,6 +406,8 @@ export interface PreworldEvent {
   shownMs?: number;
   /** OBS.boot-page-left-progress — with shownMs: the page started as a prerender (document.prerendering). Absent otherwise. */
   prerendered?: true;
+  /** OBS.visit-source — the visit's source token (VisitSource.ts), on the page's first report only. */
+  src?: string;
   /**
    * OBS.dm-stall-diagnostics — 'dropped', when the session went silent or its
    * socket closed: the connection's NetDiagnostics, bounded (@ac/network
@@ -560,6 +563,11 @@ export interface PreworldReporterOptions {
   loginRefusals?: LoginRefusalSink;
   /** OBS.login-refusal-identity — this browser profile's id (LoginTags.browserId), null when storage failed. */
   browserId?: string | null;
+  /**
+   * OBS.visit-source — where the visit came from (telemetry/VisitSource.ts visitSource: a host
+   * name, 'direct', 'internal' or 'other'). Sent on the page's first report only; absent: never sent.
+   */
+  source?: string | null;
 }
 
 /** The outcomes that carry acct / bid / tab (OBS.login-refusal-identity). */
@@ -739,6 +747,8 @@ export class PreworldReporter {
   private attemptSerial = 0;
   private tabId: string | null = null;
   private readonly bid: string | null;
+  /** OBS.visit-source — the source token still to send (the page's first report takes it). */
+  private source: string | null;
   /** OBS.preworld-page-left-net — the session connection's getDiagnostics (setNetDiagnostics). */
   private netDiagnostics: (() => unknown) | null = null;
   private slowServerLine: (() => SlowLineRead | null) | null = null;
@@ -758,6 +768,7 @@ export class PreworldReporter {
     this.startedPrerendered = this.isPrerendering();
     this.shownSince = this.isShownNow() ? this.startedAt : null;
     this.bid = typeof opts.browserId === 'string' && BROWSER_ID_PATTERN.test(opts.browserId) ? opts.browserId : null;
+    this.source = typeof opts.source === 'string' && VISIT_SOURCE_PATTERN.test(opts.source) ? opts.source : null;
   }
 
   /** OBS.login-refusal-identity — this page's AccountTabGuard id (the guard is made after the reporter). */
@@ -1473,6 +1484,7 @@ export class PreworldReporter {
       } : {}),
       ...((withStream || screen === 'boot') && this.streams.size > 0 ? { stream: [...this.streams.values()].map((r) => ({ ...r })) } : {}),
       ...((withStream || screen === 'boot') && this.streamsOpen.size > 0 ? { streamOpen: this.streamOpenSnapshot(at) } : {}),
+      ...(this.source ? { src: this.source } : {}),
       ...(f.net ? { net: f.net } : {}),
       ...(f.heritage !== undefined ? { heritage: f.heritage } : {}),
       ...(outcome === 'handover' ? { handoverMs: f.handoverMs, reason: f.reason, path: f.path, ...(f.yieldedMs !== undefined ? { yieldedMs: f.yieldedMs } : {}) } : {}),
@@ -1502,6 +1514,7 @@ export class PreworldReporter {
     };
     if (outcome === 'handover') this.handoversSent++;
     else this.sent++;
+    this.source = null;
     this.outbox.post(this.opts.endpoint, JSON.stringify(body));
   }
 }

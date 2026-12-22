@@ -18,6 +18,7 @@ import type {
 import type { UITextureLoader } from './UITextureLoader.js';
 import { ACFontRenderer } from './ACFontRenderer.js';
 import { OUTLINE_NEIGHBOUR_OFFSETS } from './ACFontRenderer.js';
+import { rebuildKeepingTextCanvases } from './CanvasBacking.js';
 import { outlineColorFromProps, type OutlineDescLike } from './TextOutline.js';
 import { textColorFromProps, textStyleFromDesc, cssFromArgb, DEFAULT_TEXT_FONT_DID } from './DatTextStyle.js';
 import { truncateTextToFit, truncationSpec } from './TextTruncation.js';
@@ -70,6 +71,17 @@ interface LabelPaint {
    * Absent until painted. A heal of any other renderer leaves the label be.
    */
   fonts?: ReadonlyArray<ACFontRenderer | null>;
+  /**
+   * Place the drawn label again for the element's current size (relayLabel).
+   * Absent for a fallback span, which the wrapper's flex layout places.
+   */
+  relay?: () => void;
+  /**
+   * The wrapper the last paint put in the element. A caller that removed it
+   * (to draw the element's text its own way) dropped this label: a repaint
+   * must not bring it back over the caller's (labelDropped).
+   */
+  wrapper?: HTMLElement;
 }
 
 /**
@@ -500,7 +512,7 @@ export class LayoutRenderer {
       if (!el) { this.labelElements.delete(ref); continue; }
       const label = this.labelTexts.get(el);
       // Destroyed panels are skipped (as replayMissedMedia does).
-      if (!label || !el.isConnected) continue;
+      if (!label || !el.isConnected || this.labelDropped(el, label)) continue;
       // A label with no renderer to its name (a fallback span) is redrawn by any heal, as before.
       if (healed && label.fonts && !label.fonts.includes(healed) && !label.fonts.includes(null)) continue;
       this.paintText(el, label.text, label.color, label.desc, label.stateId);
@@ -925,8 +937,10 @@ export class LayoutRenderer {
         if (el) {
           el.style.left = `${x0 * scale}px`;
           el.style.top = `${y0 * scale}px`;
+          const wasW = el.style.width, wasH = el.style.height;
           if ((child.incorporationFlags & IncorporationFlags.Width) !== 0) el.style.width = `${w * scale}px`;
           if ((child.incorporationFlags & IncorporationFlags.Height) !== 0) el.style.height = `${h * scale}px`;
+          if (el.style.width !== wasW || el.style.height !== wasH) self['relayLabel'](el);
         }
         reflow(child, w - child.width, h - child.height, w, h);
       }
@@ -983,6 +997,7 @@ export class LayoutRenderer {
         if (!desc || !el) return;
         el.style.width = `${newW * scale}px`;
         el.style.height = `${newH * scale}px`;
+        self['relayLabel'](el);
         reflow(desc, newW - desc.width, newH - desc.height, newW, newH);
       },
 
@@ -1766,8 +1781,36 @@ export class LayoutRenderer {
    */
   private restyleLabel(el: HTMLElement, desc: OutlineDescLike, stateId: number): void {
     const cached = this.labelTexts.get(el);
-    if (!cached) return;
+    if (!cached || this.labelDropped(el, cached)) return;
     this.paintText(el, cached.text, cached.color, desc, stateId);
+  }
+
+  /**
+   * BUG.resized-label-stale-justify — a resized element's label takes its
+   * place for the new size. Retail justifies at draw time from the element's
+   * current rect (UIElement_Text::DrawSelf @ 00467aa0 calls CalcJustification
+   * @ 00467260 every draw; ResizeTo @ 00467a30 redoes the margins and marks
+   * the text dirty), so a label never keeps the offset of the size it was
+   * first drawn at. Ours computes the offset when it paints: a tab resized
+   * after its setText (the 1999 shared tab strips) kept the 92 px tab's
+   * offset until a font heal repainted every label (repaintAllLabels), which
+   * moved it. The same canvas is placed again; only a label whose p199
+   * truncation now cuts differently is redrawn.
+   */
+  private relayLabel(el: HTMLElement): void {
+    const label = this.labelTexts.get(el);
+    if (label && !this.labelDropped(el, label)) label.relay?.();
+  }
+
+  /**
+   * BUG.resized-label-stale-justify — whether a caller took this label out of
+   * `el` after it was painted. GameUI replaces some resting p23 labels with
+   * its own `.layout-text` (the Options exit buttons, the combat bar
+   * checkboxes, DAT text cells): the heal repaint used to remove the caller's
+   * and draw the resting label back. A later setText paints it again.
+   */
+  private labelDropped(el: HTMLElement, label: LabelPaint): boolean {
+    return label.wrapper !== undefined && label.wrapper.parentElement !== el;
   }
 
   private paintText(
@@ -1790,6 +1833,7 @@ export class LayoutRenderer {
       } else {
         this.pendingLabels.set(el, () => {
           const latest = this.labelTexts.get(el);
+          if (latest && this.labelDropped(el, latest)) return;
           this.paintText(el, latest?.text ?? text, latest ? latest.color : callerColor, desc, stateId);
         });
         this.unsubscribeMediaArrival ??= onDatMissResolved(() => this.replayMissedMedia());
@@ -1809,8 +1853,22 @@ export class LayoutRenderer {
     // button's face showed its last two texts at once). With none of its own,
     // the first nested one goes, as before (a label a caller set into a parent).
     const own = el.querySelectorAll(':scope > .layout-text');
-    if (own.length > 0) own.forEach((n) => n.remove());
-    else el.querySelector('.layout-text')?.remove();
+    const replaced: Element[] = own.length > 0 ? [...own] : [];
+    if (replaced.length === 0) { const nested = el.querySelector('.layout-text'); if (nested) replaced.push(nested); }
+    for (const n of replaced) n.remove();
+    // PERF.char-panel-rebuilds — a label painted again with what it already shows (the same glyphs from the same
+    // font and sheets, in the same colours: ACFontRenderer's canvas signature) keeps its canvas; the wrapper and
+    // the placement are made anew either way (CanvasBacking rebuildKeepingTextCanvases).
+    rebuildKeepingTextCanvases(replaced, () => this.paintTextFresh(el, text, callerColor, desc, stateId));
+  }
+
+  private paintTextFresh(
+    el: HTMLElement,
+    text: string,
+    callerColor: string | undefined,
+    desc: OutlineDescLike | null | undefined,
+    stateId: number | undefined,
+  ): void {
     const stateProps = statePropsOf(desc, stateId);
     const resting = desc ? restingStateOf(desc) : 0;
     // CORE.17.k.b.b.c — `UIElement_Text::DoFontReset @ 0046a560`:
@@ -1830,7 +1888,7 @@ export class LayoutRenderer {
     const fontRenderer = this.rendererForFont(fontDid, fonts);
     fonts.push(fontRenderer);
     const painted = this.labelTexts.get(el);
-    if (painted) painted.fonts = fonts;
+    if (painted) { painted.fonts = fonts; painted.relay = undefined; }
     const drawnFont = fontRenderer && fontRenderer !== this.fontRenderer ? fontDid : DEFAULT_TEXT_FONT_DID;
 
     const wrapper = document.createElement('div');
@@ -1874,8 +1932,16 @@ export class LayoutRenderer {
         canvas.dataset.acOutline = outlineColor;
       }
       wrapper.appendChild(canvas);
-      this.placeByCalcJustification(el, wrapper, canvas, outlineColor ? fontRenderer.outlinePadding : { x: 0, y: 0 },
+      const place = (): void => this.placeByCalcJustification(el, wrapper, canvas, outlineColor ? fontRenderer.outlinePadding : { x: 0, y: 0 },
         textLayoutPropsOf(desc?.properties as Map<number, BaseProperty> | undefined, stateProps));
+      place();
+      if (painted) {
+        const drawn = text;
+        painted.relay = () => {
+          if (this.truncateForDesc(el, fullText, desc, fontRenderer) !== drawn) this.paintText(el, painted.text, painted.color, painted.desc, painted.stateId);
+          else place();
+        };
+      }
     } else {
       // A font whose glyph sheet came back blank rebuilds on a later use; make
       // sure one comes, so its heal repaints this label (BUG.hud-text-blank-font-sheet).
@@ -1898,6 +1964,7 @@ export class LayoutRenderer {
     }
 
     el.appendChild(wrapper);
+    if (painted) painted.wrapper = wrapper;
   }
 
   /**

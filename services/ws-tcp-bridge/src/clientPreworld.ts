@@ -230,6 +230,8 @@ export interface ClientPreworldEvent {
    */
   shownMs?: number;
   prerendered?: true;
+  /** OBS.visit-source — the visit's source token (sourceField), on a page's first report only. */
+  src?: string;
   /**
    * Each streamed set's open (how long, how much of it the warm-cache world
    * wait took, cache vs network): boot-screen events, boot_done and the
@@ -412,6 +414,17 @@ export function shownFields(b: Record<string, unknown>): Pick<ClientPreworldEven
   return { ...(shownMs !== null ? { shownMs } : {}), ...(b.prerendered === true ? { prerendered: true as const } : {}) };
 }
 
+/**
+ * OBS.visit-source — where the visit came from (renderer telemetry/VisitSource.ts), on a page's
+ * first report: 'direct', 'internal', 'other' or the referring site's host name. A host name
+ * only: lowercase letters, digits, dots and hyphens, so no path, query or typed text fits.
+ */
+export const VISIT_SOURCE_PATTERN = /^[a-z0-9][a-z0-9.-]{0,62}$/;
+export function sourceField(v: unknown): { src?: string } {
+  const src = match(v, VISIT_SOURCE_PATTERN);
+  return src ? { src } : {};
+}
+
 /** Validate a posted body field by field; null when it is not an event. Unknown fields are dropped. */
 export function sanitizeClientPreworld(body: unknown): ClientPreworldEvent | null {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
@@ -441,6 +454,7 @@ export function sanitizeClientPreworld(body: unknown): ClientPreworldEvent | nul
     cache: pick(b.cache, BOOT_CACHE_STATES),
     caps: pickList(b.caps, CAPABILITY_ISSUES),
     ...(SHOWN_OUTCOMES.has(outcome) && b.screen === 'boot' ? shownFields(b) : {}),
+    ...sourceField(b.src),
     ...streamField(b.stream),
     ...streamOpenField(b.streamOpen),
     ...lateField(b.lateMs, MAX_MS),

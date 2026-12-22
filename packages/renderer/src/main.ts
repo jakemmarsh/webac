@@ -486,6 +486,7 @@ import { MoveLimiterReporter, RecentFrames } from './telemetry/MoveLimiterReport
 import { AttackRepeatReporter, type AttackBodyState, type AttackJumpState, type SelectionKind } from './telemetry/AttackRepeatReporter.js';
 import { PortalUseReporter, bodySpheresFromLayout, isPortalObject, serverReachTolerance, sweptPortalTouch, overlapsPortal, ownMovementTouch, serverFramePoint, type PortalSnapshot, type PortalUseHeld, type MoveToStopReason, type UnaskedMoveVia } from './telemetry/PortalUseReporter.js';
 import { accountTag, browserId, realLocalStorage } from './telemetry/LoginTags.js';
+import { visitSource } from './telemetry/VisitSource.js';
 import { PreworldReporter, bootCacheVerdict, bootReasonToken, streamedBootStage, type StreamBootPhase, chargenStepName, preworldScreenFor, preworldServerFor, reportConnectAttempts, serverIdFromUrl, type ChargenStepName, type LauncherLeaveReason, type PreworldScreen } from './telemetry/PreworldReporter.js';
 import { probeCapabilities, showCapabilityScreen, renderAdaptFor, runCapabilityGate, browserCanCreateWebGl2 } from './boot/Capability.js';
 import { setRenderAdaptConfig, contextAntialias } from './scene/RenderScale.js';
@@ -1453,6 +1454,8 @@ async function main() {
     chargenStep: () => preworldChargenStep(),
     loginRefusals: loginRefusalMemory,
     browserId: pageBrowserId,
+    // OBS.visit-source — the referring site's host name only, on the first report.
+    source: visitSource(document.referrer, location.host),
   });
   preworldReporter.install(window, document);
   worldReporter = new WorldReporter({

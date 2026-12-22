@@ -205,6 +205,94 @@ export function keepOrReplaceTextCanvas<T extends object>(old: T | null | undefi
 }
 
 /**
+ * PERF.char-panel-rebuilds (2026-12-21) — the same rule for a subtree that is rebuilt whole: a canvas of the old
+ * build is kept wherever the new build draws the same thing.
+ *
+ * Prod's resource beat named the character panel (`l0x2100002e:e0x1000023d`) as the top text-canvas source of
+ * ordinary play: it is rebuilt from nothing on every vital tick and twice per kill, and each rebuild drew every
+ * one of its 80-122 texts into a new canvas though one or two had changed.
+ *
+ * `rebuildKeepingTextCanvases(old, build)` runs `build` (which removes `old` from the document and makes its
+ * replacement) with `old`'s text canvases on offer, by the signature each was drawn for. The drawing code asks
+ * `keptTextCanvas(sig)` before it makes a canvas and records what it made with `noteTextCanvasSig`: the same
+ * `sig` (drawnAs, as keepOrReplaceTextCanvas) means the same pixels, so the old canvas is handed over as it was
+ * made (its width and height attributes only: the style, class and data-* tags its last owner put on it are
+ * taken off, and the new owner puts on its own) and no canvas is made. Everything else of the rebuild (the
+ * tree, the listeners, the placement) is built as before, so nothing can go stale: a text that changed has a
+ * different `sig` and is drawn anew.
+ *
+ * Never handed over: a canvas that is retired, one drawn before a 2D context loss (CanvasBacking's lossEpoch),
+ * one that lost its context and was not restored and redrawn yet, one whose last redraw is still waiting on its
+ * font, and one a keepOrReplaceTextCanvas slot owns (that call's `sig` replaces the drawing code's). For those
+ * the rebuild draws a new canvas, as it always did. A kept canvas keeps its tracking: its own redraw (the same
+ * drawing, by the same `sig`) runs on a context restore or on coming back into the document, as before.
+ * Scopes nest; an inner scope's miss looks in the outer ones.
+ */
+const offered: Array<Map<string, object[]>> = [];
+const keptCounts = { kept: 0 };
+
+/** Whether `canvas` still shows what it was drawn for (see above). */
+function stillDrawn(canvas: object): boolean {
+  const entry = textCanvases.get(canvas);
+  return !!entry && entry.state.text && !entry.state.retired && entry.epoch === lossEpoch
+    && !lostCanvases.has(canvas) && !isUnfinished.has(canvas);
+}
+
+/**
+ * Run `build` with the text canvases under `old` (a node, several, or none) on offer to keptTextCanvas.
+ * `build` is the whole synchronous rebuild, the removal of `old` included; its result is returned.
+ */
+export function rebuildKeepingTextCanvases<R>(old: unknown, build: () => R): R {
+  const pool = new Map<string, object[]>();
+  const found = new Set<object>();
+  const roots = old && typeof (old as Iterable<unknown>)[Symbol.iterator] === 'function' && (old as NodeLike).nodeType === undefined
+    ? old as Iterable<unknown> : [old];
+  for (const root of roots) if (root) collectTextCanvases(root as NodeLike, found);
+  for (const canvas of found) {
+    const sig = drawnAs.get(canvas);
+    if (sig === undefined || !stillDrawn(canvas)) continue;
+    const same = pool.get(sig);
+    if (same) same.push(canvas); else pool.set(sig, [canvas]);
+  }
+  offered.push(pool);
+  try { return build(); } finally { offered.splice(offered.lastIndexOf(pool), 1); }
+}
+
+type Adoptable = { getAttributeNames?: () => string[]; removeAttribute?: (name: string) => void; remove?: () => void };
+
+/**
+ * A canvas of the subtree being rebuilt that was drawn for `sig`, as its maker left it (out of the tree, no
+ * attribute but its size), or null: then the caller makes one and records it with noteTextCanvasSig. Null
+ * outside rebuildKeepingTextCanvases. Each canvas is handed over once.
+ */
+export function keptTextCanvas<T extends object>(sig: string): T | null {
+  for (let i = offered.length - 1; i >= 0; i--) {
+    const same = offered[i].get(sig);
+    while (same && same.length > 0) {
+      const canvas = same.shift()!;
+      // Checked again: an earlier step of this rebuild may have released it, or a context loss come between.
+      if (drawnAs.get(canvas) !== sig || !stillDrawn(canvas)) continue;
+      const el = canvas as Adoptable;
+      if (typeof el.getAttributeNames === 'function' && typeof el.removeAttribute === 'function') {
+        for (const name of el.getAttributeNames()) if (name !== 'width' && name !== 'height') el.removeAttribute(name);
+      }
+      if (typeof el.remove === 'function') el.remove();
+      keptCounts.kept++;
+      return canvas as T;
+    }
+  }
+  return null;
+}
+
+/** Record that `canvas` was just made and drawn for `sig` by the drawing code (what keptTextCanvas matches). */
+export function noteTextCanvasSig(canvas: object, sig: string): void {
+  drawnAs.set(canvas, sig);
+}
+
+/** Text canvases a rebuild kept in place of making one (a running total). Probes and tests. */
+export function keptTextCanvasCount(): number { return keptCounts.kept; }
+
+/**
  * View canvases registered, retired and revived (running totals) and those holding a backing now, in the
  * document or not. The resource beat's `viewCanvases`; probes and tests.
  */

@@ -279,18 +279,20 @@ describe('installTextCanvasRetirement — label and panel re-renders hold one bu
     el.remove();
   });
 
-  it('one label painted 40 times, same text then changing text: 40 canvases made each way, one left backed', async () => {
+  // PERF.char-panel-rebuilds: a label painted again with the text it shows keeps its canvas (40 were made).
+  it('one label painted 40 times: the same text makes 1 canvas, changing text 40; one left backed either way', async () => {
     const lr = new LayoutRenderer({} as never, {} as never, readyFont());
-    for (const texts of [Array.from({ length: 40 }, () => 'AB'), Array.from({ length: 40 }, (_, i) => 'AB'.repeat(1 + (i % 5)))]) {
+    const cases: Array<[string[], number]> = [[Array.from({ length: 40 }, () => 'AB'), 1], [Array.from({ length: 40 }, (_, i) => 'AB'.repeat(1 + (i % 5))), 40]];
+    for (const [texts, canvasesMade] of cases) {
       const el = host();
       paint(lr, el, 'A');                                 // the colour's tinted sheet is made once, here
       made = [];
       for (const t of texts) paint(lr, el, t);
-      expect(made).toHaveLength(40);
+      expect(made).toHaveLength(canvasesMade);
       await delivered(() => backed() === 1);
       expect(backed()).toBe(1);
       const shown = el.querySelector('.layout-text > canvas') as HTMLCanvasElement;
-      expect(shown).toBe(made[39]);
+      expect(shown).toBe(made[canvasesMade - 1]);
       expect(shown.width).toBe(lr.uiFontRenderer.measureText(texts[39]));
       expect(inked(shown)).toBe(texts[39].length);
       el.remove();
@@ -573,10 +575,13 @@ describe('heals — one repaint per lost font, only that font\'s labels', () => 
     lr['renderTextInto'](c, 'AB', '#ffffff', bigDesc);
     const before = [shown(a), shown(b), shown(c)];
     expect(before[2].dataset.acFont).toBe('40000001');
+    // Called with no heal behind it (the font's sheets are as they were), the repaint of the big font's label
+    // lays it out again and keeps its canvas (PERF.char-panel-rebuilds); the real heal below draws a new one.
     expect(lr.repaintAllLabels(big)).toBe(1);
     expect(shown(a)).toBe(before[0]);
     expect(shown(b)).toBe(before[1]);
-    expect(shown(c)).not.toBe(before[2]);
+    expect(shown(c)).toBe(before[2]);
+    expect(inked(shown(c))).toBe(2);
     expect(lr.repaintAllLabels(ui)).toBe(2);
     expect(shown(c).dataset.acFont).toBe('40000001');
     // The real path: the big font's sheet loses its context and comes back.

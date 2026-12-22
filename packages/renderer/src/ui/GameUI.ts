@@ -62,7 +62,7 @@ import { AutomationPanel, hudStripText, type AutomationKit, type RoutineEditor }
 import { VTankWindow, type VTankKit, type VTankSource } from './automation/VTankWindow.js';
 import { attachVTankFileDrop, guardPageFileDrops, pickVTankFiles } from './automation/vtankFileIn.js';
 import { renderVvsText, vvsFieldStyle, VVS_COLORS, VVS_TAB_PX } from './automation/vvsText.js';
-import { keepOrReplaceTextCanvas, releaseCanvas, trackViewCanvas } from './CanvasBacking.js';
+import { keepOrReplaceTextCanvas, rebuildKeepingTextCanvases, releaseCanvas, trackViewCanvas } from './CanvasBacking.js';
 import { renderUbMainWindow, ubMainButtons, UB_MAIN_SIZE, type UbMainSource } from './automation/UbMainWindow.js';
 import { renderVvsBar, VVS_BAR, type VvsBarEntry } from './automation/VvsBar.js';
 import { DECAL_PLUGINS_LABEL, DECAL_PLUGINS_OPTION_KEY, readDecalPlugins, writeDecalPlugins } from './automation/DecalPlugins.js';
@@ -21923,7 +21923,10 @@ export class GameUI {
       if (el.scrollTop > 0) scrolled.set(pathOf(el, oldPanel!), el.scrollTop);
     }
     const prevTab = this.charPanelRenderedTab;
-    this.renderCharPanelFresh();
+    // PERF.char-panel-rebuilds — the panel is still built whole (so nothing in it can go stale), but a text the
+    // new build draws exactly as the old one did keeps the old build's canvas: a vital tick or a kill changes a
+    // text or two of the hundred-odd, and only those are drawn (CanvasBacking rebuildKeepingTextCanvases).
+    rebuildKeepingTextCanvases(oldPanel, () => this.renderCharPanelFresh());
     this.charPanelRenderedTab = this.charPanelTab;
     const panel = this.charPanel;
     if (prevTab !== tab || this.charPanelTab !== tab || !panel || scrolled.size === 0) return;

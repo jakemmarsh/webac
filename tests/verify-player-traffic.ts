@@ -76,4 +76,24 @@ describe('player-traffic.py --json (the /player-count skill)', () => {
   it('never prints an address', () => {
     expect(report(lines).raw).not.toMatch(/\d+\.\d+\.\d+\.\d+/);
   });
+
+  it('visitors by source: each address once, under its first sourced visit; mobile and shim hosts fold in', () => {
+    const src = (t: string, ip: string, outcome: string, s: string) => pre(t, ip, outcome, `src="${s}"`);
+    const { json, raw } = report([
+      src('2026-12-23T10:00:00.000Z', '1.1.1.1', 'char_list', 'old.reddit.com'),
+      enter('2026-12-23T10:00:09.000Z', '1.1.1.1', 'eor', COLDEVE),
+      src('2026-12-24T10:00:00.000Z', '1.1.1.1', 'page_left', 'direct'), // a later visit does not move the address
+      src('2026-12-23T11:00:00.000Z', '2.2.2.2', 'page_left', 'reddit.com'),
+      src('2026-12-23T12:00:00.000Z', '3.3.3.3', 'page_left', 'direct'),
+      src('2026-12-23T12:30:00.000Z', '4.4.4.4', 'page_left', 'l.facebook.com'),
+      pre('2026-12-23T13:00:00.000Z', '5.5.5.5', 'page_left'), // an older build: no source, not counted
+      src('2026-12-23T13:00:00.000Z', '70.20.41.171', 'page_left', 'github.com'), // ours
+    ]);
+    expect(json.bySource).toEqual([
+      { source: 'reddit.com', visitors: 2, new: 2, entered: 1 },
+      { source: 'direct', visitors: 1, new: 1, entered: 0 },
+      { source: 'facebook.com', visitors: 1, new: 1, entered: 0 },
+    ]);
+    expect(raw).not.toMatch(/\d+\.\d+\.\d+\.\d+/);
+  });
 });

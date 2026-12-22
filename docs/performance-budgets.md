@@ -447,6 +447,40 @@ at a time (`CanvasBacking.ts` `keepOrReplaceTextCanvas`; `keepVvsText`,
 - Not measured in a browser yet (owed live): the real rate on the deployed
   build, and whether the context loss stops with it.
 
+**2026-12-21, PERF.char-panel-rebuilds (branch `review/char-panel-rebuilds`, not merged: waits for Jake's review).**
+The resource beat's `textCanvasBurstAt` named the character panel
+(`l0x2100002e:e0x1000023d`) as the top text-canvas source of ordinary play:
+bursts of 80-122 at a time. `GameUI.renderCharPanel` rebuilds the whole panel on
+every refresh (each vital tick while it is open, twice per kill) and each
+rebuild drew every text anew. The panel is still rebuilt whole, so nothing in it
+can go stale, but a text the new build draws exactly as the old one did keeps
+the old build's canvas:
+- `CanvasBacking.rebuildKeepingTextCanvases(old, build)` offers `old`'s text
+  canvases to the drawing code while `build` runs; `ACFontRenderer` asks
+  `keptTextCanvas(sig)` before making a canvas and records each one it makes
+  (`noteTextCanvasSig`). `sig` is everything the pixels depend on: the font
+  renderer and the generation of its sheets, the text (or runs), colour, scale,
+  outline, wrap width and justification. A kept canvas is handed over with no
+  attribute but its size; the new build styles and tags it as it would a new
+  one. It is the same rule as `keepOrReplaceTextCanvas` (same signature store),
+  for a subtree rebuilt whole instead of one slot.
+- Never kept: a retired canvas, one drawn before any 2D context loss the page
+  has seen since, one lost and not yet restored, one whose redraw waits on its
+  font, and anything drawn before the font's sheets changed, went blank or
+  healed (`ACFontRenderer.drawGen`). Those are drawn anew, as before.
+- `LayoutRenderer`'s label paint runs through the same call, so a label set or
+  repainted with what it already shows keeps its canvas.
+- **Expected canvases made per refresh** (`tests/verify-char-panel-rebuilds.ts`,
+  the real panel in happy-dom, before → after): Attributes tab, a vital tick
+  39 → 4; a kill (two refreshes) 78 → 10; Skills tab, a vital tick 100 → 3; a
+  kill 200 → 9. Three per build are the tab labels' resting-state canvases,
+  made and replaced inside the build (before and after).
+- Other panels rebuilt whole (inventory, magic, social, options) can take the
+  same one-line wrap around their rebuild when telemetry names them.
+- Owed live before merge: before / after captures of the panel (both tabs, a
+  row selected, scrolled), a same-frame pixel comparison, and the rate from
+  `acDebug.textCanvases()` in a fight with the panel open.
+
 ### GPU surfaces: the soak that counts them (TOOL.gpu-surface-soak, 2026-12-21)
 
 No sweep caught that bug because nothing counted 2D canvas surfaces: textures,

@@ -152,6 +152,19 @@ def server_names():
     return {s['id'].lower(): s['name'] for s in feed.get('servers', []) if s.get('id')}
 
 
+SOURCE_PREFIXES = ('old.', 'new.', 'np.', 'm.', 'mobile.', 'l.', 'lm.', 'out.', 'away.', 'amp.')
+
+
+def source_name(src):
+    """A page report's `src` (OBS.visit-source: 'direct', 'internal', 'other' or a host name) as the site it
+    stands for: a site's mobile / link-shim hosts fold into it (old.reddit.com, l.facebook.com)."""
+    src = str(src).lower()
+    for p in SOURCE_PREFIXES:
+        if src.startswith(p) and src.count('.') >= 2:
+            return src[len(p):]
+    return src
+
+
 def num(v):
     try:
         return float(v)
@@ -168,6 +181,7 @@ def collect(source, window_start=None):
     servers_all = collections.defaultdict(set)
     era_all = collections.defaultdict(set)
     entered_days = collections.defaultdict(set)
+    sources = {}  # address -> (t, source) of its earliest sourced page report in the window
     seen_keys = set()
     for o in source:
         ip = o.get('ip')
@@ -208,6 +222,8 @@ def collect(source, window_start=None):
             continue
         row = day[d]
         row['v'].add(ip)
+        if o.get('src') and (ip not in sources or t < sources[ip][0]):
+            sources[ip] = (t, source_name(o['src']))
         if out == 'char_list':
             row['c'].add(ip)
         if out == 'enter_ok':
@@ -220,10 +236,10 @@ def collect(source, window_start=None):
             servers_all[srv].add(ip)
             entered_days[ip].add(d)
             enter_hours[t[11:13]] += 1
-    return first_seen, day, enter_hours, servers_all, era_all, entered_days
+    return first_seen, day, enter_hours, servers_all, era_all, entered_days, sources
 
 
-def report(first_seen, day, enter_hours, servers_all, era_all, entered_days, names):
+def report(first_seen, day, enter_hours, servers_all, era_all, entered_days, names, sources=None):
     new_by_day = collections.Counter(t[:10] for t in first_seen.values())
     days = []
     for d in sorted(day):
@@ -240,15 +256,27 @@ def report(first_seen, day, enter_hours, servers_all, era_all, entered_days, nam
     worlds = sorted(({'world': names.get(s, s[:8]), 'players': len(ips)} for s, ips in servers_all.items()),
                     key=lambda w: -w['players'])
     regulars = collections.Counter(min(len(ds), 7) for ds in entered_days.values())
+    # OBS.visit-source: each address counts once, under the source of its first sourced visit in the window.
+    sources = sources or {}
+    by_source = collections.defaultdict(lambda: {'visitors': 0, 'new': 0, 'entered': 0})
+    window_start = min(day) if day else ''
+    for ip, (_, src) in sources.items():
+        row = by_source[src]
+        row['visitors'] += 1
+        row['new'] += first_seen[ip][:10] >= window_start
+        row['entered'] += ip in entered_days
     return {
         'generatedAt': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%MZ'),
         'note': 'people = distinct addresses; peakSessions counts every open bridge session, launcher and ours included; '
-                'playHours = the length of the game sessions that ended that day (a long session counts on its last day)',
+                'playHours = the length of the game sessions that ended that day (a long session counts on its last day); '
+                'bySource = addresses by the referring site of their first visit that named one (recorded since '
+                '2026-12-22; direct = no referrer, internal = from our own pages)',
         'days': days,
         'eraByDay': era_by_day,
         'byEra': {k: len(v) for k, v in sorted(era_all.items(), key=lambda kv: -len(kv[1]))},
         'byWorld': worlds,
         'enteredByUtcHour': {f'{h:02d}': enter_hours.get(f'{h:02d}', 0) for h in range(24)},
+        'bySource': sorted(({'source': k, **v} for k, v in by_source.items()), key=lambda r: (-r['visitors'], r['source'])),
         'daysPlayed': {('7+' if n == 7 else str(n)): c for n, c in sorted(regulars.items())},
         'totals': {'players': len(entered_days), 'visitors': len({ip for r in day.values() for ip in r['v']}),
                    'playHours': round(sum(sum(r['ms']) for r in day.values()) / 3_600_000, 1)},
@@ -279,7 +307,7 @@ def main():
             yield from cloudwatch(a.since, not a.no_cache)
 
     start = (datetime.now(timezone.utc) - timedelta(days=a.days - 1)).strftime('%Y-%m-%d') if a.days else None
-    first_seen, day, enter_hours, servers_all, era_all, entered_days = collect(source(), start)
+    first_seen, day, enter_hours, servers_all, era_all, entered_days, sources = collect(source(), start)
 
     if a.hours:
         h = collections.Counter(t[11:13] for t in first_seen.values() if t[:10] == a.hours)
@@ -287,7 +315,7 @@ def main():
         return
     if a.json:
         names = {} if a.input else server_names()
-        print(json.dumps(report(first_seen, day, enter_hours, servers_all, era_all, entered_days, names), indent=1))
+        print(json.dumps(report(first_seen, day, enter_hours, servers_all, era_all, entered_days, names, sources), indent=1))
         return
     new_by_day = collections.Counter(t[:10] for t in first_seen.values())
     print('day         visitors  new  connected  entered')

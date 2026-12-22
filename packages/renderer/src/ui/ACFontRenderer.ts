@@ -1,7 +1,7 @@
 import type { ACFont, FontCharDesc } from '@ac/dat-parser/file-types/ACFont.js';
 import { calcJustification } from './UIElementTextLayout.js';
 import { noteFontSheetBad } from './ContextHealth.js';
-import { releaseCanvas, retryUnfinishedCanvasRedraws, trackTextCanvas } from './CanvasBacking.js';
+import { keptTextCanvas, noteTextCanvasSig, releaseCanvas, retryUnfinishedCanvasRedraws, trackTextCanvas } from './CanvasBacking.js';
 
 export interface GlyphLayout {
   charDesc: FontCharDesc;
@@ -140,6 +140,16 @@ export class ACFontRenderer {
    */
   private tintedSheets = new Map<string, HTMLCanvasElement>();
   private tintedBackgrounds = new Map<string, HTMLCanvasElement>();
+  /**
+   * PERF.char-panel-rebuilds — what a text canvas of this renderer was drawn from, for CanvasBacking's
+   * keptTextCanvas: this renderer (`sigId`) and the state of its sheets (`drawGen`). `drawGen` moves whenever a
+   * later draw could differ from an earlier one or an earlier one may have come out wrong: new sheet pixels, a
+   * sheet or tint found blank, the sheets dropped (a lost context), a heal. A canvas drawn under an older
+   * `drawGen` is never kept in place of a new one.
+   */
+  private static nextSigId = 1;
+  private readonly sigId = ACFontRenderer.nextSigId++;
+  private drawGen = 0;
 
   constructor(font: ACFont) {
     this.font = font;
@@ -168,6 +178,7 @@ export class ACFontRenderer {
    */
   initSpritesheet(width: number, height: number, rgbaData: Uint8Array): void {
     this.foregroundSource = { width, height, data: rgbaData, probe: firstInkedAlpha(rgbaData) };
+    this.drawGen++;
     this.dropForeground();
     this.spritesheetCanvas = this.buildSheet(this.foregroundSource);
     this.settle();
@@ -191,6 +202,7 @@ export class ACFontRenderer {
     if (!ctx || !sheetHasInk(canvas, src.probe)) {
       noteFontSheetBad();
       this.unhealthy = true;
+      this.drawGen++;
       releaseCanvas(canvas);
       return null;
     }
@@ -253,6 +265,7 @@ export class ACFontRenderer {
    */
   private dropSheets(release = true): void {
     this.unhealthy = true;
+    this.drawGen++;
     if (release) { this.dropForeground(); this.dropBackground(); return; }
     this.spritesheetCanvas = null;
     this.backgroundCanvas = null;
@@ -266,6 +279,7 @@ export class ACFontRenderer {
     const bgOk = !this.backgroundSource || this.backgroundCanvas !== null;
     if (!fgOk || !bgOk || !this.unhealthy) return;
     this.unhealthy = false;
+    this.drawGen++;
     for (const listener of [...this.healListeners]) {
       try { listener(); } catch (e) { console.warn('[AC] font heal listener failed:', e); }
     }
@@ -323,6 +337,7 @@ export class ACFontRenderer {
     const src = isBackground ? this.backgroundSource : this.foregroundSource;
     if (!ctx || (src && !isTransparentColor(color) && !sheetHasInk(t, src.probe))) {
       noteFontSheetBad();
+      this.drawGen++;
       if (src && !sheetHasInk(sheet, src.probe)) {
         this.unhealthy = true;
         if (isBackground) this.dropBackground();
@@ -364,6 +379,7 @@ export class ACFontRenderer {
    */
   initBackgroundSpritesheet(width: number, height: number, rgbaData: Uint8Array): void {
     this.backgroundSource = { width, height, data: rgbaData, probe: firstInkedAlpha(rgbaData) };
+    this.drawGen++;
     this.dropBackground();
     this.backgroundCanvas = this.buildSheet(this.backgroundSource);
     this.settle();
@@ -491,6 +507,10 @@ export class ACFontRenderer {
    * negative margins (`GameUI.renderACText`).
    */
   renderTextToCanvas(text: string, color?: string, scale = 1, outlineColor?: string): HTMLCanvasElement {
+    const gen = this.drawGen;
+    const sig = JSON.stringify(['acfont', this.sigId, gen, text, color ?? null, scale, outlineColor ?? null]);
+    const kept = keptTextCanvas<HTMLCanvasElement>(sig);
+    if (kept) return kept;
     const canvas = document.createElement('canvas');
     // Sizes and draws the canvas: now, and again if it comes back into the
     // document after its backing was released (CanvasBacking trackTextCanvas).
@@ -510,8 +530,11 @@ export class ACFontRenderer {
       if (layout.glyphs.length > 0) this.renderToCanvas(ctx, text, pad.x, pad.y, color, outlineColor);
       return ready && (layout.glyphs.length === 0 || this.spritesheetCanvas !== null);
     };
-    draw();
-    return trackTextCanvas(canvas, draw);
+    const drawn = draw();
+    trackTextCanvas(canvas, draw);
+    // Only a whole draw from sheets that stayed as they were is one a later rebuild may keep.
+    if (drawn && this.drawGen === gen) noteTextCanvasSig(canvas, sig);
+    return canvas;
   }
 
   /**
@@ -615,6 +638,12 @@ export class ACFontRenderer {
    * colour.
    */
   renderWrappedRunsToCanvas(runs: ReadonlyArray<{ text: string; color?: string }>, maxWidth: number, scale = 1, outlineColor?: string, hJustify: number = 2): HTMLCanvasElement {
+    const gen = this.drawGen;
+    const sig = JSON.stringify(['acfont-wrapped', this.sigId, gen, runs.map((r) => [r.text, r.color ?? null]), maxWidth, scale, outlineColor ?? null, hJustify]);
+    const kept = keptTextCanvas<HTMLCanvasElement>(sig);
+    if (kept) return kept;
+    // The runs as they are now: `draw` runs again later (a context restore), whatever the caller does with its array.
+    runs = runs.map((r) => ({ text: r.text, color: r.color }));
     const canvas = document.createElement('canvas');
     // Sizes and draws the canvas: now, and again if it comes back into the
     // document after its backing was released (CanvasBacking trackTextCanvas).
@@ -680,8 +709,10 @@ export class ACFontRenderer {
       }
       return ready && this.spritesheetCanvas !== null;
     };
-    draw();
-    return trackTextCanvas(canvas, draw);
+    const drawn = draw();
+    trackTextCanvas(canvas, draw);
+    if (drawn && this.drawGen === gen) noteTextCanvasSig(canvas, sig);
+    return canvas;
   }
 
   /**
