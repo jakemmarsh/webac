@@ -70,6 +70,131 @@ function minifyCss(css) {
   return css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s*\n\s*/g, '').replace(/\s*([{}:;,>])\s*/g, '$1').replace(/;}/g, '}').trim();
 }
 
+/** The footer every page ends with, the home page's text included. */
+function footerHtml() {
+  return `<footer><div class="wrap">
+<nav aria-label="Footer"><a href="/">Play webAC</a>${PAGES.map((p) => `<a href="${p.path}">${esc(p.nav)}</a>`).join('')}<a href="${SOURCE_URL}">Source code</a><a href="${ISSUES_URL}">Report a bug</a></nav>
+<p>${esc(FACTS.disclaimer)}</p>
+<p>webAC is free software under the ${FACTS.license} license.</p>
+</div></footer>`;
+}
+
+// ── the home page's own text (SITE.home-text) ───────────────────────────
+/** The hero lines every page and the home text share. */
+const EYEBROW = "Asheron's Call &middot; in your browser";
+const FAN = 'An unofficial, free and open-source fan project.';
+const HERO_FACTS = '<ul class="facts"><li>Free</li><li>Nothing to install</li><li>Your existing account</li><li>Windows, Mac &amp; Linux</li></ul>';
+const HOME_CARDS = [
+  ['how-to-play', "How to play Asheron's Call", 'The ways to play today, compared, and the steps in the browser.'],
+  ['servers', "Asheron's Call servers", 'Every public world, its era and roughly how many people are on.'],
+  ['mac-linux', 'Mac &amp; Linux', 'Playing without Windows, Wine or a virtual machine.'],
+  ['eras', 'Classic and 1999 eras', 'End of retail, the Dark Majesty era and the 1999 launch.'],
+  ['about', 'About &amp; FAQ', 'What webAC is, how it works and common questions.'],
+];
+/**
+ * The home page is the game (packages/renderer/index.html), so its readable text is a block this
+ * build writes into that file between markers: the same look as the pages (site.css's rules, scoped
+ * under #site-intro so none can reach the game's UI) and the same hashed art and fonts.
+ * It shows only before the game UI exists and while the launcher is the screen showing; every
+ * other state keeps the page's own fixed, unscrollable rules. A browser without :has() never shows it.
+ */
+export function homeIntro(assets) {
+  const a = (n) => {
+    if (!assets.map[n]) throw new Error(`the home text names an asset that doesn't exist: ${n}`);
+    return assets.map[n];
+  };
+  const SHOWN = ['html:not(:has(#game-ui-screens))', 'html:has(#launcher-inner[data-mode="launcher"])'];
+  const when = (suffix, body) => `    ${SHOWN.map((sel) => sel + suffix).join(', ')} { ${body} }`;
+  const css = `    @font-face { font-family: "Uncial Antiqua"; src: url(${a('uncial-antiqua-400.woff2')}) format("woff2"); font-display: swap; }
+    @font-face { font-family: "Alegreya Sans"; src: url(${a('alegreya-sans-400.woff2')}) format("woff2"); font-weight: 400; font-display: swap; }
+    @font-face { font-family: "Alegreya Sans"; src: url(${a('alegreya-sans-700.woff2')}) format("woff2"); font-weight: 700; font-display: swap; }
+    #site-intro { display: none; }
+${when('', 'height: auto; overflow: hidden auto; scrollbar-width: none;')}
+${when('::-webkit-scrollbar', 'display: none;')}
+${when(' body', 'height: auto; overflow: visible;')}
+${when(' #game-canvas', 'position: fixed; left: 0; top: 0;')}
+${when(' #site-intro', 'display: block;')}
+    .launcher-world-list { overscroll-behavior: contain; }
+    #site-intro { --stone: #172741; --stone-deep: #0d1628; --navy: #080e19; --bar-top: #0a0c3a; --bar-mid: #2e2a9a; --gold-title: #ffb219; --gold-label: #d8af5b; --gold-line: #b8964f; --cream: #fff2cc; --text: #ebe6d8; --muted: #bdb5a0;
+      --display: "Uncial Antiqua", Georgia, serif; --body: "Alegreya Sans", system-ui, sans-serif;
+      position: relative; z-index: 2147483000; margin-top: 100vh; border-top: 1px solid var(--gold-line); color: var(--text); font: 17px/1.6 var(--body);
+      background: var(--stone-deep) url(${a('stone.webp')}) repeat; background-blend-mode: multiply; }
+    #site-intro a { color: var(--gold-title); text-underline-offset: 3px; }
+    #site-intro a:hover { color: #ffd24c; }
+    #site-intro a:focus-visible { outline: 2px solid var(--cream); outline-offset: 3px; }
+    #site-intro .wrap { max-width: 1040px; margin: 0 auto; padding-left: 16px; padding-right: 16px; }
+    #site-intro .hero { border-bottom: 1px solid var(--gold-line); background: linear-gradient(90deg, var(--stone) 0%, var(--stone) 45%, #1c2f50 100%); }
+    #site-intro .hero .wrap { padding-top: 44px; padding-bottom: 48px; }
+    #site-intro .copy { max-width: 40rem; display: grid; gap: 16px; justify-items: start; }
+    #site-intro .eyebrow { font: 700 0.8rem var(--body); letter-spacing: 0.14em; text-transform: uppercase; color: var(--gold-label); }
+    #site-intro h1, #site-intro h2 { font-family: var(--display); font-weight: 400; text-wrap: balance; }
+    #site-intro h1 { font-size: clamp(2.1rem, 5.2vw, 3.2rem); line-height: 1.1; color: var(--gold-title); text-shadow: 0 2px 0 #000, 0 0 22px rgba(0, 0, 0, 0.6); }
+    #site-intro .lede { font-size: 1.15rem; color: var(--cream); text-shadow: 0 1px 2px #000; }
+    #site-intro .fan { margin-top: -4px; font-size: 0.92rem; color: var(--muted); text-shadow: 0 1px 2px #000; }
+    #site-intro .facts { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 2px; list-style: none; color: var(--muted); font-size: 0.95rem; }
+    #site-intro .facts li::before { content: "\\25C6"; color: var(--gold-label); font-size: 0.6rem; margin-right: 8px; vertical-align: 2px; }
+    #site-intro .body { display: grid; gap: 28px; padding-top: 36px; padding-bottom: 48px; }
+    #site-intro .panel { background: var(--navy) url(${a('dialog-fill.webp')}) repeat; border: 13px solid transparent; border-image: url(${a('dialog-frame.webp')}) 13 round; padding: 6px 14px 14px; min-width: 0; }
+    #site-intro .panel > h2 { margin: -6px -14px 16px; padding: 9px 16px 8px; font-size: 1.3rem; color: var(--cream); text-align: center; background: linear-gradient(180deg, var(--bar-top) 0%, var(--bar-mid) 55%, var(--bar-top) 100%); border-bottom: 1px solid var(--gold-line); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18); text-shadow: 0 1px 0 #000; }
+    #site-intro .panel p, #site-intro .panel ol { margin: 0 0 12px; max-width: 72ch; }
+    #site-intro ol.steps { padding-left: 1.5em; }
+    #site-intro ol.steps li { padding-left: 4px; margin: 8px 0; }
+    #site-intro ol.steps li::marker { font-family: var(--display); color: var(--gold-title); }
+    #site-intro .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin-bottom: 12px; }
+    #site-intro .cards > div { border: 1px solid rgba(184, 150, 79, 0.4); background: rgba(0, 0, 0, 0.3); padding: 12px 14px; min-width: 0; }
+    #site-intro .cards h3 { font: 700 1.08rem var(--body); color: var(--gold-title); padding-bottom: 4px; margin-bottom: 4px; border-bottom: 1px solid rgba(216, 175, 91, 0.35); }
+    #site-intro .cards p { margin: 0; color: var(--muted); font-size: 0.95rem; }
+    #site-intro footer { border-top: 1px solid var(--gold-line); background: rgba(5, 9, 18, 0.9); color: var(--muted); font-size: 0.92rem; }
+    #site-intro footer .wrap { padding-top: 22px; padding-bottom: 28px; display: grid; gap: 8px; }
+    #site-intro footer nav { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+    #site-intro footer nav a { padding: 6px 0; }
+    @media (max-width: 760px) { #site-intro { font-size: 16px; } #site-intro .cards { grid-template-columns: 1fr; } #site-intro .panel { padding: 4px 6px 10px; } #site-intro .panel > h2 { margin: -4px -6px 14px; } }`;
+  const html = `  <main id="site-intro">
+    <section class="hero" aria-labelledby="site-intro-title"><div class="wrap"><div class="copy">
+      <p class="eyebrow">${EYEBROW}</p>
+      <h1 id="site-intro-title">webAC: play Asheron's Call in your browser</h1>
+      <p class="lede">Pick a world in the list above, log in with your account there, and you're in Dereth ${FACTS.timeToWorld}. Nothing to install and no game files to download.</p>
+      <p class="fan">${FAN}</p>
+      ${HERO_FACTS}
+    </div></div></section>
+    <div class="wrap body">
+      <section class="panel">
+        <h2>What is webAC?</h2>
+        <p>webAC is a from-scratch Asheron's Call client that runs in your browser. Turbine's official servers closed on ${FACTS.shutdown}, but community servers still run the game: pick one from the public server list, log in with your existing account, and play.</p>
+        <p>It works with ACE servers (end of retail), classic Dark Majesty servers, AC1999 and GDLE. The interface, art and sounds come from the original game data. It runs in ${FACTS.browsers}.</p>
+      </section>
+      <section class="panel">
+        <h2>How to start</h2>
+        <ol class="steps">
+          <li>Pick a world in the list at the top of this page. Not sure which? See <a href="${href('servers')}#choose">which world to pick</a>.</li>
+          <li>Type the account name and password you use on that world. Many worlds create the account the first time you log in.</li>
+          <li>Press Enter, then choose or create a character.</li>
+        </ol>
+      </section>
+      <section class="panel">
+        <h2>More about playing Asheron's Call today</h2>
+        <div class="cards">
+${HOME_CARDS.map(([id, label, blurb]) => `          <div><h3><a href="${href(id)}">${label}</a></h3><p>${blurb}</p></div>`).join('\n')}
+        </div>
+      </section>
+    </div>
+    ${footerHtml().split('\n').join('\n    ')}
+  </main>`;
+  return { css, html };
+}
+const HOME_MARKS = { css: ['    /* site-intro:css (written by tools/site/build-site.mjs; edit homeIntro there) */', '    /* /site-intro:css */'], html: ['  <!-- site-intro (written by tools/site/build-site.mjs; edit homeIntro there) -->', '  <!-- /site-intro -->'] };
+/** index.html with the home text's CSS and markup replaced between their markers. */
+export function patchHome(indexHtml, intro) {
+  let out = indexHtml;
+  for (const k of ['css', 'html']) {
+    const [open, close] = HOME_MARKS[k];
+    const i = out.indexOf(open), j = out.indexOf(close);
+    if (i < 0 || j < i) throw new Error(`index.html has no ${k} markers for the home text`);
+    out = `${out.slice(0, i + open.length)}\n${intro[k]}\n${out.slice(j)}`;
+  }
+  return out;
+}
+
 // ── page shell ──────────────────────────────────────────────────────────
 function shell({ page, title, description, h1, lede, body, ld, assets, preloadHero = true, scripts = [] }) {
   const url = SITE + page.path;
@@ -113,23 +238,19 @@ ${scripts.map((s) => `<script src="${a[s]}" defer></script>`).join('\n')}
 <section class="hero" aria-labelledby="page-title">
 <picture><source type="image/webp" srcset="${heroSrcset}" sizes="(max-width: 760px) 100vw, 520px"><img src="${a['hero-520.webp']}" width="520" height="460" alt="" fetchpriority="high" decoding="async"></picture>
 <div class="wrap"><div class="copy">
-<p class="eyebrow">Asheron's Call &middot; in your browser</p>
+<p class="eyebrow">${EYEBROW}</p>
 <h1 id="page-title">${h1}</h1>
 <p class="lede">${lede}</p>
-<p class="fan">An unofficial, free and open-source fan project.</p>
+<p class="fan">${FAN}</p>
 <div class="actions"><a class="cta" href="/">Play now</a><a class="more" href="${page.id === 'servers' ? '#choose' : href('servers')}">${page.id === 'servers' ? 'Which world should I pick?' : 'Browse the servers'}</a></div>
-<ul class="facts"><li>Free</li><li>Nothing to install</li><li>Your existing account</li><li>Windows, Mac &amp; Linux</li></ul>
+${HERO_FACTS}
 </div></div>
 </section>
 <div class="wrap">
 ${body}
 </div>
 </main>
-<footer><div class="wrap">
-<nav aria-label="Footer"><a href="/">Play webAC</a>${PAGES.map((p) => `<a href="${p.path}">${esc(p.nav)}</a>`).join('')}<a href="${SOURCE_URL}">Source code</a><a href="${ISSUES_URL}">Report a bug</a></nav>
-<p>${esc(FACTS.disclaimer)}</p>
-<p>webAC is free software under the ${FACTS.license} license.</p>
-</div></footer>
+${footerHtml()}
 </body>
 </html>
 `;
@@ -208,7 +329,7 @@ ${updatedLine(date)}
 <figure><div class="shot"><picture><source type="image/webp" srcset="${assets.map['launcher-640.webp']} 640w, ${assets.map['launcher-800.webp']} 800w, ${assets.map['launcher-1200.webp']} 1200w" sizes="(max-width: 1040px) 100vw, 1000px"><img src="/og-image.jpg" width="1200" height="628" loading="lazy" decoding="async" alt="The webAC launcher: the Asheron's Call login screen with the list of public worlds and their player counts"></picture></div>
 <figcaption>The webAC launcher lists the public worlds. Pick one, log in, and press Enter.</figcaption></figure>
 <section class="panel">
-<h2>Ways to play</h2>
+<h2>The easiest way to play Asheron's Call, compared</h2>
 <div class="tablewrap"><table>
 <caption>The three ways to play Asheron's Call today</caption>
 <thead><tr><td></td><th scope="col">webAC (browser)</th><th scope="col">Original client on Windows</th><th scope="col">Original client on Mac or Linux</th></tr></thead>
@@ -523,7 +644,7 @@ ${PAGES.map((p) => `  <url>
 `);
   fs.writeFileSync(path.join(outDir, `${INDEXNOW_KEY}.txt`), `${INDEXNOW_KEY}\n`);
   fs.writeFileSync(path.join(outDir, 'robots.txt'), `User-agent: *\nAllow: /\n\nSitemap: ${SITE}/sitemap.xml\n`);
-  return { results, S };
+  return { results, S, assets };
 }
 
 /** Plain text of a page body for llms-full.txt: headings, paragraphs, list items and table rows. */
@@ -553,7 +674,9 @@ async function main() {
   }
   const feed = JSON.parse(fs.readFileSync(snapshot, 'utf8'));
   const today = new Date().toISOString().slice(0, 10);
-  const { S } = await buildSite({ outDir: path.join(repo, 'deploy/web/site'), feed, today, lastmodFile: path.join(HERE, 'lastmod.json') });
+  const { S, assets } = await buildSite({ outDir: path.join(repo, 'deploy/web/site'), feed, today, lastmodFile: path.join(HERE, 'lastmod.json') });
+  const home = path.join(repo, 'packages/renderer/index.html');
+  fs.writeFileSync(home, patchHome(fs.readFileSync(home, 'utf8'), homeIntro(assets)));
   console.log(`built ${PAGES.length} pages from ${S.total} servers (snapshot ${S.updatedAt})`);
 }
 

@@ -171,6 +171,7 @@
  * that starts a watch keeps a 0.2 m outdoor band and is swept over the body's move between 100 ms checks
  * (sweptPortalTouch), so a band walk-in the server takes is counted as `portal_used`.
  */
+import { StandLedger, type StoodCause } from './StandLedger.js';
 import { boundNetDiagnostics } from '@ac/network';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
 import type { MoveToPhase } from '../controllers/MoveToManager.js';
@@ -451,6 +452,9 @@ export const MAX_USED_EVENTS = 30;
  *   nothing); `smType` / `smFwd` / `smMs`: the last non-autonomous movement the server sent for our own body (its
  *   MovementType, its forward command's low 16 bits, ms since). Our body does not follow a type-0 forward command.
  * - `castMs`: ms since the last spell cast sent.
+ * - `stood` / `stoodMs` / `stoodAgo` (TELEM.unasked-move-stood-why): the last run of frames (300 ms or more) in which our
+ *   body stood though its movement commands asked it to move: why (StandLedger: cause letter + ms, largest first), how
+ *   long, and the ms since it ended (0: still standing). `fr` sent with `stood` = the server's copy ran while ours could not.
  * TELEM.unasked-move-echo-trail (2026-12-22) — the server's own copy, as it told us. The AC1999 server sends our own
  * position back after every AutonomousPosition it handles and once a second while its copy moves (Movement_UpdatePos),
  * so the positions it echoed before the snap say whether its copy was with us and left, or never came along.
@@ -1061,6 +1065,10 @@ export interface PortalUnaskedMoveEvent extends Ids {
   smFwd: number | null;
   smMs: number | null;
   castMs: number | null;
+  /** TELEM.unasked-move-stood-why — see UNASKED_MOVE and StandLedger. */
+  stood: string | null;
+  stoodMs: number | null;
+  stoodAgo: number | null;
   /** TELEM.unasked-move-echo-trail — see UNASKED_MOVE. */
   echo: EchoEntry[];
   tp: TeleportState;
@@ -1196,6 +1204,7 @@ export class PortalUseReporter {
   private lastSent: SentPoint | null = null;
   /** TELEM.unasked-move-place-and-contact — the sends since the last arrival, and those a PlayerTeleport ended. */
   private sends: SentContact = noSends();
+  private stand = new StandLedger();
   private tpSends: SentContact | null = null;
   /** TELEM.unasked-move-own-recall — what was asked for since the last arrival, and that as a PlayerTeleport found it (with its time). */
   private asked: AskedFor = nothingAsked();
@@ -1572,6 +1581,7 @@ export class PortalUseReporter {
       smFwd: s.smFwd,
       smMs: since(s.smAt),
       castMs: since(s.castAt),
+      ...this.stand.read(at),
       echo: this.echoes.filter((e) => at - e.at <= ECHO_MAX_AGE_MS && at >= e.at).map((e): EchoEntry => [
         Math.round(at - e.at), dOrNull(e.d), dOrNull(e.dz), e.sentAt === null ? null : Math.max(0, Math.round(e.at - e.sentAt)),
       ]),
@@ -1593,6 +1603,8 @@ export class PortalUseReporter {
   /** OBS.portal-own-physics-state — our own PhysicsState, whole (does the server's copy of us report collisions?). */
   ownState(state: number): void { this.ledger.ownState(state); }
 
+  /** TELEM.unasked-move-stood-why — this frame's cause for a body that stood though asked to move; null: it moved or was not asked (main.ts, after the substeps). */
+  bodyStood(cause: StoodCause | null, dtMs: number): void { this.stand.frame(cause, dtMs, this.now()); }
   /** BUG.portal-space-body-not-held — a frame in which our own physics moved the body (main.ts, after the substeps). */
   bodyMoved(): void { this.ledger.bodyMoved(); this.sends.bodyMovedAt = this.now(); }
 
@@ -1662,6 +1674,7 @@ export class PortalUseReporter {
   /** Entered or left the world (any way): a watch from the last session is dropped unreported. */
   reset(): void {
     this.outOfWorld = false;
+    this.stand = new StandLedger();
     this.ledger.entered();
     this.lateReply('left_world', null);
     this.watch = null;

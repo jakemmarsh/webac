@@ -72,6 +72,7 @@ export const MOVEMENT_EVENT_SOURCES = [
   'key_down', 'key_up', 'autorun', 'stop_moving', 'mouse_left', 'mouse_turn', 'mouse_look', 'agent_key_down', 'agent_key_up',
   'mouse_stop_moving', 'ui_stop_moving', 'agent_stop_moving', 'synthetic_stop_moving', 'synthetic_key_down', 'synthetic_key_up',
   'synthetic_autorun', 'mouse_button_down', 'mouse_button_up', 'mouse_look_key', 'mouse_look_unlock', 'mouse_look_blur',
+  'focus_lost',
 ] as const;
 /**
  * OBS.mouse-look-toggle-source (2026-12-09 20:12Z, EoR, build 76a6c945d3e1: a `repeat` limiter whose last five sources
@@ -1444,16 +1445,31 @@ export class CameraController {
 
   /**
    * Release every held movement key (window blur: the keyups for keys held
-   * while focus leaves are never delivered). Auto-run is a lock, not a held
-   * key, so it survives.
+   * while focus leaves are never delivered; macOS Cmd coming up). Auto-run
+   * is a lock, not a held key, so it survives.
+   *
+   * BUG.focus-loss-stop-not-sent — CInputManager_WIN32::ReleasePressedKeys
+   * @ 00689590 ends in CommandInterpreter::LoseKeyboardFocus @ 006b31f0:
+   * the keyboard's commands leave the three lists, hold-run and
+   * hold-sidestep clear, FinishJump drops a jump charge, and, unless the
+   * server has control, ApplyCurrentMovement and SendMovementEvent follow, so
+   * the server learns the body stopped. Ours cleared the lists and told
+   * nobody: the body stood while the last MoveToState still said forward,
+   * and a server that simulates the player from it (the AC1999 server) ran
+   * its copy on until the next key. Ours sends the event only when a list
+   * held something (retail sends the unchanged state too).
    */
   releaseAllKeys(): void {
+    const moved = this.substateList.length > 0 || this.turnList.length > 0 || this.sidestepList.length > 0;
+    const jumpHeld = this.keys.has('Space');
     this.forwardStopped = false;
     this.keys.clear();
     this.keyTranslations.clear();
     this.substateList.length = 0;
     this.turnList.length = 0;
     this.sidestepList.length = 0;
+    if (jumpHeld) this.onFinishJump?.();
+    if (moved && !this._controlledByServer) this.raiseMovementEvent('focus_lost');
   }
 
   /**

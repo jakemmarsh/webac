@@ -10,7 +10,7 @@ import { mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync, cpSync } 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 // @ts-expect-error -- a plain .mjs tool without type declarations
-import { buildSite, aboutCount, htmlToText } from '../tools/site/build-site.mjs';
+import { buildSite, aboutCount, htmlToText, homeIntro, patchHome } from '../tools/site/build-site.mjs';
 // @ts-expect-error -- a plain .mjs tool without type declarations
 import { PAGES, worksLabel } from '../tools/site/facts.mjs';
 
@@ -38,6 +38,7 @@ const FEED = {
 
 let out: string;
 let lastmodFile: string;
+let built: { assets: any };
 const page = (p: string) => new DOMParser().parseFromString(readFileSync(join(out, p, 'index.html'), 'utf8'), 'text/html');
 const ldGraph = (d: Document) => JSON.parse(d.querySelector('script[type="application/ld+json"]')!.textContent!)['@graph'] as Array<Record<string, any>>;
 
@@ -47,7 +48,7 @@ beforeAll(async () => {
   cpSync(join(ROOT, 'deploy/web/site/about'), join(out, 'about'), { recursive: true });
   cpSync(join(ROOT, 'deploy/web/site/og-image.jpg'), join(out, 'og-image.jpg'));
   lastmodFile = join(out, 'lastmod.json');
-  await buildSite({ outDir: out, feed: FEED, today: '2026-10-17', lastmodFile });
+  built = await buildSite({ outDir: out, feed: FEED, today: '2026-10-17', lastmodFile });
 });
 afterAll(() => rmSync(out, { recursive: true, force: true }));
 
@@ -75,6 +76,29 @@ describe('every static page', () => {
       const links = [...page(path).querySelectorAll(`main > .wrap a[href="${guide}"]`)];
       expect(links.length, path).toBeGreaterThanOrEqual(1);
       if (path !== '/about/') expect(links.some((a) => /play Asheron's Call/.test(a.textContent ?? '')), path).toBe(true);
+    }
+  });
+
+  it('the guide answers "easiest way to play Asheron\'s Call" in a heading, not only in body text (SITE.guide-easiest-heading)', () => {
+    const heads = [...page('/how-to-play-asherons-call/').querySelectorAll('h2')].map((h) => h.textContent ?? '');
+    expect(heads.filter((h) => /easiest way to play Asheron's Call/i.test(h))).toHaveLength(1);
+  });
+
+  it("the home page's text is what this build writes, with the pages' own hero lines and footer (SITE.home-text)", () => {
+    const index = readFileSync(join(ROOT, 'packages/renderer/index.html'), 'utf8');
+    // In step: a rebuild changes nothing, so the hashed art and fonts it names are the ones the pages use.
+    expect(patchHome(index, homeIntro(built.assets))).toBe(index);
+    const home = new DOMParser().parseFromString(index, 'text/html').querySelector('#site-intro')!;
+    const guide = page('/how-to-play-asherons-call/');
+    for (const sel of ['.eyebrow', '.fan', '.facts', 'footer']) {
+      expect(home.querySelector(sel)!.textContent!.replace(/\s+/g, ' ').trim(), sel).toBe(guide.querySelector(sel)!.textContent!.replace(/\s+/g, ' ').trim());
+    }
+    // Every rule of its stylesheet is scoped to the block or to the two states that show it: none can reach the game's UI.
+    const css = index.slice(index.indexOf('/* site-intro:css'), index.indexOf('/* /site-intro:css */'));
+    const selectors = [...css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/@media[^{]*\{/g, '').matchAll(/(?:^|\})\s*([^{}@]+)\{/g)].flatMap((m) => m[1].split(',')).map((x) => x.trim()).filter(Boolean);
+    expect(selectors.length).toBeGreaterThan(20);
+    for (const sel of selectors) {
+      expect(sel.startsWith('#site-intro') || sel.startsWith('html:not(:has(#game-ui-screens))') || sel.startsWith('html:has(#launcher-inner[data-mode="launcher"])') || sel === '.launcher-world-list', sel).toBe(true);
     }
   });
 

@@ -547,6 +547,8 @@ export const PORTAL_OUTCOMES = ['portal_use_failed', 'portal_refused', 'portal_c
  * position sent / to where the server put us), `mtsCmd` / `mtsPrevCmd` / `mtsPrevMs` (the motion letters of the last
  * two MoveToStates), `mts5` / `ap5` (sent in the last 5 s), `moveMs`, `ctl`, `smType` / `smFwd` / `smMs` (the server's
  * last movement of our own body) and `castMs` (renderer UNASKED_MOVE has the reading).
+ * TELEM.unasked-move-stood-why (2026-12-22): `stood` / `stoodMs` / `stoodAgo` (renderer telemetry/StandLedger.ts: the
+ * last 300 ms+ in which the page's body stood though its commands asked it to move: cause letters + ms, total, ms since).
  */
 export const PORTAL_UNASKED_VIAS = ['tp', 'blip', 'recreate'] as const;
 /** renderer PortalUseReporter MTS_VIAS. */
@@ -555,6 +557,8 @@ export const PORTAL_MTS_VIAS = ['event', 'update_state', 'update_jump', 'update_
 const CELL_HEX = /^[0-9a-f]{8}$/;
 /** renderer MovementSync moveToStateMotionCode. */
 const MOTION_CODE = /^[fbostre]{0,7}$/;
+/** renderer telemetry/StandLedger.ts STOOD_CODE. */
+const STOOD_CODE = /^(?:[hgqdamzc]\d{1,6}){1,8}$/;
 /** The renderer's LATE_REPLY_TYPES (telemetry/PortalUseReporter.ts). */
 export const PORTAL_LATE_REPLY_TYPES = ['use_done', 'server_move', 'teleport', 'weenie_error', 'none', 'new_try', 'left_world'] as const;
 export const PORTAL_TRIGGERS = ['use', 'walk_in'] as const;
@@ -769,6 +773,10 @@ export interface ClientPortalUnaskedMoveEvent extends WorldIds {
   smFwd: number | null;
   smMs: number | null;
   castMs: number | null;
+  /** TELEM.unasked-move-stood-why (2026-12-22) — renderer StandLedger: why our body last stood though asked to move, for how long, ms since. */
+  stood: string | null;
+  stoodMs: number | null;
+  stoodAgo: number | null;
   /** TELEM.unasked-move-echo-trail (2026-12-22) — the server's last echoes of our own position before the snap: [ms before, m from what we had sent, dz, ms that send was old]. */
   echo: Array<[number, number | null, number | null, number | null]> | null;
   tp?: PortalTeleportState;
@@ -860,6 +868,9 @@ function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, 
       smFwd: uint(b.smFwd, 0xffff),
       smMs: uint(b.smMs, 86_400_000),
       castMs: uint(b.castMs, 86_400_000),
+      stood: match(b.stood, STOOD_CODE),
+      stoodMs: uint(b.stoodMs, 999_999),
+      stoodAgo: uint(b.stoodAgo, 86_400_000),
       echo: echoTrail(b.echo),
       ...teleportStateField(b.tp),
     };
@@ -1049,6 +1060,7 @@ export const MOVEMENT_EVENT_SOURCES = [
   'key_down', 'key_up', 'autorun', 'stop_moving', 'mouse_left', 'mouse_turn', 'mouse_look', 'agent_key_down', 'agent_key_up',
   'mouse_stop_moving', 'ui_stop_moving', 'agent_stop_moving', 'synthetic_stop_moving', 'synthetic_key_down', 'synthetic_key_up',
   'synthetic_autorun', 'mouse_button_down', 'mouse_button_up', 'mouse_look_key', 'mouse_look_unlock', 'mouse_look_blur',
+  'focus_lost',
 ] as const;
 /**
  * BUG.agent-stop-moving-repeat-after-keyup — renderer AgentApi AGENT_STOP_REASONS: why an agent's Stop Moving went out

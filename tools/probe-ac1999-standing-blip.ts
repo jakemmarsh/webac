@@ -29,6 +29,9 @@ const BRIDGE = process.env.AC_BRIDGE ?? 'ws://localhost:9392';
 const ACCOUNT = process.env.AC_ACCOUNT ?? 'agentb99';
 const PHASES = (process.env.PHASES ?? 'stand,turn,runtoggle,cast').split(',');
 const PHASE_MS = Number(process.env.PHASE_MS ?? 60_000);
+/** 'tele' phase: outdoor Holtburg spots 28 m apart in height, then the dungeon junction (TELE_SPOTS, ';' separated, overrides). */
+const TELE_SPOTS = (process.env.TELE_SPOTS ?? '0xA9B40021 [102.483 19.116 94.005] 1 0 0 0;0xA9B40026 [110.72 133.43 66.005] 1 0 0 0;0x01AA01D2 [40 -86 -5.995] 1 0 0 0').split(';');
+const TELE_GAP_MS = Number(process.env.TELE_GAP_MS ?? 9000);
 const SPOT = process.env.SPOT ?? '0x01AA01D2 [40 -86 -5.995] 1 0 0 0';
 const DATS = 'datSet=https://dats.playwebac.com/v1/sets/eol-p2072-c982-h497-l994.json'
   + '&eraDatSet=ac1999-retail:https://dats.playwebac.com/v1/sets/ac1999-retail-world-p102-c67.json&era=ac1999-retail';
@@ -111,6 +114,23 @@ async function main(): Promise<void> {
           // As a mage fights there: down the ramp, back up into the junction, stop, two casts from where you stand.
           for (const cell of ['0x01AA01D7', '0x01AA01D2']) await ev(`window.__acAgent.walkTo(${JSON.stringify(cell)}, { stopOnAggro: false })`);
           await castOnce(); await page.waitForTimeout(2000); await castOnce(); await page.waitForTimeout(2000);
+        }
+        else if (p === 'tele') {
+          // Holding forward through arrivals whose ends differ in height (BUG.outdoor-arrival-stale-feet-height):
+          // the first MoveToState after placement must carry the arrival's height, or the 1999 server forces its own.
+          // TELE_HOLD=0: press forward only after each arrival has settled (the control: does the body move at all there?).
+          const held = process.env.TELE_HOLD !== '0';
+          const state = (): Promise<unknown> => ev('(() => { const c = window.acDebug.collisionState(); return { x: +c.x.toFixed(2), y: +c.y.toFixed(2), z: +c.z.toFixed(2), cell: c.cell ?? c.cellId ?? null, indoors: c.indoors ?? null }; })()');
+          if (held) await page.keyboard.down('KeyW');
+          for (const loc of TELE_SPOTS) {
+            await adminCommand(page, `@teleloc ${loc}`); await page.waitForTimeout(TELE_GAP_MS - 3000);
+            const a = await state();
+            if (!held) await page.keyboard.down('KeyW');
+            await page.waitForTimeout(3000);
+            console.log(`   tele ${loc.slice(0, 10)} ${held ? 'held' : 'pressed after'}: ${JSON.stringify(a)} -> ${JSON.stringify(await state())}`);
+            if (!held) await page.keyboard.up('KeyW');
+          }
+          if (held) await page.keyboard.up('KeyW');
         }
         else if (p === 'turn') { await key('KeyA', 150); await page.waitForTimeout(1850); }
         else if (p === 'runtoggle') { await key('KeyW', 500); await page.waitForTimeout(1500); await key('KeyS', 500); await page.waitForTimeout(1500); }

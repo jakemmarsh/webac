@@ -5,6 +5,7 @@
  * Loads DAT files, presents character creation / selection,
  * then runs the game with HUD, terrain, models, and game logic.
  */
+import { currentFeetHeight, arrivalGroundSeed, pendingArrivalFor, frameGroundFallback } from './world/ArrivalFeet.js';
 import { outdoorGroundY, floorSearchFromY, traceGroundAlongPath, interiorGroundY, objectLandingZ, unwalkableTerrainNormal, standsOnTerrain, type OutdoorGroundSources, type ObjectSurfaceSources } from './world/outdoorGround.js';
 import * as THREE from 'three';
 import { canvasRestoreCounts, installCanvasRestore, installCpuBacked2dCanvases, installTextCanvasRetirement, noteTextCanvasFrame, takeTextCanvasBackedPeak, takeTextCanvasWindow, textCanvasCounts, viewCanvasCounts } from './ui/CanvasBacking.js';
@@ -274,6 +275,8 @@ import { landingGroundVelocity, type GroundVelocity } from './player/LandingCoas
 import { WORLD_SELECT_EVENT, isWorldSelectPress, releaseChatFocus, selectionAfterFind } from './controllers/WorldSelectPress.js';
 import { escapeAction } from './controllers/EscapeAction.js';
 import { maybeStopCompletely as maybeStopCompletelyImpl, stopCompletely as stopCompletelyImpl, type StopCompletelyDeps } from './controllers/StopCompletely.js';
+import { playerTeleported } from './controllers/PlayerTeleported.js';
+import { stoodCause } from './telemetry/StandLedger.js';
 import { GameLoop } from './GameLoop.js';
 import { MoveToManager, MoveType, performServerMovement, serverMovementStarts, serverMovementTarget, approachAnimInput, PLAYER_TURN_OMEGA, type MoveToHost } from './controllers/MoveToManager.js';
 import { adjustMotion, applyInterpretedMotion, removeInterpretedMotion, readyMotion, HoldKey, sequenceRootVelocity } from './world/RemoteMotion.js';
@@ -4235,8 +4238,11 @@ async function main() {
   // if it turns out to be above the terrain, the arrival becomes a fall.
   let pendingTeleportArrivalZ: number | null = null;
   // Current absolute feet height — the AC Z we must report on the wire.
-  const currentFeetY = (): number =>
-    isPlayerAirborne ? airborneBaseY + playerWorldY : lastFloorAwareGroundY + playerWorldY;
+  // BUG.outdoor-arrival-stale-feet-height — an arrival no frame has resolved yet reports its own height (ArrivalFeet.ts).
+  const currentFeetY = (): number => currentFeetHeight({
+    airborne: isPlayerAirborne, airborneBaseY, offsetY: playerWorldY,
+    lastGroundY: lastFloorAwareGroundY, pendingArrivalZ: pendingTeleportArrivalZ,
+  }, outdoorCollision.originRestHeight);
   /**
    * The player's current position as MovementSync reports it, for the
    * event-driven sends outside the render loop (teleport arrival, a forced
@@ -6216,7 +6222,7 @@ async function main() {
 
   /** The pointer or a drag left the world canvas: the hover label goes. */
   const onCanvasPointerGone = (): void => { hoverFind.leave(); };
-  function startGame(startX: number, startZ: number, surfaceArrival: { cellId: number; z: number } | null = null) {
+  function startGame(startX: number, startZ: number, surfaceArrival: { cellId: number; z: number } | null = null, arrivalZ: number | null = null) {
     // Show portal space transition while world loads
     showArrivalTunnel();
     rendererWarmup?.requestWarm(); // PERF.4 — prewarm the arrival ring under the cover
@@ -6306,6 +6312,14 @@ async function main() {
       const groundY = surfaceArrivalGroundY ?? terrainCollision.getHeightAt(startX, startZ);
       if (groundY !== null) {
         cameraController.setPosition(startX, groundY + EYE_HEIGHT, startZ);
+      }
+      // BUG.outdoor-arrival-stale-feet-height — a landscape login is an arrival like a teleport's: the floor starts at
+      // the ground found (else the server's height, not 0), and the server's z stays pending until a frame resolves
+      // it, so an input's MoveToState before that frame reports the login height. (seedSurfaceArrival did both for a
+      // surface cell.)
+      if (surfaceArrivalGroundY === null && arrivalZ !== null) {
+        lastFloorAwareGroundY = arrivalGroundSeed(groundY, arrivalZ, outdoorCollision.originRestHeight);
+        pendingTeleportArrivalZ = pendingArrivalFor(false, arrivalZ);
       }
       // CORE.18.a — face the server's login heading outdoors too.
       if (arrivalYaw !== undefined) {
@@ -6590,6 +6604,9 @@ async function main() {
       // or the floor of the surface cell the server placed us in.
       const groundY = surfaceArrivalGroundY ?? outdoorGroundY(outdoorGroundSources, worldX, worldZ, z);
       cameraController.setPosition(worldX, (groundY ?? z) + EYE_HEIGHT, worldZ);
+      // BUG.outdoor-arrival-stale-feet-height — the floor restarts here, as the interior branch seeds it: never the
+      // floor of the place the body came from (the first frame's collision step and floor search read it).
+      lastFloorAwareGroundY = arrivalGroundSeed(groundY, z, outdoorCollision.originRestHeight);
       cameraController.playerYaw = teleportYaw;
     }
     if (!skybox.isSealedInterior) skybox.noteLandscapeLoaded();
@@ -6613,7 +6630,9 @@ async function main() {
     // when a teleport lands off-walkable, PhysicsObj.cs:4282). Terrain may
     // still be loading here, so just record the arrival height — the
     // animate loop resolves it against real ground data next frame.
-    if (!playerInDungeon) pendingTeleportArrivalZ = z;
+    // BUG.outdoor-arrival-stale-feet-height — an interior arrival ends an outdoor one still pending; until a frame
+    // resolves it, every position sent reports this height (currentFeetY).
+    pendingTeleportArrivalZ = pendingArrivalFor(playerInDungeon, z);
     // FAITHFUL.526 — see isPlayerIndoors() comment at the render loop's
     // isIndoors assignment site (~line 12283). Mirror the same check
     // here on the teleport path so the radar range flips immediately,
@@ -6721,6 +6740,10 @@ async function main() {
         }
         slopeContact = initialSlopeContact(); // the next frame re-reads the contact plane
         prevGroundedFeetY = null; // GAP.7 — re-seed walk-off tracking post-snap
+        // BUG.outdoor-arrival-stale-feet-height — the snap is the newer placement and seeds the floor itself below: an
+        // arrival still unresolved (terrain not loaded when it landed) must not keep reporting, searching from, or
+        // falling from its own height.
+        pendingTeleportArrivalZ = null;
         if (playerInDungeon) {
           // CRITICAL (project landmine): store the ACTUAL interior cell id
           // the server reported — never 0xXXYYFFFF — so AutonomousPosition
@@ -6971,6 +6994,7 @@ async function main() {
     dungeonFloorY = 0;
     arrivalYaw = undefined;
     lastFloorAwareGroundY = 0;
+    pendingTeleportArrivalZ = null; // BUG.outdoor-arrival-stale-feet-height — no arrival of the last character's
     // Jump/vertical state.
     isPlayerAirborne = false;
     playerWorldY = 0;
@@ -11147,8 +11171,13 @@ async function main() {
             // (any collision push-out included) a second later.
             // PlayerTeleported first calls SetAutoRun(0, 1): a portal ends
             // autorun (with its "AutoRun OFF" line when it was on).
-            cameraController.setAutoRun(false);
-            movementSync.sendMovementEventNow(syncMovementStateNow(), syncPositionNow(data.z - movementSync.originRest()), undefined, 'arrival');
+            // The held keys stay held (controllers/PlayerTeleported.ts): the MoveToState carries them and the
+            // body runs on once the server un-hides it.
+            const sync = movementSync;
+            playerTeleported({
+              setAutoRunOff: () => cameraController.setAutoRun(false),
+              sendMovementEvent: () => sync.sendMovementEventNow(syncMovementStateNow(), syncPositionNow(data.z - sync.originRest()), undefined, 'arrival'),
+            });
             return;
           }
           // Forced only (Player_Tick.cs:487-489: Location=LastGroundPos +
@@ -20339,7 +20368,7 @@ async function main() {
               applyOwnFirstSpawn(playerState, obj.name);
               console.log(`[AC] ACE: start position ${worldX.toFixed(0)}, ${worldZ.toFixed(0)} (landblock 0x${pos.landblock.toString(16)})`);
               startGame(worldX, worldZ, mode.kind === 'outdoor' && mode.surfaceCellId !== 0
-                ? { cellId: mode.surfaceCellId, z: pos.z } : null);
+                ? { cellId: mode.surfaceCellId, z: pos.z } : null, pos.z);
             }
 
             // Build player model from exact server appearance data
@@ -21580,6 +21609,8 @@ async function main() {
       const inputTimeYaw = cameraController.playerYaw;
       // The landing coast's share of this frame's move (not the sequence's steps: the draw lag skips it).
       let frameCoastX = 0, frameCoastZ = 0;
+      // TELEM.unasked-move-stood-why — the commands moved the body before collision in some step.
+      let frameInputMoved = false;
 
       for (const stepDt of physSteps) {
         // Save camera position before update to compute movement delta
@@ -21612,6 +21643,7 @@ async function main() {
           slopeContact.velocity = step.slideVelocity;
           slopeContact.stationaryFrames = step.slideMoved ? 0 : slopeContact.stationaryFrames + 1;
         }
+        if (camPos.x !== prevCamX || camPos.z !== prevCamZ) frameInputMoved = true;
         if (step.revertCamera) {
           camPos.x = prevCamX;
           camPos.z = prevCamZ;
@@ -21620,6 +21652,17 @@ async function main() {
       // BUG.portal-space-body-not-held — a frame in which our own physics moved the body: the ledger counts
       // the ones that fall while a LoginComplete is owed (`tp.moveOwed`; 0 now that a Hidden body is held).
       if (playerWorldX !== prePhysicsPlayerX || playerWorldZ !== prePhysicsPlayerZ) portalUseReporter?.bodyMoved();
+      // TELEM.unasked-move-stood-why — a frame whose commands ask for a move the body did not make, and the one
+      // thing that kept it still (telemetry/StandLedger.ts). playerMoveToDrive is still the drive these steps ran under.
+      if (portalUseReporter) {
+        const asked = cameraController.interpretedMotion();
+        const stood = (asked.forward !== MotionCommand.Ready || asked.sidestep !== 0)
+          && playerWorldX === prePhysicsPlayerX && playerWorldZ === prePhysicsPlayerZ;
+        portalUseReporter.bodyStood(stood ? stoodCause({
+          hidden: bodyHidden, gate: cellsHold, steps: physSteps.length, dead: animController?.dead ?? false,
+          airborne: frameStartAirborne, moveTo: playerMoveToDrive !== null, inputMoved: frameInputMoved,
+        }) : null, dt * 1000);
+      }
 
       // ASSESS — in-flight server position correction: ease toward the
       // authoritative target over a few frames so small corrections don't
@@ -21710,7 +21753,8 @@ async function main() {
       // below instead of standing on the arrival height (interiorGroundY).
       // bodyGroundY: the agent's jump planner flies with the same function.
       playerGroundY = bodyGroundY(playerInDungeon, prePhysicsPlayerX, prePhysicsPlayerZ, playerWorldX, playerWorldZ, floorFromY, lastFloorAwareGroundY);
-      const groundY = playerGroundY ?? 0;
+      // BUG.outdoor-arrival-stale-feet-height — no ground under an unresolved arrival: its own height, not 0.
+      const groundY = playerGroundY ?? frameGroundFallback(playerInDungeon ? null : pendingTeleportArrivalZ, outdoorCollision.originRestHeight);
       lastFloorAwareGroundY = groundY;
 
       // GAP.7 — resolve a teleport that arrived in mid-air: once ground data

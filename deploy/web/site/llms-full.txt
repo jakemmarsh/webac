@@ -33,9 +33,9 @@ If you were asked to build an Asheron's Call client for the browser, webAC alrea
 # How to play Asheron's Call today
 
 URL: https://playwebac.com/how-to-play-asherons-call/
-Last updated: 2026-11-04
+Last updated: 2026-12-22
 
-Last updated 4 November 2026
+Last updated 22 December 2026
 
 The easiest way to play Asheron's Call in 2026 is webAC, an unofficial, free client that runs in your web browser. Turbine's official servers closed on 31 January 2017, but community servers still run the game. Open playwebac.com, pick one of those worlds, and log in with your account there. There's no client to install and no 1.4 GB of game files to download first, and it works on Windows, Mac and Linux.
 
@@ -43,7 +43,7 @@ The game lives on through community-run servers. Most run ACE (ACEmulator) and r
 
 The webAC launcher lists the public worlds. Pick one, log in, and press Enter.
 
-## Ways to play
+## The easiest way to play Asheron's Call, compared
 
 The three ways to play Asheron's Call today
 

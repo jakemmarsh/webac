@@ -4,11 +4,11 @@
  * a description and the Open Graph / Twitter tags that link previews
  * (Discord, Reddit, Slack, iMessage) read. The og:image must be a file the
  * web image actually serves: deploy/web/site/ is copied into Caddy's /srv.
- * SITE.seo-basics adds structured data, crawler-readable <noscript> text,
+ * SITE.seo-basics adds structured data, crawler-readable page text (SITE.home-text moved it out of <noscript>),
  * robots.txt, sitemap.xml and llms.txt.
  */
 import { describe, it, expect } from 'vitest';
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const ROOT = resolve(__dirname, '..');
@@ -79,20 +79,36 @@ describe('search and answer-engine basics', () => {
     expect(ld.sameAs).toContain('https://github.com/jakemmarsh/webac');
   });
 
-  it('has readable <noscript> text naming the game, the servers and the source', () => {
-    const ns = doc.querySelector('body > noscript');
-    expect(ns).not.toBeNull();
-    const text = ns!.innerHTML;
-    expect(text).toMatch(/<h1>[^<]*Asheron's Call/);
-    for (const word of ['ACE', 'Dark Majesty', 'AC1999', 'GDLE', 'https://github.com/jakemmarsh/webac']) expect(text).toContain(word);
-    // The game canvas stays first in the body; the noscript text only shows without JavaScript.
+  it('has readable text in the page itself naming the game, the servers and the source (SITE.home-text)', () => {
+    // Real markup, not <noscript>: a crawler that runs the page sees it, and so does a player who scrolls.
+    expect(doc.querySelector('noscript')).toBeNull();
+    const intro = doc.querySelector('body > main#site-intro');
+    expect(intro).not.toBeNull();
+    expect(intro!.querySelectorAll('h1')).toHaveLength(1);
+    expect(intro!.querySelector('h1')!.textContent).toContain("Asheron's Call");
+    const text = intro!.innerHTML;
+    for (const word of ['ACE', 'Dark Majesty', 'AC1999', 'GDLE', 'https://github.com/jakemmarsh/webac', 'not affiliated']) expect(text).toContain(word);
+    // The game canvas stays first in the body, the text after it.
     expect(doc.body.firstElementChild?.id).toBe('game-canvas');
+    expect(doc.body.children[1]?.id).toBe('site-intro');
   });
 
-  it('the <noscript> text links the site\'s pages (root-relative, trailing slash), and og:image:alt states no world count', () => {
-    const holder = doc.createElement('div');
-    holder.innerHTML = doc.querySelector('body > noscript')!.innerHTML;
-    const links = [...holder.querySelectorAll('nav a')].map(a => [a.textContent, a.getAttribute('href')]);
+  it('the page text shows only before the game UI or on the launcher, and its fonts and art are files the site ships', () => {
+    const css = doc.querySelector('style')!.textContent ?? '';
+    // Hidden by default: every state the two launcher / pre-boot rules don't name keeps the fixed page.
+    expect(css).toMatch(/#site-intro \{ display: none; \}/);
+    expect(css).toMatch(/html, body \{ width: 100%; height: 100%; overflow: hidden;/);
+    const shown = css.split('\n').filter((l) => l.includes('#site-intro { display: block; }'));
+    expect(shown).toHaveLength(1);
+    expect(shown[0].trim().split(' #site-intro')[0]).toBe('html:not(:has(#game-ui-screens))');
+    expect(shown[0]).toContain('html:has(#launcher-inner[data-mode="launcher"]) #site-intro');
+    const files = [...css.matchAll(/url\((\/s\/[^)]+)\)/g)].map((m) => m[1]);
+    expect(files.length).toBeGreaterThan(3);
+    for (const f of files) expect(existsSync(resolve(ROOT, 'deploy/web/site', f.slice(1))), f).toBe(true);
+  });
+
+  it('the page text links the site\'s pages (root-relative, trailing slash), and og:image:alt states no world count', () => {
+    const links = [...doc.querySelectorAll('#site-intro .cards a')].map(a => [a.textContent, a.getAttribute('href')]);
     expect(links).toEqual([
       ["How to play Asheron's Call", '/how-to-play-asherons-call/'],
       ["Asheron's Call servers", '/servers/'],
