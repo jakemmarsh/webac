@@ -1095,15 +1095,15 @@ export const vendorBuyStep: Step = {
       await driver.sleep(VENDOR_BUSY_WAIT_MS);
       opened = await driver.call<AgentResult>('vendorAt', [v.guid, null], 200_000);
     }
-    if (!opened.ok) return fail(`${v.name} #${v.guid.toString(16)} (${v.dist.toFixed(0)} m): ${msg(opened)}`, { allow: [VENDOR_BUSY] });
+    if (!opened.ok) return fail(`${v.name} #${v.guid.toString(16)} (${v.dist.toFixed(0)} m): ${msg(opened)}`, { allow: VENDOR_WALK_ALLOW });
     ctx.state.vendor = { guid: v.guid, name: v.name };
     const screenshots = await shots(ctx, 'vendor-open');
     const me = await self(ctx);
     const pick = cheapestAffordable(parseVendorListing(opened.message), me?.pyreals);
-    if (!pick) return skip(`${v.name} sells nothing ${me?.pyreals ?? 0} pyreals pay for`, { screenshots, allow: [VENDOR_BUSY] });
+    if (!pick) return skip(`${v.name} sells nothing ${me?.pyreals ?? 0} pyreals pay for`, { screenshots, allow: VENDOR_WALK_ALLOW });
     const before = await driver.call<AgentItem[]>('inventory');
     const bought = await driver.call<AgentResult>('buy', [pick.guid, 1, v.guid], 60_000);
-    if (!bought.ok) return fail(`buying ${pick.name} (${pick.price}) from ${v.name}: ${msg(bought)}`, { screenshots, allow: [VENDOR_BUSY] });
+    if (!bought.ok) return fail(`buying ${pick.name} (${pick.price}) from ${v.name}: ${msg(bought)}`, { screenshots, allow: VENDOR_WALK_ALLOW });
     // A new object, or (a stackable buy merged onto a stack the character held) that stack grown; the stack size can
     // arrive a moment after the buy's answer, so look for up to 3 s.
     let got: AgentItem | null = null;
@@ -1115,7 +1115,7 @@ export const vendorBuyStep: Step = {
     ctx.state.bought = { guid: got.guid, name: got.name };
     const merged = before.some((b) => b.guid === got!.guid);
     // A busy vendor on the way in (the server's "<vendor> is busy.", the use retried) is expected, as for a player.
-    return ok(`at ${v.name}${walked}: bought ${got.name} #${got.guid.toString(16)} for ${pick.price}${merged ? ` (onto the stack held, now ${got.stack ?? '?'})` : ''}`, { screenshots, allow: [VENDOR_BUSY] });
+    return ok(`at ${v.name}${walked}: bought ${got.name} #${got.guid.toString(16)} for ${pick.price}${merged ? ` (onto the stack held, now ${got.stack ?? '?'})` : ''}`, { screenshots, allow: VENDOR_WALK_ALLOW });
   },
 };
 
@@ -1145,6 +1145,15 @@ export const refusedSaleEcho = (r: RefusalSeen): boolean => r.source === 'server
 // 2026-11-07, Hudriffa after the sale's "Thank you"): a player waits and uses again.
 export const VENDOR_BUSY = /too busy|\bis busy\b/i;
 export const VENDOR_BUSY_WAIT_MS = 3_000;
+/**
+ * The walk to the shopkeeper Uses the shop's door and walks on, and the Use of the vendor that follows can reach the
+ * server while it is still walking the character to that door: the server drops the door Use with "Action cancelled!"
+ * (WeenieError 0x36), as it does for a player who clicks the door and then the shopkeeper. The door is open or the
+ * vendor is reached another way; the step's own result (the vendor opened, the item bought) is the check. AC1999 gate
+ * run of bea40f4901ec, 2026-12-22: spew "Using the Door", "Action cancelled!", "Approaching Merchant", then the buy.
+ */
+export const DOOR_USE_CANCELLED = /^Action cancelled!$/;
+const VENDOR_WALK_ALLOW: RegExp[] = [VENDOR_BUSY, DOOR_USE_CANCELLED];
 const SALE_REFUSED = /cannot be sold|can't be sold|unsellable|not interested|doesn't (buy|want)|won't buy|no value/i;
 
 /**

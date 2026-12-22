@@ -4,7 +4,7 @@ import {
   assessHealth, awayFrom, chatCommandStep, cheapestAffordable, confirmNoStep, emptySignals, eraPlan, exitCode, fail,
   freshState, killStep, logoutAndBackStep, mergeCreatureFacts, nearestTown, ok, panelStep, parseCreatureDanger, parsePlaythroughArgs,
   parseVendorListing, pickPrey, playthroughSteps, playthroughUrl, preyVerdict, renderReport, runPlaythrough,
-  selectSteps, skip, statusLabel, vendorBuyStep,
+  selectSteps, skip, statusLabel, vendorBuyStep, DOOR_USE_CANCELLED, VENDOR_BUSY,
   type VendorStockRow, type Place, type MagicFacts, type SkillRow, adminPrepStep, armForKill, castAtSelfStep, castVerdict, magicModeStep, pickCastable, schoolTrained, schoolsToTrain, selfEnchantment, atCreatureSpell, ADMIN_PREP_COMMANDS, acceptedGift, castAtCreatureStep, parseGiveTable, refusedSaleEcho, cellTarget, nearestVendorSpot, sameFloorOnly, vendorSpotsIn, vendorWeenies, giveCandidates, giveStep, giveDefended, planSupplies, preyReachable, saleEcho, vendorSellStep, vendorSuppliesStep, ACE_ADMIN_PREP_COMMANDS, adminPrepCommands, sellableTo, purchaseLanded, refusesMagic, giveTablesFrom, plainCaster, pickCaster, lootRestStep, lootRestVerdict, lootSaidEmpty, lootWalkAwayStep,
 } from '../tools/lib/playthrough.ts';
 import type { AgentItem, AgentSpell } from '../packages/renderer/src/agent/types.ts';
@@ -87,6 +87,15 @@ describe('playthrough: health after a step', () => {
     const s = { ...emptySignals(), spew: ['You must select a suitable target before casting this spell', 'AutoRun ON', 'Casting Flame Bolt I', 'Your spell fizzled.'] };
     const p = assessHealth(HEALTHY, s, [/fizzle/i]);
     expect(p).toEqual(['unexpected refusal (spew): "You must select a suitable target before casting this spell"']);
+  });
+  it('the vendor walk: a door Use the next Use cancelled is allowed, and only that line (AC1999 gate run of bea40f4901ec)', () => {
+    const refusal = (code: string, text: string, sink: string) => ({ source: 'server', code, context: 'weenie_error', text, sink, rollup: false }) as unknown as Signals['refusals'][number];
+    const s = { ...emptySignals(), spew: ['Using the Door', 'Action cancelled!', 'Approaching Merchant'], chat: ['Merchant is busy.'],
+      refusals: [refusal('we:0x0036', 'Action cancelled!', 'spew')] };
+    expect(assessHealth(HEALTHY, s, [VENDOR_BUSY, DOOR_USE_CANCELLED])).toEqual([]);
+    expect(assessHealth(HEALTHY, s, [VENDOR_BUSY]).join('\n')).toMatch(/Action cancelled!/);
+    const other = { ...s, spew: [...s.spew, 'Unable to move to object!'] };
+    expect(assessHealth(HEALTHY, other, [VENDOR_BUSY, DOOR_USE_CANCELLED])).toEqual(['unexpected refusal (spew): "Unable to move to object!"']);
   });
   it('chat lines are judged as refusals by REFUSAL_TEXT, once (a spew line is not counted again)', () => {
     const s = { ...emptySignals(), spew: ["You can't do that while in the air!"], chat: ["You can't do that while in the air!", 'Not enough pack space!', 'Bob says, "Hello."'] };

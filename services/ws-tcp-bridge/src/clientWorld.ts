@@ -514,10 +514,20 @@ export const PORTAL_OUTCOMES = ['portal_use_failed', 'portal_refused', 'portal_c
  * page's own `airborne` / `animAirborne` (renderer UNASKED_MOVE has the reading).
  * TELEM.unasked-move-last-sends (2026-12-21): `mtsMs` / `jumpMs` (ms since the page's last MoveToState / Jump sent)
  * and `mtsDist` (m from that MoveToState's position to the last position sent).
+ * TELEM.unasked-move-mts-source (2026-12-21): `mtsDz` (the vertical part of `mtsDist`), `mtsVia` (that MoveToState's
+ * caller, PORTAL_MTS_VIAS) and `mtsFirst` (it went before any AutonomousPosition since the arrival).
+ * TELEM.unasked-move-server-drift (2026-12-21): `apDist` / `apTo` (m from the last AutonomousPosition to the last
+ * position sent / to where the server put us), `mtsCmd` / `mtsPrevCmd` / `mtsPrevMs` (the motion letters of the last
+ * two MoveToStates), `mts5` / `ap5` (sent in the last 5 s), `moveMs`, `ctl`, `smType` / `smFwd` / `smMs` (the server's
+ * last movement of our own body) and `castMs` (renderer UNASKED_MOVE has the reading).
  */
 export const PORTAL_UNASKED_VIAS = ['tp', 'blip', 'recreate'] as const;
+/** renderer PortalUseReporter MTS_VIAS. */
+export const PORTAL_MTS_VIAS = ['event', 'update_state', 'update_jump', 'update_turn', 'held', 'position', 'arrival', 'emote'] as const;
 /** A cell id as the page sends it (renderer cellHex). */
 const CELL_HEX = /^[0-9a-f]{8}$/;
+/** renderer MovementSync moveToStateMotionCode. */
+const MOTION_CODE = /^[fbostre]{0,7}$/;
 /** The renderer's LATE_REPLY_TYPES (telemetry/PortalUseReporter.ts). */
 export const PORTAL_LATE_REPLY_TYPES = ['use_done', 'server_move', 'teleport', 'weenie_error', 'none', 'new_try', 'left_world'] as const;
 export const PORTAL_TRIGGERS = ['use', 'walk_in'] as const;
@@ -714,6 +724,24 @@ export interface ClientPortalUnaskedMoveEvent extends WorldIds {
   mtsMs: number | null;
   mtsDist: number | null;
   jumpMs: number | null;
+  /** TELEM.unasked-move-mts-source (2026-12-21) — that MoveToState's z minus the last position sent's (m), its caller, and whether it went before any AutonomousPosition since the arrival. */
+  mtsDz: number | null;
+  mtsVia: typeof PORTAL_MTS_VIAS[number] | null;
+  mtsFirst: boolean | null;
+  /** TELEM.unasked-move-server-drift (2026-12-21). */
+  apDist: number | null;
+  apTo: number | null;
+  mtsCmd: string | null;
+  mtsPrevCmd: string | null;
+  mtsPrevMs: number | null;
+  mts5: number | null;
+  ap5: number | null;
+  moveMs: number | null;
+  ctl: boolean | null;
+  smType: number | null;
+  smFwd: number | null;
+  smMs: number | null;
+  castMs: number | null;
   tp?: PortalTeleportState;
 }
 
@@ -775,6 +803,22 @@ function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, 
       mtsMs: uint(b.mtsMs, 86_400_000),
       mtsDist: metres(b.mtsDist, 100_000, 1),
       jumpMs: uint(b.jumpMs, 86_400_000),
+      mtsDz: metres(b.mtsDz, 100_000, 1),
+      mtsVia: pick(b.mtsVia, PORTAL_MTS_VIAS),
+      mtsFirst: bool(b.mtsFirst),
+      apDist: metres(b.apDist, 100_000, 1),
+      apTo: metres(b.apTo, 100_000, 1),
+      mtsCmd: match(b.mtsCmd, MOTION_CODE),
+      mtsPrevCmd: match(b.mtsPrevCmd, MOTION_CODE),
+      mtsPrevMs: uint(b.mtsPrevMs, 86_400_000),
+      mts5: uint(b.mts5, 99),
+      ap5: uint(b.ap5, 99),
+      moveMs: uint(b.moveMs, 86_400_000),
+      ctl: bool(b.ctl),
+      smType: uint(b.smType, 255),
+      smFwd: uint(b.smFwd, 0xffff),
+      smMs: uint(b.smMs, 86_400_000),
+      castMs: uint(b.castMs, 86_400_000),
       ...teleportStateField(b.tp),
     };
   }
@@ -952,7 +996,7 @@ export const MOVE_STATE_FIELDS = [
   'turnSpeed', 'serverControlled', 'movementEvent', 'standingLongJump', 'substate', 'jumpCharging',
 ] as const;
 /** renderer MovementSync MOVE_SEND_ORIGINS. */
-export const MOVE_SEND_ORIGINS = ['event', 'update_state', 'update_jump', 'update_turn', 'held', 'position'] as const;
+export const MOVE_SEND_ORIGINS = ['event', 'update_state', 'update_jump', 'update_turn', 'held', 'position', 'arrival'] as const;
 /**
  * renderer CameraController MOVEMENT_EVENT_SOURCES (agent_key_down / agent_key_up: keys the agent API pressed;
  * OBS.stop-moving-input-source: Stop Moving by input (mouse_ / ui_ / agent_ / synthetic_stop_moving), untrusted
@@ -1077,7 +1121,7 @@ export const REPEAT_END_REASONS = [
 ] as const;
 const ATTACK_REPEAT_MODES = ['melee', 'missile', 'none'] as const;
 /** renderer AttackRepeatReporter STUCK_ENDED_BY. */
-export const STUCK_ENDED_BY = ['attack_press', 'move_key', 'none_yet', 'server_ready', 'still_held', 'page_left', 'other'] as const;
+export const STUCK_ENDED_BY = ['attack_press', 'move_key', 'none_yet', 'server_ready', 'still_held', 'page_left', 'other', 'revived'] as const;
 /** renderer AttackRepeatReporter SELECTION_KINDS / WEAPON_CLASSES. */
 export const ATTACK_REPEAT_SELECTION_KINDS = ['creature', 'item', 'other', 'none'] as const;
 export const ATTACK_REPEAT_WEAPON_CLASSES = ['bow', 'crossbow', 'atlatl', 'thrown', 'melee', 'magic', 'peace', 'other'] as const;
@@ -1126,6 +1170,8 @@ export interface ClientAttackRepeatEvent extends WorldIds {
   /** TELEM.attack-repeat-stuck-jump-net: off the ground at the read; ms off the ground since the end; the connection at the read. */
   airborne: boolean | null;
   airMs: number | null;
+  /** TELEM.attack-repeat-stuck-death: the player was dead at any read of the body since the repeat ended (stuck events only). */
+  dead: boolean | null;
   net?: NetDiag;
 }
 
@@ -1173,6 +1219,7 @@ export function sanitizeClientAttackRepeat(body: unknown): ClientAttackRepeatEve
     // `<ms from the end>:<m<style>.<forward>.<type> | d<code> | c | a | x | j | q | g | l>`, comma separated: hex, digits and those letters only.
     trail: stuck ? match(b.trail, /^[-0-9a-f:.,mxjqgl]{0,400}$/) : null,
     airMs: stuck ? uint(b.airMs, ATTACK_REPEAT_MS_MAX) : null,
+    dead: stuck ? bool(b.dead) : null,
     ...(stuck ? netDiagField(b.net) : {}),
   };
 }

@@ -281,7 +281,7 @@ export const MOVE_STATE_FIELDS = [
 ] as const;
 export type MoveStateField = typeof MOVE_STATE_FIELDS[number];
 /** Which MovementSync path sent a MoveToState. */
-export const MOVE_SEND_ORIGINS = ['event', 'update_state', 'update_jump', 'update_turn', 'held', 'position'] as const;
+export const MOVE_SEND_ORIGINS = ['event', 'update_state', 'update_jump', 'update_turn', 'held', 'position', 'arrival'] as const;
 export type MoveSendOrigin = typeof MOVE_SEND_ORIGINS[number];
 export interface MoveLimiterSnapshot {
   /** MoveToStates sent in the last MOVE_TO_STATE_BUDGET_MS. */
@@ -292,6 +292,18 @@ export interface MoveLimiterSnapshot {
   origins: MoveSendOrigin[];
   /** TELEM.move-limiter-stall-context — ms between the first and the last of the `recent` sends (absent: not measured). */
   spanMs?: number;
+}
+
+/**
+ * TELEM.unasked-move-server-drift — the raw motion a MoveToState carries, as letters (telemetry only): `f` forward
+ * (WalkForward), `b` backward, `o` another forward command (a held posture), `s` a sidestep, `t` a turn, `r` the run
+ * hold key, `e` a command-list entry (a soul emote). '' = a standing stop at walk. The AC1999 server keeps simulating
+ * the player from this state until the next one (ClientEvents.cpp: raw_state = ..., apply_raw_movement).
+ */
+export function moveToStateMotionCode(m: Pick<RawMotionStateFields, 'running' | 'forwardCommand' | 'sidestepCommand' | 'turnCommand' | 'commands'>): string {
+  const fwd = m.forwardCommand ?? 0;
+  return (fwd === MC_WALK_FORWARD ? 'f' : fwd === MC_WALK_BACKWARDS ? 'b' : fwd !== 0 ? 'o' : '')
+    + (m.sidestepCommand ? 's' : '') + (m.turnCommand ? 't' : '') + (m.running ? 'r' : '') + (m.commands && m.commands.length ? 'e' : '');
 }
 
 export class MovementSync {
@@ -643,9 +655,10 @@ export class MovementSync {
    * @ 00453870). It stamps the event time but NOT the last sent position, so
    * the next position event (after 1 s, or on a cell change) still reports
    * the arrival — including any collision push-out resolved meanwhile.
+   * `origin` (telemetry only): 'arrival' for that teleport-arrival call, 'event' for an input's.
    */
-  sendMovementEventNow(state: MovementState, pos: PlayerPosition, now: number = performance.now()): void {
-    this.sendOrigin = 'event';
+  sendMovementEventNow(state: MovementState, pos: PlayerPosition, now: number = performance.now(), origin: MoveSendOrigin = 'event'): void {
+    this.sendOrigin = origin;
     this.sendMoveToState(state, pos, now);
     this.prevState = { ...state };
   }
@@ -702,8 +715,10 @@ export class MovementSync {
    * consecutive ones, so their path is where it can collide (main.ts: the portal telemetry).
    * TELEM.unasked-move-place-and-contact — `kind` ('ap' AutonomousPosition, 'mts' MoveToState) and `contact`, the
    * contact bit that message carried (ACE keeps its LastGroundPos only from an AutonomousPosition with it set).
+   * TELEM.unasked-move-server-drift — `motion`: what a MoveToState told the server the body is doing (moveToStateMotionCode).
+   * TELEM.unasked-move-mts-source — `origin`: a MoveToState's caller (MOVE_SEND_ORIGINS; 'emote' a soul emote's); absent on an AutonomousPosition.
    */
-  onPositionSent: ((frame: { cellId: number; x: number; y: number; z: number; kind: 'ap' | 'mts'; contact: boolean }) => void) | null = null;
+  onPositionSent: ((frame: { cellId: number; x: number; y: number; z: number; kind: 'ap' | 'mts'; contact: boolean; origin?: MoveSendOrigin | 'emote'; motion?: string }) => void) | null = null;
 
   private sendMoveToState(state: MovementState, pos: PlayerPosition, now: number): void {
     const motion: RawMotionStateFields = {
@@ -735,7 +750,7 @@ export class MovementSync {
     const msg = serializeGameAction(seq, GameActionType.MoveToState, payload);
     this.connection.sendMessage(msg, GameMessageGroup.SmartboxQueue);
     this.onMoveToStateSent?.();
-    this.positionWentOut(fields, 'mts');
+    this.positionWentOut(fields, 'mts', origin, moveToStateMotionCode(motion));
   }
 
   /**
@@ -812,14 +827,14 @@ export class MovementSync {
     const msg = serializeGameAction(this.actionSequence(), GameActionType.MoveToState, payload);
     this.connection.sendMessage(msg, GameMessageGroup.SmartboxQueue);
     this.onMoveToStateSent?.();
-    this.positionWentOut(fields, 'mts');
+    this.positionWentOut(fields, 'mts', 'emote', moveToStateMotionCode(motionState));
   }
 
   /** onPositionSent, guarded: a listener's throw never breaks a send. */
-  private positionWentOut(fields: MovementPositionFields, kind: 'ap' | 'mts'): void {
+  private positionWentOut(fields: MovementPositionFields, kind: 'ap' | 'mts', origin?: MoveSendOrigin | 'emote', motion?: string): void {
     const cb = this.onPositionSent;
     if (!cb) return;
-    try { cb({ cellId: fields.landblockId >>> 0, x: fields.x, y: fields.y, z: fields.z, kind, contact: fields.contact === true }); } catch { /* telemetry only */ }
+    try { cb({ cellId: fields.landblockId >>> 0, x: fields.x, y: fields.y, z: fields.z, kind, contact: fields.contact === true, ...(origin ? { origin } : {}), ...(motion !== undefined ? { motion } : {}) }); } catch { /* telemetry only */ }
   }
 
   // ─── AutonomousPosition ─────────────────────────────────────

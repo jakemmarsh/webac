@@ -53,6 +53,14 @@
  *     younger hold posts nothing, and at STUCK_CHECK_MS a body held for less is watched on until that hold is
  *     STUCK_RELEASE_MIN_MS old (then `none_yet`, so at most STUCK_RELEASE_MIN_MS late) or breaks (nothing). A body
  *     held from the end, or from within STUCK_CHECK_MS - STUCK_RELEASE_MIN_MS of it, posts when it did before.
+ *   TELEM.attack-repeat-stuck-death (2026-12-21): every recent prod `reason=selection selection=none endedBy=other`
+ *     stuck pair of ~5 s had the death motion (`m3d.11.0`: NonCombat 0x3d + Dead 0x40000011) within ~100 ms of the
+ *     repeat's end. The player died with the server's Reload applied: death clears the selection (which ends the
+ *     repeat), the animation controller stops while dead so the Reload substate stays, and the revive releases it
+ *     ~5 s later (ACE's death sequence, Player_Death.cs). Not a combat stall. Both stuck events now carry `dead`
+ *     (the player was dead at any read of the body during the watch: CharacterAnimController.dead, the one death
+ *     flag), and a `attack_repeat_stuck_end` whose body left the pose on the read where `dead` went from true to
+ *     false says `endedBy: revived`. The events are still posted: a stall while alive reads `dead: false`.
  *   Every event also carries `selection` (the kind of object selected when the repeat ended: the NEW selection for
  *   `reason=selection`) and `weapon` / `style` (the combat style's weapon class and its id).
  *
@@ -85,7 +93,7 @@ export const TRAIL_MAX = 20;
 export const TRAIL_BEFORE_MS = 4000;
 const TRAIL_KEEP = 48;
 
-export const STUCK_ENDED_BY = ['attack_press', 'move_key', 'none_yet', 'server_ready', 'still_held', 'page_left', 'other'] as const;
+export const STUCK_ENDED_BY = ['attack_press', 'move_key', 'none_yet', 'server_ready', 'still_held', 'page_left', 'other', 'revived'] as const;
 export type StuckEndedBy = typeof STUCK_ENDED_BY[number];
 
 /** The player's body, as window.__attackAnimState reads it. */
@@ -97,6 +105,8 @@ export interface AttackBodyState {
   motionsPending: boolean | null;
   controlledByServer: boolean | null;
   moveToActive: boolean | null;
+  /** TELEM.attack-repeat-stuck-death — CharacterAnimController.dead (left out / null: not known). */
+  dead?: boolean | null;
 }
 
 /** The jump state now (CharacterAnimController.jumpCharging / .airborne). */
@@ -182,6 +192,8 @@ export interface AttackRepeatEvent extends Ids {
   trail?: string;
   /** TELEM.attack-repeat-stuck-jump-net: ms the body was off the ground since the repeat ended, and the connection at the read. */
   airMs?: number;
+  /** TELEM.attack-repeat-stuck-death: the player was dead at any read of the body since the repeat ended. */
+  dead?: boolean;
   net?: NonNullable<ReturnType<typeof boundNetDiagnostics>>;
 }
 
@@ -230,6 +242,9 @@ interface Ended {
   /** ms the body was off the ground since the end, and the last frame that read it. */
   airMs: number;
   airReadAt: number;
+  /** The body read dead at any read since the end, and at the last read. */
+  deadSeen: boolean;
+  deadLast: boolean;
 }
 
 export class AttackRepeatReporter {
@@ -343,9 +358,10 @@ export class AttackRepeatReporter {
       selection: this.opts.selectionKind ? safe<SelectionKind | null>(this.opts.selectionKind, null) : null,
       style: this.opts.combatStyle ? safe(this.opts.combatStyle, null) : null,
       serverMotions: 0, attacksSent: 0, attackPresses: 0, moveKeys: 0, lastInput: null, lastServerAt: null, afterNoneYet: false, heldSeenAt: 0,
-      heldFrom: null, releases: 0, airMs: 0, airReadAt: this.now(),
+      heldFrom: null, releases: 0, airMs: 0, airReadAt: this.now(), deadSeen: false, deadLast: false,
     };
     if (e.body.heldByServer === true) e.heldFrom = e.at;
+    if (e.body.dead === true) { e.deadSeen = true; e.deadLast = true; }
     this.pendingEnd = e;
     this.watch = e;
   }
@@ -383,11 +399,14 @@ export class AttackRepeatReporter {
     const w = this.watch;
     // TELEM.attack-repeat-stuck-trail — the hold is read every frame while a repeat's end is watched.
     const read = w ? safe(this.opts.body, NO_BODY) : NO_BODY;
+    const wasDead = w ? w.deadLast : false;
     if (w) this.readHold(w, read);
     if (w && w.afterNoneYet) {
       const body = read;
       if (body.heldByServer !== true) {
-        const input = w.lastInput && now - w.lastInput.at <= INPUT_RELEASE_WINDOW_MS ? w.lastInput.by : null;
+        // TELEM.attack-repeat-stuck-death — dead at the last read and alive at this one: the revive released the body.
+        const revived = wasDead && body.dead === false;
+        const input = revived ? 'revived' : w.lastInput && now - w.lastInput.at <= INPUT_RELEASE_WINDOW_MS ? w.lastInput.by : null;
         // A server motion since the last read that saw the body held took it out of the pose.
         const byServer = w.lastServerAt !== null && w.lastServerAt >= w.heldSeenAt;
         this.watch = null;
@@ -420,6 +439,7 @@ export class AttackRepeatReporter {
 
   /** One read of the body for the watched end: the unbroken hold's start, and each time the body left the pose. */
   private readHold(w: Ended, body: AttackBodyState): void {
+    this.readDead(w, body);
     if (body.heldByServer === true) {
       if (w.heldFrom === null) w.heldFrom = this.now();
     } else if (w.heldFrom !== null) {
@@ -428,12 +448,19 @@ export class AttackRepeatReporter {
     }
   }
 
+  /** TELEM.attack-repeat-stuck-death — one read of the body's dead flag for the watched end. */
+  private readDead(w: Ended, body: AttackBodyState): void {
+    w.deadLast = body.dead === true;
+    if (w.deadLast) w.deadSeen = true;
+  }
+
   /** The page is hidden or leaving, or another repeat ended: a hold still watched after `none_yet` ends here. */
   private endHold(by: 'page_left' | 'other'): void {
     const w = this.watch;
     if (!w || !w.afterNoneYet) return;
     this.watch = null;
     const body = safe(this.opts.body, NO_BODY);
+    this.readDead(w, body);
     this.postStuckEnd(w, body, this.now() - w.at, body.heldByServer === true ? by : 'other');
   }
 
@@ -458,13 +485,14 @@ export class AttackRepeatReporter {
   }
 
   /** What happened since the repeat ended. */
-  private since(e: Ended): Pick<AttackRepeatEvent, 'serverMotionsSinceEnd' | 'sinceServerMotionMs' | 'lastServerForward' | 'lastServerMoveType' | 'attacksSentSinceEnd' | 'attackPresses' | 'moveKeys' | 'heldMs' | 'releases' | 'trail' | 'airMs'> {
+  private since(e: Ended): Pick<AttackRepeatEvent, 'serverMotionsSinceEnd' | 'sinceServerMotionMs' | 'lastServerForward' | 'lastServerMoveType' | 'attacksSentSinceEnd' | 'attackPresses' | 'moveKeys' | 'heldMs' | 'releases' | 'trail' | 'airMs' | 'dead'> {
     const s = this.lastServer;
     const trail = this.trail.filter((t) => t.at >= e.at - TRAIL_BEFORE_MS).slice(-TRAIL_MAX);
     return {
       heldMs: e.heldFrom === null ? 0 : Math.max(0, Math.round(this.now() - e.heldFrom)),
       releases: e.releases,
       airMs: Math.max(0, Math.round(e.airMs)),
+      dead: e.deadSeen,
       trail: trail.map((t) => `${Math.round(t.at - e.at)}:${t.what}`).join(','),
       serverMotionsSinceEnd: e.serverMotions,
       sinceServerMotionMs: s ? Math.max(0, Math.round(this.now() - s.at)) : null,

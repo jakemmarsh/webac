@@ -424,6 +424,33 @@ export const MAX_USED_EVENTS = 30;
  * - `mtsDist`: m (0.1) from the position that MoveToState carried to the last position sent (the `from` of `dist`),
  *   measured the way `dist` is (sentDistance); 0 = the MoveToState was the last position sent.
  * - `jumpMs`: ms since the last Jump action sent (GameActionType.Jump 0xF61B, through actionSent).
+ * TELEM.unasked-move-mts-source (2026-12-21) — what that MoveToState was, to name a MoveToState the server snapped
+ * (AC1999 2026-12-21: `mtsDist` 54.4 from a MoveToState 200 ms after a teleport was placed, 26 ms before an
+ * AutonomousPosition; nothing in a frame moves the body that far level, so the height is the suspect: an input's
+ * MoveToState reads the last frame's floor height, which an outdoor arrival leaves as it was until the next frame):
+ * - `mtsDz`: m (0.1), that MoveToState's z minus the last position sent's: the vertical part of `mtsDist`. Its size
+ *   equal to `mtsDist` = only the height differed; 0 with a large `mtsDist` = a level gap.
+ * - `mtsVia`: its caller (MovementSync MOVE_SEND_ORIGINS: `arrival` the teleport arrival's own, `event` an input's or
+ *   a stop's, `update_*` the frame's, `held` the budget's, `position`; `emote` a soul emote's).
+ * - `mtsFirst`: it went out before any AutonomousPosition since the arrival (no frame had reported the body yet).
+ * TELEM.unasked-move-server-drift (2026-12-21) — whose copy moved? The AC1999 server simulates the player between our
+ * packets from the last raw motion state a MoveToState gave it (its landblock tick runs update_object on players; a
+ * MoveToState under 10 m is swept to, and left where it was when the sweep fails; an AutonomousPosition under 25 m is
+ * placed), and drops, unanswered, a packet whose teleport or force-position stamp is older than its own. Prod: a snap
+ * of 39.7 m on the flat, 4 s after the last AutonomousPosition, 33 ms after a MoveToState.
+ * - `apDist`: m from the last AutonomousPosition's position to the last position sent. Near 0 = our body had not moved
+ *   since that AutonomousPosition, so the server's copy did. Near `dist` = we moved that far with none sent.
+ * - `apTo`: m from the last AutonomousPosition's position to where the server put us. Near 0 = the server's copy was
+ *   still at our last AutonomousPosition (ours moved, or it took nothing since).
+ * - `mtsCmd` / `mtsPrevCmd` / `mtsPrevMs`: the motion the last MoveToState carried (MovementSync
+ *   moveToStateMotionCode: f b o s t r e; '' a standing stop), and the one before it with the ms since: what the server
+ *   was simulating until the last one. `fr` there with a body that stood = our stop never went out.
+ * - `mts5` / `ap5`: MoveToStates / AutonomousPositions sent in the last 5 s (capped 99).
+ * - `moveMs`: ms since our own physics last moved the body (null: not since the arrival).
+ * - `ctl`: the server had control of the body (CameraController.controlledByServer: keys apply nothing and send
+ *   nothing); `smType` / `smFwd` / `smMs`: the last non-autonomous movement the server sent for our own body (its
+ *   MovementType, its forward command's low 16 bits, ms since). Our body does not follow a type-0 forward command.
+ * - `castMs`: ms since the last spell cast sent.
  * null: none since the last arrival (they share the contact fields' ledger, so they start again where those do, and
  * `via` `tp` reads the sends before the PlayerTeleport). Telemetry only.
  */
@@ -545,7 +572,9 @@ export function bodySpheresFromLayout(
 /** A point in the server's frame: east, north, up (m), landblock × 192 m + the cell-local offset. */
 export interface SentPoint { x: number; y: number; z: number }
 /** TELEM.unasked-move-place-and-contact — what a sent position was: its cell, its message and its contact flag. */
-export interface SentPositionInfo { cell: number; kind: 'ap' | 'mts'; contact: boolean }
+export const MTS_VIAS = ['event', 'update_state', 'update_jump', 'update_turn', 'held', 'position', 'arrival', 'emote'] as const;
+export type MtsVia = typeof MTS_VIAS[number];
+export interface SentPositionInfo { cell: number; kind: 'ap' | 'mts'; contact: boolean; origin?: MtsVia; motion?: string }
 /** What the server has been sent since the last arrival (see UNASKED_MOVE). */
 interface SentContact {
   cell: number | null; z: number | null;
@@ -553,9 +582,24 @@ interface SentContact {
   groundAt: number | null; groundZ: number | null;
   /** TELEM.unasked-move-last-sends — the last MoveToState (when, and the position it carried) and the last Jump. */
   mtsAt: number | null; mtsPoint: SentPoint | null;
+  /** TELEM.unasked-move-mts-source — its caller, and whether no AutonomousPosition had gone since the arrival. */
+  mtsVia: MtsVia | null; mtsFirst: boolean | null;
   jumpAt: number | null;
+  /** TELEM.unasked-move-server-drift */
+  apPoint: SentPoint | null;
+  mtsCmd: string | null; mtsPrevCmd: string | null; mtsPrevAt: number | null;
+  mtsTimes: number[]; apTimes: number[];
+  bodyMovedAt: number | null;
+  smType: number | null; smFwd: number | null; smAt: number | null;
+  castAt: number | null;
 }
-const noSends = (): SentContact => ({ cell: null, z: null, apAt: null, apContact: null, groundAt: null, groundZ: null, mtsAt: null, mtsPoint: null, jumpAt: null });
+const MOTION_CODE = /^[fbostre]{0,7}$/;
+const RECENT_SENDS_MS = 5000;
+const recentCount = (times: number[], at: number): number => {
+  while (times.length && (at - times[0] > RECENT_SENDS_MS || times.length > 99)) times.shift();
+  return times.length;
+};
+const noSends = (): SentContact => ({ cell: null, z: null, apAt: null, apContact: null, groundAt: null, groundZ: null, mtsAt: null, mtsPoint: null, mtsVia: null, mtsFirst: null, jumpAt: null, apPoint: null, mtsCmd: null, mtsPrevCmd: null, mtsPrevAt: null, mtsTimes: [], apTimes: [], bodyMovedAt: null, smType: null, smFwd: null, smAt: null, castAt: null });
 const finiteSentPoint = (q: SentPoint | null): q is SentPoint => !!q && Number.isFinite(q.x) && Number.isFinite(q.y) && Number.isFinite(q.z);
 /** The 3-D distance (m) between two server-frame points: `dist` and `mtsDist` of `portal_unasked_move`. null: one is unknown. */
 export function sentDistance(a: SentPoint | null, b: SentPoint | null): number | null {
@@ -964,6 +1008,24 @@ export interface PortalUnaskedMoveEvent extends Ids {
   mtsMs: number | null;
   mtsDist: number | null;
   jumpMs: number | null;
+  /** TELEM.unasked-move-mts-source — that MoveToState's z minus the last position sent's (m), its caller, and whether it went before any AutonomousPosition since the arrival; null = none. */
+  mtsDz: number | null;
+  mtsVia: MtsVia | null;
+  mtsFirst: boolean | null;
+  /** TELEM.unasked-move-server-drift — see UNASKED_MOVE. */
+  apDist: number | null;
+  apTo: number | null;
+  mtsCmd: string | null;
+  mtsPrevCmd: string | null;
+  mtsPrevMs: number | null;
+  mts5: number;
+  ap5: number;
+  moveMs: number | null;
+  ctl: boolean | null;
+  smType: number | null;
+  smFwd: number | null;
+  smMs: number | null;
+  castMs: number | null;
   tp: TeleportState;
 }
 
@@ -1221,9 +1283,16 @@ export class PortalUseReporter {
       s.apAt = at;
       s.apContact = info.contact === true;
       if (s.apContact) { s.groundAt = at; s.groundZ = p.z; }
+      s.apPoint = pt;
+      s.apTimes.push(at); recentCount(s.apTimes, at);
     } else if (info?.kind === 'mts') {
+      s.mtsPrevCmd = s.mtsCmd; s.mtsPrevAt = s.mtsAt;
+      s.mtsCmd = typeof info.motion === 'string' && MOTION_CODE.test(info.motion) ? info.motion : null;
       s.mtsAt = this.now();
       s.mtsPoint = pt;
+      s.mtsTimes.push(s.mtsAt); recentCount(s.mtsTimes, s.mtsAt);
+      s.mtsVia = info.origin !== undefined && (MTS_VIAS as readonly string[]).includes(info.origin) ? info.origin : null;
+      s.mtsFirst = s.apAt === null;
     }
     if (this.lastSent) this.sentSegment(this.lastSent, pt);
     this.prevSent = this.lastSent;
@@ -1324,6 +1393,7 @@ export class PortalUseReporter {
    */
   castSent(metaSpellType: number | null | undefined, target: number | null, self: number | null): void {
     if (castTeleportsCaster(metaSpellType, target, self)) this.asked.recallAt = this.now();
+    this.sends.castAt = this.now();
   }
 
   /** UseDone came back (0 = done). */
@@ -1397,7 +1467,7 @@ export class PortalUseReporter {
    */
   serverMoved(
     via: UnaskedMoveVia, to: SentPoint | null,
-    o: { indoors: boolean; transition?: boolean; cell?: number | null; airborne?: boolean | null; animAirborne?: boolean | null },
+    o: { indoors: boolean; transition?: boolean; cell?: number | null; airborne?: boolean | null; animAirborne?: boolean | null; controlled?: boolean | null },
   ): void {
     const from = via === 'tp' ? this.tpFrom : this.lastSent;
     const s = (via === 'tp' ? this.tpSends : this.sends) ?? noSends();
@@ -1420,6 +1490,7 @@ export class PortalUseReporter {
     const at = this.now();
     const before = (end: number, t: number | null): number | null => (t === null ? null : Math.min(86_400_000, Math.max(0, Math.round(end - t))));
     const since = (t: number | null): number | null => before(at, t);
+    const dOrNull = (v: number | null): number | null => (v === null ? null : m(v));
     this.post({
       outcome: UNASKED_MOVE, ...this.ids(), via,
       dist: dist === null ? null : m(dist),
@@ -1441,6 +1512,22 @@ export class PortalUseReporter {
       mtsMs: since(s.mtsAt),
       mtsDist: mtsDist === null ? null : m(mtsDist),
       jumpMs: since(s.jumpAt),
+      mtsDz: finiteSentPoint(s.mtsPoint) && finiteSentPoint(from) ? m(s.mtsPoint.z - from.z) : null,
+      mtsVia: s.mtsVia,
+      mtsFirst: s.mtsFirst,
+      apDist: dOrNull(sentDistance(s.apPoint, from)),
+      apTo: dOrNull(sentDistance(s.apPoint, to)),
+      mtsCmd: s.mtsCmd,
+      mtsPrevCmd: s.mtsPrevCmd,
+      mtsPrevMs: since(s.mtsPrevAt),
+      mts5: recentCount(s.mtsTimes, at),
+      ap5: recentCount(s.apTimes, at),
+      moveMs: since(s.bodyMovedAt),
+      ctl: typeof o.controlled === 'boolean' ? o.controlled : null,
+      smType: s.smType,
+      smFwd: s.smFwd,
+      smMs: since(s.smAt),
+      castMs: since(s.castAt),
       tp: this.teleportState(),
     });
   }
@@ -1460,7 +1547,15 @@ export class PortalUseReporter {
   ownState(state: number): void { this.ledger.ownState(state); }
 
   /** BUG.portal-space-body-not-held — a frame in which our own physics moved the body (main.ts, after the substeps). */
-  bodyMoved(): void { this.ledger.bodyMoved(); }
+  bodyMoved(): void { this.ledger.bodyMoved(); this.sends.bodyMovedAt = this.now(); }
+
+  /** TELEM.unasked-move-server-drift — the server sent a non-autonomous movement for our own body (main.ts onLocalPlayerServerMotion). */
+  ownServerMotion(movementType: number, forwardCommand: number): void {
+    const s = this.sends;
+    s.smType = Number.isFinite(movementType) ? Math.max(0, Math.min(255, Math.trunc(movementType))) : null;
+    s.smFwd = Number.isFinite(forwardCommand) ? (forwardCommand >>> 0) & 0xffff : null;
+    s.smAt = this.now();
+  }
 
   /** BUG.portal-space-body-not-held — a tunnel viewport mounted (GameUI onPortalTunnelMounted). */
   tunnelMounted(ok: boolean): void { this.ledger.tunnelMounted(ok); }

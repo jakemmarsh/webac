@@ -22,6 +22,10 @@ describe('launch-filter.sh: chargen drops the chargen resume brought back', () =
     expect(run([dropped, ended('chargen_restored')])).not.toContain(TR);
     expect(run([dropped, ended('chargen_created')])).not.toContain(TR);
   });
+  it('drops a chargen drop whose resume reconnected onto character select (chargen_invalid: draft expired)', () => {
+    // MON.chargen-invalid-launch, 2026-12-22 01:04Z, trace c9715e9513bf9884: asleep 42 h, reconnected on waking.
+    expect(run([dropped, ended('chargen_invalid')])).not.toContain(TR);
+  });
   it('keeps a chargen drop with no resume back (or only an offer after a manual login)', () => {
     expect(run([dropped])).toContain(TR);
     expect(run([dropped, ended('chargen_offered')])).toContain(TR);

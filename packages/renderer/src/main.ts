@@ -6665,7 +6665,7 @@ async function main() {
     if (decision.action !== 'ignore') {
       portalCheckPlaced = true;
       // OBS.unasked-server-move — before positionPlaced: it measures from the last position the server was sent.
-      if (forced) portalUseReporter?.serverMoved('blip', serverFramePoint(landblock, x, y, z), { indoors: isInteriorCellIndex(cellIndexOf(landblock)), transition: decision.action === 'teleport', cell: landblock, airborne: isPlayerAirborne, animAirborne: animController?.airborne ?? null });
+      if (forced) portalUseReporter?.serverMoved('blip', serverFramePoint(landblock, x, y, z), { indoors: isInteriorCellIndex(cellIndexOf(landblock)), transition: decision.action === 'teleport', cell: landblock, airborne: isPlayerAirborne, animAirborne: animController?.airborne ?? null, controlled: cameraController.controlledByServer });
       // BUG.portal-rim-brush-telemetry — the server's own placement starts the sent path again, unswept.
       portalUseReporter?.positionPlaced(serverFramePoint(landblock, x, y, z));
     }
@@ -9771,7 +9771,7 @@ async function main() {
     // BUG.portal-use-held-keys — a MoveToState while a Use is unanswered cancels ACE's walk (PORTAL_CANCELLED).
     movementSync.onMoveToStateSent = () => { portalCheckMoveSent = true; portalUseReporter?.movementSent(); };
     // BUG.portal-rim-brush-telemetry — the path the server sweeps the player along (where it can collide with a portal).
-    movementSync.onPositionSent = (f) => portalUseReporter?.positionSent(serverFramePoint(f.cellId, f.x, f.y, f.z), { cell: f.cellId, kind: f.kind, contact: f.contact });
+    movementSync.onPositionSent = (f) => portalUseReporter?.positionSent(serverFramePoint(f.cellId, f.x, f.y, f.z), { cell: f.cellId, kind: f.kind, contact: f.contact, origin: f.origin, motion: f.motion });
     // BUG.stale-surface-cell-sent — a position about to name a building room the body is nowhere near went out
     // with the land cell instead: drop the room (the per-frame scan finds the real one) and report it once per
     // cell (ErrorReporter dedupes repeats into a count and caps the page's reports), so prod shows a recurrence.
@@ -10074,6 +10074,7 @@ async function main() {
     };
     serverObjectManager.onLocalPlayerServerMotion = (note) => {
       attackRepeatReporter?.serverMotion(note); // TELEM.attack-repeat-stuck-early-check: telemetry only
+      portalUseReporter?.ownServerMotion(note.movementType, note.forwardCommand); // TELEM.unasked-move-server-drift: telemetry only
       cameraController.loseControlToServer();
     };
     // The player's stance is the style of the server's movement (retail sets
@@ -11138,7 +11139,7 @@ async function main() {
             // PlayerTeleported first calls SetAutoRun(0, 1): a portal ends
             // autorun (with its "AutoRun OFF" line when it was on).
             cameraController.setAutoRun(false);
-            movementSync.sendMovementEventNow(syncMovementStateNow(), syncPositionNow(data.z));
+            movementSync.sendMovementEventNow(syncMovementStateNow(), syncPositionNow(data.z), undefined, 'arrival');
             return;
           }
           // Forced only (Player_Tick.cs:487-489: Location=LastGroundPos +
@@ -15395,6 +15396,7 @@ async function main() {
       motionsPending: animController?.motionsPending ?? null,
       controlledByServer: cameraController.controlledByServer,
       moveToActive: playerMoveTo ? playerMoveTo.movementType !== 0 : false,
+      dead: animController ? animController.dead : null, // TELEM.attack-repeat-stuck-death: telemetry only
     });
     attackRepeatTargetAlive = (guid) => !!serverObjectManager?.getObject(guid) && !serverObjectManager.isDying(guid);
     // TELEM.attack-repeat-stuck-early-check — kinds only: a creature in the world, a pack / worn item, anything else.

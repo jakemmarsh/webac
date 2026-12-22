@@ -32,9 +32,9 @@ import {
   SELF_TELEPORT_ACTIONS, RECALL_REFUSAL_CODES, castTeleportsCaster,
   type PortalEvent, type PortalSnapshot, type PortalUnaskedMoveEvent,
 } from '../packages/renderer/src/telemetry/PortalUseReporter';
-import { sanitizeClientPortal, isPortalOutcome, PORTAL_UNASKED_VIAS } from '../services/ws-tcp-bridge/src/clientWorld';
+import { sanitizeClientPortal, isPortalOutcome, PORTAL_UNASKED_VIAS, PORTAL_MTS_VIAS, MOVE_SEND_ORIGINS as BRIDGE_MOVE_SEND_ORIGINS } from '../services/ws-tcp-bridge/src/clientWorld';
 import { formatLogLine, type LogFields } from '../services/ws-tcp-bridge/src/log';
-import { MovementSync, type MovementState, type PlayerPosition } from '../packages/renderer/src/network/MovementSync';
+import { MovementSync, MOVE_SEND_ORIGINS, moveToStateMotionCode, type MovementState, type PlayerPosition } from '../packages/renderer/src/network/MovementSync';
 import { CLIENT_PREWORLD_MAX_BODY } from '../services/ws-tcp-bridge/src/clientPreworld';
 
 const ROOM = 0xc98c010d;
@@ -183,7 +183,7 @@ describe('portal_unasked_move — the bridge', () => {
     const line = JSON.parse(formatLogLine('info', 'client_world', kept as LogFields, new Date('2026-12-21T12:41:53Z'))) as Record<string, unknown>;
     const keys = Object.keys(line);
     expect(keys.indexOf('dist')).toBe(keys.indexOf('via') + 1);
-    expect(keys.slice(keys.indexOf('transition') + 1)).toEqual(['cell', 'fromCell', 'contactSent', 'contactMs', 'apMs', 'groundDz', 'airborne', 'animAirborne', 'recallMs', 'diedMs', 'useMs', 'mtsMs', 'mtsDist', 'jumpMs', 'tp']);
+    expect(keys.slice(keys.indexOf('transition') + 1)).toEqual(['cell', 'fromCell', 'contactSent', 'contactMs', 'apMs', 'groundDz', 'airborne', 'animAirborne', 'recallMs', 'diedMs', 'useMs', 'mtsMs', 'mtsDist', 'jumpMs', 'mtsDz', 'mtsVia', 'mtsFirst', 'apDist', 'apTo', 'mtsCmd', 'mtsPrevCmd', 'mtsPrevMs', 'mts5', 'ap5', 'moveMs', 'ctl', 'smType', 'smFwd', 'smMs', 'castMs', 'tp']);
     // Junk in each new field is nulled.
     const junk = sanitizeClientPortal({ ...sent, cell: 'C98C0021', fromCell: 'holtburg', contactSent: 1, contactMs: -4, apMs: 1e12, groundDz: 'high', airborne: 'yes', animAirborne: 0 }) as unknown as Record<string, unknown>;
     expect(junk).toMatchObject({ cell: null, fromCell: null, contactSent: null, contactMs: null, apMs: null, groundDz: null, airborne: null, animAirborne: null });
@@ -536,7 +536,7 @@ describe('portal_unasked_move — the last MoveToState and Jump sent (TELEM.unas
     // The whole body: the three new keys and nothing else beside what was there.
     expect(Object.keys(e).sort()).toEqual([
       'airborne', 'animAirborne', 'apMs', 'build', 'cell', 'contactMs', 'contactSent', 'diedMs', 'dist', 'dz', 'eid', 'era', 'fromCell', 'groundDz',
-      'indoors', 'jumpMs', 'mtsDist', 'mtsMs', 'outcome', 'recallMs', 'sameBlock', 'server', 'tp', 'trace', 'transition', 'useMs', 'via',
+      'indoors', 'jumpMs', 'mtsDist', 'mtsDz', 'mtsFirst', 'mtsMs', 'mtsVia', 'outcome', 'apDist', 'apTo', 'mtsCmd', 'mtsPrevCmd', 'mtsPrevMs', 'mts5', 'ap5', 'moveMs', 'ctl', 'smType', 'smFwd', 'smMs', 'castMs', 'recallMs', 'sameBlock', 'server', 'tp', 'trace', 'transition', 'useMs', 'via',
     ].sort());
   });
 
@@ -753,5 +753,202 @@ describe.skipIf(!HAS_PORTAL)('portal_unasked_move — the end-of-retail SpellTab
       expect(typeOf(name), name).toBeDefined();
       expect(castTeleportsCaster(typeOf(name), null, 1), name).toBe(false);
     }
+  });
+});
+
+describe('portal_unasked_move — what the last MoveToState was (TELEM.unasked-move-mts-source)', () => {
+  const IDLE: MovementState = { forward: false, backward: false, turnLeft: false, turnRight: false, strafeLeft: false, strafeRight: false, running: true };
+  const FWD: MovementState = { ...IDLE, forward: true };
+  const pos = (localX: number, z: number): PlayerPosition => ({
+    worldX: 0xc9 * 192 + localX, worldZ: 0x8c * 192 + 12, groundY: z, playerYaw: 0,
+    landblock: HILL, localX, localY: 12, localZ: z, inDungeon: false, onGround: true,
+  });
+  const wired = (era = 'ac1999') => {
+    const sent: unknown[] = [];
+    const ms = new MovementSync({ sendMessage: (m: unknown) => { sent.push(m); } } as never, () => 1);
+    const x = rig(era);
+    ms.onPositionSent = (f) => x.r.positionSent(serverFramePoint(f.cellId, f.x, f.y, f.z), { cell: f.cellId, kind: f.kind, contact: f.contact, origin: f.origin });
+    return { ms, sent, ...x };
+  };
+
+  it('no MoveToState: the three are null', () => {
+    const { r, unasked } = rig();
+    r.positionSent(serverFramePoint(HILL, 100, 60, 20), { cell: HILL, kind: 'ap', contact: true });
+    r.serverMoved('blip', serverFramePoint(HILL, 100, 60, 20), { indoors: false, cell: HILL });
+    expect(unasked()[0]).toMatchObject({ mtsMs: null, mtsDz: null, mtsVia: null, mtsFirst: null });
+  });
+
+  it('an input MoveToState at a stale height before the first frame after an arrival: mtsDz = −mtsDist, event, first (every era)', () => {
+    for (const era of ['eor', 'dm', 'ac1999']) {
+      const { ms, r, clock, unasked } = wired(era);
+      // The arrival: the server placed us at z 74.4; its own MoveToState carries the server's z.
+      r.positionPlaced(serverFramePoint(HILL, 100, 12, 74.4));
+      r.teleportArrived();
+      ms.sendMovementEventNow(IDLE, pos(100, 74.4), 0, 'arrival');
+      clock.t += 200;
+      // A key event before a frame ran: the height is the one from before the teleport (20), the place is right.
+      ms.sendMovementEventNow(FWD, pos(100, 20), 200);
+      clock.t += 26;
+      // The frame: an AutonomousPosition where the body stands.
+      ms.sendAutonomousPositionNow(pos(100, 74.4), 226);
+      clock.t += 322;
+      r.serverMoved('blip', serverFramePoint(HILL, 100, 12, 74.4), { indoors: false, cell: HILL });
+      expect(unasked()[0], era).toMatchObject({ era, via: 'blip', dist: 0, mtsMs: 348, mtsDist: 54.4, mtsDz: -54.4, mtsVia: 'event', mtsFirst: true, apMs: 322 });
+    }
+  });
+
+  it('the arrival\'s own MoveToState is named, and a level gap reads mtsDz 0', () => {
+    const { ms, r, clock, unasked } = wired();
+    r.positionPlaced(serverFramePoint(HILL, 100, 12, 20));
+    r.teleportArrived();
+    ms.sendMovementEventNow(IDLE, pos(100, 20), 0, 'arrival');
+    clock.t += 30;
+    ms.sendAutonomousPositionNow(pos(112, 20), 30);
+    r.serverMoved('blip', serverFramePoint(HILL, 100, 12, 20), { indoors: false, cell: HILL });
+    expect(unasked()[0]).toMatchObject({ mtsDist: 12, mtsDz: 0, mtsVia: 'arrival', mtsFirst: true });
+  });
+
+  it('each MovementSync caller is named; a MoveToState after an AutonomousPosition is not first', () => {
+    const { ms, r, unasked } = wired();
+    const last = () => { r.serverMoved('blip', serverFramePoint(HILL, 100, 12, 20), { indoors: false, cell: HILL }); const u = unasked(); return u[u.length - 1]; };
+    ms.update(IDLE, pos(100, 20), 0); // the first frame: an AutonomousPosition
+    ms.update(FWD, pos(100, 20), 16); // a key change seen by the frame
+    expect(last()).toMatchObject({ mtsVia: 'update_state', mtsFirst: false, mtsDz: 0 });
+    ms.sendMovementEventNow(IDLE, pos(100, 20), 400);
+    expect(last()).toMatchObject({ mtsVia: 'event' });
+    ms.sendPositionNow(IDLE, pos(100, 20), 800);
+    expect(last()).toMatchObject({ mtsVia: 'position' });
+    ms.sendSoulEmoteMotion(0x13000087, pos(100, 22.5), true);
+    expect(last()).toMatchObject({ mtsVia: 'emote', mtsDz: 0, mtsDist: 0, mtsFirst: false }); // itself the last position sent
+  });
+
+  it('nothing new on the wire: the arrival MoveToState\'s bytes are the plain event\'s', () => {
+    const a = wired(), b = wired();
+    a.ms.sendMovementEventNow(FWD, pos(100, 20), 0, 'arrival');
+    b.ms.sendMovementEventNow(FWD, pos(100, 20), 0);
+    expect(a.sent).toHaveLength(1);
+    expect(a.sent).toEqual(b.sent);
+  });
+
+  it('the bridge keeps the three after jumpMs and before tp, nulls junk, and both sides share the vocabularies', () => {
+    expect([...BRIDGE_MOVE_SEND_ORIGINS]).toEqual([...MOVE_SEND_ORIGINS]);
+    expect([...PORTAL_MTS_VIAS]).toEqual([...MOVE_SEND_ORIGINS, 'emote']);
+    const { ms, r, clock, bodies } = wired();
+    ms.sendMovementEventNow(FWD, pos(100, 20), 0, 'arrival');
+    clock.t += 26;
+    ms.sendAutonomousPositionNow(pos(100, 74.4), 26);
+    r.serverMoved('blip', serverFramePoint(HILL, 100, 12, 74.4), { indoors: false, cell: HILL });
+    const sent = JSON.parse(bodies[bodies.length - 1]) as Record<string, unknown>;
+    const kept = sanitizeClientPortal(sent) as unknown as Record<string, unknown>;
+    expect(kept).toMatchObject({ mtsDist: 54.4, mtsDz: -54.4, mtsVia: 'arrival', mtsFirst: true });
+    const junk = sanitizeClientPortal({ ...sent, mtsDz: 'down', mtsVia: 'keyboard', mtsFirst: 1 }) as unknown as Record<string, unknown>;
+    expect(junk).toMatchObject({ mtsDz: null, mtsVia: null, mtsFirst: null, mtsDist: 54.4 });
+    const { mtsDz: _a, mtsVia: _b, mtsFirst: _c, ...old } = sent;
+    expect(sanitizeClientPortal(old)).toMatchObject({ mtsDz: null, mtsVia: null, mtsFirst: null });
+    expect(JSON.stringify(sent).length).toBeLessThan(CLIENT_PREWORLD_MAX_BODY);
+  });
+});
+
+describe('portal_unasked_move — whose copy moved (TELEM.unasked-move-server-drift)', () => {
+  const IDLE: MovementState = { forward: false, backward: false, turnLeft: false, turnRight: false, strafeLeft: false, strafeRight: false, running: true };
+  const RUN: MovementState = { ...IDLE, forward: true };
+  const pos = (localX: number, z = 20): PlayerPosition => ({
+    worldX: 0xc9 * 192 + localX, worldZ: 0x8c * 192 + 12, groundY: z, playerYaw: 0,
+    landblock: HILL, localX, localY: 12, localZ: z, inDungeon: false, onGround: true,
+  });
+  const wired = (era = 'ac1999') => {
+    const sent: unknown[] = [];
+    const ms = new MovementSync({ sendMessage: (m: unknown) => { sent.push(m); } } as never, () => 1);
+    const x = rig(era);
+    ms.onPositionSent = (f) => x.r.positionSent(serverFramePoint(f.cellId, f.x, f.y, f.z), { cell: f.cellId, kind: f.kind, contact: f.contact, origin: f.origin, motion: f.motion });
+    return { ms, sent, ...x };
+  };
+
+  it('the motion letters of a MoveToState', () => {
+    const base = { running: false, forwardCommand: 0, sidestepCommand: 0, turnCommand: 0, commands: [] };
+    expect(moveToStateMotionCode(base)).toBe('');
+    expect(moveToStateMotionCode({ ...base, running: true })).toBe('r');
+    expect(moveToStateMotionCode({ ...base, running: true, forwardCommand: 0x45000005 })).toBe('fr');
+    expect(moveToStateMotionCode({ ...base, forwardCommand: 0x45000006, sidestepCommand: 0x6500000f, turnCommand: 0x6500000d })).toBe('bst');
+    expect(moveToStateMotionCode({ ...base, forwardCommand: 0x41000012 })).toBe('o');
+    expect(moveToStateMotionCode({ ...base, commands: [{ motionCommand: 0x13000087, sequence: 1, autonomous: true, speed: 1 }] })).toBe('e');
+  });
+
+  it('nothing sent: nulls and zero counts', () => {
+    const { r, unasked } = rig();
+    r.serverMoved('blip', serverFramePoint(HILL, 100, 60, 20), { indoors: false, cell: HILL });
+    expect(unasked()[0]).toMatchObject({
+      apDist: null, apTo: null, mtsCmd: null, mtsPrevCmd: null, mtsPrevMs: null, mts5: 0, ap5: 0, moveMs: null,
+      ctl: null, smType: null, smFwd: null, smMs: null, castMs: null,
+    });
+  });
+
+  it('the server\'s copy ran on: we stood since the last AutonomousPosition, the last state it had was a run (every era)', () => {
+    for (const era of ['eor', 'dm', 'ac1999']) {
+      const { ms, r, clock, unasked } = wired(era);
+      ms.update(IDLE, pos(100), 0); // first frame: AutonomousPosition
+      ms.sendMovementEventNow(RUN, pos(100), 10); // W down
+      r.bodyMoved();
+      clock.t += 1100;
+      ms.update({ ...RUN, movementEvent: undefined }, pos(104), 1110); // running: the 1 s rule sends where we are
+      r.bodyMoved();
+      // The server takes the body (a movement of our own guid); the key-up under its control sends nothing.
+      r.ownServerMotion(8, 0);
+      clock.t += 4000;
+      // A key press takes control back: a MoveToState from where we stood.
+      ms.sendMovementEventNow(IDLE, pos(104), 5110);
+      clock.t += 33;
+      r.serverMoved('blip', serverFramePoint(HILL, 143.7, 12, 20), { indoors: false, cell: HILL, controlled: false });
+      expect(unasked()[0], era).toMatchObject({
+        era, via: 'blip', dist: 39.7, mtsMs: 33, mtsDist: 0, apMs: 4033,
+        apDist: 0, apTo: 39.7, mtsCmd: 'r', mtsPrevCmd: 'fr', mtsPrevMs: 5133, mts5: 1, ap5: 1, moveMs: 4033,
+        ctl: false, smType: 8, smFwd: 0, smMs: 4033, castMs: null,
+      });
+    }
+  });
+
+  it('our copy ran on: the server still has the last AutonomousPosition', () => {
+    const { ms, r, clock, unasked } = wired();
+    ms.update(IDLE, pos(100), 0);
+    r.castSent(null, 0x80000001, 0x50000001);
+    clock.t += 2000;
+    r.bodyMoved();
+    ms.sendMovementEventNow(RUN, pos(139.7), 2000);
+    clock.t += 40;
+    r.serverMoved('blip', serverFramePoint(HILL, 100, 12, 20), { indoors: false, cell: HILL, controlled: true });
+    expect(unasked()[0]).toMatchObject({ dist: 39.7, apDist: 39.7, apTo: 0, mtsCmd: 'fr', mtsPrevCmd: null, mtsPrevMs: null, mts5: 1, ap5: 1, moveMs: 40, ctl: true, castMs: 2040 });
+  });
+
+  it('the 5 s counts forget older sends, and an arrival starts everything again', () => {
+    const { ms, r, clock, unasked } = wired();
+    ms.update(IDLE, pos(100), 0);
+    for (let i = 1; i <= 4; i++) { clock.t += 1500; ms.sendMovementEventNow(i % 2 ? RUN : IDLE, pos(100 + i), i * 1500); }
+    r.serverMoved('blip', serverFramePoint(HILL, 100, 12, 20), { indoors: false, cell: HILL });
+    expect(unasked()[0]).toMatchObject({ mts5: 4, ap5: 0, mtsCmd: 'r', mtsPrevCmd: 'fr', mtsPrevMs: 1500 });
+    r.ownServerMotion(0, 0x44000007);
+    r.teleportArrived();
+    r.serverMoved('blip', serverFramePoint(HILL, 100, 12, 20), { indoors: false, cell: HILL });
+    expect(unasked()[1]).toMatchObject({ mts5: 0, ap5: 0, mtsCmd: null, mtsPrevCmd: null, smType: null, apDist: null, moveMs: null });
+  });
+
+  it('the bridge keeps them, bounded, and nulls junk', () => {
+    const { ms, r, clock, bodies } = wired();
+    ms.update(IDLE, pos(100), 0);
+    ms.sendMovementEventNow(RUN, pos(100), 5);
+    ms.sendMovementEventNow(IDLE, pos(100), 300);
+    r.ownServerMotion(0, 0x44000007);
+    r.castSent(null, null, 1);
+    r.bodyMoved();
+    clock.t += 50;
+    r.serverMoved('blip', serverFramePoint(HILL, 112, 12, 20), { indoors: false, cell: HILL, controlled: true });
+    const sent = JSON.parse(bodies[bodies.length - 1]) as Record<string, unknown>;
+    const kept = sanitizeClientPortal(sent) as unknown as Record<string, unknown>;
+    expect(kept).toMatchObject({
+      apDist: 0, apTo: 12, mtsCmd: 'r', mtsPrevCmd: 'fr', mtsPrevMs: 50, mts5: 2, ap5: 1, moveMs: 50,
+      ctl: true, smType: 0, smFwd: 7, smMs: 50, castMs: 50,
+    });
+    const junk = sanitizeClientPortal({ ...sent, apDist: 'x', apTo: 1e9, mtsCmd: 'running', mtsPrevCmd: 7, mtsPrevMs: -1, mts5: 500, ap5: 1.5, moveMs: 'now', ctl: 1, smType: 999, smFwd: 0x10000, smMs: null, castMs: {} }) as unknown as Record<string, unknown>;
+    expect(junk).toMatchObject({ apDist: null, apTo: null, mtsCmd: null, mtsPrevCmd: null, mtsPrevMs: null, mts5: null, ap5: null, moveMs: null, ctl: null, smType: null, smFwd: null, smMs: null, castMs: null });
+    expect(JSON.stringify(sent).length).toBeLessThan(CLIENT_PREWORLD_MAX_BODY);
   });
 });
