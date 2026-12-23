@@ -67,6 +67,11 @@ export interface NetDiagnostics {
   srvNaks: number;
   /** Packets we resent, and server-requested sequences we could not resend (RejectRetransmit sent). */
   resent: number;
+  /**
+   * AC1999 only (BUG.ac1999-uplink-hole-stall): of `resent`, those sent because the server's lists asked for the packet
+   * (Connection1999 askedByServerLists) or it went unacked for half a second: uplink loss repaired without waiting.
+   */
+  gapResent?: number;
   unsatisfied: number;
   /** Server sequences the server said it could not resend (RejectRetransmit / deny received). */
   srvRejects: number;
@@ -235,7 +240,7 @@ const MS_KEYS = [
 const COUNT_KEYS = [
   'rxAck', 'rxHigh', 'rxHeld', 'rxMissing', 'fragHeld', 'naks', 'txSeq', 'txUnacked', 'txPaced', 'txAckedBySrv',
   'srvNaks', 'resent', 'unsatisfied', 'srvRejects', 'wsBuffered', 'tickGapMaxMs', 'rxPkts', 'txPkts', 'rxBytes', 'rxGaps',
-  'fragDropped', 'fragSkipped', 'pktAborts',
+  'fragDropped', 'fragSkipped', 'pktAborts', 'gapResent',
 ] as const;
 const HEX_KEYS = ['rxFlags', 'rxOpcode', 'rxEvent'] as const;
 

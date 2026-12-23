@@ -1899,12 +1899,16 @@ export class PortalUseReporter {
   }
 
   /**
-   * The try was answered with a refusal: a server WeenieError other than ActionCancelled, a portal chat
-   * line, or the client's own UseObject refusing a use it never sent (held 'decided': "The Destroyed
-   * Portal to Sanamar cannot be used", ItemUseable No; ItemHolder::UseObject @ 0x00588a80).
+   * The try was answered with a refusal: a server WeenieError other than ActionCancelled, a UseDone
+   * carrying an error code other than ActionCancelled (ACE's HandleActionUseItem answers a use while
+   * IsBusy with UseDone(YoureTooBusy 0x1D) before any MoveTo, Player_Use.cs; the client shows it through
+   * HandleFailureEvent as for a WeenieError; BUG.portal-usedone-error-refusal, prod trace 9501f61ad16d3d47),
+   * a portal chat line, or the client's own UseObject refusing a use it never sent (held 'decided': "The
+   * Destroyed Portal to Sanamar cannot be used", ItemUseable No; ItemHolder::UseObject @ 0x00588a80).
    */
   private refused(w: Watch): boolean {
     return w.errors.some((c) => c !== WEENIE_ERROR_ACTION_CANCELLED && c !== WEENIE_ERROR_I_TELEPORTED) || w.chatTemplate !== null
+      || (w.useDone !== null && w.useDone !== 0 && w.useDone !== WEENIE_ERROR_ACTION_CANCELLED)
       || (!w.useSent && w.held === 'decided');
   }
 

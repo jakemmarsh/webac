@@ -378,6 +378,27 @@ describe('BUG.portal-walk-in-nothing: what a walk-in can reach, and what counts 
     expect(h.events[0]).toMatchObject({ outcome: 'portal_refused', chatTemplate: 'You are not powerful enough to interact with that portal!' });
   });
 
+  it('a use answered by UseDone with an error (ACE IsBusy: YoureTooBusy 0x1D) is portal_refused; UseDone(ActionCancelled) is not (BUG.portal-usedone-error-refusal)', () => {
+    // Prod trace 9501f61ad16d3d47 (Gateway 1955 used from 3.1 m, 30 s after arriving): UseDone 0x1D at 80 ms, no MoveTo.
+    const g = rig(() => snap({ wcid: 1955 }));
+    g.r.useAttempt(PORTAL_GUID, portalObj, true);
+    g.clock.t += 80;
+    g.r.useDone(0x1d);
+    g.r.useDone(0);
+    g.run(PORTAL_REPLY_MS + 100);
+    expect(g.events).toEqual([expect.objectContaining({ outcome: 'portal_refused', trigger: 'use', wcid: 1955, useDone: 0x1d, weenieErrors: [] })]);
+    const h = rig();
+    h.r.useAttempt(PORTAL_GUID, portalObj, true);
+    h.r.useDone(WEENIE_ERROR_ACTION_CANCELLED);
+    h.run(PORTAL_REPLY_MS + 100);
+    expect(h.events[0]).toMatchObject({ outcome: 'portal_use_failed', useDone: WEENIE_ERROR_ACTION_CANCELLED });
+    const k = rig();
+    k.r.useAttempt(PORTAL_GUID, portalObj, true);
+    k.r.useDone(0);
+    k.run(PORTAL_REPLY_MS + 100);
+    expect(k.events[0]).toMatchObject({ outcome: 'portal_use_failed', useDone: 0 });
+  });
+
   it('a use the client refused itself (UseObject decided: an ItemUseable-No portal, 28709) is portal_refused', () => {
     const g = rig(() => snap({ wcid: 28709, physicsState: 3092 }));
     g.r.useAttempt(PORTAL_GUID, portalObj, false, 'decided');

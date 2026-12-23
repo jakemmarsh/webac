@@ -17,10 +17,17 @@
  *
  * Resends. The AC1999 server answers our data with a 0x8 list naming the last
  * sequence it processed (it uses "resend these" as its ack, PacketController.cpp
- * SendAckSequence), and the same list shape for a real gap. So: every sequence
- * below the one named is received (dropped from our cache); the named one is
- * resent at most once a second. The real client resends everything every
- * frame instead (LoginComplete ×872 in one session); we don't copy that.
+ * SendAckSequence), and the same list shape for a real gap (ThinkInbound: the
+ * first sequence it is missing, then the other holes). So every sequence below
+ * the lowest named is received (dropped from our cache), and which packet the
+ * server is asking for is read from the lists themselves (askedByServerLists):
+ * those go again at once. The server applies our packets strictly in order and
+ * asks for a hole at most once a second, so a request left unanswered costs a
+ * second in which nothing we send takes effect (BUG.ac1999-uplink-hole-stall).
+ * A named sequence with no such evidence (an ack) is resent only once it is a
+ * second old, and our oldest unacked packet goes again every half second
+ * (UNACKED_RESEND_MS). The real client resends everything every frame instead
+ * (LoginComplete ×872 in one session); we don't copy that.
  */
 import { characterErrorMessage } from '@ac/shared';
 import {
@@ -95,6 +102,41 @@ const LOGIN_RESEND_MS = 6000;
 const LOGIN_MAX_SENDS = 25;
 const NAK_MIN_MS = 250;
 const OUR_RESEND_MIN_MS = 1000;
+/**
+ * A packet the server asked for goes again at most this often (the server's
+ * own comment gives the 1999 client's resend cadence as ~250 ms,
+ * PacketController.cpp ThinkOutbound).
+ */
+const GAP_RESEND_MIN_MS = 250;
+/**
+ * Our oldest packet the server has not acked goes again once it is this old,
+ * and every this often until it is acked (service): the server learns of a
+ * hole only from a later packet, so a lost last packet (a stop, with nothing
+ * sent after it) is otherwise never asked for. One packet per interval, never
+ * the whole cache: in-order delivery needs only the lowest, and a silent
+ * server gets two small packets a second, not a storm.
+ */
+const UNACKED_RESEND_MS = 500;
+
+/**
+ * BUG.ac1999-uplink-hole-stall — which of our sequences the AC1999 server is
+ * asking for, read from its 0x8 lists. An ack and a resend request have the
+ * same shape (file comment), and they differ by one: the ack names the last
+ * sequence the server applied (PacketController.cpp SendAckSequence,
+ * m_in.activesequence), a request the one after it (ThinkInbound, dwDesired).
+ * The applied sequence never goes down, and the server acks once per tick in
+ * which a sequenced packet of ours arrived, after any request it sends that
+ * tick (Think: ThinkInbound, then ThinkOutbound). So, with `prevLow` the
+ * lowest sequence of the list before this one (0: none):
+ *  - more than one sequence: a request for all of them (an ack carries one);
+ *  - one sequence below `prevLow`: the earlier list was the request (that
+ *    tick's ack follows it, one lower), so `prevLow` is asked for.
+ * Anything else reads as an ack: nothing is asked for.
+ */
+export function askedByServerLists(prevLow: number, seqs: readonly number[]): number[] {
+  if (seqs.length > 1) return [...seqs];
+  return seqs.length === 1 && prevLow !== 0 && seqs[0] < prevLow ? [prevLow] : [];
+}
 const SERVICE_MS = 100;
 const SERVER_TIMEOUT_MS = 60_000;
 /**
@@ -186,7 +228,11 @@ export class Connection1999 implements NetConnection {
   private sequence = 1; // the login is sequence 1; our first data is 2 (as the real client's)
   private fragmentSequence = 2;
   private flowBytes = 0;
-  private readonly resendCache = new Map<number, { packet: Uint8Array; lastSent: number }>();
+  private readonly resendCache = new Map<number, { packet: Uint8Array; lastSent: number; resends: number }>();
+  /** The lowest sequence the server's last 0x8 list named (askedByServerLists); 0: none yet. */
+  private lastListLow = 0;
+  /** The highest of our sequences the server is known to have applied (its acks, and one below every list's lowest). */
+  private serverApplied = 0;
   /** BUG.movetostate-burst-abuse-close — data sends past the bridge's message rate wait their turn (SendPacer.ts). */
   private readonly sendPacer = new SendPacer();
   private awaitingCreate = false;
@@ -220,7 +266,7 @@ export class Connection1999 implements NetConnection {
   private static freshDiag() {
     return {
       rxMsgAt: 0, rxSeqAt: 0, rxFlags: -1, rxOpcode: -1, nakAt: 0, naks: 0, srvAck: 0, srvNakAt: 0, srvNaks: 0,
-      resent: 0, unsatisfied: 0, txAt: 0, txSeqAt: 0, tickGapMax: 0, rxPkts: 0, txPkts: 0, rxBytes: 0,
+      resent: 0, gapResent: 0, unsatisfied: 0, txAt: 0, txSeqAt: 0, tickGapMax: 0, rxPkts: 0, txPkts: 0, rxBytes: 0,
     };
   }
 
@@ -262,6 +308,8 @@ export class Connection1999 implements NetConnection {
     this.fragmentSequence = 2;
     this.flowBytes = 0;
     this.resendCache.clear();
+    this.lastListLow = 0;
+    this.serverApplied = 0;
     this.handoverHold.clear();
     this.sendPacer.clear();
     this.awaitingCreate = false;
@@ -322,6 +370,7 @@ export class Connection1999 implements NetConnection {
       srvNakAgoMs: msAgo(now, d.srvNakAt),
       srvNaks: d.srvNaks,
       resent: d.resent,
+      gapResent: d.gapResent,
       unsatisfied: d.unsatisfied,
       srvRejects: 0,
       txAgoMs: msAgo(now, d.txAt),
@@ -647,6 +696,15 @@ export class Connection1999 implements NetConnection {
       return;
     }
     if (h.sequence === 0) return;
+    // BUG.ac1999-bare-ack-takes-sequence — the server's 4 s ack (flags exactly 0x4000) is not a
+    // sequenced packet: it takes a new sequence only with a checksum (PacketController.cpp
+    // UpdatePeerTime: GetNextSequence under BT_USES_CRC, else the header carries the last sequence
+    // SENT). Held as that sequence while the real packet was still missing, it took the packet's
+    // place and the resend was then dropped as a duplicate: a server message lost for good.
+    if (!(h.flags & F1999.Checksum)) {
+      if ((h.flags & F1999.AckSequence) && body.length >= 4) this.onServerAck(new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(HEADER_SIZE_1999, true));
+      return;
+    }
 
     // Sequenced: apply in order.
     if (h.sequence < this.nextServerSeq || this.held.has(h.sequence)) return;
@@ -919,7 +977,7 @@ export class Connection1999 implements NetConnection {
       sequence: seq, flags: F1999.Referral | F1999.Checksum, recipient: this.recipient, time: this.serverTime,
       flowWord: this.flowBytes, body: fragment, xor: this.clientKeys.forSequence(seq),
     });
-    this.resendCache.set(seq, { packet, lastSent: Date.now() });
+    this.resendCache.set(seq, { packet, lastSent: Date.now(), resends: 0 });
     // BUG.handover-window-send-dropped — cached and never written, it waited for a resend list that only
     // a later data packet could provoke: held, it goes on the new socket at the swap.
     if (this.handoverRun?.holding) this.handoverHold.add(seq);
@@ -931,29 +989,64 @@ export class Connection1999 implements NetConnection {
     if (seq > this.diag.srvAck) this.diag.srvAck = seq;
     this.diagTx.serverAck(seq, Date.now());
     this.stallClock.serverAcked(seq); // NET.stale-receive-after-wake: alive since we woke?
+    if (seq > this.serverApplied) this.serverApplied = seq;
     for (const k of [...this.resendCache.keys()]) if (k <= seq) this.resendCache.delete(k);
   }
 
-  /** See the file comment: everything below the named sequence is received; the named one may be a gap. */
+  /**
+   * The server's 0x8 list (file comment). Everything below its lowest sequence
+   * is applied. What the lists show the server to be asking for goes again now
+   * (askedByServerLists), and again every GAP_RESEND_MIN_MS while it asks. A
+   * named sequence with no such evidence is an ack, resent only when
+   * OUR_RESEND_MIN_MS old (the server's repeat of a request that could not be
+   * read as one).
+   */
   private onServerResendList(seqs: number[]): void {
     if (!seqs.length) return;
-    this.diag.srvNakAt = Date.now();
+    const now = Date.now();
+    this.diag.srvNakAt = now;
     this.diag.srvNaks += seqs.length;
     const low = Math.min(...seqs);
+    const asked = new Set(askedByServerLists(this.lastListLow, seqs));
+    this.lastListLow = low;
+    if (low - 1 > this.serverApplied) this.serverApplied = low - 1;
     for (const k of [...this.resendCache.keys()]) if (k < low) this.resendCache.delete(k);
-    const now = Date.now();
+    for (const s of asked) {
+      const entry = this.resendCache.get(s);
+      if (entry && (entry.resends === 0 || now - entry.lastSent >= GAP_RESEND_MIN_MS)) this.resend(s, entry, now, true);
+    }
     for (const s of seqs) {
       const entry = this.resendCache.get(s);
-      if (!entry) { this.diag.unsatisfied++; continue; }
-      if (now - entry.lastSent < OUR_RESEND_MIN_MS) continue;
-      this.diag.resent++;
-      entry.lastSent = now;
-      const p = entry.packet.slice();
-      const v = new DataView(p.buffer);
-      v.setUint32(4, (v.getUint32(4, true) | F1999.Resent) >>> 0, true);
-      v.setUint32(12, checksum1999(p, this.clientKeys.forSequence(s), 4), true);
-      this.raw(p);
+      // Not held: an ack of a sequence already dropped as applied, or one we cannot send again.
+      if (!entry) { if (s > this.serverApplied) this.diag.unsatisfied++; continue; }
+      if (asked.has(s) || now - entry.lastSent < OUR_RESEND_MIN_MS) continue;
+      this.resend(s, entry, now, false);
     }
+  }
+
+  /**
+   * Our oldest packet above the sequence the server last named, when it has
+   * waited UNACKED_RESEND_MS (see the constant). The named one itself is the
+   * server's ack in the usual case, so it is left to onServerResendList.
+   */
+  private resendOldestUnacked(now: number): void {
+    if (this.ws?.readyState !== WebSocket.OPEN || this.handoverRun?.holding) return;
+    let oldest = 0;
+    for (const k of this.resendCache.keys()) if (k > this.lastListLow && (oldest === 0 || k < oldest)) oldest = k;
+    const entry = oldest ? this.resendCache.get(oldest) : undefined;
+    if (entry && now - entry.lastSent >= UNACKED_RESEND_MS) this.resend(oldest, entry, now, true);
+  }
+
+  private resend(seq: number, entry: { packet: Uint8Array; lastSent: number; resends: number }, now: number, gap: boolean): void {
+    this.diag.resent++;
+    if (gap) this.diag.gapResent++;
+    entry.lastSent = now;
+    entry.resends++;
+    const p = entry.packet.slice();
+    const v = new DataView(p.buffer);
+    v.setUint32(4, (v.getUint32(4, true) | F1999.Resent) >>> 0, true);
+    v.setUint32(12, checksum1999(p, this.clientKeys.forSequence(seq), 4), true);
+    this.raw(p);
   }
 
   // ── Service ─────────────────────────────────────────────
@@ -972,6 +1065,7 @@ export class Connection1999 implements NetConnection {
       }
       return;
     }
+    this.resendOldestUnacked(now);
     if (this.highestServerSeq >= this.nextServerSeq && now - this.lastNakAt >= NAK_MIN_MS) {
       const missing: number[] = [];
       for (let s = this.nextServerSeq; s < this.highestServerSeq && missing.length < 0x71; s++) {
