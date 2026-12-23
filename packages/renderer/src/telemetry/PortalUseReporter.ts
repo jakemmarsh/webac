@@ -425,6 +425,11 @@ export const MAX_USED_EVENTS = 30;
  * - `mtsDist`: m (0.1) from the position that MoveToState carried to the last position sent (the `from` of `dist`),
  *   measured the way `dist` is (sentDistance); 0 = the MoveToState was the last position sent.
  * - `jumpMs`: ms since the last Jump action sent (GameActionType.Jump 0xF61B, through actionSent).
+ *   Since 2026-12-23 (BUG.jump-without-position) the Jump carries the body's Position at the take-off, as
+ *   retail's does (JumpPack::Pack @ 00516d10). It is NOT counted as a position sent (`dist`'s `from`, `fromCell`,
+ *   `groundDz`, `apMs`, `mtsMs` and the swept path are MoveToStates and AutonomousPositions only): ACE and
+ *   ClassicACE never read it and the AC1999 codec replaces it with the last position sent; only GDL / GDLE
+ *   servers take it as sent (and move their copy there when it is under 10 m from it). `jumpMs` names it.
  * TELEM.unasked-move-mts-source (2026-12-21) — what that MoveToState was, to name a MoveToState the server snapped
  * (AC1999 2026-12-21: `mtsDist` 54.4 from a MoveToState 200 ms after a teleport was placed, 26 ms before an
  * AutonomousPosition; nothing in a frame moves the body that far level, so the height is the suspect: an input's
@@ -465,6 +470,29 @@ export const MAX_USED_EVENTS = 30;
  *   run of our sends = our positions were not being applied (dropped, or its placement failed).
  * null: none since the last arrival (they share the contact fields' ledger, so they start again where those do, and
  * `via` `tp` reads the sends before the PlayerTeleport). Telemetry only.
+ * TELEM.unasked-move-stop-overshoot (2026-12-22) — a snap right after a stop. Prod, AC1999, one dungeon, twice: the last
+ * MoveToState a stop (`mtsCmd` `r` after `fr` / `tr`), nothing with a position sent for ~0.7 s, the echoes 0 → ~2 → ~7 m
+ * from the stop point and the last of them forced at 6.8 / 7.1 m, under the 10 m at which the reference server's three
+ * force sites act (its MoveToState, Jump and AutonomousPosition handlers; read, not reproduced: a local run of
+ * run-stop bursts, turns through the release, stance toggles and jumps at the release forced nothing). To tell the
+ * candidate causes apart:
+ * - `bodyTo` / `bodyDist`: m (0.1) from where our body stood just before the placement was applied to the placement /
+ *   to the last position sent. `bodyDist` near 0 = the body was where the server had last been told; `bodyTo` under
+ *   `dist` = the server put us nearer to where the body really was.
+ * - `fwdTo`: the horizontal part of body → placement along the body's facing, m (0.1): + ahead of us, − behind.
+ *   Near +`bodyTo` = carried on along the run; near −`bodyTo` = put back; near 0 with a large `bodyTo` = sideways.
+ * - `stanceMs`: ms since the last combat mode change sent (GameActionType.ChangeCombatMode 0x0053, through
+ *   actionSent). The AC1999 server drops every MoveToState from that request until its stance motion ends.
+ *   `jumpMs` and `castMs` (above) are the same kind of reading and are sent whenever one went out since the arrival.
+ * - `mtsPrev2Cmd` / `mtsPrev2Ms`: the MoveToState before `mtsPrevCmd`, its motion letters and the ms since: the third
+ *   of the last three.
+ * - `fpWas` / `fpNow`: the ObjectForcePosition stamp we held before the forcing packet and the packet's (u16);
+ *   `tpWas` / `tpNow`: the teleport stamp likewise. `fpNow` more than one past `fpWas` = a force we never received.
+ * - `fFlags`: the forcing packet's PositionPack flags, low three bits (1 velocity present, 2 placement id present,
+ *   4 grounded / contact); `fVel`: its velocity's size, m/s (0.1), null when it carried none. The AC1999 server's
+ *   PositionPack writer never sends a velocity (docs/ac1999-support.md), so `fVel` is null there by construction.
+ * The stamps and packet fields are null for `via` `tp` / `recreate` and for a forced position that did not come in an
+ * UpdatePosition (a PrivateUpdatePosition); the body fields are null when the page could not read its body.
  *
  * MON.unasked-move-arrival-restated (2026-12-22) — a forced position that only says the arrival point again. Prod, end
  * of retail, one ACE fork (four events, three sessions): `via` `blip` `dist` 0 `dz` 0 with `mtsDist` 0, 19.6-62 s after
@@ -528,6 +556,8 @@ export const RECALL_REFUSAL_CODES: ReadonlySet<number> = new Set([
 const ACTION_USE_WITH_TARGET = 0x0035;
 /** TELEM.unasked-move-last-sends — GameActionType.Jump. */
 const ACTION_JUMP = 0xf61b;
+/** GameActionType.ChangeCombatMode (TELEM.unasked-move-stop-overshoot: `stanceMs`). */
+const ACTION_CHANGE_COMBAT_MODE = 0x0053;
 /** SpellTable MetaSpellType (ACE SpellType.cs; the 1999 table uses the same numbers): PortalRecall, PortalSending, FellowPortalSending. */
 const SPELL_PORTAL_RECALL = 6;
 const SPELL_PORTAL_SENDING = 8;
@@ -623,10 +653,25 @@ interface SentContact {
   /** TELEM.unasked-move-server-drift */
   apPoint: SentPoint | null;
   mtsCmd: string | null; mtsPrevCmd: string | null; mtsPrevAt: number | null;
+  /** TELEM.unasked-move-stop-overshoot — the MoveToState before the previous one, and the last combat mode change sent. */
+  mtsPrev2Cmd: string | null; mtsPrev2At: number | null;
+  stanceAt: number | null;
   mtsTimes: number[]; apTimes: number[];
   bodyMovedAt: number | null;
   smType: number | null; smFwd: number | null; smAt: number | null;
   castAt: number | null;
+}
+/**
+ * TELEM.unasked-move-stop-overshoot — what the forcing UpdatePosition carried beside its position: the
+ * ObjectForcePosition and teleport stamps held before it and its own, its PositionPack flags, and its velocity's
+ * size (m/s; null: none in the packet).
+ */
+export interface ForcedPacketInfo { fpWas: number; fpNow: number; tpWas: number; tpNow: number; flags: number; vel: number | null }
+/** The size (m/s) of a packet's velocity; null when it carried none (or junk). */
+export function velocitySize(x: number | undefined, y: number | undefined, z: number | undefined): number | null {
+  if (typeof x !== 'number' || typeof y !== 'number' || typeof z !== 'number') return null;
+  const v = Math.hypot(x, y, z);
+  return Number.isFinite(v) ? v : null;
 }
 /** TELEM.unasked-move-echo-trail */
 export type EchoEntry = [ms: number, d: number | null, dz: number | null, ap: number | null];
@@ -638,7 +683,7 @@ const recentCount = (times: number[], at: number): number => {
   while (times.length && (at - times[0] > RECENT_SENDS_MS || times.length > 99)) times.shift();
   return times.length;
 };
-const noSends = (): SentContact => ({ cell: null, z: null, apAt: null, apContact: null, groundAt: null, groundZ: null, mtsAt: null, mtsPoint: null, mtsVia: null, mtsFirst: null, jumpAt: null, apPoint: null, mtsCmd: null, mtsPrevCmd: null, mtsPrevAt: null, mtsTimes: [], apTimes: [], bodyMovedAt: null, smType: null, smFwd: null, smAt: null, castAt: null });
+const noSends = (): SentContact => ({ cell: null, z: null, apAt: null, apContact: null, groundAt: null, groundZ: null, mtsAt: null, mtsPoint: null, mtsVia: null, mtsFirst: null, jumpAt: null, apPoint: null, mtsCmd: null, mtsPrevCmd: null, mtsPrevAt: null, mtsPrev2Cmd: null, mtsPrev2At: null, stanceAt: null, mtsTimes: [], apTimes: [], bodyMovedAt: null, smType: null, smFwd: null, smAt: null, castAt: null });
 const finiteSentPoint = (q: SentPoint | null): q is SentPoint => !!q && Number.isFinite(q.x) && Number.isFinite(q.y) && Number.isFinite(q.z);
 /** The 3-D distance (m) between two server-frame points: `dist` and `mtsDist` of `portal_unasked_move`. null: one is unknown. */
 export function sentDistance(a: SentPoint | null, b: SentPoint | null): number | null {
@@ -1069,6 +1114,19 @@ export interface PortalUnaskedMoveEvent extends Ids {
   stood: string | null;
   stoodMs: number | null;
   stoodAgo: number | null;
+  /** TELEM.unasked-move-stop-overshoot — see UNASKED_MOVE. */
+  bodyTo: number | null;
+  bodyDist: number | null;
+  fwdTo: number | null;
+  stanceMs: number | null;
+  mtsPrev2Cmd: string | null;
+  mtsPrev2Ms: number | null;
+  fpWas: number | null;
+  fpNow: number | null;
+  tpWas: number | null;
+  tpNow: number | null;
+  fFlags: number | null;
+  fVel: number | null;
   /** TELEM.unasked-move-echo-trail — see UNASKED_MOVE. */
   echo: EchoEntry[];
   tp: TeleportState;
@@ -1333,6 +1391,7 @@ export class PortalUseReporter {
       s.apPoint = pt;
       s.apTimes.push(at); recentCount(s.apTimes, at);
     } else if (info?.kind === 'mts') {
+      s.mtsPrev2Cmd = s.mtsPrevCmd; s.mtsPrev2At = s.mtsPrevAt;
       s.mtsPrevCmd = s.mtsCmd; s.mtsPrevAt = s.mtsAt;
       s.mtsCmd = typeof info.motion === 'string' && MOTION_CODE.test(info.motion) ? info.motion : null;
       s.mtsAt = this.now();
@@ -1426,6 +1485,8 @@ export class PortalUseReporter {
     else if (t === ACTION_USE || t === ACTION_USE_WITH_TARGET) this.asked.useAt = this.now();
     // TELEM.unasked-move-last-sends — our own Jump, kept with the positions sent.
     else if (t === ACTION_JUMP) this.sends.jumpAt = this.now();
+    // TELEM.unasked-move-stop-overshoot — our own combat mode change.
+    else if (t === ACTION_CHANGE_COMBAT_MODE) this.sends.stanceAt = this.now();
     const w = this.watch;
     if (!w || w.firstSendAt === null) return;
     if (!CHAIN_BREAK_ACTIONS.has(t)) return;
@@ -1511,10 +1572,13 @@ export class PortalUseReporter {
   /**
    * OBS.unasked-server-move — the server placed the player at `to` (server frame): call it before positionPlaced.
    * `indoors`: the placement's cell is an interior one; `transition`: a forced position that changed the movement mode.
+   * TELEM.unasked-move-stop-overshoot — `body`: where our body stands now, before the placement is applied (server
+   * frame); `heading`: its AC heading (radians, 0 north, counter-clockwise: scene/AcHeading.ts); `pkt`: the forcing
+   * UpdatePosition's stamps, flags and velocity.
    */
   serverMoved(
     via: UnaskedMoveVia, to: SentPoint | null,
-    o: { indoors: boolean; transition?: boolean; cell?: number | null; airborne?: boolean | null; animAirborne?: boolean | null; controlled?: boolean | null },
+    o: { indoors: boolean; transition?: boolean; cell?: number | null; airborne?: boolean | null; animAirborne?: boolean | null; controlled?: boolean | null; body?: SentPoint | null; heading?: number | null; pkt?: ForcedPacketInfo | null },
   ): void {
     const from = via === 'tp' ? this.tpFrom : this.lastSent;
     const s = (via === 'tp' ? this.tpSends : this.sends) ?? noSends();
@@ -1544,6 +1608,9 @@ export class PortalUseReporter {
     const before = (end: number, t: number | null): number | null => (t === null ? null : Math.min(86_400_000, Math.max(0, Math.round(end - t))));
     const since = (t: number | null): number | null => before(at, t);
     const dOrNull = (v: number | null): number | null => (v === null ? null : m(v));
+    const body = finiteSentPoint(o.body ?? null) ? o.body! : null;
+    const pkt = o.pkt ?? null;
+    const stamp = (v: number | undefined): number | null => (typeof v === 'number' && Number.isFinite(v) ? Math.trunc(v) & 0xffff : null);
     this.post({
       outcome: UNASKED_MOVE, ...this.ids(), via,
       dist: dist === null ? null : m(dist),
@@ -1582,6 +1649,19 @@ export class PortalUseReporter {
       smMs: since(s.smAt),
       castMs: since(s.castAt),
       ...this.stand.read(at),
+      bodyTo: dOrNull(sentDistance(body, to)),
+      bodyDist: dOrNull(sentDistance(body, from)),
+      fwdTo: body && finiteSentPoint(to) && typeof o.heading === 'number' && Number.isFinite(o.heading)
+        ? m((to.x - body.x) * -Math.sin(o.heading) + (to.y - body.y) * Math.cos(o.heading)) : null,
+      stanceMs: since(s.stanceAt),
+      mtsPrev2Cmd: s.mtsPrev2Cmd,
+      mtsPrev2Ms: since(s.mtsPrev2At),
+      fpWas: stamp(pkt?.fpWas),
+      fpNow: stamp(pkt?.fpNow),
+      tpWas: stamp(pkt?.tpWas),
+      tpNow: stamp(pkt?.tpNow),
+      fFlags: pkt && Number.isFinite(pkt.flags) ? (pkt.flags >>> 0) & 7 : null,
+      fVel: pkt && typeof pkt.vel === 'number' && Number.isFinite(pkt.vel) ? m(Math.min(1000, Math.abs(pkt.vel))) : null,
       echo: this.echoes.filter((e) => at - e.at <= ECHO_MAX_AGE_MS && at >= e.at).map((e): EchoEntry => [
         Math.round(at - e.at), dOrNull(e.d), dOrNull(e.dz), e.sentAt === null ? null : Math.max(0, Math.round(e.at - e.sentAt)),
       ]),

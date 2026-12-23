@@ -132,6 +132,21 @@ async function main(): Promise<void> {
           }
           if (held) await page.keyboard.up('KeyW');
         }
+        // OBS.ac1999-stop-overshoot (prod 2026-12-23, 0x01AA: forced 6.8 m / 7.1 m back ~0.7 s after a stop went out,
+        // the server's copy 2 m then 7 m ahead of the stop point). Short run bursts that end in a stop, as that player's.
+        else if (p === 'stopburst') { await key('KeyW', 400 + Math.floor(Math.random() * 300)); await page.waitForTimeout(1500); await key('KeyS', 900); await page.waitForTimeout(1200); }
+        else if (p === 'turnrelease') {
+          await page.keyboard.down('KeyW'); await page.keyboard.down('KeyD'); await page.waitForTimeout(500);
+          await page.keyboard.up('KeyW'); await page.waitForTimeout(600); await page.keyboard.up('KeyD'); await page.waitForTimeout(1500);
+          await key('KeyA', 1100); await key('KeyS', 900); await page.waitForTimeout(1000);
+        }
+        else if (p === 'stancestop') {
+          // A combat-mode change around the release: the server drops a MoveToState while a stance change plays.
+          await page.keyboard.down('KeyW'); await page.waitForTimeout(350);
+          await page.keyboard.press('Backquote'); await page.waitForTimeout(Math.floor(Math.random() * 400));
+          await page.keyboard.up('KeyW'); await page.waitForTimeout(1800); await key('KeyS', 900); await page.waitForTimeout(1200);
+        }
+        else if (p === 'jumpstop') { await key('KeyW', 500); await page.waitForTimeout(60); await key('Space', 80); await page.waitForTimeout(1800); await key('KeyS', 900); await page.waitForTimeout(1200); }
         else if (p === 'turn') { await key('KeyA', 150); await page.waitForTimeout(1850); }
         else if (p === 'runtoggle') { await key('KeyW', 500); await page.waitForTimeout(1500); await key('KeyS', 500); await page.waitForTimeout(1500); }
         else if (p === 'cast') {

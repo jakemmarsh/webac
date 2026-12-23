@@ -21,6 +21,7 @@ import {
   GameMessageOpcode,
   serializeGameAction,
   deserializeMessage,
+  buildJumpActionPayload,
 } from '@ac/network';
 
 function buildAcceptTradePayload(
@@ -213,21 +214,22 @@ describe('AdvocateTeleport outbound (FAITHFUL.44)', () => {
 });
 
 describe('Jump outbound (FAITHFUL.41)', () => {
-  // Per reference/ACE/Source/ACE.Server/Network/Structure/JumpPack.cs:
-  //   Extent f32 + Vec3 (3×f32) + 4 ushorts (instance/serverCtrl/teleport/forcePos sequences) +
-  //   trailing objectGuid u32 + spellId u32. Total 32 bytes.
-  it('Jump: JumpPack + trailing fields = 32 bytes', () => {
-    const w = new BinaryWriter(32);
-    w.writeFloat32(0.85);  // jump extent
-    w.writeFloat32(0); w.writeFloat32(0); w.writeFloat32(5.0); // velocity
-    w.writeUInt16(0); w.writeUInt16(0); w.writeUInt16(0); w.writeUInt16(0); // 4 sequences
-    w.writeUInt32(0); w.writeUInt32(0); // objectGuid + spellId
-    const msg = serializeGameAction(1, GameActionType.Jump, w.toBuffer());
+  // Retail's JumpPack (JumpPack::Pack @ 00516d10): Extent f32 + Vec3 (3×f32) + Position (cell u32 + origin
+  // 3×f32 + quaternion 4×f32) + 4 ushorts (instance/serverCtrl/teleport/forcePos stamps). Total 56 bytes.
+  // Until BUG.jump-without-position (2026-12-23) this pinned a hand-built 32-byte buffer in the shape ACE's
+  // JumpPack.cs reads (no Position), which GDL / GDLE servers read as a position tens of km away.
+  it('Jump: the shipped builder\'s JumpPack = 56 bytes', () => {
+    const payload = buildJumpActionPayload(0.85, 0, 0, 5.0, {
+      landblockId: 0xa9b40019, x: 85, y: 20.5, z: 94, qw: 1, qx: 0, qy: 0, qz: 0,
+      instanceSequence: 0, serverControlSequence: 0, teleportSequence: 0, forcePositionSequence: 0,
+    });
+    const msg = serializeGameAction(1, GameActionType.Jump, payload);
     const parsed = deserializeMessage(msg);
     if (parsed.type !== 'action') throw new Error('expected action');
     expect(parsed.actionType).toBe(GameActionType.Jump);
     expect(parsed.actionType).toBe(0xF61B);
-    expect(parsed.payload.length).toBe(32);
+    expect(parsed.payload.length).toBe(56);
+    expect(new DataView(parsed.payload.buffer, parsed.payload.byteOffset).getUint32(16, true)).toBe(0xa9b40019); // the Position follows the velocity
   });
 });
 

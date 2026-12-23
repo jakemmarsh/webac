@@ -28,7 +28,7 @@ export interface RawMotion {
 export type WireAction =
   | { kind: 'moveToState'; seq: number; raw: RawMotion; pos: WirePosition; seqs: number[]; contactLongJump: number; bytes: string }
   | { kind: 'autoPos'; seq: number; pos: WirePosition; seqs: number[]; contact: number }
-  | { kind: 'jump'; seq: number; extent: number; vx: number; vy: number; vz: number; seqs: number[] }
+  | { kind: 'jump'; seq: number; extent: number; vx: number; vy: number; vz: number; pos?: WirePosition; seqs: number[] }
   | { kind: 'cast'; seq: number; targeted: boolean; target: number; spell: number }
   | { kind: 'attack'; seq: number; missile: boolean; target: number; height: number; power: number }
   | { kind: 'cancelAttack'; seq: number }
@@ -174,8 +174,13 @@ export function decodeMessage(msg: Uint8Array): WireAction | null {
         return { kind: 'autoPos', seq, pos, seqs, contact: r.u8() };
       }
       case 0xf61b: {
+        // JumpPack::Pack @ 00516d10: extent, velocity, Position, 4 stamps (56 bytes): what the retail client
+        // sends, and ours since 2026-12-23 (BUG.jump-without-position). Our older captures hold the 32-byte
+        // shape ACE's JumpPack.cs reads (the stamps straight after the velocity, no Position): `pos` absent.
         const extent = r.f32(); const vx = r.f32(), vy = r.f32(), vz = r.f32();
-        return { kind: 'jump', seq, extent, vx, vy, vz, seqs: [r.u16(), r.u16(), r.u16(), r.u16()] };
+        if (msg.length - r.o < 40) return { kind: 'jump', seq, extent, vx, vy, vz, seqs: [r.u16(), r.u16(), r.u16(), r.u16()] };
+        const pos = readPos(r);
+        return { kind: 'jump', seq, extent, vx, vy, vz, pos, seqs: [r.u16(), r.u16(), r.u16(), r.u16()] };
       }
       case 0x0008: { const target = r.u32(); const height = r.u32(); return { kind: 'attack', seq, missile: false, target, height, power: r.f32() }; }
       case 0x000a: { const target = r.u32(); const height = r.u32(); return { kind: 'attack', seq, missile: true, target, height, power: r.f32() }; }

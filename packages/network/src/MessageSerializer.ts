@@ -488,48 +488,73 @@ export function parsePositionPayload(data: Uint8Array): {
 }
 
 /**
- * Build a Jump GameAction payload (outbound, GameActionType.Jump).
+ * The Position a Jump carries (Position::Pack @ 005a9640: cell id, then Frame::Pack @ 00535130's origin
+ * and quaternion WXYZ) and the four stamps after it. A MovementPositionFields is one.
+ */
+export type JumpPositionFields = Pick<MovementPositionFields,
+  'landblockId' | 'x' | 'y' | 'z' | 'qw' | 'qx' | 'qy' | 'qz'
+  | 'instanceSequence' | 'serverControlSequence' | 'teleportSequence' | 'forcePositionSequence'>;
+
+/** JumpPack's packed size: 0x18 + Position's 32, already a multiple of 4 (JumpPack::Pack @ 00516d10). */
+export const JUMP_PACK_SIZE = 56;
+
+/**
+ * Build a Jump GameAction payload (outbound, GameActionType.Jump 0xF61B), as retail packs it.
  *
- * Wire format per JumpPack.cs:18-26 (constructor read order) +
- * GameActionJump.cs:10-14 (trailing reads after the JumpPack ctor):
+ * JumpPack::Pack @ 00516d10 (UnPack @ 00516df0 reads the same order):
  *   [float32 extent] [float32 velocityX] [float32 velocityY] [float32 velocityZ]
- *   [uint16 instanceSequence] [uint16 serverControlSequence]
- *   [uint16 teleportSequence] [uint16 forcePositionSequence]
- *   [uint32 objectGuid] [uint32 spellId]
- * = 32 bytes total.
+ *   Position (Position::Pack @ 005a9640):
+ *     [uint32 objcell_id] [float32 x] [float32 y] [float32 z] [float32 qw] [float32 qx] [float32 qy] [float32 qz]
+ *   [uint16 instance_timestamp] [uint16 server_control_timestamp]
+ *   [uint16 teleport_timestamp] [uint16 force_position_ts]
+ *   align to 4 (nothing to add)
+ * = 56 bytes. ClientCombatSystem::DoJump @ 0056b110 builds it from the player's m_position at the jump and
+ * update_times[8] / [5] / [4] / [6], the stamps a MoveToState carries (MoveToStatePack::Pack @ 005168f0).
+ *
+ * Who reads what (BUG.jump-without-position, 2026-12-23):
+ * - GDL / GDLE / ClassicDereth (ClientEvents.cpp MOVEMENT_JUMP) and the AC1999 server read extent, velocity and
+ *   the Position, and force the player's position when it is 10 m or more from their copy. Until this fix ours
+ *   sent ACE's reading shape (the stamps straight after the velocity, then two zero u32s: 32 bytes), which
+ *   those servers read as a Position tens of kilometres away: every jump bumped their force-position stamp
+ *   and they dropped our MoveToStates and AutonomousPositions as stale until their next position broadcast.
+ * - ACE and ClassicACE (JumpPack.cs + GameActionJump.cs) read extent, velocity, four u16 "sequences" and two
+ *   u32s straight after the velocity, i.e. out of the Position's cell id and origin, and use only the extent
+ *   and the velocity (Player.HandleActionJump); the rest of the payload is never read. Retail clients send
+ *   them this same 56-byte shape.
  */
 export function buildJumpActionPayload(
   extent: number,
   velocityX: number, velocityY: number, velocityZ: number,
-  instanceSequence: number, serverControlSequence: number,
-  teleportSequence: number, forcePositionSequence: number,
-  objectGuid: number = 0,
-  spellId: number = 0,
+  position: JumpPositionFields,
 ): Uint8Array {
-  const writer = new BinaryWriter(32);
+  const writer = new BinaryWriter(JUMP_PACK_SIZE);
   writer.writeFloat32(extent);
   writer.writeFloat32(velocityX);
   writer.writeFloat32(velocityY);
   writer.writeFloat32(velocityZ);
-  writer.writeUInt16(instanceSequence & 0xFFFF);
-  writer.writeUInt16(serverControlSequence & 0xFFFF);
-  writer.writeUInt16(teleportSequence & 0xFFFF);
-  writer.writeUInt16(forcePositionSequence & 0xFFFF);
-  writer.writeUInt32(objectGuid);
-  writer.writeUInt32(spellId);
+  writer.writeUInt32(position.landblockId);
+  writer.writeFloat32(position.x);
+  writer.writeFloat32(position.y);
+  writer.writeFloat32(position.z);
+  writer.writeFloat32(position.qw);
+  writer.writeFloat32(position.qx);
+  writer.writeFloat32(position.qy);
+  writer.writeFloat32(position.qz);
+  writer.writeUInt16(position.instanceSequence & 0xFFFF);
+  writer.writeUInt16(position.serverControlSequence & 0xFFFF);
+  writer.writeUInt16(position.teleportSequence & 0xFFFF);
+  writer.writeUInt16(position.forcePositionSequence & 0xFFFF);
   return writer.toBuffer();
 }
 
 /**
- * Parse a Jump GameAction payload back out — test-only round-trip helper,
- * mirrors JumpPack's ctor read order exactly (see buildJumpActionPayload).
+ * Parse a Jump GameAction payload back out, in JumpPack::UnPack @ 00516df0's read order (see
+ * buildJumpActionPayload). Used by tests and by the AC1999 codec.
  */
 export function parseJumpActionPayload(data: Uint8Array): {
   extent: number;
   velocityX: number; velocityY: number; velocityZ: number;
-  instanceSequence: number; serverControlSequence: number;
-  teleportSequence: number; forcePositionSequence: number;
-  objectGuid: number; spellId: number;
+  position: JumpPositionFields;
 } {
   const reader = new BinaryReader(data);
   return {
@@ -537,12 +562,20 @@ export function parseJumpActionPayload(data: Uint8Array): {
     velocityX: reader.readFloat32(),
     velocityY: reader.readFloat32(),
     velocityZ: reader.readFloat32(),
-    instanceSequence: reader.readUInt16(),
-    serverControlSequence: reader.readUInt16(),
-    teleportSequence: reader.readUInt16(),
-    forcePositionSequence: reader.readUInt16(),
-    objectGuid: reader.readUInt32(),
-    spellId: reader.readUInt32(),
+    position: {
+      landblockId: reader.readUInt32(),
+      x: reader.readFloat32(),
+      y: reader.readFloat32(),
+      z: reader.readFloat32(),
+      qw: reader.readFloat32(),
+      qx: reader.readFloat32(),
+      qy: reader.readFloat32(),
+      qz: reader.readFloat32(),
+      instanceSequence: reader.readUInt16(),
+      serverControlSequence: reader.readUInt16(),
+      teleportSequence: reader.readUInt16(),
+      forcePositionSequence: reader.readUInt16(),
+    },
   };
 }
 

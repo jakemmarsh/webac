@@ -67,8 +67,9 @@
  *        "speed/scale" reading is the holdKey/speed pair) → passed through.
  *   0xF753 AutonomousPosition: Position + 4×u16 + u8 contact + align4 (all 6 captured rebuild
  *        byte for byte) → passed through.
- *   0xF61B Jump  EoL: f32 extent, Vector3 velocity, 4×u16, u32 object, u32 spell
- *        1999: f32 extent, Vector3 velocity, Position, 4×u16  (ClientEvents.cpp MOVEMENT_JUMP)
+ *   0xF61B Jump  f32 extent, Vector3 velocity, Position, 4×u16 in both (end of retail: JumpPack::Pack
+ *        @ 00516d10; 1999: ClientEvents.cpp MOVEMENT_JUMP, and the captured client Jump is these 56 bytes).
+ *        The Position is replaced, see "Jump" below.
  *   0x15 Talk, 0x1DF Emote, 0x1E1 SoulEmote {String16} → same type {AcString}
  *   0x5D Tell {String16 text, String16 target} → {AcString, AcString}
  *   0x32 TalkDirect {String16 text, u32 target} → {AcString, u32}
@@ -78,15 +79,18 @@
  *   0xF61E DoMovementCommand, 0xF649 TurnTo, 0xF661 StopMovementCommand, 0xF752 AutonomyLevel:
  *        the 1999 server reads none of them (ClientEvents.cpp) → not sent.
  *
+ * Jump: end of retail's Jump carries the body's Position at the jump, as the 1999 one does (until
+ *   2026-12-23 ours was built in ACE's reading shape, without one, and this comment said retail's had
+ *   none: BUG.jump-without-position). This codec still sends its own choice of Position in its place, as it
+ *   always has: the newest of (a) the last Position our client put in a MoveToState / AutonomousPosition
+ *   and (b) the last 0xF748 the server sent for our own guid (a server move: teleport, force-position
+ *   snap). MovementSync sends a MoveToState at every jump charge (CommenceJump), so (a) is normally the
+ *   charge spot; (b) covers a server move after it. The server (ClientEvents.cpp MOVEMENT_JUMP) moves the
+ *   player there when within 10 m of ITS position, else snaps back, and its position is whichever of
+ *   those it last applied, so the newest one is the one that can't trigger a snap. With neither, the jump
+ *   is not sent.
+ *
  * Lossy:
- *   - Jump: end of retail's Jump carries no Position. We send the newest of (a) the last Position
- *     our client put in a MoveToState / AutonomousPosition and (b) the last 0xF748 the server sent
- *     for our own guid (a server move: teleport, force-position snap). MovementSync sends a
- *     MoveToState at every jump charge (CommenceJump), so (a) is normally the charge spot; (b)
- *     covers a server move after it. The server (ClientEvents.cpp MOVEMENT_JUMP) moves the player
- *     there when within 10 m of ITS position, else snaps back, and its position is whichever of
- *     those it last applied, so the newest one is the one that can't trigger a snap. With
- *     neither, the jump is not sent.
  *   - HearSpeech/Tell carry no chat type in 1999 (Speech / Tell are assumed).
  *   - AllegianceUpdate: no officers, titles, MOTD, allegiance name or bind point exist in 1999;
  *     the player's rank is taken from their own node; heritage/gender pass through as sent.
@@ -382,9 +386,9 @@ export function registerMovement1999(c: Codecs1999, opts: Movement1999Options = 
     return action1999(m, (w, r) => {
       w.f32(r.readFloat32()); // extent
       w.f32(r.readFloat32()).f32(r.readFloat32()).f32(r.readFloat32()); // velocity
+      r.skip(32); // the Jump's own Position (JumpPack::Pack @ 00516d10): replaced, see the header
       writePosition(w, pos);
       for (let i = 0; i < 4; i++) w.u16(r.readUInt16()); // instance, serverControl, teleport, forcePosition
-      // EoL's trailing object guid / spell id have no 1999 field.
     });
   });
 

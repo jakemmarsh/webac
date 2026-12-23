@@ -64,7 +64,7 @@ import { cameraGateView, cellPortalGraph, outsidePortalPolygons, PortalViewNarro
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { RendererWarmup, PARALLEL_COMPILE_EXT } from './scene/RendererWarmup.js';
 import { applyViewerFade } from './scene/ViewerFade.js';
-import { yawFromAcQuaternion } from './scene/AcHeading.js';
+import { yawFromAcQuaternion, yawToAcHeading } from './scene/AcHeading.js';
 import { TerrainManager } from './terrain/TerrainManager.js';
 import { normalizeLandscapeDrawDistance, adaptedDrawDistance, adaptiveDrawDistanceSteps } from './world/LandscapeDrawDistance.js';
 import { isCellLoaded as isObjectCellLoaded, viewerLoadCell } from './world/ObjectMaint.js';
@@ -305,7 +305,6 @@ import {
   BinaryWriter, serializeGameAction, serializeDirectMessage,
   parseCharacterList, buildCharacterCreate, buildCharacterEnterWorldRequest,
   buildCharacterEnterWorld, buildLoginComplete, parseCreateObject,
-  buildJumpActionPayload,
   buildSetDesiredComponentLevelPayload,
   buildAdvocateTeleportPayload,
   buildRentHousePayload,
@@ -484,7 +483,7 @@ import { knownObjectNames, pendingRequestDetail, castRefusalDetail, selectionRef
 import { ObjsendReporter, countReleasedInView, summarizeObjects, type ObjsendSnapshot } from './telemetry/ObjsendReporter.js';
 import { MoveLimiterReporter, RecentFrames } from './telemetry/MoveLimiterReporter.js';
 import { AttackRepeatReporter, type AttackBodyState, type AttackJumpState, type SelectionKind } from './telemetry/AttackRepeatReporter.js';
-import { PortalUseReporter, bodySpheresFromLayout, isPortalObject, serverReachTolerance, sweptPortalTouch, overlapsPortal, ownMovementTouch, serverFramePoint, type PortalSnapshot, type PortalUseHeld, type MoveToStopReason, type UnaskedMoveVia } from './telemetry/PortalUseReporter.js';
+import { PortalUseReporter, bodySpheresFromLayout, isPortalObject, serverReachTolerance, sweptPortalTouch, overlapsPortal, ownMovementTouch, serverFramePoint, velocitySize, type ForcedPacketInfo, type SentPoint, type PortalSnapshot, type PortalUseHeld, type MoveToStopReason, type UnaskedMoveVia } from './telemetry/PortalUseReporter.js';
 import { accountTag, browserId, realLocalStorage } from './telemetry/LoginTags.js';
 import { visitSource } from './telemetry/VisitSource.js';
 import { PreworldReporter, bootCacheVerdict, bootReasonToken, streamedBootStage, type StreamBootPhase, chargenStepName, preworldScreenFor, preworldServerFor, reportConnectAttempts, serverIdFromUrl, type ChargenStepName, type LauncherLeaveReason, type PreworldScreen } from './telemetry/PreworldReporter.js';
@@ -4259,6 +4258,18 @@ async function main() {
     localX: 0, localY: 0, localZ: 0,
     inDungeon: playerInDungeon, surfaceCell: currentSurfaceCellId, onGround: !isPlayerAirborne,
   });
+  /**
+   * TELEM.unasked-move-stop-overshoot — where our body stands now and which way it faces, for `portal_unasked_move`
+   * (read before a server placement is applied; nothing is sent or changed). null body: no session's frame to read.
+   */
+  const bodyForUnaskedMove = (): { body: SentPoint | null; heading: number } => {
+    let body: SentPoint | null = null;
+    try {
+      const f = movementSync?.peekFrame(syncPositionNow());
+      if (f) body = serverFramePoint(f.cellId, f.x, f.y, f.z);
+    } catch { /* telemetry only */ }
+    return { body, heading: yawToAcHeading(cameraController.playerYaw) };
+  };
   /** The keyed-in movement state (the MoveToState raw motion state). */
   const syncMovementStateNow = (): MovementState => ({
     forward: cameraController.isMovingForward,
@@ -6429,7 +6440,7 @@ async function main() {
     lastTeleportArrivalAt = performance.now();
     portalCheckPlaced = true; // BUG.portal-walkin-without-moving — an arrival is no walk-in
     // OBS.unasked-server-move — applyServerPositionCorrection reports a blip itself (snaps included).
-    if (!blip) portalUseReporter?.serverMoved(via, serverFramePoint(landblock, x, y, z), { indoors: isInteriorCellIndex(cellIndexOf(landblock)), cell: landblock, airborne: isPlayerAirborne, animAirborne: animController?.airborne ?? null });
+    if (!blip) portalUseReporter?.serverMoved(via, serverFramePoint(landblock, x, y, z), { indoors: isInteriorCellIndex(cellIndexOf(landblock)), cell: landblock, airborne: isPlayerAirborne, animAirborne: animController?.airborne ?? null, ...bodyForUnaskedMove() });
     portalUseReporter?.positionPlaced(serverFramePoint(landblock, x, y, z)); // BUG.portal-rim-brush-telemetry
     if (!blip) portalUseReporter?.teleportArrived(); // OBS.portal-fail-teleport-state
     // ASSESS — a teleport supersedes any in-flight smooth correction.
@@ -6668,6 +6679,7 @@ async function main() {
     rw: number, rx: number, ry: number, rz: number,
     forced: boolean,
     velocityX?: number, velocityY?: number, velocityZ?: number,
+    forcedPacket?: ForcedPacketInfo, // TELEM.unasked-move-stop-overshoot — telemetry only
   ): void {
     const moving = cameraController.isMovingForward || cameraController.isMovingBackward
       || cameraController.isStrafingLeft || cameraController.isStrafingRight
@@ -6693,7 +6705,7 @@ async function main() {
     if (decision.action !== 'ignore') {
       portalCheckPlaced = true;
       // OBS.unasked-server-move — before positionPlaced: it measures from the last position the server was sent.
-      if (forced) portalUseReporter?.serverMoved('blip', serverFramePoint(landblock, x, y, z), { indoors: isInteriorCellIndex(cellIndexOf(landblock)), transition: decision.action === 'teleport', cell: landblock, airborne: isPlayerAirborne, animAirborne: animController?.airborne ?? null, controlled: cameraController.controlledByServer });
+      if (forced) portalUseReporter?.serverMoved('blip', serverFramePoint(landblock, x, y, z), { indoors: isInteriorCellIndex(cellIndexOf(landblock)), transition: decision.action === 'teleport', cell: landblock, airborne: isPlayerAirborne, animAirborne: animController?.airborne ?? null, controlled: cameraController.controlledByServer, ...bodyForUnaskedMove(), pkt: forcedPacket ?? null });
       // BUG.portal-rim-brush-telemetry — the server's own placement starts the sent path again, unswept.
       portalUseReporter?.positionPlaced(serverFramePoint(landblock, x, y, z));
     }
@@ -11159,6 +11171,12 @@ async function main() {
           // verification/core2-run-default/ oscillating at exactly
           // runSpeed × echo-lag amplitude.
           const forced = isSequenceNewer(data.forcePositionSequence, movementSync.forcePositionSequence);
+          // TELEM.unasked-move-stop-overshoot — the stamps held before this packet, with what it carried (telemetry only).
+          const forcedPacket: ForcedPacketInfo = {
+            fpWas: movementSync.forcePositionSequence, fpNow: data.forcePositionSequence,
+            tpWas: movementSync.teleportSequence, tpNow: data.teleportSequence,
+            flags: data.flags, vel: velocitySize(data.velocityX, data.velocityY, data.velocityZ),
+          };
           movementSync.instanceSequence = data.instanceSequence;
           movementSync.teleportSequence = data.teleportSequence;
           movementSync.forcePositionSequence = data.forcePositionSequence;
@@ -11191,7 +11209,7 @@ async function main() {
             applyServerPositionCorrection(
               data.landblock, data.x, data.y, data.z,
               data.rw, data.rx, data.ry, data.rz, forced,
-              data.velocityX, data.velocityY, data.velocityZ,
+              data.velocityX, data.velocityY, data.velocityZ, forcedPacket,
             );
             // HandleReceivedPosition @ 00453fd0: BlipPlayer, then at once
             // SendPositionEvent (cmdinterp vtable +0x58) — the server hears
@@ -17102,23 +17120,12 @@ async function main() {
         sendGameAction(GameActionType.AdvocateTeleport, buildAdvocateTeleportPayload(target, cell, x, y, z, rw, rx, ry, rz));
       },
       /**
-       * Jump action. Per GameActionJump.cs + Network/Structure/JumpPack.cs:
-       *   JumpPack (Extent f32 + Velocity Vec3 = 3×f32 + 4×u16 sequences) +
-       *   trailing objectGuid u32 + spellId u32. Total 32 bytes.
+       * Jump action: retail's JumpPack (JumpPack::Pack @ 00516d10; MovementSync.jumpActionPayload), from where
+       * the body stands now with the session's current stamps. Extent f32 + local velocity Vec3 + Position + 4×u16.
        */
-      jump: (
-        extent: number,
-        vx: number, vy: number, vz: number,
-        instanceSeq = 0, serverControlSeq = 0,
-        teleportSeq = 0, forcePositionSeq = 0,
-        objectGuid = 0, spellId = 0,
-      ) => {
-        if (!sendGameAction) return;
-        sendGameAction(GameActionType.Jump, buildJumpActionPayload(
-          extent, vx, vy, vz,
-          instanceSeq, serverControlSeq, teleportSeq, forcePositionSeq,
-          objectGuid, spellId,
-        ));
+      jump: (extent: number, vx: number, vy: number, vz: number) => {
+        if (!sendGameAction || !movementSync) return;
+        sendGameAction(GameActionType.Jump, movementSync.jumpActionPayload(extent, { x: vx, y: vy, z: vz }, syncPositionNow()));
       },
       /**
        * Commit barber appearance changes. Per GameActionFinishBarber.cs +
@@ -21931,24 +21938,21 @@ async function main() {
           //      mid-cast jumps from getting away with a free cast.
           // Without this send, ALL FIVE side effects were missing.
           //
-          // Wire format per JumpPack.cs:18-26 + GameActionJump.cs:10-14:
-          //   Extent f32 + Velocity Vec3 (X,Y,Z f32 — local-frame) +
-          //   4 ushort sequences + objectGuid u32 + spellId u32 = 32 bytes.
+          // Wire format: retail's JumpPack (JumpPack::Pack @ 00516d10), 56 bytes:
+          //   Extent f32 + Velocity Vec3 (X,Y,Z f32 — local-frame) + the
+          //   body's Position at the jump + 4 ushort stamps (MovementSync.
+          //   jumpActionPayload). ACE reads only the extent and velocity;
+          //   GDL / GDLE read the Position too and force ours when it is
+          //   10 m or more from their copy (BUG.jump-without-position: the
+          //   old 32-byte ACE-shaped payload had none).
           // Velocity = the full local launch velocity (DoJump @ 0056b110
           // sends get_local_physics_velocity after the jump): X side, Y
           // forward, Z up — ACE's set_local_velocity rotates it by our
           // heading, so peers see a running jump carry forward.
+          // Position = where the body stands as it leaves the ground (DoJump
+          // passes m_position): the take-off spot, at the ground's height.
           if (sendGameAction && movementSync) {
-            const jumpPayload = buildJumpActionPayload(
-              power,                                    // extent (0-1)
-              launch.local.x, launch.local.y, launch.local.z,
-              movementSync.instanceSequence,
-              movementSync.serverControlSequence,
-              movementSync.teleportSequence,
-              movementSync.forcePositionSequence,
-              0,                                         // objectGuid (unused — retail always 0 for player self-jump)
-              0,                                         // spellId (0 for normal jump; non-zero for spell-induced)
-            );
+            const jumpPayload = movementSync.jumpActionPayload(power, launch.local, syncPositionNow());
             sendGameAction(GameActionType.Jump, jumpPayload);
             movementSync.noteJump();
           }

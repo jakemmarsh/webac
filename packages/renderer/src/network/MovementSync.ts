@@ -21,7 +21,7 @@
 import {
   serializeGameAction,
   GameActionType, GameMessageGroup,
-  buildMoveToStatePayload, buildAutonomousPositionPayload,
+  buildMoveToStatePayload, buildAutonomousPositionPayload, buildJumpActionPayload,
   PhysicsTimestamp,
 } from '@ac/network';
 import type { NetConnection, RawMotionStateFields, MovementPositionFields } from '@ac/network';
@@ -661,6 +661,22 @@ export class MovementSync {
     this.sendOrigin = origin;
     this.sendMoveToState(state, pos, now);
     this.prevState = { ...state };
+  }
+
+  /**
+   * The Jump action's payload (GameActionType.Jump 0xF61B) for a jump from `pos`: retail's JumpPack, which carries
+   * the body's Position at the jump and the four stamps a MoveToState sent now would (ClientCombatSystem::DoJump
+   * @ 0056b110 passes the player's m_position and update_times[8] / [5] / [4] / [6] to JumpPack::JumpPack
+   * @ 00516c70; JumpPack::Pack @ 00516d10). `velocity` is the local launch velocity (x side, y forward, z up).
+   * BUG.jump-without-position: GDL / GDLE servers read that Position and force ours when it is 10 m or more from
+   * their copy; ours used to send none (ACE's reading shape), so every jump there was answered with a forced position.
+   * Nothing is stamped: DoJump sends through CM_Movement::Event_Jump @ 006afa70, not the CommandInterpreter, so
+   * last_sent_position_time and last_sent_position stay as they were. It is not reported to onPositionSent either:
+   * ACE and ClassicACE never read a Jump's Position and the AC1999 codec replaces it (Movement1999.ts).
+   * The caller sends it and then calls noteJump.
+   */
+  jumpActionPayload(extent: number, velocity: { x: number; y: number; z: number }, pos: PlayerPosition): Uint8Array {
+    return buildJumpActionPayload(extent, velocity.x, velocity.y, velocity.z, this.buildPosition(pos));
   }
 
   /**

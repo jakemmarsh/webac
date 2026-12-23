@@ -5,7 +5,7 @@
  * MoveToState.cs, PacketHeaderOptional.cs, PacketFragmentHeader.cs).
  */
 import { describe, expect, it } from 'vitest';
-import { buildMoveToStatePayload } from '../packages/network/src/MessageSerializer.ts';
+import { buildJumpActionPayload, buildMoveToStatePayload } from '../packages/network/src/MessageSerializer.ts';
 import { type CaptureLine, decodeCapture, decodeServerTexts, globalXY, headingOf } from '../tools/lib/ac-wire.ts';
 
 function message(type: number, payload: Uint8Array, seq = 7): Uint8Array {
@@ -58,6 +58,27 @@ describe('ac-wire decodes client movement as ACE reads it', () => {
     expect(a.seqs).toEqual([3, 4, 5, 6]);
     expect(headingOf(a.pos)).toBeCloseTo(270, 3);  // +90° about Z = facing west
     expect(globalXY(a.pos)).toEqual({ x: 0xa9 * 192 + 85, y: 0xb4 * 192 + 20.5 });
+  });
+
+  it('Jump: retail\'s JumpPack (JumpPack::Pack @ 00516d10: extent, velocity, Position, 4 stamps)', () => {
+    const acts = decodeCapture([line(packet(0x4, [{ seq: 1, id: 12, count: 1, index: 0, data: message(0xf61b, buildJumpActionPayload(0.5, 1, 4, 6, POS)) }]))]);
+    const a = acts[0].a;
+    if (a.kind !== 'jump') throw new Error(a.kind);
+    expect([a.extent, a.vx, a.vy, a.vz]).toEqual([0.5, 1, 4, 6]);
+    expect(a.pos).toMatchObject({ cell: 0xa9b40019, x: 85, y: 20.5, z: 94 });
+    expect(a.seqs).toEqual([3, 4, 5, 6]);
+  });
+
+  it('Jump: a capture of ours from before 2026-12-23 (ACE\'s 32-byte reading shape, no Position) still decodes', () => {
+    const old = Buffer.alloc(32);
+    old.writeFloatLE(0.5, 0); old.writeFloatLE(1, 4); old.writeFloatLE(4, 8); old.writeFloatLE(6, 12);
+    old.writeUInt16LE(3, 16); old.writeUInt16LE(4, 18); old.writeUInt16LE(5, 20); old.writeUInt16LE(6, 22);
+    const acts = decodeCapture([line(packet(0x4, [{ seq: 1, id: 13, count: 1, index: 0, data: message(0xf61b, old) }]))]);
+    const a = acts[0].a;
+    if (a.kind !== 'jump') throw new Error(a.kind);
+    expect([a.extent, a.vx, a.vy, a.vz]).toEqual([0.5, 1, 4, 6]);
+    expect(a.pos).toBeUndefined();
+    expect(a.seqs).toEqual([3, 4, 5, 6]);
   });
 
   it('reassembles a two-part message and drops a retransmitted fragment', () => {

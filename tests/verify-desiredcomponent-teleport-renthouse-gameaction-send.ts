@@ -194,18 +194,17 @@ describe('acDebug.jump duplicate-inline-construction fix (GAP.87 — behavioral)
     // the same function the real production jump-send call site (movementSync
     // path) has always used. Both call sites must now produce byte-identical
     // output for identical arguments.
-    const payload = buildJumpActionPayload(0.75, 0, 0, 4.2, 11, 22, 33, 44, 0, 0);
-    expect(payload.length).toBe(32);
+    // Since BUG.jump-without-position (2026-12-23) both go through MovementSync.jumpActionPayload, which
+    // calls this builder with the body's position: retail's 56-byte JumpPack (JumpPack::Pack @ 00516d10).
+    const pos = { landblockId: 0xa9b40019, x: 1, y: 2, z: 3, qw: 1, qx: 0, qy: 0, qz: 0,
+      instanceSequence: 11, serverControlSequence: 22, teleportSequence: 33, forcePositionSequence: 44 };
+    const payload = buildJumpActionPayload(0.75, 0, 0, 4.2, pos);
+    expect(payload.length).toBe(56);
     const parsed = parseJumpActionPayload(payload);
     expect(parsed.extent).toBeCloseTo(0.75);
     expect(parsed.velocityX).toBe(0);
     expect(parsed.velocityY).toBe(0);
     expect(parsed.velocityZ).toBeCloseTo(4.2);
-    expect(parsed.instanceSequence).toBe(11);
-    expect(parsed.serverControlSequence).toBe(22);
-    expect(parsed.teleportSequence).toBe(33);
-    expect(parsed.forcePositionSequence).toBe(44);
-    expect(parsed.objectGuid).toBe(0);
-    expect(parsed.spellId).toBe(0);
+    expect(parsed.position).toEqual(pos);
   });
 });

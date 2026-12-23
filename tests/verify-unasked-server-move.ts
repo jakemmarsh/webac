@@ -23,18 +23,19 @@
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
-import { GameActionType } from '../packages/network/src/GameActionType';
 import { MetaSpellType } from '../packages/shared/src/magic/SpellEngine';
 import { RetailCommandSystem, type RetailCommandContext } from '../packages/renderer/src/chat/commands/index';
 import { DAT_PATHS, openDat } from './_harness/dat';
 import {
   PortalUseReporter, serverFramePoint, sameLandblock, sentDistance, MAX_UNASKED_EVENTS, UNASKED_SHORT_HOP_M, UNASKED_MOVE_VIAS,
-  SELF_TELEPORT_ACTIONS, RECALL_REFUSAL_CODES, castTeleportsCaster,
+  SELF_TELEPORT_ACTIONS, RECALL_REFUSAL_CODES, castTeleportsCaster, velocitySize,
   type PortalEvent, type PortalSnapshot, type PortalUnaskedMoveEvent,
 } from '../packages/renderer/src/telemetry/PortalUseReporter';
 import { sanitizeClientPortal, isPortalOutcome, PORTAL_UNASKED_VIAS, PORTAL_MTS_VIAS, MOVE_SEND_ORIGINS as BRIDGE_MOVE_SEND_ORIGINS } from '../services/ws-tcp-bridge/src/clientWorld';
 import { formatLogLine, type LogFields } from '../services/ws-tcp-bridge/src/log';
 import { MovementSync, MOVE_SEND_ORIGINS, moveToStateMotionCode, type MovementState, type PlayerPosition } from '../packages/renderer/src/network/MovementSync';
+import { yawToAcHeading } from '../packages/renderer/src/scene/AcHeading';
+import { GameActionType } from '../packages/network/src/GameActionType';
 import { CLIENT_PREWORLD_MAX_BODY } from '../services/ws-tcp-bridge/src/clientPreworld';
 
 const ROOM = 0xc98c010d;
@@ -183,7 +184,7 @@ describe('portal_unasked_move — the bridge', () => {
     const line = JSON.parse(formatLogLine('info', 'client_world', kept as LogFields, new Date('2026-12-21T12:41:53Z'))) as Record<string, unknown>;
     const keys = Object.keys(line);
     expect(keys.indexOf('dist')).toBe(keys.indexOf('via') + 1);
-    expect(keys.slice(keys.indexOf('transition') + 1)).toEqual(['cell', 'fromCell', 'contactSent', 'contactMs', 'apMs', 'groundDz', 'airborne', 'animAirborne', 'recallMs', 'diedMs', 'useMs', 'mtsMs', 'mtsDist', 'jumpMs', 'mtsDz', 'mtsVia', 'mtsFirst', 'apDist', 'apTo', 'mtsCmd', 'mtsPrevCmd', 'mtsPrevMs', 'mts5', 'ap5', 'moveMs', 'ctl', 'smType', 'smFwd', 'smMs', 'castMs', 'stood', 'stoodMs', 'stoodAgo', 'echo', 'tp']);
+    expect(keys.slice(keys.indexOf('transition') + 1)).toEqual(['cell', 'fromCell', 'contactSent', 'contactMs', 'apMs', 'groundDz', 'airborne', 'animAirborne', 'recallMs', 'diedMs', 'useMs', 'mtsMs', 'mtsDist', 'jumpMs', 'mtsDz', 'mtsVia', 'mtsFirst', 'apDist', 'apTo', 'mtsCmd', 'mtsPrevCmd', 'mtsPrevMs', 'mts5', 'ap5', 'moveMs', 'ctl', 'smType', 'smFwd', 'smMs', 'castMs', 'stood', 'stoodMs', 'stoodAgo', 'bodyTo', 'bodyDist', 'fwdTo', 'stanceMs', 'mtsPrev2Cmd', 'mtsPrev2Ms', 'fpWas', 'fpNow', 'tpWas', 'tpNow', 'fFlags', 'fVel', 'echo', 'tp']);
     // Junk in each new field is nulled.
     const junk = sanitizeClientPortal({ ...sent, cell: 'C98C0021', fromCell: 'holtburg', contactSent: 1, contactMs: -4, apMs: 1e12, groundDz: 'high', airborne: 'yes', animAirborne: 0 }) as unknown as Record<string, unknown>;
     expect(junk).toMatchObject({ cell: null, fromCell: null, contactSent: null, contactMs: null, apMs: null, groundDz: null, airborne: null, animAirborne: null });
@@ -536,7 +537,7 @@ describe('portal_unasked_move — the last MoveToState and Jump sent (TELEM.unas
     // The whole body: the three new keys and nothing else beside what was there.
     expect(Object.keys(e).sort()).toEqual([
       'airborne', 'animAirborne', 'apMs', 'build', 'cell', 'contactMs', 'contactSent', 'diedMs', 'dist', 'dz', 'eid', 'era', 'fromCell', 'groundDz',
-      'indoors', 'jumpMs', 'mtsDist', 'mtsDz', 'mtsFirst', 'mtsMs', 'mtsVia', 'outcome', 'apDist', 'apTo', 'mtsCmd', 'mtsPrevCmd', 'mtsPrevMs', 'mts5', 'ap5', 'moveMs', 'ctl', 'smType', 'smFwd', 'smMs', 'castMs', 'stood', 'stoodMs', 'stoodAgo', 'echo', 'recallMs', 'sameBlock', 'server', 'tp', 'trace', 'transition', 'useMs', 'via',
+      'indoors', 'jumpMs', 'mtsDist', 'mtsDz', 'mtsFirst', 'mtsMs', 'mtsVia', 'outcome', 'apDist', 'apTo', 'mtsCmd', 'mtsPrevCmd', 'mtsPrevMs', 'mts5', 'ap5', 'moveMs', 'ctl', 'smType', 'smFwd', 'smMs', 'castMs', 'stood', 'stoodMs', 'stoodAgo', 'bodyTo', 'bodyDist', 'fwdTo', 'stanceMs', 'mtsPrev2Cmd', 'mtsPrev2Ms', 'fpWas', 'fpNow', 'tpWas', 'tpNow', 'fFlags', 'fVel', 'echo', 'recallMs', 'sameBlock', 'server', 'tp', 'trace', 'transition', 'useMs', 'via',
     ].sort());
   });
 
@@ -1053,6 +1054,140 @@ describe('portal_unasked_move — the server\'s echoes of our own position befor
     expect(sanitizeClientPortal({ ...sent, echo: 'none' })).toMatchObject({ echo: null });
     const { echo: _e, ...old } = sent;
     expect(sanitizeClientPortal(old)).toMatchObject({ echo: null });
+    expect(JSON.stringify(sent).length).toBeLessThan(CLIENT_PREWORLD_MAX_BODY);
+  });
+});
+
+describe('portal_unasked_move — a snap right after a stop (TELEM.unasked-move-stop-overshoot)', () => {
+  const DUNGEON = 0x01aa01d2;
+  const IDLE: MovementState = { forward: false, backward: false, turnLeft: false, turnRight: false, strafeLeft: false, strafeRight: false, running: true };
+  const RUN: MovementState = { ...IDLE, forward: true };
+  const TURN_RUN: MovementState = { ...RUN, turnLeft: true };
+  /** A body in the dungeon's frame, facing south (camera yaw 0: scene/AcHeading.ts). */
+  const pos = (localY: number, z = -6): PlayerPosition => ({
+    worldX: 0x01 * 192 + 40, worldZ: 0xaa * 192 + localY, groundY: z, playerYaw: 0,
+    landblock: DUNGEON, localX: 40, localY, localZ: z, inDungeon: true, onGround: true,
+  });
+  const wired = (era = 'ac1999') => {
+    const ms = new MovementSync({ sendMessage: () => {} } as never, () => 1);
+    const x = rig(era);
+    ms.onPositionSent = (f) => x.r.positionSent(serverFramePoint(f.cellId, f.x, f.y, f.z), { cell: f.cellId, kind: f.kind, contact: f.contact, origin: f.origin, motion: f.motion });
+    const body = (p: PlayerPosition) => { const f = ms.peekFrame(p); return serverFramePoint(f.cellId, f.x, f.y, f.z); };
+    return { ms, body, ...x };
+  };
+  const SOUTH = yawToAcHeading(0);
+
+  it('the prod shape: run, turn, stop, then a forced position 7 m on along the run (every era)', () => {
+    for (const era of ['eor', 'dm', 'ac1999']) {
+      const { ms, r, clock, unasked, body, bodies } = wired(era);
+      ms.update(IDLE, pos(-80), 0);
+      ms.sendMovementEventNow(RUN, pos(-80), 10);
+      clock.t += 900;
+      ms.sendMovementEventNow(TURN_RUN, pos(-84), 910);
+      clock.t += 400;
+      ms.sendMovementEventNow(IDLE, pos(-86), 1310); // the stop, where the body then stays
+      clock.t += 700;
+      const stop = body(pos(-86));
+      const to = { x: stop.x, y: stop.y - 7.1, z: stop.z };
+      r.serverMoved('blip', to, { indoors: true, cell: DUNGEON, controlled: false, body: stop, heading: SOUTH, pkt: { fpWas: 4, fpNow: 5, tpWas: 9, tpNow: 9, flags: 0x34, vel: null } });
+      expect(unasked()[0], era).toMatchObject({
+        era, via: 'blip', dist: 7.1, mtsCmd: 'r', mtsPrevCmd: 'ftr', mtsPrevMs: 1100, mtsPrev2Cmd: 'fr', mtsPrev2Ms: 2000,
+        bodyTo: 7.1, bodyDist: 0, fwdTo: 7.1, stanceMs: null, jumpMs: null, castMs: null,
+        fpWas: 4, fpNow: 5, tpWas: 9, tpNow: 9, fFlags: 4, fVel: null,
+      });
+      const kept = sanitizeClientPortal(JSON.parse(bodies[bodies.length - 1]) as Record<string, unknown>) as unknown as Record<string, unknown>;
+      expect(kept, era).toMatchObject({ bodyTo: 7.1, bodyDist: 0, fwdTo: 7.1, mtsPrev2Cmd: 'fr', mtsPrev2Ms: 2000, fpWas: 4, fpNow: 5, tpWas: 9, tpNow: 9, fFlags: 4, fVel: null, stanceMs: null });
+    }
+  });
+
+  it('fwdTo reads ahead, behind and sideways of the body\'s facing; bodyDist is the body\'s own drift from the last position sent', () => {
+    const at = (x: number, y: number) => serverFramePoint(DUNGEON, x, y, -6);
+    const one = (to: ReturnType<typeof at>, heading: number, bodyAt = at(40, -86)) => {
+      const { r, unasked } = rig('ac1999');
+      r.positionSent(at(40, -86), { cell: DUNGEON, kind: 'ap', contact: true });
+      r.serverMoved('blip', to, { indoors: true, cell: DUNGEON, body: bodyAt, heading });
+      return unasked()[0];
+    };
+    expect(one(at(40, -93), SOUTH)).toMatchObject({ bodyTo: 7, fwdTo: 7, bodyDist: 0 });
+    expect(one(at(40, -79), SOUTH)).toMatchObject({ bodyTo: 7, fwdTo: -7 });
+    expect(one(at(47, -86), SOUTH)).toMatchObject({ bodyTo: 7, fwdTo: 0 });
+    // AC heading 0 faces north (+y); a quarter turn counter-clockwise faces west (−x).
+    expect(one(at(40, -79), 0)).toMatchObject({ fwdTo: 7 });
+    expect(one(at(33, -86), Math.PI / 2)).toMatchObject({ fwdTo: 7 });
+    // The body slid 3 m on past the last position sent, and the server put us 4 m beyond it: ahead of the body.
+    expect(one(at(40, -93), SOUTH, at(40, -89))).toMatchObject({ dist: 7, bodyDist: 3, bodyTo: 4, fwdTo: 4 });
+    // Height alone is no forward distance.
+    expect(one({ ...at(40, -86), z: -1 }, SOUTH)).toMatchObject({ bodyTo: 5, fwdTo: 0 });
+  });
+
+  it('no body, heading or packet given: nulls (a PrivateUpdatePosition, a tp, an older caller)', () => {
+    const { r, unasked } = rig();
+    r.positionSent(serverFramePoint(HILL, 100, 60, 20), { cell: HILL, kind: 'ap', contact: true });
+    r.serverMoved('blip', serverFramePoint(HILL, 103, 64, 20), { indoors: false, cell: HILL });
+    r.serverMoved('blip', serverFramePoint(HILL, 103, 64, 20), { indoors: false, cell: HILL, body: { x: NaN, y: 0, z: 0 }, heading: NaN, pkt: null });
+    r.serverMoved('blip', serverFramePoint(HILL, 103, 64, 20), { indoors: false, cell: HILL, body: serverFramePoint(HILL, 100, 60, 20) });
+    for (const e of unasked().slice(0, 2)) {
+      expect(e).toMatchObject({ bodyTo: null, bodyDist: null, fwdTo: null, stanceMs: null, mtsPrev2Cmd: null, mtsPrev2Ms: null, fpWas: null, fpNow: null, tpWas: null, tpNow: null, fFlags: null, fVel: null });
+    }
+    expect(unasked()[2]).toMatchObject({ bodyTo: 5, bodyDist: 0, fwdTo: null });
+  });
+
+  it('stanceMs: the combat mode change through actionSent, beside jumpMs and castMs; each starts again at an arrival', () => {
+    const { r, clock, unasked } = rig('ac1999');
+    const to = serverFramePoint(HILL, 100, 60, 20);
+    r.positionSent(to, { cell: HILL, kind: 'ap', contact: true });
+    r.actionSent(GameActionType.ChangeCombatMode);
+    clock.t += 300;
+    r.actionSent(GameActionType.Jump);
+    clock.t += 200;
+    r.castSent(null, null, 1);
+    clock.t += 9000;
+    r.serverMoved('blip', to, { indoors: false, cell: HILL });
+    expect(unasked()[0]).toMatchObject({ stanceMs: 9500, jumpMs: 9200, castMs: 9000, useMs: null, recallMs: null });
+    // A PlayerTeleport reads the sends before it; the arrival clears them.
+    r.actionSent(GameActionType.ChangeCombatMode);
+    clock.t += 50;
+    r.teleported();
+    clock.t += 4000;
+    r.serverMoved('tp', serverFramePoint(HILL, 101, 60, 20), { indoors: false, cell: HILL });
+    r.teleportArrived();
+    expect(unasked()[1]).toMatchObject({ via: 'tp', stanceMs: 4050 });
+    r.positionSent(to, { cell: HILL, kind: 'ap', contact: true });
+    r.serverMoved('blip', to, { indoors: false, cell: HILL });
+    expect(unasked()[2]).toMatchObject({ stanceMs: null, jumpMs: null, castMs: null });
+  });
+
+  it('the packet: stamps wrap to u16, only the three low flag bits are kept, and a velocity is sized', () => {
+    expect(velocitySize(undefined, undefined, undefined)).toBeNull();
+    expect(velocitySize(3, 4, 0)).toBe(5);
+    expect(velocitySize(0, 0, 0)).toBe(0);
+    expect(velocitySize(NaN, 0, 0)).toBeNull();
+    const { r, unasked } = rig('eor');
+    const to = serverFramePoint(HILL, 100, 60, 20);
+    r.positionSent(to, { cell: HILL, kind: 'ap', contact: true });
+    r.serverMoved('blip', to, { indoors: false, cell: HILL, pkt: { fpWas: 0xffff, fpNow: 0x10001, tpWas: 2, tpNow: 3, flags: 0x7f, vel: velocitySize(0, -4.26, 0.3) } });
+    expect(unasked()[0]).toMatchObject({ fpWas: 0xffff, fpNow: 1, tpWas: 2, tpNow: 3, fFlags: 7, fVel: 4.3 });
+  });
+
+  it('the bridge keeps the twelve between stoodAgo and echo, bounded, and nulls junk; an older page sends none', () => {
+    const { r, bodies } = rig('ac1999');
+    const to = serverFramePoint(DUNGEON, 40, -93, -6);
+    r.positionSent(serverFramePoint(DUNGEON, 40, -86, -6), { cell: DUNGEON, kind: 'mts', contact: true, motion: 'fr' });
+    r.positionSent(serverFramePoint(DUNGEON, 40, -86, -6), { cell: DUNGEON, kind: 'mts', contact: true, motion: 'tr' });
+    r.positionSent(serverFramePoint(DUNGEON, 40, -86, -6), { cell: DUNGEON, kind: 'mts', contact: true, motion: 'r' });
+    r.actionSent(GameActionType.ChangeCombatMode);
+    r.serverMoved('blip', to, { indoors: true, cell: DUNGEON, body: serverFramePoint(DUNGEON, 40, -86, -6), heading: SOUTH, pkt: { fpWas: 1, fpNow: 3, tpWas: 0, tpNow: 0, flags: 5, vel: 4.2 } });
+    const sent = JSON.parse(bodies[bodies.length - 1]) as Record<string, unknown>;
+    const kept = sanitizeClientPortal(sent) as unknown as Record<string, unknown>;
+    const want = { bodyTo: 7, bodyDist: 0, fwdTo: 7, stanceMs: 0, mtsPrev2Cmd: 'fr', mtsPrev2Ms: 0, fpWas: 1, fpNow: 3, tpWas: 0, tpNow: 0, fFlags: 5, fVel: 4.2 };
+    expect(sent).toMatchObject({ ...want, mtsCmd: 'r', mtsPrevCmd: 'tr' });
+    expect(kept).toMatchObject(want);
+    const junk = sanitizeClientPortal({ ...sent, bodyTo: 'far', bodyDist: 1e9, fwdTo: null, stanceMs: -1, mtsPrev2Cmd: 'running', mtsPrev2Ms: 1e12, fpWas: 0x10000, fpNow: 1.5, tpWas: '3', tpNow: -1, fFlags: 8, fVel: 5000 }) as unknown as Record<string, unknown>;
+    expect(junk).toMatchObject({ bodyTo: null, bodyDist: null, fwdTo: null, stanceMs: null, mtsPrev2Cmd: null, mtsPrev2Ms: null, fpWas: null, fpNow: null, tpWas: null, tpNow: null, fFlags: null, fVel: null });
+    expect(sanitizeClientPortal({ ...sent, fwdTo: -7.04 })).toMatchObject({ fwdTo: -7 });
+    const old = { ...sent };
+    for (const k of Object.keys(want)) delete old[k];
+    expect(sanitizeClientPortal(old)).toMatchObject({ bodyTo: null, fwdTo: null, stanceMs: null, mtsPrev2Cmd: null, fpWas: null, fFlags: null, fVel: null });
     expect(JSON.stringify(sent).length).toBeLessThan(CLIENT_PREWORLD_MAX_BODY);
   });
 });

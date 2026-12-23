@@ -244,6 +244,14 @@ describe('outbound actions against the real 1999 client', () => {
     }
   });
 
+  // The end-of-retail Jump's own Position (JumpPack::Pack @ 00516d10): somewhere ELSE than any position the
+  // codec holds, so these tests show the 1999 codec still sends its own choice and never this one
+  // (BUG.jump-without-position changed the EoL shape, not what the 1999 server is sent).
+  const EOL_JUMP_POS = (seqs: number[]) => ({
+    landblockId: 0x11220033, x: 91, y: 92, z: 93, qw: 0, qx: 1, qy: 0, qz: 0,
+    instanceSequence: seqs[0], serverControlSequence: seqs[1], teleportSequence: seqs[2], forcePositionSequence: seqs[3],
+  });
+
   it('Jump: our EoL Jump + the last position sent = the client\'s 0xF61B, byte for byte', () => {
     const jump = actions.find((m) => m.inner === 0xf61b)!.data;
     expect(jump.length).toBe(68);
@@ -253,7 +261,7 @@ describe('outbound actions against the real 1999 client', () => {
     const seqs = [r.u16(), r.u16(), r.u16(), r.u16()];
     expect(r.remaining).toBe(0);
     const { a, logs } = adapter();
-    const eolJump = serializeGameAction(seqOf(jump), GameActionType.Jump, buildJumpActionPayload(extent, vx, vy, vz, seqs[0], seqs[1], seqs[2], seqs[3]));
+    const eolJump = serializeGameAction(seqOf(jump), GameActionType.Jump, buildJumpActionPayload(extent, vx, vy, vz, EOL_JUMP_POS(seqs)));
     expect(a.outbound(eolJump)).toBeNull(); // no position yet: not sent
     expect(logs.some((l) => /Jump before any position/.test(l))).toBe(true);
     const pos = {
@@ -272,7 +280,7 @@ describe('outbound actions against the real 1999 client', () => {
     let me = 0;
     registerMovement1999(c, { playerGuid: () => me });
     const a = new Adapter1999(c, { account: 'acjs', log: (m) => logs.push(m) });
-    const eolJump = serializeGameAction(9, GameActionType.Jump, buildJumpActionPayload(0.5, 0, 1, 4, 1, 2, 3, 4));
+    const eolJump = serializeGameAction(9, GameActionType.Jump, buildJumpActionPayload(0.5, 0, 1, 4, EOL_JUMP_POS([1, 2, 3, 4])));
     // PositionPack: flags 0x34 (contact, no qx/qy), cell, origin, qw, qz, 4 × u16.
     const move = (guid: number, cell: number, x: number) => new Writer1999().u32(0xf748).u32(guid)
       .u32(0x34).u32(cell).f32(x).f32(20).f32(30).f32(0.6).f32(0.8).u16(1).u16(5).u16(0).u16(0).toBytes();

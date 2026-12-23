@@ -553,6 +553,12 @@ export const PORTAL_OUTCOMES = ['portal_use_failed', 'portal_refused', 'portal_c
  * last movement of our own body) and `castMs` (renderer UNASKED_MOVE has the reading).
  * TELEM.unasked-move-stood-why (2026-12-22): `stood` / `stoodMs` / `stoodAgo` (renderer telemetry/StandLedger.ts: the
  * last 300 ms+ in which the page's body stood though its commands asked it to move: cause letters + ms, total, ms since).
+ * TELEM.unasked-move-stop-overshoot (2026-12-22): `bodyTo` / `bodyDist` (m from the page's body just before the
+ * placement to the placement / to the last position sent), `fwdTo` (the part of body → placement along the body's
+ * facing: + ahead, − behind), `stanceMs` (ms since the last combat mode change sent), `mtsPrev2Cmd` / `mtsPrev2Ms`
+ * (the third-last MoveToState), `fpWas` / `fpNow` / `tpWas` / `tpNow` (the force-position and teleport stamps held
+ * before the forcing packet and the packet's), `fFlags` (its PositionPack flags' low three bits: 1 velocity, 2
+ * placement id, 4 grounded) and `fVel` (its velocity's size, m/s) (renderer UNASKED_MOVE has the reading).
  */
 export const PORTAL_UNASKED_VIAS = ['tp', 'blip', 'recreate'] as const;
 /** renderer PortalUseReporter MTS_VIAS. */
@@ -781,6 +787,19 @@ export interface ClientPortalUnaskedMoveEvent extends WorldIds {
   stood: string | null;
   stoodMs: number | null;
   stoodAgo: number | null;
+  /** TELEM.unasked-move-stop-overshoot (2026-12-22) — the body against the placement, the last stance change, the third-last MoveToState, the forcing packet's stamps, flags and velocity. */
+  bodyTo: number | null;
+  bodyDist: number | null;
+  fwdTo: number | null;
+  stanceMs: number | null;
+  mtsPrev2Cmd: string | null;
+  mtsPrev2Ms: number | null;
+  fpWas: number | null;
+  fpNow: number | null;
+  tpWas: number | null;
+  tpNow: number | null;
+  fFlags: number | null;
+  fVel: number | null;
   /** TELEM.unasked-move-echo-trail (2026-12-22) — the server's last echoes of our own position before the snap: [ms before, m from what we had sent, dz, ms that send was old]. */
   echo: Array<[number, number | null, number | null, number | null]> | null;
   tp?: PortalTeleportState;
@@ -875,6 +894,18 @@ function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, 
       stood: match(b.stood, STOOD_CODE),
       stoodMs: uint(b.stoodMs, 999_999),
       stoodAgo: uint(b.stoodAgo, 86_400_000),
+      bodyTo: metres(b.bodyTo, 100_000, 1),
+      bodyDist: metres(b.bodyDist, 100_000, 1),
+      fwdTo: metres(b.fwdTo, 100_000, 1),
+      stanceMs: uint(b.stanceMs, 86_400_000),
+      mtsPrev2Cmd: match(b.mtsPrev2Cmd, MOTION_CODE),
+      mtsPrev2Ms: uint(b.mtsPrev2Ms, 86_400_000),
+      fpWas: uint(b.fpWas, 0xffff),
+      fpNow: uint(b.fpNow, 0xffff),
+      tpWas: uint(b.tpWas, 0xffff),
+      tpNow: uint(b.tpNow, 0xffff),
+      fFlags: uint(b.fFlags, 7),
+      fVel: metres(b.fVel, 1000, 1),
       echo: echoTrail(b.echo),
       ...teleportStateField(b.tp),
     };
