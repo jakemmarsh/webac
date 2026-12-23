@@ -9,6 +9,7 @@ import { Sound } from '@ac/shared';
 import type { TextureSamplingRule } from '../models/TextureSamplerPrefs.js';
 import type { LightColourRule, PointLightRule } from '../models/RetailLighting.js';
 import type { LightPoolRule } from '../effects/DatLightBudget.js';
+import { RETAIL_STICKY, type StickyRules } from '../world/RemotePhysics.js';
 import { releaseCanvases } from '../ui/CanvasRelease.js';
 
 /** The chargen "you have unspent credits" requesters (gmCharGenMainUI::DoFinish / the 1999 CG pages). */
@@ -90,6 +91,12 @@ export interface EraWorldRules {
    * 1999 arc step (half a pixel on a 1999 screen, several today) is a browser-UX exception.
    */
   skyObjectsOnTick: boolean;
+  /**
+   * How our own body is held to a sticky melee target (controllers/PlayerSticky.ts, BUG.local-player-sticky-target).
+   * End of retail: world/RemotePhysics.ts RETAIL_STICKY. 1999: StickTo @ 0x4a50a0 5 s, adjust_offset @ 0x4a5160
+   * 20 m/s and cylinder_distance @ 0x4ade50.
+   */
+  playerSticky: StickyRules;
   /**
    * The degrade (LOD) pick subtracts the Degrade Distance preference from the viewer distance.
    * End of retail: GfxObjDegradeInfo::get_degrade @ 0051e4b0 (|dist| − Render::s_rDegradeDistance,
@@ -252,6 +259,7 @@ export const EOR_WORLD_RULES: EraWorldRules = Object.freeze({
   afterCharacterCreate: 'enterWorld' as const,
   selectionFlipEndCount: 5,
   skyObjectsOnTick: false,
+  playerSticky: RETAIL_STICKY,
   degradeDistanceShift: true,
   inventoryRequestBusy: false,
   chatHistory: Object.freeze({ unit: 'glyphs' as const, max: 10000, trimTo: 7500 }),
@@ -292,6 +300,7 @@ export const AC1999_WORLD_RULES: EraWorldRules = Object.freeze({
   afterCharacterCreate: 'characterSelect' as const,
   selectionFlipEndCount: 3,
   skyObjectsOnTick: true,
+  playerSticky: Object.freeze({ timeoutS: 5, flatSpeed: 20, heightAware: true }),
   degradeDistanceShift: false,
   inventoryRequestBusy: true,
   chatHistory: Object.freeze({ unit: 'lines' as const, max: 300, trimTo: 200 }),

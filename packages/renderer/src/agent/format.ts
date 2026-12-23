@@ -36,7 +36,7 @@ export function unplacedText(u: { name: string; count: number; unseen?: { dist: 
   const art = /^the /i.test(u.name) ? '' : /^[aeiou]/i.test(u.name) ? 'an ' : 'a ';
   const where = u.unseen
     ? `it's in a room out of your sight, ${u.unseen.dist.toFixed(0)} m ${compassPoint(u.unseen.bearing)}${Math.abs(u.unseen.dz) >= 2 ? `, ${Math.abs(u.unseen.dz).toFixed(0)} m ${u.unseen.dz > 0 ? 'up' : 'down'}` : ''} by the server's last placement`
-    : `none of that name is in sight within reach of you, and your client knows of none in the rooms out of your sight`;
+    : `none of that name is in sight within reach of you, and your client holds none in the rooms out of your sight either`;
   return `${art}${u.name} you can't see (${u.count}× in 10 s): ${where}. Its melee reaches through a wall or shut door (the server checks distance only); its bolts need a clear line from it, so they come through an opening into its room. Step away from the wall, or go into its room to fight it`;
 }
 

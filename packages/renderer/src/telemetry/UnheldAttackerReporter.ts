@@ -1,0 +1,94 @@
+/**
+ * TELEM.attacker-unheld (2026-12-23) — one `attacker_unheld` client_world event when something hits (or misses) the
+ * player and the client holds no live creature of the attacker's name. A connector agent in Yanshi Tunnels (JawnTide,
+ * 0x01D0010A) was hit by drudges its client had no object for. An attack notification carries only a name, so the event
+ * says what the table knows of that name (ServerObjectManager.attackerCensus): held in a room out of sight, let go by
+ * ObjectMaint, or how and how long ago the last one left, plus the messages parked for objects the client lacks. That
+ * tells a client that dropped the object from a server that stopped speaking of it (docs/monitoring.md).
+ *
+ * Counts, a hex cell and the wcid only: the attacker can be a player, so its name is never sent.
+ */
+import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
+import type { AttackerCensus } from '../world/ServerObjectManager.js';
+
+/** One event per name in this long. */
+export const UNHELD_REPEAT_MS = 60_000;
+export const MAX_UNHELD_EVENTS = 10;
+/** A name that left the table this recently is its last blow still arriving (a swing's or an arrow's), not an unseen attacker. */
+export const UNHELD_SETTLE_MS = 2_000;
+
+export interface UnheldAttackerEvent {
+  outcome: 'attacker_unheld';
+  era: string; server: string | null; trace: string; build: string;
+  cell: string | null;
+  wcid: number;
+  lost: number;
+  released: number;
+  creatures: number;
+  goneMs: number | null;
+  goneBy: AttackerCensus['goneBy'];
+  /** Messages waiting for an object the client does not hold (CObjectMaint::QueueBlobForObject's queue). */
+  parked: number;
+  /** Released objects re-made this page. */
+  revived: number;
+}
+
+export interface UnheldAttackerReporterOptions {
+  endpoint: string | null;
+  build: string;
+  trace: string;
+  era: () => string;
+  server: () => string | null;
+  /** The table's view of the name; null outside the world. */
+  census: (name: string) => AttackerCensus | null;
+  context: () => { cell: number | null; parked: number; revived: number };
+  now?: () => number;
+  send?: TelemetrySend;
+}
+
+export class UnheldAttackerReporter {
+  private readonly outbox: TelemetryOutbox;
+  private readonly now: () => number;
+  private readonly saidAt = new Map<string, number>();
+  private sent = 0;
+
+  constructor(private readonly opts: UnheldAttackerReporterOptions) {
+    this.now = opts.now ?? (() => performance.now());
+    this.outbox = new TelemetryOutbox(opts.send ?? defaultTelemetrySend, this.now, true);
+  }
+
+  /** `name` attacked the player (DefenderNotification / EvasionDefender). Returns whether it reported. */
+  attacked(name: string): boolean {
+    if (!name || this.sent >= MAX_UNHELD_EVENTS) return false;
+    const key = name.toLowerCase();
+    const now = this.now();
+    const said = this.saidAt.get(key);
+    if (said !== undefined && now - said < UNHELD_REPEAT_MS) return false;
+    try {
+      const c = this.opts.census(name);
+      if (!c || c.live > 0 || c.dying > 0 || (c.goneMs !== null && c.goneMs < UNHELD_SETTLE_MS)) return false;
+      const x = this.opts.context();
+      this.saidAt.set(key, now);
+      this.sent++;
+      const ev: UnheldAttackerEvent = {
+        outcome: 'attacker_unheld',
+        era: this.opts.era(), server: this.opts.server(), trace: this.opts.trace, build: this.opts.build,
+        cell: x.cell ? (x.cell >>> 0).toString(16).padStart(8, '0') : null,
+        wcid: c.wcid, lost: c.lost, released: c.released, creatures: c.creatures, goneMs: c.goneMs, goneBy: c.goneBy,
+        parked: x.parked, revived: x.revived,
+      };
+      if (this.opts.endpoint) {
+        this.outbox.retry();
+        this.outbox.post(this.opts.endpoint, JSON.stringify(ev));
+      }
+      return true;
+    } catch { return false; } // telemetry never breaks the combat line
+  }
+
+  /** online → retry; a hidden page sends what waits (keepalive fetch), a leaving one by beacon. */
+  install(win: Pick<Window, 'addEventListener'>, doc: Pick<Document, 'addEventListener'> & { visibilityState?: string }): void {
+    this.outbox.install(win);
+    win.addEventListener('pagehide', () => this.outbox.retry(true));
+    doc.addEventListener('visibilitychange', () => { if (doc.visibilityState === 'hidden') this.outbox.retry(true); });
+  }
+}

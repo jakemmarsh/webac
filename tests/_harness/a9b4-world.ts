@@ -76,10 +76,10 @@ export async function buildA9b4World(options: { interiors?: boolean; blockers?: 
  * WaterMap), every LandblockInfo building and static, its procedural scenery, with `interiors` its walkable
  * interior cells and their statics, and `blockers` (server objects: doors, NPCs) as main.ts registers them.
  * `dats` opens another era's portal / cell DATs (dat-sets/…) instead of the end-of-retail ones; `ac1999` serves
- * them through the 1999 overlays (Ac1999Overlay.ts) as the AC1999 lane does.
+ * them through the 1999 overlays (Ac1999Overlay.ts) as the AC1999 lane does. `around: 1` adds the eight blocks round
+ * it (2: the 24), as the client streams a town and its country together: a town wall can stand on a block's edge.
  */
-export async function buildLandblockWorld(BX: number, BY: number, options: { interiors?: boolean; blockers?: A9b4Blocker[]; dats?: { portal: string; cell: string; ac1999?: boolean } } = {}): Promise<(slide?: SlideState, stateOf?: (guid: number) => number | undefined) => MovementServices> {
-  const OX = BX * 192, OY = BY * 192;
+export async function buildLandblockWorld(BX: number, BY: number, options: { interiors?: boolean; around?: number; blockers?: A9b4Blocker[]; dats?: { portal: string; cell: string; ac1999?: boolean } } = {}): Promise<(slide?: SlideState, stateOf?: (guid: number) => number | undefined) => MovementServices> {
   const portalDb = openDat(options.dats?.portal ?? DAT_PATHS.portal);
   const cellDb = openDat(options.dats?.cell ?? DAT_PATHS.cell);
   if (options.dats?.ac1999) {
@@ -104,46 +104,8 @@ export async function buildLandblockWorld(BX: number, BY: number, options: { int
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const table = (region as any).landDefs?.landHeightTable ?? (region as any).landHeightTable;
   const terrain = new TerrainCollision();
-  const lbId = ((BX << 24) | (BY << 16) | 0xffff) >>> 0;
-  const lb = CellLandblock.read(new DatReader(cellDb.getFileData(lbId)!));
-  terrain.setLandblock(BX, BY, { heights: lb.heights.map((h: number) => table[h]), blockX: BX, blockY: BY });
   const water = new WaterMap();
-  if (BX === A9B4.BX && BY === A9B4.BY) water.setLandblock(BX, BY, new Array(256).fill(1));
-  else {
-    const { LandblockMesh } = await import('../../packages/renderer/src/terrain/LandblockMesh.js');
-    water.setLandblock(BX, BY, new LandblockMesh({ heights: lb.heights, terrain: lb.terrain }).cellCornerTerrainTypes);
-  }
   const collider = new DungeonCollision();
-  const info = new LandblockInfo(new DatReader(cellDb.getFileData(((lbId & 0xffff0000) | 0xfffe) >>> 0)!));
-  const { collisionKey: keyOf } = await import('../../packages/renderer/src/world/DungeonCollision.js');
-  const blockKey = (BX << 8) | BY;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  for (const o of [...((info as any).buildings ?? []).map((b: any, i: number) => ({ id: b.modelId, frame: b.frame, building: true, i })), ...((info as any).objects ?? []).map((s: any, i: number) => ({ id: s.id, frame: s.frame, building: false, i }))]) {
-    const phys = resolveObjectPhysics(o.id, src);
-    if (!phys) continue;
-    // The streamer's keys (LandblockObjectStreamer): a land-cell source is known by them (DungeonCollision landCell).
-    addObjectCollision(collider, (a, j) => (o.building ? keyOf.building(blockKey, o.i, a, j) : keyOf.landblockStatic(blockKey, o.i, a, j)),
-      phys, o.frame.origin, o.frame.orientation, 1, OX, OY, { building: o.building });
-  }
-  if (options.interiors) {
-    const { EnvCellRenderer } = await import('../../packages/renderer/src/world/EnvCellRenderer.js');
-    const { collectBuildingStabCells, collectWalkableCells } = await import('../../packages/renderer/src/world/buildingCells.js');
-    const { collisionKey } = await import('../../packages/renderer/src/world/DungeonCollision.js');
-    const env = new EnvCellRenderer(portalDb, cellDb, mf, sr, mr);
-    const prefix = ((BX << 24) | (BY << 16)) >>> 0;
-    const stab = collectBuildingStabCells(info.buildings, info.numCells);
-    const walkable = collectWalkableCells(stab, info.numCells, (idx) => env.loadEnvCell((prefix | idx) >>> 0)?.cellPortals);
-    for (const idx of [...walkable].sort((a, b) => a - b)) {
-      const cellId = (prefix | idx) >>> 0;
-      const cd = env.getCellCollisionData(cellId);
-      if (cd) collider.addCell(cellId, cd.cellStruct, cd.position, cd.outsidePortalPolygonIds, cd.neighborCellIds);
-      const envCell = env.loadEnvCell(cellId);
-      envCell?.staticObjects.forEach((s, si) => {
-        const model = resolveObjectPhysics(s.id, src);
-        if (model) addObjectCollision(collider, (kind, i) => collisionKey.cellStatic(cellId, si, kind, i), model, s.frame.origin, s.frame.orientation, 1, OX, OY);
-      });
-    }
-  }
   // The block's procedural scenery (trees, rocks, plants) with its physics,
   // as the outdoor streamer registers it (LandblockScenery).
   const { createLandblockSceneryBuilder } = await import('../../packages/renderer/src/world/LandblockScenery.js');
@@ -151,8 +113,56 @@ export async function buildLandblockWorld(BX: number, BY: number, options: { int
     cellDb, portalDb, regionDesc: region, hasModel: () => true,
     objectPhysics: (id) => resolveObjectPhysics(id, src), collision: collider, warn: { warn: () => {} },
   });
-  const built = scenery(BX, BY);
-  sceneryCount = built?.entries.length ?? 0;
+  sceneryCount = 0;
+  const addBlock = async (BX: number, BY: number): Promise<void> => {
+    const OX = BX * 192, OY = BY * 192;
+    const lbId = ((BX << 24) | (BY << 16) | 0xffff) >>> 0;
+    const lbData = cellDb.getFileData(lbId);
+    if (!lbData) return;
+    const lb = CellLandblock.read(new DatReader(lbData));
+    terrain.setLandblock(BX, BY, { heights: lb.heights.map((h: number) => table[h]), blockX: BX, blockY: BY });
+    if (BX === A9B4.BX && BY === A9B4.BY) water.setLandblock(BX, BY, new Array(256).fill(1));
+    else {
+      const { LandblockMesh } = await import('../../packages/renderer/src/terrain/LandblockMesh.js');
+      water.setLandblock(BX, BY, new LandblockMesh({ heights: lb.heights, terrain: lb.terrain }).cellCornerTerrainTypes);
+    }
+    const infoData = cellDb.getFileData(((lbId & 0xffff0000) | 0xfffe) >>> 0);
+    const info = infoData ? new LandblockInfo(new DatReader(infoData)) : null;
+    const { collisionKey: keyOf } = await import('../../packages/renderer/src/world/DungeonCollision.js');
+    const blockKey = (BX << 8) | BY;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    for (const o of [...((info as any)?.buildings ?? []).map((b: any, i: number) => ({ id: b.modelId, frame: b.frame, building: true, i })), ...((info as any)?.objects ?? []).map((s: any, i: number) => ({ id: s.id, frame: s.frame, building: false, i }))]) {
+      const phys = resolveObjectPhysics(o.id, src);
+      if (!phys) continue;
+      // The streamer's keys (LandblockObjectStreamer): a land-cell source is known by them (DungeonCollision landCell).
+      addObjectCollision(collider, (a, j) => (o.building ? keyOf.building(blockKey, o.i, a, j) : keyOf.landblockStatic(blockKey, o.i, a, j)),
+        phys, o.frame.origin, o.frame.orientation, 1, OX, OY, { building: o.building });
+    }
+    if (options.interiors && info) {
+      const { EnvCellRenderer } = await import('../../packages/renderer/src/world/EnvCellRenderer.js');
+      const { collectBuildingStabCells, collectWalkableCells } = await import('../../packages/renderer/src/world/buildingCells.js');
+      const { collisionKey } = await import('../../packages/renderer/src/world/DungeonCollision.js');
+      const env = new EnvCellRenderer(portalDb, cellDb, mf, sr, mr);
+      const prefix = ((BX << 24) | (BY << 16)) >>> 0;
+      const stab = collectBuildingStabCells(info.buildings, info.numCells);
+      const walkable = collectWalkableCells(stab, info.numCells, (idx) => env.loadEnvCell((prefix | idx) >>> 0)?.cellPortals);
+      for (const idx of [...walkable].sort((a, b) => a - b)) {
+        const cellId = (prefix | idx) >>> 0;
+        const cd = env.getCellCollisionData(cellId);
+        if (cd) collider.addCell(cellId, cd.cellStruct, cd.position, cd.outsidePortalPolygonIds, cd.neighborCellIds);
+        const envCell = env.loadEnvCell(cellId);
+        envCell?.staticObjects.forEach((s, si) => {
+          const model = resolveObjectPhysics(s.id, src);
+          if (model) addObjectCollision(collider, (kind, i) => collisionKey.cellStatic(cellId, si, kind, i), model, s.frame.origin, s.frame.orientation, 1, OX, OY);
+        });
+      }
+    }
+    const built = scenery(BX, BY);
+    sceneryCount += built?.entries.length ?? 0;
+  };
+  await addBlock(BX, BY);
+  const around = options.around ?? 0;
+  for (let dx = -around; dx <= around; dx++) for (let dy = -around; dy <= around; dy++) if (dx || dy) await addBlock(BX + dx, BY + dy);
   const blockers = options.blockers ?? [];
   return (slide, stateOf) => ({
     dungeonCollision: null, outdoorCollision: collider, terrain, water,

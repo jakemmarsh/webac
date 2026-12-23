@@ -534,6 +534,14 @@ export interface RouteOptions {
    */
   closed?: Vec3[];
   /**
+   * Whether the body walks from where it stands to a point (the walk's collision probe). A `closed` door leaves out every
+   * doorway near it, the one behind you too: Yanshi Tunnels' locked door 0x01D00107 stands in a cell 0.5 m deep between
+   * two doorways, and the Use leaves the body in it, so every walk refused there had "no doorway route" out of the cell
+   * and gave up against the door, though 0x01D00100 has an open way round (2026-12-23). A left-out doorway of the start
+   * cell counts again, for leaving it, when the body walks to STEP_THROUGH_M past it.
+   */
+  walksTo?: (p: Vec3) => boolean;
+  /**
    * Doorways (their centroids, as a route point gives them) the walk found it can't pass: a fall through a
    * floor opening with a rail round it higher than the player's jump clears. The AC1999 tutorial's balcony
    * fence is 2 m tall: below Jump 65 the way down is the ramp and the key room's locked door (2026-10-11).
@@ -573,6 +581,8 @@ export const LEAP_PENALTY_M = 20;
 
 /** How near a doorway a door that would not open stands (seen from above; within 3 m of height). */
 export const CLOSED_DOOR_M = 2.5;
+/** How far past a doorway the body must walk for it to be open from here (RouteOptions.walksTo): clear of its frame. */
+export const STEP_THROUGH_M = 0.6;
 const shutIn = (d: CellDoor, closed: Vec3[] | undefined): boolean => {
   const at = d.slanted ? slantFoot(d) : d.at;
   return !!closed?.some((c) => Math.hypot(c.x - at.x, c.y - at.y) <= CLOSED_DOOR_M && Math.abs(c.z - (d.bottom ?? d.at.z)) <= 3);
@@ -619,7 +629,16 @@ function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number,
   const pos = new Map<string, RoutePoint>();
   const door = new Map<string, CellDoor>();
   const cellsOf = new Map<string, number[]>();
-  const usable = (d: CellDoor): boolean => d.b !== 0xFFFF && !(bodySized && tooLow(d)) && !avoid.some((a) => samePoint(a, d.at)) && !shutIn(d, opts.closed);
+  // Doorways out of the start cell a shut door leaves out that the body walks out by all the same (walksTo).
+  const outBy = new Set<string>();
+  const usable = (d: CellDoor): boolean => d.b !== 0xFFFF && !(bodySized && tooLow(d)) && !avoid.some((a) => samePoint(a, d.at)) && (!shutIn(d, opts.closed) || outBy.has(key(d)));
+  const mid = opts.walksTo && opts.closed?.length ? g.centers?.get(fromCell) : undefined;
+  if (mid) for (const d of g.doors.get(fromCell) ?? []) {
+    const h = Math.hypot(d.normal.x, d.normal.y);
+    if (h < 0.5 || !shutIn(d, opts.closed)) continue;
+    const out = ((mid.x - d.at.x) * d.normal.x + (mid.y - d.at.y) * d.normal.y > 0 ? -1 : 1) * STEP_THROUGH_M / h;
+    if (opts.walksTo!({ x: d.at.x + d.normal.x * out, y: d.at.y + d.normal.y * out, z: from.z })) outBy.add(key(d));
+  }
   for (const [cell, list] of g.doors) for (const d of list) {
     if (!usable(d)) continue;
     const k = key(d);

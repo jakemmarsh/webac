@@ -137,7 +137,10 @@ describe('agent play reports 2026-10-11 (evening)', () => {
     expect(u.message).toMatch(/you are still 25\.0 m from Aun Taguauri the Healer: the walk there didn't arrive/);
   });
 
-  it('a far walk whose straight stretch ends in a lake goes as far as it can and round it, not "stuck" with no step taken', async () => {
+  // The far search now finds the way round first (2026-12-23); the turned stretches stay for when it finds none.
+  it.each([['by the far search', AgentApi.FAR_MAX_NODES, /the way round is \d+ m/], ['by turned stretches when that finds none', 1, /turned 90° (left|right)/]] as const)('a far walk whose straight stretch ends in a lake goes round it, not "stuck" with no step taken: %s', async (_how, nodes, how) => {
+    const before = AgentApi.FAR_MAX_NODES;
+    AgentApi.FAR_MAX_NODES = nodes;
     // The Timaru lake (42N 78-79W): water 60 m round a point 80 m north, the goal 200 m north. Before, every
     // search aimed into the water and the walk gave up "stuck 180.0 m short (no walkable way …)" from the shore.
     host.wall = (x, y) => Math.hypot(x - 80, y - 100) < 60;
@@ -145,9 +148,10 @@ describe('agent play reports 2026-10-11 (evening)', () => {
     let r: Awaited<ReturnType<AgentApi['walkTo']>> | null = null;
     void api.walkTo('200m north', { within: 2, timeoutMs: 300_000 }).then((x) => { r = x; });
     for (let i = 0; i < 2400 && !r; i++) { run(api, host, 100); await Promise.resolve(); await Promise.resolve(); }
+    AgentApi.FAR_MAX_NODES = before;
     expect(r).toMatchObject({ ok: true });
     expect(host.me.y).toBeGreaterThan(215);
-    expect(log.mock.calls.some(([t]) => /turned 90° (left|right)/.test(String(t)))).toBe(true);
+    expect(log.mock.calls.some(([t]) => how.test(String(t)))).toBe(true);
     log.mockRestore();
   });
 

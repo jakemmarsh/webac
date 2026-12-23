@@ -12,7 +12,7 @@
  * portal and slid along the wall into the corner. ac_use did the same through the server's straight MoveTo (the use
  * only walked our planner's way for doorway routes).
  *
- * Fix (AgentApi): outdoors, when the 35 m search was boxed, one far search (A* on a 2 m grid, 80 m margin) before the
+ * Fix (AgentApi): outdoors, when the 35 m search was boxed, one far search (A* on a 2 m grid; its margin was 80 m, 150 m since Yanshi, 2026-12-23) before the
  * jumps; ac_use / ac_give / a melee attack walk the planner's way first when a straight line toward the object stops
  * short in the client's own collision; a turn or jump by hand ends a walk or follow; a walk that ends stuck where an
  * earlier one toward the same goal did says so.
@@ -60,7 +60,7 @@ describe('a walk to a goal behind a long wall goes round by its gate (Arwic, 202
     expect(r.ok, r.message).toBe(true);
     expect(r.message).toMatch(/^arrived/);
     expect(Math.hypot(host.me.x - 90.56, host.me.y - 140.36)).toBeLessThan(6);
-    expect(lines.some((l) => /searching 80 m round on a 2 m grid/.test(l))).toBe(true);
+    expect(lines.some((l) => /searching 150 m round on a 2 m grid/.test(l))).toBe(true);
     expect(lines.some((l) => /the way round is \d+ m/.test(l))).toBe(true);
   }, 120_000);
 

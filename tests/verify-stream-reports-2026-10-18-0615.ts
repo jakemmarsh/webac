@@ -217,7 +217,7 @@ describe('2. an attacker you can\'t see is named, with the server\'s last placem
   it('none of its name known anywhere: said so', () => {
     host.objs.delete(DARK);
     api.pushChat('Dark Marionette grazes your hand for 1 point of bludgeoning damage!', 0x15);
-    expect(formatObservation(api.observe())).toContain("hit by a Dark Marionette you can't see (1× in 10 s): none of that name is in sight within reach of you, and your client knows of none in the rooms out of your sight.");
+    expect(formatObservation(api.observe())).toContain("hit by a Dark Marionette you can't see (1× in 10 s): none of that name is in sight within reach of you, and your client holds none in the rooms out of your sight either.");
   });
 });
 

@@ -130,6 +130,8 @@ export const collisionKey = {
 export type CollisionSourceKind = 'p' | 'c' | 's';
 
 interface CellCollision extends GridEntry {
+  /** Its registry key (blockedBy). */
+  key: CollisionKey;
   bsp: CollisionBSPNode;
   /**
    * REND.per-frame-allocations — XY bounds (AC landblock-local, i.e. after
@@ -317,6 +319,8 @@ export interface GfxObjCollisionOptions {
  * Coordinates in world space (post block-offset), AC Z-up height optional.
  */
 interface CylinderObstacle extends GridEntry {
+  /** Its registry key (blockedBy). */
+  key: CollisionKey;
   /** World X (THREE space). */
   x: number;
   /** World Z (THREE space; AC Y after offset). */
@@ -342,6 +346,8 @@ interface CylinderObstacle extends GridEntry {
 
 /** A Setup `Sphere` obstacle (ACE Sphere.IntersectsSphere), world THREE space. */
 interface SphereObstacle extends GridEntry {
+  /** Its registry key (blockedBy). */
+  key: CollisionKey;
   x: number;
   y: number;
   z: number;
@@ -647,6 +653,13 @@ export class DungeonCollision {
   public collisionNormal: { x: number; z: number } | null = null;
 
   /**
+   * TELEM.unasked-move-body-trail — the source (registry key) the last getAdjustedMovement that was stopped or turned
+   * hit. Telemetry only: the reader sets it to null before the step it asks about, and another mover's test
+   * (withBody, withMoveState) leaves it as it was.
+   */
+  public blockedBy: CollisionKey | null = null;
+
+  /**
    * RECON.transition-stepup-stepdown-port.c.a — the land cell's terrain
    * polygon under a point (CLandCell::find_terrain_poly): its height, its
    * plane normal (three.js Y-up) and the water depth ObjectInfo::
@@ -736,7 +749,7 @@ export class DungeonCollision {
       playerRadius: this.playerRadius, playerHeight: this.playerHeight, stepUpHeight: this.stepUpHeight,
       bodySphereRadius: this.bodySphereRadius, bodySphereHeights: this.bodySphereHeights,
       bodyCell: this.bodyCell, lastShellCell: this.lastShellCell,
-      lastStepUp: this.lastStepUp, collisionNormal: this.collisionNormal,
+      lastStepUp: this.lastStepUp, collisionNormal: this.collisionNormal, blockedBy: this.blockedBy,
     };
     this.playerRadius = body.radius;
     this.playerHeight = body.height;
@@ -761,6 +774,7 @@ export class DungeonCollision {
       this.lastShellCell = saved.lastShellCell;
       this.lastStepUp = saved.lastStepUp;
       this.collisionNormal = saved.collisionNormal;
+      this.blockedBy = saved.blockedBy;
       this.scopeEpoch++;
     }
   }
@@ -774,6 +788,7 @@ export class DungeonCollision {
    */
   withMoveState<T>(state: CollisionMoveState, fn: () => T): T {
     const saved: CollisionMoveState = { lastStepUp: this.lastStepUp, collisionNormal: this.collisionNormal, lastShellCell: this.lastShellCell };
+    const blockedBy = this.blockedBy;
     this.lastStepUp = state.lastStepUp;
     this.collisionNormal = state.collisionNormal;
     this.lastShellCell = state.lastShellCell;
@@ -787,6 +802,7 @@ export class DungeonCollision {
       this.lastStepUp = saved.lastStepUp;
       this.collisionNormal = saved.collisionNormal;
       this.lastShellCell = saved.lastShellCell;
+      this.blockedBy = blockedBy;
       this.scopeEpoch++;
     }
   }
@@ -1053,10 +1069,10 @@ export class DungeonCollision {
   }
 
   /** Map.set semantics (a re-registered key keeps its original scan position) + the spatial grid. */
-  private registerCell(key: CollisionKey, data: Omit<CellCollision, 'seq' | 'gridCells' | 'landCell' | 'envCellId'>): void {
+  private registerCell(key: CollisionKey, data: Omit<CellCollision, 'key' | 'seq' | 'gridCells' | 'landCell' | 'envCellId'>): void {
     const prev = this.cells.get(key);
     const landCell = data.building || landKey(key);
-    const entry: CellCollision = { ...data, landCell, envCellId: landCell ? 0 : envCellOfKey(key), seq: prev ? prev.seq : this.nextSeq++, gridCells: [] };
+    const entry: CellCollision = { ...data, key, landCell, envCellId: landCell ? 0 : envCellOfKey(key), seq: prev ? prev.seq : this.nextSeq++, gridCells: [] };
     if (prev) this.cellGrid.remove(prev);
     this.cells.set(key, entry);
     this.scopeEpoch++;
@@ -1196,6 +1212,7 @@ export class DungeonCollision {
     const prev = this.cylinders.get(key);
     if (prev) this.cylinderGrid.remove(prev);
     const entry: CylinderObstacle = {
+      key,
       x: worldX, z: worldZ, radius, bottomY, topY,
       inCell: typeof key === 'string' && key.startsWith('cs:'),
       landCell: landKey(key), envCellId: envCellOfKey(key),
@@ -1228,6 +1245,7 @@ export class DungeonCollision {
     const prev = this.spheres.get(key);
     if (prev) this.sphereGrid.remove(prev);
     const entry: SphereObstacle = {
+      key,
       x: worldX, y: worldY, z: worldZ, radius,
       landCell: landKey(key), envCellId: envCellOfKey(key),
       seq: prev ? prev.seq : this.nextSeq++, gridCells: [],
@@ -1476,7 +1494,7 @@ export class DungeonCollision {
     pos: THREE.Vector3,
     deltaX: number,
     deltaZ: number,
-  ): { nx: number; nz: number; sphere: number; rise: number } | null {
+  ): { nx: number; nz: number; sphere: number; rise: number; key: CollisionKey } | null {
     if (this.cylinders.size === 0 && this.spheres.size === 0) return null;
     const destX = pos.x + deltaX;
     const destZ = pos.z + deltaZ;
@@ -1513,7 +1531,7 @@ export class DungeonCollision {
           const cz = pos.z - cyl.z;
           const cur2 = cx * cx + cz * cz;
           if (cur2 <= radsum * radsum && dist2 >= cur2) continue; // escaping an overlap
-          return { ...radialNormal(cx, cz, dx, dz), sphere: si, rise: r + cyl.topY - cy };
+          return { ...radialNormal(cx, cz, dx, dz), sphere: si, rise: r + cyl.topY - cy, key: cyl.key };
         }
       }
     }
@@ -1533,7 +1551,7 @@ export class DungeonCollision {
           const cz = pos.z - sph.z;
           const cur2 = cx * cx + dy * dy + cz * cz;
           if (cur2 <= radsum * radsum && dist2 >= cur2) continue; // escaping an overlap
-          return { ...radialNormal(cx, cz, dx, dz), sphere: si, rise: sph.radius + r - dy };
+          return { ...radialNormal(cx, cz, dx, dz), sphere: si, rise: sph.radius + r - dy, key: sph.key };
         }
       }
     }
@@ -1566,6 +1584,7 @@ export class DungeonCollision {
     }
     if (cylHit) {
       this.setCollisionNormal(cylHit.nx, cylHit.nz);
+      this.blockedBy = cylHit.key;
       // Slide along the cylinder tangent (perpendicular to the outward normal).
       // Tangent direction: rotate normal 90° in XZ plane → (-nz, nx).
       // Project movement onto tangent: t = (delta · tangent) * tangent.
@@ -1611,6 +1630,7 @@ export class DungeonCollision {
     const dotMN = acMovement.x * acNormal.x + acMovement.y * acNormal.y;
     if (dotMN >= 0) return [deltaX, deltaZ]; // moving away
     this.setCollisionNormal(acNormal.x, acNormal.y, acNormal.z);
+    this.blockedBy = hitCell.key;
 
     const slideX = acMovement.x - dotMN * acNormal.x;
     const slideY = acMovement.y - dotMN * acNormal.y;
@@ -1634,6 +1654,7 @@ export class DungeonCollision {
       const dot2 = slideX * n2.x + slideY * n2.y;
       if (dot2 < 0) {
         this.setCollisionNormal(n2.x, n2.y, n2.z);
+        this.blockedBy = slideHit.cell.key;
         const sx2 = slideX - dot2 * n2.x;
         const sy2 = slideY - dot2 * n2.y;
         if (Math.abs(sx2) > 0.001 || Math.abs(sy2) > 0.001) {

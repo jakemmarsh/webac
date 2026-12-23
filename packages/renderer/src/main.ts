@@ -89,7 +89,7 @@ import { TeleportAnimState } from './effects/PortalSpaceModel.js';
 import { pickRetailTableSound, retailCompassHeading, resolveAnchorSoundTable, resolveServerSound, SOUND_TABLE_KEY, type ServerSoundOutcome } from './audio/RetailSound.js';
 import { setObjectLightSink, syncObjectLights, releaseObjectLightsIn, stripClonedObjectLights } from './effects/ObjectLights.js';
 import { ExamineFigurePoser } from './ui/ExamineFigurePose.js';
-import { gateObjectHandlers, createObjectBlobGate } from './world/ObjectBlobGate.js';
+import { gateObjectHandlers, createObjectBlobGate, worldTableDeps } from './world/ObjectBlobGate.js';
 import { attachOnItemCreate, heldItemsOf } from './world/WieldAttach.js';
 import { resolveEmitterSprite } from './effects/EmitterSprite.js';
 import { TextureManager } from './models/TextureManager.js';
@@ -277,9 +277,11 @@ import { escapeAction } from './controllers/EscapeAction.js';
 import { maybeStopCompletely as maybeStopCompletelyImpl, stopCompletely as stopCompletelyImpl, type StopCompletelyDeps } from './controllers/StopCompletely.js';
 import { playerTeleported } from './controllers/PlayerTeleported.js';
 import { stoodCause } from './telemetry/StandLedger.js';
+import type { Blocker } from './telemetry/BodyTrail.js';
 import { GameLoop } from './GameLoop.js';
 import { MoveToManager, MoveType, performServerMovement, serverMovementStarts, serverMovementTarget, approachAnimInput, PLAYER_TURN_OMEGA, type MoveToHost } from './controllers/MoveToManager.js';
-import { adjustMotion, applyInterpretedMotion, removeInterpretedMotion, readyMotion, HoldKey, sequenceRootVelocity } from './world/RemoteMotion.js';
+import { adjustMotion, applyInterpretedMotion, removeInterpretedMotion, readyMotion, HoldKey, sequenceRootVelocity, maxSpeed } from './world/RemoteMotion.js';
+import { PlayerSticky } from './controllers/PlayerSticky.js';
 import { localSequenceStep } from './player/LocalSequenceStep.js';
 import { headingForYaw, yawForHeading } from './world/Heading.js';
 import { AttackRequestController, attackHeightForAction, attackDoneEndsChain, DUAL_WIELD_COMBAT_STYLE, OUT_OF_AMMO_ERROR, OUT_OF_AMMO_TEXT, type AttackHeightName } from './controllers/AttackRequest.js';
@@ -480,6 +482,7 @@ import { FramePhaseTimer, PHASE, ProgramCreationCounter, ProgramKindLog, Compile
 import { AutomationReporter } from './telemetry/AutomationReporter.js';
 import { RefusalReporter, scrubNames, showServerText } from './telemetry/RefusalReporter.js';
 import { knownObjectNames, pendingRequestDetail, castRefusalDetail, selectionRefusalDetail, CastPressTracker, type RefusalDetail, type PlacedObject } from './telemetry/RefusalTemplates.js';
+import { UnheldAttackerReporter } from './telemetry/UnheldAttackerReporter.js';
 import { ObjsendReporter, countReleasedInView, summarizeObjects, type ObjsendSnapshot } from './telemetry/ObjsendReporter.js';
 import { MoveLimiterReporter, RecentFrames } from './telemetry/MoveLimiterReporter.js';
 import { AttackRepeatReporter, type AttackBodyState, type AttackJumpState, type SelectionKind } from './telemetry/AttackRepeatReporter.js';
@@ -925,6 +928,8 @@ let portalUseReporter: PortalUseReporter | null = null;
 let objsendReporter: ObjsendReporter | null = null;
 /** BUG.movetostate-burst-abuse-close: the session's first outgoing-limiter engagement (telemetry/MoveLimiterReporter.ts). */
 let moveLimiterReporter: MoveLimiterReporter | null = null;
+/** TELEM.attacker-unheld — an attack by a creature the client holds none of (telemetry/UnheldAttackerReporter.ts). */
+let unheldAttackerReporter: UnheldAttackerReporter | null = null;
 /** TELEM.attack-repeat-ended: why a running repeat ended, and a body the server still holds after it (telemetry/AttackRepeatReporter.ts). */
 let attackRepeatReporter: AttackRepeatReporter | null = null;
 let attackRepeatBody: () => AttackBodyState = () => ({ forward: null, heldByServer: null, motionsPending: null, controlledByServer: null, moveToActive: null });
@@ -1515,6 +1520,7 @@ async function main() {
     era: () => activeEra.id,
     server: () => preworldServer(),
     snapshot: (guid) => portalSnapshot(guid),
+    blocker: (guid) => ownBodyBlocker(guid),
   });
   portalUseReporter.install(window, document);
   objsendReporter = new ObjsendReporter({
@@ -1529,6 +1535,16 @@ async function main() {
     heldGuids: () => serverObjectManager?.getAllObjects().keys() ?? [],
   });
   objsendReporter.install(window, document);
+  unheldAttackerReporter = new UnheldAttackerReporter({
+    endpoint: PreworldReporter.endpointFor(runtimeConfig.bridgeUrl),
+    build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
+    trace: preworldReporter.trace,
+    era: () => activeEra.id,
+    server: () => preworldServer(),
+    census: (name) => (gameStarted ? serverObjectManager?.attackerCensus(name) ?? null : null),
+    context: () => ({ cell: movementSync?.lastSentFrame?.cellId ?? null, parked: pendingPlayScripts.size, revived: serverObjectManager?.revivedCount ?? 0 }),
+  });
+  unheldAttackerReporter.install(window, document);
   moveLimiterReporter = new MoveLimiterReporter({
     endpoint: PreworldReporter.endpointFor(runtimeConfig.bridgeUrl),
     build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
@@ -3841,6 +3857,21 @@ async function main() {
     playerMoveToStopReason = reason;
     try { playerMoveTo.cancelMoveTo(); } finally { playerMoveToStopReason = null; }
   };
+  /** BUG.local-player-sticky-target — a server swing (or a sticky MoveTo's arrival) holds our body to its target. */
+  const playerSticky = new PlayerSticky({
+    position: () => ({ x: playerWorldX, y: playerWorldZ, z: playerFeetY }),
+    heading: () => headingForYaw(cameraController.playerYaw),
+    setHeading: (h) => { cameraController.playerYaw = yawForHeading(h); },
+    radius: () => (playerInDungeon ? dungeonCollision : outdoorCollision)?.playerRadius ?? DungeonCollision.PLAYER_RADIUS,
+    height: () => (playerInDungeon ? dungeonCollision : outdoorCollision)?.playerHeight ?? DungeonCollision.PLAYER_HEIGHT,
+    maxSpeed: () => maxSpeed(cameraController.runRate),
+    target: (id) => {
+      const obj = serverObjectManager?.getObject(id);
+      const t = obj && !obj.outOfWorld ? serverObjectManager!.targetInfo(id) : null;
+      return t && obj ? { ...t, teleportTs: obj.lastServerPosition?.teleportTs } : null;
+    },
+    cancelMoveTo: () => stopPlayerMoveTo('superseded'),
+  }, () => eraRules.world.playerSticky);
   /** The body in the MoveToManager's frame (its host's position()). */
   const playerMovePoint = () => ({ x: playerWorldX, y: playerWorldZ, z: playerFeetY });
   // The locomotion the MoveTo drives this frame (null = the player's own input).
@@ -3957,6 +3988,19 @@ async function main() {
    */
   function playerBodySpheres(): { z: number; radius: number }[] | null {
     return bodySpheresFromLayout((playerInDungeon ? dungeonCollision : outdoorCollision)?.bodySphereLayout);
+  }
+  /** TELEM.unasked-move-body-trail — a server object our body ran into, for `portal_unasked_move`'s `hit`. */
+  function ownBodyBlocker(guid: number): Blocker | null {
+    const obj = serverObjectManager?.getObject(guid);
+    if (!obj) return null;
+    const isPlayer = (obj.objectDescFlags & ObjectDescriptionFlag.Player) !== 0;
+    const sp = obj.serverPlace;
+    return {
+      kind: isPlayer ? 'player' : (obj.itemType & ItemType.Creature) !== 0 ? 'creature' : 'object',
+      dying: serverObjectManager!.isDying(guid),
+      offM: sp ? Math.hypot(obj.worldX - sp.worldX, obj.worldY - sp.worldY, obj.worldZ - sp.worldZ) : null,
+      wcid: isPlayer ? null : obj.weenieClassId,
+    };
   }
   function portalSnapshot(guid: number): PortalSnapshot | null {
     const o = serverObjectManager?.getObject(guid);
@@ -5984,6 +6028,7 @@ async function main() {
         combatController.autoAttack = false;
         meleeApproachTarget = resetMeleeChain();
         stopPlayerMoveTo('death'); // death ends a server MoveTo
+        playerSticky.unStick();
         gameUI.hudState.target = null;
         currentTargetGuid = null;
         // BUG.death-doesnt-clear-pending-casts — ACE's Player_Death.cs Die()
@@ -6443,6 +6488,7 @@ async function main() {
     if (!blip) portalUseReporter?.serverMoved(via, serverFramePoint(landblock, x, y, z), { indoors: isInteriorCellIndex(cellIndexOf(landblock)), cell: landblock, airborne: isPlayerAirborne, animAirborne: animController?.airborne ?? null, ...bodyForUnaskedMove() });
     portalUseReporter?.positionPlaced(serverFramePoint(landblock, x, y, z)); // BUG.portal-rim-brush-telemetry
     if (!blip) portalUseReporter?.teleportArrived(); // OBS.portal-fail-teleport-state
+    if (!blip) playerSticky.unStick(); // CPhysicsObj::teleport_hook @ 0x00514ed0; a blip has none
     // ASSESS — a teleport supersedes any in-flight smooth correction.
     activeCorrection = null;
     playerStepSmoother.reset();
@@ -6908,6 +6954,7 @@ async function main() {
     pendingAutoWield = null;
     pendingEquipmentActions.clear();
     stopPlayerMoveTo('teardown'); // world teardown ends a server MoveTo
+    playerSticky.unStick(); // CMotionInterp::HandleExitWorld @ 0x00527f30
     pendingTeleport = false;
     lastTeleportArrivalAt = null;
     activeCorrection = null;
@@ -9819,7 +9866,7 @@ async function main() {
     // BUG.portal-use-held-keys — a MoveToState while a Use is unanswered cancels ACE's walk (PORTAL_CANCELLED).
     movementSync.onMoveToStateSent = () => { portalCheckMoveSent = true; portalUseReporter?.movementSent(); };
     // BUG.portal-rim-brush-telemetry — the path the server sweeps the player along (where it can collide with a portal).
-    movementSync.onPositionSent = (f) => portalUseReporter?.positionSent(serverFramePoint(f.cellId, f.x, f.y, f.z), { cell: f.cellId, kind: f.kind, contact: f.contact, origin: f.origin, motion: f.motion });
+    movementSync.onPositionSent = (f) => portalUseReporter?.positionSent(serverFramePoint(f.cellId, f.x, f.y, f.z), { cell: f.cellId, kind: f.kind, contact: f.contact, origin: f.origin, motion: f.motion, body: { x: playerWorldX, y: playerWorldZ, heading: yawToAcHeading(cameraController.playerYaw) } });
     // BUG.stale-surface-cell-sent — a position about to name a building room the body is nowhere near went out
     // with the land cell instead: drop the room (the per-frame scan finds the real one) and report it once per
     // cell (ErrorReporter dedupes repeats into a count and caps the page's reports), so prod shows a recurrence.
@@ -10115,6 +10162,9 @@ async function main() {
             inDungeon: playerInDungeon, surfaceCell: currentSurfaceCellId, onGround: !isPlayerAirborne,
           });
         },
+        // BeginNextNode @ 00529cb0: a MoveTo with the Sticky flag (ACE's melee charge) sticks on arrival.
+        stickTo: (id) => playerSticky.stickTo(id, performance.now() / 1000),
+        unstick: () => playerSticky.unStick(),
         now: () => performance.now() / 1000,
       };
       playerMoveTo = new MoveToManager(host);
@@ -10123,8 +10173,10 @@ async function main() {
     serverObjectManager.onLocalPlayerServerMotion = (note) => {
       attackRepeatReporter?.serverMotion(note); // TELEM.attack-repeat-stuck-early-check: telemetry only
       portalUseReporter?.ownServerMotion(note.movementType, note.forwardCommand); // TELEM.unasked-move-server-drift: telemetry only
+      playerSticky.unStick(); // unpack_movement @ 0x00524440: any server movement first unsticks
       cameraController.loseControlToServer();
     };
+    serverObjectManager.onLocalPlayerStick = (id) => playerSticky.stickTo(id, performance.now() / 1000);
     // The player's stance is the style of the server's movement (retail sets
     // no style on a combat-mode change). A weapon-table guess made a Lugian
     // Hammer, missing from weenie-combat-styles.json, HandCombat: no swings.
@@ -10621,10 +10673,14 @@ async function main() {
     // nonWorldRecords (declared with storedItemStash) keeps the CreateObject of each of those.
     const objectBlobGate = createObjectBlobGate({
       queue: pendingPlayScripts,
-      worldInstance: (guid) => {
-        const o = serverObjectManager?.getObject(guid);
-        return o ? o.instanceSequence : null;
-      },
+      // An object ObjectMaint let go (25 s out of sight) that the server speaks of again is re-made from its last
+      // record: ACE still counts it as known and sends no new CreateObject, so it stayed invisible while it moved and
+      // fought beside us (Claude Bulwark, 8 min in Mountain Keep 0x01D2010C, 2026-10-17). In the gate, not in the
+      // handlers: the gate queues a message for a guid with no record before its handler runs (BUG.released-object-never-revived).
+      ...worldTableDeps(() => serverObjectManager, (rec) => {
+        console.log(`[AC] 0x${(rec.guid >>> 0).toString(16)} "${rec.name}" heard from again after the client let it go: re-made (the server still counts it as known)`);
+        handleObjectCreateOrUpdate(rec, false);
+      }),
       knownWithoutWorldRecord: (guid) => guid === aceCharGuid || createdNonWorldGuids.has(guid) || nonWorldRecords.has(guid)
         || !!playerState.inventory.getItem(guid) || playerState.equipment.getAll().some((e) => e.id === guid),
       isNewer: isSequenceNewer,
@@ -10643,21 +10699,6 @@ async function main() {
       }
       // SmartBox::ProcessObjectNetBlobs @ 00454b20 — the queued messages now.
       pendingPlayScripts.replayFor(data.guid, performance.now());
-    };
-    /**
-     * An object ObjectMaint let go (25 s out of sight) that the server speaks
-     * of again: re-made from its last record before the message applies. ACE
-     * still counts it as known (it forgets only on its own schedule) and
-     * sends no new CreateObject, so without this a fellow or monster moving
-     * beside us stayed invisible until ACE forgot it (Claude Bulwark, 8 min
-     * in Mountain Keep 0x01D2010C, 2026-10-17; ServerObjectManager.takeReleasedRecord).
-     */
-    const reviveReleased = (guid: number): void => {
-      if (guid === aceCharGuid) return;
-      serverObjectManager?.reviveReleased(guid, (rec) => {
-        console.log(`[AC] 0x${(rec.guid >>> 0).toString(16)} "${rec.name}" heard from again after the client let it go: re-made (the server still counts it as known)`);
-        handleObjectCreateOrUpdate(rec, false);
-      });
     };
     const handleObjectCreateOrUpdateInner = (data: CreateObjectData, isUpdate: boolean): void => {
         // ServerSaysContainID @ 0058be40 already listed it in one of our packs (GDLE's spawn order).
@@ -11218,7 +11259,6 @@ async function main() {
           }
           return; // don't move our mesh — camera follows playerWorldX/Z
         }
-        reviveReleased(data.guid);
         // BUG.ac1999-drop-not-shown — HandleReceivedPosition @ 00453fd0 (1999 @ 0x0040fb7d) →
         // MoveOrTeleport @ 00516330 (1999 @ 0x004337b0): a known object with no cell enters the
         // world at this position (a drop, a corpse's spilled contents), with no new CreateObject.
@@ -11269,7 +11309,7 @@ async function main() {
           selectionLighting,
           hudState: gameUI.hudState,
           clearAutoAttackChain: () => { meleeApproachTarget = clearAutoAttackChain(combatController); },
-          cancelMoveTo: () => stopPlayerMoveTo('teleport'),
+          cancelMoveTo: () => { stopPlayerMoveTo('teleport'); playerSticky.unStick(); },
         });
         console.log('[AC] PlayerTeleport received — awaiting new position');
         // DECOMP.login-complete-timing — NO LoginComplete here. Retail's
@@ -11279,7 +11319,6 @@ async function main() {
         // (GameUI onTeleportAnimationFinished → loginCompleteNotifier).
       },
       onMovementEvent: (data) => {
-        reviveReleased(data.guid);
         serverObjectManager!.handleMovementEvent(data);
       },
       onSetState: (data) => {
@@ -11287,7 +11326,6 @@ async function main() {
           applyPlayerPhysicsState(data.physicsState);
           return;
         }
-        reviveReleased(data.guid);
         serverObjectManager!.setPhysicsState(data.guid, data.physicsState, data.stateSequence);
         refreshHeldCopy(data.guid);
       },
@@ -11302,7 +11340,6 @@ async function main() {
           applyPlayerAppearance(data);
           return;
         }
-        reviveReleased(data.guid);
         const sd = worldStreamingDats;
         const target = sd ? serverObjectManager!.getObject(data.guid) : undefined;
         if (sd && target?.setupId) {
@@ -12907,6 +12944,7 @@ async function main() {
         // @ 0056c920 stamps lastAttackedTime (AutoTarget's 15 s window).
         attackRequest?.noteAttacked();
         lastCombatAt = Date.now();
+        unheldAttackerReporter?.attacked(data.attackerName);
         // FAITHFUL.287 diagnostic console line (every era), then
         // DECOMP.hit-chat-lines — HandleDefenderNotificationEvent @ 0056c920:
         // ONE CombatEnemy (0x15) line per event (the body part, severity
@@ -12931,6 +12969,7 @@ async function main() {
       onEvasionDefender: (data) => {
         attackRequest?.noteAttacked(); // HandleEvasionDefenderNotificationEvent @ 0056c620
         lastCombatAt = Date.now();
+        unheldAttackerReporter?.attacked(data.attackerName);
         // DECOMP.evasion-chat-lines — "You evaded X!" as CombatEnemy (0x15).
         addTextToScroll(gameUI, evasionDefenderLine(data.attackerName, eraRules.hitLineText));
         // Evasion sounds come from server via GameMessageSound (onSound handler).
@@ -13834,7 +13873,6 @@ async function main() {
         // never changed: retail drops our own, as here.
         // ACE GameMessageVectorUpdate.cs.
         if (data.guid !== aceCharGuid) {
-          reviveReleased(data.guid);
           serverObjectManager?.applyVectorUpdate(
             data.guid, data.velocity.x, data.velocity.y, data.velocity.z,
             data.omega.x, data.omega.y, data.omega.z, data.vectorSequence,
@@ -19316,7 +19354,7 @@ async function main() {
           const o = serverObjectManager?.getObject(guid);
           return o ? fixtureReach(o) : 0;
         },
-        navProbe: (from, to) => {
+        navProbe: (from, to, stride) => {
           const { inDungeon, toWorld, toGlobal, services } = agentNav();
           const a = toWorld(from.x, from.y), b = toWorld(to.x, to.y);
           const dist = Math.hypot(b.x - a.x, b.z - a.z);
@@ -19324,7 +19362,7 @@ async function main() {
           // sub-step (a collision step-up depends on the step's length: 0.15 m sub-steps climbed the Holtburg scriveners'
           // 0.82 m plinth that the body's 0.07–0.11 m frames never do), and the frame's own ground (bodyGroundY, searched
           // from the feet plus the step's step-up), not the floor 0.6 m above them.
-          const stepLen = Math.min(0.15, Math.max(0.04, (RUN_ANIM_SPEED * cameraController.runRate) / 60));
+          const stepLen = stride ?? Math.min(0.15, Math.max(0.04, (RUN_ANIM_SPEED * cameraController.runRate) / 60));
           const collision = (inDungeon ? dungeonCollision : outdoorCollision) ?? outdoorCollision;
           const n = Math.max(1, Math.ceil(dist / stepLen));
           let x = a.x, z = a.z, floorY = from.z;
@@ -20522,6 +20560,8 @@ async function main() {
                     // can subscribe to. FAITHFUL.193 explicitly handles every
                     // hook type that lands on the player anim — no allowlist gaps.
                     const hookedPlayer = playerAnimated;
+                    // CMotionInterp::MotionDone @ 0x00527ec0: a finished swing lets go of its target.
+                    playerAnimated.motionManager.onActionDone = () => playerSticky.unStick();
                     playerAnimated.motionManager.onHook((hook, _frameIdx) => {
                       // BUG.spellcast-effects / BUG.remote-anim-sound-hooks —
                       // the same CAnimHook::Execute path every object takes:
@@ -21621,6 +21661,8 @@ async function main() {
       let frameCoastX = 0, frameCoastZ = 0;
       // TELEM.unasked-move-stood-why — the commands moved the body before collision in some step.
       let frameInputMoved = false;
+      // BUG.local-player-sticky-target — a sticky target moved the body in some step (not the sequence: no draw lag).
+      let frameStuck = false;
 
       for (const stepDt of physSteps) {
         // Save camera position before update to compute movement delta
@@ -21629,17 +21671,28 @@ async function main() {
 
         // Update camera (applies keyboard turning + movement to camera)
         cameraController.update(stepDt);
+        // BUG.local-player-sticky-target — PositionManager::adjust_offset replaces the motions' offset
+        // (UpdatePositionInternal @ 0x00512c30); the jump's or slide's velocity still adds to it.
+        const stuck = playerSticky.step(stepDt);
+        if (stuck) frameStuck = true;
 
         // DEBT.main-ts-extractions — the substep's movement (jump momentum /
         // dungeon + outdoor wall-slide / GAP.5 slope / GAP.6 water / creature
         // push) is player/OutdoorMovement.stepPlayerMovement. The airborne
         // step is now collided too (ACE: every transition — LandCell.cs:54-58).
+        // TELEM.unasked-move-body-trail — what this step runs into (`hit`): the collider names it.
+        const stepCollider = playerInDungeon ? dungeonCollision : outdoorCollision;
+        if (stepCollider) stepCollider.blockedBy = null;
+        const stepSliding = movementServices.slide?.slidingNormal != null;
+        const stepFromX = playerWorldX, stepFromZ = playerWorldZ, stepAirborne = isPlayerAirborne;
+        const stepAskX = (stuck ? stuck.x : stepAirborne ? 0 : camPos.x - prevCamX) + (stepAirborne ? jumpVelocityX * stepDt : 0);
+        const stepAskZ = (stuck ? stuck.y : stepAirborne ? 0 : camPos.z - prevCamZ) + (stepAirborne ? jumpVelocityZ * stepDt : 0);
         const step = stepPlayerMovement(
           {
             // In the air the body collides where it is (airborneReferenceY), not on the floor below.
             x: playerWorldX, z: playerWorldZ, floorY: airborneReferenceY(isPlayerAirborne, airborneBaseY, playerWorldY, lastFloorAwareGroundY),
             inDungeon: playerInDungeon, airborne: isPlayerAirborne,
-            jumpVelocityX, jumpVelocityZ,
+            jumpVelocityX, jumpVelocityZ, pull: stuck ? { x: stuck.x, z: stuck.y } : null,
             slideVelocity: isPlayerAirborne ? null : slopeContact.velocity,
             groundVelocity: isPlayerAirborne || slopeContact.velocity ? null : groundVelocity,
           },
@@ -21647,6 +21700,12 @@ async function main() {
         );
         playerWorldX = step.x;
         playerWorldZ = step.z;
+        if (portalUseReporter) {
+          // A slide down a steep face moves by its own velocity, not the keys: only a named blocker counts there.
+          const lost = step.slideVelocity ? 0 : Math.hypot(
+            stepAskX + (step.coastMoved?.x ?? 0) - (step.x - stepFromX), stepAskZ + (step.coastMoved?.z ?? 0) - (step.z - stepFromZ));
+          portalUseReporter.bodyStep(stepCollider?.blockedBy ?? null, lost, stepSliding, playerInDungeon);
+        }
         if (step.groundVelocity !== undefined) groundVelocity = step.groundVelocity;
         if (step.coastMoved) { frameCoastX += step.coastMoved.x; frameCoastZ += step.coastMoved.z; }
         if (step.slideVelocity) {
@@ -21659,9 +21718,10 @@ async function main() {
           camPos.z = prevCamZ;
         }
       } // end physics substep (ACE MaxQuantum chunking)
+      playerSticky.useTime(performance.now() / 1000);
       // BUG.portal-space-body-not-held — a frame in which our own physics moved the body: the ledger counts
       // the ones that fall while a LoginComplete is owed (`tp.moveOwed`; 0 now that a Hidden body is held).
-      if (playerWorldX !== prePhysicsPlayerX || playerWorldZ !== prePhysicsPlayerZ) portalUseReporter?.bodyMoved();
+      if (playerWorldX !== prePhysicsPlayerX || playerWorldZ !== prePhysicsPlayerZ) portalUseReporter?.bodyMoved(playerAnimated?.motionManager.motion);
       // TELEM.unasked-move-stood-why — a frame whose commands ask for a move the body did not make, and the one
       // thing that kept it still (telemetry/StandLedger.ts). playerMoveToDrive is still the drive these steps ran under.
       if (portalUseReporter) {
@@ -21708,6 +21768,9 @@ async function main() {
           if (forward) {
             const speed = (st.forward === MotionCommand.RunForward ? RUN_ANIM_SPEED : WALK_ANIM_SPEED) * st.forwardSpeed;
             // Collided like keyed movement (OutdoorMovement.stepMoveToMotion).
+            const walkCollider = playerInDungeon ? dungeonCollision : outdoorCollision;
+            if (walkCollider) walkCollider.blockedBy = null;
+            const walkSliding = movementServices.slide?.slidingNormal != null;
             const moved = stepMoveToMotion(
               {
                 x: playerWorldX, z: playerWorldZ, floorY: lastFloorAwareGroundY,
@@ -21717,6 +21780,10 @@ async function main() {
               },
               cameraController.playerYaw, speed, physSteps, movementServices,
             );
+            if (!isPlayerAirborne && !slopeContact.velocity) {
+              portalUseReporter?.bodyStep(walkCollider?.blockedBy ?? null,
+                speed * physDt - Math.hypot(moved.x - playerWorldX, moved.z - playerWorldZ), walkSliding, playerInDungeon);
+            }
             playerWorldX = moved.x;
             playerWorldZ = moved.z;
           }
@@ -21729,6 +21796,9 @@ async function main() {
           }
         }
       }
+
+      // TELEM.unasked-move-body-trail — where this frame's movement (keys, momentum, a server MoveTo) left the body.
+      portalUseReporter?.bodyAt(playerWorldX, playerWorldZ, yawToAcHeading(cameraController.playerYaw));
 
       // ── Object range checks (CORE.17.k.b.b.c.c.a.a.a) ──
       // CPlayerSystem::UseTime → CalculateObjectRangeChecks once per frame:
@@ -22064,7 +22134,7 @@ async function main() {
         phase: seqPlayer?.stepPhase ?? null,
         epoch: seqPlayer?.nodeEpoch,
         sequenceDriven: !!seqPlayer && !frameStartAirborne && !isPlayerAirborne && !frameStartSliding
-          && slopeContact.velocity === null && playerMoveToDrive === null,
+          && slopeContact.velocity === null && playerMoveToDrive === null && !frameStuck,
         before: { x: prePhysicsPlayerX + frameCoastX, y: playerFeetY, z: prePhysicsPlayerZ + frameCoastZ },
         after: { x: playerWorldX, y: characterFeetY, z: playerWorldZ },
         dt: physDt,
@@ -22122,7 +22192,7 @@ async function main() {
                 + ` ${removed.slice(0, 8).map((r) => `0x${(r.guid >>> 0).toString(16)}:${r.reason}`).join(' ')}`);
             };
           }
-          // In a dungeon the expired are deleted only after a cell change of ours (ACE forgets them only then).
+          // In a dungeon the expired are deleted only after a cell change of ours (ServerObjectManager.updateObjectMaint).
           // (A walked-into sealed cell counts too, BUG.walkin-dungeon-objects-lost.)
           const maintViewer = objectLoadViewer();
           serverObjectManager.updateObjectMaint(objectCellLoaded, performance.now() / 1000,

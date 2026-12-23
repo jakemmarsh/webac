@@ -35,9 +35,11 @@ export class DungeonHost extends FakeHost {
   private chargeT: number | null = null;
   /** The body's sliding normal, kept across frames as main.ts's movementServices.slide is. */
   private readonly slide: { slidingNormal: unknown } = { slidingNormal: null };
-  private readonly bx: number;
-  private readonly by: number;
+  private bx: number;
+  private by: number;
   private readonly graph: ReturnType<typeof loadCellGraph>;
+  /** A town walk's other landblocks' rooms, loaded as it comes to them (main.ts agentCellGraph). */
+  private readonly graphOf: (cell: number) => ReturnType<typeof loadCellGraph>;
 
   private api: AgentApi | null = null;
   /** Each fixture's collision keys (removed when a door opens), and which doors are locked. */
@@ -73,6 +75,13 @@ export class DungeonHost extends FakeHost {
     this.bx = ((landblock >>> 24) & 0xff) * 192;
     this.by = ((landblock >>> 16) & 0xff) * 192;
     this.graph = loadCellGraph(dats.cell, dats.portal, landblock);
+    const graphs = new Map([[landblock >>> 16, this.graph]]);
+    this.graphOf = (cell) => {
+      if (!nav.town) return this.graph;
+      let g = graphs.get(cell >>> 16);
+      if (!g) graphs.set(cell >>> 16, g = loadCellGraph(dats.cell, dats.portal, (cell & 0xffff0000) >>> 0));
+      return g;
+    };
     if (opts.rooms) {
       // The rooms as main.ts answers them: a dungeon's cells (sealed), the floors under a point, where to stand in a cell.
       this.cellSealed = () => true;
@@ -180,7 +189,7 @@ export class DungeonHost extends FakeHost {
   override get navCeiling(): AgentHost['navCeiling'] { return (x, y, a, b) => this.nav.kit.ceiling?.(x, y, a, b) ?? null; }
   override get jumpLaunch(): AgentHost['jumpLaunch'] { return (p, w) => ({ ...this.nav.kit.launch(p, w), chargeSeconds: this.nav.kit.chargeSeconds }); }
   override route = (fc: number, f: unknown, tc: number, t: { x: number; y: number; z: number }, o?: Parameters<AgentHost['route']>[4]): ReturnType<AgentHost['route']> =>
-    findRouteViaOutside(this.graph, fc, f as { x: number; y: number; z: number }, tc, t, o);
+    findRouteViaOutside(this.graphOf(fc), fc, f as { x: number; y: number; z: number }, tc, t, o);
 
   /** Space: the charge runs while it is held; its release flies a standing long jump with the keys held then. */
   override key = (code: string, down: boolean): void => {
@@ -254,14 +263,27 @@ export class DungeonHost extends FakeHost {
   private updateCell(): void {
     const c = this.nav.col.findCellContaining(this.bx + this.me.x, this.by + this.me.y, this.me.z + 0.5, this.me.cell);
     if (c) this.me.cell = c >>> 0;
+    else if (this.nav.town) {
+      // Out on the landscape: the outdoor cell under the body, in whichever landblock it has walked into.
+      const gx = this.bx + this.me.x, gy = this.by + this.me.y;
+      const lx = Math.floor(gx / 192), ly = Math.floor(gy / 192);
+      this.me.cell = ((lx << 24) | (ly << 16) | (Math.floor((gx - lx * 192) / 24) * 8 + Math.floor((gy - ly * 192) / 24) + 1)) >>> 0;
+    }
+    if (!this.nav.town) return;
+    // The place is told in the cell's own landblock, as the server's frame is.
+    const nx = ((this.me.cell >>> 24) & 0xff) * 192, ny = ((this.me.cell >>> 16) & 0xff) * 192;
+    this.me.x += this.bx - nx; this.me.y += this.by - ny;
+    this.bx = nx; this.by = ny;
   }
 
   /**
    * Stand at (cell, x, y, z) and walk_to `target` as given (an offset "20m east", a cell id, map coordinates), the page
-   * ticking every `tickMs` (a slow frame rate moves the body metres between ticks), until the walk ends.
+   * ticking every `tickMs` (a slow frame rate moves the body metres between ticks), until the walk ends. `ownTimeout`: no
+   * timeout given, as ac_walk_to without timeout_s (the walk sets its own, longer for a long way round).
    */
-  async walkTarget(cell: number, at: { x: number; y: number; z: number }, target: number | string, opts: { within?: number; maxMs?: number; timeoutMs?: number; tickMs?: number; sameApi?: boolean } = {}): Promise<AgentResult> {
+  async walkTarget(cell: number, at: { x: number; y: number; z: number }, target: number | string, opts: { within?: number; maxMs?: number; timeoutMs?: number; tickMs?: number; sameApi?: boolean; ownTimeout?: boolean } = {}): Promise<AgentResult> {
     this.me = { ...this.me, cell: cell >>> 0, ...at, yaw: compassToYaw(0) };
+    if (this.nav.town) { this.bx = (cell >>> 24) * 192; this.by = ((cell >>> 16) & 0xff) * 192; }
     // `sameApi`: the page's agent from the last walk or run (what it learned this session kept), else a fresh one.
     const api = opts.sameApi && this.api ? this.api : new AgentApi(this);
     this.api = api;
@@ -269,7 +291,7 @@ export class DungeonHost extends FakeHost {
     console.log = (...a: unknown[]) => { this.traces.push(a.join(' ')); };
     try {
       let r: AgentResult | null = null;
-      void api.walkTo(target, { ...(opts.within !== undefined ? { within: opts.within } : {}), timeoutMs: opts.timeoutMs ?? 180_000 }).then((x) => { r = x; });
+      void api.walkTo(target, { ...(opts.within !== undefined ? { within: opts.within } : {}), ...(opts.ownTimeout ? {} : { timeoutMs: opts.timeoutMs ?? 180_000 }) }).then((x) => { r = x; });
       const maxMs = opts.maxMs ?? 300_000, tick = opts.tickMs ?? 100;
       for (let t = 0; t < maxMs && !r; t += tick) {
         this.t += tick;
@@ -291,6 +313,7 @@ export class DungeonHost extends FakeHost {
    */
   async run(cell: number, at: { x: number; y: number; z: number }, start: (api: AgentApi) => Promise<AgentResult>, opts: { maxMs?: number; each?: (api: AgentApi) => void; sameApi?: boolean } = {}): Promise<AgentResult> {
     this.me = { ...this.me, cell: cell >>> 0, ...at, yaw: compassToYaw(0) };
+    if (this.nav.town) { this.bx = (cell >>> 24) * 192; this.by = ((cell >>> 16) & 0xff) * 192; }
     const api = opts.sameApi && this.api ? this.api : new AgentApi(this);
     this.api = api;
     const log = console.log;
@@ -317,6 +340,7 @@ export class DungeonHost extends FakeHost {
   /** Stand at (cell, x, y, z), walk to `target` (an object placed there), and run the clock until the walk ends. */
   async walk(cell: number, at: { x: number; y: number; z: number }, target: DungeonWalkTarget, opts: { within?: number; maxMs?: number; timeoutMs?: number } = {}): Promise<AgentResult> {
     this.me = { ...this.me, cell: cell >>> 0, ...at, yaw: compassToYaw(0) };
+    if (this.nav.town) { this.bx = (cell >>> 24) * 192; this.by = ((cell >>> 16) & 0xff) * 192; }
     const guid = 0x7f000001;
     this.add({ guid, cell: target.cell >>> 0, x: target.x, y: target.y, z: target.z, name: target.name, itemType: target.itemType ?? 0 });
     const api = new AgentApi(this);

@@ -580,7 +580,7 @@ describe('AgentApi', () => {
     run(api, host, 120_000);
     const r2 = await p2;
     expect(r2.ok).toBe(false);
-    expect(r2.message).toMatch(/tried the door Door, which stayed shut.*A Tutorial Dungeon Key lies \d+ m away: pick it up \(ac_pick_up\) and walk again/);
+    expect(r2.message).toMatch(/the only doorway route there goes through Door #8000004e \(\d+ m \w+; locked\).*A Tutorial Dungeon Key lies \d+ m away: pick it up \(ac_pick_up\) and use it on the door/);
     expect(host.sent.some((x) => x.startsWith('usewith'))).toBe(false);
 
     // The 1999 server says nothing for a locked door (only its sound): two uses that leave it shut, then the key.

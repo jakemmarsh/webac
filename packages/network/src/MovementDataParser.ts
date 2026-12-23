@@ -33,13 +33,17 @@ import { MovementStateFlag, MovementType } from '@ac/shared';
  *   speeds (each gated, all float32): ForwardSpeed, SideStepSpeed, TurnSpeed
  *   commands list: numCommands × MotionItem
  *     (command_index uint16 + packed_sequence uint16 + speed float32)
- *   writer.Align() + optional sticky-object guid — both after everything we
- *   consume, so they are left unread (callers frame by outer length/message).
+ *   writer.Align() + the sticky object's guid when motion_flags has
+ *   StickToObject (MovementInvalid.cs; retail reader
+ *   MovementManager::unpack_movement @ 00524440 case 0, flags & 0x100).
  *
  * MoveTo / TurnTo sections are not decoded — callers only need the outer
  * movement_type + style for those (walk-to-target rendering), matching the
  * pre-extraction handleMovementEvent behavior.
  */
+/** ACE MotionFlags.StickToObject. */
+const MOTION_FLAG_STICK_TO_OBJECT = 0x1;
+
 export interface ParsedMotionAction {
   /** Wire command index — low 16 bits of a MotionCommand value. */
   command: number;
@@ -123,6 +127,8 @@ export interface ParsedMovementData {
   turnSpeed: number;
   /** One-shot action commands (attacks, emotes) from the commands list. */
   actions: ParsedMotionAction[];
+  /** Type 0 with StickToObject: the object to stick to (a melee swing's target). 0: none. */
+  stickyObject: number;
 }
 
 /**
@@ -134,6 +140,7 @@ export interface ParsedMovementData {
 export function parseMovementData(bytes: Uint8Array, hasHeader: boolean): ParsedMovementData | null {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let offset = hasHeader ? 6 : 0; // u16 + u16 + u8 + 1 pad byte
+  const start = offset; // DWORD-aligned in the message, in both forms
 
   if (offset + 4 > bytes.length) return null;
   const autonomous = hasHeader && bytes.length > 4 ? bytes[4] !== 0 : false;
@@ -153,6 +160,7 @@ export function parseMovementData(bytes: Uint8Array, hasHeader: boolean): Parsed
     sidestepSpeed: 1.0,
     turnSpeed: 1.0,
     actions: [],
+    stickyObject: 0,
   };
 
   if (movementType === MovementType.MoveToObject || movementType === MovementType.MoveToPosition) {
@@ -229,6 +237,11 @@ export function parseMovementData(bytes: Uint8Array, hasHeader: boolean): Parsed
     const sequence = view.getUint16(offset, true); offset += 2;
     const speed = view.getFloat32(offset, true); offset += 4;
     parsed.actions.push({ command, sequence, speed });
+  }
+
+  if (motionFlags & MOTION_FLAG_STICK_TO_OBJECT) {
+    offset = start + ((offset - start + 3) & ~3);
+    if (offset + 4 <= bytes.length) parsed.stickyObject = view.getUint32(offset, true);
   }
 
   return parsed;

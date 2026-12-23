@@ -18,8 +18,8 @@ const FLOOR_SPAN_M = 3;
 const STOP_SHORT_M = 0.05;
 
 export function avoidDisks(probe: NavProbe, disks: () => AvoidDisk[]): NavProbe {
-  return (from, to) => {
-    const got = probe(from, to);
+  return (from, to, stride) => {
+    const got = probe(from, to, stride);
     if (!got) return got;
     const dx = got.x - from.x;
     const dy = got.y - from.y;

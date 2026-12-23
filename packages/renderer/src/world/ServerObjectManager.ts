@@ -572,6 +572,14 @@ export const PHYSICS_HIDE_MASK = PhysicsState.Hidden | PhysicsState.NoDraw;
 export type ObjectRemovalReason =
   | 'server' | 'recreate' | 'maint' | 'clear'
   | 'own-inventory' | 'pickup' | 'wield';
+/** ServerObjectManager.attackerCensus. */
+export interface AttackerCensus {
+  live: number; lost: number; dying: number; released: number; creatures: number;
+  /** ms since the last creature of the name left the table, and by which path; null = none did. */
+  goneMs: number | null; goneBy: ObjectRemovalReason | null;
+  /** The name's weenie class; 0 = the client never held one. */
+  wcid: number;
+}
 /** Removals in one maintenance pass at or above this are reported. */
 export const BULK_REMOVAL_REPORT = 5;
 
@@ -850,6 +858,11 @@ export class ServerObjectManager {
    * LoseControlToServer — main.ts → CameraController.loseControlToServer.
    */
   onLocalPlayerServerMotion: ((note: { movementType: number; forwardCommand: number; style?: number }) => void) | null = null;
+  /**
+   * BUG.local-player-sticky-target — a live non-autonomous type 0 movement of our own character carried StickToObject:
+   * unpack_movement @ 00524440 case 0 sticks the player to that object once the motions are applied.
+   */
+  onLocalPlayerStick: ((objectId: number) => void) | null = null;
   /**
    * The style of a non-autonomous movement for our own character
    * (CPhysics::SetObjectMovement @ 00509690 applies it to the player like
@@ -1768,6 +1781,7 @@ export class ServerObjectManager {
 
     this.objects.delete(guid);
     this.removals.push({ guid, reason });
+    if (reason !== 'clear' && reason !== 'recreate') this.noteCreatureGone(obj, reason);
     this.unparentChildren(guid);
   }
 
@@ -1806,6 +1820,7 @@ export class ServerObjectManager {
     }
     this.objects.delete(guid);
     this.removals.push({ guid, reason });
+    if (reason !== 'clear' && reason !== 'recreate') this.noteCreatureGone(obj, reason);
     this.unparentChildren(guid);
   }
 
@@ -2427,14 +2442,14 @@ export class ServerObjectManager {
    *
    * `viewerCell` (the viewer's own cell, given in a dungeon): an expired
    * object is deleted only once the viewer has changed cell since it
-   * expired. ACE expires its copy of the queue only then
-   * (PhysicsObj.handle_visible_cells → ObjMaint.DestroyObjects, run from
-   * enter_cell_server on the player's cell change), and until it does it
+   * expired. ACE expires its copy of the queue then (PhysicsObj.handle_visible_cells
+   * → ObjMaint.DestroyObjects, from enter_cell_server on the player's cell change)
+   * and on the player's heartbeat (Player_Tick.cs, ~5 s), and until it does it
    * still counts the object as known: one that walks back into view is
    * never re-sent (handle_visible_obj: prevKnown, no CreateObject), so a
    * client that had already deleted it would be hit by an unseen monster.
-   * Held this way the object stays hidden (lostCell) as retail's would, and
-   * either side forgets it at the same moment.
+   * Held this way the object stays hidden (lostCell) as retail's would. The two
+   * sides' clocks still differ; {@link reviveReleased} covers ours running ahead.
    */
   private maintViewer: { cell: number; changedAt: number } | null = null;
   updateObjectMaint(isLoaded: (cellId: number) => boolean, nowSec: number, viewerCell?: number): void {
@@ -2499,8 +2514,8 @@ export class ServerObjectManager {
    * Objects ObjectMaint deleted (out of sight 25 s), each kept as the
    * CreateObject that re-makes it as last known (its latest position,
    * appearance and state). ACE forgets an object on its own schedule
-   * (Physics/Common/ObjectMaint.cs DestroyObjects, run only from the
-   * player's server-side cell change, with a clock the object's own cell
+   * (Physics/Common/ObjectMaint.cs DestroyObjects, run from the player's
+   * server-side cell change and its ~5 s heartbeat, with a clock the object's own cell
    * changes reset) and until then counts it as known: it never re-sends the
    * CreateObject (PhysicsObj.handle_visible_obj: prevKnown) and keeps
    * sending the object's movement, positions and states to every player in
@@ -2509,8 +2524,8 @@ export class ServerObjectManager {
    * for a create that never comes, SmartBox::HandleVectorUpdate @ 00453480 →
    * CObjectMaint::QueueBlobForObject), so the object stayed invisible while
    * it moved beside us: Claude Bulwark for 8 minutes in Mountain Keep
-   * 0x01D2010C (2026-10-17). The owner re-makes it from here on the first
-   * such message ({@link takeReleasedRecord}); one the server never speaks
+   * 0x01D2010C (2026-10-17). ObjectBlobGate re-makes it from here on the first
+   * such message ({@link reviveReleased}); one the server never speaks
    * of again (a monster that died out of sight) stays gone.
    */
   private maintReleased = new Map<number, CreateObjectData>();
@@ -2567,6 +2582,14 @@ export class ServerObjectManager {
     return this.objects.has(guid) ? null : rec;
   }
 
+  /** A released record is kept for `guid`, and it is of `instanceSequence` (a message without a stamp: of any). */
+  holdsReleased(guid: number, instanceSequence?: number): boolean {
+    const rec = this.maintReleased.get(guid >>> 0);
+    if (!rec) return false;
+    const held = rec.timestamps?.[PhysicsTimestamp.Instance];
+    return instanceSequence === undefined || held === undefined || held === instanceSequence;
+  }
+
   /** The released records of the items `holderGuid` held (they went with it): re-made with it. */
   takeReleasedHeldBy(holderGuid: number): CreateObjectData[] {
     const out: CreateObjectData[] = [];
@@ -2588,9 +2611,47 @@ export class ServerObjectManager {
     if (guid === this.playerGuid || guid === this.localPlayerGuid || this.objects.has(guid)) return false;
     const rec = this.takeReleasedRecord(guid);
     if (!rec) return false;
+    this.revivedCount++;
     make(rec);
     for (const held of this.takeReleasedHeldBy(guid)) make(held);
     return true;
+  }
+
+  /** Released objects re-made since the page loaded. */
+  revivedCount = 0;
+
+  /** TELEM.attacker-unheld — how each creature name last left the table (creatures only, newest last). */
+  private creatureGone = new Map<string, { at: number; by: ObjectRemovalReason; wcid: number }>();
+  static readonly CREATURE_GONE_MAX = 64;
+  private noteCreatureGone(obj: ServerObject, by: ObjectRemovalReason): void {
+    if ((obj.itemType & ItemType.Creature) === 0 || !obj.name) return;
+    const k = obj.name.toLowerCase();
+    this.creatureGone.delete(k);
+    this.creatureGone.set(k, { at: performance.now(), by, wcid: obj.weenieClassId >>> 0 });
+    if (this.creatureGone.size > ServerObjectManager.CREATURE_GONE_MAX) this.creatureGone.delete(this.creatureGone.keys().next().value!);
+  }
+
+  /**
+   * TELEM.attacker-unheld — what the table holds of the creatures called `name` (an attack notification names its
+   * attacker, never its guid): placed and up, out of the world with its cell (`lost`), dying, let go by ObjectMaint
+   * (`released`), and how the last one left. `creatures`: every creature held.
+   */
+  attackerCensus(name: string): AttackerCensus {
+    const k = name.toLowerCase();
+    const c: AttackerCensus = { live: 0, lost: 0, dying: 0, released: 0, creatures: 0, goneMs: null, goneBy: null, wcid: 0 };
+    for (const o of this.objects.values()) {
+      if ((o.itemType & ItemType.Creature) === 0) continue;
+      c.creatures++;
+      if (o.name.toLowerCase() !== k) continue;
+      c.wcid = o.weenieClassId >>> 0;
+      if (this.dyingObjects.has(o.guid)) c.dying++;
+      else if (o.lostCell || o.outOfWorld) c.lost++;
+      else c.live++;
+    }
+    for (const r of this.maintReleased.values()) if ((r.itemType & ItemType.Creature) !== 0 && r.name.toLowerCase() === k) { c.released++; c.wcid ||= r.weenieClassId >>> 0; }
+    const gone = this.creatureGone.get(k);
+    if (gone) { c.goneMs = Math.max(0, Math.round(performance.now() - gone.at)); c.goneBy = gone.by; c.wcid ||= gone.wcid; }
+    return c;
   }
 
   /** How many released records are kept (probes / tests). */
@@ -3162,11 +3223,13 @@ export class ServerObjectManager {
       const key = MotionManager.compositeKey(fullStanceId, action.command);
       mm.queueAction(key, action.speed);
     }
+    if (isLocalPlayer && live && parsed.stickyObject) this.onLocalPlayerStick?.(parsed.stickyObject);
   }
 
   /** Remove all objects. */
   clear(): void {
     this.maintReleased.clear();
+    this.creatureGone.clear();
     this.dyingObjects.clear();
     this.projectiles.clear();
     this.destructionQueue.clear();

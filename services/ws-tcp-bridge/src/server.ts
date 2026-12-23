@@ -65,7 +65,7 @@ import type { ServerRegistry } from './serverList.js';
 import type { ServerDirectory } from './serverDirectory.js';
 import { sanitizeClientError } from './clientErrors.js';
 import { sanitizeClientPreworld, traceFromUrl, TRACE_PATTERN } from './clientPreworld.js';
-import { isAttackRepeatOutcome, isMoveLimiterOutcome, isObjsendOutcome, isPortalOutcome, isWorldOutcome, sanitizeClientAttackRepeat, sanitizeClientMoveLimiter, sanitizeClientObjsend, sanitizeClientPortal, sanitizeClientWorld } from './clientWorld.js';
+import { isAttackRepeatOutcome, isMoveLimiterOutcome, isObjsendOutcome, isPortalOutcome, isUnheldAttackerOutcome, isWorldOutcome, sanitizeClientAttackRepeat, sanitizeClientMoveLimiter, sanitizeClientObjsend, sanitizeClientPortal, sanitizeClientUnheldAttacker, sanitizeClientWorld } from './clientWorld.js';
 import { isRefusalOutcome, sanitizeClientRefusal } from './clientRefusal.js';
 import { isAutomationOutcome, sanitizeClientAutomation } from './clientAutomation.js';
 import { RecentEventIds } from './eventIds.js';
@@ -467,7 +467,17 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
       // TELEM.attack-repeat-ended — attack_repeat_ended / attack_repeat_stuck / attack_repeat_stuck_end (renderer AttackRepeatReporter: 6 + 4 + 4 per
       // 10 min per page) share it as well.
       const attackRepeat = body && typeof body === 'object' && isAttackRepeatOutcome((body as { outcome?: unknown }).outcome);
-      if (!(portal || objsend || limiter || attackRepeat ? clientPortalRate : clientPreworldRate).hit(ip)) return 429;
+      // TELEM.attacker-unheld — attacker_unheld (renderer UnheldAttackerReporter: at most 10 per page) too.
+      const unheld = body && typeof body === 'object' && isUnheldAttackerOutcome((body as { outcome?: unknown }).outcome);
+      if (!(portal || objsend || limiter || attackRepeat || unheld ? clientPortalRate : clientPreworldRate).hit(ip)) return 429;
+      if (unheld) {
+        const uev = sanitizeClientUnheldAttacker(body);
+        if (!uev) return 400;
+        if (recentEventIds.repeat(uev.eid)) return 204;
+        metrics.clientPreworldEvent(uev.outcome);
+        log('info', 'client_world', { ip, ...Object.fromEntries(Object.entries(uev).filter(([, v]) => v !== null)), ...telemetryOrigin(req) });
+        return 204;
+      }
       if (attackRepeat) {
         const rev = sanitizeClientAttackRepeat(body);
         if (!rev) return 400;

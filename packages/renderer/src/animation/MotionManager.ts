@@ -161,6 +161,9 @@ export class MotionManager {
    */
   motionTableState: import('./MotionTableState.js').MotionTableState | null = null;
 
+  /** `CMotionInterp::MotionDone @ 00527ec0` for an ACTION-class motion: it played out (or was given up). */
+  onActionDone: (() => void) | null = null;
+
   /** Whether an action (attack/cast/emote) is currently playing. */
   get isPlayingAction(): boolean {
     return this.playingAction;
@@ -779,7 +782,9 @@ export class MotionManager {
     // The chain's next link (via-default, style change), at its own speed.
     const nextLink = this.linkQueue.shift();
     if (nextLink) { this.playMotionData(nextLink.data, nextLink.speed, false, nextLink.onComplete); return; }
+    const wasAction = this.chainKind === 'action';
     this.chainKind = null;
+    if (wasAction) this.onActionDone?.();
     // Dead: after the fall, the Dead cycle (a framerate-0 hold) — never back to idle.
     if (this._isDead) {
       this.playingAction = false;
@@ -1018,6 +1023,7 @@ export class MotionManager {
     this.linkQueue = [];
     this._styleTransitionActive = false;
     for (const cb of callbacks) cb?.();
+    if (kind === 'action') this.onActionDone?.();
     if (kind === 'death') {
       const cycle = this.substateCycle(this._deathCycleKey);
       if (cycle && cycle.anims.length > 0) this.playMotionData(cycle, this.currentSubstateSpeed, true);

@@ -802,6 +802,11 @@ export interface ClientPortalUnaskedMoveEvent extends WorldIds {
   fVel: number | null;
   /** TELEM.unasked-move-echo-trail (2026-12-22) — the server's last echoes of our own position before the snap: [ms before, m from what we had sent, dz, ms that send was old]. */
   echo: Array<[number, number | null, number | null, number | null]> | null;
+  /** TELEM.unasked-move-body-trail (2026-12-23) — our body since the last AutonomousPosition: [ms before, m along its heading, m to the right, degrees turned right]; its last collision; the previous MoveToState's position to the placement; the motion playing when it last moved. */
+  trail: Array<[number, number | null, number | null, number | null]> | null;
+  hit: [number, typeof PORTAL_HIT_KINDS[number], boolean, number | null, number | null] | null;
+  mtsPrevDist: number | null;
+  motion: number | null;
   tp?: PortalTeleportState;
 }
 
@@ -830,6 +835,29 @@ function echoTrail(v: unknown): Array<[number, number | null, number | null, num
     out.push([ms, metres(e[1], 100_000, 1), metres(e[2], 100_000, 1), uint(e[3], 86_400_000)]);
   }
   return out;
+}
+/** TELEM.unasked-move-body-trail — at most 5 entries of [ms, m, m, degrees]; an entry that is not that shape is left out. */
+function bodyTrail(v: unknown): Array<[number, number | null, number | null, number | null]> | null {
+  if (!Array.isArray(v)) return null;
+  const out: Array<[number, number | null, number | null, number | null]> = [];
+  for (const e of v.slice(0, 5)) {
+    if (!Array.isArray(e) || e.length !== 4) continue;
+    const ms = uint(e[0], 86_400_000);
+    if (ms === null) continue;
+    const deg = metres(e[3], 180, 1);
+    out.push([ms, metres(e[1], 100_000, 1), metres(e[2], 100_000, 1), deg]);
+  }
+  return out;
+}
+/** TELEM.unasked-move-body-trail — renderer BodyTrail HIT_KINDS. */
+export const PORTAL_HIT_KINDS = ['creature', 'player', 'object', 'static', 'terrain', 'cell'] as const;
+/** [ms, kind, dying, m, wcid]; a player's wcid is never kept. */
+function bodyHit(v: unknown): ClientPortalUnaskedMoveEvent['hit'] {
+  if (!Array.isArray(v) || v.length !== 5) return null;
+  const ms = uint(v[0], 10_000);
+  const kind = pick(v[1], PORTAL_HIT_KINDS);
+  if (ms === null || kind === null) return null;
+  return [ms, kind, v[2] === true, metres(v[3], 100_000, 1), kind === 'player' ? null : uint(v[4], U32)];
 }
 function metres(v: unknown, max: number, decimals: 1 | 2): number | null {
   if (typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > max) return null;
@@ -907,6 +935,10 @@ function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, 
       fFlags: uint(b.fFlags, 7),
       fVel: metres(b.fVel, 1000, 1),
       echo: echoTrail(b.echo),
+      trail: bodyTrail(b.trail),
+      hit: bodyHit(b.hit),
+      mtsPrevDist: metres(b.mtsPrevDist, 100_000, 1),
+      motion: uint(b.motion, 0xffff),
       ...teleportStateField(b.tp),
     };
   }
@@ -1068,6 +1100,51 @@ export function sanitizeClientObjsend(body: unknown): ClientObjsendEvent | null 
     unresolvedMisses: n('unresolvedMisses'),
     portalSpace: bool(b.portalSpace),
     ...(outcome === 'objsend_after' ? { createsNew: n('createsNew'), createsKnown: n('createsKnown'), deletes: n('deletes'), ...netDiagField(b.net) } : {}),
+  };
+}
+
+/**
+ * TELEM.attacker-unheld — an attack on the player by a creature whose name the client holds nobody live under (renderer
+ * telemetry/UnheldAttackerReporter.ts). Counts, a hex cell, a wcid and a closed set of removal paths: never the name.
+ */
+export const UNHELD_ATTACKER_OUTCOMES = ['attacker_unheld'] as const;
+/** renderer ServerObjectManager ObjectRemovalReason. */
+export const OBJECT_REMOVAL_REASONS = ['server', 'recreate', 'maint', 'clear', 'own-inventory', 'pickup', 'wield'] as const;
+
+export interface ClientUnheldAttackerEvent extends WorldIds {
+  outcome: typeof UNHELD_ATTACKER_OUTCOMES[number];
+  cell: string | null;
+  wcid: number | null;
+  lost: number | null;
+  released: number | null;
+  creatures: number | null;
+  goneMs: number | null;
+  goneBy: typeof OBJECT_REMOVAL_REASONS[number] | null;
+  parked: number | null;
+  revived: number | null;
+}
+
+export function isUnheldAttackerOutcome(v: unknown): boolean {
+  return pick(v, UNHELD_ATTACKER_OUTCOMES) !== null;
+}
+
+/** Validate a posted attacker_unheld event field by field; null when it is not one. */
+export function sanitizeClientUnheldAttacker(body: unknown): ClientUnheldAttackerEvent | null {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  const b = body as Record<string, unknown>;
+  const outcome = pick(b.outcome, UNHELD_ATTACKER_OUTCOMES);
+  if (!outcome) return null;
+  return {
+    outcome, ...worldIds(b),
+    cell: match(b.cell, /^[0-9a-f]{8}$/),
+    wcid: uint(b.wcid, U32),
+    lost: uint(b.lost, OBJ_COUNT),
+    released: uint(b.released, OBJ_COUNT),
+    creatures: uint(b.creatures, OBJ_COUNT),
+    goneMs: uint(b.goneMs, SESSION_MS),
+    goneBy: pick(b.goneBy, OBJECT_REMOVAL_REASONS),
+    parked: uint(b.parked, OBJ_COUNT),
+    revived: uint(b.revived, OBJ_COUNT),
   };
 }
 

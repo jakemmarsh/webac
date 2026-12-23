@@ -2096,12 +2096,17 @@ uses the client's own movement collision:
 2. **Each leg.** A straight walk when the probe says it arrives; else a path search round walls, door
    frames and furniture (`agent/navPlanner.ts`, a 12 m box round the leg). When that search ran into its
    box, a **wider** one (35 m); out on the landscape, when that too ran into its box, a **far** one (a 2 m
-   grid, 80 m round start and goal: a town wall whose gate is 80 m off); when there's still no way on foot,
+   grid, 150 m round start and goal: a town wall whose gate is over 100 m off); when there's still no way on foot,
    one that may **jump and drop**. The far search's way round is kept as waypoints (each leg planned again
    from where a stall leaves the body), and the walk's time limit grows with it. Arwic, 2026-10-15: the
    north wall (landblock 0xC6A9, face at local y ≈ 98) has no gate; the gates are west (y 70–75) and south
    (x 46–50), and every walk to the Mines portal 43 m beyond it ended in one corner
-   (tests/verify-agent-walk-town-wall.ts).
+   (tests/verify-agent-walk-town-wall.ts). A goal over 60 m off is walked in straight 35 m stretches, and
+   one with no way on asks for the far search first (at most two that find nothing in a walk), before going
+   as far as it can or turning aside: Yanshi (0xB470) is walled 98 × 128 m with one gate, in the south
+   wall, and 9 of 16 walks out of it ended at a wall after 80–270 s (2026-12-23,
+   tests/verify-agent-walk-walled-town.ts). Past 250 m it searches for a point that far along. Its probes
+   step 0.5 m, not frame by frame, and each leg of its way is probed at the run's own frames before it is walked.
 3. **Jumps and drops** (`agent/jumpPlan.ts`). A player can't walk off a ledge (the client's edge slide
    stops it), so going down a level, across a gap or up onto a platform is a jump. Where the walk stops
    short, the planner flies the jumps the client would: a standing long jump (charge started standing
@@ -2130,7 +2135,11 @@ uses the client's own movement collision:
    portal".
 5. **Stuck.** A door the walk opened that stayed shut (locked, or opened only with a key or a quest item,
    like the Holtburg drudge statue's Pedestal Weak Spot) is a wall: the route is planned again round its
-   doorway (`RouteOptions.closed`), and it is never tried twice. No way at all: a closed door **on the way** (in a doorway still ahead on the route, or ahead
+   doorway (`RouteOptions.closed`), and it is never tried twice. The doorway behind you, near the same door, still
+   counts when the probe walks back out through it (`RouteOptions.walksTo`: Yanshi Tunnels' locked doors stand in
+   cells 0.5 m deep), and a walk whose only way is a door it just found locked ends there, a step back from it, naming it. A door nobody
+   has tried isn't known to be locked. A walk to a cell id with no `within` goes on to the cell's middle (0.7 m) when a
+   way leads there and no shut door is beside it; 2 m off is often the doorway before it. No way at all: a closed door **on the way** (in a doorway still ahead on the route, or ahead
    on the line to the leg's aim; never the one you stand in or one off to the side), then a wide search
    straight for the goal (jumps included). Stalls back off, sidestep, and give up on the fifth.
    **A building in the next landblock** (2026-12-18, BUG.walk-neighbour-building-stall): from the landscape, a goal

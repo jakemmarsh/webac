@@ -80,13 +80,16 @@ describe('agent play reports 2026-10-12', () => {
       expect(r!.message).toMatch(/in the way: open sea \d+ m E \(a landblock of deep water/);
     });
 
-    it('a walk going round in circles (a bay with no way out north) stops and says so, well before its time limit', async () => {
+    // The far search takes in the whole bay and says so (2026-12-23); without it (too few points) the walk paces, and the loop check ends it.
+    it.each([['the far search finds no way', AgentApi.FAR_MAX_NODES, /no way on N from here past \d+ m \(walls\)\. Open ways from here: /], ['going round in circles', 1, /the walk went round in circles \(back where it was \d+ s ago, no nearer\), so no walkable way was found/]] as const)('a bay with no way out north: the walk stops and says so, well before its time limit (%s)', async (_how, nodes, says) => {
+      const before = AgentApi.FAR_MAX_NODES;
+      AgentApi.FAR_MAX_NODES = nodes;
       // A bay 100 m wide: walls north at y 60 and down both sides, the goal 300 m north beyond it.
       host.wall = (x, y) => (y > 60 && y < 64 && x > 20 && x < 140) || ((x > 16 && x < 20) || (x > 140 && x < 144)) && y > -200 && y < 64;
-      const r = await settle(api, host, api.walkTo('300m north', { timeoutMs: 600_000 }), 600_000);
+      const r = await settle(api, host, api.walkTo('300m north', { timeoutMs: 600_000 }), 600_000).finally(() => { AgentApi.FAR_MAX_NODES = before; });
       expect(r).not.toBeNull();
       expect(r!.ok).toBe(false);
-      expect(r!.message).toMatch(/the walk went round in circles \(back where it was \d+ s ago, no nearer\), so no walkable way was found/);
+      expect(r!.message).toMatch(says);
       expect(host.t).toBeLessThan(90_000);
     });
 

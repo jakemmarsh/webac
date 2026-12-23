@@ -17,7 +17,12 @@
 import { dropDamage, jumpOptions, type JumpKit, type JumpSpec } from './jumpPlan.js';
 
 export interface NavPoint { x: number; y: number; z: number }
-export type NavProbe = (from: NavPoint, to: { x: number; y: number }) => NavPoint | null;
+/**
+ * `stride`: the length of the body's sub-steps (m) when the probe need not go frame by frame (the far search: hundreds of
+ * metres of open ground). The transition still sweeps the body along each one; only a step-up judged by the step's length
+ * can differ, and every leg is probed again at the run's own frames before it is walked. Absent: one frame of the run.
+ */
+export type NavProbe = (from: NavPoint, to: { x: number; y: number }, stride?: number) => NavPoint | null;
 /** A path point; `jump` when it is reached by jumping (or dropping) from the point before it. */
 export type NavStep = NavPoint & { jump?: JumpSpec };
 
@@ -104,6 +109,13 @@ export interface PlanOptions {
   tolerance?: number;
   /** Jumps and drops it may take; none without. */
   jumps?: JumpSearch;
+  /**
+   * How much the distance left counts against the way walked so far (default 1: the shortest way). Above 1 the search
+   * heads for the goal once it is past what blocks it, for fewer points, and its way is at most that much longer.
+   */
+  weight?: number;
+  /** The probe's sub-step for this search's edges (NavProbe `stride`); default the run's own frames. */
+  stride?: number;
 }
 
 /**
@@ -118,6 +130,15 @@ export type PlanResult =
   | { status: 'none'; expanded: number; nearest: NavPoint | null; boxed: boolean; enclosed: boolean; area: number };
 
 const DIRS: ReadonlyArray<[number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+
+/**
+ * A grid point already reached this near your own height (m) is the floor beside you: the step to it is not probed again
+ * when a way at least as short got there (PathSearch.step). A floor further up or down may be another one: probed.
+ */
+export const SAME_FLOOR_STEP_M = 0.5;
+
+/** How many grid points ahead the smoothing tries a straight walk to (a longer straight gets a point on it every so often). */
+const SMOOTH_AHEAD = 60;
 
 /** A binary min-heap of node keys by f-score. */
 class Heap {
@@ -165,6 +186,8 @@ export class PathSearch {
   private readonly within: number;
   private readonly maxNodes: number;
   private readonly tolerance: number;
+  private readonly weight: number;
+  private readonly stride: number | undefined;
   private readonly minI: number; private readonly maxI: number;
   private readonly minJ: number; private readonly maxJ: number;
   private readonly open = new Heap();
@@ -181,6 +204,8 @@ export class PathSearch {
   private bestKey: number;
   private bestH: number;
   private done: PlanResult | null = null;
+  /** The way found, being smoothed (step by step, as the search is). */
+  private smoothing: Generator<void, NavStep[], void> | null = null;
 
   /**
    * `goal.z` (feet height) when the goal is on a known floor: a walkway over a hall reaches the
@@ -193,6 +218,8 @@ export class PathSearch {
     this.maxNodes = opts.maxNodes ?? 6000;
     this.tolerance = opts.tolerance ?? 0.15;
     this.jumps = opts.jumps ?? null;
+    this.weight = opts.weight ?? 1;
+    this.stride = opts.stride;
     const margin = opts.margin ?? 12;
     const gi = (goal.x - start.x) / this.spacing, gj = (goal.y - start.y) / this.spacing;
     const m = Math.ceil(margin / this.spacing);
@@ -203,7 +230,7 @@ export class PathSearch {
     this.at.set(k, start);
     this.bestKey = k;
     this.bestH = this.h(start);
-    this.open.push(k, this.bestH);
+    this.open.push(k, this.weight * this.bestH);
   }
 
   /** A grid point on a floor band (2 m of height, relative to the start; ±62 m). */
@@ -239,7 +266,7 @@ export class PathSearch {
     return [
       q(this.start.x), q(this.start.y), q(this.start.z, 2),
       q(this.goal.x), q(this.goal.y), this.goal.z === undefined ? '-' : q(this.goal.z, 2), this.goal.zTop === undefined ? '-' : q(this.goal.zTop, 2),
-      this.spacing, this.maxI - this.minI, this.maxJ - this.minJ, this.maxNodes, this.tolerance,
+      this.spacing, this.maxI - this.minI, this.maxJ - this.minJ, this.maxNodes, this.tolerance, this.weight, this.stride ?? 0,
       js ? `j${Math.round(js.maxDamage)},${js.penalty ?? 8},${js.maxFlights ?? 1500}` : '-',
     ].join(',');
   }
@@ -248,6 +275,7 @@ export class PathSearch {
   step(budgetMs = 8, now: () => number = () => performance.now()): PlanResult | null {
     if (this.done) return this.done;
     const t0 = now();
+    if (this.smoothing) return this.finish(budgetMs, t0, now);
     while (this.open.size) {
       if (now() - t0 > budgetMs) return null;
       const k = this.open.pop();
@@ -257,8 +285,8 @@ export class PathSearch {
       const hp = this.h(p);
       if (hp < this.bestH) { this.bestH = hp; this.bestKey = k; }
       if (this.reached(p)) {
-        const path = this.smooth(this.trace(k));
-        return (this.done = { status: 'found', path, expanded: this.expanded, jumps: path.filter((q) => q.jump).length });
+        this.smoothing = this.smooth(this.trace(k));
+        return this.finish(budgetMs, t0, now);
       }
       if (++this.expanded > this.maxNodes) break;
       const [i, j] = this.ijb(k);
@@ -266,8 +294,12 @@ export class PathSearch {
       for (const [di, dj] of DIRS) {
         const ni = i + di, nj = j + dj;
         if (ni < this.minI || ni > this.maxI || nj < this.minJ || nj > this.maxJ) { this.boxed = true; continue; }
+        // Reached already by a way no longer than through here, on the floor beside this one: the probe could change
+        // nothing (its result is only ever a shorter way to that point). Most of a search's probes were these: each
+        // edge from both its ends, each point from all eight sides. Not with jumps, where a blocked step is a take-off.
+        if (!this.jumps && this.knownBeside(ni, nj, p, this.g.get(k)! + Math.hypot(di, dj) * this.spacing)) continue;
         const target = { x: this.start.x + ni * this.spacing, y: this.start.y + nj * this.spacing };
-        const got = this.probe(p, target);
+        const got = this.probe(p, target, this.stride);
         if (!got || Math.hypot(got.x - target.x, got.y - target.y) > this.tolerance) { stuck.push([di, dj]); continue; }
         this.relax(k, this.key(ni, nj, this.band(got.z)), { x: target.x, y: target.y, z: got.z }, Math.hypot(di, dj) * this.spacing);
       }
@@ -278,12 +310,29 @@ export class PathSearch {
     return (this.done = this.none(exhausted));
   }
 
+  /** Smooth the way found, within the same budget: a way of hundreds of metres probed in one go held a frame for 1–1.6 s. */
+  private finish(budgetMs: number, t0: number, now: () => number): PlanResult | null {
+    for (;;) {
+      const s = this.smoothing!.next();
+      if (s.done) return (this.done = { status: 'found', path: s.value, expanded: this.expanded, jumps: s.value.filter((q) => q.jump).length });
+      if (now() - t0 > budgetMs) return null;
+    }
+  }
+
+  /** Grid point (i, j) is already reached at a cost of `cost` or less, at about `p`'s height. */
+  private knownBeside(i: number, j: number, p: NavPoint, cost: number): boolean {
+    const k = this.key(i, j, this.band(p.z)), q = this.at.get(k);
+    return !!q && Math.abs(q.z - p.z) < SAME_FLOOR_STEP_M && (this.closed.has(k) || this.g.get(k)! <= cost);
+  }
+
   private none(enclosed: boolean): PlanResult {
     return { status: 'none', expanded: this.expanded, nearest: this.bestKey === this.key(0, 0, 0) ? null : this.at.get(this.bestKey) ?? null, boxed: this.boxed, enclosed, area: Math.round(this.closed.size * this.spacing * this.spacing) };
   }
 
   /** End the search now, as if it had found no way (the walk ran out of time to stand searching). */
   abandon(): PlanResult {
+    // A way already found is taken.
+    if (this.smoothing && !this.done) return this.finish(Infinity, 0, () => 0)!;
     return this.done ?? (this.done = this.none(false));
   }
 
@@ -295,7 +344,7 @@ export class PathSearch {
     this.at.set(nk, at);
     this.from.set(nk, k);
     if (jump) this.via.set(nk, jump); else this.via.delete(nk);
-    this.open.push(nk, ng + this.h(at));
+    this.open.push(nk, ng + this.weight * this.h(at));
   }
 
   /**
@@ -343,9 +392,9 @@ export class PathSearch {
 
   /**
    * Drop grid points a straight walk can skip (the probe decides), so the body steers in long legs.
-   * A jump's take-off and landing stay: the walk is smoothed between them.
+   * A jump's take-off and landing stay: the walk is smoothed between them. Yields after every probe.
    */
-  private smooth(path: NavStep[]): NavStep[] {
+  private *smooth(path: NavStep[]): Generator<void, NavStep[], void> {
     if (path.length <= 1) return [];
     const out: NavStep[] = [];
     let a = 0;
@@ -355,7 +404,7 @@ export class PathSearch {
       let end = a + 1;
       while (end + 1 < path.length && !path[end + 1].jump) end++;
       let b = end;
-      for (; b > a + 1; b--) if (this.straight(path[a], path[b])) break;
+      for (b = Math.min(b, a + SMOOTH_AHEAD); b > a + 1; b--) if (yield* this.straight(path[a], path[b])) break;
       out.push(path[b]);
       a = b;
     }
@@ -363,8 +412,8 @@ export class PathSearch {
   }
 
   /** A straight walk from a to b arrives, on b's floor, checked in grid-sized legs. */
-  private straight(a: NavPoint, b: NavPoint): boolean {
-    return straightWalk(this.probe, a, b, this.spacing, this.tolerance);
+  private straight(a: NavPoint, b: NavPoint): Generator<void, boolean, void> {
+    return straightLegs(this.probe, a, b, this.spacing, this.tolerance, this.stride);
   }
 }
 
@@ -373,12 +422,19 @@ export class PathSearch {
  * has a height: overhead on a walkway is not at a point in the hall below.
  */
 export function straightWalk(probe: NavProbe, a: NavPoint, b: NavGoal, spacing = 0.6, tolerance = 0.15): boolean {
+  const legs = straightLegs(probe, a, b, spacing, tolerance);
+  for (;;) { const s = legs.next(); if (s.done) return s.value; }
+}
+
+/** straightWalk, yielding after each leg's probe (the search's smoothing shares frames with rendering). */
+function* straightLegs(probe: NavProbe, a: NavPoint, b: NavGoal, spacing: number, tolerance: number, stride?: number): Generator<void, boolean, void> {
   const d = Math.hypot(b.x - a.x, b.y - a.y);
   const n = Math.max(1, Math.ceil(d / spacing));
   let p = a;
   for (let s = 1; s <= n; s++) {
     const t = { x: a.x + ((b.x - a.x) * s) / n, y: a.y + ((b.y - a.y) * s) / n };
-    const got = probe(p, t);
+    const got = probe(p, t, stride);
+    yield;
     if (!got || Math.hypot(got.x - t.x, got.y - t.y) > tolerance) return false;
     p = got;
   }

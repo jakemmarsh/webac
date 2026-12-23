@@ -23,8 +23,18 @@
  * sends a wielded item's ParentEvent before its CreateObject
  * (BUG.wielded-item-left-behind-on-teleport), and a DeleteObject racing a
  * CreateObject was lost, leaving the object in the world.
+ *
+ * BUG.released-object-never-revived (2026-12-23): an object ObjectMaint let go
+ * (25 s out of sight) has no world record either, but its CreateObject is not
+ * on the way: ACE still counts it as known and never re-sends one
+ * (PhysicsObj.handle_visible_obj, prevKnown). Queuing its messages left a
+ * monster chasing and hitting the player out of the table for good. The gate
+ * asks `released` before it queues: a DeleteObject drops the kept record, any
+ * other message re-makes the object and applies to it.
  */
 import type { ServerMessageHandlers } from '../network/ServerMessageHandler.js';
+import type { CreateObjectData } from '@ac/network';
+import type { ServerObjectManager } from './ServerObjectManager.js';
 
 /** The handlers whose message targets one object and carries its instance stamp. */
 export const OBJECT_BLOB_HANDLERS = [
@@ -40,7 +50,7 @@ export interface ObjectBlobGate {
    * when the message names an older instance than the object
    * (NETBLOB_OLD_INSTANCE: dropped); false = apply it now.
    */
-  defer(guid: number, instanceSequence: number | undefined, replay: () => void): boolean;
+  defer(guid: number, instanceSequence: number | undefined, replay: () => void, isDelete?: boolean): boolean;
   /**
    * HandleCreateObject @ 00454c80's first test: a CreateObject whose
    * PhysicsDesc parent is not known yet is queued ON THE PARENT, whole, and
@@ -60,7 +70,7 @@ export function gateObjectHandlers(handlers: ServerMessageHandlers, gate: Object
     const inner = handlers[key] as ((d: { guid: number; instanceSequence?: number }) => void) | undefined;
     if (!inner) continue;
     const wrapped = (d: { guid: number; instanceSequence?: number }): void => {
-      if (gate.defer(d.guid, d.instanceSequence, () => wrapped(d))) return;
+      if (gate.defer(d.guid, d.instanceSequence, () => wrapped(d), key === 'onObjectDelete')) return;
       inner(d);
     };
     (out as Record<string, unknown>)[key] = wrapped;
@@ -91,10 +101,33 @@ export interface ObjectBlobGateDeps {
   worldInstance(guid: number): number | undefined | null;
   /** True for an object the client knows without a world record (ourselves, our pack, an open chest's contents). */
   knownWithoutWorldRecord(guid: number): boolean;
+  /** Objects ObjectMaint let go whose record is kept (ServerObjectManager.maintReleased); see the header. */
+  released?: {
+    /** A record is kept for `guid`, of this instance (any, for a message without a stamp). */
+    holds(guid: number, instanceSequence?: number): boolean;
+    /** Re-make the object from it, through the owner's CreateObject path. */
+    revive(guid: number): void;
+  };
   isNewer(a: number, b: number): boolean;
   now(): number;
   /** A message dropped as NETBLOB_OLD_INSTANCE (its stamp, the object's) — logged by the owner. */
   dropped?(guid: number, instanceSequence: number, current: number): void;
+}
+
+/** The gate's view of the world table: its instance stamps and the records ObjectMaint let go (`make`: the CreateObject path). */
+export function worldTableDeps(
+  world: () => ServerObjectManager | null, make: (rec: CreateObjectData) => void,
+): Pick<ObjectBlobGateDeps, 'worldInstance'> & { released: NonNullable<ObjectBlobGateDeps['released']> } {
+  return {
+    worldInstance: (guid) => {
+      const o = world()?.getObject(guid);
+      return o ? o.instanceSequence : null;
+    },
+    released: {
+      holds: (guid, instanceSequence) => !!world()?.holdsReleased(guid, instanceSequence),
+      revive: (guid) => { world()?.reviveReleased(guid, make); },
+    },
+  };
 }
 
 /** The SmartBox handlers' queue-or-apply decision (see the header). */
@@ -102,13 +135,25 @@ export function createObjectBlobGate(deps: ObjectBlobGateDeps): ObjectBlobGate {
   return {
     deferUntilKnown: (guid, replay) => {
       if (deps.worldInstance(guid) !== null || deps.knownWithoutWorldRecord(guid)) return false;
+      // The server gave a holder we let go something new to hold: it still counts the holder as known.
+      if (deps.released?.holds(guid)) {
+        deps.released.revive(guid);
+        if (deps.worldInstance(guid) !== null) return false;
+      }
       deps.queue.queue(guid, replay, deps.now());
       return true;
     },
-    defer: (guid, instanceSequence, replay) => {
-      const instance = deps.worldInstance(guid);
+    defer: (guid, instanceSequence, replay, isDelete = false) => {
+      let instance = deps.worldInstance(guid);
       if (instance === null) {
         if (deps.knownWithoutWorldRecord(guid)) return false;
+        if (deps.released?.holds(guid, instanceSequence)) {
+          if (isDelete) return false; // applied: the delete drops the record
+          deps.released.revive(guid);
+          instance = deps.worldInstance(guid);
+        }
+      }
+      if (instance === null) {
         deps.queue.queue(guid, replay, deps.now());
         return true;
       }

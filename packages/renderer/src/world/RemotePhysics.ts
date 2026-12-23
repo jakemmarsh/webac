@@ -59,6 +59,7 @@ import {
   type SequenceFrame, type SeqQuat, type SeqV3,
 } from '../animation/SequenceFrame.js';
 import { headingFromTo, headingOfQuat, quatForHeading } from './Heading.js';
+import { cylinderDistance } from '../controllers/MoveToManager.js';
 import { PhysicsState } from '@ac/shared';
 import { MIN_QUANTUM, MAX_QUANTUM, HUGE_QUANTUM } from './MissilePhysics.js';
 import { StepSmoother, type StepVector } from '../animation/StepSmoother.js';
@@ -302,23 +303,41 @@ export class InterpolationManager {
   }
 }
 
+/**
+ * What differs between the eras' StickyManagers. End of retail (the classic eras run the same client): 1 s, the
+ * object's max speed × 5, a flat cylinder distance (cylinder_distance_no_z @ 005a98b0). AC1999: 5 s (StickTo
+ * @ 0x4a50a0), 20 m/s whatever its run rate, the height-aware cylinder_distance (adjust_offset @ 0x4a5160).
+ */
+export interface StickyRules {
+  timeoutS: number;
+  /** m/s; null: get_max_speed × STICKY_MAX_VELOCITY_MOD. */
+  flatSpeed: number | null;
+  heightAware: boolean;
+}
+export const RETAIL_STICKY: StickyRules = Object.freeze({ timeoutS: STICKY_TIMEOUT, flatSpeed: null, heightAware: false });
+
+/** What the StickyManager needs of its object. */
+export type StickyHost = Pick<PositionHost, 'position' | 'maxSpeed' | 'radius' | 'stickyTargetPosition' | 'cancelMoveTo'> & { height?(): number };
+
 /** `StickyManager` (retail @ 00555400…): hold within STICKY_RADIUS of a target for STICKY_TIMEOUT. */
 export class StickyManager {
+  private targetHeight = 0;
   targetId = 0;
   targetRadius = 0;
   initialized = false;
   timeout = 0;
   targetPosition: SeqV3 | null = null;
 
-  constructor(private host: PositionHost) {}
+  constructor(private host: StickyHost, private rules: () => StickyRules = () => RETAIL_STICKY) {}
 
   /** `StickTo @ 00555710`. */
-  stickTo(id: number, radius: number, now: number): void {
+  stickTo(id: number, radius: number, now: number, height = 0): void {
+    this.targetHeight = height;
     if (this.targetId) this.unStick();
     this.targetId = id;
     this.targetRadius = radius;
     this.initialized = false;
-    this.timeout = now + STICKY_TIMEOUT;
+    this.timeout = now + this.rules().timeoutS;
   }
 
   /** `UnStick @ 00555400`. */
@@ -350,10 +369,13 @@ export class StickyManager {
     const local = rotateVector(conj, { x: t.x - cur.pos.x, y: t.y - cur.pos.y, z: t.z - cur.pos.z });
     local.z = 0;
     const flat = Math.hypot(t.x - cur.pos.x, t.y - cur.pos.y);
-    const dist = flat - (this.host.radius() + this.targetRadius) - STICKY_RADIUS;
+    const rules = this.rules();
+    const dist = (rules.heightAware
+      ? cylinderDistance(this.host.radius(), this.host.height?.() ?? 0, cur.pos, this.targetRadius, this.targetHeight, t)
+      : flat - (this.host.radius() + this.targetRadius)) - STICKY_RADIUS;
     const l = Math.hypot(local.x, local.y);
     const dir = l < F_EPSILON ? { x: 0, y: 0 } : { x: local.x / l, y: local.y / l };
-    let speed = this.host.maxSpeed() * STICKY_MAX_VELOCITY_MOD;
+    let speed = rules.flatSpeed ?? this.host.maxSpeed() * STICKY_MAX_VELOCITY_MOD;
     if (speed < F_EPSILON) speed = STICKY_MAX_VELOCITY;
     const step = speed * quantum;
     const move = Math.abs(dist) <= step ? dist : step;

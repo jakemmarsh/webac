@@ -172,6 +172,7 @@
  * (sweptPortalTouch), so a band walk-in the server takes is counted as `portal_used`.
  */
 import { StandLedger, type StoodCause } from './StandLedger.js';
+import { BodyTrail, LastHit, type BlockerLookup, type HitEntry, type TrailEntry } from './BodyTrail.js';
 import { boundNetDiagnostics } from '@ac/network';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
 import type { MoveToPhase } from '../controllers/MoveToManager.js';
@@ -491,6 +492,19 @@ export const MAX_USED_EVENTS = 30;
  * - `fFlags`: the forcing packet's PositionPack flags, low three bits (1 velocity present, 2 placement id present,
  *   4 grounded / contact); `fVel`: its velocity's size, m/s (0.1), null when it carried none. The AC1999 server's
  *   PositionPack writer never sends a velocity (docs/ac1999-support.md), so `fVel` is null there by construction.
+ * TELEM.unasked-move-body-trail (2026-12-23) — what our body did after the last AutonomousPosition (BodyTrail.ts):
+ * - `trail`: at most 5 samples of it since then (the last 4 s if that is longer), oldest first, each `[ms before the
+ *   snap, m along the heading of that AutonomousPosition, m to its right, degrees turned right since]`. Empty: no
+ *   AutonomousPosition since the last arrival or placement.
+ * - `hit`: the last collision of our body in the last 10 s: `[ms before, kind, dying, m, wcid]`, kind `creature`,
+ *   `player`, `object` (another server object: a door), `static`, `terrain` (a step refused with nothing hit: too
+ *   steep, open sea, a ledge) or `cell`; m = from where the blocker stood for us to its last server position; wcid
+ *   null for a player. It may be older than the AutonomousPosition: compare its ms with `apMs`.
+ * - `mtsPrevDist`: m from the position the MoveToState before the last one carried to the placement (`mtsPrevCmd`,
+ *   `mtsPrevMs` are that MoveToState's).
+ * - `motion`: the motion our sequence was in when the body last moved, low 16 bits (0x05 walk, 0x07 run).
+ * For `via` `tp` `trail` and `hit` are read at the PlayerTeleport (as `recallMs` is), not at the arrival.
+ *
  * The stamps and packet fields are null for `via` `tp` / `recreate` and for a forced position that did not come in an
  * UpdatePosition (a PrivateUpdatePosition); the body fields are null when the page could not read its body.
  *
@@ -639,7 +653,9 @@ export interface SentPoint { x: number; y: number; z: number }
 /** TELEM.unasked-move-place-and-contact — what a sent position was: its cell, its message and its contact flag. */
 export const MTS_VIAS = ['event', 'update_state', 'update_jump', 'update_turn', 'held', 'position', 'arrival', 'emote'] as const;
 export type MtsVia = typeof MTS_VIAS[number];
-export interface SentPositionInfo { cell: number; kind: 'ap' | 'mts'; contact: boolean; origin?: MtsVia; motion?: string }
+export interface SentPositionInfo { cell: number; kind: 'ap' | 'mts'; contact: boolean; origin?: MtsVia; motion?: string; body?: BodyPose }
+/** TELEM.unasked-move-body-trail — our body in world m (x east, y north) and its AC heading (radians). */
+export interface BodyPose { x: number; y: number; heading: number }
 /** What the server has been sent since the last arrival (see UNASKED_MOVE). */
 interface SentContact {
   cell: number | null; z: number | null;
@@ -655,6 +671,8 @@ interface SentContact {
   mtsCmd: string | null; mtsPrevCmd: string | null; mtsPrevAt: number | null;
   /** TELEM.unasked-move-stop-overshoot — the MoveToState before the previous one, and the last combat mode change sent. */
   mtsPrev2Cmd: string | null; mtsPrev2At: number | null;
+  /** TELEM.unasked-move-body-trail — the previous MoveToState's position; the motion playing when the body last moved. */
+  mtsPrevPoint: SentPoint | null; motion: number | null;
   stanceAt: number | null;
   mtsTimes: number[]; apTimes: number[];
   bodyMovedAt: number | null;
@@ -683,7 +701,7 @@ const recentCount = (times: number[], at: number): number => {
   while (times.length && (at - times[0] > RECENT_SENDS_MS || times.length > 99)) times.shift();
   return times.length;
 };
-const noSends = (): SentContact => ({ cell: null, z: null, apAt: null, apContact: null, groundAt: null, groundZ: null, mtsAt: null, mtsPoint: null, mtsVia: null, mtsFirst: null, jumpAt: null, apPoint: null, mtsCmd: null, mtsPrevCmd: null, mtsPrevAt: null, mtsPrev2Cmd: null, mtsPrev2At: null, stanceAt: null, mtsTimes: [], apTimes: [], bodyMovedAt: null, smType: null, smFwd: null, smAt: null, castAt: null });
+const noSends = (): SentContact => ({ cell: null, z: null, apAt: null, apContact: null, groundAt: null, groundZ: null, mtsAt: null, mtsPoint: null, mtsVia: null, mtsFirst: null, jumpAt: null, apPoint: null, mtsCmd: null, mtsPrevCmd: null, mtsPrevAt: null, mtsPrev2Cmd: null, mtsPrev2At: null, mtsPrevPoint: null, motion: null, stanceAt: null, mtsTimes: [], apTimes: [], bodyMovedAt: null, smType: null, smFwd: null, smAt: null, castAt: null });
 const finiteSentPoint = (q: SentPoint | null): q is SentPoint => !!q && Number.isFinite(q.x) && Number.isFinite(q.y) && Number.isFinite(q.z);
 /** The 3-D distance (m) between two server-frame points: `dist` and `mtsDist` of `portal_unasked_move`. null: one is unknown. */
 export function sentDistance(a: SentPoint | null, b: SentPoint | null): number | null {
@@ -1129,6 +1147,11 @@ export interface PortalUnaskedMoveEvent extends Ids {
   fVel: number | null;
   /** TELEM.unasked-move-echo-trail — see UNASKED_MOVE. */
   echo: EchoEntry[];
+  /** TELEM.unasked-move-body-trail — see UNASKED_MOVE and BodyTrail. */
+  trail: TrailEntry[];
+  hit: HitEntry | null;
+  mtsPrevDist: number | null;
+  motion: number | null;
   tp: TeleportState;
 }
 
@@ -1142,6 +1165,8 @@ export interface PortalUseReporterOptions {
   server: () => string | null;
   /** The portal and the player now; null when the object is gone. */
   snapshot: (guid: number) => PortalSnapshot | null;
+  /** TELEM.unasked-move-body-trail — a server object that blocked our body, for `hit`. */
+  blocker?: BlockerLookup;
   now?: () => number;
   send?: TelemetrySend;
 }
@@ -1389,12 +1414,14 @@ export class PortalUseReporter {
       s.apContact = info.contact === true;
       if (s.apContact) { s.groundAt = at; s.groundZ = p.z; }
       s.apPoint = pt;
+      if (info.body) this.trail.start(info.body.x, info.body.y, info.body.heading); else this.trail.clear();
       s.apTimes.push(at); recentCount(s.apTimes, at);
     } else if (info?.kind === 'mts') {
       s.mtsPrev2Cmd = s.mtsPrevCmd; s.mtsPrev2At = s.mtsPrevAt;
       s.mtsPrevCmd = s.mtsCmd; s.mtsPrevAt = s.mtsAt;
       s.mtsCmd = typeof info.motion === 'string' && MOTION_CODE.test(info.motion) ? info.motion : null;
       s.mtsAt = this.now();
+      s.mtsPrevPoint = s.mtsPoint;
       s.mtsPoint = pt;
       s.mtsTimes.push(s.mtsAt); recentCount(s.mtsTimes, s.mtsAt);
       s.mtsVia = info.origin !== undefined && (MTS_VIAS as readonly string[]).includes(info.origin) ? info.origin : null;
@@ -1407,6 +1434,7 @@ export class PortalUseReporter {
 
   /** The server placed the player (a teleport arrival, a forced position): the sent path starts again there, unswept. */
   positionPlaced(p: SentPoint | null): void {
+    this.trail.clear();
     this.prevSent = null;
     this.lastSent = p && Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z) ? { x: p.x, y: p.y, z: p.z } : null;
   }
@@ -1552,6 +1580,7 @@ export class PortalUseReporter {
     this.sends = noSends();
     this.tpAsked = { ...this.asked, at: this.now() };
     this.tpUnasked = !this.watch;
+    this.tpBody = this.tpUnasked ? this.readBody(this.now()) : null;
     this.lateReply('teleport', null);
     this.overlapping = null;
     this.early = null;
@@ -1583,11 +1612,13 @@ export class PortalUseReporter {
     const from = via === 'tp' ? this.tpFrom : this.lastSent;
     const s = (via === 'tp' ? this.tpSends : this.sends) ?? noSends();
     const asked = via === 'tp' ? this.tpAsked : { ...this.asked, at: this.now() };
+    const tpBody = this.tpBody;
     if (via === 'tp') {
       const unasked = this.tpUnasked;
       this.tpFrom = null;
       this.tpSends = null;
       this.tpAsked = null;
+      this.tpBody = null;
       this.tpUnasked = false;
       if (!unasked) return;
     }
@@ -1665,6 +1696,9 @@ export class PortalUseReporter {
       echo: this.echoes.filter((e) => at - e.at <= ECHO_MAX_AGE_MS && at >= e.at).map((e): EchoEntry => [
         Math.round(at - e.at), dOrNull(e.d), dOrNull(e.dz), e.sentAt === null ? null : Math.max(0, Math.round(e.at - e.sentAt)),
       ]),
+      ...(via === 'tp' && tpBody ? tpBody : this.readBody(at)),
+      mtsPrevDist: dOrNull(sentDistance(s.mtsPrevPoint, to)),
+      motion: s.motion,
       tp: this.teleportState(),
     });
   }
@@ -1673,7 +1707,7 @@ export class PortalUseReporter {
    * OBS.portal-fail-teleport-state — the position update after a PlayerTeleport was applied (main.ts
    * handleTeleportToPosition; the player's own CreateObject in the world too). The contact history starts again.
    */
-  teleportArrived(): void { this.ledger.arrivalPlaced(this.now()); this.sends = noSends(); this.asked = nothingAsked(); this.echoes = []; }
+  teleportArrived(): void { this.ledger.arrivalPlaced(this.now()); this.sends = noSends(); this.asked = nothingAsked(); this.echoes = []; this.trail.clear(); this.lastHit.clear(); }
 
   /** OBS.portal-fail-teleport-state — the LoginComplete game action went to the connection. */
   loginCompleteSent(via: TeleportLcVia | null = null): void { this.ledger.loginCompleteSent(this.now(), via); }
@@ -1686,7 +1720,25 @@ export class PortalUseReporter {
   /** TELEM.unasked-move-stood-why — this frame's cause for a body that stood though asked to move; null: it moved or was not asked (main.ts, after the substeps). */
   bodyStood(cause: StoodCause | null, dtMs: number): void { this.stand.frame(cause, dtMs, this.now()); }
   /** BUG.portal-space-body-not-held — a frame in which our own physics moved the body (main.ts, after the substeps). */
-  bodyMoved(): void { this.ledger.bodyMoved(); this.sends.bodyMovedAt = this.now(); }
+  bodyMoved(motion?: number): void {
+    this.ledger.bodyMoved();
+    this.sends.bodyMovedAt = this.now();
+    this.sends.motion = typeof motion === 'number' && Number.isFinite(motion) ? (motion >>> 0) & 0xffff : null;
+  }
+
+  /** TELEM.unasked-move-body-trail — where our body is, every frame (main.ts, after its movement). */
+  bodyAt(x: number, y: number, heading: number): void { this.trail.sample(this.now(), x, y, heading); }
+  /** TELEM.unasked-move-body-trail — one physics step of our own body (LastHit.step). */
+  bodyStep(hitKey: number | string | null, lostM: number, sliding: boolean, indoors: boolean): void {
+    this.lastHit.step(this.now(), hitKey, lostM, sliding, indoors, this.opts.blocker ?? null);
+  }
+  private readonly trail = new BodyTrail();
+  private readonly lastHit = new LastHit();
+  /** Read at an unasked PlayerTeleport: the body is Hidden from then until the arrival. */
+  private tpBody: { trail: TrailEntry[]; hit: HitEntry | null } | null = null;
+  private readBody(at: number): { trail: TrailEntry[]; hit: HitEntry | null } {
+    return { trail: this.trail.read(at), hit: this.lastHit.read(at) };
+  }
 
   /** TELEM.unasked-move-server-drift — the server sent a non-autonomous movement for our own body (main.ts onLocalPlayerServerMotion). */
   ownServerMotion(movementType: number, forwardCommand: number): void {
@@ -1748,6 +1800,9 @@ export class PortalUseReporter {
     this.tpSends = null;
     this.asked = nothingAsked();
     this.tpAsked = null;
+    this.tpBody = null;
+    this.trail.clear();
+    this.lastHit.clear();
     this.outOfWorld = true;
   }
 
@@ -1766,6 +1821,9 @@ export class PortalUseReporter {
     this.tpSends = null;
     this.asked = nothingAsked();
     this.tpAsked = null;
+    this.tpBody = null;
+    this.trail.clear();
+    this.lastHit.clear();
     this.wasDead = false;
   }
 

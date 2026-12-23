@@ -172,6 +172,12 @@ export interface MovementStepState {
    * away. Null / absent = none.
    */
   groundVelocity?: GroundVelocity | null;
+  /**
+   * BUG.local-player-sticky-target — this step's offset toward a sticky target (controllers/PlayerSticky.ts): it
+   * replaces the motions' offset (moveDelta), whatever the body stands on; a jump's, slide's or coast's velocity
+   * still adds (CPhysicsObj::UpdatePositionInternal @ 0x00512c30).
+   */
+  pull?: { x: number; z: number } | null;
 }
 
 export interface MovementStepResult {
@@ -689,11 +695,12 @@ export function stepPlayerMovement(
   stepDt: number,
   services: MovementServices,
 ): MovementStepResult {
+  const pull = state.pull ?? null;
   if (state.airborne) {
     // Position is driven by jump momentum, not input — and (ACE: every
     // transition collides) the momentum step is collided like any other.
-    const dx = state.jumpVelocityX * stepDt;
-    const dz = state.jumpVelocityZ * stepDt;
+    const dx = state.jumpVelocityX * stepDt + (pull?.x ?? 0);
+    const dz = state.jumpVelocityZ * stepDt + (pull?.z ?? 0);
     let x = state.x;
     let z = state.z;
     if (dx !== 0 || dz !== 0) {
@@ -715,7 +722,13 @@ export function stepPlayerMovement(
     return { x, z, revertCamera: true };
   }
 
-  if (state.slideVelocity && !state.inDungeon) return stepSlide(state, state.slideVelocity, stepDt, services);
+  if (state.slideVelocity && !state.inDungeon) {
+    const slid = stepSlide(state, state.slideVelocity, stepDt, services);
+    if (!pull) return slid;
+    const pulled = stepGrounded({ ...state, x: slid.x, z: slid.z, slideVelocity: null }, pull.x, pull.z, services);
+    return { ...slid, x: pulled.x, z: pulled.z };
+  }
+  if (pull) { moveDeltaX = pull.x; moveDeltaZ = pull.z; }
 
   // BUG.remote-running-jump-snapback — UpdatePhysicsInternal's velocity
   // (calc_friction on the walkable) joins the animation's offset in the
@@ -729,6 +742,7 @@ export function stepPlayerMovement(
     else if (!state.inDungeon) services.outdoorCollision.collisionNormal = null;
   }
   const r = stepGrounded(state, moveDeltaX, moveDeltaZ, services);
+  if (pull) r.revertCamera = true; // the camera's own move was not made
   if (coast) {
     // handle_all_collisions: a wall the move ran into bounces the velocity.
     const wall = state.inDungeon ? services.dungeonCollision?.collisionNormal : services.outdoorCollision.collisionNormal;

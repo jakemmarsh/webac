@@ -140,7 +140,7 @@ describe('STREAM.cold-creature-never-animates', () => {
     const ready: ParsedMovementData = {
       movementType: 0, autonomous: false, motionFlags: 0, styleIndex: MotionStance.NonCombat & 0xffff,
       forwardCommand: MotionCommand.Ready & 0xffff, sidestepCommand: 0, turnCommand: 0,
-      forwardSpeed: 1, sidestepSpeed: 1, turnSpeed: 1, actions: [],
+      forwardSpeed: 1, sidestepSpeed: 1, turnSpeed: 1, actions: [], stickyObject: 0,
     };
     const d = data(0x80001002, { motionTableId: MOTION_TABLE, initialMotion: ready });
     som.createObject(d);
@@ -259,7 +259,7 @@ describe('STREAM.initial-motion-not-retried', () => {
   const dead: ParsedMovementData = {
     movementType: 0, autonomous: false, motionFlags: 0, styleIndex: MotionStance.NonCombat & 0xffff,
     forwardCommand: MotionCommand.Dead & 0xffff, sidestepCommand: 0, turnCommand: 0,
-    forwardSpeed: 1, sidestepSpeed: 1, turnSpeed: 1, actions: [],
+    forwardSpeed: 1, sidestepSpeed: 1, turnSpeed: 1, actions: [], stickyObject: 0,
   };
 
   it('a corpse whose Dead cycle missed at create lies dead after the streamed rebuild', () => {

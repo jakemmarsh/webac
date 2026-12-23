@@ -270,7 +270,7 @@ export interface AgentHost {
    * Walk the player's body from `from` toward `to` with the client's own movement collision (agent
    * global metres; z = feet) and return where it stops; null when there is no floor. Never moves the player.
    */
-  navProbe?(from: { x: number; y: number; z: number }, to: { x: number; y: number }): { x: number; y: number; z: number } | null;
+  navProbe?(from: NavPoint, to: { x: number; y: number }, stride?: number): NavPoint | null;
   /** The walkable floor at a global (x, y) at or below feet height `fromZ` (+5 cm), from the client's collision; null = none. */
   navFloor?(x: number, y: number, fromZ: number): number | null;
   /** One airborne transition of the player's body (feet at from.z) moved (dx, dy) through the collision world; where it ends. Never moves the player. */
@@ -554,7 +554,7 @@ export interface AgentHost {
    * outside doorway), ending at `to`; null when there is no route
    * (cellPath.ts findRouteViaOutside over the cell DAT's EnvCell portals).
    */
-  route(fromCell: number, from: { x: number; y: number; z: number }, toCell: number, to: { x: number; y: number; z: number }, opts?: { maxDrop?: number; closed?: Array<{ x: number; y: number; z: number }>; avoid?: Array<{ x: number; y: number; z: number }>; jumpAcross?: number; noLeapTo?: Array<{ x: number; y: number; z: number }> }): Array<{ x: number; y: number; z: number; feet?: number; top?: number; drop?: number; landing?: number; across?: boolean; leap?: number }> | null;
+  route(fromCell: number, from: { x: number; y: number; z: number }, toCell: number, to: { x: number; y: number; z: number }, opts?: { maxDrop?: number; closed?: Array<{ x: number; y: number; z: number }>; walksTo?: (p: { x: number; y: number; z: number }) => boolean; avoid?: Array<{ x: number; y: number; z: number }>; jumpAcross?: number; noLeapTo?: Array<{ x: number; y: number; z: number }> }): Array<{ x: number; y: number; z: number; feet?: number; top?: number; drop?: number; landing?: number; across?: boolean; leap?: number }> | null;
   /**
    * When no doorway route joins two interior cells of one landblock: the floorless cells (a rift, a shaft) between the
    * part you can walk and the goal, each with the width across it at your height and the fall into it
@@ -3298,7 +3298,7 @@ export class AgentApi {
     const hidden: AgentObject[] = [];
     const monsters = this.nearby(80, undefined, hidden).filter((o) => o.kind === 'monster' && !o.dying && o.name && AgentApi.namesAttacker(text, o.name));
     // None of its name in sight: the creature the server last placed in a room out of yours, if there is one.
-    const unseenOf = (name: string | null): AgentObject | undefined => (name ? hidden.find((o) => o.kind === 'monster' && !o.dying && o.name.toLowerCase() === name.replace(/^the /i, '').toLowerCase()) : undefined);
+    const unseenOf = (name: string | null): AgentObject | undefined => (name ? hidden.find((o) => o.kind === 'monster' && !o.dying && o.name.toLowerCase() === name.replace(/^the /i, '').toLowerCase()) ?? this.releasedNamed(name) : undefined);
     if (!monsters.length) {
       const name = AgentApi.castAtYou(line, 0x15)?.caster ?? AgentApi.attackLineSubject(line);
       const unseen = unseenOf(name);
@@ -3338,6 +3338,26 @@ export class AgentApi {
     if (near) return { guid: near.guid, name: named[0].name };
     const unseen = unseenOf(named[0].name);
     return { guid: null, name: named[0].name, ...(unseen ? { unseen } : {}) };
+  }
+
+  /**
+   * The nearest live creature of `name` the client still holds but took out of the world with its cell (released):
+   * nearby() leaves those out before `hidden`, so an attacker standing in such a room read "your client knows of none"
+   * (BUG.agent-released-attacker-unknown, 2026-12-23). This landblock's only, within a spell's reach.
+   */
+  private releasedNamed(name: string): AgentObject | undefined {
+    const me = this.me();
+    if (!me) return undefined;
+    const n = name.replace(/^the /i, '').toLowerCase();
+    let best: AgentObject | undefined;
+    for (const o of this.host.objects()) {
+      if (o.name.toLowerCase() !== n || !o.cell || o.wielderId || o.containerId || !this.released(o)) continue;
+      if (((o.cell ^ me.s.cell) & 0xffff0000) !== 0) continue;
+      const d = this.describe(o, me);
+      if (!d || d.kind !== 'monster' || d.dying || Math.hypot(d.dist, d.dz) > AgentApi.SPELL_REACH_M) continue;
+      if (!best || Math.hypot(d.dist, d.dz) < Math.hypot(best.dist, best.dz)) best = d;
+    }
+    return best;
   }
 
   /** Whether `name` is where an attack line names its attacker (lower-cased line): its start, or after "you evaded" / "cast by". */
@@ -11096,15 +11116,25 @@ export class AgentApi {
   /** A search the walk has stood through this long (ms) is said on the task's progress line ("standing 12 s while it searches …"). */
   static readonly SEARCH_SAID_MS = 3000;
   /**
-   * The far search, outdoors: when the wide box (35 m) holds no way, one A* on a 2 m grid with an 80 m margin round
-   * start and goal. Arwic's north wall (landblock 0xC6A9, the wall line at local y ≈ 98) has its gates 80 m west and
-   * south of the corner the Mines portal walks pushed into; this grid finds the west gate in about 1,800 points (about
-   * 15,000 probes, 6 s of probing in node, tests/verify-agent-walk-town-wall.ts). 2 m still threads a 4 m gate; 3 m
-   * can't leave the 2 m alley the walk had wandered into.
+   * The far search, outdoors: one A* on a 2 m grid with a 150 m margin round start and goal, when the wide box (35 m) or a
+   * far walk's straight 35 m stretch holds no way. Arwic's north wall (landblock 0xC6A9, the wall line at local y ≈ 98) has
+   * its gates 80 m west and south of the corner the Mines portal walks pushed into; Yanshi (0xB470) is walled 98 × 128 m
+   * with one gate, in the south wall, 127 m from its north wall. The box had an 80 m margin (short of Yanshi's gate from
+   * there) and 4000 points (the town's floor alone is 3100 of them), 2026-12-23. 2 m still threads a 4 m gate; 3 m can't
+   * leave the 2 m alley the Arwic walk had wandered into. Its probes step FAR_STRIDE_M, the body's radius, not frame by
+   * frame (a third of the time for the same ways, tests/verify-agent-walk-walled-town.ts), and it leans to the goal
+   * (FAR_WEIGHT) once out of the gate. Every leg of the way it finds is probed at the run's own frames before it is walked.
    */
   static readonly FAR_SPACING_M = 2;
-  static readonly FAR_MARGIN_M = 80;
-  static FAR_MAX_NODES = 4000;
+  static readonly FAR_MARGIN_M = 150;
+  static FAR_MAX_NODES = 8000;
+  static readonly FAR_STRIDE_M = 0.5;
+  static readonly FAR_WEIGHT = 1.5;
+  /** A goal further than this (m) is searched for this far along the line to it, arriving within FAR_CLIP_WITHIN_M. */
+  static readonly FAR_CLIP_M = 250;
+  static readonly FAR_CLIP_WITHIN_M = 30;
+  /** Far searches that found no way before a walk's stretches stop asking for one. */
+  static readonly FAR_FAILS_MAX = 2;
   static readonly FAR_SEARCH_WALL_MS = 60_000;
   /** A waypoint of the far search's way round is passed this near (its grid is 2 m). */
   static readonly FAR_WAYPOINT_M = 1;
@@ -12527,6 +12557,11 @@ export class AgentApi {
     const cellTarget = !coords && !offset ? this.cellTargetOf(target) : null;
     const meNow = offset ? this.me() : null;
     if (offset && !meNow) return Promise.resolve({ ok: false, message: 'not in the world' });
+    // A cell asked for by its id with no distance: arrived within the usual 2 m of its middle, then on to the middle when
+    // a way leads there. In a dungeon's 3–5 m cells 2 m off is the doorway, mostly of the cell before: Yanshi Tunnels'
+    // 0x01D0012A ended in 0x0129 0.2 m from a corner, and a cast from there had no line of fire (2026-12-23).
+    const baseCellWithin = within;
+    let cellMiddle: 'due' | 'going' | 'done' = cellTarget !== null && (cellTarget & 0xffff) >= 0x100 && opts.within === undefined && !opts.follow && this.host.navProbe ? 'due' : 'done';
     // A short step asked for ("1m north": a line-of-fire hint's spot) is a step, not "within 2 m of it": the default
     // reach answered "arrived (1.0 m away)" without a step taken, so the next cast met the same wall (Arcanist, Daiklos,
     // 2026-10-16 07:27; also "2m south" at 07:20). A quarter of the step, 0.25 m to 2 m, and the last metres at a walk.
@@ -12986,7 +13021,7 @@ export class AgentApi {
     const onStorey = (o: AgentObject, z?: number): boolean => { const me = this.me(); return !me || Math.abs(me.s.z + o.dz - (z ?? me.s.z)) < AgentApi.DOOR_STOREY_M; };
     // The doors the doorway route leaves out: a door left shut as a door (not a doorway something stands in) stops
     // counting once it stands open (a partner pulled its lever), so the route goes through it again.
-    const shutNow = (): Array<{ x: number; y: number; z: number }> => doorsShut.filter((c) => c.guid === undefined || !isOpenNow(c.guid));
+    const shutNow = (): Array<{ x: number; y: number; z: number; guid?: number }> => doorsShut.filter((c) => c.guid === undefined || !isOpenNow(c.guid));
     // Doorways left out as "something stands in it" that the body has since reached (at the doorway, on its storey): what
     // stood in its way doesn't now, or the walk got round it, so it goes back into the route (once each). Bulwark's
     // vendor walk to the Holtburg Pawn Shopkeep left out three doorways of the tavern room as an NPC's disk stood on the
@@ -13079,6 +13114,8 @@ export class AgentApi {
     let detourKept: RouteStep[] | null = null;
     // The doors found locked that the doorway route's only way goes through (planRoute's lastLockedOnly): the walk ends.
     let lockedOnly: number[] | null = null;
+    /** When the walk stepped back off a door it just found locked (0: not yet). */
+    let lockedStepBack = 0;
     // No doorway route, no gap a jump or drop crosses, and the openings overhead out of the rooms you can walk are past
     // your jump (cutOffNote): the walk ends at once saying so and which way the parts are joined, instead of searching
     // for minutes to "walls all round" (Arcanist, Mountain Keep's −6 halls, 2026-10-17 04:24–04:45Z).
@@ -13352,22 +13389,41 @@ export class AgentApi {
       return `${doors.sort().join(',')}|${disks.join(',')}|${stayedFrom.length}`;
     };
     const wideOpts = { spacing: 1, margin: 35, maxNodes: 6000 };
-    // The far search (outdoors, once per leg): a coarse grid over a much bigger area, for a wall whose way through lies
+    // The far search (outdoors, once per aim): a coarse grid over a much bigger area, for a wall whose way through lies
     // outside the wide box. Its own wall clock: it is the one search that may stand longer.
-    const farOpts = { spacing: AgentApi.FAR_SPACING_M, margin: AgentApi.FAR_MARGIN_M, maxNodes: AgentApi.FAR_MAX_NODES };
+    const farOpts = { spacing: AgentApi.FAR_SPACING_M, margin: AgentApi.FAR_MARGIN_M, maxNodes: AgentApi.FAR_MAX_NODES, stride: AgentApi.FAR_STRIDE_M, weight: AgentApi.FAR_WEIGHT };
     const farTried = new Set<string>();
     let farSearch: PathSearch | null = null;
     // The way round the far search found (global, the goal excluded): waypoints walked one by one as doorways are, each
     // leg planned again from where the body is when it stalls on a corner (a gate post), so a stall never throws the
     // way round away for a stretch straight back at the wall.
     let farRoute: NavPoint[] = [];
+    // The far search heads for a point on the way to a goal further than FAR_CLIP_M (its last point is walked to as well).
+    let farClipped = false;
+    let farFails = 0;
+    // The blocked straight stretch a far search was asked for, to go on from as before when that finds no way either.
+    let farForStretch: PlanResult | null = null;
+    const startFar = (from: NavPoint, aim: { x: number; y: number; z?: number }, why: string): boolean => {
+      const dist = Math.hypot(aim.x - from.x, aim.y - from.y);
+      farClipped = dist > AgentApi.FAR_CLIP_M;
+      const k = farClipped ? AgentApi.FAR_CLIP_M / dist : 1;
+      const to = farClipped ? { x: from.x + (aim.x - from.x) * k, y: from.y + (aim.y - from.y) * k } : aim;
+      if (!probe || farTried.has(aimKey(to))) return false;
+      farTried.add(aimKey(to));
+      farRoute = [];
+      this.trace(`walk: ${why}; searching ${farOpts.margin} m round on a ${farOpts.spacing} m grid (a gate or a wall's end farther off)`);
+      const reach = farClipped ? AgentApi.FAR_CLIP_WITHIN_M : route.length ? farOpts.spacing : Math.max(within - 0.2, farOpts.spacing);
+      farSearch = search = new PathSearch(probe, from, to, { within: reach, ...farOpts });
+      return true;
+    };
     // The point the current leg heads for: the door to open, the next doorway (the floor under a
     // floor opening the route falls through), or the goal.
     const legAim = (): { x: number; y: number; z?: number; zTop?: number; drop?: number } | null => {
       if (doorDetour) return { x: doorDetour.x, y: doorDetour.y };
+      // The way round comes first: it leads to the next doorway when there is one (a shop inside the walls).
+      if (farRoute[0]) return farRoute[0];
       const r = route[0];
       if (r) return r.drop !== undefined ? { x: r.x, y: r.y, z: r.landing, drop: r.drop } : r;
-      if (farRoute[0]) return farRoute[0];
       // As far as the way goes (an offset into a wall, or under attack): that spot is the goal from now on. After a stall
       // the walk planned straight for the point in the rock again, every search found none, and "12m west" from 0x029F01B1
       // ended "stuck 10.8 m short, walls all round" though its first search had found the corridor 3 m north of the point
@@ -13375,7 +13431,12 @@ export class AgentApi {
       if (partial) return { x: partial.x, y: partial.y, ...(partial.z !== undefined ? { z: partial.z } : {}) };
       return goal();
     };
-    const legWithin = (aim: { drop?: number }): number => (doorDetour ? 1.6 : aim.drop !== undefined ? 3 : route.length ? 0.6 : farRoute.length ? AgentApi.FAR_WAYPOINT_M : Math.max(0.6, within - 0.2));
+    /** How near a door the search to it comes: DOOR_NEAR_M, or DOOR_APPROACH_M when its leaf stops a body walking straight at it. */
+    const doorWithin = (from: NavPoint, door: { x: number; y: number }): number => {
+      const e = probe!(from, door);
+      return e && Math.hypot(e.x - door.x, e.y - door.y) + 0.6 > AgentApi.DOOR_NEAR_M && Math.hypot(e.x - door.x, e.y - door.y) < AgentApi.DOOR_APPROACH_M ? AgentApi.DOOR_APPROACH_M : AgentApi.DOOR_NEAR_M;
+    };
+    const legWithin = (aim: { drop?: number }): number => (doorDetour ? doorDetour.wide ? AgentApi.DOOR_APPROACH_M : AgentApi.DOOR_NEAR_M : aim.drop !== undefined ? 3 : farRoute.length ? AgentApi.FAR_WAYPOINT_M : route.length ? 0.6 : Math.max(0.6, within - 0.2));
     const startSearch = (from: NavStep, aim: { x: number; y: number; z?: number; drop?: number }, t: number): void => {
       tier = t;
       const jumps = t >= 2 ? jumpSearch() : null;
@@ -13474,13 +13535,17 @@ export class AgentApi {
       }
       // The next doorway on the route has a closed door in it: open it first, as a player does. The archmage's
       // tower door cost three searches (12,000 points) before the door detour, 2026-10-10.
-      if (route.length && !doorDetour && aim === route[0]) {
+      // The goal itself, in a room whose last doorway counts as passed while the door in it still stands shut before you,
+      // too: Yanshi Tunnels' 0x01D00105 stood 40 s at searches for a way round the door it was pressed on (2026-12-23).
+      const lastLeg = !route.length && !farRoute.length && !directWide && (me.s.cell & 0xffff) >= 0x100;
+      if ((route.length ? aim === route[0] : lastLeg) && !doorDetour) {
         const shut = this.nearby(12)
           .filter((o) => o.kind === 'door' && !o.open && (!doorsTried.has(o.guid) || canReopen(o.guid)))
           .map((o) => ({ o, p: doorPos(o, me) }))
           // Or the doorway just reached: its point can sit beside the door's leaf, so it counts as passed while
           // the door still blocks the leg after it (the AC1999 tutorial key room's locked door, 2026-10-11).
-          .find((dd) => (Math.hypot(dd.p.x - aim.x, dd.p.y - aim.y) < 2.5 && onStorey(dd.o, aim.z)) || (Math.hypot(dd.p.x - from.x, dd.p.y - from.y) < 1.5 && onStorey(dd.o)));
+          .find((dd) => lastLeg ? Math.hypot(dd.p.x - from.x, dd.p.y - from.y) < AgentApi.DOOR_APPROACH_M && segmentDistance(dd.p, from, aim) < 1.3 && onStorey(dd.o)
+            : (Math.hypot(dd.p.x - aim.x, dd.p.y - aim.y) < 2.5 && onStorey(dd.o, aim.z)) || (Math.hypot(dd.p.x - from.x, dd.p.y - from.y) < 1.5 && onStorey(dd.o)));
         if (shut && shut.o.notByHand) {
           // A door only its lever or switch opens: no Use opens it (retail refuses it client-side). Route round it while
           // it stays shut; the walk's answer names it and the levers by it. Bulwark's walks used one ~60 times in an hour
@@ -13501,7 +13566,7 @@ export class AgentApi {
           doorDetour = { guid: shut.o.guid, ...shut.p, z: me.s.z + shut.o.dz, wide: false };
           this.trace(`walk: the doorway ahead has a closed door; going to open ${shut.o.name} #${shut.o.guid.toString(16)} first`);
           if (straightWalk(probe, from, doorDetour)) return;
-          search = new PathSearch(probe, from, doorDetour, { within: 1.6, margin: 12, maxNodes: 4000 });
+          search = new PathSearch(probe, from, doorDetour, { within: doorWithin(from, doorDetour), margin: 12, maxNodes: 4000 });
           return;
         }
       }
@@ -13607,7 +13672,7 @@ export class AgentApi {
     const followReplan = (why: string): void => {
       this.trace(`follow: ${why}; planning the way to them again`);
       directWide = false; doorDetour = null; leapFailed = null; noWay = false; search = null; legs = [];
-      stretch = null; stretchSearch = null; farSearch = null; farRoute = [];
+      stretch = null; stretchSearch = null; farSearch = null; farForStretch = null; farRoute = [];
       legsExhausted.clear();
       prev = null;
       plan();
@@ -13773,6 +13838,14 @@ export class AgentApi {
       return notes.length ? { ...r, message: `${r.message}\n  ${notes.join('\n  ')}` } : r;
     };
     /** Already within `within` of the goal across and on its floor: no route is needed to get there (a refusal is wrong). */
+    /** The cell's middle can't be stood on (furniture, a drop): where the walk came within the usual 2 m of it will do. */
+    const middleBlocked = (): boolean => {
+      if (cellMiddle !== 'going') return false;
+      cellMiddle = 'done';
+      within = baseCellWithin;
+      this.trace("walk: no way onto the cell's middle; near it is near enough");
+      return true;
+    };
     const reachedAlready = (): boolean => {
       const g = goal(), m = this.me();
       if (!g || !m || follow) return false;
@@ -13787,7 +13860,21 @@ export class AgentApi {
       // Not when you already stand within reach of it on its floor: walk_to Claude Bulwark within=2 was refused "stopped
       // 0.3 m short: the only doorway route there goes through Door #701d2056" with him beside her (Arcanist, Mountain
       // Keep 0x01D2029E, 2026-10-17 21:34:15Z): his cell was another than hers, and the route to it ran through the door.
-      if (lockedOnly && !route.length && lockedOnly.every((g) => lockedAtStart.has(g)) && !reachedAlready()) {
+      if (lockedOnly && !route.length && !lockedStepBack && lockedOnly.some((g) => doorsLocked.has(g) && !lockedAtStart.has(g))) {
+        // Found locked just now, with the body in its frame (the Use walks it there): a step back off it first, so the
+        // walk doesn't end pressed on the door.
+        lockedStepBack = now;
+        const at = this.me();
+        const by = at && lockedOnly.map((g) => this.lockedDoors.get(g >>> 0)).find((dd) => dd && Math.hypot(dd.x - at.g.x, dd.y - at.g.y) < AgentApi.DOOR_APPROACH_M);
+        const round = (c: NavPoint, m: number): NavPoint[] => Array.from({ length: 8 }, (_, i) => ({ x: c.x + m * Math.cos(i * Math.PI / 4), y: c.y + m * Math.sin(i * Math.PI / 4), z: c.z }));
+        // Of the spots 1.5 m off that you walk to, the one with the most room round it (out of the frame, not into its corner).
+        const room = (c: NavPoint): number => Math.min(...round(c, 0.6).map((q) => { const e = probe!(c, q); return e ? Math.hypot(e.x - c.x, e.y - c.y) : 0; }));
+        const back = at && by && probe ? round({ ...at.g, z: at.s.z }, 1.5).filter((p) => straightWalk(probe!, { ...at.g, z: at.s.z }, p))
+          .map((p) => ({ p, room: room(p) })).sort((a, b) => b.room - a.room)[0]?.p : undefined;
+        if (back) { search = null; legs = [back]; best = Infinity; bestAt = now; }
+      }
+      const steppingBack = lockedStepBack > 0 && legs.length > 0 && now - lockedStepBack < 2500;
+      if (lockedOnly && !route.length && !steppingBack && lockedOnly.every((g) => lockedAtStart.has(g) || doorsLocked.has(g)) && !reachedAlready()) {
         release();
         const gl0 = goal(), me0 = this.me();
         const d0 = gl0 && me0 ? Math.hypot(gl0.x - me0.g.x, gl0.y - me0.g.y) : 0;
@@ -13911,7 +13998,11 @@ export class AgentApi {
         walkIndoors = indoorsNow;
         const gIn = goalLocal()?.cell ?? 0;
         const goalInHere = (gIn & 0xffff) >= 0x100 && ((gIn ^ me.s.cell) & 0xffff0000) === 0;
-        if (indoorsNow && !goalInHere && !follow && !route.length && !search && !jumping && !doorDetour && !directWide) {
+        // Not on a way the walk's own search found all the way to the goal (its legs, no stretch of a far walk): it goes in
+        // and out of the building on ground already probed. Replanned at a Holtburg porch, such a walk was led back out by
+        // the doorways, searched, and came in again every 0.6 s: 4.7 km in 10 minutes, 7 m from its goal (2026-12-23).
+        const provenWay = legs.length > 0 && !stretch;
+        if (indoorsNow && !provenWay && !goalInHere && !follow && !route.length && !search && !jumping && !doorDetour && !directWide) {
           plan();
           if (route.length) this.trace(`walk: into a building's rooms (cell 0x${(me.s.cell >>> 0).toString(16)}) off the doorway route; the way on by its doorways is ${route.length} doorway(s)`);
           if (search) return null;
@@ -14457,6 +14548,19 @@ export class AgentApi {
         prev = null;
         this.trace(`walk: ran ${d.toFixed(1)} m past the goal between two looks; turning back for it`);
       }
+      // A cell (no distance asked for): on to its middle when a way leads there, not just inside 2 m of it.
+      if (arrivedNow && cellMiddle === 'due' && !jumping && d > AgentApi.CELL_MIDDLE_M) {
+        const doorBy = this.nearby(6).some((o) => { const p = o.kind === 'door' && !o.open ? doorPos(o, me) : null; return !!p && Math.hypot(p.x - gl.x, p.y - gl.y) < AgentApi.DOOR_APPROACH_M; });
+        cellMiddle = doorBy ? 'done' : 'going';
+        if (!doorBy) {
+          within = AgentApi.CELL_MIDDLE_M;
+          arrivedNow = false;
+          legs = []; search = null; prev = null;
+          planLegs();
+          best = Infinity; bestAt = now;
+          if (search) return null;
+        }
+      }
       // A player on the move who is within reach for one look (running past you, or across the floor over or under yours on
       // a ramp) is not reached: "arrived (1.9 m away)" at Arcanist while she ran on down a spiral ramp, 19 m off on the next
       // observe (Bulwark, Mountain Keep 0x01D20196, 2026-10-17 06:03:36Z). Arrived once they stand still, or have stayed
@@ -14717,7 +14821,7 @@ export class AgentApi {
             doorUsed = null;
             this.trace(`walk: the Use of ${used.name} #${used.guid.toString(16)} hasn't reached it (the server is still walking you there${Math.abs(dz) >= AgentApi.DOOR_STOREY_M ? `, ${Math.abs(dz).toFixed(1)} m ${dz < 0 ? 'below' : 'above'} you` : ''}); going to it`);
             prev = null;
-            search = probe ? new PathSearch(probe, here, doorDetour, { within: 1.6, margin: 12, maxNodes: 4000 }) : null;
+            search = probe ? new PathSearch(probe, here, doorDetour, { within: doorWithin(here, doorDetour), margin: 12, maxNodes: 4000 }) : null;
             best = Infinity; bestAt = now;
             return null;
           }
@@ -14767,6 +14871,8 @@ export class AgentApi {
             // With its guid, so the route counts the doorway again once the door stands open.
             doorsShut.push({ ...toGlobal(used.cell, used.x, used.y), z: used.z, guid: used.guid });
             this.trace(`walk: ${used.name} #${used.guid.toString(16)} did not open${lockedSaid ? ' (locked)' : ''}; routing round it`);
+            // The way round leads back past where the walk has been: not a circle.
+            trail.length = 0;
           }
         }
         doorUsed = null;
@@ -14814,18 +14920,24 @@ export class AgentApi {
           if ((searchMemo.get(k)?.reach ?? -1) < sr.reach) searchMemo.set(k, { reach: sr.reach, r, at: now });
         }
         search = null;
+        if (r.status === 'none' && middleBlocked()) { legs = []; return null; }
         legs = r.status === 'found' ? r.path : [];
         noWay = r.status === 'none';
+        const stretchBlocked = sr === farSearch ? farForStretch : null;
         if (sr === farSearch) {
           farSearch = null;
-          if (r.status === 'found') {
+          farForStretch = null;
+          if (r.status !== 'found') farFails++;
+          else {
             let len = 0, p0: { x: number; y: number } = here;
             for (const q of r.path) { len += Math.hypot(q.x - p0.x, q.y - p0.y); p0 = q; }
             this.trace(`walk: the way round is ${len.toFixed(0)} m (the goal is ${d.toFixed(0)} m off)`);
             // A way round far longer than the straight distance (out by a gate and back): time for it, unless one was given.
             if (opts.timeoutMs === undefined && !follow) timeoutMs = Math.min(Math.max(timeoutMs, (now - start - credit) + (len / AgentApi.WALK_BUDGET_MPS + 30) * 1000), AgentApi.WALK_MAX_MS);
             // Its points are waypoints (the last one is beside the goal: the goal itself ends the walk).
-            farRoute = r.path.slice(0, -1).map((q) => ({ x: q.x, y: q.y, z: q.z }));
+            // It leads back past where the walk has been (out of the pocket it went into): not a circle.
+            trail.length = 0;
+            farRoute = (farClipped ? r.path : r.path.slice(0, -1)).map((q) => ({ x: q.x, y: q.y, z: q.z }));
             legs = [];
             tier = 0;
             planLegs();
@@ -14856,7 +14968,8 @@ export class AgentApi {
         // 0.15 m) can't thread though the body slides through it, as out of the Holtburg scriveners' back corner past the
         // Scrivener of War Magic (west along the wall behind him, up the 0.8 m step: a 0.5 m flood of the body's own moves
         // gets out). Laid again once from here, finer, before the wider searches, doors and jumps.
-        if (r.status === 'none' && r.expanded <= AgentApi.FINE_SEARCH_MAX_EXPANDED && probe && sr !== fineSearch) {
+        // (Not a far search a blocked stretch asked for: that goes on from the stretch, below.)
+        if (r.status === 'none' && r.expanded <= AgentApi.FINE_SEARCH_MAX_EXPANDED && probe && sr !== fineSearch && !stretchBlocked) {
           const fk = `${here.x.toFixed(1)},${here.y.toFixed(1)},${here.z.toFixed(0)}`;
           if (!fineFrom.has(fk)) {
             fineFrom.add(fk);
@@ -14924,7 +15037,7 @@ export class AgentApi {
         }
         // Any search that found no way while keeping clear of monsters (a stretch after its turned tries): plan again
         // without them at once. Wider searches and jumps are for walls; standing through them while monsters close is not.
-        if (r.status === 'none' && avoidOn && monsterDisks().length && !(sr === stretchSearch && stretchTurns.length)) {
+        if (r.status === 'none' && avoidOn && monsterDisks().length && !((sr === stretchSearch || stretchBlocked) && stretchTurns.length)) {
           // No way keeps clear of the monsters near the way: go past them (never a failure for keeping clear), and say so.
           const near = monsterDisks().filter((m) => segmentDistance(m, here, gl) < m.r + 10);
           avoidGaveUp = (near.length ? near : monsterDisks()).slice(0, 4).map((m) => m.label).join(', ');
@@ -14937,7 +15050,7 @@ export class AgentApi {
           best = Infinity; bestAt = now;
           return null;
         }
-        if (r.status === 'none' && (underAttack || offset) && probe && !doorDetour && sr !== stretchSearch && !partial) {
+        if (r.status === 'none' && (underAttack || offset) && probe && !doorDetour && sr !== stretchSearch && !stretchBlocked && !partial) {
           // No way to the point. An offset ("15m east") is a direction: walk as far as the way goes that way, as a
           // player holding W would. Under attack, the same for any goal, at once: no wider searches, no jumps, no
           // standing still while hit (Arcanist died twice standing in a dungeon corridor while the walk searched for
@@ -14990,12 +15103,21 @@ export class AgentApi {
             return { ok: false, message: `stuck ${d.toFixed(1)} m short: no way out of here on foot${sr.hasJumps ? ', nor by any jump or drop your health can take' : ''}. The ground you can reach is closed in (about ${r.area} m²)${blocker ? `; toward it: ${blocker}` : ''}${featText()}. Go back the way you came (ac_trace), or /lifestone if you are trapped.` };
           }
         }
-        if (sr === stretchSearch) {
+        const wasStretch = sr === stretchSearch || !!stretchBlocked;
+        if (wasStretch) {
           stretchSearch = null;
-          if (r.status === 'found') { if (stretchTurn) lastTurn = stretchTurn; }
+          const sres = stretchBlocked ?? r;
+          if (sres.status === 'found') { if (stretchTurn) lastTurn = stretchTurn; }
           else if (probe) {
+            // No way straight on, out on the landscape: the way round first (a town wall whose gate is behind you), before
+            // walking on into the pocket and trying turned stretches from there. Yanshi's walls hold every 35 m stretch
+            // north, east and west; each walk out ended in a corner after 80–170 s (2026-12-23).
+            if (!stretchBlocked && !stretchTurn && !follow && !underAttack && (me.s.cell & 0xffff) < 0x100 && farFails < AgentApi.FAR_FAILS_MAX) {
+              const aimNow = legAim() ?? gl;
+              if (startFar(here, aimNow, 'no way on within the stretch')) { farForStretch = sres; best = Infinity; bestAt = now; return null; }
+            }
             // No way to the stretch's end: as far as the search got, when that is well on toward the goal…
-            const n = r.nearest;
+            const n = sres.nearest;
             const toGoal = (p: { x: number; y: number }): number => Math.hypot(gl.x - p.x, gl.y - p.y);
             if (n && toGoal(n) < toGoal(here) - AgentApi.STRETCH_MIN_GAIN_M && straightWalk(probe, here, n)) {
               legs = [n];
@@ -15016,7 +15138,7 @@ export class AgentApi {
           // A doorway on the route that no walk gets into: something the cell graph doesn't know stands in it (Holtburg
           // Dungeon's 0x01F60224 → 0x0233 doorway is behind a row of bookshelves, statics 0x02000183). Route round it
           // through the other doorways first, as a player takes the other way out of the room, before wider searches.
-          if (aim && aim === route[0] && aim.drop === undefined && !doorDetour && !directWide && sr !== stretchSearch) {
+          if (aim && aim === route[0] && aim.drop === undefined && !doorDetour && !directWide && !wasStretch) {
             const r0 = route[0];
             doorsShut.push({ x: r0.x, y: r0.y, z: r0.z ?? here.z });
             const again = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst);
@@ -15058,11 +15180,11 @@ export class AgentApi {
             if (route.length) { prev = null; planLegs(); best = Infinity; bestAt = now; return null; }
           }
           // The leg's ladder is spent when its last rung found no way (jumps and drops, or wider when you can't jump).
-          if (aim && !doorDetour && !directWide && sr !== stretchSearch && (tier >= 2 || (tier >= 1 && !jumpSearch()))) {
+          if (aim && !doorDetour && !directWide && !wasStretch && (tier >= 2 || (tier >= 1 && !jumpSearch()))) {
             const k = aimKey(aim);
             legsExhausted.set(k, (legsExhausted.get(k) ?? 0) + 1);
           }
-          if (aim && !doorDetour && !directWide && sr !== stretchSearch && exhausted(aim) && legsExhausted.get(aimKey(aim))! > AgentApi.LEG_LADDER_RERUNS + 1 && goWide(here, `the searches toward (${aim.x.toFixed(1)}, ${aim.y.toFixed(1)}) found no way again`)) return null;
+          if (aim && !doorDetour && !directWide && !wasStretch && exhausted(aim) && legsExhausted.get(aimKey(aim))! > AgentApi.LEG_LADDER_RERUNS + 1 && goWide(here, `the searches toward (${aim.x.toFixed(1)}, ${aim.y.toFixed(1)}) found no way again`)) return null;
           // Escalate the leg first: past the search's box (a ramp round the corner), then on with jumps and drops.
           if (aim && !doorDetour && !directWide && tier < 2) {
             if (tier === 0 && r.status === 'none' && r.boxed) {
@@ -15074,13 +15196,10 @@ export class AgentApi {
             // wall, its gates west and south; the Mines portal 43 m north of a corner of it). The wide box never
             // reached the gate, so every walk there pushed into the same corner (Arcanist, 2026-10-15). One coarse
             // search over a far bigger area, before jumps: walking round by the gate beats any jump.
-            if (tier === 1 && r.status === 'none' && r.boxed && (me.s.cell & 0xffff) < 0x100 && !route.length && !farTried.has(aimKey(gl))) {
-              farTried.add(aimKey(gl));
-              farRoute = [];
-              this.trace(`walk: no way within ${wideOpts.margin} m; searching ${farOpts.margin} m round on a ${farOpts.spacing} m grid (a gate or a wall's end farther off)`);
-              farSearch = search = new PathSearch(probe, here, gl, { within: Math.max(within - 0.2, farOpts.spacing), ...farOpts });
-              return null;
-            }
+            // (Not to a doorway you walk right up to: what stands in it is in the way, no wall with a gate farther off.)
+            const upTo = route.length && aim === route[0] ? probe(here, aim) : null;
+            const atDoorway = !!upTo && Math.hypot(upTo.x - aim.x, upTo.y - aim.y) < AgentApi.DOOR_USE_REACH_M;
+            if (tier === 1 && r.status === 'none' && r.boxed && !atDoorway && (me.s.cell & 0xffff) < 0x100 && startFar(here, aim, `no way within ${wideOpts.margin} m`)) return null;
             if (jumpSearch()) {
               this.trace(`walk: no way on foot; searching with jumps and drops (falls up to ${Math.round(fallBudget(me.s.health))} damage)`);
               startSearch(here, aim, 2);
@@ -15095,7 +15214,7 @@ export class AgentApi {
           if (doorDetour && !doorDetour.wide) {
             doorDetour = { ...doorDetour, wide: true };
             this.trace(`walk: no way to the door close by; searching wider round to it`);
-            search = new PathSearch(probe, here, doorDetour, { within: 1.6, ...wide });
+            search = new PathSearch(probe, here, doorDetour, { within: AgentApi.DOOR_APPROACH_M, ...wide });
             return null;
           }
           if (doorDetour) { doorsTried.add(doorDetour.guid); doorDetour = null; }
@@ -15119,7 +15238,7 @@ export class AgentApi {
           if (door) {
             doorDetour = { guid: door.o.guid, ...door.p, z: me.s.z + door.o.dz, wide: false };
             this.trace(`walk: no way through; going to open ${door.o.name} #${door.o.guid.toString(16)} at (${door.p.x.toFixed(1)}, ${door.p.y.toFixed(1)})`);
-            search = new PathSearch(probe, here, doorDetour, { within: 1.6, margin: 12, maxNodes: 4000 });
+            search = new PathSearch(probe, here, doorDetour, { within: doorWithin(here, doorDetour), margin: 12, maxNodes: 4000 });
             return null;
           }
           if (!directWide) {
@@ -15164,7 +15283,7 @@ export class AgentApi {
       };
       // A jump's take-off is reached on it (0.5 m), never passed by a straight walk on: the landing is no walk.
       // A step round creatures is reached on it: the probe (which leaves them out) would call the goal straight on at once.
-      while (legs.length && !legs[0].jump && passed(legs[0], legs[0] === aroundLeg || legs[1]?.jump ? undefined : legs[1] ?? route[0] ?? gl, 0.5)) { legs.shift(); best = Infinity; }
+      while (legs.length && !legs[0].jump && passed(legs[0], legs[0] === aroundLeg || legs[1]?.jump ? undefined : legs[1] ?? farRoute[0] ?? route[0] ?? gl, 0.5)) { legs.shift(); best = Infinity; }
       prev = { x: me.g.x, y: me.g.y };
       // Beside a take-off a leap already came down on itself from, the new one is stood on exactly: re-aimed from 0.7 m
       // off, it would leave from the old spot again.
@@ -15185,7 +15304,7 @@ export class AgentApi {
         if (!dd.levelSearched && probe) {
           dd.levelSearched = true;
           this.trace(`walk: over ${this.nameOf(dd.guid)} #${dd.guid.toString(16)} on another floor (${(me.s.z - dd.z!).toFixed(1)} m); finding the way to its own floor`);
-          search = new PathSearch(probe, { x: me.g.x, y: me.g.y, z: me.s.z }, dd, { within: 1.6, margin: 12, maxNodes: 4000 });
+          search = new PathSearch(probe, { x: me.g.x, y: me.g.y, z: me.s.z }, dd, { within: AgentApi.DOOR_NEAR_M, margin: 12, maxNodes: 4000 });
           return null;
         }
         doorsTried.add(dd.guid);
@@ -15233,11 +15352,11 @@ export class AgentApi {
       // A doorway is passed on it (0.3 m) or once the probe says the next point is a straight walk. Within
       // 0.8 m of it, but off its axis, the jamb still stands between (a 0.96 m body in a 1.5–1.9 m door).
       // A floor opening the route drops through is passed once we're down on its landing.
-      while (!legs.length && route.length && (route[0].drop !== undefined ? passedRoute(route[0], here) : passed(route[0], route[1] ?? gl, 0.3))) { route.shift(); best = Infinity; advanced = true; }
-      while (!legs.length && !route.length && !doorDetour && farRoute.length && passed(farRoute[0], farRoute[1] ?? gl, AgentApi.FAR_WAYPOINT_M)) { farRoute.shift(); best = Infinity; advanced = true; }
+      while (!legs.length && !doorDetour && farRoute.length && passed(farRoute[0], farRoute[1] ?? route[0] ?? gl, AgentApi.FAR_WAYPOINT_M)) { farRoute.shift(); best = Infinity; advanced = true; }
+      while (!legs.length && !farRoute.length && route.length && (route[0].drop !== undefined ? passedRoute(route[0], here) : passed(route[0], route[1] ?? gl, 0.3))) { route.shift(); best = Infinity; advanced = true; }
       if (advanced) { planLegs(); if (search) return null; }
       const takeoff = legs[0]?.jump ? legs[0].jump.from : null;
-      const aim = takeoff ?? legs[0] ?? (doorDetour ? { x: doorDetour.x, y: doorDetour.y } : null) ?? route[0] ?? farRoute[0] ?? partial ?? gl;
+      const aim = takeoff ?? legs[0] ?? (doorDetour ? { x: doorDetour.x, y: doorDetour.y } : null) ?? farRoute[0] ?? route[0] ?? partial ?? gl;
       const da = Math.hypot(aim.x - me.g.x, aim.y - me.g.y);
       chordGuard(me, aim, moved);
       this.host.setYaw(compassToYaw(bearing(me.g, aim)));
@@ -15317,6 +15436,7 @@ export class AgentApi {
       // Under attack a second without headway is a stall: standing three seconds among drudges is a death.
       if (now - bestAt < (underAttack ? AgentApi.FLEE_STALL_MS : pressing ? AgentApi.PRESSING_STALL_MS : 3000)) return null;
       // Stalled.
+      if (middleBlocked()) { legs = []; return null; }
       stalls++;
       // Stalled again by the route's next doorway with a creature that is no monster standing in it (doorwayStander): its
       // body blocks yours there, though the searches (which leave creatures out but for a disk round the middle) find
@@ -15568,6 +15688,17 @@ export class AgentApi {
   static readonly DOOR_STOREY_M = 1.5;
   /** How near (2D, m) a door's origin you stand when ACE's Use reaches it: its UseRadius 2 (weenie 412) plus the body's 0.48. */
   static readonly DOOR_USE_REACH_M = 2.5;
+  /** A walk to a cell id goes on to this near its middle (m), when it can. */
+  static readonly CELL_MIDDLE_M = 0.7;
+  /**
+   * How near a door the search to it must come (m), inside the 2.5 m the walk Uses it from. A leaf can hang 0.8 m to one
+   * side of the door's origin: from that side the body stands no nearer than 1.42 m (Yanshi Tunnels, 0x01D0, every door),
+   * so a 0.6 m grid's last point can be 2.02 m off. 1.6 m found no way to a door the walk stood at, and each cost 20–30 s
+   * pressed against it before the last try used it (2026-12-23).
+   */
+  static readonly DOOR_APPROACH_M = 2.1;
+  /** ... and how near it comes when nothing holds the body off (m). */
+  static readonly DOOR_NEAR_M = 1.6;
   /** With no way found and a wall right ahead, the stall comes this soon (ms) instead of after 3 s of pressing into it. */
   static readonly PRESSING_STALL_MS = 600;
   /** ACE's MoveTo for a Use gives up after 15 s (Player_Move.cs defaultMoveToTimeout). */
@@ -15992,7 +16123,7 @@ export class AgentApi {
    * only falls the player's health takes are routed (with no jump physics to
    * plan the drop, none).
    */
-  private planRoute(gl: { x: number; y: number }, o: AgentHostObject | null, closed: Array<{ x: number; y: number; z: number }> = [], avoid: Array<{ x: number; y: number; z: number }> = [], quiet = false, noDropFirst = false): RouteStep[] {
+  private planRoute(gl: { x: number; y: number }, o: AgentHostObject | null, closed: Array<{ x: number; y: number; z: number; guid?: number }> = [], avoid: Array<{ x: number; y: number; z: number }> = [], quiet = false, noDropFirst = false): RouteStep[] {
     const s = this.selfNow();
     this.lastNoRoute = null;
     if (!s || !s.cell) return [];
@@ -16043,7 +16174,16 @@ export class AgentApi {
     const skip = avoid.map((c) => ({ x: c.x - origin.x, y: c.y - origin.y, z: c.z }));
     // The leaps your own jump failed here this session (leapsFailed): left out, so a walk that needs one says so at once.
     const noLeap = jumpAcross > 0 ? this.failedLeapsIn(lb).map((l) => ({ x: l.x - origin.x, y: l.y - origin.y, z: l.z })) : [];
-    const routeWith = (cl: Array<{ x: number; y: number; z: number }>, drop = maxDrop) => this.host.route(fromCell, at, toCell, to, { maxDrop: drop, ...(jumpAcross > 0 ? { jumpAcross } : {}), ...(cl.length ? { closed: cl } : {}), ...(skip.length ? { avoid: skip } : {}), ...(noLeap.length ? { noLeapTo: noLeap } : {}) });
+    // A shut door beside you leaves out the doorway behind you as well: the probe says which way out of the room is open.
+    // A doorway left out for itself (a search found something standing in it, no guid) stays out: near Archmage Cindrue's
+    // stair the way round went back through one, and out by a second door.
+    const probe = this.host.navProbe?.bind(this.host);
+    const stoodIn = base.filter((c) => c.guid === undefined);
+    const byDoor = [...base.filter((c) => c.guid !== undefined), ...locked].some((c) => Math.hypot(c.x - origin.x - at.x, c.y - origin.y - at.y) < AgentApi.DOOR_USE_REACH_M);
+    const walksTo = probe && interior(fromCell) && byDoor
+      ? (p: { x: number; y: number }): boolean => !stoodIn.some((c) => Math.hypot(c.x - origin.x - p.x, c.y - origin.y - p.y) < 1)
+        && straightWalk(probe, { ...toGlobal(s.cell, s.x, s.y), z: s.z }, { x: p.x + origin.x, y: p.y + origin.y }) : undefined;
+    const routeWith = (cl: Array<{ x: number; y: number; z: number }>, drop = maxDrop) => this.host.route(fromCell, at, toCell, to, { maxDrop: drop, ...(jumpAcross > 0 ? { jumpAcross } : {}), ...(cl.length ? { closed: cl, ...(walksTo ? { walksTo } : {}) } : {}), ...(skip.length ? { avoid: skip } : {}), ...(noLeap.length ? { noLeapTo: noLeap } : {}) });
     // A walk that won't take a one-way drop on its own (a melee run-up, or stay_with, without drop=true) goes by a way
     // with none when there is one, however much longer: the shortest way, by a drop, only stopped it at the edge.
     const dropless = noDropFirst && maxDrop > 0 ? routeWith(shut, 0) : null;

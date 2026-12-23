@@ -27,6 +27,8 @@ export interface DungeonNav {
   stepDown: number;
   /** The body's run speed, m/s (DungeonNavOptions.bodySpeed): DungeonHost's run and the probe's sub-step. */
   runSpeed: number;
+  /** Built from DungeonNavOptions.world: several landblocks, so a walk may cross from one into the next. */
+  town: boolean;
   /**
    * One frame of the player's own grounded move, as main.ts's frame loop runs it: stepPlayerMovement by (dx, dy)
    * through `slide` (the body's one sliding normal, kept by the caller across frames), then the frame's ground
@@ -63,6 +65,11 @@ export interface DungeonNavOptions {
    * scriveners' corner behind the War Magic scrivener let the live walk out at a real character's run, not at 4 m/s.
    */
   bodySpeed?: number;
+  /**
+   * A town and the country round it, built already (a9b4-world buildLandblockWorld with `interiors` and `around`): its
+   * terrain, buildings, rooms and scenery over several landblocks, walked as `surface` is.
+   */
+  world?: MovementServices;
 }
 
 /** The AC1999 world portal + cell (dat-sets/ac1999-retail), each through its 1999 overlay; null when absent. */
@@ -87,9 +94,11 @@ export async function dungeonNav(landblock: number, opts: DungeonNavOptions = {}
   const mf = new MaterialFactory(portalDb, new TextureManager(portalDb));
   const mr = new ModelRenderer(portalDb, mf);
   const env = new EnvCellRenderer(portalDb, cellDb, mf, new SetupModelRenderer(portalDb, mr), mr);
-  const col = new DungeonCollision();
+  const col = opts.world ? opts.world.outdoorCollision as InstanceType<typeof DungeonCollision> : new DungeonCollision();
   const lb = (landblock & 0xffff0000) >>> 0;
-  if (opts.statics) {
+  if (opts.world) {
+    // Everything is in it.
+  } else if (opts.statics) {
     const { populateDungeonCollision } = await import('../../packages/renderer/src/world/DungeonCollisionBuild.js');
     const sr = new SetupModelRenderer(portalDb, mr);
     const info = (b: number): LandblockInfo | null => {
@@ -124,12 +133,14 @@ export async function dungeonNav(landblock: number, opts: DungeonNavOptions = {}
   const PROBE_STEP_M = Math.min(0.15, Math.max(0.04, runSpeed / 60));
   const groundAt = (fromY: number): number | null => (opts.ground !== undefined && fromY >= opts.ground - 0.05 ? opts.ground : null);
   // A town landblock's terrain (surface): main.ts's outdoorGroundSources / playerGroundSources over it and the cells.
-  const surface = !!opts.surface;
+  const surface = !!opts.surface || !!opts.world;
   const inDungeon = !surface;
   let terrain: { getHeightAt(x: number, z: number): number | null; getTriangleNormalAt(x: number, z: number): unknown; isWalkable(x: number, z: number): boolean } =
     { getHeightAt: () => null, getTriangleNormalAt: () => null, isWalkable: () => true };
   let water: unknown = { blockWaterTypeAt: () => null };
-  if (surface) {
+  if (opts.world) {
+    terrain = opts.world.terrain as never; water = opts.world.water;
+  } else if (surface) {
     const { TerrainCollision } = await import('../../packages/shared/src/physics/TerrainCollision.js');
     const { WaterMap } = await import('../../packages/shared/src/physics/WaterMap.js');
     const { RegionDesc, CellLandblock } = await import('@ac/dat-parser');
@@ -177,11 +188,12 @@ export async function dungeonNav(landblock: number, opts: DungeonNavOptions = {}
       }, px, py, x, y, fromY, col.transitionSphereRadius, feet);
   };
   // main.ts navProbe, verbatim in behaviour.
-  const probe: NavProbe = (from, to) => {
+  const probe: NavProbe = (from, to, stride) => {
+    const stepLen = stride ?? PROBE_STEP_M;
     const sv = services();
     // One live frame's move per sub-step (main.ts navProbe: the run's step at 60 Hz): a collision step-up depends on the
     // step's length, and 0.15 m steps climbed the scriveners' 0.82 m plinth that the live body's 0.07 m steps don't.
-    const n = Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / PROBE_STEP_M));
+    const n = Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / stepLen));
     let x = from.x, z = from.y, floorY = from.z;
     for (let i = 1; i <= n; i++) {
       const tx = from.x + ((to.x - from.x) * i) / n, tz = from.y + ((to.y - from.y) * i) / n;
@@ -191,7 +203,7 @@ export async function dungeonNav(landblock: number, opts: DungeonNavOptions = {}
       if (ground === null || floorY - ground > stepDown + 0.05) break;
       const moved = Math.hypot(step.x - x, step.z - z);
       x = step.x; z = step.z; floorY = ground;
-      if (moved < PROBE_STEP_M * 0.07) break; // blocked (main.ts: 0.01 of a 0.15 m step)
+      if (moved < stepLen * 0.07) break; // blocked (main.ts: 0.01 of a 0.15 m step)
     }
     return { x, y: z, z: floorY };
   };
@@ -242,5 +254,5 @@ export async function dungeonNav(landblock: number, opts: DungeonNavOptions = {}
     const g = frameGround(from.x, from.y, r.x, r.z, from.z);
     return { x: r.x, y: r.z, z: g ?? from.z };
   };
-  return { col, probe, kit, stepDown, stepBody, runSpeed };
+  return { col, probe, kit, stepDown, stepBody, runSpeed, town: !!opts.world };
 }
