@@ -25,7 +25,7 @@
  * Roman isn't installed.
  */
 
-import { keepOrReplaceTextCanvas, trackTextCanvas } from '../CanvasBacking.js';
+import { keepOrReplaceTextCanvas, keptTextCanvas, noteTextCanvasSig, trackTextCanvas } from '../CanvasBacking.js';
 
 export const VVS_FONT_FACE = '"Times New Roman", Tinos, "Liberation Serif", serif';
 /** Labels, buttons, text boxes, list rows, titles. */
@@ -130,6 +130,12 @@ export function keepVvsText(old: HTMLCanvasElement | null | undefined, text: str
 export function renderVvsText(text: string, color: string = VVS_COLORS.text, opts: VvsTextOpts = {}): HTMLCanvasElement {
   const px = opts.px ?? VVS_TEXT_PX;
   const font = vvsFont(px, opts);
+  // A window rebuilt whole inside rebuildKeepingTextCanvases (GoArrow's) takes back the canvas its last build
+  // drew for the same text, colour, font and wrap: nothing is made. The prefix keeps a keepVvsText slot's
+  // canvas (whose signature is the bare vvsTextSig) out of it, as CanvasBacking's rule has it.
+  const sig = `vvs\u0000${vvsTextSig(text, color, opts)}`;
+  const kept = keptTextCanvas<HTMLCanvasElement>(sig);
+  if (kept) return tagVvsText(kept, text, px, opts);
   const canvas = document.createElement('canvas');
   // Sizes and draws the canvas: now, and again if it comes back into the document after its backing was
   // released (CanvasBacking trackTextCanvas).
@@ -164,6 +170,12 @@ export function renderVvsText(text: string, color: string = VVS_COLORS.text, opt
   };
   draw();
   trackTextCanvas(canvas, draw);
+  noteTextCanvasSig(canvas, sig);
+  return tagVvsText(canvas, text, px, opts);
+}
+
+/** The style and tags every renderVvsText canvas carries (a kept canvas comes back with neither). */
+function tagVvsText(canvas: HTMLCanvasElement, text: string, px: number, opts: VvsTextOpts): HTMLCanvasElement {
   Object.assign(canvas.style, { display: 'block', width: `${canvas.width}px`, height: `${canvas.height}px` });
   canvas.dataset.acRunText = text;
   canvas.dataset.vvsText = String(px);

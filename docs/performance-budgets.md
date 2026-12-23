@@ -387,6 +387,68 @@ parameter that is churning.
 - `npx tsx tools/perf-profile.ts` gives the top main-thread self-time functions and the per-process RSS split (renderer / browser / GPU, and the ArrayBuffer backing store). Use it for any fps or hitch finding before changing code.
 - Commit both JSONs under verification/perf/ with the cycle's evidence.
 
+
+### Loose text canvases: what the code read found (2026-12-22, MON.text-canvas-loose-macro-tab)
+
+A loose canvas is backed, not retired and out of the document. `resource_beat` names them since 2026-12-22
+(`textCanvasLooseAt`, docs/monitoring.md). What a read of every maker and a run of the real GameUI in happy-dom
+(DAT fonts, a scripted macro, every VirindiTank tab and small window, the docked panel, the editor, chat, the
+character panel, a logout and back in) showed:
+
+- **One shape makes them without bound: a window that is still redrawn by `tickAutomation` after it left the
+  document.** The HUD layer is emptied by `renderHUD` (every `showGame`); whatever is not put back by
+  `reattachPluginLayers` or closed first stays referenced and detached, and each redraw builds into a tree no
+  removal record will ever name. Measured with the docked Automation panel left open across a HUD rebuild:
+  +476 loose per 120 s of a run. In the client's own flow `closeAllPanels` (main.ts teardownWorldState) closes
+  that panel first, so this exact case is not reachable today; the HUD strip and the routine editor were the two
+  that were neither closed nor put back (BUG.automation-strip-lost-on-relog, fixed: 2 loose per HUD rebuild, and
+  the strip never shown again).
+- **Bounded by design:** UB's map label cache (`ui/maps/UbMaps.ts` `texts`: canvases drawn from and never placed
+  in a tree, dropped and released whole past 600). A page with UB maps open can sit at a few hundred loose for
+  hours; it reads `n:bare:vvs-text`.
+- **Not sources** (each checked): a `keptTextCanvas` handover in a rebuild that is attached (the ordinary case);
+  the chat logs and floaty chat (trimmed with a release); LayoutRenderer's label registries (WeakMaps); the font
+  sheets and tints (not tracked text canvases); VTankWindow / VTankRemote / StatusHud / VcsWindow while in the
+  document (0 loose over 3 simulated minutes on every tab).
+- **happy-dom is not the judge of a missed retirement.** It delivers no record for a removal inside a subtree
+  that was itself removed earlier in the same task (browsers do, through transient observers), so a harness run
+  can show "loose" canvases a browser retires (10 spell-bar labels per HUD rebuild here). Pass the window's own
+  `MutationObserver` to `installTextCanvasRetirement` in a harness, or nothing is retired at all.
+- Prod's 12 -> 492 -> 1,332 page is NOT explained by the above: wait for its `textCanvasLooseAt` and
+  `textCanvasCollected`.
+
+### Data-sized lists in plugin windows: draw the rows in view (2026-12-22, BUG.goarrow-list-canvas-flood)
+
+Prod: one end-of-retail page's beat read `textCanvasPeak` 18,389, `textCanvasSettledPeak` 9,444 and
+`textCanvasBurst` 8,945, the burst and the peak both `vtank-aux-goarrow:vvs-text`. Cause, reproduced to the
+canvas in happy-dom (tests/verify-goarrow-list-canvas-flood.ts): GoArrow's Atlas > Search with an empty Text box
+matches the era's whole location database (4,463 at end of retail; 2,272 Dark Majesty; 1,077 AC1999). The
+results list drew every row, two text canvases each, and every redraw of the window (any click in it) built all
+of them again before the old ones were retired: 8,946 held, +8,945 on each redraw, past the 16,384 surface limit.
+
+The rules that came out of it:
+
+- **A list whose length comes from data draws only the rows in view** (`ui/automation/windowedRows.ts`: the
+  column keeps its whole height, so the scrollbar is unchanged; a scroll builds the rows that enter and removes
+  the ones that leave; rows that stay are not touched). It is the one mechanism: GoArrow's location lists,
+  Splitpea's spell cards (which had its own copy of it) and UB Dungeon Maps' Search list use it. A new plugin
+  list longer than a screen or two goes through it too.
+- **A window that redraws by rebuilding its body wraps the rebuild in `rebuildKeepingTextCanvases`.**
+  `renderVvsText` takes back the old build's canvas for the same text, colour, font and wrap, so a redraw that
+  changes nothing makes none (GoArrow: 8,945 before, 0 after; 50 canvases held with 4,463 results).
+- **A list's scroll offset lives on the kit's scroll wrapper** (`[data-scroll-key]` inside the list box, GameUI
+  `addPanelScrollbar`), not on the box given to `kit.list`. GoArrow read and set the box, so with the real kit
+  every click in a scrolled list sent it back to the top (a fake kit in the tests hid it).
+- **Reading a beat:** a `textCanvasBurstAt` / `textCanvasPeakAt` naming one window with a burst in the thousands
+  is a list drawn whole. Count the list's source (`node -e` over the era file) and compare with the burst.
+
+Lists still drawn whole (lengths set by what the player made, none named by a beat so far): the VirindiTank
+window's Route waypoints, Meta rules, Monsters and Items / Consumables lists and the loot editor's rules
+(`ui/automation/VTankWindow.ts`, `lootEditor.ts`), the hotkey and Chat System lists, Mag-Tools' tables, and the
+menu a GoArrow Route letter opens (at most 505 rows, letter A at end of retail). The Action History is capped at
+1,000 rows. If a beat names one of them, move it onto `windowedRows` (rows there are a fixed 18 px; `paintLive`
+must then read the live value when a row is built, not only repaint rows that exist).
+
 ## Session soak, crash alarms and hitch budgets (2026-10-03)
 
 **Why:** Jake's session went grey and every label went blank. The cause was

@@ -22,6 +22,7 @@ import type { EraProfile } from '../../era/EraProfiles.js';
 import { eraClientRules } from '../../era/EraFeatures.js';
 import type { MenuItem } from '../automation/AutomationPanel.js';
 import type { VTankKit } from '../automation/VTankWindow.js';
+import { windowedRows } from '../automation/windowedRows.js';
 
 /** What the plugin reads from the game (main.ts). */
 export interface SplitpeaReads {
@@ -191,22 +192,14 @@ export class SplitpeaPlugin {
     kit.list(host);
     body.appendChild(host);
     if (rows.length === 0) content.appendChild(place(kit.text(this.options.carriedOnly ? 'You carry the components for none of these.' : 'No spells.', { color: MUTED }), 4, 4));
-    // Only the cards in view are drawn (the 1999 table has 1,580 researchable spells).
+    // Only the cards in view are drawn (the 1999 table has 1,580 researchable spells): automation/windowedRows.
     const scroller = (content.parentElement ?? host) as HTMLElement;
-    const drawn = new Set<number>();
-    const fill = () => {
-      const top = scroller.scrollTop || 0;
-      const first = Math.max(0, Math.floor(top / SPLITPEA_CARD) - 2);
-      const last = Math.min(rows.length, Math.ceil((top + LIST.h) / SPLITPEA_CARD) + 2);
-      for (const el of [...content.querySelectorAll<HTMLElement>('[data-splitpea-card]')]) {
-        const i = Number(el.dataset.index);
-        if (i < first || i >= last) { el.remove(); drawn.delete(i); }
-      }
-      for (let i = first; i < last; i++) if (!drawn.has(i)) { drawn.add(i); content.appendChild(this.card(kit, m, rows[i], i, act(() => { this.selected = rows[i].id; }))); }
-    };
     scroller.scrollTop = this.scrollTop;
-    fill();
-    scroller.addEventListener('scroll', () => { this.scrollTop = scroller.scrollTop; fill(); });
+    windowedRows({
+      inner: content, scroller, count: rows.length, rowHeight: SPLITPEA_CARD, viewHeight: LIST.h, overscan: 2,
+      row: (i) => this.card(kit, m, rows[i], i, act(() => { this.selected = rows[i].id; })),
+    });
+    scroller.addEventListener('scroll', () => { this.scrollTop = scroller.scrollTop; });
 
     body.appendChild(place(kit.flatButton('Edit Tapers', () => this.openEdit(redraw), 84, 20), 8, 402));
     body.appendChild(place(kit.flatButton('Load into Research', act(() => this.loadIntoResearch()), 120, 20), 98, 402));

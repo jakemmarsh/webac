@@ -85,6 +85,8 @@ interface TextCanvas {
   redraw: CanvasRedraw; state: TextCanvasState; /** lossEpoch when it was last drawn. */ epoch: number;
   /** A view canvas's size when its backing was released: put back before its redraw (a text canvas's redraw sizes it). */
   size?: { width: number; height: number };
+  /** TELEM.text-canvas-loose-source — how it last came to hold a backing: made ('n'), drawn again by its owner while retired ('r'), or handed to a rebuild by keptTextCanvas ('k'). */
+  how?: 'n' | 'r' | 'k';
 }
 /** Every registered canvas, text and view. */
 const textCanvases = new WeakMap<object, TextCanvas>();
@@ -101,12 +103,15 @@ let viewBacked = 0;
  */
 let backed = 0;
 let backedPeak = 0;
+/** Text canvases collected while still backed since the last takeTextCanvasWindow (the window's `collected`). */
+let collectedBacked = 0;
 
 /** A tracked canvas was garbage-collected (the FinalizationRegistry's callback; exported for tests). */
 export function noteTextCanvasCollected(state: { retired: boolean; text?: boolean }): void {
   if (state.retired) return;
   state.retired = true; // counted out once
   backedLess(state.text !== false);
+  if (state.text !== false) collectedBacked++;
 }
 type Registry = { register(target: object, held: TextCanvasState): void };
 const collected: Registry | null = (() => {
@@ -155,6 +160,7 @@ function track<T extends object>(canvas: T, redraw: CanvasRedraw, text: boolean)
     if (had.state.retired && (text || (canvas as Partial<Sizable>).width !== 0 || (canvas as Partial<Sizable>).height !== 0)) {
       had.state.retired = false;
       had.size = undefined;
+      had.how = 'r';
       nowBacked(had.state.text);
       if (had.state.text) noteUnattached(canvas);
     }
@@ -164,7 +170,7 @@ function track<T extends object>(canvas: T, redraw: CanvasRedraw, text: boolean)
   }
   (text ? counts : viewCounts).tracked++;
   const state: TextCanvasState = { retired: false, text };
-  textCanvases.set(canvas, { redraw, state, epoch: lossEpoch });
+  textCanvases.set(canvas, { redraw, state, epoch: lossEpoch, how: 'n' });
   nowBacked(text);
   if (text) noteUnattached(canvas);
   // `state` never refers to the canvas, so the registry does not keep it alive.
@@ -277,6 +283,10 @@ export function keptTextCanvas<T extends object>(sig: string): T | null {
         for (const name of el.getAttributeNames()) if (name !== 'width' && name !== 'height') el.removeAttribute(name);
       }
       if (typeof el.remove === 'function') el.remove();
+      // Out of the tree until its new owner attaches it: watched like a new canvas, so a rebuild that is never
+      // attached (a window redrawn while detached) shows in the loose count, marked 'k'.
+      textCanvases.get(canvas)!.how = 'k';
+      noteUnattached(canvas);
       keptCounts.kept++;
       return canvas as T;
     }
@@ -397,11 +407,18 @@ let unattached: Array<WeakRef<object>> = [];
 let compactAt = 4096;
 let loose = 0;
 let loosePeak = 0;
+/** TELEM.text-canvas-loose-source — who the loose canvases were at the scan that set `loosePeak` (looseOwner). */
+let looseAt: string | null = null;
+let looseAtPct: number | null = null;
+/** The loose count `looseAt` was read at: it is read again only once the count has grown by a quarter. */
+let looseAtCount = 0;
 let looseScanAt = -Infinity;
 let watchedDoc: { querySelectorAll?: (sel: string) => Iterable<unknown> } | null = null;
 /** A settled peak below this carries no `peakAt`; a settle below TEXT_CANVAS_BURST_LABEL_FLOOR no `burstAt`. */
 export const TEXT_CANVAS_PEAK_LABEL_FLOOR = 500;
 export const TEXT_CANVAS_BURST_LABEL_FLOOR = 32;
+/** A loose count below this carries no `looseAt`. */
+export const TEXT_CANVAS_LOOSE_LABEL_FLOOR = 64;
 const LOOSE_SCAN_MS = 1000;
 const LABEL_SAMPLE = 64;
 const LABEL_MAX = 40;
@@ -428,7 +445,67 @@ function scanLoose(settled: boolean): void {
   unattached = keep;
   compactAt = Math.max(4096, keep.length * 2 + 1024);
   loose = keep.length;
-  if (settled && loose > loosePeak) loosePeak = loose;
+  if (settled && loose > loosePeak) {
+    loosePeak = loose;
+    if (loose >= TEXT_CANVAS_LOOSE_LABEL_FLOOR && loose >= looseAtCount * 1.25) readLooseOwner();
+  }
+}
+
+/**
+ * TELEM.text-canvas-loose-source (2026-12-22; telemetry only) — WHO the loose canvases are. Prod's beats gave a
+ * count (one macro player's page went 12 -> 492 -> 1,332 loose in two beats; others sat at 450-490 for hours)
+ * and nothing that named the code making them.
+ *
+ * The label of the commonest group among up to LABEL_SAMPLE of the loose canvases, evenly spaced over the list
+ * scanLoose just rebuilt (oldest first), as `<how>:<where>`, at most LABEL_MAX characters:
+ *  - how: `n` made and never attached, `r` drawn again by its owner after its backing was released (a redraw of
+ *    a tree that is out of the document), `k` handed to a rebuild by keptTextCanvas and not attached since;
+ *  - where: ownerLabel over the canvas's DETACHED ancestors (the window, panel or layout element it was built
+ *    into), prefixed `bare:` when the canvas has no parent at all (a canvas kept in a cache or a variable and
+ *    drawn from, never placed in a tree); when no ancestor names it, `tree:` or `bare:` and what the canvas's
+ *    own tags say it is (`vvs-10` = automation text at 10 px, `font-<DAT font id>` / `font-chat`, `wrap`,
+ *    `acfont`, else `canvas`).
+ * Identifiers the code wrote only, never text content. Each canvas is dereferenced inside this call and no
+ * reference outlives it. O(sample).
+ */
+function readLooseOwner(): void {
+  looseAtCount = loose;
+  try {
+    const stride = Math.max(1, Math.ceil(unattached.length / LABEL_SAMPLE));
+    const tally = new Map<string, number>();
+    let sampled = 0;
+    let best: string | null = null;
+    let bestN = 0;
+    for (let i = 0; i < unattached.length; i += stride) {
+      const canvas = unattached[i].deref();
+      if (!canvas) continue;
+      sampled++;
+      const label = looseLabel(canvas);
+      const n = (tally.get(label) ?? 0) + 1;
+      tally.set(label, n);
+      if (n > bestN) { best = label; bestN = n; }
+    }
+    looseAt = best;
+    looseAtPct = best ? Math.round((bestN * 100) / sampled) : null;
+  } catch { looseAt = null; looseAtPct = null; }
+}
+
+function looseLabel(canvas: object): string {
+  const node = canvas as OwnerNode;
+  const how = textCanvases.get(canvas)?.how ?? 'n';
+  const bare = !node.parentNode;
+  const owner = ownerLabel(canvas);
+  let where: string;
+  if (owner) where = bare ? `bare:${owner}` : owner;
+  else {
+    const attr = (name: string): string | null => (typeof node.getAttribute === 'function' ? node.getAttribute(name) : null);
+    const vvs = attr('data-vvs-text');
+    const font = attr('data-ac-font');
+    const own = vvs !== null ? `vvs-${vvs}` : font !== null ? `font-${font}`
+      : attr('data-ac-wrap-text') !== null ? 'wrap' : attr('data-ac-run-text') !== null ? 'acfont' : 'canvas';
+    where = `${bare ? 'bare' : 'tree'}:${own}`;
+  }
+  return `${how}:${where}`.replace(/[^A-Za-z0-9_#.:-]/g, '_').slice(0, LABEL_MAX);
 }
 
 type OwnerNode = {
@@ -542,6 +619,14 @@ export interface TextCanvasWindow {
   burstAt: string | null;
   /** The owner of most backed canvases when the settled peak was set (null below the floor). */
   peakAt: string | null;
+  /**
+   * TELEM.text-canvas-loose-source — the commonest group of loose canvases at the scan that set `loosePeak`, as
+   * `<how>:<where>` (readLooseOwner), and its share of the sample in percent. Null below TEXT_CANVAS_LOOSE_LABEL_FLOOR.
+   */
+  looseAt: string | null;
+  looseAtPct: number | null;
+  /** Text canvases the garbage collector took while still backed since the last take (loose ones it freed); null without a FinalizationRegistry. */
+  collected: number | null;
 }
 
 /**
@@ -552,7 +637,16 @@ export function takeTextCanvasWindow(): TextCanvasWindow {
   noteSettled();
   scanLoose(true);
   const weak = typeof WeakRef === 'function';
-  const out: TextCanvasWindow = { settledPeak, loose: weak ? loose : null, loosePeak: weak ? loosePeak : null, burst, burstAt, peakAt };
+  // A plateau that never set a new peak in this window is named too.
+  if (weak && looseAt === null && loose >= TEXT_CANVAS_LOOSE_LABEL_FLOOR) readLooseOwner();
+  const out: TextCanvasWindow = {
+    settledPeak, loose: weak ? loose : null, loosePeak: weak ? loosePeak : null, burst, burstAt, peakAt,
+    looseAt: weak ? looseAt : null, looseAtPct: weak ? looseAtPct : null, collected: collected ? collectedBacked : null,
+  };
+  looseAt = null;
+  looseAtPct = null;
+  looseAtCount = 0;
+  collectedBacked = 0;
   settledPeak = backed;
   peakAtCount = 0;
   peakAt = null;

@@ -31,7 +31,7 @@ function rig(era = 'eor', opts: { resourceBeatMs?: number; endpoint?: string | n
   const state = { hidden: false };
   const res: Res = { textures: 310, geometries: 1200, programs: 41, scene: 5200, server: 140, heap: 412, dom: 2300, canvases: 9, gl: 1, landblock: 0xa9b4 };
   const reads = { sceneObjects: 0, domNodes: 0 };
-  type TextWindow = { settledPeak: number; loose: number | null; loosePeak: number | null; burst: number; burstAt: string | null; peakAt: string | null };
+  type TextWindow = { settledPeak: number; loose: number | null; loosePeak: number | null; burst: number; burstAt: string | null; peakAt: string | null; looseAt?: string | null; looseAtPct?: number | null; collected?: number | null };
   const text: { now: { tracked: number; retired: number; revived: number; backed: number } | null; peak: number; peakReads: number; window: TextWindow | null; windowReads: number } =
     { now: { tracked: 5000, retired: 4700, revived: 12, backed: 180 }, peak: 240, peakReads: 0, window: { settledPeak: 200, loose: 3, loosePeak: 5, burst: 60, burstAt: '#hud-chat:e0x1000004a', peakAt: null }, windowReads: 0 };
   const r = new WorldReporter({
@@ -83,7 +83,7 @@ describe('WorldReporter — resource_beat every 15 visible minutes in the world'
       why: 'interval', beat: 1,
       pageMs: enterAt + RESOURCE_BEAT_VISIBLE_MS, sessionMs: RESOURCE_BEAT_VISIBLE_MS, visibleMs: RESOURCE_BEAT_VISIBLE_MS,
       textures: 310, geometries: 1200, programs: 41, sceneObjects: 5200, serverObjects: 140, heapMb: 412,
-      domNodes: 2300, domCanvases: 9, canvasPx: 1_234_567, textCanvases: 180, textCanvasPeak: 240, textCanvasesMade: 5000, textCanvasesRetired: 4700, textCanvasesRevived: 12, textCanvasSettledPeak: 200, textCanvasLoose: 3, textCanvasLoosePeak: 5, textCanvasBurst: 60, textCanvasBurstAt: '#hud-chat:e0x1000004a', textCanvasPeakAt: null, viewCanvases: 6, viewCanvasesMade: 77, viewRenders: 42, glContexts: 1, fxEmitters: 12, fxScripts: 3, fxDetached: 0,
+      domNodes: 2300, domCanvases: 9, canvasPx: 1_234_567, textCanvases: 180, textCanvasPeak: 240, textCanvasesMade: 5000, textCanvasesRetired: 4700, textCanvasesRevived: 12, textCanvasSettledPeak: 200, textCanvasLoose: 3, textCanvasLoosePeak: 5, textCanvasLooseAt: null, textCanvasLooseAtPct: null, textCanvasCollected: null, textCanvasBurst: 60, textCanvasBurstAt: '#hud-chat:e0x1000004a', textCanvasPeakAt: null, viewCanvases: 6, viewCanvasesMade: 77, viewRenders: 42, glContexts: 1, fxEmitters: 12, fxScripts: 3, fxDetached: 0,
       contextLossCount: 0, landblock: 'a9b4', screen: 'world', hidden: false,
     });
     for (const [k, v] of Object.entries(b)) if (typeof v === 'number') expect(Number.isInteger(v), k).toBe(true);
@@ -314,24 +314,29 @@ describe('TELEM.text-canvas-peak-source — the settled peak, loose canvases and
     expect(g.text.windowReads).toBe(1); // read at the beat only, never per tick or per frame
     expect(sanitizeClientWorld(b)).toEqual(b);
     // A real pile-up: the settled peak is the raw peak, and the holder is named.
-    g.text.window = { settledPeak: 3300, loose: 2900, loosePeak: 2950, burst: 4, burstAt: null, peakAt: 'loose' };
+    g.text.window = { settledPeak: 3300, loose: 2900, loosePeak: 2950, burst: 4, burstAt: null, peakAt: 'loose', looseAt: 'r:automation-panel:vvs-text', looseAtPct: 88, collected: 0 };
     g.r.contextLostNow();
     expect(g.beats()[1]).toMatchObject({ why: 'context_lost', textCanvasSettledPeak: 3300, textCanvasLoose: 2900, textCanvasLoosePeak: 2950, textCanvasBurst: 4, textCanvasBurstAt: null, textCanvasPeakAt: 'loose' });
+    // TELEM.text-canvas-loose-source: who the loose ones were, their share, and how many the collector freed.
+    expect(g.beats()[1]).toMatchObject({ textCanvasLooseAt: 'r:automation-panel:vvs-text', textCanvasLooseAtPct: 88, textCanvasCollected: 0 });
+    expect(g.beats()[0]).toMatchObject({ textCanvasLooseAt: null, textCanvasLooseAtPct: null, textCanvasCollected: null }); // a window without them
     expect(sanitizeClientWorld(g.beats()[1])).toEqual(g.beats()[1]);
   });
   it('a label that is not an identifier never leaves the page, and never passes the bridge', () => {
     const g = rig();
     g.r.enteredWorld();
     for (const bad of ['two words', 'a'.repeat(41), '', 'x<script>', 'q="1"', 'tab\there']) {
-      g.text.window = { settledPeak: 1, loose: null, loosePeak: null, burst: 1, burstAt: bad, peakAt: bad };
+      g.text.window = { settledPeak: 1, loose: null, loosePeak: null, burst: 1, burstAt: bad, peakAt: bad, looseAt: bad, looseAtPct: 250, collected: -4 };
       g.ticks(RESOURCE_BEAT_VISIBLE_MS);
       const b = g.beats()[g.beats().length - 1];
-      expect(b, bad).toMatchObject({ textCanvasBurstAt: null, textCanvasPeakAt: null, textCanvasLoose: null, textCanvasLoosePeak: null });
-      expect(sanitizeClientWorld({ ...b, textCanvasBurstAt: bad, textCanvasPeakAt: bad }), bad).toMatchObject({ textCanvasBurstAt: null, textCanvasPeakAt: null });
+      expect(b, bad).toMatchObject({ textCanvasBurstAt: null, textCanvasPeakAt: null, textCanvasLoose: null, textCanvasLoosePeak: null, textCanvasLooseAt: null, textCanvasLooseAtPct: 100, textCanvasCollected: null });
+      expect(sanitizeClientWorld({ ...b, textCanvasBurstAt: bad, textCanvasPeakAt: bad, textCanvasLooseAt: bad, textCanvasLooseAtPct: 101, textCanvasCollected: 1.5 }), bad)
+        .toMatchObject({ textCanvasBurstAt: null, textCanvasPeakAt: null, textCanvasLooseAt: null, textCanvasLooseAtPct: null, textCanvasCollected: null });
     }
-    for (const ok of ['#hud-chat:e0x1000004a', 'p0x21000031:e0x10000048', 'automation-panel:vvs-text', '.char-slot', 'loose', 'a'.repeat(40)]) {
+    for (const ok of ['#hud-chat:e0x1000004a', 'p0x21000031:e0x10000048', 'automation-panel:vvs-text', '.char-slot', 'loose', 'a'.repeat(40), 'n:bare:vvs-text', 'k:l0x2100002e:e0x1000023d', 'r:tree:font-chat']) {
       expect(CANVAS_OWNER_LABEL.test(ok), ok).toBe(true);
-      expect(sanitizeClientWorld({ outcome: 'resource_beat', textCanvasBurstAt: ok, textCanvasPeakAt: ok }), ok).toMatchObject({ textCanvasBurstAt: ok, textCanvasPeakAt: ok });
+      expect(sanitizeClientWorld({ outcome: 'resource_beat', textCanvasBurstAt: ok, textCanvasPeakAt: ok, textCanvasLooseAt: ok, textCanvasLooseAtPct: 64, textCanvasCollected: 12 }), ok)
+        .toMatchObject({ textCanvasBurstAt: ok, textCanvasPeakAt: ok, textCanvasLooseAt: ok, textCanvasLooseAtPct: 64, textCanvasCollected: 12 });
     }
   });
   it('no window source (an older wiring, or one that throws) reads null', () => {
@@ -462,7 +467,127 @@ describe('CanvasBacking — how many text canvases hold a backing', () => {
     if (typeof gc !== 'function') return; // without --expose-gc the hold can't be forced; the list is WeakRefs by type
     for (let i = 0; i < 50 && refs.some((r) => r.deref()); i++) { await new Promise((r) => setTimeout(r, 5)); gc(); }
     expect(refs.filter((r) => r.deref())).toHaveLength(0);
-    expect(takeTextCanvasWindow().loose).toBe(base);
+    // Collected while still backed: the window says the collector freed them (a held pile-up reports 0).
+    let freed = 0;
+    for (let i = 0; i < 50 && freed < 20; i++) { await new Promise((r) => setTimeout(r, 5)); freed += takeTextCanvasWindow().collected!; }
+    expect(freed).toBeGreaterThanOrEqual(20);
+    expect(takeTextCanvasWindow()).toMatchObject({ loose: base, collected: 0 });
+  });
+
+  // TELEM.text-canvas-loose-source
+  describe('who the loose canvases are (looseAt)', () => {
+    type El = { nodeType: 1; nodeName: string; isConnected: boolean; width: number; height: number; parentNode: El | null; attrs: Record<string, string>;
+      getAttribute(n: string): string | null; getAttributeNames(): string[]; removeAttribute(n: string): void; remove(): void; querySelectorAll(sel: string): El[]; kids: El[] };
+    const el = (name: string, attrs: Record<string, string> = {}, parent: El | null = null): El => {
+      const e: El = {
+        nodeType: 1, nodeName: name, isConnected: false, width: 100, height: 16, parentNode: parent, attrs: { ...attrs }, kids: [],
+        getAttribute(n) { return n in this.attrs ? this.attrs[n] : null; },
+        getAttributeNames() { return Object.keys(this.attrs); },
+        removeAttribute(n) { delete this.attrs[n]; },
+        remove() { if (this.parentNode) this.parentNode.kids = this.parentNode.kids.filter((k) => k !== this); this.parentNode = null; },
+        querySelectorAll() { const out: El[] = []; const walk = (x: El): void => { for (const k of x.kids) { if (k.nodeName === 'CANVAS') out.push(k); walk(k); } }; walk(this); return out; },
+      };
+      parent?.kids.push(e);
+      return e;
+    };
+    const load = async () => import('../packages/renderer/src/ui/CanvasBacking.js');
+    /** Retire everything a test left loose, so the next one starts from the same list. */
+    const clear = async (made: El[]): Promise<void> => { const B = await load(); for (const c of made) c.isConnected = false; B.settleTextCanvases(made); B.takeTextCanvasWindow(); };
+
+    it('names the detached window the canvases were built into, with how they came to be loose', async () => {
+      const B = await load();
+      B.takeTextCanvasWindow();
+      // A window redrawn while out of the document: each build's texts go into a tree nobody attached.
+      const win = el('DIV', { 'data-vtank-window': '1' });
+      const row = el('DIV', {}, win);
+      const made = Array.from({ length: 640 }, () => B.trackTextCanvas(el('CANVAS', { 'data-ac-run-text': 'SECRET TEXT', 'data-vvs-text': '10' }, row), () => {}));
+      const w = B.takeTextCanvasWindow();
+      expect(w.loose).toBeGreaterThanOrEqual(640);
+      expect(w.looseAt).toBe('n:vtank-window:vvs-text');
+      expect(w.looseAtPct).toBeGreaterThanOrEqual(90);
+      expect(JSON.stringify(w)).not.toContain('SECRET');
+      // A plateau that sets no new peak in the next window is still named, each window.
+      expect(B.takeTextCanvasWindow()).toMatchObject({ looseAt: 'n:vtank-window:vvs-text' });
+      // Released (their window left the document) and then drawn again by the owner, still detached: 'r'.
+      expect(B.settleTextCanvases(made)).toBe(640);
+      expect(B.takeTextCanvasWindow()).toMatchObject({ looseAt: null, looseAtPct: null });
+      for (const c of made) B.trackTextCanvas(c, () => {});
+      expect(B.takeTextCanvasWindow()).toMatchObject({ looseAt: 'r:vtank-window:vvs-text' });
+      await clear(made);
+    });
+
+    it('a canvas with no parent is `bare`; one nothing names says what its own tags call it', async () => {
+      const B = await load();
+      B.takeTextCanvasWindow();
+      // A cache of drawn labels that are never placed in a tree (a plugin map's labels).
+      const cache = Array.from({ length: 640 }, () => B.trackTextCanvas(el('CANVAS', { 'data-ac-run-text': 'a town', 'data-vvs-text': '10' }), () => {}));
+      expect(B.takeTextCanvasWindow()).toMatchObject({ looseAt: 'n:bare:vvs-text' });
+      await clear(cache);
+      // DAT-font texts in an unnamed detached tree, and with no tree at all.
+      const div = el('DIV');
+      const inTree = Array.from({ length: 640 }, () => B.trackTextCanvas(el('CANVAS', { 'data-ac-font': 'chat', 'data-ac-chat-text': 'hello there' }, div), () => {}));
+      const w = B.takeTextCanvasWindow();
+      expect(w.looseAt).toBe('n:tree:font-chat');
+      expect(JSON.stringify(w)).not.toContain('hello');
+      await clear(inTree);
+      const bare = Array.from({ length: 640 }, () => B.trackTextCanvas(el('CANVAS', { 'data-ac-font': '40000001', 'data-ac-desc': 'x' }), () => {}));
+      expect(B.takeTextCanvasWindow()).toMatchObject({ looseAt: 'n:bare:font-40000001' });
+      await clear(bare);
+      const plain = Array.from({ length: 640 }, () => B.trackTextCanvas(el('CANVAS'), () => {}));
+      expect(B.takeTextCanvasWindow()).toMatchObject({ looseAt: 'n:bare:canvas' });
+      await clear(plain);
+    });
+
+    it('a canvas a rebuild kept and never attached is loose, marked `k`; attached, it is not loose', async () => {
+      const B = await load();
+      B.takeTextCanvasWindow();
+      const hud = el('DIV', { id: 'game-hud' });
+      const oldPanel = el('DIV', { 'data-layout-id': '0x2100002e' }, hud);
+      const list = el('DIV', { 'data-element-id': '0x1000023d' }, oldPanel);
+      const made = Array.from({ length: 640 }, (_, i) => {
+        const c = B.trackTextCanvas(el('CANVAS', {}, list), () => {});
+        c.isConnected = true;
+        B.noteTextCanvasSig(c, `sig-${i}`);
+        return c;
+      });
+      const base = B.takeTextCanvasWindow().loose!; // attached: none of them is loose
+      // The panel is rebuilt while it is out of the document: every text is kept, into a tree nobody attaches.
+      const next = el('DIV', { 'data-layout-id': '0x2100002e' });
+      const nextList = el('DIV', { 'data-element-id': '0x1000023d' }, next);
+      B.rebuildKeepingTextCanvases(oldPanel, () => {
+        for (let i = 0; i < 640; i++) {
+          const c = B.keptTextCanvas<El>(`sig-${i}`)!;
+          expect(c).toBe(made[i]);
+          c.isConnected = false; c.parentNode = nextList; nextList.kids.push(c);
+        }
+      });
+      const w = B.takeTextCanvasWindow();
+      expect(w.loose).toBe(base + 640);
+      expect(w.looseAt).toBe('k:l0x2100002e:e0x1000023d');
+      // The ordinary rebuild attaches what it kept: nothing is loose, nothing is labelled.
+      for (const c of made) c.isConnected = true;
+      expect(B.takeTextCanvasWindow()).toMatchObject({ loose: base, looseAt: null });
+      await clear(made);
+    });
+
+    it('below 64 loose there is no label; the label is read when the count grows by a quarter, O(sample)', async () => {
+      const B = await load();
+      const base = B.takeTextCanvasWindow().loose!;
+      const win = el('DIV', { 'data-automation-panel': '1' });
+      const few = Array.from({ length: Math.max(0, 63 - base) }, () => B.trackTextCanvas(el('CANVAS', { 'data-vvs-text': '10' }, win), () => {}));
+      expect(B.takeTextCanvasWindow()).toMatchObject({ looseAt: null, looseAtPct: null });
+      let reads = 0;
+      const counted = (c: El): El => { const get = c.getAttributeNames.bind(c); c.getAttributeNames = () => { reads++; return get(); }; return c; };
+      const many = Array.from({ length: 6400 }, () => B.trackTextCanvas(counted(el('CANVAS', { 'data-vvs-text': '10' }, win)), () => {}));
+      let now = 9_000_000;
+      for (let i = 0; i < 20; i++) { now += 1000; B.noteTextCanvasFrame(now); } // 20 scans at the same count: one read
+      expect(reads).toBeGreaterThan(0);
+      expect(reads).toBeLessThanOrEqual(64);
+      const w = B.takeTextCanvasWindow();
+      expect(w).toMatchObject({ looseAt: 'n:automation-panel:vvs-text' });
+      expect(w.looseAt!.length).toBeLessThanOrEqual(40);
+      await clear([...few, ...many]);
+    });
   });
 });
 
@@ -522,7 +647,7 @@ describe('the bridge — resource_beat', () => {
     outcome: 'resource_beat', era: 'dm', server: 'seedsow', trace: 'feedc0de12345678', build: 'abc1234', eid: 'abcdef012345',
     why: 'interval', beat: 3, pageMs: 2_700_000, sessionMs: 2_650_000, visibleMs: 2_700_000,
     textures: 310, geometries: 1200, programs: 41, sceneObjects: 5200, serverObjects: 140, heapMb: 412,
-    domNodes: 2300, domCanvases: 9, canvasPx: 1_234_567, textCanvases: 180, textCanvasPeak: 240, textCanvasesMade: 5000, textCanvasesRetired: 4700, textCanvasesRevived: 12, textCanvasSettledPeak: 200, textCanvasLoose: 3, textCanvasLoosePeak: 5, textCanvasBurst: 60, textCanvasBurstAt: '#hud-chat:e0x1000004a', textCanvasPeakAt: null, viewCanvases: 6, viewCanvasesMade: 77, viewRenders: 42, glContexts: 1, fxEmitters: 12, fxScripts: 3, fxDetached: 0,
+    domNodes: 2300, domCanvases: 9, canvasPx: 1_234_567, textCanvases: 180, textCanvasPeak: 240, textCanvasesMade: 5000, textCanvasesRetired: 4700, textCanvasesRevived: 12, textCanvasSettledPeak: 200, textCanvasLoose: 3, textCanvasLoosePeak: 5, textCanvasLooseAt: 'n:bare:vvs-text', textCanvasLooseAtPct: 92, textCanvasCollected: 3, textCanvasBurst: 60, textCanvasBurstAt: '#hud-chat:e0x1000004a', textCanvasPeakAt: null, viewCanvases: 6, viewCanvasesMade: 77, viewRenders: 42, glContexts: 1, fxEmitters: 12, fxScripts: 3, fxDetached: 0,
     contextLossCount: 0, landblock: 'a9b4', screen: 'world', hidden: false,
   };
 
@@ -535,7 +660,7 @@ describe('the bridge — resource_beat', () => {
     const bad = sanitizeClientWorld({
       ...good, why: 'because', beat: 65, pageMs: -1, sessionMs: 1.5, visibleMs: 8 * 24 * 3600_000,
       textures: '310', geometries: 10_000_001, programs: NaN, sceneObjects: Infinity, serverObjects: null, heapMb: 1_000_001,
-      domNodes: [2300], domCanvases: { n: 9 }, canvasPx: 2_147_483_648, textCanvases: 10_000_001, textCanvasPeak: '240', textCanvasesMade: -1, textCanvasesRetired: 1.5, textCanvasesRevived: 1_000_000_001, textCanvasSettledPeak: 10_000_001, textCanvasLoose: -3, textCanvasLoosePeak: '5', textCanvasBurst: 1.5, textCanvasBurstAt: 'Some Player says hi', textCanvasPeakAt: '#' + 'a'.repeat(40), viewCanvases: 10_000_001, viewCanvasesMade: '77', viewRenders: '7', glContexts: 65, fxEmitters: -1, fxScripts: 0.5, fxDetached: true,
+      domNodes: [2300], domCanvases: { n: 9 }, canvasPx: 2_147_483_648, textCanvases: 10_000_001, textCanvasPeak: '240', textCanvasesMade: -1, textCanvasesRetired: 1.5, textCanvasesRevived: 1_000_000_001, textCanvasSettledPeak: 10_000_001, textCanvasLoose: -3, textCanvasLoosePeak: '5', textCanvasLooseAt: 'has space', textCanvasLooseAtPct: '92', textCanvasCollected: -1, textCanvasBurst: 1.5, textCanvasBurstAt: 'Some Player says hi', textCanvasPeakAt: '#' + 'a'.repeat(40), viewCanvases: 10_000_001, viewCanvasesMade: '77', viewRenders: '7', glContexts: 65, fxEmitters: -1, fxScripts: 0.5, fxDetached: true,
       contextLossCount: 100_001, landblock: 'A9B4<script>', screen: 'bank', hidden: 'no',
       account: 'someone', name: 'Player Name', ip: '203.0.113.9', gpuName: 'Apple M1', exit: 'logout', contextLosses: [{ atMs: 1 }],
     }) as ClientResourceBeatEvent;
@@ -543,7 +668,7 @@ describe('the bridge — resource_beat', () => {
       outcome: 'resource_beat', era: 'dm', server: 'seedsow', trace: 'feedc0de12345678', build: 'abc1234', eid: 'abcdef012345',
       why: null, beat: null, pageMs: null, sessionMs: null, visibleMs: null,
       textures: null, geometries: null, programs: null, sceneObjects: null, serverObjects: null, heapMb: null,
-      domNodes: null, domCanvases: null, canvasPx: null, textCanvases: null, textCanvasPeak: null, textCanvasesMade: null, textCanvasesRetired: null, textCanvasesRevived: null, textCanvasSettledPeak: null, textCanvasLoose: null, textCanvasLoosePeak: null, textCanvasBurst: null, textCanvasBurstAt: null, textCanvasPeakAt: null, viewCanvases: null, viewCanvasesMade: null, viewRenders: null, glContexts: null, fxEmitters: null, fxScripts: null, fxDetached: null,
+      domNodes: null, domCanvases: null, canvasPx: null, textCanvases: null, textCanvasPeak: null, textCanvasesMade: null, textCanvasesRetired: null, textCanvasesRevived: null, textCanvasSettledPeak: null, textCanvasLoose: null, textCanvasLoosePeak: null, textCanvasLooseAt: null, textCanvasLooseAtPct: null, textCanvasCollected: null, textCanvasBurst: null, textCanvasBurstAt: null, textCanvasPeakAt: null, viewCanvases: null, viewCanvasesMade: null, viewRenders: null, glContexts: null, fxEmitters: null, fxScripts: null, fxDetached: null,
       contextLossCount: null, landblock: null, screen: null, hidden: null,
     });
   });

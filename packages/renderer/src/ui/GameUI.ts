@@ -25840,9 +25840,16 @@ export class GameUI {
   /** VirindiTank's own small windows (VTankWindow.openRemote / openHistory): the macro's, so closed with its window by a world's rule. */
   private static readonly ACTING_AUX_WINDOWS = ['remote', 'history'] as const;
 
-  /** Put the plugin elements renderHUD swept off the HUD layer back on it (the bar, VirindiTank's windows, UB's maps, meta views). */
+  /**
+   * Put the plugin elements renderHUD swept off the HUD layer back on it (the bar, VirindiTank's windows, the
+   * routine editor, the HUD strip, UB's maps, meta views).
+   * BUG.automation-strip-lost-on-relog (2026-12-22) — the strip and the editor were left out: after a logout
+   * and back in (or a reconnect) both stayed referenced and out of the document, so the strip was never seen
+   * again while a routine ran, its two texts were drawn each second into a tree nobody showed (loose canvases:
+   * no removal record ever retires them), and the editor was gone though still "open".
+   */
   private reattachPluginLayers(): void {
-    const els: Array<HTMLElement | null> = [this.vtankEl, this.vtankDialogEl, ...[...this.vtankWindows.values()].map((w) => w.el), ...this.ubMapEls.values(), ...this.metaViews.values()];
+    const els: Array<HTMLElement | null> = [this.automationStrip, this.vtankEl, this.vtankDialogEl, ...[...this.vtankWindows.values()].map((w) => w.el), this.automationEditorEl, ...this.ubMapEls.values(), ...this.metaViews.values()];
     for (const el of els) if (el && !el.isConnected) this.hudContainer.appendChild(el);
     if (this.vvsBarEl && !this.vvsBarEl.isConnected) { this.vvsBarEl = null; }
     this.refreshVvsBar();

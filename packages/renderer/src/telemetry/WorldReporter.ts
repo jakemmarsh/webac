@@ -273,6 +273,17 @@ export interface ResourceBeatEvent {
   textCanvasSettledPeak: number | null;
   textCanvasLoose: number | null;
   textCanvasLoosePeak: number | null;
+  /**
+   * TELEM.text-canvas-loose-source — who the loose canvases were when the loose peak was set: the commonest group
+   * of a sample of up to 64, `<how>:<where>` (how = n made and never attached / r drawn again while out of the
+   * document / k kept by a rebuild and not attached; where = the detached window, panel or layout element, `bare:`
+   * for a canvas with no parent; CanvasBacking readLooseOwner), that group's share of the sample in percent, and
+   * the text canvases the garbage collector took while still backed since the previous beat. The label is null
+   * below 64 loose.
+   */
+  textCanvasLooseAt: string | null;
+  textCanvasLooseAtPct: number | null;
+  textCanvasCollected: number | null;
   textCanvasBurst: number | null;
   textCanvasBurstAt: string | null;
   textCanvasPeakAt: string | null;
@@ -715,7 +726,7 @@ export interface WorldReporterSources {
   textCanvases?: () => { tracked: number; retired: number; revived: number; backed: number } | null;
   textCanvasPeak?: () => number | null;
   /** TELEM.text-canvas-peak-source — the window's settled peak, loose count and burst / peak owners (CanvasBacking takeTextCanvasWindow: reading starts the next window). Read at a beat only. */
-  textCanvasWindow?: () => { settledPeak: number; loose: number | null; loosePeak: number | null; burst: number; burstAt: string | null; peakAt: string | null } | null;
+  textCanvasWindow?: () => { settledPeak: number; loose: number | null; loosePeak: number | null; burst: number; burstAt: string | null; peakAt: string | null; looseAt?: string | null; looseAtPct?: number | null; collected?: number | null } | null;
   /** AUDIT.canvas2d-other-kinds — the view canvases' counters (CanvasBacking viewCanvasCounts). Read at a beat only. */
   viewCanvases?: () => { tracked: number; backed: number } | null;
   /** TELEM.resource-beat — offscreen view renders since page load (CreatureViewRender.viewRenderCount). */
@@ -1763,6 +1774,9 @@ export class WorldReporter {
       textCanvasSettledPeak: count(textWindow?.settledPeak, MAX_TEXT_CANVASES),
       textCanvasLoose: count(textWindow?.loose, MAX_TEXT_CANVASES),
       textCanvasLoosePeak: count(textWindow?.loosePeak, MAX_TEXT_CANVASES),
+      textCanvasLooseAt: canvasOwnerLabel(textWindow?.looseAt),
+      textCanvasLooseAtPct: count(textWindow?.looseAtPct, 100),
+      textCanvasCollected: count(textWindow?.collected, MAX_TEXT_CANVASES_TOTAL),
       textCanvasBurst: count(textWindow?.burst, MAX_TEXT_CANVASES),
       textCanvasBurstAt: canvasOwnerLabel(textWindow?.burstAt),
       textCanvasPeakAt: canvasOwnerLabel(textWindow?.peakAt),

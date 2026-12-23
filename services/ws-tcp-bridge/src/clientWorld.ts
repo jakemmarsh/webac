@@ -310,6 +310,10 @@ export interface ClientResourceBeatEvent extends WorldIds {
   textCanvasSettledPeak: number | null;
   textCanvasLoose: number | null;
   textCanvasLoosePeak: number | null;
+  /** TELEM.text-canvas-loose-source — the commonest group of loose canvases at the loose peak (`<how>:<where>`), its share of the sample (percent), and text canvases collected while backed since the previous beat. Null from a page older than 2026-12-22. */
+  textCanvasLooseAt: string | null;
+  textCanvasLooseAtPct: number | null;
+  textCanvasCollected: number | null;
   textCanvasBurst: number | null;
   textCanvasBurstAt: string | null;
   textCanvasPeakAt: string | null;
@@ -1400,6 +1404,9 @@ export function sanitizeClientWorld(body: unknown): ClientWorldEvent | null {
       textCanvasSettledPeak: uint(b.textCanvasSettledPeak, 10_000_000),
       textCanvasLoose: uint(b.textCanvasLoose, 10_000_000),
       textCanvasLoosePeak: uint(b.textCanvasLoosePeak, 10_000_000),
+      textCanvasLooseAt: match(b.textCanvasLooseAt, /^[A-Za-z0-9_#.:-]{1,40}$/),
+      textCanvasLooseAtPct: uint(b.textCanvasLooseAtPct, 100),
+      textCanvasCollected: uint(b.textCanvasCollected, 1_000_000_000),
       textCanvasBurst: uint(b.textCanvasBurst, 10_000_000),
       textCanvasBurstAt: match(b.textCanvasBurstAt, /^[A-Za-z0-9_#.:-]{1,40}$/),
       textCanvasPeakAt: match(b.textCanvasPeakAt, /^[A-Za-z0-9_#.:-]{1,40}$/),

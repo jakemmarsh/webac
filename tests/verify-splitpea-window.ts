@@ -129,6 +129,34 @@ describe('GameUI: the Splitpea window', () => {
     ui.setSplitpea(null);
   });
 
+  it('scrolling the Spell List draws the cards that come into view at their own place, drops the ones that left, and a redraw keeps the scroll', () => {
+    const ui = H.ui as Ui;
+    ui.setSplitpea(createSplitpea(eraProfile('ac1999-retail'), reads())!);
+    ui.toggleSplitpeaWindow();
+    const content = q('[data-splitpea-list]')!;
+    const sc = content.parentElement!;
+    expect(content.style.height).toBe(`${40 * 60}px`);
+    const top = qa('[data-splitpea-card]').map((c) => Number(c.dataset.index));
+    expect(top[0]).toBe(0);
+    sc.scrollTop = 30 * 60; sc.dispatchEvent(new Event('scroll'));
+    const idx = qa('[data-splitpea-card]').map((c) => Number(c.dataset.index));
+    // In order, contiguous, row 30 in view and the first page gone; each card absolute at its own row.
+    expect(idx).toEqual(Array.from({ length: idx.length }, (_, k) => idx[0]! + k));
+    expect(idx).toContain(30);
+    expect(idx).not.toContain(0);
+    // 330 px of list from row 30: rows 30-35 in view, two more either side.
+    expect(idx).toEqual([28, 29, 30, 31, 32, 33, 34, 35, 36, 37]);
+    for (const c of qa('[data-splitpea-card]')) expect(c.style.top).toBe(`${Number(c.dataset.index) * 60}px`);
+    // A click selects that card and redraws: the list is still where it was scrolled.
+    const pick = qa('[data-splitpea-card]').find((c) => Number(c.dataset.index) === 31)!;
+    click(pick);
+    expect(q('[data-splitpea-list]')!.parentElement!.scrollTop).toBe(30 * 60);
+    expect(qa('[data-splitpea-card]').map((c) => Number(c.dataset.index))).toContain(31);
+    expect(q(`[data-splitpea-card="${pick.dataset.splitpeaCard}"]`)!.dataset.selected).toBe('1');
+    ui.toggleSplitpeaWindow();
+    ui.setSplitpea(null);
+  });
+
   it('the spellbook fills in known tapers (source spellbook), narrows the keys, and a learned spell redraws through setSpellData', () => {
     const ui = H.ui as Ui;
     const book: number[] = [];

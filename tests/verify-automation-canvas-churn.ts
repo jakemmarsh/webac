@@ -32,7 +32,7 @@ import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
 import { emptyRoutineDoc, type RoutineDoc, type RoutineProfile } from '../packages/shared/src/routines/index.js';
 import type { RoutineStatus } from '../packages/renderer/src/agent/RoutineEngine.js';
 import type { VTankSource } from '../packages/renderer/src/ui/automation/VTankWindow.js';
-import { installTextCanvasRetirement, keepOrReplaceTextCanvas, textCanvasCounts } from '../packages/renderer/src/ui/CanvasBacking.js';
+import { installTextCanvasRetirement, keepOrReplaceTextCanvas, takeTextCanvasWindow, textCanvasCounts } from '../packages/renderer/src/ui/CanvasBacking.js';
 import { RoutineEditor, type AutomationSource } from '../packages/renderer/src/ui/automation/AutomationPanel.js';
 import { StatusHudModel, renderStatusHud } from '../packages/renderer/src/ui/automation/StatusHud.js';
 import { renderVvsText, vvsAdvanceCacheSize } from '../packages/renderer/src/ui/automation/vvsText.js';
@@ -57,6 +57,26 @@ class InkCtx {
   measureText(s: string) { InkCtx.measures++; return { width: s.length * 5.4 }; }
   fillText(ch: string, x: number, y: number): void { this.fresh(); this.ink.push(`${ch}@${x},${y}:${this.fillStyle}:${this.font}`); }
   isContextLost(): boolean { return false; }
+  // What the HUD's own canvases (the radar, the compass) call when showGame draws them.
+  clearRect(): void {}
+  fillRect(): void {}
+  strokeRect(): void {}
+  beginPath(): void {}
+  closePath(): void {}
+  arc(): void {}
+  moveTo(): void {}
+  lineTo(): void {}
+  fill(): void {}
+  stroke(): void {}
+  save(): void {}
+  restore(): void {}
+  translate(): void {}
+  rotate(): void {}
+  scale(): void {}
+  setTransform(): void {}
+  drawImage(): void {}
+  createImageData(w: number, h: number) { return { data: new Uint8ClampedArray(w * h * 4) }; }
+  putImageData(): void {}
 }
 const ctxs = new WeakMap<object, InkCtx>();
 let realGetContext: unknown;
@@ -71,7 +91,7 @@ beforeAll(async () => {
     if (!c) { c = new InkCtx(this); ctxs.set(this, c); }
     return c;
   };
-  installTextCanvasRetirement(H.win.document);
+  installTextCanvasRetirement(H.win.document, H.win.MutationObserver);
 });
 afterAll(() => {
   vi.useRealTimers();
@@ -784,5 +804,53 @@ describe('the routine editor is redrawn by the tick only for what its open tab s
     (body.querySelector('[data-automation-editor-tab="combat"]') as HTMLElement).click();
     for (let i = 2; i < 10; i++) { m.second(i); expect(ed.liveStale).toBe(false); }
     body.remove();
+  });
+});
+
+// BUG.automation-strip-lost-on-relog (2026-12-22)
+describe('the automation layers survive the HUD being rebuilt (a logout and back in, a reconnect)', () => {
+  it('the HUD strip and the open routine editor are back in the document, the strip is the one strip, and its texts are not left loose', async () => {
+    const m = macro(docWith(profile()));
+    ui().setAutomationSource(m.source);
+    await ui().automationModel.load(() => {});
+    const renderer = ui().layoutRenderer;
+    ui().layoutRenderer = null; // no DAT layouts here: the HUD is rebuilt without them, as before a DAT loads
+    (m.source as unknown as AutomationSource).run(profile());
+    ui().automationModel.edit('routine', () => {});
+    await flush();
+    m.second(1);
+    ui().tickAutomation();
+    await flush();
+    const hud = ui().hudContainer as HTMLElement;
+    const strip = hud.querySelector('[data-automation-strip]') as HTMLElement;
+    const editor = ui().automationEditorEl as HTMLElement;
+    expect(strip.isConnected).toBe(true);
+    expect(editor.isConnected).toBe(true);
+    const loose = takeTextCanvasWindow().loose!;
+
+    // main.ts teardownWorldState, then the next entry's showGame (renderHUD empties the HUD layer).
+    ui().closeAllPanels();
+    ui().showGame();
+    await flush();
+    expect(strip.isConnected).toBe(true);
+    expect(editor.isConnected).toBe(true);
+    for (let i = 2; i <= 31; i++) { m.second(i); ui().tickAutomation(); await flush(); }
+    expect(ui().automationStrip).toBe(strip);
+    expect(hud.querySelectorAll('[data-automation-strip]')).toHaveLength(1);
+    expect(shown(strip)).toContain('Running');
+    // Nothing is backed out of the document (with the DAT font the strip's two texts are canvases: measured 2
+    // loose per HUD rebuild before, for as long as the routine ran).
+    expect(takeTextCanvasWindow().loose).toBe(loose);
+    // A second rebuild changes nothing more, and closing still closes.
+    ui().showGame();
+    await flush();
+    expect(hud.querySelectorAll('[data-automation-strip]')).toHaveLength(1);
+    expect(editor.isConnected).toBe(true);
+    ui().setAutomationSource(null);
+    await flush();
+    expect(editor.isConnected).toBe(false);
+    expect(hud.querySelector('[data-automation-strip]')).toBeNull();
+    expect(takeTextCanvasWindow().loose).toBe(loose);
+    ui().layoutRenderer = renderer;
   });
 });

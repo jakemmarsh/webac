@@ -18,6 +18,7 @@
  */
 import type { VTankKit } from '../automation/VTankWindow.js';
 import { canvasLossEpoch, releaseCanvas, trackViewCanvas } from '../CanvasBacking.js';
+import { windowedRows, type WindowedRows } from '../automation/windowedRows.js';
 import { argbBytes, argbCss, type UbMapSettings } from './ubMapSettings.js';
 import {
   buildDungeonMap, isDungeonCell, layerOf, layerTint, markerClassOf, markerLabel, zFromSlider, zSliderPosition,
@@ -27,6 +28,9 @@ import {
   coordText, coordinateIncrement, coordsToPixel, labelCandidates, landscapeScale, LANDSCAPE_MARKER_OPTIONS, placeLabel,
   pixelToCoords, terrainPalette, TerrainMapBuilder, TERRAIN_MAP_SIZE, type LandblockTerrain, type MapTable,
 } from './landscapeMapModel.js';
+
+/** The Dungeon Maps window's Search list: its row pitch. */
+export const UB_DUNGEON_ROW = 16;
 
 export type UbMapWhich = 'dungeon' | 'landscape';
 
@@ -361,15 +365,29 @@ class DungeonMapWindow extends MapWindowBase {
       this.bindCanvas(canvas);
     } else if (this.tab === 1) {
       area.appendChild(this.place(kit.text('Search:', { color: c.text }), 4, 3));
-      const input = kit.input(this.search, Math.max(60, w - 56), (v) => { this.search = v; this.fillList(list); });
+      // The era's dungeons (637 at end of retail), two texts a row: only the rows in view are drawn
+      // (automation/windowedRows), and a search fills the rows' own column, under the list's scrollbar.
+      const input = kit.input(this.search, Math.max(60, w - 56), (v) => { this.search = v; fill(); });
       input.dataset.ubMap = 'search';
       area.appendChild(this.place(input, 48, 2));
       const list = document.createElement('div');
       Object.assign(list.style, { position: 'absolute', left: '0', top: '24px', width: `${w}px`, height: `${h - 24}px`, overflowY: 'auto' });
       list.dataset.ubMap = 'dungeon-list';
+      const inner = document.createElement('div');
+      inner.dataset.ubMap = 'dungeon-rows';
+      list.appendChild(inner);
       area.appendChild(list);
-      this.fillList(list);
       kit.list(list);
+      const scroller = inner.parentElement ?? list;
+      let rows: WindowedRows | null = null;
+      const fill = (): void => {
+        rows?.dispose();
+        inner.replaceChildren();
+        scroller.scrollTop = 0;
+        const hits = this.dungeonList();
+        rows = windowedRows({ inner, scroller, count: hits.length, rowHeight: UB_DUNGEON_ROW, viewHeight: h - 24, row: (i) => this.dungeonRow(hits[i]![0], hits[i]![1]) });
+      };
+      fill();
     } else {
       const about = kit.text('Dungeon geometry drawn from this era\'s cell.dat (UtilityBelt\'s Dungeon Maps).', { color: c.text, maxWidth: w - 8 });
       area.appendChild(this.place(about, 4, 4));
@@ -387,21 +405,18 @@ class DungeonMapWindow extends MapWindowBase {
     return out;
   }
 
-  private fillList(list: HTMLElement): void {
+  private dungeonRow(hex: string, name: string): HTMLElement {
     const { kit } = this.maps.ui;
-    list.replaceChildren();
-    for (const [hex, name] of this.dungeonList()) {
-      const row = document.createElement('div');
-      Object.assign(row.style, { display: 'flex', gap: '8px', cursor: 'pointer', height: '16px', alignItems: 'center' });
-      row.dataset.ubDungeon = hex;
-      const lb = document.createElement('div');
-      Object.assign(lb.style, { width: '34px', flexShrink: '0' });
-      lb.appendChild(kit.text(hex, { color: kit.colors.text }));
-      row.appendChild(lb);
-      row.appendChild(kit.text(name, { color: kit.colors.text }));
-      row.addEventListener('click', () => { void this.loadManual(parseInt(hex, 16) << 16 >>> 0); });
-      list.appendChild(row);
-    }
+    const row = document.createElement('div');
+    Object.assign(row.style, { display: 'flex', gap: '8px', cursor: 'pointer', height: `${UB_DUNGEON_ROW}px`, alignItems: 'center' });
+    row.dataset.ubDungeon = hex;
+    const lb = document.createElement('div');
+    Object.assign(lb.style, { width: '34px', flexShrink: '0' });
+    lb.appendChild(kit.text(hex, { color: kit.colors.text }));
+    row.appendChild(lb);
+    row.appendChild(kit.text(name, { color: kit.colors.text }));
+    row.addEventListener('click', () => { void this.loadManual(parseInt(hex, 16) << 16 >>> 0); });
+    return row;
   }
 
   /** UB UIDungeonList_Click: load that dungeon to look at; the Map tab opens on its top floor. */

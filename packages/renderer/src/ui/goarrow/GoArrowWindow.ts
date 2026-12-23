@@ -24,6 +24,8 @@ import { GOARROW_LIMIT_TO, GOARROW_TEXT_COLORS, GOARROW_GO_ICON, GOARROW_DELETE_
 import type { MenuItem } from '../automation/AutomationPanel.js';
 import type { VTankKit } from '../automation/VTankWindow.js';
 import { renderVvsText, VVS_COLORS } from '../automation/vvsText.js';
+import { windowedRows } from '../automation/windowedRows.js';
+import { rebuildKeepingTextCanvases } from '../CanvasBacking.js';
 import { GOARROW_SHIPPED_SETS } from './ArrowHud.js';
 import {
   GOARROW_MODIFY_TYPES,
@@ -74,10 +76,23 @@ const locHelp = (c: string): string[] => [
 
 type Opts = { bold?: boolean; italic?: boolean; color?: string; w?: number; align?: 'left' | 'center' | 'right' };
 
-/** Draw the window's body (the client area) into `body`. Call again (redraw) after any change. */
+/** The element of a list box that scrolls: the VVS kit's list wraps the rows in one (GameUI addPanelScrollbar). */
+const scrollerOf = (box: HTMLElement): HTMLElement => box.querySelector<HTMLElement>('[data-scroll-key]') ?? box;
+
+/**
+ * Draw the window's body (the client area) into `body`. Call again (redraw) after any change.
+ *
+ * BUG.goarrow-list-canvas-flood: a redraw rebuilds the body, and a text the new build draws the same way takes
+ * back the old build's canvas (CanvasBacking rebuildKeepingTextCanvases, through renderVvsText), so a redraw
+ * that changes nothing makes no canvas. The location lists hold only the rows in view (windowedRows).
+ */
 export function renderGoArrowWindow(body: HTMLElement, kit: VTankKit, model: GoArrowModel, redraw: () => void): void {
+  rebuildKeepingTextCanvases(body, () => drawGoArrowWindow(body, kit, model, redraw));
+}
+
+function drawGoArrowWindow(body: HTMLElement, kit: VTankKit, model: GoArrowModel, redraw: () => void): void {
   const scrolls = new Map<string, number>();
-  body.querySelectorAll<HTMLElement>('[data-goarrow-list]').forEach((e) => scrolls.set(e.dataset.goarrowList!, e.scrollTop));
+  body.querySelectorAll<HTMLElement>('[data-goarrow-list]').forEach((e) => scrolls.set(e.dataset.goarrowList!, scrollerOf(e).scrollTop));
   body.innerHTML = '';
   const size = GOARROW_WINDOW_SIZES[model.top];
   const root = tag(document.createElement('div'), { goarrow: 'window', top: model.top });
@@ -133,16 +148,19 @@ export function renderGoArrowWindow(body: HTMLElement, kit: VTankKit, model: GoA
     for (const n of names) row.appendChild(tag(kit.textTab(n, n === open, act(() => pick(n))), { goarrowTab: n }));
     at(row, 4, y, parent);
   };
-  const listBox = (parent: HTMLElement, name: string, x: number, y: number, w: number, h: number): HTMLElement => {
+  /** `contentH`: the rows' whole height when it is known before they are drawn; the scroll is then put back at once. */
+  const listBox = (parent: HTMLElement, name: string, x: number, y: number, w: number, h: number, contentH?: number): HTMLElement => {
     const box = tag(document.createElement('div'), { goarrowList: name });
     Object.assign(box.style, { width: `${w}px`, height: `${h}px` });
     at(box, x, y, parent);
     const inner = document.createElement('div');
-    Object.assign(inner.style, { display: 'flex', flexDirection: 'column', paddingRight: '16px' });
+    Object.assign(inner.style, { display: 'flex', flexDirection: 'column', paddingRight: '16px', ...(contentH !== undefined ? { height: `${contentH}px` } : {}) });
     box.appendChild(inner);
     kit.list(box);
     const keep = scrolls.get(name);
-    if (keep) queueMicrotask(() => { box.scrollTop = keep; });
+    const sc = scrollerOf(box);
+    if (keep && contentH !== undefined) sc.scrollTop = Math.min(keep, Math.max(0, contentH - h));
+    else if (keep) queueMicrotask(() => { sc.scrollTop = keep; });
     return inner;
   };
   /** A list row: absolute cells; each cell may take a mousedown (with modifiers). */
@@ -162,17 +180,24 @@ export function renderGoArrowWindow(body: HTMLElement, kit: VTankKit, model: GoA
   };
   /** One of the Atlas's location lists (spec §2.6): icon | name | coords | go icon. */
   const locationList = (parent: HTMLElement, name: string, x: number, y: number, w: number, h: number, locs: GoLocation[], o: { nameW?: number; relative: boolean; inFavorites?: boolean; onIcon: (i: number, m: GoClickMods) => void }): void => {
-    const inner = listBox(parent, name, x, y, w, h);
+    // A search with no text lists the era's whole database (4,463 rows at end of retail): only the rows in view are drawn.
+    const inner = listBox(parent, name, x, y, w, h, locs.length * GOARROW_ROW);
     const player = model.host.player();
     const nameW = o.nameW ?? w - 16 - 4 - 16 - 4 - 74 - 4 - 16 - 4;
-    locs.forEach((loc, i) => {
-      const { cell } = row(inner, { goarrowLocation: String(loc.id), goarrowName: loc.name });
-      cell(kit.icon(goLocationIcon(loc, o.inFavorites), 16), 2, 16, (m) => o.onIcon(i, m), 'icon');
-      cell(kit.text(loc.name, { color: c.text }), 22, nameW, (m) => model.clickLocation(loc, m), 'name');
-      const rel = o.relative && player && loc.coords;
-      const coordsText = rel ? goListCoords(goRelativeCoords(player, loc.coords!)) : goListCoords(loc.coords);
-      cell(kit.text(coordsText, { color: rel ? GOLD : c.text }), 26 + nameW, 74, (m) => model.clickLocation(loc, m), 'coords');
-      cell(kit.icon(GOARROW_GO_ICON, 16), 30 + nameW + 74, 16, () => model.goLocation(loc), 'go');
+    const holder = document.createElement('div');
+    windowedRows({
+      inner, scroller: inner.parentElement ?? inner, count: locs.length, rowHeight: GOARROW_ROW, viewHeight: h,
+      row: (i) => {
+        const loc = locs[i]!;
+        const { line, cell } = row(holder, { goarrowLocation: String(loc.id), goarrowName: loc.name });
+        cell(kit.icon(goLocationIcon(loc, o.inFavorites), 16), 2, 16, (m) => o.onIcon(i, m), 'icon');
+        cell(kit.text(loc.name, { color: c.text }), 22, nameW, (m) => model.clickLocation(loc, m), 'name');
+        const rel = o.relative && player && loc.coords;
+        const coordsText = rel ? goListCoords(goRelativeCoords(player, loc.coords!)) : goListCoords(loc.coords);
+        cell(kit.text(coordsText, { color: rel ? GOLD : c.text }), 26 + nameW, 74, (m) => model.clickLocation(loc, m), 'coords');
+        cell(kit.icon(GOARROW_GO_ICON, 16), 30 + nameW + 74, 16, () => model.goLocation(loc), 'go');
+        return line;
+      },
     });
   };
   const relativeBox = (parent: HTMLElement, key: keyof GoArrowModel['relative']): void => {
