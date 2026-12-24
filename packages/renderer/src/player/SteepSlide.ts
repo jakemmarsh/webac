@@ -33,6 +33,19 @@
  *    (Normal = +Z), so the object stands (OnWalkable → HitGround), and the
  *    StationaryStuck flag keeps that until a transition moves it again. A
  *    stationary transition also stops the velocity (ObjectInfo.StopVelocity).
+ *  - Another steep face is no obstacle to a slide (BUG.steep-gully-slide-stuck).
+ *    CLandCell::find_env_collisions @ 00532f20 tests only the terrain triangle
+ *    under the body, and OBJECTINFO::validate_walkable @ 0050d010, for a body
+ *    in Contact and off a walkable, takes that triangle as the contact plane
+ *    and lifts the body onto it: no collision, no collision normal, so no
+ *    bounce and no stationary transition. A body in a V between two steep
+ *    faces slides from one onto the other and so down the gully.
+ *
+ * Deviation, documented: where the V has no way down (its bottom is level, or
+ * a pit) retail's body goes back and forth across the bottom for good, held
+ * keys moving nothing. Ours stands it (StationaryStuck) after
+ * TRAPPED_CROSSINGS crossings that brought it no lower, so the player can jump
+ * out.
  *
  * Retail decomp agrees: CPhysicsObj::UpdatePositionInternal @ 00512c30
  * multiplies the part-array offset by 0 when (transient_state & 2) — OnWalkable
@@ -59,6 +72,8 @@ export const MAX_VELOCITY = 50;
 export const DEFAULT_ELASTICITY = 0.05;
 /** FramesStationaryFall reaches 3 (StationaryStuck) on the third stationary transition. */
 export const STATIONARY_STUCK_FRAMES = 3;
+/** Crossings between steep faces with the body no lower than before: a V with no way down (the deviation above). */
+export const TRAPPED_CROSSINGS = 16;
 
 export interface Vec3 { x: number; y: number; z: number }
 
@@ -106,12 +121,38 @@ export interface SlopeContactState {
   velocity: Vec3 | null;
   /** COLLISIONINFO::frames_stationary_fall, counted over the slide's substeps. */
   stationaryFrames: number;
+  /** The lowest feet height of this slide (null: no step yet) and the crossings onto a rising steep face since. */
+  lowY: number | null;
+  crossings: number;
   /** TransientState StationaryStuck: standing on the level plane validate_transition substituted. */
   stuck: boolean;
 }
 
 export function initialSlopeContact(): SlopeContactState {
-  return { velocity: null, stationaryFrames: 0, stuck: false };
+  return { velocity: null, stationaryFrames: 0, lowY: null, crossings: 0, stuck: false };
+}
+
+/** What one slide substep did (OutdoorMovement stepSlide). */
+export interface SlideStepOutcome {
+  velocity: Vec3;
+  /** The transition moved the body; false = stationary. */
+  moved: boolean;
+  /** It moved onto another steep face, one that rises along the move. */
+  crossed: boolean;
+  /** The feet height it ended at, or null when unknown. */
+  feetY: number | null;
+}
+
+/** The slide's state after one substep: frames_stationary_fall and the trapped count. */
+export function noteSlideStep(state: SlopeContactState, step: SlideStepOutcome): SlopeContactState {
+  const lower = step.feetY !== null && (state.lowY === null || step.feetY < state.lowY - 0.001);
+  return {
+    velocity: step.velocity,
+    stationaryFrames: step.moved ? 0 : state.stationaryFrames + 1,
+    lowY: lower ? step.feetY : state.lowY,
+    crossings: lower ? 0 : state.crossings + (step.crossed ? 1 : 0),
+    stuck: state.stuck,
+  };
 }
 
 /**
@@ -132,14 +173,14 @@ export function resolveSlopeContact(
     return { state: initialSlopeContact(), event: state.velocity ? 'hit' : null };
   }
   if (state.velocity) {
-    if (state.stationaryFrames >= STATIONARY_STUCK_FRAMES) {
+    if (state.stationaryFrames >= STATIONARY_STUCK_FRAMES || state.crossings >= TRAPPED_CROSSINGS) {
       // The third stationary transition stands the body on a level plane.
-      return { state: { velocity: null, stationaryFrames: 0, stuck: true }, event: 'hit' };
+      return { state: { ...initialSlopeContact(), stuck: true }, event: 'hit' };
     }
     return { state, event: null };
   }
   // On a walkable (or stuck on the substituted level plane) until a
   // transition moves the body onto the steep face.
   if (state.stuck && !moved) return { state, event: null };
-  return { state: { velocity: leaveGroundVelocity(), stationaryFrames: 0, stuck: false }, event: 'leave' };
+  return { state: { ...initialSlopeContact(), velocity: leaveGroundVelocity() }, event: 'leave' };
 }

@@ -211,11 +211,11 @@ describe('the agent\'s "you can\'t see" line', () => {
 });
 
 describe('TELEM.attacker-unheld', () => {
-  function reporter(k: ReturnType<typeof client>) {
+  function reporter(k: ReturnType<typeof client>, sincePortalMs: () => number | null = () => null) {
     const events: UnheldAttackerEvent[] = [];
     const r = new UnheldAttackerReporter({
       endpoint: 'http://x/client-preworld', build: 'b1', trace: '0123456789abcdef', era: () => 'eor', server: () => 'jawntide',
-      census: (n) => k.som.attackerCensus(n), context: () => ({ cell: c(0x010A), parked: k.queue.size, revived: k.som.revivedCount }),
+      census: (n) => k.som.attackerCensus(n), context: () => ({ cell: c(0x010A), parked: k.queue.size, revived: k.som.revivedCount, sincePortalMs: sincePortalMs() }),
       send: (_u, body) => { events.push(JSON.parse(body) as UnheldAttackerEvent); },
     });
     return { r, events };
@@ -237,6 +237,18 @@ describe('TELEM.attacker-unheld', () => {
     expect(r.attacked('Drudge Slave')).toBe(false);
     vi.advanceTimersByTime(UNHELD_REPEAT_MS);
     expect(r.attacked('Drudge Slave')).toBe(true);
+  });
+
+  it('a blow landing as the player goes through a portal is the one left behind; the next, 2 s on, is reported', () => {
+    vi.useFakeTimers();
+    const k = letGo();
+    vi.advanceTimersByTime(5000);
+    let since = 128;
+    const { r, events } = reporter(k, () => since);
+    expect(r.attacked('Drudge Slave')).toBe(false);
+    since = UNHELD_SETTLE_MS;
+    expect(r.attacked('Drudge Slave')).toBe(true);
+    expect(events).toHaveLength(1);
   });
 
   it('says released / maint for one the client let go, and never the name', () => {

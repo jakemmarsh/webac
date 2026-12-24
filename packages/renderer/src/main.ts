@@ -270,7 +270,7 @@ import { BODY_LIVE_MS, livePlace } from './agent/livePlace.js';
 import { stepPlayerMovement, stepMoveToMotion, type MovementServices, type MovementCreatureObstacles } from './player/OutdoorMovement.js';
 import { addCreatureObstacles } from './world/CreatureCollision.js';
 import { jumpLaunchVelocity } from './player/JumpLaunch.js';
-import { bounceVelocity, initialSlopeContact, resolveSlopeContact, type Vec3 as SlideVec3 } from './player/SteepSlide.js';
+import { bounceVelocity, initialSlopeContact, noteSlideStep, resolveSlopeContact, type Vec3 as SlideVec3 } from './player/SteepSlide.js';
 import { landingGroundVelocity, type GroundVelocity } from './player/LandingCoast.js';
 import { WORLD_SELECT_EVENT, isWorldSelectPress, releaseChatFocus, selectionAfterFind } from './controllers/WorldSelectPress.js';
 import { escapeAction } from './controllers/EscapeAction.js';
@@ -1544,7 +1544,7 @@ async function main() {
     era: () => activeEra.id,
     server: () => preworldServer(),
     census: (name) => (gameStarted ? serverObjectManager?.attackerCensus(name) ?? null : null),
-    context: () => ({ cell: movementSync?.lastSentFrame?.cellId ?? null, parked: pendingPlayScripts.size, revived: serverObjectManager?.revivedCount ?? 0 }),
+    context: () => ({ cell: movementSync?.lastSentFrame?.cellId ?? null, parked: pendingPlayScripts.size, revived: serverObjectManager?.revivedCount ?? 0, sincePortalMs: worldReporter?.sinceTeleportOrEnterMs() ?? null }),
   });
   unheldAttackerReporter.install(window, document);
   moveLimiterReporter = new MoveLimiterReporter({
@@ -21723,7 +21723,7 @@ async function main() {
         playerWorldZ = step.z;
         if (portalUseReporter) {
           // A slide down a steep face moves by its own velocity, not the keys: only a named blocker counts there.
-          const lost = step.slideVelocity ? 0 : Math.hypot(
+          const lost = step.slide ? 0 : Math.hypot(
             stepAskX + (step.coastMoved?.x ?? 0) - (step.x - stepFromX), stepAskZ + (step.coastMoved?.z ?? 0) - (step.z - stepFromZ));
           const hitKey = stepCollider?.blockedBy ?? null;
           portalUseReporter.bodyStep(hitKey, lost, stepSliding, playerInDungeon,
@@ -21731,10 +21731,7 @@ async function main() {
         }
         if (step.groundVelocity !== undefined) groundVelocity = step.groundVelocity;
         if (step.coastMoved) { frameCoastX += step.coastMoved.x; frameCoastZ += step.coastMoved.z; }
-        if (step.slideVelocity) {
-          slopeContact.velocity = step.slideVelocity;
-          slopeContact.stationaryFrames = step.slideMoved ? 0 : slopeContact.stationaryFrames + 1;
-        }
+        if (step.slide) slopeContact = noteSlideStep(slopeContact, step.slide);
         if (camPos.x !== prevCamX || camPos.z !== prevCamZ) frameInputMoved = true;
         if (step.revertCamera) {
           camPos.x = prevCamX;
@@ -22111,9 +22108,8 @@ async function main() {
           const steep = playerInDungeon ? null : unwalkableTerrainContact(playerWorldX, playerWorldZ, groundY);
           slopeContact = steep
             ? {
+              ...initialSlopeContact(),
               velocity: bounceVelocity({ x: jumpVelocityX, y: air.impactVelocityY, z: jumpVelocityZ }, steep),
-              stationaryFrames: 0,
-              stuck: false,
             }
             : initialSlopeContact();
           // BUG.remote-running-jump-snapback — HitGround keeps the horizontal

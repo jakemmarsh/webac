@@ -25,7 +25,7 @@
  */
 import * as THREE from 'three';
 import { LandWaterType, TerrainCollision } from '@ac/shared';
-import { bounceVelocity, slideStep, type Vec3 } from './SteepSlide.js';
+import { bounceVelocity, slideStep, type SlideStepOutcome, type Vec3 } from './SteepSlide.js';
 import { bounceGroundVelocity, coastQuantum, type GroundVelocity } from './LandingCoast.js';
 
 /** A collision world that slides a horizontal move along its walls (DungeonCollision). */
@@ -185,10 +185,8 @@ export interface MovementStepResult {
   z: number;
   /** The camera's own input motion must be undone (position is driven by momentum / dungeon collision). */
   revertCamera: boolean;
-  /** The slide's velocity after the substep (only when state.slideVelocity was set). */
-  slideVelocity?: Vec3;
-  /** The slide substep's transition moved the body (validate_transition's _redo); false = stationary. */
-  slideMoved?: boolean;
+  /** What the slide substep did (only when state.slideVelocity was set). */
+  slide?: SlideStepOutcome;
   /** The ground velocity after the substep (only when state.groundVelocity was set); null = stopped. */
   groundVelocity?: GroundVelocity | null;
   /** The ground velocity's share of the requested move this substep (before collision). */
@@ -467,8 +465,9 @@ function outdoorAdjustedStep(
     // PhysicsObj.cs:2861) cannot be ASCENDED onto: ValidateWalkable
     // neither lifts an OnWalkable sphere onto an unwalkable plane nor takes
     // it as the contact plane, so every insertion attempt stays Adjusted and
-    // ValidateTransition puts the sphere back.
-    if (slopeGate && !services.terrain.isWalkable(destX, destZ)) {
+    // ValidateTransition puts the sphere back. A sliding body is off a
+    // walkable, so the plane does lift it (stepSlide).
+    if (slopeGate && !state.slideVelocity && !services.terrain.isWalkable(destX, destZ)) {
       const destH = services.terrain.getHeightAt(destX, destZ);
       const curH = services.terrain.getHeightAt(state.x, state.z);
       // Only where that terrain face is the contact plane: a body on a BSP
@@ -788,27 +787,25 @@ function stepGrounded(state: MovementStepState, moveDeltaX: number, moveDeltaZ: 
  * unwalkable terrain face (SteepSlide.ts): the held keys move nothing
  * (UpdatePositionInternal zeroes the animation offset off a walkable), the
  * gravity offset is projected onto the face (adjust_offset) and collided like
- * any transition. The slope gate stays on, so a slide into a face rising
- * against it (a crease) stops — a stationary transition, which also stops the
- * velocity (ObjectInfo.StopVelocity) — and a wall's collision normal bounces
- * the velocity (handle_all_collisions).
+ * any transition. A wall's collision normal bounces the velocity
+ * (handle_all_collisions) and one that refuses the move stops it
+ * (ObjectInfo.StopVelocity). Another steep face does neither
+ * (BUG.steep-gully-slide-stuck): validate_walkable @ 0050d010 lifts a body in
+ * Contact and off a walkable onto the triangle under it and sets no collision
+ * normal, so the slide goes on down that face.
  */
 function stepSlide(state: MovementStepState, velocity: Vec3, stepDt: number, services: MovementServices): MovementStepResult {
   const n = services.terrain.getTriangleNormalAt(state.x, state.z);
-  if (!n) return { x: state.x, z: state.z, revertCamera: true, slideVelocity: velocity, slideMoved: false };
+  if (!n) {
+    return { x: state.x, z: state.z, revertCamera: true, slide: { velocity, moved: false, crossed: false, feetY: null } };
+  }
   const step = slideStep(velocity, n, stepDt);
-  let [ax, az] = outdoorAdjusted(state, step.offset.x, step.offset.z, services, true);
-  // A slide across a crease onto an unwalkable face that rises against the
-  // move hits that face's polygon (the sphere cannot pass through it), so the
-  // transition is Collided. The plane's horizontal normal points downhill: a
-  // face rises along the move when the move opposes it.
-  let gentler: { x: number; y: number; z: number } | null = null;
+  const [ax, az] = outdoorAdjusted(state, step.offset.x, step.offset.z, services, true);
+  // The plane's horizontal normal points downhill: a face rises along the move when the move opposes it.
+  let crossed = false;
   if (ax !== 0 || az !== 0) {
     const dest = services.terrain.getTriangleNormalAt(state.x + ax, state.z + az);
-    if (dest && dest.y < FLOOR_Z && ax * dest.x + az * dest.z < 0) [ax, az] = [0, 0];
-    // Onto a gentler face (a concave bend) the sphere moving along the old
-    // plane meets the new one: its collision normal bounces the velocity.
-    else if (dest && dest.y > n.y + 1e-6) gentler = dest;
+    crossed = !!dest && dest.y < FLOOR_Z && ax * dest.x + az * dest.z < 0;
   }
   // Stationary = the collision world refused a real offset. An offset under
   // F_EPSILON (a slide from rest on a near-vertical face, at our sub-1/30 s
@@ -821,7 +818,7 @@ function stepSlide(state: MovementStepState, velocity: Vec3, stepDt: number, ser
   } else {
     const wall = services.outdoorCollision.collisionNormal;
     if (wall) v = bounceVelocity(v, { x: wall.x, y: 0, z: wall.z });
-    if (gentler) v = bounceVelocity(v, gentler);
   }
-  return { x: state.x + ax, z: state.z + az, revertCamera: true, slideVelocity: v, slideMoved: moved };
+  const x = state.x + ax, z = state.z + az;
+  return { x, z, revertCamera: true, slide: { velocity: v, moved, crossed, feetY: services.terrain.getHeightAt(x, z) } };
 }

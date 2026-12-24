@@ -12,8 +12,8 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
-  slideStep, bounceVelocity, resolveSlopeContact, initialSlopeContact,
-  SLIDE_GRAVITY, MAX_VELOCITY, DEFAULT_ELASTICITY, STATIONARY_STUCK_FRAMES, type Vec3,
+  slideStep, bounceVelocity, noteSlideStep, resolveSlopeContact, initialSlopeContact,
+  SLIDE_GRAVITY, MAX_VELOCITY, DEFAULT_ELASTICITY, STATIONARY_STUCK_FRAMES, TRAPPED_CROSSINGS, type Vec3,
 } from '../packages/renderer/src/player/SteepSlide.js';
 import {
   stepPlayerMovement, stepMoveToMotion, type MovementServices, type MovementStepState,
@@ -124,8 +124,8 @@ describe('stepPlayerMovement — sliding substeps', () => {
     for (let i = 0; i < 60; i++) {
       const r = stepPlayerMovement(s, 0.1 /* uphill input */, 0, 1 / 60, svc);
       expect(r.revertCamera).toBe(true);
-      expect(r.slideMoved).toBe(true);
-      s = { ...s, x: r.x, z: r.z, slideVelocity: r.slideVelocity! };
+      expect(r.slide!.moved).toBe(true);
+      s = { ...s, x: r.x, z: r.z, slideVelocity: r.slide!.velocity };
     }
     expect(s.x).toBeLessThan(X0 + 60 - 1); // slid over a metre down in 1 s
     expect(s.z).toBeCloseTo(Z0 + 40, 9);
@@ -135,7 +135,7 @@ describe('stepPlayerMovement — sliding substeps', () => {
     const t = rampTerrain();
     const r = stepPlayerMovement(state(t, X0 + 60, Z0 + 40, null), -0.1, 0, 1 / 60, services(t));
     expect(r.x).toBeCloseTo(X0 + 60 - 0.1, 9);
-    expect(r.slideVelocity).toBeUndefined();
+    expect(r.slide?.velocity).toBeUndefined();
   });
 
   it('a slide stopped by an obstacle is a stationary transition and loses its velocity', () => {
@@ -145,8 +145,8 @@ describe('stepPlayerMovement — sliding substeps', () => {
     // Touching the post downhill: walls stop the body spheres (BODY_SPHERE_RADIUS).
     world.addCylinderObstacle('test:post', x - DungeonCollision.BODY_SPHERE_RADIUS - 0.5 - 1e-4, Z0 + 40, 0.5);
     const r = stepPlayerMovement(state(t, x, Z0 + 40, { x: 0, y: -5, z: 0 }), 0, 0, 1 / 30, services(t, world));
-    expect(r.slideMoved).toBe(false);
-    expect(r.slideVelocity).toEqual(ZERO);
+    expect(r.slide!.moved).toBe(false);
+    expect(r.slide?.velocity).toEqual(ZERO);
     expect(r.x).toBe(x);
   });
 
@@ -167,7 +167,7 @@ describe('resolveSlopeContact — SetPositionInternal\'s OnWalkable decision', (
   });
 
   it('sliding onto a walkable: HitGround, state cleared', () => {
-    const r = resolveSlopeContact({ velocity: { x: 0, y: -3, z: 0 }, stationaryFrames: 0, stuck: false }, false, true, leave);
+    const r = resolveSlopeContact({ ...initialSlopeContact(), velocity: { x: 0, y: -3, z: 0 } }, false, true, leave);
     expect(r.event).toBe('hit');
     expect(r.state).toEqual(initialSlopeContact());
   });
@@ -178,9 +178,9 @@ describe('resolveSlopeContact — SetPositionInternal\'s OnWalkable decision', (
 
   it('the third stationary transition stands the body (StationaryStuck) until it moves again', () => {
     const stuck = resolveSlopeContact(
-      { velocity: ZERO, stationaryFrames: STATIONARY_STUCK_FRAMES, stuck: false }, true, false, leave);
+      { ...initialSlopeContact(), velocity: ZERO, stationaryFrames: STATIONARY_STUCK_FRAMES }, true, false, leave);
     expect(stuck.event).toBe('hit');
-    expect(stuck.state).toEqual({ velocity: null, stationaryFrames: 0, stuck: true });
+    expect(stuck.state).toEqual({ ...initialSlopeContact(), stuck: true });
     const still = resolveSlopeContact(stuck.state, true, false, leave);
     expect(still.event).toBeNull();
     expect(still.state.stuck).toBe(true);
@@ -190,7 +190,7 @@ describe('resolveSlopeContact — SetPositionInternal\'s OnWalkable decision', (
   });
 
   it('fewer stationary transitions keep the slide', () => {
-    const s = { velocity: ZERO, stationaryFrames: STATIONARY_STUCK_FRAMES - 1, stuck: false };
+    const s = { ...initialSlopeContact(), velocity: ZERO, stationaryFrames: STATIONARY_STUCK_FRAMES - 1 };
     expect(resolveSlopeContact(s, true, false, leave)).toEqual({ state: s, event: null });
   });
 });
@@ -207,11 +207,7 @@ describe('the frame loop: a slide ends on the walkable below, or stuck in a crea
       if (contact.velocity) {
         const r = stepPlayerMovement(state(t, px, Z0 + 40, contact.velocity), 0.2, 0, 1 / 60, svc);
         px = r.x;
-        contact = {
-          ...contact,
-          velocity: r.slideVelocity!,
-          stationaryFrames: r.slideMoved ? 0 : contact.stationaryFrames + 1,
-        };
+        contact = noteSlideStep(contact, r.slide!);
       }
       const unwalkable = !t.isWalkable(px, Z0 + 40);
       const res = resolveSlopeContact(contact, unwalkable, px !== prevX, () => ZERO);
@@ -232,7 +228,7 @@ describe('the frame loop: a slide ends on the walkable below, or stuck in a crea
     expect(t.isWalkable(r.x, Z0 + 40)).toBe(true);
   });
 
-  it('a V crease between two steep faces: the slide stops and the body stands stuck', () => {
+  it('a level V between two steep faces: no way down, so after a few crossings the body stands stuck', () => {
     const t = rampTerrain((c) => 100 + 40 * Math.abs(c - 4));
     const r = run(t, X0 + 60, 600);
     expect(r.events).toEqual(['leave', 'hit']);
@@ -253,21 +249,64 @@ describe('advanceAirborne — the landing velocity a slide inherits', () => {
   });
 });
 
-describe('a concave bend: the gentler face bounces the slide velocity', () => {
-  it('crossing from a steep face onto a gentler (still unwalkable) one loses the velocity into the new face', () => {
-    // Columns 0..2 rise 30 m per column (gentler, still < FloorZ), 2.. rise 60 m (steeper); downhill is −X.
+describe('BUG.steep-gully-slide-stuck: another steep face lifts a sliding body, it does not stop or bounce it', () => {
+  it('a concave bend onto a gentler unwalkable face leaves the velocity alone (validate_walkable sets no normal in Contact)', () => {
+    // Columns 0..2 rise 30 m per column (gentler, still < FloorZ), 2.. rise 60 m (steeper); downhill is -X.
     const t = rampTerrain((c) => (c <= 2 ? 100 + 30 * c : 160 + 60 * (c - 2)));
-    const steep = t.getTriangleNormalAt(X0 + 60, Z0 + 40)!;
-    const gentle = t.getTriangleNormalAt(X0 + 40, Z0 + 40)!;
-    expect(gentle.y).toBeGreaterThan(steep.y);
-    expect(gentle.y).toBeLessThan(TerrainCollision.ACE_FLOOR_Z);
     const v: Vec3 = { x: 0, y: -20, z: 0 };
     const r = stepPlayerMovement(state(t, X0 + 48.05, Z0 + 40, v), 0, 0, 1 / 30, services(t));
     expect(r.x).toBeLessThan(X0 + 48); // crossed the bend
-    expect(dot(r.slideVelocity!, gentle)).toBeGreaterThanOrEqual(-1e-9); // no longer into the gentler face
-    // On one plane the velocity stays ACE's unprojected gravity accumulation.
-    const same = stepPlayerMovement(state(t, X0 + 60, Z0 + 40, v), 0, 0, 1 / 30, services(t));
-    expect(same.slideVelocity!.x).toBe(0);
-    expect(same.slideVelocity!.y).toBeCloseTo(-20 + SLIDE_GRAVITY / 30, 9);
+    expect(r.slide!.crossed).toBe(false);
+    expect(r.slide!.velocity.x).toBeCloseTo(0, 12);
+    expect(r.slide!.velocity.y).toBeCloseTo(-20 + SLIDE_GRAVITY / 30, 9);
+  });
+
+  /** A V along Z (bottom at column 4) whose bottom falls `fall` m per row toward -Z. */
+  function gully(fall: number): TerrainCollision {
+    const t = new TerrainCollision();
+    const heights = Array.from({ length: 81 }, (_, i) => 100 + 40 * Math.abs(Math.floor(i / 9) - 4) + fall * (i % 9));
+    t.setLandblock(BX, BY, { heights, blockX: BX, blockY: BY });
+    return t;
+  }
+  function slide(t: TerrainCollision, x: number, z: number, seconds: number, dt = 1 / 60) {
+    const svc = services(t);
+    let c = resolveSlopeContact(initialSlopeContact(), true, true, () => ZERO).state;
+    let ended: 'walkable' | 'stuck' | null = null;
+    for (let f = 0; f * dt < seconds && !ended; f++) {
+      const r = stepPlayerMovement(state(t, x, z, c.velocity), 0, 0, dt, svc);
+      const moved = r.x !== x || r.z !== z;
+      x = r.x; z = r.z;
+      c = resolveSlopeContact(noteSlideStep(c, r.slide!), !t.isWalkable(x, z), moved, () => ZERO).state;
+      if (!c.velocity) ended = c.stuck ? 'stuck' : 'walkable';
+    }
+    return { x, z, ended };
+  }
+
+  it.each([[18, 1 / 60], [18, 1 / 30], [18, 1 / 144], [8, 1 / 60]])('a gully falling %d m a cell is slid down (dt %f)', (fall, dt) => {
+    const t = gully(fall);
+    const r = slide(t, X0 + 97, Z0 + 150, 4, dt);
+    expect(r.ended).toBeNull();
+    // Along the bottom each face gives half g t^2 x its Normal's vertical part x its part down the gully.
+    const n = t.getTriangleNormalAt(X0 + 97, Z0 + 150)!;
+    expect(Z0 + 150 - r.z).toBeCloseTo(0.5 * 9.8 * 16 * n.y * Math.abs(n.z), 0);
+    expect(Math.abs(r.x - (X0 + 96))).toBeLessThan(3);
+  });
+
+  it('a level V stands the body, and a stuck body is free again (keys move it, it can jump)', () => {
+    expect(slide(gully(0), X0 + 97, Z0 + 150, 4).ended).toBe('stuck');
+  });
+
+  it('counts only crossings that bring the body no lower', () => {
+    const step = (crossed: boolean, feetY: number) => ({ velocity: ZERO, moved: true, crossed, feetY });
+    let c = { ...initialSlopeContact(), velocity: ZERO };
+    c = { ...noteSlideStep(c, step(true, 10)), velocity: ZERO };
+    expect(c.crossings).toBe(0);
+    for (let i = 0; i < TRAPPED_CROSSINGS - 1; i++) c = { ...noteSlideStep(c, step(true, 10)), velocity: ZERO };
+    expect(resolveSlopeContact(c, true, true, () => ZERO).event).toBeNull();
+    expect(noteSlideStep(c, step(true, 9)).crossings).toBe(0);
+    c = { ...noteSlideStep(c, step(false, 10.5)), velocity: ZERO };
+    expect(resolveSlopeContact(c, true, true, () => ZERO).event).toBeNull();
+    c = { ...noteSlideStep(c, step(true, 10.5)), velocity: ZERO };
+    expect(resolveSlopeContact(c, true, true, () => ZERO).state.stuck).toBe(true);
   });
 });

@@ -14,7 +14,12 @@ import type { AttackerCensus } from '../world/ServerObjectManager.js';
 /** One event per name in this long. */
 export const UNHELD_REPEAT_MS = 60_000;
 export const MAX_UNHELD_EVENTS = 10;
-/** A name that left the table this recently is its last blow still arriving (a swing's or an arrow's), not an unseen attacker. */
+/**
+ * A name that left the table this recently is its last blow still arriving (a swing's or an arrow's), not an unseen
+ * attacker. So is any blow this soon after a teleport edge or the world entry: the attacker stayed behind
+ * (MON.attacker-unheld-portal-blow, prod 2026-12-24: 128 ms after a walk through the Tusker Armory portal). An unseen
+ * attacker at the new place is reported by its next blow.
+ */
 export const UNHELD_SETTLE_MS = 2_000;
 
 export interface UnheldAttackerEvent {
@@ -41,7 +46,8 @@ export interface UnheldAttackerReporterOptions {
   server: () => string | null;
   /** The table's view of the name; null outside the world. */
   census: (name: string) => AttackerCensus | null;
-  context: () => { cell: number | null; parked: number; revived: number };
+  /** `sincePortalMs`: WorldReporter.sinceTeleportOrEnterMs; null = unknown. */
+  context: () => { cell: number | null; parked: number; revived: number; sincePortalMs: number | null };
   now?: () => number;
   send?: TelemetrySend;
 }
@@ -68,6 +74,7 @@ export class UnheldAttackerReporter {
       const c = this.opts.census(name);
       if (!c || c.live > 0 || c.dying > 0 || (c.goneMs !== null && c.goneMs < UNHELD_SETTLE_MS)) return false;
       const x = this.opts.context();
+      if (x.sincePortalMs !== null && x.sincePortalMs < UNHELD_SETTLE_MS) return false;
       this.saidAt.set(key, now);
       this.sent++;
       const ev: UnheldAttackerEvent = {
