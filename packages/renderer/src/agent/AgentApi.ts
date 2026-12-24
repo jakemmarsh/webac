@@ -554,7 +554,7 @@ export interface AgentHost {
    * outside doorway), ending at `to`; null when there is no route
    * (cellPath.ts findRouteViaOutside over the cell DAT's EnvCell portals).
    */
-  route(fromCell: number, from: { x: number; y: number; z: number }, toCell: number, to: { x: number; y: number; z: number }, opts?: { maxDrop?: number; closed?: Array<{ x: number; y: number; z: number }>; walksTo?: (p: { x: number; y: number; z: number }) => boolean; avoid?: Array<{ x: number; y: number; z: number }>; jumpAcross?: number; noLeapTo?: Array<{ x: number; y: number; z: number }> }): Array<{ x: number; y: number; z: number; feet?: number; top?: number; drop?: number; landing?: number; across?: boolean; leap?: number }> | null;
+  route(fromCell: number, from: { x: number; y: number; z: number }, toCell: number, to: { x: number; y: number; z: number }, opts?: { maxDrop?: number; closed?: Array<{ x: number; y: number; z: number; only?: boolean }>; walksTo?: (p: { x: number; y: number; z: number }) => boolean; avoid?: Array<{ x: number; y: number; z: number }>; jumpAcross?: number; noLeapTo?: Array<{ x: number; y: number; z: number }> }): Array<{ x: number; y: number; z: number; feet?: number; top?: number; drop?: number; landing?: number; across?: boolean; leap?: number }> | null;
   /**
    * When no doorway route joins two interior cells of one landblock: the floorless cells (a rift, a shaft) between the
    * part you can walk and the goal, each with the width across it at your height and the fall into it
@@ -742,8 +742,9 @@ export interface WalkOptions {
   /**
    * A caster's (or archer's) walk: arrived only with an open line of fire to the target (AgentHost.lineOfFire) as well
    * as within `within`. Within it but walled off, the walk closes in LINE_STEP_M at a time (round the wall, as the
-   * planner goes) until the line opens, and stops beside it (its reach + LINE_BESIDE_M) saying the line is still shut
-   * (another floor, a rail). Arcanist's walk_to a Dread "within=4" answered "arrived (5.0 m away)" with the wall still
+   * planner goes) until the line opens. On another floor, or right behind a wall from it, it goes on by the doorways to
+   * its room and stands at the first place in range with an open line. With none it does not arrive (ok false): it says
+   * what shuts the line, which floor and cell the target is in, and the way there. Arcanist's walk_to a Dread "within=4" answered "arrived (5.0 m away)" with the wall still
    * between them, and the next cast was refused "no line of fire" (Mountain Keep, 2026-10-16 21:53Z report). An object
    * target only; without the host's line check it is the plain walk.
    */
@@ -11097,6 +11098,8 @@ export class AgentApi {
   static readonly LINE_STEP_M = 1.5;
   /** …down to the target's reach plus this (beside it). */
   static readonly LINE_BESIDE_M = 1;
+  /** How often a walk going round for an open line (line=true) looks for it (ms). */
+  static readonly LINE_LOOK_MS = 250;
   /** A last leg is judged straight to this far inside the goal's reach (m): the walk then stops on arrival there. */
   static readonly GOAL_REACH_SLACK_M = 0.3;
   /** A walk hit before it had moved this far (m) from where the first hit came had not set off yet. */
@@ -12518,7 +12521,7 @@ export class AgentApi {
   /** A walk to a cell of a landblock not loaded at the start gives up this near the landblock's middle if it still isn't. */
   static readonly CELL_LOAD_NEAR_M = 40;
 
-  walkTo(target: number | string, opts: WalkOptions = {}): Promise<AgentResult & { attacked?: boolean; aggro?: boolean }> {
+  walkTo(target: number | string, opts: WalkOptions = {}): Promise<AgentResult & { attacked?: boolean; aggro?: boolean; beside?: boolean }> {
     // A fellow out of your sight (a dungeon shows you only the rooms in sight of yours): to where they were last seen.
     if (!opts.lastSeenAt && !opts.follow) {
       const seen = this.fellowLastSeen(target);
@@ -13011,7 +13014,7 @@ export class AgentApi {
     const doorsTried = new Set<number>();
     // Doors the walk used that stayed shut (locked, or needing a key), global: the doorway route goes round them.
     // Seen at the Holtburg drudge statue's Pedestal Weak Spot opening, whose sill is 2 m over the terrain, 2026-10-11.
-    const doorsShut: Array<{ x: number; y: number; z: number; guid?: number }> = [];
+    const doorsShut: Array<{ x: number; y: number; z: number; guid?: number; only?: boolean }> = [];
     // Doors on the way that won't open by hand (a lever or switch opens them), for the walk's answer.
     const leverDoorsMet = new Set<number>();
     const isOpenNow = (g: number): boolean => { const o = this.host.object(g); return !!o && o.physicsState !== undefined && (o.physicsState & PHYSICS_ETHEREAL) !== 0; };
@@ -13021,7 +13024,7 @@ export class AgentApi {
     const onStorey = (o: AgentObject, z?: number): boolean => { const me = this.me(); return !me || Math.abs(me.s.z + o.dz - (z ?? me.s.z)) < AgentApi.DOOR_STOREY_M; };
     // The doors the doorway route leaves out: a door left shut as a door (not a doorway something stands in) stops
     // counting once it stands open (a partner pulled its lever), so the route goes through it again.
-    const shutNow = (): Array<{ x: number; y: number; z: number; guid?: number }> => doorsShut.filter((c) => c.guid === undefined || !isOpenNow(c.guid));
+    const shutNow = (): Array<{ x: number; y: number; z: number; guid?: number; only?: boolean }> => doorsShut.filter((c) => c.guid === undefined || !isOpenNow(c.guid));
     // Doorways left out as "something stands in it" that the body has since reached (at the doorway, on its storey): what
     // stood in its way doesn't now, or the walk got round it, so it goes back into the route (once each). Bulwark's
     // vendor walk to the Holtburg Pawn Shopkeep left out three doorways of the tavern room as an NPC's disk stood on the
@@ -13036,6 +13039,22 @@ export class AgentApi {
       const c = doorsShut.splice(i, 1)[0];
       reopened.add(`${Math.round(c.x * 2)},${Math.round(c.y * 2)}`);
       return c;
+    };
+    // The way round doorway `r0` (something stands in it), leaving it out: those within CLOSED_DOOR_M of it too, as they
+    // are often the same opening, unless that leaves no way: then only itself. Both real ways out
+    // of the corner cell 0x028401F3 are within 2.5 m of its window, and giving up on that left them out too (2026-12-23). No way: [] and r0 back in.
+    const roundDoorway = (r0: RouteStep, z: number, gl: { x: number; y: number }): RouteStep[] => {
+      const shut: (typeof doorsShut)[number] = { x: r0.x, y: r0.y, z: r0.z ?? z };
+      doorsShut.push(shut);
+      let again = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst);
+      if (!again.length && r0.leap === undefined) {
+        shut.only = true;
+        again = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst);
+        // Still by that very point: it is no doorway but a step outside one (cellPath doorstep), so nothing was left out.
+        if (again.some((q) => Math.hypot(q.x - r0.x, q.y - r0.y) < 0.2)) again = [];
+      }
+      if (!again.length) doorsShut.pop();
+      return again;
     };
     // Floor openings the route fell through that no drop or jump from here reaches (global): the route goes
     // round them. The AC1999 tutorial balcony's 2 m fence is too high below Jump 65 (2026-10-11).
@@ -13148,6 +13167,10 @@ export class AgentApi {
     let offPlan = 0;
     // line=true: the times the walk closed in for an open line of fire.
     let lineCloser = 0;
+    // line=true, the line shut by a floor, or by a wall with the target right behind it: the walk goes on by the doorways
+    // to its room, looking for the line on the way (the range it was asked for, the last look, since when it stands at a
+    // spot the line looked open from).
+    let lineSeek: { range: number; looked: number; openAt: number } | null = null;
     // Holds in a row at a portal's disk (portalGuard), and the portal last come near (named if the walk went through one).
     let portalHolds = 0;
     let portalBy: { label: string; guid: number; dist: number; at: number } | null = null;
@@ -13777,6 +13800,11 @@ export class AgentApi {
         const air = tg && (tg.itemType & IT.Creature) ? this.noFloorUnder(tg) : null;
         const note = air ?? this.barrierNote(goalLocal()?.cell ?? undefined) ?? this.cutOffNote(true);
         if (note) notes.push(note);
+      }
+      // line=true and the walk ended short with the line still shut: that too, and where the target is.
+      if (opts.line && targetGuid && !r.ok && !(r as { noLine?: boolean }).noLine && !/interrupted/.test(r.message) && this.host.object(targetGuid)) {
+        const lof = this.host.lineOfFire?.(targetGuid);
+        if (lof && lof.blockedAt !== null) notes.push(`no open line to ${this.nameOf(targetGuid)} from here (${lof.blocker ?? 'a wall'} ${lof.blockedAt.toFixed(1)} m along the line)${this.lineWayNote(targetGuid, true)}`);
       }
       // Doors on the way only a lever or switch opens: which, and what may open them (the walk never uses one by hand).
       for (const g of leverDoorsMet) {
@@ -14533,7 +14561,8 @@ export class AgentApi {
       // A player (a fellow) is reached on their floor whatever the range: "within=8" of Bulwark 6 m down through a floor
       // opening is not beside him, and "arrived" read as being with him while still on the floor above (Arcanist's
       // report, Mountain Keep, 2026-10-17 08:15Z).
-      let arrivedNow = rangedWithin && !goalIsPlayer ? Math.hypot(near, dz) <= within : near <= within && Math.abs(dz) < AgentApi.FLOOR_APART_M;
+      let arrivedNow = lineSeek ? near <= within && Math.abs(dz) < AgentApi.FLOOR_APART_M && (!route.length || directWide)
+        : rangedWithin && !goalIsPlayer ? Math.hypot(near, dz) <= within : near <= within && Math.abs(dz) < AgentApi.FLOOR_APART_M;
       // Gone well past it between two looks (a slow frame at a run, or it walking toward you): turn back for it, not
       // "arrived (9.1 m away, run past it a little)" with the fellow 12 m off on the next observe (Arcanist to Bulwark,
       // Mountain Keep, 2026-10-16 16:44:22Z and 16:46:29Z). OVERSHOOT_TURNS times, then the pass counts, as before.
@@ -14565,18 +14594,43 @@ export class AgentApi {
       // a ramp) is not reached: "arrived (1.9 m away)" at Arcanist while she ran on down a spiral ramp, 19 m off on the next
       // observe (Bulwark, Mountain Keep 0x01D20196, 2026-10-17 06:03:36Z). Arrived once they stand still, or have stayed
       // within reach and on your floor for PLAYER_ARRIVE_CONFIRM_MS.
-      if (arrivedNow && (goalIsPlayer || (monsterOffFloor && !rangedWithin)) && !follow && !jumping) {
+      if (arrivedNow && (goalIsPlayer || (monsterOffFloor && (!rangedWithin || !!lineSeek))) && !follow && !jumping) {
         const standingThere = goalIsPlayer && !!goalStill && Math.hypot(gl.x - goalStill.x, gl.y - goalStill.y) <= 0.3 && now - goalStill.at >= AgentApi.GOAL_STILL_MS;
         if (!standingThere) {
           playerNearSince ||= now;
           if (now - playerNearSince < AgentApi.PLAYER_ARRIVE_CONFIRM_MS) arrivedNow = false;
         }
       } else if (!arrivedNow) playerNearSince = 0;
+      // On the way to its room for a line (lineSeek): in range with the line open, stand there; still open standing, that is it.
+      if (lineSeek && !arrivedNow && !jumping && fallFrom === null && now - lineSeek.looked >= AgentApi.LINE_LOOK_MS && Math.hypot(d, dz) <= lineSeek.range) {
+        lineSeek.looked = now;
+        const open = this.host.lineOfFire?.(targetGuid)?.blockedAt === null;
+        if (open && !lineSeek.openAt) { release(); lineSeek.openAt = now; return null; }
+        if (open) { arrivedNow = true; within = lineSeek.range; lineSeek.openAt = now; } // (stood here through a landing's settle)
+        else if (lineSeek.openAt) { lineSeek.openAt = 0; prev = null; }
+      } else if (lineSeek?.openAt && !arrivedNow) {
+        if (now - lineSeek.openAt < 2 * AgentApi.LINE_LOOK_MS) return null;
+        lineSeek.openAt = 0; prev = null;
+      }
       // line=true: within reach of it is not enough while a wall stands between: close in, round the wall, until it opens.
       if (!follow && !jumping && arrivedNow && opts.line && targetGuid) {
         const lof = this.host.lineOfFire?.(targetGuid);
         const beside = (this.host.objectReach?.(targetGuid) ?? 0) + AgentApi.LINE_BESIDE_M;
-        if (lof && lof.blockedAt !== null && d > beside + 0.1) {
+        // Over or under it (a range counts the straight distance through the floor), or right behind a wall from it, getting
+        // nearer across opens nothing: the way on is the doorways to its room. In the Abandoned Tumerok Site walk_to a
+        // Harvester on the floor below 0x02840199 "within=8 line=true" answered "arrived" at once, 0.9 m across and 6 m
+        // over it, with the floor in the line and its room 39 m away by the doorways (2026-12-23).
+        const offFloor = Math.abs(dz) >= AgentApi.FLOOR_APART_M && this.floorsApply(me.s.cell, goalLocal()?.cell ?? undefined);
+        if (lof && lof.blockedAt !== null && !lineSeek && (offFloor || d <= beside + 0.1) && this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, true, noDropFirst).length) {
+          lineSeek = { range: Math.max(within, opts.within ?? 0), looked: now, openAt: 0 };
+          within = beside;
+          this.trace(`walk: ${d.toFixed(1)} m from ${this.nameOf(targetGuid)}${offFloor ? `, ${Math.abs(dz).toFixed(0)} m ${dz > 0 ? 'above' : 'below'} it,` : ''} but no line of fire (${lof.blocker ?? 'a wall'} ${lof.blockedAt.toFixed(1)} m along it); going on to its room by the doorways`);
+          arrivedNow = false;
+          prev = null;
+          plan();
+          best = Infinity; bestAt = now;
+          if (search) return null;
+        } else if (lof && lof.blockedAt !== null && !lineSeek && d > beside + 0.1) {
           within = Math.max(beside, Math.min(within, d) - AgentApi.LINE_STEP_M);
           lineCloser++;
           this.trace(`walk: ${d.toFixed(1)} m from ${this.nameOf(targetGuid)} but no line of fire (${lof.blocker ?? 'a wall'} ${lof.blockedAt.toFixed(1)} m along it); closing in to ${within.toFixed(1)} m`);
@@ -14613,7 +14667,14 @@ export class AgentApi {
         // room. Bulwark's walk_to a Dread wedged behind a wall answered "arrived (2.0 m from Dread Mu-miyah)" with only the
         // bolt's line shut, and neither he nor Arcanist could hit it (Mountain Keep ~0x01D20190, 2026-10-19 18:29:01Z).
         const meleeNote = lineNote && goalMonster ? this.meleeArrivalNote(targetGuid, d3) : '';
-        const lineText = opts.line && targetGuid && this.host.lineOfFire ? (lineNote ? `${lineNote}${lineCloser ? ` (closed in ${lineCloser} time${lineCloser === 1 ? '' : 's'} looking for an open line; beside it now)` : ''}${meleeNote}` : `; the line of fire to it is open${lineCloser ? ` (closed in ${lineCloser} time${lineCloser === 1 ? '' : 's'} round the wall for it)` : ''}`)
+        // Asked for with a line, and there is none: no arrival. Where it is and the way there instead.
+        if (opts.line && lineNote) {
+          const apart = Math.abs(dz) >= AgentApi.FLOOR_APART_M;
+          const by = !apart && d <= (this.host.objectReach?.(targetGuid) ?? 0) + AgentApi.LINE_BESIDE_M + 0.1;
+          const closed = [...(lineCloser ? [`closed in ${lineCloser} time${lineCloser === 1 ? '' : 's'} looking for an open line`] : []), ...(lineSeek ? ['went round to its room looking for an open line'] : []), ...(by && (lineCloser || lineSeek) ? ['beside it now'] : [])];
+          return { ok: false, noLine: true, ...(by ? { beside: true } : {}), message: `stopped ${d3.toFixed(1)} m from ${arrivedFrom()} without a line to it${lineNote}${closed.length ? ` (${closed.join('; ')})` : ''}${this.lineWayNote(targetGuid)}${featText()}` };
+        }
+        const lineText = opts.line && targetGuid && this.host.lineOfFire ? (`; the line of fire to it is open${lineCloser ? ` (closed in ${lineCloser} time${lineCloser === 1 ? '' : 's'} round the wall for it)` : lineSeek ? ' (went by the doorways for it)' : ''}`)
           : lineNote ? `${lineNote}${meleeNote}${!opts.line && !rangedWithin ? ' (walk_to … line=true keeps going until the line is open)' : ''}` : '';
         const unhittable = meleeNote ? ', but it can\'t be hit from here' : '';
         return { ok: true, ...(meleeNote ? { noLine: true } : {}), message: `arrived (${shown.toFixed(1)} m from ${arrivedFrom()}${floor}${past})${unhittable}${lineText}${portalGoalText()}${featText()}` };
@@ -15140,8 +15201,7 @@ export class AgentApi {
           // through the other doorways first, as a player takes the other way out of the room, before wider searches.
           if (aim && aim === route[0] && aim.drop === undefined && !doorDetour && !directWide && !wasStretch) {
             const r0 = route[0];
-            doorsShut.push({ x: r0.x, y: r0.y, z: r0.z ?? here.z });
-            const again = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst);
+            const again = roundDoorway(r0, here.z, gl);
             // A way round many times the way it replaces (a ramp's or ledge's doorway the box search missed, not a
             // doorway blocked by shelves): one wide search straight for the goal, jumps included, first; the long way
             // round is kept for when that finds nothing. In the Tusker Habitat (0x5B47) the same five ramp-top
@@ -15156,7 +15216,6 @@ export class AgentApi {
             }
             this.trace(`walk: no way into the doorway at (${r0.x.toFixed(1)}, ${r0.y.toFixed(1)}) (something stands in it); ${again.length ? `routing round it, ${again.length} doorway(s)` : 'no other doorway route'}`);
             if (again.length) { route = again; prev = null; noWay = false; planLegs(); best = Infinity; bestAt = now; return null; }
-            doorsShut.pop();
             // What stands in it is a creature's body (an NPC, a barrier the server made a creature): the wider searches and
             // jumps after this may still find a way past it in a wide doorway, but in a narrow one they only lead through
             // it (the probe leaves creatures out but for a disk round the middle). Remembered: a stall by it ends the walk.
@@ -15178,6 +15237,11 @@ export class AgentApi {
             route = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst);
             this.trace(`walk: no drop or jump gets down through the opening at (${r0.x.toFixed(1)}, ${r0.y.toFixed(1)}); ${route.length ? `routing round it, ${route.length} doorway(s)` : 'no other doorway route'}`);
             if (route.length) { prev = null; planLegs(); best = Infinity; bestAt = now; return null; }
+            // Going down only for a line (line=true from over it): no way down is the answer, not a wide search standing here.
+            if (lineSeek) {
+              release();
+              return { ok: false, message: `stopped ${d.toFixed(1)} m short: the only way to its floor is down through a floor opening no drop or jump of yours gets through${featText()}` };
+            }
           }
           // The leg's ladder is spent when its last rung found no way (jumps and drops, or wider when you can't jump).
           if (aim && !doorDetour && !directWide && !wasStretch && (tier >= 2 || (tier >= 1 && !jumpSearch()))) {
@@ -15445,15 +15509,13 @@ export class AgentApi {
       if (stalls >= 2 && r0s && r0s.drop === undefined && r0s.leap === undefined && !doorDetour && Math.hypot(r0s.x - me.g.x, r0s.y - me.g.y) < AgentApi.STANDER_STALL_NEAR_M) {
         const stander = doorwayStander(r0s);
         if (stander) {
-          doorsShut.push({ x: r0s.x, y: r0s.y, z: r0s.z ?? me.s.z });
-          const again = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst);
+          const again = roundDoorway(r0s, me.s.z, gl);
           this.trace(`walk: ${stander.name} #${(stander.guid >>> 0).toString(16)} stands in the doorway at (${r0s.x.toFixed(1)}, ${r0s.y.toFixed(1)}) and the body stalls there; ${again.length ? `routing round it, ${again.length} doorway(s)` : 'no other doorway route; ending'}`);
           if (again.length) {
             route = again; prev = null; noWay = false; search = null; legs = []; directWide = false;
             planLegs(); best = Infinity; bestAt = now;
             return null;
           }
-          doorsShut.pop();
           release();
           return standerResult(d, stander);
         }
@@ -15931,6 +15993,25 @@ export class AgentApi {
   }
 
   /**
+   * For a line=true walk that ends with the line shut: which floor the target is on, the cell to go by and how far that is
+   * by the doorways (floorRoute), or that no doorway route leads there. '' in one room with it, or when the host can't say.
+   * `failed`: this walk was going there and didn't get there, so the way is told, not advised.
+   */
+  private lineWayNote(guid: number, failed = false): string {
+    const o = this.host.object(guid), me = this.selfNow();
+    if (!o?.cell || !me?.cell || ((o.cell ^ me.cell) & 0xffff0000) !== 0) return '';
+    const up = o.z - me.z;
+    const apart = Math.abs(up) >= AgentApi.FLOOR_APART_M && this.floorsApply(me.cell, o.cell);
+    const way = this.floorRoute(o);
+    if (!apart && !way) return '';
+    const cell = `0x${this.feetCell(o.cell, o).toString(16).toUpperCase().padStart(8, '0')}`;
+    const where = `; it is ${apart ? `on another floor, ${Math.abs(up).toFixed(0)} m ${up > 0 ? 'above' : 'below'} you, ` : ''}in cell ${cell}`;
+    return `${where}${way === 'none' ? ', and no doorway route leads there from here (leave it, or let it come to you)'
+      : way && 'locked' in way ? `, and the only doorway route there goes through ${way.locked}`
+        : way ? `, about ${Math.round(way.len)} m away by the doorways${way.drops ? `, down ${way.drops === 1 ? 'a drop' : `${way.drops} drops`}` : ''}${failed ? ', which this walk didn\'t get through' : ` (walk_to ${cell})`}` : ''}`;
+  }
+
+  /**
    * A walk's arrival `d` m from a monster whose line of fire is shut (rangedArrivalNote said so): that a sword can't reach
    * it from here either, and whether a walk gets into its room by the doorways (floorRoute). ACE's player melee
    * (Player_Melee.HandleActionTargetedMeleeAttack_Inner) swings at once only within MeleeDistance 0.6 m, or within
@@ -16123,7 +16204,7 @@ export class AgentApi {
    * only falls the player's health takes are routed (with no jump physics to
    * plan the drop, none).
    */
-  private planRoute(gl: { x: number; y: number }, o: AgentHostObject | null, closed: Array<{ x: number; y: number; z: number; guid?: number }> = [], avoid: Array<{ x: number; y: number; z: number }> = [], quiet = false, noDropFirst = false): RouteStep[] {
+  private planRoute(gl: { x: number; y: number }, o: AgentHostObject | null, closed: Array<{ x: number; y: number; z: number; guid?: number; only?: boolean }> = [], avoid: Array<{ x: number; y: number; z: number }> = [], quiet = false, noDropFirst = false): RouteStep[] {
     const s = this.selfNow();
     this.lastNoRoute = null;
     if (!s || !s.cell) return [];
@@ -16170,7 +16251,8 @@ export class AgentApi {
     const locked = this.lockedClosed(toGlobal(s.cell, s.x, s.y)).filter((l) => ((l.cell & 0xffff0000) >>> 0) === lb);
     const isLocked = (c: { x: number; y: number; z: number }): boolean => locked.some((l) => Math.hypot(l.x - c.x, l.y - c.y) < 1 && Math.abs(l.z - c.z) < 1.5);
     const base = closed.filter((c) => !isLocked(c));
-    const shut = [...base, ...locked].map((c) => ({ x: c.x - origin.x, y: c.y - origin.y, z: c.z }));
+    const here = (c: { x: number; y: number; z: number; only?: boolean }) => ({ x: c.x - origin.x, y: c.y - origin.y, z: c.z, ...(c.only ? { only: true } : {}) });
+    const shut = [...base, ...locked].map(here);
     const skip = avoid.map((c) => ({ x: c.x - origin.x, y: c.y - origin.y, z: c.z }));
     // The leaps your own jump failed here this session (leapsFailed): left out, so a walk that needs one says so at once.
     const noLeap = jumpAcross > 0 ? this.failedLeapsIn(lb).map((l) => ({ x: l.x - origin.x, y: l.y - origin.y, z: l.z })) : [];
@@ -16183,14 +16265,14 @@ export class AgentApi {
     const walksTo = probe && interior(fromCell) && byDoor
       ? (p: { x: number; y: number }): boolean => !stoodIn.some((c) => Math.hypot(c.x - origin.x - p.x, c.y - origin.y - p.y) < 1)
         && straightWalk(probe, { ...toGlobal(s.cell, s.x, s.y), z: s.z }, { x: p.x + origin.x, y: p.y + origin.y }) : undefined;
-    const routeWith = (cl: Array<{ x: number; y: number; z: number }>, drop = maxDrop) => this.host.route(fromCell, at, toCell, to, { maxDrop: drop, ...(jumpAcross > 0 ? { jumpAcross } : {}), ...(cl.length ? { closed: cl, ...(walksTo ? { walksTo } : {}) } : {}), ...(skip.length ? { avoid: skip } : {}), ...(noLeap.length ? { noLeapTo: noLeap } : {}) });
+    const routeWith = (cl: Array<{ x: number; y: number; z: number; only?: boolean }>, drop = maxDrop) => this.host.route(fromCell, at, toCell, to, { maxDrop: drop, ...(jumpAcross > 0 ? { jumpAcross } : {}), ...(cl.length ? { closed: cl, ...(walksTo ? { walksTo } : {}) } : {}), ...(skip.length ? { avoid: skip } : {}), ...(noLeap.length ? { noLeapTo: noLeap } : {}) });
     // A walk that won't take a one-way drop on its own (a melee run-up, or stay_with, without drop=true) goes by a way
     // with none when there is one, however much longer: the shortest way, by a drop, only stopped it at the edge.
     const dropless = noDropFirst && maxDrop > 0 ? routeWith(shut, 0) : null;
     const pts = dropless ?? routeWith(shut);
     // No way round a door found locked: is the locked door the only way? Then the walk says so rather than search.
     if (!pts && locked.length) {
-      const through = routeWith(base.map((c) => ({ x: c.x - origin.x, y: c.y - origin.y, z: c.z })));
+      const through = routeWith(base.map(here));
       if (through) {
         const on = locked.filter((l) => through.some((p) => Math.hypot(p.x + origin.x - l.x, p.y + origin.y - l.y) < 3 && Math.abs(p.z - l.z) < 3));
         this.lastLockedOnly = (on.length ? on : locked).map((l) => l.guid);
@@ -18025,8 +18107,9 @@ export class AgentApi {
     retryApproach = (why: string): void => {
       void this.runUpTo(guid, { within: AgentApi.APPROACH_RETRY_WITHIN_M, line: true, timeoutMs: 60_000, dropLeavesFellows: true, ...(opts.drop ? { drop: true } : {}) }).then((r) => {
         if (this.attackTarget !== guid) return; // another order came meanwhile
-        if (r.ok || r.attacked) {
-          this.push('chat', `(system) [Agent] ${name} #${guid.toString(16)}: ${r.ok ? `ran up to it with the walk planner (${r.message.replace(/^walking to [^:]*: /, '')})` : 'hit on the way'}; attacking it again`);
+        // Beside it with a bolt's line shut (a rail, a pillar) a sword still lands: the attack is tried, as at any arrival.
+        if (r.ok || r.attacked || r.beside) {
+          this.push('chat', `(system) [Agent] ${name} #${guid.toString(16)}: ${r.ok || r.beside ? `ran up to it with the walk planner (${r.message.replace(/^walking to [^:]*: /, '')})` : 'hit on the way'}; attacking it again`);
           fight();
           return;
         }

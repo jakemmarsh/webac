@@ -285,7 +285,8 @@ export function walkInActs(physicsState: number): boolean {
 /**
  * OBS.portal-use-server-walk-run — how our MoveToManager ended a server movement:
  * - `arrived`: it completed (CleanUpAndCallWeenie(0): every node done, or none needed: already in range);
- * - `superseded`: a later server movement replaced it (every MoveTo / TurnTo begins with CancelMoveTo);
+ * - `superseded`: a later server movement ended it, a stop or a swing as well as a new MoveTo / TurnTo
+ *   (MovementManager::unpack_movement @ 0x00524440 cancels first, whatever the type);
  * - `input`: the player's movement key took control back (CommandInterpreter TakeControlFromServer);
  * - `teleport` / `death` / `teardown`: the teleport, a death, the world ending cancelled it;
  * - `target_gone`: its object vanished (0x37 ObjectGone / 0x38 NoObject); `too_far`: past its fail

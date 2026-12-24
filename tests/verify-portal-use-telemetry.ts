@@ -16,8 +16,9 @@ import {
   type PortalEvent, type PortalSnapshot, type PortalUseFailedEvent,
 } from '../packages/renderer/src/telemetry/PortalUseReporter';
 import {
-  MoveToManager, MoveType, defaultMovementParams, performServerMovement, serverMovementStarts, serverMovementTarget, type MoveToHost,
+  MoveToManager, MoveType, defaultMovementParams, serverMovementStarts, serverMovementTarget, type MoveToHost,
 } from '../packages/renderer/src/controllers/MoveToManager';
+import { bindPlayerServerMovement } from '../packages/renderer/src/controllers/PlayerServerMovement';
 import { adjustMotion, applyInterpretedMotion, removeInterpretedMotion, readyMotion, HoldKey } from '../packages/renderer/src/world/RemoteMotion';
 import { MotionCommand } from '../packages/renderer/src/animation/MotionCommands';
 import type { SeqV3 } from '../packages/renderer/src/animation/SequenceFrame';
@@ -782,8 +783,7 @@ describe('the bridge keeps the portal fields', () => {
  * OBS.portal-use-server-walk-run — did our client run the server's walk to the portal, and why did it stop?
  * Prod (DreamWeave ACE, end of retail, wcid 1003604, 2026-11-15): serverWalk true, serverMoves 1, the body never
  * moved (closest = dist = endDist 3.54), UseDone(0) at 503 ms, no MoveToState. These drive the real MoveToManager
- * the way main.ts's onLocalPlayerMovement does (serverMovementStarts → the superseding cancel named →
- * serverMovement → performServerMovement; its onComplete → moveToEnded) and read the event's move fields.
+ * through main.ts's binding (bindPlayerServerMovement; the manager's onComplete → moveToEnded) and read the event's move fields.
  */
 describe('OBS.portal-use-server-walk-run: the server walk our client ran, and why it stopped', () => {
   const LB = 0x2561;
@@ -819,12 +819,15 @@ describe('OBS.portal-use-server-walk-run: the server walk our client ran, and wh
     const mgr = new MoveToManager(host);
     /** main.ts stopPlayerMoveTo. */
     const stop = (reason: MoveToStopReason): void => { s.reason = reason; try { mgr.cancelMoveTo(); } finally { s.reason = null; } };
-    /** main.ts serverObjectManager.onLocalPlayerMovement. */
+    /** A live server movement: ServerObjectManager's two callbacks, as main.ts binds them. */
+    const world: Parameters<typeof bindPlayerServerMovement>[0] = { onLocalPlayerServerMotion: null, onLocalPlayerMovement: null };
+    bindPlayerServerMovement(world, {
+      moveTo: () => mgr, cancelMoveTo: () => stop('superseded'), unstick: () => {}, loseControl: () => {}, target: () => null,
+      starting: (type, start) => g.r.serverMovement(type, { ...start, at: { ...s.pos } }),
+    });
     const serverMove = (type: number, move: { moveTo?: ParsedMoveTo; turnTo?: ParsedTurnTo }): void => {
-      const starts = serverMovementStarts(type, move);
-      if (starts && mgr.isMovingTo()) stop('superseded');
-      g.r.serverMovement(type, { started: starts, at: { ...s.pos }, target: serverMovementTarget(type, move, () => null) });
-      performServerMovement(mgr, type, move, () => false);
+      world.onLocalPlayerServerMotion!({ movementType: type, forwardCommand: 0 });
+      if (type !== MoveType.Invalid) world.onLocalPlayerMovement!(type, move);
     };
     /** 100 ms portal checks, each over five 20 ms frames of MoveToManager.useTime + the motion's movement. */
     const run = (ms: number): void => {
@@ -925,6 +928,17 @@ describe('OBS.portal-use-server-walk-run: the server walk our client ran, and wh
     // The numbers stay on the last MoveTo: the one with no data has none to go by.
     expect(e).toMatchObject({ moveDist: null, moveLeft: null, moveMoved: 0, moveMs: 0 });
     expect(e.serverMoves).toBe(3);
+  });
+
+  it("the server's type 0 stop ends the MoveTo (superseded), no new move", () => {
+    const g = walkRig();
+    g.r.useAttempt(PORTAL_GUID, portalObj, true);
+    g.serverMove(MoveType.MoveToPosition, moveToPortal());
+    g.run(300);
+    g.serverMove(MoveType.Invalid, {});
+    expect(g.mgr.isMovingTo()).toBe(false);
+    g.run(PORTAL_REPLY_MS + 100);
+    expect(failed(g)).toMatchObject({ moveTypes: [7], moveEnds: ['superseded'], serverMoves: 1 });
   });
 
   it('counts the actions after the Use that stop ACE\'s chain (a Jump, a Use of another object), not a re-use or a chat line', () => {

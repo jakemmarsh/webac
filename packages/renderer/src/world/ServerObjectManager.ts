@@ -855,7 +855,7 @@ export class ServerObjectManager {
    * gesture, a swing, a server Ready, a MoveTo / TurnTo, a stance change):
    * CPhysics::SetObjectMovement @ 00509690 applies it, and its caller
    * (ACSmartBox::DispatchSmartBoxEvent 0xF74C) then calls cmdinterp
-   * LoseControlToServer — main.ts → CameraController.loseControlToServer.
+   * LoseControlToServer. controllers/PlayerServerMovement.ts: cancel our MoveTo, unstick, lose control.
    */
   onLocalPlayerServerMotion: ((note: { movementType: number; forwardCommand: number; style?: number }) => void) | null = null;
   /**

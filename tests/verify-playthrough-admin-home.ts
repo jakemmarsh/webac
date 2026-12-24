@@ -6,6 +6,7 @@ import {
 import { withRegressionSteps, regressionSteps } from '../tools/lib/playthrough-regressions.ts';
 import { IMPLICIT_STEPS } from '../tools/lib/live-gate-scope.ts';
 import { LEDGE_ERAS, tripHome } from '../tools/lib/ledge-drop.ts';
+import { relog } from '../tools/lib/playthrough-regressions.ts';
 
 // The live gate's persistent character drifted into a dungeon (+Firsthour Dvyme, cell 0x01D20291) and for weeks every
 // gate run skipped the vendor, kill, corpse and running-jump steps. With --admin the admin-home step sends an
@@ -218,5 +219,29 @@ describe('ledge-drop probe: the trip home always runs', () => {
     const r = await probe(f.home, async () => { throw new Error('never entered the world in 6 min'); });
     expect(f.sent).toEqual([]);
     expect(r.code).toBe(1);
+  });
+});
+
+describe('relog: nothing near the gate character may kill it while it logs out', () => {
+  const order = async (key: string, admin: boolean): Promise<string[]> => {
+    const seen: string[] = [];
+    let screen = 'world';
+    const driver = {
+      chat: async (t: string) => { seen.push(t); },
+      call: async (m: string) => { seen.push(m); screen = m === 'logout' ? 'character-select' : 'world'; return { ok: true, message: '' }; },
+      probe: async () => ({ screen }),
+      sleep: async () => {},
+    };
+    const r = await relog({ driver, era: { key }, admin, state: { character: 'X' } } as unknown as Parameters<typeof relog>[0]);
+    expect(r.ok).toBe(true);
+    return seen;
+  };
+  it('kills what is near first, with the server\'s own command', async () => {
+    expect(await order('eor', true)).toEqual(['@smite all', 'logout', 'enterWorld']);
+    expect(await order('classicace-customdm', true)).toEqual(['@smite all', 'logout', 'enterWorld']);
+    expect(await order('ac1999-retail', true)).toEqual(['@instakill 60', 'logout', 'enterWorld']);
+  });
+  it('types nothing without --admin', async () => {
+    expect(await order('eor', false)).toEqual(['logout', 'enterWorld']);
   });
 });

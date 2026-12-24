@@ -2065,7 +2065,11 @@ takes you is named in "went through a portal on the way (X, which this walk was 
 **`line=true` (casters, archers).** `within` alone counts as arrived across a wall: "arrived (5.0 m away)" and the next
 bolt refused "no line of fire" (Arcanist, Mountain Keep, 2026-10-16). With `line=true` the walk also needs an open line
 of fire (`AgentHost.lineOfFire`): within range but walled off, it closes in 1.5 m at a time (round the wall, as the
-planner goes) until the line opens, and at worst stops beside the target saying the line is still shut. It is an
+planner goes) until the line opens. On another floor, or right behind a wall from it, getting nearer across opens
+nothing, so it goes on by the doorways to the target's room and stands at the first place in range where the line is open
+and stays open. With no such place it does not arrive: `ok` is false, and the answer says what shuts the line, which floor
+and cell the target is in, and how far that is by the doorways (or that no doorway route leads there). Before 2026-12-23 a
+range of 5 m or more counted through the floor: "arrived" at once, 6 m over the monster. It is an
 option, not the default, because walk_to doesn't know you mean to shoot (a fellow, an NPC or a melee approach needs no
 line). Without it, an arrival beside a monster still says when the line is shut and suggests line=true.
 
@@ -2093,6 +2097,10 @@ uses the client's own movement collision:
    Nanto's scriveners' hall (0xE63D), 2026-10-11: four doors 5 m up, and the way in is 0x0161 at the top
    of the ramp static 0x020002F8. The graph counts the EnvCells LandblockInfo says the landblock has, so
    a streamed cell still in flight leaves it incomplete (rebuilt next time) instead of silently cut short.
+   A doorway whose sill is over a step (0.6 m) above the floor on your side costs 100 m of route (`SILL_PENALTY_M`): a
+   window slit 2 m tall passes for a doorway by its height, no walk climbs it, and at best a hop is found after the two
+   searches on foot (~17 s). From the other side it is a step down and costs nothing. A doorway found blocked is left out
+   with those within 2.5 m of it, or alone when that would leave no way (Abandoned Tumerok Site 0x0284, 2026-12-23).
 2. **Each leg.** A straight walk when the probe says it arrives; else a path search round walls, door
    frames and furniture (`agent/navPlanner.ts`, a 12 m box round the leg). When that search ran into its
    box, a **wider** one (35 m); out on the landscape, when that too ran into its box, a **far** one (a 2 m

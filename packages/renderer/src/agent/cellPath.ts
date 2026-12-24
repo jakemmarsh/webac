@@ -531,8 +531,9 @@ export interface RouteOptions {
    * Where a door stands that a Use did not open (locked, or opened only by a key or a quest item): every doorway
    * within CLOSED_DOOR_M of one is left out of the route. The Holtburg drudge statue's Pedestal Weak Spot (a Door
    * weenie in the pedestal's opening 0xA9B40178) sent a walk to open it again and again (2026-10-11).
+   * `only`: just the doorway at that point (its feet, as a route point gives it), not those beside it.
    */
-  closed?: Vec3[];
+  closed?: Array<Vec3 & { only?: boolean }>;
   /**
    * Whether the body walks from where it stands to a point (the walk's collision probe). A `closed` door leaves out every
    * doorway near it, the one behind you too: Yanshi Tunnels' locked door 0x01D00107 stands in a cell 0.5 m deep between
@@ -583,9 +584,11 @@ export const LEAP_PENALTY_M = 20;
 export const CLOSED_DOOR_M = 2.5;
 /** How far past a doorway the body must walk for it to be open from here (RouteOptions.walksTo): clear of its frame. */
 export const STEP_THROUGH_M = 0.6;
-const shutIn = (d: CellDoor, closed: Vec3[] | undefined): boolean => {
+/** A `closed` point for one doorway only (`only`) is that doorway's own: within this of it (m). */
+const SAME_DOORWAY_M = 0.1;
+const shutIn = (d: CellDoor, closed: RouteOptions['closed']): boolean => {
   const at = d.slanted ? slantFoot(d) : d.at;
-  return !!closed?.some((c) => Math.hypot(c.x - at.x, c.y - at.y) <= CLOSED_DOOR_M && Math.abs(c.z - (d.bottom ?? d.at.z)) <= 3);
+  return !!closed?.some((c) => Math.hypot(c.x - at.x, c.y - at.y) <= (c.only ? SAME_DOORWAY_M : CLOSED_DOOR_M) && Math.abs(c.z - (d.bottom ?? d.at.z)) <= 3);
 };
 
 /**
@@ -609,6 +612,55 @@ export function slantFoot(d: CellDoor): Vec3 {
  * to this much longer is taken instead (the agent walks when a walk exists, and drops only when not).
  */
 export const DROP_PENALTY_M = 30;
+
+/** The highest sill a body walks up onto (m): the human Setup's StepUpHeight (0x02000001), with a little play. */
+export const SILL_STEP_M = 0.61;
+/**
+ * Climbing over a sill higher than that costs this much extra route length: a way round up to this much longer is taken
+ * instead. No walk gets over one; at best the walk's jump search finds a hop, after it has stood through the two searches
+ * on foot before it (about 17 s, 120 m of running), and most are windows no hop gets through. The inner square of the
+ * Abandoned Tumerok Site (0x0284) has a slit in each corner, its sill 1 m over the floor and 2 m tall (0x028401F3 →
+ * 0x01F2 → 0x01F1): tall enough to pass for a doorway, so every walk out of that corner stood 56 s at it (2026-12-23).
+ */
+export const SILL_PENALTY_M = 100;
+
+const insideOf = (pts: Vec3[], x: number, y: number): boolean => {
+  let odd = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const a = pts[i], b = pts[j];
+    if ((a.y > y) !== (b.y > y) && x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x) odd = !odd;
+  }
+  return odd;
+};
+
+const sills = new WeakMap<CellGraph, Map<CellDoor, number | null>>();
+/**
+ * How far the bottom of upright doorway `d` stands over the floor a body comes to it on from inside cell `c` (m): the
+ * least rise over the floors (each cell's own and its statics': a stair, a ledge) just inside it, across its width.
+ * Negative or 0: level, or a step down. Null: not an upright doorway, or no floor known there. `d` is `c`'s own copy.
+ */
+export function sillRise(g: CellGraph, d: CellDoor, c: number): number | null {
+  const h = Math.hypot(d.normal.x, d.normal.y), mid = g.centers?.get(c);
+  if (h < 0.7 || d.slanted || d.bottom === undefined || !mid || !g.floors) return null;
+  let known = sills.get(g);
+  if (!known) sills.set(g, known = new Map());
+  const was = known.get(d);
+  if (was !== undefined) return was;
+  const side = (mid.x - d.at.x) * d.normal.x + (mid.y - d.at.y) * d.normal.y > 0 ? 1 / h : -1 / h;
+  const nx = d.normal.x * side, ny = d.normal.y * side;
+  let least: number | null = null;
+  for (const o of [0.15, 0.4, 0.7]) for (const t of [-0.5, 0, 0.5]) {
+    const x = d.at.x + nx * o - ny * t, y = d.at.y + ny * o + nx * t;
+    for (const cell of [d.a, d.b]) for (const f of g.floors.get(cell >>> 0) ?? []) {
+      if (!insideOf(f.pts, x, y)) continue;
+      const rise = d.bottom - (f.d - f.n.x * x - f.n.y * y) / f.n.z;
+      // A floor well over the sill is another storey's (or a shelf in the doorway), not the one you come on.
+      if (rise > -SILL_STEP_M && (least === null || rise < least)) least = rise;
+    }
+  }
+  known.set(d, least);
+  return least;
+}
 
 /**
  * Passing door `d` from inside cell `c`: up through a floor opening only where a stair climbs to it,
@@ -700,7 +752,11 @@ function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number,
           leap = leapAcross(n, m, c);
           if (leap === undefined) continue;
         }
-        const d = nd + dist(posOf(n), posOf(m)) + (posOf(m).drop !== undefined ? DROP_PENALTY_M : 0) + (leap !== undefined ? LEAP_PENALTY_M : 0);
+        // Up over a sill no step climbs, from this side of it. Two cells can share a doorway and the window over it (0x0002,
+        // cells 0x209 / 0x1FB): one node here, and high only when every opening between them is.
+        const own = dm && leap === undefined ? (g.doors.get(c) ?? []).filter((x) => usable(x) && key(x) === m) : [];
+        const high = own.length > 0 && own.every((x) => (sillRise(g, x, c) ?? 0) > SILL_STEP_M);
+        const d = nd + dist(posOf(n), posOf(m)) + (posOf(m).drop !== undefined ? DROP_PENALTY_M : 0) + (leap !== undefined ? LEAP_PENALTY_M : 0) + (high ? SILL_PENALTY_M : 0);
         if (d < (best.get(m) ?? Infinity)) {
           best.set(m, d); prev.set(m, n); open.add(m);
           if (leap !== undefined) leapTo.set(m, leap); else leapTo.delete(m);

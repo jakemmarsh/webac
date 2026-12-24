@@ -279,7 +279,8 @@ import { playerTeleported } from './controllers/PlayerTeleported.js';
 import { stoodCause } from './telemetry/StandLedger.js';
 import type { Blocker } from './telemetry/BodyTrail.js';
 import { GameLoop } from './GameLoop.js';
-import { MoveToManager, MoveType, performServerMovement, serverMovementStarts, serverMovementTarget, approachAnimInput, PLAYER_TURN_OMEGA, type MoveToHost } from './controllers/MoveToManager.js';
+import { bindPlayerServerMovement } from './controllers/PlayerServerMovement.js';
+import { MoveToManager, MoveType, approachAnimInput, PLAYER_TURN_OMEGA, type MoveToHost } from './controllers/MoveToManager.js';
 import { adjustMotion, applyInterpretedMotion, removeInterpretedMotion, readyMotion, HoldKey, sequenceRootVelocity, maxSpeed } from './world/RemoteMotion.js';
 import { PlayerSticky } from './controllers/PlayerSticky.js';
 import { localSequenceStep } from './player/LocalSequenceStep.js';
@@ -10170,12 +10171,19 @@ async function main() {
       playerMoveTo = new MoveToManager(host);
       return playerMoveTo;
     };
-    serverObjectManager.onLocalPlayerServerMotion = (note) => {
-      attackRepeatReporter?.serverMotion(note); // TELEM.attack-repeat-stuck-early-check: telemetry only
-      portalUseReporter?.ownServerMotion(note.movementType, note.forwardCommand); // TELEM.unasked-move-server-drift: telemetry only
-      playerSticky.unStick(); // unpack_movement @ 0x00524440: any server movement first unsticks
-      cameraController.loseControlToServer();
-    };
+    // The server moving us: cancel the MoveTo, unstick, lose control, then the new move (controllers/PlayerServerMovement.ts).
+    bindPlayerServerMovement(serverObjectManager, {
+      moveTo: playerMoveToManager,
+      cancelMoveTo: () => stopPlayerMoveTo('superseded'),
+      unstick: () => playerSticky.unStick(),
+      loseControl: () => cameraController.loseControlToServer(),
+      target: (id) => serverObjectManager?.targetInfo(id) ?? null,
+      seen: (note) => {
+        attackRepeatReporter?.serverMotion(note); // TELEM.attack-repeat-stuck-early-check: telemetry only
+        portalUseReporter?.ownServerMotion(note.movementType, note.forwardCommand); // TELEM.unasked-move-server-drift: telemetry only
+      },
+      starting: (type, start) => portalUseReporter?.serverMovement(type, { ...start, at: playerMovePoint() }),
+    });
     serverObjectManager.onLocalPlayerStick = (id) => playerSticky.stickTo(id, performance.now() / 1000);
     // The player's stance is the style of the server's movement (retail sets
     // no style on a combat-mode change). A weapon-table guess made a Lugian
@@ -10184,16 +10192,6 @@ async function main() {
       serverCombatMode = modeOfStance(stanceId) ?? serverCombatMode;
       unconfirmedCombatMode.stance(combatModeOfStance(stanceId));
       if (animController && animController.stanceId !== stanceId) animController.setStance(stanceId);
-    };
-    serverObjectManager.onLocalPlayerMovement = (type, move) => {
-      const mgr = playerMoveToManager();
-      const targetOf = (id: number) => serverObjectManager?.targetInfo(id) ?? null;
-      const starts = serverMovementStarts(type, move);
-      // OBS.portal-use-server-walk-run — the CancelMoveTo every MoveTo / TurnTo begins with, done here first
-      // (the same call, so the one inside finds nothing running) to name it for the portal telemetry.
-      if (starts && mgr.isMovingTo()) stopPlayerMoveTo('superseded');
-      portalUseReporter?.serverMovement(type, { started: starts, at: playerMovePoint(), target: serverMovementTarget(type, move, targetOf) });
-      performServerMovement(mgr, type, move, (id) => !!targetOf(id));
     };
     // CPhysicsObj::InitDefaults @ 005139d0 — every object's Setup
     // DefaultScript (server objects, held copies, our own character).

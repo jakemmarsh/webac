@@ -40,6 +40,7 @@ import { shortcutDropRefusal1999 } from '../../packages/renderer/src/network/ite
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { LEDGE_ERAS } from './ledge-drop.ts';
 import { type AcquiredEntry, type AcquiredLedger, type EraPlan, type Step, type StepContext, type StepOutcome, adminSpawn, fail, ok, openHeading, settle, skip, walkOutOfBuilding } from './playthrough.ts';
 
 // ── Geometry ────────────────────────────────────────────────────────────────
@@ -807,11 +808,23 @@ async function scrollCellIntoView(ctx: StepContext, guid: number): Promise<boole
   return !!after && !!c2 && rectInside(c2.rect, after.viewport);
 }
 
+/**
+ * --admin: the era's "kill what is near" command, typed before a relog, or null. The body stays in the world while it
+ * logs out, so a monster on the low-level gate character can kill it there, and the death drops what the step tracks
+ * (e5cb142e7704, ClassicACE: a Chick killed it mid-logout, its Pyreals and their toolbar shortcut went, and
+ * toolbar-relog failed).
+ */
+export function relogClearCommand(eraKey: string, admin: boolean | undefined): string | null {
+  return admin ? LEDGE_ERAS[eraKey]?.safety(null)[0] ?? null : null;
+}
+
 /** Log out to character select and enter again as the run's character. */
 export async function relog(ctx: StepContext): Promise<{ ok: boolean; detail: string; screenshots: string[] }> {
   const { driver } = ctx;
   const name = ctx.state.character;
   if (!name) return { ok: false, detail: 'no character name to enter with', screenshots: [] };
+  const clear = relogClearCommand(ctx.era.key, ctx.admin);
+  if (clear) { await driver.chat(clear); await driver.sleep(1500); }
   await driver.call('logout');
   let p = await driver.probe();
   for (let i = 0; i < 120 && p.screen !== 'character-select'; i++) { await driver.sleep(500); p = await driver.probe(); }
