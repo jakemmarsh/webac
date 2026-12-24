@@ -5,6 +5,8 @@
  * is plain JSON so it crosses page.evaluate unchanged.
  */
 
+import type { SupplyLine } from './supplies.ts';
+
 /** Coarse object kinds an agent reasons about (derived from ItemType / WeenieType / flags). */
 export type AgentObjectKind =
   | 'monster' | 'npc' | 'player' | 'vendor' | 'corpse' | 'door' | 'portal' | 'lifestone'
@@ -127,6 +129,8 @@ export interface AgentSelf {
   tradeNotes?: { value: number; count: number; unpriced: number; slots?: number; biggest?: number; biggerSold?: number[] };
   /** The ammunition slot is nearly empty with a missile weapon ready: what is left and what the pack holds for it (ammo.ts ammoLowText). */
   ammoLow?: string;
+  /** The weapon in hand and its kind; absent with none. */
+  weapon?: { name: string; kind: 'melee' | 'missile' | 'caster' };
   /** The era's money rules (format.ts MoneyRules), when the host says them; without them the end-of-retail ones are said. */
   moneyRules?: { noteSell: number; noteIssuerBuy: number; noteForeignBuy: number; coinLossAboveLevel: number };
   xp?: { total: number; unassigned: number };
@@ -213,6 +217,14 @@ export interface AgentEvent {
     | 'buff-expired'
     /** Your vitals are back at or above every mark a wait gave (ac_wait health_above / stamina_above / mana_above). */
     | 'rested'
+    /** Something your way of fighting uses fell low or ran out (supplies.ts: components, ammunition, kits, drinks), said once per fall. */
+    | 'supplies-low'
+    /** A worn item ran out of mana (its spells are off), or your weapon is no longer in your hand while a fight or a routine goes on. */
+    | 'gear'
+    /** The last free item slot of every pack filled. */
+    | 'pack-full'
+    /** Your running routine stopped by itself, was paused while you waited, or stands with nothing it can do. */
+    | 'routine'
     /**
      * Not an event: the head of a wait whose events piled up while the player wasn't waiting (AgentApi.PILED_UP_MS):
      * how things stand as of the read (who is on you, who died since, your target and vitals), before the events.
@@ -340,6 +352,8 @@ export interface AgentObservation {
   vitalsLowered?: string;
   /** With gear out of mana: the mana stones you carry and their charge ("your mana stones: Mana Stone ×2 EMPTY …"). */
   manaStones?: string;
+  /** What your way of fighting uses up and how long it lasts (supplies.ts). */
+  supplies?: SupplyLine[];
   /** While a routine runs: the recharge supplies its profile uses that you carry none of (macro/routineSupplies.ts). */
   routineSupplies?: string;
   /**
@@ -465,6 +479,8 @@ export interface AgentItem {
   coverage?: number;
   /** An appraisal of it has arrived (its armor level and wield requirements are then known). */
   appraised?: boolean;
+  /** On the shortcut bar (any of its slots), so it is something you use. */
+  onHotbar?: boolean;
   /**
    * No vendor will buy it: its appraisal said IsSellable false (PropertyBool 69) or Retained (91), or a vendor already
    * answered "The X is unsellable." (ACE Player_Commerce refuses !IsSellable || Retained with those words).
@@ -550,6 +566,8 @@ export interface AgentResult {
 }
 
 export interface AgentWaitFilter {
+  /** Of your own vitals only the healthBelow mark (and the critical alarms) wakes it, not the 60% line: a supervisor whose routine heals itself. */
+  marksOnly?: boolean;
   /** Event types to wake on (default: any). */
   types?: AgentEvent['type'][];
   /** Wake on chat lines matching this regex (case-insensitive). */

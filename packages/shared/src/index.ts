@@ -247,3 +247,4 @@ export * from './magtools/index.js';
 export * from './appraisal/aceDeliveredProperties.js';
 export * from './splitpea/index.js';
 export * from './vcs5/vcs5.js';
+export * from './mcp/aiApps.js';

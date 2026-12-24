@@ -1190,4 +1190,19 @@ describe('portal_unasked_move — a snap right after a stop (TELEM.unasked-move-
     expect(sanitizeClientPortal(old)).toMatchObject({ bodyTo: null, fwdTo: null, stanceMs: null, mtsPrev2Cmd: null, fpWas: null, fFlags: null, fVel: null });
     expect(JSON.stringify(sent).length).toBeLessThan(CLIENT_PREWORLD_MAX_BODY);
   });
+
+  it('TELEM.unasked-move-net: the connection at the snap goes with it and the bridge keeps it (every era); none, no field', () => {
+    for (const era of ['eor', 'classic-dereth', 'ac1999-retail']) {
+      const bodies: string[] = [];
+      const r = new PortalUseReporter({ endpoint: 'http://x/client-preworld', build: 'b1', trace: '0123456789abcdef', era: () => era, server: () => 'someworld', now: () => 1_000_000, snapshot: () => null, send: (_u, b) => { bodies.push(b); } });
+      r.reset();
+      r.positionSent(serverFramePoint(HILL, 100, 60, 20), { cell: HILL, kind: 'ap', contact: true });
+      r.serverMoved('blip', serverFramePoint(HILL, 100, 20, 20), { indoors: false, cell: HILL });
+      expect(JSON.parse(bodies[0]), era).not.toHaveProperty('net');
+      r.setNetDiagnostics(() => ({ srvNaks: 3, resent: 7, gapResent: 4, unsatisfied: 0, txUnacked: 12 }));
+      r.serverMoved('blip', serverFramePoint(HILL, 100, 20, 20), { indoors: false, cell: HILL });
+      const kept = sanitizeClientPortal(JSON.parse(bodies[1]));
+      expect(kept, era).toMatchObject({ outcome: 'portal_unasked_move', net: { srvNaks: 3, resent: 7, gapResent: 4, txUnacked: 12 } });
+    }
+  });
 });

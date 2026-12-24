@@ -117,6 +117,8 @@ export interface RechargeInput {
   level?: number;
   /** The server family, for a kit's success chance (kitSuccessChance); ACE's rule when unset. */
   server?: ServerFamily;
+  /** What a cast of a spell of yours takes from your mana on average (manaCost.ts); unset or undefined: not known. */
+  manaCost?: (spellId: number) => number | undefined;
 }
 
 export type RechargeAction =
@@ -318,13 +320,39 @@ function boostGain(f: RechargeFamily): number {
 }
 
 /** A self transfer's gain (ACE WorldObject_Magic.cs:719-747: src = round(cur × Proportion), capped; dest = round(src × (1 − Loss)), capped). */
-function transferGain(f: RechargeFamily, sourceCur: number): number {
+export function transferGain(f: RechargeFamily, sourceCur: number): number {
   if (!f.transfer) return 0;
   let src = roundHalfToEven(sourceCur * f.transfer.proportion);
   if (f.transfer.cap && src > f.transfer.cap) src = f.transfer.cap;
   let dest = roundHalfToEven(src * f.transfer.give);
   if (f.transfer.cap && dest > f.transfer.cap) dest = f.transfer.cap;
   return dest;
+}
+
+/** A transfer into mana is worth its cast when it gives at least this many times what the cast takes. */
+export const MANA_TRANSFER_WORTH = 1.5;
+
+/**
+ * Whether Stamina (or Health) to Mana is worth casting with this much of the vital it drains: half of an all but empty bar
+ * gives less than the spell takes, and burns its components (an agent's mage cast it for +13, then +0, 2026-12-24).
+ */
+export function manaTransferWorth(f: RechargeFamily, sourceCur: number, cost: number | undefined): boolean {
+  const gain = transferGain(f, sourceCur);
+  return gain > 0 && (cost === undefined || gain >= cost * MANA_TRANSFER_WORTH);
+}
+
+/**
+ * How to get mana from spells, for one spell your mana won't pay for: the transfer when it is worth it; else Revitalize
+ * first, when your mana pays for it and the transfer after it gives more than the two take; else null, nothing does.
+ */
+export function manaFromStamina(i: { mana: number; stamina: VitalValue; transfer: { fam: RechargeFamily; cost: number } | null; revitalize: { fam: RechargeFamily; cost: number } | null }): 'transfer' | 'revitalize' | null {
+  const { transfer: t, revitalize: r } = i;
+  if (!t) return null;
+  if (i.mana >= t.cost && manaTransferWorth(t.fam, i.stamina.cur, t.cost)) return 'transfer';
+  if (!r || i.mana < r.cost) return null;
+  const then = Math.min(i.stamina.max, i.stamina.cur + Math.round(boostGain(r.fam)));
+  const gain = transferGain(t.fam, then);
+  return i.mana - r.cost >= t.cost && manaTransferWorth(t.fam, then, t.cost) && gain > r.cost + t.cost ? 'revitalize' : null;
 }
 
 // ── the planner ──
@@ -440,7 +468,8 @@ function regularSpell(ctx: Ctx, v: Vital): { source: Source; why: string } | nul
   if (v === 'stamina') { const p = bestSource(ctx, 'revitalize', true); return p && { source: p, why: sourceName(p) }; }
   // Mana: Stamina to Mana (Mana Boost Self costs more mana than it restores).
   const p = bestSource(ctx, 'stam-to-mana', true);
-  if (!p || transferGain(p.fam, ctx.input.vitals.stamina.cur) <= 0) return null;
+  // An item's own spell runs on the item's mana.
+  if (!p || !manaTransferWorth(p.fam, ctx.input.vitals.stamina.cur, p.spell ? ctx.input.manaCost?.(p.spell.id) : undefined)) return null;
   return { source: p, why: sourceName(p) };
 }
 

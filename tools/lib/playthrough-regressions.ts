@@ -19,6 +19,9 @@
  *                           after landing (retail calc_friction @ 0050ee70), not a dead stop
  *   create-character-click  UX.chargen-click-during-texture-load: a Create Character click opens chargen, with
  *                           Please Wait up until it does
+ *   death-respawn           BUG.respawn-keeps-combat-stance: die in magic mode, and the body at the lifestone stands in
+ *                           peace with no spell bar; magic mode then works again. Needs --admin and --only (ownRun):
+ *                           each death adds vitae, so the live gate plays it on accounts of its own (death-<era>)
  *   walk-short              the live gate's smoke (2026-11-07): walk a few metres through the agent's walk and the
  *                           position follows (every era on every fast-tier run; tools/lib/live-gate-scope.ts)
  *
@@ -37,12 +40,13 @@ import { getObjectName } from '../../packages/shared/src/inventory/objectName.ts
 import { capacityBarFraction, structureBarFraction } from '../../packages/renderer/src/ui/structureBar.ts';
 import { type HeldPose, heldPoseDifferences } from '../../packages/renderer/src/models/HeldPose.ts';
 import { INVENTORY_KINDS, compassPoint } from '../../packages/renderer/src/agent/format.ts';
+import { MotionCommand, MotionStance } from '../../packages/renderer/src/animation/MotionCommands.ts';
 import { shortcutDropRefusal1999 } from '../../packages/renderer/src/network/itemShortcutRestore.ts';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { LEDGE_ERAS } from './ledge-drop.ts';
-import { type AcquiredEntry, type AcquiredLedger, type EraPlan, type Step, type StepContext, type StepOutcome, VENDOR_BUSY, VENDOR_BUSY_WAIT_MS, adminSpawn, fail, ok, openHeading, settle, skip, walkOutOfBuilding } from './playthrough.ts';
+import { type AcquiredEntry, type AcquiredLedger, type EraPlan, type Step, type RefusalSeen, type StepContext, type StepOutcome, VENDOR_BUSY, VENDOR_BUSY_WAIT_MS, adminSpawn, askConfirm, fail, holdPlainCaster, ok, openHeading, settle, skip, walkOutOfBuilding } from './playthrough.ts';
 
 // ── Geometry ────────────────────────────────────────────────────────────────
 
@@ -269,7 +273,7 @@ export interface CoastResult {
 
 /**
  * The coast after a running jump's landing, from the samples: the first airborne stretch after `fromT`, its
- * touchdown, the speed over the last 120 ms before it, and the distance to where the body came to rest (no more
+ * touchdown, the speed over the 120 ms or more before it, and the distance to where the body came to rest (no more
  * than 2 cm moved in 250 ms). A string says why it can't be measured.
  */
 export function coastFromSamples(samples: MoveSample[], fromT = -Infinity): CoastResult | string {
@@ -282,8 +286,9 @@ export function coastFromSamples(samples: MoveSample[], fromT = -Infinity): Coas
   const down = s.findIndex((p, i) => i > up && p.g);
   if (down < 0) return 'the character never landed in the samples';
   const land = s[down];
-  const back = s.filter((p) => p.t >= land.t - 120 && p.t <= land.t);
-  const first = back[0] ?? s[down - 1];
+  // From the last sample at least 120 ms before the landing: always a full window. A stalled frame leaves the
+  // landing alone in a "last 120 ms" one (0 m/s), or only the frame that catches up (1.95 m in 13 ms = 147 m/s).
+  const first = s.filter((p) => p.t <= land.t - 120).at(-1) ?? s[0];
   const dt = (land.t - first.t) / 1000;
   const landingSpeed = dt > 0 ? Math.hypot(land.x - first.x, land.z - first.z) / dt : 0;
   let rest = -1;
@@ -1349,6 +1354,7 @@ export function runningJumpCoastStep(): Step {
       const samples = await driver.evaluate<MoveSample[]>('(window.__ptMove || []).slice()');
       await driver.evaluate('(window.__ptMove = null, 0)');
       const screenshots = await shots(ctx, 'jump-landed');
+      if (process.env.PT_JUMP_DUMP) writeFileSync(process.env.PT_JUMP_DUMP, JSON.stringify(samples));
       const c = coastFromSamples(samples, t0 + 1500);
       if (typeof c === 'string') return fail(c, { screenshots });
       const what = `${outNote}landed at ${c.landingSpeed.toFixed(2)} m/s, coasted ${c.coast.toFixed(2)} m in ${(c.settleMs / 1000).toFixed(2)} s (retail: ${c.expected.toFixed(2)} m)`;
@@ -1934,14 +1940,158 @@ export function vendorMainPackStep(): Step {
   };
 }
 
+// ── Dying in a combat stance (BUG.respawn-keeps-combat-stance) ───────────────
+
+/** A combat window page as drawn: laid out with a size, and something of it topmost where it is. */
+export interface BarSeen { shown: boolean; onTop: boolean }
+/** The player's stance as the client has it: the mode, the drawn body's motion style and pose, the combat window's pages. */
+export interface StanceSeen { mode: string | null; style: number; deadPose: boolean; spellBar: BarSeen; combatBar: BarSeen }
+
+/** Page-side: StanceSeen. acDebug.playerAnimState reads the drawn body's own MotionManager (motion's low word is the substate). */
+export const STANCE_JS = `(() => {
+  const a = window.__acAgent, d = window.acDebug, ui = window.__ac && window.__ac.gameUI;
+  const me = a && a.self ? a.self() : null; const st = d && d.playerAnimState ? d.playerAnimState() : null;
+  if (!st || !ui) return null;
+  const num = (h) => (parseInt(String(h || '0').replace('0x-', '-0x'), 16) || 0) >>> 0;
+  const bar = (el) => {
+    if (!el || !el.isConnected) return { shown: false, onTop: false };
+    const b = el.getBoundingClientRect(), cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || !b.width || !b.height) return { shown: false, onTop: false };
+    let onTop = false;
+    for (let i = 0; i < 30 && !onTop; i++) for (let j = 0; j < 6 && !onTop; j++) {
+      const hit = document.elementFromPoint(b.x + b.width * (i + 0.5) / 30, b.y + b.height * (j + 0.5) / 6);
+      onTop = !!hit && el.contains(hit);
+    }
+    return { shown: true, onTop };
+  };
+  return { mode: me ? me.combatMode : null, style: num(st.styleId), deadPose: (num(st.motion) & 0xffff) === ${MotionCommand.Dead & 0xffff}, spellBar: bar(ui.spellBarPanelEl), combatBar: bar(ui.combatBar) };
+})()`;
+
+const styleText = (style: number): string => {
+  const name = Object.entries(MotionStance).find(([, v]) => (v >>> 0) === (style >>> 0))?.[0];
+  return `${name ?? 'unknown'} (0x${(style >>> 0).toString(16)})`;
+};
+
+/** What is wrong with a stance that should be peace or magic: mode, drawn body and the bars must agree. */
+export function judgeStance(want: 'peace' | 'magic', s: StanceSeen | null): string[] {
+  if (!s) return ['the client told nothing about the player\'s stance'];
+  const out: string[] = [];
+  const style = want === 'magic' ? MotionStance.Magic : MotionStance.NonCombat;
+  if (s.mode !== want) out.push(`the combat mode is ${s.mode}, not ${want}`);
+  if ((s.style >>> 0) !== (style >>> 0)) out.push(`the body stands in style ${styleText(s.style)}, not ${styleText(style)}`);
+  if (s.deadPose) out.push('the body lies in the dead pose');
+  if (want === 'magic') {
+    if (!s.spellBar.shown) out.push('no spell bar on screen');
+    else if (!s.spellBar.onTop) out.push('the spell bar is covered');
+  } else if (s.spellBar.shown) out.push('the spell bar is still on screen');
+  if (s.combatBar.shown) out.push('the melee / missile combat bar is on screen');
+  return out;
+}
+
+/** A death in magic mode, as seen: before it, whether it came and ended, at the lifestone, in magic mode again. */
+export interface DeathRespawnSeen { before: StanceSeen | null; died: boolean; alive: boolean; respawned: StanceSeen | null; again: StanceSeen | null }
+
+/** The first stage that went wrong decides (what follows it means nothing). */
+export function judgeDeathRespawn(s: DeathRespawnSeen): string[] {
+  const at = (when: string, p: string[]): string[] => p.map((x) => `${when}: ${x}`);
+  const before = at('in magic mode before the death', judgeStance('magic', s.before));
+  if (before.length) return before;
+  if (!s.died) return ['answered Yes, and the character never died'];
+  if (!s.alive) return ['died, and never stood alive in the world again'];
+  const respawned = at('after the respawn (BUG.respawn-keeps-combat-stance)', judgeStance('peace', s.respawned));
+  return respawned.length ? respawned : at('in magic mode after the respawn', judgeStance('magic', s.again));
+}
+
+/** ACE speaks five lines 3 s apart before @die kills (Player_Death.HandleSuicide); AC1999's @lifestone kills at once. */
+export const DEATH_WAIT_MS = 45_000;
+/** The fall, the teleport and ACE's 3 s before the vitals come back. */
+export const REVIVE_WAIT_MS = 60_000;
+/** A stance change's transition animation, with the server's answer. */
+export const STANCE_WAIT_MS = 6_000;
+
+/** What the servers say of a suicide: WeenieError.YouKilledYourself (0x4A). Nothing else is excused. */
+export const SUICIDE_LINE = /^Ack! You killed yourself!$/;
+export const suicideRefusal = (r: RefusalSeen): boolean => r.source === 'server' && r.context === 'weenie_error' && r.code === 'we:0x004a';
+
+/** Poll until the stance is right (or the wait is over), then read it once more a second later: what stays is judged. */
+async function settledStance(ctx: StepContext, want: 'peace' | 'magic'): Promise<StanceSeen | null> {
+  const { driver } = ctx;
+  const read = (): Promise<StanceSeen | null> => driver.evaluate<StanceSeen | null>(STANCE_JS);
+  const end = driver.now() + STANCE_WAIT_MS;
+  while (judgeStance(want, await read()).length && driver.now() < end) await driver.sleep(300);
+  await driver.sleep(1000);
+  return read();
+}
+
+export function deathRespawnStep(): Step {
+  return {
+    id: 'death-respawn', title: 'Die in magic mode: back at the lifestone in peace, and magic mode works again', timeoutMs: 240_000, ownRun: true,
+    async run(ctx) {
+      const { driver } = ctx;
+      if (!ctx.admin) return skip('needs --admin (it spawns the caster it dies with)');
+      const expected = { allow: [SUICIDE_LINE], allowRefusal: suicideRefusal };
+      const seen: DeathRespawnSeen = { before: null, died: false, alive: false, respawned: null, again: null };
+      const screenshots: string[] = [];
+      const magic = async (): Promise<StanceSeen | null> => { await driver.call<AgentResult>('combatMode', ['magic']); return settledStance(ctx, 'magic'); };
+      const failed = (why: string): StepOutcome => fail(why, { screenshots, ...expected });
+
+      await driver.call('close', ['all']); // a new character's welcome book
+      const wand = await holdPlainCaster(ctx);
+      if ('failed' in wand) return failed(wand.failed);
+      seen.before = await magic();
+      if (judgeStance('magic', seen.before).length) {
+        screenshots.push(...await shots(ctx, 'death-magic-before'));
+        return failed(judgeDeathRespawn(seen).join('; '));
+      }
+
+      const cmd = ctx.era.confirmCommand.text;
+      const d = await askConfirm(ctx);
+      if (!d) return failed(`${cmd}: no Yes / No question appeared within 6 s`);
+      const yes = d.buttons.find((b) => /^yes$/i.test(b));
+      if (!yes) return failed(`the question "${d.text}" has no Yes button (buttons: ${d.buttons.join(', ')})`);
+      const pressed = await driver.call<AgentResult>('dialog', [yes, null]);
+      if (!pressed.ok) return failed(`pressing ${yes}: ${msg(pressed)}`);
+
+      const t0 = driver.now();
+      while (!seen.died && driver.now() - t0 < DEATH_WAIT_MS) { await driver.sleep(200); seen.died = (await driver.probe()).dead; }
+      const t1 = driver.now();
+      // Alive for 1.5 s on end: the health can come back a moment before the portal space of the trip shows.
+      let since: number | null = null;
+      while (seen.died && !seen.alive && driver.now() - t1 < REVIVE_WAIT_MS) {
+        await driver.sleep(300);
+        const p = await driver.probe();
+        if (p.screen !== 'world' || p.dead || !((p.health ?? 0) > 0)) { since = null; continue; }
+        since ??= driver.now();
+        seen.alive = driver.now() - since >= 1500;
+      }
+      const t2 = driver.now();
+      if (seen.alive) seen.respawned = await settledStance(ctx, 'peace');
+      screenshots.push(...await shots(ctx, 'death-respawned'));
+      if (!seen.alive || judgeStance('peace', seen.respawned).length) return failed(judgeDeathRespawn(seen).join('; '));
+
+      const again = await holdPlainCaster(ctx); // the death may have dropped it
+      if ('failed' in again) return failed(`after the respawn: ${again.failed}`);
+      seen.again = await magic();
+      screenshots.push(...await shots(ctx, 'death-magic-again'));
+      await driver.call<AgentResult>('combatMode', ['peace']);
+      const problems = [...judgeDeathRespawn(seen), ...judgeStance('peace', await settledStance(ctx, 'peace')).map((p) => `back to peace: ${p}`)];
+      if (problems.length) return failed(problems.join('; '));
+      return ok(`${wand.note}; ${cmd} in magic mode killed after ${((t1 - t0) / 1000).toFixed(0)} s, alive again ${((t2 - t1) / 1000).toFixed(0)} s later in peace (mode, body, no bar); magic mode again with the spell bar`, { screenshots, ...expected });
+    },
+  };
+}
+
 /** The regression step ids, in run order (option-defaults runs right after entering the world). */
 export const REGRESSION_STEP_IDS = ['option-defaults', 'pack-space', 'vendor-main-pack', 'walk-short', 'pack-scroll-sort', 'pack-bars', 'toolbar-relog', 'shield-relog', 'running-jump-coast', 'create-character-click'] as const;
 /** Regression steps only some eras have (autoSalvageSupported): run after shield-relog, before running-jump-coast. */
 export const ERA_REGRESSION_STEP_IDS = ['auto-salvage'] as const;
 
+/** Regression steps that run only when --only names them (Step.ownRun), in every era. */
+export const OWN_RUN_STEP_IDS = ['death-respawn'] as const;
+
 /** The regression steps for an era (all three eras run REGRESSION_STEP_IDS; auto-salvage only where it can salvage). */
 export function regressionSteps(era: EraPlan, opts: RegressionOptions = {}): Step[] {
-  return [optionDefaultsStep(), packSpaceStep(), vendorMainPackStep(), walkShortStep(), ...[packScrollSortStep(opts), packBarsStep(opts), toolbarRelogStep(), shieldRelogStep(opts)].map((s) => leavesNoTrace(s, opts)),
+  return [optionDefaultsStep(), packSpaceStep(), vendorMainPackStep(), deathRespawnStep(), walkShortStep(), ...[packScrollSortStep(opts), packBarsStep(opts), toolbarRelogStep(), shieldRelogStep(opts)].map((s) => leavesNoTrace(s, opts)),
     ...(autoSalvageSupported(era) ? [autoSalvageStep(opts)] : []),
     runningJumpCoastStep(), createCharacterClickStep()];
 }

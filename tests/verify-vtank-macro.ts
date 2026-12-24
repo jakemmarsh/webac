@@ -892,7 +892,7 @@ describe.skipIf(!existsSync(PORTAL))('VirindiTank\'s macro over the real spell t
     expect(casts).toEqual([`cast ${two} self`, `cast ${one} self`]);
   });
 
-  it('"You don\'t have enough Mana": no cast is sent again until mana has come up (it had sent two a second)', async () => {
+  it('"You don\'t have enough Mana": no cast is sent until your mana pays for it (it had sent two a second; since 2026-12-24 not even the first)', async () => {
     const one = id('Strength Self I');
     const s1 = table.spells.get(one)!;
     host.spells = () => [{ id: one, name: s1.name, school: 'Creature', level: 1, category: s1.category, power: s1.power, duration: s1.duration ?? 0, self: true, buff: true }];
@@ -902,42 +902,40 @@ describe.skipIf(!existsSync(PORTAL))('VirindiTank\'s macro over the real spell t
     api.routine.start(vt({ settings: { EnableBuffing: true } }));
     await step(10_000);
     const casts = () => host.sent.filter((x) => x === `cast ${one} self`).length;
-    expect(casts()).toBe(1);
+    expect(casts()).toBe(0);
     // A mana tick or two is not the spell's cost: still nothing sent.
     host.me.mana.current = 4;
     await step(4000);
-    expect(casts()).toBe(1);
+    expect(casts()).toBe(0);
     // Mana comes back: the buff goes out.
     refuse = false;
     host.me.mana.current = 30;
     await step(4000);
-    expect(casts()).toBe(2);
+    expect(casts()).toBe(1);
   });
 
-  it('a buff that keeps waiting for mana rests a minute after ten waits (each a 3 s hold), rather than holding the routine at it for good', async () => {
+  it('a caster stands for the mana of a buff that fits its bar two minutes in all, then carries on without it for good', async () => {
     const one = id('Strength Self I');
     const s1 = table.spells.get(one)!;
     host.spells = () => [{ id: one, name: s1.name, school: 'Creature', level: 1, category: s1.category, power: s1.power, duration: s1.duration ?? 0, self: true, buff: true }];
+    host.inv = [{ guid: 0x50000093, name: 'Wand', where: 'equipped', type: 'Caster', slot: 'Held', itemType: 0x8000 }] as never;
     host.me.mana.current = 2;
-    serverAnswers({ refuse: () => "You don't have enough Mana to cast this spell." });
     api.routine.start(vt({ settings: { EnableBuffing: true } }));
     // The routine's log keeps its last 60 lines: each wait is counted as it is logged.
     const seen = new Set<string>();
-    let waits = 0;
     const watch = async (ms: number) => {
       for (let t = 0; t < ms; t += 1000) {
         await step(1000);
-        for (const h of api.routine.history()) if (/not enough mana/.test(h) && !seen.has(h)) { seen.add(h); waits++; }
+        for (const h of api.routine.history()) if (/not enough mana/.test(h)) seen.add(h);
       }
     };
-    await watch(90_000);
-    // Ten waits, then a minute's rest. Before 2026-11-20 the waits didn't count: only the real refusal every 30 s (when the
-    // mana hold ran out) did, so the routine stood at it about 60 s (18 waits) before its first rest.
-    const secs = [...seen].map((h) => { const [hh, mm, ss] = h.slice(0, 8).split(':').map(Number); return hh * 3600 + mm * 60 + ss; });
-    const rest = secs.findIndex((t, i) => i > 0 && t - secs[i - 1] >= 50);
-    expect(waits).toBeGreaterThanOrEqual(8);
-    expect(rest, [...seen].join('\n')).toBeGreaterThanOrEqual(8);
-    expect(rest, [...seen].join('\n')).toBeLessThanOrEqual(11);
+    await watch(200_000);
+    const waits = seen.size;
+    expect(waits).toBeGreaterThanOrEqual(10);
+    expect(api.routine.history().join('\n')).toMatch(/buff: mana short: 1 buffs due \(about 15 mana\) and you have 2 of 30: carrying on without them/);
+    await watch(100_000);
+    expect(seen.size).toBe(waits);
+    expect(host.sent.filter((x) => x.startsWith('cast '))).toEqual([]);
   });
 
   describe('the blacklist and ghosts (BlacklistMonster*, DeleteGhostMonsters*)', () => {

@@ -37,7 +37,7 @@ describe('the tab relay', () => {
     await r.handle({ id: 3, method: 'nosuch', args: [], deadlineMs: 1000 });
     await r.handle({ id: 4, method: '_secret', args: [], deadlineMs: 1000 });
     expect(sent).toEqual([
-      { agentResult: { id: 1, ok: false, error: 'Claude is switched off in this tab' } },
+      { agentResult: { id: 1, ok: false, error: 'AI play is switched off in this tab (the player types /automation ai on in the game)' } },
       { agentResult: { id: 2, ok: true, result: { ok: { radius: 30 } } } },
       { agentResult: { id: 3, ok: false, error: 'unknown method nosuch' } },
       { agentResult: { id: 4, ok: false, error: 'unknown method _secret' } },

@@ -114,6 +114,7 @@ describe('search and answer-engine basics', () => {
       ["Asheron's Call servers", '/servers/'],
       ['Mac & Linux', '/mac-linux/'],
       ['Classic and 1999 eras', '/eras/'],
+      ['Play with your AI', '/play-with-ai/'],
       ['About & FAQ', '/about/'],
     ]);
     const alt = doc.querySelector('meta[property="og:image:alt"]')?.getAttribute('content') ?? '';
@@ -130,7 +131,7 @@ describe('search and answer-engine basics', () => {
     expect(sitemapUrl).toBe('https://playwebac.com/sitemap.xml');
     const sitemap = new DOMParser().parseFromString(site('sitemap.xml'), 'application/xml');
     const locs = [...sitemap.getElementsByTagName('loc')].map((l) => l.textContent);
-    const pages = ['how-to-play-asherons-call', 'servers', 'mac-linux', 'eras', 'about'];
+    const pages = ['how-to-play-asherons-call', 'servers', 'mac-linux', 'eras', 'play-with-ai', 'about'];
     expect(locs).toEqual([
       doc.querySelector('link[rel="canonical"]')?.getAttribute('href'),
       ...pages.map((p) => new DOMParser().parseFromString(site(`${p}/index.html`), 'text/html').querySelector('link[rel="canonical"]')?.getAttribute('href')),

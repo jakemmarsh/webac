@@ -28,7 +28,7 @@
 import type { AutomationPolicyNotice } from '@ac/network';
 
 /** The page's own wording, when the bridge's answer carries none. */
-export const NO_AUTOMATION_LINE = "This server doesn't allow automation, so webAC's macros and Claude tools are off here.";
+export const NO_AUTOMATION_LINE = "This server doesn't allow automation, so webAC's macros and AI tools are off here.";
 
 /** The telemetry token for the rule (AutomationReporter `automation_offered.policy`; the bridge's whitelist). */
 export const NO_AUTOMATION_POLICY = 'no-automation';

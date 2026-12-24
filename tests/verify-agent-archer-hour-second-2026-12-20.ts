@@ -319,7 +319,7 @@ describe('with the fake host', () => {
       expect(host.sent).toContain(`drop ${LOOTED.toString(16)}`);
       host.tradeOpen = { partner: 'Someone', yours: [], theirs: [], youAccepted: false, theyAccepted: false };
       host.inv = [boots(WORN, 'equipped'), boots(LOOTED, 'main pack')];
-      expect(s.trade('add', 'Studded Leather Boots').message).toBe('offering Studded Leather Boots');
+      expect((await s.trade('add', 'Studded Leather Boots')).message).toBe('offering Studded Leather Boots');
       expect(host.sent).toContain(`trade add ${LOOTED.toString(16)}`);
     });
 
@@ -329,7 +329,7 @@ describe('with the fake host', () => {
       expect(sold).toEqual({ ok: false, message: 'not sold: the only Studded Leather Boots you have is the one you are wearing (#80000a01, FootWear). To sell it anyway, take it off first (ac_unequip) or pass its id (item=#80000a01)' });
       expect((await settle(api, host, s.give('Studded Leather Boots', NPC), 6000))!.message).toMatch(/^not given: the only Studded Leather Boots you have is the one you are wearing/);
       host.tradeOpen = { partner: 'Someone', yours: [], theirs: [], youAccepted: false, theyAccepted: false };
-      expect(s.trade('add', 'Studded Leather Boots').message).toMatch(/^not offered: the only Studded Leather Boots/);
+      expect((await s.trade('add', 'Studded Leather Boots')).message).toMatch(/^not offered: the only Studded Leather Boots/);
       expect(host.sent.filter((x) => /^(sell|drop|give|trade add)/.test(x))).toEqual([]);
       // A drop of it goes on and says it was worn (pinned in verify-agent-play-report-fixes.ts); by id likewise.
       const d = (await settle(api, host, s.drop('Studded Leather Boots'), 6000))!;

@@ -26,7 +26,7 @@ const [A, B] = args;
 if (!A || !B) { console.error('usage: web-url-contract.mjs [--pin-a <ip>] [--pin-b <ip>] <origin A> <origin B>'); process.exit(2); }
 
 const html = (s) => `/${s}`;
-const site = ['about', 'how-to-play-asherons-call', 'servers', 'mac-linux', 'eras'];
+const site = ['about', 'how-to-play-asherons-call', 'servers', 'mac-linux', 'eras', 'play-with-ai'];
 const assetFrom = (indexHtml) => [...indexHtml.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((m) => m[1]);
 
 /** curl, so --resolve can pin a host, and nothing is followed or decompressed behind our back. */
@@ -52,8 +52,8 @@ const EXPECTED = [
   [/^\/(about|servers|eras|mac-linux|how-to-play-asherons-call)$/, 'location', 'Caddy answers a relative Location, Cloudflare an absolute one; same target'],
   [/^\/(about|servers|eras|mac-linux|how-to-play-asherons-call)$/, 'content-type', "a 308's body type"],
   [/^\/(about|servers|eras|mac-linux|how-to-play-asherons-call)$/, 'body', "a 308's body"],
-  [/^\/(nope|nope\/|About\/|favicon\.ico|assets\/missing\.js)$/, '*', "a 404's body and headers (Cloudflare's 404 carries the security headers; Caddy's carried none)"],
-  [/^\/(robots\.txt|sitemap\.xml|llms\.txt|llms-full\.txt|og-image\.jpg|favicon\.png|about\/combat\.jpg|about\/inventory\.jpg|[0-9a-f]{32}\.txt)$/, 'cache-control', "Caddy sent none; Workers' default revalidates"],
+  [/^\/(nope|nope\/|About\/|assets\/missing\.js)$/, '*', "a 404's body and headers (Cloudflare's 404 carries the security headers; Caddy's carried none)"],
+  [/^\/(robots\.txt|sitemap\.xml|llms\.txt|llms-full\.txt|og-image\.jpg|favicon\.(?:ico|png)|icon-(?:192|512)\.png|apple-touch-icon\.png|about\/combat\.jpg|about\/inventory\.jpg|[0-9a-f]{32}\.txt)$/, 'cache-control', "Caddy sent none; Workers' default revalidates"],
   [/^\/healthz$/, '*', 'an empty health file (only the AWS deploy agent read /healthz)'],
   [/^\/assets\/.*\.js$/, 'content-type', 'text/javascript without "; charset=utf-8" (module scripts are UTF-8 by spec)'],
 ];
@@ -62,10 +62,10 @@ const normLocation = (loc, origin) => (loc ? new URL(loc, origin + '/').pathname
 
 const index = get(A, '/', 'GET', resolveIp).body.toString('utf8');
 const paths = ['/', '/index.html', '/?world=Coldeve', '/config.json', '/version.json', '/robots.txt', '/sitemap.xml', '/llms.txt', '/llms-full.txt',
-  '/og-image.jpg', '/favicon.png', '/about/combat.jpg', '/about/inventory.jpg', '/healthz',
+  '/og-image.jpg', '/favicon.ico', '/favicon.png', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png', '/about/combat.jpg', '/about/inventory.jpg', '/healthz',
   ...site.flatMap((s) => [html(s), `${html(s)}/`, `${html(s)}/index.html`]),
   ...assetFrom(index).slice(0, 4),
-  '/nope', '/nope/', '/About/', '/favicon.ico', '/assets/missing.js'];
+  '/nope', '/nope/', '/About/', '/assets/missing.js'];
 
 let failures = 0;
 for (const path of paths) {

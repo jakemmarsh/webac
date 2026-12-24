@@ -6,6 +6,8 @@ export const SITE = 'https://playwebac.com';
 export const SOURCE_URL = 'https://github.com/jakemmarsh/webac';
 export const ISSUES_URL = 'https://github.com/jakemmarsh/webac/issues';
 export const BRIDGE_SERVERS_URL = 'https://bridge.playwebac.com/servers';
+/** The hosted connector players add to their AI app (docs/hosted-agent-connector.md). */
+export const CONNECTOR_URL = 'https://bridge.playwebac.com/mcp';
 /** IndexNow (Bing, Yandex, Seznam…): a public key, served as /<key>.txt to prove the site is ours. */
 export const INDEXNOW_KEY = 'a02d73e4d5856bde6e063e189f2f0584';
 
@@ -37,6 +39,7 @@ export const PAGES = [
   { id: 'servers', path: '/servers/', nav: 'Servers' },
   { id: 'mac-linux', path: '/mac-linux/', nav: 'Mac & Linux' },
   { id: 'eras', path: '/eras/', nav: 'Eras' },
+  { id: 'play-with-ai', path: '/play-with-ai/', nav: 'Play with AI' },
   { id: 'about', path: '/about/', nav: 'About' },
 ];
 

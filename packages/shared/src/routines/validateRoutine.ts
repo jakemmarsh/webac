@@ -5,6 +5,7 @@
  * can fix it before the engine ever sees it.
  */
 import { VT_MONSTER_COLUMNS } from './vtankProfile.js';
+import { vtOption } from './vtankOptions.js';
 import { isMapCoordsText } from '../mapCoordsText.js';
 import {
   ROUTINE_SCHEMA_VERSION, type RoutineAction, type RoutineCondition, type RoutineDoc, type RoutineProfile,
@@ -352,7 +353,13 @@ export function validateRoutineDoc(doc: unknown): RoutineIssue[] {
   if (doc.schemaVersion !== ROUTINE_SCHEMA_VERSION) out.push({ path: 'schemaVersion', message: `must be ${ROUTINE_SCHEMA_VERSION}` });
   if (!isStr(doc.account)) out.push({ path: 'account', message: 'account is required' });
   if (!isStr(doc.server)) out.push({ path: 'server', message: 'server is required' });
-  if (!Array.isArray(doc.profiles)) { out.push({ path: 'profiles', message: 'must be a list' }); return out; }
+  if (!Array.isArray(doc.profiles)) {
+    // One profile handed over bare: checked as one too, so its own problems come in the same answer.
+    const bare = doc.profiles === undefined && ['states', 'modules', 'initialState', 'loot', 'vtank'].some((k) => k in doc);
+    out.push({ path: 'profiles', message: bare ? 'must be a list: this looks like one profile on its own; wrap it as {"schemaVersion", "account", "server", "updatedAt", "profiles": [ … ]} (its own problems are below)' : 'must be a list' });
+    if (bare) checkProfile(doc, 'profiles[0]', out);
+    return out;
+  }
   const names = new Set<string>();
   doc.profiles.forEach((p: unknown, i: number) => {
     checkProfile(p, `profiles[${i}]`, out);
@@ -365,6 +372,30 @@ export function validateRoutineDoc(doc: unknown): RoutineIssue[] {
   }
   if (doc.selected !== undefined && !(isObj(doc.selected) && Object.values(doc.selected).every(isStr))) {
     out.push({ path: 'selected', message: 'must map character names to profile names' });
+  }
+  return out;
+}
+
+/**
+ * What is allowed but surely not meant: a valid profile that would run and do nothing, or have parts that never act.
+ * Said by the tools beside "valid"; never a reason to refuse one (a VirindiTank profile can be kept half made).
+ */
+export function routineWarnings(p: RoutineProfile): string[] {
+  const out: string[] = [];
+  const acting = p.states.some((s) => s.rules.some((r) => !r.disabled && r.do.some((a) => a.kind !== 'unsupported')));
+  const on = (name: string): boolean => {
+    const key = Object.keys(p.settings ?? {}).find((k) => k.toLowerCase() === name.toLowerCase());
+    const v = key !== undefined ? p.settings![key] : vtOption(name)?.default;
+    return v === true || v === 1 || String(v).toLowerCase() === 'true';
+  };
+  const parts = [p.modules.combat && on('EnableCombat'), p.modules.vitals, p.modules.buffs && on('EnableBuffing'), p.modules.looting && on('EnableLooting'), p.modules.navigation && on('EnableNav')];
+  const start = 'Start from ac_routines action=example preset=melee-hunt (or archer-hunt, mage-hunt)';
+  if (!p.macro && !acting) out.push(`"${p.name}" does nothing when it runs: no rule of any state has an action, and the macro is off ("macro": true turns on fighting, healing and looting by its settings). ${start}`);
+  else if (p.macro && !acting && !parts.some(Boolean)) out.push(`"${p.name}" does nothing when it runs: the macro is on but every part of it is off (modules, and settings EnableCombat / EnableBuffing / EnableLooting / EnableNav). ${start}`);
+  if (p.macro && !p.vtank) out.push(`"${p.name}" runs the macro without a "vtank" block (monsters, items, consumables): it only attacks what is nearest, and never heals, casts or picks a weapon. ${start} for one that does`);
+  if (!p.macro && p.vtank) out.push(`"${p.name}" has a "vtank" block that is never used: "macro" is not true`);
+  if (p.macro && p.vtank && p.modules.combat && on('EnableCombat') && !p.vtank.monsters.some((m) => m.priority >= 0 && m.on.some((c) => c === 'A' || c === 'R' || c === 'S'))) {
+    out.push(`"${p.name}" attacks nothing: no row of vtank.monsters has an attack column ("A", "R" or "S") on`);
   }
   return out;
 }

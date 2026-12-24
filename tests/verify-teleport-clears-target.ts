@@ -21,6 +21,7 @@ describe('FAITHFUL.461 — a teleport clears the whole target chain (player/tele
     const calls: string[] = [];
     const hudState = { target: { id: 0x80001234 } as unknown };
     clearTargetOnTeleport({
+      selectionIsOwn: false,
       clearCurrentTarget: () => calls.push('target'),
       selectionLighting: { clear: () => calls.push('lighting') },
       hudState,
@@ -34,8 +35,21 @@ describe('FAITHFUL.461 — a teleport clears the whole target chain (player/tele
   it('works without a MoveTo controller (no player yet)', () => {
     const hudState = { target: 1 as unknown };
     expect(() => clearTargetOnTeleport({
-      clearCurrentTarget: () => {}, selectionLighting: { clear: () => {} }, hudState, clearAutoAttackChain: () => {},
+      selectionIsOwn: false, clearCurrentTarget: () => {}, selectionLighting: { clear: () => {} }, hudState, clearAutoAttackChain: () => {},
     })).not.toThrow();
     expect(hudState.target).toBeNull();
+  });
+
+  it('BUG.teleport-drops-own-item-selection: a selected pack item stays selected; the attack chain and MoveTo still end', () => {
+    const calls: string[] = [];
+    const item = { id: 0x80005678 };
+    const hudState = { target: item as unknown };
+    clearTargetOnTeleport({
+      selectionIsOwn: true,
+      clearCurrentTarget: () => calls.push('target'), selectionLighting: { clear: () => calls.push('lighting') }, hudState,
+      clearAutoAttackChain: () => calls.push('autoAttack'), cancelMoveTo: () => calls.push('moveTo'),
+    });
+    expect(hudState.target).toBe(item);
+    expect(calls).toEqual(['autoAttack', 'moveTo']);
   });
 });

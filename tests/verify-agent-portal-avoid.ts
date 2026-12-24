@@ -79,6 +79,37 @@ describe('walk_to routes round a portal that is not its destination', () => {
     expect(closest).toBeGreaterThan(1.4);
   });
 
+  // BUG.agent-stuck-in-refusing-portal: Eastwatch's portal (level 80) in the Town Network, the body 0.5 m past its middle
+  // in the alcove behind it. The only way out leads back across it.
+  const alcove = async (code: number | null) => {
+    host.wall = (x, y) => y < 27.5 && (x < 79.2 || x > 80.8 || y < 25.6);
+    host.add({ guid: 0x70007084, name: 'Portal to Eastwatch', itemType: 0x10000, objectDescFlags: 0x40000, x: 80, y: 27 });
+    host.add({ guid: 0x80000042, name: 'Sign', itemType: 0x200, x: 80, y: 40 });
+    host.me.x = 80; host.me.y = 26.5;
+    let reports = 0;
+    host.reportPosition = () => { reports++; };
+    if (code !== null) api.pushWeenieError(code);
+    const got: { r?: { message: string } } = {};
+    void api.walkTo('Sign').then((x) => { got.r = x; });
+    for (let t = 0; t < 60_000 && !got.r; t += 100) { run(api, host, 100); await vi.advanceTimersByTimeAsync(0); }
+    return { r: got.r, reports };
+  };
+  it('standing in a portal that refused you: walks out across it', async () => {
+    const { r, reports } = await alcove(0x04ab);
+    expect(r!.message).toMatch(/^arrived/);
+    expect(reports).toBeLessThan(12);
+  });
+  it('standing in one that has refused nothing, or only for now: never back across it', async () => {
+    expect((await alcove(null)).r?.message ?? '').not.toMatch(/^arrived/);
+    host.objs.clear();
+    expect((await alcove(0x04a7)).r?.message ?? '').not.toMatch(/^arrived/);
+  });
+  it('once out of it, it is kept out of again', async () => {
+    await alcove(0x04ab);
+    const me = (api as unknown as { me(): { g: { x: number; y: number } } }).me();
+    expect(api.portalDisks(me.g).length).toBe(1);
+  });
+
   it('walks into a portal that is the destination', async () => {
     host.wall = () => false;
     host.add({ guid: 0x7a9b3000, name: 'Exit Portal', itemType: 0x10000, objectDescFlags: 0x40000, x: 80, y: 26 });

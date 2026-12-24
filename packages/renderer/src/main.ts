@@ -127,8 +127,8 @@ import { buildEmoteMotionMap } from './input/EmoteActionMap.js';
 import { PendingCastQueue, type PendingCast } from './magic/PendingCastQueue.js';
 import { handleMagicUpdateSpell, spellbookFromDescription } from './magic/SpellLearn.js';
 import { stripOlthoiSuffix } from './chat/OlthoiSuffix.js';
-import { deathTransition } from './player/deathTransition.js';
-import { clearTargetOnTeleport } from './player/teleportTargetClear.js';
+import { PlayerDeathState } from './player/deathTransition.js';
+import { clearTargetOnTeleport, clearWorldSelection } from './player/teleportTargetClear.js';
 import { applyOwnFirstSpawn } from './player/ownFirstSpawn.js';
 import { applyLoginSpellbookFilters, spellbookFilterPayload } from './network/spellbookFilterWire.js';
 import { applyDescriptionSkill, applySkillUpdate } from './network/skillState.js';
@@ -179,8 +179,9 @@ import { appraisalToKeep, packAppraisals, restoreAppraisals } from './agent/appr
 import { RelayLink, type LinkSocket } from './agent/relayLink.js';
 import { BackgroundTicker } from './scene/BackgroundTicker.js';
 import { installWorkerTimers, makeTimersWorker } from './scene/workerTimers.js';
-import { ClaudeControl, isTakeoverInput } from './agent/claudeControl.js';
-import { ClaudeAttach, claudeStatusLine, UNPAIR_FRAME, pairFrame, pairingLine, parsePairingCommand, readRelayOptIn, readRevokedBefore, relayOptInKey, writeRelayOptIn, writeRevokedBefore } from './agent/claudePairing.js';
+import { ClaudeControl, aiName, isTakeoverInput } from './agent/claudeControl.js';
+import { PlayerConsent } from './agent/playerConsent.js';
+import { ClaudeAttach, aiAskKey, aiNameKey, claudeStatusLine, UNPAIR_FRAME, pairConfirmFrame, pairFrame, pairQuestion, pairingLine, parsePairingCommand, readRelayOptIn, readRevokedBefore, relayOptInKey, writeRelayOptIn, writeRevokedBefore } from './agent/claudePairing.js';
 import { MACRO_DEFAULTS, VT_COMMAND, mapCoordsText } from './agent/RoutineEngine.js';
 import { vtankExprHost, vtankExpressions, type MetaGame, type MetaGameObject } from './agent/VtankExprHost.js';
 import { QuestTracker } from './agent/questTracker.js';
@@ -291,7 +292,7 @@ import {
   SelectionType, type SelectCycle, type SelectNextCandidate, type SelectNextContext, type SelectNextReference, selectNextReference} from './controllers/SelectNext.js';
 import { CombatController, shouldClearMeleeChainOnModeChange, clearAutoAttackChain, resetMeleeChain, getMeleeCylinderDistance, serializeTargetedMissileAttack } from './controllers/CombatController.js';
 import {
-  ObjectRangeChecks, objectsInRange, selectedObjectRadarRadius, shouldWatchSelectedObject,
+  ObjectRangeChecks, bodyCylinderDistance, objectsInRange, selectedObjectRadarRadius, shouldWatchSelectedObject,
   MAX_LORD_DISTANCE, CHECK_LORD_INTERVAL_S, CHECK_GROUND_OBJECT_INTERVAL_S, CHECK_TRADE_INTERVAL_S, CHECK_SELECTED_OBJECT_INTERVAL_S, TRADE_RANGE,
   type ObjectRangeHandler, type RangeBody, inAnotherSpace} from './world/ObjectRangeChecks.js';
 import { slumlordFailedTransactionQuery, type SlumlordDragItem } from './ui/SlumlordPanel.js';
@@ -397,6 +398,7 @@ import { selectionQueryFor } from './ui/ToolbarSelection.js';
 import { PHYSICS_STATE_KEY, fadedMaterialVariant } from './models/ObjectTranslucency.js';
 import { buildPlayWarmSet } from './models/PlayWarmSet.js';
 import { creatureModeWarmView, rendererContextLost, viewRenderCount } from './ui/CreatureViewRender.js';
+import { UseRepeatGate } from './input/UseRepeatGate.ts';
 import { decideUseObject, BF_VENDOR, usingItemEffects, USAGE_CONFIRMATION_TEXT, type UseSubject, COMPONENT_PACKS_DID_MAPPER_ID, isComponentPack, containedUseSubject, ownedUseSubject, type OwnedUseItem } from './input/UseObject.js';
 import { targetCompatibleWithObject } from './input/TargetCompatible.js';
 import { resolveUseTarget, type UseTargetObject, type UseTargetRecord } from './input/UseTargetObject.js';
@@ -4998,7 +5000,7 @@ async function main() {
    * arrival path calls this so it can never re-arm itself. */
   let sendUseActionNow: ((guid: number) => void) | null = null;
   /** ItemHolder::m_timeLastUsed — UseObject ignores a use within 0.2 s of the last. */
-  let lastUseObjectAt = -Infinity;
+  const useRepeatGate = new UseRepeatGate();
   /** Callback to send GameAction.IdentifyObject to ACE server */
   let sendIdentifyAction: ((guid: number, reappraise?: boolean) => void) | null = null;
   /** Callback to send GameAction.CastTargetedSpell/CastUntargetedSpell to ACE server */
@@ -6003,7 +6005,13 @@ async function main() {
   // Vendor/portal/lifestone interactions are handled by the ACE server via GameAction.Use
 
   // ── Death / respawn system ───────────────────────────────────
-  let playerDead = false;
+  const playerDeath = new PlayerDeathState();
+
+  /** The selection is the player, or an item the player carries. */
+  const selectionIsOwn = (): boolean => {
+    const id = selectedObjectId();
+    return id !== 0 && (id === (myPlayerGuid ?? 0) || !!heldItemById(id));
+  };
 
   /** Detect player death (called from render loop). */
   function checkPlayerDeath(): void {
@@ -6011,9 +6019,8 @@ async function main() {
     // teleports to lifestone, and restores vitals. We just track the dead state
     // for UI purposes (red flash, disable controls) and let the server handle respawn.
     if (aceCharGuid !== null) {
-      const transition = deathTransition(playerDead, playerState.isDead);
+      const transition = playerDeath.step(playerState.isDead);
       if (transition === 'died') {
-        playerDead = true;
         console.log('[AC] Player died (ACE mode) — server will handle respawn');
         // Stop steering the character — state only. DECOMP.death-anim-restarts:
         // the death ANIMATION is the server's Dead UpdateMotion alone (ACE
@@ -6031,8 +6038,8 @@ async function main() {
         meleeApproachTarget = resetMeleeChain();
         stopPlayerMoveTo('death'); // death ends a server MoveTo
         playerSticky.unStick();
-        gameUI.hudState.target = null;
-        currentTargetGuid = null;
+        // FAITHFUL.460 — a world target goes, with its selection feedback (CORE.17.k.b.b.a.g.b: the lighting blink).
+        clearWorldSelection({ selectionIsOwn: selectionIsOwn(), clearCurrentTarget: () => { currentTargetGuid = null; }, selectionLighting, hudState: gameUI.hudState });
         // BUG.death-doesnt-clear-pending-casts — ACE's Player_Death.cs Die()
         // unconditionally calls FailCast(false) when dying mid-cast, ending
         // the server's cast state. Without this, a cast in flight at death
@@ -6041,10 +6048,6 @@ async function main() {
         pendingCastHooks.__clearPendingCasts?.();
         // Mag-Tools' Log Out on Death (default off).
         magTools?.died();
-        // FAITHFUL.460 — the selection feedback is dropped with the target.
-        // Sibling of FAITHFUL.459 — the same clear chain, here for the
-        // death cleanup path (CORE.17.k.b.b.a.g.b: the lighting blink).
-        selectionLighting.clear();
         // FAITHFUL.264 — no local 'You have died!' emit here. The server
         // sends BOTH a private VictimNotification ("You have been slashed
         // to death by X.") AND a broadcast PlayerKilled ("Name has been
@@ -6053,7 +6056,6 @@ async function main() {
         // a generic local "You have died!" was a third duplicate line.
       } else if (transition === 'revived') {
         // Server restored our health — we're alive again
-        playerDead = false;
         animController?.revive();
         console.log('[AC] Player revived (ACE mode) — server restored health');
         raiseClientNotice(gameUI, CN.restoredToLife);
@@ -6973,6 +6975,7 @@ async function main() {
     }
     playerAnimated = null;
     animController = null;
+    playerDeath.endSession(); // a session that ended while dead
     // Player-bound containers so a different character doesn't inherit the
     // previous character's items (ObjectCreates repopulate on re-enter).
     playerState.inventory.clear();
@@ -9588,7 +9591,7 @@ async function main() {
         inWorld: sessionLifecycle.inWorld,
         entering: sessionLifecycle.enterWorldPending || sessionLifecycle.resumingAfterDrop,
         combatStance: combatController.mode !== CombatMode.NonCombat,
-        dead: playerDead || playerState.isDead,
+        dead: playerDeath.dead || playerState.isDead,
         portalSpace: gameUI.portalSpaceCovering || pendingTeleport,
         trade: gameUI.isTradeVisible,
         vendor: gameUI.isVendorVisible,
@@ -10198,6 +10201,7 @@ async function main() {
       moveTo: playerMoveToManager,
       cancelMoveTo: () => stopPlayerMoveTo('superseded'),
       unstick: () => playerSticky.unStick(),
+      endPosture: (type, forward) => animController?.serverMotion(type, forward),
       loseControl: () => cameraController.loseControlToServer(),
       target: (id) => serverObjectManager?.targetInfo(id) ?? null,
       seen: (note) => {
@@ -11325,6 +11329,7 @@ async function main() {
         // FAITHFUL.463 — also the melee approach + auto-attack state, and a
         // server MoveTo (player/teleportTargetClear.ts).
         clearTargetOnTeleport({
+          selectionIsOwn: selectionIsOwn(),
           clearCurrentTarget: () => { currentTargetGuid = null; },
           selectionLighting,
           hudState: gameUI.hudState,
@@ -15130,9 +15135,7 @@ async function main() {
       // then IsPlayerReadyToMakeInventoryRequest(0) (CORE.17.k.c.a.a), then
       // DetermineUseResult's UsingItem cases, the ItemUses checks and the
       // 0x1a spew line.
-      const nowSec = performance.now() / 1000;
-      if (nowSec < lastUseObjectAt + 0.2) return;
-      lastUseObjectAt = nowSec;
+      if (!useRepeatGate.pass()) return;
       if (!refusalForAction(GameActionType.Use, () => refusalWithDetail(inventoryLockDetail, () => gateInventoryRequestSend(inventoryRequests, GameActionType.Use, (text) => gameUI.displayErrorText(text))))) {
         console.log(`[AC] Use refused: ${inventoryRequests.refusal()} (pending=${JSON.stringify(inventoryRequests.pending)})`);
         portalUseHeld(guid, 'busy');
@@ -18611,17 +18614,25 @@ async function main() {
       if (gameUI.worldHiddenByPortalSpace || teleportBusy.value) return 'portal-space';
       return gameStarted ? 'world' : 'loading';
     };
-    const claudeSay = (text: string) => gameUI.addSystemMessage(`[Claude] ${text}`, chatColorFor(ChatMessageType.System), ChatMessageType.System);
+    const claudeSay = (text: string) => gameUI.addSystemMessage(`[${claudeControl.app ?? 'AI'}] ${text}`, chatColorFor(ChatMessageType.System), ChatMessageType.System);
     // The player always wins (agent/claudeControl.ts): acting while Claude plays takes over.
     const claudeControl = new ClaudeControl({
-      stopMoving: () => { (relaySurface?.stopMoving as (() => unknown) | undefined)?.(); },
+      stopMoving: () => { (relaySurface?.stopMoving as ((by?: string) => unknown) | undefined)?.('player'); },
       pauseRoutine: () => { (relaySurface?.routinePause as (() => unknown) | undefined)?.(); },
       say: claudeSay,
+      named: (app) => { try { relayStorage?.setItem(aiNameKey(relayKey()), app); } catch { /* blocked: this page only */ } },
+      waitingFor: () => (playerConsent.waiting ? 'waiting for the player to answer Yes or No in the game; it goes on by itself on a Yes. ac_wait types=task-done, or ask them to look at the game' : null),
       // A walk / use still in flight, or Claude's routine still running (set once the agent API exists below).
       stillActing: (claudeRoutine) => claudeStillActing(claudeRoutine),
     });
+    // SEC.connector-pair-confirm / the give and trade question: dialogs only the player can answer (agent/playerConsent.ts).
+    const playerConsent = new PlayerConsent((text, answer) => gameUI.showPlayerConsent(text, answer));
+    const aiAsks = (): boolean => { try { return relayStorage?.getItem(aiAskKey(relayKey())) !== 'off'; } catch { return true; } };
+    /** The AI app's name, for the game's lines: this page's caller, else the one that last played this account here. */
+    const loadAiName = (): void => { try { claudeControl.app = relayStorage?.getItem(aiNameKey(relayKey())) || null; } catch { claudeControl.app = null; } };
     let claudeStillActing: (claudeRoutine: boolean) => boolean = () => false;
     const tabRelay = new TabRelay((t) => aceConnection.sendBridgeText(t), () => relaySurface, claudeControl);
+    tabRelay.returning = () => sessionLifecycle.resumingWorld;
     /**
      * Claude's switch for this tab: the kept opt-in (or ?relay on a dev build), never on a world that forbids
      * automation (POLICY.no-automation-worlds): there the tab reports Claude off and runs no relay call (the
@@ -18719,14 +18730,14 @@ async function main() {
     const sayPairing = (text: string) => gameUI.addSystemMessage(text, chatColorFor(ChatMessageType.System), ChatMessageType.System);
     // UX.connector-pairing-follows-player — `/automation claude on` in a tab on another server or account joins the
     // Claude connection this browser paired before (agent/claudePairing.ts; docs/hosted-agent-connector.md §2.4).
-    const claudeAttach = new ClaudeAttach({ storage: relayStorage, bridgeUrl: () => connectUrl, optInKey: relayKey, send: (t) => sendPairingFrame(t), say: sayPairing });
+    const claudeAttach = new ClaudeAttach({ storage: relayStorage, bridgeUrl: () => connectUrl, optInKey: relayKey, send: (t) => sendPairingFrame(t), say: sayPairing, app: () => claudeControl.app });
     pairingChat = (line) => {
       const cmd = parsePairingCommand(line);
       if (!cmd) return false;
       const say = (text: string) => gameUI.addSystemMessage(text, chatColorFor(ChatMessageType.System), ChatMessageType.System);
       if (cmd.kind === 'status') {
         // On: what the bridge confirmed, not the opt-in alone (the tab can't see whether a connection covers this account).
-        say(tabRelay.on ? claudeStatusLine(claudeAttach.confirmed) : pairingLine({ kind: 'status', on: false }));
+        say(tabRelay.on ? claudeStatusLine(claudeAttach.confirmed, claudeControl.app) : pairingLine({ kind: 'status', on: false }));
         if (tabRelay.on) {
           const goal = ((relaySurface?.status as (() => { goal?: string | null }) | undefined)?.()?.goal) ?? null;
           say(claudeControl.summary(goal));
@@ -18736,21 +18747,31 @@ async function main() {
         setRelayOn(cmd.on);
         // On: register afresh, following the relay to a new bridge deployment if this one is draining.
         // The line waits for the bridge's answer: whether this tab is on a Claude connection, or why not.
-        if (cmd.on) { relayLink.relink(); claudeAttach.ask(); } else say(pairingLine(cmd));
+        if (cmd.on) { relayLink.relink(); claudeAttach.ask(); } else { playerConsent.forget(); say(pairingLine(cmd)); }
+      }
+      else if (cmd.kind === 'ask') {
+        if (cmd.on !== null) { try { relayStorage?.setItem(aiAskKey(relayKey()), cmd.on ? 'on' : 'off'); } catch { /* blocked: stays as it was */ } }
+        say(pairingLine({ kind: 'ask', on: aiAsks() }, claudeControl.app));
       }
       else if (cmd.kind === 'pause') say(claudeControl.pause());
       else if (cmd.kind === 'resume') say(claudeControl.resume());
-      else if (cmd.kind === 'unpair') { setRelayOn(false); sendPairingFrame(UNPAIR_FRAME); }
+      else if (cmd.kind === 'unpair') { setRelayOn(false); playerConsent.forget(); sendPairingFrame(UNPAIR_FRAME); }
       else if (!cmd.code) say(pairingLine({ kind: 'usage' }));
-      // The bridge binds the code to the character in the world: send the state first.
+      // The bridge binds the code to the character in the world: send the state first. It answers with who is asking (onPairingReply).
       else { relayState(); sendPairingFrame(pairFrame(cmd.code)); }
       return true;
     };
     setInterval(() => relayState(false), 10_000);
     function onPairingReply(r: PairingReply): void {
       if (claudeAttach.onReply(r) || r.kind === 'owner' || r.kind === 'attached') return;
+      if (r.kind === 'ask') {
+        void playerConsent.ask(`pair ${r.code}`, pairQuestion(r), false).then((a) => {
+          if (a === 'yes') { relayState(); sendPairingFrame(pairConfirmFrame(r.code)); } else sayPairing(pairingLine({ kind: 'declined' }));
+        });
+        return;
+      }
       // A code the bridge accepted is the player's opt-in for this account; unpairing already switched it off.
-      if (r.kind === 'paired' && r.ok) { setRelayOn(true); startAgent(false); }
+      if (r.kind === 'paired' && r.ok) { if (r.client) { claudeControl.app = r.client; try { relayStorage?.setItem(aiNameKey(relayKey()), r.client); } catch { /* blocked */ } } setRelayOn(true); startAgent(false); }
       if (r.kind === 'unpaired' && r.ok && r.at) { writeRevokedBefore(relayStorage, relayKey(), r.at); relayState(); }
       gameUI.addSystemMessage(pairingLine(r), chatColorFor(ChatMessageType.System), ChatMessageType.System);
     }
@@ -18772,7 +18793,7 @@ async function main() {
         worldCharacterName = null;
         // The bridge registers this tab for its account on the CharacterList: tell it whether the relay is on
         // (this account's kept opt-in, now that the server has named the account).
-        setTimeout(() => { tabRelay.on = relayWanted(readRelayOptIn(relayStorage, relayKey())); claudeTimers(); relayState(); claudeAttach.newSession(); claudeAttach.present(); }, 500);
+        setTimeout(() => { tabRelay.on = relayWanted(readRelayOptIn(relayStorage, relayKey())); loadAiName(); playerConsent.forget(); claudeTimers(); relayState(); claudeAttach.newSession(); claudeAttach.present(); }, 500);
         // Logged in: ask once whether this account has the automation UI (dev builds always do), and on any build
         // when the last world forbade automation (its rule must not outlive it: the answer clears or keeps it).
         if (!automationUiEnabled(urlOverridesEnabled()) || serverAutomation.forbidden) aceConnection.requestRoutinesGrant();
@@ -18886,7 +18907,7 @@ async function main() {
       // stream-offset local frame). Server-spawned fixtures (awnings, forges, closed doors …) block like
       // any wall; only creatures are left out, since they move. The shared sliding normal is kept apart,
       // so a probe never touches the player.
-      const agentNav = () => {
+      const agentNav = (through?: ReadonlySet<number>) => {
         const inDungeon = playerInDungeon;
         const lbX = ((dungeonLandblockId >>> 24) & 0xff) * 192, lbY = ((dungeonLandblockId >>> 16) & 0xff) * 192;
         const off = inDungeon ? dungeonRenderer.worldToLocal(0, 0) : { localX: 0, localY: 0 };
@@ -18894,7 +18915,7 @@ async function main() {
         const toGlobal = (wx: number, wz: number) => (inDungeon ? { x: wx + off.localX + lbX, y: wz + off.localY + lbY } : { x: wx, y: wz });
         const fixtures: MovementCreatureObstacles | null = serverObjectManager ? (collider, x, z, range) => {
           const collision = collider as DungeonCollision;
-          const still = serverObjectManager!.getBlockersNear(x, z, range).filter((b) => !((serverObjectManager!.getObject(b.guid)?.itemType ?? 0) & ItemType.Creature));
+          const still = serverObjectManager!.getBlockersNear(x, z, range).filter((b) => !through?.has(b.guid >>> 0) && !((serverObjectManager!.getObject(b.guid)?.itemType ?? 0) & ItemType.Creature));
           const keys = addCreatureObstacles(collision, still, objectPhysics);
           return () => { for (const k of keys) collision.removeKey(k); };
         } : null;
@@ -18937,6 +18958,7 @@ async function main() {
         now: () => performance.now(),
         wallClock: () => Date.now(),
         screen: () => tabScreen(),
+        spellComponentsRequired: () => playerState.spellComponentsRequired,
         serverSelfPosition: () => serverSelfEcho,
         self: () => {
           const f = movementSync?.lastSentFrame;
@@ -19055,7 +19077,8 @@ async function main() {
             // (agent/inventoryRow.ts; BUG.auto-salvage-no-material: carried rows had lost MaterialType).
             ...publicDescFields(i, serverObjectManager?.getObject(i.id >>> 0)),
           }));
-          return [...worn, ...held];
+          const barred = new Set(Array.from({ length: itemShortcutRestorer.slotCountInUse }, (_, i) => itemShortcutRestorer.objectAt(i) >>> 0));
+          return [...worn, ...held].map((i) => (barred.has(i.guid) ? { ...i, onHotbar: true } : i));
         },
         // The known-spell rows, kept until the spellbook, the spell table or a magic skill's level changes
         // (agent/knownSpellRows.ts, PERF.routine-plan-per-frame: rebuilt on every call, twice a second by the macro).
@@ -19197,7 +19220,7 @@ async function main() {
         bodyInAir: () => isPlayerAirborne,
         runRate: () => cameraController.runRate,
         select: (guid) => { selectGuid(guid); return selectedObjectId() === guid; },
-        use: (guid) => { if (!sendUseAction || (!serverObjectManager?.getObject(guid) && !inventoryItem(guid))) return false; agentPrimeMoveState(); sendUseAction(guid); return true; },
+        use: (guid) => { if (!sendUseAction || (!serverObjectManager?.getObject(guid) && !inventoryItem(guid))) return false; useRepeatGate.whenOpen(() => { agentPrimeMoveState(); sendUseAction?.(guid); }); return true; },
         // The send's own answer: the client's gate (a pending request, a swing under way) refuses it with its line.
         useWithTarget: (src, tgt) => { if (!sendGameAction) return false; agentPrimeMoveState(); return sendGameAction(GameActionType.UseWithTarget, buildUseWithTargetPayload(src, tgt)); },
         magicNeedsCaster: () => true, // every era: the 1999 client asks for magic only with a caster held too
@@ -19374,8 +19397,14 @@ async function main() {
           const o = serverObjectManager?.getObject(guid);
           return o ? fixtureReach(o) : 0;
         },
-        navProbe: (from, to, stride) => {
-          const { inDungeon, toWorld, toGlobal, services } = agentNav();
+        // What the server decides a Use's range by: its UseRadius, and the same cylinder distance the range checks use.
+        useRange: (guid) => {
+          const o = serverObjectManager?.getObject(guid);
+          const body = o ? objectRangeBody(guid) : null;
+          return o && body ? { radius: o.useRadius, distance: bodyCylinderDistance(body, playerRangeBody()) } : null;
+        },
+        navProbe: (from, to, stride, through) => {
+          const { inDungeon, toWorld, toGlobal, services } = agentNav(through);
           const a = toWorld(from.x, from.y), b = toWorld(to.x, to.y);
           const dist = Math.hypot(b.x - a.x, b.z - a.z);
           // BUG.planner-live-jump-gap — the probe moves as the run's frames move the body: one 60 Hz frame of the run per
@@ -19491,7 +19520,16 @@ async function main() {
         serverSwitchYield: (on) => drainHandover.noteYield(on),
         characterList: () => gameUI.characterSelectList(),
         enterCharacter: (name) => gameUI.enterCharacterNamed(name),
-        showGoal: (text) => { if (text) gameUI.addSystemMessage(`[Claude] Goal: ${text}`, chatColorFor(ChatMessageType.System), ChatMessageType.System); },
+        showGoal: (text) => { if (text) claudeSay(`Goal: ${text}`); },
+        // Only for the AI's own calls and the routine it started; the player's plugins, and a local agent's page, never ask.
+        confirmHandover: async ({ how, player, what }) => {
+          if (agentApiExposed || !(tabRelay.acting || claudeControl.claudeRoutine) || !aiAsks()) return null;
+          const ai = aiName(claudeControl.app);
+          const a = await playerConsent.ask(`hand ${player.toLowerCase()}`, how === 'give'
+            ? `${ai} wants to give ${what} to ${player}. Allow it, and anything else it gives or trades to ${player} in the next 10 minutes?`
+            : `${ai} wants to trade ${what} to ${player}. Allow it, and anything else it gives or trades to ${player} in the next 10 minutes?`);
+          return a === 'yes' ? null : a === 'no' ? 'the player said no in the game. Do not ask again unless they bring it up' : 'the player did not answer the question in the game within 2 minutes';
+        },
         screenshot: () => sceneManager.captureNextFrame(),
         // The hosted connector's journal: this browser, per bridge + account + character.
         // (agentCharacterKey: the character in the world even when the entered row's name was cleared; a journal

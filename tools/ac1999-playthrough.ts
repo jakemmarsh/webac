@@ -10,6 +10,8 @@
  * The week's player-reported regressions run as steps too (tools/lib/playthrough-regressions.ts, 2026-11-07):
  * option-defaults (right after entering the world), walk-short (the live gate's smoke walk), pack-scroll-sort, pack-bars, toolbar-relog, shield-relog,
  * running-jump-coast and create-character-click (before the chat commands).
+ * death-respawn (die in magic mode, stand up in peace) runs only when --only names it, with --admin, on an account kept
+ * for it: every death adds vitae and can drop items.
  * After every step it checks the client: no inventory request left pending, the busy cursor count at 0, no
  * "one item at a time" or other unexpected refusal, no console error, the player alive (a death ends the run).
  *
@@ -257,7 +259,7 @@ async function main(): Promise<number> {
     }
   }
   const finished = new Date();
-  writeFileSync(join(out, 'report.md'), renderReport(res, { era: args.era, url, account: args.account, character: state.character, started, finished, planned: plan }));
+  writeFileSync(join(out, 'report.md'), renderReport(res, { era: args.era, url, account: args.account, character: state.character, started, finished, planned: args.only ? plan : steps }));
   writeFileSync(join(out, 'results.json'), `${JSON.stringify({ era: args.era.key, account: args.account, character: state.character, aborted: res.aborted, steps: res.records.map((r) => ({ ...r, signals: undefined })) }, null, 2)}\n`);
   const code = exitCode(res);
   log(`${code ? 'FAIL' : 'PASS'}: ${res.records.filter((r) => r.status === 'ok').length} ok, ${res.records.filter((r) => r.status === 'skipped').length} skipped, ${res.records.filter((r) => r.status === 'fail').length} failed${res.aborted ? `; aborted: ${res.aborted}` : ''}. Report: ${join(out, 'report.md')}`);

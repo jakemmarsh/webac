@@ -93,6 +93,12 @@ describe('BUG.auto-salvage-no-material (webac#37): a carried weapon keeps its ma
     expect(publicDescFields({ weenieClassId: 20646, uiEffects: 4 }, { uiEffects: 1 })).toEqual({ wcid: 20646, uiEffects: 4 });
   });
 
+  it('salvageRefusal keeps an item on the shortcut bar (BUG.agent-sell-all-foci)', () => {
+    const it0: SalvageItem = { guid: 1, name: 'Swap Sword', materialType: 57, workmanship: 8 };
+    expect(salvageRefusal(it0, { int: {} })).toBeNull();
+    expect(salvageRefusal({ ...it0, onHotbar: true }, { int: {} })).toBe('it is on your shortcut bar');
+  });
+
   it('salvageRefusal falls back to the appraisal\'s MaterialType (131) and ItemWorkmanship (105); never past a real refusal', () => {
     const bare: SalvageItem = { guid: HATCHET, name: 'Acid Hatchet', itemType: 1 };
     expect(salvageRefusal(bare, { int: { 131: 57, 105: 8 } })).toBeNull();

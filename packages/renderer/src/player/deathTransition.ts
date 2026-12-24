@@ -16,3 +16,22 @@ export function deathTransition(wasDead: boolean, isDeadNow: boolean): DeathTran
   if (wasDead && !isDeadNow) return 'revived';
   return null;
 }
+
+/**
+ * The death state main.ts keeps between frames. BUG.death-state-survives-relog: a session that ended while
+ * dead (a logout or a dropped connection before the vitals came back) left it set, so the next login read
+ * "restored to life" at its first frame, and a character already at 0 health was never marked dead.
+ */
+export class PlayerDeathState {
+  dead = false;
+
+  /** Once a frame: the edge since the last one. */
+  step(isDeadNow: boolean): DeathTransition {
+    const edge = deathTransition(this.dead, isDeadNow);
+    this.dead = isDeadNow;
+    return edge;
+  }
+
+  /** The world session is over: the next one starts alive. */
+  endSession(): void { this.dead = false; }
+}

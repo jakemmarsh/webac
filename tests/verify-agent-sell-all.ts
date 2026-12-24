@@ -120,6 +120,29 @@ describe('ac_sell all=true', () => {
   const soldIds = (): number[] => sales.flatMap((s) => s.items);
   const PROTECTED = [WORN_SWORD, BOW, ARROWS, KIT, APPLE, KEY, GEM, PEAS, NOTE, COINS, PACK, DIRK, WORTHLESS];
 
+  it('spell foci, packs, worn and shortcut-bar items are never offered, and the answer says so; the same loot off the bar sells (BUG.agent-sell-all-foci)', async () => {
+    shops = [{ name: 'Blacksmith', guid: SMITH, types: 0xffffffff }]; // buys anything it is offered
+    const FOCI = [15268, 15269, 15270, 15271, 43173];
+    const foci = FOCI.map((wcid, i) => ({ guid: 0x80003100 + i, name: `Renamed ${i}`, where: 'pack slots', itemType: 0x80, value: 500, wcid }));
+    host.inv = [
+      ...loot(), ...foci,
+      // A server's own pack-slot item: the flag alone keeps it (RequiresPackSlot 0x00800000).
+      { guid: 0x80003110, name: 'Odd Focus', where: 'pack slots', itemType: 0x80, value: 500, objectDescFlags: 0x00800000 },
+      { guid: 0x80003111, name: 'Swap Sword', where: 'main pack', itemType: 0x1, value: 700, onHotbar: true },
+      { guid: 0x80003112, name: 'Spare Sword', where: 'main pack', itemType: 0x1, value: 700 },
+      { guid: 0x80003113, name: 'Foci of Nothing Much', where: 'main pack', itemType: 0x80, value: 5, wcid: 999 },
+      { guid: PACK, name: 'Sack', where: 'pack slots', itemType: 0x200, value: 100 },
+      { guid: WORN_SWORD, name: 'Fine Sword', where: 'equipped', mask: 0x100000, itemType: 0x1, value: 900 },
+    ] as AgentItem[];
+    const r = (await settle(api, host, sellAll(), 240_000))!;
+    expect(r.ok, r.message).toBe(true);
+    for (const g of [...foci.map((f) => f.guid), 0x80003110, 0x80003111, PACK, WORN_SWORD]) expect(soldIds(), `#${g.toString(16)}`).not.toContain(g);
+    // The other way round: the loot, the spare off the bar and an item only NAMED like a focus still go.
+    for (const g of [SWORD, HELM, SHIRT, TROPHY, RING, 0x80003112, 0x80003113]) expect(soldIds(), `#${g.toString(16)}`).toContain(g);
+    expect(r.message).toMatch(/spell focus/);
+    expect(r.message).toMatch(/shortcut bar/);
+  });
+
   it('routes across the vendors in view: each is opened, gets one sale of what it takes, and the answer says what sold where and what did not', async () => {
     const r = (await settle(api, host, sellAll(), 240_000))!;
     expect(r.ok, r.message).toBe(true);
@@ -141,6 +164,15 @@ describe('ac_sell all=true', () => {
     expect(r.message).toContain('kept (food, a potion or a healing kit): Crude Healing Kit #80003013, Apple #80003014');
     expect(r.message).toContain('kept (ammunition for the weapon you hold): Arrow ×200 #80003012');
     expect(r.message).toContain('kept (a kind kept (key, gem, scroll or book, spell component, mana stone, salvage)): Sturdy Iron Key #80003015, Portal Gem #80003016, Lead Scarab #80003017');
+  });
+
+  it('what stays for one reason is one line, whatever the count', async () => {
+    host.inv = [...host.inv, ...[1, 2, 3].map((n) => ({ guid: 0x80003100 + n, name: `Trophy ${n}`, where: 'main pack', itemType: 0x80, value: 10 }) as AgentItem)];
+    const r = (await settle(api, host, sellAll(), 240_000))!;
+    const lines = r.message.split('\n').map((l) => l.trim());
+    const at = lines.indexOf('NOT sold (4):');
+    expect(lines[at + 1]).toMatch(/^Drudge Charm ×3 #80003004, Trophy 1 #80003101, Trophy 2 #80003102, Trophy 3 #80003103: Blacksmith, Tailor do not buy (?:its|their) kind/);
+    expect(r.message.match(/do not buy/g)).toHaveLength(1);
   });
 
   it('a vendor whose window was opened this session is not offered what its profile refuses: the second visit sends only what it takes', async () => {

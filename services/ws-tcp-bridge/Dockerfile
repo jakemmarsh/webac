@@ -30,6 +30,8 @@ COPY packages/network/src/Hash32.ts ./packages/network/src/Hash32.ts
 # The whole routines folder: a new file there is copied without editing this list.
 COPY packages/shared/src/routines ./packages/shared/src/routines
 COPY packages/shared/src/encoding/Windows1252.ts ./packages/shared/src/encoding/Windows1252.ts
+# aiApps.ts: which AI apps the hosted connector lets sign in (oauth.ts).
+COPY packages/shared/src/mcp/aiApps.ts ./packages/shared/src/mcp/aiApps.ts
 # mapCoordsText.ts: the shared map-coordinate reader validateRoutine and vtankExport import.
 COPY packages/shared/src/mapCoordsText.ts ./packages/shared/src/mapCoordsText.ts
 # RefusalTextSafety.ts: clientRefusal.ts drops a refusal text that still carries a name; it reads the
@@ -53,6 +55,7 @@ COPY tools/ac-agent/journal.ts ./tools/ac-agent/journal.ts
 COPY tools/ac-agent/mcp-server.ts ./tools/ac-agent/mcp-server.ts
 COPY tools/ac-agent/routineStore.ts ./tools/ac-agent/routineStore.ts
 COPY tools/ac-agent/state.ts ./tools/ac-agent/state.ts
+COPY tools/ac-agent/toolMeta.ts ./tools/ac-agent/toolMeta.ts
 COPY tools/ac-agent/tools.ts ./tools/ac-agent/tools.ts
 RUN npx esbuild services/ws-tcp-bridge/src/bridge.ts --bundle --platform=node --target=node20 --format=cjs \
       --outfile=dist/bridge.cjs --external:bufferutil --external:utf-8-validate

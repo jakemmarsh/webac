@@ -201,7 +201,7 @@ There is no second list of worlds or plugins.
 |---|---|
 | The page's offer (`routines` WebSocket request) | No token; `policy: "no-automation"`, `policyMessage`; `automation: false, preview: false` (what a page older than the rule reads: nothing offered there); `offered: {automation, preview}` is what the lists would have given, which this page uses to build its information tools (server.ts; `parseRoutinesGrant`) |
 | The `/routines` store | 403 `{error, policy}` for that world, also for a token made before the rule (routines.ts `handleRoutines`) |
-| The Claude connector: pairing code, `/automation claude on`, relay link | Refused for a tab on that world |
+| The AI connector: pairing code, `/automation ai on`, relay link | Refused for a tab on that world |
 | The Claude connector: tool calls | `/mcp` refuses every call for that tab with "This server does not allow automation; webAC's Claude tools are off here."; `ac_status` says the same instead of failing. The whole connector is off, its reading tools too: it exists to play the character |
 
 **What acts and what informs, per plugin** (the gate's place in the code is the last column)

@@ -9,6 +9,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync, cpSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { PNG } from 'pngjs';
 // @ts-expect-error -- a plain .mjs tool without type declarations
 import { buildSite, aboutCount, htmlToText, homeIntro, patchHome } from '../tools/site/build-site.mjs';
 // @ts-expect-error -- a plain .mjs tool without type declarations
@@ -163,6 +164,130 @@ describe('every static page', () => {
       expect(u).toMatch(/^\/s\/[\w-]+\.[0-9a-f]{8}\.(webp|woff2|png)$/);
       expect(existsSync(join(out, u))).toBe(true);
     }
+  });
+});
+
+/** width × height of a PNG, from its decoded pixels. */
+const png = (buf: Buffer) => PNG.sync.read(buf);
+/** The images inside a .ico: the size its directory states, and the PNG it holds. */
+function icoImages(buf: Buffer) {
+  expect([buf.readUInt16LE(0), buf.readUInt16LE(2)]).toEqual([0, 1]);
+  return Array.from({ length: buf.readUInt16LE(4) }, (_, i) => {
+    const at = 6 + 16 * i;
+    const offset = buf.readUInt32LE(at + 12);
+    return { stated: buf.readUInt8(at), image: png(buf.subarray(offset, offset + buf.readUInt32LE(at + 8))) };
+  });
+}
+
+describe('icons at the site root', () => {
+  const ICONS: Array<[string, number]> = [['favicon.png', 96], ['icon-192.png', 192], ['icon-512.png', 512], ['apple-touch-icon.png', 180]];
+
+  it.each(ICONS)('/%s is really %i px square', (name, size) => {
+    const img = png(readFileSync(join(out, name)));
+    expect([img.width, img.height]).toEqual([size, size]);
+  });
+
+  it('/favicon.ico holds 16, 32 and 48 px images, the 32 being the game icon itself', () => {
+    const images = icoImages(readFileSync(join(out, 'favicon.ico')));
+    expect(images.map((i) => i.stated)).toEqual([16, 32, 48]);
+    for (const { stated, image } of images) expect([image.width, image.height]).toEqual([stated, stated]);
+    const source = png(readFileSync(join(ROOT, 'deploy/web/site-src/art/favicon.png')));
+    expect(images[1].image.data.equals(source.data)).toBe(true);
+  });
+
+  it('the large icons repeat the game icon\'s pixels exactly (no blur), and the Apple one has no transparency', () => {
+    const source = png(readFileSync(join(ROOT, 'deploy/web/site-src/art/favicon.png')));
+    for (const [name, size] of ICONS.slice(0, 3)) {
+      const img = png(readFileSync(join(out, name)));
+      const n = size / 32;
+      let wrong = 0;
+      for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+        if (img.data.readUInt32LE((y * size + x) * 4) !== source.data.readUInt32LE((Math.floor(y / n) * 32 + Math.floor(x / n)) * 4)) wrong++;
+      }
+      expect(wrong, name).toBe(0);
+    }
+    const apple = png(readFileSync(join(out, 'apple-touch-icon.png')));
+    expect(apple.data.every((v, i) => i % 4 !== 3 || v === 255)).toBe(true);
+  });
+
+  it('the home page and every static page link them with their true sizes, and robots.txt blocks nothing', () => {
+    const index = new DOMParser().parseFromString(readFileSync(join(ROOT, 'packages/renderer/index.html'), 'utf8'), 'text/html');
+    const iconLinks = (d: Document) => [...d.querySelectorAll('link[rel~="icon"], link[rel="apple-touch-icon"]')]
+      .map((l) => `${l.getAttribute('rel')} ${l.getAttribute('href')} ${l.getAttribute('sizes')}`);
+    expect(iconLinks(index)).toEqual([
+      'icon /favicon.ico 16x16 32x32 48x48', 'icon /favicon.png 96x96', 'icon /icon-192.png 192x192',
+      'icon /icon-512.png 512x512', 'apple-touch-icon /apple-touch-icon.png 180x180',
+    ]);
+    for (const path of PAGE_PATHS) expect(iconLinks(page(path)), path).toEqual(iconLinks(index));
+    expect(readFileSync(join(out, 'robots.txt'), 'utf8')).not.toMatch(/Disallow/i);
+  });
+
+  it('the dev server answers every icon index.html links, and passes everything else on', async () => {
+    // Run, not read. The name is in parts: outside the tests' TypeScript project, so not a static import.
+    const config = (await import(/* @vite-ignore */ join(ROOT, ['vite', 'config', 'ts'].join('.')))).default({ command: 'serve', mode: 'development' });
+    let handler!: (req: { url: string }, res: { setHeader(k: string, v: string): void; end(b: Buffer): void }, next: () => void) => void;
+    config.plugins.find((p: { name?: string } | null) => p?.name === 'acjs-site-icons').configureServer({ middlewares: { use: (h: typeof handler) => { handler = h; } } });
+    const get = (url: string) => {
+      let body: Buffer | null = null;
+      handler({ url }, { setHeader: () => {}, end: (b) => { body = b; } }, () => {});
+      return body as Buffer | null;
+    };
+    for (const name of ['favicon.ico', ...ICONS.map(([n]) => n)]) expect(get(`/${name}`)?.equals(readFileSync(join(ROOT, 'deploy/web/site', name))), name).toBe(true);
+    expect(get('/client_portal.dat')).toBeNull();
+    expect(get('/')).toBeNull();
+  });
+
+  it('the committed site ships the icons this build writes', () => {
+    for (const name of ['favicon.ico', ...ICONS.map(([n]) => n)]) {
+      const shipped = readFileSync(join(ROOT, 'deploy/web/site', name));
+      const images = (b: Buffer) => (name.endsWith('.ico') ? icoImages(b).map((i) => i.image) : [png(b)]);
+      expect(images(shipped).map((i) => i.data.toString('base64')), name).toEqual(images(readFileSync(join(out, name))).map((i) => i.data.toString('base64')));
+    }
+  });
+});
+
+describe('/play-with-ai/', () => {
+  const MCP = 'https://bridge.playwebac.com/mcp';
+
+  it('gives the connector URL and each app\'s command as text that copies intact', () => {
+    const blocks = [...page('/play-with-ai/').querySelectorAll('pre.copy code')].map((c) => c.textContent!);
+    expect(blocks[0]).toBe(MCP);
+    expect(blocks).toContain(`claude mcp add --transport http webac ${MCP}`);
+    expect(blocks).toContain(`codex mcp add webac --url ${MCP}`);
+    expect(blocks).toContain('codex mcp login webac');
+    const vscode = blocks.find((b) => b.startsWith('code --add-mcp '))!;
+    expect(JSON.parse(vscode.match(/'(.*)'$/)![1])).toEqual({ name: 'webac', type: 'http', url: MCP });
+    expect(JSON.parse(blocks.find((b) => b.startsWith('{'))!)).toEqual({ mcpServers: { webac: { url: MCP } } });
+  });
+
+  it('links Claude\'s connector form with the name and URL filled in', () => {
+    const link = new URL(page('/play-with-ai/').querySelector('a[href^="https://claude.ai/"]')!.getAttribute('href')!);
+    expect(link.pathname).toBe('/customize/connectors');
+    expect(Object.fromEntries(link.searchParams)).toEqual({ modal: 'add-custom-connector', connectorName: 'webAC', connectorUrl: MCP });
+  });
+
+  it('says how to stop the AI, whose rules apply and what the AI app sees', () => {
+    const d = page('/play-with-ai/');
+    const commands = [...d.querySelectorAll('#control code')].map((c) => c.textContent);
+    expect(commands).toEqual(['/automation pause', '/automation resume', '/automation ai off', '/automation ai on', '/automation unpair', '/automation ai ask off']);
+    expect(d.querySelector('#rules')!.textContent).toMatch(/Some servers forbid automation.*You are responsible for your character/);
+    const text = d.body.textContent!;
+    expect(text).toContain('No game password is asked for');
+    expect(text).toContain("including nearby players' names and chat");
+    expect(text).toContain('not affiliated with the AI companies');
+  });
+
+  it('is in every page\'s nav and footer, its in-page links land, and llms-full.txt keeps the commands', () => {
+    for (const path of PAGE_PATHS) {
+      expect(page(path).querySelectorAll('.sitenav a[href="/play-with-ai/"], footer a[href="/play-with-ai/"]'), path).toHaveLength(2);
+      for (const a of page(path).querySelectorAll('a[href^="#"]')) expect(page(path).querySelector(a.getAttribute('href')!), `${path} ${a.getAttribute('href')}`).not.toBeNull();
+    }
+    expect(readFileSync(join(out, 'llms-full.txt'), 'utf8')).toContain(`\nclaude mcp add --transport http webac ${MCP}\n`);
+  });
+
+  it('Caddy revalidates every static page', () => {
+    const paths = readFileSync(join(ROOT, 'deploy/web/Caddyfile'), 'utf8').match(/@html path (.*)/)![1].split(' ');
+    for (const p of PAGE_PATHS) expect(paths).toEqual(expect.arrayContaining([p, `${p}index.html`]));
   });
 });
 

@@ -74,12 +74,14 @@ import { encodeSppHeader, stripSppHeader } from './spp.js';
 import { compatFor, NO_AUTOMATION_CONNECTOR_LINE, NO_AUTOMATION_PAGE_LINE, NO_AUTOMATION_POLICY, NO_AUTOMATION_REASON, parseNoAutomationServers, serverOfAccountKey } from './serverCompat.js';
 import { RoutineTokens, handleRoutines, readCharacterList, readCharacterList1999 } from './routines.js';
 import { AgentRelay, accountKey, type RelayPeer } from './relay.js';
-import { handleMcp, parseMcpTokens } from './mcpHttp.js';
+import { McpUsage, handleMcp, parseMcpTokens, type McpHooks } from './mcpHttp.js';
+import { metadataFetcher } from './clientMetadata.js';
+import { appIdOf } from '../../../packages/shared/src/mcp/aiApps.js';
 import { MAX_LINKED_ACCOUNTS, OAuthServer, Sealer, type OwnerOffer } from './oauth.js';
-import { handleOAuth } from './oauthHttp.js';
+import { OAuthRates, handleOAuth } from './oauthHttp.js';
 import { RoutineStore } from './routineStore.js';
 import {
-  type SessionProtocol, sessionProtocol, readGrant1999Ids, readTime1999, buildDisconnectPacket1999,
+  type SessionProtocol, sessionProtocol, readGrant1999Ids, readTime1999, buildDisconnectPacket1999, requestUrl,
 } from './protocol.js';
 import {
   EARLY_RESEND_MS, type EgressLease, type EgressManager, type LoginCredentialShape, loginCredentialShape, loginRefusedFields,
@@ -165,6 +167,8 @@ export interface BridgeDeps {
   egressEarlyResendMs?: readonly number[];
   /** How long a socket an early resend or the no-reply move retired is watched for late replies (default RETIRED_SOCKET_WATCH_MS). */
   egressRetiredWatchMs?: number;
+  /** How long a connector call waits for a tab on its way back (default RECONNECT_HOLD_MS; tests shorten it). */
+  relayHoldMs?: number;
 }
 
 export interface BridgeServer {
@@ -341,7 +345,11 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
   // OBS.upgrade-aborted — an admitted upgrade that never opened a session logs one line; a client
   // hammering half-open upgrades gets 10 lines a minute per address, no more.
   const upgradeAbortRate = new SlidingWindowCounter(10, 60_000, now);
-  const sweepTimer = setInterval(() => { connectRate.sweep(); upgradeAbortRate.sweep(); clientErrorRate.sweep(); clientPreworldRate.sweep(); clientAutomationRate.sweep(); clientPortalRate.sweep(); clientRefusalRate.sweep(); }, limits.connectRateWindowMs);
+  // The connector's sign-in routes per address, and pairing codes tried per account: a code is a 6-character secret,
+  // so nobody gets to guess at it.
+  const oauthRates = new OAuthRates(now);
+  const pairTries = new SlidingWindowCounter(10, 10 * 60_000, now);
+  const sweepTimer = setInterval(() => { connectRate.sweep(); upgradeAbortRate.sweep(); clientErrorRate.sweep(); clientPreworldRate.sweep(); clientAutomationRate.sweep(); clientPortalRate.sweep(); clientRefusalRate.sweep(); oauthRates.sweep(); pairTries.sweep(); }, limits.connectRateWindowMs);
   sweepTimer.unref?.();
   const sessions = new Set<Session>();
   /** Admitted-but-not-yet-open upgrades count against the global cap too. */
@@ -410,7 +418,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
   const routineTokens = new RoutineTokens(now, config.handoverSecret ? new Sealer(config.handoverSecret) : null);
   const routinesServer = (t: Target): string => (t.key === 'pinned' ? `local-${config.era ?? 'eor'}` : t.key);
   // POLICY.no-automation-worlds — worlds whose operators forbid automation (serverCompat.NO_AUTOMATION_WORLDS,
-  // BRIDGE_NO_AUTOMATION_SERVERS): no routines token or store and no Claude connector there; the page keeps only its
+  // BRIDGE_NO_AUTOMATION_SERVERS): no routines token or store and no AI connector there; the page keeps only its
   // information tools (the routines answer's `policy`).
   const noAutomation = config.noAutomationServers ?? parseNoAutomationServers(undefined);
   /** A routines server key's world forbids automation. */
@@ -425,6 +433,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
   // OBS.bridge-origin-logging: a telemetry post from a page that is not our site names its origin ("none": no header).
   const telemetryOrigin = (req: http.IncomingMessage) => foreignOriginField(req.headers.origin, config.allowedOrigins, true);
   const baseHandler = makeHttpHandler(metrics, snapshot, {
+    failed: (e) => requestFailed('post', e),
     metricsToken: config.metricsToken,
     clientErrors: (body, req) => {
       const ip = clientIp(req.socket.remoteAddress, req.headers, config.trustProxyHops, config.clientIpHeader);
@@ -532,12 +541,13 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
   });
   // AGENT.hosted-mcp-connector — /mcp relays an MCP client's tool calls to the account's own tab.
   const mcpTokens = parseMcpTokens(config.mcpTokens);
-  const relay = new AgentRelay(now);
+  // With a shared secret the pairings outlive this process, so tabs from before it are on their way back.
+  const relay = new AgentRelay(now, config.mcpOAuth && !!config.mcpSecret, deps.relayHoldMs);
   // Step 3: OAuth pairing (BRIDGE_MCP=on). Tokens are sealed with BRIDGE_MCP_SECRET, so nothing is stored.
   /**
-   * UX.connector-pairing-follows-player — a grant's own tabs (logged in, Claude on, not unpaired since) get its
-   * owner token once per connection, when the grant is made and whenever Claude calls: another tab of that browser
-   * can then join the grant with `/automation claude on` (docs/hosted-agent-connector.md §2.4). The token is never logged.
+   * UX.connector-pairing-follows-player — a grant's own tabs (logged in, AI play on, not unpaired since) get its
+   * owner token once per connection, when the grant is made and whenever the AI calls: another tab of that browser
+   * can then join the grant with `/automation ai on` (docs/hosted-agent-connector.md §2.4). The token is never logged.
    */
   const offerOwner = (offer: OwnerOffer): void => {
     for (const k of offer.keys) {
@@ -547,7 +557,15 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
       try { e.peer.send(JSON.stringify({ claudeOwner: { id: offer.id, token: offer.mint() } })); } catch { /* the socket is closing */ }
     }
   };
-  const oauth = config.mcpOAuth ? new OAuthServer({ issuer: config.mcpPublicUrl || `http://127.0.0.1:${config.wsPort}`, allow: config.mcpAccounts, now, secret: config.mcpSecret, fetchJson: async (u) => (await fetch(u, { signal: AbortSignal.timeout(5000) })).json(), onGrant: offerOwner }) : null;
+  /** BRIDGE_MCP_BLOCKED_APPS: apps switched off here for now, by id ("all": the connector is off, the game is not). */
+  const blockedApps = new Set(config.mcpBlockedApps);
+  const appBlocked = (app: string): string | null => (blockedApps.has('all') || blockedApps.has(appIdOf(app)) ? 'webAC\'s AI connector is switched off for this app right now. The game itself works as usual; try again later.' : null);
+  // OBS.mcp-usage — which AI apps play, how much, and what fails: one line per app every ten minutes, no accounts.
+  const mcpUsage = new McpUsage();
+  const usageTimer = setInterval(() => { for (const u of mcpUsage.take()) log('info', 'mcp_usage', u); }, 10 * 60_000);
+  usageTimer.unref?.();
+  const mcpHooks: McpHooks = { blocked: appBlocked, onConnect: (e) => log('info', 'mcp_connect', { ...e }), onCall: (e) => mcpUsage.add(e) };
+  const oauth = config.mcpOAuth ? new OAuthServer({ issuer: config.mcpPublicUrl || `http://127.0.0.1:${config.wsPort}`, allow: config.mcpAccounts, now, secret: config.mcpSecret, fetchJson: metadataFetcher(now), blocked: appBlocked, onGrant: offerOwner }) : null;
   // Without the secret every pairing ends with this process (and isn't shared with the other bridge during a drain).
   if (oauth) log(oauth.persistent ? 'info' : 'warn', 'mcp_oauth_on', { tokens: oauth.persistent ? 'sealed' : 'this-process', allowlist: config.mcpAccounts.length });
   const relayOn = mcpTokens.size > 0 || !!oauth;
@@ -585,8 +603,20 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
     const rule = why === 'foreign' ? {} : { rule: why };
     warnOriginRejected(`${why} ${origin} ${req.headers.upgrade ? 'ws' : 'http'} ${url.split('?')[0]}`, 'warn', 'connect_rejected', { ip, reason: 'origin', status: 403, origin, ...rule, url });
   }
+  // BUG.bridge-crash-bad-path: one bad request ends as a 4xx / 5xx for that request, never as an exception that
+  // takes the process (and every player on it) down.
+  const warnRequestFailed = keyedRateLimitedLog(log, ORIGIN_REJECT_LOG_MS, now);
+  const requestFailed = (where: string, e: unknown) => warnRequestFailed(where, 'error', 'request_failed', { where, error: e as Error });
   const httpServer = http.createServer((req, res) => {
-    const path = new URL(req.url ?? '/', 'http://bridge.local').pathname;
+    try { route(req, res); } catch (e) {
+      requestFailed('http', e);
+      if (!res.headersSent) { res.writeHead(500); res.end(); }
+    }
+  });
+  function route(req: http.IncomingMessage, res: http.ServerResponse): void {
+    // Every later parse of req.url (the origin rule, the routes) reads what this one accepted.
+    const path = requestUrl(req.url)?.pathname;
+    if (path === undefined) { res.writeHead(400, { 'content-type': 'text/plain', 'cache-control': 'no-store' }); res.end('Bad request\n'); return; }
     if (!originCheckExempt(path, !config.mcpConnectPage)) {
       const ip = clientIp(req.socket.remoteAddress, req.headers, config.trustProxyHops, config.clientIpHeader);
       const why = originRefusal(req, ip);
@@ -599,11 +629,13 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
         return;
       }
     }
-    if (path === '/routines') return handleRoutines(req, res, routineTokens, routineStore, (server) => (serverForbidsAutomation(server) ? { error: NO_AUTOMATION_REASON, policy: NO_AUTOMATION_POLICY } : null));
-    if (oauth && (path.startsWith('/.well-known/oauth') || path.startsWith('/oauth/'))) { void handleOAuth(req, res, oauth, config.mcpConnectPage).then((handled) => { if (!handled) baseHandler(req, res); }).catch((e) => { log('warn', 'oauth_error', { error: String((e as Error)?.message ?? e) }); if (!res.headersSent) { res.writeHead(500); res.end(); } }); return; }
-    if (path === '/mcp' && relayOn) { void handleMcp(req, res, mcpAuth, relay, oauth ? `${oauth.resource.replace(/\/mcp$/, '')}/.well-known/oauth-protected-resource` : null, connectorPolicy).catch((e) => { log('warn', 'mcp_error', { error: String((e as Error)?.message ?? e) }); if (!res.headersSent) { res.writeHead(500); res.end(); } }); return; }
+    if (path === '/routines') return handleRoutines(req, res, routineTokens, routineStore, (server) => (serverForbidsAutomation(server) ? { error: NO_AUTOMATION_REASON, policy: NO_AUTOMATION_POLICY } : null), (e) => requestFailed('routines', e));
+    // AI apps look for a connector's icon at its own host: ours is the site's.
+    if (oauth && path === '/favicon.ico') { res.writeHead(302, { location: 'https://playwebac.com/favicon.ico', 'cache-control': 'public, max-age=86400' }); res.end(); return; }
+    if (oauth && (path.startsWith('/.well-known/oauth') || path.startsWith('/oauth/'))) { void handleOAuth(req, res, oauth, config.mcpConnectPage, { ip: clientIp(req.socket.remoteAddress, req.headers, config.trustProxyHops, config.clientIpHeader), rates: oauthRates, log: (event, fields) => log('info', event, fields) }).then((handled) => { if (!handled) baseHandler(req, res); }).catch((e) => { log('warn', 'oauth_error', { error: String((e as Error)?.message ?? e) }); if (!res.headersSent) { res.writeHead(500); res.end(); } }); return; }
+    if (path === '/mcp' && relayOn) { void handleMcp(req, res, mcpAuth, relay, oauth ? `${oauth.resource.replace(/\/mcp$/, '')}/.well-known/oauth-protected-resource` : null, connectorPolicy, mcpHooks).catch((e) => { log('warn', 'mcp_error', { error: String((e as Error)?.message ?? e) }); if (!res.headersSent) { res.writeHead(500); res.end(); } }); return; }
     return baseHandler(req, res);
-  });
+  }
   const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: config.maxPayload });
 
   // ─── Admission ─────────────────────────────────────
@@ -797,6 +829,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
 
   httpServer.on('upgrade', (req: http.IncomingMessage, socket: Duplex, head: Buffer) => {
     socket.on('error', () => { /* client vanished mid-handshake */ });
+    if (!requestUrl(req.url)) { rejectUpgrade(socket, 400, 'Bad request'); return; }
     const upgradeAt = now();
     const ip = clientIp(req.socket.remoteAddress, req.headers, config.trustProxyHops, config.clientIpHeader);
     void admit(req, ip).then((a) => {
@@ -966,6 +999,9 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
         void cleanup('udp_error');
       });
       udp.on('message', (datagram: Buffer, rinfo: dgram.RemoteInfo) => {
+        try { onServerDatagram(datagram, rinfo); } catch (e) { requestFailed('server_datagram', e); }
+      });
+      const onServerDatagram = (datagram: Buffer, rinfo: dgram.RemoteInfo): void => {
         if (!config.allowAnyUdpSource && !isFromAce(rinfo, t.sourceAddrs, sourcePorts)) {
           metrics.drop('foreign_udp');
           warnForeign('warn', 'udp_foreign_source', { session: id, from: `${rinfo.address}:${rinfo.port}` });
@@ -1047,7 +1083,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
           metrics.addBytes('ws_out', msg.length);
           ws.send(msg);
         });
-      });
+      };
       return udp;
     }
 
@@ -1148,7 +1184,11 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
       wireUdp(udp);
     }
 
+    // BUG.bridge-crash-bad-path: a message the handler throws on is dropped; the session and the bridge go on.
     ws.on('message', (data: Buffer | ArrayBuffer | Buffer[], isBinary: boolean) => {
+      try { onBrowserMessage(data, isBinary); } catch (e) { requestFailed('ws_message', e); }
+    });
+    function onBrowserMessage(data: Buffer | ArrayBuffer | Buffer[], isBinary: boolean): void {
       if (session.closed) return;
       const buf = data instanceof ArrayBuffer ? Buffer.from(data) : Array.isArray(data) ? Buffer.concat(data) : data;
       liveness.heard();
@@ -1174,7 +1214,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
         // Planned handover (handover.ts): the old bridge's ticket and release, the new bridge's adopt.
         if (head === HANDOVER_TICKET_REQUEST) { handoverTicket(); return; }
         if (head === HANDOVER_RELEASE) { handoverRelease(); return; }
-        if (buf.subarray(0, 9).toString('utf8') === '{"adopt":') { void adoptSession(buf.toString('utf8')); return; }
+        if (buf.subarray(0, 9).toString('utf8') === '{"adopt":') { adoptSession(buf.toString('utf8')).catch((e) => requestFailed('adopt', e)); return; }
         // The relay's frames from the tab (agentResult / agentState).
         if (relayOn && relay.onText(relayPeer, buf.toString('utf8'), relayKeyOf())) return;
         const pairText = buf.toString('utf8');
@@ -1202,23 +1242,38 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
         if (pairText.startsWith('{"pair"') || pairText.startsWith('{"unpair"')) {
           const unpair = pairText.startsWith('{"unpair"');
           const key = relayKeyOf();
-          let r: { ok: boolean; message: string; at?: number };
-          if (!oauth) r = { ok: false, message: 'this server has no Claude connector' };
+          let r: { ok: boolean; message: string; at?: number; client?: string };
+          if (!oauth) r = { ok: false, message: 'this server has no AI connector' };
           else if (!key) r = { ok: false, message: 'log in first' };
           // POLICY.no-automation-worlds: no pairing from a tab on a world that forbids automation (an unpair still goes through).
           else if (!unpair && connectorPolicy(key)) r = { ok: false, message: connectorPolicy(key)! };
           // `at` (this bridge's clock) is what the tab keeps as its revokedBefore.
-          else if (unpair) { oauth.revokeAccount(key); r = { ok: true, message: 'every Claude connection for this account is revoked', at: now() }; }
+          else if (unpair) { oauth.revokeAccount(key); r = { ok: true, message: 'every AI connection for this account is revoked', at: now() }; }
           else {
-            let code = '';
-            try { code = String((JSON.parse(pairText) as { pair?: unknown }).pair ?? ''); } catch { /* not JSON */ }
-            r = oauth.pair(code, key, relay.entry(key)?.character ?? null);
+            // SEC.connector-pair-confirm — a code asks first (`confirm`): the game names who wants to play and the
+            // player says yes there (`confirmed`). A page from before that asks for a reload: a bare code would pair
+            // with whoever sent the player the code.
+            let f: { pair?: unknown; confirm?: unknown; confirmed?: unknown } = {};
+            try { f = JSON.parse(pairText) as typeof f; } catch { /* not JSON */ }
+            const code = String(f.pair ?? '').slice(0, 20);
+            if (!f.confirmed && !pairTries.hit(key)) r = { ok: false, message: 'too many codes tried; wait ten minutes' };
+            else if (f.confirmed) r = oauth.pair(code, key, relay.entry(key)?.character ?? null);
+            else if (!f.confirm) r = { ok: false, message: 'this page is from before an update: reload it, log in and type the code again' };
+            else {
+              const ask = oauth.ask(code, key);
+              if (ask.ok) {
+                log('info', 'mcp_pair_ask', { session: id, app: ask.client, verified: ask.verified });
+                ws.send(JSON.stringify({ pairAsk: { code: ask.code, client: ask.client, from: ask.from, verified: ask.verified } }));
+                return;
+              }
+              r = ask;
+            }
           }
-          if (key) log('info', unpair ? 'mcp_unpair' : 'mcp_pair', { session: id, ok: r.ok });
+          if (key) log('info', unpair ? 'mcp_unpair' : 'mcp_pair', { session: id, ok: r.ok, ...(r.ok ? {} : { why: r.message.slice(0, 120) }) });
           ws.send(JSON.stringify(unpair ? { unpaired: r } : { paired: r }));
           return;
         }
-        // `/automation claude on` in a tab whose account a Claude connection doesn't play yet (owner tokens), or a tab
+        // `/automation ai on` in a tab whose account an AI connection doesn't play yet (owner tokens), or a tab
         // putting its attachment back after a reconnect (held): as for a pairing code, only from a session the server
         // has logged in (or a relay link it vouched for), and for that session's own account.
         if (pairText.startsWith('{"claudeAttach"')) {
@@ -1230,7 +1285,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
           let r: Record<string, unknown>;
           if (!oauth) r = { ok: false, reason: 'no-connector', say };
           else if (!key) r = { ok: false, reason: 'login', say };
-          // POLICY.no-automation-worlds: a tab on a world that forbids automation joins no Claude connection.
+          // POLICY.no-automation-worlds: a tab on a world that forbids automation joins no AI connection.
           else if (connectorPolicy(key)) r = { ok: false, reason: 'no-automation', say };
           else {
             // The character in the world and the tab's own unpair time come from this session's state, not another session of the account.
@@ -1283,7 +1338,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
       if (handoverOnly && !adopted) return; // a handover socket carries nothing of its own
       if (buf.length < 20) return;
       handleGame(buf);
-    });
+    }
 
     /**
      * Egress state failed under this session (the state dir, a lock held too
@@ -1600,7 +1655,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
     }),
     shutdown: async () => {
       shuttingDown = true;
-      clearInterval(sweepTimer); clearInterval(tokenSweep);
+      clearInterval(sweepTimer); clearInterval(tokenSweep); clearInterval(usageTimer);
       registry?.stop();
       deps.directory?.stop();
       const closing = [...sessions].map(s => s.close('shutdown', 1001));

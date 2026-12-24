@@ -33,13 +33,19 @@
 # Steps, one after another (never in parallel; one browser at a time), grouped by server so each
 # server is up only while its steps run:
 #   playthrough-eor                tools/ac1999-playthrough.ts --era eor                  ACE           bridge :9097
+#   death-eor                      … --era eor --only death-respawn (dies in magic mode)  ACE           bridge :9097
 #   screen-eor                     tools/screen-regression-eras.sh --ui (ERAS=eor)        ACE           bridge :9097
 #   surfaces-eor (FULL tier only)  tools/perf-soak.ts --surfaces-only                     ACE           bridge :9097
 #   playthrough-classicace-customdm  … --era classicace-customdm                          ClassicACE    bridge :9098
+#   death-classicace-customdm      … --only death-respawn                                 ClassicACE    bridge :9098
 #   screen-classicace-customdm     … (ERAS=classicace-customdm)                           ClassicACE    bridge :9098
 #   screen-classic-dereth          … (ERAS=classic-dereth)                                GDL-Classic   bridge :9099
 #   playthrough-ac1999-retail      … --era ac1999-retail (the tool's default era)         AC1999 server bridge :9312
+#   death-ac1999-retail            … --only death-respawn                                 AC1999 server bridge :9312
 #   screen-ac1999-retail           … (ERAS=ac1999-retail; AC1999 lane added 2026-11-07)  AC1999 server bridge :9312
+# death-<era> (BUG.respawn-keeps-combat-stance, 2026-12-24) are play-through runs of their own on their own accounts
+# (lgdieeor / lgdiedm / lgdie99): each death adds 5% vitae and can drop items, which the play-throughs' persistent
+# characters must not carry. The fast tier plays them when its scope names death-respawn (combat, magic, movement, broad).
 # surfaces-eor (TOOL.gpu-surface-soak, 2026-12-21) counts the IOSurfaces this browser's GPU process holds through
 # 144 panel toggles and a graphics loss (docs/performance-budgets.md "GPU surfaces"): BUG.text-canvas-backing-churn
 # climbed to the GPU process's 16,384 limit with every other count flat. It judges surfaces only on a Mac with the
@@ -81,8 +87,8 @@ cd "$ROOT"
 . "$ROOT/tools/lib/deploy-gate.sh"
 MAIN="$(cd "$(git rev-parse --path-format=absolute --git-common-dir)/.." && pwd)"
 
-ALL_STEPS=(playthrough-eor screen-eor surfaces-eor playthrough-classicace-customdm screen-classicace-customdm screen-classic-dereth playthrough-ac1999-retail screen-ac1999-retail)
-FAST_STEPS=(playthrough-eor screen-eor playthrough-classicace-customdm screen-classic-dereth playthrough-ac1999-retail screen-ac1999-retail)
+ALL_STEPS=(playthrough-eor death-eor screen-eor surfaces-eor playthrough-classicace-customdm death-classicace-customdm screen-classicace-customdm screen-classic-dereth playthrough-ac1999-retail death-ac1999-retail screen-ac1999-retail)
+FAST_STEPS=(playthrough-eor death-eor screen-eor playthrough-classicace-customdm death-classicace-customdm screen-classic-dereth playthrough-ac1999-retail death-ac1999-retail screen-ac1999-retail) # death-*: scope_own_runs
 PLAN=0 RESUME=0 BASE_REF="" EXPECT="" ONLY="" FAST=0 KEEP_SERVERS="" NO_GPU="${LIVE_GATE_NO_GPU:-}" BASE_CACHE_ON=1
 usage() { sed -n '6,15p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 while [ $# -gt 0 ]; do
@@ -115,7 +121,7 @@ if [ -n "$ONLY" ]; then
 fi
 
 # ── Each step's era: server containers, start/stop, bridge port and target ──
-step_era() { case "$1" in playthrough-*) echo "${1#playthrough-}" ;; screen-*) echo "${1#screen-}" ;; surfaces-*) echo "${1#surfaces-}" ;; esac; }
+step_era() { case "$1" in playthrough-*) echo "${1#playthrough-}" ;; death-*) echo "${1#death-}" ;; screen-*) echo "${1#screen-}" ;; surfaces-*) echo "${1#surfaces-}" ;; esac; }
 era_containers() { case "$1" in
   eor) echo "ace-db ace-server" ;; classicace-customdm) echo "classicace-db classicace-server" ;;
   classic-dereth) echo "gdl-classic-db gdl-classic-server" ;; ac1999-retail) echo "acjs-ac1999-db acjs-ac1999-server" ;; esac; }
@@ -134,6 +140,9 @@ era_bridge() { case "$1" in
 # admin. AC1999 account names are 8 characters at most. LIVE_GATE_ACCOUNT_<EOR|DM|AC1999> override.
 era_account() { case "$1" in
   eor) echo "${LIVE_GATE_ACCOUNT_EOR:-lgateeor}" ;; classicace-customdm) echo "${LIVE_GATE_ACCOUNT_DM:-lgatedm}" ;; ac1999-retail) echo "${LIVE_GATE_ACCOUNT_AC1999:-lgate99}" ;; esac; }
+# The accounts the death-<era> steps die on, and nothing else plays (vitae, dropped items). LIVE_GATE_DEATH_ACCOUNT_<EOR|DM|AC1999> override.
+death_account() { case "$1" in
+  eor) echo "${LIVE_GATE_DEATH_ACCOUNT_EOR:-lgdieeor}" ;; classicace-customdm) echo "${LIVE_GATE_DEATH_ACCOUNT_DM:-lgdiedm}" ;; ac1999-retail) echo "${LIVE_GATE_DEATH_ACCOUNT_AC1999:-lgdie99}" ;; esac; }
 # 0 when the era's server has the account (its auth database), 1 when not, 2 when it can't be read.
 account_exists() { # era account
   local n
@@ -221,11 +230,21 @@ compute_scope() { # base
 }
 scope_field() { printf '%s\n' "$SCOPE_TSV" | awk -F'\t' -v k="$1" '$1 == k {print $2; exit}'; }
 scope_steps() { scope_field "steps-$1"; }
+# The fast tier leaves the death-<era> steps out (of the run and of what the stamp needs) unless its scope names
+# death-respawn. Steps named with --steps run anyway.
+scope_own_runs() {
+  local s kept=()
+  case ",$(scope_field own-runs)," in *,death-respawn,*) return 0 ;; esac
+  for s in "${TIER_STEPS[@]}"; do case "$s" in death-*) ;; *) kept+=("$s") ;; esac; done
+  TIER_STEPS=("${kept[@]}")
+  [ -n "$ONLY" ] || STEPS=("${kept[@]}")
+}
 
 if [ "$PLAN" = 1 ]; then
   echo "[live-gate] $TIER plan for $SHORT (no stamp: --plan starts nothing)"
   if [ "$FAST" = 1 ]; then
     if b="$(resolve_base)" && compute_scope "$b"; then
+      scope_own_runs
       echo "  scope ($SCOPE_FILES changed files since ${b:0:12}): areas $SCOPE_AREAS"
       for e in eor classicace-customdm ac1999-retail; do echo "    play-through $e --only $(scope_steps "$e")"; done
       echo "    captures: $SCOPE_CAPTURES (+ the pre-world flow; each era within its own set)"
@@ -425,16 +444,19 @@ run_step() {
   [ -n "${LIVE_GATE_NO_STACK:-}" ] || wait_machine
   t0=$(date +%s)
   case "$step" in
-    playthrough-*)
+    playthrough-*|death-*)
       [ -n "${LIVE_GATE_NO_STACK:-}" ] || ensure_vite || return 1
-      report="$RUN/playthrough-$era"
+      report="$RUN/$step"
       rm -rf "$report"
-      acct="$(era_account "$era")"
+      case "$step" in death-*) acct="$(death_account "$era")" ;; *) acct="$(era_account "$era")" ;; esac
       [ -n "${LIVE_GATE_NO_STACK:-}" ] || ensure_account "$era" "$acct" "$port" "$step"
       ensure_admin "$era" "$acct" || say "$step: could not make $acct an admin (the regression steps will skip their spawns)"
       args=(--era "$era" --base "http://localhost:${VITE_PORT:-0}/" --bridge "ws://localhost:$port" --out "$report" --admin)  # the regression steps spawn what they need (local admin test accounts)
       [ -n "$acct" ] && args+=(--account "$acct")
-      [ "$FAST" = 1 ] && args+=(--only "$(scope_steps "$era")")
+      case "$step" in
+        death-*) args+=(--only death-respawn) ;;
+        *) [ "$FAST" = 1 ] && args+=(--only "$(scope_steps "$era")") ;;
+      esac
       [ -n "$NO_GPU" ] && args+=(--swiftshader)
       say "$step: npx tsx tools/ac1999-playthrough.ts ${args[*]}"
       run_cmd "$step" "$log" npx tsx tools/ac1999-playthrough.ts "${args[@]}"; rc=$?
@@ -474,6 +496,7 @@ BASE_SHA="$(resolve_base)" || BASE_SHA=""
 [ -n "$BASE_SHA" ] || { say "could not resolve the screen-regression base (pass --base <ref>)"; exit 2; }
 if [ "$FAST" = 1 ]; then
   compute_scope "$BASE_SHA" || { say "could not compute the fast tier's scope (tools/live-gate-scope.ts --base ${BASE_SHA:0:12}); run the full tier or fix the scope tool"; exit 2; }
+  scope_own_runs
   printf '%s\n' "$SCOPE_TSV" > "$RUN/scope.tsv"
   say "fast scope: $SCOPE_FILES changed file(s) since ${BASE_SHA:0:12} → areas $SCOPE_AREAS (per file: ${RUN#"$ROOT"/}/scope.tsv)"
   for e in eor classicace-customdm ac1999-retail; do say "  play-through $e --only $(scope_steps "$e")"; done

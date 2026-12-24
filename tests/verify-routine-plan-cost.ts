@@ -573,6 +573,8 @@ describe('PERF.routine-standby-upkeep: the stand-by upkeep (Run Macro off) and a
     vi.spyOn(console, 'log').mockImplementation(() => {});
     host = new FakeHost();
     (host as unknown as Record<string, unknown>).spellTableData = () => ({ spells: new Map() });
+    // No agent attached, as for every player who only uses the plugins (one attached adds a supplies look every 3 s).
+    (host as unknown as Record<string, unknown>).agentAttached = () => false;
     reads = 0;
     const inv = host.inventory;
     host.inventory = () => { reads++; return inv(); };

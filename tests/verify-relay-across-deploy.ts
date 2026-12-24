@@ -73,8 +73,8 @@ describe('the connector follows the tab across a bridge deploy', () => {
     udp.on('message', (_m, r) => got.push(r));
     await new Promise<void>((r) => udp.bind(0, '127.0.0.1', () => r()));
     closers.push(() => udp.close());
-    const a = createBridgeServer(config(udp.address().port), { log: () => {} });
-    const b = createBridgeServer(config(udp.address().port, secretB), { log: () => {} });
+    const a = createBridgeServer(config(udp.address().port), { log: () => {}, relayHoldMs: 100 });
+    const b = createBridgeServer(config(udp.address().port, secretB), { log: () => {}, relayHoldMs: 100 });
     const portA = await a.listen();
     const portB = await b.listen();
     closers.push(() => a.shutdown(), () => b.shutdown());
@@ -119,13 +119,13 @@ describe('the connector follows the tab across a bridge deploy', () => {
     return { game, gameText, link, linkLog, tab };
   }
 
-  it('before: /mcp on the new deployment says "not open"; after the drain notice it plays the tab still on the old one', async () => {
+  it('before: /mcp on the new deployment waits for the tab, then says it is reconnecting; after the drain notice it plays the tab still on the old one', async () => {
     const env = await bridgePair();
     const t = await tabOn(env);
     expect((await observe(env.portA)).isError).toBeUndefined(); // the old bridge plays it
 
     // The deploy: B is up, A drains. Claude's calls now reach B, which has never seen the tab: the bug.
-    expect((await observe(env.portB)).content[0].text).toMatch(/your game is not open/);
+    expect((await observe(env.portB)).content[0].text).toMatch(/game tab is reconnecting after a short interruption.*The pairing is fine/);
     const drained = env.a.drain(60_000);
     await until(() => t.gameText.includes(DRAINING_HANDOVER_FRAME)); // the shared secret also lets the bridges hand sessions over
     await until(() => t.link.linked);
@@ -142,7 +142,7 @@ describe('the connector follows the tab across a bridge deploy', () => {
     t.game.close();
     expect(await drained).toBe('empty');
     await until(() => env.b.snapshot().sessions === 0);
-  }, 15_000);
+  }, 30_000);
 
   it('a pairing code typed while the game\'s bridge drains goes over the link, where the connect page\'s code waits', async () => {
     const env = await bridgePair();
@@ -160,7 +160,7 @@ describe('the connector follows the tab across a bridge deploy', () => {
       const real = (t.link as unknown as { o: { onPairing: (r: unknown) => void } }).o;
       real.onPairing = (r) => { replies.push(JSON.stringify(r)); res(); };
     });
-    expect(t.link.send(JSON.stringify({ pair: code }))).toBe(true);
+    expect(t.link.send(JSON.stringify({ pair: code, confirmed: true }))).toBe(true);
     await replied;
     expect(JSON.parse(replies[0])).toMatchObject({ kind: 'paired', ok: true });
   }, 15_000);

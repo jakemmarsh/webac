@@ -1,22 +1,26 @@
 {
   "/how-to-play-asherons-call/": {
-    "hash": "a185b959",
+    "hash": "73beb22d",
     "date": "2026-12-22"
   },
   "/servers/": {
-    "hash": "484c06cf",
+    "hash": "cb1b8dbf",
     "date": "2026-12-18"
   },
   "/mac-linux/": {
-    "hash": "21629e29",
+    "hash": "f2cf51ff",
     "date": "2026-12-01"
   },
   "/eras/": {
-    "hash": "1f8f11fe",
+    "hash": "ca24cc39",
     "date": "2026-12-18"
   },
   "/about/": {
-    "hash": "aec05f93",
+    "hash": "764c2821",
     "date": "2026-12-18"
+  },
+  "/play-with-ai/": {
+    "hash": "ed0071ca",
+    "date": "2026-12-24"
   }
 }

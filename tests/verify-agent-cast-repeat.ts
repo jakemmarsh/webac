@@ -264,7 +264,7 @@ describe('ac_cast repeat', () => {
     await vi.advanceTimersByTimeAsync(700);
     api.stopMoving();
     const r2 = await settle(q, 1000);
-    expect(r2.message).toMatch(/stopped: interrupted \(stopped\)/);
+    expect(r2.message).toMatch(/stopped: interrupted \(stopped[^)]*\)/);
     const sent2 = castsSent;
     await vi.advanceTimersByTimeAsync(10_000);
     expect(castsSent).toBe(sent2);
@@ -316,11 +316,11 @@ describe('ac_cast repeat', () => {
     await vi.advanceTimersByTimeAsync(200);
     api.stopMoving();
     const r = await walk;
-    expect(r.message).toMatch(/interrupted \(stopped\)/);
+    expect(r.message).toMatch(/interrupted \(stopped[^)]*\)/);
     const done = api.eventsSince().filter((e) => e.type === 'task-done').map((e) => e.text);
     expect(done.length).toBe(1);
     const label = done[0].slice(0, done[0].indexOf(': '));
     expect(done[0].startsWith(`${label}: ${label}: `)).toBe(false);
-    expect(done[0]).toMatch(/: interrupted \(stopped\)$/);
+    expect(done[0]).toMatch(/: interrupted \(stopped[^)]*\)$/);
   });
 });

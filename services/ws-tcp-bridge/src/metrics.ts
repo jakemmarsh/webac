@@ -149,6 +149,8 @@ export function makeHttpHandler(
     clientErrors?: ((body: unknown, req: IncomingMessage) => number) | null;
     /** RELEASE.preworld-outcomes — POST /client-preworld, the same contract (clientPreworld.ts). */
     clientPreworld?: ((body: unknown, req: IncomingMessage) => number) | null;
+    /** A report route threw: that request answers 500 (the body arrives after the handler returned, so nothing above can catch it). */
+    failed?: (e: unknown) => void;
   },
 ): (req: IncomingMessage, res: ServerResponse) => void {
   return (req, res) => {
@@ -175,7 +177,8 @@ export function makeHttpHandler(
         if (tooBig) return send(413, 'text/plain', 'too large\n', corsPost);
         let body: unknown = null;
         try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { body = null; }
-        const status = handle(body, req);
+        let status = 500;
+        try { status = handle(body, req); } catch (e) { opts.failed?.(e); }
         res.writeHead(status, { 'cache-control': 'no-store', ...corsPost });
         res.end();
       });

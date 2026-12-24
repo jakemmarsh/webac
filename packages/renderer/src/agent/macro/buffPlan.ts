@@ -331,6 +331,25 @@ const WEAPON_ITEM_TYPES = 0x1 | 0x100 | 0x8000;
 /** The plan's order: creature first, then life, then item (attributes, skills, vitals, armor, prots, banes, weapon). */
 const KIND_ORDER: BuffTarget['kind'][] = ['attribute', 'skill', 'vitalRegen', 'vitalMax', 'naturalArmor', 'protection', 'bane', 'armorValue', 'weapon', 'other'];
 
+/** The attributes behind every casting skill (every magic school's formula, and Mana Conversion's, is a share of Focus + Self). */
+const CASTING_ATTRIBUTES = new Set(['focus', 'self']);
+
+/**
+ * The plan's rank. First what raises your casting, each step before what it raises, as a player buffs: Focus and Self, then
+ * Creature Enchantment (every mastery, attribute and skill buff is a Creature spell), then the other schools and Mana
+ * Conversion; then the rest by KIND_ORDER. The plan is made afresh at each step, so what comes after is cast at the level
+ * these allow, once. VTank's own order within its buff rule is not known (docs/vtank-macro-behavior.md §3).
+ */
+function planRank(t: BuffTarget): number {
+  if (t.kind === 'attribute' && CASTING_ATTRIBUTES.has(t.attribute.toLowerCase())) return 0;
+  if (t.kind === 'skill') {
+    const s = normSkill(t.skill);
+    if (s === 'creature enchantment') return 1;
+    if (s in SCHOOL_NAMES || s === 'mana conversion') return 2;
+  }
+  return 3 + KIND_ORDER.indexOf(t.kind);
+}
+
 /** The school a PlanSpell names, as the spell table's number. */
 const SCHOOL_NAMES: Record<string, number> = { 'war magic': 1, 'life magic': 2, 'item enchantment': 3, 'creature enchantment': 4, 'void magic': 5 };
 
@@ -496,7 +515,7 @@ export function planBuffs(input: BuffPlanInput): { wanted: PlannedBuff[]; due: P
       const onItem = input.itemRemaining(target, best, f.target.kind === 'weapon' ? f.target.aura : undefined);
       if (onItem !== null && (remaining === null || onItem > remaining)) remaining = onItem;
     }
-    wanted.push({ spell: best, target, why, remaining, order: KIND_ORDER.indexOf(t), ...(f.target.kind === 'weapon' ? { aura: f.target.aura } : {}), ...(stronger ? { stronger } : {}) });
+    wanted.push({ spell: best, target, why, remaining, order: planRank(f.target), ...(f.target.kind === 'weapon' ? { aura: f.target.aura } : {}), ...(stronger ? { stronger } : {}) });
   }
   wanted.sort((a, b) => a.order - b.order || a.spell.category - b.spell.category);
   const out: PlannedBuff[] = wanted.map(({ order: _o, ...b }) => b);

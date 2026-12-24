@@ -9,6 +9,7 @@
  * 5. Negative framerate (door close) not playing in reverse
  */
 
+import { CharacterAnimController } from '../packages/renderer/src/animation/CharacterAnimController.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // ── Minimal mocks for the animation system ──
@@ -234,26 +235,22 @@ describe('Animation System Regressions', () => {
   });
 
   describe('Combat stance toggle', () => {
-    it('CharacterAnimController should not have per-frame stance enforcement', () => {
-      // The old approach of enforcing stance every frame in update() caused
-      // run animations to restart. The fix is to block server events at the
-      // SOM level instead.
-      const fs = require('fs');
-      const ctrlSource = fs.readFileSync(
-        'packages/renderer/src/animation/CharacterAnimController.ts', 'utf8'
-      );
-
-      // Should NOT have the old enforcement pattern
-      expect(ctrlSource).not.toContain('overrideStyleId');
-      // Should NOT re-apply stance every frame
-      const lines = ctrlSource.split('\n');
-      const enforceLines = lines.filter((l: string) =>
-        l.includes('currentStyleId') &&
-        l.includes('currentStanceId') &&
-        !l.trim().startsWith('//') &&
-        !l.trim().startsWith('*')
-      );
-      expect(enforceLines).toHaveLength(0);
+    it('CharacterAnimController does not re-apply its stance every frame', () => {
+      // Enforcing the stance in update() restarted the run animation; a style
+      // the server set on the sequence stays until setStance is called.
+      const changes: number[] = [];
+      const mm = {
+        currentStyleId: 0x8000003d, isDead: false, isPlayingAction: false, activeMotionTable: null, motionTableState: null,
+        changeStyle(id: number) { changes.push(id); this.currentStyleId = id; return true; },
+        setForwardMotion: () => true, requestMotion: () => true, queueAction: () => {}, removeLinkAnimations: () => {},
+      };
+      const ctrl = new CharacterAnimController(mm as never);
+      ctrl.setStance(0x80000049);
+      expect(changes).toEqual([0x80000049]);
+      mm.currentStyleId = 0x8000003c;
+      for (let i = 0; i < 10; i++) ctrl.update(0.05, { isRunning: true, isMovingForward: i > 4 } as never);
+      expect(changes).toEqual([0x80000049]);
+      expect(mm.currentStyleId).toBe(0x8000003c);
     });
   });
 

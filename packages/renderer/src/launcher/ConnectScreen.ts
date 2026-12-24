@@ -1,5 +1,5 @@
 /**
- * AGENT.hosted-mcp-connector — "Connect Claude", the page Claude's connect
+ * AGENT.hosted-mcp-connector — "Connect <AI app>", the page an AI app's connect
  * button opens (the bridge's /oauth/authorize redirects to
  * playwebac.com/?connect=<request>). Drawn like the launcher, from the same
  * pre-world DAT art (layout 0x21000004 backdrop, the DialogFactory plate, the
@@ -8,16 +8,17 @@
  *   waiting  the pairing code to type in game chat (/automation pair ABC-123),
  *            polled until the game has sent it. The command is selectable text
  *            over the bitmap font, and COPY (the CREDITS slot) copies it;
- *   paired   who Claude would play; ALLOW (the ENTER ellipse) / DENY, and the
+ *   paired   who the AI would play; ALLOW (the ENTER ellipse) / DENY, and the
  *            character scope (ONLY ONE / ANY ONE) on the CUSTOM… slot when a character is in the world;
- *   then     back to Claude (its OAuth callback), or "expired".
+ *   then     back to the AI app (its OAuth callback), or "expired".
  *
  * No login happens here: the game tab the player logged in sends the code,
  * so this page never sees a password. It only talks to the configured
- * bridge, and only ever navigates to Claude's own callbacks.
+ * bridge, and only ever navigates to a known AI app's own address or this computer.
  */
 import { CHARSEL_LAYOUT, LAUNCHER_TEXT, coverLauncherBakedLabels, launcherPlateButton, wrapLines, type LauncherKit } from './LauncherScreen.js';
 import { descRef } from '../ui/DatTextStyle.js';
+import { UNNAMED_AI, isAppReturn } from '@ac/shared';
 import { CONNECT_RETRY_MS, CONNECT_STATUS_MAX_FAILURES } from '../session/RetryPolicy.js';
 
 const EL_WORLD_BOX = 0x1000039b;
@@ -37,6 +38,9 @@ export interface ConnectStatus {
   state: 'waiting' | 'paired' | 'expired';
   code?: string;
   client?: string;
+  /** Where the answer goes, and whether that address proves the app's name. */
+  from?: string;
+  verified?: boolean;
   /** server:account, as the bridge keys it. */
   account?: string;
   character?: string | null;
@@ -68,20 +72,6 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   } catch { return false; }
 }
 
-/** Where a decision may send the browser: Claude's callbacks and loopback (Claude Code), as the bridge allows. */
-export function isClaudeCallback(url: string): boolean {
-  try {
-    const u = new URL(url);
-    if (u.protocol === 'https:' && (u.host === 'claude.ai' || u.host === 'claude.com') && u.pathname === '/api/mcp/auth_callback') return true;
-    return u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost') && !u.username && !u.password;
-  } catch { return false; }
-}
-
-/**
- * The bridge answered, but not with a pairing status: an HTTP error (a bridge
- * with the connector off has no /oauth routes and answers 404) or a body that
- * is not a status. Unlike a network failure, retrying will not change it.
- */
 export class ConnectAnswerError extends Error {
   constructor(readonly httpStatus: number | null) {
     super(httpStatus === null ? 'the pairing status was not readable' : `the pairing status call answered HTTP ${httpStatus}`);
@@ -119,9 +109,11 @@ export function bridgeConnectApi(origin: string, fetchImpl: typeof fetch = fetch
 export type ConnectOutcome = 'allowed' | 'denied' | 'expired' | 'error';
 
 /** The bridge answered, but has no pairing for this page (connector off, or not a status). */
-export const CONNECT_NO_SERVICE_TEXT = 'This game server doesn\'t recognise this connect link. It may be from an older attempt, or the server may not take Claude connections.';
+export const CONNECT_NO_SERVICE_TEXT = 'This game server doesn\'t recognise this connect link. It may be from an older attempt, or the server may not take AI connections.';
 /** Status calls kept failing. */
 export const CONNECT_UNREACHABLE_TEXT = 'The game\'s server didn\'t answer, so this connect link can\'t be checked. It may have expired, or the server may be down.';
+
+const HEADING_NAME_MAX = 24;
 
 export class ConnectScreen {
   private status: ConnectStatus = { state: 'waiting' };
@@ -140,7 +132,7 @@ export class ConnectScreen {
 
   constructor(private readonly kit: LauncherKit, private readonly api: ConnectApi, private readonly req: string) {}
 
-  /** Draw the screen and resolve when the browser goes back to Claude (or the pairing ends). */
+  /** Draw the screen and resolve when the browser goes back to the AI app (or the pairing ends). */
   run(): Promise<ConnectOutcome> {
     const done = new Promise<ConnectOutcome>((r) => { this.finish = r; });
     this.build();
@@ -150,7 +142,11 @@ export class ConnectScreen {
 
   private get dim(): string | undefined { return this.kit.textColor(LAUNCHER_TEXT.button, UI_STATE_DISABLED) ?? undefined; }
   private get accountName(): string { const a = this.status.account ?? ''; return a.slice(a.lastIndexOf(':') + 1); }
-  private get client(): string { return this.status.client || 'Claude'; }
+  private get client(): string { return this.status.client || UNNAMED_AI; }
+  /** The heading's name: a program names itself at any length, and a third line pushed the last one out of the box. */
+  private get headingName(): string { const n = this.client; return n.length > HEADING_NAME_MAX ? `${n.slice(0, HEADING_NAME_MAX - 1).trimEnd()}…` : n; }
+  /** The app's name inside a sentence. */
+  private get ai(): string { return this.status.client || 'your AI'; }
 
   private async poll(): Promise<void> {
     let failures = 0;
@@ -183,7 +179,7 @@ export class ConnectScreen {
     }
   }
 
-  /** End on the error plate with `note` (no retry: start again from Claude). */
+  /** End on the error plate with `note` (no retry: start again from the AI app). */
   private fail(note: string): void {
     this.phase = 'error';
     this.note = note;
@@ -197,13 +193,13 @@ export class ConnectScreen {
     this.render();
     let r: { redirect?: string; error?: string };
     try { r = await this.api.decide(this.req, approve, approve && this.only); } catch (e) { r = { error: (e as Error).message || 'network error' }; }
-    if (r.redirect && isClaudeCallback(r.redirect)) {
+    if (r.redirect && isAppReturn(r.redirect)) {
       this.api.navigate(r.redirect);
       this.finish?.(approve ? 'allowed' : 'denied');
       return;
     }
     this.phase = 'error';
-    this.note = r.error ?? 'the answer from the server was not a Claude address';
+    this.note = r.error ?? 'the answer from the server was not an AI app\'s address';
     this.render();
     this.finish?.('error');
   }
@@ -237,7 +233,7 @@ export class ConnectScreen {
 
     this.allowBtn = launcherPlateButton(this.kit, inner, EL_ENTER, 239, 289, 211, 211, 'ALLOW', LAUNCHER_TEXT.enter, [0x06004cb2, 0x06004cb3, 0x06004cb3], () => void this.decide(true));
     this.allowBtn.classList.add('connect-allow');
-    this.allowBtn.setAttribute('aria-label', 'Allow Claude to play');
+    this.allowBtn.setAttribute('aria-label', 'Allow the AI to play');
     this.scopeBtn = launcherPlateButton(this.kit, inner, EL_DELETE, 36, 522, 170, 99, 'ONLY ONE', LAUNCHER_TEXT.button, PLATE_FACES, () => { this.only = !this.only; this.render(); });
     this.scopeBtn.classList.add('connect-scope');
     this.denyBtn = launcherPlateButton(this.kit, inner, EL_EXIT, 615, 522, 170, 99, 'DENY', descRef(CHARSEL_LAYOUT, EL_EXIT), PLATE_FACES, () => void this.decide(false));
@@ -284,11 +280,13 @@ export class ConnectScreen {
     const code = this.status.code ? `${this.status.code.slice(0, 3)}-${this.status.code.slice(3)}` : '…';
     switch (this.phase) {
       case 'waiting':
-        para(`Connect ${this.client}`, LAUNCHER_TEXT.title);
-        para('Log in to the game with the character Claude should play (in another tab, or on another device), then type this in chat:', body, undefined, 8);
+        para(`Connect ${this.headingName}`, LAUNCHER_TEXT.title);
+        // A program on this computer names itself; a known app's address proves its name (aiApps.ts).
+        if (this.status.verified === false) para('That is the name a program on this computer gives itself.', body, this.dim, 4);
+        para('Log in to the game with the character it should play, in another tab, then type this in chat:', body, undefined, 8);
         out.push({ text: `/automation pair ${code}`, ref: LAUNCHER_TEXT.title, gap: 10, select: true });
-        para('The code lasts 10 minutes. Several accounts? Type it in each one\'s tab. No password is asked for or kept: the game you are logged in to confirms it is you.', body, this.dim, 10);
-        para(this.note ?? (this.copied ? 'Copied. Paste it into the game\'s chat. Waiting for the code from the game…' : 'Waiting for the code from the game… COPY copies the command.'), body, this.dim, 10);
+        para('Then say Yes in the game. The code lasts 10 minutes. No password is asked for or kept.', body, this.dim, 10);
+        para(this.note ?? (this.copied ? 'Copied. Paste it into the game\'s chat. Waiting for the code from the game…' : 'Waiting for the code from the game…'), body, this.dim, 10);
         break;
       case 'paired':
       case 'leaving': {
@@ -296,35 +294,35 @@ export class ConnectScreen {
         if (accts.length > 1) {
           const name = (a: string) => a.slice(a.lastIndexOf(':') + 1);
           const chars = accts.map((a) => a.character).filter((c): c is string => !!c);
-          para(`Let ${this.client} play?`, LAUNCHER_TEXT.title);
+          para(`Let ${this.headingName} play?`, LAUNCHER_TEXT.title);
           para(`Accounts: ${accts.map((a) => (a.character ? `${name(a.account)} (${a.character})` : name(a.account))).join(', ')}`, body, undefined, 8);
-          para(chars.length && this.only ? `Claude may play only ${chars.join(', ')}.` : 'Claude may play any character on these accounts.', body, undefined, 8);
+          para(chars.length && this.only ? `It may play only ${chars.join(', ')}.` : 'It may play any character on these accounts.', body, undefined, 8);
           if (chars.length) para('ONLY ONE / ANY ONE (bottom left) switches between these characters and any of yours.', body, this.dim);
           if (this.phase === 'paired') para(`Another account too? Type /automation pair ${code} in its tab.`, body, this.dim, 8);
-          para(this.phase === 'leaving' ? 'Returning to Claude…' : 'Press ALLOW to let it play, or DENY.', body, undefined, 8);
+          para(this.phase === 'leaving' ? `Returning to ${this.ai}…` : 'Press ALLOW to let it play, or DENY.', body, undefined, 8);
           break;
         }
         const ch = this.status.character;
-        para(`Let ${this.client} play?`, LAUNCHER_TEXT.title);
+        para(`Let ${this.headingName} play?`, LAUNCHER_TEXT.title);
         para(`Account: ${this.accountName}`, body, undefined, 8);
         if (ch) para(`In the world now: ${ch}`, body);
-        para(ch && this.only ? `Claude may play only ${ch}.` : 'Claude may play any character on this account.', body, undefined, 8);
+        para(ch && this.only ? `It may play only ${ch}.` : 'It may play any character on this account.', body, undefined, 8);
         // The plate buttons fit about 8 characters (CUSTOM…, CREDITS), so the scope button says ONLY ONE / ANY ONE.
         if (ch) para('ONLY ONE / ANY ONE (bottom left) switches between this character and any of yours.', body, this.dim);
-        para(this.phase === 'leaving' ? 'Returning to Claude…' : 'Press ALLOW to let it play, or DENY.', body, undefined, 8);
-        para('In the game, acting yourself takes control back; /automation pause stops Claude and /automation unpair disconnects it.', body, this.dim, 10);
+        para(this.phase === 'leaving' ? `Returning to ${this.ai}…` : 'Press ALLOW to let it play, or DENY.', body, undefined, 8);
+        para('In the game, acting yourself takes control back; /automation pause stops it and /automation unpair disconnects it.', body, this.dim, 10);
         break;
       }
       case 'expired':
         // The bridge answers 'expired' for an id it never issued too (a mistyped or old link, or one from
         // before a bridge restart): pending pairings live in its memory.
         para('This pairing has expired', LAUNCHER_TEXT.title);
-        para('Codes last 10 minutes, and a link from an earlier attempt no longer works. Start again from Claude\'s connect button.', body, undefined, 8);
+        para('Codes last 10 minutes, and a link from an earlier attempt no longer works. Start again from your AI app\'s connect button.', body, undefined, 8);
         break;
       case 'error':
-        para('Couldn\'t connect Claude', LAUNCHER_TEXT.title);
+        para('Couldn\'t connect', LAUNCHER_TEXT.title);
         para(this.note ?? 'Something went wrong.', body, undefined, 8);
-        para('Start again from Claude\'s connect button.', body, this.dim, 8);
+        para('Start again from your AI app\'s connect button.', body, this.dim, 8);
         break;
     }
     return out;

@@ -166,6 +166,14 @@ export interface RangeBody {
 export type ObjectsInRangeFn = (objectId: number, range: number, useRadii: boolean, ignoreZDelta: boolean) => boolean;
 
 /**
+ * CPhysicsObj::get_distance_to_object(useRadii) → Position::cylinder_distance (this = the object, other = the
+ * player). Also what ACE measures a Use's range by (WorldObject_Use.cs GetCylinderDistance).
+ */
+export function bodyCylinderDistance(object: RangeBody, player: RangeBody): number {
+  return getMeleeCylinderDistance(player.x - object.x, player.y - object.y, player.z - object.z, object.radius, object.height, player.radius, player.height);
+}
+
+/**
  * `ACCWeenieObject::ObjectsInRange @ 0058c1a0` — `object` is the watched
  * object's body, `player` the local player's. Ghidra renders the compare as
  * `(d < range) != (d == range)`, i.e. `d <= range`.
@@ -186,9 +194,7 @@ export function objectsInRange(
     // Position::xy_distance — the ground-plane distance.
     d = Math.sqrt(dx * dx + dz * dz);
   } else if (useRadii) {
-    // CPhysicsObj::get_distance_to_object(useRadii) → Position::cylinder_distance
-    // (this = the object, other = the player).
-    d = getMeleeCylinderDistance(dx, dy, dz, object.radius, object.height, player.radius, player.height);
+    d = bodyCylinderDistance(object, player);
   } else {
     // Position::distance — the plain 3D distance.
     d = Math.sqrt(dx * dx + dy * dy + dz * dz);

@@ -148,6 +148,8 @@ export class LootExtras {
       // UseObject: AutoSort / AutoWield), so only a scroll is ever read; anything else taken to read is kept.
       const carried = inv.find((i) => i.guid === g);
       if (carried && (carried.where === 'equipped' || notAScroll(carried.itemType))) { this.reads.delete(g); continue; }
+      // Its create can land after the corpse's list did, so it was taken as "???": its name now.
+      if (/^\?+$/.test(r.name) && carried && !/^\?+$/.test(carried.name)) r.name = carried.name;
       // Known since (another copy read), or no longer learnable: kept, not read.
       if (!on(st.ReadUnknownScrolls) || !canReadScroll(r.spell, ctx)) { this.reads.delete(g); continue; }
       return { label: `read ${r.name}`, run: async () => {

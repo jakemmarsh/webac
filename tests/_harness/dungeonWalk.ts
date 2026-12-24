@@ -97,6 +97,8 @@ export class DungeonHost extends FakeHost {
       loadGfxObj: (id: number) => { const d = dats.portal.getFileData(id); return d ? new GfxObj(new DatReader(d)) : null; },
     };
     const ODF_DOOR = 0x1000, ODF_LIFESTONE = 0x4000, ODF_PORTAL = 0x40000, HAS_PHYSICS_BSP = 0x10000, ETHEREAL = 0x4;
+    // Fixtures stand in the constructor's landblock, wherever the body has gone by the time a door's shape is put back.
+    const fx = this.bx, fy = this.by;
     for (const f of opts.fixtures ?? []) {
       if ((f.itemType & 0x10) && !opts.creatures) continue; // creatures: the live fixtures leave them out
       const model = resolveObjectPhysics(f.setupId, sources);
@@ -106,7 +108,7 @@ export class DungeonHost extends FakeHost {
       this.add({ guid: f.guid, name: f.name, cell: f.cell, x: f.x, y: f.y, z: f.z, itemType: f.itemType, objectDescFlags: flags, physicsState });
       if (f.locked) this.locked.add(f.guid);
       const shape = (): CollisionKey[] => addCreatureObstacles(nav.col, [{
-        guid: f.guid, worldX: this.bx + f.x, worldY: f.z, worldZ: this.by + f.y, collisionRadius: 0,
+        guid: f.guid, worldX: fx + f.x, worldY: f.z, worldZ: fy + f.y, collisionRadius: 0,
         setupId: f.setupId, quat: f.quat, scale: 1, physicsState: physicsState & ~ETHEREAL,
       }], () => model);
       if (f.door) this.doorShapes.set(f.guid, shape);
@@ -183,7 +185,16 @@ export class DungeonHost extends FakeHost {
     this.fixtureKeys.clear();
   }
 
-  override get navProbe(): AgentHost['navProbe'] { return this.nav.probe; }
+  override get navProbe(): AgentHost['navProbe'] {
+    return (from, to, stride, through) => {
+      // main.ts agentNav(through): those fixtures are left out of the probe's collision.
+      const out = [...through ?? []].filter((g) => this.fixtureKeys.has(g));
+      for (const g of out) for (const k of this.fixtureKeys.get(g)!) this.nav.col.removeKey(k);
+      const got = this.nav.probe(from, to, stride);
+      for (const g of out) this.fixtureKeys.set(g, this.doorShapes.get(g)!());
+      return got;
+    };
+  }
   override get navFloor(): AgentHost['navFloor'] { return (x, y, z) => this.nav.kit.floor(x, y, z); }
   override get navAirStep(): AgentHost['navAirStep'] { return (f, dx, dy) => this.nav.kit.airStep(f, dx, dy); }
   override get navCeiling(): AgentHost['navCeiling'] { return (x, y, a, b) => this.nav.kit.ceiling?.(x, y, a, b) ?? null; }

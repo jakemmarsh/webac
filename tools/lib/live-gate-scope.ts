@@ -49,10 +49,10 @@ export const AREAS = {
     why: 'VTank-style automation: routines, loot rules, salvaging (webac#37), the agent inventory rows they read',
   },
   wield: { steps: ['shield-relog'], captures: ['inventory'], why: 'held items: wield, attach, the paperdoll' },
-  movement: { steps: ['walk-short', 'running-jump-coast'], captures: ['hud-overview'], why: 'movement, physics, collision, animation' },
-  combat: { steps: ['kill', 'corpse-open', 'loot-walk-away', 'loot-rest'], captures: ['hud-overview'], why: 'attacking, corpses' },
+  movement: { steps: ['walk-short', 'running-jump-coast', 'death-respawn'], captures: ['hud-overview'], why: 'movement, physics, collision, animation' },
+  combat: { steps: ['kill', 'corpse-open', 'loot-walk-away', 'loot-rest', 'death-respawn'], captures: ['hud-overview'], why: 'attacking, corpses' },
   magic: {
-    steps: ['vendor-supplies', 'magic-mode', 'cast-creature', 'cast-self', 'panel-spellbook', 'panel-components', 'panel-create-spell', 'panel-effects'],
+    steps: ['vendor-supplies', 'magic-mode', 'cast-creature', 'cast-self', 'panel-spellbook', 'panel-components', 'panel-create-spell', 'panel-effects', 'death-respawn'],
     captures: ['magic-spellbook', 'magic-components'],
     why: 'spells, the spellbook, components, spell research',
   },
@@ -79,7 +79,7 @@ export const AREAS = {
     steps: [
       'enter-world', 'option-defaults', ...PANEL_STEPS, 'vendor-buy', 'vendor-sell', 'vendor-main-pack', 'kill', 'corpse-open',
       'walk-short', 'pack-scroll-sort', 'pack-bars', 'toolbar-relog', 'shield-relog', 'auto-salvage', 'running-jump-coast', 'create-character-click',
-      'cmd-loc', 'logout-relogin',
+      'cmd-loc', 'logout-relogin', 'death-respawn',
     ],
     captures: ['hud-overview', 'inventory', 'inventory-sidepack', 'toolbar-used-kit', 'char-attributes', 'magic-spellbook', 'social-fellowship', 'options-config', 'map'],
     why: 'shared core (network, protocol, the bridge, main.ts, GameUI, DAT parsing) or a path no rule names: the broad set',
@@ -278,8 +278,15 @@ export const STEP_DEPS: Record<string, readonly string[]> = {
 export const IMPLICIT_STEPS = new Set(['enter-world', 'admin-home', 'admin-prep', 'pack-space']);
 
 /**
+ * Steps the gate plays as a run of their own (its `death-<era>` steps), never in the era's play-through: death-respawn
+ * adds vitae and drops items, so it dies on accounts of its own. The fast tier plays them when a scoped area names one.
+ */
+export const OWN_RUN_STEPS: ReadonlySet<string> = new Set(['death-respawn']);
+export const ownRunsFor = (tokens: readonly string[]): string[] => tokens.filter((t) => OWN_RUN_STEPS.has(t));
+
+/**
  * The --only ids for one era: aliases resolved against the era's plan, dependencies added, ids the era doesn't have
- * dropped (panel-create-spell outside 1999), in the plan's order, without the implicit steps.
+ * dropped (panel-create-spell outside 1999), in the plan's order, without the implicit steps and the own runs.
  */
 export function stepsForEra(tokens: readonly string[], planIds: readonly string[]): string[] {
   const want = new Set<string>();
@@ -292,7 +299,7 @@ export function stepsForEra(tokens: readonly string[], planIds: readonly string[
     const alias = STEP_ALIASES[t];
     if (alias) alias(planIds).forEach(add); else add(t);
   }
-  return planIds.filter((id) => want.has(id) && !IMPLICIT_STEPS.has(id));
+  return planIds.filter((id) => want.has(id) && !IMPLICIT_STEPS.has(id) && !OWN_RUN_STEPS.has(id));
 }
 
 /** Every capture tools/capture-ui-screens.ts makes in --ui mode (its CAPTURES names; the pre-world flow is always captured). */

@@ -1503,7 +1503,7 @@ describe('AgentApi', () => {
     const second = api.walkTo('Far Thing');
     expect((await first).message).toMatch(/interrupted/);
     api.stopMoving();
-    expect((await second).message).toMatch(/interrupted \(stopped\)/);
+    expect((await second).message).toMatch(/interrupted \(stopped[^)]*\)/);
   });
 });
 

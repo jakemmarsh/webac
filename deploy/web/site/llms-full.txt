@@ -7,6 +7,7 @@
 - Eras: end of retail (2017; ACE servers), the classic Dark Majesty era (before Throne of Destiny) and AC1999 (the 1999 launch). GDLE, classic and 1999 worlds are in beta. Classic and 1999 worlds are shown with webAC's end-of-retail interface.
 - Browsers: a current Chrome, Edge, Firefox or Safari on a desktop or laptop; needs WebGL 2 and a mouse. Phones and tablets are not supported. Works on Windows, Mac (Apple silicon included) and Linux.
 - Add-ons: No Decal, but webAC has its own VTank-style automation window and a Virindi Views-style plugin bar, plus Splitpea on AC1999.
+- Playing with an AI app: Claude, ChatGPT, VS Code, Cursor, Codex and other apps that support remote MCP connectors can play the player's own character in their open webAC tab, through the connector at https://bridge.playwebac.com/mcp. Setup, controls and server rules: https://playwebac.com/play-with-ai/
 - Accounts and data: webAC has no accounts of its own. The login passes through webAC's relay to the chosen server and is never logged or stored. No analytics or cookies.
 - Status: public beta. Free and open source under AGPL-3.0. Not affiliated with Warner Bros. Games, Turbine or Standing Stone Games.
 
@@ -16,6 +17,7 @@
 - [Asheron's Call servers](https://playwebac.com/servers/): every public world with its era, rules, player count and whether it works in webAC.
 - [Asheron's Call on Mac and Linux](https://playwebac.com/mac-linux/): playing on macOS (Apple silicon included) and Linux without Wine.
 - [Asheron's Call eras](https://playwebac.com/eras/): end of retail vs the classic Dark Majesty era vs AC1999.
+- [Play Asheron's Call with your AI](https://playwebac.com/play-with-ai/): connecting an AI app to your character, what it can do and how to stop it.
 - [About webAC and FAQ](https://playwebac.com/about/)
 - [Play](https://playwebac.com/)
 
@@ -314,6 +316,138 @@ Yes. The AC1999 server runs the game as it launched, and webAC plays it in the b
 
 ### Do I need classic game files or an old client?
 Not with webAC: it loads each era's data for you. With the original client, classic worlds need that server's classic files (some also a patched client), and AC1999 needs the original 1999 client.
+
+---
+
+# Play Asheron's Call with your AI
+
+URL: https://playwebac.com/play-with-ai/
+Last updated: 2026-12-24
+
+Last updated 24 December 2026
+
+You can connect an AI app you already use to webAC, and it can play your own character in the webAC tab you have open while you watch it live. It works with Claude, ChatGPT, VS Code, Cursor, Codex and other apps that support remote MCP connectors.
+
+New to the game, or coming back? Start with how to play Asheron's Call in your browser, then come back here.
+
+## How to connect
+
+Your AI app asks for the connector's address. Name it webAC and use this URL:
+
+https://bridge.playwebac.com/mcp
+
+- Log in at playwebac.com and enter the world with your character.
+
+- Add the connector in your AI app. The steps for each app are below.
+
+- The app opens a webAC page with a code. Type it in game chat, with your own code in place of this one: /automation pair ABC-123
+
+- The game asks you to confirm. Say Yes only if you started this yourself.
+
+- Go back to the webAC page and press ALLOW.
+
+- Ask your AI something, such as "check my gear".
+
+## Add webAC to your AI app
+
+### Claude
+
+Open Claude's connector form with webAC filled in. Or go to Settings, then Connectors, then Add custom connector, and enter the name and URL above. This works on the web and in the desktop app. Once you have added it on the web, it is in the mobile app too.
+
+### Claude Code
+
+Run this, then type /mcp in Claude Code to sign in.
+
+claude mcp add --transport http webac https://bridge.playwebac.com/mcp
+
+### ChatGPT
+
+If your plan offers custom connectors, turn on developer mode under Settings, then Apps & Connectors, then Advanced. Then add a connector with the name and URL above. Which plans have it is up to OpenAI.
+
+### VS Code
+
+Run this in a terminal, or open the command palette, pick "MCP: Add Server" and enter the URL above.
+
+code --add-mcp '{"name":"webac","type":"http","url":"https://bridge.playwebac.com/mcp"}'
+
+### Cursor
+
+Add this to ~/.cursor/mcp.json. If the file already lists other servers, add only the webac entry to them.
+
+{"mcpServers":{"webac":{"url":"https://bridge.playwebac.com/mcp"}}}
+
+### Codex
+
+Run these two commands, one after the other.
+
+codex mcp add webac --url https://bridge.playwebac.com/mcp
+
+codex mcp login webac
+
+### Any other app
+
+Use the URL above. webAC is a remote MCP server over Streamable HTTP with OAuth sign-in.
+
+## Things to ask
+
+- Check my gear and tell me what to upgrade.
+
+- Hunt near here until I'm level 20, and stop if I run low on health.
+
+- Sell my loot and buy healing kits.
+
+- Walk me to the Holtburg lifestone and explain where we are.
+
+- Answer me as my companion in chat.
+
+- Set up a hunting routine.
+
+## You stay in charge
+
+Move, fight or click the world and the AI stops at once. It carries on after you have been idle for 60 seconds. You can also type these in game chat:
+
+Chat commands that control the AI
+
+| Type this | What it does |
+
+| /automation pause | Pauses the AI |
+
+| /automation resume | Lets it carry on |
+
+| /automation ai off | Stops it in this tab |
+
+| /automation ai on | Lets it play in this tab again |
+
+| /automation unpair | Disconnects it |
+
+Before the AI gives or trades items to another player, the game asks you first. /automation ai ask off turns that question off.
+
+## Check your server's rules
+
+Some servers forbid automation. webAC switches AI play off on the servers it knows forbid it, but it may not know them all. Check your server's rules before you start: letting the AI play while you are away may be against them. You are responsible for your character. The server list links each world's site or Discord.
+
+## Questions and fixes
+
+### Does the AI get my game password?
+No. No game password is asked for, sent to the AI or stored for this. You log in to the game yourself, in your own tab.
+
+### What can the AI app see?
+What its tools return: what your character sees, including nearby players' names and chat. Calls pass through webAC's bridge to your tab and are not stored there. The connection's tokens are kept by your AI app.
+
+### Do I have to keep the game open?
+Yes. The AI plays in your open webAC tab, so that tab must stay open.
+
+### The AI says the game is not open
+Log in at playwebac.com in a tab, on the account you paired. Then type /automation ai on in game chat.
+
+### Some tools are missing after an update
+Disconnect the connector in your AI app and connect it again, so the app reads the new list of tools.
+
+### My code expired
+Codes last 10 minutes. Start again from your AI app to get a new one.
+
+### Is this made by Anthropic, OpenAI or another AI company?
+No. webAC is an unofficial fan project. It is not affiliated with the AI companies, or with the owners of Asheron's Call.
 
 ---
 

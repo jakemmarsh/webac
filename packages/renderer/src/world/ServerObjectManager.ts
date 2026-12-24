@@ -3054,6 +3054,15 @@ export class ServerObjectManager {
     // (BUG.holdframe-cycle-renders-frame-zero). An event with no substate at
     // all still settles on the style default, as before.
     const fullStanceId = motionStanceFromIndex(styleIndex);
+    // BUG.remote-player-respawn-stays-dead — another player standing back up at a lifestone in sight is the
+    // same object: retail applies the state like any other. Left dead, every link or swing that ended
+    // dropped them back into the Dead pose, and they stayed untargetable. A creature's corpse is a new object.
+    const standsUp = mm.isDead && forwardCmd !== MOTION_DEAD_WIRE_INDEX
+      && (isLocalPlayer || ((this.objects.get(guid)?.objectDescFlags ?? 0) & ObjectDescriptionFlag.Player) !== 0);
+    if (standsUp) {
+      mm.revive();
+      this.dyingObjects.delete(guid);
+    }
     const hasSubstate = forwardCmd > 0 || sidestepCmd > 0 || turnCmd > 0;
     // SWEEP1006 same-style stop — a live event in the current style with no
     // substate (a combat-stance player stopping: ACE leaves the forward
@@ -3099,9 +3108,7 @@ export class ServerObjectManager {
     // late Dead held the character as a corpse that walked around lying down.
     // (ACE's "Stand back up" SetCombatMode after the death teleport is the
     // same signal.)
-    if (isLocalPlayer && !parsed.autonomous && mm.isDead) {
-      mm.revive();
-      this.dyingObjects.delete(guid);
+    if (isLocalPlayer && standsUp) {
       const standCmd = forwardCmd > 0 ? forwardCmd : MOTION_READY_WIRE_INDEX;
       mm.setForwardMotion(MotionManager.compositeKey(mm.currentStyleId, standCmd), forwardCmd > 0 ? forwardSpeed : 1.0);
     }

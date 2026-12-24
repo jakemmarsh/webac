@@ -463,6 +463,11 @@ export interface Step {
    * steps that need its components and wand).
    */
   withOnly?: boolean | readonly string[];
+  /**
+   * Runs only when --only names it, never in a whole play-through: it changes the character for good (death-respawn's
+   * vitae and dropped items), so the live gate plays it as a run of its own on an account of its own.
+   */
+  ownRun?: boolean;
 }
 
 export const ok = (detail: string, extra: Partial<StepOutcome> = {}): StepOutcome => ({ status: 'ok', detail, ...extra });
@@ -2018,49 +2023,72 @@ export function schoolsToTrain(spells: AgentSpell[], skills: SkillRow[]): string
   return out;
 }
 
+/** Type one admin prep command (not when what it gives is already held) and wait for what it does: what to say, or why it failed. */
+async function typePrepCommand(ctx: StepContext, c: AdminPrepCommand): Promise<{ said: string } | { failed: string }> {
+  const { driver } = ctx;
+  const all = async (): Promise<AgentItem[]> => driver.call<AgentItem[]>('inventory');
+  const casters = async (): Promise<AgentItem[]> => (await all()).filter((i) => ((i.itemType ?? 0) & 0x8000) !== 0);
+  // Already held from an earlier run: not spawned again (the character carries what it spawned between runs).
+  if (c.why.startsWith('spell components')) {
+    const comps = (await all()).filter((i) => ((i.itemType ?? 0) & TYPE_SPELL_COMPONENTS) !== 0).length;
+    if (comps >= ENOUGH_COMPONENTS) return { said: `${c.text}: not typed, ${comps} component stacks already held` };
+  }
+  if (c.done === 'new-caster') {
+    // Only a plain caster counts (a looted one can need more Arcane Lore than the character has).
+    const held = (await casters()).filter(plainCaster);
+    if (held.length) return { said: `${c.text}: not typed, ${held[0].name} already held` };
+  }
+  const before = driver.peek().chat.length;
+  const had = c.done === 'new-caster' ? new Set((await casters()).map((i) => i.guid)) : c.done === 'new-items' ? new Set((await all()).map((i) => i.guid)) : null;
+  await driver.chat(c.text);
+  let reply: string[] = [];
+  let yes: string | null = null;
+  for (let i = 0; i < 12 && !yes && !reply.some((l) => NOT_ADMIN.test(l)); i++) {
+    await driver.sleep(500);
+    reply = driver.peek().chat.slice(before).filter((l) => !/^you (say|tell)\b/i.test(l));
+    if (c.done === 'new-caster') {
+      const got = (await casters()).find((x) => !had!.has(x.guid));
+      if (got) yes = `${got.name} #${got.guid.toString(16)} in the pack`;
+    } else if (c.done === 'new-items') {
+      const got = (await all()).filter((x) => !had!.has(x.guid));
+      if (got.length) yes = `${got.length} new item(s) in the pack (${got.slice(0, 3).map((x) => x.name).join(', ')}${got.length > 3 ? ', …' : ''})`;
+    } else {
+      const done = c.done;
+      const line = reply.find((l) => done.test(l));
+      if (line) yes = `"${line}"`;
+    }
+  }
+  const no = reply.find((l) => NOT_ADMIN.test(l));
+  if (no && c.unknown === 'missing' && UNKNOWN_COMMAND.test(no)) return { said: `${c.text}: skipped, this server has no such command ("${no}")` };
+  if (no) return { failed: `${c.text} (${c.why}): "${no}": --admin needs an admin test account` };
+  if (!yes) return { failed: `${c.text} (${c.why}): nothing came of it within 6 s${reply.length ? ` ("${reply[0]}")` : ''} (--admin needs an admin test account)` };
+  return { said: `${c.text}: ${yes}` };
+}
+
+/** --admin: a plain caster in hand, spawned with the era's prep command when none is held (a death can drop it). */
+export async function holdPlainCaster(ctx: StepContext): Promise<{ note: string } | { failed: string }> {
+  const { driver } = ctx;
+  const cmd = adminPrepCommands(ctx.era).find((c) => c.done === 'new-caster')!;
+  const got = await typePrepCommand(ctx, cmd);
+  if ('failed' in got) return got;
+  const caster = pickCaster(await driver.call<AgentItem[]>('inventory'));
+  if (!caster) return { failed: `no caster held (${got.said})` };
+  if (caster.where !== 'equipped') {
+    const e = await driver.call<AgentResult>('equip', [caster.guid, null], 45_000);
+    if (!e.ok) return { failed: `equipping ${caster.name}: ${msg(e)}` };
+  }
+  return { note: `${caster.name} wielded` };
+}
+
 export const adminPrepStep: Step = {
   id: 'admin-prep', title: 'Admin prep: components, a wand, the magic schools trained (--admin)', timeoutMs: 90_000, withOnly: ADMIN_PREP_FOR,
   async run(ctx) {
     const { driver } = ctx;
     const said: string[] = [];
-    const all = async (): Promise<AgentItem[]> => driver.call<AgentItem[]>('inventory');
-    const casters = async (): Promise<AgentItem[]> => (await all()).filter((i) => ((i.itemType ?? 0) & 0x8000) !== 0);
     for (const c of adminPrepCommands(ctx.era)) {
-      // Already held from an earlier run: not spawned again (the character carries what it spawned between runs).
-      if (c.why.startsWith('spell components')) {
-        const comps = (await all()).filter((i) => ((i.itemType ?? 0) & TYPE_SPELL_COMPONENTS) !== 0).length;
-        if (comps >= ENOUGH_COMPONENTS) { said.push(`${c.text}: not typed, ${comps} component stacks already held`); continue; }
-      }
-      if (c.done === 'new-caster') {
-        // Only a plain caster counts (a looted one can need more Arcane Lore than the character has).
-        const held = (await casters()).filter(plainCaster);
-        if (held.length) { said.push(`${c.text}: not typed, ${held[0].name} already held`); continue; }
-      }
-      const before = driver.peek().chat.length;
-      const had = c.done === 'new-caster' ? new Set((await casters()).map((i) => i.guid)) : c.done === 'new-items' ? new Set((await all()).map((i) => i.guid)) : null;
-      await driver.chat(c.text);
-      let reply: string[] = [];
-      let yes: string | null = null;
-      for (let i = 0; i < 12 && !yes && !reply.some((l) => NOT_ADMIN.test(l)); i++) {
-        await driver.sleep(500);
-        reply = driver.peek().chat.slice(before).filter((l) => !/^you (say|tell)\b/i.test(l));
-        if (c.done === 'new-caster') {
-          const got = (await casters()).find((x) => !had!.has(x.guid));
-          if (got) yes = `${got.name} #${got.guid.toString(16)} in the pack`;
-        } else if (c.done === 'new-items') {
-          const got = (await all()).filter((x) => !had!.has(x.guid));
-          if (got.length) yes = `${got.length} new item(s) in the pack (${got.slice(0, 3).map((x) => x.name).join(', ')}${got.length > 3 ? ', …' : ''})`;
-        } else {
-          const done = c.done;
-          const line = reply.find((l) => done.test(l));
-          if (line) yes = `"${line}"`;
-        }
-      }
-      const no = reply.find((l) => NOT_ADMIN.test(l));
-      if (no && c.unknown === 'missing' && UNKNOWN_COMMAND.test(no)) { said.push(`${c.text}: skipped, this server has no such command ("${no}")`); continue; }
-      if (no) return fail(`${c.text} (${c.why}): "${no}": --admin needs an admin test account`, { allow: [/[\s\S]*/] });
-      if (!yes) return fail(`${c.text} (${c.why}): nothing came of it within 6 s${reply.length ? ` ("${reply[0]}")` : ''} (--admin needs an admin test account)`, { allow: [/[\s\S]*/] });
-      said.push(`${c.text}: ${yes}`);
+      const r = await typePrepCommand(ctx, c);
+      if ('failed' in r) return fail(r.failed, { allow: [/[\s\S]*/] });
+      said.push(r.said);
     }
     const spells = await spellsKnown(ctx);
     const { skills } = await driver.magicFacts([]);
@@ -2411,6 +2439,17 @@ export function chatCommandStep(cmd: string): Step {
   };
 }
 
+/** Type the era's Yes / No command (EraPlan.confirmCommand) and wait for its question, or null when none came in 6 s. */
+export async function askConfirm(ctx: StepContext): Promise<Obs['dialogs'][number] | null> {
+  await ctx.driver.chat(ctx.era.confirmCommand.text);
+  for (let i = 0; i < 12; i++) {
+    await ctx.driver.sleep(500);
+    const d = ((await observe(ctx, { max: 0 })).dialogs ?? []).at(-1);
+    if (d) return d;
+  }
+  return null;
+}
+
 export function confirmNoStep(era: EraPlan): Step {
   const cmd = era.confirmCommand.text;
   return {
@@ -2418,12 +2457,9 @@ export function confirmNoStep(era: EraPlan): Step {
     async run(ctx) {
       const { driver } = ctx;
       const where0 = await driver.call<{ x: number; y: number } | null>('where');
-      await driver.chat(cmd);
-      let dialogs: Obs['dialogs'] = [];
-      for (let i = 0; i < 12 && !dialogs.length; i++) { await driver.sleep(500); dialogs = (await observe(ctx, { max: 0 })).dialogs ?? []; }
-      if (!dialogs.length) return fail(`${cmd}: no Yes / No question appeared within 6 s (${era.confirmCommand.why})`, { screenshots: await shots(ctx, 'confirm-missing') });
+      const d = await askConfirm(ctx);
+      if (!d) return fail(`${cmd}: no Yes / No question appeared within 6 s (${era.confirmCommand.why})`, { screenshots: await shots(ctx, 'confirm-missing') });
       const screenshots = await shots(ctx, 'confirm-dialog');
-      const d = dialogs[dialogs.length - 1];
       const no = d.buttons.find((b) => /^no$/i.test(b)) ?? d.buttons.find((b) => /no|cancel/i.test(b));
       if (!no) return fail(`the question "${d.text}" has no No button (buttons: ${d.buttons.join(', ')})`, { screenshots });
       const r = await driver.call<AgentResult>('dialog', [no, null]);
@@ -2496,9 +2532,9 @@ export function playthroughSteps(era: EraPlan, opts: { admin?: boolean } = {}): 
   ];
 }
 
-/** The steps to run: all, or `only` (the world entry always runs first). */
+/** The steps to run: all but the ownRun ones, or `only` (the world entry always runs first). */
 export function selectSteps(all: Step[], only: string[] | null): Step[] {
-  if (!only) return all;
+  if (!only) return all.filter((s) => !s.ownRun);
   const unknown = only.filter((id) => !all.some((s) => s.id === id));
   if (unknown.length) throw new Error(`unknown step id(s): ${unknown.join(', ')} (have: ${all.map((s) => s.id).join(', ')})`);
   const picked = (s: Step): boolean => s.withOnly === true || (Array.isArray(s.withOnly) && s.withOnly.some((id) => only.includes(id)));

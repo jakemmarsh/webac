@@ -507,6 +507,8 @@ export const MAX_USED_EVENTS = 30;
  * - `mtsPrevDist`: m from the position the MoveToState before the last one carried to the placement (`mtsPrevCmd`,
  *   `mtsPrevMs` are that MoveToState's).
  * - `motion`: the motion our sequence was in when the body last moved, low 16 bits (0x05 walk, 0x07 run).
+ * - `net` (TELEM.unasked-move-net, 2026-12-24): the connection's diagnostics at the snap. A snap back to where we stood
+ *   seconds before, `echo` growing, with `resent` / `gapResent` up or `txUnacked` high = our positions never got there.
  * For `via` `tp` `trail` and `hit` are read at the PlayerTeleport (as `recallMs` is), not at the arrival.
  *
  * The stamps and packet fields are null for `via` `tp` / `recreate` and for a forced position that did not come in an
@@ -1707,6 +1709,7 @@ export class PortalUseReporter {
       mtsPrevDist: dOrNull(sentDistance(s.mtsPrevPoint, to)),
       motion: s.motion,
       tp: this.teleportState(),
+      ...this.netField(),
     });
   }
 

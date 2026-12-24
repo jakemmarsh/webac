@@ -71,23 +71,25 @@ export interface RoutinesGrant { token: string; server: string; account: string;
 
 /** The bridge's `{"routines": …}` text answer, or null for any other text. */
 /** AGENT.hosted-mcp-connector — a relay call frame from the bridge (services/ws-tcp-bridge/src/relay.ts), or null. */
-export interface AgentCallFrame { id: number; method: string; args: unknown[]; deadlineMs: number }
+export interface AgentCallFrame { id: number; method: string; args: unknown[]; deadlineMs: number; /** The AI app calling ("ChatGPT"); absent from an older bridge. */ app?: string }
 export function parseAgentCall(text: string): AgentCallFrame | null {
   if (!text.startsWith('{"agent"')) return null;
   try {
-    const a = (JSON.parse(text) as { agent?: { id?: unknown; method?: unknown; args?: unknown; deadlineMs?: unknown } }).agent;
+    const a = (JSON.parse(text) as { agent?: { id?: unknown; method?: unknown; args?: unknown; deadlineMs?: unknown; app?: unknown } }).agent;
     if (!a || typeof a.id !== 'number' || typeof a.method !== 'string') return null;
-    return { id: a.id, method: a.method, args: Array.isArray(a.args) ? a.args : [], deadlineMs: typeof a.deadlineMs === 'number' ? a.deadlineMs : 30_000 };
+    return { id: a.id, method: a.method, args: Array.isArray(a.args) ? a.args : [], deadlineMs: typeof a.deadlineMs === 'number' ? a.deadlineMs : 30_000, ...(typeof a.app === 'string' && a.app ? { app: a.app.slice(0, 40) } : {}) };
   } catch { return null; }
 }
 
 /**
  * AGENT.hosted-mcp-connector, step 3 — the bridge's answer to a pairing code or an unpair, or null. Also
  * (UX.connector-pairing-follows-player, docs/hosted-agent-connector.md §2.4) the owner token the bridge hands a
- * paired tab (`owner`), and its answer to a tab asking to join a Claude connection (`attached`).
+ * paired tab (`owner`), and its answer to a tab asking to join an AI connection (`attached`).
  */
 export type PairingReply =
-  | { kind: 'paired' | 'unpaired'; ok: boolean; message: string; /** unpaired: the bridge's time of the unpair (the tab's revokedBefore). */ at?: number }
+  | { kind: 'paired' | 'unpaired'; ok: boolean; message: string; /** unpaired: the bridge's time of the unpair (the tab's revokedBefore). */ at?: number; /** paired: the AI app's name. */ client?: string }
+  /** Who a typed code belongs to: the player says yes or no in the game before anything is bound (SEC.connector-pair-confirm). */
+  | { kind: 'ask'; code: string; client: string; /** Where its answer goes: a site, or "this computer". */ from: string; /** That address proves the name. */ verified: boolean }
   | { kind: 'owner'; id: string; token: string }
   | {
     kind: 'attached'; ok: boolean;
@@ -95,7 +97,7 @@ export type PairingReply =
     state: 'own' | 'attached' | null;
     /** Why not: allowlist, unpaired, no-character, full, ended, invalid, no-connector, login. */
     reason: string | null;
-    /** The player asked (`/automation claude on`): the answer is a chat line. A reconnect's is silent. */
+    /** The player asked (`/automation ai on`): the answer is a chat line. A reconnect's is silent. */
     say: boolean;
     /** The attachments this tab keeps now (null: the bridge couldn't say, keep what it has). */
     held: string[] | null;
@@ -103,6 +105,13 @@ export type PairingReply =
     dead: number[];
   };
 export function parsePairingReply(text: string): PairingReply | null {
+  if (text.startsWith('{"pairAsk"')) {
+    try {
+      const a = (JSON.parse(text) as { pairAsk?: { code?: unknown; client?: unknown; from?: unknown; verified?: unknown } }).pairAsk;
+      if (!a || typeof a.code !== 'string' || !a.code || typeof a.client !== 'string') return null;
+      return { kind: 'ask', code: a.code, client: a.client.slice(0, 40), from: typeof a.from === 'string' ? a.from.slice(0, 80) : '', verified: a.verified === true };
+    } catch { return null; }
+  }
   if (text.startsWith('{"claudeOwner"')) {
     try {
       const o = (JSON.parse(text) as { claudeOwner?: { id?: unknown; token?: unknown } }).claudeOwner;
@@ -123,11 +132,11 @@ export function parsePairingReply(text: string): PairingReply | null {
   }
   if (!text.startsWith('{"paired"') && !text.startsWith('{"unpaired"')) return null;
   try {
-    const j = JSON.parse(text) as { paired?: { ok?: unknown; message?: unknown; at?: unknown }; unpaired?: { ok?: unknown; message?: unknown; at?: unknown } };
+    const j = JSON.parse(text) as { paired?: { ok?: unknown; message?: unknown; at?: unknown; client?: unknown }; unpaired?: { ok?: unknown; message?: unknown; at?: unknown } };
     const kind = j.paired ? 'paired' : 'unpaired';
     const r = j.paired ?? j.unpaired;
     if (!r || typeof r !== 'object') return null;
-    return { kind, ok: r.ok === true, message: typeof r.message === 'string' ? r.message : '', ...(typeof r.at === 'number' && Number.isFinite(r.at) ? { at: r.at } : {}) };
+    return { kind, ok: r.ok === true, message: typeof r.message === 'string' ? r.message : '', ...(j.paired && typeof j.paired.client === 'string' && j.paired.client ? { client: j.paired.client.slice(0, 40) } : {}), ...(typeof r.at === 'number' && Number.isFinite(r.at) ? { at: r.at } : {}) };
   } catch { return null; }
 }
 

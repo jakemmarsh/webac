@@ -7,6 +7,7 @@
 - Eras: end of retail (2017; ACE servers), the classic Dark Majesty era (before Throne of Destiny) and AC1999 (the 1999 launch). GDLE, classic and 1999 worlds are in beta. Classic and 1999 worlds are shown with webAC's end-of-retail interface.
 - Browsers: a current Chrome, Edge, Firefox or Safari on a desktop or laptop; needs WebGL 2 and a mouse. Phones and tablets are not supported. Works on Windows, Mac (Apple silicon included) and Linux.
 - Add-ons: No Decal, but webAC has its own VTank-style automation window and a Virindi Views-style plugin bar, plus Splitpea on AC1999.
+- Playing with an AI app: Claude, ChatGPT, VS Code, Cursor, Codex and other apps that support remote MCP connectors can play the player's own character in their open webAC tab, through the connector at https://bridge.playwebac.com/mcp. Setup, controls and server rules: https://playwebac.com/play-with-ai/
 - Accounts and data: webAC has no accounts of its own. The login passes through webAC's relay to the chosen server and is never logged or stored. No analytics or cookies.
 - Status: public beta. Free and open source under AGPL-3.0. Not affiliated with Warner Bros. Games, Turbine or Standing Stone Games.
 
@@ -16,6 +17,7 @@
 - [Asheron's Call servers](https://playwebac.com/servers/): every public world with its era, rules, player count and whether it works in webAC.
 - [Asheron's Call on Mac and Linux](https://playwebac.com/mac-linux/): playing on macOS (Apple silicon included) and Linux without Wine.
 - [Asheron's Call eras](https://playwebac.com/eras/): end of retail vs the classic Dark Majesty era vs AC1999.
+- [Play Asheron's Call with your AI](https://playwebac.com/play-with-ai/): connecting an AI app to your character, what it can do and how to stop it.
 - [About webAC and FAQ](https://playwebac.com/about/)
 - [Play](https://playwebac.com/)
 

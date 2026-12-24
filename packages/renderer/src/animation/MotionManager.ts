@@ -498,7 +498,13 @@ export class MotionManager {
       .map((data) => ({ data, speed }));
     if (chain.length === 0) return this.setStance(cycleKey, speed);
     this._styleTransitionActive = true;
-    return this.playChain(chain, 'style');
+    if (this.playChain(chain, 'style')) return true;
+    // BUG.style-link-miss-jams-motions — the transition's Animation is not
+    // resident (a streamed miss): skip it and stand in the new style's cycle,
+    // as applySubstate does. The old cycle is still looping on the player, so
+    // it never ends and nothing else would end the chain: every later motion
+    // (windup, gesture, run) queued behind it until the next style change.
+    return this.setStance(cycleKey, speed);
   }
 
   /**
@@ -721,7 +727,10 @@ export class MotionManager {
       this.chainKind = 'action';
       this.linkQueue = [];
       this.currentMotion = motionId;
-      return this.playMotionData(linkData, speed, false);
+      if (this.playMotionData(linkData, speed, false)) return true;
+      // Nothing was put on the player: no chain is playing (BUG.style-link-miss-jams-motions).
+      this.playingAction = false;
+      this.chainKind = null;
     }
 
     return false;
@@ -1024,7 +1033,8 @@ export class MotionManager {
     this._styleTransitionActive = false;
     for (const cb of callbacks) cb?.();
     if (kind === 'action') this.onActionDone?.();
-    if (kind === 'death') {
+    // Revived while the fall was held: what queued behind it (the stand-up) plays below instead.
+    if (kind === 'death' && this._isDead) {
       const cycle = this.substateCycle(this._deathCycleKey);
       if (cycle && cycle.anims.length > 0) this.playMotionData(cycle, this.currentSubstateSpeed, true);
       return;

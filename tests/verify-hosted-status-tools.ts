@@ -126,14 +126,14 @@ describe('the tools through a hosted caller', () => {
   it('ac_status: the bridge\'s view alone when no tab is open; with the tab, its screen and characters', async () => {
     const none = caller('none', null);
     const t1 = await TOOL_CALLER.run(none.c, () => tool('ac_status').run({}));
-    expect(t1.text).toBe('account jake; this connection plays any of its characters\ngame: not open. The player logs in at playwebac.com in a browser tab; Claude cannot log in. If the game is open on another server or account, the player types /automation claude on in that tab.');
+    expect(t1.text).toBe('account jake; this connection plays any of its characters\ngame: not open. The player logs in at playwebac.com in a browser tab; you cannot log in for them. If the game is open on another server or account, the player types /automation ai on in that tab.');
     expect(none.calls).toEqual([]);
     const { api } = selectHost();
     const on = caller('on', api, ['Jake']);
     const t2 = await TOOL_CALLER.run(on.c, () => tool('ac_status').run({}));
     expect(t2.text).toBe('account jake; this connection plays only Jake\nscreen: character-select\ncharacters: Jake, Jakemule. Enter with ac_enter_world.');
     const off = await TOOL_CALLER.run(caller('off', api).c, () => tool('ac_status').run({}));
-    expect(off.text).toMatch(/Claude is switched off in that tab/);
+    expect(off.text).toMatch(/AI play is switched off in that tab/);
   });
 
   it('ac_enter_world, ac_goal; ac_wait is capped at 60 s for the hosted connector', async () => {

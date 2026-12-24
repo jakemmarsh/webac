@@ -3,6 +3,7 @@
  * Text, not JSON: a dozen nearby objects as JSON is ~3× the tokens and
  * harder to scan. Pure functions; the CLI and the MCP server both use them.
  */
+import type { SupplyKind, SupplyLine } from './supplies.ts';
 import { emptySlotsText, formatGear, gearNote, hasGearData } from './gear.ts';
 import type { AgentChatLine, AgentEvent, AgentItem, AgentObject, AgentObservation, AgentPackSlots, AgentSpell, AgentTracePoint } from './types.ts';
 
@@ -269,7 +270,25 @@ export function protectionsLine(enchantments: ReadonlyArray<{ statModType?: numb
   return `protections on you (damage of that kind taken ×): ${head}${vuln.length ? `; vulnerabilities on you: ${vuln.join(', ')}` : ''} (banes on your armour count apart)`;
 }
 
-export function formatObservation(obs: AgentObservation): string {
+/** "supplies: components …; healing kits 34 charges"; null with nothing to say. `leaveOut`: a kind another line says. */
+export function suppliesText(lines: readonly SupplyLine[] | undefined, leaveOut?: SupplyKind): string | null {
+  const l = (lines ?? []).filter((x) => x.kind !== leaveOut);
+  return l.length ? `supplies: ${l.map((x) => x.text).join('; ')}` : null;
+}
+
+/** The short observe (ac_observe through the hosted connector): how many objects and chat lines it lists. */
+export const SHORT_NEARBY = 12;
+export const SHORT_CHAT = 12;
+
+/** Lines never left out of a short observe, however old: words said to you. */
+const toYou = (c: AgentChatLine): boolean => c.kind === 'tell' && !/^You (?:tell|say)\b/.test(c.text);
+
+/**
+ * An observation as text. `short`: one screen, everything that could hurt you or needs an answer kept (what attacks,
+ * comes at or casts at you, dialogs, tells, gear and supply problems), the long lists cut with a count of what was.
+ */
+export function formatObservation(obs: AgentObservation, opts: { short?: boolean; max?: number } = {}): string {
+  const short = !!opts.short;
   const out: string[] = [];
   const me = obs.me;
   if (obs.screen !== 'world' || !me) {
@@ -281,6 +300,7 @@ export function formatObservation(obs: AgentObservation): string {
   const v = (x: { cur: number; max: number }): string => `${x.cur}/${x.max}`;
   // Sections the player's last look printed in full and that are the same now (AgentApi.playerObserve): short here.
   const brief = new Set(obs.brief ?? []);
+  if (short) for (const k of ['money', 'buffs', 'gearSpells']) brief.add(k);
   // Stamina 0 is ACE's IsExhausted: no defense (every attack at you lands) and a crawl for a run (AgentApi's exhausted alarm).
   const exhausted = !me.dead && me.stamina.max > 0 && me.stamina.cur === 0 ? ' (EXHAUSTED: no defense, every attack lands; a crawl for a run)' : '';
   out.push(`${me.name} (L${me.level})${me.dead ? '  ** DEAD **' : ''}  HP ${v(me.health)}  ST ${v(me.stamina)}${exhausted}  MA ${v(me.mana)}  mode ${me.combatMode}`);
@@ -290,13 +310,18 @@ export function formatObservation(obs: AgentObservation): string {
   // Coins and trade notes together (moneyLine: what a death takes, what a vendor takes as payment).
   if (me.pyreals !== undefined || me.tradeNotes || me.burden || me.xp) out.push(`${moneyLine(me.pyreals, me.tradeNotes, me.level, brief.has('money'), me.moneyRules)}${me.burden ? `  burden ${me.burden}${me.burdenEffect ? ` (${me.burdenEffect})` : ''}${heaviestText(me.heaviest)}` : ''}${me.xp ? `  unassigned xp ${me.xp.unassigned.toLocaleString('en-US')}${me.xp.unassigned >= 1000 ? ' (spend it: ac_raise)' : ''}` : ''}`);
   if (me.packSlots) out.push(packSlotsText(me.packSlots));
-  if (me.ammoLow) out.push(me.ammoLow);
+  if (short && me.weapon && me.weapon.kind !== 'caster') out.push(`weapon: ${me.weapon.name} (${me.weapon.kind})`);
+  // The slot nearly empty: said with all you carry for it and how long that lasts, not on two lines.
+  const ammo = me.ammoLow ? obs.supplies?.find((x) => x.kind === 'ammunition') : undefined;
+  if (me.ammoLow) out.push(`${me.ammoLow}${ammo ? `. In all: ${ammo.text}` : ''}`);
+  const supplies = suppliesText(obs.supplies, ammo ? 'ammunition' : undefined);
+  if (supplies) out.push(supplies);
   for (const [i, d] of obs.dialogs.entries()) out.push(`DIALOG ${i} [${d.buttons.join(' / ')}]: ${d.text.replace(/\s+/g, ' ')}`);
   if (obs.dialogs.length) out.push('  (answer or dismiss each with ac_dialog, e.g. button=OK; a dialog stays up until you do)');
   const good = (obs.buffs ?? []).filter((b) => b.beneficial !== false);
   out.push(brief.has('buffs') ? formatBuffsBrief(good, obs.buffsGone) : `${formatBuffs(good)}${obs.buffsGone?.length ? `; GONE since your last look: ${obs.buffsGone.join(', ')}` : ''}`);
   const prot = protectionsLine(obs.buffs ?? []);
-  if (prot) out.push(`  ${prot}`);
+  if (prot && !short) out.push(`  ${prot}`);
   const bad = (obs.buffs ?? []).filter((b) => b.beneficial === false);
   if (bad.length) out.push(formatBuffs(bad).replace(/^buffs/, 'debuffs'));
   if (obs.vitalsLowered) out.push(`  ${obs.vitalsLowered}`);
@@ -308,10 +333,16 @@ export function formatObservation(obs: AgentObservation): string {
       // Short: how many, the soonest to end, and every one running low by name.
       const byLeft = [...obs.gearSpells].sort((a, b) => (a.leftS ?? Infinity) - (b.leftS ?? Infinity));
       const named = byLeft.filter((x, i) => i === 0 || (x.leftS !== undefined && x.leftS <= BUFF_LOW_S));
-      out.push(`  spells on your gear: ${obs.gearSpells.length}, as at your last look${named.length ? `; ${named.map(one).join(', ')}` : ''} (every one: ac_observe full=true)`);
+      if (!short || named.some((x) => x.leftS !== undefined && x.leftS <= BUFF_LOW_S)) out.push(`  spells on your gear: ${obs.gearSpells.length}${short ? '' : ', as at your last look'}${named.length ? `; ${named.map(one).join(', ')}` : ''} (every one: ac_observe full=true)`);
     } else out.push(`  spells on your gear (no timer for them reaches you: reckoned from your casts): ${obs.gearSpells.map(one).join(', ')}`);
   }
-  if (obs.buffsMissing?.length) {
+  if (short) {
+    // Someone who fights without a wand hears of buffs only when they can cast them now: known, likely to land, and
+    // with nothing in the way (casterGap: no wand to cast with).
+    const caster = me.weapon?.kind === 'caster';
+    const can = (obs.buffsMissing ?? []).filter((b) => caster || (!obs.casterGap && !/\(only \d+% to cast/.test(b)));
+    if (can.length) out.push(`  buffs you know that aren't up: ${can.slice(0, 5).join(', ')}${can.length > 5 ? ` +${can.length - 5} more` : ''}`);
+  } else if (obs.buffsMissing?.length) {
     out.push(brief.has('buffsMissing')
       ? `  buffs you know that aren't up: the same ${obs.buffsMissing.length} as at your last look (every one: ac_observe full=true)`
       : `  buffs you know that aren't up: ${obs.buffsMissing.slice(0, 10).join(', ')}${obs.buffsMissing.length > 10 ? ` +${obs.buffsMissing.length - 10} more` : ''} (ac_cast; "… Other" ones go on a fellow with target=)`);
@@ -338,19 +369,30 @@ export function formatObservation(obs: AgentObservation): string {
   // Said plainly, with where the server last placed it (unplacedText): "hit by, but not placed: Dark Marionette"
   // left Arcanist guessing what hit him through the walls of 0x029E0112 (2026-10-18 06:14Z).
   for (const u of obs.attackersUnplaced ?? []) out.push(`hit by ${unplacedText(u)}`);
-  out.push(`nearby (${obs.nearby.length}${obs.nearbyTotal > obs.nearby.length ? ` of ${obs.nearbyTotal}` : ''}, nearest first):`);
-  for (const o of obs.nearby) out.push(`  ${formatObject(o)}`);
-  if (obs.unseen?.length) {
+  // Short: the nearest, and past those whatever is after you, wherever it stands.
+  const cut = opts.max ?? SHORT_NEARBY;
+  const near = short ? obs.nearby.filter((o, i) => i < cut || o.attackingYou || o.comingAtYou || o.castingAtYou) : obs.nearby;
+  out.push(`nearby (${near.length}${obs.nearbyTotal > near.length ? ` of ${obs.nearbyTotal}` : ''}, nearest first):`);
+  for (const o of near) out.push(`  ${formatObject(o)}`);
+  if (short) {
+    const more = [...(obs.unseen?.length ? [`${obs.unseen.length} in rooms out of sight`] : []), ...(obs.remembered?.length ? [`${obs.remembered.length} remembered places out of view`] : [])];
+    if (more.length) out.push(`  also: ${more.join(', ')} (ac_observe full=true, or filter=)`);
+  }
+  if (obs.unseen?.length && !short) {
     out.push(`also in range, in rooms out of sight of yours (${obs.unseen.length}; where the server last placed them, they may have moved):`);
     for (const o of obs.unseen) out.push(`  ${formatObject(o)}`);
   }
-  if (obs.remembered?.length) {
+  if (obs.remembered?.length && !short) {
     out.push('remembered, out of view (walk_to / use them by name):');
     for (const o of obs.remembered) out.push(`  ${formatObject(o)}`);
   }
   if (obs.chat.length) {
-    out.push('chat/log since last look:');
-    out.push(formatChat(obs.chat));
+    const from = short ? obs.chat.length - SHORT_CHAT : 0;
+    const said = obs.chat.filter((c, i) => i >= from || toYou(c));
+    const left = obs.chat.length - said.length;
+    const first = obs.chat.find((c) => !said.includes(c));
+    out.push(`chat/log since last look${left && first ? ` (${left} earlier line${left === 1 ? '' : 's'} left out: ac_wait types=chat since_seq=${first.seq - 1} reads them)` : ''}:`);
+    out.push(formatChat(said));
   }
   out.push(`seq ${obs.seq}`);
   return out.join('\n');
@@ -497,6 +539,20 @@ export const INVENTORY_KINDS: Readonly<Record<string, (it: AgentItem) => boolean
 export const KEEP_TYPES = 0x40 | 0x40000 | 0x4000 | 0x800 | 0x2000 | 0x200 | 0x1000 | 0x80000 | 0x40000000;
 
 /**
+ * Why nothing that picks items by itself (a sell-all, loot-rule or autovendor sale, a give by pattern, the junk list) may
+ * ever part with `it`; null when it may. BUG.agent-sell-all-foci: a focus is typed Misc with a price, so ac_sell all=true
+ * offered a mage's own. A focus is known by its weenie class (FOCI_WCIDS) or by taking a side pack slot
+ * (ObjectDescriptionFlags 0x00800000 RequiresPackSlot: of ACE's items only the five foci carry PropertyBool 81). An item
+ * named or given by its id by hand is not judged here.
+ */
+export function bulkKeepReason(it: Pick<AgentItem, 'where' | 'itemType' | 'wcid' | 'objectDescFlags' | 'onHotbar'>): string | null {
+  if (it.where === 'equipped') return 'worn or wielded';
+  if ((it.itemType ?? 0) & 0x200) return 'a pack';
+  if ((it.wcid !== undefined && FOCI_WCIDS.has(it.wcid)) || ((it.objectDescFlags ?? 0) & 0x00800000)) return 'a spell focus';
+  return it.onHotbar ? 'on your shortcut bar' : null;
+}
+
+/**
  * Junk: what no vendor will buy, so it only takes a slot and burden. ACE's sale (Player_Commerce
  * VerifySellItems) refuses an item of Value < 1 ("The X has no value and cannot be sold"), and the client knows an
  * item's Value from its public description (no Value there = 0). So: in a pack (not worn), worth nothing, and not a
@@ -506,7 +562,7 @@ export const KEEP_TYPES = 0x40 | 0x40000 | 0x4000 | 0x800 | 0x2000 | 0x200 | 0x1
  */
 export function isJunk(it: AgentItem): boolean {
   // Attuned: the server won't let it be dropped (or given, or traded), so it is no junk to clear out.
-  if (it.where === 'equipped' || it.attuned) return false;
+  if (bulkKeepReason(it) || it.attuned) return false;
   const t = it.itemType ?? 0;
   if (t & 0x400) return true;
   if (!t || (t & KEEP_TYPES)) return false;
@@ -514,14 +570,13 @@ export function isJunk(it: AgentItem): boolean {
 }
 
 /**
- * Sellable: what a vendor pays for (Value ≥ 1, not money or trade notes, not a pack, not Retained: ACE refuses a
- * Retained item, ObjectDescriptionFlags 0x01000000), in a pack (worn gear is not offered). A vendor still buys only
+ * Sellable: what a vendor pays for (Value ≥ 1, not money or trade notes, not Retained: ACE refuses a Retained item,
+ * ObjectDescriptionFlags 0x01000000) and nothing keeps ({@link bulkKeepReason}: worn, a pack, a focus, on the bar). A vendor still buys only
  * its own trades' kinds (ac_vendor shows what one buys).
  */
 export function isSellable(it: AgentItem): boolean {
-  if (it.where === 'equipped' || !(it.value && it.value > 0) || it.unsellable) return false;
-  const t = it.itemType ?? 0;
-  if (t & (0x40 | 0x40000 | 0x200)) return false;
+  if (bulkKeepReason(it) || !(it.value && it.value > 0) || it.unsellable) return false;
+  if ((it.itemType ?? 0) & (0x40 | 0x40000)) return false;
   return ((it.objectDescFlags ?? 0) & 0x01000000) === 0;
 }
 
@@ -535,7 +590,7 @@ const KIND_ALIASES: Readonly<Record<string, string>> = {
 /** What a filtered list adds about its kind. */
 const KIND_NOTES: Readonly<Record<string, string>> = {
   junk: 'junk = carried, worth nothing to any vendor (ACE refuses Value 0: "has no value and cannot be sold") and not money, a key, gem, writable, pack, component, mana stone or salvage. Such an item can still be a quest or crafting piece: ac_appraise one before dropping it if unsure. Attuned items (bound to you: the server refuses dropping, giving or trading them) are left out',
-  sell: 'sell = carried, not worn, a vendor pays its value (not money, trade notes, packs, Retained items or ones an appraisal or a vendor showed unsellable); each vendor buys only its own trades\' kinds: ac_vendor shows them. Most valuable first',
+  sell: 'sell = carried, not worn, a vendor pays its value (not money, trade notes, packs, spell foci, anything on your shortcut bar, Retained items or ones an appraisal or a vendor showed unsellable); each vendor buys only its own trades\' kinds: ac_vendor shows them. Most valuable first',
 };
 
 /** The items an ac_inventory filter= keeps: a kind word (INVENTORY_KINDS), else those whose name holds the text. */

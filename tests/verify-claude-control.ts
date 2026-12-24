@@ -17,11 +17,11 @@ function setup() {
   const did: string[] = [];
   const control = new ClaudeControl({ stopMoving: () => did.push('stop'), pauseRoutine: () => did.push('pause-routine'), say: (s) => said.push(s) }, () => t);
   const sent: Array<{ id: number; ok: boolean; result?: unknown; error?: string }> = [];
-  const surface = { observe: () => 'seen', walkTo: () => 'walking', routineStart: () => 'started', routineStop: () => 'stopped', status: () => ({ control: 'x' }) };
+  const surface = { observe: () => 'seen', walkTo: () => 'walking', routineStart: () => 'started', routineStop: () => 'stopped', status: () => ({ control: 'x' }), say: (t: string) => `sent: ${t}` };
   const relay = new TabRelay((text) => sent.push(JSON.parse(text).agentResult), () => surface, control, () => t);
   relay.on = true;
   let id = 0;
-  const call = async (method: string) => { await relay.handle({ id: ++id, method, args: [], deadlineMs: 5000 }); return sent[sent.length - 1]; };
+  const call = async (method: string, args: unknown[] = [], app = 'Claude') => { await relay.handle({ id: ++id, method, args, deadlineMs: 5000, app }); return sent[sent.length - 1]; };
   return { control, said, did, call, advance: (ms: number) => { t += ms; } };
 }
 
@@ -45,7 +45,7 @@ describe('the player and Claude', () => {
     expect((await call('walkTo')).ok).toBe(false);
     advance(1);
     expect((await call('walkTo')).ok).toBe(true);
-    expect(control.control).toBe('claude');
+    expect(control.control).toBe('ai');
     expect(said).toHaveLength(2); // one announcement, one take-over line
   });
 
@@ -71,7 +71,7 @@ describe('the player and Claude', () => {
     control.resume();
     t += CLAUDE_ACTIVE_MS + 1;
     control.playerInput();
-    expect(control.control).toBe('claude');
+    expect(control.control).toBe('ai');
     // A routine Claude started still runs: the player's key takes over and pauses it.
     expect(control.gate('routineStart')).toBeNull();
     routineRunning = true;
@@ -84,11 +84,11 @@ describe('the player and Claude', () => {
   it('player input while Claude is idle (or never acted) changes nothing; a routine the player started is never paused', async () => {
     const { control, did, call, advance } = setup();
     control.playerInput();
-    expect(control.control).toBe('claude');
+    expect(control.control).toBe('ai');
     await call('walkTo');
     advance(CLAUDE_ACTIVE_MS + 1);
     control.playerInput();
-    expect(control.control).toBe('claude');
+    expect(control.control).toBe('ai');
     advance(1000);
     await call('walkTo');
     control.playerInput();
@@ -96,8 +96,27 @@ describe('the player and Claude', () => {
     expect(did).toEqual(['stop']);
   });
 
+  it('the lines name the app that is calling; another app is announced afresh', async () => {
+    const { control, said, call } = setup();
+    expect(control.summary(null)).toBe('Your AI has control');
+    await call('walkTo', [], 'ChatGPT');
+    await call('walkTo', [], 'ChatGPT');
+    await call('walkTo', [], 'Codex');
+    expect(said).toEqual(['ChatGPT is playing this character. Act yourself to take over; /automation pause stops it.', 'Codex is playing this character. Act yourself to take over; /automation pause stops it.']);
+    control.playerInput();
+    expect(said[2]).toMatch(/^You took control; Codex stopped/);
+  });
+
+  it('the player\'s own switches are not the AI\'s to type, nor the plugin command that gives without asking', async () => {
+    const { call } = setup();
+    for (const t of ['/automation ai ask off', '@Automation resume', ' /automation pair ABC-234', '/automation claude off', '/automation unpair']) expect(await call('say', [t]), t).toMatchObject({ ok: false, error: /the player's own/ });
+    for (const t of ['/ub give 5 Pyreal to Bob', '/ub givepr .* to Bob', '/ub ig loot to Bob']) expect(await call('say', [t]), t).toMatchObject({ ok: false, error: /use ac_give/ });
+    for (const t of ['/ub give stop', 'hello', '/tell Bob, /automation pause works', '/ub autovendor']) expect((await call('say', [t])).ok, t).toBe(true);
+  });
+
   it('pause refuses everything but status until resume; resume hands back from either state', async () => {
     const { control, call } = setup();
+    await call('observe');
     expect(control.pause()).toBe('Claude is paused: its calls are refused. /automation resume hands back.');
     expect(control.pause()).toMatch(/already paused/);
     expect(await call('observe')).toMatchObject({ ok: false, error: /paused by the player/ });

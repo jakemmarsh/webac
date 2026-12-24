@@ -6,7 +6,7 @@
  * player reads.
  */
 import { describe, expect, it } from 'vitest';
-import { UNPAIR_FRAME, pairFrame, pairingLine, parsePairingCommand, readRelayOptIn, readRevokedBefore, relayOptInKey, writeRelayOptIn, writeRevokedBefore } from '../packages/renderer/src/agent/claudePairing';
+import { UNPAIR_FRAME, pairConfirmFrame, pairFrame, pairQuestion, pairingLine, parsePairingCommand, readRelayOptIn, readRevokedBefore, relayOptInKey, writeRelayOptIn, writeRevokedBefore } from '../packages/renderer/src/agent/claudePairing';
 import { ClientConnection, parsePairingReply, type ConnectionEvent } from '../packages/network/src/index';
 
 describe('pairing Claude from chat', () => {
@@ -23,7 +23,16 @@ describe('pairing Claude from chat', () => {
     expect(parsePairingCommand('/automation panel')).toBeNull();
     expect(parsePairingCommand('/automation pairs')).toBeNull();
     expect(parsePairingCommand('/vt start')).toBeNull();
-    expect(pairFrame('ABC-234')).toBe('{"pair":"ABC-234"}');
+    // `ai` is the command; `claude` stays for those who know it.
+    expect(parsePairingCommand('/automation ai')).toEqual({ kind: 'status' });
+    expect(parsePairingCommand('/automation ai on')).toEqual({ kind: 'switch', on: true });
+    expect(parsePairingCommand('/automation AI off')).toEqual({ kind: 'switch', on: false });
+    expect(parsePairingCommand('/automation ai ask')).toEqual({ kind: 'ask', on: null });
+    expect(parsePairingCommand('/automation ai  ask  OFF')).toEqual({ kind: 'ask', on: false });
+    expect(parsePairingCommand('/automation ai ask on')).toEqual({ kind: 'ask', on: true });
+    expect(parsePairingCommand('/automation ai ask maybe')).toBeNull();
+    expect(pairFrame('ABC-234')).toBe('{"pair":"ABC-234","confirm":1}');
+    expect(pairConfirmFrame('ABC234')).toBe('{"pair":"ABC234","confirmed":true}');
     expect(UNPAIR_FRAME).toBe('{"unpair":true}');
   });
 
@@ -32,6 +41,9 @@ describe('pairing Claude from chat', () => {
     expect(parsePairingReply('{"unpaired":{"ok":true,"message":"1 connection revoked"}}')).toEqual({ kind: 'unpaired', ok: true, message: '1 connection revoked' });
     expect(parsePairingReply('{"paired":{"ok":false}}')).toEqual({ kind: 'paired', ok: false, message: '' });
     expect(parsePairingReply('{"unpaired":{"ok":true,"message":"m","at":1760000000000}}')).toEqual({ kind: 'unpaired', ok: true, message: 'm', at: 1760000000000 });
+    expect(parsePairingReply('{"paired":{"ok":true,"message":"m","client":"ChatGPT"}}')).toEqual({ kind: 'paired', ok: true, message: 'm', client: 'ChatGPT' });
+    expect(parsePairingReply('{"pairAsk":{"code":"ABC234","client":"ChatGPT","from":"chatgpt.com","verified":true}}')).toEqual({ kind: 'ask', code: 'ABC234', client: 'ChatGPT', from: 'chatgpt.com', verified: true });
+    expect(parsePairingReply('{"pairAsk":{"client":"ChatGPT"}}')).toBeNull();
     expect(parsePairingReply('{"agent":{"id":1}}')).toBeNull();
     expect(parsePairingReply('{"paired":')).toBeNull();
   });
@@ -68,12 +80,17 @@ describe('pairing Claude from chat', () => {
   });
 
   it('the lines the player reads', () => {
-    expect(pairingLine({ kind: 'paired', ok: true, message: 'is paired (Claude Code): approve it on the page that showed the code' })).toBe('Claude is paired (Claude Code): approve it on the page that showed the code. /automation unpair stops it.');
-    expect(pairingLine({ kind: 'paired', ok: false, message: 'this server has no Claude connector' })).toBe("Couldn't pair Claude: this server has no Claude connector.");
-    expect(pairingLine({ kind: 'unpaired', ok: true, message: '1 connection revoked' })).toBe('Claude is disconnected: 1 connection revoked.');
-    expect(pairingLine({ kind: 'status', on: false })).toMatch(/not connected to this tab\. Already paired Claude elsewhere\? \/automation claude on\..*\/automation pair/);
-    expect(pairingLine({ kind: 'switch', on: true })).toMatch(/^Claude can play this character in this browser/);
-    expect(pairingLine({ kind: 'switch', on: false })).toMatch(/^Claude is switched off in this browser/);
+    expect(pairingLine({ kind: 'paired', ok: true, client: 'Codex', message: 'is paired: approve it on the page that showed the code' })).toBe('Codex is paired: approve it on the page that showed the code. /automation unpair stops it.');
+    expect(pairingLine({ kind: 'paired', ok: false, message: 'this server has no AI connector' })).toBe("Couldn't pair: this server has no AI connector.");
+    expect(pairingLine({ kind: 'unpaired', ok: true, message: '1 connection revoked' })).toBe('AI play is disconnected: 1 connection revoked.');
+    expect(pairingLine({ kind: 'status', on: false })).toMatch(/^No AI is connected to this tab\. Already paired one elsewhere\? \/automation ai on\..*\/automation pair/);
+    // The question names the site a known app answers to; a program's own name is said to be only that.
+    expect(pairQuestion({ client: 'ChatGPT', from: 'chatgpt.com', verified: true })).toMatch(/^ChatGPT \(chatgpt\.com\) wants to play .*Say Yes only if you started this yourself/);
+    expect(pairQuestion({ client: 'Claude', from: 'this computer', verified: false })).toMatch(/^A program on the computer you started this from, calling itself "Claude", wants to play/);
+    expect(pairingLine({ kind: 'ask', on: true }, 'ChatGPT')).toMatch(/^ChatGPT asks you before it gives or trades/);
+    expect(pairingLine({ kind: 'switch', on: true }, 'ChatGPT')).toMatch(/^ChatGPT can play this character/);
+    expect(pairingLine({ kind: 'switch', on: true })).toMatch(/^Your AI can play this character in this browser/);
+    expect(pairingLine({ kind: 'switch', on: false })).toMatch(/^AI play is switched off in this browser/);
     expect(pairingLine({ kind: 'usage' })).toMatch(/\/automation pair ABC-123/);
   });
 });

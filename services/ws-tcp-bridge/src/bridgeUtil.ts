@@ -194,6 +194,8 @@ export interface BridgeConfig {
   mcpPublicUrl: string;
   mcpAccounts: string[];
   mcpSecret: string | null;
+  /** BRIDGE_MCP_BLOCKED_APPS: AI apps switched off for now, by id (aiApps.ts; `all`: every app). */
+  mcpBlockedApps: string[];
   /**
    * The secret two deployments share to vouch for a session's planned handover (handover.ts):
    * BRIDGE_HANDOVER_SECRET, else BRIDGE_MCP_SECRET (≥ 32 characters). Null: a draining bridge
@@ -477,6 +479,7 @@ export function resolveBridgeConfig(
     mcpAccounts: (env.BRIDGE_MCP_ACCOUNTS ?? '').split(',').map((x) => x.trim()).filter(Boolean),
     previewAccounts: (env.BRIDGE_PREVIEW_ACCOUNTS ?? env.BRIDGE_MCP_ACCOUNTS ?? '').split(',').map((x) => x.trim()).filter(Boolean),
     mcpSecret: env.BRIDGE_MCP_SECRET || null,
+    mcpBlockedApps: (env.BRIDGE_MCP_BLOCKED_APPS ?? '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
     handoverSecret: [env.BRIDGE_HANDOVER_SECRET, env.BRIDGE_MCP_SECRET].find((s) => !!s && s.length >= 32) ?? null,
     mcpConnectPage: /^https?:\/\//.test(env.BRIDGE_CONNECT_PAGE ?? '') ? env.BRIDGE_CONNECT_PAGE! : null,
     egress: resolveEgressConfig(env),
@@ -660,12 +663,14 @@ export function userAgentFamily(ua: string | string[] | undefined): string {
  * (`/oauth/authorize/status`, `/oauth/authorize/decision`) come from the game's connect screen, so
  * they are covered, except on a bridge that serves its own pairing page (`ownPairingPage`: no
  * BRIDGE_CONNECT_PAGE), whose same-origin POST carries the bridge's own public origin.
+ * `/favicon.ico` is fetched by AI apps and icon services with no Origin; it only redirects to the
+ * site's icon (BUG.bridge-favicon-403: enforce refused it on prod).
  * Everything else (telemetry posts, /servers, /healthz, /routines, /metrics, unknown paths) is covered;
  * /healthz answers a request with no Origin in every mode, and so do the two telemetry POSTs
  * (noOriginRoute).
  */
 export function originCheckExempt(path: string, ownPairingPage: boolean): boolean {
-  if (path === '/mcp' || path.startsWith('/.well-known/oauth')) return true;
+  if (path === '/mcp' || path === '/favicon.ico' || path.startsWith('/.well-known/oauth')) return true;
   if (path === '/oauth/authorize/status' || path === '/oauth/authorize/decision') return ownPairingPage;
   return path.startsWith('/oauth/');
 }

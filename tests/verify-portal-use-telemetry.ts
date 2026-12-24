@@ -822,7 +822,7 @@ describe('OBS.portal-use-server-walk-run: the server walk our client ran, and wh
     /** A live server movement: ServerObjectManager's two callbacks, as main.ts binds them. */
     const world: Parameters<typeof bindPlayerServerMovement>[0] = { onLocalPlayerServerMotion: null, onLocalPlayerMovement: null };
     bindPlayerServerMovement(world, {
-      moveTo: () => mgr, cancelMoveTo: () => stop('superseded'), unstick: () => {}, loseControl: () => {}, target: () => null,
+      moveTo: () => mgr, cancelMoveTo: () => stop('superseded'), unstick: () => {}, endPosture: () => {}, loseControl: () => {}, target: () => null,
       starting: (type, start) => g.r.serverMovement(type, { ...start, at: { ...s.pos } }),
     });
     const serverMove = (type: number, move: { moveTo?: ParsedMoveTo; turnTo?: ParsedTurnTo }): void => {

@@ -74,26 +74,30 @@ connector (docs/hosted-agent-connector.md): it needs this Mac, the repo and a Ch
 
 ### Your open tab, through the bridge (hosted connector)
 
-Claude plays the character in a game tab you logged in yourself. No daemon, no Playwright and no password: the bridge relays each tool call down that tab's own game WebSocket (docs/hosted-agent-connector.md §4).
+An AI app (Claude, ChatGPT, VS Code, Cursor, Codex, any MCP client with OAuth) plays the character in a game tab you logged in yourself. Players read https://playwebac.com/play-with-ai/. No daemon, no Playwright and no password: the bridge relays each tool call down that tab's own game WebSocket (docs/hosted-agent-connector.md §4).
 
 **Pairing (OAuth, no password stored):**
 1. Run the bridge with `BRIDGE_MCP=on BRIDGE_PUBLIC_URL=http://127.0.0.1:<bridge-port>`. Optional settings:
    - `BRIDGE_MCP_ACCOUNTS=<account>` allows only some accounts.
    - `BRIDGE_MCP_SECRET=<32+ characters>` keeps pairings across restarts.
-   - `BRIDGE_CONNECT_PAGE=http://localhost:<vite-port>/?bridge=ws://localhost:<bridge-port>` uses the game's Connect Claude screen instead of the bridge's plain page.
+   - `BRIDGE_MCP_BLOCKED_APPS=<app id>,…` switches an app off for now (ids in `packages/shared/src/mcp/aiApps.ts`; `all`: every app).
+   - `BRIDGE_CONNECT_PAGE=http://localhost:<vite-port>/?bridge=ws://localhost:<bridge-port>` uses the game's connect screen instead of the bridge's plain page.
 2. Add the connector, e.g. `claude mcp add --transport http ac-tab http://127.0.0.1:<bridge-port>/mcp`, then authenticate (`/mcp` in Claude Code).
-3. The Connect Claude page (or, locally, the bridge's own page) shows `/automation pair ABC-123`. Type that in the game's chat while logged in, then press ALLOW on the page. ONLY ONE (the default when a character is in the world) scopes the grant to that character; ANY ONE allows any of the account's characters.
-   - **Several accounts (multiboxing):** type the same code in each account's tab (each logged in on its own account) before pressing ALLOW. Claude then picks a tab with `account=` on every tool, and `ac_status` lists them.
-   - **Another tab later (another server or account):** type `/automation claude on` there. A tab in a browser that has paired Claude joins that same connection: no new code, nothing to do in Claude. The chat line says whether it joined, or why not and what to type (docs/hosted-agent-connector.md §2.4). A grant made for ONLY ONE character takes the character in the world in that tab, so enter the world first. Two tabs with one account name on two servers are told apart as `server:account` in `ac_status` and `account=`.
-4. `/automation unpair` in the game revokes it (in one tab: that account only); `/automation claude` says whether Claude is connected, who has control and its last calls. The tab keeps its opt-in across reloads (per bridge and account).
-5. **The player always wins:** acting yourself (a key or click in the game) while Claude plays stops it, and its acting calls are refused until you've been idle 60 s. `/automation pause` refuses all of Claude's calls until `/automation resume`.
+3. The connect page (or, locally, the bridge's own page) shows `/automation pair ABC-123`. Type that in the game's chat while logged in, say Yes to the game's question (it names the app and where its sign-in returns to), then press ALLOW on the page. ONLY ONE (the default when a character is in the world) scopes the grant to that character; ANY ONE allows any of the account's characters.
+   - **Several accounts (multiboxing):** type the same code in each account's tab (each logged in on its own account) before pressing ALLOW. The AI then picks a tab with `account=` on every tool, and `ac_status` lists them.
+   - **Another tab later (another server or account):** type `/automation ai on` there. A tab in a browser that has paired an AI joins that same connection: no new code, nothing to do in the AI app. The chat line says whether it joined, or why not and what to type (docs/hosted-agent-connector.md §2.4). A grant made for ONLY ONE character takes the character in the world in that tab, so enter the world first. Two tabs with one account name on two servers are told apart as `server:account` in `ac_status` and `account=`.
+4. `/automation unpair` in the game revokes it (in one tab: that account only); `/automation ai` says whether an AI is connected, who has control and its last calls. The tab keeps its opt-in across reloads (per bridge and account).
+5. **The player always wins:** acting yourself (a key or click in the game) while the AI plays stops it, and its acting calls are refused until you've been idle 60 s. `/automation pause` refuses all of its calls until `/automation resume`.
+6. **Gifts and trades are the player's:** before `ac_give` to another player, or a trade, the game asks the player (`agent/playerConsent.ts`). A Yes holds 10 minutes for that player, a No one minute, no answer in 2 minutes is a No. `/automation ai ask off` turns the question off for this account in this browser. The AI can't type `/automation` lines about its own connection, nor `/ub give`.
+
+`/automation claude …` still works everywhere `/automation ai …` does.
 
 **Dev token instead of pairing:**
 1. Run the bridge with `BRIDGE_MCP_DEV_TOKENS=<token>=<server>:<account>`. `server` is the routines key, e.g. `local-eor`, and the token is at least 16 characters.
 2. Open the game with `?relay` (dev builds) and log in.
 3. `claude mcp add --transport http ac-tab http://localhost:<bridge-port>/mcp --header "Authorization: Bearer <token>"`.
 
-Start with `ac_status`: it shows the account, the characters this connection may play, whether the tab is open with Claude on, the screen and the goal. At character select, `ac_enter_world character=<name>` enters the way the player does. `ac_logout` leaves the world for character select (below). `ac_goal` puts a line in the player's chat. Hosted, `ac_wait` waits at most 25 s per call, and each account gets a 20-call burst, then 10 calls a second (50,000 a day).
+Start with `ac_status`: it shows the account, the characters this connection may play, whether the tab is open with AI play on, the screen and the goal. At character select, `ac_enter_world character=<name>` enters the way the player does. `ac_logout` leaves the world for character select (below). `ac_goal` puts a line in the player's chat. Hosted, `ac_wait` waits at most 60 s per call on claude.ai and 45 s in other apps, and each account gets a 20-call burst, then 10 calls a second (50,000 a day).
 
 **Logging out: `ac_logout`** (AGENT.logout, 2026-12-18; local and hosted). Before it, an agent asked to "get somewhere safe and log off" could only leave the character standing: retail's logout is a button on the Options panel, and the hosted tools have no click.
 - The path: the confirmed logout that Options → Exit to Character Selection reaches through its Yes (`GameUI.callbacks.onLogout` → `LogoutFlow.endCharacterSessionOutcome`; retail gmGamePlayUI::UseTime @ 0x004ea3a0 → CPlayerSystem::LogOffCharacter @ 0x00563520 → RequestLogOff @ 0x00562dd0). Only the Yes / No dialog is skipped, as retail's End Character Session key skips it. It is the deliberate logout, so no reconnect follows (`SessionLifecycle.noteLogoutRequested`); a drop while it waits lands on character select, as for a player (UX.logout-drop-resume).
@@ -109,7 +113,7 @@ The connector serves the CLI's tools. Only `ac_start` / `ac_stop` / `ac_sessions
 - `ac_journal` / `ac_note`: kept in the player's browser, per character.
 - `ac_routines` / `ac_routine`: the game's own routine store. Pass `doc=` / `files_json=` text in place of file paths.
 
-Claude also gets the full play guide as the connector's instructions (`tools/ac-agent/hostedGuide.ts`; keep it in step with the /play skill).
+The connector's instructions are a short start (apps cut long ones: Claude Code at 4,096 characters), and `ac_guide` gives the whole play guide by topic (`tools/ac-agent/hostedGuide.ts`; keep it in step with the /play skill).
 
 **Call timing:**
 - Acting calls run one at a time; reads answer at once.
@@ -125,8 +129,8 @@ Measured in a real Chrome with the game tab hidden: a walk that never moved in 2
 
 
 
-- **Not paired, or the tab is off:** the tool says "Claude is paired but this tab has Claude switched off" or that the game is not open.
-- **Tab closed or reloaded:** a call says to retry once the game reconnects.
+- **Not paired, or the tab is off:** the tool says that AI play is switched off in the tab, or that the game is not open.
+- **Tab reloading, or the game reconnecting:** a call waits up to 12 s for the tab to come back, and up to 15 s for the character to be back in the world (`relayTab.ts` `returning`), then says to try again in a few seconds.
 - **Character-scoped grant, another character in the world:** refused, naming both.
 
 Verified live on 2026-10-10 against local ACE (end of retail), with a stand-in OAuth client:
@@ -638,6 +642,34 @@ What changed:
   cocky about damage; Bulwark dry, deadpan, protective, with a grudge list), not characters to perform.
 - The readiness rule is mirrored in `.claude/skills/play/SKILL.md` and `tools/ac-agent/hostedGuide.ts`.
 
+### A caster's checklist, in town before every outing (2026-12-24)
+
+Each of these was missed in real play. The figures are ACE's code and world data; a server can differ.
+
+1. **Spell levels, school by school** (Creature, Item, Life, War; Void where the era has it). Compare your *buffed* skill
+   with the spell's difficulty and own the highest level you cast reliably of every buff, heal and bolt. The macro casts
+   the best spell you **know** whose difficulty plus a margin (SpellDiffExcessThreshold: 25 hunting, 5 buffing) is within
+   your buffed skill, so a level III buff beside a level V bolt is a missing scroll, not a setting. Scriveners sell by tier:
+   Apprentice I–II, Journeyman III, Scrivener IV, Master V, Grand Master VI. None of them sells VII; those are loot.
+2. **All six attributes buffed**, not only Focus and Self: Strength carries, Endurance is health and stamina,
+   Coordination and Quickness are defense and run.
+3. **Components for your top spells.** Scarabs by spell level: Lead I, Iron II, Copper III, Silver IV, Gold V, Pyreal VI,
+   Platinum VII. Most archmages stock Lead to Silver; about a third of them have Gold, Pyreal and Platinum. Count again
+   after every death (they can drop) and before leaving town. Never part with your foci.
+4. **Recall rather than run.** Tie a portal near where you hunt. Appraise it first: "This portal cannot be recalled nor
+   linked to." means no tie will take. The *Lifestone Tie* and *Lifestone Recall* spells keep their own lifestone; where
+   you wake after death (and where /ls goes) is the lifestone you last **used**. Set both.
+5. **How the town is reached.** Some plateau towns are reached only by portal: find it before running at the cliff
+   (Timaru has one at the plateau's base).
+6. **Sell on every town visit** (`ac_sell all=true dry_run=true`, then without dry_run). It never offers foci, packs, worn
+   items or anything on the shortcut bar.
+7. **Burden.** Capacity is 150 x Strength (more with the augmentation) and past 100% you lose run, jump and defense: buff
+   or raise Strength, sell, or carry less.
+8. **The routine.** VirindiTank-style buffs, recharging and spell choice run only when the profile has its `vtank` block.
+   Run `ac_routine action=dryrun` before you trust it, and `pause` it while you walk about in town.
+9. **Player killers.** Never leave a PK-flagged character standing in the open: log out. Do it before trouble. For 20 s
+   after a PK blow (ACE `pk_timer`) a logout is delayed, and you stand frozen until it goes through.
+
 ### Corpse first, never a gear gap (2026-10-17)
 
 Jake: "they also should be prioritizing getting their corpses and never going without gear, even if they have to
@@ -746,6 +778,12 @@ Jake, agreeing the design of "Cut dead air: routines fight, Claude decides and t
 fighting. On 2026-10-17 the pair made no routine call in ~21,500 tool calls and died 16 times; in the last two deaths
 each model decision took 4–7 s while three monsters did ~10 health a second, and `attack` / `cast repeat=true` never
 heal and hand control back on danger. The brief only listed a routine beside those two. Now:
+- **Ready hunts and supervising (2026-12-24):** `ac_routine action=run preset=melee-hunt|archer-hunt|mage-hunt|auto` hunts
+  from where the character stands, fitted to what it holds (a shield or second weapon stays on), nothing stored;
+  `ac_routines action=example preset=…` prints one to edit. `action=watch` sleeps until something needs a decision (death,
+  `supplies-low`, `gear`, `pack-full`, `level-up`, a tell, a dialog, `routine` stopped / stuck, blows for 0, the player
+  taking control), then says why with the status. The `supplies:` line (`agent/supplies.ts`) counts what this way of
+  fighting uses: components, ammunition, kits, drinks.
 - **Each player has a ready profile**, `tools/stream/routines/<profile>.json` (`mage.json` "Arcanist fights",
   `soldier.json` "Bulwark fights"), which `preparePlayerDir` copies into the player's directory as `routine.json`.
   `./ac routine action=run file=routine.json` starts it in one call (nothing stored; `ac_routine file=` validates it as
@@ -885,7 +923,8 @@ heal and hand control back on danger. The brief only listed a routine beside tho
     reports): VTank casts a due buff above Attack, so "Arcanist fights" cast Invulnerability Self VI and four banes at
     the Aerbax Laboratory portal while two dolls hit him. Now, with a monster you can fight in range on you or coming at
     you (not one stuck behind a wall), a rebuff waits for the fight, up to 60 s of it, and the log says once what waits
-    ("buff: waiting for the fight"). A Force Buff round is never held. Every macro step that ran 0.5 s or more says how
+    ("buff: waiting for the fight"). When the macro can do nothing in that fight (no line of fire), the rebuff goes in at
+    once, and the route is never walked past a due buff. A Force Buff round is never held. Every macro step that ran 0.5 s or more says how
     long it took ("took 1.6 s"): the 2 s cut-off left most self-buff casts (under 2 s each, all landed) without one.
   - *Seek a line of fire* (beyond VTank, `SeekLineOfFire`, on; 2026-10-19 15:49Z reports): VTank leaves a monster whose
     bolt line is blocked for the pass and stands, so "Arcanist fights" stood 50 s, saying nothing, with a Dread 4 m off
@@ -962,7 +1001,8 @@ heal and hand control back on danger. The brief only listed a routine beside tho
     21:32Z), only 3+ near your level, or 2+ with one 15+ above you, stop it: a monster asleep isn't coming at you, and
     the walk keeps clear of it. A jump's or drop's landing among sleepers still stops it (one way). A chaser 10+ under
     you whose kind did nothing that hurt is walked past with or without a routine; `ac_cast spells="A, B, C"` casts a
-    list on one target (Stamina to Mana Self between when mana is short).
+    list on one target (when mana is short, Stamina to Mana Self between, only while your stamina makes it worth its cost,
+    with Revitalize Self first when that helps; mana is judged by the average cost with your Mana Conversion).
   - *"Worn Goggles".* A name with a word saying which of your items (worn / wielded / equipped, spare / pack / carried,
     my / your) that matched nothing in full finds it among those (`qualifiedItem`), for use, use_on, give and the rest.
   - The kill note's hand-attack invitation while a routine fights for you was reworded in 161577067.
@@ -1264,8 +1304,8 @@ here, not having to hardcode behavior").
 - **Repeat casting (2026-10-12).** `ac_cast repeat=true` keeps casting one spell at one target, each cast through the
   single cast's own path (busy wait, line-of-fire check, outcome wait), so no faster than the client allows, and answers
   one summary: each cast's result, damage dealt, resists and fizzles, your vitals, and why it stopped. It stops, saying
-  so, when the target dies or goes, your mana is below the spell's cost (the spell table's BaseMana, or the least a cast
-  took this run, since Mana Conversion only lowers it; else the server's "not enough Mana"), the server or client
+  so, when the target dies or goes, your mana is below the spell's cost (its average with your Mana Conversion, or the least a cast
+  took this run; else the server's "not enough Mana"), the server or client
   refuses a cast (no line of fire, out of range, "too busy" twice running, no reply twice), your health is below
   `until_health` (default 60% since 2026-10-14), a monster that wasn't hitting you when it started (attackersOfMe), isn't the target
   and is real danger starts to (since 2026-10-15: it casts, one hit of its kind took 10% or more of your health, or its
@@ -1525,6 +1565,12 @@ here, not having to hardcode behavior").
   you can't learn yet says by how much (ACE `CanReadScroll`: the school's skill ≥ the spell's power − 50).
   (Arcanist read scrolls above its skill; `ac_use_on` used to return "using X on Y" at once.) Routines and the
   macro still call the quick `useOn`.
+- **Used from where you stand (2026-12-24).** An action's own walk (use, use_on, give, pick-up, loot) is skipped when you
+  already stand within the server's reach of the target, and one that falls short still sends the action from there, with
+  a line saying so (`AgentApi.serverReach` / `orFromHere`). Reach is the object's UseRadius against ACE's cylinder
+  distance, height included and no line of sight (`WorldObject_Use.cs` IsWithinUseRadiusOf), less 0.5 m; on GDLE and
+  AC1999 a give, pick-up or use_on reaches 1 m. Portals, lifestones, doors and monsters are always walked up to. A walk
+  stopped by low health, an attacker (without flee) or another order sends nothing.
 - **Chat log.** The daemon writes every chat line and notice the player saw, theirs included, to
   `$TMPDIR/acjs-agent/<profile>.chat.log` with timestamps (the page logs `[AC:Chat]` lines). Before this the party's
   conversation lived only in each agent's transcript.
@@ -1582,7 +1628,8 @@ here, not having to hardcode behavior").
   every door `open` / `closed`; a walk never uses one: a shut one in the doorway ahead is routed round (and through
   again once it stands open), and the answer names it with the levers, switches and plates in view within 30 m of it
   (the client never learns which one is linked). `ac_use` on it answers the same at once; a door whose Use got that
-  line is remembered for the session. `ac_use` on anything reports a door within 40 m that swung open or shut. Before:
+  line is remembered for the session. NPCs near it are named too, as a possibility only: Fort Tethana's gate is opened by
+  using its Sentry, which the client is never told. `ac_use` on anything reports a door within 40 m that swung open or shut. Before:
   Bulwark's walks walked to and used door 0x70145013 about sixty times in an hour (skeleton dungeon, landblock 0x0145,
   2026-10-14), counted the silent refusals as a locked door and tried the Academy Library Key on it. Same in every era:
   the useability comes from the server's object data, and the 1999 client has the same line ("… that way.",
@@ -2115,6 +2162,10 @@ uses the client's own movement collision:
    wall, and 9 of 16 walks out of it ended at a wall after 80–270 s (2026-12-23,
    tests/verify-agent-walk-walled-town.ts). Past 250 m it searches for a point that far along. Its probes
    step 0.5 m, not frame by frame, and each leg of its way is probed at the run's own frames before it is walked.
+   When that search finds no way it is asked once more with the shut gates on the landscape taken as open (hand-openable,
+   not known locked, not already tried): the walk goes to the gate on the way it finds, opens it and goes on. An open way
+   round is always tried first, a locked gate is pressed once, and one only a lever opens is never pressed. Timaru's fort
+   (0x1DB6), 2026-12-24: its one way in is a shut gate in the west wall (tests/verify-agent-walk-shut-gate.ts).
 3. **Jumps and drops** (`agent/jumpPlan.ts`). A player can't walk off a ledge (the client's edge slide
    stops it), so going down a level, across a gap or up onto a platform is a jump. Where the walk stops
    short, the planner flies the jumps the client would: a standing long jump (charge started standing

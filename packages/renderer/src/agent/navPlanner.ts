@@ -21,8 +21,9 @@ export interface NavPoint { x: number; y: number; z: number }
  * `stride`: the length of the body's sub-steps (m) when the probe need not go frame by frame (the far search: hundreds of
  * metres of open ground). The transition still sweeps the body along each one; only a step-up judged by the step's length
  * can differ, and every leg is probed again at the run's own frames before it is walked. Absent: one frame of the run.
+ * `through`: guids of server-placed objects taken as not there (shut gates, for a search of the way with them open).
  */
-export type NavProbe = (from: NavPoint, to: { x: number; y: number }, stride?: number) => NavPoint | null;
+export type NavProbe = (from: NavPoint, to: { x: number; y: number }, stride?: number, through?: ReadonlySet<number>) => NavPoint | null;
 /** A path point; `jump` when it is reached by jumping (or dropping) from the point before it. */
 export type NavStep = NavPoint & { jump?: JumpSpec };
 
@@ -116,6 +117,8 @@ export interface PlanOptions {
   weight?: number;
   /** The probe's sub-step for this search's edges (NavProbe `stride`); default the run's own frames. */
   stride?: number;
+  /** Tells apart searches whose probes see the world differently (gates taken as open), in {@link PathSearch.signature}. */
+  tag?: string;
 }
 
 /**
@@ -127,7 +130,7 @@ export interface PlanOptions {
  */
 export type PlanResult =
   | { status: 'found'; path: NavStep[]; expanded: number; jumps: number }
-  | { status: 'none'; expanded: number; nearest: NavPoint | null; boxed: boolean; enclosed: boolean; area: number };
+  | { status: 'none'; expanded: number; nearest: NavPoint | null; boxed: boolean; enclosed: boolean; area: number; outOfTime?: boolean };
 
 const DIRS: ReadonlyArray<[number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
 
@@ -188,6 +191,7 @@ export class PathSearch {
   private readonly tolerance: number;
   private readonly weight: number;
   private readonly stride: number | undefined;
+  private readonly tag: string;
   private readonly minI: number; private readonly maxI: number;
   private readonly minJ: number; private readonly maxJ: number;
   private readonly open = new Heap();
@@ -220,6 +224,7 @@ export class PathSearch {
     this.jumps = opts.jumps ?? null;
     this.weight = opts.weight ?? 1;
     this.stride = opts.stride;
+    this.tag = opts.tag ?? '';
     const margin = opts.margin ?? 12;
     const gi = (goal.x - start.x) / this.spacing, gj = (goal.y - start.y) / this.spacing;
     const m = Math.ceil(margin / this.spacing);
@@ -266,7 +271,7 @@ export class PathSearch {
     return [
       q(this.start.x), q(this.start.y), q(this.start.z, 2),
       q(this.goal.x), q(this.goal.y), this.goal.z === undefined ? '-' : q(this.goal.z, 2), this.goal.zTop === undefined ? '-' : q(this.goal.zTop, 2),
-      this.spacing, this.maxI - this.minI, this.maxJ - this.minJ, this.maxNodes, this.tolerance, this.weight, this.stride ?? 0,
+      this.spacing, this.maxI - this.minI, this.maxJ - this.minJ, this.maxNodes, this.tolerance, this.weight, this.stride ?? 0, this.tag,
       js ? `j${Math.round(js.maxDamage)},${js.penalty ?? 8},${js.maxFlights ?? 1500}` : '-',
     ].join(',');
   }
@@ -301,7 +306,10 @@ export class PathSearch {
         const target = { x: this.start.x + ni * this.spacing, y: this.start.y + nj * this.spacing };
         const got = this.probe(p, target, this.stride);
         if (!got || Math.hypot(got.x - target.x, got.y - target.y) > this.tolerance) { stuck.push([di, dj]); continue; }
-        this.relax(k, this.key(ni, nj, this.band(got.z)), { x: target.x, y: target.y, z: got.z }, Math.hypot(di, dj) * this.spacing);
+        // On the coarse grids (open ground) the point is where the body came to, not the grid's: up to `tolerance` short, step
+        // after step, crept through the Timaru fort's wall (a "way" from (207, 86) of 0x1DB6 no body can walk). The fine
+        // grids keep the grid point: in a nook the body's own spot is against an NPC's disk, and no leg leaves it.
+        this.relax(k, this.key(ni, nj, this.band(got.z)), this.spacing >= 1 ? got : { x: target.x, y: target.y, z: got.z }, Math.hypot(di, dj) * this.spacing);
       }
       if (this.jumps && stuck.length) this.tryJumps(k, p, stuck);
     }
@@ -329,11 +337,11 @@ export class PathSearch {
     return { status: 'none', expanded: this.expanded, nearest: this.bestKey === this.key(0, 0, 0) ? null : this.at.get(this.bestKey) ?? null, boxed: this.boxed, enclosed, area: Math.round(this.closed.size * this.spacing * this.spacing) };
   }
 
-  /** End the search now, as if it had found no way (the walk ran out of time to stand searching). */
-  abandon(): PlanResult {
+  /** End the search now, as if it had found no way. `outOfTime`: the walk stood its whole time for it, so "none" proves nothing. */
+  abandon(outOfTime = false): PlanResult {
     // A way already found is taken.
     if (this.smoothing && !this.done) return this.finish(Infinity, 0, () => 0)!;
-    return this.done ?? (this.done = this.none(false));
+    return this.done ?? (this.done = { ...this.none(false), ...(outOfTime ? { outOfTime } : {}) });
   }
 
   private relax(k: number, nk: number, at: NavPoint, cost: number, jump?: JumpSpec): void {
@@ -476,7 +484,7 @@ export function floorPlan(
       probes++;
       const got = probe(p, t);
       if (!got || Math.hypot(got.x - t.x, got.y - t.y) > 0.25 * spacing) continue;
-      reach[idx(ni, nj)] = { x: t.x, y: t.y, z: got.z };
+      reach[idx(ni, nj)] = got;
       queue.push([ni, nj]);
     }
   }

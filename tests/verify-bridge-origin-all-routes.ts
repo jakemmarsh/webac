@@ -237,7 +237,7 @@ describe('originCheckExempt', () => {
       expect(originCheckExempt(p, false), p).toBe(false);
       expect(originCheckExempt(p, true), p).toBe(false);
     }
-    for (const p of ['/mcp', '/.well-known/oauth-authorization-server', '/.well-known/oauth-protected-resource/mcp', '/oauth/register', '/oauth/token', '/oauth/revoke', '/oauth/authorize']) {
+    for (const p of ['/mcp', '/favicon.ico', '/.well-known/oauth-authorization-server', '/.well-known/oauth-protected-resource/mcp', '/oauth/register', '/oauth/token', '/oauth/revoke', '/oauth/authorize']) {
       expect(originCheckExempt(p, false), p).toBe(true);
     }
     for (const p of ['/oauth/authorize/status', '/oauth/authorize/decision']) {

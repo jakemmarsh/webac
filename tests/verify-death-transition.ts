@@ -11,7 +11,7 @@
 import { describe, it, expect } from 'vitest';
 import { VitalId } from '@ac/shared';
 import { PlayerState } from '../packages/renderer/src/player/PlayerState.js';
-import { deathTransition } from '../packages/renderer/src/player/deathTransition.js';
+import { deathTransition, PlayerDeathState } from '../packages/renderer/src/player/deathTransition.js';
 
 describe('death → revive follows the server Health (deathTransition + PlayerState)', () => {
   it('alive → 0 Health is "died" once; the restored Health is "revived" once; no edge otherwise', () => {
@@ -30,6 +30,18 @@ describe('death → revive follows the server Health (deathTransition + PlayerSt
     expect(step(0)).toBeNull();          // still dead: no second "died"
     expect(step(30)).toBe('revived');    // the server's restored vitals at the lifestone
     expect(step(30)).toBeNull();
+  });
+
+  it('BUG.death-state-survives-relog: a session that ends while dead leaves no "revived" for the next, and a next death still counts', () => {
+    const d = new PlayerDeathState();
+    expect([d.step(false), d.step(true), d.step(true)]).toEqual([null, 'died', null]);
+    d.endSession(); // main.ts teardownWorldState
+    expect(d.dead).toBe(false);
+    expect(d.step(false)).toBeNull(); // the next login, alive: no "restored to life"
+    expect(d.step(true)).toBe('died');
+    d.endSession();
+    expect(d.step(true)).toBe('died'); // logged back in at 0 health
+    expect(d.step(false)).toBe('revived');
   });
 
   it('the pure edge', () => {

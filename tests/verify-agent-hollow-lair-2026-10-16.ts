@@ -175,6 +175,28 @@ describe('Hollow Lair movement reports (fake host)', () => {
       const on = await settle(api, host, api.walkTo('20m north', { avoidMonsters: false, stopOnAggro: true }), 30_000);
       expect(on!.message).not.toMatch(/not awake/);
     });
+    it('out in the field behind you as you go on into a shop: no stop; between you and the goal: the stop', async () => {
+      host.fallFamily = 'gdle';
+      const outside = (dy: number, ids = [0x8000f89b, 0x8000fe8a, 0x8000ffdb]) => ids.forEach((g, i) => {
+        monster(g, 'Carrion Shreth', 79 + i, host.me.y + dy, 94, 40);
+        host.objs.get(g)!.cell = 0xa9b4001d;
+      });
+      const start = { x: host.me.x, y: host.me.y, z: host.me.z };
+      host.me.y = 50;
+      // They come into view (32 m south) once the walk is under way, as a landscape's do.
+      host.objs.clear();
+      const t0 = host.t;
+      let shown = false;
+      const r = await settle(api, host, api.walkTo('8m north', { avoidMonsters: true, stopOnAggro: true }), 30_000, { each: () => { if (!shown && host.t - t0 > 500) { shown = true; outside(50 - 32 - host.me.y); } } });
+      expect(shown).toBe(true);
+      expect(r!.message, traces.join('\n')).toMatch(/^arrived/);
+      for (const g of [0x8000f89b, 0x8000fe8a, 0x8000ffdb]) host.objs.delete(g);
+      Object.assign(host.me, start, { y: 20 });
+      const p2 = api.walkTo('20m north', { avoidMonsters: true, stopOnAggro: true });
+      outside(38, [0x8000f801, 0x8000f802, 0x8000f803]);
+      const r2 = await settle(api, host, p2, 30_000);
+      expect(r2!.message).toMatch(/within 40 m of 3 monsters not awake yet/);
+    });
     it('monsters under half your level are no pack: a level-90 walks past the L30/L40 pit without stopping', async () => {
       host.me.level = 90;
       const r = await settle(api, host, api.walkTo('45m north', { avoidMonsters: true, stopOnAggro: true }), 30_000);

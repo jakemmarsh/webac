@@ -7,6 +7,7 @@ import { expect, vi } from 'vitest';
 import { compassToYaw, type AgentApi, type FellowshipInfo, type AgentHost, type AgentHostObject, type AgentHostSelf } from '../../packages/renderer/src/agent/AgentApi.ts';
 import { getJumpVelocity } from '@ac/shared';
 import { coastQuantum, type GroundVelocity } from '../../packages/renderer/src/player/LandingCoast.ts';
+import { bodyCylinderDistance } from '../../packages/renderer/src/world/ObjectRangeChecks.ts';
 import { PLAYER_STEP_DOWN_HEIGHT } from '../../packages/renderer/src/world/fallPhysics.ts';
 import type { AgentItem, AgentSpell } from '../../packages/renderer/src/agent/types.ts';
 
@@ -207,6 +208,18 @@ export class FakeHost implements AgentHost {
   /** Move the body forward along its facing at run speed while W is held. */
   /** A fixture's collision reach (guid → metres); unset = the host doesn't say. */
   objectReach: ((guid: number) => number) | undefined = undefined;
+  /** UseRadius by guid; with none set the host can't say (AgentHost.useRange). */
+  useRadii = new Map<number, number>();
+  /** ACE's cylinder distance (Position.CylinderDistance) between two human-sized bodies, with the object's UseRadius. */
+  get useRange(): AgentHost['useRange'] {
+    if (!this.useRadii.size) return undefined;
+    return (guid) => {
+      const o = this.objs.get(guid);
+      if (!o?.cell) return null;
+      const at = (cell: number, x: number, y: number, z: number) => ({ x: ((cell >>> 24) & 0xff) * 192 + x, y: z, z: ((cell >>> 16) & 0xff) * 192 + y, radius: 0.3, height: 1.8 });
+      return { radius: this.useRadii.get(guid) ?? 0.6, distance: bodyCylinderDistance(at(o.cell, o.x, o.y, o.z), at(this.me.cell, this.me.x, this.me.y, this.me.z)) };
+    };
+  }
   /** Your fellows (the fellowship panel's list); unset = no fellowship. */
   fellows: AgentHost['fellows'] = undefined;
   /** The agent's ask for its fellows' vitals (the shown fellowship pane's updates); unset = the host has none. */

@@ -84,8 +84,8 @@ describe('1. the tool list a session holds, against the one served now', () => {
     expect(current).not.toMatch(/bridge was updated/);
     // A session from before a deploy: its id names another set.
     const stale = textOf(await post(relay, auth, call('ac_status'), { 'mcp-session-id': newMcpSessionId('0badc0de') }));
-    expect(stale).toMatch(/tools: the bridge was updated after this Claude session connected, and its tool set changed \(set [0-9a-f]{8}, \d+ tools now: .*ac_logout.*\)/);
-    expect(stale).toMatch(/ask the player to disconnect and reconnect the WebAC connector in Claude \(Settings → Connectors\), or to start a new conversation; the game tab needs nothing/);
+    expect(stale).toMatch(/tools: the bridge was updated after your session connected, and its tool set changed \(set [0-9a-f]{8}, \d+ tools now: .*ac_logout.*\)/);
+    expect(stale).toMatch(/ask the player to disconnect and reconnect the webAC connector in their AI app, or to start a new conversation; the game tab needs nothing/);
     // A client that sends no session id: nothing is claimed either way beyond the set served.
     expect(textOf(await post(relay, auth, call('ac_status')))).not.toMatch(/bridge was updated/);
   });
@@ -123,7 +123,7 @@ describe('10. each tab\'s row names its own character', () => {
     expect(text).toMatch(/ {2}first: in the world \(its character's name has not reached the bridge yet/);
     expect(text).not.toMatch(/first: world$/m);
     const at = formatStatus({ ...linked(null, 'Twin'), linked: [{ account: 'first', tab: 'on', character: null, screen: 'character-select' }, { account: 'second', tab: 'off', character: null, screen: null }] }, null, null);
-    expect(at).toContain('  first: at character select\n  second: open, Claude switched off');
+    expect(at).toContain('  first: at character select\n  second: open, AI play switched off');
   });
 
   it('through the bridge: two tabs\' state frames give two rows, never crossed', async () => {

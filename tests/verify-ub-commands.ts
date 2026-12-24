@@ -196,6 +196,26 @@ describe('acting on objects', () => {
     expect(h.navHeld.at(-1)).toBe(0); // navigation let go when done
   });
 
+  it('a give by pattern or loot profile keeps foci, packs and shortcut-bar items; named in full they go (BUG.agent-sell-all-foci)', async () => {
+    const { ub, h } = setup();
+    h.world = [obj(0x50000002, 'Zero Cool', 'player', 5)];
+    const inv = (): typeof h.inv => [
+      { guid: 1, name: 'Foci of Strife', where: 'pack slots', wcid: 15271 }, { guid: 2, name: 'Old Sack', where: 'pack slots', itemType: 0x200 },
+      { guid: 3, name: 'Old Sword', where: 'pack', onHotbar: true }, { guid: 4, name: 'Old Axe', where: 'pack' },
+    ];
+    h.inv = inv();
+    h.sets.all = [{ action: 'keep', match: { name: '.' } }];
+    const gives = (): string[] => h.log.filter((l) => l.startsWith('give')).map((l) => l.split(' ')[1]!);
+    await ub.command('/ub giver . to Zero Cool');
+    h.inv = inv();
+    await ub.command('/ub givep o to Zero Cool');
+    h.inv = inv();
+    await ub.command('/ub ig all.utl to Zero Cool');
+    expect(gives()).toEqual(['4', '4', '4']);
+    await ub.command('/ub give Foci of Strife to Zero Cool');
+    expect(gives().at(-1)).toBe('1');
+  });
+
   it('follow follows a player through VTank navigation; portal uses one until portal space; face and pos', async () => {
     const { ub, h } = setup();
     h.world = [obj(20, 'Zero Cool', 'player', 30), obj(21, 'Gateway', 'portal', 12), obj(22, 'Town Crier', 'npc', 3)];

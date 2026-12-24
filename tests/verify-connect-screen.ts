@@ -7,21 +7,25 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
-import { isClaudeCallback, type ConnectStatus } from '../packages/renderer/src/launcher/ConnectScreen';
+import type { ConnectStatus } from '../packages/renderer/src/launcher/ConnectScreen';
+import { isAppReturn } from '../packages/shared/src/index';
 import { CONNECT_STATUS_MAX_FAILURES } from '../packages/renderer/src/session/RetryPolicy';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const domWindow: any = await loadDomWindow({ innerWidth: 1024, innerHeight: 768 });
 const DOM_GLOBALS = ['window', 'document', 'HTMLElement', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent'] as const;
 
-describe('isClaudeCallback', () => {
-  it('Claude\'s callbacks and loopback only', () => {
-    expect(isClaudeCallback('https://claude.ai/api/mcp/auth_callback?code=x&state=y')).toBe(true);
-    expect(isClaudeCallback('https://claude.com/api/mcp/auth_callback?code=x')).toBe(true);
-    expect(isClaudeCallback('http://127.0.0.1:33418/callback?code=x')).toBe(true);
-    expect(isClaudeCallback('https://claude.ai.evil.example/api/mcp/auth_callback')).toBe(false);
-    expect(isClaudeCallback('https://evil.example/cb')).toBe(false);
-    expect(isClaudeCallback('javascript:alert(1)')).toBe(false);
+describe('isAppReturn', () => {
+  it('known apps\' own addresses and loopback only', () => {
+    expect(isAppReturn('https://claude.ai/api/mcp/auth_callback?code=x&state=y')).toBe(true);
+    expect(isAppReturn('https://claude.com/api/mcp/auth_callback?code=x')).toBe(true);
+    expect(isAppReturn('http://127.0.0.1:33418/callback?code=x')).toBe(true);
+    expect(isAppReturn('https://claude.ai.evil.example/api/mcp/auth_callback')).toBe(false);
+    expect(isAppReturn('https://chatgpt.com/connector/oauth/abc_DEF-1?code=x&state=y')).toBe(true);
+    expect(isAppReturn('cursor://anysphere.cursor-mcp/oauth/callback?code=x')).toBe(true);
+    expect(isAppReturn('cursor://anysphere.cursor-mcp/other?code=x')).toBe(false);
+    expect(isAppReturn('https://evil.example/cb')).toBe(false);
+    expect(isAppReturn('javascript:alert(1)')).toBe(false);
   });
 });
 
@@ -81,7 +85,7 @@ describe('ConnectScreen (behavioral, fake kit and bridge)', () => {
     expect(s.text()).toContain('Account: enkarta');
     await s.step(); // still polling while paired: the second tab shows up
     expect(s.text()).toContain('Accounts: enkarta (Enkarta), enkartaalt (Alty)');
-    expect(s.text()).toContain('Claude may play only Enkarta, Alty.');
+    expect(s.text()).toContain('It may play only Enkarta, Alty.');
     expect(s.text()).toContain('Another account too? Type /automation pair HRC-BN3 in its tab.');
     s.btn('connect-allow').click();
     expect(await s.done).toBe('allowed');
@@ -105,11 +109,11 @@ describe('ConnectScreen (behavioral, fake kit and bridge)', () => {
     expect(s.text()).toContain('Let Claude play?');
     expect(s.text()).toContain('Account: enkarta');
     expect(s.text()).toContain('In the world now: Enkarta');
-    expect(s.text()).toContain('Claude may play only Enkarta.');
+    expect(s.text()).toContain('It may play only Enkarta.');
     expect(s.btn('connect-allow').disabled).toBe(false);
     expect(s.btn('connect-scope').textContent).toBe('ONLY ONE');
     s.btn('connect-scope').click();
-    expect(s.text()).toContain('Claude may play any character on this account.');
+    expect(s.text()).toContain('It may play any character on this account.');
     expect(s.btn('connect-scope').textContent).toBe('ANY ONE');
     s.btn('connect-scope').click();
     s.btn('connect-allow').click();
@@ -118,11 +122,19 @@ describe('ConnectScreen (behavioral, fake kit and bridge)', () => {
     expect(s.navigated).toEqual(['https://claude.ai/api/mcp/auth_callback?code=c&state=s']);
   });
 
+  it('a program with a very long name gets a shortened heading, so the box holds every line', async () => {
+    const s = setup([{ state: 'waiting', client: 'My Very Long Local Assistant Program Name', code: 'HRCBN3' }]);
+    await s.flush();
+    expect(s.text()).toContain('Connect My Very Long Local Assi…');
+    expect(s.text()).not.toContain('Assistant');
+    expect(s.text()).toContain('Waiting for the code from the game…');
+  });
+
   it('DENY goes back to Claude with the refusal; no character in the world: no scope choice, any character', async () => {
     const s = setup([{ state: 'paired', client: 'Claude Code', account: 'local-eor:agentclaude', character: null }], { redirect: 'http://127.0.0.1:5000/cb?error=access_denied' });
     await s.flush();
     expect(s.btn('connect-scope').style.display).toBe('none');
-    expect(s.text()).toContain('Claude may play any character on this account.');
+    expect(s.text()).toContain('It may play any character on this account.');
     s.btn('connect-deny').click();
     expect(await s.done).toBe('denied');
     expect(s.decided).toEqual([[false, false]]);
@@ -138,7 +150,7 @@ describe('ConnectScreen (behavioral, fake kit and bridge)', () => {
     bad.btn('connect-allow').click();
     expect(await bad.done).toBe('error');
     expect(bad.navigated).toEqual([]);
-    expect(bad.text()).toContain('the answer from the server was not a Claude address');
+    expect(bad.text()).toContain('the answer from the server was not an AI app\'s address');
   });
 
   it('the command is selectable text, COPY copies it, and polling doesn\'t redraw it (a selection survives)', async () => {
@@ -238,11 +250,11 @@ describe('ConnectScreen — an unknown or expired connect link says so', () => {
     expect(s.text()).not.toContain('retrying');
   });
 
-  it('a bridge that answers 404 (no pairing service) ends at once on "Couldn\'t connect Claude", without retrying', async () => {
+  it('a bridge that answers 404 (no pairing service) ends at once on "Couldn\'t connect", without retrying', async () => {
     const s = setup([notJson(404)]);
     expect(await s.done).toBe('error');
     expect(s.sleeps()).toBe(0);
-    expect(s.text()).toContain('Couldn\'t connect Claude');
+    expect(s.text()).toContain('Couldn\'t connect');
     expect(s.text()).toContain('doesn\'t recognise this connect link');
     expect(s.text()).not.toContain('retrying');
   });
@@ -265,7 +277,7 @@ describe('ConnectScreen — an unknown or expired connect link says so', () => {
     }
     expect(await s.done).toBe('error');
     expect(s.urls.length).toBe(CONNECT_STATUS_MAX_FAILURES);
-    expect(s.text()).toContain('Couldn\'t connect Claude');
+    expect(s.text()).toContain('Couldn\'t connect');
     expect(s.text()).toContain('didn\'t answer, so this connect link can\'t be checked');
     expect(s.text()).not.toContain('retrying');
   });

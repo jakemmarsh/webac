@@ -234,6 +234,8 @@ export function handleRoutines(
   req: IncomingMessage, res: ServerResponse, tokens: RoutineTokens, store: RoutineStore | null,
   /** POLICY.no-automation-worlds: why this server's routines are not served (403), or null. A token made before the policy opens nothing. */
   refuse: (server: string) => { error: string; policy: string } | null = () => null,
+  /** A save threw (a full disk, say): that request answers 500. */
+  failed: (e: unknown) => void = () => {},
 ): void {
   const cors = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, PUT', 'access-control-allow-headers': 'authorization, content-type' };
   const send = (status: number, body: unknown) => {
@@ -263,7 +265,12 @@ export function handleRoutines(
     if (tooBig) return send(413, { error: `routines are limited to ${MAX_BODY / 1024} KB` });
     let doc: unknown;
     try { doc = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return send(400, { error: 'body must be JSON' }); }
-    const r = store.put(who.server, who.account, doc);
-    return r.ok ? send(200, r.doc) : send(422, { issues: r.issues });
+    try {
+      const r = store.put(who.server, who.account, doc);
+      return r.ok ? send(200, r.doc) : send(422, { issues: r.issues });
+    } catch (e) {
+      failed(e);
+      if (!res.headersSent) send(500, { error: 'the bridge could not save the routines' });
+    }
   });
 }

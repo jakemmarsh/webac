@@ -8,6 +8,7 @@
 !packages/shared/src/routines/**
 !packages/shared/src/encoding/Windows1252.ts
 !packages/shared/src/mapCoordsText.ts
+!packages/shared/src/mcp/aiApps.ts
 !packages/shared/src/util/RefusalTextSafety.ts
 !packages/shared/src/combat/WeenieErrorText.ts
 !packages/shared/src/combat/WeenieErrorWithStringText.ts
@@ -26,4 +27,5 @@
 !tools/ac-agent/mcp-server.ts
 !tools/ac-agent/routineStore.ts
 !tools/ac-agent/state.ts
+!tools/ac-agent/toolMeta.ts
 !tools/ac-agent/tools.ts

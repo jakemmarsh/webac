@@ -21,6 +21,7 @@
  */
 import type { LootRule } from '@ac/shared';
 import type { AgentItem } from '../types.ts';
+import { bulkKeepReason } from '../format.ts';
 import { lootRuleFor, type ItemProps } from '../RoutineEngine.ts';
 
 export interface VendorRow { guid: number; name: string; price: number; stack?: number }
@@ -28,18 +29,14 @@ export interface VendorItemProps { int?: Record<number, number>; bool?: Record<n
 
 /** ACE PropertyInt / Bool / String ids the never-sell rules read. */
 const P_ATTUNED = 114, P_TINKERED = 171, P_IMBUED = 179, P_RARE = 17, P_RETAINED_BOOL = 91, P_INSCRIPTION = 7;
-/** ItemType Container (0x200): packs. */
-const IT_CONTAINER = 0x200;
 /** ObjectDescriptionFlags Retained (0x01000000, ACE ObjectDescriptionFlag.Retained). */
 const ODF_RETAINED = 0x01000000;
 
 /** Whether UB would ever sell this item (and ours: not on the never-sell list). */
 export function safeToSell(i: AgentItem, props: VendorItemProps | null, o: { neverSell: readonly string[]; onlyMainPack: boolean }): boolean {
-  if (i.where === 'equipped') return false;
+  if (bulkKeepReason(i)) return false;
   if ((i.value ?? 0) <= 0) return false;
   if (o.onlyMainPack && i.where !== 'pack') return false;
-  if (((i.itemType ?? 0) & IT_CONTAINER) !== 0) return false;
-  if (/^Foci of /i.test(i.name)) return false;
   if (((i.objectDescFlags ?? 0) & ODF_RETAINED) !== 0) return false;
   if (o.neverSell.some((n) => n.trim() && n.trim().toLowerCase() === i.name.toLowerCase())) return false;
   if (props) {

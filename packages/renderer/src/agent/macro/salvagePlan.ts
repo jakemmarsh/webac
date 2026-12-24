@@ -45,6 +45,8 @@ export interface SalvageItem {
   name: string;
   /** Worn or wielded. */
   equipped?: boolean;
+  /** On the shortcut bar. */
+  onHotbar?: boolean;
   itemType?: number;
   wcid?: number;
   materialType?: number;
@@ -71,6 +73,7 @@ export function findUst<T extends SalvageItem>(items: T[]): T | undefined {
  */
 export function salvageRefusal(item: SalvageItem, props: { int?: Record<number, number>; bool?: Record<number, boolean> } | null): string | null {
   if (item.equipped) return 'it is worn';
+  if (item.onHotbar) return 'it is on your shortcut bar';
   if (!(item.materialType || props?.int?.[PROP_INT_MATERIAL_TYPE])) return 'it has no material';
   if (!(item.workmanship || props?.int?.[PROP_INT_ITEM_WORKMANSHIP])) return 'it has no workmanship';
   if (((item.objectDescFlags ?? 0) & RETAINED_FLAG) !== 0 || props?.bool?.[PROP_BOOL_RETAINED]) return 'it is retained';

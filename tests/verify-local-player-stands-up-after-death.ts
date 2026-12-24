@@ -22,6 +22,10 @@ import { AnimatedEntity } from '../packages/renderer/src/animation/AnimatedEntit
 import { CharacterAnimController } from '../packages/renderer/src/animation/CharacterAnimController.js';
 import { MotionManager } from '../packages/renderer/src/animation/MotionManager.js';
 import { MotionCommand, MotionStance } from '../packages/renderer/src/animation/MotionCommands.js';
+import { bindPlayerServerMovement } from '../packages/renderer/src/controllers/PlayerServerMovement.js';
+import { readyMotion } from '../packages/renderer/src/world/RemoteMotion.js';
+import type { CameraController } from '../packages/renderer/src/scene/CameraController.js';
+import { ObjectDescriptionFlag } from '@ac/shared';
 import { openDat } from './_harness/dat.js';
 
 const DEAD_WIRE = MotionCommand.Dead & 0xffff;
@@ -37,6 +41,12 @@ function motionEvent(guid: number, forwardWire: number | null, autonomous = fals
   while (bytes.length % 4 !== 0) bytes.push(0);
   return { guid, movementData: new Uint8Array(bytes) };
 }
+
+/** No movement key down. */
+const still = (over: object = {}): CameraController => ({
+  isMovingForward: false, isMovingBackward: false, isStrafingLeft: false, isStrafingRight: false,
+  isTurningLeft: false, isTurningRight: false, isRunning: true, isJumpHeld: false, ...over,
+}) as unknown as CameraController;
 
 const hasDat = fs.existsSync('dat/client_portal.dat');
 
@@ -88,12 +98,129 @@ describe.skipIf(!hasDat)('the server stands our own character back up after a de
     expect(mm.isDead).toBe(true);
   });
 
+  it('BUG.remote-player-respawn-stays-dead: another player standing up in sight is alive, targetable and stays up', async () => {
+    const { som, mm, guid } = await setup(false);
+    const obj = { guid, objectDescFlags: ObjectDescriptionFlag.Player, motionState: readyMotion() };
+    (som as unknown as { objects: Map<number, unknown> }).objects.set(guid, obj);
+    som.handleMovementEvent(motionEvent(guid, DEAD_WIRE) as never);
+    expect(som.isDying(guid)).toBe(true);
+    // The 1999 / GDL stand-up (no forward command) or ACE's explicit Ready; a re-sent Dead first keeps the pose.
+    som.handleMovementEvent(motionEvent(guid, DEAD_WIRE) as never);
+    expect(mm.isDead).toBe(true);
+    som.handleMovementEvent(motionEvent(guid, READY_WIRE) as never);
+    expect(mm.isDead).toBe(false);
+    expect(som.isDying(guid)).toBe(false);
+    // A later emote ends in Ready, not back on the ground.
+    mm.queueAction(MotionManager.compositeKey(MotionStance.NonCombat, MotionCommand.Wave & 0xffff));
+    for (let i = 0; i < 600; i++) mm.update(1 / 30);
+    expect(mm.motion & 0xffff).toBe(READY_WIRE);
+  });
+
+  /**
+   * BUG.posture-survives-server-motion: a held Sit / Crouch was re-applied after the server's motion.
+   * Real bytes through ServerObjectManager and main.ts's binding.
+   */
+  describe('a held posture against the server\'s motion', () => {
+    async function sitting() {
+      const { som, mm, guid } = await setup(true);
+      const c = new CharacterAnimController(mm);
+      const frames = (n: number, over: object = {}) => { for (let i = 0; i < n; i++) { c.update(1 / 30, still(over)); som.updateAnimations(1 / 30); } };
+      bindPlayerServerMovement(som, {
+        moveTo: () => ({ performMovement: () => 0 }) as never, cancelMoveTo: () => {}, unstick: () => {}, loseControl: () => {}, target: () => null,
+        endPosture: (type, forward) => c.serverMotion(type, forward),
+      });
+      som.onLocalPlayerStyle = (id) => { if (c.stanceId !== id) c.setStance(id); };
+      frames(5);
+      c.setHeldSubstate(MotionCommand.Sitting);
+      frames(200);
+      expect(mm.targetSubstate & 0xffff).toBe(MotionCommand.Sitting & 0xffff);
+      return { som, mm, guid, c, frames };
+    }
+
+    it('killed while sitting, stood up by the server: on its feet at the lifestone', async () => {
+      const { som, mm, guid, c, frames } = await sitting();
+      som.handleMovementEvent(motionEvent(guid, DEAD_WIRE) as never);
+      c.markDead();
+      frames(100);
+      som.handleMovementEvent(motionEvent(guid, null) as never);
+      c.revive();
+      frames(200);
+      expect(c.heldSubstate).toBe(0);
+      expect(mm.targetSubstate & 0xffff).toBe(READY_WIRE);
+    });
+
+    it('a server state in Ready stands us up; the same posture re-sent, or our own echo, does not', async () => {
+      const { som, mm, guid, c, frames } = await sitting();
+      som.handleMovementEvent(motionEvent(guid, MotionCommand.Sitting & 0xffff) as never);
+      som.handleMovementEvent(motionEvent(guid, READY_WIRE, true) as never);
+      frames(100);
+      expect(mm.targetSubstate & 0xffff).toBe(MotionCommand.Sitting & 0xffff);
+      som.handleMovementEvent(motionEvent(guid, READY_WIRE) as never);
+      frames(200);
+      expect(c.heldSubstate).toBe(0);
+      expect(mm.targetSubstate & 0xffff).toBe(READY_WIRE);
+    });
+
+    it('a Jump key pressed while dead and still down at the revive starts no charge; a fresh press does', async () => {
+      const { mm, c, frames, som, guid } = await sitting();
+      som.handleMovementEvent(motionEvent(guid, DEAD_WIRE) as never);
+      c.markDead();
+      frames(10, { isJumpHeld: true });
+      som.handleMovementEvent(motionEvent(guid, READY_WIRE) as never);
+      c.revive();
+      frames(5, { isJumpHeld: true });
+      expect(mm.isDead).toBe(false);
+      expect(c.jumpCharging).toBe(false);
+      frames(1);
+      frames(1, { isJumpHeld: true });
+      expect(c.jumpCharging).toBe(true);
+    });
+  });
+
   it('another creature that died stays a corpse (its corpse is a new object)', async () => {
     const { som, mm, guid } = await setup(false);
     som.handleMovementEvent(motionEvent(guid, DEAD_WIRE) as never);
     som.handleMovementEvent(motionEvent(guid, null) as never);
     expect(mm.isDead).toBe(true);
   });
+
+  /**
+   * BUG.respawn-keeps-combat-stance (Jake, JawnTide 2026-12-24): died in magic mode, respawned at the
+   * lifestone still in the magic stance with no spell bar. ACE's peace stance comes while the health is
+   * still 0; the controller dropped every stance until the revive.
+   */
+  describe.each([['health 0 before the Dead motion', true], ['health 0 after it', false]])('dying in magic mode, %s', (_n, healthFirst) => {
+    async function die(peaceProperty: 'before the stand-up' | 'after the stand-up') {
+      const { som, mm, guid } = await setup(true);
+      const c = new CharacterAnimController(mm);
+      som.onLocalPlayerStyle = (id) => { if (c.stanceId !== id) c.setStance(id); }; // main.ts
+      c.setStance(MotionStance.Magic);
+      for (let i = 0; i < 200; i++) som.updateAnimations(1 / 30);
+      expect(mm.currentStyleId).toBe(MotionStance.Magic);
+      if (healthFirst) c.markDead();
+      som.handleMovementEvent(motionEvent(guid, DEAD_WIRE) as never);
+      c.markDead();
+      for (let i = 0; i < 200; i++) som.updateAnimations(1 / 30);
+      expect(mm.isDead).toBe(true); // the peace stance does not get the corpse up
+      if (peaceProperty === 'before the stand-up') { c.setStance(MotionStance.NonCombat); expect(mm.isDead).toBe(true); }
+      som.handleMovementEvent(motionEvent(guid, READY_WIRE) as never);
+      if (peaceProperty === 'after the stand-up') c.setStance(MotionStance.NonCombat);
+      c.revive();
+      for (let i = 0; i < 300; i++) som.updateAnimations(1 / 30);
+      return { c, mm };
+    }
+    it.each(['before the stand-up', 'after the stand-up'] as const)('stands in peace (CombatMode property %s)', async (when) => {
+      const { c, mm } = await die(when);
+      expect(c.stanceId).toBe(MotionStance.NonCombat);
+      expect(mm.currentStyleId).toBe(MotionStance.NonCombat);
+      expect(mm.isDead).toBe(false);
+      expect(mm.stance).toBe(MotionManager.compositeKey(MotionStance.NonCombat, READY_WIRE));
+      // The next change to magic is a real one, not "already there".
+      c.setStance(MotionStance.Magic);
+      expect(mm.currentStyleId).toBe(MotionStance.Magic);
+    });
+  });
+
 });
 
 describe('CharacterAnimController.revive leaves a body the server already stood up alone', () => {
@@ -103,6 +230,7 @@ describe('CharacterAnimController.revive leaves a body the server already stood 
     return {
       calls,
       get isDead() { return isDead; },
+      currentStyleId: MotionStance.NonCombat,
       revive() { calls.push('revive'); isDead = false; },
       setStanceFromId(id: number) { calls.push(`stance ${id.toString(16)}`); return true; },
     };

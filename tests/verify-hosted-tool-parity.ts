@@ -12,7 +12,7 @@ import { resolve } from 'node:path';
 import { AgentApi } from '../packages/renderer/src/agent/AgentApi';
 import { FakeHost } from './_harness/agentFake';
 import { LOCAL_ONLY_TOOLS, TOOLS, TOOL_CALLER, type ToolCaller } from '../tools/ac-agent/tools';
-import { HOSTED_INSTRUCTIONS } from '../tools/ac-agent/mcp-server';
+import { HOSTED_GUIDE } from '../tools/ac-agent/hostedGuide.ts';
 import { isTakeoverInput } from '../packages/renderer/src/agent/claudeControl';
 import { EXAMPLE_HUNT_PROFILE, emptyRoutineDoc, validateRoutineDoc } from '../packages/shared/src/routines/index';
 
@@ -124,8 +124,8 @@ describe('the hosted connector has the CLI\'s tools', () => {
 
 describe('the play guide and the takeover', () => {
   it('the connector\'s instructions carry the play guide, adapted to the hosted connector', () => {
-    for (const s of ['ac_status', 'ac_journal', 'ac_look', 'filter=vendor', 'still in progress', 'ac_wait types=task-done', 'ac_routines', 'ac_note', 'ac_say text=/ls', 'No cheating']) expect(HOSTED_INSTRUCTIONS).toContain(s);
-    expect(HOSTED_INSTRUCTIONS).not.toContain('ac_start');
+    for (const s of ['ac_status', 'ac_journal', 'ac_look', 'filter=vendor', 'still in progress', 'ac_wait types=task-done', 'ac_routines', 'ac_note', 'ac_say text=/ls', 'No cheating']) expect(HOSTED_GUIDE).toContain(s);
+    expect(HOSTED_GUIDE).not.toContain('ac_start');
   });
 
   it('only moving / fighting keys and presses on the 3D world take over', () => {

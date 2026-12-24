@@ -16,6 +16,7 @@ import {
   type LootRule, type PropTest, type Route, type RoutineAction, type RoutineCondition, type RoutineProfile, type RoutineRule, type VtVcsCategory,
 } from '@ac/shared';
 import { AgentApi, MAP_COORD_ORIGIN, parseMapCoords, type LootDecision } from './AgentApi.ts';
+import { bulkKeepReason } from './format.ts';
 import { VtMacro, vtAttackHeight } from './macro/vtMacro.ts';
 import { matchMonsterRow } from './macro/combatPlan.ts';
 import { autoAttackPower, powerItemsToExamine, swingElement, wieldedPair, type PowerItem } from './macro/attackPower.ts';
@@ -241,6 +242,8 @@ export type SwitchPhase = 'defending' | 'peace' | 'looting' | 'walking' | 'holdi
 /** What this run has done (the panel's Stats tab), since it started. */
 export interface RoutineStats {
   startedAt: number | null;
+  /** When the run ended; absent while it goes on. Its figures stand as of then. */
+  endedAt?: number;
   xpGained: number;
   kills: number;
   deaths: number;
@@ -291,6 +294,8 @@ function standbySettings(p: RoutineProfile): Record<string, string | number | bo
 const truthySetting = (v: string | number | boolean | undefined): boolean => v === true || v === 1 || (typeof v === 'string' && /^(true|1|yes|on)$/i.test(v));
 /** After the player's own command answers, the routine holds this long before its next step (handOver). */
 export const HAND_GRACE_MS = 3_000;
+/** A plain buff set refused this many times in a row rests this long (ms). */
+const BUFF_SET_TRIES = 3, BUFF_SET_REST_MS = 60_000;
 /** The hand commands that only move you (walk_to, follow): the routine's buffing goes on between your steps (buffWhileYouWalk). */
 const HAND_WALKS: ReadonlySet<string> = new Set(['walk_to', 'follow']);
 /** A rule whose every action found nothing to do rests this long, so the rules below it get their turn. */
@@ -421,6 +426,10 @@ export class RoutineEngine {
   private activeLootSet: string | null = null;
   /** A death already counted (StopMacroOnDeath off holds still while dead). */
   private deadSeen = false;
+  /** AgentApi.deaths() when the run began, or at the last death dealt with (diedStep). */
+  private deathMark = 0;
+  /** The macro's plain buff set: casts refused in a row, and until when it rests after BUFF_SET_TRIES of them. */
+  private buffSetMisses = { n: 0, until: 0 };
   /** When the run last resumed from a pause (Seconds in State counts from it, as VTank's does from switching on). */
   private resumedAt = -Infinity;
   private watchdog: { state: string; meters: number; seconds: number; samples: Array<{ t: number; x: number; y: number }> } | null = null;
@@ -512,6 +521,8 @@ export class RoutineEngine {
     this.callStack = [];
     this.spent.clear();
     this.deadSeen = false;
+    this.deathMark = this.api.deaths();
+    this.buffSetMisses = { n: 0, until: 0 };
     this.resumedAt = -Infinity;
     this.rareAt = -Infinity;
     this.rarePending = false;
@@ -558,6 +569,10 @@ export class RoutineEngine {
     // A stopped run holds nothing: the move waits on the player's own calm, as for anyone.
     if (this.switchHold) { this.switchHold = null; this.switchTargets = null; this.api.serverSwitchYield(false); }
     const name = this.profile.name;
+    const now = this.statsNow();
+    this.stats = { ...now, endedAt: this.now() };
+    // Whoever supervises it asked for this stop, or is told of it (a death by its own event).
+    if (reason !== 'agent' && reason !== 'died') this.api.routineEvent(`your routine "${name}" ${why}${reason === 'rule' && this.acting ? ` ("${this.acting}")` : ''}`);
     // A meta's views go with the run.
     this.views?.closeAll();
     this.profile = null;
@@ -714,6 +729,7 @@ export class RoutineEngine {
     this.gen++;
     this.api.stopMoving();
     this.note('paused');
+    this.api.routineEvent(`your routine "${this.profile.name}" is paused: the player took control or paused it`, true);
     return { ok: true, message: `paused "${this.profile.name}"` };
   }
 
@@ -992,6 +1008,7 @@ export class RoutineEngine {
 
   /** What this run has done; xpGained and state times are as of now. */
   statsNow(): RoutineStats {
+    if (this.stats.endedAt !== undefined) return { ...this.stats, stateTime: { ...this.stats.stateTime } };
     this.clockState();
     const xp = this.api.self()?.xp?.total;
     return { ...this.stats, xpGained: this.stats.startedAt !== null && xp !== undefined ? Math.max(0, xp - this.xpAtStart) : this.stats.xpGained, stateTime: { ...this.stats.stateTime } };
@@ -1413,6 +1430,7 @@ export class RoutineEngine {
       if (!this.paused) this.watchLeader(p);
       this.watchNavIdle(p);
     });
+    if (this.diedStep(p)) return;
     if (this.busy) return;
     // A use waiting for the server's answer (yours by hand, Claude's, or this routine's own portal, door or NPC): nothing
     // that sends an item action starts until it is answered (BUG.routine-use-in-flight).
@@ -1434,19 +1452,6 @@ export class RoutineEngine {
     if (t - this.lastStep < STEP_MS) return;
     this.lastStep = t;
     const me = this.api.self();
-    if (me?.dead) {
-      // A routine with its own death rules (VTank's "Character death") handles it; otherwise stop.
-      if (!usesCondition(p, 'died')) {
-        // StopMacroOnDeath (VTank, on by default): stop; off: hold still until you're back.
-        if (!this.deadSeen) { this.deadSeen = true; this.stats.deaths++; }
-        if (truthySetting(this.settings.StopMacroOnDeath)) {
-          this.report(`You died: stopped "${p.name}"`, 'Errors');
-          this.stop('stopped: you died', 'died');
-        }
-        return;
-      }
-    }
-    if (me && !me.dead) this.deadSeen = false;
     // A bridge deploy waiting for a calm moment, and the run already yielding for it (begun in a lull: switchLull).
     if (this.switchHold && this.serverSwitchStep(p, me)) return;
     if (this.watchdog && me) {
@@ -1465,7 +1470,7 @@ export class RoutineEngine {
         return;
       }
     }
-    // After the death check (StopMacroOnDeath never waits on a walk the death ended) and the watchdog's state change.
+    // After the watchdog's state change.
     if (useHeld) return;
     // Enable Meta off (VirindiTank): the rules don't run; the macro still does.
     if (!truthySetting(this.settings.EnableMeta)) { if (p.macro) this.macroStep(p); else if (!this.part(ROUTINE_PHASE.loot, () => this.lootUpkeep(p))) this.switchLull(p); return; }
@@ -1481,6 +1486,29 @@ export class RoutineEngine {
     this.chatSeq = this.api.currentSeq();
     this.eventMark = this.api.currentSeq();
     void this.run(rule.do, p, key).catch((e) => this.failed('rule', e)).finally(() => { this.busy = false; this.acting = null; });
+  }
+
+  /**
+   * Your death, before anything that holds the routine: a step under way, a pause, a use waiting, your own hand. By the
+   * API's count of deaths, not only by finding you dead now: the check used to sit after those, so a death during the
+   * player's own walk was over (respawned) before the routine looked, and it rebuffed as they ran from the lifestone
+   * (2026-12-24). True: this tick is the death's (stopped, or holding still until you are back).
+   */
+  private diedStep(p: RoutineProfile): boolean {
+    const dead = this.api.selfDead();
+    const died = this.api.deaths() !== this.deathMark;
+    if (!dead && !died) { this.deadSeen = false; return false; }
+    this.deathMark = this.api.deaths();
+    // A routine with its own death rules (VTank's "Character death") handles it; otherwise stop.
+    if (usesCondition(p, 'died')) return false;
+    if (!this.deadSeen) { this.deadSeen = true; this.stats.deaths++; }
+    // StopMacroOnDeath (VTank, on by default): stop; off: hold still until you're back.
+    if (truthySetting(this.settings.StopMacroOnDeath)) {
+      this.report(`You died: stopped "${p.name}"`, 'Errors');
+      this.stop('stopped: you died', 'died');
+      return true;
+    }
+    return dead;
   }
 
   /**
@@ -1503,7 +1531,20 @@ export class RoutineEngine {
     const monsters = obs.nearby.filter((o) => o.kind === 'monster' && !o.dying && (!this.hold || !obs.me || holdAllows(this.hold, obs.me.pos, o)));
     const inRange = combat && monsters.some((o) => o.dist <= range);
     const near = combat && truthySetting(st.EnableNav) && approach > range ? monsters.filter((o) => o.dist > range && o.dist <= approach).sort((a, b) => a.dist - b.dist)[0] : undefined;
-    if (navOn && truthySetting(st.NavPriorityBoost)) { this.part(ROUTINE_PHASE.nav, () => void this.walkNav()); return; }
+    const buffsOn = truthySetting(st.EnableBuffing) && p.modules.buffs;
+    const setDue = (): boolean => buffsOn && this.now() >= this.buffSetMisses.until && this.part(ROUTINE_PHASE.plan, () => this.buffsDue().length) > 0;
+    if (navOn && truthySetting(st.NavPriorityBoost)) {
+      // Boosted above Attack, under recharge and BuffSelfNormal (VTank's rule order): walked first of all, a boosted route
+      // never healed or rebuffed.
+      const vt = p.vtank ? (this.vt = this.vtReady()) : null;
+      const step = vt ? this.part(ROUTINE_PHASE.plan, () => vt.decide(p as RoutineProfile & { vtank: NonNullable<RoutineProfile['vtank']> }, st, { combat, buffing: buffsOn, idle: false, boostedNav: true })) : null;
+      if (step || (!vt && setDue())) {
+        this.acting = step?.label ?? 'macro';
+        this.busy = true;
+        void (step ? this.runMacroStep(step) : this.run([{ kind: 'cast-buffs', set: this.macroBuffSet()!.name }], p)).finally(() => { this.busy = false; this.acting = null; });
+      } else this.part(ROUTINE_PHASE.nav, () => void this.walkNav());
+      return;
+    }
     const steps: RoutineAction[] = [];
     const lootDue = this.part(ROUTINE_PHASE.loot, () => {
       // Loot Only Rare Corpses: only after the server's "<you> has discovered the <rare>!" (ACE Corpse.EnterWorld).
@@ -1524,7 +1565,7 @@ export class RoutineEngine {
       // with Boost Loot Priority it comes first outright.
       if (lootDue && truthySetting(st.LootPriorityBoost) && !inRange) { /* loot first, below */ } else {
         const vt = this.vt;
-        const step = this.part(ROUTINE_PHASE.plan, () => vt.decide(p as RoutineProfile & { vtank: NonNullable<RoutineProfile['vtank']> }, st, { combat, buffing: truthySetting(st.EnableBuffing) && p.modules.buffs && !(lootDue && !inRange), idle: !inRange && !lootDue }));
+        const step = this.part(ROUTINE_PHASE.plan, () => vt.decide(p as RoutineProfile & { vtank: NonNullable<RoutineProfile['vtank']> }, st, { combat, buffing: buffsOn && !(lootDue && !inRange), idle: !inRange && !lootDue }));
         this.watchCombatIdle(combat && inRange && !step, monsters.find((o) => o.dist <= range)?.name ?? null);
         if (step) {
           this.acting = step.label;
@@ -1582,7 +1623,7 @@ export class RoutineEngine {
       return;
     } else if (lootDue) {
       steps.push({ kind: 'loot-nearby', meters: reach });
-    } else if (truthySetting(st.EnableBuffing) && p.modules.buffs && this.part(ROUTINE_PHASE.plan, () => this.buffsDue().length)) {
+    } else if (setDue()) {
       steps.push({ kind: 'cast-buffs', set: this.macroBuffSet()!.name });
     }
     if (!steps.length && this.switchLull(p)) return;
@@ -2178,6 +2219,7 @@ export class RoutineEngine {
   private navBlocked(p: RoutineProfile): { reason: NavIdleReason; short: string; text: string } | null {
     if (!p.modules.navigation) return { reason: 'module_off', short: 'Nav: module off', text: 'Navigation is on, but the Navigation module is switched off for this run (the Automation panel\'s Navigation switch)' };
     const n = this.nav;
+    if (!n && this.approachOnly(p)) return null;
     if (!n) return { reason: 'no_route', short: 'Nav: no route loaded', text: 'Navigation is on, but no route is loaded: Add waypoints on the Route tab where you stand, or pick a route under Auto-Navigation (Profiles tab)' };
     const name = n.route.name;
     if (n.route.mode !== 'follow' && n.route.points.length === 0) return { reason: 'empty_route', short: `Nav: "${name}" has no points`, text: `Navigation is on, but route "${name}" has no waypoints: Add them on the Route tab where you stand` };
@@ -2188,6 +2230,11 @@ export class RoutineEngine {
       return { reason: 'no_path', short: `Nav: can't reach point ${n.i + 1}`, text: `Navigation can't reach the points of "${name}": ${this.navFailMsg}` };
     }
     return null;
+  }
+
+  /** Navigation on for the approach alone (Approach past Monster Range, no route in the profile): standing until a monster comes near is its job. */
+  private approachOnly(p: RoutineProfile): boolean {
+    return !this.nav && !p.routes.length && (Number(this.settings.ApproachDistance) || 0) > (Number(this.settings.AttackDistance) || 0);
   }
 
   /** A walk to a route point ended: `got` there (or moved on its way), or stood (counted toward no_path, said once). */
@@ -2215,7 +2262,9 @@ export class RoutineEngine {
     if (this.combatIdle.since < 0) { this.combatIdle.since = t; return; }
     if (this.combatIdle.said || t - this.combatIdle.since < NAV_IDLE_MS) return;
     this.combatIdle.said = true;
-    this.report(`Combat: ${name ?? 'a monster'} is within Monster Range, but the macro has nothing it can attack with (no weapon, attack spell or ammunition it can use), or its Monsters tab row has no attack column (A, R or S) on`, 'Warnings');
+    const text = `Combat: ${name ?? 'a monster'} is within Monster Range, but the macro has nothing it can attack with (no weapon, attack spell or ammunition it can use), or its Monsters tab row has no attack column (A, R or S) on`;
+    this.report(text, 'Warnings');
+    this.api.routineEvent(`your routine "${this.profile?.name ?? ''}" stands idle. ${text}`);
   }
 
   private navWatchAt = -Infinity;
@@ -2234,7 +2283,7 @@ export class RoutineEngine {
     this.navWatchAt = t;
     // The settings and the run's state first: a paused run, or one with navigation off, reads nothing (the observation of
     // you rebuilt the pack's rows; PERF.routine-standby-upkeep).
-    const me = this.paused || this.hand || !p.macro || !truthySetting(this.settings.EnableNav) ? null : this.api.self();
+    const me = this.paused || this.hand || !p.macro || !truthySetting(this.settings.EnableNav) || this.approachOnly(p) ? null : this.api.self();
     if (!me || me.dead) { this.navStill = null; return; }
     const s = this.navStill;
     if (!s || Math.hypot(me.pos.x - s.x, me.pos.y - s.y) > NAV_IDLE_M) { this.navStill = { x: me.pos.x, y: me.pos.y, since: t }; this.navLastActing = this.acting; return; }
@@ -2242,7 +2291,11 @@ export class RoutineEngine {
     const why = this.navWhy ?? this.navBusyReason();
     if (this.navIdleSaid.has(why.reason)) return;
     this.navIdleSaid.add(why.reason);
-    if (why.reason !== 'fighting' && why.reason !== 'looting' && why.reason !== 'buffing') this.report(why.text, 'Warnings');
+    if (why.reason !== 'fighting' && why.reason !== 'looting' && why.reason !== 'buffing') {
+      this.report(why.text, 'Warnings');
+      // A finished route or a held walk is no fault; what follows needs a decision.
+      if (why.reason === 'no_path' || why.reason === 'far' || why.reason === 'other') this.api.routineEvent(`your routine "${p.name}" is stuck: ${why.text}`);
+    }
     this.note(`standing ${Math.round((t - s.since) / 1000)} s with navigation on: ${why.text}`);
     this.lifecycle({ type: 'nav_idle', reason: why.reason, indoors: me.indoors, points: this.nav?.route.points.length ?? 0 });
   }
@@ -2603,7 +2656,16 @@ export class RoutineEngine {
         let cast = 0;
         for (const s of due) {
           const r = await this.api.cast(s.spell, s.target && s.target !== 'self' ? s.target : 'self');
-          if (!r.ok) { if (cast) this.report(`Rebuffed ${cast} of ${due.length} spells (set: ${set.name}); ${r.message}`); return r; }
+          if (!r.ok) {
+            if (cast) this.report(`Rebuffed ${cast} of ${due.length} spells (set: ${set.name}); ${r.message}`);
+            // One that keeps being refused rests the set a minute (as a VirindiTank buff's three misses do), so it can't hold
+            // the route or the rules below for good.
+            const m = this.buffSetMisses;
+            const rest = ++m.n >= BUFF_SET_TRIES;
+            if (rest) { m.n = 0; m.until = this.now() + BUFF_SET_REST_MS; }
+            return { ...r, ...(rest ? { idle: true } : {}) };
+          }
+          this.buffSetMisses.n = 0;
           cast++;
           await sleep(3500); // a cast's wind-up and recovery
         }
@@ -2790,7 +2852,7 @@ export class RoutineEngine {
         if (a.vendor) { const opened = await this.api.use(a.vendor); if (!opened.ok) return opened; }
         else if (!this.api.vendorOpen()) return { ok: false, message: 'no vendor window is open', idle: true };
         const me = this.lootCharacter();
-        const sells = this.api.inventory().filter((it) => lootRuleFor(p.loot, { name: it.name, value: it.value, burden: it.burden, palettes: this.api.itemPalettes(it.guid) }, me)?.action === 'sell');
+        const sells = this.api.inventory().filter((it) => !bulkKeepReason(it) && lootRuleFor(p.loot, { name: it.name, value: it.value, burden: it.burden, palettes: this.api.itemPalettes(it.guid) }, me)?.action === 'sell');
         const sold: string[] = [];
         for (const it of sells) { const r = await this.api.sell(it.guid, null); if (r.ok) sold.push(it.name); }
         this.stats.sold += sold.length;

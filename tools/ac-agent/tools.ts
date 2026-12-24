@@ -7,6 +7,7 @@
 import {
   filterInventory, formatEvents, formatInventory, formatInventoryFiltered, formatObservation, formatSpells, formatTrace, spellsOffBar, packSlotsText,
 } from '../../packages/renderer/src/agent/format.ts';
+import type { RoutineStatsNow } from '../../packages/renderer/src/agent/AgentApi.ts';
 import type { AgentEvent, AgentItem, AgentPackSlots, AgentObservation, AgentResult, AgentSpell, AgentStatus, AgentTracePoint } from '../../packages/renderer/src/agent/types.ts';
 import { formatGear } from '../../packages/renderer/src/agent/gear.ts';
 import { AgentClient, DEFAULT_PROFILE, requireClient, startDaemon } from './client.ts';
@@ -16,10 +17,11 @@ import { NOTE_KINDS, type Journal, type NoteKind, addNote, formatJournal, loadJo
 import { RoutineStore } from './routineStore.ts';
 import { encodeWindows1252 } from '../../packages/shared/src/encoding/Windows1252.ts';
 import { isMapCoordsText, isPartialMapCoordsText } from '../../packages/shared/src/mapCoordsText.ts';
-import { EXAMPLE_HUNT_PROFILE, ROUTINE_SCHEMA_VERSION, explainProfile, exportVTankFile, importVTankFiles, validateRoutineDoc, type RoutineDoc, type RoutineProfile } from '../../packages/shared/src/routines/index.ts';
+import { EXAMPLE_HUNT_PROFILE, PRESET_NAMES, ROUTINE_SCHEMA_VERSION, explainProfile, presetName, presetProfile, routineWarnings, type PresetName, exportVTankFile, importVTankFiles, validateRoutineDoc, type RoutineDoc, type RoutineProfile } from '../../packages/shared/src/routines/index.ts';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { findDaemon } from './client.ts';
+import { guideText } from './hostedGuide.ts';
 
 const journalOf = (info: DaemonInfo) => loadJournal(info.era ?? 'eor', info.account, info.character);
 
@@ -96,6 +98,8 @@ export interface ToolCaller {
   maxWaitMs?: number;
   /** Hosted, several linked tabs (multiboxing): the caller for the tab a tool's `account` names. */
   forTab?(name: string): ToolCaller;
+  /** Hosted: the same caller, whose acting calls wait for their own end (wait=true) up to maxWaitMs. */
+  patient?(): ToolCaller;
 }
 
 /** What the bridge knows about a hosted connection (docs/hosted-agent-connector.md §3, ac_status). */
@@ -103,8 +107,8 @@ export interface HostedConnection {
   account: string;
   /** The characters this grant may play ('any', or the names). */
   characters: 'any' | string[];
-  /** none: no logged-in tab; off: a tab with Claude switched off; on: Claude can play it. */
-  tab: 'none' | 'off' | 'on';
+  /** none: no logged-in tab; back-soon: it dropped (or the bridge restarted) moments ago and is likely reconnecting; off: a tab with AI play switched off; on: the AI can play it. */
+  tab: 'none' | 'back-soon' | 'off' | 'on';
   character: string | null;
   screen: string | null;
   /**
@@ -113,7 +117,7 @@ export interface HostedConnection {
    */
   policy?: string;
   /** Multiboxing: every tab this connection plays (tools take account= to pick one). */
-  linked?: Array<{ account: string; tab: 'none' | 'off' | 'on'; character: string | null; screen: string | null; policy?: string }>;
+  linked?: Array<{ account: string; tab: HostedConnection['tab']; character: string | null; screen: string | null; policy?: string }>;
   /**
    * The tool set this bridge serves now (mcp-server.ts hostedToolsVersion) and, when this Claude session read its
    * tool list from an older one (its MCP session id says which), the names served now.
@@ -122,10 +126,11 @@ export interface HostedConnection {
 }
 
 /** A linked tab's row in ac_status: where it is, with its own character when it has one in the world. */
-function linkedRowText(l: { tab: 'none' | 'off' | 'on'; character: string | null; screen: string | null; policy?: string }): string {
+function linkedRowText(l: { tab: HostedConnection['tab']; character: string | null; screen: string | null; policy?: string }): string {
   if (l.policy) return `no tools here. ${l.policy}`;
   if (l.tab === 'none') return 'not open';
-  if (l.tab === 'off') return 'open, Claude switched off';
+  if (l.tab === 'back-soon') return 'reconnecting';
+  if (l.tab === 'off') return 'open, AI play switched off';
   const inWorld = l.screen === 'world' || l.screen === 'portal-space';
   if (l.character) return `in the world as ${l.character}`;
   // In the world with no name from the tab yet: said as that, never as the bare screen ("world").
@@ -146,16 +151,17 @@ export function formatStatus(conn: HostedConnection | null, tab: AgentStatus | n
   }
   if (conn) {
     lines.push(`account ${conn.account}; this connection plays ${conn.characters === 'any' ? 'any of its characters' : `only ${conn.characters.join(', ')}`}`);
-    if (conn.policy) lines.push(`game: ${conn.policy} Tell the player; nothing else is wrong, and Claude can still play their characters on other servers.`);
-    else if (conn.tab === 'none') lines.push('game: not open. The player logs in at playwebac.com in a browser tab; Claude cannot log in. If the game is open on another server or account, the player types /automation claude on in that tab.');
-    else if (conn.tab === 'off') lines.push('game: open, but Claude is switched off in that tab (the player types /automation pair or /automation claude)');
+    if (conn.policy) lines.push(`game: ${conn.policy} Tell the player; nothing else is wrong, and you can still play their characters on other servers.`);
+    else if (conn.tab === 'none') lines.push('game: not open. The player logs in at playwebac.com in a browser tab; you cannot log in for them. If the game is open on another server or account, the player types /automation ai on in that tab.');
+    else if (conn.tab === 'back-soon') lines.push('game: reconnecting after a short interruption. The pairing is fine: call ac_status again in 10 seconds. An account missing from this list comes back the same way.');
+    else if (conn.tab === 'off') lines.push('game: open, but AI play is switched off in that tab (the player types /automation ai on)');
   }
   if (tab?.policy && !conn?.policy) lines.push(`game: ${tab.policy} Tools that only read (observe, inventory, map) still answer; every tool that acts is refused on this server. Tell the player.`);
   if (tab) {
     lines.push(`screen: ${tab.screen}${tab.character ? `; in the world: ${tab.character}` : ''}`);
     if (tab.screen === 'character-select') {
       const chars = tab.characters.filter((c) => !c.pendingDeletion).map((c) => c.name);
-      lines.push(chars.length ? `characters: ${chars.join(', ')}. Enter with ac_enter_world.` : 'no characters on this account (Claude does not create characters)');
+      lines.push(chars.length ? `characters: ${chars.join(', ')}. Enter with ac_enter_world.` : 'no characters on this account (the player creates one in the game)');
     }
     if (tab.goal) lines.push(`goal: ${tab.goal}`);
     if (tab.control === 'player') lines.push('control: the player took over. Acting calls are refused until they have been idle 60 s; reading still works.');
@@ -164,7 +170,7 @@ export function formatStatus(conn: HostedConnection | null, tab: AgentStatus | n
   if (conn?.tools) {
     const t = conn.tools;
     lines.push(t.changedSince
-      ? `tools: the bridge was updated after this Claude session connected, and its tool set changed (set ${t.version}, ${t.count} tools now: ${t.changedSince.join(', ')}). Claude reads the tool list when the connector connects, and the bridge has no way to push a new one: if a tool named here or in the guide is missing from yours, ask the player to disconnect and reconnect the WebAC connector in Claude (Settings → Connectors), or to start a new conversation; the game tab needs nothing.`
+      ? `tools: the bridge was updated after your session connected, and its tool set changed (set ${t.version}, ${t.count} tools now: ${t.changedSince.join(', ')}). AI apps read the tool list when they connect, and the bridge has no way to push a new one: if a tool named here or in the guide is missing from yours, ask the player to disconnect and reconnect the webAC connector in their AI app, or to start a new conversation; the game tab needs nothing.`
       : `tools: ${t.count} in this connector (set ${t.version})`);
   }
   return lines.join('\n');
@@ -313,6 +319,8 @@ const OWN_SPEECH = '\\([\\w-]+\\) (?:\\[[^\\]]*\\] )?You (?:say|tell)\\b';
  */
 export function waitFilter(a: Record<string, any>): { types?: string[]; chatMatch?: string; sinceSeq?: number; healthBelow?: number; manaBelow?: number; staminaBelow?: number; fellowBelow?: number } {
   let types = a.types ? String(a.types).split(',').map((s) => s.trim().toLowerCase()).filter(Boolean) : undefined;
+  // One supplies event for every kind of fighter; the words an archer or a mage would try mean it too.
+  types = types?.map((t) => (t === 'components-low' || t === 'ammo-low' ? 'supplies-low' : t));
   const raw: string | undefined = a.chat_match === undefined || a.chat_match === '' ? undefined : String(a.chat_match);
   // An invalid regex is matched as plain text (the page's own fallback can't see inside the wrapper below).
   const valid = (re: string): boolean => { try { new RegExp(re, 'i'); return true; } catch { return false; } };
@@ -357,8 +365,12 @@ export function waitFilter(a: Record<string, any>): { types?: string[]; chatMatc
 
 async function observeText(c: ToolCaller, a: Record<string, any>): Promise<string> {
   const full = a.full === true || a.full === 'true';
-  const obs = await c.call<AgentObservation>('observe', [{ radius: a.radius, max: a.max, filter: a.filter, ...(full ? { full: true } : {}) }]);
-  return formatObservation(obs);
+  // Through the connector each look is read by a model that pays for every line: one screen unless full=true. Asked of
+  // the page with room to spare, so what attacks you from beyond the nearest few is still there to be said.
+  const short = isHosted() && !full;
+  const listed = Number(a.max ?? (a.filter ? 25 : 0)) || undefined;
+  const obs = await c.call<AgentObservation>('observe', [{ radius: a.radius, max: short ? Math.max(100, listed ?? 0) : a.max, filter: a.filter, ...(full ? { full: true } : {}) }]);
+  return formatObservation(obs, short ? { short, ...(listed ? { max: listed } : {}) } : {});
 }
 
 /**
@@ -380,12 +392,29 @@ export function exportRoutineFile(doc: RoutineDoc, a: Record<string, any>): Tool
   return { text: [`${f.fileName} from "${p.name}"`, ...head, '', `--- ${f.fileName} ---`, f.text].join('\n'), file: { name: f.fileName, text: f.text } };
 }
 
+/** ac_routines action=example: the worked rule profile, or (preset=) one of the preset hunts, ready to edit. */
+function exampleRoutine(a: Record<string, any>): ToolOutput {
+  if (a.preset === undefined || String(a.preset).trim() === '') return { text: JSON.stringify(EXAMPLE_HUNT_PROFILE, null, 2) };
+  const name = presetName(a.preset);
+  return name ? { text: JSON.stringify(presetProfile(name), null, 2) } : { text: `no preset "${a.preset}" (${PRESET_NAMES.join(', ')})`, isError: true };
+}
+
+/** "\nWARNING: …" for each profile that would run and do nothing, or not what it looks like (routineWarnings). */
+const warned = (ps: RoutineProfile[]): string => ps.flatMap(routineWarnings).map((w) => `\nWARNING: ${w}`).join('');
+
+/** ac_routines action=validate: every problem at once, or "valid" with what would surely not do what was meant. */
+function checkedRoutineDoc(body: unknown): ToolOutput {
+  const issues = validateRoutineDoc(body);
+  if (issues.length) return { text: `${issues.length} problem${issues.length === 1 ? '' : 's'}, nothing stored:\n${issues.map((i) => `${i.path || '(document)'}: ${i.message}`).join('\n')}`, isError: true };
+  return { text: `valid${warned((body as RoutineDoc).profiles)}` };
+}
+
 /** ac_routines through the hosted connector: the account's routines in the player's own game, text in place of files. */
 async function hostedRoutinesTool(c: ToolCaller, a: Record<string, any>): Promise<ToolOutput> {
   const store = hostedRoutines(c);
   const account = c.connection?.().account ?? 'this account';
   const action = routinesAction(a.action);
-  if (action === 'example') return { text: JSON.stringify(EXAMPLE_HUNT_PROFILE, null, 2) };
+  if (action === 'example') return exampleRoutine(a);
   const parseDoc = (): { body: unknown } | ToolOutput => {
     if (!a.doc) return { text: 'pass doc= (the whole routine document as JSON text)', isError: true };
     try { return { body: JSON.parse(String(a.doc)) }; } catch (e) { return { text: `doc is not JSON: ${(e as Error).message}`, isError: true }; }
@@ -393,8 +422,7 @@ async function hostedRoutinesTool(c: ToolCaller, a: Record<string, any>): Promis
   if (action === 'validate') {
     const f = parseDoc();
     if (!('body' in f)) return f;
-    const issues = validateRoutineDoc(f.body);
-    return issues.length ? { text: issues.map((i) => `${i.path || '(document)'}: ${i.message}`).join('\n'), isError: true } : { text: 'valid' };
+    return checkedRoutineDoc(f.body);
   }
   const doc = await store.get();
   const pick = (n?: string) => doc.profiles.filter((p) => !n || p.name.toLowerCase() === String(n).toLowerCase());
@@ -414,7 +442,7 @@ async function hostedRoutinesTool(c: ToolCaller, a: Record<string, any>): Promis
     if (!('body' in f)) return f;
     const r = await store.put(f.body);
     return r.ok
-      ? { text: `stored ${r.doc.profiles.length} profile(s) in ${store.label}\n\n${r.doc.profiles.map(explainProfile).join('\n\n')}` }
+      ? { text: `stored ${r.doc.profiles.length} profile(s) in ${store.label}${warned(r.doc.profiles)}\n\n${r.doc.profiles.map(explainProfile).join('\n\n')}` }
       : { text: `not stored:\n${r.issues.map((i) => `${i.path || '(document)'}: ${i.message}`).join('\n')}`, isError: true };
   }
   if (action === 'import') {
@@ -449,6 +477,81 @@ export function routineFromFile(path: string, name?: string): { profile: Routine
   return { profile: p };
 }
 
+type RoutineStatusLine = { running: boolean; paused: boolean; profile: string | null; state: string | null; acting: string | null; last: string[] };
+const n0 = (n: number): string => Math.round(n).toLocaleString('en-US');
+
+/** ac_routine status (and watch's second half): what runs, for how long, what it earned, the pack and the supplies. */
+export async function routineStatusText(c: Pick<ToolCaller, 'call'>, st?: RoutineStatusLine): Promise<string> {
+  st ??= await c.call<RoutineStatusLine>('routineStatus');
+  // A page from before 2026-12-24 answers with the counters alone.
+  const s = await c.call<Omit<RoutineStatsNow, 'elapsedMs' | 'xpPerHour'> & Partial<Pick<RoutineStatsNow, 'elapsedMs' | 'xpPerHour'>>>('routineStats');
+  const min = s.elapsedMs !== undefined ? s.elapsedMs / 60_000 : null;
+  const time = min === null || s.startedAt === null ? '' : ` ${min < 1 ? `${Math.round(min * 60)} s` : min < 90 ? `${Math.round(min)} min` : `${Math.floor(min / 60)} h ${Math.round(min % 60)} min`},`;
+  const rate = s.xpPerHour != null ? ` (${n0(s.xpPerHour)} an hour)` : '';
+  const you = [
+    ...(s.freeSlots !== undefined ? [`pack: ${s.freeSlots === 0 ? 'FULL' : `${n0(s.freeSlots)} slot${s.freeSlots === 1 ? '' : 's'} free`}`] : []),
+    ...(s.burdenPercent !== undefined ? [`burden ${s.burdenPercent}%`] : []),
+  ].join(', ');
+  return [
+    st.running ? `${st.paused ? 'paused' : 'running'} "${st.profile}" in state "${st.state}"${st.acting ? `, acting: ${st.acting}` : ''}` : 'no routine running',
+    ...(s.startedAt !== null ? [`  this run:${time} ${s.kills} kills, ${s.deaths} deaths, ${n0(s.xpGained)} XP${rate}, kept ${s.kept} · left ${s.left} · sold ${s.sold}, ${s.rebuffs} rebuffs`] : []),
+    ...(you ? [`  ${you}`] : []),
+    ...(s.supplies ? [`  ${s.supplies}`] : []),
+    ...st.last.map((l) => `  ${l}`),
+  ].join('\n');
+}
+
+/** What wakes ac_routine action=watch: what a running routine can't settle itself. Death and critical health wake every wait. */
+const WATCH_TYPES = 'death,supplies-low,gear,level-up,pack-full,dialog,routine,tell';
+/** The client's own line when your weapon keeps landing for 0 (AgentApi, zero-damage-stop). */
+const WATCH_CHAT = '\\[Agent\\] your .* does no damage to ';
+
+/** ac_routine action=watch: sleep until the routine needs a decision (or the timeout), then say why, and the status. */
+async function watchRoutine(c: ToolCaller, a: Record<string, any>): Promise<ToolOutput> {
+  const before = await c.call<RoutineStatusLine>('routineStatus');
+  if (!before.running) return { text: `nothing to watch: ${await routineStatusText(c, before)}` };
+  if (before.paused) return { text: `nothing to watch until it is resumed (action=resume)\n${await routineStatusText(c, before)}` };
+  const cap = c.maxWaitMs ?? AC_WAIT_MAX_S * 1000;
+  const asked = Math.max(Number(a.timeout_s ?? cap / 1000) || cap / 1000, 1) * 1000;
+  const timeout = Math.min(asked, cap);
+  const filter = { ...waitFilter({ types: WATCH_TYPES, chat_match: WATCH_CHAT, vitals_below: a.vitals_below }), marksOnly: true };
+  let why: string;
+  try {
+    const evs = await c.call<AgentEvent[]>('wait', [filter, timeout], timeout + 5000);
+    why = evs.length && !evs.every((e) => e.type === 'now') ? `woke:\n${formatEvents(evs)}` : `nothing needed you in ${Math.round(timeout / 1000)} s${asked > timeout ? ` (timeout_s was cut to that, the longest one call sleeps)` : ''}: watch again to keep supervising`;
+  } catch (e) {
+    // The tab's own switch refuses a wait while the player plays; the status below is a read and still answers.
+    const m = String((e as Error)?.message ?? e);
+    if (!/taken control|paused by the player/i.test(m)) throw e;
+    why = `woke: ${m}`;
+  }
+  return withNotice(c, { text: `${why}\n${await routineStatusText(c)}` });
+}
+
+/** ac_routine preset=: a ready hunt fitted by the page to what you hold; nothing is stored. */
+async function runPreset(c: ToolCaller, action: 'run' | 'dryrun', a: Record<string, any>): Promise<ToolOutput> {
+  let name: PresetName | null = presetName(a.preset);
+  let why = '';
+  if (/^(auto|true)$/i.test(String(a.preset).trim())) {
+    let pick: { preset: PresetName; why: string } | null;
+    try { pick = await c.call<{ preset: PresetName; why: string } | null>('routinePresetPick'); } catch (e) {
+      if (!/unknown (?:agent )?method/.test(String((e as Error)?.message ?? e))) throw e;
+      return { text: `this game page is from before presets could be picked for you (reload the tab): pass preset=${PRESET_NAMES.join(' | ')}`, isError: true };
+    }
+    if (!pick) return { text: `no preset suits you as you stand: no weapon in your hands or pack that you are trained for. Equip one (ac_equip), or pass preset=${PRESET_NAMES.join(' | ')}`, isError: true };
+    name = pick.preset;
+    why = `picked ${name}: ${pick.why}\n`;
+  }
+  if (!name) return { text: `no preset "${a.preset}" (${PRESET_NAMES.join(', ')}, or auto)`, isError: true };
+  const set = routineSettings(a.set);
+  if ('text' in set) return set;
+  const base = presetProfile(name);
+  const prof = { ...base, settings: { ...(base.settings ?? {}), ...set.settings } };
+  if (action === 'dryrun') return { text: `${why}${explainProfile(prof)}\n(the macro fights, heals and loots by its settings; nothing was started or stored)` };
+  const r = await c.call<AgentResult>('routineStart', [prof, { preset: name, set: set.settings }]);
+  return result({ ...r, message: `${why}${r.message}${r.ok ? '\nSupervise it with ac_routine action=watch; stop it with action=stop (nothing is stored)' : ''}` });
+}
+
 /** ac_routine set=: "Name=value, Name=value" as settings (numbers and true/false typed). */
 export function routineSettings(raw: unknown): { settings: Record<string, string | number | boolean> } | { text: string; isError: true } {
   const out: Record<string, string | number | boolean> = {};
@@ -467,7 +570,7 @@ export const ROUTINES_ACTIONS = ['list', 'show', 'explain', 'example', 'validate
 /** ac_routine's actions; status is what a bare `routine` does. */
 /** ac_spell_bar's actions. */
 export const SPELL_BAR_ACTIONS = ['list', 'add', 'remove'] as const;
-export const ROUTINE_ACTIONS = ['run', 'pause', 'resume', 'stop', 'status', 'dryrun'] as const;
+export const ROUTINE_ACTIONS = ['run', 'watch', 'pause', 'resume', 'stop', 'status', 'dryrun'] as const;
 /** The action asked for, or the default when none was given ("unknown action undefined" before, 2026-10-16). */
 export function routinesAction(a: unknown, fallback = 'list'): string {
   return a === undefined || a === null || String(a).trim() === '' ? fallback : String(a).trim().toLowerCase();
@@ -624,9 +727,9 @@ export const TOOLS: AgentTool[] = [
     props: {
       ...PROFILE_PROP,
       radius: { type: 'number', description: 'Metres (default 60).' },
-      max: { type: 'number', description: 'Max objects listed (default 25).' },
+      max: { type: 'number', description: 'Max objects listed (default 25; 12 in the hosted connector\'s short answer, which always adds whatever is attacking or coming at you).' },
       filter: { type: 'string', description: 'Only objects whose name or kind contains this text (e.g. "monster", "Drudge", "corpse").' },
-      full: { type: 'boolean', description: 'Every list in full: each buff by name, the spells on your gear, the buffs you know that are not up, what is on your corpses, the money and vitae notes. Without it, a list printed in full at a look in the last 15 min and the same now is printed short (a count, what ends soonest, what landed or dropped, every protection missing).' },
+      full: { type: 'boolean', description: 'Through the hosted connector the answer is one screen (the nearest objects, the last 12 chat lines, every danger, dialog, tell and gear or supply problem); full=true gives everything. Every list in full: each buff by name, the spells on your gear, the buffs you know that are not up, what is on your corpses, the money and vitae notes. Without it, a list printed in full at a look in the last 15 min and the same now is printed short (a count, what ends soonest, what landed or dropped, every protection missing).' },
     },
     async run(a) { const c = callerFor(a.profile); return withNotice(c, { text: await observeText(c, a) }); },
   },
@@ -699,10 +802,10 @@ export const TOOLS: AgentTool[] = [
   },
   {
     name: 'ac_wait',
-    description: 'Sleep until something happens instead of polling: returns as soon as a matching event arrives (chat, tell, death, target-died, task-done, vitals-low, attacked, attackers-up, cast-at-you, aggro, fellow-aggro, fellow-low, buff-expired, rested, object-added, level-up, portal), or after timeout. It counts from your last ac_observe or ac_wait, so something that arrived since then (a tell between your observe and this wait) returns at once. Use after starting a walk or an attack.',
+    description: 'Sleep until something happens instead of polling: returns as soon as a matching event arrives (chat, tell, death, target-died, task-done, vitals-low, attacked, attackers-up, cast-at-you, aggro, fellow-aggro, fellow-low, buff-expired, supplies-low, gear, pack-full, routine, rested, object-added, level-up, portal), or after timeout. It counts from your last ac_observe or ac_wait, so something that arrived since then (a tell between your observe and this wait) returns at once. Use after starting a walk or an attack.',
     props: {
       ...PROFILE_PROP,
-      types: { type: 'string', description: 'Comma-separated event types to wake on (default: any). Whatever you ask, a wait always wakes on your death and on your health reaching the critical line (under 40%, and again at each further 10% fall: a vitals-low saying CRITICAL). Types: chat, dialog, task-done, target-died, target-lost, vitals-low (health below half, or below vitals_below; also any single hit taking over a quarter of your health), attacked (any incoming attack, even a 0-damage hit or a miss), attackers-up (one more creature is attacking you than a moment ago), cast-at-you (a spell landed on, missed or was resisted by you, or a creature nearby spoke a spell\'s words), aggro (a monster started coming at you: running at you, turned to face you, or closing in; its name, level and distance, before it hits; one that then gets no closer for 20 s, stuck or behind a wall it can\'t path round, or that stays a floor up or down for 8 s, is said once and then stays quiet until it comes 3 m nearer on your floor or attacks), fellow-aggro (a monster started coming at or fighting one of your fellows), fellow-low (a fellow\'s health fell below 60%, or below fellow_below, or one hit took a quarter of it), buff-expired (one of your buffs ended, or an item spell on your gear did: which, and the others with 2 min or less left), death, object-added, portal, level-up, screen.' },
+      types: { type: 'string', description: 'Comma-separated event types to wake on (default: any). Whatever you ask, a wait always wakes on your death and on your health reaching the critical line (under 40%, and again at each further 10% fall: a vitals-low saying CRITICAL). Types: chat, dialog, task-done, target-died, target-lost, vitals-low (health below half, or below vitals_below; also any single hit taking over a quarter of your health), attacked (any incoming attack, even a 0-damage hit or a miss), attackers-up (one more creature is attacking you than a moment ago), cast-at-you (a spell landed on, missed or was resisted by you, or a creature nearby spoke a spell\'s words), aggro (a monster started coming at you: running at you, turned to face you, or closing in; its name, level and distance, before it hits; one that then gets no closer for 20 s, stuck or behind a wall it can\'t path round, or that stays a floor up or down for 8 s, is said once and then stays quiet until it comes 3 m nearer on your floor or attacks), fellow-aggro (a monster started coming at or fighting one of your fellows), fellow-low (a fellow\'s health fell below 60%, or below fellow_below, or one hit took a quarter of it), buff-expired (one of your buffs ended, or an item spell on your gear did: which, and the others with 2 min or less left), supplies-low (something your way of fighting uses fell low or ran out, said once: which, how much is left and for how long; spell components, ammunition, healing kits, health / stamina / mana drinks; components-low and ammo-low mean the same), gear (a worn item ran out of mana, or your weapon is no longer in your hand in a fight), pack-full (no free item slot left), routine (your routine stopped by itself, was paused, or stands with nothing it can do), death, object-added, portal, level-up, screen.' },
       vitals_below: { type: 'number', description: 'vitals-low mark for health for this wait: a fraction (0.7) or percent (70). Default 0.6. Wakes when health falls below it (or a further tenth below where it was, if it already was). Heal early: a fragile caster at about 70%, a tank at about 60%, before the next pull.' },
       fellow_below: { type: 'number', description: 'fellow-low mark for your fellows\' health for this wait: a fraction (0.7) or percent (70). Default 0.6 (always on). A fragile caster partner at about 70% is the time to heal them.' },
       mana_below: { type: 'number', description: 'Likewise for mana (no mark unless given).' },
@@ -791,8 +894,14 @@ export const TOOLS: AgentTool[] = [
     },
   },
   {
+    name: 'ac_guide',
+    description: 'How to play well, by topic: start, look, act, fight (melee, ranged, casting), routines (automation that hunts by itself), gear, money, magic, travel, people, trouble. Read the ones you need before you play; topic=all for everything.',
+    props: { topic: { type: 'string', description: 'The topic (default: the list, and how to start).' }, ...PROFILE_PROP },
+    async run(a) { return guideText(a.topic); },
+  },
+  {
     name: 'ac_status',
-    description: 'Where things stand: which account and characters this connection plays, whether the game tab is open and has Claude on, the screen (character select / world / portal space), the character in the world, and your goal line. Call it first, and after any "not open" or "disconnected" error. Its last line is the connector\'s tool set: when it says the bridge\'s tools changed after this session connected, a tool it names that you do not have needs the player to reconnect the connector in Claude (the tool list is read when the connector connects).',
+    description: 'Where things stand: which account and characters this connection plays, whether the game tab is open and has AI play on, the screen (character select / world / portal space), the character in the world, and your goal line. Call it first, and after any "not open" or "disconnected" error. Its last line is the connector\'s tool set: when it says the bridge\'s tools changed after this session connected, a tool it names that you do not have needs the player to reconnect the connector in their AI app (the tool list is read when it connects).',
     props: { ...PROFILE_PROP },
     async run(a) {
       const c = callerFor(a.profile);
@@ -805,7 +914,7 @@ export const TOOLS: AgentTool[] = [
   },
   {
     name: 'ac_enter_world',
-    description: 'At character select, enter the world as one of the account\'s characters, the way the player does (that character\'s row, then Enter). Claude never creates or deletes characters. Waits until you are in the world (up to 60 s).',
+    description: 'At character select, enter the world as one of the account\'s characters, the way the player does (that character\'s row, then Enter). Characters are never created or deleted here. Waits until you are in the world (up to 60 s).',
     props: { ...PROFILE_PROP, character: { type: 'string', description: 'The character\'s name, as ac_status lists it.' } },
     required: ['character'],
     async run(a) {
@@ -876,7 +985,7 @@ export const TOOLS: AgentTool[] = [
       return { text: `unknown action "${action}" (show, swear, break)`, isError: true };
     },
   },
-  act('ac_say', 'Type a line into chat exactly as a player would: plain text is said aloud; "/tell Name, msg", "/f msg", emotes like "*wave*" and the retail "/" commands work. A tell\'s name is everything before the first comma (retail): the answer says when the name part isn\'t the player it starts with ("/tell Claude Bulwark hi, there" goes to "Claude Bulwark hi"). "@" server commands are refused (agents play as players); @tell / @t work as /tell.', { text: { type: 'string', description: 'The chat line.' } }, ['text'], (a) => [String(a.text)]),
+  act('ac_say', 'Type a line into chat exactly as a player would: plain text is said aloud; "/tell Name, msg", "/f msg", emotes like "*wave*" and the retail "/" commands work. A tell\'s name is everything before the first comma (retail): the answer says when the name part isn\'t the player it starts with ("/tell Ann Bulwark hi, there" goes to "Ann Bulwark hi"). "@" server commands are refused (agents play as players); @tell / @t work as /tell.', { text: { type: 'string', description: 'The chat line.' } }, ['text'], (a) => [String(a.text)]),
   act('ac_select', 'Select an object (it becomes your target).', { target: { type: 'string', description: 'Object id (#…) or a name to find nearby.' } }, ['target'], (a) => [guidOrName(a.target)]),
   act('ac_use', 'Use an object the way double-clicking does: talk to an NPC, open a door/chest/corpse, enter a portal, use a lifestone, eat/drink an item. item= with target= uses that item on the target (as ac_use_on). You walk to it automatically. A portal is walked to through any hits (asking for it is asking to get there); flee=true does the same for anything else (a door, a lifestone). A door marked "opened by a lever or switch, not by hand" can\'t be used: the answer names the levers, switches and plates in view by it; using one of those reports any door near you that swung open or shut. Using an open door shuts it.', {
     target: { type: 'string', description: 'Object id (#…) or a name to find nearby.' },
@@ -991,7 +1100,7 @@ export const TOOLS: AgentTool[] = [
   },
   {
     name: 'ac_sell',
-    description: 'all=true SELLS YOUR LOOT ACROSS THE VENDORS IN VIEW in one call, with one answer (use it after a hunt instead of ac_inventory filter=sell + ac_vendor per shopkeeper + ac_sell items= each): it offers every pack item a vendor pays for EXCEPT what is worn or wielded (never sold), money, trade notes, packs, unsellable / attuned / bonded items, keys, gems, scrolls and books, spell components, mana stones, salvage, food, potions and healing kits, and ammunition for the weapon you hold (keep=<regex> keeps more by name; match=<regex> offers only those names; dry_run=true answers the plan and sells nothing: run it first when unsure). It goes to the open window, then to vendors whose window you have opened this session and that buy something left, nearest first, then to vendors never opened (what they buy is unknown until their window opens; it is never guessed), max_vendors at most (default 4), within 80 m; each vendor gets one sale. It stops when a monster attacks you or a walk is interrupted. The answer lists what sold where and for how much, what was NOT sold and which vendors were not visited (known or unknown), and what was kept and why. notes=true then turns the purse into trade notes at a vendor visited that sells them: the largest note you can afford, again while one is affordable (5 at most), each with its price over its face value. Without all=: sell an item from your inventory to a vendor: the open window, or vendor=<the vendor> (its window is opened first, walking there, as ac_vendor target= does; with no window open the one vendor within 12 m opens by itself). items= sells several: the window is opened once (one walk), then every whole stack goes in ONE sale (one payout, as dragging them all onto the sell list and pressing Sell), each answered on its own line.',
+    description: 'all=true SELLS YOUR LOOT ACROSS THE VENDORS IN VIEW in one call, with one answer (use it after a hunt instead of ac_inventory filter=sell + ac_vendor per shopkeeper + ac_sell items= each): it offers every pack item a vendor pays for EXCEPT what is worn or wielded (never sold), spell foci, packs, anything on your shortcut bar, money, trade notes, unsellable / attuned / bonded items, keys, gems, scrolls and books, spell components, mana stones, salvage, food, potions and healing kits, and ammunition for the weapon you hold (keep=<regex> keeps more by name; match=<regex> offers only those names; dry_run=true answers the plan and sells nothing: run it first when unsure). It goes to the open window, then to vendors whose window you have opened this session and that buy something left, nearest first, then to vendors never opened (what they buy is unknown until their window opens; it is never guessed), max_vendors at most (default 4), within 80 m; each vendor gets one sale. It stops when a monster attacks you or a walk is interrupted. The answer lists what sold where and for how much, what was NOT sold and which vendors were not visited (known or unknown), and what was kept and why. notes=true then turns the purse into trade notes at a vendor visited that sells them: the largest note you can afford, again while one is affordable (5 at most), each with its price over its face value. Without all=: sell an item from your inventory to a vendor: the open window, or vendor=<the vendor> (its window is opened first, walking there, as ac_vendor target= does; with no window open the one vendor within 12 m opens by itself). items= sells several: the window is opened once (one walk), then every whole stack goes in ONE sale (one payout, as dragging them all onto the sell list and pressing Sell), each answered on its own line.',
     props: {
       ...PROFILE_PROP,
       item: { type: 'string', description: 'Inventory item name or id.' },
@@ -1084,7 +1193,7 @@ export const TOOLS: AgentTool[] = [
     until_health: { type: 'number', description: 'With repeat: stop when your health is below this, a fraction (0.7) or percent (70) (default 0.6; 0 never stops for health). A caster with under 100 HP is two or three hits from dead: 0.7 leaves time to heal.' },
     max_casts: { type: 'number', description: 'With repeat: stop after this many casts (default 20, at most 100).' },
     max_s: { type: 'number', description: 'With repeat: stop after this many seconds (default 120, at most 600).' },
-    spells: { type: 'string', description: 'Instead of spell=: a comma-separated list cast one after another on the one target, in your order (e.g. a fellow\'s buffs: "Armor Other, Blade Protection Other, Strength Other"). A spell your mana won\'t pay for gets Stamina to Mana Self first (as a routine restores mana); it stops when something starts attacking you or your health falls under 60%, and answers what landed (only a cast the server\'s own line confirms: "You cast …", a restore), what didn\'t and why, and what went out with no confirming line ("not confirmed"). Two in a row the server never cast end the list. A long list answers "still in progress": ac_wait types=task-done hears the summary.' },
+    spells: { type: 'string', description: 'Instead of spell=: a comma-separated list cast one after another on the one target, in your order (e.g. a fellow\'s buffs: "Armor Other, Blade Protection Other, Strength Other"). A spell your mana won\'t pay for (its average cost with your Mana Conversion) gets Stamina to Mana Self first, only while your stamina makes that worth its cost, with Revitalize Self before it when that helps; else the list stops and says what is short; it stops when something starts attacking you or your health falls under 60%, and answers what landed (only a cast the server\'s own line confirms: "You cast …", a restore), what didn\'t and why, and what went out with no confirming line ("not confirmed"). Two in a row the server never cast end the list. A long list answers "still in progress": ac_wait types=task-done hears the summary.' },
   }, [], (a) => (a.spells !== undefined && a.spells !== null && a.spells !== ''
     ? [castListArg(a.spells), a.target === undefined ? null : (String(a.target) === 'self' ? 'self' : guidOrName(a.target)), null]
     : [a.spell === undefined || a.spell === null ? '' : /^\d+$/.test(String(a.spell)) ? Number(a.spell) : String(a.spell), a.target === undefined ? null : (String(a.target) === 'self' ? 'self' : guidOrName(a.target)), castRepeatArgs(a)]), 640_000),
@@ -1158,6 +1267,7 @@ export const TOOLS: AgentTool[] = [
       account: { type: 'string', description: 'Account name (default: the session\'s).' },
       server: { type: 'string', description: 'Server id (default: local-<era> of the session, else local-eor).' },
       name: { type: 'string', description: 'Profile name for show/explain (default: all).' },
+      preset: { type: 'string', description: 'For example: print a preset hunt instead (melee-hunt | archer-hunt | mage-hunt), a whole working profile to edit.' },
       file: { type: 'string', description: 'For validate/set: path to the whole routine document (JSON).' },
       files: { type: 'string', description: 'For import: comma-separated paths of VirindiTank .met / .nav / .utl / .usd files or metaf .af files.' },
       doc: { type: 'string', description: 'Through the hosted connector (no files): for validate/set, the whole routine document as JSON text.' },
@@ -1173,7 +1283,7 @@ export const TOOLS: AgentTool[] = [
       const server = String(a.server ?? `local-${info?.era ?? 'eor'}`);
       const store = new RoutineStore();
       const action = routinesAction(a.action);
-      if (action === 'example') return { text: JSON.stringify(EXAMPLE_HUNT_PROFILE, null, 2) };
+      if (action === 'example') return exampleRoutine(a);
       const readFile = (): { body: unknown } | { text: string; isError: true } => {
         if (!a.file) return { text: 'pass file= (a JSON routine document)', isError: true };
         try { return { body: JSON.parse(readFileSync(String(a.file), 'utf8')) }; } catch (e) { return { text: `can't read ${a.file}: ${(e as Error).message}`, isError: true }; }
@@ -1182,8 +1292,7 @@ export const TOOLS: AgentTool[] = [
       if (action === 'validate') {
         const f = readFile();
         if (!('body' in f)) return f;
-        const issues = validateRoutineDoc(f.body);
-        return issues.length ? { text: issues.map((i) => `${i.path || '(document)'}: ${i.message}`).join('\n'), isError: true } : { text: 'valid' };
+        return checkedRoutineDoc(f.body);
       }
       if (!account) return { text: 'pass account= (no game session is running to take it from)', isError: true };
       const doc = store.get(server, account);
@@ -1211,7 +1320,7 @@ export const TOOLS: AgentTool[] = [
         if (!('body' in f)) return f;
         const r = store.put(server, account, f.body);
         return r.ok
-          ? { text: `stored ${r.doc.profiles.length} profile(s) for ${server}/${account}\n\n${r.doc.profiles.map(explainProfile).join('\n\n')}` }
+          ? { text: `stored ${r.doc.profiles.length} profile(s) for ${server}/${account}${warned(r.doc.profiles)}\n\n${r.doc.profiles.map(explainProfile).join('\n\n')}` }
           : { text: `not stored:\n${r.issues.map((i) => `${i.path || '(document)'}: ${i.message}`).join('\n')}`, isError: true };
       }
       if (action === 'import') {
@@ -1238,11 +1347,14 @@ export const TOOLS: AgentTool[] = [
   },
   {
     name: 'ac_routine',
-    description: 'Run one of the account\'s stored routines on your character (ac_routines configures them): action=dryrun shows which rule of the current state would fire now and why (check before running), run starts it, status shows its state, recent actions and this run\'s stats, pause/resume hold it, stop stops it. The routine acts through the same player actions as the other tools.',
+    description: 'Run one of the account\'s stored routines on your character (ac_routines configures them): action=dryrun shows which rule of the current state would fire now and why (check before running), run starts it, status shows its state, recent actions and this run\'s figures (time, XP and XP an hour, pack, supplies), watch sleeps until it needs you and says why, then the same status, pause/resume hold it, stop stops it. The routine acts through the same player actions as the other tools.',
     props: {
       ...PROFILE_PROP,
-      action: { type: 'string', description: 'run | pause | resume | stop | status (the default) | dryrun', enum: [...ROUTINE_ACTIONS] },
-      name: { type: 'string', description: 'For run/dryrun: the profile name (default: the one assigned to this character, else the only one).' },
+      action: { type: 'string', description: 'run | watch | pause | resume | stop | status (the default) | dryrun', enum: [...ROUTINE_ACTIONS] },
+      name: { type: 'string', description: 'For run/dryrun: the profile name (default: the one assigned to this character, else the only one, else the preset that suits your weapon).' },
+      preset: { type: 'string', description: 'For run/dryrun: a ready hunt from where you stand, nothing stored and no JSON to write: melee-hunt (closes in; kits and stamina), archer-hunt (bow, crossbow or thrown; shoots from range, stops when out of ammunition), mage-hunt (buffs, bolts, mana), or auto (picked from the weapon you hold and your trained skills, and says why). It fights whatever monster comes within range: start it where you can take them.' },
+      timeout_s: { type: 'number', description: 'For watch: how long to sleep at most, seconds (default and maximum as ac_wait\'s maximum).' },
+      vitals_below: { type: 'number', description: 'For watch: also wake when health falls below this (a fraction 0.5 or percent 50). Without it only the critical line (40%), exhaustion with something on you, and death do: the routine heals by its own marks.' },
       server: { type: 'string', description: 'Server id the routines are stored under (default local-<era>).' },
       file: { type: 'string', description: 'For run/dryrun, local only: run a profile from this JSON file (one profile, or a whole routine document with name= picking one) instead of the stored ones; nothing is stored.' },
       set: { type: 'string', description: 'For run/dryrun: settings to change for this run, "Name=value" separated by commas (e.g. "Recharge-Norm-HitP=70,AttackDistance=20"); the profile itself is not changed.' },
@@ -1250,6 +1362,8 @@ export const TOOLS: AgentTool[] = [
     async run(a) {
       const c = callerFor(a.profile);
       const action = routinesAction(a.action, 'status');
+      if ((action === 'run' || action === 'dryrun') && a.preset !== undefined && String(a.preset).trim() !== '') return runPreset(c, action, a);
+      if (action === 'watch') return watchRoutine(c, a);
       if ((action === 'run' || action === 'dryrun') && a.file && !isHosted()) {
         const f = routineFromFile(String(a.file), a.name === undefined ? undefined : String(a.name));
         if ('text' in f) return f;
@@ -1258,7 +1372,7 @@ export const TOOLS: AgentTool[] = [
         const prof = { ...f.profile, settings: { ...(f.profile.settings ?? {}), ...set.settings } };
         if (action === 'run') {
           const r = await c.call<AgentResult>('routineStart', [prof]);
-          return result({ ...r, message: `${r.message} (from ${a.file}${Object.keys(set.settings).length ? `; ${Object.entries(set.settings).map(([k, v]) => `${k}=${v}`).join(', ')}` : ''})` });
+          return result({ ...r, message: `${r.message}${warned([prof])} (from ${a.file}${Object.keys(set.settings).length ? `; ${Object.entries(set.settings).map(([k, v]) => `${k}=${v}`).join(', ')}` : ''})` });
         }
         const v = await c.call<Array<{ rule: string; fires: boolean; enabled: boolean; off?: boolean; why: string[] }>>('routineDryRun', [prof]);
         const first = v.findIndex((x) => x.fires);
@@ -1268,10 +1382,7 @@ export const TOOLS: AgentTool[] = [
       if (action === 'pause') return result(await c.call<AgentResult>('routinePause'));
       if (action === 'resume') return result(await c.call<AgentResult>('routineResume'));
       if (action === 'status') {
-        const st = await c.call<{ running: boolean; paused: boolean; profile: string | null; state: string | null; acting: string | null; last: string[] }>('routineStatus');
-        const s = await c.call<{ startedAt: number | null; xpGained: number; kills: number; deaths: number; kept: number; left: number; sold: number; rebuffs: number }>('routineStats');
-        const stats = s.startedAt !== null ? `  this run: ${s.kills} kills, ${s.deaths} deaths, ${s.xpGained.toLocaleString('en-US')} XP, kept ${s.kept} · left ${s.left} · sold ${s.sold}, ${s.rebuffs} rebuffs` : '';
-        return { text: st.running ? [`${st.paused ? 'paused' : 'running'} "${st.profile}" in state "${st.state}"${st.acting ? `, acting: ${st.acting}` : ''}`, ...(stats ? [stats] : []), ...st.last.map((l) => `  ${l}`)].join('\n') : ['no routine running', ...(stats ? [stats] : []), ...st.last.map((l) => `  ${l}`)].join('\n') };
+        return { text: await routineStatusText(c) };
       }
       // The game client loads its own account's routines through the bridge (AGENT.routine-store-auth);
       // the local files are the fallback for a bridge without /routines. Hosted: the game's store only.
@@ -1288,12 +1399,14 @@ export const TOOLS: AgentTool[] = [
       }
       const wanted = a.name ?? doc.characters?.[who.character] ?? (doc.profiles.length === 1 ? doc.profiles[0].name : undefined);
       const prof = doc.profiles.find((p) => p.name.toLowerCase() === String(wanted ?? '').toLowerCase());
-      if (!prof) return { text: `no routine ${wanted ? `"${wanted}" ` : ''}for ${who.account} in ${source} (have: ${doc.profiles.map((p) => p.name).join(', ') || 'none — configure one with ac_routines'})`, isError: true };
+      // Nothing stored and none named: a preset hunt for the weapon in hand, said as such.
+      if (!prof && action === 'run' && a.name === undefined && !doc.profiles.length) return runPreset(c, action, { ...a, preset: 'auto' });
+      if (!prof) return { text: `no routine ${wanted ? `"${wanted}" ` : ''}for ${who.account} in ${source} (have: ${doc.profiles.map((p) => p.name).join(', ') || 'none: configure one with ac_routines, or run a ready one with preset=auto'})`, isError: true };
       if (action === 'run') {
         const set = routineSettings(a.set);
         if ('text' in set) return set;
         const r = await c.call<AgentResult>('routineStart', [Object.keys(set.settings).length ? { ...prof, settings: { ...(prof.settings ?? {}), ...set.settings } } : prof]);
-        return result({ ...r, message: `${r.message} (from ${source})` });
+        return result({ ...r, message: `${r.message} (from ${source})${warned([prof])}` });
       }
       if (action === 'dryrun') {
         const st = await c.call<{ running: boolean; profile: string | null }>('routineStatus');

@@ -31,6 +31,14 @@ export function isAc1999Era(era: string | null | undefined): boolean {
 }
 
 /**
+ * A request's URL, or null when its target doesn't parse as one (`//`, `//:x`, `http://[`): `new URL` throws on
+ * those, and any client can send them. The bridge answers 400 before anything else reads the URL.
+ */
+export function requestUrl(raw: string | undefined): URL | null {
+  try { return new URL(raw ?? '/', 'http://bridge.local'); } catch { return null; }
+}
+
+/**
  * The session's protocol: a 1999 era, or an explicit `?proto=ac1999`, makes
  * it 1999; everything else (no era, a classic era, any other or missing
  * query) is end of retail.

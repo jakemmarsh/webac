@@ -155,7 +155,7 @@ describe('agent play reports 2026-10-12', () => {
       const q = api.follow('Claude Bulwark', { durationMs: 120_000 });
       await settle(api, host, Promise.resolve(), 2000);
       api.stopMoving();
-      expect((await q).message).toMatch(/following Claude Bulwark: interrupted \(stopped\)/);
+      expect((await q).message).toMatch(/following Claude Bulwark: interrupted \(stopped[^)]*\)/);
     });
     it('follow: being hit ends it (a fresh decision while the tank walks on); flee=true keeps following through the hits until beside the leader (Arcanist, 2026-10-12; 2026-10-17)', async () => {
       const SERVANT = 0x80003c31;

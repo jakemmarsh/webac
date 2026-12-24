@@ -38,8 +38,12 @@
     "sameAs": ["https://github.com/jakemmarsh/webac"]
   }
   </script>
-  <!-- No favicon of our own: an empty one stops every page load logging /favicon.ico 404. -->
-  <link rel="icon" href="data:," />
+  <!-- Written by tools/site/site-icons.mjs into deploy/web/site/, served at the site root. -->
+  <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+  <link rel="icon" type="image/png" href="/favicon.png" sizes="96x96">
+  <link rel="icon" type="image/png" href="/icon-192.png" sizes="192x192">
+  <link rel="icon" type="image/png" href="/icon-512.png" sizes="512x512">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     html, body { width: 100%; height: 100%; overflow: hidden; background: #111; }
@@ -134,12 +138,13 @@
           <div><h3><a href="/servers/">Asheron's Call servers</a></h3><p>Every public world, its era and roughly how many people are on.</p></div>
           <div><h3><a href="/mac-linux/">Mac &amp; Linux</a></h3><p>Playing without Windows, Wine or a virtual machine.</p></div>
           <div><h3><a href="/eras/">Classic and 1999 eras</a></h3><p>End of retail, the Dark Majesty era and the 1999 launch.</p></div>
+          <div><h3><a href="/play-with-ai/">Play with your AI</a></h3><p>Connect Claude, ChatGPT or another AI app to your character.</p></div>
           <div><h3><a href="/about/">About &amp; FAQ</a></h3><p>What webAC is, how it works and common questions.</p></div>
         </div>
       </section>
     </div>
     <footer><div class="wrap">
-    <nav aria-label="Footer"><a href="/">Play webAC</a><a href="/how-to-play-asherons-call/">How to play</a><a href="/servers/">Servers</a><a href="/mac-linux/">Mac &amp; Linux</a><a href="/eras/">Eras</a><a href="/about/">About</a><a href="https://github.com/jakemmarsh/webac">Source code</a><a href="https://github.com/jakemmarsh/webac/issues">Report a bug</a></nav>
+    <nav aria-label="Footer"><a href="/">Play webAC</a><a href="/how-to-play-asherons-call/">How to play</a><a href="/servers/">Servers</a><a href="/mac-linux/">Mac &amp; Linux</a><a href="/eras/">Eras</a><a href="/play-with-ai/">Play with AI</a><a href="/about/">About</a><a href="https://github.com/jakemmarsh/webac">Source code</a><a href="https://github.com/jakemmarsh/webac/issues">Report a bug</a></nav>
     <p>Asheron's Call is a trademark of its owners. webAC is an unofficial fan project, not affiliated with, endorsed by or sponsored by Warner Bros. Games, Turbine or Standing Stone Games.</p>
     <p>webAC is free software under the AGPL-3.0 license.</p>
     </div></footer>

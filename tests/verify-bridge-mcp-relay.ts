@@ -11,7 +11,7 @@ import * as dgram from 'dgram';
 import { WebSocket } from 'ws';
 import { resolveBridgeConfig, type BridgeConfig } from '../services/ws-tcp-bridge/src/bridgeUtil';
 import { createBridgeServer, type BridgeServer } from '../services/ws-tcp-bridge/src/server';
-import { AgentRelay, DISCONNECTED, accountKey, parseRelayFrame } from '../services/ws-tcp-bridge/src/relay';
+import { AgentRelay, DISCONNECTED, RECONNECTING, accountKey, parseRelayFrame } from '../services/ws-tcp-bridge/src/relay';
 import { parseMcpTokens } from '../services/ws-tcp-bridge/src/mcpHttp';
 import { LOCAL_ONLY_TOOLS } from '../tools/ac-agent/tools';
 
@@ -75,13 +75,13 @@ describe('the relay pieces', () => {
   });
 
   it('a later login of the account replaces the tab; a closed tab\'s calls fail with the reconnect advice; a quiet one times out', async () => {
-    const relay = new AgentRelay();
+    const relay = new AgentRelay(() => Date.now(), false, 50);
     const sent: string[] = [];
     const a = { send: (t: string) => sent.push(`a ${t}`) };
     const b = { send: (t: string) => sent.push(`b ${t}`) };
     const key = accountKey('local-eor', 'AgentClaude');
     relay.register(a, key);
-    await expect(relay.call(key, 'observe')).rejects.toThrow('this tab has Claude switched off');
+    await expect(relay.call(key, 'observe')).rejects.toThrow('AI play is switched off in this tab');
     relay.onText(a, '{"agentState":{"relay":"on"}}');
     const p = relay.call(key, 'observe', [{ radius: 30 }], 1000);
     expect(sent.at(-1)).toMatch(/^a \{"agent":\{"id":\d+,"method":"observe","args":\[\{"radius":30\}\],"deadlineMs":1000\}\}$/);
@@ -95,7 +95,7 @@ describe('the relay pieces', () => {
     relay.onText(b, '{"agentState":{"relay":"on"}}');
     await expect(relay.call(key, 'self', [], 10)).rejects.toThrow(/no answer from the game/);
     relay.remove(b);
-    await expect(relay.call(key, 'self')).rejects.toThrow('your game is not open');
+    await expect(relay.call(key, 'self')).rejects.toThrow(RECONNECTING);
   }, 10_000);
 });
 
@@ -160,12 +160,12 @@ describe('/mcp through the bridge to the tab', () => {
       tab.send(JSON.stringify({ agentResult: { id: f.agent.id, ok: true, result: { me: null, nearby: [], chat: [], seq: 7 } } }));
     });
     const off = await (await mcp({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'ac_observe', arguments: {} } })).json();
-    expect(off.result.content[0].text).toMatch(/Claude switched off/);
+    expect(off.result.content[0].text).toMatch(/AI play is switched off/);
     tab.send(JSON.stringify({ agentState: { relay: 'on', character: 'Claude' } }));
     await new Promise((r) => setTimeout(r, 50));
     const obs = await (await mcp({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'ac_observe', arguments: { radius: 30 } } })).json();
     expect(obs.result.isError).toBeUndefined();
-    expect(calls).toEqual([{ method: 'observe', args: [{ radius: 30 }] }]);
+    expect(calls).toEqual([{ method: 'observe', args: [expect.objectContaining({ radius: 30 })] }]);
     // A local-only tool isn't served.
     const start = await (await mcp({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'ac_start', arguments: {} } })).json();
     expect(start.error.message).toMatch(/unknown tool/);

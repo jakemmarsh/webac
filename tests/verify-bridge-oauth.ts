@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createHash, randomBytes } from 'node:crypto';
 import * as dgram from 'dgram';
 import { WebSocket } from 'ws';
-import { OAuthServer, Sealer, pairCode, pkceOk, redirectAllowed } from '../services/ws-tcp-bridge/src/oauth';
+import { MAX_PENDING_PER_IP, OAuthServer, REFRESH_RETRY_MS, Sealer, pairCode, pkceOk, redirectAllowed } from '../services/ws-tcp-bridge/src/oauth';
 import { resolveBridgeConfig, type BridgeConfig } from '../services/ws-tcp-bridge/src/bridgeUtil';
 import { createBridgeServer, type BridgeServer } from '../services/ws-tcp-bridge/src/server';
 
@@ -65,13 +65,17 @@ describe('OAuth pieces', () => {
     expect((await o.authorize(authQ(clientId, challenge, { code_challenge_method: 'plain' }))).ok).toBe(false);
     const a = await o.authorize(authQ(clientId, challenge));
     if (!a.ok) throw new Error(a.error);
-    expect(o.status(a.pending.reqId)).toEqual({ state: 'waiting', client: 'Claude Code', code: a.pending.code });
+    expect(o.status(a.pending.reqId)).toEqual({ state: 'waiting', client: 'Claude Code', from: 'this computer', verified: false, code: a.pending.code });
+    expect(o.ask('WRONG1', 'local-eor:jake').ok).toBe(false);
+    expect(o.ask(a.pending.code, 'local-eor:jake')).toEqual({ ok: true, code: a.pending.code, client: 'Claude Code', from: 'this computer', verified: false });
+    expect(o.status(a.pending.reqId).state).toBe('waiting'); // asking binds nothing
     expect(o.pair('WRONG1', 'local-eor:jake', 'Jake').ok).toBe(false);
     expect(o.pair(`${a.pending.code.slice(0, 3)}-${a.pending.code.slice(3)}`.toLowerCase(), 'local-eor:jake', 'Jake').ok).toBe(true);
-    expect(o.status(a.pending.reqId)).toEqual({ state: 'paired', account: 'local-eor:jake', character: 'Jake', accounts: [{ account: 'local-eor:jake', character: 'Jake' }], client: 'Claude Code', code: a.pending.code });
+    expect(o.status(a.pending.reqId)).toEqual({ state: 'paired', account: 'local-eor:jake', character: 'Jake', accounts: [{ account: 'local-eor:jake', character: 'Jake' }], client: 'Claude Code', from: 'this computer', verified: false, code: a.pending.code });
     const d = o.decide(a.pending.reqId, true, true);
     const redirect = new URL(d.redirect!);
     expect(redirect.searchParams.get('state')).toBe('s1');
+    expect(redirect.searchParams.get('iss')).toBe('https://bridge.test');
     const code = redirect.searchParams.get('code')!;
     expect((await o.tokenRequest({ grant_type: 'authorization_code', code, code_verifier: 'x'.repeat(43), client_id: clientId, redirect_uri: CB })).status).toBe(400);
     // A code is single use, even after a bad verifier.
@@ -82,10 +86,11 @@ describe('OAuth pieces', () => {
     const tok = await o.tokenRequest({ grant_type: 'authorization_code', code: code2, code_verifier: verifier, client_id: clientId, redirect_uri: CB });
     expect(tok.status).toBe(200);
     const t1 = tok.body as { access_token: string; refresh_token: string };
-    expect(o.resolve(t1.access_token)).toEqual({ keys: ['local-eor:jake'], scope: ['Jake'], createdAt: 1_000_000 });
+    expect(o.resolve(t1.access_token)).toEqual({ keys: ['local-eor:jake'], scope: ['Jake'], createdAt: 1_000_000, app: 'Claude Code' });
     const r2 = await o.tokenRequest({ grant_type: 'refresh_token', refresh_token: t1.refresh_token, client_id: clientId });
     expect(r2.status).toBe(200);
-    expect((await o.tokenRequest({ grant_type: 'refresh_token', refresh_token: t1.refresh_token, client_id: clientId })).status).toBe(400); // rotated
+    // The same refresh token again at once is a client whose answer was lost: fresh tokens, and the grant stands.
+    expect((await o.tokenRequest({ grant_type: 'refresh_token', refresh_token: t1.refresh_token, client_id: clientId })).status).toBe(200);
     const t2 = r2.body as { access_token: string };
     o.revoke(t2.access_token);
     expect(o.resolve(t2.access_token)).toBeNull();
@@ -114,9 +119,9 @@ describe('OAuth pieces', () => {
     if (!a.ok) throw new Error(a.error);
     expect(o.pair(a.pending.code, 'local-eor:jake', 'Jake').ok).toBe(true);
     const second = o.pair(a.pending.code, 'local-eor:alt', 'Alty');
-    expect(second).toEqual({ ok: true, message: 'is paired (Claude Code), 2 accounts on this code: approve it on the page that showed the code' });
+    expect(second).toEqual({ ok: true, client: 'Claude Code', message: 'is paired, 2 accounts on this code: approve it on the page that showed the code' });
     expect(o.pair(a.pending.code, 'local-eor:jake', 'Jake').message).toMatch(/already paired/); // the same tab again: no duplicate
-    expect(o.pair(a.pending.code, 'local-eor:stranger', null)).toEqual({ ok: false, message: 'Claude is not open to this account yet' }); // the allowlist, per account
+    expect(o.pair(a.pending.code, 'local-eor:stranger', null)).toEqual({ ok: false, message: 'AI play is not open to this account yet' }); // the allowlist, per account
     const st = o.status(a.pending.reqId);
     expect(st.accounts).toEqual([{ account: 'local-eor:jake', character: 'Jake' }, { account: 'local-eor:alt', character: 'Alty' }]);
     expect(st.code).toBe(a.pending.code); // still shown, for a third tab
@@ -140,7 +145,7 @@ describe('OAuth pieces', () => {
   it('a token sealed before multiboxing (one account key, not a list) still works', () => {
     const { o, clock } = flow();
     const old = new Sealer(SECRET).seal('a1', { g: 'g-old', k: 'local-eor:jake', s: 'any', t: clock.now(), e: clock.now() + 60_000 });
-    expect(o.resolve(old)).toEqual({ keys: ['local-eor:jake'], scope: 'any', createdAt: clock.now() });
+    expect(o.resolve(old)).toEqual({ keys: ['local-eor:jake'], scope: 'any', createdAt: clock.now(), app: 'Claude' });
   });
 
   it('nothing is stored: a restarted (or the other, draining) bridge with the same secret takes the client id and the tokens; another secret, none', async () => {
@@ -177,6 +182,7 @@ describe('OAuth pieces', () => {
     expect(r1.status).toBe(200);
     const fresh = r1.body as { access_token: string };
     expect(o.resolve(fresh.access_token)).not.toBeNull();
+    advance(REFRESH_RETRY_MS + 1);
     expect((await o.tokenRequest({ grant_type: 'refresh_token', refresh_token: t.refresh_token, client_id: clientId })).status).toBe(400);
     expect(o.resolve(fresh.access_token)).toBeNull(); // the reuse revoked the grant
     const pinned = new OAuthServer({ issuer: 'https://bridge.test', allow: ['local-eor:jake'], now: clock.now, secret: SECRET });
@@ -232,6 +238,9 @@ describe('pairing through the bridge, as Claude does it', () => {
     const port = await bridge.listen();
     const base = `http://127.0.0.1:${port}`;
 
+    // The connector's icon, looked for at the bridge's own host, is the site's.
+    const icon = await fetch(`${base}/favicon.ico`, { redirect: 'manual' });
+    expect([icon.status, icon.headers.get('location')]).toEqual([302, 'https://playwebac.com/favicon.ico']);
     const unauth = await fetch(`${base}/mcp`, { method: 'POST', body: '{}' });
     expect(unauth.status).toBe(401);
     expect(unauth.headers.get('www-authenticate')).toBe('Bearer resource_metadata="https://bridge.test/.well-known/oauth-protected-resource"');
@@ -251,8 +260,13 @@ describe('pairing through the bridge, as Claude does it', () => {
     udp.send(characterListPacket('Jake', ['Jake']), got[0].port, got[0].address);
     await new Promise((r) => setTimeout(r, 100));
     tab.send(JSON.stringify({ agentState: { relay: 'on', character: 'Jake' } }));
-    const paired = await new Promise<any>((res) => { tab.once('message', (d: Buffer) => res(JSON.parse(d.toString()))); tab.send(JSON.stringify({ pair: shown })); });
-    expect(paired.paired.ok).toBe(true);
+    const answer = (f: unknown) => new Promise<any>((res) => { tab.once('message', (d: Buffer) => res(JSON.parse(d.toString()))); tab.send(JSON.stringify(f)); });
+    // A bare code (a page from before) binds nothing; asking names who wants to play, and binds nothing either.
+    expect((await answer({ pair: shown })).paired).toMatchObject({ ok: false, message: expect.stringMatching(/reload it/) });
+    expect(await answer({ pair: shown, confirm: 1 })).toEqual({ pairAsk: { code: shown.replace('-', ''), client: 'Claude Code', from: 'this computer', verified: false } });
+    expect((await (await fetch(`${base}/oauth/authorize/status?req=${reqId}`)).json()).state).toBe('waiting');
+    const paired = await new Promise<any>((res) => { tab.once('message', (d: Buffer) => res(JSON.parse(d.toString()))); tab.send(JSON.stringify({ pair: shown, confirmed: true })); });
+    expect(paired.paired).toMatchObject({ ok: true, client: 'Claude Code' });
     expect(await (await fetch(`${base}/oauth/authorize/status?req=${reqId}`)).json()).toMatchObject({ state: 'paired', account: 'local-eor:jake', character: 'Jake' });
     const dec = await (await fetch(`${base}/oauth/authorize/decision`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ req: reqId, approve: true, only: true }) })).json();
     const code = new URL(dec.redirect).searchParams.get('code')!;
@@ -277,8 +291,10 @@ describe('pairing through the bridge, as Claude does it', () => {
     expect((await (await call(tok.access_token)).json()).result.content[0].text).toBe('sent: hi');
     // Unpaired from the game: every grant for the account ends.
     const unpaired = await new Promise<any>((res) => { const on = (d: Buffer, binary: boolean) => { if (binary) return; const f = JSON.parse(d.toString()); if (f.unpaired) { tab.off('message', on); res(f); } }; tab.on('message', on); tab.send('{"unpair":true}'); });
-    expect(unpaired.unpaired).toEqual({ ok: true, message: 'every Claude connection for this account is revoked', at: expect.any(Number) });
-    expect((await call(tok.access_token)).status).toBe(401);
+    expect(unpaired.unpaired).toEqual({ ok: true, message: 'every AI connection for this account is revoked', at: expect.any(Number) });
+    const ended = await call(tok.access_token);
+    expect(ended.status).toBe(401);
+    expect(ended.headers.get('www-authenticate')).toContain('error="invalid_token"');
     expect((await fetch(`${base}/oauth/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: tok.refresh_token, client_id: reg.client_id }).toString() })).status).toBe(400);
     // Revoke is harmless after that.
     await fetch(`${base}/oauth/revoke`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ token: tok.refresh_token }).toString() });
@@ -300,7 +316,7 @@ describe('pairing through the bridge, as Claude does it', () => {
     const port2 = await bridge.listen();
     const tab2 = await open(`ws://127.0.0.1:${port2}/`);
     const reply = await new Promise<any>((res) => { tab2.once('message', (d: Buffer) => res(JSON.parse(d.toString()))); tab2.send('{"unpair":true}'); });
-    expect(reply).toEqual({ unpaired: { ok: false, message: 'this server has no Claude connector' } });
+    expect(reply).toEqual({ unpaired: { ok: false, message: 'this server has no AI connector' } });
     tab2.close();
   });
 

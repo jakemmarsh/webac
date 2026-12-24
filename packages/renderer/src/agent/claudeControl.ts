@@ -1,23 +1,26 @@
 /**
- * AGENT.hosted-mcp-connector step 4 — the player and Claude in one tab
+ * AGENT.hosted-mcp-connector step 4 — the player and their AI in one tab
  * (docs/hosted-agent-connector.md §5). The player always wins:
  *
  * - **The player takes over** by acting themselves (a moving or fighting key,
- *   a mouse press on the 3D world; isTakeoverInput) while Claude is active. Claude's movement stops, a
- *   routine Claude started pauses, and Claude's acting calls are refused
+ *   a mouse press on the 3D world; isTakeoverInput) while the AI is active. the AI's movement stops, a
+ *   routine the AI started pauses, and the AI's acting calls are refused
  *   until the player has been idle 60 s or types `/automation resume`.
- *   Reading calls (observe, status, inventory …) still answer, so Claude
+ *   Reading calls (observe, status, inventory …) still answer, so the AI
  *   can see what changed.
  * - **Pause** (`/automation pause`) refuses every call but `status` until resume.
  * - **History:** the last 100 calls (time, method, ok, ms) for
- *   `/automation claude`, no arguments kept.
+ *   `/automation ai`, no arguments kept.
  */
-export type Control = 'claude' | 'player';
+/** What the player calls the AI: the app's name, else "Your AI" (`mid`: inside a sentence). */
+export const aiName = (app: string | null | undefined, mid = false): string => app || (mid ? 'your AI' : 'Your AI');
+
+export type Control = 'ai' | 'player';
 
 /** Agent-surface methods that only read: answered even while the player has control. */
 export const READ_METHODS = new Set([
   'version', 'observe', 'self', 'vitals', 'events', 'waitFor', 'inventory', 'packSlots', 'spells', 'spellBars', 'characterSheet', 'corpses', 'allegiance', 'map', 'probe', 'where',
-  'itemPalettes', 'keys', 'vendor', 'trace', 'status', 'goal', 'routineStats', 'routineStatus', 'routineDryRun', 'routinesLoad',
+  'itemPalettes', 'keys', 'vendor', 'trace', 'status', 'goal', 'routineStats', 'routineStatus', 'routineDryRun', 'routinePresetPick', 'routinesLoad',
   // Not game actions: the screenshot, the journal and the routine store.
   'screenshot', 'journalLoad', 'journalSave', 'routinesSave',
 ]);
@@ -47,21 +50,25 @@ export function isTakeoverInput(e: { kind: 'key'; code: string; inTextField: boo
 }
 
 export const PLAYER_IDLE_RESUME_MS = 60_000;
-/** Claude counts as active (so player input takes over) this long after its last acting call. */
+/** The AI counts as active (so player input takes over) this long after its last acting call. */
 export const CLAUDE_ACTIVE_MS = 30_000;
 const HISTORY = 100;
 
 export interface ControlHooks {
-  /** Stop Claude's movement (the agent API's stopMoving). */
+  /** Stop the AI's movement (the agent API's stopMoving). */
   stopMoving(): void;
-  /** Pause the routine Claude started, if it is running. */
+  /** Pause the routine the AI started, if it is running. */
   pauseRoutine(): void;
+  /** Another app than before is calling (kept for the next page). */
+  named?(app: string): void;
+  /** The player has a question to answer before the call can go on (agent/playerConsent.ts): what the AI is told. */
+  waitingFor?(): string | null;
   /** Tell the player (a chat line). */
   say(text: string): void;
   /**
-   * Claude is still acting between calls: its walk / use task is in flight (the agent API's hasTask), or
-   * the routine Claude started still runs (`claudeRoutine` says whether Claude started it). Player input
-   * takes over then however long ago Claude's last call was: a walk that outlived CLAUDE_ACTIVE_MS kept
+   * The AI is still acting between calls: its walk / use task is in flight (the agent API's hasTask), or
+   * the routine the AI started still runs (`claudeRoutine` says whether the AI started it). Player input
+   * takes over then however long ago the AI's last call was: a walk that outlived CLAUDE_ACTIVE_MS kept
    * holding W, so the player's own W press was an auto-repeat (CameraController.pressKey) and moved nothing.
    */
   stillActing?(claudeRoutine: boolean): boolean;
@@ -70,35 +77,45 @@ export interface ControlHooks {
 export interface HistoryEntry { at: number; method: string; ok: boolean; ms: number }
 
 export class ClaudeControl {
-  control: Control = 'claude';
+  control: Control = 'ai';
   paused = false;
   private lastActAt = -Infinity;
   private lastPlayerAt = -Infinity;
   private announced = false;
-  /** Claude started a routine through the relay (so a take-over pauses it). */
+  /** The AI started a routine through the relay (so a take-over pauses it). */
   claudeRoutine = false;
   readonly history: HistoryEntry[] = [];
+  /** The AI app playing ("ChatGPT"), as the bridge names it; null: not told yet. */
+  app: string | null = null;
 
   constructor(private readonly hooks: ControlHooks, private readonly now: () => number = () => Date.now()) {}
 
   /** Before a relay call runs: why it is refused, or null. */
-  gate(method: string): string | null {
-    // Paused: everything is refused but ac_status, so Claude can say why it stopped.
+  gate(method: string, args: unknown[] = [], app?: string): string | null {
+    if (app && app !== this.app) { this.app = app; this.announced = false; this.hooks.named?.(app); }
+    // Paused: everything is refused but ac_status, so the AI can say why it stopped.
     if (this.paused && method !== 'status') return 'paused by the player (they type /automation resume to hand back)';
+    // The player's own switches (who may play, and what is asked) are never the AI's to type.
+    if (method === 'say' && typeof args[0] === 'string') {
+      if (/^\s*[/@]automation\s+(pair|unpair|ai|claude|pause|resume)\b/i.test(args[0])) return 'refused: /automation commands about the AI connection are the player\'s own; ask them to type it';
+      if (/^\s*[/@]ub\s+(give\S*|ig|igp)\b/i.test(args[0]) && !/\bstop\s*$/i.test(args[0])) return 'refused: use ac_give, which asks the player before anything goes to another player';
+    }
     const read = READ_METHODS.has(method);
     if (this.control === 'player' && !read) {
       const idle = this.now() - this.lastPlayerAt;
       if (idle < PLAYER_IDLE_RESUME_MS) return `the player has taken control (${Math.round(idle / 1000)} s ago); wait until they have been idle ${PLAYER_IDLE_RESUME_MS / 1000} s, then try again`;
-      this.control = 'claude';
+      this.control = 'ai';
     }
     if (!read) {
       this.lastActAt = this.now();
       if (method === 'routineStart') this.claudeRoutine = true;
       if (method === 'routineStop') this.claudeRoutine = false;
-      if (!this.announced) { this.announced = true; this.hooks.say('Claude is playing this character. Act yourself to take over; /automation pause stops it.'); }
+      if (!this.announced) { this.announced = true; this.hooks.say(`${aiName(this.app)} is playing this character. Act yourself to take over; /automation pause stops it.`); }
     }
     return null;
   }
+
+  waitingFor(): string | null { return this.hooks.waitingFor?.() ?? null; }
 
   /** After a relay call answered. */
   done(method: string, ok: boolean, ms: number): void {
@@ -106,7 +123,7 @@ export class ClaudeControl {
     if (this.history.length > HISTORY) this.history.splice(0, this.history.length - HISTORY);
   }
 
-  /** The player acted (trusted input outside chat). Takes control when Claude is active. */
+  /** The player acted (trusted input outside chat). Takes control when the AI is active. */
   playerInput(): void {
     const t = this.now();
     this.lastPlayerAt = t;
@@ -115,28 +132,28 @@ export class ClaudeControl {
     this.control = 'player';
     this.hooks.stopMoving();
     if (this.claudeRoutine) this.hooks.pauseRoutine();
-    this.hooks.say(`You took control; Claude stopped. It carries on after you've been idle ${PLAYER_IDLE_RESUME_MS / 1000} s, or type /automation resume.`);
+    this.hooks.say(`You took control; ${aiName(this.app, true)} stopped. It carries on after you've been idle ${PLAYER_IDLE_RESUME_MS / 1000} s, or type /automation resume.`);
   }
 
   pause(): string {
-    if (this.paused) return 'Claude is already paused. /automation resume hands back.';
+    if (this.paused) return `${aiName(this.app)} is already paused. /automation resume hands back.`;
     this.paused = true;
     this.hooks.stopMoving();
     if (this.claudeRoutine) this.hooks.pauseRoutine();
-    return 'Claude is paused: its calls are refused. /automation resume hands back.';
+    return `${aiName(this.app)} is paused: its calls are refused. /automation resume hands back.`;
   }
 
   resume(): string {
     const was = this.paused || this.control === 'player';
     this.paused = false;
-    this.control = 'claude';
-    return was ? 'Claude can play again.' : 'Claude already has control.';
+    this.control = 'ai';
+    return was ? `${aiName(this.app)} can play again.` : `${aiName(this.app)} already has control.`;
   }
 
-  /** The state line for /automation claude. */
+  /** The state line for /automation ai. */
   summary(goal: string | null): string {
     const last = this.history[this.history.length - 1];
-    const parts = [this.paused ? 'paused' : this.control === 'player' ? 'you have control' : 'Claude has control'];
+    const parts = [this.paused ? 'paused' : this.control === 'player' ? 'you have control' : `${aiName(this.app)} has control`];
     if (last) parts.push(`last call ${last.method} ${Math.max(0, Math.round((this.now() - last.at) / 1000))} s ago`);
     if (goal) parts.push(`goal: ${goal}`);
     return parts.join(' · ');

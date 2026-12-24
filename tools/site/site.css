@@ -125,6 +125,10 @@ td.num { text-align: right; white-space: nowrap; }
 .works { white-space: nowrap; font-weight: 700; }
 .play { white-space: nowrap; font-weight: 700; }
 .note { color: var(--muted); font-size: 0.95rem; }
+code { font: 0.9em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--cream); overflow-wrap: anywhere; }
+/* Text to copy: one click selects all of it. */
+pre.copy { margin: 0 0 12px; padding: 10px 14px; overflow-x: auto; border: 1px solid rgba(184, 150, 79, 0.4); background: rgba(0, 0, 0, 0.45); }
+pre.copy code { white-space: pre-wrap; user-select: all; -webkit-user-select: all; }
 ol.steps { padding-left: 1.5em; } ol.steps li { padding-left: 4px; margin: 8px 0; }
 ol.steps li::marker { font-family: var(--display); color: var(--gold-title); }
 .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; margin: 0 0 12px; }

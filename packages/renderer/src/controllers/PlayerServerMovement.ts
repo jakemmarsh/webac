@@ -21,6 +21,8 @@ export interface PlayerServerMovementHost {
   cancelMoveTo(): void;
   /** CPhysicsObj::unstick_from_object. */
   unstick(): void;
+  /** The posture the player holds (Sit, Crouch, …) gives way to the server's state (CharacterAnimController.serverMotion). */
+  endPosture(movementType: number, forwardCommand: number): void;
   /** CommandInterpreter::LoseControlToServer. */
   loseControl(): void;
   target(id: number): { pos: SeqV3 } | null;
@@ -40,6 +42,7 @@ export function bindPlayerServerMovement(
     // left to take control back) was ignored and the body ran the whole charge alone.
     host.cancelMoveTo();
     host.unstick();
+    host.endPosture(note.movementType, note.forwardCommand);
     host.loseControl();
   };
   world.onLocalPlayerMovement = (type, move) => {

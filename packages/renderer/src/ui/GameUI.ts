@@ -38163,6 +38163,24 @@ export class GameUI {
       .map((d) => ({ text: d.text, buttons: d.buttons.map((b) => b.label) }));
   }
 
+  /**
+   * AGENT.hosted-mcp-connector — a Yes / No only the player can answer (agent/playerConsent.ts): the same dialog as a
+   * confirmation, but not among the agent API's dialogs, and nothing else on screen takes it down. Returns how to
+   * close it; null when it can't be drawn.
+   */
+  showPlayerConsent(text: string, answer: (yes: boolean) => void): (() => void) | null {
+    let el: HTMLElement | null = null;
+    const respond = (yes: boolean): void => { el?.remove(); answer(yes); };
+    const dat = this.renderTemplateDialog(0x15, text, DIALOG_TEXT_TEMPLATE, new Map([
+      [0x17, { label: getString(252760419) ?? 'Yes', onClick: () => respond(true) }],
+      [0x19, { label: getString(183569327) ?? 'No', onClick: () => respond(false) }],
+    ]), undefined, true);
+    if (!dat) return null;
+    el = dat.el;
+    el.dataset.playerConsent = '1';
+    return () => { el?.remove(); };
+  }
+
   /** AGENT — press a button on an open dialog (the newest one with that label unless `index` picks one); false when none matches. */
   agentAnswerDialog(label: string, index?: number | null): boolean {
     const open = this.agentDialogEntries.filter((d) => isElementDisplayed(d.el));
@@ -38177,7 +38195,7 @@ export class GameUI {
 
   private renderTemplateDialog(
     dialogId: number, text: string, textTemplate: Parameters<GameUI['buildTemplateTextCell']>[3],
-    buttons: ReadonlyMap<number, { label: string; onClick: () => void }>, mount?: HTMLElement,
+    buttons: ReadonlyMap<number, { label: string; onClick: () => void }>, mount?: HTMLElement, playerOnly = false,
   ): { el: HTMLDivElement; handle: import('./LayoutRenderer.js').LayoutHandle } | null {
     const lr = this.layoutRenderer;
     if (!lr) return null;
@@ -38212,7 +38230,7 @@ export class GameUI {
     }
     (mount ?? document.body).appendChild(wrap);
     this.agentDialogEntries = this.agentDialogEntries.filter((d) => d.el.isConnected);
-    this.agentDialogEntries.push({ el: wrap, text, buttons: [...buttons.values()] });
+    if (!playerOnly) this.agentDialogEntries.push({ el: wrap, text, buttons: [...buttons.values()] });
     const contentH = cell ? (Number(cell.dataset.acContentHeight) || cell.offsetHeight) : 0;
     if (contentH > textH && handle.resizeSubtree) {
       const grownH = plateH + (contentH - textH);

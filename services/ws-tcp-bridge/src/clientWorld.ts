@@ -810,6 +810,8 @@ export interface ClientPortalUnaskedMoveEvent extends WorldIds {
   mtsPrevDist: number | null;
   motion: number | null;
   tp?: PortalTeleportState;
+  /** TELEM.unasked-move-net (2026-12-24) — the connection at the snap: did our positions reach the server? Absent from older pages. */
+  net?: NetDiag;
 }
 
 export interface ClientPortalLateReplyEvent extends WorldIds {
@@ -949,6 +951,7 @@ function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, 
       mtsPrevDist: metres(b.mtsPrevDist, 100_000, 1),
       motion: uint(b.motion, 0xffff),
       ...teleportStateField(b.tp),
+      ...netDiagField(b.net),
     };
   }
   if (outcome === 'portal_late_reply') {

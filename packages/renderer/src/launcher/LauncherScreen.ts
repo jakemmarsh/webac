@@ -962,7 +962,7 @@ export class LauncherScreen {
     if (w.online === true) chip(w.population !== null ? `${w.population} online` : 'Online', this.kit.onlineColor);
     else if (w.online === false) chip('Offline', this.dim);
     if (w.compat !== 'ok' && w.compatNote) chip(w.compatNote, this.warn);
-    // POLICY.no-automation-worlds: the world's operators forbid automation, so webAC's macros and Claude tools are off there (its information tools are not).
+    // POLICY.no-automation-worlds: the world's operators forbid automation, so webAC's macros and AI tools are off there (its information tools are not).
     if (w.noAutomationNote) chip(w.noAutomationNote, this.warn);
     if (meta.childElementCount) body.appendChild(meta);
 

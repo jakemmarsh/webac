@@ -8,13 +8,14 @@
  *   areas      smoke,inventory,…
  *   files      <changed path count>
  *   steps-<era>  <comma-separated play-through --only ids for that era>   (eor, classicace-customdm, ac1999-retail)
+ *   own-runs   <comma-separated steps the gate plays as runs of their own: death-respawn>   (empty: none in scope)
  *   captures   <space-separated screen-regression capture names>
  * --explain adds one `path <file> <areas>` line per changed file.
  */
 import { execFileSync } from 'node:child_process';
 import { ERA_PLANS, playthroughSteps } from './lib/playthrough.ts';
 import { regressionSteps, withRegressionSteps } from './lib/playthrough-regressions.ts';
-import { scopeFor, stepsForEra } from './lib/live-gate-scope.ts';
+import { ownRunsFor, scopeFor, stepsForEra } from './lib/live-gate-scope.ts';
 
 const args = process.argv.slice(2);
 const flag = (n: string): string | undefined => { const i = args.indexOf(n); return i > -1 ? args[i + 1] : undefined; };
@@ -33,6 +34,7 @@ for (const era of Object.values(ERA_PLANS)) {
   const planIds = withRegressionSteps(playthroughSteps(era), regressionSteps(era)).map((s) => s.id);
   out.push(`steps-${era.key}\t${stepsForEra(scope.steps, planIds).join(',')}`);
 }
+out.push(`own-runs\t${ownRunsFor(scope.steps).join(',')}`);
 out.push(`captures\t${scope.captures.join(' ')}`);
 if (args.includes('--explain')) for (const b of scope.byPath) out.push(`path\t${b.path}\t${b.areas.join(',')}`);
 console.log(out.join('\n'));

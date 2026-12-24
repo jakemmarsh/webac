@@ -109,6 +109,16 @@ describe.skipIf(!haveDat)('the real Yanshi (0xB470): walks from the lifestone ou
     const e = ((OX + x) / 24 - 1019.5) / 10, n = ((OY + y) / 24 - 1019.5) / 10;
     return `${Math.abs(n).toFixed(2)}${n < 0 ? 'S' : 'N'}, ${Math.abs(e).toFixed(2)}${e < 0 ? 'W' : 'E'}`;
   };
+  // The searches' clock counts their work, not this machine's seconds: `cost` ms a metre probed at the run's own frames, a
+  // third of that at the far search's stride. By the real clock a busy machine's walk ran out of time (2026-12-24).
+  let cost = 0.35, clock = 0, spent = 0;
+  let realProbe: DungeonNav['probe'];
+  beforeEach(() => {
+    cost = 0.35; clock = 0; spent = 0; realProbe = nav.probe;
+    nav.probe = (a, b, stride) => { const d = Math.hypot(b.x - a.x, b.y - a.y) * cost * (stride ? 1 / 3 : 1); clock += d; spent += d; return realProbe(a, b, stride); };
+    vi.spyOn(performance, 'now').mockImplementation(() => clock);
+  });
+  afterEach(() => { nav.probe = realProbe; vi.restoreAllMocks(); });
   async function walk(x: number, y: number, from = START): Promise<{ ok: boolean; message: string; off: number; walked: number; traces: string }> {
     const host = new DungeonHost(nav, { portal: openDat(DAT_PATHS.portal), cell: openDat(DAT_PATHS.cell) }, LB, {});
     const at = (): [number, number] => [((host.me.cell >>> 24) & 255) * 192 + host.me.x - OX, ((host.me.cell >>> 16) & 255) * 192 + host.me.y - OY];
@@ -133,6 +143,23 @@ describe.skipIf(!haveDat)('the real Yanshi (0xB470): walks from the lifestone ou
     expect(r.ok, `${r.message}\n${r.traces}`).toBe(true);
     expect(r.off).toBeLessThan(4);
     expect(r.walked).toBeLessThan(most);
+  }, 180_000);
+
+  it('a page three times slower finds the gate too: a search out of time is no proof of walls', async () => {
+    cost *= 3;
+    const r = await walk(169, 145);
+    expect(r.traces).toMatch(/the search ran out of time; searching 150 m round/);
+    expect(r.traces).toMatch(/the way round is \d+ m/);
+    // Out by the gate and on: there, or still on its way when the walk's own time ends (its searches stand three times as long).
+    expect(r.ok || /still on the way/.test(r.message), r.message).toBe(true);
+    expect(r.walked).toBeGreaterThan(100);
+  }, 180_000);
+
+  it('a page far too slow for any search says it ran out of time, not that walls are all round', async () => {
+    cost *= 60;
+    const r = await walk(169, 145);
+    expect(r.ok).toBe(false);
+    expect(r.message).not.toMatch(/walls all round/);
   }, 180_000);
 
   it('from under the north wall, 127 m from the gate (outside the old 80 m box), too', async () => {

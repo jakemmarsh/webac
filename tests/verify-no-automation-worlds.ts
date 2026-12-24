@@ -112,7 +112,7 @@ describe('the launcher row (GET /servers)', () => {
     expect(egress.Levistras.compatWarning).toBe(NO_AUTOMATION_LAUNCHER_LINE);
     expect(egress.Levistras.automation).toEqual({ policy: 'no-automation', note: 'No automation' });
     const added = rows(parseNoAutomationServers(COLDEVE_ID));
-    expect(added.Coldeve.compatWarning).toBe('No macros or Claude tools here; information tools still work.');
+    expect(added.Coldeve.compatWarning).toBe('No macros or AI tools here; information tools still work.');
     // No longer than the notes the details box already fits in two lines.
     expect(NO_AUTOMATION_LAUNCHER_LINE.length).toBeLessThanOrEqual('Register on the Reefcull website first (lower-case names only).'.length);
   });
@@ -207,7 +207,7 @@ describe('the bridge on a listed and an unlisted world', () => {
     const answer = await textReply(ws, 'routines');
     expect(answer).toEqual({
       routines: null, reason: 'this server does not allow automation', automation: false, preview: false,
-      policy: 'no-automation', policyMessage: "This server doesn't allow automation, so webAC's macros and Claude tools are off here.",
+      policy: 'no-automation', policyMessage: "This server doesn't allow automation, so webAC's macros and AI tools are off here.",
       offered: { automation: true, preview: true },
     });
     expect(answer.reason).toBe(NO_AUTOMATION_REASON);
@@ -275,7 +275,7 @@ describe('the bridge on a listed and an unlisted world', () => {
     const token = 'devtoken0123456789abcdef';
     const { port, ws } = await loggedIn({ ...LISTED, BRIDGE_MCP: 'on', BRIDGE_MCP_DEV_TOKENS: `${token}=local-eor:agentclaude` });
     // A pairing code typed in the tab, and `/automation claude on`.
-    expect(await textReply(ws, JSON.stringify({ pair: 'ABC-234' }))).toEqual({ paired: { ok: false, message: NO_AUTOMATION_CONNECTOR_LINE } });
+    expect(await textReply(ws, JSON.stringify({ pair: 'ABC-234', confirm: 1 }))).toEqual({ paired: { ok: false, message: NO_AUTOMATION_CONNECTOR_LINE } });
     expect(await textReply(ws, JSON.stringify({ claudeAttach: { owner: ['o1.x.y'], held: [], say: true } }))).toEqual({ claudeAttached: { ok: false, reason: 'no-automation', say: true } });
     expect(attachLine({ ok: false, reason: 'no-automation' })).toBe(NO_AUTOMATION_LINE);
     // An unpair still goes through (it only revokes).
@@ -296,7 +296,7 @@ describe('the bridge on a listed and an unlisted world', () => {
     for (const [name, args] of [['ac_observe', {}], ['ac_walk_to', { target: '1.0N 2.0E' }], ['ac_say', { text: 'hi' }], ['ac_routine', { action: 'start', name: 'Hunt' }], ['ac_enter_world', { character: 'Claude' }]] as const) {
       const out = await mcp(name, args);
       expect(out.isError, name).toBe(true);
-      expect(out.content[0].text, name).toContain("This server does not allow automation; webAC's Claude tools are off here.");
+      expect(out.content[0].text, name).toContain("This server does not allow automation; webAC's AI tools are off here.");
     }
     const status = await mcp('ac_status');
     expect(status.isError).toBeUndefined();
@@ -309,7 +309,7 @@ describe('the bridge on a listed and an unlisted world', () => {
   it('the connector on an unlisted world is as before: the code is looked up, calls reach the tab, ac_status has no policy line', async () => {
     const token = 'devtoken0123456789abcdef';
     const { port, ws } = await loggedIn({ BRIDGE_MCP: 'on', BRIDGE_MCP_DEV_TOKENS: `${token}=local-eor:agentclaude` });
-    expect(await textReply(ws, JSON.stringify({ pair: 'ABC-234' }))).toEqual({ paired: { ok: false, message: 'that pairing code is not waiting (codes last 10 minutes)' } });
+    expect(await textReply(ws, JSON.stringify({ pair: 'ABC-234', confirm: 1 }))).toEqual({ paired: { ok: false, message: 'that pairing code is not waiting (codes last 10 minutes)' } });
     const calls: string[] = [];
     ws.on('message', (d: Buffer, binary: boolean) => {
       if (binary) return;

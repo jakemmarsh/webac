@@ -70,11 +70,11 @@ describe('oauth.ts: a grant takes another of the player\'s tabs', () => {
     expect(owner).toMatch(/^o1\./);
     expect(owner).not.toContain('playerone'); // sealed: the browser can't read it
 
-    expect(o.resolve(t.access_token)).toEqual({ keys: [EOR], scope: 'any', createdAt: 1_000_000 });
+    expect(o.resolve(t.access_token)).toEqual({ keys: [EOR], scope: 'any', createdAt: 1_000_000, app: 'Claude' });
     const r = o.attach(owner, OLD, null);
     expect(r).toMatchObject({ ok: true, state: 'attached' });
     expect(r.held).toMatch(/^t1\./);
-    expect(o.resolve(t.access_token)).toEqual({ keys: [EOR, OLD], scope: 'any', createdAt: 1_000_000, scopes: { [OLD]: 'any' } });
+    expect(o.resolve(t.access_token)).toEqual({ keys: [EOR, OLD], scope: 'any', createdAt: 1_000_000, app: 'Claude', scopes: { [OLD]: 'any' } });
     // The paired tab's own `/automation claude on` is confirmed, and changes nothing.
     expect(o.attach(owner, EOR, 'Mainchar')).toEqual({ ok: true, state: 'own' });
     expect(o.resolve(t.access_token)!.keys).toEqual([EOR, OLD]);
@@ -143,7 +143,7 @@ describe('oauth.ts: a grant takes another of the player\'s tabs', () => {
     const held = o.attach(owner, OLD, null).held!;
     advance(1000);
     o.revokeAccount(OLD);
-    expect(o.resolve(t.access_token)).toEqual({ keys: [EOR], scope: 'any', createdAt: 1_000_000 });
+    expect(o.resolve(t.access_token)).toEqual({ keys: [EOR], scope: 'any', createdAt: 1_000_000, app: 'Claude' });
     expect(o.attach(owner, OLD, null)).toEqual({ ok: false, reason: 'unpaired' });
     expect(o.reattach(held, OLD)).toEqual({ ok: false, reason: 'unpaired' });
     // A restarted bridge forgot the unpair; the tab still reports it (its revokedBefore), and that is enough.
@@ -190,7 +190,7 @@ describe('oauth.ts: a grant takes another of the player\'s tabs', () => {
     expect(o.resolve(t.access_token)!.keys).toEqual([EOR]);
     const r = o.attach(owner, OLD, 'Oldchar');
     expect(r.ok).toBe(true);
-    expect(o.resolve(t.access_token)).toEqual({ keys: [EOR, OLD], scope: ['Mainchar'], createdAt: 1_000_000, scopes: { [OLD]: ['Oldchar'] } });
+    expect(o.resolve(t.access_token)).toEqual({ keys: [EOR, OLD], scope: ['Mainchar'], createdAt: 1_000_000, app: 'Claude', scopes: { [OLD]: ['Oldchar'] } });
     // The attachment keeps that scope across a reconnect (the tab is at character select then) and a restart.
     const restarted = new OAuthServer({ issuer: 'https://bridge.test', allow: [], now: () => 1_000_900, secret: SECRET });
     expect(restarted.resolve(t.access_token)!.keys).toEqual([EOR]);
@@ -234,7 +234,7 @@ describe('oauth.ts: a grant takes another of the player\'s tabs', () => {
     const { o, clientId, offers, advance } = flow();
     const t = await grant(o, clientId, [[EOR, 'Mainchar'], ['coldworld:alt', 'Alty']], true);
     expect(offers[0].keys).toEqual([EOR, 'coldworld:alt']); // every tab that typed the code is offered the token
-    expect(o.resolve(t.access_token)).toEqual({ keys: [EOR, 'coldworld:alt'], scope: ['Mainchar', 'Alty'], createdAt: 1_000_000 });
+    expect(o.resolve(t.access_token)).toEqual({ keys: [EOR, 'coldworld:alt'], scope: ['Mainchar', 'Alty'], createdAt: 1_000_000, app: 'Claude' });
     const held = o.attach(offers[0].mint(), OLD, 'Oldchar').held!;
     advance(1000);
     o.revokeAccount('coldworld:alt');
@@ -244,7 +244,7 @@ describe('oauth.ts: a grant takes another of the player\'s tabs', () => {
     const r = await o.tokenRequest({ grant_type: 'refresh_token', refresh_token: t.refresh_token, client_id: clientId });
     expect(r.status).toBe(200);
     const fresh = (r.body as { access_token: string }).access_token;
-    expect(o.resolve(fresh)).toEqual({ keys: [EOR, OLD], scope: ['Mainchar', 'Alty'], createdAt: 1_000_000, scopes: { [OLD]: ['Oldchar'] } });
+    expect(o.resolve(fresh)).toEqual({ keys: [EOR, OLD], scope: ['Mainchar', 'Alty'], createdAt: 1_000_000, app: 'Claude', scopes: { [OLD]: ['Oldchar'] } });
     expect(o.reattach(held, OLD).ok).toBe(true);
   });
 });
@@ -252,10 +252,10 @@ describe('oauth.ts: a grant takes another of the player\'s tabs', () => {
 describe('the bridge\'s answers name the way out', () => {
   it('"not open" says what to type in the tab that is open; ac_status says the same', async () => {
     expect(NOT_OPEN).toBe(`your game is not open: log in on playwebac.com in a browser tab, then try again. ${OTHER_TAB_HINT}`);
-    expect(OTHER_TAB_HINT).toMatch(/another server or account, the player types \/automation claude on in that tab/);
+    expect(OTHER_TAB_HINT).toMatch(/another server or account, the player types \/automation ai on in that tab/);
     await expect(new AgentRelay().call('coldworld:nobody', 'observe')).rejects.toThrow(NOT_OPEN);
     expect(formatStatus({ account: 'playerone', characters: 'any', tab: 'none', character: null, screen: null }, null, null))
-      .toBe('account playerone; this connection plays any of its characters\ngame: not open. The player logs in at playwebac.com in a browser tab; Claude cannot log in. If the game is open on another server or account, the player types /automation claude on in that tab.');
+      .toBe('account playerone; this connection plays any of its characters\ngame: not open. The player logs in at playwebac.com in a browser tab; you cannot log in for them. If the game is open on another server or account, the player types /automation ai on in that tab.');
   });
 
   it('two servers, one account name: ac_status and account= tell them apart by server', () => {
@@ -360,7 +360,7 @@ describe('through the bridge: paired on end of retail, then `/automation claude 
     const c: BridgeConfig = resolveBridgeConfig([], { BRIDGE_SERVERS_URL: 'none', BRIDGE_SERVERS_CACHE: 'none', BRIDGE_ROUTINES_DIR: 'none', BRIDGE_MODE: 'multi', BRIDGE_ALLOW_PRIVATE_TARGETS: '1', BRIDGE_MCP: 'on', BRIDGE_PUBLIC_URL: 'https://bridge.test', BRIDGE_MCP_SECRET: SECRET, BRIDGE_MCP_ACCOUNTS: 'playerone', ...env });
     c.wsPort = 0;
     const logged: Array<[string, unknown]> = [];
-    const b = createBridgeServer(c, { registry, log: (_l: string, event: string, data?: unknown) => logged.push([event, data]) } as never);
+    const b = createBridgeServer(c, { registry, relayHoldMs: 100, log: (_l: string, event: string, data?: unknown) => logged.push([event, data]) } as never);
     bridges.push(b);
     return { port: await b.listen(), logged };
   }
@@ -387,7 +387,8 @@ describe('through the bridge: paired on end of retail, then `/automation claude 
     const page = await (await fetch(`${base}/oauth/authorize?${new URLSearchParams({ response_type: 'code', client_id: reg.client_id, redirect_uri: CB, code_challenge: challenge, code_challenge_method: 'S256', state: 'x', resource: 'https://bridge.test/mcp' })}`)).text();
     const shown = /\/automation pair <b>([A-Z0-9]{3}-[A-Z0-9]{3})<\/b>/.exec(page)![1];
     const reqId = /const req="([^"]+)"/.exec(page)![1];
-    expect((await tab.ask(JSON.stringify({ pair: shown }), 'paired')).ok).toBe(true);
+    expect(await tab.ask(JSON.stringify({ pair: shown, confirm: 1 }), 'pairAsk')).toMatchObject({ client: 'Claude', verified: false });
+    expect((await tab.ask(JSON.stringify({ pair: shown, confirmed: true }), 'paired')).ok).toBe(true);
     const dec = await (await fetch(`${base}/oauth/authorize/decision`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ req: reqId, approve: true, only: true }) })).json() as any;
     const code = new URL(dec.redirect).searchParams.get('code')!;
     return await (await fetch(`${base}/oauth/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'authorization_code', code, code_verifier: verifier, client_id: reg.client_id, redirect_uri: CB }).toString() })).json() as any;
@@ -471,12 +472,12 @@ describe('through the bridge: paired on end of retail, then `/automation claude 
     const tabB2 = await login(second.port, 'ac1999-world', old, 'playerone', ['Oldchar'], 'from the AC1999 tab, reconnected');
     tabB2.state(null);
     await sleep(40);
-    expect(await mcp(second.port, tok.access_token, 'ac_status')).toContain('game: not open.');
+    expect(await mcp(second.port, tok.access_token, 'ac_status')).toContain('game: reconnecting after a short interruption.');
     const back = await tabB2.ask(attach({ held: joined.held, say: false }), 'claudeAttached');
     expect(back).toMatchObject({ ok: true, state: 'attached', say: false });
     expect(back.held).toHaveLength(1);
     const status2 = await mcp(second.port, tok.access_token, 'ac_status');
-    expect(status2).toContain('  coldworld:playerone: not open');
+    expect(status2).toContain('  coldworld:playerone: reconnecting');
     expect(status2).toContain('  ac1999-world:playerone: at character select');
     tabB2.state('Oldchar');
     await sleep(40);
@@ -620,7 +621,7 @@ describe('the tab: what it keeps, sends and says', () => {
     expect(other.timers[0].ms).toBe(ATTACH_ANSWER_MS);
     expect(other.reply({ claudeAttached: { ok: true, state: 'attached', held: ['t1.held.x'], dead: [], say: true } })).toBe(true);
     expect(other.said).toEqual([attachLine({ ok: true, state: 'attached' })]);
-    expect(other.said[0]).toMatch(/^Claude can play this tab now: it joined the Claude connection paired from this browser/);
+    expect(other.said[0]).toMatch(/^Your AI can play this tab now: it joined the connection paired from this browser/);
     expect(readHeld(storage, other.optIn)).toEqual(['t1.held.x']);
     other.fire();
     expect(other.said).toHaveLength(1); // answered: no "no answer" line afterwards
@@ -648,17 +649,17 @@ describe('the tab: what it keeps, sends and says', () => {
     // Paired in another browser, or before this existed: nothing is sent, and the line doesn't claim Claude is connected.
     tab.a.ask();
     expect(tab.sent).toEqual([]);
-    expect(tab.said[0]).toMatch(/This browser has no Claude connection on record to add the tab to\./);
-    expect(tab.said[0]).toMatch(/reconnect the WebAC connector in Claude, then type the code it shows here: \/automation pair ABC-123$/);
-    expect(tab.said[0]).not.toMatch(/^Claude can play/);
+    expect(tab.said[0]).toMatch(/This browser has no AI connection on record to add the tab to\./);
+    expect(tab.said[0]).toMatch(/reconnect the webAC connector in your AI app, then type the code it shows here: \/automation pair ABC-123$/);
+    expect(tab.said[0]).not.toMatch(/can play this/);
 
     tabSide(storage, 'coldworld', 'PlayerOne').reply({ claudeOwner: { id: 'g1', token: 'o1.one.x' } });
     const refusals: Array<[string, RegExp]> = [
-      ['allowlist', /could not join your Claude connection: Claude is not open to this account yet\.$/],
-      ['unpaired', /this account was disconnected with \/automation unpair\. To connect it again, reconnect the WebAC connector/],
-      ['no-character', /Enter the world with the character Claude should play, then type \/automation claude on again\.$/],
+      ['allowlist', /could not join your AI connection: AI play is not open to this account yet\.$/],
+      ['unpaired', /this account was disconnected with \/automation unpair\. To connect it again, reconnect the webAC connector/],
+      ['no-character', /Enter the world with the character it should play, then type \/automation ai on again\.$/],
       ['full', /at most 8 accounts/],
-      ['no-connector', /this server has no Claude connector/],
+      ['no-connector', /this server has no AI connector/],
       ['login', /log in first/],
     ];
     for (const [reason, line] of refusals) {
@@ -667,7 +668,7 @@ describe('the tab: what it keeps, sends and says', () => {
       tab.reply({ claudeAttached: { ok: false, reason, held: [], dead: [], say: true } });
       expect(tab.said).toHaveLength(1);
       expect(tab.said[0]).toMatch(line);
-      expect(tab.said[0]).toMatch(/^Claude is switched on here, but this tab could not join/);
+      expect(tab.said[0]).toMatch(/^AI play is switched on here, but this tab could not join/);
       expect(readOwners(storage, ownerStoreKey(BRIDGE))).toHaveLength(1); // a refusal that may pass later keeps the token
     }
     // The bridge never answers (an old bridge mid-drain): said so, not a success.
@@ -675,12 +676,12 @@ describe('the tab: what it keeps, sends and says', () => {
     tab.a.ask();
     tab.fire();
     expect(tab.said).toEqual([attachLine({ timeout: true })]);
-    expect(tab.said[0]).toMatch(/not confirmed on your Claude connection/);
+    expect(tab.said[0]).toMatch(/not confirmed on your AI connection/);
     // A dead token (the connection ended): the line says to pair again, and the browser forgets it.
     tab.said.length = 0;
     tab.a.ask();
     tab.reply({ claudeAttached: { ok: false, reason: 'ended', held: [], dead: [0], say: true } });
-    expect(tab.said[0]).toMatch(/the connection paired from this browser has ended\. To connect, reconnect the WebAC connector/);
+    expect(tab.said[0]).toMatch(/the connection paired from this browser has ended\. To connect, reconnect the webAC connector/);
     expect(readOwners(storage, ownerStoreKey(BRIDGE))).toEqual([]);
   });
 
@@ -708,9 +709,9 @@ describe('the tab: what it keeps, sends and says', () => {
     const other = tabSide(storage, 'ac1999-world', 'playerone');
     // Switched on, nothing confirmed (the owner's case: a tab on a server the connection doesn't cover).
     expect(other.a.confirmed).toBeNull();
-    expect(claudeStatusLine(other.a.confirmed)).toMatch(/^Claude is switched on in this tab, but the bridge has not confirmed a Claude connection for this account on this server\./);
-    expect(claudeStatusLine(null)).toMatch(/\/automation claude on checks now/);
-    expect(claudeStatusLine(null)).not.toMatch(/Claude can play/);
+    expect(claudeStatusLine(other.a.confirmed)).toMatch(/^AI play is switched on in this tab, but the bridge has not confirmed an AI connection for this account on this server\./);
+    expect(claudeStatusLine(null)).toMatch(/\/automation ai on checks now/);
+    expect(claudeStatusLine(null)).not.toMatch(/can play/);
     // A pairing code accepted is not yet a connection (the page's approval and Claude's exchange come after).
     home.reply({ paired: { ok: true, message: 'is paired (Claude)' } });
     expect(home.a.confirmed).toBeNull();
@@ -722,7 +723,7 @@ describe('the tab: what it keeps, sends and says', () => {
     other.a.ask();
     other.reply({ claudeAttached: { ok: true, state: 'attached', held: ['t1.h.x'], dead: [], say: true } });
     expect(other.a.confirmed).toBe('attached');
-    expect(claudeStatusLine(other.a.confirmed)).toMatch(/^Claude can play this tab: it is on the Claude connection paired from this browser\./);
+    expect(claudeStatusLine(other.a.confirmed)).toMatch(/^Your AI can play this tab: it is on the connection paired from this browser\./);
     // A reconnect starts unconfirmed until the bridge takes the attachment back; a refusal there leaves it unconfirmed.
     other.a.newSession();
     expect(other.a.confirmed).toBeNull();
@@ -744,7 +745,7 @@ describe('the tab: what it keeps, sends and says', () => {
     other.reply({ unpaired: { ok: true, message: 'm', at: 4 } });
     expect([home.a.confirmed, other.a.confirmed]).toEqual([null, null]);
     // Switched off keeps the line it had.
-    expect(pairingLine({ kind: 'status', on: false })).toMatch(/^Claude is not connected to this tab\./);
+    expect(pairingLine({ kind: 'status', on: false })).toMatch(/^No AI is connected to this tab\./);
   });
 
   it('one code typed in two tabs: the connection is forgotten only when both have unpaired; the commands are unchanged', () => {
@@ -763,6 +764,6 @@ describe('the tab: what it keeps, sends and says', () => {
     expect(readOwners(storage, ownerStoreKey(BRIDGE)).map((r) => r.id)).toEqual(['g5', 'g4', 'g3', 'g2']);
     expect(parsePairingCommand('/automation claude on')).toEqual({ kind: 'switch', on: true });
     expect(parsePairingCommand('/automation claude off')).toEqual({ kind: 'switch', on: false });
-    expect(pairingLine({ kind: 'switch', on: false })).toMatch(/^Claude is switched off in this browser/);
+    expect(pairingLine({ kind: 'switch', on: false })).toMatch(/^AI play is switched off in this browser/);
   });
 });

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * Builds playwebac.com's static pages into deploy/web/site/:
- *   /how-to-play-asherons-call/  /servers/  /mac-linux/  /eras/  /about/
- * plus sitemap.xml, robots.txt, llms.txt, llms-full.txt and the content-hashed assets under /s/.
+ *   /how-to-play-asherons-call/  /servers/  /mac-linux/  /eras/  /play-with-ai/  /about/
+ * plus sitemap.xml, robots.txt, llms.txt, llms-full.txt, the icons (site-icons.mjs) and the content-hashed assets under /s/.
  *
  *   node tools/site/build-site.mjs              build from the committed server snapshot
  *   node tools/site/build-site.mjs --refresh    fetch the bridge's live /servers first and save it
@@ -16,7 +16,8 @@ import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { toolKeyHeaders } from '../lib/tool-key.mjs';
-import { FACTS, PAGES, SITE, SOURCE_URL, ISSUES_URL, BRIDGE_SERVERS_URL, INDEXNOW_KEY, eraLabel, eraKey, softwareLabel, worksLabel } from './facts.mjs';
+import { FACTS, PAGES, SITE, SOURCE_URL, ISSUES_URL, BRIDGE_SERVERS_URL, CONNECTOR_URL, INDEXNOW_KEY, eraLabel, eraKey, softwareLabel, worksLabel } from './facts.mjs';
+import { siteIcons, ICON_LINKS } from './site-icons.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 /** DAT-derived art, made by tools/site/export-site-art.ts. */
@@ -58,8 +59,8 @@ function buildAssets(outDir) {
     }
   }
   add(path.join(HERE, 'site.js'));
-  // The favicon at the conventional root path too, so browsers asking for it get the icon, not a 404.
-  fs.copyFileSync(path.join(ART_DIR, 'favicon.png'), path.join(outDir, 'favicon.png'));
+  // The icons at the conventional root paths, where browsers and favicon services look for them.
+  for (const [name, bytes] of Object.entries(siteIcons(fs.readFileSync(path.join(ART_DIR, 'favicon.png'))))) fs.writeFileSync(path.join(outDir, name), bytes);
   const css = fs.readFileSync(path.join(HERE, 'site.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/@@([\w.-]+)@@/g, (_, n) => {
     if (!map[n]) throw new Error(`site.css names an asset that doesn't exist: ${n}`);
     return map[n];
@@ -89,6 +90,7 @@ const HOME_CARDS = [
   ['servers', "Asheron's Call servers", 'Every public world, its era and roughly how many people are on.'],
   ['mac-linux', 'Mac &amp; Linux', 'Playing without Windows, Wine or a virtual machine.'],
   ['eras', 'Classic and 1999 eras', 'End of retail, the Dark Majesty era and the 1999 launch.'],
+  ['play-with-ai', 'Play with your AI', 'Connect Claude, ChatGPT or another AI app to your character.'],
   ['about', 'About &amp; FAQ', 'What webAC is, how it works and common questions.'],
 ];
 /**
@@ -196,7 +198,7 @@ export function patchHome(indexHtml, intro) {
 }
 
 // ── page shell ──────────────────────────────────────────────────────────
-function shell({ page, title, description, h1, lede, body, ld, assets, preloadHero = true, scripts = [] }) {
+function shell({ page, title, description, h1, lede, body, ld, assets, preloadHero = true, scripts = [], more = [href('servers'), 'Browse the servers'] }) {
   const url = SITE + page.path;
   const nav = PAGES.map((p) => `<a href="${p.path}"${p.id === page.id ? ' aria-current="page"' : ''}>${esc(p.nav)}</a>`).join('');
   const a = assets.map;
@@ -220,7 +222,7 @@ function shell({ page, title, description, h1, lede, body, ld, assets, preloadHe
 <meta property="og:image:height" content="628">
 <meta property="og:image:alt" content="The webAC launcher: the Asheron's Call login screen and the list of public worlds">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="icon" type="image/png" href="${a['favicon.png']}">
+${ICON_LINKS.join('\n')}
 <link rel="preload" href="${a['uncial-antiqua-400.woff2']}" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="${a['alegreya-sans-400.woff2']}" as="font" type="font/woff2" crossorigin>
 ${preloadHero ? `<link rel="preload" as="image" type="image/webp" imagesrcset="${heroSrcset}" imagesizes="(max-width: 760px) 100vw, 520px" fetchpriority="high">\n` : ''}<style>${assets.css}</style>
@@ -242,7 +244,7 @@ ${scripts.map((s) => `<script src="${a[s]}" defer></script>`).join('\n')}
 <h1 id="page-title">${h1}</h1>
 <p class="lede">${lede}</p>
 <p class="fan">${FAN}</p>
-<div class="actions"><a class="cta" href="/">Play now</a><a class="more" href="${page.id === 'servers' ? '#choose' : href('servers')}">${page.id === 'servers' ? 'Which world should I pick?' : 'Browse the servers'}</a></div>
+<div class="actions"><a class="cta" href="/">Play now</a><a class="more" href="${more[0]}">${more[1]}</a></div>
 ${HERO_FACTS}
 </div></div>
 </section>
@@ -425,7 +427,7 @@ ${faqSection('Questions', faqs)}`;
     title: `Asheron's Call Servers ${year}: Every World, Era and Player Count`,
     description: `All ${S.total} public Asheron's Call servers: each world's era, PvE or PvP rules, player count and whether it works in your browser.`,
     h1: "Asheron's Call servers", lede: "Every public world in one place, with its era, its rules and roughly how many people are on.",
-    body, faqs, extraLd: [serverLd], ldName: `Asheron's Call servers ${year}`, scripts: ['site.js'],
+    body, faqs, extraLd: [serverLd], ldName: `Asheron's Call servers ${year}`, scripts: ['site.js'], more: ['#choose', 'Which world should I pick?'],
   };
 }
 
@@ -524,6 +526,102 @@ ${faqSection('Questions', faqs)}`;
   };
 }
 
+/** Text a player copies: one click or tap selects the whole block (site.css). */
+const copyBlock = (text) => `<pre class="copy"><code>${esc(text)}</code></pre>`;
+
+function playWithAi(ctx) {
+  const { date } = ctx;
+  const claudeLink = `https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=webAC&connectorUrl=${encodeURIComponent(CONNECTOR_URL)}`;
+  const faqs = [
+    ['Does the AI get my game password?', 'No. No game password is asked for, sent to the AI or stored for this. You log in to the game yourself, in your own tab.'],
+    ['What can the AI app see?', "What its tools return: what your character sees, including nearby players' names and chat. Calls pass through webAC's bridge to your tab and are not stored there. The connection's tokens are kept by your AI app."],
+    ['Do I have to keep the game open?', 'Yes. The AI plays in your open webAC tab, so that tab must stay open.'],
+    ['The AI says the game is not open', 'Log in at <a href="/">playwebac.com</a> in a tab, on the account you paired. Then type <code>/automation ai on</code> in game chat.'],
+    ['Some tools are missing after an update', 'Disconnect the connector in your AI app and connect it again, so the app reads the new list of tools.'],
+    ['My code expired', 'Codes last 10 minutes. Start again from your AI app to get a new one.'],
+    ['Is this made by Anthropic, OpenAI or another AI company?', "No. webAC is an unofficial fan project. It is not affiliated with the AI companies, or with the owners of Asheron's Call."],
+  ];
+  const body = `
+<section class="panel" aria-label="The short answer">
+${updatedLine(date)}
+<p class="answer"><strong>You can connect an AI app you already use to webAC</strong>, and it can play your own character in the webAC tab you have open while you watch it live. It works with Claude, ChatGPT, VS Code, Cursor, Codex and other apps that support remote MCP connectors.</p>
+<p>New to the game, or coming back? Start with <a href="${href('how-to-play')}">how to play Asheron's Call in your browser</a>, then come back here.</p>
+</section>
+<section class="panel" id="connect">
+<h2>How to connect</h2>
+<p>Your AI app asks for the connector's address. Name it <strong>webAC</strong> and use this URL:</p>
+${copyBlock(CONNECTOR_URL)}
+<ol class="steps">
+<li>Log in at <a href="/">playwebac.com</a> and enter the world with your character.</li>
+<li>Add the connector in your AI app. The steps for each app are <a href="#apps">below</a>.</li>
+<li>The app opens a webAC page with a code. Type it in game chat, with your own code in place of this one: <code>/automation pair ABC-123</code></li>
+<li>The game asks you to confirm. Say Yes only if you started this yourself.</li>
+<li>Go back to the webAC page and press ALLOW.</li>
+<li>Ask your AI something, such as "check my gear".</li>
+</ol>
+</section>
+<section class="panel" id="apps">
+<h2>Add webAC to your AI app</h2>
+<h3>Claude</h3>
+<p>Open <a href="${esc(claudeLink)}" rel="noopener">Claude's connector form with webAC filled in</a>. Or go to Settings, then Connectors, then Add custom connector, and enter the name and URL above. This works on the web and in the desktop app. Once you have added it on the web, it is in the mobile app too.</p>
+<h3>Claude Code</h3>
+<p>Run this, then type <code>/mcp</code> in Claude Code to sign in.</p>
+${copyBlock(`claude mcp add --transport http webac ${CONNECTOR_URL}`)}
+<h3>ChatGPT</h3>
+<p>If your plan offers custom connectors, turn on developer mode under Settings, then Apps &amp; Connectors, then Advanced. Then add a connector with the name and URL above. Which plans have it is up to OpenAI.</p>
+<h3>VS Code</h3>
+<p>Run this in a terminal, or open the command palette, pick "MCP: Add Server" and enter the URL above.</p>
+${copyBlock(`code --add-mcp '{"name":"webac","type":"http","url":"${CONNECTOR_URL}"}'`)}
+<h3>Cursor</h3>
+<p>Add this to <code>~/.cursor/mcp.json</code>. If the file already lists other servers, add only the webac entry to them.</p>
+${copyBlock(`{"mcpServers":{"webac":{"url":"${CONNECTOR_URL}"}}}`)}
+<h3>Codex</h3>
+<p>Run these two commands, one after the other.</p>
+${copyBlock(`codex mcp add webac --url ${CONNECTOR_URL}`)}
+${copyBlock('codex mcp login webac')}
+<h3>Any other app</h3>
+<p>Use the URL above. webAC is a remote MCP server over Streamable HTTP with OAuth sign-in.</p>
+</section>
+<section class="panel">
+<h2>Things to ask</h2>
+<ul>
+<li>Check my gear and tell me what to upgrade.</li>
+<li>Hunt near here until I'm level 20, and stop if I run low on health.</li>
+<li>Sell my loot and buy healing kits.</li>
+<li>Walk me to the Holtburg lifestone and explain where we are.</li>
+<li>Answer me as my companion in chat.</li>
+<li>Set up a hunting routine.</li>
+</ul>
+</section>
+<section class="panel" id="control">
+<h2>You stay in charge</h2>
+<p>Move, fight or click the world and the AI stops at once. It carries on after you have been idle for 60 seconds. You can also type these in game chat:</p>
+<div class="tablewrap"><table>
+<caption class="vh">Chat commands that control the AI</caption>
+<thead><tr><th scope="col">Type this</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code>/automation pause</code></th><td>Pauses the AI</td></tr>
+<tr><th scope="row"><code>/automation resume</code></th><td>Lets it carry on</td></tr>
+<tr><th scope="row"><code>/automation ai off</code></th><td>Stops it in this tab</td></tr>
+<tr><th scope="row"><code>/automation ai on</code></th><td>Lets it play in this tab again</td></tr>
+<tr><th scope="row"><code>/automation unpair</code></th><td>Disconnects it</td></tr>
+</tbody></table></div>
+<p>Before the AI gives or trades items to another player, the game asks you first. <code>/automation ai ask off</code> turns that question off.</p>
+</section>
+<section class="panel" id="rules">
+<h2>Check your server's rules</h2>
+<p>Some servers forbid automation. webAC switches AI play off on the servers it knows forbid it, but it may not know them all. Check your server's rules before you start: letting the AI play while you are away may be against them. You are responsible for your character. The <a href="${href('servers')}">server list</a> links each world's site or Discord.</p>
+</section>
+${faqSection('Questions and fixes', faqs)}`;
+  return {
+    title: "Play Asheron's Call with Your AI: Claude, ChatGPT and More",
+    description: "Connect Claude, ChatGPT or another AI app to webAC and it can play your own Asheron's Call character in your browser tab while you watch.",
+    h1: "Play Asheron's Call with your AI", lede: 'Connect the AI app you already use. It plays your own character in the tab you have open, and you watch it live.',
+    more: ['#connect', 'How to connect'],
+    body, faqs, ldName: "Play Asheron's Call with your AI",
+  };
+}
+
 function about(ctx) {
   const { S, date, assets } = ctx;
   const faqs = [
@@ -561,7 +659,7 @@ ${faqSection('Questions', faqs)}
   };
 }
 
-const BUILDERS = { 'how-to-play': howToPlay, servers, 'mac-linux': macLinux, eras, about };
+const BUILDERS = { 'how-to-play': howToPlay, servers, 'mac-linux': macLinux, eras, 'play-with-ai': playWithAi, about };
 
 // ── text files ──────────────────────────────────────────────────────────
 function llmsTxt(S) {
@@ -574,6 +672,7 @@ function llmsTxt(S) {
 - Eras: end of retail (2017; ACE servers), the classic Dark Majesty era (before Throne of Destiny) and AC1999 (the 1999 launch). ${FACTS.betaNote}. Classic and 1999 worlds are shown with webAC's end-of-retail interface.
 - Browsers: ${FACTS.browsers}; needs ${FACTS.needs}. Phones and tablets are not supported. Works on Windows, Mac (Apple silicon included) and Linux.
 - Add-ons: ${FACTS.addons}.
+- Playing with an AI app: Claude, ChatGPT, VS Code, Cursor, Codex and other apps that support remote MCP connectors can play the player's own character in their open webAC tab, through the connector at ${CONNECTOR_URL}. Setup, controls and server rules: ${pageUrl('play-with-ai')}
 - Accounts and data: webAC has no accounts of its own. The login passes through webAC's relay to the chosen server and is never logged or stored. No analytics or cookies.
 - Status: public beta. Free and open source under ${FACTS.license}. Not affiliated with Warner Bros. Games, Turbine or Standing Stone Games.
 
@@ -583,6 +682,7 @@ function llmsTxt(S) {
 - [Asheron's Call servers](${pageUrl('servers')}): every public world with its era, rules, player count and whether it works in webAC.
 - [Asheron's Call on Mac and Linux](${pageUrl('mac-linux')}): playing on macOS (Apple silicon included) and Linux without Wine.
 - [Asheron's Call eras](${pageUrl('eras')}): end of retail vs the classic Dark Majesty era vs AC1999.
+- [Play Asheron's Call with your AI](${pageUrl('play-with-ai')}): connecting an AI app to your character, what it can do and how to stop it.
 - [About webAC and FAQ](${pageUrl('about')})
 - [Play](${SITE}/)
 
@@ -616,7 +716,9 @@ export async function buildSite({ outDir, feed, today, lastmodFile }) {
       const ld = pageLd(page, p.ldName, date, [...(p.extraLd || []), faqLd(p.faqs)]);
       return { p, html: shell({ page, ...p, ld, assets, scripts: p.scripts || [] }) };
     };
-    const probe = render('1970-01-01', stableS).html.replace(/<!--v-->[\s\S]*?<!--\/v-->/g, '').replace(/\/s\/[\w.-]+/g, '');
+    const probe = render('1970-01-01', stableS).html.replace(/<!--v-->[\s\S]*?<!--\/v-->/g, '')
+      // The nav, footer, styles and icon links are the site's, not this page's: a new page in the nav moves no date.
+      .replace(/<header[\s\S]*?<\/header>|<footer>[\s\S]*?<\/footer>|<style>[\s\S]*?<\/style>|<link [^>]*>/g, '').replace(/\/s\/[\w.-]+/g, '');
     const hash = sha8(probe);
     const prev = lastmod[page.path];
     const date = prev && prev.hash === hash ? prev.date : today;
@@ -656,7 +758,7 @@ export function htmlToText(html) {
     .replace(/<h3[^>]*>([\s\S]*?)<\/h3>/g, '\n### $1\n')
     .replace(/<li[^>]*>/g, '\n- ')
     .replace(/<tr[^>]*>/g, '\n| ').replace(/<\/t[dh]>/g, ' | ')
-    .replace(/<\/(p|ul|ol|table|figcaption)>/g, '\n')
+    .replace(/<\/(p|ul|ol|table|figcaption|pre)>/g, '\n')
     .replace(/<[^>]+>/g, '')
     .replace(/&amp;/g, '&').replace(/&middot;/g, '·').replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
     .split('\n').map((l) => l.replace(/[ \t]+/g, ' ').trim()).filter((l, i, a) => l || (a[i - 1] ?? '') !== '').join('\n').trim();

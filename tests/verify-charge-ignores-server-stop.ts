@@ -94,7 +94,7 @@ function rig() {
   const mgr = new MoveToManager(host);
   cam.onTakeControlFromServer = () => mgr.cancelMoveTo(); // main.ts: stopPlayerMoveTo('input')
   bindPlayerServerMovement(som, {
-    moveTo: () => mgr, cancelMoveTo: () => mgr.cancelMoveTo(), unstick: () => { s.unstuck++; },
+    moveTo: () => mgr, cancelMoveTo: () => mgr.cancelMoveTo(), unstick: () => { s.unstuck++; }, endPosture: () => {},
     loseControl: () => cam.loseControlToServer(), target,
   });
   return { cam, mgr, s, played, server: (b: Uint8Array) => som.handleMovementEvent({ guid: ME, movementData: b } as never) };

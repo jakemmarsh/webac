@@ -1,16 +1,19 @@
 /**
- * AGENT.hosted-mcp-connector, step 3 — pairing a Claude client with a game
+ * AGENT.hosted-mcp-connector, step 3 — pairing an AI app with a game
  * account, as standard MCP authorization (docs/hosted-agent-connector.md §2):
  * the bridge is both the protected resource (/mcp) and the authorization
  * server. Nothing here sees a game password: the person approving proves they
  * hold a logged-in session by typing a one-time pairing code into the game,
- * whose tab sends it up its own WebSocket ({"pair":"ABC123"}).
+ * whose tab sends it up its own WebSocket ({"pair":"ABC123"}), and then say
+ * yes in that tab to who is asking (`ask`, then `pair`): the code alone binds
+ * nothing, since a stranger can start a sign-in and talk a player into typing
+ * its code.
  *
  * - RFC 9728 / 8414 metadata, RFC 7591 registration (and an https client_id
  *   as a Client ID Metadata Document), authorize with PKCE S256 and the
  *   RFC 8707 resource, token (authorization_code, rotating refresh_token),
  *   RFC 7009 revoke.
- * - Redirect URIs: claude.ai / claude.com's callback, or loopback (Claude Code).
+ * - Redirect URIs: the known AI apps' own addresses, or loopback (packages/shared/src/mcp/aiApps.ts).
  * - **Nothing is stored.** Registered client ids, access tokens and refresh
  *   tokens are sealed (AES-256-GCM) with BRIDGE_MCP_SECRET, so they survive
  *   restarts and the 6-hour deploy drain, when two bridges serve at once
@@ -19,11 +22,11 @@
  * - **Revocation.** /oauth/revoke and the game's /automation unpair revoke in
  *   memory. The tab also remembers when it unpaired and reports it in its
  *   relay state (`revokedBefore`), and /mcp refuses grants created before
- *   then (mcpHttp.ts). Claude only plays through the tab, so an unpair holds
+ *   then (mcpHttp.ts). The AI only plays through the tab, so an unpair holds
  *   across restarts for every tab that unpaired.
  * - **Adding a tab later** (UX.connector-pairing-follows-player; the doc's
  *   §2.4). The bridge hands a grant's own, opted-in tabs a sealed owner token
- *   (`o1`). `/automation claude on` in another tab of that browser presents
+ *   (`o1`). `/automation ai on` in another tab of that browser presents
  *   it on its logged-in game socket, and the bridge adds that session's
  *   account to the grant in memory, answering with a sealed attachment (`t1`)
  *   the tab presents again on every reconnect. Still nothing stored: after a
@@ -31,11 +34,13 @@
  *   puts the account back.
  */
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { appIdentity, cleanAppName, isLoopbackReturn, returnRegistrable, type AppIdentity } from '../../../packages/shared/src/mcp/aiApps.js';
 
 /** A pairing: who may play which account (sealed into its tokens; never stored). */
 export interface Grant {
   grantId: string;
   clientId: string;
+  /** What the app is called (appIdentity's label). */
   clientName: string;
   /** The relay's account keys (server:account): one per tab paired with this code (multiboxing). */
   keys: string[];
@@ -44,7 +49,7 @@ export interface Grant {
 }
 interface Client { clientId: string; clientName: string; redirectUris: string[] }
 interface PendingAuth {
-  reqId: string; code: string; clientId: string; clientName: string; redirectUri: string; challenge: string; state: string;
+  reqId: string; code: string; clientId: string; clientName: string; who: AppIdentity; ip: string; redirectUri: string; challenge: string; state: string;
   expiresAt: number;
   /** Each tab that typed the code: its account key and the character it had in the world. */
   paired: Array<{ key: string; character: string | null }>;
@@ -70,7 +75,7 @@ export interface AttachResult {
 }
 interface OwnerPayload { g: string; t: number; k: string[]; s: 'any' | 'scoped'; i: number }
 interface HeldPayload { g: string; t: number; o: string[]; k: string; s: 'any' | string[]; i: number }
-interface IssuedCode { code: string; reqId: string; clientId: string; redirectUri: string; challenge: string; keys: string[]; scope: 'any' | string[]; expiresAt: number }
+interface IssuedCode { code: string; reqId: string; clientId: string; clientName: string; redirectUri: string; challenge: string; keys: string[]; scope: 'any' | string[]; expiresAt: number }
 /** Sealed tokens carry `k` as one key (tokens issued before multiboxing) or a list. */
 const keysOf = (k: string | string[]): string[] => (Array.isArray(k) ? k : [k]);
 /** At most this many accounts on one connection. */
@@ -86,16 +91,26 @@ const ACCESS_MS = 3_600_000;
 const REFRESH_MS = 30 * 24 * 3_600_000;
 const PAIR_MS = 10 * 60_000;
 const CODE_MS = 60_000;
+/** Sign-ins waiting for a code at once: from one address (its oldest makes room), and in all. */
+export const MAX_PENDING_PER_IP = 10;
+export const MAX_PENDING = 5000;
+/** A refresh token shown again this soon is the client retrying (its answer was lost, or two of its processes raced), not a leak. */
+export const REFRESH_RETRY_MS = 30_000;
 /** A relay-link ticket is used at once (the tab asks for one just before linking). */
 export const RELAY_TICKET_MS = 5 * 60_000;
 
-/** Redirect URIs a client may use (exact for Claude's, loopback any port for Claude Code). */
-export function redirectAllowed(uri: string): boolean {
-  if (uri === 'https://claude.ai/api/mcp/auth_callback' || uri === 'https://claude.com/api/mcp/auth_callback') return true;
-  try {
-    const u = new URL(uri);
-    return u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost') && !u.username && !u.password;
-  } catch { return false; }
+/** Redirect URIs a client may use (aiApps.ts: the connect page follows the same rule). */
+export const redirectAllowed = returnRegistrable;
+
+/**
+ * A return address against a registered one: the same text, or loopback on another port (RFC 8252 §7.3: a native app
+ * takes whatever port is free when it signs in).
+ */
+function sameReturn(registered: string, asked: string): boolean {
+  if (registered === asked) return true;
+  if (!isLoopbackReturn(registered) || !isLoopbackReturn(asked)) return false;
+  const a = new URL(registered), b = new URL(asked);
+  return a.hostname === b.hostname && a.pathname === b.pathname && a.search === b.search;
 }
 
 /** PKCE S256: base64url(sha256(verifier)) === challenge. */
@@ -140,6 +155,8 @@ export interface OAuthOptions {
   secret?: string | null;
   /** Fetches a Client ID Metadata Document (an https client_id). */
   fetchJson?: (url: string) => Promise<unknown>;
+  /** An app switched off for now (BRIDGE_MCP_BLOCKED_APPS): what to tell it, or null. */
+  blocked?: (app: string) => string | null;
   /** A grant was just made (the code exchanged): the bridge offers its paired tabs the owner token. */
   onGrant?: (offer: OwnerOffer) => void;
 }
@@ -152,7 +169,7 @@ export class OAuthServer {
   private revoked = new Set<string>();
   private revokedBefore = new Map<string, number>();
   /** Refresh tokens already exchanged (single use within this process; a reuse revokes the grant). */
-  private usedRefresh = new Map<string, number>();
+  private usedRefresh = new Map<string, { first: number; until: number }>();
   /**
    * Accounts added to a grant after pairing (grant id → account key → its character scope), this process only:
    * each attached tab holds a sealed attachment and presents it on every connect, which puts its entry back.
@@ -176,20 +193,28 @@ export class OAuthServer {
     return this.opts.allow.some((a) => { const i = a.lastIndexOf(':'); const s = i < 0 ? '*' : a.slice(0, i); const acc = (i < 0 ? a : a.slice(i + 1)).toLowerCase(); return acc === account && (s === '*' || s === server); });
   }
 
-  protectedResourceMetadata(): unknown { return { resource: this.resource, authorization_servers: [this.opts.issuer], bearer_methods_supported: ['header'] }; }
+  protectedResourceMetadata(): unknown {
+    return {
+      resource: this.resource, authorization_servers: [this.opts.issuer], bearer_methods_supported: ['header'],
+      resource_name: "webAC (Asheron's Call)", resource_documentation: 'https://playwebac.com/play-with-ai/',
+    };
+  }
   authServerMetadata(): unknown {
     const i = this.opts.issuer;
     return {
       issuer: i, authorization_endpoint: `${i}/oauth/authorize`, token_endpoint: `${i}/oauth/token`, registration_endpoint: `${i}/oauth/register`, revocation_endpoint: `${i}/oauth/revoke`,
       response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'], code_challenge_methods_supported: ['S256'],
       token_endpoint_auth_methods_supported: ['none'], client_id_metadata_document_supported: true,
+      authorization_response_iss_parameter_supported: true, service_documentation: 'https://playwebac.com/play-with-ai/',
     };
   }
 
   register(body: { redirect_uris?: unknown; client_name?: unknown }): { status: number; body: unknown } {
-    const uris = Array.isArray(body.redirect_uris) ? body.redirect_uris.filter((u): u is string => typeof u === 'string') : [];
-    if (!uris.length || !uris.every(redirectAllowed)) return { status: 400, body: { error: 'invalid_redirect_uri' } };
-    const clientName = typeof body.client_name === 'string' ? body.client_name.slice(0, 80) : 'Claude';
+    // The addresses we would send an answer to are registered and named in the reply (RFC 7591 lets the server drop
+    // the rest): VS Code and Cursor register several at once, and one we don't know refused them whole.
+    const uris = Array.isArray(body.redirect_uris) ? [...new Set(body.redirect_uris.filter((u): u is string => typeof u === 'string' && u.length <= 512 && redirectAllowed(u)))].slice(0, 10) : [];
+    if (!uris.length) return { status: 400, body: { error: 'invalid_redirect_uri' } };
+    const clientName = cleanAppName(body.client_name);
     // Stateless registration: the client id carries its own name and redirect URIs.
     const c: Client = { clientId: this.sealer.seal('c1', { n: clientName, u: uris }), clientName, redirectUris: uris };
     return { status: 201, body: { client_id: c.clientId, client_name: c.clientName, redirect_uris: uris, token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] } };
@@ -202,73 +227,108 @@ export class OAuthServer {
     try {
       const doc = await this.opts.fetchJson(id) as { client_id?: string; client_name?: string; redirect_uris?: string[] };
       if (doc?.client_id !== id || !Array.isArray(doc.redirect_uris)) return null;
-      return { clientId: id, clientName: String(doc.client_name ?? new URL(id).hostname).slice(0, 80), redirectUris: doc.redirect_uris.filter(redirectAllowed) };
+      return { clientId: id, clientName: cleanAppName(doc.client_name) || new URL(id).hostname, redirectUris: doc.redirect_uris.filter(redirectAllowed) };
     } catch { return null; }
   }
 
-  /** GET /oauth/authorize: a pending pairing, or why not. */
-  async authorize(q: URLSearchParams): Promise<{ ok: true; pending: PendingAuth } | { ok: false; error: string }> {
-    if (q.get('response_type') !== 'code') return { ok: false, error: 'response_type must be code' };
-    if (q.get('code_challenge_method') !== 'S256' || !q.get('code_challenge')) return { ok: false, error: 'PKCE S256 is required' };
-    const resource = q.get('resource');
-    if (resource && resource !== this.resource) return { ok: false, error: 'unknown resource' };
+  /**
+   * GET /oauth/authorize: a pending pairing, or why not. Once the client and its return address are known, a refusal
+   * goes back there (`redirect`); before that it is only shown.
+   */
+  async authorize(q: URLSearchParams, ip = ''): Promise<{ ok: true; pending: PendingAuth } | { ok: false; error: string; redirect?: string }> {
     const client = await this.clientFor(q.get('client_id') ?? '');
     if (!client) return { ok: false, error: 'unknown client' };
     const redirectUri = q.get('redirect_uri') ?? '';
-    if (!redirectAllowed(redirectUri) || !client.redirectUris.includes(redirectUri)) return { ok: false, error: 'redirect_uri is not registered for this client' };
+    if (!redirectAllowed(redirectUri) || !client.redirectUris.some((u) => sameReturn(u, redirectUri))) return { ok: false, error: 'redirect_uri is not registered for this client' };
+    const state = q.get('state') ?? '';
+    const refuse = (code: string, error: string) => ({ ok: false as const, error, redirect: this.answer(redirectUri, state, { error: code, error_description: error }) });
+    if (q.get('response_type') !== 'code') return refuse('unsupported_response_type', 'response_type must be code');
+    if (q.get('code_challenge_method') !== 'S256' || !q.get('code_challenge')) return refuse('invalid_request', 'PKCE S256 is required');
+    const resource = q.get('resource');
+    if (resource && resource.replace(/\/$/, '') !== this.resource) return refuse('invalid_target', 'unknown resource');
+    const who = appIdentity(client.clientName, redirectUri);
+    const blocked = this.opts.blocked?.(who.label) ?? null;
+    if (blocked) return refuse('access_denied', blocked);
     for (const [id, p] of this.pending) if (p.expiresAt < this.now()) this.pending.delete(id);
-    const pending: PendingAuth = { reqId: token(16), code: pairCode(), clientId: client.clientId, clientName: client.clientName, redirectUri, challenge: q.get('code_challenge')!, state: q.get('state') ?? '', expiresAt: this.now() + PAIR_MS, paired: [] };
+    const mine = [...this.pending.values()].filter((p) => p.ip === ip);
+    if (mine.length >= MAX_PENDING_PER_IP) this.pending.delete((mine.find((p) => !p.paired.length) ?? mine[0]).reqId);
+    if (this.pending.size >= MAX_PENDING) return refuse('temporarily_unavailable', 'too many sign-ins are waiting; try again in a few minutes');
+    const used = new Set([...this.pending.values()].map((p) => p.code));
+    let code = pairCode();
+    while (used.has(code)) code = pairCode();
+    const pending: PendingAuth = { reqId: token(16), code, clientId: client.clientId, clientName: who.label, who, ip, redirectUri, challenge: q.get('code_challenge')!, state, expiresAt: this.now() + PAIR_MS, paired: [] };
     this.pending.set(pending.reqId, pending);
     return { ok: true, pending };
   }
 
+  /** The return address with an answer on it: the client's state, and who answers (RFC 9207 iss). */
+  private answer(redirectUri: string, state: string, params: Record<string, string>): string {
+    const add = new URLSearchParams({ ...params, ...(state ? { state } : {}), iss: this.opts.issuer }).toString();
+    return `${redirectUri}${redirectUri.includes('?') ? '&' : '?'}${add}`;
+  }
+
+  private waiting(code: string): PendingAuth | null {
+    const c = code.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    return [...this.pending.values()].find((x) => x.code === c && x.expiresAt >= this.now()) ?? null;
+  }
+
+  /** Why this account can't join the sign-in, or null. */
+  private pairRefusal(p: PendingAuth | null, key: string): string | null {
+    if (!p) return 'that pairing code is not waiting (codes last 10 minutes)';
+    if (!this.allowed(key)) return 'AI play is not open to this account yet';
+    return !p.paired.some((x) => x.key === key) && p.paired.length >= MAX_LINKED_ACCOUNTS ? `one connection plays at most ${MAX_LINKED_ACCOUNTS} accounts` : null;
+  }
+
+  /** The tab typed a code: who is asking, for the player's yes or no in the game. Binds nothing. */
+  ask(code: string, key: string): { ok: true; code: string; client: string; from: string; verified: boolean } | { ok: false; message: string } {
+    const p = this.waiting(code);
+    const why = this.pairRefusal(p, key);
+    if (why) return { ok: false, message: why };
+    return { ok: true, code: p!.code, client: p!.who.label, from: p!.who.from, verified: p!.who.verified };
+  }
+
   /**
-   * The tab typed a pairing code: add its account (and character in the world) to the waiting request.
+   * The player said yes to `ask` in the game: add the tab's account (and character in the world) to the waiting request.
    * The same code typed in several tabs, each logged in on its own account, gives one connection that
    * plays all of them (multiboxing); every tool then takes `account=` to pick the tab.
    */
-  pair(code: string, key: string, character: string | null): { ok: boolean; message: string } {
-    const c = code.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
-    const p = [...this.pending.values()].find((x) => x.code === c && x.expiresAt >= this.now());
-    if (!p) return { ok: false, message: 'that pairing code is not waiting (codes last 10 minutes)' };
-    if (!this.allowed(key)) return { ok: false, message: 'Claude is not open to this account yet' };
+  pair(code: string, key: string, character: string | null): { ok: boolean; message: string; client?: string } {
+    const p = this.waiting(code);
+    const why = this.pairRefusal(p, key);
+    if (!p || why) return { ok: false, message: why! };
     const had = p.paired.find((x) => x.key === key);
-    if (had) { had.character = character; return { ok: true, message: `is already paired with this code (${p.clientName}): approve it on the page that showed the code` }; }
-    if (p.paired.length >= MAX_LINKED_ACCOUNTS) return { ok: false, message: `one connection plays at most ${MAX_LINKED_ACCOUNTS} accounts` };
+    if (had) { had.character = character; return { ok: true, client: p.clientName, message: 'is already paired with this code: approve it on the page that showed the code' }; }
     p.paired.push({ key, character });
     const n = p.paired.length;
-    return { ok: true, message: `is paired (${p.clientName})${n > 1 ? `, ${n} accounts on this code` : ''}: approve it on the page that showed the code` };
+    return { ok: true, client: p.clientName, message: `is paired${n > 1 ? `, ${n} accounts on this code` : ''}: approve it on the page that showed the code` };
   }
 
-  status(reqId: string): { state: 'waiting' | 'paired' | 'expired'; account?: string; character?: string | null; accounts?: Array<{ account: string; character: string | null }>; client?: string; code?: string } {
+  status(reqId: string): { state: 'waiting' | 'paired' | 'expired'; account?: string; character?: string | null; accounts?: Array<{ account: string; character: string | null }>; client?: string; from?: string; verified?: boolean; code?: string } {
     const p = this.pending.get(reqId);
     if (!p || p.expiresAt < this.now()) return { state: 'expired' };
     // The connect page (playwebac.com/?connect=<req>) shows the code; the request id is the secret that reads it.
-    if (!p.paired.length) return { state: 'waiting', client: p.clientName, code: p.code };
+    if (!p.paired.length) return { state: 'waiting', client: p.clientName, from: p.who.from, verified: p.who.verified, code: p.code };
     // Still showing the code: another tab can type it to add its account before the player approves.
     const accounts = p.paired.map((x) => ({ account: x.key, character: x.character }));
-    return { state: 'paired', account: accounts[0].account, character: accounts[0].character, accounts, client: p.clientName, code: p.code };
+    return { state: 'paired', account: accounts[0].account, character: accounts[0].character, accounts, client: p.clientName, from: p.who.from, verified: p.who.verified, code: p.code };
   }
 
   /** Approve or deny: approve gives the redirect with a code. */
   decide(reqId: string, approve: boolean, onlyCharacter: boolean): { ok: boolean; redirect?: string; error?: string } {
     const p = this.pending.get(reqId);
-    if (!p || p.expiresAt < this.now() || !p.paired.length) return { ok: false, error: 'this pairing has expired; start again from Claude' };
+    if (!p || p.expiresAt < this.now() || !p.paired.length) return { ok: false, error: 'this pairing has expired; start again from your AI app' };
     this.pending.delete(reqId);
-    const u = new URL(p.redirectUri);
-    if (p.state) u.searchParams.set('state', p.state);
-    if (!approve) { u.searchParams.set('error', 'access_denied'); return { ok: true, redirect: u.toString() }; }
+    if (!approve) return { ok: true, redirect: this.answer(p.redirectUri, p.state, { error: 'access_denied' }) };
     const code = token(24);
     // "Only these characters": the ones each paired tab had in the world.
     const chars = p.paired.map((x) => x.character).filter((x): x is string => !!x);
-    this.codes.set(code, { code, reqId, clientId: p.clientId, redirectUri: p.redirectUri, challenge: p.challenge, keys: p.paired.map((x) => x.key), scope: onlyCharacter && chars.length ? chars : 'any', expiresAt: this.now() + CODE_MS });
-    u.searchParams.set('code', code);
-    return { ok: true, redirect: u.toString() };
+    this.codes.set(code, { code, reqId, clientId: p.clientId, clientName: p.clientName, redirectUri: p.redirectUri, challenge: p.challenge, keys: p.paired.map((x) => x.key), scope: onlyCharacter && chars.length ? chars : 'any', expiresAt: this.now() + CODE_MS });
+    return { ok: true, redirect: this.answer(p.redirectUri, p.state, { code }) };
   }
 
   private issue(g: Grant): { access_token: string; token_type: 'Bearer'; expires_in: number; refresh_token: string } {
     const t = this.now();
-    const access = this.sealer.seal('a1', { g: g.grantId, k: g.keys, s: g.characterScope, t: g.createdAt, e: t + ACCESS_MS });
+    const access = this.sealer.seal('a1', { g: g.grantId, n: g.clientName, k: g.keys, s: g.characterScope, t: g.createdAt, e: t + ACCESS_MS });
     const refresh = this.sealer.seal('r1', { g: g.grantId, c: g.clientId, n: g.clientName, k: g.keys, s: g.characterScope, t: g.createdAt, i: t });
     return { access_token: access, token_type: 'Bearer', expires_in: ACCESS_MS / 1000, refresh_token: refresh };
   }
@@ -287,8 +347,7 @@ export class OAuthServer {
       if (!c) return bad('invalid_grant');
       this.codes.delete(c.code);
       if (c.expiresAt < this.now() || c.clientId !== f.client_id || c.redirectUri !== f.redirect_uri || !pkceOk(f.code_verifier ?? '', c.challenge)) return bad('invalid_grant');
-      const client = await this.clientFor(c.clientId);
-      const g: Grant = { grantId: token(12), clientId: c.clientId, clientName: client?.clientName ?? 'Claude', keys: c.keys, characterScope: c.scope, createdAt: this.now() };
+      const g: Grant = { grantId: token(12), clientId: c.clientId, clientName: c.clientName, keys: c.keys, characterScope: c.scope, createdAt: this.now() };
       const body = this.issue(g);
       try { this.opts.onGrant?.(this.offer({ g: g.grantId, k: g.keys, s: g.characterScope, t: g.createdAt }, g.keys)); } catch { /* the offer is a convenience: the grant stands */ }
       return { status: 200, body };
@@ -297,11 +356,13 @@ export class OAuthServer {
       const r = this.sealer.open<{ g: string; c: string; n: string; k: string | string[]; s: 'any' | string[]; t: number; i: number }>('r1', f.refresh_token ?? '');
       const keys = r ? this.liveKeys(r) : [];
       if (!r || r.c !== f.client_id || this.now() - r.i > REFRESH_MS || !keys.length) return bad('invalid_grant');
-      // Rotating and single use: a refresh token presented twice means it leaked, so the grant ends.
+      // Rotating and single use: a refresh token presented again after REFRESH_RETRY_MS means it leaked, so the grant
+      // ends. Sooner, it is a client whose answer was lost: ending the pairing for that would cost the player a new one.
       const h = sha(f.refresh_token);
-      if (this.usedRefresh.has(h)) { this.revoked.add(r.g); return bad('invalid_grant'); }
-      this.usedRefresh.set(h, r.i + REFRESH_MS);
-      if (this.usedRefresh.size > 10_000) for (const [k, exp] of this.usedRefresh) if (exp < this.now()) this.usedRefresh.delete(k);
+      const used = this.usedRefresh.get(h);
+      if (used && this.now() - used.first > REFRESH_RETRY_MS) { this.revoked.add(r.g); return bad('invalid_grant'); }
+      if (!used) this.usedRefresh.set(h, { first: this.now(), until: r.i + REFRESH_MS });
+      if (this.usedRefresh.size > 10_000) for (const [k, u] of this.usedRefresh) if (u.until < this.now()) this.usedRefresh.delete(k);
       // An account unpaired since stays out of the new tokens.
       return { status: 200, body: this.issue({ grantId: r.g, clientId: r.c, clientName: r.n, keys, characterScope: r.s, createdAt: r.t }) };
     }
@@ -327,7 +388,7 @@ export class OAuthServer {
 
   /**
    * The owner token for an access token's grant, for the grant's own tabs (server.ts sends it to each one that is
-   * logged in with Claude on, once per connection). Null when the token is no longer good.
+   * logged in with AI play on, once per connection). Null when the token is no longer good.
    */
   ownerOffer(tok: string): OwnerOffer | null {
     const a = this.sealer.open<{ g: string; k: string | string[]; s: 'any' | string[]; t: number; e: number }>('a1', tok);
@@ -343,7 +404,7 @@ export class OAuthServer {
     if (this.attached.size > 5000) for (const [id, mm] of this.attached) { for (const [k, v] of mm) if (this.now() - v.at > REFRESH_MS) mm.delete(k); if (!mm.size) this.attached.delete(id); }
   }
 
-  /** The checks an added account passes, whether the player just typed `/automation claude on` or the tab reconnected. */
+  /** The checks an added account passes, whether the player just typed `/automation ai on` or the tab reconnected. */
   private attachRefusal(g: { g: string; t: number; k: string[] }, key: string, tabRevokedBefore: number): AttachReason | null {
     if (this.revoked.has(g.g) || !this.liveKeys(g).length) return 'ended';
     if (!this.allowed(key)) return 'allowlist';
@@ -354,7 +415,7 @@ export class OAuthServer {
   }
 
   /**
-   * `/automation claude on` in a tab whose account the grant doesn't play yet: `key` is the account the game
+   * `/automation ai on` in a tab whose account the grant doesn't play yet: `key` is the account the game
    * server named for that session (the caller's rule, as for a pairing code), `character` the one in the world
    * there, `tabRevokedBefore` the tab's own last unpair. The owner token proves the browser holds a tab the grant
    * was paired with; it never makes a grant, and the allowlist and unpair rules apply as they do to pairing.
@@ -385,7 +446,7 @@ export class OAuthServer {
   }
 
   /**
-   * One tab's attach frame: the owner tokens its browser holds (the player typed `/automation claude on`) and the
+   * One tab's attach frame: the owner tokens its browser holds (the player typed `/automation ai on`) and the
    * attachments this tab was given before (every connect). An account that is already a grant's own stays as it
    * was: the owner tokens of other grants add nothing to it. `dead` lists the owner tokens (by position) that
    * are no longer any use, so the browser forgets them.
@@ -432,8 +493,8 @@ export class OAuthServer {
    * An access token's live account keys, character scope and grant time, or null. Accounts added since pairing
    * (`attach`) follow the grant's own; `scopes` gives each one's own character scope.
    */
-  resolve(tok: string): { keys: string[]; scope: 'any' | string[]; createdAt: number; scopes?: Record<string, 'any' | string[]> } | null {
-    const a = this.sealer.open<{ g: string; k: string | string[]; s: 'any' | string[]; t: number; e: number }>('a1', tok);
+  resolve(tok: string): { keys: string[]; scope: 'any' | string[]; createdAt: number; app: string; scopes?: Record<string, 'any' | string[]> } | null {
+    const a = this.sealer.open<{ g: string; n?: string; k: string | string[]; s: 'any' | string[]; t: number; e: number }>('a1', tok);
     const keys = a && a.e >= this.now() ? this.liveKeys(a) : [];
     if (!a || !keys.length) return null;
     const scopes: Record<string, 'any' | string[]> = {};
@@ -442,6 +503,7 @@ export class OAuthServer {
       keys.push(k);
       scopes[k] = v.s;
     }
-    return { keys, scope: a.s, createdAt: a.t, ...(Object.keys(scopes).length ? { scopes } : {}) };
+    // (A token from before apps were named was Claude's: only Claude could pair then.)
+    return { keys, scope: a.s, createdAt: a.t, app: a.n ?? 'Claude', ...(Object.keys(scopes).length ? { scopes } : {}) };
   }
 }

@@ -635,6 +635,23 @@ describe('VirindiTank meta features (AGENT.vtank-engine-support)', () => {
     expect(api.routine.history().join('\n')).toContain('sell-by-loot-rules: no vendor window is open');
   });
 
+  it('sell-by-loot-rules never sells foci, packs, worn or shortcut-bar items a rule matches; the rest sells (BUG.agent-sell-all-foci)', async () => {
+    const SHOP = 0x80003302;
+    host.add({ guid: SHOP, name: 'Shopkeeper', itemType: 0x10, objectDescFlags: 0x200, x: host.me.x, y: host.me.y + 2 });
+    host.vendorOpen = { name: 'Shopkeeper', guid: SHOP, currency: 'Pyreals', items: [], buys: { itemTypes: 0xffffffff, minValue: -1, maxValue: -1 } } as unknown as typeof host.vendorOpen;
+    host.inv = [
+      { guid: 1, name: 'Focus', where: 'pack slots', itemType: 0x80, value: 500, wcid: 43173 }, { guid: 2, name: 'Sack', where: 'pack slots', itemType: 0x200, value: 50 },
+      { guid: 3, name: 'Worn', where: 'equipped', itemType: 0x1, value: 50 }, { guid: 4, name: 'Barred', where: 'main pack', itemType: 0x1, value: 50, onHotbar: true },
+      { guid: 5, name: 'Loot', where: 'main pack', itemType: 0x1, value: 50 },
+    ];
+    const sold: number[] = [];
+    host.vendorSell = (g) => { sold.push(g); host.inv = host.inv.filter((i) => i.guid !== g); return true; };
+    (host as unknown as { vendorSellMany: (gs: number[]) => number[] }).vendorSellMany = (gs) => { sold.push(...gs); host.inv = host.inv.filter((i) => !gs.includes(i.guid)); return gs; };
+    api.routine.start(profile({ loot: [{ action: 'sell', match: { name: '.' } }], states: [{ name: 'Hunt', rules: [{ when: [{ kind: 'always' }], do: [{ kind: 'sell-by-loot-rules', vendor: '' }, { kind: 'stop' }] }] }] }));
+    await step(30_000);
+    expect([...new Set(sold)], api.routine.history().join('\n')).toEqual([5]);
+  });
+
   it('a route point\'s stops run on arrival (an imported pause / recall)', async () => {
     api.routine.start(profile({
       macro: true, ruleFiring: 'once', settings: { EnableCombat: false, EnableNav: true },

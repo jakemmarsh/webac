@@ -31,6 +31,27 @@ function emitBuildId(buildId: string): Plugin {
   };
 }
 
+/** Dev only: the icons index.html links. Production serves them from deploy/web/site/, beside the bundle. */
+function siteIconsPlugin(): Plugin {
+  const TYPES: Record<string, string> = {
+    '/favicon.ico': 'image/x-icon', '/favicon.png': 'image/png', '/icon-192.png': 'image/png',
+    '/icon-512.png': 'image/png', '/apple-touch-icon.png': 'image/png',
+  };
+  return {
+    name: 'acjs-site-icons',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const name = (req.url ?? '').split('?')[0];
+        const file = resolve(__dirname, 'deploy/web/site', name.slice(1));
+        if (!(name in TYPES) || !existsSync(file)) { next(); return; }
+        res.setHeader('Content-Type', TYPES[name]);
+        res.end(readFileSync(file));
+      });
+    },
+  };
+}
+
 export default defineConfig(({ command }) => {
   const buildId = resolveBuildId(command);
   return {
@@ -39,7 +60,7 @@ export default defineConfig(({ command }) => {
   // reading all 926 MB through sirv (OPS.vite-head-dat-stall).
   // noReloadClientPlugin: under ACJS_VITE_NO_RELOAD=1, /@vite/client is an inert stand-in with no socket
   // (tools/lib/vite-no-reload.ts), so a no-reload page logs no failed-WebSocket errors.
-  plugins: [emitBuildId(buildId), headFromStatPlugin(), noReloadClientPlugin() as Plugin | null],
+  plugins: [emitBuildId(buildId), headFromStatPlugin(), siteIconsPlugin(), noReloadClientPlugin() as Plugin | null],
   root: resolve(__dirname, 'packages/renderer'),
   // Dev serves the DATs (and the weenie side-files) straight out of dat/.
   // A production build must NOT copy them into the bundle (1.4 GB of DATs +

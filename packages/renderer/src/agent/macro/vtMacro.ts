@@ -36,12 +36,13 @@ import { buffTimeText } from '../format.ts';
 import { buildBuffFamilies, planBuffs, WEAPON_AURAS, type BuffFamilies, type WeaponAura } from './buffPlan.ts';
 import { blowPoints, buildCombatFamilies, indexMonsterTable, petUnusable, planCombat, planPet, type CombatFamilies, type CombatInput, type CombatMonster, type MonsterFacts } from './combatPlan.ts';
 import { FellowManager } from './fellowManager.ts';
-import { buildRechargeFamilies, planRecharge, type RechargeFamilies } from './rechargePlan.ts';
+import { buildRechargeFamilies, manaTransferWorth, planRecharge, type RechargeFamilies } from './rechargePlan.ts';
 import { planPeaSplit, type SplitTier } from './peaPlan.ts';
 import { idleCraftCategory, indexRecipes, planCraft, type CraftRow } from './craftPlan.ts';
 import { autoAttackPower } from './attackPower.ts';
 import { activeUbNet, type UbNet } from '../ubNet.ts';
 import type { HelperTarget } from './rechargePlan.ts';
+import { componentCounts, componentKey } from '../supplies.ts';
 import { castConfirmed, castReplyLines, castTargetsNamed, COMPONENTS_MISSING } from './castReply.ts';
 
 /** The server's refusal for lack of mana (ACE Player_Magic, the same words on GDLE and the 1999 server). */
@@ -491,14 +492,14 @@ export class VtMacro {
    * server charges them, so from then on tiers you can't pay for are left out (VTank BuffCastability).
    */
   private async cast(spellId: number, target: number | 'self'): Promise<AgentResult> {
-    // After "You don't have enough Mana to cast this spell." nothing is cast until your mana reaches the spell's
-    // base cost (the spell table's; Mana Conversion only lowers it), or 30 s pass: the server refuses each try,
+    // After "You don't have enough Mana to cast this spell." nothing is cast until your mana reaches what the spell
+    // should cost you (AgentApi.manaCostOf: Mana Conversion counted) and is above what was refused, or 30 s pass: the server refuses each try,
     // and the macro had sent two a second, then one per mana tick, while an out-of-mana caster stood at a golem
     // (2026-10-11). It waits up to 3 s per call.
     const short = this.manaShort;
     if (short) {
       const mana = () => this.api.self()?.mana.cur ?? 0;
-      const need = this.api.spellTableData()?.spells.get(spellId)?.baseMana ?? short.mana + 1;
+      const need = Math.max(short.mana + 1, this.api.manaCostOf(spellId, target)?.expected ?? 0);
       const waiting = () => mana() < need && this.now() - short.at < 30_000;
       for (let w = 0; w < 15 && waiting(); w++) await new Promise((ok) => setTimeout(ok, 200));
       if (waiting()) return { ok: false, message: `${MANA_WAIT} (${mana()} of ${need}): waiting for it to come back` };
@@ -1124,11 +1125,13 @@ export class VtMacro {
     this.noteGearLines();
     const stance: Stance = me.combatMode === 'unknown' ? 'peace' : me.combatMode;
     const spells = this.now() < this.noMagicUntil ? [] : this.spells(p.vtank.excludedScarabs);
+    this.pressed = true;
     return this.buffStep(p, settings, { buffing: true, idle: false }, fam, spells, this.skills(), me.level, stance, false);
   }
 
-  decide(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, ctx: { combat: boolean; buffing: boolean; idle: boolean }): VtStep | null { return this.api.readScope(() => this.decideRead(p, settings, ctx)); }
-  private decideRead(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, ctx: { combat: boolean; buffing: boolean; idle: boolean }): VtStep | null {
+  /** `boostedNav`: Boost Nav. Priority puts the route here, under the rules VTank keeps above it (recharge … the fellowship) and over Attack. */
+  decide(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, ctx: { combat: boolean; buffing: boolean; idle: boolean; boostedNav?: boolean }): VtStep | null { return this.api.readScope(() => this.decideRead(p, settings, ctx)); }
+  private decideRead(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, ctx: { combat: boolean; buffing: boolean; idle: boolean; boostedNav?: boolean }): VtStep | null {
     p = this.resolved(p);
     const fam = this.families();
     const range = num(settings.AttackDistance, vtOption('AttackDistance')!.default as number);
@@ -1217,6 +1220,7 @@ export class VtMacro {
       casterItems: this.tabItems(p).filter((i) => ((i.itemType ?? 0) & 0x8000) !== 0 && !this.itemHeldNow(`i${i.guid}`)), level: me.level,
       // The world's server family: a kit's success chance is ACE's rule or the GDLE family's (kitSuccessChance).
       server: this.api.serverFamily(),
+      manaCost: (id) => this.api.manaCostOf(id, 'self')?.expected,
     });
     // The same potion, elixir or food again within RECHARGE_REUSE_MS and its vital no higher than before the last one: that
     // use didn't land (a refusal, a busy client), so it is held for that long rather than sent twice a second. "Bulwark
@@ -1271,9 +1275,12 @@ export class VtMacro {
     // 4. Buffs whose time left is below RebuffTimeRemainingSeconds (a Force Buff round first), a monster
     // in range or not: VTank's BuffSelfNormal sits above Attack. Then SpellCompMin-Normal pea splitting.
     // Beyond VTank (FightBeforeBuffs): with a monster in range on you or coming at you, the rebuff waits for the fight,
-    // up to that many seconds of it (fightHold).
-    const buff = this.fightHold(this.buffStep(p, settings, ctx, fam, spells, skills, me.level, stance, false), settings, ctx.combat, seen.filter((o) => monsters.some((m) => m.guid === o.guid)));
-    if (buff) return buff;
+    // up to that many seconds of it (fightHold), and only while there is something the macro can do in it: with no pet to
+    // call and no attack or cast to make, it goes in below, before anything lets the route walk on.
+    this.pressed = seen.some((o) => !!o.attackingYou || (!!o.comingAtYou && !o.comingAtYouStuck));
+    const buff = this.buffStep(p, settings, ctx, fam, spells, skills, me.level, stance, false);
+    const held = ctx.boostedNav ? null : this.fightHold(buff, settings, ctx.combat, seen.filter((o) => monsters.some((m) => m.guid === o.guid)));
+    if (buff && !held) return buff;
     const normalSplit = this.splitStep(p, settings, 'normal');
     if (normalSplit) return normalSplit;
 
@@ -1288,6 +1295,7 @@ export class VtMacro {
     // 6. Auto Fellow Mgmt: a /tell command while you lead the fellowship.
     const fellow = this.fellowStep(settings);
     if (fellow) return fellow;
+    if (ctx.boostedNav) return null;
 
     // 7. A pet when the fight is big enough, then combat.
     const combatBase = (): Omit<CombatInput, 'monsters'> => {
@@ -1322,6 +1330,8 @@ export class VtMacro {
       if (loading) return { label: 'combat: reading the monster table', run: async () => { await loading; return { ok: true, message: 'monster table read' }; } };
       const c = planCombat({ ...combatBase(), monsters });
       if (c) {
+        const waits = held?.();
+        if (waits) return waits;
         const tm = monsters.find((m) => m.guid === (c as { target?: number }).target);
         const name = tm?.name;
         if (name && 'target' in c) this.fought.set(c.target, { name, at: this.now() });
@@ -1423,6 +1433,11 @@ export class VtMacro {
       }
     }
 
+    // The rebuff held for a fight the macro can do nothing in now (a wall in every line, all blacklisted): it goes in, as
+    // VTank has it (BuffSelfNormal, far above the route). Held on, the step came out empty and the route was walked with
+    // every buff lapsed and the monster on you (an agent's mage, 2026-12-24).
+    if (buff) return buff;
+
     // 7b. Beyond VTank (SeekLineOfFire): a caster with no line of fire to a monster on you, coming at you or on a fellow
     // steps to where it has one, or says why it can't. VTank leaves a blocked monster for the pass and stands.
     if (ctx.combat) {
@@ -1451,21 +1466,25 @@ export class VtMacro {
    * untrained skill) are never held. VTank casts a due buff above Attack: "Arcanist fights" came out of the Aerbax
    * Laboratory portal into two Innocuous Dolls and cast Invulnerability Self VI and four banes (one new breastplate
    * lacked them) while they hit him, until he bolted them by hand (2026-10-18 18:40:05–18:40:17Z).
+   * Null: not held (cast it now). Else held, and what it returns is the log's line on it, once a fight, for when the fight
+   * has a step to give way to.
    */
-  private fightHold(step: VtStep | null, settings: Record<string, string | number | boolean>, combat: boolean, inRange: ReadonlyArray<{ name: string; attackingYou?: number; comingAtYou?: string; comingAtYouStuck?: boolean }>): VtStep | null {
+  private fightHold(step: VtStep | null, settings: Record<string, string | number | boolean>, combat: boolean, inRange: ReadonlyArray<{ name: string; attackingYou?: number; comingAtYou?: string; comingAtYouStuck?: boolean }>): (() => VtStep | null) | null {
     const limit = Math.max(0, Number(beyondSetting(settings, 'FightBeforeBuffs')) || 0) * 1000;
     const threat = combat && limit > 0 ? inRange.filter((o) => !!o.attackingYou || (!!o.comingAtYou && !o.comingAtYouStuck)) : [];
-    if (!threat.length) { this.buffHold = null; return step; }
+    if (!threat.length) { this.buffHold = null; return null; }
     const now = this.now();
-    this.buffHold ??= { since: now, said: false };
-    if (!step || !/^(?:buff: |buff item: )/.test(step.label) || /^buff: (?:no self version known|not kept up)/.test(step.label)) return step;
-    if (now - this.buffHold.since >= limit) return step;
-    if (this.buffHold.said) return null;
-    this.buffHold.said = true;
-    const who = threat.slice(0, 3).map((o) => `${o.name} ${o.attackingYou ? 'on you' : 'coming at you'}`).join(', ');
-    const what = step.spell ? `${step.spell} (${step.label.replace(/^buff(?: item)?: /, '').replace(/: switching to magic mode to cast$/, '')})` : step.label.replace(/^buff(?: item)?: /, '');
-    const message = `the fight first (FightBeforeBuffs): ${who}; ${what} waits until it is over, or ${Math.round(limit / 1000)} s of it`;
-    return { label: 'buff: waiting for the fight', run: async () => ({ ok: true, message }) };
+    const hold = (this.buffHold ??= { since: now, said: false });
+    if (!step || !/^(?:buff: |buff item: )/.test(step.label) || /^buff: (?:no self version known|not kept up)/.test(step.label)) return null;
+    if (now - hold.since >= limit) return null;
+    return () => {
+      if (hold.said) return null;
+      hold.said = true;
+      const who = threat.slice(0, 3).map((o) => `${o.name} ${o.attackingYou ? 'on you' : 'coming at you'}`).join(', ');
+      const what = step.spell ? `${step.spell} (${step.label.replace(/^buff(?: item)?: /, '').replace(/: switching to magic mode to cast$/, '')})` : step.label.replace(/^buff(?: item)?: /, '');
+      const message = `the fight first (FightBeforeBuffs): ${who}; ${what} waits until it is over, or ${Math.round(limit / 1000)} s of it`;
+      return { label: 'buff: waiting for the fight', run: async () => ({ ok: true, message }) };
+    };
   }
 
   /**
@@ -1608,7 +1627,44 @@ export class VtMacro {
     // A family whose casts keep not taking (no answer, a refusal, fizzles) rests a minute after three in a
     // row, so a buff that can't go on never holds the fight up for good (buffs now come before Attack).
     const t = this.now();
-    const next = ctx.buffing ? b.due.find((x) => !((this.buffMisses.get(x.spell.category)?.until ?? 0) > t)) : undefined;
+    const me = this.api.self();
+    const mana = me?.mana.cur ?? 0;
+    // A bane or Impenetrability costs more for each piece you wear (ACE), whoever's name it is cast under.
+    const costOf = (x: { spell: PlanSpell; target: string }): number => this.api.manaCostOf(x.spell.id, x.target === 'weapon' && !x.spell.self ? null : 'self')?.expected ?? 0;
+    // One that costs more than all the mana you can hold never goes on.
+    const open = ctx.buffing ? b.due.filter((x) => !((this.buffMisses.get(x.spell.category)?.until ?? 0) > t) && (costOf(x) <= mana || costOf(x) <= (me?.mana.max ?? Infinity))) : [];
+    const total = (xs: typeof open): number => xs.reduce((n, x) => n + costOf(x), 0);
+    if (ctx.buffing && total(open) <= mana) { this.manaStood = 0; this.manaShortSaid = false; this.buffManaRest = 0; }
+    // Standing for mana (manaStood): only for a routine that fights with spells, which can do nothing without mana either,
+    // and only when it can get enough for its buffs: they fit in a full bar, or it has a Stamina to Mana worth casting.
+    // Any other casts what its mana pays for, a batch a minute, and hunts meanwhile: a level 1 fighter with 20 mana stood
+    // in magic mode through its whole run, 30 s of regeneration a buff, two monsters 5 m away (2026-12-24).
+    const stands = (): boolean => this.manaStood < MANA_STAND_MS && buffWeapons.length > 0 && buffWeapons.every((w) => w.kind === 'caster')
+      && (total(b.wanted) <= (me?.mana.max ?? 0) || spells.some((s) => { const f = fam.recharge.bySpell.get(s.id); return f?.kind === 'stam-to-mana' && f.self && manaTransferWorth(f, me?.stamina.max ?? 0, this.api.manaCostOf(s.id, 'self')?.expected); }));
+    let next = t < this.buffManaRest ? undefined : open[0];
+    if (next && costOf(next) > mana) {
+      const short = next;
+      if (!this.pressed && stands()) {
+        const need = costOf(short);
+        return { label: `buff: ${short.why}${this.levelNote(short)}`, spell: short.spell.name, run: async () => {
+          const from = this.now();
+          const now = (): number => this.api.self()?.mana.cur ?? 0;
+          for (let w = 0; w < 15 && now() < need && !this.held?.(); w++) await new Promise((ok) => setTimeout(ok, 200));
+          this.manaStood += Math.max(this.now() - from, 1000);
+          return now() >= need ? { ok: true, message: `mana ${now()}: enough for ${short.spell.name}` } : { ok: false, message: `${MANA_WAIT} (${now()} of ${need}): waiting for it to come back` };
+        } };
+      }
+      next = open.find((x) => costOf(x) <= mana);
+      // With a monster on you the fight goes on; the standing, if any, comes after it.
+      if (!next && !(this.pressed && stands())) {
+        this.buffManaRest = t + MANA_REST_MS;
+        if (!this.manaShortSaid) {
+          this.manaShortSaid = true;
+          const message = `${open.length} buffs due (about ${total(open)} mana) and you have ${mana} of ${me?.mana.max ?? 0}: carrying on without them, and casting what your mana pays for every ${MANA_REST_MS / 1000} s`;
+          return { label: 'buff: mana short', run: async () => ({ ok: true, message }) };
+        }
+      }
+    }
     // No spell due: a buff gem, food or potion (VTank tries its consumables after its spells).
     if (!next) return ctx.buffing ? this.buffItemStep(p, settings, idleSlot && ctx.idle, skills, level) : null;
     // A buff the server has said twice landed, the second time within RECAST_HOLD_WINDOW_MS of the first, and
@@ -1640,7 +1696,8 @@ export class VtMacro {
         this.buffMisses.delete(cat);
         const at = this.now();
         const prev = this.buffLanded.get(cat);
-        this.buffLanded.set(cat, { at, quick: prev && at - prev.at < RECAST_HOLD_WINDOW_MS ? prev.quick + 1 : 0 });
+        // A higher level than the last is no repeat: Focus III, IV and V go on within seconds as each raises your casting.
+        this.buffLanded.set(cat, { at, power: next.spell.power, quick: prev && at - prev.at < RECAST_HOLD_WINDOW_MS ? prev.quick + (next.spell.power <= prev.power ? 1 : 0) : 0 });
         this.rebuffed?.();
       } else {
         // Waiting for mana counts too, over more tries (each waits up to 3 s, so ten are about the 30 s mana hold): uncounted,
@@ -1648,7 +1705,10 @@ export class VtMacro {
         // the fight) for good.
         const m = this.buffMisses.get(cat) ?? { n: 0, until: 0 };
         m.n++;
-        if (m.n >= (res.message.startsWith(MANA_WAIT) ? BUFF_MANA_TRIES : BUFF_TRIES)) { m.n = 0; m.until = this.now() + 60_000; }
+        const forMana = res.message.startsWith(MANA_WAIT);
+        // Refused for mana that should have paid (a poor Mana Conversion roll): only one that stands for mana waits on it.
+        if ((forMana || NOT_ENOUGH_MANA.test(res.message)) && !stands()) this.buffManaRest = this.now() + MANA_REST_MS;
+        if (m.n >= (forMana ? BUFF_MANA_TRIES : BUFF_TRIES)) { m.n = 0; m.until = this.now() + 60_000; }
         this.buffMisses.set(cat, m);
       }
       return res;
@@ -1772,7 +1832,14 @@ export class VtMacro {
   /** Buff families whose casts didn't take, by category: misses in a row, and when it may be tried again. */
   private buffMisses = new Map<number, { n: number; until: number }>();
   /** When (ms) the server last confirmed a buff of each family landed, and how many landings in a row came within RECAST_HOLD_WINDOW_MS of the one before (the recast hold). */
-  private buffLanded = new Map<number, { at: number; quick: number }>();
+  private buffLanded = new Map<number, { at: number; power: number; quick: number }>();
+  /** Until when (ms) the buffs rest for want of mana; lifted once your mana pays for all that is due. */
+  private buffManaRest = 0;
+  /** How long (ms) this round of buffs has stood for mana in all (MANA_STAND_MS at most), and whether the log was told it carries on without. */
+  private manaStood = 0;
+  private manaShortSaid = false;
+  /** No standing for mana at this decision: something is on you or coming, or you are walking by hand. */
+  private pressed = false;
 
   /** BuffCastRecast: until when (ms) the other buffs' threshold is raised after a buff cast. */
   private recastUntil = -Infinity;
@@ -1857,16 +1924,10 @@ export class VtMacro {
  * plural ("Prismatic Tapers"), so names compare without a trailing "s".
  */
 export function componentPurse(inventory: Array<{ name: string; stack?: number; where?: string }>): (components: string[]) => boolean {
-  const norm = (n: string): string => n.trim().toLowerCase().replace(/s$/, '');
-  const have = new Map<string, number>();
-  for (const i of inventory) {
-    if (i.where === 'equipped') continue;
-    const k = norm(i.name);
-    have.set(k, (have.get(k) ?? 0) + Math.max(1, i.stack ?? 1));
-  }
+  const have = componentCounts(inventory);
   return (components) => {
     const need = new Map<string, number>();
-    for (const c of components) { const k = norm(c); need.set(k, (need.get(k) ?? 0) + 1); }
+    for (const c of components) { const k = componentKey(c); need.set(k, (need.get(k) ?? 0) + 1); }
     for (const [k, n] of need) if ((have.get(k) ?? 0) < n) return false;
     return true;
   };
@@ -1895,6 +1956,8 @@ const FORCE_TRIES = 3;
 const BUFF_TRIES = 3;
 /** A buff's casts that waited for mana (MANA_WAIT) before it, too, rests a minute. */
 const BUFF_MANA_TRIES = 10;
+/** The most a round of buffs stands for mana, all its waits together, and how long the buffs rest once it won't stand (ms). */
+const MANA_STAND_MS = 120_000, MANA_REST_MS = 60_000;
 /** A buff that landed twice this close together (ms) and is due again within as long of the second is held, not recast (buffStep). */
 const RECAST_HOLD_WINDOW_MS = 30_000;
 /** How long (ms) such a family rests before it is tried again. */

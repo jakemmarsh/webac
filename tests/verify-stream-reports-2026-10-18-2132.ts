@@ -256,6 +256,28 @@ describe('4. ac_cast spells= casts a list on one target, restoring mana between 
     expect(out!.text).toMatch(/^cast 3 of 3 on Claude Bulwark: 3 landed\n {2}landed: Armor Other V, Blade Protection Other V \(refreshed\), Strength Other V\n {2}mana: Stamina to Mana Self \+43\n {2}you: health/);
   });
 
+  it('low health stops a list, but not at a heal on yourself; what follows is checked again', async () => {
+    SPELLS.push({ id: 3001, name: 'Heal Self V', school: 'Life', level: 5, targetType: 0x8000, mana: 10, bitfield: 0x4 }, { id: 3002, name: 'Armor Self V', school: 'Life', level: 5, targetType: 0x8000, mana: 10, bitfield: 0x4 });
+    const go = async (heals: number, list: string[]) => {
+      host.me.health = { current: 52, max: 132 };
+      host.sent.length = 0;
+      const cast = host.cast;
+      host.cast = (id, t, ...r) => { if (id === 3001) setTimeout(() => { host.me.health.current += heals; }, 1400); return cast(id, t, ...r); };
+      let out: AgentResult | undefined;
+      void api.castList(list, 'self').then((x) => { out = x; });
+      for (let t = 0; t < 60_000 && !out; t += 200) await vi.advanceTimersByTimeAsync(200);
+      host.cast = cast;
+      return { out: out!, casts: host.sent.filter((s) => s.startsWith('cast ')).map((s) => s.split(' ')[1]) };
+    };
+    try {
+      expect((await go(60, ['Heal Self V', 'Armor Self V'])).casts).toEqual(['3001', '3002']);
+      const weak = await go(5, ['Heal Self V', 'Armor Self V']);
+      expect(weak.casts).toEqual(['3001']);
+      expect(weak.out.message).toMatch(/your health is 57\/132, under 60%/);
+      expect((await go(60, ['Armor Self V', 'Heal Self V'])).casts).toEqual([]);
+    } finally { SPELLS.splice(-2); }
+  });
+
   it('stops when something starts attacking you, naming what was not cast', async () => {
     host.add({ guid: 0x8000aa01, name: 'Marionette', itemType: 0x10, objectDescFlags: 0x10, x: 82, y: 21, level: 26 });
     const p = api.castList(['Armor Other', 'Blade Protection Other', 'Strength Other'], 'Claude Bulwark');

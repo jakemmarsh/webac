@@ -6,12 +6,12 @@
  * answers. The bridge is the only party that knows which tab belongs to which
  * account: it read the account from the server's CharacterList (routines.ts).
  *
- *   bridge → tab  {"agent":{"id":17,"method":"observe","args":[{…}],"deadlineMs":30000}}
+ *   bridge → tab  {"agent":{"id":17,"method":"observe","args":[{…}],"deadlineMs":30000,"app":"ChatGPT"}}
  *   tab → bridge  {"agentResult":{"id":17,"ok":true,"result":…}} | {"agentResult":{"id":17,"ok":false,"error":"…"}}
  *   tab → bridge  {"agentState":{"relay":"on"|"off","character":"Name"|null,"screen":"world"}}
  *
  * A tab runs relay calls only after it has opted in (relay "on"). No password
- * passes through here: Claude plays the tab the player logged in themselves.
+ * passes through here: the AI plays the tab the player logged in themselves.
  */
 
 export interface RelayPeer {
@@ -64,10 +64,17 @@ export function parseRelayFrame(text: string): { kind: 'result'; id: number; ok:
 export const RATE = { burst: 20, perSec: 10, perDay: 50_000 };
 
 /** No tab is logged in on the account the call names (ac_status says the same: tools/ac-agent/tools.ts). */
-export const OTHER_TAB_HINT = 'If the game is open on another server or account, the player types /automation claude on in that tab.';
+export const OTHER_TAB_HINT = 'If the game is open on another server or account, the player types /automation ai on in that tab.';
 export const NOT_OPEN = `your game is not open: log in on playwebac.com in a browser tab, then try again. ${OTHER_TAB_HINT}`;
 
 export const DISCONNECTED = 'the game disconnected; it reconnects on its own. Call ac_status, then retry';
+export const TAB_OFF = 'AI play is switched off in this tab (the player types /automation ai on in the game)';
+/** The tab dropped, or the bridge restarted, moments ago: nothing is wrong with the pairing. */
+export const RECONNECTING = 'the player\'s game tab is reconnecting after a short interruption on our side or theirs. The pairing is fine: wait 10 seconds and try again. If it lasts more than two minutes, ask the player whether the game is still open';
+/** How long after a restart, or after a tab dropped, a missing tab is taken for one on its way back. */
+export const RECONNECT_WINDOW_MS = 120_000;
+/** How long a call waits for such a tab before answering RECONNECTING (nothing was sent yet, so waiting is safe). */
+export const RECONNECT_HOLD_MS = 12_000;
 
 export class AgentRelay {
   private byKey = new Map<string, RelayEntry>();
@@ -75,7 +82,34 @@ export class AgentRelay {
   private nextId = 1;
   private buckets = new Map<string, { tokens: number; at: number; day: number; dayCount: number }>();
 
-  constructor(private readonly now: () => number = () => Date.now()) {}
+  /** When a tab with AI play on last dropped, by account (RECONNECT_WINDOW_MS). */
+  private droppedAt = new Map<string, number>();
+  private readonly startedAt: number;
+
+  /**
+   * `resumed`: tabs from before this process may be on their way back (the bridge's pairings outlive it), so for
+   * RECONNECT_WINDOW_MS a missing one is waited for.
+   */
+  constructor(private readonly now: () => number = () => Date.now(), private readonly resumed = false, private readonly holdMs = RECONNECT_HOLD_MS) { this.startedAt = now(); }
+
+  /** Whether this account's missing tab (any account's, with no key) is likely on its way back. */
+  reconnecting(key: string | null = null): boolean {
+    if (key && this.byKey.has(key)) return false;
+    if (this.resumed && this.now() - this.startedAt < RECONNECT_WINDOW_MS) return true;
+    const at = key ? this.droppedAt.get(key) : undefined;
+    return at !== undefined && this.now() - at < RECONNECT_WINDOW_MS;
+  }
+
+  /** Wait for `there` while tabs are coming back; false when they didn't in time (or none is expected). */
+  async awaitBack(there: () => boolean, key: string | null = null): Promise<boolean> {
+    if (there()) return true;
+    if (!this.reconnecting(key)) return false;
+    for (let left = this.holdMs; left > 0; left -= 250) {
+      await new Promise((r) => setTimeout(r, Math.min(250, left)));
+      if (there()) return true;
+    }
+    return false;
+  }
 
   /** A logged-in session's tab (the latest login of an account replaces the earlier one, as the server does). */
   register(peer: RelayPeer, key: string): RelayEntry {
@@ -112,7 +146,13 @@ export class AgentRelay {
     const e = this.byPeer.get(peer);
     if (!e) return;
     this.byPeer.delete(peer);
-    if (this.byKey.get(e.key) === e) this.byKey.delete(e.key);
+    if (this.byKey.get(e.key) === e) {
+      this.byKey.delete(e.key);
+      if (e.relayOn) {
+        this.droppedAt.set(e.key, this.now());
+        if (this.droppedAt.size > 1000) for (const [k, at] of this.droppedAt) if (this.now() - at > RECONNECT_WINDOW_MS) this.droppedAt.delete(k);
+      }
+    }
     for (const [, p] of e.pending) { clearTimeout(p.timer); p.reject(new Error(DISCONNECTED)); }
     e.pending.clear();
   }
@@ -120,7 +160,7 @@ export class AgentRelay {
   /**
    * A text frame from a session; true when it was the relay's. `ownKey` is the account the session is logged
    * in as (or linked for): a state frame from a session the relay has lost (no entry for it, and none for the
-   * account) registers it again, so `/automation claude on` (which sends the state) always relinks the tab.
+   * account) registers it again, so `/automation ai on` (which sends the state) always relinks the tab.
    */
   onText(peer: RelayPeer, text: string, ownKey: string | null = null): boolean {
     const f = parseRelayFrame(text);
@@ -183,19 +223,24 @@ export class AgentRelay {
     return null;
   }
 
-  /** Call the tab's agent API (`method` on window.__acAgent); rejects with why when it can't. */
-  call(key: string, method: string, args: unknown[] = [], deadlineMs = 30_000): Promise<unknown> {
+  /**
+   * Call the tab's agent API (`method` on window.__acAgent); rejects with why when it can't. `app` is who calls, for
+   * the tab's own lines ("[ChatGPT] …"). A tab that just dropped is waited for a while (awaitBack).
+   */
+  async call(key: string, method: string, args: unknown[] = [], deadlineMs = 30_000, app: string | null = null): Promise<unknown> {
+    // Back means playing again: a tab registers a moment before it says its switch is on.
+    if (!this.byKey.has(key) && this.reconnecting(key) && !(await this.awaitBack(() => !!this.byKey.get(key)?.relayOn, key)) && !this.byKey.has(key)) throw new Error(RECONNECTING);
     const e = this.byKey.get(key);
-    if (!e) return Promise.reject(new Error(NOT_OPEN));
-    if (!e.relayOn) return Promise.reject(new Error('Claude is paired but this tab has Claude switched off'));
+    if (!e) throw new Error(NOT_OPEN);
+    if (!e.relayOn) throw new Error(TAB_OFF);
     const limited = this.overLimit(key);
-    if (limited) return Promise.reject(new Error(limited));
+    if (limited) throw new Error(limited);
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       // The tab enforces the deadline on its side too; this one covers a tab that went quiet.
       const timer = setTimeout(() => { e.pending.delete(id); e.parts.delete(id); this.settle(e); reject(new Error(`no answer from the game in ${Math.round((deadlineMs + 5000) / 1000)} s`)); }, deadlineMs + 5000);
       e.pending.set(id, { resolve, reject, timer });
-      try { e.peer.send(JSON.stringify({ agent: { id, method, args, deadlineMs } })); } catch (err) { clearTimeout(timer); e.pending.delete(id); reject(err as Error); }
+      try { e.peer.send(JSON.stringify({ agent: { id, method, args, deadlineMs, ...(app ? { app } : {}) } })); } catch (err) { clearTimeout(timer); e.pending.delete(id); reject(err as Error); }
     });
   }
 }

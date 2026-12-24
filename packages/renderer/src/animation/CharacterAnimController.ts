@@ -257,7 +257,16 @@ export class CharacterAnimController {
    * Uses raw MotionStance ID.
    */
   setStance(stanceId: number): void {
-    if (this.isDead) return;
+    // BUG.respawn-keeps-combat-stance — the server puts a dead player in peace (ACE's Dead motion, then
+    // SetCombatMode(NonCombat) "Stand back up" after the death teleport) while the health is still 0:
+    // ACE restores the vitals 3 s later. A body still in the Dead pose keeps it and takes the stance as
+    // it stands up (revive); one the server already stood up changes style now, as any object does.
+    if (this.isDead && this.mm.isDead) { this.currentStanceId = stanceId; return; }
+    // Already in that style (the server confirming a combat mode): nothing
+    // changes, and changeStyle leaves the sequence alone. Resetting only our
+    // side to Ready lost track of a walk / run still on the sequence, so
+    // letting go of the key in that frame left the cycle running.
+    if (this.currentStanceId === stanceId && this.mm.currentStyleId === stanceId) return;
     this.currentStanceId = stanceId;
     // The combat-mode change plays its transition (draw weapon / ready
     // hands) — MotionManager.changeStyle, CMotionTable::GetObjectSequence's
@@ -363,6 +372,9 @@ export class CharacterAnimController {
     if (this.mm.isDead) {
       this.mm.revive();
       this.mm.setStanceFromId(this.currentStanceId);
+    } else if (this.mm.currentStyleId !== this.currentStanceId) {
+      // Stood up by the server in the style it died in, with a stance recorded meanwhile (setStance).
+      this.mm.changeStyle(this.currentStanceId);
     }
     this.currentPrimaryMotion = MotionCommand.Ready;
     this.resetTableState(MotionCommand.Ready);
@@ -377,6 +389,18 @@ export class CharacterAnimController {
   setHeldSubstate(motion: number): void {
     if (this.isDead) return;
     this._heldSubstate = motion === MotionCommand.Ready ? 0 : motion;
+  }
+
+  /**
+   * BUG.posture-survives-server-motion — a server movement for us replaces a held posture (Sit, Crouch, a
+   * state emote): CMotionInterp::move_to_interpreted_state @ 005289c0 copies the server's interpreted state
+   * over ours, and a MoveTo / TurnTo begins with StopCompletely @ 00527e40. Ours kept the posture and
+   * re-applied it, so a player killed sitting sat down again at the lifestone. A state whose forward
+   * command is that same posture (the AC1999 / GDL servers re-send the current state) keeps it.
+   */
+  serverMotion(movementType: number, forwardWire: number): void {
+    if (movementType === 0 && forwardWire === (this._heldSubstate & 0xffff)) return;
+    this._heldSubstate = 0;
   }
 
   /**
@@ -595,7 +619,8 @@ export class CharacterAnimController {
    */
   update(dt: number, input: CameraController): void {
     // Dead by the server's Dead motion (possibly before our Health=0 update).
-    if (this.isDead || this.mm.isDead) return;
+    // A Jump key pressed meanwhile is a press gone by, not one to charge from on standing up.
+    if (this.isDead || this.mm.isDead) { this._wasJumpHeld = input.isJumpHeld; return; }
 
     // ── Jump charge ──
     // ClientCombatSystem::CommenceJump @ 0056af90 on the Jump press (edge):

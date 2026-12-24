@@ -15,7 +15,9 @@ import {
   WALK_SHORT_METRES, WALK_SHORT_MIN_MOVED, WALK_SHORT_TRIES, WALK_BEARINGS, judgeWalk, nextWalkPlan, openWaysFrom, pointAlong, walkPlan, walkShortStep, shortcutTrayRefusal,
   type KeysState, judgeKeysState, readyForKeys, runningJumpCoastStep,
   PACK_SPACE_WANTED, leavesNoTrace, mainPackFree, packSpaceStep, spawnHeld, acquiredLedgerPath, fileLedger, packSpaceDrops, recordAcquired, packStackMerges,
+  DEATH_WAIT_MS, OWN_RUN_STEP_IDS, STANCE_JS, type DeathRespawnSeen, type StanceSeen, deathRespawnStep, judgeDeathRespawn, judgeStance, suicideRefusal,
 } from '../tools/lib/playthrough-regressions.ts';
+import { MotionStance } from '../packages/renderer/src/animation/MotionCommands.ts';
 
 // The week's player-reported regressions as play-through steps (2026-11-07): the step order, --only, the report,
 // and the pure verdicts each step reaches from what the page drew. The steps themselves run live (the lead).
@@ -287,6 +289,31 @@ describe('running-jump-coast: the coast after landing (BUG.remote-running-jump-s
     expect(c.coast).toBeLessThan(2.25);
     expect(judgeCoast(c)).toEqual([]);
   });
+  // The frames of a Dark Majesty run (2026-12-24): a 334 ms stall at the takeoff, then 1.95 m caught up in 13 ms.
+  it('a stall that ends in a catch-up frame is not a 147 m/s landing', () => {
+    const steps: [number, number, boolean][] = [[68, 0.4, true], [87, 0.533, true], [44, 0.4, true], [334, 0.533, false], [13, 1.95, false], [8, 0.031, false],
+      [6, 0.061, false], [4, 0.058, false], [52, 0.35, true], [65, 0.379, true], [63, 0.284, true], [63, 0.26, true], [68, 0.218, true], [65, 0.176, true],
+      [65, 0.14, true], [65, 0.1, true], [65, 0.06, true], [65, 0.01, true], [65, 0, true], [65, 0, true], [65, 0, true], [65, 0, true], [65, 0, true], [65, 0, true]];
+    let t = 0, x = 0;
+    const c = coastFromSamples(steps.map(([dt, d, g]) => ({ t: t += dt, x: x += d, z: 0, g })));
+    expect(typeof c).toBe('object');
+    if (typeof c === 'string') return;
+    expect(c.landingSpeed).toBeGreaterThan(6);
+    expect(c.landingSpeed).toBeLessThan(8);
+    expect(judgeCoast(c)).toEqual([]);
+  });
+  // The 6d49d7ff3251 gate: "landed at 0.00 m/s, coasted 1.87 m" (a slow SwiftShader frame just before the landing).
+  it('a landing frame longer than the 120 ms window is measured over that frame, not as 0 m/s', () => {
+    const all = jump(6.54);
+    const up = all.findIndex((s) => !s.g);
+    const down = all.findIndex((s, i) => i > up && s.g);
+    const c = coastFromSamples(all.filter((s, i) => i >= down || s.t < all[down].t - 150));
+    expect(typeof c).toBe('object');
+    if (typeof c === 'string') return;
+    expect(c.landingSpeed).toBeCloseTo(6.54, 0);
+    expect(judgeCoast(c)).toEqual([]);
+  });
+
   it('a dead stop at touchdown fails as the regression', () => {
     const c = coastFromSamples(jump(6.54, { dead: true }));
     if (typeof c === 'string') throw new Error(c);
@@ -844,6 +871,139 @@ describe('a step leaves the character as it found it', () => {
     for (const id of ['pack-scroll-sort', 'pack-bars', 'shield-relog']) {
       expect(ids.indexOf(id)).toBeGreaterThan(ids.indexOf('loot-rest'));
       expect(ids.indexOf(id)).toBeGreaterThan(ids.indexOf('vendor-supplies'));
+    }
+  });
+});
+
+// ── death-respawn (BUG.respawn-keeps-combat-stance) ─────────────────────────
+
+const HIDDEN = { shown: false, onTop: false };
+const UP = { shown: true, onTop: true };
+const PEACE: StanceSeen = { mode: 'peace', style: MotionStance.NonCombat, deadPose: false, spellBar: HIDDEN, combatBar: HIDDEN };
+const MAGIC: StanceSeen = { mode: 'magic', style: MotionStance.Magic, deadPose: false, spellBar: UP, combatBar: HIDDEN };
+/** The bug: the HUD in peace with no spell bar, the body still in the magic stance. */
+const BUG: StanceSeen = { ...PEACE, style: MotionStance.Magic };
+
+describe('death-respawn: the verdict', () => {
+  const good: DeathRespawnSeen = { before: MAGIC, died: true, alive: true, respawned: PEACE, again: MAGIC };
+  it('a death that ends in peace, with magic mode working before and after, passes', () => {
+    expect(judgeDeathRespawn(good)).toEqual([]);
+  });
+  it('BUG.respawn-keeps-combat-stance: mode peace with the body in the magic style fails, naming both styles', () => {
+    expect(judgeDeathRespawn({ ...good, respawned: BUG })).toEqual([
+      'after the respawn (BUG.respawn-keeps-combat-stance): the body stands in style Magic (0x80000049), not NonCombat (0x8000003d)',
+    ]);
+  });
+  it('the opposite: a HUD left in magic, a bar left up, a body still lying down each fail', () => {
+    expect(judgeStance('peace', { ...PEACE, mode: 'magic', spellBar: UP })).toEqual(['the combat mode is magic, not peace', 'the spell bar is still on screen']);
+    expect(judgeStance('peace', { ...PEACE, combatBar: UP })).toEqual(['the melee / missile combat bar is on screen']);
+    expect(judgeStance('peace', { ...PEACE, deadPose: true })).toEqual(['the body lies in the dead pose']);
+    expect(judgeStance('peace', null)).toHaveLength(1);
+  });
+  it('magic mode again needs the body and a spell bar the player can see', () => {
+    expect(judgeDeathRespawn({ ...good, again: { ...MAGIC, style: MotionStance.NonCombat } }).join()).toMatch(/^in magic mode after the respawn: the body stands in style NonCombat/);
+    expect(judgeStance('magic', { ...MAGIC, spellBar: HIDDEN })).toEqual(['no spell bar on screen']);
+    expect(judgeStance('magic', { ...MAGIC, spellBar: { shown: true, onTop: false } })).toEqual(['the spell bar is covered']);
+  });
+  it('no death, no revival, and never having been in magic mode are failures of their own', () => {
+    expect(judgeDeathRespawn({ ...good, died: false, alive: false, respawned: null })).toEqual(['answered Yes, and the character never died']);
+    expect(judgeDeathRespawn({ ...good, alive: false, respawned: null })).toEqual(['died, and never stood alive in the world again']);
+    expect(judgeDeathRespawn({ ...good, before: PEACE })[0]).toMatch(/^in magic mode before the death: the combat mode is peace/);
+  });
+});
+
+describe('death-respawn: reading the page (STANCE_JS)', () => {
+  const read = (styleId: string, motion: string, spell: { display: string; covered?: boolean }): StanceSeen | null => {
+    const el = { isConnected: true, display: spell.display, getBoundingClientRect: () => ({ x: 0, y: 0, width: 610, height: 90 }), contains: (n: unknown) => n === el };
+    const combat = { ...el, display: 'none' };
+    const window = { __acAgent: { self: () => ({ combatMode: 'magic' }) }, acDebug: { playerAnimState: () => ({ styleId, motion }) }, __ac: { gameUI: { spellBarPanelEl: el, combatBar: combat } } };
+    return new Function('window', 'document', 'getComputedStyle', `return ${STANCE_JS}`)(
+      window, { elementFromPoint: () => (spell.covered ? {} : el) }, (e: { display: string }) => ({ display: e.display, visibility: 'visible' })) as StanceSeen | null;
+  };
+  it('the body\'s style, the dead substate and what is drawn of each bar', () => {
+    expect(read('0x80000049', '0x490003', { display: 'block' })).toEqual(MAGIC);
+    expect(read('0x-7fffffb7', '0x3d0011', { display: 'none' })).toEqual({ ...MAGIC, deadPose: true, spellBar: HIDDEN });
+    expect(read('0x80000049', '0x490003', { display: 'block', covered: true })?.spellBar).toEqual({ shown: true, onTop: false });
+  });
+});
+
+describe('death-respawn: the step', () => {
+  /** A server that kills `killMs` after the Yes and revives 6 s later, through portal space; `body` is the style the respawn leaves. */
+  function dying(era: string, opts: { killMs?: number; afterRespawn?: StanceSeen; dropsWand?: boolean; stayDead?: boolean } = {}) {
+    let mode: StanceSeen = PEACE;
+    let killedAt = Infinity;
+    let revived = false;
+    let open = false;
+    let wand: { guid: number; where: string } | null = null;
+    let guid = 1;
+    const chats: string[] = [];
+    const pressed: string[] = [];
+    const d = new FakeDriver({
+      close: () => undefined,
+      inventory: () => (wand ? [{ ...wand, name: 'Wand', itemType: 0x8000 }] : []),
+      equip: () => { wand!.where = 'equipped'; return { ok: true, message: 'equipped' }; },
+      combatMode: (m: string) => { mode = m === 'magic' && wand?.where === 'equipped' ? MAGIC : PEACE; return { ok: true, message: m }; },
+      observe: () => ({ dialogs: open ? [{ text: 'Do you really want to kill your character?', buttons: ['Yes', 'No'] }] : [] }),
+      dialog: (b: string) => { pressed.push(b); open = false; killedAt = d.t + (opts.killMs ?? 0); return { ok: true, message: 'pressed' }; },
+      evaluate: (js: string) => (js === STANCE_JS ? mode : null),
+    });
+    d.chat = async (t?: string) => { chats.push(t!); if (/^@(ci|spawnwcidinv) 2472$/.test(t!)) wand = { guid: guid++, where: 'pack' }; else open = true; };
+    d.probe = () => {
+      const since = d.t - killedAt;
+      const dead = since >= 0 && (opts.stayDead || since < 6000);
+      if (since >= 0 && !revived) { revived = true; mode = opts.afterRespawn ?? PEACE; if (opts.dropsWand) wand = null; d.sig.chat.push('Ack! You killed yourself!'); d.sig.refusals.push({ source: 'server', code: 'we:0x004a', text: 'Ack! You killed yourself!', context: 'weenie_error', sink: 'chat' }); }
+      return Promise.resolve({ ...HEALTHY, dead, health: dead ? 0 : 0.75, screen: since >= 3000 && since < 8000 ? 'portal-space' : 'world' });
+    };
+    return { d, chats, pressed, ctx: { ...ctxOf(d, era), admin: true } };
+  }
+  const run = (x: ReturnType<typeof dying>) => runPlaythrough([deathRespawnStep()], x.ctx);
+
+  it('every era: spawns a wand, dies by its own command answered Yes, and passes; the suicide line is no refusal', async () => {
+    for (const [era, cmds] of [['eor', ['@ci 2472', '@die']], ['classicace-customdm', ['@ci 2472', '@die']], ['ac1999-retail', ['@spawnwcidinv 2472', '@lifestone']]] as const) {
+      const x = dying(era, { killMs: era === 'ac1999-retail' ? 0 : 15_000 });
+      const res = await run(x);
+      expect(res.records[0], era).toMatchObject({ status: 'ok', problems: [] });
+      expect(res.aborted).toBeNull();
+      expect(x.chats).toEqual(cmds);
+      expect(x.pressed).toEqual(['Yes']);
+      expect(res.records[0].screenshots).toEqual(['death-respawned.png', 'death-magic-again.png']);
+      expect(x.d.t, `${era} stays cheap`).toBeLessThan(45_000);
+    }
+  });
+  it('a wand the death dropped is spawned again', async () => {
+    const x = dying('ac1999-retail', { dropsWand: true });
+    expect((await run(x)).records[0].status).toBe('ok');
+    expect(x.chats).toEqual(['@spawnwcidinv 2472', '@lifestone', '@spawnwcidinv 2472']);
+  });
+  it('the bug fails the step at the respawn', async () => {
+    const r = (await run(dying('eor', { afterRespawn: BUG }))).records[0];
+    expect(r.status).toBe('fail');
+    expect(r.detail).toMatch(/the body stands in style Magic/);
+    expect(r.screenshots).toEqual(['death-respawned.png']);
+  });
+  it('a character that never dies fails within the wait; one that stays dead fails and aborts the run', async () => {
+    const never = dying('eor', { killMs: 1e9 });
+    expect((await run(never)).records[0].detail).toBe('answered Yes, and the character never died');
+    expect(never.d.t).toBeLessThan(DEATH_WAIT_MS + 20_000);
+    const res = await run(dying('eor', { stayDead: true }));
+    expect(res.records[0].detail).toBe('died, and never stood alive in the world again');
+    expect(res.aborted).toMatch(/the player died during "death-respawn"/);
+  });
+  it('without --admin it skips; only the suicide code is excused', async () => {
+    const x = dying('eor');
+    expect((await deathRespawnStep().run({ ...x.ctx, admin: false })).status).toBe('skipped');
+    const r = { source: 'server', code: 'we:0x004a', text: null, context: 'weenie_error' };
+    expect(suicideRefusal(r)).toBe(true);
+    expect(suicideRefusal({ ...r, code: 'we:0x001d' })).toBe(false);
+    expect(suicideRefusal({ ...r, source: 'client' })).toBe(false);
+  });
+  it('a whole play-through never dies; --only death-respawn plays it with just the world entry, home and pack space', () => {
+    expect(OWN_RUN_STEP_IDS).toEqual(['death-respawn']);
+    for (const e of ERAS) {
+      expect(plan(e, true).map((s) => s.id)).toContain('death-respawn');
+      expect(selectSteps(plan(e, true), null).map((s) => s.id)).not.toContain('death-respawn');
+      const own = selectSteps(plan(e, true), ['death-respawn']).map((s) => s.id);
+      expect(own).toEqual(e === 'ac1999-retail' ? ['enter-world', 'pack-space', 'death-respawn'] : ['enter-world', 'pack-space', 'admin-home', 'death-respawn']);
     }
   });
 });

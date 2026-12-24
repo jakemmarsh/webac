@@ -19,6 +19,7 @@ import { exprToString, getMaterialName, MATERIAL_NAMES, type ExprValue, type Loo
 import type { AgentDialog, AgentItem, AgentObject, AgentObjectKind, AgentResult, AgentVendor } from '../types.ts';
 import type { ItemProps } from '../RoutineEngine.ts';
 import { lootRuleFor } from '../RoutineEngine.ts';
+import { bulkKeepReason } from '../format.ts';
 import { UB_GAME_EVENT_TYPES, UbStore, type UbActionType, type UbGameEventType } from './ubSettings.ts';
 import { applyAliases, deathDrops, fireGameEvent, GAME_EVENT_VARS, type UbActionRunner } from './aliases.ts';
 import { buyList, sellList, testModeLines, vendorRound } from './autoVendor.ts';
@@ -552,7 +553,8 @@ export class UbRuntime {
     for (const i of this.host.inventory().filter((x) => x.where !== 'equipped')) {
       if (pending >= max) break;
       const ok = re ? re.test(i.name) : flags.includes('p') ? i.name.toLowerCase().includes(want) : i.name.toLowerCase() === want;
-      if (!ok) continue;
+      // A pattern picks for itself: your foci, packs and shortcut-bar items stay (named in full, they go).
+      if (!ok || ((re || flags.includes('p')) && bulkKeepReason(i))) continue;
       const stack = Math.max(1, i.stack ?? 1);
       if (single) { picks.push({ guid: i.guid, amount: null }); pending++; } else if (stack > max - pending) { picks.push({ guid: i.guid, amount: max - pending }); pending = max; } else { picks.push({ guid: i.guid, amount: null }); pending += stack; }
     }
@@ -575,7 +577,7 @@ export class UbRuntime {
     const single = this.store.bool('InventoryManager.TreatStackAsSingleItem');
     const counted = new Map<string, number>();
     const picks: Array<{ guid: number; amount: number | null }> = [];
-    for (const i of this.host.inventory().filter((x) => x.where !== 'equipped')) {
+    for (const i of this.host.inventory().filter((x) => !bulkKeepReason(x))) {
       const p = this.host.itemData(i.guid);
       const r = lootRuleFor(rules, { name: i.name, ...(i.value !== undefined ? { value: i.value } : {}), ...(i.burden !== undefined ? { burden: i.burden } : {}), ...(i.type ? { type: i.type } : {}), ...(p ? { props: p } : {}) });
       if (!r || (r.action !== 'keep' && r.action !== 'keep-up-to')) continue;

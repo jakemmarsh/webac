@@ -6,22 +6,22 @@
  *
  * - Only while the tab has opted in (`on`); otherwise every call is refused.
  * - Acting calls one at a time, in arrival order; reading calls (READ_METHODS)
- *   answer at once, so an observe never waits behind a long walk (Claude
- *   sends calls in parallel, and a queued one timed out on Claude's side).
+ *   answer at once, so an observe never waits behind a long walk (an AI
+ *   sends calls in parallel, and a queued one timed out on its side).
  *   A wait (ac_wait) is not in that line either (WAIT_METHOD): it acts on
  *   nothing, and a 60 s wait ahead of an attack sent with it would hold the
  *   attack past the bridge's own deadline for it (deadline + 5 s), which then
  *   answered "no answer from the game" while the attack ran later. It is
- *   still gated as Claude's call (refused while the player has control).
+ *   still gated as the AI's call (refused while the player has control).
  * - An acting call past its deadline keeps going in the game and answers
  *   "still in progress" (ok): the hosted connector keeps every call under
- *   Claude's tool timeout, and the task's own task-done event (ac_wait)
+ *   the AI app's tool timeout, and the task's own task-done event (ac_wait)
  *   reports the end. Stopping it there made a 30 m walk to a vendor a
  *   failure (Jake, 2026-10-10: Claude gave up after "use" failed at 60 s).
  */
 import { READ_METHODS, stillInProgressMessage } from './claudeControl.js';
 
-export interface RelayCall { id: number; method: string; args: unknown[]; deadlineMs: number }
+export interface RelayCall { id: number; method: string; args: unknown[]; deadlineMs: number; /** The AI app calling. */ app?: string }
 
 /** The agent surface's wait (ac_wait): it sleeps until an event, so it runs beside the acting calls, not in their line. */
 export const WAIT_METHOD = 'wait';
@@ -33,17 +33,28 @@ export const WAIT_METHOD = 'wait';
  * same JSON text, which the bridge joins back (relay.ts).
  */
 export const RESULT_PART_CHARS = 48_000;
+/** How long a call waits for a character on its way back into the world (TabRelay.returning), then what it answers. */
+export const RETURN_WAIT_MS = 15_000;
+export const RETURNING = 'the character is on its way back into the world after a short interruption: try again in a few seconds';
 type Surface = Record<string, unknown>;
 
 export class TabRelay {
   on = false;
+  /** An acting call is running (it, or what it started, came from the AI and not from the player). */
+  acting = false;
+  /**
+   * The tab is reconnecting into the world (an automatic resume, session/SessionLifecycle.ts): its screen and stats are
+   * not the character's yet. A call that landed then read "level 1, every attribute 10" (local, 2026-12-24), so every
+   * call but `status` waits for the character to be back.
+   */
+  returning: () => boolean = () => false;
   private chain: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly send: (text: string) => void,
     private readonly surface: () => Surface | null,
-    /** The player-and-Claude rules (agent/claudeControl.ts): a refusal before a call, the history after. */
-    private readonly control: { gate(method: string): string | null; done(method: string, ok: boolean, ms: number): void } | null = null,
+    /** The player-and-AI rules (agent/claudeControl.ts): a refusal before a call, the history after. */
+    private readonly control: { gate(method: string, args?: unknown[], app?: string): string | null; waitingFor?(): string | null; done(method: string, ok: boolean, ms: number): void } | null = null,
     private readonly now: () => number = () => Date.now(),
   ) {}
 
@@ -76,38 +87,45 @@ export class TabRelay {
   private async run(call: RelayCall, send: (text: string) => void): Promise<void> {
     const reply = (id: number, ok: boolean, body: unknown) => this.reply(id, ok, body, send);
     const api = this.surface();
-    if (!this.on || !api) { reply(call.id, false, 'Claude is switched off in this tab'); return; }
+    if (!this.on || !api) { reply(call.id, false, 'AI play is switched off in this tab (the player types /automation ai on in the game)'); return; }
     const fn = api[call.method];
     if (typeof fn !== 'function' || call.method.startsWith('_')) { reply(call.id, false, `unknown method ${call.method}`); return; }
-    const refused = this.control?.gate(call.method) ?? null;
+    if (call.method !== 'status') {
+      const until = this.now() + Math.min(RETURN_WAIT_MS, Math.max(0, call.deadlineMs - 1000));
+      while (this.returning() && this.now() < until) await new Promise((r) => setTimeout(r, 200));
+      if (this.returning()) { reply(call.id, false, RETURNING); return; }
+    }
+    const refused = this.control?.gate(call.method, call.args, call.app) ?? null;
     if (refused) { this.control?.done(call.method, false, 0); reply(call.id, false, refused); return; }
     const start = this.now();
+    const acts = !READ_METHODS.has(call.method) && call.method !== WAIT_METHOD;
     let ok = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const deadline = new Promise<'deadline'>((ok) => { timer = setTimeout(() => ok('deadline'), Math.max(1000, call.deadlineMs)); });
     try {
+      if (acts) this.acting = true;
       const out = await Promise.race([Promise.resolve((fn as (...a: unknown[]) => unknown)(...call.args)), deadline]);
       if (out === 'deadline') {
         const s = Math.round(call.deadlineMs / 1000);
         if (READ_METHODS.has(call.method)) { reply(call.id, false, `${call.method} took longer than ${s} s`); return; }
         // Still walking / using: it keeps going (the player can always take over); its task-done event says when it ends.
         ok = true;
-        reply(call.id, true, { ok: true, message: stillInProgressMessage(call.method, s) });
+        reply(call.id, true, { ok: true, message: this.control?.waitingFor?.() ?? stillInProgressMessage(call.method, s) });
         return;
       }
       ok = true;
       reply(call.id, true, out === undefined ? null : out);
     } catch (e) {
       reply(call.id, false, (e as Error)?.message ?? String(e));
-    } finally { if (timer) clearTimeout(timer); this.control?.done(call.method, ok, Math.round(this.now() - start)); }
+    } finally { if (acts) this.acting = false; if (timer) clearTimeout(timer); this.control?.done(call.method, ok, Math.round(this.now() - start)); }
   }
 }
 
 /**
  * AGENT.idle-no-agent-work — whether a relay state frame goes to the bridge: always when asked for (`force`: a switch,
- * a pairing, the CharacterList's registration, a relay link), on main.ts's 10 s beat only while Claude is on (the
+ * a pairing, the CharacterList's registration, a relay link), on main.ts's 10 s beat only while AI play is on (the
  * bridge's view of the tab stays fresh for its calls) or when the frame changed since the last one sent. A tab with
- * Claude off sent the same "off" every 10 s for every player.
+ * AI play off sent the same "off" every 10 s for every player.
  */
 export function relayStateBeat(force: boolean, relayOn: boolean, frame: string, lastSent: string | null): boolean {
   return force || relayOn || frame !== lastSent;
