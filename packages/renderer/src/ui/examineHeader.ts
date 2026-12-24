@@ -13,8 +13,10 @@
  * pass it as `held` too (it came up "Object 0x8000b13c" when appraised
  * before looting).
  */
-export interface ExamineSource {
-  name?: string;
+
+import { getObjectName, type ObjectNameSource } from '@ac/shared';
+
+export interface ExamineSource extends Partial<ObjectNameSource> {
   iconId?: number;
   itemType?: number;
   uiEffects?: number;
@@ -22,8 +24,7 @@ export interface ExamineSource {
   iconUnderlayId?: number;
 }
 
-export interface HeldItemSource {
-  name: string;
+export interface HeldItemSource extends ObjectNameSource {
   iconDid?: number;
   itemType?: number;
   uiEffects?: number;
@@ -32,7 +33,10 @@ export interface HeldItemSource {
 }
 
 export interface ExamineHeader {
+  /** pwd._name as the server sent it (plugins match on it). */
   name: string;
+  /** GetObjectName(NAME_APPROPRIATE): what the title shows. */
+  displayName: string;
   iconId: number;
   itemType?: number;
   effects?: number;
@@ -65,16 +69,17 @@ export function resolveExamineHeader(
 ): ExamineHeader {
   if (worldObj?.name) {
     return {
-      name: worldObj.name, iconId: worldObj.iconId ?? 0, itemType: worldObj.itemType, effects: worldObj.uiEffects,
+      name: worldObj.name, displayName: getObjectName({ ...worldObj, name: worldObj.name }), iconId: worldObj.iconId ?? 0, itemType: worldObj.itemType, effects: worldObj.uiEffects,
       overlayDid: worldObj.iconOverlayId || undefined, underlayDid: worldObj.iconUnderlayId || undefined,
     };
   }
   if (held?.name) {
     return {
-      name: held.name, iconId: held.iconDid ?? 0, itemType: held.itemType, effects: held.uiEffects,
+      name: held.name, displayName: getObjectName(held), iconId: held.iconDid ?? 0, itemType: held.itemType, effects: held.uiEffects,
       overlayDid: held.iconOverlayDid || undefined, underlayDid: held.iconUnderlayDid || undefined,
     };
   }
   const wireName = propertiesString?.get(NAME_PROPERTY);
-  return { name: selfName || wireName || `Object 0x${(guid >>> 0).toString(16)}`, iconId: worldObj?.iconId ?? 0 };
+  const name = selfName || wireName || `Object 0x${(guid >>> 0).toString(16)}`;
+  return { name, displayName: name, iconId: worldObj?.iconId ?? 0 };
 }

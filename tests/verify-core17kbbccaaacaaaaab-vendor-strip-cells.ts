@@ -193,6 +193,27 @@ describe.skipIf(!hasDats)('CORE.17.k.b.b.c.c.a.a.c.a.a.a.a.a.b — the live stri
     for (const e of empty(V.itemsList)) expect(e.style.backgroundImage).toContain('EMPTY');
   });
 
+  it('every cell names its item, as UIElement_UIItem::UpdateTooltip @ 0x004e1cb0 does (webac#41 sweep)', () => {
+    const tips = (id: number) => filled(id).map((c) => c.dataset.acTooltipText);
+    ui.showVendorWindow('Shopkeeper', [
+      { guid: 0x8000b001, weenieClassId: 351, name: 'Long Sword', materialType: 57, price: 250, burden: 200, stackSize: 1, maxStackSize: 1, itemType: 0x1, iconDid: 0x06002001 },
+      { guid: 0x8000b002, weenieClassId: 20631, name: 'Prismatic Taper', price: 1, burden: 1, stackSize: -1, maxStackSize: 1000, descStackSize: 1, itemType: 0x1, iconDid: 0x06002002 },
+      { guid: 0x8000b003, weenieClassId: 352, name: 'Mace', price: 150, burden: 100, stackSize: -1, maxStackSize: 1, descStackSize: 1, itemType: 0x1, iconDid: 0x06002003 },
+    ], [
+      { guid: COINS, weenieClassId: COINSTACK_WCID, name: 'Pyreal', price: 1, burden: 0, stackSize: 500, maxStackSize: 25000, iconDid: 0x06001235 },
+    ], undefined, undefined, undefined, undefined, 0x80008888, { itemTypes: 0x1 | 0x40, minValue: 0, maxValue: 25000 });
+    expect(tips(V.itemsList)).toEqual(['Brass Long Sword', '1000 Prismatic Tapers', 'Mace']);
+    ui.vendorData.buyList = [{ guid: 0x8000b002, qty: 25 }, { guid: 0x8000b003, qty: 3 }];
+    ui.vendorData.sellList = [{ guid: COINS, qty: 40 }];
+    ui.vendorData.tab = 1;
+    ui.renderVendorPanel();
+    expect(tips(V.buyList)).toEqual(['25 Prismatic Tapers', 'Mace']); // a Mace does not stack: no count
+    ui.vendorData.tab = 2;
+    ui.renderVendorPanel();
+    expect(tips(V.sellList)).toEqual(['40 Pyreals']);
+    for (const e of empty(V.sellList)) expect(e.dataset.acTooltipText).toBeUndefined();
+  });
+
   it('a selected merchandise cell carries the marching-ants overlay, not a gold border', () => {
     openVendor();
     filled(V.itemsList)[1].dispatchEvent(new domWindow.MouseEvent('click', { bubbles: true }));
@@ -238,6 +259,7 @@ describe.skipIf(!hasDats)('CORE.17.k.b.b.c.c.a.a.c.a.a.a.a.a.b — the live stri
     })).toBe(true);
     const cells = filled(SE.buyList);
     expect(cells).toHaveLength(1);
+    expect(cells[0].dataset.acTooltipText).toBe('500 Pyreals');
     const icon = [...cells[0].children].find(k => (k as HTMLElement).style.backgroundImage.includes('icon:')) as HTMLElement;
     expect(icon.style.width).toBe('32px');
     expect(cells.length + empty(SE.buyList).length).toBe(Math.max(Math.floor(viewW(SE.buyList) / 32), 2));

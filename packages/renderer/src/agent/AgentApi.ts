@@ -42,7 +42,7 @@ import { closestSpellNames, spellBarsText, tabLabel, tabLine, tabsHolding, type 
 import { type SocialRequest, isSocialRefusal, isSocialRefusalCode } from './socialRefusal.js';
 import type { PlanSpell, RoutineProfile } from '@ac/shared';
 import { vendorSellRejectionReason } from '@ac/shared';
-import { parseMapCoordsText, isPartialMapCoordsText, missileShot, getProjectileSpeed, missileFlatRange, DEFAULT_MAX_VELOCITY, MATERIAL_NAMES, EquipMask, WeenieError, weenieErrorText, type MissileShot } from '@ac/shared';
+import { parseMapCoordsText, isPartialMapCoordsText, missileShot, getProjectileSpeed, missileFlatRange, DEFAULT_MAX_VELOCITY, MATERIAL_NAMES, getMaterialName, getObjectName, EquipMask, WeenieError, weenieErrorText, type MissileShot } from '@ac/shared';
 import { RoutineEngine, type ItemPalette } from './RoutineEngine.ts';
 import type { AgentTickMarks } from '../telemetry/MainThreadCost.ts';
 import type { RoutineSyncResult } from './RoutineSync.ts';
@@ -6173,7 +6173,7 @@ export class AgentApi {
       inv = bestNameMatch(name, ordered, (i) => i.name);
       // By its material too, as the server's lines name it ("You give Claude Arcanist Bronze Bracelet."): equip
       // item="Bronze Bracelet" found nothing for a "Bracelet" of bronze (2026-10-16).
-      const long = bestNameMatch(name, ordered.filter((i) => i.materialType && MATERIAL_NAMES[i.materialType]), (i) => `${MATERIAL_NAMES[i.materialType!]} ${i.name}`);
+      const long = bestNameMatch(name, ordered.filter((i) => i.materialType && MATERIAL_NAMES[i.materialType]), (i) => getObjectName(i, 'singular'));
       if (long && long.score > (inv?.score ?? 0)) inv = long;
     }
     let world: { guid: number; score: number } | null = null;
@@ -6308,7 +6308,7 @@ export class AgentApi {
     if (singles.length < 2 || (it.stack ?? 1) > 1) return g;
     const facts = (i: AgentItem): string => [
       i.armorLevel !== undefined ? `AL ${i.armorLevel}` : '', i.value ? `value ${i.value.toLocaleString('en-US')}` : '',
-      i.workmanship ? `workmanship ${i.workmanship}` : '', i.materialType && MATERIAL_NAMES[i.materialType] ? MATERIAL_NAMES[i.materialType] : '',
+      i.workmanship ? `workmanship ${i.workmanship}` : '', i.materialType && MATERIAL_NAMES[i.materialType] ? getMaterialName(i.materialType) : '',
       i.burden ? `burden ${i.burden}` : '', i.mana ? `mana ${i.mana.cur}/${i.mana.max}` : '',
     ].filter(Boolean).join(', ');
     if (new Set(singles.map(facts)).size < 2) return g;

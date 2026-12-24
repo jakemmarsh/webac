@@ -39,7 +39,8 @@ export function populateDungeonCollision(collision: DungeonCollision, geoLb: num
   const offY = landblockY(geoLb) * 192;
 
   /** One model (a Setup's parts at its default placement, or a lone GfxObj) at a frame. */
-  const addModel = (modelId: number, origin: Vec3, quat: Quat, key: (part: number, kind?: 'p' | 'c' | 's') => ReturnType<typeof collisionKey.cellStatic>, building = false): void => {
+  const addModel = (modelId: number, origin: Vec3, quat: Quat, keyOf: (part: number, kind?: 'p' | 'c' | 's') => ReturnType<typeof collisionKey.cellStatic>, building = false): void => {
+    const key: typeof keyOf = (part, kind) => { const k = keyOf(part, kind); collision.nameSource(k, modelId); return k; };
     const hb = (modelId >> 24) & 0xff;
     if (hb === PortalFileType.Setup) {
       const setup = src.loadSetupModel(modelId);

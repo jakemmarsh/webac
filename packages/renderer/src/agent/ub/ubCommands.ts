@@ -15,7 +15,7 @@
  * ui/automation/metaCommands.ts.
  */
 import { PLAYER_OPTIONS } from '../../ui/PlayerOptions.js';
-import { exprToString, getMaterialName, type ExprValue, type LootRule, type VarScope } from '@ac/shared';
+import { exprToString, getMaterialName, MATERIAL_NAMES, type ExprValue, type LootRule, type VarScope } from '@ac/shared';
 import type { AgentDialog, AgentItem, AgentObject, AgentObjectKind, AgentResult, AgentVendor } from '../types.ts';
 import type { ItemProps } from '../RoutineEngine.ts';
 import { lootRuleFor } from '../RoutineEngine.ts';
@@ -1142,7 +1142,7 @@ export class UbRuntime {
     let material: number | 'best' = 'best';
     if (which && !/^best$/i.test(which)) {
       const want = which.toLowerCase().replace(/\s+/g, '');
-      const hit = ready.table.find((r) => getMaterialName(r[0]).toLowerCase().replace(/\s+/g, '') === want);
+      const hit = ready.table.find((r) => [getMaterialName(r[0]), MATERIAL_NAMES[r[0]] ?? ''].some((n) => n.toLowerCase().replace(/\s+/g, '') === want));
       if (!hit) return [`${which} doesn't tinker in this world`];
       material = hit[0];
     }

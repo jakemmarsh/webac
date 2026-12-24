@@ -38,6 +38,8 @@ export interface ObjectCollisionSources {
 
 /** What FindObjCollisions / obj_within_block read off an object's part array. */
 export interface ObjectPhysicsModel {
+  /** The id it was resolved from: names its collision sources (DungeonCollision.nameSource, telemetry only). */
+  objId?: number;
   parts: { gfx: GfxObj | null; frame: { origin: AcVec3; orientation: AcQuat }; defaultScale?: AcVec3 }[];
   /** PartArray.CacheHasPhysicsBSP — any part GfxObj has a physics BSP. */
   hasPhysicsBSP: boolean;
@@ -67,6 +69,7 @@ export function resolveObjectPhysics(objId: number, src: ObjectCollisionSources)
     // Setup.MakeSimpleSetup (ACE Physics/Setup.cs:110-133): one part, no
     // cylspheres / spheres, sorting sphere = physics sphere ?? drawing sphere.
     return {
+      objId,
       parts: [{ gfx, frame: IDENTITY_FRAME }],
       hasPhysicsBSP: !!gfx.physicsBSP,
       cylSpheres: [],
@@ -83,6 +86,7 @@ export function resolveObjectPhysics(objId: number, src: ObjectCollisionSources)
       defaultScale: p.scale,
     }));
     return {
+      objId,
       parts,
       hasPhysicsBSP: parts.some(p => !!p.gfx?.physicsBSP),
       cylSpheres: setup.cylSpheres,
@@ -149,6 +153,10 @@ export function addObjectCollision(
   options: GfxObjCollisionOptions = {},
 ): CollisionKey[] {
   const keys: CollisionKey[] = [];
+  const added = (key: CollisionKey): void => {
+    keys.push(key);
+    if (model.objId !== undefined) collision.nameSource(key, model.objId);
+  };
   if (model.hasPhysicsBSP) {
     for (let i = 0; i < model.parts.length; i++) {
       const part = model.parts[i];
@@ -162,7 +170,7 @@ export function addObjectCollision(
       const partScale = (part.defaultScale?.z ?? 1) * scale;
       const key = keyFor('p', i);
       collision.addGfxObjCollision(key, gfx, partOrigin, partQuat, blockOffsetX, blockOffsetY, partScale, options);
-      keys.push(key);
+      added(key);
     }
     return keys;
   }
@@ -171,7 +179,7 @@ export function addObjectCollision(
       const low = localToGlobal(origin, quat, cs.origin, scale);
       const key = keyFor('c', i);
       collision.addCylinderObstacle(key, blockOffsetX + low.x, blockOffsetY + low.y, cs.radius * scale, low.z, low.z + cs.height * scale);
-      keys.push(key);
+      added(key);
     });
     return keys;
   }
@@ -181,7 +189,7 @@ export function addObjectCollision(
       const key = keyFor('s', i);
       // AC (x, y, z-up) → world (x, height, z).
       collision.addSphereObstacle(key, blockOffsetX + c.x, c.z, blockOffsetY + c.y, sp.radius * scale);
-      keys.push(key);
+      added(key);
     });
     return keys;
   }

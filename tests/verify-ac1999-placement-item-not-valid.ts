@@ -76,7 +76,8 @@ describe('BUG.ac1999-placement-item-not-valid — the placement reads the whole 
     expect(both).toMatchObject({ name: 'Hook', itemsCapacity: 1, hookItemTypes: 0x2, houseOwnerId: PLAYER, holder: true, inTrade: true, contained: false });
     // The kept world CreateObject alone (a ground object): no hook / wield fields, contained only in the open container.
     const keptOnly = placementObjectFromRecords(9, { kept: { name: 'Gem', containerId: CHEST, stackSize: 3, maxStackSize: 10 } }, { inTrade: false, inOpenContainer: false })!;
-    expect(keptOnly).toMatchObject({ name: 'Gem', stackSize: 3, maxStackSize: 10, hookItemTypes: 0, houseOwnerId: 0, contained: false, wieldedLocation: 0 });
+    // GetObjectName(NAME_APPROPRIATE): a stack of 3 is named plural in the refusal lines.
+    expect(keptOnly).toMatchObject({ name: 'Gems', stackSize: 3, maxStackSize: 10, hookItemTypes: 0, houseOwnerId: 0, contained: false, wieldedLocation: 0 });
     expect(placementObjectFromRecords(9, { kept: { name: 'Gem' } }, { inTrade: false, inOpenContainer: true })!.contained).toBe(true);
   });
 

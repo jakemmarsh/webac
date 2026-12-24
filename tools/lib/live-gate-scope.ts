@@ -39,7 +39,7 @@ export const AREAS = {
     why: 'packs, item cells, drag and drop, the toolbar',
   },
   items: {
-    steps: ['vendor-buy', 'vendor-sell', 'vendor-supplies', 'read-scroll', 'use-food', 'use-healing-kit', 'give-npc', 'loot-walk-away', 'loot-rest'],
+    steps: ['vendor-buy', 'vendor-sell', 'vendor-supplies', 'vendor-main-pack', 'read-scroll', 'use-food', 'use-healing-kit', 'give-npc', 'loot-walk-away', 'loot-rest'],
     captures: ['inventory'],
     why: 'vendors, trade, giving, using and looting items',
   },
@@ -77,7 +77,7 @@ export const AREAS = {
   panels: { steps: PANEL_STEPS, captures: ['hud-overview', 'inventory', 'char-attributes', 'magic-spellbook', 'social-fellowship', 'options-config', 'map'], why: 'shared panel and layout code' },
   broad: {
     steps: [
-      'enter-world', 'option-defaults', ...PANEL_STEPS, 'vendor-buy', 'vendor-sell', 'kill', 'corpse-open',
+      'enter-world', 'option-defaults', ...PANEL_STEPS, 'vendor-buy', 'vendor-sell', 'vendor-main-pack', 'kill', 'corpse-open',
       'walk-short', 'pack-scroll-sort', 'pack-bars', 'toolbar-relog', 'shield-relog', 'auto-salvage', 'running-jump-coast', 'create-character-click',
       'cmd-loc', 'logout-relogin',
     ],
@@ -261,6 +261,7 @@ export const STEP_ALIASES: Record<string, (planIds: readonly string[]) => string
 export const STEP_DEPS: Record<string, readonly string[]> = {
   'vendor-sell': ['vendor-buy'],
   'vendor-supplies': ['vendor-buy'],
+  'vendor-main-pack': ['vendor-buy'],
   'read-scroll': ['vendor-supplies'],
   'use-food': ['vendor-supplies'],
   'use-healing-kit': ['vendor-supplies'],

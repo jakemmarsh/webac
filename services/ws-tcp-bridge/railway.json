@@ -16,6 +16,7 @@
       "packages/shared/src/combat/WeenieErrorWithStringText.ts",
       "packages/shared/src/inventory/InventoryRequest.ts",
       "packages/shared/src/inventory/objectName.ts",
+      "packages/shared/src/loot/MaterialTypes.ts",
       "packages/shared/src/ace-enums.ts",
       "packages/renderer/src/agent/format.ts",
       "packages/renderer/src/agent/gear.ts",

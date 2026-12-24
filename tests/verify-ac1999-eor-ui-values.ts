@@ -192,7 +192,7 @@ describe('the character examine page follows the profile and the 1999 data', () 
 describe('item hover text (HudTooltips.itemHoverText)', () => {
   const T = R1999.itemHoverText!;
   it('end of retail: the (counted) name alone, as UIElement_UIItem::UpdateTooltip', () => {
-    expect(itemHoverText({ name: 'Arrow', pluralName: 'Arrows', stackSize: 20 }, 'worn', null)).toBe(itemTooltipText('Arrow', 'Arrows', 20));
+    expect(itemHoverText({ name: 'Arrow', pluralName: 'Arrows', stackSize: 20 }, 'worn', null)).toBe(itemTooltipText({ name: 'Arrow', pluralName: 'Arrows', stackSize: 20 }));
     expect(itemHoverText({ name: 'Dagger', validLocations: 0x100000, combatUse: 1, usable: 0x10 }, 'pack', null)).toBe('Dagger');
   });
 

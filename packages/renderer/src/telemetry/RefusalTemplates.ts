@@ -35,6 +35,7 @@ import {
   ATTEMPT_FAILED_VERB, InventoryRequest, buildRefusalVocabulary, scrubToVocabulary,
   SERVER_REFUSAL_TEMPLATES, BASE_REFUSAL_VOCABULARY_SOURCES, type RefusalVocabulary, type ScrubResult,
   AUTOWIELD_CANNOT_WIELD_MORE, AUTOWIELD_MOVING_TO_BACKPACK, AUTOWIELD_CANNOT_UNWIELD_SUFFIX,
+  getObjectName,
 } from '@ac/shared';
 import { ERA_PROFILES } from '../era/EraProfiles.js';
 import { eraClientRules } from '../era/EraFeatures.js';
@@ -419,7 +420,7 @@ export function nameSafeText(text: string): ScrubResult {
 }
 
 /** Anything with a name, as main.ts's object stores hold them. */
-export interface NamedThing { name?: string | null; pluralName?: string | null }
+export interface NamedThing { name?: string | null; pluralName?: string | null; materialType?: number }
 
 /**
  * Every name the client knows, for the reporter's scrub: the player's own, every server object
@@ -434,6 +435,11 @@ export function knownObjectNames(playerName: string | null | undefined, ...sourc
       if (!o) continue;
       if (o.name) out.push(o.name);
       if (o.pluralName) out.push(o.pluralName);
+      // As the client's own lines name it ("Ivory Cestus").
+      if (o.name && o.materialType) {
+        const shown = { name: o.name, pluralName: o.pluralName ?? undefined, materialType: o.materialType };
+        out.push(getObjectName(shown, 'singular'), getObjectName(shown, 'plural'));
+      }
     }
   }
   return out;

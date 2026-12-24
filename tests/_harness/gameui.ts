@@ -131,3 +131,41 @@ export function openChargen(ui: any, opts: OpenChargenOptions = {}): void {
   ui.wizard.fitTemplateToCharacter(templates);
   ui.renderCharacterCreate();
 }
+
+/** A LayoutRenderer stand-in whose handles create any element asked for. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function stubLayoutRenderer(H: GameUIFixture): any {
+  const doc = H.win.document;
+  const makeHandle = (parent: HTMLElement) => {
+    const root = doc.createElement('div');
+    parent.appendChild(root);
+    const elements = new Map<number, HTMLElement>();
+    const get = elements.get.bind(elements);
+    elements.get = (id: number) => {
+      let el = get(id);
+      if (!el) {
+        el = doc.createElement('div') as HTMLElement;
+        el.dataset.elementId = `0x${id.toString(16)}`;
+        el.style.width = '480px';
+        root.appendChild(el);
+        elements.set(id, el);
+      }
+      return el;
+    };
+    const noop = () => {};
+    return {
+      root, layout: { elements: [] }, elements, descs: new Map(),
+      setText: noop, setFill: noop, setVisible: noop, setState: noop, setPalette: noop, setInteractive: noop,
+      setScrollable: () => ({ contentEl: doc.createElement('div'), setPosition: noop, scrollToBottom: noop, appendContent: noop }),
+      setDraggable: noop, setDropTarget: noop, setTexture: noop, onClick: noop, resizeSubtree: noop,
+      destroy: () => root.remove(), moveTo: noop, close: () => root.remove(), bringToFront: noop,
+    };
+  };
+  return {
+    render: (_id: number, parent: HTMLElement) => makeHandle(parent),
+    renderPanel: (_id: number, parent: HTMLElement) => makeHandle(parent),
+    getTextureDataURLWithAlpha: () => null,
+    getResolvedLayout: () => null,
+    setFontResolver: () => {},
+  };
+}

@@ -30,6 +30,9 @@ export interface TargetInfo {
    *  labels with it per GetObjectName(NAME_APPROPRIATE) @ 0058e6e0 ('' /
    *  undefined = not sent → client-side name+"s"/"es" fallthrough). */
   pluralName?: string;
+  /** pwd._material_type and pwd._bitfield, which getObjectName reads for the name shown. */
+  materialType?: number;
+  objectDescFlags?: number;
   /** Level of the target. */
   level: number;
   /** Health as a fraction (0-1). Meaningful only once healthReceived. */

@@ -11,6 +11,9 @@ import * as THREE from 'three';
 import { PortalUseReporter, serverFramePoint, type PortalUnaskedMoveEvent } from '../packages/renderer/src/telemetry/PortalUseReporter';
 import { BodyTrail, HIT_KINDS, LastHit, TRAIL_ENTRIES, guidOfBlockerKey, type Blocker } from '../packages/renderer/src/telemetry/BodyTrail';
 import { DungeonCollision, collisionKey } from '../packages/renderer/src/world/DungeonCollision';
+import { addObjectCollision, type ObjectPhysicsModel } from '../packages/renderer/src/world/ObjectCollision';
+import { addCreatureObstacles } from '../packages/renderer/src/world/CreatureCollision';
+import { stepPlayerMovement, type MovementServices } from '../packages/renderer/src/player/OutdoorMovement';
 import { sanitizeClientPortal, PORTAL_HIT_KINDS } from '../services/ws-tcp-bridge/src/clientWorld';
 import { CLIENT_PREWORLD_MAX_BODY } from '../services/ws-tcp-bridge/src/clientPreworld';
 
@@ -133,6 +136,99 @@ describe('portal_unasked_move — trail, hit, mtsPrevDist, motion', () => {
     expect((sanitizeClientPortal({ ...sent, hit: [5, 'player', false, 1, 1] }) as unknown as Record<string, unknown>).hit).toEqual([5, 'player', false, 1, null]);
     const old = { ...sent }; for (const k of ['trail', 'hit', 'mtsPrevDist', 'motion']) delete old[k];
     expect(sanitizeClientPortal(old)).toMatchObject({ trail: null, hit: null, mtsPrevDist: null, motion: null });
+  });
+});
+
+/**
+ * TELEM.unasked-move-hit-object (2026-12-24) — `hitAt`: the object behind the hit and where the body stood.
+ * OBS.ac1999-blips-after-portal: prod 2026-12-24, AC1999, block 0xDA56: forward held, our body still for 4 s on `static`
+ * while the server's copy ran 33.8 m. The offline sweep's only such place is a notch between two scenery pieces.
+ */
+describe('portal_unasked_move — hitAt', () => {
+  const CELL = 0xda560038, X0 = 0xda * 192, Y0 = 0x56 * 192;
+  const TRUNK = 0x02000111, ROCK = 0x02000222;
+  const model = (objId: number, shape: Partial<ObjectPhysicsModel>): ObjectPhysicsModel => ({
+    objId, parts: [], hasPhysicsBSP: false, cylSpheres: [], spheres: [], sortingSphere: { origin: { x: 0, y: 0, z: 0 }, radius: 1 }, ...shape,
+  });
+  const upright = { w: 1, x: 0, y: 0, z: 0 };
+  /** The two pieces at their places and sizes, on level ground. */
+  function world(which: 'both' | 'trunk' | 'rock') {
+    const col = new DungeonCollision();
+    if (which !== 'rock') addObjectCollision(col, (k, i) => collisionKey.scenery(0xda56ffff, 73, k, i), model(TRUNK, { cylSpheres: [{ origin: { x: 0, y: 0, z: 0 }, radius: 1.304, height: 7.67 }] }), { x: 153.71, y: 181.20, z: 0 }, upright, 1, X0, Y0);
+    if (which !== 'trunk') addObjectCollision(col, (k, i) => collisionKey.scenery(0xda56ffff, 99, k, i), model(ROCK, { spheres: [{ origin: { x: 0, y: 0, z: 0 }, radius: 2.45 }] }), { x: 157.80, y: 181.77, z: 0.55 }, upright, 1, X0, Y0);
+    return col;
+  }
+  /** Forward held on `deg` for `s` seconds at 9 m/s, 60 fps, through the shipped movement step, reported as main.ts reports it. */
+  function press(col: DungeonCollision, r: PortalUseReporter | null, clock: { t: number }, deg: number, s: number) {
+    const w: MovementServices = {
+      terrain: { isWalkable: () => true, getHeightAt: () => 0, getTriangleNormalAt: () => ({ x: 0, y: 1, z: 0 }) },
+      water: { blockWaterTypeAt: () => null }, dungeonCollision: null, outdoorCollision: col, creatureObstacles: null,
+      defaultPlayerRadius: 0.48, slide: { slidingNormal: null }, edgeSlide: true, stepDownHeight: 0.6,
+    };
+    let x = X0 + 154.96 - 2 * Math.sin(deg * Math.PI / 180), z = Y0 + 182.49 - 2 * Math.cos(deg * Math.PI / 180), stillMs = 0;
+    const dt = 1 / 60, mx = Math.sin(deg * Math.PI / 180) * 9 * dt, mz = Math.cos(deg * Math.PI / 180) * 9 * dt;
+    for (let i = 0; i < s * 60; i++) {
+      clock.t += 1000 * dt;
+      col.blockedBy = null;
+      const sliding = w.slide!.slidingNormal !== null;
+      const m = stepPlayerMovement({ x, z, floorY: 0, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0 }, mx, mz, dt, w);
+      const key = col.blockedBy as string | null;
+      r?.bodyStep(key, Math.hypot(mx - (m.x - x), mz - (m.z - z)), sliding, false, key === null ? null : col.sourceObjectId(key), m.x, m.z);
+      stillMs = Math.hypot(m.x - x, m.z - z) < 1e-4 ? stillMs + 1000 * dt : 0;
+      x = m.x; z = m.z;
+    }
+    return { x: x - X0, y: z - Y0, stillMs };
+  }
+
+  it('the notch holds the body as retail physics does, either piece alone does not, and the event names the piece and the place', () => {
+    const x = rig('ac1999');
+    x.r.positionSent(serverFramePoint(CELL, 154, 184, 21), { cell: CELL, kind: 'mts', contact: true, motion: 'fr' });
+    const held = press(world('both'), x.r, x.clock, 145, 5);
+    expect(held.stillMs).toBeGreaterThan(4000);
+    expect(held.x).toBeCloseTo(154.96, 0);
+    expect(held.y).toBeCloseTo(182.49, 0);
+    x.r.serverMoved('blip', serverFramePoint(0xda56003f, 174, 154, 20), { indoors: false, cell: 0xda56003f });
+    const e = JSON.parse(x.bodies[x.bodies.length - 1]) as PortalUnaskedMoveEvent;
+    expect(e.hit).toEqual([0, 'static', false, null, null]);
+    expect([TRUNK, ROCK]).toContain(e.hitAt![0]);
+    expect(e.hitAt![1]).toBeCloseTo(held.x, 2);
+    expect(e.hitAt![2]).toBeCloseTo(held.y, 2);
+    expect(sanitizeClientPortal(e as unknown as Record<string, unknown>)).toMatchObject({ hit: e.hit, hitAt: e.hitAt });
+    for (const one of ['trunk', 'rock'] as const) expect(press(world(one), null, { t: 0 }, 145, 5).stillMs, one).toBe(0);
+  });
+
+  it('names a room by its EnvCell and a static by its model, never a server object; a removed source is forgotten', () => {
+    const col = world('trunk');
+    const key = collisionKey.scenery(0xda56ffff, 73, 'c', 0);
+    expect(col.sourceObjectId(key)).toBe(TRUNK);
+    expect(col.sourceObjectId(0x01aa0105)).toBe(0x01aa0105);
+    col.removeKey(key);
+    expect(col.sourceObjectId(key)).toBeNull();
+    const [creature] = addCreatureObstacles(col, [{ guid: DRUDGE, setupId: TRUNK, worldX: 0, worldY: 0, worldZ: 0, quat: upright, scale: 1, physicsState: 0 } as never],
+      () => model(TRUNK, { spheres: [{ origin: { x: 0, y: 0, z: 0 }, radius: 1 }] }));
+    expect(creature).toContain('creature:');
+    expect(col.sourceObjectId(creature)).toBeNull();
+  });
+
+  it('a slide keeps the object and follows the body; terrain has none; no hit or no cell sent gives none', () => {
+    const h = new LastHit();
+    expect(h.place(0, CELL)).toBeNull();
+    h.step(0, 'sc:1:2:c0', 0.1, false, false, null, TRUNK, X0 + 10, Y0 + 20);
+    h.step(16, null, 0.1, true, false, null, null, X0 + 10.5, Y0 + 20);
+    expect(h.place(16, CELL)).toEqual([TRUNK, 10.5, 20]);
+    expect(h.place(16, null)).toBeNull();
+    h.step(32, null, 0.1, false, false, null, null, X0 + 11, Y0 + 20);
+    expect(h.place(32, CELL)).toEqual([null, 11, 20]);
+    expect(h.place(20_000, CELL)).toBeNull();
+    h.clear();
+    expect(h.place(32, CELL)).toBeNull();
+  });
+
+  it('the bridge drops junk and takes an older page without the field', () => {
+    const kept = (hitAt: unknown): unknown => (sanitizeClientPortal({ outcome: 'portal_unasked_move', via: 'blip', hitAt }) as unknown as { hitAt: unknown }).hitAt;
+    expect(kept([TRUNK, 1.234, 5])).toEqual([TRUNK, 1.23, 5]);
+    expect(kept(['Bob', 1, 5])).toEqual([null, 1, 5]);
+    for (const bad of [undefined, 'Bob', [1, 2], [TRUNK, 'x', 5], [TRUNK, 1, 1e9]]) expect(kept(bad)).toBeNull();
   });
 });
 

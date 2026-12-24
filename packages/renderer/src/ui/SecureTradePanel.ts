@@ -17,7 +17,7 @@
  * The lists' bars are 0x10000089 (self) and 0x10000082 (partner).
  */
 import { acStringHash, getStringParts } from '@ac/dat-parser/file-types/LayoutDesc.js';
-import { getAppropriateName } from '@ac/shared';
+import { getObjectName, type ObjectNameSource } from '@ac/shared';
 import { UI_STATE_DISABLED, UI_STATE_NORMAL } from './DatTextStyle.js';
 import { uiItemDragAcceptState } from './UIItemDragAccept.js';
 import { isRetailContainer } from '../inventory/RetailIsContainer.js';
@@ -126,8 +126,9 @@ export function tradeTotalItemsText(count: number): string {
  *    the cell, ClientTradeSystem::AddItemToSelfTradeList (the server's
  *    AddToTrade). With walk and contained items: the 0x1a notice "Trading
  *    contents of %s" (0x7b7408) and every GetContainedItemsList id through
- *    AddItem WITHOUT walk (a non-empty nested pack is neither listed nor
- *    opened). A pack is never listed itself unless it is empty.
+ *    AddItem WITHOUT walk (a nested pack is in _containersList, so it is
+ *    neither listed nor opened). A pack dropped itself is listed only when
+ *    it is empty.
  *  - `TradeAnItemForDummies @ 004cad50` (ClientTradeSystem::
  *    AttemptToTradeItem — the item used on the trade partner): not listed →
  *    the selected object with its split state below the maximum refuses with
@@ -140,6 +141,8 @@ export interface TradeDragItem {
   guid: number;
   name: string;
   pluralName?: string;
+  /** pwd._material_type: getObjectName puts it in front of the name shown. */
+  materialType?: number;
   weenieClassId: number;
   stackSize: number;
   itemType?: number;
@@ -161,15 +164,6 @@ export const TRADE_STRINGS = {
 } as const;
 
 /**
- * ACCWeenieObject::GetObjectName(NAME_APPROPRIATE) @ 0058e6e0: a stack of 2+
- * is named plural — the server's PluralName, else the singular with "s" /
- * "es" appended client-side ("Pyreals": weenie 273 has no PluralName).
- */
-export function tradeAppropriateName(item: Pick<TradeDragItem, 'name' | 'pluralName' | 'stackSize'>): string {
-  return getAppropriateName(item.name, item.pluralName, Math.floor(item.stackSize));
-}
-
-/**
  * gmSecureTradeUI's two status lines (SendNotice_DisplayStringInfo 0x1a), %s = NAME_APPROPRIATE: AddItem's walk
  * notice "Trading contents of %s" (.rdata 0x7b7408) as a pack's contents go on the list, and AcceptDragObject's
  * "Splitting the %s before trading them" (.rdata 0x7b7480) as the split request goes out. Both report a step that
@@ -181,13 +175,13 @@ export const TRADE_NOTICE_TEMPLATES = Object.freeze({
 });
 
 /** AddItem's walk notice (.rdata 0x7b7408). */
-export function tradeContentsNotice(item: Pick<TradeDragItem, 'name' | 'pluralName' | 'stackSize'>): string {
-  return TRADE_NOTICE_TEMPLATES.contents.replace('%s', () => tradeAppropriateName(item));
+export function tradeContentsNotice(item: ObjectNameSource): string {
+  return TRADE_NOTICE_TEMPLATES.contents.replace('%s', () => getObjectName(item));
 }
 
 /** AcceptDragObject's split notice (.rdata 0x7b7480). */
-export function tradeSplitNotice(item: Pick<TradeDragItem, 'name' | 'pluralName' | 'stackSize'>): string {
-  return TRADE_NOTICE_TEMPLATES.split.replace('%s', () => tradeAppropriateName(item));
+export function tradeSplitNotice(item: ObjectNameSource): string {
+  return TRADE_NOTICE_TEMPLATES.split.replace('%s', () => getObjectName(item));
 }
 
 /** GetNumContainedContainers counts the _containersList: AddContent's IsContainer test. */
@@ -246,7 +240,8 @@ export function planTradeAddItem(item: TradeDragItem, listed: ReadonlySet<number
     }
     if (doWalk && counts.items > 0) {
       plan.notices.push(tradeContentsNotice(obj));
-      for (const child of obj.contents ?? []) add(child, false);
+      // GetContainedItemsList is _itemsList: the main pack's side packs are not in it.
+      for (const child of obj.contents ?? []) if (!isTradeContainer(child)) add(child, false);
     }
   };
   add(item, walk);

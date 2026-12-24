@@ -60,6 +60,8 @@ export interface OpenContainerItem {
   /** CORE.10.e — WeenieHeaderFlag.PluralName ('' = not sent); stack rows
    *  of >=2 label with it per retail GetObjectName(NAME_APPROPRIATE). */
   pluralName: string;
+  /** pwd._material_type (undefined = none): getObjectName puts it in front of the name shown. */
+  materialType?: number;
   iconDid: number;
   stackSize: number;
   /** Direct parent: the open container's guid, or a nested container's guid. */
@@ -121,6 +123,8 @@ export function serverMoveContainer(message: ServerMoveMessage): number {
 interface TrackedData {
   name: string;
   pluralName: string;
+  /** pwd._material_type (undefined = none): getObjectName puts it in front of the name shown. */
+  materialType?: number;
   iconDid: number;
   stackSize: number;
   itemType: number;
@@ -169,7 +173,7 @@ export class OpenContainerTracker {
    *  of m_containerList, which reads _containersCapacity (containerList set). */
   private containerCapacities = new Map<number, number>();
   /** RELEASE.gdle-contents-before-viewcontents — contained objects seen before their container's 0x196 (insertion order; capped). */
-  private early = new Map<number, { guid: number; containerId: number; name: string; pluralName?: string; iconDid: number; stackSize: number; itemType: number; objectDescFlags?: number; itemsCapacity?: number } & IconLook>();
+  private early = new Map<number, { guid: number; containerId: number; name: string; pluralName?: string; materialType?: number; iconDid: number; stackSize: number; itemType: number; objectDescFlags?: number; itemsCapacity?: number } & IconLook>();
   /** …and the 0x196 lists of nested containers not yet known (GDLE sends a pack's list before the pack). */
   private earlyLists = new Map<number, Array<{ guid: number; containerType: number }>>();
   private static readonly EARLY_CAP = 2048;
@@ -284,7 +288,7 @@ export class OpenContainerTracker {
    *
    * Record a CreateObject whose container is not (yet) the open one.
    */
-  noteContainedObject(d: { guid: number; containerId: number; name: string; pluralName?: string; iconDid: number; stackSize: number; itemType: number; objectDescFlags?: number; itemsCapacity?: number } & IconLook): void {
+  noteContainedObject(d: { guid: number; containerId: number; name: string; pluralName?: string; materialType?: number; iconDid: number; stackSize: number; itemType: number; objectDescFlags?: number; itemsCapacity?: number } & IconLook): void {
     if (!d.containerId) return;
     this.early.delete(d.guid);
     this.early.set(d.guid, { ...d });
@@ -299,7 +303,7 @@ export class OpenContainerTracker {
    * belongs to the open one (true — the panel must refresh), else, when it
    * names a container, kept for that container's 0x196 (false).
    */
-  acceptCreateObject(d: { guid: number; containerId: number; name: string; pluralName?: string; iconDid: number; stackSize: number; itemType: number; objectDescFlags?: number; itemsCapacity?: number } & IconLook): boolean {
+  acceptCreateObject(d: { guid: number; containerId: number; name: string; pluralName?: string; materialType?: number; iconDid: number; stackSize: number; itemType: number; objectDescFlags?: number; itemsCapacity?: number } & IconLook): boolean {
     if (this.trackCreateObject(d)) return true;
     this.noteContainedObject(d);
     return false;
@@ -347,7 +351,7 @@ export class OpenContainerTracker {
    * Track a CreateObject that belongs to the open container (directly or
    * inside a nested container). Returns false when unrelated.
    */
-  trackCreateObject(d: { guid: number; containerId: number; name: string; pluralName?: string; iconDid: number; stackSize: number; itemType: number; objectDescFlags?: number; itemsCapacity?: number } & IconLook): boolean {
+  trackCreateObject(d: { guid: number; containerId: number; name: string; pluralName?: string; materialType?: number; iconDid: number; stackSize: number; itemType: number; objectDescFlags?: number; itemsCapacity?: number } & IconLook): boolean {
     if (this.mainGuid === 0) return false;
     const belongs = d.containerId === this.mainGuid
       || this.subGuids.includes(d.containerId)
@@ -356,7 +360,7 @@ export class OpenContainerTracker {
     this.early.delete(d.guid);
     if (!this.parents.has(d.guid)) this.parents.set(d.guid, d.containerId);
     const packSlot = isRetailContainer({ objectDescFlags: d.objectDescFlags, itemsCapacity: d.itemsCapacity, itemType: d.itemType });
-    this.data.set(d.guid, { name: d.name, pluralName: d.pluralName ?? '', iconDid: d.iconDid, stackSize: d.stackSize, itemType: d.itemType, packSlot, ...iconLookOf(d) });
+    this.data.set(d.guid, { name: d.name, pluralName: d.pluralName ?? '', materialType: d.materialType || undefined, iconDid: d.iconDid, stackSize: d.stackSize, itemType: d.itemType, packSlot, ...iconLookOf(d) });
     // CORE.17.o.b — a nested container's own list capacity (its tab's grid).
     if (d.objectDescFlags !== undefined && d.itemsCapacity !== undefined) {
       this.setContainerCapacity(d.guid, d.objectDescFlags, d.itemsCapacity);
@@ -372,12 +376,12 @@ export class OpenContainerTracker {
   }
 
   /** Track an item the player stored into the open container (no CreateObject follows). */
-  trackStoredItem(guid: number, d: { name: string; pluralName?: string; iconDid: number; stackSize: number; itemType?: number; itemsCapacity?: number; objectDescFlags?: number } & IconLook): void {
+  trackStoredItem(guid: number, d: { name: string; pluralName?: string; materialType?: number; iconDid: number; stackSize: number; itemType?: number; itemsCapacity?: number; objectDescFlags?: number } & IconLook): void {
     if (this.mainGuid === 0) return;
     this.parents.set(guid, this.mainGuid);
     // A stored focus (RequiresPackSlot) is a sub-container like a pack (BUG.foci-in-main-pack).
     const packSlot = isRetailContainer({ objectDescFlags: d.objectDescFlags, itemsCapacity: d.itemsCapacity, itemType: d.itemType });
-    this.data.set(guid, { name: d.name, pluralName: d.pluralName ?? '', iconDid: d.iconDid, stackSize: d.stackSize, itemType: d.itemType ?? 0, packSlot, ...iconLookOf(d) });
+    this.data.set(guid, { name: d.name, pluralName: d.pluralName ?? '', materialType: d.materialType || undefined, iconDid: d.iconDid, stackSize: d.stackSize, itemType: d.itemType ?? 0, packSlot, ...iconLookOf(d) });
     // CORE.17.o.b — a stored pack keeps the (already gated) InventoryItem
     // capacity; undefined (no Openable bit on its CreateObject) pads.
     if (d.itemsCapacity !== undefined) this.capacities.set(guid, d.itemsCapacity);
@@ -487,6 +491,7 @@ export class OpenContainerTracker {
         guid,
         name: d?.name ?? '???',
         pluralName: d?.pluralName ?? '',
+        ...(d?.materialType ? { materialType: d.materialType } : {}),
         iconDid: d?.iconDid ?? 0,
         stackSize: d?.stackSize ?? 1,
         containerId,

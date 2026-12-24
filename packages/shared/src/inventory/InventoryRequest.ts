@@ -62,7 +62,7 @@
  *     code follows separately (so 0x3ee prints this line AND "The container is closed!").
  */
 
-import { getAppropriateName, getPluralName } from './objectName.js';
+import { getObjectName, type ObjectNameSource } from './objectName.js';
 
 /** ACCWeenieObject::InventoryRequest — the jump table @ 0058ee84 is indexed by value − 1. */
 export enum InventoryRequest {
@@ -113,23 +113,12 @@ export const ATTEMPT_FAILED_SUFFIX: Readonly<Record<number, string>> = Object.fr
   [0x03ee]: ' - the container is closed', // TheContainerIsClosed, 0x7e3ff8
 });
 
-export interface AttemptFailedObject {
-  readonly name: string;
-  readonly pluralName?: string;
-  readonly stackSize?: number;
-}
-
-/** GetObjectNameWide(this, nameType, 0) as ServerSaysAttemptFailed calls it. */
-export function attemptFailedObjectName(obj: AttemptFailedObject, nameType: AttemptFailedNameType): string {
-  return nameType === 'plural'
-    ? getPluralName(obj.name, obj.pluralName)
-    : getAppropriateName(obj.name, obj.pluralName, obj.stackSize);
-}
+export type AttemptFailedObject = ObjectNameSource;
 
 /** The verb line for a pending request, or '' when the request has no arm (None / ShopEvent). */
 export function attemptFailedVerbLine(request: InventoryRequest, obj: AttemptFailedObject): string {
   const verb = ATTEMPT_FAILED_VERB[request];
-  return verb ? verb.template.replace('%s', attemptFailedObjectName(obj, verb.nameType)) : '';
+  return verb ? verb.template.replace('%s', () => getObjectName(obj, verb.nameType)) : '';
 }
 
 /** The per-code suffix, or '' when the code has none. */

@@ -659,6 +659,14 @@ export class DungeonCollision {
    */
   public blockedBy: CollisionKey | null = null;
 
+  /** TELEM.unasked-move-hit-object — the DAT id each static source was built from (Setup or GfxObj); telemetry only. */
+  private readonly sourceObjects = new Map<CollisionKey, number>();
+  nameSource(key: CollisionKey, objId: number): void { this.sourceObjects.set(key, objId >>> 0); }
+  /** The DAT id behind a registry key: a static's Setup or GfxObj, a room's own EnvCell id; null for a server object or an unnamed source. */
+  sourceObjectId(key: CollisionKey): number | null {
+    return typeof key === 'number' ? key >>> 0 : this.sourceObjects.get(key) ?? null;
+  }
+
   /**
    * RECON.transition-stepup-stepdown-port.c.a — the land cell's terrain
    * polygon under a point (CLandCell::find_terrain_poly): its height, its
@@ -1112,6 +1120,7 @@ export class DungeonCollision {
   removeCell(key: CollisionKey): void {
     const prev = this.cells.get(key);
     if (!prev) return;
+    this.sourceObjects.delete(key);
     this.cellGrid.remove(prev);
     this.cells.delete(key);
     this.scopeEpoch++;
@@ -1228,6 +1237,7 @@ export class DungeonCollision {
     if (!prev) return;
     this.cylinderGrid.remove(prev);
     this.cylinders.delete(key);
+    this.sourceObjects.delete(key);
   }
 
   get cylinderCount(): number {
@@ -1260,6 +1270,7 @@ export class DungeonCollision {
     if (!prev) return;
     this.sphereGrid.remove(prev);
     this.spheres.delete(key);
+    this.sourceObjects.delete(key);
   }
 
   get sphereCount(): number {

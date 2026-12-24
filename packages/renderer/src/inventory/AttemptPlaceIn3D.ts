@@ -209,6 +209,9 @@ export function attemptPlaceIn3D(
       return done({ kind: 'trade' });
     }
     if (target.itemType === ItemType.Creature) {
+      // Retail has no test here and UIAttemptGive @ 0058d620 asks the server to give the player away, which
+      // it can only refuse (the player is not in its own inventory). Ours sends nothing (BUG.vendor-main-pack-drop).
+      if (item.id === ctx.playerId) return done({ kind: 'none' });
       return done({ kind: 'give', amount: Math.max(1, ctx.dragAmount) });
     }
     if (target.itemType & ItemType.Container) {

@@ -12,7 +12,7 @@ import {
   type ClientProbe, type PlaythroughDriver, type Signals, type StepContext, emptySignals, eraPlan, freshState, playthroughSteps, runPlaythrough, selectSteps,
 } from '../tools/lib/playthrough.ts';
 import {
-  AUTO_SALVAGE, ERA_REGRESSION_STEP_IDS, REGRESSION_STEP_IDS, TINKERING_MATERIAL, autoSalvageProfile, autoSalvageStep, autoSalvageSupported,
+  AUTO_SALVAGE, judgeBagName, ERA_REGRESSION_STEP_IDS, REGRESSION_STEP_IDS, TINKERING_MATERIAL, autoSalvageProfile, autoSalvageStep, autoSalvageSupported,
   judgeAutoSalvage, newSalvageBag, regressionSteps, salvageSaid, withRegressionSteps,
 } from '../tools/lib/playthrough-regressions.ts';
 
@@ -210,7 +210,7 @@ class FakePage implements PlaythroughDriver {
   async evaluate<T>(js: string): Promise<T> {
     if (js.includes('sidePackGuids')) {
       const items = this.inv.map((i) => ({ guid: i.guid, name: i.name, wcid: i.wcid ?? 0, container: 1, itemType: i.itemType ?? 0, validLocations: 0 }));
-      return { packs: [1], items, equipped: [], mainCapacity: 102, selectedPack: 0, open: false } as T;
+      return { packs: [1], items, equipped: [], mainCapacity: 102, selectedPack: 0, open: true } as T;
     }
     if (js.includes('openContainerGuid')) return (this.open ? CHEST : 0) as T;
     if (js.includes('putInPack')) {
@@ -228,8 +228,14 @@ class FakePage implements PlaythroughDriver {
       this.lootAt = this.t;
       return { ok: true, message: 'looting this container' } as T;
     }
+    if (js.includes('acTooltipText')) { // the pack cell's tooltip, with the material in front
+      const i = this.inv.find((x) => js.includes(`"${x.guid}"`));
+      return (i ? this.shownName(i.name) : null) as T;
+    }
     return null as T;
   }
+  /** What a cell shows for a name; a test makes it the bare one. */
+  shownName = (name: string): string => `Pyreal ${name}`;
   async click() { /* none */ }
   async drag() { /* none */ }
   async key() { /* none */ }
@@ -322,5 +328,14 @@ describe('auto-salvage: the step against a fake page', () => {
       expect(res.records[0].detail).toMatch(why);
       expect(page.typed).toEqual([]);
     }
+  });
+});
+
+describe('auto-salvage: the bag is shown with its material (webac#41)', () => {
+  const okV = { status: 'ok', detail: 'salvaged' };
+  it('the material passes; the bare server name or no cell fails', () => {
+    expect(judgeBagName(okV, 'Salvage (12)', 76, 'Pine Salvage (12)').status).toBe('ok');
+    expect(judgeBagName(okV, 'Salvage (12)', 76, 'Salvage (12)')).toEqual({ status: 'fail', detail: 'the bag\'s tooltip says "Salvage (12)", not "Pine Salvage (12)"' });
+    expect(judgeBagName(okV, 'Salvage (12)', 76, null).status).toBe('fail');
   });
 });

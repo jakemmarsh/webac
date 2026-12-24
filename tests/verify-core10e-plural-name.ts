@@ -17,13 +17,13 @@
  *   GetObjectName(NAME_APPROPRIATE, 0).
  *
  * Suites drive the shipped code: parseCreateObject with constructed wire
- * bytes, the shared getAppropriateName selector, OpenContainerTracker
+ * bytes, the shared getObjectName selector, OpenContainerTracker
  * plumbing, and the real GameUI toolbar strip under happy-dom.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { parseCreateObject } from '../packages/network/src/MessageSerializer.js';
-import { getAppropriateName } from '../packages/shared/src/inventory/objectName.js';
+import { getObjectName } from '../packages/shared/src/inventory/objectName.js';
 import { OpenContainerTracker } from '../packages/renderer/src/world/OpenContainerTracker.js';
 
 // ─── Wire writer mirroring BinaryReader semantics (same helper shape as
@@ -101,21 +101,21 @@ describe('CORE.10.e — parseCreateObject captures PluralName (flag 0x1)', () =>
   });
 });
 
-describe('CORE.10.e — getAppropriateName (GetObjectName NAME_APPROPRIATE semantics)', () => {
+describe('CORE.10.e — getObjectName (GetObjectName NAME_APPROPRIATE semantics)', () => {
   it('a stack of >=2 with a wire plural uses it (irregulars win over +s)', () => {
-    expect(getAppropriateName('Vial of Berimphur Dye', 'Vials of Berimphur Dye', 5)).toBe('Vials of Berimphur Dye');
-    expect(getAppropriateName('Arrowhead', 'Arrowheads', 2)).toBe('Arrowheads');
+    expect(getObjectName({ name: 'Vial of Berimphur Dye', pluralName: 'Vials of Berimphur Dye', stackSize: 5 })).toBe('Vials of Berimphur Dye');
+    expect(getObjectName({ name: 'Arrowhead', pluralName: 'Arrowheads', stackSize: 2 })).toBe('Arrowheads');
   });
   it('no wire plural → client-side pluralize: +s, or +es after a trailing s', () => {
-    expect(getAppropriateName('Pyreal', '', 5000)).toBe('Pyreals');
-    expect(getAppropriateName('Widget', undefined, 50)).toBe('Widgets');
-    expect(getAppropriateName('Glass', '', 3)).toBe('Glasses');
-    expect(getAppropriateName('', '', 3)).toBe('');
+    expect(getObjectName({ name: 'Pyreal', pluralName: '', stackSize: 5000 })).toBe('Pyreals');
+    expect(getObjectName({ name: 'Widget', pluralName: undefined, stackSize: 50 })).toBe('Widgets');
+    expect(getObjectName({ name: 'Glass', pluralName: '', stackSize: 3 })).toBe('Glasses');
+    expect(getObjectName({ name: '', pluralName: '', stackSize: 3 })).toBe('');
   });
   it('a single (or non-stack) always uses the singular, plural sent or not', () => {
-    expect(getAppropriateName('Pyreal', 'Pyreals', 1)).toBe('Pyreal');
-    expect(getAppropriateName('Pyreal', 'Pyreals', 0)).toBe('Pyreal');
-    expect(getAppropriateName('Drudge Skulker', undefined, undefined)).toBe('Drudge Skulker');
+    expect(getObjectName({ name: 'Pyreal', pluralName: 'Pyreals', stackSize: 1 })).toBe('Pyreal');
+    expect(getObjectName({ name: 'Pyreal', pluralName: 'Pyreals', stackSize: 0 })).toBe('Pyreal');
+    expect(getObjectName({ name: 'Drudge Skulker', pluralName: undefined, stackSize: undefined })).toBe('Drudge Skulker');
   });
 });
 
@@ -129,7 +129,7 @@ describe('CORE.10.e — OpenContainerTracker carries pluralName to panel rows', 
     })).toBe(true);
     const row = t.items().find(i => i.guid === 0x601)!;
     expect(row.pluralName).toBe('Pyreals');
-    expect(getAppropriateName(row.name, row.pluralName, row.stackSize)).toBe('Pyreals');
+    expect(getObjectName(row)).toBe('Pyreals');
   });
 
   it("trackStoredItem without a plural yields '' (rows fall back to client-side +s)", () => {
@@ -138,7 +138,7 @@ describe('CORE.10.e — OpenContainerTracker carries pluralName to panel rows', 
     t.trackStoredItem(0x602, { name: 'Widget', iconDid: 0, stackSize: 3 });
     const row = t.items().find(i => i.guid === 0x602)!;
     expect(row.pluralName).toBe('');
-    expect(getAppropriateName(row.name, row.pluralName, row.stackSize)).toBe('Widgets');
+    expect(getObjectName(row)).toBe('Widgets');
   });
 });
 

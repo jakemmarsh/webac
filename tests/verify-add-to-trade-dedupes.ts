@@ -27,6 +27,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { mountGameUI } from './_harness/gameui.js';
 import { tradeItemEntryFor } from '../packages/renderer/src/ui/tradeItemEntry.js';
 
 const REPO = resolve(__dirname, '..');
@@ -34,17 +35,15 @@ const MAIN = readFileSync(resolve(REPO, 'packages/renderer/src/main.ts'), 'utf8'
 const GAMEUI = readFileSync(resolve(REPO, 'packages/renderer/src/ui/GameUI.ts'), 'utf8');
 
 describe('FAITHFUL.535 — onAddToTrade dedupes by guid', () => {
-  it('tradeData type declares guid on yourItems and theirItems entries', () => {
-    const block = GAMEUI.match(/private tradeData: \{[\s\S]+?theirReady: boolean;\s*\}/)?.[0] ?? '';
-    expect(block.length).toBeGreaterThan(50);
-    // Assert .535's guid + .541's burden are present on yourItems/theirItems.
-    // Don't pin the full field list — other faithful commits may extend it
-    // (e.g. FAITHFUL.542 added iconDid).
-    expect(block).toMatch(/yourItems: Array<\{[^}]*name: string[^}]*\}>/);
-    expect(block).toMatch(/yourItems: Array<\{[^}]*guid: number[^}]*\}>/);
-    expect(block).toMatch(/yourItems: Array<\{[^}]*burden: number[^}]*\}>/);
-    expect(block).toMatch(/theirItems: Array<\{[^}]*guid: number[^}]*\}>/);
-    expect(block).toMatch(/theirItems: Array<\{[^}]*burden: number[^}]*\}>/);
+  it('a trade row keeps its guid, burden and naming fields, on both sides of the window', async () => {
+    const H = await mountGameUI();
+    try {
+      const row = tradeItemEntryFor(0x80000001, { name: 'Cestus', burden: 35, materialType: 9, stackSize: 1 }, false);
+      H.ui.setTradeData({ ...H.ui.getTradeData(), yourItems: [row], theirItems: [row] });
+      for (const side of ['yourItems', 'theirItems'] as const) {
+        expect(H.ui.getTradeData()[side][0]).toMatchObject({ guid: 0x80000001, name: 'Cestus', burden: 35, materialType: 9, stackSize: 1 });
+      }
+    } finally { H.teardown(); }
   });
 
   it('tradeData type cites FAITHFUL.535 + ACE source anchor', () => {

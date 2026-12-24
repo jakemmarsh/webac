@@ -13,7 +13,7 @@ export interface InventoryItem {
   /** CORE.10.e — WeenieHeaderFlag.PluralName from CreateObject; retail
    *  GetObjectName(NAME_APPROPRIATE) labels stacks of >=2 with this,
    *  falling back to client-side name+"s"/"es" when the server sent none
-   *  (see shared getAppropriateName). */
+   *  (see shared getObjectName). */
   pluralName?: string;
   value: number;
   burden: number;        // weight per unit

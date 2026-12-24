@@ -50,9 +50,10 @@ export enum MaterialType {
 }
 
 /**
- * Material display names — these are the strings the AC client shows in tooltips
- * and salvage results. Source: ACE MaterialType enum identifier names with
- * CamelCase split into spaces ("BlackGarnet" → "Black Garnet").
+ * Material names as ACE's MaterialType enum spells them, CamelCase split into
+ * spaces ("BlackGarnet" → "Black Garnet"). VTClassic and Mag-Tools spell them
+ * the same way, so their loot rules and item lines read this table. Text the
+ * client itself shows comes from inqMaterialName, whose table differs in one entry.
  */
 export const MATERIAL_NAMES: Readonly<Record<number, string>> = Object.freeze({
   [MaterialType.Unknown]: 'Unknown',
@@ -99,7 +100,19 @@ export const MATERIAL_NAMES: Readonly<Record<number, string>> = Object.freeze({
   [MaterialType.Pine]: 'Pine', [MaterialType.Teak]: 'Teak',
 });
 
-/** Look up a material's display name from its ACE numeric ID. */
+/**
+ * AppraisalSystem::InqMaterialName @ 0x005b45e0 → MaterialTypeEnumMapper::MaterialTypeToString
+ * @ 0x005cd500: the name in portal.dat's DualDidMapper 0x27000000 with '_' shown as ' ', or null for
+ * an id it has no entry for. The category ids (3 Cloth, 9 Gem, 56 Metal, 65 Stone, 72 Wood) are
+ * entries like any other. The DAT (the same table in every classic set) matches MATERIAL_NAMES but
+ * for 40, "Smoky_Quartz", and 0, "Undef", which no caller asks for.
+ */
+export function inqMaterialName(materialType: number): string | null {
+  if (materialType === MaterialType.SmokeyQuartz) return 'Smoky Quartz';
+  return MATERIAL_NAMES[materialType] ?? null;
+}
+
+/** A material's name as the client shows it, or "Material <id>" for an unknown id. */
 export function getMaterialName(materialType: number): string {
-  return MATERIAL_NAMES[materialType] ?? `Material ${materialType}`;
+  return inqMaterialName(materialType) ?? `Material ${materialType}`;
 }

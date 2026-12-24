@@ -39,6 +39,7 @@ COPY packages/shared/src/combat/WeenieErrorText.ts ./packages/shared/src/combat/
 COPY packages/shared/src/combat/WeenieErrorWithStringText.ts ./packages/shared/src/combat/WeenieErrorWithStringText.ts
 COPY packages/shared/src/inventory/InventoryRequest.ts ./packages/shared/src/inventory/InventoryRequest.ts
 COPY packages/shared/src/inventory/objectName.ts ./packages/shared/src/inventory/objectName.ts
+COPY packages/shared/src/loot/MaterialTypes.ts ./packages/shared/src/loot/MaterialTypes.ts
 COPY packages/shared/src/ace-enums.ts ./packages/shared/src/ace-enums.ts
 # The hosted connector's /mcp serves the ac-agent tool table (tools/ac-agent; no Playwright in it).
 COPY packages/renderer/src/agent/format.ts ./packages/renderer/src/agent/format.ts

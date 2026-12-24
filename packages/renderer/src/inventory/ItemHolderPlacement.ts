@@ -66,6 +66,7 @@
 /** The PublicWeenieDesc / ACCWeenieObject slice the placement reads. */
 export interface PlacementObject {
   id: number;
+  /** GetObjectNameWide(NAME_APPROPRIATE), for the refusal lines. */
   name: string;
   weenieClassId: number;
   /** pwd._stackSize (0 → 1). */
@@ -512,8 +513,8 @@ export const ITEM_LIST_DROP_STRINGS = {
   cannotAcceptItems: 'The %s cannot accept items',
   containerInItemList: 'Cannot place container in item list',
   itemInContainerList: 'Cannot place item in container list',
-  /** The 1999 ItemList_AcceptDragObject @ 0x0053ade0: the player dropped on the player's own list (no end-of-retail twin). */
-  selfInInventory1999: 'You cannot place yourself in your inventory!',
+  /** The player (the main-pack cell) dropped on the player's own list: AcceptDragObject @ 004e4250, 1999 ItemList_AcceptDragObject @ 0x0053ade0. */
+  selfInInventory: 'You cannot place yourself in your inventory!',
   /**
    * UIElement_ItemList::AcceptDragObject @ 004e4250 (.rdata 0x7bfd40): a drop on a list that still shows a pending
    * item (%s = that item's GetObjectNameWide(id, 2)); GameUI.alreadyPlacingText.
@@ -541,9 +542,9 @@ export interface ItemListDrop {
  * and a full side pack refuses with its "The %s is completely full!".
  */
 export function acceptItemListDrop(d: ItemListDrop, w: PlacementWorld): PlacementResult {
-  // The 1999 ItemList_AcceptDragObject asks this first (the main-pack drag onto the player's own list).
-  if (w.rule === 'ac1999' && d.itemId === w.playerId && d.listContainerId === w.playerId) {
-    return { kind: 'refused', notice: ITEM_LIST_DROP_STRINGS.selfInInventory1999 };
+  // Both clients ask this first (the main-pack drag onto the player's own list).
+  if (d.itemId === w.playerId && d.listContainerId === w.playerId) {
+    return { kind: 'refused', notice: ITEM_LIST_DROP_STRINGS.selfInInventory };
   }
   const item = w.object(d.itemId);
   if (!item) return { kind: 'refused' };

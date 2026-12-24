@@ -6,7 +6,7 @@
  * (ObjectMsgs.cpp BuildPublicWeenieDesc1999) never sets header bit 0x1, so no plural reaches any
  * client; only the vendor list's CreateFromQualities1999 sends one. The 1999 client's
  * GetObjectName @ 0x004e04f0 then appends "es" after a trailing 's', as EoL GetObjectName
- * @ 0058e6e0 does and as our getPluralName does. When the server sends the plural, the adapter
+ * @ 0058e6e0 does and as our getObjectName does. When the server sends the plural, the adapter
  * carries it through (1999 AcString, odd length, 4-byte realign) and the name is right.
  *
  * "<name> has been saved." — the AC1999 server's own line (Player.cpp, every PLAYER_SAVE_INTERVAL
@@ -22,7 +22,7 @@ import { BinaryReader, deserializeMessage, parseCreateObjectFromReader } from '.
 import { ServerMessageHandler } from '../packages/renderer/src/network/ServerMessageHandler.js';
 import { addServerTextLine } from '../packages/renderer/src/ui/ServerMessageText.js';
 import { SERVER_TEXT_SLOTS_1999 } from '../packages/renderer/src/era/EraFeatures.js';
-import { getPluralName } from '../packages/shared/src/inventory/objectName.js';
+import { getObjectName } from '../packages/shared/src/inventory/objectName.js';
 
 const ARROWHEADS = 0x80000aa1;
 
@@ -58,7 +58,7 @@ describe('BUG.plural-name-arrowheadses: what the AC1999 server sends is what sho
     expect(obj.name).toBe('Bundle of Arrowheads');
     expect(obj.pluralName ?? '').toBe('');
     expect(obj.stackSize).toBe(5);
-    expect(getPluralName(obj.name, obj.pluralName)).toBe('Bundle of Arrowheadses');
+    expect(getObjectName(obj, 'plural')).toBe('Bundle of Arrowheadses');
   });
 
   it('with the 0x1 plural (odd-length AcString, realigned): "Bundles of Arrowheads", and the fields after it intact', () => {
@@ -66,7 +66,7 @@ describe('BUG.plural-name-arrowheadses: what the AC1999 server sends is what sho
     const obj = parse(a.inbound(create1999(ARROWHEADS, 'Bundle of Arrowheads', 'Bundles of Arrowheads'), 3)[0]);
     expect(obj.pluralName).toBe('Bundles of Arrowheads');
     expect([obj.value, obj.stackSize, obj.maxStackSize]).toEqual([10, 5, 25]);
-    expect(getPluralName(obj.name, obj.pluralName)).toBe('Bundles of Arrowheads');
+    expect(getObjectName(obj, 'plural')).toBe('Bundles of Arrowheads');
   });
 });
 

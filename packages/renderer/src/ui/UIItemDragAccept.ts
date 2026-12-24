@@ -423,19 +423,18 @@ export function vendorListHasDragArt(rule: 'eor' | 'ac1999', list: VendorDragLis
  *    the player carries goes on to VendorProfile_InqAcceptability (`sell`, the
  *    same shape as end of retail's DragItemAcceptable); one it does not carry
  *    is refused ("You can only sell items you are carrying" when not silent).
- * `sell` is null for an object the player does not carry. `isPlayer`: the
- * main-pack drag, whose sell-list verdict hangs on 0x004e5530 for the player
- * (not traced), so the sell list leaves it untouched.
+ * `sell` is null for an object the player does not carry. The main-pack drag
+ * is answered like any other: the player is not Openable (0x004e5530), so
+ * its contents don't count and the profile refuses a creature (the circle).
  */
 export function vendorListDragOverState(
   rule: 'eor' | 'ac1999',
   list: VendorDragList,
-  d: { draggedId: number; isPlayer?: boolean; sell: () => number | null },
+  d: { draggedId: number; sell: () => number | null },
 ): number | null {
   if (rule === 'eor') return list === 'sell' ? d.sell() : null;
   if (d.draggedId === 0) return null;
   if (list !== 'sell') return DRAG_ACCEPT_STATE.refuse;
-  if (d.isPlayer) return null;
   return d.sell() ?? DRAG_ACCEPT_STATE.refuse;
 }
 

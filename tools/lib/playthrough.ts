@@ -498,6 +498,27 @@ export interface RunOptions {
 
 export interface RunResult { records: StepRecord[]; aborted: string | null }
 
+/** Below this share of its health the gate character is made safe before the next step. */
+export const STEP_SAFE_BELOW = 0.75;
+
+/**
+ * --admin on the ACE servers, before a step: a character already hurt has what attacks it killed and is healed
+ * (LedgeEra.safety). The persistent ClassicACE character (30 health) was killed by
+ * Holtburg's chickens in four gate runs, twice in its first step after login (3287fc567270, 7301437c7cf5,
+ * be16de8c3353, 4b898686e65d), its admin-home heal having never worked there. A step's own fight is untouched. AC1999 is left alone: not seen, and its
+ * `@attackable off` stays set. Null when nothing was sent.
+ */
+export async function makeSafe(ctx: StepContext): Promise<string | null> {
+  if (!ctx.admin || ctx.era.key === 'ac1999-retail') return null;
+  const safety = LEDGE_ERAS[ctx.era.key]?.safety;
+  if (!safety) return null;
+  const p = await ctx.driver.probe();
+  if (p.screen !== 'world' || p.dead || p.health === null || p.health >= STEP_SAFE_BELOW) return null;
+  const cmds = safety(null);
+  for (const c of cmds) { await ctx.driver.chat(c); await ctx.driver.sleep(700); }
+  return `health ${Math.round(p.health * 100)}% before this step: ${cmds.join(', ')}`;
+}
+
 /** Run the steps in order, checking the client's health after each. A death or a failed required step ends the run. */
 export async function runPlaythrough(steps: Step[], ctx: StepContext, opts: RunOptions = {}): Promise<RunResult> {
   const { driver } = ctx;
@@ -518,6 +539,8 @@ export async function runPlaythrough(steps: Step[], ctx: StepContext, opts: RunO
     attributeLate();
     const t0 = driver.now();
     log(`── ${step.id}: ${step.title}`);
+    const safe = await makeSafe(ctx).catch((e: Error) => `could not make the character safe: ${e.message}`);
+    if (safe) { log(`   ${safe}`); driver.drain(); }
     let outcome: StepOutcome;
     try {
       outcome = await withTimeout(step.run(ctx), step.timeoutMs ?? opts.stepTimeoutMs ?? 180_000, step.id);
@@ -2112,9 +2135,9 @@ export function homeCommand(era: EraPlan): string | null {
   return LEDGE_ERAS[era.key]?.home ?? null;
 }
 
-/** The era's admin heal (ACE @heal, AccessLevel.Envoy: health, stamina and mana of yourself with nothing selected), or null. */
+/** The era's admin heal (the last of LedgeEra.safety: `@heal`, ClassicACE `@setvital health +99999`), or null. */
 export function healCommand(era: EraPlan): string | null {
-  return era.key === 'ac1999-retail' ? null : '@heal';
+  return era.key === 'ac1999-retail' ? null : LEDGE_ERAS[era.key]?.safety(null).at(-1) ?? null;
 }
 
 const cellText = (c: number | null): string => (c === null ? 'cell unknown' : `cell 0x${(c >>> 0).toString(16).toUpperCase().padStart(8, '0')}`);

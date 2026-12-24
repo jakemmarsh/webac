@@ -115,7 +115,7 @@ describe('scopeFor', () => {
     const s = scopeFor(['packages/network/src/PacketBuilder.ts']);
     expect(s.areas).toContain('broad');
     const ids = stepsForEra(s.steps, planIds('ac1999-retail'));
-    for (const id of ['option-defaults', 'walk-short', 'pack-scroll-sort', 'pack-bars', 'toolbar-relog', 'shield-relog', 'running-jump-coast', 'create-character-click', 'panel-create-spell', 'vendor-buy', 'kill'])
+    for (const id of ['option-defaults', 'walk-short', 'pack-scroll-sort', 'pack-bars', 'toolbar-relog', 'shield-relog', 'running-jump-coast', 'create-character-click', 'panel-create-spell', 'vendor-buy', 'vendor-main-pack', 'kill'])
       expect(ids, id).toContain(id);
   });
   it('byPath reports each file and its areas', () => {
@@ -135,6 +135,7 @@ describe('stepsForEra: aliases, dependencies, the era\'s own plan', () => {
     expect(stepsForEra(['panel-effects'], planIds('eor'))).toEqual(['vendor-buy', 'vendor-supplies', 'magic-mode', 'cast-self', 'panel-effects']);
     expect(stepsForEra(['loot-rest'], planIds('eor'))).toEqual(['kill', 'corpse-open', 'loot-rest']);
     expect(stepsForEra(['vendor-sell'], planIds('eor'))).toEqual(['vendor-buy', 'vendor-sell']);
+    expect(stepsForEra(['vendor-main-pack'], planIds('eor'))).toEqual(['vendor-buy', 'vendor-main-pack']);
   });
   it('a step the era lacks is dropped (the Create Spell page is 1999\'s); the implicit steps are never listed', () => {
     expect(stepsForEra(['panel-create-spell', 'enter-world'], planIds('eor'))).toEqual([]);

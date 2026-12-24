@@ -163,6 +163,8 @@ export interface ServerObject {
    *  not sent). Stack labels (toolbar strip, tooltips) of >=2 use this per
    *  retail GetObjectName(NAME_APPROPRIATE) @ 0058e6e0. */
   pluralName?: string;
+  /** pwd._material_type (undefined = none): getObjectName puts it in front of the name shown. */
+  materialType?: number;
   weenieClassId: number;
   setupId: number;
   /** PhysicsScriptTable DID from the wire (GAP.13) — PScript resolution root. */
@@ -1289,6 +1291,7 @@ export class ServerObjectManager {
       guid: data.guid,
       name: data.name,
       pluralName: data.pluralName || '',
+      materialType: data.materialType || undefined,
       weenieClassId: data.weenieClassId,
       setupId: data.setupId,
       peTableId: data.peTableId,
@@ -1641,6 +1644,7 @@ export class ServerObjectManager {
     // value, radar, use data — everything the UI reads off the record.
     obj.name = data.name;
     obj.pluralName = data.pluralName || '';
+    obj.materialType = data.materialType || undefined;
     obj.weenieClassId = data.weenieClassId;
     obj.iconId = data.iconId;
     obj.itemType = data.itemType;
@@ -1991,7 +1995,7 @@ export class ServerObjectManager {
 
       try {
         const createData: CreateObjectData = {
-          guid: obj.guid, name: obj.name, pluralName: obj.pluralName, weenieClassId: obj.weenieClassId,
+          guid: obj.guid, name: obj.name, pluralName: obj.pluralName, materialType: obj.materialType, weenieClassId: obj.weenieClassId,
           itemType: obj.itemType, position: obj.position, setupId: obj.setupId, motionTableId: obj.motionTableId,
           iconId: obj.iconId, physicsState: obj.physicsState, objectDescFlags: obj.objectDescFlags,
           itemsCapacity: obj.itemsCapacity ?? 0,

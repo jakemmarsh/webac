@@ -172,7 +172,7 @@
  * (sweptPortalTouch), so a band walk-in the server takes is counted as `portal_used`.
  */
 import { StandLedger, type StoodCause } from './StandLedger.js';
-import { BodyTrail, LastHit, type BlockerLookup, type HitEntry, type TrailEntry } from './BodyTrail.js';
+import { BodyTrail, LastHit, type BlockerLookup, type HitEntry, type HitPlace, type TrailEntry } from './BodyTrail.js';
 import { boundNetDiagnostics } from '@ac/network';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
 import type { MoveToPhase } from '../controllers/MoveToManager.js';
@@ -501,6 +501,9 @@ export const MAX_USED_EVENTS = 30;
  *   `player`, `object` (another server object: a door), `static`, `terrain` (a step refused with nothing hit: too
  *   steep, open sea, a ledge) or `cell`; m = from where the blocker stood for us to its last server position; wcid
  *   null for a player. It may be older than the AutonomousPosition: compare its ms with `apMs`.
+ * - `hitAt` (TELEM.unasked-move-hit-object, 2026-12-24): `[id, x, y]` of that collision: the DAT id of what `hit` ran into
+ *   (a static's Setup or GfxObj, a room's EnvCell; null: a server object, terrain) and where the body stood, m from
+ *   the origin of `fromCell`'s landblock. The place to give tools/probe-stuck-spots.ts.
  * - `mtsPrevDist`: m from the position the MoveToState before the last one carried to the placement (`mtsPrevCmd`,
  *   `mtsPrevMs` are that MoveToState's).
  * - `motion`: the motion our sequence was in when the body last moved, low 16 bits (0x05 walk, 0x07 run).
@@ -709,6 +712,7 @@ export function sentDistance(a: SentPoint | null, b: SentPoint | null): number |
   return finiteSentPoint(a) && finiteSentPoint(b) ? Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) : null;
 }
 /** TELEM.unasked-move-own-recall — when the page last asked for a teleport of its own, died, or used something, since the last arrival. */
+interface BodyReading { trail: TrailEntry[]; hit: HitEntry | null; hitAt: HitPlace | null }
 interface AskedFor { recallAt: number | null; diedAt: number | null; useAt: number | null }
 const nothingAsked = (): AskedFor => ({ recallAt: null, diedAt: null, useAt: null });
 
@@ -1151,6 +1155,8 @@ export interface PortalUnaskedMoveEvent extends Ids {
   /** TELEM.unasked-move-body-trail — see UNASKED_MOVE and BodyTrail. */
   trail: TrailEntry[];
   hit: HitEntry | null;
+  /** TELEM.unasked-move-hit-object — see UNASKED_MOVE and BodyTrail HitPlace. */
+  hitAt: HitPlace | null;
   mtsPrevDist: number | null;
   motion: number | null;
   tp: TeleportState;
@@ -1730,15 +1736,15 @@ export class PortalUseReporter {
   /** TELEM.unasked-move-body-trail — where our body is, every frame (main.ts, after its movement). */
   bodyAt(x: number, y: number, heading: number): void { this.trail.sample(this.now(), x, y, heading); }
   /** TELEM.unasked-move-body-trail — one physics step of our own body (LastHit.step). */
-  bodyStep(hitKey: number | string | null, lostM: number, sliding: boolean, indoors: boolean): void {
-    this.lastHit.step(this.now(), hitKey, lostM, sliding, indoors, this.opts.blocker ?? null);
+  bodyStep(hitKey: number | string | null, lostM: number, sliding: boolean, indoors: boolean, objId: number | null = null, x = NaN, y = NaN): void {
+    this.lastHit.step(this.now(), hitKey, lostM, sliding, indoors, this.opts.blocker ?? null, objId, x, y);
   }
   private readonly trail = new BodyTrail();
   private readonly lastHit = new LastHit();
   /** Read at an unasked PlayerTeleport: the body is Hidden from then until the arrival. */
-  private tpBody: { trail: TrailEntry[]; hit: HitEntry | null } | null = null;
-  private readBody(at: number): { trail: TrailEntry[]; hit: HitEntry | null } {
-    return { trail: this.trail.read(at), hit: this.lastHit.read(at) };
+  private tpBody: BodyReading | null = null;
+  private readBody(at: number): BodyReading {
+    return { trail: this.trail.read(at), hit: this.lastHit.read(at), hitAt: this.lastHit.place(at, this.sends.cell) };
   }
 
   /** TELEM.unasked-move-server-drift — the server sent a non-autonomous movement for our own body (main.ts onLocalPlayerServerMotion). */

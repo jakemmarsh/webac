@@ -27,6 +27,8 @@
  * duplicate check), so one objectId maps to at most one slot.
  */
 
+import { getObjectName } from '@ac/shared';
+
 /** One PlayerDescription shortcut record (ACE Shortcut.cs: Index u32 +
  *  ObjectId u32 + SpellId u16 + Layer u16). */
 export interface ShortcutRecord {
@@ -38,6 +40,9 @@ export interface ShortcutRecord {
 export interface ShortcutItemInfo {
   iconDid?: number;
   name: string;
+  pluralName?: string;
+  stackSize?: number;
+  materialType?: number;
   /** CORE.18.c.a — the shortcut is a UIItem: IconData::RenderIcons' inputs. */
   itemType?: number;
   uiEffects?: number;
@@ -277,7 +282,7 @@ export class ItemShortcutRestorer {
     this.slots[slot] = objectId;
     if (item) {
       this.pending.delete(objectId);
-      this.setIcon(slot, item.iconDid, item.name, item);
+      this.setIcon(slot, item.iconDid, getObjectName(item, 'singular'), item);
     } else {
       this.setIcon(slot, undefined, '');
       this.pending.set(objectId, slot);
@@ -304,7 +309,7 @@ export class ItemShortcutRestorer {
     placeInBackpack: boolean, quiet: boolean, pickUp: () => boolean = () => false,
   ): string | null {
     if (!objectId || !target) return null;
-    const name = target.name ?? target.item?.name ?? '';
+    const name = target.name ?? (target.item ? getObjectName(target.item) : '');
     if (target.eligible === false) return quiet ? null : shortcutIneligibleText(name);
     if (!target.owned) {
       if (!placeInBackpack) return quiet ? null : shortcutIneligibleText(name);
@@ -470,7 +475,7 @@ export class ItemShortcutRestorer {
       this.slots[sc.index] = sc.objectId;
       const item = getItem(sc.objectId);
       if (item) {
-        this.setIcon(sc.index, item.iconDid, item.name, item);
+        this.setIcon(sc.index, item.iconDid, getObjectName(item, 'singular'), item);
         restored++;
       } else {
         this.pending.set(sc.objectId, sc.index);
@@ -490,7 +495,7 @@ export class ItemShortcutRestorer {
     if (slot === undefined) return false;
     this.pending.delete(objectId);
     if (this.slots[slot] !== objectId) return false;
-    this.setIcon(slot, item.iconDid, item.name, item);
+    this.setIcon(slot, item.iconDid, getObjectName(item, 'singular'), item);
     return true;
   }
 

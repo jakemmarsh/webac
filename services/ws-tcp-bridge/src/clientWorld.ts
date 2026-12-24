@@ -805,6 +805,8 @@ export interface ClientPortalUnaskedMoveEvent extends WorldIds {
   /** TELEM.unasked-move-body-trail (2026-12-23) — our body since the last AutonomousPosition: [ms before, m along its heading, m to the right, degrees turned right]; its last collision; the previous MoveToState's position to the placement; the motion playing when it last moved. */
   trail: Array<[number, number | null, number | null, number | null]> | null;
   hit: [number, typeof PORTAL_HIT_KINDS[number], boolean, number | null, number | null] | null;
+  /** TELEM.unasked-move-hit-object (2026-12-24) — [DAT id of what `hit` ran into, body x, y in fromCell's landblock]; null from older pages. */
+  hitAt: [number | null, number, number] | null;
   mtsPrevDist: number | null;
   motion: number | null;
   tp?: PortalTeleportState;
@@ -858,6 +860,12 @@ function bodyHit(v: unknown): ClientPortalUnaskedMoveEvent['hit'] {
   const kind = pick(v[1], PORTAL_HIT_KINDS);
   if (ms === null || kind === null) return null;
   return [ms, kind, v[2] === true, metres(v[3], 100_000, 1), kind === 'player' ? null : uint(v[4], U32)];
+}
+/** [DAT id, m, m]. */
+function hitPlace(v: unknown): ClientPortalUnaskedMoveEvent['hitAt'] {
+  if (!Array.isArray(v) || v.length !== 3) return null;
+  const x = metres(v[1], 100_000, 2), y = metres(v[2], 100_000, 2);
+  return x === null || y === null ? null : [uint(v[0], U32), x, y];
 }
 function metres(v: unknown, max: number, decimals: 1 | 2): number | null {
   if (typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > max) return null;
@@ -937,6 +945,7 @@ function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, 
       echo: echoTrail(b.echo),
       trail: bodyTrail(b.trail),
       hit: bodyHit(b.hit),
+      hitAt: hitPlace(b.hitAt),
       mtsPrevDist: metres(b.mtsPrevDist, 100_000, 1),
       motion: uint(b.motion, 0xffff),
       ...teleportStateField(b.tp),

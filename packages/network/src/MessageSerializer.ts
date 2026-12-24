@@ -4147,6 +4147,8 @@ export interface VendorItemData {
   /** CORE.10.f — WeenieHeaderFlag.PluralName, kept for the toolbar stack
    *  label when a vendor row seeds the global selection ('' = not sent). */
   pluralName?: string;
+  /** BUG.item-material-name: WeenieHeaderFlag.MaterialType (absent = none), the material GetObjectName shows. */
+  materialType?: number;
   /** BUG.icon-overlay-underlay-dropped — see CreateObjectData.iconOverlayId doc. */
   iconOverlayId: number;
   /** BUG.icon-overlay-underlay-dropped — see CreateObjectData.iconUnderlayId doc. */
@@ -4334,7 +4336,8 @@ export function parseApproachVendor(payload: Uint8Array): ApproachVendorData | n
         if (weenieFlags & WeenieHeaderFlag.IconOverlay) iconOverlayId = r.readPackedDwordOfKnownType(0x06000000);
         let iconUnderlayId = 0;
         if (weenieFlags2 & WeenieHeaderFlag2.IconUnderlay) iconUnderlayId = r.readPackedDwordOfKnownType(0x06000000);
-        if (weenieFlags & WeenieHeaderFlag.MaterialType) r.readUInt32();
+        let materialType = 0;
+        if (weenieFlags & WeenieHeaderFlag.MaterialType) materialType = r.readUInt32();
         // BUG.cooldown-id-duration-discarded — captured (see parseCreateObject):
         // a vendor-stocked gem shows the same decile meter when the player is
         // on its shared cooldown.
@@ -4363,6 +4366,7 @@ export function parseApproachVendor(payload: Uint8Array): ApproachVendorData | n
           combatUse,
           maxStackSize,
           pluralName: pluralName || undefined,
+          materialType: materialType || undefined,
           iconOverlayId,
           iconUnderlayId,
           cooldownId,

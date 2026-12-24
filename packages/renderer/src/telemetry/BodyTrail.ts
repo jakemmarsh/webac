@@ -86,6 +86,13 @@ export type HitKind = typeof HIT_KINDS[number];
 /** `hit`: ms before the snap, kind, the blocker was dying, m from where it blocked us to its last server position, its wcid (never a player's). */
 export type HitEntry = [ms: number, kind: HitKind, dying: boolean, offM: number | null, wcid: number | null];
 
+/**
+ * TELEM.unasked-move-hit-object (2026-12-24) — `hitAt`, where the body stood at that hit and what it was built from:
+ * `[id, x, y]`. `id`: a static's Setup / GfxObj id, a room's EnvCell id, null for a server object or terrain. `x`, `y`:
+ * m (0.01) from the origin of the landblock the server last had us in (`fromCell`). A place in the game world only.
+ */
+export type HitPlace = [objId: number | null, x: number, y: number];
+
 /** What main.ts knows of a server object that blocked us. */
 export interface Blocker { kind: 'creature' | 'player' | 'object'; dying: boolean; offM: number | null; wcid: number | null }
 export type BlockerLookup = (guid: number) => Blocker | null;
@@ -109,20 +116,27 @@ export class LastHit {
   private readAt = NaN;
   private kind: HitKind = 'static';
   private blocker: Blocker | null = null;
+  private objId: number | null = null;
+  private x = NaN;
+  private y = NaN;
 
   /**
    * One physics step of our own body. `key`: the collision source that stopped or turned it (DungeonCollision.blockedBy;
    * null: none); `lostM`: how much of the asked step it did not make; `sliding`: the step began with a sliding normal
    * from an earlier contact, along which the sweep turns it without testing the blocker again (OutdoorMovement
-   * sweepTransition): the same hit goes on.
+   * sweepTransition): the same hit goes on. `objId`: the DAT id behind `key` (DungeonCollision.sourceObjectId); `x`, `y`:
+   * the body after the step (world m, x east / y north).
    */
-  step(now: number, key: number | string | null, lostM: number, sliding: boolean, indoors: boolean, lookup: BlockerLookup | null): void {
+  step(now: number, key: number | string | null, lostM: number, sliding: boolean, indoors: boolean, lookup: BlockerLookup | null, objId: number | null = null, x = NaN, y = NaN): void {
+    if (key !== null) this.objId = objId;
+    if (key !== null || lostM > LOST_MIN_M) { this.x = x; this.y = y; }
     if (key === null) {
       if (!(lostM > LOST_MIN_M)) return;
       if (sliding && this.key !== null) key = this.key;
       else {
         this.key = null;
         this.blocker = null;
+        this.objId = null;
         this.kind = indoors ? 'cell' : 'terrain';
         this.at = now;
         return;
@@ -139,7 +153,14 @@ export class LastHit {
     this.readAt = now;
   }
 
-  clear(): void { this.key = null; this.blocker = null; this.at = NaN; this.readAt = NaN; }
+  clear(): void { this.key = null; this.blocker = null; this.objId = null; this.x = NaN; this.y = NaN; this.at = NaN; this.readAt = NaN; }
+
+  /** `hitAt` of the hit read() gives, in the frame of `cell`'s landblock; null without a hit or a cell. */
+  place(now: number, cell: number | null): HitPlace | null {
+    if (!(now - this.at <= HIT_MAX_AGE_MS) || cell === null || !Number.isFinite(this.x) || !Number.isFinite(this.y)) return null;
+    const r100 = (v: number): number => Math.round(Math.max(-99_999, Math.min(99_999, v)) * 100) / 100 + 0;
+    return [this.objId, r100(this.x - ((cell >>> 24) & 0xff) * 192), r100(this.y - ((cell >>> 16) & 0xff) * 192)];
+  }
 
   read(now: number): HitEntry | null {
     if (!(now - this.at <= HIT_MAX_AGE_MS)) return null;

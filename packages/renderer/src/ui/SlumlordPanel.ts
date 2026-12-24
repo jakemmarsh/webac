@@ -60,7 +60,7 @@
  *    `CloseRentPaymentByProxyConfirmationDialog @ 004c8df0`: Yes → MakePayment
  *    (when paid in full / the list is non-empty); No → SetVisible(0).
  */
-import { COINSTACK_WCID, ItemType, getAppropriateName } from '@ac/shared';
+import { COINSTACK_WCID, ItemType, getObjectName, type ObjectNameSource } from '@ac/shared';
 import { composeHousePaymentText, composeHousePaymentText2, type HousePaymentEntry } from './HousePanelText.js';
 import { uiItemDragAcceptState } from './UIItemDragAccept.js';
 
@@ -282,6 +282,8 @@ export interface SlumlordDragItem {
   guid: number;
   name: string;
   pluralName?: string;
+  /** pwd._material_type: getObjectName puts it in front of the name shown. */
+  materialType?: number;
   weenieClassId: number;
   itemType: number;
   stackSize: number;
@@ -405,21 +407,12 @@ export function slumlordDragAcceptState(
   return uiItemDragAcceptState(item?.guid ?? 0, () => slumlordDragItemAcceptable(op, profile, staged, item!, true).acceptable, isAlias);
 }
 
-/**
- * ACCWeenieObject::GetObjectName(NAME_APPROPRIATE) @ 0058e6e0: a stack of 2+
- * is named plural — the server's PluralName, else the singular with "s" /
- * "es" appended client-side ("Pyreals": weenie 273 has no PluralName).
- */
-export function slumlordAppropriateName(item: Pick<SlumlordDragItem, 'name' | 'pluralName' | 'stackSize'>): string {
-  return getAppropriateName(item.name, item.pluralName, Math.floor(item.stackSize));
-}
-
 /** AcceptDragObject's success notice for the split gesture (.rdata 0x7b6bf0): a status line, not a refusal. */
 export const SLUMLORD_SPLIT_NOTICE_TEMPLATE = 'Splitting the %s before adding to housing panel';
 
 /** AcceptDragObject's success notice for the split gesture (.rdata 0x7b6bf0). */
-export function slumlordSplitNotice(item: Pick<SlumlordDragItem, 'name' | 'pluralName' | 'stackSize'>): string {
-  return SLUMLORD_SPLIT_NOTICE_TEMPLATE.replace('%s', () => slumlordAppropriateName(item));
+export function slumlordSplitNotice(item: ObjectNameSource): string {
+  return SLUMLORD_SPLIT_NOTICE_TEMPLATE.replace('%s', () => getObjectName(item));
 }
 
 /** RecvNotice_FailedHouseTransaction: the slumlord to QueryLord — m_iidOwner when one was ever set, else nothing. */

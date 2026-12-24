@@ -82,6 +82,7 @@ describe('populateDungeonCollision dispatch (FAITHFUL.116 / FAITHFUL.118: by Por
     const keys: string[] = [];
     const collision = {
       addCell: () => {},
+      nameSource: () => {},
       addGfxObjCollision: (key: unknown, g: { id: number }) => { keys.push(`${String(key)}#${g.id.toString(16)}`); },
     } as unknown as DungeonCollision;
     const sources: DungeonCollisionSources = {

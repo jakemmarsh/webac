@@ -8,7 +8,7 @@ import {
   renderReport, runPlaythrough, selectSteps,
 } from '../tools/lib/playthrough.ts';
 import {
-  type ChargenPoll, type GridCell, type GridState, type MoveSample, ADMIN_COMMANDS, REGRESSION_STEP_IDS, RETAIL_COAST_PER_MPS,
+  type ChargenPoll, type GridCell, type GridState, type MoveSample, ADMIN_COMMANDS, judgeMainPackDrop, REGRESSION_STEP_IDS, RETAIL_COAST_PER_MPS,
   bottomRowAt, capacityBarFraction, coastFromSamples, fillNeeded, freeShortcutSlot, judgeChargenWait, judgeCoast, judgeMeter,
   judgeOptionDefaults, judgeScrollKept, judgeShortcutIcon, lastWield, optionDefaultsFor, optionDefaultsStep, parseWieldLine, pickDragPair,
   regressionSteps, rowOf, scrollTargetFor, shieldRelogStep, structureBarFraction, usedTool, sidePackFiller, visibleRowsOf, withRegressionSteps,
@@ -63,6 +63,28 @@ describe('regression steps: where they run and --only', () => {
     expect(md).toMatch(/Not run this time \(--only\): .*`option-defaults`.*`pack-scroll-sort`/);
     expect(md).not.toMatch(/Not run this time[^\n]*`pack-bars`/);
     expect(md).toMatch(/\| 2 \| bars \(`pack-bars`\) \| ok \|/);
+  });
+});
+
+describe('vendor-main-pack: what dropping the main pack on a vendor must do (webac#40)', () => {
+  const row = (over = {}) => ({ name: 'Apple', worn: false, inSidePack: false, isPack: false, ...over });
+  const good = { tab: 2, listed: [row()], notices: ['Selling contents of Tester'] };
+  it('end of retail and Dark Majesty: loose items and the line; the old silent drop fails', () => {
+    for (const e of ['eor', 'classicace-customdm']) {
+      expect(judgeMainPackDrop(e, good)).toEqual([]);
+      expect(judgeMainPackDrop(e, { ...good, listed: [] })).toEqual([]); // nothing the vendor buys
+      expect(judgeMainPackDrop(e, { tab: 0, listed: [], notices: [] })).toHaveLength(2);
+      expect(judgeMainPackDrop(e, { ...good, listed: [row({ worn: true }), row({ inSidePack: true }), row({ isPack: true })] })).toHaveLength(3);
+    }
+  });
+  it('1999 refuses it and lists nothing', () => {
+    const refused = { tab: 2, listed: [], notices: ['That item cannot be sold here'] };
+    expect(judgeMainPackDrop('ac1999-retail', refused)).toEqual([]);
+    expect(judgeMainPackDrop('ac1999-retail', good)).toHaveLength(2);
+  });
+  it('runs right after the vendor steps', () => {
+    const ids = plan('eor').map((s) => s.id);
+    expect(ids.indexOf('vendor-main-pack')).toBe(ids.indexOf('vendor-supplies') + 1);
   });
 });
 

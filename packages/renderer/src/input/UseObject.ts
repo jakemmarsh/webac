@@ -18,6 +18,7 @@
  * 0x7e2af8 door, 0x7e2aa0 dove, 0x7e2a70 cannot-be-used.
  */
 
+import { getObjectName } from '@ac/shared';
 import { isRetailContainer } from '../inventory/RetailIsContainer.js';
 
 /** PublicWeenieDesc._bitfield (ACE ObjectDescriptionFlag) bits UseObject reads. */
@@ -67,6 +68,7 @@ export function leastLimitedSourceUse(useability: number): number {
 /** The PublicWeenieDesc slice DetermineUseResult / UseObject read. */
 export interface UseSubject {
   guid: number;
+  /** GetObjectNameWide(NAME_APPROPRIATE), for the status and refusal lines. */
   name: string;
   containerId: number;
   wielderId: number;
@@ -109,6 +111,9 @@ export function isComponentPack(wcid: number, packWcids: ReadonlySet<number>): b
 /** An item in our packs or worn (playerState inventory / equipment). */
 export interface OwnedUseItem {
   name: string;
+  pluralName?: string;
+  stackSize?: number;
+  materialType?: number;
   containerId?: number;
   /** pwd._itemsCapacity / _containersCapacity (a side pack's; ACCWeenieObject::IsContainer reads them). */
   itemsCapacity?: number;
@@ -135,7 +140,7 @@ export function ownedUseSubject(guid: number, item: OwnedUseItem, playerGuid = 0
   // case 2 (PlaceInBackpack: unwield into the pack), not to AutoWield.
   const worn = (item.slot ?? 0) !== 0;
   return {
-    guid, name: item.name, containerId: worn ? 0 : item.containerId ?? 0, wielderId: worn ? playerGuid : 0,
+    guid, name: getObjectName(item), containerId: worn ? 0 : item.containerId ?? 0, wielderId: worn ? playerGuid : 0,
     bitfield: item.objectDescFlags ?? 0,
     itemsCapacity: item.itemsCapacity ?? 0, containersCapacity: item.containersCapacity ?? 0,
     itemType: item.itemType ?? 0, combatUse: item.combatUse ?? 0,

@@ -102,6 +102,7 @@ export interface SalvageCandidate {
   pluralName?: string;
   stackSize?: number;
   containerId?: number;
+  /** pwd._material_type: what makes it salvageable, and the material in its name. */
   materialType?: number;
   structure?: number;
   objectDescFlags?: number;

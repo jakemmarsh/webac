@@ -131,7 +131,7 @@ describe('ledgeVerdict over sample runs (tools/lib/ledge-drop.ts)', () => {
   });
 
   it('the safety commands per era: ACE family smite + heal; AC1999 instakill + attackable off + sethealth when hurt', () => {
-    expect(ledgeEra('dm').safety(null)).toEqual(['@smite all', '@heal']);
+    expect(ledgeEra('dm').safety(null)).toEqual(['@smite all', '@setvital health +99999']);
     expect(ledgeEra('eor').safety({ cur: 10, max: 50 })).toEqual(['@smite all', '@heal']);
     expect(ledgeEra('1999').safety({ cur: 10, max: 50 })).toEqual(['@instakill 60', '@attackable off', '@sethealth 50']);
     expect(ledgeEra('1999').safety({ cur: 50, max: 50 })).toEqual(['@instakill 60', '@attackable off']);

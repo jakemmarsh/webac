@@ -20,7 +20,7 @@
 
 import { EquipMask } from '../game-types.js';
 import { CombatUse } from '../combat/CombatSystem.js';
-import { getPluralName } from './objectName.js';
+import { getObjectName } from './objectName.js';
 
 /** Retail UI_SLOT_SIDE — which hand/side a gesture prefers (rings, wrists,
  *  dual wield). Double-click uses Right (DetermineUseResult case 3);
@@ -56,6 +56,7 @@ export interface AutoWieldItem {
   /** For the "You cannot wield more %s" line (GetObjectNameWide NAME_PLURAL). */
   name?: string;
   pluralName?: string;
+  materialType?: number;
 }
 
 /** The ACCWeenieObject fields IsMergeAttemptLegal reads off a wielded stack. */
@@ -325,7 +326,7 @@ export function resolveAutoWield(
       block(EquipMask.MissileAmmo);
     } else {
       legalityNotice = AUTOWIELD_CANNOT_WIELD_MORE.replace(
-        '%s', getPluralName(item.name ?? '', item.pluralName));
+        '%s', () => getObjectName({ ...item, name: item.name ?? '' }, 'plural'));
     }
   }
 

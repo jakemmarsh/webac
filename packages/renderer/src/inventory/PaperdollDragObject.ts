@@ -50,7 +50,7 @@
  * swaps: the occupant to the pack, then the wield (INV-4).
  */
 
-import { resolveAutoWield, blocksUseOfShield, getAppropriateName, UISlotSide, AUTOWIELD_RINGS_FULL, type ShieldBlockRule } from '@ac/shared';
+import { resolveAutoWield, blocksUseOfShield, getObjectName, UISlotSide, AUTOWIELD_RINGS_FULL, type ShieldBlockRule } from '@ac/shared';
 
 /** The wearable EquipMask bits AcceptPaperDollDragObject / AutoWearIsLegal test (clothing + armor + cloak; jewelry and weapons are not worn). */
 export const PAPERDOLL_WEARABLE_MASK = 0x8007fff;
@@ -99,6 +99,8 @@ export interface PaperdollDropObject {
   weenieClassId?: number;
   name: string;
   pluralName?: string;
+  /** pwd._material_type: getObjectName puts it in front of the name shown. */
+  materialType?: number;
   stackSize?: number;
   maxStackSize?: number;
   /** tradeState == 1 — listed in a secure trade. */
@@ -144,9 +146,9 @@ export interface PaperdollDropOutcome {
   swap?: { side: UISlotSide };
 }
 
-const fmt = (template: string, name: string) => template.replace('%s', name);
+const fmt = (template: string, name: string) => template.replace('%s', () => name);
 /** GetObjectNameWide(NAME_APPROPRIATE = 2). */
-const appropriate = (o: PaperdollDropObject) => getAppropriateName(o.name, o.pluralName, o.stackSize);
+const appropriate = (o: PaperdollDropObject) => getObjectName(o);
 
 /** CPlayerSystem::AutoWear @ 005601c0 / AutoWearIsLegal @ 0055ef40 with param_3 = 0. */
 function autoWear(obj: PaperdollDropObject, ctx: PaperdollWearContext): PaperdollDropOutcome {
@@ -185,7 +187,7 @@ function autoWieldIllegal(obj: PaperdollDropObject, ctx: PaperdollWearContext): 
     return fmt(PAPERDOLL_STRINGS.cannotBeUsedWith, appropriate(weapon));
   }
   if ((valid & SHIELD) !== 0 && weapon && blocksUseOfShield({ ...weapon, validLocations: weapon.validLocations ?? 0 }, ctx.shieldBlockRule)) {
-    return fmt(PAPERDOLL_STRINGS.shieldNotWithWeapon, weapon.name);
+    return fmt(PAPERDOLL_STRINGS.shieldNotWithWeapon, getObjectName(weapon, 'singular'));
   }
   if ((valid & HELD) !== 0 && ctx.inCombat && ((obj.itemType ?? 0) & ITEM_TYPE_CASTER) === 0) {
     return fmt(PAPERDOLL_STRINGS.cannotHoldInCombat, appropriate(obj));
@@ -253,7 +255,7 @@ function autoWield(obj: PaperdollDropObject, side: UISlotSide, ctx: PaperdollWea
     {
       id: obj.id, validLocations: valid, combatUse: obj.combatUse, itemType: obj.itemType, ammoType: obj.ammoType, weenieClassId: obj.weenieClassId,
       stackSize: obj.stackSize, maxStackSize: obj.maxStackSize, inTrade: obj.inTrade, dragAmount: obj.dragAmount,
-      name: obj.name, pluralName: obj.pluralName,
+      name: obj.name, pluralName: obj.pluralName, materialType: obj.materialType,
     },
     occupiedMask, equippedAt, side, false,
     (id) => ctx.equipped.find((e) => e.id === id),

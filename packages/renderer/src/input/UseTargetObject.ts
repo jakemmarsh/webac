@@ -16,12 +16,14 @@
  * {@link resolveUseTarget} is the single lookup, every kind of known object answers it, and null
  * means exactly "retail has no weenie": nothing printed, nothing sent.
  */
-import { getAppropriateName, ItemType, ObjectDescriptionFlag } from '@ac/shared';
+import { getObjectName, ItemType, ObjectDescriptionFlag } from '@ac/shared';
 
 /** One object as a lookup knows it (the PublicWeenieDesc fields the check reads). */
 export interface UseTargetRecord {
   name: string;
   pluralName?: string;
+  /** pwd._material_type: getObjectName puts it in front of the name shown. */
+  materialType?: number;
   stackSize?: number;
   itemType?: number;
   objectDescFlags?: number;
@@ -75,7 +77,7 @@ function fromRecord(guid: number, r: UseTargetRecord, owned: boolean): UseTarget
   const flags = r.objectDescFlags === undefined ? undefined : r.objectDescFlags >>> 0;
   return {
     guid,
-    name: getAppropriateName(r.name, r.pluralName, r.stackSize),
+    name: getObjectName(r),
     itemType: (r.itemType ?? 0) >>> 0,
     stackSize: r.stackSize ?? 0,
     objectDescFlags: flags,

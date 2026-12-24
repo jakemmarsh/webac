@@ -117,6 +117,22 @@ describe('playthrough: health after a step', () => {
 });
 
 describe('playthrough: the run', () => {
+  it('--admin on ACE: a hurt character is made safe before the next step; a healthy one, no --admin and AC1999 type nothing', async () => {
+    const run = async (era: string, admin: boolean, health: number, screen = HEALTHY.screen) => {
+      const d = new FakeDriver();
+      d.probes = [{ ...HEALTHY, health, screen }];
+      d.handlers.onChat = () => { d.sig.chat.push('You smite the Chick!'); };
+      let typedBefore = -1;
+      const res = await runPlaythrough([step('a', async () => { typedBefore = d.chats.length; return ok('x'); })], { ...ctxOf(d, era), admin });
+      return { chats: d.chats, typedBefore, status: res.records[0].status, chatOfStep: res.records[0].signals.chat };
+    };
+    expect(await run('classicace-customdm', true, 10 / 30)).toEqual({ chats: ['@smite all', '@setvital health +99999'], typedBefore: 2, status: 'ok', chatOfStep: [] });
+    expect((await run('eor', true, 0.5)).chats).toEqual(['@smite all', '@heal']);
+    expect((await run('classicace-customdm', true, 0.9)).chats).toEqual([]);
+    expect((await run('classicace-customdm', false, 0.1)).chats).toEqual([]);
+    expect((await run('ac1999-retail', true, 0.1)).chats).toEqual([]);
+    expect((await run('classicace-customdm', true, 0.1, 'charselect')).chats).toEqual([]);
+  });
   it('records each step; a health problem turns an ok step into FAIL; a skip stays a skip', async () => {
     const d = new FakeDriver();
     const steps = [

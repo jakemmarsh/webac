@@ -39,7 +39,7 @@ import { CLIENT_NOTICES } from '../packages/renderer/src/ui/ClientNotices.js';
 import { shortcutDropIntoContainer1999 } from '../packages/renderer/src/network/itemShortcutRestore.js';
 import { eraClientRules } from '../packages/renderer/src/era/EraFeatures.js';
 import { eraProfile } from '../packages/renderer/src/era/EraProfiles.js';
-import { mountGameUI, type GameUIFixture } from './_harness/gameui.js';
+import { mountGameUI, stubLayoutRenderer, type GameUIFixture } from './_harness/gameui.js';
 
 const RING = DRAG_ACCEPT_STATE.accept;
 const CIRCLE = DRAG_ACCEPT_STATE.refuse;
@@ -169,10 +169,9 @@ describe('the era rules (UIItemDragAccept)', () => {
     expect(vendorListDragOverState('ac1999', 'sell', { draggedId: 5, sell: sell(RING) })).toBe(RING);
     expect(vendorListDragOverState('ac1999', 'sell', { draggedId: 5, sell: sell(CIRCLE) })).toBe(CIRCLE);
     expect(vendorListDragOverState('ac1999', 'sell', { draggedId: 5, sell: sell(null) })).toBe(CIRCLE); // not carried
-    // No drag: untouched; the main-pack drag on the sell list: untouched (0x004e5530 not traced).
+    // No drag: untouched. (The main-pack drag asks `sell` like any other: the GameUI half below.)
     expect(vendorListDragOverState('ac1999', 'sell', { draggedId: 0, sell: sell(RING) })).toBeNull();
-    expect(vendorListDragOverState('ac1999', 'sell', { draggedId: 9, isPlayer: true, sell: sell(RING) })).toBeNull();
-    expect(vendorListDragOverState('ac1999', 'items', { draggedId: 9, isPlayer: true, sell: sell(RING) })).toBe(CIRCLE);
+    expect(vendorListDragOverState('ac1999', 'items', { draggedId: 9, sell: sell(RING) })).toBe(CIRCLE);
   });
 
   describe('toolbar shortcut slots', () => {
@@ -243,44 +242,6 @@ describe('the era rules (UIItemDragAccept)', () => {
 });
 
 // ── The real GameUI ──────────────────────────────────────────────────────────
-
-/** A LayoutRenderer stand-in whose handles create any element asked for. */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function stubLayoutRenderer(H: GameUIFixture): any {
-  const doc = H.win.document;
-  const makeHandle = (parent: HTMLElement) => {
-    const root = doc.createElement('div');
-    parent.appendChild(root);
-    const elements = new Map<number, HTMLElement>();
-    const get = elements.get.bind(elements);
-    elements.get = (id: number) => {
-      let el = get(id);
-      if (!el) {
-        el = doc.createElement('div') as HTMLElement;
-        el.dataset.elementId = `0x${id.toString(16)}`;
-        el.style.width = '480px';
-        root.appendChild(el);
-        elements.set(id, el);
-      }
-      return el;
-    };
-    const noop = () => {};
-    return {
-      root, layout: { elements: [] }, elements, descs: new Map(),
-      setText: noop, setFill: noop, setVisible: noop, setState: noop, setPalette: noop, setInteractive: noop,
-      setScrollable: () => ({ contentEl: doc.createElement('div'), setPosition: noop, scrollToBottom: noop, appendContent: noop }),
-      setDraggable: noop, setDropTarget: noop, setTexture: noop, onClick: noop, resizeSubtree: noop,
-      destroy: () => root.remove(), moveTo: noop, close: () => root.remove(), bringToFront: noop,
-    };
-  };
-  return {
-    render: (_id: number, parent: HTMLElement) => makeHandle(parent),
-    renderPanel: (_id: number, parent: HTMLElement) => makeHandle(parent),
-    getTextureDataURLWithAlpha: () => null,
-    getResolvedLayout: () => null,
-    setFontResolver: () => {},
-  };
-}
 
 const ARROWS = 0x8000aaaa;
 const CHEST = 0x70112233;
@@ -381,10 +342,11 @@ for (const era of ['eor', 'classic-dereth', 'ac1999-retail'] as const) {
         endPackDrag(cell);
       });
 
-      it(is1999 ? 'the main-pack drag (the player, a creature): the circle; nothing is accepted'
-        : 'the main-pack drag: the arrow, as for any object (004bd180); nothing is accepted', () => {
+      it(is1999 ? 'the main-pack drag (the player, a creature): the circle; the drop answers with a line'
+        : 'the main-pack drag: the arrow, as for any object (004bd180); the drop answers with a line', () => {
         const main = mainPackDrag();
-        expect(fire(button(), 'dragover').defaultPrevented).toBe(false);
+        // HandleDropRelease @ 004be7c0 takes any object: PlaceInBackpack refuses the player out loud.
+        expect(fire(button(), 'dragover').defaultPrevented).toBe(true);
         expect(art().dataset.acState).toBe(is1999 ? '10000041' : '10000046');
         fire(button(), 'dragleave');
         expect(art().dataset.acState).toBe('1000003f');
@@ -596,11 +558,11 @@ for (const era of ['eor', 'classic-dereth', 'ac1999-retail'] as const) {
     });
 
     describe('the panels\' DragItemAcceptable under the main-pack drag (VISUAL.eor-main-pack-drag-art)', () => {
-      it('trade, salvage and vendor sell: the ring (owned, carries items); slumlord with no payment allowed: the circle', () => {
+      it('trade, salvage and vendor sell: the ring (owned, carries items; 1999\'s sell list: the circle, the player is not Openable); slumlord with no payment allowed: the circle', () => {
         const main = mainPackDrag();
         expect(ui.tradeDragAcceptStateForCurrentDrag()).toBe(RING);
         expect(ui.salvageDragAcceptStateForCurrentDrag()).toBe(RING);
-        expect(ui.vendorSellDragAcceptStateForCurrentDrag()).toBe(RING);
+        expect(ui.vendorSellDragAcceptStateForCurrentDrag()).toBe(is1999 ? CIRCLE : RING);
         expect(ui.slumlordDragAcceptStateForCurrentDrag('buy')).toBe(CIRCLE);
         fire(main, 'dragend');
         ui.settleItemDragWaiting?.();
@@ -747,13 +709,13 @@ for (const era of ['eor', 'classic-dereth', 'ac1999-retail'] as const) {
         }
       });
 
-      it(is1999 ? 'the main-pack drag: the circle on the wares, untouched on the selling list'
+      it(is1999 ? 'the main-pack drag: the circle on the wares and on the selling list (0x004e5530: the player is not Openable)'
         : 'the main-pack drag: DragItemAcceptable(player) on the selling list (it carries items: the ring), nothing on the wares', () => {
         for (const id of [ITEMS, SELL]) {
           const c = listCells(id)[0];
           const main = mainPackDrag();
           fire(c, 'dragover');
-          expect(stateOf(c), id.toString(16)).toBe(String(is1999 ? (id === ITEMS ? CIRCLE : NONE) : (id === SELL ? RING : NONE)));
+          expect(stateOf(c), id.toString(16)).toBe(String(is1999 ? CIRCLE : (id === SELL ? RING : NONE)));
           fire(c, 'dragleave');
           fire(main, 'dragend');
           ui.settleItemDragWaiting?.();

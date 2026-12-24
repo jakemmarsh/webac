@@ -22,8 +22,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   InventoryRequest, InventoryRequestTracker, ATTEMPT_FAILED_VERB, ATTEMPT_FAILED_SUFFIX,
-  attemptFailedObjectName, attemptFailedVerbLine, attemptFailedSuffix, attemptFailedText,
-  getPluralName, getAppropriateName, WeenieError, weenieErrorText, weenieErrorTextType,
+  attemptFailedVerbLine, attemptFailedSuffix, attemptFailedText,
+  getObjectName, WeenieError, weenieErrorText, weenieErrorTextType,
 } from '@ac/shared';
 import {
   GameActionType, buildPutItemInContainerPayload, buildGetAndWieldItemPayload, buildStackableMergePayload,
@@ -81,12 +81,12 @@ describe('CORE.17.k.c.a — the verb line per pending request', () => {
     expect(attemptFailedVerbLine(InventoryRequest.ShopEvent, SWORD)).toBe('');
   });
 
-  it('attemptFailedObjectName is GetObjectName(NAME_PLURAL) / (NAME_APPROPRIATE) — the shared helpers', () => {
-    expect(attemptFailedObjectName(SWORD, 'plural')).toBe(getPluralName('Sword', undefined));
-    expect(attemptFailedObjectName(ARROWS, 'appropriate')).toBe(getAppropriateName('Arrow', undefined, 20));
-    expect(attemptFailedObjectName(SWORD, 'appropriate')).toBe('Sword');
-    expect(getPluralName('Sword', '')).toBe('Swords'); // an EMPTY server plural falls through like retail's m_len == 1 check
-    expect(getPluralName('', undefined)).toBe('');
+  it('the names are GetObjectName(NAME_PLURAL) / (NAME_APPROPRIATE) — the shared getObjectName', () => {
+    expect(getObjectName(SWORD, 'plural')).toBe('Swords');
+    expect(getObjectName(ARROWS, 'appropriate')).toBe('Arrows');
+    expect(getObjectName(SWORD, 'appropriate')).toBe('Sword');
+    expect(getObjectName({ name: 'Sword', pluralName: '' }, 'plural')).toBe('Swords'); // an EMPTY server plural falls through like retail's m_len == 1 check
+    expect(getObjectName({ name: '' }, 'plural')).toBe('');
   });
 });
 

@@ -142,8 +142,8 @@ export function addCreatureObstacles(
     if (!hasPhysicsBSP && model.cylSpheres.length === 0 && model.spheres.length === 0) continue;
     const frames = hasPhysicsBSP ? b.partFrames : undefined;
     const shapes: ObjectPhysicsModel = frames
-      ? { ...model, hasPhysicsBSP, parts: model.parts.map((p, i) => (frames[i] ? { ...p, frame: frames[i]! } : p)) }
-      : { ...model, hasPhysicsBSP };
+      ? { ...model, objId: undefined, hasPhysicsBSP, parts: model.parts.map((p, i) => (frames[i] ? { ...p, frame: frames[i]! } : p)) }
+      : { ...model, objId: undefined, hasPhysicsBSP };
     keys.push(...addObjectCollision(collision, (kind, i) => `creature:${b.guid}:${kind}${i}`, shapes,
       { x: b.worldX, y: b.worldZ, z: b.worldY }, b.quat, b.scale || 1, 0, 0));
   }

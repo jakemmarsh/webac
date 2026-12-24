@@ -70,11 +70,11 @@ export { EquipmentSystem, OptimisticEquipmentTracker } from './inventory/Equipme
 export { resolveAutoWield, blocksUseOfShield, isMergeAttemptLegal, UISlotSide, AUTOWIELD_CANNOT_WIELD_MORE, AUTOWIELD_RINGS_FULL, AUTOWIELD_MOVING_TO_BACKPACK, AUTOWIELD_CANNOT_UNWIELD_SUFFIX, autoWieldMovingLine, autoWieldRetryDue, type ShieldBlockRule } from './inventory/AutoWield.js';
 export type { AutoWieldItem, AutoWieldResolution, AutoWieldStack, EquippedLookup, PendingAutoWieldRetry } from './inventory/AutoWield.js';
 export type { EquippedItem, WieldRequirement, EquipResult, PendingEquipmentAction } from './inventory/EquipmentSystem.js';
-export { getAppropriateName, getPluralName } from './inventory/objectName.js';
+export { getObjectName, type ObjectNameSource, type ObjectNameType } from './inventory/objectName.js';
 export {
   InventoryRequest, InventoryRequestTracker, ATTEMPT_FAILED_VERB, ATTEMPT_FAILED_SUFFIX,
   INVENTORY_REQUEST_PENDING_TEXT, INVENTORY_REQUEST_ATTACKING_TEXT, inventoryRequestRefusalText,
-  attemptFailedObjectName, attemptFailedVerbLine, attemptFailedSuffix, attemptFailedText,
+  attemptFailedVerbLine, attemptFailedSuffix, attemptFailedText,
   INVENTORY_REQUEST_WATCHDOG_1999_SECONDS,
 } from './inventory/InventoryRequest.js';
 export type { AttemptFailedNameType, AttemptFailedVerb, AttemptFailedObject, PendingInventoryRequest, InventoryRequestRefusal, InventoryRequestTrackerOptions } from './inventory/InventoryRequest.js';
@@ -159,7 +159,7 @@ export type { CastTargetResolution, TalismanTargetTypes } from './magic/CastTarg
 export { SPELL_COMPONENT_DID_MAPPER_ID, SPELL_COMPONENTS_MISSING_TEXT, spellComponentsSatisfied, appropriateSpellFormula, scarabOnlyFormula, componentPowerLevel, INFUSED_MAGIC_AUGMENTATION_INT, PRISMATIC_TAPER_COMPONENT_ID } from './magic/SpellComponentCheck.js';
 
 // Loot materials (Phase 27)
-export { MaterialType, MATERIAL_NAMES, getMaterialName } from './loot/MaterialTypes.js';
+export { MaterialType, MATERIAL_NAMES, getMaterialName, inqMaterialName } from './loot/MaterialTypes.js';
 
 // Vitae (Phase 28)
 export { VitaeSystem, vitaeCpPoolThreshold, vitaeCpPoolThreshold1999, VITAE_COST_CAP_1999 } from './systems/DeathSystem.js';

@@ -153,6 +153,18 @@ describe.skipIf(!domWindow)('webac#25 — the toolbar shortcut slots carry the U
     expect(fillPx(bar(slot(0)))).toBe('15px');
   });
 
+  it('the slot\'s tooltip counts its stack and follows it (UpdateTooltip @ 0x004e1cb0; webac#41 sweep)', () => {
+    const arrows = (stackSize: number) => [...ITEMS().filter((it) => it.id !== KIT), { ...inv(KIT, {}), name: 'Arrow', stackSize }];
+    ui.setInventoryData(arrows(20), [], 1, 100, 102);
+    put(0, KIT);
+    expect(slot(0).dataset.acTooltipText).toBe('20 Arrows');
+    ui.setInventoryData(arrows(19), [], 1, 100, 102);
+    expect(slot(0).dataset.acTooltipText).toBe('19 Arrows');
+    ui.setInventoryData([{ ...arrows(1).at(-1), materialType: 57 }], [], 1, 100, 102);
+    ui.setItemShortcutIcon(0, 0x06001022, 'Arrow');
+    expect(slot(0).dataset.acTooltipText).toBe('Brass Arrow');
+  });
+
   it('a wielded item\'s shortcut reads the equipped list', () => {
     put(0, KIT);
     ui.setInventoryData(ITEMS().filter((it) => it.id !== KIT), [{ ...inv(KIT, { structure: 3, maxStructure: 4 }), slot: 0x100000 }], 1, 100, 102);

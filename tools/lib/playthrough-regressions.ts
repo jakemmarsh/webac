@@ -33,6 +33,7 @@
  */
 import type { AgentItem, AgentResult } from '../../packages/renderer/src/agent/types.ts';
 import { ALL_MODULES_OFF, type RoutineProfile } from '../../packages/shared/src/routines/index.ts';
+import { getObjectName } from '../../packages/shared/src/inventory/objectName.ts';
 import { capacityBarFraction, structureBarFraction } from '../../packages/renderer/src/ui/structureBar.ts';
 import { type HeldPose, heldPoseDifferences } from '../../packages/renderer/src/models/HeldPose.ts';
 import { INVENTORY_KINDS, compassPoint } from '../../packages/renderer/src/agent/format.ts';
@@ -41,7 +42,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { LEDGE_ERAS } from './ledge-drop.ts';
-import { type AcquiredEntry, type AcquiredLedger, type EraPlan, type Step, type StepContext, type StepOutcome, adminSpawn, fail, ok, openHeading, settle, skip, walkOutOfBuilding } from './playthrough.ts';
+import { type AcquiredEntry, type AcquiredLedger, type EraPlan, type Step, type StepContext, type StepOutcome, VENDOR_BUSY, VENDOR_BUSY_WAIT_MS, adminSpawn, fail, ok, openHeading, settle, skip, walkOutOfBuilding } from './playthrough.ts';
 
 // ── Geometry ────────────────────────────────────────────────────────────────
 
@@ -1725,6 +1726,13 @@ export async function openContainerFor(ctx: StepContext, guid: number): Promise<
   return { ok: false, detail: said.join('; ') };
 }
 
+/** The salvage passes only if the bag's tooltip carries its material, as GetObjectName @ 0x0058e6e0 shows it (webac#41). */
+export function judgeBagName<V extends { status: string; detail: string }>(v: V, raw: string, material: number, shown: string | null): V {
+  const want = getObjectName({ name: raw, materialType: material });
+  return shown === want ? { ...v, detail: `${v.detail}, shown as "${shown}"` }
+    : { ...v, status: 'fail', detail: `the bag's tooltip says ${shown === null ? 'nothing (no pack cell)' : `"${shown}"`}, not "${want}"` };
+}
+
 export function autoSalvageStep(opts: RegressionOptions = {}): Step {
   return {
     id: 'auto-salvage', title: 'A VTank Salvage loot rule takes an item and salvages it in the Ust (webac#37)', timeoutMs: 240_000,
@@ -1820,6 +1828,13 @@ export function autoSalvageStep(opts: RegressionOptions = {}): Step {
         await driver.call('routineStop').catch(() => undefined);
         await driver.call('close', ['container']).catch(() => undefined);
       }
+      // webac#41: the bag's pack cell names its material ("Pyreal Salvage (1)"), not the server's bare "Salvage (1)".
+      if (verdict.status === 'ok') {
+        const bag = newSalvageBag(before, await inv(), I.material);
+        await openInventory(ctx);
+        const shown = bag ? await driver.evaluate<string | null>(`(() => { const c = document.querySelector('[data-inv-slot][data-ac-sel-guid="${bag.guid}"]') ?? document.querySelector('[data-inv-slot] [data-ac-sel-guid="${bag.guid}"]')?.closest('[data-inv-slot]'); return c?.dataset.acTooltipText ?? null; })()`) : null;
+        verdict = judgeBagName(verdict, bag?.name ?? '', I.material, shown);
+      }
       const screenshots = await shots(ctx, 'auto-salvage');
       // 7. Cleanup: the bag it made dropped (the Ust is kept), the item dropped if it is still carried.
       let tidy = await leftovers();
@@ -1838,30 +1853,113 @@ export function autoSalvageStep(opts: RegressionOptions = {}): Step {
 
 // ── Composition ────────────────────────────────────────────────────────────
 
+// ── The main pack dropped on a vendor (webac#40) ────────────────────────────
+
+/** What the vendor's sell list holds after the main-pack cell was dropped on its window. */
+export interface MainPackDrop {
+  /** The gmVendorUI tab shown (2 = Selling). */
+  tab: number;
+  /** Each listed row: its name, and whether it is worn, sits in a side pack, or is itself a pack. */
+  listed: { name: string; worn: boolean; inSidePack: boolean; isPack: boolean }[];
+  /** The lines shown since the drag began. */
+  notices: string[];
+}
+
+/**
+ * End of retail and Dark Majesty list the pack's own loose items that the vendor takes and say "Selling contents of
+ * <name>" (gmVendorUI::AddItem @ 004c14b0, GetContainedItemsList @ 0058bef0); the 1999 client refuses the player
+ * (ShopList_DragItemAcceptable @ 0x005aa1f0: not Openable).
+ */
+export function judgeMainPackDrop(era: string, d: MainPackDrop): string[] {
+  const out: string[] = [];
+  const line = era === 'ac1999-retail' ? 'That item cannot be sold here' : 'Selling contents of ';
+  if (!d.notices.some((n) => n.startsWith(line))) out.push(`no "${line.trim()}" line (shown: ${d.notices.join(' / ') || 'nothing'})`);
+  if (d.tab !== 2) out.push(`the vendor shows tab ${d.tab}, not Selling`);
+  if (era === 'ac1999-retail' && d.listed.length) out.push(`${d.listed.length} items listed; 1999 lists none`);
+  for (const r of d.listed) {
+    const why = [r.worn && 'worn', r.inSidePack && 'in a side pack', r.isPack && 'a pack'].filter(Boolean);
+    if (why.length) out.push(`${r.name} is listed though it is ${why.join(' and ')}`);
+  }
+  return out;
+}
+
+const MAIN_PACK_DROP_JS = `(() => {
+  const ui = window.__ac.gameUI, packs = new Set(ui.sidePackGuids.slice(1)), worn = new Set(ui.equippedItems.map((e) => e.id));
+  return { tab: ui.vendorData.tab, notices: (window.__acMainPackDrop ?? []).slice(), listed: ui.vendorData.sellList.map((e) => {
+    const i = ui.inventoryItems.find((x) => x.id === e.guid) ?? {};
+    return { name: i.name ?? '#' + e.guid.toString(16), worn: worn.has(e.guid), inSidePack: packs.has(i.containerId), isPack: (i.itemsCapacity ?? 0) > 0 };
+  }) };
+})()`;
+
+/** Drag the main-pack cell onto the open vendor window with the real mouse; nothing is sold. */
+export function vendorMainPackStep(): Step {
+  return {
+    id: 'vendor-main-pack', title: 'Drag the main backpack onto the vendor: its loose items are listed (webac#40)', timeoutMs: 180_000,
+    async run(ctx) {
+      const { driver, state } = ctx;
+      if (!state.vendor) return skip('no vendor window was opened');
+      await driver.call('close', ['all']);
+      let opened = await driver.call<AgentResult>('vendorAt', [state.vendor.guid, null], 80_000);
+      // The AC1999 server refuses a use while the vendor is mid-motion (its thanks for the last sale): wait, as a player does.
+      const busy = !opened.ok && VENDOR_BUSY.test(opened.message);
+      if (busy) {
+        await driver.sleep(VENDOR_BUSY_WAIT_MS);
+        opened = await driver.call<AgentResult>('vendorAt', [state.vendor.guid, null], 80_000);
+      }
+      const allow = [/cannot be sold here/i, ...(busy ? [VENDOR_BUSY] : [])];
+      if (!opened.ok) return fail(`${state.vendor.name}'s window did not open: ${opened.message}`, { allow });
+      if (!(await openInventory(ctx))) return fail('the inventory did not open', { screenshots: await shots(ctx, 'main-pack-no-inventory'), allow });
+      const main = (await held(ctx))?.packs[0];
+      const cell = main ? await driver.evaluate<{ rect: Rect } | null>(packCellJs(main)) : null;
+      const bar = await box(ctx, '[data-dock-panel="vendor"]');
+      if (!cell || !bar) return fail(`no ${cell ? 'vendor window' : 'main-pack cell'} on screen`, { screenshots: await shots(ctx, 'main-pack-no-target'), allow });
+      await driver.evaluate(`(() => { const ui = window.__ac.gameUI, own = Object.prototype.hasOwnProperty.call(ui, 'displayErrorText'), show = ui.displayErrorText;
+        window.__acMainPackDrop = [];
+        window.__acMainPackUndo = () => { if (own) ui.displayErrorText = show; else delete ui.displayErrorText; };
+        ui.displayErrorText = function (t, ...a) { window.__acMainPackDrop.push(String(t)); return show.call(this, t, ...a); }; return true; })()`);
+      try {
+        await driver.drag(centerOf(cell.rect), centerOf(bar));
+        await driver.sleep(1500);
+        const d = await driver.evaluate<MainPackDrop>(MAIN_PACK_DROP_JS);
+        const screenshots = await shots(ctx, 'main-pack-on-vendor');
+        const extra = { screenshots, allow };
+        const problems = judgeMainPackDrop(ctx.era.key, d);
+        const what = `dropped the main pack on ${state.vendor.name}: ${d.listed.length} listed (${d.listed.slice(0, 5).map((r) => r.name).join(', ') || 'none'}), "${d.notices.at(-1) ?? ''}"`;
+        return problems.length ? fail(`${what}: ${problems.join('; ')}`, extra) : ok(what, extra);
+      } finally {
+        await driver.evaluate(`(() => { window.__acMainPackUndo?.(); delete window.__acMainPackUndo; delete window.__acMainPackDrop; return true; })()`);
+        await driver.call('close', ['all']);
+      }
+    },
+  };
+}
+
 /** The regression step ids, in run order (option-defaults runs right after entering the world). */
-export const REGRESSION_STEP_IDS = ['option-defaults', 'pack-space', 'walk-short', 'pack-scroll-sort', 'pack-bars', 'toolbar-relog', 'shield-relog', 'running-jump-coast', 'create-character-click'] as const;
+export const REGRESSION_STEP_IDS = ['option-defaults', 'pack-space', 'vendor-main-pack', 'walk-short', 'pack-scroll-sort', 'pack-bars', 'toolbar-relog', 'shield-relog', 'running-jump-coast', 'create-character-click'] as const;
 /** Regression steps only some eras have (autoSalvageSupported): run after shield-relog, before running-jump-coast. */
 export const ERA_REGRESSION_STEP_IDS = ['auto-salvage'] as const;
 
 /** The regression steps for an era (all three eras run REGRESSION_STEP_IDS; auto-salvage only where it can salvage). */
 export function regressionSteps(era: EraPlan, opts: RegressionOptions = {}): Step[] {
-  return [optionDefaultsStep(), packSpaceStep(), walkShortStep(), ...[packScrollSortStep(opts), packBarsStep(opts), toolbarRelogStep(), shieldRelogStep(opts)].map((s) => leavesNoTrace(s, opts)),
+  return [optionDefaultsStep(), packSpaceStep(), vendorMainPackStep(), walkShortStep(), ...[packScrollSortStep(opts), packBarsStep(opts), toolbarRelogStep(), shieldRelogStep(opts)].map((s) => leavesNoTrace(s, opts)),
     ...(autoSalvageSupported(era) ? [autoSalvageStep(opts)] : []),
     runningJumpCoastStep(), createCharacterClickStep()];
 }
 
 /**
  * The first hour with the regression steps in: option-defaults right after entering the world (and the --admin
- * prep), before anything could change an option; the rest after the give step, before the chat commands, so the
+ * prep), before anything could change an option; vendor-main-pack while the vendor steps' vendor is near; the rest after the give step, before the chat commands, so the
  * run still ends with the era's Yes / No command and the logout.
  */
 export function withRegressionSteps(base: Step[], regressions: Step[]): Step[] {
   const FIRST = ['option-defaults', 'pack-space'];
   const first = regressions.filter((s) => FIRST.includes(s.id));
-  const rest = regressions.filter((s) => !FIRST.includes(s.id));
   const out = [...base];
+  const atVendor = out.some((s) => s.id === 'vendor-supplies') ? regressions.filter((s) => s.id === 'vendor-main-pack') : [];
+  const rest = regressions.filter((s) => !FIRST.includes(s.id) && !atVendor.includes(s));
   const afterEnter = out.findIndex((s) => s.id === 'enter-world') + 1;
   out.splice(afterEnter, 0, ...first);
+  if (atVendor.length) out.splice(out.findIndex((s) => s.id === 'vendor-supplies') + 1, 0, ...atVendor);
   const beforeCmds = out.findIndex((s) => s.id === 'cmd-help');
   out.splice(beforeCmds < 0 ? out.length : beforeCmds, 0, ...rest);
   return out;

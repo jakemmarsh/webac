@@ -36,7 +36,9 @@
  *    with walk and contained items, the 0x1a notice "Selling contents of %s"
  *    and every GetContainedItemsList id through AddItem(replace = 1, walk =
  *    0, checkAcceptable = 1) — a content the vendor's profile refuses is
- *    skipped, a nested pack with contents is neither listed nor walked.
+ *    skipped, and a nested pack is neither listed nor walked (it is in
+ *    _containersList). Dragging the main pack drags the player, whose items
+ *    are listed the same way (inventory/MainPackObject.ts).
  *    (checkAcceptable also passes an object whose ACCWeenieObject vtable
  *    slot +0x10 answers non-zero; that slot is unresolved in the decomp and
  *    is taken as false here.)
@@ -46,7 +48,7 @@
  *    cell is deleted — the split-off stack replaces the whole one.
  */
 
-import { getAppropriateName, vendorSellRejectionReason, vendorBuyPrice, unitValueOf, PROMISSORY_NOTE_RATES_EOR, type InventoryItem, type PromissoryNoteRates } from '@ac/shared';
+import { getObjectName, type ObjectNameSource, vendorSellRejectionReason, vendorBuyPrice, unitValueOf, PROMISSORY_NOTE_RATES_EOR, type InventoryItem, type PromissoryNoteRates } from '@ac/shared';
 import { uiItemDragAcceptState } from './UIItemDragAccept.js';
 import { isRetailContainer } from '../inventory/RetailIsContainer.js';
 
@@ -54,6 +56,8 @@ import { isRetailContainer } from '../inventory/RetailIsContainer.js';
 const TYPE_PROMISSORY_NOTE = 0x40000;
 /** PublicWeenieDesc bitfield BF_RETAINED (ACE ObjectDescriptionFlag.Retained). */
 const BF_RETAINED = 0x01000000;
+/** PublicWeenieDesc bitfield BF_OPENABLE (a record without a bitfield counts as openable). */
+const BF_OPENABLE = 0x1;
 
 /** The VendorProfile fields InqAcceptability reads (GameEventApproachVendor). */
 export interface VendorSellProfile {
@@ -76,6 +80,8 @@ export interface VendorSellDragItem {
   guid: number;
   name: string;
   pluralName?: string;
+  /** pwd._material_type: getObjectName puts it in front of the name shown. */
+  materialType?: number;
   weenieClassId: number;
   stackSize: number;
   itemType?: number;
@@ -167,18 +173,14 @@ export function vendorAcceptabilityNotice(code: number): string {
   }
 }
 
-export function vendorSellAppropriateName(item: Pick<VendorSellDragItem, 'name' | 'pluralName' | 'stackSize'>): string {
-  return getAppropriateName(item.name, item.pluralName, Math.floor(item.stackSize));
-}
-
 /** AddItem's walk notice. */
-export function vendorSellContentsNotice(item: Pick<VendorSellDragItem, 'name' | 'pluralName' | 'stackSize'>): string {
-  return VENDOR_NOTICE_TEMPLATES.sellContents.replace('%s', () => vendorSellAppropriateName(item));
+export function vendorSellContentsNotice(item: ObjectNameSource): string {
+  return VENDOR_NOTICE_TEMPLATES.sellContents.replace('%s', () => getObjectName(item));
 }
 
 /** AcceptDragObject's split notice. */
-export function vendorSellSplitNotice(item: Pick<VendorSellDragItem, 'name' | 'pluralName' | 'stackSize'>): string {
-  return VENDOR_NOTICE_TEMPLATES.sellSplit.replace('%s', () => vendorSellAppropriateName(item));
+export function vendorSellSplitNotice(item: ObjectNameSource): string {
+  return VENDOR_NOTICE_TEMPLATES.sellSplit.replace('%s', () => getObjectName(item));
 }
 
 /** GetNumContainedContainers counts the _containersList: AddContent's IsContainer test. */
@@ -197,7 +199,13 @@ function vendorContainedCounts(item: VendorSellDragItem): { items: number; conta
   return { items, containers };
 }
 
-/** DragItemAcceptable(id, silent); `notice` is the 0x1a text to show (null when silent). */
+/**
+ * DragItemAcceptable(id, silent); `notice` is the 0x1a text to show (null when silent).
+ * 'ac1999' is ShopList_DragItemAcceptable @ 0x005aa1f0: contents alone are not enough, the holder must
+ * also be Openable (0x004e5530 → 0x004e5550: weenie +0x70 & 1). The AC1999 server sets that bit on an
+ * unlocked container only (PublicWeenieDesc.cpp), never on the player, so the main pack goes on to
+ * InqAcceptability as the creature it is and is refused with "That item cannot be sold here".
+ */
 export function vendorSellDragItemAcceptable(
   item: VendorSellDragItem | null,
   profile: VendorSellProfile | null,
@@ -206,7 +214,8 @@ export function vendorSellDragItemAcceptable(
 ): { acceptable: boolean; notice: string | null } {
   if (!item) return { acceptable: false, notice: null };
   if (item.ownedByPlayer === false) return { acceptable: false, notice: silent ? null : VENDOR_SELL_STRINGS.notCarrying };
-  if (vendorContainedCounts(item).items > 0) return { acceptable: true, notice: null };
+  const opens = rule === 'eor' || ((item.objectDescFlags ?? BF_OPENABLE) & BF_OPENABLE) !== 0;
+  if (opens && vendorContainedCounts(item).items > 0) return { acceptable: true, notice: null };
   const code = vendorInqAcceptability(item, profile, rule);
   if (code === VENDOR_ACCEPTABILITY.ok) return { acceptable: true, notice: null };
   return { acceptable: false, notice: silent ? null : vendorAcceptabilityNotice(code) };
@@ -236,7 +245,8 @@ export function planVendorAddItemToSell(item: VendorSellDragItem, profile: Vendo
     }
     if (walk && counts.items > 0) {
       plan.notices.push(vendorSellContentsNotice(obj));
-      for (const child of obj.contents ?? []) add(child, false, true);
+      // GetContainedItemsList is _itemsList: a side pack of the main pack is in _containersList, so an empty one is not listed.
+      for (const child of obj.contents ?? []) if (!isVendorContainer(child)) add(child, false, true);
     }
   };
   add(item, true, false);
@@ -313,6 +323,8 @@ export interface VendorSellRow {
   weenieClassId: number;
   name: string;
   pluralName?: string;
+  /** pwd._material_type: getObjectName puts it in front of the name shown. */
+  materialType?: number;
   price: number;
   unitValue?: number;
   priceRate?: number;
@@ -364,6 +376,7 @@ export function buildVendorSellRows(
       name: it.name,
       // CORE.10.f — the selection-seeding fields.
       pluralName: it.pluralName,
+      materialType: it.materialType,
       stackSize: it.stackSize,
       itemType: it.itemType,
       price: vendorBuyPrice({ value: it.value ?? 0, stackSize: it.stackSize, itemType: it.itemType ?? 0 }, buyRate, notes.rates, noteIssuer),

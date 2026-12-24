@@ -11,6 +11,9 @@
  */
 export interface TradeItemSource {
   name?: string;
+  pluralName?: string;
+  stackSize?: number;
+  materialType?: number;
   value?: number;
   burden?: number;
   iconDid?: number;
@@ -28,6 +31,10 @@ export interface TradeItemSource {
 
 export interface TradeItemRow {
   name: string;
+  /** GetObjectName's inputs besides the name (the cell's tooltip). */
+  pluralName?: string;
+  stackSize?: number;
+  materialType?: number;
   value: number;
   guid: number;
   burden: number;
@@ -43,6 +50,9 @@ export interface TradeItemRow {
 export function tradeItemEntryFor(guid: number, obj: TradeItemSource | undefined, isSelf: boolean): TradeItemRow {
   return {
     name: obj?.name ?? `Item 0x${guid.toString(16)}`,
+    pluralName: obj?.pluralName || undefined,
+    stackSize: obj?.stackSize,
+    materialType: obj?.materialType,
     value: obj?.value ?? 0,
     guid,
     // FAITHFUL.541 — burden flows through both code paths.

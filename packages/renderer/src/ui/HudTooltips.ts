@@ -34,7 +34,7 @@
  *  - UIElement::SetTooltip @ 004617c0: a changed text while this element
  *    owns the shown tooltip → UIElementManager::ResetTooltip.
  */
-import { EquipMask, getAppropriateName } from '@ac/shared';
+import { EquipMask, getObjectName, type ObjectNameSource } from '@ac/shared';
 import type { CastButtonText, ItemHoverText } from '../era/EraFeatures.js';
 import { TOOLTIP_ROOT_ELEMENT, TOOLTIP_MAX_HEIGHT, TOOLTIP_MAX_WIDTH, TOOLTIP_TEXT_INSET, TOOLTIP_FONT, TOOLTIP_TEXT_MARGIN } from './DatTooltip.js';
 
@@ -121,10 +121,9 @@ export const ITEM_STACK_TOOLTIP_FORMAT = '%d %s';
  * UIElement_UIItem::UpdateTooltip @ 004e1cb0: a stack above 1 reads
  * "<count> <plural name>", anything else the item's name.
  */
-export function itemTooltipText(name: string, pluralName: string | undefined, stackSize: number | undefined): string {
-  const n = stackSize ?? 0;
-  if (n > 1) return `${n} ${getAppropriateName(name, pluralName, n)}`;
-  return name;
+export function itemTooltipText(item: ObjectNameSource): string {
+  const n = item.stackSize ?? 0;
+  return n > 1 ? `${n} ${getObjectName(item)}` : getObjectName(item);
 }
 
 /** Where a hovered item sits, for the 1999 hover text. */
@@ -134,6 +133,8 @@ export type ItemHoverPlace = 'pack' | 'worn' | 'external';
 export interface ItemHoverSubject {
   name: string;
   pluralName?: string;
+  /** pwd._material_type: getObjectName puts it in front of the name shown. */
+  materialType?: number;
   stackSize?: number;
   itemType?: number;
   validLocations?: number;
@@ -231,7 +232,7 @@ export function itemHoverText(
   item: ItemHoverSubject, place: ItemHoverPlace, text: ItemHoverText | null,
   vendorWorth?: { line: keyof ItemHoverText['vendorWorth']; price: number },
 ): string {
-  const name = itemTooltipText(item.name, item.pluralName, item.stackSize);
+  const name = itemTooltipText(item);
   if (!text) return name;
   let line = `${item.selling ? text.selling : ''}${name}`;
   if (((item.itemType ?? 0) & IT.Container) !== 0) line += text.container;

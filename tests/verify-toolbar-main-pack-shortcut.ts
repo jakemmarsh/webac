@@ -219,7 +219,7 @@ describe('GameUI — the main pack is a drag source the toolbar takes', () => {
     expect(main.draggable).toBe(true);
     fire(main, 'dragstart');
     expect(calls).toEqual([`select ${PLAYER.toString(16)}`]);
-    expect(ui.worldDropSource()).toBeNull(); // not an inventory item: only the toolbar takes it
+    expect(ui.worldDropSource()).toEqual({ kind: 'player', guid: PLAYER }); // the item lists and the 3D view answer it
     ui.settleItemDragWaiting();
   });
 
@@ -270,7 +270,8 @@ describe('GameUI — the main pack is a drag source the toolbar takes', () => {
 
   it('released anywhere else the drag ends with nothing sent', () => {
     fire(packTabs()[0], 'dragstart');
-    expect(fire(packTabs()[1], 'dragover').defaultPrevented).toBe(false);
+    // A side pack's cell is a drop target for it (AcceptDragObject @ 004e4250 answers with a line).
+    expect(fire(packTabs()[1], 'dragover').defaultPrevented).toBe(true);
     fire(packTabs()[0], 'dragend');
     ui.settleItemDragWaiting();
     expect(calls).toEqual([`select ${PLAYER.toString(16)}`]);
