@@ -291,3 +291,107 @@ describe('BodyTrail and LastHit', () => {
     expect(c.blockedBy).toBe(collisionKey.scenery(HILL, 0, 's', 0));
   });
 });
+
+/**
+ * TELEM.unasked-move-landing (2026-12-25) — `land`, `sentNearMs`, `sentNearDist`: where the server put the player and
+ * when we had last sent a position there. Prod, a GDL-family Dark Majesty server, dungeon block 0x0283: PlayerTeleports
+ * 1-8 m straight back in the same cell, from a fixed destination or from the server putting the player back.
+ */
+describe('portal_unasked_move — land, sentNearMs, sentNearDist', () => {
+  const ROOM = 0x02830108, NEXT_ROOM = 0x02830131;
+  const run = (era = 'classic-dereth-1-0') => {
+    const x = rig(era);
+    const sent = (cell: number, px: number, py: number, pz: number, kind: 'ap' | 'mts' = 'ap'): void =>
+      x.r.positionSent(serverFramePoint(cell, px, py, pz), { cell, kind, contact: true });
+    const last = (): PortalUnaskedMoveEvent => JSON.parse(x.bodies[x.bodies.length - 1]) as PortalUnaskedMoveEvent;
+    const place = (via: 'tp' | 'blip' | 'recreate', cell: number, px: number, py: number, pz: number): PortalUnaskedMoveEvent => {
+      const n = x.bodies.length;
+      if (via === 'tp') x.r.teleported();
+      x.r.serverMoved(via, serverFramePoint(cell, px, py, pz), { indoors: true, cell });
+      expect(x.bodies.length).toBe(n + 1);
+      return last();
+    };
+    /** Six positions 200 ms apart, 1.5 m apart, running south from y -80 (a dungeon's local y is negative). */
+    const south = (): void => { for (let i = 0; i < 6; i++) { sent(ROOM, 40, -80 - 1.5 * i, -6, i % 2 ? 'mts' : 'ap'); x.clock.t += 200; } };
+    return { ...x, sent, place, south };
+  };
+
+  it('a landing on a spot sent 600 ms earlier: its age and distance, every via and every era', () => {
+    for (const era of ['eor', 'classic-dereth-1-0', 'ac1999-retail']) {
+      for (const via of ['tp', 'blip', 'recreate'] as const) {
+        const x = run(era);
+        x.south();
+        const e = x.place(via, ROOM, 40, -84.7, -6); // the 4th send, y -84.5, 600 ms ago
+        expect(e, `${era} ${via}`).toMatchObject({ via, cell: '02830108', land: [40, -84.7, -6], sentNearMs: 600, sentNearDist: 0.2 });
+        expect(sanitizeClientPortal(e)).toMatchObject({ land: [40, -84.7, -6], sentNearMs: 600, sentNearDist: 0.2 });
+      }
+    }
+  });
+
+  it('a landing nowhere we were: null, with the landing still said; just inside and just outside 1 m', () => {
+    const x = run();
+    x.south();
+    expect(x.place('blip', ROOM, 43, -84.5, -4.7)).toMatchObject({ land: [43, -84.5, -4.7], sentNearMs: null, sentNearDist: null });
+    expect(x.place('blip', ROOM, 40, -79.05, -6)).toMatchObject({ sentNearMs: 1200, sentNearDist: 1 });
+    expect(x.place('blip', ROOM, 40, -78.95, -6)).toMatchObject({ sentNearMs: null, sentNearDist: null });
+    expect(x.place('blip', ROOM, 40, -84.5, -4.9)).toMatchObject({ sentNearMs: null }); // a floor up counts
+  });
+
+  it('the latest of several visits, across a cell and a landblock border', () => {
+    const x = run();
+    x.sent(ROOM, 40, -80, -6); x.clock.t += 1000;
+    x.sent(NEXT_ROOM, 40.4, -80, -6); x.clock.t += 1000;
+    x.sent(NEXT_ROOM, 50, -80, -6); x.clock.t += 100;
+    expect(x.place('tp', ROOM, 40, -80, -6)).toMatchObject({ fromCell: '02830131', sentNearMs: 1100, sentNearDist: 0.4 });
+    const y = run();
+    y.sent(0xc98c0039, 191.8, 60, 20); y.clock.t += 300;
+    expect(y.place('blip', 0xca8c0001, 0.1, 60, 20)).toMatchObject({ land: [0.1, 60, 20], sentNearMs: 300, sentNearDist: 0.3 });
+  });
+
+  it('5 s of sends are kept, up to the last one; a long stand after it does not lose it', () => {
+    const x = run();
+    x.sent(ROOM, 40, -80, -6); x.clock.t += 5001;
+    x.sent(ROOM, 40, -90, -6); x.clock.t += 60_000;
+    expect(x.place('blip', ROOM, 40, -80, -6)).toMatchObject({ sentNearMs: null });
+    expect(x.place('blip', ROOM, 40, -90, -6)).toMatchObject({ sentNearMs: 60_000, sentNearDist: 0 });
+    // A burst stays bounded and still finds the right send's time.
+    const y = run();
+    for (let i = 0; i < 400; i++) { y.sent(ROOM, 40, -80 - 2 * i, -6, 'mts'); y.clock.t += 10; }
+    expect(y.place('blip', ROOM, 40, -80 - 2 * 390, -6)).toMatchObject({ sentNearMs: 100, sentNearDist: 0 });
+    expect(y.place('blip', ROOM, 40, -80, -6)).toMatchObject({ sentNearMs: null });
+  });
+
+  it('an arrival, a world exit and an entry clear it; a forced position keeps it, as the contact fields', () => {
+    const x = run();
+    x.south();
+    x.r.positionPlaced(serverFramePoint(ROOM, 40, -84.5, -6));
+    expect(x.place('blip', ROOM, 40, -84.5, -6)).toMatchObject({ sentNearMs: 600 });
+    x.r.teleportArrived();
+    expect(x.place('blip', ROOM, 40, -84.5, -6)).toMatchObject({ sentNearMs: null, sentNearDist: null });
+    x.south();
+    x.r.worldLeft();
+    x.r.reset();
+    expect(x.place('blip', ROOM, 40, -84.5, -6)).toMatchObject({ sentNearMs: null, sentNearDist: null });
+    x.south();
+    x.r.reset();
+    expect(x.place('blip', ROOM, 40, -84.5, -6)).toMatchObject({ sentNearMs: null, sentNearDist: null });
+  });
+
+  it('the bridge: junk is nulled, an older page still validates, no cell means no landing', () => {
+    const x = run();
+    x.south();
+    const sent = x.place('blip', ROOM, 40, -84.5, -6) as unknown as Record<string, unknown>;
+    const none = { land: null, sentNearMs: null, sentNearDist: null };
+    for (const land of ['Bob', [1, 2], [1, 2, 3, 4], [1, 'x', 3], [1, 2, 1e9], { x: 1 }]) {
+      expect(sanitizeClientPortal({ ...sent, land, sentNearMs: -1, sentNearDist: 40 }), JSON.stringify(land)).toMatchObject(none);
+    }
+    const old = { ...sent }; for (const k of Object.keys(none)) delete old[k];
+    expect(sanitizeClientPortal(old)).toMatchObject({ outcome: 'portal_unasked_move', cell: '02830108', ...none });
+    x.r.serverMoved('blip', serverFramePoint(ROOM, 40, -84.5, -6), { indoors: true });
+    expect(JSON.parse(x.bodies[x.bodies.length - 1])).toMatchObject({ cell: null, land: null, sentNearMs: 600 });
+    expect(JSON.stringify(sent).length).toBeLessThan(CLIENT_PREWORLD_MAX_BODY / 2);
+    // Beside the cell, so the monitor's 700-character line keeps them.
+    const keys = Object.keys(sanitizeClientPortal(sent)!);
+    expect(keys.slice(keys.indexOf('cell'), keys.indexOf('cell') + 5)).toEqual(['cell', 'fromCell', 'land', 'sentNearMs', 'sentNearDist']);
+  });
+});

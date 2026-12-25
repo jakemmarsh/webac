@@ -113,9 +113,9 @@ describe('attacker_unheld names the server\'s own "A mysterious source"', () => 
     const events: UnheldAttackerEvent[] = [];
     new UnheldAttackerReporter({
       endpoint: 'http://x/client-preworld', build: 'b1', trace: '0123456789abcdef', era: () => 'dm', server: () => 'local', now: () => 0,
-      census: () => ({ live: 0, dying: 0, lost: 0, released: 0, creatures: 4, wcid: 0, goneMs: null, goneBy: null }),
+      census: () => ({ live: 0, dying: 0, lost: 0, released: 0, creatures: 4, wcid: 0, goneMs: null, goneBy: null, others: 0, loose: 0 }),
       context: () => ({ cell: 1, parked: 0, revived: 0, sincePortalMs: null }), send: (_u, b) => { events.push(JSON.parse(b) as UnheldAttackerEvent); },
-    }).attacked(name);
+    }).attacked(name, 'hit');
     return events[0];
   };
   it('nameless true for it in any case, false for a creature; through the bridge, absent from an older page', () => {

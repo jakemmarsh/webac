@@ -227,16 +227,16 @@ describe('TELEM.attacker-unheld', () => {
     k.create(c(0x010A));
     k.maint(0);
     const { r, events } = reporter(k);
-    expect(r.attacked('Drudge Slave')).toBe(false);
+    expect(r.attacked('Drudge Slave', 'hit')).toBe(false);
     k.remove();
     vi.advanceTimersByTime(UNHELD_SETTLE_MS - 100);
-    expect(r.attacked('Drudge Slave')).toBe(false);
+    expect(r.attacked('Drudge Slave', 'hit')).toBe(false);
     vi.advanceTimersByTime(200);
-    expect(r.attacked('Drudge Slave')).toBe(true);
+    expect(r.attacked('Drudge Slave', 'hit')).toBe(true);
     expect(events[0]).toMatchObject({ outcome: 'attacker_unheld', cell: '01d0010a', wcid: 940, goneBy: 'server', lost: 0, released: 0, parked: 0 });
-    expect(r.attacked('Drudge Slave')).toBe(false);
+    expect(r.attacked('Drudge Slave', 'hit')).toBe(false);
     vi.advanceTimersByTime(UNHELD_REPEAT_MS);
-    expect(r.attacked('Drudge Slave')).toBe(true);
+    expect(r.attacked('Drudge Slave', 'hit')).toBe(true);
   });
 
   it('a blow landing as the player goes through a portal is the one left behind; the next, 2 s on, is reported', () => {
@@ -245,9 +245,9 @@ describe('TELEM.attacker-unheld', () => {
     vi.advanceTimersByTime(5000);
     let since = 128;
     const { r, events } = reporter(k, () => since);
-    expect(r.attacked('Drudge Slave')).toBe(false);
+    expect(r.attacked('Drudge Slave', 'hit')).toBe(false);
     since = UNHELD_SETTLE_MS;
-    expect(r.attacked('Drudge Slave')).toBe(true);
+    expect(r.attacked('Drudge Slave', 'hit')).toBe(true);
     expect(events).toHaveLength(1);
   });
 
@@ -256,11 +256,42 @@ describe('TELEM.attacker-unheld', () => {
     const k = letGo();
     vi.advanceTimersByTime(5000);
     const { r, events } = reporter(k);
-    expect(r.attacked('Drudge Slave')).toBe(true);
+    expect(r.attacked('Drudge Slave', 'hit')).toBe(true);
     expect(events[0]).toMatchObject({ released: 1, goneBy: 'maint', goneMs: 5000 });
-    expect(r.attacked('Some Player')).toBe(true);
+    expect(r.attacked('Some Player', 'hit')).toBe(true);
     expect(events[1]).toMatchObject({ wcid: 0, goneMs: null, goneBy: null });
     expect(JSON.stringify(events)).not.toMatch(/Drudge|Some Player/);
+  });
+
+  // MON.attacker-unheld-named — Seedsow 2026-12-25 17:04:44Z: a named attacker the client never held.
+  it('names the attacker only when the era\'s own monster table lists it, with near names and same-named things counted', async () => {
+    const k = client();
+    k.create(c(0x010A));
+    k.maint(0);
+    const events: UnheldAttackerEvent[] = [];
+    const make = (monsterNames: () => Promise<string[]>) => new UnheldAttackerReporter({
+      endpoint: 'http://x/client-preworld', build: 'b1', trace: '0123456789abcdef', era: () => 'dm', server: () => 'local',
+      census: (n) => k.som.attackerCensus(n), monsterNames, context: () => ({ cell: 1, parked: 0, revived: 0, sincePortalMs: null }),
+      send: (_u, body) => { events.push(JSON.parse(body) as UnheldAttackerEvent); },
+    });
+    const { loadMonsterTable } = await import('../packages/renderer/src/agent/macro/monsterTables.js');
+    for (const era of ['eol', 'dm', 'ac1999'] as const) expect((await loadMonsterTable(era)).length).toBeGreaterThan(100);
+    const listed = async () => (await loadMonsterTable('dm')).map((r) => r[0]);
+    const said = async (r: UnheldAttackerReporter, name: string, by: 'hit' | 'evade') => { const n = events.length; expect(r.attacked(name, by)).toBe(true); await vi.waitFor(() => expect(events).toHaveLength(n + 1)); return events[n]; };
+    const r = make(listed);
+    const known = (await listed()).find((n) => /^[A-Za-z ]+$/.test(n) && !/drudge/i.test(n))!;
+    const hit = await said(r, known, 'hit');
+    expect(hit).toMatchObject({ monster: known, by: 'hit', wcid: 0, others: 0, loose: 0 });
+    expect(sanitizeClientUnheldAttacker(hit)).toEqual(hit);
+    // One creature under two spellings: held as "Drudge Slave".
+    expect(await said(r, 'Granite Drudge Slave', 'evade')).toMatchObject({ monster: null, by: 'evade', loose: 1 });
+    // A player: counted, never named. A table that will not load: the event goes without.
+    const player = await said(r, 'Some Player', 'hit');
+    expect(JSON.stringify(player)).not.toMatch(/Some Player/i);
+    expect(await said(make(() => Promise.reject(new Error('chunk'))), known, 'hit')).toMatchObject({ monster: null });
+    const { by: _b, others: _o, loose: _l, monster: _m, ...old } = hit;
+    expect(sanitizeClientUnheldAttacker(old)).not.toHaveProperty('monster');
+    expect(sanitizeClientUnheldAttacker({ ...hit, monster: 'x\n1.2.3.4' })).toMatchObject({ monster: null });
   });
 
   it('the bridge logs it as client_world, field by field', async () => {
@@ -268,7 +299,7 @@ describe('TELEM.attacker-unheld', () => {
     const k = letGo();
     vi.advanceTimersByTime(5000);
     const { r, events } = reporter(k);
-    r.attacked('Drudge Slave');
+    r.attacked('Drudge Slave', 'hit');
     vi.useRealTimers();
     expect(sanitizeClientUnheldAttacker({ ...events[0], name: 'x', goneBy: 'nope', cell: 'zz' })).toMatchObject({ goneBy: null, cell: null });
     expect(sanitizeClientUnheldAttacker({ ...events[0], name: 'x' })).not.toHaveProperty('name');

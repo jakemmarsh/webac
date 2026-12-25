@@ -566,6 +566,8 @@ export const PORTAL_ARRIVAL_HELD_ENDS = ['unhidden', 'teleport', 'left_world'] a
  * (the third-last MoveToState), `fpWas` / `fpNow` / `tpWas` / `tpNow` (the force-position and teleport stamps held
  * before the forcing packet and the packet's), `fFlags` (its PositionPack flags' low three bits: 1 velocity, 2
  * placement id, 4 grounded) and `fVel` (its velocity's size, m/s) (renderer UNASKED_MOVE has the reading).
+ * TELEM.unasked-move-landing (2026-12-25): `land` ([x, y, z] of the placement in `cell`'s frame), `sentNearMs` /
+ * `sentNearDist` (the last position we had sent within 1 m of it, of the kept 5 s: ms before, m off).
  */
 export const PORTAL_UNASKED_VIAS = ['tp', 'blip', 'recreate'] as const;
 /** renderer PortalUseReporter MTS_VIAS. */
@@ -763,6 +765,10 @@ export interface ClientPortalUnaskedMoveEvent extends WorldIds {
   /** TELEM.unasked-move-place-and-contact (2026-12-21) — the placement's cell and the last sent position's, 8 hex digits. */
   cell: string | null;
   fromCell: string | null;
+  /** TELEM.unasked-move-landing (2026-12-25) — the placement in `cell`'s frame [x, y, z] (m); the last position we had sent within 1 m of it: ms before, m off. Null: none, or an older page. */
+  land: [number, number, number] | null;
+  sentNearMs: number | null;
+  sentNearDist: number | null;
   /** The last AutonomousPosition's contact flag, ms since one with contact / since any, and the sent z over the last contact z (m). */
   contactSent: boolean | null;
   contactMs: number | null;
@@ -903,6 +909,12 @@ function hitPlace(v: unknown): ClientPortalUnaskedMoveEvent['hitAt'] {
   const x = metres(v[1], 100_000, 2), y = metres(v[2], 100_000, 2);
   return x === null || y === null ? null : [uint(v[0], U32), x, y];
 }
+/** TELEM.unasked-move-landing — [m, m, m]; anything else is null. */
+function landing(v: unknown): ClientPortalUnaskedMoveEvent['land'] {
+  if (!Array.isArray(v) || v.length !== 3) return null;
+  const x = metres(v[0], 100_000, 1), y = metres(v[1], 100_000, 1), z = metres(v[2], 100_000, 1);
+  return x === null || y === null || z === null ? null : [x, y, z];
+}
 function metres(v: unknown, max: number, decimals: 1 | 2): number | null {
   if (typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > max) return null;
   const k = decimals === 2 ? 100 : 10;
@@ -935,6 +947,9 @@ function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, 
       transition: bool(b.transition),
       cell: match(b.cell, CELL_HEX),
       fromCell: match(b.fromCell, CELL_HEX),
+      land: landing(b.land),
+      sentNearMs: uint(b.sentNearMs, 86_400_000),
+      sentNearDist: metres(b.sentNearDist, 1, 1),
       contactSent: bool(b.contactSent),
       contactMs: uint(b.contactMs, 86_400_000),
       apMs: uint(b.apMs, 86_400_000),
@@ -1168,7 +1183,8 @@ export function sanitizeClientObjsend(body: unknown): ClientObjsendEvent | null 
 
 /**
  * TELEM.attacker-unheld — an attack on the player by a creature whose name the client holds nobody live under (renderer
- * telemetry/UnheldAttackerReporter.ts). Counts, a hex cell, a wcid and a closed set of removal paths: never the name.
+ * telemetry/UnheldAttackerReporter.ts). Counts, a hex cell, a wcid and a closed set of removal paths; the name
+ * only when the page found it in the era's monster table.
  */
 export const UNHELD_ATTACKER_OUTCOMES = ['attacker_unheld'] as const;
 /** renderer ServerObjectManager ObjectRemovalReason. */
@@ -1187,6 +1203,11 @@ export interface ClientUnheldAttackerEvent extends WorldIds {
   revived: number | null;
   /** MON.attacker-unheld-wcid0-classic — the server named no attacker ("A mysterious source"). Absent from older pages. */
   nameless?: boolean | null;
+  /** MON.attacker-unheld-named — the notification, same-named things that are no creature, near-named creatures, and the monster-table name. */
+  by?: 'hit' | 'evade' | null;
+  others?: number | null;
+  loose?: number | null;
+  monster?: string | null;
 }
 
 export function isUnheldAttackerOutcome(v: unknown): boolean {
@@ -1211,6 +1232,7 @@ export function sanitizeClientUnheldAttacker(body: unknown): ClientUnheldAttacke
     parked: uint(b.parked, OBJ_COUNT),
     revived: uint(b.revived, OBJ_COUNT),
     ...('nameless' in b ? { nameless: bool(b.nameless) } : {}),
+    ...('by' in b ? { by: pick(b.by, ['hit', 'evade'] as const), others: uint(b.others, OBJ_COUNT), loose: uint(b.loose, OBJ_COUNT), monster: match(b.monster, /^[A-Za-z][A-Za-z' .-]{0,47}$/) } : {}),
   };
 }
 

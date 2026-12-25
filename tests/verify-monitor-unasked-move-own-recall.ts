@@ -87,4 +87,14 @@ describe('launch-filter.sh: an unasked move that is the player\'s own recall or 
       line({ via: 'recreate', diedMs: 4100 }),
     ]) expect(filter([l]), l).toContain('outcome="portal_unasked_move"');
   });
+
+  it('TELEM.unasked-move-landing: the landing and the last send near it are inside the 700 characters the filter prints', () => {
+    // Prod-length ids: a uuid server id, a 40-character build, an IPv6 address.
+    const l = line({ via: 'tp' })
+      .replace('ip="198.51.100.7"', 'ip="2001:0db8:0000:0000:0000:0000:0000:0001"')
+      .replace('server="someworld"', `server="${'a'.repeat(36)}"`).replace('build="b1"', `build="${'b'.repeat(40)}"`)
+      .replace('sentNearMs=null sentNearDist=null', 'sentNearMs=86400000 sentNearDist=0.9');
+    expect(l.length).toBeGreaterThan(900);
+    expect(filter([l])).toContain(' land=[114,60,6] sentNearMs=86400000 sentNearDist=0.9 ');
+  });
 });

@@ -246,6 +246,24 @@ describe('VirindiTank navigation from the window, on the fake host', () => {
     expect(navIdle()).toEqual([{ type: 'nav_idle', reason: 'no_path', indoors: false, points: 3 }]);
   });
 
+  it('stuck again after walking on: another stall, said again (BUG.routine-idle-under-attack sweep)', async () => {
+    const reports: string[] = [];
+    const w = await openWindow(api, reports);
+    for (const [x, y] of [[80, 20], [100, 20], [100, 40]]) { at(x, y); w.add(); }
+    at(80, 40);
+    let stuck = true;
+    api.walkTo = async (t) => { if (!stuck) host.me.x += 3; return stuck ? { ok: false, message: `walking to ${String(t)}: no way on foot to there from here` } : { ok: true, message: 'arrived' }; };
+    w.enableNav();
+    w.runMacro();
+    await tick(NAV_IDLE_MS * 2);
+    expect(navIdle().filter((e) => (e as { reason?: string }).reason === 'no_path')).toHaveLength(1);
+    stuck = false;
+    await tick(4000);
+    stuck = true;
+    await tick(NAV_IDLE_MS + 6000);
+    expect(navIdle().filter((e) => (e as { reason?: string }).reason === 'no_path'), api.routine.history().join('\n')).toHaveLength(2);
+  });
+
   it('a walk that stops short but moved (a monster interrupting) is not counted toward no_path', async () => {
     const w = await openWindow(api);
     for (const [x, y] of [[80, 20], [100, 20], [100, 40]]) { at(x, y); w.add(); }

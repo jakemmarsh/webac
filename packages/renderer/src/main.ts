@@ -494,6 +494,7 @@ import { AutomationReporter } from './telemetry/AutomationReporter.js';
 import { RefusalReporter, scrubNames, showServerText } from './telemetry/RefusalReporter.js';
 import { knownObjectNames, pendingRequestDetail, castRefusalDetail, selectionRefusalDetail, CastPressTracker, type RefusalDetail, type PlacedObject } from './telemetry/RefusalTemplates.js';
 import { UnheldAttackerReporter } from './telemetry/UnheldAttackerReporter.js';
+import { loadMonsterTable } from './agent/macro/monsterTables.js';
 import { ObjsendReporter, countReleasedInView, summarizeObjects, type ObjsendSnapshot } from './telemetry/ObjsendReporter.js';
 import { MoveLimiterReporter, RecentFrames } from './telemetry/MoveLimiterReporter.js';
 import { AttackRepeatReporter, type AttackBodyState, type AttackJumpState, type SelectionKind } from './telemetry/AttackRepeatReporter.js';
@@ -1562,6 +1563,7 @@ async function main() {
     era: () => activeEra.id,
     server: () => preworldServer(),
     census: (name) => (gameStarted ? serverObjectManager?.attackerCensus(name) ?? null : null),
+    monsterNames: async () => (await loadMonsterTable(activeEra.login.protocol === 'ac1999' ? 'ac1999' : activeEra.id === EOR_ERA_ID ? 'eol' : 'dm')).map((r) => r[0]),
     context: () => ({ cell: movementSync?.lastSentFrame?.cellId ?? null, parked: pendingPlayScripts.size, revived: serverObjectManager?.revivedCount ?? 0, sincePortalMs: worldReporter?.sinceTeleportOrEnterMs() ?? null }),
   });
   unheldAttackerReporter.install(window, document);
@@ -13037,7 +13039,7 @@ async function main() {
         // @ 0056c920 stamps lastAttackedTime (AutoTarget's 15 s window).
         attackRequest?.noteAttacked();
         lastCombatAt = Date.now();
-        unheldAttackerReporter?.attacked(data.attackerName);
+        unheldAttackerReporter?.attacked(data.attackerName, 'hit');
         // FAITHFUL.287 diagnostic console line (every era), then
         // DECOMP.hit-chat-lines — HandleDefenderNotificationEvent @ 0056c920:
         // ONE CombatEnemy (0x15) line per event (the body part, severity
@@ -13062,7 +13064,7 @@ async function main() {
       onEvasionDefender: (data) => {
         attackRequest?.noteAttacked(); // HandleEvasionDefenderNotificationEvent @ 0056c620
         lastCombatAt = Date.now();
-        unheldAttackerReporter?.attacked(data.attackerName);
+        unheldAttackerReporter?.attacked(data.attackerName, 'evade');
         // DECOMP.evasion-chat-lines — "You evaded X!" as CombatEnemy (0x15).
         addTextToScroll(gameUI, evasionDefenderLine(data.attackerName, eraRules.hitLineText));
         // Evasion sounds come from server via GameMessageSound (onSound handler).
@@ -19238,11 +19240,7 @@ async function main() {
           const mod = k === 'ac1999' ? await import('./agent/macro/specialAmmo/ac1999.ts') : k === 'eol' ? await import('./agent/macro/specialAmmo/eol.ts') : await import('./agent/macro/specialAmmo/dm.ts');
           return JSON.parse(mod.default) as Array<[string, number]>;
         },
-        monsterTable: async () => {
-          const k = activeEra.login.protocol === 'ac1999' ? 'ac1999' : activeEra.id === EOR_ERA_ID ? 'eol' : 'dm';
-          const mod = k === 'ac1999' ? await import('./agent/macro/monsters/ac1999.ts') : k === 'eol' ? await import('./agent/macro/monsters/eol.ts') : await import('./agent/macro/monsters/dm.ts');
-          return JSON.parse(mod.default) as Array<[string, string, number, number, string]>;
-        },
+        monsterTable: () => loadMonsterTable(activeEra.login.protocol === 'ac1999' ? 'ac1999' : activeEra.id === EOR_ERA_ID ? 'eol' : 'dm'),
         // The era's drains and martyrs (Drain Auto's plan), from that era's spell data (tools/build-drain-tables.ts).
         drainTable: async () => {
           const k = activeEra.login.protocol === 'ac1999' ? 'ac1999' : activeEra.id === EOR_ERA_ID ? 'eol' : 'dm';

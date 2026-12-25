@@ -156,7 +156,7 @@ per era, profile `claude-<era>`):
 | `eor` (default) | ace-server / ace-db | 9000/9001 | plain | ACE auto-creates admins → demoted to 0 |
 | `classicace-customdm` | classicace-server / classicace-db | 9200/9201 | `BRIDGE_ERA` (label) | admin by default → demoted (`ace_auth_customdm`) |
 | `classicace-infiltration` | classicace-infiltration-server / -db | 9220/9221 | `BRIDGE_ERA` (label) | admin by default → demoted (`ace_auth_infiltration`) |
-| `darkdestiny` | the same Infiltration server started on `CLASSICACE_DAT_DIR=dat-sets/darkdestiny-1.4` | 9220/9221 | `BRIDGE_ERA` (label) | as Infiltration; accounts end `dd` |
+| `darkdestiny` | the same Infiltration server started on `CLASSICACE_DAT_DIR=dat-sets/darkdestiny-1.5` | 9220/9221 | `BRIDGE_ERA` (label) | as Infiltration; accounts end `dd` |
 | `classic-dereth` | gdl-classic-server / gdl-classic-db | 9210/9211 | `BRIDGE_ERA` (label) | created at basic access (1): nothing to do |
 | `ac1999-retail` | acjs-ac1999-server / acjs-ac1999-db | 9310 | `BRIDGE_ERA=ac1999-retail` **required** (its session protocol) | basic (1); account names ≤ 8 chars |
 
@@ -1134,6 +1134,13 @@ heal and hand control back on danger. The brief only listed a routine beside tho
     fire to it (`fellowBoltText`), on yours and on the fellows line. The fellow leash counts a fellow who keeps up with you
     as coming along (above). An HP-tracker set-aside names the likely reason (no line of fire, another floor, out of
     range, bolts into the wall) instead of "ghost monster" when one is known (`TargetTracker.checkHp`, `VtMacro.unhitWhy`).
+- **A routine standing under attack, fixed 2026-12-25** (BUG.routine-idle-under-attack,
+  `tests/verify-routine-idle-under-attack-2026-12-25.ts`):
+  - *What is hitting you is a target.* It is never a ghost, and moving 3 m ends its blacklist for misses.
+  - *One list of what the planner leaves out, and why* (`VtMacro.unplanned`, `setAside`, `idleWhy`). The loot gate and the
+    idle warning both read it, so they can't disagree with the planner.
+  - *The idle warning comes once a stall, not once a run*, with that reason: "stands idle. Combat: <monster> is within
+    Monster Range, but <reason> (#id, distance, hitting you)". It is a `routine` event, a chat warning and a History line.
 - **Live 2026-10-18 16:27–17:04Z (Aerbax Laboratory, then the Qalaba'r portal ring), fixed 2026-10-18**
   (`tests/verify-stream-live-2026-10-18-1700.ts`):
   - *walk_to a portal that was out of view at the start.* Bulwark's `walk_to "Qalabar Oasis Settlement"` set off 429 m

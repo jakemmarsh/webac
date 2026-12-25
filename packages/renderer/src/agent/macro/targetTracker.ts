@@ -24,6 +24,12 @@
  * reads differently or it leaves view. INF: VTank's HP tracker counts each
  * health report from the server; the client gives us the latest fraction
  * only, so a change of value counts.
+ *
+ * Beyond VTank: what is hitting or casting at you is no ghost. The server has it, whatever its health reads, so none is
+ * made of it, and one already set aside is a target again (a Gladiator set aside after bolts that did nothing followed a
+ * mage 20 m and hit him 71 times at 1.8 m, no target for the rest of the run: BUG.routine-idle-under-attack,
+ * 2026-12-25). A blacklist for misses says the attempts from those spots didn't reach it: once you or it has moved
+ * MOVED_M and it is hitting you, that is over too. Never the server's "invalid target".
  */
 export interface TrackerSettings {
   BlacklistMonsterAttemptCount: number;
@@ -39,11 +45,16 @@ export const INVALID_TARGET = /\bis an invalid target\b|\bcannot be cast on\b/i;
 /** A bolt or an arrow stopped by the world (ACE and AC1999 alike). */
 export const HIT_ENVIRONMENT = /^Your missile attack hit the environment\.?$/i;
 
+/** Where you (m) and a monster (t) stand, metres. */
+interface Spots { mx: number; my: number; tx: number; ty: number }
+
 interface Entry {
   name: string;
   misses: number;
   silent: number;
   blacklistedUntil: number;
+  /** Where you and it stood when misses blacklisted it (undefined: not known, or the server called it invalid). */
+  from?: Spots;
   /** Set aside as a ghost: its health then (undefined: none known). */
   ghost?: { health: number | undefined };
   seenAt: number;
@@ -53,6 +64,12 @@ export class TargetTracker {
   private entries = new Map<number, Entry>();
   /** The monster being fought, for the HP tracker: when it was taken on, its last health and when that last changed. */
   private hp: { guid: number; name: string; since: number; health: number | undefined; changedAt: number | null } | null = null;
+
+  /** Of the last observation: who is hitting or casting at you, and where you and each monster stood. */
+  private onYou = new Set<number>();
+  private spots = new Map<number, Spots>();
+  /** A blacklist for misses ends for what is hitting you once you or it has moved this far (m). */
+  static readonly MOVED_M = 3;
 
   constructor(private readonly now: () => number) {}
 
@@ -65,17 +82,31 @@ export class TargetTracker {
   /**
    * The monsters in view this pass (with the selected one's health). A ghost whose health now reads
    * differently is real after all; an entry not seen for five minutes (or the blacklist time, if
-   * longer) is forgotten, so a monster back in view later starts clean.
+   * longer) is forgotten, so a monster back in view later starts clean. `onYou`: it is hitting or casting at you; `at` and
+   * `me`: where it and you stand. Returns the notices of those that are targets again for hitting you.
    */
-  observe(monsters: Array<{ guid: number; name: string; health?: number }>, s: TrackerSettings): void {
+  observe(monsters: Array<{ guid: number; name: string; health?: number; onYou?: boolean; at?: { x: number; y: number } }>, s: TrackerSettings, me?: { x: number; y: number }): string[] {
     const t = this.now();
     const live = new Set<number>();
+    const back: string[] = [];
+    this.onYou.clear();
+    this.spots.clear();
     for (const m of monsters) {
       live.add(m.guid);
+      if (m.onYou) this.onYou.add(m.guid);
+      if (me && m.at) this.spots.set(m.guid, { mx: me.x, my: me.y, tx: m.at.x, ty: m.at.y });
       const e = this.entries.get(m.guid);
       if (e) {
         e.seenAt = t;
         if (e.ghost && m.health !== undefined && m.health !== e.ghost.health) delete e.ghost;
+        const id = `${m.name} #${m.guid.toString(16)}`;
+        if (e.ghost && m.onYou) { delete e.ghost; back.push(`${id} is attacking you: no ghost, so a target again`); }
+        const now = this.spots.get(m.guid);
+        if (e.blacklistedUntil > t && m.onYou && e.from && now && (Math.hypot(now.mx - e.from.mx, now.my - e.from.my) >= TargetTracker.MOVED_M || Math.hypot(now.tx - e.from.tx, now.ty - e.from.ty) >= TargetTracker.MOVED_M)) {
+          e.blacklistedUntil = 0;
+          e.misses = 0;
+          back.push(`${id} is attacking you and you have moved apart from where the attempts missed: off the blacklist, a target again`);
+        }
       }
       if (this.hp?.guid === m.guid && m.health !== this.hp.health) { this.hp.health = m.health; this.hp.changedAt = t; }
     }
@@ -84,12 +115,22 @@ export class TargetTracker {
       if (!live.has(g) && (e.ghost || t - e.seenAt > Math.max(300, s.BlacklistMonsterTimeoutSeconds) * 1000)) this.entries.delete(g);
     }
     if (this.hp && !live.has(this.hp.guid)) this.hp = null;
+    return back;
   }
 
   /** Whether the macro leaves this monster out: blacklisted, or set aside as a ghost. */
   excluded(guid: number): boolean {
     const e = this.entries.get(guid);
     return !!e && (!!e.ghost || e.blacklistedUntil > this.now());
+  }
+
+  /** Why it is left out and until when, or null when it isn't. */
+  why(guid: number): string | null {
+    const e = this.entries.get(guid);
+    if (!e) return null;
+    if (e.ghost) return 'it is set aside as a ghost (nothing the macro did changed its health) until its health changes, it attacks you or it leaves view';
+    const left = e.blacklistedUntil - this.now();
+    return left > 0 ? `it is blacklisted for ${Math.ceil(left / 1000)} s more (${e.from ? "the attempts at it didn't reach it" : 'attempts at it failed'})` : null;
   }
 
   /** A miss (see above). The notice when it tipped the monster onto the blacklist. */
@@ -99,6 +140,7 @@ export class TargetTracker {
     if (e.misses <= s.BlacklistMonsterAttemptCount) return null;
     const n = e.misses;
     e.misses = 0;
+    e.from = this.spots.get(guid);
     this.blacklist(e, s);
     return `${name} blacklisted for ${Math.round(s.BlacklistMonsterTimeoutSeconds)} s: ${n} attempts in a row didn't reach it`;
   }
@@ -107,6 +149,7 @@ export class TargetTracker {
   invalid(guid: number, name: string, s: TrackerSettings): string {
     const e = this.get(guid, name);
     e.misses = 0;
+    e.from = undefined;
     this.blacklist(e, s);
     return `${name} blacklisted for ${Math.round(s.BlacklistMonsterTimeoutSeconds)} s: the server says it is an invalid target`;
   }
@@ -134,15 +177,18 @@ export class TargetTracker {
     e.silent++;
     if (e.silent <= s.GhostMonsterSpellAttemptCount) return null;
     e.silent = 0;
-    if (!s.DeleteGhostMonsters) return null;
+    if (!s.DeleteGhostMonsters || this.onYou.has(guid)) return null;
     e.ghost = { health };
     return `ghost monster ${name} set aside: ${s.GhostMonsterSpellAttemptCount} casts at it were never answered`;
   }
 
-  /** The macro acts on this monster (a cast or an attack): the HP tracker follows it from now, unless it already does. */
-  engage(guid: number, name: string, health: number | undefined): void {
+  /**
+   * The macro acts on this monster (a cast or an attack): the HP tracker follows it from now, unless it already does.
+   * `sent` false: the order was refused before it went out. That is no fighting it: its health can't have changed for it.
+   */
+  engage(guid: number, name: string, health: number | undefined, sent = true): void {
     if (this.hp?.guid === guid) return;
-    this.hp = { guid, name, since: this.now(), health, changedAt: health === undefined ? null : this.now() };
+    this.hp = !sent ? null : { guid, name, since: this.now(), health, changedAt: health === undefined ? null : this.now() };
   }
 
   /**
@@ -152,7 +198,7 @@ export class TargetTracker {
    */
   checkHp(listed: (name: string) => boolean, s: TrackerSettings, why?: (guid: number) => string | null): string | null {
     const h = this.hp;
-    if (!h || !s.DeleteGhostMonstersByHPTracker || !listed(h.name)) return null;
+    if (!h || !s.DeleteGhostMonstersByHPTracker || !listed(h.name) || this.onYou.has(h.guid)) return null;
     const t = this.now();
     const stale = Math.max(0, s.GhostDeleteHPTrackerSeconds) * 1000;
     if (t - h.since < stale || (h.changedAt !== null && t - h.changedAt < stale)) return null;
@@ -169,5 +215,5 @@ export class TargetTracker {
   }
 
   /** Death or a fresh start: nothing is held against anyone. */
-  clear(): void { this.entries.clear(); this.hp = null; }
+  clear(): void { this.entries.clear(); this.hp = null; this.onYou.clear(); this.spots.clear(); }
 }

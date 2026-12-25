@@ -34,7 +34,7 @@ import { beyondSetting } from '../beyondVtank.ts';
 import type { AgentItem, AgentResult, AgentSpell } from '../types.ts';
 import { buffTimeText } from '../format.ts';
 import { buildBuffFamilies, planBuffs, WEAPON_AURAS, type BuffFamilies, type WeaponAura } from './buffPlan.ts';
-import { blowPoints, buildCombatFamilies, indexMonsterTable, petUnusable, planCombat, planPet, type CombatFamilies, type CombatInput, type CombatMonster, type MonsterFacts } from './combatPlan.ts';
+import { blowPoints, buildCombatFamilies, indexMonsterTable, matchMonsterRow, petUnusable, planCombat, planPet, type CombatFamilies, type CombatInput, type CombatMonster, type MonsterFacts } from './combatPlan.ts';
 import { FellowManager } from './fellowManager.ts';
 import { buildRechargeFamilies, manaTransferWorth, planRecharge, type RechargeFamilies } from './rechargePlan.ts';
 import { planPeaSplit, type SplitTier } from './peaPlan.ts';
@@ -85,7 +85,7 @@ export function dispelOptionsAvailable(table: { spells: Map<number, { desc: stri
 }
 
 /** One thing to do, and doing it. */
-export interface VtStep { label: string; run: () => Promise<AgentResult>; /** A buff step's spell, for the log when it waits (fightHold). */ spell?: string }
+export interface VtStep { label: string; run: () => Promise<AgentResult>; /** A buff step's spell, for the log when it waits (fightHold). */ spell?: string; /** Only a line for the log: nothing is done, so a stall goes on (RoutineEngine.watchCombatIdle). */ note?: boolean }
 
 const num = (v: unknown, d: number): number => { const n = Number(v); return Number.isFinite(n) ? n : d; };
 /** A VTank option's value from the profile's settings (any case), else VTank's default. */
@@ -315,8 +315,13 @@ export class VtMacro {
    * out of play (`rest`, from `restDist`).
    */
   private lineSeek = new Map<number, { at: number; moves: number; said: number; since: number; seen: number; walks: number; rest: number; restDist: number }>();
-  /** Monsters in range with no line of fire that are after nobody: nothing to do about them now (setAside). */
-  private outOfLine = new Set<number>();
+  /**
+   * Monsters the last pass planned nothing for, and why, in words for the log (idleWhy). `aside`: there is nothing to do
+   * about it now (setAside); not so for one whose line is still waited for (SeekLineOfFire).
+   */
+  private unplanned = new Map<number, { why: string; aside: boolean }>();
+  /** Why the last pass planned no fight at all, whatever the monster (no spell table yet, the leader past the leash), or null. */
+  private passWhy: string | null = null;
   /** SeekLineOfFire moves at one monster at most this often (ms), and this many times before it only waits (and says so). */
   static readonly LINE_SEEK_EVERY_MS = 3000;
   static readonly LINE_SEEK_MOVES = 2;
@@ -338,11 +343,21 @@ export class VtMacro {
   private boltRefused(guid: number, stance: Stance): boolean { return stance !== 'missile' && this.api.boltRefused(guid) && !this.fightsMelee(stance); }
 
   /**
-   * Whether the macro has nothing to do about this monster now: blacklisted or a ghost, given up on for a line of fire, or
-   * behind a wall and after nobody. The engine doesn't count it as a fight in Monster Range, so the loot, salvage and idle
-   * work it would hold up go on. The macro fights it again the moment a line opens.
+   * Whether the macro has nothing to do about this monster now: whatever the planner leaves out (blacklisted or a ghost,
+   * given up on for a line of fire, behind a wall and after nobody, an order at it just refused, its row's priority -1 or
+   * no attack to make on it: `unplanned`). The engine doesn't count it as a fight in Monster Range, so the loot, salvage
+   * and idle work it would hold up go on. The macro fights it again the moment the reason ends: every pass looks again.
    */
-  setAside(guid: number): boolean { return this.targets.excluded(guid) || (this.lineSeek.get(guid)?.rest ?? 0) > this.now() || this.outOfLine.has(guid); }
+  setAside(guid: number): boolean { return this.targets.excluded(guid) || (this.lineSeek.get(guid)?.rest ?? 0) > this.now() || !!this.unplanned.get(guid)?.aside; }
+
+  /** Why the macro plans nothing for this monster now, for the log and the idle warning (RoutineEngine.watchCombatIdle). */
+  idleWhy(guid: number): string {
+    const rest = (this.lineSeek.get(guid)?.rest ?? 0) - this.now();
+    return this.passWhy ?? this.targets.why(guid)
+      ?? (rest > 0 ? `there is no line of fire to it (a wall or object between you): left alone for ${Math.ceil(rest / 1000)} s more, or until a line opens` : null)
+      ?? this.unplanned.get(guid)?.why ?? VtMacro.NO_ATTACK;
+  }
+  private static readonly NO_ATTACK = 'the macro has nothing it can attack with (no weapon, attack spell or ammunition it can use)';
   /** The routine holds a position (or stands for a server switch): no walk off after a line of fire. */
   staysPut?: () => boolean;
 
@@ -423,7 +438,7 @@ export class VtMacro {
         }
         this.lineSeek.set(want.guid, { ...rec, at: now, said: now, rest: now + VtMacro.LINE_REST_MS, restDist: want.dist });
         const no = rec.walks ? `${rec.walks} walk${rec.walks === 1 ? '' : 's'} by the doorways opened none` : mayWalk ? 'no doorway way short enough, on this floor or by stairs, leads to it' : 'the routine is not to walk after it (navigation off, a position held, or no doorways here)';
-        return { label, run: async () => ({ ok: true, message: `${where}, and ${no}: left alone (loot, other monsters and the route go on) until a line opens to it (SeekLineOfFire)` }) };
+        return { label, note: true, run: async () => ({ ok: true, message: `${where}, and ${no}: left alone (loot, other monsters and the route go on) until a line opens to it (SeekLineOfFire)` }) };
       }
       this.lineSeek.set(want.guid, { ...rec, at: now });
       if (now - rec.said < VtMacro.LINE_SEEK_SAY_MS) continue;
@@ -431,7 +446,7 @@ export class VtMacro {
       const why = stance === 'missile' ? "a wall, the ground or an object stands in your arrows' way"
         : rec.moves >= VtMacro.LINE_SEEK_MOVES ? `${rec.moves} steps for a line opened none`
         : 'a wall or object stands between, and no spot within 3 m of you, nor beside a fellow in view, has an open line';
-      return { label, run: async () => ({ ok: true, message: `${why}: waiting for it to come round the wall (or for a fellow to bring it); your bolts go at it once a line opens (SeekLineOfFire)` }) };
+      return { label, note: true, run: async () => ({ ok: true, message: `${why}: waiting for it to come round the wall (or for a fellow to bring it); your bolts go at it once a line opens (SeekLineOfFire)` }) };
     }
     return null;
   }
@@ -1259,6 +1274,8 @@ export class VtMacro {
   decide(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, ctx: { combat: boolean; buffing: boolean; idle: boolean; boostedNav?: boolean }): VtStep | null { return this.api.readScope(() => this.decideRead(p, settings, ctx)); }
   private decideRead(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, ctx: { combat: boolean; buffing: boolean; idle: boolean; boostedNav?: boolean }): VtStep | null {
     p = this.resolved(p);
+    this.unplanned.clear();
+    this.passWhy = null;
     const fam = this.families();
     const range = num(settings.AttackDistance, vtOption('AttackDistance')!.default as number);
     const petRange = VtMacro.petRange(settings);
@@ -1272,7 +1289,7 @@ export class VtMacro {
     this.itemTimers.expire();
     this.noteGearLines();
     // Auto Fellow Mgmt needs no spell data: before the spell table is loaded it is all there is to do.
-    if (!fam) return this.fellowStep(settings);
+    if (!fam) { this.passWhy = `${VtMacro.NO_ATTACK}: the spell table is not loaded`; return this.fellowStep(settings); }
     // UtilityBelt cast sharing: debuffs your other clients landed count as cast here (ubNet.ts).
     const net = activeUbNet();
     if (net) this.takeSharedCasts(net);
@@ -1284,13 +1301,16 @@ export class VtMacro {
     // Blacklisted monsters and ghosts are no targets (targetTracker.ts).
     const ts = trackerSettings(settings);
     const seen = snap.nearby.filter((o) => o.kind === 'monster' && !o.dying);
-    this.targets.observe(seen, ts);
+    this.notices.push(...this.targets.observe(seen.map((o) => ({
+      guid: o.guid, name: o.name, ...(o.health !== undefined ? { health: o.health } : {}), onYou: !!o.attackingYou || !!o.castingAtYou,
+      at: { x: me.pos.x + o.dist * Math.sin((o.bearing * Math.PI) / 180), y: me.pos.y + o.dist * Math.cos((o.bearing * Math.PI) / 180) },
+    })), ts, me.pos));
     for (const [g, b] of this.blocked) if (b.until <= this.now() || (b.dist !== undefined && (seen.find((o) => o.guid === g)?.dist ?? Infinity) < b.dist - 1)) this.blocked.delete(g);
     const ghost = this.targets.checkHp((name) => (this.monsterFacts?.(name)?.maxHealth ?? 0) > 0, ts, (g) => this.unhitWhy(g, seen, me.indoors, range));
     if (ghost) this.notices.push(ghost);
     if (this.notices.length) {
       const said = this.notices.splice(0);
-      return { label: 'combat', run: async () => ({ ok: true, message: said.join('; ') }) };
+      return { label: 'combat', note: true, run: async () => ({ ok: true, message: said.join('; ') }) };
     }
     for (const g of this.magicImmune) if (!seen.some((o) => o.guid === g)) this.magicImmune.delete(g);
     // UseProjectileAwareness: each monster within Monster Range gets the client's line-of-fire test (a bolt or an
@@ -1317,17 +1337,47 @@ export class VtMacro {
     };
     // OnlyEngaged: the pulls are the player's; the macro fights what is on you or a fellow, coming at either, or picked by hand.
     const engaged = beyondSetting(settings, 'OnlyEngaged') ? this.engaged() : null;
-    this.outOfLine.clear();
     const flies = !this.fightsMelee(stance);
-    const near: CombatMonster[] = seen.filter((o) => !this.blocked.has(o.guid) && !this.targets.excluded(o.guid) && (this.allowTarget?.(o) ?? true) && !unreachable(o)
-      && (!engaged || engaged.has(o.guid) || !!o.attackingYou || !!o.comingAtYou) && !((this.chaseBlocked.get(o.guid) ?? 0) > this.now() && !o.attackingYou) && !chaseBarred(o)
+    const seeks = beyondSetting(settings, 'SeekLineOfFire');
+    const onAnyFellow = seen.length ? this.monstersOnFellows() : new Set<number>();
+    /** After you or a fellow: one SeekLineOfFire waits for a line to (seekLineStep). */
+    const threat = (o: (typeof seen)[number]): boolean => !!o.attackingYou || !!o.comingAtYou || onAnyFellow.has(o.guid);
+    const left = (until: number): string => `${Math.max(1, Math.ceil((until - this.now()) / 1000))} s more`;
+    // What keeps a monster from the planner, in words; null: it is the planner's. One list, so the engine's "nothing to do
+    // about it" (setAside) and the idle warning never disagree with what was planned.
+    const leftOut = (o: (typeof seen)[number]): string | null => {
+      const b = this.blocked.get(o.guid);
+      if (b) {
+        return b.why === 'line' ? `your last cast at it was refused for no line of fire: left alone for ${left(b.until)}`
+          : b.why === 'range' ? `your spell doesn't reach it: left alone for ${left(b.until)}, or until it is nearer`
+          : `the client refused the attack on it: left alone for ${left(b.until)}`;
+      }
+      const tracked = this.targets.why(o.guid);
+      if (tracked) return tracked;
+      if (matchMonsterRow(p.vtank.monsters, o, { settings }).priority < 0) return 'its Monsters tab row says to leave it alone (priority -1)';
+      if (!(this.allowTarget?.(o) ?? true)) return 'it is outside the held position, or a server switch is waited for';
+      if (unreachable(o)) return 'you can\'t walk to it (SkipUnreachableMonsters)';
+      if (engaged && !engaged.has(o.guid) && !o.attackingYou && !o.comingAtYou) return 'it is after nobody (OnlyEngaged)';
+      const chase = this.chaseBlocked.get(o.guid) ?? 0;
+      if (chase > this.now() && !o.attackingYou) return `the attack on it was given up: left alone for ${left(chase)}`;
+      if (chaseBarred(o)) return 'the way to it is no melee chase (SkipUnreachableMonsters)';
+      return null;
+    };
+    const near: CombatMonster[] = seen.filter((o) => {
+      const why = leftOut(o);
+      // A line refused to one after you is waited for (seekLineStep), not given up on.
+      if (why) { this.unplanned.set(o.guid, { why, aside: !(this.blocked.get(o.guid)?.why === 'line' && flies && seeks && threat(o)) }); return false; }
       // A bolt refused at it (the last two did nothing) is a blocked flight to the planner: another monster, a ring, a drain.
       // With UseProjectileAwareness off the planner tests no flight, so it is left out, as one refused for a wall is.
-      && (aware || !this.boltRefused(o.guid, stance))).map((o) => {
+      return aware || !this.boltRefused(o.guid, stance);
+    }).map((o) => {
       const blow = this.blows.get(o.guid);
       const wall = aware && (o.dist <= range || onFellow.has(o.guid)) ? this.lineOfFire(o.guid) : null;
       const lof = wall || (aware && this.boltRefused(o.guid, stance));
-      if (wall && flies && !o.attackingYou && !o.comingAtYou && !onFellow.has(o.guid)) this.outOfLine.add(o.guid);
+      if (wall && flies) {
+        const waits = threat(o) && seeks;
+        this.unplanned.set(o.guid, { why: `there is no line of fire to it (a wall or object between you)${waits ? ': waiting for it to come round' : threat(o) ? ', and SeekLineOfFire is off' : ''}`, aside: !waits });
+      }
       return {
         guid: o.guid, name: o.name, dist: o.dist, relBearing: o.relBearing, ...(o.health !== undefined ? { health: o.health } : {}), ...(blow !== undefined ? { lastDamage: blow } : {}),
         ...(lof ? { blocked: true } : {}), ...(this.magicImmune.has(o.guid) ? { magicImmune: true } : {}),
@@ -1403,7 +1453,7 @@ export class VtMacro {
     // back, as no step is due), unless a monster is hitting you. Arcanist's routine bolted a mild Dark Marionette chasing
     // Bulwark from where it stood while Bulwark walked on, 16–17 m then 28 m ahead ("Where you off to?", Aerbax
     // Laboratory, 2026-10-18 14:17:27–37Z); it followed only between bolts.
-    if (!near.some((m) => m.hittingYou) && this.followLeash?.()) return null;
+    if (!near.some((m) => m.hittingYou) && this.followLeash?.()) { this.passWhy = 'the one you follow is past the leash (FollowLeash): going after them first'; return null; }
 
     // 4. Buffs whose time left is below RebuffTimeRemainingSeconds (a Force Buff round first), a monster
     // in range or not: VTank's BuffSelfNormal sits above Attack. Then SpellCompMin-Normal pea splitting.
@@ -1469,7 +1519,9 @@ export class VtMacro {
         const name = tm?.name;
         if (name && 'target' in c) this.fought.set(c.target, { name, at: this.now() });
         // The monster acted on: the sticky last target, and the one the HP tracker follows.
-        const acted = (guid: number, attack: boolean) => { this.lastTarget = guid; this.lastWasAttack = attack; if (tm) this.targets.engage(guid, tm.name, tm.health); };
+        // An order refused before it went out is no fighting it: 30 s of refusals made a ghost of a monster beside the mage.
+        const acted = (guid: number, attack: boolean) => { this.lastTarget = guid; this.lastWasAttack = attack; };
+        const engage = (guid: number, sent: boolean) => { if (tm) this.targets.engage(guid, tm.name, tm.health, sent); };
         // UseBreakableTurnTo: turn to face the monster ourselves before a bolt, arc, streak or martyr (VTank turns with its
         // own movement, which it can drop when it changes its mind, rather than the cast's own turn; within 2° is facing).
         // One turn per monster every 3 s: right beside it (1 m) the bearing never settles within 2°, and the macro had
@@ -1503,6 +1555,7 @@ export class VtMacro {
           // A wall or the ground in the way, or beyond the spell's reach: leave this one a while rather than asking again.
           if (!res.ok && /no line of fire/i.test(res.message)) this.blocked.set(c.target, { until: this.now() + VtMacro.REFUSED_ASIDE_MS, why: 'line' });
           else if (!res.ok && /out of range/i.test(res.message)) this.blocked.set(c.target, { until: this.now() + VtMacro.REFUSED_ASIDE_MS, why: 'range', ...(tm ? { dist: tm.dist } : {}) });
+          engage(c.target, res.ok || !!res.serverSilent || castReplyLines(res).length > 0);
           this.noteCastAt(c.target, name ?? `#${c.target.toString(16)}`, tm?.health, res, c.spell.name, ts);
           // A debuff counts only once the server says it went on ("You cast Imperil Other I on Drudge
           // Skulker"): a resist, a fizzle or no answer leaves it due, so it is cast again (VTank
@@ -1525,6 +1578,7 @@ export class VtMacro {
           const power = same ? 'bar' : autoAttackPower({ element: c.element ?? null, items: this.items(), settings, skills });
           acted(c.target, true);
           const res = same ? { ok: true, message: `still fighting #${c.target.toString(16)}` } : this.api.attack(c.target, { height: vtAttackHeight(settings), power, far: true });
+          engage(c.target, res.ok);
           if (!same && res.ok) this.lastAttack = { guid: c.target, at: this.now() };
           if (!res.ok) {
             // Refused (another floor, a drop, a fellow left behind, not attackable): the next monster, not the same order again.
@@ -1574,6 +1628,20 @@ export class VtMacro {
       }
     }
 
+    // No attack to make on what is left (its row attacks nothing, or nothing castable, wieldable or loaded does it).
+    if (hasTarget) {
+      const min = Number(opt(settings, 'AttackMinimumDistance')) || 0;
+      for (const m of monsters) {
+        if (this.unplanned.has(m.guid)) continue;
+        if (m.blocked) { this.unplanned.set(m.guid, { why: 'there is no line of fire to it (a wall or object between you)', aside: this.fightsMelee(stance) }); continue; }
+        if (m.dist < min) { this.unplanned.set(m.guid, { why: `it is nearer than AttackMinimumDistance (${min} m)`, aside: true }); continue; }
+        const row = matchMonsterRow(p.vtank.monsters, m, { settings });
+        const attacks = row.on.some((c) => c === 'A' || c === 'R' || c === 'S');
+        const magic = this.noMagicUntil - this.now();
+        this.unplanned.set(m.guid, { why: !attacks ? `its Monsters tab row ("${row.name}") has no attack column (A, R or S) on` : `${VtMacro.NO_ATTACK}${magic > 0 ? `; spells are left out for ${Math.ceil(magic / 1000)} s more, as the server refused magic mode` : ''}`, aside: true });
+      }
+    }
+
     // The rebuff held for a fight the macro can do nothing in now (a wall in every line, all blacklisted): it goes in, as
     // VTank has it (BuffSelfNormal, far above the route). Held on, the step came out empty and the route was walked with
     // every buff lapsed and the monster on you (an agent's mage, 2026-12-24).
@@ -1589,7 +1657,7 @@ export class VtMacro {
 
     // 8. Nothing to fight: crafting (AutoCraftItems, in peace mode), SpellCompMin-Idle pea splitting and
     // the idle buff top-off (IdleBuffTopoff: VTank's BuffSelfIdle, after Attack).
-    if (hasTarget) return null;
+    if (monsters.some((m) => !this.setAside(m.guid))) return null;
     const craft = this.craftStep(p, settings, stance, ctx.idle);
     if (craft) return craft;
     if (!ctx.idle) return null;

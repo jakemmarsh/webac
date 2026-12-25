@@ -62,7 +62,7 @@ export const AGENT_ERAS: Record<string, AgentEra> = {
   },
   darkdestiny: {
     // The same local ClassicACE Infiltration instance, started on the Dark Destiny data files:
-    // CLASSICACE_RULESET=Infiltration CLASSICACE_DAT_DIR=dat-sets/darkdestiny-1.4 (stock ClassicACE only
+    // CLASSICACE_RULESET=Infiltration CLASSICACE_DAT_DIR=dat-sets/darkdestiny-1.5 (stock ClassicACE only
     // warns about unexpected iterations at startup, DatManager.cs; its DDD check then wants that set's
     // iterations, as the live server does). The world DB is stock Infiltration's: no Dark Destiny content.
     id: 'darkdestiny', label: 'Dark Destiny data on local ClassicACE Infiltration', ports: [9220, 9221], bridgeEra: 'darkdestiny',

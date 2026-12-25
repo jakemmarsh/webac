@@ -584,6 +584,7 @@ export class RoutineEngine {
     this.navStill = null;
     this.navIdleSaid.clear();
     this.combatIdle = { since: -1, said: false };
+    this.attackBarred.clear();
     if (navRoute) this.nav = this.loadNav(navRoute);
     this.activeLootSet = null;
     if (profile.lootSet && profile.lootSets?.[profile.lootSet]) { this.profile.loot = profile.lootSets[profile.lootSet]; this.activeLootSet = profile.lootSet; }
@@ -777,6 +778,7 @@ export class RoutineEngine {
     if (!this.paused) return { ok: true, message: 'already running' };
     this.paused = false;
     this.resumedAt = this.now();
+    this.combatIdle = { since: -1, said: false };
     this.note('resumed');
     return { ok: true, message: `resumed "${this.profile.name}" in "${this.state}"` };
   }
@@ -794,6 +796,7 @@ export class RoutineEngine {
     if (!this.profile || this.paused) return;
     const t = this.now();
     const h = (this.hand ??= { what, until: t, pending: 0 });
+    this.combatIdle = { since: -1, said: false };
     if (!this.handNoted) { this.note(`holding: you took over (${what})`); this.handNoted = true; }
     h.what = what;
     h.until = Math.max(h.until, t + HAND_GRACE_MS);
@@ -1522,6 +1525,7 @@ export class RoutineEngine {
     const key = `${this.state}#${at}`;
     if (p.ruleFiring === 'once') this.spent.add(key);
     this.acting = verdicts[at].rule;
+    this.combatIdle = { since: -1, said: false };
     this.busy = true;
     this.chatSeq = this.api.currentSeq();
     this.eventMark = this.api.currentSeq();
@@ -1559,6 +1563,13 @@ export class RoutineEngine {
    * drop to peace when there's nothing to do (Peace Mode When Idle).
    */
   private macroStep(p: RoutineProfile): void {
+    this.fightsLeft = [];
+    this.stepIsNote = false;
+    this.macroPass(p);
+    this.watchCombatIdle(p);
+  }
+
+  private macroPass(p: RoutineProfile): void {
     // The server holds the arrival: no fight, cast or walk can work, and standing here is no fault of the route's. A
     // meta's own rules still run (tickStep), so one that recalls can get out.
     const held = this.api.arrivalHeldText() !== null;
@@ -1574,9 +1585,14 @@ export class RoutineEngine {
     const navOn = truthySetting(st.EnableNav) && p.modules.navigation && !!this.nav && !this.nav.done && this.now() >= this.navHeldUntil;
     this.navWhy = truthySetting(st.EnableNav) ? this.part(ROUTINE_PHASE.nav, () => this.navBlocked(p)) : null;
     const monsters = obs.nearby.filter((o) => o.kind === 'monster' && !o.dying && (!this.hold || !obs.me || holdAllows(this.hold, obs.me.pos, o)));
-    // One the macro has nothing to do about now (blacklisted, given up on for a line of fire: VtMacro.setAside) holds up no loot.
-    const aside = (o: { guid: number }): boolean => !!p.vtank && !!this.vt?.setAside(o.guid);
+    // One the macro has nothing to do about now holds up no loot: what the planners leave out (blacklisted, given up on for
+    // a line of fire, its row's priority -1: VtMacro.setAside), or (no VirindiTank tabs) what attack-nearest can't attack.
+    const chaseBars = !p.vtank && beyondSetting(st, 'SkipUnreachableMonsters');
+    const aside = (o: { guid: number }): boolean => (p.vtank ? !!this.vt?.setAside(o.guid)
+      : (this.attackBarred.get(o.guid)?.until ?? 0) > this.now() || (chaseBars && !!this.api.meleeChaseBar(o.guid)));
     const inRange = combat && monsters.some((o) => o.dist <= range && !aside(o));
+    // Read after the pass (watchCombatIdle): whom it left standing there, had it nothing to do.
+    if (combat) this.fightsLeft = monsters.filter((o) => o.dist <= range && (!!o.attackingYou || !aside(o)));
     const near = combat && truthySetting(st.EnableNav) && approach > range ? monsters.filter((o) => o.dist > range && o.dist <= approach && (this.approachBarred.get(o.guid) ?? 0) <= this.now()).sort((a, b) => a.dist - b.dist)[0] : undefined;
     const buffsOn = truthySetting(st.EnableBuffing) && p.modules.buffs;
     const setDue = (): boolean => buffsOn && this.now() >= this.buffSetMisses.until && this.part(ROUTINE_PHASE.plan, () => this.buffsDue().length) > 0;
@@ -1613,8 +1629,8 @@ export class RoutineEngine {
       if (lootDue && truthySetting(st.LootPriorityBoost) && !inRange) { /* loot first, below */ } else {
         const vt = this.vt;
         const step = this.part(ROUTINE_PHASE.plan, () => vt.decide(p as RoutineProfile & { vtank: NonNullable<RoutineProfile['vtank']> }, st, { combat, buffing: buffsOn && !(lootDue && !inRange), idle: !inRange && !lootDue }));
-        this.watchCombatIdle(combat && inRange && !step, monsters.find((o) => o.dist <= range)?.name ?? null);
         if (step) {
+          this.stepIsNote = !!step.note;
           this.acting = step.label;
           this.busy = true;
           void this.runMacroStep(step).finally(() => { this.busy = false; this.acting = null; });
@@ -2299,7 +2315,13 @@ export class RoutineEngine {
 
   /** A walk to a route point ended: `got` there (or moved on its way), or stood (counted toward no_path, said once). */
   private noteNavWalk(route: Route, i: number, got: boolean, said: string): void {
-    if (got) { this.navFails = 0; this.navFailSaid = false; return; }
+    if (got) {
+      this.navFails = 0;
+      this.navFailSaid = false;
+      // Walking again: the next time it is stuck is another stall, said again.
+      for (const r of ['no_path', 'far', 'other'] as const) this.navIdleSaid.delete(r);
+      return;
+    }
     this.navFails++;
     this.navFailMsg = `point ${i + 1}: ${said}`;
     if (!this.navFailSaid && this.navFails >= Math.min(NAV_FAILS_NO_PATH, Math.max(1, route.points.length))) {
@@ -2308,23 +2330,37 @@ export class RoutineEngine {
     }
   }
 
-  /** Combat on, a monster within Monster Range, and the planners fighting nothing: since when, and whether it was said this run. */
+  /** A stall in combat (watchCombatIdle): since when, and whether it was said. */
   private combatIdle: { since: number; said: boolean } = { since: -1, said: false };
+  /** The monsters in Monster Range this pass was to fight, or that are hitting you, and whether its step was only a log line. */
+  private fightsLeft: AgentObject[] = [];
+  private stepIsNote = false;
+  /** Monsters an attack-nearest order was refused at: until when another comes first (and, in the macro, the loot), and why. */
+  private attackBarred = new Map<number, { until: number; why: string }>();
 
   /**
-   * The same silent stand in combat (the BUG.vtank-nav-stands-still sweep): Combat on and `name` within Monster Range, yet
-   * no attack planned for NAV_IDLE_MS (no weapon, castable attack spell or ammunition the macro can use, or the Monsters
-   * tab's row attacks nothing). Said once a run; a step planned again resets it.
+   * The same silent stand in combat (the BUG.vtank-nav-stands-still sweep): Combat on, a monster within Monster Range to
+   * fight or hitting you, and nothing done for NAV_IDLE_MS. Said once a stall, with the planner's own reason for that
+   * monster (VtMacro.idleWhy). A step that does something (an attack, loot, a walk) ends the stall, and so do your own
+   * hand and a pause; a line for the log, or healing and buffing beside it, does not. Until 2026-12-25 it was said once a
+   * RUN: a second stall, 2 minutes of a mage standing under a Gladiator's blows, went by in silence
+   * (BUG.routine-idle-under-attack).
    */
-  private watchCombatIdle(idle: boolean, name: string | null): void {
-    if (!idle) { this.combatIdle.since = -1; return; }
+  private watchCombatIdle(p: RoutineProfile): void {
+    const left = this.fightsLeft;
+    this.fightsLeft = [];
+    if (this.busy && (this.stepIsNote || /^(?:recharge|buff)\b/.test(this.acting ?? ''))) return;
+    if (this.busy || !left.length) { this.combatIdle = { since: -1, said: false }; return; }
     const t = this.now();
-    if (this.combatIdle.since < 0) { this.combatIdle.since = t; return; }
+    if (this.combatIdle.since < 0) this.combatIdle.since = t;
     if (this.combatIdle.said || t - this.combatIdle.since < NAV_IDLE_MS) return;
     this.combatIdle.said = true;
-    const text = `Combat: ${name ?? 'a monster'} is within Monster Range, but the macro has nothing it can attack with (no weapon, attack spell or ammunition it can use), or its Monsters tab row has no attack column (A, R or S) on`;
+    const [o, ...more] = left.sort((a, b) => (b.attackingYou ? 1 : 0) - (a.attackingYou ? 1 : 0) || a.dist - b.dist);
+    const why = p.vtank && this.vt ? this.vt.idleWhy(o.guid) : this.attackBarred.get(o.guid)?.why ?? this.api.meleeChaseBar(o.guid) ?? 'the macro planned no attack on it';
+    const text = `Combat: ${o.name} is within Monster Range, but ${why} (#${o.guid.toString(16)}, ${o.dist.toFixed(1)} m${o.attackingYou ? ', hitting you' : ''}${more.length ? `; ${more.length} more with it` : ''})`;
     this.report(text, 'Warnings');
-    this.api.routineEvent(`your routine "${this.profile?.name ?? ''}" stands idle. ${text}`);
+    this.note(`standing ${Math.round((t - this.combatIdle.since) / 1000)} s with nothing done: ${text}`);
+    this.api.routineEvent(`your routine "${p.name}" stands idle. ${text}`);
   }
 
   private navWatchAt = -Infinity;
@@ -2749,13 +2785,19 @@ export class RoutineEngine {
         const skipFar = beyondSetting(this.settings, 'SkipUnreachableMonsters');
         const fit = obs.nearby.filter((o) => o.kind === 'monster' && !o.dying && !ignored(o) && this.holdOk(o) && this.switchOk(o) && (!a.names?.length || a.names.some((n) => o.name.toLowerCase().includes(n.toLowerCase()))) && !(skipFar && this.api.meleeChaseBar(o.guid)));
         // One your last bolts did nothing to only when there is no other (the cast at it steps aside first: AgentApi.castAttack).
-        const m = fit.find((o) => !this.api.boltRefused(o.guid)) ?? fit[0];
+        for (const [g, b] of this.attackBarred) if (b.until <= this.now()) this.attackBarred.delete(g);
+        const open = fit.filter((o) => !this.attackBarred.has(o.guid));
+        const m = open.find((o) => !this.api.boltRefused(o.guid)) ?? open[0] ?? fit[0];
         // Nothing to fight is nothing to do: the rule rests, so the rules below it (a "clear" / move-on rule) get their turn
         // (2026-10-13: a monster-within rule saw a creature the held position put out of reach, and fired twice a second).
         if (!m) return { ok: false, message: this.hold ? `no monster in reach within ${this.hold.meters} m of the held position` : 'no monster in reach', idle: true };
         const since = this.api.currentSeq();
         const r = this.api.attack(m.guid, p.macro ? { height: vtAttackHeight(this.settings), power: this.macroAttackPower(p, m), far: true, ...this.leashStayNear() } : { far: true, ...this.leashStayNear() });
-        if (!r.ok) return r;
+        if (!r.ok) {
+          // Refused (another floor, not attackable): the next one first, and in the macro no fight that holds up the loot.
+          if (!r.targetGone) this.attackBarred.set(m.guid, { until: this.now() + VtMacro.REFUSED_ASIDE_MS, why: r.message.split('\n')[0] });
+          return r;
+        }
         if (!this.hold) {
           // Watched in half-second slices: a rule above this one that fires now (a "Low health" heal, a "Pack full"),
           // or the player taking over, ends the wait and the next step runs it; the server keeps swinging meanwhile.

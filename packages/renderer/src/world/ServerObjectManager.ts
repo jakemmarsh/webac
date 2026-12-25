@@ -584,6 +584,10 @@ export interface AttackerCensus {
   goneMs: number | null; goneBy: ObjectRemovalReason | null;
   /** The name's weenie class; 0 = the client never held one. */
   wcid: number;
+  /** Things of that very name held that are not creatures (a trap, a turret). */
+  others: number;
+  /** Live creatures whose name holds the attacker's, or is held in it ("Granite Golem" / "Golem"): one creature, two spellings. */
+  loose: number;
 }
 /** Removals in one maintenance pass at or above this are reported. */
 export const BULK_REMOVAL_REPORT = 5;
@@ -986,6 +990,8 @@ export class ServerObjectManager {
   /** Register an externally-created AnimatedEntity (e.g. the player character). */
   registerAnimatedEntity(guid: number, animated: AnimatedEntity, isLocalPlayer = false): void {
     this.animatedObjects.set(guid, animated);
+    // BUG.cast-animation-missing-in-hunt — a new sequence is a new CMotionInterp: its server_action_stamp is 0.
+    this.serverActionStamps.delete(guid);
     if (isLocalPlayer) {
       this.localPlayerGuid = guid;
       // The player's CreateObject came before its sequence existed: its
@@ -2650,11 +2656,13 @@ export class ServerObjectManager {
    */
   attackerCensus(name: string): AttackerCensus {
     const k = name.toLowerCase();
-    const c: AttackerCensus = { live: 0, lost: 0, dying: 0, released: 0, creatures: 0, goneMs: null, goneBy: null, wcid: 0 };
+    const c: AttackerCensus = { live: 0, lost: 0, dying: 0, released: 0, creatures: 0, goneMs: null, goneBy: null, wcid: 0, others: 0, loose: 0 };
+    const bare = k.trim();
     for (const o of this.objects.values()) {
-      if ((o.itemType & ItemType.Creature) === 0) continue;
+      const held = o.name.toLowerCase();
+      if ((o.itemType & ItemType.Creature) === 0) { if (held === k) c.others++; continue; }
       c.creatures++;
-      if (o.name.toLowerCase() !== k) continue;
+      if (held !== k) { if (bare && held.trim() && (held.includes(bare) || bare.includes(held.trim()))) c.loose++; continue; }
       c.wcid = o.weenieClassId >>> 0;
       if (this.dyingObjects.has(o.guid)) c.dying++;
       else if (o.lostCell || o.outOfWorld) c.lost++;
@@ -3255,6 +3263,14 @@ export class ServerObjectManager {
     for (const guid of [...this.objects.keys()]) {
       this.forceDelete(guid, 'clear');
     }
+    // BUG.cast-animation-missing-in-hunt — our own character is not in `objects` (createObject leaves it to
+    // main.ts), so the loop above never reached its motion state: after a relog or a reconnect in the same page
+    // its last action stamp was the ended session's, while the server counts a new Player's from the start
+    // (ACE SequenceManager: Motion begins at 1). Every action the server sent us (a PK's wind-ups, recalls,
+    // GDL / AC1999 casts and swings) read as old and was dropped until the count passed the old one.
+    this.animatedObjects.clear();
+    this.serverActionStamps.clear();
+    this.pendingMotion.clear();
     // The teardown logs itself ("World state torn down"); no burst report.
     this.removals.length = 0;
   }

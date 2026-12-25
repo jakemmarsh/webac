@@ -1228,7 +1228,8 @@ export function planCombat(input: CombatInput): CombatAction | null {
   const each = numSetting(input.settings, 'DebuffEachFirst');
   for (const c of list) {
     const a = planTarget(input, list, c, c === top ? each : 1);
-    if (a !== BLOCKED) return a;
+    // Nothing to do about this one (no castable attack for its row): the next, not a halt before the others.
+    if (a !== BLOCKED && a !== null) return a;
   }
   return null;
 }

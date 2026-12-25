@@ -539,6 +539,16 @@ export interface ArrivalContext { cell: number | null; nearObjects: number; obje
  * - `net` (TELEM.unasked-move-net, 2026-12-24): the connection's diagnostics at the snap. A snap back to where we stood
  *   seconds before, `echo` growing, with `resent` / `gapResent` up or `txUnacked` high = our positions never got there.
  * For `via` `tp` `trail` and `hit` are read at the PlayerTeleport (as `recallMs` is), not at the arrival.
+ * TELEM.unasked-move-landing (2026-12-25) — where the player was put, and had we been there? Prod, a GDL-family Dark
+ * Majesty server, one dungeon (block 0x0283), two players: a PlayerTeleport 1-8 m straight back in the same cell while
+ * running. A fixed destination in the world, or the server putting the player back where it last had them?
+ * - `land`: `[x, y, z]`, m (0.1), the placement in `cell`'s frame (the landblock's origin; null: no cell or position).
+ * - `sentNearMs` / `sentNearDist`: of the positions sent since the last arrival, in the 5 s up to the last one sent (at
+ *   most 99), the latest within 1 m of the placement (3-D, sentDistance: any cell, any landblock): ms before the
+ *   placement, as `apMs` counts it, and m (0.1) from it. Null: none that close. The contact fields' ledger, so it
+ *   starts again where they do.
+ *   Null does not rule a put-back out: a runner's positions go about once a second, metres apart, and a GDL-family
+ *   server may put the player back to where they entered the cell (docs/monitoring.md).
  *
  * The stamps and packet fields are null for `via` `tp` / `recreate` and for a forced position that did not come in an
  * UpdatePosition (a PrivateUpdatePosition); the body fields are null when the page could not read its body.
@@ -710,6 +720,8 @@ interface SentContact {
   mtsPrevPoint: SentPoint | null; motion: number | null;
   stanceAt: number | null;
   mtsTimes: number[]; apTimes: number[]; leadTimes: number[];
+  /** TELEM.unasked-move-landing — the positions sent in the 5 s up to the last one, oldest first (two arrays in step). */
+  path: SentPoint[]; pathTimes: number[];
   bodyMovedAt: number | null;
   smType: number | null; smFwd: number | null; smAt: number | null;
   castAt: number | null;
@@ -736,11 +748,23 @@ const recentCount = (times: number[], at: number): number => {
   while (times.length && (at - times[0] > RECENT_SENDS_MS || times.length > 99)) times.shift();
   return times.length;
 };
-const noSends = (): SentContact => ({ cell: null, z: null, apAt: null, apContact: null, groundAt: null, groundZ: null, mtsAt: null, mtsPoint: null, mtsVia: null, mtsFirst: null, jumpAt: null, apPoint: null, mtsCmd: null, mtsPrevCmd: null, mtsPrevAt: null, mtsPrev2Cmd: null, mtsPrev2At: null, mtsPrevPoint: null, motion: null, stanceAt: null, mtsTimes: [], apTimes: [], leadTimes: [], bodyMovedAt: null, smType: null, smFwd: null, smAt: null, castAt: null });
+const noSends = (): SentContact => ({ cell: null, z: null, apAt: null, apContact: null, groundAt: null, groundZ: null, mtsAt: null, mtsPoint: null, mtsVia: null, mtsFirst: null, jumpAt: null, apPoint: null, mtsCmd: null, mtsPrevCmd: null, mtsPrevAt: null, mtsPrev2Cmd: null, mtsPrev2At: null, mtsPrevPoint: null, motion: null, stanceAt: null, mtsTimes: [], apTimes: [], leadTimes: [], path: [], pathTimes: [], bodyMovedAt: null, smType: null, smFwd: null, smAt: null, castAt: null });
 const finiteSentPoint = (q: SentPoint | null): q is SentPoint => !!q && Number.isFinite(q.x) && Number.isFinite(q.y) && Number.isFinite(q.z);
 /** The 3-D distance (m) between two server-frame points: `dist` and `mtsDist` of `portal_unasked_move`. null: one is unknown. */
 export function sentDistance(a: SentPoint | null, b: SentPoint | null): number | null {
   return finiteSentPoint(a) && finiteSentPoint(b) ? Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) : null;
+}
+/** TELEM.unasked-move-landing — [x, y, z] in the cell's frame, m (0.1). */
+export type LandingPoint = [x: number, y: number, z: number];
+/** TELEM.unasked-move-landing — a sent position this close (m) to the placement is "we were there". */
+export const SENT_NEAR_M = 1;
+/** The latest sent position within SENT_NEAR_M of `to`: when it was sent and how far off (m); null: none. */
+function lastSentNear(s: SentContact, to: SentPoint | null): { at: number; dist: number } | null {
+  for (let i = s.path.length - 1; i >= 0; i--) {
+    const dist = sentDistance(s.path[i], to);
+    if (dist !== null && dist <= SENT_NEAR_M) return { at: s.pathTimes[i], dist };
+  }
+  return null;
 }
 /** TELEM.unasked-move-own-recall — when the page last asked for a teleport of its own, died, or used something, since the last arrival. */
 interface BodyReading { trail: TrailEntry[]; hit: HitEntry | null; hitAt: HitPlace | null }
@@ -1132,6 +1156,10 @@ export interface PortalUnaskedMoveEvent extends Ids {
   transition: boolean;
   cell: string | null;
   fromCell: string | null;
+  /** TELEM.unasked-move-landing — see UNASKED_MOVE. */
+  land: LandingPoint | null;
+  sentNearMs: number | null;
+  sentNearDist: number | null;
   contactSent: boolean | null;
   contactMs: number | null;
   apMs: number | null;
@@ -1475,6 +1503,10 @@ export class PortalUseReporter {
     const s = this.sends;
     s.cell = info && Number.isFinite(info.cell) ? info.cell >>> 0 : null;
     s.z = p.z;
+    const sentAt = this.now();
+    s.path.push(pt); s.pathTimes.push(sentAt);
+    const kept = recentCount(s.pathTimes, sentAt);
+    while (s.path.length > kept) s.path.shift();
     if (info?.kind === 'ap') {
       const at = this.now();
       s.apAt = at;
@@ -1710,6 +1742,8 @@ export class PortalUseReporter {
     const dOrNull = (v: number | null): number | null => (v === null ? null : m(v));
     const body = finiteSentPoint(o.body ?? null) ? o.body! : null;
     const pkt = o.pkt ?? null;
+    const cell = typeof o.cell === 'number' && Number.isFinite(o.cell) && o.cell !== 0 ? o.cell : null;
+    const near = lastSentNear(s, to);
     const stamp = (v: number | undefined): number | null => (typeof v === 'number' && Number.isFinite(v) ? Math.trunc(v) & 0xffff : null);
     this.post({
       outcome: UNASKED_MOVE, ...this.ids(), via,
@@ -1720,6 +1754,9 @@ export class PortalUseReporter {
       transition: o.transition === true,
       cell: cellHex(o.cell ?? null),
       fromCell: cellHex(s.cell),
+      land: cell !== null && finiteSentPoint(to) ? [m(to.x - ((cell >>> 24) & 0xff) * 192), m(to.y - ((cell >>> 16) & 0xff) * 192), m(to.z)] : null,
+      sentNearMs: since(near?.at ?? null),
+      sentNearDist: dOrNull(near?.dist ?? null),
       contactSent: s.apContact,
       contactMs: since(s.groundAt),
       apMs: since(s.apAt),

@@ -6,7 +6,8 @@
  * ObjectMaint, or how and how long ago the last one left, plus the messages parked for objects the client lacks. That
  * tells a client that dropped the object from a server that stopped speaking of it (docs/monitoring.md).
  *
- * Counts, a hex cell and the wcid only: the attacker can be a player, so its name is never sent.
+ * Counts, a hex cell and the wcid. The attacker can be a player, so its name is sent only when the era's own monster
+ * table lists it (`monster`; MON.attacker-unheld-named, 2026-12-25: named attackers the client never held).
  */
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
 import type { AttackerCensus } from '../world/ServerObjectManager.js';
@@ -44,6 +45,12 @@ export interface UnheldAttackerEvent {
   revived: number;
   /** The server named no attacker (NAMELESS_ATTACKER): not a creature the client lost. */
   nameless: boolean;
+  /** Which notification told of it. */
+  by: 'hit' | 'evade';
+  others: number;
+  loose: number;
+  /** The name, only when the era's monster table lists it; null = it doesn't (a player, or a creature we have no row for), or no table loaded. */
+  monster: string | null;
 }
 
 export interface UnheldAttackerReporterOptions {
@@ -54,6 +61,8 @@ export interface UnheldAttackerReporterOptions {
   server: () => string | null;
   /** The table's view of the name; null outside the world. */
   census: (name: string) => AttackerCensus | null;
+  /** The era's monster names (its table's chunk, loaded on the first report). */
+  monsterNames?: () => Promise<string[]>;
   /** `sincePortalMs`: WorldReporter.sinceTeleportOrEnterMs; null = unknown. */
   context: () => { cell: number | null; parked: number; revived: number; sincePortalMs: number | null };
   now?: () => number;
@@ -72,7 +81,7 @@ export class UnheldAttackerReporter {
   }
 
   /** `name` attacked the player (DefenderNotification / EvasionDefender). Returns whether it reported. */
-  attacked(name: string): boolean {
+  attacked(name: string, by: 'hit' | 'evade'): boolean {
     if (!name || this.sent >= MAX_UNHELD_EVENTS) return false;
     const key = name.toLowerCase();
     const now = this.now();
@@ -92,11 +101,15 @@ export class UnheldAttackerReporter {
         wcid: c.wcid, lost: c.lost, released: c.released, creatures: c.creatures, goneMs: c.goneMs, goneBy: c.goneBy,
         parked: x.parked, revived: x.revived,
         nameless: key.trim() === NAMELESS_ATTACKER,
+        by, others: c.others, loose: c.loose, monster: null,
       };
-      if (this.opts.endpoint) {
+      const post = (monster: string | null): void => {
+        if (!this.opts.endpoint) return;
         this.outbox.retry();
-        this.outbox.post(this.opts.endpoint, JSON.stringify(ev));
-      }
+        this.outbox.post(this.opts.endpoint, JSON.stringify({ ...ev, monster }));
+      };
+      if (ev.nameless || !this.opts.monsterNames) post(null);
+      else void this.opts.monsterNames().then((all) => all.find((n) => n.toLowerCase() === key.trim()) ?? null, () => null).then(post).catch(() => undefined);
       return true;
     } catch { return false; } // telemetry never breaks the combat line
   }
