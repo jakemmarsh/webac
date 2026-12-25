@@ -63,7 +63,8 @@ const PROBE_JS = `(() => {
   const req = d && d.inventoryRequest ? d.inventoryRequest() : null;
   const cur = d && d.cursorState ? d.cursorState() : null;
   return { screen: st ? st.screen : 'unknown', inventoryRequest: req === undefined ? null : req, busy: cur ? (cur.busy || 0) : 0,
-    dead: !!(me && me.dead), health: me ? me.health.cur / Math.max(1, me.health.max) : null, character: me ? me.name : null };
+    dead: !!(me && me.dead), health: me ? me.health.cur / Math.max(1, me.health.max) : null, character: me ? me.name : null,
+    deaths: window.__playerState && typeof window.__playerState.numDeaths === 'number' ? window.__playerState.numDeaths : null };
 })()`;
 
 /** The open vendor window's stock (GameUI vendorData.buyItems) with ItemType; Service 0x00100000 marks a vendor's spell. */

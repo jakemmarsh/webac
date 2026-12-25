@@ -144,7 +144,7 @@ describe('applySetStackSize — behavioral (FAITHFUL.157 + GAP.10 + CORE.10.a)',
     expect(calls.equip).toEqual([[0x800006f8, 30]]);
   });
 
-  it('value 0 leaves the stored value untouched (ACE omits value on some paths)', () => {
+  it('value 0 is stored: ServerSaysSetStackSize @ 0058cc40 writes _value unconditionally, and every server always sends it', () => {
     const inv = new InventoryManager();
     inv.addItem({
       weenieClassId: 300, name: 'Arrowheads', value: 40, burden: 1,
@@ -153,7 +153,7 @@ describe('applySetStackSize — behavioral (FAITHFUL.157 + GAP.10 + CORE.10.a)',
     const { deps } = makeDeps({ inventory: inv });
     applySetStackSize(deps, { guid: 0x80000001, stackSize: 10, value: 0 });
     expect(inv.getItem(0x80000001)!.stackSize).toBe(10);
-    expect(inv.getItem(0x80000001)!.value).toBe(40);
+    expect(inv.getItem(0x80000001)!.value).toBe(0);
   });
 
   it('CORE.10.a — tracks the persisted world object and a live toolbar selection (HUD refresh)', () => {

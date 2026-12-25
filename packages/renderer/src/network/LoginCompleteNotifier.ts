@@ -48,6 +48,19 @@ export class LoginCompleteNotifier {
 
   constructor(private readonly deps: LoginCompleteDeps) {}
 
+  /** Which arrival a valve timer was armed for: a newer teleport (or session) makes it stale. */
+  private arrival = 0;
+
+  /**
+   * A teleport's portal space began. BUG.login-complete-valve-next-teleport: a valve armed at the last arrival's end
+   * must not send this one's LoginComplete while its tunnel is still up (the server would let us into the world, and
+   * its monsters at us, before we see it); this teleport's own animation end sends, or arms its own valve.
+   */
+  teleportStarted(): void { this.arrival++; }
+
+  /** Hand this to the valve timer's forceSendIfPending. */
+  get arrivalToken(): number { return this.arrival; }
+
   /** Whether a send is waiting on the contained objects. */
   get isPending(): boolean { return this.pending; }
 
@@ -56,6 +69,7 @@ export class LoginCompleteNotifier {
 
   /** A new character session (logout / reconnect): forget everything. */
   reset(): void {
+    this.arrival++;
     this.pending = false;
     this.playerDescReceived = false;
     this.playerExists = false;
@@ -135,9 +149,11 @@ export class LoginCompleteNotifier {
    * goes out anyway. Retail waits forever for AllContainedObjectsExist, but
    * here an item the server never creates would leave the player Hidden (the
    * purple bubble) for the whole session. Returns the guids that were
-   * missing, or null when nothing was pending.
+   * missing, or null when nothing was pending or `armedFor` (arrivalToken when the timer was set) is no longer the
+   * arrival under way.
    */
-  forceSendIfPending(): number[] | null {
+  forceSendIfPending(armedFor: number = this.arrival): number[] | null {
+    if (armedFor !== this.arrival) return null;
     if (!this.pending || !this.playerExists) return null;
     const missing = this.missingContained();
     this.pending = false;

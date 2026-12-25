@@ -9,6 +9,8 @@
  * it is non-zero (:785; ItemWorkmanship / NumItemsInMaterial, WorldObject_Properties.cs:1560).
  */
 
+import { currentBurden } from '@ac/shared';
+
 /** How many appraisals the page keeps for the agent tools (main.ts agentAppraisals). */
 export const APPRAISALS_KEPT = 500;
 
@@ -45,7 +47,10 @@ export interface PublicDescRecord {
   maxStructure?: number;
   workmanship?: number;
   objectDescFlags?: number;
+  /** The burden as last told, the count it was told for and the count now (currentBurden). */
   burden?: number;
+  burdenStack?: number;
+  stackSize?: number;
 }
 
 export interface PublicDescFields {
@@ -57,7 +62,7 @@ export interface PublicDescFields {
   structure?: number;
   workmanship?: number;
   objectDescFlags?: number;
-  /** Burden units (the whole stack's): worn rows carry it as carried rows do, since armor is most of a load. */
+  /** Burden units (the whole stack's as it is now): worn rows carry it as carried rows do, since armor is most of a load. */
   burden?: number;
 }
 
@@ -78,6 +83,7 @@ export function publicDescFields(rec: PublicDescRecord | undefined | null, fallb
   if (rec.structure || (rec.structure === 0 && rec.maxStructure)) out.structure = rec.structure;
   if (rec.workmanship) out.workmanship = rec.workmanship;
   if (rec.objectDescFlags !== undefined) out.objectDescFlags = rec.objectDescFlags;
-  if (rec.burden) out.burden = rec.burden;
+  const burden = currentBurden(rec);
+  if (burden) out.burden = burden;
   return out;
 }

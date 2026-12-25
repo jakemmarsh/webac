@@ -434,7 +434,20 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('2
     } finally { host.dispose(); }
   }, 300_000);
 
-  it('2. from Arcanist\'s spot (03:21:02Z) the take-off search is laid again a step aside and finds the leap; a no-take-off search for a leap made before doesn\'t leave it out', async () => {
+  it('2. a take-off search for the route\'s leap that finds none is laid again a step aside, and the leap is made', async () => {
+    const host = await newHost('Claude Arcanist');
+    // The first search with jumps gets nowhere through the air (none of the spots tried here fails it by itself any more).
+    const { airStep } = nav.kit;
+    nav.kit.airStep = (q, dx, dy) => (host.traces.some((l) => /laying it again from/.test(l)) ? airStep(q, dx, dy) : { ...q });
+    try {
+      const r = await host.run(C(0x2a6), { x: 88.8, y: -65, z: 0 }, (api) => api.walkTo('0x01D20294', { timeoutMs: 120_000 }), { maxMs: 120_000 });
+      expect(host.traces.join('\n')).toMatch(/walk: no take-off on that search's grid; laying it again from \([\d.]+, [\d.]+\), a step aside \(1 of \d\)/);
+      expect(r, host.traces.slice(-20).join('\n')).toMatchObject({ ok: true });
+      expect(host.launches.length).toBe(1);
+    } finally { nav.kit.airStep = airStep; host.dispose(); }
+  }, 300_000);
+
+  it('2. from Arcanist\'s spot (03:21:02Z) the first take-off search finds the leap (BUG.agent-jump-search-flight-budget; it found none); a no-take-off search for a leap made before doesn\'t leave it out', async () => {
     const host = await newHost('Claude Arcanist');
     try {
       // Her jump over the gap, as made 02:02:23Z: from the take-off to the far lip.
@@ -443,9 +456,8 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('2
       expect(host.launches.length, `${r.message}\n${host.traces.slice(-30).join('\n')}`).toBeGreaterThan(0);
       const landed = host.landings[host.landings.length - 1];
       const leap = { x: 192 + landed.x, y: 40320 + landed.y, z: landed.z, leap: 7.1 };
-      // From her own spot (280.8, 40255.0) the first take-off search finds none; laid again a step aside it does (03:21:02Z).
       const walkTrace = host.traces.join('\n');
-      expect(walkTrace).toMatch(/walk: no take-off on that search's grid; laying it again from \([\d.]+, [\d.]+\), a step aside \(1 of \d\)/);
+      expect(walkTrace).not.toMatch(/laying it again from/);
       expect(walkTrace).not.toMatch(/remembering the 7\.1 m leap/);
       // A take-off search that does find none later (a Dread stood in the run-up): not remembered as a leap her jump fails.
       const said = (): string => vi.mocked(console.log).mock.calls.map((c) => c.join(' ')).join('\n');

@@ -13,6 +13,7 @@ import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import { USEABLE_NO } from '../packages/renderer/src/input/UseObject.ts';
 import type { AgentResult } from '../packages/renderer/src/agent/types.ts';
 import { loadCellGraph, cellStandPoint } from '../packages/renderer/src/agent/cellPath.ts';
+import { PathSearch, planPath } from '../packages/renderer/src/agent/navPlanner.ts';
 import type { DungeonNav } from './_harness/dungeonNav.ts';
 
 const LB = 0x25810000;
@@ -114,6 +115,30 @@ describe('a walk that found no way, and the shut doors its searches came up to',
     goal(-100);
   };
 
+  it.each([[true], [false]])('a search with jumps that ran out of flights (%s) is not told as no way at all, nor the door as the only one', async (out) => {
+    yard(); goal(20);
+    addDoor(0x72581042, 94.5, 20);
+    const z = host.me.z;
+    host.floors = (x, y) => [x < 70 || x > 94 || y < 12 || y > 28 ? z + 20 : z];
+    const step = PathSearch.prototype.step;
+    vi.spyOn(PathSearch.prototype, 'step').mockImplementation(function (this: PathSearch, ...a) {
+      const r = step.apply(this, a);
+      return out && this.hasJumps && r?.status === 'none' ? { ...r, enclosed: false, outOfFlights: true } : r;
+    });
+    const { ok, message } = await go('Goal');
+    expect(ok).toBe(false);
+    if (out) {
+      expect(message).toMatch(/search for a jump or drop was cut short, so there may be one/);
+      expect(message).toMatch(/a way on may be through a closed door \d+ m E of you: Door #72581042 /);
+      expect(message).not.toMatch(/closed in|the only way on|walls all round/);
+      // Asked again from the same spot, a search that ran to its end is answered from memory, not stood through again.
+      expect(lines.join('\n')).toMatch(/the same search from here found no way .* nothing it sees has changed/);
+    } else {
+      expect(message).toMatch(MAY);
+      expect(message).not.toMatch(/cut short/);
+    }
+  });
+
   it('a door found locked is said as that, not as one a lever opens', async () => {
     yard(); goal(20);
     addDoor(0x72581042, 94.5, 20, { useability: 0x20 });
@@ -169,7 +194,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('F
   beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] }); });
   afterEach(() => { host?.dispose(); host = null; vi.useRealTimers(); });
 
-  const walkOut = async (gateState: number, jumps: boolean) => {
+  const walkOut = async (gateState: number, jumps: boolean, at = { x: 110.8, y: 88.1 }) => {
     const dats = { portal: openDat(DAT_PATHS.portal), cell: openDat(DAT_PATHS.cell) };
     const h = host = new DungeonHost(nav, dats, LB, { fixtures: [{ ...gate, physicsState: gateState }, ...HOUSE_DOORS], serverMoveTo: true });
     h.object(GATE)!.useability = USEABLE_NO;
@@ -178,7 +203,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('F
     h.add({ guid: 0x72581044, name: 'Lever', cell: cellAt(175.031, 79.4203), x: 175.031, y: 79.4203, z: 224.005, itemType: 0x80, useability: 48 });
     const p = cellStandPoint(loadCellGraph(dats.cell, dats.portal, 0x24810000), 0x24810102)!;
     h.add({ guid: 0x71000001, name: 'Goal', cell: 0x24810102, x: p.x, y: p.y, z: p.z, itemType: 0x80 });
-    return h.walkTarget(0x25810175, { x: 110.8, y: 88.1, z: 220 }, 'Goal', { ownTimeout: true, maxMs: 600_000 });
+    return h.walkTarget(0x25810175, { ...at, z: 220 }, 'Goal', { ownTimeout: true, maxMs: 600_000 });
   };
 
   it('west from inside, the gate shut: names the gate in the east wall, its Sentry and lever', async () => {
@@ -194,14 +219,42 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('F
     expect(r.message).not.toMatch(/#72581042/);
   }, 300_000);
 
-  it('a character that can jump still gets out over the wall: the walk is not ended early for the shut gate', async () => {
-    expect(await walkOut(0x18, true), host!.traces.join('\n')).toMatchObject({ ok: true });
-  }, 300_000);
+  // Each reading of the clock counts the same, so the walk is the same on a slow and a busy machine. At 0.8 and 0.9 ms the
+  // searches with jumps start at the tower's foot and in the yard before it, where they spent their 1500 flights.
+  // (BUG.agent-jump-search-flight-budget: before, neither those two nor 0.9 ms from 0.3 m aside got out.)
+  it.each([[0.8, 0, 0], [0.9, 0, 0], [0.9, 0.3, 0], [0.9, 0.2, -0.45], [0.4, 0, -0.6]])(
+    'a character that can jump still gets out over the wall: the walk is not ended early for the shut gate (%f ms a reading, set off %f, %f m aside)', async (ms, dx, dy) => {
+      let clock = 0;
+      const spy = vi.spyOn(performance, 'now').mockImplementation(() => (clock += ms));
+      try {
+        const r = await walkOut(0x18, true, { x: 110.8 + dx, y: 88.1 + dy });
+        expect(r, host!.traces.join('\n')).toMatchObject({ ok: true });
+        expect(r.message).toMatch(/dropped off a ledge/);
+        expect(r.message).not.toMatch(/where no drop was planned/); // BUG.agent-walk-cuts-ramp-corner
+      } finally { spy.mockRestore(); }
+    }, 300_000);
+
+  // No clock at all: the search itself, by its points and flights.
+  it.each([[7171.0, 24872.9], [7160.9, 24874.4], [7183.7, 24855.4], [7196.6, 24862.0], [7173.5, 24838.5]])(
+    'the next 35 m west from (%f, %f) are found with flights to spare', (x, y) => {
+      const goal = { x: 6996.3, y: 24899.9 }, d = Math.hypot(goal.x - x, goal.y - y);
+      const mid = { x: x + (goal.x - x) * 35 / d, y: y + (goal.y - y) * 35 / d };
+      const dats = { portal: openDat(DAT_PATHS.portal), cell: openDat(DAT_PATHS.cell) };
+      const h = host = new DungeonHost(nav, dats, LB, { fixtures: [{ ...gate, physicsState: 0x18 }, ...HOUSE_DOORS], serverMoveTo: true });
+      let flights = 0;
+      const kit = { ...nav.kit, launch: (power: number, walk: boolean) => { flights++; return nav.kit.launch(power, walk); } };
+      const r = planPath(h.navProbe!, { x, y, z: 220 }, mid, { within: 4, spacing: 1, margin: 35, maxNodes: 6000, jumps: { kit, maxDamage: 20 } });
+      expect(r.status).toBe('found');
+      expect(flights).toBeLessThan(1500);
+      if (r.status === 'found') for (const q of r.path) expect(q.jump?.damage ?? 0).toBeLessThanOrEqual(20);
+    }, 120_000);
 
   // The searches run on a clock (performance.now), so how far the body had got at each 2 s look, and with it whether the walk
   // "went round in circles" in the yard before it found its way out, changed from run to run (one in five or so gave up).
   // Here the clock moves the same for each reading: at 0.4 ms the walk is back where it set off after 38 s; at 1.2 ms it
-  // also stalls beside the ramp up the wall. (On 15ca2716e both gave up, as did five of eight other paces tried.)
+  // also stalls beside the ramp up the wall. (On 15ca2716e both gave up, as did five of eight other paces tried.) At 0.4 ms
+  // it cut the ramp's corner and fell 3.2 m to the yard (BUG.agent-walk-cuts-ramp-corner). Since the body climbs at any
+  // frame rate (BUG.step-up-needs-long-frame) it gets out at 0.4 ms without coming back first.
   it.each([0.4, 1.2])('…also when it is back where it set off before its searches with jumps had their turn (%f ms a reading)', async (ms) => {
     let clock = 0;
     const spy = vi.spyOn(performance, 'now').mockImplementation(() => (clock += ms));
@@ -209,8 +262,9 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('F
       const r = await walkOut(0x18, true);
       const log = host!.traces.join('\n');
       expect(r, log).toMatchObject({ ok: true });
-      expect(log).toMatch(/back at .* no nearer; searching the next 35 m with jumps and drops/);
-      expect(r.message).toMatch(/dropped off a ledge \(4\.0 m\)/);
+      if (ms === 1.2) expect(log).toMatch(/back at .* no nearer; searching the next 35 m with jumps and drops/);
+      expect(r.message).toMatch(/dropped off a ledge/);
+      expect(r.message).not.toMatch(/where no drop was planned/);
     } finally { spy.mockRestore(); }
   }, 300_000);
 

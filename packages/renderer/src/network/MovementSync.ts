@@ -18,6 +18,7 @@
  * values from local state and calls those shared builders.
  */
 
+import { ServerCopyLead, type CommandVelocity } from './ServerCopyLead.js';
 import {
   serializeGameAction,
   GameActionType, GameMessageGroup,
@@ -163,6 +164,8 @@ export interface PlayerPosition {
    *  and only integrates server-side fall physics while it's FALSE — with
    *  it hardcoded to Contact, HandleFallingDamage could never trigger. */
   onGround?: boolean;
+  /** The body waits for the server (portal space, Hidden, the destination's cells) or is dead: no command moves it. */
+  waiting?: boolean;
 }
 
 /**
@@ -383,6 +386,15 @@ export class MovementSync {
     const s = this.stanceProvider?.() ?? 0;
     return s ? s >>> 0 : STANCE_NON_COMBAT;
   }
+  /**
+   * BUG.server-runs-through-what-holds-us — the velocity of the commands the player's lists hold now; null on a
+   * server that takes the position we report (main.ts: ACE / ClassicACE). The GDL family runs the player's body
+   * itself: while its copy is more than SERVER_COPY_LEAD_M ahead of us, the position-event rule sends.
+   */
+  commandVelocity: (() => CommandVelocity | null) | null = null;
+  private readonly copyLead = new ServerCopyLead();
+  /** AutonomousPositions sent for that alone (retail's own rule had nothing to send). */
+  copyLeadPositionsSent = 0;
   /** When the turn speed last went out (the 0.5 s Use Mouse Turning resend). */
   private lastTurnSpeedSent = -Infinity;
 
@@ -604,11 +616,25 @@ export class MovementSync {
     // from the take-off to the landing (retail A/B capture: a standing jump
     // sends one MoveToState at the charge, the Jump, and nothing else), and
     // the landing spot only goes out by the usual rule.
+    // BUG.server-runs-through-what-holds-us: the copy's lead over the body, on the servers that have one.
+    if (state.serverControlled) this.copyLead.commandsEnded();
+    let copyAhead = false;
+    if (this.commandVelocity) {
+      if (pos.onGround === false || pos.waiting) this.copyLead.positionSent(pos, now); // no command moves either body
+      else copyAhead = this.copyLead.step(pos, now);
+    }
     if (this.ownJumpAirborne && pos.onGround === false) return;
     const built = this.buildPosition(pos);
     const cur = { cellId: built.landblockId, x: built.x, y: built.y, z: built.z, qw: built.qw, qx: built.qx, qy: built.qy, qz: built.qz };
     if (shouldSendPositionEvent(this.lastSentPosition, this.lastSentTime, cur, () => this.contactPlaneOf(pos), now)) {
       this.sendAutonomousPosition(pos, now);
+      return;
+    }
+    // Not retail (CLAUDE.md, named browser-UX exceptions): held by a tree the server does not have, our frame does
+    // not change and retail told it nothing until the 10 m pull. The ordinary position, early enough to prevent it.
+    if (copyAhead) {
+      this.copyLeadPositionsSent++;
+      this.sendAutonomousPosition(pos, now, true);
       return;
     }
 
@@ -732,9 +758,10 @@ export class MovementSync {
    * TELEM.unasked-move-place-and-contact — `kind` ('ap' AutonomousPosition, 'mts' MoveToState) and `contact`, the
    * contact bit that message carried (ACE keeps its LastGroundPos only from an AutonomousPosition with it set).
    * TELEM.unasked-move-server-drift — `motion`: what a MoveToState told the server the body is doing (moveToStateMotionCode).
+   * `copyLead`: an AutonomousPosition sent only because the server's copy had run ahead (commandVelocity).
    * TELEM.unasked-move-mts-source — `origin`: a MoveToState's caller (MOVE_SEND_ORIGINS; 'emote' a soul emote's); absent on an AutonomousPosition.
    */
-  onPositionSent: ((frame: { cellId: number; x: number; y: number; z: number; kind: 'ap' | 'mts'; contact: boolean; origin?: MoveSendOrigin | 'emote'; motion?: string }) => void) | null = null;
+  onPositionSent: ((frame: { cellId: number; x: number; y: number; z: number; kind: 'ap' | 'mts'; contact: boolean; origin?: MoveSendOrigin | 'emote'; motion?: string; copyLead?: true }) => void) | null = null;
 
   private sendMoveToState(state: MovementState, pos: PlayerPosition, now: number): void {
     const motion: RawMotionStateFields = {
@@ -762,6 +789,8 @@ export class MovementSync {
     this.moveToStatesSent++;
     const seq = this.actionSequence();
     this.lastMoveToState = run ? { ...run, repeats: run.repeats + 1, seq } : { payload, at: now, repeats: 0, seq };
+    this.copyLead.commandsSent(this.commandVelocity?.() ?? null, motion.turnCommand !== 0,
+      { ...pos, playerYaw: pos.moveToStateYaw ?? pos.playerYaw }, now);
     this.lastMoveToStateStanding = motion.forwardCommand === 0 && motion.sidestepCommand === 0 && motion.turnCommand === 0;
     const msg = serializeGameAction(seq, GameActionType.MoveToState, payload);
     this.connection.sendMessage(msg, GameMessageGroup.SmartboxQueue);
@@ -843,19 +872,20 @@ export class MovementSync {
     const msg = serializeGameAction(this.actionSequence(), GameActionType.MoveToState, payload);
     this.connection.sendMessage(msg, GameMessageGroup.SmartboxQueue);
     this.onMoveToStateSent?.();
+    this.copyLead.commandsEnded(); // it carries no movement command
     this.positionWentOut(fields, 'mts', 'emote', moveToStateMotionCode(motionState));
   }
 
   /** onPositionSent, guarded: a listener's throw never breaks a send. */
-  private positionWentOut(fields: MovementPositionFields, kind: 'ap' | 'mts', origin?: MoveSendOrigin | 'emote', motion?: string): void {
+  private positionWentOut(fields: MovementPositionFields, kind: 'ap' | 'mts', origin?: MoveSendOrigin | 'emote', motion?: string, copyLead = false): void {
     const cb = this.onPositionSent;
     if (!cb) return;
-    try { cb({ cellId: fields.landblockId >>> 0, x: fields.x, y: fields.y, z: fields.z, kind, contact: fields.contact === true, ...(origin ? { origin } : {}), ...(motion !== undefined ? { motion } : {}) }); } catch { /* telemetry only */ }
+    try { cb({ cellId: fields.landblockId >>> 0, x: fields.x, y: fields.y, z: fields.z, kind, contact: fields.contact === true, ...(origin ? { origin } : {}), ...(motion !== undefined ? { motion } : {}), ...(copyLead ? { copyLead: true as const } : {}) }); } catch { /* telemetry only */ }
   }
 
   // ─── AutonomousPosition ─────────────────────────────────────
 
-  private sendAutonomousPosition(pos: PlayerPosition, now: number): void {
+  private sendAutonomousPosition(pos: PlayerPosition, now: number, copyLead = false): void {
     const fields = this.buildPosition(pos);
     const payload = buildAutonomousPositionPayload(fields);
     this.lastMoveToState = null; // another action between: the next MoveToState is never a repeat
@@ -868,8 +898,9 @@ export class MovementSync {
       qw: fields.qw, qx: fields.qx, qy: fields.qy, qz: fields.qz,
       contactPlane: this.contactPlaneOf(pos),
     };
+    this.copyLead.positionSent(pos, now);
     this.autonomousPositionsSent++;
-    this.positionWentOut(fields, 'ap');
+    this.positionWentOut(fields, 'ap', undefined, undefined, copyLead);
   }
 
   /** The last AutonomousPosition's position (null before the first) — for probes/tests. */

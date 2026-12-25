@@ -510,6 +510,15 @@ function floorProbeMayHit(cell: CellCollision, acX: number, acY: number): boolea
   return b !== null && acX >= b.minX && acX <= b.maxX && acY >= b.minY && acY <= b.maxY;
 }
 
+/**
+ * The squared horizontal length of a unit wall normal (AC axes). A face with next to none (a ceiling, a floor) has no
+ * slide line: slide_sphere's cross product is then under F_EPSILON and is not normalized.
+ */
+function levelPart(n: { x: number; y: number }): number {
+  const l = n.x * n.x + n.y * n.y;
+  return l < PHYSICS_EPSILON ? 1 : l;
+}
+
 /** A mover's last-move results in a DungeonCollision (DungeonCollision.withMoveState). */
 export interface CollisionMoveState {
   lastStepUp: number;
@@ -1639,17 +1648,38 @@ export class DungeonCollision {
 
     // Project movement onto wall tangent: slide = move - dot(move, N)*N
     const dotMN = acMovement.x * acNormal.x + acMovement.y * acNormal.y;
-    if (dotMN >= 0) return [deltaX, deltaZ]; // moving away
     this.setCollisionNormal(acNormal.x, acNormal.y, acNormal.z);
     this.blockedBy = hitCell.key;
 
-    const slideX = acMovement.x - dotMN * acNormal.x;
-    const slideY = acMovement.y - dotMN * acNormal.y;
+    // Already along this wall (it was hit by rounding alone): a nanometre off it, so the slide's test meets only
+    // what else is there, such as the furniture beside it.
+    const into = dotMN >= 0 ? -1e-9 : dotMN;
+    // BUG.leaning-wall-slide-stalls — CSphere::slide_sphere @ 00537440 slides along (normal x floor normal), normalized:
+    // the whole push into the wall's horizontal part goes. Less than all of it went at a wall that leans, so the slide
+    // still pushed into it and was refused on every other frame of a fast display.
+    const flat = levelPart(acNormal);
+    const slideX = acMovement.x - (into / flat) * acNormal.x;
+    const slideY = acMovement.y - (into / flat) * acNormal.y;
 
-    // Test slide movement
+    // BUG.wedged-by-furniture — CTransition::transitional_insert(3) @ 0050b6f0 inserts a slid position again against
+    // EVERY cell and object, and keeps only one that meets nothing. So each slide along a wall is tested against the
+    // CylSphere / Sphere obstacles too: a body between a wall and a barrel or a creature crept into it otherwise.
     if (Math.abs(slideX) > 0.001 || Math.abs(slideY) > 0.001) {
       const slideHit = this.bspTestMovement(pos, slideX, slideY, { x: slideX, y: slideY, z: 0 });
-      if (!slideHit) return [slideX, slideY]; // AC (x,y) → Three.js (deltaX, deltaZ)
+      if (!slideHit) {
+        const beside = this.obstacleTestMovement(pos, slideX, slideY);
+        if (!beside) return [slideX, slideY]; // AC (x,y) → Three.js (deltaX, deltaZ)
+        // The third insert: along the obstacle's tangent as well.
+        this.setCollisionNormal(beside.nx, beside.nz);
+        this.blockedBy = beside.key;
+        const along = slideY * beside.nx - slideX * beside.nz;
+        const lastX = -beside.nz * along;
+        const lastY = beside.nx * along;
+        if ((Math.abs(lastX) > 0.001 || Math.abs(lastY) > 0.001)
+          && !this.obstacleTestMovement(pos, lastX, lastY)
+          && !this.bspTestMovement(pos, lastX, lastY, { x: lastX, y: lastY, z: 0 })) return [lastX, lastY];
+        return [0, 0];
+      }
 
       // Try step-up on slide direction too (diagonal stair approach)
       if (slideHit.sphere === 0) {
@@ -1666,11 +1696,12 @@ export class DungeonCollision {
       if (dot2 < 0) {
         this.setCollisionNormal(n2.x, n2.y, n2.z);
         this.blockedBy = slideHit.cell.key;
-        const sx2 = slideX - dot2 * n2.x;
-        const sy2 = slideY - dot2 * n2.y;
+        const flat2 = levelPart(n2);
+        const sx2 = slideX - (dot2 / flat2) * n2.x;
+        const sy2 = slideY - (dot2 / flat2) * n2.y;
         if (Math.abs(sx2) > 0.001 || Math.abs(sy2) > 0.001) {
           const finalHit = this.bspTestMovement(pos, sx2, sy2, { x: sx2, y: sy2, z: 0 });
-          if (!finalHit) return [sx2, sy2];
+          if (!finalHit && !this.obstacleTestMovement(pos, sx2, sy2)) return [sx2, sy2];
         }
       }
     }

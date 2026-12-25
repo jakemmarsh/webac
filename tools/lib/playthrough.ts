@@ -37,6 +37,8 @@ export interface ClientProbe {
   /** Health as a fraction of its max, when in the world. */
   health: number | null;
   character: string | null;
+  /** The server's count of the character's deaths (PropertyInt NumDeaths 43), where the page shows it. */
+  deaths?: number | null;
 }
 
 /** A client_refusal event the page posted (telemetry/RefusalReporter.ts). */

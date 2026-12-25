@@ -90,6 +90,9 @@ class Program {
   static void Run(string[] args) {
     log4net.Config.BasicConfigurator.Configure(new log4net.Appender.ConsoleAppender { Threshold = log4net.Core.Level.Warn, Layout = new log4net.Layout.SimpleLayout() });
     System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+    // A Dark Majesty portal's SkillTable already holds the retired skills ACE adds back to the end-of-retail one.
+    if (Environment.GetEnvironmentVariable("ACE_DAT_SET") is { Length: > 0 })
+      new Harmony("datset").Patch(typeof(ACE.DatLoader.FileTypes.SkillTable).GetMethod("AddRetiredSkills"), new HarmonyMethod(typeof(Patches).GetMethod("Skip")));
     DatManager.Initialize("/dat", true);
     var pe = new PhysicsEngine(new ObjectMaint(), new SmartBox()); pe.Server = true;
     TaskScheduler.UnobservedTaskException += (s2, e2) => e2.SetObserved();
@@ -245,6 +248,47 @@ class Program {
         body.SetPositionInternal(tr);
         var o = body.Position.Frame.Origin;
         Console.WriteLine($"step {i}: cell {body.CurCell?.ID:X8} ({o.X:0.00}, {o.Y:0.00}, {o.Z:0.00}) contact={body.TransientState.HasFlag(TransientStateFlags.Contact)} walkable={body.TransientState.HasFlag(TransientStateFlags.OnWalkable)}");
+      }
+      return;
+    }
+    if (mode == "runs") {
+      // args: file. One run per line, "cell(hex) x y z heading step frames [heading frames ...]" (landblock-local, heading 0 = north, 90 = east):
+      // a human (Setup 0x02000001) put on the floor there and run with a held heading, one PhysicsObj.transition +
+      // SetPositionInternal per frame (the sliding normal and contact plane carry over, as in play). A blocked frame
+      // leaves the body where it is but keeps the sliding normal (CPhysicsObj::SetPositionInternal @ 00515330 runs for
+      // every non-null transition). Prints "RUN <line> => x y z cell travelled ..." (BUG.wedged-by-furniture); TRACE=1 prints each frame.
+      var trace = Environment.GetEnvironmentVariable("TRACE") == "1";
+      foreach (var line in System.IO.File.ReadLines(args[1])) {
+        var f = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+        if (f.Length < 7) continue;
+        var cell = Convert.ToUInt32(f[0], 16);
+        float x = float.Parse(f[1]), y = float.Parse(f[2]), z = float.Parse(f[3]), hd = float.Parse(f[4]);
+        // "step/first": the first frame's own length (another phase of the client's 1/30 s clock).
+        var sf = f[5].Split('/'); float st = float.Parse(sf[0]), first = float.Parse(sf[^1]);
+        var legs = new List<(float h, int n)> { (hd, int.Parse(f[6])) };
+        for (var j = 7; j + 1 < f.Length; j += 2) legs.Add((float.Parse(f[j]), int.Parse(f[j + 1])));
+        LScape.get_landcell(cell);
+        var body = Creature(0x02000001, 1.0f, Uninit<Player>(), PhysicsState.ReportCollisions | PhysicsState.Gravity | PhysicsState.EdgeSlide);
+        body.Position = new PPos(cell, new AFrame(new Vector3(x, y, z + 0.005f), Quaternion.Identity));
+        // Put exactly there, touching or overlapping what it touches: enter_world would push it to a free spot.
+        body.set_cell_id(cell);
+        body.change_cell(LScape.get_landcell(cell));
+        body.TransientState |= TransientStateFlags.Contact | TransientStateFlags.OnWalkable;
+        body.ContactPlane = new System.Numerics.Plane(Vector3.UnitZ, -z); body.ContactPlaneCellID = cell;
+        float travelled = 0; int blocked = 0; var whole = st; st = first;
+        foreach (var (ha, i) in legs.SelectMany(l => Enumerable.Range(0, l.n).Select(k => (l.h * MathF.PI / 180f, k)))) {
+          var dir = new Vector3(MathF.Sin(ha), MathF.Cos(ha), 0);
+          var a = body.Position.Frame.Origin;
+          var to = new PPos(body.Position); to.Frame.Origin += dir * st; st = whole;
+          var tr = body.transition(body.Position, to, false);
+          if (tr == null) { blocked++; if (trace) Console.WriteLine($"  {i}: null"); continue; }
+          body.SetPositionInternal(tr);
+          var o = body.Position.Frame.Origin; travelled += Vector3.Distance(a, o);
+          if (trace) Console.WriteLine($"  {i}: ({o.X:0.0000}, {o.Y:0.0000}, {o.Z:0.0000}) cell {body.CurCell?.ID:X8} {body.TransientState} slide {body.SlidingNormal} cn {tr.CollisionInfo.CollisionNormal} objs [{string.Join(",", tr.CollisionInfo.CollideObject.Select(c => $"{c.PartArray?.Setup?._dat?.Id:X8}@{c.Position.Frame.Origin}"))}] env {tr.CollisionInfo.CollidedWithEnvironment}");
+        }
+        var e = body.Position.Frame.Origin;
+        Console.WriteLine($"RUN {line} => {e.X:0.0000} {e.Y:0.0000} {e.Z:0.0000} {body.CurCell?.ID:X8} travelled {travelled:0.00} null {blocked} state {body.TransientState}");
+        Cleanup(body, null, null);
       }
       return;
     }

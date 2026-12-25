@@ -9,6 +9,8 @@
  * IconData::RenderIcons @ 0058d180 reads: ITEM_TYPE, UiEffects and the
  * custom overlay / underlay (InventoryItem *Did / ServerObject *Id).
  */
+import { currentBurden } from '@ac/shared';
+
 export interface TradeItemSource {
   name?: string;
   pluralName?: string;
@@ -16,6 +18,8 @@ export interface TradeItemSource {
   materialType?: number;
   value?: number;
   burden?: number;
+  /** The count `burden` was told for (currentBurden). */
+  burdenStack?: number;
   iconDid?: number;
   iconId?: number;
   itemType?: number;
@@ -56,7 +60,7 @@ export function tradeItemEntryFor(guid: number, obj: TradeItemSource | undefined
     value: obj?.value ?? 0,
     guid,
     // FAITHFUL.541 — burden flows through both code paths.
-    burden: obj?.burden ?? 0,
+    burden: (obj && currentBurden(obj)) ?? 0,
     iconDid: (isSelf ? obj?.iconDid : obj?.iconId) ?? 0,
     itemType: obj?.itemType,
     uiEffects: obj?.uiEffects,

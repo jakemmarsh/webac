@@ -5,6 +5,7 @@
  */
 
 import { PropertyDataId, PropertyInt } from '../weenie-types.js';
+import { applyStackPropertyInt } from './stackFigures.js';
 
 export interface InventoryItem {
   id: number;            // unique instance ID
@@ -16,7 +17,10 @@ export interface InventoryItem {
    *  (see shared getObjectName). */
   pluralName?: string;
   value: number;
-  burden: number;        // weight per unit
+  /** A server's record: the whole stack's as last told, for `burdenStack` items; read it with currentBurden
+   *  (stackFigures.ts). The local stacking below (no server) counts it per unit. */
+  burden: number;
+  burdenStack?: number;
   stackSize: number;
   maxStackSize: number;
   stackable: boolean;
@@ -318,7 +322,8 @@ export class InventoryManager {
     // ManaStone.SetUiEffect (ACE ManaStone.cs:52) and recipes
     // (RecipeManager.cs:737) re-flag a held item's UiEffects.
     if (key === PropertyInt.UiEffects) { item.uiEffects = value; return true; }
-    return false;
+    // Its count, value or burden (BUG.agent-stack-burden-stale).
+    return applyStackPropertyInt(item, key, value);
   }
 
   /**

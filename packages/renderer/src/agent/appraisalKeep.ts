@@ -52,6 +52,7 @@ export function restoreAppraisals(store: Map<number, AgentAppraisal>, text: stri
       ...(Array.isArray(a.auras) ? { auras: a.auras.filter(isRec) as AgentAppraisal['auras'] } : {}),
       ...(isRec(a.own) ? { own: a.own as Record<number, number> } : {}),
       ...(typeof a.maxVelocity === 'number' ? { maxVelocity: a.maxVelocity } : {}),
+      ...(typeof a.stack === 'number' ? { stack: a.stack } : {}),
       ...(a.failed === true ? { failed: true } : {}),
     });
     n++;

@@ -17,6 +17,10 @@
  * - `m` a server MoveTo drives the body;
  * - `z` the sequence gave no offset (the motion the commands ask for is not the one playing);
  * - `c` collision took the whole step.
+ *
+ * TELEM.unasked-move-sequence (BUG.forward-held-body-stands): `z` names no culprit, so a `z` streak also keeps what the
+ * sequence was playing and had queued (CharacterAnimController.describeMotion), read once, 1 s into the streak, as
+ * `stoodSeq`, and again as it stood in the streak's last `z` frame (`stoodSeqEnd`).
  */
 export const STOOD_CAUSES = ['h', 'g', 'q', 'd', 'a', 'm', 'z', 'c'] as const;
 export type StoodCause = typeof STOOD_CAUSES[number];
@@ -24,6 +28,11 @@ export type StoodCause = typeof STOOD_CAUSES[number];
 export const STOOD_CODE = /^(?:[hgqdamzc]\d{1,6}){1,8}$/;
 /** A streak shorter than this is a key press's first frames, not a stand. */
 export const STOOD_MIN_MS = 300;
+
+/** How long a `z` streak runs before its sequence is read. */
+export const STOOD_SEQ_AT_MS = 1000;
+/** `stoodSeq` / `stoodSeqEnd` on the wire (the bridge checks the same pattern). */
+export const STOOD_SEQ_CODE = /^[-0-9a-z:@,/+*]{1,240}$/;
 
 export interface StoodFrame {
   hidden: boolean;
@@ -47,15 +56,15 @@ export function stoodCause(f: StoodFrame): StoodCause {
   return f.inputMoved ? 'c' : 'z';
 }
 
-interface Streak { ms: Map<StoodCause, number>; total: number; endedAt: number | null }
-export interface StoodReading { stood: string | null; stoodMs: number | null; stoodAgo: number | null }
+interface Streak { ms: Map<StoodCause, number>; total: number; endedAt: number | null; seq: string | null; seqEnd: string | null }
+export interface StoodReading { stood: string | null; stoodMs: number | null; stoodAgo: number | null; stoodSeq: string | null; stoodSeqEnd: string | null }
 
 export class StandLedger {
   private cur: Streak | null = null;
   private kept: Streak | null = null;
 
   /** One frame: the cause the body stood for though asked to move, or null (it moved, or was not asked to). */
-  frame(cause: StoodCause | null, dtMs: number, now: number): void {
+  frame(cause: StoodCause | null, dtMs: number, now: number, sequence?: () => string): void {
     if (cause === null) {
       if (this.cur) {
         if (this.cur.total >= STOOD_MIN_MS) { this.cur.endedAt = now; this.kept = this.cur; }
@@ -64,17 +73,20 @@ export class StandLedger {
       return;
     }
     if (!(dtMs > 0) || !Number.isFinite(dtMs)) return;
-    this.cur ??= { ms: new Map(), total: 0, endedAt: null };
+    this.cur ??= { ms: new Map(), total: 0, endedAt: null, seq: null, seqEnd: null };
     this.cur.ms.set(cause, (this.cur.ms.get(cause) ?? 0) + dtMs);
     this.cur.total += dtMs;
+    if (cause !== 'z' || !sequence || this.cur.total < STOOD_SEQ_AT_MS) return;
+    this.cur.seqEnd = sequence();
+    this.cur.seq ??= this.cur.seqEnd;
   }
 
   /** The streak running now (once it is long enough), else the last one that ended. */
   read(now: number): StoodReading {
     const s = this.cur && this.cur.total >= STOOD_MIN_MS ? this.cur : this.kept;
-    if (!s) return { stood: null, stoodMs: null, stoodAgo: null };
+    if (!s) return { stood: null, stoodMs: null, stoodAgo: null, stoodSeq: null, stoodSeqEnd: null };
     const cap = (n: number): number => Math.min(999_999, Math.max(0, Math.round(n)));
     const stood = [...s.ms.entries()].sort((a, b) => b[1] - a[1]).map(([c, ms]) => `${c}${cap(ms)}`).join('');
-    return { stood, stoodMs: cap(s.total), stoodAgo: s.endedAt === null ? 0 : Math.max(0, Math.round(now - s.endedAt)) };
+    return { stood, stoodMs: cap(s.total), stoodAgo: s.endedAt === null ? 0 : Math.max(0, Math.round(now - s.endedAt)), stoodSeq: s.seq, stoodSeqEnd: s.seqEnd };
   }
 }

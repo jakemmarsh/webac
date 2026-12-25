@@ -62,6 +62,13 @@
  * - `tunFailed` / `tunFails`: the last tunnel viewport's renderer could not start (no WebGL context), and how
  *   many did on this page (not reset by a world entry). The animation's timing no longer depends on it.
  *
+ * OBS.arrival-held-by-server (2026-12-25) — whether the server is still running the player at all:
+ * - `coTp` / `coMs`: world objects (not ourselves, nothing carried) the server created since the last PlayerTeleport
+ *   (or the world entry), and ms since the last one.
+ * - `ageMs`: ms since the server's last Age update for us. ACE's Player_Tick sends one every 7 s, and only for a player
+ *   its landblock ticks: much older than that on a fresh link = the server answers our messages and no longer runs the
+ *   player. null = never sent this session (a server that has no such update).
+ *
  * Privacy: counts, durations, one distance and closed tokens. No position, cell, name or guid.
  * Eras: all three; GDLE and the AC1999 server take the same LoginComplete (Movement1999.ts passes 0xA1 through).
  */
@@ -102,6 +109,9 @@ export interface TeleportState {
   lcVia: TeleportLcVia | null;
   tunFailed: boolean | null;
   tunFails: number;
+  coTp: number;
+  coMs: number | null;
+  ageMs: number | null;
 }
 
 /** The session event gate now (GatedEventQueue.heldMs / queuedCount). */
@@ -137,9 +147,14 @@ export class TeleportLedger {
   /** Page-wide (a login's tunnel can mount before the world entry resets the rest). */
   private tunFailed: boolean | null = null;
   private tunFails = 0;
+  private coTp = 0;
+  private coAt: number | null = null;
+  private ageAt: number | null = null;
 
   /** The login or a PlayerTeleport has had no LoginComplete sent after it (`lcOwed`). */
   get owed(): boolean { return this.lcOwed; }
+  /** Our own PhysicsState has Hidden now (`hidden`). */
+  get isHidden(): boolean { return this.hidden; }
 
   /** A world entry: the server holds a new login Teleporting until its LoginComplete (Player_Networking.cs:25). */
   entered(): void {
@@ -157,7 +172,16 @@ export class TeleportLedger {
     this.tpIgnored = 0;
     this.moveOwed = 0;
     this.lcVia = null;
+    this.coTp = 0;
+    this.coAt = null;
+    this.ageAt = null;
   }
+
+  /** The server created a world object (not the player, not a carried item). */
+  objectCreated(now: number): void { this.coTp = bump(this.coTp); this.coAt = now; }
+
+  /** The server's Age update for the player (ACE Player_Tick, every 7 s). */
+  ageUpdated(now: number): void { this.ageAt = now; }
 
   /** PlayerTeleport (0xF751). */
   teleportReceived(now: number, kind: TeleportKind): void {
@@ -165,6 +189,7 @@ export class TeleportLedger {
     this.lcOwed = true;
     this.tpAt = now;
     this.tpKind = kind;
+    this.coTp = 0;
   }
 
   /** The position update that follows a PlayerTeleport was applied (the arrival). */
@@ -237,6 +262,9 @@ export class TeleportLedger {
       lcVia: this.lcVia,
       tunFailed: this.tunFailed,
       tunFails: this.tunFails,
+      coTp: this.coTp,
+      coMs: since(now, this.coAt),
+      ageMs: since(now, this.ageAt),
     };
   }
 }

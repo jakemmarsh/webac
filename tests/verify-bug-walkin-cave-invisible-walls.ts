@@ -242,14 +242,21 @@ describe.skipIf(!haveDat)('the Old Warehouse cave at 0xC88A (AC1999 DATs)', () =
   });
 
   it('the mouth\'s rock still stops a body walking into it from either side of the doorway', () => {
-    // From the east, level with the doorway: the shell stops it at x 15.6, outdoors.
+    // BUG.leaning-wall-slide-stalls: the rock leans, and the body slides along its foot, outdoors all the way. ACE's
+    // port of the retail transition (tools/ace-physics-harness, `runs`, the same rock in the Dark Majesty cells) takes the
+    // western walk to (14.34, 65.22). While a slide
+    // still pushed into the rock, 12 m of 0.1 m steps got no farther than x 8.5.
+    const w = walk(4, 62.5, 64, 240, 0.2, 0);
+    expect([...w.cells]).toEqual([0]);
+    expect(w.x).toBeCloseTo(14.34, 1);
+    expect(w.y).toBeCloseTo(65.22, 1);
+    expect(w.floorY).toBeCloseTo(64, 1);
+    // From the east: round the same foot, never into the rock or the room behind it.
     const e = walk(20, 62.5, 64, 120, -0.1, 0);
-    expect(e.cell).toBe(0);
-    expect(e.x).toBeGreaterThan(15.5);
-    // From the west: at x 8.4.
-    const w = walk(4, 62.5, 64, 120, 0.1, 0);
-    expect(w.cell).toBe(0);
-    expect(w.x).toBeLessThan(8.5);
+    expect([...e.cells]).toEqual([0]);
+    expect(e.y).toBeGreaterThan(65);
+    expect(e.floorY).toBeCloseTo(64, 1);
+    for (const at of [w, e]) expect((dc as unknown as { bodyFitsAt(x: number, z: number, y: number): boolean }).bodyFitsAt(OX + at.x, OY + at.y, at.floorY + 0.005)).toBe(true);
   });
 });
 

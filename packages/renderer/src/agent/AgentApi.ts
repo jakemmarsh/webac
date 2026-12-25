@@ -19,8 +19,9 @@
  */
 import { skillKey, spellLineName } from './spellFamilies.js';
 import { assessedText, type AssessedVitals } from './itemRecord.js';
+import { pressOn } from './probeWalk.js';
 import { BODY_RADIUS_M, PORTAL_REPORT_NEAR_M, STEP_CLEAR_M, avoidDisks, chordNeedsReport, portalGuard, portalStepThreat, type AvoidDisk } from './portalAvoid.js';
-import { BODY_HEIGHT_M, PathSearch, SKIP_TAKEOFF_M, TURN_LEVEL_M, floorPlan, onGoalLevel, straightWalk, type JumpSearch, type NavPoint, type NavProbe, type NavStep, type PlanResult } from './navPlanner.js';
+import { BODY_HEIGHT_M, LEG_FIRM_M, PathSearch, SKIP_TAKEOFF_M, TURN_LEVEL_M, floorPlan, onGoalLevel, straightWalk, type JumpSearch, type NavPoint, type NavProbe, type NavStep, type PlanResult } from './navPlanner.js';
 import { wieldedWeapon } from './macro/wieldedWeapon.ts';
 import { ownArmorRow, ownFiguresText, type AuraMod } from './ownFigures.ts';
 import { gearKeeps, gearToAppraise, type SellGearInput } from './sellGear.ts';
@@ -204,6 +205,13 @@ export interface AgentHost {
    * VirindiTank's checkpoints wait on it (the client runs a little ahead of the server).
    */
   serverSelfPosition?(): { cell: number; x: number; y: number; z: number; at: number } | null;
+  /**
+   * AGENT.arrival-held-says-blocked — ms since your arrival's portal animation finished with the server still holding
+   * you Hidden (PortalUseReporter.arrivalHeldMs); null when it has let you in. Absent: the host can't say.
+   */
+  arrivalHeldMs?(): number | null;
+  /** The era's /lifestone kills you instead of recalling you (AC1999, ClientEvents.cpp RECALL_LIFESTONE). Absent: it recalls. */
+  lifestoneKills?(): boolean;
   objects(): Iterable<AgentHostObject>;
   /**
    * Objects held by a creature (a monster's bow, javelins, sword; wielderId set), which {@link objects} leaves out: a
@@ -915,6 +923,9 @@ const MOTION_KEYS: Record<string, string> = {
 };
 const IT = { Creature: 0x10, MissileWeapon: 0x100, Container: 0x200 } as const;
 
+/** A standing creature's body as a walk's wall (npcBodyDisks), and whose it is. */
+type BodyDisk = AvoidDisk & { guid: number; name: string };
+
 export function classify(o: Pick<AgentHostObject, 'itemType' | 'objectDescFlags' | 'guid'>, attackable: boolean): AgentObjectKind {
   const f = o.objectDescFlags >>> 0;
   if (f & ODF.Player) return 'player';
@@ -1481,6 +1492,8 @@ const TURN_ON_M = 0.2;
 const TURN_CLIMB_M = 0.5;
 /** A body this long no nearer a turn takes the next leg from where it is (ms). */
 const TURN_WAIT_MS = 600;
+/** A body this far (m) under the turn it is at is beside the stair, not on it. */
+const TURN_UNDER_M = 0.25;
 
 export class AgentApi {
   readonly version = 1;
@@ -5996,6 +6009,7 @@ export class AgentApi {
     return {
       screen: this.host.screen(),
       me: this.self(),
+      ...((held) => (held ? { arrivalHeld: held } : {}))(this.arrivalHeldText()),
       target,
       ...(behind ? { targetLeftBehind: `${behind.name} #${(behind.guid >>> 0).toString(16)}` } : {}),
       ...(!lean && this.serverSwitchPending() ? { serverSwitch: this.serverSwitchText() } : {}),
@@ -6073,32 +6087,10 @@ export class AgentApi {
 
   /** How many of the heaviest rows an over-burdened observe names. */
   static readonly HEAVIEST_SAID = 4;
-  /** Each stacked row's burden as its description gave it, with the stack it had then (stackBurden). */
-  private burdenSeen = new Map<number, { burden: number; stack: number }>();
-
-  /**
-   * A row's burden for its stack as it is now. The description's burden is the whole stack's when it was sent (ACE
-   * SetStackSize: EncumbranceVal = StackUnitEncumbrance × StackSize), and the stack-size message that follows every
-   * shot, sale and split carries the new size and value only, so the client's figure (retail's too) stands still
-   * while the stack changes. Scaled here by the stack since: 144 arrows shot down to 60 weigh 60 arrows. A new
-   * description (the figure changes) starts the pair again. A row first seen after its stack had already changed
-   * keeps the description's figure until then: nothing says what its stack was.
-   */
-  private stackBurden(it: AgentItem): AgentItem {
-    const stack = Math.max(1, it.stack ?? 1);
-    if (!it.burden || it.burden <= 0) return it;
-    const seen = this.burdenSeen.get(it.guid);
-    if (!seen || seen.burden !== it.burden) {
-      this.burdenSeen.set(it.guid, { burden: it.burden, stack });
-      if (this.burdenSeen.size > 600) this.burdenSeen.delete(this.burdenSeen.keys().next().value!);
-      return it;
-    }
-    return seen.stack === stack ? it : { ...it, burden: Math.round((it.burden / seen.stack) * stack) };
-  }
 
   private inventoryRows(): AgentItem[] {
     const listed = this.routineListed();
-    const items = this.hostInventory().map((it) => this.stackBurden(it)).map((it) => {
+    const items = this.hostInventory().map((it) => {
       const yours = it.where === 'equipped' ? null : this.wornSeen.has(it.guid >>> 0) ? 'you wore or wielded it this session' : listed.has(it.guid >>> 0) ? "on your routine's item list" : null;
       return yours ? { ...it, yours } : it;
     });
@@ -7205,6 +7197,8 @@ export class AgentApi {
       const did = this.host.logout();
       if (did === 'not-in-world') return { ok: false, message: 'not in the world' };
       // gmGamePlayUI::UseTime's refusal: nothing was sent or latched, so a later call is judged afresh.
+      const held = did === 'mid-air' ? this.arrivalHeldText() : null;
+      if (held) return { ok: false, message: `not logged out: the client refuses a logout with no ground under you ("Cannot log off while in mid-air."), and you can't land: ${held}` };
       if (did === 'mid-air') return { ok: false, message: 'not logged out: the client refuses a logout off the ground ("Cannot log off while in mid-air."). Land, then ac_logout again' };
       asked = this.logoutAsked = { at: start, deferred: did === 'deferred' };
       pressed = `${r.running ? `routine ${r.profile} stopped; ` : ''}${on.length ? `logged out with ${on.length} attacking (${on.join(', ')}); ` : ''}`;
@@ -7597,7 +7591,7 @@ export class AgentApi {
   }
   /** When you last arrived from portal space (host ms), or null. */
   private lastArrivalAt(): number | null {
-    for (let i = this.events.length - 1; i >= 0; i--) { const e = this.events[i]; if (e.type === 'portal' && e.text === 'arrived') return e.t; }
+    for (let i = this.events.length - 1; i >= 0; i--) { const e = this.events[i]; if (e.type === 'portal' && (e.text === 'arrived' || e.text.startsWith(AgentApi.ARRIVAL_RELEASED))) return e.t; }
     return null;
   }
   /** How long (ms) until a portal will take you again: ACE's 3.5 s from your last arrival, 0 when past it. */
@@ -11794,6 +11788,8 @@ export class AgentApi {
    * take minutes a few ms a frame: Arcanist stood 4 minutes outside the Holtburg archmage's house, 2026-10-10.
    */
   static readonly SEARCH_WALL_MS = 30_000;
+  /** This near (m, across) under a goal a storey up, walking on brings you no nearer to it. */
+  static readonly UNDER_GOAL_M = 10;
   /** A search the walk has stood through this long (ms) is said on the task's progress line ("standing 12 s while it searches …"). */
   static readonly SEARCH_SAID_MS = 3000;
   /**
@@ -13238,8 +13234,8 @@ export class AgentApi {
    * NPC_CLEAR_M, on their storey): the walk goes round them like walls. Not `self`, not the walk's own target
    * (`exclude`), not one standing on the walk's goal (`goal`).
    */
-  npcBodyDisks(at: { x: number; y: number }, self: number, exclude = 0, goal: { x: number; y: number } | null = null): AvoidDisk[] {
-    const disks: AvoidDisk[] = [];
+  npcBodyDisks(at: { x: number; y: number }, self: number, exclude = 0, goal: { x: number; y: number } | null = null): BodyDisk[] {
+    const disks: BodyDisk[] = [];
     for (const o of this.host.objects()) {
       if (!(o.itemType & IT.Creature) || !o.cell || o.lost || o.wielderId || o.containerId || o.guid === exclude || o.guid === self) continue;
       const k = classify(o, this.host.isAttackable(o.guid));
@@ -13248,7 +13244,7 @@ export class AgentApi {
       if (Math.hypot(g.x - at.x, g.y - at.y) > AgentApi.NPC_SCAN_M) continue;
       const r = (this.host.objectReach?.(o.guid) || AgentApi.NPC_BODY_M) + AgentApi.NPC_CLEAR_M;
       if (goal && Math.hypot(goal.x - g.x, goal.y - g.y) < r + 0.5) continue;
-      disks.push({ x: g.x, y: g.y, z: o.z, r, span: AgentApi.DOOR_STOREY_M });
+      disks.push({ x: g.x, y: g.y, z: o.z, r, span: AgentApi.DOOR_STOREY_M, guid: o.guid >>> 0, name: o.name });
     }
     return disks;
   }
@@ -13349,6 +13345,41 @@ export class AgentApi {
   static readonly COORDS_SCALE_NOTE_M = 100;
   /** A walk to a cell of a landblock not loaded at the start gives up this near the landblock's middle if it still isn't. */
   static readonly CELL_LOAD_NEAR_M = 40;
+
+  /**
+   * AGENT.arrival-held-says-blocked (2026-12-25) — a character out of a portal that the server never let in (cause unproven)
+   * stood in the purple bubbles for good, and its walks answered "stuck 15.0 m short (blocked)", its cast "You can't do
+   * that while in the air", its logout "mid-air". An arrival held this long (ms) is said; a normal one ends well under it.
+   */
+  static readonly ARRIVAL_HELD_MS = 4_000;
+  /** Held this long, the advice is no longer only to wait. */
+  static readonly ARRIVAL_HELD_LONG_MS = 30_000;
+  static readonly ARRIVAL_RELEASED = 'the server has let you into the world';
+  /** The commands that move the body or act on the world: not begun while the server holds you. */
+  static readonly HELD_REFUSED = ['use', 'useOn', 'heal', 'hunt', 'walkTo', 'follow', 'turn', 'move', 'jump', 'attack', 'cast', 'pickUp', 'loot', 'drop', 'give', 'vendorAt', 'buy', 'sell', 'sellList', 'sellAll'] as const;
+  /** Of those, the ones that wait for the arrival when asked for in portal space (a use waits by itself): the body stands still in there, so a walk read as walled in. */
+  static readonly PORTAL_WAITED: readonly string[] = ['walkTo', 'follow', 'turn', 'move', 'jump'];
+  /** These still go out, with the hold said beside a failure. */
+  static readonly HELD_NOTED = ['combatMode', 'equip', 'unequip', 'moveItem', 'moveItems', 'mergeStack', 'trade'] as const;
+
+  /** ms the server has held your arrival, from its first moment; null when it doesn't. */
+  private arrivalHeldFor(): number | null {
+    return this.host.screen() === 'world' ? this.host.arrivalHeldMs?.() ?? null : null;
+  }
+
+  /**
+   * What to say while the server holds you after an arrival (ARRIVAL_HELD_MS on), or null. After ARRIVAL_HELD_LONG_MS:
+   * coming back in is what freed the one character seen like this; its /lifestone was answered "You're too busy!"
+   * (ACE TooBusyToRecall = IsBusy). The AC1999 server's /lifestone is a suicide.
+   */
+  arrivalHeldText(): string | null {
+    const ms = this.arrivalHeldFor();
+    if (ms === null || ms < AgentApi.ARRIVAL_HELD_MS) return null;
+    const base = `the server has not finished your arrival: ${Math.round(ms / 1000)} s after the portal it still holds you in the purple portal bubbles and has not let you into the world. Nothing you do moves you or reaches anything until it does, and nothing is in your way. Wait: ac_wait types=portal says when it lets you in`;
+    if (ms < AgentApi.ARRIVAL_HELD_LONG_MS) return base;
+    return `${base}. This is longer than any normal arrival, and may not end by itself. What has worked is coming back in: ac_logout, then ac_enter_world. If the logout is refused as mid-air, the game page has to be reloaded and logged in again: do that, or ask the player to. ${this.host.lifestoneKills?.()
+      ? 'Not /lifestone: in this era it kills you' : "Don't count on a recall: /lifestone was refused as too busy in this state"}`;
+  }
 
   walkTo(target: number | string, opts: WalkOptions = {}): Promise<AgentResult & { attacked?: boolean; aggro?: boolean; beside?: boolean }> {
     // A fellow out of your sight (a dungeon shows you only the rooms in sight of yours): to where they were last seen.
@@ -13997,6 +14028,8 @@ export class AgentApi {
     let noWay = false;
     // …because its time ran out (a slow page probes fewer points a second), so it proved no walls.
     let ranOut = false;
+    // The last search with jumps spent its flights with edges left to try: it proved no walls either.
+    let flightsOut = false;
     // Take-off searches for the route's leap laid again from a step aside (LEAP_REGRID), this walk.
     let leapRegrids = 0;
     // The last search ended early because you were under attack (FLEE_SEARCH_MS), not because it found no way.
@@ -14085,6 +14118,7 @@ export class AgentApi {
       if (mildWalkedOn.size) parts.push(`passed ${mildWalkedOn.size === 1 ? 'a mild chaser' : `${mildWalkedOn.size} mild chasers`} (${kinds(mildWalkedOn.values())}: well below you, nothing that hurt${this.routineCoversWalk() ? '; your routine takes them' : ''})`);
       return parts.length ? `; on the way you ${parts.join(', ')}` : '';
     };
+    const dropNote = (): string => (dropsFailed.length ? `the way down through the floor opening${dropsFailed.length > 1 ? 's' : ''} is past a rail higher than your jump clears` : '');
     /** The walk's "stuck" answer: what the searches found, the doors tried, the drops and leaps that didn't work. */
     const stuckResult = (d: number): AgentResult => {
       const me = this.me(), gl = goal();
@@ -14102,7 +14136,8 @@ export class AgentApi {
         .map((g) => (this.lockedDoors.has(g >>> 0) ? this.lockedDoorsText([g]) : this.nameOf(g)));
       const openNames = [...doorsTried].filter(opened).map((g) => this.nameOf(g));
       const why = [
-        storey !== null ? `it is ${Math.abs(storey).toFixed(0)} m ${storey > 0 ? 'above' : 'below'} you, on another floor, and no way ${storey > 0 ? 'up' : 'down'} to that floor was found from here${noWay && jumpSearch() ? ' (no jump or drop your health can take reaches it)' : ''}`
+        storey !== null ? `it is ${Math.abs(storey).toFixed(0)} m ${storey > 0 ? 'above' : 'below'} you, on another floor, and no way ${storey > 0 ? 'up' : 'down'} to that floor was found from here${noWay && (ranOut || flightsOut) ? ' (the search for one was cut short, so there may be one; walk to a point nearer an opening first)' : noWay && jumpSearch() ? ' (no jump or drop your health can take reaches it)' : ''}`
+          : noWay && flightsOut ? 'no way was found, but the search for a jump or drop was cut short, so there may be one; walk to a point nearer an edge or an opening first'
           : noWay && ranOut ? 'no way was found in the time the search had: it was cut short, so there may be one; walk to a point nearer an opening first'
           : noWay ? `no walkable way from here: the game's collision finds walls all round between you and it${jumpSearch() ? ', and no jump or drop your health can take gets past them' : ''}` : 'blocked',
         // The doorway route's only way there was a leap no take-off was found for (Mountain Keep 0x01D202A7: from the
@@ -14113,7 +14148,7 @@ export class AgentApi {
         noWay && !shutNames.length && !(endedNoWay && sealingDoors().length) ? this.shutDoorNote() ?? '' : '',
         shutNames.length ? `tried the door${shutNames.length > 1 ? 's' : ''} ${shutNames.join(', ')}, which stayed shut: locked, or it needs a key` : '',
         openNames.length ? `opened ${openNames.join(', ')}, but the way on is still blocked` : '',
-        dropsFailed.length ? `the way down through the floor opening${dropsFailed.length > 1 ? 's' : ''} is past a rail higher than your jump clears` : '',
+        dropNote(),
         (() => { const b = me && gl ? this.wayBlocker(me.g, gl) : null; return b ? `in the way: ${b}` : ''; })(),
         // A creature that is no monster standing in the only doorway route's doorway (doorwayStander).
         (() => {
@@ -14221,14 +14256,24 @@ export class AgentApi {
     // and they stand still, so the way goes round them like a wall. The probe leaves creatures out (they move), so every
     // search out of the Holtburg scriveners' back corner (0xA9B30102) led through the Scrivener of War Magic and the body
     // stood against him for minutes (Arcanist, 2026-10-16). Not the walk's own target, not one standing on the goal.
-    let npcCache: { at: number; disks: AvoidDisk[] } | null = null;
-    const npcDisks = (): AvoidDisk[] => {
+    let npcCache: { at: number; disks: BodyDisk[] } | null = null;
+    const npcAll = (): BodyDisk[] => {
       const now = this.host.now();
       if (npcCache && now - npcCache.at < 1000) return npcCache.disks;
       const me = this.me();
       const disks = me ? this.npcBodyDisks(me.g, me.s.guid, targetGuid, goal()) : [];
       npcCache = { at: now, disks };
       return disks;
+    };
+    // Those whose bodies closed the walk in: no longer walls to it (goPastBodies). They move, and a body presses past.
+    const pastBodies = new Set<number>();
+    const npcDisks = (): BodyDisk[] => (pastBodies.size ? npcAll().filter((b) => !pastBodies.has(b.guid)) : npcAll());
+    /** The creature whose body ends the way at `from` toward `to`, for an answer that would say walls; else null. */
+    const bodyAhead = (from: NavPoint, to: { x: number; y: number }): string | null => {
+      const l = Math.hypot(to.x - from.x, to.y - from.y) || 1, m = Math.min(l, 1.5);
+      const on = { x: from.x + ((to.x - from.x) / l) * m, y: from.y + ((to.y - from.y) / l) * m };
+      const b = npcAll().find((q) => Math.abs(q.z - from.z) < AgentApi.DOOR_STOREY_M && segmentDistance(q, from, on) < q.r);
+      return b ? `${b.name} #${b.guid.toString(16)} stands in the way` : null;
     };
     const fixedDisks = (): AvoidDisk[] => { const n = npcDisks(); return n.length ? [...portals(), ...n] : portals(); };
     // A creature that is no monster standing in a doorway of the route (its body's disk over the doorway's point, on its
@@ -14286,7 +14331,7 @@ export class AgentApi {
     // through the Apprentice Scrivener of Creature Magic from the nook beside him, landed back on its take-off, and went
     // round that loop until it gave up, three walks running (Arcanist, 2026-10-18 10:05:40–10:07:25Z). The bodies' own
     // contact (theirs and yours), not the walk's wider berth: a hop only has to clear them.
-    const npcBodies = (): AvoidDisk[] => npcDisks().map((d) => ({ ...d, r: Math.max(0.1, d.r - AgentApi.NPC_CLEAR_M + AgentApi.NPC_BODY_M) }));
+    const npcBodies = (): AvoidDisk[] => npcAll().map((d) => ({ ...d, r: Math.max(0.1, d.r - AgentApi.NPC_CLEAR_M + AgentApi.NPC_BODY_M) }));
     const jumpAvoid = (): ReadonlyArray<AvoidDisk> => { const n = npcBodies(); return n.length ? [...portals(), ...n] : portals(); };
     const jumpSearch = (): JumpSearch | null => { const js = this.jumpSearch(); return js ? { ...js, avoid: jumpAvoid, skipFrom: () => stayedFrom } : null; };
     // What a search's probe and flights see that can change during a walk (searchMemo): the doors' open state, the disks
@@ -14441,7 +14486,25 @@ export class AgentApi {
       const mine = this.me(), gl = goal();
       const blocker = mine && gl ? this.wayBlocker(mine.g, gl) : null;
       const missed = leapMissedText();
-      return { ok: false, message: `stuck ${d.toFixed(1)} m short: the walk went round in circles (back where it was ${Math.round((this.host.now() - was.t) / 1000)} s ago, no nearer), so no walkable way was found${missed ? `; ${missed}` : ''}${blocker ? `; in the way: ${blocker}` : ''}${featText()}. ac_map shows what's round you; try another route or target.` };
+      return { ok: false, message: `stuck ${d.toFixed(1)} m short: the walk went round in circles (back where it was ${Math.round((this.host.now() - was.t) / 1000)} s ago, no nearer), so no walkable way was found${flightsOut ? ' (the search for a jump or drop was cut short, so there may be one)' : ''}${missed ? `; ${missed}` : ''}${blocker ? `; in the way: ${blocker}` : ''}${featText()}. ac_map shows what's round you; try another route or target.` };
+    };
+    /** The legs laid again from beside a turn the body could not get up on (once a walk). */
+    let turnRelaid = false;
+    /**
+     * The goal a storey over or under you and no doorway way being walked: the way to its own floor planned once more (a
+     * re-plan can have named your own hall as its room while it stood at a ledge). Whether there is one to walk now.
+     * `untried`: not by an opening whose searches all found no way already (from the same spot they find none again).
+     */
+    const toItsFloor = (untried = false): boolean => {
+      const gl = goal(), z = this.selfNow()?.z;
+      if (route.length || storeyReplanned || follow || !gl || gl.z === undefined || z === undefined || Math.abs(z - gl.z) < AgentApi.FLOOR_APART_M) return false;
+      storeyReplanned = true;
+      const again = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst);
+      if (!again.length || (untried && legsExhausted.has(aimKey(again[0])))) return false;
+      this.trace(`walk: the goal is ${Math.abs(z - gl.z).toFixed(0)} m ${gl.z > z ? 'up' : 'down'}, on another floor; taking the doorway way to its floor, ${again.length} doorway(s)`);
+      route = again; directWide = false; noWay = false; search = null; legs = []; prev = null;
+      planLegs(); best = Infinity; bestAt = this.host.now();
+      return true;
     };
     const planLegs = (): void => {
       refreshTargetReach();
@@ -14670,12 +14733,45 @@ export class AgentApi {
     // searches aimed at where they were dropped.
     const followReplan = (why: string): void => {
       this.trace(`follow: ${why}; planning the way to them again`);
+      planAfresh();
+    };
+    const planAfresh = (): void => {
       directWide = false; doorDetour = null; leapFailed = null; noWay = false; search = null; legs = [];
       stretch = null; stretchSearch = null; farSearch = null; farForStretch = null; farRoute = [];
       legsExhausted.clear();
       prev = null;
       plan();
       best = Infinity; bestAt = this.host.now();
+    };
+    /** A search that never got off the spot you stand on: what holds you there may be gone in a moment. */
+    const boxedIn = (r: PlanResult): boolean => r.status === 'none' && !!r.enclosed && (r.area ?? 0) <= AgentApi.BOXED_IN_M2;
+    // The ground search `sr` reached ends at creatures' bodies (NPCs, pets): not a dead end, they move. Plan again with
+    // those bodies left out, as a monster's is: the walk presses past them, or its stall names them (hemmedResult).
+    const goPastBodies = (sr: PathSearch): boolean => {
+      const by = npcDisks().filter((b) => sr.cameNear(b, b.r + 1));
+      if (!by.length) return false;
+      for (const b of by) pastBodies.add(b.guid);
+      this.trace(`walk: closed in only by ${by.slice(0, 4).map((b) => `${b.name} #${b.guid.toString(16)}`).join(', ')}; they move, so planning past them`);
+      planAfresh();
+      return true;
+    };
+    // Times a spot with no way off it was looked at again, and until when the walk waits to do so (BOXED_RECHECKS).
+    let boxedChecks = 0;
+    let boxedUntil = 0;
+    /** What the collision and the world look like where a search never got off the spot: the trace for finding out why. */
+    const boxedTrace = (here: NavPoint): string => {
+      const ways = Array.from({ length: 8 }, (_, i) => {
+        const a = (i * Math.PI) / 4, g = rawProbe?.(here, { x: here.x + Math.sin(a), y: here.y + Math.cos(a) });
+        return `${compassPoint(i * 45)} ${g ? `${Math.hypot(g.x - here.x, g.y - here.y).toFixed(1)}` : 'no floor'}`;
+      });
+      const by = this.nearby(3).slice(0, 8).map((o) => `${o.name} #${o.guid.toString(16)} ${o.kind} ${o.dist} m ${compassPoint(o.bearing)} dz ${o.dz} state 0x${(this.host.object(o.guid)?.physicsState ?? 0).toString(16)}`);
+      return `(${here.x.toFixed(2)}, ${here.y.toFixed(2)}, z ${here.z.toFixed(3)}) cell 0x${((this.selfNow()?.cell ?? 0) >>> 0).toString(16)}; a 1 m step goes ${ways.join(', ')}; beside: ${by.join(', ') || 'nothing'}`;
+    };
+    /** The end of a walk whose way is open but for the bodies of creatures: who they are, and what helps. */
+    const hemmedResult = (d: number, by: AgentObject[], attacked: boolean): AgentResult => {
+      const me = this.me()!;
+      const who = by.slice(0, 6).map((o) => `${o.name} ${o.dist.toFixed(1)} m ${compassPoint(o.bearing)}`).join(', ');
+      return { ok: false, ...(attacked ? { attacked: true } : {}), message: `stopped ${d.toFixed(1)} m short: hemmed in, ${who} in the way (creatures block your body as walls do)${aroundTries ? `; tried ${aroundTries} way${aroundTries === 1 ? '' : 's'} round them` : '; no open way round them'}. Open ways from here: ${this.openWays(probe!, { x: me.g.x, y: me.g.y, z: me.s.z })} (creatures left out)${featText()}. The way on is there once they move: ${by.some((o) => o.kind === 'monster') ? 'fight them, or ' : ''}wait a few seconds and walk again.` };
     };
     const legText = (p: NavStep): string => `${p.jump ? (isDrop(p.jump) ? `drop ${(p.jump.from.z - p.z).toFixed(1)} m to ` : 'jump to ') : ''}(${p.x.toFixed(1)}, ${p.y.toFixed(1)}${p.jump ? `, z ${p.z.toFixed(1)}` : ''})`;
     // The keys of a standing long jump: the charge starts with nothing held (CMotionInterp standing_longjump),
@@ -14790,7 +14886,7 @@ export class AgentApi {
         const at = `${o.dist.toFixed(0)} m ${compassPoint(o.bearing)} of you`;
         const name = `${this.nameOf(o.guid)} #${(o.guid >>> 0).toString(16)}`;
         if (i) notes.push(`or through ${name}, ${at}: shut too, ${o.notByHand ? "and it won't open by hand either" : "and the walk couldn't open it"}`);
-        else notes.push(`the only way on may be through a closed door ${at}: ${o.notByHand ? this.notByHandNote(o.guid) : `${name}, which the walk couldn't open${this.lockedDoors.has(o.guid >>> 0) ? ` (locked). ${this.lockedWaysText(o.guid)}` : ''}`}`);
+        else notes.push(`${flightsOut ? 'a' : 'the only'} way on may be through a closed door ${at}: ${o.notByHand ? this.notByHandNote(o.guid) : `${name}, which the walk couldn't open${this.lockedDoors.has(o.guid >>> 0) ? ` (locked). ${this.lockedWaysText(o.guid)}` : ''}`}`);
       });
       for (const g of leverDoorsMet) {
         if (sealing.some((o) => o.guid === g)) continue;
@@ -14893,7 +14989,7 @@ export class AgentApi {
         const gl0 = goal(), me0 = this.me();
         const d0 = gl0 && me0 ? Math.hypot(gl0.x - me0.g.x, gl0.y - me0.g.y) : 0;
         const keyNear = !this.hostInventory().some((i) => /\bkey\b/i.test(i.name)) ? this.nearby(40).find((o) => /\bkey\b/i.test(o.name) && (o.kind === 'item' || o.kind === 'other')) : undefined;
-        return { ok: false, message: `stopped ${d0.toFixed(1)} m short: the only doorway route there goes through ${this.lockedDoorsText(lockedOnly)}, found locked this session, and no other way leads there from here. ${keyNear ? `A ${keyNear.name} lies ${keyNear.dist.toFixed(0)} m away: pick it up (ac_pick_up) and use it on the door (ac_use_on). ` : ''}Pick another goal (or meet on this side), have someone open it from the other side (it counts as a way again once it is seen open), or use the right key on it (ac_use_on)${featText()}` };
+        return { ok: false, message: `stopped ${d0.toFixed(1)} m short: the only doorway route there goes through ${this.lockedDoorsText(lockedOnly)}, found locked this session, and no other way leads there from here${dropNote() ? ` (${dropNote()})` : ''}. ${keyNear ? `A ${keyNear.name} lies ${keyNear.dist.toFixed(0)} m away: pick it up (ac_pick_up) and use it on the door (ac_use_on). ` : ''}Pick another goal (or meet on this side), have someone open it from the other side (it counts as a way again once it is seen open), or use the right key on it (ac_use_on)${featText()}` };
       }
       if (cutOff && !route.length && !reachedAlready()) {
         release();
@@ -15015,7 +15111,9 @@ export class AgentApi {
         // Not on a way the walk's own search found all the way to the goal (its legs, no stretch of a far walk): it goes in
         // and out of the building on ground already probed. Replanned at a Holtburg porch, such a walk was led back out by
         // the doorways, searched, and came in again every 0.6 s: 4.7 km in 10 minutes, 7 m from its goal (2026-12-23).
-        const provenWay = legs.length > 0 && !stretch;
+        // Nor on a stretch found with jumps: Fort Tethana's way out is up a tower's stairs and off its roof, and its doorways
+        // only lead back into the yard, so the walk went in and out of the tower for good (0x2581012A, 2026-12-25).
+        const provenWay = legs.length > 0 && (!stretch || legs.some((l) => l.jump));
         if (indoorsNow && !provenWay && !goalInHere && !follow && !route.length && !search && !jumping && !doorDetour && !directWide) {
           plan();
           if (route.length) this.trace(`walk: into a building's rooms (cell 0x${(me.s.cell >>> 0).toString(16)}) off the doorway route; the way on by its doorways is ${route.length} doorway(s)`);
@@ -15703,6 +15801,13 @@ export class AgentApi {
         }
       }
       if (now < dodgeUntil) return null;
+      if (boxedUntil) {
+        if (now < boxedUntil) return null;
+        boxedUntil = 0;
+        fineFrom.clear(); fineOffsetFrom.clear(); fineSlideFrom.clear();
+        planAfresh();
+        return null;
+      }
       if (dodgeKey) { this.key(dodgeKey, false); dodgeKey = ''; bestAt = now; }
       const here = { x: me.g.x, y: me.g.y, z: me.s.z };
       if (jumping) {
@@ -15997,7 +16102,8 @@ export class AgentApi {
         }
         if (!r) return null;
         // Remembered only when the world it saw held still to its end (a door swung or an NPC stepped mid-search: run it again).
-        if (fresh && r.status === 'none' && searchWorld() === timedWorld) {
+        // Not one that never got off the spot: it costs nothing to run again, and what held it there may be gone.
+        if (fresh && r.status === 'none' && !boxedIn(r) && searchWorld() === timedWorld) {
           const k = `${sr.signature}|${timedWorld}`;
           if ((searchMemo.get(k)?.reach ?? -1) < sr.reach) searchMemo.set(k, { reach: sr.reach, r, at: now, s: sr });
           if (searchMemo.size > AgentApi.SEARCH_MEMO_MAX) searchMemo.delete(searchMemo.keys().next().value!);
@@ -16009,6 +16115,7 @@ export class AgentApi {
         legs = r.status === 'found' ? r.path : [];
         noWay = r.status === 'none';
         ranOut = r.status === 'none' && !!r.outOfTime;
+        if (sr.hasJumps) flightsOut = r.status === 'none' && !!r.outOfFlights;
         const stretchBlocked = sr === farSearch ? farForStretch : null;
         if (sr === farSearch) {
           farSearch = null;
@@ -16119,9 +16226,11 @@ export class AgentApi {
             fineSlideFrom.add(fk);
             const aimNow = legAim() ?? gl;
             const toAim = Math.atan2(aimNow.y - here.y, aimNow.x - here.x);
-            const outs = Array.from({ length: 8 }, (_, k) => (k * Math.PI) / 4)
-              .map((a) => ({ a, got: probe(here, { x: here.x + Math.cos(a) * AgentApi.SLIDE_OUT_M, y: here.y + Math.sin(a) * AgentApi.SLIDE_OUT_M }) }))
-              .filter((o): o is { a: number; got: NavPoint } => !!o.got && Math.hypot(o.got.x - here.x, o.got.y - here.y) >= AgentApi.SLIDE_OUT_M / 2 && Math.abs(o.got.z - here.z) < 1)
+            // The body creeps along the walls where one probe ends (it stops at the first held update), so each way is
+            // pressed on with, and only a spot a run aimed straight at it reaches is taken: that is how the walk goes there.
+            const outs = Array.from({ length: 24 }, (_, k) => (k * Math.PI) / 12)
+              .map((a) => ({ a, got: pressOn(probe, here, (at) => ({ x: at.x + Math.cos(a) * AgentApi.SLIDE_PRESS_M, y: at.y + Math.sin(a) * AgentApi.SLIDE_PRESS_M }), (at) => Math.hypot(at.x - here.x, at.y - here.y) >= AgentApi.SLIDE_OUT_M / 2) }))
+              .filter((o): o is { a: number; got: NavPoint } => !!o.got && !!pressOn(probe, here, () => o.got!, (at) => Math.hypot(at.x - o.got!.x, at.y - o.got!.y) < 0.1))
               .sort((p, q) => Math.abs(Math.atan2(Math.sin(p.a - toAim), Math.cos(p.a - toAim))) - Math.abs(Math.atan2(Math.sin(q.a - toAim), Math.cos(q.a - toAim))));
             if (outs.length) {
               const out = outs[0].got;
@@ -16159,6 +16268,18 @@ export class AgentApi {
           best = Infinity; bestAt = now;
           return null;
         }
+        if (boxedIn(r) && sr !== stretchSearch && !stretchBlocked) {
+          if (goPastBodies(sr)) return null;
+          // You walked onto this spot, so no way off it is doubtful: ground still loading, an object going away. 0xDA740102
+          // said "closed in (about 1 m²)" of a floor open on every side, and the same walk went 80 s later (2026-12-25).
+          // (Not before the jump search has had its turn: off a pillar's top the way is a drop, and there is nothing to wait for.)
+          if (!underAttack && (offset || sr.hasJumps || !jumpSearch()) && boxedChecks < AgentApi.BOXED_RECHECKS) {
+            boxedChecks++;
+            this.trace(`walk: no step leads off this spot, ${boxedTrace(here)}; looking again in a moment (${boxedChecks} of ${AgentApi.BOXED_RECHECKS})`);
+            boxedUntil = now + AgentApi.BOXED_RECHECK_MS;
+            return null;
+          }
+        }
         if (r.status === 'none' && circled?.s === sr) return circledResult(d, circled.was);
         if (r.status === 'none' && (underAttack || offset) && probe && !doorDetour && sr !== stretchSearch && !stretchBlocked && !partial) {
           // No way to the point. An offset ("15m east") is a direction: walk as far as the way goes that way, as a
@@ -16174,7 +16295,7 @@ export class AgentApi {
           // stood still (2026-12-07). A player holding W walks those 2 m.
           const minGain = underAttack ? AgentApi.FLEE_MIN_GAIN_M : AgentApi.partialMinGainM(offset?.dist);
           if (n && gain >= minGain) {
-            partial = { x: n.x, y: n.y, z: n.z, why: `no way on toward it past there (walls${underAttack ? '; you were under attack, so the walk took the farthest open point it found' : ''})` };
+            partial = { x: n.x, y: n.y, z: n.z, why: `no way on toward it past there (${bodyAhead(n, aimNow) ?? 'walls'}${underAttack ? '; you were under attack, so the walk took the farthest open point it found' : ''})` };
             this.trace(`walk: no way to the point; going as far as the way goes, ${gain.toFixed(1)} m nearer, to (${n.x.toFixed(1)}, ${n.y.toFixed(1)})`);
             noWay = false;
             route = [];
@@ -16185,7 +16306,7 @@ export class AgentApi {
           }
           if (underAttack) {
             release();
-            return { ok: false, attacked: true, message: `stopped ${d.toFixed(1)} m short: no way on that way from here (walls), and you're under attack. Open ways from here: ${this.openWays(probe, here)}${featText()}. Pick one of those (ac_walk_to "10m <direction>" flee=true), or fight.` };
+            return { ok: false, attacked: true, message: `stopped ${d.toFixed(1)} m short: no way on that way from here (${bodyAhead(n ?? here, aimNow) ?? 'walls'}), and you're under attack. Open ways from here: ${this.openWays(probe, here)}${featText()}. Pick one of those (ac_walk_to "10m <direction>" flee=true), or fight.` };
           }
           // An offset whose way is walled within a few metres (a balcony's rail, a dead end; no shut door near to try):
           // that direction has no more walk in it, so say so now. "3m north" into the rail of 0x029002E2 stood through every wider search and
@@ -16193,10 +16314,12 @@ export class AgentApi {
           if (offset && !this.nearby(8).some((o) => o.kind === 'door' && !o.open && onStorey(o))) {
             release();
             endedNoWay = true;
-            return { ok: false, message: `stopped ${d.toFixed(1)} m short: no way on ${compassPoint(bearing(here, gl))} from here past ${gain > 0.5 ? `${gain.toFixed(0)} m` : 'where you stand'} (walls). Open ways from here: ${this.openWays(probe, here)}${featText()}` };
+            return { ok: false, message: `stopped ${d.toFixed(1)} m short: no way on ${compassPoint(bearing(here, gl))} from here past ${gain > 0.5 ? `${gain.toFixed(0)} m` : 'where you stand'} (${bodyAhead(n ?? here, aimNow) ?? 'walls'}). Open ways from here: ${this.openWays(probe, here)}${featText()}` };
           }
         }
-        if (r.status === 'none' && r.enclosed && probe && !doorDetour) {
+        // (With jumps searched too, and following or on a floor of some size: the answers further down, which say more and
+        // let a creature on another floor come to you.)
+        if (r.status === 'none' && r.enclosed && probe && !doorDetour && !(sr.hasJumps && (follow || r.expanded > AgentApi.LOCKED_END_MIN_EXPANDED))) {
           // The search walked every point reachable from here: the floor you stand on is closed in (water, cliffs,
           // walls all round). No wider search or turned stretch finds more, so say so now, unless a jump might get
           // out, or a closed door nearby might open a way.
@@ -16211,10 +16334,13 @@ export class AgentApi {
               startSearch(here, aimNow, 2);
               return null;
             }
+            if (goPastBodies(sr)) return null;
             release();
+            // With an opening or a locked door that turned the walk back: that answer, which says so and names a key near.
+            if (sr.hasJumps && (dropsFailed.length || doorsLocked.size)) return stuckResult(d);
             endedNoWay = true;
             const blocker = this.wayBlocker(here, gl);
-            return { ok: false, message: `stuck ${d.toFixed(1)} m short: no way out of here on foot${sr.hasJumps ? ', nor by any jump or drop your health can take' : ''}. The ground you can reach is closed in (about ${r.area} m²)${blocker ? `; toward it: ${blocker}` : ''}${featText()}. Go back the way you came (ac_trace), or /lifestone if you are trapped.` };
+            return { ok: false, message: `stuck ${d.toFixed(1)} m short: ${gl.z !== undefined && Math.abs(gl.z - here.z) >= AgentApi.FLOOR_APART_M ? `it is ${Math.abs(gl.z - here.z).toFixed(0)} m ${gl.z > here.z ? 'above' : 'below'} you, on another floor, and there is ` : ''}no way out of here on foot${sr.hasJumps ? ', nor by any jump or drop your health can take' : ''}. The ground you can reach is closed in (about ${r.area} m²)${blocker ? `; toward it: ${blocker}` : ''}${featText()}. Go back the way you came (ac_trace), or /lifestone if you are trapped.` };
           }
         }
         const wasStretch = sr === stretchSearch || !!stretchBlocked;
@@ -16280,7 +16406,7 @@ export class AgentApi {
             // Remembered as a leap your jump can't make only when the search for its take-off ran its course: one cut short
             // after 1.5 s because you were being hit found nothing for want of time, and would have kept the leap out of
             // every route for 30 min.
-            if (r0.leap !== undefined) { leapFailed = { width: r0.leap, x: r0.x, y: r0.y }; if (!cutShortUnderAttack) this.noteLeapFailed(r0, 'no-takeoff'); }
+            if (r0.leap !== undefined) { leapFailed = { width: r0.leap, x: r0.x, y: r0.y }; if (!cutShortUnderAttack && !boxedIn(r)) this.noteLeapFailed(r0, 'no-takeoff'); }
           }
           // A fall the route takes that no drop or jump reaches (a rail round the opening higher than your jump
           // clears): route round it, by stairs, ramps and doors, as a player without the Jump for it does.
@@ -16398,9 +16524,14 @@ export class AgentApi {
           if (!directWide) {
             directWide = true;
             route = [];
-            this.trace(`walk: no door on the way helps; searching wide straight for the goal${jumps ? ', jumps and drops included' : ''}`);
-            search = new PathSearch(probe, here, gl, { within: Math.max(1, within - 0.2), ...wide });
-            return null;
+            // Not over the same ground again: the leg's last search, jumps and all, ended at a floor opening right by the
+            // goal, and a jump search costs the walk up to SEARCH_WALL_MS of standing (0x01AE0193: 48 s of probing, twice).
+            if (!(tier >= 2 && sr.hasJumps && !cutShortUnderAttack && sr.answersFor(gl, Math.max(1, within - 0.2)))) {
+              this.trace(`walk: no door on the way helps; searching wide straight for the goal${jumps ? ', jumps and drops included' : ''}`);
+              search = new PathSearch(probe, here, gl, { within: Math.max(1, within - 0.2), ...wide });
+              return null;
+            }
+            this.trace('walk: no door on the way helps, and the last search covers the goal itself: no way there');
           }
           // The wide search tried before a long way round found nothing: the long way round it is.
           if (detourKept) {
@@ -16426,9 +16557,22 @@ export class AgentApi {
           if (leapFailed && !route.length && (sr.hasJumps || !jumpSearch())) { release(); return stuckResult(d); }
           // Every search has run, and the ground they reached ends at a door the server says is locked: say so now. The six
           // stalls after it only shuffled at the door for 10 s. (Not from a nook a search hardly got out of.)
-          if (!route.length && !ranOut && !cutShortUnderAttack && (sr.hasJumps || !jumpSearch()) && r.expanded > AgentApi.LOCKED_END_MIN_EXPANDED
+          if (!route.length && !ranOut && !flightsOut && !cutShortUnderAttack && (sr.hasJumps || !jumpSearch()) && r.expanded > AgentApi.LOCKED_END_MIN_EXPANDED
             && sealingDoors().some((o) => this.lockedDoors.has(o.guid >>> 0))) {
             this.trace('walk: every search ends at a locked door; ending');
+            release();
+            return stuckResult(d);
+          }
+          // The goal on the floor over you, and neither its doorway way nor the wide search with jumps gets there: standing under
+          // it pushes at a wall for six stalls (24–46 s: 0x00040122, 0x00C1017D, 0x01AE0193). The way to its floor planned
+          // once more, as after the stalls; none again is the answer, also when the search ran out of time (the answer says so:
+          // pushing at the wall under it finds no more). Not while a shut door near might still open (none found locked); from
+          // farther off, over it, or toward a creature (it may come down) the walk goes as near as it can, as before.
+          if (r.status === 'none' && !cutShortUnderAttack && !route.length && !follow && (sr.hasJumps || !jumpSearch())
+            && gl.z !== undefined && gl.z - here.z >= AgentApi.FLOOR_APART_M && d <= AgentApi.UNDER_GOAL_M
+            && !(targetGuid && (this.host.object(targetGuid)?.itemType ?? 0) & 0x10)
+            && !this.nearby(35).some((o) => o.kind === 'door' && !o.open && !o.notByHand && !doorsTried.has(o.guid) && !this.lockedDoors.has(o.guid >>> 0))) {
+            if (toItsFloor(true)) return null;
             release();
             return stuckResult(d);
           }
@@ -16439,26 +16583,50 @@ export class AgentApi {
       // next point arrives: running past a doorway point a metre off must not turn us back to it
       // (the back-and-forth Jake saw at the Holtburg blacksmith, 2026-10-09).
       const from = prev ?? { x: me.g.x, y: me.g.y };
+      // The leg on to the next point from `a`: the next turn at its own height, any other point on its floor.
+      const goesOn = (a: NavPoint, to: { x: number; y: number; z?: number }, noClamber = false): boolean =>
+        !!probe && straightWalk(probe, a, to, 0.6, 0.15, { level: to === legs[1] ? TURN_LEVEL_M : undefined, noClamber });
+      // The leg with the body a little to either side of its line: a leg that only just goes runs along the edge of what it
+      // climbs, and a body a few cm off it, or slower, slides off. Up Fort Tethana's rampart ramp the walk cut the corner at
+      // the top from 1.2 m short of the turn and fell 3.2 m to the yard (0x2581, 2026-12-25).
+      const firm = (a: NavPoint, to: { x: number; y: number; z?: number }): boolean => {
+        const l = Math.hypot(to.x - a.x, to.y - a.y) || 1, ox = -(to.y - a.y) / l * LEG_FIRM_M, oy = (to.x - a.x) / l * LEG_FIRM_M;
+        return [1, -1].every((s) => goesOn({ x: a.x + ox * s, y: a.y + oy * s, z: a.z }, { ...to, x: to.x + ox * s, y: to.y + oy * s }));
+      };
+      // Not by a clamber up a stair's side or its rail's end when the way itself, from the waypoint, goes by no such thing.
+      // A leg under a metre is no flight of stairs: the fine search's 0.3 m legs up the Holtburg scriveners' plinth each
+      // rise too little to tell, and the body has to be let up it.
+      const walksOn = (pt: { x: number; y: number; z?: number }, next: { x: number; y: number; z?: number }): boolean => {
+        const z = pt.z ?? here.z;
+        return goesOn(here, next) && !(Math.abs(next.z! - here.z) > 0.3 && !firm(here, next) && firm({ x: pt.x, y: pt.y, z }, next)) && (goesOn(here, next, true) || Math.abs(here.z - z) > 0.3 || Math.hypot(next.x - pt.x, next.y - pt.y) < 1
+          || !goesOn({ x: pt.x, y: pt.y, z }, next, true));
+      };
+      let offTurn = false;
       const passed = (pt: { x: number; y: number }, next: { x: number; y: number; z?: number } | undefined, onIt: number): boolean => {
         const dd = Math.hypot(pt.x - me.g.x, pt.y - me.g.y);
         const by = Math.min(dd, segmentDistance(pt, from, me.g));
-        const goesOn = (a: NavPoint, to: { x: number; y: number; z?: number }): boolean => straightWalk(probe!, a, to, 0.6, 0.15, to === legs[1] ? TURN_LEVEL_M : undefined);
         if (by < onIt) {
           // Near a turn onto a stair's foot is not on it: from half a metre off, the next leg starts against the stair's rail
           // or walks in beside it (0x7A03013B, 0x01200108). When the leg goes from the turn and not from here, go on to the
           // turn itself; a body that gets no nearer in a moment (somebody stands on it) takes the next leg as it is. Level
           // legs keep the half metre: at a doorway's corner the exact turn is against its jamb (Cindrue's, 0xA9B40119).
           const turn = pt as { z?: number };
-          if (dd < TURN_ON_M || !next || !probe || pt !== legs[0] || turn.z === undefined || next.z === undefined
-            || Math.abs(next.z - turn.z) < TURN_CLIMB_M || now - bestAt > TURN_WAIT_MS) return true;
-          return goesOn(here, next) || !goesOn({ x: pt.x, y: pt.y, z: turn.z }, next);
+          if (!next || !probe || pt !== legs[0] || turn.z === undefined || next.z === undefined || Math.abs(next.z - turn.z) < TURN_CLIMB_M) return true;
+          if (dd < TURN_ON_M || now - bestAt > TURN_WAIT_MS) {
+            // As near as the body gets, and still under it: it stands on the floor against the side of the stair the turn is
+            // on (0x02ED0105, 0.34 m). The next leg slid along that side; the way is laid again from here, once a walk.
+            offTurn = !turnRelaid && next.z > turn.z && turn.z - here.z > TURN_UNDER_M;
+            return true;
+          }
+          return walksOn(pt, next) || !goesOn({ x: pt.x, y: pt.y, z: turn.z }, next);
         }
-        return dd < 2.5 && !!next && !!probe && goesOn(here, next);
+        return dd < 2.5 && !!next && walksOn(pt, next);
       };
       // A jump's take-off is reached on it (0.5 m), never passed by a straight walk on: the landing is no walk.
       // A step round creatures is reached on it: the probe (which leaves them out) would call the goal straight on at once.
-      while (legs.length && !legs[0].jump && passed(legs[0], legs[0] === aroundLeg || legs[1]?.jump ? undefined : legs[1] ?? farRoute[0] ?? route[0] ?? gl, 0.5)) { legs.shift(); best = Infinity; }
+      while (legs.length && !legs[0].jump && !offTurn && passed(legs[0], legs[0] === aroundLeg || legs[1]?.jump ? undefined : legs[1] ?? farRoute[0] ?? route[0] ?? gl, 0.5)) { legs.shift(); best = Infinity; }
       prev = { x: me.g.x, y: me.g.y };
+      if (offTurn) { turnRelaid = true; planLegs(); best = Infinity; bestAt = now; return null; }
       // Beside a take-off a leap already came down on itself from, the new one is stood on exactly: re-aimed from 0.7 m
       // off, it would leave from the old spot again.
       const offStayed = stayedFrom.some((q) => Math.hypot(q.x - me.g.x, q.y - me.g.y) < SKIP_TAKEOFF_M + 0.2 && Math.abs(q.z - me.s.z) < 0.5);
@@ -16643,7 +16811,8 @@ export class AgentApi {
       }
       {
         const p = probe?.({ x: me.g.x, y: me.g.y, z: me.s.z }, aim);
-        const close = this.nearby(2.5).filter((o) => o.kind === 'monster' || o.kind === 'npc' || o.kind === 'player' || o.kind === 'vendor').map((o) => `${o.name} ${o.dist.toFixed(1)} m ${compassPoint(o.bearing)}`);
+        const beside = this.nearby(2.5).filter((o) => (o.kind === 'monster' || o.kind === 'npc' || o.kind === 'player' || o.kind === 'vendor') && Math.abs(o.dz) < AgentApi.DOOR_STOREY_M);
+        const close = beside.map((o) => `${o.name} ${o.dist.toFixed(1)} m ${compassPoint(o.bearing)}`);
         this.trace(`walk stall ${stalls} at (${me.g.x.toFixed(1)}, ${me.g.y.toFixed(1)}, z ${me.s.z.toFixed(2)}) cell 0x${(me.s.cell >>> 0).toString(16)} aiming (${aim.x.toFixed(1)}, ${aim.y.toFixed(1)}); probe ends ${p ? `(${p.x.toFixed(1)}, ${p.y.toFixed(1)}, z ${p.z.toFixed(2)})` : 'no floor'}; ${legs.length} leg(s), ${route.length} doorway(s)${close.length ? `; beside: ${close.join(', ')}` : ''}`);
         // At a doorway left out as blocked: it isn't (you stand in it), so the doorway route through it again.
         const back = !follow && !doorDetour ? reopenReached({ x: me.g.x, y: me.g.y, z: me.s.z }) : null;
@@ -16664,7 +16833,11 @@ export class AgentApi {
         // off the wall at once, to the side with more room, before any replan. Not at a door the walk is opening, or beside a
         // shut one: the ladder below uses that door (the Training Academy jamb, verify-agent-api.ts).
         const shutBy = !!doorDetour || this.nearby(4).some((o) => o.kind === 'door' && !o.open && onStorey(o));
-        if (p && !close.length && !underAttack && probe && !shutBy && stalls <= 2 && Math.hypot(p.x - me.g.x, p.y - me.g.y) >= Math.min(0.5, Math.max(0.1, da - 0.1))) {
+        // Nor over or under the goal itself, a storey off: no wall holds the body there, it has come as near as this floor
+        // lets it, and the plans below (a drop, the stairs) are what helps. Two sidesteps used up the stalls that plan
+        // again, and a walk to a fellow 6 m down never took the drop beside it (2026-12-25).
+        const overGoal = aim === gl && gl.z !== undefined && Math.abs(gl.z - me.s.z) >= AgentApi.FLOOR_APART_M;
+        if (p && !close.length && !underAttack && probe && !shutBy && !overGoal && stalls <= 2 && Math.hypot(p.x - me.g.x, p.y - me.g.y) >= Math.min(0.5, Math.max(0.1, da - 0.1))) {
           const ux = (aim.x - me.g.x) / (da || 1), uy = (aim.y - me.g.y) / (da || 1);
           const room = (sx: number): number => { const q = probe({ x: me.g.x, y: me.g.y, z: me.s.z }, { x: me.g.x + sx * uy * 0.8, y: me.g.y - sx * ux * 0.8 }); return q ? Math.hypot(q.x - me.g.x, q.y - me.g.y) : 0; };
           // Right of the heading is (uy, −ux) in x east / y north.
@@ -16697,7 +16870,12 @@ export class AgentApi {
             return null;
           }
           release();
-          return { ok: false, attacked: true, message: `stopped ${d.toFixed(1)} m short: hemmed in, ${close.join(', ')} in the way (creatures block your body as walls do)${aroundTries ? `; tried ${aroundTries} way${aroundTries === 1 ? '' : 's'} round them` : '; no open way round them'}. Open ways from here: ${this.openWays(probe, { x: me.g.x, y: me.g.y, z: me.s.z })}${featText()}` };
+          return hemmedResult(d, beside, true);
+        }
+        // The same with nothing hitting you, once the tries below have had their time: the probe walks on, bodies don't let you.
+        if (stalls > 5 && !noWay && p && Math.hypot(p.x - me.g.x, p.y - me.g.y) >= Math.min(0.5, Math.max(0.1, da - 0.1))) {
+          const inWay = beside.filter((o) => o.guid !== targetGuid && segmentDistance(doorPos(o, me), me.g, p) < (this.host.objectReach?.(o.guid) || AgentApi.NPC_BODY_M) + AgentApi.NPC_CLEAR_M);
+          if (inWay.length) { release(); return hemmedResult(d, beside.filter((o) => o.guid !== targetGuid), false); }
         }
       }
       if (stalls > 5) {
@@ -16717,16 +16895,7 @@ export class AgentApi {
         }
         // The goal a storey over or under you and no doorway way being walked: plan the way to its own floor once more (a
         // re-plan can have named your own hall as its room while it stood at a ledge) before calling it walled off.
-        if (!route.length && !storeyReplanned && gl.z !== undefined && Math.abs(me.s.z - gl.z) >= AgentApi.FLOOR_APART_M && !follow) {
-          storeyReplanned = true;
-          const again = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst);
-          if (again.length) {
-            this.trace(`walk: the goal is ${Math.abs(me.s.z - gl.z).toFixed(0)} m ${gl.z > me.s.z ? 'up' : 'down'}, on another floor; taking the doorway way to its floor, ${again.length} doorway(s)`);
-            route = again; directWide = false; noWay = false; search = null; legs = []; prev = null;
-            stalls = 2; planLegs(); best = Infinity; bestAt = now;
-            return null;
-          }
-        }
+        if (toItsFloor()) { stalls = 2; return null; }
         release();
         return stuckResult(d);
       }
@@ -16887,10 +17056,15 @@ export class AgentApi {
   /** A search that ends "none" within this many points is laid again from the same spot at FINE_SEARCH_SPACING_M. */
   static readonly FINE_SEARCH_MAX_EXPANDED = 12;
   static readonly FINE_SEARCH_SPACING_M = 0.3;
+  /** A search that ends with no more ground than this (m²) never got off the spot: looked at again BOXED_RECHECKS times, BOXED_RECHECK_MS apart. */
+  static readonly BOXED_IN_M2 = 3;
+  static readonly BOXED_RECHECKS = 2;
+  static readonly BOXED_RECHECK_MS = 1000;
   /** The fine search found no way within this many points: laid once more half a point aside. */
   static readonly FINE_SEARCH_OFFSET_MAX_EXPANDED = 200;
-  /** How far the walk probes each way for a run that slides out of a corner no fine grid point leaves (m). */
+  /** A run that slides out of a corner no fine grid point leaves gets half this far (m), pressed on SLIDE_PRESS_M at a time. */
   static readonly SLIDE_OUT_M = 1.2;
+  static readonly SLIDE_PRESS_M = 0.3;
   /**
    * The GDLE family's (the AC1999 server, GDL-Classic, GDLE end-of-retail worlds): MonsterAI.cpp DEFAULT_AWARENESS_RANGE
    * 40 m, indoors too (GetVisualRange clamps only a larger one to DEFAULT_INDOOR_AWARENESS_RANGE 25).
@@ -20061,6 +20235,14 @@ export class AgentApi {
       this.task = null;
       t.cancel();
       t.resolve(t.interrupted?.('you died') ?? { ok: false, message: `${t.label}: you died` });
+    } else if (t && this.arrivalHeldFor() !== null) {
+      // The server holds the body: a walk stepped now would read as walled in. It carries on once let in, or ends saying so.
+      const held = this.arrivalHeldText();
+      if (held && this.task === t) {
+        this.task = null;
+        t.cancel();
+        t.resolve({ ok: false, message: `${t.label}: stopped: ${held}` });
+      }
     } else if (t) {
       let r: AgentResult | null;
       try { r = t.step(now); } catch (e) { r = { ok: false, message: `${t.label}: ${String((e as Error)?.message ?? e)}` }; }
@@ -20285,6 +20467,23 @@ export class AgentApi {
       this.push('screen', screen);
       this.lastScreen = screen;
     }
+    this.watchArrivalHeld(screen);
+  }
+
+  /** How long the server had held your arrival at the last tick, once said (ms); null = not said. */
+  private heldSaidMs: number | null = null;
+  /** The 'portal' events of a held arrival: that it is held (again once coming back in is worth it), and that it ended. */
+  private watchArrivalHeld(screen: AgentScreen): void {
+    const ms = this.arrivalHeldFor();
+    if (ms === null) {
+      if (this.heldSaidMs !== null && screen === 'world') this.push('portal', `${AgentApi.ARRIVAL_RELEASED}, about ${Math.round(this.heldSaidMs / 1000)} s after your arrival: carry on`);
+      this.heldSaidMs = null;
+      return;
+    }
+    if (ms < AgentApi.ARRIVAL_HELD_MS) return;
+    const was = this.heldSaidMs;
+    this.heldSaidMs = ms;
+    if (was === null || (was < AgentApi.ARRIVAL_HELD_LONG_MS && ms >= AgentApi.ARRIVAL_HELD_LONG_MS)) this.push('portal', this.arrivalHeldText()!);
   }
 
   /** The JSON-safe method table exposed as window.__acAgent. */
@@ -20402,6 +20601,29 @@ export class AgentApi {
       journalLoad: () => this.host.journalLoad?.() ?? null,
       journalSave: (j: unknown) => { if (!this.host.journalSave?.(j)) throw new Error('this browser blocks storage, so the journal can\'t be kept'); return true; },
     };
+    // While the server holds your arrival, an action on the world isn't begun.
+    for (const k of AgentApi.HELD_REFUSED) {
+      const f = s[k] as (...a: unknown[]) => unknown;
+      const inPortal = (): boolean => this.host.screen() === 'portal-space';
+      s[k] = (...a: unknown[]): unknown => {
+        if (AgentApi.PORTAL_WAITED.includes(k) && inPortal()) {
+          return (async () => {
+            for (let i = 0; i < AgentApi.USE_ARRIVAL_WAIT_MS / 200 && inPortal(); i++) await sleep(200);
+            return inPortal() ? { ok: false, message: 'not done: you are still in portal space, where nothing moves you. ac_wait types=portal for the arrival, then ask again' } : (s[k] as (...b: unknown[]) => unknown)(...a);
+          })();
+        }
+        const held = this.arrivalHeldText();
+        if (held) return { ok: false, message: `not done: ${held}` };
+        return f(...a);
+      };
+    }
+    // One that failed while held says so (in the answer's own last step below: no later for a free character).
+    const heldNote = (k: string, r: unknown): unknown => {
+      const x = r as AgentResult | null;
+      if (!x || x.ok !== false || typeof x.message !== 'string' || !([...AgentApi.HELD_REFUSED, ...AgentApi.HELD_NOTED] as readonly string[]).includes(k)) return r;
+      const held = this.arrivalHeldText();
+      return held && !/has not finished your arrival/.test(x.message) ? { ...x, message: `${x.message}\n  (${held})` } : r;
+    };
     // Every answer that is an action's result ({ ok, message }) leaves through here: it leads with the attacks at you
     // since the last answer (attackedHead), and a long non-combat action with the attacker already on you when it began.
     for (const k of Object.keys(s)) {
@@ -20427,7 +20649,8 @@ export class AgentApi {
         const pre = [warn ? this.underAttackAtStart() : null, comingPre?.text].filter(Boolean).join('\n') || null;
         const before = walk ? this.attackedHead() : null;
         const r = (f as (...x: unknown[]) => unknown)(...a);
-        const done = (x: unknown): unknown => {
+        const done = (x0: unknown): unknown => {
+          const x = heldNote(k, x0);
           const said = !!(x as { attacked?: boolean } | null)?.attacked || /is coming at you/.test(String((x as AgentResult | null)?.message ?? ''));
           const post = warn && !said ? this.comingAtYouLine('now (it began during this)', comingPre?.guids) : null;
           const all = [pre, post?.text].filter(Boolean).join('\n') || null;

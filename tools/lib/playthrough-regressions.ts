@@ -44,7 +44,7 @@ import { MotionCommand, MotionStance } from '../../packages/renderer/src/animati
 import { shortcutDropRefusal1999 } from '../../packages/renderer/src/network/itemShortcutRestore.ts';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { LEDGE_ERAS } from './ledge-drop.ts';
 import { type AcquiredEntry, type AcquiredLedger, type EraPlan, type Step, type RefusalSeen, type StepContext, type StepOutcome, VENDOR_BUSY, VENDOR_BUSY_WAIT_MS, adminSpawn, askConfirm, fail, holdPlainCaster, ok, openHeading, settle, skip, walkOutOfBuilding } from './playthrough.ts';
 
@@ -269,12 +269,14 @@ export interface CoastResult {
   expected: number;
   /** ms from touchdown to rest. */
   settleMs: number;
+  /** The longest frame from the takeoff's start to rest (ms): a long one says the page stalled. */
+  longestFrameMs: number;
 }
 
 /**
  * The coast after a running jump's landing, from the samples: the first airborne stretch after `fromT`, its
- * touchdown, the speed over the 120 ms or more before it, and the distance to where the body came to rest (no more
- * than 2 cm moved in 250 ms). A string says why it can't be measured.
+ * touchdown, the speed over the 120 ms or more before it, and the distance to where the body came to rest (within
+ * 2 cm of where the samples end, for 250 ms or more). A string says why it can't be measured.
  */
 export function coastFromSamples(samples: MoveSample[], fromT = -Infinity): CoastResult | string {
   const s = samples.filter((p) => p.t >= fromT);
@@ -286,23 +288,33 @@ export function coastFromSamples(samples: MoveSample[], fromT = -Infinity): Coas
   const down = s.findIndex((p, i) => i > up && p.g);
   if (down < 0) return 'the character never landed in the samples';
   const land = s[down];
-  // From the last sample at least 120 ms before the landing: always a full window. A stalled frame leaves the
-  // landing alone in a "last 120 ms" one (0 m/s), or only the frame that catches up (1.95 m in 13 ms = 147 m/s).
-  const first = s.filter((p) => p.t <= land.t - 120).at(-1) ?? s[0];
+  // The page froze across the touchdown: the frame that shows the landing also holds part of the coast (70ea59cc24d1:
+  // a 529 ms frame, 2.18 m in the next one, 0.83 m after it; 6.4 m in all, as it should be). Nothing to judge.
+  const frozen = Math.max(land.t - s[down - 1].t, down > 1 ? s[down - 1].t - s[down - 2].t : 0);
+  if (frozen > 200) return `the page froze ${Math.round(frozen)} ms across the landing: run it again`;
+  // Over the whole flight and at least 120 ms (W is let go in the air, so the horizontal speed holds from the takeoff),
+  // stepping back over any stalled frame just before it: a stall that catches up in one or several frames otherwise
+  // reads as 147 m/s, 29.71 m/s (the 801ca10956ee gate, coast a normal 1.79 m) or 0 m/s.
+  let from = Math.max(0, up - 1);
+  while (from > 0 && s[from].t > land.t - 120) from--;
+  while (from > 0 && s[from].t - s[from - 1].t > 100) from--;
+  const first = s[from];
   const dt = (land.t - first.t) / 1000;
   const landingSpeed = dt > 0 ? Math.hypot(land.x - first.x, land.z - first.z) / dt : 0;
-  let rest = -1;
-  for (let i = down; i < s.length; i++) {
-    const later = s.find((p) => p.t >= s[i].t + 250);
-    if (!later) break;
-    if (Math.hypot(later.x - s[i].x, later.z - s[i].z) <= 0.02) { rest = i; break; }
-  }
+  // At rest: within 2 cm of where it is for good, with 250 ms or more of samples after. Two samples 250 ms apart with
+  // little between them are not rest: a stalled frame puts them side by side mid-coast (the d914e721f803 gate, 0.50 m
+  // of 2.20 m; the 069fe61a8fb9 gate, 0.97 m; reproduced 2026-12-25: rest called at 1.49 m of a 1.90 m coast).
+  const end = s[s.length - 1];
+  let rest = s.length;
+  while (rest > down && Math.hypot(s[rest - 1].x - end.x, s[rest - 1].z - end.z) <= 0.02) rest--;
+  if (rest >= s.length || end.t - s[rest].t < 250) rest = -1;
   if (rest < 0) return 'the character never came to rest after landing (still moving at the end of the samples)';
   return {
     landingSpeed,
     coast: Math.hypot(s[rest].x - land.x, s[rest].z - land.z),
     expected: landingSpeed * RETAIL_COAST_PER_MPS,
     settleMs: s[rest].t - land.t,
+    longestFrameMs: s.slice(from, rest + 1).reduce((m, p, i, a) => (i ? Math.max(m, p.t - a[i - 1].t) : m), 0),
   };
 }
 
@@ -1318,6 +1330,14 @@ export function runningJumpCoastStep(): Step {
   return {
     id: 'running-jump-coast', title: 'A running jump with W let go mid-air coasts after landing (retail calc_friction)', timeoutMs: 90_000,
     async run(ctx) {
+      // A jump the page's own stall made unmeasurable is jumped again, never passed.
+      let r = await jumpOnce(ctx);
+      for (let i = 1; i < 3 && r.status === 'fail' && /: run it again$/.test(r.detail ?? ''); i++) r = await jumpOnce(ctx);
+      return r;
+    },
+  };
+
+  async function jumpOnce(ctx: StepContext): Promise<StepOutcome> {
       const { driver } = ctx;
       // In a shop (run 14218e6444aa: the vendor steps left the character in Holtburg's Grocer): out of the door first.
       const out = await walkOutOfBuilding(ctx);
@@ -1355,13 +1375,15 @@ export function runningJumpCoastStep(): Step {
       await driver.evaluate('(window.__ptMove = null, 0)');
       const screenshots = await shots(ctx, 'jump-landed');
       if (process.env.PT_JUMP_DUMP) writeFileSync(process.env.PT_JUMP_DUMP, JSON.stringify(samples));
+      // A failed run keeps its samples beside its screenshot: the numbers alone never settled what stalled.
+      const keep = (): void => { const o = process.argv.indexOf('--out'), at = screenshots[0]?.replace(/\.png$/, '-samples.json'); if (at) writeFileSync(o > 0 ? join(process.argv[o + 1], basename(at)) : at, JSON.stringify(samples.filter((p) => p.t >= t0 + 1500))); };
       const c = coastFromSamples(samples, t0 + 1500);
-      if (typeof c === 'string') return fail(c, { screenshots });
-      const what = `${outNote}landed at ${c.landingSpeed.toFixed(2)} m/s, coasted ${c.coast.toFixed(2)} m in ${(c.settleMs / 1000).toFixed(2)} s (retail: ${c.expected.toFixed(2)} m)`;
+      if (typeof c === 'string') { keep(); return fail(c, { screenshots }); }
+      const what = `${outNote}landed at ${c.landingSpeed.toFixed(2)} m/s, coasted ${c.coast.toFixed(2)} m in ${(c.settleMs / 1000).toFixed(2)} s (retail: ${c.expected.toFixed(2)} m), longest frame ${Math.round(c.longestFrameMs)} ms`;
       const problems = judgeCoast(c);
+      if (problems.length) keep();
       return problems.length ? fail(`${what}: ${problems.join('; ')}`, { screenshots }) : ok(what, { screenshots });
-    },
-  };
+  }
 }
 
 // ── Keys to the 3D view ─────────────────────────────────────────────────────
@@ -2049,11 +2071,18 @@ export function deathRespawnStep(): Step {
       if (!d) return failed(`${cmd}: no Yes / No question appeared within 6 s`);
       const yes = d.buttons.find((b) => /^yes$/i.test(b));
       if (!yes) return failed(`the question "${d.text}" has no Yes button (buttons: ${d.buttons.join(', ')})`);
+      const deathsBefore = (await driver.probe()).deaths ?? null;
       const pressed = await driver.call<AgentResult>('dialog', [yes, null]);
       if (!pressed.ok) return failed(`pressing ${yes}: ${msg(pressed)}`);
 
       const t0 = driver.now();
-      while (!seen.died && driver.now() - t0 < DEATH_WAIT_MS) { await driver.sleep(200); seen.died = (await driver.probe()).dead; }
+      // The server's own count (NumDeaths) as well as the dead state: after a page stall the death and the revive come in
+      // one frame and no poll sees it dead (the 801ca10956ee gate, AC1999: 30 ms from the death to the lifestone trip).
+      while (!seen.died && driver.now() - t0 < DEATH_WAIT_MS) {
+        await driver.sleep(200);
+        const p = await driver.probe();
+        seen.died = p.dead || (deathsBefore !== null && (p.deaths ?? 0) > deathsBefore);
+      }
       const t1 = driver.now();
       // Alive for 1.5 s on end: the health can come back a moment before the portal space of the trip shows.
       let since: number | null = null;

@@ -184,7 +184,7 @@ describe('portal_unasked_move — the bridge', () => {
     const line = JSON.parse(formatLogLine('info', 'client_world', kept as LogFields, new Date('2026-12-21T12:41:53Z'))) as Record<string, unknown>;
     const keys = Object.keys(line);
     expect(keys.indexOf('dist')).toBe(keys.indexOf('via') + 1);
-    expect(keys.slice(keys.indexOf('transition') + 1)).toEqual(['cell', 'fromCell', 'contactSent', 'contactMs', 'apMs', 'groundDz', 'airborne', 'animAirborne', 'recallMs', 'diedMs', 'useMs', 'mtsMs', 'mtsDist', 'jumpMs', 'mtsDz', 'mtsVia', 'mtsFirst', 'apDist', 'apTo', 'mtsCmd', 'mtsPrevCmd', 'mtsPrevMs', 'mts5', 'ap5', 'moveMs', 'ctl', 'smType', 'smFwd', 'smMs', 'castMs', 'stood', 'stoodMs', 'stoodAgo', 'bodyTo', 'bodyDist', 'fwdTo', 'stanceMs', 'mtsPrev2Cmd', 'mtsPrev2Ms', 'fpWas', 'fpNow', 'tpWas', 'tpNow', 'fFlags', 'fVel', 'echo', 'trail', 'hit', 'hitAt', 'mtsPrevDist', 'motion', 'tp']);
+    expect(keys.slice(keys.indexOf('transition') + 1)).toEqual(['cell', 'fromCell', 'contactSent', 'contactMs', 'apMs', 'groundDz', 'airborne', 'animAirborne', 'recallMs', 'diedMs', 'useMs', 'mtsMs', 'mtsDist', 'jumpMs', 'mtsDz', 'mtsVia', 'mtsFirst', 'apDist', 'apTo', 'mtsCmd', 'mtsPrevCmd', 'mtsPrevMs', 'mts5', 'ap5', 'apLead5', 'moveMs', 'ctl', 'smType', 'smFwd', 'smMs', 'castMs', 'stood', 'stoodMs', 'stoodAgo', 'stoodSeq', 'stoodSeqEnd', 'bodyTo', 'bodyDist', 'fwdTo', 'stanceMs', 'mtsPrev2Cmd', 'mtsPrev2Ms', 'fpWas', 'fpNow', 'tpWas', 'tpNow', 'fFlags', 'fVel', 'echo', 'trail', 'hit', 'hitAt', 'mtsPrevDist', 'motion', 'tp']);
     // Junk in each new field is nulled.
     const junk = sanitizeClientPortal({ ...sent, cell: 'C98C0021', fromCell: 'holtburg', contactSent: 1, contactMs: -4, apMs: 1e12, groundDz: 'high', airborne: 'yes', animAirborne: 0 }) as unknown as Record<string, unknown>;
     expect(junk).toMatchObject({ cell: null, fromCell: null, contactSent: null, contactMs: null, apMs: null, groundDz: null, airborne: null, animAirborne: null });
@@ -537,7 +537,7 @@ describe('portal_unasked_move — the last MoveToState and Jump sent (TELEM.unas
     // The whole body: the three new keys and nothing else beside what was there.
     expect(Object.keys(e).sort()).toEqual([
       'airborne', 'animAirborne', 'apMs', 'build', 'cell', 'contactMs', 'contactSent', 'diedMs', 'dist', 'dz', 'eid', 'era', 'fromCell', 'groundDz',
-      'indoors', 'jumpMs', 'mtsDist', 'mtsDz', 'mtsFirst', 'mtsMs', 'mtsVia', 'outcome', 'apDist', 'apTo', 'mtsCmd', 'mtsPrevCmd', 'mtsPrevMs', 'mts5', 'ap5', 'moveMs', 'ctl', 'smType', 'smFwd', 'smMs', 'castMs', 'stood', 'stoodMs', 'stoodAgo', 'bodyTo', 'bodyDist', 'fwdTo', 'stanceMs', 'mtsPrev2Cmd', 'mtsPrev2Ms', 'fpWas', 'fpNow', 'tpWas', 'tpNow', 'fFlags', 'fVel', 'echo', 'trail', 'hit', 'hitAt', 'mtsPrevDist', 'motion', 'recallMs', 'sameBlock', 'server', 'tp', 'trace', 'transition', 'useMs', 'via',
+      'indoors', 'jumpMs', 'mtsDist', 'mtsDz', 'mtsFirst', 'mtsMs', 'mtsVia', 'outcome', 'apDist', 'apTo', 'mtsCmd', 'mtsPrevCmd', 'mtsPrevMs', 'mts5', 'ap5', 'apLead5', 'moveMs', 'ctl', 'smType', 'smFwd', 'smMs', 'castMs', 'stood', 'stoodMs', 'stoodAgo', 'stoodSeq', 'stoodSeqEnd', 'bodyTo', 'bodyDist', 'fwdTo', 'stanceMs', 'mtsPrev2Cmd', 'mtsPrev2Ms', 'fpWas', 'fpNow', 'tpWas', 'tpNow', 'fFlags', 'fVel', 'echo', 'trail', 'hit', 'hitAt', 'mtsPrevDist', 'motion', 'recallMs', 'sameBlock', 'server', 'tp', 'trace', 'transition', 'useMs', 'via',
     ].sort());
   });
 
@@ -861,7 +861,7 @@ describe('portal_unasked_move — whose copy moved (TELEM.unasked-move-server-dr
     const sent: unknown[] = [];
     const ms = new MovementSync({ sendMessage: (m: unknown) => { sent.push(m); } } as never, () => 1);
     const x = rig(era);
-    ms.onPositionSent = (f) => x.r.positionSent(serverFramePoint(f.cellId, f.x, f.y, f.z), { cell: f.cellId, kind: f.kind, contact: f.contact, origin: f.origin, motion: f.motion });
+    ms.onPositionSent = (f) => x.r.positionSent(serverFramePoint(f.cellId, f.x, f.y, f.z), { cell: f.cellId, kind: f.kind, contact: f.contact, origin: f.origin, motion: f.motion, copyLead: f.copyLead });
     return { ms, sent, ...x };
   };
 
@@ -918,6 +918,18 @@ describe('portal_unasked_move — whose copy moved (TELEM.unasked-move-server-dr
     clock.t += 40;
     r.serverMoved('blip', serverFramePoint(HILL, 100, 12, 20), { indoors: false, cell: HILL, controlled: true });
     expect(unasked()[0]).toMatchObject({ dist: 39.7, apDist: 39.7, apTo: 0, mtsCmd: 'fr', mtsPrevCmd: null, mtsPrevMs: null, mts5: 1, ap5: 1, moveMs: 40, ctl: true, castMs: 2040 });
+  });
+
+  it('BUG.server-runs-through-what-holds-us: apLead5 counts the positions sent only for the copy\'s lead', () => {
+    const { ms, r, clock, unasked } = wired();
+    ms.commandVelocity = () => ({ side: 0, forward: 9 });
+    ms.update(IDLE, pos(100), 0);
+    ms.sendMovementEventNow(RUN, pos(100), 0);
+    // Held for 1.4 s: 9 m/s passes 4 m twice (the frame never changed since the first position).
+    for (let t = 100; t <= 1400; t += 100) { clock.t += 100; ms.update(RUN, pos(100), t); }
+    r.serverMoved('blip', serverFramePoint(HILL, 110, 12, 20), { indoors: false, cell: HILL, controlled: false });
+    expect(unasked()[0]).toMatchObject({ mtsCmd: 'fr', ap5: 3, apLead5: 2 });
+    expect(sanitizeClientPortal({ ...unasked()[0] })).toMatchObject({ apLead5: 2 });
   });
 
   it('TELEM.unasked-move-stood-why: the repro shape, forward sent at the arrival and a body that stood, says why (every era)', () => {

@@ -187,6 +187,15 @@ export class CharacterAnimController {
     return isMissileAttackMotion(this.tableState!.substate);
   }
 
+  /**
+   * TELEM.unasked-move-sequence — the style, `f` the forward command last applied, `m` the motion table's substate,
+   * then MotionManager.describeSequence (`stoodSeq` on `portal_unasked_move`).
+   */
+  describeMotion(): string {
+    const w = (n: number): string => (n & 0xffff).toString(16);
+    return `${w(this.mm.styleKey)}f${w(this.applied.fwd.motion)}m${w(this.tableState?.substate ?? 0)}:${this.mm.describeSequence()}`;
+  }
+
   /** InterpretedMotionState::current_style: the stance last set. */
   get stanceId(): number { return this.currentStanceId; }
 

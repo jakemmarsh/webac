@@ -41,7 +41,7 @@ import type { UpdatePositionData, AutonomousPositionData, ObjDescEventData, Move
 import { wavePrefetch } from '../audio/WavePrefetch.js';
 import type { TerrainCollision } from '@ac/shared';
 import { showableOnRadar } from '../ui/RadarBlips.js';
-import { PhysicsState, ItemType, MovementType, ObjectDescriptionFlag, isInteriorCellIndex, landblockX, landblockY, PropertyInt, HUGE_QUANTUM, type PlayScript, missileArc, missileArcPoint, DEFAULT_PROJECTILE_RADIUS, boltLaunch, GDLE_PROJ_SPAWN_HEIGHT, type MissileServer } from '@ac/shared';
+import { PhysicsState, ItemType, MovementType, ObjectDescriptionFlag, isInteriorCellIndex, landblockX, landblockY, PropertyInt, STACK_FIGURE_INTS, applyStackPropertyInt, HUGE_QUANTUM, type PlayScript, missileArc, missileArcPoint, DEFAULT_PROJECTILE_RADIUS, boltLaunch, GDLE_PROJ_SPAWN_HEIGHT, type MissileServer } from '@ac/shared';
 import { hiddenEdgeScript, PHYSICS_STATE_CTOR_DEFAULT } from '../effects/HiddenStateScripts.js';
 import { setObjectLighting, restoreObjectLighting, type LightingCopies, type LightingLevels } from './SelectionLighting.js';
 import { setCellLighting } from '../models/RetailLighting.js';
@@ -51,6 +51,7 @@ import { disposeObjectTree } from '../models/MaterialOwnership.js';
 import { PLACEMENT_RESTING } from '../models/SetupModelGroup.js';
 import { setServerTranslucency, setObjectTranslucency, TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY, PHYSICS_STATE_KEY } from '../models/ObjectTranslucency.js';
 import { RateLimitedWarn } from '../utils/RateLimitedWarn.js';
+import { updateWorldObjectFigures } from './recordFigures.js';
 import { NONVISIBLE_OBJECT_DESTRUCTION_TIME } from './ObjectMaint.js';
 import { AnimatedEntity, collectPartObjects, applyPartTransforms } from '../animation/AnimatedEntity.js';
 import { AnimationPlayer } from '../animation/AnimationPlayer.js';
@@ -485,6 +486,8 @@ export interface ServerObject {
    *  ushort). Per-item weight used for trade-window burden totals + the
    *  inventory burden bar. Same FAITHFUL.541 propagation gap. */
   burden?: number;
+  /** The count `burden` was told for, once the count changed (@ac/shared stackFigures.ts). */
+  burdenStack?: number;
   /** BUG.icon-overlay-underlay-dropped — see CreateObjectData.iconOverlayId
    *  doc (packages/network/src/MessageSerializer.ts). 0 = no overlay. */
   iconOverlayId?: number;
@@ -700,6 +703,9 @@ export function applyPublicUpdatePropertyInt(obj: ServerObject, key: number, val
     case PropertyInt.MaxStructure:
       obj.maxStructure = value;
       break;
+    default:
+      // Its count, value or burden, on the record and on the create kept for a pick-up and a later drop.
+      if (STACK_FIGURE_INTS.has(key)) updateWorldObjectFigures(obj, (rec) => { applyStackPropertyInt(rec, key, value); });
   }
 }
 
@@ -1353,6 +1359,7 @@ export class ServerObjectManager {
       // the local player's inventory).
       value: data.value || 0,
       burden: data.burden || 0,
+      burdenStack: data.burdenStack,
       iconOverlayId: data.iconOverlayId || 0,
       iconUnderlayId: data.iconUnderlayId || 0,
       monarchGuid: data.monarchGuid || 0,
@@ -1666,6 +1673,7 @@ export class ServerObjectManager {
     obj.ammoType = data.ammoType;
     obj.value = data.value || 0;
     obj.burden = data.burden || 0;
+    obj.burdenStack = data.burdenStack;
     obj.iconOverlayId = data.iconOverlayId || 0;
     obj.iconUnderlayId = data.iconUnderlayId || 0;
     obj.monarchGuid = data.monarchGuid || 0;

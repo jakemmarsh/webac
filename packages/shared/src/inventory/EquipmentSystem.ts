@@ -9,6 +9,7 @@
 import { EquipMask } from '../game-types.js';
 import { WieldRequirementType } from '../ace-enums.js';
 import type { InventoryItem } from './InventoryManager.js';
+import { setStackCount } from './stackFigures.js';
 
 export interface EquippedItem extends InventoryItem {
   slot: EquipMask;
@@ -148,13 +149,13 @@ export class EquipmentSystem {
    * thrown weapons). equipItem stores a COPY of the inventory item, so the
    * SetStackSize flow (ACE UpdateAmmoAfterLaunch → GameMessageSetStackSize)
    * must update the equipment-slot copy too or the wielded ammo count goes
-   * stale after every shot.
+   * stale after every shot. `value` is the new stack's, sent with the count.
    * @returns true if an equipped item with that id was updated.
    */
-  updateStackSize(itemId: number, stackSize: number): boolean {
+  updateStackSize(itemId: number, stackSize: number, value?: number): boolean {
     for (const item of this.equipped.values()) {
       if (item.id === itemId) {
-        item.stackSize = stackSize;
+        setStackCount(item, stackSize, value);
         return true;
       }
     }
@@ -163,7 +164,7 @@ export class EquipmentSystem {
 
   /**
    * Mirror changed fields from the inventory record onto the equipped
-   * copy (equipItem stores a COPY): UiEffects / icon updates on a worn item.
+   * copy (equipItem stores a COPY): UiEffects / icon / stack figure updates on a worn item.
    * @returns true if an equipped item with that id was updated.
    */
   syncFrom(item: InventoryItem): boolean {
@@ -176,6 +177,10 @@ export class EquipmentSystem {
       eq.iconUnderlayDid = item.iconUnderlayDid;
       eq.structure = item.structure;
       eq.maxStructure = item.maxStructure;
+      eq.stackSize = item.stackSize;
+      eq.value = item.value;
+      eq.burden = item.burden;
+      eq.burdenStack = item.burdenStack;
       hit = true;
     }
     return hit;

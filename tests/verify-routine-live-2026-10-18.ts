@@ -367,8 +367,10 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('i
         each: () => {
           const a = host.objs.get(ARC)!;
           a.heardAt = host.t;
-          // Once he is waiting, she comes up and joins him.
-          if (!comeUp && host.traces.some((l) => /waiting for Claude Arcanist/.test(l))) { comeUp = true; waitedAtZ = host.me.z; Object.assign(a, { cell: host.me.cell, x: host.me.x + 1, y: host.me.y, z: host.me.z }); }
+          // Once he is waiting, she comes up, and is beside him from then on (standing where she joined him, 2.52 m over the
+          // floor they set off from, she counted as left on it or not by where in the last centimetres he had stopped).
+          if (!comeUp && host.traces.some((l) => /waiting for Claude Arcanist/.test(l))) { comeUp = true; waitedAtZ = host.me.z; }
+          if (comeUp) Object.assign(a, { cell: host.me.cell, x: host.me.x + 1, y: host.me.y, z: host.me.z });
         },
       });
       const waited = host.traces.find((l) => /waiting for Claude Arcanist/.test(l));

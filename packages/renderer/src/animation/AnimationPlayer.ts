@@ -333,6 +333,11 @@ export class AnimationPlayer {
     return Math.min(Math.max(f, this.lowFrame), this.highFrame);
   }
 
+  /** The node's whole frame, its last frame and its signed frames per second (telemetry). */
+  get nodeFrame(): { frame: number; last: number; rate: number } {
+    return { frame: this.currentFrameIndex || 0, last: this.highFrame, rate: this.framerate * this.speed };
+  }
+
   /**
    * Per-part Frames for the current playback position: the whole keyframe
    * `get_curr_animframe` returns — no interpolation.

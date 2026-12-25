@@ -108,6 +108,12 @@ Start with `ac_status`: it shows the account, the characters this connection may
 - Eras: one path for all three, no era branch. The client sends CharacterLogOff (0xF653) and waits for the server's. What the character does meanwhile is the server's: ACE plays the LogOut motion; the AC1999 server plays the Sanctuary gesture, since the 1999 tables have no LogOut motion (docs/ac1999-support.md). The tool reports only the time to character select.
 - Tests: `tests/verify-agent-logout.ts`.
 
+**An arrival the server never finishes** (AGENT.arrival-held-says-blocked, 2026-12-25). After a portal the character stays Hidden (the purple bubbles) until the server lets it in. One character in prod never was; the cause is unproven. For the first 4 s nothing is said (`AgentApi.ARRIVAL_HELD_MS`).
+- After that walks, moves, jumps, casts, uses and the rest answer "the server has not finished your arrival …" and are not begun, a walk under way ends with it, `ac_observe` prints a `HELD:` line, and `ac_wait types=portal` hears the hold and its end. A routine's macro stands; its meta rules still run.
+- After 30 s the text says to come back in: `ac_logout`, then `ac_enter_world`; if the logout is refused as mid-air, reload the page and log in again. A relog freed the prod character. Its `/lifestone` was refused ("You're too busy!"), and on AC1999 `/lifestone` kills the character.
+- A walk, move, turn or jump asked for in portal space waits up to 15 s for the arrival, as a use does.
+- Tests: `tests/verify-arrival-held-by-server.ts`.
+
 The connector serves the CLI's tools. Only `ac_start` / `ac_stop` / `ac_sessions` (the player logs in; `ac_status` / `ac_enter_world` stand in) and `ac_click` stay local (`ac_click` also drags: `to_x` / `to_y` release point, e.g. `modifiers=ctrl` to move the VVS bar; and `text=` types into the box the click focused with the real keyboard, `\n` for Enter: `ac_press` sends synthetic key events to the page and can't fill a text box). How the others work through the tab:
 - `ac_look` / `ac_screenshot`: the tab's own 3D view. Panels and chat aren't in it.
 - `ac_journal` / `ac_note`: kept in the player's browser, per character.
@@ -1771,7 +1777,9 @@ here, not having to hardcode behavior").
   the farthest open point it reached (an offset like "15m east" is a direction: walked as far as the way goes, attacked
   or not), else an answer at once with the open ways (`Open ways from here: N 20+ m, S 12 m…`, a straight probe each
   compass point). A stall under attack is 1.2 s, and hemmed in by monsters (they block a body; the probe leaves them
-  out) says who and where it's open. "You kept going N m" only when the body got 3 m or more from the first hit; else
+  out) says who and where it's open (since 2026-12-25 with nothing hitting you too, after about 20 s: fight or wait, then
+  walk again; NPCs' and pets' bodies that close a walk in are planned past, and a spot no step leads off is looked at
+  twice more, a second apart, before "closed in"). "You kept going N m" only when the body got 3 m or more from the first hit; else
   "you did NOT get away". A cast stops the player with W still held (CommandInterpreter::MaybeStopCompletely: a held key
   moves nothing until pressed again), so a walk whose body hasn't moved for 0.5 s lets W go and presses it again.
   A dungeon is its own space (host `cellSealed`: an interior cell without SeenOutside): a walk from one to another

@@ -10,6 +10,7 @@
  *
  * Use with vi.useFakeTimers() (the jump key's charge runs on the host clock); call `walk` inside a test.
  */
+import { newQuantum, type QuantumState } from '../../packages/renderer/src/player/RetailQuantum.js';
 import { vi } from 'vitest';
 import { AgentApi, compassToYaw, type AgentHost } from '../../packages/renderer/src/agent/AgentApi.ts';
 import type { AgentResult } from '../../packages/renderer/src/agent/types.ts';
@@ -29,13 +30,19 @@ import type { DungeonNav } from './dungeonNav.js';
 
 export interface DungeonWalkTarget { cell: number; x: number; y: number; z: number; name: string; itemType?: number }
 
+/**
+ * The body moves by its animation sequence (player/LocalSequenceStep): one run-cycle frame's root offset, 4 m/s over 30
+ * frames a second, at a time, and the run rate plays them faster. At 60 Hz a 4 m/s run is 0, 0.133, 0, 0.133 m a frame.
+ */
+const ANIM_FRAME_M = 4 / 30;
+
 export class DungeonHost extends FakeHost {
   /** Every trace line of the walk ([AC:Agent] …), for a failing test's message. */
   readonly traces: string[] = [];
   private flight: { until: number; to: { x: number; y: number; z: number } } | null = null;
   private chargeT: number | null = null;
-  /** The body's sliding normal, kept across frames as main.ts's movementServices.slide is. */
-  private readonly slide: { slidingNormal: unknown } = { slidingNormal: null };
+  /** The body's sliding normal, kept across frames as main.ts's movementServices.slide and .quantum are. */
+  private readonly slide: { slidingNormal: unknown; quantum: QuantumState } = { slidingNormal: null, quantum: newQuantum() };
   private bx: number;
   private by: number;
   private readonly graph: ReturnType<typeof loadCellGraph>;
@@ -57,6 +64,14 @@ export class DungeonHost extends FakeHost {
    * standing in the way; the probe the walk plans with still leaves them out (main.ts navProbe). Default off.
    */
   /**
+   * `frameMs`: the body's frame lengths, in turn (default an even 60 Hz). The client moves the body once a render frame
+   * (BUG.step-up-needs-long-frame: a step up is decided over retail's 1/30 s update whatever they are).
+   */
+  private readonly frameMs: readonly number[];
+  /** How far into its next animation frame the run is, as metres (ANIM_FRAME_M). */
+  private owed = 0;
+  private frameAt = 0;
+  /**
    * `serverMoveTo`: a door's Use works as ACE's does (Player.HandleActionUseItem → CreateMoveToChain): it waits until the
    * body is within the door's UseRadius (2 m, weenie 412) on its storey, and only then does Door.ActOnUse toggle it. A
    * movement key while it waits cancels it (UseDone, the door untouched), as does ACE's 15 s MoveTo timeout. Without it a
@@ -69,8 +84,9 @@ export class DungeonHost extends FakeHost {
   /** Uses ACE cancelled before they reached the door (moved away, timed out, another Use). */
   readonly usesCancelled: number[] = [];
 
-  constructor(private readonly nav: DungeonNav, dats: { portal: DatDatabase; cell: DatDatabase }, landblock: number, opts: { fixtures?: Ac1999Fixture[]; rooms?: boolean; creatures?: boolean; serverMoveTo?: boolean } = {}) {
+  constructor(private readonly nav: DungeonNav, dats: { portal: DatDatabase; cell: DatDatabase }, landblock: number, opts: { fixtures?: Ac1999Fixture[]; rooms?: boolean; creatures?: boolean; serverMoveTo?: boolean; frameMs?: readonly number[] } = {}) {
     super();
+    this.frameMs = opts.frameMs ?? [];
     this.serverMoveTo = !!opts.serverMoveTo;
     this.busy = () => this.pendingUse !== null;
     this.bx = ((landblock >>> 24) & 0xff) * 192;
@@ -117,7 +133,8 @@ export class DungeonHost extends FakeHost {
       if (f.door) this.doorShapes.set(f.guid, shape);
       if (physicsState & ETHEREAL) continue;
       // A creature blocks the body only while it moves (physics, below): the walk's probe leaves creatures out, as live.
-      if (f.itemType & 0x10) { this.creatureShapes.push(shape); continue; }
+      // (One that has left, taken out of `objs` by the test, blocks nothing any more.)
+      if (f.itemType & 0x10) { this.creatureShapes.push(() => (this.objs.has(f.guid) ? shape() : [])); continue; }
       this.fixtureKeys.set(f.guid, shape());
     }
   }
@@ -181,6 +198,13 @@ export class DungeonHost extends FakeHost {
     if (key && /\bkey\b/i.test(key.name) && this.locked.has(target)) this.locked.delete(target);
     return true;
   };
+
+  /** A server object goes (deleted, decayed): out of the world and the collision. */
+  leave(guid: number): void {
+    this.objs.delete(guid);
+    for (const k of this.fixtureKeys.get(guid) ?? []) this.nav.col.removeKey(k);
+    this.fixtureKeys.delete(guid);
+  }
 
   /** Take the fixtures out of the shared collision again (the DungeonNav outlives this host). */
   dispose(): void {
@@ -265,15 +289,22 @@ export class DungeonHost extends FakeHost {
       if (m > 0.1) { vx = (dx / m) * this.nav.runSpeed; vy = (dy / m) * this.nav.runSpeed; }
     }
     if (!vx && !vy) return;
-    // The live frame loop's move (BUG.planner-live-jump-gap): 60 Hz frames, the body's one sliding normal kept from
+    // The live frame loop's move (BUG.planner-live-jump-gap): 60 Hz frames (or `frameMs`), the body's one sliding normal kept from
     // frame to frame, the frame's ground. A 100 ms planner probe per tick (a fresh sliding normal, a stop at the first
     // blocked sub-step) left the body against the Scrivener of War Magic where the live body slid past him.
     const bodies = this.creatureShapes.flatMap((s) => s());
     try {
       let p = { x: this.bx + this.me.x, y: this.by + this.me.y, z: this.me.z };
-      const frames = Math.max(1, Math.round((dtMs / 1000) * 60));
-      const dt = dtMs / 1000 / frames;
-      for (let f = 0; f < frames; f++) p = this.nav.stepBody(p, vx * dt, vy * dt, dt, this.slide);
+      const speed = Math.hypot(vx, vy);
+      const even = dtMs / Math.max(1, Math.round((dtMs / 1000) * 60));
+      for (let left = dtMs; left > 1e-6;) {
+        const ms = this.frameMs.length ? Math.min(left, this.frameMs[this.frameAt++ % this.frameMs.length]!) : even;
+        left -= ms;
+        this.owed += speed * ms / 1000;
+        const m = Math.floor(this.owed / ANIM_FRAME_M + 1e-9) * ANIM_FRAME_M;
+        this.owed = Math.max(0, this.owed - m);
+        p = this.nav.stepBody(p, vx / speed * m, vy / speed * m, ms / 1000, this.slide);
+      }
       this.me.x = p.x - this.bx; this.me.y = p.y - this.by; this.me.z = p.z;
     } finally {
       for (const k of bodies) this.nav.col.removeKey(k);

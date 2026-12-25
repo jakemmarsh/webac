@@ -3471,6 +3471,8 @@ export interface CreateObjectData {
   maxStackSize: number;
   value: number;
   burden: number;
+  /** Never on the wire: the count `burden` was told for, once a kept record's count changed (@ac/shared stackFigures.ts). */
+  burdenStack?: number;
   uiEffects: number;     // UiEffects flag mask — Magical/Poisoned/Fire/Frost/etc. (per ACE UiEffects.cs)
   usable: number;        // ItemUseable bits (ACE Usable.cs) — high 16 bits ≠ 0 ⇒ use-with-target item
   /**

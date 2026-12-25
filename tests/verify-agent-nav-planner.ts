@@ -11,8 +11,8 @@ import { resolve } from 'node:path';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { getJumpVelocity } from '@ac/shared';
 import { PathSearch, floorPlan, planPath, type NavPoint } from '../packages/renderer/src/agent/navPlanner.ts';
-import type { JumpKit } from '../packages/renderer/src/agent/jumpPlan.ts';
-import { findRouteViaOutside, loadCellGraph } from '../packages/renderer/src/agent/cellPath.ts';
+import { jumpOptions, type JumpKit } from '../packages/renderer/src/agent/jumpPlan.ts';
+import { cellStandPoint, findRouteViaOutside, loadCellGraph } from '../packages/renderer/src/agent/cellPath.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.js';
 import { ac1999Dats, dungeonNav, type DungeonNav } from './_harness/dungeonNav.js';
 import { DungeonHost } from './_harness/dungeonWalk.js';
@@ -141,6 +141,54 @@ describe('agent path planner (movement-probe A*)', () => {
     expect(plan.legend).toEqual(['A Academy Token chest']);
   });
 
+  // BUG.agent-stair-rail-clamber: the probe rides up to a metre up a stair's side from a few spots, a body does not.
+  describe('up a stair by its foot, not over its side', () => {
+    /** A body that follows the ground and gets up onto anything under a metre, as the probe's sphere does at a rail. */
+    const over = (ground: (x: number, y: number) => number | null) => (from: NavPoint, to: { x: number; y: number }): NavPoint => {
+      const n = Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / 0.05));
+      let last = from;
+      for (let s = 1; s <= n; s++) {
+        const x = from.x + ((to.x - from.x) * s) / n, y = from.y + ((to.y - from.y) * s) / n, z = ground(x, y);
+        if (z === null || Math.abs(z - last.z) > 1) return last;
+        last = { x, y, z };
+      }
+      return last;
+    };
+    /** The highest single step up (m) on the walk along `path`, and where it ends. */
+    const steepest = (ground: (x: number, y: number) => number | null, start: NavPoint, path: NavPoint[]): { up: number; end: NavPoint } => {
+      let p = start, up = 0;
+      for (const w of path) {
+        const n = Math.ceil(Math.hypot(w.x - p.x, w.y - p.y) / 0.05), a = p;
+        for (let s = 1; s <= n; s++) {
+          const q = over(ground)(p, { x: a.x + ((w.x - a.x) * s) / n, y: a.y + ((w.y - a.y) * s) / n });
+          up = Math.max(up, q.z - p.z);
+          p = q;
+        }
+      }
+      return { up, end: p };
+    };
+
+    it('goes round to the foot', () => {
+      // A stair 2 m wide from its foot at x 3 up to a deck at x 9, z 4.2; the floor beside it at z 0.
+      const ground = (x: number, y: number): number => y < 0 || y > 2 || x < 3 ? 0 : x < 9 ? (x - 3) * 0.7 : 4.2;
+      const start = { x: 4, y: -2, z: 0 };
+      const r = planPath(over(ground), start, { x: 10, y: 1, z: 4.2 });
+      expect(r.status).toBe('found');
+      if (r.status !== 'found') return;
+      const { up, end } = steepest(ground, start, r.path);
+      expect(up).toBeLessThan(0.5);
+      expect(end.z).toBeCloseTo(4.2, 1);
+    });
+
+    it('still gets up on a plinth that has no foot', () => {
+      const ground = (x: number): number => x < 5 ? 0 : 0.8;
+      const start = { x: 0, y: 0, z: 0 };
+      const r = planPath(over(ground), start, { x: 9, y: 0, z: 0.8 });
+      expect(r.status).toBe('found');
+      if (r.status === 'found') expect(steepest(ground, start, r.path).end.z).toBeCloseTo(0.8, 5);
+    });
+  });
+
   it('two floors: from a walkway to the hall right below it goes down the ramp, not "arrives" overhead (Holtburg Redoubt)', () => {
     // Walkway z 0 over x 0..10, y 0..2; ramp x 10..16 down to z −6; hall z −6 over x −2..20, y −10..10.
     const floors = (x: number, y: number): number[] => {
@@ -262,6 +310,45 @@ describe('AGENT.walk-drops-jumps — the planner jumps and drops where walking c
     const jump = r.path.find((q) => q.jump)!.jump!;
     expect(jump.to.z).toBe(1.2);
     expect(jump.power).toBeGreaterThan(0.5);
+  });
+
+  /** Flights a search takes, and its answer. */
+  const flown = (w: ReturnType<typeof world>, start: NavPoint, goal: { x: number; y: number; z?: number }, maxFlights?: number) => {
+    let flights = 0;
+    const kit = { ...w.kit, launch: (power: number, walk: boolean) => { flights++; return w.kit.launch(power, walk); } };
+    const s = new PathSearch(w.probe, start, goal, { spacing: 1, within: 1, margin: 40, jumps: { kit, maxDamage: 20, ...(maxFlights ? { maxFlights } : {}) } });
+    for (;;) { const r = s.step(Infinity); if (r) return { r, flights, s }; }
+  };
+
+  it('no flight is spent on an edge with nothing new past it: a deck too high to leave by, round a hall', () => {
+    // A deck 20 m square 40 m up: every edge drops to the same floor, more than the damage allowed.
+    const w = world((x, y) => (Math.abs(x) < 10 && Math.abs(y) < 10 ? [0, -40] : [-40]));
+    const { r, flights } = flown(w, { x: 0, y: 0, z: 0 }, { x: 30, y: 0, z: -40 });
+    expect(r).toMatchObject({ status: 'none', enclosed: true });
+    expect(flights).toBeLessThan(10); // the look at the longest jump
+  });
+
+  it('out of flights: it says so, and neither "closed in" nor "saw all" (BUG.agent-jump-search-flight-budget)', () => {
+    // A walled hall, a deck in it over two floors 6 m down that nothing joins; the goal is in the wall.
+    const w = world((x, y) => (Math.abs(x) > 12 || Math.abs(y) > 12 ? [30] : Math.abs(x) < 6 ? [0] : [-6]));
+    const goal = { x: 14, y: 0, z: -6 };
+    const all = flown(w, { x: 0, y: 0, z: 0 }, goal);
+    expect(all.r).toMatchObject({ status: 'none', enclosed: true });
+    expect(all.r).not.toHaveProperty('outOfFlights');
+    expect(all.s.sawAllWithin(1)).toBe(true);
+    const { r, flights, s } = flown(w, { x: 0, y: 0, z: 0 }, goal, 5);
+    expect(flights).toBeLessThan(5 + 60); // the edge it was on is flown out
+    expect(r).toMatchObject({ status: 'none', enclosed: false, outOfFlights: true });
+    expect(s.sawAllWithin(1)).toBe(false);
+  });
+
+  it('a jump whose every charge ends on the same lip is not flown at every charge between', () => {
+    // A lip 0.3 m wide and 1 m high, a wall behind it.
+    const w = world((_x, y) => (y < 1 ? [0] : y < 1.3 ? [1] : [30]));
+    let flights = 0;
+    const kit = { ...w.kit, launch: (p: number, walk: boolean) => { flights++; return w.kit.launch(p, walk); } };
+    expect(jumpOptions(kit, { x: 0, y: 0, z: 0 }, { x: 0, y: 1 }, { maxDamage: 20, accept: () => false })).toEqual([]);
+    expect(flights).toBeLessThan(20); // 28 charges in all
   });
 
   it('a search that ran into the edge of its box says so (a wider one may find a way)', () => {
@@ -439,16 +526,20 @@ describe.skipIf(!existsSync(AC1999_PORTAL) || !existsSync(AC1999_CELL) || !ac199
   it('Jump 50 and no key: stops at the locked door and says the key lies in the room', async () => {
     const { host, r } = await walk(50, false);
     expect(r.ok).toBe(false);
+    // It ends at the door, or once every search has ended there: with both, the rail, the key and the door are named.
     expect(r.message, host.traces.join('\n')).toMatch(/the way down through the floor opening is past a rail higher than your jump clears\)\. A Tutorial Dungeon Key lies \d+ m away/);
-    // The door is named once, on its own line (BUG.agent-walk-stands-at-locked-door), not among the doors tried too.
-    expect(r.message).toMatch(/closed door \d+ m \w+ of you: Door #7017900c, which the walk couldn't open \(locked\)/);
+    // The door is named once (BUG.agent-walk-stands-at-locked-door), not among the doors tried too.
+    expect(r.message).toMatch(/closed door \d+ m \w+ of you: Door #7017900c, which the walk couldn't open \(locked\)|goes through Door #7017900c \(\d+ m \w+; locked\)/);
+    expect(r.message.match(/#7017900c/g)).toHaveLength(1);
     // BUG.nav-planner-load-dependent: the stall replans asked the same box and jump searches from the same spot over the
     // same world again (2 × ~26 s of probing in node, ~50 s more standing each live); the walk now takes their answer.
-    // Nine searches had run (116 s of the test's 120 s alone; it timed out under load), then six; since the walk ends at a
-    // door the server says is locked (BUG.agent-walk-stands-at-locked-door) five run, none from the same spot twice.
-    const reused = host.traces.filter((l) => /the same search from here found no way .* nothing it sees has changed/.test(l));
-    expect(host.traces.filter((l) => /walk search none after/.test(l)).length - reused.length, host.traces.join('\n')).toBeLessThanOrEqual(5);
-    expect(host.traces.some((l) => /every search ends at a locked door; ending/.test(l)), host.traces.join('\n')).toBe(true);
+    // Nine searches had run (116 s of the test's 120 s alone; it timed out under load), then six, then five. The last one, with jumps,
+    // now tries every edge that could lead on with flights to spare (BUG.agent-jump-search-flight-budget), so its "none" is
+    // an answer: the walk ends on it, with no stalls and no search run again.
+    const searches = host.traces.filter((l) => /walk search none after/.test(l));
+    expect(searches.length, host.traces.join('\n')).toBeLessThanOrEqual(5);
+    const after = host.traces.slice(host.traces.lastIndexOf(searches.at(-1)!) + 1);
+    expect(after.filter((l) => /walk stall|walk search/.test(l)), host.traces.join('\n')).toEqual([]);
   }, 240_000);
 });
 
@@ -480,4 +571,34 @@ describe('AGENT nav: a way up a ramp keeps to the ramp', () => {
       expect(r.path.length).toBeLessThan(8); // still smoothed
     }
   });
+});
+
+describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('jump searches in end-of-retail dungeons', () => {
+  let dats: { portal: ReturnType<typeof openDat>; cell: ReturnType<typeof openDat> };
+  beforeAll(() => { dats = { portal: openDat(DAT_PATHS.portal), cell: openDat(DAT_PATHS.cell) }; });
+  afterEach(() => vi.useRealTimers());
+  const spot = (cell: number): NavPoint => {
+    const p = cellStandPoint(loadCellGraph(dats.cell, dats.portal, (cell & 0xffff0000) >>> 0), cell)!;
+    return { x: (cell >>> 24) * 192 + p.x, y: ((cell >>> 16) & 0xff) * 192 + p.y, z: p.z };
+  };
+
+  it('0x02ED0126 to 0x02ED0111: down a shaft wall to the opening in it 6 m below, twice, and no step of it costs health', async () => {
+    const nav = await dungeonNav(0x02ed0000);
+    const r = planPath(nav.probe, spot(0x02ed0126), spot(0x02ed0111), { spacing: 1, margin: 35, maxNodes: 6000, within: 1, jumps: { kit: nav.kit, maxDamage: 20 } });
+    expect(r).toMatchObject({ status: 'found', jumps: 2 });
+    if (r.status === 'found') for (const q of r.path) expect(q.jump?.damage ?? 0).toBeLessThanOrEqual(20);
+  }, 120_000);
+
+  // BUG.agent-walk-cuts-ramp-corner: the 1 m way cut the inner corner of the ramp at (83, -13), and the body fell 4.9 m off it.
+  it('0x02A9013C to 0x02A90158: up the ramp round its corner, without a fall', async () => {
+    const nav = await dungeonNav(0x02a90000, { statics: true });
+    vi.useFakeTimers();
+    const host = new DungeonHost(nav, dats, 0x02a90000, { rooms: true });
+    const p = cellStandPoint(loadCellGraph(dats.cell, dats.portal, 0x02a90000), 0x02a9013c)!;
+    try {
+      const r = await host.walkTarget(0x02a9013c, p, '0x02A90158');
+      expect(r, host.traces.join('\n')).toMatchObject({ ok: true });
+      expect(r.message).not.toMatch(/where no drop was planned/);
+    } finally { host.dispose(); }
+  }, 120_000);
 });

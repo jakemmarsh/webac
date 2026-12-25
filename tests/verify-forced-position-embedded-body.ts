@@ -195,9 +195,10 @@ describe.skipIf(!haveDat)('the real Rithwic jeweler\'s shop (0xC98C0109): a body
     expect(dc.getBodyFloorHeight(OX + 115.9, OY + SPOT.y, PLANE, 0.6)).toBeCloseTo(PLANE, 2);
   });
 
-  it('the bug: a body the old snap seated at the tread\'s plane, or under the tread, finds walls all round', () => {
-    // In the wall's margin (x 116.2: 0.40 m from the east wall), sunk to the plane.
-    expect(ways(0.07, at(116.2, SPOT.y, PLANE))).toBe('none: walls within 1.5 m all round');
+  it('the bug: a body the old snap seated at the tread\'s plane, or under the tread, is all but walled in', () => {
+    // In the wall's margin (x 116.2: 0.40 m from the east wall), sunk to the plane: only SW, up the stairs, where ACE's
+    // port goes too with retail's 0.13 and 0.27 m steps (tools/ace-physics-harness, `runs`; BUG.leaning-wall-slide-stalls).
+    expect(ways(0.07, at(116.2, SPOT.y, PLANE))).toMatch(/^SW \d+ m$/);
     // Mid-stair, sunk to the plane: only up the stairs (S, SE), nothing toward either door.
     const mid = ways(0.07, at(115.9, SPOT.y, PLANE));
     expect(mid).not.toMatch(/\b(N|NE|NW|W|E|SW) /);

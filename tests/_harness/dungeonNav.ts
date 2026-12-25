@@ -15,6 +15,8 @@ import { ac1999CellOverlay, ac1999PortalOverlay } from '../../packages/dat-parse
 import { LandblockInfo } from '../../packages/dat-parser/src/file-types/LandblockInfo.js';
 import { SetupModel } from '../../packages/dat-parser/src/file-types/SetupModel.js';
 import { stepPlayerMovement, type MovementServices } from '../../packages/renderer/src/player/OutdoorMovement.js';
+import type { QuantumState } from '../../packages/renderer/src/player/RetailQuantum.js';
+import { probeWalk } from '../../packages/renderer/src/agent/probeWalk.js';
 import type { NavPoint, NavProbe } from '../../packages/renderer/src/agent/navPlanner.js';
 import type { FlightBody, JumpKit } from '../../packages/renderer/src/agent/jumpPlan.js';
 import { floorSearchFromY, interiorGroundY, outdoorGroundY, traceGroundAlongPath, type OutdoorGroundSources } from '../../packages/renderer/src/world/outdoorGround.js';
@@ -36,7 +38,7 @@ export interface DungeonNav {
    * through `slide` (the body's one sliding normal, kept by the caller across frames), then the frame's ground
    * (bodyGroundY: interiorGroundY in a dungeon, the outdoor trace on a surface landblock). Where the body ends, feet z.
    */
-  stepBody(from: NavPoint, dx: number, dy: number, dt: number, slide: { slidingNormal: unknown }): NavPoint;
+  stepBody(from: NavPoint, dx: number, dy: number, dt: number, slide: { slidingNormal: unknown; quantum?: QuantumState }): NavPoint;
 }
 
 export interface DungeonNavOptions {
@@ -189,24 +191,16 @@ export async function dungeonNav(landblock: number, opts: DungeonNavOptions = {}
         cellAt: (qx, qz, footY) => col.findCellContaining(qx, qz, footY + col.lowerSphereHeight, lb),
       }, px, py, x, y, fromY, col.transitionSphereRadius, feet);
   };
-  // main.ts navProbe, verbatim in behaviour.
+  // main.ts navProbe: the shipped probeWalk over this harness's collision and ground.
   const probe: NavProbe = (from, to, stride) => {
     const stepLen = stride ?? PROBE_STEP_M;
     const sv = services();
-    // One live frame's move per sub-step (main.ts navProbe: the run's step at 60 Hz): a collision step-up depends on the
-    // step's length, and 0.15 m steps climbed the scriveners' 0.82 m plinth that the live body's 0.07 m steps don't.
-    const n = Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / stepLen));
-    let x = from.x, z = from.y, floorY = from.z;
-    for (let i = 1; i <= n; i++) {
-      const tx = from.x + ((to.x - from.x) * i) / n, tz = from.y + ((to.y - from.y) * i) / n;
-      const step = stepPlayerMovement({ x, z, floorY, inDungeon, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, slideVelocity: null }, tx - x, tz - z, 1 / 60, sv);
+    const { x, z, floorY } = probeWalk({
+      step: (px, pz, feet, dx, dz, dt, quantum) => stepPlayerMovement({ x: px, z: pz, floorY: feet, inDungeon, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, slideVelocity: null }, dx, dz, dt, { ...sv, quantum }),
       // The frame's own ground (bodyGroundY), as the body that walks the probe's way will have it.
-      const ground = frameGround(x, z, step.x, step.z, floorY);
-      if (ground === null || floorY - ground > stepDown + 0.05) break;
-      const moved = Math.hypot(step.x - x, step.z - z);
-      x = step.x; z = step.z; floorY = ground;
-      if (moved < stepLen * 0.07) break; // blocked (main.ts: 0.01 of a 0.15 m step)
-    }
+      ground: frameGround,
+      stepDown: stepDown + 0.05,
+    }, { x: from.x, z: from.y }, { x: to.x, z: to.y }, from.z, stepLen, runSpeed);
     return { x, y: z, z: floorY };
   };
   const skill = opts.jumpSkill ?? 100;
@@ -250,8 +244,8 @@ export async function dungeonNav(landblock: number, opts: DungeonNavOptions = {}
     launch: (power, walk) => ({ forward: walk ? 3.12 : 4 * runRate, up: getJumpVelocity(0, skill, power) }),
     chargeSeconds: 1,
   };
-  const stepBody = (from: NavPoint, dx: number, dy: number, dt: number, slide: { slidingNormal: unknown }): NavPoint => {
-    const sv = { ...services(), slide } as MovementServices;
+  const stepBody = (from: NavPoint, dx: number, dy: number, dt: number, slide: { slidingNormal: unknown; quantum?: QuantumState }): NavPoint => {
+    const sv = { ...services(), slide, quantum: slide.quantum } as MovementServices;
     const r = stepPlayerMovement({ x: from.x, z: from.y, floorY: from.z, inDungeon, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, slideVelocity: null }, dx, dy, dt, sv);
     const g = frameGround(from.x, from.y, r.x, r.z, from.z);
     return { x: r.x, y: r.z, z: g ?? from.z };

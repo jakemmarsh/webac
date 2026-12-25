@@ -18,9 +18,10 @@
  * origin.
  */
 
-import { ObjectDescriptionFlag } from '@ac/shared';
+import { ObjectDescriptionFlag, type StackFigures } from '@ac/shared';
 import { itemVisualDescOf, type ItemVisualDesc, type ItemVisualSource } from '../models/WieldedItemVisual.js';
 import { forgetContainedRecords, setBounded } from '../world/BoundedRecords.js';
+import { updateRecordFigures } from '../world/recordFigures.js';
 
 /** The minimal slice of CreateObjectData the routing decision reads. */
 export interface ObjectSubjectIds {
@@ -114,6 +115,8 @@ export interface InventoryEntrySource extends ItemVisualSource {
   pluralName?: string;
   value: number;
   burden: number;
+  /** The count `burden` was told for, once the count changed (@ac/shared stackFigures.ts). */
+  burdenStack?: number;
   stackSize: number;
   maxStackSize: number;
   containerId: number;
@@ -158,6 +161,7 @@ export function buildInventoryEntry(data: InventoryEntrySource): {
   pluralName: string | undefined;
   value: number;
   burden: number;
+  burdenStack: number | undefined;
   stackSize: number;
   maxStackSize: number;
   stackable: boolean;
@@ -204,6 +208,7 @@ export function buildInventoryEntry(data: InventoryEntrySource): {
     pluralName: data.pluralName || undefined,
     value: data.value,
     burden: data.burden,
+    burdenStack: data.burdenStack,
     stackSize: data.stackSize || 1,
     maxStackSize: data.maxStackSize || 1,
     stackable: data.maxStackSize > 1,
@@ -282,6 +287,14 @@ export class WorldObjectRecords {
 
   forget(guid: number): void {
     this.records.delete(guid >>> 0);
+  }
+
+  /**
+   * A count, value or burden the server changed on a known object (SetStackSize, a public int): part of a ground or
+   * chest stack was taken, and the rest picked up later is carried with the count left, not the one it was created with.
+   */
+  updateFigures(guid: number, change: (rec: StackFigures) => void): void {
+    updateRecordFigures(this.records, guid, change);
   }
 
   /**

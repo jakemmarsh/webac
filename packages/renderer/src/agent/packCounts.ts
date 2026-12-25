@@ -9,6 +9,8 @@
  * main-pack item: Bulwark's "main pack 91/102" was 72 pack items and his 19 worn ones, and after selling his stones it
  * read "108/102 FULL" with 89 in it (stream 2026-10-18 12:11:35 and 12:16:28Z).
  */
+import { currentBurden } from '@ac/shared';
+
 export interface PackCountItem { id: number; containerId: number }
 
 export function packSlotCounts<T extends PackCountItem>(
@@ -37,9 +39,9 @@ export function packSlotCounts<T extends PackCountItem>(
 }
 
 /** A carried item's inventory record: the fields an item-slot row reads (InventoryItem). */
-export interface ItemSlotSource extends PackCountItem { name: string; stackSize: number; maxStackSize?: number; weenieClassId?: number; burden?: number }
+export interface ItemSlotSource extends PackCountItem { name: string; stackSize: number; maxStackSize?: number; weenieClassId?: number; burden?: number; burdenStack?: number }
 /** The same facts off a world object (ServerObjectManager), when the client also holds one for that guid. */
-export interface ItemSlotWorld { maxStackSize?: number; weenieClassId?: number; burden?: number }
+export interface ItemSlotWorld { maxStackSize?: number; weenieClassId?: number; stackSize?: number; burden?: number; burdenStack?: number }
 
 /**
  * One row of the agent host's itemSlots() (Autostack / Autocram, ac_merge_stack, a move's full-pack check, Mag-Tools'
@@ -57,7 +59,7 @@ export function itemSlotRow<T extends ItemSlotSource>(
   ctx: { playerGuid: number; sidePackGuids: ReadonlyArray<number>; worn: ReadonlySet<number>; isPack: (item: T) => boolean },
 ): { guid: number; name: string; packSlot: number; stack: number; maxStack: number; wcid: number; isPack: boolean; equipped: boolean; burden?: number } {
   const container = i.containerId === ctx.playerGuid || i.containerId === 0 ? 0 : ctx.sidePackGuids.indexOf(i.containerId);
-  const burden = i.burden ?? world?.burden;
+  const burden = currentBurden(i) ?? (world ? currentBurden(world) : undefined);
   return {
     guid: i.id >>> 0, name: i.name, packSlot: container < 0 ? -1 : container, stack: i.stackSize || 1,
     maxStack: i.maxStackSize || world?.maxStackSize || 1, wcid: i.weenieClassId || world?.weenieClassId || 0,

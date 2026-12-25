@@ -26,6 +26,7 @@
 import * as THREE from 'three';
 import { LandWaterType, TerrainCollision } from '@ac/shared';
 import { bounceVelocity, slideStep, type SlideStepOutcome, type Vec3 } from './SteepSlide.js';
+import { moveInQuantum, type QuantumState } from './RetailQuantum.js';
 import { bounceGroundVelocity, coastQuantum, type GroundVelocity } from './LandingCoast.js';
 
 /** A collision world that slides a horizontal move along its walls (DungeonCollision). */
@@ -117,6 +118,11 @@ export interface MovementServices {
   defaultPlayerRadius: number;
   /** The player's sliding normal, kept between transitions (MOVE.slide-speed-around-sphere). */
   slide?: SlideState;
+  /**
+   * BUG.step-up-needs-long-frame — retail's update the mover is in (player/RetailQuantum.ts), kept between its frames;
+   * a held grounded move also tries the step up over that update's length. Absent = each call is a whole update.
+   */
+  quantum?: QuantumState;
   /**
    * The player's PhysicsState carries EdgeSlide (0x00400000): get_object_info
    * then sets OBJECTINFO 0x200, which arms CTransition::edge_slide. ACE sends
@@ -740,7 +746,16 @@ export function stepPlayerMovement(
     if (state.inDungeon && services.dungeonCollision) services.dungeonCollision.collisionNormal = null;
     else if (!state.inDungeon) services.outdoorCollision.collisionNormal = null;
   }
-  const r = stepGrounded(state, moveDeltaX, moveDeltaZ, services);
+  const collider = state.inDungeon ? services.dungeonCollision : services.outdoorCollision;
+  let r: MovementStepResult;
+  // A coast or a sticky pull is its own velocity, spent a frame at a time: those frames stay single steps.
+  if (services.quantum && services.slide && collider && !pull && !coast) {
+    r = moveInQuantum(services.quantum, services.slide, collider, state, moveDeltaX, moveDeltaZ, stepDt,
+      (from, dx, dz) => stepGrounded(from === state ? state : { ...state, x: from.x, z: from.z, floorY: from.floorY }, dx, dz, services));
+  } else {
+    if (services.quantum) services.quantum.open = null;
+    r = stepGrounded(state, moveDeltaX, moveDeltaZ, services);
+  }
   if (pull) r.revertCamera = true; // the camera's own move was not made
   if (coast) {
     // handle_all_collisions: a wall the move ran into bounces the velocity.

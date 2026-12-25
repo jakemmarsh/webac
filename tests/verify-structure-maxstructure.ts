@@ -299,7 +299,7 @@ describe('BUG.structure-maxstructure-discarded — InventoryManager.applyPublicP
 
   it('unrelated key -> false, untouched', () => {
     const { inv, guid } = managerWithKit();
-    expect(inv.applyPublicPropertyInt(guid, PropertyInt.Value, 999)).toBe(false);
+    expect(inv.applyPublicPropertyInt(guid, PropertyInt.Level, 999)).toBe(false);
     expect(inv.getItem(guid)!.structure).toBe(25);
   });
 });

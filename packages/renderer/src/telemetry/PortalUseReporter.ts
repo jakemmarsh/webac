@@ -375,6 +375,31 @@ export const LATE_REPLY_TYPES = ['use_done', 'server_move', 'teleport', 'weenie_
 export type LateReplyType = typeof LATE_REPLY_TYPES[number];
 export const MAX_USED_EVENTS = 30;
 /**
+ * OBS.arrival-held-by-server (2026-12-25) — an arrival the server never finished. Prod, end of retail on an ACE server:
+ * out of a portal, the player stayed in the purple bubbles for good, moved nowhere, saw no object, and had a cast and a
+ * logout refused; nothing was sent, since `tp` rides only on portal failures. PORTAL_ARRIVAL_HELD goes out once per
+ * arrival (a teleport's or the login's) when our own PhysicsState still has Hidden ARRIVAL_HELD_MS after the teleport
+ * animation finished, and PORTAL_ARRIVAL_HELD_END once when that ends (ARRIVAL_HELD_ENDS), with how long it lasted.
+ *
+ * The cause of the prod case is unproven. Reading (docs/monitoring.md): `tp.lcOwed` true = our client never sent the
+ * LoginComplete (ours). False = it went out and no un-hide came back: `tp.ageMs`, `tp.coTp` and `tp.echoMs` say whether
+ * the server still runs the player, sends objects and takes positions. The GDL family and the AC1999 server un-hide at once on
+ * LoginComplete (ExitPortal), so there it is a lost LoginComplete (`net`). Hidden is never a cloak: ACE's Cloaked /
+ * Ethereal / NoDraw are other bits, and its OnTeleportComplete clears Hidden for a cloaked admin too.
+ *
+ * 16 s, not 15: LoginCompleteNotifier's safety valve fires 15 s after the animation, so `tp` shows what it did.
+ */
+export const PORTAL_ARRIVAL_HELD = 'portal_arrival_held' as const;
+export const PORTAL_ARRIVAL_HELD_END = 'portal_arrival_held_end' as const;
+export const ARRIVAL_HELD_MS = 16_000;
+/** Per page; an end is sent only for a start that was. */
+export const MAX_ARRIVAL_HELD_EVENTS = 5;
+/** `unhidden` = the server's SetState; `teleport` = another PlayerTeleport (a recall out of it); `left_world`. */
+export const ARRIVAL_HELD_ENDS = ['unhidden', 'teleport', 'left_world'] as const;
+export type ArrivalHeldEnd = typeof ARRIVAL_HELD_ENDS[number];
+/** main.ts: where we are and what the client holds. `nearObjects`: server objects placed within 100 m of the player, ourselves left out. */
+export interface ArrivalContext { cell: number | null; nearObjects: number; objects: number; parked: number }
+/**
  * OBS.unasked-server-move (2026-12-20) — the server placed the player and no portal try was being watched. Prod, an
  * end-of-retail ACE fork: a character walking up a building's stairs got the portal-space tunnel and came out ~4 s
  * later in the same room, and nothing sent said which server message began it. One `portal_unasked_move` per placement:
@@ -454,6 +479,8 @@ export const MAX_USED_EVENTS = 30;
  *   moveToStateMotionCode: f b o s t r e; '' a standing stop), and the one before it with the ms since: what the server
  *   was simulating until the last one. `fr` there with a body that stood = our stop never went out.
  * - `mts5` / `ap5`: MoveToStates / AutonomousPositions sent in the last 5 s (capped 99).
+ * - `apLead5` (BUG.server-runs-through-what-holds-us): of those AutonomousPositions, the ones sent only because the
+ *   server's copy had run ahead of a held body (MovementSync.commandVelocity; never on ACE / ClassicACE).
  * - `moveMs`: ms since our own physics last moved the body (null: not since the arrival).
  * - `ctl`: the server had control of the body (CameraController.controlledByServer: keys apply nothing and send
  *   nothing); `smType` / `smFwd` / `smMs`: the last non-autonomous movement the server sent for our own body (its
@@ -478,6 +505,8 @@ export const MAX_USED_EVENTS = 30;
  * force sites act (its MoveToState, Jump and AutonomousPosition handlers; read, not reproduced: a local run of
  * run-stop bursts, turns through the release, stance toggles and jumps at the release forced nothing). To tell the
  * candidate causes apart:
+ * - `stoodSeq` / `stoodSeqEnd` (TELEM.unasked-move-sequence, 2026-12-25): for a stand of over 1 s with cause `z`, what our
+ *   sequence played and had queued 1 s into it and in its last such frame (CharacterAnimController.describeMotion).
  * - `bodyTo` / `bodyDist`: m (0.1) from where our body stood just before the placement was applied to the placement /
  *   to the last position sent. `bodyDist` near 0 = the body was where the server had last been told; `bodyTo` under
  *   `dist` = the server put us nearer to where the body really was.
@@ -659,7 +688,7 @@ export interface SentPoint { x: number; y: number; z: number }
 /** TELEM.unasked-move-place-and-contact — what a sent position was: its cell, its message and its contact flag. */
 export const MTS_VIAS = ['event', 'update_state', 'update_jump', 'update_turn', 'held', 'position', 'arrival', 'emote'] as const;
 export type MtsVia = typeof MTS_VIAS[number];
-export interface SentPositionInfo { cell: number; kind: 'ap' | 'mts'; contact: boolean; origin?: MtsVia; motion?: string; body?: BodyPose }
+export interface SentPositionInfo { cell: number; kind: 'ap' | 'mts'; contact: boolean; origin?: MtsVia; motion?: string; copyLead?: boolean; body?: BodyPose }
 /** TELEM.unasked-move-body-trail — our body in world m (x east, y north) and its AC heading (radians). */
 export interface BodyPose { x: number; y: number; heading: number }
 /** What the server has been sent since the last arrival (see UNASKED_MOVE). */
@@ -680,7 +709,7 @@ interface SentContact {
   /** TELEM.unasked-move-body-trail — the previous MoveToState's position; the motion playing when the body last moved. */
   mtsPrevPoint: SentPoint | null; motion: number | null;
   stanceAt: number | null;
-  mtsTimes: number[]; apTimes: number[];
+  mtsTimes: number[]; apTimes: number[]; leadTimes: number[];
   bodyMovedAt: number | null;
   smType: number | null; smFwd: number | null; smAt: number | null;
   castAt: number | null;
@@ -707,7 +736,7 @@ const recentCount = (times: number[], at: number): number => {
   while (times.length && (at - times[0] > RECENT_SENDS_MS || times.length > 99)) times.shift();
   return times.length;
 };
-const noSends = (): SentContact => ({ cell: null, z: null, apAt: null, apContact: null, groundAt: null, groundZ: null, mtsAt: null, mtsPoint: null, mtsVia: null, mtsFirst: null, jumpAt: null, apPoint: null, mtsCmd: null, mtsPrevCmd: null, mtsPrevAt: null, mtsPrev2Cmd: null, mtsPrev2At: null, mtsPrevPoint: null, motion: null, stanceAt: null, mtsTimes: [], apTimes: [], bodyMovedAt: null, smType: null, smFwd: null, smAt: null, castAt: null });
+const noSends = (): SentContact => ({ cell: null, z: null, apAt: null, apContact: null, groundAt: null, groundZ: null, mtsAt: null, mtsPoint: null, mtsVia: null, mtsFirst: null, jumpAt: null, apPoint: null, mtsCmd: null, mtsPrevCmd: null, mtsPrevAt: null, mtsPrev2Cmd: null, mtsPrev2At: null, mtsPrevPoint: null, motion: null, stanceAt: null, mtsTimes: [], apTimes: [], leadTimes: [], bodyMovedAt: null, smType: null, smFwd: null, smAt: null, castAt: null });
 const finiteSentPoint = (q: SentPoint | null): q is SentPoint => !!q && Number.isFinite(q.x) && Number.isFinite(q.y) && Number.isFinite(q.z);
 /** The 3-D distance (m) between two server-frame points: `dist` and `mtsDist` of `portal_unasked_move`. null: one is unknown. */
 export function sentDistance(a: SentPoint | null, b: SentPoint | null): number | null {
@@ -1129,6 +1158,7 @@ export interface PortalUnaskedMoveEvent extends Ids {
   mtsPrevMs: number | null;
   mts5: number;
   ap5: number;
+  apLead5: number;
   moveMs: number | null;
   ctl: boolean | null;
   smType: number | null;
@@ -1139,6 +1169,9 @@ export interface PortalUnaskedMoveEvent extends Ids {
   stood: string | null;
   stoodMs: number | null;
   stoodAgo: number | null;
+  /** TELEM.unasked-move-sequence — see UNASKED_MOVE and StandLedger. */
+  stoodSeq: string | null;
+  stoodSeqEnd: string | null;
   /** TELEM.unasked-move-stop-overshoot — see UNASKED_MOVE. */
   bodyTo: number | null;
   bodyDist: number | null;
@@ -1164,7 +1197,25 @@ export interface PortalUnaskedMoveEvent extends Ids {
   tp: TeleportState;
 }
 
-export type PortalEvent = PortalUseFailedEvent | PortalUsedEvent | PortalLateReplyEvent | PortalUnaskedMoveEvent;
+/** OBS.arrival-held-by-server — see PORTAL_ARRIVAL_HELD. */
+export interface PortalArrivalHeldEvent extends Ids {
+  outcome: typeof PORTAL_ARRIVAL_HELD | typeof PORTAL_ARRIVAL_HELD_END;
+  /** ms since the teleport animation finished. */
+  heldMs: number;
+  /** The end event only. */
+  endedBy?: ArrivalHeldEnd;
+  /** The arrival was the login's, not a PlayerTeleport's. */
+  login: boolean;
+  cell: string | null;
+  nearObjects: number | null;
+  objects: number | null;
+  /** Messages waiting for an object the client does not hold. */
+  parked: number | null;
+  tp: TeleportState;
+  net?: PortalNetDiagnostics;
+}
+
+export type PortalEvent = PortalUseFailedEvent | PortalUsedEvent | PortalLateReplyEvent | PortalUnaskedMoveEvent | PortalArrivalHeldEvent;
 
 export interface PortalUseReporterOptions {
   endpoint: string | null;
@@ -1176,6 +1227,8 @@ export interface PortalUseReporterOptions {
   snapshot: (guid: number) => PortalSnapshot | null;
   /** TELEM.unasked-move-body-trail — a server object that blocked our body, for `hit`. */
   blocker?: BlockerLookup;
+  /** OBS.arrival-held-by-server — what the client holds where the player stands. */
+  arrivalContext?: () => ArrivalContext;
   now?: () => number;
   send?: TelemetrySend;
 }
@@ -1309,6 +1362,11 @@ export class PortalUseReporter {
   /** OBS.portal-fail-teleport-state — PlayerTeleports, their arrivals, LoginCompletes and position echoes this world session. */
   private readonly ledger = new TeleportLedger();
   private eventGate: (() => EventGateState | null) | null = null;
+  /** OBS.arrival-held-by-server — when the last teleport animation finished with us still Hidden; null = not held. */
+  private heldFrom: number | null = null;
+  private heldSaid = false;
+  private heldLogin = false;
+  private heldSent = 0;
 
   constructor(private readonly opts: PortalUseReporterOptions) {
     this.now = opts.now ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
@@ -1425,6 +1483,7 @@ export class PortalUseReporter {
       s.apPoint = pt;
       if (info.body) this.trail.start(info.body.x, info.body.y, info.body.heading); else this.trail.clear();
       s.apTimes.push(at); recentCount(s.apTimes, at);
+      if (info.copyLead) { s.leadTimes.push(at); recentCount(s.leadTimes, at); }
     } else if (info?.kind === 'mts') {
       s.mtsPrev2Cmd = s.mtsPrevCmd; s.mtsPrev2At = s.mtsPrevAt;
       s.mtsPrevCmd = s.mtsCmd; s.mtsPrevAt = s.mtsAt;
@@ -1583,6 +1642,7 @@ export class PortalUseReporter {
 
   /** PlayerTeleport: the server took us (portal space starts). The watch ends well; overlaps re-baseline. */
   teleported(): void {
+    this.arrivalHeldEnds('teleport');
     this.ledger.teleportReceived(this.now(), this.watch ? 'portal' : 'other');
     this.tpFrom = this.lastSent;
     this.tpSends = this.sends;
@@ -1682,6 +1742,7 @@ export class PortalUseReporter {
       mtsPrevMs: since(s.mtsPrevAt),
       mts5: recentCount(s.mtsTimes, at),
       ap5: recentCount(s.apTimes, at),
+      apLead5: recentCount(s.leadTimes, at),
       moveMs: since(s.bodyMovedAt),
       ctl: typeof o.controlled === 'boolean' ? o.controlled : null,
       smType: s.smType,
@@ -1723,12 +1784,46 @@ export class PortalUseReporter {
   loginCompleteSent(via: TeleportLcVia | null = null): void { this.ledger.loginCompleteSent(this.now(), via); }
 
   /** BUG.portal-space-body-not-held — our own PhysicsState's Hidden bit (main.ts applyPlayerPhysicsState). */
-  ownHidden(hidden: boolean): void { this.ledger.ownHidden(hidden); }
+  ownHidden(hidden: boolean): void {
+    this.ledger.ownHidden(hidden);
+    if (!hidden) this.arrivalHeldEnds('unhidden');
+  }
+
+  /**
+   * OBS.arrival-held-by-server — the teleport animation finished (GameUI onTeleportAnimationFinished, after the
+   * LoginComplete was sent or left pending): the arrival is over on our side, and the server's un-hide is due.
+   */
+  teleportAnimationEnded(): void {
+    if (this.outOfWorld || !this.ledger.isHidden) return;
+    this.heldFrom = this.now();
+    this.heldSaid = false;
+    this.heldLogin = this.ledger.state(this.now(), null).tpRecv === 0;
+  }
+
+  /** ms since an arrival's animation finished with the server still holding us Hidden; null = not held (the agent tools read it). */
+  arrivalHeldMs(): number | null { return this.heldFrom === null ? null : Math.max(0, this.now() - this.heldFrom); }
+
+  private arrivalHeldEnds(by: ArrivalHeldEnd): void {
+    const ms = this.arrivalHeldMs();
+    const said = this.heldSaid;
+    this.heldFrom = null;
+    this.heldSaid = false;
+    if (ms !== null && said) this.postArrivalHeld(PORTAL_ARRIVAL_HELD_END, ms, by);
+  }
+
+  private postArrivalHeld(outcome: PortalArrivalHeldEvent['outcome'], ms: number, endedBy?: ArrivalHeldEnd): void {
+    const c = safe<ArrivalContext | null>(this.opts.arrivalContext, null);
+    this.post({
+      outcome, ...this.ids(), heldMs: Math.round(ms), ...(endedBy ? { endedBy } : {}), login: this.heldLogin,
+      cell: cellHex(c?.cell ?? null), nearObjects: c?.nearObjects ?? null, objects: c?.objects ?? null, parked: c?.parked ?? null,
+      tp: this.teleportState(), ...this.netField(),
+    });
+  }
   /** OBS.portal-own-physics-state — our own PhysicsState, whole (does the server's copy of us report collisions?). */
   ownState(state: number): void { this.ledger.ownState(state); }
 
   /** TELEM.unasked-move-stood-why — this frame's cause for a body that stood though asked to move; null: it moved or was not asked (main.ts, after the substeps). */
-  bodyStood(cause: StoodCause | null, dtMs: number): void { this.stand.frame(cause, dtMs, this.now()); }
+  bodyStood(cause: StoodCause | null, dtMs: number, sequence?: () => string): void { this.stand.frame(cause, dtMs, this.now(), sequence); }
   /** BUG.portal-space-body-not-held — a frame in which our own physics moved the body (main.ts, after the substeps). */
   bodyMoved(motion?: number): void {
     this.ledger.bodyMoved();
@@ -1757,6 +1852,12 @@ export class PortalUseReporter {
     s.smFwd = Number.isFinite(forwardCommand) ? (forwardCommand >>> 0) & 0xffff : null;
     s.smAt = this.now();
   }
+
+  /** OBS.arrival-held-by-server — a world object the server created (main.ts onObjectCreate; not us, nothing carried). */
+  worldObjectCreated(): void { this.ledger.objectCreated(this.now()); }
+
+  /** OBS.arrival-held-by-server — the server's own Age update for the player. */
+  ageUpdated(): void { this.ledger.ageUpdated(this.now()); }
 
   /** BUG.portal-space-body-not-held — a tunnel viewport mounted (GameUI onPortalTunnelMounted). */
   tunnelMounted(ok: boolean): void { this.ledger.tunnelMounted(ok); }
@@ -1800,6 +1901,7 @@ export class PortalUseReporter {
    * TurbineChatIsEnabled (WeenieError 0x051D) read as its `portal_late_reply`.
    */
   worldLeft(): void {
+    this.arrivalHeldEnds('left_world');
     this.lateReply('left_world', null);
     this.watch = null;
     this.overlapping = null;
@@ -1818,6 +1920,7 @@ export class PortalUseReporter {
 
   /** Entered or left the world (any way): a watch from the last session is dropped unreported. */
   reset(): void {
+    this.arrivalHeldEnds('left_world');
     this.outOfWorld = false;
     this.stand = new StandLedger();
     this.ledger.entered();
@@ -1850,6 +1953,12 @@ export class PortalUseReporter {
     moveTo?: { at: MovePoint; phase: MoveToPhase | null } | null;
   }): void {
     this.outbox.retry();
+    const heldMs = this.arrivalHeldMs();
+    if (heldMs !== null && heldMs >= ARRIVAL_HELD_MS && !this.heldSaid && this.heldSent < MAX_ARRIVAL_HELD_EVENTS) {
+      this.heldSaid = true;
+      this.heldSent++;
+      this.postArrivalHeld(PORTAL_ARRIVAL_HELD, heldMs);
+    }
     if (this.late && this.now() - this.late.verdictAt >= LATE_REPLY_WINDOW_MS) this.lateReply('none', null);
     const st = typeof state === 'boolean' ? { serverWalking: state, playerMoving: false, dead: false, moveTo: null } : state;
     // TELEM.unasked-move-own-recall — the moment the page's player died (a bare boolean says nothing of death).

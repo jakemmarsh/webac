@@ -314,6 +314,44 @@ describe('running-jump-coast: the coast after landing (BUG.remote-running-jump-s
     expect(judgeCoast(c)).toEqual([]);
   });
 
+  // The 801ca10956ee gate: "landed at 29.71 m/s, coasted 1.79 m": a stall in the air caught up over several frames.
+  it('a stall in the air caught up over several frames before the landing is not a 29 m/s landing', () => {
+    const all = jump(6.54);
+    const up = all.findIndex((s) => !s.g), down = all.findIndex((s, i) => i > up && s.g);
+    const before = all[up], back = all.findIndex((s) => s.t >= all[down].t - 140);
+    // The page wakes 140 ms before the landing still at the takeoff's place, and is where it should be on touchdown.
+    const caught = all.slice(back, down).map((s, i) => ({ ...s, x: before.x + (s.x - before.x) * i / (down - back) }));
+    const c = coastFromSamples([...all.slice(0, up + 1), ...caught, ...all.slice(down)]);
+    expect(typeof c).toBe('object');
+    if (typeof c === 'string') return;
+    expect(c.landingSpeed).toBeCloseTo(6.54, 0);
+    expect(c.longestFrameMs).toBeGreaterThan(400);
+    expect(judgeCoast(c)).toEqual([]);
+  });
+
+  // The d914e721f803 gate (0.50 m of 2.20 m) and the 069fe61a8fb9 one (0.97 m): a stall mid-coast, two samples 400 ms
+  // apart with a few millimetres between them, was taken for the end of the coast.
+  it.each([60, 330, 550])('a stall %i ms after the landing is not the end of the coast', (at) => {
+    const all = jump(6.54);
+    const down = all.findIndex((s, i) => i > 0 && !all[i - 1].g && s.g);
+    const k = all.findIndex((s) => s.t >= all[down].t + at);
+    // The page sleeps 400 ms after sample k: the next one is a hair further on, the ones after catch up on the clock.
+    const c = coastFromSamples([...all.slice(0, k + 1), { ...all[k], t: all[k].t + 400, x: all[k].x + 0.01 }, ...all.slice(k + 1).map((s) => ({ ...s, t: s.t + 416 }))]);
+    if (typeof c === 'string') throw new Error(c);
+    expect(c.coast).toBeGreaterThan(2.0);
+    expect(c.longestFrameMs).toBeGreaterThanOrEqual(400);
+    expect(judgeCoast(c)).toEqual([]);
+  });
+
+  // The 70ea59cc24d1 gate's own samples: a 529 ms frame, then the landing and 2.18 m in one step, then 0.83 m.
+  it('a freeze across the landing is not judged: the jump is run again', () => {
+    const steps: [number, number, boolean][] = [[106, 0.67, true], [102, 0.67, false], [102, 0.65, false], [104, 0.71, false], [104, 0.66, false], [529, 0.7, false],
+      [20, 2.18, true], [5, 0.01, true], [91, 0.25, true], [104, 0.18, true], [102, 0.12, true], [103, 0.09, true], [103, 0.07, true], [106, 0.05, true],
+      [104, 0.03, true], [105, 0.03, true], [105, 0.02, true], ...Array.from({ length: 6 }, (): [number, number, boolean] => [103, 0, true])];
+    let t = 0, x = 0;
+    expect(coastFromSamples(steps.map(([dt, d, g]) => ({ t: t += dt, x: x += d, z: 0, g })))).toMatch(/froze 529 ms across the landing: run it again$/);
+  });
+
   it('a dead stop at touchdown fails as the regression', () => {
     const c = coastFromSamples(jump(6.54, { dead: true }));
     if (typeof c === 'string') throw new Error(c);
@@ -929,7 +967,7 @@ describe('death-respawn: reading the page (STANCE_JS)', () => {
 
 describe('death-respawn: the step', () => {
   /** A server that kills `killMs` after the Yes and revives 6 s later, through portal space; `body` is the style the respawn leaves. */
-  function dying(era: string, opts: { killMs?: number; afterRespawn?: StanceSeen; dropsWand?: boolean; stayDead?: boolean } = {}) {
+  function dying(era: string, opts: { killMs?: number; afterRespawn?: StanceSeen; dropsWand?: boolean; stayDead?: boolean; stalled?: boolean } = {}) {
     let mode: StanceSeen = PEACE;
     let killedAt = Infinity;
     let revived = false;
@@ -950,9 +988,9 @@ describe('death-respawn: the step', () => {
     d.chat = async (t?: string) => { chats.push(t!); if (/^@(ci|spawnwcidinv) 2472$/.test(t!)) wand = { guid: guid++, where: 'pack' }; else open = true; };
     d.probe = () => {
       const since = d.t - killedAt;
-      const dead = since >= 0 && (opts.stayDead || since < 6000);
+      const dead = !opts.stalled && since >= 0 && (opts.stayDead || since < 6000);
       if (since >= 0 && !revived) { revived = true; mode = opts.afterRespawn ?? PEACE; if (opts.dropsWand) wand = null; d.sig.chat.push('Ack! You killed yourself!'); d.sig.refusals.push({ source: 'server', code: 'we:0x004a', text: 'Ack! You killed yourself!', context: 'weenie_error', sink: 'chat' }); }
-      return Promise.resolve({ ...HEALTHY, dead, health: dead ? 0 : 0.75, screen: since >= 3000 && since < 8000 ? 'portal-space' : 'world' });
+      return Promise.resolve({ ...HEALTHY, dead, health: dead ? 0 : 0.75, deaths: since >= 0 ? 16 : 15, screen: since >= (opts.stalled ? 0 : 3000) && since < 8000 ? 'portal-space' : 'world' });
     };
     return { d, chats, pressed, ctx: { ...ctxOf(d, era), admin: true } };
   }
@@ -969,6 +1007,10 @@ describe('death-respawn: the step', () => {
       expect(res.records[0].screenshots).toEqual(['death-respawned.png', 'death-magic-again.png']);
       expect(x.d.t, `${era} stays cheap`).toBeLessThan(45_000);
     }
+  });
+  it('a page stall hides the dead state (death and revive in one frame): the server\'s death count still tells it', async () => {
+    const r = (await run(dying('ac1999-retail', { stalled: true }))).records[0];
+    expect(r).toMatchObject({ status: 'ok', problems: [] });
   });
   it('a wand the death dropped is spawned again', async () => {
     const x = dying('ac1999-retail', { dropsWand: true });

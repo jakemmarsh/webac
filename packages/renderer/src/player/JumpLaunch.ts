@@ -35,3 +35,16 @@ export function jumpLaunchVelocity(input: JumpLaunchInput, vz: number): JumpLaun
     world: input.localToWorld(side, forward),
   };
 }
+
+/**
+ * CMotionInterp::LeaveGround @ 00528b00 for a body that walked off an edge: get_leave_ground_velocity @ 005280c0 with
+ * no jump, so the commands' velocity (a server MoveTo's motion when one moves the body: `moveTo`, x right, y ahead).
+ * With no command moving it, the body keeps the velocity it has (a landing's coast).
+ */
+export function walkOffVelocity(
+  input: JumpLaunchInput, moveTo: { x: number; y: number } | null, own: { x: number; z: number } | null,
+): { x: number; z: number } {
+  const v = moveTo ? { side: moveTo.x, forward: moveTo.y } : input.stateVelocity();
+  if (Math.abs(v.side) < 0.0002 && Math.abs(v.forward) < 0.0002) return own ? { x: own.x, z: own.z } : { x: 0, z: 0 };
+  return input.localToWorld(v.side, v.forward);
+}

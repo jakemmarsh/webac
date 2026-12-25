@@ -108,6 +108,7 @@ describe.skipIf(!haveDat)('the real Crystal Core (0x5861): the Wall of Ice in th
     const { r, traces } = await walk(0x120, null, [wallOfIce(0x75861099, 0x15e, 65.25, -130, { w: S, x: 0, y: 0, z: S })], 0.35);
     expect(r.ok, r.message).toBe(true);
     expect(r.message).toMatch(/^arrived .* cell 0x58610179/);
-    expect(traces.some((l) => /Wall of Ice #75861099 stands in the doorway at .*; routing round it, \d+ doorway\(s\)/.test(l))).toBe(true);
+    // Turned there by the search that found no way past it, or by the second stall against it, whichever comes first.
+    expect(traces.some((l) => /(Wall of Ice #75861099 stands in the doorway at|no way into the doorway at) \(16961\.0, 18494\.0\).*; routing round it, \d+ doorway\(s\)/.test(l)), traces.join('\n')).toBe(true);
   }, 300_000);
 });

@@ -165,10 +165,11 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('t
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });
 
-  it.each([4, 8].flatMap((speed) => [[0x100, 0x10c, 23], [0x105, 0x10f, 26.36], [0x106, 0x10c, 23], [0x10d, 0x107, 23], [0x10e, 0x108, 23], [0x116, 0x117, 28]].map((p) => [...p, speed])))('a corpse over your head (cell %i to %i, z %f, at %i m/s): up the stair to it, then looted', async (a, b, z, speed) => {
+  // At 60 Hz, and at 120 and 240, where a frame is too short to climb the stair by itself (BUG.step-up-needs-long-frame).
+  it.each([60, 120, 240].flatMap((hz) => [4, 8].flatMap((speed) => [[0x100, 0x10c, 23], [0x105, 0x10f, 26.36], [0x106, 0x10c, 23], [0x10d, 0x107, 23], [0x10e, 0x108, 23], [0x116, 0x117, 28]].map((p) => [...p, speed, hz]))))('a corpse over your head (cell %i to %i, z %f, at %i m/s, %i Hz): up the stair to it, then looted', async (a, b, z, speed, hz) => {
     const { DungeonHost } = await import('./_harness/dungeonWalk.ts');
     const dats = { portal: openDat(DAT_PATHS.portal), cell: openDat(DAT_PATHS.cell) };
-    const h = new DungeonHost(navs.get(speed)!, dats, L, {});
+    const h = new DungeonHost(navs.get(speed)!, dats, L, { frameMs: [1000 / hz] });
     const from = cellStandPoint(loadCellGraph(dats.cell, dats.portal, L), L + a)!;
     const at = { x: from.x + 0.3, y: from.y, z };
     h.add({ guid: CORPSE, name: 'Corpse', itemType: 0x200, objectDescFlags: 0x2000, cell: L + b, ...at });
@@ -200,5 +201,43 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('a
     const r = await h.walkTarget(a, cellStandPoint(g, a)!, `0x${(b >>> 0).toString(16).padStart(8, '0')}`, { maxMs: 45_000, timeoutMs: 30_000 });
     expect(r.ok, `${r.message}\n${h.traces.slice(-15).join('\n')}`).toBe(true);
     expect(h.me.z).toBeGreaterThan(cellStandPoint(g, b)!.z - 0.6);
+  }, 120_000);
+});
+
+/**
+ * Stairs the walk started up by the rail's end or the open side, 0.5 to 1 m up in one step, where the body stood until it
+ * gave up (BUG.agent-stair-rail-clamber, 2026-12-24); and floors no body gets up to from the room under them (a flood of the
+ * body's own movement over the room finds none), where it searched twice over and pushed at a wall for 24 to 46 s before it said so.
+ */
+describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('stairs by their foot, and no stairs at all', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  const walk = async (a: number, b: number) => {
+    const { dungeonNav } = await import('./_harness/dungeonNav.ts');
+    const { DungeonHost } = await import('./_harness/dungeonWalk.ts');
+    const dats = { portal: openDat(DAT_PATHS.portal), cell: openDat(DAT_PATHS.cell) };
+    const L = (a & 0xffff0000) >>> 0;
+    const world = L === 0xd1640000 ? (await (await import('./_harness/a9b4-world.ts')).buildLandblockWorld(0xd1, 0x64, { interiors: true }))({ slidingNormal: null }) : undefined;
+    const h = new DungeonHost(await dungeonNav(L, world ? { world } : { statics: true }), dats, L, { rooms: true });
+    const g = loadCellGraph(dats.cell, dats.portal, L), t0 = h.t;
+    const r = await h.walkTarget(a, cellStandPoint(g, a)!, `0x${(b >>> 0).toString(16).padStart(8, '0')}`, { maxMs: 60_000, timeoutMs: 50_000 });
+    return { r, s: (h.t - t0) / 1000, up: h.me.z - cellStandPoint(g, b)!.z, traces: h.traces.slice(-15).join('\n') };
+  };
+
+  it.each([[0x01200113, 0x0120012d], [0x0115012b, 0x01150179], [0x02a902b9, 0x02a90333], [0xd1640105, 0xd1640106], [0x02ed0105, 0x02ed0113], [0x7a0301b6, 0x7a0302e6]])('cell %i up to cell %i', async (a, b) => {
+    const { r, s, up, traces } = await walk(a, b);
+    expect(r.ok, `${r.message}\n${traces}`).toBe(true);
+    expect(up).toBeGreaterThan(-0.6);
+    expect(s).toBeLessThan(25);
+  }, 120_000);
+
+  // The cheapest of them: a jump search over a big room is tens of seconds of probing (0x01AE0193: 48 s).
+  it('no way from cell 0x00C10220 up to 0x00C10281: said after one jump search, not pushed at', async () => {
+    const { r, s, traces } = await walk(0x00c10220, 0x00c10281);
+    expect(r.ok, traces).toBe(false);
+    expect(r.message).toMatch(/above you, on another floor, and no way up to that floor was found from here/);
+    expect(s, traces).toBeLessThan(5); // the searches cost the fake clock nothing: this is the time spent pushing
+    expect(traces).not.toMatch(/walk stall/);
+    expect(traces.match(/jumps and drops/g)).toHaveLength(1);
   }, 120_000);
 });

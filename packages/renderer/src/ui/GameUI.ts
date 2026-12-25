@@ -6738,9 +6738,12 @@ export class GameUI {
     if (this.teleportLoopId !== null || typeof requestAnimationFrame !== 'function') return;
     const tick = (): void => {
       this.teleportLoopId = null;
-      this.teleportTick(this.portalClock());
-      if (this.teleportAnim.state !== TeleportAnimState.Off) {
-        this.teleportLoopId = requestAnimationFrame(tick);
+      // A pass that throws (a lost WebGL context, a sound) must not end the loop: LoginComplete goes out at the
+      // animation's end, and without it the server holds the player in portal space for good.
+      try {
+        this.teleportTick(this.portalClock());
+      } finally {
+        if (this.teleportAnim.state !== TeleportAnimState.Off) this.teleportLoopId = requestAnimationFrame(tick);
       }
     };
     this.teleportLoopId = requestAnimationFrame(tick);
@@ -30875,13 +30878,16 @@ export class GameUI {
    * the desired state and drives the browser into / out of fullscreen.
    */
   private applyFullScreen(on: boolean): void {
+    // Denied (no recent user gesture, or disabled by the page's embedder): keep the persisted pref. Browsers refuse by a
+    // rejected promise, older ones by a throw.
+    const denied = (): void => {};
     try {
       if (on && !document.fullscreenElement) {
-        void document.documentElement.requestFullscreen?.();
+        document.documentElement.requestFullscreen?.()?.catch(denied);
       } else if (!on && document.fullscreenElement) {
-        void document.exitFullscreen?.();
+        document.exitFullscreen?.()?.catch(denied);
       }
-    } catch { /* fullscreen denied (no user gesture / disabled) — keep the persisted pref */ }
+    } catch { denied(); }
   }
 
   /**

@@ -25,7 +25,9 @@
  * names it.
  */
 import { PhysicsTimestamp, type CreateObjectData } from '@ac/network';
+import type { StackFigures } from '@ac/shared';
 import { forgetContainedRecords, setBounded } from './BoundedRecords.js';
+import { updateRecordFigures } from './recordFigures.js';
 
 /** The 0xF748 fields placing the object (ServerMessageHandler UpdatePositionData). */
 export interface PlacingPosition {
@@ -81,10 +83,9 @@ export class NonWorldObjectRecords {
     return forgetContainedRecords(this.records, containerGuid, this.pinned);
   }
 
-  /** A SetStackSize (0x197) for a known object: its record carries the new count and value. */
-  setStackSize(guid: number, stackSize: number, value: number): void {
-    const rec = this.records.get(guid >>> 0);
-    if (rec) this.records.set(guid >>> 0, { ...rec, stackSize, value });
+  /** A count, value or burden the server changed on a known object (SetStackSize 0x197, a public int). */
+  updateFigures(guid: number, change: (rec: StackFigures) => void): void {
+    updateRecordFigures(this.records, guid, change);
   }
 
   has(guid: number): boolean {

@@ -78,7 +78,8 @@ for (const runDefault of [false, true]) {
     it('a jump over a gap: the take-off is walked (only in its last metres), the run before it is a run, and it lands', async () => {
       const inX = (x: number): boolean => x > 70 && x < 90;
       host.floors = (x, y) => (inX(x) && y > 0 && y < 60 ? (y < 30 || y > 32.5 ? [94, 50] : [50]) : []);
-      host.add({ guid: 0x80000062, name: 'Far Ledge Post', x: 80, y: 40, z: 94 });
+      // Just past the gap, where the walked jump lands (toward a farther goal the search takes the longer, running one).
+      host.add({ guid: 0x80000062, name: 'Far Ledge Post', x: 80, y: 35, z: 94 });
       const walkedAt: number[] = [];
       let ranBefore = 0;
       const key = host.key;

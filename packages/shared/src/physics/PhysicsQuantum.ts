@@ -48,7 +48,9 @@
  * reaches a wall or a round obstacle at a different place
  * (MOVE.slide-speed-around-sphere, docs/movement-ab.md finding 12). Near a
  * head-on hit on a sphere that difference decides how long the slide round
- * it takes.
+ * it takes. A step up over a ledge depends on the step's length the most, so
+ * player/RetailQuantum.ts decides that one over retail's 1/30 s update
+ * (BUG.step-up-needs-long-frame).
  */
 
 /** Retail MAX_FRAMERATE (globals.tsv .rdata 0x7929e8 = 30). */

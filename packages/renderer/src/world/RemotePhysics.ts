@@ -860,7 +860,9 @@ export class RemotePhysicsObject implements PositionHost {
     const stuck = this.sticky.adjustOffset(offset, dt);
     // PositionManager::adjust_offset @ 00555190: interpolation, sticky, then the constraint.
     this.constraint.adjustOffset(offset);
-    const oldX = this.pos.x, oldY = this.pos.y;
+    let oldX = this.pos.x, oldY = this.pos.y;
+    // BUG.long-frame-landing-overshoot — came down in an earlier quantum of this frame.
+    let landedEarlier = false;
     const frame: SequenceFrame = { origin: { ...this.pos }, orientation: { ...this.orient } };
     combineFrame(frame, offset);
     if (!hidden) {
@@ -873,7 +875,17 @@ export class RemotePhysicsObject implements PositionHost {
         this.physicsCarry = 0;
         this.lastQuantum = Math.min(rem, MAX_QUANTUM);
         const bx = frame.origin.x, by = frame.origin.y, bz = frame.origin.z, byaw = yawOf(frame.orientation);
-        while (rem > MAX_QUANTUM) { this.updatePhysicsInternal(MAX_QUANTUM, frame, this.slidePlane); rem -= MAX_QUANTUM; }
+        while (rem > MAX_QUANTUM) {
+          this.updatePhysicsInternal(MAX_QUANTUM, frame, this.slidePlane);
+          rem -= MAX_QUANTUM;
+          // update_object @ 0x00515d10 runs the whole of UpdateObjectInternal per quantum: a jumper that is down
+          // is under friction for the rest of the frame, not flying on. (An item settling where it was put has
+          // nowhere to overshoot to, and lands below.)
+          if (!this.contact && !this.settle && this.numSphere !== 0 && this.landOn(env, frame.origin)) {
+            landedEarlier = true;
+            oldX = frame.origin.x; oldY = frame.origin.y;
+          }
+        }
         this.updatePhysicsInternal(rem, frame, this.slidePlane);
         quantumRan = true;
         quantumMoved.x = frame.origin.x - bx;
@@ -902,8 +914,8 @@ export class RemotePhysicsObject implements PositionHost {
       const want = Math.hypot(mx, my);
       if (want >= F_EPSILON) {
         const r = this.transition({ x: frame.origin.x, y: frame.origin.y }, {
-          airborne: !this.contact,
-          wantGround: this.contact && this.onWalkable && !stuck && (this.state & PhysicsState.Gravity) !== 0,
+          airborne: !this.contact || landedEarlier,
+          wantGround: this.contact && !landedEarlier && this.onWalkable && !stuck && (this.state & PhysicsState.Gravity) !== 0,
         });
         if (r) {
           if (r.blocked) {
@@ -978,21 +990,8 @@ export class RemotePhysicsObject implements PositionHost {
         this.calcAcceleration();
       }
     } else {
-      // A settling object (enterWorld) lands where its placement found its
-      // spheres come to rest (env.landingZ: the desk top, the floor).
-      const ground = this.settle
-        ? this.settle.landZ
-        : (outdoor ? env.terrainHeight(frame.origin.x, frame.origin.y) : null) ?? this.groundZ;
-      if (frame.origin.z <= ground && this.velocity.z <= 0) {
-        settled = this.settle !== null;
-        this.settle = null;
-        frame.origin.z = ground;
-        this.velocity = { x: this.velocity.x, y: this.velocity.y, z: 0 };
-        this.contact = true;
-        this.onWalkable = true;
-        this.calcAcceleration();
-        this.motion.hitGround();
-      }
+      const settling = this.settle !== null;
+      if (this.landOn(env, frame.origin)) settled = settling;
     }
     this.pos = frame.origin;
     this.orient = frame.orientation;
@@ -1063,6 +1062,24 @@ export class RemotePhysicsObject implements PositionHost {
     this.onWalkable = false;
     this.motion.leaveGround();
     this.calcAcceleration();
+  }
+
+  /** An airborne body at or under its ground, on the way down, is on it (HitGround). True when it landed. */
+  private landOn(env: RemotePhysicsEnv, at: SeqV3): boolean {
+    // A settling object (enterWorld) lands where its placement found its
+    // spheres come to rest (env.landingZ: the desk top, the floor).
+    const ground = this.settle
+      ? this.settle.landZ
+      : (isOutdoorCell(this.cell) ? env.terrainHeight(at.x, at.y) : null) ?? this.groundZ;
+    if (!(at.z <= ground && this.velocity.z <= 0)) return false;
+    this.settle = null;
+    at.z = ground;
+    this.velocity = { x: this.velocity.x, y: this.velocity.y, z: 0 };
+    this.contact = true;
+    this.onWalkable = true;
+    this.calcAcceleration();
+    this.motion.hitGround();
+    return true;
   }
 
   /** The slide ended on a walkable plane (or stuck): set_on_walkable(1) → MovementManager::HitGround. */

@@ -22,6 +22,12 @@ export const MAX_UNHELD_EVENTS = 10;
  */
 export const UNHELD_SETTLE_MS = 2_000;
 
+/**
+ * MON.attacker-unheld-wcid0-classic (2026-12-25) — what the GDL family and the AC1999 server call an attacker they
+ * cannot name (WeenieObject.cpp, DamageEventData.source null): a server constant, no creature the client could hold.
+ */
+export const NAMELESS_ATTACKER = 'a mysterious source';
+
 export interface UnheldAttackerEvent {
   outcome: 'attacker_unheld';
   era: string; server: string | null; trace: string; build: string;
@@ -36,6 +42,8 @@ export interface UnheldAttackerEvent {
   parked: number;
   /** Released objects re-made this page. */
   revived: number;
+  /** The server named no attacker (NAMELESS_ATTACKER): not a creature the client lost. */
+  nameless: boolean;
 }
 
 export interface UnheldAttackerReporterOptions {
@@ -83,6 +91,7 @@ export class UnheldAttackerReporter {
         cell: x.cell ? (x.cell >>> 0).toString(16).padStart(8, '0') : null,
         wcid: c.wcid, lost: c.lost, released: c.released, creatures: c.creatures, goneMs: c.goneMs, goneBy: c.goneBy,
         parked: x.parked, revived: x.revived,
+        nameless: key.trim() === NAMELESS_ATTACKER,
       };
       if (this.opts.endpoint) {
         this.outbox.retry();

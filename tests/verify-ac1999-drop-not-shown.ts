@@ -28,6 +28,7 @@ import { Writer1999 } from '../packages/network/src/era1999/Wire1999.js';
 import { BinaryReader, deserializeMessage, parseCreateObjectFromReader, PhysicsTimestamp, type CreateObjectData } from '../packages/network/src/MessageSerializer.js';
 import { ServerMessageHandler } from '../packages/renderer/src/network/ServerMessageHandler.js';
 import { ServerObjectManager } from '../packages/renderer/src/world/ServerObjectManager.js';
+import { setStackCount } from '@ac/shared';
 import { NonWorldObjectRecords, placeKnownObjectByPosition } from '../packages/renderer/src/world/NonWorldObjectRecords.js';
 
 const PLAYER = 0x50000003;
@@ -94,7 +95,7 @@ function client() {
       som.updatePosition(d);
     },
     onObjectDelete: (d) => { som.deleteObject(d.guid); records.forget(d.guid); },
-    onSetStackSize: (d) => records.setStackSize(d.guid, d.stackSize, d.value),
+    onSetStackSize: (d) => records.updateFigures(d.guid, (rec) => setStackCount(rec, d.stackSize, d.value)),
   });
   const feed = (a: Adapter1999, bytes: Uint8Array, group = 3) => {
     for (const m of a.inbound(bytes, group)) h.handleMessage(deserializeMessage(m));

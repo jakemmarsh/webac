@@ -13,6 +13,7 @@
  * property-reads). The tables win where they have a value (GDLE-family servers send most of these there).
  */
 
+import { currentBurden, STACK_FIGURE_INTS } from '@ac/shared';
 import type { AuraMod } from './ownFigures.ts';
 
 /** One examined object as the automation reads it. */
@@ -38,6 +39,8 @@ export interface AgentAppraisal {
   auras?: AuraMod[];
   /** Its figures by property id, as last seen with no spell on them (ownFigures.rememberOwn). */
   own?: Record<number, number>;
+  /** The object's count when it was appraised: the count its Value and EncumbranceVal are for. */
+  stack?: number;
   /** When it arrived (performance.now()). */
   at?: number;
   /** A weapon's WeaponProfile MaxVelocity (a launcher's MaximumVelocity, a thrown weapon's from your Strength): its range. */
@@ -84,7 +87,7 @@ export function assessedText(v: AssessedVitals | null | undefined): string | nul
 export interface PublicDescription {
   itemType?: number; usable?: number; validLocations?: number; currentWieldedLocation?: number; clothingPriority?: number;
   stackSize?: number; maxStackSize?: number; itemsCapacity?: number; containersCapacity?: number; ammoType?: number;
-  uiEffects?: number; combatUse?: number; targetType?: number; value?: number; burden?: number; structure?: number;
+  uiEffects?: number; combatUse?: number; targetType?: number; value?: number; burden?: number; burdenStack?: number; structure?: number;
   maxStructure?: number; materialType?: number; cooldownId?: number; cooldownDuration?: number; spellDid?: number;
   iconDid?: number; iconOverlayDid?: number; iconUnderlayDid?: number;
 }
@@ -101,13 +104,24 @@ const PUBLIC_DIDS: Array<[keyof PublicDescription, number]> = [['iconDid', 8], [
 /**
  * The record with the public description's fields where the examination's tables have none. A 0 is a field the
  * header left out, except Structure 0 of a MaxStructure (an essence or kit with no uses left).
+ *
+ * A stack's count, value and burden are the description's even over the tables': the appraisal's were true for the
+ * count it had then, and the server keeps the description's current (BUG.agent-stack-burden-stale: 211 tapers
+ * appraised, 60 left, a rule still read the burden of 211). AC1999's CreateObject has no burden, so there the
+ * appraisal's is scaled to the count now.
  */
 export function withPublicDescription(rec: AgentAppraisal, pub: PublicDescription | null | undefined): AgentAppraisal {
   if (!pub) return rec;
   const int = { ...rec.int };
   const did = { ...rec.did };
   const float = { ...rec.float };
-  for (const [k, id] of PUBLIC_INTS) { const v = pub[k]; if (v) int[id] ??= v; }
+  const stackable = (pub.maxStackSize ?? 0) > 1;
+  const told = int[5];
+  if (stackable && told !== undefined && rec.stack !== undefined) int[5] = currentBurden({ burden: told, burdenStack: Math.max(1, rec.stack), stackSize: pub.stackSize })!;
+  for (const [k, id] of PUBLIC_INTS) {
+    const v = k === 'burden' ? currentBurden(pub) : pub[k];
+    if (v) int[id] = stackable && STACK_FIGURE_INTS.has(id) ? v : int[id] ?? v;
+  }
   if (pub.structure !== undefined && (pub.structure || pub.maxStructure)) int[92] ??= pub.structure;
   for (const [k, id] of PUBLIC_DIDS) { const v = pub[k]; if (v) did[id] ??= v; }
   if (pub.cooldownDuration) float[167] ??= pub.cooldownDuration;

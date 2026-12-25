@@ -350,15 +350,24 @@ export function jumpOptions(kit: JumpKit, from: NavPoint, dir: { x: number; y: n
     const at = { x: moved.x, y: moved.y, z: from.z };
     return simulateFlight(kit, at, u.x * l.forward, u.y * l.forward, l.up);
   };
+  const ruledOut = (to: Landing | null): boolean =>
+    // The flight itself must carry the body (a hop whose coast does the moving is a walk, for the walk's probe).
+    !to || Math.hypot(to.touch.x - from.x, to.touch.y - from.y) < minDistance
+    || (!!opts.accept && !(opts.accept(to.touch, from) && opts.accept(to, to.touch)))
+    || expectedFallDamage(to.vz, kit.fall) > opts.maxDamage
+    || !stableLanding(kit, to) || !touchdownOnFloor(kit, to);
   for (const walk of [true, false]) {
+    let full: Landing | null | undefined;
     for (const power of POWERS) {
       const to = fly(power, walk);
-      // The flight itself must carry the body (a hop whose coast does the moving is a walk, for the walk's probe).
-      if (!to || Math.hypot(to.touch.x - from.x, to.touch.y - from.y) < minDistance) continue;
-      if (opts.accept && !(opts.accept(to.touch, from) && opts.accept(to, to.touch))) continue;
+      if (ruledOut(to) || !to) {
+        // A battlement's or a parapet's top stops every charge alike: when a full one ends where this one did, so do those
+        // between (Fort Tethana's tower roof spent 28 flights a step of its edge on one lip, two thirds of a search's).
+        if (to && full === undefined) full = fly(1, walk);
+        if (to && full && Math.hypot(full.x - to.x, full.y - to.y) < 0.5 && Math.abs(full.z - to.z) < 0.5 && ruledOut(full)) break;
+        continue;
+      }
       const damage = expectedFallDamage(to.vz, kit.fall);
-      if (damage > opts.maxDamage) continue;
-      if (!stableLanding(kit, to) || !touchdownOnFloor(kit, to)) continue;
       if (out.some((o) => Math.hypot(o.to.x - to.x, o.to.y - to.y) < 1 && Math.abs(o.to.z - to.z) < 0.5)) continue;
       // ...and when the body takes off a little short of or past the planned spot (the walk stops within a step of it).
       const tries: Array<[number, number]> = [[power - POWER_SLOP, 0], [power + POWER_SLOP, 0], [power, -TAKEOFF_SLOP_M], [power, TAKEOFF_SLOP_M]];

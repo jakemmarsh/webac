@@ -27,7 +27,7 @@ import type { AgentEvent, AgentItem, AgentResult } from '../packages/renderer/sr
 import { eraClientRules } from '../packages/renderer/src/era/EraFeatures.ts';
 import { eraProfile } from '../packages/renderer/src/era/EraProfiles.ts';
 import { defenderNotificationLine, evasionDefenderLine } from '../packages/renderer/src/ui/ServerMessageText.ts';
-import { missileFlatRange, missileLaunchSpeed } from '@ac/shared';
+import { missileFlatRange, missileLaunchSpeed, setStackCount, type StackFigures } from '@ac/shared';
 import { waitFilter } from '../tools/ac-agent/tools.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
 
@@ -394,18 +394,19 @@ describe('with the fake host', () => {
     });
 
     it('a stack that shrank since its description weighs what is left; a new description starts again; a single item is as described', () => {
-      api.inventory();
-      host.inv[0].stack = 60; // 84 arrows shot; the client's figure stands still
-      host.inv[2].stack = 4;
-      const now = (g: number): number | undefined => api.inventory().find((i) => i.guid === g)!.burden;
-      expect(now(ARROWS)).toBe(600);
-      expect(now(ORE)).toBe(1200);
-      expect(now(PLATE)).toBe(2200);
-      // The server describes the stack again (a merge): its figure is taken as it is.
-      host.inv[0] = { ...host.inv[0], stack: 100, burden: 1000 };
-      expect(now(ARROWS)).toBe(1000);
-      host.inv[0].stack = 50;
-      expect(now(ARROWS)).toBe(500);
+      // The record's side of it, as main.ts builds the row (BUG.agent-stack-burden-stale: verify-agent-stack-burden-stale.ts).
+      const recs = [{ stackSize: 144, burden: 1440 }, { stackSize: 1, burden: 2200 }, { stackSize: 10, burden: 3000 }] as StackFigures[];
+      const now = (n: number): number | undefined => {
+        host.inv[n] = { ...host.inv[n], stack: recs[n].stackSize, burden: undefined, ...publicDescFields(recs[n]) };
+        return api.inventory().find((i) => i.guid === host.inv[n].guid)!.burden;
+      };
+      setStackCount(recs[0], 60, 600); // 84 arrows shot; the server's figure stands still
+      setStackCount(recs[2], 4, 40);
+      expect([now(0), now(2), now(1)]).toEqual([600, 1200, 2200]);
+      recs[0] = { stackSize: 100, burden: 1000 }; // described again (a merge): taken as it is
+      expect(now(0)).toBe(1000);
+      setStackCount(recs[0], 50, 500);
+      expect(now(0)).toBe(500);
     });
 
     it('observe names the heaviest over 100%, heaviest first, worn marked; at or under 100% the line is as it was', () => {

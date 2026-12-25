@@ -377,7 +377,7 @@ describe('TELEM.unasked-move-stood-why: StandLedger', () => {
 
   it('keeps the last streak of 300 ms or more, largest cause first, with the ms since it ended', () => {
     const l = new StandLedger();
-    expect(l.read(0)).toEqual({ stood: null, stoodMs: null, stoodAgo: null });
+    expect(l.read(0)).toEqual({ stood: null, stoodMs: null, stoodAgo: null, stoodSeq: null, stoodSeqEnd: null });
     let t = 0;
     const run = (cause: Parameters<StandLedger['frame']>[0], n: number, dt = 16): void => { for (let i = 0; i < n; i++) { t += dt; l.frame(cause, dt, t); } };
     run('z', 5); // 80 ms: a key press's first frames
@@ -386,14 +386,14 @@ describe('TELEM.unasked-move-stood-why: StandLedger', () => {
     expect(l.read(t).stood).toBeNull();
     run('h', 250); // 4 s Hidden
     run('q', 2, 2500); // then two dropped frames
-    expect(l.read(t)).toEqual({ stood: 'q5000h4000', stoodMs: 9000, stoodAgo: 0 });
+    expect(l.read(t)).toEqual({ stood: 'q5000h4000', stoodMs: 9000, stoodAgo: 0, stoodSeq: null, stoodSeqEnd: null });
     run(null, 1);
     run(null, 61);
-    expect(l.read(t)).toEqual({ stood: 'q5000h4000', stoodMs: 9000, stoodAgo: 61 * 16 });
+    expect(l.read(t)).toEqual({ stood: 'q5000h4000', stoodMs: 9000, stoodAgo: 61 * 16, stoodSeq: null, stoodSeqEnd: null });
     run('c', 5); // a brush against a wall does not replace it
     expect(l.read(t).stood).toBe('q5000h4000');
     run('c', 20); // 400 ms against it does
-    expect(l.read(t)).toEqual({ stood: 'c400', stoodMs: 400, stoodAgo: 0 });
+    expect(l.read(t)).toEqual({ stood: 'c400', stoodMs: 400, stoodAgo: 0, stoodSeq: null, stoodSeqEnd: null });
     expect(STOOD_MIN_MS).toBe(300);
   });
 

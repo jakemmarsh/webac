@@ -265,6 +265,8 @@ export interface AgentStatus {
 export interface AgentObservation {
   screen: AgentScreen;
   me: AgentSelf | null;
+  /** The server still holds you after an arrival (AgentApi.arrivalHeldText); absent when it doesn't. */
+  arrivalHeld?: string;
   target: AgentObject | null;
   /** Your selection is somewhere you no longer are (left behind by a portal): its name and id; `target` is then null. */
   targetLeftBehind?: string;
@@ -450,9 +452,9 @@ export interface AgentItem {
   stack?: number;
   value?: number;
   /**
-   * Burden units of the whole row (a stack's is all of it), from its public description. The client, like retail's
-   * (ServerSaysSetStackSize @ 0058cc40 sets the stack and the value only), keeps the figure the description carried
-   * while a stack shrinks or grows, so the agent scales it by the stack since (AgentApi.stackBurden).
+   * Burden units of the whole row (a stack's is all of it), from its public description, for
+   * the stack as it is now: a count change brings no burden, so the record keeps the count its burden was told for
+   * (@ac/shared stackFigures.ts currentBurden).
    */
   burden?: number;
   /** Equipped slot names when worn/wielded. */

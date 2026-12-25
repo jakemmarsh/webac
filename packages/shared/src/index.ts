@@ -64,6 +64,7 @@ export { LUMINANCE_MIN_LEVEL } from './character/LuminanceSystem.js';
 
 // Inventory/Equipment (Phase 22)
 export { InventoryManager } from './inventory/InventoryManager.js';
+export { setStackCount, setToldBurden, currentBurden, applyStackPropertyInt, STACK_FIGURE_INTS, type StackFigures } from './inventory/stackFigures.js';
 export { shopSellPrice, shopBuyPrice, vendorSellPrice, vendorBuyPrice, unitValueOf, TYPE_PROMISSORY_NOTE, PROMISSORY_NOTE_RATES_EOR, PROMISSORY_NOTE_RATES_1999, type PromissoryNoteRates } from './inventory/vendorPricing.js';
 export type { InventoryItem } from './inventory/InventoryManager.js';
 export { EquipmentSystem, OptimisticEquipmentTracker } from './inventory/EquipmentSystem.js';

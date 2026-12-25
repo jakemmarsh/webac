@@ -48,7 +48,7 @@
  *    cell is deleted — the split-off stack replaces the whole one.
  */
 
-import { getObjectName, type ObjectNameSource, vendorSellRejectionReason, vendorBuyPrice, unitValueOf, PROMISSORY_NOTE_RATES_EOR, type InventoryItem, type PromissoryNoteRates } from '@ac/shared';
+import { currentBurden, getObjectName, type ObjectNameSource, vendorSellRejectionReason, vendorBuyPrice, unitValueOf, PROMISSORY_NOTE_RATES_EOR, type InventoryItem, type PromissoryNoteRates } from '@ac/shared';
 import { uiItemDragAcceptState } from './UIItemDragAccept.js';
 import { isRetailContainer } from '../inventory/RetailIsContainer.js';
 
@@ -384,7 +384,7 @@ export function buildVendorSellRows(
       priceRate: buyRate,
       pricing: 'vendorBuys',
       noteIssuer,
-      burden: it.burden ?? 0,
+      burden: currentBurden(it) ?? 0,
       iconDid: it.iconDid,
       iconOverlayDid: it.iconOverlayDid,
       iconUnderlayDid: it.iconUnderlayDid,

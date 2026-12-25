@@ -240,7 +240,7 @@ import { LandblockObjectStreamer } from './world/LandblockObjectStreamer.js';
 import { StaticScriptDriver } from './world/StaticScriptDriver.js';
 import { StaticAnimationDriver } from './world/StaticAnimationDriver.js';
 import { createLandblockSceneryBuilder } from './world/LandblockScenery.js';
-import { losesContact, advanceAirborneFrame, airborneReferenceY, PLAYER_STEP_DOWN_HEIGHT, resolvePlayerStepDownHeight } from './world/fallPhysics.js';
+import { losesContact, airborneReferenceY, PLAYER_STEP_DOWN_HEIGHT, resolvePlayerStepDownHeight } from './world/fallPhysics.js';
 import { ClothingRenderer } from './models/ClothingRenderer.js';
 import { AppearanceManager } from './models/AppearanceManager.js';
 import { CharacterModelBuilder } from './models/CharacterModelBuilder.js';
@@ -272,9 +272,12 @@ import { orderSidePacks } from './player/sidePackOrder.js';
 import { BODY_LIVE_MS, livePlace } from './agent/livePlace.js';
 import { stepPlayerMovement, stepMoveToMotion, type MovementServices, type MovementCreatureObstacles } from './player/OutdoorMovement.js';
 import { addCreatureObstacles } from './world/CreatureCollision.js';
-import { jumpLaunchVelocity } from './player/JumpLaunch.js';
-import { bounceVelocity, initialSlopeContact, noteSlideStep, resolveSlopeContact, type Vec3 as SlideVec3 } from './player/SteepSlide.js';
-import { landingGroundVelocity, type GroundVelocity } from './player/LandingCoast.js';
+import { jumpLaunchVelocity, walkOffVelocity } from './player/JumpLaunch.js';
+import { newQuantum } from './player/RetailQuantum.js';
+import { probeWalk } from './agent/probeWalk.js';
+import { initialSlopeContact, noteSlideStep, type Vec3 as SlideVec3 } from './player/SteepSlide.js';
+import type { GroundVelocity } from './player/LandingCoast.js';
+import { runBodyQuanta, settleAir, settleContact, type BodyMotion } from './player/BodyQuantum.js';
 import { WORLD_SELECT_EVENT, isWorldSelectPress, releaseChatFocus, selectionAfterFind } from './controllers/WorldSelectPress.js';
 import { escapeAction } from './controllers/EscapeAction.js';
 import { maybeStopCompletely as maybeStopCompletelyImpl, stopCompletely as stopCompletelyImpl, type StopCompletelyDeps } from './controllers/StopCompletely.js';
@@ -284,7 +287,7 @@ import type { Blocker } from './telemetry/BodyTrail.js';
 import { GameLoop } from './GameLoop.js';
 import { bindPlayerServerMovement } from './controllers/PlayerServerMovement.js';
 import { MoveToManager, MoveType, approachAnimInput, PLAYER_TURN_OMEGA, type MoveToHost } from './controllers/MoveToManager.js';
-import { adjustMotion, applyInterpretedMotion, removeInterpretedMotion, readyMotion, HoldKey, sequenceRootVelocity, maxSpeed } from './world/RemoteMotion.js';
+import { adjustMotion, applyInterpretedMotion, removeInterpretedMotion, readyMotion, HoldKey, sequenceRootVelocity, maxSpeed, stateVelocity } from './world/RemoteMotion.js';
 import { PlayerSticky } from './controllers/PlayerSticky.js';
 import { localSequenceStep } from './player/LocalSequenceStep.js';
 import { headingForYaw, yawForHeading } from './world/Heading.js';
@@ -366,7 +369,9 @@ import {
   buildRemoveFriendPayload} from '@ac/network';
 import type { PacedStats, NetDiagnostics, ConnectionEvent, CharacterListData, CharacterCreateResponseData, CharacterRestoreResponseData, CreateObjectData, GameMessage, SetCharacterOptionsFields, RoutinesGrant, AutomationPolicyNotice, PairingReply, RelayLinkNotice, HandoverResult, DatPatchProgressEvent } from '@ac/network';
 import { ServerMessageHandler } from './network/ServerMessageHandler.js';
-import { applySetStackSize } from './network/applySetStackSize.js';
+import { applySetStackSize, type SetStackSizeDeps } from './network/applySetStackSize.js';
+import { updateRecordFigures } from './world/recordFigures.js';
+import { applyStackPropertyInt, currentBurden, STACK_FIGURE_INTS, type StackFigures } from '@ac/shared';
 import { getObjectSplitSize } from './inventory/dragSplit.js';
 import { applyContainIdOrder, applyContainOnCreate } from './inventory/applyContainIdOrder.js';
 import { isRetailContainer, joinsSidePackColumn, sideContainerFixedSlots } from './inventory/RetailIsContainer.js';
@@ -1527,6 +1532,15 @@ async function main() {
     server: () => preworldServer(),
     snapshot: (guid) => portalSnapshot(guid),
     blocker: (guid) => ownBodyBlocker(guid),
+    arrivalContext: () => {
+      let nearObjects = 0, objects = 0;
+      for (const o of serverObjectManager?.getAllObjects().values() ?? []) {
+        if (o.guid === aceCharGuid) continue;
+        objects++;
+        if (o.position && !o.wielderId && Math.hypot(o.worldX - playerWorldX, o.worldZ - playerWorldZ) <= 100) nearObjects++;
+      }
+      return { cell: movementSync?.lastSentFrame?.cellId ?? null, nearObjects, objects, parked: pendingPlayScripts.size };
+    },
   });
   portalUseReporter.install(window, document);
   objsendReporter = new ObjsendReporter({
@@ -3916,7 +3930,11 @@ async function main() {
     dungeonGroundAt: (x, z, fromY) => dungeonCollision?.getFloorHeight(x, z, fromY, Infinity) ?? null,
     // MOVE.slide-speed-around-sphere — CPhysicsObj::sliding_normal, carried between transitions.
     slide: { slidingNormal: null },
+    // BUG.step-up-needs-long-frame — the 1/30 s update the keys' frames are part of.
+    quantum: newQuantum(),
   };
+  // The same for a server MoveTo, which moves the body after the frame's (then empty) keyed step.
+  const moveToQuantum = newQuantum();
   // ── CORE.17.k.b.b.c.c.a.a.a — CPlayerSystem::m_objectRangeCheckList ──
   // Panels tied to a world object (the slumlord dialog at MaxLordDistance,
   // the vendor bar at the vendor's UseRadius) register here when they open;
@@ -4286,6 +4304,17 @@ async function main() {
   let airborneBaseY = 0;
   // Walk-off detection state — thresholds + decisions in world/fallPhysics.ts.
   let prevGroundedFeetY: number | null = null;
+  /** The body's motion state as player/BodyQuantum.ts settles it, and back. */
+  const readBody = (): BodyMotion => ({
+    airborne: isPlayerAirborne, baseY: airborneBaseY, offsetY: playerWorldY,
+    velocityX: jumpVelocityX, velocityY: jumpVelocityY, velocityZ: jumpVelocityZ,
+    groundVelocity, slope: slopeContact, prevFeetY: prevGroundedFeetY,
+  });
+  const writeBody = (b: BodyMotion): void => {
+    isPlayerAirborne = b.airborne; airborneBaseY = b.baseY; playerWorldY = b.offsetY;
+    jumpVelocityX = b.velocityX; jumpVelocityY = b.velocityY; jumpVelocityZ = b.velocityZ;
+    groundVelocity = b.groundVelocity; slopeContact = b.slope; prevGroundedFeetY = b.prevFeetY;
+  };
   // Outdoor teleport arrival height awaiting ground resolution (GAP.7) —
   // if it turns out to be above the terrain, the arrival becomes a fall.
   let pendingTeleportArrivalZ: number | null = null;
@@ -4320,6 +4349,8 @@ async function main() {
     } catch { /* telemetry only */ }
     return { body, heading: yawToAcHeading(cameraController.playerYaw) };
   };
+  /** TELEM.unasked-move-sequence — what our sequence plays and has queued, for a stand (telemetry only). */
+  const describePlayerMotion = (): string => animController?.describeMotion() ?? '0';
   /** The keyed-in movement state (the MoveToState raw motion state). */
   const syncMovementStateNow = (): MovementState => ({
     forward: cameraController.isMovingForward,
@@ -7116,17 +7147,20 @@ async function main() {
     onPortalTunnelMounted: (ok) => { portalUseReporter?.tunnelMounted(ok); },
     onTeleportAnimationFinished: () => {
       loginCompleteNotifier.sendLoginCompleteNotification();
+      portalUseReporter?.teleportAnimationEnded(); // OBS.arrival-held-by-server
       if (!loginCompleteNotifier.isPending) return;
+      const arrival = loginCompleteNotifier.arrivalToken;
       // Safety valve (LoginCompleteNotifier.forceSendIfPending): never leave
       // the player Hidden because one listed item never arrived.
       setTimeout(() => {
-        const missing = loginCompleteNotifier.forceSendIfPending();
+        const missing = loginCompleteNotifier.forceSendIfPending(arrival);
         if (missing) {
           console.warn(`[AC] LoginComplete sent after ${LOGIN_COMPLETE_GRACE_MS} ms without ${missing.length} contained object(s): ${missing.map((g) => '0x' + (g >>> 0).toString(16)).join(', ')}`);
         }
       }, LOGIN_COMPLETE_GRACE_MS);
     },
     onTeleportInProgressChanged: (inProgress) => {
+      if (inProgress) loginCompleteNotifier.teleportStarted();
       teleportBusy.set(inProgress);
       worldReporter?.teleportEdge(inProgress); // OBS.context-loss-timeline — a loss's ms since the last teleport start / end
     },
@@ -9888,6 +9922,9 @@ async function main() {
     // BUG.wire-origin-rest-height: positions go out at the origin's height, where retail's body stands (5 mm above
     // the floor for a player Setup), not at the floor's.
     movementSync.originRest = () => outdoorCollision.originRestHeight;
+    // BUG.server-runs-through-what-holds-us: the GDL family (its Windows-1252 strings name it, as fallServer reads)
+    // runs our body itself and builds no trees; ACE / ClassicACE take the position we report.
+    movementSync.commandVelocity = () => (getString16Wire() === 'ace' ? null : cameraController.motionVelocity());
     movementSync.onLimiter = (kind, snap) => { moveLimiterReporter?.engage(kind, snap); };
     moveLimiterSources = () => cameraController.recentMovementEventSources;
     moveLimiterAgentStops = () => cameraController.recentAgentStopReasons;
@@ -9898,7 +9935,7 @@ async function main() {
     // BUG.portal-use-held-keys — a MoveToState while a Use is unanswered cancels ACE's walk (PORTAL_CANCELLED).
     movementSync.onMoveToStateSent = () => { portalCheckMoveSent = true; portalUseReporter?.movementSent(); };
     // BUG.portal-rim-brush-telemetry — the path the server sweeps the player along (where it can collide with a portal).
-    movementSync.onPositionSent = (f) => portalUseReporter?.positionSent(serverFramePoint(f.cellId, f.x, f.y, f.z), { cell: f.cellId, kind: f.kind, contact: f.contact, origin: f.origin, motion: f.motion, body: { x: playerWorldX, y: playerWorldZ, heading: yawToAcHeading(cameraController.playerYaw) } });
+    movementSync.onPositionSent = (f) => portalUseReporter?.positionSent(serverFramePoint(f.cellId, f.x, f.y, f.z), { cell: f.cellId, kind: f.kind, contact: f.contact, origin: f.origin, motion: f.motion, copyLead: f.copyLead, body: { x: playerWorldX, y: playerWorldZ, heading: yawToAcHeading(cameraController.playerYaw) } });
     // BUG.stale-surface-cell-sent — a position about to name a building room the body is nowhere near went out
     // with the land cell instead: drop the room (the per-frame scan finds the real one) and report it once per
     // cell (ErrorReporter dedupes repeats into a count and caps the page's reports), so prod shows a recurrence.
@@ -11135,12 +11172,33 @@ async function main() {
       toolbarObjectMoved(data.itemGuid);
     };
 
+    // BUG.ac1999-drop-not-shown / BUG.agent-stack-burden-stale — a stack picked up, dropped or taken back later has
+    // the count, value and burden the server gave it since its CreateObject.
+    const updateKeptStackRecords = (guid: number, change: (rec: StackFigures) => void): void => {
+      nonWorldRecords.updateFigures(guid, change);
+      worldObjectRecords.updateFigures(guid, change);
+      updateRecordFigures(storedItemStash, guid, change);
+    };
+    const setStackSizeDeps: SetStackSizeDeps = {
+      equipmentUpdateStackSize: (g, n, value) => playerState.equipment.updateStackSize(g, n, value),
+      getInventoryItem: (g) => playerState.inventory.getItem(g),
+      openContainerUpdateStackSize: (g, n) => openContainer.updateStackSize(g, n),
+      getWorldObject: (g) => serverObjectManager?.getObject(g) ?? undefined,
+      updateKeptRecords: updateKeptStackRecords,
+      getToolbarTarget: () => gameUI.hudState.target,
+      getOpenContainerGuid: () => openContainerGuid,
+      syncInventoryUI,
+      syncOpenContainerUI,
+      updateHUD: () => gameUI.updateHUD(),
+    };
+
     // Wire up all server message handlers
     serverMessageHandler.setHandlers(gateObjectHandlers({
       // ── Object lifecycle ──
       onObjectCreate: (data: CreateObjectData) => {
         // TELEMETRY.objsend-diagnostics — inside an objsend window: was this a guid the client held at the command?
         objsendReporter?.objectCreated(data.guid);
+        if (data.position && data.guid !== aceCharGuid) portalUseReporter?.worldObjectCreated(); // OBS.arrival-held-by-server
         handleObjectCreateOrUpdate(data, false);
       },
       onObjectDelete: (data) => {
@@ -12296,6 +12354,7 @@ async function main() {
       // ── Property updates (update player state) ──
       onPrivateUpdatePropertyInt: (data: PropertyUpdateData) => {
         gameUI.statQualityChanged(); // AUDIT.ac1999-request-completion — the 1999 stat fan-outs end the raise guard
+        if (data.key === PropertyInt.Age) portalUseReporter?.ageUpdated(); // OBS.arrival-held-by-server
         const val = data.value as number;
         // Keep the generic int mirror current (Character Information report).
         // A removed quality (GDLE 0x01D1) leaves the mirror, as retail's
@@ -12642,6 +12701,9 @@ async function main() {
         // broadcasts for an inventory item (ACE Healer.cs:191, Lock.cs:94,
         // PetDevice.cs:94/576 target the used kit/lockpick/device itself)
         // drain the icon uses-remaining bar live.
+        // SetStackSize @ 0058c2c0: a bare count goes where a 0x0197 does; a value or burden to the kept descriptions too.
+        if (data.key === PropertyInt.StackSize) applySetStackSize(setStackSizeDeps, { guid: data.guid, stackSize: val });
+        else if (STACK_FIGURE_INTS.has(data.key)) updateKeptStackRecords(data.guid, (rec) => { applyStackPropertyInt(rec, data.key, val); });
         if (playerState.inventory.applyPublicPropertyInt(data.guid, data.key, val)) {
           syncWornCopy(data.guid);
           inventoryDirty = true;
@@ -13214,6 +13276,8 @@ async function main() {
           int: folded.int, float: folded.float,
           string: Object.fromEntries(data.propertiesString ?? []), bool: Object.fromEntries(data.propertiesBool ?? []),
           did: Object.fromEntries(data.propertiesDataID ?? []),
+          // The count its Value and EncumbranceVal are for (withPublicDescription).
+          stack: playerState.inventory.getItem(data.guid)?.stackSize ?? serverObjectManager?.getObject(data.guid)?.stackSize ?? worldObjectRecords.sourceOf(data.guid)?.stackSize,
           // A 1999 appraisal carries the spell names, not ids (APPRAISAL_1999_STRING.spellNames, ", "-joined by the server).
           spells: data.spellBook?.length ? data.spellBook.map((id) => spellTable?.spells.get(id)?.name ?? '').filter(Boolean)
             : (data.propertiesString?.get(APPRAISAL_1999_STRING.spellNames) ?? '').split(', ').filter((n) => n && n !== 'Unknown'),
@@ -15018,19 +15082,7 @@ async function main() {
         // CORE.17.k.c.a — 0x0197 ServerSaysSetStackSize @ 0058cc40 clears the pending request for this object.
         inventoryRequests.respond(data.guid);
         gameUI.itemRequestAnswered(data.guid);
-        // BUG.ac1999-drop-not-shown — a carried stack placed in the world later shows this count.
-        nonWorldRecords.setStackSize(data.guid, data.stackSize, data.value);
-        applySetStackSize({
-        equipmentUpdateStackSize: (g, n) => playerState.equipment.updateStackSize(g, n),
-        getInventoryItem: (g) => playerState.inventory.getItem(g),
-        openContainerUpdateStackSize: (g, n) => openContainer.updateStackSize(g, n),
-        getWorldObject: (g) => serverObjectManager?.getObject(g) ?? undefined,
-        getToolbarTarget: () => gameUI.hudState.target,
-        getOpenContainerGuid: () => openContainerGuid,
-        syncInventoryUI,
-        syncOpenContainerUI,
-        updateHUD: () => gameUI.updateHUD(),
-        }, data);
+        applySetStackSize(setStackSizeDeps, data);
       },
     }, objectBlobGate));
 
@@ -18930,7 +18982,7 @@ async function main() {
           const keys = addCreatureObstacles(collision, still, objectPhysics);
           return () => { for (const k of keys) collision.removeKey(k); };
         } : null;
-        const services: MovementServices = { ...movementServices, creatureObstacles: fixtures, slide: { slidingNormal: null } };
+        const services: MovementServices = { ...movementServices, creatureObstacles: fixtures, slide: { slidingNormal: null }, quantum: newQuantum() };
         return { inDungeon, toWorld, toGlobal, services };
       };
       // Automation's first action of a session (the macro or an agent acting straight after login, with no movement
@@ -18956,7 +19008,7 @@ async function main() {
         return o ? {
           itemType: o.itemType, usable: o.usable, currentWieldedLocation: o.wieldedLocation, clothingPriority: o.clothingPriority,
           stackSize: o.stackSize, maxStackSize: o.maxStackSize, itemsCapacity: o.itemsCapacity, containersCapacity: o.containersCapacity, ammoType: o.ammoType,
-          uiEffects: o.uiEffects, combatUse: o.combatUse, targetType: o.targetType, value: o.value, burden: o.burden, structure: o.structure,
+          uiEffects: o.uiEffects, combatUse: o.combatUse, targetType: o.targetType, value: o.value, burden: o.burden, burdenStack: o.burdenStack, structure: o.structure,
           maxStructure: o.maxStructure, cooldownId: o.cooldownId, cooldownDuration: o.cooldownDuration, iconDid: o.iconId, iconOverlayDid: o.iconOverlayId,
           iconUnderlayDid: o.iconUnderlayId,
         } : null;
@@ -18971,6 +19023,8 @@ async function main() {
         screen: () => tabScreen(),
         spellComponentsRequired: () => playerState.spellComponentsRequired,
         serverSelfPosition: () => serverSelfEcho,
+        arrivalHeldMs: () => portalUseReporter?.arrivalHeldMs() ?? null,
+        lifestoneKills: () => activeEra.login.protocol === 'ac1999',
         self: () => {
           const f = movementSync?.lastSentFrame;
           if (!aceCharGuid || !f || !f.cellId) return null;
@@ -19076,7 +19130,7 @@ async function main() {
           const wornIds = new Set(worn.map((w) => w.guid));
           const held = playerState.inventory.getAll().filter((i) => !wornIds.has(i.id >>> 0)).map((i) => ({
             // A container or a RequiresPackSlot item (a pack, a focus) at the top level sits in the side pack slots, not the main pack.
-            guid: i.id >>> 0, name: i.name, where: (!i.containerId || i.containerId === aceCharGuid) && heldIsContainer(i) ? 'pack slots' : packName(i.containerId), ...(i.stackSize > 1 ? { stack: i.stackSize } : {}), value: i.value, burden: i.burden,
+            guid: i.id >>> 0, name: i.name, where: (!i.containerId || i.containerId === aceCharGuid) && heldIsContainer(i) ? 'pack slots' : packName(i.containerId), ...(i.stackSize > 1 ? { stack: i.stackSize } : {}), value: i.value, burden: currentBurden(i),
             ...(i.containerId && i.containerId !== aceCharGuid ? { inside: i.containerId >>> 0 } : {}),
             ...((i.itemType ?? serverObjectManager?.getObject(i.id >>> 0)?.itemType) ? { type: itemTypeLabel((i.itemType ?? serverObjectManager?.getObject(i.id >>> 0)?.itemType)!), itemType: (i.itemType ?? serverObjectManager?.getObject(i.id >>> 0)?.itemType)! } : {}),
             // Where it could be worn or wielded (its ValidLocations), so an upgrade in the pack is visible.
@@ -19417,27 +19471,18 @@ async function main() {
         navProbe: (from, to, stride, through) => {
           const { inDungeon, toWorld, toGlobal, services } = agentNav(through);
           const a = toWorld(from.x, from.y), b = toWorld(to.x, to.y);
-          const dist = Math.hypot(b.x - a.x, b.z - a.z);
-          // BUG.planner-live-jump-gap — the probe moves as the run's frames move the body: one 60 Hz frame of the run per
-          // sub-step (a collision step-up depends on the step's length: 0.15 m sub-steps climbed the Holtburg scriveners'
-          // 0.82 m plinth that the body's 0.07–0.11 m frames never do), and the frame's own ground (bodyGroundY, searched
+          // One 60 Hz frame of the run per sub-step (agent/probeWalk.ts), and the frame's own ground (bodyGroundY, searched
           // from the feet plus the step's step-up), not the floor 0.6 m above them.
-          const stepLen = stride ?? Math.min(0.15, Math.max(0.04, (RUN_ANIM_SPEED * cameraController.runRate) / 60));
+          const speed = RUN_ANIM_SPEED * cameraController.runRate;
           const collision = (inDungeon ? dungeonCollision : outdoorCollision) ?? outdoorCollision;
-          const n = Math.max(1, Math.ceil(dist / stepLen));
-          let x = a.x, z = a.z, floorY = from.z;
-          for (let i = 1; i <= n; i++) {
-            const tx = a.x + ((b.x - a.x) * i) / n, tz = a.z + ((b.z - a.z) * i) / n;
-            const step = stepPlayerMovement(
-              { x, z, floorY, inDungeon, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, slideVelocity: null },
-              tx - x, tz - z, 1 / 60, services,
-            );
-            const ground = bodyGroundY(inDungeon, x, z, step.x, step.z, floorSearchFromY(null, floorY, collision.lastStepUp ?? 0), floorY);
-            if (ground === null || floorY - ground > services.stepDownHeight + 0.05) break; // a drop
-            const moved = Math.hypot(step.x - x, step.z - z);
-            x = step.x; z = step.z; floorY = ground;
-            if (moved < stepLen * 0.07) break; // blocked (0.01 of the old 0.15 m sub-step)
-          }
+          const { x, z, floorY } = probeWalk({
+            step: (px, pz, feet, dx, dz, dt, quantum) => stepPlayerMovement(
+              { x: px, z: pz, floorY: feet, inDungeon, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, slideVelocity: null },
+              dx, dz, dt, { ...services, quantum },
+            ),
+            ground: (px, pz, nx, nz, feet) => bodyGroundY(inDungeon, px, pz, nx, nz, floorSearchFromY(null, feet, collision.lastStepUp ?? 0), feet),
+            stepDown: services.stepDownHeight + 0.05,
+          }, a, b, from.z, stride ?? Math.min(0.15, Math.max(0.04, speed / 60)), speed);
           const g = toGlobal(x, z);
           return { x: g.x, y: g.y, z: floorY };
         },
@@ -19739,7 +19784,8 @@ async function main() {
         object: (guid) => {
           const o = agentHost.object(guid);
           if (!o || o.cell === null || o.lost) return null;
-          const burden = serverObjectManager?.getObject(guid)?.burden;
+          const obj = serverObjectManager?.getObject(guid);
+          const burden = obj && currentBurden(obj);
           return { name: o.name, objectClass: decalObjectClass(o.itemType, o.objectDescFlags), cell: o.cell >>> 0, x: o.x, y: o.y, z: o.z, ...(burden !== undefined ? { burden } : {}) };
         },
         itemDetails: (guid) => {
@@ -21734,8 +21780,20 @@ async function main() {
       let frameInputMoved = false;
       // BUG.local-player-sticky-target — a sticky target moved the body in some step (not the sequence: no draw lag).
       let frameStuck = false;
+      // BUG.long-frame-landing-overshoot — the body was in the air or sliding after an earlier quantum: no sequence draw lag.
+      let frameOffWalkable = false;
+      const frameStartFeetY = playerFeetY;
+      const frameMoveTo = playerMoveToDrive !== null;
+      // Where the quantum being settled began, and the ground it ended on.
+      let quantumFromX = playerWorldX, quantumFromZ = playerWorldZ;
+      let playerGroundY: number | null = null;
+      let groundY = 0;
 
-      for (const stepDt of physSteps) {
+      /** What the character animates by: the server's MoveTo while one drives it, else the keys. */
+      const playerAnimInput = () => (playerMoveToDrive ? approachAnimInput(cameraController, playerMoveToDrive) : cameraController);
+
+      /** The keys' (or the momentum's) move of one physics quantum. */
+      const moveQuantum = (stepDt: number): void => {
         // Save camera position before update to compute movement delta
         const prevCamX = camPos.x;
         const prevCamZ = camPos.z;
@@ -21787,7 +21845,316 @@ async function main() {
           camPos.x = prevCamX;
           camPos.z = prevCamZ;
         }
-      } // end physics substep (ACE MaxQuantum chunking)
+      };
+
+      /** MovementManager::UseTime of one quantum: the server's MoveTo / TurnTo, if one runs, moves the body. */
+      const serverMoveQuantum = (steps: readonly number[]): void => {
+        let dtMove = 0;
+        for (const s of steps) dtMove += s;
+        playerMoveToDrive = null;
+        if (playerMoveTo?.isMovingTo()) {
+          // A movement key-down takes control back and cancels the MoveTo
+          // (CameraController.takeControlFromServer → onTakeControlFromServer);
+          // keys held from before the MoveTo, and autorun, do not
+          // (LoseControlToServer turned autorun off).
+          {
+            playerMoveTo.useTime();
+            const st = playerMoveToMotion;
+            const forward = st.forward === MotionCommand.RunForward || st.forward === MotionCommand.WalkForward;
+            if (st.turn) cameraController.playerYaw += PLAYER_TURN_OMEGA * st.turnSpeed * dtMove;
+            if (forward) {
+              const speed = (st.forward === MotionCommand.RunForward ? RUN_ANIM_SPEED : WALK_ANIM_SPEED) * st.forwardSpeed;
+              // Collided like keyed movement (OutdoorMovement.stepMoveToMotion).
+              const walkCollider = playerInDungeon ? dungeonCollision : outdoorCollision;
+              if (walkCollider) walkCollider.blockedBy = null;
+              const walkSliding = movementServices.slide?.slidingNormal != null;
+              const moved = stepMoveToMotion(
+                {
+                  x: playerWorldX, z: playerWorldZ, floorY: lastFloorAwareGroundY,
+                  inDungeon: playerInDungeon, airborne: isPlayerAirborne,
+                  jumpVelocityX, jumpVelocityZ,
+                  slideVelocity: isPlayerAirborne ? null : slopeContact.velocity,
+                },
+                cameraController.playerYaw, speed, steps, { ...movementServices, quantum: moveToQuantum },
+              );
+              if (!isPlayerAirborne && !slopeContact.velocity) {
+                const hitKey = walkCollider?.blockedBy ?? null;
+                portalUseReporter?.bodyStep(hitKey,
+                  speed * dtMove - Math.hypot(moved.x - playerWorldX, moved.z - playerWorldZ), walkSliding, playerInDungeon,
+                  hitKey === null ? null : walkCollider!.sourceObjectId(hitKey), moved.x, moved.z);
+              }
+              playerWorldX = moved.x;
+              playerWorldZ = moved.z;
+            }
+            if (forward || st.turn) {
+              playerMoveToDrive = {
+                forward,
+                running: st.forward === MotionCommand.RunForward,
+                turn: st.turn ? (st.turnSpeed >= 0 ? 'right' : 'left') : null,
+              };
+            }
+          }
+        }
+      };
+
+      /**
+       * The contact one quantum ends with (SetPositionInternal): the ground under it, a slide or a walk-off, a jump's
+       * release (the frame's first quantum only), then the fall and the landing. player/BodyQuantum.ts.
+       */
+      const settleQuantum = (steps: readonly number[], first: boolean): void => {
+        const hitGround = (): void => { animController?.onLanded(); };
+        // Ground height at player position — use dungeon floor when inside a dungeon,
+        // otherwise sample terrain heightmap with building floor override.
+        // Surface building floors (from interior cell geometry) take priority over
+        // terrain height so the player walks on building floors and stairs.
+        // Ground height: dungeons use BSP floor detection (handles stairs),
+        // outdoors use terrain heightmap.
+        // When the wall-collision pass resolved a hit via step-up, bias the
+        // floor-search reference upward so findFloorHeight picks the elevated
+        // step floor rather than the old floor that still overlaps the new XZ
+        // (e.g. a foundation slab extending under the staircase).
+        const stepBias = playerInDungeon
+          ? (dungeonCollision?.lastStepUp ?? 0)
+          : outdoorCollision.lastStepUp;
+        // A pending teleport arrival searches from the arrival height (outdoorGround.ts).
+        const floorFromY = floorSearchFromY(
+          playerInDungeon ? null : pendingTeleportArrivalZ,
+          airborneReferenceY(isPlayerAirborne, airborneBaseY, playerWorldY, lastFloorAwareGroundY), stepBias);
+        // BUG.academy-stairs-fall-through — the floor is followed along the
+        // quantum's move in retail transition steps (traceGroundAlongPath), and
+        // a body inside a cell with no floor under it drops to the walkable
+        // below instead of standing on the arrival height (interiorGroundY).
+        // bodyGroundY: the agent's jump planner flies with the same function.
+        playerGroundY = bodyGroundY(playerInDungeon, quantumFromX, quantumFromZ, playerWorldX, playerWorldZ, floorFromY, lastFloorAwareGroundY);
+        // BUG.outdoor-arrival-stale-feet-height — no ground under an unresolved arrival: its own height, not 0.
+        groundY = playerGroundY ?? frameGroundFallback(playerInDungeon ? null : pendingTeleportArrivalZ, outdoorCollision.originRestHeight);
+        lastFloorAwareGroundY = groundY;
+
+        // GAP.7 — resolve a teleport that arrived in mid-air: once ground data
+        // exists, an arrival height above the terrain becomes a free fall from
+        // that height (retail @teleloc-into-air behavior; ACE arms its physics
+        // identically for off-walkable teleports).
+        if (pendingTeleportArrivalZ !== null && playerGroundY !== null && !playerInDungeon) {
+          if (losesContact(pendingTeleportArrivalZ, playerGroundY, playerStepDownHeight)) {
+            isPlayerAirborne = true;
+            airborneBaseY = pendingTeleportArrivalZ;
+            playerWorldY = 0;
+            jumpVelocityY = 0;
+            jumpVelocityX = 0;
+            jumpVelocityZ = 0;
+            groundVelocity = null;
+            jumpTelemetry.launchHeight = 0;
+            jumpTelemetry.peakY = 0;
+            jumpTelemetry.airtime = 0;
+            animController?.leaveGround(); // CMotionInterp::LeaveGround: the link into Falling
+          }
+          pendingTeleportArrivalZ = null;
+        }
+
+        const body = readBody();
+        const walkedOff = settleContact(body, {
+          inDungeon: playerInDungeon, foundY: playerGroundY, groundY,
+          moved: playerWorldX !== quantumFromX || playerWorldZ !== quantumFromZ,
+          stepDownHeight: playerStepDownHeight,
+          unwalkable: () => unwalkableTerrainContact(playerWorldX, playerWorldZ, groundY) !== null,
+          slideVelocity: () => {
+            // get_leave_ground_velocity: the interpreted motion's velocity, no jump.
+            const w = jumpLaunchVelocity(cameraController, 0).world;
+            return { x: w.x, y: 0, z: w.z };
+          },
+          walkOffVelocity: (own) => walkOffVelocity(cameraController, playerMoveToDrive ? stateVelocity(playerMoveToMotion, cameraController.runRate) : null, own),
+          leaveGround: () => animController?.leaveGround(),
+          hitGround,
+        });
+        writeBody(body);
+        if (walkedOff) {
+          jumpTelemetry.launchHeight = 0;
+          jumpTelemetry.peakY = 0;
+          jumpTelemetry.airtime = 0;
+        }
+
+        // ── Jump physics ──
+        // The release is input: it is acted on once, before the frame's first quantum in the air.
+        if (animController && first) {
+          // Detect jump release → trigger jump
+          // ClientCombatSystem::DoJump @ 0056b110 — triggerJump runs
+          // jump_is_allowed; a refusal (in the air, a spell / sit / crouch
+          // motion, too loaded) raises its line via onJumpRefused and no
+          // jump happens.
+          const power = animController.jumpCharging && !cameraController.isJumpHeld
+            ? animController.triggerJump(cameraController)
+            : null;
+          if (power !== null) {
+            // FAITHFUL.230 — read the actual Jump skill (id 22) rather than
+            // deriving it from (Strength + Coordination) / 2. ACE source
+            // (Player.cs jump handler):
+            //   `var velocityZ = MovementSystem.GetJumpHeight(burden,
+            //      GetCreatureSkill(Skill.Jump).Current, extent, 1.0f);`
+            // Pre-fix the derived attribute formula always ran (regardless
+            // of training/specialization) so a Jump-spec'd high-level
+            // character jumped no higher than an untrained alt.
+            // ACE feeds GetJumpHeight GetCreatureSkill(Jump).Current — the
+            // EFFECTIVE Jump skill (attribute-derived from Str/Coord even when
+            // untrained) — raw, with no input floor: CreatureSkill.cs:191's
+            // Math.Max(iTotal, 0) is the only skill clamp, and GetJumpHeight
+            // itself only floors the RESULT at 0.35 (MovementSystem.cs). A
+            // previous 50-floor here ("untrained baseline") was invented and
+            // inflated jump height below skill 50.
+            // getSkillCurrent = ACE CreatureSkill.Current (buffed attributes,
+            // Jump buffs, vitae, augs — STATS.enchantments-never-populated). The
+            // SkillTable-failed-to-load fallback uses a mid-range constant so
+            // jumping stays playable — a degraded default, NOT retail behavior.
+            const SKILL_ID_JUMP = 22;
+            // At 0 stamina the launch uses Jump 0 (CACQualities::InqJumpVelocity @ 00592980).
+            const jumpSkill = jumpSkillWithStamina(playerSkillTable
+              ? playerState.getSkillCurrent(SKILL_ID_JUMP, playerSkillTable.skills)
+              : Math.max(200, playerState.skills.getRaises(SKILL_ID_JUMP)), playerState.stamina.current);
+            // FAITHFUL.231 — burden now actually fed into the formulas
+            // instead of hardcoded 0. ACE's burdenMod scales jump height
+            // DOWN as the player becomes more loaded; the height + stamina
+            // cost formulas BOTH depend on burden. Pre-fix an over-burdened
+            // character could jump as high as an empty character — the
+            // burden penalty was missing.
+            const jumpBurden = getPlayerBurdenRatio();
+            const height = getJumpHeight(jumpBurden, jumpSkill, power);
+            jumpVelocityY = getJumpVelocity(jumpBurden, jumpSkill, power);
+            // FAITHFUL.596 telemetry — the height this launch velocity should
+            // reach under g=-9.8 (peak = v0²/2g = height by construction).
+            jumpTelemetry.launchHeight = height;
+            jumpTelemetry.peakY = 0;
+            jumpTelemetry.airtime = 0;
+            // LeaveGround's get_leave_ground_velocity: the interpreted
+            // motion's velocity (a standing long jump's held keys included),
+            // not what the body happened to move last frame.
+            const launch = jumpLaunchVelocity(cameraController, jumpVelocityY);
+            jumpVelocityX = launch.world.x;
+            jumpVelocityZ = launch.world.z;
+            // LeaveGround's set_local_velocity replaces whatever velocity was left.
+            groundVelocity = null;
+            playerWorldY = 0;
+            airborneBaseY = groundY; // GAP.7 — jump launches from current ground
+            isPlayerAirborne = true;
+            // Deduct stamina — actual burden-scaled cost. Return value is
+            // intentionally unused: ACE never gates the jump on insufficient
+            // stamina (Player.cs:883-894's only check is commented out in
+            // ACE source itself), it always deducts and clamps to 0 — see
+            // VitalSystem.useStamina's doc comment.
+            const staminaCost = getJumpStaminaCost(power, jumpBurden);
+            playerState.vitals.useStamina(staminaCost);
+
+            // FAITHFUL.563 — Send the real Jump GameAction to the server.
+            // Pre-fix only `acDebug.jump` ever shipped GameActionType.Jump; the
+            // production jump physics fired client-side animation + stamina
+            // deduction but never told the server. ACE Player.HandleActionJump
+            // (Player.cs:866-958) does substantial server work on receipt:
+            //   1. Deducts stamina cost server-side (UpdateVitalDelta).
+            //   2. Sets PhysicsObj.set_local_velocity(jump.Velocity) — the
+            //      authoritative jump velocity for server-side physics.
+            //   3. EnqueueBroadcast(new GameMessageUpdateMotion / VectorUpdate)
+            //      — broadcasts the jump to OTHER players (so they see this
+            //      character actually jumping, not just teleporting upward).
+            //   4. Stops existing MoveTo chains (GameActionJump.cs:17-21).
+            //   5. Fails active spell-cast (Player.cs:918-924) — preventing
+            //      mid-cast jumps from getting away with a free cast.
+            // Without this send, ALL FIVE side effects were missing.
+            //
+            // Wire format: retail's JumpPack (JumpPack::Pack @ 00516d10), 56 bytes:
+            //   Extent f32 + Velocity Vec3 (X,Y,Z f32 — local-frame) + the
+            //   body's Position at the jump + 4 ushort stamps (MovementSync.
+            //   jumpActionPayload). ACE reads only the extent and velocity;
+            //   GDL / GDLE read the Position too and force ours when it is
+            //   10 m or more from their copy (BUG.jump-without-position: the
+            //   old 32-byte ACE-shaped payload had none).
+            // Velocity = the full local launch velocity (DoJump @ 0056b110
+            // sends get_local_physics_velocity after the jump): X side, Y
+            // forward, Z up — ACE's set_local_velocity rotates it by our
+            // heading, so peers see a running jump carry forward.
+            // Position = where the body stands as it leaves the ground (DoJump
+            // passes m_position): the take-off spot, at the ground's height.
+            if (sendGameAction && movementSync) {
+              const jumpPayload = movementSync.jumpActionPayload(power, launch.local, syncPositionNow());
+              sendGameAction(GameActionType.Jump, jumpPayload);
+              movementSync.noteJump();
+            }
+          }
+
+          // Update power bar UI
+          if (animController.jumpCharging) {
+            if (!jumpBarShown) {
+              // CommenceJump @ 0056af90: an accepted charge cancels a repeating attack.
+              attackRequest?.commenceJump();
+              gameUI.showPowerBar('jump'); jumpBarShown = true;
+            }
+            gameUI.setPowerBarFill(animController.jumpPower);
+          } else if (jumpBarShown) {
+            gameUI.hidePowerBar();
+            jumpBarShown = false;
+          }
+        }
+
+        // Apply gravity and update vertical position while airborne
+        if (isPlayerAirborne) {
+          // FAITHFUL.596 — ACE-exact kinematic step, PhysicsObj.cs:1854-1858:
+          // position += Velocity*quantum + Acceleration*0.5*quantum², THEN
+          // Velocity += Acceleration*quantum (exact for constant gravity).
+          // GAP.7: landing is against the ABSOLUTE ground height under the
+          // current position, so a jump off a cliff keeps falling until the
+          // feet reach the lower terrain (reported to ACE as not-in-contact,
+          // arming HandleFallingDamage server-side).
+          // BUG.jump-through-ceiling — the rise collides too (advanceAirborneFrame): the head meets the
+          // room's ceiling (or the floor of the storey above) and the jump stops rising there, instead of
+          // carrying the body up through it, over the walls and out of every cell.
+          const riseCollision = playerInDungeon ? dungeonCollision : outdoorCollision;
+          const bodyHeight = riseCollision?.playerHeight ?? DungeonCollision.PLAYER_HEIGHT;
+          const flying = readBody();
+          const air = settleAir(flying, steps, groundY, GRAVITY, {
+            riseLimit: riseCollision ? (from, to) => riseCollision.riseLimit(playerWorldX, playerWorldZ, from, to) : null,
+            // The storey over the head, as the body's own cell sees it: from a
+            // room under the ground no land-cell floor (the statue pedestal's
+            // lid) or terrain is over it (outdoorGroundY's bodyFeetY).
+            floorAtHead: (headY) => (playerInDungeon
+              ? movementServices.dungeonGroundAt?.(playerWorldX, playerWorldZ, headY)
+              : outdoorGroundY(outdoorGroundSources, playerWorldX, playerWorldZ, headY, { bodyFeetY: headY - bodyHeight })) ?? null,
+            height: bodyHeight,
+          }, () => (playerInDungeon ? null : unwalkableTerrainContact(playerWorldX, playerWorldZ, groundY)), hitGround);
+          writeBody(flying);
+          // FAITHFUL.596 verification telemetry — peak height + airtime of the
+          // current jump for acDebug.jumpStats() (peak must equal the launch
+          // formula's h).
+          jumpTelemetry.peakY = Math.max(jumpTelemetry.peakY, air.peakY);
+          jumpTelemetry.airtime += air.airtime;
+          if (air.landed) {
+            jumpTelemetry.last = {
+              peakY: jumpTelemetry.peakY,
+              airtime: jumpTelemetry.airtime,
+              launchHeight: jumpTelemetry.launchHeight,
+            };
+            jumpTelemetry.peakY = 0;
+            jumpTelemetry.airtime = 0;
+          }
+        }
+        quantumFromX = playerWorldX;
+        quantumFromZ = playerWorldZ;
+      };
+
+      // CPhysicsObj::update_object @ 00515d10: every quantum is moved AND settled before the next one moves, so a
+      // landing, a ledge or a slide takes effect in its own quantum (BUG.long-frame-landing-overshoot). The last
+      // one is settled below, where a frame of one quantum always was.
+      const last = runBodyQuanta(physSteps, moveQuantum, (stepDt, first) => {
+        const quantum = [stepDt];
+        serverMoveQuantum(quantum);
+        settleQuantum(quantum, first);
+        playerFeetY = currentFeetY();
+        if (isPlayerAirborne || slopeContact.velocity) frameOffWalkable = true;
+        // Landed in this quantum: the next can already carry it off an edge.
+        if (!isPlayerAirborne && playerGroundY !== null) prevGroundedFeetY = groundY;
+        // HitGround's / LeaveGround's apply_current_movement: the next quantum moves by the held keys' own motion.
+        // No time passes here (a jump charge counts the frame's time once, below).
+        if (animController) {
+          animController.update(0, playerAnimInput());
+          cameraController.standingLongJump = animController.standingLongJump;
+        }
+      });
       playerSticky.useTime(performance.now() / 1000);
       // BUG.portal-space-body-not-held — a frame in which our own physics moved the body: the ledger counts
       // the ones that fall while a LoginComplete is owed (`tp.moveOwed`; 0 now that a Hidden body is held).
@@ -21800,8 +22167,8 @@ async function main() {
           && playerWorldX === prePhysicsPlayerX && playerWorldZ === prePhysicsPlayerZ;
         portalUseReporter.bodyStood(stood ? stoodCause({
           hidden: bodyHidden, gate: cellsHold, steps: physSteps.length, dead: animController?.dead ?? false,
-          airborne: frameStartAirborne, moveTo: playerMoveToDrive !== null, inputMoved: frameInputMoved,
-        }) : null, dt * 1000);
+          airborne: frameStartAirborne, moveTo: frameMoveTo, inputMoved: frameInputMoved,
+        }) : null, dt * 1000, describePlayerMotion);
       }
 
       // ASSESS — in-flight server position correction: ease toward the
@@ -21824,50 +22191,7 @@ async function main() {
       // CommandInterpreter::UseTime @ 006b3bf0: the server's motions done and no
       // MoveTo running, held keys (or autorun) take control back — silently.
       cameraController.useTime(animController?.motionsPending ?? false, playerMoveTo?.isMovingTo() ?? false);
-      playerMoveToDrive = null;
-      if (playerMoveTo?.isMovingTo()) {
-        // A movement key-down takes control back and cancels the MoveTo
-        // (CameraController.takeControlFromServer → onTakeControlFromServer);
-        // keys held from before the MoveTo, and autorun, do not
-        // (LoseControlToServer turned autorun off).
-        {
-          playerMoveTo.useTime();
-          const st = playerMoveToMotion;
-          const forward = st.forward === MotionCommand.RunForward || st.forward === MotionCommand.WalkForward;
-          if (st.turn) cameraController.playerYaw += PLAYER_TURN_OMEGA * st.turnSpeed * physDt;
-          if (forward) {
-            const speed = (st.forward === MotionCommand.RunForward ? RUN_ANIM_SPEED : WALK_ANIM_SPEED) * st.forwardSpeed;
-            // Collided like keyed movement (OutdoorMovement.stepMoveToMotion).
-            const walkCollider = playerInDungeon ? dungeonCollision : outdoorCollision;
-            if (walkCollider) walkCollider.blockedBy = null;
-            const walkSliding = movementServices.slide?.slidingNormal != null;
-            const moved = stepMoveToMotion(
-              {
-                x: playerWorldX, z: playerWorldZ, floorY: lastFloorAwareGroundY,
-                inDungeon: playerInDungeon, airborne: isPlayerAirborne,
-                jumpVelocityX, jumpVelocityZ,
-                slideVelocity: isPlayerAirborne ? null : slopeContact.velocity,
-              },
-              cameraController.playerYaw, speed, physSteps, movementServices,
-            );
-            if (!isPlayerAirborne && !slopeContact.velocity) {
-              const hitKey = walkCollider?.blockedBy ?? null;
-              portalUseReporter?.bodyStep(hitKey,
-                speed * physDt - Math.hypot(moved.x - playerWorldX, moved.z - playerWorldZ), walkSliding, playerInDungeon,
-                hitKey === null ? null : walkCollider!.sourceObjectId(hitKey), moved.x, moved.z);
-            }
-            playerWorldX = moved.x;
-            playerWorldZ = moved.z;
-          }
-          if (forward || st.turn) {
-            playerMoveToDrive = {
-              forward,
-              running: st.forward === MotionCommand.RunForward,
-              turn: st.turn ? (st.turnSpeed >= 0 ? 'right' : 'left') : null,
-            };
-          }
-        }
-      }
+      serverMoveQuantum(last.steps);
 
       // TELEM.unasked-move-body-trail — where this frame's movement (keys, momentum, a server MoveTo) left the body.
       portalUseReporter?.bodyAt(playerWorldX, playerWorldZ, yawToAcHeading(cameraController.playerYaw));
@@ -21881,315 +22205,11 @@ async function main() {
       syncSelectedObjectRange(performance.now() / 1000);
       objectRangeChecks.update(performance.now() / 1000, rangeCheckInRange);
 
-      // Ground height at player position — use dungeon floor when inside a dungeon,
-      // otherwise sample terrain heightmap with building floor override.
-      // Surface building floors (from interior cell geometry) take priority over
-      // terrain height so the player walks on building floors and stairs.
-      // Ground height: dungeons use BSP floor detection (handles stairs),
-      // outdoors use terrain heightmap.
-      let playerGroundY: number | null;
-      // When the wall-collision pass resolved a hit via step-up, bias the
-      // floor-search reference upward so findFloorHeight picks the elevated
-      // step floor rather than the old floor that still overlaps the new XZ
-      // (e.g. a foundation slab extending under the staircase).
-      const stepBias = playerInDungeon
-        ? (dungeonCollision?.lastStepUp ?? 0)
-        : outdoorCollision.lastStepUp;
-      // A pending teleport arrival searches from the arrival height (outdoorGround.ts).
-      const floorFromY = floorSearchFromY(
-        playerInDungeon ? null : pendingTeleportArrivalZ,
-        airborneReferenceY(isPlayerAirborne, airborneBaseY, playerWorldY, lastFloorAwareGroundY), stepBias);
-      // BUG.academy-stairs-fall-through — the floor is followed along the
-      // frame's move in retail transition steps (traceGroundAlongPath), and
-      // a body inside a cell with no floor under it drops to the walkable
-      // below instead of standing on the arrival height (interiorGroundY).
-      // bodyGroundY: the agent's jump planner flies with the same function.
-      playerGroundY = bodyGroundY(playerInDungeon, prePhysicsPlayerX, prePhysicsPlayerZ, playerWorldX, playerWorldZ, floorFromY, lastFloorAwareGroundY);
-      // BUG.outdoor-arrival-stale-feet-height — no ground under an unresolved arrival: its own height, not 0.
-      const groundY = playerGroundY ?? frameGroundFallback(playerInDungeon ? null : pendingTeleportArrivalZ, outdoorCollision.originRestHeight);
-      lastFloorAwareGroundY = groundY;
-
-      // GAP.7 — resolve a teleport that arrived in mid-air: once ground data
-      // exists, an arrival height above the terrain becomes a free fall from
-      // that height (retail @teleloc-into-air behavior; ACE arms its physics
-      // identically for off-walkable teleports).
-      if (pendingTeleportArrivalZ !== null && playerGroundY !== null && !playerInDungeon) {
-        if (losesContact(pendingTeleportArrivalZ, playerGroundY, playerStepDownHeight)) {
-          isPlayerAirborne = true;
-          airborneBaseY = pendingTeleportArrivalZ;
-          playerWorldY = 0;
-          jumpVelocityY = 0;
-          jumpVelocityX = 0;
-          jumpVelocityZ = 0;
-          groundVelocity = null;
-          jumpTelemetry.launchHeight = 0;
-          jumpTelemetry.peakY = 0;
-          jumpTelemetry.airtime = 0;
-          animController?.leaveGround(); // CMotionInterp::LeaveGround: the link into Falling
-        }
-        pendingTeleportArrivalZ = null;
-      }
-
-      // RECON.transition-stepup-stepdown-port.a — SetPositionInternal's
-      // OnWalkable decision for a body in contact: a terrain face with
-      // Normal.Z < FloorZ starts (LeaveGround) or keeps the gravity slide, a
-      // walkable ends it (HitGround), and three stationary slide transitions
-      // stand it on validate_transition's level plane (StationaryStuck).
-      const frameWasSlide = slopeContact.velocity !== null;
-      if (!isPlayerAirborne && !playerInDungeon && playerGroundY !== null) {
-        const moved = playerWorldX !== prePhysicsPlayerX || playerWorldZ !== prePhysicsPlayerZ;
-        const slope = resolveSlopeContact(
-          slopeContact,
-          unwalkableTerrainContact(playerWorldX, playerWorldZ, playerGroundY) !== null,
-          moved,
-          () => {
-            // get_leave_ground_velocity: the interpreted motion's velocity, no jump.
-            const w = jumpLaunchVelocity(cameraController, 0).world;
-            return { x: w.x, y: 0, z: w.z };
-          },
-        );
-        // BUG.remote-running-jump-snapback — the slide's velocity is the body's:
-        // HitGround keeps it on the walkable (friction then stops it; a stuck
-        // stop has none: handle_all_collisions zeroed it), LeaveGround replaces it.
-        if (slope.event === 'hit' && slopeContact.velocity && !slope.state.stuck) {
-          groundVelocity = landingGroundVelocity(slopeContact.velocity.x, slopeContact.velocity.z);
-        } else if (slope.event === 'leave') {
-          groundVelocity = null;
-        }
-        slopeContact = slope.state;
-        if (slope.event === 'leave') animController?.leaveGround();
-        else if (slope.event === 'hit') animController?.onLanded();
-      } else if (slopeContact.velocity && playerInDungeon) {
-        slopeContact = initialSlopeContact();
-        animController?.onLanded();
-      }
-
-      // GAP.7 — walk-off falling. If the ground under the new position is
-      // more than StepDownHeight below the feet, contact is lost: transition
-      // to airborne from the ledge height instead of snapping down the cliff
-      // face. Mirrors ACE keeping contact only when a walkable is found
-      // within StepDownHeight below the sphere (Transition.cs:462 StepDown).
-      // A slide is never a walk-off (RECON.transition-stepup-stepdown-port.a):
-      // adjust_offset keeps its every step on the contact plane, so the body
-      // keeps Contact however fast it descends — including the frame it
-      // reaches walkable ground.
-      if (!isPlayerAirborne && !frameWasSlide
-        && losesContact(prevGroundedFeetY, playerGroundY, playerStepDownHeight)) {
-        isPlayerAirborne = true;
-        airborneBaseY = prevGroundedFeetY as number;
-        playerWorldY = 0;
-        jumpVelocityY = 0; // fell, didn't jump — no upward velocity
-        // A frame that integrated nothing (a dropped or gate-held frame) carries no velocity.
-        jumpVelocityX = physDt > 0 ? (playerWorldX - prePhysicsPlayerX) / physDt : 0;
-        jumpVelocityZ = physDt > 0 ? (playerWorldZ - prePhysicsPlayerZ) / physDt : 0;
-        groundVelocity = null;
-        jumpTelemetry.launchHeight = 0;
-        jumpTelemetry.peakY = 0;
-        jumpTelemetry.airtime = 0;
-        animController?.leaveGround(); // CMotionInterp::LeaveGround: the link into Falling
-      }
-      // Track the last frame with solid ground for the next walk-off check;
-      // teleports/corrections null this out to avoid false positives.
-      prevGroundedFeetY = isPlayerAirborne || playerGroundY === null ? null : groundY;
+      settleQuantum(last.steps, last.first);
 
       // Building interiors and exteriors are always visible.
       // Z-fighting between interior floors and terrain is handled by
       // polygon offset on cell materials + the +0.05 Y position offset.
-
-      // ── Jump physics ──
-      if (animController) {
-        // Detect jump release → trigger jump
-        // ClientCombatSystem::DoJump @ 0056b110 — triggerJump runs
-        // jump_is_allowed; a refusal (in the air, a spell / sit / crouch
-        // motion, too loaded) raises its line via onJumpRefused and no
-        // jump happens.
-        const power = animController.jumpCharging && !cameraController.isJumpHeld
-          ? animController.triggerJump(cameraController)
-          : null;
-        if (power !== null) {
-          // FAITHFUL.230 — read the actual Jump skill (id 22) rather than
-          // deriving it from (Strength + Coordination) / 2. ACE source
-          // (Player.cs jump handler):
-          //   `var velocityZ = MovementSystem.GetJumpHeight(burden,
-          //      GetCreatureSkill(Skill.Jump).Current, extent, 1.0f);`
-          // Pre-fix the derived attribute formula always ran (regardless
-          // of training/specialization) so a Jump-spec'd high-level
-          // character jumped no higher than an untrained alt.
-          // ACE feeds GetJumpHeight GetCreatureSkill(Jump).Current — the
-          // EFFECTIVE Jump skill (attribute-derived from Str/Coord even when
-          // untrained) — raw, with no input floor: CreatureSkill.cs:191's
-          // Math.Max(iTotal, 0) is the only skill clamp, and GetJumpHeight
-          // itself only floors the RESULT at 0.35 (MovementSystem.cs). A
-          // previous 50-floor here ("untrained baseline") was invented and
-          // inflated jump height below skill 50.
-          // getSkillCurrent = ACE CreatureSkill.Current (buffed attributes,
-          // Jump buffs, vitae, augs — STATS.enchantments-never-populated). The
-          // SkillTable-failed-to-load fallback uses a mid-range constant so
-          // jumping stays playable — a degraded default, NOT retail behavior.
-          const SKILL_ID_JUMP = 22;
-          // At 0 stamina the launch uses Jump 0 (CACQualities::InqJumpVelocity @ 00592980).
-          const jumpSkill = jumpSkillWithStamina(playerSkillTable
-            ? playerState.getSkillCurrent(SKILL_ID_JUMP, playerSkillTable.skills)
-            : Math.max(200, playerState.skills.getRaises(SKILL_ID_JUMP)), playerState.stamina.current);
-          // FAITHFUL.231 — burden now actually fed into the formulas
-          // instead of hardcoded 0. ACE's burdenMod scales jump height
-          // DOWN as the player becomes more loaded; the height + stamina
-          // cost formulas BOTH depend on burden. Pre-fix an over-burdened
-          // character could jump as high as an empty character — the
-          // burden penalty was missing.
-          const jumpBurden = getPlayerBurdenRatio();
-          const height = getJumpHeight(jumpBurden, jumpSkill, power);
-          jumpVelocityY = getJumpVelocity(jumpBurden, jumpSkill, power);
-          // FAITHFUL.596 telemetry — the height this launch velocity should
-          // reach under g=-9.8 (peak = v0²/2g = height by construction).
-          jumpTelemetry.launchHeight = height;
-          jumpTelemetry.peakY = 0;
-          jumpTelemetry.airtime = 0;
-          // LeaveGround's get_leave_ground_velocity: the interpreted
-          // motion's velocity (a standing long jump's held keys included),
-          // not what the body happened to move last frame.
-          const launch = jumpLaunchVelocity(cameraController, jumpVelocityY);
-          jumpVelocityX = launch.world.x;
-          jumpVelocityZ = launch.world.z;
-          // LeaveGround's set_local_velocity replaces whatever velocity was left.
-          groundVelocity = null;
-          playerWorldY = 0;
-          airborneBaseY = groundY; // GAP.7 — jump launches from current ground
-          isPlayerAirborne = true;
-          // Deduct stamina — actual burden-scaled cost. Return value is
-          // intentionally unused: ACE never gates the jump on insufficient
-          // stamina (Player.cs:883-894's only check is commented out in
-          // ACE source itself), it always deducts and clamps to 0 — see
-          // VitalSystem.useStamina's doc comment.
-          const staminaCost = getJumpStaminaCost(power, jumpBurden);
-          playerState.vitals.useStamina(staminaCost);
-
-          // FAITHFUL.563 — Send the real Jump GameAction to the server.
-          // Pre-fix only `acDebug.jump` ever shipped GameActionType.Jump; the
-          // production jump physics fired client-side animation + stamina
-          // deduction but never told the server. ACE Player.HandleActionJump
-          // (Player.cs:866-958) does substantial server work on receipt:
-          //   1. Deducts stamina cost server-side (UpdateVitalDelta).
-          //   2. Sets PhysicsObj.set_local_velocity(jump.Velocity) — the
-          //      authoritative jump velocity for server-side physics.
-          //   3. EnqueueBroadcast(new GameMessageUpdateMotion / VectorUpdate)
-          //      — broadcasts the jump to OTHER players (so they see this
-          //      character actually jumping, not just teleporting upward).
-          //   4. Stops existing MoveTo chains (GameActionJump.cs:17-21).
-          //   5. Fails active spell-cast (Player.cs:918-924) — preventing
-          //      mid-cast jumps from getting away with a free cast.
-          // Without this send, ALL FIVE side effects were missing.
-          //
-          // Wire format: retail's JumpPack (JumpPack::Pack @ 00516d10), 56 bytes:
-          //   Extent f32 + Velocity Vec3 (X,Y,Z f32 — local-frame) + the
-          //   body's Position at the jump + 4 ushort stamps (MovementSync.
-          //   jumpActionPayload). ACE reads only the extent and velocity;
-          //   GDL / GDLE read the Position too and force ours when it is
-          //   10 m or more from their copy (BUG.jump-without-position: the
-          //   old 32-byte ACE-shaped payload had none).
-          // Velocity = the full local launch velocity (DoJump @ 0056b110
-          // sends get_local_physics_velocity after the jump): X side, Y
-          // forward, Z up — ACE's set_local_velocity rotates it by our
-          // heading, so peers see a running jump carry forward.
-          // Position = where the body stands as it leaves the ground (DoJump
-          // passes m_position): the take-off spot, at the ground's height.
-          if (sendGameAction && movementSync) {
-            const jumpPayload = movementSync.jumpActionPayload(power, launch.local, syncPositionNow());
-            sendGameAction(GameActionType.Jump, jumpPayload);
-            movementSync.noteJump();
-          }
-        }
-
-        // Update power bar UI
-        if (animController.jumpCharging) {
-          if (!jumpBarShown) {
-            // CommenceJump @ 0056af90: an accepted charge cancels a repeating attack.
-            attackRequest?.commenceJump();
-            gameUI.showPowerBar('jump'); jumpBarShown = true;
-          }
-          gameUI.setPowerBarFill(animController.jumpPower);
-        } else if (jumpBarShown) {
-          gameUI.hidePowerBar();
-          jumpBarShown = false;
-        }
-      }
-
-      // Apply gravity and update vertical position while airborne
-      if (isPlayerAirborne) {
-        // FAITHFUL.596 — ACE-exact kinematic step, PhysicsObj.cs:1854-1858:
-        // position += Velocity*quantum + Acceleration*0.5*quantum², THEN
-        // Velocity += Acceleration*quantum (exact for constant gravity).
-        // BUG.flow-movement-outdoor-jump-height — stepped per physics chunk
-        // with a contact check after each (update_object's MaxQuantum loop),
-        // not once across the whole frame: a long frame no longer skips the
-        // apex and lands the jump before the feet ever leave the ground.
-        // GAP.7: landing is against the ABSOLUTE ground height under the
-        // current position, so a jump off a cliff keeps falling until the
-        // feet reach the lower terrain (reported to ACE as not-in-contact,
-        // arming HandleFallingDamage server-side).
-        // BUG.jump-through-ceiling — the rise collides too (advanceAirborneFrame): the head meets the
-        // room's ceiling (or the floor of the storey above) and the jump stops rising there, instead of
-        // carrying the body up through it, over the walls and out of every cell.
-        const riseCollision = playerInDungeon ? dungeonCollision : outdoorCollision;
-        const bodyHeight = riseCollision?.playerHeight ?? DungeonCollision.PLAYER_HEIGHT;
-        const air = advanceAirborneFrame(airborneBaseY, playerWorldY, jumpVelocityY, physSteps, groundY, GRAVITY, {
-          riseLimit: riseCollision ? (from, to) => riseCollision.riseLimit(playerWorldX, playerWorldZ, from, to) : null,
-          // The storey over the head, as the body's own cell sees it: from a
-          // room under the ground no land-cell floor (the statue pedestal's
-          // lid) or terrain is over it (outdoorGroundY's bodyFeetY).
-          floorAtHead: (headY) => (playerInDungeon
-            ? movementServices.dungeonGroundAt?.(playerWorldX, playerWorldZ, headY)
-            : outdoorGroundY(outdoorGroundSources, playerWorldX, playerWorldZ, headY, { bodyFeetY: headY - bodyHeight })) ?? null,
-          height: bodyHeight,
-        });
-        playerWorldY = air.offsetY;
-        jumpVelocityY = air.velocityY;
-        // FAITHFUL.596 verification telemetry — peak height + airtime of the
-        // current jump for acDebug.jumpStats() (peak must equal the launch
-        // formula's h).
-        jumpTelemetry.peakY = Math.max(jumpTelemetry.peakY, air.peakY);
-        jumpTelemetry.airtime += air.airtime;
-        if (air.landed) {
-          // RECON.transition-stepup-stepdown-port.a — landing on a terrain
-          // face it cannot stand on keeps the body off a walkable: contact
-          // without OnWalkable (no HitGround, Falling holds), its velocity
-          // bounced off the face (handle_all_collisions), and the slide
-          // carries it down.
-          const steep = playerInDungeon ? null : unwalkableTerrainContact(playerWorldX, playerWorldZ, groundY);
-          slopeContact = steep
-            ? {
-              ...initialSlopeContact(),
-              velocity: bounceVelocity({ x: jumpVelocityX, y: air.impactVelocityY, z: jumpVelocityZ }, steep),
-            }
-            : initialSlopeContact();
-          // BUG.remote-running-jump-snapback — HitGround keeps the horizontal
-          // velocity (CMotionInterp::HitGround @ 00528ac0 sets none); friction
-          // takes it away over the next ~second (LandingCoast.ts). Onto a face
-          // it cannot stand on, the slide carries it instead.
-          groundVelocity = steep ? null : landingGroundVelocity(jumpVelocityX, jumpVelocityZ);
-          playerWorldY = 0;
-          jumpVelocityY = 0;
-          jumpVelocityX = 0;
-          jumpVelocityZ = 0;
-          isPlayerAirborne = false;
-          jumpTelemetry.last = {
-            peakY: jumpTelemetry.peakY,
-            airtime: jumpTelemetry.airtime,
-            launchHeight: jumpTelemetry.launchHeight,
-          };
-          jumpTelemetry.peakY = 0;
-          jumpTelemetry.airtime = 0;
-          if (animController && !steep) animController.onLanded();
-          // BUG.invented-landing-dust-footstep — retail landing makes no
-          // client-side dust or thud: CPhysicsObj::set_on_walkable @ 00511310
-          // → MovementManager::HitGround → CMotionInterp::HitGround
-          // @ 00528ac0 only drops the link animations and re-applies the
-          // current motion; any landing sound/particle would be a hook of
-          // the resulting animation (the human motion table 0x09000001's
-          // Falling → Ready links carry none, and its sound table 0x20000001
-          // has no Footstep entries).
-        }
-      }
 
       // Position character at player world position + jump/fall height.
       // GAP.7 — while airborne the feet are absolute (launch base + offset),
@@ -22204,9 +22224,9 @@ async function main() {
         steps: seqPlayer?.takeSteps() ?? 0,
         phase: seqPlayer?.stepPhase ?? null,
         epoch: seqPlayer?.nodeEpoch,
-        sequenceDriven: !!seqPlayer && !frameStartAirborne && !isPlayerAirborne && !frameStartSliding
+        sequenceDriven: !!seqPlayer && !frameStartAirborne && !frameOffWalkable && !isPlayerAirborne && !frameStartSliding
           && slopeContact.velocity === null && playerMoveToDrive === null && !frameStuck,
-        before: { x: prePhysicsPlayerX + frameCoastX, y: playerFeetY, z: prePhysicsPlayerZ + frameCoastZ },
+        before: { x: prePhysicsPlayerX + frameCoastX, y: frameStartFeetY, z: prePhysicsPlayerZ + frameCoastZ },
         after: { x: playerWorldX, y: characterFeetY, z: playerWorldZ },
         dt: physDt,
       });
@@ -22230,7 +22250,7 @@ async function main() {
           // A server MoveTo or a use approach moves us without input: the
           // character runs (walks inside the move's WalkRunThreshold) like
           // retail's MoveToManager, instead of sliding in the Ready pose.
-          animController.update(dt, playerMoveToDrive ? approachAnimInput(cameraController, playerMoveToDrive) : cameraController);
+          animController.update(dt, playerAnimInput());
         }
         // playerAnimated is now updated by serverObjectManager.updateAnimations(dt)
         // since it's registered in animatedObjects — don't update it twice.
@@ -22329,6 +22349,7 @@ async function main() {
           // A surface building's interior cell (0 outdoors): retail sends m_position's cell.
           surfaceCell: currentSurfaceCellId,
           onGround: !isPlayerAirborne, // GAP.7 — real contact state for ACE fall physics
+          waiting: cellsHold || bodyHidden || (animController?.dead ?? false),
           // BUG.local-position-desync-after-pushout — the contact plane for
           // retail's position-event rule (a change inside the 1 s window sends
           // at once): the walkable floor polygon's plane on a dungeon /

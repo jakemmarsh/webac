@@ -533,7 +533,14 @@ function perfFields(b: Record<string, unknown>): Partial<ClientFirstMinuteEvent>
  * OBS.portal-fail-net-snapshot: the four failure outcomes and `portal_late_reply` carry `net`, the connection's
  * diagnostics when the page built the event, validated by netDiag.ts as world_left's is (absent when none).
  */
-export const PORTAL_OUTCOMES = ['portal_use_failed', 'portal_refused', 'portal_cancelled', 'portal_rim_brush', 'portal_used', 'portal_late_reply', 'portal_unasked_move'] as const;
+export const PORTAL_OUTCOMES = ['portal_use_failed', 'portal_refused', 'portal_cancelled', 'portal_rim_brush', 'portal_used', 'portal_late_reply', 'portal_unasked_move', 'portal_arrival_held', 'portal_arrival_held_end'] as const;
+/**
+ * OBS.arrival-held-by-server (2026-12-25) — `portal_arrival_held`: 16 s after the teleport animation finished the
+ * player's own PhysicsState still had Hidden (renderer PortalUseReporter PORTAL_ARRIVAL_HELD has the reading); once per
+ * arrival. `portal_arrival_held_end`: it ended (`endedBy`), `heldMs` after the animation. `login`: the login's arrival.
+ * `nearObjects` / `objects`: server objects within 100 m / in all; `parked`: messages for objects the client lacks.
+ */
+export const PORTAL_ARRIVAL_HELD_ENDS = ['unhidden', 'teleport', 'left_world'] as const;
 /**
  * OBS.unasked-server-move (2026-12-20) — `portal_unasked_move`: the server placed the player with no portal try
  * watched (renderer PortalUseReporter UNASKED_MOVE). `via`: `tp` a PlayerTeleport that landed within 50 m, `blip` a
@@ -569,6 +576,8 @@ const CELL_HEX = /^[0-9a-f]{8}$/;
 const MOTION_CODE = /^[fbostre]{0,7}$/;
 /** renderer telemetry/StandLedger.ts STOOD_CODE. */
 const STOOD_CODE = /^(?:[hgqdamzc]\d{1,6}){1,8}$/;
+/** renderer telemetry/StandLedger.ts STOOD_SEQ_CODE. */
+const STOOD_SEQ_CODE = /^[-0-9a-z:@,/+*]{1,240}$/;
 /** The renderer's LATE_REPLY_TYPES (telemetry/PortalUseReporter.ts). */
 export const PORTAL_LATE_REPLY_TYPES = ['use_done', 'server_move', 'teleport', 'weenie_error', 'none', 'new_try', 'left_world'] as const;
 export const PORTAL_TRIGGERS = ['use', 'walk_in'] as const;
@@ -691,6 +700,10 @@ export interface PortalTeleportState {
   lcVia?: typeof PORTAL_LC_VIAS[number] | null;
   tunFailed?: boolean | null;
   tunFails?: number | null;
+  /** OBS.arrival-held-by-server — world objects created since the last PlayerTeleport, ms since one, ms since the server's own Age update. Absent from older pages. */
+  coTp?: number | null;
+  coMs?: number | null;
+  ageMs?: number | null;
 }
 export const PORTAL_LC_VIAS = ['anim', 'contents', 'valve'] as const;
 const TELEPORT_COUNT_MAX = 9999;
@@ -722,6 +735,9 @@ function teleportStateField(v: unknown): { tp?: PortalTeleportState } {
       ...('lcVia' in t ? { lcVia: pick(t.lcVia, PORTAL_LC_VIAS) } : {}),
       ...('tunFailed' in t ? { tunFailed: bool(t.tunFailed) } : {}),
       ...('tunFails' in t ? { tunFails: uint(t.tunFails, TELEPORT_COUNT_MAX) } : {}),
+      ...('coTp' in t ? { coTp: uint(t.coTp, TELEPORT_COUNT_MAX) } : {}),
+      ...('coMs' in t ? { coMs: uint(t.coMs, TELEPORT_MS_MAX) } : {}),
+      ...('ageMs' in t ? { ageMs: uint(t.ageMs, TELEPORT_MS_MAX) } : {}),
     },
   };
 }
@@ -777,6 +793,8 @@ export interface ClientPortalUnaskedMoveEvent extends WorldIds {
   mtsPrevMs: number | null;
   mts5: number | null;
   ap5: number | null;
+  /** Of `ap5`, those sent only because the server's copy had run ahead of a held body. */
+  apLead5: number | null;
   moveMs: number | null;
   ctl: boolean | null;
   smType: number | null;
@@ -787,6 +805,9 @@ export interface ClientPortalUnaskedMoveEvent extends WorldIds {
   stood: string | null;
   stoodMs: number | null;
   stoodAgo: number | null;
+  /** TELEM.unasked-move-sequence (2026-12-25) — a `z` stand over 1 s: what the page's sequence played and had queued 1 s in, and at its end. */
+  stoodSeq: string | null;
+  stoodSeqEnd: string | null;
   /** TELEM.unasked-move-stop-overshoot (2026-12-22) — the body against the placement, the last stance change, the third-last MoveToState, the forcing packet's stamps, flags and velocity. */
   bodyTo: number | null;
   bodyDist: number | null;
@@ -811,6 +832,19 @@ export interface ClientPortalUnaskedMoveEvent extends WorldIds {
   motion: number | null;
   tp?: PortalTeleportState;
   /** TELEM.unasked-move-net (2026-12-24) — the connection at the snap: did our positions reach the server? Absent from older pages. */
+  net?: NetDiag;
+}
+
+export interface ClientPortalArrivalHeldEvent extends WorldIds {
+  outcome: 'portal_arrival_held' | 'portal_arrival_held_end';
+  heldMs: number | null;
+  endedBy?: typeof PORTAL_ARRIVAL_HELD_ENDS[number] | null;
+  login: boolean | null;
+  cell: string | null;
+  nearObjects: number | null;
+  objects: number | null;
+  parked: number | null;
+  tp?: PortalTeleportState;
   net?: NetDiag;
 }
 
@@ -923,6 +957,7 @@ function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, 
       mtsPrevMs: uint(b.mtsPrevMs, 86_400_000),
       mts5: uint(b.mts5, 99),
       ap5: uint(b.ap5, 99),
+      apLead5: uint(b.apLead5, 99),
       moveMs: uint(b.moveMs, 86_400_000),
       ctl: bool(b.ctl),
       smType: uint(b.smType, 255),
@@ -932,6 +967,8 @@ function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, 
       stood: match(b.stood, STOOD_CODE),
       stoodMs: uint(b.stoodMs, 999_999),
       stoodAgo: uint(b.stoodAgo, 86_400_000),
+      stoodSeq: match(b.stoodSeq, STOOD_SEQ_CODE),
+      stoodSeqEnd: match(b.stoodSeqEnd, STOOD_SEQ_CODE),
       bodyTo: metres(b.bodyTo, 100_000, 1),
       bodyDist: metres(b.bodyDist, 100_000, 1),
       fwdTo: metres(b.fwdTo, 100_000, 1),
@@ -950,6 +987,20 @@ function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, 
       hitAt: hitPlace(b.hitAt),
       mtsPrevDist: metres(b.mtsPrevDist, 100_000, 1),
       motion: uint(b.motion, 0xffff),
+      ...teleportStateField(b.tp),
+      ...netDiagField(b.net),
+    };
+  }
+  if (outcome === 'portal_arrival_held' || outcome === 'portal_arrival_held_end') {
+    return {
+      outcome, ...ids,
+      heldMs: uint(b.heldMs, TELEPORT_MS_MAX),
+      ...(outcome === 'portal_arrival_held_end' ? { endedBy: pick(b.endedBy, PORTAL_ARRIVAL_HELD_ENDS) } : {}),
+      login: bool(b.login),
+      cell: match(b.cell, CELL_HEX),
+      nearObjects: uint(b.nearObjects, 1_000_000),
+      objects: uint(b.objects, 1_000_000),
+      parked: uint(b.parked, 1_000_000),
       ...teleportStateField(b.tp),
       ...netDiagField(b.net),
     };
@@ -1134,6 +1185,8 @@ export interface ClientUnheldAttackerEvent extends WorldIds {
   goneBy: typeof OBJECT_REMOVAL_REASONS[number] | null;
   parked: number | null;
   revived: number | null;
+  /** MON.attacker-unheld-wcid0-classic — the server named no attacker ("A mysterious source"). Absent from older pages. */
+  nameless?: boolean | null;
 }
 
 export function isUnheldAttackerOutcome(v: unknown): boolean {
@@ -1157,6 +1210,7 @@ export function sanitizeClientUnheldAttacker(body: unknown): ClientUnheldAttacke
     goneBy: pick(b.goneBy, OBJECT_REMOVAL_REASONS),
     parked: uint(b.parked, OBJ_COUNT),
     revived: uint(b.revived, OBJ_COUNT),
+    ...('nameless' in b ? { nameless: bool(b.nameless) } : {}),
   };
 }
 
@@ -1403,7 +1457,7 @@ export function sanitizeClientAttackRepeat(body: unknown): ClientAttackRepeatEve
 }
 
 export type ClientWorldEvent = ClientFirstMinuteEvent | ClientWorldLeftEvent | ClientResourceBeatEvent;
-export type ClientPortalEvent = ClientPortalUseFailedEvent | ClientPortalUsedEvent | ClientPortalLateReplyEvent | ClientPortalUnaskedMoveEvent;
+export type ClientPortalEvent = ClientPortalArrivalHeldEvent | ClientPortalUseFailedEvent | ClientPortalUsedEvent | ClientPortalLateReplyEvent | ClientPortalUnaskedMoveEvent;
 
 function pick<T extends string>(v: unknown, allowed: readonly T[]): T | null {
   return allowed.find(a => a === v) ?? null;

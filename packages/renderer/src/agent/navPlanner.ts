@@ -14,7 +14,7 @@
  * share frames with rendering.
  */
 
-import { dropDamage, jumpOptions, type JumpKit, type JumpSpec } from './jumpPlan.js';
+import { GRAVITY, dropDamage, jumpOptions, type JumpKit, type JumpSpec } from './jumpPlan.js';
 
 export interface NavPoint { x: number; y: number; z: number }
 /**
@@ -89,6 +89,13 @@ export type NavGoal = { x: number; y: number; z?: number; zTop?: number };
 export const GOAL_LEVEL_M = 1.5;
 /** A turn of a planned way stands at its own height (m): a walk under it, or beside the ramp it is on, is not on it. */
 export const TURN_LEVEL_M = 0.4;
+/** What a straight walk has to keep to besides arriving on the floor (the smoothing's shortcuts, and a walk past a turn). */
+export interface LegRule {
+  /** It ends within this of its end's own height (m), as {@link TURN_LEVEL_M}; else anywhere on that floor. */
+  level?: number;
+  /** It goes up nothing by a clamber (a stair's side, its rail's end). */
+  noClamber?: boolean;
+}
 /** A standing body's height, for the feet that fit under a doorway's top (m; the human Setup is 1.8 tall). */
 export const BODY_HEIGHT_M = 1.8;
 
@@ -128,13 +135,16 @@ export interface PlanOptions {
  * one may find a way it could not (the Banderling Ruin ramp lay 2 m past a 12 m margin, 2026-10-10).
  * `enclosed`: it walked every point reachable from the start (never met its box, never ran out of
  * points): the floor you stand on is closed in, so no search from here, however wide, finds a way on
- * foot (with this search's jumps, if it had any). `area`: that floor, square metres.
+ * foot (with this search's jumps, if it had any). `area`: that floor, square metres. `outOfTime`, `outOfFlights`: it
+ * ended for want of time, or with edges a jump might lead on from left untried, so "none" proves nothing.
  */
 export type PlanResult =
   | { status: 'found'; path: NavStep[]; expanded: number; jumps: number }
-  | { status: 'none'; expanded: number; nearest: NavPoint | null; boxed: boolean; enclosed: boolean; area: number; outOfTime?: boolean };
+  | { status: 'none'; expanded: number; nearest: NavPoint | null; boxed: boolean; enclosed: boolean; area: number; outOfTime?: boolean; outOfFlights?: boolean };
 
 const DIRS: ReadonlyArray<[number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+/** The way back of each of DIRS. */
+const BACK = [1, 0, 3, 2, 7, 6, 5, 4];
 
 /**
  * A grid point already reached this near your own height (m) is the floor beside you: the step to it is not probed again
@@ -142,14 +152,57 @@ const DIRS: ReadonlyArray<[number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1],
  */
 export const SAME_FLOOR_STEP_M = 0.5;
 
+/** A rise more than this (m) within half a grid step is a clamber. A stair of the DATs rises about 0.3 m in that. */
+const CLAMBER_RISE_M = 0.5;
+/** A leg up or down holds with the body this far (m) to either side of its line, or it runs along an edge. */
+export const LEG_FIRM_M = 0.1;
+/** A 1 m step rising or falling this much (m) climbs something with sides. */
+const CLIMB_FIRM_FROM_M = 0.3;
+/** What a clamber costs over its length (m): the way round by the stair's foot is taken when it is no longer than this. */
+const CLAMBER_PENALTY_M = 2;
+/** A climbing shortcut is walked this far (m) to either side too: on a stair's very edge a body a little off it hangs. */
+const CLIMB_BESIDE_M = 0.1;
+/** The climb (m) from which a shortcut is tried beside itself. */
+const CLIMB_BESIDE_FROM_M = 0.5;
+
+/**
+ * Whether the walked step p → got goes up the side of something instead of its foot: the end of a stair's rail (0.9 m, in
+ * 0x01200113), a stair's open side (1 m, in 0xD1640105). The probe rides its sphere up such an edge from one spot and
+ * heading in a few, and the body that comes at it a hand's breadth off stands against it. A stair, however steep, rises
+ * less than this in half a step.
+ */
+function clambers(probe: NavProbe, p: NavPoint, got: NavPoint, stride?: number): boolean {
+  if (got.z - p.z <= CLAMBER_RISE_M) return false;
+  const mid = probe(p, { x: (p.x + got.x) / 2, y: (p.y + got.y) / 2 }, stride);
+  return !mid || Math.max(mid.z - p.z, got.z - mid.z) > CLAMBER_RISE_M;
+}
+
+/** Two goals this near one another (m) are searched for over the same ground (the wide box reaches 35 m past either). */
+const SAME_GROUND_M = 5;
+
 /** How many grid points ahead the smoothing tries a straight walk to (a longer straight gets a point on it every so often). */
 const SMOOTH_AHEAD = 60;
+
+/**
+ * How much a search with jumps counts the distance left (PlanOptions.weight), unless told. At 1 it went over every edge of
+ * Fort Tethana's yard and a tower's roof on its way to one that led on: 5966 points of its 6000 against 524, for a way at
+ * most half longer.
+ */
+const JUMP_WEIGHT = 1.5;
+/** The farthest a landing is looked for along a jump (m). */
+const LEAP_LOOK_M = 30;
+/** ...and for how long (s): a fall no character lives through is over by then. */
+const LEAP_LOOK_S = 3;
+/** Ground this much (m) higher or lower than a reached point a grid step off is that ground (a slope or a step, no storey). */
+const LANDS_BESIDE_M = 0.65;
 
 /** A binary min-heap of node keys by f-score. */
 class Heap {
   private keys: number[] = [];
   private f: number[] = [];
   get size(): number { return this.keys.length; }
+  /** The least f-score in it (Infinity when empty). */
+  get least(): number { return this.f.length ? this.f[0] : Infinity; }
   push(key: number, f: number): void {
     this.keys.push(key); this.f.push(f);
     let i = this.keys.length - 1;
@@ -206,7 +259,16 @@ export class PathSearch {
   private readonly closed = new Set<number>();
   private readonly jumps: JumpSearch | null;
   private flights = 0;
+  /** Edges a jump may leave from (a point's steps that stopped short), tried in turn of what a landing would cost. */
+  private readonly edges = new Heap();
+  private readonly edgeAt: Array<{ k: number; p: NavPoint; stuck: Array<[number, number]> }> = [];
+  /** With jumps: the directions (bits, as DIRS) a point was walked to from, which its own steps leave out. */
+  private readonly walkedFrom = new Map<number, number>();
   private boxed = false;
+  /** An edge that might have led on was left untried: the flights were spent. */
+  private outOfFlights = false;
+  /** The weakest and the strongest jump, walking and running (the last is the longest there is), as landsAnew looks along them. */
+  private looks: Array<{ forward: number; up: number }> | null = null;
   private expanded = 0;
   private bestKey: number;
   private bestH: number;
@@ -225,7 +287,7 @@ export class PathSearch {
     this.maxNodes = opts.maxNodes ?? 6000;
     this.tolerance = opts.tolerance ?? 0.15;
     this.jumps = opts.jumps ?? null;
-    this.weight = opts.weight ?? 1;
+    this.weight = opts.weight ?? (opts.jumps ? JUMP_WEIGHT : 1);
     this.stride = opts.stride;
     this.tag = opts.tag ?? '';
     const margin = this.margin = opts.margin ?? 12;
@@ -279,13 +341,29 @@ export class PathSearch {
     ].join(',');
   }
 
+  /**
+   * Whether this search, ended with no way, answers for a search from the same start with the same options to `goal` too:
+   * a goal this near its own (m) is looked for over the same ground, and nothing reached is within `within` of it.
+   */
+  answersFor(goal: NavGoal, within: number): boolean {
+    if (this.done?.status !== 'none' || Math.hypot(goal.x - this.goal.x, goal.y - this.goal.y) > SAME_GROUND_M) return false;
+    for (const p of this.at.values()) if (Math.hypot(goal.x - p.x, goal.y - p.y) <= within && onGoalLevel(goal, p.z)) return false;
+    return true;
+  }
+
   /** Probe for about `budgetMs`; the result once the search ends, else null. */
   step(budgetMs = 8, now: () => number = () => performance.now()): PlanResult | null {
     if (this.done) return this.done;
     const t0 = now();
     if (this.smoothing) return this.finish(budgetMs, t0, now);
-    while (this.open.size) {
+    for (;;) {
       if (now() - t0 > budgetMs) return null;
+      if (this.edges.least <= this.open.least && this.edges.size) {
+        const e = this.edgeAt[this.edges.pop()];
+        this.tryJumps(e.k, e.p, e.stuck);
+        continue;
+      }
+      if (!this.open.size) break;
       const k = this.open.pop();
       if (this.closed.has(k)) continue;
       this.closed.add(k);
@@ -299,12 +377,15 @@ export class PathSearch {
       if (++this.expanded > this.maxNodes) break;
       const [i, j] = this.ijb(k);
       const stuck: Array<[number, number]> = [];
-      for (const [di, dj] of DIRS) {
+      const back = this.jumps ? this.walkedFrom.get(k) ?? 0 : 0;
+      for (const [d, [di, dj]] of DIRS.entries()) {
         const ni = i + di, nj = j + dj;
         if (ni < this.minI || ni > this.maxI || nj < this.minJ || nj > this.maxJ) { this.boxed = true; continue; }
         // Reached already by a way no longer than through here, on the floor beside this one: the probe could change
         // nothing (its result is only ever a shorter way to that point). Most of a search's probes were these: each
         // edge from both its ends, each point from all eight sides. Not with jumps, where a blocked step is a take-off.
+        // (There only the step back to a point on the same floor that this one was walked to from.)
+        if (back & (1 << d)) continue;
         if (!this.jumps && this.knownBeside(ni, nj, p, this.g.get(k)! + Math.hypot(di, dj) * this.spacing)) continue;
         const target = { x: this.start.x + ni * this.spacing, y: this.start.y + nj * this.spacing };
         const got = this.probe(p, target, this.stride);
@@ -312,12 +393,18 @@ export class PathSearch {
         // On the coarse grids (open ground) the point is where the body came to, not the grid's: up to `tolerance` short, step
         // after step, crept through the Timaru fort's wall (a "way" from (207, 86) of 0x1DB6 no body can walk). The fine
         // grids keep the grid point: in a nook the body's own spot is against an NPC's disk, and no leg leaves it.
-        this.relax(k, this.key(ni, nj, this.band(got.z)), this.spacing >= 1 ? got : { x: target.x, y: target.y, z: got.z }, Math.hypot(di, dj) * this.spacing);
+        const nk = this.key(ni, nj, this.band(got.z)), len = Math.hypot(di, dj) * this.spacing;
+        if (this.jumps && Math.abs(got.z - p.z) < SAME_FLOOR_STEP_M) this.walkedFrom.set(nk, (this.walkedFrom.get(nk) ?? 0) | (1 << BACK[d]));
+        // (A step no shorter than the way there already is asks nothing more of the probe.)
+        const known = (this.g.get(nk) ?? Infinity) <= this.g.get(k)! + len;
+        const awkward = !known && (this.spacing < 1 ? clambers(this.probe, p, got, this.stride) : this.jumps && !this.firmStep(p, got));
+        this.relax(k, nk, this.spacing >= 1 ? got : { x: target.x, y: target.y, z: got.z }, len + (awkward ? CLAMBER_PENALTY_M : 0));
       }
-      if (this.jumps && stuck.length) this.tryJumps(k, p, stuck);
+      // Not flown at once: the ground a walk round reaches for less than a jump costs is walked first (see landsAnew).
+      if (this.jumps && stuck.length) this.edges.push(this.edgeAt.push({ k, p, stuck }) - 1, this.g.get(k)! + (this.jumps.penalty ?? 8) + this.weight * hp);
     }
     // The open set ran dry inside the box, within the node budget and (with jumps) the flight budget: closed in.
-    const exhausted = !this.open.size && this.expanded <= this.maxNodes && !this.boxed && (!this.jumps || this.flights < (this.jumps.maxFlights ?? 1500));
+    const exhausted = !this.open.size && this.expanded <= this.maxNodes && !this.boxed && !this.outOfFlights;
     return (this.done = this.none(exhausted));
   }
 
@@ -337,7 +424,7 @@ export class PathSearch {
   }
 
   private none(enclosed: boolean): PlanResult {
-    return { status: 'none', expanded: this.expanded, nearest: this.bestKey === this.key(0, 0, 0) ? null : this.at.get(this.bestKey) ?? null, boxed: this.boxed, enclosed, area: Math.round(this.closed.size * this.spacing * this.spacing) };
+    return { status: 'none', expanded: this.expanded, nearest: this.bestKey === this.key(0, 0, 0) ? null : this.at.get(this.bestKey) ?? null, boxed: this.boxed, enclosed, area: Math.round(this.closed.size * this.spacing * this.spacing), ...(this.outOfFlights ? { outOfFlights: true } : {}) };
   }
 
   /** The point searched for. */
@@ -345,10 +432,10 @@ export class PathSearch {
 
   /**
    * Whether it ended for want of ground, not of points or time, over a box reaching at least `m` metres round: it saw all
-   * the ground there is to get to (with jumps, by the flights nearest its goal, `maxFlights` of them).
+   * the ground there is to get to, with jumps by every edge that might lead on.
    */
   sawAllWithin(m: number): boolean {
-    return !!this.done && this.done.status === 'none' && !this.done.outOfTime && !this.open.size && this.expanded <= this.maxNodes
+    return !!this.done && this.done.status === 'none' && !this.done.outOfTime && !this.done.outOfFlights && !this.open.size && this.expanded <= this.maxNodes
       && this.margin >= m;
   }
 
@@ -377,6 +464,20 @@ export class PathSearch {
   }
 
   /**
+   * A step up or down goes a hand's width to either side of its line too. One that does not runs along the edge of what it
+   * climbs, where a body beside the line slides off: round the inner corner of 0x02A9013C's stair a walk fell 5 m each time.
+   */
+  private firmStep(a: NavPoint, b: NavPoint): boolean {
+    const d = Math.hypot(b.x - a.x, b.y - a.y);
+    if (Math.abs(b.z - a.z) < CLIMB_FIRM_FROM_M || d < 0.01) return true;
+    const ox = -(b.y - a.y) / d * LEG_FIRM_M, oy = (b.x - a.x) / d * LEG_FIRM_M;
+    return [1, -1].every((s) => {
+      const got = this.probe({ x: a.x + ox * s, y: a.y + oy * s, z: a.z }, { x: b.x + ox * s, y: b.y + oy * s }, this.stride);
+      return !!got && Math.hypot(got.x - b.x - ox * s, got.y - b.y - oy * s) <= this.tolerance;
+    });
+  }
+
+  /**
    * Where the walk from `p` stopped short (a ledge, a gap, a wall), the jumps that way land
    * somewhere: each landing is a node, reached by that jump. A way the body can't go even in the
    * air (a wall that stands higher than a jump) is skipped before any flight is simulated.
@@ -386,7 +487,6 @@ export class PathSearch {
     const max = js.maxFlights ?? 1500;
     if (js.skipFrom?.().some((q) => Math.hypot(q.x - p.x, q.y - p.y) < SKIP_TAKEOFF_M && Math.abs(q.z - p.z) < 0.5)) return;
     for (const [di, dj] of stuck) {
-      if (this.flights >= max) return;
       const n = Math.hypot(di, dj);
       const u = { x: di / n, y: dj / n };
       // Open air that way: a 1.2 m move at knee or head height above the floor goes through.
@@ -394,20 +494,108 @@ export class PathSearch {
         const to = js.kit.airStep({ x: p.x, y: p.y, z: p.z + h }, u.x * 1.2, u.y * 1.2);
         return Math.hypot(to.x - p.x, to.y - p.y) > 0.9;
       });
-      if (!open) continue;
-      let flights = 0;
-      const kit: typeof js.kit = { ...js.kit, launch: (power, walk) => { flights++; return js.kit.launch(power, walk); } };
-      const avoid = js.avoid?.() ?? [];
-      const options = jumpOptions(kit, p, u, { maxDamage: js.maxDamage, max: 2, ...(avoid.length ? { accept: (to: NavPoint, via: NavPoint) => !flightCrossesDisk(via, to, avoid) } : {}) });
-      this.flights += flights;
-      for (const o of options) {
-        const ni = Math.round((o.to.x - this.start.x) / this.spacing), nj = Math.round((o.to.y - this.start.y) / this.spacing);
-        if (ni < this.minI || ni > this.maxI || nj < this.minJ || nj > this.maxJ) { this.boxed = true; continue; }
-        const nk = this.key(ni, nj, this.band(o.to.z));
-        if (nk === k) continue;
-        this.relax(k, nk, o.to, Math.hypot(o.to.x - p.x, o.to.y - p.y) + (js.penalty ?? 8), o);
+      if (!open || !this.landsAnew(k, p, u)) continue;
+      // Against a parapet's foot the jump comes down on its top; from a step back it clears it (Fort Tethana's 1 m one).
+      // Whether a grid point stood that step back was luck: the step before this edge is one, so it is tried there too.
+      const [i, j] = this.ijb(k);
+      const from = [[k, p] as const];
+      const back = this.near(i - di, j - dj, p.z, LANDS_BESIDE_M);
+      if (back !== null) from.push([back, this.at.get(back)!]);
+      for (const [fk, f] of from) {
+        if (this.flights >= max) { this.outOfFlights = true; return; }
+        if (this.flyFrom(fk, f, u)) break;
       }
     }
+  }
+
+  /** The jumps from the point `k` along `u` that land somewhere worth it, taken into the search. Whether there were any. */
+  private flyFrom(k: number, p: NavPoint, u: { x: number; y: number }): boolean {
+    const js = this.jumps!;
+    const kit: typeof js.kit = { ...js.kit, launch: (power, walk) => { this.flights++; return js.kit.launch(power, walk); } };
+    const avoid = js.avoid?.() ?? [];
+    const accept = (to: NavPoint, via: NavPoint): boolean => !flightCrossesDisk(via, to, avoid) && (via === p || this.worthLanding(k, p, to));
+    const options = jumpOptions(kit, p, u, { maxDamage: js.maxDamage, max: 2, accept });
+    for (const o of options) {
+      const ni = Math.round((o.to.x - this.start.x) / this.spacing), nj = Math.round((o.to.y - this.start.y) / this.spacing);
+      if (ni < this.minI || ni > this.maxI || nj < this.minJ || nj > this.maxJ) { this.boxed = true; continue; }
+      const nk = this.key(ni, nj, this.band(o.to.z));
+      if (nk === k) continue;
+      this.relax(k, nk, o.to, Math.hypot(o.to.x - p.x, o.to.y - p.y) + (js.penalty ?? 8), o);
+    }
+    return options.length > 0;
+  }
+
+  /**
+   * Whether a jump from `p` along `u` could come down on ground not reached yet: a floor under some point of its way, in
+   * its reach, no harder a fall than allowed, with no reached point beside it. One look at the floor there against up to
+   * 41 flights an edge: in Fort Tethana's yard half the flights hopped along a wall to ground a step away, and the 1500
+   * were spent on 95 of its 1700 edges.
+   */
+  private landsAnew(k: number, p: NavPoint, u: { x: number; y: number }): boolean {
+    const { kit, maxDamage } = this.jumps!;
+    const looks = this.looks ??= [kit.launch(0.15, true), kit.launch(1, true), kit.launch(0.15, false), kit.launch(1, false)];
+    const { forward, up } = looks[3];
+    const rise = (up * up) / (2 * GRAVITY), top = kit.ceiling?.(p.x, p.y, p.z, p.z + rise) ?? p.z + rise;
+    // The body's own way through the air, sliding along the walls it meets: at a hop's height, then over what only a full
+    // jump clears (falling from higher than the hop, which did not get there).
+    const low = Math.min(top, p.z + 0.8);
+    for (const [z0, from] of low < top ? [[low, p.z], [top, low]] : [[low, p.z]]) {
+      let q = { x: p.x, y: p.y, z: z0 };
+      for (let d = 1; d <= LEAP_LOOK_M; d++) {
+        const to = kit.airStep(q, u.x, u.y);
+        const got = Math.hypot(to.x - q.x, to.y - q.y);
+        q = { x: to.x, y: to.y, z: z0 };
+        const z = kit.floor(q.x, q.y, z0);
+        const down = z === null ? LEAP_LOOK_M : Math.max(0, p.z - z);
+        if (d > (forward * (up + Math.sqrt(up * up + 2 * GRAVITY * down))) / GRAVITY + 1) break;
+        if (z !== null && dropDamage(from - z, kit.fall) <= maxDamage && this.worthLanding(k, p, { x: q.x, y: q.y, z }) && !this.walksTo(p, { x: q.x, y: q.y, z })) return true;
+        if (got < 0.1) break;
+      }
+    }
+    // Down a wall to an opening in it a storey below (0x02ED0126's shaft: along the wall above it there is only the pit):
+    // the weakest and the strongest jump, in tenths of a second.
+    for (const jump of looks) {
+      let q = { x: p.x, y: p.y, z: p.z };
+      for (let t = 0.1; t < LEAP_LOOK_S; t += 0.1) {
+        const z1 = p.z + jump.up * t - (GRAVITY * t * t) / 2;
+        const to = kit.airStep({ ...q, z: Math.max(q.z, z1) }, u.x * jump.forward * 0.1, u.y * jump.forward * 0.1);
+        const z = z1 < q.z ? kit.floor(to.x, to.y, q.z) : null;
+        if (z !== null && z >= z1) {
+          if (dropDamage(p.z - z, kit.fall) <= maxDamage && this.worthLanding(k, p, { x: to.x, y: to.y, z }) && !this.walksTo(p, { x: to.x, y: to.y, z })) return true;
+          break;
+        }
+        q = { x: to.x, y: to.y, z: z1 };
+      }
+    }
+    return false;
+  }
+
+  /** Ground on `p`'s own level a straight walk gets to: the search walks there yet (a tower's roof, along its battlement). */
+  private walksTo(p: NavPoint, to: NavPoint): boolean {
+    if (Math.abs(to.z - p.z) >= LANDS_BESIDE_M) return false;
+    const got = this.probe(p, to, this.stride);
+    return !!got && Math.hypot(got.x - to.x, got.y - to.y) <= this.tolerance && Math.abs(got.z - to.z) < LANDS_BESIDE_M;
+  }
+
+  /** A jump from `k` (at `p`) to `to` reaches ground not reached yet, or sooner than the walk so far. */
+  private worthLanding(k: number, p: NavPoint, to: NavPoint): boolean {
+    const i = Math.round((to.x - this.start.x) / this.spacing), j = Math.round((to.y - this.start.y) / this.spacing);
+    const cost = this.g.get(k)! + Math.hypot(to.x - p.x, to.y - p.y) + (this.jumps!.penalty ?? 8);
+    for (let di = -1; di <= 1; di++) for (let dj = -1; dj <= 1; dj++) {
+      const q = this.near(i + di, j + dj, to.z, LANDS_BESIDE_M);
+      if (q !== null && (this.closed.has(q) || this.g.get(q)! <= cost)) return false;
+    }
+    return true;
+  }
+
+  /** The reached point at grid (i, j) within `dz` of the height `z`, or null. */
+  private near(i: number, j: number, z: number, dz: number): number | null {
+    const b = this.band(z);
+    for (let db = -1; db <= 1; db++) {
+      const k = this.key(i, j, b + db), q = this.at.get(k);
+      if (q && Math.abs(q.z - z) < dz) return k;
+    }
+    return null;
   }
 
   private trace(k: number): NavStep[] {
@@ -432,8 +620,11 @@ export class PathSearch {
       // The run of walking steps from a: up to the next jump's take-off.
       let end = a + 1;
       while (end + 1 < path.length && !path[end + 1].jump) end++;
-      let b = end;
-      for (b = Math.min(b, a + SMOOTH_AHEAD); b > a + 1; b--) if (yield* this.straight(path[a], path[b])) break;
+      let b = Math.min(end, a + SMOOTH_AHEAD);
+      // Up to where the way itself last clambers from here (a plinth it has to be got up on), a shortcut may too.
+      let up = a;
+      if (this.spacing < 1) for (let k = a; k < b; k++) if (clambers(this.probe, path[k], path[k + 1], this.stride)) up = k + 1;
+      for (; b > a + 1; b--) if (yield* this.straight(path[a], path[b], this.spacing < 1 && !(up > a && b >= up))) break;
       out.push(path[b]);
       a = b;
     }
@@ -443,24 +634,34 @@ export class PathSearch {
   /**
    * A straight walk from a to b arrives at b's own height, checked in grid-sized legs. A floor's 1.5 m let a walk along the
    * ground stand for the way up a ramp to a turn 1.4 m over it: Fort Tethana's (0x25810014) rampart, whose ramp the walk
-   * went in beside, to stand under the wall it was to drop from.
+   * went in beside, to stand under the wall it was to drop from. With no clamber, a climb's sides must hold too.
    */
-  private straight(a: NavPoint, b: NavPoint): Generator<void, boolean, void> {
-    return straightLegs(this.probe, a, b, this.spacing, this.tolerance, this.stride, TURN_LEVEL_M);
+  private *straight(a: NavPoint, b: NavPoint, noClamber = false): Generator<void, boolean, void> {
+    const rule: LegRule = { level: TURN_LEVEL_M, noClamber };
+    if (!(yield* straightLegs(this.probe, a, b, this.spacing, this.tolerance, this.stride, rule))) return false;
+    const d = Math.hypot(b.x - a.x, b.y - a.y);
+    if (!noClamber || b.z - a.z < CLIMB_BESIDE_FROM_M || d < 0.01) return true;
+    for (const s of [CLIMB_BESIDE_M, -CLIMB_BESIDE_M]) {
+      const ox = -(b.y - a.y) / d * s, oy = (b.x - a.x) / d * s;
+      const from = this.probe(a, { x: a.x + ox, y: a.y + oy }, this.stride);
+      if (!from || Math.hypot(from.x - a.x - ox, from.y - a.y - oy) > 0.03) continue;
+      if (!(yield* straightLegs(this.probe, from, { x: b.x + ox, y: b.y + oy, z: b.z }, this.spacing, this.tolerance, this.stride, rule))) return false;
+    }
+    return true;
   }
 }
 
 /**
  * A straight walk from a to b arrives (the probe, in legs of `spacing`), and on b's floor when b
- * has a height: overhead on a walkway is not at a point in the hall below. With `level`, within that of b's height.
+ * has a height: overhead on a walkway is not at a point in the hall below. A {@link LegRule} asks more of it.
  */
-export function straightWalk(probe: NavProbe, a: NavPoint, b: NavGoal, spacing = 0.6, tolerance = 0.15, level?: number): boolean {
-  const legs = straightLegs(probe, a, b, spacing, tolerance, undefined, level);
+export function straightWalk(probe: NavProbe, a: NavPoint, b: NavGoal, spacing = 0.6, tolerance = 0.15, rule?: LegRule): boolean {
+  const legs = straightLegs(probe, a, b, spacing, tolerance, undefined, rule);
   for (;;) { const s = legs.next(); if (s.done) return s.value; }
 }
 
 /** straightWalk, yielding after each leg's probe (the search's smoothing shares frames with rendering). */
-function* straightLegs(probe: NavProbe, a: NavPoint, b: NavGoal, spacing: number, tolerance: number, stride?: number, level?: number): Generator<void, boolean, void> {
+function* straightLegs(probe: NavProbe, a: NavPoint, b: NavGoal, spacing: number, tolerance: number, stride?: number, rule: LegRule = {}): Generator<void, boolean, void> {
   const d = Math.hypot(b.x - a.x, b.y - a.y);
   const n = Math.max(1, Math.ceil(d / spacing));
   let p = a;
@@ -469,9 +670,11 @@ function* straightLegs(probe: NavProbe, a: NavPoint, b: NavGoal, spacing: number
     const got = probe(p, t, stride);
     yield;
     if (!got || Math.hypot(got.x - t.x, got.y - t.y) > tolerance) return false;
+    // A shortcut never goes up the side the way itself went round.
+    if (rule.noClamber && clambers(probe, p, got, stride)) return false;
     p = got;
   }
-  return level !== undefined && b.z !== undefined ? Math.abs(p.z - b.z) <= level : onGoalLevel(b, p.z);
+  return rule.level !== undefined && b.z !== undefined ? Math.abs(p.z - b.z) <= rule.level : onGoalLevel(b, p.z);
 }
 
 /** Run a search to the end (tests, small plans). */

@@ -305,6 +305,7 @@ export function formatObservation(obs: AgentObservation, opts: { short?: boolean
   const exhausted = !me.dead && me.stamina.max > 0 && me.stamina.cur === 0 ? ' (EXHAUSTED: no defense, every attack lands; a crawl for a run)' : '';
   out.push(`${me.name} (L${me.level})${me.dead ? '  ** DEAD **' : ''}  HP ${v(me.health)}  ST ${v(me.stamina)}${exhausted}  MA ${v(me.mana)}  mode ${me.combatMode}`);
   out.push(`at ${me.coords ?? 'indoors'}  cell ${me.cell}  facing ${Math.round(me.heading)}° (${compassPoint(me.heading)})${me.task ? `  task: ${me.task}` : ''}`);
+  if (obs.arrivalHeld) out.push(`HELD: ${obs.arrivalHeld}`);
   if (obs.tasksEnded?.length) for (const t of obs.tasksEnded) out.push(`ENDED since your last look: ${t}`);
   if (obs.vitae) out.push(obs.vitae);
   // Coins and trade notes together (moneyLine: what a death takes, what a vendor takes as payment).

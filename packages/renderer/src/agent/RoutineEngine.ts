@@ -820,6 +820,7 @@ export class RoutineEngine {
     return true;
   }
   private useHeldNoted = false;
+  private arrivalHeldNoted = false;
 
   /** Whether the player's own action holds the routine now (handOver). */
   isHeld(): boolean {
@@ -1558,6 +1559,11 @@ export class RoutineEngine {
    * drop to peace when there's nothing to do (Peace Mode When Idle).
    */
   private macroStep(p: RoutineProfile): void {
+    // The server holds the arrival: no fight, cast or walk can work, and standing here is no fault of the route's. A
+    // meta's own rules still run (tickStep), so one that recalls can get out.
+    const held = this.api.arrivalHeldText() !== null;
+    if (held !== this.arrivalHeldNoted) { this.arrivalHeldNoted = held; this.note(held ? 'holding still: the server has not finished your arrival (still in the portal bubbles)' : 'carrying on: the server let you in'); }
+    if (held) { this.navWhy = null; this.navStill = null; return; }
     const st = this.settings;
     const range = Math.max(0, Number(st.AttackDistance) || 0);
     const approach = Math.max(0, Number(st.ApproachDistance) || 0);
