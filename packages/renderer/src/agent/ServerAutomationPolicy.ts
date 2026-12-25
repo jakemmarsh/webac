@@ -130,7 +130,7 @@ export function mtOptionActs(path: string): boolean {
  * not named here acts, or may (a new one is refused until it is listed).
  */
 export const AGENT_READ_METHODS: ReadonlySet<string> = new Set([
-  'status', 'observe', 'self', 'vitals', 'events', 'waitFor', 'wait', 'inventory', 'spells', 'spellBars', 'characterSheet', 'corpses',
+  'status', 'observe', 'self', 'vitals', 'events', 'waitFor', 'wait', 'inventory', 'junkChecked', 'bulkInventory', 'spells', 'spellBars', 'characterSheet', 'corpses',
   'map', 'probe', 'where', 'itemPalettes', 'keys', 'vendor', 'vendorData', 'trace', 'routineStats', 'routineStatus', 'acting',
   'screenshot', 'journalLoad',
 ]);

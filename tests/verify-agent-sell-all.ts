@@ -163,7 +163,8 @@ describe('ac_sell all=true', () => {
     expect(lines[lines.indexOf('NOT sold (1):') + 1]).toBe('Drudge Charm ×3 #80003004: Blacksmith, Tailor do not buy its kind (item type 0x80); no known vendor within 80 m takes it');
     expect(r.message).toContain('kept (food, a potion or a healing kit): Crude Healing Kit #80003013, Apple #80003014');
     expect(r.message).toContain('kept (ammunition for the weapon you hold): Arrow ×200 #80003012');
-    expect(r.message).toContain('kept (a kind kept (key, gem, scroll or book, spell component, mana stone, salvage)): Sturdy Iron Key #80003015, Portal Gem #80003016, Lead Scarab #80003017');
+    expect(r.message).toContain('kept (a key, keyring or lockpick): Sturdy Iron Key #80003015');
+    expect(r.message).toContain('kept (a kind kept (key, gem, scroll or book, spell component, mana stone, salvage)): Portal Gem #80003016, Lead Scarab #80003017');
   });
 
   it('what stays for one reason is one line, whatever the count', async () => {
@@ -281,5 +282,137 @@ describe('ac_sell all=true', () => {
     expect(TOOL_BY_NAME.get('ac_sell')!.props.all).toBeTruthy();
     expect(sellAllArgs({ all: true, keep: 'Yumi', match: 'Sword', notes: true, max_vendors: 2, dry_run: 'true' })).toEqual({ match: 'Sword', keep: 'Yumi', notes: true, maxVendors: 2, dryRun: true });
     expect(sellAllArgs({ all: true })).toEqual({});
+  });
+
+  describe('BUG.agent-sell-all-full-pack: a sale the server refuses for your packs is not the vendor refusing the goods', () => {
+    const NO_ROOM = 'You do not have enough free pack space to sell that!';
+    /** ACE HandleActionSellItem: the payout's new coin stacks must fit the free slots before the goods are taken; else nothing is sold. */
+    const aceSale = (say = NO_ROOM): void => {
+      // Appraised, none of them attuned.
+      host.appraisalData = () => ({ int: {}, float: {}, string: {}, bool: {}, did: {}, spells: [] });
+      const h = host as unknown as { vendorSellMany: (gs: number[]) => number[] };
+      const many = h.vendorSellMany, one = host.vendorSell;
+      const fits = (gs: number[]): boolean => {
+        const pays = gs.reduce((t, g) => { const i = host.inv.find((x) => x.guid === g); return t + (i?.value ?? 0) * (i?.stack ?? 1); }, 0);
+        return Math.ceil(pays / 25_000) <= host.freeSlots;
+      };
+      h.vendorSellMany = (gs) => { if (fits(gs)) return many(gs); sales.push({ vendor: host.vendorOpen!.guid, items: [...gs] }); api.pushChat(say, 0x0); return gs; };
+      host.vendorSell = (g, n) => { if (fits([g])) return one(g, n); sales.push({ vendor: host.vendorOpen!.guid, items: [g] }); api.pushChat(say, 0x0); return true; };
+    };
+
+    it('full: says so with a junk item to drop, goes to no other vendor, drops nothing and blames no vendor', async () => {
+      host.freeSlots = 0;
+      aceSale();
+      const had = host.inv.length;
+      const r = (await settle(api, host, sellAll({ notes: true }), 240_000))!;
+      expect(r.ok).toBe(false);
+      expect(r.noRoom).toBe(true);
+      expect(r.message).toMatch(/^sell-all: sold 0 items at 0 vendors for 0 pyreals.*; stopped: no pack space for the coins, which every vendor would refuse the same way\n {2}your pack is full: the coins a sale pays need a free item slot before the goods are taken, so every vendor refuses every sale, big or small\. Free one slot, then sell again\. For one: Undead Arm #8000301c, which no vendor buys \(ac_drop, unless a quest wants it\)\. Nothing was dropped/);
+      expect(r.message.match(/your pack is full/g)).toHaveLength(1);
+      expect(sales).toHaveLength(1);
+      expect(r.message).not.toMatch(/would not take|did not take it|does not buy|do not buy/);
+      expect(r.message).toMatch(/not refused for what it is: Blacksmith's sale was refused for your packs/);
+      expect(host.inv).toHaveLength(had);
+    });
+
+    it('full: a worthless item not appraised yet is not offered as one to drop (it may be an attuned quest token)', async () => {
+      host.freeSlots = 0;
+      aceSale();
+      const h = host as unknown as { appraisalData?: (g: number) => unknown };
+      h.appraisalData = () => null;
+      const unknown = (await settle(api, host, sellAll(), 240_000))!;
+      expect(unknown.message).toMatch(/your pack is full/);
+      expect(unknown.message).not.toMatch(/For one: |Undead Arm #8000301c, which no vendor/);
+      expect(unknown.message).toMatch(/The cheapest thing you could part with is /);
+      // Nor a spell component, cheaper than the rest though it is.
+      host.inv.push({ guid: 0x80003099, name: 'Chorizite', where: 'pack', itemType: 0x1000, value: 5 } as never);
+      const kept = (await settle(api, host, api.sell(SWORD), 20_000))!;
+      expect(kept.message).toMatch(/The cheapest thing you could part with is (?!Chorizite)/);
+    });
+
+    it('a slot freed while the sale was refused: the same vendor is offered them once more, and the route goes on', async () => {
+      host.freeSlots = 0;
+      aceSale();
+      const h = host as unknown as { vendorSellMany: (gs: number[]) => number[] };
+      const many = h.vendorSellMany;
+      h.vendorSellMany = (gs) => { const sent = many(gs); host.freeSlots = 1; return sent; };
+      const r = (await settle(api, host, sellAll(), 240_000))!;
+      expect(r.ok, r.message).toBe(true);
+      expect(sales).toEqual([{ vendor: SMITH, items: [SWORD, HELM] }, { vendor: SMITH, items: [HELM, SWORD] }, { vendor: TAILOR, items: [SHIRT, RING] }]);
+      expect(r.message).not.toMatch(/pack is full/);
+    });
+
+    it('one free slot and a payout of more than one coin stack: sold in parts that fit it', async () => {
+      host.freeSlots = 1;
+      aceSale();
+      shops = [shops[0]];
+      host.inv = [1, 2, 3].map((n) => ({ guid: 0x80003200 + n, name: `Jewelled Sword ${n}`, where: 'main pack', itemType: 0x1, value: 12_000 }) as AgentItem);
+      const r = (await settle(api, host, sellAll(), 240_000))!;
+      expect(r.ok, r.message).toBe(true);
+      expect(host.inv).toEqual([]);
+      expect(sales.map((x) => x.items.length)).toEqual([3, 2, 1]);
+    });
+
+    it('one free slot, one thing worth more than a coin stack: said, and not asked for ever', async () => {
+      host.freeSlots = 1;
+      aceSale();
+      host.inv = [{ guid: 0x80003200, name: 'Jewelled Sword', where: 'main pack', itemType: 0x1, value: 60_000 } as AgentItem];
+      const r = (await settle(api, host, sellAll(), 240_000))!;
+      expect(r.ok).toBe(false);
+      expect(r.message).toMatch(/your packs have only 1 free item slot, too few for what this sale pays: the coins need one per 25,000 pyreals/);
+      expect(sales).toHaveLength(2);
+    });
+
+    it('too encumbered for the coins: the same, in its own words', async () => {
+      host.freeSlots = 0;
+      aceSale('You are too encumbered to sell that!');
+      const r = (await settle(api, host, sellAll(), 240_000))!;
+      expect(r.message).toMatch(/stopped: too encumbered for the coins/);
+      expect(r.message).toMatch(/you are too encumbered for the coins this sale pays/);
+      expect(r.noRoom).toBeUndefined();
+      expect(sales).toHaveLength(1);
+    });
+
+    it('a server too busy for the sale is asked once more', async () => {
+      const h = host as unknown as { vendorSellMany: (gs: number[]) => number[] };
+      const many = h.vendorSellMany;
+      let n = 0;
+      h.vendorSellMany = (gs) => { if (n++) return many(gs); api.pushChat("You're too busy!", 0x0); return gs; };
+      const r = (await settle(api, host, sellAll(), 240_000))!;
+      expect(r.message).toMatch(/sold 4 items at 2 vendors/);
+      expect(r.message).not.toMatch(/would not take/);
+    });
+
+    it('ac_sell of one item, and of a list one at a time, gives the same reason and stops asking', async () => {
+      host.freeSlots = 0;
+      aceSale();
+      openShop(shops[0]);
+      const one = (await settle(api, host, api.sell(SWORD), 20_000))!;
+      expect(one.ok).toBe(false);
+      expect(one.noRoom).toBe(true);
+      expect(one.message).toMatch(/Iron Sword was not sold\n.*free pack space to sell that!\nyour pack is full: .*Undead Arm/);
+      // With no junk in the pack, the cheapest thing.
+      host.inv = loot();
+      delete (host as unknown as { vendorSellMany?: unknown }).vendorSellMany;
+      sales.length = 0;
+      const list = (await settle(api, host, api.sellListAt([SWORD, HELM], null), 40_000))!;
+      expect(list.noRoom).toBe(true);
+      expect(sales).toHaveLength(1);
+      expect(list.message).toMatch(/not offered \(the same refusal\)/);
+      expect(list.message).toMatch(/The cheapest thing you could part with is Drudge Charm #80003004 \(worth 25\)/);
+    });
+
+    it("a routine's Sell by Loot Rules stops at the first such refusal and says why (was: every item asked, then \"nothing to sell\")", async () => {
+      host.freeSlots = 0;
+      aceSale();
+      openShop(shops[0]);
+      const rule = (name: string) => ({ action: 'sell', match: { name } });
+      const p = { name: 'x', loot: [rule('Iron Sword'), rule('Iron Helm')] };
+      const act = (api.routine as unknown as { act(a: unknown, p: unknown): Promise<AgentResult> }).act.bind(api.routine);
+      const r = (await settle(api, host, act({ kind: 'sell-by-loot-rules' }, p), 40_000))!;
+      expect(sales, r.message).toHaveLength(1);
+      expect(r.ok).toBe(false);
+      expect(r.message).toMatch(/^sold nothing: your pack is full/);
+    });
   });
 });

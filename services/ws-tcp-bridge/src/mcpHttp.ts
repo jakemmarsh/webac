@@ -171,7 +171,7 @@ export async function handleMcp(
   for await (const c of req) { size += (c as Buffer).length; if (size > MAX_BODY) { send(413, { error: 'too large' }); return; } chunks.push(c as Buffer); }
   let body: unknown;
   try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { send(400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }); return; }
-  const view = (k: string) => { const e = relay.entry(k); const p = policy(k); return { account: accountLabel(k, who.keys), tab: (!e ? relay.reconnecting(k) ? 'back-soon' : 'none' : e.relayOn ? 'on' : 'off') as HostedConnection['tab'], character: e?.character ?? null, screen: e?.screen ?? null, ...(p ? { policy: p } : {}) }; };
+  const view = (k: string) => { const e = relay.entry(k); const p = policy(k); return { account: accountLabel(k, who.keys), tab: (relay.reconnecting(k) ? 'back-soon' : !e ? 'none' : e.relayOn ? 'on' : 'off') as HostedConnection['tab'], character: e?.character ?? null, screen: e?.screen ?? null, ...(p ? { policy: p } : {}) }; };
   const tabName = (k: string): string => { const c = relay.entry(k)?.character; return `account ${accountLabel(k, who.keys)}${c ? ` (${c})` : ''}`; };
   let keys = who.keys;
   const scopeOf = (k: string): 'any' | string[] => who.scopes?.[k] ?? who.scope;
@@ -201,6 +201,8 @@ export async function handleMcp(
       // The tab's world forbids automation: refused here, whatever the grant or the tab's switch says.
       const forbidden = policy(key);
       if (forbidden) throw new Error(forbidden);
+      // Its unpair time and its character are known only once it has said (the two checks below).
+      await relay.ready(key);
       const e = relay.entry(key);
       // The tab unpaired after this grant was made (it remembers across bridge restarts).
       if (who.createdAt !== undefined && e && who.createdAt < e.revokedBefore) throw new Error('this connection was disconnected in the game (/automation unpair); the player connects the webAC connector again to use it');

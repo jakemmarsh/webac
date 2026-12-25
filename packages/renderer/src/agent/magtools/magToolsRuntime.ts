@@ -12,6 +12,7 @@
 import { MtCombatParser, MtCombatTracker, MtManaTracker, MtCommands, MtIdentWatcher, MtOptions, type MtCombatSnapshot, type MtManaReads, mtItemInfoLine, mtLootVerdict, mtPrintsItem, type LootRule, type MtHost, type MtItemData, type MtObject, type MtOptionStorage, type MtSpellInfo } from '@ac/shared';
 import { MtAutopacker, MtAutoTradeAccept, MtAutoTradeAdd, MtChatFilter, MtLoginCommands, mtAutopackPlacement, mtAutopackRulePacks, mtEnabledFilters, mtHidesStatusText, mtIsAutopackTrigger, mtLogOutOnDeath, mtMinuteOfDay, mtOneTouchHeal, mtOpenMainPackOnLogin, mtTradeRuleVerdict, readMtTradeWhitelist, writeMtTradeWhitelist, type MtChatLine, type MtKeepPacks, type MtPackItem, type MtSenderClass, type MtTradeVerdict } from '@ac/shared';
 import type { AgentApi } from '../AgentApi.ts';
+import { bulkKeepReason } from '../format.ts';
 import { lootRuleFor, needsExamination, type ItemProps } from '../RoutineEngine.ts';
 import { decalObjectClass } from '../decalObjectClass.ts';
 import { ChatMessageType, MtChatLogger, MtCommandLists, MtCorpseTracker, MtInventoryTracker, MtPlayerTracker, mtCopyInventoryInfo, mtIsIncantation, mtItemInfo, mtLine, type MtCommandScope, type MtInventoryExportItem, type MtInventoryToolItem, type MtTextStore } from '@ac/shared';
@@ -192,7 +193,8 @@ export class MagToolsRuntime {
       busy: () => (x.tidyBusy?.() ?? false) || api.useInFlight(),
     }, now);
     this.tradeAdd = new MtAutoTradeAdd({
-      inventory: () => api.inventory().map((i) => ({ id: i.guid >>> 0, name: i.name, equipped: i.where === 'equipped' })),
+      // What no bulk path parts with (your foci, packs, shortcut bar, gear worn this session) is passed over as worn items are.
+      inventory: () => api.inventory().map((i) => ({ id: i.guid >>> 0, name: i.name, equipped: bulkKeepReason(i, { ruled: true }) !== null })),
       profile: (partner) => {
         const rules = lootSetNamed(x.lootSets?.(), partner);
         return rules ? (item) => this.tradeVerdict(rules, item.id) : null;

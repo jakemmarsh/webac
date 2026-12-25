@@ -114,4 +114,53 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('T
       }
     }
   }, 200_000);
+
+  /**
+   * BUG.agent-use-portal-first-walk-fails (2026-12-25): ac_use on the Town Network portal from beside the Jeweler and the
+   * Elder Shaman (both outside the fort's wall, the portal inside it) failed on the first call of every trip. The people of
+   * the town as ace_world places them; going into the portal is the body within its disk (setup 0x020001B3, radius 1.919).
+   */
+  describe('ac_use of the portal inside, from the Jeweler, the Elder Shaman and the far side', () => {
+    const npc = (guid: number, x: number, y: number, w: number, z: number, setupId = 0x02000a7d) =>
+      ({ guid, name: `Townsman ${guid & 0xff}`, cell: cellAt([x, y]), x, y, z: 120.006, quat: { w, x: 0, y: 0, z }, setupId, itemType: 0x10, physicsState: 0x408, wcid: 0, locked: false, door: false });
+    const PEOPLE = [
+      npc(0x71db601a, 150.216, 131.888, 0.717363, 0.6967, 0x02000ab7), npc(0x71db601b, 164.243, 67.417, -0.585567, -0.810624),
+      npc(0x71db601c, 178.826, 109.506, 0.998436, -0.0559), npc(0x71db601d, 149.115, 56.002, 0.90876, -0.417319),
+      npc(0x71db601f, 173.319, 165.358, 0.657116, -0.753789), npc(0x71db6020, 154.257, 66.701, 0.761113, -0.64862),
+      npc(0x71db6021, 163.192, 53.924, 0.986886, -0.161419),
+    ];
+    const NETWORK = 0x71db6034;
+    const go = async (from: readonly [number, number], how: 'use' | 'walk', speed = 8) => {
+      const h = host = new DungeonHost(speed === 8 ? nav : { ...nav, runSpeed: speed }, { portal: openDat(DAT_PATHS.portal), cell: openDat(DAT_PATHS.cell) }, LB, { fixtures: [gate, ...PEOPLE], serverMoveTo: true, creatures: true });
+      h.add({ guid: NETWORK, name: 'Portal to Town Network', cell: cellAt([181.401, 93.589]), x: 181.401, y: 93.589, z: 120.198, itemType: 0x10000, objectDescFlags: 0x40000, useability: 32, physicsState: 0xc0c });
+      (h as unknown as { objectReach: (g: number) => number }).objectReach = (g) => (g === NETWORK ? 1.919 : g >>> 8 === 0x71db60 ? 0.5 : 0);
+      let entered = false;
+      const r = await h.run(cellAt(from), { x: from[0] % 192, y: from[1], z: nav.kit.floor(OX + from[0], OY + from[1], 121)! },
+        (api) => (how === 'use' ? api.use(NETWORK) : api.walkTo(NETWORK, { within: 3 })), {
+          maxMs: 200_000, each: () => {
+            const x = (h.me.cell >>> 24) * 192 + h.me.x - OX, y = ((h.me.cell >>> 16) & 255) * 192 + h.me.y - OY;
+            if (!entered && Math.hypot(x - 181.401, y - 93.589) < 1.84) { entered = true; (h as unknown as { screen: () => string }).screen = () => 'portal-space'; }
+          },
+        });
+      return { r, entered, trace: h.traces.join('\n') };
+    };
+
+    it.each([
+      // The first search spent all its points on the near side of the wall, which is no answer: it went no wider and said "walls all round".
+      ['the Jeweler, at a run', [149.1, 58.5], 8],
+      // 57 s of way round for a portal 49 m off: the use gave the walk the straight line's 46 s, and stopped it on its way in.
+      ['east of the fort, at 4 m/s', EAST_0D, 4],
+      ['the Elder Shaman', [152.5, 131.9], 8],
+    ] as const)('ac_use goes in on the first call: %s', async (_n, from, speed) => {
+      const { r, entered, trace } = await go(from, 'use', speed);
+      expect(r, trace).toMatchObject({ ok: true });
+      expect(entered, trace).toBe(true);
+    }, 200_000);
+
+    it.each([['the Jeweler', [149.1, 58.5]], ['the Elder Shaman', [152.5, 131.9]]] as const)('ac_walk_to within=3 from %s arrives beside it and does not go in', async (_n, from) => {
+      const { r, entered, trace } = await go(from, 'walk');
+      expect(r, trace).toMatchObject({ ok: true });
+      expect(entered, trace).toBe(false);
+    }, 200_000);
+  });
 });

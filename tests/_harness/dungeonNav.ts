@@ -29,6 +29,8 @@ export interface DungeonNav {
   runSpeed: number;
   /** Built from DungeonNavOptions.world: several landblocks, so a walk may cross from one into the next. */
   town: boolean;
+  /** Built from DungeonNavOptions.surface or .world: outdoor movement over real terrain. */
+  surface: boolean;
   /**
    * One frame of the player's own grounded move, as main.ts's frame loop runs it: stepPlayerMovement by (dx, dy)
    * through `slide` (the body's one sliding normal, kept by the caller across frames), then the frame's ground
@@ -254,5 +256,5 @@ export async function dungeonNav(landblock: number, opts: DungeonNavOptions = {}
     const g = frameGround(from.x, from.y, r.x, r.z, from.z);
     return { x: r.x, y: r.z, z: g ?? from.z };
   };
-  return { col, probe, kit, stepDown, stepBody, runSpeed, town: !!opts.world };
+  return { col, probe, kit, stepDown, stepBody, runSpeed, town: !!opts.world, surface };
 }

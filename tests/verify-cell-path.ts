@@ -108,8 +108,11 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('t
     // floors (2026-10-10) the route walks down it rather than falling (a fall costs DROP_PENALTY_M).
     const direct = findRoute(g, 0x860202C5, v(129, -140, 0), 0x86020169, to)!;
     expect(direct.every((p) => p.drop === undefined)).toBe(true);
-    expect(direct.some((p) => p.floor && Math.hypot(p.x - 130, p.y + 130, p.z) < 0.01)).toBe(true);
-    const fallOnly = findRoute(g, 0x860202C5, v(129, -140, 0), 0x86020169, to, [v(130, -130, 0)])!;
+    // By the stair's top, in the opening's corner (BUG.agent-walk-catwalk-no-floor; the middle, (130, -130), is air over the
+    // stair). Walked live 2026-12-25: 0x860202C2 to 0x86020169 goes down at (124-126, -126 to -128).
+    const head = direct.find((p) => p.floor)!;
+    expect(Math.hypot(head.x - 125.6, head.y + 127.2, head.z)).toBeLessThan(0.1);
+    const fallOnly = findRoute(g, 0x860202C5, v(129, -140, 0), 0x86020169, to, [head])!;
     expect(fallOnly.some((p) => p.floor && p.drop === 6 && Math.hypot(p.x - 130, p.y + 140, p.z) < 0.01)).toBe(true);
     const around = findRoute(g, 0x860202C5, v(129, -140, 0), 0x86020169, to, [opening])!;
     expect(around).not.toBeNull();

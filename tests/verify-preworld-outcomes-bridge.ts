@@ -42,6 +42,10 @@ describe('sanitizeClientPreworld', () => {
     expect(sanitizeClientPreworld(p)).toEqual(p);
   });
 
+  it('keeps the AI pairing page as its own screen', () => {
+    expect(sanitizeClientPreworld({ ...pagePayload(), outcome: 'page_left', screen: 'ai-connect' })).toMatchObject({ outcome: 'page_left', screen: 'ai-connect' });
+  });
+
   it('drops unknown fields and every value that is not a code, number or listed identifier', () => {
     const ev = sanitizeClientPreworld({
       ...pagePayload(),

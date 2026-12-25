@@ -24,6 +24,12 @@ export interface RelayEntry {
   /** server key + account (routinesServer + the CharacterList's account). */
   key: string;
   relayOn: boolean;
+  /**
+   * The tab has said whether its switch is on (a state frame). False from the registration (a handover's adopt, a login's
+   * CharacterList, a relay link) until its first one, moments later: until then `relayOn` false means "not known yet".
+   */
+  announced: boolean;
+  registeredAt: number;
   /** The tab's last unpair (ms): grants made before it are refused (oauth.ts header). */
   revokedBefore: number;
   character: string | null;
@@ -92,9 +98,10 @@ export class AgentRelay {
    */
   constructor(private readonly now: () => number = () => Date.now(), private readonly resumed = false, private readonly holdMs = RECONNECT_HOLD_MS) { this.startedAt = now(); }
 
-  /** Whether this account's missing tab (any account's, with no key) is likely on its way back. */
+  /** Whether this account's missing tab (any account's, with no key) is likely on its way back, or just is and hasn't said if its switch is on. */
   reconnecting(key: string | null = null): boolean {
-    if (key && this.byKey.has(key)) return false;
+    const e = key ? this.byKey.get(key) : undefined;
+    if (e) return !e.announced && this.now() - e.registeredAt < RECONNECT_WINDOW_MS;
     if (this.resumed && this.now() - this.startedAt < RECONNECT_WINDOW_MS) return true;
     const at = key ? this.droppedAt.get(key) : undefined;
     return at !== undefined && this.now() - at < RECONNECT_WINDOW_MS;
@@ -111,14 +118,24 @@ export class AgentRelay {
     return false;
   }
 
+  /**
+   * Wait for the account's tab when it is on its way back, until it has said whether its switch is on; RECONNECTING when
+   * it doesn't in time. A registered tab that hadn't said yet was answered TAB_OFF: in prod a new bridge adopted a
+   * session at 22:27:58.591Z, the tab's first frames came 28 ms later, and a call between the two was told that the
+   * player had switched AI play off (2026-12-24). A tab that says it is off is off at once.
+   */
+  async ready(key: string): Promise<void> {
+    if (this.reconnecting(key) && !(await this.awaitBack(() => !!this.byKey.get(key)?.announced, key)) && this.reconnecting(key)) throw new Error(RECONNECTING);
+  }
+
   /** A logged-in session's tab (the latest login of an account replaces the earlier one, as the server does). */
   register(peer: RelayPeer, key: string): RelayEntry {
     const old = this.byKey.get(key);
     if (old && old.peer !== peer) this.supersede(old);
     const existing = this.byPeer.get(peer);
     // (A superseded entry of this same socket, still answering old calls, becomes the account's again.)
-    if (existing) { existing.key = key; this.byKey.set(key, existing); return existing; }
-    const e: RelayEntry = { peer, key, relayOn: false, revokedBefore: 0, ownerSent: new Set(), parts: new Map(), character: null, screen: null, pending: new Map(), updatedAt: this.now() };
+    if (existing) { if (existing.key !== key) { existing.relayOn = false; existing.announced = false; existing.registeredAt = this.now(); } existing.key = key; this.byKey.set(key, existing); return existing; }
+    const e: RelayEntry = { peer, key, relayOn: false, announced: false, registeredAt: this.now(), revokedBefore: 0, ownerSent: new Set(), parts: new Map(), character: null, screen: null, pending: new Map(), updatedAt: this.now() };
     this.byKey.set(key, e);
     this.byPeer.set(peer, e);
     return e;
@@ -148,7 +165,7 @@ export class AgentRelay {
     this.byPeer.delete(peer);
     if (this.byKey.get(e.key) === e) {
       this.byKey.delete(e.key);
-      if (e.relayOn) {
+      if (e.relayOn || !e.announced) {
         this.droppedAt.set(e.key, this.now());
         if (this.droppedAt.size > 1000) for (const [k, at] of this.droppedAt) if (this.now() - at > RECONNECT_WINDOW_MS) this.droppedAt.delete(k);
       }
@@ -172,7 +189,7 @@ export class AgentRelay {
     // A superseded socket only answers the calls it was sent: the account's state is the newer socket's. With the
     // newer one gone (it closed first), this one is the account's again.
     if (f.kind === 'state' && this.byKey.get(e.key) !== e) { if (this.byKey.has(e.key)) return true; this.byKey.set(e.key, e); }
-    if (f.kind === 'state') { e.relayOn = f.relay; e.character = f.character; e.screen = f.screen; e.revokedBefore = f.revokedBefore; return true; }
+    if (f.kind === 'state') { e.relayOn = f.relay; e.announced = true; e.character = f.character; e.screen = f.screen; e.revokedBefore = f.revokedBefore; return true; }
     if (f.kind === 'part') {
       // Only for a call still waiting; the slices join back into the agentResult text.
       if (!e.pending.has(f.id)) return true;
@@ -228,8 +245,7 @@ export class AgentRelay {
    * the tab's own lines ("[ChatGPT] …"). A tab that just dropped is waited for a while (awaitBack).
    */
   async call(key: string, method: string, args: unknown[] = [], deadlineMs = 30_000, app: string | null = null): Promise<unknown> {
-    // Back means playing again: a tab registers a moment before it says its switch is on.
-    if (!this.byKey.has(key) && this.reconnecting(key) && !(await this.awaitBack(() => !!this.byKey.get(key)?.relayOn, key)) && !this.byKey.has(key)) throw new Error(RECONNECTING);
+    if (this.reconnecting(key)) await this.ready(key); // a call to a tab that is here goes out at once
     const e = this.byKey.get(key);
     if (!e) throw new Error(NOT_OPEN);
     if (!e.relayOn) throw new Error(TAB_OFF);

@@ -18,6 +18,7 @@ import { CellLandblock } from '@ac/dat-parser/file-types/CellLandblock.js';
 import { EnvCell } from '@ac/dat-parser/file-types/EnvCell.js';
 import { Environment, type CellStruct } from '@ac/dat-parser/file-types/Environment.js';
 import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
+import { pointInCell } from '../world/cellContainment.js';
 import { GfxObj } from '@ac/dat-parser/file-types/GfxObj.js';
 import { LandblockInfo } from '@ac/dat-parser/file-types/LandblockInfo.js';
 import { SetupModel } from '@ac/dat-parser/file-types/SetupModel.js';
@@ -57,7 +58,9 @@ export interface Vec3 { x: number; y: number; z: number }
  * a point no body stands on ("no way into the doorway at (424.0, 30655.0) (something stands in it)") before a wide
  * search walked straight through (both stream players, ten times in an hour, 2026-10-19 13:46–14:47Z).
  */
-export interface CellDoor { a: number; b: number; at: Vec3; normal: Vec3; height?: number; bottom?: number; below?: number; climb?: boolean; slanted?: boolean; landing?: number | null; landingCell?: number; grounded?: boolean }
+export interface CellDoor { a: number; b: number; at: Vec3; normal: Vec3; height?: number; bottom?: number; below?: number; climb?: boolean; slanted?: boolean; landing?: number | null; landingCell?: number; grounded?: boolean;
+  /** The opening's own polygon (landblock frame): what lies in a horizontal one, seen from above (decksOf). */
+  outline?: Vec3[] }
 
 /** PhysicsGlobals.FloorZ: the least normal.z a walkable polygon has (ACE ObjectInfo.GetWalkableZ). */
 const FLOOR_Z = 0.66417414618662751;
@@ -158,10 +161,12 @@ const SHAFT_REACH_M = 6;
  */
 function shaftLanding(doors: Map<number, CellDoor[]>, floors: Map<number, FloorPoly[]>, d: CellDoor): { z: number; cell: number } | null {
   let cell = d.below!, top = d.at.z;
+  // The opening right under the point first, then the nearest.
+  const under = (e: CellDoor): boolean => !!e.outline && insideXY(e.outline, d.at.x, d.at.y);
   for (let i = 0; i < 16; i++) {
     const down = (doors.get(cell) ?? [])
       .filter((e) => e.b !== 0xFFFF && Math.abs(e.normal.z) > 0.7 && e.below === e.b && e.at.z < top - 0.01)
-      .sort((p, q) => Math.hypot(p.at.x - d.at.x, p.at.y - d.at.y) - Math.hypot(q.at.x - d.at.x, q.at.y - d.at.y))[0];
+      .sort((p, q) => Number(under(q)) - Number(under(p)) || Math.hypot(p.at.x - d.at.x, p.at.y - d.at.y) - Math.hypot(q.at.x - d.at.x, q.at.y - d.at.y))[0];
     if (!down || Math.hypot(down.at.x - d.at.x, down.at.y - d.at.y) > SHAFT_REACH_M) return null;
     const f = floorUnder(floors.get(down.b) ?? [], d.at.x, d.at.y, down.at.z);
     if (f !== null) return { z: f, cell: down.b };
@@ -179,6 +184,37 @@ function floorUnder(floors: FloorPoly[], x: number, y: number, top: number): num
     if (z <= top + 0.05 && (best === null || z > best)) best = z;
   }
   return best;
+}
+
+/** A polygon's area (m²). */
+function areaOf(pts: Vec3[]): number {
+  let x = 0, y = 0, z = 0;
+  for (let i = 1; i + 1 < pts.length; i++) {
+    const a = { x: pts[i].x - pts[0].x, y: pts[i].y - pts[0].y, z: pts[i].z - pts[0].z };
+    const b = { x: pts[i + 1].x - pts[0].x, y: pts[i + 1].y - pts[0].y, z: pts[i + 1].z - pts[0].z };
+    x += a.y * b.z - a.z * b.y; y += a.z * b.x - a.x * b.z; z += a.x * b.y - a.y * b.x;
+  }
+  return Math.hypot(x, y, z) / 2;
+}
+
+/**
+ * Give each doorway its own opening. One polygon of a cell can carry several portals: Bellig Tower's upper cell
+ * 0x01D401BA has one 10 × 10 m floor polygon for its openings into 0x01D40192, 0193 and 0194, and only those cells' own
+ * polygons say which part of it is whose. Read off the shared polygon, all three openings had the square's middle for
+ * their centre, and what lies under each (landing: 0192's deck at the opening) was looked for in the wrong place. The
+ * two sides of a portal name each other (EnvCell CellPortal OtherPortalId, ACE CellPortal.cs), so where the other side's
+ * polygon is the smaller, the opening is that one. It is kept as the door's `outline`.
+ */
+function ownOpenings(copies: Map<CellDoor, { pts: Vec3[]; other: string }>, byPortal: Map<string, CellDoor>): void {
+  const area = new Map([...copies].map(([d, c]) => [d, areaOf(c.pts)]));
+  const own = new Map([...copies.keys()].map((d) => [d, { at: d.at, height: d.height, bottom: d.bottom }]));
+  for (const [d, c] of copies) {
+    const o = byPortal.get(c.other);
+    const theirs = o && o.b === d.a ? copies.get(o) : undefined;
+    const smaller = theirs && area.get(o!)! < area.get(d)! * 0.98;
+    if (smaller) Object.assign(d, own.get(o!));
+    d.outline = smaller ? theirs.pts : c.pts;
+  }
 }
 
 export interface CellGraph {
@@ -200,6 +236,8 @@ export interface CellGraph {
   exitFloors?: Map<CellDoor, FloorPoly[]>;
   /** Cell id → its walkable polygons (its own and its statics'), landblock frame: which cell a point stands in (floorsAt). */
   floors?: Map<number, FloorPoly[]>;
+  /** Whether point `p` (landblock frame) is inside cell `cell` (its CellStruct's cell BSP). */
+  inCell?: (cell: number, p: Vec3) => boolean;
   /**
    * False when a file it needed was not readable yet (a streamed set's miss: the read returns null and
    * the fetch starts), so the graph may lack doors. Don't keep it; build it again on the next route.
@@ -236,6 +274,10 @@ export function loadCellGraph(cellDat: DatDatabase, portalDat: DatDatabase, land
   const doors = new Map<number, CellDoor[]>();
   const centers = new Map<number, Vec3>();
   const floors = new Map<number, FloorPoly[]>();
+  // Each door's polygon and its other side's copy (that cell's portal OtherPortalId), and every door by cell:portal.
+  const copies = new Map<CellDoor, { pts: Vec3[]; other: string }>();
+  const byPortal = new Map<string, CellDoor>();
+  const bodies = new Map<number, { root: CellStruct['cellBSP']['rootNode']; frame: Frame }>();
   let complete = true;
   // The landblock's LandblockInfo says how many EnvCells it has (NumCells, numbered from 0x0100; any past them are
   // orphans). Without it, read on until the first gap. A streamed store answers a cell still in flight with null:
@@ -263,6 +305,7 @@ export function loadCellGraph(cellDat: DatDatabase, portalDat: DatDatabase, land
         if (!r.ok) complete = false;
       }
       floors.set(id, fl);
+      bodies.set(id, { root: struct.cellBSP?.rootNode, frame: cell.position });
     }
     if (struct) {
       let cx = 0, cy = 0, cz = 0, k = 0;
@@ -273,7 +316,7 @@ export function loadCellGraph(cellDat: DatDatabase, portalDat: DatDatabase, land
       if (k) centers.set(id, { x: cx / k, y: cy / k, z: cz / k });
     }
     const list: CellDoor[] = [];
-    for (const p of cell.cellPortals) {
+    for (const [index, p] of cell.cellPortals.entries()) {
       const poly = struct?.polygons.get(p.polygonId);
       if (!struct || !poly || poly.vertexIndices.length === 0) continue;
       const pts = poly.vertexIndices.map((vi) => frameToParent(cell.position, struct.vertexArray.vertices.get(vi)!.origin));
@@ -288,10 +331,14 @@ export function loadCellGraph(cellDat: DatDatabase, portalDat: DatDatabase, land
       const normal = { x: nx / nl, y: ny / nl, z: nz / nl };
       const b = p.otherCellId === 0xFFFF ? 0xFFFF : (lb | p.otherCellId) >>> 0;
       const zs = pts.map((q) => q.z);
-      list.push({ a: id, b, at, normal, height: Math.max(...zs) - Math.min(...zs), bottom: Math.min(...zs) });
+      const d: CellDoor = { a: id, b, at, normal, height: Math.max(...zs) - Math.min(...zs), bottom: Math.min(...zs) };
+      list.push(d);
+      copies.set(d, { pts, other: b === 0xFFFF ? '' : `${b}:${p.otherPortalId}` });
+      byPortal.set(`${id}:${index}`, d);
     }
     doors.set(id, list);
   }
+  ownOpenings(copies, byPortal);
   // Horizontal portals: which side is below, whether its floor climbs to the opening, and where a fall through it lands.
   for (const list of doors.values()) for (const d of list) {
     if (Math.abs(d.normal.z) <= 0.7 || d.b === 0xFFFF) continue;
@@ -307,7 +354,12 @@ export function loadCellGraph(cellDat: DatDatabase, portalDat: DatDatabase, land
       d.slanted = true;
       d.climb = true;
     }
-    d.landing = floorUnder(fl, d.at.x, d.at.y, d.at.z);
+    // A deck lying in the opening with nothing of the cell under it leading up onto it is no way up, and no landing.
+    const apart = d.climb && !d.slanted ? hungDecks(fl, doors.get(below) ?? [], below, d.at.z) : [];
+    // (A cell whose whole floor is the deck is stepped onto and off through its opening: that stays level.)
+    const rest = fl.filter((f) => !apart.includes(f));
+    if (apart.length && rest.length && rest.every((f) => f.pts.every((q) => q.z < d.at.z - CLIMB_REACH_M))) d.climb = false;
+    d.landing = floorUnder(d.climb ? fl : rest, d.at.x, d.at.y, d.at.z);
     if (d.landing !== null) d.landingCell = below;
   }
   // A fall down a shaft: no floor of the cell below lies under the opening (an air cell, or a storey with its own hole
@@ -334,7 +386,12 @@ export function loadCellGraph(cellDat: DatDatabase, portalDat: DatDatabase, land
       for (const e of doors.get(d.b) ?? []) if (e.b === c && samePoint(e.at, d.at)) e.climb = true;
     }
   }
-  const graph: CellGraph = { landblock: lb, doors, centers, airCells, floors, complete };
+  const inCell = (cell: number, p: Vec3): boolean => {
+    const c = bodies.get(cell >>> 0);
+    return !c || pointInCell(c.root, c.frame.origin, c.frame.orientation, p);
+  };
+  const graph: CellGraph = { landblock: lb, doors, centers, airCells, floors, inCell, complete };
+  meetDecks(graph);
   if (info && opts.landHeightTable) {
     const r = groundExits(graph, cellDat, portalDat, info, opts.landHeightTable);
     if (!r) graph.complete = false;
@@ -350,6 +407,12 @@ export function loadCellGraph(cellDat: DatDatabase, portalDat: DatDatabase, land
  */
 export function floorsAt(g: CellGraph, x: number, y: number): Array<{ cell: number; z: number }> {
   const out: Array<{ cell: number; z: number }> = [];
+  // A deck in a floor opening: a body on it is in the cell over the opening (its spheres are), so that cell comes first.
+  for (const [cell, own] of g.floors ?? []) if (!own.length) for (const deck of decksOf(g, cell)) for (const f of deck.polys) {
+    if (!insideXY(f.pts, x, y)) continue;
+    const z = zOn(f, x, y);
+    if (z >= deck.level - BODY_CENTRE_M && !out.some((o) => o.cell === cell && Math.abs(o.z - z) < 0.05)) out.push({ cell, z });
+  }
   for (const [cell, fl] of g.floors ?? []) {
     for (const f of fl) {
       if (!insideXY(f.pts, x, y)) continue;
@@ -363,7 +426,7 @@ export function floorsAt(g: CellGraph, x: number, y: number): Array<{ cell: numb
 /**
  * Where a body stands in cell `cell` (landblock frame): on its floor under the middle of its geometry when there is
  * floor there, else on the middle of its largest walkable polygon (a ramp's, a ring corridor's). Null for a cell the
- * graph doesn't hold or one with no floor (the air over a pit). `walk_to target="0x039C0104"` named a cell, and the
+ * graph doesn't hold or one with no floor (the air over a pit); a catwalk through such a cell is its floor (decksOf). `walk_to target="0x039C0104"` named a cell, and the
  * walk took the id for an object and answered "target vanished" (Bulwark, Hollow Lair 0x039C, 2026-10-16).
  */
 /**
@@ -379,8 +442,44 @@ export function cellIdRange(g: CellGraph): { first: number; last: number } | nul
 }
 
 export function cellStandPoint(g: CellGraph, cell: number): Vec3 | null {
-  const fl = g.floors?.get(cell >>> 0);
-  if (!fl || !fl.length) return null;
+  const own = g.floors?.get(cell >>> 0) ?? [];
+  if (own.length) return middleStand(g, cell, own);
+  // No floor of its own: on a deck through it, or at the top of a stair that comes up into it, where a body's lower
+  // sphere is in this cell and not in the one under (or in none: a surface that pokes up past the opening).
+  const held = (p: Vec3): boolean => g.inCell?.(cell, { ...p, z: p.z + BODY_CENTRE_M }) ?? true;
+  const fl = standingFloors(g, cell);
+  const mid = fl.length ? middleStand(g, cell, fl) : null;
+  // The one with the most room round it: a stair's opening has its rail in it too, and the rail's flat top is the only
+  // surface wholly at the opening's height (0x0120011E: 0.6 m wide at y -41.4, the stair 3.3 m wide beside it at y -43.4),
+  // so the walk to that cell was sent onto the rail.
+  const decks = decksOf(g, cell);
+  const room = (p: Vec3): number => Math.max(0, ...decks.flatMap((d) => d.polys)
+    .filter((f) => insideXY(f.pts, p.x, p.y) && Math.abs(zOn(f, p.x, p.y) - p.z) < 0.05).map((f) => edgeRoom(f, p)));
+  let best = mid && held(mid) ? { p: mid, r: room(mid) } : null;
+  if (best && best.r >= STAND_ROOM_M) return best.p;
+  for (const d of decks) for (const f of d.polys) {
+    const p = middleOf([f], (q) => q.z >= d.level - BODY_CENTRE_M && held(q));
+    if (p && (!best || room(p) > best.r + 0.05)) best = { p, r: room(p) };
+  }
+  return best?.p ?? null;
+}
+
+/** A body's radius (m, the human Setup's 0.48): floor this far round a point all lies under it. */
+const STAND_ROOM_M = 0.48;
+
+/** How far `p` (seen from above) is from the nearest edge of `f`. */
+function edgeRoom(f: FloorPoly, p: Vec3): number {
+  let r = Infinity;
+  for (let i = 0, j = f.pts.length - 1; i < f.pts.length; j = i++) {
+    const a = f.pts[j], b = f.pts[i], dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+    const t = l2 > 1e-9 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2)) : 0;
+    r = Math.min(r, Math.hypot(a.x + dx * t - p.x, a.y + dy * t - p.y));
+  }
+  return r;
+}
+
+/** The point of `cell`'s surfaces `fl` under its middle, else the middle of the widest one. */
+function middleStand(g: CellGraph, cell: number, fl: FloorPoly[]): Vec3 {
   const c = g.centers?.get(cell >>> 0);
   if (c) {
     const under = fl.filter((f) => insideXY(f.pts, c.x, c.y)).map((f) => zOn(f, c.x, c.y)).sort((a, b) => Math.abs(a - c.z) - Math.abs(b - c.z));
@@ -398,6 +497,48 @@ export function cellStandPoint(g: CellGraph, cell: number): Vec3 | null {
 
 /** Height of polygon `f`'s plane at (x, y). */
 const zOn =(f: FloorPoly, x: number, y: number): number => (f.d - f.n.x * x - f.n.y * y) / f.n.z;
+
+/** Surfaces farther apart than this seen from above (m, their boxes) have no step between them (hungDecks). */
+const HUNG_GAP_M = 0.5;
+
+/**
+ * The surfaces of a cell that lie at the opening `top` over it and hang there: none of its other floors, nor a doorway of
+ * its own, comes within CLIMB_REACH_M of them or of what they join (boxes, so anything near counts as a way up). A pit
+ * cell's catwalk is one: Mountain Keep's 0x01D20124 has its deck at −6 and its floor at −12, and nothing between.
+ */
+function hungDecks(fl: FloorPoly[], doors: CellDoor[], cell: number, top: number): FloorPoly[] {
+  type Box = [number, number, number, number, number, number];
+  const box = (pts: Vec3[]): Box => {
+    const xs = pts.map((q) => q.x), ys = pts.map((q) => q.y), zs = pts.map((q) => q.z);
+    return [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys), Math.min(...zs), Math.max(...zs)];
+  };
+  const near = (a: Box, b: Box): boolean => a[0] <= b[1] + HUNG_GAP_M && b[0] <= a[1] + HUNG_GAP_M && a[2] <= b[3] + HUNG_GAP_M && b[2] <= a[3] + HUNG_GAP_M
+    && a[4] <= b[5] + CLIMB_REACH_M && b[4] <= a[5] + CLIMB_REACH_M;
+  const boxes = new Map(fl.map((f) => [f, box(f.pts)]));
+  // A shelf under another, no body's height between, is no step up to it: the bookcases of 0x01200116 (boards 0.4 m
+  // apart, z 0.4 to 2.8, each right under the next) read as a stair to the cell over them.
+  const covers = (t: Box, b: Box): boolean => t[4] > b[5] + 0.3 && t[4] < b[5] + 1.5
+    && t[0] <= b[0] + 0.05 && t[1] >= b[1] - 0.05 && t[2] <= b[2] + 0.05 && t[3] >= b[3] - 0.05;
+  const shelves = fl.filter((f) => fl.some((o) => covers(boxes.get(o)!, boxes.get(f)!)));
+  const steps = fl.filter((f) => !shelves.includes(f));
+  // Its doorways a body comes in by: not the openings in its ceiling.
+  const ways = doors.filter((d) => !(Math.abs(d.normal.z) > 0.7 && !d.slanted && d.at.z >= top - CLIMB_REACH_M)).map((d) => box(d.outline ?? [d.at]))
+    .map((b): Box => [b[0], b[1], b[2], b[3], b[4], b[4]]);
+  const left = new Set(steps.filter((f) => boxes.get(f)![5] >= top - CLIMB_REACH_M));
+  const out: FloorPoly[] = [];
+  while (left.size) {
+    const group = [left.values().next().value!];
+    left.delete(group[0]);
+    let hung = true;
+    for (let i = 0; i < group.length; i++) {
+      const b = boxes.get(group[i])!;
+      if (b[4] < top - CLIMB_REACH_M || ways.some((w) => near(b, w))) hung = false;
+      for (const f of steps) if (!group.includes(f) && near(b, boxes.get(f)!)) { group.push(f); left.delete(f); }
+    }
+    if (hung) out.push(...group);
+  }
+  return out.length ? [...out, ...shelves] : out;
+}
 
 /** How far apart (seen from above) two surfaces' edges may be and still join: a body's foot crosses the seam. */
 const SEAM_M = 0.25;
@@ -568,13 +709,15 @@ export interface RouteOptions {
   noLeapTo?: Vec3[];
   /**
    * Filled (when given) with every cell a body gets to from the start by the route's own rules when no route reaches the
-   * goal: the part of the dungeon you can walk (routeCutOff). Air cells are left out.
+   * goal: the part of the dungeon you can walk (routeCutOff). Air cells are left out, but for those with a deck you get onto.
    */
   reached?: Set<number>;
 }
 
 /** A leap left out (RouteOptions.noLeapTo) lands this near (m, seen from above; within 2 m of height) its landing doorway. */
 export const NO_LEAP_NEAR_M = 2.5;
+/** Whether a leap landing at doorway `d` is one left out (RouteOptions.noLeapTo). */
+const leftOut = (d: CellDoor, noLeapTo: Vec3[] | undefined): boolean => !!noLeapTo?.some((p) => Math.hypot(p.x - d.at.x, p.y - d.at.y) <= NO_LEAP_NEAR_M && Math.abs(p.z - (d.bottom ?? d.at.z)) < 2);
 /** A leap's two doorways may differ this much in sill height (m): across, not up onto a ledge. */
 export const LEAP_RISE_M = 1;
 /** A leap across a gap costs this much extra route length: a walk round up to this much longer is taken instead. */
@@ -712,7 +855,7 @@ function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number,
   const posOf = (n: string): RoutePoint => (n === START ? from : n === GOAL ? to : pos.get(n)!);
   // Doors reached by a leap across an air cell, and the gap's width.
   const leapTo = new Map<string, number>();
-  const floorSide = (n: string, c: number): boolean => (cellsOf.get(n) ?? []).some((x) => x !== c && !g.airCells?.has(x));
+  const floorSide = (n: string, c: number): boolean => (cellsOf.get(n) ?? []).some((x) => x !== c && (!g.airCells?.has(x) || decksAt(g, x, door.get(n)!).length > 0));
   /** From wall doorway `n` into air cell `c` across to wall doorway `m` of it: the gap's width when a jump makes it. */
   const leapAcross = (n: string, m: string, c: number): number | undefined => {
     const reach = opts.jumpAcross;
@@ -721,7 +864,7 @@ function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number,
     if (!dn || !dm || Math.abs(dn.normal.z) > 0.7 || Math.abs(dm.normal.z) > 0.7) return undefined;
     if (Math.abs((dn.bottom ?? dn.at.z) - (dm.bottom ?? dm.at.z)) > LEAP_RISE_M) return undefined;
     const w = Math.hypot(dn.at.x - dm.at.x, dn.at.y - dm.at.y);
-    if (opts.noLeapTo?.some((p) => Math.hypot(p.x - dm.at.x, p.y - dm.at.y) <= NO_LEAP_NEAR_M && Math.abs(p.z - (dm.bottom ?? dm.at.z)) < 2)) return undefined;
+    if (leftOut(dm, opts.noLeapTo)) return undefined;
     // Floor on both sides: a leap from a ledge to a ledge, never on into more air.
     return w <= reach && floorSide(n, c) && floorSide(m, c) ? w : undefined;
   };
@@ -729,6 +872,13 @@ function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number,
   const bridged = (n: string, m: string, c: number): boolean => {
     const dn = door.get(n), dm = door.get(m);
     return !!dn && !!dm && bridgeAcross(g, c, dn, dm);
+  };
+  // Ends on a catwalk through a floorless cell: only what the same deck joins is walked to (or from) there.
+  const fromDecks = decksUnder(g, fromCell, from), toDecks = decksUnder(g, toCell, to);
+  /** Upright doorway `n` of floorless cell `c` off every one of these decks: open air between. */
+  const offDeck = (n: string, c: number, decks: Deck[]): boolean => {
+    const d = door.get(n);
+    return decks.length > 0 && !!d && (Math.abs(d.normal.z) <= 0.7 || !!d.slanted) && !decksAt(g, c, d).some((k) => decks.includes(k));
   };
   // Cells a node touches: start/goal are inside one cell, a door joins two.
   const cellsAt = (n: string): number[] => (n === START ? [fromCell] : n === GOAL ? [toCell] : cellsOf.get(n) ?? []);
@@ -745,6 +895,11 @@ function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number,
         if (m === n || done.has(m)) continue;
         const dm = door.get(m);
         if (dm && !passable(dm, c, maxDrop)) continue;
+        // Through a floor opening nothing climbs to, a body has fallen into the cell below: not on along this one's decks.
+        const dn = door.get(n);
+        if (dn && dn.below !== undefined && dn.below !== c && !dn.climb && g.airCells?.has(c)) continue;
+        if (n === START && m !== GOAL && offDeck(m, c, fromDecks)) continue;
+        if (m === GOAL && n !== START && offDeck(n, c, toDecks)) continue;
         // In a cell with no floor the only way on is down through its floor opening (from where we
         // stand, any way: a body reported in one is at its edge, or already falling), or a jump across it.
         let leap: number | undefined;
@@ -767,7 +922,7 @@ function searchRoute(g: CellGraph, fromCell: number, from: Vec3, toCell: number,
   if (!best.has(GOAL)) {
     if (opts.reached) {
       opts.reached.add(fromCell);
-      for (const k of best.keys()) for (const c of cellsOf.get(k) ?? []) if (!g.airCells?.has(c)) opts.reached.add(c);
+      for (const k of best.keys()) for (const c of cellsOf.get(k) ?? []) if (!g.airCells?.has(c) || decksAt(g, c, door.get(k)!).length) opts.reached.add(c);
     }
     return null;
   }
@@ -813,34 +968,236 @@ export const BRIDGE_LEVEL_M = 0.5;
 /** …and its doorway this near the deck's edge, seen from above (m): a body's step onto it. */
 export const BRIDGE_NEAR_M = 1;
 
-/**
- * A walkway through a floorless cell: the cell under one of its floor openings has its floor right at the opening
- * (the landing is the opening's own height), and doorways `a` and `b` of the air cell both stand at that height beside
- * that floor. A body walks along it from one to the other, as along any floor. Mountain Keep's pits (landblock 0x01D2)
- * are crossed at −6 by bridges: the deck of 0x01D20124 (x 85–95, y −72 to −68) lies at the floor opening of the air cell
- * 0x01D201FF, between that cell's west doorway to 0x01D201FB and its east one into 0x01D20201 (bottoms −6). The route
- * took the air cell as "down only", so every route across the pit wanted a 7.1 m leap or a fall (2026-10-16).
- */
-export function bridgeAcross(g: CellGraph, air: number, a: CellDoor, b: CellDoor): boolean {
-  air >>>= 0;
-  const feet = (d: CellDoor): number => (Math.abs(d.normal.z) > 0.7 ? d.at.z : d.bottom ?? d.at.z);
-  for (const e of g.doors.get(air) ?? []) {
-    // A floor opening down into a cell whose floor is right there (landing at the opening): that cell's floor is a deck.
-    if (Math.abs(e.normal.z) <= 0.7 || e.below === undefined || e.below === air || e.landing === null || e.landing === undefined) continue;
-    if (Math.abs(e.landing - e.at.z) > BRIDGE_LEVEL_M) continue;
-    const deck = (g.floors?.get(e.below >>> 0) ?? []).filter((p) => p.pts.every((q) => Math.abs(q.z - e.landing!) <= BRIDGE_LEVEL_M));
-    if (!deck.length) continue;
-    const on = (d: CellDoor): boolean => {
-      if (d === e || (d.a === e.a && d.b === e.b) || (d.a === e.b && d.b === e.a)) return true;
-      if (Math.abs(feet(d) - e.landing!) > BRIDGE_LEVEL_M) return false;
-      return deck.some((p) => {
-        const xs = p.pts.map((q) => q.x), ys = p.pts.map((q) => q.y);
-        return d.at.x >= Math.min(...xs) - BRIDGE_NEAR_M && d.at.x <= Math.max(...xs) + BRIDGE_NEAR_M && d.at.y >= Math.min(...ys) - BRIDGE_NEAR_M && d.at.y <= Math.max(...ys) + BRIDGE_NEAR_M;
-      });
-    };
-    if (on(a) && on(b)) return true;
+/** How far above its feet a body's lower sphere centre is (m; human Setup 0x02000001): the cell that point is in is the body's. */
+const BODY_CENTRE_M = 0.475;
+/** Two deck surfaces join where at least this much of their edges run together (m): a body's width, not a shared corner. */
+const DECK_SEAM_M = 0.4;
+
+/** Surfaces of the cells under a floorless cell that lie in its floor openings, joined up: a catwalk through it. */
+export interface Deck {
+  /** What of each surface lies in its opening (seen from above), and the cell under it whose floor it is. */
+  polys: Array<FloorPoly & { cell: number }>;
+  /** The height of the opening it lies in (the lowest, over several). */
+  level: number;
+  /** The cells under the openings that its surfaces belong to. */
+  from: Set<number>;
+}
+
+/** The part of `outline` (seen from above) over convex polygon `f`, at `f`'s height; null when less than a body stands on (DECK_SEAM_M wide). */
+function inOpening(outline: Vec3[], f: FloorPoly): FloorPoly | null {
+  // Sutherland–Hodgman: the outline (an L for a corner's opening) cut by each edge of the floor polygon.
+  let area2 = 0;
+  for (let i = 0, j = f.pts.length - 1; i < f.pts.length; j = i++) area2 += f.pts[j].x * f.pts[i].y - f.pts[i].x * f.pts[j].y;
+  const turn = area2 >= 0 ? 1 : -1;
+  let out = outline.map((q) => ({ x: q.x, y: q.y }));
+  for (let i = 0; i < f.pts.length && out.length; i++) {
+    const a = f.pts[i], b = f.pts[(i + 1) % f.pts.length];
+    const side = (q: { x: number; y: number }): number => turn * ((b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x));
+    const cut: typeof out = [];
+    out.forEach((q, k) => {
+      const w = out[(k + 1) % out.length], sq = side(q), sw = side(w);
+      if (sq >= 0) cut.push(q);
+      if ((sq > 0 && sw < 0) || (sq < 0 && sw > 0)) { const t = sq / (sq - sw); cut.push({ x: q.x + (w.x - q.x) * t, y: q.y + (w.y - q.y) * t }); }
+    });
+    out = cut;
   }
-  return false;
+  if (out.length < 3) return null;
+  let a = 0, longest = 0;
+  for (let i = 0, j = out.length - 1; i < out.length; j = i++) { a += out[j].x * out[i].y - out[i].x * out[j].y; longest = Math.max(longest, Math.hypot(out[i].x - out[j].x, out[i].y - out[j].y)); }
+  if (Math.abs(a) / 2 < DECK_SEAM_M * longest / 2) return null;
+  return { ...f, pts: out.map((q) => ({ ...q, z: zOn(f, q.x, q.y) })) };
+}
+
+/** The point of polygon `f` (seen from above) nearest (x, y), and how far off it is. */
+function nearestOn(f: FloorPoly, x: number, y: number): { x: number; y: number; d: number } {
+  if (insideXY(f.pts, x, y)) return { x, y, d: 0 };
+  let best = { x: f.pts[0].x, y: f.pts[0].y, d: Infinity };
+  for (let i = 0; i < f.pts.length; i++) {
+    const a = f.pts[i], b = f.pts[(i + 1) % f.pts.length];
+    const ex = b.x - a.x, ey = b.y - a.y, l2 = ex * ex + ey * ey;
+    const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - a.x) * ex + (y - a.y) * ey) / l2)) : 0;
+    const px = a.x + ex * t, py = a.y + ey * t, d = Math.hypot(x - px, y - py);
+    if (d < best.d) best = { x: px, y: py, d };
+  }
+  return best;
+}
+
+/** Whether at least DECK_SEAM_M of an edge of `a` or `b` runs along the other at its height: a body walks across. */
+function abut(a: FloorPoly, b: FloorPoly): boolean {
+  const along = (p: FloorPoly, q: FloorPoly): boolean => p.pts.some((v, i) => {
+    const w = p.pts[(i + 1) % p.pts.length];
+    const l = Math.hypot(w.x - v.x, w.y - v.y), n = Math.max(1, Math.ceil(l / 0.1));
+    let run = 0;
+    for (let k = 0; k <= n; k++) {
+      const x = v.x + ((w.x - v.x) * k) / n, y = v.y + ((w.y - v.y) * k) / n, z = v.z + ((w.z - v.z) * k) / n;
+      const c = nearestOn(q, x, y);
+      run = c.d <= 0.05 && Math.abs(zOn(q, c.x, c.y) - z) <= BRIDGE_LEVEL_M ? run + (k ? l / n : 0) : 0;
+      if (run >= DECK_SEAM_M) return true;
+    }
+    return false;
+  });
+  return along(a, b) || along(b, a);
+}
+
+const deckCache = new WeakMap<CellGraph, Map<number, Deck[]>>();
+/**
+ * The decks of floorless cell `air` (a slab a stair climbs straight through too, not only CellGraph.airCells): the walkable surfaces of the cells under its floor openings that lie in those
+ * openings (up to BRIDGE_LEVEL_M under), joined where they abut. A body on one is in the air cell (its spheres are over
+ * the opening) but stands on the lower cell's floor. Mountain Keep's pits (landblock 0x01D2) are crossed at −6 by
+ * bridges: the deck of 0x01D20124 (x 85–95, y −72 to −68) lies at the floor opening of the air cell 0x01D201FF, between
+ * that cell's west doorway to 0x01D201FB and its east one into 0x01D20201 (2026-10-16). Bellig Tower's z 36 catwalk (0x01D4)
+ * runs through 0x01BA, 0x01B9, 0x01BF and 0x01BE on the decks of 0x0192, 0x018F, 0x019C and 0x0196 (2026-12-24).
+ */
+export function decksOf(g: CellGraph, air: number): Deck[] {
+  air >>>= 0;
+  if (g.floors?.get(air)?.length !== 0) return [];
+  let known = deckCache.get(g);
+  if (!known) deckCache.set(g, known = new Map());
+  const was = known.get(air);
+  if (was) return was;
+  const parts: Deck[] = [];
+  for (const e of g.doors.get(air) ?? []) {
+    if (Math.abs(e.normal.z) <= 0.7 || e.slanted || e.b === 0xFFFF || e.below !== e.b >>> 0 || !e.outline) continue;
+    for (const f of g.floors?.get(e.b >>> 0) ?? []) {
+      const part = inOpening(e.outline, f);
+      if (!part || Math.max(...part.pts.map((q) => q.z)) < e.at.z - BRIDGE_LEVEL_M) continue;
+      parts.push({ polys: [{ ...part, cell: e.b >>> 0 }], level: e.at.z, from: new Set([e.b >>> 0]) });
+    }
+  }
+  const out: Deck[] = [];
+  for (const p of parts) {
+    const mine = out.filter((d) => d.polys.some((f) => abut(f, p.polys[0])));
+    for (const m of mine) {
+      out.splice(out.indexOf(m), 1);
+      p.polys.push(...m.polys);
+      p.level = Math.min(p.level, m.level);
+      for (const c of m.from) p.from.add(c);
+    }
+    out.push(p);
+  }
+  known.set(air, out);
+  return out;
+}
+
+/** Doorways off the middle of what a deck crosses are found along the opening this finely (m). */
+const DECK_SAMPLE_M = 0.25;
+/** Floor this far past an opening's plane runs on through it (m): more than a body's radius. */
+const THROUGH_M = 0.5;
+
+/** The point nearest the middle of what of `polys` `takes` accepts, or null when none of it is. */
+function middleOf(polys: FloorPoly[], takes: (p: Vec3) => boolean): Vec3 | null {
+  const pts: Vec3[] = [];
+  for (const f of polys) {
+    const xs = f.pts.map((q) => q.x), ys = f.pts.map((q) => q.y);
+    for (let x = Math.min(...xs) + DECK_SAMPLE_M / 2; x < Math.max(...xs); x += DECK_SAMPLE_M) for (let y = Math.min(...ys) + DECK_SAMPLE_M / 2; y < Math.max(...ys); y += DECK_SAMPLE_M) {
+      if (!insideXY(f.pts, x, y)) continue;
+      const p = { x, y, z: zOn(f, x, y) };
+      if (takes(p)) pts.push(p);
+    }
+  }
+  if (!pts.length) return null;
+  const mx = pts.reduce((t, q) => t + q.x, 0) / pts.length, my = pts.reduce((t, q) => t + q.y, 0) / pts.length;
+  return pts.reduce((b, q) => (Math.hypot(q.x - mx, q.y - my) < Math.hypot(b.x - mx, b.y - my) ? q : b));
+}
+
+/**
+ * Put the point of an opening where a body goes through it. A stair may come up anywhere in the opening over it: in the
+ * castle at 0xDF61 the stair of 0xDF610100 tops out at z 23 at y 34.7, and the middle of the opening over it (78.5, 31.3)
+ * is over its landing half way up, 1.8 m under the opening, so a walk that reached that spot had gone up nothing and
+ * searched for the next room from there until it gave up (2026-12-24). And a floorless cell's openings are as wide as the
+ * cell, a catwalk crossing them anywhere: 0x0174's runs along the wall of its 10 m wide cells, 4 m off the middle of the
+ * openings between them (0x0174018C → 0x01740196 at (55, −70), the deck at y −67 to −65). A stair's opening moves to the top
+ * of the stair, an upright one of a floorless cell to the middle of the widest stretch of it with floor on both sides; one
+ * whose middle has that floor already stays.
+ */
+function meetDecks(g: CellGraph): void {
+  // Both cells' copies of the opening between `a` and `b`.
+  const move = (d: CellDoor, to: { x: number; y: number }): void => {
+    for (const e of g.doors.get(d.b >>> 0) ?? []) if ((e.b >>> 0) === (d.a >>> 0) && samePoint(e.at, d.at)) e.at = { ...e.at, x: to.x, y: to.y };
+    d.at = { ...d.at, x: to.x, y: to.y };
+  };
+  for (const list of g.doors.values()) for (const d of list) {
+    if (Math.abs(d.normal.z) <= 0.7 || d.b === 0xFFFF || d.slanted || !d.climb || d.below !== d.b >>> 0 || !d.outline) continue;
+    // The surfaces of the cell under it, or (a slab the stair climbs on through: 0xDF610105 over 0xDF610100) those in it.
+    const under = g.floors?.get(d.below) ?? [];
+    const own = (under.length ? under : decksOf(g, d.below).flatMap((k) => k.polys)).map((f) => inOpening(d.outline!, f)).filter((f): f is FloorPoly => !!f);
+    if (own.some((f) => insideXY(f.pts, d.at.x, d.at.y) && Math.abs(zOn(f, d.at.x, d.at.y) - d.at.z) <= BRIDGE_LEVEL_M)) continue;
+    const top = middleOf(own, (q) => Math.abs(q.z - d.at.z) <= BRIDGE_LEVEL_M);
+    if (top) move(d, top);
+  }
+  const moved = new Set<string>();
+  for (const air of g.airCells ?? []) {
+    const decks = decksOf(g, air);
+    if (!decks.length) continue;
+    for (const d of g.doors.get(air) ?? []) {
+      if (d.b === 0xFFFF || d.slanted || !d.outline || Math.abs(d.normal.z) > 0.7) continue;
+      const other = d.b >>> 0;
+      const id = [air, other].sort((p, q) => p - q).join(':') + `:${d.at.x.toFixed(2)},${d.at.y.toFixed(2)},${d.at.z.toFixed(2)}`;
+      if (moved.has(id)) continue;
+      const feet = d.bottom ?? d.at.z;
+      const here = decks.flatMap((k) => k.polys), there = g.airCells!.has(other) ? decksOf(g, other).flatMap((k) => k.polys) : g.floors?.get(other) ?? [];
+      const held = (fl: FloorPoly[], x: number, y: number): boolean => fl.some((f) => { const c = nearestOn(f, x, y); return c.d <= SEAM_M && Math.abs(zOn(f, c.x, c.y) - feet) <= BRIDGE_LEVEL_M; });
+      // The floor under the deck may run on through the opening, into a cell with other floors of its own: 0x33F40269's
+      // floor carries the deck of 0x33F402BD on into 0x33F402BE at (130, 46.8), where the cell's own floor is 5 m off.
+      const c = g.centers?.get(air), nl = Math.hypot(d.normal.x, d.normal.y);
+      const out = c && (c.x - d.at.x) * d.normal.x + (c.y - d.at.y) * d.normal.y > 0 ? -THROUGH_M / nl : THROUGH_M / nl;
+      const under = [...new Set(decks.flatMap((k) => [...k.from]))].flatMap((id) => g.floors?.get(id) ?? []);
+      const on = (x: number, y: number): boolean => under.some((f) => insideXY(f.pts, x, y) && Math.abs(zOn(f, x, y) - feet) <= BRIDGE_LEVEL_M);
+      const both = (x: number, y: number): boolean => held(here, x, y) && (held(there, x, y) || on(x + d.normal.x * out, y + d.normal.y * out));
+      if (both(d.at.x, d.at.y)) continue;
+      // Along the opening, level: the widest stretch with floor on both sides.
+      const h = Math.hypot(d.normal.x, d.normal.y), tx = -d.normal.y / h, ty = d.normal.x / h;
+      const ts = d.outline.map((q) => (q.x - d.at.x) * tx + (q.y - d.at.y) * ty);
+      const t0 = Math.min(...ts), n = Math.ceil((Math.max(...ts) - t0) / DECK_SAMPLE_M);
+      let best = { from: 0, len: 0 }, run = 0;
+      for (let i = 0; i <= n; i++) {
+        const t = t0 + i * DECK_SAMPLE_M;
+        run = both(d.at.x + tx * t, d.at.y + ty * t) ? run + 1 : 0;
+        if (run > best.len) best = { from: i - run + 1, len: run };
+      }
+      if ((best.len - 1) * DECK_SAMPLE_M < DECK_SEAM_M) continue;
+      const t = t0 + (best.from + (best.len - 1) / 2) * DECK_SAMPLE_M;
+      const to = { x: d.at.x + tx * t, y: d.at.y + ty * t };
+      moved.add(id);
+      move(d, to);
+    }
+  }
+}
+
+/** The walkable surfaces a body in `cell` stands on: its own, or a floorless cell's decks where they are level with it. */
+export function standingFloors(g: CellGraph, cell: number): FloorPoly[] {
+  const own = g.floors?.get(cell >>> 0) ?? [];
+  if (own.length) return own;
+  return decksOf(g, cell).flatMap((d) => d.polys.filter((f) => f.pts.every((q) => q.z >= d.level - BODY_CENTRE_M)));
+}
+
+/**
+ * The decks of floorless cell `air` that doorway `d` of it gives onto: an upright one with its feet at the deck's height
+ * no farther than BRIDGE_NEAR_M from it, a floor opening whose cell the deck belongs to.
+ */
+export function decksAt(g: CellGraph, air: number, d: CellDoor): Deck[] {
+  air >>>= 0;
+  const other = (d.a >>> 0) === air ? d.b >>> 0 : d.a >>> 0;
+  if (Math.abs(d.normal.z) > 0.7 && !d.slanted) return d.below === other ? decksOf(g, air).filter((k) => k.from.has(other)) : [];
+  const feet = d.bottom ?? d.at.z;
+  return decksOf(g, air).filter((k) => k.polys.some((f) => {
+    const c = nearestOn(f, d.at.x, d.at.y);
+    return c.d <= BRIDGE_NEAR_M && Math.abs(zOn(f, c.x, c.y) - feet) <= BRIDGE_LEVEL_M;
+  }));
+}
+
+/** The decks of floorless cell `air` a body with its feet at `p` stands on. */
+function decksUnder(g: CellGraph, air: number, p: Vec3): Deck[] {
+  return decksOf(g, air).filter((k) => k.polys.some((f) => {
+    const c = nearestOn(f, p.x, p.y);
+    return c.d <= SEAM_M && Math.abs(zOn(f, c.x, c.y) - p.z) <= BRIDGE_LEVEL_M;
+  }));
+}
+
+/** Whether doorways `a` and `b` of floorless cell `air` give onto one deck: a body walks from one to the other. */
+export function bridgeAcross(g: CellGraph, air: number, a: CellDoor, b: CellDoor): boolean {
+  const on = decksAt(g, air, a);
+  return on.length > 0 && decksAt(g, air, b).some((k) => on.includes(k));
 }
 
 /** How far past a leap's far lip its route point lies (m): where the body stands after landing. */
@@ -867,19 +1224,28 @@ export interface RouteGap {
 /**
  * The cells a body gets to from `start` on foot: through every wall doorway a body fits (no window or counter), up or
  * down a floor opening where a stair climbs through it, and down one as a fall no deeper than `maxDrop` onto a known
- * floor (one way); never into a cell with no floor.
+ * floor (one way); into a cell with no floor only along a deck through it (decksOf).
  */
 function onFoot(g: CellGraph, start: number, maxDrop: number): Set<number> {
   const seen = new Set<number>([start >>> 0]);
-  const queue = [start >>> 0];
+  const queue: Array<{ cell: number; deck?: Deck }> = [{ cell: start >>> 0 }];
+  const decks = new Set<Deck>();
   while (queue.length) {
-    const c = queue.pop()!;
+    const { cell: c, deck } = queue.pop()!;
     for (const d of g.doors.get(c) ?? []) {
       const b = d.b >>> 0;
-      if (d.b === 0xFFFF || seen.has(b) || g.airCells?.has(b) || !g.doors.has(b) || tooLow(d)) continue;
-      if (d.below !== undefined && !d.climb && !(d.below === b && d.landing !== null && d.landing !== undefined && d.at.z - d.landing <= maxDrop)) continue;
+      if (d.b === 0xFFFF || !g.doors.has(b) || tooLow(d)) continue;
+      const falls = d.below === b && !d.climb;
+      if (d.below !== undefined && !d.climb && !(falls && d.landing !== null && d.landing !== undefined && d.at.z - d.landing <= maxDrop)) continue;
+      // On a deck: along it, or off its edge.
+      if (deck && !falls && !decksAt(g, c, d).includes(deck)) continue;
+      if (g.airCells?.has(b)) {
+        for (const k of falls ? [] : decksAt(g, b, d)) if (!decks.has(k)) { decks.add(k); seen.add(b); queue.push({ cell: b, deck: k }); }
+        continue;
+      }
+      if (seen.has(b)) continue;
       seen.add(b);
-      queue.push(b);
+      queue.push({ cell: b });
     }
   }
   return seen;
@@ -891,10 +1257,11 @@ function onFoot(g: CellGraph, start: number, maxDrop: number): Set<number> {
  * your height and the fall into it (its shaft's floor, cellPath shaftLanding). Those leading to the goal come first,
  * then the narrowest. Null when the goal is walkable from here, or no gap borders where you can walk. `maxDrop`: the
  * falls through floor openings that count as walking on (the walk's own, jumpPlan.safeDropHeight; default 12 m).
+ * `noLeapTo`: leaps left out of the route (RouteOptions.noLeapTo) are no way across here either.
  * The doll dungeon (0x0290): the entrance half of the upper floor meets the rest only at the 10 m rift 0x029002E7
  * over a 42 m shaft (2026-10-16).
  */
-export function routeBarrier(g: CellGraph, fromCell: number, toCell: number, opts: { maxDrop?: number } = {}): RouteGap[] | null {
+export function routeBarrier(g: CellGraph, fromCell: number, toCell: number, opts: { maxDrop?: number; noLeapTo?: Vec3[] } = {}): RouteGap[] | null {
   fromCell >>>= 0; toCell >>>= 0;
   const maxDrop = opts.maxDrop ?? 12;
   if (!g.doors.has(fromCell)) return null;
@@ -913,6 +1280,7 @@ export function routeBarrier(g: CellGraph, fromCell: number, toCell: number, opt
     for (const d of list) {
       const air = d.b >>> 0;
       if (d.b === 0xFFFF || !g.airCells?.has(air) || Math.abs(d.normal.z) > 0.7 || tooLow(d)) continue;
+      if (g.airCells.has(c) && !decksAt(g, c, d).length) continue; // off the deck: no sill to stand at
       const feet = d.bottom ?? d.at.z;
       const gap: RouteGap = { air, from: { x: d.at.x, y: d.at.y, z: feet }, acrossToGoal: false, landing: null, depth: null, downToGoal: false };
       // Across: the nearest doorway of the air cell onto another floor at this height, the goal's side first.
@@ -921,6 +1289,7 @@ export function routeBarrier(g: CellGraph, fromCell: number, toCell: number, opt
         if (e.b === 0xFFFF || far === c || g.airCells?.has(far) || Math.abs(e.normal.z) > 0.7 || tooLow(e) || mine.has(far)) continue;
         if (Math.abs((e.bottom ?? e.at.z) - feet) > LEAP_RISE_M) continue;
         const w = Math.hypot(e.at.x - d.at.x, e.at.y - d.at.y);
+        if (leftOut(e, opts.noLeapTo)) continue;
         const toGoal = leadsToGoal(far);
         if (gap.width === undefined || (toGoal && !gap.acrossToGoal) || (toGoal === gap.acrossToGoal && w < gap.width)) {
           gap.width = w; gap.to = { x: e.at.x, y: e.at.y, z: e.bottom ?? e.at.z }; gap.acrossToGoal = toGoal;
@@ -981,7 +1350,7 @@ export function routeCutOff(g: CellGraph, fromCell: number, from: Vec3, toCell: 
   let climb: RouteCutOff['climb'] = null;
   let top = { cell: fromCell, z: from.z };
   for (const c of reach) {
-    const fl = g.floors?.get(c) ?? [];
+    const fl = standingFloors(g, c);
     for (const f of fl) for (const q of f.pts) if (q.z > top.z) top = { cell: c, z: q.z };
     for (const d of g.doors.get(c) ?? []) {
       // Up through an opening no stair climbs to, into a cell you can't walk to.

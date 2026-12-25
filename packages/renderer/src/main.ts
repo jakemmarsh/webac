@@ -148,6 +148,7 @@ import { createHostAttack } from './agent/hostAttack.js';
 import { agentBurdenPercent, agentBurdenText } from './agent/burdenLine.js';
 import { publicDescFields, rememberAppraisal } from './agent/inventoryRow.js';
 import { creatureVitals, withPublicDescription, type AgentAppraisal, type PublicDescription } from './agent/itemRecord.js';
+import { weaponAuras } from './agent/ownFigures.js';
 import { skillKey, skillSpellLines } from './agent/spellFamilies.js';
 import { KnownSpellRows } from './agent/knownSpellRows.js';
 import { pluginLootSets } from './agent/pluginLootSets.js';
@@ -168,6 +169,7 @@ let agentAttackDoneTap: ((code: number) => void) | null = null;
 let agentMeleeSentTap: ((height: string) => void) | null = null;
 /** The agent's tap on every WeenieError the server sends (after the client has shown its text), set when the agent API is on. */
 let agentWeenieErrorTap: ((code: number) => void) | null = null;
+let agentKillTap: ((line: string) => void) | null = null;
 import { examineText } from './agent/examineText.js';
 import { EMOTE_INPUT_ACTION_MOTIONS, resolvePress, dispatchKeyPress } from './input/KeybindActionLookup.js';
 import { cellIdRange, cellStandPoint, floorsAt, findRouteViaOutside, loadCellGraph, routeBarrier, routeCutOff, type CellGraph } from './agent/cellPath.js';
@@ -8892,6 +8894,8 @@ async function main() {
   preworldServer = () => preworldServerFor(connectUrl, launcherWorld);
   // The launcher closed on a world of another era: still the server select until the reload (switchEraFor).
   let eraSwitchPending = false;
+  /** This page only pairs an AI app (?connect=, below). */
+  let aiConnectPage = false;
   // The drop's automatic resume (sessionLifecycle, made below; read through this so the 1 s tick never meets its TDZ).
   let resumingAfterDrop: () => boolean = () => false;
   const screenState = (charListReceived: boolean) => ({
@@ -8899,6 +8903,7 @@ async function main() {
     disconnected: gameUI.disconnectedScreenShown,
     launcherActive,
     eraSwitchPending,
+    aiConnectPage,
     uiScreen: gameUI.ui.currentScreen ?? null,
     portalSpace: gameUI.worldHiddenByPortalSpace,
     charListReceived,
@@ -9083,6 +9088,7 @@ async function main() {
   const connectReq = new URLSearchParams(window.location.search).get('connect');
   const connectOrigin = connectReq && /^[A-Za-z0-9_-]{8,64}$/.test(connectReq) ? bridgeHttpOrigin(bridgeUrl) : null;
   if (connectReq && connectOrigin) {
+    aiConnectPage = true;
     await gameUI.showConnectClaude(bridgeConnectApi(connectOrigin), connectReq);
     await new Promise<never>(() => {});
   }
@@ -13006,6 +13012,7 @@ async function main() {
       // message as a type-0 line. (ACE's KillerNotification carries only the
       // message — FAITHFUL.333; XP arrives as its own system chat.)
       onKillerNotification: (data) => {
+        agentKillTap?.(data.message);
         addTextToScroll(gameUI, victimOrKillerLine(data.message));
       },
       onVictimNotification: (data) => {
@@ -13211,6 +13218,10 @@ async function main() {
           spells: data.spellBook?.length ? data.spellBook.map((id) => spellTable?.spells.get(id)?.name ?? '').filter(Boolean)
             : (data.propertiesString?.get(APPRAISAL_1999_STRING.spellNames) ?? '').split(', ').filter((n) => n && n !== 'Unknown'),
           spellIds: [...(data.spellBook ?? [])], activeSpellIds: [...(data.activeEnchantments ?? [])], at: performance.now(),
+          // Which figures carry spells (retail draws them green or red), and your auras in a wielded weapon's: agent/ownFigures.ts.
+          // The mask is left out by a server that found nothing to mark, beside the figures it would have marked.
+          enchanted: { armor: data.armorEnchantment?.highlight ?? 0, weapon: data.weaponEnchantment?.highlight ?? 0, resist: data.resistEnchantment?.highlight ?? 0 },
+          ...(playerState.equipment.getAll().some((e) => (e.id >>> 0) === (data.guid >>> 0)) ? { auras: weaponAuras(gameUI.agentActiveEnchantments()) } : {}),
           // A launcher's range (WeaponProfile MaxVelocity; the agent's ranged attack reads it). A failed appraisal's
           // profile says Unknown (WeaponTime < 0), and its velocity is no stat. ACE's 1.0 / GDLE's 0 "no velocity
           // stored" placeholder is the 20 m/s those servers throw with (appraisedMissileVelocity), not a 0.1 m reach.
@@ -19814,6 +19825,7 @@ async function main() {
       agentAttackDoneTap = (code) => agentApi.pushAttackDone(code);
       agentMeleeSentTap = (h) => agentApi.noteMeleeSent(h);
       agentWeenieErrorTap = (code) => agentApi.pushWeenieError(code);
+      agentKillTap = (line) => agentApi.pushKillNotice(line);
       agentUseDoneTap = (code) => agentApi.pushUseDone(code, Object.entries(WeenieError).find(([, v]) => v === code)?.[0] ?? `0x${code.toString(16)}`, weenieErrorText(code));
       // The agent's steering tick rides the frame step (the rAF frame, or the background beat when the
       // browser stops frames), not a page timer that a covered window throttles to once a second.

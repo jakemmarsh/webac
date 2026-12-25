@@ -40,6 +40,7 @@ export interface PublicDescRecord {
   weenieClassId?: number;
   uiEffects?: number;
   materialType?: number;
+  targetType?: number;
   structure?: number;
   maxStructure?: number;
   workmanship?: number;
@@ -51,6 +52,8 @@ export interface PublicDescFields {
   wcid?: number;
   uiEffects?: number;
   materialType?: number;
+  /** What it is used on (a keyring's Key 0x4000). */
+  targetType?: number;
   structure?: number;
   workmanship?: number;
   objectDescFlags?: number;
@@ -71,6 +74,7 @@ export function publicDescFields(rec: PublicDescRecord | undefined | null, fallb
   if (ui) out.uiEffects = ui;
   if (!rec) return out;
   if (rec.materialType) out.materialType = rec.materialType;
+  if (rec.targetType) out.targetType = rec.targetType;
   if (rec.structure || (rec.structure === 0 && rec.maxStructure)) out.structure = rec.structure;
   if (rec.workmanship) out.workmanship = rec.workmanship;
   if (rec.objectDescFlags !== undefined) out.objectDescFlags = rec.objectDescFlags;

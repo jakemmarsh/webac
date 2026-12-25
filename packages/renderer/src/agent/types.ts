@@ -44,6 +44,8 @@ export interface AgentObject {
   seenAgo?: number;
   /** Monsters only: how many of its attacks on you (hits, misses, evades) the last 10 s of combat lines named. */
   attackingYou?: number;
+  /** With attackingYou: it wields a missile weapon and attacks from beyond a swing's reach (it throws or shoots; no melee). */
+  shootingAtYou?: boolean;
   /**
    * Monsters only, when not yet attacking you: it is coming at you, and how the client knows: "running at you" (its
    * server MoveToObject is aimed at you: ACE Monster_Navigation chasing its AttackTarget), "turned to face you" (a
@@ -503,13 +505,30 @@ export interface AgentItem {
    * its glow), and its ItemEfficiency (PropertyFloat 87: the share of an item's mana it takes when it drains one).
    */
   manaStone?: { charged: boolean; mana?: number; efficiency?: number };
-  /** ArmorLevel (PropertyInt 28) from its appraisal: what the examine window shows, enchantments included. */
+  /** ArmorLevel (PropertyInt 28) from its appraisal: what the examine window shows, enchantments included. Never compared: {@link ownArmor} is. */
   armorLevel?: number;
+  /** Its armor level without the spells cast on it, its own cantrips in (ownFigures.ts), where that is not `armorLevel`; null: it can't be told. */
+  ownArmor?: number | null;
+  /** The armor level its own spell of the ordinary levels adds while it is worn and has mana (not in `ownArmor`). */
+  spellArmor?: number;
+  /** An armor piece's protections without spells, in ownFigures.PROTECTIONS' order (null: not told, or not in its appraisal). */
+  protections?: Array<number | null>;
   /**
    * The only appraisal of it the server answered as failed (AgentAppraisal.failed): `appraised` is not set, and what
    * the appraisal lacks (an armor level, what food restores) is unknown, not absent.
    */
   appraisalFailed?: boolean;
+  /**
+   * Yours, so no bulk sale, give or salvage takes it (format.ts bulkKeepReason), with the reason: worn or wielded since
+   * this page loaded, or on the running routine's Items tab. Naming the item still parts with it.
+   */
+  yours?: string;
+  /** A bulk sale's comparison keeps it (sellGear.ts gearKeeps), with the reason. Set by AgentApi.bulkInventory only. */
+  gearKeep?: string;
+  /** What it is used on (TargetType, PropertyInt 94: ItemType bits), when its public description says. */
+  targetType?: number;
+  /** Asked about as if named by hand ({@link unheld}): its being a tool, yours or good gear does not count. */
+  named?: boolean;
   /** Its wield requirements from its appraisal, in the examine window's words; `met` when your character sheet says. */
   wieldReqs?: Array<{ text: string; met?: boolean }>;
 }

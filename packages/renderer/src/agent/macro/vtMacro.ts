@@ -59,7 +59,7 @@ import { itemCastLine } from './itemDebuffs.ts';
 import { useWouldPutOn } from './itemUse.ts';
 import { isSummoningEssence, petRefusal, planPetRefill, SUMMONING_SKILL } from './petRefill.ts';
 import type { PetEvent } from '../../telemetry/AutomationReporter.ts';
-import { carriedWeaponKind, wieldedWeapon, wornShield, type WieldedKind } from './wieldedWeapon.ts';
+import { carriedWeaponKind, weaponKind, wieldedWeapon, wornShield, type WieldedKind } from './wieldedWeapon.ts';
 
 /** A spell that dispels negative Life Magic (by its description in the era's own SpellTable). */
 export const isLifeDispel = (desc: string): boolean => /dispels?\b[^.]*\bnegative\b[^.]*\blife magic\b/i.test(desc);
@@ -170,7 +170,7 @@ export class VtMacro {
    */
   private unhitWhy(guid: number, seen: ReadonlyArray<{ guid: number; dist: number; dz: number }>, indoors: boolean, range: number): string | null {
     const o = seen.find((x) => x.guid === guid);
-    if (this.blocked.has(guid)) return 'your casts at it were refused for no line of fire (a wall or the floor between you)';
+    if (this.blocked.get(guid)?.why === 'line') return 'your casts at it were refused for no line of fire (a wall or the floor between you)';
     if (!o) return null;
     if (this.lineOfFire(guid) === true) return 'there is no line of fire to it from where you stand (a wall or the floor between you)';
     if (indoors && Math.abs(o.dz) >= AgentApi.OTHER_FLOOR_M) return `it is ${Math.abs(o.dz).toFixed(0)} m ${o.dz > 0 ? 'up' : 'down'}, on another floor`;
@@ -298,61 +298,166 @@ export class VtMacro {
       return res;
     } };
   }
-  /** Monsters a spell couldn't reach ("no line of fire"), set aside until then (VTank moves on to another target). */
-  private blocked = new Map<number, number>();
-  /** SeekLineOfFire's last move or note by monster: when, and how many moves since a line last opened to it. */
-  private lineSeek = new Map<number, { at: number; moves: number; said: number }>();
+  /**
+   * Monsters an order was refused at, set aside until then (VTank moves on to another target): a cast with no line of
+   * fire ('line'), a cast beyond the spell's range ('range', from `dist`: over as soon as it is a metre nearer), or an
+   * attack the client wouldn't start ('attack': another floor, a drop, a fellow left behind). Asked again at every pass,
+   * the same order came back refused about once a second while others stood in reach (BUG.routine-bolt-refusal-stall).
+   * A bolt refused for the last two having done nothing is no entry here: AgentApi.boltRefused holds that, and ends it
+   * when you or the monster moves.
+   */
+  private blocked = new Map<number, { until: number; why: 'line' | 'range' | 'attack'; dist?: number }>();
+  /** How long a refused order's monster is set aside (ms). */
+  static readonly REFUSED_ASIDE_MS = 15_000;
+  /**
+   * SeekLineOfFire by monster: its last move or note (`at`), the moves since a line last opened to it, when it was first
+   * without a line and last looked at, the walks by the doorways to it, and once those are spent, until when it is left
+   * out of play (`rest`, from `restDist`).
+   */
+  private lineSeek = new Map<number, { at: number; moves: number; said: number; since: number; seen: number; walks: number; rest: number; restDist: number }>();
+  /** Monsters in range with no line of fire that are after nobody: nothing to do about them now (setAside). */
+  private outOfLine = new Set<number>();
   /** SeekLineOfFire moves at one monster at most this often (ms), and this many times before it only waits (and says so). */
   static readonly LINE_SEEK_EVERY_MS = 3000;
   static readonly LINE_SEEK_MOVES = 2;
   /** SeekLineOfFire's "no line, waiting" note for one monster comes again after this long (ms). */
   static readonly LINE_SEEK_SAY_MS = 30_000;
+  /** Without a line this long (ms), and no step for one, the monster isn't coming round: walked to by the doorways, or left. */
+  static readonly LINE_WAIT_MS = 15_000;
+  /** Those walks: how many at one monster, how long one may take (ms), and the longest way one takes (m). */
+  static readonly LINE_WALKS = 2;
+  static readonly LINE_WALK_MS = 30_000;
+  static readonly LINE_WALK_MAX_M = 60;
+  /** Where such a walk ends: this near it (m) with an open line, or Monster Range when that is less. */
+  static readonly LINE_WALK_WITHIN_M = 8;
+  /** Then it is left out of play this long (ms), and longer while it stays where it was (within LINE_REST_MOVED_M, m). */
+  static readonly LINE_REST_MS = 60_000;
+  static readonly LINE_REST_MOVED_M = 3;
+
+  /** A bolt at it would be refused: the last two from these spots did nothing (AgentApi.boltRefused). Bolts only: no matter to an arrow or a sword. */
+  private boltRefused(guid: number, stance: Stance): boolean { return stance !== 'missile' && this.api.boltRefused(guid) && !this.fightsMelee(stance); }
+
+  /**
+   * Whether the macro has nothing to do about this monster now: blacklisted or a ghost, given up on for a line of fire, or
+   * behind a wall and after nobody. The engine doesn't count it as a fight in Monster Range, so the loot, salvage and idle
+   * work it would hold up go on. The macro fights it again the moment a line opens.
+   */
+  setAside(guid: number): boolean { return this.targets.excluded(guid) || (this.lineSeek.get(guid)?.rest ?? 0) > this.now() || this.outOfLine.has(guid); }
+  /** The routine holds a position (or stands for a server switch): no walk off after a line of fire. */
+  staysPut?: () => boolean;
 
   /**
    * Beyond VTank (SeekLineOfFire, beyondVtank.ts): the step for a caster (magic mode, or a caster wielded; not melee or a
    * bow) whose bolts reach none of the monsters fighting it: one hitting you, running at you or on a fellow within
    * Monster Range, whose line of fire is blocked (UseProjectileAwareness's test, or a cast refused for it). It walks to
    * the nearest spot within 3 m with an open line, else beside the fellow whose place has one (AgentApi.lineOfFireMove);
-   * with neither, or after LINE_SEEK_MOVES moves that opened none, the routine's log says so and it waits. "Arcanist
+   * with neither, or after LINE_SEEK_MOVES moves that opened none, the routine's log says so and it waits. After
+   * LINE_WAIT_MS of that it walks to it by the doorways (`mayWalk`: navigation on, indoors, no position held; walkTo's
+   * line=true, as ac_walk_to line=true), LINE_WALKS times at most, and then leaves it out of play (setAside): one on the
+   * floor above or below can't come to you either, and the wait for it never ended (cells 0xDA740102 / 0xDA740104,
+   * BUG.routine-waits-other-floor). A monster your bolts did nothing to (boltRefused; its line is open by the client's
+   * world) gets a step aside instead (AgentApi.boltStepAside), and with no room for one, or this setting off, the bolt
+   * again from here: standing under its blows is worse. TargetTracker's blacklist bounds that. "Arcanist
    * fights" stood silent 50 s with a Dread Mu-miyah 4 m off running at him behind a wall, its every pass planning nothing,
    * until Bulwark fetched it through a door; Arcanist's hand bolt was refused with no spot within 3 m (Mountain Keep,
    * 2026-10-19 15:33:04–15:34:10Z). Null when there is nothing so placed, or a line is open to it.
    */
-  private seekLineStep(settings: Record<string, string | number | boolean>, stance: Stance, seen: ReadonlyArray<{ guid: number; name: string; dist: number; bearing: number; attackingYou?: number; comingAtYou?: string }>, range: number, aware: boolean): VtStep | null {
-    if (!beyondSetting(settings, 'SeekLineOfFire') || this.fightsMelee(stance)) return null;
+  private seekLineStep(settings: Record<string, string | number | boolean>, stance: Stance, seen: ReadonlyArray<{ guid: number; name: string; dist: number; dz: number; bearing: number; attackingYou?: number; comingAtYou?: string }>, range: number, aware: boolean, mayWalk: boolean): VtStep | null {
+    if (this.fightsMelee(stance)) return null;
+    const seeks = beyondSetting(settings, 'SeekLineOfFire');
     const onFellow = this.monstersOnFellows();
     const now = this.now();
-    const fighting = seen.filter((o) => o.dist <= range && (!!o.attackingYou || !!o.comingAtYou || onFellow.has(o.guid)) && !this.targets.excluded(o.guid) && (this.allowTarget?.(o) ?? true));
-    // One with an open line is the planner's to fight: nothing to seek.
-    const blockedNow = (g: number): boolean => this.blocked.has(g) || (aware && this.lineOfFire(g) === true);
-    for (const o of fighting) if (!blockedNow(o.guid)) { this.lineSeek.delete(o.guid); }
-    const want = fighting.filter((o) => blockedNow(o.guid)).sort((a, b) => (b.attackingYou ? 1 : 0) - (a.attackingYou ? 1 : 0) || a.dist - b.dist)[0];
-    if (!want) return null;
-    const rec = this.lineSeek.get(want.guid) ?? { at: -Infinity, moves: 0, said: -Infinity };
-    if (now - rec.at < VtMacro.LINE_SEEK_EVERY_MS) return null;
-    const how = want.attackingYou ? 'hitting you' : onFellow.has(want.guid) ? 'on a fellow' : 'running at you';
-    const label = `combat: no line of fire to ${want.name} #${want.guid.toString(16)} (${want.dist.toFixed(0)} m, ${how})`;
-    // A bow's arrow flies an arc (lineOfFireBlocked's missile test), not the bolt's straight line the spot search tests: a
-    // missile routine only says it.
-    const move = stance !== 'missile' && rec.moves < VtMacro.LINE_SEEK_MOVES ? this.api.lineOfFireMove(want.guid) : null;
-    if (move) {
-      this.lineSeek.set(want.guid, { ...rec, at: now, moves: rec.moves + 1 });
-      // A fresh look at the line once there: the refusal's set-aside (blocked) was for where you stood.
-      return { label: `${label}: stepping ${move.where} for one (SeekLineOfFire)`, run: async () => {
-        // Through the hits (flee): the step is what a monster on you calls for, not a walk to stop for it.
-        const r = await this.api.walkTo(move.walk, { ...(move.within !== undefined ? { within: move.within } : {}), timeoutMs: 8000, flee: true });
-        this.blocked.delete(want.guid);
-        this.lofSeen.delete(want.guid);
-        return r;
-      } };
+    const refused = (g: number): boolean => this.boltRefused(g, stance);
+    const fighting = seen.filter((o) => o.dist <= range && (!!o.attackingYou || !!o.comingAtYou || onFellow.has(o.guid) || refused(o.guid)) && !this.targets.excluded(o.guid) && (this.allowTarget?.(o) ?? true));
+    const noLine = (g: number): boolean => this.blocked.get(g)?.why === 'line' || (aware && this.lineOfFire(g) === true);
+    // One with an open line is the planner's to fight: nothing to seek. One out of sight or range a while starts afresh.
+    for (const o of fighting) if (!noLine(o.guid) && !refused(o.guid) && this.lineOfFire(o.guid) !== true) this.lineSeek.delete(o.guid);
+    for (const [g, r] of this.lineSeek) if (r.rest <= now && now - r.seen > VtMacro.LINE_REST_MS) this.lineSeek.delete(g);
+    const wants = fighting.filter((o) => noLine(o.guid) || refused(o.guid)).sort((a, b) => (b.attackingYou ? 1 : 0) - (a.attackingYou ? 1 : 0) || a.dist - b.dist);
+    for (const want of wants) {
+      const id = `${want.name} #${want.guid.toString(16)}`;
+      const how = want.attackingYou ? 'hitting you' : onFellow.has(want.guid) ? 'on a fellow' : want.comingAtYou ? 'running at you' : 'not on you';
+      let rec = this.lineSeek.get(want.guid) ?? { at: -Infinity, moves: 0, said: -Infinity, since: now, seen: now, walks: 0, rest: 0, restDist: 0 };
+      if (!noLine(want.guid)) {
+        const label = `combat: your bolts from here do nothing to ${id} (${want.dist.toFixed(1)} m, ${how})`;
+        const step = seeks && !this.staysPut?.() && rec.moves < VtMacro.LINE_SEEK_MOVES ? this.api.boltStepAside(want.guid, rec.moves) : null;
+        if (step) {
+          this.lineSeek.set(want.guid, { ...rec, at: now, seen: now, moves: rec.moves + 1 });
+          return { label: `${label}: stepping ${step.where} to try again (SeekLineOfFire)`, run: () => this.api.walkTo(step.walk, { timeoutMs: 8000, flee: true }) };
+        }
+        return { label, run: async () => { this.api.forgetBoltMisses(want.guid); return { ok: true, message: `${!seeks ? 'SeekLineOfFire is off' : this.staysPut?.() ? 'the routine holds its position' : rec.moves ? `${rec.moves} steps aside got nowhere` : 'no room to step aside'}: trying it again from here` }; } };
+      }
+      if (!seeks) continue;
+      if (rec.rest > now) { rec.seen = now; continue; }
+      if (rec.rest) {
+        // Rested: still where it was, it is still out of reach; else a fresh start.
+        if (Math.abs(want.dist - rec.restDist) < VtMacro.LINE_REST_MOVED_M) { this.lineSeek.set(want.guid, { ...rec, seen: now, rest: now + VtMacro.LINE_REST_MS }); continue; }
+        rec = { ...rec, moves: 0, walks: 0, rest: 0, since: now };
+      }
+      // A route walked past it and back is no wait.
+      if (now - rec.seen > VtMacro.LINE_WAIT_MS) rec = { ...rec, since: now };
+      rec.seen = now;
+      this.lineSeek.set(want.guid, rec);
+      if (now - rec.at < VtMacro.LINE_SEEK_EVERY_MS) continue;
+      const label = `combat: no line of fire to ${id} (${want.dist.toFixed(0)} m, ${how})`;
+      // A bow's arrow flies an arc (lineOfFireBlocked's missile test), not the bolt's straight line the spot search tests: a
+      // missile routine only says it.
+      const move = stance !== 'missile' && rec.moves < VtMacro.LINE_SEEK_MOVES ? this.api.lineOfFireMove(want.guid) : null;
+      if (move) {
+        this.lineSeek.set(want.guid, { ...rec, at: now, moves: rec.moves + 1 });
+        // A fresh look at the line once there: the refusal's set-aside (blocked) was for where you stood.
+        return { label: `${label}: stepping ${move.where} for one (SeekLineOfFire)`, run: async () => {
+          // Through the hits (flee): the step is what a monster on you calls for, not a walk to stop for it.
+          const r = await this.api.walkTo(move.walk, { ...(move.within !== undefined ? { within: move.within } : {}), timeoutMs: 8000, flee: true });
+          this.blocked.delete(want.guid);
+          this.lofSeen.delete(want.guid);
+          return r;
+        } };
+      }
+      const where = Math.abs(want.dz) >= AgentApi.OTHER_FLOOR_M ? `it is ${Math.abs(want.dz).toFixed(0)} m ${want.dz > 0 ? 'up' : 'down'}, on another floor` : "it hasn't come round the wall";
+      if (now - rec.since >= VtMacro.LINE_WAIT_MS) {
+        const way = mayWalk && rec.walks < VtMacro.LINE_WALKS ? this.api.lineWalk(want.guid, VtMacro.LINE_WALK_MAX_M) : null;
+        if (way) {
+          this.lineSeek.set(want.guid, { ...rec, at: now, walks: rec.walks + 1 });
+          return { label: `${label}: ${where}: walking to it by the doorways (about ${Math.round(way.len)} m) for one (SeekLineOfFire)`, run: () => this.walkForLine(want.guid, range, settings) };
+        }
+        this.lineSeek.set(want.guid, { ...rec, at: now, said: now, rest: now + VtMacro.LINE_REST_MS, restDist: want.dist });
+        const no = rec.walks ? `${rec.walks} walk${rec.walks === 1 ? '' : 's'} by the doorways opened none` : mayWalk ? 'no doorway way short enough, on this floor or by stairs, leads to it' : 'the routine is not to walk after it (navigation off, a position held, or no doorways here)';
+        return { label, run: async () => ({ ok: true, message: `${where}, and ${no}: left alone (loot, other monsters and the route go on) until a line opens to it (SeekLineOfFire)` }) };
+      }
+      this.lineSeek.set(want.guid, { ...rec, at: now });
+      if (now - rec.said < VtMacro.LINE_SEEK_SAY_MS) continue;
+      this.lineSeek.set(want.guid, { ...rec, at: now, said: now });
+      const why = stance === 'missile' ? "a wall, the ground or an object stands in your arrows' way"
+        : rec.moves >= VtMacro.LINE_SEEK_MOVES ? `${rec.moves} steps for a line opened none`
+        : 'a wall or object stands between, and no spot within 3 m of you, nor beside a fellow in view, has an open line';
+      return { label, run: async () => ({ ok: true, message: `${why}: waiting for it to come round the wall (or for a fellow to bring it); your bolts go at it once a line opens (SeekLineOfFire)` }) };
     }
-    this.lineSeek.set(want.guid, { ...rec, at: now });
-    if (now - rec.said < VtMacro.LINE_SEEK_SAY_MS) return null;
-    this.lineSeek.set(want.guid, { ...rec, at: now, said: now });
-    const why = stance === 'missile' ? 'a wall, the ground or an object stands in your arrows\' way'
-      : rec.moves >= VtMacro.LINE_SEEK_MOVES ? `${rec.moves} steps for a line opened none`
-      : 'a wall or object stands between, and no spot within 3 m of you, nor beside a fellow in view, has an open line';
-    return { label, run: async () => ({ ok: true, message: `${why}: waiting for it to come round the wall (or for a fellow to bring it); your bolts go at it once a line opens (SeekLineOfFire)` }) };
+    return null;
+  }
+
+  /**
+   * SeekLineOfFire's walk by the doorways to a monster no line opens to (walkTo's line=true). Through its own blows (one on
+   * the floor below claws through it); given up for what the routine puts first: a vital under its mark, another monster
+   * on you, a leader past the leash, your own hand on the controls.
+   */
+  private async walkForLine(guid: number, range: number, settings: Record<string, string | number | boolean>): Promise<AgentResult> {
+    const before = new Set(this.api.attackersOfMe().keys());
+    let looked = this.now();
+    const r = await this.api.walkTo(guid, {
+      within: Math.max(2, Math.min(range, VtMacro.LINE_WALK_WITHIN_M)), line: true, timeoutMs: VtMacro.LINE_WALK_MS, flee: true, dropLeavesFellows: true,
+      giveUp: () => {
+        if (this.held?.()) return 'you took over';
+        if (this.now() - looked < 500) return null;
+        looked = this.now();
+        const other = [...this.api.attackersOfMe().keys()].find((g) => g !== guid && !before.has(g));
+        const low = this.belowMark(settings);
+        return low ?? (other !== undefined ? `#${other.toString(16)} is attacking you` : this.followLeash?.() ? 'the one you follow is past the leash' : null);
+      },
+    });
+    this.blocked.delete(guid);
+    this.lofSeen.delete(guid);
+    return r;
   }
   private noMagicUntil = 0;
 
@@ -370,7 +475,7 @@ export class VtMacro {
     const isCaster = (i: { itemType?: number }) => ((i.itemType ?? 0) & 0x8000) !== 0;
     if (!inv.some((i) => i.where === 'equipped' && isCaster(i))) {
       const wand = inv.find((i) => isCaster(i) && p.vtank.items.some((x) => vtItemIs(x, i)));
-      if (wand) return { label: `${label}: wielding ${wand.name} to cast`, run: async () => this.api.equip(wand.guid) };
+      if (wand) return { label: `${label}: wielding ${wand.name} to cast`, run: async () => this.wield(p, wand.guid) };
     }
     return { label, run: async () => {
       before?.();
@@ -400,7 +505,7 @@ export class VtMacro {
     if (this.gate.request(to, current, retries)) {
       const wand = this.api.inventory().find((i) => ((i.itemType ?? 0) & 0x8000) !== 0 && p.vtank.items.some((x) => vtItemIs(x, i)));
       if (!wand) return { ok: false, message: `${BUGGED_COMBAT_STATE} Add at least one wand to your profile first.` };
-      const r = await this.api.equip(wand.guid);
+      const r = await this.wield(p, wand.guid);
       return { ok: r.ok, message: `${BUGGED_COMBAT_STATE} (${wand.name}): ${r.message.split('\n')[0]}` };
     }
     const res = this.api.combatMode(to);
@@ -426,14 +531,14 @@ export class VtMacro {
     return { label: 'idle: peace mode', run: () => this.switchMode(p, 'peace') };
   }
 
-  /** Deaths since the last call of monsters this macro fought: its kills. */
-  kills(): string[] {
-    const out: string[] = [];
+  /** Deaths since the last call of monsters this macro fought (whose kill each was: RoutineEngine.foughtDied). */
+  kills(): Array<{ name: string; guid: number; at: number }> {
+    const out: Array<{ name: string; guid: number; at: number }> = [];
     for (const e of this.api.eventsSince(this.eventMark)) {
       this.eventMark = Math.max(this.eventMark, e.seq);
       if (e.type !== 'target-died' || e.guid === undefined) continue;
       const f = this.fought.get(e.guid);
-      if (f) { out.push(f.name); this.fought.delete(e.guid); }
+      if (f) { out.push({ name: f.name, guid: e.guid, at: e.t }); this.fought.delete(e.guid); }
     }
     for (const [g, f] of this.fought) if (this.now() - f.at > 600_000) this.fought.delete(g);
     return out;
@@ -467,6 +572,27 @@ export class VtMacro {
     if (at !== undefined && this.now() - at < VtMacro.CHASE_SAY_MS) return;
     this.chaseSaid.set(guid, this.now());
     this.notices.push(`${stopped ? 'stopped running after' : 'not running after'} ${name} #${guid.toString(16)}: ${why} (SkipUnreachableMonsters: a melee routine fights what it can walk to beside you and your fellow; it fights it when it comes back)`);
+  }
+  /** Weapons and shields already said to have been taken out of your hand for a listed one. */
+  private readonly swapSaid = new Set<number>();
+  /**
+   * The macro's own wield. It wields only what the Items tab lists, as VTank does ("Add at least one wand to your profile
+   * first"), so a weapon, caster or shield the player or their agent put in hand and the tab doesn't list goes back to the
+   * pack without a word: a mage's better orb was swapped for the old staff that way, and then sold as loot
+   * (BUG.sell-all-sells-hand-equipped, 2026-12-25). The swap stands; it is said, once an item.
+   */
+  private async wield(p: RoutineProfile & { vtank: VtankProfileData }, guid: number): Promise<AgentResult> {
+    const own = this.api.inventory().filter((i) => i.where === 'equipped' && (weaponKind(i) !== null || i === wornShield([i])) && !p.vtank.items.some((x) => vtItemIs(x, i)));
+    const r = await this.api.equip(guid);
+    if (!r.ok || !own.length) return r;
+    const now = this.api.inventory();
+    const put = now.find((i) => i.guid === guid)?.name ?? 'the listed item';
+    for (const i of own) {
+      if (this.swapSaid.has(i.guid) || !now.some((x) => x.guid === i.guid && x.where !== 'equipped')) continue;
+      this.swapSaid.add(i.guid);
+      this.notices.push(`wielded ${put} from the routine's item list over the ${i.name} #${i.guid.toString(16)} you had equipped, which is in your pack now: a routine wields only listed items. To have it use the ${i.name}, add it to the profile's items (vtank.items)`);
+    }
+    return r;
   }
   /** Buff families already said to have no self version you know (planBuffs' noSelf): said once each. */
   private noSelfNoted = new Set<number>();
@@ -1154,12 +1280,12 @@ export class VtMacro {
     // Magic mode refused (no wand): spells are left out for a while (toMagic).
     const spells = this.now() < this.noMagicUntil ? [] : this.spells(p.vtank.excludedScarabs);
     const skills = this.skills();
-    for (const [g, until] of this.blocked) if (until <= this.now()) this.blocked.delete(g);
     this.noteFights(settings);
     // Blacklisted monsters and ghosts are no targets (targetTracker.ts).
     const ts = trackerSettings(settings);
     const seen = snap.nearby.filter((o) => o.kind === 'monster' && !o.dying);
     this.targets.observe(seen, ts);
+    for (const [g, b] of this.blocked) if (b.until <= this.now() || (b.dist !== undefined && (seen.find((o) => o.guid === g)?.dist ?? Infinity) < b.dist - 1)) this.blocked.delete(g);
     const ghost = this.targets.checkHp((name) => (this.monsterFacts?.(name)?.maxHealth ?? 0) > 0, ts, (g) => this.unhitWhy(g, seen, me.indoors, range));
     if (ghost) this.notices.push(ghost);
     if (this.notices.length) {
@@ -1191,10 +1317,17 @@ export class VtMacro {
     };
     // OnlyEngaged: the pulls are the player's; the macro fights what is on you or a fellow, coming at either, or picked by hand.
     const engaged = beyondSetting(settings, 'OnlyEngaged') ? this.engaged() : null;
+    this.outOfLine.clear();
+    const flies = !this.fightsMelee(stance);
     const near: CombatMonster[] = seen.filter((o) => !this.blocked.has(o.guid) && !this.targets.excluded(o.guid) && (this.allowTarget?.(o) ?? true) && !unreachable(o)
-      && (!engaged || engaged.has(o.guid) || !!o.attackingYou || !!o.comingAtYou) && !((this.chaseBlocked.get(o.guid) ?? 0) > this.now() && !o.attackingYou) && !chaseBarred(o)).map((o) => {
+      && (!engaged || engaged.has(o.guid) || !!o.attackingYou || !!o.comingAtYou) && !((this.chaseBlocked.get(o.guid) ?? 0) > this.now() && !o.attackingYou) && !chaseBarred(o)
+      // A bolt refused at it (the last two did nothing) is a blocked flight to the planner: another monster, a ring, a drain.
+      // With UseProjectileAwareness off the planner tests no flight, so it is left out, as one refused for a wall is.
+      && (aware || !this.boltRefused(o.guid, stance))).map((o) => {
       const blow = this.blows.get(o.guid);
-      const lof = aware && (o.dist <= range || onFellow.has(o.guid)) ? this.lineOfFire(o.guid) : null;
+      const wall = aware && (o.dist <= range || onFellow.has(o.guid)) ? this.lineOfFire(o.guid) : null;
+      const lof = wall || (aware && this.boltRefused(o.guid, stance));
+      if (wall && flies && !o.attackingYou && !o.comingAtYou && !onFellow.has(o.guid)) this.outOfLine.add(o.guid);
       return {
         guid: o.guid, name: o.name, dist: o.dist, relBearing: o.relBearing, ...(o.health !== undefined ? { health: o.health } : {}), ...(blow !== undefined ? { lastDamage: blow } : {}),
         ...(lof ? { blocked: true } : {}), ...(this.magicImmune.has(o.guid) ? { magicImmune: true } : {}),
@@ -1240,7 +1373,7 @@ export class VtMacro {
       // A kit, a potion or a spell between swings: the attack order is sent afresh after it, not waited on as if still going.
       this.lastAttack = null;
       if (r.kind === 'item') return r.wield
-        ? { label: `recharge: ${r.why}: wielding ${r.item.name}`, run: async () => this.api.equip(r.item.guid) }
+        ? { label: `recharge: ${r.why}: wielding ${r.item.name}`, run: async () => this.wield(p, r.item.guid) }
         : { label: `recharge: ${r.why}`, run: async () => {
           const res = this.useCaster(r.item.guid, r.target ?? 'self', settings);
           if (!res.ok) this.itemHeld.set(`i${r.item.guid}`, this.now() + VtMacro.REFUSED_RETRY_MS);
@@ -1367,8 +1500,9 @@ export class VtMacro {
           this.castSpent(settings);
           acted(c.target, false);
           const res = await this.cast(c.spell.id, c.target);
-          // A wall or the ground in the way: leave this one for 15 s rather than casting into the wall again.
-          if (!res.ok && /no line of fire/i.test(res.message)) this.blocked.set(c.target, this.now() + 15_000);
+          // A wall or the ground in the way, or beyond the spell's reach: leave this one a while rather than asking again.
+          if (!res.ok && /no line of fire/i.test(res.message)) this.blocked.set(c.target, { until: this.now() + VtMacro.REFUSED_ASIDE_MS, why: 'line' });
+          else if (!res.ok && /out of range/i.test(res.message)) this.blocked.set(c.target, { until: this.now() + VtMacro.REFUSED_ASIDE_MS, why: 'range', ...(tm ? { dist: tm.dist } : {}) });
           this.noteCastAt(c.target, name ?? `#${c.target.toString(16)}`, tm?.health, res, c.spell.name, ts);
           // A debuff counts only once the server says it went on ("You cast Imperil Other I on Drudge
           // Skulker"): a resist, a fizzle or no answer leaves it due, so it is cast again (VTank
@@ -1392,7 +1526,11 @@ export class VtMacro {
           acted(c.target, true);
           const res = same ? { ok: true, message: `still fighting #${c.target.toString(16)}` } : this.api.attack(c.target, { height: vtAttackHeight(settings), power, far: true });
           if (!same && res.ok) this.lastAttack = { guid: c.target, at: this.now() };
-          if (!res.ok) return res;
+          if (!res.ok) {
+            // Refused (another floor, a drop, a fellow left behind, not attackable): the next monster, not the same order again.
+            if (!res.targetGone) this.blocked.set(c.target, { until: this.now() + VtMacro.REFUSED_ASIDE_MS, why: 'attack' });
+            return res;
+          }
           // Watched in half-second slices: a vital under its own mark (Recharge-Norm-*: the vitals-low event wakes only at
           // 60%, so a 70% heal mark waited out the swing's 10 s), a monster newly on a fellow (ProtectFellows) or the
           // player taking over ends the wait, and the next decision heals, restams or peels. Before 2026-10-17 a tank at
@@ -1423,11 +1561,14 @@ export class VtMacro {
           }
           end ??= about();
           if (end && end.type !== 'vitals-low') this.lastAttack = null;
+          // The attack gave it up (no clear shot, out of reach after closing in) with it still there: no target for a while
+          // unless it is on you, or the next pass would order the same attack again.
+          if (end?.type === 'target-lost') this.chaseBlocked.set(c.target, this.now() + VtMacro.CHASE_BLOCK_MS);
           return res;
         } };
         // A weapon or mode change ends the server's attack: the next attack order is sent afresh (a grenade or a
         // cast-on-strike weapon is wielded mid-fight for its debuff, then the row's weapon again).
-        if (c.kind === 'equip') return { label: `combat: ${c.why}`, run: async () => { this.lastAttack = null; return this.api.equip(c.item.guid); } };
+        if (c.kind === 'equip') return { label: `combat: ${c.why}`, run: async () => { this.lastAttack = null; return this.wield(p, c.item.guid); } };
         if (c.to === 'magic') return this.toMagic(p, `combat: ${c.why}`);
         return { label: `combat: ${c.why}`, run: () => { this.lastAttack = null; return this.switchMode(p, c.to); } };
       }
@@ -1441,7 +1582,8 @@ export class VtMacro {
     // 7b. Beyond VTank (SeekLineOfFire): a caster with no line of fire to a monster on you, coming at you or on a fellow
     // steps to where it has one, or says why it can't. VTank leaves a blocked monster for the pass and stands.
     if (ctx.combat) {
-      const seek = this.seekLineStep(settings, stance, seen, range, aware);
+      const mayWalk = me.indoors && opt(settings, 'EnableNav') === true && p.modules.navigation && !this.staysPut?.();
+      const seek = this.seekLineStep(settings, stance, seen, range, aware, mayWalk);
       if (seek) return seek;
     }
 
@@ -1727,13 +1869,22 @@ export class VtMacro {
     const lines = res.serverSilent ? [] : castReplyLines(res);
     if (lines.some((l) => INVALID_TARGET.test(l))) { this.notices.push(this.targets.invalid(guid, name, ts)); return; }
     if (!res.ok && !lines.length && !res.serverSilent) return;
+    // A bolt that went out and did nothing the server told of (its words and mana are the only lines), or a target the
+    // server can't find: an attempt with no result, VTank's miss, though something was said.
+    if (res.boltNoHit || (!res.ok && lines.some((l) => /TargetNotAcquired/.test(l)))) {
+      this.targets.answered(guid);
+      const n = this.targets.miss(guid, name, ts);
+      if (n) this.notices.push(n);
+      return;
+    }
     if (lines.length) this.targets.answered(guid);
     else {
       const ghost = this.targets.silent(guid, name, health, ts);
       if (ghost) this.notices.push(ghost);
     }
     if (castConfirmed(res, spellName) || lines.some((l) => blowPoints(l, name) !== null)) { this.targets.reached(guid); return; }
-    if (lines.some((l) => !HIT_ENVIRONMENT.test(l))) return; // answered: a resist or a fizzle is no miss
+    if (lines.some((l) => /resists your spell/i.test(l))) { this.targets.reached(guid); return; } // it got there
+    if (lines.some((l) => !HIT_ENVIRONMENT.test(l))) return; // answered: a fizzle is no miss
     const miss = this.targets.miss(guid, name, ts);
     if (miss) this.notices.push(miss);
   }

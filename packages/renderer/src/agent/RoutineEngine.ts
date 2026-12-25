@@ -16,7 +16,7 @@ import {
   type LootRule, type PropTest, type Route, type RoutineAction, type RoutineCondition, type RoutineProfile, type RoutineRule, type VtVcsCategory,
 } from '@ac/shared';
 import { AgentApi, MAP_COORD_ORIGIN, parseMapCoords, type LootDecision } from './AgentApi.ts';
-import { bulkKeepReason } from './format.ts';
+import { bulkKeepReason, heldBack } from './format.ts';
 import { VtMacro, vtAttackHeight } from './macro/vtMacro.ts';
 import { matchMonsterRow } from './macro/combatPlan.ts';
 import { autoAttackPower, powerItemsToExamine, swingElement, wieldedPair, type PowerItem } from './macro/attackPower.ts';
@@ -354,7 +354,46 @@ export class RoutineEngine {
    * Creatures this routine killed recently (whose corpses it may loot), newest last. `looted`: its
    * corpse was looted (or looked for and never found), so it is no longer loot to fetch.
    */
-  private kills: Array<{ name: string; at: number; looted?: boolean }> = [];
+  /**
+   * Your kills and the deaths of what this run fought, newest last. `notice`: the server told you it was yours
+   * ({@link heardKill}); `guid`: its death was seen ({@link foughtDied}); `counted`: in stats.kills. One death is one entry.
+   */
+  private kills: Array<{ name: string; at: number; looted?: boolean; notice?: boolean; guid?: number; counted?: boolean }> = [];
+  /** A death and its notice come this close together (ms): the notice first, the body gone once its death motion ends. */
+  static readonly KILL_PAIR_MS = 15_000;
+
+  /**
+   * BUG.routine-kills-undercount (2026-12-25) — a kill of yours, by the server's own word (KillerNotification 0x01AD, sent to
+   * the killer alone, once a kill, whatever killed it: a blow, a ring's or arc's splash, a spell still working after you
+   * turned to the next one). The count used to come from target-died events, which are raised only for the attack target and
+   * the last one cast at: of a group dying close together, the others were never counted, nor their corpses waited for.
+   * `name` '': the line's wording is not known.
+   */
+  heardKill(name: string): void {
+    if (!this.profile) return;
+    const at = this.now();
+    // Its death was seen a moment before the notice (the same burst of packets): the same kill.
+    const seen = [...this.kills].reverse().find((k) => !k.notice && k.guid !== undefined && at - k.at <= 3000 && (!name || k.name.toLowerCase() === name.toLowerCase()));
+    if (seen) seen.notice = true;
+    const k = seen ?? { name, at, notice: true };
+    if (!seen) this.kills = [...this.kills, k].slice(-KILLS_KEPT);
+    if (!k.counted) { k.counted = true; this.stats.kills++; }
+  }
+
+  /**
+   * Something this run fought died. Yours when a notice said so (counted there already). Without one it was a fellow's or a
+   * passer-by's kill: its corpse is still looked at (the corpse says whose it is), and nothing is counted; unless no other
+   * player is in sight, when it was yours after all (a summoned pet's kill, for which ACE sends no notice). `at`: when it
+   * died, not when this is read (a long step can lie between, and the notice would no longer pair with it).
+   */
+  private foughtDied(name: string, guid: number, at: number): void {
+    if (this.kills.some((k) => k.guid === guid)) return;
+    const told = this.kills.find((k) => k.notice && k.guid === undefined && at - k.at <= RoutineEngine.KILL_PAIR_MS && k.at - at <= 3000 && (!k.name || k.name.toLowerCase() === name.toLowerCase()));
+    if (told) { told.guid = guid; told.name ||= name; return; }
+    const mine = !this.api.playersInSight();
+    this.kills = [...this.kills, { name, at, guid, ...(mine ? { counted: true } : {}) }].slice(-KILLS_KEPT);
+    if (mine) this.stats.kills++;
+  }
   /**
    * VirindiTank's looting beyond the rules (macro/lootExtras.ts): the corpse book (whose corpse, looted,
    * refused, skipped), unknown scrolls to read and mana donors to drain.
@@ -1529,8 +1568,10 @@ export class RoutineEngine {
     const navOn = truthySetting(st.EnableNav) && p.modules.navigation && !!this.nav && !this.nav.done && this.now() >= this.navHeldUntil;
     this.navWhy = truthySetting(st.EnableNav) ? this.part(ROUTINE_PHASE.nav, () => this.navBlocked(p)) : null;
     const monsters = obs.nearby.filter((o) => o.kind === 'monster' && !o.dying && (!this.hold || !obs.me || holdAllows(this.hold, obs.me.pos, o)));
-    const inRange = combat && monsters.some((o) => o.dist <= range);
-    const near = combat && truthySetting(st.EnableNav) && approach > range ? monsters.filter((o) => o.dist > range && o.dist <= approach).sort((a, b) => a.dist - b.dist)[0] : undefined;
+    // One the macro has nothing to do about now (blacklisted, given up on for a line of fire: VtMacro.setAside) holds up no loot.
+    const aside = (o: { guid: number }): boolean => !!p.vtank && !!this.vt?.setAside(o.guid);
+    const inRange = combat && monsters.some((o) => o.dist <= range && !aside(o));
+    const near = combat && truthySetting(st.EnableNav) && approach > range ? monsters.filter((o) => o.dist > range && o.dist <= approach && (this.approachBarred.get(o.guid) ?? 0) <= this.now()).sort((a, b) => a.dist - b.dist)[0] : undefined;
     const buffsOn = truthySetting(st.EnableBuffing) && p.modules.buffs;
     const setDue = (): boolean => buffsOn && this.now() >= this.buffSetMisses.until && this.part(ROUTINE_PHASE.plan, () => this.buffsDue().length) > 0;
     if (navOn && truthySetting(st.NavPriorityBoost)) {
@@ -1586,7 +1627,7 @@ export class RoutineEngine {
       if (steps.length) { /* loot below */ } else if (near) {
         this.acting = `approach ${near.name}`;
         this.busy = true;
-        void this.api.walkTo(near.guid, { within: Math.max(1, range - 0.5), timeoutMs: 30_000 }).finally(() => { this.busy = false; this.acting = null; });
+        void this.api.walkTo(near.guid, { within: Math.max(1, range - 0.5), timeoutMs: 30_000 }).then((r) => this.noteApproach(near.guid, r)).finally(() => { this.busy = false; this.acting = null; });
         return;
       }
       // A lull the macro has anyway (nothing in range, no loot, no buff due): where a server switch's yield begins.
@@ -1617,7 +1658,7 @@ export class RoutineEngine {
       // Approach: run at it until it is within Monster Range.
       this.acting = `approach ${near.name}`;
       this.busy = true;
-      void this.api.walkTo(near.guid, { within: Math.max(1, range - 0.5), timeoutMs: 30_000 }).then((r) => this.note(`approach ${near.name}: ${r.message.split('\n')[0]}`)).finally(() => { this.busy = false; this.acting = null; });
+      void this.api.walkTo(near.guid, { within: Math.max(1, range - 0.5), timeoutMs: 30_000 }).then((r) => { this.noteApproach(near.guid, r); this.note(`approach ${near.name}: ${r.message.split('\n')[0]}`); }).finally(() => { this.busy = false; this.acting = null; });
       return;
     } else if (this.part(ROUTINE_PHASE.loot, () => this.lootUpkeep(p))) {
       return;
@@ -1639,16 +1680,26 @@ export class RoutineEngine {
     void this.run(steps, p).finally(() => { if (looting2) this.rarePending = false; this.busy = false; this.acting = null; });
   }
 
+  /** Monsters an approach (Approach box) found no way to: until when it isn't tried again, so the loot and the route go on. */
+  private approachBarred = new Map<number, number>();
+  static readonly APPROACH_BARRED_MS = 30_000;
+  private noteApproach(guid: number, r: AgentResult): void {
+    for (const [g, until] of this.approachBarred) if (until <= this.now()) this.approachBarred.delete(g);
+    // Stopped for a fight or by another order is no failure to get there.
+    if (!r.ok && !r.attacked && !r.aggro && !/interrupted/.test(r.message)) this.approachBarred.set(guid, this.now() + RoutineEngine.APPROACH_BARRED_MS);
+  }
+
   /** VirindiTank's planners, wired to this run (hold-position, a server switch's targets, your hand), its kills counted. */
   private vtReady(): VtMacro {
     const vt = (this.vt ??= new VtMacro(this.api, this.now));
     vt.allowTarget = (o) => this.holdOk(o) && this.switchOk(o);
     vt.held = () => this.isHeld();
+    vt.staysPut = () => !!this.hold || !!this.switchTargets;
     vt.rebuffed = () => { this.stats.rebuffs++; };
     vt.picked = () => this.handPick;
     vt.followLeash = () => this.followLeashNow();
     vt.onPet = (event) => this.lifecycle({ type: 'pet', event });
-    for (const name of vt.kills()) { this.kills.push({ name, at: this.now() }); this.kills = this.kills.slice(-KILLS_KEPT); this.stats.kills++; }
+    for (const k of vt.kills()) this.foughtDied(k.name, k.guid, k.at);
     return vt;
   }
 
@@ -1937,6 +1988,9 @@ export class RoutineEngine {
     return true;
   }
 
+  /** Items a Sell by Loot Rules said it kept (heldBack). */
+  private readonly sellHeld = new Set<number>();
+
   /**
    * Kills whose corpse is still to loot: the last two minutes', not looted yet. With Loot Only Rare
    * Corpses, only those around your latest rare announcement (VTank describes corpses that appeared
@@ -1944,7 +1998,7 @@ export class RoutineEngine {
    */
   private killsToLoot(): Array<{ name: string; at: number; looted?: boolean }> {
     const rareOnly = truthySetting(this.settings.LootOnlyRareCorpses);
-    return this.kills.filter((k) => !k.looted && this.now() - k.at < 120_000 && (!rareOnly || k.at >= this.rareAt - RARE_LEAD_MS));
+    return this.kills.filter((k) => k.name && !k.looted && this.now() - k.at < 120_000 && (!rareOnly || k.at >= this.rareAt - RARE_LEAD_MS));
   }
 
   /**
@@ -2687,7 +2741,9 @@ export class RoutineEngine {
         // SkipUnreachableMonsters, as the macro: hand to hand, not one only the long way round, a storey off or away from your
         // fellow reaches (AgentApi.meleeChaseBar; the stream's 2026-10-18 03:16Z chases up Mountain Keep's floors).
         const skipFar = beyondSetting(this.settings, 'SkipUnreachableMonsters');
-        const m = obs.nearby.find((o) => o.kind === 'monster' && !o.dying && !ignored(o) && this.holdOk(o) && this.switchOk(o) && (!a.names?.length || a.names.some((n) => o.name.toLowerCase().includes(n.toLowerCase()))) && !(skipFar && this.api.meleeChaseBar(o.guid)));
+        const fit = obs.nearby.filter((o) => o.kind === 'monster' && !o.dying && !ignored(o) && this.holdOk(o) && this.switchOk(o) && (!a.names?.length || a.names.some((n) => o.name.toLowerCase().includes(n.toLowerCase()))) && !(skipFar && this.api.meleeChaseBar(o.guid)));
+        // One your last bolts did nothing to only when there is no other (the cast at it steps aside first: AgentApi.castAttack).
+        const m = fit.find((o) => !this.api.boltRefused(o.guid)) ?? fit[0];
         // Nothing to fight is nothing to do: the rule rests, so the rules below it (a "clear" / move-on rule) get their turn
         // (2026-10-13: a monster-within rule saw a creature the held position put out of reach, and fired twice a second).
         if (!m) return { ok: false, message: this.hold ? `no monster in reach within ${this.hold.meters} m of the held position` : 'no monster in reach', idle: true };
@@ -2725,7 +2781,7 @@ export class RoutineEngine {
           }
         }
         const end = this.api.eventsSince(since).find((e) => (e.type === 'target-died' || e.type === 'target-lost' || e.type === 'death') && (e.type === 'death' || e.guid === m.guid));
-        if (end?.type === 'target-died') { this.kills.push({ name: m.name, at: this.now() }); this.kills = this.kills.slice(-KILLS_KEPT); this.stats.kills++; }
+        if (end?.type === 'target-died') this.foughtDied(m.name, m.guid, end.t);
         return { ok: end?.type === 'target-died', message: end?.type === 'target-died' ? `killed ${m.name}` : end?.type === 'target-lost' ? `${m.name} got away` : end?.type === 'death' ? 'you died' : `fight with ${m.name} went on too long` };
       }
       case 'loot-nearby': {
@@ -2852,11 +2908,21 @@ export class RoutineEngine {
         if (a.vendor) { const opened = await this.api.use(a.vendor); if (!opened.ok) return opened; }
         else if (!this.api.vendorOpen()) return { ok: false, message: 'no vendor window is open', idle: true };
         const me = this.lootCharacter();
-        const sells = this.api.inventory().filter((it) => !bulkKeepReason(it) && lootRuleFor(p.loot, { name: it.name, value: it.value, burden: it.burden, palettes: this.api.itemPalettes(it.guid) }, me)?.action === 'sell');
+        const ruled = (await this.api.bulkInventory()).filter((it) => (!bulkKeepReason(it, { ruled: true }) || heldBack(it, { ruled: true })) && lootRuleFor(p.loot, { name: it.name, value: it.value, burden: it.burden, palettes: this.api.itemPalettes(it.guid) }, me)?.action === 'sell');
+        const sells = ruled.filter((it) => !bulkKeepReason(it, { ruled: true }));
+        // Your Ust, your own gear, and gear not clearly worse than it, whatever the rule says: once each.
+        for (const it of ruled) { const why = heldBack(it, { ruled: true }); if (why && !this.sellHeld.has(it.guid)) { this.sellHeld.add(it.guid); this.report(`Kept ${it.name} unsold: ${why}`, 'Warnings'); this.note(`sell: kept ${it.name} #${it.guid.toString(16)}: ${why}`); } }
         const sold: string[] = [];
-        for (const it of sells) { const r = await this.api.sell(it.guid, null); if (r.ok) sold.push(it.name); }
+        // A refusal about you (no slot or no strength for the coins) is the same for every item: said, and no more are sent.
+        let barred = '';
+        for (const it of sells) {
+          const r = await this.api.sell(it.guid, null);
+          if (r.ok) sold.push(it.name);
+          else if (r.noRoom || r.tooHeavy) { barred = r.message.split('\n').at(-1) ?? ''; break; }
+        }
         this.stats.sold += sold.length;
         if (sold.length) this.report(`Sold ${sold.length} item${sold.length > 1 ? 's' : ''} to ${a.vendor}`);
+        if (barred) return { ok: sold.length > 0, message: `${sold.length ? `sold ${sold.join(', ')}; then ` : 'sold nothing: '}${barred}` };
         return { ok: true, message: sold.length ? `sold ${sold.join(', ')}` : 'nothing to sell', ...(sold.length ? {} : { idle: true }) };
       }
       case 'wait': await sleep(a.seconds * 1000); return { ok: true, message: `waited ${a.seconds} s` };

@@ -34,7 +34,7 @@ const ODF_RETAINED = 0x01000000;
 
 /** Whether UB would ever sell this item (and ours: not on the never-sell list). */
 export function safeToSell(i: AgentItem, props: VendorItemProps | null, o: { neverSell: readonly string[]; onlyMainPack: boolean }): boolean {
-  if (bulkKeepReason(i)) return false;
+  if (bulkKeepReason(i, { ruled: true })) return false; // (the player's own rule or name picks here)
   if ((i.value ?? 0) <= 0) return false;
   if (o.onlyMainPack && i.where !== 'pack') return false;
   if (((i.objectDescFlags ?? 0) & ODF_RETAINED) !== 0) return false;

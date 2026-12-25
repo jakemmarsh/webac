@@ -78,7 +78,7 @@ export const CHARGEN_BLOCK_REASONS = ['no_name', 'name_banned', 'credit_warning'
 export type ChargenBlockReason = typeof CHARGEN_BLOCK_REASONS[number];
 
 export type PreworldScreen =
-  | 'boot' | 'server-select' | 'connecting' | 'resuming' | 'char-select' | 'chargen' | 'portal-space' | 'disconnected' | 'world';
+  | 'boot' | 'ai-connect' | 'server-select' | 'connecting' | 'resuming' | 'char-select' | 'chargen' | 'portal-space' | 'disconnected' | 'world';
 
 /**
  * Why the page reloaded itself (page_reload's token): a world of another era
@@ -99,6 +99,11 @@ export interface PreworldScreenState {
   launcherActive: boolean;
   /** The launcher closed on a world of another era: its DATs are being checked / the reload is under way. */
   eraSwitchPending: boolean;
+  /**
+   * This page only pairs an AI app (?connect=, showConnectClaude): nothing logs in on it. It read "connecting", so a
+   * pairing looked like a login left waiting for 95 s (production, 2026-12-25).
+   */
+  aiConnectPage?: boolean;
   /** GameUI's current screen ('character-select' is its default before any list arrives). */
   uiScreen: string | null;
   /** The portal-space tunnel hides the world. */
@@ -135,6 +140,7 @@ export interface PreworldScreenState {
 export function preworldScreenFor(s: PreworldScreenState): PreworldScreen {
   if (s.gameStarted) return 'world';
   if (s.disconnected) return 'disconnected';
+  if (s.aiConnectPage) return 'ai-connect';
   if (s.launcherActive || s.eraSwitchPending) return 'server-select';
   if (s.charListReceived && !s.connectingScreen) {
     if (s.uiScreen === 'character-create') return 'chargen';
@@ -611,7 +617,7 @@ export function reportConnectAttempts<C extends { connect(account: string, passw
   return conn;
 }
 
-const PRE_WORLD = new Set<PreworldScreen>(['boot', 'server-select', 'connecting', 'resuming', 'char-select', 'chargen', 'portal-space', 'disconnected']);
+const PRE_WORLD = new Set<PreworldScreen>(['boot', 'ai-connect', 'server-select', 'connecting', 'resuming', 'char-select', 'chargen', 'portal-space', 'disconnected']);
 
 function randomTrace(): string {
   const bytes = new Uint8Array(8);

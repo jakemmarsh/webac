@@ -19,7 +19,7 @@ export type Control = 'ai' | 'player';
 
 /** Agent-surface methods that only read: answered even while the player has control. */
 export const READ_METHODS = new Set([
-  'version', 'observe', 'self', 'vitals', 'events', 'waitFor', 'inventory', 'packSlots', 'spells', 'spellBars', 'characterSheet', 'corpses', 'allegiance', 'map', 'probe', 'where',
+  'version', 'observe', 'self', 'vitals', 'events', 'waitFor', 'inventory', 'junkChecked', 'bulkInventory', 'packSlots', 'spells', 'spellBars', 'characterSheet', 'corpses', 'allegiance', 'map', 'probe', 'where',
   'itemPalettes', 'keys', 'vendor', 'trace', 'status', 'goal', 'routineStats', 'routineStatus', 'routineDryRun', 'routinePresetPick', 'routinesLoad',
   // Not game actions: the screenshot, the journal and the routine store.
   'screenshot', 'journalLoad', 'journalSave', 'routinesSave',

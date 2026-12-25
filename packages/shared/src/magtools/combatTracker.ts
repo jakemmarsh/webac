@@ -80,6 +80,13 @@ function compileKills(templates: readonly string[]): RegExp[] {
   return [...templates].sort((a, b) => b.length - a.length).map((t) => new RegExp(`^${t.split('{0}').map(escapeRe).join('(.+)')}$`));
 }
 
+const KILL_LINES = compileKills(MT_KILL_TEMPLATES);
+/** Whom a killer's line ("You beat X to a lifeless pulp!") names, or null for wording neither server family uses. */
+export function killedName(line: string): string | null {
+  for (const re of KILL_LINES) { const k = re.exec(line.trim()); if (k) return k[1]!; }
+  return null;
+}
+
 // ─── Element keywords (spec §5.2, first match wins) ─────────────────────
 
 const ELEMENT_KEYWORDS: ReadonlyArray<[MtElement, readonly string[]]> = [

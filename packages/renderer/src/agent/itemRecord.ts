@@ -13,6 +13,8 @@
  * property-reads). The tables win where they have a value (GDLE-family servers send most of these there).
  */
 
+import type { AuraMod } from './ownFigures.ts';
+
 /** One examined object as the automation reads it. */
 export interface AgentAppraisal {
   int: Record<number, number>;
@@ -26,6 +28,16 @@ export interface AgentAppraisal {
   spellIds: number[];
   /** The enchantments on it now (sent with 0x80000000, AppraiseInfo.EnchantmentMask). */
   activeSpellIds: number[];
+  /**
+   * Which of its figures the server says are enchanted (the highlight masks: ACE ArmorMask, WeaponMask, ResistMask). A
+   * mask of 0 is "none"; one that did not come is absent. GDL and the AC1999 server send these and never the
+   * enchantments themselves (ownFigures.ts).
+   */
+  enchanted?: { armor?: number; weapon?: number; resist?: number };
+  /** Your own enchantments that were in a wielded weapon's figures when it was appraised (ownFigures.weaponAuras). */
+  auras?: AuraMod[];
+  /** Its figures by property id, as last seen with no spell on them (ownFigures.rememberOwn). */
+  own?: Record<number, number>;
   /** When it arrived (performance.now()). */
   at?: number;
   /** A weapon's WeaponProfile MaxVelocity (a launcher's MaximumVelocity, a thrown weapon's from your Strength): its range. */

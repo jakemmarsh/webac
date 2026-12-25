@@ -107,7 +107,10 @@ export function awayWord(from: ReadonlyArray<{ bearing: number }>): string | nul
  *   SeekLineOfFire (on; 2026-10-19): a caster (not melee; a bow only says it) whose bolt line to a monster hitting you, running at
  *     you or on a fellow (within Monster Range) is blocked steps to the nearest spot within 3 m with an open line, else
  *     beside the fellow whose place has one (AgentApi.lineOfFireMove); two steps that open none, or no such spot, and the
- *     routine's log says so and it waits for the monster to come round. VTank leaves a blocked monster for the pass and
+ *     routine's log says so and it waits for the monster to come round. After 15 s of that, with navigation on, it walks to
+ *     it by the doorways (up to 60 m, two tries, not off a held position), then leaves it alone until a line opens: one on
+ *     another floor never comes (2026-12-24). A monster its bolts do nothing to, with an open line, gets a step aside when
+ *     there is no other to fight. VTank leaves a blocked monster for the pass and
  *     stands: "Arcanist fights" stood 50 s, silent, with a Dread Mu-miyah 4 m off running at him behind a wall (Mountain
  *     Keep, 2026-10-19 15:33Z). Off is VTank's way.
  */

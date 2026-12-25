@@ -87,6 +87,8 @@ export type NavGoal = { x: number; y: number; z?: number; zTop?: number };
 
 /** Feet this far above or below a goal's floor are on it (m): a step or a sloped floor, never a storey. */
 export const GOAL_LEVEL_M = 1.5;
+/** A turn of a planned way stands at its own height (m): a walk under it, or beside the ramp it is on, is not on it. */
+export const TURN_LEVEL_M = 0.4;
 /** A standing body's height, for the feet that fit under a doorway's top (m; the human Setup is 1.8 tall). */
 export const BODY_HEIGHT_M = 1.8;
 
@@ -192,6 +194,7 @@ export class PathSearch {
   private readonly weight: number;
   private readonly stride: number | undefined;
   private readonly tag: string;
+  private readonly margin: number;
   private readonly minI: number; private readonly maxI: number;
   private readonly minJ: number; private readonly maxJ: number;
   private readonly open = new Heap();
@@ -225,7 +228,7 @@ export class PathSearch {
     this.weight = opts.weight ?? 1;
     this.stride = opts.stride;
     this.tag = opts.tag ?? '';
-    const margin = opts.margin ?? 12;
+    const margin = this.margin = opts.margin ?? 12;
     const gi = (goal.x - start.x) / this.spacing, gj = (goal.y - start.y) / this.spacing;
     const m = Math.ceil(margin / this.spacing);
     this.minI = Math.floor(Math.min(0, gi)) - m; this.maxI = Math.ceil(Math.max(0, gi)) + m;
@@ -337,6 +340,24 @@ export class PathSearch {
     return { status: 'none', expanded: this.expanded, nearest: this.bestKey === this.key(0, 0, 0) ? null : this.at.get(this.bestKey) ?? null, boxed: this.boxed, enclosed, area: Math.round(this.closed.size * this.spacing * this.spacing) };
   }
 
+  /** The point searched for. */
+  get goalPoint(): NavGoal { return this.goal; }
+
+  /**
+   * Whether it ended for want of ground, not of points or time, over a box reaching at least `m` metres round: it saw all
+   * the ground there is to get to (with jumps, by the flights nearest its goal, `maxFlights` of them).
+   */
+  sawAllWithin(m: number): boolean {
+    return !!this.done && this.done.status === 'none' && !this.done.outOfTime && !this.open.size && this.expanded <= this.maxNodes
+      && this.margin >= m;
+  }
+
+  /** Whether a point the search reached is within `m` metres of `p`, on its storey (2 m of height). */
+  cameNear(p: NavPoint, m: number): boolean {
+    for (const q of this.at.values()) if (Math.abs(q.z - p.z) < 2 && Math.hypot(q.x - p.x, q.y - p.y) <= m) return true;
+    return false;
+  }
+
   /** End the search now, as if it had found no way. `outOfTime`: the walk stood its whole time for it, so "none" proves nothing. */
   abandon(outOfTime = false): PlanResult {
     // A way already found is taken.
@@ -419,23 +440,27 @@ export class PathSearch {
     return out;
   }
 
-  /** A straight walk from a to b arrives, on b's floor, checked in grid-sized legs. */
+  /**
+   * A straight walk from a to b arrives at b's own height, checked in grid-sized legs. A floor's 1.5 m let a walk along the
+   * ground stand for the way up a ramp to a turn 1.4 m over it: Fort Tethana's (0x25810014) rampart, whose ramp the walk
+   * went in beside, to stand under the wall it was to drop from.
+   */
   private straight(a: NavPoint, b: NavPoint): Generator<void, boolean, void> {
-    return straightLegs(this.probe, a, b, this.spacing, this.tolerance, this.stride);
+    return straightLegs(this.probe, a, b, this.spacing, this.tolerance, this.stride, TURN_LEVEL_M);
   }
 }
 
 /**
  * A straight walk from a to b arrives (the probe, in legs of `spacing`), and on b's floor when b
- * has a height: overhead on a walkway is not at a point in the hall below.
+ * has a height: overhead on a walkway is not at a point in the hall below. With `level`, within that of b's height.
  */
-export function straightWalk(probe: NavProbe, a: NavPoint, b: NavGoal, spacing = 0.6, tolerance = 0.15): boolean {
-  const legs = straightLegs(probe, a, b, spacing, tolerance);
+export function straightWalk(probe: NavProbe, a: NavPoint, b: NavGoal, spacing = 0.6, tolerance = 0.15, level?: number): boolean {
+  const legs = straightLegs(probe, a, b, spacing, tolerance, undefined, level);
   for (;;) { const s = legs.next(); if (s.done) return s.value; }
 }
 
 /** straightWalk, yielding after each leg's probe (the search's smoothing shares frames with rendering). */
-function* straightLegs(probe: NavProbe, a: NavPoint, b: NavGoal, spacing: number, tolerance: number, stride?: number): Generator<void, boolean, void> {
+function* straightLegs(probe: NavProbe, a: NavPoint, b: NavGoal, spacing: number, tolerance: number, stride?: number, level?: number): Generator<void, boolean, void> {
   const d = Math.hypot(b.x - a.x, b.y - a.y);
   const n = Math.max(1, Math.ceil(d / spacing));
   let p = a;
@@ -446,7 +471,7 @@ function* straightLegs(probe: NavProbe, a: NavPoint, b: NavGoal, spacing: number
     if (!got || Math.hypot(got.x - t.x, got.y - t.y) > tolerance) return false;
     p = got;
   }
-  return onGoalLevel(b, p.z);
+  return level !== undefined && b.z !== undefined ? Math.abs(p.z - b.z) <= level : onGoalLevel(b, p.z);
 }
 
 /** Run a search to the end (tests, small plans). */

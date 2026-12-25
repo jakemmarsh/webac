@@ -172,6 +172,8 @@ describe('3. pack slots in observe and inventory, and a loot that runs out of th
 
   it('a loot that hits "completely full" ends naming junk to drop and the cheapest things to sell', async () => {
     host.inv = PACK.map((i) => ({ ...i }));
+    // Appraised, none of them attuned: only then is one named to drop.
+    host.appraisalData = () => ({ int: {}, float: {}, string: {}, bool: {}, did: {}, spells: [] });
     host.packs = () => [{ slot: 0, guid: host.me.guid, capacity: 102, count: 101 }];
     const CORPSE = 0x80000a10;
     host.add({ guid: CORPSE, name: 'Corpse of Drudge Lurker', objectDescFlags: 0x2000, x: 81, y: 21 });
@@ -192,7 +194,7 @@ describe('3. pack slots in observe and inventory, and a loot that runs out of th
     run(api, host, 30_000);
     const r = await p;
     expect(r.message.split('\n')[0]).toBe('took 1: Smoky Quartz; could not take 1: Undead Leg (Claude Test is completely full!)');
-    expect(r.message.split('\n')[1]).toBe('  pack: out of pack slots: an item with nowhere to go is refused ("… is completely full!") whatever your burden (1 free item slot). To make room: junk no vendor buys (drop it: ac_drop): Undead Arm #8000de8d, Skeletal Torso #80000be1, Undead Thighbone #80002f19; cheapest to sell: Letter From Home #800034d7 (10), Smoky Quartz #80000a11 (40), Dinner Plate #8000119d (142), Chainmail Hauberk #80001341 (22,451) (ac_inventory filter=sell)');
+    expect(r.message.split('\n')[1]).toBe('  pack: out of pack slots: an item with nowhere to go is refused ("… is completely full!") whatever your burden (1 free item slot). To make room: no vendor buys these (ac_drop, unless a quest wants one): Undead Arm #8000de8d, Skeletal Torso #80000be1, Undead Thighbone #80002f19; cheapest to sell: Letter From Home #800034d7 (10), Smoky Quartz #80000a11 (40), Dinner Plate #8000119d (142), Chainmail Hauberk #80001341 (22,451) (ac_inventory filter=sell)');
   });
 
   it('a loot with plenty of room says nothing about slots', async () => {

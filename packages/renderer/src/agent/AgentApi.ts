@@ -20,10 +20,12 @@
 import { skillKey, spellLineName } from './spellFamilies.js';
 import { assessedText, type AssessedVitals } from './itemRecord.js';
 import { BODY_RADIUS_M, PORTAL_REPORT_NEAR_M, STEP_CLEAR_M, avoidDisks, chordNeedsReport, portalGuard, portalStepThreat, type AvoidDisk } from './portalAvoid.js';
-import { PathSearch, SKIP_TAKEOFF_M, floorPlan, onGoalLevel, straightWalk, type JumpSearch, type NavPoint, type NavProbe, type NavStep, type PlanResult } from './navPlanner.js';
+import { BODY_HEIGHT_M, PathSearch, SKIP_TAKEOFF_M, TURN_LEVEL_M, floorPlan, onGoalLevel, straightWalk, type JumpSearch, type NavPoint, type NavProbe, type NavStep, type PlanResult } from './navPlanner.js';
 import { wieldedWeapon } from './macro/wieldedWeapon.ts';
-import { BUFF_LOW_S, buffTimeText, bulkKeepReason, compassPoint, filterInventory, isJunk, isSellable, KEEP_TYPES, MANA_STONE_CHARGING, PACK_SLOTS_LOW, unplacedText } from './format.ts';
-import { BODY_BITS, casterGap, equipSwapText, gearEmptyFacts, isArmorPiece, shieldRefusal, wearCompare, wearReplaces } from './gear.ts';
+import { ownArmorRow, ownFiguresText, type AuraMod } from './ownFigures.ts';
+import { gearKeeps, gearToAppraise, type SellGearInput } from './sellGear.ts';
+import { BUFF_LOW_S, buffTimeText, bulkKeepReason, compassPoint, filterInventory, heldBack, HELD_BACK_HINT, isJunk, isSellable, KEEP_TYPES, MANA_STONE_CHARGING, PACK_SLOTS_LOW, unplacedText } from './format.ts';
+import { alLabel, BODY_BITS, casterGap, equipSwapText, gearEmptyFacts, isArmorPiece, shieldRefusal, wearCompare, wearReplaces } from './gear.ts';
 import { routineSuppliesMissing, supplyOf } from './macro/routineSupplies.ts';
 import { kitExpectedGain, manaFromStamina, manaTransferWorth, rechargeFamilyOf, type RechargeFamily, type ServerFamily } from './macro/rechargePlan.ts';
 import { manaCost, type ManaCost } from './macro/manaCost.ts';
@@ -45,7 +47,7 @@ import { SELF_TARGETABLE_TYPE_MASK } from '../ui/SpellShortcutBar.js';
 import { closestSpellNames, spellBarsText, tabLabel, tabLine, tabsHolding, type SpellBarsState } from './spellBars.ts';
 import { type SocialRequest, isSocialRefusal, isSocialRefusalCode } from './socialRefusal.js';
 import type { PlanSpell, RoutineProfile } from '@ac/shared';
-import { vendorSellRejectionReason } from '@ac/shared';
+import { killedName, vendorSellRejectionReason, vtItemIs } from '@ac/shared';
 import { parseMapCoordsText, isPartialMapCoordsText, missileShot, getProjectileSpeed, missileFlatRange, DEFAULT_MAX_VELOCITY, MATERIAL_NAMES, getMaterialName, getObjectName, EquipMask, WeenieError, weenieErrorText, type MissileShot } from '@ac/shared';
 import { RoutineEngine, type ItemPalette, type RoutineStats } from './RoutineEngine.ts';
 import type { AgentTickMarks } from '../telemetry/MainThreadCost.ts';
@@ -561,7 +563,7 @@ export interface AgentHost {
   /** Appraisal text once the server has answered, else null. */
   appraisal(guid: number): string | null;
   /** The appraisal's property maps and spell names (loot rules on item properties), when one arrived. */
-  appraisalData?(guid: number): { int: Record<number, number>; float: Record<number, number>; string: Record<number, string>; bool: Record<number, boolean>; did: Record<number, number>; spells: string[]; /** The item's own spells (its spell book), by id. */ spellIds?: number[]; /** The enchantments on it now (sent with 0x80000000, AppraiseInfo.EnchantmentMask). */ activeSpellIds?: number[]; /** A weapon's WeaponProfile MaxVelocity (a launcher's MaximumVelocity, a thrown weapon's from your Strength): its range. */ maxVelocity?: number; /** A creature's vitals as its assessment gave them (itemRecord.ts creatureVitals). */ creature?: AssessedVitals; /** The server answered the appraisal as failed (itemRecord.ts AgentAppraisal.failed): what it lacks is unknown. */ failed?: boolean } | null;
+  appraisalData?(guid: number): { int: Record<number, number>; float: Record<number, number>; string: Record<number, string>; bool: Record<number, boolean>; did: Record<number, number>; spells: string[]; /** The item's own spells (its spell book), by id. */ spellIds?: number[]; /** The enchantments on it now (sent with 0x80000000, AppraiseInfo.EnchantmentMask). */ activeSpellIds?: number[]; /** Which figures are enchanted, your auras in them, and what they were without spells (itemRecord.ts AgentAppraisal; ownFigures.ts). */ enchanted?: { armor?: number; weapon?: number; resist?: number }; auras?: AuraMod[]; own?: Record<number, number>; /** A weapon's WeaponProfile MaxVelocity (a launcher's MaximumVelocity, a thrown weapon's from your Strength): its range. */ maxVelocity?: number; /** A creature's vitals as its assessment gave them (itemRecord.ts creatureVitals). */ creature?: AssessedVitals; /** The server answered the appraisal as failed (itemRecord.ts AgentAppraisal.failed): what it lacks is unknown. */ failed?: boolean; /** When it arrived (itemRecord.ts AgentAppraisal.at). */ at?: number } | null;
   /** A character option as the server last sent it (CharacterOptions1/2 by PlayerOption code, e.g. UseFastMissiles 0x2B); undefined: not known. */
   playerOption?(code: number): boolean | undefined;
   /**
@@ -576,7 +578,7 @@ export interface AgentHost {
    * part you can walk and the goal, each with the width across it at your height and the fall into it
    * (cellPath.ts routeBarrier). Landblock-local. Null: none (or unknown).
    */
-  routeBarrier?(fromCell: number, toCell: number, opts?: { maxDrop?: number }): RouteGap[] | null;
+  routeBarrier?(fromCell: number, toCell: number, opts?: { maxDrop?: number; noLeapTo?: Array<{ x: number; y: number; z: number }> }): RouteGap[] | null;
   /**
    * When no doorway route joins two interior cells of one landblock and no floorless gap explains it: the rooms you can
    * walk, the lowest opening overhead out of them, the highest floor among them, and how a walk from the goal's side gets
@@ -1089,6 +1091,8 @@ interface Task {
   progress?(): string | null;
   /** A walk sent into a portal (a use's walk-in): that portal, which the portal sentinel lets the body into. */
   enterPortal?(): number;
+  /** The way round a walk found and took (out by a gate and back): its whole length (m) and when (host ms); null: none. */
+  wayRound?(): { lenM: number; at: number } | null;
 }
 
 /** What one cast of a repeat did: whether it went out, the chat lines after it, the server's refusals. */
@@ -1356,14 +1360,17 @@ const WEAR_REFUSED_BY_GEAR = /must remove your .* to wear that|already wearing/i
 const INVENTORY_REFUSAL = /can't be|cannot|can not|you can only|too busy|too encumbered|unable to|not experienced enough|not skilled enough|not powerful enough|another race|must unwield|already wearing|you need|you must/i;
 /** A cast's outcome among its reply lines (AgentApi.castOnce waits for one): it landed, fizzled, was refused or resisted, did damage, restored or drained a vital, or the target died. */
 const CAST_OUTCOME = /you cast|fizzle|do not have|don't have|don't know that spell|can't|cannot|not enough|unable|refuse|too busy|out of range|resists?|you fail to affect|invalid target|you are not|your spell|\bpoints? with\b|\byou (?:restore|drain) [\d,]+ points? of\b|hit the environment|you've earned [\d,]+ experience/i;
+/** Your bolt got to its target: its damage line, or the target's resist (ACE SpellProjectile.OnCollideObject, WorldObject_Magic TryResistSpell). */
+const BOLT_REACHED = /\bpoints? with\b|resists your spell/i;
 /** ACE Player.OnExhausted's transient line: your stamina reached 0. Not a cast's outcome (it comes with the swings at you). */
 const EXHAUSTED_LINE = /^you're exhausted!?$/i;
 /** A combat line about something hitting (or missing) you: "Drudge Servant stabs your lower arm for 11 points…",
- *  "Critical hit! Lich scorches you for 30 points with Flame Bolt II.", "You evaded Drudge Servant!". */
+ *  "Critical hit! Lich scorches you for 30 points with Flame Bolt II.", "You evaded Drudge Servant!", "You resist the spell
+ *  cast by Lich". */
 const incomingCombat = (line: string): boolean => {
   // After retail's prefixes (CombatDialog: "Critical hit!", "Sneak Attack!", …), your own lines start "You …".
   const l = line.replace(/^(?:[A-Z][\w ]*! )+/, '');
-  return /^you evaded\b/i.test(l) || (!/^you\b/i.test(l) && /\byour?\b/i.test(l) && /\bfor [\d,]+ points?\b/i.test(l));
+  return /^you (?:evaded|resist(?:ed)?)\b/i.test(l) || (!/^you\b/i.test(l) && /\byour?\b/i.test(l) && /\bfor [\d,]+ points?\b/i.test(l));
 };
 
 /** A loot filter's answer for one item: take it, leave it, or ask again (it is being examined). */
@@ -1467,6 +1474,13 @@ export interface RoutineStatsNow extends RoutineStats {
 
 /** A move this far in one tick is a teleport (a portal, a recall), not a walk: a run covers about 1.2 m a tick. */
 const PORTAL_JUMP_M = 40;
+
+/** On a turn of a planned way (m): near enough that the next leg, from wherever in it the body is, goes as planned. */
+const TURN_ON_M = 0.2;
+/** A leg rising or falling this much is a stair's (m). */
+const TURN_CLIMB_M = 0.5;
+/** A body this long no nearer a turn takes the next leg from where it is (ms). */
+const TURN_WAIT_MS = 600;
 
 export class AgentApi {
   readonly version = 1;
@@ -1803,7 +1817,7 @@ export class AgentApi {
    * Bolts at a target that did nothing the server told of, by target: where you and it stood, how many, when.
    * Two from the same spots and the next is refused ({@link boltMissRefusal}).
    */
-  private boltMisses = new Map<number, { mx: number; my: number; tx: number; ty: number; n: number; at: number }>();
+  private boltMisses = new Map<number, { mx: number; my: number; tx: number; ty: number; n: number; at: number; name: string; seq: number }>();
   private attackTarget = 0;
   /** Each melee / missile attack order's number (attack()): a replaced fight lets go of its target only while it is the latest. */
   private attackOrderN = 0;
@@ -1952,6 +1966,47 @@ export class AgentApi {
     if (beside) return { walk: beside.name, within: 2, where: `beside ${beside.name} (${beside.where})` };
     return null;
   }
+  /** Whether a bolt at `guid` would be refused now: the last ones from these spots did nothing ({@link boltMissRefusal}). */
+  boltRefused(guid: number): boolean { return this.boltMisses.has(guid) && this.boltMissRefusal(guid) !== null; }
+  /** Forget the bolts that did nothing at `guid`: the next one goes out (a routine with nowhere to step tries it again). */
+  forgetBoltMisses(guid: number): void { this.boltMisses.delete(guid); }
+  /**
+   * A step for a target whose bolts from here do nothing ({@link boltRefused}): BOLT_STEP_M away from it, else to a side
+   * (the sides first on a second try), where there is room and no other monster stands. The client's line to it is open,
+   * so {@link lineOfFireMove} has no spot to name; any step makes the next bolt a new one. Null: no room any way.
+   */
+  boltStepAside(guid: number, tries = 0): { walk: string; where: string } | null {
+    const at = this.boltSpots(guid);
+    if (!at) return null;
+    const away = Math.atan2(at.mx - at.tx, at.my - at.ty) * DEG;
+    const others = this.nearby(AgentApi.BOLT_STEP_M + AgentApi.BOLT_STEP_CLEAR_M).filter((o) => o.kind === 'monster' && !o.dying && o.guid !== guid)
+      .map((o) => ({ x: o.dist * Math.sin(o.bearing / DEG), y: o.dist * Math.cos(o.bearing / DEG) }));
+    for (const turn of tries % 2 ? [90, -90, 45, -45, 0] : [0, 45, -45, 90, -90]) {
+      // As walk_to takes it: one of the eight compass points.
+      const deg = ((Math.round((away + turn) / 45) * 45) % 360 + 360) % 360;
+      if (this.host.roomAhead?.(deg, AgentApi.BOLT_STEP_M) === false) continue;
+      const dx = AgentApi.BOLT_STEP_M * Math.sin(deg / DEG), dy = AgentApi.BOLT_STEP_M * Math.cos(deg / DEG);
+      if (others.some((o) => Math.hypot(o.x - dx, o.y - dy) < AgentApi.BOLT_STEP_CLEAR_M)) continue;
+      const w = compassWord(dx, dy);
+      return { walk: `${AgentApi.BOLT_STEP_M}m ${w}`, where: `${AgentApi.BOLT_STEP_M} m ${w} of you` };
+    }
+    return null;
+  }
+  /** {@link boltStepAside}: how far (m), and how near another monster may stand to where it ends. */
+  static readonly BOLT_STEP_M = 3;
+  static readonly BOLT_STEP_CLEAR_M = 1.5;
+  /**
+   * The doorway way to `guid` for a routine that has waited for a line to it (vtMacro's SeekLineOfFire): its length, when
+   * walkTo's line=true could take it: at most `maxM`, no one-way drop, leap or locked door on it, and no fellow left on
+   * this floor. Null otherwise (outdoors and one room included: there is no doorway way).
+   */
+  lineWalk(guid: number, maxM: number): { len: number } | null {
+    const o = this.host.object(guid);
+    if (!o?.cell || this.leavesFellowsNote(guid)) return null;
+    const way = this.floorRoute(o);
+    if (way === null || way === 'none' || 'locked' in way || way.drops > 0 || way.leaps > 0 || way.len > maxM) return null;
+    return { len: way.len };
+  }
   /** Whether there is room `metres` straight ahead of you (null: can't tell). */
   roomAhead(metres: number): boolean | null { const me = this.self(); return me ? this.host.roomAhead?.(me.heading, metres) ?? null : null; }
   /** {@link roomAhead} naming what is in the way (the host's roomAheadInfo; a host with only roomAhead gives the bare answer). */
@@ -2067,8 +2122,18 @@ export class AgentApi {
   /** The host's carried items, once per read scope (a copy of the list each read). */
   private hostInventory(): AgentItem[] {
     const m = this.readMemo;
-    return m ? (m.host ??= this.host.inventory()).slice() : this.host.inventory();
+    if (m?.host) return m.host.slice();
+    const rows = this.host.inventory();
+    for (const i of rows) if (i.where === 'equipped') this.wornSeen.add(i.guid >>> 0);
+    if (!m) return rows;
+    m.host = rows;
+    return rows.slice();
   }
+  /**
+   * Everything seen worn or wielded since this page loaded: AgentItem.yours. The page's memory only: after a reload or a
+   * relog into a new page it starts from what is worn then, and sellGear.ts and the routine's Items tab are what is left.
+   */
+  private wornSeen = new Set<number>();
   /** The host's list of your enchantments, once per read scope (a copy of the list each read). */
   private hostActiveSpells(): ReturnType<AgentHost['activeSpells']> {
     const m = this.readMemo;
@@ -2335,7 +2400,7 @@ export class AgentApi {
       // "attacking you now" was when it came: who is on you as of the read (the last 10 s of attack lines).
       if (!e.text.includes(' attacking you now ')) return e;
       const on = [...this.attackersOfMe().keys()];
-      const names = on.slice(0, 4).map((g) => `${this.nameOf(g)} #${(g >>> 0).toString(16)}`).join(', ') + (on.length > 4 ? `, +${on.length - 4} more` : '');
+      const names = on.slice(0, 4).map((g) => `${this.nameOf(g)} #${(g >>> 0).toString(16)}${this.shotMark(g)}`).join(', ') + (on.length > 4 ? `, +${on.length - 4} more` : '');
       return { ...e, text: `${e.text.replace(' attacking you now ', ` attacking you ${ago} `)} [now ${on.length ? `${on.length} attacking you: ${names}` : 'none attacking you'}]` };
     }
     if (e.type === 'cast-at-you') {
@@ -2415,7 +2480,7 @@ export class AgentApi {
     if (e.type !== 'target-died' || e.guid === undefined) return e;
     const age = this.host.now() - e.t;
     if (age < AgentApi.FELLOW_EVENT_STALE_MS) return e;
-    const m = /; (.+?) #([0-9a-f]+) is on you \((\d+)× in 10 s\)(?: with \d+ more)?(?: and is your selection now \(Auto Target picked it\))?(?:, but you are not attacking it: ac_attack target=#[0-9a-f]+ to fight it|; your routine "[^"]+" picks the next target itself .* to choose it yourself)$/.exec(e.text);
+    const m = /; (.+?) #([0-9a-f]+) is on you \((\d+)× in 10 s(?:, [^)]*)?\)(?: with \d+ more)?(?: and is your selection now \(Auto Target picked it\))?(?:, but you are not attacking it: ac_attack target=#[0-9a-f]+ to fight it|; your routine "[^"]+" picks the next target itself .* to choose it yourself)$/.exec(e.text);
     if (!m) {
       // "; X #id is coming at you (…): ac_attack …" read late: where it was then is no news. As of the read instead.
       const c = /; (.+?) #([0-9a-f]+) is coming at you \([^)]*\)(?: with \d+ more coming)?: ac_attack target=#[0-9a-f]+(?: next=true)? to fight it$/.exec(e.text);
@@ -3026,14 +3091,14 @@ export class AgentApi {
       const who = this.attackerOf(clean);
       this.push('attacked', clean, who.guid ?? undefined);
       const unplacedBefore = who.guid === null && !!who.name && this.attackLines.some((l) => l.guid === null && l.name === who.name && this.host.now() - l.at <= AgentApi.ATTACKER_WINDOW_MS);
-      this.attackLines.push({ at: this.host.now(), text: clean.toLowerCase(), guid: who.guid, name: who.name, ...(who.unseen ? { unseen: who.unseen } : {}) });
+      this.attackLines.push({ at: this.host.now(), text: clean.toLowerCase(), guid: who.guid, name: who.name, ...(who.unseen ? { unseen: who.unseen } : {}), ...(who.shot ? { shot: true } : {}) });
       // An attacker you can't see: said once (until its lines stop for the window), with where the server last placed it.
       if (who.guid === null && who.name && !unplacedBefore) this.push('attackers-up', `hit by ${unplacedText({ name: who.name, count: 1, ...(who.unseen ? { unseen: AgentApi.unseenPlace(who.unseen) } : {}) })}`);
       if (who.guid !== null) this.noteFoe(who.guid);
       if (this.attackLines.length > 60) this.attackLines.splice(0, this.attackLines.length - 60);
       if (who.guid !== null && !before.has(who.guid)) {
         const now = [...this.attackersOfMe().keys()];
-        if (now.length > before.size) this.push('attackers-up', `${now.length} creature${now.length === 1 ? '' : 's'} attacking you now (+${this.nameOf(who.guid)} #${who.guid.toString(16)}): ${now.map((g) => this.nameOf(g)).join(', ')}`, who.guid);
+        if (now.length > before.size) this.push('attackers-up', `${now.length} creature${now.length === 1 ? '' : 's'} attacking you now (+${this.nameOf(who.guid)} #${who.guid.toString(16)}${this.shotMark(who.guid)}): ${now.map((g) => this.nameOf(g)).join(', ')}`, who.guid);
       }
     }
     this.noteSeen(clean, type);
@@ -3328,7 +3393,8 @@ export class AgentApi {
     if (seeks?.kind === 'turn' && myGuid !== undefined && seeks.guid === myGuid) return AgentApi.MISSILE_REACH_M;
     return AgentApi.MELEE_REACH_M;
   }
-  private attackerOf(line: string): { guid: number | null; name: string | null; unseen?: AgentObject } {
+  /** `shot`: a missile weapon's, from farther off than a swing reaches (a spell never is). */
+  private attackerOf(line: string): { guid: number | null; name: string | null; unseen?: AgentObject; shot?: boolean } {
     const text = line.toLowerCase();
     // A name counts only where the line names its attacker: at its start ("Critical hit! " and "The " aside), or after
     // "You evaded" / "cast by". Anywhere in it, "Dark Marionette grazes your foot" went to the Marionette #80007e9b in
@@ -3373,7 +3439,7 @@ export class AgentApi {
       const lately = (g: number): number => this.attackLines.filter((l) => l.guid === g && now - l.at <= AgentApi.ATTACKER_WINDOW_MS).length;
       near = pool.map((o, i) => ({ o, i, n: lately(o.guid) })).sort((a, b) => a.n - b.n || a.i - b.i)[0].o;
     }
-    if (near) return { guid: near.guid, name: named[0].name };
+    if (near) return { guid: near.guid, name: named[0].name, ...(shooters.has(near.guid) && r3(near) > AgentApi.MELEE_REACH_M ? { shot: true } : {}) };
     const unseen = unseenOf(named[0].name);
     return { guid: null, name: named[0].name, ...(unseen ? { unseen } : {}) };
   }
@@ -3708,7 +3774,7 @@ export class AgentApi {
   }
 
   /** Incoming-attack lines (CombatEnemy, lower-cased) with when they came, for {@link attackersOfMe}. */
-  private attackLines: Array<{ at: number; text: string; guid: number | null; name: string | null; unseen?: AgentObject }> = [];
+  private attackLines: Array<{ at: number; text: string; guid: number | null; name: string | null; unseen?: AgentObject; shot?: boolean }> = [];
   static readonly ATTACKER_WINDOW_MS = 10_000;
 
   /**
@@ -3728,6 +3794,34 @@ export class AgentApi {
   }
 
   /**
+   * How far off (m) a monster stands that throws or shoots at you: it wields a missile weapon and an attack line of the
+   * last 10 s came from it beyond a swing's reach, where it still is. Else null. The line reads as a swing does: a Brutish
+   * Monouga (ACE weenie 9251, clubthrowing 310 in its wielded treasure 119) hitting from 29 m behind a wall was taken for a
+   * melee monster shown in the wrong place (Suntik 0x8493002F, 2026-12-24).
+   */
+  private shootingFrom(guid: number): number | null {
+    const now = this.host.now();
+    if (!this.attackLines.some((l) => l.shot && l.guid === guid && now - l.at <= AgentApi.ATTACKER_WINDOW_MS)) return null;
+    const o = this.nearby(80).find((x) => x.guid === guid);
+    const d = o ? Math.hypot(o.dist, o.dz) : 0;
+    return d > AgentApi.MELEE_REACH_M ? d : null;
+  }
+  /** ", throwing or shooting at you from 29 m" for such a monster, else "". */
+  private shotMark(guid: number): string {
+    const d = this.shootingFrom(guid);
+    return d === null ? '' : `, throwing or shooting at you from ${d.toFixed(0)} m`;
+  }
+  /** For a refusal for want of a line to such a monster: why it reaches you all the same, else "". ACE Creature_Missile solves an arc. */
+  private shotReachNote(guid: number, yours: 'bolt' | 'arrow' = 'bolt'): string {
+    return this.shootingFrom(guid) === null ? ''
+      : ` Its missiles can reach you here all the same (they fly in an arc${yours === 'bolt' ? ', a bolt goes straight' : ''}): move for an open line, or get out of its sight.`;
+  }
+  /** ", wielding a missile weapon" for a monster coming at you that stands beyond a swing's reach with one, else "". */
+  private missileNote(c: { guid: number; dist: number }): string {
+    return c.dist > AgentApi.MELEE_REACH_M && this.missileWielders().has(c.guid) ? ', wielding a missile weapon: it can throw or shoot from there' : '';
+  }
+
+  /**
    * After your attack target died: the monster still on you that the client's Auto Target picks next (it selects, never
    * attacks: AttackRequest.autoTarget, retail AutoTarget @ 0056bc80), said so you know you are NOT swinging at it.
    * "attack switched itself to an attacker that wasn't my target (be07) after my target died … the tool doesn't say it
@@ -3739,7 +3833,7 @@ export class AgentApi {
     const sel = this.host.targetGuid();
     const [g, n] = on.find(([x]) => x === sel) ?? on.sort((a, b) => b[1] - a[1])[0];
     const others = on.length - 1;
-    const head = `; ${this.nameOf(g)} #${g.toString(16)} is on you (${n}× in 10 s)${others ? ` with ${others} more` : ''}${g === sel ? ' and is your selection now (Auto Target picked it)' : ''}`;
+    const head = `; ${this.nameOf(g)} #${g.toString(16)} is on you (${n}× in 10 s${this.shotMark(g)})${others ? ` with ${others} more` : ''}${g === sel ? ' and is your selection now (Auto Target picked it)' : ''}`;
     // A routine fighting for you picks the next target itself, a moment after the kill (what is on a fellow first with
     // ProtectFellows, then what is hitting you). "but you are not attacking it" read as the routine failing to switch, and
     // Bulwark's hand attacks overrode its pick 20 times in an hour, several of them at the same-named twin of the monster
@@ -3797,7 +3891,7 @@ export class AgentApi {
   private comingAtYouLine(when: string, told?: Set<number>): { text: string; guids: Set<number> } | null {
     const all = this.comingNotOnYou().filter((c) => !told?.has(c.guid));
     if (!all.length) return null;
-    const one = (c: (typeof all)[number]): string => `${this.threatText(c)} #${c.guid.toString(16)} ${c.dist.toFixed(0)} m ${compassPoint(c.bearing)} (${c.how})`;
+    const one = (c: (typeof all)[number]): string => `${this.threatText(c)} #${c.guid.toString(16)} ${c.dist.toFixed(0)} m ${compassPoint(c.bearing)} (${c.how}${this.missileNote(c)})`;
     return {
       text: `COMING AT YOU ${when}: ${all.slice(0, 3).map(one).join(', ')}${all.length > 3 ? `, +${all.length - 3} more` : ''}. Not hitting you yet: fight it (ac_attack) or get away (ac_walk_to flee=true)`,
       guids: new Set(all.map((c) => c.guid)),
@@ -3849,7 +3943,7 @@ export class AgentApi {
   private chainPick(dead: number): { guid: number; why: string } | null {
     const ok = (g: number): boolean => g !== dead && !!this.host.object(g) && !this.host.isDying(g) && this.host.isAttackable(g) && !this.released(this.host.object(g)) && !this.leavesFellowsNote(g) && !this.leashNote(g);
     const hitting = [...this.attackersOfMe()].filter(([g]) => ok(g)).sort((a, b) => b[1] - a[1]);
-    if (hitting.length) return { guid: hitting[0][0], why: `on you, ${hitting[0][1]}× in 10 s` };
+    if (hitting.length) return { guid: hitting[0][0], why: `on you, ${hitting[0][1]}× in 10 s${this.shotMark(hitting[0][0])}` };
     const me = this.me();
     if (!me) return null;
     const onMe = this.comingAt(me.s.guid).filter((c) => c.on && ok(c.guid)).sort((a, b) => a.dist - b.dist);
@@ -3983,13 +4077,13 @@ export class AgentApi {
       // Long stuck (held a minute and more, nothing hit): its first alert was said; quiet until it moves, hits or a way opens.
       if (this.longStuck.has(c.guid >>> 0)) continue;
       if (v === 'raise') {
-        this.push('aggro', `${this.threatText(c)} is coming at you, ${c.dist.toFixed(0)} m ${compassPoint(c.bearing)} (${c.how})${this.floorNote(c)}`, c.guid);
+        this.push('aggro', `${this.threatText(c)} is coming at you, ${c.dist.toFixed(0)} m ${compassPoint(c.bearing)} (${c.how}${this.missileNote(c)})${this.floorNote(c)}`, c.guid);
         this.lookAtLevels(this.nearby(AgentApi.AGGRO_RANGE_M).filter((o) => o.guid === c.guid));
       } else if (typeof v === 'number') {
         const lof = this.host.lineOfFire?.(c.guid);
         const wall = lof && lof.blockedAt !== null ? ` (no line of fire: ${lof.blocker ?? 'a wall'} in the way)` : '';
         if (c.otherFloor) this.push('aggro', `${this.threatText(c)} keeps coming at you from another floor, ${c.dist.toFixed(0)} m ${compassPoint(c.bearing)} (${c.how})${this.floorNote(c)}, and in ${Math.round(v / 1000)} s it hasn't reached yours${wall}: no melee from there, and it may find no way down or up. No more aggro for it until it is on your floor and closes in, or attacks.`, c.guid);
-        else this.push('aggro', `${this.threatText(c)} keeps facing you, ${c.dist.toFixed(0)} m ${compassPoint(c.bearing)} (${c.how})${this.floorNote(c)}, but it hasn't come closer in ${Math.round(v / 1000)} s${wall}: stuck, or it can't path round to you. No more aggro for it until it closes in or attacks.`, c.guid);
+        else this.push('aggro', `${this.threatText(c)} keeps facing you, ${c.dist.toFixed(0)} m ${compassPoint(c.bearing)} (${c.how})${this.floorNote(c)}, but it hasn't come closer in ${Math.round(v / 1000)} s${wall}: ${this.missileNote(c) ? 'it wields a missile weapon and can throw or shoot from there' : "stuck, or it can't path round to you"}. No more aggro for it until it closes in or attacks.`, c.guid);
       }
     }
     // fellow-aggro and fellow-low.
@@ -4434,6 +4528,28 @@ export class AgentApi {
     return this.dyingSeen.has(g) || this.sawDying.has(g) || (!released && this.killedRecently(name, afterSeq, g));
   }
 
+  /** The kills the server told you were yours lately (KillerNotification), by name, with the event seq then. */
+  private killNotices: Array<{ name: string; at: number; seq: number }> = [];
+  /**
+   * The server's word that you killed something (KillerNotification 0x01AD: a line, no id; to the killer alone, never to
+   * those who watch). The routine counts by it, and it is kill evidence for the creature of that name, whatever its wording.
+   */
+  pushKillNotice(line: string): void {
+    const low = line.toLowerCase();
+    // Every server's wordings are known; else the longest name in it of a creature in view or just gone.
+    const around = (): string => [...[...this.host.objects()].filter((o) => o.itemType & IT.Creature).map((o) => o.name), ...[...this.gone.values()].map((d) => d.name)]
+      .filter((n) => n && low.includes(n.toLowerCase())).sort((a, b) => b.length - a.length)[0] ?? '';
+    const name = killedName(line) ?? around();
+    if (name) this.killNotices = [...this.killNotices, { name: name.toLowerCase(), at: this.host.now(), seq: this.seqN + 1 }].slice(-20);
+    this.routine.heardKill(name);
+  }
+  /** Another player is in the client's view. */
+  playersInSight(): boolean {
+    const me = this.host.self()?.guid;
+    for (const o of this.host.objects()) if (o.guid !== me && classify(o, this.host.isAttackable(o.guid)) === 'player') return true;
+    return false;
+  }
+
   private killedRecently(name: string, afterSeq = 0, guid?: number): boolean {
     const since = this.host.now() - 5000;
     const n = name.toLowerCase();
@@ -4443,6 +4559,7 @@ export class AgentApi {
     }
     // Only the game's own kill lines: someone's speech ("Bulwark says, \"the Skulker is dead\"") or the agent's own notes
     // ("[Agent] …") naming the target alongside "dead" said nothing about it (2026-10-12).
+    if (this.killNotices.some((k) => k.at >= since && k.seq > afterSeq && k.name === n)) return true;
     return this.events.some((e) => e.t >= since && e.seq > afterSeq && e.type === 'chat' && e.text.toLowerCase().includes(n)
       && !/\[Agent\]|\b(says|tells you|you say|you tell)\b,?/i.test(e.text)
       && /killing blow|you slay|you kill|\bdied\b|is dead|obliterate|torn to ribbons|death/i.test(e.text));
@@ -4594,7 +4711,7 @@ export class AgentApi {
     const on = [...this.attackersOfMe().entries()];
     const hex = (g: number): string => `#${(g >>> 0).toString(16)}`;
     return on.length
-      ? `${on.length} attacking you: ${on.slice(0, 4).map(([g, n]) => `${this.nameOf(g)} ${hex(g)} (${n}× in 10 s)`).join(', ')}${on.length > 4 ? `, +${on.length - 4} more` : ''}`
+      ? `${on.length} attacking you: ${on.slice(0, 4).map(([g, n]) => `${this.nameOf(g)} ${hex(g)} (${n}× in 10 s${this.shotMark(g)})`).join(', ')}${on.length > 4 ? `, +${on.length - 4} more` : ''}`
       : 'nothing attacking you';
   }
 
@@ -4790,6 +4907,11 @@ export class AgentApi {
   static readonly DOOR_OPERATOR = /\b(lever|switch|pull ?chain|chain|button|crank|wheel|winch|handle|pressure plate|plate|trigger|rope)s?\b/i;
   /** How far from a door a lever or switch that may open it is looked for (m): a "leverboxswitch" 8 m off, its plate 13 m. */
   static readonly DOOR_OPERATOR_M = 30;
+  /** How far from you (m) to look for what may open the door at `d`: all round it, also when a walk ended far off from it. */
+  private doorViewM(d: { x: number; y: number }): number {
+    const me = this.me();
+    return Math.max(120, me ? Math.hypot(d.x - me.g.x, d.y - me.g.y) + AgentApi.DOOR_OPERATOR_M : 0);
+  }
 
   /**
    * A door that won't open by hand: ItemUseable No (ACE "doordungeonactivated", Usable 1: only its ActivationTarget
@@ -4809,7 +4931,7 @@ export class AgentApi {
     if (!d || !d.cell) return [];
     const dg = toGlobal(d.cell, d.x, d.y);
     const cands: Array<{ o: AgentObject; dd: number }> = [];
-    for (const o of this.nearby(120)) {
+    for (const o of this.nearby(this.doorViewM(dg))) {
       if (o.guid === door || o.kind === 'door' || o.kind === 'monster' || o.kind === 'npc' || o.kind === 'player' || o.kind === 'corpse' || o.kind === 'portal') continue;
       if (!AgentApi.DOOR_OPERATOR.test(o.name)) continue;
       const h = this.host.object(o.guid);
@@ -4839,6 +4961,12 @@ export class AgentApi {
   }
   /** The guids of the locked doors the last planRoute found the only way through (no route round them), else null. */
   private lastLockedOnly: number[] | null = null;
+  /** Walk searches that found no way lately, by their signature and the world they saw (walkTo's searchWorld). */
+  private readonly searchMemo = new Map<string, { reach: number; r: PlanResult; at: number; s: PathSearch }>();
+  /** How long (ms) a search that found no way answers for the same one: landblocks still loading then may be there now. */
+  static readonly SEARCH_MEMO_MS = 120_000;
+  /** Most searches kept (each holds the ground it reached). */
+  static readonly SEARCH_MEMO_MAX = 16;
   private doorOpenNow(g: number): boolean {
     const o = this.host.object(g);
     return !!o && o.physicsState !== undefined && (o.physicsState & PHYSICS_ETHEREAL) !== 0;
@@ -4914,6 +5042,11 @@ export class AgentApi {
   static readonly LOCKED_DOOR_SAME_TRY_MS = 15_000;
   /** A locked door's reply comes with you this near it (m): the Use walks you there first. */
   static readonly LOCKED_DOOR_NEAR_M = 4;
+  /** The doors found locked since `t` (an action's own walk that ran out of time on the way round them), as a sentence; else "". */
+  private lockedSince(t: number): string {
+    const met = [...this.lockedDoors].filter(([g, d]) => d.at >= t && !this.doorOpenNow(g)).map(([g]) => g);
+    return met.length ? `. On the way ${this.lockedDoorsText(met)} would not open. ${this.lockedWaysText(met[met.length - 1])}` : '';
+  }
   /** "Door #701d2021 (12 m N; locked, the key you carry doesn't fit)" for each door. */
   private lockedDoorsText(guids: number[]): string {
     const me = this.me();
@@ -4922,6 +5055,20 @@ export class AgentApi {
       const where = d && me ? `${Math.hypot(d.x - me.g.x, d.y - me.g.y).toFixed(0)} m ${compassPoint(bearing(me.g, d))}${Math.abs(d.z - me.s.z) >= AgentApi.FLOOR_APART_M ? `, ${Math.abs(d.z - me.s.z).toFixed(0)} m ${d.z > me.s.z ? 'up' : 'down'}` : ''}; ` : '';
       return `${this.nameOf(g)} #${(g >>> 0).toString(16)} (${where}${d?.why === 'locked' ? 'locked' : `locked: ${d?.why ?? 'locked'}`})`;
     }).join(', ');
+  }
+
+  /**
+   * What may open a door the server said is locked, as far as the client knows: that it is locked, and from which side it
+   * was tried. ACE opens a locked door used from behind (Door.ActOnUse: `!IsLocked || behind`): Dryreach's gates (wcid
+   * 2243) open by hand from inside the town and answer "The door is locked!" from outside.
+   */
+  private lockedWaysText(g: number): string {
+    const d = this.lockedDoors.get(g >>> 0), f = this.host.object(g)?.facing;
+    const front = d?.sides.length === 1 ? d.sides[0] === 'front' : null;
+    const other = front !== null && f ? compassPoint(bearing({ x: 0, y: 0 }, front ? { x: -f.x, y: -f.y } : f)) : null;
+    // From behind it a locked door opens, so one that refused there does not open from its front either.
+    const side = front === false ? '' : `${other ? `It was tried from this side only: many locked doors open by hand from the other (${other}) side` : 'Many locked doors open by hand from their other side'}, so somebody there may open it. `;
+    return `${side}The right key or a lockpick used on it (ac_use_on) may open it too${d && d.why !== 'locked' ? ` (${d.why})` : ''}; the walk goes through once it stands open`;
   }
 
   /** At most this many NPCs are named beside a door that won't open by hand. */
@@ -4937,7 +5084,7 @@ export class AgentApi {
     if (!d || !d.cell) return [];
     const dg = toGlobal(d.cell, d.x, d.y);
     const cands: Array<{ o: AgentObject; dd: number }> = [];
-    for (const o of this.nearby(120)) {
+    for (const o of this.nearby(this.doorViewM(dg))) {
       if (o.kind !== 'npc') continue;
       const h = this.host.object(o.guid);
       if (!h || !h.cell || this.released(h) || this.unusableNote(h)) continue;
@@ -5582,6 +5729,15 @@ export class AgentApi {
   static readonly PACK_SLOTS_LOW = PACK_SLOTS_LOW;
 
   /**
+   * Junk to name as something to drop for a slot. An item not appraised yet is left out unless its type is Useless: Attuned
+   * travels only in the appraisal, and two thirds of ACE's value-0 Misc items carry it (1,279 of 1,937 in its world DB). A
+   * full pack's advice named a Pathwarden Token, an attuned quest token no drop takes (live, 2026-12-25).
+   */
+  private junkToDrop(items: AgentItem[]): AgentItem[] {
+    return items.filter((it) => isJunk(it) && (((it.itemType ?? 0) & 0x400) !== 0 || !this.host.appraisalData || !!this.host.appraisalData(it.guid)));
+  }
+
+  /**
    * A loot's line about pack slots: how many were free when it began (and now), and what could go to make room —
    * junk first (no vendor buys it: format.ts isJunk), then the cheapest sellables.
    */
@@ -5589,15 +5745,15 @@ export class AgentApi {
     const now = this.packSlots();
     // With the appraisals' marks (inventory()): the host's bare list has no attuned or unsellable flags, so an attuned
     // item would be offered as junk to drop and a known-unsellable one as cheap to sell.
-    const items = this.inventory();
-    const junk = items.filter(isJunk);
+    const items = this.bulkRows();
+    const junk = this.junkToDrop(items);
     const cheap = items.filter(isSellable).sort((a, b) => (a.value ?? 0) - (b.value ?? 0)).slice(0, 4);
     const name = (it: AgentItem): string => `${it.name} #${it.guid.toString(16)}`;
     const free = (p: AgentPackSlots | null): string => (p ? `${p.free} free item slot${p.free === 1 ? '' : 's'}` : 'free slots unknown');
     const what = full ? `out of pack slots: an item with nowhere to go is refused ("… is completely full!") whatever your burden` : 'few pack slots left';
     const counts = atStart && now && now.free !== atStart.free ? `${free(atStart)} when this loot began, ${free(now)} now` : free(now ?? atStart);
     const room = [
-      junk.length ? `junk no vendor buys (drop it: ac_drop): ${junk.slice(0, 6).map(name).join(', ')}${junk.length > 6 ? ` +${junk.length - 6} more (ac_inventory filter=junk)` : ''}` : '',
+      junk.length ? `no vendor buys these (ac_drop, unless a quest wants one): ${junk.slice(0, 6).map(name).join(', ')}${junk.length > 6 ? ` +${junk.length - 6} more (ac_inventory filter=junk)` : ''}` : '',
       cheap.length ? `cheapest to sell: ${cheap.map((it) => `${name(it)} (${(it.value ?? 0).toLocaleString('en-US')})`).join(', ')} (ac_inventory filter=sell)` : '',
     ].filter(Boolean).join('; ');
     return `  pack: ${what} (${counts})${room ? `. To make room: ${room}` : ''}`;
@@ -5816,7 +5972,10 @@ export class AgentApi {
       // all (Aerbax Haven, 2026-10-18 21:29:30Z).
       const cast = !n && !o.dying ? this.castAtYouMark(o.guid) : null;
       if (cast) o.castingAtYou = cast;
-      if (n) o.attackingYou = n;
+      if (n) {
+        o.attackingYou = n;
+        if (this.shootingFrom(o.guid) !== null) o.shootingAtYou = true;
+      }
       else if (coming.has(o.guid) && !o.dying) {
         const c = coming.get(o.guid)!;
         o.comingAtYou = c.text;
@@ -5938,7 +6097,11 @@ export class AgentApi {
   }
 
   private inventoryRows(): AgentItem[] {
-    const items = this.hostInventory().map((it) => this.stackBurden(it));
+    const listed = this.routineListed();
+    const items = this.hostInventory().map((it) => this.stackBurden(it)).map((it) => {
+      const yours = it.where === 'equipped' ? null : this.wornSeen.has(it.guid >>> 0) ? 'you wore or wielded it this session' : listed.has(it.guid >>> 0) ? "on your routine's item list" : null;
+      return yours ? { ...it, yours } : it;
+    });
     if (!this.host.appraisalData && !this.unsellableSeen.size && !this.attunedSeen.size) return items;
     return items.map((it) => {
       const d = this.appraisalOf(it.guid);
@@ -5956,9 +6119,68 @@ export class AgentApi {
       const mana = d.int[108] !== undefined && d.int[108] > 0 ? { mana: { cur: d.int[107] ?? 0, max: d.int[108] } } : {};
       // A failed appraisal (AgentAppraisal.failed) describes nothing it lacks: not "appraised", so no "no armor level".
       const state = d.failed && al === undefined ? { appraisalFailed: true } : { appraised: true };
-      return { ...it, ...state, ...(al !== undefined ? { armorLevel: al } : {}), ...(reqs.length ? { wieldReqs: reqs } : {}), ...mana, ...marks };
+      return { ...it, ...state, ...(al !== undefined ? { armorLevel: al, ...ownArmorRow(d, isArmorPiece(it)) } : {}), ...(reqs.length ? { wieldReqs: reqs } : {}), ...mana, ...marks };
     });
   }
+  /** The items the loaded routine's Items tab means: each entry's own item, or by name one of that name (the worn one first). */
+  private routineListed(): Set<number> {
+    const entries = this.routine?.loadedProfile?.vtank?.items ?? [];
+    const out = new Set<number>();
+    if (!entries.length) return out;
+    const inv = this.hostInventory();
+    for (const e of entries) {
+      const hit = inv.filter((i) => vtItemIs(e, i));
+      const it = hit.find((i) => i.where === 'equipped') ?? hit[0];
+      if (it) out.add(it.guid >>> 0);
+    }
+    return out;
+  }
+
+  /** The inventory with what a bulk sale's gear comparison keeps (AgentItem.gearKeep), from the appraisals at hand. */
+  private bulkRows(): AgentItem[] {
+    const rows = this.inventory();
+    const keeps = gearKeeps(this.sellGearInput(rows));
+    return keeps.size ? rows.map((i) => (keeps.has(i.guid) ? { ...i, gearKeep: keeps.get(i.guid)! } : i)) : rows;
+  }
+  private sellGearInput(items: AgentItem[]): SellGearInput {
+    return { items, appraisal: (g) => this.appraisalOf(g), skills: this.host.skillList?.() ?? [], enchantments: this.hostActiveSpells() };
+  }
+
+  /**
+   * The inventory a bulk sale picks from (ac_sell all=true, ac_inventory filter=sell, a routine's Sell by Loot Rules, /ub
+   * autovendor): weapons, casters and armor no appraisal has described are appraised quietly first, with what you wear
+   * against them (BULK_APPRAISE_MAX, up to BULK_APPRAISE_MS), then compared (sellGear.ts). An appraisal the server's
+   * skill roll failed (AC1999) is asked for again, BULK_APPRAISE_TRIES in all; one never answered is not waited for twice.
+   * What stays unread is kept, and said.
+   */
+  async bulkInventory(): Promise<AgentItem[]> {
+    if (this.host.appraisalData) {
+      // The weapon in hand afresh: the auras on you now are taken off its figures, so they must be the ones in them.
+      const hand = gearToAppraise({ ...this.sellGearInput(this.inventory()), appraisal: () => null }).length ? wieldedWeapon(this.hostInventory())?.item.guid : undefined;
+      const was = hand !== undefined ? this.host.appraisalData(hand)?.at : undefined;
+      if (hand !== undefined && was !== undefined) this.host.appraise(hand, true);
+      const stale = (): boolean => was !== undefined && this.host.appraisalData!(hand!)?.at === was;
+      const end = this.host.now() + AgentApi.BULK_APPRAISE_MS;
+      for (let n = 0; n < AgentApi.BULK_APPRAISE_TRIES; n++) {
+        const want = gearToAppraise(this.sellGearInput(this.inventory())).filter((g) => (this.bulkAsked.get(g) ?? 0) < AgentApi.BULK_APPRAISE_TRIES).slice(0, AgentApi.BULK_APPRAISE_MAX);
+        if (!want.length && !stale()) break;
+        const at = new Map(want.map((g) => [g, this.host.appraisalData!(g)]));
+        for (const g of want) { this.bulkAsked.set(g, (this.bulkAsked.get(g) ?? 0) + 1); this.host.appraise(g, true); }
+        // Answered: a record that is new, or (a host that keeps one object) readable now.
+        const waiting = (): number[] => want.filter((g) => { const d = this.host.appraisalData!(g); return !d || (d === at.get(g) && !!d.failed); });
+        while ((waiting().length || stale()) && this.host.now() < end) await sleep(100);
+        for (const g of waiting()) if (!this.host.appraisalData(g)) this.bulkAsked.set(g, AgentApi.BULK_APPRAISE_TRIES);
+        if (this.host.now() >= end) break;
+      }
+    }
+    return this.bulkRows();
+  }
+  static readonly BULK_APPRAISE_MAX = 60;
+  static readonly BULK_APPRAISE_MS = 5000;
+  static readonly BULK_APPRAISE_TRIES = 3;
+  /** How often each piece was appraised for a bulk sale. */
+  private bulkAsked = new Map<number, number>();
+
   /**
    * The inventory for a junk list: each junk candidate not yet appraised gets a quiet appraisal first, so an attuned
    * one (Attuned 114 travels only in the appraisal: AssessmentProperty, never in the object's public description) is
@@ -6380,7 +6602,7 @@ export class AgentApi {
     const singles = same.filter((i) => i.where !== 'equipped' && (i.stack ?? 1) <= 1);
     if (singles.length < 2 || (it.stack ?? 1) > 1) return g;
     const facts = (i: AgentItem): string => [
-      i.armorLevel !== undefined ? `AL ${i.armorLevel}` : '', i.value ? `value ${i.value.toLocaleString('en-US')}` : '',
+      i.armorLevel !== undefined ? alLabel(i) : '', i.value ? `value ${i.value.toLocaleString('en-US')}` : '',
       i.workmanship ? `workmanship ${i.workmanship}` : '', i.materialType && MATERIAL_NAMES[i.materialType] ? getMaterialName(i.materialType) : '',
       i.burden ? `burden ${i.burden}` : '', i.mana ? `mana ${i.mana.cur}/${i.mana.max}` : '',
     ].filter(Boolean).join(', ');
@@ -6971,7 +7193,7 @@ export class AgentApi {
       if (screen === 'portal-space') return { ok: false, message: 'in portal space: wait until you arrive (ac_wait), then log out' };
       const hex = (g: number) => `#${g.toString(16)}`;
       const on = [
-        ...[...this.attackersOfMe()].sort((a, b) => b[1] - a[1]).map(([g, n]) => `${this.nameOf(g)} ${hex(g)} (${n}× in 10 s)`),
+        ...[...this.attackersOfMe()].sort((a, b) => b[1] - a[1]).map(([g, n]) => `${this.nameOf(g)} ${hex(g)} (${n}× in 10 s${this.shotMark(g)})`),
         ...this.attackersUnplaced().map((u) => unplacedText(u)),
       ];
       if (on.length && !force) {
@@ -8071,7 +8293,8 @@ export class AgentApi {
     void walk.then((r) => { result = r; });
     const start = this.host.now();
     for (;;) {
-      while (result === undefined && this.host.now() - start < limit) await sleep(200);
+      while (result === undefined && this.host.now() - start < Math.max(limit, this.wayRoundLimitMs(start))) await sleep(200);
+      limit = Math.max(limit, this.wayRoundLimitMs(start));
       if (result !== undefined) return result && this.orFromHere(guid, result, how, flee);
       // Out of time on a long way: walk_to's budget for the way left, from here, while it has shrunk (the walk is getting
       // there), as walk_to's own budget grows when it plans again.
@@ -8099,8 +8322,8 @@ export class AgentApi {
     // floor: Arcanist's buy from the pawn shop gave up "116.1 m away" 45 s into a 300 m walk, and he read it as wrong
     // (the vendor was a floor up, 7 m off, when he next looked, after the walk_to he typed got him there; 2026-10-18 10:05:15Z).
     const set = at0 && d !== null && at0.d - d >= AgentApi.USE_PROGRESS_NOTE_M ? ` (straight-line; it was ${at0.d.toFixed(0)} m off when the walk set off)` : '';
-    const floor = now && Math.abs(now.dz) >= AgentApi.FLOOR_APART_M ? `, ${Math.abs(now.dz).toFixed(0)} m ${now.dz > 0 ? 'above' : 'below'} you` : '';
-    return this.orFromHere(guid, { ok: false, message: `${task} took longer than ${Math.round(limitMs / 1000)} s${d !== null ? ` and stopped ${d.toFixed(1)} m away${floor}` : ''}; ac_walk_to it first (it can take longer), then use it${set}` }, how, flee);
+    const floor = this.floorOff(guid);
+    return this.orFromHere(guid, { ok: false, message: `${task} took longer than ${Math.round(limitMs / 1000)} s${d !== null ? ` and stopped ${d.toFixed(1)} m away${floor}` : ''}; ac_walk_to it first (it can take longer), then use it${set}${this.lockedSince(start)}` }, how, flee);
   }
 
   /** Off the server's use range by this much (m): your place there trails yours a little, and ACE takes 0.2 m off in magic stance. */
@@ -8187,39 +8410,72 @@ export class AgentApi {
    * outlived its caller: the live gate's Dark Majesty give to a Sentry 44 m off with a Chick on the way never answered
    * inside 95 s, twice (2026-12-06; once the Chick's critical hit stopped the walk at once and the give answered).
    */
-  private async walkWithin(walk: Promise<AgentResult & { attacked?: boolean }>, guid: number, limitMs: number, what: string): Promise<AgentResult & { attacked?: boolean }> {
+  private async walkWithin(walk: Promise<AgentResult & { attacked?: boolean }>, guid: number, limitMs: number, what: string, fixed = false): Promise<AgentResult & { attacked?: boolean }> {
     let result: (AgentResult & { attacked?: boolean }) | undefined;
     void walk.then((r) => { result = r; });
     const start = this.host.now();
-    while (result === undefined && this.host.now() - start < limitMs) await sleep(200);
+    const limit = (): number => (fixed ? limitMs : Math.max(limitMs, this.wayRoundLimitMs(start)));
+    while (result === undefined && this.host.now() - start < limit()) await sleep(200);
+    limitMs = limit();
     if (result !== undefined) return result;
     // Only the walk itself: a task started since (another order) is not this action's to stop.
     if (this.task?.kind === 'walk') this.cancelTask(`${what} stopped waiting for it`);
     const d = this.distanceTo(guid);
-    const short = d !== null ? ` and stopped ${d.toFixed(1)} m short` : '';
-    const on = [...this.attackersOfMe().keys()].map((g) => this.nameOf(g));
+    const short = d !== null ? ` and stopped ${d.toFixed(1)} m short${this.floorOff(guid)}` : '';
+    const on = [...this.attackersOfMe().keys()].map((g) => `${this.nameOf(g)}${this.shotMark(g).replace(/^, (.*)$/, ' ($1)')}`);
     if (on.length) {
       return { ok: false, attacked: true, message: `the walk there took longer than ${Math.round(limitMs / 1000)} s${short}: you're under attack (on you: ${on.slice(0, 4).join(', ')}${on.length > 4 ? `, +${on.length - 4} more` : ''}). Fight back (ac_attack / ac_cast) or get away, then try again` };
     }
-    return { ok: false, message: `the walk there took longer than ${Math.round(limitMs / 1000)} s${short}; ac_walk_to it first (it can take longer), then try again` };
+    return { ok: false, message: `the walk there took longer than ${Math.round(limitMs / 1000)} s${short}; ac_walk_to it first (it can take longer), then try again${this.lockedSince(start)}` };
+  }
+
+  /**
+   * How long (ms, from `start`) an action waits for its walk once that walk has found a way round: walk_to's budget for
+   * the way's length, from when it was found, as walk_to's own time grows then; 0 while there is none (or its gate proved
+   * locked). The wait was
+   * measured from the straight line: from the Timaru Jeweler to the Town Network portal it is 50 m off (47 s) and 143 m
+   * on foot, out round the houses and in by the fort's gate, so ac_use stopped the walk short on every first try and
+   * the next one, from inside the fort, went through (BUG.agent-use-portal-first-walk-fails, 2026-12-25).
+   */
+  private wayRoundLimitMs(start: number): number {
+    const w = this.task?.kind === 'walk' ? this.task.wayRound?.() : null;
+    const ms = w && w.at >= start ? AgentApi.useWalkBudgetMs(w.lenM) : 0;
+    return ms ? Math.min(w!.at - start + ms, AgentApi.WALK_MAX_MS) : 0;
+  }
+
+  /** ", 6 m above you" for an object a floor or more up or down from your feet, else "". */
+  private floorOff(guid: number): string {
+    const o = this.host.object(guid), me = this.me();
+    if (!o?.cell || !me || Math.abs(o.z - me.s.z) < AgentApi.FLOOR_APART_M) return '';
+    return `, ${Math.abs(o.z - me.s.z).toFixed(0)} m ${o.z > me.s.z ? 'above' : 'below'} you`;
+  }
+
+  /** How long (ms) an action's own walk up to `o` gets: a use's 45 s, or walk_to's budget for a longer way on foot (up a castle's stairs). */
+  private actionWalkMs(o: AgentHostObject | null): number {
+    return Math.max(AgentApi.USE_APPROACH_MS, o?.cell ? AgentApi.useWalkBudgetMs(this.wayOnFootM(o)) : 0);
   }
 
   /**
    * Whether a straight walk from where you stand toward `o` (the server's MoveTo is one: ACE moves you in a line) stops
    * more than `within` (plus the object's own reach) short of it in the client's own collision: a wall, a fence, a
-   * building between. False when there's no probe to ask, or you're already that near.
+   * building between. Or it ends under it (over it): a floor up is not reached by being at the same spot on the map. A
+   * corpse 0.3 m off and 6 m up in the castle at 0xDF61 counted as beside you, so its loot sent a Use from the floor
+   * below and waited out the server's walk (2026-12-24). Up a slope or a straight stair the line itself climbs to it.
+   * False when there's no probe to ask, or you're already that near.
    */
   private straightStopsShort(o: AgentHostObject, within: number): boolean {
     // As walk_to sees the way (walkViewProbe): an NPC's body or a portal on the line stops it too. The server's straight
     // walk would slide along the body or go through the portal; the planner's way goes round them.
-    const probe = this.walkViewProbe(o.guid);
     const me = this.me();
-    if (!probe || !me || !o.cell) return false;
+    if (!me || !o.cell) return false;
     const g = toGlobal(o.cell, o.x, o.y);
     const reach = within + (this.host.objectReach?.(o.guid) ?? 0) + 0.5;
-    if (Math.hypot(g.x - me.g.x, g.y - me.g.y) <= reach) return false;
+    const offFloor = (z: number): boolean => Math.abs(o.z - z) >= AgentApi.FLOOR_APART_M;
+    if (Math.hypot(g.x - me.g.x, g.y - me.g.y) <= reach) return offFloor(me.s.z);
+    const probe = this.walkViewProbe(o.guid);
+    if (!probe) return false;
     const end = probe({ x: me.g.x, y: me.g.y, z: me.s.z }, g);
-    return !end || Math.hypot(end.x - g.x, end.y - g.y) > reach;
+    return !end || Math.hypot(end.x - g.x, end.y - g.y) > reach || offFloor(end.z);
   }
 
   /**
@@ -9472,12 +9728,12 @@ export class AgentApi {
         const go = spot ? ` The line is open from ${this.lineHintSpot(tg, spot)} of you (walk_to "${spot.dist}m ${compassWord(spot.dx, spot.dy)}"), if it stays put.`
           : beside ? ` No spot within 3 m of you has an open line, but where ${beside.name} stands (${beside.where}) has: walk_to target="${beside.name}" within=2, if it stays put.`
           : ' No spot within 3 m of you has an open line: go round the corner, into its room, or let it come to you.';
-        return { ok: false, message: `${s.name} not cast: no line of fire to ${this.nameOf(tg)} (${lof.dist.toFixed(1)} m away${AgentApi.serverSpotText(lof)}): ${where}.${since}${go} Then cast.` };
+        return { ok: false, message: `${s.name} not cast: no line of fire to ${this.nameOf(tg)} (${lof.dist.toFixed(1)} m away${AgentApi.serverSpotText(lof)}): ${where}.${since}${go} Then cast.${this.shotReachNote(tg)}` };
       }
     }
     if (tg && tg !== me && s.projectile) {
       const why = this.boltMissRefusal(tg);
-      if (why) return { ok: false, message: `${s.name} not cast: ${why}` };
+      if (why) return { ok: false, boltRefused: true, message: `${s.name} not cast: ${why}` };
     }
     if (tg && tg !== me) this.host.select(tg);
     if (tg) this.watchedTarget = tg;
@@ -9506,7 +9762,7 @@ export class AgentApi {
     // The bolt's line of fire likewise (checked before the wait): a target that stepped behind a wall meanwhile.
     if (busyWaited > 0 && tg && tg !== me && s.projectile) {
       const lof = this.host.lineOfFire?.(tg);
-      if (lof && lof.blockedAt !== null) return { ok: false, message: `${s.name} not cast${this.waitedText(busyWaited0, airWaited)}: no line of fire to ${this.nameOf(tg)} by the time it could go out (${lof.dist.toFixed(1)} m away): ${lof.blocker ?? 'a wall, the ground or an object'} ${lof.blockedAt.toFixed(1)} m along the line would take the bolt. Cast again for where to stand` };
+      if (lof && lof.blockedAt !== null) return { ok: false, message: `${s.name} not cast${this.waitedText(busyWaited0, airWaited)}: no line of fire to ${this.nameOf(tg)} by the time it could go out (${lof.dist.toFixed(1)} m away): ${lof.blocker ?? 'a wall, the ground or an object'} ${lof.blockedAt.toFixed(1)} m along the line would take the bolt. Cast again for where to stand.${this.shotReachNote(tg)}` };
     }
     // A repeat stopped (replaced, stopped, you died) while this cast waited: nothing more goes out.
     if (info?.abort()) return { ok: false, message: `${s.name} not cast: stopped` };
@@ -9539,7 +9795,10 @@ export class AgentApi {
     // A boost or drain cast on someone else says only "With Heal Other V you restore 59 points of health to Claude
     // Bulwark." (ACE WorldObject_Magic's caster message, no "You cast"): each Heal Other was waited on for the full 8 s
     // (Arcanist, 2026-10-17 11:28:00–09Z).
-    const outcome = CAST_OUTCOME;
+    // What hits (or misses) YOU meanwhile is no outcome of it: "Drudge hits you for 9 points with …" and "You resist the
+    // spell cast by …" ended a bolt's wait at once, before its flight was over, and its damage line then came after the
+    // answer had called it a bolt that did nothing (BUG.routine-bolt-refusal-stall).
+    const outcome = { test: (l: string): boolean => CAST_OUTCOME.test(l) && !incomingCombat(l) };
     // A killing bolt has no damage line, only one of the many death messages ("Your lightning coruscates over
     // Chick's mortal remains!", "Electricity tears Chick apart!"): the target dying (or gone) is its outcome too.
     // Before this, each kill's last bolt was waited on for 8 s and the next cast went at the corpse-to-be.
@@ -9621,6 +9880,7 @@ export class AgentApi {
     const key = lines.filter((l) => outcome.test(l) && !/^you say\b/i.test(l) && !incomingCombat(l));
     let verdict = '';
     let killed = false;
+    let boltNoHit = false;
     if (!key.length && died()) { killed = true; verdict = `${tname} died`; this.noteDead(tg!); this.noteKillTold(tg!, 'cast'); }
     if (!key.length && !verdict && s.projectile && tg && tg !== me) {
       // A bolt that went out ("Casting …") with no damage line, no resist and no kill: nothing the server told you of
@@ -9628,11 +9888,13 @@ export class AgentApi {
       const o = this.host.object(tg), m = this.me();
       const d = o && o.cell && m ? Math.hypot(toGlobal(o.cell, o.x, o.y).x - m.g.x, toGlobal(o.cell, o.x, o.y).y - m.g.y) : null;
       const block = this.boltBlockNote(tg);
-      const n = this.noteBoltMiss(tg);
+      const n = this.noteBoltMiss(tg, tname);
+      boltNoHit = true;
       const close = d !== null && d < AgentApi.BOLT_CLOSE_M ? this.closeBoltMissNote(tg) : null;
       verdict = `no hit seen: no damage line came for it${d !== null ? ` (${tname} is ${d.toFixed(1)} m away)` : ''}${block ? `: ${block}` : close ? `: ${close}` : "; the bolt flew past or into something, or the server didn't count it"}`;
       if (n >= AgentApi.BOLT_MISS_REFUSE && !block) verdict += `. ${n} from here now: the next cast at it from this spot is refused until you or it move`;
-    } else if (tg && tg !== me && s.projectile && key.some((l) => /\bpoints? with\b/i.test(l) && !incomingCombat(l))) {
+    } else if (tg && tg !== me && s.projectile && key.some((l) => BOLT_REACHED.test(l))) {
+      // A hit, or a resist: the bolt got there either way (ACE rolls the resist when the projectile meets its target).
       this.boltMisses.delete(tg);
     }
     // A fizzle: how near the skill is to the spell ("Swift Killer V fizzling twice and no clear feedback about how close
@@ -9680,7 +9942,7 @@ export class AgentApi {
     if (info) info.confirmed = key.length > 0 || killed;
     // A resist ("X resists your spell": ACE TryResistSpell, the same words on GDLE / 1999) or an immune target
     // didn't take, and ACE's "You don't have all the components" is a refusal: none of them is a landed cast.
-    return { ok: !lines.some((l) => CAST_NOT_LANDED.test(l)), message: [head, ...key, ...(verdict ? [verdict] : []), ...rest].map((l, i) => (i ? `  ${l}` : l)).join('\n') };
+    return { ok: !lines.some((l) => CAST_NOT_LANDED.test(l)), ...(boltNoHit ? { boltNoHit: true } : {}), message: [head, ...key, ...(verdict ? [verdict] : []), ...rest].map((l, i) => (i ? `  ${l}` : l)).join('\n') };
   }
 
   /**
@@ -9872,14 +10134,36 @@ export class AgentApi {
     return { mx: m.g.x, my: m.g.y, tx: t.x, ty: t.y };
   }
 
+  /**
+   * The bolts at `tg` that did nothing, or null. Forgotten when the last one's own line came late, within
+   * BOLT_LATE_LINE_MS of its answer: "You scorch <tg> for N points with …" or "<tg> resists your spell". The lines name
+   * a creature, never which one; that close behind it can only be this bolt's (the next is still being cast).
+   */
+  private boltMissesOf(tg: number): { mx: number; my: number; tx: number; ty: number; n: number; at: number } | null {
+    const prev = this.boltMisses.get(tg);
+    if (!prev) return null;
+    const name = prev.name.toLowerCase();
+    const late = this.eventsSince(prev.seq).some((e) => {
+      if (e.type !== 'chat' || e.plugin || e.t - prev.at > AgentApi.BOLT_LATE_LINE_MS || AgentApi.spokenEvent(e)) return false;
+      const l = e.text.replace(/^\(\w+\) /, '');
+      const hit = parseOwnHitLine(l);
+      return (hit?.spell !== undefined && hit.target.toLowerCase() === name) || l.toLowerCase().startsWith(`${name} resists your spell`);
+    });
+    if (!late) return prev;
+    this.boltMisses.delete(tg);
+    return null;
+  }
+  /** A bolt's line this long (ms) after its answer is still that bolt's: under a cast's own windup. */
+  static readonly BOLT_LATE_LINE_MS = 2000;
+
   /** Count a bolt at `tg` that did nothing; the count from these spots (a move by either of you restarts it). */
-  private noteBoltMiss(tg: number): number {
+  private noteBoltMiss(tg: number, name: string): number {
     const at = this.boltSpots(tg);
     if (!at) return 0;
-    const prev = this.boltMisses.get(tg);
+    const prev = this.boltMissesOf(tg);
     const same = prev && this.host.now() - prev.at < 60_000 && Math.hypot(prev.mx - at.mx, prev.my - at.my) < 0.75 && Math.hypot(prev.tx - at.tx, prev.ty - at.ty) < 0.75;
     const n = same ? prev!.n + 1 : 1;
-    this.boltMisses.set(tg, { ...at, n, at: this.host.now() });
+    this.boltMisses.set(tg, { ...at, n, at: this.host.now(), name, seq: this.seqN });
     return n;
   }
 
@@ -9888,17 +10172,19 @@ export class AgentApi {
    * has no minimum bolt range (its own physics hits at 0.6–3.5 m: tools/ace-physics-harness), so the server has
    * something between you that we don't see or has the creature elsewhere: a monster's claws reach through a wall or
    * door (melee checks distance only), a bolt can't. A Drudge Lurker "wedged in a wall" in Daiklos took two Flame Bolts
-   * at 1.6 m with no damage line, then died to the first two from 4 m back (Arcanist, 2026-10-16).
+   * at 1.6 m with no damage line, then died to the first two from 4 m back (2026-10-16). Never another
+   * creature's body: a missile with a target ignores every other creature (ACE Physics/ObjectInfo.cs MissileIgnore;
+   * retail 0x0050ceb0; the AC1999 server's PhatSDK Transition.cpp missile_ignore).
    */
   private closeBoltMissNote(tg: number): string {
     const at = this.boltSpots(tg);
     const away = at ? compassWord(at.mx - at.tx, at.my - at.ty) : null;
-    return `it is close enough to claw you, but the server has a wall or door between you that your client doesn't show, or has it somewhere else (claws reach through a wall; a bolt can't). Step back about 3 m${away ? ` (walk_to "3m ${away}")` : ''} so it follows you into the open, then cast`;
+    return `it is close enough to claw you, but the server has a wall or door between you that your client doesn't show, or has it somewhere else (claws reach through a wall; a bolt can't; another monster standing between is not it, as a bolt passes every creature but its target). Step back about 3 m${away ? ` (walk_to "3m ${away}")` : ''} so it follows you into the open, then cast`;
   }
 
   /** Why a bolt at `tg` would go the way the last {@link BOLT_MISS_REFUSE} did (same spots, nothing landed), or null. */
   private boltMissRefusal(tg: number): string | null {
-    const prev = this.boltMisses.get(tg), at = this.boltSpots(tg);
+    const prev = this.boltMissesOf(tg), at = this.boltSpots(tg);
     if (!prev || !at || prev.n < AgentApi.BOLT_MISS_REFUSE || this.host.now() - prev.at >= 60_000) return null;
     if (Math.hypot(prev.mx - at.mx, prev.my - at.my) >= 0.75 || Math.hypot(prev.tx - at.tx, prev.ty - at.ty) >= 0.75) return null;
     const d = Math.hypot(at.tx - at.mx, at.ty - at.my);
@@ -10318,7 +10604,7 @@ export class AgentApi {
         const danger = [...fresh.map(([g, n]) => ({ g, n, why: this.attackerDanger(g) })), ...already.map(([g, n]) => ({ g, n, why: this.walkDanger(g) }))].filter((d) => d.why);
         if (danger.length) {
           const startedNow = danger.filter(({ g }) => !attackersAtStart.has(g)), onFromStart = danger.filter(({ g }) => attackersAtStart.has(g));
-          const say = (xs: typeof danger): string => xs.map(({ g, n, why }) => `${this.nameOf(g)} #${g.toString(16)} (${n}× in 10 s; ${why})`).join(', ');
+          const say = (xs: typeof danger): string => xs.map(({ g, n, why }) => `${this.nameOf(g)} #${g.toString(16)} (${n}× in 10 s${this.shotMark(g)}; ${why})`).join(', ');
           return finish(summary([
             startedNow.length ? `${say(startedNow)} started attacking you, and ${startedNow.length === 1 ? "isn't" : "aren't"} your target` : '',
             onFromStart.length ? `${say(onFromStart)}, on you from the start and not your target, ${onFromStart.length === 1 ? 'is' : 'are'} real danger now` : '',
@@ -10482,7 +10768,7 @@ export class AgentApi {
     const lying = this.host.object(g);
     if (lying && this.ownWalkFirst(lying, 1.5)) {
       // Held to a use's walking time (walkWithin): an unbounded walk outlived the tool's call.
-      const w = this.orFromHere(g, await this.walkWithin(this.walkTo(g, { within: 1.5, ...AgentApi.ACTION_WALK }), g, AgentApi.USE_APPROACH_MS, 'the pick-up'), 'act');
+      const w = this.orFromHere(g, await this.walkWithin(this.walkTo(g, { within: 1.5, ...AgentApi.ACTION_WALK }), g, this.actionWalkMs(lying), 'the pick-up'), 'act');
       if (!w.ok) return { ok: false, ...(w.attacked ? { attacked: true } : {}), message: `couldn't reach ${name}: ${w.message}` };
     }
     const broke = await this.breakOffAttack(`${name} not picked up`);
@@ -10526,10 +10812,9 @@ export class AgentApi {
     const merged = landing.landed();
     if (merged) return { ok: true, message: `picked up ${landing.text(merged, lyingStack, 'where it lay')}` };
     if (inPack()) return { ok: true, message: `picked up ${name}: it's in your pack now` };
-    const o = this.host.object(g), m = this.me();
-    const d = o && o.cell && m ? Math.hypot(toGlobal(o.cell, o.x, o.y).x - m.g.x, toGlobal(o.cell, o.x, o.y).y - m.g.y) : null;
+    const d = this.distanceTo(g);
     const still = this.host.now() - movedAt < 1500;
-    return { ok: false, message: `no answer from the server about ${name} in ${Math.round((this.host.now() - start) / 1000)} s; it is not in your pack yet${d !== null ? ` (it is ${d.toFixed(1)} m from you${still ? ', and the server is still walking you to it' : ''})` : ''}. The pick-up may still land: ac_inventory in a moment, or ac_walk_to it and ac_pick_up again` };
+    return { ok: false, message: `no answer from the server about ${name} in ${Math.round((this.host.now() - start) / 1000)} s; it is not in your pack yet${d !== null ? ` (it is ${d.toFixed(1)} m from you${this.floorOff(g)}${still ? ', and the server is still walking you to it' : ''})` : ''}. The pick-up may still land: ac_inventory in a moment, or ac_walk_to it and ac_pick_up again` };
   }
 
   /**
@@ -10742,7 +11027,7 @@ export class AgentApi {
       }
       const walk = go();
       if (!walk) return null;
-      const r = await this.walkWithin(walk, t, limit, 'the give');
+      const r = await this.walkWithin(walk, t, limit, 'the give', true);
       walkLeft -= this.host.now() - from;
       return r;
     };
@@ -10869,6 +11154,7 @@ export class AgentApi {
     const blocked = it ? shieldRefusal(it, inv) : null;
     if (blocked) return { ok: false, message: `not equipped: ${name}: ${blocked}` };
     const before = new Set(inv.filter((i) => i.where === 'equipped').map((i) => i.guid));
+    const wornBefore = this.wornSeen.has(g >>> 0);
     // Where each was worn, as of now (a host may hand back the same objects, changed, later).
     const wornAt = new Map(inv.filter((i) => i.where === 'equipped').map((i) => [i.guid, i.mask ?? 0]));
     // Armor or clothing worn on several body slots at once (ACE: its ValidLocations is where it is worn) over two or more
@@ -10907,6 +11193,8 @@ export class AgentApi {
       this.equipRefused.set(g >>> 0, { key: this.wieldStateKey(heldKind), at: this.host.now(), why: r.message.slice(`not equipped: ${name}: `.length).split('\n')[0], kind: heldKind });
     } else this.equipRefused.delete(g >>> 0);
     if (!r.ok) {
+      // Shown in hand until the server refused it: that is not wearing it.
+      if (!wornBefore && this.hostInventory().find((i) => i.guid === g)?.where !== 'equipped') this.wornSeen.delete(g >>> 0);
       // What came off on the way (taken off here, or the double-click's own dequip of a blocker) is said: it is in the pack now.
       const nowWorn = new Set(this.hostInventory().filter((i) => i.where === 'equipped').map((i) => i.guid));
       const gone = inv.filter((i) => before.has(i.guid) && !nowWorn.has(i.guid) && !(covering.length >= 2 && covering.includes(i)));
@@ -11248,6 +11536,7 @@ export class AgentApi {
     const rowsBefore = this.inventory().map((i) => ({ ...i }));
     const it = inv.find((i) => i.guid === g);
     const where = slotText(mask);
+    const wornBefore = this.wornSeen.has(g >>> 0);
     if (it?.where === 'equipped' && ((it.mask ?? 0) & mask)) return { ok: true, message: `${name} is already worn on the ${where}` };
     // The slot's own art takes a melee weapon in the shield hand too (gmPaperDollUI's drop, PaperdollDragObject).
     const valid = (it?.validLocations ?? 0) | ((mask === 0x200000 && ((it?.validLocations ?? 0) & 0x100000)) ? 0x200000 : 0);
@@ -11269,6 +11558,7 @@ export class AgentApi {
       () => this.hostInventory().find((i) => i.guid === g)?.where === 'equipped', 4000, { optimistic: g, item: name });
     const went = this.hostInventory().find((i) => i.guid === g);
     if (r.ok && went?.mask && !(went.mask & mask)) r = { ...r, message: r.message.replace(`on the ${where}`, `on the ${slotText(went.mask)} (not the ${where}: the client put it there)`) };
+    if (!r.ok && !wornBefore && went?.where !== 'equipped') this.wornSeen.delete(g >>> 0); // (as equip's own)
     if (r.ok) {
       const swap = equipSwapText(g, rowsBefore, this.inventory());
       r = { ...r, message: r.message + (swap ? `\n  ${swap}` : '') + await this.itemSpellsLine(g, it) };
@@ -11444,7 +11734,9 @@ export class AgentApi {
         // A creature's assessment: its kind's maximum health is known from here on (kindHealthText), seen again or not.
         const c = this.host.appraisalData?.(g)?.creature, o = this.host.object(g);
         if (c && o) this.noteKindHealth(o.name, o.level, c.healthMax);
-        return { ok: true, message: text, ...(this.host.appraisalData?.(g) ? { data: this.host.appraisalData(g) } : {}) };
+        const d = this.host.appraisalData?.(g);
+        const own = d && !d.creature && !d.failed ? ownFiguresText(d, o || this.hostInventory().find((i) => i.guid === g)?.where !== 'equipped' ? [] : this.hostActiveSpells()) : '';
+        return { ok: true, message: own ? `${text}\n${own}` : text, ...(this.host.appraisalData?.(g) ? { data: this.host.appraisalData(g) } : {}) };
       }
       await new Promise((r) => setTimeout(r, 250));
     }
@@ -11524,8 +11816,18 @@ export class AgentApi {
   static readonly FAR_CLIP_WITHIN_M = 30;
   /** A shut gate this near (m, its hinge or middle) a leg of the way round that something stops is the gate that leg goes through. */
   static readonly GATE_ON_LEG_M = 4;
+  /** A walk that found no way names at most this many of the shut doors its searches came up to. */
+  static readonly SEALING_DOORS_MAX = 2;
   /** A gate of the way round is used once this near (m) the spot against it. */
   static readonly GATE_STAND_M = 0.15;
+  /** Shut doors this near (m) and on the way are tried once the searches find no way. */
+  static readonly DOOR_AHEAD_M = 35;
+  /** A goal this near (m) the doorway a search looked for is in that search's box as well. */
+  static readonly SAW_ALL_GOAL_M = 12;
+  /** A door in reach this near (m) the straight line to the goal stands across it. */
+  static readonly DOOR_ACROSS_M = 2.5;
+  /** A search that got no further than this many points may only have missed the way out of a nook: a locked door doesn't end the walk on it. */
+  static readonly LOCKED_END_MIN_EXPANDED = 300;
   /** Uses of one door the server never got you to, before the walk takes it for one that stays shut. */
   static readonly DOOR_UNREACHED_MAX = 3;
   /** Far searches that found no way before a walk's stretches stop asking for one. */
@@ -11860,6 +12162,7 @@ export class AgentApi {
    * the server marks unsellable or Retained). A sell-all sells unattended, so it also keeps what a player keeps whatever
    * a vendor pays: the junk rule's kept kinds (KEEP_TYPES: keys, gems, scrolls and books, spell components, mana
    * stones, salvage), attuned or bonded items, food, potions and healing kits, and ammunition for the launcher you hold.
+   * Its rows are {@link bulkInventory}'s, so gear you wore this session and gear not clearly worse than yours stay too.
    */
   private sellAllKeeps(it: AgentItem, launcherAmmo: Set<number>, keep: RegExp | null): string | null {
     const mine = bulkKeepReason(it);
@@ -11902,7 +12205,7 @@ export class AgentApi {
     try { match = opts.match ? new RegExp(opts.match, 'i') : null; keep = opts.keep ? new RegExp(opts.keep, 'i') : null; } catch (e) { return { ok: false, message: `nothing sold: match= / keep= is not a regular expression (${(e as Error).message})` }; }
     const maxVendors = Math.min(Math.max(Math.floor(opts.maxVendors ?? AgentApi.SELL_ALL_VENDORS), 1), AgentApi.SELL_ALL_VENDORS_MAX);
     const tag = (i: { name: string; guid: number; stack?: number }): string => `${i.name}${(i.stack ?? 1) > 1 ? ` ×${i.stack}` : ''} #${i.guid.toString(16)}`;
-    const rows = this.inventory();
+    const rows = await this.bulkInventory();
     const launcherAmmo = new Set(rows.filter((i) => i.where === 'equipped' && i.ammoType !== undefined).map((i) => i.ammoType!));
     const kept = new Map<string, string[]>();
     let left: AgentItem[] = [];
@@ -11912,9 +12215,10 @@ export class AgentApi {
       if (why === null && match && !match.test(it.name)) continue;
       if (why === null) { left.push(it); continue; }
       // Said: what a vendor would have paid for and was kept. Valueless and unsellable things are not a sale's business.
-      if (isSellable(it) || why === 'a spell focus' || why === 'on your shortcut bar') kept.set(why, [...(kept.get(why) ?? []), tag(it)]);
+      if (isSellable(it) || heldBack(it) === why || why === 'a spell focus' || why === 'on your shortcut bar') kept.set(why, [...(kept.get(why) ?? []), tag(it)]);
     }
     const keptLines = [...kept].map(([why, list]) => `kept (${why}): ${list.slice(0, 8).join(', ')}${list.length > 8 ? `, and ${list.length - 8} more` : ''}`);
+    if (rows.some((i) => heldBack(i))) keptLines.push(HELD_BACK_HINT);
     this.noteVendorOpen();
     const takes = (g: number, it: AgentItem): boolean | null => {
       const types = this.vendorsSeen.get(g >>> 0)?.itemTypes;
@@ -11948,6 +12252,8 @@ export class AgentApi {
     const purse0 = this.selfNow()?.pyreals ?? 0;
     const lines: string[] = [];
     let soldN = 0, stopped = '';
+    /** A refusal that is about you (sellBar): what to do about it, and the vendor that said it. No other vendor is asked. */
+    let bar: { advice: string; by: string; noRoom: boolean } | null = null;
     const has = (g: number): boolean => this.hostInventory().some((i) => i.guid === g);
     /** Per item left: the vendors it was offered to that did not take it, with the server's words when it said any. */
     const offeredTo = new Map<number, string[]>();
@@ -11968,17 +12274,45 @@ export class AgentApi {
       const offer = left.filter((it) => takes(v.guid, it) !== false);
       if (!offer.length) { lines.push(`${v.name} #${v.guid.toString(16)}: ${v.known ? 'takes' : 'its window opened: it takes'} none of what is left`); continue; }
       const before = this.selfNow()?.pyreals ?? 0;
-      const r = await this.sellListBody(offer.map((i) => i.guid), null, v.guid);
+      let r = await this.sellListBody(offer.map((i) => i.guid), null, v.guid);
+      // Refused for you, not for the goods. Once per vendor it is offered them again: a sale the server was too busy for
+      // as it was; one with a slot free now (freed meanwhile, or too few for the whole payout) in parts whose payout fits
+      // the free slots. With none free nothing can sell anywhere.
+      const still = offer.filter((i) => has(i.guid));
+      const busy = !!still.length && still.length === offer.length && AgentApi.SELL_BUSY.test(r.message);
+      const room = r.noRoom ? (this.packSlots()?.free ?? 0) * this.coinStack() : 0;
+      if (busy) r = await this.sellListBody(still.map((i) => i.guid), null, v.guid);
+      else if (room > 0) {
+        const parts: AgentItem[][] = [];
+        let worth = Infinity;
+        for (const i of [...still].sort((a, b) => (a.value ?? 0) - (b.value ?? 0))) {
+          const w = i.value ?? 0;
+          if (worth + w > room) { parts.push([]); worth = 0; }
+          parts[parts.length - 1].push(i);
+          worth += w;
+        }
+        for (const part of parts) { r = await this.sellListBody(part.map((i) => i.guid), null, v.guid); if (r.noRoom || r.tooHeavy) break; }
+      }
+      const barLine = r.noRoom || r.tooHeavy ? this.sellBar(r.message.split('\n')) : null;
       const gone = offer.filter((i) => !has(i.guid));
       const paid = (this.selfNow()?.pyreals ?? 0) - before;
       soldN += gone.length;
       left = left.filter((i) => has(i.guid));
       const refused = r.message.split('\n').map((l) => l.trim()).filter((l) => AgentApi.SELL_REFUSAL.test(l) && !/^sold \d+ of /.test(l)).slice(0, 3);
+      const stillBusy = busy && AgentApi.SELL_BUSY.test(r.message);
       for (const i of offer) {
-        if (!has(i.guid)) continue;
+        if (!has(i.guid) || barLine) continue;
+        if (stillBusy) { offeredTo.set(i.guid, [...(offeredTo.get(i.guid) ?? []), `${v.name}: the server was too busy for the sale, twice (not a refusal of the goods)`]); continue; }
         const words = refused.filter((l) => l.includes(i.name));
         const magic = this.host.vendor()?.buys?.magic === false && this.serverFamily() === 'gdle';
         offeredTo.set(i.guid, [...(offeredTo.get(i.guid) ?? []), `${v.name} was offered it and did not take it (${words.length ? `the server: ${words.join(' / ')}` : refused.length ? `the server on that sale: ${refused.join(' / ')}` : `the server said nothing of it${magic ? '; this vendor does not deal in magical items, and on this server such a vendor refuses anything with mana' : ''}`})`]);
+      }
+      if (barLine || stillBusy) {
+        lines.push(`${v.name} #${v.guid.toString(16)}: ${gone.length ? `sold ${gone.length} for ${paid.toLocaleString('en-US')} pyreals: ${gone.map(tag).join(', ')}` : 'sold nothing'}; the server refused the ${gone.length ? 'rest' : 'sale'} (${refused.filter((l) => !/^your packs? /.test(l)).join(' / ')})`);
+        if (!barLine) continue;
+        bar = { advice: barLine.advice, by: v.name, noRoom: !!barLine.noRoom };
+        stopped = `stopped: ${barLine.noRoom ? 'no pack space for the coins' : 'too encumbered for the coins'}, which every vendor would refuse the same way`;
+        break;
       }
       lines.push(`${v.name} #${v.guid.toString(16)}: ${gone.length ? `sold ${gone.length} for ${paid.toLocaleString('en-US')} pyreals: ${gone.map(tag).join(', ')}` : 'sold nothing'}${offer.length > gone.length ? `; would not take ${offer.filter((i) => has(i.guid)).map((i) => i.name).join(', ')}${refused.length ? ` (${refused.join(' / ')})` : ''}${this.host.vendor()?.buys?.magic === false && this.serverFamily() === 'gdle' ? ' (this vendor does not deal in magical items, and on this server such a vendor refuses anything with mana)' : ''}` : ''}`);
     }
@@ -11996,6 +12330,7 @@ export class AgentApi {
       const byWhy = new Map<string, string[]>();
       for (const it of left) {
         const why: string[] = [...(offeredTo.get(it.guid) ?? [])];
+        if (bar) { const w = [...why, `not refused for what it is: ${bar.by}'s sale was refused for your packs, and no other vendor was asked`].join('; '); byWhy.set(w, [...(byWhy.get(w) ?? []), tag(it)]); continue; }
         const wont = [...visited].filter((g) => takes(g, it) === false);
         if (wont.length) why.push(`${names(wont)} ${wont.length === 1 ? 'does' : 'do'} not buy its kind (${kindOf(it)})`);
         const takers = unvisited.filter((v) => takes(v.guid, it) === true);
@@ -12042,8 +12377,9 @@ export class AgentApi {
     const purse = this.selfNow()?.pyreals;
     const r: AgentResult = {
       ok: soldN > 0,
+      ...(bar ? (bar.noRoom ? { noRoom: true } : { tooHeavy: true }) : {}),
       message: [`sell-all: sold ${soldN} item${soldN === 1 ? '' : 's'} at ${lines.filter((l) => /: sold \d/.test(l)).length} vendor${lines.filter((l) => /: sold \d/.test(l)).length === 1 ? '' : 's'} for ${gained.toLocaleString('en-US')} pyreals${purse !== undefined ? ` (purse now ${purse.toLocaleString('en-US')})` : ''}${stopped ? `; ${stopped}` : ''}`,
-        ...lines.map((l) => `  ${l}`), ...tail.map((l) => `  ${l}`), ...keptLines.map((l) => `  ${l}`), ...noteLines.map((l) => `  ${l}`)].join('\n'),
+        ...(bar ? [`  ${bar.advice}`] : []), ...lines.map((l) => `  ${l}`), ...tail.map((l) => `  ${l}`), ...keptLines.map((l) => `  ${l}`), ...noteLines.map((l) => `  ${l}`)].join('\n'),
     };
     if (this.host.now() - began > AgentApi.VENDOR_LIST_LATE_MS) this.push('task-done', `sell: ${r.message}`);
     return r;
@@ -12116,23 +12452,30 @@ export class AgentApi {
       }
       const batch = sold;
       const rest: string[] = [];
+      const bar = this.sellBar(said);
+      let noMore = !!bar;
       for (const x of part) {
+        if (noMore) { rest.push(`${label(items[x.index])}: not offered (the same refusal)`); continue; }
         const r = await this.sell(x.guid, amount);
         if (r.ok) sold++;
+        else if (r.noRoom || r.tooHeavy) noMore = true;
         rest.push(`${label(items[x.index])}: ${r.message.replace(/\n/g, '\n    ')}`);
       }
       const how = batch ? ` (${batch} in one sale${gained > 0 ? ` for ${gained} pyreals` : ''}${part.length ? `, then ${part.length} part of a stack on ${part.length === 1 ? 'its' : 'their'} own` : ''})` : '';
-      const body = [...[...lines.entries()].sort((a, b) => a[0] - b[0]).map(([, l]) => l), ...rest, ...said];
-      return { ok: sold > 0, message: [`${head}sold ${sold} of ${items.length}${how}:`, ...body.map((l) => `  ${l}`)].join('\n') };
+      const body = [...[...lines.entries()].sort((a, b) => a[0] - b[0]).map(([, l]) => l), ...rest, ...said, ...(bar ? [bar.advice] : [])];
+      return { ok: sold > 0, ...(bar?.noRoom ? { noRoom: true } : {}), ...(bar?.tooHeavy ? { tooHeavy: true } : {}), message: [`${head}sold ${sold} of ${items.length}${how}:`, ...body.map((l) => `  ${l}`)].join('\n') };
     }
     // One at a time (one stack, a host without the list sale): the window is open now, so no walk between them.
+    let bar: Record<string, true> | null = null;
     for (const x of resolved) {
+      if (bar) { lines.set(x.index, `${label(items[x.index])}: not offered (the same refusal)`); continue; }
       const r = await this.sell(x.guid, amount);
       if (r.ok) sold++;
+      else if (r.noRoom || r.tooHeavy) bar = r.noRoom ? { noRoom: true } : { tooHeavy: true };
       lines.set(x.index, `${label(items[x.index])}: ${r.message.replace(/\n/g, '\n    ')}`);
     }
     const body = [...lines.entries()].sort((a, b) => a[0] - b[0]).map(([, l]) => `  ${l}`);
-    return { ok: sold > 0, message: [`${head}sold ${sold} of ${items.length}:`, ...body].join('\n') };
+    return { ok: sold > 0, ...(bar ?? {}), message: [`${head}sold ${sold} of ${items.length}:`, ...body].join('\n') };
   }
 
   /**
@@ -12308,7 +12651,42 @@ export class AgentApi {
    * "Transaction failed.", "You are too encumbered to sell that!", "You do not have enough free pack space to sell
    * that!"; the vendor's "cannot be sold here" and a busy refusal ("You're too busy!") likewise.
    */
-  static readonly SELL_REFUSAL = /\bunsellable\b|\bcannot be sold\b|\bcan't be sold\b|\btransaction failed\b|\btoo encumbered\b|\bfree pack space\b|\btoo busy\b|\bwon't (buy|take)\b|\bcannot\b|\bunable\b|\brefuse/i;
+  static readonly SELL_REFUSAL = /\bunsellable\b|\bcannot be sold\b|\bcan't be sold\b|\btransaction failed\b|\btoo encumbered\b|\bfree pack space\b|\btoo busy\b|\bwon't (buy|take)\b|\bcannot\b|\bunable\b|\brefuse|\bcompletely full\b/i;
+
+  /**
+   * Refusals of a sale that are about you, not the goods or the vendor, so every vendor says the same. ACE
+   * (Player_Commerce.HandleActionSellItem) makes the payout into coin stacks and checks they fit BEFORE it takes the
+   * goods: one new slot per coin stack started, never merged into the coins you hold (ItemsToReceive), counted over the
+   * main pack and side packs. With no slot free no sale at all goes through, however small; with some free, one whose
+   * payout needs no more stacks than that does. "… is completely full!" is the client's own, for a stack it had to split.
+   */
+  static readonly SELL_NO_ROOM = /\bfree pack space to sell\b|\bcompletely full\b/i;
+  static readonly SELL_TOO_HEAVY = /\btoo encumbered to sell\b/i;
+  static readonly SELL_BUSY = /\btoo busy\b/i;
+  /** The pyreals one coin stack holds (ACE weenie 273 coinstack, PropertyInt MaxStackSize), when your own coins don't say. */
+  static readonly COIN_STACK = 25_000;
+  private coinStack(): number { return this.host.itemSlots?.().find((r) => r.wcid === 273 && r.maxStack > 1)?.maxStack ?? AgentApi.COIN_STACK; }
+
+  /** Why no vendor takes a sale now ({@link SELL_NO_ROOM} / {@link SELL_TOO_HEAVY}), with what could go to free a slot; null when `said` holds neither. */
+  private sellBar(said: readonly string[]): { noRoom?: true; tooHeavy?: true; advice: string } | null {
+    if (said.some((l) => AgentApi.SELL_NO_ROOM.test(l))) {
+      const free = this.packSlots()?.free;
+      const items = this.bulkRows();
+      const name = (it: AgentItem): string => `${it.name} #${it.guid.toString(16)}`;
+      const junk = this.junkToDrop(items)[0];
+      // Of what a sell-all would offer: a mage was told to part with a Chorizite, a spell component (live, 2026-12-25).
+      const ammo = new Set(items.filter((i) => i.where === 'equipped' && i.ammoType !== undefined).map((i) => i.ammoType!));
+      const cheap = items.filter((i) => i.where !== 'equipped' && isSellable(i) && this.sellAllKeeps(i, ammo, null) === null).sort((a, b) => (a.value ?? 0) - (b.value ?? 0))[0];
+      const what = junk ? ` For one: ${name(junk)}, which no vendor buys (ac_drop, unless a quest wants it).` : cheap ? ` The cheapest thing you could part with is ${name(cheap)} (worth ${(cheap.value ?? 0).toLocaleString('en-US')}).` : '';
+      return {
+        noRoom: true,
+        advice: free ? `your packs have only ${free} free item slot${free === 1 ? '' : 's'}, too few for what this sale pays: the coins need one per ${this.coinStack().toLocaleString('en-US')} pyreals before the goods are taken. Sell less at a time, or free more slots.${what} Nothing was dropped`
+          : `your pack is full: the coins a sale pays need a free item slot before the goods are taken, so every vendor refuses every sale, big or small. Free one slot, then sell again.${what} Nothing was dropped`,
+      };
+    }
+    if (said.some((l) => AgentApi.SELL_TOO_HEAVY.test(l))) return { tooHeavy: true, advice: 'you are too encumbered for the coins this sale pays, so every vendor refuses it: sell less at a time, or put something down first. Nothing was dropped' };
+    return null;
+  }
 
   async sell(item: TargetArg, amount: number | null = null, byHand?: boolean): Promise<AgentResult> {
     if (!this.host.vendor()) return { ok: false, message: 'no vendor window is open (ac_use the vendor first)' };
@@ -12321,7 +12699,9 @@ export class AgentApi {
     const since = this.seqN;
     const purse = this.selfNow()?.pyreals ?? 0;
     const said = (): string[] => this.replyLines(since);
-    if (!this.host.vendorSell(g, n)) return { ok: false, message: `the vendor won't take ${name}${said().length ? `: ${said().join(' ')}` : ''}` };
+    /** The result's own word on a refusal that is about you: `noRoom` / `tooHeavy`, and the line that says what to do. */
+    const barred = (): { flags: Record<string, true>; line: string[] } => { const b = this.sellBar(said()); return b ? { flags: b.noRoom ? { noRoom: true } : { tooHeavy: true }, line: [b.advice] } : { flags: {}, line: [] }; };
+    if (!this.host.vendorSell(g, n)) { const b = barred(); return { ok: false, ...b.flags, message: `the vendor won't take ${name}${said().length ? `: ${said().join(' ')}` : ''}${b.line.length ? `\n${b.line[0]}` : ''}` }; }
     // Part of a stack: the split-off stack is sold once it arrives and the original stays, smaller.
     const partial = inv !== undefined && n < (inv.stack ?? 1);
     const sold = (): boolean => (partial ? (this.selfNow()?.pyreals ?? 0) > purse : !this.hostInventory().some((i) => i.guid === g));
@@ -12338,7 +12718,8 @@ export class AgentApi {
     if (gone) return { ok: true, message: [`sold ${partial ? `${n} of ` : ''}${name}${gained > 0 ? ` for ${gained} pyreals` : ''}`, ...said()].join('\n') };
     // "The Academy Dirk is unsellable.": no vendor buys it (not this vendor's trade alone), so filter=sell leaves it out.
     if (said().some((l) => /\bis unsellable\b/i.test(l))) this.unsellableSeen.add(g >>> 0);
-    return { ok: false, message: [`${name} was not sold`, ...(said().length ? said() : ['(no reply from the server: it may still be busy; try again)'])].join('\n') };
+    const b = barred();
+    return { ok: false, ...b.flags, message: [`${name} was not sold`, ...(said().length ? said() : ['(no reply from the server: it may still be busy; try again)']), ...b.line].join('\n') };
   }
 
   /** Secure trade: view / add an item / accept / decline / reset / close. Open one with ac_use on the player. */
@@ -12418,7 +12799,7 @@ export class AgentApi {
     t.resolve(t.interrupted?.(why) ?? { ok: false, message: `${t.label}: interrupted (${why})` });
   }
 
-  private startTask(label: string, step: Task['step'], cancel: () => void, extra: Pick<Task, 'interrupted' | 'kind' | 'quiet' | 'progress' | 'enterPortal'> = {}): Promise<AgentResult> {
+  private startTask(label: string, step: Task['step'], cancel: () => void, extra: Pick<Task, 'interrupted' | 'kind' | 'quiet' | 'progress' | 'enterPortal' | 'wayRound'> = {}): Promise<AgentResult> {
     // The task this start replaces answers "interrupted (replaced by …)" as part of this start: not superseded by it.
     // Not when the player's own command replaces one the routine started (outside any hand command; cancelTask): the
     // routine holds for the player's command (RoutineEngine.handOver) and its own answer goes to the routine, so as a
@@ -13323,6 +13704,8 @@ export class AgentApi {
     // Where the walk has been (every 2 s) and how far from the goal it was then: a walk back where it was 30 s ago,
     // no nearer, is going round in circles.
     const trail: TrailPoint[] = [];
+    // Back where it was, out on the landscape (circledBack, below): the stretch searched with jumps and drops, once, and those after it.
+    let circled: { was: TrailPoint; s: PathSearch } | null = null;
     // The fellow waited for (stay_with): where they were when the wait began and when they last moved.
     let waitFellow: { x: number; y: number; toGoal: number; lag: number; movedAt: number; lastX: number; lastY: number; busy?: string } | null = null;
     // Hit on the way and kept going (fleeing, or the way on led away from them), for the result.
@@ -13457,7 +13840,9 @@ export class AgentApi {
     // same spot over the same world finds no way again. The stall replans ran the same box and jump searches from the same
     // spot up to three times (AC1999 tutorial 0x0179, Jump 50 and no key: 2 × 26 s of probing over again, ~50 s more
     // standing for each live, and the test that walks it passed alone at 116 s of its 120 and timed out under load).
-    const searchMemo = new Map<string, { reach: number; r: PlanResult; at: number }>();
+    // Kept for the next walks too, for a while: each walk to a shop in Dryreach from outside its locked gate stood through them again.
+    const searchMemo = this.searchMemo;
+    for (const [k, m] of searchMemo) if (start - m.at > AgentApi.SEARCH_MEMO_MS) searchMemo.delete(k);
     let timedWorld = '';
     let lastTick = start;
     let best = Infinity;
@@ -13476,6 +13861,33 @@ export class AgentApi {
     const doorsShut: Array<{ x: number; y: number; z: number; guid?: number; only?: boolean }> = [];
     // Doors on the way that won't open by hand (a lever or switch opens them), for the walk's answer.
     const leverDoorsMet = new Set<number>();
+    // BUG.agent-walk-sealed-by-gate: shut doors no hand opens, and doors this walk or session tried that stayed shut, that a
+    // search which found no way came up to: the ground it could reach ends at them, so the way on may be through one, on
+    // whichever side of you. Fort Tethana (0x2581) is a ring of wall whose one gate, #72581042, is its Sentry's or a
+    // lever's to open: walks from inside toward the west wandered for over a minute and ended "went round in circles",
+    // the gate in the east wall unnamed (2026-12-24).
+    const doorsReached = new Set<number>();
+    // Doors the walk meant to try and no way led to: not "tried", in its answer.
+    const doorsNotReached = new Set<number>();
+    // The door in reach across the way that was tried before the wider searches.
+    let doorAcross: number | null = null;
+    // The last search that saw all the ground a body gets to within DOOR_AHEAD_M: a door (or the goal) it never came near is
+    // behind the same walls, so no search of that box for it is run (each stood 12 s, outside Dryreach's gate).
+    let sawAll: { s: PathSearch; at: NavPoint } | null = null;
+    // The walk is ending for want of a way (not hit, called off, or something else its answer names).
+    let endedNoWay = false;
+    const noteDoorsReached = (s: PathSearch): void => {
+      const locked = new Set(this.lockedClosed().map((o) => o.guid >>> 0));
+      for (const o of this.nearby(AgentApi.FAR_MARGIN_M)) {
+        const g = o.guid >>> 0;
+        if (o.kind !== 'door' || o.open || doorsReached.has(g) || !(o.notByHand || locked.has(g) || (doorsTried.has(o.guid) && !doorsOpened.has(o.guid)))) continue;
+        const h = this.host.object(o.guid);
+        if (h?.cell && s.cameNear({ ...toGlobal(h.cell, h.x, h.y), z: h.z }, AgentApi.GATE_ON_LEG_M)) doorsReached.add(g);
+      }
+    };
+    /** The shut doors among them still in view, nearest you first: two at most. */
+    const sealingDoors = (): AgentObject[] => this.nearby(AgentApi.FAR_MARGIN_M * 2).filter((o) => o.kind === 'door' && !o.open && doorsReached.has(o.guid >>> 0))
+      .sort((a, b) => a.dist - b.dist).slice(0, AgentApi.SEALING_DOORS_MAX);
     const isOpenNow = (g: number): boolean => { const o = this.host.object(g); return !!o && o.physicsState !== undefined && (o.physicsState & PHYSICS_ETHEREAL) !== 0; };
     // A door on your storey (or the doorway's, `z`): its origin (the sill) within DOOR_STOREY_M. The Holtburg scriveners'
     // balcony door #7a9b3006 stands 3 m over the ground floor's doorways, and a 2D match sent Arcanist to Use it six
@@ -13505,13 +13917,16 @@ export class AgentApi {
     const roundDoorway = (r0: RouteStep, z: number, gl: { x: number; y: number }): RouteStep[] => {
       const shut: (typeof doorsShut)[number] = { x: r0.x, y: r0.y, z: r0.z ?? z };
       doorsShut.push(shut);
+      // Still by that very point: it is no doorway but a step outside one (cellPath doorstep), so nothing was left out. A
+      // walk from outside Dryreach's locked east gate to a shop inside took that same route again ten times a second, to
+      // the end of its time (0xDA75003B, 2026-12-24).
+      const same = (r: RouteStep[]): boolean => r.some((q) => Math.hypot(q.x - r0.x, q.y - r0.y) < 0.2);
       let again = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst);
-      if (!again.length && r0.leap === undefined) {
+      if ((!again.length || same(again)) && r0.leap === undefined) {
         shut.only = true;
         again = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst);
-        // Still by that very point: it is no doorway but a step outside one (cellPath doorstep), so nothing was left out.
-        if (again.some((q) => Math.hypot(q.x - r0.x, q.y - r0.y) < 0.2)) again = [];
       }
+      if (same(again)) again = [];
       if (!again.length) doorsShut.pop();
       return again;
     };
@@ -13561,6 +13976,7 @@ export class AgentApi {
       // the walk judged it "did not open" and routed round it to a "stuck" (end of retail, 0x720201B1, 2026-10-16).
       if (doorDetour?.guid === guid) doorDetour = null;
       doorsTried.add(guid);
+      doorsNotReached.delete(guid);
       doorUses.set(guid, (doorUses.get(guid) ?? 0) + 1);
       doorUsedSeq = this.seqN;
       this.host.use(guid);
@@ -13672,13 +14088,18 @@ export class AgentApi {
     /** The walk's "stuck" answer: what the searches found, the doors tried, the drops and leaps that didn't work. */
     const stuckResult = (d: number): AgentResult => {
       const me = this.me(), gl = goal();
+      // Not where the answer names what is in the way: a leap past your jump, a body in the only doorway.
+      endedNoWay = !leapFailed && !standerMet;
       // A goal a storey over or under you: walls round you on your floor are not what keeps you from it.
       const storey = me && gl && gl.z !== undefined && Math.abs(gl.z - me.s.z) >= AgentApi.FLOOR_APART_M ? gl.z - me.s.z : null;
       // Only doors that stayed shut are named as not letting you through: one that opened did its part (a "stuck"
       // blaming a door a plain use opened at once sent Arcanist round the Holtburg tower, 2026-10-11).
       const opened = (g: number): boolean => { const o = this.host.object(g); return doorsOpened.has(g) || (!!o && o.physicsState !== undefined && (o.physicsState & PHYSICS_ETHEREAL) !== 0); };
       // A door only a lever opens is named in the answer's own note (after()), not as locked.
-      const shutNames = [...doorsTried].filter((g) => !opened(g) && !leverDoorsMet.has(g)).map((g) => this.nameOf(g));
+      // (One the server said is locked and the searches ended at has a note of its own; one never got to was not tried.)
+      const sealed = new Set(endedNoWay ? sealingDoors().filter((o) => this.lockedDoors.has(o.guid >>> 0)).map((o) => o.guid >>> 0) : []);
+      const shutNames = [...doorsTried].filter((g) => !opened(g) && !leverDoorsMet.has(g) && !doorsNotReached.has(g) && !sealed.has(g >>> 0))
+        .map((g) => (this.lockedDoors.has(g >>> 0) ? this.lockedDoorsText([g]) : this.nameOf(g)));
       const openNames = [...doorsTried].filter(opened).map((g) => this.nameOf(g));
       const why = [
         storey !== null ? `it is ${Math.abs(storey).toFixed(0)} m ${storey > 0 ? 'above' : 'below'} you, on another floor, and no way ${storey > 0 ? 'up' : 'down'} to that floor was found from here${noWay && jumpSearch() ? ' (no jump or drop your health can take reaches it)' : ''}`
@@ -13689,7 +14110,7 @@ export class AgentApi {
         // 2026-10-16): say that, so "walled off" isn't read as a planner fault and a partner's walk the same way isn't tried.
         leapMissedText(),
         leapFailed ? `the only doorway route there leaps a ${leapFailed.width.toFixed(1)} m gap over open air (landing ${me ? `${Math.hypot(leapFailed.x - me.g.x, leapFailed.y - me.g.y).toFixed(0)} m ${compassPoint(bearing(me.g, leapFailed))} of you` : 'across it'}), and no take-off your jump lands it from was found; every other way from this part of the dungeon is cut off from there` : '',
-        noWay && !shutNames.length ? this.shutDoorNote() ?? '' : '',
+        noWay && !shutNames.length && !(endedNoWay && sealingDoors().length) ? this.shutDoorNote() ?? '' : '',
         shutNames.length ? `tried the door${shutNames.length > 1 ? 's' : ''} ${shutNames.join(', ')}, which stayed shut: locked, or it needs a key` : '',
         openNames.length ? `opened ${openNames.join(', ')}, but the way on is still blocked` : '',
         dropsFailed.length ? `the way down through the floor opening${dropsFailed.length > 1 ? 's' : ''} is past a rail higher than your jump clears` : '',
@@ -13710,7 +14131,7 @@ export class AgentApi {
         })(),
       ].filter(Boolean).join('; ');
       // A locked door and a key lying about (the AC1999 tutorial's key room): a player picks it up and uses it.
-      const keyNear = shutNames.length && !this.hostInventory().some((i) => /\bkey\b/i.test(i.name))
+      const keyNear = (shutNames.length || sealed.size) && !this.hostInventory().some((i) => /\bkey\b/i.test(i.name))
         ? this.nearby(40).find((o) => /\bkey\b/i.test(o.name) && (o.kind === 'item' || o.kind === 'other')) : undefined;
       if (keyNear) {
         return { ok: false, message: `stuck ${d.toFixed(1)} m short (${why})${featText()}. A ${keyNear.name} lies ${keyNear.dist.toFixed(0)} m away: pick it up (ac_pick_up) and walk again, and the walk uses it on the locked door.` };
@@ -13890,9 +14311,16 @@ export class AgentApi {
     let farGate: (NavPoint & { door?: number }) | null = null;
     // The far search running takes these shut gates as open (startGates); null: an ordinary one.
     let farGates: ReadonlySet<number> | null = null;
+    // That one is run before the ordinary one (startFar, a door found locked near): no way with every other gate open is no
+    // way as they stand either, so one search says both. When its way goes through a gate, the ordinary search follows, and
+    // the way through the gate is kept for when that finds none.
+    let farGatesFirst = false;
+    let gatedWay: { path: NavPoint[]; gates: ReadonlySet<number> } | null = null;
     const gatesTried = new Set<string>();
     // The far search heads for a point on the way to a goal further than FAR_CLIP_M (its last point is walked to as well).
     let farClipped = false;
+    // The way round taken, for the action waiting on this walk (Task.wayRound).
+    let wayRound: { lenM: number; at: number } | null = null;
     let farFails = 0;
     // The blocked straight stretch a far search was asked for, to go on from as before when that finds no way either.
     let farForStretch: PlanResult | null = null;
@@ -13905,6 +14333,8 @@ export class AgentApi {
       farTried.add(aimKey(to));
       farRoute = [];
       farGates = null;
+      gatedWay = null;
+      if (this.lockedClosed(from).some((o) => Math.hypot(o.x - from.x, o.y - from.y) < AgentApi.FAR_MARGIN_M) && startGates(from, aim)) { farGatesFirst = true; return true; }
       this.trace(`walk: ${why}; searching ${farOpts.margin} m round on a ${farOpts.spacing} m grid (a gate or a wall's end farther off)`);
       const reach = farClipped ? AgentApi.FAR_CLIP_WITHIN_M : route.length ? farOpts.spacing : Math.max(within - 0.2, farOpts.spacing);
       farSearch = search = new PathSearch(probe, from, to, { within: reach, ...farOpts });
@@ -14003,6 +14433,15 @@ export class AgentApi {
       this.trace(`walk: ${why}; searching wide straight for the goal${jumps ? ', jumps and drops included' : ''} (${((this.host.now() - start) / 1000).toFixed(1)} s into the walk)`);
       search = new PathSearch(probe, from, gl, { within: Math.max(1, within - 0.2), ...wideOpts, ...(jumps ? { jumps } : {}) });
       return true;
+    };
+    /** The answer of a walk that went round in circles, back at `was`, `d` m from its goal. */
+    const circledResult = (d: number, was: TrailPoint): AgentResult => {
+      release();
+      endedNoWay = true;
+      const mine = this.me(), gl = goal();
+      const blocker = mine && gl ? this.wayBlocker(mine.g, gl) : null;
+      const missed = leapMissedText();
+      return { ok: false, message: `stuck ${d.toFixed(1)} m short: the walk went round in circles (back where it was ${Math.round((this.host.now() - was.t) / 1000)} s ago, no nearer), so no walkable way was found${missed ? `; ${missed}` : ''}${blocker ? `; in the way: ${blocker}` : ''}${featText()}. ac_map shows what's round you; try another route or target.` };
     };
     const planLegs = (): void => {
       refreshTargetReach();
@@ -14172,7 +14611,9 @@ export class AgentApi {
       }
       noteSkirt(from, mid);
       this.trace(`walk stretch blocked; searching 35 m${off} toward a goal ${far.toFixed(0)} m away`);
-      search = new PathSearch(probe!, from, mid, { within: 4, spacing: 1, margin: 20, maxNodes: 6000 });
+      // (After going round in circles, with jumps and drops: a stall on the way up to a drop looks for it again.)
+      const jumps = circled ? jumpSearch() : null;
+      search = new PathSearch(probe!, from, mid, { within: 4, spacing: 1, margin: 20, maxNodes: 6000, ...(jumps ? { jumps } : {}) });
       stretchSearch = search;
     };
     // The first doorway route's climb above both ends (plan), for the answer.
@@ -14342,7 +14783,17 @@ export class AgentApi {
         if (lof && lof.blockedAt !== null) notes.push(`no open line to ${this.nameOf(targetGuid)} from here (${lof.blocker ?? 'a wall'} ${lof.blockedAt.toFixed(1)} m along the line)${this.lineWayNote(targetGuid, true)}`);
       }
       // Doors on the way only a lever or switch opens: which, and what may open them (the walk never uses one by hand).
+      // Ended for want of a way: the shut doors the searches came up to first, since the way on may be through one.
+      // (A door it tried that the stuck answer names already isn't named again.)
+      const sealing = !r.ok && endedNoWay ? sealingDoors().filter((o) => o.notByHand || this.lockedDoors.has(o.guid >>> 0) || !/tried the doors? /.test(r.message)) : [];
+      sealing.forEach((o, i) => {
+        const at = `${o.dist.toFixed(0)} m ${compassPoint(o.bearing)} of you`;
+        const name = `${this.nameOf(o.guid)} #${(o.guid >>> 0).toString(16)}`;
+        if (i) notes.push(`or through ${name}, ${at}: shut too, ${o.notByHand ? "and it won't open by hand either" : "and the walk couldn't open it"}`);
+        else notes.push(`the only way on may be through a closed door ${at}: ${o.notByHand ? this.notByHandNote(o.guid) : `${name}, which the walk couldn't open${this.lockedDoors.has(o.guid >>> 0) ? ` (locked). ${this.lockedWaysText(o.guid)}` : ''}`}`);
+      });
       for (const g of leverDoorsMet) {
+        if (sealing.some((o) => o.guid === g)) continue;
         if (r.ok && isOpenNow(g)) continue;
         notes.push(r.ok ? `went round ${this.nameOf(g)} #${g.toString(16)}: it is shut and won't open by hand (a lever, switch or pressure plate linked to it opens it)` : this.notByHandNote(g));
       }
@@ -14624,7 +15075,7 @@ export class AgentApi {
           if (follow && !followApart && (standing || d <= within + AgentApi.FOLLOW_SLACK_M)) {
             release();
             const why = hit ? `you're under attack (${hit.text}; health ${hp.current}/${hp.max})` : `you're losing health (${hp.current}/${hp.max})`;
-            const on = [...this.attackersOfMe().keys()].map((g) => this.nameOf(g));
+            const on = [...this.attackersOfMe().keys()].map((g) => `${this.nameOf(g)}${this.shotMark(g).replace(/^, (.*)$/, ' ($1)')}`);
             return { ok: false, attacked: true, message: `stopped following ${this.nameOf(targetGuid)}: you're beside them (${d.toFixed(1)} m) and ${why}${on.length ? `; on you: ${on.slice(0, 4).join(', ')}${on.length > 4 ? `, +${on.length - 4} more` : ''}` : ''}${featText()}. Fight back (ac_cast / ac_attack), heal, or get away (ac_walk_to flee=true); ac_follow again when it's over.` };
           }
           // Running away is walking on while they hit you: asked for (flee), or the way on leads away from every
@@ -14655,7 +15106,7 @@ export class AgentApi {
           release();
           const pc = (n: number): string => `${Math.round((n / hp.max) * 100)}%`;
           const why = frac < critFloor ? (startFrac < AgentApi.CRITICAL_HEALTH ? `${Math.round(AgentApi.CRITICAL_RUN_ON_FRAC * 100)}% of your health lower than when this walk began` : `below the critical ${Math.round(AgentApi.CRITICAL_HEALTH * 100)}%`) : `one hit took ${took} (${pc(took)})`;
-          const on = [...this.attackersOfMe().keys()].map((g) => this.nameOf(g));
+          const on = [...this.attackersOfMe().keys()].map((g) => `${this.nameOf(g)}${this.shotMark(g).replace(/^, (.*)$/, ' ($1)')}`);
           const who = on.length ? `; on you: ${on.slice(0, 4).join(', ')}${on.length > 4 ? `, +${on.length - 4} more` : ''}` : '';
           this.trace(`walk: stopped at critical health ${hp.current}/${hp.max}`);
           return {
@@ -14729,7 +15180,7 @@ export class AgentApi {
           // Why, when the level alone doesn't say it: with your routine running (it takes mild ones), or one well below you
           // that stops the walk for what its kind did (or a crowd).
           const why = coverWhy && (covered || this.wellBelowYou(c)) ? ` (${coverWhy}${covered ? `; your routine "${covered}" takes mild ones` : ''})` : '';
-          return { ok: false, aggro: true, message: `stopped ${d.toFixed(1)} m short: ${this.threatText(c)} is coming at you, ${c.dist.toFixed(0)} m ${compassPoint(c.bearing)} (${c.how})${more.length ? `; also ${more.join(', ')}` : ''}${why}${featText()}. ${opts.actionWalk ? 'Fight it or get away, then the same call again (ac_walk_to there with stop_on_aggro=false walks on regardless, then this from beside it)' : 'Fight it, get away (walk_to keeps clear; flee=true runs on through hits), or walk on (stop_on_aggro=false)'}.` };
+          return { ok: false, aggro: true, message: `stopped ${d.toFixed(1)} m short: ${this.threatText(c)} is coming at you, ${c.dist.toFixed(0)} m ${compassPoint(c.bearing)} (${c.how}${this.missileNote(c)})${more.length ? `; also ${more.join(', ')}` : ''}${why}${featText()}. ${opts.actionWalk ? 'Fight it or get away, then the same call again (ac_walk_to there with stop_on_aggro=false walks on regardless, then this from beside it)' : 'Fight it, get away (walk_to keeps clear; flee=true runs on through hits), or walk on (stop_on_aggro=false)'}.` };
         }
       }
       if (packOn && !underAttack && !jumping && (me.s.cell & 0xffff) >= 0x100 && now - packCheckAt >= AgentApi.PACK_CHECK_MS && !rescue()) {
@@ -15084,6 +15535,7 @@ export class AgentApi {
       }
       if (partial && !jumping && onTheWay(partial) < 1) {
         release();
+        endedNoWay = !underAttack;
         const went = Math.hypot(me.g.x - (startAt?.x ?? me.g.x), me.g.y - (startAt?.y ?? me.g.y));
         const blocker = this.wayBlocker(me.g, gl);
         return { ok: false, message: `went ${went.toFixed(0)} m and stopped ${d.toFixed(1)} m short: ${partial.why}${blocker ? `; in the way: ${blocker}` : ''}. Open ways from here: ${this.openWays(probe, { x: me.g.x, y: me.g.y, z: me.s.z })}${featText()}` };
@@ -15219,7 +15671,8 @@ export class AgentApi {
       if (jumping) credit += now - lastTick;
       else if (search && searchCredit < AgentApi.SEARCH_CREDIT_MS) { const c = Math.min(now - lastTick, AgentApi.SEARCH_CREDIT_MS - searchCredit); searchCredit += c; credit += c; }
       lastTick = now;
-      if (now - start - credit > timeoutMs) { release(); return { ok: false, message: `timed out ${d.toFixed(1)} m short after ${Math.round(timeoutMs / 1000)} s, still on the way (walk_to again to carry on, or give timeout_s)${featText()}` }; }
+      // (Timed out after the far search found no way: that is no walk "still on the way" with nothing in it.)
+      if (now - start - credit > timeoutMs) { release(); endedNoWay = farFails > 0 && !farRoute.length && !underAttack; return { ok: false, message: `timed out ${d.toFixed(1)} m short after ${Math.round(timeoutMs / 1000)} s, still on the way (walk_to again to carry on, or give timeout_s)${featText()}` }; }
       if (!follow && !jumping && !waitingSince) {
         const last = trail[trail.length - 1];
         if (!last || now - last.t >= 2000) {
@@ -15227,11 +15680,25 @@ export class AgentApi {
           if (trail.length > 400) trail.shift();
           const was = circledBack(trail, { x: me.g.x, y: me.g.y, z: me.s.z }, d, gl, now);
           if (was) {
-            release();
-            this.trace(`walk: back at (${me.g.x.toFixed(1)}, ${me.g.y.toFixed(1)}) where it was ${Math.round((now - was.t) / 1000)} s ago, no nearer; giving up`);
-            const blocker = this.wayBlocker(me.g, gl);
-            const missed = leapMissedText();
-            return { ok: false, message: `stuck ${d.toFixed(1)} m short: the walk went round in circles (back where it was ${Math.round((now - was.t) / 1000)} s ago, no nearer), so no walkable way was found${missed ? `; ${missed}` : ''}${blocker ? `; in the way: ${blocker}` : ''}${featText()}. ac_map shows what's round you; try another route or target.` };
+            // Stretches are searched on foot only (startStretch), and turned aside to one side and then the other they pass
+            // where the walk set off. In Fort Tethana's shut yard, where the way out is up a tower and off the wall, whether a
+            // look here (every 2 s) fell within LOOP_RADIUS_M of an earlier one decided if the walk gave up or got out.
+            const at = `back at (${me.g.x.toFixed(1)}, ${me.g.y.toFixed(1)}) where it was ${Math.round((now - was.t) / 1000)} s ago, no nearer`;
+            const aim = legAim();
+            const jumps = circled || !aim || Math.hypot(aim.x - me.g.x, aim.y - me.g.y) <= 60 || (me.s.cell & 0xffff) >= 0x100 ? null : jumpSearch();
+            if (probe && aim && jumps) {
+              const b = bearing(me.g, aim) / DEG;
+              const mid = { x: me.g.x + 35 * Math.sin(b), y: me.g.y + 35 * Math.cos(b) };
+              this.trace(`walk: ${at}; searching the next 35 m with jumps and drops (falls up to ${Math.round(fallBudget(me.s.health))} damage)`);
+              search = new PathSearch(probe, { x: me.g.x, y: me.g.y, z: me.s.z }, mid, { within: 4, ...wideOpts, jumps });
+              circled = { was, s: search };
+              trail.length = 0;
+              legs = []; prev = null; stretch = mid; stretchTurn = 0; stretchTurns = []; stretchSearch = null;
+              best = Infinity; bestAt = now;
+              return null;
+            }
+            this.trace(`walk: ${at}; giving up`);
+            return circledResult(d, was);
           }
         }
       }
@@ -15473,16 +15940,24 @@ export class AgentApi {
             trail.length = 0;
           }
         }
-        // A gate of the way round: on through it once open, back to it when it gets another try, else no way round.
+        // A gate of the way round: on through it once open, back to it when it gets another try, else the way by the other gates.
+        let gateFailed = false;
         if (farGate && farGate.door === doorUsed) {
-          if (!isOpen && doorsTried.has(farGate.door!)) farRoute = [];
+          // Its time goes with it: whoever waits for this walk hears of the locked gate in a use's time.
+          if (!isOpen && doorsTried.has(farGate.door!)) { farRoute = []; gateFailed = true; wayRound = null; }
           else if (!isOpen) farRoute.unshift(farGate);
           farGate = null;
         }
         doorUsed = null;
         route = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst);
         lockedOnly = route.length ? null : this.lastLockedOnly;
-        if (!route.length && !farRoute.length) directWide = true;
+        if (gateFailed) {
+          prev = null; legs = []; stretch = null; tier = 1;
+          best = Infinity; bestAt = now;
+          if (startGates(here, legAim() ?? gl)) return null;
+        }
+        // (A door tried before the wider searches: they still have their turn.)
+        if (!route.length && !farRoute.length && used?.guid !== doorAcross) directWide = true;
         prev = null;
         planLegs();
         best = Infinity; bestAt = now;
@@ -15494,12 +15969,15 @@ export class AgentApi {
         this.key('ShiftLeft', false);
         const sr = search as PathSearch;
         let r: PlanResult | null = null;
+        // The search whose ground the answer rests on: this one, or the same one run before.
+        let ran = sr;
         if (sr !== timed) {
           timed = sr; timedAt = now; cutShortUnderAttack = false;
           timedWorld = searchWorld();
           const seen = searchMemo.get(`${sr.signature}|${timedWorld}`);
           if (seen && seen.reach >= sr.reach) {
             r = seen.r;
+            ran = seen.s;
             this.trace(`walk: the same search from here found no way ${((now - seen.at) / 1000).toFixed(0)} s ago, and nothing it sees has changed; not standing through it again`);
           }
         }
@@ -15521,9 +15999,12 @@ export class AgentApi {
         // Remembered only when the world it saw held still to its end (a door swung or an NPC stepped mid-search: run it again).
         if (fresh && r.status === 'none' && searchWorld() === timedWorld) {
           const k = `${sr.signature}|${timedWorld}`;
-          if ((searchMemo.get(k)?.reach ?? -1) < sr.reach) searchMemo.set(k, { reach: sr.reach, r, at: now });
+          if ((searchMemo.get(k)?.reach ?? -1) < sr.reach) searchMemo.set(k, { reach: sr.reach, r, at: now, s: sr });
+          if (searchMemo.size > AgentApi.SEARCH_MEMO_MAX) searchMemo.delete(searchMemo.keys().next().value!);
         }
         search = null;
+        if (r.status === 'none') noteDoorsReached(ran);
+        if (r.status === 'none' && ran.sawAllWithin(AgentApi.DOOR_AHEAD_M)) sawAll = { s: ran, at: here };
         if (r.status === 'none' && middleBlocked()) { legs = []; return null; }
         legs = r.status === 'found' ? r.path : [];
         noWay = r.status === 'none';
@@ -15532,16 +16013,33 @@ export class AgentApi {
         if (sr === farSearch) {
           farSearch = null;
           farForStretch = null;
-          const gates = farGates;
+          let gates = farGates;
+          const first = farGatesFirst;
           farGates = null;
+          farGatesFirst = false;
           const farAim = legAim() ?? gl;
+          if (r.status === 'found' && first && gates && withGates(here, r.path, gates).some((q) => q.door !== undefined)) {
+            // There is a way through a shut gate: is there one without opening any?
+            gatedWay = { path: r.path, gates };
+            farSearch = search = new PathSearch(probe!, here, sr.goalPoint, { within: sr.reach, ...farOpts });
+            farForStretch = stretchBlocked;
+            return null;
+          }
+          if (r.status !== 'found' && gatedWay) {
+            gates = gatedWay.gates;
+            r = { status: 'found', path: gatedWay.path, expanded: r.expanded, jumps: 0 };
+            noWay = ranOut = false;
+          }
+          gatedWay = null;
           if (r.status !== 'found') {
-            if (!gates) farFails++;
+            this.trace(`walk far search none after ${r.expanded} points in ${((now - timedAt) / 1000).toFixed(1)} s`);
+            if (!gates || first) farFails++;
             if (!gates && !cutShortUnderAttack && startGates(here, farAim)) { farForStretch = stretchBlocked; return null; }
           } else {
             let len = 0, p0: { x: number; y: number } = here;
             for (const q of r.path) { len += Math.hypot(q.x - p0.x, q.y - p0.y); p0 = q; }
             this.trace(`walk: the way round is ${len.toFixed(0)} m (the goal is ${d.toFixed(0)} m off)`);
+            wayRound = { lenM: len, at: now };
             // A way round far longer than the straight distance (out by a gate and back): time for it, unless one was given.
             if (opts.timeoutMs === undefined && !follow) timeoutMs = Math.min(Math.max(timeoutMs, (now - start - credit) + (len / AgentApi.WALK_BUDGET_MPS + 30) * 1000), AgentApi.WALK_MAX_MS);
             // Its points are waypoints (the last one is beside the goal: the goal itself ends the walk).
@@ -15661,6 +16159,7 @@ export class AgentApi {
           best = Infinity; bestAt = now;
           return null;
         }
+        if (r.status === 'none' && circled?.s === sr) return circledResult(d, circled.was);
         if (r.status === 'none' && (underAttack || offset) && probe && !doorDetour && sr !== stretchSearch && !stretchBlocked && !partial) {
           // No way to the point. An offset ("15m east") is a direction: walk as far as the way goes that way, as a
           // player holding W would. Under attack, the same for any goal, at once: no wider searches, no jumps, no
@@ -15693,6 +16192,7 @@ export class AgentApi {
           // the jump search for 60 s before "stuck 3.6 m short" (Arcanist, 2026-10-16).
           if (offset && !this.nearby(8).some((o) => o.kind === 'door' && !o.open && onStorey(o))) {
             release();
+            endedNoWay = true;
             return { ok: false, message: `stopped ${d.toFixed(1)} m short: no way on ${compassPoint(bearing(here, gl))} from here past ${gain > 0.5 ? `${gain.toFixed(0)} m` : 'where you stand'} (walls). Open ways from here: ${this.openWays(probe, here)}${featText()}` };
           }
         }
@@ -15712,6 +16212,7 @@ export class AgentApi {
               return null;
             }
             release();
+            endedNoWay = true;
             const blocker = this.wayBlocker(here, gl);
             return { ok: false, message: `stuck ${d.toFixed(1)} m short: no way out of here on foot${sr.hasJumps ? ', nor by any jump or drop your health can take' : ''}. The ground you can reach is closed in (about ${r.area} m²)${blocker ? `; toward it: ${blocker}` : ''}${featText()}. Go back the way you came (ac_trace), or /lifestone if you are trapped.` };
           }
@@ -15801,6 +16302,20 @@ export class AgentApi {
             legsExhausted.set(k, (legsExhausted.get(k) ?? 0) + 1);
           }
           if (aim && !doorDetour && !directWide && !wasStretch && exhausted(aim) && legsExhausted.get(aimKey(aim))! > AgentApi.LEG_LADDER_RERUNS + 1 && goWide(here, `the searches toward (${aim.x.toFixed(1)}, ${aim.y.toFixed(1)}) found no way again`)) return null;
+          // Out on the landscape, an untried door in reach across the straight way: opened first, as a player standing at a
+          // gate does, before the wider searches (they stood 59 s at Dryreach's east gate, 1.4 m off, before the first Use).
+          if (tier === 0 && !doorDetour && !route.length && !farRoute.length && !follow && (me.s.cell & 0xffff) < 0x100) {
+            const at = this.nearby(4).filter((o) => o.kind === 'door' && !o.open && !o.notByHand && !doorsTried.has(o.guid) && onStorey(o)
+              && segmentDistance(doorPos(o, me), me.g, gl) < AgentApi.DOOR_ACROSS_M).sort((a, b) => a.dist - b.dist)[0];
+            if (at) {
+              const p = doorPos(at, me);
+              doorAcross = at.guid;
+              doorDetour = { guid: at.guid, ...p, z: me.s.z + at.dz, wide: false };
+              this.trace(`walk: ${at.name} #${at.guid.toString(16)} is shut across the way, ${at.dist.toFixed(1)} m off; going to open it`);
+              search = new PathSearch(probe, here, doorDetour, { within: doorWithin(here, doorDetour), margin: 12, maxNodes: 4000 });
+              return null;
+            }
+          }
           // Escalate the leg first: past the search's box (a ramp round the corner), then on with jumps and drops.
           if (aim && !doorDetour && !directWide && tier < 2) {
             // (The far search: not to a doorway you walk right up to: what stands in it is in the way, no wall with a gate farther off.)
@@ -15811,7 +16326,11 @@ export class AgentApi {
             // three times slower Yanshi's wall (0xB470) spent 30 s here, 30 s on jumps, and ended "walls all round"
             // without ever looking for the gate (2026-12-24).
             if (r.status === 'none' && r.outOfTime && farOk && startFar(here, aim, 'the search ran out of time')) return null;
-            if (tier === 0 && r.status === 'none' && r.boxed) {
+            // Or its points ran out before its box was reached: no more an answer than the box's edge is. Behind the Timaru
+            // fort's wall, from beside the Jeweler, all 4000 went on the ground this side of it, the wider and the far
+            // search (the fort's gate) never ran, and the walk stood 12 m off saying "walls all round" (2026-12-25).
+            const unfinished = r.status === 'none' && (r.boxed || (!r.enclosed && !r.outOfTime));
+            if (tier === 0 && unfinished) {
               this.trace(`walk: no way inside the search box; searching wider`);
               startSearch(here, aim, 1);
               return null;
@@ -15820,7 +16339,7 @@ export class AgentApi {
             // wall, its gates west and south; the Mines portal 43 m north of a corner of it). The wide box never
             // reached the gate, so every walk there pushed into the same corner (Arcanist, 2026-10-15). One coarse
             // search over a far bigger area, before jumps: walking round by the gate beats any jump.
-            if (tier === 1 && farOk && r.status === 'none' && r.boxed && startFar(here, aim, `no way within ${wideOpts.margin} m`)) return null;
+            if (tier === 1 && farOk && unfinished && startFar(here, aim, `no way within ${wideOpts.margin} m`)) return null;
             if (jumpSearch()) {
               this.trace(`walk: no way on foot; searching with jumps and drops (falls up to ${Math.round(fallBudget(me.s.health))} damage)`);
               startSearch(here, aim, 2);
@@ -15840,6 +16359,7 @@ export class AgentApi {
           }
           if (doorDetour) {
             doorsTried.add(doorDetour.guid);
+            doorsNotReached.add(doorDetour.guid);
             // No way to the gate the way round goes through: no way round.
             if (farGate?.door === doorDetour.guid) { farGate = null; farRoute = []; }
             doorDetour = null;
@@ -15850,14 +16370,17 @@ export class AgentApi {
           // tavern from beside the lifestone, 2026-10-09.
           const goalCell = goalLocal()?.cell ?? 0;
           const outdoors = (me.s.cell & 0xffff) < 0x100 && (goalCell & 0xffff) < 0x100;
-          const onTheWay = this.nearby(35)
+          const seenAll = sawAll && Math.hypot(sawAll.at.x - here.x, sawAll.at.y - here.y) < 1 && (sawAll.s.hasJumps || !jumpSearch()) ? sawAll.s : null;
+          const walledOff = (o: AgentObject, p: { x: number; y: number }): boolean => !!seenAll && !seenAll.cameNear({ ...p, z: me.s.z + o.dz }, AgentApi.GATE_ON_LEG_M);
+          const onTheWay = this.nearby(AgentApi.DOOR_AHEAD_M)
             // On your storey, or on a doorway's of the route (a door at the top of the stairs ahead).
             .filter((o) => o.kind === 'door' && !o.open && !doorsTried.has(o.guid) && (onStorey(o) || route.some((r) => r.z !== undefined && onStorey(o, r.z))))
             .map((o) => ({ o, p: doorPos(o, me) }))
             .filter((dd) => (outdoors ? segmentDistance(dd.p, me.g, gl) < 6 : doorOnTheWay(dd.p, me.g, aimNow, route)));
           // A shut door on the way that no hand opens: not one to walk to and use; the answer names it and its levers.
           for (const dd of onTheWay) if (dd.o.notByHand) leverDoorsMet.add(dd.o.guid);
-          const door = onTheWay.filter((dd) => !dd.o.notByHand)
+          for (const dd of onTheWay) if (!dd.o.notByHand && walledOff(dd.o, dd.p)) { doorsTried.add(dd.o.guid); doorsNotReached.add(dd.o.guid); }
+          const door = onTheWay.filter((dd) => !dd.o.notByHand && !doorsTried.has(dd.o.guid))
             .sort((a, b) => Math.hypot(a.p.x - aimNow.x, a.p.y - aimNow.y) - Math.hypot(b.p.x - aimNow.x, b.p.y - aimNow.y))[0];
           // Every untried door on the way gets its turn: the way on can be past a second or third one (Holtburg
           // Redoubt: the stairs from the walkway to the hall are behind more than one door).
@@ -15866,6 +16389,11 @@ export class AgentApi {
             this.trace(`walk: no way through; going to open ${door.o.name} #${door.o.guid.toString(16)} at (${door.p.x.toFixed(1)}, ${door.p.y.toFixed(1)})`);
             search = new PathSearch(probe, here, doorDetour, { within: doorWithin(here, doorDetour), margin: 12, maxNodes: 4000 });
             return null;
+          }
+          if (!directWide && seenAll && ran === seenAll && Math.hypot(aimNow.x - gl.x, aimNow.y - gl.y) < AgentApi.SAW_ALL_GOAL_M && !seenAll.cameNear({ x: gl.x, y: gl.y, z: gl.z ?? here.z }, within + AgentApi.SAW_ALL_GOAL_M)) {
+            // The last search was for the doorway beside the goal, and saw no ground by either.
+            directWide = true;
+            route = [];
           }
           if (!directWide) {
             directWide = true;
@@ -15888,6 +16416,7 @@ export class AgentApi {
             const sh = leaderShift();
             if (sh && sh.moved >= AgentApi.FOLLOW_REPLAN_M) { followReplan(`${this.nameOf(targetGuid)} moved ${sh.moved.toFixed(0)} m during the searches`); return null; }
             release();
+            endedNoWay = true;
             const o = this.nearby(600).find((x) => x.guid === targetGuid);
             return { ok: false, message: `couldn't follow ${this.nameOf(targetGuid)}: ${this.followStuckWhy(goalLocal()?.cell ?? undefined, true, false, travelled, now - start, targetGuid)}${o ? `; they are ${o.dist.toFixed(0)} m ${compassPoint(o.bearing)} of you` : ''}${featText()}` };
           }
@@ -15895,6 +16424,14 @@ export class AgentApi {
           // none either: say so now. The six stalls after it only pushed at the fountain room's wall for ~40 s
           // (Mountain Keep, walks to 0x01D202B3 / 0x01D20340, 2026-10-16 15:03–15:06Z).
           if (leapFailed && !route.length && (sr.hasJumps || !jumpSearch())) { release(); return stuckResult(d); }
+          // Every search has run, and the ground they reached ends at a door the server says is locked: say so now. The six
+          // stalls after it only shuffled at the door for 10 s. (Not from a nook a search hardly got out of.)
+          if (!route.length && !ranOut && !cutShortUnderAttack && (sr.hasJumps || !jumpSearch()) && r.expanded > AgentApi.LOCKED_END_MIN_EXPANDED
+            && sealingDoors().some((o) => this.lockedDoors.has(o.guid >>> 0))) {
+            this.trace('walk: every search ends at a locked door; ending');
+            release();
+            return stuckResult(d);
+          }
         }
         best = Infinity; bestAt = now;
       }
@@ -15904,8 +16441,19 @@ export class AgentApi {
       const from = prev ?? { x: me.g.x, y: me.g.y };
       const passed = (pt: { x: number; y: number }, next: { x: number; y: number; z?: number } | undefined, onIt: number): boolean => {
         const dd = Math.hypot(pt.x - me.g.x, pt.y - me.g.y);
-        if (dd < onIt || segmentDistance(pt, from, me.g) < onIt) return true;
-        return dd < 2.5 && !!next && !!probe && straightWalk(probe, here, next);
+        const by = Math.min(dd, segmentDistance(pt, from, me.g));
+        const goesOn = (a: NavPoint, to: { x: number; y: number; z?: number }): boolean => straightWalk(probe!, a, to, 0.6, 0.15, to === legs[1] ? TURN_LEVEL_M : undefined);
+        if (by < onIt) {
+          // Near a turn onto a stair's foot is not on it: from half a metre off, the next leg starts against the stair's rail
+          // or walks in beside it (0x7A03013B, 0x01200108). When the leg goes from the turn and not from here, go on to the
+          // turn itself; a body that gets no nearer in a moment (somebody stands on it) takes the next leg as it is. Level
+          // legs keep the half metre: at a doorway's corner the exact turn is against its jamb (Cindrue's, 0xA9B40119).
+          const turn = pt as { z?: number };
+          if (dd < TURN_ON_M || !next || !probe || pt !== legs[0] || turn.z === undefined || next.z === undefined
+            || Math.abs(next.z - turn.z) < TURN_CLIMB_M || now - bestAt > TURN_WAIT_MS) return true;
+          return goesOn(here, next) || !goesOn({ x: pt.x, y: pt.y, z: turn.z }, next);
+        }
+        return dd < 2.5 && !!next && !!probe && goesOn(here, next);
       };
       // A jump's take-off is reached on it (0.5 m), never passed by a straight walk on: the landing is no walk.
       // A step round creatures is reached on it: the probe (which leaves them out) would call the goal straight on at once.
@@ -16211,6 +16759,7 @@ export class AgentApi {
     }, release, {
       kind: 'walk', ...(opts.quietDone ? { quiet: true } : {}),
       ...(opts.enterPortal ? { enterPortal: () => targetGuid } : {}),
+      wayRound: () => wayRound,
       // The straight distance and direction left to the goal (not along the route): what a player reads off the map.
       progress: () => {
         const me = this.me(), g = goal();
@@ -17105,7 +17654,7 @@ export class AgentApi {
     const nr = this.lastNoRoute;
     const s = this.selfNow();
     if (!nr || !s || !this.host.routeBarrier || (toCell !== undefined && (toCell >>> 0) !== (nr.toCell >>> 0))) return null;
-    const gaps = this.host.routeBarrier(nr.fromCell, nr.toCell, { maxDrop: nr.maxDrop });
+    const gaps = this.host.routeBarrier(nr.fromCell, nr.toCell, { maxDrop: nr.maxDrop, ...(nr.noLeapTo?.length ? { noLeapTo: nr.noLeapTo } : {}) });
     const g0 = gaps?.find((q) => q.acrossToGoal || q.downToGoal) ?? null;
     if (!g0) return null;
     const kit = this.jumpKit();
@@ -17166,6 +17715,8 @@ export class AgentApi {
     const lof = this.host.lineOfFire?.(guid);
     if (!lof || lof.blockedAt === null) return null;
     const along = `${lof.blockedAt.toFixed(1)} m along the line to it`;
+    // One throwing or shooting at you from there: not its melee, and it need not come.
+    if (this.shootingFrom(guid) !== null) return `${lof.blocker ?? 'a wall'} stands between you (${along}): the server can't bring you to it.${this.shotReachNote(guid, 'arrow').replace(/\.$/, '')}`;
     if (lof.blocker && /\bdoor\b|\bgate\b/i.test(lof.blocker)) return `a shut ${lof.blocker.toLowerCase()} stands between you (${along}): the server can't bring you to it, though it can hit you through it (a monster's melee checks distance, not doors). Open the door (use it), go round, or let it come out`;
     return `${lof.blocker ?? 'a wall'} stands between you (${along}): the server can't bring you to it, though it can hit you through it (a monster's melee checks distance, not walls). Go round into its room, or let it come to you`;
   }
@@ -17232,7 +17783,8 @@ export class AgentApi {
     const me = this.me();
     if (!o || !o.cell || !me) return false;
     const t = toGlobal(o.cell, o.x, o.y);
-    return Math.hypot(t.x - me.g.x, t.y - me.g.y) <= 4;
+    // Between the two bodies' cylinders, as ACE measures it: up or down, what is past a body's height counts.
+    return Math.hypot(t.x - me.g.x, t.y - me.g.y, Math.max(0, Math.abs(o.z - me.s.z) - BODY_HEIGHT_M)) <= 4;
   }
 
   /**
@@ -17385,7 +17937,7 @@ export class AgentApi {
       // you more than STAY_WITH_M behind (leashNote, the melee run-up's rule), unless far=true; and never past a routine's
       // Follow leash (stayNear). A caster who ran off after a bolt line left the tank (stream report 2026-10-18 14:26Z).
       const bar = how.far ? null : this.leashNote(guid);
-      if (bar) { lost(`no cast from here (${why}), and closing in on it is barred: ${bar.replace(/so no attack was started/, 'so it was not closed in on')}`); return false; }
+      if (bar) { lost(`no cast from here (${why}), and closing in on it is barred: ${bar.replace(/so no attack was started/, 'so it was not closed in on')}${this.shotReachNote(guid).replace(/^ /, '. ').replace(/\.$/, '')}`); return false; }
       this.push('chat', `(system) [Agent] closing in on ${name}: ${why}`);
       let checked = -Infinity;
       const r = await this.runUpTo(guid, { within: 2.5, timeoutMs: 90_000, giveUp: this.closeInLeash(how), until: () => {
@@ -17412,7 +17964,7 @@ export class AgentApi {
       for (let closeIns = 0; live(); ) {
         const far = blockedWhy();
         if (far) {
-          if (closeIns++ >= AgentApi.CAST_ATTACK_CLOSE_INS) { lost(`still no cast: ${far}`); return; }
+          if (closeIns++ >= AgentApi.CAST_ATTACK_CLOSE_INS) { lost(`still no cast: ${far}${this.shotReachNote(guid).replace(/^ /, '. ').replace(/\.$/, '')}`); return; }
           if (!(await closeIn(far)) || !live()) return;
           continue;
         }
@@ -17432,6 +17984,15 @@ export class AgentApi {
           return;
         }
         const why = (/stopped: (.*)$/.exec(r.message.split('\n')[0])?.[1] ?? r.message.split('\n')[0]);
+        // Bolts from here do nothing: a step aside, then again (nearer is no cure: it may be a step off already).
+        if (this.boltRefused(guid) && closeIns < AgentApi.CAST_ATTACK_CLOSE_INS) {
+          const step = this.boltStepAside(guid, closeIns++);
+          if (step) {
+            const w = await this.walkTo(step.walk, { timeoutMs: 8000, flee: true });
+            if (!live() || /interrupted/.test(w.message)) return;
+            if (!this.boltRefused(guid)) continue;
+          }
+        }
         if (/out of range|line of fire/i.test(why) && closeIns < AgentApi.CAST_ATTACK_CLOSE_INS) {
           closeIns++;
           if (!(await closeIn(why)) || !live()) return;
@@ -17786,7 +18347,7 @@ export class AgentApi {
   private otherAttackersNote(guid: number): string {
     const others = [...this.attackersOfMe()].filter(([g]) => g !== guid);
     if (!others.length) return '';
-    const list = others.map(([g, n]) => `${this.nameOf(g)} #${g.toString(16)} (${n} attack${n === 1 ? '' : 's'} on you in 10 s)`).join(', ');
+    const list = others.map(([g, n]) => `${this.nameOf(g)} #${g.toString(16)} (${n} attack${n === 1 ? '' : 's'} on you in 10 s${this.shotMark(g)})`).join(', ');
     return `\n  note: ${list} ${others.length === 1 ? 'is' : 'are'} attacking you, and ${others.length === 1 ? "isn't" : "aren't"} this target`;
   }
 
@@ -17851,7 +18412,7 @@ export class AgentApi {
     if (low) return { ok: false, message: `not hunted: ${low}, so no attack was made. Heal first (${this.restoreOptions('health').text}), or pass a lower until_health` };
     // The target, as ac_attack would resolve it, to tell it from anything else on you before any attack is made.
     const others = (tg: number): Array<[number, number]> => [...this.attackersOfMe()].filter(([g]) => g !== tg && !this.host.isDying(g));
-    const sayOthers = (xs: Array<[number, number]>): string => xs.map(([g, n]) => `${this.nameOf(g)} #${g.toString(16)} (${n}× in ${AgentApi.ATTACKER_WINDOW_MS / 1000} s; ${this.attackerSeenText(this.nameOf(g))})`).join(', ');
+    const sayOthers = (xs: Array<[number, number]>): string => xs.map(([g, n]) => `${this.nameOf(g)} #${g.toString(16)} (${n}× in ${AgentApi.ATTACKER_WINDOW_MS / 1000} s${this.shotMark(g)}; ${this.attackerSeenText(this.nameOf(g))})`).join(', ');
     // Two or more on you already: at least one is not the target, whichever it is. No attack is made.
     const pre = others(0);
     if (pre.length >= 2) return { ok: false, message: `not hunted: ${sayOthers(pre)} are attacking you already, and a hunt is one fight: no attack was made. Deal with them first (ac_attack), or get clear` };
@@ -18764,7 +19325,7 @@ export class AgentApi {
         }
         const why = !shot.inRange ? `${shot.dist.toFixed(1)} m away, out of ${reach}${sh.estimated}` : `${shot.dist.toFixed(1)} m away and in range, but ${clear.why}`;
         closeIn(why);
-        return `${name} (#${guid.toString(16)}) is ${why}: closing in only until it is in range with a clear shot, then shooting (not running up to it)`;
+        return `${name} (#${guid.toString(16)}) is ${why}: closing in only until it is in range with a clear shot, then shooting (not running up to it)${clear.open ? '' : this.shotReachNote(guid, 'arrow').replace(/^ /, '. ').replace(/\.$/, '')}`;
       };
       const launcher = this.missileLauncher();
       if (launcher && this.host.appraisalData && this.host.appraisalData(launcher.guid)?.maxVelocity === undefined) {
@@ -18850,7 +19411,7 @@ export class AgentApi {
     const away = this.host.object(guid);
     if (away && this.released(away) && !opts.walked) {
       const from = this.distanceTo(guid);
-      return this.walkWithin(this.walkTo(guid, { within: 2, ...AgentApi.ACTION_WALK }), guid, AgentApi.USE_APPROACH_MS, 'the loot').then((w) => {
+      return this.walkWithin(this.walkTo(guid, { within: 2, ...AgentApi.ACTION_WALK }), guid, this.actionWalkMs(away), 'the loot').then((w) => {
         const back = this.host.object(guid);
         const spot = `where it was last seen${from !== null ? ` (${from.toFixed(0)} m off when you set off)` : ''}`;
         if (!w.ok) return { ok: false, message: `${name} #${guid.toString(16)} is out of sight; walking to ${spot} didn't get there: ${w.message}` };
@@ -18862,7 +19423,7 @@ export class AgentApi {
     // the planner's way first, as ac_use does (Arwic, 2026-10-15); so too past what the server's 15 s walk covers (ownWalkFirst).
     const lying = this.host.object(guid);
     if (!opts.walked && lying && this.host.openContainer()?.guid !== guid && this.ownWalkFirst(lying, 2, 'use')) {
-      return this.walkWithin(this.walkTo(guid, { within: 2, ...AgentApi.ACTION_WALK }), guid, AgentApi.USE_APPROACH_MS, 'the loot').then((w0) => this.orFromHere(guid, w0, 'use')).then((w) => (w.ok ? this.loot(guid, match, decide, { ...opts, walked: true }) : { ok: false, ...(w.attacked ? { attacked: true } : {}), message: `couldn't reach ${name}: ${w.message}` }));
+      return this.walkWithin(this.walkTo(guid, { within: 2, ...AgentApi.ACTION_WALK }), guid, this.actionWalkMs(lying), 'the loot').then((w0) => this.orFromHere(guid, w0, 'use')).then((w) => (w.ok ? this.loot(guid, match, decide, { ...opts, walked: true }) : { ok: false, ...(w.attacked ? { attacked: true } : {}), message: `couldn't reach ${name}: ${w.message}` }));
     }
     let re: RegExp | null = null;
     if (match) { try { re = new RegExp(match, 'i'); } catch { re = new RegExp(match.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'); } }
@@ -19740,6 +20301,9 @@ export class AgentApi {
       // ac_wait: from the player's last look (observe / wait), so nothing that came in since is missed.
       wait: (f?: AgentWaitFilter, ms?: number) => this.wait(f, ms),
       inventory: () => this.inventory(),
+      // ac_inventory filter=junk and filter=sell: what their lists need appraised first (they send quiet appraisals only).
+      junkChecked: () => this.junkChecked(),
+      bulkInventory: () => this.bulkInventory(),
       spells: (f?: string, max?: number) => this.spells(f, max),
       // ac_spell_bar: the bars read, and a spell put on or taken off a tab through the bar's own paths.
       spellBars: () => this.spellBars(),

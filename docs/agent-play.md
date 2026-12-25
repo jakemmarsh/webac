@@ -662,7 +662,7 @@ Each of these was missed in real play. The figures are ACE's code and world data
 5. **How the town is reached.** Some plateau towns are reached only by portal: find it before running at the cliff
    (Timaru has one at the plateau's base).
 6. **Sell on every town visit** (`ac_sell all=true dry_run=true`, then without dry_run). It never offers foci, packs, worn
-   items or anything on the shortcut bar.
+   items, anything on the shortcut bar, gear you wore this session, or gear not clearly worse than yours.
 7. **Burden.** Capacity is 150 x Strength (more with the augmentation) and past 100% you lose run, jump and defense: buff
    or raise Strength, sell, or carry less.
 8. **The routine.** VirindiTank-style buffs, recharging and spell choice run only when the profile has its `vtank` block.
@@ -932,6 +932,16 @@ heal and hand control back on danger. The brief only listed a routine beside tho
     fellow steps to the nearest spot within 3 m with an open line, else beside the fellow whose place has one
     ("combat: no line of fire to …: stepping 2 m NE of you for one"). With no such spot, or after two steps that opened
     none, the log says so once every 30 s and it waits for the monster to come round.
+  - *Refused targets (2026-12-24, `tests/verify-routine-refused-targets-2026-12-24.ts`).* An order refused at one monster
+    sends the routine to the next one instead of the same order again. A bolt refused because the last two did nothing
+    from here: another monster (that one is back once either of you moves, or after 60 s); with none, a 3 m step aside
+    and again; with no room, or SeekLineOfFire off, the bolt again from here. Five such bolts running blacklist the
+    monster (VTank's own count). A resist, or a damage line up to 2 s late, is a bolt that got there. A cast out of range
+    or an attack the client won't start sets the monster aside for 15 s (a cast's: until it is nearer).
+  - *A monster on another floor, or one that never comes round the wall.* After 15 s with no line, and with navigation
+    on, the routine walks to it by the doorways as `ac_walk_to line=true` does (60 m of way at most, no drops, two tries
+    of 30 s; it breaks off for health under the heal mark or another attacker). Then it leaves the monster alone, and it
+    no longer holds up loot; the moment a line opens it is fought.
   - *"You're too busy!" after a kit.* The kit landed; the attack task re-sent its attack during the bandaging and ACE
     refused that (Player_Melee: IsBusy). The attack task now sends no request while the client is busy with a use (its
     busy count, released by the server's UseDone). A `use` of a healing kit with no target goes on you (use-with-target
@@ -1618,6 +1628,12 @@ here, not having to hardcode behavior").
   `ac_vendor` / `ac_buy` / `ac_sell` with `vendor=`, `ac_use_on`, `ac_pick_up`, `ac_loot` and `ac_give`), then sends
   the action. A use the server still gives up on says "the server gave up on its walk to …", not just the refusal. The
   live gate's AC1999 vendor step had sent Use from 123 m. Melee `ac_attack` already runs up past 12 m (`ATTACK_RUN_UP_M`).
+- **A monster throwing or shooting at you is said to (2026-12-24).** Its attack lines read as swings do ("Brutish Monouga
+  hits your chest …"). Where an attacker is listed (observe, `attackers-up`, "N attacking you", a kill's note, an attack's
+  note, a refused logout), one that wields a missile weapon and attacked from beyond a swing's reach (8 m) is marked
+  "throwing or shooting at you from 29 m". A cast or attack with no line to it adds that its missiles, which fly in an
+  arc, reach you there all the same. An aggro line says when a monster past 8 m holds a missile weapon. Nothing is said
+  of its spells, or of one the client knows no missile weapon for (tests/verify-agent-thrower-marked.ts).
 - **Doors a lever opens (2026-10-14).** A door whose ItemUseable is No (ACE `doordungeonactivated`, Usable 1; the server
   sends it in the CreateObject) opens only through what is linked to it: a Lever (`leverboxswitch`, a Switch) or a
   Pressure Plate whose `ActivationTarget` is the door (`landblock_instance_link` parent = the door). Retail's own
@@ -1629,7 +1645,9 @@ here, not having to hardcode behavior").
   again once it stands open), and the answer names it with the levers, switches and plates in view within 30 m of it
   (the client never learns which one is linked). `ac_use` on it answers the same at once; a door whose Use got that
   line is remembered for the session. NPCs near it are named too, as a possibility only: Fort Tethana's gate is opened by
-  using its Sentry, which the client is never told. `ac_use` on anything reports a door within 40 m that swung open or shut. Before:
+  using its Sentry, which the client is never told. A walk that ends with no way found names the nearest one or two
+  shut doors its searches came up to that no hand opens (or that it couldn't open itself), on whichever side of you, as
+  what may be the only way on; a door no search reached is not named (2026-12-24, tests/verify-agent-walk-sealed-by-gate.ts). `ac_use` on anything reports a door within 40 m that swung open or shut. Before:
   Bulwark's walks walked to and used door 0x70145013 about sixty times in an hour (skeleton dungeon, landblock 0x0145,
   2026-10-14), counted the silent refusals as a locked door and tried the Academy Library Key on it. Same in every era:
   the useability comes from the server's object data, and the 1999 client has the same line ("… that way.",
@@ -1726,7 +1744,8 @@ here, not having to hardcode behavior").
   *landblock* is water (open sea), and a flooded cell is waded 0.9 m deep. Fixed in `OutdoorMovement` / `WaterMap`
   for every era (tests/verify-agent-river-holtburg.ts walks the real DAT terrain). Walks now also answer promptly
   when there is no way: a search that walked every point it could reach says the ground is closed in (with its
-  area), a walk back where it stood 30 s ago, no nearer, stops ("went round in circles"), a coordinate out in open
+  area), a walk back where it stood 30 s ago, no nearer, stops ("went round in circles"; for a goal over 60 m off, out
+  on the landscape, only once the next 35 m have been searched with jumps and drops too, 2026-12-24), a coordinate out in open
   sea is refused before a step, and a stuck walk names open sea or an unclimbable slope on the line to the goal
   (host `navTerrain`). An attack whose run-up finds no way ends as `target-lost` with the reason. `stay_with` waits
   only for a fellow *behind* you (two players both walking with it used to wait for each other), and says when they
@@ -1940,6 +1959,20 @@ here, not having to hardcode behavior").
   "not compared", never guessed; weapons and jewelry get no check. The same in all three eras (AC1999's ObjectCreate
   carries ValidLocations and Priority, its appraisal ArmorLevel). A routine's own loot and equip are unchanged (the
   check is on the player's calls only).
+- **Gear is compared without the spells cast on it (2026-12-25, BUG.gear-compare-counts-buffs).** An appraisal's numbers
+  have the item's enchantments in them, and a wielded weapon's your auras (ACE `AppraiseInfo`, `ArmorProfile`,
+  `WeaponProfile`; GDL and AC1999 the same). A worn 100 in Impenetrability VI read 300, so a pack piece of 239 was "61
+  LESS" and was sold. `ownFigures.ts` is the one place that takes them off (armor level, the seven protections, weapon
+  damage, modifier, speed, attack, defense, elemental damage, mana conversion), for `ac_gear`, `ac_equip`, the gear check
+  and the bulk sale; `itemSpellMods.ts` is the spells' amounts, made by `tools/build-item-spell-mods.ts`.
+  - The lines read "AL 100, 300 with the spells on it now" and "without the spells cast on them"; `ac_appraise` adds the
+    own figures of an enchanted item. A piece's own cantrips always count; an ordinary spell of its own doesn't (a
+    stronger cast replaces it) and is said: "+150 from its own spell while worn".
+  - ACE lists the spells on an item. GDL and AC1999 only mark the figure as enchanted (highlight bits): the figure an
+    earlier appraisal without spells gave is used (`AgentAppraisal.own`, kept with the appraisals), else the answer
+    says it can't be told, gives no verdict, and a bulk sale keeps the piece. So does a figure at the server's limit
+    (a protection of 2, a speed of 0).
+  - Rules a player wrote on a value (VTank, UtilityBelt, Mag-Tools fields) read what they always did.
 
 - **`ac_heal`: one healing-kit heal (2026-12-19, AGENT.heal).** A kit heal was a look for the kit, a stance change, an
   `ac_use_on`, another after "You fail to heal yourself", and `ac_attack` again. `AgentApi.heal` strings together what
@@ -1983,6 +2016,12 @@ here, not having to hardcode behavior").
   `ac_heal` it is no task of its own: past a call's early answer its end is a `task-done` "hunt: …" (`saidLate`).
   Same in every era: nothing in it is era-keyed (the attack and loot under it are the era-aware parts).
 
+- **A routine's kills are the server's own word (2026-12-25, BUG.routine-kills-undercount).** One KillerNotification
+  (0x01AD) reaches the killer for each kill, on every server family, whatever killed it (a blow, a ring's splash, a
+  spell still working after you turned away). `RoutineEngine.heardKill` counts it once. The count came from target-died
+  events before, raised only for the attack target and the last one cast at, so a group dying together counted short. A
+  death of something you fought without that notice is not counted while another player is in sight (their kill), but
+  its corpse is still looked at; with nobody in sight it counts (a summoned pet's kill, for which ACE sends none).
 - **`ac_sell all=true`: the loot across the vendors in view (2026-12-19, AGENT.sell-all).** Selling a hunt's loot was
   `ac_inventory filter=sell`, an `ac_vendor` per shopkeeper to learn what it buys, and an `ac_sell items=` each.
   `AgentApi.sellAll` reuses the sale: a vendor's window opens as any sale opens it (`vendorReadyForTrade`), and each
@@ -1993,6 +2032,33 @@ here, not having to hardcode behavior").
     items, food, potions and healing kits, ammunition for the launcher held (same AmmoType, goes in the ammunition
     slot). `keep=<regex>` keeps more; `match=<regex>` offers only those names; `dry_run=true` is the plan with nothing
     sold. The answer lists what was kept and why.
+  - *Your own gear stays (2026-12-25, BUG.sell-all-sells-hand-equipped).* Two reasons, one shared rule
+    (`format.ts bulkKeepReason`), each said in the answer, and `ac_sell item=` sells the thing anyway:
+    1. `AgentItem.yours`: you wore or wielded it since this page loaded, or it is on the loaded routine's Items tab
+       (an entry by name protects one item of that name). It holds for every path that picks items by itself: sell-all,
+       a routine's Sell by Loot Rules, `/ub autovendor`, `/ub vendor addsellp`, `/ub give` by pattern, `/ub ig`, the
+       routine's salvaging, Mag-Tools' auto add to trade, and the full-pack advice.
+    2. `AgentItem.gearKeep` (`sellGear.ts`), sales and that advice only: a weapon, caster or armor piece you could use
+       that is not clearly worse than what holds its slot. Clearly worse is no figure higher and at least one lower
+       (average damage, damage modifier, elemental damage, mana conversion, attack, defense, imbues, a rend, slayer or
+       major cantrip the other lacks; armor by `wearCompare`), both sides by their own figures (below). A figure that
+       can't be told, or less armor that is more against some damage type, keeps the piece. Gear whose
+       skill you have not trained or whose wield requirement you miss sells, and of the pack's own only the best of a
+       kind stays, so a hunt's junk still goes. Not weighed: element, speed, lesser spells.
+    `AgentApi.bulkInventory` appraises what it needs quietly first (up to 5 s); what stays unread is kept and said.
+    *Limit:* what was worn is the page's memory. After a tab reload or a login in a new page only what is worn then
+    counts, and the comparison and the routine's Items tab protect the rest.
+  - *Tools stay (2026-12-25, BUG.sell-all-offers-ust).* The same rule keeps, by item type and never by name, the Ust
+    (TinkeringTool 0x20000000), keys, keyrings and lockpicks (Key 0x4000, or a Misc item used on keys) and mana stones
+    and charges (ManaStone 0x80000), where the sale picks by itself: `ac_sell all=true`, `ac_inventory filter=sell`, the
+    full-pack advice. A Sell rule the player wrote wins, as in VTank: Sell by Loot Rules and `/ub autovendor` sell the
+    keys, lockpicks and stones it matches, and hold back only the Ust and gear of yours (each said once), besides what
+    they never sold (packs, foci, the shortcut bar, gear not clearly worse than what you wear). A hand-over the player
+    typed (`/ub ig`, `/ub givep`, the trade add) is the same. A second copy is kept too. Crafting tools (a Splitting Tool) are
+    typed Misc like any trophy, so nothing sent tells them apart: put one on the shortcut bar or name it in `keep=`.
+  - *A routine wields only its profile's items*, as VirindiTank does (docs/vtank-macro-behavior.md §5), so it puts a
+    weapon you equipped by hand back in the pack when that isn't listed. Its log says so, once an item, and that adding
+    it to the profile's items (`vtank.items`) changes it.
   - *What a vendor takes*: the client's own sell-list rule (`vendorSellRejectionReason`) on the merchandise ItemType
     mask its ApproachVendor sent (`AgentVendor.buys`), remembered per vendor id for the session once its window has
     been seen (`vendorsSeen`, noted by `ac_vendor` too). A vendor never opened is unknown: it is visited to find out
@@ -2008,6 +2074,10 @@ here, not having to hardcode behavior").
     (max_vendors, the stop), vendors in range not opened yet (unknown), or that no known vendor in range takes it.
   - On a GDLE-family world a vendor that does not deal in magical items refuses anything with mana; the line says so.
   - Same code in every era; the profile, the item types and values are the server's.
+  - *A full pack (2026-12-24).* ACE makes a sale's payout into new coin stacks, one free slot each, before it takes the
+    goods (Player_Commerce.HandleActionSellItem), so with no slot free every sale at every vendor is refused. The answer
+    says that, names something to part with (nothing is dropped for you), and asks no other vendor. With a slot or two
+    free and a big payout it sells in parts that fit. `ac_sell` of one item says the same.
 
 ## What makes it play, not automation (Claude's view, 2026-10-07)
 
@@ -2166,6 +2236,11 @@ uses the client's own movement collision:
    not known locked, not already tried): the walk goes to the gate on the way it finds, opens it and goes on. An open way
    round is always tried first, a locked gate is pressed once, and one only a lever opens is never pressed. Timaru's fort
    (0x1DB6), 2026-12-24: its one way in is a shut gate in the west wall (tests/verify-agent-walk-shut-gate.ts).
+   A shut door in reach across the way is used before any of the wider searches. A gate that stays shut is followed by the
+   way round to the next one; when every search ends at a door the server said is locked, the walk ends there, naming it
+   and, from its heading, the side it was not tried from (ACE opens a locked door used from behind, Door.ActOnUse). A
+   search that found no way answers for the same one for two minutes, across walks, while no door or body it saw has
+   changed (2026-12-24, Dryreach 0xDA75: tests/verify-agent-walk-stands-at-locked-door.ts).
 3. **Jumps and drops** (`agent/jumpPlan.ts`). A player can't walk off a ledge (the client's edge slide
    stops it), so going down a level, across a gap or up onto a platform is a jump. Where the walk stops
    short, the planner flies the jumps the client would: a standing long jump (charge started standing
@@ -2512,6 +2587,14 @@ identify themselves.
     UpperLegArmor + LowerLegArmor and is in your main pack: UpperLegArmor is bare now)".
   - On AC1999 the attackers list, "next=true: nothing else is on you" and the walk's stop for a hit were all blind
     until the Combat-channel fix above (same day): all three read `attackersOfMe` / the attacked events.
+
+- **An action's walk that has to go round gets walk_to's time (2026-12-25, BUG.agent-use-portal-first-walk-fails).**
+  `ac_use`, a pick-up, a loot and a buffer's walk waited by the straight line (45 s, or more for a long way on foot
+  indoors). Out in a town the way can be three times that (Timaru's fort: 50 m straight, about 140 m round by its gate),
+  so the first `ac_use` was stopped on its way in and the second, from inside, worked. Once the walk finds a way round
+  the wait is walk_to's own budget for it (`wayRoundLimitMs`), and the straight line's again when that way's gate proves
+  locked. A give keeps its fixed time. And a search whose points run out before its box's edge is no answer: the wider
+  and the far search still run (it said "walls all round" beside the Timaru Jeweler). `ac_walk_to` never enters a portal.
 
 - **An hour of an AC1999 archer, 13 reports and a wish (2026-12-20, AGENT.archer-hour-1220; progress.md has the evidence per item).**
   - *Walks.* One set of stop rules, `AgentApi.askedWalkRules()`: ac_walk_to and every vendor walk (ac_vendor target=,

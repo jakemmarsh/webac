@@ -81,6 +81,7 @@ describe('the relay pieces', () => {
     const b = { send: (t: string) => sent.push(`b ${t}`) };
     const key = accountKey('local-eor', 'AgentClaude');
     relay.register(a, key);
+    relay.onText(a, '{"agentState":{"relay":"off"}}'); // it says so (unheard, it is waited for: verify-agent-relay-unannounced-tab.ts)
     await expect(relay.call(key, 'observe')).rejects.toThrow('AI play is switched off in this tab');
     relay.onText(a, '{"agentState":{"relay":"on"}}');
     const p = relay.call(key, 'observe', [{ radius: 30 }], 1000);
@@ -91,6 +92,8 @@ describe('the relay pieces', () => {
     await expect(Promise.race([p, new Promise((r) => setTimeout(() => r('pending'), 20))])).resolves.toBe('pending');
     relay.remove(a);
     await expect(p).rejects.toThrow(DISCONNECTED);
+    await expect(relay.call(key, 'observe')).rejects.toThrow(RECONNECTING); // the new login hasn't said yet
+    relay.onText(b, '{"agentState":{"relay":"off"}}');
     await expect(relay.call(key, 'observe')).rejects.toThrow('switched off');
     relay.onText(b, '{"agentState":{"relay":"on"}}');
     await expect(relay.call(key, 'self', [], 10)).rejects.toThrow(/no answer from the game/);
@@ -159,6 +162,8 @@ describe('/mcp through the bridge to the tab', () => {
       calls.push({ method: f.agent.method, args: f.agent.args });
       tab.send(JSON.stringify({ agentResult: { id: f.agent.id, ok: true, result: { me: null, nearby: [], chat: [], seq: 7 } } }));
     });
+    tab.send(JSON.stringify({ agentState: { relay: 'off' } }));
+    await new Promise((r) => setTimeout(r, 50));
     const off = await (await mcp({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'ac_observe', arguments: {} } })).json();
     expect(off.result.content[0].text).toMatch(/AI play is switched off/);
     tab.send(JSON.stringify({ agentState: { relay: 'on', character: 'Claude' } }));

@@ -439,12 +439,45 @@ describe.skipIf(!existsSync(AC1999_PORTAL) || !existsSync(AC1999_CELL) || !ac199
   it('Jump 50 and no key: stops at the locked door and says the key lies in the room', async () => {
     const { host, r } = await walk(50, false);
     expect(r.ok).toBe(false);
-    expect(r.message, host.traces.join('\n')).toMatch(/locked, or it needs a key; the way down through the floor opening is past a rail higher than your jump clears\)\. A Tutorial Dungeon Key lies \d+ m away/);
+    expect(r.message, host.traces.join('\n')).toMatch(/the way down through the floor opening is past a rail higher than your jump clears\)\. A Tutorial Dungeon Key lies \d+ m away/);
+    // The door is named once, on its own line (BUG.agent-walk-stands-at-locked-door), not among the doors tried too.
+    expect(r.message).toMatch(/closed door \d+ m \w+ of you: Door #7017900c, which the walk couldn't open \(locked\)/);
     // BUG.nav-planner-load-dependent: the stall replans asked the same box and jump searches from the same spot over the
     // same world again (2 × ~26 s of probing in node, ~50 s more standing each live); the walk now takes their answer.
-    // Nine searches had run (116 s of the test's 120 s alone; it timed out under load), six run now.
+    // Nine searches had run (116 s of the test's 120 s alone; it timed out under load), then six; since the walk ends at a
+    // door the server says is locked (BUG.agent-walk-stands-at-locked-door) five run, none from the same spot twice.
     const reused = host.traces.filter((l) => /the same search from here found no way .* nothing it sees has changed/.test(l));
-    expect(reused.length, host.traces.join('\n')).toBeGreaterThanOrEqual(3);
-    expect(host.traces.filter((l) => /walk search none after/.test(l)).length - reused.length).toBeLessThanOrEqual(6);
+    expect(host.traces.filter((l) => /walk search none after/.test(l)).length - reused.length, host.traces.join('\n')).toBeLessThanOrEqual(5);
+    expect(host.traces.some((l) => /every search ends at a locked door; ending/.test(l)), host.traces.join('\n')).toBe(true);
   }, 240_000);
+});
+
+describe('AGENT nav: a way up a ramp keeps to the ramp', () => {
+  // A ramp a body can walk under (Fort Tethana's rampart, 0x25810014): y 3..5, rising 0.6 m a metre from x 0 to a deck at
+  // x 5 (z 3). It is got onto only at its foot; from the ground beside it the body goes in under it where it is over 1 m up.
+  const surface = (x: number, y: number): number | null => (x < 0 || x > 9 || y < 3 || y > 5 ? null : Math.min(3, x * 0.6));
+  const ramp = (from: NavPoint, to: { x: number; y: number }): NavPoint => {
+    const n = Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / 0.05));
+    let p = from;
+    for (let i = 1; i <= n; i++) {
+      const x = from.x + ((to.x - from.x) * i) / n, y = from.y + ((to.y - from.y) * i) / n;
+      const up = surface(x, y);
+      if (up !== null && Math.abs(up - p.z) <= 0.3) p = { x, y, z: up };
+      else if (p.z <= 0.3 && (up === null || up > 1)) p = { x, y, z: 0 };
+      else return p;
+    }
+    return p;
+  };
+
+  it('no turn part way up it is reached by a walk along the ground under it', () => {
+    for (const start of [{ x: 4, y: 0, z: 0 }, { x: 6, y: 1, z: 0 }, { x: 3, y: -2, z: 0 }]) {
+      const r = planPath(ramp, start, { x: 8, y: 4, z: 3 }, { spacing: 1, within: 1 });
+      expect(r.status).toBe('found');
+      if (r.status !== 'found') continue;
+      let p: NavPoint = start;
+      for (const leg of r.path) { p = ramp(p, leg); expect(Math.abs(p.z - leg.z), JSON.stringify(r.path)).toBeLessThan(0.5); }
+      expect(p.z).toBeCloseTo(3);
+      expect(r.path.length).toBeLessThan(8); // still smoothed
+    }
+  });
 });

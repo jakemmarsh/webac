@@ -10,8 +10,10 @@
  *    are worn together; anything overlapping a worn item's bits replaces it (ACE Player_Inventory.TryEquipObject).
  *  - CoverageMask (ClothingPriority, ACE CoverageMask.cs): which body parts it covers. ACE Creature_BodyPart
  *    GetArmorLayers adds the ArmorLevel of every worn Clothing whose ClothingPriority overlaps the part that was hit.
- *  - ArmorLevel (PropertyInt 28) from the appraisal (ACE AppraiseInfo adds the item's armor enchantments).
+ *  - ArmorLevel (PropertyInt 28) from the appraisal. The number a server sends has the item's enchantments in it; what
+ *    is held against another piece is the item's own (ownFigures.ts, AgentItem.ownArmor), never one buffed and one not.
  */
+import { PROTECTIONS } from './ownFigures.ts';
 import type { AgentItem } from './types.ts';
 
 interface BodyPart {
@@ -117,11 +119,20 @@ function partsOf(it: AgentItem, mask: number): BodyPart[] {
  * appraised (AC1999, prod 2026-12-20). A failed appraisal (the AC1999 server's skill roll) says so.
  */
 export function alLabel(it: AgentItem): string {
-  if (it.armorLevel !== undefined) return `AL ${it.armorLevel}`;
+  if (it.armorLevel !== undefined) {
+    const own = ownAl(it)!, spell = it.spellArmor ? `, +${it.spellArmor} from its own spell while worn` : '';
+    if (it.ownArmor === null) return `AL ${it.armorLevel} with spells on it, its own can't be told${spell}`;
+    if (own === it.armorLevel) return `AL ${own}${spell}`;
+    return `AL ${own}, ${own < it.armorLevel ? `${it.armorLevel} with the spells on it now` : `shown as ${it.armorLevel} now`}${spell}`;
+  }
   if (it.appraised) return 'no armor level';
   return it.appraisalFailed ? 'AL not appraised: your last appraisal of it failed (ac_appraise tries again)' : 'AL not appraised';
 }
 const alText = alLabel;
+/** The armor level one piece is held against another by: without the spells cast on it. Undefined: none known; null: it can't be told. */
+export const ownAl = (it: AgentItem): number | null | undefined => (it.ownArmor !== undefined ? it.ownArmor : it.armorLevel);
+/** Spells change what one of these shows, so a comparison says which figures it used. */
+const spelled = (items: readonly AgentItem[]): boolean => items.some((i) => i.ownArmor !== undefined);
 
 /** "Leather Gauntlets #80000d74" */
 const tag = (it: AgentItem): string => `${it.name} #${it.guid.toString(16)}`;
@@ -190,7 +201,7 @@ export function gearView(items: readonly AgentItem[]): GearView {
     if (empties && fits.length) packFills.push({ slot: slot.name, items: fits.map(tag) });
     if (slot.name === 'shield') for (const c of cells) if (c && c.armorLevel === undefined && !c.appraised) unknownArmor.add(c);
     // Two rings show "Copper Ring #…, EMPTY"; a shield its armor level.
-    const display = cells.map((c) => (c ? (c.armorLevel !== undefined ? `${tag(c)} (AL ${c.armorLevel})` : tag(c)) : 'EMPTY')).join(', ');
+    const display = cells.map((c) => (c ? (c.armorLevel !== undefined ? `${tag(c)} (${alLabel(c)})` : tag(c)) : 'EMPTY')).join(', ');
     lines.push(`  ${pad(slot.name)}${display}${empties && fits.length ? `  (in your pack: ${fits.map(tag).join(', ')})` : ''}`);
   }
   return { lines, emptyParts, emptyOther, clothingOnly, packFills, unknownArmor: [...unknownArmor].map((w) => w.name) };
@@ -234,7 +245,8 @@ export function gearNote(it: AgentItem, items: readonly AgentItem[]): string {
     if (it.armorLevel !== undefined) {
       const vs = on.filter((w) => ((w.mask ?? 0) & vl) !== 0);
       const known = vs.filter((w) => w.armorLevel !== undefined);
-      out.push(`AL ${it.armorLevel}${known.length ? ` vs your ${known.length === 1 && vs.length === 1 ? known[0].armorLevel : known.map((w) => `${w.name} ${w.armorLevel}`).join(', ')}` : ''}`);
+      const num = (w: AgentItem): string => (ownAl(w) === null ? `${w.armorLevel} with spells on it (its own can't be told)` : String(ownAl(w)));
+      out.push(`AL ${num(it)}${known.length ? ` vs your ${known.length === 1 && vs.length === 1 ? num(known[0]!) : known.map((w) => `${w.name} ${num(w)}`).join(', ')}` : ''}${spelled([it, ...known]) ? ' (without the spells cast on them)' : ''}`);
     } else if (!it.appraised) out.push('appraise it to see its armor level and wield requirements');
   } else if (!it.appraised) out.push('appraise it to see its wield requirements');
   for (const r of it.wieldReqs ?? []) out.push(`${r.text}${r.met === false ? ' (you do NOT meet it yet)' : r.met ? ' (you meet it)' : ''}`);
@@ -263,19 +275,22 @@ export function isArmorPiece(it: AgentItem): boolean {
 export interface WearCompare {
   /** What wearing it would do, part by part, with the verdict. One line. */
   text: string;
-  /** better / worse on every part it changes, the same, mixed, or unknown (an armor level not appraised yet). */
+  /** better / worse on every part it changes, the same, mixed, or unknown (an armor level not appraised yet, or one spells hide). */
   verdict: 'better' | 'worse' | 'same' | 'mixed' | 'unknown';
   /** The pieces whose armor level no appraisal has said yet (the new one, or worn ones on the parts it changes). */
   unappraised: AgentItem[];
+  /** The damage types against which it gives a part more / less than now, where that is not what the armor levels say. */
+  against?: { more: string[]; less: string[] };
 }
 
 /**
  * AGENT.gear-compare (2026-12-19) — a pack piece of armor or clothing against what is worn where it would go, by body
  * part: the armor on a part is the ArmorLevel of every worn piece covering it, added up (ACE Creature_BodyPart
  * GetArmorLayers; gear.ts header), so the comparison is that sum now against that sum with the piece on and what it
- * takes off ({@link wearReplaces}) gone. Armor levels are the appraisals' (ArmorLevel 28, with the item's enchantments:
- * ACE AppraiseInfo); an appraised piece with none counts 0. With any of them not appraised the verdict is "unknown"
- * and the pieces to appraise are named: nothing is guessed. Null for anything that is no armor piece, or already worn.
+ * takes off ({@link wearReplaces}) gone. Armor levels are the appraisals', without the spells cast on the
+ * pieces (ownFigures.ts); an appraised piece with none counts 0. With any of them not appraised, or enchanted by a server
+ * that doesn't say by what, the verdict is "unknown" and those pieces are named: nothing is guessed. Where the pieces'
+ * protections turn it round for a damage type (ACE Creature_BodyPart: armor level x protection, added up), that is said. Null for anything that is no armor piece, or already worn.
  * Information only: nothing is equipped.
  */
 export function wearCompare(it: AgentItem, items: readonly AgentItem[]): WearCompare | null {
@@ -283,7 +298,8 @@ export function wearCompare(it: AgentItem, items: readonly AgentItem[]): WearCom
   const vl = it.validLocations ?? 0;
   const on = worn(items);
   const known = (x: AgentItem): boolean => x.armorLevel !== undefined || !!x.appraised;
-  const al = (x: AgentItem): number => x.armorLevel ?? 0;
+  const al = (x: AgentItem): number => ownAl(x) ?? 0;
+  const untold = (l: AgentItem[]): string => `not compared: ${l.map(tag).join(' and ')} ${l.length > 1 ? 'have' : 'has'} spells on ${l.length > 1 ? 'them' : 'it'}, and this server doesn't say how much of the armor level is theirs (its own is known once they wear off or from an appraisal before them)`;
   const head = `${tag(it)} (${alLabel(it)})`;
   if (!(vl & BODY_BITS)) {
     // A shield: one slot, its armor level against the one held.
@@ -293,9 +309,11 @@ export function wearCompare(it: AgentItem, items: readonly AgentItem[]): WearCom
     if (!held.length) return { text: `${head}: your shield slot is EMPTY: wearing it adds a shield`, verdict: 'better', unappraised: known(it) ? [] : [it] };
     const un = [it, ...held].filter((x) => !known(x));
     if (un.length) return { text: `${head} against your ${held.map(tag).join(', ')}: not compared: no appraisal of ${un.map(tag).join(' and ')} yet (ac_appraise)`, verdict: 'unknown', unappraised: un };
+    const veiled = [it, ...held].filter((x) => ownAl(x) === null);
+    if (veiled.length) return { text: `${head} against your ${held.map((w) => `${tag(w)} (${alLabel(w)})`).join(', ')}: ${untold(veiled)}`, verdict: 'unknown', unappraised: [] };
     const was = held.reduce((t, w) => t + al(w), 0), d = al(it) - was;
     const verdict = d > 0 ? 'better' : d < 0 ? 'worse' : 'same';
-    return { text: `${head} against your ${held.map((w) => `${tag(w)} (${alLabel(w)})`).join(', ')}: ${d > 0 ? `BETTER by ${d}` : d < 0 ? `WORSE by ${-d}` : 'the same armor level'}`, verdict, unappraised: [] };
+    return { text: `${head} against your ${held.map((w) => `${tag(w)} (${alLabel(w)})`).join(', ')}: ${d > 0 ? `BETTER by ${d}` : d < 0 ? `WORSE by ${-d}` : 'the same armor level'}${spelled([it, ...held]) ? ', without the spells cast on them' : ''}`, verdict, unappraised: [] };
   }
   const mine = partsOf(it, vl);
   const off = wearReplaces(it, items);
@@ -309,6 +327,8 @@ export function wearCompare(it: AgentItem, items: readonly AgentItem[]): WearCom
   const bareText = bare.length ? `; would leave BARE: ${bare.join(', ')}` : '';
   const what = `${head} covers ${mine.map((p) => p.name).join(' + ')}; wearing it ${offText}`;
   if (un.length) return { text: `${what}${bareText}; armor not compared: no appraisal of ${un.map(tag).join(' and ')} yet (ac_appraise)`, verdict: 'unknown', unappraised: un };
+  const veiled = [it, ...touching].filter((x) => ownAl(x) === null);
+  if (veiled.length) return { text: `${what}${bareText}; armor ${untold(veiled)}`, verdict: 'unknown', unappraised: [] };
   const rows = parts.map((p) => {
     const before = on.filter((w) => covers(w, p)).reduce((t, w) => t + al(w), 0);
     const after = kept.filter((w) => covers(w, p)).reduce((t, w) => t + al(w), 0) + (mine.includes(p) ? al(it) : 0);
@@ -321,7 +341,27 @@ export function wearCompare(it: AgentItem, items: readonly AgentItem[]): WearCom
     : verdict === 'worse' ? 'WORSE on every part it changes'
       : verdict === 'same' ? 'the same armor on every part'
         : `MIXED: better on ${up.map((r) => r.name).join(', ')}; worse on ${down.map((r) => r.name).join(', ')}`;
-  return { text: `${what}${bareText}; armor by part (everything covering it, added up): ${byPart}: ${say}`, verdict, unappraised: [] };
+  // The same sums per damage type, where every piece with armor told its protections.
+  const more: string[] = [], less: string[] = [];
+  if ([it, ...touching].every((x) => !al(x) || x.protections)) {
+    PROTECTIONS.forEach(([, name], n) => {
+      const vs = (x: AgentItem): number => (al(x) ? al(x) * (x.protections![n] ?? NaN) : 0);
+      const by = parts.map((p) => {
+        const before = on.filter((w) => covers(w, p)).reduce((t, w) => t + vs(w), 0);
+        const after = kept.filter((w) => covers(w, p)).reduce((t, w) => t + vs(w), 0) + (mine.includes(p) ? vs(it) : 0);
+        return { part: p.name, before, after, d: Math.round(after) - Math.round(before) };
+      });
+      const best = by.filter((r) => r.d > 0).sort((a, b) => b.d - a.d)[0], worst = by.filter((r) => r.d < 0).sort((a, b) => a.d - b.d)[0];
+      if (best && !up.length) more.push(`${name} (${best.part} ${Math.round(best.before)} → ${Math.round(best.after)})`);
+      if (worst && !down.length) less.push(`${name} (${worst.part} ${Math.round(worst.before)} → ${Math.round(worst.after)})`);
+    });
+  }
+  const sway = [...(more.length ? [`more against ${more.join(', ')}`] : []), ...(less.length ? [`less against ${less.join(', ')}`] : [])].join('; ');
+  const plain = spelled([it, ...touching]) ? ', without the spells cast on them' : '';
+  return {
+    text: `${what}${bareText}; armor by part (everything covering it, added up${plain}): ${byPart}: ${say}${sway ? `; with their protections counted, ${sway}` : ''}`,
+    verdict, unappraised: [], ...(sway ? { against: { more, less } } : {}),
+  };
 }
 
 /** The observe line's facts: bare body parts, and pack items that would cover one. */
@@ -369,7 +409,7 @@ export function formatGear(items: readonly AgentItem[], opts: { packList?: boole
   const gaps = gearGapTexts(v);
   const out = [
     ...(gaps.length ? [`gaps: ${gaps.join('; ')}`] : []),
-    'gear (the paperdoll; armor levels from your appraisals; a body part\'s armor is the AL of everything covering it, added up):', ...v.lines,
+    'gear (the paperdoll; armor levels from your appraisals, held against each other without the spells cast on them; a body part\'s armor is the AL of everything covering it, added up):', ...v.lines,
   ];
   const wearable = items.filter((i) => i.where !== 'equipped' && i.validLocations);
   if (wearable.length && opts.packList !== false) {
@@ -419,10 +459,12 @@ export function equipSwapText(guid: number, before: readonly AgentItem[], after:
   if (put && body(put) && armorOff.length) {
     lines.push(`taking off ${armorOff.map(desc).join(' and ')} for ${desc(put)}`);
     const known = armorOff.filter((o) => o.armorLevel !== undefined);
+    const veiled = [put, ...known].filter((o) => ownAl(o) === null);
     if (put.armorLevel !== undefined && known.length === armorOff.length) {
-      const was = known.reduce((t, o) => t + o.armorLevel!, 0);
-      const diff = put.armorLevel - was;
-      if (diff !== 0) lines.push(`armor level ${was} → ${put.armorLevel} where they overlap: ${Math.abs(diff)} ${diff < 0 ? 'LESS' : 'more'}`);
+      const was = known.reduce((t, o) => t + (ownAl(o) ?? 0), 0), now = ownAl(put) ?? 0;
+      const diff = now - was;
+      if (veiled.length) lines.push(`armor levels not compared: ${veiled.map(tag).join(' and ')} ${veiled.length > 1 ? 'have' : 'has'} spells on ${veiled.length > 1 ? 'them' : 'it'}, and this server doesn't say how much of the number is theirs`);
+      else if (diff !== 0) lines.push(`armor level ${was} → ${now} where they overlap${spelled([put, ...known]) ? ', without the spells cast on them' : ''}: ${Math.abs(diff)} ${diff < 0 ? 'LESS' : 'more'}`);
     } else lines.push(`appraise ${[put, ...armorOff].filter((i) => i.armorLevel === undefined && !i.appraised).map(tag).join(' and ')} to compare armor levels (ac_appraise)`);
   }
   // Parts covered before and bare now; parts that had armor before and only clothing now.

@@ -47,7 +47,7 @@ describe('1. a monster shooting at you from 20 m is placed (Sata Sclavus, 0xA3AD
     expect(api.attackersUnplaced()).toEqual([]);
     const text = formatObservation(api.observe());
     expect(text).not.toMatch(/not placed/);
-    expect(text).toMatch(/under attack by: .*Sata Sclavus #80003ab7 22\.\dm \(2× in 10 s\)/);
+    expect(text).toMatch(/under attack by: .*Sata Sclavus #80003ab7 22\.\dm \(2× in 10 s, throwing or shooting\)/);
   });
 
   it('turned to face you (ACE TurnTo: a ranged monster aims and stands) is placed too, with no weapon seen', () => {

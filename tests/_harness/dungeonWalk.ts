@@ -17,6 +17,7 @@ import { cellIdRange, cellStandPoint, findRouteViaOutside, floorsAt, loadCellGra
 import { simulateFlight } from '../../packages/renderer/src/agent/jumpPlan.ts';
 import type { DatDatabase } from '../../packages/dat-parser/src/DatDatabase.js';
 import { DatReader } from '../../packages/dat-parser/src/DatReader.js';
+import { RegionDesc } from '../../packages/dat-parser/src/file-types/RegionDesc.js';
 import { GfxObj } from '../../packages/dat-parser/src/file-types/GfxObj.js';
 import { SetupModel } from '../../packages/dat-parser/src/file-types/SetupModel.js';
 import { addCreatureObstacles } from '../../packages/renderer/src/world/CreatureCollision.ts';
@@ -44,7 +45,7 @@ export class DungeonHost extends FakeHost {
   private api: AgentApi | null = null;
   /** Each fixture's collision keys (removed when a door opens), and which doors are locked. */
   private readonly fixtureKeys = new Map<number, CollisionKey[]>();
-  private readonly locked = new Set<number>();
+  readonly locked = new Set<number>();
 
   /** Each door's collision, to put back when a Use swings it shut again (ACE Door.ActOnUse toggles). */
   private readonly doorShapes = new Map<number, () => CollisionKey[]>();
@@ -74,12 +75,14 @@ export class DungeonHost extends FakeHost {
     this.busy = () => this.pendingUse !== null;
     this.bx = ((landblock >>> 24) & 0xff) * 192;
     this.by = ((landblock >>> 16) & 0xff) * 192;
-    this.graph = loadCellGraph(dats.cell, dats.portal, landblock);
+    // A town landblock's graph knows its terrain, as main.ts's does: which outside doorways the landscape walks up to.
+    const graphOpts = nav.surface ? { landHeightTable: new RegionDesc(new DatReader(dats.portal.getFileData(0x13000000)!)).landDefs.landHeightTable } : {};
+    this.graph = loadCellGraph(dats.cell, dats.portal, landblock, graphOpts);
     const graphs = new Map([[landblock >>> 16, this.graph]]);
     this.graphOf = (cell) => {
       if (!nav.town) return this.graph;
       let g = graphs.get(cell >>> 16);
-      if (!g) graphs.set(cell >>> 16, g = loadCellGraph(dats.cell, dats.portal, (cell & 0xffff0000) >>> 0));
+      if (!g) graphs.set(cell >>> 16, g = loadCellGraph(dats.cell, dats.portal, (cell & 0xffff0000) >>> 0, graphOpts));
       return g;
     };
     if (opts.rooms) {
@@ -254,6 +257,13 @@ export class DungeonHost extends FakeHost {
     if (this.keys.has('KeyS')) { vx -= fx * 2; vy -= fy * 2; }
     if (this.keys.has('KeyC')) { vx += fy * 2; vy -= fx * 2; }
     if (this.keys.has('KeyZ')) { vx -= fy * 2; vy += fx * 2; }
+    // ACE's MoveTo for a pending door Use walks the body straight at the door, sliding along what it meets (the Timaru
+    // gate's leaf is 5 m wide: from 2.6 m off its middle the server takes you the last step).
+    const to = !vx && !vy && this.pendingUse ? this.objs.get(this.pendingUse.guid) : null;
+    if (to) {
+      const dx = to.x - this.me.x, dy = to.y - this.me.y, m = Math.hypot(dx, dy);
+      if (m > 0.1) { vx = (dx / m) * this.nav.runSpeed; vy = (dy / m) * this.nav.runSpeed; }
+    }
     if (!vx && !vy) return;
     // The live frame loop's move (BUG.planner-live-jump-gap): 60 Hz frames, the body's one sliding normal kept from
     // frame to frame, the frame's ground. A 100 ms planner probe per tick (a fresh sliding normal, a stop at the first

@@ -551,6 +551,8 @@ describe('which screen the player is on (preworldScreenFor), and deliberate relo
     expect(preworldScreenFor({ ...base, charListReceived: true, uiScreen: 'character-create' })).toBe('chargen');
     expect(preworldScreenFor({ ...base, charListReceived: true, portalSpace: true })).toBe('portal-space');
     expect(preworldScreenFor({ ...base, portalSpace: true })).toBe('portal-space');
+    // The page that pairs an AI app logs nobody in: a pairing read as a login left waiting (production, 2026-12-25).
+    expect(preworldScreenFor({ ...base, aiConnectPage: true })).toBe('ai-connect');
     expect(preworldScreenFor({ ...base, launcherActive: true, charListReceived: true })).toBe('server-select');
     // The launcher closed on another era's world: still the server select until the reload.
     expect(preworldScreenFor({ ...base, eraSwitchPending: true })).toBe('server-select');

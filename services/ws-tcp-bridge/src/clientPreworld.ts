@@ -29,7 +29,7 @@ export const PREWORLD_OUTCOMES = [
 export type PreworldOutcome = typeof PREWORLD_OUTCOMES[number];
 
 export const PREWORLD_SCREENS = [
-  'boot', 'server-select', 'connecting', 'resuming', 'char-select', 'chargen', 'portal-space', 'disconnected', 'world',
+  'boot', 'ai-connect', 'server-select', 'connecting', 'resuming', 'char-select', 'chargen', 'portal-space', 'disconnected', 'world',
 ] as const;
 export type PreworldScreen = typeof PREWORLD_SCREENS[number];
 

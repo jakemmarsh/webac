@@ -52,6 +52,7 @@ export function createUbHost(api: AgentApi, x: UbHostExtras): UbHost {
     screen: () => api.currentScreen(),
     selected: () => api.selectedGuid(),
     inventory: () => api.inventory(),
+    bulkInventory: () => api.bulkInventory(),
     nearby: (r) => api.nearby(r),
     position: x.position,
     openContainer: x.openContainer,

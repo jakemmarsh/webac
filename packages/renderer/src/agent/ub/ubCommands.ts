@@ -19,7 +19,7 @@ import { exprToString, getMaterialName, MATERIAL_NAMES, type ExprValue, type Loo
 import type { AgentDialog, AgentItem, AgentObject, AgentObjectKind, AgentResult, AgentVendor } from '../types.ts';
 import type { ItemProps } from '../RoutineEngine.ts';
 import { lootRuleFor } from '../RoutineEngine.ts';
-import { bulkKeepReason } from '../format.ts';
+import { bulkKeepReason, heldBack, unheld } from '../format.ts';
 import { UB_GAME_EVENT_TYPES, UbStore, type UbActionType, type UbGameEventType } from './ubSettings.ts';
 import { applyAliases, deathDrops, fireGameEvent, GAME_EVENT_VARS, type UbActionRunner } from './aliases.ts';
 import { buyList, sellList, testModeLines, vendorRound } from './autoVendor.ts';
@@ -45,6 +45,8 @@ export interface UbHost {
   screen(): string;
   selected(): number | null;
   inventory(): AgentItem[];
+  /** The inventory a sale picks from: gear compared with what you wear first (AgentApi.bulkInventory). */
+  bulkInventory?(): Promise<AgentItem[]>;
   /** Objects around you, nearest first (you not included). */
   nearby(radius: number): AgentObject[];
   position(guid: number): { cell: string; x: number; y: number; z: number; coords: string | null } | null;
@@ -554,7 +556,7 @@ export class UbRuntime {
       if (pending >= max) break;
       const ok = re ? re.test(i.name) : flags.includes('p') ? i.name.toLowerCase().includes(want) : i.name.toLowerCase() === want;
       // A pattern picks for itself: your foci, packs and shortcut-bar items stay (named in full, they go).
-      if (!ok || ((re || flags.includes('p')) && bulkKeepReason(i))) continue;
+      if (!ok || ((re || flags.includes('p')) && bulkKeepReason(i, { ruled: true }))) continue;
       const stack = Math.max(1, i.stack ?? 1);
       if (single) { picks.push({ guid: i.guid, amount: null }); pending++; } else if (stack > max - pending) { picks.push({ guid: i.guid, amount: max - pending }); pending = max; } else { picks.push({ guid: i.guid, amount: null }); pending += stack; }
     }
@@ -577,7 +579,7 @@ export class UbRuntime {
     const single = this.store.bool('InventoryManager.TreatStackAsSingleItem');
     const counted = new Map<string, number>();
     const picks: Array<{ guid: number; amount: number | null }> = [];
-    for (const i of this.host.inventory().filter((x) => !bulkKeepReason(x))) {
+    for (const i of this.host.inventory().filter((x) => !bulkKeepReason(x, { ruled: true }))) {
       const p = this.host.itemData(i.guid);
       const r = lootRuleFor(rules, { name: i.name, ...(i.value !== undefined ? { value: i.value } : {}), ...(i.burden !== undefined ? { burden: i.burden } : {}), ...(i.type ? { type: i.type } : {}), ...(p ? { props: p } : {}) });
       if (!r || (r.action !== 'keep' && r.action !== 'keep-up-to')) continue;
@@ -670,10 +672,14 @@ export class UbRuntime {
     const name = h.vendor()?.name ?? '';
     const think = this.store.bool('AutoVendor.Think');
     const opts = { neverSell: this.store.list('AutoVendor.NeverSell'), onlyMainPack: this.store.bool('AutoVendor.OnlyFromMainPack') };
-    const plan = () => {
+    const told = new Set<number>();
+    const plan = async () => {
+      const inv = await (h.bulkInventory?.() ?? h.inventory());
       const v = h.vendor();
       if (!v || v.guid !== vendorGuid) return null;
-      const inv = h.inventory();
+      // What the profile would sell and your gear rules keep (heldBack): said once each.
+      const held = this.store.bool('AutoVendor.EnableSelling') ? inv.filter((i) => heldBack(i, { ruled: true }) && !told.has(i.guid)) : [];
+      for (const { item } of sellList(rules, held.map(unheld), (g) => h.itemData(g), opts)) { told.add(item.guid); h.print(`AutoVendor keeps ${item.name}: ${heldBack(held.find((i) => i.guid === item.guid)!, { ruled: true })}`); }
       return {
         buys: this.store.bool('AutoVendor.EnableBuying') ? buyList(rules, v.items, inv) : [],
         sells: this.store.bool('AutoVendor.EnableSelling') ? sellList(rules, inv, (g) => h.itemData(g), opts) : [],
@@ -681,13 +687,13 @@ export class UbRuntime {
     };
     try {
       if (this.store.bool('AutoVendor.TestMode')) {
-        const p = plan();
+        const p = await plan();
         return p ? [...testModeLines(p.buys, p.sells), ...this.thinkOrWrite(`AutoVendor finished: ${name}`, think)] : [];
       }
       let bail = h.now();
       for (let round = 0; round < 50 && !job.cancelled; round++) {
         h.holdNav(30_000);
-        const p = plan();
+        const p = await plan();
         if (!p) return this.thinkOrWrite(`AutoVendor finished: ${name}`, think);
         const step = vendorRound({ buys: p.buys, sells: p.sells, pyreals: h.me()?.pyreals ?? 0, freeSlots: h.freeSlots() });
         if (!step) break;
@@ -705,6 +711,7 @@ export class UbRuntime {
             if (job.cancelled) break;
             const r = await h.sell(s.guid, null);
             if (r.ok) sold++;
+            else if (r.noRoom || r.tooHeavy) break; // no slot or strength for the coins: the rest are refused the same way
           }
           if (!sold) break; // the vendor took none of it: don't ask again
         }
@@ -786,7 +793,7 @@ export class UbRuntime {
         if (!v) return ['addsell: No vendor open'];
         const want = name.toLowerCase();
         const opts = { neverSell: this.store.list('AutoVendor.NeverSell'), onlyMainPack: false };
-        const found = this.host.inventory().filter((i) => (lv === 'addsellp' ? i.name.toLowerCase().includes(want) : i.name.toLowerCase() === want)).filter((i) => this.safe(i, opts));
+        const found = this.host.inventory().filter((i) => (lv === 'addsellp' ? i.name.toLowerCase().includes(want) : i.name.toLowerCase() === want)).filter((i) => this.safe(lv === 'addsell' ? unheld(i) : i, opts)); // (named in full, gear of yours goes too)
         if (!found.length) return [`addsell: Unable to find item ${lv === 'addsellp' ? 'partially ' : ''}named '${name}' in inventory`];
         // UB AddItemToSellList: whole stacks while they fit the count, then a split of the smallest bigger one.
         let need = n;

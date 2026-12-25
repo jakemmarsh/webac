@@ -88,7 +88,7 @@ export function formatObject(o: AgentObject): string {
         : 'not a step from this floor (walk_to finds out whether a way gets there)';
     bits.push(`ON ANOTHER FLOOR, ${Math.abs(o.otherFloor)} m ${o.otherFloor > 0 ? 'up' : 'down'}: no melee from here; ${way}; a bolt or arrow only through an opening`);
   }
-  if (o.attackingYou) bits.push(`ATTACKING YOU (${o.attackingYou}× in 10 s)`);
+  if (o.attackingYou) bits.push(`ATTACKING YOU (${o.attackingYou}× in 10 s${o.shootingAtYou ? `, throwing or shooting from where it stands, ${o.dist.toFixed(0)} m off` : ''})`);
   else {
     if (o.castingAtYou) bits.push(`CASTING AT YOU from ${o.dist.toFixed(1)} m (${o.castingAtYou})`);
     if (o.comingAtYou) bits.push(o.comingAtYouStuck ? `AIMED AT YOU BUT NOT REACHING YOU (${o.comingAtYou})` : `COMING AT YOU (${o.comingAtYou})`);
@@ -365,7 +365,7 @@ export function formatObservation(obs: AgentObservation, opts: { short?: boolean
   if (obs.serverSwitch) out.push(`SERVER SWITCH PENDING: ${obs.serverSwitch}`);
   out.push(`target: ${obs.target ? formatObject(obs.target) : obs.targetLeftBehind ? `none (your last target, ${obs.targetLeftBehind}, was left behind in another place: you went through a portal or far away since; pick a new one)` : 'none'}`);
   const attackers = obs.nearby.filter((o) => o.attackingYou && o.guid !== obs.target?.guid);
-  if (attackers.length) out.push(`under attack by: ${attackers.map((o) => `${o.name} #${o.guid.toString(16)} ${o.dist.toFixed(1)}m (${o.attackingYou}× in 10 s)`).join(', ')}${obs.target ? ' (not your target)' : ''}`);
+  if (attackers.length) out.push(`under attack by: ${attackers.map((o) => `${o.name} #${o.guid.toString(16)} ${o.dist.toFixed(1)}m (${o.attackingYou}× in 10 s${o.shootingAtYou ? ', throwing or shooting' : ''})`).join(', ')}${obs.target ? ' (not your target)' : ''}`);
   // Said plainly, with where the server last placed it (unplacedText): "hit by, but not placed: Dark Marionette"
   // left Arcanist guessing what hit him through the walls of 0x029E0112 (2026-10-18 06:14Z).
   for (const u of obs.attackersUnplaced ?? []) out.push(`hit by ${unplacedText(u)}`);
@@ -539,18 +539,50 @@ export const INVENTORY_KINDS: Readonly<Record<string, (it: AgentItem) => boolean
 export const KEEP_TYPES = 0x40 | 0x40000 | 0x4000 | 0x800 | 0x2000 | 0x200 | 0x1000 | 0x80000 | 0x40000000;
 
 /**
+ * BUG.sell-all-offers-ust (2026-12-25) — a tool a character needs, by its ItemType: ac_sell all=true offered the only Ust
+ * (TinkeringTool 0x20000000, value 8). Keys and lockpicks share Key 0x4000 (ACE: no other weenie carries it), mana stones
+ * and charges are ManaStone 0x80000, and a keyring is a Misc thing used on Keys (TargetType 94). A spare is kept too: which
+ * of two lockpicks or stones is the one to part with is not a thing these fields say. Crafting tools typed Misc (a
+ * Splitting Tool) read exactly like the trophies and ingredients a hunt brings home, so they are not judged here.
+ */
+function toolKind(it: Pick<AgentItem, 'itemType' | 'targetType' | 'named'>): 'ust' | 'key' | 'manastone' | null {
+  if (it.named) return null;
+  const t = it.itemType ?? 0;
+  if (t & 0x20000000) return 'ust';
+  if (t & 0x4000 || (t === 0x80 && it.targetType === 0x4000)) return 'key';
+  return t & 0x80000 ? 'manastone' : null;
+}
+const TOOL_WHY = { ust: 'a salvaging tool', key: 'a key, keyring or lockpick', manastone: 'a mana stone or charge' } as const;
+
+/**
  * Why nothing that picks items by itself (a sell-all, loot-rule or autovendor sale, a give by pattern, the junk list) may
  * ever part with `it`; null when it may. BUG.agent-sell-all-foci: a focus is typed Misc with a price, so ac_sell all=true
  * offered a mage's own. A focus is known by its weenie class (FOCI_WCIDS) or by taking a side pack slot
  * (ObjectDescriptionFlags 0x00800000 RequiresPackSlot: of ACE's items only the five foci carry PropertyBool 81). An item
  * named or given by its id by hand is not judged here.
+ *
+ * `ruled`: what goes is said by the player's own rule or pattern, not picked here: a Sell rule (Sell by Loot Rules, /ub
+ * autovendor; VTank sells what the rule says, and many sell keys and mana stones so), a give by pattern or profile (/ub
+ * givep, /ub ig, the trade profile named after the partner). Of the tools ({@link toolKind}) only the Ust stays then.
  */
-export function bulkKeepReason(it: Pick<AgentItem, 'where' | 'itemType' | 'wcid' | 'objectDescFlags' | 'onHotbar'>): string | null {
+export function bulkKeepReason(it: Pick<AgentItem, 'where' | 'itemType' | 'targetType' | 'named' | 'wcid' | 'objectDescFlags' | 'onHotbar' | 'yours' | 'gearKeep'>, o: { ruled?: boolean } = {}): string | null {
   if (it.where === 'equipped') return 'worn or wielded';
   if ((it.itemType ?? 0) & 0x200) return 'a pack';
   if ((it.wcid !== undefined && FOCI_WCIDS.has(it.wcid)) || ((it.objectDescFlags ?? 0) & 0x00800000)) return 'a spell focus';
-  return it.onHotbar ? 'on your shortcut bar' : null;
+  const tool = toolKind(it);
+  if (tool && (tool === 'ust' || !o.ruled)) return TOOL_WHY[tool];
+  return it.onHotbar ? 'on your shortcut bar' : it.yours ?? it.gearKeep ?? null;
 }
+
+/** A vendor would pay for it, and only its being a tool ({@link toolKind}), what you wore or how it compares with your gear ({@link AgentItem.yours}, {@link AgentItem.gearKeep}) keeps it. `ruled` as in {@link bulkKeepReason}. */
+export function heldBack(it: AgentItem, o: { ruled?: boolean } = {}): string | null {
+  const kind = toolKind(it), tool = kind === 'ust' || !o.ruled ? kind : null, why = tool ? TOOL_WHY[tool] : it.yours ?? it.gearKeep;
+  return why && isSellable(unheld(it)) ? why : null;
+}
+/** The item as when it is named by hand: nothing {@link heldBack} knows holds it. */
+export const unheld = (it: AgentItem): AgentItem => ({ ...it, yours: undefined, gearKeep: undefined, named: true });
+/** After the kept lines: how one of them goes anyway. */
+export const HELD_BACK_HINT = 'to sell one of those anyway, name it: ac_sell item=<name or #id>';
 
 /**
  * Junk: what no vendor will buy, so it only takes a slot and burden. ACE's sale (Player_Commerce
@@ -590,7 +622,7 @@ const KIND_ALIASES: Readonly<Record<string, string>> = {
 /** What a filtered list adds about its kind. */
 const KIND_NOTES: Readonly<Record<string, string>> = {
   junk: 'junk = carried, worth nothing to any vendor (ACE refuses Value 0: "has no value and cannot be sold") and not money, a key, gem, writable, pack, component, mana stone or salvage. Such an item can still be a quest or crafting piece: ac_appraise one before dropping it if unsure. Attuned items (bound to you: the server refuses dropping, giving or trading them) are left out',
-  sell: 'sell = carried, not worn, a vendor pays its value (not money, trade notes, packs, spell foci, anything on your shortcut bar, Retained items or ones an appraisal or a vendor showed unsellable); each vendor buys only its own trades\' kinds: ac_vendor shows them. Most valuable first',
+  sell: 'sell = carried, not worn, a vendor pays its value (not money, trade notes, packs, spell foci, a salvaging tool, keys and lockpicks, mana stones, anything on your shortcut bar, Retained items or ones an appraisal or a vendor showed unsellable, gear worn this session or on your routine\'s item list, or a weapon, caster or armor piece not clearly worse than what you wear); each vendor buys only its own trades\' kinds: ac_vendor shows them. Most valuable first',
 };
 
 /** The items an ac_inventory filter= keeps: a kind word (INVENTORY_KINDS), else those whose name holds the text. */
@@ -606,7 +638,9 @@ export function filterInventory(items: AgentItem[], filter: string): { items: Ag
 export function formatInventoryFiltered(items: AgentItem[], filter: string): string {
   const { items: hit, kind } = filterInventory(items, filter);
   const what = kind ? `${kind} items` : `items named like "${filter.trim()}"`;
-  if (!hit.length) return `no ${what} in your inventory (kinds: ${Object.keys(INVENTORY_KINDS).join(', ')}; any other text matches names)${KIND_NOTES[kind ?? ''] ? `\n(${KIND_NOTES[kind!]})` : ''}`;
+  const held = kind === 'sell' ? items.filter((it) => heldBack(it)) : [];
+  const heldLines = held.length ? [`held back (${HELD_BACK_HINT}):`, ...held.map((it) => `  #${it.guid.toString(16)} ${it.name}: ${heldBack(it)}`)] : [];
+  if (!hit.length) return `no ${what} in your inventory (kinds: ${Object.keys(INVENTORY_KINDS).join(', ')}; any other text matches names)${KIND_NOTES[kind ?? ''] ? `\n(${KIND_NOTES[kind!]})` : ''}${heldLines.length ? `\n${heldLines.join('\n')}` : ''}`;
   // To sell: the most valuable first, each with its value per burden unit (a light, dear item is the one to keep
   // carrying to a vendor; heavy cheap ones free the most burden).
   const shown = kind === 'sell' ? [...hit].sort((a, b) => (b.value ?? 0) - (a.value ?? 0)) : hit;
@@ -619,7 +653,7 @@ export function formatInventoryFiltered(items: AgentItem[], filter: string): str
     return `  #${it.guid.toString(16)} ${it.name}  (${extra})`;
   });
   const total = kind === 'sell' ? `, worth ${hit.reduce((t, it) => t + (it.value ?? 0), 0).toLocaleString('en-US')} in all` : '';
-  return [`${hit.length} ${what}${total}:`, ...lines, ...(KIND_NOTES[kind ?? ''] ? [`(${KIND_NOTES[kind!]})`] : [])].join('\n');
+  return [`${hit.length} ${what}${total}:`, ...lines, ...heldLines, ...(KIND_NOTES[kind ?? ''] ? [`(${KIND_NOTES[kind!]})`] : [])].join('\n');
 }
 
 export function formatTrace(points: AgentTracePoint[]): string {

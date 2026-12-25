@@ -10,6 +10,7 @@
  * character. Restored entries never replace one this page already holds, and only for what is carried now.
  */
 import type { AgentAppraisal } from './itemRecord.js';
+import { rememberOwn } from './ownFigures.js';
 
 /** How many carried items' appraisals are written (newest first to be kept). */
 export const APPRAISALS_PERSISTED = 200;
@@ -47,6 +48,9 @@ export function restoreAppraisals(store: Map<number, AgentAppraisal>, text: stri
       spells: Array.isArray(a.spells) ? a.spells.filter((s): s is string => typeof s === 'string') : [],
       spellIds: Array.isArray(a.spellIds) ? a.spellIds.filter((s): s is number => typeof s === 'number') : [],
       activeSpellIds: Array.isArray(a.activeSpellIds) ? a.activeSpellIds.filter((s): s is number => typeof s === 'number') : [],
+      ...(isRec(a.enchanted) ? { enchanted: a.enchanted as AgentAppraisal['enchanted'] } : {}),
+      ...(Array.isArray(a.auras) ? { auras: a.auras.filter(isRec) as AgentAppraisal['auras'] } : {}),
+      ...(isRec(a.own) ? { own: a.own as Record<number, number> } : {}),
       ...(typeof a.maxVelocity === 'number' ? { maxVelocity: a.maxVelocity } : {}),
       ...(a.failed === true ? { failed: true } : {}),
     });
@@ -59,8 +63,12 @@ export function restoreAppraisals(store: Map<number, AgentAppraisal>, text: stri
  * What the store keeps when an appraisal arrives: the new one, except a FAILED appraisal of an item (the AC1999
  * server's failed skill roll sends the item with its numbers stripped: ObjectMsgs.cpp IdentifyObjectFail) over an
  * earlier one that succeeded, which says more and is still true. A creature's assessment always replaces (its health
- * is in a failed one too).
+ * is in a failed one too). What an earlier one showed of an item with no spell on it goes along (rememberOwn): a server
+ * that never says which spells are in the numbers leaves nothing else to know its own figures by.
  */
 export function appraisalToKeep(prev: AgentAppraisal | undefined, next: AgentAppraisal): AgentAppraisal {
-  return next.failed && prev && !prev.failed && !next.creature && !prev.creature ? prev : next;
+  if (next.failed && prev && !prev.failed && !next.creature && !prev.creature) return prev;
+  if (next.creature || next.failed) return next;
+  const own = rememberOwn(prev?.creature ? undefined : prev, next);
+  return own ? { ...next, own } : next;
 }
