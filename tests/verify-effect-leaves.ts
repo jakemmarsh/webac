@@ -191,7 +191,11 @@ describe.skipIf(!HAVE_EOL)('end of retail: effect leaves in the common pack (rea
     expect(roots.filter((id) => id >>> 24 === 0x02).length).toBeGreaterThan(50);
     expect(leaves.length).toBeGreaterThan(300);
     const raw = leaves.reduce((s, id) => s + portal.getFileEntry(id)!.fileSize, 0);
-    expect(raw).toBeLessThan(12 * 1048576); // measured 7.5 MB raw with Waves, 3.8 MB without (2026-11-03)
+    // Measured 12.35 MiB raw with Waves (994 leaves) on the complete world DB (base + Patches, 2026-12-24):
+    // 233 post-2005 projectile / missile weenies (ring and wave spells, bombs, phials) the base-only DB
+    // lacked. It was 7.6 MiB (770 leaves) on the February 2005 base alone (2026-11-03).
+    expect(raw).toBeGreaterThan(9 * 1048576); // a base-only world DB plans less than this
+    expect(raw).toBeLessThan(16 * 1048576);
     expect(leaves.every((id) => !SKELETON_TYPES.has(id >>> 24))).toBe(true);
   });
 

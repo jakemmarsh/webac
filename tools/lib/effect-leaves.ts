@@ -22,8 +22,9 @@
  *
  * The walk is the client's own (DatClosure.edges over a local-DAT
  * ClosureStore), so the leaves are exactly what the sync builders read.
- * Measured 2026-11-03 (end of retail): ~770 leaves, 7.5 MB raw / ~4.6 MB gz; without
- * the Waves (`waves: false`) 3.8 MB raw / ~1.4 MB gz.
+ * Measured 2026-12-24 (end of retail, the complete world DB: docs/world-db.md): 994 leaves,
+ * 12.35 MiB raw. On the February 2005 base alone (2026-11-03) it was ~770 leaves, 7.5 MB raw /
+ * ~4.6 MB gz; without the Waves (`waves: false`) 3.8 MB raw / ~1.4 MB gz.
  */
 import Database from 'better-sqlite3';
 import { readdirSync, readFileSync, statSync } from 'node:fs';

@@ -19,8 +19,27 @@ set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; REPO="$(cd "$here/../.." && pwd)"
 CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/acjs"
 LOG="$CACHE_ROOT/setup.log"
-# ACE-World-16PY master as of the local dat/world.sqlite build (world-db-raw/ACE-World-16PY).
+# The world DB is the base world with the Patches tree over it (docs/world-db.md): both repos' master as of the
+# local dat/world.sqlite build (world-db-raw/). Base alone is February 2005 and 29,570 of the 43,911 weenies.
 ACE_WORLD_REF=8bcf8f5f3f71dde51c9ebdbacdaf553dd8308aa5
+ACE_WORLD_PATCHES_REF=f6796aead603c4f0dc4c43645cad4660b34ea477
+# True when dat/world.sqlite is a complete build (base + Patches, no failed statement): the converter's own
+# build record. A DB the old base-only converter made has none and is rebuilt.
+world_db_complete() {
+  [ -s "$REPO/dat/world.sqlite" ] && [ -d "$REPO/node_modules/better-sqlite3" ] && (cd "$REPO" && node -e '
+    const db = new (require("better-sqlite3"))("dat/world.sqlite", { readonly: true });
+    const v = k => db.prepare("SELECT value FROM acjs_world_build WHERE key = ?").pluck().get(k);
+    process.exit(v("patches_applied") === "1" && v("errors") === "0" ? 0 : 1);' >/dev/null 2>&1)
+}
+# fetch_world_repo <name> <ref>: a depth-1 checkout of ACEmulator/<name> at <ref> in the cache.
+fetch_world_repo() {
+  local dir="$CACHE_ROOT/$1"
+  [ -d "$dir/Database" ] && [ "$(git -C "$dir" rev-parse HEAD 2>/dev/null)" = "$2" ] && return 0
+  rm -rf "$dir"; mkdir -p "$dir"
+  git -C "$dir" init -q && git -C "$dir" remote add origin "https://github.com/ACEmulator/$1.git" \
+    && git -C "$dir" fetch -q --depth=1 origin "$2" && git -C "$dir" checkout -q FETCH_HEAD \
+    || { echo "world DB: could not fetch $1 $2"; rm -rf "$dir"; return 1; }
+}
 mode=full strict=0 groups="${ACJS_DAT_GROUPS:-all}"
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -49,8 +68,9 @@ report() {
   done
   if [ -e "$REPO/dat-sets/classic-dereth-1.0/client_portal.dat" ]; then line "DATs: classic 1.0" available ""
   else line "DATs: classic 1.0" missing "not hosted publicly; pack-reference.sh --with-classic-1.0 + ACJS_REFERENCE_URL"; fi
-  if [ -s "$REPO/dat/world.sqlite" ]; then line "world DB" available "dat/world.sqlite"
-  else line "world DB" missing "bash tools/cloud/setup.sh (builds it from ACE-World-16PY)"; fi
+  if world_db_complete; then line "world DB" available "dat/world.sqlite (base + Patches)"
+  elif [ -s "$REPO/dat/world.sqlite" ]; then line "world DB" missing "dat/world.sqlite is a base-only or failed build; bash tools/cloud/setup.sh rebuilds it"
+  else line "world DB" missing "bash tools/cloud/setup.sh (builds it from ACE-World-16PY + ACE-World-16PY-Patches)"; fi
   # References
   [ -d "$REPO/reference/ACE/Source" ] && line "reference/ACE" available "" || line "reference/ACE" missing "bash tools/provision-remote-env.sh"
   [ -d "$REPO/reference/ACViewer/ACViewer" ] && line "reference/ACViewer" available "" || line "reference/ACViewer" missing "bash tools/provision-remote-env.sh"
@@ -115,23 +135,19 @@ bash "$here/fetch-dats.sh" --groups "$groups" || failed+=("DATs")
 step "world DB"
 [ -L "$REPO/dat/world.sqlite" ] && [ ! -e "$REPO/dat/world.sqlite" ] && rm -f "$REPO/dat/world.sqlite"
 [ -e "$REPO/dat/world.sqlite" ] || { [ -s "$CACHE_ROOT/world.sqlite" ] && mkdir -p "$REPO/dat" && ln -s "$CACHE_ROOT/world.sqlite" "$REPO/dat/world.sqlite"; }
-if [ -s "$REPO/dat/world.sqlite" ]; then echo "dat/world.sqlite: ok"
+if world_db_complete; then echo "dat/world.sqlite: ok (base + Patches)"
 elif [ ! -d "$REPO/node_modules/better-sqlite3" ]; then echo "world DB: skipped (npm deps missing)"; failed+=("world DB")
 else
-  src="$CACHE_ROOT/ACE-World-16PY"
-  if [ ! -d "$src/Database" ]; then
-    rm -rf "$src"; mkdir -p "$src"
-    git -C "$src" init -q && git -C "$src" remote add origin https://github.com/ACEmulator/ACE-World-16PY.git \
-      && git -C "$src" fetch -q --depth=1 origin "$ACE_WORLD_REF" && git -C "$src" checkout -q FETCH_HEAD \
-      || { echo "world DB: could not fetch ACE-World-16PY $ACE_WORLD_REF"; rm -rf "$src"; }
-  fi
-  if [ -d "$src/Database" ]; then
+  [ -s "$REPO/dat/world.sqlite" ] && echo "world DB: dat/world.sqlite is not a complete build (base only, or a failed one); rebuilding"
+  if fetch_world_repo ACE-World-16PY "$ACE_WORLD_REF" && fetch_world_repo ACE-World-16PY-Patches "$ACE_WORLD_PATCHES_REF"; then
     mkdir -p "$REPO/world-db-raw" "$REPO/dat"
-    [ -e "$REPO/world-db-raw/ACE-World-16PY" ] || ln -s "$src" "$REPO/world-db-raw/ACE-World-16PY"
-    echo "world DB: converting ACE-World-16PY $ACE_WORLD_REF → dat/world.sqlite…"
-    if (cd "$REPO" && npx tsx tools/world-db-convert.ts > "$CACHE_ROOT/world-db.log" 2>&1) && [ -s "$REPO/dat/world.sqlite" ]; then
-      # Kept outside the checkout so a fresh clone only re-links it.
-      mv -f "$REPO/dat/world.sqlite" "$CACHE_ROOT/world.sqlite" && ln -sfn "$CACHE_ROOT/world.sqlite" "$REPO/dat/world.sqlite"
+    for r in ACE-World-16PY ACE-World-16PY-Patches; do
+      [ -e "$REPO/world-db-raw/$r" ] || ln -s "$CACHE_ROOT/$r" "$REPO/world-db-raw/$r"
+    done
+    echo "world DB: converting ACE-World-16PY $ACE_WORLD_REF + Patches $ACE_WORLD_PATCHES_REF → dat/world.sqlite…"
+    # Built in the cache (the converter replaces its output only with a build that passed), linked into dat/.
+    if (cd "$REPO" && npx tsx tools/world-db-convert.ts --out "$CACHE_ROOT/world.sqlite" > "$CACHE_ROOT/world-db.log" 2>&1); then
+      ln -sfn "$CACHE_ROOT/world.sqlite" "$REPO/dat/world.sqlite"
       echo "world DB: built ($(( $(wc -c < "$CACHE_ROOT/world.sqlite") >> 20 )) MB)"
     else echo "world DB: conversion failed (log: $CACHE_ROOT/world-db.log)"; failed+=("world DB"); fi
   else failed+=("world DB"); fi

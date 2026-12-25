@@ -1,16 +1,48 @@
 /**
- * MySQL→SQLite converter for ACE World Database
+ * MySQL→SQLite converter for the ACE world database: dat/world.sqlite.
  *
- * Reads the ACE-World SQL dumps and converts them into a SQLite database.
- * Run with: npx tsx tools/world-db-convert.ts
+ *   npx tsx tools/world-db-convert.ts                 build dat/world.sqlite (base + Patches)
+ *   npx tsx tools/world-db-convert.ts --out <path>    build somewhere else
+ *   npx tsx tools/world-db-convert.ts --check [path]  is this DB a complete build? (exit 1 when not)
+ *   npx tsx tools/world-db-convert.ts --base-only     ACE-World-16PY alone (February 2005; never the default)
+ *
+ * The end-of-retail world is TWO repos, applied the way ACE's own release scripts concatenate them
+ * (ACE-World-16PY-Patches Database/compiled/compile-world.bat):
+ *   1. world-db-raw/ACE-World-16PY/Database          the base, 16 P.Y. / February 2005 (compiled/compile.bat)
+ *   2. world-db-raw/ACE-World-16PY-Patches/Database/Patches   everything after it (compiled/compile-patches.bat)
+ * A patch file replaces what it names: `DELETE FROM weenie WHERE class_Id = N` and the row's properties go
+ * with it (the schema's ON DELETE CASCADE keys), then the INSERTs. Until 2026-12-20 this tool read the base
+ * alone and swallowed every SQL error, so dat/world.sqlite had 29,570 of the world's 43,911 weenies, no emote
+ * actions at all, and nothing said so. Now: the Patches tree is required, any statement that fails fails the
+ * build, the output is replaced only by a build that passed, and the result carries its own build record
+ * (table `acjs_world_build`) that `--check` and tests/verify-phase09.ts read. docs/world-db.md.
  */
-import { readFileSync, readdirSync, statSync, existsSync, unlinkSync } from 'fs';
-import { resolve, join } from 'path';
+import { readFileSync, readdirSync, existsSync, unlinkSync, renameSync, mkdirSync } from 'fs';
+import { resolve, join, dirname, relative } from 'path';
+import { execFileSync } from 'child_process';
+import { pathToFileURL } from 'url';
 import Database from 'better-sqlite3';
 
 const ROOT = resolve(import.meta.dirname, '..');
-const WORLD_DB_RAW = resolve(ROOT, 'world-db-raw/ACE-World-16PY/Database');
-const OUTPUT = resolve(ROOT, 'dat/world.sqlite');
+export const BASE_DIR = resolve(ROOT, 'world-db-raw/ACE-World-16PY/Database');
+export const PATCHES_DIR = resolve(ROOT, 'world-db-raw/ACE-World-16PY-Patches/Database/Patches');
+export const DEFAULT_OUTPUT = resolve(ROOT, 'dat/world.sqlite');
+
+/** The order compile.bat concatenates the base's 3-Core directories in. */
+export const BASE_ORDER = [
+  '9 WeenieDefaults', '6 LandBlockExtendedData', '1 RegionDescExtendedData', '2 SpellTableExtendedData',
+  '3 TreasureTable', '4 CraftTable', '5 HousingPortals', '8 QuestDefDB', 'B GameEventDefDB',
+];
+/**
+ * The order compile-patches.bat concatenates the Patches directories in. It names these and no others:
+ * `C EmoteScript` holds no SQL and `zz-Cleanup` is not part of a release.
+ */
+export const PATCHES_ORDER = [...BASE_ORDER, 'Z Misc'];
+
+/** What a complete build has at least (2026-12-20, base 8bcf8f5f + Patches f6796aea: 43,911; the base alone 29,570). */
+export const COMPLETE_MIN_WEENIES = 43000;
+/** A weenie only the Patches tree has: Pathwarden Plate Hauberk (9 WeenieDefaults/Clothing/Armor). */
+export const PATCH_SENTINEL_WCID = 33597;
 
 // SQLite reserved words that need quoting when used as identifiers
 const RESERVED = new Set([
@@ -22,7 +54,6 @@ const RESERVED = new Set([
 ]);
 
 function quoteIdentifier(name: string): string {
-  // Remove backticks if present
   name = name.replace(/`/g, '');
   if (RESERVED.has(name.toLowerCase())) {
     return `"${name}"`;
@@ -30,77 +61,99 @@ function quoteIdentifier(name: string): string {
   return name;
 }
 
+/**
+ * `` `a`,`b`(100) `` → `a, b`: a key's column list without MySQL prefix lengths. `noCase` names the text
+ * columns, which a unique key compares without case; an integer column must keep the default collation or
+ * the key is no use to a foreign key's lookup (every cascade becomes a table scan).
+ */
+function keyColumns(list: string, noCase?: Set<string>): string {
+  return list.split(',').map(c => {
+    const name = c.replace(/\(\d+\)/, '').replace(/`/g, '').trim();
+    return quoteIdentifier(name) + (noCase?.has(name) ? ' COLLATE NOCASE' : '');
+  }).join(', ');
+}
+
 // ─── MySQL→SQLite schema conversion ──────────────────────────────────────
 
-function convertSchemaFile(schemaSQL: string): string[] {
-  const creates: string[] = [];
+/**
+ * CREATE TABLE statements (and the CREATE INDEX statements for their plain keys) for SQLite.
+ * Unique keys and the ON DELETE CASCADE foreign keys are kept: a patch file's REPLACE needs the first,
+ * and its `DELETE FROM weenie` relies on the second to take the old properties with it. MySQL's unique
+ * keys here compare text without case (utf8_general_ci), so ours do too.
+ */
+export function convertSchemaFile(schemaSQL: string): string[] {
+  const out: string[] = [];
   const lines = schemaSQL.split('\n');
   let inCreate = false;
   let tableName = '';
   let columns: string[] = [];
-  let primaryKey = '';
+  let constraints: string[] = [];
+  let indexes: string[] = [];
+  let textColumns = new Set<string>();
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
 
-    // Start of CREATE TABLE
     const createMatch = line.match(/^CREATE TABLE\s+`?(\w+)`?\s*\(/);
     if (createMatch) {
       inCreate = true;
       tableName = createMatch[1];
       columns = [];
-      primaryKey = '';
+      constraints = [];
+      indexes = [];
+      textColumns = new Set();
       continue;
     }
 
     if (!inCreate) continue;
 
-    // End of CREATE TABLE
     if (line.startsWith(')')) {
-      let sql = `CREATE TABLE IF NOT EXISTS ${quoteIdentifier(tableName)} (\n`;
-      sql += columns.join(',\n');
-      if (primaryKey) {
-        sql += `,\n  PRIMARY KEY (${primaryKey})`;
-      }
-      sql += '\n)';
-      creates.push(sql);
+      out.push(`CREATE TABLE IF NOT EXISTS ${quoteIdentifier(tableName)} (\n${[...columns, ...constraints].join(',\n')}\n)`);
+      out.push(...indexes);
       inCreate = false;
       continue;
     }
 
-    // PRIMARY KEY line
-    const pkMatch = line.match(/^\s*PRIMARY KEY\s*\(([^)]+)\)/);
+    const pkMatch = line.match(/^PRIMARY KEY\s*\(([^)]+)\)/);
     if (pkMatch) {
-      primaryKey = pkMatch[1].replace(/`/g, '').split(',').map(c => quoteIdentifier(c.trim())).join(', ');
+      constraints.push(`  PRIMARY KEY (${keyColumns(pkMatch[1])})`);
       continue;
     }
 
-    // Skip UNIQUE KEY, KEY, CONSTRAINT lines
-    if (line.match(/^\s*(UNIQUE KEY|KEY\s|CONSTRAINT\s)/)) continue;
+    const uniqueMatch = line.match(/^UNIQUE KEY\s+`\w+`\s*\((.+)\),?$/);
+    if (uniqueMatch) {
+      constraints.push(`  UNIQUE (${keyColumns(uniqueMatch[1], textColumns)})`);
+      continue;
+    }
 
-    // Column definition
-    const colMatch = line.match(/^\s*`(\w+)`\s+(.*)/);
+    const keyMatch = line.match(/^KEY\s+`(\w+)`\s*\((.+)\),?$/);
+    if (keyMatch) {
+      indexes.push(`CREATE INDEX IF NOT EXISTS ${tableName}_${keyMatch[1]} ON ${quoteIdentifier(tableName)} (${keyColumns(keyMatch[2])})`);
+      continue;
+    }
+
+    const fkMatch = line.match(/^CONSTRAINT\s+`\w+`\s+FOREIGN KEY\s*\(([^)]+)\)\s+REFERENCES\s+`(\w+)`\s*\(([^)]+)\)(.*?),?$/);
+    if (fkMatch) {
+      const cascade = /ON DELETE CASCADE/i.test(fkMatch[4]) ? ' ON DELETE CASCADE' : '';
+      constraints.push(`  FOREIGN KEY (${keyColumns(fkMatch[1])}) REFERENCES ${quoteIdentifier(fkMatch[2])} (${keyColumns(fkMatch[3])})${cascade}`);
+      continue;
+    }
+
+    const colMatch = line.match(/^`(\w+)`\s+(.*)/);
     if (colMatch) {
       const colName = colMatch[1];
       let colDef = colMatch[2];
 
-      // Remove trailing comma
       colDef = colDef.replace(/,\s*$/, '');
 
       // Remove COMMENT (handle escaped apostrophes)
       colDef = colDef.replace(/\s*COMMENT\s+'(?:[^'\\]|\\.)*'$/i, '');
       colDef = colDef.replace(/\s*COMMENT\s+'[^']*(?:''[^']*)*'$/i, '');
 
-      // Remove ON UPDATE CURRENT_TIMESTAMP
       colDef = colDef.replace(/\s*ON UPDATE CURRENT_TIMESTAMP/gi, '');
-
-      // Remove AUTO_INCREMENT
       colDef = colDef.replace(/\s*AUTO_INCREMENT/gi, '');
-
-      // Remove unsigned
       colDef = colDef.replace(/\s*unsigned/gi, '');
 
-      // Convert types
       colDef = colDef.replace(/\bint\(\d+\)/gi, 'INTEGER');
       colDef = colDef.replace(/\btinyint\(\d+\)/gi, 'INTEGER');
       colDef = colDef.replace(/\bsmallint\(\d+\)/gi, 'INTEGER');
@@ -115,216 +168,352 @@ function convertSchemaFile(schemaSQL: string): string[] {
       colDef = colDef.replace(/\blongtext\b/gi, 'TEXT');
       colDef = colDef.replace(/\bblob\b/gi, 'BLOB');
 
+      if (/^TEXT\b/.test(colDef.trim())) textColumns.add(colName);
       columns.push(`  ${quoteIdentifier(colName)} ${colDef.trim()}`);
     }
   }
 
-  return creates;
+  return out;
 }
 
-// ─── MySQL→SQLite INSERT conversion ──────────────────────────────────────
+// ─── MySQL→SQLite statement conversion ───────────────────────────────────
 
-function convertInsertSQL(sql: string): string {
-  // Convert backtick identifiers to proper quoting
-  sql = sql.replace(/`(\w+)`/g, (_match, name) => quoteIdentifier(name));
+/** A MySQL user variable (`@parent_id`) in a translated statement: \u0001name\u0001, filled in when it runs. */
+const VAR_MARK = '\u0001';
 
-  // Convert hex literals like 0xABCD to decimal
-  sql = sql.replace(/\b0x([0-9A-Fa-f]+)\b/g, (_match, hex) => {
-    return String(parseInt(hex, 16));
-  });
+const MYSQL_ESCAPES: Record<string, string> = {
+  '0': '\0', b: '\b', n: '\n', r: '\r', t: '\t', Z: '\x1a', '%': '\\%', _: '\\_',
+};
 
-  // Convert True/False to 1/0
-  sql = sql.replace(/\bTrue\b/g, '1');
-  sql = sql.replace(/\bFalse\b/g, '0');
-
-  // Strip inline comments /* ... */
-  sql = sql.replace(/\/\*[^*]*\*\//g, '');
-
-  return sql;
+function sqliteString(body: string, quote: string): string {
+  const text = body
+    .replace(/\\([\s\S])/g, (_m, c: string) => MYSQL_ESCAPES[c] ?? c)
+    .split(quote + quote).join(quote);
+  return `'${text.replace(/'/g, "''")}'`;
 }
 
-// ─── Process SQL files ────────────────────────────────────────────────────
+// One token at a time, so nothing inside a string or a comment is ever rewritten or taken for a `;`.
+const TOKEN = new RegExp([
+  "'(?:[^'\\\\]|\\\\[\\s\\S]|'')*'",        // 'string'
+  '"(?:[^"\\\\]|\\\\[\\s\\S]|"")*"',        // "string" (MySQL without ANSI_QUOTES)
+  '`[^`]*`',                                 // `identifier`
+  '/\\*[\\s\\S]*?\\*/',                      // /* comment */ and /*!40101 directive */
+  '--(?=[ \\t\\r\\n]|$)[^\\n]*',             // -- comment
+  '#[^\\n]*',                                // # comment
+  ';',
+  '@@?\\w+',                                 // @user_variable (@@system only appears inside directives)
+  '\\b0x[0-9A-Fa-f]+\\b',                    // hex literal
+  '\\b(?:true|false)\\b',
+].join('|'), 'gi');
 
-function collectSqlFiles(dir: string): string[] {
-  const files: string[] = [];
-  function walk(d: string) {
-    for (const entry of readdirSync(d)) {
-      const full = join(d, entry);
-      if (statSync(full).isDirectory()) {
-        walk(full);
-      } else if (entry.endsWith('.sql')) {
-        files.push(full);
-      }
+/**
+ * A MySQL script as SQLite statements, in order. Strings keep their exact text (MySQL escapes decoded),
+ * comments go, hex literals become decimal, True/False become 1/0, identifiers are double-quoted.
+ */
+export function translateStatements(sql: string): string[] {
+  const statements: string[] = [];
+  let current = '';
+  let last = 0;
+  const flush = () => {
+    const s = current.replace(/\s+$/, '').replace(/^\s+/, '');
+    if (s) statements.push(s);
+    current = '';
+  };
+  TOKEN.lastIndex = 0;
+  for (let m = TOKEN.exec(sql); m; m = TOKEN.exec(sql)) {
+    current += sql.slice(last, m.index);
+    last = m.index + m[0].length;
+    const t = m[0];
+    const c = t[0];
+    if (c === "'" || c === '"') current += sqliteString(t.slice(1, -1), c);
+    else if (c === '`') current += `"${t.slice(1, -1)}"`;
+    else if (c === '/' || c === '-' || c === '#') current += ' ';
+    else if (c === ';') flush();
+    else if (c === '@') current += t[1] === '@' ? t : `${VAR_MARK}${t.slice(1)}${VAR_MARK}`;
+    else if (c === '0') current += BigInt(t).toString();
+    else current += t.toLowerCase() === 'true' ? '1' : '0';
+  }
+  current += sql.slice(last);
+  flush();
+  return statements;
+}
+
+// ─── Running a data file ─────────────────────────────────────────────────
+
+export interface LoadStats {
+  files: number;
+  statements: number;
+  inserts: number;
+  errors: { file: string; message: string; sql: string }[];
+}
+
+export function newStats(): LoadStats {
+  return { files: 0, statements: 0, inserts: 0, errors: [] };
+}
+
+const VAR_USE = new RegExp(`${VAR_MARK}(\\w+)${VAR_MARK}`, 'g');
+const SET_LAST_ID = new RegExp(`^SET\\s+${VAR_MARK}(\\w+)${VAR_MARK}\\s*=\\s*LAST_INSERT_ID\\s*\\(\\s*\\)$`, 'i');
+// Session and schema statements a data file may carry. Its CREATE TABLEs are read from the raw text first.
+const IGNORED = /^(SET|USE|LOCK|UNLOCK|CREATE\s+DATABASE|CREATE\s+TABLE|ALTER\s+TABLE)\b/i;
+const DATA = /^(INSERT|REPLACE|DELETE|UPDATE)\b/i;
+const DROP_TABLE = /^DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?"?(\w+)"?$/i;
+
+/**
+ * Run one data file's statements. `SET @v = LAST_INSERT_ID()` is kept as a variable and filled into the
+ * statements that use it (every emote's actions). A file that drops and recreates a table (Z Misc's
+ * LootGen dumps) empties ours instead, or creates it when WorldBase.sql has none. A statement that fails, or one of a kind this does not know, is
+ * recorded in `stats.errors`: the caller fails the build on any.
+ */
+export function applySqlFile(db: Database.Database, sql: string, stats: LoadStats, file = ''): void {
+  const vars = new Map<string, string>();
+  stats.files++;
+  // A dump that brings its own table (Z Misc/LootGenGem.sql: treasure_gem_count, newer than WorldBase.sql).
+  if (/^CREATE TABLE/m.test(sql)) for (const ddl of convertSchemaFile(sql)) db.exec(ddl);
+  for (const stmt of translateStatements(sql)) {
+    const fail = (message: string) => { stats.errors.push({ file, message, sql: stmt.slice(0, 300) }); };
+    const setId = SET_LAST_ID.exec(stmt);
+    if (setId) {
+      vars.set(setId[1].toLowerCase(), String(db.prepare('SELECT last_insert_rowid() AS id').pluck().get()));
+      continue;
+    }
+    if (IGNORED.test(stmt)) continue;
+    let run = stmt;
+    const drop = DROP_TABLE.exec(stmt);
+    if (drop) run = `DELETE FROM "${drop[1]}"`;
+    else if (!DATA.test(stmt)) { fail('statement kind not handled'); continue; }
+    let missing = '';
+    run = run.replace(VAR_USE, (_m, name: string) => {
+      const v = vars.get(name.toLowerCase());
+      if (v === undefined) missing = name;
+      return v ?? 'NULL';
+    });
+    if (missing) { fail(`@${missing} used before it was set`); continue; }
+    try {
+      db.exec(run);
+      stats.statements++;
+      if (/^(INSERT|REPLACE)\b/i.test(stmt)) stats.inserts++;
+    } catch (e: any) {
+      fail(String(e?.message ?? e));
     }
   }
+}
+
+// ─── Source files, in ACE's order ────────────────────────────────────────
+
+// Windows lists a directory by upper-cased name; `copy *.sql` and `FOR /R` follow that.
+const byWindowsName = (a: string, b: string) => {
+  const x = a.toUpperCase(), y = b.toUpperCase();
+  return x < y ? -1 : x > y ? 1 : a < b ? -1 : a > b ? 1 : 0;
+};
+
+/** A directory's *.sql files the way the .bat files concatenate them: its own files, then each subdirectory's. */
+export function orderedSqlFiles(dir: string): string[] {
+  const files: string[] = [];
+  const walk = (d: string) => {
+    const entries = readdirSync(d, { withFileTypes: true }).sort((a, b) => byWindowsName(a.name, b.name));
+    for (const e of entries) if (!e.isDirectory() && e.name.toLowerCase().endsWith('.sql')) files.push(join(d, e.name));
+    for (const e of entries) if (e.isDirectory()) walk(join(d, e.name));
+  };
   walk(dir);
   return files;
 }
 
-function processDataFile(db: Database.Database, filePath: string): number {
-  const content = readFileSync(filePath, 'utf-8');
-  const lines = content.split('\n');
-  let insertCount = 0;
-  let currentStatement = '';
+// ─── Build ───────────────────────────────────────────────────────────────
 
-  for (const line of lines) {
-    const trimmed = line.trim();
-
-    // Skip empty lines, comments, and MySQL directives
-    if (!trimmed || trimmed.startsWith('--') || trimmed.startsWith('/*!')
-        || trimmed.startsWith('SET ') || trimmed.startsWith('USE ')
-        || trimmed.startsWith('CREATE DATABASE') || trimmed.startsWith('CREATE TABLE')
-        || trimmed.startsWith('LOCK ') || trimmed.startsWith('UNLOCK ')
-        || trimmed.startsWith('DROP TABLE')) {
-      continue;
-    }
-
-    // Handle DELETE or INSERT statements (may span multiple lines)
-    if (trimmed.startsWith('DELETE ') || trimmed.startsWith('INSERT ')
-        || trimmed.startsWith('UPDATE ')) {
-      currentStatement = trimmed;
-    } else if (currentStatement) {
-      currentStatement += ' ' + trimmed;
-    } else {
-      continue;
-    }
-
-    // Check if statement is complete (ends with ; possibly followed by comment)
-    // Strip trailing inline comments to find the semicolon
-    const stripped = currentStatement.replace(/\/\*[^*]*\*\/\s*$/g, '').trimEnd();
-    if (stripped && stripped.endsWith(';')) {
-      currentStatement = stripped;
-      try {
-        const converted = convertInsertSQL(currentStatement);
-        db.exec(converted);
-        if (currentStatement.startsWith('INSERT')) insertCount++;
-      } catch (e: any) {
-        if (!e.message.includes('UNIQUE constraint')) {
-          // Only log unexpected errors
-        }
-      }
-      currentStatement = '';
-    }
-  }
-
-  return insertCount;
+export interface BuildOptions {
+  out: string;
+  baseDir?: string;
+  /** null = base only. */
+  patchesDir?: string | null;
+  log?: (line: string) => void;
 }
 
-// ─── Main ─────────────────────────────────────────────────────────────────
+export interface BuildResult {
+  ok: boolean;
+  weenies: number;
+  maxClassId: number;
+  base: LoadStats;
+  patches: LoadStats | null;
+}
 
-function main() {
-  console.log('ACE World Database → SQLite Converter');
-  console.log('=====================================\n');
-
-  // Remove existing database
-  if (existsSync(OUTPUT)) {
-    unlinkSync(OUTPUT);
-    console.log('Removed existing world.sqlite');
+function gitHead(dir: string): string {
+  try {
+    return execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return 'unknown';
   }
+}
 
-  // Create database
-  const db = new Database(OUTPUT);
-  db.pragma('journal_mode = WAL');
+function loadTree(db: Database.Database, root: string, order: string[], stats: LoadStats, log: (l: string) => void): void {
+  for (const name of order) {
+    const dir = join(root, name);
+    if (!existsSync(dir)) { log(`  ${name}: not present`); continue; }
+    const files = orderedSqlFiles(dir);
+    const before = stats.inserts;
+    for (let i = 0; i < files.length; i += 500) {
+      const batch = files.slice(i, i + 500);
+      db.transaction(() => {
+        for (const file of batch) applySqlFile(db, readFileSync(file, 'utf-8'), stats, relative(root, file));
+      })();
+    }
+    log(`  ${name}: ${files.length} files, ${stats.inserts - before} inserts`);
+  }
+}
+
+/**
+ * Build the world DB at `out`. It is written beside `out` and moved over it only when every statement ran,
+ * so a failed build leaves the DB that was there.
+ */
+export function buildWorldDb(opts: BuildOptions): BuildResult {
+  const log = opts.log ?? (() => {});
+  const baseDir = opts.baseDir ?? BASE_DIR;
+  const patchesDir = opts.patchesDir === undefined ? PATCHES_DIR : opts.patchesDir;
+  const building = `${opts.out}.building`;
+  mkdirSync(dirname(opts.out), { recursive: true });
+  for (const f of [building, `${building}-journal`]) if (existsSync(f)) unlinkSync(f);
+
+  const db = new Database(building);
+  db.pragma('journal_mode = MEMORY');
   db.pragma('synchronous = OFF');
   db.pragma('foreign_keys = OFF');
 
-  // Step 1: Create schema from WorldBase.sql
-  console.log('Step 1: Creating schema...');
-  const schemaSQL = readFileSync(resolve(WORLD_DB_RAW, '1-Base/WorldBase.sql'), 'utf-8');
-  const createStatements = convertSchemaFile(schemaSQL);
-  let schemaErrors = 0;
-  for (const create of createStatements) {
-    try {
-      db.exec(create);
-    } catch (e: any) {
-      schemaErrors++;
-      console.error(`  Schema error: ${e.message.substring(0, 120)}`);
-      console.error(`    SQL: ${create.substring(0, 200)}`);
-    }
-  }
-  console.log(`  Created ${createStatements.length - schemaErrors}/${createStatements.length} tables`);
+  log('Schema (1-Base/WorldBase.sql + 2-BaseUpdates)...');
+  const schemaFiles = [join(baseDir, '1-Base/WorldBase.sql'), ...orderedSqlFiles(join(baseDir, '2-BaseUpdates'))];
+  for (const file of schemaFiles) for (const ddl of convertSchemaFile(readFileSync(file, 'utf-8'))) db.exec(ddl);
 
-  // Step 2: Process data directories in order
-  const dataDirectories = [
-    { name: 'RegionDescExtendedData', path: '3-Core/1 RegionDescExtendedData' },
-    { name: 'SpellTableExtendedData', path: '3-Core/2 SpellTableExtendedData' },
-    { name: 'TreasureTable', path: '3-Core/3 TreasureTable' },
-    { name: 'CraftTable', path: '3-Core/4 CraftTable' },
-    { name: 'HousingPortals', path: '3-Core/5 HousingPortals' },
-    { name: 'LandBlockExtendedData', path: '3-Core/6 LandBlockExtendedData' },
-    { name: 'QuestDefDB', path: '3-Core/8 QuestDefDB' },
-    { name: 'WeenieDefaults', path: '3-Core/9 WeenieDefaults' },
-    { name: 'GameEventDefDB', path: '3-Core/B GameEventDefDB' },
-  ];
+  // compile.bat wraps the base in FOREIGN_KEY_CHECKS=0; the patches run with the keys on, which is what
+  // makes a patch's `DELETE FROM weenie` take the base weenie's properties with it.
+  log('Base (ACE-World-16PY 3-Core)...');
+  const base = newStats();
+  loadTree(db, join(baseDir, '3-Core'), BASE_ORDER, base, log);
 
-  for (const dir of dataDirectories) {
-    const dirPath = resolve(WORLD_DB_RAW, dir.path);
-    if (!existsSync(dirPath)) {
-      console.log(`  Skipping ${dir.name} (not found)`);
-      continue;
-    }
-
-    const sqlFiles = collectSqlFiles(dirPath);
-    console.log(`\nStep 2: Processing ${dir.name} (${sqlFiles.length} files)...`);
-
-    let totalInserts = 0;
-    const batchSize = 500;
-
-    for (let i = 0; i < sqlFiles.length; i += batchSize) {
-      const batch = sqlFiles.slice(i, i + batchSize);
-      const tx = db.transaction(() => {
-        for (const file of batch) {
-          totalInserts += processDataFile(db, file);
-        }
-      });
-      tx();
-
-      if ((i + batchSize) % 5000 === 0 || i + batchSize >= sqlFiles.length) {
-        process.stdout.write(`  Processed ${Math.min(i + batchSize, sqlFiles.length)}/${sqlFiles.length} files (${totalInserts} inserts)\r`);
-      }
-    }
-    console.log(`  Completed: ${sqlFiles.length} files, ${totalInserts} inserts`);
+  let patches: LoadStats | null = null;
+  if (patchesDir) {
+    log('Patches (ACE-World-16PY-Patches)...');
+    db.pragma('foreign_keys = ON');
+    patches = newStats();
+    loadTree(db, patchesDir, PATCHES_ORDER, patches, log);
+    db.pragma('foreign_keys = OFF');
   }
 
-  // Step 3: Create indices for performance
-  console.log('\nStep 3: Creating indices...');
-  const indices = [
+  log('Indices...');
+  for (const idx of [
     'CREATE INDEX IF NOT EXISTS idx_weenie_type ON weenie("type")',
     'CREATE INDEX IF NOT EXISTS idx_weenie_class_name ON weenie(class_Name)',
-    'CREATE INDEX IF NOT EXISTS idx_wpi_object_id ON weenie_properties_int(object_Id)',
-    'CREATE INDEX IF NOT EXISTS idx_wpi_type ON weenie_properties_int(object_Id, "type")',
-    'CREATE INDEX IF NOT EXISTS idx_wps_object_id ON weenie_properties_string(object_Id)',
-    'CREATE INDEX IF NOT EXISTS idx_wpb_object_id ON weenie_properties_bool(object_Id)',
-    'CREATE INDEX IF NOT EXISTS idx_wpf_object_id ON weenie_properties_float(object_Id)',
-    'CREATE INDEX IF NOT EXISTS idx_wpd_object_id ON weenie_properties_d_i_d(object_Id)',
-    'CREATE INDEX IF NOT EXISTS idx_wpp_object_id ON weenie_properties_position(object_Id)',
-    'CREATE INDEX IF NOT EXISTS idx_li_landblock ON landblock_instance(landblock)',
+    'CREATE INDEX IF NOT EXISTS idx_wps_type_value ON weenie_properties_string("type", "value")',
     'CREATE INDEX IF NOT EXISTS idx_li_weenie ON landblock_instance(weenie_Class_Id)',
-    'CREATE INDEX IF NOT EXISTS idx_encounter_lb ON encounter(landblock)',
-  ];
-  for (const idx of indices) {
-    try { db.exec(idx); } catch { /* skip */ }
-  }
-  console.log(`  Created indices`);
+  ]) db.exec(idx);
 
-  // Step 4: Summary
-  console.log('\n═══ Summary ═══');
-  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as any[];
-  console.log(`Tables: ${tables.length}`);
+  const count = (sql: string) => Number(db.prepare(sql).pluck().get() ?? 0);
+  const weenies = count('SELECT COUNT(*) FROM weenie');
+  const maxClassId = count('SELECT MAX(class_Id) FROM weenie');
+  const errors = [...base.errors, ...(patches?.errors ?? [])];
 
-  for (const t of ['weenie', 'landblock_instance', 'encounter', 'recipe', 'spell',
-                    'treasure_death', 'cook_book', 'quest', 'weenie_properties_int']) {
-    try {
-      const row = db.prepare(`SELECT COUNT(*) as c FROM "${t}"`).get() as any;
-      console.log(`  ${t}: ${row.c} rows`);
-    } catch {
-      console.log(`  ${t}: (missing)`);
-    }
-  }
-
+  db.exec('CREATE TABLE acjs_world_build ("key" TEXT PRIMARY KEY, "value" TEXT NOT NULL)');
+  const put = db.prepare('INSERT INTO acjs_world_build ("key", "value") VALUES (?, ?)');
+  const record: Record<string, string | number> = {
+    built_at: new Date().toISOString(),
+    base_commit: gitHead(resolve(baseDir, '..')),
+    base_files: base.files,
+    patches_applied: patches ? 1 : 0,
+    patches_commit: patchesDir ? gitHead(resolve(patchesDir, '../..')) : '',
+    patches_files: patches?.files ?? 0,
+    errors: errors.length,
+    weenies,
+    max_class_id: maxClassId,
+  };
+  for (const [k, v] of Object.entries(record)) put.run(k, String(v));
+  db.pragma('journal_mode = DELETE');
   db.close();
-  console.log(`\nOutput: ${OUTPUT}`);
-  console.log('Done!');
+
+  if (errors.length) {
+    log(`\n${errors.length} statement(s) failed; ${opts.out} was not replaced (the failed build is ${building}):`);
+    for (const e of errors.slice(0, 25)) log(`  ${e.file}: ${e.message}\n    ${e.sql.replace(/\s+/g, ' ').slice(0, 200)}`);
+    return { ok: false, weenies, maxClassId, base, patches };
+  }
+  renameSync(building, opts.out);
+  // Sidecars of the DB that was there (it used WAL); the new one is a plain rollback-journal file.
+  for (const ext of ['-wal', '-shm']) if (existsSync(opts.out + ext)) unlinkSync(opts.out + ext);
+  return { ok: true, weenies, maxClassId, base, patches };
 }
 
-main();
+// ─── Check ───────────────────────────────────────────────────────────────
+
+/** Why this world DB is not a complete build; empty when it is. */
+export function worldDbProblems(path: string): string[] {
+  if (!existsSync(path)) return [`${path} does not exist`];
+  const db = new Database(path, { readonly: true });
+  try {
+    const has = (table: string) => db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table) !== undefined;
+    if (!has('weenie')) return ['no weenie table'];
+    const problems: string[] = [];
+    if (!has('acjs_world_build')) {
+      problems.push('no build record (table acjs_world_build): built by the old base-only converter');
+    } else {
+      const rec = new Map((db.prepare('SELECT "key", "value" FROM acjs_world_build').all() as { key: string; value: string }[]).map(r => [r.key, r.value]));
+      if (rec.get('patches_applied') !== '1') problems.push('built without ACE-World-16PY-Patches');
+      if (rec.get('errors') !== '0') problems.push(`built with ${rec.get('errors')} failed statement(s)`);
+    }
+    const weenies = Number(db.prepare('SELECT COUNT(*) FROM weenie').pluck().get());
+    if (weenies < COMPLETE_MIN_WEENIES) problems.push(`${weenies} weenies, a complete world has at least ${COMPLETE_MIN_WEENIES}`);
+    if (!db.prepare('SELECT 1 FROM weenie WHERE class_Id = ?').get(PATCH_SENTINEL_WCID)) problems.push(`weenie ${PATCH_SENTINEL_WCID} (Pathwarden Plate Hauberk, Patches only) is missing`);
+    if (has('weenie_properties_emote_action') && !db.prepare('SELECT 1 FROM weenie_properties_emote_action LIMIT 1').get()) problems.push('no emote actions');
+    return problems;
+  } finally {
+    db.close();
+  }
+}
+
+// ─── CLI ─────────────────────────────────────────────────────────────────
+
+function main(argv: string[]): number {
+  const arg = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
+  if (argv.includes('--check')) {
+    const next = arg('--check');
+    const path = resolve(next && !next.startsWith('--') ? next : DEFAULT_OUTPUT);
+    const problems = worldDbProblems(path);
+    if (problems.length) {
+      console.error(`${path}: NOT a complete world DB`);
+      for (const p of problems) console.error(`  - ${p}`);
+      console.error('Rebuild: npx tsx tools/world-db-convert.ts (docs/world-db.md)');
+      return 1;
+    }
+    console.log(`${path}: complete (base + Patches)`);
+    return 0;
+  }
+
+  const out = resolve(arg('--out') ?? DEFAULT_OUTPUT);
+  const baseOnly = argv.includes('--base-only');
+  if (!existsSync(join(BASE_DIR, '1-Base/WorldBase.sql'))) {
+    console.error(`Missing ${BASE_DIR} (git clone https://github.com/ACEmulator/ACE-World-16PY world-db-raw/ACE-World-16PY)`);
+    return 1;
+  }
+  if (!baseOnly && !existsSync(join(PATCHES_DIR, '9 WeenieDefaults'))) {
+    console.error(`Missing ${PATCHES_DIR}: the world past February 2005 lives there, and a build without it is half a world.`);
+    console.error('  git clone https://github.com/ACEmulator/ACE-World-16PY-Patches world-db-raw/ACE-World-16PY-Patches');
+    console.error('  (--base-only builds the 2005 base alone; nothing in this repo wants that as dat/world.sqlite)');
+    return 1;
+  }
+  if (baseOnly) console.warn('WARNING: --base-only: ACE-World-16PY alone, NOT the end-of-retail world. `--check` will refuse this DB.');
+
+  console.log('ACE World Database → SQLite');
+  const result = buildWorldDb({ out, patchesDir: baseOnly ? null : PATCHES_DIR, log: l => console.log(l) });
+  console.log(`\nweenies: ${result.weenies}   max class_Id: ${result.maxClassId}`);
+  console.log(`base: ${result.base.files} files, ${result.base.statements} statements` +
+    (result.patches ? `   patches: ${result.patches.files} files, ${result.patches.statements} statements` : ''));
+  if (!result.ok) return 1;
+  if (!baseOnly) {
+    const problems = worldDbProblems(out);
+    if (problems.length) {
+      console.error(`Built ${out}, but it is not complete:`);
+      for (const p of problems) console.error(`  - ${p}`);
+      return 1;
+    }
+  }
+  console.log(`Output: ${out}`);
+  return 0;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  process.exit(main(process.argv.slice(2)));
+}

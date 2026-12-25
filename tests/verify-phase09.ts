@@ -6,6 +6,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { existsSync } from 'fs';
 import { resolve } from 'path';
 import Database from 'better-sqlite3';
+import { worldDbProblems } from '../tools/world-db-convert';
 
 const ROOT = resolve(__dirname, '..');
 const WORLD_DB = resolve(ROOT, 'dat/world.sqlite');
@@ -94,6 +95,26 @@ describe.skipIf(!hasWorldDb)('Phase 9: World DB — MySQL→SQLite + Data Integr
   describe('Weenie queries', () => {
     it('has ≥25,000 weenies', () => {
       expect(getWeenieCount()).toBeGreaterThanOrEqual(25000);
+    });
+
+    // The world is ACE-World-16PY with ACE-World-16PY-Patches over it. A base-only DB (29,570 weenies, no
+    // emote actions) sat here from 2026-04-28 to 2026-12-20 and nothing noticed. Fix: docs/world-db.md.
+    it('is the complete world: base + Patches, built without a failed statement', () => {
+      expect(worldDbProblems(WORLD_DB)).toEqual([]);
+    });
+
+    it('has what only the Patches tree has: the Pathwarden gear and its NPC, findable by name', () => {
+      const byName = db.prepare(`SELECT object_Id FROM weenie_properties_string WHERE "type" = 1 AND "value" = ?`).pluck();
+      expect(byName.get('Pathwarden Plate Hauberk')).toBe(33597);
+      expect(byName.get('Pathwarden Robe')).toBe(40439);
+      expect(byName.get('Pathwarden Thorolf')).toBe(33596);
+    });
+
+    it('a patch replaces the base weenie whole: one row per property, and emotes keep their actions', () => {
+      expect(db.prepare('SELECT COUNT(*) FROM (SELECT 1 FROM weenie_properties_int GROUP BY object_Id, "type" HAVING COUNT(*) > 1)').pluck().get()).toBe(0);
+      const orphans = db.prepare('SELECT COUNT(*) FROM weenie_properties_emote_action a WHERE NOT EXISTS (SELECT 1 FROM weenie_properties_emote e WHERE e.id = a.emote_Id)').pluck().get();
+      expect(orphans).toBe(0);
+      expect(db.prepare('SELECT COUNT(*) FROM weenie_properties_emote_action').pluck().get()).toBeGreaterThan(150000);
     });
 
     it('getWeenie retrieves Drudge Skulker (class_Id=7)', () => {
