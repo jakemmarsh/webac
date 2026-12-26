@@ -50,6 +50,20 @@ export class DungeonHost extends FakeHost {
   private readonly graphOf: (cell: number) => ReturnType<typeof loadCellGraph>;
 
   private api: AgentApi | null = null;
+  /** A locked door says nothing (the 1999 server: only its sound, Door.cpp Activate). */
+  silentLocks = false;
+  private fx = 0;
+  private fy = 0;
+  /** A quiet look at a door answers Locked (PropertyBool 3) 300 ms later, as ACE's and GDLE's appraisals do. */
+  answerLockLooks(): void {
+    this.appraise = (g: number, quiet?: boolean): void => {
+      this.appraiseCalls.push({ guid: g, quiet: !!quiet });
+      setTimeout(() => {
+        this.appraised.push(g);
+        this.appraisalDatas.set(g, { int: {}, float: {}, string: {}, bool: { 3: this.locked.has(g) }, did: {}, spells: [], at: this.t } as never);
+      }, 300);
+    };
+  }
   /** Each fixture's collision keys (removed when a door opens), and which doors are locked. */
   private readonly fixtureKeys = new Map<number, CollisionKey[]>();
   readonly locked = new Set<number>();
@@ -117,7 +131,7 @@ export class DungeonHost extends FakeHost {
     };
     const ODF_DOOR = 0x1000, ODF_LIFESTONE = 0x4000, ODF_PORTAL = 0x40000, HAS_PHYSICS_BSP = 0x10000, ETHEREAL = 0x4;
     // Fixtures stand in the constructor's landblock, wherever the body has gone by the time a door's shape is put back.
-    const fx = this.bx, fy = this.by;
+    const fx = this.fx = this.bx, fy = this.fy = this.by;
     for (const f of opts.fixtures ?? []) {
       if ((f.itemType & 0x10) && !opts.creatures) continue; // creatures: the live fixtures leave them out
       const model = resolveObjectPhysics(f.setupId, sources);
@@ -177,8 +191,13 @@ export class DungeonHost extends FakeHost {
   private actOnUse(g: number): void {
     const o = this.objs.get(g);
     if (o && (o.objectDescFlags & 0x1000)) {
-      if (!this.locked.has(g)) this.doorToggles.push(`${g.toString(16)} ${(o.physicsState ?? 0) & 0x4 ? 'shut' : 'open'}`);
-      if (this.locked.has(g)) this.api?.pushChat('The door is locked!');
+      // ACE Door.ActOnUse opens a locked door used from behind (GetRelativeDir: its heading, `facing`). Judged only past
+      // 0.4 m: a body pressed on a recessed leaf (Dryreach's gates) ends 0.07–0.21 m past the origin from the front, and
+      // live those answered locked.
+      const behind = !!o.facing && (this.bx + this.me.x - this.fx - o.x) * o.facing.x + (this.by + this.me.y - this.fy - o.y) * o.facing.y < -0.4;
+      const barred = this.locked.has(g) && !behind;
+      if (!barred) this.doorToggles.push(`${g.toString(16)} ${(o.physicsState ?? 0) & 0x4 ? 'shut' : 'open'}`);
+      if (barred) { if (!this.silentLocks) this.api?.pushChat('The door is locked!'); }
       else if ((o.physicsState ?? 0) & 0x4) {
         o.physicsState = ((o.physicsState ?? 0) & ~0x4) >>> 0;
         const shape = this.doorShapes.get(g);

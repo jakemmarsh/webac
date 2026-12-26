@@ -51,6 +51,17 @@ describe('launch-filter.sh with trace / bid on client_error', () => {
     expect(out.trim()).toBe('');
   });
 
+  it('an injected script whose eval() our CSP refused (escaped quotes, a blank line, an eval frame; prod 2026-12-26, trace fa2794bc58b8505c) is dropped; the same with one of our frames still alerts', () => {
+    const msg = "EvalError: Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: script-src 'self'\".\n";
+    const injected = bridgeLine({ kind: 'unhandledrejection', message: msg, stack: `${msg}\n    at eval (<anonymous>)\n    at <anonymous>:1:350`, screen: 'world' });
+    expect(injected).toContain('at eval (<anonymous>)');
+    expect(filter([injected]).trim()).toBe('');
+    const ours = bridgeLine({ kind: 'unhandledrejection', message: msg, stack: `${msg}\n    at eval (<anonymous>)\n    at Ow (https://playwebac.com/assets/index-abc.js:12:34)\n    at <anonymous>:1:350`, screen: 'world' });
+    expect(filter([ours])).toContain('event="client_error"');
+    const oursLast = bridgeLine({ kind: 'error', message: 'TypeError: x', stack: 'TypeError: x\n    at eval (<anonymous>)\n    at https://playwebac.com/assets/index-abc.js:12:34' });
+    expect(filter([oursLast])).toContain('event="client_error"');
+  });
+
   it('TELEMETRY.extension-errors: the page\'s extension_error line (the real ErrorReporter body) is dropped; an error with one of our frames still alerts', () => {
     const EXT = 'chrome-extension://eppiocemhmnlbhjplcgkofciiegomcon/executors/200.js';
     const bodies: Array<Record<string, unknown>> = [];

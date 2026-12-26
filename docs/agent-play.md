@@ -790,6 +790,17 @@ heal and hand control back on danger. The brief only listed a routine beside tho
   `supplies-low`, `gear`, `pack-full`, `level-up`, a tell, a dialog, `routine` stopped / stuck, blows for 0, the player
   taking control), then says why with the status. The `supplies:` line (`agent/supplies.ts`) counts what this way of
   fighting uses: components, ammunition, kits, drinks.
+  Components are counted on every server that has not said it charges none: ACE says nothing when it does charge them
+  (`PlayerState.spellComponentsSaid`, 2026-12-26). LOW is VTank's 20 casts (4 at most, whatever the rate), under
+  10 minutes at the rate of use, or fewer than one pass of the running profile's buffs takes. A routine that can pay for
+  no attack and no heal with monsters on it sends one `supplies-low` that wakes every wait, as critical health does; it is
+  said again only after the components were back.
+  A macro that takes a weaker spell for want of a component says so once, in the log and as one `supplies-low`: "your
+  routine "Mage" is casting Force Bolt V instead of Force Bolt VI: out of Pyreal Scarab (none left, Force Bolt VI needs 1)"
+  ("using <item> instead of", "going without" when nothing replaces it). It is said again once the component was back and
+  ran out again, or in a new run. The plain `OUT OF` line, and the refusal's, wait 6 s for this one and give way to it.
+  Few casts left are named with LOW ("at least 3 casts": a component burns by chance, at most once for each time the
+  formula names it). `ac_cast` never lowers the level for components: it is refused and names what is short.
 - **Each player has a ready profile**, `tools/stream/routines/<profile>.json` (`mage.json` "Arcanist fights",
   `soldier.json` "Bulwark fights"), which `preparePlayerDir` copies into the player's directory as `routine.json`.
   `./ac routine action=run file=routine.json` starts it in one call (nothing stored; `ac_routine file=` validates it as
@@ -2256,6 +2267,13 @@ uses the client's own movement collision:
    and, from its heading, the side it was not tried from (ACE opens a locked door used from behind, Door.ActOnUse). A
    search that found no way answers for the same one for two minutes, across walks, while no door or body it saw has
    changed (2026-12-24, Dryreach 0xDA75: tests/verify-agent-walk-stands-at-locked-door.ts).
+   Locks (BUG.agent-walk-locked-door-loop, 2026-12-26): before walking round to shut gates the walk looks at them quietly
+   (the same appraisal a routine's OpenDoors asks), so gates that are locked are named without a visit. Without an
+   answer, or on the AC1999 server (a look turns you), each is tried once by hand; a door that stays shut through two
+   silent uses there is noted as locked too. A door known locked is no way in from its front, wherever you stand: the
+   "opens from behind" rule counts only for a way that comes to it from behind (out of the town, or on through a house).
+   It is forgotten when seen open, when a look says unlocked, after ten minutes without news, or while you carry a key
+   not tried on it; up to four keys are tried on one door.
 3. **Jumps and drops** (`agent/jumpPlan.ts`). A player can't walk off a ledge (the client's edge slide
    stops it), so going down a level, across a gap or up onto a platform is a jump. Where the walk stops
    short, the planner flies the jumps the client would: a standing long jump (charge started standing

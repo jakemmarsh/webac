@@ -191,6 +191,9 @@ export class TargetTracker {
     this.hp = !sent ? null : { guid, name, since: this.now(), health, changedAt: health === undefined ? null : this.now() };
   }
 
+  /** The macro can pay for no attack now (no components): standing there is no fighting, so its health says nothing of a ghost. */
+  rest(): void { this.hp = null; }
+
   /**
    * DeleteGhostMonstersByHPTracker: the monster fought for GhostDeleteHPTrackerSeconds whose health
    * hasn't changed in that time is a ghost. Only one with a known maximum health (`listed`): for any

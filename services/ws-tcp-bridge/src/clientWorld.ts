@@ -556,7 +556,7 @@ export const PORTAL_ARRIVAL_HELD_ENDS = ['unhidden', 'teleport', 'left_world'] a
  * caller, PORTAL_MTS_VIAS) and `mtsFirst` (it went before any AutonomousPosition since the arrival).
  * TELEM.unasked-move-server-drift (2026-12-21): `apDist` / `apTo` (m from the last AutonomousPosition to the last
  * position sent / to where the server put us), `mtsCmd` / `mtsPrevCmd` / `mtsPrevMs` (the motion letters of the last
- * two MoveToStates), `mts5` / `ap5` (sent in the last 5 s), `moveMs`, `ctl`, `smType` / `smFwd` / `smMs` (the server's
+ * two MoveToStates), `mts5` / `ap5` (sent in the last 5 s), `moveMs`, `ctl`, `keyHeld`, `smType` / `smFwd` / `smMs` (the server's
  * last movement of our own body) and `castMs` (renderer UNASKED_MOVE has the reading).
  * TELEM.unasked-move-stood-why (2026-12-22): `stood` / `stoodMs` / `stoodAgo` (renderer telemetry/StandLedger.ts: the
  * last 300 ms+ in which the page's body stood though its commands asked it to move: cause letters + ms, total, ms since).
@@ -803,6 +803,7 @@ export interface ClientPortalUnaskedMoveEvent extends WorldIds {
   apLead5: number | null;
   moveMs: number | null;
   ctl: boolean | null;
+  keyHeld: boolean | null;
   smType: number | null;
   smFwd: number | null;
   smMs: number | null;
@@ -975,6 +976,7 @@ function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, 
       apLead5: uint(b.apLead5, 99),
       moveMs: uint(b.moveMs, 86_400_000),
       ctl: bool(b.ctl),
+      keyHeld: bool(b.keyHeld),
       smType: uint(b.smType, 255),
       smFwd: uint(b.smFwd, 0xffff),
       smMs: uint(b.smMs, 86_400_000),

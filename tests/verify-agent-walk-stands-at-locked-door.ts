@@ -11,7 +11,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { DAT_PATHS, openDat } from './_harness/dat.ts';
 import { DungeonHost } from './_harness/dungeonWalk.ts';
 import type { DungeonNav } from './_harness/dungeonNav.ts';
-import type { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
+import { doorFacing, type AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import type { AgentResult } from '../packages/renderer/src/agent/types.ts';
 
 const LB = 0xda750000, GATE_WCID = 2243;
@@ -58,8 +58,9 @@ describe.skipIf(!haveDat)('Dryreach, outside its locked east gate', () => {
 
   const make = (unlocked: number[] = []): DungeonHost => {
     const h = host = new DungeonHost(nav, dats(), LB, { fixtures: DOORS.map((d) => ({ ...d, locked: d.locked && !unlocked.includes(d.guid) })), serverMoveTo: true });
-    // Its heading (quat w 0.707, z -0.707: east), as the client has it: outside is its front.
-    h.object(EAST)!.facing = { x: 1, y: 0 };
+    // Their headings, as the client has them (main.ts doorFacing): each faces out of the town, so outside is its front.
+    // Only the east one had one until 2026-12-26, which hid the second tour (BUG.agent-walk-locked-door-loop).
+    for (const d of DOORS) if (d.wcid === GATE_WCID) h.object(d.guid)!.facing = doorFacing({ rw: d.quat.w, rx: 0, ry: 0, rz: d.quat.z });
     h.add({ guid: VENDOR, name: 'Rindelle the Shopkeeper', cell: 0xda75015d, x: 139.473, y: 39.0418, z: 18.005, itemType: 0x10, objectDescFlags: 0x200, useability: 32 } as never);
     h.add({ guid: 0x71000001, name: 'Square', cell: cellAt(150, 78), x: 150, y: 78, z: 18, itemType: 0x80 });
     h.add({ guid: 0x71000002, name: 'Smithy', cell: cellAt(129.6, 88.8), x: 129.6, y: 88.8, z: 18, itemType: 0x80 });
@@ -138,6 +139,106 @@ describe.skipIf(!haveDat)('Dryreach, outside its locked east gate', () => {
     expect(uses).toEqual([]);
     expect(s).toBeLessThan(15);
   }, 200_000);
+
+  // BUG.agent-walk-locked-door-loop: from a camp south of the town (8.7S 73.2E) a buy from the Archmage inside used all
+  // four gates and stood at the east one 94 s in; the walk_to after it went round to three of them again.
+  const CAMP = { x: 180, y: 108, z: 18 }, CAMP_CELL = cellAt(180, 108, 0xda740000);
+  const ALL = [EAST, SOUTH, WEST, NORTH];
+  const fromCamp = async (h: DungeonHost, target: string | number, again = false) => {
+    const t0 = h.t, n = h.sent.length;
+    const r = await h.walkTarget(CAMP_CELL, CAMP, target, { ownTimeout: true, maxMs: 600_000, sameApi: again });
+    return { r, s: (h.t - t0) / 1000, uses: h.sent.slice(n).filter((l) => l.startsWith('use ')) };
+  };
+
+  it.each([['answered "The door is locked!"', false, 1], ['in silence, as the 1999 server does', true, 2]])('all four refused, %s, no looks: each tried once, and the next walk, from the last gate, uses none again', async (_n, silent, each) => {
+    const h = make();
+    h.silentLocks = silent;
+    if (silent) Object.defineProperty(h, 'fallServer', { value: () => 'gdle' });
+    const a = await fromCamp(h, VENDOR);
+    expect(a.r.ok, h.traces.join('\n')).toBe(false);
+    expect([...a.uses].sort()).toEqual(ALL.flatMap((g) => Array<string>(each).fill(use(g))).sort());
+    // In front of the east gate's leaf, where the live body stood: behind the planes of the other three.
+    const b = await walk(h, 'Square', true, { x: 174.2, y: 60, z: 18.005 });
+    expect(b.uses, h.traces.join('\n')).toEqual([]);
+    expect(b.r.message).toMatch(/Door #7da75016.*\(locked/);
+    expect(b.s).toBeLessThan(30);
+  }, 300_000);
+
+  it('the server answers looks: no gate walked to at all, ended naming every locked one and where', async () => {
+    const h = make();
+    h.answerLockLooks();
+    const a = await fromCamp(h, VENDOR);
+    expect(a.r.ok, h.traces.join('\n')).toBe(false);
+    expect(a.uses, h.traces.join('\n')).toEqual([]);
+    for (const g of ALL) expect(a.r.message).toContain(`#${g.toString(16)}`);
+    expect(a.r.message).toMatch(/locked as well: Door #7da750\d\d \(\d+ m [NSEW]+; locked\)/);
+    expect(a.r.message).not.toMatch(/tried the door/);
+    expect(a.r.message).not.toMatch(/tried from this side only/);
+    // 134 s with the round of the gates; what is left is the walk up (12 s) and the searches, the jump one 18 s of them.
+    expect(a.s, `${a.r.message}\n${h.traces.join('\n')}`).toBeLessThan(60);
+  }, 300_000);
+
+  it('the server answers looks and one gate is not locked: straight to that one, and in', async () => {
+    const h = make([NORTH]);
+    h.answerLockLooks();
+    const { r, uses } = await fromCamp(h, VENDOR);
+    expect(r, h.traces.join('\n')).toMatchObject({ ok: true });
+    expect(uses[0]).toBe(use(NORTH));
+    expect(uses.filter((u) => ALL.slice(0, 3).map(use).includes(u))).toEqual([]);
+  }, 300_000);
+
+  it('a key in the pack: a gate looked at and locked is still gone to, the key used on it, and in', async () => {
+    const h = make();
+    h.answerLockLooks();
+    h.inv.push({ guid: 0x80020001, name: 'Dryreach Key', where: 'pack' } as never);
+    const { r } = await walk(h, 'Square');
+    expect(r, h.traces.join('\n')).toMatchObject({ ok: true });
+    expect(h.sent).toContain(`usewith 80020001 ${EAST.toString(16)}`);
+  }, 300_000);
+
+  it('two keys, the first of no use: the second one opens it', async () => {
+    const h = make();
+    h.inv.push({ guid: 0x80020001, name: 'Vault Key', where: 'pack' } as never, { guid: 0x80020002, name: 'Dryreach Key', where: 'pack' } as never);
+    const fits = h.useWithTarget;
+    h.useWithTarget = (k: number, g: number) => {
+      if (k === 0x80020002) return fits(k, g);
+      h.sent.push(`usewith ${k.toString(16)} ${g.toString(16)}`);
+      setTimeout(() => (h as unknown as { api: AgentApi }).api.pushChat("The key doesn't fit this lock."), 100);
+      return true;
+    };
+    const { r } = await walk(h, 'Square');
+    expect(r, h.traces.join('\n')).toMatchObject({ ok: true });
+    expect(h.sent.filter((l) => l.startsWith('usewith'))).toEqual([`usewith 80020001 ${EAST.toString(16)}`, `usewith 80020002 ${EAST.toString(16)}`]);
+  }, 300_000);
+
+  it.each([['tried from outside', false], ['only looked at', true]])('from inside, a gate known locked (%s) is opened by hand from behind, and out', async (_n, looks) => {
+    const h = make();
+    if (looks) h.answerLockLooks();
+    await walk(h, 'Smithy');
+    h.add({ guid: 0x71000003, name: 'Camp', cell: cellAt(188, 60), x: 188, y: 60, z: 18, itemType: 0x80 });
+    const { r, uses, s } = await walk(h, 'Camp', true, { x: 168, y: 60, z: 18.005 });
+    expect(r, h.traces.join('\n')).toMatchObject({ ok: true });
+    expect(uses).toEqual([use(EAST)]);
+    expect(s).toBeLessThan(60);
+  }, 300_000);
+
+  it('unlocked since (a look says so), or ten minutes gone by: used again, and in', async () => {
+    const h = make();
+    h.answerLockLooks();
+    expect((await walk(h, 'Smithy')).r.ok).toBe(false);
+    h.locked.delete(EAST);
+    h.t += 60_000;
+    const a = await walk(h, 'Square', true);
+    expect(a.r, h.traces.join('\n')).toMatchObject({ ok: true });
+
+    host!.dispose();
+    const g = make();
+    expect((await walk(g, 'Smithy')).r.ok).toBe(false);
+    g.locked.delete(EAST);
+    g.t += 11 * 60_000;
+    const b = await walk(g, 'Square', true);
+    expect(b.r, g.traces.join('\n')).toMatchObject({ ok: true });
+  }, 300_000);
 
   /** An action from outside the gate, with the time it took. */
   const act = async (h: DungeonHost, f: (api: AgentApi) => Promise<AgentResult>) => {

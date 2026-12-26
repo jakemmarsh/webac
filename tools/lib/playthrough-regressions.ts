@@ -281,11 +281,13 @@ export interface CoastResult {
  * 2 cm of where the samples end, for 250 ms or more). A string says why it can't be measured.
  */
 export function coastFromSamples(samples: MoveSample[], fromT = -Infinity): CoastResult | string {
-  const s = samples.filter((p) => p.t >= fromT);
+  // Every sample, also those before `fromT`: the step back over a stall just before the takeoff needs them (the
+  // 1b0af601ebde gate: cut off at fromT, one catch-up frame of 2.42 m in 8 ms read as landing at 18 m/s).
+  const s = samples;
   for (let i = 1; i < s.length; i++) {
-    if (Math.hypot(s[i].x - s[i - 1].x, s[i].z - s[i - 1].z) > 3) return 'the position jumped more than 3 m between frames (a landblock re-centre?): run it again';
+    if (s[i].t >= fromT && Math.hypot(s[i].x - s[i - 1].x, s[i].z - s[i - 1].z) > 3) return 'the position jumped more than 3 m between frames (a landblock re-centre?): run it again';
   }
-  const up = s.findIndex((p) => !p.g);
+  const up = s.findIndex((p) => p.t >= fromT && !p.g);
   if (up < 0) return 'the character never left the ground (no jump)';
   const down = s.findIndex((p, i) => i > up && p.g);
   if (down < 0) return 'the character never landed in the samples';
@@ -311,6 +313,11 @@ export function coastFromSamples(samples: MoveSample[], fromT = -Infinity): Coas
   while (rest > down && Math.hypot(s[rest - 1].x - end.x, s[rest - 1].z - end.z) <= 0.02) rest--;
   if (rest >= s.length || end.t - s[rest].t < 250) rest = -1;
   if (rest < 0) return 'the character never came to rest after landing (still moving at the end of the samples)';
+  // It slid along something: the coast goes another way than the flight (the a6a871c8e877 gate: 62° off along a stake of
+  // the Holtburg palisade, 2.9 of 6.1 m/s left, as a slide keeps). The ground was not open, so nothing to judge.
+  const flight = Math.atan2(land.z - first.z, land.x - first.x), slid = Math.atan2(s[rest].z - land.z, s[rest].x - land.x);
+  const bend = Math.abs(Math.atan2(Math.sin(slid - flight), Math.cos(slid - flight))) * 180 / Math.PI;
+  if (landingSpeed >= 2 && bend > 15 && Math.hypot(s[rest].x - land.x, s[rest].z - land.z) > 0.3) return `the coast went ${Math.round(bend)}° off the jump's way (slid along something): run it again`;
   return {
     landingSpeed,
     coast: Math.hypot(s[rest].x - land.x, s[rest].z - land.z),
@@ -1378,7 +1385,7 @@ export function runningJumpCoastStep(): Step {
       const screenshots = await shots(ctx, 'jump-landed');
       if (process.env.PT_JUMP_DUMP) writeFileSync(process.env.PT_JUMP_DUMP, JSON.stringify(samples));
       // A failed run keeps its samples beside its screenshot: the numbers alone never settled what stalled.
-      const keep = (): void => { const o = process.argv.indexOf('--out'), at = screenshots[0]?.replace(/\.png$/, '-samples.json'); if (at) writeFileSync(o > 0 ? join(process.argv[o + 1], basename(at)) : at, JSON.stringify(samples.filter((p) => p.t >= t0 + 1500))); };
+      const keep = (): void => { const o = process.argv.indexOf('--out'), at = screenshots[0]?.replace(/\.png$/, '-samples.json'); if (at) writeFileSync(o > 0 ? join(process.argv[o + 1], basename(at)) : at, JSON.stringify(samples)); };
       const c = coastFromSamples(samples, t0 + 1500);
       if (typeof c === 'string') { keep(); return fail(c, { screenshots }); }
       const what = `${outNote}landed at ${c.landingSpeed.toFixed(2)} m/s, coasted ${c.coast.toFixed(2)} m in ${(c.settleMs / 1000).toFixed(2)} s (retail: ${c.expected.toFixed(2)} m), longest frame ${Math.round(c.longestFrameMs)} ms`;

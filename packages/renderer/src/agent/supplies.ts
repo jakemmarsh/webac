@@ -37,14 +37,20 @@ export interface SupplyInput {
   strongest: () => SupplySpell[];
   /** An examined item's BoosterEnum (89): the vital a drink restores; undefined when it was not examined. */
   booster: (guid: number) => number | undefined;
-  /** Whether the server charges components, when the host can say (AgentHost.spellComponentsRequired). */
+  /** Whether the server charges components, when it said so (AgentHost.spellComponentsRequired); unset: not known, as on ACE. */
   componentsRequired?: boolean;
+  /** The buffs one pass of the running routine casts (VtMacro.buffPass), one entry per cast: fewer components than that is low. */
+  buffPass?: readonly SupplySpell[];
+  /** A macro is casting: a component run out waits OUT_HOLD_MS to be said, as the macro's next cast says it with the spell it takes instead. */
+  macroCasts?: boolean;
 }
 
 const HEALER = 0x00010000;
 const IT_FOOD = 0x20;
 /** Use counts toward the rate for this long. */
 const RATE_WINDOW_MS = 10 * 60_000;
+/** How long a component run out waits for the macro's own word on it (SupplyInput.macroCasts). */
+export const OUT_HOLD_MS = 6000;
 /** A spell cast (or a supply used) this long ago still counts as one the character uses. */
 const USED_MS = 30 * 60_000;
 /** A fall of more than this in one look is a sale, a gift or a move to another pack's owner, not use. */
@@ -87,14 +93,31 @@ function needOf(components: readonly string[]): Map<string, { name: string; n: n
   return need;
 }
 
-/** The components of a spell the pack is short of, by name. */
-export function missingComponents(components: readonly string[], items: readonly { name: string; stack?: number; where?: string }[]): string[] {
-  const have = componentCounts(items);
-  return [...needOf(components)].filter(([k, e]) => (have.get(k) ?? 0) < e.n).map(([, e]) => e.name);
+/** A component the pack holds too few of for one cast. */
+export interface Shortage { name: string; need: number; have: number }
+
+/** The components of a spell the pack is short of. */
+export function shortages(components: readonly string[], items: readonly { name: string; stack?: number; where?: string }[]): Shortage[] {
+  return shortagesOf(components, componentCounts(items));
 }
 
-interface Track { count: number; uses: Array<{ at: number; n: number }>; announced: SupplyLevel; announcedAt: number }
-interface Reading { key: string; kind: SupplyKind; label: string; count: number; level: SupplyLevel; perMin: number | null; leftMin: number | null; /** Whether running short matters to this character. */ relied: boolean; note?: string }
+/** The same over a pack already counted (componentCounts): a whole book is weighed against one count. */
+export function shortagesOf(components: readonly string[], have: ReadonlyMap<string, number>): Shortage[] {
+  return [...needOf(components)].flatMap(([k, e]) => ((have.get(k) ?? 0) < e.n ? [{ name: e.name, need: e.n, have: have.get(k) ?? 0 }] : []));
+}
+
+/** The same, by name. */
+export function missingComponents(components: readonly string[], items: readonly { name: string; stack?: number; where?: string }[]): string[] {
+  return shortages(components, items).map((s) => s.name);
+}
+
+/** "out of Prismatic Taper (1 left, Flame Bolt V needs 4)". */
+export function outOfText(spell: string, short: readonly Shortage[]): string {
+  return `out of ${short.map((s) => `${s.name} (${s.have ? `${num(s.have)} left` : 'none left'}, ${spell} needs ${s.need})`).join(' and ')}`;
+}
+
+interface Track { count: number; uses: Array<{ at: number; n: number }>; announced: SupplyLevel; announcedAt: number; /** Run out, and not said yet (OUT_HOLD_MS). */ outAt?: number }
+interface Reading { key: string; kind: SupplyKind; label: string; count: number; level: SupplyLevel; perMin: number | null; leftMin: number | null; /** Whether running short matters to this character. */ relied: boolean; note?: string; /** What one pass of the routine's buffs takes, when that is why it is low. */ pass?: number; /** Components: the casts it is sure to pay for. */ casts?: number }
 
 const num = (n: number): string => n.toLocaleString('en-US');
 
@@ -103,13 +126,15 @@ export class SupplyWatch {
   private casts = new Map<number, SupplySpell & { at: number }>();
   /** A cast landed with a component missing: this server charges none. */
   private free = false;
+  /** A cast was refused for want of components: this server charges them, whatever a later answer seemed to say. */
+  private refused = false;
   private lines: SupplyLine[] = [];
   private firstLook = true;
 
   /** A cast that went out. `paid`: the pack held what it needs. */
   noteCast(spell: SupplySpell, now: number, paid: boolean): void {
     if (!spell.components.length) return;
-    if (!paid) this.free = true;
+    if (!paid && !this.refused) this.free = true;
     this.casts.set(spell.id, { ...spell, at: now });
     if (this.casts.size > 60) this.casts.delete(this.casts.keys().next().value!);
   }
@@ -117,8 +142,12 @@ export class SupplyWatch {
   /** The server (or the client's own check) refused a cast for want of components: it does charge them. */
   noteRefused(spell: SupplySpell, now: number): void {
     this.free = false;
+    this.refused = true;
     if (spell.components.length) this.casts.set(spell.id, { ...spell, at: now });
   }
+
+  /** Whether this server charges components: by its own word, else by what it did with a cast; undefined: not known. */
+  charges(said: boolean | undefined): boolean | undefined { return said ?? (this.refused ? true : this.free ? false : undefined); }
 
   /** Told already (a refused cast's own event): the next look doesn't say the same again. */
   markTold(components: readonly string[], items: readonly { name: string; stack?: number; where?: string }[]): void {
@@ -134,7 +163,7 @@ export class SupplyWatch {
   read(): SupplyLine[] { return this.lines; }
 
   /** A new character: nothing of the last one's counts. */
-  reset(): void { this.tracks.clear(); this.casts.clear(); this.free = false; this.lines = []; this.firstLook = true; }
+  reset(): void { this.tracks.clear(); this.casts.clear(); this.free = false; this.refused = false; this.lines = []; this.firstLook = true; }
 
   /**
    * One look at the pack. `crossed`: what fell to low, or ran out, since it was last said; once per fall, said again only
@@ -146,7 +175,9 @@ export class SupplyWatch {
     for (const r of readings) {
       const t = this.tracks.get(r.key)!;
       if (r.count > t.announcedAt * 1.3 + 2) { t.announced = 'ok'; t.announcedAt = r.count; }
+      if (r.level !== 'out') delete t.outAt;
       if (RANK[r.level] <= RANK[t.announced]) { t.announcedAt = Math.min(t.announcedAt, r.count); continue; }
+      if (r.kind === 'components' && r.level === 'out' && input.macroCasts && !this.firstLook && input.now - (t.outAt ??= input.now) < OUT_HOLD_MS) continue;
       if (!this.firstLook) crossed.push(this.crossedText(r));
       t.announced = r.level;
       t.announcedAt = r.count;
@@ -159,8 +190,17 @@ export class SupplyWatch {
   private crossedText(r: Reading): string {
     const what = r.kind === 'components' ? `component ${r.label}` : r.kind === 'ammunition' ? `ammunition ${r.label}` : r.kind;
     if (r.level === 'out') return `OUT OF ${what}${r.note ? ` (${r.note})` : ''}`;
-    return `${what} LOW: ${num(r.count)} left${this.timeText(r)}`;
+    return `${what} LOW: ${num(r.count)} left${this.castsText(r)}${this.timeText(r)}${this.passText(r)}`;
   }
+
+  /**
+   * At least, not about: each component of a formula burns by chance, once at most a cast (ACE Spell.TryBurnComponents:
+   * the spell's loss × the component's CDM × difficulty / skill; GDLE and the AC1999 server roll each one too).
+   * Only when few: with more, the time left says it.
+   */
+  private castsText(r: Reading): string { return r.casts && r.casts < MARKS.components.low ? `, at least ${num(r.casts)} cast${r.casts === 1 ? '' : 's'}` : ''; }
+
+  private passText(r: Reading): string { return r.pass ? `, and one pass of your routine's buffs takes ${num(r.pass)}` : ''; }
 
   private timeText(r: Pick<Reading, 'perMin' | 'leftMin'>): string {
     if (r.perMin === null || r.leftMin === null) return '';
@@ -173,7 +213,7 @@ export class SupplyWatch {
     return !!u?.length && now - u[u.length - 1].at < USED_MS;
   }
 
-  private reading(input: SupplyInput, key: string, kind: SupplyKind, label: string, count: number, relied: boolean, per = 1): Reading {
+  private reading(input: SupplyInput, key: string, kind: SupplyKind, label: string, count: number, relied: boolean, per = 1, pass = 0): Reading {
     const now = input.now;
     let t = this.tracks.get(key);
     if (!t) { t = { count, uses: [], announced: 'ok', announcedAt: count }; this.tracks.set(key, t); }
@@ -189,9 +229,9 @@ export class SupplyWatch {
     const leftMin = perMin ? count / perMin : null;
     const m = MARKS[kind];
     const units = count / per;
-    const level: SupplyLevel = count < per ? 'out' : units <= m.critical || (leftMin !== null ? leftMin < SUPPLY_LOW_MIN : units < m.low) ? 'low' : 'ok';
+    const level: SupplyLevel = count < per ? 'out' : units <= m.critical || (leftMin !== null ? leftMin < SUPPLY_LOW_MIN : units < m.low) || count < pass ? 'low' : 'ok';
     const counts = relied || t.uses.length > 0;
-    return { key, kind, label, count, level: counts ? level : 'ok', perMin, leftMin, relied: counts };
+    return { key, kind, label, count, level: counts ? level : 'ok', perMin, leftMin, relied: counts, ...(count < pass ? { pass } : {}), ...(kind === 'components' ? { casts: Math.floor(units) } : {}) };
   }
 
   private readings(input: SupplyInput): Reading[] {
@@ -204,16 +244,17 @@ export class SupplyWatch {
     const life = casts && trained('Life Magic');
 
     // Components: of the spells it casts; before the first cast, of the strongest it can.
-    if (casts && !this.free && input.componentsRequired !== false) {
+    if (casts && this.charges(input.componentsRequired) !== false) {
       const guess = this.casts.size === 0;
       const spells = guess ? input.strongest() : [...this.casts.values()];
       const have = componentCounts(items);
       const need = new Map<string, { name: string; n: number; spell: string }>();
       for (const s of spells) for (const [k, e] of needOf(s.components)) { const w = need.get(k); if (!w || w.n < e.n) need.set(k, { name: e.name, n: e.n, spell: s.name }); }
+      const pass = needOf((input.buffPass ?? []).flatMap((s) => s.components));
       // Nothing cast and none carried: the server may charge none. Said only when the client knows it does.
       if (!guess || input.componentsRequired === true || [...need.keys()].some((k) => (have.get(k) ?? 0) > 0)) {
         for (const [k, e] of need) {
-          const r = this.reading(input, `c:${k}`, 'components', e.name, have.get(k) ?? 0, true, e.n);
+          const r = this.reading(input, `c:${k}`, 'components', e.name, have.get(k) ?? 0, true, e.n, pass.get(k)?.n ?? 0);
           r.note = `${e.spell} needs ${e.n > 1 ? `${e.n} of it` : 'it'}`;
           out.push(r);
         }
@@ -264,7 +305,7 @@ export class SupplyWatch {
     const lines: SupplyLine[] = [];
     const comps = rs.filter((r) => r.kind === 'components').sort((a, b) => RANK[b.level] - RANK[a.level] || a.count - b.count);
     if (comps.length) {
-      const one = (r: Reading): string => `${r.label} ${num(r.count)}${r.level === 'out' ? ` OUT${r.note ? ` (${r.note})` : ''}` : r.level === 'low' ? ` LOW${this.timeText(r)}` : ''}`;
+      const one = (r: Reading): string => `${r.label} ${num(r.count)}${r.level === 'out' ? ` OUT${r.note ? ` (${r.note})` : ''}` : r.level === 'low' ? ` LOW${this.castsText(r)}${this.timeText(r)}${this.passText(r)}` : ''}`;
       // The shortest first, every one low or out, then up to five in all.
       const shown = comps.filter((r, i) => r.level !== 'ok' || i < 5);
       const soonest = comps.filter((r) => r.leftMin !== null && r.level === 'ok').sort((a, b) => a.leftMin! - b.leftMin!)[0];

@@ -184,7 +184,7 @@ describe('portal_unasked_move — the bridge', () => {
     const line = JSON.parse(formatLogLine('info', 'client_world', kept as LogFields, new Date('2026-12-21T12:41:53Z'))) as Record<string, unknown>;
     const keys = Object.keys(line);
     expect(keys.indexOf('dist')).toBe(keys.indexOf('via') + 1);
-    expect(keys.slice(keys.indexOf('transition') + 1)).toEqual(['cell', 'fromCell', 'land', 'sentNearMs', 'sentNearDist', 'contactSent', 'contactMs', 'apMs', 'groundDz', 'airborne', 'animAirborne', 'recallMs', 'diedMs', 'useMs', 'mtsMs', 'mtsDist', 'jumpMs', 'mtsDz', 'mtsVia', 'mtsFirst', 'apDist', 'apTo', 'mtsCmd', 'mtsPrevCmd', 'mtsPrevMs', 'mts5', 'ap5', 'apLead5', 'moveMs', 'ctl', 'smType', 'smFwd', 'smMs', 'castMs', 'stood', 'stoodMs', 'stoodAgo', 'stoodSeq', 'stoodSeqEnd', 'bodyTo', 'bodyDist', 'fwdTo', 'stanceMs', 'mtsPrev2Cmd', 'mtsPrev2Ms', 'fpWas', 'fpNow', 'tpWas', 'tpNow', 'fFlags', 'fVel', 'echo', 'trail', 'hit', 'hitAt', 'mtsPrevDist', 'motion', 'tp']);
+    expect(keys.slice(keys.indexOf('transition') + 1)).toEqual(['cell', 'fromCell', 'land', 'sentNearMs', 'sentNearDist', 'contactSent', 'contactMs', 'apMs', 'groundDz', 'airborne', 'animAirborne', 'recallMs', 'diedMs', 'useMs', 'mtsMs', 'mtsDist', 'jumpMs', 'mtsDz', 'mtsVia', 'mtsFirst', 'apDist', 'apTo', 'mtsCmd', 'mtsPrevCmd', 'mtsPrevMs', 'mts5', 'ap5', 'apLead5', 'moveMs', 'ctl', 'keyHeld', 'smType', 'smFwd', 'smMs', 'castMs', 'stood', 'stoodMs', 'stoodAgo', 'stoodSeq', 'stoodSeqEnd', 'bodyTo', 'bodyDist', 'fwdTo', 'stanceMs', 'mtsPrev2Cmd', 'mtsPrev2Ms', 'fpWas', 'fpNow', 'tpWas', 'tpNow', 'fFlags', 'fVel', 'echo', 'trail', 'hit', 'hitAt', 'mtsPrevDist', 'motion', 'tp']);
     // Junk in each new field is nulled.
     const junk = sanitizeClientPortal({ ...sent, cell: 'C98C0021', fromCell: 'holtburg', contactSent: 1, contactMs: -4, apMs: 1e12, groundDz: 'high', airborne: 'yes', animAirborne: 0 }) as unknown as Record<string, unknown>;
     expect(junk).toMatchObject({ cell: null, fromCell: null, contactSent: null, contactMs: null, apMs: null, groundDz: null, airborne: null, animAirborne: null });
@@ -537,7 +537,7 @@ describe('portal_unasked_move — the last MoveToState and Jump sent (TELEM.unas
     // The whole body: the three new keys and nothing else beside what was there.
     expect(Object.keys(e).sort()).toEqual([
       'airborne', 'animAirborne', 'apMs', 'build', 'cell', 'contactMs', 'contactSent', 'diedMs', 'dist', 'dz', 'eid', 'era', 'fromCell', 'land', 'sentNearMs', 'sentNearDist', 'groundDz',
-      'indoors', 'jumpMs', 'mtsDist', 'mtsDz', 'mtsFirst', 'mtsMs', 'mtsVia', 'outcome', 'apDist', 'apTo', 'mtsCmd', 'mtsPrevCmd', 'mtsPrevMs', 'mts5', 'ap5', 'apLead5', 'moveMs', 'ctl', 'smType', 'smFwd', 'smMs', 'castMs', 'stood', 'stoodMs', 'stoodAgo', 'stoodSeq', 'stoodSeqEnd', 'bodyTo', 'bodyDist', 'fwdTo', 'stanceMs', 'mtsPrev2Cmd', 'mtsPrev2Ms', 'fpWas', 'fpNow', 'tpWas', 'tpNow', 'fFlags', 'fVel', 'echo', 'trail', 'hit', 'hitAt', 'mtsPrevDist', 'motion', 'recallMs', 'sameBlock', 'server', 'tp', 'trace', 'transition', 'useMs', 'via',
+      'indoors', 'jumpMs', 'mtsDist', 'mtsDz', 'mtsFirst', 'mtsMs', 'mtsVia', 'outcome', 'apDist', 'apTo', 'mtsCmd', 'mtsPrevCmd', 'mtsPrevMs', 'mts5', 'ap5', 'apLead5', 'moveMs', 'ctl', 'keyHeld', 'smType', 'smFwd', 'smMs', 'castMs', 'stood', 'stoodMs', 'stoodAgo', 'stoodSeq', 'stoodSeqEnd', 'bodyTo', 'bodyDist', 'fwdTo', 'stanceMs', 'mtsPrev2Cmd', 'mtsPrev2Ms', 'fpWas', 'fpNow', 'tpWas', 'tpNow', 'fFlags', 'fVel', 'echo', 'trail', 'hit', 'hitAt', 'mtsPrevDist', 'motion', 'recallMs', 'sameBlock', 'server', 'tp', 'trace', 'transition', 'useMs', 'via',
     ].sort());
   });
 
@@ -916,8 +916,8 @@ describe('portal_unasked_move — whose copy moved (TELEM.unasked-move-server-dr
     r.bodyMoved();
     ms.sendMovementEventNow(RUN, pos(139.7), 2000);
     clock.t += 40;
-    r.serverMoved('blip', serverFramePoint(HILL, 100, 12, 20), { indoors: false, cell: HILL, controlled: true });
-    expect(unasked()[0]).toMatchObject({ dist: 39.7, apDist: 39.7, apTo: 0, mtsCmd: 'fr', mtsPrevCmd: null, mtsPrevMs: null, mts5: 1, ap5: 1, moveMs: 40, ctl: true, castMs: 2040 });
+    r.serverMoved('blip', serverFramePoint(HILL, 100, 12, 20), { indoors: false, cell: HILL, controlled: true, keyHeld: false });
+    expect(unasked()[0]).toMatchObject({ keyHeld: false, dist: 39.7, apDist: 39.7, apTo: 0, mtsCmd: 'fr', mtsPrevCmd: null, mtsPrevMs: null, mts5: 1, ap5: 1, moveMs: 40, ctl: true, castMs: 2040 });
   });
 
   it('BUG.server-runs-through-what-holds-us: apLead5 counts the positions sent only for the copy\'s lead', () => {
@@ -985,15 +985,15 @@ describe('portal_unasked_move — whose copy moved (TELEM.unasked-move-server-dr
     r.castSent(null, null, 1);
     r.bodyMoved();
     clock.t += 50;
-    r.serverMoved('blip', serverFramePoint(HILL, 112, 12, 20), { indoors: false, cell: HILL, controlled: true });
+    r.serverMoved('blip', serverFramePoint(HILL, 112, 12, 20), { indoors: false, cell: HILL, controlled: true, keyHeld: true });
     const sent = JSON.parse(bodies[bodies.length - 1]) as Record<string, unknown>;
     const kept = sanitizeClientPortal(sent) as unknown as Record<string, unknown>;
     expect(kept).toMatchObject({
       apDist: 0, apTo: 12, mtsCmd: 'r', mtsPrevCmd: 'fr', mtsPrevMs: 50, mts5: 2, ap5: 1, moveMs: 50,
-      ctl: true, smType: 0, smFwd: 7, smMs: 50, castMs: 50,
+      ctl: true, keyHeld: true, smType: 0, smFwd: 7, smMs: 50, castMs: 50,
     });
-    const junk = sanitizeClientPortal({ ...sent, apDist: 'x', apTo: 1e9, mtsCmd: 'running', mtsPrevCmd: 7, mtsPrevMs: -1, mts5: 500, ap5: 1.5, moveMs: 'now', ctl: 1, smType: 999, smFwd: 0x10000, smMs: null, castMs: {} }) as unknown as Record<string, unknown>;
-    expect(junk).toMatchObject({ apDist: null, apTo: null, mtsCmd: null, mtsPrevCmd: null, mtsPrevMs: null, mts5: null, ap5: null, moveMs: null, ctl: null, smType: null, smFwd: null, smMs: null, castMs: null });
+    const junk = sanitizeClientPortal({ ...sent, apDist: 'x', apTo: 1e9, mtsCmd: 'running', mtsPrevCmd: 7, mtsPrevMs: -1, mts5: 500, ap5: 1.5, moveMs: 'now', ctl: 1, keyHeld: 'W', smType: 999, smFwd: 0x10000, smMs: null, castMs: {} }) as unknown as Record<string, unknown>;
+    expect(junk).toMatchObject({ apDist: null, apTo: null, mtsCmd: null, mtsPrevCmd: null, mtsPrevMs: null, mts5: null, ap5: null, moveMs: null, ctl: null, keyHeld: null, smType: null, smFwd: null, smMs: null, castMs: null });
     expect(JSON.stringify(sent).length).toBeLessThan(CLIENT_PREWORLD_MAX_BODY);
   });
 });

@@ -98,6 +98,13 @@ export interface EraWorldRules {
    */
   playerSticky: StickyRules;
   /**
+   * Letting go of a movement key while the server has control takes control back and sends a MoveToState
+   * (CameraController.keyUpTakesControl, BUG.ac1999-stop-unsent-after-stance). 1999: yes,
+   * HandleKeyboardCommand @ 0x00420050 treats a key-up as a key-down, CancelAttack included. End of
+   * retail (and the classic eras, which run its exe): no, @ 006b3690 a key-up there only leaves its list.
+   */
+  keyUpTakesControl: boolean;
+  /**
    * The degrade (LOD) pick subtracts the Degrade Distance preference from the viewer distance.
    * End of retail: GfxObjDegradeInfo::get_degrade @ 0051e4b0 (|dist| − Render::s_rDegradeDistance,
    * Config "Degrade Distance"). 1999: get_degrade @ 0x0044b6d0 compares |dist| itself, and the
@@ -260,6 +267,7 @@ export const EOR_WORLD_RULES: EraWorldRules = Object.freeze({
   selectionFlipEndCount: 5,
   skyObjectsOnTick: false,
   playerSticky: RETAIL_STICKY,
+  keyUpTakesControl: false,
   degradeDistanceShift: true,
   inventoryRequestBusy: false,
   chatHistory: Object.freeze({ unit: 'glyphs' as const, max: 10000, trimTo: 7500 }),
@@ -301,6 +309,7 @@ export const AC1999_WORLD_RULES: EraWorldRules = Object.freeze({
   selectionFlipEndCount: 3,
   skyObjectsOnTick: true,
   playerSticky: Object.freeze({ timeoutS: 5, flatSpeed: 20, heightAware: true }),
+  keyUpTakesControl: true,
   degradeDistanceShift: false,
   inventoryRequestBusy: true,
   chatHistory: Object.freeze({ unit: 'lines' as const, max: 300, trimTo: 200 }),

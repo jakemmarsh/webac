@@ -28,21 +28,21 @@
  * through the UI's own paths. Spell families are built once per spell table,
  * so each era's own table decides what exists.
  */
-import { PropertyInt, resolveVtankIds, SPELL_FLAG_SELF_TARGETED, vtItemIs, vtOption, vtStoredValue, type PlanItem, type PlanSkill, type PlanSpell, type RoutineProfile, type Stance, type VtankProfileData } from '@ac/shared';
+import { PropertyInt, VT_DAMAGE, resolveVtankIds, SPELL_FLAG_SELF_TARGETED, vtItemIs, vtOption, vtStoredValue, type PlanItem, type PlanSkill, type PlanSpell, type RoutineProfile, type Stance, type VtankProfileData } from '@ac/shared';
 import { AgentApi } from '../AgentApi.ts';
 import { beyondSetting } from '../beyondVtank.ts';
 import type { AgentItem, AgentResult, AgentSpell } from '../types.ts';
 import { buffTimeText } from '../format.ts';
-import { buildBuffFamilies, planBuffs, WEAPON_AURAS, type BuffFamilies, type WeaponAura } from './buffPlan.ts';
-import { blowPoints, buildCombatFamilies, indexMonsterTable, matchMonsterRow, petUnusable, planCombat, planPet, type CombatFamilies, type CombatInput, type CombatMonster, type MonsterFacts } from './combatPlan.ts';
+import { buildBuffFamilies, planBuffs, WEAPON_AURAS, type BuffFamilies, type BuffPlanInput, type WeaponAura } from './buffPlan.ts';
+import { blowPoints, buildCombatFamilies, indexMonsterTable, matchMonsterRow, outOfAmmo, petUnusable, planCombat, planPet, type CombatAction, type CombatFamilies, type CombatInput, type CombatMonster, type MonsterFacts } from './combatPlan.ts';
 import { FellowManager } from './fellowManager.ts';
-import { buildRechargeFamilies, manaTransferWorth, planRecharge, type RechargeFamilies } from './rechargePlan.ts';
+import { buildRechargeFamilies, manaTransferWorth, planRecharge, restoringSpell, type RechargeFamilies, type RechargeInput } from './rechargePlan.ts';
 import { planPeaSplit, type SplitTier } from './peaPlan.ts';
 import { idleCraftCategory, indexRecipes, planCraft, type CraftRow } from './craftPlan.ts';
 import { autoAttackPower } from './attackPower.ts';
 import { activeUbNet, type UbNet } from '../ubNet.ts';
 import type { HelperTarget } from './rechargePlan.ts';
-import { componentCounts, componentKey } from '../supplies.ts';
+import { componentCounts, componentKey, outOfText, shortagesOf, type Shortage, type SupplySpell } from '../supplies.ts';
 import { castConfirmed, castReplyLines, castTargetsNamed, COMPONENTS_MISSING } from './castReply.ts';
 
 /** The server's refusal for lack of mana (ACE Player_Magic, the same words on GDLE and the 1999 server). */
@@ -85,8 +85,21 @@ export function dispelOptionsAvailable(table: { spells: Map<number, { desc: stri
 }
 
 /** One thing to do, and doing it. */
+/** A spell the pack can't pay for, and what is missing. */
+export interface SpellShort { spell: string; missing: Shortage[] }
+
+/** What the macro does in place of a spell it would cast if the pack could pay for it (VtMacro.onFallback). */
+export interface SpellFallback {
+  /** "casting Force Bolt V instead of Force Bolt VI", "using Healing Kit instead of Heal Self VI", "going without Imperil Other VI". */
+  doing: string;
+  /** The spell it can't pay for. */
+  wanted: SupplySpell;
+  missing: Shortage[];
+}
+
 export interface VtStep { label: string; run: () => Promise<AgentResult>; /** A buff step's spell, for the log when it waits (fightHold). */ spell?: string; /** Only a line for the log: nothing is done, so a stall goes on (RoutineEngine.watchCombatIdle). */ note?: boolean }
 
+const VITAL_NAMES = ['health', 'stamina', 'mana'] as const;
 const num = (v: unknown, d: number): number => { const n = Number(v); return Number.isFinite(n) ? n : d; };
 /** A VTank option's value from the profile's settings (any case), else VTank's default. */
 const opt = (settings: Record<string, string | number | boolean>, name: string): string | number | boolean => {
@@ -306,7 +319,7 @@ export class VtMacro {
    * A bolt refused for the last two having done nothing is no entry here: AgentApi.boltRefused holds that, and ends it
    * when you or the monster moves.
    */
-  private blocked = new Map<number, { until: number; why: 'line' | 'range' | 'attack'; dist?: number }>();
+  private blocked = new Map<number, { until: number; why: 'line' | 'range' | 'attack'; dist?: number; said?: string }>();
   /** How long a refused order's monster is set aside (ms). */
   static readonly REFUSED_ASIDE_MS = 15_000;
   /**
@@ -319,7 +332,7 @@ export class VtMacro {
    * Monsters the last pass planned nothing for, and why, in words for the log (idleWhy). `aside`: there is nothing to do
    * about it now (setAside); not so for one whose line is still waited for (SeekLineOfFire).
    */
-  private unplanned = new Map<number, { why: string; aside: boolean }>();
+  private unplanned = new Map<number, { why: string; aside: boolean; short?: SpellShort }>();
   /** Why the last pass planned no fight at all, whatever the monster (no spell table yet, the leader past the leash), or null. */
   private passWhy: string | null = null;
   /** SeekLineOfFire moves at one monster at most this often (ms), and this many times before it only waits (and says so). */
@@ -357,6 +370,12 @@ export class VtMacro {
       ?? (rest > 0 ? `there is no line of fire to it (a wall or object between you): left alone for ${Math.ceil(rest / 1000)} s more, or until a line opens` : null)
       ?? this.unplanned.get(guid)?.why ?? VtMacro.NO_ATTACK;
   }
+  /** The attack spell the last pass had for this monster but the pack can't pay for, with what is missing; null for any other reason. */
+  spellShort(guid: number): SpellShort | null { return this.unplanned.get(guid)?.short ?? null; }
+  /** Whether the last pass that could not attack had a self heal the pack pays for. */
+  healsBySpell = false;
+  /** The last pass that looked for an attack found none, for want of components. */
+  private shortOfAttacks = false;
   private static readonly NO_ATTACK = 'the macro has nothing it can attack with (no weapon, attack spell or ammunition it can use)';
   /** The routine holds a position (or stands for a server switch): no walk off after a line of fire. */
   staysPut?: () => boolean;
@@ -611,7 +630,7 @@ export class VtMacro {
   }
   /** Buff families already said to have no self version you know (planBuffs' noSelf): said once each. */
   private noSelfNoted = new Set<number>();
-  /** [0, 1) random numbers (RandomHelperBuffs' picks). */
+  /** [0, 1) random numbers (RandomHelperBuffs' picks, the Random damage type). */
   random: () => number = Math.random;
   /** When RandomHelperBuffs may cast again. */
   private helperUntil = -Infinity;
@@ -627,6 +646,52 @@ export class VtMacro {
    * server may switch components off (require_spell_comps). Until then no tier is held back.
    */
   componentsRequired = false;
+  /** Components count: a refusal said so, and the server has not said since that it charges none (`@requirecomps off`). */
+  private chargesComponents(): boolean { return this.componentsRequired && this.api.componentsSaid() !== false; }
+  /** The spells the last list (spells()) left out because the pack can't pay for them. */
+  private unpaid: PlanSpell[] = [];
+  /** The pack's components as that list was weighed against them. */
+  private carried: ReadonlyMap<string, number> = new Map();
+
+  /** Hears what the macro does in place of a spell the pack can't pay for (RoutineEngine: said once a component). */
+  onFallback?: (f: SpellFallback) => void;
+  /** Whether that was said of this component already (its key), so it is looked for no more. */
+  fallbackTold?: (component: string) => boolean;
+  /** The components carried at each pass on a server that charges them; empty when it stopped charging. */
+  onComponents?: (carried: ReadonlyMap<string, number>) => void;
+  /** This pass's fallback, handed on at its end: with no attack to pay for either, the idle line or the danger names it (RoutineEngine.watchComponentsOut). */
+  private fallback: SpellFallback | null = null;
+  /** What was last looked at and was no fallback, by kind of step: not planned a second time every pass. */
+  private noFallback = new Map<string, { key: string; at: number }>();
+  /** A component is news again (restocked, or a new run): look at once. */
+  lookAgain(): void { this.noFallback.clear(); }
+  /** The same choice is looked at again after this long (ms): vitae, a buff worn off or the monster's distance may change it. */
+  static readonly FALLBACK_LOOK_MS = 30_000;
+
+  /**
+   * Whether the step just planned stands in for a spell the pack can't pay for: `plan` is the same planner asked again
+   * with those spells put back, so one passed over for your skill, its range, the monster's resistances or a setting is
+   * never named. `use`: the spells this kind of step may take; `chosen`: what tells one choice from the next.
+   */
+  private lookForFallback(kind: string, chosen: string, use: (s: PlanSpell) => boolean, plan: (short: PlanSpell[]) => { spell: PlanSpell; doing: string } | null): void {
+    if (this.fallback || !this.onFallback || !this.unpaid.length) return;
+    const short = this.unpaid.filter(use);
+    if (!short.length) return;
+    const key = `${chosen}|${short.length}|${short.reduce((n, s) => (n * 31 + s.id) | 0, 0)}`;
+    const last = this.noFallback.get(kind);
+    if (last?.key === key && this.now() - last.at < VtMacro.FALLBACK_LOOK_MS) return;
+    const missing = new Map<PlanSpell, Shortage[]>();
+    for (const s of short) {
+      const m = shortagesOf(this.api.spellComponents(s.id), this.carried);
+      if (m.some((x) => !this.fallbackTold?.(componentKey(x.name)))) missing.set(s, m);
+    }
+    const found = missing.size ? plan([...missing.keys()]) : null;
+    const lacks = found && missing.get(found.spell);
+    if (found && lacks) this.fallback = { doing: found.doing, wanted: { id: found.spell.id, name: found.spell.name, components: this.api.spellComponents(found.spell.id) }, missing: lacks };
+    else this.noFallback.set(kind, { key, at: this.now() });
+  }
+  /** One entry per cast of a whole round of this profile's buffs, as last planned with everything payable (supplies.ts: fewer components than that is low). */
+  buffPass: SupplySpell[] = [];
 
   /**
    * Every cast the macro makes goes through here: a components refusal teaches the macro that this
@@ -784,23 +849,79 @@ export class VtMacro {
     // PERF.routine-plan-per-frame — with no component test (no Excluded Scarab Type, the server not known to charge
     // components) the list depends on the book alone: kept while the agent's known-spell list is the same array. A
     // component test reads the pack and the formulas the server charges, which change with what you carry: built each step.
-    const plain = !no.size && !this.componentsRequired;
-    if (plain && this.spellList?.from === known) return this.spellList.out.slice();
-    const pay = this.componentsRequired ? componentPurse(this.api.inventory()) : null;
+    const charges = this.chargesComponents();
+    const plain = !no.size && !charges;
+    this.unpaid = [];
+    if (plain && this.spellList?.from === known) { this.onComponents?.(new Map()); return this.spellList.out.slice(); }
+    this.carried = charges ? componentCounts(this.api.inventory()) : new Map();
+    this.onComponents?.(this.carried);
+    const pay = charges ? purseOf(this.carried) : null;
     // The whole book: before 2026-12-08 the first 1,000 spells only (spells('', 1000)), so a high-level book (~1,500) left
     // a third of its spells, whichever came last in it, out of every planner.
     const out = known.flatMap((s) => {
       if (s.category === undefined || s.power === undefined) return [];
       // The formula the server charges, worked out once for both tests.
       const c = no.size || pay ? this.api.spellComponents(s.id) : null;
-      return (c && no.size && c.some((x) => no.has(x.toLowerCase()))) || (c && pay && !pay(c)) ? [] : [{
+      if (c && no.size && c.some((x) => no.has(x.toLowerCase()))) return [];
+      const row: PlanSpell = {
         id: s.id, name: s.name, school: fullSchoolName(s.school), category: s.category, power: s.power, self: !!s.self, buff: !!s.buff, duration: s.duration ?? 0,
         ...(s.range !== undefined ? { range: s.range } : {}), ...(s.targetType !== undefined ? { targetType: s.targetType } : {}),
-      }];
+      };
+      if (c && pay && !pay(c)) { this.unpaid.push(row); return []; }
+      return [row];
     });
     this.spellList = plain ? { from: known, out } : null;
     return plain ? out.slice() : out;
   }
+  /**
+   * The attack this monster would get if the pack could pay for it: the planner's own choice with the left-out spells
+   * put back, those short of the fewest kinds first (out of tapers and of a scarab, it is the spell that wants tapers
+   * only). Null: no components are the reason. Made once a pass: the book is weighed once for all monsters, and those of
+   * one name share the answer, a spell found for the nearer ones and none for the farther (a crowd of 25 with a book of
+   * 1,500 cost 550 ms a step without it).
+   */
+  private unpaidAttacks(base: Omit<CombatInput, 'monsters'>): (m: CombatMonster) => SpellShort | null {
+    const have = componentCounts(this.api.inventory());
+    // A spell on yourself or a boon attacks nothing.
+    const attack = (s: PlanSpell): boolean => !s.self && !s.buff;
+    const missing = new Map(this.unpaid.filter(attack).map((s) => [s, shortagesOf(this.api.spellComponents(s.id), have)]));
+    // Attack columns only: a debuff left out is not why nothing attacks it.
+    const rows = base.rows.map((r) => ({ ...r, on: r.on.filter((c) => c === 'A' || c === 'R' || c === 'S') }));
+    const lists = [...new Set([...missing.values()].map((x) => x.length))].sort((a, b) => a - b)
+      .map((n) => [...base.spells.filter(attack), ...[...missing].filter(([, x]) => x.length <= n).map(([s]) => s)]);
+    const byName = new Map<string, { dist: number; out: SpellShort | null }>();
+    return (m) => {
+      const known = byName.get(m.name);
+      if (known && (known.out ? m.dist <= known.dist : m.dist >= known.dist)) return known.out;
+      let out: SpellShort | null = null;
+      for (const spells of lists) {
+        const c = planCombat({ ...base, rows, stance: 'magic', spells, monsters: [m] });
+        const lacks = c?.kind === 'cast' ? missing.get(c.spell) : undefined;
+        if (c?.kind === 'cast' && lacks) { out = { spell: c.spell.name, missing: lacks }; break; }
+      }
+      byName.set(m.name, { dist: m.dist, out });
+      return out;
+    };
+  }
+
+  /** lookForFallback for the attack or debuff planned: the whole crowd is planned again (a ring counts it, a debuff may be another's). */
+  private lookForAttackFallback(c: Extract<CombatAction, { kind: 'cast' | 'attack' }>, tm: CombatMonster, base: Omit<CombatInput, 'monsters'>, monsters: CombatMonster[]): void {
+    const cast = c.kind === 'cast' ? c.spell : null;
+    // The Random damage type: other elements put back would change the roll, so only levels of the one cast are.
+    const random = matchMonsterRow(base.rows, tm, { settings: base.settings }).damage === VT_DAMAGE.Random;
+    const use = (s: PlanSpell): boolean => !s.self && !s.buff && (!random || s.category === cast?.category);
+    this.lookForFallback('attack', `${cast?.id ?? 'weapon'}|${tm.name}`, use, (short) => {
+      // A weapon fighter's debuffs need magic mode: asked as if in it, or the answer would only be the switch.
+      const input = { ...base, stance: 'magic' as const, spells: [...base.spells, ...short] };
+      const debuff = (s: PlanSpell): boolean => s.duration > 0;
+      let w = planCombat({ ...input, monsters });
+      if (w?.kind === 'cast' && w.target !== c.target && !debuff(w.spell)) w = planCombat({ ...input, monsters: [tm] });
+      if (w?.kind !== 'cast') return null;
+      const same = cast && (debuff(w.spell) || debuff(cast) ? w.spell.category === cast.category : true);
+      return { spell: w.spell, doing: same ? `casting ${cast.name} instead of ${w.spell.name}` : `going without ${w.spell.name}` };
+    });
+  }
+
   /** The planners' spell list with no component test, and the agent's known-spell list it was made from (spells()). */
   private spellList: { from: readonly AgentSpell[]; out: PlanSpell[] } | null = null;
 
@@ -932,8 +1053,17 @@ export class VtMacro {
     // "At or below" the percentage (VTank's RefillWornMana-Item-ManaPercent).
     const low = worn.find((w) => { const d = this.api.itemData(w.guid); const cur = d?.int[107]; const max = d?.int[108]; return cur !== undefined && max ? (cur / max) * 100 <= pct : false; });
     if (!low) return null;
-    const stone = this.items(p.vtank.consumables).find((i) => !i.equipped && !this.usedStones.has(i.guid) && (i.ints?.[107] ?? 0) > 0);
-    if (!stone) return null;
+    const listed = this.items(p.vtank.consumables).filter((i) => !i.equipped);
+    const stone = listed.find((i) => !this.usedStones.has(i.guid) && (i.ints?.[107] ?? 0) > 0);
+    if (!stone) {
+      // Out of the ones the profile lists: said once until one is carried again (none still being examined, or spent a moment ago).
+      if (this.manaOutSaid || !p.vtank.consumables.some((n) => /\bmana (?:stone|charge)/i.test(n)) || this.usedStones.size || listed.some((i) => !i.ints)) return null;
+      this.manaOutSaid = true;
+      const message = `${low.name} is at or below ${pct}% of its mana, and no charged mana stone or mana charge of the Consumables tab is in your pack: its spells end when it is empty`;
+      this.api.routineEvent(`out of mana charges: ${message}`);
+      return { label: 'mana', note: true, run: async () => ({ ok: true, message }) };
+    }
+    this.manaOutSaid = false;
     return { label: `mana: ${low.name} is low, using ${stone.name}`, run: async () => {
       // The worn items' mana will change: look again in 2 s.
       this.manaUsedAt = this.now();
@@ -942,6 +1072,8 @@ export class VtMacro {
       return this.api.useCarried(stone.guid, 'self');
     } };
   }
+  /** "Out of mana charges" was said, and none has been carried since. */
+  private manaOutSaid = false;
   /** When a stone or charge was last used (the worn items' mana is looked at again before the next). */
   private manaUsedAt = -Infinity;
   /** Mana stones used on you, waiting for the examination that says whether they still hold mana. */
@@ -1271,7 +1403,12 @@ export class VtMacro {
   }
 
   /** `boostedNav`: Boost Nav. Priority puts the route here, under the rules VTank keeps above it (recharge … the fellowship) and over Attack. */
-  decide(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, ctx: { combat: boolean; buffing: boolean; idle: boolean; boostedNav?: boolean }): VtStep | null { return this.api.readScope(() => this.decideRead(p, settings, ctx)); }
+  decide(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, ctx: { combat: boolean; buffing: boolean; idle: boolean; boostedNav?: boolean }): VtStep | null {
+    this.fallback = null;
+    const step = this.api.readScope(() => this.decideRead(p, settings, ctx));
+    if (this.fallback && !this.shortOfAttacks) this.onFallback?.(this.fallback);
+    return step;
+  }
   private decideRead(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, ctx: { combat: boolean; buffing: boolean; idle: boolean; boostedNav?: boolean }): VtStep | null {
     p = this.resolved(p);
     this.unplanned.clear();
@@ -1295,6 +1432,7 @@ export class VtMacro {
     if (net) this.takeSharedCasts(net);
     const stance: Stance = me.combatMode === 'unknown' ? 'peace' : me.combatMode;
     // Magic mode refused (no wand): spells are left out for a while (toMagic).
+    this.unpaid = [];
     const spells = this.now() < this.noMagicUntil ? [] : this.spells(p.vtank.excludedScarabs);
     const skills = this.skills();
     this.noteFights(settings);
@@ -1350,7 +1488,7 @@ export class VtMacro {
       if (b) {
         return b.why === 'line' ? `your last cast at it was refused for no line of fire: left alone for ${left(b.until)}`
           : b.why === 'range' ? `your spell doesn't reach it: left alone for ${left(b.until)}, or until it is nearer`
-          : `the client refused the attack on it: left alone for ${left(b.until)}`;
+          : `the attack on it was refused${b.said ? ` (${b.said})` : ''}: left alone for ${left(b.until)}`;
       }
       const tracked = this.targets.why(o.guid);
       if (tracked) return tracked;
@@ -1394,9 +1532,9 @@ export class VtMacro {
     if (critical) return critical;
 
     // 2. Recharge.
-    let r = planRecharge({
+    const recharge: RechargeInput = {
       vitals: { health: { cur: me.health.cur, max: me.health.max }, stamina: { cur: me.stamina.cur, max: me.stamina.max }, mana: { cur: me.mana.cur, max: me.mana.max } },
-      stance, hasTarget, settings, spells, skills, consumables: this.items(p.vtank.consumables), rechargeFamilies: fam.recharge,
+      stance, hasTarget, settings, spells, skills, unpaid: this.unpaid, cannotAttack: this.shortOfAttacks, consumables: this.items(p.vtank.consumables), rechargeFamilies: fam.recharge,
       fellows: this.withNetFellows(this.api.fellowsNear(), snap.nearby, me.guid, net), boost: this.boostPoints(settings, stance),
       // Items-tab casters whose own spell recharges (wands, Healer's Heart): rechargePlan's caster items.
       // One whose use was just refused waits (itemHeld), so it isn't wielded and used again at every step.
@@ -1404,6 +1542,12 @@ export class VtMacro {
       // The world's server family: a kit's success chance is ACE's rule or the GDLE family's (kitSuccessChance).
       server: this.api.serverFamily(),
       manaCost: (id) => this.api.manaCostOf(id, 'self')?.expected,
+    };
+    let r = planRecharge(recharge);
+    const instead = r?.kind === 'cast' ? r.spell.name : r?.kind === 'use' || r?.kind === 'item' ? r.item.name : '';
+    if (stance === 'magic' && r?.kind !== 'stance') this.lookForFallback('recharge', `${instead}|${r?.why ?? ''}|${VITAL_NAMES.map((v) => Math.floor((me[v].cur * 20) / Math.max(1, me[v].max))).join()}`, (s) => fam.recharge.bySpell.has(s.id), (short) => {
+      const w = planRecharge({ ...recharge, spells: [...spells, ...short], unpaid: [] });
+      return w?.kind === 'cast' ? { spell: w.spell, doing: instead ? `${r?.kind === 'cast' ? 'casting' : 'using'} ${instead} instead of ${w.spell.name}` : `going without ${w.spell.name}` } : null;
     });
     // The same potion, elixir or food again within RECHARGE_REUSE_MS and its vital no higher than before the last one: that
     // use didn't land (a refusal, a busy client), so it is held for that long rather than sent twice a second. "Bulwark
@@ -1481,6 +1625,8 @@ export class VtMacro {
     if (ctx.boostedNav) return null;
 
     // 7. A pet when the fight is big enough, then combat.
+    // One roll a pass, so the fallback's second look picks the same element (Random damage type).
+    let roll: number | null = null;
     const combatBase = (): Omit<CombatInput, 'monsters'> => {
       const wieldedItems = this.api.inventory().filter((i) => i.where === 'equipped');
       const itemNames = p.vtank.items.map((x) => x.name);
@@ -1490,6 +1636,7 @@ export class VtMacro {
         // The entries with their object ids: an entry added from the pack means THAT object (BUG.vtank-same-name-weapon-swap).
         itemEntries: p.vtank.items,
         wielded: { weapon: wieldedWeapon(wieldedItems)?.item.name, offhand: wornShield(wieldedItems)?.name },
+        random: () => (roll ??= this.random()),
         stance, settings, castLog: this.castLog, now: this.now(), selectedGuid: this.api.selectedGuid(), families: fam.combat,
         ...(this.monsterFacts ? { monsterFacts: this.monsterFacts } : {}),
         ...(this.specialAmmo?.size ? { specialAmmo: (n: string) => this.specialAmmo?.get(n.toLowerCase()) ?? 0 } : {}),
@@ -1513,9 +1660,11 @@ export class VtMacro {
       if (loading) return { label: 'combat: reading the monster table', run: async () => { await loading; return { ok: true, message: 'monster table read' }; } };
       const c = planCombat({ ...combatBase(), monsters });
       if (c) {
+        this.shortOfAttacks = false;
         const waits = held?.();
         if (waits) return waits;
         const tm = monsters.find((m) => m.guid === (c as { target?: number }).target);
+        if (tm && (c.kind === 'cast' || c.kind === 'attack')) this.lookForAttackFallback(c, tm, combatBase(), monsters);
         const name = tm?.name;
         if (name && 'target' in c) this.fought.set(c.target, { name, at: this.now() });
         // The monster acted on: the sticky last target, and the one the HP tracker follows.
@@ -1582,7 +1731,7 @@ export class VtMacro {
           if (!same && res.ok) this.lastAttack = { guid: c.target, at: this.now() };
           if (!res.ok) {
             // Refused (another floor, a drop, a fellow left behind, not attackable): the next monster, not the same order again.
-            if (!res.targetGone) this.blocked.set(c.target, { until: this.now() + VtMacro.REFUSED_ASIDE_MS, why: 'attack' });
+            if (!res.targetGone) this.blocked.set(c.target, { until: this.now() + VtMacro.REFUSED_ASIDE_MS, why: 'attack', said: res.message.split('\n')[0].replace(/\.$/, '') });
             return res;
           }
           // Watched in half-second slices: a vital under its own mark (Recharge-Norm-*: the vitals-low event wakes only at
@@ -1630,6 +1779,9 @@ export class VtMacro {
 
     // No attack to make on what is left (its row attacks nothing, or nothing castable, wieldable or loaded does it).
     if (hasTarget) {
+      this.healsBySpell = !!restoringSpell('health', { spells, skills, settings, rechargeFamilies: fam.recharge });
+      const unpaidAttack = this.unpaid.length ? this.unpaidAttacks(combatBase()) : null;
+      this.shortOfAttacks = false;
       const min = Number(opt(settings, 'AttackMinimumDistance')) || 0;
       for (const m of monsters) {
         if (this.unplanned.has(m.guid)) continue;
@@ -1638,6 +1790,10 @@ export class VtMacro {
         const row = matchMonsterRow(p.vtank.monsters, m, { settings });
         const attacks = row.on.some((c) => c === 'A' || c === 'R' || c === 'S');
         const magic = this.noMagicUntil - this.now();
+        const short = attacks && unpaidAttack ? unpaidAttack(m) : null;
+        if (short) { this.unplanned.set(m.guid, { why: `the macro is ${outOfText(short.spell, short.missing)}, and has no other attack`, aside: true, short }); this.shortOfAttacks = true; this.targets.rest(); continue; }
+        const bow = attacks ? this.api.inventory().find((i) => i.where === 'equipped' && ((i.itemType ?? 0) & 0x100) !== 0 && !/MissileAmmo/.test(i.slot ?? '')) : undefined;
+        if (bow && outOfAmmo(this.items(), this.items().find((i) => i.guid === bow.guid))) { this.unplanned.set(m.guid, { why: `your ${bow.name} is out of ammunition: nothing you carry fits it`, aside: true }); continue; }
         this.unplanned.set(m.guid, { why: !attacks ? `its Monsters tab row ("${row.name}") has no attack column (A, R or S) on` : `${VtMacro.NO_ATTACK}${magic > 0 ? `; spells are left out for ${Math.ceil(magic / 1000)} s more, as the server refused magic mode` : ''}`, aside: true });
       }
     }
@@ -1757,7 +1913,7 @@ export class VtMacro {
       }
       return best?.w ?? null;
     };
-    const b = planBuffs({
+    const buffInput: BuffPlanInput = {
       spells, skills, settings, idle: idleSlot && ctx.idle, families: fam.buff, level, wielded: [...new Set(buffWeapons.map((w) => w.kind))],
       active: this.api.activeSpellsNow(), extraBuffs: p.vtank.extraBuffs, blacklistedBuffs: p.vtank.blacklistedBuffs,
       recastExtra: this.now() < this.recastUntil ? Math.max(0, Number(opt(settings, 'BuffCastRecast_Seconds')) || 0) : 0,
@@ -1774,7 +1930,8 @@ export class VtMacro {
       },
       castsOnYou: (s) => this.api.castsOnYou(s),
       minChance: Math.max(0, Number(beyondSetting(settings, 'BuffMinLandChance')) || 0) / 100,
-    });
+    };
+    const b = planBuffs(buffInput);
     // A family you know only Other spells of: said once (not every buff cycle), never cast on you.
     const unsaid = b.noSelf.filter((x) => !this.noSelfNoted.has(x.category));
     if (unsaid.length) {
@@ -1795,6 +1952,18 @@ export class VtMacro {
     b.due = b.due.filter((x) => !noWeapon(x)); b.wanted = b.wanted.filter((x) => !noWeapon(x));
     // Nothing worn for an armor buff to go on: the server would enchant nothing, so it is never due.
     if (!this.wornVestments().length) { b.due = b.due.filter((x) => x.target !== 'armor'); b.wanted = b.wanted.filter((x) => x.target !== 'armor'); }
+    // A due buff at a lower level, or left out, for want of components.
+    if (!idleSlot) this.lookForFallback('buff', b.due.map((x) => x.spell.id).join(), (s) => s.buff, (short) => {
+      const cats = new Set(short.map((s) => s.category));
+      const w = planBuffs({ ...buffInput, spells: [...spells.filter((s) => cats.has(s.category)), ...short] })
+        .due.find((x) => short.includes(x.spell) && !noWeapon(x) && (x.target !== 'armor' || this.wornVestments().length > 0));
+      if (!w) return null;
+      const lower = b.wanted.find((x) => x.spell.category === w.spell.category);
+      return { spell: w.spell, doing: lower ? `casting ${lower.spell.name} instead of ${w.spell.name}` : `going without ${w.spell.name}` };
+    });
+    // Kept while the pack can't pay for all of it: the round it is short for, not the few buffs left payable.
+    const pass = b.wanted.flatMap((x) => Array<SupplySpell>(x.target === 'weapon' && !x.spell.self ? takers(x.aura).length : 1).fill({ id: x.spell.id, name: x.spell.name, components: this.api.spellComponents(x.spell.id) }));
+    if (!this.unpaid.length || pass.length >= this.buffPass.length) this.buffPass = pass;
     /** An item buff: a bane on the armor, or a weapon spell cast at a weapon (not an Aura on yourself). */
     const onItem = (x: { target: string; spell: PlanSpell }, w: ItemRef | null): 'weapon' | 'armor' | null => (x.target === 'armor' ? 'armor' : x.target === 'weapon' && w && !x.spell.self ? 'weapon' : null);
     const toMagicFirst = (label: string): VtStep | null => (stance !== 'magic' ? this.toMagic(p, `${label}: switching to magic mode to cast`) : null);
@@ -2143,7 +2312,10 @@ export class VtMacro {
  * plural ("Prismatic Tapers"), so names compare without a trailing "s".
  */
 export function componentPurse(inventory: Array<{ name: string; stack?: number; where?: string }>): (components: string[]) => boolean {
-  const have = componentCounts(inventory);
+  return purseOf(componentCounts(inventory));
+}
+/** The same over a pack already counted. */
+function purseOf(have: ReadonlyMap<string, number>): (components: string[]) => boolean {
   return (components) => {
     const need = new Map<string, number>();
     for (const c of components) { const k = componentKey(c); need.set(k, (need.get(k) ?? 0) + 1); }

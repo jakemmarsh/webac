@@ -38,7 +38,7 @@ import { MOTION_SKILL_HEAL_SELF } from './stanceMotion.ts';
 import { itemsText, lossText, parseDeathBroadcast, parseDeathLoss, parseFellowDied, parseVictimDeathLine, type DeathLoss } from './deathLines.ts';
 import { APPRAISAL_SKILL_NAMES, ATTRIBUTE_NAMES, VITAL_NAMES } from '../ui/examine/appraisalFormat.js';
 import { dropDamage, fallBudget, fallModelFor, GRAVITY, isDrop, reaimJump, safeDropHeight, type FlightBody, type JumpKit, type JumpSpec } from './jumpPlan.js';
-import type { RouteCutOff, RouteGap } from './cellPath.js';
+import { CLOSED_DOOR_M, type RouteCutOff, type RouteGap } from './cellPath.js';
 import { CELL_LENGTH, mapCoordinateText, mapCoordsOfCell } from '../ui/MapMarkers.js';
 import { IN_TOWN_UNITS, nearestTownOf, townInName } from './towns.js';
 import { ammoInUse, ammoLowText, spareAmmo } from './ammo.js';
@@ -56,7 +56,8 @@ import type { RoutineSyncResult } from './RoutineSync.ts';
 import type { ConfirmedLogoutOutcome } from '../session/LogoutFlow.js';
 import { vtankExprHost, vtankExpressions } from './VtankExprHost.ts';
 import { CAST_NOT_LANDED, COMPONENTS_MISSING, SPELL_NOT_KNOWN } from './macro/castReply.ts';
-import { missingComponents, SupplyWatch, type SupplySpell } from './supplies.ts';
+import { doorLock } from './routeNodes.ts';
+import { missingComponents, outOfText, shortages, OUT_HOLD_MS, SupplyWatch, type SupplySpell } from './supplies.ts';
 import { fitPreset, pickPreset, type PresetGear } from './routinePreset.ts';
 import { gatherLoadout } from './macro/defaultLoadout.ts';
 import { fellowVitaeText, vitaeBuffName, vitaeHeadline, VITAE_SPELL, type FellowshipXpState, type VitaeState } from './vitaeFacts.ts';
@@ -2048,6 +2049,18 @@ export class AgentApi {
   cooldownRemaining(cooldownId: number): number { return this.host.cooldownRemaining?.(cooldownId) ?? 0; }
   packs(): ReturnType<NonNullable<AgentHost['packs']>> { return this.host.packs?.() ?? []; }
   spellComponents(spellId: number): string[] { return this.host.spellComponents?.(spellId) ?? []; }
+  /** Whether the server charges spell components, in its own words; undefined: it said nothing (ACE when it does charge them). */
+  componentsSaid(): boolean | undefined {
+    const said = this.host.spellComponentsRequired?.();
+    if (said !== false) this.componentsWordStale = false;
+    return this.componentsWordStale ? undefined : said;
+  }
+  /**
+   * It said it charges none and has since refused a cast for want of them (`@modifybool require_spell_comps true` tells
+   * nobody already in the world): the refusal is the newer word, until it says something else. Else the macro takes the
+   * spell for payable and is refused once a second, the kits never reached (seen live, 2026-12-26).
+   */
+  private componentsWordStale = false;
   fellowshipInfo(): FellowshipInfo | null { return this.host.fellowshipInfo?.() ?? null; }
   itemSlots(): ReturnType<NonNullable<AgentHost['itemSlots']>> { return this.host.itemSlots?.() ?? []; }
   /** Split `amount` off a stack into the main pack (VTank splits a stack before a recipe that uses one on itself; UB's AutoVendor before selling part). */
@@ -2284,8 +2297,8 @@ export class AgentApi {
    * A vitals-low / fellow-low event: which vital it is about (yours, or a fellow's health) and the level it fell
    * below (the mark, or for a big single hit where the hit found it). Keyed by event seq; staleVital reads it.
    */
-  private vitalEvents = new Map<number, { k: 'health' | 'mana' | 'stamina'; mark: number; fellow?: number; hit?: boolean; critical?: boolean; crossed?: boolean }>();
-  private pushVital(type: 'vitals-low' | 'fellow-low', text: string, about: { k: 'health' | 'mana' | 'stamina'; mark: number; fellow?: number; hit?: boolean; critical?: boolean; crossed?: boolean }): void {
+  private vitalEvents = new Map<number, { k: 'health' | 'mana' | 'stamina' | 'components'; mark: number; fellow?: number; hit?: boolean; critical?: boolean; crossed?: boolean }>();
+  private pushVital(type: 'vitals-low' | 'fellow-low' | 'supplies-low', text: string, about: { k: 'health' | 'mana' | 'stamina' | 'components'; mark: number; fellow?: number; hit?: boolean; critical?: boolean; crossed?: boolean }): void {
     // Known before push hands the event to the waiters: a critical one wakes every wait (matches).
     this.vitalEvents.set(this.seqN + 1, about);
     this.push(type, text, about.fellow);
@@ -2301,7 +2314,7 @@ export class AgentApi {
   private staleVital(e: AgentEvent): boolean {
     if (e.type !== 'vitals-low' && e.type !== 'fellow-low') return false;
     const about = this.vitalEvents.get(e.seq);
-    if (!about) return false;
+    if (!about || about.k === 'components') return false;
     // A newer alarm of the same kind about the same vital says it better ("health 93/156" after a heal and a new fall
     // to 80 is history).
     // A big hit that also crossed the 60% line (one event since 2026-10-18) says the line too.
@@ -4589,7 +4602,8 @@ export class AgentApi {
   private matches(e: AgentEvent, f: AgentWaitFilter): boolean {
     // Your death and your health at the critical line wake every wait, whatever it asked for: a flee walk took Arcanist
     // from 146 to 26 under a types=task-done,fellow-low,death wait (2026-10-16 19:58Z).
-    if (e.type === 'death' || (e.type === 'vitals-low' && this.vitalEvents.get(e.seq)?.critical)) return true;
+    // So does a routine left with no component for any attack or heal while monsters hit you (componentsDanger).
+    if (e.type === 'death' || ((e.type === 'vitals-low' || e.type === 'supplies-low') && this.vitalEvents.get(e.seq)?.critical)) return true;
     if (f.marksOnly && e.type === 'vitals-low') {
       const s = this.selfNow();
       return f.healthBelow != null && !!s && s.health.max > 0 && this.vitalEvents.get(e.seq)?.k === 'health' && s.health.current / s.health.max < f.healthBelow;
@@ -4963,14 +4977,74 @@ export class AgentApi {
    * them until one is seen open. Each walk_to and attack run-up in Mountain Keep planned through Door #701d2021 again,
    * walked to it, used it and tried the Vault Key on it once more (2026-10-16 16:34–16:47Z, both players).
    */
-  private lockedDoors = new Map<number, { cell: number; x: number; y: number; z: number; why: string; at: number; sides: Array<'front' | 'back'>; tries: number }>();
-  /** Which side of door `g` (its heading, AgentHostObject.facing) point `p` (global) is on; null when the host can't say. */
-  private doorSide(g: number, p: { x: number; y: number }): 'front' | 'back' | null {
+  private lockedDoors = new Map<number, { cell: number; x: number; y: number; z: number; why: string; at: number; sides: Array<'front' | 'back'>; keys: number[]; looked?: boolean }>();
+  /** How far (m) point `p` (global) is in front of door `g`'s plane (its heading, AgentHostObject.facing), behind it negative; null when the host can't say. */
+  private doorAhead(g: number, p: { x: number; y: number }): number | null {
     const o = this.host.object(g);
     if (!o?.cell || !o.facing) return null;
     const d = toGlobal(o.cell, o.x, o.y);
     // ACE GetRelativeDir: dot(source − door, heading) >= 0 is Front.
-    return (p.x - d.x) * o.facing.x + (p.y - d.y) * o.facing.y >= 0 ? 'front' : 'back';
+    return (p.x - d.x) * o.facing.x + (p.y - d.y) * o.facing.y;
+  }
+  /**
+   * Which side of door `g` point `p` is on. A leaf can hang back from the door's origin: Dryreach's gates (Setup 0x02000281)
+   * stop a body coming from the front up to 0.21 m past it, and from behind 0.9–1.45 m short, so behind is past DOOR_BEHIND_M.
+   */
+  private doorSide(g: number, p: { x: number; y: number }): 'front' | 'back' | null {
+    const m = this.doorAhead(g, p);
+    return m === null ? null : m >= -AgentApi.DOOR_BEHIND_M ? 'front' : 'back';
+  }
+  /** Farther than this (m) past a door's plane is behind it (doorSide). */
+  static readonly DOOR_BEHIND_M = 0.4;
+  /** The other side of a gate out on the landscape is where you stand only this near it (m): its plane goes on past the wall. */
+  static readonly GATE_SIDE_M = 6;
+  /** Behind a gate and this near it (m), the way through it is looked for at once. */
+  static readonly GATE_BESIDE_M = 12;
+  /** The ground behind a gate is looked for this far (m) past its plane (walkTo startGates). */
+  static readonly GATE_BEHIND_M = 3;
+  /** How long (ms) a door found locked is taken for locked with no news of it: ACE and the 1999 server lock and unlock them again. */
+  static readonly LOCKED_DOOR_MEMORY_MS = 10 * 60_000;
+  /** The keys you carry (by name). */
+  private keysCarried(): AgentItem[] { return this.hostInventory().filter((i) => /\bkey\b/i.test(i.name)); }
+  /** The locked doors the last planned route goes through from behind (planRoute): the walk uses them again. */
+  private fromBehind = new Set<number>();
+  /** When each door's lock was last asked about (askLocks). */
+  private readonly lockAsked = new Map<number, number>();
+  /** A door's lock is asked about again after this long (ms), and one appraised within it is not asked about. */
+  static readonly LOCK_ASK_MS = 30_000;
+  /** At most this many doors are asked about at once, nearest first. */
+  static readonly LOCK_ASK_MAX = 16;
+  /**
+   * Look at these shut doors as a player examines one before walking round a town wall to it: ACE and GDLE answer with
+   * Locked (PropertyBool 3) from any distance. Quiet, and not where the server turns you to what you look at (AC1999,
+   * backgroundAppraise): there each door is tried by hand. The answers are read by lockedByLook and lockedClosed.
+   */
+  private askLocks(guids: number[]): void {
+    const now = this.host.now();
+    for (const g of guids.slice(0, AgentApi.LOCK_ASK_MAX)) {
+      if (now - (this.lockAsked.get(g >>> 0) ?? -Infinity) < AgentApi.LOCK_ASK_MS || (this.lockLook(g)?.at ?? -Infinity) > now - AgentApi.LOCK_ASK_MS) continue;
+      if (!this.backgroundAppraise(g)) return;
+      this.lockAsked.set(g >>> 0, now);
+    }
+  }
+  /** What the last look at door `g` said of its lock, and when; null when none has (or it failed). */
+  private lockLook(g: number): { locked: boolean; at: number } | null {
+    const d = this.appraisalOf(g);
+    if (!d || d.failed || d.at === undefined) return null;
+    return { locked: doorLock(d).locked, at: d.at };
+  }
+  /** Note as locked (from its front) each of these doors a look lately found locked; one you carry an untried key for is still tried. */
+  private lockedByLook(guids: Iterable<number>): void {
+    const now = this.host.now();
+    let keys: AgentItem[] | null = null; // the pack, read once and only if a look says locked
+    for (const g of guids) {
+      const l = this.lockLook(g), o = this.host.object(g), was = this.lockedDoors.get(g >>> 0);
+      // Without its heading the client can't say which side opens by hand (ACE Door.ActOnUse): the walk tries it.
+      if (!l?.locked || now - l.at > 2 * AgentApi.LOCK_ASK_MS || !o?.cell || !o.facing || this.doorOpenNow(g)) continue;
+      if ((keys ??= this.keysCarried()).some((k) => !was?.keys.includes(k.guid))) continue;
+      this.lockedDoors.set(g >>> 0, was ? { ...was, at: Math.max(was.at, l.at) }
+        : { cell: o.cell >>> 0, ...toGlobal(o.cell, o.x, o.y), z: o.z, why: 'locked', at: l.at, sides: ['front'], keys: [], looked: true });
+    }
   }
   /** The guids of the locked doors the last planRoute found the only way through (no route round them), else null. */
   private lastLockedOnly: number[] | null = null;
@@ -4990,18 +5064,39 @@ export class AgentApi {
    * behind`, GetRelativeDir's Back quadrant), so Mountain Keep's prison door #701d2021 ("doorprisonlockedgood", reset
    * 300 s) answered Bulwark "locked" all session from the hall while Arcanist, on its far side, walked straight through it
    * (2026-10-19 16:51:05Z). A side is the door's front or back (its heading) that each "locked" answer came from; a
-   * door answered locked only from the other side, once, is tried from this one. Without the door's heading: locked.
+   * door answered locked only from the other side is tried from this one. Without the door's heading: locked.
+   * A gate out on the landscape counts as behind you only from beside it: its plane says nothing of which side of the wall
+   * you are on. From Dryreach's east gate you are "behind" the planes of the south, west and north ones, so a walk after
+   * one refused at all four went round to three of them again (2026-12-26 03:25:29Z). A way through one from behind is
+   * found by the walk's search (walkTo startGates) or its doorway route (planRoute), whichever side you set off from.
    */
   private lockedClosed(from?: { x: number; y: number }): Array<{ guid: number; cell: number; x: number; y: number; z: number }> {
     const out: Array<{ guid: number; cell: number; x: number; y: number; z: number }> = [];
+    this.lockedByLook([...this.lockedDoors.keys()]);
+    const now = this.host.now();
+    const keys = this.lockedDoors.size ? this.keysCarried() : [];
     for (const [g, d] of this.lockedDoors) {
-      if (this.doorOpenNow(g)) { this.lockedDoors.delete(g); continue; }
-      // Locked from both sides, or tried twice: locked from everywhere (a far end of your side can lie past the door's plane).
-      const side = from && d.sides.length && d.tries < 2 ? this.doorSide(g, from) : null;
+      // Open, or a look since says it is unlocked, or nothing said of it for a while: not known locked any more.
+      const look = this.lockLook(g);
+      if (this.doorOpenNow(g) || (look && !look.locked && look.at > d.at) || now - d.at > AgentApi.LOCKED_DOOR_MEMORY_MS) { this.lockedDoors.delete(g); continue; }
+      // A key you carry that has not been tried on it: it may open.
+      if (keys.some((k) => !d.keys.includes(k.guid))) continue;
+      const near = (d.cell & 0xffff) >= 0x100 || (!!from && Math.hypot(d.x - from.x, d.y - from.y) < AgentApi.GATE_SIDE_M);
+      const side = from && near && d.sides.length ? this.doorSide(g, from) : null;
       if (side && !d.sides.includes(side)) continue;
       out.push({ guid: g, cell: d.cell, x: d.x, y: d.y, z: d.z });
     }
     return out;
+  }
+  /** A known locked door that opens by hand from behind, as far as is known: its heading known, and no refusal from there. */
+  private opensFromBehind(g: number): boolean {
+    const d = this.lockedDoors.get(g >>> 0);
+    return !!d && d.sides.length > 0 && !d.sides.includes('back') && !!this.host.object(g)?.facing;
+  }
+  /** Whether you stand behind door `g`, where a locked one opens by hand (no refusal from there known). */
+  opensFromHere(g: number): boolean {
+    const me = this.me(), d = this.lockedDoors.get(g >>> 0);
+    return !!me && !d?.sides.includes('back') && this.doorSide(g, me.g) === 'back';
   }
   /** How often (ms) the tick looks for a door found locked that stands open now. */
   static readonly LOCKED_DOOR_WATCH_MS = 1000;
@@ -5023,19 +5118,18 @@ export class AgentApi {
     }
   }
   /** Note door `g` as locked (its reply `why`). */
-  private noteLockedDoor(g: number, why: string): void {
+  private noteLockedDoor(g: number, why: string, keys: number[] = []): void {
     const o = this.host.object(g);
     if (!o?.cell || this.doorOpenNow(g)) return;
     const p = toGlobal(o.cell, o.x, o.y);
     const was = this.lockedDoors.get(g >>> 0);
-    // The side it answered from (the Use walked you up to it), and how many tries (its two lines a moment apart are one).
+    // The side it answered from (the Use walked you up to it).
     const me = this.me();
     const sides = [...(was?.sides ?? [])];
     const side = me ? this.doorSide(g, me.g) : null;
     if (side && !sides.includes(side)) sides.push(side);
     const now = this.host.now();
-    const tries = (was?.tries ?? 0) + (!was || now - was.at > AgentApi.LOCKED_DOOR_SAME_TRY_MS ? 1 : 0);
-    this.lockedDoors.set(g >>> 0, { cell: o.cell >>> 0, ...p, z: o.z, why: was && /key doesn't fit/i.test(was.why) && !/key doesn't fit/i.test(why) ? was.why : why, at: now, sides, tries });
+    this.lockedDoors.set(g >>> 0, { cell: o.cell >>> 0, ...p, z: o.z, why: was && /key doesn't fit/i.test(was.why) && !/key doesn't fit/i.test(why) ? was.why : why, at: now, sides, keys: [...new Set([...(was?.keys ?? []), ...keys])] });
   }
   /**
    * A door's locked reply in the chat: the door is the nearest shut one within reach on your storey (the server answers
@@ -5049,10 +5143,15 @@ export class AgentApi {
     if (!me) return;
     const door = this.nearby(AgentApi.LOCKED_DOOR_NEAR_M).find((o) => o.kind === 'door' && !o.open && Math.abs(o.dz) < AgentApi.DOOR_STOREY_M);
     if (!door || (locked && locked[1].toLowerCase() !== 'door' && locked[1].toLowerCase() !== door.name.toLowerCase())) return;
-    this.noteLockedDoor(door.guid, noFit ? "the key doesn't fit this lock" : 'locked');
+    // The answer names no key: it is the one used last on this door.
+    this.noteLockedDoor(door.guid, noFit ? "the key doesn't fit this lock" : 'locked', noFit && this.keyUsed?.on === door.guid >>> 0 ? [this.keyUsed.key] : []);
   }
-  /** A door's "locked" lines this close together (ms) are one try (the walk's Use, then its key's). */
-  static readonly LOCKED_DOOR_SAME_TRY_MS = 15_000;
+  /** The item last used on something, and on what (a key's "doesn't fit" says neither). */
+  private keyUsed: { key: number; on: number } | null = null;
+  private useItemWith(item: number, target: number): boolean {
+    this.keyUsed = { key: item >>> 0, on: target >>> 0 };
+    return this.host.useWithTarget(item, target);
+  }
   /** A locked door's reply comes with you this near it (m): the Use walks you there first. */
   static readonly LOCKED_DOOR_NEAR_M = 4;
   /** The doors found locked since `t` (an action's own walk that ran out of time on the way round them), as a sentence; else "". */
@@ -5080,7 +5179,7 @@ export class AgentApi {
     const front = d?.sides.length === 1 ? d.sides[0] === 'front' : null;
     const other = front !== null && f ? compassPoint(bearing({ x: 0, y: 0 }, front ? { x: -f.x, y: -f.y } : f)) : null;
     // From behind it a locked door opens, so one that refused there does not open from its front either.
-    const side = front === false ? '' : `${other ? `It was tried from this side only: many locked doors open by hand from the other (${other}) side` : 'Many locked doors open by hand from their other side'}, so somebody there may open it. `;
+    const side = front === false ? '' : `${other ? `It was ${d?.looked ? 'examined' : 'tried from this side only'}: many locked doors open by hand from the other (${other}) side` : 'Many locked doors open by hand from their other side'}, so somebody there may open it. `;
     return `${side}The right key or a lockpick used on it (ac_use_on) may open it too${d && d.why !== 'locked' ? ` (${d.why})` : ''}; the walk goes through once it stands open`;
   }
 
@@ -7034,8 +7133,18 @@ export class AgentApi {
     let spell: string | null = null;
     let spellShort = '';
     for (const f of AgentApi.RESTORE_SPELLS[vital]) {
-      const known = this.host.spells().filter((s) => f.re.test(s.name));
+      let known = this.host.spells().filter((s) => f.re.test(s.name));
       if (!known.length) continue;
+      let named = false;
+      // No components for it on a server known to charge them: no offer (a level the pack does pay for still is one).
+      if (this.supplyWatch.charges(this.componentsSaid())) {
+        const inv = this.hostInventory();
+        const paid = known.filter((s) => !shortages(this.spellComponents(s.id), inv).length);
+        if (!paid.length) { const s = known.reduce((a, b) => ((b.level ?? 0) < (a.level ?? 0) ? b : a)); spellShort = `you know ${s.name} but are ${outOfText(s.name, shortages(this.spellComponents(s.id), inv))}`; continue; }
+        // ac_cast takes the family's highest level, components or not: the hint names the level the pack pays for.
+        named = paid.length < known.length;
+        known = paid;
+      }
       // The level ac_cast takes for the family: the highest you land often enough, else the likeliest.
       const ranked = [...known].sort((a, b) => (b.level ?? 0) - (a.level ?? 0));
       const pick = ranked.find((s) => { const c = this.castChanceOf(s)?.chance; return c === undefined || c >= AgentApi.BUFF_MIN_CHANCE; }) ?? ranked[0];
@@ -7044,7 +7153,7 @@ export class AgentApi {
       const row = vital === 'mana' ? this.host.spellTableData?.()?.spells.get(pick.id) : undefined;
       const fam = row ? rechargeFamilyOf(row) : null;
       if (me && fam?.source === 'stamina' && !manaTransferWorth(fam, me.stamina.current, cost?.expected)) { spellShort = `you know ${pick.name}, but at ${me.stamina.current} stamina it would give less than it takes: bring your stamina back first`; continue; }
-      spell = `ac_cast spell="${f.family}" target=self (${pick.name}; you're standing, as a cast needs)`;
+      spell = `ac_cast spell="${named ? pick.name : f.family}" target=self (${pick.name}; you're standing, as a cast needs)`;
       break;
     }
     // Kits heal health only; drinks by the vital their name says (routineSupplies.supplyOf), strongest first.
@@ -8176,7 +8285,7 @@ export class AgentApi {
     const weN = this.weenieErrorN;
     const doneN = this.useDoneN;
     const mark = this.useMark();
-    if (!this.host.useWithTarget(i, t)) {
+    if (!this.useItemWith(i, t)) {
       const said = this.replyLines(since);
       return { ok: false, message: `${itemName} not used on ${targetName}: your client refused to send it${said.length ? ` (${said.join('; ')})` : ' (another use or item move of yours is still waiting for the server)'}` };
     }
@@ -8805,7 +8914,7 @@ export class AgentApi {
     if (me && (t >>> 0) === (me.guid >>> 0) && me.combatMode !== 'peace' && this.isHealingKit(i) && this.host.stanceHasMotion?.(MOTION_SKILL_HEAL_SELF) === false) {
       return { ok: false, message: `${this.nameOf(i)} not used: on this world a kit's bandaging can only be done out of a combat stance (your ${me.combatMode} stance has no such motion, and the server would end the use in silence after 15 s). Go to peace mode first` };
     }
-    return this.host.useWithTarget(i, t)
+    return this.useItemWith(i, t)
       ? { ok: true, message: `using ${this.nameOf(i)} on ${this.nameOf(t)}` }
       : { ok: false, message: 'use-with refused' };
   }
@@ -8844,7 +8953,7 @@ export class AgentApi {
     // A kit on yourself in a stance with no bandaging motion (the AC1999 table): peace first (peaceForKit).
     const peace = !plain && t !== null ? await this.peaceForKit(i, t, `${what} not used`) : null;
     if (peace && 'ok' in peace) return peace;
-    const sent = plain ? this.host.use(i) : this.host.useWithTarget(i, t!);
+    const sent = plain ? this.host.use(i) : this.useItemWith(i, t!);
     if (!sent) return { ok: false, message: `${what} not used: your client refused to send it (another use or item move of yours is still waiting for the server)` };
     const end = this.host.now() + AgentApi.RESUME_ATTACK_WAIT_MS;
     await sleep(0);
@@ -9515,7 +9624,11 @@ export class AgentApi {
         const now = this.host.now();
         if (!r.ok && COMPONENTS_MISSING.test(r.message)) {
           this.supplyWatch.noteRefused(sp, now);
+          this.componentsWordStale = this.host.spellComponentsRequired?.() === false;
           if (!byHand) this.routineOutOfComponents(sp, now);
+          // The server names no component: what the pack is short of, by the formula it charges.
+          const lacks = shortages(sp.components, this.hostInventory());
+          if (lacks.length) return { ...r, message: `${r.message}\n  you are ${outOfText(sp.name, lacks)}` };
         } else if (r.ok && /^casting /i.test(r.message)) this.supplyWatch.noteCast(sp, now, !short.length);
       }
       return r;
@@ -9529,6 +9642,14 @@ export class AgentApi {
   private supplyFor: number | null = null;
   /** The trained skills by name, read again this often (ms): the whole skill list is built per read. */
   private trainedMemo: { at: number; names: Set<string> } | null = null;
+  /** The last tick not in the world (the login's portal space, a portal). */
+  private notInWorldAt = -Infinity;
+  /**
+   * How long after arriving a silent server may still say it charges no components: ACE sends that only once the login's
+   * portal space ends (GameActionLoginComplete.cs:18 SendPropertyUpdatesAndOverrides), so a components line before it
+   * would call a pack "OUT" that needs none (seen live, 2026-12-26).
+   */
+  static readonly COMPONENTS_WORD_MS = 5000;
   static readonly SUPPLY_LOOK_MS = 3000;
   static readonly TRAINED_REREAD_MS = 30_000;
 
@@ -9553,7 +9674,8 @@ export class AgentApi {
     const { crossed } = this.supplyWatch.look({
       now, items: this.hostInventory(), trained: (s) => names.has(s), strongest: () => this.strongestSpells(names),
       booster: (g) => this.appraisalOf(g)?.int?.[89],
-      ...(this.host.spellComponentsRequired ? (() => { const r = this.host.spellComponentsRequired!(); return r === undefined ? {} : { componentsRequired: r }; })() : {}),
+      ...(this.componentsSaid() === undefined ? {} : { componentsRequired: this.componentsSaid() }), buffPass: this.routine.buffPass(),
+      macroCasts: this.routineMacroRuns(),
     });
     if (news && crossed.length) this.push('supplies-low', crossed.join('; '));
   }
@@ -9561,7 +9683,8 @@ export class AgentApi {
   /** What your way of fighting uses up, as of now (the line of ac_observe and ac_routine status). */
   private suppliesNow(): ReturnType<SupplyWatch['read']> {
     this.lookAtSupplies(this.running);
-    return this.supplyWatch.read();
+    const lines = this.supplyWatch.read();
+    return this.componentsSaid() === undefined && this.host.now() - this.notInWorldAt < AgentApi.COMPONENTS_WORD_MS ? lines.filter((l) => l.kind !== 'components') : lines;
   }
 
   /** The strongest spell of each trained school it lands at least half the time: what a caster that has cast nothing yet will use. */
@@ -9585,7 +9708,41 @@ export class AgentApi {
     this.outOfSaid.set(sp.id, now);
     const missing = missingComponents(sp.components, this.hostInventory());
     this.supplyWatch.markTold(missing, this.hostInventory());
-    this.push('supplies-low', `your routine "${p.name}" can't cast ${sp.name}: ${missing.length ? `out of ${missing.join(', ')}` : 'the server says a component is missing'}. It goes on without that spell (a weaker one, if you carry what that needs) until you buy more`);
+    const text = `your routine "${p.name}" can't cast ${sp.name}: ${missing.length ? `out of ${missing.join(', ')}` : 'the server says a component is missing'}. It goes on without that spell (a weaker one, if you carry what that needs) until you buy more`;
+    // The macro's next step says it better, with the spell it takes instead (routineFallback); this is said when it doesn't.
+    if (missing.length && this.routineMacroRuns()) this.refusedUnsaid.push({ text, missing, at: now });
+    else this.push('supplies-low', text);
+  }
+
+  /** Whether a routine with VirindiTank's tabs casts by itself now. */
+  private routineMacroRuns(): boolean { const p = this.routine.loadedProfile; return this.running && !!p?.vtank && !!p.macro; }
+
+  /** A macro's refused casts not said yet (routineOutOfComponents), oldest first. */
+  private refusedUnsaid: Array<{ text: string; missing: readonly string[]; at: number }> = [];
+  private sayRefused(now: number): void {
+    while (this.refusedUnsaid.length && now - this.refusedUnsaid[0].at >= OUT_HOLD_MS) this.push('supplies-low', this.refusedUnsaid.shift()!.text);
+  }
+  /** Said by another line, these components' own refusals are not said again. */
+  private componentsSaidOf(missing: readonly string[]): void {
+    this.supplyWatch.markTold(missing, this.hostInventory());
+    this.refusedUnsaid = this.refusedUnsaid.filter((r) => !r.missing.every((m) => missing.includes(m)));
+  }
+
+  /** What the macro does in place of a spell it has no components for (RoutineEngine.saySpellFallback: once a component). */
+  routineFallback(routine: string, text: string, wanted: SupplySpell, missing: readonly string[]): void {
+    // The supplies line counts the spell it wants, cast this session or not.
+    this.supplyWatch.noteRefused(wanted, this.host.now());
+    this.componentsSaidOf(missing);
+    this.push('supplies-low', `your routine "${routine}" is ${text}`);
+  }
+
+  /**
+   * A running routine that can pay for no attack and no heal, with monsters hitting you: a danger, so it wakes every
+   * wait as critical health does. Said once by the engine until the components are back.
+   */
+  componentsDanger(routine: string, text: string, missing: readonly string[], attackers: number): void {
+    this.componentsSaidOf(missing);
+    this.pushVital('supplies-low', `your routine "${routine}" can neither attack nor heal by spell, with ${attackers} on you. ${text}. Heal: ${this.restoreOptions('health').text}; then get away (ac_walk_to flee=true, a recall item) and buy components. This wakes every wait`, { k: 'components', mark: 0, critical: true });
   }
 
   /** The weapon last seen in your hand, and since when it is gone from it. */
@@ -9604,6 +9761,7 @@ export class AgentApi {
     }
     // With no agent attached nobody hears of it: a player who only runs the plugins pays for no pack reads.
     if (this.host.agentAttached?.() === false) return;
+    this.sayRefused(now);
     if (s.dead || this.host.screen() !== 'world' || now - this.supplyLookAt < AgentApi.SUPPLY_LOOK_MS) return;
     this.readScope(() => {
       this.lookAtSupplies(true);
@@ -11805,6 +11963,8 @@ export class AgentApi {
   static readonly FAR_SPACING_M = 2;
   static readonly FAR_MARGIN_M = 150;
   static FAR_MAX_NODES = 8000;
+  /** The far search's nodes when looks, not tries, found the gates near locked (startGates): Dryreach's south camp to its north gate and in takes 10,850. */
+  static FAR_GATES_MAX_NODES = 14_000;
   static readonly FAR_STRIDE_M = 0.5;
   static readonly FAR_WEIGHT = 1.5;
   /** A goal further than this (m) is searched for this far along the line to it, arriving within FAR_CLIP_WITHIN_M. */
@@ -11816,6 +11976,8 @@ export class AgentApi {
   static readonly SEALING_DOORS_MAX = 2;
   /** A gate of the way round is used once this near (m) the spot against it. */
   static readonly GATE_STAND_M = 0.15;
+  /** At most this many of the keys you carry are tried on one locked door in a walk. */
+  static readonly KEYS_PER_DOOR_MAX = 4;
   /** Shut doors this near (m) and on the way are tried once the searches find no way. */
   static readonly DOOR_AHEAD_M = 35;
   /** A goal this near (m) the doorway a search looked for is in that search's box as well. */
@@ -13968,6 +14130,8 @@ export class AgentApi {
     const noDropFirst = !opts.drop && (!!opts.dropLeavesFellows || !!opts.stayWith);
     // Doors a key from the pack was used on (ACE Key.UseWithTarget unlocks a door whose LockCode it fits).
     const keysTried = new Set<number>();
+    // Which keys, per door: each one you carry gets a try (KEYS_PER_DOOR_MAX).
+    const keysUsed = new Map<number, number[]>();
     let doorUsed: number | null = null;
     // When the walk used it, and the event seq then (its "The door is locked!" reply), for the wait on its answer.
     let doorUsedAt = 0;
@@ -13988,11 +14152,23 @@ export class AgentApi {
     // so a walk stuck in a Dryreach building (0xDA750108) answered "tried the door #701d2021, which stayed shut" for
     // Mountain Keep's vault door, found locked the day before in landblock 0x01D2 (Bulwark, 2026-10-17 11:12:42Z).
     const lbAtStart = ((this.selfNow()?.cell ?? 0) & 0xffff0000) >>> 0;
+    // Asked again whether they are still locked: one unlocked since is a door like any other.
+    this.askLocks([...this.lockedDoors].filter(([, d]) => ((d.cell & 0xffff0000) >>> 0) === lbAtStart).map(([g]) => g));
     for (const d of this.lockedClosed(this.me()?.g)) {
       if (((d.cell & 0xffff0000) >>> 0) !== lbAtStart) continue;
       lockedAtStart.add(d.guid);
       doorsTried.add(d.guid); doorsLocked.add(d.guid); keysTried.add(d.guid); lastTries.add(d.guid);
     }
+    // One of them a look says is unlocked (or that stands open): a door like any other again, and the way planned anew.
+    let unseedAt = -Infinity;
+    const unseed = (now: number): boolean => {
+      if (!lockedAtStart.size || now - unseedAt < 250) return false; // it reads the pack: not every frame
+      unseedAt = now;
+      const still = new Set(this.lockedClosed().map((o) => o.guid));
+      const gone = [...lockedAtStart].filter((g) => !still.has(g) && !this.doorOpenNow(g) && !doorUses.get(g));
+      for (const g of gone) for (const s of [lockedAtStart, doorsTried, doorsLocked, keysTried, lastTries]) s.delete(g);
+      return gone.length > 0;
+    };
     // Times a door that opened for the walk was found shut again (a second Use swung it back, or its timer closed it).
     const doorReopens = new Map<number, number>();
     // Uses of a door that ended with the server still walking you to it, out of its reach (DOOR_UNREACHED_MAX).
@@ -14000,6 +14176,8 @@ export class AgentApi {
     // A door that opened for this walk and stands shut again (its timer, or a Use that swung it back) may be opened
     // again, a few times; one that never opened is judged by its Uses (below).
     const canReopen = (g: number): boolean => doorsOpened.has(g) && (doorReopens.get(g) ?? 0) < AgentApi.DOOR_REOPENS;
+    // A door known locked that the way goes through from behind (ACE Door.ActOnUse opens it from there), not used yet on this walk.
+    const throughFromBehind = (g: number): boolean => this.fromBehind.has(g >>> 0) && this.opensFromBehind(g) && !doorUses.get(g);
     const useDoor = (guid: number, now: number): void => {
       if (doorsOpened.has(guid) && !isOpenNow(guid)) doorReopens.set(guid, (doorReopens.get(guid) ?? 0) + 1);
       // This Use is the detour's errand too: going on to Use it again at the detour's end would swing it shut. The stall
@@ -14379,7 +14557,10 @@ export class AgentApi {
       farRoute = [];
       farGates = null;
       gatedWay = null;
-      if (this.lockedClosed(from).some((o) => Math.hypot(o.x - from.x, o.y - from.y) < AgentApi.FAR_MARGIN_M) && startGates(from, aim)) { farGatesFirst = true; return true; }
+      const shutOut = outerDoors();
+      this.askLocks(shutOut.map((o) => o.guid));
+      this.lockedByLook(shutOut.map((o) => o.guid));
+      if (this.lockedClosed().some((o) => Math.hypot(o.x - from.x, o.y - from.y) < AgentApi.FAR_MARGIN_M) && startGates(from, aim)) { farGatesFirst = true; return true; }
       this.trace(`walk: ${why}; searching ${farOpts.margin} m round on a ${farOpts.spacing} m grid (a gate or a wall's end farther off)`);
       const reach = farClipped ? AgentApi.FAR_CLIP_WITHIN_M : route.length ? farOpts.spacing : Math.max(within - 0.2, farOpts.spacing);
       farSearch = search = new PathSearch(probe, from, to, { within: reach, ...farOpts });
@@ -14391,19 +14572,40 @@ export class AgentApi {
     // tried only within 35 m and 6 m of the straight line to the goal. The search says which gate, if any, is on a way:
     // one that leads nowhere useful is never walked to, nor one while an open way round exists. Doors found locked, not
     // opened by hand, or tried already on this walk stay walls.
-    const startGates = (from: NavPoint, aim: { x: number; y: number; z?: number }): boolean => {
+    /** The shut doors out on the landscape within the far search's box that a hand may open. */
+    const outerDoors = (): AgentObject[] => this.nearby(AgentApi.FAR_MARGIN_M).filter((o) => o.kind === 'door' && !o.open && !o.notByHand
+      && ((this.host.object(o.guid)?.cell ?? 0x100) & 0xffff) < 0x100).sort((a, b) => a.dist - b.dist);
+    const startGates = (from: NavPoint, aim: { x: number; y: number; z?: number }, ran?: PathSearch, again = false): boolean => {
       const me = this.me();
       if (!probe || !me || (me.s.cell & 0xffff) >= 0x100) return false;
-      const locked = new Set(this.lockedClosed(me.g).map((o) => o.guid >>> 0));
-      const gates = this.nearby(AgentApi.FAR_MARGIN_M).filter((o) => o.kind === 'door' && !o.open && !o.notByHand && !locked.has(o.guid >>> 0)
-        && (!doorsTried.has(o.guid) || canReopen(o.guid)) && ((this.host.object(o.guid)?.cell ?? 0x100) & 0xffff) < 0x100);
+      const shutOut = outerDoors();
+      this.askLocks(shutOut.map((o) => o.guid));
+      this.lockedByLook(shutOut.map((o) => o.guid));
+      const locked = new Set(this.lockedClosed().map((o) => o.guid >>> 0));
+      // A locked one is a way from behind only (out of the town), so only from beside it, or once the search that found no
+      // way (`ran`) came up behind it. Outside the town none does, and no search is spent on it.
+      const cameBehind = (g: number): boolean => {
+        const h = this.host.object(g);
+        if (!h?.cell || !h.facing) return false;
+        const p = toGlobal(h.cell, h.x, h.y);
+        if (Math.hypot(p.x - from.x, p.y - from.y) < AgentApi.GATE_BESIDE_M && this.doorSide(g, from) === 'back') return true;
+        const near = (m: number): boolean => ran!.cameNear({ x: p.x + h.facing!.x * m, y: p.y + h.facing!.y * m, z: h.z }, AgentApi.GATE_BEHIND_M / 2);
+        // Behind it and not in front: a search that saw both sides gains nothing by it.
+        return !!ran && near(-AgentApi.GATE_BEHIND_M) && !near(AgentApi.GATE_BEHIND_M);
+      };
+      const oneWay = shutOut.filter((o) => locked.has(o.guid >>> 0) && this.opensFromBehind(o.guid) && !doorUses.get(o.guid) && cameBehind(o.guid)).map((o) => o.guid >>> 0);
+      if (again && !oneWay.length) return false;
+      // The gates near are known locked by looks, not by walking up to each: one that isn't may be right round the town, so
+      // the search goes that far (from Dryreach's south camp to its north gate; the walk round used to bring it near).
+      const looked = [...this.lockedDoors].some(([g, d]) => d.looked && locked.has(g));
+      const gates = shutOut.filter((o) => oneWay.includes(o.guid >>> 0) || (!locked.has(o.guid >>> 0) && (!doorsTried.has(o.guid) || canReopen(o.guid))));
       if (!gates.length) return false;
       const dist = Math.hypot(aim.x - from.x, aim.y - from.y);
       const clip = dist > AgentApi.FAR_CLIP_M;
       const k = clip ? AgentApi.FAR_CLIP_M / dist : 1;
       const to = clip ? { x: from.x + (aim.x - from.x) * k, y: from.y + (aim.y - from.y) * k } : aim;
       const set = new Set(gates.map((o) => o.guid >>> 0));
-      const tag = [...set].sort((a, b) => a - b).map((g) => g.toString(16)).join(' ');
+      const tag = [...set].sort((a, b) => a - b).map((g) => `${g.toString(16)}${oneWay.includes(g) ? 'b' : ''}`).join(' ');
       if (gatesTried.has(`${aimKey(to)}|${tag}`)) return false;
       gatesTried.add(`${aimKey(to)}|${tag}`);
       farClipped = clip;
@@ -14411,7 +14613,12 @@ export class AgentApi {
       farGates = set;
       this.trace(`walk: no open way round; searching the way with ${gates.length === 1 ? `${gates[0].name} #${gates[0].guid.toString(16)}` : `${gates.length} shut gates`} open`);
       const reach = clip ? AgentApi.FAR_CLIP_WITHIN_M : route.length ? farOpts.spacing : Math.max(within - 0.2, farOpts.spacing);
-      farSearch = search = new PathSearch((a, b, stride) => probe(a, b, stride, set), from, to, { within: reach, ...farOpts, tag });
+      const fromFront = new Set([...set].filter((g) => !oneWay.includes(g)));
+      const openFrom = (a: { x: number; y: number }): ReadonlySet<number> => {
+        const behind = oneWay.filter((g) => { const h = this.host.object(g); if (!h?.cell) return false; const d = toGlobal(h.cell, h.x, h.y); return Math.hypot(d.x - a.x, d.y - a.y) < AgentApi.GATE_SIDE_M && this.doorSide(g, a) === 'back'; });
+        return behind.length ? new Set([...fromFront, ...behind]) : fromFront;
+      };
+      farSearch = search = new PathSearch((a, b, stride) => probe(a, b, stride, oneWay.length ? openFrom(a) : set), from, to, { within: reach, ...farOpts, ...(looked ? { maxNodes: AgentApi.FAR_GATES_MAX_NODES } : {}), tag });
       return true;
     };
     /** The way round with each shut gate it goes through put in as a point of its own, where the way as things stand is stopped. */
@@ -14600,7 +14807,7 @@ export class AgentApi {
       const lastLeg = !route.length && !farRoute.length && !directWide && (me.s.cell & 0xffff) >= 0x100;
       if ((route.length ? aim === route[0] : lastLeg) && !doorDetour) {
         const shut = this.nearby(12)
-          .filter((o) => o.kind === 'door' && !o.open && (!doorsTried.has(o.guid) || canReopen(o.guid)))
+          .filter((o) => o.kind === 'door' && !o.open && (!doorsTried.has(o.guid) || canReopen(o.guid) || throughFromBehind(o.guid)))
           .map((o) => ({ o, p: doorPos(o, me) }))
           // Or the doorway just reached: its point can sit beside the door's leaf, so it counts as passed while
           // the door still blocks the leg after it (the AC1999 tutorial key room's locked door, 2026-10-11).
@@ -14885,9 +15092,13 @@ export class AgentApi {
       sealing.forEach((o, i) => {
         const at = `${o.dist.toFixed(0)} m ${compassPoint(o.bearing)} of you`;
         const name = `${this.nameOf(o.guid)} #${(o.guid >>> 0).toString(16)}`;
-        if (i) notes.push(`or through ${name}, ${at}: shut too, ${o.notByHand ? "and it won't open by hand either" : "and the walk couldn't open it"}`);
+        if (i) notes.push(`or through ${name}, ${at}: ${o.notByHand ? "shut too, and it won't open by hand either" : this.lockedDoors.has(o.guid >>> 0) ? 'locked too' : "shut too, and the walk couldn't open it"}`);
         else notes.push(`${flightsOut ? 'a' : 'the only'} way on may be through a closed door ${at}: ${o.notByHand ? this.notByHandNote(o.guid) : `${name}, which the walk couldn't open${this.lockedDoors.has(o.guid >>> 0) ? ` (locked). ${this.lockedWaysText(o.guid)}` : ''}`}`);
       });
+      // Every other gate round here known locked: the answer to "is there another way in".
+      const also = sealing.some((o) => this.lockedDoors.has(o.guid >>> 0)) && ((this.me()?.s.cell ?? 0x100) & 0xffff) < 0x100
+        ? this.lockedClosed().filter((l) => (l.cell & 0xffff) < 0x100 && !sealing.some((o) => (o.guid >>> 0) === l.guid) && this.nearby(AgentApi.FAR_MARGIN_M).some((o) => (o.guid >>> 0) === l.guid)).map((l) => l.guid) : [];
+      if (also.length) notes.push(`locked as well: ${this.lockedDoorsText(also)}`);
       for (const g of leverDoorsMet) {
         if (sealing.some((o) => o.guid === g)) continue;
         if (r.ok && isOpenNow(g)) continue;
@@ -15959,6 +16170,12 @@ export class AgentApi {
         plan();
         return null;
       }
+      if (lockedAtStart.size && !replanAfterDoor && !doorDetour && unseed(now)) {
+        this.trace('walk: a door found locked before is not locked now; planning again');
+        search = farSearch = null; farGates = null; farGatesFirst = false; gatedWay = null; farForStretch = null; farRoute = [];
+        plan(); best = Infinity; bestAt = now;
+        return null;
+      }
       if (replanAfterDoor) {
         const used = doorUsed !== null ? this.host.object(doorUsed) : null;
         const isOpen = !!used && used.physicsState !== undefined && (used.physicsState & PHYSICS_ETHEREAL) !== 0;
@@ -16013,11 +16230,14 @@ export class AgentApi {
           // of the Holtburg scriveners' balcony door (each swinging it the other way) read as "locked; using Vault Key"
           // (2026-10-16).
           const locked = lockedSaid || (this.host.fallServer?.() === 'gdle' && (doorUses.get(used.guid) ?? 0) >= 2);
-          const key = locked && !keysTried.has(used.guid) ? this.hostInventory().find((i) => /\bkey\b/i.test(i.name)) : undefined;
+          const triedOn = [...(keysUsed.get(used.guid) ?? []), ...(this.lockedDoors.get(used.guid >>> 0)?.keys ?? [])];
+          const key = locked && !(lockedAtStart.has(used.guid) && keysTried.has(used.guid)) && (keysUsed.get(used.guid)?.length ?? 0) < AgentApi.KEYS_PER_DOOR_MAX
+            ? this.keysCarried().find((i) => !triedOn.includes(i.guid)) : undefined;
           if (key) {
+            keysUsed.set(used.guid, [...(keysUsed.get(used.guid) ?? []), key.guid]);
             // A player unlocks it with the key from the pack: ACE Door "To unlock door, use the key on the door."
             keysTried.add(used.guid);
-            this.host.useWithTarget(key.guid, used.guid);
+            this.useItemWith(key.guid, used.guid);
             this.trace(`walk: ${used.name} #${used.guid.toString(16)} is locked; using ${key.name} on it, then opening it`);
             doorUses.delete(used.guid);
             // Then open it, and wait on its answer again (a Use the server ignores while busy gets a second try).
@@ -16033,14 +16253,15 @@ export class AgentApi {
             doorsTried.delete(used.guid);
             this.trace(`walk: ${used.name} #${used.guid.toString(16)} did not open yet; trying it again`);
           } else {
-            if (lockedSaid) {
+            // The 1999 server's silent refusal counts as well: unnoted, every later walk used each such door twice again.
+            if (locked) {
               doorsLocked.add(used.guid);
               const noFit = this.eventsSince(doorUsedSeq - 1).some((e) => e.type === 'chat' && /key doesn't fit/i.test(e.text)) || keysTried.has(used.guid);
-              this.noteLockedDoor(used.guid, noFit ? "the key doesn't fit this lock" : 'locked');
+              this.noteLockedDoor(used.guid, noFit ? "the key doesn't fit this lock" : lockedSaid ? 'locked' : 'it stayed shut through two uses, and nothing was said', keysUsed.get(used.guid));
             }
             // With its guid, so the route counts the doorway again once the door stands open.
             doorsShut.push({ ...toGlobal(used.cell, used.x, used.y), z: used.z, guid: used.guid });
-            this.trace(`walk: ${used.name} #${used.guid.toString(16)} did not open${lockedSaid ? ' (locked)' : ''}; routing round it`);
+            this.trace(`walk: ${used.name} #${used.guid.toString(16)} did not open${lockedSaid ? ' (locked)' : locked ? ' (nothing said; taken for locked)' : ''}; routing round it`);
             // The way round leads back past where the walk has been: not a circle.
             trail.length = 0;
           }
@@ -16125,6 +16346,18 @@ export class AgentApi {
           farGates = null;
           farGatesFirst = false;
           const farAim = legAim() ?? gl;
+          // A gate on that way a look has found locked since the search began: the way without it, before any walking.
+          if (r.status === 'found' && gates) {
+            this.lockedByLook(gates);
+            const shut = new Set(this.lockedClosed().map((o) => o.guid >>> 0));
+            const on = withGates(here, r.path, gates);
+            const barred = on.filter((q, i) => q.door !== undefined && shut.has(q.door >>> 0) && !(this.opensFromBehind(q.door) && !doorUses.get(q.door) && (this.doorAhead(q.door, on[i + 1] ?? farAim) ?? 0) > (this.doorAhead(q.door, on[i - 1] ?? here) ?? 0)));
+            if (barred.length) {
+              this.trace(`walk: ${barred.map((q) => `${this.nameOf(q.door!)} #${q.door!.toString(16)}`).join(', ')} on the way round is locked (examined); searching without`);
+              if (startGates(here, farAim)) { farGatesFirst = first; farForStretch = stretchBlocked; return null; }
+              r = { status: 'none', expanded: r.expanded, nearest: null, boxed: false, enclosed: false, area: 0 };
+            }
+          }
           if (r.status === 'found' && first && gates && withGates(here, r.path, gates).some((q) => q.door !== undefined)) {
             // There is a way through a shut gate: is there one without opening any?
             gatedWay = { path: r.path, gates };
@@ -16141,11 +16374,11 @@ export class AgentApi {
           if (r.status !== 'found') {
             this.trace(`walk far search none after ${r.expanded} points in ${((now - timedAt) / 1000).toFixed(1)} s`);
             if (!gates || first) farFails++;
-            if (!gates && !cutShortUnderAttack && startGates(here, farAim)) { farForStretch = stretchBlocked; return null; }
+            if (!cutShortUnderAttack && startGates(here, farAim, ran, !!gates)) { farForStretch = stretchBlocked; return null; }
           } else {
             let len = 0, p0: { x: number; y: number } = here;
             for (const q of r.path) { len += Math.hypot(q.x - p0.x, q.y - p0.y); p0 = q; }
-            this.trace(`walk: the way round is ${len.toFixed(0)} m (the goal is ${d.toFixed(0)} m off)`);
+            this.trace(`walk: the way round is ${len.toFixed(0)} m (the goal is ${d.toFixed(0)} m off; ${r.expanded} points)`);
             wayRound = { lenM: len, at: now };
             // A way round far longer than the straight distance (out by a gate and back): time for it, unless one was given.
             if (opts.timeoutMs === undefined && !follow) timeoutMs = Math.min(Math.max(timeoutMs, (now - start - credit) + (len / AgentApi.WALK_BUDGET_MPS + 30) * 1000), AgentApi.WALK_MAX_MS);
@@ -16938,7 +17171,10 @@ export class AgentApi {
         // so "walking to … (51 m S to go)" three looks running isn't read as a walk that hung (AC1999, 2026-12-18).
         const stood = search && timed === search ? this.host.now() - timedAt : 0;
         const searching = stood >= AgentApi.SEARCH_SAID_MS ? `; standing ${Math.round(stood / 1000)} s while it searches for a way round` : '';
-        return d < 1 ? null : `${d.toFixed(0)} m ${compassPoint(bearing(me.g, g))} to go${searching}`;
+        // The doors that refused it on the way: "walking to the Archmage (53 m SW to go)" read as a walk hung on one.
+        const refused = [...doorsLocked].filter((g2) => !lockedAtStart.has(g2) && !isOpenNow(g2));
+        const lockedText = refused.length ? `; going round, as ${this.lockedDoorsText(refused)} would not open` : '';
+        return d < 1 ? null : `${d.toFixed(0)} m ${compassPoint(bearing(me.g, g))} to go${lockedText}${searching}`;
       },
     }).then((r0) => {
       const { afterApplied, ...r } = r0 as AgentResult & { afterApplied?: boolean };
@@ -17535,11 +17771,14 @@ export class AgentApi {
     const jumpAcross = kit ? Math.max(0, AgentApi.jumpReach(kit) - AgentApi.LEAP_MARGIN_M) : 0;
     // Doors a Use did not open, in this landblock's frame, and the doors found locked this session (lockedDoors).
     this.lastLockedOnly = null;
-    const locked = this.lockedClosed(toGlobal(s.cell, s.x, s.y)).filter((l) => ((l.cell & 0xffff0000) >>> 0) === lb);
-    const isLocked = (c: { x: number; y: number; z: number }): boolean => locked.some((l) => Math.hypot(l.x - c.x, l.y - c.y) < 1 && Math.abs(l.z - c.z) < 1.5);
+    const lockedAll = this.lockedClosed().filter((l) => ((l.cell & 0xffff0000) >>> 0) === lb);
+    // Those that may open from behind are left in until a route goes through one from its front (below).
+    let locked = lockedAll.filter((l) => !this.opensFromBehind(l.guid));
+    if (!quiet) this.fromBehind.clear();
+    const isLocked = (c: { x: number; y: number; z: number }): boolean => lockedAll.some((l) => Math.hypot(l.x - c.x, l.y - c.y) < 1 && Math.abs(l.z - c.z) < 1.5);
     const base = closed.filter((c) => !isLocked(c));
     const here = (c: { x: number; y: number; z: number; only?: boolean }) => ({ x: c.x - origin.x, y: c.y - origin.y, z: c.z, ...(c.only ? { only: true } : {}) });
-    const shut = [...base, ...locked].map(here);
+    let shut = [...base, ...locked].map(here);
     const skip = avoid.map((c) => ({ x: c.x - origin.x, y: c.y - origin.y, z: c.z }));
     // The leaps your own jump failed here this session (leapsFailed): left out, so a walk that needs one says so at once.
     const noLeap = jumpAcross > 0 ? this.failedLeapsIn(lb).map((l) => ({ x: l.x - origin.x, y: l.y - origin.y, z: l.z })) : [];
@@ -17548,15 +17787,27 @@ export class AgentApi {
     // stair the way round went back through one, and out by a second door.
     const probe = this.host.navProbe?.bind(this.host);
     const stoodIn = base.filter((c) => c.guid === undefined);
-    const byDoor = [...base.filter((c) => c.guid !== undefined), ...locked].some((c) => Math.hypot(c.x - origin.x - at.x, c.y - origin.y - at.y) < AgentApi.DOOR_USE_REACH_M);
+    const byDoor = [...base.filter((c) => c.guid !== undefined), ...lockedAll].some((c) => Math.hypot(c.x - origin.x - at.x, c.y - origin.y - at.y) < AgentApi.DOOR_USE_REACH_M);
     const walksTo = probe && interior(fromCell) && byDoor
       ? (p: { x: number; y: number }): boolean => !stoodIn.some((c) => Math.hypot(c.x - origin.x - p.x, c.y - origin.y - p.y) < 1)
         && straightWalk(probe, { ...toGlobal(s.cell, s.x, s.y), z: s.z }, { x: p.x + origin.x, y: p.y + origin.y }) : undefined;
     const routeWith = (cl: Array<{ x: number; y: number; z: number; only?: boolean }>, drop = maxDrop) => this.host.route(fromCell, at, toCell, to, { maxDrop: drop, ...(jumpAcross > 0 ? { jumpAcross } : {}), ...(cl.length ? { closed: cl, ...(walksTo ? { walksTo } : {}) } : {}), ...(skip.length ? { avoid: skip } : {}), ...(noLeap.length ? { noLeapTo: noLeap } : {}) });
     // A walk that won't take a one-way drop on its own (a melee run-up, or stay_with, without drop=true) goes by a way
     // with none when there is one, however much longer: the shortest way, by a drop, only stopped it at the edge.
-    const dropless = noDropFirst && maxDrop > 0 ? routeWith(shut, 0) : null;
-    const pts = dropless ?? routeWith(shut);
+    const routed = (): ReturnType<AgentHost['route']> => (noDropFirst && maxDrop > 0 ? routeWith(shut, 0) : null) ?? routeWith(shut);
+    let pts = routed();
+    // A locked door on that way opens only when the way comes to it from behind: from its front it is shut, and the way is
+    // planned without it. Which side of its plane you stand on now says nothing of that (a house round a corner).
+    for (let maybe = lockedAll.filter((l) => !locked.includes(l)); pts && maybe.length;) {
+      const way = [at, ...pts, ...(pts[pts.length - 1]?.across ? [to] : [])].map((q) => ({ x: q.x + origin.x, y: q.y + origin.y, z: q.z }));
+      const met = maybe.map((l) => ({ l, how: this.wayThroughDoor(l, way) })).filter((m) => m.how !== null);
+      const barred = met.filter((m) => m.how === 'front').map((m) => m.l);
+      if (!barred.length) { if (!quiet) for (const m of met) this.fromBehind.add(m.l.guid >>> 0); break; }
+      locked = [...locked, ...barred];
+      maybe = maybe.filter((l) => !barred.includes(l));
+      shut = [...base, ...locked].map(here);
+      pts = routed();
+    }
     // No way round a door found locked: is the locked door the only way? Then the walk says so rather than search.
     if (!pts && locked.length) {
       const through = routeWith(base.map(here));
@@ -17579,6 +17830,24 @@ export class AgentApi {
       ...(p.across ? { across: true } : {}),
       ...(p.leap !== undefined ? { leap: p.leap } : {}),
     })) : [];
+  }
+
+  /**
+   * How a way (global points, where you stand first) goes through door `l`: to it from its 'front' or from 'behind' it, by
+   * the points either side of the doorway it stands in; null when the way doesn't pass it.
+   */
+  private wayThroughDoor(l: { guid: number; x: number; y: number; z: number }, way: Array<{ x: number; y: number; z: number }>): 'front' | 'behind' | null {
+    let i = -1, best = CLOSED_DOOR_M;
+    way.forEach((q, k) => {
+      const m = Math.hypot(q.x - l.x, q.y - l.y);
+      if (k > 0 && k < way.length - 1 && m < best && Math.abs(q.z - l.z) < 3) { best = m; i = k; }
+    });
+    if (i < 0) return null;
+    // Two metres before and after the doorway: a point farther off may lie round a corner, on the other side of its plane.
+    const c = way[i];
+    const near = (q: { x: number; y: number }): { x: number; y: number } => { const m = Math.hypot(q.x - c.x, q.y - c.y), k = m > 2 ? 2 / m : 1; return { x: c.x + (q.x - c.x) * k, y: c.y + (q.y - c.y) * k }; };
+    const a = this.doorAhead(l.guid, near(way[i - 1])), b = this.doorAhead(l.guid, near(way[i + 1]));
+    return a !== null && b !== null && b > a ? 'behind' : 'front';
   }
 
   /**
@@ -20467,6 +20736,7 @@ export class AgentApi {
       this.push('screen', screen);
       this.lastScreen = screen;
     }
+    if (screen !== 'world') this.notInWorldAt = this.host.now();
     this.watchArrivalHeld(screen);
   }
 

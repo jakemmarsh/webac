@@ -93,6 +93,8 @@ export interface SimOptions {
    * (the previous scenario's last server motion — a cast's Ready — leaves it set).
    */
   startControlled?: boolean;
+  /** The era's key-up rule under server control (EraWorldRules.keyUpTakesControl); end of retail's without it. */
+  keyUpTakesControl?: boolean;
   /**
    * A melee / missile mover: the real AttackRequestController wired as
    * main.ts wires it (End = Medium Attack press / release, Slash = Select
@@ -126,6 +128,9 @@ export function simulateKeys(o: SimOptions): SimResult {
   }
   const cam = new CameraController(new THREE.PerspectiveCamera());
   cam.runRate = o.runRate;
+  cam.keyUpTakesControl = o.keyUpTakesControl ?? false;
+  // As main.ts: taking control back stops the body, then the lists apply afresh.
+  if (o.keyUpTakesControl) cam.onTakeControlFromServer = () => { anim.stopCompletely(cam); };
   cam.sequenceStep = (dt, st) => localSequenceStep({ motionManager: mm, update: (d, m) => mm.update(d, m) }, dt, st);
 
   const keybinds = new KeybindRegistry(DEFAULT_KEYBINDS);
@@ -246,6 +251,7 @@ export function simulateKeys(o: SimOptions): SimResult {
       // (the swing that follows it) or a second: IsMovingTo holds UseTime's take-back.
       if (m.type !== 0) { movingToUntil = motions[si]?.t !== undefined ? motions[si].t + SERVER_MOTION_DELAY_MS : t + 1000; continue; }
       const stance = (0x80000000 | m.style) >>> 0;
+      anim.setStance(stance); // ServerObjectManager's onLocalPlayerStyle, first; the same style changes nothing
       applyServerForwardToLocalPlayer(mm, m.fwd, m.fwdSpeed, stance);
       for (const [cmd, speed] of m.actions) mm.queueAction(MM.compositeKey(stance, cmd), speed);
     }

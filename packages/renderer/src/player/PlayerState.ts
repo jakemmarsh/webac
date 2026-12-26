@@ -188,6 +188,14 @@ export class PlayerState {
    * ACE answers WeenieError 0x0400 when components are missing.
    */
   spellComponentsRequired = false;
+  /**
+   * What the server itself said of SpellComponentsRequired this session; undefined: nothing. ACE and ClassicACE say
+   * nothing when they charge components (the property is stored inverted: absent = required, Player_Properties.cs:286-290)
+   * and send an explicit false when they don't (Player_Networking.cs SendPropertyUpdatesAndOverrides, `@requirecomps off`);
+   * the AC1999 server sends true. So the retail reading above can't tell a charging ACE server from a free one:
+   * the agent tools read this instead (BUG.agent-components-run-out-unnamed).
+   */
+  spellComponentsSaid: boolean | undefined = undefined;
   isPsr = false;
   ignoreHouseBarriers = false;
 
@@ -202,12 +210,13 @@ export class PlayerState {
     // Retail replaces PlayerDesc on every login: a bool missing from THIS
     // PlayerDescription reads false again, whatever an earlier login set.
     this.spellComponentsRequired = fromPlayerDescription ?? false;
+    this.spellComponentsSaid = fromPlayerDescription;
   }
 
   applyServerBool(key: number, value: boolean): boolean {
     switch (key) {
       case PropertyBool.IsAdvocate: this.isAdvocate = value; return true;
-      case PropertyBool.SpellComponentsRequired: this.spellComponentsRequired = value; return true;
+      case PropertyBool.SpellComponentsRequired: this.spellComponentsRequired = value; this.spellComponentsSaid = value; return true;
       case PropertyBool.IsPsr: this.isPsr = value; return true;
       case PropertyBool.IgnoreHouseBarriers: this.ignoreHouseBarriers = value; return true;
       default: return false;
@@ -290,7 +299,7 @@ export class PlayerState {
     'lumAugDamageReductionRating', 'lumAugCritDamageRating', 'lumAugCritReductionRating', 'lumAugSurgeEffectRating',
     'lumAugSurgeChanceRating', 'lumAugItemManaUsage', 'lumAugItemManaGain', 'lumAugVitality', 'lumAugHealingRating',
     'lumAugSkilledCraft', 'lumAugSkilledSpec', 'lumAugNoDestroyCraft', 'lumAugAllSkills', 'availableLuminance',
-    'maximumLuminance', 'itemTotalXp', 'isAdvocate', 'spellComponentsRequired', 'isPsr', 'ignoreHouseBarriers',
+    'maximumLuminance', 'itemTotalXp', 'isAdvocate', 'spellComponentsRequired', 'spellComponentsSaid', 'isPsr', 'ignoreHouseBarriers',
     'combatTableId', 'patronGuid', 'monarchGuid', 'allegianceGuid',
   ] as const satisfies ReadonlyArray<keyof PlayerState>;
 

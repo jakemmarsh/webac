@@ -81,7 +81,7 @@ export const GUIDE_TOPICS = {
 - Restock what this character uses up: healing kits for anyone, arrows / quarrels / darts from a Bowyer or Weaponsmith, scarabs, tapers and other components from an Archmage or component shop.`,
   magic: `MAGIC
 - ac_cast takes spell names as players say them ("Swift Killer V" finds Aura of Swift Killer Other V at a fellow; Impenetrability and Banes with no target go on your own armor). A fizzle says your skill against the spell's difficulty: use the highest level you land reliably. repeat=true keeps casting one spell at one target until it dies or something changes: your health below until_health, a dangerous new attacker, out of mana, a refusal.
-- Components are used up by casting. ac_observe says when they run low; with none left even a heal fails, so turn back before that.
+- Components are used up by casting. ac_observe says when they run low; with none left even a heal fails, so turn back before that. A routine left with none for an attack or a heal while monsters hit you wakes every wait (supplies-low): heal by kit or potion and get away. supplies-low also says when your routine casts a weaker spell because a component ran out: buy more of the one it names.
 - Buffs last: keep the attributes, defences, armor and weapon spells you own up while hunting, and read scrolls of the next level when your skill reaches it. Non-casters can use buffs from friends, gems and gear.
 - Keep the spell bars current: the player casts from them. After you learn spells (a scroll read), ac_spells off_bar=true lists the ones on no bar and ac_spell_bar action=add spell=<name> tab=<n> puts them where they belong (ac_spell_bar lists the tabs first: follow the player's own grouping).`,
   travel: `TRAVEL

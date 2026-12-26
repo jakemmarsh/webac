@@ -305,6 +305,34 @@ describe('route points in the engine', () => {
     expect(reports).toContain('locked door skipped: Vault Door (Lockpick 60 is under its difficulty 120 − 50)');
   });
 
+  it('OpenDoors: a door read as locked before is looked at again (unlocked since: opened), and one locked is used from behind it', async () => {
+    const door = 0x7a9b0201;
+    const o = host.add({ guid: door, name: 'Vault Door', objectDescFlags: 0x1000, x: 80, y: 30, physicsState: 0 });
+    let locked = true;
+    const look = () => host.appraisalDatas.set(door, { ...aceRecord({ appraisal: { bool: { 3: locked } } }), at: host.t } as never);
+    host.appraise = (g, quiet) => { host.appraised.push(g); host.appraiseCalls.push({ guid: g, quiet: !!quiet }); if (g === door) setTimeout(look, 200); };
+    const use = host.use;
+    let behind = false;
+    host.use = (g) => { use(g); if (g === door && (!locked || behind)) host.objs.get(door)!.physicsState = 0x4; return true; };
+    const go = async () => { host.me.y = 20; host.sent.length = 0; api.routine.start(navProfile({ name: 'D', mode: 'once', points: [M(80, 40)] }, { OpenDoors: true })); await step(9000); };
+    await go();
+    expect(reports.join('\n')).toMatch(/locked door skipped: Vault Door/);
+    expect(host.sent).not.toContain(`use ${door.toString(16)}`);
+    api.routine.stop();
+    locked = false;
+    await step(60_000);
+    await go();
+    expect(log()).toContain('door: opened Vault Door');
+    api.routine.stop();
+    // Locked again and shut; its heading says you come from behind it (ACE Door.ActOnUse opens it from there).
+    locked = true; behind = true;
+    host.objs.get(door)!.physicsState = 0;
+    o.facing = { x: 0, y: 1 };
+    await step(60_000);
+    await go();
+    expect(host.sent).toContain(`use ${door.toString(16)}`);
+  });
+
   it('/vt reverseroute true|false sets the direction; reversed reads it; a new route walks forwards', () => {
     api.routine.start(navProfile({ name: 'R', mode: 'linear', points: [M(80, 22), M(80, 40), M(80, 60)] }, { EnableNav: false }));
     expect(api.routine.reverseRoute(true)).toMatchObject({ ok: true, message: 'route "R" reversed' });

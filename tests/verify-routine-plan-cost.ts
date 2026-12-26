@@ -163,13 +163,28 @@ function vtankImport(): VtProfile {
 }
 
 
-type Scenario = 'fight' | 'idle' | 'buff due, never lands' | 'component test on';
-function setScenario(pl: Player, vt: VtMacro, sc: Scenario): { combat: boolean; buffing: boolean; idle: boolean } {
+type Scenario = 'fight' | 'idle' | 'buff due, never lands' | 'component test on' | 'a scarab out' | 'a scarab out, looked for each step';
+function setScenario(pl: Player, vt: VtMacro, sc: Scenario, scarab = 5): { combat: boolean; buffing: boolean; idle: boolean } {
   if (sc === 'idle') for (const g of pl.monsters) pl.host.objs.delete(g);
   if (sc === 'buff due, never lands') pl.host.buffs = [];
   if (sc === 'component test on') { vt.componentsRequired = true; pl.profile.vtank.excludedScarabs = ['Component 1']; }
+  // In magic mode, every component but the best castable level's `scarab`: the weaker spell in its place is looked for (VtMacro.lookForFallback),
+  // said once, or (the worst case) found and never taken as said.
+  if (sc.startsWith('a scarab out')) {
+    vt.componentsRequired = true;
+    pl.host.me.combatMode = 'magic';
+const comps = Array.from({ length: 200 }, (_, i) => i + 1).filter((c) => c !== scarab).map((c) => ({ guid: 0x81000000 + c, name: `Component ${c}`, where: 'main pack', stack: 500, itemType: 0x1000 }) as unknown as AgentItem);
+    const pack = pl.host.inventory;
+    pl.host.inventory = () => [...pack(), ...comps];
+    const told = new Set<string>();
+    vt.fallbackTold = (k) => told.has(k);
+    vt.onFallback = (f) => { fallbacks.push(f.doing); if (sc === 'a scarab out') for (const m of f.missing) told.add(m.name.toLowerCase()); };
+  }
   return { combat: true, buffing: true, idle: sc === 'idle' };
 }
+
+/** What the macro said it does in place of a spell it can't pay for, in the scenario running. */
+let fallbacks: string[] = [];
 
 /** Steps of the macro half a second apart (its cadence): ms per step and the host reads per step. */
 async function stepCost(pl: Player, vt: VtMacro, ctx: { combat: boolean; buffing: boolean; idle: boolean }, n: number) {
@@ -202,7 +217,7 @@ describe.skipIf(!anyEra)('a VirindiTank step\'s planning cost (needs DAT files)'
   });
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-  const SCENARIOS: Scenario[] = ['fight', 'idle', 'buff due, never lands', 'component test on'];
+  const SCENARIOS: Scenario[] = ['fight', 'idle', 'buff due, never lands', 'component test on', 'a scarab out', 'a scarab out, looked for each step'];
 
   it('each step reads the pack once, each examination once, and the book\'s rows are built once', async () => {
     const report: string[] = [];
@@ -211,7 +226,8 @@ describe.skipIf(!anyEra)('a VirindiTank step\'s planning cost (needs DAT files)'
         const pl = prodLikePlayer(table, { memo: HOST_MEMO });
         const api = new AgentApi(pl.host);
         const vt = new VtMacro(api, () => pl.host.t);
-        const ctx = setScenario(pl, vt, sc);
+        fallbacks = [];
+        const ctx = setScenario(pl, vt, sc, era === 'AC1999' ? 6 : 5);
         // The first step after a login or a resume: nothing cached yet (the families, the rows, the cast chances).
         pl.host.t += 500;
         const coldT0 = realNow();
@@ -219,11 +235,13 @@ describe.skipIf(!anyEra)('a VirindiTank step\'s planning cost (needs DAT files)'
         const cold = realNow() - coldT0;
         await stepCost(pl, vt, ctx, 4);
         const r = await stepCost(pl, vt, ctx, 30);
-        report.push(`${era.padEnd(14)} ${sc.padEnd(22)} book ${pl.book.knownSpells.length}  first step ${cold.toFixed(1)} ms  then mean ${r.mean.toFixed(2)} ms, max ${r.max.toFixed(2)}  inventory ${r.inventory.toFixed(1)}/step  examinations ${r.appraisals.toFixed(0)}/step  ${[...new Set(r.labels)].slice(0, 2).join(' | ')}`);
+        report.push(`${era.padEnd(14)} ${sc.padEnd(22)} book ${pl.book.knownSpells.length}  first step ${cold.toFixed(1)} ms  then mean ${r.mean.toFixed(2)} ms, max ${r.max.toFixed(2)}  inventory ${r.inventory.toFixed(1)}/step  examinations ${r.appraisals.toFixed(0)}/step  ${fallbacks.length ? `[${fallbacks.length}: ${fallbacks[0]}] ` : ''}${[...new Set(r.labels)].slice(0, 2).join(' | ')}`);
         if (!ASSERT) continue;
+        if (sc === 'a scarab out') expect(fallbacks, era).toHaveLength(1);
+        if (sc === 'a scarab out, looked for each step') expect(fallbacks.length, era).toBeGreaterThan(30);
         // Before: ~25-33 inventory reads and ~3,600-4,700 examinations a step (every row of every read).
         expect(r.inventory, `${era} ${sc}`).toBeLessThanOrEqual(2);
-        expect(r.appraisals, `${era} ${sc}`).toBeLessThanOrEqual(pl.carried.length * 2);
+        expect(r.appraisals, `${era} ${sc}`).toBeLessThanOrEqual((pl.carried.length + (sc.startsWith('a scarab out') ? 199 : 0)) * 2);
         // The book didn't change: its rows were built once for the whole run.
         expect(pl.rows.builds, `${era} ${sc}`).toBe(1);
         // A generous ceiling (an M-series Mac measures 0.5-2 ms after, 4-8 ms before): a return to per-read rebuilds shows.

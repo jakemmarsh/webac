@@ -895,6 +895,16 @@ export function ammoFor(input: CombatInput, row: VtMonsterRow, launcher: PlanIte
   return ammoOf(input, launcher, wanted, policy);
 }
 
+/** The launcher names a kind of ammunition and nothing of that kind is carried or on the string. */
+export function outOfAmmo(items: readonly PlanItem[], launcher: PlanItem | undefined): boolean {
+  const kind = (i: PlanItem | undefined) => i?.ammoType ?? i?.ints?.[PROP_AMMO_TYPE];
+  const type = kind(launcher);
+  // A spare launcher names the same kind; ammunition whose kind the server has not told counts too.
+  const isLauncher = (i: PlanItem) => /MissileWeapon/.test(i.fits ?? i.slot ?? '');
+  return !!type && !items.some((i) => i.guid !== launcher!.guid && !isLauncher(i)
+    && (kind(i) === type || (isAmmo(i) && kind(i) === undefined) || (i.equipped && /MissileAmmo/.test(i.slot ?? ''))));
+}
+
 /** The best carried ammunition the launcher takes, of `wanted` (or prismatic, per policy), or of any element with none wanted. */
 function ammoOf(input: CombatInput, launcher: PlanItem | undefined, wanted: CombatElement | null, policy: 'force' | 'any' | 'none'): PlanItem | null {
   const ammoTypeOf = (i: PlanItem | undefined) => i?.ammoType ?? i?.ints?.[PROP_AMMO_TYPE];
@@ -1299,6 +1309,7 @@ function planTarget(input: CombatInput, list: Candidate[], top: Candidate, each:
   }
   // A launcher shoots the row's ammunition (VTank swaps arrows per monster).
   if (kind === 'missile') {
+    if (outOfAmmo(input.items, weapon)) return null; // an order now is only refused, over and over
     if (blocked) return BLOCKED;
     const ammo = ammoFor(input, top.row, weapon, top.m);
     if (ammo && !(ammo.equipped && /MissileAmmo/.test(ammo.slot ?? 'MissileAmmo'))) return { kind: 'equip', item: ammo, why: `${top.row.name} shoots ${ammo.name}` };

@@ -17,7 +17,7 @@ import {
 } from '@ac/shared';
 import { AgentApi, MAP_COORD_ORIGIN, parseMapCoords, type LootDecision } from './AgentApi.ts';
 import { bulkKeepReason, heldBack } from './format.ts';
-import { VtMacro, vtAttackHeight } from './macro/vtMacro.ts';
+import { VtMacro, vtAttackHeight, type SpellFallback } from './macro/vtMacro.ts';
 import { matchMonsterRow } from './macro/combatPlan.ts';
 import { autoAttackPower, powerItemsToExamine, swingElement, wieldedPair, type PowerItem } from './macro/attackPower.ts';
 import { InventoryTidy } from './macro/inventoryPlan.ts';
@@ -32,6 +32,7 @@ const LATE_REFUSAL_WAIT_MS = 1500;
 import { LootExtras } from './macro/lootExtras.ts';
 import { propertyDumpLines, testItemLine } from './macro/lootTest.ts';
 import type { AgentObject, AgentObservation, AgentResult, AgentSelf } from './types.ts';
+import { componentKey, outOfText, type SupplySpell } from './supplies.ts';
 import type { NavIdleReason, RoutineDriver, RoutineErrorPlace, RoutineLifecycleEvent, RoutineStopReason } from '../telemetry/AutomationReporter.ts';
 import { ROUTINE_PHASE, ROUTINE_PHASES } from '../telemetry/MainThreadCost.ts';
 
@@ -548,6 +549,9 @@ export class RoutineEngine {
     if (this.profile) this.lifecycle({ type: 'stop', reason: 'replaced' });
     // A copy: the panel's module switches change this run, not the stored document.
     this.profile = { ...profile, modules: { ...profile.modules } };
+    this.componentsOut.clear();
+    this.vt?.lookAgain();
+    if (this.vt) this.vt.buffPass = [];
     this.state = profile.initialState;
     this.stateSince = this.now();
     this.stopRequested = false;
@@ -1010,6 +1014,7 @@ export class RoutineEngine {
     const modules = this.profile.modules;
     const before = this.profile.lootSet;
     this.profile = { ...profile, modules: { ...modules } };
+    if (this.vt) this.vt.buffPass = [];
     // The loot set in use stays loaded, with its edits (before 2026-10-11 an edit while running put the
     // profile's own rules back in its place); choosing another Looting profile loads that one, as VTank's dropdown does.
     const set = profile.lootSet !== before ? profile.lootSet ?? null : this.activeLootSet;
@@ -1727,6 +1732,9 @@ export class RoutineEngine {
     vt.rebuffed = () => { this.stats.rebuffs++; };
     vt.picked = () => this.handPick;
     vt.followLeash = () => this.followLeashNow();
+    vt.onFallback = (f) => { if (this.profile) this.saySpellFallback(this.profile, f); };
+    vt.fallbackTold = (k) => this.componentsOut.has(`less:${k}`);
+    vt.onComponents = (have) => this.componentsCarried(have);
     vt.onPet = (event) => this.lifecycle({ type: 'pet', event });
     for (const k of vt.kills()) this.foughtDied(k.name, k.guid, k.at);
     return vt;
@@ -2370,6 +2378,7 @@ export class RoutineEngine {
   private watchCombatIdle(p: RoutineProfile): void {
     const left = this.fightsLeft;
     this.fightsLeft = [];
+    if (this.watchComponentsOut(p, left)) return;
     if (this.busy && (this.stepIsNote || /^(?:recharge|buff)\b/.test(this.acting ?? ''))) return;
     if (this.busy || !left.length) { this.combatIdle = { since: -1, said: false }; return; }
     const t = this.now();
@@ -2382,6 +2391,63 @@ export class RoutineEngine {
     this.report(text, 'Warnings');
     this.note(`standing ${Math.round((t - this.combatIdle.since) / 1000)} s with nothing done: ${text}`);
     this.api.routineEvent(`your routine "${p.name}" stands idle. ${text}`);
+  }
+
+  /**
+   * The components the run was said to be out of, with how many a cast needs: said once, until the pack holds that many
+   * again. By key after what was said of it: `none:` nothing left to attack with, `less:` a weaker spell in its place.
+   */
+  private componentsOut = new Map<string, number>();
+  /** The macro's count of the pack at each pass: a component there is enough of again is news the next time it runs out. */
+  private componentsCarried(have: ReadonlyMap<string, number>): void {
+    for (const [k, need] of this.componentsOut) if ((have.get(k.slice(k.indexOf(':') + 1)) ?? 0) >= need) { this.componentsOut.delete(k); this.vt?.lookAgain(); }
+  }
+
+  /**
+   * The macro casts a weaker spell, uses something else or goes without, for want of components: in the log and one
+   * supplies-low, once a component. Before 2026-12-26 a mage out of Pyreal Scarabs went from Force Bolt VI to V in
+   * silence (BUG.agent-weaker-spell-unsaid).
+   */
+  private saySpellFallback(p: RoutineProfile, f: SpellFallback): void {
+    for (const m of f.missing) this.componentsOut.set(`less:${componentKey(m.name)}`, m.need);
+    const text = `${f.doing}: ${outOfText(f.wanted.name, f.missing)}`;
+    this.note(text);
+    this.api.routineFallback(p.name, text, f.wanted, f.missing.map((m) => m.name));
+  }
+
+  /**
+   * The same stand when the reason is components (VtMacro.spellShort). Said once per component that runs out, not once a
+   * stall: nothing changes until you carry more. Monsters hitting you with no heal spell to pay for either is a danger,
+   * said at once and to every wait (AgentApi.componentsDanger, as critical health is); otherwise after NAV_IDLE_MS, as
+   * any stand. Returns whether that is the reason (BUG.agent-components-run-out-unnamed).
+   */
+  private watchComponentsOut(p: RoutineProfile, left: readonly AgentObject[]): boolean {
+    const vt = p.vtank ? this.vt : null;
+    if (this.busy || !vt) return false;
+    const short = left.map((o) => ({ o, s: vt.spellShort(o.guid) })).sort((a, b) => (b.o.attackingYou ? 1 : 0) - (a.o.attackingYou ? 1 : 0) || a.o.dist - b.o.dist);
+    const first = short[0];
+    if (!first?.s) return false;
+    const missing = first.s.missing;
+    if (missing.every((m) => this.componentsOut.has(`none:${componentKey(m.name)}`))) return true;
+    const t = this.now();
+    if (this.combatIdle.since < 0) this.combatIdle.since = t;
+    const on = left.filter((o) => o.attackingYou).length;
+    const danger = on > 0 && !vt.healsBySpell;
+    if (!danger && t - this.combatIdle.since < NAV_IDLE_MS) return true;
+    for (const m of missing) this.componentsOut.set(`none:${componentKey(m.name)}`, m.need);
+    this.combatIdle.said = true;
+    const text = `Combat: ${first.o.name} is within Monster Range, but ${vt.idleWhy(first.o.guid)}${danger ? '; no heal spell can be paid for either' : ''} (#${first.o.guid.toString(16)}, ${first.o.dist.toFixed(1)} m${first.o.attackingYou ? ', hitting you' : ''}${left.length > 1 ? `; ${left.length - 1} more with it` : ''})`;
+    this.report(text, 'Warnings');
+    this.note(`nothing to attack with: ${text}`);
+    if (danger) this.api.componentsDanger(p.name, text, missing.map((m) => m.name), on);
+    else this.api.routineEvent(`your routine "${p.name}" stands idle. ${text}`);
+    return true;
+  }
+
+  /** The casts of one round of the running profile's buffs (SupplyWatch: fewer components than that is low); empty with buffing off or no run. */
+  buffPass(): readonly SupplySpell[] {
+    const p = this.profile;
+    return p?.vtank && this.vt && p.modules.buffs && truthySetting(this.settings.EnableBuffing) ? this.vt.buffPass : [];
   }
 
   private navWatchAt = -Infinity;

@@ -253,6 +253,13 @@ export class CameraController {
   get controlledByServer(): boolean { return this._controlledByServer; }
   private _controlledByServer = false;
   /**
+   * A key-up under server control takes control back and is sent, as a key-down is (EraWorldRules.
+   * keyUpTakesControl, BUG.ac1999-stop-unsent-after-stance). 1999: HandleKeyboardCommand @ 0x00420050 runs
+   * TakeControlFromServer (cmdinterp +0x6c, 0x004dba50 → 0x0041f3a0) and SendMovementEvent (+0x3c) for every
+   * movement key, down or up. End of retail added the early way out @ 006b3690 (NukeCommand only).
+   */
+  keyUpTakesControl = false;
+  /**
    * ACCmdInterp::TakeControlFromServer @ 0058b160's first step, run on every
    * movement key event (HandleKeyboardCommand calls it for each key-down, and
    * for each key-up while the player is its own): ClientCombatSystem::
@@ -1264,8 +1271,8 @@ export class CameraController {
 
   /**
    * A (canonical) key comes up: it leaves its CommandList, wherever it was
-   * in it. While the server controls the player that is all (NukeCommand);
-   * otherwise HandleKeyboardCommand runs TakeControlFromServer first, whose
+   * in it. While the server controls the player that is all (NukeCommand),
+   * except in 1999 (keyUpTakesControl); otherwise HandleKeyboardCommand runs TakeControlFromServer first, whose
    * AbortAutomaticAttack still cancels an automatic attack.
    */
   private releaseKey(code: string, source: 'key_up' | 'agent_key_up' | 'synthetic_key_up' | 'mouse_button_up' = 'key_up'): void {
@@ -1280,9 +1287,12 @@ export class CameraController {
     this.keys.delete(code);
     const list = this.listFor(code);
     if (!list) return;
-    const controlled = this._controlledByServer;
-    if (!controlled) this.takeControlFromServer();
+    const controlled = this._controlledByServer && !this.keyUpTakesControl;
     const wasHead = list[0] === code;
+    // Taking a server-held body back applies the lists afresh. 1999's were emptied when the server took it
+    // (LoseControlToServer @ 0x0041f1a0), so the key coming up is never applied again: out of its list first.
+    if (this._controlledByServer) removeFrom(list, code);
+    if (!controlled) this.takeControlFromServer();
     removeFrom(list, code);
     // A sidestep or turn stopping takes the other back to the substate
     // (StopMotion → re_modify): it counts as the newer of the two.

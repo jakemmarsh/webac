@@ -302,6 +302,30 @@ describe('running-jump-coast: the coast after landing (BUG.remote-running-jump-s
     expect(c.landingSpeed).toBeLessThan(8);
     expect(judgeCoast(c)).toEqual([]);
   });
+  // The 1b0af601ebde gate: "landed at 18.00 m/s, coasted 1.75 m": the stall ended right at the time the jump is looked for from.
+  it('a stall just before the time looked from is not an 18 m/s landing', () => {
+    const steps: [number, number, boolean][] = [[85, 0.55, true], [85, 0.55, true], [370, 0.01, true], [8, 2.42, false], [12, 0.11, false], [9, 0.05, false], [5, 0.05, false],
+      [73, 0.49, false], [94, 0.55, true], [90, 0.41, true], [88, 0.32, true], [90, 0.27, true], [89, 0.2, true], [88, 0.14, true], [88, 0.12, true], [88, 0.09, true],
+      [85, 0.07, true], [86, 0.05, true], [87, 0.04, true], [85, 0.03, true], [84, 0.02, true], [85, 0.02, true], [87, 0, true], [86, 0, true], [84, 0, true], [85, 0, true]];
+    let t = 0, x = 0;
+    const all = steps.map(([dt, d, g]) => ({ t: t += dt, x: x += d, z: 0, g }));
+    const c = coastFromSamples(all, all[2].t);
+    if (typeof c === 'string') throw new Error(c);
+    expect(c.landingSpeed).toBeGreaterThan(5);
+    expect(c.landingSpeed).toBeLessThan(8);
+    expect(judgeCoast(c)).toEqual([]);
+  });
+  // The a6a871c8e877 gate: "coasted 0.95 m" of 2.15 m: it landed against a stake and slid 62° off along it.
+  it('a coast that goes off along an obstacle is run again, not judged', () => {
+    const all = jump(6.45), up = all.findIndex((s) => !s.g), down = all.findIndex((s, i) => i > up && s.g);
+    const land = all[down], cos = Math.cos(62 * Math.PI / 180), sin = Math.sin(62 * Math.PI / 180);
+    const along = all.map((s, i) => { const d = (s.x - land.x) * cos; return i <= down ? s : { ...s, x: land.x + d * cos, z: land.z - d * sin }; });
+    expect(coastFromSamples(along)).toMatch(/^the coast went 62° off .*: run it again$/);
+    // Straight on but short is still the dead stop.
+    const short = coastFromSamples(all.map((s, i) => (i <= down ? s : { ...s, x: land.x + (s.x - land.x) * 0.45 })));
+    if (typeof short === 'string') throw new Error(short);
+    expect(judgeCoast(short)[0]).toMatch(/a dead stop/);
+  });
   // The 6d49d7ff3251 gate: "landed at 0.00 m/s, coasted 1.87 m" (a slow SwiftShader frame just before the landing).
   it('a landing frame longer than the 120 ms window is measured over that frame, not as 0 m/s', () => {
     const all = jump(6.54);

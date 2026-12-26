@@ -336,6 +336,9 @@ export function chooseLockpick(items: AgentItem[], consumables: string[], skill:
   return { item: [...picks].sort((a, b) => score(b) - score(a))[0] };
 }
 
+/** How long a look at a door's lock is good for (servers lock and unlock doors again). */
+export const DOOR_LOOK_FRESH_MS = 30_000;
+
 export interface DoorOptions {
   idRange: number;
   openRange: number;
@@ -362,16 +365,20 @@ export async function openDoorOnTheWay(ctx: NodeCtx, goal: { x: number; y: numbe
     .filter((d) => doorOnRoute({ ...objectAt(me, d), dz: d.dz }, me, goal))[0];
   if (!door) return null;
   // A background look (none on the AC1999 server, which turns you to face what you appraise: webac#20).
-  if (!api.itemData(door.guid)) api.backgroundAppraise(door.guid);
+  // An old look is asked again: a door read as locked once was skipped for the rest of the session, unlocked since or not.
+  const was = api.itemData(door.guid);
+  const old = !was || (was.at !== undefined && t - was.at > DOOR_LOOK_FRESH_MS);
+  const asked = old && api.backgroundAppraise(door.guid);
   if (door.dist > o.openRange) {
     const w = await api.walkTo(door.guid, { within: Math.max(0.5, o.openRange - 0.25), timeoutMs: 20_000 });
     if (!w.ok) { o.skip.set(door.guid, ctx.now() + DOOR_SKIP_MS); return { ok: false, message: `couldn't reach ${door.name}: ${w.message.split('\n')[0]}` }; }
   }
-  await until(ctx, () => !!api.itemData(door.guid), 1500);
+  await until(ctx, () => { const d = api.itemData(door.guid); return !!d && (!asked || !was || d.at !== was.at); }, 1500);
   const lock = doorLock(api.itemData(door.guid));
   const isOpen = () => api.nearby(o.idRange + 5).find((d) => d.guid === door.guid)?.open === true;
   let how = 'opened';
-  if (lock.locked) {
+  // From behind it a locked door opens by hand (ACE Door.ActOnUse), as a walk's does.
+  if (lock.locked && !api.opensFromHere(door.guid)) {
     const skill = api.skillList().find((s) => s.id === LOCKPICK_SKILL);
     const pick = chooseLockpick(api.inventory(), o.consumables, skill && skill.training !== 'untrained' ? skill.buffed : null, lock.difficulty, o.threshold, (g) => api.itemData(g));
     if ('why' in pick) { o.skip.set(door.guid, ctx.now() + DOOR_SKIP_MS); return { ok: false, message: `locked door skipped: ${door.name} (${pick.why})` }; }

@@ -93,6 +93,10 @@ export interface RechargeInput {
   /** VTank option names (any case), our units; missing names take VTank's defaults. */
   settings: Record<string, string | number | boolean>;
   spells: PlanSpell[];
+  /** Spells you know that the pack has no components for (left out of `spells`): with the heal among them, a kit under MinimumHealKitSuccessChance is used rather than nothing. */
+  unpaid?: PlanSpell[];
+  /** The components are out for every attack too, with monsters there: any kit's roll beats standing (else a last-resort kit needs even odds). */
+  cannotAttack?: boolean;
   skills: PlanSkill[];
   /** The Consumables-tab items you carry (examined props when known). Nothing else is used. */
   consumables: PlanItem[];
@@ -418,7 +422,10 @@ function isKit(it: PlanItem): boolean {
 }
 const boosts = (it: PlanItem, v: Vital): boolean => it.ints?.[PropertyInt.BoosterEnum] === BOOSTER_VITAL[v];
 
-function bestKit(ctx: Ctx, v: Vital, useStance: Stance): { item: PlanItem; chance: number } | null {
+/** The least chance a kit under MinimumHealKitSuccessChance is used at while the macro can still fight: a worse roll would hold up the attack. */
+const LAST_RESORT_KIT_CHANCE = 0.5;
+
+function bestKit(ctx: Ctx, v: Vital, useStance: Stance, lastResort = false): { item: PlanItem; chance: number } | null {
   const { consumables, skills, vitals, settings } = ctx.input;
   const healing = skills.find((k) => k.id === SkillId.Healing);
   const missing = vitals[v].max - vitals[v].cur;
@@ -429,11 +436,14 @@ function bestKit(ctx: Ctx, v: Vital, useStance: Stance): { item: PlanItem; chanc
     const uses = item.ints?.[PropertyInt.Structure] ?? Infinity; // unlimited kits carry no Structure
     if (uses <= 0) continue;
     const chance = kitSuccessChance(healing, item.ints?.[PropertyInt.BoostValue] ?? 0, missing, useStance, ctx.input.server);
-    if (chance < floor) continue;
+    if (lastResort ? chance < (ctx.input.cannotAttack ? 0.001 : LAST_RESORT_KIT_CHANCE) : chance < floor) continue;
     ok.push({ item, chance, mod: item.floats?.[PropertyFloat.HealkitMod] ?? 1, uses });
   }
+  // Below the floor, what it is likely to give back counts, not its bonus alone.
+  const gain = (k: (typeof ok)[number]): number => kitExpectedGain(healing, k.item.ints?.[PropertyInt.BoostValue] ?? 0, k.mod, missing, useStance, ctx.input.server).expected;
+  if (lastResort) ok.sort((a, b) => gain(b) - gain(a));
   // Highest restoration bonus; on a tie, the fewest charges left (FAQ).
-  ok.sort((a, b) => b.mod - a.mod || a.uses - b.uses);
+  else ok.sort((a, b) => b.mod - a.mod || a.uses - b.uses);
   return ok[0] ?? null;
 }
 
@@ -478,7 +488,7 @@ function itemAction(item: PlanItem, fam: RechargeFamily, why: string, target?: n
   return { kind: 'item', item, spellName: fam.name ?? '', wield: mustWield(item) && !item.equipped, why, ...(target !== undefined ? { target } : {}) };
 }
 
-function tryRow(ctx: Ctx, r: RechargeRow, why: string): RechargeAction | null {
+function tryRow(ctx: Ctx, r: RechargeRow, why: string, lastResort = false): RechargeAction | null {
   const { stance, settings } = ctx.input;
   const castOrStance = (c: { source: Source; why: string } | null): RechargeAction | null => {
     if (!c) return null;
@@ -492,7 +502,7 @@ function tryRow(ctx: Ctx, r: RechargeRow, why: string): RechargeAction | null {
     case 'Kit Recharge': {
       if (r.magic && !bool(settings, 'UseKitsInMagicMode')) return null;
       const toPeace = bool(settings, 'GoToPeaceModeToUseKits') && stance !== 'peace';
-      const kit = bestKit(ctx, r.vital, toPeace ? 'peace' : stance);
+      const kit = bestKit(ctx, r.vital, toPeace ? 'peace' : stance, lastResort);
       if (!kit) return null;
       const what = `${kit.item.name} ${Math.floor(kit.chance * 100)}% success`;
       if (toPeace) return { kind: 'stance', to: 'peace', why: `${why}: ${r.handler} (${what}) in peace mode (GoToPeaceModeToUseKits)` };
@@ -536,6 +546,15 @@ function helperAction(ctx: Ctx): RechargeAction | null {
   return null;
 }
 
+/** The kind of spell that brings each vital back (the Regular Spell handler's). */
+const REGULAR_KIND: Record<Vital, RechargeKind> = { health: 'heal', stamina: 'revitalize', mana: 'stam-to-mana' };
+
+/** The best self spell of `spells` that restores a vital, within your skill; null: none. */
+export function restoringSpell(v: Vital, input: Pick<RechargeInput, 'spells' | 'skills' | 'settings' | 'rechargeFamilies'>): PlanSpell | null {
+  const full: RechargeInput = { ...input, vitals: { health: { cur: 0, max: 0 }, stamina: { cur: 0, max: 0 }, mana: { cur: 0, max: 0 } }, stance: 'magic', hasTarget: false, consumables: [] };
+  return bestSpell({ input: full, threshold: num(input.settings, 'SpellDiffExcessThreshold-Hunt') }, REGULAR_KIND[v], true)?.spell ?? null;
+}
+
 /** The next recharge step, or null when every vital is above its level and no fellow needs help. */
 export function planRecharge(input: RechargeInput): RechargeAction | null {
   const ctx: Ctx = { input, threshold: num(input.settings, 'SpellDiffExcessThreshold-Hunt') };
@@ -562,6 +581,13 @@ export function planRecharge(input: RechargeInput): RechargeAction | null {
       const a = tryRow(ctx, r, why);
       if (a) return a;
     }
+    // Beyond VTank: the spell that restores it is known but the pack has no components for it, and nothing else here
+    // does. VTank then stands and waits; a kit under MinimumHealKitSuccessChance is a roll worth taking (each failed one
+    // costs a charge): at even odds while it can still attack, at any when it can't. UseKitsInMagicMode off still means no kits, and an untrained hand's chance is 0.
+    const unpaid = input.unpaid?.length && !restoringSpell(v, input) ? restoringSpell(v, { ...input, spells: input.unpaid }) : null;
+    const kits = unpaid && RECHARGE_HANDLER_SET.find((r) => r.vital === v && r.magic === magic && r.handler === 'Kit Recharge');
+    const kit = kits && tryRow(ctx, kits, `${why}; no components for ${unpaid.name}, so a kit under MinimumHealKitSuccessChance`, true);
+    if (kit) return kit;
   }
   return helperAction(ctx);
 }

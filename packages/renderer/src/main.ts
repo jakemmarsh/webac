@@ -6790,7 +6790,7 @@ async function main() {
     if (decision.action !== 'ignore') {
       portalCheckPlaced = true;
       // OBS.unasked-server-move — before positionPlaced: it measures from the last position the server was sent.
-      if (forced) portalUseReporter?.serverMoved('blip', serverFramePoint(landblock, x, y, z), { indoors: isInteriorCellIndex(cellIndexOf(landblock)), transition: decision.action === 'teleport', cell: landblock, airborne: isPlayerAirborne, animAirborne: animController?.airborne ?? null, controlled: cameraController.controlledByServer, ...bodyForUnaskedMove(), pkt: forcedPacket ?? null });
+      if (forced) portalUseReporter?.serverMoved('blip', serverFramePoint(landblock, x, y, z), { indoors: isInteriorCellIndex(cellIndexOf(landblock)), transition: decision.action === 'teleport', cell: landblock, airborne: isPlayerAirborne, animAirborne: animController?.airborne ?? null, controlled: cameraController.controlledByServer, keyHeld: cameraController.movementInputHeld, ...bodyForUnaskedMove(), pkt: forcedPacket ?? null });
       // BUG.portal-rim-brush-telemetry — the server's own placement starts the sent path again, unswept.
       portalUseReporter?.positionPlaced(serverFramePoint(landblock, x, y, z));
     }
@@ -7755,6 +7755,7 @@ async function main() {
     animController?.stopCompletely(cameraController);
   };
   cameraController.onFinishJump = () => animController?.cancelJumpCharge();
+  cameraController.keyUpTakesControl = eraRules.world.keyUpTakesControl;
   cameraController.playerIsDead = () => animController?.dead ?? false;
   cameraController.onStopMovingSubstate = () => animController?.setHeldSubstate(MotionCommand.Ready);
   // GAP.world-drag-drop — sr_Drag: a left press on a movable object lets the
@@ -19025,7 +19026,7 @@ async function main() {
         now: () => performance.now(),
         wallClock: () => Date.now(),
         screen: () => tabScreen(),
-        spellComponentsRequired: () => playerState.spellComponentsRequired,
+        spellComponentsRequired: () => playerState.spellComponentsSaid,
         serverSelfPosition: () => serverSelfEcho,
         arrivalHeldMs: () => portalUseReporter?.arrivalHeldMs() ?? null,
         lifestoneKills: () => activeEra.login.protocol === 'ac1999',

@@ -483,7 +483,8 @@ export interface ArrivalContext { cell: number | null; nearObjects: number; obje
  *   server's copy had run ahead of a held body (MovementSync.commandVelocity; never on ACE / ClassicACE).
  * - `moveMs`: ms since our own physics last moved the body (null: not since the arrival).
  * - `ctl`: the server had control of the body (CameraController.controlledByServer: keys apply nothing and send
- *   nothing); `smType` / `smFwd` / `smMs`: the last non-autonomous movement the server sent for our own body (its
+ *   nothing); `keyHeld`: a movement key or autorun was held then (CameraController.movementInputHeld), so `ctl` with
+ *   it false = the key came up under server control and no stop was sent; `smType` / `smFwd` / `smMs`: the last non-autonomous movement the server sent for our own body (its
  *   MovementType, its forward command's low 16 bits, ms since). Our body does not follow a type-0 forward command.
  * - `castMs`: ms since the last spell cast sent.
  * - `stood` / `stoodMs` / `stoodAgo` (TELEM.unasked-move-stood-why): the last run of frames (300 ms or more) in which our
@@ -1189,6 +1190,7 @@ export interface PortalUnaskedMoveEvent extends Ids {
   apLead5: number;
   moveMs: number | null;
   ctl: boolean | null;
+  keyHeld: boolean | null;
   smType: number | null;
   smFwd: number | null;
   smMs: number | null;
@@ -1708,7 +1710,7 @@ export class PortalUseReporter {
    */
   serverMoved(
     via: UnaskedMoveVia, to: SentPoint | null,
-    o: { indoors: boolean; transition?: boolean; cell?: number | null; airborne?: boolean | null; animAirborne?: boolean | null; controlled?: boolean | null; body?: SentPoint | null; heading?: number | null; pkt?: ForcedPacketInfo | null },
+    o: { indoors: boolean; transition?: boolean; cell?: number | null; airborne?: boolean | null; animAirborne?: boolean | null; controlled?: boolean | null; keyHeld?: boolean | null; body?: SentPoint | null; heading?: number | null; pkt?: ForcedPacketInfo | null },
   ): void {
     const from = via === 'tp' ? this.tpFrom : this.lastSent;
     const s = (via === 'tp' ? this.tpSends : this.sends) ?? noSends();
@@ -1782,6 +1784,7 @@ export class PortalUseReporter {
       apLead5: recentCount(s.leadTimes, at),
       moveMs: since(s.bodyMovedAt),
       ctl: typeof o.controlled === 'boolean' ? o.controlled : null,
+      keyHeld: typeof o.keyHeld === 'boolean' ? o.keyHeld : null,
       smType: s.smType,
       smFwd: s.smFwd,
       smMs: since(s.smAt),
