@@ -270,6 +270,8 @@ import { clearWieldOnContainIn, containInLeavesPlayer, removeItemLeavingPlayer }
 import { dropDeletedOwnedItem, releaseOwnedItem } from './player/deletedOwnedItem.js';
 import { orderSidePacks } from './player/sidePackOrder.js';
 import { BODY_LIVE_MS, livePlace } from './agent/livePlace.js';
+import { motionSigns } from './agent/motionSigns.js';
+import { SentPlaces } from './world/SentPlaces.js';
 import { stepPlayerMovement, stepMoveToMotion, type MovementServices, type MovementCreatureObstacles } from './player/OutdoorMovement.js';
 import { addCreatureObstacles } from './world/CreatureCollision.js';
 import { jumpLaunchVelocity, walkOffVelocity } from './player/JumpLaunch.js';
@@ -286,7 +288,7 @@ import { stoodCause } from './telemetry/StandLedger.js';
 import type { Blocker } from './telemetry/BodyTrail.js';
 import { GameLoop } from './GameLoop.js';
 import { bindPlayerServerMovement } from './controllers/PlayerServerMovement.js';
-import { MoveToManager, MoveType, approachAnimInput, PLAYER_TURN_OMEGA, type MoveToHost } from './controllers/MoveToManager.js';
+import { MoveToManager, approachAnimInput, PLAYER_TURN_OMEGA, type MoveToHost } from './controllers/MoveToManager.js';
 import { adjustMotion, applyInterpretedMotion, removeInterpretedMotion, readyMotion, HoldKey, sequenceRootVelocity, maxSpeed, stateVelocity } from './world/RemoteMotion.js';
 import { PlayerSticky } from './controllers/PlayerSticky.js';
 import { localSequenceStep } from './player/LocalSequenceStep.js';
@@ -3350,6 +3352,8 @@ async function main() {
   /** `Timer::cur_time` for the selection blink — seconds. */
   const selectionNow = (): number => performance.now() / 1000;
   let movementSync: MovementSync | null = null;
+  /** Where the server was lately told we are: what it judges a monster's swing at us from (world/AttackReach.ts swingFrom). */
+  const sentPlaces = new SentPlaces();
 
   // ── Game state ──────────────────────────────────────────────────
   const playerState = new PlayerState();
@@ -6525,6 +6529,7 @@ async function main() {
     portalCheckPlaced = true; // BUG.portal-walkin-without-moving — an arrival is no walk-in
     // OBS.unasked-server-move — applyServerPositionCorrection reports a blip itself (snaps included).
     if (!blip) portalUseReporter?.serverMoved(via, serverFramePoint(landblock, x, y, z), { indoors: isInteriorCellIndex(cellIndexOf(landblock)), cell: landblock, airborne: isPlayerAirborne, animAirborne: animController?.airborne ?? null, ...bodyForUnaskedMove() });
+    sentPlaces.placed(serverFramePoint(landblock, x, y, z));
     portalUseReporter?.positionPlaced(serverFramePoint(landblock, x, y, z)); // BUG.portal-rim-brush-telemetry
     if (!blip) portalUseReporter?.teleportArrived(); // OBS.portal-fail-teleport-state
     if (!blip) playerSticky.unStick(); // CPhysicsObj::teleport_hook @ 0x00514ed0; a blip has none
@@ -6792,6 +6797,7 @@ async function main() {
       // OBS.unasked-server-move — before positionPlaced: it measures from the last position the server was sent.
       if (forced) portalUseReporter?.serverMoved('blip', serverFramePoint(landblock, x, y, z), { indoors: isInteriorCellIndex(cellIndexOf(landblock)), transition: decision.action === 'teleport', cell: landblock, airborne: isPlayerAirborne, animAirborne: animController?.airborne ?? null, controlled: cameraController.controlledByServer, keyHeld: cameraController.movementInputHeld, ...bodyForUnaskedMove(), pkt: forcedPacket ?? null });
       // BUG.portal-rim-brush-telemetry — the server's own placement starts the sent path again, unswept.
+      sentPlaces.placed(serverFramePoint(landblock, x, y, z));
       portalUseReporter?.positionPlaced(serverFramePoint(landblock, x, y, z));
     }
     switch (decision.action) {
@@ -9940,7 +9946,12 @@ async function main() {
     // BUG.portal-use-held-keys — a MoveToState while a Use is unanswered cancels ACE's walk (PORTAL_CANCELLED).
     movementSync.onMoveToStateSent = () => { portalCheckMoveSent = true; portalUseReporter?.movementSent(); };
     // BUG.portal-rim-brush-telemetry — the path the server sweeps the player along (where it can collide with a portal).
-    movementSync.onPositionSent = (f) => portalUseReporter?.positionSent(serverFramePoint(f.cellId, f.x, f.y, f.z), { cell: f.cellId, kind: f.kind, contact: f.contact, origin: f.origin, motion: f.motion, copyLead: f.copyLead, body: { x: playerWorldX, y: playerWorldZ, heading: yawToAcHeading(cameraController.playerYaw) } });
+    sentPlaces.clear();
+    movementSync.onPositionSent = (f) => {
+      const at = serverFramePoint(f.cellId, f.x, f.y, f.z);
+      sentPlaces.sent(at);
+      portalUseReporter?.positionSent(at, { cell: f.cellId, kind: f.kind, contact: f.contact, origin: f.origin, motion: f.motion, copyLead: f.copyLead, body: { x: playerWorldX, y: playerWorldZ, heading: yawToAcHeading(cameraController.playerYaw) } });
+    };
     // BUG.stale-surface-cell-sent — a position about to name a building room the body is nowhere near went out
     // with the land cell instead: drop the room (the per-frame scan finds the real one) and report it once per
     // cell (ErrorReporter dedupes repeats into a count and caps the page's reports), so prod shows a recurrence.
@@ -10175,6 +10186,7 @@ async function main() {
       height: (playerInDungeon ? dungeonCollision : outdoorCollision)?.playerHeight ?? DungeonCollision.PLAYER_HEIGHT,
       bodySpheres: (playerInDungeon ? dungeonCollision : outdoorCollision)?.bodySphereLayout,
     });
+    serverObjectManager.playerSentPlaces = () => sentPlaces.recent();
     // BUG.door-collision-static-pose-no-hold — set_ethereal(0)'s overlap
     // test (a door closing on us stays open until we are out of it).
     serverObjectManager.objectPhysics = objectPhysics;
@@ -18922,20 +18934,14 @@ async function main() {
         // ItemUseable: a door with the No bit opens only by its lever or switch (agent: notByHand).
         ...(o.usable ? { useability: o.usable >>> 0 } : {}),
         ...(o.collisionHeight ? { height: o.collisionHeight } : {}),
+        ...((o.itemType ?? 0) & 0x10 && o.collisionRadius ? { radius: o.collisionRadius } : {}),
         // BUG.ghost-objects — its cell is released (world/ObjectMaint.ts): only where it was last seen.
         ...(o.lostCell ? { lost: true } : {}),
         // When the server last placed it (the agent's now() is performance.now() too).
         ...(o.serverPlaceAt !== undefined ? { heardAt: o.serverPlaceAt } : {}),
-        // Its server MoveTo / TurnTo aim (a monster chasing or facing its target), or what it is stuck to.
-        ...((): Pick<AgentHostObject, 'seeks'> => {
-          const mt = o.moveTo;
-          if (mt?.isMovingTo()) {
-            if (mt.movementType === MoveType.MoveToPosition) return { seeks: { guid: 0, kind: 'position' } };
-            if (mt.topLevelObjectId) return { seeks: { guid: mt.topLevelObjectId >>> 0, kind: mt.movementType === MoveType.TurnToObject ? 'turn' : 'move' } };
-          }
-          const stuck = o.physics?.stickyObjectId() ?? 0;
-          return stuck ? { seeks: { guid: stuck >>> 0, kind: 'stick' } } : {};
-        })(),
+        // Its server MoveTo / TurnTo aim (a monster chasing or facing its target) or what it is stuck to,
+        // and the server's own style for it, and whom it last turned to or chased.
+        ...motionSigns(o),
         // A creature's drawn stance (its motion style): a fellow with a weapon out is fighting (stay_with waits for them).
         ...((): Pick<AgentHostObject, 'combatStance'> => {
           if (!((o.itemType ?? 0) & 0x10)) return {};
@@ -19346,6 +19352,7 @@ async function main() {
           const f = movementSync.peekFrame(syncPositionNow());
           return { cell: f.cellId, x: f.x, y: f.y, z: f.z };
         },
+        sentPlaces: () => sentPlaces.recent(),
         // A skill's spell line when retail names it otherwise ("Melee Defense" → Invulnerability), from the whole spell table.
         skillSpellLine: (skill) => {
           if (!spellTable) return null;

@@ -268,21 +268,21 @@ describe('the routine editor (mock board 2)', () => {
   it('Loot: ordered rules with badges, requirements as subject / operator / value, Try it on what you carry', async () => {
     const t = await editor(undefined, 'loot');
     expect(Array.from(t.body.querySelectorAll('[data-automation-loot]')).map((r) => texts(r as HTMLElement).slice(1, 3))).toEqual([
-      ['Keep', 'Money'], ['Keep', 'Gems'], ['Keep 5', 'Healing kits'], ['Sell', 'Valuable junk'], ['Leave', 'Everything else'],
+      ['Keep', 'Money'], ['Keep', 'Gems'], ['Keep 5', 'Healing kits'], ['Leave', 'Scrolls (unknown ones are read)'], ['Sell', 'Valuable junk'], ['Leave', 'Everything else'],
     ]);
-    click(t.body, '[data-automation-loot="3"]');
+    click(t.body, '[data-automation-loot="4"]');
     // Choosing a rule to look at is not an edit (Save stays clean).
     expect(t.ed.dirty).toBe(false);
     expect(texts(t.body.querySelector('[data-requirement="valueAtLeast"]') as HTMLElement)).toEqual(['Value', 'at least']);
     pickFrom(t.body.querySelector('[data-automation="try-it"]'), 'Leather Cap');
-    expect((t.body.querySelector('[data-automation="try-result"]') as HTMLElement).dataset.text).toBe('Leather Cap → Sell, matched rule 4');
+    expect((t.body.querySelector('[data-automation="try-result"]') as HTMLElement).dataset.text).toBe('Leather Cap → Sell, matched rule 5');
     pickFrom(t.body.querySelector('[data-automation="try-it"]'), 'Pyreals');
     expect((t.body.querySelector('[data-automation="try-result"]') as HTMLElement).dataset.text).toBe('Pyreals → Keep, matched rule 1');
     // A burden limit the cap's pack entry can't show (no burden known) stops the rule: it falls through to Leave.
     pickFrom(t.body.querySelector('[data-automation="add-requirement"]'), 'burdenAtMost');
-    expect(t.ed.doc.profiles[0].loot[3].match).toEqual({ valueAtLeast: 50, burdenAtMost: 0 });
+    expect(t.ed.doc.profiles[0].loot[4].match).toEqual({ valueAtLeast: 50, burdenAtMost: 0 });
     pickFrom(t.body.querySelector('[data-automation="try-it"]'), 'Leather Cap');
-    expect((t.body.querySelector('[data-automation="try-result"]') as HTMLElement).dataset.text).toBe('Leather Cap → Leave, matched rule 5');
+    expect((t.body.querySelector('[data-automation="try-result"]') as HTMLElement).dataset.text).toBe('Leather Cap → Leave, matched rule 6');
   });
 
   it('Buffs from your spellbook with time left; Routes with "Add where I stand"; new profiles', async () => {

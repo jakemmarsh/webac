@@ -53,6 +53,8 @@ import { setServerTranslucency, setObjectTranslucency, TRANSLUCENCY_KEY, TRANSLU
 import { RateLimitedWarn } from '../utils/RateLimitedWarn.js';
 import { updateWorldObjectFigures } from './recordFigures.js';
 import { NONVISIBLE_OBJECT_DESTRUCTION_TIME } from './ObjectMaint.js';
+import { MISSILE_REACH_M, behindRank, drawnBehind, shootsFromAfar, swingFrom, swingReach, type BehindEvidence, type ChaserPlacing } from './AttackReach.js';
+import type { SentPlace } from './SentPlaces.js';
 import { AnimatedEntity, collectPartObjects, applyPartTransforms } from '../animation/AnimatedEntity.js';
 import { AnimationPlayer } from '../animation/AnimationPlayer.js';
 import { Animation } from '@ac/dat-parser/file-types/Animation.js';
@@ -371,6 +373,20 @@ export interface ServerObject {
   /** AGENT — performance.now() ms when the server last set serverPlace (the agent's "still being placed" test). */
   serverPlaceAt?: number;
   /**
+   * TELEM.attacker-far — a creature's server MoveTo / TurnTo at an object, for telemetry and the agent (nothing drawn
+   * reads it): its target, when the unbroken chase of it began and its last order came, and the placements since each.
+   * Kept after the MoveTo ends (`endedAt`: a motion, such as a swing, cancelled it); gone once it walks elsewhere.
+   */
+  chase?: { guid: number; kind: 'move' | 'turn'; startAt: number; placements: number; orderAt: number; sinceOrder: number; endedAt?: number };
+  /**
+   * The style (whole MotionStance id) of the server's last movement or CreateObject for it. Its animation's
+   * currentStyleId isn't asked: a creature whose sequence is still streaming has none, and one whose motion table lacks
+   * the style keeps its old one. Unset: the server has sent it no motion.
+   */
+  motionStyle?: number;
+  /** Its last motion with StickToObject (a melee swing at that object): whom, and when (performance.now() ms). */
+  swungAt?: { guid: number; at: number };
+  /**
    * The CreateObject this record was made from, and the last position the
    * server sent for it (wire frame + stamps): what {@link ServerObjectManager.takeReleasedRecord}
    * re-makes an object from when the server speaks of it again after
@@ -577,6 +593,24 @@ export const PHYSICS_HIDE_MASK = PhysicsState.Hidden | PhysicsState.NoDraw;
 export type ObjectRemovalReason =
   | 'server' | 'recreate' | 'maint' | 'clear'
   | 'own-inventory' | 'pickup' | 'wield';
+/** AttackerCensus.far: where the client has it, and why it may be nearer on the server. */
+export interface FarAttacker extends ChaserPlacing {
+  /** Why it is likely the attacker though drawn far off (world/AttackReach.ts); null = nothing says so. */
+  evidence: BehindEvidence | null;
+  /** Its MoveTo runs now; `aims` = at the player. */
+  moving: boolean; aims: boolean;
+  /** Since that chase of the player began, and the placements since it did (ms, count); then since its last MoveTo order. */
+  chaseMs: number | null; placements: number | null; orderMs: number | null; placementsSinceOrder: number | null;
+  contact: boolean;
+  /** The wire index of the server's last motion style for it (MotionStance's low 16 bits); 0 = none came. */
+  style: number;
+  /** Its interpolation queue's length, and whether the client has it stuck to the player. */
+  queue: number; stuck: boolean;
+  /** Held out of a swing's reach by the straight line only: a storey up or down (m, signed). */
+  dz: number;
+  /** The nearest place the server was lately told the player is at (world/SentPlaces.ts): how far off, its age, and how far from it the player is drawn (m, ms, m). Null: none known. */
+  sent: { dist: number; agoMs: number; moved: number } | null;
+}
 /** ServerObjectManager.attackerCensus. */
 export interface AttackerCensus {
   live: number; lost: number; dying: number; released: number; creatures: number;
@@ -588,6 +622,8 @@ export interface AttackerCensus {
   others: number;
   /** Live creatures whose name holds the attacker's, or is held in it ("Granite Golem" / "Golem"): one creature, two spellings. */
   loose: number;
+  /** TELEM.attacker-far — live ones, but none near enough to have landed the blow: the likeliest. Null otherwise. */
+  far?: FarAttacker | null;
 }
 /** Removals in one maintenance pass at or above this are reported. */
 export const BULK_REMOVAL_REPORT = 5;
@@ -849,6 +885,8 @@ export class ServerObjectManager {
     /** The body spheres (radius, centre heights above the feet); absent = the Human default. */
     bodySpheres?: { radius: number; heights: readonly number[] };
   } | null) | null = null;
+  /** Where the server was lately told our character is, newest first (world/SentPlaces.ts). */
+  playerSentPlaces: (() => readonly SentPlace[]) | null = null;
   /**
    * An object's physics model by Setup / GfxObj id (main.ts objectPhysics) —
    * what set_ethereal(0)'s overlap test (ethereal_check_for_collisions)
@@ -1471,6 +1509,7 @@ export class ServerObjectManager {
         // STREAM.cold-creature-never-animates — no sequence yet (a streamed
         // motion table / animation is not resident): the state waits for it.
         this.pendingMotion.set(data.guid, data.initialMotion);
+        this.noteChase(obj, data.initialMotion, false);
       }
     }
 
@@ -1648,7 +1687,7 @@ export class ServerObjectManager {
     if (data.initialMotion) {
       const animated = this.animatedObjects.get(obj.guid);
       if (animated) this.applyParsedMotion(obj.guid, animated, data.initialMotion);
-      else this.pendingMotion.set(obj.guid, data.initialMotion);
+      else { this.pendingMotion.set(obj.guid, data.initialMotion); this.noteChase(obj, data.initialMotion, false); }
     }
     this.setPhysicsState(obj.guid, data.physicsState, ts[PhysicsTimestamp.State]);
     this.applyVectorUpdate(obj.guid, data.velocityX ?? 0, data.velocityY ?? 0, data.velocityZ ?? 0,
@@ -1934,6 +1973,7 @@ export class ServerObjectManager {
     // Where the server says it is, for the agent's observations (an airborne one the body ignores included).
     obj.serverPlace = { cell: cell >>> 0, worldX: newX, worldY: newY, worldZ: newZ };
     obj.serverPlaceAt = performance.now();
+    if (obj.chase) { obj.chase.placements++; obj.chase.sinceOrder++; }
     obj.lastServerPosition = {
       position: { landblock: cell >>> 0, x, y, z, rw, rx, ry, rz },
       positionTs: stamps.positionTs ?? obj.lastServerPosition?.positionTs,
@@ -2655,6 +2695,7 @@ export class ServerObjectManager {
    * (`released`), and how the last one left. `creatures`: every creature held.
    */
   attackerCensus(name: string): AttackerCensus {
+    const live: ServerObject[] = [];
     const k = name.toLowerCase();
     const c: AttackerCensus = { live: 0, lost: 0, dying: 0, released: 0, creatures: 0, goneMs: null, goneBy: null, wcid: 0, others: 0, loose: 0 };
     const bare = k.trim();
@@ -2666,12 +2707,83 @@ export class ServerObjectManager {
       c.wcid = o.weenieClassId >>> 0;
       if (this.dyingObjects.has(o.guid)) c.dying++;
       else if (o.lostCell || o.outOfWorld) c.lost++;
-      else c.live++;
+      else { c.live++; live.push(o); }
     }
     for (const r of this.maintReleased.values()) if ((r.itemType & ItemType.Creature) !== 0 && r.name.toLowerCase() === k) { c.released++; c.wcid ||= r.weenieClassId >>> 0; }
     const gone = this.creatureGone.get(k);
     if (gone) { c.goneMs = Math.max(0, Math.round(performance.now() - gone.at)); c.goneBy = gone.by; c.wcid ||= gone.wcid; }
+    c.far = this.farAttacker(live);
     return c;
+  }
+
+  /**
+   * What a movement says of its creature's style and whom it is after ({@link ServerObject.motionStyle},
+   * {@link ServerObject.chase}, {@link ServerObject.swungAt}): noted, never acted on.
+   */
+  private noteChase(mover: ServerObject, parsed: ParsedMovementData, live: boolean): void {
+    const now = performance.now();
+    // A state that names no style is in retail's default, NonCombat; a MoveTo / TurnTo without one leaves it.
+    if (parsed.styleIndex > 0) mover.motionStyle = motionStanceFromIndex(parsed.styleIndex);
+    else if (parsed.movementType === 0) mover.motionStyle = MotionStance.NonCombat;
+    if (parsed.movementType === 0) {
+      if (live && parsed.stickyObject) mover.swungAt = { guid: parsed.stickyObject >>> 0, at: now };
+      if (mover.chase && mover.moveTo?.isMovingTo()) mover.chase.endedAt = now;
+      return;
+    }
+    const kind = parsed.movementType === MovementType.MoveToObject ? 'move' : parsed.movementType === MovementType.TurnToObject ? 'turn' : null;
+    const target = (kind === 'move' ? parsed.moveTo?.target : kind === 'turn' ? parsed.turnTo?.target : 0) ?? 0;
+    if (!kind || !target) { mover.chase = undefined; return; }
+    const was = mover.chase?.guid === target >>> 0 ? mover.chase : undefined;
+    mover.chase = { guid: target >>> 0, kind, startAt: was?.startAt ?? now, placements: was?.placements ?? 0, orderAt: now, sinceOrder: 0 };
+  }
+
+  /**
+   * TELEM.attacker-far — of the live creatures of an attacker's name, the likeliest one when none stands where its blow
+   * lands from (world/AttackReach.ts, the agent's reach): a swing's (swingFrom), or a missile's for one that shoots or
+   * throws (shootsFromAfar). Null when one does, or the player isn't placed.
+   */
+  private farAttacker(live: ServerObject[]): FarAttacker | null {
+    const me = this.localPlayerPosition?.();
+    if (!me || !live.length) return null;
+    const my = (this.playerGuid || this.localPlayerGuid) >>> 0, now = performance.now(), myY = me.y ?? 0;
+    const sent = this.playerSentPlaces?.() ?? [];
+    const shooters = new Set<number>();
+    for (const w of this.objects.values()) if (w.wielderId && (w.itemType & ItemType.MissileWeapon) !== 0) shooters.add(w.wielderId >>> 0);
+    let best: FarAttacker | null = null;
+    for (const o of live) {
+      const drawn = Math.hypot(o.worldX - me.x, o.worldZ - me.z, o.worldY - myY), dz = o.worldY - myY;
+      const chase = o.chase?.guid === my ? o.chase : undefined;
+      const moving = !!o.moveTo?.isMovingTo();
+      const shoots = shootsFromAfar({
+        style: o.motionStyle, holdsMissile: shooters.has(o.guid >>> 0), turnedAtYou: moving && chase?.kind === 'turn',
+        lastAim: o.chase ? { you: !!chase, agoMs: now - o.chase.orderAt } : null,
+      });
+      const at = { x: o.worldX, y: o.worldZ, z: o.worldY, radius: o.collisionRadius };
+      if (shoots ? drawn <= MISSILE_REACH_M : swingFrom(at, { x: me.x, y: me.z, z: myY }, sent)) return null;
+      const p = o.serverPlace, k = o.physics?.constraint;
+      const placing: ChaserPlacing = {
+        drawn,
+        server: p ? Math.hypot(p.worldX - me.x, p.worldZ - me.z, p.worldY - myY) : null,
+        placedAgoMs: o.serverPlaceAt === undefined ? null : Math.max(0, now - o.serverPlaceAt),
+        strayed: p ? Math.hypot(p.worldX - o.worldX, p.worldZ - o.worldZ, p.worldY - o.worldY) : 0,
+        constraint: k?.isConstrained ? { offset: k.constraintPosOffset, start: k.constraintDistanceStart, max: k.constraintDistanceMax } : null,
+        swungAgoMs: o.swungAt?.guid === my ? Math.max(0, now - o.swungAt.at) : null,
+        aimAgoMs: chase?.kind !== 'move' ? null : moving ? 0 : Math.max(0, now - (chase.endedAt ?? chase.orderAt)),
+      };
+      const far: FarAttacker = {
+        ...placing, dz, moving, aims: moving && !!chase,
+        evidence: shoots ? null : drawnBehind(placing, swingReach(o.collisionRadius)),
+        chaseMs: chase ? now - chase.startAt : null, placements: chase?.placements ?? null,
+        orderMs: chase ? now - chase.orderAt : null, placementsSinceOrder: chase?.sinceOrder ?? null,
+        contact: o.physics?.contact ?? false, style: (o.motionStyle ?? 0) & 0xffff, queue: o.physics?.interp.queue.length ?? 0,
+        stuck: ((o.physics?.stickyObjectId() ?? 0) >>> 0) === my,
+        sent: sent.map((s) => ({ dist: Math.hypot(at.x - s.x, at.y - s.y, at.z - s.z), agoMs: s.agoMs, moved: Math.hypot(me.x - s.x, me.z - s.y, myY - s.z) }))
+          .sort((a, b) => a.dist - b.dist)[0] ?? null,
+      };
+      const by = best ? behindRank(far.evidence) - behindRank(best.evidence) || Number(best.aimAgoMs !== null) - Number(far.aimAgoMs !== null) || far.drawn - best.drawn : -1;
+      if (by < 0) best = far;
+    }
+    return best;
   }
 
   /** How many released records are kept (probes / tests). */
@@ -2965,6 +3077,7 @@ export class ServerObjectManager {
       const waiting = data.guid !== this.localPlayerGuid ? this.objects.get(data.guid) : undefined;
       if (waiting?.setupId && waiting.physics) { // missiles (no physics record) have no motion state
         const parsed = parseMovementData(data.movementData, true);
+        if (parsed) this.noteChase(waiting, parsed, true);
         if (parsed?.movementType === 0) this.pendingMotion.set(data.guid, { ...parsed, actions: [] });
         else if (parsed) this.pendingMotion.delete(data.guid);
       }
@@ -3024,6 +3137,7 @@ export class ServerObjectManager {
       // cancels the object's MoveTo and unsticks it.
       const mover = this.objects.get(guid);
       if (mover) {
+        this.noteChase(mover, parsed, live);
         mover.moveTo?.cancelMoveTo();
         mover.physics?.sticky.unStick();
       }

@@ -476,7 +476,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
       // TELEM.attack-repeat-ended — attack_repeat_ended / attack_repeat_stuck / attack_repeat_stuck_end (renderer AttackRepeatReporter: 6 + 4 + 4 per
       // 10 min per page) share it as well.
       const attackRepeat = body && typeof body === 'object' && isAttackRepeatOutcome((body as { outcome?: unknown }).outcome);
-      // TELEM.attacker-unheld — attacker_unheld (renderer UnheldAttackerReporter: at most 10 per page) too.
+      // TELEM.attacker-unheld — attacker_unheld / attacker_far (renderer UnheldAttackerReporter: at most 10 per page) too.
       const unheld = body && typeof body === 'object' && isUnheldAttackerOutcome((body as { outcome?: unknown }).outcome);
       if (!(portal || objsend || limiter || attackRepeat || unheld ? clientPortalRate : clientPreworldRate).hit(ip)) return 429;
       if (unheld) {

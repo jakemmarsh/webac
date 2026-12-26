@@ -1186,9 +1186,12 @@ export function sanitizeClientObjsend(body: unknown): ClientObjsendEvent | null 
 /**
  * TELEM.attacker-unheld — an attack on the player by a creature whose name the client holds nobody live under (renderer
  * telemetry/UnheldAttackerReporter.ts). Counts, a hex cell, a wcid and a closed set of removal paths; the name
- * only when the page found it in the era's monster table.
+ * only when the page found it in the era's monster table. `attacker_far`: it holds live ones, all too far off to have
+ * landed the blow.
  */
-export const UNHELD_ATTACKER_OUTCOMES = ['attacker_unheld'] as const;
+export const UNHELD_ATTACKER_OUTCOMES = ['attacker_unheld', 'attacker_far'] as const;
+/** TELEM.attacker-far — why the far one may be beside the player on the server (renderer world/AttackReach.ts BehindEvidence). */
+export const FAR_ATTACKER_EVIDENCE = ['swung', 'held', 'stale'] as const;
 /** renderer ServerObjectManager ObjectRemovalReason. */
 export const OBJECT_REMOVAL_REASONS = ['server', 'recreate', 'maint', 'clear', 'own-inventory', 'pickup', 'wield'] as const;
 
@@ -1210,7 +1213,20 @@ export interface ClientUnheldAttackerEvent extends WorldIds {
   others?: number | null;
   loose?: number | null;
   monster?: string | null;
+  /** attacker_far only: live ones of the name, none in reach of the blow, and the likeliest one's figures. */
+  live?: number | null;
+  drawnM?: number | null; dzM?: number | null; strayedM?: number | null;
+  serverM?: number | null; placedMs?: number | null;
+  evidence?: typeof FAR_ATTACKER_EVIDENCE[number] | null;
+  moving?: boolean | null; aims?: boolean | null; aimMs?: number | null; swungMs?: number | null;
+  chaseMs?: number | null; placements?: number | null; orderMs?: number | null; placementsSinceOrder?: number | null;
+  heldM?: number | null; holdStartM?: number | null; holdMaxM?: number | null;
+  style?: number | null; contact?: boolean | null; queue?: number | null; stuck?: boolean | null;
+  /** BUG.attacker-reach-while-running — the nearest place the page lately told the server the player is at: how far off, its age, how far from it they are drawn. Absent from older pages. */
+  sentM?: number | null; sentMs?: number | null; movedM?: number | null;
 }
+
+const FAR_M = 100_000;
 
 export function isUnheldAttackerOutcome(v: unknown): boolean {
   return pick(v, UNHELD_ATTACKER_OUTCOMES) !== null;
@@ -1222,9 +1238,20 @@ export function sanitizeClientUnheldAttacker(body: unknown): ClientUnheldAttacke
   const b = body as Record<string, unknown>;
   const outcome = pick(b.outcome, UNHELD_ATTACKER_OUTCOMES);
   if (!outcome) return null;
+  const far = (k: string): number | null => (typeof b[k] === 'number' && (b[k] as number) < 0 ? null : metres(b[k], FAR_M, 1));
   return {
     outcome, ...worldIds(b),
     cell: match(b.cell, /^[0-9a-f]{8}$/),
+    ...(outcome === 'attacker_far' ? {
+      live: uint(b.live, OBJ_COUNT),
+      drawnM: far('drawnM'), dzM: metres(b.dzM, FAR_M, 1), serverM: far('serverM'), placedMs: uint(b.placedMs, SESSION_MS), strayedM: far('strayedM'),
+      evidence: pick(b.evidence, FAR_ATTACKER_EVIDENCE),
+      moving: bool(b.moving), aims: bool(b.aims), aimMs: uint(b.aimMs, SESSION_MS), swungMs: uint(b.swungMs, SESSION_MS),
+      chaseMs: uint(b.chaseMs, SESSION_MS), placements: uint(b.placements, OBJ_COUNT), orderMs: uint(b.orderMs, SESSION_MS), placementsSinceOrder: uint(b.placementsSinceOrder, OBJ_COUNT),
+      heldM: far('heldM'), holdStartM: far('holdStartM'), holdMaxM: far('holdMaxM'),
+      style: uint(b.style, 0xffff), contact: bool(b.contact), queue: uint(b.queue, OBJ_COUNT), stuck: bool(b.stuck),
+      sentM: far('sentM'), sentMs: uint(b.sentMs, SESSION_MS), movedM: far('movedM'),
+    } : {}),
     wcid: uint(b.wcid, U32),
     lost: uint(b.lost, OBJ_COUNT),
     released: uint(b.released, OBJ_COUNT),

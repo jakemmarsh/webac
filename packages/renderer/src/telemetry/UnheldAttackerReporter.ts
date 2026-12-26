@@ -6,11 +6,18 @@
  * ObjectMaint, or how and how long ago the last one left, plus the messages parked for objects the client lacks. That
  * tells a client that dropped the object from a server that stopped speaking of it (docs/monitoring.md).
  *
- * Counts, a hex cell and the wcid. The attacker can be a player, so its name is sent only when the era's own monster
+ * TELEM.attacker-far (2026-12-26) — `attacker_far`, the same event when the client does hold live ones of the name but
+ * none near enough to have landed the blow (the agent's own reach, world/AttackReach.ts: a swing's, or a missile's for
+ * one that shoots or throws; a spell comes as chat, never through these
+ * notifications). Same caps and settle windows. The likeliest one's drawn and server places, its chase, the
+ * constraint that stops it and the placements it had tell a server that places its chasers rarely from a client that
+ * drops the placements (BUG.charging-monster-stops-50m).
+ *
+ * Counts, metres, a hex cell and the wcid. The attacker can be a player, so its name is sent only when the era's own monster
  * table lists it (`monster`; MON.attacker-unheld-named, 2026-12-25: named attackers the client never held).
  */
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
-import type { AttackerCensus } from '../world/ServerObjectManager.js';
+import type { AttackerCensus, FarAttacker } from '../world/ServerObjectManager.js';
 
 /** One event per name in this long. */
 export const UNHELD_REPEAT_MS = 60_000;
@@ -29,8 +36,25 @@ export const UNHELD_SETTLE_MS = 2_000;
  */
 export const NAMELESS_ATTACKER = 'a mysterious source';
 
-export interface UnheldAttackerEvent {
-  outcome: 'attacker_unheld';
+/** The far attacker's figures: metres to a tenth, whole ms. */
+export interface FarAttackerFields {
+  /** Live creatures of the name. */
+  live: number;
+  drawnM: number; dzM: number; strayedM: number;
+  serverM: number | null; placedMs: number | null;
+  evidence: FarAttacker['evidence'];
+  moving: boolean; aims: boolean; aimMs: number | null; swungMs: number | null;
+  chaseMs: number | null; placements: number | null; orderMs: number | null; placementsSinceOrder: number | null;
+  heldM: number | null; holdStartM: number | null; holdMaxM: number | null;
+  /** Its server motion style's wire index (MotionStance's low 16 bits); 0 = none came. */
+  style: number;
+  contact: boolean; queue: number; stuck: boolean;
+  /** The nearest place the server was lately told the player is at: how far off, its age, and how far from it they are drawn. */
+  sentM: number | null; sentMs: number | null; movedM: number | null;
+}
+
+export interface UnheldAttackerEvent extends Partial<FarAttackerFields> {
+  outcome: 'attacker_unheld' | 'attacker_far';
   era: string; server: string | null; trace: string; build: string;
   cell: string | null;
   wcid: number;
@@ -69,6 +93,21 @@ export interface UnheldAttackerReporterOptions {
   send?: TelemetrySend;
 }
 
+const tenth = (v: number): number => Math.round(v * 10) / 10;
+const ms = (v: number | null): number | null => (v === null ? null : Math.round(v));
+const count = (v: number | null): number | null => (v === null ? null : Math.min(v, 9999));
+export function farAttackerFields(f: FarAttacker, live: number): FarAttackerFields {
+  return {
+    live, drawnM: tenth(f.drawn), dzM: tenth(f.dz), strayedM: tenth(f.strayed),
+    serverM: f.server === null ? null : tenth(f.server), placedMs: ms(f.placedAgoMs),
+    evidence: f.evidence, moving: f.moving, aims: f.aims, aimMs: ms(f.aimAgoMs), swungMs: ms(f.swungAgoMs),
+    chaseMs: ms(f.chaseMs), placements: count(f.placements), orderMs: ms(f.orderMs), placementsSinceOrder: count(f.placementsSinceOrder),
+    heldM: f.constraint ? tenth(f.constraint.offset) : null, holdStartM: f.constraint ? tenth(f.constraint.start) : null, holdMaxM: f.constraint ? tenth(f.constraint.max) : null,
+    style: f.style, contact: f.contact, queue: f.queue, stuck: f.stuck,
+    sentM: f.sent ? tenth(f.sent.dist) : null, sentMs: ms(f.sent?.agoMs ?? null), movedM: f.sent ? tenth(f.sent.moved) : null,
+  };
+}
+
 export class UnheldAttackerReporter {
   private readonly outbox: TelemetryOutbox;
   private readonly now: () => number;
@@ -89,19 +128,21 @@ export class UnheldAttackerReporter {
     if (said !== undefined && now - said < UNHELD_REPEAT_MS) return false;
     try {
       const c = this.opts.census(name);
-      if (!c || c.live > 0 || c.dying > 0 || (c.goneMs !== null && c.goneMs < UNHELD_SETTLE_MS)) return false;
+      const far = c && c.live > 0 ? c.far ?? null : null;
+      if (!c || (c.live > 0 && !far) || c.dying > 0 || (c.goneMs !== null && c.goneMs < UNHELD_SETTLE_MS)) return false;
       const x = this.opts.context();
       if (x.sincePortalMs !== null && x.sincePortalMs < UNHELD_SETTLE_MS) return false;
       this.saidAt.set(key, now);
       this.sent++;
       const ev: UnheldAttackerEvent = {
-        outcome: 'attacker_unheld',
+        outcome: far ? 'attacker_far' : 'attacker_unheld',
         era: this.opts.era(), server: this.opts.server(), trace: this.opts.trace, build: this.opts.build,
         cell: x.cell ? (x.cell >>> 0).toString(16).padStart(8, '0') : null,
         wcid: c.wcid, lost: c.lost, released: c.released, creatures: c.creatures, goneMs: c.goneMs, goneBy: c.goneBy,
         parked: x.parked, revived: x.revived,
         nameless: key.trim() === NAMELESS_ATTACKER,
         by, others: c.others, loose: c.loose, monster: null,
+        ...(far ? farAttackerFields(far, c.live) : {}),
       };
       const post = (monster: string | null): void => {
         if (!this.opts.endpoint) return;

@@ -655,7 +655,8 @@ export class MovementSync {
   /**
    * Force send current position (e.g., after teleport, login, combat approach).
    * Sends BOTH MoveToState (movement state) AND AutonomousPosition (position update).
-   * ACE only updates the player's actual position from AutonomousPosition, not MoveToState.
+   * ACE takes the player's position from either (SetRequestedLocation in GameActionAutonomousPosition.cs and
+   * GameActionMoveToState.cs); only an AutonomousPosition sets its LastContact and LastGroundPos.
    */
   /**
    * AutonomousPosition only — no MoveToState. A server-run MoveTo (ACE

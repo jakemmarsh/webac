@@ -31,7 +31,13 @@ const HEALING: LootRule[] = [
   { label: 'Healing kits', action: 'keep-up-to', count: 5, match: { name: 'Healing Kit' } },
   { label: 'Drinks', action: 'keep-up-to', count: 30, match: { name: '\\b(?:Health|Stamina|Mana) (?:Draught|Potion|Tonic|Tincture|Elixir|Brew|Philtre)' } },
 ];
+/**
+ * Above a rule that sells by value: a scroll such a rule takes is sold, never read. VTank's ReadUnknownScrolls (on by
+ * default) looks only at what no rule took or a Leave rule left, so this has it take and read the ones you can learn.
+ */
+export const SCROLLS_TO_READ: LootRule = { label: 'Scrolls (unknown ones are read)', action: 'ignore', match: { types: ['Writable'] } };
 const REST: LootRule[] = [
+  SCROLLS_TO_READ,
   { label: 'Worth selling', action: 'sell', match: { valueAtLeast: 250, burdenAtMost: 300 } },
   { label: 'Everything else', action: 'ignore', match: {} },
 ];

@@ -39,6 +39,8 @@ import { itemsText, lossText, parseDeathBroadcast, parseDeathLoss, parseFellowDi
 import { APPRAISAL_SKILL_NAMES, ATTRIBUTE_NAMES, VITAL_NAMES } from '../ui/examine/appraisalFormat.js';
 import { dropDamage, fallBudget, fallModelFor, GRAVITY, isDrop, reaimJump, safeDropHeight, type FlightBody, type JumpKit, type JumpSpec } from './jumpPlan.js';
 import { CLOSED_DOOR_M, type RouteCutOff, type RouteGap } from './cellPath.js';
+import { MELEE_REACH_M, MISSILE_REACH_M, extraBody, isMissileStyle, shootsFromAfar, swingFrom } from '../world/AttackReach.js';
+import type { SentPlace } from '../world/SentPlaces.js';
 import { CELL_LENGTH, mapCoordinateText, mapCoordsOfCell } from '../ui/MapMarkers.js';
 import { IN_TOWN_UNITS, nearestTownOf, townInName } from './towns.js';
 import { ammoInUse, ammoLowText, spareAmmo } from './ammo.js';
@@ -118,6 +120,8 @@ export interface AgentHostObject {
   useability?: number;
   /** Its collision height, metres (the setup's, scaled): where a missile aims (ACE target.Height / GetAimHeight). */
   height?: number;
+  /** A creature's body radius, metres (the setup's, scaled): what ACE measures a swing's range from (GetDistanceToTarget). */
+  radius?: number;
   /**
    * BUG.ghost-objects — the client released its cell (CPhysicsObj::leave_visibility, world/ObjectMaint.ts): it is
    * out of the 3×3 landblocks the server updates, not drawn, frozen where it was last seen, and deleted 25 s later.
@@ -139,6 +143,10 @@ export interface AgentHostObject {
    * `position` a MoveToPosition (a monster walking home: guid 0). Unset: none, or the host can't say.
    */
   seeks?: { guid: number; kind: 'move' | 'turn' | 'stick' | 'position' };
+  /** The style of the server's last motion for it (a whole MotionStance id: 0x80000047 throwing). Unset: none yet, or the host can't say. */
+  style?: number;
+  /** Its last server MoveTo / TurnTo at someone and when (now() clock), kept once a motion cancelled it (`seeks` is only a running one). */
+  lastAim?: { guid: number; kind: 'move' | 'turn'; at: number };
   /**
    * A creature or player standing in a combat stance (its motion's style: a weapon drawn, a wand readied), as the
    * client draws it. Unset: peace, or the host can't say. A fellow fighting shows it (stay_with's busy fellow).
@@ -535,6 +543,8 @@ export interface AgentHost {
    * shouldSendPositionEvent) stays where a run started; the portal sentinel judges strides from this one. Unset: self().
    */
   bodyPosition?(): { cell: number; x: number; y: number; z: number } | null;
+  /** Where the server was lately told you are, newest first (world/SentPlaces.ts; global metres, as toGlobal). Unset: the host can't say. */
+  sentPlaces?(): readonly SentPlace[];
   /** RunAsDefaultMovement (CameraController.runIsDefault): on, W runs and the hold-run key walks; off, the other way. Unset: on. */
   runIsDefault?(): boolean;
   pickUp(guid: number): boolean;
@@ -3387,19 +3397,21 @@ export class AgentApi {
    * be dead and another of its name stands 22 m off: "ATTACKING YOU" on the wrong Armoredillo / Drudge Servant,
    * 2026-10-12). The longest monster name in the line; of several with it, the nearest within reach: a swing (hit,
    * miss, evade) within MELEE_REACH_M, a spell within SPELL_REACH_M. None there: unplaced (name kept), never a far one.
-   * A monster shooting at you is within MISSILE_REACH_M: one wielding a bow, crossbow, atlatl or thrown weapon, or one
-   * the server has turned to face you (ACE Monster_Navigation: a ranged monster TurnTo's its target and stands; only a
+   * The server judges a swing from where it was lately told you are, behind you while you run: with none of the name in
+   * a swing's reach of your body, one beside such a place counts (swingFrom, BUG.attacker-reach-while-running).
+   * A monster shooting at you is within MISSILE_REACH_M: one in a missile style (a thrower holds nothing between throws,
+   * BUG.agent-thrower-between-throws), one wielding a bow, crossbow, atlatl or thrown weapon, or one the server has
+   * turned to face you (world/AttackReach.ts shootsFromAfar; ACE Monster_Navigation: a ranged monster TurnTo's its target and stands; only a
    * melee one chases with MoveTo). Its arrow or javelin line reads like a swing ("Sata Sclavus nicks your foot for 3
    * points of piercing damage!"), and its place IS 20 m off: Sclavus camp 0xA3AD002C, 2026-10-16 10:29–10:37 UTC, where
    * every hit from the Sata / Essa Sclavus standing 20–22 m away read "hit by, but not placed … melee reaches through a
    * wall" (they wield Yumi + arrows / javelins: ACE-World wielded treasure 168 / 169).
    */
-  static readonly MELEE_REACH_M = 8;
+  static readonly MELEE_REACH_M = MELEE_REACH_M;
   /** A creature this near (m, centre to centre) is at your body: its swing lands from there (attackerOf's tie-break). */
   static readonly SWING_CONTACT_M = 3;
   static readonly SPELL_REACH_M = 60;
-  /** ACE Creature_Missile.MissileRangeCap: 85 yards (85 / 1.094 m), the farthest any monster shoots. */
-  static readonly MISSILE_REACH_M = 78;
+  static readonly MISSILE_REACH_M = MISSILE_REACH_M;
   /**
    * Monsters that wield a missile weapon (ItemType MissileWeapon), from the wielded objects the server sent. Read from
    * host.wielded(): the page's objects() leaves out everything out of the world, and every wielded item is (its
@@ -3411,15 +3423,24 @@ export class AgentApi {
     for (const o of this.host.wielded?.() ?? this.host.objects()) if (o.wielderId && (o.itemType & IT.MissileWeapon)) out.add(o.wielderId >>> 0);
     return out;
   }
-  /** How far an attack line's creature can be from you: its spell, its missile weapon (or its turn to face you), its swing. */
-  private attackReach(o: AgentObject, spell: boolean, shooters: Set<number>, myGuid: number | undefined): number {
-    if (spell) return AgentApi.SPELL_REACH_M;
-    if (shooters.has(o.guid)) return AgentApi.MISSILE_REACH_M;
-    const seeks = this.host.object(o.guid)?.seeks;
-    if (seeks?.kind === 'turn' && myGuid !== undefined && seeks.guid === myGuid) return AgentApi.MISSILE_REACH_M;
-    return AgentApi.MELEE_REACH_M;
+  /** Whether a creature shoots or throws at `who` (you) from where it stands (world/AttackReach.ts). `holders`: missileWielders(). */
+  private shooter(guid: number, holders: Set<number>, who: number | undefined): boolean {
+    const o = this.host.object(guid);
+    const me = (g: number): boolean => who !== undefined && g >>> 0 === who >>> 0;
+    return shootsFromAfar({
+      style: o?.style, holdsMissile: holders.has(guid), turnedAtYou: o?.seeks?.kind === 'turn' && me(o.seeks.guid),
+      lastAim: o?.lastAim ? { you: me(o.lastAim.guid), agoMs: this.host.now() - o.lastAim.at } : null,
+    });
   }
-  /** `shot`: a missile weapon's, from farther off than a swing reaches (a spell never is). */
+  /** Whether an attack line can be this creature's, and from how far off: its spell, its swing, its missile. */
+  private reachesYou(o: AgentObject, spell: boolean, shooters: Set<number>, sent: readonly SentPlace[]): { from: 'drawn' | 'sent' | 'afar'; dist: number } | null {
+    const me = this.me(), h = this.host.object(o.guid), dist = Math.hypot(o.dist, o.dz);
+    if (spell) return dist <= AgentApi.SPELL_REACH_M ? { from: 'afar', dist } : null;
+    const swing = me && h?.cell ? swingFrom({ ...toGlobal(h.cell, h.x, h.y), z: h.z, radius: h.radius }, { ...me.g, z: me.s.z }, sent) : null;
+    if (swing?.from === 'drawn') return swing;
+    return dist <= AgentApi.MISSILE_REACH_M && this.shooter(o.guid, shooters, me?.s.guid) ? { from: 'afar', dist } : swing;
+  }
+  /** `shot`: from farther off than a swing reaches, by one holding a missile weapon or in a missile style (never a spell, nor one only turned to face you). */
   private attackerOf(line: string): { guid: number | null; name: string | null; unseen?: AgentObject; shot?: boolean } {
     const text = line.toLowerCase();
     // A name counts only where the line names its attacker: at its start ("Critical hit! " and "The " aside), or after
@@ -3445,11 +3466,12 @@ export class AgentApi {
     const myGuid = this.me()?.s.guid;
     // A swing reaches no one a storey up or down: ACE's melee range is CylinderDistance (Monster_Navigation
     // GetDistanceToTarget), the gap between the two bodies' cylinders, heights included, within MaxMeleeRange 0.75 m.
-    const inReach = named.filter((o) => {
-      const reach = this.attackReach(o, spell, shooters, myGuid);
-      if (reach === AgentApi.MELEE_REACH_M && Math.abs(o.dz) >= AgentApi.OTHER_FLOOR_M) return false;
-      return r3(o) <= reach;
-    });
+    const sent = spell ? [] : this.host.sentPlaces?.() ?? [];
+    const reaching = new Map(named.flatMap((o) => { const r = this.reachesYou(o, spell, shooters, sent); return r ? [[o.guid, r] as const] : []; }));
+    // One beside a place you were counts only with none of the name in a swing's reach of your body.
+    const beside = [...reaching.values()].some((r) => r.from === 'drawn');
+    const off = (o: AgentObject): number => reaching.get(o.guid)!.dist;
+    const inReach = named.filter((o) => { const r = reaching.get(o.guid); return !!r && !(beside && r.from === 'sent'); }).sort((a, b) => off(a) - off(b));
     // Several of the name in reach: the line names none of them. One whose server movement is aimed at you (it chases or
     // sticks to you, ACE's AttackTarget) before one aimed at someone else; of those, the one credited with the fewest
     // lines lately, so two swinging at you share them rather than all going to the nearer. "Dread Mu-miyah #80002b8b is
@@ -3459,13 +3481,20 @@ export class AgentApi {
     if (inReach.length > 1) {
       const aimed = (o: AgentObject): boolean => { const sk = this.host.object(o.guid)?.seeks; return !!sk && sk.kind !== 'position' && myGuid !== undefined && sk.guid >>> 0 === myGuid >>> 0; };
       // At the body (a swing reaches 0.75 m past the two bodies: within ~3 m centre to centre) before one still coming.
-      const tiers = [inReach.filter((o) => aimed(o) && r3(o) <= AgentApi.SWING_CONTACT_M), inReach.filter(aimed), inReach.filter((o) => r3(o) <= AgentApi.SWING_CONTACT_M), inReach];
+      // Then by whom each last aimed at: a thrower's turn to its target is over before its line comes.
+      const last = (o: AgentObject): number | undefined => { const a = this.host.object(o.guid)?.lastAim; return a && this.host.now() - a.at <= AgentApi.AIM_MEMORY_MS ? a.guid >>> 0 : undefined; };
+      const mine = (o: AgentObject): boolean => last(o) === (myGuid ?? 0) >>> 0;
+      const contact = (o: AgentObject): boolean => off(o) <= AgentApi.SWING_CONTACT_M + extraBody(this.host.object(o.guid)?.radius);
+      const tiers = [
+        inReach.filter((o) => aimed(o) && contact(o)), inReach.filter(aimed), inReach.filter((o) => contact(o) && (mine(o) || last(o) === undefined)),
+        inReach.filter(mine), inReach.filter((o) => last(o) === undefined), inReach.filter(contact), inReach,
+      ];
       const pool = tiers.find((t) => t.length)!;
       const now = this.host.now();
       const lately = (g: number): number => this.attackLines.filter((l) => l.guid === g && now - l.at <= AgentApi.ATTACKER_WINDOW_MS).length;
       near = pool.map((o, i) => ({ o, i, n: lately(o.guid) })).sort((a, b) => a.n - b.n || a.i - b.i)[0].o;
     }
-    if (near) return { guid: near.guid, name: named[0].name, ...(shooters.has(near.guid) && r3(near) > AgentApi.MELEE_REACH_M ? { shot: true } : {}) };
+    if (near) return { guid: near.guid, name: named[0].name, ...(!spell && r3(near) > AgentApi.MELEE_REACH_M && (shooters.has(near.guid) || isMissileStyle(this.host.object(near.guid)?.style)) ? { shot: true } : {}) };
     const unseen = unseenOf(named[0].name);
     return { guid: null, name: named[0].name, ...(unseen ? { unseen } : {}) };
   }
@@ -3820,8 +3849,8 @@ export class AgentApi {
   }
 
   /**
-   * How far off (m) a monster stands that throws or shoots at you: it wields a missile weapon and an attack line of the
-   * last 10 s came from it beyond a swing's reach, where it still is. Else null. The line reads as a swing does: a Brutish
+   * How far off (m) a monster stands that throws or shoots at you: it is in a missile style or wields a missile
+   * weapon, and an attack line of the last 10 s came from it beyond a swing's reach, where it still is. Else null. The line reads as a swing does: a Brutish
    * Monouga (ACE weenie 9251, clubthrowing 310 in its wielded treasure 119) hitting from 29 m behind a wall was taken for a
    * melee monster shown in the wrong place (Suntik 0x8493002F, 2026-12-24).
    */
@@ -3842,9 +3871,11 @@ export class AgentApi {
     return this.shootingFrom(guid) === null ? ''
       : ` Its missiles can reach you here all the same (they fly in an arc${yours === 'bolt' ? ', a bolt goes straight' : ''}): move for an open line, or get out of its sight.`;
   }
-  /** ", wielding a missile weapon" for a monster coming at you that stands beyond a swing's reach with one, else "". */
+  /** That a monster coming at you beyond a swing's reach can throw or shoot from there ("wielding" one, or in a missile stance), else "". */
   private missileNote(c: { guid: number; dist: number }): string {
-    return c.dist > AgentApi.MELEE_REACH_M && this.missileWielders().has(c.guid) ? ', wielding a missile weapon: it can throw or shoot from there' : '';
+    if (c.dist <= AgentApi.MELEE_REACH_M) return '';
+    if (this.missileWielders().has(c.guid)) return ', wielding a missile weapon: it can throw or shoot from there';
+    return isMissileStyle(this.host.object(c.guid)?.style) ? ', in a missile stance: it can throw or shoot from there' : '';
   }
 
   /**
@@ -4423,6 +4454,8 @@ export class AgentApi {
       let how: string | null = null;
       if (live && live.guid >>> 0 === who) how = live.kind === 'turn' ? 'turned to face you' : live.kind === 'stick' ? 'on you' : 'running at you';
       else if (!live && aim && aim.guid === who && reach <= AgentApi.AIM_ON_M) how = 'on you';
+      // A shooter turns to its target before each shot, and the shot ends the turn at once: still after them between shots.
+      else if (!live && o.lastAim?.kind === 'turn' && o.lastAim.guid >>> 0 === who >>> 0 && now - o.lastAim.at <= AgentApi.ATTACKER_WINDOW_MS && isMissileStyle(o.style)) how = 'turned to face you';
       // Closing in counts on your floor only, as the hold rules have it (aggroVerdict): across a storey its moving nearer
       // over your head is walking about the room up there. An aggro event called Dread #8000f75b "closing, 8 m nearer in
       // 3 s" 11 m below Arcanist, the same event saying it hadn't reached her floor (Mountain Keep, 2026-10-17 20:36Z).

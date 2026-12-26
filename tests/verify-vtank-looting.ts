@@ -14,7 +14,7 @@ import {
 import { isDonor, manaLootAction, planDrain, spareStones } from '../packages/renderer/src/agent/macro/manaDonorPlan.ts';
 import { canReadScroll, isScrollRefusal, scrollSpell } from '../packages/renderer/src/agent/macro/scrollPlan.ts';
 import { propertyDumpLines, testItemLine } from '../packages/renderer/src/agent/macro/lootTest.ts';
-import { ALL_MODULES_OFF, emptyVtankData, parseUtl, utlToLoot, vtLinkedSettings, vtOption, type LootRule, type RoutineProfile } from '../packages/shared/src/routines/index.ts';
+import { ALL_MODULES_OFF, EXAMPLE_HUNT_PROFILE, PRESET_NAMES, emptyVtankData, presetProfile, parseUtl, utlToLoot, vtLinkedSettings, vtOption, type LootRule, type RoutineProfile } from '../packages/shared/src/routines/index.ts';
 import { FakeHost, run } from './_harness/agentFake.ts';
 
 const S = corpseBookSettings({});
@@ -447,6 +447,27 @@ describe('ReadUnknownScrolls and the Read action (scrollPlan.ts)', () => {
     expect(t.reports).toEqual(expect.arrayContaining(['Took to read Scroll of Flame Bolt II (an unknown scroll)', 'Read Scroll of Flame Bolt II']));
     t.api.routine.stop();
     vi.useRealTimers();
+  });
+
+  // BUG.preset-sells-unknown-scrolls (2026-12-26): a routine's sell-by-value rule took every scroll, so none was read.
+  it('a sell-by-value rule takes a scroll before ReadUnknownScrolls sees it (VTank); the presets and the example keep scrolls above theirs', async () => {
+    const scroll = { guid: 0x80006051, name: 'Scroll of Flame Bolt II', itemType: 0x2000 };
+    const props = { int: { 19: 1000, 5: 30 }, float: {}, string: {}, bool: {}, did: {}, spells: ['Flame Bolt II'] };
+    const go = async (loot: RoutineProfile['loot']): Promise<string[]> => {
+      const t = lootSetup([scroll], {}, { loot });
+      t.host.appraisals.set(scroll.guid, `${scroll.name}\nValue: 1,000\nBurden: 30`);
+      t.host.appraisalDatas.set(scroll.guid, props);
+      await t.tick(125_000);
+      t.api.routine.stop();
+      vi.useRealTimers();
+      return t.reports;
+    };
+    const sells = (l: RoutineProfile['loot']): RoutineProfile['loot'] => l.filter((r) => r.action === 'sell');
+    for (const loot of [...PRESET_NAMES.map((n) => presetProfile(n).loot), EXAMPLE_HUNT_PROFILE.loot]) {
+      expect(sells(loot)).toHaveLength(1);
+      expect(await go(sells(loot))).toContain(`Took to sell Scroll of Flame Bolt II (rule: ${sells(loot)[0].label})`);
+      expect(await go(loot)).toContain('Took to read Scroll of Flame Bolt II (an unknown scroll)');
+    }
   });
 
   it('ReadUnknownScrolls off: left; the server refusing a read keeps the scroll unread, once', async () => {

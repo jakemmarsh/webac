@@ -42,6 +42,8 @@ export const EXAMPLE_HUNT_PROFILE: RoutineProfile = {
     { label: 'Money', action: 'keep', match: { name: '^Pyreals?$' } },
     { label: 'Gems', action: 'keep', match: { types: ['Gem'] } },
     { label: 'Healing kits', action: 'keep-up-to', count: 5, match: { name: 'Healing Kit' } },
+    // Above the sell rule: a scroll it took would be sold, never read (ReadUnknownScrolls looks at what no rule took).
+    { label: 'Scrolls (unknown ones are read)', action: 'ignore', match: { types: ['Writable'] } },
     { label: 'Valuable junk', action: 'sell', match: { valueAtLeast: 50 } },
     { label: 'Everything else', action: 'ignore', match: {} },
   ],
