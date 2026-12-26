@@ -44,9 +44,9 @@ export const AREAS = {
     why: 'vendors, trade, giving, using and looting items',
   },
   automation: {
-    steps: ['auto-salvage'],
+    steps: ['auto-salvage', 'camp-route'],
     captures: [],
-    why: 'VTank-style automation: routines, loot rules, salvaging (webac#37), the agent inventory rows they read',
+    why: 'VTank-style automation: routines, loot rules, salvaging (webac#37), a camped route (webac#43), the agent inventory rows they read',
   },
   wield: { steps: ['shield-relog'], captures: ['inventory'], why: 'held items: wield, attach, the paperdoll' },
   movement: { steps: ['walk-short', 'running-jump-coast', 'death-respawn'], captures: ['hud-overview'], why: 'movement, physics, collision, animation' },
@@ -78,7 +78,7 @@ export const AREAS = {
   broad: {
     steps: [
       'enter-world', 'option-defaults', ...PANEL_STEPS, 'vendor-buy', 'vendor-sell', 'vendor-main-pack', 'kill', 'corpse-open',
-      'walk-short', 'pack-scroll-sort', 'pack-bars', 'toolbar-relog', 'shield-relog', 'auto-salvage', 'running-jump-coast', 'create-character-click',
+      'walk-short', 'camp-route', 'pack-scroll-sort', 'pack-bars', 'toolbar-relog', 'shield-relog', 'auto-salvage', 'running-jump-coast', 'create-character-click',
       'cmd-loc', 'logout-relogin', 'death-respawn',
     ],
     captures: ['hud-overview', 'inventory', 'inventory-sidepack', 'toolbar-used-kit', 'char-attributes', 'magic-spellbook', 'social-fellowship', 'options-config', 'map'],

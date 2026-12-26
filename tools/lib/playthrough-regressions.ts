@@ -15,6 +15,8 @@
  *                           same requested placement id (1999 shields fall back from 6 to frame 0)
  *   auto-salvage            webac#37 (ACE eras only): a VTank Salvage loot rule takes a Rusted Dirk off a spawned chest
  *                           ("Loot this Container") and the routine puts it into the Ust; never "Kept X unsalvaged"
+ *   camp-route              webac#43: a one-point Circular route camps its spot without "the character hasn't moved"
+ *                           in chat (every era)
  *   running-jump-coast      BUG.remote-running-jump-snapback: a running jump with W let go mid-air coasts v / ln 20
  *                           after landing (retail calc_friction @ 0050ee70), not a dead stop
  *   create-character-click  UX.chargen-click-during-texture-load: a Create Character click opens chargen, with
@@ -1495,6 +1497,51 @@ export function nextWalkPlan(tried: number[], reaches: Array<{ bearing: number; 
   return walkPlan(fresh(openWaysFrom(lastMessage))) ?? walkPlan(fresh(reaches));
 }
 
+/** How long camp-route stands: past RoutineEngine NAV_IDLE_MS (20 s) by enough for the line to repeat. */
+export const CAMP_ROUTE_MS = 32_000;
+
+/** webac#43: what a player camping one spot runs, navigation alone (no fight, buff or loot to interrupt it). */
+export function campRouteProfile(point: string): RoutineProfile {
+  return {
+    name: 'Play-through camp', macro: true, modules: { ...ALL_MODULES_OFF, navigation: true },
+    initialState: 'Default', states: [{ name: 'Default', rules: [] }], loot: [], buffSets: [],
+    settings: { EnableNav: true, EnableCombat: false, EnableBuffing: false, EnableLooting: false },
+    routes: [{ name: 'Camp', mode: 'circular', points: [point] }], navRoute: 'Camp',
+  };
+}
+
+/** The verdict on what the routine said (its notes and chat lines) while it camped. */
+export function judgeCampRoute(lines: readonly string[]): string | null {
+  if (!lines.some((l) => /route "Camp" point 1/.test(l))) return 'the routine never walked its one-point route';
+  const bad = lines.filter((l) => /hasn't moved/.test(l));
+  return bad.length ? `camping a one-point route was called a stall ${bad.length} time(s): ${bad[0]}` : null;
+}
+
+export function campRouteStep(): Step {
+  return {
+    id: 'camp-route', title: 'A one-point route camps its spot in silence (webac#43)', timeoutMs: 120_000,
+    async run(ctx) {
+      const { driver } = ctx;
+      const point = (await driver.call<{ me: { coords?: string } | null }>('observe', [{ radius: 5, max: 1 }], 60_000)).me?.coords;
+      if (!point) return skip('no map coordinates here (a route point is a map coordinate)');
+      const chatFrom = driver.peek().chat.length;
+      const lines = new Set<string>();
+      const r = await driver.call<AgentResult>('routineStart', [campRouteProfile(point)], 30_000);
+      if (!r.ok) return fail(`the routine did not start: ${msg(r)}`);
+      try {
+        const end = driver.now() + CAMP_ROUTE_MS;
+        while (driver.now() < end) {
+          await driver.sleep(1000);
+          for (const l of (await driver.call<{ last?: string[] }>('routineStatus')).last ?? []) lines.add(l);
+        }
+      } finally { await driver.call('routineStop').catch(() => undefined); }
+      const screenshots = await shots(ctx, 'camp-route');
+      const bad = judgeCampRoute([...lines, ...driver.peek().chat.slice(chatFrom)]);
+      return bad ? fail(bad, { screenshots }) : ok(`${CAMP_ROUTE_MS / 1000} s on one point (${point}), nothing said`, { screenshots });
+    },
+  };
+}
+
 export function walkShortStep(): Step {
   return {
     id: 'walk-short', title: 'Walk a few metres: the position follows (the live gate\'s smoke)', timeoutMs: 300_000,
@@ -2111,7 +2158,7 @@ export function deathRespawnStep(): Step {
 }
 
 /** The regression step ids, in run order (option-defaults runs right after entering the world). */
-export const REGRESSION_STEP_IDS = ['option-defaults', 'pack-space', 'vendor-main-pack', 'walk-short', 'pack-scroll-sort', 'pack-bars', 'toolbar-relog', 'shield-relog', 'running-jump-coast', 'create-character-click'] as const;
+export const REGRESSION_STEP_IDS = ['option-defaults', 'pack-space', 'vendor-main-pack', 'walk-short', 'camp-route', 'pack-scroll-sort', 'pack-bars', 'toolbar-relog', 'shield-relog', 'running-jump-coast', 'create-character-click'] as const;
 /** Regression steps only some eras have (autoSalvageSupported): run after shield-relog, before running-jump-coast. */
 export const ERA_REGRESSION_STEP_IDS = ['auto-salvage'] as const;
 
@@ -2120,7 +2167,7 @@ export const OWN_RUN_STEP_IDS = ['death-respawn'] as const;
 
 /** The regression steps for an era (all three eras run REGRESSION_STEP_IDS; auto-salvage only where it can salvage). */
 export function regressionSteps(era: EraPlan, opts: RegressionOptions = {}): Step[] {
-  return [optionDefaultsStep(), packSpaceStep(), vendorMainPackStep(), deathRespawnStep(), walkShortStep(), ...[packScrollSortStep(opts), packBarsStep(opts), toolbarRelogStep(), shieldRelogStep(opts)].map((s) => leavesNoTrace(s, opts)),
+  return [optionDefaultsStep(), packSpaceStep(), vendorMainPackStep(), deathRespawnStep(), walkShortStep(), campRouteStep(), ...[packScrollSortStep(opts), packBarsStep(opts), toolbarRelogStep(), shieldRelogStep(opts)].map((s) => leavesNoTrace(s, opts)),
     ...(autoSalvageSupported(era) ? [autoSalvageStep(opts)] : []),
     runningJumpCoastStep(), createCharacterClickStep()];
 }

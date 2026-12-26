@@ -507,6 +507,25 @@ export interface LoginFailureContext {
 }
 
 /**
+ * Whether an unanswered login to `world` is most likely an account online in
+ * another browser or device: the one decision behind the timeout dialog's
+ * ACCOUNT_ONLINE_ELSEWHERE_HINT (loginFailureText) and the connecting
+ * screen's longer waiting line (UX.gdl-silent-login-line, session/
+ * SlowServerLine.ts). The world ignores such a login, no tab of this browser
+ * holds the account, the world is not register-first (its registration line
+ * is the likelier answer) and the directory does not know it is down. Never
+ * for a resume: LoginHolderWait does not ask the tabs then, so
+ * `silentUnansweredNoTab` stays false (the holder is our own dead session).
+ */
+export function accountLikelyOnlineElsewhere(
+  world: (Pick<World, 'name' | 'registration' | 'registrationUrl'> & Partial<Pick<World, 'emu' | 'online'>>) | null,
+  context: LoginFailureContext,
+): boolean {
+  return !!context.silentUnansweredNoTab && !!world && !worldRegistrationText(world)
+    && world.online !== false && silentAccountOnlineWorld(world);
+}
+
+/**
  * The text of a connection-failure dialog (ConnectionNotices'
  * netErrorNotice / serverNetErrorNotice) for a login to `world`: a refused
  * login before entering the world (LOGIN_REFUSED_TOKENS: the timeout, or
@@ -572,9 +591,8 @@ export function loginFailureText(
   }
   if (inWorld || !LOGIN_REFUSED_TOKENS.has(notice.token)) return withNextStep(notice.text, NET_ERROR_NEXT_STEP[notice.token]);
   if (world && worldRegistrationText(world)) return loginTimeoutText(notice.text, world);
-  // UX.gdl-silent-login-hint — not on a world the directory knows is down (online false).
-  if (notice.token === 'ID_ConnectionError_ClientTimedOutServer' && context.silentUnansweredNoTab
-    && world && world.online !== false && silentAccountOnlineWorld(world)) {
+  // UX.gdl-silent-login-hint
+  if (notice.token === 'ID_ConnectionError_ClientTimedOutServer' && accountLikelyOnlineElsewhere(world, context)) {
     return `${notice.text}\n\n${ACCOUNT_ONLINE_ELSEWHERE_HINT}`;
   }
   return notice.token === 'ID_ConnectionError_ClientLogOnFailed' ? `${notice.text}\n\n${LOGON_FAILED_HINT}` : withNextStep(notice.text, NET_ERROR_NEXT_STEP[notice.token]);

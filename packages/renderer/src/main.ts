@@ -207,7 +207,7 @@ import { exposeDebugGlobal, readDebugGlobal, debugBag, debugGlobalsEnabled } fro
 import { resolveUrlLogin, resolveUrlWorld, withoutUrlWorld } from './launcher/urlLogin.js';
 import { urlOverridesEnabled } from './config/urlOverrides.js';
 import { MatrixInvariant, matrixInvariantRequested } from './scene/MatrixInvariant.js';
-import { accountBootLoginText, bridgeHttpOrigin, bridgeUrlWithServer, loadWorldDirectory, loginFailureText, perIpCharacterLimit, type World } from './launcher/worldDirectory.js';
+import { accountBootLoginText, accountLikelyOnlineElsewhere, bridgeHttpOrigin, bridgeUrlWithServer, loadWorldDirectory, loginFailureText, perIpCharacterLimit, type World } from './launcher/worldDirectory.js';
 import { charselWorldName, eraSwitchFor, eraSwitchLogin, launcherEraTarget, launcherLogin, resumableEraSwitch, type LauncherEnter, type LauncherLogin } from './launcher/launcherLogin.js';
 import { EOR_ERA_ID, eraProfile, missileServerFor, type DatRole, type EraProfile } from './era/EraProfiles.js';
 import { styleHasAction } from './agent/stanceMotion.js';
@@ -9197,6 +9197,8 @@ async function main() {
     getStatus: () => gameUI.connectingStatusText,
     setStatus: (text) => gameUI.setConnectingStatus(text),
     screenShown: () => gameUI.connectingScreenShown,
+    // UX.gdl-silent-login-line — the timeout dialog's own decision (raiseNetError → loginFailureText).
+    accountLikelyElsewhere: () => accountLikelyOnlineElsewhere(launcherWorld, { silentUnansweredNoTab: loginHolderWait.silentUnansweredNoTab }),
     schedule: (fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
     now: () => Date.now(),
   });
@@ -20912,6 +20914,9 @@ async function main() {
               // BUG.resume-hung-socket / BUG.resume-outage-fast-fail — no network at all (offline, or a socket
               // that never opened, timed out or failed at once): not counted while the grace lasts.
               const unreachable = attemptFoundNoNetwork(event, navigator.onLine === false);
+              // BUG.resume-open-timeout-after-sleep — an open that timed out far past its time: the machine
+              // slept mid-attempt, so the next attempt waits while the tab is hidden.
+              resumeRunner.attemptOpenRanLate(event);
               if (!scheduleResume({ unreachable })) raiseServerDied();
               break;
             }

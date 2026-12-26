@@ -313,3 +313,59 @@ describe('resume_held \'stopped\' telemetry', () => {
     expect(sanitizeClientPreworld(sent[0])).toMatchObject({ outcome: 'resume_held', token: 'stopped', heldMs: 459_081 });
   });
 });
+
+/**
+ * BUG.resume-open-timeout-after-sleep — production 2026-12-25 (trace
+ * 4c7b6ac0441bc379, Chrome on a Mac, end of retail, tab hidden): an in-world
+ * socket_closed drop handled with no stop, resume attempts from the hidden
+ * tab, then the machine slept while an attempt's socket opened. Its 15 s open
+ * timeout ran at openMs 571751, and the next two attempts went from the hidden
+ * tab (no network on those dark wakes, so nothing logged in; with it, the
+ * character would have been). The runner now reads a failed attempt's openMs.
+ */
+describe('a stop while a resume attempt opens its socket', () => {
+  /** The attempt in flight fails the way ClientConnection / Connection1999 report it, and main.ts reschedules. */
+  const failAttempt = (r: ReturnType<typeof rig>, ev: { openTimedOut?: boolean; openFailed?: boolean; openMs: number }) => {
+    r.runner.attemptOpenRanLate(ev);
+    const delay = r.life.nextResumeDelay({ afterSleep: false, now: Date.now(), unreachable: true });
+    expect(delay).not.toBeNull();
+    r.runner.schedule(delay!);
+  };
+
+  it('the trace: an open timed out 557 s late, so the next attempt waits while hidden and goes when shown', () => {
+    const r = rig();
+    r.disconnected('socket_closed', 1006);
+    vi.advanceTimersByTime(HIDDEN_CLOSE_HOLD_MS + RESUME_DELAYS_MS[0]);
+    expect(r.connects).toHaveLength(1); // hidden, no stop yet: resumes, as designed
+    sleep(571_751 - 15_000);
+    failAttempt(r, { openTimedOut: true, openMs: 571_751 });
+    expect(r.life.holdWhileHidden).toBe(true);
+    expect(r.holds[0][0]).toBe('stopped');
+    expect(r.holds[0][1]).toBe(571_751 - 15_000);
+    for (let i = 0; i < 4; i++) { sleep(17 * 60_000); vi.advanceTimersByTime(20_000); }
+    expect(r.connects).toHaveLength(1);
+    expect(r.runner.heldWhileHidden).toBe(true);
+    r.doc.set('visible');
+    expect(r.connects).toHaveLength(2);
+  });
+
+  it('an open that timed out on time, or a slow open failure (no timer of ours), holds nothing', () => {
+    for (const ev of [{ openTimedOut: true, openMs: 15_002 }, { openTimedOut: true, openMs: 15_000 + THREAD_STALL_MIN_MS }, { openFailed: true, openMs: 571_751 }]) {
+      const r = rig();
+      r.disconnected('socket_closed', 1006);
+      vi.advanceTimersByTime(HIDDEN_CLOSE_HOLD_MS + RESUME_DELAYS_MS[0]);
+      failAttempt(r, ev);
+      vi.advanceTimersByTime(20_000);
+      expect(r.life.holdWhileHidden).toBe(false);
+      expect(r.connects).toHaveLength(2);
+      expect(r.holds).toEqual([]);
+    }
+  });
+
+  it('no resume under way: nothing changes', () => {
+    const r = rig();
+    r.runner.attemptOpenRanLate({ openTimedOut: true, openMs: 600_000 });
+    expect(r.life.holdWhileHidden).toBe(false);
+    expect(r.holds).toEqual([]);
+  });
+});

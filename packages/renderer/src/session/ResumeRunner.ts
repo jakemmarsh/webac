@@ -50,6 +50,7 @@
 import type { SessionLifecycle } from './SessionLifecycle.js';
 import { RESUME_ONLINE_SETTLE_MS } from './RetryPolicy.js';
 import { stoppedAfterDrop } from './UnexpectedDrop.js';
+import { WS_OPEN_TIMEOUT_MS } from '@ac/network';
 
 /** The page's view of the network: navigator.onLine and the window's 'online' event. */
 export interface OnlineSource {
@@ -235,11 +236,31 @@ export class ResumeRunner {
    */
   private noteIfStopped(): void {
     if (this.timerDueAt === null) return;
-    const lateMs = this.now() - this.timerDueAt;
+    this.noteStop(this.now() - this.timerDueAt, 'while the resume waited');
+  }
+
+  /**
+   * BUG.resume-open-timeout-after-sleep — a resume attempt whose socket gave up
+   * on its open (`openTimedOut`, after WS_OPEN_TIMEOUT_MS) `openMs` after it
+   * was made: more than THREAD_STALL_MIN_MS past the timeout, the page's thread
+   * stopped while the socket opened (the machine slept mid-attempt), so the
+   * resume becomes a sleep resume and the next attempt waits while the tab is
+   * hidden. Production 2026-12-25 (trace 4c7b6ac0441bc379, Chrome on a Mac,
+   * end of retail, tab hidden): an open timed out at openMs 571751, and the
+   * next two attempts went from the hidden tab (on a dark wake with the
+   * network up, one would have logged the character in unattended). Call it
+   * for each failed attempt, before scheduling the next one.
+   */
+  attemptOpenRanLate(event: { openTimedOut?: boolean; openMs?: number }): void {
+    if (event.openTimedOut !== true || typeof event.openMs !== 'number' || !Number.isFinite(event.openMs)) return;
+    this.noteStop(event.openMs - WS_OPEN_TIMEOUT_MS, 'while a resume attempt opened its socket');
+  }
+
+  private noteStop(lateMs: number, where: string): void {
     if (!stoppedAfterDrop(lateMs) || !this.o.lifecycle.resumingAfterDrop || this.sleepResume()) return;
     this.o.lifecycle.noteThreadStopped?.();
     if (!this.sleepResume()) return; // a lifecycle without noteThreadStopped
-    this.o.log?.(`[AC] ACE: this page stopped for ${Math.round(lateMs / 1000)} s while the resume waited (the machine slept) — it waits while the tab is hidden`);
+    this.o.log?.(`[AC] ACE: this page stopped for ${Math.round(lateMs / 1000)} s ${where} (the machine slept) — it waits while the tab is hidden`);
     this.o.onHold?.('stopped', lateMs);
   }
 

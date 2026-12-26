@@ -425,6 +425,12 @@ export class RoutineEngine {
   /** Where the character stood since when, while navigation is on (the nav_idle watch), and the reasons said this run. */
   private navStill: { x: number; y: number; since: number } | null = null;
   private navIdleSaid = new Set<NavIdleReason>();
+  /**
+   * When the route last found the character standing where it is meant to: every point of a looping route within reach
+   * (a one-point route, the way to camp a spot), or a Follow route's leader. Standing there is no stall
+   * (BUG.camp-route-idle-spam, webac#43).
+   */
+  private navPostAt = -Infinity;
   private callStack: string[] = [];
   /**
    * A Follow route's leader: where they have been (global metres, the
@@ -583,6 +589,7 @@ export class RoutineEngine {
     this.navWhy = null;
     this.navStill = null;
     this.navIdleSaid.clear();
+    this.navPostAt = -Infinity;
     this.combatIdle = { since: -1, said: false };
     this.attackBarred.clear();
     if (navRoute) this.nav = this.loadNav(navRoute);
@@ -2096,7 +2103,9 @@ export class RoutineEngine {
       const said = r.message.split('\n')[0];
       this.note(`route "${route.name}" point ${i + 1}: ${said}`);
       const to = this.api.self()?.pos ?? null;
-      this.noteNavWalk(route, i, r.ok || !from || !to || Math.hypot(to.x - from.x, to.y - from.y) > NAV_IDLE_M, said);
+      const moved = !!from && !!to && Math.hypot(to.x - from.x, to.y - from.y) > NAV_IDLE_M;
+      this.noteNavWalk(route, i, r.ok || !from || !to || moved, moved, said);
+      if (r.ok && to && this.campsAt(route, to, within)) this.navPostAt = this.now();
       // As before: a walk that didn't get there moves on without the point's steps.
       if (!r.ok || !stopsAt(route, i).length) return { advance: true, ok: r.ok, message: said };
     }
@@ -2313,12 +2322,24 @@ export class RoutineEngine {
     return !this.nav && !p.routes.length && (Number(this.settings.ApproachDistance) || 0) > (Number(this.settings.AttackDistance) || 0);
   }
 
-  /** A walk to a route point ended: `got` there (or moved on its way), or stood (counted toward no_path, said once). */
-  private noteNavWalk(route: Route, i: number, got: boolean, said: string): void {
+  /** Whether a looping route has nothing to walk from `at`: all its points are plain ones within reach of it. */
+  private campsAt(route: Route, at: { x: number; y: number }, within: number): boolean {
+    return route.mode !== 'once' && route.points.every((pt, j) => {
+      const g = walksTo(route, j) && !stopsAt(route, j).length ? parseMapCoords(pt) : null;
+      return !!g && Math.hypot(g.x - at.x, g.y - at.y) <= within + NAV_IDLE_M;
+    });
+  }
+
+  /**
+   * A walk to a route point ended: `got` there (or moved on its way), or stood (counted toward no_path, said once).
+   * `moved`: the character went somewhere. A point it already stood on is reached without walking.
+   */
+  private noteNavWalk(route: Route, i: number, got: boolean, moved: boolean, said: string): void {
     if (got) {
       this.navFails = 0;
-      this.navFailSaid = false;
+      if (!moved) return;
       // Walking again: the next time it is stuck is another stall, said again.
+      this.navFailSaid = false;
       for (const r of ['no_path', 'far', 'other'] as const) this.navIdleSaid.delete(r);
       return;
     }
@@ -2385,6 +2406,8 @@ export class RoutineEngine {
     if (!s || Math.hypot(me.pos.x - s.x, me.pos.y - s.y) > NAV_IDLE_M) { this.navStill = { x: me.pos.x, y: me.pos.y, since: t }; this.navLastActing = this.acting; return; }
     if (t - s.since < NAV_IDLE_MS) return;
     const why = this.navWhy ?? this.navBusyReason();
+    // Where the route has it stand (a camped spot, beside the leader): no stall.
+    if (why.reason === 'other' && t - this.navPostAt < NAV_IDLE_MS) return;
     if (this.navIdleSaid.has(why.reason)) return;
     this.navIdleSaid.add(why.reason);
     if (why.reason !== 'fighting' && why.reason !== 'looting' && why.reason !== 'buffing') {
@@ -2467,7 +2490,7 @@ export class RoutineEngine {
         // Within reach on your storey: a leader a storey down (Bulwark on Mountain Keep's −6 deck, 5 m across and 6 m
         // under her) is not reached by standing over them.
         const otherStorey = obs.me.indoors && Math.abs(lead.dz) >= AgentApi.OTHER_FLOOR_M;
-        if (lead.dist <= within && !otherStorey) { f.trail = [leaderAt(me, lead)]; await sleep(500); return; }
+        if (lead.dist <= within && !otherStorey) { this.navPostAt = this.now(); f.trail = [leaderAt(me, lead)]; await sleep(500); return; }
         // NavFarStopRange: a leader this far off isn't followed (VTank holds until they are nearer).
         const far = Number(this.settings.NavFarStopRange);
         if (Number.isFinite(far) && far > 0 && lead.dist > far) { await sleep(1000); return; }

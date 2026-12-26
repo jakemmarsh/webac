@@ -16,10 +16,15 @@ import {
 import { Connection1999, VERSION_1999 } from '../packages/network/src/era1999/Connection1999.js';
 import { buildPacket1999, F1999 } from '../packages/network/src/era1999/Packet1999.js';
 import {
-  SlowServerLine, SLOW_SERVER_LINE_MS, SLOW_ANSWER_TEXT, SLOW_LIST_TEXT,
+  SlowServerLine, SLOW_SERVER_LINE_MS, SLOW_ANSWER_TEXT, SLOW_LIST_TEXT, SLOW_ELSEWHERE_MS, SLOW_ELSEWHERE_TEXT,
 } from '../packages/renderer/src/session/SlowServerLine.js';
 import { Ac1999PatchProgress } from '../packages/renderer/src/era/Ac1999PatchProgress.js';
 import { staleSessionWaitText } from '../packages/renderer/src/session/RefusalRoute.js';
+import { LoginHolderWait, LOGIN_HOLDER_LEAVING_STATUS } from '../packages/renderer/src/session/LoginHolder.js';
+import {
+  accountLikelyOnlineElsewhere, loginFailureText, ACCOUNT_ONLINE_ELSEWHERE_HINT, type World,
+} from '../packages/renderer/src/launcher/worldDirectory.js';
+import { netErrorNotice } from '../packages/renderer/src/ui/ConnectionNotices.js';
 import { PreworldReporter } from '../packages/renderer/src/telemetry/PreworldReporter.js';
 import { sanitizeClientPreworld } from '../services/ws-tcp-bridge/src/clientPreworld.js';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
@@ -89,11 +94,12 @@ const s2c1999: Uint8Array[] = gunzipSync(readFileSync(resolve(__dirname, 'fixtur
 
 /** The connecting screen's status line, as GameUI keeps it, with main.ts's wiring. */
 interface Screen { status: string | null; shown: boolean }
-function wire(screen: Screen): SlowServerLine {
+function wire(screen: Screen, accountLikelyElsewhere: () => boolean = () => false): SlowServerLine {
   return new SlowServerLine({
     getStatus: () => (screen.shown ? screen.status : null),
     setStatus: (t) => { screen.status = t; },
     screenShown: () => screen.shown,
+    accountLikelyElsewhere,
     schedule: (fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
     now: () => Date.now(),
   });
@@ -361,6 +367,155 @@ describe('SlowServerLine — driven by each era\'s real connection', () => {
   });
 });
 
+// ── UX.gdl-silent-login-line ─────────────────────────────────────────────────
+
+function world(emu: string | null, extra: Partial<World> = {}): World {
+  return {
+    id: 'w', name: 'Seedsow', emu, type: null, description: '', website: null, discord: null,
+    online: true, population: null, compat: 'ok', compatNote: null, compatReason: null,
+    registration: null, registrationUrl: null, kind: 'listed', era: 'classic-dereth-1-0', ...extra,
+  };
+}
+
+/** main.ts's wiring: the real connection, the real LoginHolderWait, the real decision, a server that never answers. */
+function silentLogin(w: World | null, opts: { resuming?: boolean; holder?: boolean; conn?: 'ac1999' } = {}) {
+  vi.useFakeTimers();
+  quiet();
+  const screen: Screen = { status: null, shown: true };
+  const conn = opts.conn === 'ac1999' ? new Connection1999('wss://bridge.example/c') : new ClientConnection('wss://bridge.example/c');
+  const wait = new LoginHolderWait({
+    resuming: () => !!opts.resuming,
+    queryHolders: () => Promise.resolve(opts.holder ? [{ tab: 'a', character: 'Alt', sameAccount: true }] : []),
+    requestLogout: () => true, confirm: () => () => {}, login: () => {},
+    schedule: (fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
+    setStatus: (t) => { screen.status = t; }, refuse: () => {}, stillWaiting: () => true,
+  });
+  const context = () => ({ silentUnansweredNoTab: wait.silentUnansweredNoTab });
+  const line = wire(screen, () => accountLikelyOnlineElsewhere(w, context()));
+  const events = attach(conn as ClientConnection, line);
+  conn.on((e: ConnectionEvent) => { if (e.type === 'loginUnanswered') wait.onUnanswered('Player already logged on'); });
+  conn.connect('jake', 'pw');
+  /** What the timeout dialog would say for this login now (main.ts raiseNetError). */
+  const dialog = (): string => loginFailureText(netErrorNotice('ID_ConnectionError_ClientTimedOutServer'), w, false, 'jake', null, context());
+  return { screen, conn, line, events, dialog };
+}
+
+describe('SlowServerLine — a GDL / GDLE login left in silence names the account online elsewhere', () => {
+  for (const emu of ['GDL', 'GDLE']) {
+    it(`${emu}, no tab holds it: the answer line, the longer one 12 s after the login went out, gone at the 40 s timeout`, async () => {
+      const { screen, conn, line, events, dialog } = silentLogin(world(emu));
+      lastSocket().open();
+      await vi.advanceTimersByTimeAsync(SLOW_ELSEWHERE_MS - 1);
+      expect(screen.status).toBe(SLOW_ANSWER_TEXT);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(screen.status).toBe(SLOW_ELSEWHERE_TEXT);
+      // Shown since 4 s: the time covers both wordings.
+      expect(line.report()).toEqual({ kind: 'elsewhere', shownMs: SLOW_ELSEWHERE_MS - SLOW_SERVER_LINE_MS, showing: true });
+      expect(dialog()).toContain(ACCOUNT_ONLINE_ELSEWHERE_HINT);
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(events.find((e) => e.type === 'error')?.netErrorId).toBe('ID_ConnectionError_ClientTimedOutServer');
+      expect(screen.status).toBeNull();
+      expect(line.report()).toMatchObject({ kind: 'elsewhere', showing: false });
+      conn.disconnect();
+    });
+  }
+
+  it('the server answers after it: the list line, then nothing', async () => {
+    const { screen, conn } = silentLogin(world('GDL'));
+    lastSocket().open();
+    await vi.advanceTimersByTimeAsync(SLOW_ELSEWHERE_MS + 1000);
+    expect(screen.status).toBe(SLOW_ELSEWHERE_TEXT);
+    lastSocket().deliver(connectRequest());
+    expect(screen.status).toBe(SLOW_LIST_TEXT);
+    lastSocket().deliver(opcodePacket(2, 0xF658));
+    expect(screen.status).toBeNull();
+    conn.disconnect();
+  });
+
+  it('answered before 12 s, the list late: never the longer line', async () => {
+    const { screen, conn } = silentLogin(world('GDL'));
+    lastSocket().open();
+    await vi.advanceTimersByTimeAsync(6000);
+    lastSocket().deliver(connectRequest());
+    await vi.advanceTimersByTimeAsync(SLOW_ELSEWHERE_MS);
+    expect(screen.status).toBe(SLOW_LIST_TEXT);
+    conn.disconnect();
+  });
+
+  it('a socket slow to open is not the server\'s silence: 12 s run from the login going out', async () => {
+    const { screen, conn } = silentLogin(world('GDL'));
+    await vi.advanceTimersByTimeAsync(10_000);
+    lastSocket().open();
+    await vi.advanceTimersByTimeAsync(SLOW_ELSEWHERE_MS - 1);
+    expect(screen.status).toBe(SLOW_ANSWER_TEXT);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(screen.status).toBe(SLOW_ELSEWHERE_TEXT);
+    conn.disconnect();
+  });
+
+  // Everywhere the timeout dialog has no such hint, the line stays as it was.
+  const unchanged: [string, World | null, Parameters<typeof silentLogin>[1]?][] = [
+    ['ACE', world('ACE')],
+    ['ClassicACE', world('ClassicACE')],
+    ['AC1999', world('AC1999', { era: 'ac1999-retail' }), { conn: 'ac1999' }],
+    ['a URL login (no launcher world)', null],
+    ['a Custom… world', world(null, { kind: 'custom' })],
+    ['a register-first GDLE world', world('GDLE', { registrationUrl: 'https://reefcull.example/register' })],
+    ['a GDL world the directory knows is down', world('GDL', { online: false })],
+    ['a resume of our own dropped session on GDL', world('GDL'), { resuming: true }],
+    ['a tab of this browser holding the account on GDL (it gets the offer)', world('GDL'), { holder: true }],
+  ];
+  for (const [name, w, opts] of unchanged) {
+    it(`${name}: "${SLOW_ANSWER_TEXT}" for the whole wait, as the dialog has no such hint`, async () => {
+      const { screen, conn, dialog } = silentLogin(w, opts);
+      lastSocket().open();
+      await vi.advanceTimersByTimeAsync(SLOW_SERVER_LINE_MS);
+      for (let s = 0; s < 34; s++) {
+        expect(screen.status).toBe(SLOW_ANSWER_TEXT);
+        await vi.advanceTimersByTimeAsync(1000);
+      }
+      expect(dialog()).not.toContain(ACCOUNT_ONLINE_ELSEWHERE_HINT);
+      conn.disconnect();
+    });
+  }
+
+  it('a quiet retry starts its own 12 s: back to the answer line, then the longer one again', () => {
+    vi.useFakeTimers();
+    const screen: Screen = { status: null, shown: true };
+    const line = wire(screen, () => true);
+    line.begin();
+    line.onConnectionEvent({ type: 'connected' });
+    vi.advanceTimersByTime(SLOW_ELSEWHERE_MS);
+    expect(screen.status).toBe(SLOW_ELSEWHERE_TEXT);
+    line.begin();
+    expect(screen.status).toBe(SLOW_ANSWER_TEXT);
+    line.onConnectionEvent({ type: 'connected' });
+    vi.advanceTimersByTime(SLOW_ELSEWHERE_MS - 1);
+    expect(screen.status).toBe(SLOW_ANSWER_TEXT);
+    vi.advanceTimersByTime(1);
+    expect(screen.status).toBe(SLOW_ELSEWHERE_TEXT);
+  });
+
+  it('another line up at 12 s keeps its place, and an ended attempt never brings the longer line', () => {
+    vi.useFakeTimers();
+    const screen: Screen = { status: null, shown: true };
+    const line = wire(screen, () => true);
+    line.begin();
+    line.onConnectionEvent({ type: 'connected' });
+    vi.advanceTimersByTime(SLOW_SERVER_LINE_MS);
+    screen.status = LOGIN_HOLDER_LEAVING_STATUS;
+    vi.advanceTimersByTime(30_000);
+    expect(screen.status).toBe(LOGIN_HOLDER_LEAVING_STATUS);
+    screen.status = null;
+    line.begin();
+    line.onConnectionEvent({ type: 'connected' });
+    vi.advanceTimersByTime(SLOW_SERVER_LINE_MS + 1000);
+    line.onConnectionEvent({ type: 'error' });
+    vi.advanceTimersByTime(60_000);
+    expect(screen.status).toBeNull();
+  });
+});
+
 // ── telemetry ────────────────────────────────────────────────────────────────
 
 describe('SlowServerLine — telemetry on the pre-world events', () => {
@@ -372,7 +527,7 @@ describe('SlowServerLine — telemetry on the pre-world events', () => {
       endpoint: 'https://bridge.example/client-preworld', build: 'abc1234', era: () => 'eor', server: () => 'coldeve',
       screen: () => screenName, now: () => now, trace: 'feedc0de12345678', send: (_u, raw) => sent.push(JSON.parse(raw)),
     });
-    let read: { kind: 'answer' | 'list'; shownMs: number; showing: boolean } | null = null;
+    let read: { kind: 'answer' | 'elsewhere' | 'list'; shownMs: number; showing: boolean } | null = null;
     r.setSlowServerLine(() => read);
 
     r.pageHidden();
@@ -381,6 +536,10 @@ describe('SlowServerLine — telemetry on the pre-world events', () => {
     read = { kind: 'answer', shownMs: 4200, showing: true };
     r.connectionError({ netErrorId: 'ID_ConnectionError_ClientTimedOutServer' }, 'ID_ConnectionError_ClientTimedOutServer');
     expect(sanitizeClientPreworld(sent.pop())).toMatchObject({ outcome: 'connect_failed', slowLine: 'answer', slowLineShownMs: 4200 });
+    // UX.gdl-silent-login-line — the longer wording has its own value.
+    read = { kind: 'elsewhere', shownMs: 36_000, showing: false };
+    r.connectionError({ netErrorId: 'ID_ConnectionError_ClientTimedOutServer' }, 'ID_ConnectionError_ClientTimedOutServer');
+    expect(sanitizeClientPreworld(sent.pop())).toMatchObject({ outcome: 'connect_failed', slowLine: 'elsewhere', slowLineShownMs: 36_000 });
 
     read = { kind: 'list', shownMs: 9000, showing: false };
     screenName = 'char-select';
@@ -429,6 +588,7 @@ describe('SlowServerLine — under the real GameUI Please Wait', () => {
       getStatus: () => ui.connectingStatusText,
       setStatus: (t) => ui.setConnectingStatus(t),
       screenShown: () => ui.connectingScreenShown,
+      accountLikelyElsewhere: () => true,
       schedule: (fn, ms) => { const t = setTimeout(fn, ms); return () => clearTimeout(t); },
       now: () => Date.now(),
     });
@@ -440,6 +600,12 @@ describe('SlowServerLine — under the real GameUI Please Wait', () => {
     expect(domWindow.document.querySelectorAll('#charsel-pleasewait').length).toBe(1);
     expect(waitText()).toContain('Please Wait');
     expect(waitText()).toContain('Waiting for the server to answer');
+    // UX.gdl-silent-login-line — the longer wording replaces it in the same dialog.
+    line.onConnectionEvent({ type: 'connected' });
+    vi.advanceTimersByTime(SLOW_ELSEWHERE_MS);
+    expect(domWindow.document.querySelectorAll('#charsel-pleasewait').length).toBe(1);
+    expect(waitText()).toContain('Please Wait');
+    expect(waitText()).toContain('logged in somewhere else');
     line.onConnectionEvent({ type: 'handshakeComplete' });
     expect(waitText()).toContain('send your characters');
     line.onConnectionEvent({ type: 'characterList' });

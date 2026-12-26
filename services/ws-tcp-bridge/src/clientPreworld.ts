@@ -393,7 +393,7 @@ export const NET_DIAG_OUTCOMES: ReadonlySet<PreworldOutcome> = new Set<PreworldO
 
 /** UX.slow-server-waiting-line — the outcomes that may carry slowLine / slowLineShownMs (renderer PreworldReporter SLOW_LINE_OUTCOMES). */
 export const SLOW_LINE_OUTCOMES: ReadonlySet<PreworldOutcome> = new Set<PreworldOutcome>(['page_left', 'page_hidden', 'char_list', 'login_refused', 'connect_failed', 'dropped']);
-export const SLOW_LINE_KINDS = ['answer', 'list'] as const;
+export const SLOW_LINE_KINDS = ['answer', 'elsewhere', 'list'] as const;
 
 /** `{ slowLine, slowLineShownMs }` when the kind is known and the ms a whole number within a day; else nothing. */
 export function slowLineFields(b: Record<string, unknown>): Pick<ClientPreworldEvent, 'slowLine' | 'slowLineShownMs'> {

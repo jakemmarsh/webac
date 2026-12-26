@@ -9,13 +9,25 @@
  * the character list while the server pushes its DAT patches; GDLE /
  * ClassicDereth answer slowly now and then. A normal login gets its list in
  * well under 2 s, so a connect attempt with nothing back after
- * SLOW_SERVER_LINE_MS says so, in one of two words:
+ * SLOW_SERVER_LINE_MS says so:
  *
  * - 'answer': the login has had no answer yet (no ConnectRequest / grant, the
  *   connection resends it): SLOW_ANSWER_TEXT.
  * - 'list': the server answered (handshakeComplete) but the character list
  *   has not come: SLOW_LIST_TEXT. An answer that comes while the 'answer'
  *   line shows turns it into this one at once.
+ *
+ * UX.gdl-silent-login-line (prod 2026-12-26, Seedsow, GDL): a third wording,
+ * 'elsewhere' (SLOW_ELSEWHERE_TEXT). The GDL family answers a login for an
+ * account it considers logged in with silence, and only the 40 s timeout
+ * dialog said so (ACCOUNT_ONLINE_ELSEWHERE_HINT); the player left at 31 s and
+ * 37 s. A login still unanswered SLOW_ELSEWHERE_MS after it went out, where
+ * that dialog would carry the hint (accountLikelyElsewhere: worldDirectory
+ * accountLikelyOnlineElsewhere, the same decision), turns the 'answer' line
+ * into this one. It names both causes, since a slow server looks the same.
+ * The clock runs from each login's socket opening: a new attempt follows an
+ * answer or a dead socket, so the silence before it says nothing about it,
+ * and a socket slow to open is the bridge's time, not the server's.
  *
  * Precedence: every other connecting-screen line wins (the stale-session
  * retry, LoginHolder's statuses, the AC1999 DAT push's progress). This line
@@ -37,8 +49,14 @@
 export const SLOW_SERVER_LINE_MS = 4000;
 export const SLOW_ANSWER_TEXT = 'Waiting for the server to answer…';
 export const SLOW_LIST_TEXT = 'Logged in. Waiting for the server to send your characters…';
+/**
+ * UX.gdl-silent-login-line — how long a login that went out stays unanswered before the line may name
+ * the account online elsewhere: well past the tabs' answer (4 s + 400 ms) and an ordinary slow reply.
+ */
+export const SLOW_ELSEWHERE_MS = 12_000;
+export const SLOW_ELSEWHERE_TEXT = 'Still no answer. The server may be slow, or this account may still be logged in somewhere else.';
 
-export type SlowServerLineKind = 'answer' | 'list';
+export type SlowServerLineKind = 'answer' | 'elsewhere' | 'list';
 
 /** The line's telemetry: which wording and how long it has shown (or showed, for the attempt just ended). */
 export interface SlowServerLineReport {
@@ -54,14 +72,19 @@ export interface SlowServerLineDeps {
   setStatus(text: string | null): void;
   /** The connecting screen is up (GameUI.connectingScreenShown). */
   screenShown(): boolean;
+  /** The unanswered login's account is likely online elsewhere (worldDirectory accountLikelyOnlineElsewhere). */
+  accountLikelyElsewhere(): boolean;
   schedule(fn: () => void, ms: number): () => void;
   now(): number;
 }
 
-const OWN_TEXTS: ReadonlySet<string> = new Set([SLOW_ANSWER_TEXT, SLOW_LIST_TEXT]);
+const TEXTS: Readonly<Record<SlowServerLineKind, string>> = {
+  answer: SLOW_ANSWER_TEXT, elsewhere: SLOW_ELSEWHERE_TEXT, list: SLOW_LIST_TEXT,
+};
+const OWN_TEXTS: ReadonlySet<string> = new Set(Object.values(TEXTS));
 
 export function slowServerLineText(kind: SlowServerLineKind): string {
-  return kind === 'answer' ? SLOW_ANSWER_TEXT : SLOW_LIST_TEXT;
+  return TEXTS[kind];
 }
 
 export class SlowServerLine {
@@ -70,6 +93,7 @@ export class SlowServerLine {
   private shown: SlowServerLineKind | null = null;
   private shownAt = 0;
   private cancelTimer: (() => void) | null = null;
+  private cancelElsewhere: (() => void) | null = null;
   private last: SlowServerLineReport | null = null;
 
   constructor(private readonly deps: SlowServerLineDeps) {}
@@ -79,6 +103,7 @@ export class SlowServerLine {
     this.active = true;
     this.answered = false;
     this.last = null;
+    this.stopElsewhere();
     if (this.shown) {
       // A quiet retry or resume under a line already up: keep it, as unanswered again.
       if (this.ownsStatus()) this.write('answer');
@@ -89,17 +114,24 @@ export class SlowServerLine {
 
   /**
    * A session socket opened and its login went out (both connections' 'connected'): an attempt
-   * connect() did not start (ClientConnection's own stale-session retry) is timed from here.
+   * connect() did not start (ClientConnection's own stale-session retry) is timed from here, and
+   * every attempt's SLOW_ELSEWHERE_MS is.
    */
   socketOpened(): void {
     if (!this.active) this.begin();
+    this.stopElsewhere();
+    this.cancelElsewhere = this.deps.schedule(() => {
+      this.cancelElsewhere = null;
+      if (this.shown === 'answer' && this.ownsStatus() && this.deps.accountLikelyElsewhere()) this.write('elsewhere');
+    }, SLOW_ELSEWHERE_MS);
   }
 
   /** The server answered the login (both connections' 'handshakeComplete'). */
   answer(): void {
     if (!this.active) return;
     this.answered = true;
-    if (this.shown === 'answer' && this.ownsStatus()) this.write('list');
+    this.stopElsewhere();
+    if (this.shown && this.shown !== 'list' && this.ownsStatus()) this.write('list');
   }
 
   /** The character list arrived: the wait is over. */
@@ -150,6 +182,11 @@ export class SlowServerLine {
     }, SLOW_SERVER_LINE_MS);
   }
 
+  private stopElsewhere(): void {
+    this.cancelElsewhere?.();
+    this.cancelElsewhere = null;
+  }
+
   private write(kind: SlowServerLineKind): void {
     this.shown = kind;
     this.deps.setStatus(slowServerLineText(kind));
@@ -158,6 +195,7 @@ export class SlowServerLine {
   private finish(): void {
     this.cancelTimer?.();
     this.cancelTimer = null;
+    this.stopElsewhere();
     if (this.shown) {
       this.last = { kind: this.shown, shownMs: Math.max(0, Math.round(this.deps.now() - this.shownAt)), showing: false };
       if (this.ownsStatus()) this.deps.setStatus(null);

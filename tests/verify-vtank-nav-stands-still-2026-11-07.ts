@@ -21,9 +21,10 @@ import { cellStandPoint, loadCellGraph } from '../packages/renderer/src/agent/ce
 import { vtStatusText } from '../packages/renderer/src/ui/automation/vtActivity.ts';
 import { AutomationReporter, type RoutineLifecycleEvent } from '../packages/renderer/src/telemetry/AutomationReporter.ts';
 import { sanitizeClientAutomation } from '../services/ws-tcp-bridge/src/clientAutomation.ts';
-import { emptyRoutineDoc, validateRoutineDoc, vtCanonicalName, type RoutineDoc } from '../packages/shared/src/routines/index.ts';
+import { ALL_MODULES_OFF, emptyRoutineDoc, validateRoutineDoc, vtCanonicalName, type Route, type RoutineDoc } from '../packages/shared/src/routines/index.ts';
 import type { MenuItem } from '../packages/renderer/src/ui/automation/AutomationPanel.ts';
 import type { VTankDialogs, VTankKit, VTankSource } from '../packages/renderer/src/ui/automation/VTankWindow.ts';
+import { judgeCampRoute } from '../tools/lib/playthrough-regressions.ts';
 import { FakeHost } from './_harness/agentFake.ts';
 import { DAT_PATHS, openDat } from './_harness/dat.ts';
 import { installDomGlobals, loadDomWindow, restoreDomGlobals } from './_harness/dom.ts';
@@ -262,6 +263,79 @@ describe('VirindiTank navigation from the window, on the fake host', () => {
     stuck = true;
     await tick(NAV_IDLE_MS + 6000);
     expect(navIdle().filter((e) => (e as { reason?: string }).reason === 'no_path'), api.routine.history().join('\n')).toHaveLength(2);
+  });
+
+  it('the live gate\'s camp-route step reads both failures', () => {
+    expect(judgeCampRoute(['12:00:01 route "Camp" point 1: arrived'])).toBeNull();
+    expect(judgeCampRoute(['route "Camp" point 1: arrived', '[Automation] Navigation is on but the character hasn\'t moved for 20 s (route "Camp", next point 1)'])).toMatch(/called a stall 1 time/);
+    expect(judgeCampRoute([])).toMatch(/never walked/);
+  });
+
+  describe('standing where the route has it stand is no stall (webac#43, BUG.camp-route-idle-spam)', () => {
+    const said = (reports: string[]) => reports.filter((r) => /hasn't moved/.test(r));
+    /** Map coordinates of a landblock-local spot. */
+    const spot = (x: number, y: number) => { const me = { x: host.me.x, y: host.me.y }; at(x, y); const c = mapCoordsText(api.self()!.pos); at(me.x, me.y); return c; };
+    const start = (route: Route, reports: string[]) => {
+      api.routine.onReport = (t) => { reports.push(t); };
+      api.routine.start({ name: 'P', navRoute: route.name, macro: true, settings: { EnableCombat: false, EnableLooting: false, EnableBuffing: false, EnableNav: true, NavCloseStopRange: 2 }, routes: [route], modules: { ...ALL_MODULES_OFF, navigation: true }, initialState: 'Default', loot: [], buffSets: [], states: [{ name: 'Default', rules: [] }] }, 'player');
+    };
+    for (const mode of ['circular', 'linear'] as const) {
+      it(`a one-point ${mode} route camps its spot in silence (a chat line a second from 20 s on, 2026-12-25)`, async () => {
+        const reports: string[] = [];
+        at(80, 20);
+        start({ name: 'Camp', mode, points: [spot(80, 20)] }, reports);
+        await tick(3 * NAV_IDLE_MS);
+        expect(api.routine.history().join('\n')).toMatch(/route "Camp" point 1/);
+        expect(said(reports)).toEqual([]);
+        expect(navIdle()).toEqual([]);
+        // Pushed off the spot, it still walks back.
+        at(110, 20);
+        await tick(10_000);
+        expect(Math.hypot(host.me.x - 80, host.me.y - 20)).toBeLessThan(4);
+        await tick(2 * NAV_IDLE_MS);
+        expect(said(reports)).toEqual([]);
+      });
+    }
+    it('beside a Follow route\'s leader who stands still: silent', async () => {
+      const reports: string[] = [];
+      at(80, 20);
+      host.add({ guid: 0x50000bbb, name: 'Leader', itemType: 0x10, objectDescFlags: 0x8, x: 81, y: 20 });
+      start({ name: 'F', mode: 'follow', points: [], follow: 'Leader' }, reports);
+      await tick(3 * NAV_IDLE_MS);
+      expect(said(reports)).toEqual([]);
+      expect(navIdle()).toEqual([]);
+    });
+    it('one point under its feet and another a walk claims without moving: still said, once', async () => {
+      const reports: string[] = [];
+      at(80, 20);
+      vi.spyOn(api, 'walkTo').mockImplementation(async () => { await new Promise((r) => { setTimeout(r, 200); }); return { ok: true, message: 'arrived' }; });
+      start({ name: 'Two', mode: 'circular', points: [spot(80, 20), spot(140, 20)] }, reports);
+      await tick(4 * NAV_IDLE_MS);
+      expect(said(reports)).toHaveLength(1);
+      expect(navIdle()).toEqual([{ type: 'nav_idle', reason: 'other', indoors: false, points: 2 }]);
+    });
+  });
+
+  it('a one-point route camped on (Circular / Linear, one spot): recorded in the window, moved off by a fight and back: never said (webac#43)', async () => {
+    const reports: string[] = [];
+    const w = await openWindow(api, reports);
+    at(80, 40); w.add();
+    // Standing on its only point: every walk arrives where it stands.
+    let walks = 0;
+    api.walkTo = async () => { walks++; return { ok: true, message: 'arrived' }; };
+    w.enableNav();
+    w.runMacro();
+    await tick(NAV_IDLE_MS * 3);
+    expect(walks).toBeGreaterThan(5);
+    const said = reports.filter((r) => /hasn't moved for/.test(r));
+    expect(said, reports.join('\n')).toEqual([]);
+    expect(navIdle().filter((e) => (e as { reason?: string }).reason === 'other')).toEqual([]);
+    // Moved off (a fight, say) and back to stand again.
+    host.me.x += 5;
+    await tick(2000);
+    host.me.x -= 5;
+    await tick(NAV_IDLE_MS * 2);
+    expect(reports.filter((r) => /hasn't moved for/.test(r))).toEqual([]);
   });
 
   it('a walk that stops short but moved (a monster interrupting) is not counted toward no_path', async () => {

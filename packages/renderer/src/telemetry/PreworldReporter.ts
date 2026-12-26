@@ -338,7 +338,7 @@ export type CapabilityIssue = typeof CAPABILITY_ISSUES[number];
  * seen (PreworldEvent shownMs / prerendered): each one is read as a visitor's boot only if it was.
  */
 /** UX.slow-server-waiting-line — what the reporter reads of the line (session/SlowServerLine.ts SlowServerLineReport). */
-export interface SlowLineRead { kind: 'answer' | 'list'; shownMs: number; showing: boolean }
+export interface SlowLineRead { kind: 'answer' | 'elsewhere' | 'list'; shownMs: number; showing: boolean }
 
 /** UX.slow-server-waiting-line — the outcomes that carry slowLine / slowLineShownMs (the bridge's SLOW_LINE_OUTCOMES). */
 export const SLOW_LINE_OUTCOMES: ReadonlySet<PreworldOutcome> = new Set<PreworldOutcome>(['page_left', 'page_hidden', 'char_list', 'login_refused', 'connect_failed', 'dropped']);
@@ -381,11 +381,12 @@ export interface PreworldEvent {
    * UX.slow-server-waiting-line — SLOW_LINE_OUTCOMES only, when this connect
    * attempt's "waiting for the server" line showed under Please Wait
    * (session/SlowServerLine.ts): which wording ('answer': the login had no
-   * answer yet; 'list': answered, the character list late) and how long it
+   * answer yet; 'elsewhere': the same past 12 s, the line naming the account
+   * online elsewhere; 'list': answered, the character list late) and how long it
    * had shown (ms; on char_list / login_refused / connect_failed / dropped,
    * how long it showed before the attempt ended). Absent when it never showed.
    */
-  slowLine?: 'answer' | 'list';
+  slowLine?: 'answer' | 'elsewhere' | 'list';
   slowLineShownMs?: number;
   /** RELEASE.preworld-boot-stage — set only while the screen is 'boot' (else null). */
   stage: BootStage | null;
@@ -800,7 +801,7 @@ export class PreworldReporter {
   private slowLineFields(outcome: PreworldOutcome): Pick<PreworldEvent, 'slowLine' | 'slowLineShownMs'> {
     let r: SlowLineRead | null = null;
     try { r = this.slowServerLine?.() ?? null; } catch { /* reporting must never throw */ }
-    if (!r || (r.kind !== 'answer' && r.kind !== 'list') || !Number.isFinite(r.shownMs)) return {};
+    if (!r || (r.kind !== 'answer' && r.kind !== 'elsewhere' && r.kind !== 'list') || !Number.isFinite(r.shownMs)) return {};
     if (!r.showing && (outcome === 'page_left' || outcome === 'page_hidden')) return {};
     return { slowLine: r.kind, slowLineShownMs: Math.max(0, Math.round(r.shownMs)) };
   }
