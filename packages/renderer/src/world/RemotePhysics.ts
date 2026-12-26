@@ -608,6 +608,9 @@ export class RemotePhysicsObject implements PositionHost {
     adjustedMaxSpeed(): number;
     maxSpeed(): number;
     radius(): number;
+    height?(): number;
+    /** The era's StickyManager figures; absent: retail's. */
+    stickyRules?(): StickyRules;
     isMovingTo(): boolean;
     cancelMoveTo(): void;
     /** `MovementManager::HitGround` — the object landed on something walkable. */
@@ -630,7 +633,7 @@ export class RemotePhysicsObject implements PositionHost {
     this.scale = init.scale ?? 1;
     this.groundZ = this.pos.z;
     this.interp = new InterpolationManager(this);
-    this.sticky = new StickyManager(this);
+    this.sticky = new StickyManager(this, () => this.motion.stickyRules?.() ?? RETAIL_STICKY);
     this.constraint = new ConstraintManager(this);
     this.calcAcceleration();
     if (init.velocity) this.setVelocity(init.velocity);
@@ -672,6 +675,7 @@ export class RemotePhysicsObject implements PositionHost {
   adjustedMaxSpeed(): number { return this.motion.adjustedMaxSpeed(); }
   maxSpeed(): number { return this.motion.maxSpeed(); }
   radius(): number { return this.motion.radius(); }
+  height(): number { return this.motion.height?.() ?? 0; }
   stickyTargetPosition(id: number): SeqV3 | null { return this.motion.targetPosition(id); }
   cancelMoveTo(): void { this.motion.cancelMoveTo(); }
   stickyObjectId(): number { return this.sticky.targetId; }
@@ -807,6 +811,7 @@ export class RemotePhysicsObject implements PositionHost {
     let r: 'teleport' | 'interpolate' | 'snap';
     if (teleported || !this.inCell) {
       this.interp.stopInterpolating();
+      this.sticky.unStick(); // teleport_hook @ 0x00514ed0: PositionManager::HandleExitWorld
       this.setPositionSimple(p);
       r = 'teleport';
     } else if (!p.contact) {
@@ -856,8 +861,11 @@ export class RemotePhysicsObject implements PositionHost {
       else offset.origin = { x: offset.origin.x * this.scale, y: offset.origin.y * this.scale, z: offset.origin.z * this.scale };
     }
     this.sticky.updateTarget();
-    const interpolated = this.interp.adjustOffset(offset, dt);
+    const interpolating = this.interp.adjustOffset(offset, dt);
     const stuck = this.sticky.adjustOffset(offset, dt);
+    // BUG.swinging-monster-left-behind — a stick replaces the interpolation's offset with a flat step of the body's own:
+    // retail's transition collides it and keeps it on the ground (UpdateObjectInternal @ 0x005156b0), like a step of a MoveTo.
+    const interpolated = interpolating && !stuck;
     // PositionManager::adjust_offset @ 00555190: interpolation, sticky, then the constraint.
     this.constraint.adjustOffset(offset);
     let oldX = this.pos.x, oldY = this.pos.y;
@@ -915,7 +923,7 @@ export class RemotePhysicsObject implements PositionHost {
       if (want >= F_EPSILON) {
         const r = this.transition({ x: frame.origin.x, y: frame.origin.y }, {
           airborne: !this.contact || landedEarlier,
-          wantGround: this.contact && !landedEarlier && this.onWalkable && !stuck && (this.state & PhysicsState.Gravity) !== 0,
+          wantGround: this.contact && !landedEarlier && this.onWalkable && (this.state & PhysicsState.Gravity) !== 0,
         });
         if (r) {
           if (r.blocked) {
@@ -947,7 +955,7 @@ export class RemotePhysicsObject implements PositionHost {
       // not the newest position's, which MoveOrTeleport set when it came. A
       // player walking down into a classic town bunker was drawn inside (or
       // outside) the hut before reaching its doorway.
-      const refind = !stuck && !!env.surfaceCellAt && (outdoor || !!env.holdsSurfaceCell?.(this.cell));
+      const refind = !!env.surfaceCellAt && (outdoor || !!env.holdsSurfaceCell?.(this.cell));
       if (refind) {
         const inCell = env.surfaceCellAt!(frame.origin.x, frame.origin.y, frame.origin.z, this.cell);
         if (inCell !== 0) {
@@ -961,11 +969,11 @@ export class RemotePhysicsObject implements PositionHost {
       if (this.slidePlane && outdoor) {
         const h = env.terrainHeight(frame.origin.x, frame.origin.y);
         if (h !== null) frame.origin.z = h;
-      } else if (!interpolated && !stuck && transitGround !== null) {
+      } else if (!interpolated && transitGround !== null) {
         // BUG.remote-creature-obstacle-collision — the ground the transition's step down found (a
         // stair tread, a porch, a dungeon ramp, the terrain less any wade).
         frame.origin.z = transitGround;
-      } else if (!interpolated && !stuck) {
+      } else if (!interpolated) {
       // Ground contact: follow the ground under a self-moved object (a
       // server target is already at the height the server gave).
         if (refind && !outdoor) {
@@ -979,7 +987,7 @@ export class RemotePhysicsObject implements PositionHost {
         }
       }
       // The terrain is the contact plane only where the body stands on it (not on a porch or a bridge).
-      if (outdoor && transitOnTerrain) this.contactPlane(env, frame.origin, oldX, oldY, interpolated || stuck);
+      if (outdoor && transitOnTerrain) this.contactPlane(env, frame.origin, oldX, oldY, interpolated);
       else if (this.slidePlane) this.endSlide();
       if (this.velocity.z > SMALL_VELOCITY) {
         // Moving up off the ground (set_on_walkable(false) → MovementManager::
@@ -1055,7 +1063,7 @@ export class RemotePhysicsObject implements PositionHost {
       if (this.slideStationary >= STATIONARY_STUCK_FRAMES) this.endSlide();
       return;
     }
-    // A server position (interpolation, sticky) is where the server's own transition put it.
+    // A server position (interpolation) is where the server's own transition put it.
     if (walkable || serverMoved || moved < F_EPSILON) return;
     this.slidePlane = n;
     this.slideStationary = 0;

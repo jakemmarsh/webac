@@ -9,7 +9,7 @@ import { addCreatureObstacles, creatureBlockRadius, blocksLocalPlayer, partArray
 import type { ObjectPhysicsModel } from './ObjectCollision.js';
 import { DungeonCollision } from './DungeonCollision.js';
 import { MoveToManager, performServerMovement, type MoveToHost } from '../controllers/MoveToManager.js';
-import { RemotePhysicsObject, type RemotePhysicsEnv, type SequenceStepInfo, type RemoteTransitionResult } from './RemotePhysics.js';
+import { RemotePhysicsObject, RETAIL_STICKY, type StickyRules, type RemotePhysicsEnv, type SequenceStepInfo, type RemoteTransitionResult } from './RemotePhysics.js';
 import {
   remoteBodyShape, remoteTransition, moverBlockedBy, REMOTE_TRANSITION_RANGE,
   type RemoteBodyShape, type RemoteTransitionWorld,
@@ -1963,6 +1963,7 @@ export class ServerObjectManager {
       contact: stamps.contact, positionTs: stamps.positionTs, teleportTs: stamps.teleportTs,
     }, playerDistance);
     if (r === 'stale') return;
+    if (r === 'teleport' && !reentering) this.targetTeleported(guid);
     // BUG.ac1999-monster-jitter — a creature corrected far from our copy (world/CreatureCorrectionLog.ts).
     if ((obj.itemType & ItemType.Creature) !== 0 && !reentering) {
       this.correctionLog.report({
@@ -3364,7 +3365,31 @@ export class ServerObjectManager {
       const key = MotionManager.compositeKey(fullStanceId, action.command);
       mm.queueAction(key, action.speed);
     }
-    if (isLocalPlayer && live && parsed.stickyObject) this.onLocalPlayerStick?.(parsed.stickyObject);
+    // unpack_movement @ 0x00524440 case 0: once the motions are applied, a StickToObject movement sticks the object to its
+    // target. BUG.swinging-monster-left-behind (2026-12-26): ours did it for our own character only. ACE moves a sticking
+    // monster itself and sends no position for it (Monster_Tick.cs UpdatePosition(false)), so one that swung at a runner
+    // stood drawn where the swing began, up to 19 m behind, hitting them.
+    if (live && parsed.stickyObject) {
+      if (isLocalPlayer) this.onLocalPlayerStick?.(parsed.stickyObject);
+      else this.stickObject(guid, parsed.stickyObject);
+    }
+  }
+
+  /** How this era's StickyManager holds an object to its target (EraWorldRules.sticky). */
+  stickyRules: StickyRules = RETAIL_STICKY;
+
+  /** `CPhysicsObj::stick_to_object` @ 0x005127e0: only to an object we know. */
+  private stickObject(guid: number, targetId: number): void {
+    const t = this.targetInfo(targetId);
+    if (t) this.objects.get(guid)?.physics?.sticky.stickTo(targetId, t.radius, performance.now() / 1000, t.height);
+  }
+
+  /**
+   * An object (default: our own character) teleported: whatever stuck to it lets go, instead of being pulled after it (teleport_hook @ 0x00514ed0
+   * tells its TargetManager's voyeurs Teleported; StickyManager::HandleUpdateTarget @ 0x00555780).
+   */
+  targetTeleported(id = this.playerGuid): void {
+    for (const o of this.objects.values()) if (((o.physics?.stickyObjectId() ?? 0) >>> 0) === (id >>> 0) && id) o.physics!.sticky.unStick();
   }
 
   /** Remove all objects. */
@@ -3524,6 +3549,8 @@ export class ServerObjectManager {
       adjustedMaxSpeed: () => (this.animatedObjects.has(obj.guid) ? adjustedMaxSpeed(obj.motionState ?? readyMotion(), obj.myRunRate ?? 1) : 0),
       maxSpeed: () => (this.animatedObjects.has(obj.guid) ? maxSpeed(obj.myRunRate ?? 1) : 0),
       radius: () => obj.collisionRadius,
+      height: () => obj.collisionHeight,
+      stickyRules: () => this.stickyRules,
       isMovingTo: () => !!obj.moveTo?.isMovingTo(),
       cancelMoveTo: () => obj.moveTo?.cancelMoveTo(),
       // MovementManager::HitGround @ 00524300: the motion interpreter, then the MoveToManager.
@@ -3732,7 +3759,7 @@ export class ServerObjectManager {
       motionsPending: () => { const m = mm(); return !!m && (m.isPlayingAction || m.isChangingStyle); },
       hasContact: () => obj.physics?.contact ?? true,
       target: (id) => this.targetInfo(id),
-      stickTo: (id, radius) => obj.physics?.sticky.stickTo(id, radius, performance.now() / 1000),
+      stickTo: (id, radius, height) => obj.physics?.sticky.stickTo(id, radius, performance.now() / 1000, height),
       unstick: () => obj.physics?.sticky.unStick(),
       now: () => performance.now() / 1000,
     };
@@ -3852,6 +3879,8 @@ export class ServerObjectManager {
         // group is read at fire time (an appearance rebuild rebinds it).
         const guid = obj.guid;
         animated.motionManager.onHook((hook) => this.runObjectHook(guid, hook, animated.group));
+        // CMotionInterp::MotionDone @ 0x00527ec0: a finished swing lets go of its target.
+        animated.motionManager.onActionDone = () => this.objects.get(guid)?.physics?.sticky.unStick();
       }
     } catch {
       // Animation init failure is non-fatal

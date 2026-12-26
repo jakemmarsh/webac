@@ -92,11 +92,12 @@ export interface EraWorldRules {
    */
   skyObjectsOnTick: boolean;
   /**
-   * How our own body is held to a sticky melee target (controllers/PlayerSticky.ts, BUG.local-player-sticky-target).
+   * How a body, ours or anyone's, is held to a sticky melee target (world/RemotePhysics.ts StickyManager;
+   * BUG.local-player-sticky-target, BUG.swinging-monster-left-behind).
    * End of retail: world/RemotePhysics.ts RETAIL_STICKY. 1999: StickTo @ 0x4a50a0 5 s, adjust_offset @ 0x4a5160
    * 20 m/s and cylinder_distance @ 0x4ade50.
    */
-  playerSticky: StickyRules;
+  sticky: StickyRules;
   /**
    * Letting go of a movement key while the server has control takes control back and sends a MoveToState
    * (CameraController.keyUpTakesControl, BUG.ac1999-stop-unsent-after-stance). 1999: yes,
@@ -266,7 +267,7 @@ export const EOR_WORLD_RULES: EraWorldRules = Object.freeze({
   afterCharacterCreate: 'enterWorld' as const,
   selectionFlipEndCount: 5,
   skyObjectsOnTick: false,
-  playerSticky: RETAIL_STICKY,
+  sticky: RETAIL_STICKY,
   keyUpTakesControl: false,
   degradeDistanceShift: true,
   inventoryRequestBusy: false,
@@ -308,7 +309,7 @@ export const AC1999_WORLD_RULES: EraWorldRules = Object.freeze({
   afterCharacterCreate: 'characterSelect' as const,
   selectionFlipEndCount: 3,
   skyObjectsOnTick: true,
-  playerSticky: Object.freeze({ timeoutS: 5, flatSpeed: 20, heightAware: true }),
+  sticky: Object.freeze({ timeoutS: 5, flatSpeed: 20, heightAware: true }),
   keyUpTakesControl: true,
   degradeDistanceShift: false,
   inventoryRequestBusy: true,

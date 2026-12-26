@@ -3897,7 +3897,7 @@ async function main() {
       return t && obj ? { ...t, teleportTs: obj.lastServerPosition?.teleportTs } : null;
     },
     cancelMoveTo: () => stopPlayerMoveTo('superseded'),
-  }, () => eraRules.world.playerSticky);
+  }, () => eraRules.world.sticky);
   /** The body in the MoveToManager's frame (its host's position()). */
   const playerMovePoint = () => ({ x: playerWorldX, y: playerWorldZ, z: playerFeetY });
   // The locomotion the MoveTo drives this frame (null = the player's own input).
@@ -6532,7 +6532,10 @@ async function main() {
     sentPlaces.placed(serverFramePoint(landblock, x, y, z));
     portalUseReporter?.positionPlaced(serverFramePoint(landblock, x, y, z)); // BUG.portal-rim-brush-telemetry
     if (!blip) portalUseReporter?.teleportArrived(); // OBS.portal-fail-teleport-state
-    if (!blip) playerSticky.unStick(); // CPhysicsObj::teleport_hook @ 0x00514ed0; a blip has none
+    if (!blip) { // CPhysicsObj::teleport_hook @ 0x00514ed0; a blip has none
+      playerSticky.unStick();
+      serverObjectManager?.targetTeleported();
+    }
     // ASSESS — a teleport supersedes any in-flight smooth correction.
     activeCorrection = null;
     playerStepSmoother.reset();
@@ -10186,6 +10189,7 @@ async function main() {
       height: (playerInDungeon ? dungeonCollision : outdoorCollision)?.playerHeight ?? DungeonCollision.PLAYER_HEIGHT,
       bodySpheres: (playerInDungeon ? dungeonCollision : outdoorCollision)?.bodySphereLayout,
     });
+    serverObjectManager.stickyRules = eraRules.world.sticky;
     serverObjectManager.playerSentPlaces = () => sentPlaces.recent();
     // BUG.door-collision-static-pose-no-hold — set_ethereal(0)'s overlap
     // test (a door closing on us stays open until we are out of it).

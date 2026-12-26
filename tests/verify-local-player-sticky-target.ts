@@ -91,7 +91,7 @@ describe('ServerObjectManager: who is told to stick', () => {
 });
 
 /** Our body and one target, on the shared movement step (flat ground unless told otherwise). */
-function world(rules = EOR_WORLD_RULES.playerSticky, runRate = 1.5) {
+function world(rules = EOR_WORLD_RULES.sticky, runRate = 1.5) {
   const w = {
     x: 0, z: 0, feet: 0, yaw: yawForHeading(0), now: 100, cancelled: 0,
     target: { pos: { x: 2, y: 0, z: 0 }, radius: 0.4, height: 1, teleportTs: 3 } as StickyTarget | null,
@@ -186,9 +186,9 @@ describe('the pull on our body', () => {
 
 describe('what lets go', () => {
   it('the timeout: 1 s at end of retail and on the classic eras, 5 s and 20 m/s in 1999', () => {
-    expect(CLASSIC_WORLD_RULES.playerSticky).toEqual(EOR_WORLD_RULES.playerSticky);
+    expect(CLASSIC_WORLD_RULES.sticky).toEqual(EOR_WORLD_RULES.sticky);
     for (const [rules, held, speed] of [[EOR_WORLD_RULES, 1, 30], [CLASSIC_WORLD_RULES, 1, 30], [AC1999_WORLD_RULES, 5, 20]] as const) {
-      const { w, sticky, run } = world(rules.playerSticky);
+      const { w, sticky, run } = world(rules.sticky);
       w.target!.pos.x = 1e6;
       sticky.stickTo(DRUDGE, w.now);
       run(held - 0.1);
@@ -204,7 +204,7 @@ describe('what lets go', () => {
 
   it('1999 measures the cylinders in height too; end of retail does not', () => {
     for (const [rules, x] of [[EOR_WORLD_RULES, 2 - HELD], [AC1999_WORLD_RULES, 2]] as const) {
-      const { w, sticky, run } = world(rules.playerSticky);
+      const { w, sticky, run } = world(rules.sticky);
       w.target!.pos = { x: 2, y: 0, z: 10 };
       sticky.stickTo(DRUDGE, w.now);
       run(0.5);
