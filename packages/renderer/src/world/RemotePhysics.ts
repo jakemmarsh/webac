@@ -473,6 +473,8 @@ export interface RemotePhysicsEnv {
    * the server's positions.
    */
   surfaceCellAt?(x: number, y: number, z: number, preferredCell: number): number;
+  /** The resident dungeon's env cell holding a body whose feet are at (x, y, z), `from` first; 0 = none, or `from` is not that dungeon's. */
+  dungeonCellAt?(x: number, y: number, z: number, from: number): number;
   /** Whether the landscape's collision holds env cell `cell` (surfaceCellAt can answer for a body in it). */
   holdsSurfaceCell?(cell: number): boolean;
   /** The walkable of the landscape's collision under (x, y) nearest feet height z, or null. */
@@ -948,8 +950,8 @@ export class RemotePhysicsObject implements PositionHost {
       // ramp's env cell, where the land cell's terrain is not tested
       // (CEnvCell::find_transit_cells @ 0052c820; CLandCell::
       // find_env_collisions @ 00532f20), and follows the cell's floor.
-      // Only a land cell or one of the landscape's own env cells is
-      // re-found; a dungeon's cells keep the server's cell. An interpolated
+      // A land cell, one of the landscape's own env cells and a dungeon's
+      // are all re-found (BUG.chaser-hidden-by-its-old-room). An interpolated
       // step moves through the cells too (InterpolationManager's offset goes
       // through the same transition): the cell is where the body has got to,
       // not the newest position's, which MoveOrTeleport set when it came. A
@@ -964,6 +966,8 @@ export class RemotePhysicsObject implements PositionHost {
           this.cell = landCellAt(frame.origin.x, frame.origin.y);
         }
         outdoor = isOutdoorCell(this.cell);
+      } else if (env.dungeonCellAt && (frame.origin.x !== oldX || frame.origin.y !== oldY)) {
+        this.cell = (env.dungeonCellAt(frame.origin.x, frame.origin.y, frame.origin.z, this.cell) || this.cell) >>> 0;
       }
       // BUG.ac1999-monster-jitter — sliding down a steep face: the body stays on the terrain.
       if (this.slidePlane && outdoor) {

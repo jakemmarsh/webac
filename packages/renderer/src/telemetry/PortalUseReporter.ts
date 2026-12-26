@@ -171,6 +171,7 @@
  * that starts a watch keeps a 0.2 m outdoor band and is swept over the body's move between 100 ms checks
  * (sweptPortalTouch), so a band walk-in the server takes is counted as `portal_used`.
  */
+import { wrapPi } from '../scene/AcHeading.js';
 import { StandLedger, type StoodCause } from './StandLedger.js';
 import { BodyTrail, LastHit, type BlockerLookup, type HitEntry, type HitPlace, type TrailEntry } from './BodyTrail.js';
 import { boundNetDiagnostics } from '@ac/network';
@@ -536,6 +537,9 @@ export interface ArrivalContext { cell: number | null; nearObjects: number; obje
  *   the origin of `fromCell`'s landblock. The place to give tools/probe-stuck-spots.ts.
  * - `mtsPrevDist`: m from the position the MoveToState before the last one carried to the placement (`mtsPrevCmd`,
  *   `mtsPrevMs` are that MoveToState's).
+ * - `turns` (TELEM.unasked-move-headings, 2026-12-26): `[server, mtsPrev2, mtsPrev, mts, ap]`, whole degrees right (+) or
+ *   left of the way our body faced at the snap: the heading the forcing UpdatePosition carried (its copy's), then those
+ *   our last three MoveToStates and last AutonomousPosition carried. Null: none sent, or not in the packet.
  * - `motion`: the motion our sequence was in when the body last moved, low 16 bits (0x05 walk, 0x07 run).
  * - `net` (TELEM.unasked-move-net, 2026-12-24): the connection's diagnostics at the snap. A snap back to where we stood
  *   seconds before, `echo` growing, with `resent` / `gapResent` up or `txUnacked` high = our positions never got there.
@@ -699,7 +703,7 @@ export interface SentPoint { x: number; y: number; z: number }
 /** TELEM.unasked-move-place-and-contact — what a sent position was: its cell, its message and its contact flag. */
 export const MTS_VIAS = ['event', 'update_state', 'update_jump', 'update_turn', 'held', 'position', 'arrival', 'emote'] as const;
 export type MtsVia = typeof MTS_VIAS[number];
-export interface SentPositionInfo { cell: number; kind: 'ap' | 'mts'; contact: boolean; origin?: MtsVia; motion?: string; copyLead?: boolean; body?: BodyPose }
+export interface SentPositionInfo { cell: number; kind: 'ap' | 'mts'; contact: boolean; origin?: MtsVia; motion?: string; copyLead?: boolean; body?: BodyPose; /** AC heading (radians) the message carried. */ heading?: number }
 /** TELEM.unasked-move-body-trail — our body in world m (x east, y north) and its AC heading (radians). */
 export interface BodyPose { x: number; y: number; heading: number }
 /** What the server has been sent since the last arrival (see UNASKED_MOVE). */
@@ -719,6 +723,8 @@ interface SentContact {
   mtsPrev2Cmd: string | null; mtsPrev2At: number | null;
   /** TELEM.unasked-move-body-trail — the previous MoveToState's position; the motion playing when the body last moved. */
   mtsPrevPoint: SentPoint | null; motion: number | null;
+  /** TELEM.unasked-move-headings — what the last three MoveToStates (newest last) and the last AutonomousPosition carried. */
+  mtsHeadings: (number | null)[]; apHeading: number | null;
   stanceAt: number | null;
   mtsTimes: number[]; apTimes: number[]; leadTimes: number[];
   /** TELEM.unasked-move-landing — the positions sent in the 5 s up to the last one, oldest first (two arrays in step). */
@@ -732,7 +738,7 @@ interface SentContact {
  * ObjectForcePosition and teleport stamps held before it and its own, its PositionPack flags, and its velocity's
  * size (m/s; null: none in the packet).
  */
-export interface ForcedPacketInfo { fpWas: number; fpNow: number; tpWas: number; tpNow: number; flags: number; vel: number | null }
+export interface ForcedPacketInfo { fpWas: number; fpNow: number; tpWas: number; tpNow: number; flags: number; vel: number | null; /** AC heading, radians. */ heading?: number | null }
 /** The size (m/s) of a packet's velocity; null when it carried none (or junk). */
 export function velocitySize(x: number | undefined, y: number | undefined, z: number | undefined): number | null {
   if (typeof x !== 'number' || typeof y !== 'number' || typeof z !== 'number') return null;
@@ -749,7 +755,12 @@ const recentCount = (times: number[], at: number): number => {
   while (times.length && (at - times[0] > RECENT_SENDS_MS || times.length > 99)) times.shift();
   return times.length;
 };
-const noSends = (): SentContact => ({ cell: null, z: null, apAt: null, apContact: null, groundAt: null, groundZ: null, mtsAt: null, mtsPoint: null, mtsVia: null, mtsFirst: null, jumpAt: null, apPoint: null, mtsCmd: null, mtsPrevCmd: null, mtsPrevAt: null, mtsPrev2Cmd: null, mtsPrev2At: null, mtsPrevPoint: null, motion: null, stanceAt: null, mtsTimes: [], apTimes: [], leadTimes: [], path: [], pathTimes: [], bodyMovedAt: null, smType: null, smFwd: null, smAt: null, castAt: null });
+/** Whole degrees right (+) of `facing` that `h` is (AC headings, radians, counter-clockwise), -180..180. */
+const degreesRight = (facing: number | null | undefined, h: number | null | undefined): number | null => {
+  if (typeof facing !== 'number' || typeof h !== 'number' || !Number.isFinite(facing) || !Number.isFinite(h)) return null;
+  return Math.round((wrapPi(facing - h) * 180) / Math.PI) + 0;
+};
+const noSends = (): SentContact => ({ cell: null, z: null, apAt: null, apContact: null, groundAt: null, groundZ: null, mtsAt: null, mtsPoint: null, mtsVia: null, mtsFirst: null, jumpAt: null, apPoint: null, mtsCmd: null, mtsPrevCmd: null, mtsPrevAt: null, mtsPrev2Cmd: null, mtsPrev2At: null, mtsPrevPoint: null, motion: null, mtsHeadings: [null, null, null], apHeading: null, stanceAt: null, mtsTimes: [], apTimes: [], leadTimes: [], path: [], pathTimes: [], bodyMovedAt: null, smType: null, smFwd: null, smAt: null, castAt: null });
 const finiteSentPoint = (q: SentPoint | null): q is SentPoint => !!q && Number.isFinite(q.x) && Number.isFinite(q.y) && Number.isFinite(q.z);
 /** The 3-D distance (m) between two server-frame points: `dist` and `mtsDist` of `portal_unasked_move`. null: one is unknown. */
 export function sentDistance(a: SentPoint | null, b: SentPoint | null): number | null {
@@ -1223,6 +1234,8 @@ export interface PortalUnaskedMoveEvent extends Ids {
   /** TELEM.unasked-move-hit-object — see UNASKED_MOVE and BodyTrail HitPlace. */
   hitAt: HitPlace | null;
   mtsPrevDist: number | null;
+  /** TELEM.unasked-move-headings — see UNASKED_MOVE. */
+  turns: (number | null)[];
   motion: number | null;
   tp: TeleportState;
 }
@@ -1515,6 +1528,7 @@ export class PortalUseReporter {
       s.apContact = info.contact === true;
       if (s.apContact) { s.groundAt = at; s.groundZ = p.z; }
       s.apPoint = pt;
+      s.apHeading = info.heading ?? null;
       if (info.body) this.trail.start(info.body.x, info.body.y, info.body.heading); else this.trail.clear();
       s.apTimes.push(at); recentCount(s.apTimes, at);
       if (info.copyLead) { s.leadTimes.push(at); recentCount(s.leadTimes, at); }
@@ -1524,6 +1538,7 @@ export class PortalUseReporter {
       s.mtsCmd = typeof info.motion === 'string' && MOTION_CODE.test(info.motion) ? info.motion : null;
       s.mtsAt = this.now();
       s.mtsPrevPoint = s.mtsPoint;
+      s.mtsHeadings = [s.mtsHeadings[1], s.mtsHeadings[2], info.heading ?? null];
       s.mtsPoint = pt;
       s.mtsTimes.push(s.mtsAt); recentCount(s.mtsTimes, s.mtsAt);
       s.mtsVia = info.origin !== undefined && (MTS_VIAS as readonly string[]).includes(info.origin) ? info.origin : null;
@@ -1808,6 +1823,7 @@ export class PortalUseReporter {
       ]),
       ...(via === 'tp' && tpBody ? tpBody : this.readBody(at)),
       mtsPrevDist: dOrNull(sentDistance(s.mtsPrevPoint, to)),
+      turns: [pkt?.heading, ...s.mtsHeadings, s.apHeading].map((h) => degreesRight(o.heading, h)),
       motion: s.motion,
       tp: this.teleportState(),
       ...this.netField(),

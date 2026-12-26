@@ -611,6 +611,9 @@ export interface FarAttacker extends ChaserPlacing {
   /** The nearest place the server was lately told the player is at (world/SentPlaces.ts): how far off, its age, and how far from it the player is drawn (m, ms, m). Null: none known. */
   sent: { dist: number; agoMs: number; moved: number } | null;
 }
+/** The env cells remote physics finds its bodies in: the landscape's own, and the resident dungeon's. */
+export type SurfaceCells = Required<Pick<RemotePhysicsEnv, 'surfaceCellAt' | 'holdsSurfaceCell' | 'surfaceFloorZ'>> & Pick<RemotePhysicsEnv, 'dungeonCellAt'>;
+
 /** ServerObjectManager.attackerCensus. */
 export interface AttackerCensus {
   live: number; lost: number; dying: number; released: number; creatures: number;
@@ -624,6 +627,8 @@ export interface AttackerCensus {
   loose: number;
   /** TELEM.attacker-far — live ones, but none near enough to have landed the blow: the likeliest. Null otherwise. */
   far?: FarAttacker | null;
+  /** TELEM.attacker-lost-place — the nearest `lost` one that still has a cell: metres off, up or down, its cell, ms since the server placed it, whether it shoots or throws. */
+  nearestLost?: { dist: number; dz: number; cell: number; placedAgoMs: number | null; shoots: boolean } | null;
 }
 /** Removals in one maintenance pass at or above this are reported. */
 export const BULK_REMOVAL_REPORT = 5;
@@ -841,7 +846,7 @@ export class ServerObjectManager {
    */
   private objectLandingQuery: NonNullable<RemotePhysicsEnv['landingZ']> | null = null;
   /** The landscape's env cells as remote physics reads them (setSurfaceCells); null = not wired. */
-  private surfaceCells: Required<Pick<RemotePhysicsEnv, 'surfaceCellAt' | 'holdsSurfaceCell' | 'surfaceFloorZ'>> | null = null;
+  private surfaceCells: SurfaceCells | null = null;
   /** AnimatedEntity instances for objects with motion tables (idle animations). */
   private animatedObjects = new Map<number, AnimatedEntity>();
   /** CMotionInterp::server_action_stamp per object (0 on a new object — the ctor's). */
@@ -1140,7 +1145,7 @@ export class ServerObjectManager {
   }
 
   /** Wire the landscape's env cells (AC landblock-global): a self-moved creature re-finds its cell by them (RemotePhysics.update). */
-  setSurfaceCells(q: Required<Pick<RemotePhysicsEnv, 'surfaceCellAt' | 'holdsSurfaceCell' | 'surfaceFloorZ'>> | null): void {
+  setSurfaceCells(q: SurfaceCells | null): void {
     this.surfaceCells = q;
   }
 
@@ -1952,8 +1957,10 @@ export class ServerObjectManager {
     // DECOMP.pickup-event-ignored — a position for an object that left the
     // world puts it back (HandleReceivedPosition → MoveOrTeleport →
     // enter_world): placed at the position, not slid there.
+    // So does one for an object whose cell was released: it has no cell either (leave_visibility @ 0x00514220), so
+    // MoveOrTeleport @ 0x00516330 places it, where a slide would start from the spot it was hidden at.
     const reentering = !!obj.outOfWorld;
-    if (reentering) body.inCell = false;
+    if (reentering || obj.lostCell) body.inCell = false;
     const me = this.localPlayerPosition?.();
     // CPhysicsObj::player_distance — the 3-D offset from the player (update_object @ 00515d10).
     const playerDistance = me ? Math.hypot(me.x - newX, me.z - newZ, (me.y ?? z) - z) : 0;
@@ -1963,9 +1970,9 @@ export class ServerObjectManager {
       contact: stamps.contact, positionTs: stamps.positionTs, teleportTs: stamps.teleportTs,
     }, playerDistance);
     if (r === 'stale') return;
-    if (r === 'teleport' && !reentering) this.targetTeleported(guid);
+    if (r === 'teleport' && !reentering && !obj.lostCell) this.targetTeleported(guid);
     // BUG.ac1999-monster-jitter — a creature corrected far from our copy (world/CreatureCorrectionLog.ts).
-    if ((obj.itemType & ItemType.Creature) !== 0 && !reentering) {
+    if ((obj.itemType & ItemType.Creature) !== 0 && !reentering && !obj.lostCell) {
       this.correctionLog.report({
         guid, name: obj.name, cell, server: { x: newX, y: newZ, z }, client: clientWas,
         movingTo: !!obj.moveTo?.isMovingTo(), sliding: body.sliding, contact: stamps.contact, result: r,
@@ -2518,6 +2525,7 @@ export class ServerObjectManager {
     const destroyed: number[] = [];
     const leave = (obj: ServerObject) => {
       if (obj.lostCell) return;
+      if (obj.objCellId) obj.objCellId = cellOf(obj);
       obj.lostCell = true;
       left.push({ guid: obj.guid, cell: obj.objCellId ?? 0 });
       this.destructionQueue.set(obj.guid, nowSec + NONVISIBLE_OBJECT_DESTRUCTION_TIME);
@@ -2535,9 +2543,13 @@ export class ServerObjectManager {
         try { this.onObjectReenteredWorld(obj); } catch { /* never block the upkeep */ }
       }
     };
+    // BUG.chaser-hidden-by-its-old-room — the cell the object stands in (CPhysicsObj::cell, which its own steps change:
+    // SetPositionInternal @ 0x00515330), not the one the server last placed it in; a lost one's, where it was or was put since.
+    const cellOf = (obj: ServerObject): number =>
+      (!obj.lostCell && obj.objCellId && obj.physics?.inCell && !this.projectiles.has(obj.guid) ? obj.physics.cell : obj.objCellId) ?? 0;
     const placedLoaded = (obj: ServerObject): boolean | null => {
       if (obj.guid === this.playerGuid || obj.guid === this.localPlayerGuid) return null;
-      const cell = obj.objCellId ?? 0;
+      const cell = cellOf(obj);
       if (cell !== 0) return isLoaded(cell);
       return null;
     };
@@ -2696,7 +2708,7 @@ export class ServerObjectManager {
    * (`released`), and how the last one left. `creatures`: every creature held.
    */
   attackerCensus(name: string): AttackerCensus {
-    const live: ServerObject[] = [];
+    const live: ServerObject[] = [], lost: ServerObject[] = [];
     const k = name.toLowerCase();
     const c: AttackerCensus = { live: 0, lost: 0, dying: 0, released: 0, creatures: 0, goneMs: null, goneBy: null, wcid: 0, others: 0, loose: 0 };
     const bare = k.trim();
@@ -2707,13 +2719,19 @@ export class ServerObjectManager {
       if (held !== k) { if (bare && held.trim() && (held.includes(bare) || bare.includes(held.trim()))) c.loose++; continue; }
       c.wcid = o.weenieClassId >>> 0;
       if (this.dyingObjects.has(o.guid)) c.dying++;
-      else if (o.lostCell || o.outOfWorld) c.lost++;
+      else if (o.lostCell || o.outOfWorld) { c.lost++; if (!o.outOfWorld) lost.push(o); }
       else { c.live++; live.push(o); }
     }
     for (const r of this.maintReleased.values()) if ((r.itemType & ItemType.Creature) !== 0 && r.name.toLowerCase() === k) { c.released++; c.wcid ||= r.weenieClassId >>> 0; }
     const gone = this.creatureGone.get(k);
     if (gone) { c.goneMs = Math.max(0, Math.round(performance.now() - gone.at)); c.goneBy = gone.by; c.wcid ||= gone.wcid; }
     c.far = this.farAttacker(live);
+    const me = this.localPlayerPosition?.();
+    if (me) for (const o of lost) {
+      const dz = o.worldY - (me.y ?? 0), dist = Math.hypot(o.worldX - me.x, o.worldZ - me.z, dz);
+      if (c.nearestLost && c.nearestLost.dist <= dist) continue;
+      c.nearestLost = { dist, dz, cell: (o.objCellId ?? 0) >>> 0, placedAgoMs: o.serverPlaceAt === undefined ? null : Math.max(0, performance.now() - o.serverPlaceAt), shoots: this.shoots(o, this.missileHolders(), performance.now()) };
+    }
     return c;
   }
 
@@ -2738,6 +2756,21 @@ export class ServerObjectManager {
     mover.chase = { guid: target >>> 0, kind, startAt: was?.startAt ?? now, placements: was?.placements ?? 0, orderAt: now, sinceOrder: 0 };
   }
 
+  /** Who holds a missile weapon. */
+  private missileHolders(): Set<number> {
+    const out = new Set<number>();
+    for (const w of this.objects.values()) if (w.wielderId && (w.itemType & ItemType.MissileWeapon) !== 0) out.add(w.wielderId >>> 0);
+    return out;
+  }
+  /** Whether `o` strikes the player from afar (world/AttackReach.ts shootsFromAfar). */
+  private shoots(o: ServerObject, holders: ReadonlySet<number>, now: number): boolean {
+    const chase = o.chase?.guid === ((this.playerGuid || this.localPlayerGuid) >>> 0) ? o.chase : undefined;
+    return shootsFromAfar({
+      style: o.motionStyle, holdsMissile: holders.has(o.guid >>> 0), turnedAtYou: !!o.moveTo?.isMovingTo() && chase?.kind === 'turn',
+      lastAim: o.chase ? { you: !!chase, agoMs: now - o.chase.orderAt } : null,
+    });
+  }
+
   /**
    * TELEM.attacker-far — of the live creatures of an attacker's name, the likeliest one when none stands where its blow
    * lands from (world/AttackReach.ts, the agent's reach): a swing's (swingFrom), or a missile's for one that shoots or
@@ -2748,17 +2781,13 @@ export class ServerObjectManager {
     if (!me || !live.length) return null;
     const my = (this.playerGuid || this.localPlayerGuid) >>> 0, now = performance.now(), myY = me.y ?? 0;
     const sent = this.playerSentPlaces?.() ?? [];
-    const shooters = new Set<number>();
-    for (const w of this.objects.values()) if (w.wielderId && (w.itemType & ItemType.MissileWeapon) !== 0) shooters.add(w.wielderId >>> 0);
+    const shooters = this.missileHolders();
     let best: FarAttacker | null = null;
     for (const o of live) {
       const drawn = Math.hypot(o.worldX - me.x, o.worldZ - me.z, o.worldY - myY), dz = o.worldY - myY;
       const chase = o.chase?.guid === my ? o.chase : undefined;
       const moving = !!o.moveTo?.isMovingTo();
-      const shoots = shootsFromAfar({
-        style: o.motionStyle, holdsMissile: shooters.has(o.guid >>> 0), turnedAtYou: moving && chase?.kind === 'turn',
-        lastAim: o.chase ? { you: !!chase, agoMs: now - o.chase.orderAt } : null,
-      });
+      const shoots = this.shoots(o, shooters, now);
       const at = { x: o.worldX, y: o.worldZ, z: o.worldY, radius: o.collisionRadius };
       if (shoots ? drawn <= MISSILE_REACH_M : swingFrom(at, { x: me.x, y: me.z, z: myY }, sent)) return null;
       const p = o.serverPlace, k = o.physics?.constraint;
@@ -3521,6 +3550,7 @@ export class ServerObjectManager {
     surfaceCellAt: (x, y, z, preferred) => this.surfaceCells?.surfaceCellAt(x, y, z, preferred) ?? 0,
     holdsSurfaceCell: (cell) => this.surfaceCells?.holdsSurfaceCell(cell) ?? false,
     surfaceFloorZ: (x, y, z) => this.surfaceCells?.surfaceFloorZ(x, y, z) ?? null,
+    dungeonCellAt: (x, y, z, from) => this.surfaceCells?.dungeonCellAt?.(x, y, z, from) ?? 0,
   };
 
   /** Whether this client knows object `id` (CObjectMaint::GetObjectA) — us included. */

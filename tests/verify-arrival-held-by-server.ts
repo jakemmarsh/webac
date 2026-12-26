@@ -119,7 +119,7 @@ describe('attacker_unheld names the server\'s own "A mysterious source"', () => 
     return events[0];
   };
   it('nameless true for it in any case, false for a creature; through the bridge, absent from an older page', () => {
-    for (const n of ['A mysterious source', 'a MYSTERIOUS source']) expect(event(n).nameless).toBe(true);
+    for (const n of ['A mysterious source', 'a MYSTERIOUS source', 'Unknown']) expect(event(n).nameless).toBe(true);
     const e = event('Drudge Slave');
     expect(e.nameless).toBe(false);
     expect(JSON.stringify(event('A mysterious source'))).not.toMatch(/mysterious/i);

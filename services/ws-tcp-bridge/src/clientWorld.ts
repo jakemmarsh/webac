@@ -836,6 +836,7 @@ export interface ClientPortalUnaskedMoveEvent extends WorldIds {
   /** TELEM.unasked-move-hit-object (2026-12-24) — [DAT id of what `hit` ran into, body x, y in fromCell's landblock]; null from older pages. */
   hitAt: [number | null, number, number] | null;
   mtsPrevDist: number | null;
+  turns: (number | null)[] | null;
   motion: number | null;
   tp?: PortalTeleportState;
   /** TELEM.unasked-move-net (2026-12-24) — the connection at the snap: did our positions reach the server? Absent from older pages. */
@@ -1003,6 +1004,7 @@ function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, 
       hit: bodyHit(b.hit),
       hitAt: hitPlace(b.hitAt),
       mtsPrevDist: metres(b.mtsPrevDist, 100_000, 1),
+      turns: Array.isArray(b.turns) && b.turns.length === 5 ? b.turns.map((d) => metres(d, 180, 1)) : null,
       motion: uint(b.motion, 0xffff),
       ...teleportStateField(b.tp),
       ...netDiagField(b.net),
@@ -1200,6 +1202,8 @@ export interface ClientUnheldAttackerEvent extends WorldIds {
   cell: string | null;
   wcid: number | null;
   lost: number | null;
+  /** TELEM.attacker-lost-place — the nearest lost one of the name: metres off, up or down, its cell, ms since the server placed it. Absent from older pages. */
+  lostM?: number | null; lostDzM?: number | null; lostCell?: string | null; lostPlacedMs?: number | null; lostShoots?: boolean | null;
   released: number | null;
   creatures: number | null;
   goneMs: number | null;
@@ -1254,6 +1258,7 @@ export function sanitizeClientUnheldAttacker(body: unknown): ClientUnheldAttacke
     } : {}),
     wcid: uint(b.wcid, U32),
     lost: uint(b.lost, OBJ_COUNT),
+    ...('lostM' in b ? { lostM: far('lostM'), lostDzM: metres(b.lostDzM, FAR_M, 1), lostCell: match(b.lostCell, /^[0-9a-f]{8}$/), lostPlacedMs: uint(b.lostPlacedMs, SESSION_MS), lostShoots: bool(b.lostShoots) } : {}),
     released: uint(b.released, OBJ_COUNT),
     creatures: uint(b.creatures, OBJ_COUNT),
     goneMs: uint(b.goneMs, SESSION_MS),

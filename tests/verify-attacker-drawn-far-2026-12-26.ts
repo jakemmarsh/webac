@@ -172,3 +172,61 @@ describe('TELEM.attacker-far', () => {
     } finally { await bridge.shutdown(); }
   });
 });
+
+// Prod 2026-12-26 18:51Z, AC1999: three drudges hit a player while the client held one of each name out of its room's
+// sight. A blow through a wall (the server judges distance alone) and a wrong idea of the player's own room read alike
+// without the hidden one's place.
+describe('TELEM.attacker-lost-place', () => {
+  const hide = (w: ReturnType<typeof creatureWorld>) => w.som.updateObjectMaint(() => false, 1);
+
+  it('says where the nearest hidden one of the name is, when none is live', () => {
+    const w = creatureWorld();
+    w.spawn(MOB, 60);
+    w.spawn(MOB + 1, 87);
+    hide(w);
+    w.tick(2);
+    const { r, events } = reporter(w);
+    expect(r.attacked(NAME, 'hit')).toBe(true);
+    expect(events[0]).toMatchObject({ outcome: 'attacker_unheld', lost: 2, lostM: 3, lostDzM: 0, lostCell: 'a9b40017' });
+    expect(events[0].lostPlacedMs).toBeGreaterThanOrEqual(1_900);
+    expect(sanitizeClientUnheldAttacker(events[0])).toMatchObject({ lostM: 3, lostDzM: 0, lostCell: 'a9b40017', lostPlacedMs: events[0].lostPlacedMs });
+  });
+
+  it('says whether that one throws: a missile lands after the player has rounded a corner', () => {
+    const w = creatureWorld();
+    const o = w.spawn(MOB, 60);
+    w.som.createObject({ ...(o.createData as CreateObjectData), guid: 0x80000999, name: 'Shuriken', itemType: 0x100, wielderId: MOB });
+    w.som.updateObjectMaint(() => false, 1);
+    const { r, events } = reporter(w);
+    r.attacked(NAME, 'hit');
+    expect(events[0]).toMatchObject({ lostM: 30, lostShoots: true });
+    expect(sanitizeClientUnheldAttacker(events[0])).toMatchObject({ lostShoots: true });
+    const melee = creatureWorld();
+    melee.spawn(MOB, 60);
+    hide(melee);
+    const again = reporter(melee);
+    again.r.attacked(NAME, 'hit');
+    expect(again.events[0]).toMatchObject({ lostShoots: false });
+  });
+
+  it('beside the live far one too', () => {
+    const w = creatureWorld();
+    w.spawn(MOB, 88);
+    hide(w);
+    w.spawn(MOB + 1, 10);
+    const { r, events } = reporter(w);
+    expect(r.attacked(NAME, 'hit')).toBe(true);
+    expect(events[0]).toMatchObject({ outcome: 'attacker_far', drawnM: 80, lost: 1, lostM: 2 });
+  });
+
+  it('null when none is hidden; a bad or missing field never fails the event', () => {
+    const w = creatureWorld();
+    w.spawn(MOB, 10);
+    const { r, events } = reporter(w);
+    r.attacked(NAME, 'hit');
+    expect(events[0]).toMatchObject({ lost: 0, lostM: null, lostDzM: null, lostCell: null, lostPlacedMs: null });
+    expect(sanitizeClientUnheldAttacker({ ...events[0], lostM: -2, lostCell: 'room', lostPlacedMs: 'x' })).toMatchObject({ lostM: null, lostCell: null, lostPlacedMs: null });
+    const { lostM: _m, ...older } = events[0];
+    expect(sanitizeClientUnheldAttacker(older)).not.toHaveProperty('lostCell');
+  });
+});

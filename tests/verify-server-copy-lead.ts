@@ -15,20 +15,20 @@ import { CharacterAnimController } from '../packages/renderer/src/animation/Char
 import { localSequenceStep } from '../packages/renderer/src/player/LocalSequenceStep.js';
 import { sequenceRootVelocity } from '../packages/renderer/src/world/RemoteMotion.js';
 import { MovementSync, type MovementState, type PlayerPosition } from '../packages/renderer/src/network/MovementSync.js';
-import { ServerCopyLead, SERVER_COPY_LEAD_M } from '../packages/renderer/src/network/ServerCopyLead.js';
+import { ServerCopyLead, SERVER_COPY_LEAD_M, BLOCK_EDGE_STALL_MS } from '../packages/renderer/src/network/ServerCopyLead.js';
 import { CameraController } from '../packages/renderer/src/scene/CameraController.js';
 
 type Vel = { side: number; forward: number };
 const STILL: Vel = { side: 0, forward: 0 };
 /** What the player's keys are and what the body does with them, over time (ms). */
-interface Step { until: number; keys?: Partial<MovementState>; cmd?: Vel; body?: Vel; turnRate?: number; onGround?: boolean; waiting?: boolean }
-interface Run { sim?: boolean; hz?: number; dts?: number[]; latency?: number | ((n: number) => number); steps: Step[] }
+interface Step { until: number; keys?: Partial<MovementState>; cmd?: Vel; body?: Vel; turnRate?: number; onGround?: boolean; waiting?: boolean; /** Face this way at once, with no turn command (mouse-look, an agent's walk). */ face?: number }
+interface Run { sim?: boolean; /** The copy drops a heading sent from the place it stands on (BUG.server-copy-keeps-old-heading). */ drops?: boolean; /** Put into another landblock, the copy stands for this long (BUG.server-copy-stalls-at-block-edge). */ stall?: number; hz?: number; dts?: number[]; latency?: number | ((n: number) => number); steps: Step[] }
 
 const world = (v: Vel, yaw: number) => ({
   x: -Math.sin(yaw) * v.forward - Math.cos(yaw) * v.side, z: -Math.cos(yaw) * v.forward + Math.sin(yaw) * v.side,
 });
 
-function play({ sim = true, hz = 60, dts, latency = 50, steps }: Run) {
+function play({ sim = true, drops = true, stall = 0, hz = 60, dts, latency = 50, steps }: Run) {
   let seq = 0;
   let cmd: Vel = STILL;
   let omega = 0; // the turn command's rate, rad/s
@@ -46,7 +46,8 @@ function play({ sim = true, hz = 60, dts, latency = 50, steps }: Run) {
   };
   // The server's copy.
   const copy = { x: 100, z: 100, yaw: 0, cmd: STILL, omega: 0 };
-  let forces = 0, worst = 0;
+  let forces = 0, worst = 0, stalledTill = 0, copyBlock = '0,0';
+  const block = (p: { x: number; z: number }) => `${Math.floor(p.x / 192)},${Math.floor(p.z / 192)}`;
   const keys0: MovementState = { forward: false, backward: false, turnLeft: false, turnRight: false, strafeLeft: false, strafeRight: false, running: true };
   const pos = (s: Step): PlayerPosition => ({
     worldX: body.x, worldZ: body.z, groundY: 10, playerYaw: yaw, landblock: 0, localX: 0, localY: 0, localZ: 0,
@@ -54,6 +55,7 @@ function play({ sim = true, hz = 60, dts, latency = 50, steps }: Run) {
   });
   let i = 0;
   for (const s of steps) {
+    if (s.face !== undefined) yaw = s.face;
     while (t < s.until) {
       const dt = dts ? dts[i++ % dts.length] : 1000 / hz;
       // The server runs on in 5 ms steps, taking messages as they land.
@@ -64,12 +66,14 @@ function play({ sim = true, hz = 60, dts, latency = 50, steps }: Run) {
           const d = Math.hypot(copy.x - m.x, copy.z - m.z);
           worst = Math.max(worst, d);
           if (d >= 10) forces++;
-          copy.x = m.x; copy.z = m.z; copy.yaw = m.yaw; // (a force moves the player instead: they agree again either way)
+          if (!drops || d >= 0.0002) copy.yaw = m.yaw;
+          copy.x = m.x; copy.z = m.z; // (a force moves the player instead: they agree again either way)
           if (m.kind === 'mts') { copy.cmd = m.cmd; copy.omega = m.omega; }
         }
         copy.yaw += copy.omega * h / 1000;
-        const v = s.onGround === false ? { x: 0, z: 0 } : world(copy.cmd, copy.yaw);
+        const v = s.onGround === false || t + u < stalledTill ? { x: 0, z: 0 } : world(copy.cmd, copy.yaw);
         copy.x += v.x * h / 1000; copy.z += v.z * h / 1000;
+        if (block(copy) !== copyBlock) { copyBlock = block(copy); stalledTill = t + u + stall; }
       }
       t += dt;
       omega = s.turnRate ?? 0;
@@ -147,6 +151,76 @@ describe('BUG.server-runs-through-what-holds-us: the server never gets 10 m ahea
   });
 });
 
+describe('BUG.server-copy-keeps-old-heading: stand, face elsewhere, run', () => {
+  /** The key press sends from where we stand, before the first step. */
+  const press = (speed: number, until: number): Step => ({ until, keys: W, cmd: run(speed), body: STILL });
+  /** Run north-south first, so the copy has a heading; then the prod shape: a second's run another way, and stop. */
+  const turnAndRun = (face: number, speed = 9, wait = 300): Step[] => [
+    { until: 1000, keys: W, cmd: run(speed) }, { until: 4000 },
+    { until: 4000 + wait, face }, press(speed, 4020 + wait), { until: 5000 + wait, keys: W, cmd: run(speed) }, { until: 7000 + wait },
+  ];
+
+  it('is forced when only the sent heading is followed (the bug), and not on a server that takes the heading', () => {
+    expect(play({ sim: false, steps: turnAndRun(Math.PI) }).forces).toBeGreaterThan(0);
+    expect(play({ sim: false, drops: false, steps: turnAndRun(Math.PI) }).forces).toBe(0);
+  });
+
+  it.each([1, 1.6, 2.4, Math.PI, -2])('faced %s rad away: one position early in the run, no force', (face) => {
+    for (const speed of [4.5, 9, 18]) for (const latency of [50, 200]) {
+      const r = play({ latency, steps: turnAndRun(face, speed) });
+      expect(r.forces).toBe(0);
+      expect(r.worst).toBeLessThan(8);
+      expect(r.lead).toBeLessThanOrEqual(1);
+    }
+    expect(play({ steps: turnAndRun(face) }).lead).toBe(1);
+  });
+
+  it('a heading faced and reported before the last one counts too (either may have been dropped)', () => {
+    const steps: Step[] = [
+      { until: 1000, keys: W, cmd: run(9) }, { until: 4000 }, { until: 7000, face: Math.PI }, { until: 7200, face: 0.05 }, press(9, 7220),
+      { until: 8200, keys: W, cmd: run(9) }, { until: 9000 },
+    ];
+    const r = play({ steps });
+    expect(r.forces).toBe(0);
+    expect(r.lead).toBe(1);
+  });
+
+  it('turned with the keys, the copy turned too: nothing extra', () => {
+    const r = play({ steps: [
+      { until: 1000, keys: W, cmd: run(9) }, { until: 3000 }, { until: 4000, keys: { turnRight: true }, turnRate: -2.4 },
+      { until: 6000, keys: W, cmd: run(9) }, { until: 7000 },
+    ] });
+    expect(r.forces).toBe(0);
+    expect(r.lead).toBe(0);
+  });
+
+  it('turned by mouse while running, the next position settles it: nothing extra after the first', () => {
+    const steps: Step[] = [{ until: 2000, keys: W, cmd: run(9) }];
+    for (let k = 1; k <= 10; k++) steps.push({ until: 2000 + k * 1000, keys: W, cmd: run(9), face: k * 0.3 });
+    expect(play({ steps }).forces).toBe(0);
+  });
+});
+
+describe('BUG.server-copy-stalls-at-block-edge: running over a landblock edge', () => {
+  const over = (speed: number): Step[] => [{ until: 25_000, keys: W, cmd: run(speed) }, { until: 27_000 }];
+
+  it('is forced at a fast run without it (the bug)', () => {
+    expect(play({ sim: false, stall: 1700, steps: over(13) }).forces).toBeGreaterThan(0);
+    expect(play({ sim: false, steps: over(13) }).forces).toBe(0);
+  });
+
+  it.each([4.5, 9, 13, 18])('at %s m/s: no force, extra positions only after an edge', (speed) => {
+    const r = play({ stall: 1700, steps: over(speed) });
+    expect(r.forces).toBe(0);
+    expect(r.worst).toBeLessThan(8);
+    expect(r.lead).toBeGreaterThan(0);
+  });
+
+  it('inside one block nothing extra goes out', () => {
+    expect(play({ stall: 1700, steps: [{ until: 7000, keys: W, cmd: run(13) }, { until: 9000 }] }).lead).toBe(0);
+  });
+});
+
 describe('BUG.server-runs-through-what-holds-us: nothing else changes', () => {
   const normal: Record<string, Step[]> = {
     'run 18 m/s': [{ until: 60_000, keys: W, cmd: run(18) }],
@@ -160,8 +234,12 @@ describe('BUG.server-runs-through-what-holds-us: nothing else changes', () => {
   for (const [name, steps] of Object.entries(normal)) {
     it(`${name}: the same messages per minute`, () => {
       const before = play({ sim: false, steps }), after = play({ steps });
-      expect(after.lead).toBe(0);
-      expect({ ap: after.ap, mts: after.mts }).toEqual({ ap: before.ap, mts: before.mts });
+      // Only the seconds after a landblock edge may carry more (BUG.server-copy-stalls-at-block-edge).
+      const v = steps.reduce((x, s) => Math.max(x, Math.hypot(s.cmd?.side ?? 0, s.cmd?.forward ?? 0)), 0);
+      const edges = name.startsWith('circles') ? 0 : 2 * Math.ceil(v * 60 / 192);
+      expect(after.lead).toBeLessThanOrEqual(edges * Math.ceil(v * BLOCK_EDGE_STALL_MS / 1000 / SERVER_COPY_LEAD_M));
+      if (after.lead === 0) expect({ ap: after.ap, mts: after.mts }).toEqual({ ap: before.ap, mts: before.mts });
+      expect(after.mts).toBe(before.mts);
       expect(after.forces).toBe(0);
     });
   }
@@ -239,7 +317,7 @@ for (const { era, portal } of [
             strafeLeft: cam.isStrafingLeft, strafeRight: cam.isStrafingRight, running: cam.isRunning, runToggle: cam.runToggle,
             serverControlled: cam.controlledByServer, movementEvent: cam.movementEvents,
           }, {
-            worldX: cam.camera.position.x - stuck.x + 90, worldZ: cam.camera.position.z - stuck.z + 90, groundY: 10, playerYaw: cam.playerYaw,
+            worldX: cam.camera.position.x - stuck.x + 90, worldZ: cam.camera.position.z - stuck.z + (codes.includes('KeyS') ? 20 : 170) /* clear of a landblock edge */, groundY: 10, playerYaw: cam.playerYaw,
             landblock: 0, localX: 0, localY: 0, localZ: 0, inDungeon: false, onGround: true,
           }, t);
         }

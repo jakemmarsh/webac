@@ -184,7 +184,7 @@ describe('portal_unasked_move — the bridge', () => {
     const line = JSON.parse(formatLogLine('info', 'client_world', kept as LogFields, new Date('2026-12-21T12:41:53Z'))) as Record<string, unknown>;
     const keys = Object.keys(line);
     expect(keys.indexOf('dist')).toBe(keys.indexOf('via') + 1);
-    expect(keys.slice(keys.indexOf('transition') + 1)).toEqual(['cell', 'fromCell', 'land', 'sentNearMs', 'sentNearDist', 'contactSent', 'contactMs', 'apMs', 'groundDz', 'airborne', 'animAirborne', 'recallMs', 'diedMs', 'useMs', 'mtsMs', 'mtsDist', 'jumpMs', 'mtsDz', 'mtsVia', 'mtsFirst', 'apDist', 'apTo', 'mtsCmd', 'mtsPrevCmd', 'mtsPrevMs', 'mts5', 'ap5', 'apLead5', 'moveMs', 'ctl', 'keyHeld', 'smType', 'smFwd', 'smMs', 'castMs', 'stood', 'stoodMs', 'stoodAgo', 'stoodSeq', 'stoodSeqEnd', 'bodyTo', 'bodyDist', 'fwdTo', 'stanceMs', 'mtsPrev2Cmd', 'mtsPrev2Ms', 'fpWas', 'fpNow', 'tpWas', 'tpNow', 'fFlags', 'fVel', 'echo', 'trail', 'hit', 'hitAt', 'mtsPrevDist', 'motion', 'tp']);
+    expect(keys.slice(keys.indexOf('transition') + 1)).toEqual(['cell', 'fromCell', 'land', 'sentNearMs', 'sentNearDist', 'contactSent', 'contactMs', 'apMs', 'groundDz', 'airborne', 'animAirborne', 'recallMs', 'diedMs', 'useMs', 'mtsMs', 'mtsDist', 'jumpMs', 'mtsDz', 'mtsVia', 'mtsFirst', 'apDist', 'apTo', 'mtsCmd', 'mtsPrevCmd', 'mtsPrevMs', 'mts5', 'ap5', 'apLead5', 'moveMs', 'ctl', 'keyHeld', 'smType', 'smFwd', 'smMs', 'castMs', 'stood', 'stoodMs', 'stoodAgo', 'stoodSeq', 'stoodSeqEnd', 'bodyTo', 'bodyDist', 'fwdTo', 'stanceMs', 'mtsPrev2Cmd', 'mtsPrev2Ms', 'fpWas', 'fpNow', 'tpWas', 'tpNow', 'fFlags', 'fVel', 'echo', 'trail', 'hit', 'hitAt', 'mtsPrevDist', 'turns', 'motion', 'tp']);
     // Junk in each new field is nulled.
     const junk = sanitizeClientPortal({ ...sent, cell: 'C98C0021', fromCell: 'holtburg', contactSent: 1, contactMs: -4, apMs: 1e12, groundDz: 'high', airborne: 'yes', animAirborne: 0 }) as unknown as Record<string, unknown>;
     expect(junk).toMatchObject({ cell: null, fromCell: null, contactSent: null, contactMs: null, apMs: null, groundDz: null, airborne: null, animAirborne: null });
@@ -537,7 +537,7 @@ describe('portal_unasked_move — the last MoveToState and Jump sent (TELEM.unas
     // The whole body: the three new keys and nothing else beside what was there.
     expect(Object.keys(e).sort()).toEqual([
       'airborne', 'animAirborne', 'apMs', 'build', 'cell', 'contactMs', 'contactSent', 'diedMs', 'dist', 'dz', 'eid', 'era', 'fromCell', 'land', 'sentNearMs', 'sentNearDist', 'groundDz',
-      'indoors', 'jumpMs', 'mtsDist', 'mtsDz', 'mtsFirst', 'mtsMs', 'mtsVia', 'outcome', 'apDist', 'apTo', 'mtsCmd', 'mtsPrevCmd', 'mtsPrevMs', 'mts5', 'ap5', 'apLead5', 'moveMs', 'ctl', 'keyHeld', 'smType', 'smFwd', 'smMs', 'castMs', 'stood', 'stoodMs', 'stoodAgo', 'stoodSeq', 'stoodSeqEnd', 'bodyTo', 'bodyDist', 'fwdTo', 'stanceMs', 'mtsPrev2Cmd', 'mtsPrev2Ms', 'fpWas', 'fpNow', 'tpWas', 'tpNow', 'fFlags', 'fVel', 'echo', 'trail', 'hit', 'hitAt', 'mtsPrevDist', 'motion', 'recallMs', 'sameBlock', 'server', 'tp', 'trace', 'transition', 'useMs', 'via',
+      'indoors', 'jumpMs', 'mtsDist', 'mtsDz', 'mtsFirst', 'mtsMs', 'mtsVia', 'outcome', 'apDist', 'apTo', 'mtsCmd', 'mtsPrevCmd', 'mtsPrevMs', 'mts5', 'ap5', 'apLead5', 'moveMs', 'ctl', 'keyHeld', 'smType', 'smFwd', 'smMs', 'castMs', 'stood', 'stoodMs', 'stoodAgo', 'stoodSeq', 'stoodSeqEnd', 'bodyTo', 'bodyDist', 'fwdTo', 'stanceMs', 'mtsPrev2Cmd', 'mtsPrev2Ms', 'fpWas', 'fpNow', 'tpWas', 'tpNow', 'fFlags', 'fVel', 'echo', 'trail', 'hit', 'hitAt', 'mtsPrevDist', 'turns', 'motion', 'recallMs', 'sameBlock', 'server', 'tp', 'trace', 'transition', 'useMs', 'via',
     ].sort());
   });
 
@@ -1130,6 +1130,34 @@ describe('portal_unasked_move — a snap right after a stop (TELEM.unasked-move-
     expect(one(at(40, -93), SOUTH, at(40, -89))).toMatchObject({ dist: 7, bodyDist: 3, bodyTo: 4, fwdTo: 4 });
     // Height alone is no forward distance.
     expect(one({ ...at(40, -86), z: -1 }, SOUTH)).toMatchObject({ bodyTo: 5, fwdTo: 0 });
+  });
+
+  it('turns: the server copy\'s heading and the ones our messages carried, degrees right of our facing', () => {
+    // Prod 2026-12-25 19:50Z / 2026-12-26 20:46Z: the copy ran 9 m the opposite way from the same start.
+    const { r, unasked, bodies } = rig('classic-dereth-1-0');
+    const at = serverFramePoint(HILL, 100, 60, 20);
+    const deg = (d: number) => -d * Math.PI / 180; // AC headings grow counter-clockwise
+    r.serverMoved('blip', at, { indoors: false, cell: HILL, body: at, heading: 0, pkt: { fpWas: 0, fpNow: 1, tpWas: 0, tpNow: 0, flags: 4, vel: null } });
+    expect(unasked()[0]).toMatchObject({ turns: [null, null, null, null, null] });
+    for (const d of [45, 90, 100, 10]) r.positionSent(at, { cell: HILL, kind: 'mts', contact: true, heading: deg(d) });
+    r.positionSent(at, { cell: HILL, kind: 'ap', contact: true, heading: deg(10) });
+    r.serverMoved('blip', at, { indoors: false, cell: HILL, body: at, heading: deg(10), pkt: { fpWas: 1, fpNow: 2, tpWas: 0, tpNow: 0, flags: 4, vel: null, heading: deg(-160) } });
+    expect(unasked()[1]).toMatchObject({ turns: [-170, 80, 90, 0, 0] });
+    const sent = JSON.parse(bodies[bodies.length - 1]) as Record<string, unknown>;
+    expect(sanitizeClientPortal(sent)).toMatchObject({ turns: [-170, 80, 90, 0, 0] });
+    expect(sanitizeClientPortal({ ...sent, turns: [1, 'x', 400, null, 2] })).toMatchObject({ turns: [1, null, null, null, 2] });
+    expect(sanitizeClientPortal({ ...sent, turns: 'x' })).toMatchObject({ turns: null });
+  });
+
+  it('a sent position names the heading its frame carried: a MoveToState the one at input time', () => {
+    const ms = new MovementSync({ sendMessage: () => {} } as never, () => 1);
+    const headings: number[] = [];
+    ms.onPositionSent = (f) => headings.push(Math.round(yawToAcHeading(f.heading) * 100) / 100);
+    ms.update(IDLE, pos(-80), 0);
+    headings.length = 0;
+    ms.sendMovementEventNow(RUN, { ...pos(-80), playerYaw: 1, moveToStateYaw: 2 }, 10);
+    ms.sendAutonomousPositionNow({ ...pos(-80), playerYaw: 1 });
+    expect(headings).toEqual([2, 1]);
   });
 
   it('no body, heading or packet given: nulls (a PrivateUpdatePosition, a tp, an older caller)', () => {

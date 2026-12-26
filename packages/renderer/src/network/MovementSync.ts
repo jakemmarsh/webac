@@ -762,7 +762,7 @@ export class MovementSync {
    * `copyLead`: an AutonomousPosition sent only because the server's copy had run ahead (commandVelocity).
    * TELEM.unasked-move-mts-source — `origin`: a MoveToState's caller (MOVE_SEND_ORIGINS; 'emote' a soul emote's); absent on an AutonomousPosition.
    */
-  onPositionSent: ((frame: { cellId: number; x: number; y: number; z: number; kind: 'ap' | 'mts'; contact: boolean; origin?: MoveSendOrigin | 'emote'; motion?: string; copyLead?: true }) => void) | null = null;
+  onPositionSent: ((frame: { cellId: number; x: number; y: number; z: number; kind: 'ap' | 'mts'; contact: boolean; origin?: MoveSendOrigin | 'emote'; motion?: string; copyLead?: true; /** AC heading (radians) of its frame. */ heading: number }) => void) | null = null;
 
   private sendMoveToState(state: MovementState, pos: PlayerPosition, now: number): void {
     const motion: RawMotionStateFields = {
@@ -881,7 +881,7 @@ export class MovementSync {
   private positionWentOut(fields: MovementPositionFields, kind: 'ap' | 'mts', origin?: MoveSendOrigin | 'emote', motion?: string, copyLead = false): void {
     const cb = this.onPositionSent;
     if (!cb) return;
-    try { cb({ cellId: fields.landblockId >>> 0, x: fields.x, y: fields.y, z: fields.z, kind, contact: fields.contact === true, ...(origin ? { origin } : {}), ...(motion !== undefined ? { motion } : {}), ...(copyLead ? { copyLead: true as const } : {}) }); } catch { /* telemetry only */ }
+    try { cb({ cellId: fields.landblockId >>> 0, x: fields.x, y: fields.y, z: fields.z, kind, contact: fields.contact === true, heading: 2 * Math.atan2(fields.qz, fields.qw), ...(origin ? { origin } : {}), ...(motion !== undefined ? { motion } : {}), ...(copyLead ? { copyLead: true as const } : {}) }); } catch { /* telemetry only */ }
   }
 
   // ─── AutonomousPosition ─────────────────────────────────────

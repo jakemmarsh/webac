@@ -33,8 +33,9 @@ export const UNHELD_SETTLE_MS = 2_000;
 /**
  * MON.attacker-unheld-wcid0-classic (2026-12-25) — what the GDL family and the AC1999 server call an attacker they
  * cannot name (WeenieObject.cpp, DamageEventData.source null): a server constant, no creature the client could hold.
+ * "Unknown" is the evade line's (Ammunition.cpp DoCollision: the missile's shooter is gone; MON.evaded-unknown-shooter).
  */
-export const NAMELESS_ATTACKER = 'a mysterious source';
+export const NAMELESS_ATTACKERS: ReadonlySet<string> = new Set(['a mysterious source', 'unknown']);
 
 /** The far attacker's figures: metres to a tenth, whole ms. */
 export interface FarAttackerFields {
@@ -59,6 +60,10 @@ export interface UnheldAttackerEvent extends Partial<FarAttackerFields> {
   cell: string | null;
   wcid: number;
   lost: number;
+  /** TELEM.attacker-lost-place — the nearest lost one: metres off (`lostDzM` up or down), its cell, ms since the server placed it; null = none lost. */
+  lostM: number | null; lostDzM: number | null; lostCell: string | null; lostPlacedMs: number | null;
+  /** That one shoots or throws: its missile can land after the player has left its sight. */
+  lostShoots: boolean | null;
   released: number;
   creatures: number;
   goneMs: number | null;
@@ -67,7 +72,7 @@ export interface UnheldAttackerEvent extends Partial<FarAttackerFields> {
   parked: number;
   /** Released objects re-made this page. */
   revived: number;
-  /** The server named no attacker (NAMELESS_ATTACKER): not a creature the client lost. */
+  /** The server named no attacker (NAMELESS_ATTACKERS): not a creature the client lost. */
   nameless: boolean;
   /** Which notification told of it. */
   by: 'hit' | 'evade';
@@ -130,7 +135,7 @@ export class UnheldAttackerReporter {
       const c = this.opts.census(name);
       const far = c && c.live > 0 ? c.far ?? null : null;
       if (!c || (c.live > 0 && !far) || c.dying > 0 || (c.goneMs !== null && c.goneMs < UNHELD_SETTLE_MS)) return false;
-      const x = this.opts.context();
+      const x = this.opts.context(), at = c.nearestLost;
       if (x.sincePortalMs !== null && x.sincePortalMs < UNHELD_SETTLE_MS) return false;
       this.saidAt.set(key, now);
       this.sent++;
@@ -138,9 +143,13 @@ export class UnheldAttackerReporter {
         outcome: far ? 'attacker_far' : 'attacker_unheld',
         era: this.opts.era(), server: this.opts.server(), trace: this.opts.trace, build: this.opts.build,
         cell: x.cell ? (x.cell >>> 0).toString(16).padStart(8, '0') : null,
-        wcid: c.wcid, lost: c.lost, released: c.released, creatures: c.creatures, goneMs: c.goneMs, goneBy: c.goneBy,
+        wcid: c.wcid, lost: c.lost,
+        lostM: at ? tenth(at.dist) : null, lostDzM: at ? tenth(at.dz) : null, lostPlacedMs: ms(at?.placedAgoMs ?? null),
+        lostCell: at ? at.cell.toString(16).padStart(8, '0') : null,
+        lostShoots: at ? at.shoots : null,
+        released: c.released, creatures: c.creatures, goneMs: c.goneMs, goneBy: c.goneBy,
         parked: x.parked, revived: x.revived,
-        nameless: key.trim() === NAMELESS_ATTACKER,
+        nameless: NAMELESS_ATTACKERS.has(key.trim()),
         by, others: c.others, loose: c.loose, monster: null,
         ...(far ? farAttackerFields(far, c.live) : {}),
       };

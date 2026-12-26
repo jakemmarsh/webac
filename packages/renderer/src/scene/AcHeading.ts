@@ -21,7 +21,7 @@
 const TWO_PI = Math.PI * 2;
 
 /** Wrap an angle into (−π, π]. */
-function wrapPi(a: number): number {
+export function wrapPi(a: number): number {
   let r = a % TWO_PI;
   if (r <= -Math.PI) r += TWO_PI;
   else if (r > Math.PI) r -= TWO_PI;

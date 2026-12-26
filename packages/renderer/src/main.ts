@@ -9953,7 +9953,7 @@ async function main() {
     movementSync.onPositionSent = (f) => {
       const at = serverFramePoint(f.cellId, f.x, f.y, f.z);
       sentPlaces.sent(at);
-      portalUseReporter?.positionSent(at, { cell: f.cellId, kind: f.kind, contact: f.contact, origin: f.origin, motion: f.motion, copyLead: f.copyLead, body: { x: playerWorldX, y: playerWorldZ, heading: yawToAcHeading(cameraController.playerYaw) } });
+      portalUseReporter?.positionSent(at, { cell: f.cellId, kind: f.kind, contact: f.contact, origin: f.origin, motion: f.motion, copyLead: f.copyLead, heading: f.heading, body: { x: playerWorldX, y: playerWorldZ, heading: yawToAcHeading(cameraController.playerYaw) } });
     };
     // BUG.stale-surface-cell-sent — a position about to name a building room the body is nowhere near went out
     // with the land cell instead: drop the room (the per-frame scan finds the real one) and report it once per
@@ -10061,6 +10061,7 @@ async function main() {
       surfaceCellAt: (x, y, z, preferred) => outdoorCollision.findCellContaining(x, y, z + outdoorCollision.lowerSphereHeight, preferred),
       holdsSurfaceCell: (cell) => outdoorCollision.hasCell(cell),
       surfaceFloorZ: (x, y, z) => (outdoorCollision.hasCells ? outdoorCollision.getFloorHeight(x, y, z) : null),
+      dungeonCellAt: (x, y, z, from) => (dungeonCollision?.hasCell(from) ? dungeonCollision.findCellContaining(x, y, z + dungeonCollision.lowerSphereHeight, from) : 0),
     });
     // PhysicsScript playback for ambient/default visual effects (FAITHFUL.177).
     // Each ServerObject with a non-zero SetupModel.defaultScript fires the
@@ -11325,7 +11326,7 @@ async function main() {
           const forcedPacket: ForcedPacketInfo = {
             fpWas: movementSync.forcePositionSequence, fpNow: data.forcePositionSequence,
             tpWas: movementSync.teleportSequence, tpNow: data.teleportSequence,
-            flags: data.flags, vel: velocitySize(data.velocityX, data.velocityY, data.velocityZ),
+            flags: data.flags, vel: velocitySize(data.velocityX, data.velocityY, data.velocityZ), heading: 2 * Math.atan2(data.rz, data.rw),
           };
           movementSync.instanceSequence = data.instanceSequence;
           movementSync.teleportSequence = data.teleportSequence;
