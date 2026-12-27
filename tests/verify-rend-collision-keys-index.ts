@@ -131,6 +131,31 @@ describe('CollisionGrid', () => {
     expect(g.queryDisc(135, 135, 0.1).map(x => x.id)).toEqual([1, 2]);
     expect(g.queryDisc(1000, 1000, 0.1).map(x => x.id)).toEqual([2]);
   });
+
+  it('a query asked again answers for what is filed now: inserted, moved, removed, unbounded', () => {
+    const g = new CollisionGrid<E>();
+    const r = rng(41);
+    const live = new Map<number, { entry: E; x: number; z: number; rad: number }>();
+    const tile = (v: number) => Math.floor(v / 24);
+    for (let i = 0; i < 6000; i++) {
+      const id = Math.floor(r() * 60);
+      const what = r();
+      const had = live.get(id);
+      if (what < 0.1) {
+        const entry = had?.entry ?? e(id, id);
+        const at = { entry, x: r() < 0.05 ? NaN : r() * 200, z: r() * 200, rad: r() * 30 };
+        g.insert(entry, at.x, at.z, at.rad);
+        live.set(id, at);
+      } else if (what < 0.15 && had) {
+        g.remove(had.entry);
+        live.delete(id);
+      }
+      const x = r() * 200, z = r() * 200, q = r() * 40;
+      const want = [...live.values()].filter((l) => Number.isNaN(l.x) || (tile(l.x - l.rad) <= tile(x + q) && tile(l.x + l.rad) >= tile(x - q)
+        && tile(l.z - l.rad) <= tile(z + q) && tile(l.z + l.rad) >= tile(z - q))).map((l) => l.entry.id).sort((p, n) => p - n);
+      expect(g.queryDisc(x, z, q).map((l) => l.id)).toEqual(want);
+    }
+  });
 });
 
 /** Deterministic PRNG so the equivalence sweeps are reproducible. */

@@ -251,7 +251,7 @@ describe.skipIf(!haveDat)('Dryreach, outside its locked east gate', () => {
     const { r, s } = await act(h, (api) => api.use(VENDOR));
     expect(r.ok).toBe(false);
     expect(r.message, h.traces.join('\n')).toMatch(/Door #7da75016 \(\d+ m [NSEW]+; locked\)/);
-    expect(s).toBeLessThan(60);
+    expect(s).toBeLessThan(50); // two gates found locked, and its 45 s: the same on a fast machine and a slow one
     expect(h.sent).not.toContain(use(VENDOR));
   }, 200_000);
 
@@ -261,7 +261,7 @@ describe.skipIf(!haveDat)('Dryreach, outside its locked east gate', () => {
     const { r, s } = await act(h, (api) => api.pickUp(0x80010002));
     expect(r.ok).toBe(false);
     expect(r.message, h.traces.join('\n')).toMatch(/Door #7da75016 .*locked/);
-    expect(s).toBeLessThan(60);
+    expect(s).toBeLessThan(50);
   }, 200_000);
 });
 

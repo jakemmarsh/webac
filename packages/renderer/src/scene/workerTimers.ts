@@ -17,7 +17,7 @@ export interface TimerHost {
   clearTimeout: typeof clearTimeout;
   clearInterval: typeof clearInterval;
 }
-interface TimerWorker { postMessage(m: { op: 'set' | 'clear'; id: number; ms?: number; repeat?: boolean }): void; onmessage: ((e: MessageEvent<number>) => void) | null }
+interface TimerWorker { postMessage(m: { op: 'set' | 'clear' | 'done'; id: number; ms?: number; repeat?: boolean }): void; onmessage: ((e: MessageEvent<number>) => void) | null }
 
 /** Ids well above any native timer id, so clear* can tell them apart. */
 const FIRST_ID = 1_000_000_000;
@@ -47,7 +47,8 @@ export function installWorkerTimers(host: TimerHost, makeWorker: () => TimerWork
     const t = live.get(e.data);
     if (!t) return;
     if (!t.repeat) live.delete(e.data);
-    t.fn(...t.args);
+    // A repeating one waits for this before it fires again (pacedBeat.ts), as the native one would.
+    try { t.fn(...t.args); } finally { if (t.repeat) worker.postMessage({ op: 'done', id: e.data }); }
   };
   host.setTimeout = arm(false) as unknown as typeof setTimeout;
   host.setInterval = arm(true) as unknown as typeof setInterval;

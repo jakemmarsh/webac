@@ -471,6 +471,22 @@ export class VtMacro {
   }
 
   /**
+   * SeekLineOfFire for a place, not a monster (AgentApi.boltSpotDead): the last bolts from here did nothing to several
+   * monsters close by, so a step away comes before the next bolt, though there are others to fight. With no room for one
+   * (or the setting off, or a held position) the count starts again and the fight goes on from here.
+   */
+  private deadSpotStep(settings: Record<string, string | number | boolean>, stance: Stance, monsters: readonly CombatMonster[]): VtStep | null {
+    if (stance === 'missile' || this.fightsMelee(stance) || !beyondSetting(settings, 'SeekLineOfFire') || this.staysPut?.()) return null;
+    const dead = this.api.boltSpotDead();
+    if (!dead || !monsters.length) return null;
+    const from = monsters.reduce((a, b) => (b.dist < a.dist ? b : a)).guid;
+    const step = this.api.boltStepAside(from) ?? this.api.boltStepAside(from, 0, AgentApi.BOLT_STEP_FAR_M);
+    const label = `combat: the last ${dead.n} bolts from here did nothing to ${dead.targets} monsters`;
+    if (!step) { this.api.forgetBoltSpot(); return null; }
+    return { label: `${label}: stepping ${step.where} to try again (SeekLineOfFire)`, run: () => { this.api.forgetBoltSpot(); return this.api.walkTo(step.walk, { timeoutMs: 8000, flee: true }); } };
+  }
+
+  /**
    * SeekLineOfFire's walk by the doorways to a monster no line opens to (walkTo's line=true). Through its own blows (one on
    * the floor below claws through it); given up for what the routine puts first: a vital under its mark, another monster
    * on you, a leader past the leash, your own hand on the controls.
@@ -1654,6 +1670,9 @@ export class VtMacro {
     };
     // A pet counts every monster within pet range, which may reach past Monster Range.
     if (ctx.combat && petMonsters.length) { const pet = this.petStep(p, settings, combatBase(), petMonsters); if (pet) return pet; }
+
+    // 7a. Beyond VTank (SeekLineOfFire): bolts from this very spot do nothing to any of the monsters round you.
+    if (hasTarget) { const off = this.deadSpotStep(settings, stance, monsters); if (off) return off; }
 
     if (hasTarget) {
       const loading = this.monstersLoading;

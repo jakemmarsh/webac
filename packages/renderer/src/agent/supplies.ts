@@ -246,7 +246,9 @@ export class SupplyWatch {
     // Components: of the spells it casts; before the first cast, of the strongest it can.
     if (casts && this.charges(input.componentsRequired) !== false) {
       const guess = this.casts.size === 0;
-      const spells = guess ? input.strongest() : [...this.casts.values()];
+      // The routine's buffs with them: cast once in half an hour or more, their own components left the line (and its
+      // warnings) just before the next round needed them (a Copper Scarab, 2026-12-27).
+      const spells = [...(guess ? input.strongest() : this.casts.values()), ...(input.buffPass ?? [])];
       const have = componentCounts(items);
       const need = new Map<string, { name: string; n: number; spell: string }>();
       for (const s of spells) for (const [k, e] of needOf(s.components)) { const w = need.get(k); if (!w || w.n < e.n) need.set(k, { name: e.name, n: e.n, spell: s.name }); }

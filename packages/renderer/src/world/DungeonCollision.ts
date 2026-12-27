@@ -330,6 +330,8 @@ export interface CollisionBodyShape {
   sphereHeights: readonly [number, number];
   /** The body's cell (0xXXYYcccc); an env cell starts the cell search there. */
   cell: number;
+  /** PhysicsState EdgeSlide (OBJECTINFO 0x200); default true, as every player's. Decides how far past an edge it stands (levelPlaneReach). */
+  edgeSlide?: boolean;
 }
 
 /** Extra facts about a GfxObj collision source (addGfxObjCollision). */
@@ -792,7 +794,7 @@ export class DungeonCollision {
     const saved = {
       playerRadius: this.playerRadius, playerHeight: this.playerHeight, stepUpHeight: this.stepUpHeight,
       bodySphereRadius: this.bodySphereRadius, bodySphereHeights: this.bodySphereHeights,
-      bodyCell: this.bodyCell, lastShellCell: this.lastShellCell,
+      bodyCell: this.bodyCell, lastShellCell: this.lastShellCell, bodyEdgeSlide: this.bodyEdgeSlide,
       lastStepUp: this.lastStepUp, collisionNormal: this.collisionNormal, blockedBy: this.blockedBy,
     };
     this.playerRadius = body.radius;
@@ -801,6 +803,7 @@ export class DungeonCollision {
     this.bodySphereRadius = body.sphereRadius;
     this.bodySphereHeights = body.sphereHeights;
     this.bodyCell = body.cell >>> 0;
+    this.bodyEdgeSlide = body.edgeSlide ?? true;
     this.lastShellCell = 0;
     this.lastStepUp = 0;
     this.collisionNormal = null;
@@ -815,6 +818,7 @@ export class DungeonCollision {
       this.bodySphereHeights = saved.bodySphereHeights;
       this.bodyCell = saved.bodyCell;
       this.lastShellCell = saved.lastShellCell;
+      this.bodyEdgeSlide = saved.bodyEdgeSlide;
       this.lastStepUp = saved.lastStepUp;
       this.collisionNormal = saved.collisionNormal;
       this.blockedBy = saved.blockedBy;
@@ -1217,6 +1221,8 @@ export class DungeonCollision {
     this.bodyCell = cellId >>> 0;
   }
   private bodyCell = 0;
+  /** The body slides along edges instead of walking off them (CollisionBodyShape.edgeSlide). */
+  private bodyEdgeSlide = true;
 
   /**
    * Whether source `src` takes part in a test of a body with `scope`.
@@ -1390,6 +1396,16 @@ export class DungeonCollision {
     };
     const start = preferredCellId ? this.envCells.get(preferredCellId >>> 0) : undefined;
     if (start && test(preferredCellId)) return preferredCellId;
+    // PERF.cell-lookup-walks-dungeon — the grid names every cell that holds the point (registration order), so the
+    // portal walk below runs only to choose between several. It used to visit every connected cell of the dungeon
+    // whenever none did, which a path search asks thousands of times.
+    if (this.spatialIndex) {
+      const holding: number[] = [];
+      for (const slot of this.envCellGrid.queryDisc(acX, acY, 0)) {
+        if (slot.cellId !== preferredCellId && test(slot.cellId)) holding.push(slot.cellId);
+      }
+      if (holding.length < 2) return holding[0] ?? 0;
+    }
     let tried: Set<number> | null = null;
     if (start?.neighbors) {
       tried = new Set([preferredCellId >>> 0]);
@@ -2587,9 +2603,9 @@ export class DungeonCollision {
       const here = { x: c.x + upL.x * stepDownHeight * inv, y: c.y + upL.y * stepDownHeight * inv, z: c.z + upL.z * stepDownHeight * inv };
       for (const poly of polys) {
         if (underFromBehind(poly, here, upL)) continue; // a roof over the body is no floor
-        // Lift along up until the sphere (lowH) rests on the polygon; on a level polygon whose centre projects within
-        // r / 2 of it (check_walkable's reach, where an EdgeSlide body may stand), on its plane.
-        const onPlane = this.levelPlaneReach(poly, c, upL, r * inv);
+        // Lift along up until the sphere (lowH) rests on the polygon; on a level polygon within the body's standing
+        // reach of its edge (levelPlaneReach), on its plane.
+        const onPlane = this.levelPlaneReach(poly, c, upL, r * inv, stepDownHeight * inv);
         const t = onPlane ? planeRestLift(poly, c, upL, lowH * inv) : sphereRestLift(poly, c, upL, lowH * inv);
         if (t === null || t < -1e-9) continue; // already above its resting place: beyond step-down reach
         const y = startZ + t * s - lowH;
@@ -2964,17 +2980,30 @@ export class DungeonCollision {
   }
 
   /**
-   * stepDownContact: a level polygon (LEVEL_PLANE_REST_Z) whose plane the cell-local `center` projects onto within
-   * `radius` / 2 of it (CPolygon::check_walkable @ 00538e60 at check_walkables @ 0050c3e0's half radius). There an
-   * EdgeSlide body stands past the polygon's edge, and retail's sphere rests on the plane
-   * (adjust_sphere_to_plane @ 00538210), not down against the edge.
+   * stepDownContact: a level polygon (LEVEL_PLANE_REST_Z) past whose edge the body may still stand, its sphere resting
+   * on the plane (adjust_sphere_to_plane @ 00538210), not down against the edge. `center` = the feet sphere's centre
+   * lowered by the whole `stepDown`. How far its projection may lie from the polygon:
+   *  - an EdgeSlide body: `radius` / 2 (CPolygon::check_walkable @ 00538e60 at check_walkables @ 0050c3e0's half radius);
+   *  - any other (OBS.eor-chaser-dropped-a-floor: ACE's creatures are sent without EdgeSlide): CTransition::step_down
+   *    @ 0050b2a0 asks check_walkable only of an EdgeSlide body, so it stands wherever the lowered sphere still touches
+   *    the polygon (walkable_hits_sphere @ 00539560). The height is tried whole, or as two halves when it is over the
+   *    sphere's diameter (transitional_insert @ 0050b6f0). 0.43 m for a mosswart (Setup 0x02000b4f), as ACE's own
+   *    physics stands it; at r / 2 it sank 0.3 m down the edge first.
    */
   private levelPlaneReach(
     poly: PhysicsPolygon, center: { x: number; y: number; z: number }, up: { x: number; y: number; z: number }, radius: number,
+    stepDown: number,
   ): boolean {
     const n = poly.plane.normal;
     if (n.x * up.x + n.y * up.y + n.z * up.z < LEVEL_PLANE_REST_Z) return false;
-    return polygonCheckWalkable(poly, center, up, radius / 2);
+    let reach = radius / 2;
+    if (!this.bodyEdgeSlide) {
+      const low = n.x * center.x + n.y * center.y + n.z * center.z + poly.plane.distance;
+      for (const above of stepDown > radius * 2 ? [low, low + stepDown / 2] : [low]) {
+        if (Math.abs(above) < radius) reach = Math.max(reach, Math.sqrt(radius * radius - above * above));
+      }
+    }
+    return polygonCheckWalkable(poly, center, up, reach);
   }
 
   /** (worldX, worldZ, AC z) in a cell's own frame, unscaled by its scale. */

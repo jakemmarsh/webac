@@ -140,7 +140,7 @@ describe('kill: a safe creature near Holtburg', () => {
    * `natural`: creatures already there. `walled`: the first spawned rabbit is behind the wall and never swung at.
    * `cell` / `exitTo`: where the character stands, and the cell a walk out of the building gets it to (none: stays).
    */
-  const field = (admin: boolean, opts: { natural?: AgentObject[]; walled?: boolean; cell?: number; place?: Place; exitTo?: number | null } = {}) => {
+  const field = (admin: boolean, opts: { natural?: AgentObject[]; walled?: boolean; cell?: number; place?: Place; exitTo?: number | null; door?: number } = {}) => {
     const rat: AgentObject = { guid: 0x80000010, name: 'Tough Rat', kind: 'monster', dist: 30, bearing: 90, relBearing: 0, dz: 0, level: 3 };
     const natural = opts.natural ?? [rat];
     const rabbits: AgentObject[] = [];
@@ -148,8 +148,10 @@ describe('kill: a safe creature near Holtburg', () => {
     const walks: string[] = [];
     const at = { x: 0xa9 * 192 + 50, y: 0xb4 * 192 + 60, heading: 0, cell: opts.cell ?? 0xa9b40033 };
     const d = new FakeDriver({
-      observe: (o: { filter: string }) => {
+      observe: (o: { filter?: string }) => {
         const all = [...rabbits, ...natural];
+        // Without a filter, as the door look asks: a door `door` m off until the walk.
+        if (!o.filter) return { me: null, nearby: opts.door ? [{ guid: 0x7a5b4003, name: 'Door', kind: 'door', dist: opts.door + walks.length * 10, bearing: 0, relBearing: 0, dz: 0 }] : [], remembered: [], dialogs: [] };
         return { me: null, nearby: o.filter === 'monster' ? all : o.filter === 'corpse' ? all.map((r) => ({ ...r, guid: r.guid + 1, name: `Corpse of ${r.name}`, kind: 'corpse' })) : [], remembered: [], dialogs: [] };
       },
       where: () => ({ ...at, z: 0 }),
@@ -191,6 +193,17 @@ describe('kill: a safe creature near Holtburg', () => {
     expect(r.status).toBe('ok');
     expect(r.detail).toMatch(/killed Brown Rabbit \(no safe creature within 150 m \(passed over: Tough Rat: hits up to 10.5\); spawned a Brown Rabbit #80000099 5 m off with @createliveops 2567 1 600 \(faced 90° \(12 m open\)\)/);
     expect(ctx.state.kill).toEqual({ name: 'Brown Rabbit', guid: 0x80000099, corpse: 0x8000009a, spawned: true });
+  });
+  it('beside a door (a shop just left): 10 m of open ground first, then the spawn; a door farther off changes nothing', async () => {
+    const near = field(true, { door: 1.8 });
+    const r = await killStep.run(near.ctx);
+    expect(near.walks).toEqual(['10m E']);
+    expect(near.d.chats).toEqual(['@createliveops 2567 1 600']);
+    expect(r.status).toBe('ok');
+    expect(r.detail).toMatch(/walked 10 m E off a door/);
+    const far = field(true, { door: 12 });
+    await killStep.run(far.ctx);
+    expect(far.walks).toEqual([]);
   });
   it('a spawned rabbit the attack never reaches: one more spawn from 10 m along open ground, and that one is killed', async () => {
     const { d, ctx, turns, walks } = field(true, { walled: true });

@@ -54,7 +54,7 @@ function rig(era = 'eor', opts: { resourceBeatMs?: number; endpoint?: string | n
     textCanvases: () => text.now,
     textCanvasPeak: () => { const p = text.peak; text.peakReads++; text.peak = text.now?.backed ?? 0; return p; },
     textCanvasWindow: () => { text.windowReads++; return text.window; },
-    viewRenders: () => 42,
+    viewRenders: () => 42, pageLagMs: () => 120_370.4,
     viewCanvases: () => ({ tracked: 77, backed: 6 }),
   });
   /** Run the page's 1 s tick for `ms`. */
@@ -83,7 +83,7 @@ describe('WorldReporter — resource_beat every 15 visible minutes in the world'
       why: 'interval', beat: 1,
       pageMs: enterAt + RESOURCE_BEAT_VISIBLE_MS, sessionMs: RESOURCE_BEAT_VISIBLE_MS, visibleMs: RESOURCE_BEAT_VISIBLE_MS,
       textures: 310, geometries: 1200, programs: 41, sceneObjects: 5200, serverObjects: 140, heapMb: 412,
-      domNodes: 2300, domCanvases: 9, canvasPx: 1_234_567, textCanvases: 180, textCanvasPeak: 240, textCanvasesMade: 5000, textCanvasesRetired: 4700, textCanvasesRevived: 12, textCanvasSettledPeak: 200, textCanvasLoose: 3, textCanvasLoosePeak: 5, textCanvasLooseAt: null, textCanvasLooseAtPct: null, textCanvasCollected: null, textCanvasBurst: 60, textCanvasBurstAt: '#hud-chat:e0x1000004a', textCanvasPeakAt: null, viewCanvases: 6, viewCanvasesMade: 77, viewRenders: 42, glContexts: 1, fxEmitters: 12, fxScripts: 3, fxDetached: 0,
+      domNodes: 2300, domCanvases: 9, canvasPx: 1_234_567, textCanvases: 180, textCanvasPeak: 240, textCanvasesMade: 5000, textCanvasesRetired: 4700, textCanvasesRevived: 12, textCanvasSettledPeak: 200, textCanvasLoose: 3, textCanvasLoosePeak: 5, textCanvasLooseAt: null, textCanvasLooseAtPct: null, textCanvasCollected: null, textCanvasBurst: 60, textCanvasBurstAt: '#hud-chat:e0x1000004a', textCanvasPeakAt: null, viewCanvases: 6, viewCanvasesMade: 77, viewRenders: 42, pageLagMs: 120_370, glContexts: 1, fxEmitters: 12, fxScripts: 3, fxDetached: 0,
       contextLossCount: 0, landblock: 'a9b4', screen: 'world', hidden: false,
     });
     for (const [k, v] of Object.entries(b)) if (typeof v === 'number') expect(Number.isInteger(v), k).toBe(true);
@@ -647,7 +647,7 @@ describe('the bridge — resource_beat', () => {
     outcome: 'resource_beat', era: 'dm', server: 'seedsow', trace: 'feedc0de12345678', build: 'abc1234', eid: 'abcdef012345',
     why: 'interval', beat: 3, pageMs: 2_700_000, sessionMs: 2_650_000, visibleMs: 2_700_000,
     textures: 310, geometries: 1200, programs: 41, sceneObjects: 5200, serverObjects: 140, heapMb: 412,
-    domNodes: 2300, domCanvases: 9, canvasPx: 1_234_567, textCanvases: 180, textCanvasPeak: 240, textCanvasesMade: 5000, textCanvasesRetired: 4700, textCanvasesRevived: 12, textCanvasSettledPeak: 200, textCanvasLoose: 3, textCanvasLoosePeak: 5, textCanvasLooseAt: 'n:bare:vvs-text', textCanvasLooseAtPct: 92, textCanvasCollected: 3, textCanvasBurst: 60, textCanvasBurstAt: '#hud-chat:e0x1000004a', textCanvasPeakAt: null, viewCanvases: 6, viewCanvasesMade: 77, viewRenders: 42, glContexts: 1, fxEmitters: 12, fxScripts: 3, fxDetached: 0,
+    domNodes: 2300, domCanvases: 9, canvasPx: 1_234_567, textCanvases: 180, textCanvasPeak: 240, textCanvasesMade: 5000, textCanvasesRetired: 4700, textCanvasesRevived: 12, textCanvasSettledPeak: 200, textCanvasLoose: 3, textCanvasLoosePeak: 5, textCanvasLooseAt: 'n:bare:vvs-text', textCanvasLooseAtPct: 92, textCanvasCollected: 3, textCanvasBurst: 60, textCanvasBurstAt: '#hud-chat:e0x1000004a', textCanvasPeakAt: null, viewCanvases: 6, viewCanvasesMade: 77, viewRenders: 42, pageLagMs: 120_370, glContexts: 1, fxEmitters: 12, fxScripts: 3, fxDetached: 0,
     contextLossCount: 0, landblock: 'a9b4', screen: 'world', hidden: false,
   };
 
@@ -660,7 +660,7 @@ describe('the bridge — resource_beat', () => {
     const bad = sanitizeClientWorld({
       ...good, why: 'because', beat: 65, pageMs: -1, sessionMs: 1.5, visibleMs: 8 * 24 * 3600_000,
       textures: '310', geometries: 10_000_001, programs: NaN, sceneObjects: Infinity, serverObjects: null, heapMb: 1_000_001,
-      domNodes: [2300], domCanvases: { n: 9 }, canvasPx: 2_147_483_648, textCanvases: 10_000_001, textCanvasPeak: '240', textCanvasesMade: -1, textCanvasesRetired: 1.5, textCanvasesRevived: 1_000_000_001, textCanvasSettledPeak: 10_000_001, textCanvasLoose: -3, textCanvasLoosePeak: '5', textCanvasLooseAt: 'has space', textCanvasLooseAtPct: '92', textCanvasCollected: -1, textCanvasBurst: 1.5, textCanvasBurstAt: 'Some Player says hi', textCanvasPeakAt: '#' + 'a'.repeat(40), viewCanvases: 10_000_001, viewCanvasesMade: '77', viewRenders: '7', glContexts: 65, fxEmitters: -1, fxScripts: 0.5, fxDetached: true,
+      domNodes: [2300], domCanvases: { n: 9 }, canvasPx: 2_147_483_648, textCanvases: 10_000_001, textCanvasPeak: '240', textCanvasesMade: -1, textCanvasesRetired: 1.5, textCanvasesRevived: 1_000_000_001, textCanvasSettledPeak: 10_000_001, textCanvasLoose: -3, textCanvasLoosePeak: '5', textCanvasLooseAt: 'has space', textCanvasLooseAtPct: '92', textCanvasCollected: -1, textCanvasBurst: 1.5, textCanvasBurstAt: 'Some Player says hi', textCanvasPeakAt: '#' + 'a'.repeat(40), viewCanvases: 10_000_001, viewCanvasesMade: '77', viewRenders: '7', pageLagMs: -5, glContexts: 65, fxEmitters: -1, fxScripts: 0.5, fxDetached: true,
       contextLossCount: 100_001, landblock: 'A9B4<script>', screen: 'bank', hidden: 'no',
       account: 'someone', name: 'Player Name', ip: '203.0.113.9', gpuName: 'Apple M1', exit: 'logout', contextLosses: [{ atMs: 1 }],
     }) as ClientResourceBeatEvent;
@@ -668,7 +668,7 @@ describe('the bridge — resource_beat', () => {
       outcome: 'resource_beat', era: 'dm', server: 'seedsow', trace: 'feedc0de12345678', build: 'abc1234', eid: 'abcdef012345',
       why: null, beat: null, pageMs: null, sessionMs: null, visibleMs: null,
       textures: null, geometries: null, programs: null, sceneObjects: null, serverObjects: null, heapMb: null,
-      domNodes: null, domCanvases: null, canvasPx: null, textCanvases: null, textCanvasPeak: null, textCanvasesMade: null, textCanvasesRetired: null, textCanvasesRevived: null, textCanvasSettledPeak: null, textCanvasLoose: null, textCanvasLoosePeak: null, textCanvasLooseAt: null, textCanvasLooseAtPct: null, textCanvasCollected: null, textCanvasBurst: null, textCanvasBurstAt: null, textCanvasPeakAt: null, viewCanvases: null, viewCanvasesMade: null, viewRenders: null, glContexts: null, fxEmitters: null, fxScripts: null, fxDetached: null,
+      domNodes: null, domCanvases: null, canvasPx: null, textCanvases: null, textCanvasPeak: null, textCanvasesMade: null, textCanvasesRetired: null, textCanvasesRevived: null, textCanvasSettledPeak: null, textCanvasLoose: null, textCanvasLoosePeak: null, textCanvasLooseAt: null, textCanvasLooseAtPct: null, textCanvasCollected: null, textCanvasBurst: null, textCanvasBurstAt: null, textCanvasPeakAt: null, viewCanvases: null, viewCanvasesMade: null, viewRenders: null, pageLagMs: null, glContexts: null, fxEmitters: null, fxScripts: null, fxDetached: null,
       contextLossCount: null, landblock: null, screen: null, hidden: null,
     });
   });

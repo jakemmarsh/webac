@@ -22,6 +22,8 @@
  * under STARVED_MS and never over STARVED_MAX_MS, so a hidden tab is still
  * picked up within a second.
  */
+import { BEAT_DONE } from './pacedBeat.js';
+
 export const TICK_MS = 50;
 export const STARVED_MS = 250;
 export const STARVED_MAX_MS = 1000;
@@ -65,7 +67,7 @@ export class BackgroundTicker {
     if (this.worker) return;
     try {
       this.worker = this.makeWorker();
-      this.worker.onmessage = () => { if (this.starved) this.step(); };
+      this.worker.onmessage = () => { try { if (this.starved) this.step(); } finally { this.worker?.postMessage(BEAT_DONE); } };
       this.worker.postMessage(TICK_MS);
     } catch { this.worker = null; /* no workers here: the page simply pauses when hidden, as before */ }
   }

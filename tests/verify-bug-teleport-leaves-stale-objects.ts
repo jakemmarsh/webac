@@ -218,6 +218,7 @@ describe('ServerObjectManager.updateObjectMaint — leave visibility, freeze, de
     const creature = som.createObject(createData(0x80000010, 0x01D90108) as never)!; // dungeon, seen from Holtburg
     const sword = som.createObject(createData(0x80000011, 0, { position: null, wielderId: 0x80000010 }) as never)!;
     const pack = som.createObject(createData(0x80000012, 0, { position: null }) as never)!;
+    som.keepsOutOfWorld = (g) => g === pack.guid; // one of ours (main.ts asks the inventory); nobody's: verify-held-items-never-released
     const v = viewer();
     const loaded = (id: number) => isCellLoaded(id, v);
     som.updateObjectMaint(loaded, 0);

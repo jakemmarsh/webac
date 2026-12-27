@@ -1980,6 +1980,25 @@ export class AgentApi {
   }
   /** Whether a bolt at `guid` would be refused now: the last ones from these spots did nothing ({@link boltMissRefusal}). */
   boltRefused(guid: number): boolean { return this.boltMisses.has(guid) && this.boltMissRefusal(guid) !== null; }
+  /**
+   * The bolts in a row from where you stand, at any monster close by, that did nothing (BUG.routine-silent-bolts-rotate):
+   * the place is the matter then, not one target. A mage among eight monsters bolted one after another for 90 s with no
+   * hit; no one target reached BOLT_MISS_REFUSE, and 8 m to the side cured it (JawnTide, 2026-12-27 11:17Z). Null: under
+   * BOLT_SPOT_MISSES of them, or all at one target ({@link boltRefused}'s), or you moved, or a minute went by.
+   */
+  boltSpotDead(): { n: number; targets: number } | null {
+    const r = this.boltSpotRun, m = this.me();
+    if (!r || !m || r.n < AgentApi.BOLT_SPOT_MISSES || r.targets.size < 2 || this.host.now() - r.at >= 60_000) return null;
+    // A line that came late takes the last miss back, and the run with it.
+    if (!this.boltMissesOf(r.last)) return null;
+    return Math.hypot(r.mx - m.g.x, r.my - m.g.y) < 0.75 ? { n: r.n, targets: r.targets.size } : null;
+  }
+  private boltSpotRun: { mx: number; my: number; n: number; at: number; targets: Set<number>; last: number } | null = null;
+  /** {@link boltSpotDead}: the count, and how near (m) a target counts (a bolt at a far one can miss for its own moving). */
+  static readonly BOLT_SPOT_MISSES = 3;
+  static readonly BOLT_SPOT_NEAR_M = 4;
+  /** Start the count of {@link boltSpotDead} again (a routine with nowhere to step goes on from here). */
+  forgetBoltSpot(): void { this.boltSpotRun = null; }
   /** Forget the bolts that did nothing at `guid`: the next one goes out (a routine with nowhere to step tries it again). */
   forgetBoltMisses(guid: number): void { this.boltMisses.delete(guid); }
   /**
@@ -1987,25 +2006,26 @@ export class AgentApi {
    * (the sides first on a second try), where there is room and no other monster stands. The client's line to it is open,
    * so {@link lineOfFireMove} has no spot to name; any step makes the next bolt a new one. Null: no room any way.
    */
-  boltStepAside(guid: number, tries = 0): { walk: string; where: string } | null {
+  boltStepAside(guid: number, tries = 0, metres = AgentApi.BOLT_STEP_M): { walk: string; where: string } | null {
     const at = this.boltSpots(guid);
     if (!at) return null;
     const away = Math.atan2(at.mx - at.tx, at.my - at.ty) * DEG;
-    const others = this.nearby(AgentApi.BOLT_STEP_M + AgentApi.BOLT_STEP_CLEAR_M).filter((o) => o.kind === 'monster' && !o.dying && o.guid !== guid)
+    const others = this.nearby(metres + AgentApi.BOLT_STEP_CLEAR_M).filter((o) => o.kind === 'monster' && !o.dying && o.guid !== guid)
       .map((o) => ({ x: o.dist * Math.sin(o.bearing / DEG), y: o.dist * Math.cos(o.bearing / DEG) }));
     for (const turn of tries % 2 ? [90, -90, 45, -45, 0] : [0, 45, -45, 90, -90]) {
       // As walk_to takes it: one of the eight compass points.
       const deg = ((Math.round((away + turn) / 45) * 45) % 360 + 360) % 360;
-      if (this.host.roomAhead?.(deg, AgentApi.BOLT_STEP_M) === false) continue;
-      const dx = AgentApi.BOLT_STEP_M * Math.sin(deg / DEG), dy = AgentApi.BOLT_STEP_M * Math.cos(deg / DEG);
+      if (this.host.roomAhead?.(deg, metres) === false) continue;
+      const dx = metres * Math.sin(deg / DEG), dy = metres * Math.cos(deg / DEG);
       if (others.some((o) => Math.hypot(o.x - dx, o.y - dy) < AgentApi.BOLT_STEP_CLEAR_M)) continue;
       const w = compassWord(dx, dy);
-      return { walk: `${AgentApi.BOLT_STEP_M}m ${w}`, where: `${AgentApi.BOLT_STEP_M} m ${w} of you` };
+      return { walk: `${metres}m ${w}`, where: `${metres} m ${w} of you` };
     }
     return null;
   }
-  /** {@link boltStepAside}: how far (m), and how near another monster may stand to where it ends. */
+  /** {@link boltStepAside}: how far (m; `FAR` out of a crowd), and how near another monster may stand to where it ends. */
   static readonly BOLT_STEP_M = 3;
+  static readonly BOLT_STEP_FAR_M = 6;
   static readonly BOLT_STEP_CLEAR_M = 1.5;
   /**
    * The doorway way to `guid` for a routine that has waited for a line to it (vtMacro's SeekLineOfFire): its length, when
@@ -8396,6 +8416,8 @@ export class AgentApi {
    * walking with nobody waiting for it (Arcanist at a Holtburg tower scrivener, 2026-10-11).
    */
   static USE_APPROACH_MS = 45_000;
+  /** This many gates of ways round found locked, and an action waits no longer for the way by another (Task.wayRound). */
+  static readonly ROUND_GATES_SHUT_MAX = 2;
   /**
    * The way on foot (m) USE_APPROACH_MS covers at walk_to's own rate (distance ÷ WALK_BUDGET_MPS + 30 s: 45 m is 45 s).
    * A use's walk by a longer doorway way gets walk_to's budget for it instead (useWalkBudgetMs), planned again from where
@@ -10094,6 +10116,7 @@ export class AgentApi {
     } else if (tg && tg !== me && s.projectile && key.some((l) => BOLT_REACHED.test(l))) {
       // A hit, or a resist: the bolt got there either way (ACE rolls the resist when the projectile meets its target).
       this.boltMisses.delete(tg);
+      this.boltSpotRun = null;
     }
     // A fizzle: how near the skill is to the spell ("Swift Killer V fizzling twice and no clear feedback about how close
     // I am to landing it", Arcanist 2026-10-16).
@@ -10215,6 +10238,9 @@ export class AgentApi {
     return `${reach}; ${who} is ${d.toFixed(1)} m away: walk ${closer} m closer (ac_walk_to target=#${tg.toString(16)} within=${Math.max(2, Math.floor(s.range! - 2))})`;
   }
 
+  /** A fizzle at or over this chance to land gets the other causes named (fizzleNote). */
+  static readonly FIZZLE_UNLIKELY_CHANCE = 0.95;
+
   /**
    * After a fizzle: the school's skill now (buffs included, as the server rolls it: ACE uses the skill's Current) against
    * the spell's difficulty (its power), and the chance a cast lands at that ({@link magicSkillChance}). Null when the
@@ -10230,7 +10256,11 @@ export class AgentApi {
     const tip = gap > 0
       ? `: raise ${sk.name} (ac_raise), buff it (a ${sk.name} Mastery self spell), or cast a lower level`
       : '';
-    return `your ${sk.name} is ${skill} against its difficulty ${power}: ${pc} of casts get past the skill roll${floor}${tip}`;
+    // The roll is not the only way to "Your spell fizzled.": ACE fails a cast under way when you jump (Player.cs:923) or
+    // the combat stance changes (Player_Combat.cs:788), mana and components spent. Two of those in a row at 99% (a mage
+    // buffing in town, prod 2026-12-27) read as a wrong sum.
+    const cut = chance >= AgentApi.FIZZLE_UNLIKELY_CHANCE ? '. So this was a rare bad roll, or the cast was cut short: jumping or changing stance before it goes off fizzles it too' : '';
+    return `your ${sk.name} is ${skill} against its difficulty ${power}: ${pc} of casts get past the skill roll${floor}${tip}${cut}`;
   }
 
   /**
@@ -10349,6 +10379,7 @@ export class AgentApi {
     });
     if (!late) return prev;
     this.boltMisses.delete(tg);
+    if (this.boltSpotRun?.last === tg && this.boltSpotRun.at === prev.at) this.boltSpotRun = null;
     return null;
   }
   /** A bolt's line this long (ms) after its answer is still that bolt's: under a cast's own windup. */
@@ -10361,7 +10392,13 @@ export class AgentApi {
     const prev = this.boltMissesOf(tg);
     const same = prev && this.host.now() - prev.at < 60_000 && Math.hypot(prev.mx - at.mx, prev.my - at.my) < 0.75 && Math.hypot(prev.tx - at.tx, prev.ty - at.ty) < 0.75;
     const n = same ? prev!.n + 1 : 1;
-    this.boltMisses.set(tg, { ...at, n, at: this.host.now(), name, seq: this.seqN, words });
+    const now = this.host.now();
+    this.boltMisses.set(tg, { ...at, n, at: now, name, seq: this.seqN, words });
+    if (Math.hypot(at.tx - at.mx, at.ty - at.my) <= AgentApi.BOLT_SPOT_NEAR_M) {
+      const r = this.boltSpotRun;
+      const here = r && now - r.at < 60_000 && Math.hypot(r.mx - at.mx, r.my - at.my) < 0.75;
+      this.boltSpotRun = { mx: here ? r.mx : at.mx, my: here ? r.my : at.my, n: here ? r.n + 1 : 1, at: now, targets: new Set(here ? [...r.targets, tg] : [tg]), last: tg };
+    }
     return n;
   }
 
@@ -14621,6 +14658,8 @@ export class AgentApi {
     let farClipped = false;
     // The way round taken, for the action waiting on this walk (Task.wayRound).
     let wayRound: { lenM: number; at: number } | null = null;
+    /** Gates of a way round that would not open on this walk. */
+    let roundGatesShut = 0;
     let farFails = 0;
     // The blocked straight stretch a far search was asked for, to go on from as before when that finds no way either.
     let farForStretch: PlanResult | null = null;
@@ -16347,7 +16386,7 @@ export class AgentApi {
         let gateFailed = false;
         if (farGate && farGate.door === doorUsed) {
           // Its time goes with it: whoever waits for this walk hears of the locked gate in a use's time.
-          if (!isOpen && doorsTried.has(farGate.door!)) { farRoute = []; gateFailed = true; wayRound = null; }
+          if (!isOpen && doorsTried.has(farGate.door!)) { farRoute = []; gateFailed = true; wayRound = null; roundGatesShut++; }
           else if (!isOpen) farRoute.unshift(farGate);
           farGate = null;
         }
@@ -16456,7 +16495,10 @@ export class AgentApi {
             let len = 0, p0: { x: number; y: number } = here;
             for (const q of r.path) { len += Math.hypot(q.x - p0.x, q.y - p0.y); p0 = q; }
             this.trace(`walk: the way round is ${len.toFixed(0)} m (the goal is ${d.toFixed(0)} m off; ${r.expanded} points)`);
-            wayRound = { lenM: len, at: now };
+            // After ROUND_GATES_SHUT_MAX of them a further gate gets no more of the waiting action's time. Whether it did
+            // hung on the machine: at Dryreach the third locked gate came 46 s into a use where the searches ran slow
+            // (past its 45 s, so it answered) and 39 s where they ran fast (so it set off for the fourth, 62 s).
+            if (roundGatesShut < AgentApi.ROUND_GATES_SHUT_MAX) wayRound = { lenM: len, at: now };
             // A way round far longer than the straight distance (out by a gate and back): time for it, unless one was given.
             if (opts.timeoutMs === undefined && !follow) timeoutMs = Math.min(Math.max(timeoutMs, (now - start - credit) + (len / AgentApi.WALK_BUDGET_MPS + 30) * 1000), AgentApi.WALK_MAX_MS);
             // Its points are waypoints (the last one is beside the goal: the goal itself ends the walk).

@@ -186,6 +186,16 @@ describe('3. a fizzle says how near the skill is to the spell', () => {
     expect(r?.message).toContain('your Item Enchantment is 245 against its difficulty 250: about 41% of casts get past the skill roll: raise');
   });
 
+  it('at 324 against 250 (99%) it names what else fizzles a cast; at 281 (90%) only the odds', async () => {
+    host.skills.set(32, { base: 300, buffed: 324 });
+    const r = await settle(api, host, api.cast('Swift Killer V', 'Claude Bulwark'), 5000);
+    expect(r?.message).toContain('get past the skill roll. So this was a rare bad roll, or the cast was cut short: jumping or changing stance');
+    host.skills.set(32, { base: 270, buffed: 281 });
+    const q = await settle(api, host, api.cast('Swift Killer V', 'Claude Bulwark'), 5000);
+    expect(q?.message).toContain('about 90% of casts get past the skill roll');
+    expect(q?.message).not.toContain('cut short');
+  });
+
   it('no skill known to the host: the fizzle alone, as before', async () => {
     const r = await settle(api, host, api.cast('Swift Killer V', 'Claude Bulwark'), 5000);
     expect(r?.message).toBe('casting Aura of Swift Killer Other V at Claude Bulwark #500000a4\n  Your spell fizzled.');

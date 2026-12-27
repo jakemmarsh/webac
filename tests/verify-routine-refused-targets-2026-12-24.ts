@@ -139,6 +139,54 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('a routine and the targets its ca
       expect(shots[2].t - shots[1].t).toBeLessThan(8000);
     });
 
+    describe('bolts from one spot that do nothing to any of several monsters (BUG.routine-silent-bolts-rotate)', () => {
+      const crowd = (f: Fate): void => { [[0, 1.5], [1.5, 0], [-1.5, 0], [1, 2]].forEach(([x, y], i) => monster(PRIEST + 0x100 + i, 'Tumerok Major', x, y, f)); };
+      const stirred = (): (() => void) => { // they shuffle, so no one target's count ever stands
+        let n = 0;
+        return () => { n++; for (let i = 0; i < 4; i++) host.objs.get(PRIEST + 0x100 + i)!.x += n % 20 < 10 ? 0.09 : -0.09; };
+      };
+      it('a step away after the third, though there are others to fight', async () => {
+        crowd('nothing');
+        api.routine.start(vt());
+        await step(30_000, stirred());
+        expect(log()).toMatch(/combat: the last 3 bolts from here did nothing to \d monsters: stepping 3 m \w+ of you to try again \(SeekLineOfFire\)/);
+        expect(Math.hypot(shots[3].x - shots[2].x, shots[3].y - shots[2].y), log()).toBeGreaterThan(2);
+      });
+      it('none when they hit; none with the setting off; the fight goes on from here with no room', async () => {
+        crowd('hit');
+        api.routine.start(vt());
+        await step(20_000, stirred());
+        expect(log()).not.toMatch(/did nothing to/);
+        expect(shots.length).toBeGreaterThan(4);
+      });
+      for (const [why, settings, open] of [['the setting off', { SeekLineOfFire: false }, true], ['no room', {}, false]] as const) {
+        it(`${why}: the bolts go on from here`, async () => {
+          room(() => open);
+          crowd('nothing');
+          api.routine.start(vt(settings));
+          await step(30_000, stirred());
+          expect(log()).not.toMatch(/bolts from here did nothing to/);
+          expect(shots.length, log()).toBeGreaterThan(4);
+          expect(Math.hypot(host.me.x - 80, host.me.y - 20)).toBeLessThan(0.1);
+        });
+      }
+      it('one hit starts the count again; misses at monsters far off are not counted', async () => {
+        crowd('nothing');
+        for (let i = 0; i < 2; i++) await call(api.cast(bolt, PRIEST + 0x100 + i));
+        fate.set(PRIEST + 0x102, 'hit');
+        await call(api.cast(bolt, PRIEST + 0x102));
+        await call(api.cast(bolt, PRIEST + 0x103));
+        expect(api.boltSpotDead()).toBeNull();
+        monster(TWIN, 'Tumerok Priest', 0, 12, 'nothing'); monster(GLAD, 'Tumerok Gladiator', 12, 0, 'nothing');
+        await call(api.cast(bolt, TWIN)); await call(api.cast(bolt, GLAD));
+        expect(api.boltSpotDead()).toBeNull();
+        await call(api.cast(bolt, PRIEST + 0x100)); await call(api.cast(bolt, PRIEST + 0x101));
+        expect(api.boltSpotDead()).toEqual({ n: 3, targets: 3 });
+        host.me.x += 1;
+        expect(api.boltSpotDead()).toBeNull();
+      });
+    });
+
     it('the step goes where there is room and no other monster', () => {
       monster(PRIEST, 'Tumerok Priest', 0, 1.5, 'nothing');
       for (let i = 0; i < 1; i++) void api.cast(bolt, PRIEST);

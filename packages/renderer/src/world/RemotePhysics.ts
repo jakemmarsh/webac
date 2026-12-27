@@ -452,6 +452,8 @@ export interface RemoteTransitionResult {
   onTerrain: boolean;
   /** The move was stopped or turned. */
   blocked: boolean;
+  /** Nothing to stand on within the step down: `groundZ` is a floor further below (RemoteMoveResult.offEdge). */
+  offEdge?: boolean;
 }
 
 /** What the object's physics reads from its surroundings. */
@@ -577,6 +579,10 @@ export class RemotePhysicsObject implements PositionHost {
    * fall ends at (env.landingZ — its spheres on the desk top or floor).
    */
   private settle: { landZ: number } | null = null;
+  /** The floor under a body in the air, from its last transition there; null = none found yet (landOn). */
+  private airFloorZ: number | null = null;
+  /** Where (z) and when (update's `now`, s) the body last walked off an edge by itself; telemetry only (attacker_far fellM). */
+  leftEdge: { z: number; at: number } | null = null;
   /**
    * `CPartArray::GetNumSphere` — the Setup's sphere count (0 also for an object with no part array:
    * its Setup cannot load); null until the object's parts are built. See `update`.
@@ -929,24 +935,28 @@ export class RemotePhysicsObject implements PositionHost {
     // (RemoteTransition.ts; a node it still cannot reach blips there, InterpolationManager.useTime).
     let transitGround: number | null = null;
     let transitOnTerrain = true;
+    let offEdge = false;
     if (!hidden && !interpolated && this.transition) {
       const mx = frame.origin.x - this.pos.x, my = frame.origin.y - this.pos.y;
       const want = Math.hypot(mx, my);
-      if (want >= F_EPSILON) {
+      // A body falling straight down moved too: the floor under it is asked for every frame, from where it has got to.
+      if (want >= F_EPSILON || (!this.contact && !this.settle)) {
         const r = this.transition({ x: frame.origin.x, y: frame.origin.y }, {
           airborne: !this.contact || landedEarlier,
-          wantGround: this.contact && !landedEarlier && this.onWalkable && (this.state & PhysicsState.Gravity) !== 0,
+          wantGround: (!this.contact || (!landedEarlier && this.onWalkable)) && (this.state & PhysicsState.Gravity) !== 0,
         });
         if (r) {
           if (r.blocked) {
             const got = Math.hypot(r.x - this.pos.x, r.y - this.pos.y);
-            const k = Math.min(1, got / want);
+            const k = want > 0 ? Math.min(1, got / want) : 0;
             quantumMoved.x *= k;
             quantumMoved.y *= k;
             frame.origin = { x: r.x, y: r.y, z: frame.origin.z };
           }
           transitGround = r.groundZ;
           transitOnTerrain = r.onTerrain;
+          offEdge = r.offEdge === true;
+          if (!this.contact || offEdge) this.airFloorZ = r.groundZ;
         }
       }
     }
@@ -985,6 +995,11 @@ export class RemotePhysicsObject implements PositionHost {
       if (this.slidePlane && outdoor) {
         const h = env.terrainHeight(frame.origin.x, frame.origin.y);
         if (h !== null) frame.origin.z = h;
+      } else if (offEdge) {
+        // OBS.eor-chaser-dropped-a-floor — past an edge with no walkable in step-down reach (CTransition::step_down
+        // @ 0050b2a0; edge_slide @ 0050b3d0 lets a body without EdgeSlide go): the transition ends with no contact
+        // plane, at the height it had, and the body falls from there. It used to be put on the floor below at once,
+        // however deep, still in contact.
       } else if (!interpolated && transitGround !== null) {
         // BUG.remote-creature-obstacle-collision — the ground the transition's step down found (a
         // stair tread, a porch, a dungeon ramp, the terrain less any wade).
@@ -1003,11 +1018,13 @@ export class RemotePhysicsObject implements PositionHost {
         }
       }
       // The terrain is the contact plane only where the body stands on it (not on a porch or a bridge).
-      if (outdoor && transitOnTerrain) this.contactPlane(env, frame.origin, oldX, oldY, interpolated);
+      if (outdoor && transitOnTerrain && !offEdge) this.contactPlane(env, frame.origin, oldX, oldY, interpolated);
       else if (this.slidePlane) this.endSlide();
-      if (this.velocity.z > SMALL_VELOCITY) {
-        // Moving up off the ground (set_on_walkable(false) → MovementManager::
-        // LeaveGround, then calc_acceleration).
+      if (this.velocity.z > SMALL_VELOCITY || offEdge) {
+        // Moving up off the ground, or off an edge (set_on_walkable(false) →
+        // MovementManager::LeaveGround, then calc_acceleration).
+        if (offEdge) this.leftEdge = { z: frame.origin.z, at: now };
+        else this.airFloorZ = null;
         this.contact = false;
         this.onWalkable = false;
         this.motion.leaveGround();
@@ -1097,11 +1114,14 @@ export class RemotePhysicsObject implements PositionHost {
   private landOn(env: RemotePhysicsEnv, at: SeqV3): boolean {
     // A settling object (enterWorld) lands where its placement found its
     // spheres come to rest (env.landingZ: the desk top, the floor).
+    // Any other body lands on the floor its transition found under it; without one (it moved straight up and down, or
+    // no collision world holds its cell), the terrain, or indoors the height it last stood at.
     const ground = this.settle
       ? this.settle.landZ
-      : (isOutdoorCell(this.cell) ? env.terrainHeight(at.x, at.y) : null) ?? this.groundZ;
+      : this.airFloorZ ?? (isOutdoorCell(this.cell) ? env.terrainHeight(at.x, at.y) : null) ?? this.groundZ;
     if (!(at.z <= ground && this.velocity.z <= 0)) return false;
     this.settle = null;
+    this.airFloorZ = null;
     at.z = ground;
     this.velocity = { x: this.velocity.x, y: this.velocity.y, z: 0 };
     this.contact = true;

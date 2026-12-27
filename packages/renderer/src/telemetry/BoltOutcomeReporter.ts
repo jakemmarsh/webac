@@ -83,6 +83,8 @@ export interface BoltWorld {
   /** The server was told to keep magic lines about this name from us (/squelch, /filter): a hit would be silent too. */
   linesMuted(name: string): boolean;
   hidden(): boolean;
+  /** How far behind the server's messages the page ran, worst of the last 30-60 s (NetWorkerClient pageLagMaxMs). */
+  pageLagMs?(): number | null;
 }
 
 export interface BoltNoEffectEvent {
@@ -108,9 +110,11 @@ export interface BoltNoEffectEvent {
   /** How it ended, when (from the create), how far it had flown, and how far from the target's middle that was. */
   boltEnd: BoltEnd | null; lifeMs: number | null; flownM: number | null; endTargetM: number | null;
   otherBolts: number; loneLaunches: number; loneExplodes: number;
+  /** OBS.gdl-bolt-no-bolt-point-blank — the nearest of `otherBolts` as it was created: how far from us, its speed toward the target and toward us (m/s, negative = away). */
+  otherM: number | null; otherToTarget: number | null; otherToUs: number | null;
   /** Within 3 m of our body, and of the line to the target (the target left out): the most seen at once. */
   nearCreatures: number; nearCorpses: number; lineCreatures: number; lineCorpses: number;
-  sincePortalMs: number | null; sinceFailMs: number | null;
+  sincePortalMs: number | null; sinceFailMs: number | null; pageLagMs: number | null;
 }
 
 export interface BoltOutcomeReporterOptions {
@@ -142,7 +146,7 @@ interface Watch {
   turn: number | null; turns: number; gesture: number | null; gestures: number;
   movedAgo: number | null; movedKind: string | null; movesAfter: number; stopSent: boolean;
   sinceFail: number | null; overlap: number; busyAnswers: number; notBefore: number;
-  bolts: Bolt[]; otherBolts: number;
+  bolts: Bolt[]; otherBolts: number; other: { m: number; toTarget: number; toUs: number } | null;
   lone: Map<number, { launch: number | null; explode: number | null }>;
   crowd: [number, number, number, number];
 }
@@ -213,7 +217,7 @@ export class BoltOutcomeReporter {
         turn: null, turns: 0, gesture: null, gestures: 0,
         movedAgo: c.move.n ? now - c.move.at : null, movedKind: c.move.n ? c.move.kind : null, movesAfter: 0, stopSent: this.move.n > c.move.n,
         sinceFail: this.failAt === null ? null : now - this.failAt, overlap: 0, busyAnswers: 0, notBefore: 0,
-        bolts: [], otherBolts: 0, lone: new Map(), crowd: [0, 0, 0, 0],
+        bolts: [], otherBolts: 0, other: null, lone: new Map(), crowd: [0, 0, 0, 0],
       };
       this.watches.push(watch);
       this.otherAt = null;
@@ -270,7 +274,7 @@ export class BoltOutcomeReporter {
   useDone(code: number): void {
     this.guard(() => {
       const w = this.unanswered();
-      if (!w) { this.otherAt = null; return; }
+      if (!w) { if (code !== WeenieError.YoureTooBusy) this.otherAt = null; return; } // too busy: an extra press's, the cast's own is still to come
       if (code === WeenieError.YoureTooBusy && w.overlap > w.busyAnswers) { w.busyAnswers++; return; } // the later press's answer
       if (w.overlap > w.busyAnswers) this.otherAt = this.now(); // a press the server queued runs now
       if (code) { this.refused(); return; }
@@ -283,7 +287,13 @@ export class BoltOutcomeReporter {
   killed(): void { this.reached(); }
 
   /** A bolt of ours arrived. With two casts open the line can be either's, so neither is reported. */
-  private reached(): void { this.watches = []; this.run = null; }
+  private reached(): void {
+    // Landed before the server's UseDone for it (a close target): that answer is still to come, and is not the next
+    // press's. A mage tapping the cast key at 1.8 m read as `no_sign` in 85 ms (Coldeve, 2026-12-27).
+    if (this.unanswered()) this.otherAt = this.now();
+    this.watches = [];
+    this.run = null;
+  }
 
   /** Fizzled, refused or interrupted: the server said why. */
   private refused(): void { this.watches.pop(); this.failAt = this.now(); }
@@ -322,7 +332,11 @@ export class BoltOutcomeReporter {
       const from = place(o), d = flat(from, body), t = w.targetLast;
       const toward = o.vx * (t.x - o.x) + o.vy * (t.y - o.y);
       if (d > SPAWN_M || Math.abs(o.z - body.z) > SPAWN_M || (Math.hypot(o.vx, o.vy) > 0.01 && toward <= 0)) {
-        if (d <= 10) w.otherBolts++;
+        if (d <= 10) {
+          w.otherBolts++;
+          const speedTo = (p: Place): number => (o.vx * (p.x - o.x) + o.vy * (p.y - o.y)) / (flat(p, from) || 1);
+          if (!w.other || d < w.other.m) w.other = { m: d, toTarget: speedTo(t), toUs: speedTo(body) };
+        }
         return;
       }
       const early = w.lone.get(o.guid);
@@ -464,9 +478,9 @@ export class BoltOutcomeReporter {
       launchMs: r(b?.launch ?? null), explodeMs: r(b?.explode ?? null), stateMs: r(b?.state ?? null), deleteMs: r(b?.deleted ?? null),
       boltEnd: b ? b.end ?? 'flying' : null, lifeMs: b && b.endAt !== null ? r(b.endAt - b.at) : null,
       flownM: b ? tenth(gap(b.from, b.last)) : null, endTargetM: b ? tenth(flat(b.last, w.targetLast)) : null,
-      otherBolts: w.otherBolts, loneLaunches: lone.filter((l) => l.launch !== null).length, loneExplodes: lone.filter((l) => l.explode !== null).length,
+      otherBolts: w.otherBolts, otherM: w.other && tenth(w.other.m), otherToTarget: w.other && tenth(w.other.toTarget), otherToUs: w.other && tenth(w.other.toUs), loneLaunches: lone.filter((l) => l.launch !== null).length, loneExplodes: lone.filter((l) => l.explode !== null).length,
       nearCreatures: w.crowd[0], nearCorpses: w.crowd[1], lineCreatures: w.crowd[2], lineCorpses: w.crowd[3],
-      sincePortalMs: r(world.sincePortalMs()), sinceFailMs: r(w.sinceFail),
+      sincePortalMs: r(world.sincePortalMs()), sinceFailMs: r(w.sinceFail), pageLagMs: r(world.pageLagMs?.() ?? null),
     };
     const post = (monster: string | null): void => {
       if (!this.opts.endpoint) return;
@@ -508,6 +522,7 @@ export class BoltOutcomeReporter {
 function readOf(w: Watch, b: Bolt | null): BoltRead {
   if (!b) {
     if (w.lone.size) return 'unclear'; // a bolt we were never told of played its scripts
+    if (w.other && w.other.m <= SPAWN_M) return 'unclear'; // it began where ours would, but not toward the target: ours or a neighbour's
     return w.words !== null || w.comps !== null || (w.manaAt !== null && !w.drained) ? 'no_bolt' : 'no_sign';
   }
   const flown = gap(b.from, b.last), end = b.explode ?? (b.end === 'state' ? b.state : null);

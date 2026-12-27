@@ -1409,9 +1409,12 @@ async function spawnPrey(ctx: StepContext, why: string, attempt: number): Promis
   const at = await driver.call<{ x: number; y: number; heading: number } | null>('where');
   let heading = at ? await openHeading(ctx, PREY_SPAWN_CLEAR_M, at) : null;
   const setup: string[] = out.note ? [out.note.replace(/; $/, '')] : [];
-  if (heading !== null && attempt > 0) {
+  // ClassicACE refuses a swing with a closed door within 2 m of either and no clear line of sight ("You can't quite
+  // reach your target!", Creature_Navigation.cs IsBlockedByDoor): off the shop's step first (gate 2fcf3e06ce07).
+  const byDoor = (await observe(ctx, { radius: PREY_DOOR_CLEAR_M, max: 60 })).nearby.some((x) => x.kind === 'door' && x.dist <= PREY_DOOR_CLEAR_M);
+  if (heading !== null && (attempt > 0 || byDoor)) {
     const w = await driver.call<AgentResult>('walkTo', [`${PREY_RETRY_WALK_M}m ${compassPoint(heading)}`, { stopOnAggro: false }], 60_000).catch((e: Error) => ({ ok: false, message: e.message } as AgentResult));
-    setup.push(`walked ${PREY_RETRY_WALK_M} m ${compassPoint(heading)} to try again (${msg(w)})`);
+    setup.push(`walked ${PREY_RETRY_WALK_M} m ${compassPoint(heading)} ${attempt > 0 ? 'to try again' : 'off a door'} (${msg(w)})`);
     const there = await driver.call<{ x: number; y: number; heading: number; cell: number } | null>('where');
     heading = there && isOutdoorCell(there.cell) ? await openHeading(ctx, PREY_SPAWN_CLEAR_M, there) : null;
   }
@@ -1444,6 +1447,8 @@ export const PREY_SPAWN_CLEAR_M = 12;
 /** Spawns per kill step: a spawn the attack never reaches gets one more, from a spot this far along open ground. */
 export const PREY_SPAWN_TRIES = 2;
 export const PREY_RETRY_WALK_M = 10;
+/** A door this near is walked away from before a spawn: 2 m of the server's rule and the 5 m the creature lands ahead. */
+export const PREY_DOOR_CLEAR_M = 7;
 
 /**
  * The landscape cell a global position (x east, y north; 192 m landblocks of 8 x 8 cells of 24 m) lies in:

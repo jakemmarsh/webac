@@ -610,6 +610,10 @@ export interface FarAttacker extends ChaserPlacing {
   dz: number;
   /** The nearest place the server was lately told the player is at (world/SentPlaces.ts): how far off, its age, and how far from it the player is drawn (m, ms, m). Null: none known. */
   sent: { dist: number; agoMs: number; moved: number } | null;
+  /** The server's last place for it, up or down from the player (m, signed). */
+  serverDz: number | null;
+  /** OBS.eor-chaser-dropped-a-floor — our copy last walked off an edge by itself: how far under it is drawn (m), how long ago (ms). Null: never. */
+  fell: { m: number; agoMs: number } | null;
 }
 /** The env cells remote physics finds its bodies in: the landscape's own, and the resident dungeon's. */
 export type SurfaceCells = Required<Pick<RemotePhysicsEnv, 'surfaceCellAt' | 'holdsSurfaceCell' | 'surfaceFloorZ'>> & Pick<RemotePhysicsEnv, 'dungeonCellAt'>;
@@ -2510,8 +2514,8 @@ export class ServerObjectManager {
    * again comes back; an expired entry is deleted outright
    * (CObjectMaint::UseTime @ 005089b0 → DeleteObject @ 00508460). A wielded
    * item follows its wielder (prepare_to_leave_visibility queues the
-   * children with the parent). The local player and carried / contained
-   * items (no cell) are never queued. `nowSec` is any monotonic clock.
+   * children with the parent). The local player is never queued; an item in
+   * no cell is once nothing holds it ({@link strayOutOfWorld}). `nowSec` is any monotonic clock.
    *
    * `viewerCell` (the viewer's own cell, given in a dungeon): an expired
    * object is deleted only once the viewer has changed cell since it
@@ -2525,6 +2529,22 @@ export class ServerObjectManager {
    * sides' clocks still differ; {@link reviveReleased} covers ours running ahead.
    */
   private maintViewer: { cell: number; changedAt: number } | null = null;
+  /** The owner's say on an object in no cell that is still somebody's: in our packs, the open container, a trade, a shop. */
+  keepsOutOfWorld: ((guid: number) => boolean) | null = null;
+  /**
+   * BUG.held-items-never-released — in no cell, on no holder we have and nobody's: what a dead monster held, an item
+   * somebody picked up. Retail destroys it NONVISIBLE_OBJECT_DESTRUCTION_TIME later (the contents of a deleted object:
+   * ACCWeenieObject::ObjectBeingDeleted @ 0058e4d0; a moved item that is not the player's, the open container's or the
+   * trade partner's: CPlayerSystem::RecvNotice_ServerSaysMoveItem @ 00563260). ACE deletes a monster's gear itself; the
+   * GDL family sends the monster's delete alone, and each weapon and shield stayed for the session (Seedsow
+   * 2026-12-27: 4555 objects after 20 h, about 200 more an hour).
+   */
+  private strayOutOfWorld(obj: ServerObject): boolean {
+    if (!obj.outOfWorld || obj.guid === this.playerGuid || obj.guid === this.localPlayerGuid) return false;
+    const h = obj.wielderId;
+    if (h && (h === this.playerGuid || h === this.localPlayerGuid || this.objects.has(h))) return false;
+    return !this.keepsOutOfWorld?.(obj.guid);
+  }
   updateObjectMaint(isLoaded: (cellId: number) => boolean, nowSec: number, viewerCell?: number): void {
     if (viewerCell === undefined) this.maintViewer = null;
     else if (!this.maintViewer || this.maintViewer.cell !== (viewerCell >>> 0)) this.maintViewer = { cell: viewerCell >>> 0, changedAt: nowSec };
@@ -2566,7 +2586,11 @@ export class ServerObjectManager {
         const wielder = this.objects.get(obj.wielderId);
         if (wielder) loaded = placedLoaded(wielder);
       }
-      if (loaded === null) continue;
+      if (loaded === null) {
+        if (!this.strayOutOfWorld(obj)) { if (!obj.lostCell) this.destructionQueue.delete(obj.guid); }
+        else if (!this.destructionQueue.has(obj.guid)) this.destructionQueue.set(obj.guid, nowSec + NONVISIBLE_OBJECT_DESTRUCTION_TIME);
+        continue;
+      }
       if (loaded) reenter(obj);
       else leave(obj);
     }
@@ -2576,7 +2600,7 @@ export class ServerObjectManager {
       if (this.maintViewer && this.maintViewer.changedAt < at) continue;
       this.destructionQueue.delete(guid);
       const gone = this.objects.get(guid);
-      if (gone?.lostCell) {
+      if (gone && (gone.lostCell || this.strayOutOfWorld(gone))) {
         this.keepReleasedRecord(gone);
         this.forceDelete(guid, 'maint');
         destroyed.push(guid);
@@ -2816,6 +2840,8 @@ export class ServerObjectManager {
         stuck: ((o.physics?.stickyObjectId() ?? 0) >>> 0) === my,
         sent: sent.map((s) => ({ dist: Math.hypot(at.x - s.x, at.y - s.y, at.z - s.z), agoMs: s.agoMs, moved: Math.hypot(me.x - s.x, me.z - s.y, myY - s.z) }))
           .sort((a, b) => a.dist - b.dist)[0] ?? null,
+        serverDz: p ? p.worldY - myY : null,
+        fell: o.physics?.leftEdge ? { m: o.physics.leftEdge.z - o.worldY, agoMs: Math.max(0, now - o.physics.leftEdge.at * 1000) } : null,
       };
       const by = best ? behindRank(far.evidence) - behindRank(best.evidence) || Number(best.aimAgoMs !== null) - Number(far.aimAgoMs !== null) || far.drawn - best.drawn : -1;
       if (by < 0) best = far;

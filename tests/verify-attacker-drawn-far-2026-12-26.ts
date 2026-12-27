@@ -48,11 +48,11 @@ describe('drawnBehind', () => {
 
 // ── the telemetry, over the real object manager ──
 
-function reporter(w: ReturnType<typeof creatureWorld>, over: { sincePortalMs?: number | null } = {}) {
+function reporter(w: ReturnType<typeof creatureWorld>, over: { sincePortalMs?: number | null; pace?: { hidden: boolean; lastFrameMs: number | null; maxFrameMs: number | null; slowPart?: 'agent' | null; slowPartMs?: number | null; pageLagMs?: number | null } } = {}) {
   const events: UnheldAttackerEvent[] = [];
   const r = new UnheldAttackerReporter({
     endpoint: 'http://x/client-preworld', build: 'b1', trace: '0123456789abcdef', era: () => 'eor', server: () => 'local',
-    census: (n) => w.som.attackerCensus(n), context: () => ({ cell: LB, parked: 0, revived: 0, sincePortalMs: over.sincePortalMs ?? null }),
+    census: (n) => w.som.attackerCensus(n), context: () => ({ cell: LB, parked: 0, revived: 0, sincePortalMs: over.sincePortalMs ?? null, pace: over.pace }),
     send: (_u, body) => { events.push(JSON.parse(body) as UnheldAttackerEvent); },
   });
   return { r, events };
@@ -156,7 +156,18 @@ describe('TELEM.attacker-far', () => {
     const kept = sanitizeClientUnheldAttacker({ ...events[0], name: NAME, target: 'x' })! as unknown as Record<string, unknown>;
     expect(kept).not.toHaveProperty('name');
     expect(kept).not.toHaveProperty('target');
-    for (const k of ['live', 'drawnM', 'dzM', 'strayedM', 'serverM', 'placedMs', 'evidence', 'moving', 'aims', 'aimMs', 'swungMs', 'chaseMs', 'placements', 'orderMs', 'placementsSinceOrder', 'heldM', 'holdStartM', 'holdMaxM', 'style', 'contact', 'queue', 'stuck'] as const) expect(kept[k], k).toEqual(events[0][k]);
+    for (const k of ['live', 'drawnM', 'dzM', 'strayedM', 'serverM', 'placedMs', 'evidence', 'moving', 'aims', 'aimMs', 'swungMs', 'chaseMs', 'placements', 'orderMs', 'placementsSinceOrder', 'heldM', 'holdStartM', 'holdMaxM', 'style', 'contact', 'queue', 'stuck', 'serverDzM', 'fellM', 'fellMs'] as const) expect(kept[k], k).toEqual(events[0][k]);
+    expect(sanitizeClientUnheldAttacker({ ...events[0], serverDzM: -0.2, fellM: 10.1, fellMs: 17000 })).toMatchObject({ serverDzM: -0.2, fellM: 10.1, fellMs: 17000 });
+    const { fellM: _f, ...older } = events[0] as unknown as Record<string, unknown>;
+    expect(sanitizeClientUnheldAttacker(older)).not.toHaveProperty('fellM'); // a page from before the field
+    // OBS.gdl-chaser-left-behind-indoors: whether the page could keep up; the far report only, absent from older pages.
+    const paced = reporter(w, { pace: { hidden: true, lastFrameMs: 1004, maxFrameMs: 1900, slowPart: 'agent', slowPartMs: 1870, pageLagMs: 47_939 } });
+    paced.r.attacked(NAME, 'hit');
+    paced.r.attacked('Nobody', 'hit');
+    expect(sanitizeClientUnheldAttacker(paced.events[0])).toMatchObject({ outcome: 'attacker_far', hidden: true, lastFrameMs: 1004, maxFrameMs: 1900, slowPart: 'agent', slowPartMs: 1870, pageLagMs: 47_939 });
+    expect(sanitizeClientUnheldAttacker({ ...paced.events[0], slowPart: 'a b;' })).toMatchObject({ slowPart: null });
+    expect(paced.events[1]).not.toHaveProperty('maxFrameMs');
+    expect(kept).not.toHaveProperty('maxFrameMs');
     expect(sanitizeClientUnheldAttacker({ ...events[0], evidence: 'x', drawnM: -4, heldM: 'a', placements: 1.5, dzM: 1e9 })).toMatchObject({ evidence: null, drawnM: null, heldM: null, placements: null, dzM: null });
     expect(sanitizeClientUnheldAttacker({ ...events[0], outcome: 'attacker_unheld' })).not.toHaveProperty('drawnM');
     vi.restoreAllMocks();

@@ -2,10 +2,14 @@
  * The background frame ticker (BackgroundTicker.ts): a steady beat from a
  * dedicated worker, whose timers the browser does not throttle the way it
  * stops a hidden or covered page's requestAnimationFrame and timers.
- * Message `ms` > 0 starts (or retimes) the beat; 0 stops it.
+ * Message `ms` > 0 starts (or retimes) the beat; 0 stops it; BEAT_DONE says
+ * the page has finished the last one (PacedBeat).
  */
-let id: ReturnType<typeof setInterval> | null = null;
+import { BEAT_DONE, PacedBeat } from './pacedBeat.js';
+
+let beat: PacedBeat | null = null;
 self.onmessage = (e: MessageEvent<number>) => {
-  if (id !== null) clearInterval(id);
-  id = e.data > 0 ? setInterval(() => (self as unknown as Worker).postMessage(0), e.data) : null;
+  if (e.data === BEAT_DONE) { beat?.done(); return; }
+  beat?.stop();
+  beat = e.data > 0 ? new PacedBeat(() => (self as unknown as Worker).postMessage(0), e.data) : null;
 };

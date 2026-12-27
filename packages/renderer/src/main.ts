@@ -952,6 +952,8 @@ let attackRepeatReporter: AttackRepeatReporter | null = null;
 /** TELEM.bolt-no-effect — a bolt of ours that did nothing, and what the server showed of it (telemetry/BoltOutcomeReporter.ts). */
 let boltOutcomeReporter: BoltOutcomeReporter | null = null;
 let boltWorld: BoltWorld | null = null;
+/** BUG.hidden-page-runs-minutes-behind — how far behind the server's messages this page ran lately (NetDiagnostics.pageLagMaxMs); set with the connection. */
+let pageLagMs: () => number | null = () => null;
 let attackRepeatBody: () => AttackBodyState = () => ({ forward: null, heldByServer: null, motionsPending: null, controlledByServer: null, moveToActive: null });
 let attackRepeatTargetAlive: (guid: number) => boolean = () => true;
 /** TELEM.attack-repeat-stuck-early-check: the kind of the selected object and the combat style (never which object). */
@@ -962,6 +964,8 @@ let attackRepeatJump: () => AttackJumpState = () => ({ charging: false, airborne
 let measuredFps = 0;
 /** TELEM.move-limiter-stall-context — the last 2 s of frame times (frameStep notes each), for the move_limiter event. */
 const moveLimiterFrames = new RecentFrames();
+/** Each frame's ms by phase (frameStep marks them); module scope, so a report made while the client boots can read it. */
+const framePhases = new FramePhaseTimer();
 /** What the movement-event sources and the connection's pacer count are read from (set once the world's pieces exist). */
 let moveLimiterSources: () => readonly import('./scene/CameraController.js').MovementEventSource[] = () => [];
 /** BUG.agent-stop-moving-repeat-after-keyup — why each recent agent Stop Moving went out (move_limiter agentStops). */
@@ -1499,6 +1503,7 @@ async function main() {
     // OBS.context-loss-reentry — contexts made on this page and ms since the last tunnel teardown, at a loss.
     glHistory: () => webGlContextHistory(),
     viewRenders: viewRenderCount,
+    pageLagMs: () => pageLagMs(),
     // TELEM.resource-beat — the JS heap and DOM size, read once per 15 visible minutes in the world.
     ...pageResourceSources(document, performance as Performance & { memory?: { usedJSHeapSize?: unknown } }),
     // TELEM.text-canvas-counts — the UI's text canvases that hold a backing (counters; no DOM walk).
@@ -1572,7 +1577,8 @@ async function main() {
     server: () => preworldServer(),
     census: (name) => (gameStarted ? serverObjectManager?.attackerCensus(name) ?? null : null),
     monsterNames: async () => (await loadMonsterTable(activeEra.login.protocol === 'ac1999' ? 'ac1999' : activeEra.id === EOR_ERA_ID ? 'eol' : 'dm')).map((r) => r[0]),
-    context: () => ({ cell: movementSync?.lastSentFrame?.cellId ?? null, parked: pendingPlayScripts.size, revived: serverObjectManager?.revivedCount ?? 0, sincePortalMs: worldReporter?.sinceTeleportOrEnterMs() ?? null }),
+    context: () => ({ cell: movementSync?.lastSentFrame?.cellId ?? null, parked: pendingPlayScripts.size, revived: serverObjectManager?.revivedCount ?? 0, sincePortalMs: worldReporter?.sinceTeleportOrEnterMs() ?? null,
+      pace: { hidden: document.visibilityState === 'hidden', ...moveLimiterFrames.read(performance.now()), ...framePhases.slowFrame(performance.now()), pageLagMs: pageLagMs() } }),
   });
   unheldAttackerReporter.install(window, document);
   moveLimiterReporter = new MoveLimiterReporter({
@@ -9303,6 +9309,7 @@ async function main() {
   // OBS.preworld-page-left-net — page_left / page_hidden and the given-up waits before the world carry
   // this connection's diagnostics while its socket is open (a list held behind a gap vs never sent).
   preworldReporter?.setNetDiagnostics(() => aceConnection.getDiagnostics());
+  pageLagMs = () => aceConnection.getDiagnostics().pageLagMaxMs ?? null;
   // OBS.portal-fail-net-snapshot — a portal failure / late reply and an objsend_after carry this connection's health at that moment
   // (server or link lag vs a client bug). Every era: ClientConnection, Connection1999 and the worker client all have it.
   portalUseReporter?.setNetDiagnostics(() => aceConnection.getDiagnostics());
@@ -10454,6 +10461,8 @@ async function main() {
       for (const held of heldCopiesUnder(copy)) physicsScriptPlayer.stopForAnchor(held);
       physicsScriptPlayer.stopForAnchor(copy);
     };
+    serverObjectManager.keepsOutOfWorld = (guid) => !!playerState.inventory.getItem(guid) || playerState.equipment.getAll().some((e) => e.id === guid)
+      || openContainer.has(guid) || gameUI.vendorHasItem(guid) || gameUI.getTradeData().theirItems.some((i) => i.guid === guid);
     serverObjectManager.onObjectDeleted = (obj) => {
       magToolsReleased(obj);
       // ACCObjectMaint::DeleteObject @ 005576f0 → SetCorpseDeleted.
@@ -15734,6 +15743,7 @@ async function main() {
       linkQuietMs: () => aceConnection.getDiagnostics().rxAgoMs,
       linesMuted: (name) => squelchedNames.blocksChannel(name.toLowerCase(), squelchMaskForChatType(ChatMessageType.Magic)),
       hidden: () => document.visibilityState === 'hidden',
+      pageLagMs: () => pageLagMs(),
     };
     exposeDebugGlobal('__pendingCasts', pendingCasts); // debug visibility
 
@@ -21786,7 +21796,6 @@ async function main() {
    * PERF.slow-first-minute-diagnostics — frameStep's time by phase (telemetry/MainThreadCost.ts
    * FRAME_PHASES): one performance.now() at the end of each phase, read by WorldReporter.frame.
    */
-  const framePhases = new FramePhaseTimer();
   const frameMark = (phase: number): void => framePhases.mark(phase);
   /** PERF.routine-phase-split — the routine tick's parts (ROUTINE_PHASES), added to the frame's. */
   const frameRoutineParts = (ms: ArrayLike<number>): void => framePhases.addRoutine(ms);
@@ -23001,6 +23010,7 @@ async function main() {
       sceneManager.render();
     }
     framePhases.mark(PHASE.render);
+    framePhases.end();
     compileTrace.frameEnd({
       at: performance.now(), workMs: performance.now() - workStart,
       warmupMs: framePhases.frameMs[PHASE.warmup], renderMs: framePhases.frameMs[PHASE.render],

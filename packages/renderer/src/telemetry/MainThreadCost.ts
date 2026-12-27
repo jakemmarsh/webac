@@ -61,6 +61,10 @@ export const ROUTINE_PHASES = [
 export type RoutinePhase = typeof ROUTINE_PHASES[number];
 export const ROUTINE_PHASE: { readonly [K in RoutinePhase]: number } = Object.fromEntries(ROUTINE_PHASES.map((p, i) => [p, i])) as { [K in RoutinePhase]: number };
 
+/** A phase this long makes its frame a slow one (FramePhaseTimer.slowFrame), remembered this long. */
+export const SLOW_PHASE_MS = 100;
+export const SLOW_PHASE_WINDOW_MS = 2000;
+
 /** One frame's phase times: begin() at the frame's start, mark(phase) at the end of each phase. */
 export class FramePhaseTimer {
   /** This frame's ms per phase (FRAME_PHASES order); valid until the next begin(). */
@@ -90,6 +94,27 @@ export class FramePhaseTimer {
     const t = this.clock();
     this.frameMs[phase] += t - this.last;
     this.last = t;
+  }
+
+  /** This frame's work is done: a slow one is remembered by its largest phase (slowFrame). */
+  end(at: number = this.clock()): void {
+    let top = 0;
+    for (let i = 1; i < this.frameMs.length; i++) if (this.frameMs[i] > this.frameMs[top]) top = i;
+    const ms = this.frameMs[top];
+    if (ms < SLOW_PHASE_MS) return;
+    if (this.slow && at - this.slow.at < SLOW_PHASE_WINDOW_MS && this.slow.ms > ms) return;
+    this.slow = { at, phase: FRAME_PHASES[top], ms };
+  }
+  private slow: { at: number; phase: FramePhase; ms: number } | null = null;
+
+  /**
+   * OBS.gdl-chaser-left-behind-indoors — the largest phase of the slowest frame of the last SLOW_PHASE_WINDOW_MS, for a
+   * report made after the page stopped. Nulls beside a long maxFrameMs: the stop was outside the frame (a message
+   * handler, an agent command, the browser).
+   */
+  slowFrame(now: number): { slowPart: FramePhase | null; slowPartMs: number | null } {
+    const s = this.slow;
+    return s && now - s.at < SLOW_PHASE_WINDOW_MS ? { slowPart: s.phase, slowPartMs: Math.round(s.ms) } : { slowPart: null, slowPartMs: null };
   }
 }
 

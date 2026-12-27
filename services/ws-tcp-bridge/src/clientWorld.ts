@@ -321,6 +321,7 @@ export interface ClientResourceBeatEvent extends WorldIds {
   viewCanvases: number | null;
   viewCanvasesMade: number | null;
   viewRenders: number | null;
+  pageLagMs: number | null;
   glContexts: number | null;
   fxEmitters: number | null;
   fxScripts: number | null;
@@ -1239,6 +1240,11 @@ export interface ClientUnheldAttackerEvent extends WorldIds {
   style?: number | null; contact?: boolean | null; queue?: number | null; stuck?: boolean | null;
   /** BUG.attacker-reach-while-running — the nearest place the page lately told the server the player is at: how far off, its age, how far from it they are drawn. Absent from older pages. */
   sentM?: number | null; sentMs?: number | null; movedM?: number | null;
+  /** OBS.eor-chaser-dropped-a-floor — absent from older pages. */
+  serverDzM?: number | null; fellM?: number | null; fellMs?: number | null;
+  /** OBS.gdl-chaser-left-behind-indoors — whether the page could keep up. Absent from older pages. */
+  hidden?: boolean | null; lastFrameMs?: number | null; maxFrameMs?: number | null;
+  slowPart?: string | null; slowPartMs?: number | null; pageLagMs?: number | null;
 }
 
 const FAR_M = 100_000;
@@ -1266,6 +1272,9 @@ export function sanitizeClientUnheldAttacker(body: unknown): ClientUnheldAttacke
       heldM: far('heldM'), holdStartM: far('holdStartM'), holdMaxM: far('holdMaxM'),
       style: uint(b.style, 0xffff), contact: bool(b.contact), queue: uint(b.queue, OBJ_COUNT), stuck: bool(b.stuck),
       sentM: far('sentM'), sentMs: uint(b.sentMs, SESSION_MS), movedM: far('movedM'),
+      ...('fellM' in b ? { serverDzM: metres(b.serverDzM, FAR_M, 1), fellM: metres(b.fellM, FAR_M, 1), fellMs: uint(b.fellMs, SESSION_MS) } : {}),
+      ...('maxFrameMs' in b ? { hidden: bool(b.hidden), lastFrameMs: uint(b.lastFrameMs, SESSION_MS), maxFrameMs: uint(b.maxFrameMs, SESSION_MS),
+        slowPart: match(b.slowPart, /^[a-z]{1,12}$/), slowPartMs: uint(b.slowPartMs, SESSION_MS), pageLagMs: uint(b.pageLagMs, SESSION_MS) } : {}),
     } : {}),
     wcid: uint(b.wcid, U32),
     lost: uint(b.lost, OBJ_COUNT),
@@ -1289,9 +1298,9 @@ export function sanitizeClientUnheldAttacker(body: unknown): ClientUnheldAttacke
 export const BOLT_OUTCOMES = ['bolt_no_effect'] as const;
 export const BOLT_READS = ['no_sign', 'no_bolt', 'born_hit', 'born_blocked', 'hit_thing', 'at_target', 'expired', 'unclear'] as const;
 export const BOLT_ENDS = ['explode', 'state', 'delete', 'flying'] as const;
-const BOLT_MS = ['wordsMs', 'compsMs', 'manaMs', 'doneMs', 'turnMs', 'gestureMs', 'movedAgoMs', 'echoAgoMs', 'boltMs', 'launchMs', 'explodeMs', 'stateMs', 'deleteMs', 'lifeMs', 'sincePortalMs', 'sinceFailMs'] as const;
+const BOLT_MS = ['wordsMs', 'compsMs', 'manaMs', 'doneMs', 'turnMs', 'gestureMs', 'movedAgoMs', 'echoAgoMs', 'boltMs', 'launchMs', 'explodeMs', 'stateMs', 'deleteMs', 'lifeMs', 'sincePortalMs', 'sinceFailMs', 'pageLagMs'] as const;
 const BOLT_COUNTS = ['row', 'overlap', 'manaSent', 'manaLow', 'manaEnd', 'turns', 'gestures', 'movesAfter', 'bolts', 'otherBolts', 'loneLaunches', 'loneExplodes', 'nearCreatures', 'nearCorpses', 'lineCreatures', 'lineCorpses'] as const;
-const BOLT_METRES = ['distM', 'targetMovedM', 'echoM', 'boltM', 'flownM', 'endTargetM'] as const;
+const BOLT_METRES = ['distM', 'targetMovedM', 'echoM', 'boltM', 'flownM', 'endTargetM', 'otherM'] as const;
 const BOLT_FLAGS = ['agent', 'hidden', 'drained', 'stopSent', 'boltEthereal'] as const;
 
 export interface ClientBoltEvent extends WorldIds,
@@ -1300,7 +1309,7 @@ export interface ClientBoltEvent extends WorldIds,
   outcome: typeof BOLT_OUTCOMES[number];
   read: typeof BOLT_READS[number] | null;
   spellId: number | null; cell: string | null; monster: string | null;
-  dzM: number | null; boltDzM: number | null;
+  dzM: number | null; boltDzM: number | null; otherToTarget: number | null; otherToUs: number | null;
   movedKind: string | null; faceOffDeg: number | null; echoOffDeg: number | null;
   boltEnd: typeof BOLT_ENDS[number] | null;
 }
@@ -1323,7 +1332,7 @@ export function sanitizeClientBolt(body: unknown): ClientBoltEvent | null {
     ...each(BOLT_FLAGS, bool),
     ...each(BOLT_COUNTS, (v) => uint(v, OBJ_COUNT)),
     ...each(BOLT_METRES, (v) => (typeof v === 'number' && v < 0 ? null : metres(v, FAR_M, 1))),
-    dzM: metres(b.dzM, FAR_M, 1), boltDzM: metres(b.boltDzM, FAR_M, 1),
+    dzM: metres(b.dzM, FAR_M, 1), boltDzM: metres(b.boltDzM, FAR_M, 1), otherToTarget: metres(b.otherToTarget, FAR_M, 1), otherToUs: metres(b.otherToUs, FAR_M, 1),
     ...each(BOLT_MS, (v) => uint(v, SESSION_MS)),
     movedKind: match(b.movedKind, /^[a-z0-9_.+-]{1,12}$/i),
     faceOffDeg: uint(b.faceOffDeg, 180), echoOffDeg: uint(b.echoOffDeg, 180),
@@ -1704,6 +1713,7 @@ export function sanitizeClientWorld(body: unknown): ClientWorldEvent | null {
       viewCanvases: uint(b.viewCanvases, 10_000_000),
       viewCanvasesMade: uint(b.viewCanvasesMade, 1_000_000_000),
       viewRenders: uint(b.viewRenders, 1_000_000_000),
+      pageLagMs: uint(b.pageLagMs, SESSION_MS),
       glContexts: uint(b.glContexts, GL_CONTEXTS_MAX),
       fxEmitters: uint(b.fxEmitters, 1_000_000),
       fxScripts: uint(b.fxScripts, 1_000_000),

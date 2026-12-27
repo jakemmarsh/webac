@@ -28,13 +28,17 @@ import {
   stepPlayerMovement, type MovementCreatureObstacles, type MovementServices, type MovementTerrain, type MovementWater, type SlideState,
 } from '../player/OutdoorMovement.js';
 import type { CollisionBodyShape, DungeonCollision } from './DungeonCollision.js';
+import { losesContact } from './fallPhysics.js';
 import { interiorGroundY, outdoorGroundY, standsOnTerrain, traceBodyGround, type OutdoorGroundSources } from './outdoorGround.js';
 
 /** `MAX_PHYSICS_DISTANCE` (m): past this from the player an object is inactive (update_object). */
 export const REMOTE_TRANSITION_RANGE = 96;
 
+/** Feet this close over the terrain stand on it (rounding between the body's height and the heightmap's). */
+const STEP_DOWN_TERRAIN_SLACK = 0.01;
+
 /** A moving object's shape, × its scale (Setup radius / height / step heights / first two spheres). */
-export type RemoteBodyShape = Omit<CollisionBodyShape, 'cell'> & { stepDownHeight: number };
+export type RemoteBodyShape = Omit<CollisionBodyShape, 'cell' | 'edgeSlide'> & { stepDownHeight: number };
 
 /**
  * The mover's transition shape from its Setup, × scale; null when it has no physics spheres
@@ -122,7 +126,7 @@ export interface RemoteMove {
   slide: SlideState;
   /** Register what stops the mover near (x, z) for this move (creatures, doors, our character); null = nothing. */
   obstacles: MovementCreatureObstacles | null;
-  /** Also find the ground under the result (a grounded body walking on its own motion). */
+  /** Also find the ground under the result (a body walking on its own motion, or the floor a falling one lands on). */
   wantGround: boolean;
 }
 
@@ -136,6 +140,12 @@ export interface RemoteMoveResult {
   onTerrain: boolean;
   /** The transition stopped or turned the move. */
   blocked: boolean;
+  /**
+   * No walkable within StepDownHeight under the result: `groundZ` is a floor further down. CTransition::
+   * validate_transition @ 0050aa70 leaves the body without a contact plane and SetPositionInternal @ 00515330 clears
+   * its Contact (fallPhysics.losesContact is the player's same rule).
+   */
+  offEdge: boolean;
 }
 
 /** Which collision world holds a body in `cell`: the landscape, the dungeon, or none we know of. */
@@ -159,7 +169,7 @@ export function remoteTransition(world: RemoteTransitionWorld, move: RemoteMove)
   const dy = move.to.y - move.from.y;
   // three.js axes: x = AC x, z = AC y, y = AC z.
   const fx = move.from.x, fz = move.from.y, feet = move.from.z;
-  return collider.withBody({ ...shape, cell: move.cell }, () => {
+  return collider.withBody({ ...shape, cell: move.cell, edgeSlide: move.edgeSlide }, () => {
     const outdoor = world.outdoor;
     const landReachable = (x: number, z: number, footY: number): boolean => outdoor.reachesLandCells(x, z, footY);
     const cellAt = (x: number, z: number, footY: number): number => outdoor.findCellContaining(x, z, footY + outdoor.lowerSphereHeight, move.cell);
@@ -193,14 +203,21 @@ export function remoteTransition(world: RemoteTransitionWorld, move: RemoteMove)
     const blocked = Math.abs(step.x - move.to.x) > 1e-6 || Math.abs(step.z - move.to.y) > 1e-6;
     let groundZ: number | null = null;
     let onTerrain = false;
-    if (move.wantGround && !move.airborne) {
+    // The feet along the traced path: they follow every floor within the step down of the last one, so a long frame's
+    // walk down a stair is no drop, and one floor out of reach is.
+    let at = feet;
+    const follow = (floor: number | null): number | null => {
+      if (floor !== null && !losesContact(at, floor, shape.stepDownHeight)) at = floor;
+      return floor;
+    };
+    if (move.wantGround) {
       // The floor search starts at the last ground plus the move's step up (floorSearchFromY).
       const fromY = feet + collider.lastStepUp;
       if (inDungeon) {
         groundZ = collider.hasCells
           ? interiorGroundY(
             {
-              floorHeight: (x, z, y, maxDrop) => collider.getBodyFloorHeight(x, z, y, shape.stepDownHeight, maxDrop),
+              floorHeight: (x, z, y, maxDrop) => follow(collider.getBodyFloorHeight(x, z, y, shape.stepDownHeight, maxDrop)),
               cellAt: (x, z, footY) => collider.findCellContaining(x, z, footY + collider.lowerSphereHeight, move.cell),
             },
             fx, fz, step.x, step.z, fromY, collider.transitionSphereRadius, feet,
@@ -209,7 +226,7 @@ export function remoteTransition(world: RemoteTransitionWorld, move: RemoteMove)
       } else {
         groundZ = traceBodyGround(
           outdoor,
-          (x, z, y) => outdoorGroundY(groundSources, x, z, y, { fallbackY: feet }),
+          (x, z, y) => follow(outdoorGroundY(groundSources, x, z, y, { fallbackY: feet })),
           fx, fz, step.x, step.z, fromY, outdoor.transitionSphereRadius, feet, shape.stepDownHeight,
         );
         // GAP.6 — on the terrain a body wades: its contact plane is the water depth under the surface.
@@ -219,6 +236,9 @@ export function remoteTransition(world: RemoteTransitionWorld, move: RemoteMove)
         }
       }
     }
-    return { x: step.x, y: step.z, groundZ, onTerrain, blocked };
+    // The terrain has no edge: a step down it stays in contact with it (a face too steep is RemotePhysics.contactPlane's).
+    const downTerrain = onTerrain && feet <= (world.terrain.getHeightAt(fx, fz) ?? -Infinity) + STEP_DOWN_TERRAIN_SLACK;
+    const offEdge = !move.airborne && groundZ !== null && !downTerrain && losesContact(at, groundZ, shape.stepDownHeight);
+    return { x: step.x, y: step.z, groundZ, onTerrain, blocked, offEdge };
   });
 }

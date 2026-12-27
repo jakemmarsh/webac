@@ -83,6 +83,26 @@ describe('FramePhaseTimer — frameStep split at its phase boundaries', () => {
     expect(ph.frames).toBe(2);
     expect(ph.frameMs[PHASE.render]).toBe(4);
   });
+  it('slowFrame names the slowest recent frame by its largest phase, for 2 s', () => {
+    const clock = { t: 0 };
+    const ph = new FramePhaseTimer(() => clock.t);
+    const none = { slowPart: null, slowPartMs: null };
+    const frame = (agent: number, render: number) => {
+      ph.begin(clock.t);
+      clock.t += agent; ph.mark(PHASE.agent);
+      clock.t += render; ph.mark(PHASE.render);
+      ph.end();
+    };
+    frame(60, 60); // slow in all, no phase of 100 ms
+    expect(ph.slowFrame(clock.t)).toEqual(none);
+    frame(1500, 20);
+    frame(5, 120); // a smaller one does not replace it
+    expect(ph.slowFrame(clock.t)).toEqual({ slowPart: 'agent', slowPartMs: 1500 });
+    clock.t += 2000;
+    expect(ph.slowFrame(clock.t)).toEqual(none);
+    frame(5, 120);
+    expect(ph.slowFrame(clock.t)).toEqual({ slowPart: 'render', slowPartMs: 120 });
+  });
 });
 
 describe('WorldReporter — where the first minute went', () => {

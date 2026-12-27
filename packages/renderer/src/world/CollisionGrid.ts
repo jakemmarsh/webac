@@ -23,6 +23,9 @@ export const COLLISION_GRID_SIZE = 24;
 /** Keeps grid coordinates non-negative for the packed key (world X/Z are 0..49152). */
 const KEY_OFFSET = 32768;
 
+/** Answers kept at most (a tile's worth each); past it they start over. */
+const MAX_ANSWERS = 1024;
+
 function cellKey(ix: number, iz: number): number {
   return (ix + KEY_OFFSET) * 65536 + (iz + KEY_OFFSET);
 }
@@ -30,12 +33,19 @@ function cellKey(ix: number, iz: number): number {
 export class CollisionGrid<T extends GridEntry> {
   private readonly grid = new Map<number, Set<T>>();
   private readonly unbounded = new Set<T>();
+  /**
+   * PERF.cell-lookup-walks-dungeon — the answers given since the last insert / remove, by the tiles asked for (a query
+   * of at most 2 × 2; the answer depends on nothing else). A path search asks for the same few tiles thousands of
+   * times, and collecting and sorting them again each time was half of a walk's planning in a large dungeon.
+   */
+  private readonly answers = new Map<number, readonly T[]>();
 
   constructor(private readonly size = COLLISION_GRID_SIZE) {}
 
   /** File `entry` under the cells its XZ disc (cx, cz, radius) touches; non-finite discs are unbounded. */
   insert(entry: T, cx: number, cz: number, radius: number): void {
     this.remove(entry);
+    this.answers.clear();
     if (!Number.isFinite(cx) || !Number.isFinite(cz) || !Number.isFinite(radius) || radius < 0) {
       entry.gridCells = null;
       this.unbounded.add(entry);
@@ -59,6 +69,7 @@ export class CollisionGrid<T extends GridEntry> {
   }
 
   remove(entry: T): void {
+    this.answers.clear();
     if (entry.gridCells === null) {
       this.unbounded.delete(entry);
       return;
@@ -72,24 +83,33 @@ export class CollisionGrid<T extends GridEntry> {
     entry.gridCells = [];
   }
 
-  /** Entries whose cells touch the XZ box [xMin,xMax]×[zMin,zMax], in registration order. */
-  queryBox(xMin: number, xMax: number, zMin: number, zMax: number): T[] {
-    const out = new Set<T>(this.unbounded);
+  /** Entries whose cells touch the XZ box [xMin,xMax]×[zMin,zMax], in registration order (shared: not to be changed). */
+  queryBox(xMin: number, xMax: number, zMin: number, zMax: number): readonly T[] {
     const x0 = Math.floor(xMin / this.size);
     const x1 = Math.floor(xMax / this.size);
     const z0 = Math.floor(zMin / this.size);
     const z1 = Math.floor(zMax / this.size);
+    const w = x1 - x0, h = z1 - z0;
+    const key = w >= 0 && w <= 1 && h >= 0 && h <= 1 ? cellKey(x0, z0) * 4 + w * 2 + h : -1;
+    const known = key >= 0 ? this.answers.get(key) : undefined;
+    if (known) return known;
+    const out = new Set<T>(this.unbounded);
     for (let ix = x0; ix <= x1; ix++) {
       for (let iz = z0; iz <= z1; iz++) {
         const set = this.grid.get(cellKey(ix, iz));
         if (set) for (const e of set) out.add(e);
       }
     }
-    return [...out].sort((a, b) => a.seq - b.seq);
+    const list = [...out].sort((a, b) => a.seq - b.seq);
+    if (key >= 0) {
+      if (this.answers.size >= MAX_ANSWERS) this.answers.clear();
+      this.answers.set(key, list);
+    }
+    return list;
   }
 
   /** Entries whose cells touch the XZ disc (x, z, radius), in registration order. */
-  queryDisc(x: number, z: number, radius: number): T[] {
+  queryDisc(x: number, z: number, radius: number): readonly T[] {
     return this.queryBox(x - radius, x + radius, z - radius, z + radius);
   }
 }

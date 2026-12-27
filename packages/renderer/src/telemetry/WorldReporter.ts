@@ -297,6 +297,8 @@ export interface ResourceBeatEvent {
   viewCanvasesMade: number | null;
   /** Offscreen view renders since page load (CreatureViewRender.viewRenderCount): each a render target + readback. */
   viewRenders: number | null;
+  /** BUG.hidden-page-runs-minutes-behind — how far behind the server's messages the page ran, worst of the last 30-60 s. */
+  pageLagMs: number | null;
   /** WebGL contexts our own code holds (ContextHealth liveWebGlContexts). */
   glContexts: number | null;
   /** The fx phase's live emitters / scripts / detached holders (PhysicsScriptPlayer.fxState). */
@@ -731,6 +733,8 @@ export interface WorldReporterSources {
   viewCanvases?: () => { tracked: number; backed: number } | null;
   /** TELEM.resource-beat — offscreen view renders since page load (CreatureViewRender.viewRenderCount). */
   viewRenders?: () => number;
+  /** How far behind the server's messages the page ran, worst of the last 30-60 s (NetWorkerClient pageLagMaxMs). Read at a beat only. */
+  pageLagMs?: () => number | null;
 }
 
 /**
@@ -1783,6 +1787,7 @@ export class WorldReporter {
       viewCanvases: count(views?.backed, MAX_TEXT_CANVASES),
       viewCanvasesMade: count(views?.tracked, MAX_TEXT_CANVASES_TOTAL),
       viewRenders: count(safe(this.src.viewRenders, NaN), MAX_VIEW_RENDERS),
+      pageLagMs: count(safe(this.src.pageLagMs, null), SESSION_CAP_MS),
       glContexts: count(safe(this.src.glContexts, NaN), MAX_GL_CONTEXTS),
       fxEmitters: count(fx?.emitters, 1_000_000),
       fxScripts: count(fx?.scripts, 1_000_000),

@@ -241,6 +241,36 @@ describe('a running macro yields for a bridge deploy\'s handover, in a lull it h
     api.routine.stop();
   });
 
+  it('hit by one the planners have given up on (no line of fire): the yield ends, and comes back once the attack is over', async () => {
+    const pg = page();
+    const { host, api, drain } = pg;
+    Object.assign(host, { spellTableData: () => ({ spells: new Map() }), skillList: () => [] });
+    api.routine.start(macro({ vtank: emptyVtankData(), ruleFiring: 'once' } as Partial<RoutineProfile>));
+    await pg.step(500);
+    const vt = (api.routine as unknown as { vtReady(): { setAside(g: number): boolean; decide(...a: unknown[]): unknown } }).vtReady();
+    const aside = vt.setAside.bind(vt);
+    // The planner's own give-up: the Mosswart left out of its picks, so it has no step to offer.
+    vt.setAside = (g) => g === MOSSWART || aside(g);
+    vt.decide = () => null;
+    drain.onDraining(true);
+    await pg.step(1000);
+    expect(api.routine.status().serverSwitch?.phase).toBe('holding');
+    host.add(monster(MOSSWART, 'Mosswart', 80, 22));
+    const shoot = async (ms: number) => { for (let t = 0; t < ms; t += 1000) { pg.hitBy('Mosswart'); await pg.step(1000); } };
+    await shoot(3000);
+    expect(api.routine.history().join('\n')).toMatch(/server switch: nothing to do about Mosswart from here: not waiting under fire/);
+    expect(api.routine.status().serverSwitch).toBeUndefined();
+    // No second yield while it shoots, and one line, not one a tick.
+    await shoot(5000);
+    expect(api.routine.status().serverSwitch).toBeUndefined();
+    expect(api.routine.history().filter((l) => /not waiting under fire/.test(l))).toHaveLength(1);
+    // The shooting stops: the lull yields again, and the move comes.
+    host.objs.delete(MOSSWART);
+    await pg.step(HANDOVER_COMBAT_QUIET_MS + HANDOVER_SAFE_HOLD_MS + 3000);
+    expect(pg.handovers).toHaveLength(1);
+    api.routine.stop();
+  });
+
   it('a monster wandering into range during the yield, not on you, is not pulled', async () => {
     const pg = page();
     const { host, api, drain } = pg;

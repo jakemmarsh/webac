@@ -16,6 +16,7 @@
  * Counts, metres, a hex cell and the wcid. The attacker can be a player, so its name is sent only when the era's own monster
  * table lists it (`monster`; MON.attacker-unheld-named, 2026-12-25: named attackers the client never held).
  */
+import type { FramePhase } from './MainThreadCost.js';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
 import type { AttackerCensus, FarAttacker } from '../world/ServerObjectManager.js';
 
@@ -52,9 +53,20 @@ export interface FarAttackerFields {
   contact: boolean; queue: number; stuck: boolean;
   /** The nearest place the server was lately told the player is at: how far off, its age, and how far from it they are drawn. */
   sentM: number | null; sentMs: number | null; movedM: number | null;
+  /** The server's place for it above (+) or below the player; our copy's last walk off an edge: metres it is drawn under that edge, and its age. */
+  serverDzM: number | null; fellM: number | null; fellMs: number | null;
 }
 
-export interface UnheldAttackerEvent extends Partial<FarAttackerFields> {
+/** Whether the page could keep up: a hidden tab, the last frame's interval and the longest of the last 2 s (RecentFrames). */
+export interface PagePace {
+  hidden: boolean; lastFrameMs: number | null; maxFrameMs: number | null;
+  /** The slowest recent frame's largest phase (FramePhaseTimer.slowFrame). */
+  slowPart?: FramePhase | null; slowPartMs?: number | null;
+  /** How far behind the server's messages the page ran, worst of the last 30-60 s (NetWorkerClient pageLagMaxMs). */
+  pageLagMs?: number | null;
+}
+
+export interface UnheldAttackerEvent extends Partial<FarAttackerFields>, Partial<PagePace> {
   outcome: 'attacker_unheld' | 'attacker_far';
   era: string; server: string | null; trace: string; build: string;
   cell: string | null;
@@ -93,7 +105,7 @@ export interface UnheldAttackerReporterOptions {
   /** The era's monster names (its table's chunk, loaded on the first report). */
   monsterNames?: () => Promise<string[]>;
   /** `sincePortalMs`: WorldReporter.sinceTeleportOrEnterMs; null = unknown. */
-  context: () => { cell: number | null; parked: number; revived: number; sincePortalMs: number | null };
+  context: () => { cell: number | null; parked: number; revived: number; sincePortalMs: number | null; pace?: PagePace };
   now?: () => number;
   send?: TelemetrySend;
 }
@@ -110,6 +122,7 @@ export function farAttackerFields(f: FarAttacker, live: number): FarAttackerFiel
     heldM: f.constraint ? tenth(f.constraint.offset) : null, holdStartM: f.constraint ? tenth(f.constraint.start) : null, holdMaxM: f.constraint ? tenth(f.constraint.max) : null,
     style: f.style, contact: f.contact, queue: f.queue, stuck: f.stuck,
     sentM: f.sent ? tenth(f.sent.dist) : null, sentMs: ms(f.sent?.agoMs ?? null), movedM: f.sent ? tenth(f.sent.moved) : null,
+    serverDzM: f.serverDz === null ? null : tenth(f.serverDz), fellM: f.fell ? tenth(f.fell.m) : null, fellMs: ms(f.fell?.agoMs ?? null),
   };
 }
 
@@ -151,7 +164,7 @@ export class UnheldAttackerReporter {
         parked: x.parked, revived: x.revived,
         nameless: NAMELESS_ATTACKERS.has(key.trim()),
         by, others: c.others, loose: c.loose, monster: null,
-        ...(far ? farAttackerFields(far, c.live) : {}),
+        ...(far ? { ...farAttackerFields(far, c.live), ...x.pace } : {}),
       };
       const post = (monster: string | null): void => {
         if (!this.opts.endpoint) return;

@@ -1758,6 +1758,9 @@ export class RoutineEngine {
     if (this.switchHold || !this.api.serverSwitchPending()) return false;
     const me = this.api.self();
     if (!me || me.dead) return false;
+    // Something is hitting or casting at you that the macro can do nothing about (set aside for want of a line of fire):
+    // no lull, since the move waits for 15 s without an attack; yielding would only bar the fights it can have.
+    if (this.api.look({ radius: 60, max: 40 }).nearby.some((o) => o.kind === 'monster' && !o.dying && (!!o.attackingYou || !!o.castingAtYou))) return false;
     this.switchHold = { since: this.now(), phase: 'holding' };
     this.note('server switch: yielding for it in this lull (no new pull or buff until it is done)');
     this.api.serverSwitchYield(true);
@@ -1827,6 +1830,15 @@ export class RoutineEngine {
         this.acting = `approach ${far.name}`;
         this.busy = true;
         void this.api.walkTo(far.guid, { within: Math.max(1, range - 0.5), timeoutMs: 30_000 }).finally(() => { this.busy = false; this.acting = null; });
+        return true;
+      }
+      // Under attack and nothing to do about it: the move can't come while it lasts, so the run goes on as with no switch
+      // waiting (it stood 60 s under a Priest's bolts from behind a wall: JawnTide 2026-12-27 13:50Z). The next lull yields again.
+      const stuck = threats.filter((o) => !!o.attackingYou || !!o.castingAtYou);
+      if (stuck.length) {
+        this.note(`server switch: nothing to do about ${stuck.map((o) => o.name).join(', ')} from here: not waiting under fire`);
+        this.endSwitchHold(hold);
+        return false;
       }
       return true;
     }
