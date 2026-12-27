@@ -973,8 +973,11 @@ heal and hand control back on danger. The brief only listed a routine beside tho
     (logged out, or quit it)" when the server's line came.
   - *Packs.* With your routine covering the walk, a pack counts only monsters not 10+ levels under you (or whose spells
     or hits hurt); 6+ coming at once still stop it. Marionettes L26–35 no longer stop a L48's walks.
-  - *Mana stones.* Inventory says each stone's charge (its appraisal's ItemCurMana, else its glow: UiEffects Magical),
-    and an empty one how it is charged (ACE ManaStone: used on an item with mana it drains Efficiency × that mana and
+  - *Mana stones.* Inventory says each stone's charge (its appraisal's ItemCurMana, else its glow: UiEffects Magical; no
+    glow is EMPTY, and since 2026-12-27 a change of glow drops the old appraisal's figure, BUG.agent-mana-stone-state),
+    and an empty stone on something you WEAR is refused, since the server would drain and destroy it. Looted gems hold
+    item mana too: a gem worth about 1,000 charges an empty stone without giving up a piece of gear. Inventory also says
+    how an empty one is charged (ACE ManaStone: used on an item with mana it drains Efficiency × that mana and
     destroys the item). The gear-out-of-mana line names your stones, and an empty stone's "That item doesn't have enough
     Mana." is explained.
   - *Lowered maximum vitals.* Observe names the debuff behind each (Feeblemind: Self → Maximum Mana; Frailty: Endurance →

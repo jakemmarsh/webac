@@ -184,7 +184,7 @@ describe('portal_unasked_move — the bridge', () => {
     const line = JSON.parse(formatLogLine('info', 'client_world', kept as LogFields, new Date('2026-12-21T12:41:53Z'))) as Record<string, unknown>;
     const keys = Object.keys(line);
     expect(keys.indexOf('dist')).toBe(keys.indexOf('via') + 1);
-    expect(keys.slice(keys.indexOf('transition') + 1)).toEqual(['cell', 'fromCell', 'land', 'sentNearMs', 'sentNearDist', 'contactSent', 'contactMs', 'apMs', 'groundDz', 'airborne', 'animAirborne', 'recallMs', 'diedMs', 'useMs', 'mtsMs', 'mtsDist', 'jumpMs', 'mtsDz', 'mtsVia', 'mtsFirst', 'apDist', 'apTo', 'mtsCmd', 'mtsPrevCmd', 'mtsPrevMs', 'mts5', 'ap5', 'apLead5', 'moveMs', 'ctl', 'keyHeld', 'smType', 'smFwd', 'smMs', 'castMs', 'stood', 'stoodMs', 'stoodAgo', 'stoodSeq', 'stoodSeqEnd', 'bodyTo', 'bodyDist', 'fwdTo', 'stanceMs', 'mtsPrev2Cmd', 'mtsPrev2Ms', 'fpWas', 'fpNow', 'tpWas', 'tpNow', 'fFlags', 'fVel', 'echo', 'trail', 'hit', 'hitAt', 'mtsPrevDist', 'turns', 'motion', 'tp']);
+    expect(keys.slice(keys.indexOf('transition') + 1)).toEqual(['cell', 'fromCell', 'land', 'sentNearMs', 'sentNearDist', 'contactSent', 'contactMs', 'apMs', 'groundDz', 'airborne', 'animAirborne', 'recallMs', 'diedMs', 'useMs', 'mtsMs', 'mtsDist', 'jumpMs', 'mtsDz', 'mtsVia', 'mtsFirst', 'apDist', 'apTo', 'mtsCmd', 'mtsPrevCmd', 'mtsPrevMs', 'mts5', 'ap5', 'apLead5', 'moveMs', 'ctl', 'keyHeld', 'smType', 'smFwd', 'smMs', 'ownMove', 'castMs', 'stood', 'stoodMs', 'stoodAgo', 'stoodSeq', 'stoodSeqEnd', 'bodyTo', 'bodyDist', 'fwdTo', 'stanceMs', 'mtsPrev2Cmd', 'mtsPrev2Ms', 'fpWas', 'fpNow', 'tpWas', 'tpNow', 'fFlags', 'fVel', 'echo', 'trail', 'hit', 'hitAt', 'mtsPrevDist', 'turns', 'motion', 'tp']);
     // Junk in each new field is nulled.
     const junk = sanitizeClientPortal({ ...sent, cell: 'C98C0021', fromCell: 'holtburg', contactSent: 1, contactMs: -4, apMs: 1e12, groundDz: 'high', airborne: 'yes', animAirborne: 0 }) as unknown as Record<string, unknown>;
     expect(junk).toMatchObject({ cell: null, fromCell: null, contactSent: null, contactMs: null, apMs: null, groundDz: null, airborne: null, animAirborne: null });
@@ -537,7 +537,7 @@ describe('portal_unasked_move — the last MoveToState and Jump sent (TELEM.unas
     // The whole body: the three new keys and nothing else beside what was there.
     expect(Object.keys(e).sort()).toEqual([
       'airborne', 'animAirborne', 'apMs', 'build', 'cell', 'contactMs', 'contactSent', 'diedMs', 'dist', 'dz', 'eid', 'era', 'fromCell', 'land', 'sentNearMs', 'sentNearDist', 'groundDz',
-      'indoors', 'jumpMs', 'mtsDist', 'mtsDz', 'mtsFirst', 'mtsMs', 'mtsVia', 'outcome', 'apDist', 'apTo', 'mtsCmd', 'mtsPrevCmd', 'mtsPrevMs', 'mts5', 'ap5', 'apLead5', 'moveMs', 'ctl', 'keyHeld', 'smType', 'smFwd', 'smMs', 'castMs', 'stood', 'stoodMs', 'stoodAgo', 'stoodSeq', 'stoodSeqEnd', 'bodyTo', 'bodyDist', 'fwdTo', 'stanceMs', 'mtsPrev2Cmd', 'mtsPrev2Ms', 'fpWas', 'fpNow', 'tpWas', 'tpNow', 'fFlags', 'fVel', 'echo', 'trail', 'hit', 'hitAt', 'mtsPrevDist', 'turns', 'motion', 'recallMs', 'sameBlock', 'server', 'tp', 'trace', 'transition', 'useMs', 'via',
+      'indoors', 'jumpMs', 'mtsDist', 'mtsDz', 'mtsFirst', 'mtsMs', 'mtsVia', 'outcome', 'apDist', 'apTo', 'mtsCmd', 'mtsPrevCmd', 'mtsPrevMs', 'mts5', 'ap5', 'apLead5', 'moveMs', 'ctl', 'keyHeld', 'smType', 'smFwd', 'smMs', 'ownMove', 'castMs', 'stood', 'stoodMs', 'stoodAgo', 'stoodSeq', 'stoodSeqEnd', 'bodyTo', 'bodyDist', 'fwdTo', 'stanceMs', 'mtsPrev2Cmd', 'mtsPrev2Ms', 'fpWas', 'fpNow', 'tpWas', 'tpNow', 'fFlags', 'fVel', 'echo', 'trail', 'hit', 'hitAt', 'mtsPrevDist', 'turns', 'motion', 'recallMs', 'sameBlock', 'server', 'tp', 'trace', 'transition', 'useMs', 'via',
     ].sort());
   });
 
@@ -974,6 +974,35 @@ describe('portal_unasked_move — whose copy moved (TELEM.unasked-move-server-dr
     r.teleportArrived();
     r.serverMoved('blip', serverFramePoint(HILL, 100, 12, 20), { indoors: false, cell: HILL });
     expect(unasked()[1]).toMatchObject({ mts5: 0, ap5: 0, mtsCmd: null, mtsPrevCmd: null, smType: null, apDist: null, moveMs: null });
+  });
+
+  it('TELEM.unasked-move-own-moveto: the server\'s last walk order and what our body did with it, no portal watched (every era)', () => {
+    const p = (x: number) => ({ x, y: 12, z: 20 });
+    for (const era of ['eor', 'dm', 'ac1999']) {
+      const { r, clock, unasked, bodies } = wired(era);
+      const blip = () => { r.serverMoved('blip', serverFramePoint(HILL, 112, 12, 20), { indoors: false, cell: HILL }); return unasked()[unasked().length - 1].ownMove; };
+      const kept = () => (sanitizeClientPortal(JSON.parse(bodies[bodies.length - 1]) as Record<string, unknown>) as unknown as Record<string, unknown>).ownMove;
+      expect(blip(), era).toBeNull();
+      r.serverMovement(6, { started: true, at: p(100), target: p(125) });
+      clock.t += 2000;
+      expect(blip()).toEqual([6, 2000, 25, null, null, null]);
+      expect(kept()).toEqual([6, 2000, 25, null, null, null]);
+      // The server's own stop: smType says only that; the order it ended is still told, and that the body never moved.
+      r.moveToEnded(0x36, 'superseded', p(100));
+      r.ownServerMotion(0, 0);
+      clock.t += 600;
+      expect(blip()).toEqual([6, 2600, 25, 'superseded', 600, 0]);
+      expect(kept()).toEqual([6, 2600, 25, 'superseded', 600, 0]);
+      r.serverMovement(6, { started: false, at: p(100), target: null });
+      expect(blip()).toEqual([6, 0, null, 'not_started', 0, 0]);
+      r.teleportArrived();
+      expect(blip()).toBeNull();
+      const raw = JSON.parse(bodies[bodies.length - 1]) as Record<string, unknown>;
+      const san = (v: unknown) => (sanitizeClientPortal({ ...raw, ownMove: v }) as unknown as Record<string, unknown>).ownMove;
+      expect(san([6, 'x', 1, null, null, null])).toBeNull();
+      expect(san('6')).toBeNull();
+      expect(san([6, 5, 1e9, 'drop table', -1, 'far'])).toEqual([6, 5, null, null, null, null]);
+    }
   });
 
   it('the bridge keeps them, bounded, and nulls junk', () => {

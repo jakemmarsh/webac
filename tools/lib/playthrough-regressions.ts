@@ -296,6 +296,14 @@ export function coastFromSamples(samples: MoveSample[], fromT = -Infinity): Coas
   // a 529 ms frame, 2.18 m in the next one, 0.83 m after it; 6.4 m in all, as it should be). Nothing to judge.
   const frozen = Math.max(land.t - s[down - 1].t, down > 1 ? s[down - 1].t - s[down - 2].t : 0);
   if (frozen > 200) return `the page froze ${Math.round(frozen)} ms across the landing: run it again`;
+  // It flew into something: nothing slows a body in the air but a collision, so a flight at a run that ends at a crawl
+  // hit a tree or a wall and dropped (the 33cb5a0f7007 gate: 6.3 m/s, then 0.1 for 0.3 s against a pine). Not a coast.
+  const stepSpeed = (i: number): number => (s[i].t > s[i - 1].t ? Math.hypot(s[i].x - s[i - 1].x, s[i].z - s[i - 1].z) / ((s[i].t - s[i - 1].t) / 1000) : 0);
+  const air = Array.from({ length: down - up }, (_, k) => up + k).filter((i) => i > 0);
+  const crawl = air.slice(-2);
+  if (air.length >= 3 && Math.max(...air.map(stepSpeed)) >= 2 && crawl.every((i) => stepSpeed(i) < 0.5) && s[down - 1].t - s[crawl[0] - 1].t >= 100) {
+    return 'it ran into something in the air and dropped: run it again on open ground';
+  }
   // Over the whole flight and at least 120 ms (W is let go in the air, so the horizontal speed holds from the takeoff),
   // stepping back over any stalled frame just before it: a stall that catches up in one or several frames otherwise
   // reads as 147 m/s, 29.71 m/s (the 801ca10956ee gate, coast a normal 1.79 m) or 0 m/s.

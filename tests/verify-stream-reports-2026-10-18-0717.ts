@@ -477,7 +477,15 @@ describe('6. mana stones: inventory and gear say each one\'s charge, and an empt
     expect(text).toMatch(/gear out of mana \(its spells are off\): Bracelet #8000e96c: .*; your mana stones are all EMPTY \(Mana Stone #800034f4\): an empty stone gives nothing; charge it by using it on an item you don't need/);
   });
 
-  it('use_on an empty stone on the empty bracelet: "That item doesn\'t have enough Mana." is explained, not left as the bracelet\'s fault', async () => {
+  it('use_on an empty stone on the worn bracelet is refused before it is sent (BUG.agent-mana-stone-state, 2026-12-27)', async () => {
+    const r = await settle(api, host, api.useOnReported(STONE, BRACELET), 15_000);
+    expect(r?.ok).toBe(false);
+    expect(r?.message).toMatch(/^Mana Stone not used on Bracelet: the stone is EMPTY/);
+    expect(host.sent.filter((x) => x.startsWith('usewith'))).toEqual([]);
+  });
+
+  it('use_on an empty stone on an empty bracelet in the pack: "That item doesn\'t have enough Mana." is explained, not left as the bracelet\'s fault', async () => {
+    host.inv = host.inv.map((i) => (i.guid === BRACELET ? { ...i, where: 'main pack', slot: undefined } : i));
     host.useWithTarget = (s: number, t: number) => {
       host.sent.push(`usewith ${s.toString(16)} ${t.toString(16)}`);
       setTimeout(() => api.pushChat("That item doesn't have enough Mana.", 0x1a), 300);

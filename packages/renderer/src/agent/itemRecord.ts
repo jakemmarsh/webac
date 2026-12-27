@@ -127,3 +127,25 @@ export function withPublicDescription(rec: AgentAppraisal, pub: PublicDescriptio
   if (pub.cooldownDuration) float[167] ??= pub.cooldownDuration;
   return { ...rec, int, did, float };
 }
+
+/** PropertyInt ItemCurMana, UiEffects and Structure; ItemType ManaStone (ACE PropertyInt.cs, ItemType.cs). */
+const ITEM_CUR_MANA = 107, UI_EFFECTS = 18, STRUCTURE = 92, ITEM_TYPE_MANA_STONE = 0x80000;
+
+/**
+ * Keep an examination true to a later property update of its item. GDL and the AC1999 server tell an item's new
+ * ItemCurMana; ACE tells only a mana stone's glow (ManaStone.SetUiEffect: Magical when it takes a charge, none once it
+ * has given it), so a change of glow makes the examined mana of a stone unknown (BUG.agent-mana-stone-state: a stone
+ * examined empty, then charged, read EMPTY for half an hour). A kit's, lockpick's or essence's uses left (Structure) are
+ * told by every server as they go. True when the record changed.
+ */
+export function noteStatUpdate(recs: Map<number, AgentAppraisal>, guid: number, key: number, value: number, itemType: number | undefined): boolean {
+  const rec = recs.get(guid >>> 0);
+  if (!rec) return false;
+  const int = { ...rec.int };
+  if (key === ITEM_CUR_MANA || (key === STRUCTURE && int[STRUCTURE] !== undefined)) int[key] = value;
+  else if (key === UI_EFFECTS && ((itemType ?? 0) & ITEM_TYPE_MANA_STONE)) { delete int[ITEM_CUR_MANA]; if (int[UI_EFFECTS] !== undefined) int[UI_EFFECTS] = value; }
+  else return false;
+  // In its place: a Map keeps the key's position, so its age order (rememberAppraisal) stands.
+  recs.set(guid >>> 0, { ...rec, int });
+  return true;
+}

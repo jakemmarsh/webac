@@ -326,6 +326,18 @@ describe('running-jump-coast: the coast after landing (BUG.remote-running-jump-s
     if (typeof short === 'string') throw new Error(short);
     expect(judgeCoast(short)[0]).toMatch(/a dead stop/);
   });
+  // The 33cb5a0f7007 gate: "landed at 2.22 m/s, coasted 0.01 m": the jump ended against a pine and dropped.
+  it('a jump that ends against a tree in the air is run again, not judged; a dead stop at the landing still fails', () => {
+    // ms, z from the gate's own samples (27-jump-landed-samples.json), rebased.
+    const gate = [[1274, 3.63], [1366, 2.97], [1461, 2.44], [1554, 1.78], [1646, 1.26], [1752, 0.6, 0], [1847, 0, 0], [1938, 0, 0], [2030, 0, 0], [2120, 0, 0],
+      [2216, 0.01], [2310, 0.01], [2402, 0.01], [2495, 0.01], [2589, 0.01], [2683, 0.01], [2776, 0.01], [2866, 0.01]]
+      .map(([t, z, g = 1]) => ({ t, x: 0, z, g: g === 1 }));
+    expect(coastFromSamples(gate)).toMatch(/^it ran into something in the air/);
+    const all = jump(6.45), up = all.findIndex((s) => !s.g), down = all.findIndex((s, i) => i > up && s.g);
+    const dead = coastFromSamples(all.map((s, i) => (i <= down ? s : { ...s, x: all[down].x, z: all[down].z })));
+    if (typeof dead === 'string') throw new Error(dead);
+    expect(judgeCoast(dead)[0]).toMatch(/a dead stop/);
+  });
   // The 6d49d7ff3251 gate: "landed at 0.00 m/s, coasted 1.87 m" (a slow SwiftShader frame just before the landing).
   it('a landing frame longer than the 120 ms window is measured over that frame, not as 0 m/s', () => {
     const all = jump(6.54);

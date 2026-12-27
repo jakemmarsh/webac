@@ -291,7 +291,7 @@ describe('4. use_on one of six Tiny Mana Charges: only that one is gone, no "oth
     vi.spyOn(console, 'log').mockImplementation(() => {});
     host = new FakeHost();
     host.inv = [
-      ...CHARGES.map((guid) => ({ guid, name: 'Tiny Mana Charge', where: 'main pack', itemType: 0x80000, value: 350, burden: 50 } as AgentItem)),
+      ...CHARGES.map((guid) => ({ guid, name: 'Tiny Mana Charge', where: 'main pack', itemType: 0x80000, uiEffects: 0x1, value: 350, burden: 50 } as AgentItem)),
       { guid: HELM, name: 'Pathwarden Helm', where: 'equipped', slot: 'HeadWear', itemType: 0x2 } as AgentItem,
     ];
     for (const i of host.inv) host.add({ guid: i.guid, name: i.name, cell: null as unknown as number, x: 0, y: 0 });

@@ -124,7 +124,7 @@ describe('6. an item of yours named with which one ("Worn Goggles") resolves amo
     host = new FakeHost();
     host.me = { ...host.me, name: 'Claude Arcanist', level: 51 };
     host.inv = [
-      { guid: STONE, name: 'Moderate Mana Stone', where: 'main pack', itemType: 0x80000 },
+      { guid: STONE, name: 'Moderate Mana Stone', where: 'main pack', itemType: 0x80000, uiEffects: 0x1 },
       { guid: GOGGLES, name: 'Goggles', where: 'equipped', slot: 'Trinket', itemType: 0x8 },
     ] as never;
     api = new AgentApi(host);

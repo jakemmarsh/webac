@@ -558,6 +558,7 @@ export const PORTAL_ARRIVAL_HELD_ENDS = ['unhidden', 'teleport', 'left_world'] a
  * position sent / to where the server put us), `mtsCmd` / `mtsPrevCmd` / `mtsPrevMs` (the motion letters of the last
  * two MoveToStates), `mts5` / `ap5` (sent in the last 5 s), `moveMs`, `ctl`, `keyHeld`, `smType` / `smFwd` / `smMs` (the server's
  * last movement of our own body) and `castMs` (renderer UNASKED_MOVE has the reading).
+ * TELEM.unasked-move-own-moveto (2026-12-27): `ownMove`, the last MoveTo / TurnTo the server ordered of our own body.
  * TELEM.unasked-move-stood-why (2026-12-22): `stood` / `stoodMs` / `stoodAgo` (renderer telemetry/StandLedger.ts: the
  * last 300 ms+ in which the page's body stood though its commands asked it to move: cause letters + ms, total, ms since).
  * TELEM.unasked-move-stop-overshoot (2026-12-22): `bodyTo` / `bodyDist` (m from the page's body just before the
@@ -807,6 +808,8 @@ export interface ClientPortalUnaskedMoveEvent extends WorldIds {
   smType: number | null;
   smFwd: number | null;
   smMs: number | null;
+  /** TELEM.unasked-move-own-moveto — [type, ms, m to the target, end, ms since the end, m moved]. */
+  ownMove: [number, number, number | null, typeof PORTAL_MOVE_ENDS[number] | null, number | null, number | null] | null;
   castMs: number | null;
   /** TELEM.unasked-move-stood-why (2026-12-22) — renderer StandLedger: why our body last stood though asked to move, for how long, ms since. */
   stood: string | null;
@@ -911,6 +914,13 @@ function hitPlace(v: unknown): ClientPortalUnaskedMoveEvent['hitAt'] {
   const x = metres(v[1], 100_000, 2), y = metres(v[2], 100_000, 2);
   return x === null || y === null ? null : [uint(v[0], U32), x, y];
 }
+/** TELEM.unasked-move-own-moveto — a type and an age, or nothing. */
+function ownMove(v: unknown): ClientPortalUnaskedMoveEvent['ownMove'] {
+  if (!Array.isArray(v) || v.length !== 6) return null;
+  const type = uint(v[0], 255), ms = uint(v[1], 86_400_000);
+  return type === null || ms === null ? null
+    : [type, ms, metres(v[2], 100_000, 1), pick(v[3], PORTAL_MOVE_ENDS), uint(v[4], 86_400_000), metres(v[5], 100_000, 1)];
+}
 /** TELEM.unasked-move-landing — [m, m, m]; anything else is null. */
 function landing(v: unknown): ClientPortalUnaskedMoveEvent['land'] {
   if (!Array.isArray(v) || v.length !== 3) return null;
@@ -981,6 +991,7 @@ function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, 
       smType: uint(b.smType, 255),
       smFwd: uint(b.smFwd, 0xffff),
       smMs: uint(b.smMs, 86_400_000),
+      ownMove: ownMove(b.ownMove),
       castMs: uint(b.castMs, 86_400_000),
       stood: match(b.stood, STOOD_CODE),
       stoodMs: uint(b.stoodMs, 999_999),

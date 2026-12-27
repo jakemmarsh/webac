@@ -147,7 +147,7 @@ import { AgentApi, agentApiEnabled, agentStopMovingReason, automationUiEnabled, 
 import { createHostAttack } from './agent/hostAttack.js';
 import { agentBurdenPercent, agentBurdenText } from './agent/burdenLine.js';
 import { publicDescFields, rememberAppraisal } from './agent/inventoryRow.js';
-import { creatureVitals, withPublicDescription, type AgentAppraisal, type PublicDescription } from './agent/itemRecord.js';
+import { creatureVitals, noteStatUpdate, withPublicDescription, type AgentAppraisal, type PublicDescription } from './agent/itemRecord.js';
 import { weaponAuras } from './agent/ownFigures.js';
 import { skillKey, skillSpellLines } from './agent/spellFamilies.js';
 import { KnownSpellRows } from './agent/knownSpellRows.js';
@@ -12798,6 +12798,8 @@ async function main() {
         // SetStackSize @ 0058c2c0: a bare count goes where a 0x0197 does; a value or burden to the kept descriptions too.
         if (data.key === PropertyInt.StackSize) applySetStackSize(setStackSizeDeps, { guid: data.guid, stackSize: val });
         else if (STACK_FIGURE_INTS.has(data.key)) updateKeptStackRecords(data.guid, (rec) => { applyStackPropertyInt(rec, data.key, val); });
+        // The automation's examination of it follows (a mana stone charged or spent, an item's mana).
+        if (noteStatUpdate(agentAppraisals, data.guid, data.key, val, playerState.inventory.getItem(data.guid)?.itemType)) agentAppraisalsChanged(data.guid);
         if (playerState.inventory.applyPublicPropertyInt(data.guid, data.key, val)) {
           syncWornCopy(data.guid);
           inventoryDirty = true;

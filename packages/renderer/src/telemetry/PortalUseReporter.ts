@@ -487,6 +487,10 @@ export interface ArrivalContext { cell: number | null; nearObjects: number; obje
  *   nothing); `keyHeld`: a movement key or autorun was held then (CameraController.movementInputHeld), so `ctl` with
  *   it false = the key came up under server control and no stop was sent; `smType` / `smFwd` / `smMs`: the last non-autonomous movement the server sent for our own body (its
  *   MovementType, its forward command's low 16 bits, ms since). Our body does not follow a type-0 forward command.
+ * - `ownMove` (TELEM.unasked-move-own-moveto, 2026-12-27): the last MoveTo / TurnTo the server ordered of our own body,
+ *   `[type, ms since it came, m from the body to its target then, how our MoveToManager ended it (MoveToEnd; null: still
+ *   running), ms since that end, m the body had moved by then (or by the last order)]`. null: none since the arrival.
+ *   `smType` keeps only the last movement, so a server walk ended by its own stop read as a body that stood for no reason.
  * - `castMs`: ms since the last spell cast sent.
  * - `stood` / `stoodMs` / `stoodAgo` (TELEM.unasked-move-stood-why): the last run of frames (300 ms or more) in which our
  *   body stood though its movement commands asked it to move: why (StandLedger: cause letter + ms, largest first), how
@@ -746,6 +750,7 @@ export function velocitySize(x: number | undefined, y: number | undefined, z: nu
   return Number.isFinite(v) ? v : null;
 }
 /** TELEM.unasked-move-echo-trail */
+export type OwnMoveEntry = [type: number, ms: number, toM: number | null, end: MoveToEnd | null, endMs: number | null, movedM: number | null];
 export type EchoEntry = [ms: number, d: number | null, dz: number | null, ap: number | null];
 const ECHO_KEPT = 8;
 const ECHO_MAX_AGE_MS = 10_000;
@@ -1205,6 +1210,8 @@ export interface PortalUnaskedMoveEvent extends Ids {
   smType: number | null;
   smFwd: number | null;
   smMs: number | null;
+  /** TELEM.unasked-move-own-moveto — see UNASKED_MOVE. */
+  ownMove: OwnMoveEntry | null;
   castMs: number | null;
   /** TELEM.unasked-move-stood-why — see UNASKED_MOVE and StandLedger. */
   stood: string | null;
@@ -1358,6 +1365,9 @@ const dist3 = (a: MovePoint | null, b: MovePoint | null): number | null => (a &&
 const pkOf = (v: number | null | undefined): number | null =>
   (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0xffffffff ? v : null);
 /** A MoveToManager completion status (CleanUpAndCallWeenie) with no named caller, as a MOVE_TO_ENDS token. */
+/** m between two points, to 0.1; null when one is unknown. */
+const pointsApart = (a: MovePoint | null, b: MovePoint | null): number | null =>
+  (a && b ? Math.min(99_999, Math.round(Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) * 10) / 10) : null);
 function endOfStatus(status: number): MoveToEnd {
   switch (u32(status)) {
     case 0: return 'arrived';
@@ -1578,6 +1588,11 @@ export class PortalUseReporter {
    * counts move.
    */
   serverMovement(type?: number, start?: { started: boolean; at: MovePoint | null; target: MovePoint | null }): void {
+    if (type !== undefined && Number.isFinite(type)) {
+      const at0 = finitePoint(start?.at), t = this.now();
+      this.ownMove = { type: u32(type), at: t, from: at0, target: finitePoint(start?.target), end: null, endAt: null, movedM: null };
+      if (start && !start.started) { this.ownMove.end = 'not_started'; this.ownMove.endAt = t; this.ownMove.movedM = 0; }
+    }
     const w = this.watch;
     if (!w) { this.lateReply('server_move', type === undefined || !Number.isFinite(type) ? null : u32(type)); return; }
     const at = this.now();
@@ -1604,10 +1619,25 @@ export class PortalUseReporter {
    * A move the watch never saw start (it began before the watch) is ignored.
    */
   moveToEnded(status: number, reason: MoveToStopReason | null, at: MovePoint | null): void {
+    const own = this.ownMove;
+    if (own && own.end === null) {
+      own.end = reason ?? endOfStatus(status);
+      own.endAt = this.now();
+      own.movedM = pointsApart(own.from, finitePoint(at));
+    }
     const w = this.watch;
     const rec = w?.move;
     if (!w || !rec || rec.end !== null) return;
     this.endMove(w, rec, reason ?? endOfStatus(status), finitePoint(at), this.now());
+  }
+
+  /** TELEM.unasked-move-own-moveto — kept with or without a portal watch. */
+  private ownMove: { type: number; at: number; from: MovePoint | null; target: MovePoint | null; end: MoveToEnd | null; endAt: number | null; movedM: number | null } | null = null;
+  private ownMoveEntry(now: number): OwnMoveEntry | null {
+    const o = this.ownMove;
+    if (!o) return null;
+    const ms = (t: number): number => Math.min(86_400_000, Math.max(0, Math.round(now - t)));
+    return [Math.min(255, o.type), ms(o.at), pointsApart(o.from, o.target), o.end, o.endAt === null ? null : ms(o.endAt), o.movedM];
   }
 
   private endMove(w: Watch, rec: MoveRecord, end: MoveToEnd, at: MovePoint | null, now: number): void {
@@ -1803,6 +1833,7 @@ export class PortalUseReporter {
       smType: s.smType,
       smFwd: s.smFwd,
       smMs: since(s.smAt),
+      ownMove: this.ownMoveEntry(at),
       castMs: since(s.castAt),
       ...this.stand.read(at),
       bodyTo: dOrNull(sentDistance(body, to)),
@@ -1834,7 +1865,7 @@ export class PortalUseReporter {
    * OBS.portal-fail-teleport-state — the position update after a PlayerTeleport was applied (main.ts
    * handleTeleportToPosition; the player's own CreateObject in the world too). The contact history starts again.
    */
-  teleportArrived(): void { this.ledger.arrivalPlaced(this.now()); this.sends = noSends(); this.asked = nothingAsked(); this.echoes = []; this.trail.clear(); this.lastHit.clear(); }
+  teleportArrived(): void { this.ledger.arrivalPlaced(this.now()); this.sends = noSends(); this.ownMove = null; this.asked = nothingAsked(); this.echoes = []; this.trail.clear(); this.lastHit.clear(); }
 
   /** OBS.portal-fail-teleport-state — the LoginComplete game action went to the connection. */
   loginCompleteSent(via: TeleportLcVia | null = null): void { this.ledger.loginCompleteSent(this.now(), via); }

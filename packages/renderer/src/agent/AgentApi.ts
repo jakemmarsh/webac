@@ -6185,22 +6185,35 @@ export class AgentApi {
   }
 
   /**
-   * A mana stone's charge (ItemType ManaStone 0x80000): the mana its appraisal says it holds (ItemCurMana 107), empty when
-   * an appraisal carries none (ACE ManaStone keeps ItemCurMana null until it drains an item), else its glow (UiEffects
-   * Magical 0x1, which ACE ManaStone.SetUiEffect sets when it takes a charge and clears when it gives it away). Arcanist
-   * used two empty stones on his empty bracelets and read "That item doesn't have enough Mana" (Aerbax Haven, 2026-10-18).
+   * A mana stone's charge (ItemType ManaStone 0x80000): the mana its appraisal says it holds (ItemCurMana 107, dropped
+   * when its glow changes: itemRecord.ts noteStatUpdate), else its glow. ACE ManaStone.SetUiEffect lights it (UiEffects
+   * Magical 0x1) when it takes a charge and clears it when it gives it away, and every stone the world DB makes charged
+   * glows. No glow is empty, as retail's own drain question reads it (TargetedUsageConfirmation_ManaStone @ 00566140):
+   * a looted stone with no word of its charge was taken for a charged one and destroyed worn Loafers (JawnTide,
+   * 2026-12-27). Arcanist used two empty stones on his empty bracelets (Aerbax Haven, 2026-10-18).
    */
   private withStoneCharge(it: AgentItem): AgentItem {
     if (((it.itemType ?? 0) & AgentApi.ITEM_TYPE_MANA_STONE) === 0) return it;
     const d = this.appraisalOf(it.guid);
     const eff = d?.float?.[87];
     const efficiency = eff !== undefined ? { efficiency: eff } : {};
-    if (d) {
-      const cur = d.int[107];
-      return { ...it, manaStone: cur !== undefined && cur > 0 ? { charged: true, mana: cur, ...efficiency } : { charged: false, ...efficiency } };
-    }
-    if (it.uiEffects === undefined) return it;
-    return { ...it, manaStone: { charged: (it.uiEffects & 0x1) !== 0 } };
+    const cur = d?.int[107] ?? 0;
+    if (cur > 0) return { ...it, manaStone: { charged: true, mana: cur, ...efficiency } };
+    return { ...it, manaStone: { charged: ((it.uiEffects ?? 0) & 0x1) !== 0, ...efficiency } };
+  }
+
+  /**
+   * An empty mana stone used on something you wear: the server drains the item into the stone and DESTROYS it (ACE
+   * ManaStone.HandleActionUseOnTarget takes it off you to do so). Retail asked first (TargetedUsageConfirmation_ManaStone
+   * @ 00566140); these uses go straight to the server, so they are refused, with how to do it on purpose. Null: go ahead.
+   */
+  private drainsWorn(item: number, target: number): AgentResult | null {
+    const inv = this.inventory();
+    const stone = inv.find((x) => x.guid >>> 0 === item >>> 0);
+    if (!stone?.manaStone || stone.manaStone.charged) return null;
+    const worn = inv.find((x) => x.guid >>> 0 === target >>> 0 && x.where === 'equipped');
+    if (!worn) return null;
+    return { ok: false, message: `${stone.name} not used on ${worn.name}: the stone is EMPTY, so it would drain ${worn.name}, which you are wearing, and DESTROY it. To refill what you wear use a charged stone (ac_inventory filter=manastone shows each one's charge). If you do want ${worn.name} destroyed for its mana, ac_unequip it first.` };
   }
   /** ItemType.ManaStone (ACE ItemType.cs). */
   static readonly ITEM_TYPE_MANA_STONE = 0x00080000;
@@ -8262,6 +8275,8 @@ export class AgentApi {
     if (typeof i !== 'number') return i;
     const t = this.need(target, 'any', 'target');
     if (typeof t !== 'number') return t;
+    const drains = this.drainsWorn(i, t);
+    if (drains) return drains;
     const itemName = this.nameOf(i), targetName = this.nameOf(t);
     // A target out in the world (a fellow to heal, a door to unlock) is walked to by the server, in 15 s at most: up to it
     // first when that walk can't make it or a wall is in its line, as ac_use does (approach; ownWalkFirst).
@@ -8305,6 +8320,8 @@ export class AgentApi {
     const since = this.seqN;
     const weN = this.weenieErrorN;
     const doneN = this.useDoneN;
+    // The target's mana before this, off its last examination (manaPouredLine).
+    const manaBefore = this.appraisalOf(t)?.int[107];
     const mark = this.useMark();
     if (!this.useItemWith(i, t)) {
       const said = this.replyLines(since);
@@ -8336,7 +8353,8 @@ export class AgentApi {
     }
     const gaveUp = this.serverWalkGaveUpNote(out, weN, t, targetName);
     if (gaveUp) return { ok: false, message: [`${head}:`, ...out.map((l) => `  ${l}`), `  ${gaveUp.replace(/use it again/, `use ${itemName} on it again`)}`].join('\n') };
-    const poured = await this.manaPouredLine(t, out);
+    this.lookAfterMana(i, t, out);
+    const poured = await this.manaPouredLine(t, out, manaBefore);
     // An empty mana stone used on an item with no mana (ACE ManaStone: ItemCurMana null, the target's 0): the stone was
     // empty, not the item short. Said, with how one is charged.
     const src = this.inventory().find((x) => x.guid === i);
@@ -8930,6 +8948,8 @@ export class AgentApi {
     if (typeof i !== 'number') return i;
     const t = this.need(target, 'any', 'target');
     if (typeof t !== 'number') return t;
+    const drains = this.drainsWorn(i, t);
+    if (drains) return drains;
     // A kit on yourself from a stance with no bandaging motion (peaceForKit; this call can't wait for a stance change).
     const me = this.selfNow();
     if (me && (t >>> 0) === (me.guid >>> 0) && me.combatMode !== 'peace' && this.isHealingKit(i) && this.host.stanceHasMotion?.(MOTION_SKILL_HEAL_SELF) === false) {
@@ -8961,6 +8981,8 @@ export class AgentApi {
       if (typeof g !== 'number') return g;
       t = g;
     }
+    const drains = t !== null ? this.drainsWorn(i, t) : null;
+    if (drains) return drains;
     const me = this.selfNow()?.guid;
     const u = this.host.object(i)?.useability;
     const plain = t === null || (t === me && u !== undefined && !isUseableTargeted(u));
@@ -11676,10 +11698,23 @@ export class AgentApi {
   }
 
   /**
-   * After a mana stone poured into a wielded item ("The Mana Stone gives 288 points of mana to the Tower Shield."):
-   * its mana and whether its spells are on, from a quiet appraisal, and the re-wield when they are off.
+   * After a mana stone drained an item or gave its mana: the stone, and every worn item when it was used on yourself, are
+   * examined again in the background, since ACE tells neither's new mana (only the stone's glow).
    */
-  private async manaPouredLine(target: number, lines: string[]): Promise<string[]> {
+  private lookAfterMana(stone: number, target: number, lines: string[]): void {
+    if (!lines.some((l) => /\b(?:drains|gives) [\d,]+ points of mana\b/i.test(l))) return;
+    const self = target >>> 0 === (this.selfNow()?.guid ?? -1) >>> 0;
+    for (const it of this.hostInventory()) {
+      if (it.guid >>> 0 === stone >>> 0 || (self && it.where === 'equipped' && this.appraisalOf(it.guid)?.int[108])) this.host.appraise(it.guid, true);
+    }
+  }
+
+  /**
+   * After a mana stone poured into a wielded item ("The Mana Stone gives 288 points of mana to the Tower Shield."):
+   * its mana and whether its spells are on, from a quiet appraisal, and the re-wield when they are off. `before`: the mana
+   * it had when last examined; above 0, with no word of it running out, its spells never went off for want of mana.
+   */
+  private async manaPouredLine(target: number, lines: string[], before: number | undefined): Promise<string[]> {
     const it = this.hostInventory().find((i) => i.guid === target);
     if (!it || it.where !== 'equipped' || !lines.some((l) => /\bgives [\d,]+ points of mana to\b/i.test(l))) return [];
     let d = this.host.appraisalData?.(target) ?? null;
@@ -11695,7 +11730,13 @@ export class AgentApi {
     const onYou = new Set(this.hostActiveSpells().map((e) => e.spellId).filter((x): x is number => x !== undefined));
     const t = this.host.spellTableData?.();
     const nm = (id: number): string => t?.spells.get(id)?.name ?? `spell ${id}`;
-    const off = own.filter((id) => !onItem.has(id) && !onYou.has(id));
+    // The server lists only the strongest spell of each category (ACE EnchantmentManager.GetEnchantments, top layer): the
+    // item's own Bane under your stronger one is on, and unlisted.
+    const over = (id: number): boolean => {
+      const own1 = t?.spells.get(id);
+      return !!own1 && [...onItem, ...onYou].some((x) => { const s1 = t!.spells.get(x); return !!s1 && s1.category === own1.category && s1.power >= own1.power; });
+    };
+    const off = own.filter((id) => !onItem.has(id) && !onYou.has(id) && !over(id));
     const wentOut = this.manaOut.has(target >>> 0);
     const head0 = `${it.name} now: ${mana || 'mana unknown'}`;
     // Other worn pieces still out of mana: a stone used on one item gives it only what it lacks, and the rest of the charge
@@ -11707,6 +11748,7 @@ export class AgentApi {
     const head = head0 + share;
     if (!own.length) return [head];
     if (!off.length && !wentOut) return [`${head}; its spells are on: ${own.map(nm).join(', ')}`];
+    if (!wentOut && before !== undefined && before > 0) return [`${head}; not seen on: ${off.map(nm).join(', ')} (it had mana before this, so it had not run out: a proc or cast-on-use spell, or a requirement you don't meet)`];
     const list = off.length ? off : own;
     return [`${head}; its spells are OFF: ${list.map(nm).join(', ')}`, `(${this.manaOutAdvice(it.name, d.int[107])})`];
   }

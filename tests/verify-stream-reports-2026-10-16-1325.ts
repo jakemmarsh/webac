@@ -206,7 +206,7 @@ describe('5. a wielded item out of mana: its mana and its spells, and the re-wie
     api = new AgentApi(host);
     host.inv = [
       { guid: SHIELD, name: 'Tower Shield', where: 'equipped', slot: 'Shield', itemType: 0x2, uiEffects: 0x1 },
-      { guid: STONE, name: 'Mana Stone', where: 'main pack', itemType: 0x80000 },
+      { guid: STONE, name: 'Mana Stone', where: 'main pack', itemType: 0x80000, uiEffects: 0x1 }, // charged: it glows
     ];
     host.appraisalDatas.set(SHIELD, { int: { 107: 0, 108: 1089 }, float: {}, string: {}, bool: {}, did: {}, spells: [], spellIds: [IMPEN, BANE], activeSpellIds: [] });
   });

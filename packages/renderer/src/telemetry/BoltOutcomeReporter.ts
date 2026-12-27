@@ -48,6 +48,12 @@ const SPOT_MS = 60_000;
 /** Launch and Explode sent in the create's own server tick arrive together; this allows for the link. */
 const AT_ONCE_MS = 150;
 const AT_TARGET_M = 2;
+/**
+ * A GDL-family server (Dark Majesty worlds, AC1999) explodes a bolt itself once it is the spell's range from the caster
+ * (CSpellProjectile::Tick, SpellProjectile.cpp), and that range is capped at 75 m (DetermineSpellRange). It hit nothing.
+ * The bolt starts about 1 m out and the check runs once a tick, so the flight reads 74.3 to 75.0 m (prod, 2026-12-27).
+ */
+const RANGE_END_M = [73.5, 77] as const;
 
 const PS_LAUNCH = 4, PS_EXPLODE = 5; // PlayScript.Launch / Explode: the same number in every era
 
@@ -506,6 +512,9 @@ function readOf(w: Watch, b: Bolt | null): BoltRead {
   }
   const flown = gap(b.from, b.last), end = b.explode ?? (b.end === 'state' ? b.state : null);
   if (end !== null && end <= AT_ONCE_MS && flown < 0.5) return b.ethereal ? 'born_hit' : 'born_blocked';
-  if (end !== null) return flat(b.last, w.targetLast) <= AT_TARGET_M ? 'at_target' : 'hit_thing';
+  if (end !== null) {
+    if (flat(b.last, w.targetLast) <= AT_TARGET_M) return 'at_target';
+    return flown >= RANGE_END_M[0] && flown <= RANGE_END_M[1] ? 'expired' : 'hit_thing';
+  }
   return b.end === 'delete' ? 'expired' : 'unclear';
 }
