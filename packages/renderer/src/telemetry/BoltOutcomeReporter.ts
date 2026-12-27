@@ -145,7 +145,9 @@ interface Watch {
   words: number | null; comps: number | null; done: number | null;
   turn: number | null; turns: number; gesture: number | null; gestures: number;
   movedAgo: number | null; movedKind: string | null; movesAfter: number; stopSent: boolean;
-  sinceFail: number | null; overlap: number; busyAnswers: number; notBefore: number;
+  sinceFail: number | null; overlap: number; busyAnswers: number;
+  /** "Too busy" WeenieErrors of later presses whose UseDone of 0 is still to come (the GDL family's refusal shape). */
+  busyDoneOwed: number; notBefore: number;
   bolts: Bolt[]; otherBolts: number; other: { m: number; toTarget: number; toUs: number } | null;
   lone: Map<number, { launch: number | null; explode: number | null }>;
   crowd: [number, number, number, number];
@@ -216,7 +218,7 @@ export class BoltOutcomeReporter {
         manaSent: mana, manaLow: mana, manaAt: null, drained: false, words: null, comps: null, done: null,
         turn: null, turns: 0, gesture: null, gestures: 0,
         movedAgo: c.move.n ? now - c.move.at : null, movedKind: c.move.n ? c.move.kind : null, movesAfter: 0, stopSent: this.move.n > c.move.n,
-        sinceFail: this.failAt === null ? null : now - this.failAt, overlap: 0, busyAnswers: 0, notBefore: 0,
+        sinceFail: this.failAt === null ? null : now - this.failAt, overlap: 0, busyAnswers: 0, busyDoneOwed: 0, notBefore: 0,
         bolts: [], otherBolts: 0, other: null, lone: new Map(), crowd: [0, 0, 0, 0],
       };
       this.watches.push(watch);
@@ -266,7 +268,11 @@ export class BoltOutcomeReporter {
     this.guard(() => {
       if (code === WeenieError.YourSpellFizzled) this.failAt = this.now(); // a self spell's too
       const w = this.unanswered();
-      if (!w || !code || (code === WeenieError.YoureTooBusy && w.overlap > w.busyAnswers)) return;
+      if (!w || !code) return;
+      // A later press refused as too busy. The GDL family (AC1999, Dark Majesty) follows it with a UseDone of 0, which is
+      // that press's, not the bolt's: read as the cast's answer, the bolt's own fizzle came after it and was missed, and a
+      // fizzled cast read `no_bolt` (AC1999, 2026-12-27, three by hand with `overlap=1` and `doneMs` 271-370).
+      if (code === WeenieError.YoureTooBusy && w.overlap > w.busyAnswers) { w.busyAnswers++; w.busyDoneOwed++; return; }
       this.refused();
     });
   }
@@ -275,6 +281,7 @@ export class BoltOutcomeReporter {
     this.guard(() => {
       const w = this.unanswered();
       if (!w) { if (code !== WeenieError.YoureTooBusy) this.otherAt = null; return; } // too busy: an extra press's, the cast's own is still to come
+      if (w.busyDoneOwed > 0 && (code === 0 || code === WeenieError.YoureTooBusy)) { w.busyDoneOwed--; return; } // after its WeenieError
       if (code === WeenieError.YoureTooBusy && w.overlap > w.busyAnswers) { w.busyAnswers++; return; } // the later press's answer
       if (w.overlap > w.busyAnswers) this.otherAt = this.now(); // a press the server queued runs now
       if (code) { this.refused(); return; }
