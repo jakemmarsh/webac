@@ -68,6 +68,7 @@ import { fullSchoolName } from './macro/vtMacro.ts';
 import { HIT_ENVIRONMENT } from './macro/targetTracker.ts';
 import { magicSkillChance } from './magicChance.ts';
 import { coinsOf, moneyLine, noteFaceOf, pctBelowText, slotHogs, suppliesText, tradeNotesOf, type TradeNotes } from './format.ts';
+import { BOLT_REACHED, CAST_OUTCOME, MANA_DRAINED, incomingCombat } from './castLines.ts';
 import { parseOwnHitLine, ZeroHitRun, ZERO_HITS_TO_STOP, ZERO_HITS_TO_STOP_ATTACK } from './ownHitLine.ts';
 import type {
   AgentChatKind, AgentChatLine, AgentDialog, AgentEvent, AgentTrade, AgentTracePoint, AgentVendor, AgentItem, AgentObject, AgentObjectKind, AgentObservation,
@@ -1380,21 +1381,8 @@ const WIELD_REFUSED_FOR_YOU = /not skilled enough to use that|not powerful enoug
 /** AutoSort's refusals over what you wear ("You must remove your Breeches to wear that", "You're already wearing a trinket."): held until what you wear changes. */
 const WEAR_REFUSED_BY_GEAR = /must remove your .* to wear that|already wearing/i;
 const INVENTORY_REFUSAL = /can't be|cannot|can not|you can only|too busy|too encumbered|unable to|not experienced enough|not skilled enough|not powerful enough|another race|must unwield|already wearing|you need|you must/i;
-/** A cast's outcome among its reply lines (AgentApi.castOnce waits for one): it landed, fizzled, was refused or resisted, did damage, restored or drained a vital, or the target died. */
-const CAST_OUTCOME = /you cast|fizzle|do not have|don't have|don't know that spell|can't|cannot|not enough|unable|refuse|too busy|out of range|resists?|you fail to affect|invalid target|you are not|your spell|\bpoints? with\b|\byou (?:restore|drain) [\d,]+ points? of\b|hit the environment|you've earned [\d,]+ experience/i;
-/** Your bolt got to its target: its damage line, or the target's resist (ACE SpellProjectile.OnCollideObject, WorldObject_Magic TryResistSpell). */
-const BOLT_REACHED = /\bpoints? with\b|resists your spell/i;
 /** ACE Player.OnExhausted's transient line: your stamina reached 0. Not a cast's outcome (it comes with the swings at you). */
 const EXHAUSTED_LINE = /^you're exhausted!?$/i;
-/** A combat line about something hitting (or missing) you: "Drudge Servant stabs your lower arm for 11 points…",
- *  "Critical hit! Lich scorches you for 30 points with Flame Bolt II.", "You evaded Drudge Servant!", "You resist the spell
- *  cast by Lich". */
-const incomingCombat = (line: string): boolean => {
-  // After retail's prefixes (CombatDialog: "Critical hit!", "Sneak Attack!", …), your own lines start "You …".
-  const l = line.replace(/^(?:[A-Z][\w ]*! )+/, '');
-  return /^you (?:evaded|resist(?:ed)?)\b/i.test(l) || (!/^you\b/i.test(l) && /\byour?\b/i.test(l) && /\bfor [\d,]+ points?\b/i.test(l));
-};
-
 /** A loot filter's answer for one item: take it, leave it, or ask again (it is being examined). */
 export type LootDecision = 'take' | 'skip' | 'wait';
 
@@ -1841,7 +1829,7 @@ export class AgentApi {
    * Bolts at a target that did nothing the server told of, by target: where you and it stood, how many, when.
    * Two from the same spots and the next is refused ({@link boltMissRefusal}).
    */
-  private boltMisses = new Map<number, { mx: number; my: number; tx: number; ty: number; n: number; at: number; name: string; seq: number }>();
+  private boltMisses = new Map<number, { mx: number; my: number; tx: number; ty: number; n: number; at: number; name: string; seq: number; words: boolean }>();
   private attackTarget = 0;
   /** Each melee / missile attack order's number (attack()): a replaced fight lets go of its target only while it is the latest. */
   private attackOrderN = 0;
@@ -10059,6 +10047,9 @@ export class AgentApi {
     if (tg && tg !== me && s.range && lines.some((l) => /out of range/i.test(l))) lines.push(`(${this.reachNote(s, tg, this.spellDistanceTo(tg))}${this.movedOffNote(s, sentDist, this.spellDistanceTo(tg))})`);
     // (The target died with nothing said: the kill was the outcome, yours or another's.)
     if (!lines.length) return { ok: true, message: `${head} (${died() ? `${tname} died or went as it was cast; nothing else was said` : 'the server took its mana, and no line about it has come yet: ac_wait for the result'})` };
+    // BUG.ace-bolts-silent-after-cast-walk — its spell words were seen. Without them the only sign of a cast can be mana
+    // that something else drained ({@link MANA_DRAINED}), so no wall is blamed for a bolt that may never have left.
+    const wordsSeen = lines.some((l) => /^You say, /.test(l));
     // The outcome first (a fizzle, a resist, the damage, the kill), then the rest: a fizzle printed last after the
     // incantation was cut off by \`| head\` and read as a landed buff (Arcanist, 2026-10-12). Lines about what hit YOU
     // meanwhile are not the cast's outcome.
@@ -10073,9 +10064,9 @@ export class AgentApi {
       const o = this.host.object(tg), m = this.me();
       const d = o && o.cell && m ? Math.hypot(toGlobal(o.cell, o.x, o.y).x - m.g.x, toGlobal(o.cell, o.x, o.y).y - m.g.y) : null;
       const block = this.boltBlockNote(tg);
-      const n = this.noteBoltMiss(tg, tname);
+      const n = this.noteBoltMiss(tg, tname, wordsSeen);
       boltNoHit = true;
-      const close = d !== null && d < AgentApi.BOLT_CLOSE_M ? this.closeBoltMissNote(tg) : null;
+      const close = !wordsSeen ? this.uncastBoltNote(lines) : d !== null && d < AgentApi.BOLT_CLOSE_M ? this.closeBoltMissNote(tg) : null;
       verdict = `no hit seen: no damage line came for it${d !== null ? ` (${tname} is ${d.toFixed(1)} m away)` : ''}${block ? `: ${block}` : close ? `: ${close}` : "; the bolt flew past or into something, or the server didn't count it"}`;
       if (n >= AgentApi.BOLT_MISS_REFUSE && !block) verdict += `. ${n} from here now: the next cast at it from this spot is refused until you or it move`;
     } else if (tg && tg !== me && s.projectile && key.some((l) => BOLT_REACHED.test(l))) {
@@ -10324,7 +10315,7 @@ export class AgentApi {
    * BOLT_LATE_LINE_MS of its answer: "You scorch <tg> for N points with …" or "<tg> resists your spell". The lines name
    * a creature, never which one; that close behind it can only be this bolt's (the next is still being cast).
    */
-  private boltMissesOf(tg: number): { mx: number; my: number; tx: number; ty: number; n: number; at: number } | null {
+  private boltMissesOf(tg: number): { mx: number; my: number; tx: number; ty: number; n: number; at: number; words: boolean } | null {
     const prev = this.boltMisses.get(tg);
     if (!prev) return null;
     const name = prev.name.toLowerCase();
@@ -10342,13 +10333,13 @@ export class AgentApi {
   static readonly BOLT_LATE_LINE_MS = 2000;
 
   /** Count a bolt at `tg` that did nothing; the count from these spots (a move by either of you restarts it). */
-  private noteBoltMiss(tg: number, name: string): number {
+  private noteBoltMiss(tg: number, name: string, words: boolean): number {
     const at = this.boltSpots(tg);
     if (!at) return 0;
     const prev = this.boltMissesOf(tg);
     const same = prev && this.host.now() - prev.at < 60_000 && Math.hypot(prev.mx - at.mx, prev.my - at.my) < 0.75 && Math.hypot(prev.tx - at.tx, prev.ty - at.ty) < 0.75;
     const n = same ? prev!.n + 1 : 1;
-    this.boltMisses.set(tg, { ...at, n, at: this.host.now(), name, seq: this.seqN });
+    this.boltMisses.set(tg, { ...at, n, at: this.host.now(), name, seq: this.seqN, words });
     return n;
   }
 
@@ -10367,6 +10358,16 @@ export class AgentApi {
     return `it is close enough to claw you, but the server has a wall or door between you that your client doesn't show, or has it somewhere else (claws reach through a wall; a bolt can't; another monster standing between is not it, as a bolt passes every creature but its target). Step back about 3 m${away ? ` (walk_to "3m ${away}")` : ''} so it follows you into the open, then cast`;
   }
 
+  /**
+   * A bolt that did nothing and whose spell words were never seen (BUG.ace-bolts-silent-after-cast-walk): what was
+   * seen, and no wall. Every server says the words as the windup starts (ACE Player_Magic.CreatePlayerSpell →
+   * DoSpellWords), after it has turned you to the target.
+   */
+  private uncastBoltNote(lines: readonly string[] = []): string {
+    const drained = lines.some((l) => MANA_DRAINED.test(l)) ? '; your mana fell, but something drained mana from you meanwhile' : '';
+    return `no spell words of yours were seen for it, so the server may not have cast it${drained}. Step a few metres away and cast again`;
+  }
+
   /** Why a bolt at `tg` would go the way the last {@link BOLT_MISS_REFUSE} did (same spots, nothing landed), or null. */
   private boltMissRefusal(tg: number): string | null {
     const prev = this.boltMissesOf(tg), at = this.boltSpots(tg);
@@ -10375,7 +10376,7 @@ export class AgentApi {
     const d = Math.hypot(at.tx - at.mx, at.ty - at.my);
     const name = this.nameOf(tg);
     const away = compassWord(at.mx - at.tx, at.my - at.ty);
-    return `${prev.n} bolts from here at ${name} (${d.toFixed(1)} m away) did no damage you were told of, and you and it haven't moved: another would go the same way. ${d < AgentApi.BOLT_CLOSE_M ? this.closeBoltMissNote(tg).replace(/^i/, 'I') : `Step round (walk_to "3m ${away}" or to one side) or pick another target, then cast`}`;
+    return `${prev.n} bolts from here at ${name} (${d.toFixed(1)} m away) did no damage you were told of, and you and it haven't moved: another would go the same way. ${!prev.words ? this.uncastBoltNote().replace(/^n/, 'N').replace('for it,', 'for the last one,') : d < AgentApi.BOLT_CLOSE_M ? this.closeBoltMissNote(tg).replace(/^i/, 'I') : `Step round (walk_to "3m ${away}" or to one side) or pick another target, then cast`}`;
   }
 
   private boltBlockNote(tg: number): string | null {
@@ -10869,7 +10870,8 @@ export class AgentApi {
           const d = o && o.cell && m ? Math.hypot(toGlobal(o.cell, o.x, o.y).x - m.g.x, toGlobal(o.cell, o.x, o.y).y - m.g.y) : null;
           const where = d !== null ? ` (${name} ${d.toFixed(1)} m away)` : '';
           const block = this.boltBlockNote(tg);
-          const close = !block && d !== null && d < AgentApi.BOLT_CLOSE_M ? this.closeBoltMissNote(tg) : null;
+          const close = block ? null : !info.lines.some((l) => /^You say, /.test(l)) ? this.uncastBoltNote(lines)
+            : d !== null && d < AgentApi.BOLT_CLOSE_M ? this.closeBoltMissNote(tg) : null;
           // The server sent no damage, resist or kill line for this bolt: nothing landed that you were told of. Close in,
           // the cast's own line says why it can miss there (the repeat's end said it only after two).
           casts.push(`no hit seen: no damage line${where}${block ? `: ${block}` : close ? `: ${close}` : ''}`);

@@ -6,7 +6,7 @@
  * then runs the game with HUD, terrain, models, and game logic.
  */
 import { currentFeetHeight, arrivalGroundSeed, pendingArrivalFor, frameGroundFallback } from './world/ArrivalFeet.js';
-import { outdoorGroundY, floorSearchFromY, traceGroundAlongPath, interiorGroundY, objectLandingZ, unwalkableTerrainNormal, standsOnTerrain, type OutdoorGroundSources, type ObjectSurfaceSources } from './world/outdoorGround.js';
+import { outdoorGroundY, floorSearchFromY, traceBodyGround, standingCell, interiorGroundY, objectLandingZ, unwalkableTerrainNormal, standsOnTerrain, type OutdoorGroundSources, type ObjectSurfaceSources } from './world/outdoorGround.js';
 import * as THREE from 'three';
 import { canvasRestoreCounts, installCanvasRestore, installCpuBacked2dCanvases, installTextCanvasRetirement, noteTextCanvasFrame, takeTextCanvasBackedPeak, takeTextCanvasWindow, textCanvasCounts, viewCanvasCounts } from './ui/CanvasBacking.js';
 import { installContextHealth, uiCanvasHealth, liveWebGlContexts, webGlContextHistory } from './ui/ContextHealth.js';
@@ -23,7 +23,7 @@ import { RegionDesc } from '@ac/dat-parser/file-types/RegionDesc.js';
 import { CombatManeuverTable } from '@ac/dat-parser/file-types/CombatManeuverTable.js';
 import { SpellComponentTable } from '@ac/dat-parser/file-types/SpellComponentTable.js';
 import { readDualDidMapper } from '@ac/dat-parser/file-types/DualDidMapper.js';
-import { SpellTable } from '@ac/dat-parser/file-types/SpellTable.js';
+import { SpellTable, isProjectileSpellType } from '@ac/dat-parser/file-types/SpellTable.js';
 // FAITHFUL.476 — `SpellBase` type import dropped; never referenced
 // in this file. Sibling of the orphan-helper cleanup audit.
 import { XpTable } from '@ac/dat-parser/file-types/XpTable.js';
@@ -64,7 +64,7 @@ import { cameraGateView, cellPortalGraph, outsidePortalPolygons, PortalViewNarro
 import { RetailCameraRig } from './scene/RetailCameraRig.js';
 import { RendererWarmup, PARALLEL_COMPILE_EXT } from './scene/RendererWarmup.js';
 import { applyViewerFade } from './scene/ViewerFade.js';
-import { yawFromAcQuaternion, yawToAcHeading } from './scene/AcHeading.js';
+import { acHeadingFromQuaternion, yawFromAcQuaternion, yawToAcHeading } from './scene/AcHeading.js';
 import { TerrainManager } from './terrain/TerrainManager.js';
 import { normalizeLandscapeDrawDistance, adaptedDrawDistance, adaptiveDrawDistanceSteps } from './world/LandscapeDrawDistance.js';
 import { isCellLoaded as isObjectCellLoaded, viewerLoadCell } from './world/ObjectMaint.js';
@@ -219,6 +219,8 @@ import { eraPortalOverlay, eraStreamPlan, eraUnavailableText, forgetImportedEraF
 import { EnvCellRenderer } from './world/EnvCellRenderer.js';
 import {
   applySurfaceCellVisibility, objectCellDrawn, portalViewNarrowingApplies, surfaceCellShown, surfaceCellView, type SurfaceView} from './world/buildingCells.js';
+import { landCellAt } from './world/RemotePhysics.js';
+import { surfaceBodyCell, surfaceCellRecovery, surfaceCellScanDue, type SurfaceCellLoss } from './world/SurfaceCellScan.js';
 import { DungeonRenderer } from './world/DungeonRenderer.js';
 import { placementFrameOf, PLACEMENT_RESTING } from './models/SetupModelGroup.js';
 import { DungeonCollision, type CollisionMoveState } from './world/DungeonCollision.js';
@@ -499,6 +501,7 @@ import { UnheldAttackerReporter } from './telemetry/UnheldAttackerReporter.js';
 import { loadMonsterTable } from './agent/macro/monsterTables.js';
 import { ObjsendReporter, countReleasedInView, summarizeObjects, type ObjsendSnapshot } from './telemetry/ObjsendReporter.js';
 import { MoveLimiterReporter, RecentFrames } from './telemetry/MoveLimiterReporter.js';
+import { BoltOutcomeReporter, type BoltObject, type BoltWorld } from './telemetry/BoltOutcomeReporter.js';
 import { AttackRepeatReporter, type AttackBodyState, type AttackJumpState, type SelectionKind } from './telemetry/AttackRepeatReporter.js';
 import { PortalUseReporter, bodySpheresFromLayout, isPortalObject, serverReachTolerance, sweptPortalTouch, overlapsPortal, ownMovementTouch, serverFramePoint, velocitySize, type ForcedPacketInfo, type SentPoint, type PortalSnapshot, type PortalUseHeld, type MoveToStopReason, type UnaskedMoveVia } from './telemetry/PortalUseReporter.js';
 import { accountTag, browserId, realLocalStorage } from './telemetry/LoginTags.js';
@@ -946,6 +949,9 @@ let moveLimiterReporter: MoveLimiterReporter | null = null;
 let unheldAttackerReporter: UnheldAttackerReporter | null = null;
 /** TELEM.attack-repeat-ended: why a running repeat ended, and a body the server still holds after it (telemetry/AttackRepeatReporter.ts). */
 let attackRepeatReporter: AttackRepeatReporter | null = null;
+/** TELEM.bolt-no-effect — a bolt of ours that did nothing, and what the server showed of it (telemetry/BoltOutcomeReporter.ts). */
+let boltOutcomeReporter: BoltOutcomeReporter | null = null;
+let boltWorld: BoltWorld | null = null;
 let attackRepeatBody: () => AttackBodyState = () => ({ forward: null, heldByServer: null, motionsPending: null, controlledByServer: null, moveToActive: null });
 let attackRepeatTargetAlive: (guid: number) => boolean = () => true;
 /** TELEM.attack-repeat-stuck-early-check: the kind of the selected object and the combat style (never which object). */
@@ -1593,6 +1599,18 @@ async function main() {
   });
   attackRepeatReporter.install(window, document);
   { const ar = attackRepeatReporter; worldReporter.onSessionStart(() => ar.sessionStarted()); }
+  boltOutcomeReporter = new BoltOutcomeReporter({
+    endpoint: PreworldReporter.endpointFor(runtimeConfig.bridgeUrl),
+    build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
+    trace: preworldReporter.trace,
+    era: () => activeEra.id,
+    server: () => preworldServer(),
+    world: () => (gameStarted ? boltWorld : null),
+    speechTyped: () => activeEra.login.protocol !== 'ac1999', // 1999's HearSpeech has no chat type (Movement1999.ts)
+    monsterNames: async () => (await loadMonsterTable(activeEra.login.protocol === 'ac1999' ? 'ac1999' : activeEra.id === EOR_ERA_ID ? 'eol' : 'dm')).map((r) => r[0]),
+  });
+  boltOutcomeReporter.install(window, document);
+  { const bo = boltOutcomeReporter; worldReporter.onSessionStart(() => bo.sessionStarted()); }
   refusalReporter = new RefusalReporter({
     endpoint: PreworldReporter.endpointFor(runtimeConfig.bridgeUrl),
     build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
@@ -2678,6 +2696,7 @@ async function main() {
   /** The surface camera sweep's world (scene/ViewerBoom.ts); isCellSeenOutside is hoisted. */
   const surfaceViewerWorld: SurfaceViewerWorld = {
     collision: outdoorCollision, terrain: terrainCollision, seenOutside: (id) => isCellSeenOutside(id),
+    pivot: new THREE.Vector3(),
   };
   // RECON.transition-stepup-stepdown-port.c.a — a step up outside every
   // EnvCell lands on the land cell's terrain polygon (CLandCell::
@@ -2980,6 +2999,15 @@ async function main() {
   let appliedSurfaceCellId = -1;          // last cell id the rule was applied for
   let currentSurfaceCellId = 0;           // full 32-bit cell id; 0 = outdoors
   let surfaceCellZeroFrames = 0;          // debounce for transient containment misses
+  let surfaceCellLoss: SurfaceCellLoss | null = null; // the last room tracking dropped (surfaceCellRecovery's report)
+  let surfaceCellUnknown = false;         // the room is to be looked for by volume (surfaceBodyCell)
+  /** The room the body is in: a frame out through its door (the debounce below keeps drawing it) is on the land already. */
+  const surfaceBodyRoom = (): number => surfaceCellZeroFrames > 0 && outdoorCollision.hasCell(currentSurfaceCellId) ? 0 : currentSurfaceCellId;
+  /** The collision world takes the player's own cell (DungeonCollision.setBodyCell); feet at AC (x, y, feetY). */
+  const syncSurfaceBodyCell = (x: number, y: number, feetY: number): void => {
+    outdoorCollision.setBodyCell(surfaceBodyCell(surfaceBodyRoom(), surfaceCellUnknown, x, y, feetY, terrainCollision.getHeightAt(x, y)));
+  };
+  let onSurfaceCellRecovered: ((line: string) => void) | null = null;
   // CORE.14.b.1 — reused per-frame view state for portal gating (alloc-free)
   let surfacePortalGatingEnabled = true; // acDebug A/B toggle for verification
   // PERF.portal-view-narrowing — outdoors, an open gate shows only the cells (and the objects in them)
@@ -3021,13 +3049,23 @@ async function main() {
     if (!landblockObjects.landscapeVisible) return;
 
     let found = 0;
-    if (currentSurfaceCellId !== 0 || buildingShells.some(b => b.wasInside)) {
+    const insideShell = buildingShells.some(b => b.wasInside);
+    // The frame's own moves may have gone in or out through a doorway already (outdoorGround.traceBodyGround).
+    const bodyCell = outdoorCollision.bodyCellId || surfaceBodyRoom();
+    if (surfaceCellScanDue(bodyCell, insideShell || surfaceCellUnknown, acZ, () => terrainCollision.getHeightAt(acX, acY))) {
       // A body that left every cell's volume stays in its env cell unless it reaches the land cells there
       // (out through a doorway): retail keeps the env cell id (DungeonCollision.nextBodyCell).
-      found = outdoorCollision.nextBodyCell(currentSurfaceCellId, acX, acY, acZ);
+      found = outdoorCollision.nextBodyCell(bodyCell, acX, acY, acZ);
+      // Looked for with the lost room's block there again: in it, or out on the land.
+      if (surfaceCellUnknown && (found !== 0 || !surfaceCellLoss || outdoorCollision.hasCell(surfaceCellLoss.cell))) surfaceCellUnknown = false;
     }
     if (found !== 0) {
       surfaceCellZeroFrames = 0;
+      if (currentSurfaceCellId === 0) {
+        const recovered = surfaceCellRecovery(found, insideShell || bodyCell !== 0, surfaceCellLoss, performance.now());
+        if (recovered) onSurfaceCellRecovered?.(recovered);
+        surfaceCellLoss = null;
+      }
       currentSurfaceCellId = found;
     } else if (currentSurfaceCellId !== 0) {
       // Debounce one-frame containment misses at portal-plane crossings —
@@ -3036,6 +3074,8 @@ async function main() {
       surfaceCellZeroFrames++;
       if (surfaceCellZeroFrames >= 2) {
         surfaceCellZeroFrames = 0;
+        surfaceCellLoss = { cell: currentSurfaceCellId, registered: outdoorCollision.hasCell(currentSurfaceCellId), at: performance.now() };
+        surfaceCellUnknown = !surfaceCellLoss.registered;
         currentSurfaceCellId = 0;
       }
     }
@@ -3160,6 +3200,8 @@ async function main() {
     outdoorCollision.findCellContaining(x, z, footY + outdoorCollision.lowerSphereHeight, currentSurfaceCellId);
   /** The body with feet at footY has the land cells in its cell array (DungeonCollision.reachesLandCells). */
   const surfaceLandReachable = (x: number, z: number, footY: number): boolean => outdoorCollision.reachesLandCells(x, z, footY);
+  /** The env cell the player's own body is in there (DungeonCollision.bodyCellAt). */
+  const surfaceBodyCellAt = (x: number, z: number, footY: number): number => outdoorCollision.bodyCellAt(x, z, footY);
   /** Terrain + outdoor collision-world floors (world/outdoorGround.ts). */
   const outdoorGroundSources: OutdoorGroundSources = {
     terrainHeight: (x, z) => terrainCollision.getHeightAt(x, z),
@@ -3170,6 +3212,7 @@ async function main() {
     },
     cellAt: surfaceCellAt,
     landReachable: surfaceLandReachable,
+    bodyCellAt: surfaceBodyCellAt,
   };
   /**
    * The same, for the player's own floor follow: a BSP floor is the contact
@@ -3187,6 +3230,7 @@ async function main() {
     },
     cellAt: surfaceCellAt,
     landReachable: surfaceLandReachable,
+    bodyCellAt: surfaceBodyCellAt,
   };
 
   function feedTerrainCollision(worldX: number, worldZ: number) {
@@ -4143,7 +4187,7 @@ async function main() {
     inside.forEach((g, i) => portalUseReporter!.approach(g, insideAt[i]));
   }
   /** The server's latest UpdatePosition echo of us (the agent's checkpoints wait on it; AgentHost.serverSelfPosition). */
-  let serverSelfEcho: { cell: number; x: number; y: number; z: number; at: number } | null = null;
+  let serverSelfEcho: { cell: number; x: number; y: number; z: number; /** AC radians. */ heading: number; at: number } | null = null;
   /**
    * BUG.teleport-leaves-stale-objects — is a full cell id loaded for the
    * viewer (CellManager::ChangePosition: the full-detail 3×3 of the
@@ -4223,7 +4267,7 @@ async function main() {
    * the wade below the water surface on water-textured terrain (GAP.6). Null outdoors where nothing is under it.
    * The frame loop and the agent's jump planner (navFlight, BUG.planner-live-jump-gap) both call it.
    */
-  const bodyGroundY = (inDungeon: boolean, fromX: number, fromZ: number, toX: number, toZ: number, floorFromY: number, lastGroundY: number): number | null => {
+  const bodyGroundY = (inDungeon: boolean, fromX: number, fromZ: number, toX: number, toZ: number, floorFromY: number, lastGroundY: number, feetY: number): number | null => {
     if (inDungeon && dungeonCollision?.hasCells) {
       const dc = dungeonCollision;
       return interiorGroundY(
@@ -4244,11 +4288,12 @@ async function main() {
     // Outdoors: use terrain heightmap, but also check BSP floor from building
     // interior cells (stairs, elevated floors in surface buildings).
     const terrainY = terrainCollision.getHeightAt(toX, toZ);
-    let ground = traceGroundAlongPath(
+    let ground = traceBodyGround(
+      outdoorCollision,
       // In a surface env cell with no walkable under it at all, the floor it stood on (as interiorGroundY).
       (x, z, fromY) => outdoorGroundY(playerGroundSources, x, z, fromY, { fallbackY: lastGroundY }),
       fromX, fromZ, toX, toZ,
-      floorFromY, outdoorCollision.transitionSphereRadius,
+      floorFromY, outdoorCollision.transitionSphereRadius, feetY, playerStepDownHeight,
     );
     // GAP.6 — wading: on water-textured terrain the resting plane sits
     // waterDepth BELOW the water surface (ACE ObjectInfo.cs:124 adds
@@ -4283,6 +4328,7 @@ async function main() {
       terrainNormal: (tx, tz) => terrainCollision.getTriangleNormalAt(tx, tz),
       cellAt: surfaceCellAt,
       landReachable: surfaceLandReachable,
+      bodyCellAt: surfaceBodyCellAt,
     }, x, z, groundY, TerrainCollision.ACE_FLOOR_Z);
   }
   // FAITHFUL.596 — ACE PhysicsGlobals.cs:13: Gravity = -9.8f, integrated as-is
@@ -6316,6 +6362,7 @@ async function main() {
     }
     currentSurfaceCellId = arrival.cellId >>> 0;
     surfaceCellZeroFrames = 0;
+    outdoorCollision.setBodyCell(currentSurfaceCellId);
     pendingTeleportArrivalZ = arrival.z;
     const groundY = outdoorGroundY(outdoorGroundSources, worldX, worldZ, arrival.z) ?? arrival.z;
     lastFloorAwareGroundY = groundY;
@@ -6347,6 +6394,8 @@ async function main() {
     // outdoors (its cells are registered now); one with no surface collision
     // falls back to interior mode.
     currentSurfaceCellId = 0;
+    surfaceCellUnknown = false;
+    if (!surfaceArrival) syncSurfaceBodyCell(startX, startZ, arrivalZ ?? -Infinity);
     let surfaceArrivalGroundY: number | null = null;
     if (surfaceArrival) {
       surfaceArrivalGroundY = seedSurfaceArrival(surfaceArrival, startX, startZ);
@@ -6607,6 +6656,7 @@ async function main() {
     // The surface-cell state restarts at the destination (a surface arrival
     // seeds it below; the per-frame scan keeps it after that).
     currentSurfaceCellId = 0;
+    surfaceCellUnknown = false;
     // A SeenOutside arrival needs its block's cells registered before it
     // can stand on them: build the landscape around it now (the outdoor
     // branch below would), then seed the arrival cell — or fall back to
@@ -6709,6 +6759,8 @@ async function main() {
       // or a building / static walkable surface the server placed us on
       // (VISUAL.landblock-statics-missing-vs-retail: Xarabydun's pit rim),
       // or the floor of the surface cell the server placed us in.
+      // The server placed it on a land cell: on the terrain over a room it is not in the room.
+      if (surfaceArrivalGroundY === null) syncSurfaceBodyCell(worldX, worldZ, z);
       const groundY = surfaceArrivalGroundY ?? outdoorGroundY(outdoorGroundSources, worldX, worldZ, z);
       cameraController.setPosition(worldX, (groundY ?? z) + EYE_HEIGHT, worldZ);
       // BUG.outdoor-arrival-stale-feet-height — the floor restarts here, as the interior branch seeds it: never the
@@ -6879,9 +6931,14 @@ async function main() {
           // BUG.stale-surface-cell-sent — the blip puts the body where the server says without a swept
           // transition (SmartBox::BlipPlayer → SetPosition at the server's cell): the surface cell
           // restarts there too, never the building room the body was snapped out of.
-          currentSurfaceCellId = outdoorCollision.nextBodyCell(0, decision.worldX, decision.worldZ, z);
+          // A land cell of the server's is the land, whatever room comes up through the ground there.
+          currentSurfaceCellId = 0;
           surfaceCellZeroFrames = 0;
-          outdoorCollision.setBodyCell(currentSurfaceCellId);
+          surfaceCellUnknown = decision.isInterior;
+          syncSurfaceBodyCell(decision.worldX, decision.worldZ, z);
+          currentSurfaceCellId = outdoorCollision.nextBodyCell(outdoorCollision.bodyCellId, decision.worldX, decision.worldZ, z);
+          surfaceCellUnknown = false;
+          syncSurfaceBodyCell(decision.worldX, decision.worldZ, z);
           let gy = outdoorGroundY(outdoorGroundSources, decision.worldX, decision.worldZ, z);
           // BUG.forced-position-embedded-body — the body rests where its spheres fit (retail's blip placement,
           // world/ForcedPlacement.ts): on a stair at the feet sphere's contact, not sunk to the tread's plane under its
@@ -6895,8 +6952,8 @@ async function main() {
               if (seat.placed === 'moved') {
                 playerWorldX = snapX = seat.x;
                 playerWorldZ = snapZ = seat.z;
-                currentSurfaceCellId = outdoorCollision.nextBodyCell(currentSurfaceCellId, snapX, snapZ, gy ?? z);
-                outdoorCollision.setBodyCell(currentSurfaceCellId);
+                currentSurfaceCellId = outdoorCollision.nextBodyCell(outdoorCollision.bodyCellId, snapX, snapZ, gy ?? z);
+                syncSurfaceBodyCell(snapX, snapZ, gy ?? z);
               }
             }
           }
@@ -9953,6 +10010,7 @@ async function main() {
     movementSync.onPositionSent = (f) => {
       const at = serverFramePoint(f.cellId, f.x, f.y, f.z);
       sentPlaces.sent(at);
+      if (f.kind === 'mts') boltOutcomeReporter?.moveSent(f.motion || 'stop');
       portalUseReporter?.positionSent(at, { cell: f.cellId, kind: f.kind, contact: f.contact, origin: f.origin, motion: f.motion, copyLead: f.copyLead, heading: f.heading, body: { x: playerWorldX, y: playerWorldZ, heading: yawToAcHeading(cameraController.playerYaw) } });
     };
     // BUG.stale-surface-cell-sent — a position about to name a building room the body is nowhere near went out
@@ -9960,11 +10018,14 @@ async function main() {
     // cell (ErrorReporter dedupes repeats into a count and caps the page's reports), so prod shows a recurrence.
     // BUG.surface-cell-guard-far-rooms — judged against the room's own bounds (a walk-in complex's rooms can lie
     // a block or more outside their landblock: 0x76E901A6 sits in 0x76EA), its block frame only when unregistered.
+    onSurfaceCellRecovered = (line) => { console.warn(`[AC] ${line}`); errorReporter?.report('error', line); };
     movementSync.surfaceCellBounds = (cellId) => outdoorCollision.envCellBounds(cellId);
     movementSync.onSurfaceCellCorrected = (stale, sent, outsideBy) => {
       if (currentSurfaceCellId === stale) {
         currentSurfaceCellId = 0;
         surfaceCellZeroFrames = 0;
+        surfaceCellUnknown = true; // the next frame looks for the real one by volume
+        surfaceCellLoss = null;
         outdoorCollision.setBodyCell(0);
       }
       const hex = (n: number) => (n >>> 0).toString(16).padStart(8, '0');
@@ -10058,7 +10119,7 @@ async function main() {
     // A creature walking on its own motion into a building's room or a ramp under the ground is in that cell
     // (RemotePhysics.update): the landscape's collision world finds it and its floor.
     serverObjectManager.setSurfaceCells({
-      surfaceCellAt: (x, y, z, preferred) => outdoorCollision.findCellContaining(x, y, z + outdoorCollision.lowerSphereHeight, preferred),
+      surfaceCellAt: (x, y, z, fromCell, from, serverCell) => outdoorCollision.remoteBodyCell(fromCell, serverCell, from, { x, y, z }),
       holdsSurfaceCell: (cell) => outdoorCollision.hasCell(cell),
       surfaceFloorZ: (x, y, z) => (outdoorCollision.hasCells ? outdoorCollision.getFloorHeight(x, y, z) : null),
       dungeonCellAt: (x, y, z, from) => (dungeonCollision?.hasCell(from) ? dungeonCollision.findCellContaining(x, y, z + dungeonCollision.lowerSphereHeight, from) : 0),
@@ -10271,6 +10332,7 @@ async function main() {
       target: (id) => serverObjectManager?.targetInfo(id) ?? null,
       seen: (note) => {
         attackRepeatReporter?.serverMotion(note); // TELEM.attack-repeat-stuck-early-check: telemetry only
+        boltOutcomeReporter?.serverMotion(note); // TELEM.bolt-no-effect: telemetry only
         portalUseReporter?.ownServerMotion(note.movementType, note.forwardCommand); // TELEM.unasked-move-server-drift: telemetry only
       },
       starting: (type, start) => portalUseReporter?.serverMovement(type, { ...start, at: playerMovePoint() }),
@@ -10335,19 +10397,21 @@ async function main() {
     // collision sources (or the dungeon's cells when the missile is in an
     // interior cell). AC world axes in and out; the collision classes are
     // THREE-world (x, y=height, z).
-    serverObjectManager.missileEnvironmentSweep = (from, to, radius) => {
+    serverObjectManager.missileLandPath = (cellId) => (playerInDungeon ? undefined : outdoorCollision.landPathFrom(cellId));
+    serverObjectManager.missileEnvironmentSweep = (from, to, radius, path) => {
       const f3 = { x: from.x, y: from.z, z: from.y };
       const t3 = { x: to.x, y: to.z, z: to.y };
       const toAc = (h: { t: number; normal: { x: number; y: number; z: number } } | null) =>
         h ? { t: h.t, normal: { x: h.normal.x, y: h.normal.z, z: h.normal.y } } : null;
       const inside = playerInDungeon && dungeonCollision;
-      const objects = toAc(inside ? dungeonCollision!.sweepSphere(f3, t3, radius) : outdoorCollision.sweepSphere(f3, t3, radius));
+      // First, over the whole move: it follows `path` through the doorways, and the ground is then asked along it.
+      const objects = toAc(inside ? dungeonCollision!.sweepSphere(f3, t3, radius) : outdoorCollision.sweepSphere(f3, t3, radius, path));
       if (inside) return objects;
       const ground = sweepHeightfield(from, to, radius,
         (x, y) => terrainCollision.getHeightAt(x, y),
         (x, y) => { const n = terrainCollision.getNormalAt(x, y); return n ? { x: n.x, y: n.z, z: n.y } : null; },
         // A missile sphere in an env cell meets the terrain only near one of its outside portals (the cell rule).
-        (x, y, z) => !outdoorCollision.viewerReachesLand(x, y, z, radius));
+        (x, y, z) => !outdoorCollision.viewerReachesLand(x, y, z, radius, path));
       return nearestContact(objects, ground);
     };
     // VERIFY.spell-projectile-arc-ring-dungeon — a non-creature server
@@ -10363,7 +10427,7 @@ async function main() {
       const b = playerRangeBody();
       // The first body sphere's radius (ACE GetPhysicsRadius) places the server's projectile spawn points.
       const coll = playerInDungeon ? dungeonCollision : outdoorCollision;
-      return { x: b.x, y: b.z, z: b.y + playerWorldY, radius: b.radius, height: b.height, physicsRadius: coll?.transitionSphereRadius ?? DungeonCollision.BODY_SPHERE_RADIUS };
+      return { x: b.x, y: b.z, z: b.y + playerWorldY, radius: b.radius, height: b.height, physicsRadius: coll?.transitionSphereRadius ?? DungeonCollision.BODY_SPHERE_RADIUS, cell: playerInDungeon ? 0 : outdoorCollision.bodyCellId };
     };
     // BUG.teleport-leaves-stale-objects — an object whose cell is released
     // (CPhysicsObj::leave_visibility) freezes: its scripts, emitters and
@@ -10785,6 +10849,10 @@ async function main() {
       if (data.guid !== aceCharGuid) {
         if (serverObjectManager?.getObject(data.guid)) { createdNonWorldGuids.delete(data.guid); nonWorldRecords.forget(data.guid); }
         else { createdNonWorldGuids.add(data.guid); for (const g of nonWorldRecords.remember(data)) createdNonWorldGuids.delete(g); }
+      }
+      if (!isUpdate && ((data.physicsState ?? 0) & AcePhysicsState.Missile)) { // TELEM.bolt-no-effect
+        const o = serverObjectManager?.getObject(data.guid);
+        if (o) boltOutcomeReporter?.objectCreated({ guid: o.guid, state: data.physicsState, x: o.worldX, y: o.worldZ, z: o.worldY, vx: data.velocityX ?? 0, vy: data.velocityY ?? 0 });
       }
       // SmartBox::ProcessObjectNetBlobs @ 00454b20 — the queued messages now.
       pendingPlayScripts.replayFor(data.guid, performance.now());
@@ -11225,6 +11293,7 @@ async function main() {
       },
       onObjectDelete: (data) => {
         objsendReporter?.objectDeleted();
+        boltOutcomeReporter?.deleted(data.guid); // TELEM.bolt-no-effect
         selectionLighting.forget(data.guid);
         pendingContainIds.forget(data.guid);
         openContainer.forgetEarly(data.guid);
@@ -11298,7 +11367,7 @@ async function main() {
         // Track sequence numbers from our own position corrections
         if (aceCharGuid !== null && data.guid === aceCharGuid && movementSync) {
           // Not applied to us (below), but kept: where the server has us (VirindiTank's checkpoints wait for it).
-          serverSelfEcho = { cell: data.landblock >>> 0, x: data.x, y: data.y, z: data.z, at: performance.now() };
+          serverSelfEcho = { cell: data.landblock >>> 0, x: data.x, y: data.y, z: data.z, heading: acHeadingFromQuaternion(data.rw, data.rx, data.ry, data.rz), at: performance.now() };
           // OBS.portal-fail-teleport-state — ACE echoes each position it accepts; none while it holds us Teleporting.
           // OBS.portal-teleport-unseen — a newer teleport stamp with no PlayerTeleport pending: retail teleports on it alone.
           portalUseReporter?.serverEcho(serverFramePoint(data.landblock, data.x, data.y, data.z),
@@ -11437,6 +11506,7 @@ async function main() {
           applyPlayerPhysicsState(data.physicsState);
           return;
         }
+        boltOutcomeReporter?.state(data.guid, data.physicsState); // TELEM.bolt-no-effect
         serverObjectManager!.setPhysicsState(data.guid, data.physicsState, data.stateSequence);
         refreshHeldCopy(data.guid);
       },
@@ -11490,6 +11560,7 @@ async function main() {
 
       // ── Chat ──
       onHearSpeech: (data: HearSpeechData) => {
+        if (data.senderGuid === aceCharGuid) boltOutcomeReporter?.ownSpeech(data.chatType); // TELEM.bolt-no-effect
         // FAITHFUL.246 — /chat toggle: drop incoming Speech when off. Doesn't
         // affect emotes (chatType=Emote) — those are a separate "social"
         // stream per the KB phrasing ("normal chat") — and doesn't affect our
@@ -11715,6 +11786,7 @@ async function main() {
         // resolveChatType(0 -> System) remap here painted it grey.
         // A quiet /myquests answer (the quest tracker's) never reaches the chat.
         portalUseReporter?.serverChat(data.message, data.chatType);
+        boltOutcomeReporter?.serverLine(data.message); // TELEM.bolt-no-effect
         if (questTracker.onServerLine(data.message)) return;
         // SWEEP1999.messages HC-1 / HC-8 — TextboxString @ 0057d3a0 is an AddTextToScroll: type 0x1a
         // goes to the spew box (it showed nowhere before: the main window hides 0x1a). The 1999
@@ -12885,6 +12957,7 @@ async function main() {
 
       // ── Vital updates ──
       onPrivateUpdateVital: (data: VitalUpdateData) => {
+        if (data.key === VitalKey.Mana) boltOutcomeReporter?.mana(data.value); // TELEM.bolt-no-effect
         gameUI.statQualityChanged(); // AUDIT.ac1999-request-completion — the 1999 stat fan-outs end the raise guard
         // Per ACE Vital.cs (sequential uint): MaxHealth=1, Health=2,
         // MaxStamina=3, Stamina=4, MaxMana=5, Mana=6. "Max" keys carry
@@ -12933,6 +13006,7 @@ async function main() {
         }
       },
       onPrivateUpdateAttribute2ndLevel: (data: VitalUpdateData) => {
+        if (data.key === VitalKey.Mana) boltOutcomeReporter?.mana(data.value); // TELEM.bolt-no-effect
         gameUI.statQualityChanged(); // AUDIT.ac1999-request-completion — the 1999 stat fan-outs end the raise guard
         // Per ACE Vital.cs: current-vital keys are Health=2 / Stamina=4 / Mana=6.
         const vitalMap: Record<number, VitalId> = {
@@ -13097,6 +13171,7 @@ async function main() {
       // message — FAITHFUL.333; XP arrives as its own system chat.)
       onKillerNotification: (data) => {
         agentKillTap?.(data.message);
+        boltOutcomeReporter?.killed(); // TELEM.bolt-no-effect
         addTextToScroll(gameUI, victimOrKillerLine(data.message));
       },
       onVictimNotification: (data) => {
@@ -14532,6 +14607,7 @@ async function main() {
           refusalReporter?.serverCode('use_done', data.errorType, weenieErrorText(data.errorType), shown.sink);
         }
         console.log(`[AC] UseDone: errorType=${data.errorType}`);
+        boltOutcomeReporter?.useDone(data.errorType); // TELEM.bolt-no-effect
         portalUseReporter?.useDone(data.errorType);
         agentUseDoneTap?.(data.errorType);
       },
@@ -14732,12 +14808,14 @@ async function main() {
       // ── PlayEffect (0xF755, ACE GameMessageScript): a PScriptType + intensity.
       onPlayEffect: (data) => {
         console.log(`[AC] PlayEffect: guid=0x${data.guid.toString(16)} effectId=0x${data.effectId.toString(16)} scale=${data.scale}`);
+        boltOutcomeReporter?.script(data.guid, data.effectId, data.guid === aceCharGuid || !!serverObjectManager?.getObject(data.guid)); // TELEM.bolt-no-effect
         handlePlayScript(data.guid, data.effectId, data.scale);
       },
 
       // ── Weenie errors ──
       onWeenieError: (data) => {
         console.log(`[WeenieError] type=0x${data.errorType.toString(16)}`);
+        boltOutcomeReporter?.weenieError(data.errorType); // TELEM.bolt-no-effect
         // CORE.17.k.c — the sink is per CODE, as the retail client's
         // ClientCommunicationSystem::HandleFailureEvent @ 00571990 picks it:
         // 0x1a → the spew box over the 3D view ("You're too busy!", "You are
@@ -14851,6 +14929,7 @@ async function main() {
         console.log(`[AC] SetSquelchDB restored ${data.entries.length} squelches, globalMask=0x${data.globalMask.toString(16)}`);
       },
       onWeenieErrorWithString: (data) => {
+        boltOutcomeReporter?.weenieError(data.errorType); // TELEM.bolt-no-effect
         // FAITHFUL.341 — ACE GameEventWeenieErrorWithString.cs:11 ships
         // ONLY the substitution value (typically a player or skill name) —
         // the original AC client looked up the template by errorType and
@@ -15636,6 +15715,24 @@ async function main() {
     // with the spell incantation text). A failed/fizzled cast does NOT emit
     // HearSpeech, so the queue entry just times out.
     const pendingCasts = new PendingCastQueue();
+    // TELEM.bolt-no-effect — what the reporter may look at (reads only).
+    const boltObject = (o: NonNullable<ReturnType<ServerObjectManager['getObject']>>): BoltObject => ({
+      x: o.worldX, y: o.worldZ, z: o.worldY, name: o.name,
+      creature: (o.itemType & ItemType.Creature) !== 0, corpse: (o.objectDescFlags & ObjectDescriptionFlag.Corpse) !== 0,
+      dying: serverObjectManager?.isDying(o.guid) ?? false,
+    });
+    boltWorld = {
+      body: () => ({ x: playerWorldX, y: playerWorldZ, z: playerFeetY, heading: yawToAcHeading(cameraController.playerYaw) }),
+      object: (guid) => { const o = serverObjectManager?.getObject(guid); return o ? boltObject(o) : null; },
+      objects: function* () { for (const o of serverObjectManager?.getAllObjects().values() ?? []) yield { guid: o.guid, ...boltObject(o) }; },
+      mana: () => playerState.vitals.getCurrent(VitalId.Mana),
+      echo: () => (serverSelfEcho ? { ...serverFramePoint(serverSelfEcho.cell, serverSelfEcho.x, serverSelfEcho.y, serverSelfEcho.z), heading: serverSelfEcho.heading, at: serverSelfEcho.at } : null),
+      cell: () => movementSync?.lastSentFrame?.cellId ?? null,
+      sincePortalMs: () => worldReporter?.sinceTeleportOrEnterMs() ?? null,
+      linkQuietMs: () => aceConnection.getDiagnostics().rxAgoMs,
+      linesMuted: (name) => squelchedNames.blocksChannel(name.toLowerCase(), squelchMaskForChatType(ChatMessageType.Magic)),
+      hidden: () => document.visibilityState === 'hidden',
+    };
     exposeDebugGlobal('__pendingCasts', pendingCasts); // debug visibility
 
     // (CORE.5.b — the FAITHFUL.274 'peace-war'/Status busy indicator was a
@@ -15651,8 +15748,10 @@ async function main() {
       // goes out — the stopped MoveToState precedes the cast on the wire, and
       // held movement keys do nothing more until pressed again. The 1999
       // client never stopped on a cast (eraClientRules).
+      const moveBefore = boltOutcomeReporter?.lastMove; // TELEM.bolt-no-effect: telemetry only
       if (eraRules.castStopsMovement) maybeStopCompletely();
       pendingCasts.push(spellId, targetGuid);
+      if (moveBefore) boltOutcomeReporter?.castSent({ spellId, target: targetGuid, projectile: isProjectileSpellType(spellTable?.spells.get(spellId)?.metaSpellType ?? 0), agent: castPresses.lastInput === 'agent', move: moveBefore });
       // TELEM.unasked-move-own-recall — a recall / sending spell is the player's own teleport request (the era's SpellTable type).
       portalUseReporter?.castSent(spellTable?.spells.get(spellId)?.metaSpellType ?? null, targetGuid, aceCharGuid);
       if (targetGuid !== null) {
@@ -19001,6 +19100,19 @@ async function main() {
         const services: MovementServices = { ...movementServices, creatureObstacles: fixtures, slide: { slidingNormal: null }, quantum: newQuantum() };
         return { inDungeon, toWorld, toGlobal, services };
       };
+      /**
+       * A probe's own last-move results and cell (DungeonCollision.withMoveState), for a body starting at world (x, z)
+       * with its feet at `feet`: on the land or in the room there, never the player's own cell, which may be far away.
+       */
+      const agentBody = (inDungeon: boolean, x: number, z: number, feet: number): CollisionMoveState => ({
+        lastStepUp: 0, collisionNormal: null, lastShellCell: 0,
+        ...(inDungeon ? {} : {
+          bodyCell: standingCell({
+            ...outdoorGroundSources,
+            roomFloorAt: (fx, fz, fy) => outdoorCollision.floorBelow(fx, fz, fy + 0.5),
+          }, x, z, feet, landCellAt(x, z)),
+        }),
+      });
       // Automation's first action of a session (the macro or an agent acting straight after login, with no movement
       // key pressed yet) goes after one standing MoveToState, the one a teleport arrival sends
       // (CommandInterpreter::PlayerTeleported). ClassicACE's run/walk check dereferences the player's
@@ -19488,14 +19600,14 @@ async function main() {
           // from the feet plus the step's step-up), not the floor 0.6 m above them.
           const speed = RUN_ANIM_SPEED * cameraController.runRate;
           const collision = (inDungeon ? dungeonCollision : outdoorCollision) ?? outdoorCollision;
-          const { x, z, floorY } = probeWalk({
+          const { x, z, floorY } = collision.withMoveState(agentBody(inDungeon, a.x, a.z, from.z), () => probeWalk({
             step: (px, pz, feet, dx, dz, dt, quantum) => stepPlayerMovement(
               { x: px, z: pz, floorY: feet, inDungeon, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, slideVelocity: null },
               dx, dz, dt, { ...services, quantum },
             ),
-            ground: (px, pz, nx, nz, feet) => bodyGroundY(inDungeon, px, pz, nx, nz, floorSearchFromY(null, feet, collision.lastStepUp ?? 0), feet),
+            ground: (px, pz, nx, nz, feet) => bodyGroundY(inDungeon, px, pz, nx, nz, floorSearchFromY(null, feet, collision.lastStepUp ?? 0), feet, feet),
             stepDown: services.stepDownHeight + 0.05,
-          }, a, b, from.z, stride ?? Math.min(0.15, Math.max(0.04, speed / 60)), speed);
+          }, a, b, from.z, stride ?? Math.min(0.15, Math.max(0.04, speed / 60)), speed));
           const g = toGlobal(x, z);
           return { x: g.x, y: g.y, z: floorY };
         },
@@ -19505,7 +19617,8 @@ async function main() {
         navFloor: (x, y, fromZ) => {
           const { inDungeon, toWorld, services } = agentNav();
           const w = toWorld(x, y);
-          const f = inDungeon ? services.dungeonGroundAt?.(w.x, w.z, fromZ + 0.05) : services.groundAt?.(w.x, w.z, fromZ + 0.05);
+          const f = inDungeon ? services.dungeonGroundAt?.(w.x, w.z, fromZ + 0.05)
+            : outdoorCollision.withMoveState(agentBody(false, w.x, w.z, fromZ), () => services.groundAt?.(w.x, w.z, fromZ + 0.05));
           return f ?? null;
         },
         // What's in the way, for the walk's answers (AgentApi.wayBlocker): open sea (a landblock all of deep water,
@@ -19520,15 +19633,17 @@ async function main() {
         navCeiling: (x, y, fromZ, toZ) => {
           const { inDungeon, toWorld } = agentNav();
           const w = toWorld(x, y);
-          return (inDungeon ? dungeonCollision : outdoorCollision)?.riseLimit(w.x, w.z, fromZ, toZ) ?? null;
+          const collision = inDungeon ? dungeonCollision : outdoorCollision;
+          return collision?.withMoveState(agentBody(inDungeon, w.x, w.z, fromZ), () => collision.riseLimit(w.x, w.z, fromZ, toZ)) ?? null;
         },
         navAirStep: (from, dx, dy) => {
           const { inDungeon, toWorld, toGlobal, services } = agentNav();
           const a = toWorld(from.x, from.y);
-          const step = stepPlayerMovement(
+          const collision = (inDungeon ? dungeonCollision : outdoorCollision) ?? outdoorCollision;
+          const step = collision.withMoveState(agentBody(inDungeon, a.x, a.z, from.z), () => stepPlayerMovement(
             { x: a.x, z: a.z, floorY: from.z, inDungeon, airborne: true, jumpVelocityX: dx, jumpVelocityZ: dy, slideVelocity: null },
             0, 0, 1, services,
-          );
+          ));
           return toGlobal(step.x, step.z);
         },
         // BUG.planner-live-jump-gap — one planned flight in the frame loop's own physics: one set of collision services
@@ -19538,15 +19653,19 @@ async function main() {
           const { inDungeon, toWorld, toGlobal, services } = agentNav();
           const collision = (inDungeon ? dungeonCollision : outdoorCollision) ?? outdoorCollision;
           // The flight's own last-move results (DungeonCollision.withMoveState): the player's are never touched.
-          const st: CollisionMoveState = { lastStepUp: 0, collisionNormal: null, lastShellCell: 0 };
-          const own = <T>(fn: () => T): T => collision.withMoveState(st, fn);
+          // Its cell is found where the flight starts and followed from there.
+          let st: CollisionMoveState | null = null;
+          const own = <T>(at: { x: number; y: number }, feet: number, fn: () => T): T => {
+            const w = toWorld(at.x, at.y);
+            return collision.withMoveState(st ??= agentBody(inDungeon, w.x, w.z, feet), fn);
+          };
           return {
-            air: (from, dx, dy) => own(() => {
+            air: (from, dx, dy) => own(from, from.z, () => {
               const a = toWorld(from.x, from.y);
               const step = stepPlayerMovement({ x: a.x, z: a.z, floorY: from.z, inDungeon, airborne: true, jumpVelocityX: dx, jumpVelocityZ: dy, slideVelocity: null }, 0, 0, 1, services);
               return toGlobal(step.x, step.z);
             }),
-            coast: (from, v, dt) => own(() => {
+            coast: (from, v, dt) => own(from, from.z, () => {
               const a = toWorld(from.x, from.y);
               const step = stepPlayerMovement(
                 { x: a.x, z: a.z, floorY: from.z, inDungeon, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, slideVelocity: null, groundVelocity: { x: v.x, z: v.y } },
@@ -19556,9 +19675,9 @@ async function main() {
               const nv = step.groundVelocity;
               return { x: g.x, y: g.y, v: nv ? { x: nv.x, y: nv.z } : null };
             }),
-            ground: (px, py, x, y, feetZ, lastGround) => own(() => {
+            ground: (px, py, x, y, feetZ, lastGround) => own({ x: px, y: py }, feetZ, () => {
               const a = toWorld(px, py), b = toWorld(x, y);
-              return bodyGroundY(inDungeon, a.x, a.z, b.x, b.z, floorSearchFromY(null, feetZ, collision.lastStepUp), lastGround);
+              return bodyGroundY(inDungeon, a.x, a.z, b.x, b.z, floorSearchFromY(null, feetZ, collision.lastStepUp), lastGround, feetZ);
             }),
             stepDown: playerStepDownHeight,
           };
@@ -21737,6 +21856,7 @@ async function main() {
       // before the slider power swings once the bar reaches it).
       attackRequest?.useTime();
       attackRepeatReporter?.tick(); // TELEM.attack-repeat-ended
+      boltOutcomeReporter?.tick(); // TELEM.bolt-no-effect
       pendingCombatModeTick?.();
       deferredLogOffTick?.();
       // HC-14 — 1999's hourglass while an inventory request waits (PanelUI_Global_Loop).
@@ -21941,7 +22061,8 @@ async function main() {
         // a body inside a cell with no floor under it drops to the walkable
         // below instead of standing on the arrival height (interiorGroundY).
         // bodyGroundY: the agent's jump planner flies with the same function.
-        playerGroundY = bodyGroundY(playerInDungeon, quantumFromX, quantumFromZ, playerWorldX, playerWorldZ, floorFromY, lastFloorAwareGroundY);
+        playerGroundY = bodyGroundY(playerInDungeon, quantumFromX, quantumFromZ, playerWorldX, playerWorldZ, floorFromY, lastFloorAwareGroundY,
+          (playerInDungeon ? null : pendingTeleportArrivalZ) ?? airborneReferenceY(isPlayerAirborne, airborneBaseY, playerWorldY, lastFloorAwareGroundY));
         // BUG.outdoor-arrival-stale-feet-height — no ground under an unresolved arrival: its own height, not 0.
         groundY = playerGroundY ?? frameGroundFallback(playerInDungeon ? null : pendingTeleportArrivalZ, outdoorCollision.originRestHeight);
         lastFloorAwareGroundY = groundY;
@@ -22478,6 +22599,7 @@ async function main() {
       // pulls the camera in along the slope instead of burying it in the
       // hillside behind the player.
       let cameraScale = 1;
+      surfaceViewerWorld.pivot?.set(playerDrawX, pivotY, playerDrawZ);
       if (followDist > 0.01 && soughtDist > 0.01) {
         const pPos = collisionProbePos.set(playerDrawX, pivotY, playerDrawZ);
         // BUG.bunker-camera-in-head — from a surface env cell the land cells
@@ -22701,7 +22823,8 @@ async function main() {
       }
       // The player's cell starts every body test's cell search, so a spot two unconnected cells share is placed in
       // the player's own (DungeonCollision.setBodyCell).
-      outdoorCollision.setBodyCell(playerInDungeon ? 0 : currentSurfaceCellId);
+      if (playerInDungeon) outdoorCollision.setBodyCell(0);
+      else syncSurfaceBodyCell(playerWorldX, playerWorldZ, playerFeetY);
       dungeonCollision?.setBodyCell(playerInDungeon ? dungeonLandblockId : 0);
       // BUG.surface-cell-guard-far-rooms — the block whose room the player is in stays loaded and shown, however
       // far outside that block the room lies (0x200F's rooms reach 5 blocks south of it).

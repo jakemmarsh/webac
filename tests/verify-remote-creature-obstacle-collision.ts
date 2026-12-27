@@ -24,7 +24,7 @@ import {
   remoteBodyShape, remoteTransition, moverBlockedBy, remoteCollider, REMOTE_TRANSITION_RANGE,
   type RemoteBodyShape, type RemoteMove, type RemoteTransitionWorld,
 } from '../packages/renderer/src/world/RemoteTransition.js';
-import { RemotePhysicsObject, type RemotePhysicsEnv } from '../packages/renderer/src/world/RemotePhysics.js';
+import { landCellAt, RemotePhysicsObject, type RemotePhysicsEnv } from '../packages/renderer/src/world/RemotePhysics.js';
 import { identityFrame, type SequenceFrame } from '../packages/renderer/src/animation/SequenceFrame.js';
 import { addCreatureObstacles } from '../packages/renderer/src/world/CreatureCollision.js';
 import type { MovementCreatureObstacles } from '../packages/renderer/src/player/OutdoorMovement.js';
@@ -105,10 +105,13 @@ const wallX = (x: number, y0: number, y1: number, z0: number, z1: number) => qua
 /** A floor (normal +z) over [x0, x1] × [y0, y1] at height z. */
 const floor = (x0: number, x1: number, y0: number, y1: number, z: number) => quad([x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]);
 
-/** A creature walking on its own motion: `secs` of frames at `speed` m/s along (dx, dy), its ground followed. */
+/**
+ * A creature walking on its own motion: `secs` of frames at `speed` m/s along (dx, dy), its ground followed.
+ * `track`: its cell follows it from frame to frame, as RemotePhysics keeps it (else it stays `cell`).
+ */
 function walk(
   w: RemoteTransitionWorld, start: { x: number; y: number; z: number }, dir: { x: number; y: number }, secs: number,
-  opts: { shape?: RemoteBodyShape; speed?: number; cell?: number; obstacles?: MovementCreatureObstacles | null; collide?: boolean } = {},
+  opts: { shape?: RemoteBodyShape; speed?: number; cell?: number; obstacles?: MovementCreatureObstacles | null; collide?: boolean; track?: boolean } = {},
 ) {
   const shape = opts.shape ?? DRUDGE;
   const speed = opts.speed ?? 4;
@@ -118,19 +121,22 @@ function walk(
   const slide = { slidingNormal: null };
   const path: { x: number; y: number; z: number }[] = [];
   let blocked = 0;
+  let cell = opts.cell ?? CELL;
   for (let i = 0; i < secs * 60; i++) {
+    const from = { ...pos };
     const to = { x: pos.x + (dir.x / len) * speed * dt, y: pos.y + (dir.y / len) * speed * dt };
     if (opts.collide === false) {
       pos.x = to.x; pos.y = to.y;
     } else {
       const move: RemoteMove = {
-        shape, cell: opts.cell ?? CELL, from: { ...pos }, to, airborne: false, edgeSlide: false, slide,
+        shape, cell, from, to, airborne: false, edgeSlide: false, slide,
         obstacles: opts.obstacles ?? null, wantGround: true,
       };
       const r = remoteTransition(w, move)!;
       pos.x = r.x; pos.y = r.y;
       if (r.groundZ !== null) pos.z = r.groundZ;
       if (r.blocked) blocked++;
+      if (opts.track) cell = w.outdoor!.remoteBodyCell(cell, 0, from, pos) || landCellAt(pos.x, pos.y);
     }
     path.push({ ...pos });
   }
@@ -618,7 +624,7 @@ for (const era of ERAS) {
     /** Run a drudge from (x, y) toward (tx, ty) for `secs`; returns the end and the free-run distance. */
     function runAt(x: number, y: number, tx: number, ty: number, secs: number) {
       const z = w.terrain.getHeightAt(HX + x, HY + y)!;
-      const r = walk(w, { x: HX + x, y: HY + y, z }, { x: tx - x, y: ty - y }, secs, { cell: HCELL });
+      const r = walk(w, { x: HX + x, y: HY + y, z }, { x: tx - x, y: ty - y }, secs, { cell: HCELL, track: true });
       return { ...r, free: 4 * secs };
     }
 

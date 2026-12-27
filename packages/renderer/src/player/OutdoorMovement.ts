@@ -72,6 +72,10 @@ export interface MovementCollider {
    * contact plane and is refused (DungeonCollision.stepDownBlocked).
    */
   stepDownBlocked?(x: number, z: number, destX: number, destZ: number, fromY: number, stepDownHeight: number): boolean;
+  /** The body's own cell (DungeonCollision.setBodyCell), and a step that may have taken it in through a doorway. */
+  readonly bodyCellId?: number;
+  setBodyCell?(cellId: number): void;
+  bodyStepped?(x: number, z: number, feetY: number): void;
 }
 
 /**
@@ -270,6 +274,7 @@ function sweepTransition(
   adjust: (x: number, z: number, dx: number, dz: number) => [number, number],
   slide?: SlideState,
   airborne = false,
+  feetY?: number,
 ): [number, number] {
   const n = transitionNumSteps(dx, dz, collider.transitionSphereRadius ?? collider.playerRadius);
   if (n === 0) return [0, 0];
@@ -280,6 +285,9 @@ function sweepTransition(
   let maxStepUp = 0;
   collider.collisionNormal = null;
   let sliding = slide?.slidingNormal ?? null;
+  // A step in through a doorway leaves the body in that cell for the steps behind it (bodyStepped). Only for this
+  // sweep: the ground trace over the same move settles the cell with the heights (outdoorGround.traceBodyGround).
+  const bodyCell = n > 1 && feetY !== undefined ? collider.bodyCellId : undefined;
   for (let i = 0; i < n; i++) {
     let ox = sx;
     let oz = sz;
@@ -305,7 +313,9 @@ function sweepTransition(
     if (ax === 0 && az === 0) break;
     totX += ax;
     totZ += az;
+    if (bodyCell !== undefined && i < n - 1) collider.bodyStepped?.(x + totX, z + totZ, feetY!);
   }
+  if (bodyCell !== undefined) collider.setBodyCell?.(bodyCell);
   if (slide) slide.slidingNormal = sliding;
   if (collider.lastStepUp !== undefined) collider.lastStepUp = maxStepUp;
   return [totX, totZ];
@@ -322,7 +332,7 @@ function outdoorAdjusted(
   return withCreatures(services, services.outdoorCollision, state, () =>
     sweepTransition(services.outdoorCollision, state.x, state.z, dx, dz,
       (x, z, sx, sz) => outdoorAdjustedStep(x === state.x && z === state.z ? state : { ...state, x, z },
-        sx, sz, services, slopeGate), services.slide, state.airborne));
+        sx, sz, services, slopeGate), services.slide, state.airborne, state.floorY));
 }
 
 /**

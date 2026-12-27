@@ -52,6 +52,7 @@
  * metres, i.e. THREE (x, y, z) = AC (x, z, y)).
  */
 import { PhysicsState } from '@ac/shared';
+import type { LandPath } from './DungeonCollision.js';
 
 /** PhysicsGlobals::gravity (globals.tsv, .data 0x82122c). */
 export const PHYSICS_GRAVITY = -9.8;
@@ -145,8 +146,8 @@ export function applyObstacleKind(contact: MissileContact | null, kind: MissileO
   return { t: contact.t, normal: contact.normal, objectGuid: guid, ...(kind === 'object-silent' ? { silent: true } : {}) };
 }
 
-/** Sweep a sphere of `radius` from `from` to `to`; the first contact or null. */
-export type MissileSweep = (from: V3, to: V3, radius: number) => MissileContact | null;
+/** Sweep a sphere of `radius` from `from` to `to`; the first contact or null. `path`: the flight's, one shot from the landscape. */
+export type MissileSweep = (from: V3, to: V3, radius: number, path?: LandPath) => MissileContact | null;
 
 export interface MissileCollisionEvent {
   kind: 'environment' | 'object';

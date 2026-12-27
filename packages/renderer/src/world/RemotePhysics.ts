@@ -469,10 +469,13 @@ export interface RemotePhysicsEnv {
   /**
    * The landscape's registered env cell (a building's room, the ramp under
    * a statue) holding a body whose feet are at (x, y, z), 0 for none (it is
-   * on a land cell). Absent = no cells known: the cell changes only with
-   * the server's positions.
+   * on a land cell), for one that was in `fromCell` at `from` a frame ago and
+   * whose last server position named `serverCell`: from a land cell only a room
+   * it can have entered through a building's portals (DungeonCollision.
+   * remoteBodyCell). Absent = no cells known: the cell changes only with the
+   * server's positions.
    */
-  surfaceCellAt?(x: number, y: number, z: number, preferredCell: number): number;
+  surfaceCellAt?(x: number, y: number, z: number, fromCell: number, from: SeqV3, serverCell: number): number;
   /** The resident dungeon's env cell holding a body whose feet are at (x, y, z), `from` first; 0 = none, or `from` is not that dungeon's. */
   dungeonCellAt?(x: number, y: number, z: number, from: number): number;
   /** Whether the landscape's collision holds env cell `cell` (surfaceCellAt can answer for a body in it). */
@@ -544,6 +547,13 @@ export interface PhysicsStamps {
  */
 export class RemotePhysicsObject implements PositionHost {
   cell: number;
+  /**
+   * BUG.hill-over-room-falls-in — the cell the body itself is in: `cell` names the newest server position's as soon as
+   * it comes (MoveOrTeleport), while the body still walks there. Its next cell is found from this one (surfaceCellAt).
+   */
+  bodyCell: number;
+  /** The cell the last server position named. */
+  private serverCell: number;
   pos: SeqV3;
   orient: SeqQuat;
   velocity: SeqV3 = { x: 0, y: 0, z: 0 };
@@ -626,7 +636,7 @@ export class RemotePhysicsObject implements PositionHost {
   };
 
   constructor(init: { position: PhysPosition | null; state: number; stamps?: PhysicsStamps; velocity?: SeqV3; omega?: SeqV3; scale?: number }) {
-    this.cell = init.position?.cell ?? 0;
+    this.cell = this.bodyCell = this.serverCell = init.position?.cell ?? 0;
     this.pos = init.position ? { ...init.position.pos } : { x: 0, y: 0, z: 0 };
     this.orient = init.position ? { ...init.position.orient } : { w: 1, x: 0, y: 0, z: 0 };
     this.inCell = !!init.position;
@@ -645,7 +655,7 @@ export class RemotePhysicsObject implements PositionHost {
   // ── PositionHost ──
   position(): PhysPosition { return { cell: this.cell, pos: this.pos, orient: this.orient }; }
   setPositionSimple(p: PhysPosition): void {
-    this.cell = p.cell;
+    this.cell = this.bodyCell = this.serverCell = p.cell;
     this.pos = { ...p.pos };
     this.orient = { ...p.orient };
     this.inCell = true;
@@ -820,7 +830,7 @@ export class RemotePhysicsObject implements PositionHost {
       return 'ignored';
     } else if (playerDistance < MAX_PHYSICS_DISTANCE) {
       this.interp.interpolateTo(p, this.motion.isMovingTo());
-      this.cell = p.cell;
+      this.cell = this.serverCell = p.cell;
       r = 'interpolate';
     } else {
       this.interp.stopInterpolating();
@@ -959,15 +969,17 @@ export class RemotePhysicsObject implements PositionHost {
       // outside) the hut before reaching its doorway.
       const refind = !!env.surfaceCellAt && (outdoor || !!env.holdsSurfaceCell?.(this.cell));
       if (refind) {
-        const inCell = env.surfaceCellAt!(frame.origin.x, frame.origin.y, frame.origin.z, this.cell);
+        const inCell = env.surfaceCellAt!(frame.origin.x, frame.origin.y, frame.origin.z, this.bodyCell, this.pos, this.serverCell);
         if (inCell !== 0) {
           this.cell = inCell >>> 0;
         } else if (!outdoor) {
           this.cell = landCellAt(frame.origin.x, frame.origin.y);
         }
         outdoor = isOutdoorCell(this.cell);
+        this.bodyCell = this.cell;
       } else if (env.dungeonCellAt && (frame.origin.x !== oldX || frame.origin.y !== oldY)) {
         this.cell = (env.dungeonCellAt(frame.origin.x, frame.origin.y, frame.origin.z, this.cell) || this.cell) >>> 0;
+        this.bodyCell = this.cell;
       }
       // BUG.ac1999-monster-jitter — sliding down a steep face: the body stays on the terrain.
       if (this.slidePlane && outdoor) {
@@ -1002,6 +1014,11 @@ export class RemotePhysicsObject implements PositionHost {
         this.calcAcceleration();
       }
     } else {
+      // In the air the body goes through doorways too: its own cell follows it, for the room it lands in.
+      if (env.surfaceCellAt && (isOutdoorCell(this.bodyCell) || env.holdsSurfaceCell?.(this.bodyCell))) {
+        this.bodyCell = env.surfaceCellAt(frame.origin.x, frame.origin.y, frame.origin.z, this.bodyCell, this.pos, this.serverCell)
+          || landCellAt(frame.origin.x, frame.origin.y);
+      }
       const settling = this.settle !== null;
       if (this.landOn(env, frame.origin)) settled = settling;
     }

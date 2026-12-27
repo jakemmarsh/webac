@@ -65,7 +65,7 @@ import type { ServerRegistry } from './serverList.js';
 import type { ServerDirectory } from './serverDirectory.js';
 import { sanitizeClientError } from './clientErrors.js';
 import { sanitizeClientPreworld, traceFromUrl, TRACE_PATTERN } from './clientPreworld.js';
-import { isAttackRepeatOutcome, isMoveLimiterOutcome, isObjsendOutcome, isPortalOutcome, isUnheldAttackerOutcome, isWorldOutcome, sanitizeClientAttackRepeat, sanitizeClientMoveLimiter, sanitizeClientObjsend, sanitizeClientPortal, sanitizeClientUnheldAttacker, sanitizeClientWorld } from './clientWorld.js';
+import { isAttackRepeatOutcome, isBoltOutcome, isMoveLimiterOutcome, isObjsendOutcome, isPortalOutcome, isUnheldAttackerOutcome, isWorldOutcome, sanitizeClientAttackRepeat, sanitizeClientBolt, sanitizeClientMoveLimiter, sanitizeClientObjsend, sanitizeClientPortal, sanitizeClientUnheldAttacker, sanitizeClientWorld } from './clientWorld.js';
 import { isRefusalOutcome, sanitizeClientRefusal } from './clientRefusal.js';
 import { isAutomationOutcome, sanitizeClientAutomation } from './clientAutomation.js';
 import { RecentEventIds } from './eventIds.js';
@@ -478,13 +478,23 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
       const attackRepeat = body && typeof body === 'object' && isAttackRepeatOutcome((body as { outcome?: unknown }).outcome);
       // TELEM.attacker-unheld — attacker_unheld / attacker_far (renderer UnheldAttackerReporter: at most 10 per page) too.
       const unheld = body && typeof body === 'object' && isUnheldAttackerOutcome((body as { outcome?: unknown }).outcome);
-      if (!(portal || objsend || limiter || attackRepeat || unheld ? clientPortalRate : clientPreworldRate).hit(ip)) return 429;
+      // TELEM.bolt-no-effect — bolt_no_effect (renderer BoltOutcomeReporter: at most 9 per 10 min per page) too.
+      const bolt = body && typeof body === 'object' && isBoltOutcome((body as { outcome?: unknown }).outcome);
+      if (!(portal || objsend || limiter || attackRepeat || unheld || bolt ? clientPortalRate : clientPreworldRate).hit(ip)) return 429;
       if (unheld) {
         const uev = sanitizeClientUnheldAttacker(body);
         if (!uev) return 400;
         if (recentEventIds.repeat(uev.eid)) return 204;
         metrics.clientPreworldEvent(uev.outcome);
         log('info', 'client_world', { ip, ...Object.fromEntries(Object.entries(uev).filter(([, v]) => v !== null)), ...telemetryOrigin(req) });
+        return 204;
+      }
+      if (bolt) {
+        const bev = sanitizeClientBolt(body);
+        if (!bev) return 400;
+        if (recentEventIds.repeat(bev.eid)) return 204;
+        metrics.clientPreworldEvent(bev.outcome);
+        log('info', 'client_world', { ip, ...Object.fromEntries(Object.entries(bev).filter(([, v]) => v !== null)), ...telemetryOrigin(req) });
         return 204;
       }
       if (attackRepeat) {

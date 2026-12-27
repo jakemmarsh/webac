@@ -1271,6 +1271,56 @@ export function sanitizeClientUnheldAttacker(body: unknown): ClientUnheldAttacke
 }
 
 /**
+ * TELEM.bolt-no-effect — a projectile spell of the player's at a creature that ended with no damage line, resist, fizzle,
+ * refusal or kill (renderer telemetry/BoltOutcomeReporter.ts, which says what each figure is). Numbers, booleans, a hex
+ * cell and closed lists; the target's name only when the page found it in the era's monster table.
+ */
+export const BOLT_OUTCOMES = ['bolt_no_effect'] as const;
+export const BOLT_READS = ['no_sign', 'no_bolt', 'born_hit', 'born_blocked', 'hit_thing', 'at_target', 'expired', 'unclear'] as const;
+export const BOLT_ENDS = ['explode', 'state', 'delete', 'flying'] as const;
+const BOLT_MS = ['wordsMs', 'compsMs', 'manaMs', 'doneMs', 'turnMs', 'gestureMs', 'movedAgoMs', 'echoAgoMs', 'boltMs', 'launchMs', 'explodeMs', 'stateMs', 'deleteMs', 'lifeMs', 'sincePortalMs', 'sinceFailMs'] as const;
+const BOLT_COUNTS = ['row', 'overlap', 'manaSent', 'manaLow', 'manaEnd', 'turns', 'gestures', 'movesAfter', 'bolts', 'otherBolts', 'loneLaunches', 'loneExplodes', 'nearCreatures', 'nearCorpses', 'lineCreatures', 'lineCorpses'] as const;
+const BOLT_METRES = ['distM', 'targetMovedM', 'echoM', 'boltM', 'flownM', 'endTargetM'] as const;
+const BOLT_FLAGS = ['agent', 'hidden', 'drained', 'stopSent', 'boltEthereal'] as const;
+
+export interface ClientBoltEvent extends WorldIds,
+  Record<typeof BOLT_MS[number] | typeof BOLT_COUNTS[number] | typeof BOLT_METRES[number], number | null>,
+  Record<typeof BOLT_FLAGS[number], boolean | null> {
+  outcome: typeof BOLT_OUTCOMES[number];
+  read: typeof BOLT_READS[number] | null;
+  spellId: number | null; cell: string | null; monster: string | null;
+  dzM: number | null; boltDzM: number | null;
+  movedKind: string | null; faceOffDeg: number | null; echoOffDeg: number | null;
+  boltEnd: typeof BOLT_ENDS[number] | null;
+}
+
+export function isBoltOutcome(v: unknown): boolean {
+  return pick(v, BOLT_OUTCOMES) !== null;
+}
+
+/** Validate a posted bolt_no_effect event field by field; null when it is not one. */
+export function sanitizeClientBolt(body: unknown): ClientBoltEvent | null {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
+  const b = body as Record<string, unknown>;
+  const outcome = pick(b.outcome, BOLT_OUTCOMES);
+  if (!outcome) return null;
+  const each = <K extends string, V>(keys: readonly K[], f: (v: unknown) => V): Record<K, V> => Object.fromEntries(keys.map((k) => [k, f(b[k])])) as Record<K, V>;
+  return {
+    outcome, ...worldIds(b),
+    read: pick(b.read, BOLT_READS),
+    spellId: uint(b.spellId, U32), cell: match(b.cell, /^[0-9a-f]{8}$/), monster: match(b.monster, /^[A-Za-z][A-Za-z' .-]{0,47}$/),
+    ...each(BOLT_FLAGS, bool),
+    ...each(BOLT_COUNTS, (v) => uint(v, OBJ_COUNT)),
+    ...each(BOLT_METRES, (v) => (typeof v === 'number' && v < 0 ? null : metres(v, FAR_M, 1))),
+    dzM: metres(b.dzM, FAR_M, 1), boltDzM: metres(b.boltDzM, FAR_M, 1),
+    ...each(BOLT_MS, (v) => uint(v, SESSION_MS)),
+    movedKind: match(b.movedKind, /^[a-z0-9_.+-]{1,12}$/i),
+    faceOffDeg: uint(b.faceOffDeg, 180), echoOffDeg: uint(b.echoOffDeg, 180),
+    boltEnd: pick(b.boltEnd, BOLT_ENDS),
+  };
+}
+
+/**
  * BUG.movetostate-burst-abuse-close — the first time in a world session that an outgoing limiter engaged (renderer
  * telemetry/MoveLimiterReporter.ts): MovementSync's MoveToState budget or identical-repeat cap, or the connection's
  * SendPacer. Closed vocabularies and counts only.

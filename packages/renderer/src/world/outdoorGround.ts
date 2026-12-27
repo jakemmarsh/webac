@@ -34,6 +34,11 @@ export interface OutdoorGroundSources {
    * cell, or in one within reach of an outside portal. Absent = always.
    */
   landReachable?: (worldX: number, worldZ: number, footY: number) => boolean;
+  /**
+   * The env cell the asking body itself is in with its feet at `footY`, reached from its own cell
+   * (DungeonCollision.bodyCellAt), 0 for none. Absent = cellAt (any cell holding the point).
+   */
+  bodyCellAt?: (worldX: number, worldZ: number, footY: number) => number;
 }
 
 /** outdoorGroundY's options. */
@@ -75,6 +80,11 @@ export interface OutdoorGroundOptions {
  * dropped through the grass into it and on under the house (Claude Bulwark,
  * 2026-10-18 03:48Z), where ACE's own physics walks it on the terrain.
  *
+ * BUG.hill-over-room-falls-in — nor is a room whose volume comes up THROUGH the
+ * terrain: the body standing there on the grass is inside the volume, but it
+ * came by land, so the sources answer from its own cell (DungeonCollision.
+ * setBodyCell: a land cell enters an env cell only by a building's portals).
+ *
  * Decided by the cell (landReachable), never by the heights: a room whose
  * floor is at or above the terrain is no nearer the land cells for it.
  */
@@ -96,7 +106,7 @@ export function outdoorGroundY(
       return src.floorHeight(worldX, worldZ, fromY, Infinity, feet) ?? opts.fallbackY ?? null;
     }
     if (bspFloor !== null && terrainY !== null && bspFloor < terrainY && src.cellAt?.(worldX, worldZ, bspFloor)
-      && src.cellAt(worldX, worldZ, fromY)) return bspFloor;
+      && (src.bodyCellAt ?? src.cellAt)(worldX, worldZ, fromY)) return bspFloor;
     if (bspFloor !== null && bspFloor >= (terrainY ?? 0) - 0.5) return Math.max(bspFloor, terrainY ?? 0);
   }
   return terrainY;
@@ -156,6 +166,49 @@ export function traceGroundAlongPath(
   return floor;
 }
 
+/** The body's own cell along a move (DungeonCollision). */
+export interface BodyCellTracker {
+  /** DungeonCollision.bodyStepped. */
+  bodyStepped(worldX: number, worldZ: number, feetY: number): void;
+}
+
+/**
+ * traceGroundAlongPath for a body, taking its cell along: a step that goes in through a building's portal leaves the
+ * body in that cell for the next one (CTransition::check_other_cells), so a long frame's walk through a doorway goes
+ * on over the floors of the rooms behind it. `feetY` = where the body's feet are; they follow a floor within
+ * `stepDownHeight` below them (in the air, or over a drop, they stay).
+ */
+export function traceBodyGround(
+  body: BodyCellTracker, floorAt: FloorQuery,
+  fromX: number, fromZ: number, toX: number, toZ: number,
+  fromY: number, sphereRadius: number, feetY: number, stepDownHeight: number,
+): number | null {
+  let feet = feetY;
+  return traceGroundAlongPath((x, z, y) => {
+    const floor = floorAt(x, z, y);
+    if (floor !== null && feet - floor <= stepDownHeight) feet = floor;
+    body.bodyStepped(x, z, feet);
+    return floor;
+  }, fromX, fromZ, toX, toZ, fromY, sphereRadius);
+}
+
+/**
+ * The cell to start a walk from at a spot whose cell nobody tracks (an agent's route probe): the env cell holding the
+ * body, unless it stands on the terrain there with no floor of that cell at its feet (the hill over a room); then,
+ * and outside every cell, `landCell`.
+ */
+export function standingCell(
+  src: Pick<OutdoorGroundSources, 'terrainHeight' | 'cellAt'> & { roomFloorAt(worldX: number, worldZ: number, fromY: number): number | null },
+  worldX: number, worldZ: number, feetY: number, landCell: number,
+): number {
+  const cell = src.cellAt?.(worldX, worldZ, feetY) ?? 0;
+  if (cell === 0) return landCell;
+  const terrainY = src.terrainHeight(worldX, worldZ);
+  if (terrainY === null || Math.abs(feetY - terrainY) > 0.5) return cell;
+  const floor = src.roomFloorAt(worldX, worldZ, feetY);
+  return floor !== null && Math.abs(feetY - floor) <= 0.5 ? cell : landCell;
+}
+
 /** The interior (dungeon) collision world, as interiorGroundY reads it. */
 export interface InteriorGroundSources {
   /** Walkable floor nearest `fromY`, searching at most `maxDrop` below (DungeonCollision.getFloorHeight). */
@@ -206,15 +259,16 @@ export interface SurfaceCollision {
   readonly hasCells: boolean;
   /**
    * The highest walkable surface at or below `fromY` (DungeonCollision.floorBelow);
-   * `spheres` = the object's spheres where it stands (land-cell floors count only when they reach the land cells).
+   * `spheres` = the object's spheres where it stands (land-cell floors count only when they reach the land cells);
+   * `homeCell` = its cell: from a land cell only the rooms it can have entered count.
    */
-  floorBelow(worldX: number, worldZ: number, fromY: number, spheres?: readonly { x: number; y: number; z: number; radius: number }[]): number | null;
+  floorBelow(worldX: number, worldZ: number, fromY: number, spheres?: readonly { x: number; y: number; z: number; radius: number }[], homeCell?: number): number | null;
   /**
    * Does any of these spheres (AC landblock-global centres) overlap a
    * registered source as it stands? Land-cell sources count only when the
    * spheres reach the land cells (DungeonCollision.spheresOverlap).
    */
-  spheresOverlap(spheres: readonly { x: number; y: number; z: number; radius: number }[]): boolean;
+  spheresOverlap(spheres: readonly { x: number; y: number; z: number; radius: number }[], homeCell?: number): boolean;
   /** The registered interior cell holding the point, 0 for none. */
   findCellContaining(acX: number, acY: number, acZ: number, preferredCellId?: number): number;
 }
@@ -275,8 +329,8 @@ export function objectLandingZ(
   let bottom = Infinity, top = -Infinity;
   for (const s of spheres) { bottom = Math.min(bottom, s.z - s.radius); top = Math.max(top, s.z); }
   const at = (oz: number) => spheres.map((s) => ({ x: x + s.x, y: y + s.y, z: oz + s.z, radius: s.radius }));
-  if (world?.spheresOverlap(at(z))) return z;
-  let surface = world ? world.floorBelow(x, y, z + top, at(z)) : null;
+  if (world?.spheresOverlap(at(z), cell)) return z;
+  let surface = world ? world.floorBelow(x, y, z + top, at(z), cell) : null;
   if (!interior) {
     const terrain = src.terrainHeight(x, y);
     if (terrain === null && surface === null) return null;
@@ -290,7 +344,7 @@ export function objectLandingZ(
   // the surface, whose own polygon the resting sphere touches).
   if (world) {
     for (let oz = z - LANDING_SWEEP_STEP; oz > rest + LANDING_SWEEP_STEP; oz -= LANDING_SWEEP_STEP) {
-      if (world.spheresOverlap(at(oz))) return oz + LANDING_SWEEP_STEP;
+      if (world.spheresOverlap(at(oz), cell)) return oz + LANDING_SWEEP_STEP;
     }
   }
   return rest;
@@ -307,6 +361,8 @@ export interface TerrainContactSources {
   cellAt?: (worldX: number, worldZ: number, footY: number) => number;
   /** OutdoorGroundSources.landReachable. */
   landReachable?: (worldX: number, worldZ: number, footY: number) => boolean;
+  /** OutdoorGroundSources.bodyCellAt. */
+  bodyCellAt?: (worldX: number, worldZ: number, footY: number) => number;
 }
 
 /**
@@ -326,7 +382,7 @@ export function unwalkableTerrainNormal(
   const terrainY = src.terrainHeight(x, z);
   if (terrainY === null || groundY > terrainY + 0.01) return null;
   if (src.landReachable && !src.landReachable(x, z, groundY)) return null;
-  if (groundY < terrainY - 0.01 && (src.cellAt?.(x, z, groundY) ?? 0) !== 0) return null;
+  if (groundY < terrainY - 0.01 && ((src.bodyCellAt ?? src.cellAt)?.(x, z, groundY) ?? 0) !== 0) return null;
   const n = src.terrainNormal(x, z);
   return n && n.y < floorZ ? n : null;
 }

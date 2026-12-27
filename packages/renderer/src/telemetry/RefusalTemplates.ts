@@ -590,6 +590,8 @@ export function selectionRefusalDetail(args: {
 export class CastPressTracker {
   private source: CastInput | null = null;
   private lastAt: number | null = null;
+  /** What pressed Cast last (the cast itself can go out up to 500 ms later, once magic mode is taken). */
+  lastInput: CastInput | null = null;
 
   constructor(private readonly now: () => number) {}
 
@@ -606,6 +608,7 @@ export class CastPressTracker {
     const d: RefusalDetail = { castInput: this.source ?? 'mouse' };
     if (this.lastAt !== null && Number.isFinite(at - this.lastAt)) d.castGapMs = Math.min(MAX_DETAIL_MS, Math.max(0, Math.round(at - this.lastAt)));
     this.lastAt = at;
+    this.lastInput = d.castInput ?? null;
     return d;
   }
 }

@@ -10,6 +10,7 @@ import {
 } from '@ac/shared';
 import type { CollisionBSPNode, CollisionSphere, PhysicsPolygon } from '@ac/shared';
 import { CollisionGrid, type GridEntry } from './CollisionGrid.js';
+import { landCellAt } from './RemotePhysics.js';
 
 /**
  * DungeonCollision — BSP-based wall collision and floor detection.
@@ -212,7 +213,25 @@ interface ScopedSource {
 interface BodyScope {
   land: boolean;
   home: number;
+  /**
+   * A body on the landscape, in no env cell: the env cells in its cell array (landTransitCells). No other env cell
+   * is met: a room that only comes up through the ground around the body is not there for it. Absent = every one.
+   */
+  entered?: readonly number[];
+  /**
+   * Whether env cell `cellId` joins them once the body is up to `drop` metres lower: a step down (or a fall) lowers
+   * the spheres and finds their cells again there (CTransition::step_down @ 0x0050b2a0 → transitional_insert), so the
+   * floor of a shaft whose top lies a little under the ledge beside it is in reach from the ledge.
+   */
+  enteredBelow?: (cellId: number, drop: number) => boolean;
 }
+
+/**
+ * The way of a sphere that set out from the landscape (a missile, the camera's viewer): the env cells it has been in
+ * or against so far, entered through the buildings' portals as a body's are (landTransitCells), and the one it is in
+ * now (0: none). One per flight, handed to every sweep of it.
+ */
+export interface LandPath { entered: readonly number[]; cell: number }
 
 /** A body that meets every source (outdoors, or in a cell registered without its portals). */
 const EVERYTHING: BodyScope = { land: true, home: -1 };
@@ -223,6 +242,12 @@ const EVERYTHING: BodyScope = { land: true, home: -1 };
  * a cell's walls reach past its volume are well inside this. A body farther off has left the cell.
  */
 export const STRAY_CELL_REACH = 3;
+
+/** `cellId` names a land cell (0xXXYY0001-0xXXYY0040): a body known to be on the landscape. 0 is no cell at all. */
+export function isLandCell(cellId: number): boolean {
+  const low = cellId & 0xffff;
+  return low > 0 && low < 0x100;
+}
 
 /** Whether the source belongs to a cell (land or env) a body's scope decides on. */
 function scoped(src: ScopedSource): boolean {
@@ -524,6 +549,8 @@ export interface CollisionMoveState {
   lastStepUp: number;
   collisionNormal: { x: number; z: number } | null;
   lastShellCell: number;
+  /** The mover's own cell (setBodyCell's meaning), carried from call to call; absent = the player's, untouched. */
+  bodyCell?: number;
 }
 
 export class DungeonCollision {
@@ -773,8 +800,7 @@ export class DungeonCollision {
     this.stepUpHeight = body.stepUpHeight;
     this.bodySphereRadius = body.sphereRadius;
     this.bodySphereHeights = body.sphereHeights;
-    // Only an env cell starts the search (a land cell's body is found from its position).
-    this.bodyCell = (body.cell & 0xffff) >= 0x100 ? body.cell >>> 0 : 0;
+    this.bodyCell = body.cell >>> 0;
     this.lastShellCell = 0;
     this.lastStepUp = 0;
     this.collisionNormal = null;
@@ -806,6 +832,8 @@ export class DungeonCollision {
   withMoveState<T>(state: CollisionMoveState, fn: () => T): T {
     const saved: CollisionMoveState = { lastStepUp: this.lastStepUp, collisionNormal: this.collisionNormal, lastShellCell: this.lastShellCell };
     const blockedBy = this.blockedBy;
+    const bodyCell = this.bodyCell;
+    if (state.bodyCell !== undefined) this.setBodyCell(state.bodyCell);
     this.lastStepUp = state.lastStepUp;
     this.collisionNormal = state.collisionNormal;
     this.lastShellCell = state.lastShellCell;
@@ -816,6 +844,8 @@ export class DungeonCollision {
       state.lastStepUp = this.lastStepUp;
       state.collisionNormal = this.collisionNormal;
       state.lastShellCell = this.lastShellCell;
+      if (state.bodyCell !== undefined) state.bodyCell = this.bodyCell;
+      this.setBodyCell(bodyCell);
       this.lastStepUp = saved.lastStepUp;
       this.collisionNormal = saved.collisionNormal;
       this.lastShellCell = saved.lastShellCell;
@@ -908,8 +938,14 @@ export class DungeonCollision {
     const r = radius + PHYSICS_EPSILON;
     let home = -1;
     let inCell = false;
+    const entered = isLandCell(homeCell) ? this.landTransitCells(centres, radius) : null;
+    // From a land cell the land cells stay in its array until its own cell, the feet sphere's, is an env cell
+    // (find_cell_list starts at the land cell: CLandCell::add_all_outside_cells); a head in a room leaves it on them.
+    if (entered && this.cellAmong(entered, centres[0]) === 0) {
+      return { land: true, home: -1, entered, enteredBelow: this.enteredBelow(entered, centres, radius) };
+    }
     for (const c of centres) {
-      const id = this.findCellContaining(c.x, c.y, c.z, this.bodyCell || this.lastShellCell);
+      const id = entered ? this.cellAmong(entered, c) : this.findCellContaining(c.x, c.y, c.z, this.bodyCell || this.lastShellCell);
       if (id === 0) continue;
       if (!inCell) home = this.componentOf(id);
       inCell = true;
@@ -926,6 +962,164 @@ export class DungeonCollision {
     }
     if (inCell) return { land: false, home };
     return homeCell ? this.strayScope(centres, r, homeCell) : EVERYTHING;
+  }
+
+  /**
+   * BUG.hill-over-room-falls-in — the env cells in the cell array of a body whose own cell is a land cell, its
+   * spheres (radius `radius`) at `centres` (AC landblock-global): the cells behind a building's portals whose
+   * volume a sphere reaches (CSortCell::find_transit_cells @ 0x00534080 → CBuildingObj::find_building_transit_cells
+   * @ 0x006b52a0 → CEnvCell::check_building_transit @ 0x0052c5d0; hitsInteriorCell's test), then outward through
+   * their portals the cells a sphere reaches (CObjCell::find_cell_list @ 0x0052b4e0 walks the growing array;
+   * CEnvCell::find_transit_cells @ 0x0052c820). A room that comes up through a hillside away from its entrance is
+   * never among them: the portal room of Count Phainor's Tomb (0x482E0131) lies under the hill beside the pavilion,
+   * and its volume stands up to 2.5 m over the grass.
+   *
+   * A cell behind a building portal is one registered with an outside portal, as in hitsInteriorCell; a cell
+   * registered without its portals counts by its volume, as everywhere. Retail asks only the building standing in a
+   * land cell the body touches; ours asks every entrance in reach, so none that works today is lost.
+   */
+  private landTransitCells(centres: readonly { x: number; y: number; z: number }[], radius: number, from: readonly number[] = []): number[] {
+    const reaches = (cell: CellCollision): boolean => centres.some((c) => sphereIntersectsCell(cell.cellBspRoot, cell.origin, cell.quat,
+      { x: c.x - cell.blockOffsetX, y: c.y - cell.blockOffsetY, z: c.z }, radius));
+    const ids: number[] = [...from];
+    const near = this.spatialIndex
+      ? this.envCellGrid.queryDisc(centres[0].x, centres[0].y, radius + CELL_SPHERE_SLACK).map((slot) => slot.cellId)
+      : this.envCells.keys();
+    for (const id of near) {
+      const cell = this.envCells.get(id);
+      if (cell && !ids.includes(id) && (!cell.outsidePlanes || cell.outsidePlanes.length > 0) && reaches(cell)) ids.push(id);
+    }
+    for (let i = 0; i < ids.length; i++) {
+      for (const n of this.envCells.get(ids[i])!.neighbors ?? []) {
+        if (ids.includes(n)) continue;
+        const next = this.envCells.get(n);
+        if (next?.cellBspRoot && reaches(next)) ids.push(n);
+      }
+    }
+    return ids;
+  }
+
+  /** BodyScope.enteredBelow for a body at `centres` whose cells are `entered`: lowered a radius at a time. */
+  private enteredBelow(entered: readonly number[], centres: readonly { x: number; y: number; z: number }[], radius: number): (cellId: number, drop: number) => boolean {
+    const reachedAt = new Map<number, number>(entered.map((id) => [id, 0]));
+    let ids: readonly number[] = entered;
+    let depth = 0;
+    return (cellId, drop) => {
+      while (!reachedAt.has(cellId) && depth < drop) {
+        depth = Math.min(drop, depth + Math.max(radius, 0.1));
+        ids = this.landTransitCells(centres.map((c) => ({ x: c.x, y: c.y, z: c.z - depth })), radius, ids);
+        for (const id of ids) if (!reachedAt.has(id)) reachedAt.set(id, depth);
+      }
+      return (reachedAt.get(cellId) ?? Infinity) <= drop + PHYSICS_EPSILON;
+    };
+  }
+
+  /**
+   * A LandPath for a sphere that sets out from the body whose cell is `cellId`; undefined when that is no land cell:
+   * the sphere then meets whichever cell holds it, as one shot or seen from a room does.
+   */
+  landPathFrom(cellId: number): LandPath | undefined {
+    return isLandCell(cellId) ? { entered: [], cell: 0 } : undefined;
+  }
+
+  /** `path` goes on to `p` (AC global): what a sphere of `radius` meets there. */
+  private pathScope(path: LandPath, p: { x: number; y: number; z: number }, radius: number): BodyScope {
+    path.entered = this.landTransitCells([p], radius, path.entered);
+    path.cell = this.cellAmong(path.entered, p);
+    return path.cell ? this.scopeFor([p], radius) : { land: true, home: -1, entered: path.entered };
+  }
+
+  /**
+   * The way of the 0.3 m viewer sphere from the head of a player on the landscape (AC global `from`) to `to`
+   * (SmartBox::update_viewer @ 0x00453ce0 sweeps it from the player's own cell); null when the player is not known to
+   * be on it.
+   */
+  viewerLandPath(from: { x: number; y: number; z: number }, to: { x: number; y: number; z: number }): LandPath | null {
+    const path = this.landPathFrom(this.bodyCell);
+    if (!path) return null;
+    const r = DungeonCollision.VIEWER_SPHERE_RADIUS;
+    const n = Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z) / r));
+    for (let i = 0; i <= n; i++) {
+      const t = i / n;
+      const p = { x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t, z: from.z + (to.z - from.z) * t };
+      path.entered = this.landTransitCells([p], r, path.entered);
+      if (i === n) path.cell = this.cellAmong(path.entered, p);
+    }
+    return path;
+  }
+
+  /** The first of `ids` whose volume holds the point (find_cell_list's current cell), 0 for none. */
+  private cellAmong(ids: readonly number[], p: { x: number; y: number; z: number }): number {
+    return ids.find((id) => {
+      const cell = this.envCells.get(id)!;
+      return pointInCell(cell.cellBspRoot, cell.origin, cell.quat, { x: p.x - cell.blockOffsetX, y: p.y - cell.blockOffsetY, z: p.z });
+    }) ?? 0;
+  }
+
+  /**
+   * The env cell holding a body whose feet are at (gx, gy, feetY), as reached from its own cell (setBodyCell): one it
+   * can have entered through a building's portals when that is a land cell, else the one its feet sphere's centre
+   * lies in. 0 = none (the landscape).
+   */
+  bodyCellAt(gx: number, gy: number, feetY: number): number {
+    const z = feetY + this.lowerSphereHeight;
+    return isLandCell(this.bodyCell) ? this.enteredCell(gx, gy, feetY) : this.findCellContaining(gx, gy, z, this.bodyCell || this.lastShellCell);
+  }
+
+  /** The env cell a body on the landscape has entered at (gx, gy, feetY), 0 for none. */
+  private enteredCell(gx: number, gy: number, feetY: number): number {
+    const centres = this.bodySphereHeights.map((h) => ({ x: gx, y: gy, z: feetY + h }));
+    return this.cellAmong(this.landTransitCells(centres, this.bodySphereRadius), centres[0]);
+  }
+
+  /**
+   * A step of the body's move ended with its feet at (gx, gy, feetY): a body on the landscape that went in through a
+   * building's portal is in that cell for the next step (CTransition::check_other_cells carries the check cell from
+   * step to step), so a long frame's later steps go on into the rooms behind the entrance. One that went out through a
+   * door is on the land for the next step, so those do not end in a buried room beside it (0x3A110101 and the shaft
+   * 0x3A11012B at 5 fps). Else a body in an env cell keeps it: its cells are found from there through the portals, and
+   * the frame's end settles where it is (nextBodyCell).
+   */
+  bodyStepped(gx: number, gy: number, feetY: number): void {
+    if (!isLandCell(this.bodyCell)) {
+      if (this.envCells.has(this.bodyCell) && this.nextBodyCell(this.bodyCell, gx, gy, feetY) === 0) this.setBodyCell(landCellAt(gx, gy));
+      return;
+    }
+    const id = this.enteredCell(gx, gy, feetY);
+    if (id !== 0) this.setBodyCell(id);
+  }
+
+  /** The body's cell (setBodyCell / bodyStepped). */
+  get bodyCellId(): number { return this.bodyCell; }
+
+  /**
+   * The cell of another object's body after a frame that moved its feet from `from` to `to` (AC global), 0 for the
+   * landscape: found from the cell it was in (`prevCell`, 0 = not known), in steps of at most the body's radius so a
+   * catch-up move or a hitch does not jump over a doorway's cell. `serverCell` = the cell its last server position
+   * named: the server's own transition put it there, so it stands once the body is in that cell's volume, and a body
+   * in no cell's volume whose server cell is a land cell is on the land.
+   */
+  remoteBodyCell(
+    prevCell: number, serverCell: number, from: { x: number; y: number; z: number }, to: { x: number; y: number; z: number },
+  ): number {
+    const z = to.z + this.lowerSphereHeight;
+    if (!prevCell) return this.findCellContaining(to.x, to.y, z, serverCell);
+    const server = this.envCells.has(serverCell >>> 0) ? serverCell >>> 0 : 0;
+    if (server && this.cellAmong([server], { x: to.x, y: to.y, z })) return server;
+    let cell = prevCell >>> 0;
+    if (isLandCell(cell)) {
+      const n = Math.ceil(Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z) / this.bodySphereRadius);
+      // Longer moves are placements, not walks (outdoorGround.MAX_GROUND_TRACE_STEPS).
+      for (let i = 1; i < n && n <= 64; i++) {
+        const t = i / n;
+        const id = this.enteredCell(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t, from.z + (to.z - from.z) * t);
+        if (id !== 0) { cell = id; break; }
+      }
+      if (isLandCell(cell)) return this.enteredCell(to.x, to.y, to.z);
+    }
+    const found = this.findCellContaining(to.x, to.y, z, cell);
+    if (found !== 0 || isLandCell(serverCell)) return found;
+    return this.nextBodyCell(cell, to.x, to.y, to.z);
   }
 
   /**
@@ -993,10 +1187,16 @@ export class DungeonCollision {
    * the body is no longer put on the landscape there (the 0x482E cave mouth:
    * the chamber 0x148's north-west corner, where the player then counted as
    * outdoors, stood on the terrain and the camera sat in the rock).
+   *
+   * A `prevCell` that is a land cell (a body known to be on the landscape) gives only a cell the body can have entered
+   * through a building's portals (landTransitCells); 0 (not known: an arrival, a room lost with its block) gives
+   * whichever cell holds the point.
    */
   nextBodyCell(prevCell: number, gx: number, gy: number, feetY: number): number {
-    const found = this.findCellContaining(gx, gy, feetY, prevCell);
-    if (found !== 0) return found;    if (!prevCell || !this.envCells.has(prevCell >>> 0)) return 0;
+    if (isLandCell(prevCell)) return this.enteredCell(gx, gy, feetY);
+    const found = this.findCellContaining(gx, gy, feetY, prevCell) || this.findCellContaining(gx, gy, feetY + this.lowerSphereHeight, prevCell);
+    if (found !== 0) return found;
+    if (!prevCell || !this.envCells.has(prevCell >>> 0)) return 0;
     const centres = this.bodySphereHeights.map((h) => ({ x: gx, y: gy, z: feetY + h }));
     return this.scopeFor(centres, this.bodySphereRadius, prevCell).land ? 0 : prevCell >>> 0;
   }
@@ -1004,7 +1204,9 @@ export class DungeonCollision {
   private lastShellCell = 0;
 
   /**
-   * The cell the player's body is in (0 = outdoors / unknown): where
+   * The cell the player's body is in: an env cell, a land cell (0xXXYY0001-0040: known to be on the landscape, so it
+   * is in an env cell only once it has entered one through a building's portals: landTransitCells), or 0 = not known
+   * (an arrival, a probe: the cell holding the point counts). It is where
    * findCellContaining starts for every test of a body (scopeFor), so a
    * point where two unconnected cells overlap is placed in the player's
    * own group of cells (CTransition::find_cell_list starts at the object's
@@ -1028,9 +1230,14 @@ export class DungeonCollision {
    * eras) and the basements of the olthoi mounds (building 0x01004031) at
    * 0xC4B5 and 0xE6D3 stood in each other's space: one's walls blocked a
    * player walking in the other, and its floors held them up.
+   * `drop` = how far below the body the test looks for a floor (BodyScope.enteredBelow).
    */
-  private inScope(src: ScopedSource, scope: BodyScope): boolean {
+  private inScope(src: ScopedSource, scope: BodyScope, drop = 0): boolean {
     if (src.landCell) return scope.land;
+    if (scope.entered) {
+      return scope.entered.includes(src.envCellId) || !this.envCells.get(src.envCellId)?.outsidePlanes
+        || (drop > 0 && scope.enteredBelow!(src.envCellId, drop));
+    }
     if (scope.land || scope.home < 0) return true;
     const c = this.componentOf(src.envCellId);
     return c < 0 || c === scope.home;
@@ -1079,10 +1286,10 @@ export class DungeonCollision {
    * (CEnvCell::find_transit_cells @ 0052c820 → CLandCell::add_all_outside_cells;
    * ACE EnvCell.cs:311-371). The probe viewerLandFrom steps along the boom;
    * a missile's terrain sweep (main.ts missileEnvironmentSweep) asks it of
-   * the missile's sphere.
+   * the missile's sphere (`path`: one that set out from the landscape).
    */
-  viewerReachesLand(x: number, y: number, z: number, radius: number): boolean {
-    return this.scopeFor([{ x, y, z }], radius).land;
+  viewerReachesLand(x: number, y: number, z: number, radius: number, path?: LandPath): boolean {
+    return (path ? this.pathScope(path, { x, y, z }, radius) : this.scopeFor([{ x, y, z }], radius)).land;
   }
 
   /** Map.set semantics (a re-registered key keeps its original scan position) + the spatial grid. */
@@ -1717,11 +1924,13 @@ export class DungeonCollision {
    * divides the move into steps of the sphere radius) the sphere is tested at
    * radius-sized steps; the result is the last free fraction `t` of the move
    * and the contact normal (THREE world), or null when the path is clear.
+   * `path`: the flight's, for one that set out from the landscape (landPathFrom).
    */
   sweepSphere(
     from: { x: number; y: number; z: number },
     to: { x: number; y: number; z: number },
     radius: number,
+    path?: LandPath,
   ): { t: number; normal: { x: number; y: number; z: number } } | null {
     const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
     const len = Math.hypot(dx, dy, dz);
@@ -1731,7 +1940,7 @@ export class DungeonCollision {
     const acStep = { x: dx / n, y: dz / n, z: dy / n };
     for (let i = 1; i <= n; i++) {
       const px = from.x + dx * (i / n), py = from.y + dy * (i / n), pz = from.z + dz * (i / n);
-      const normal = this.sphereContactAt(px, py, pz, radius, acStep);
+      const normal = this.sphereContactAt(px, py, pz, radius, acStep, path && this.pathScope(path, { x: px, y: pz, z: py }, radius));
       if (normal) return { t: (i - 1) / n, normal };
     }
     return null;
@@ -1740,8 +1949,8 @@ export class DungeonCollision {
   /** The contact normal (THREE world) of a sphere at (x, y, z) moving by `acStep`, or null. */
   private sphereContactAt(
     x: number, y: number, z: number, radius: number, acStep: { x: number; y: number; z: number },
+    scope?: BodyScope,
   ): { x: number; y: number; z: number } | null {
-    let scope: BodyScope | undefined;
     for (const cell of this.cellsNear(x, z, radius)) {
       // BUG.bunker-sealed-at-ground — a missile in an env cell meets the shells only near its outside portals.
       if (scoped(cell) && !this.inScope(cell, scope ??= this.scopeFor([{ x, y: z, z: y }], radius))) continue;
@@ -1866,7 +2075,7 @@ export class DungeonCollision {
       // Inside an EnvCell no walkable means no contact plane. Outside every
       // cell the land cell's terrain polygon is the other step_down
       // candidate (CheckOtherCells); with none the step fails too.
-      if (this.findCellContaining(destX, destZ, footY) !== 0) return null;
+      if (this.bodyCellAt(destX, destZ, pos.y) !== 0) return null;
       const terrain = this.terrainLanding?.(destX, destZ) ?? null;
       if (!terrain) return null;
       const terrainLift = terrainStepUpLift(footY - this.bodySphereRadius, terrain, this.stepUpHeight);
@@ -2006,7 +2215,11 @@ export class DungeonCollision {
    * step up there: an invisible wall across the mouth.
    */
   private hitsInteriorCell(gx: number, gy: number, baseY: number): boolean {
-    if (this.bodySphereHeights.some((h) => this.findCellContaining(gx, gy, baseY + h) !== 0)) return true;    const r = this.bodySphereRadius;
+    if (isLandCell(this.bodyCell)) {
+      return this.landTransitCells(this.bodySphereHeights.map((h) => ({ x: gx, y: gy, z: baseY + h })), this.bodySphereRadius).length > 0;
+    }
+    if (this.bodySphereHeights.some((h) => this.findCellContaining(gx, gy, baseY + h) !== 0)) return true;
+    const r = this.bodySphereRadius;
     const near = this.spatialIndex
       ? this.envCellGrid.queryDisc(gx, gy, r + CELL_SPHERE_SLACK).map((slot) => slot.cellId)
       : this.envCells.keys();
@@ -2032,12 +2245,13 @@ export class DungeonCollision {
    * CPhysicsObj::ethereal_check_for_collisions @ 00510a40 asks of every
    * object around one that is turning solid.
    */
-  spheresOverlap(spheres: readonly { x: number; y: number; z: number; radius: number }[]): boolean {
+  spheresOverlap(spheres: readonly { x: number; y: number; z: number; radius: number }[], homeCell = 0): boolean {
     let scope: BodyScope | undefined;
+    const scopeHere = (): BodyScope => this.scopeFor(spheres, maxRadius(spheres), isLandCell(homeCell) ? homeCell : 0);
     for (const s of spheres) {
       for (const cell of this.cellsNear(s.x, s.y, s.radius)) {
         // A body in an env cell meets land-cell sources only near its outside portals.
-        if (scoped(cell) && !this.inScope(cell, scope ??= this.scopeFor(spheres, maxRadius(spheres)))) continue;
+        if (scoped(cell) && !this.inScope(cell, scope ??= scopeHere())) continue;
         const inv = 1 / cell.scale;
         const center = scaleVec(globalToLocal(cell.origin, cell.quat,
           { x: s.x - cell.blockOffsetX, y: s.y - cell.blockOffsetY, z: s.z }), inv);
@@ -2045,14 +2259,14 @@ export class DungeonCollision {
       }
       const cyls = this.spatialIndex ? this.cylinderGrid.queryDisc(s.x, s.y, s.radius + this.maxObstacleRadius) : this.cylinders.values();
       for (const c of cyls) {
-        if (scoped(c) && !this.inScope(c, scope ??= this.scopeFor(spheres, maxRadius(spheres)))) continue;
+        if (scoped(c) && !this.inScope(c, scope ??= scopeHere())) continue;
         const reach = s.radius + c.radius;
         const dx = s.x - c.x, dz = s.y - c.z;
         if (dx * dx + dz * dz < reach * reach && s.z + s.radius > c.bottomY && s.z - s.radius < c.topY) return true;
       }
       const sphs = this.spatialIndex ? this.sphereGrid.queryDisc(s.x, s.y, s.radius + this.maxObstacleRadius) : this.spheres.values();
       for (const o of sphs) {
-        if (scoped(o) && !this.inScope(o, scope ??= this.scopeFor(spheres, maxRadius(spheres)))) continue;
+        if (scoped(o) && !this.inScope(o, scope ??= scopeHere())) continue;
         const reach = s.radius + o.radius;
         const dx = s.x - o.x, dy = s.z - o.y, dz = s.y - o.z;
         if (dx * dx + dy * dy + dz * dz < reach * reach) return true;
@@ -2201,12 +2415,13 @@ export class DungeonCollision {
    */
   floorBelow(
     worldX: number, worldZ: number, fromY: number,
-    spheres?: readonly { x: number; y: number; z: number; radius: number }[],
+    spheres?: readonly { x: number; y: number; z: number; radius: number }[], homeCell = 0,
   ): number | null {
     if (this.cells.size === 0) return null;
     let best: number | null = null;
     // The falling object's own spheres decide whether it reaches the land cells' floors.
-    const landCells = (): BodyScope => (spheres && spheres.length > 0 ? this.scopeFor(spheres, maxRadius(spheres)) : EVERYTHING);
+    const landCells = (): BodyScope => (spheres && spheres.length > 0
+      ? this.scopeFor(spheres, maxRadius(spheres), isLandCell(homeCell) ? homeCell : 0) : EVERYTHING);
     for (const y of this.floorCandidates(worldX, worldZ, fromY, fromY, -Infinity, landCells)) {
       if (best === null || y > best) best = y;
     }
@@ -2286,7 +2501,7 @@ export class DungeonCollision {
     const here = seat(worldX, worldZ);
     if (!here) return null;
     if (here.fits) return { x: worldX, z: worldZ, y: here.y, moved: false };
-    const home = this.findCellContaining(worldX, worldZ, feetY + this.lowerSphereHeight, this.bodyCell || this.lastShellCell);
+    const home = this.bodyCellAt(worldX, worldZ, feetY);
     const reach = home ? new Set<number>([home, ...(this.envCells.get(home)?.neighbors ?? [])]) : null;
     // find_placement_pos: a sphere under 0.125 m searches 2 m in half steps; one under 0.48 m counts as 0.48 m.
     const small = this.bodySphereRadius < 0.125;
@@ -2357,7 +2572,7 @@ export class DungeonCollision {
     let scope: BodyScope | undefined;
     for (const cell of this.cellsNear(worldX, worldZ, lowH)) {
       // A body in an env cell steps down onto no land-cell source away from its outside portals.
-      if (scoped(cell) && !this.inScope(cell, scope ??= this.bodyScope(worldX, worldZ, fromY))) continue;
+      if (scoped(cell) && !this.inScope(cell, scope ??= this.bodyScope(worldX, worldZ, fromY), stepDownHeight)) continue;
       const s = cell.scale;
       const inv = 1 / s;
       const upL = quatRotate(quatConjugate(cell.quat), AC_UP);
@@ -2430,7 +2645,7 @@ export class DungeonCollision {
       ? this.cylinderGrid.queryDisc(worldX, worldZ, r + this.maxObstacleRadius)
       : this.cylinders.values();
     for (const cyl of cyls) {
-      if (scoped(cyl) && !this.inScope(cyl, scope ??= this.bodyScope(worldX, worldZ, fromY))) continue;
+      if (scoped(cyl) && !this.inScope(cyl, scope ??= this.bodyScope(worldX, worldZ, fromY), fromY + r - startZ)) continue;
       const radsum = cyl.radius - PHYSICS_EPSILON + r;
       const dx = worldX - cyl.x;
       const dy = worldZ - cyl.z;
@@ -2447,7 +2662,7 @@ export class DungeonCollision {
       ? this.sphereGrid.queryDisc(worldX, worldZ, r + this.maxObstacleRadius)
       : this.spheres.values();
     for (const sph of sphs) {
-      if (scoped(sph) && !this.inScope(sph, scope ??= this.bodyScope(worldX, worldZ, fromY))) continue;
+      if (scoped(sph) && !this.inScope(sph, scope ??= this.bodyScope(worldX, worldZ, fromY), fromY + r - startZ)) continue;
       const reach = sph.radius + r;
       const dx = worldX - sph.x;
       const dy = worldZ - sph.z;
@@ -2536,7 +2751,9 @@ export class DungeonCollision {
     const candidates: number[] = [];
     let scope: BodyScope | undefined;
     for (const cell of this.cellsNear(worldX, worldZ, FLOOR_QUERY_PAD)) {
-      if (scoped(cell) && !this.inScope(cell, scope ??= landCells())) continue;
+      // A floor of a cell a body on the land has not reached counts where the body would be in it by then.
+      const met = !scoped(cell) || this.inScope(cell, scope ??= landCells());
+      if (!met && !scope?.entered) continue;
       if (!floorProbeMayHit(cell, worldX - cell.blockOffsetX, worldZ - cell.blockOffsetY)) continue;
       const acLocal = {
         x: worldX - cell.blockOffsetX,
@@ -2552,7 +2769,7 @@ export class DungeonCollision {
       for (const lz of localZs) {
         const acFloor = quatRotate(cell.quat, { x: cellLocal.x, y: cellLocal.y, z: lz * s });
         const worldFloorY = acFloor.z + cell.origin.z;
-        if (worldFloorY <= maxY && worldFloorY >= minY) {
+        if (worldFloorY <= maxY && worldFloorY >= minY && (met || this.inScope(cell, scope!, fromY - worldFloorY))) {
           candidates.push(worldFloorY);
         }
       }
@@ -2733,7 +2950,7 @@ export class DungeonCollision {
     if (land) {
       const upL = quatRotate(quatConjugate(land.cell.quat), AC_UP);
       if (polygonCheckWalkable(land.poly, this.cellLocal(land.cell, destX, destZ, land.z), upL, (r / 2) / land.cell.scale)) return { ok: true };
-      if (this.smallWalkableUnder(destX, destZ, land.z - half, scope)) return { ok: true };
+      if (this.smallWalkableUnder(destX, destZ, land.z - half, scope, restZ - land.z + half)) return { ok: true };
     }
     const walk = land ?? here;
     const cell = walk.cell;
@@ -2777,10 +2994,11 @@ export class DungeonCollision {
     fromX: number, fromZ: number, fromCenterZ: number,
   ): { cell: CellCollision; poly: PhysicsPolygon; z: number } | null {
     const path = { walkInterp: 1, walkableAllowance: FLOOR_WALKABLE_Z };
+    const drop = fromCenterZ - centerZ;
     // The first cell whose find_walkable moves the sphere decides: step_sphere_down then returns ADJUSTED, and the
     // re-insert that follows steps down by step_down_amt × walk_interp (now 0), so no later cell moves it again.
     for (const cell of this.cellArray(worldX, worldZ, centerZ, fromCenterZ)) {
-      if (scoped(cell) && !this.inScope(cell, scope)) continue;
+      if (scoped(cell) && !this.inScope(cell, scope, drop)) continue;
       const inv = 1 / cell.scale;
       const localUp = quatRotate(quatConjugate(cell.quat), AC_UP);
       const start = this.cellLocal(cell, worldX, worldZ, centerZ);
@@ -2810,7 +3028,7 @@ export class DungeonCollision {
   private cellArray(worldX: number, worldZ: number, centerZ: number, standCenterZ: number): CellCollision[] {
     const r = this.bodySphereRadius;
     const near = [...this.cellsNear(worldX, worldZ, r)];
-    const start = this.findCellContaining(worldX, worldZ, standCenterZ, this.bodyCell || this.lastShellCell);
+    const start = this.bodyCellAt(worldX, worldZ, standCenterZ - this.lowerSphereHeight);
     if (start === 0) return near;
     const ids = [start >>> 0];
     for (let i = 0; i < ids.length; i++) {
@@ -2832,9 +3050,9 @@ export class DungeonCollision {
    * (walkable_hits_sphere) whose plane the centre projects onto within r / 2 of (BSPLEAF::hits_walkable @ 0053d670 →
    * CPolygon::check_small_walkable @ 005390b0).
    */
-  private smallWalkableUnder(worldX: number, worldZ: number, centerZ: number, scope: BodyScope): boolean {
+  private smallWalkableUnder(worldX: number, worldZ: number, centerZ: number, scope: BodyScope, drop: number): boolean {
     for (const cell of this.cellsNear(worldX, worldZ, this.bodySphereRadius)) {
-      if (scoped(cell) && !this.inScope(cell, scope)) continue;
+      if (scoped(cell) && !this.inScope(cell, scope, drop)) continue;
       const inv = 1 / cell.scale;
       const localUp = quatRotate(quatConjugate(cell.quat), AC_UP);
       const c = this.cellLocal(cell, worldX, worldZ, centerZ);
@@ -2880,7 +3098,10 @@ export class DungeonCollision {
     let bestDist = reach;
     // An env cell no portal joins to the pivot's is met like the land cells (inScope): past landFrom, or not at all
     // from a cell with no way out (a dungeon).
-    let scope: BodyScope | undefined;
+    // Of the env cells a player on the landscape sees only those the viewer enters on its way (viewerLandPath).
+    const way = this.viewerLandPath({ x: playerPos.x, y: playerPos.z, z: playerPos.y },
+      { x: playerPos.x + (behindX / len) * maxDist, y: playerPos.z + (behindZ / len) * maxDist, z: playerPos.y + (behindY / len) * maxDist });
+    let scope: BodyScope | undefined = way ? { land: true, home: -1, entered: way.entered } : undefined;
     const apart = (envCellId: number): boolean =>
       !this.inScope({ landCell: false, envCellId }, scope ??= this.scopeFor([{ x: playerPos.x, y: playerPos.z, z: playerPos.y }], DungeonCollision.VIEWER_SPHERE_RADIUS));
 

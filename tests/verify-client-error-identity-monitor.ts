@@ -62,6 +62,15 @@ describe('launch-filter.sh with trace / bid on client_error', () => {
     expect(filter([oursLast])).toContain('event="client_error"');
   });
 
+  it('a nested eval frame from an injected script (prod 2026-12-27 01:19Z, trace 3cc934fcb1f877f6) is dropped; a nested eval inside our bundle still alerts', () => {
+    const msg = "EvalError: Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: script-src 'self'\".\n";
+    const injected = bridgeLine({ kind: 'unhandledrejection', message: msg, stack: `${msg}\n    at eval (<anonymous>)\n    at eval (eval at <anonymous> (:1:1168), <anonymous>:1:1051)`, screen: 'world' });
+    expect(injected).toContain('eval at <anonymous> (:1:1168)');
+    expect(filter([injected]).trim()).toBe('');
+    const ours = bridgeLine({ kind: 'unhandledrejection', message: msg, stack: `${msg}\n    at eval (<anonymous>)\n    at eval (eval at Ow (https://playwebac.com/assets/index-abc.js:12:34), <anonymous>:1:1051)`, screen: 'world' });
+    expect(filter([ours])).toContain('event="client_error"');
+  });
+
   it('TELEMETRY.extension-errors: the page\'s extension_error line (the real ErrorReporter body) is dropped; an error with one of our frames still alerts', () => {
     const EXT = 'chrome-extension://eppiocemhmnlbhjplcgkofciiegomcon/executors/200.js';
     const bodies: Array<Record<string, unknown>> = [];

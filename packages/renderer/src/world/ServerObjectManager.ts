@@ -7,7 +7,7 @@
 
 import { addCreatureObstacles, creatureBlockRadius, blocksLocalPlayer, partArrayCylinder, setupPhysicsSpheres, type CreatureBlocker, type PhysicsSphere } from './CreatureCollision.js';
 import type { ObjectPhysicsModel } from './ObjectCollision.js';
-import { DungeonCollision } from './DungeonCollision.js';
+import { DungeonCollision, type LandPath } from './DungeonCollision.js';
 import { MoveToManager, performServerMovement, type MoveToHost } from '../controllers/MoveToManager.js';
 import { RemotePhysicsObject, RETAIL_STICKY, type StickyRules, type RemotePhysicsEnv, type SequenceStepInfo, type RemoteTransitionResult } from './RemotePhysics.js';
 import {
@@ -1064,6 +1064,13 @@ export class ServerObjectManager {
    */
   missileEnvironmentSweep: MissileSweep | null = null;
   /**
+   * BUG.hill-over-room-falls-in — the way of a missile shot from cell `cellId` (DungeonCollision.landPathFrom): one that
+   * sets out from a land cell meets a building's room only through its portals. Wired by main.ts.
+   */
+  missileLandPath: ((cellId: number) => LandPath | undefined) | null = null;
+  /** Each projectile's own way; none for one shot in a room. */
+  private missilePaths = new WeakMap<MissileBody, LandPath | undefined>();
+  /**
    * Sweep a missile's sphere against one non-creature server object's own
    * collision (its Setup's part BSPs / CylSpheres / Spheres at the object's
    * frame and scale) — wired by main.ts. AC world axes. Which objects count,
@@ -1079,7 +1086,7 @@ export class ServerObjectManager {
    * `physicsRadius`: the first collision sphere's radius (ACE GetPhysicsRadius, 0.48 for a human), which places the
    * server's projectile spawn points; the Setup radius when not given.
    */
-  missileLocalPlayer: (() => { x: number; y: number; z: number; radius: number; height: number; physicsRadius?: number } | null) | null = null;
+  missileLocalPlayer: (() => { x: number; y: number; z: number; radius: number; height: number; physicsRadius?: number; cell?: number } | null) | null = null;
   /**
    * `ACCWeenieObject::DoCollision(AtkCollisionProfile)` @ 0058c3a0 — a
    * ScriptedCollision missile that hits an object plays its PhysicsDesc
@@ -3547,7 +3554,7 @@ export class ServerObjectManager {
       return n ? { x: n.x, y: n.z, z: n.y } : null;
     },
     landingZ: (cell, x, y, z, spheres) => this.objectLandingQuery?.(cell, x, y, z, spheres) ?? null,
-    surfaceCellAt: (x, y, z, preferred) => this.surfaceCells?.surfaceCellAt(x, y, z, preferred) ?? 0,
+    surfaceCellAt: (x, y, z, fromCell, from, serverCell) => this.surfaceCells?.surfaceCellAt(x, y, z, fromCell, from, serverCell) ?? 0,
     holdsSurfaceCell: (cell) => this.surfaceCells?.holdsSurfaceCell(cell) ?? false,
     surfaceFloorZ: (x, y, z) => this.surfaceCells?.surfaceFloorZ(x, y, z) ?? null,
     dungeonCellAt: (x, y, z, from) => this.surfaceCells?.dungeonCellAt?.(x, y, z, from) ?? 0,
@@ -3615,7 +3622,7 @@ export class ServerObjectManager {
     const me = this.localPlayerPosition?.();
     if (me && Math.hypot(me.x - body.pos.x, me.z - body.pos.y, (me.y ?? body.pos.z) - body.pos.z) > REMOTE_TRANSITION_RANGE) return null;
     const r = remoteTransition(world, {
-      shape, cell: body.cell,
+      shape, cell: body.bodyCell,
       from: body.pos, to,
       airborne: opts.airborne,
       edgeSlide: (body.state & PhysicsState.EdgeSlide) !== 0,
@@ -4007,7 +4014,9 @@ export class ServerObjectManager {
    */
   private missileSweepFor(guid: number): MissileSweep {
     return (from: V3, to: V3, radius: number) => {
-      let best = this.missileEnvironmentSweep ? this.missileEnvironmentSweep(from, to, radius) : null;
+      const body = this.projectiles.get(guid);
+      if (body && !this.missilePaths.has(body)) this.missilePaths.set(body, this.missileLandPath?.(this.objects.get(guid)?.objCellId ?? 0));
+      let best = this.missileEnvironmentSweep ? this.missileEnvironmentSweep(from, to, radius, body && this.missilePaths.get(body)) : null;
       const missileState = this.projectiles.get(guid)?.state ?? 0;
       const cylinders: { guid: number; x: number; y: number; z: number; radius: number; height: number }[] = [];
       const spheres: { guid: number; x: number; y: number; z: number; radius: number }[] = [];
@@ -4114,7 +4123,7 @@ export class ServerObjectManager {
     const at = this.objects.get(fromGuid);
     const me = this.missileLocalPlayer?.();
     if (!o || !at || !me || !this.missileEnvironmentSweep) return null;
-    return this.boltPathFrom({ ...me, x: at.worldX, y: at.worldZ, z: at.worldY }, o, radius);
+    return this.boltPathFrom({ ...me, x: at.worldX, y: at.worldZ, z: at.worldY, cell: at.physics?.bodyCell ?? at.objCellId }, o, radius);
   }
 
   /**
@@ -4122,7 +4131,7 @@ export class ServerObjectManager {
    * you and the spawn point (`spawnAhead` m out, ground distance): the bolt starts past it and can't see back to you
    * (ACE IsProjectileVisible), so stepping off the wall, not nearer the target, opens the line.
    */
-  private boltPathFrom(me: { x: number; y: number; z: number; radius: number; height: number; physicsRadius?: number }, o: ServerObject, radius: number): { dist: number; blockedAt: number | null; blocker?: string; blockerGuid?: number; beforeSpawn?: boolean; spawnAhead?: number } {
+  private boltPathFrom(me: { x: number; y: number; z: number; radius: number; height: number; physicsRadius?: number; cell?: number }, o: ServerObject, radius: number): { dist: number; blockedAt: number | null; blocker?: string; blockerGuid?: number; beforeSpawn?: boolean; spawnAhead?: number } {
     const feet = { x: o.worldX, y: o.worldZ, z: o.worldY };
     const dist = Math.hypot(feet.x - me.x, feet.y - me.y);
     const bolt = boltLaunch({
@@ -4131,9 +4140,10 @@ export class ServerObjectManager {
       targetHeight: Math.max(o.collisionHeight, 0.6), targetRadius: Math.max(o.collisionRadius, 0), projectileRadius: radius,
     });
     const guid = o.guid;
+    const path = this.missileLandPath?.(me.cell ?? 0);
     const ground = (a: V3, b: V3, t: number): number => Math.round(Math.hypot(a.x + (b.x - a.x) * t - me.x, a.y + (b.y - a.y) * t - me.y) * 10) / 10;
     // IsProjectileVisible: swept outward from your eye to the spawn point (a wall or door it crosses is met face on).
-    const back = this.missileSegmentContact(bolt.eye, bolt.origin, radius, guid);
+    const back = this.missileSegmentContact(bolt.eye, bolt.origin, radius, guid, path);
     if (back && back.t < 1) {
       const spawnAhead = Math.round(Math.hypot(bolt.origin.x - me.x, bolt.origin.y - me.y) * 10) / 10;
       return { dist, blockedAt: ground(bolt.eye, bolt.origin, back.t), ...this.missileBlocker(back), beforeSpawn: true, spawnAhead };
@@ -4143,7 +4153,7 @@ export class ServerObjectManager {
     // the server's target can't stand inside a closed door, so a door our view puts through its body is in front of
     // it (dungeon 0x0145's timed Door #70145010: our skeleton 0.1 m past the door's plane, its front already through it).
     if (this.missileTargetContact(o, bolt.origin, bolt.aim, radius) === 0) return { dist, blockedAt: null };
-    const best = this.missileSegmentContact(bolt.origin, bolt.aim, radius, guid);
+    const best = this.missileSegmentContact(bolt.origin, bolt.aim, radius, guid, path);
     if (!best || best.t >= 1) return { dist, blockedAt: null };
     return { dist, blockedAt: ground(bolt.origin, bolt.aim, best.t), ...this.missileBlocker(best) };
   }
@@ -4162,6 +4172,7 @@ export class ServerObjectManager {
     // Your body's sphere (GetPhysicsRadius) at knee height for the step: a wall, pillar or closed door in the way stops it.
     const bodyR = Math.min(me.physicsRadius ?? me.radius, 0.48);
     const stepZ = me.z + bodyR + 0.25;
+    const path = () => this.missileLandPath?.(me.cell ?? 0);
     for (let ring = 0.5; ring <= maxDist + 1e-6; ring += 0.5) {
       const bearings: number[] = [];
       for (let i = 0; i < 8; i++) bearings.push((i * Math.PI) / 4);
@@ -4171,11 +4182,11 @@ export class ServerObjectManager {
         const dx = Math.sin(b) * ring, dy = Math.cos(b) * ring;
         const at = { x: me.x + dx, y: me.y + dy };
         // The step there, clear of walls and solid objects.
-        const step = this.missileSegmentContact({ x: me.x, y: me.y, z: stepZ }, { x: at.x, y: at.y, z: stepZ }, bodyR, guid);
+        const step = this.missileSegmentContact({ x: me.x, y: me.y, z: stepZ }, { x: at.x, y: at.y, z: stepZ }, bodyR, guid, path());
         if (step && step.t < 1) continue;
         // Floor under it at about your height (no ledge or hole): a sphere dropped from above your knee lands on it.
         const top = me.z + 0.6, drop = 1.2, fr = 0.2;
-        const floor = this.missileSegmentContact({ x: at.x, y: at.y, z: top }, { x: at.x, y: at.y, z: top - drop }, fr, guid);
+        const floor = this.missileSegmentContact({ x: at.x, y: at.y, z: top }, { x: at.x, y: at.y, z: top - drop }, fr, guid, path());
         if (!floor || !floor.normal || floor.normal.z < 0.7) continue;
         const floorZ = top - drop * floor.t - fr;
         if (Math.abs(floorZ - me.z) > 0.5) continue;
@@ -4204,9 +4215,9 @@ export class ServerObjectManager {
    * The first wall, ground or solid object (creatures left out) a missile sphere of `radius` meets from `from` to `to`
    * (AC world axes), with the object's guid; `exclude` (the target) and our own body are not obstacles.
    */
-  private missileSegmentContact(from: V3, to: V3, radius: number, exclude: number): MissileContact | null {
+  private missileSegmentContact(from: V3, to: V3, radius: number, exclude: number, path?: LandPath): MissileContact | null {
     if (!this.missileEnvironmentSweep) return null;
-    let best: MissileContact | null = this.missileEnvironmentSweep(from, to, radius);
+    let best: MissileContact | null = this.missileEnvironmentSweep(from, to, radius, path);
     const reach = Math.hypot(to.x - from.x, to.y - from.y) + radius;
     for (const s of this.objects.values()) {
       if (s.guid === exclude || s.guid === this.playerGuid || !s.mesh || s.wielderId || (s.itemType & ItemType.Creature)) continue;
@@ -4276,7 +4287,8 @@ export class ServerObjectManager {
     // AC1999 server stops that push at a wall or door, CPhysicsObj::clamp_dist_to_clear_path), so that stretch is
     // swept as the start of the flight.
     const eye = shot.server === 'gdle' ? { x: me.x, y: me.y, z: me.z + me.height * GDLE_PROJ_SPAWN_HEIGHT } : { x: me.x, y: me.y, z: me.z + me.height - radius * 2 };
-    const back = this.missileSegmentContact(eye, arc.origin, radius, guid);
+    const path = this.missileLandPath?.(me.cell ?? 0);
+    const back = this.missileSegmentContact(eye, arc.origin, radius, guid, path);
     if (back && back.t < 1) return { dist, blockedAt: ground({ x: eye.x + (arc.origin.x - eye.x) * back.t, y: eye.y + (arc.origin.y - eye.y) * back.t, z: 0 }), ...this.missileBlocker(back) };
     // The arc, in pieces of about a metre, up to the target's surface (it is no obstacle to itself).
     const endOff = Math.max(o.collisionRadius, 0.3) + radius;
@@ -4288,14 +4300,14 @@ export class ServerObjectManager {
       const n = Math.max(6, Math.ceil((len - endOff) / 1));
       for (let i = 1; i <= n; i++) {
         const p = missileArcPoint(arc, (tEnd * i) / n);
-        const c = this.missileSegmentContact(prev, p, radius, guid);
+        const c = this.missileSegmentContact(prev, p, radius, guid, path);
         if (c && c.t < 1) return { dist, blockedAt: at(prev, p, c.t), ...this.missileBlocker(c) };
         prev = p;
       }
     }
     // Inside the target's body, to its aim point: only a solid object (a closed door) counts, not the wall or floor it
     // stands against. Also when the spawn point already touches our copy of the target: with a door between, it isn't there.
-    const c = this.missileSegmentContact(prev, arc.aim, radius, guid);
+    const c = this.missileSegmentContact(prev, arc.aim, radius, guid, path);
     if (c && c.t < 1 && c.objectGuid !== undefined) return { dist, blockedAt: at(prev, arc.aim, c.t), ...this.missileBlocker(c) };
     return { dist, blockedAt: null };
   }
@@ -4325,7 +4337,7 @@ export class ServerObjectManager {
     const z = me.z + me.height * 0.5;
     const from = { x: me.x + u.x * startOff, y: me.y + u.y * startOff, z };
     const to = { x: from.x + u.x * dist, y: from.y + u.y * dist, z };
-    const hit = this.missileSegmentContact(from, to, radius, 0);
+    const hit = this.missileSegmentContact(from, to, radius, 0, this.missileLandPath?.(me.cell ?? 0));
     if (!hit || hit.t >= 1) return { room: true };
     return { room: false, blocker: this.missileBlockerName(hit), object: hit.objectGuid !== undefined, at: Math.round((startOff + dist * hit.t + radius) * 10) / 10 };
   }

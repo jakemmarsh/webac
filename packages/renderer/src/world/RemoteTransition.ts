@@ -28,7 +28,7 @@ import {
   stepPlayerMovement, type MovementCreatureObstacles, type MovementServices, type MovementTerrain, type MovementWater, type SlideState,
 } from '../player/OutdoorMovement.js';
 import type { CollisionBodyShape, DungeonCollision } from './DungeonCollision.js';
-import { interiorGroundY, outdoorGroundY, standsOnTerrain, traceGroundAlongPath, type OutdoorGroundSources } from './outdoorGround.js';
+import { interiorGroundY, outdoorGroundY, standsOnTerrain, traceBodyGround, type OutdoorGroundSources } from './outdoorGround.js';
 
 /** `MAX_PHYSICS_DISTANCE` (m): past this from the player an object is inactive (update_object). */
 export const REMOTE_TRANSITION_RANGE = 96;
@@ -170,6 +170,7 @@ export function remoteTransition(world: RemoteTransitionWorld, move: RemoteMove)
         : null,
       cellAt,
       landReachable,
+      bodyCellAt: (x, z, footY) => outdoor.bodyCellAt(x, z, footY),
     };
     const services: MovementServices = {
       dungeonCollision: inDungeon ? collider : null,
@@ -206,9 +207,10 @@ export function remoteTransition(world: RemoteTransitionWorld, move: RemoteMove)
           )
           : null;
       } else {
-        groundZ = traceGroundAlongPath(
+        groundZ = traceBodyGround(
+          outdoor,
           (x, z, y) => outdoorGroundY(groundSources, x, z, y, { fallbackY: feet }),
-          fx, fz, step.x, step.z, fromY, outdoor.transitionSphereRadius,
+          fx, fz, step.x, step.z, fromY, outdoor.transitionSphereRadius, feet, shape.stepDownHeight,
         );
         // GAP.6 — on the terrain a body wades: its contact plane is the water depth under the surface.
         if (groundZ !== null && standsOnTerrain(groundSources, step.x, step.z, groundZ)) {

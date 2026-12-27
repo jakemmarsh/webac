@@ -21,7 +21,9 @@ import { viewerBeginsIndoors, viewerLandFrom } from './RetailCamera.js';
 
 /** What the sweep reads: the surface collision world (shells, cells, land objects), the terrain, each cell's SeenOutside flag. */
 export interface SurfaceViewerWorld {
-  collision: Pick<DungeonCollision, 'getCameraDistance' | 'findCellContaining' | 'viewerReachesLand'>;
+  collision: Pick<DungeonCollision, 'getCameraDistance' | 'findCellContaining' | 'viewerReachesLand'> & Partial<Pick<DungeonCollision, 'viewerLandPath'>>;
+  /** The boom's pivot this frame (THREE world): where surfaceViewerCell's viewer sets out from. */
+  pivot?: THREE.Vector3;
   terrain: Pick<TerrainCollision, 'getCameraDistance'>;
   seenOutside(cellId: number): boolean;
 }
@@ -72,14 +74,24 @@ export function surfaceViewerDistance(
  * doorway (or into a counter window) as the player steps out is in that
  * SeenOutside cell, and the frame is drawn from it (PView::DrawInside). The
  * boom is clipped by the shells, so a camera inside one got there through
- * an opening: containment stands in for the transition.
+ * an opening: containment stands in for the transition while the player's
+ * own cell is not known.
+ *
+ * BUG.hill-over-room-falls-in — a room that comes up through a hill holds the
+ * camera of a player standing on the grass, and drew the frame from in there.
+ * From the land the viewer's way from the pivot is followed through the
+ * buildings' portals (DungeonCollision.viewerLandPath).
  */
 export function surfaceViewerCell(
-  world: Pick<SurfaceViewerWorld, 'seenOutside'> & { collision: Pick<DungeonCollision, 'findCellContaining'> },
+  world: Pick<SurfaceViewerWorld, 'seenOutside' | 'pivot'> & { collision: Pick<DungeonCollision, 'findCellContaining'> & Partial<Pick<DungeonCollision, 'viewerLandPath'>> },
   playerCellId: number, camera: THREE.Vector3,
 ): number {
   if ((playerCellId & 0xffff) < 0x100) {
-    const cell = world.collision.findCellContaining(camera.x, camera.z, camera.y);
+    let cell = world.collision.findCellContaining(camera.x, camera.z, camera.y);
+    if (cell !== 0 && world.pivot) {
+      const way = world.collision.viewerLandPath?.({ x: world.pivot.x, y: world.pivot.z, z: world.pivot.y }, { x: camera.x, y: camera.z, z: camera.y });
+      if (way) cell = way.cell;
+    }
     return cell !== 0 && world.seenOutside(cell) ? cell : playerCellId;
   }
   const cell = world.collision.findCellContaining(camera.x, camera.z, camera.y, playerCellId);

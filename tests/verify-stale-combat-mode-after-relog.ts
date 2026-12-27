@@ -263,6 +263,29 @@ describe('3. a cast counts only on the server\'s word', () => {
     expect(r.message).toMatch(/no hit seen: no damage line came for it/);
   });
 
+  // BUG.ace-bolts-silent-after-cast-walk (2026-12-26): "the server has a wall or door between you" was said of bolts
+  // the server had shown no spell words for.
+  it('a bolt whose words were never seen: says that, and blames no wall (single cast, repeat, and the refused next one)', async () => {
+    host.add({ guid: DRUDGE, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: 81, y: 20 });
+    server = () => { host.me.mana.current -= 10; api.pushChat('Drudge Skulker casts Drain Mana Other I and drains 10 points of your mana.', 0x11); };
+    const said = /no spell words of yours were seen for (?:it|the last one), so the server may not have cast it/;
+    const one = await settle(api.cast('Flame Bolt I', DRUDGE));
+    expect(one.message).toMatch(said);
+    expect(one.message).toMatch(/something drained mana from you meanwhile\. Step a few metres away and cast again/);
+    const rep = await settle(api.cast('Flame Bolt I', DRUDGE, { repeat: true }));
+    expect(rep.message).toMatch(said);
+    const next = await settle(api.cast('Flame Bolt I', DRUDGE));
+    for (const r of [one, rep, next]) expect(r.message).not.toMatch(/wall or door|flew past/);
+  });
+
+  it('a bolt whose words were seen, a metre off: the wall or door is still what is said', async () => {
+    host.add({ guid: DRUDGE, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: 81, y: 20 });
+    server = () => { api.pushChat('You say, "Zojak Quaguz"', 0x11); host.me.mana.current -= 10; };
+    const r = await settle(api.cast('Flame Bolt I', DRUDGE));
+    expect(r.message).toMatch(/the server has a wall or door between you that your client doesn't show/);
+    expect(r.message).not.toMatch(/no spell words/);
+  });
+
   it('a list counts a cast as landed on the server\'s line; one whose words came with no outcome is "not confirmed"', async () => {
     server = (id) => {
       host.me.mana.current -= 10;
