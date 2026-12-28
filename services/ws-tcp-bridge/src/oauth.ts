@@ -103,6 +103,15 @@ export const RELAY_TICKET_MS = 5 * 60_000;
 export const redirectAllowed = returnRegistrable;
 
 /**
+ * What kind of client id a refused sign-in carried, for the log (never the id): `none`, `sealed` (one of our own
+ * registrations: refused means the secret changed or it was cut), `url` (a metadata document) or `other`.
+ */
+export function clientIdKind(id: string | null): 'none' | 'sealed' | 'url' | 'other' {
+  if (!id) return 'none';
+  return id.startsWith('c1.') ? 'sealed' : /^https:\/\//.test(id) ? 'url' : 'other';
+}
+
+/**
  * A return address against a registered one: the same text, or loopback on another port (RFC 8252 §7.3: a native app
  * takes whatever port is free when it signs in).
  */

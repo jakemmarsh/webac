@@ -34,7 +34,7 @@ export const AREAS = {
   },
   none: { steps: [], captures: [], why: 'not exercised by the local gate (docs, tests, tools, deploy configs): smoke only' },
   inventory: {
-    steps: ['panel-inventory', 'pack-scroll-sort', 'pack-bars', 'toolbar-relog'],
+    steps: ['panel-inventory', 'side-pack-drop', 'pack-scroll-sort', 'pack-bars', 'toolbar-relog'],
     captures: ['inventory', 'inventory-sidepack', 'toolbar-used-kit', 'hud-overview'],
     why: 'packs, item cells, drag and drop, the toolbar',
   },
@@ -78,7 +78,7 @@ export const AREAS = {
   broad: {
     steps: [
       'enter-world', 'option-defaults', ...PANEL_STEPS, 'vendor-buy', 'vendor-sell', 'vendor-main-pack', 'kill', 'corpse-open',
-      'walk-short', 'camp-route', 'pack-scroll-sort', 'pack-bars', 'toolbar-relog', 'shield-relog', 'auto-salvage', 'running-jump-coast', 'create-character-click',
+      'walk-short', 'camp-route', 'side-pack-drop', 'pack-scroll-sort', 'pack-bars', 'toolbar-relog', 'shield-relog', 'auto-salvage', 'running-jump-coast', 'create-character-click',
       'cmd-loc', 'logout-relogin', 'death-respawn',
     ],
     captures: ['hud-overview', 'inventory', 'inventory-sidepack', 'toolbar-used-kit', 'char-attributes', 'magic-spellbook', 'social-fellowship', 'options-config', 'map'],

@@ -46,11 +46,15 @@ export function containInLeavesPlayer(containerGuid: number, ctx: ContainInConte
 /**
  * Drop an object (and, for a pack, everything inside it — the contents move
  * with the pack) from the local inventory + equipment. Returns the removed
- * records, the object first; empty when we did not carry it.
+ * records, the object first; empty when we did not carry it. A pack leaves the
+ * side-pack column (`sidePackGuids`, [0] = main pack, changed in place) with it:
+ * ServerSaysMoveItem @ 0058dbb0's RemoveContent takes it off the player's
+ * containers list wherever it goes.
  */
 export function removeItemLeavingPlayer(
   playerState: Pick<PlayerState, 'inventory' | 'equipment'>,
   itemGuid: number,
+  sidePackGuids: number[],
 ): InventoryItem[] {
   const item = playerState.inventory.getItem(itemGuid);
   if (!item) return [];
@@ -63,6 +67,8 @@ export function removeItemLeavingPlayer(
     // SetPlayerWieldLocation(this, 0) (a sold wielded item).
     playerState.equipment.unequipItem(r.id);
     playerState.inventory.removeItem(r.id);
+    const at = sidePackGuids.indexOf(r.id);
+    if (at > 0) sidePackGuids.splice(at, 1);
   }
   return removed;
 }

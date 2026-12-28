@@ -256,7 +256,9 @@ describe('ItemList_AcceptDragObject — the 1999 list (0x0053ade0)', () => {
   it('a container cell that takes no items: end of retail refuses, 1999 puts the item in the list at that cell', () => {
     expect(acceptItemListDrop(drop, { ...makeWorld([box, gem]), rule: 'eor' }))
       .toEqual({ kind: 'refused', notice: ITEM_LIST_DROP_STRINGS.cannotAcceptItems.replace('%s', 'Jewelry Box') });
-    expect(acceptItemListDrop(drop, { ...makeWorld([box, gem]), rule: 'ac1999' })).toEqual({ kind: 'put', containerId: PLAYER, placement: 3 });
+    expect(acceptItemListDrop(drop, { ...makeWorld([box, gem]), rule: 'ac1999' }))
+      // The gem comes from place 0 of the same list, so the server is given the cell one earlier (0x0053ade0).
+      .toEqual({ kind: 'put', containerId: PLAYER, placement: 2 });
   });
   it('1999: the player dropped on the player\'s own list', () => {
     const self = { ...drop, itemId: PLAYER, cellItemId: 0 };

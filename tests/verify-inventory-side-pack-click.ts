@@ -65,4 +65,32 @@ describe.skipIf(!domWindow)('side-pack click (real GameUI)', () => {
     expect(ui.selectedPackSlot).toBe(1);
     expect(domWindow.document.body.textContent).toContain('Contents of Sack');
   });
+
+  it('an empty pack slot takes a drop too (AcceptDragObject @ 004e4250 runs for any cell of the list)', () => {
+    const drops: unknown[] = [];
+    const before = ui.dragCallbacks;
+    ui.dragCallbacks = { ...before, onItemListDrop: (src: unknown, target: unknown) => { drops.push([src, target]); return true; } };
+    const strip = ui.inventoryPanelHandle.elements.get(0x100001ce);
+    const empty = ([...strip.children] as HTMLElement[]).filter((d) => d.style.width === '36px' && d.style.top === `${73 + 36}px`).pop()!;
+    ui.dragItemGuid = 0x80000999;
+    const over = new domWindow.Event('dragover', { bubbles: true, cancelable: true });
+    empty.dispatchEvent(over);
+    expect(over.defaultPrevented).toBe(true); // else the browser never fires the drop
+    empty.dispatchEvent(new domWindow.Event('drop', { bubbles: true, cancelable: true }));
+    expect(drops).toEqual([[{ kind: 'inventory', guid: 0x80000999 }, { list: 'packs', packSlot: 2 }]]);
+    ui.dragCallbacks = before;
+  });
+
+  it('the open pack stays open when the column shifts, and the main pack opens when it leaves (gmInventoryUI @ 004a6840)', () => {
+    const P = 0x50000003, A = 0x80000786, B = 0x80000790;
+    ui.setSidePackGuids([P, B, A]);
+    expect(ui.openContainedContainer(A)).toBe(true);
+    expect(ui.getSelectedPackSlot()).toBe(2);
+    ui.setSidePackGuids([P, A]); // B dropped
+    expect(ui.getSelectedPackSlot()).toBe(1);
+    ui.setSidePackGuids([P, B]); // A dropped, another pack takes its slot
+    expect(ui.getSelectedPackSlot()).toBe(0);
+    ui.setSidePackGuids([P, A]);
+    expect(ui.getSelectedPackSlot()).toBe(0);
+  });
 });

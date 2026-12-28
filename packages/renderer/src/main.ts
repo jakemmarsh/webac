@@ -155,6 +155,8 @@ import { pluginLootSets } from './agent/pluginLootSets.js';
 import { modeOfStance } from './agent/macro/modeGate.js';
 import type { AgentScreen, AgentSelf } from './agent/types.js';
 
+/** Tells the bridge's AI relay the server ended this session, so its caller isn't told to wait for a reconnect. */
+let relaySessionEnded: (() => void) | null = null;
 /** The agent's tap on every UseDone (its WeenieError code; 0 = done), set when the agent API is on. */
 let agentUseDoneTap: ((code: number) => void) | null = null;
 /**
@@ -176,7 +178,7 @@ import { cellIdRange, cellStandPoint, floorsAt, findRouteViaOutside, loadCellGra
 import { RoutineSync } from './agent/RoutineSync.js';
 import { isAutomationCommand } from './ui/automation/AutomationPanel.js';
 import { bridgeConnectApi } from './launcher/ConnectScreen.js';
-import { TabRelay, relayStateBeat, relayStateCharacter, type RelayCall } from './agent/relayTab.js';
+import { SESSION_ENDED_SCREEN, TabRelay, relayStateBeat, relayStateCharacter, type RelayCall } from './agent/relayTab.js';
 import { appraisalToKeep, packAppraisals, restoreAppraisals } from './agent/appraisalKeep.js';
 import { RelayLink, type LinkSocket } from './agent/relayLink.js';
 import { BackgroundTicker } from './scene/BackgroundTicker.js';
@@ -8024,9 +8026,12 @@ async function main() {
           cellPlacement: itemListDropSlot(entries, target.cellItemId, w.object(itemId)?.isContainer ?? false),
         };
       } else {
-        const cellItemId = packOf(target.packSlot);
-        if (!cellItemId) return false;
-        drop = { itemId, cellItemId, listContainerId: aceCharGuid, containerList: true, cellPlacement: Math.max(0, target.packSlot - 1) };
+        // An empty cell holds no object: AcceptDragObject @ 004e4250 puts a pack into the list's own container (the
+        // player) at the cell, no further than the end of the packs. BUG.pack-onto-empty-slot-ignored
+        drop = {
+          itemId, cellItemId: packOf(target.packSlot), listContainerId: aceCharGuid, containerList: true,
+          cellPlacement: Math.max(0, Math.min(target.packSlot, sidePackGuids.length) - 1),
+        };
       }
       // A drop back onto its own cell changes nothing.
       if (drop.cellItemId === itemId) return false;
@@ -8260,10 +8265,19 @@ async function main() {
     // list: merge onto the cell's stack, else AttemptToPlaceInContainer into
     // the container (IsContainerLegal: a housing hook takes only its kind of
     // item, in an owned house — "That item cannot be placed on the hook.").
-    onStoreItem: (itemGuid: number, cellItemId = 0, cellIndex?: number) => {
+    onStoreItem: (itemGuid: number, cellItemId = 0, cellIndex?: number, list = 'items') => {
       if (!openContainerGuid || !sendGameAction || !aceCharGuid) return;
       const w = placementWorld();
       if (!placementReady()) return;
+      if (list !== 'items') {
+        // m_topContainer lists the container itself (its own parent is 0); m_containerList the packs inside it.
+        const packs = openContainer.items().filter((it) => it.containerId === openContainerGuid && it.isContainer).length;
+        runPlacement(itemGuid, acceptItemListDrop({
+          itemId: itemGuid, cellItemId, listContainerId: list === 'top' ? 0 : openContainerGuid, containerList: true,
+          cellPlacement: Math.min(cellIndex ?? packs, packs),
+        }, w), `item list drop (container ${list})`);
+        return;
+      }
       const entries = openContainer.items().filter((it) => it.containerId === openContainerGuid).map((it) => ({ id: it.guid, isPack: it.isContainer }));
       const placement = acceptItemListDrop({
         itemId: itemGuid, cellItemId, listContainerId: openContainerGuid, containerList: false,
@@ -9777,6 +9791,7 @@ async function main() {
     // OBS.server-boot-source — the world telemetry says which message ended it (bootKind / bootCode / bootReason).
     if (route === 'disconnected') {
       const { endCause, ...boot } = accountEnd(source);
+      relaySessionEnded?.();
       raiseServerDied(text, endCause, undefined, 'account', boot);
       return;
     }
@@ -11081,6 +11096,19 @@ async function main() {
       if (released.length > 0) inventoryDirty = true;
       return released.length;
     };
+    /** An object moved off the player but still in the world or a container: removeItemLeavingPlayer, and the pack column shows it. */
+    const takeOffPlayer = (guid: number): InventoryItem[] => {
+      const packsBefore = sidePackGuids.length;
+      const left = removeItemLeavingPlayer(playerState, guid, sidePackGuids);
+      if (sidePackGuids.length !== packsBefore) gameUI.setSidePackGuids([...sidePackGuids]);
+      return left;
+    };
+    /** Its inverse for the column: a pack that came (back) to the player with no CreateObject. */
+    const joinSidePacks = (item: Parameters<typeof joinsSidePackColumn>[0], guid: number): void => {
+      if (!joinsSidePackColumn(item, aceCharGuid) || sidePackGuids.includes(guid)) return;
+      sidePackGuids.push(guid);
+      gameUI.setSidePackGuids([...sidePackGuids]);
+    };
     /**
      * gmToolbarUI::RecvNotice_ServerSaysMoveItem @ 004bf2b0, run by every
      * handler where the server moves or deletes an object (contain-in,
@@ -11130,10 +11158,7 @@ async function main() {
           if (worldRec) for (const g of nonWorldRecords.carryFromWorld(worldRec, data.containerGuid)) createdNonWorldGuids.delete(g);
           serverObjectManager?.deleteObject(data.itemGuid, 'pickup');
           playerState.inventory.addItem(picked, data.itemGuid);
-          if (joinsSidePackColumn({ ...picked, containerId: data.containerGuid }, aceCharGuid) && !sidePackGuids.includes(data.itemGuid)) {
-            sidePackGuids.push(data.itemGuid);
-            gameUI.setSidePackGuids([...sidePackGuids]);
-          }
+          joinSidePacks({ ...picked, containerId: data.containerGuid }, data.itemGuid);
           inventoryDirty = true;
         }
       }
@@ -11202,12 +11227,14 @@ async function main() {
       if (openContainerGuid && data.containerGuid === openContainerGuid) {
         const stored = playerState.inventory.getItem(data.itemGuid);
         if (stored) {
-          setBounded(storedItemStash, data.itemGuid, { ...stored, containerId: data.containerGuid }, STORED_ITEM_STASH_CAP);
           // BUG.death-items-stay-equipped — a worn item dropped straight into
           // the chest (ACE DequipToOffPlayerContainer, Player_Inventory.cs:1288)
           // leaves the equipment too.
           clearWieldOnContainIn(playerState.equipment, pendingEquipmentActions, data.itemGuid);
-          playerState.inventory.removeItem(data.itemGuid);
+          // A pack goes with its contents, and out of the pack column.
+          for (const left of takeOffPlayer(data.itemGuid)) {
+            setBounded(storedItemStash, left.id, left.id === data.itemGuid ? { ...left, containerId: data.containerGuid } : { ...left }, STORED_ITEM_STASH_CAP);
+          }
           inventoryDirty = true;
           openContainer.trackStoredItem(data.itemGuid, {
             name: stored.name, pluralName: stored.pluralName, materialType: stored.materialType,
@@ -11232,13 +11259,11 @@ async function main() {
         playerGuid: aceCharGuid, sidePackGuids, openContainerGuid,
         isCarried: (g) => playerState.inventory.getItem(g) !== undefined,
       })) {
-        for (const left of removeItemLeavingPlayer(playerState, data.itemGuid)) {
+        for (const left of takeOffPlayer(data.itemGuid)) {
           // RecvNotice_ServerSaysMoveItem @ 00563260: moved somewhere the
           // player no longer sees (a vendor, an NPC) → no longer selected.
           deselectIfSelected(left.id);
           setBounded(storedItemStash, left.id, left.id === data.itemGuid ? { ...left, containerId: data.containerGuid } : { ...left }, STORED_ITEM_STASH_CAP);
-          const packIdx = sidePackGuids.indexOf(left.id);
-          if (packIdx > 0) { sidePackGuids.splice(packIdx, 1); gameUI.setSidePackGuids([...sidePackGuids]); }
           gameUI.onInventoryItemLeftPlayer(left.id);
           inventoryDirty = true;
         }
@@ -11254,7 +11279,13 @@ async function main() {
         if (stash) {
           storedItemStash.delete(data.itemGuid);
           playerState.inventory.addItem({ ...stash, containerId: data.containerGuid }, data.itemGuid);
-          applyContainIdOrder(playerState.inventory, data);
+          const packs = applyContainIdOrder(playerState.inventory, data);
+          joinSidePacks({ ...stash, containerId: data.containerGuid }, data.itemGuid);
+          if (packs && data.containerGuid === aceCharGuid && sidePackGuids.length > 2) {
+            packPlacement = playerState.inventory.containerOrder(aceCharGuid, true);
+            reorderSidePacks();
+            gameUI.setSidePackGuids([...sidePackGuids]);
+          }
           inventoryDirty = true;
         }
       }
@@ -14763,7 +14794,7 @@ async function main() {
         // item dropped (ACE HandleActionDropItem dequips it first) used to stay on the paperdoll and in the
         // equipment list, and the next item worn in its place was listed twice (2026-10-10). A dropped pack's
         // contents go with it.
-        removeItemLeavingPlayer(playerState, data.itemGuid);
+        takeOffPlayer(data.itemGuid);
         inventoryDirty = true;
         toolbarObjectMoved(data.itemGuid);
         // CORE.17.k.b.b.c.c.a.a.b — the dropped item is no longer
@@ -18863,15 +18894,16 @@ async function main() {
     // with Claude off told the bridge once, not every 10 s for every player. An explicit send (a switch, a pairing,
     // the account's CharacterList, a relay link) always goes.
     let relayStateSent: string | null = null;
-    const relayState = (force = true) => {
+    const relayState = (force = true, ended = false) => {
       if (!aceConnection.isConnected) return;
-      const screenNow = tabScreen();
+      const screenNow = ended ? SESSION_ENDED_SCREEN : tabScreen();
       const state = tabRelay.stateFrame(relayStateCharacter(worldCharacterName, screenNow, gameUI['charInfo'].name), screenNow, readRevokedBefore(relayStorage, relayKey()));
       if (!relayStateBeat(force, tabRelay.on, state, relayStateSent)) return;
       relayStateSent = state;
       aceConnection.sendBridgeText(state);
       relayLink.send(state);
     };
+    relaySessionEnded = () => relayState(true, true);
     const runRelayCall = (call: RelayCall, reply?: (text: string) => void) => {
       if (tabRelay.on && !relaySurface) startAgent(false);
       void tabRelay.handle(call, reply);

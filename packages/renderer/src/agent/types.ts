@@ -147,7 +147,8 @@ export interface AgentSelf {
  * AttemptToPlaceInContainer), whatever your burden.
  */
 export interface AgentPackSlots {
-  packs: Array<{ name: string; used: number; capacity: number; main: boolean }>;
+  /** `guid`: a side pack's own object id (two packs can share a name). */
+  packs: Array<{ name: string; used: number; capacity: number; main: boolean; guid?: number }>;
   /** Free slots in all of them. */
   free: number;
   /** With few slots free: the item names taking the most slots, most first (format.ts slotHogs). */

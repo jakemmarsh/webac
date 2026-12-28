@@ -3610,8 +3610,11 @@ export class GameUI {
      * row: UIElement_ItemList::AcceptDragObject @ 004e4250 on the ground
      * object's list (main.ts runs the placement: merge onto `cellItemId`'s
      * stack, else AttemptToPlaceInContainer into the container). 0 = an
-     * empty spot of the row. */
-    onStoreItem?: (itemGuid: number, cellItemId?: number, cellIndex?: number) => void;
+     * empty spot of the row. `list`: the strip's three lists take a drop
+     * (HandleDropRelease @ 004e4790 is every ItemList's); a pack goes on
+     * 'packs' (m_containerList) or 'top' (the container's own cell), and the
+     * item row refuses it ("Cannot place container in item list"). */
+    onStoreItem?: (itemGuid: number, cellItemId?: number, cellIndex?: number, list?: 'items' | 'packs' | 'top') => void;
     /** gmExternalContainerUI::DragItemAcceptable(id, silent) @ 004cbb60 —
      *  OnItemListDragOver @ 004cbf80's verdict for the hovered cell's art
      *  (a housing hook takes only its kind of item, in an owned house). */
@@ -15257,6 +15260,17 @@ export class GameUI {
 
   /** Set side pack GUIDs for container filtering. Index 0 = main pack (player guid). */
   setSidePackGuids(guids: number[]): void {
+    // The open pack stays the open one when the column shifts; when it left the player the main pack opens
+    // (gmInventoryUI::RecvNotice_ServerSaysMoveItem @ 004a6840 → ItemList_OpenFirstContainer).
+    const open = this.sidePackGuids[this.selectedPackSlot];
+    if (this.selectedPackSlot > 0 && open !== undefined) {
+      const at = Math.max(0, guids.indexOf(open));
+      if (at !== this.selectedPackSlot) {
+        // The pending cell is in the open pack's list: it moves with it, or goes with the list (ItemList_Flush).
+        if (this.pendingPackItem?.packSlot === this.selectedPackSlot) this.pendingPackItem = at > 0 ? { ...this.pendingPackItem, packSlot: at } : null;
+        this.selectedPackSlot = at;
+      }
+    }
     this.sidePackGuids = guids;
     if (this.inventoryVisible && (this.inventoryPanel || this.inventoryPanelHandle)) {
       this.renderInventoryPanel();
@@ -17554,22 +17568,24 @@ export class GameUI {
               this.dragIsContainer = false;
             });
           }
-          // GAP.18 — pack slots are drop targets: drag an inventory item
-          // onto one to move it into that pack (retail drag-between-packs).
-          // SWEEP1006B — a worn item is accepted too (AcceptDragObject does
-          // not look at where the drag came from).
-          slot.addEventListener('dragover', (e) => {
-            if (this.worldDropSource()) e.preventDefault();
-          });
-          // The cell's UIItem (0x10000340, 32x32 at (2,2)) carries 0x1000045a on 0x1000045e.
-          this.attachCellDragAccept(inset, 32, () => this.itemListDragAcceptFor(true, packSelGuid), '1000045e');
-          slot.addEventListener('drop', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            this.setCellDragAccept(inset, DRAG_ACCEPT_STATE.none);
-            this.itemListDrop({ list: 'packs', packSlot: packIdx });
-          });
         }
+        // GAP.18 — pack slots are drop targets: drag an inventory item
+        // onto one to move it into that pack (retail drag-between-packs).
+        // An empty slot is a cell too: a pack goes into the player there, an item is refused
+        // ("Cannot place item in container list"). BUG.pack-onto-empty-slot-ignored
+        // SWEEP1006B — a worn item is accepted too (AcceptDragObject does
+        // not look at where the drag came from).
+        slot.addEventListener('dragover', (e) => {
+          if (this.worldDropSource()) e.preventDefault();
+        });
+        // The cell's UIItem (0x10000340, 32x32 at (2,2)) carries 0x1000045a on 0x1000045e.
+        this.attachCellDragAccept(inset, 32, () => this.itemListDragAcceptFor(true, packSelGuid), '1000045e');
+        slot.addEventListener('drop', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          this.setCellDragAccept(inset, DRAG_ACCEPT_STATE.none);
+          this.itemListDrop({ list: 'packs', packSlot: packIdx });
+        });
         rightStripEl.appendChild(slot);
       };
 
@@ -18188,7 +18204,7 @@ export class GameUI {
       this.containerStaleRow = null;
     } else if (!this.containerStaleRow) {
       this.containerStaleRow = {
-        items: this.containerItems.filter(it => it.containerId === rowParent),
+        items: this.containerItems.filter(it => !it.isContainer && it.containerId === rowParent),
         capacity: this.containerItems.find(it => it.guid === rowParent)?.itemsCapacity ?? -1,
       };
     }
@@ -18467,6 +18483,31 @@ export class GameUI {
     cell.appendChild(inset);
     this.attachContainerPackCellDragAccept(inset, 0);
     return cell;
+  }
+
+  /**
+   * BUG.pack-into-chest-refused — UIElement_ItemList::HandleDropRelease @ 004e4790: the strip's container
+   * lists take a drop like its item row (gmExternalContainerUI registers a drag handler, the hover art, on the item
+   * row alone). A pack dragged onto a cell goes into the container; an item onto a filled cell goes into that container.
+   */
+  private bindContainerPackListDrop(listEl: HTMLElement, list: 'packs' | 'top'): void {
+    listEl.addEventListener('dragover', (e) => {
+      if (this.inventoryDragItem()) e.preventDefault();
+    });
+    listEl.addEventListener('drop', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const dragged = this.inventoryDragItem();
+      if (!dragged) return;
+      this.dragItemGuid = 0;
+      this.playerPackDragGuid = 0;
+      this.clearListDragAccept(listEl);
+      // AcceptDragObject returns when no cell is under the mouse (GetItemUnderMouse).
+      const cellEl = (e.target as HTMLElement | null)?.closest?.('[data-ac-container-tab],[data-ac-container-pack-empty]') as HTMLElement | null;
+      if (!cellEl) return;
+      const index = cellEl.parentElement ? [...cellEl.parentElement.children].indexOf(cellEl) : 0;
+      this.containerCallbacks.onStoreItem?.(dragged.id, Number(cellEl.dataset.acContainerTab ?? 0) >>> 0, Math.max(0, index), list);
+    });
   }
 
   /**
@@ -18892,10 +18933,13 @@ export class GameUI {
 
     // The item row shows the selected container's direct contents; items
     // without a containerId (legacy/test callers) belong to the ground
-    // container itself.
+    // container itself. A pack is not one of them: ItemList_SetParentContainer
+    // @ 004e49d0 fills a list that is no container list from _itemsList, and
+    // AddContent @ 0058cce0 puts a pack in _containersList (1999 the same,
+    // 0x0053b330), so it shows in m_containerList alone and is dragged out of it.
     const selectedPackGuid = this.containerRowParentGuid || this.containerGuid;
     const liveItems = this.containerItems.filter(
-      it => (it.containerId ?? this.containerGuid) === selectedPackGuid,
+      it => !it.isContainer && (it.containerId ?? this.containerGuid) === selectedPackGuid,
     );
     // A row whose container left keeps showing that container's items
     // (retail lists the moved pack's contents live; ours the snapshot).
@@ -18910,6 +18954,7 @@ export class GameUI {
       topEl.replaceChildren();
       topEl.style.pointerEvents = 'auto';
       topEl.appendChild(this.buildContainerPackCell(0));
+      this.bindContainerPackListDrop(topEl, 'top');
     }
 
     // ── m_containerList: one 36-px cell per nested container, scrolled by
@@ -18941,6 +18986,7 @@ export class GameUI {
       for (let i = 0; i < nested.length; i++) packStrip.appendChild(this.buildContainerPackCell(i + 1));
       for (let i = nested.length; i < nestedCells; i++) packStrip.appendChild(this.buildEmptyContainerPackCell());
       listEl.appendChild(packStrip);
+      this.bindContainerPackListDrop(listEl, 'packs');
     }
     const packsOverflow = nestedCells > packsVisible;
     // The scroller inherits type 11 from its template and renders hidden
@@ -19039,7 +19085,6 @@ export class GameUI {
         }
         cell.dataset.acContainerCell = 'item';
         cell.dataset.acContainerGuid = `${item.guid}`;
-        if (item.isContainer) cell.dataset.acContainerItem = '1';
         // OnItemListDragOver @ 004cbf80: the hovered cell shows
         // DragItemAcceptable's verdict (green ring / red slashed circle);
         // a 1999 world's ItemList rule (externalContainerDragAcceptFor).
@@ -19088,10 +19133,9 @@ export class GameUI {
         this.dblClick.bind(cell, () => `external:${item.guid}`, () => {
           // CORE.17.o.d — message 10 (double-click) on a UIItem of the item
           // row (ListenToElementMessage @ 004e4d50: not a container list,
-          // not a vendor / salvage list) is ItemHolder::UseObject(itemID) —
-          // a nested pack is TAKEN like any other item. A nested container
-          // OPENS by a single click on its cell in m_containerList (above);
-          // the earlier "double-click opens it" premise had no retail source.
+          // not a vendor / salvage list) is ItemHolder::UseObject(itemID): the
+          // item is taken. On m_containerList the same message does nothing;
+          // a click opens the pack, a drag takes it.
           this.containerCallbacks.onTakeItem?.(item.guid);
         });
 

@@ -159,6 +159,25 @@ describe('AcceptDragObject (UIElement_ItemList @ 004e4250)', () => {
       .toEqual({ kind: 'put', containerId: SIDE, placement: 1 });
   });
 
+  it('a move inside the list: nowhere new sends nothing, forward names the cell one earlier, backward the cell itself', () => {
+    const [A, B, C] = [0x80001000, 0x80001001, 0x80001002];
+    const w = makeWorld([{ id: A, in: PLAYER }, { id: B, in: PLAYER }, { id: C, in: PLAYER }]);
+    const drop = (itemId: number, cellItemId: number, cellPlacement: number, world = w, containerList = false) =>
+      acceptItemListDrop({ itemId, cellItemId, listContainerId: PLAYER, cellPlacement, containerList }, world);
+    expect(drop(A, B, 1)).toEqual({ kind: 'refused' }); // the cell just after it
+    expect(drop(C, 0, 3)).toEqual({ kind: 'refused' }); // the last one onto the empty end
+    expect(drop(A, C, 2)).toEqual({ kind: 'put', containerId: PLAYER, placement: 1 });
+    expect(drop(A, 0, 3)).toEqual({ kind: 'put', containerId: PLAYER, placement: 2 });
+    expect(drop(C, A, 0)).toEqual({ kind: 'put', containerId: PLAYER, placement: 0 });
+    // Part of a stack leaves the rest behind, so nothing shifts.
+    const part = makeWorld([stack(A, PLAYER, 10), { id: B, in: PLAYER }, { id: C, in: PLAYER }], { splitSize: 4, maxSplitSize: 10, selectedId: A });
+    expect(drop(A, B, 1, part)).toEqual({ kind: 'split', containerId: PLAYER, placement: 1, amount: 4 });
+    // The pack column counts packs only.
+    const packs = makeWorld([{ id: A, in: PLAYER }, pack(SIDE, 24), pack(SIDE + 1, 24), pack(SIDE + 2, 24)]);
+    expect(drop(SIDE, SIDE + 2, 2, packs, true)).toEqual({ kind: 'put', containerId: PLAYER, placement: 1 });
+    expect(drop(SIDE + 2, 0, 3, packs, true)).toEqual({ kind: 'refused' });
+  });
+
   it('a same-weenie stack merges onto the cell (never a use)', () => {
     const w = makeWorld([stack(0x80001000, PLAYER, 10), stack(0x80001001, PLAYER, 20)]);
     expect(acceptItemListDrop({ itemId: 0x80001000, cellItemId: 0x80001001, listContainerId: PLAYER, cellPlacement: 1, containerList: false }, w))

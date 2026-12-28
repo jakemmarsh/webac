@@ -20,7 +20,7 @@
  * Counts, metres, ms and a hex cell. The target can be a player, so its name is sent only when the era's own monster
  * table lists it (UnheldAttackerReporter's rule).
  */
-import { ChatMessageType, PhysicsState, WeenieError } from '@ac/shared';
+import { ChatMessageType, PhysicsState, WeenieError, WeenieErrorWithString } from '@ac/shared';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
 import { BOLT_REACHED, CAST_OUTCOME, COMPONENTS_BURNED, MANA_DRAINED, incomingCombat } from '../agent/castLines.js';
 import { parseOwnHitLine } from '../agent/ownHitLine.js';
@@ -145,13 +145,14 @@ interface Watch {
   words: number | null; comps: number | null; done: number | null;
   turn: number | null; turns: number; gesture: number | null; gestures: number;
   movedAgo: number | null; movedKind: string | null; movesAfter: number; stopSent: boolean;
-  sinceFail: number | null; overlap: number; busyAnswers: number;
-  /** "Too busy" WeenieErrors of later presses whose UseDone of 0 is still to come (the GDL family's refusal shape). */
-  busyDoneOwed: number; notBefore: number;
+  sinceFail: number | null; overlap: number; busyAnswers: number; notBefore: number;
   bolts: Bolt[]; otherBolts: number; other: { m: number; toTarget: number; toUs: number } | null;
   lone: Map<number, { launch: number | null; explode: number | null }>;
   crowd: [number, number, number, number];
 }
+
+/** The GDL family and AC1999 answer a press made during a cast with the error, then at once a UseDone of 0. */
+const BUSY_DONE_MS = 250;
 
 const tenth = (v: number): number => Math.round(v * 10) / 10;
 const flat = (a: Place, b: Place): number => Math.hypot(a.x - b.x, a.y - b.y);
@@ -172,6 +173,8 @@ export class BoltOutcomeReporter {
   private move: { at: number; kind: string; n: number } = { at: 0, kind: '', n: 0 };
   /** A cast not judged (a self spell, one the server queued) that the next UseDone may be about. */
   private otherAt: number | null = null;
+  /** The last "too busy" error with no UseDone since. */
+  private busyAt: number | null = null;
   private failAt: number | null = null;
   private lastTick: number | null = null;
   private run: (Place & { n: number; at: number }) | null = null;
@@ -218,7 +221,7 @@ export class BoltOutcomeReporter {
         manaSent: mana, manaLow: mana, manaAt: null, drained: false, words: null, comps: null, done: null,
         turn: null, turns: 0, gesture: null, gestures: 0,
         movedAgo: c.move.n ? now - c.move.at : null, movedKind: c.move.n ? c.move.kind : null, movesAfter: 0, stopSent: this.move.n > c.move.n,
-        sinceFail: this.failAt === null ? null : now - this.failAt, overlap: 0, busyAnswers: 0, busyDoneOwed: 0, notBefore: 0,
+        sinceFail: this.failAt === null ? null : now - this.failAt, overlap: 0, busyAnswers: 0, notBefore: 0,
         bolts: [], otherBolts: 0, other: null, lone: new Map(), crowd: [0, 0, 0, 0],
       };
       this.watches.push(watch);
@@ -267,21 +270,23 @@ export class BoltOutcomeReporter {
   weenieError(code: number): void {
     this.guard(() => {
       if (code === WeenieError.YourSpellFizzled) this.failAt = this.now(); // a self spell's too
+      this.busyAt = code === WeenieError.YoureTooBusy ? this.now() : null;
       const w = this.unanswered();
-      if (!w || !code) return;
-      // A later press refused as too busy. The GDL family (AC1999, Dark Majesty) follows it with a UseDone of 0, which is
-      // that press's, not the bolt's: read as the cast's answer, the bolt's own fizzle came after it and was missed, and a
-      // fizzled cast read `no_bolt` (AC1999, 2026-12-27, three by hand with `overlap=1` and `doneMs` 271-370).
-      if (code === WeenieError.YoureTooBusy && w.overlap > w.busyAnswers) { w.busyAnswers++; w.busyDoneOwed++; return; }
+      // "You fail to affect X because …": the bolt got there and the server says why it did nothing, after the cast's own
+      // end (two players who are no player killers, Coldeve 2026-12-27: three `at_target` / `hit_thing`).
+      if (!w && code >= WeenieErrorWithString.YouFailToAffect_YouCannotAffectAnyone && code <= WeenieErrorWithString.YouFailToAffect_AcrossHouseBoundary) { this.reached(); return; }
+      if (!w || !code || (code === WeenieError.YoureTooBusy && w.overlap > w.busyAnswers)) return;
       this.refused();
     });
   }
 
-  useDone(code: number): void {
+  useDone(sent: number): void {
     this.guard(() => {
+      // An extra press's "too busy" came just before as an error of its own: this 0 completes that press, not the cast.
+      const code = sent === 0 && this.busyAt !== null && this.now() - this.busyAt < BUSY_DONE_MS ? WeenieError.YoureTooBusy : sent;
+      this.busyAt = null;
       const w = this.unanswered();
       if (!w) { if (code !== WeenieError.YoureTooBusy) this.otherAt = null; return; } // too busy: an extra press's, the cast's own is still to come
-      if (w.busyDoneOwed > 0 && (code === 0 || code === WeenieError.YoureTooBusy)) { w.busyDoneOwed--; return; } // after its WeenieError
       if (code === WeenieError.YoureTooBusy && w.overlap > w.busyAnswers) { w.busyAnswers++; return; } // the later press's answer
       if (w.overlap > w.busyAnswers) this.otherAt = this.now(); // a press the server queued runs now
       if (code) { this.refused(); return; }

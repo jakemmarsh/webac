@@ -74,6 +74,9 @@ export const OTHER_TAB_HINT = 'If the game is open on another server or account,
 export const NOT_OPEN = `your game is not open: log in on playwebac.com in a browser tab, then try again. ${OTHER_TAB_HINT}`;
 
 export const DISCONNECTED = 'the game disconnected; it reconnects on its own. Call ac_status, then retry';
+/** The screen a tab names just before it closes because the game server ended its session: it does not come back by itself. */
+export const SESSION_ENDED_SCREEN = 'session-ended';
+export const SESSION_ENDED = 'the game server ended this character\'s session (it may be restarting, or the account logged in elsewhere). It does not reconnect on its own: the player logs in again on playwebac.com';
 export const TAB_OFF = 'AI play is switched off in this tab (the player types /automation ai on in the game)';
 /** The tab dropped, or the bridge restarted, moments ago: nothing is wrong with the pairing. */
 export const RECONNECTING = 'the player\'s game tab is reconnecting after a short interruption on our side or theirs. The pairing is fine: wait 10 seconds and try again. If it lasts more than two minutes, ask the player whether the game is still open';
@@ -165,12 +168,12 @@ export class AgentRelay {
     this.byPeer.delete(peer);
     if (this.byKey.get(e.key) === e) {
       this.byKey.delete(e.key);
-      if (e.relayOn || !e.announced) {
+      if (e.screen !== SESSION_ENDED_SCREEN && (e.relayOn || !e.announced)) {
         this.droppedAt.set(e.key, this.now());
         if (this.droppedAt.size > 1000) for (const [k, at] of this.droppedAt) if (this.now() - at > RECONNECT_WINDOW_MS) this.droppedAt.delete(k);
       }
     }
-    for (const [, p] of e.pending) { clearTimeout(p.timer); p.reject(new Error(DISCONNECTED)); }
+    for (const [, p] of e.pending) { clearTimeout(p.timer); p.reject(new Error(e.screen === SESSION_ENDED_SCREEN ? SESSION_ENDED : DISCONNECTED)); }
     e.pending.clear();
   }
 

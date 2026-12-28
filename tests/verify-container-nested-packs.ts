@@ -235,22 +235,13 @@ describe('GameUI container panel — nested pack tabs (behavioral)', () => {
 
   it('main tab shows the container\'s direct contents only (nested contents hidden)', () => {
     expect(cellByTitle('Apple')).not.toBeNull();
-    expect(cellByTitle('Leather Pouch')).not.toBeNull();
+    expect(cellByTitle('Leather Pouch')).toBeNull(); // a pack is in _containersList: m_containerList alone
     expect(cellByTitle('Emerald')).toBeNull();
   });
 
-  it('marks nested packs distinctly (data attribute); the tooltip is the bare name (UIElement_UIItem::UpdateTooltip — no "double-click to open" hint, no native title)', () => {
-    const pouchCell = cellByTitle('Leather Pouch')!;
-    expect(pouchCell.getAttribute('data-ac-container-item')).toBe('1');
-    expect(pouchCell.dataset.acTooltipText).toBe('Leather Pouch');
-    expect(pouchCell.getAttribute('title')).toBeNull();
-    const appleCell = cellByTitle('Apple')!;
-    expect(appleCell.getAttribute('data-ac-container-item')).toBeNull();
-  });
-
-  it('double-clicking a nested pack in the row TAKES it (UIElement_ItemList::ListenToElementMessage @ 004e4d50 message 10 → ItemHolder::UseObject); a single click on its m_containerList cell opens it', () => {
-    dblclick(cellByTitle('Leather Pouch')!);
-    expect(taken).toEqual([POUCH]);
+  it('a double-click on a nested pack takes nothing (UIElement_ItemList::ListenToElementMessage @ 004e4d50 message 10 on a container list); a single click on its m_containerList cell opens it', () => {
+    dblclick(tabs()[1]);
+    expect(taken).toEqual([]);
     // The row stayed on the chest.
     expect(cellByTitle('Apple')).not.toBeNull();
     expect(cellByTitle('Emerald')).toBeNull();

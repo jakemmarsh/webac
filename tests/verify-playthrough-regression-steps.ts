@@ -7,7 +7,7 @@ import {
   type AcquiredEntry, type ClientProbe, type PlaythroughDriver, type Step, type Signals, type StepContext, emptySignals, eraPlan, freshState, playthroughSteps,
   renderReport, runPlaythrough, selectSteps,
 } from '../tools/lib/playthrough.ts';
-import {
+import { judgePackDropped,
   type ChargenPoll, type GridCell, type GridState, type MoveSample, ADMIN_COMMANDS, judgeMainPackDrop, REGRESSION_STEP_IDS, RETAIL_COAST_PER_MPS,
   bottomRowAt, capacityBarFraction, coastFromSamples, fillNeeded, freeShortcutSlot, judgeChargenWait, judgeCoast, judgeMeter,
   judgeOptionDefaults, judgeScrollKept, judgeShortcutIcon, lastWield, optionDefaultsFor, optionDefaultsStep, parseWieldLine, pickDragPair,
@@ -26,7 +26,7 @@ const ERAS = ['ac1999-retail', 'eor', 'classicace-customdm'] as const;
 const plan = (era: string, admin = false) => withRegressionSteps(playthroughSteps(eraPlan(era), { admin }), regressionSteps(eraPlan(era), { admin }));
 
 describe('regression steps: where they run and --only', () => {
-  it('every era runs all nine; option-defaults and pack-space right after entering the world, the rest before @help; the run still ends with the logout', () => {
+  it('every era runs them all; option-defaults and pack-space right after entering the world, the rest before @help; the run still ends with the logout', () => {
     for (const e of ERAS) {
       const ids = plan(e).map((s) => s.id);
       for (const id of REGRESSION_STEP_IDS) expect(ids, `${e} ${id}`).toContain(id);
@@ -1083,5 +1083,20 @@ describe('death-respawn: the step', () => {
       const own = selectSteps(plan(e, true), ['death-respawn']).map((s) => s.id);
       expect(own).toEqual(e === 'ac1999-retail' ? ['enter-world', 'pack-space', 'death-respawn'] : ['enter-world', 'pack-space', 'admin-home', 'death-respawn']);
     }
+  });
+});
+
+describe('side-pack-drop (BUG.dropped-pack-stays-listed)', () => {
+  const main = { name: 'main pack', used: 2, capacity: 102, main: true };
+  const sack = { guid: 0x80000001, free: 21 };
+  const row = { name: 'Sack', used: 3, capacity: 24, main: false, guid: sack.guid };
+  const all = { packs: [main, row], free: 121 };
+  const without = { packs: [main], free: 100 };
+  it('passes when the pack leaves with its slots and comes back', () => {
+    expect(judgePackDropped(sack, all, without, all)).toEqual([]);
+  });
+  it('names a dropped pack still listed, and one that did not come back', () => {
+    expect(judgePackDropped(sack, all, all, all)).toEqual(['the dropped pack is still in the pack list', '121 free slots after the drop, 100 expected']);
+    expect(judgePackDropped(sack, all, without, without)).toEqual(['the pack picked up again is not in the pack list', '100 free slots after picking it up, 121 expected']);
   });
 });

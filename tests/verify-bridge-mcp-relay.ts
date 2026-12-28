@@ -11,7 +11,8 @@ import * as dgram from 'dgram';
 import { WebSocket } from 'ws';
 import { resolveBridgeConfig, type BridgeConfig } from '../services/ws-tcp-bridge/src/bridgeUtil';
 import { createBridgeServer, type BridgeServer } from '../services/ws-tcp-bridge/src/server';
-import { AgentRelay, DISCONNECTED, RECONNECTING, accountKey, parseRelayFrame } from '../services/ws-tcp-bridge/src/relay';
+import { SESSION_ENDED_SCREEN as TAB_SESSION_ENDED_SCREEN, TabRelay } from '../packages/renderer/src/agent/relayTab';
+import { AgentRelay, DISCONNECTED, NOT_OPEN, RECONNECTING, SESSION_ENDED, SESSION_ENDED_SCREEN, accountKey, parseRelayFrame } from '../services/ws-tcp-bridge/src/relay';
 import { parseMcpTokens } from '../services/ws-tcp-bridge/src/mcpHttp';
 import { LOCAL_ONLY_TOOLS } from '../tools/ac-agent/tools';
 
@@ -100,6 +101,31 @@ describe('the relay pieces', () => {
     relay.remove(b);
     await expect(relay.call(key, 'self')).rejects.toThrow(RECONNECTING);
   }, 10_000);
+
+  it('a session the game server ended is not waited for as a reconnect (JawnTide shutdown, 2026-12-27)', async () => {
+    expect(TAB_SESSION_ENDED_SCREEN).toBe(SESSION_ENDED_SCREEN); // the tab's own name for it is the bridge's
+    const relay = new AgentRelay(() => 1000, false, 10);
+    const key = accountKey('local-eor', 'AgentClaude');
+    const tab = { send: () => {} };
+    relay.register(tab, key);
+    relay.onText(tab, '{"agentState":{"relay":"on","character":"Tester","screen":"world"}}');
+    const p = relay.call(key, 'observe', [], 1000);
+    // the frame the tab itself builds (relayTab.ts)
+    const frames: string[] = [];
+    const t = new TabRelay((x) => frames.push(x), () => null);
+    t.on = true;
+    t.sendState('Tester', TAB_SESSION_ENDED_SCREEN);
+    relay.onText(tab, frames[0]);
+    relay.remove(tab);
+    await expect(p).rejects.toThrow(SESSION_ENDED);
+    expect(relay.reconnecting(key)).toBe(false);
+    await expect(relay.call(key, 'self')).rejects.toThrow(NOT_OPEN);
+    // the player logs in again: calls go through as before, and an ordinary drop is waited for again
+    relay.register(tab, key);
+    relay.onText(tab, '{"agentState":{"relay":"on","character":"Tester","screen":"world"}}');
+    relay.remove(tab);
+    expect(relay.reconnecting(key)).toBe(true);
+  });
 });
 
 const silent = () => {};

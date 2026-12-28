@@ -698,7 +698,7 @@ describe('PERF.routine-standby-upkeep: the stand-by upkeep (Run Macro off) and a
     reads = 0;
     const me = api.self()!;
     expect(reads).toBe(1);
-    expect(me.packSlots).toEqual({ packs: [{ name: 'main pack', used: 1, capacity: 102, main: true }, { name: 'Sack', used: 0, capacity: 24, main: false }, { name: 'Bag', used: 20, capacity: 24, main: false }], free: 101 + 24 + 4 });
+    expect(me.packSlots).toEqual({ packs: [{ name: 'main pack', used: 1, capacity: 102, main: true }, { name: 'Sack', used: 0, capacity: 24, main: false, guid: 0x70000001 }, { name: 'Bag', used: 20, capacity: 24, main: false, guid: 0x70000002 }], free: 101 + 24 + 4 });
     // A read after it is fresh: a pack renamed is seen.
     host.inv = host.inv.map((i) => (i.guid === 0x70000002 ? { ...i, name: 'Pouch' } : i));
     expect(api.self()!.packSlots!.packs[2].name).toBe('Pouch');

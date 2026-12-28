@@ -197,7 +197,11 @@ describe('dragging a focus (UIElement_ItemList::AcceptDragObject)', () => {
   });
 
   it('a real pack still moves in the column and an item onto the focus is refused by name (it holds nothing)', () => {
-    expect(acceptItemListDrop({ itemId: PACK, cellItemId: FOCUS, listContainerId: PLAYER, cellPlacement: 1, containerList: true }, world).kind).toBe('put');
+    const focusFirst: PlacementWorld = { ...world, containersOf: (h) => (h === PLAYER ? [FOCUS, PACK] : []) };
+    expect(acceptItemListDrop({ itemId: PACK, cellItemId: FOCUS, listContainerId: PLAYER, cellPlacement: 0, containerList: true }, focusFirst))
+      .toEqual({ kind: 'put', containerId: PLAYER, placement: 0 });
+    // Onto the cell just after it, it is already there (GetPlaceInContainersList + 1): nothing is sent.
+    expect(acceptItemListDrop({ itemId: PACK, cellItemId: FOCUS, listContainerId: PLAYER, cellPlacement: 1, containerList: true }, world)).toEqual({ kind: 'refused' });
     expect(acceptItemListDrop({ itemId: DAGGER, cellItemId: FOCUS, listContainerId: PLAYER, cellPlacement: 1, containerList: true }, world))
       .toEqual({ kind: 'refused', notice: ITEM_LIST_DROP_STRINGS.cannotAcceptItems.replace('%s', 'Foci of Strife') });
   });

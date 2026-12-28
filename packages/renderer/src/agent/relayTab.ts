@@ -36,6 +36,8 @@ export const RESULT_PART_CHARS = 48_000;
 /** How long a call waits for a character on its way back into the world (TabRelay.returning), then what it answers. */
 export const RETURN_WAIT_MS = 15_000;
 export const RETURNING = 'the character is on its way back into the world after a short interruption: try again in a few seconds';
+/** The screen named on the last frame before a session the game server ended closes: the bridge expects no reconnect (relay.ts SESSION_ENDED_SCREEN). */
+export const SESSION_ENDED_SCREEN = 'session-ended';
 type Surface = Record<string, unknown>;
 
 export class TabRelay {

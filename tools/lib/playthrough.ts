@@ -1289,7 +1289,7 @@ export const vendorSuppliesStep: Step = {
       await driver.sleep(VENDOR_BUSY_WAIT_MS);
       opened = await driver.call<AgentResult>('vendorAt', [state.vendor.guid, null], 200_000);
     }
-    const allow = busy ? [VENDOR_BUSY] : [];
+    const allow = [VENDOR_BUSY]; // it can come with the window opening all the same; one that stays shut fails here
     if (!opened.ok) {
       const still = VENDOR_BUSY.test(opened.message) ? ' (still "You\'re too busy!" after waiting: a real busy-state problem)' : '';
       return fail(`reopening ${state.vendor.name}${still}: ${msg(opened)}`, { allow });

@@ -119,14 +119,14 @@ describe('CORE.17.o.d — the container strip tracks its open container by GUID 
   it('opens with the ground cell marked and the row on the chest; a nested cell click re-parents the row to that pack and moves the ONLY marker (ItemList_SetParentList clears the other list)', () => {
     openChestWithBoth();
     expect(marked()).toEqual([CHEST]);
-    expect(rowNames()).toEqual(['Apple', 'Sack', 'Pouch']);
+    expect(rowNames()).toEqual(['Apple']);
     click(packCell(POUCH));
     expect(marked()).toEqual([POUCH]);
     expect(rowNames()).toEqual(['Ruby']);
     expect(cells()).toHaveLength(10);
     click(packCell(CHEST));
     expect(marked()).toEqual([CHEST]);
-    expect(rowNames()).toEqual(['Apple', 'Sack', 'Pouch']);
+    expect(rowNames()).toEqual(['Apple']);
   });
 
   it('a nested pack leaving that is NOT the open one keeps the row on the open pack (by guid, not by its shifted index) — and the nested list\'s refresh flushes its marker', () => {
@@ -151,7 +151,7 @@ describe('CORE.17.o.d — the container strip tracks its open container by GUID 
     ui.setContainerPackGuids([CHEST, SACK]);
     ui.updateContainerItems([apple(), sack(), emerald()]);
     expect(marked()).toEqual([CHEST]);
-    expect(rowNames()).toEqual(['Apple', 'Sack']);
+    expect(rowNames()).toEqual(['Apple']);
     ui.setContainerPackGuids([CHEST]);
     ui.updateContainerItems([apple()]);
     expect(marked()).toEqual([CHEST]);
@@ -181,7 +181,7 @@ describe('CORE.17.o.d — the container strip tracks its open container by GUID 
     expect(rowNames()).toEqual(['Ruby']);
     click(packCell(CHEST));
     expect(marked()).toEqual([CHEST]);
-    expect(rowNames()).toEqual(['Sack']);
+    expect(rowNames()).toEqual([]);
     expect(cells()).toHaveLength(18); // 584 px of the 600-wide dock slot (CORE.17.k.b.b.c.c.a.a.c.a)
   });
 
@@ -196,14 +196,12 @@ describe('CORE.17.o.d — the container strip tracks its open container by GUID 
     expect(marked()).toEqual([]);
   });
 
-  it('a double-click on a nested pack cell in the row TAKES it (message 10 → ItemHolder::UseObject) and does not re-parent the row', () => {
+  it('a nested pack is not in the item row (_containersList, never _itemsList), and a double-click on its own cell takes nothing', () => {
     openChestWithBoth();
-    const sackCell = cells('item').find((c) => c.dataset.acTooltipText === 'Sack')!;
-    expect(sackCell.dataset.acContainerItem).toBe('1');
-    dblclick(sackCell);
-    expect(taken).toEqual([SACK]);
-    expect(rowNames()).toEqual(['Apple', 'Sack', 'Pouch']);
-    expect(marked()).toEqual([CHEST]);
+    expect(rowNames()).toEqual(['Apple']);
+    dblclick(packCell(SACK));
+    expect(taken).toEqual([]);
+    expect(packCell(SACK).draggable).toBe(true); // dragged out of m_containerList
   });
 
   it('hiding the panel forgets the row parent, the marker and any stale row', () => {

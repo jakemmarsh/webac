@@ -212,11 +212,11 @@ describe('every era\'s "item left the player" message reaches the toolbar, with 
     const moved = (guid: number) => toolbarObjectMoved(bar, guid, { isThePlayer: guid === PLAYER, held: !!ps.inventory.getItem(guid) });
     const h = new ServerMessageHandler();
     h.setHandlers({
-      onInventoryPutIn3D: ({ itemGuid }) => { removeItemLeavingPlayer(ps, itemGuid); moved(itemGuid); },
-      onInventoryRemove: ({ itemGuid }) => { removeItemLeavingPlayer(ps, itemGuid); moved(itemGuid); },
+      onInventoryPutIn3D: ({ itemGuid }) => { removeItemLeavingPlayer(ps, itemGuid, []); moved(itemGuid); },
+      onInventoryRemove: ({ itemGuid }) => { removeItemLeavingPlayer(ps, itemGuid, []); moved(itemGuid); },
       onInventoryPut: ({ itemGuid, containerGuid }) => {
         const it = ps.inventory.getItem(itemGuid);
-        if (it && containerGuid !== PLAYER && containerGuid !== SACK) removeItemLeavingPlayer(ps, itemGuid);
+        if (it && containerGuid !== PLAYER && containerGuid !== SACK) removeItemLeavingPlayer(ps, itemGuid, []);
         else if (it) it.containerId = containerGuid;
         moved(itemGuid);
       },

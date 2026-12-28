@@ -5865,7 +5865,7 @@ export class AgentApi {
     if (ps.length) {
       const packs = ps.map((p) => ({
         name: p.slot === 0 ? 'main pack' : (this.hostInventory().find((i) => i.guid === p.guid)?.name ?? this.host.object(p.guid)?.name ?? `side pack ${p.slot}`),
-        used: p.count, capacity: p.capacity, main: p.slot === 0,
+        used: p.count, capacity: p.capacity, main: p.slot === 0, ...(p.slot > 0 && p.guid ? { guid: p.guid >>> 0 } : {}),
       }));
       const free = packs.reduce((t, p) => t + Math.max(0, p.capacity - p.used), 0);
       // Few slots left: what takes the most of them, by name (44 single trade notes had the main pack at 101/102,
@@ -11104,18 +11104,22 @@ export class AgentApi {
     const g = opts.optimistic;
     const pending = (): boolean => g !== undefined && !!this.host.inventoryPending?.(g);
     const confirmed = (): boolean => done() && !pending();
-    for (let w = 0; w < settleMs / 200 && !confirmed() && !said().length; w++) await sleep(200);
+    // Only a refusal ends the wait: any other line (a loot, a tell) is no answer to this request, and quoted as the
+    // reason it hid the real one (a move into a pack no longer carried, JawnTide 2026-12-27).
+    const refused = (): string | undefined => said().find((l) => INVENTORY_REFUSAL.test(l));
+    for (let w = 0; w < settleMs / 200 && !confirmed() && !refused(); w++) await sleep(200);
     if (g !== undefined && !this.host.inventoryPending && confirmed() && !said().length) {
       for (let w = 0; w < AgentApi.INVENTORY_CONFIRM_MS / 200 && !said().length; w++) await sleep(200);
     }
     const lines = said();
     const refusal = lines.find((l) => INVENTORY_REFUSAL.test(l));
     if (confirmed() && !refusal) return { ok: true, message: [label, ...lines.map((l) => `  ${l}`)].join('\n') };
-    if (lines.length) return { ok: false, message: `${failed}: ${lines.join('; ')}` };
+    if (refusal) return { ok: false, message: `${failed}: ${lines.join('; ')}` };
+    const meanwhile = lines.length ? `\n  said meanwhile: ${lines.join('; ')}` : '';
     const secs = Math.round(settleMs / 1000);
     return done()
-      ? { ok: false, message: `${failed} yet: the client shows it, but the server has not confirmed it in ${secs} s (ac_inventory in a moment shows whether it stayed)` }
-      : { ok: false, message: `${failed}: no answer from the server in ${secs} s (ac_inventory in a moment shows whether it went through)` };
+      ? { ok: false, message: `${failed} yet: the client shows it, but the server has not confirmed it in ${secs} s (ac_inventory in a moment shows whether it stayed)${meanwhile}` }
+      : { ok: false, message: `${failed}: no answer from the server in ${secs} s (ac_inventory in a moment shows whether it went through)${meanwhile}` };
   }
 
   /**
@@ -11171,6 +11175,13 @@ export class AgentApi {
     const r = await this.inventoryRequest(`dropped ${name}${worn ? ' (it was worn: taken off and dropped)' : ''}`, `not dropped: ${name}`, () => this.host.drop(g),
       () => !this.hostInventory().some((i) => i.guid === g), 4000, { item: name });
     if (!r.ok && ATTUNED_REFUSAL.test(r.message)) {
+      // A pack is refused for what it holds too (ACE Container.IsAttunedOrContainsAttuned), and goes once that is out: not
+      // remembered as bound itself (a Sack with a bound item in it, live gate 2026-12-27).
+      const inside = this.hostInventory().filter((i) => i.inside === g);
+      if (inside.length) {
+        const bound = inside.filter((i) => this.isAttuned(i.guid)).map((i) => i.name);
+        return { ok: false, message: `${r.message}\n  (something in it is attuned (bound to you)${bound.length ? `: ${bound.join(', ')}` : '; ac_appraise its items to see which'}: the server won't let a pack holding it be dropped, given or traded. Move it to another pack, then drop this one)` };
+      }
       this.attunedSeen.add(g >>> 0);
       return { ok: false, message: `${r.message}\n  (${this.attunedWhy(g)})` };
     }

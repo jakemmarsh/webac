@@ -301,6 +301,19 @@ describe('pairing through the bridge, as Claude does it', () => {
     tab.close();
   }, 15_000);
 
+  it('a sign-in with a client id we do not know says in the log what kind it was, never the id', async () => {
+    const logged: Array<[string, Record<string, unknown>]> = [];
+    bridge = createBridgeServer(config({ BRIDGE_MCP: 'on', BRIDGE_PUBLIC_URL: 'https://bridge.test', BRIDGE_ROUTINES_DIR: 'none' }, 9),
+      { log: (_level, event, data) => { logged.push([event, (data ?? {}) as Record<string, unknown>]); } });
+    const port = await bridge.listen();
+    for (const id of ['', 'c1.someid.fromelsewhere', 'nope']) {
+      const res = await fetch(`http://127.0.0.1:${port}/oauth/authorize?client_id=${id}`);
+      expect(res.status).toBe(400);
+    }
+    expect(logged.filter((l) => l[0] === 'mcp_authorize').map((l) => l[1])).toEqual(
+      ['none', 'sealed', 'other'].map((client) => ({ ok: false, error: 'unknown client', client })));
+  });
+
   it('a bridge without the connector answers a pairing code with why, and an unlogged tab is told to log in', async () => {
     const logged: Array<[string, string, unknown]> = [];
     bridge = createBridgeServer(config({ BRIDGE_MCP: 'on', BRIDGE_PUBLIC_URL: 'https://bridge.test', BRIDGE_MCP_ACCOUNTS: 'enkarta', BRIDGE_ROUTINES_DIR: 'none' }, 9), { log: (level: string, event: string, data?: unknown) => logged.push([level, event, data]) } as never);

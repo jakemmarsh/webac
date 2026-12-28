@@ -142,6 +142,32 @@ describe('GAP.20 — container + vendor panels accept inventory drops', () => {
     ui.hideContainerPanel();
   });
 
+  it('the pack row and the container\'s own cell take a drop too (HandleDropRelease @ 004e4790): cell, index and list', () => {
+    const got: unknown[][] = [];
+    ui.setContainerCallbacks({ onStoreItem: (...a: unknown[]) => { got.push(a); } });
+    const BAG = 0x80000500;
+    ui.showContainerPanel(CHEST_GUID, [{ guid: BAG, name: 'Sack', stackSize: 1, isContainer: true, containerId: CHEST_GUID }], -1, {}, 3);
+    ui.setContainerPackGuids([CHEST_GUID, BAG]);
+    ui.renderContainerPanel();
+    const el = (id: number) => ui.containerPanelHandle.elements.get(id) as HTMLElement;
+    beginDragFirstItem();
+    const over = new domWindow.Event('dragover', { bubbles: true, cancelable: true });
+    el(0x10000067).querySelector('[data-ac-container-pack-empty]')!.dispatchEvent(over);
+    expect(over.defaultPrevented).toBe(true); // or the browser never sends the drop
+    dropOn(el(0x10000067).querySelector('[data-ac-container-pack-empty]') as HTMLElement);
+    beginDragFirstItem();
+    dropOn(el(0x10000067).querySelector(`[data-ac-container-tab="${BAG}"]`) as HTMLElement);
+    beginDragFirstItem();
+    dropOn(el(0x10000064).querySelector('[data-ac-container-tab]') as HTMLElement);
+    expect(got).toEqual([[0x8000aaaa, 0, 1, 'packs'], [0x8000aaaa, BAG, 0, 'packs'], [0x8000aaaa, CHEST_GUID, 0, 'top']]);
+    // no drag in flight, or the bare list: nothing
+    dropOn(el(0x10000067));
+    beginDragFirstItem();
+    dropOn(el(0x10000067));
+    expect(got).toHaveLength(3);
+    ui.dragItemGuid = 0; // dragend
+  });
+
   it('container drop with no active drag is a no-op', () => {
     ui.showContainerPanel(CHEST_GUID, []);
     dropOn(ui.containerPanelHandle.elements.get(0x1000006a));

@@ -82,6 +82,23 @@ describe('agent play reports 2026-10-10', () => {
     expect(rt.message).toMatch(/^not dropped: Pathwarden Token: The Pathwarden Token can't be dropped\n {2}\(it is attuned \(bound to you\)/);
   });
 
+  it('a pack refused for a bound item inside says so, and is asked for again once that item is out (live gate 2026-12-27)', async () => {
+    const pack = { guid: 0x80000110, name: 'Sack', where: 'main pack' };
+    host.inv = [pack, { guid: 0x80000111, name: 'Letter', where: 'Sack', inside: pack.guid }];
+    let asked = 0;
+    const refuse = (): boolean => { asked++; setTimeout(() => api.pushChat("The Sack can't be dropped", 0x1a), 300); return true; };
+    host.drop = refuse;
+    const first = api.drop(pack.guid);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect((await first).message).toMatch(/something in it is attuned \(bound to you\); ac_appraise its items/);
+    host.inv = [pack];
+    host.drop = () => { asked++; host.inv = []; return true; };
+    const again = api.drop(pack.guid);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect((await again).ok).toBe(true);
+    expect(asked).toBe(2);
+  });
+
   it('names match the way players say them: with the material, any word order, plurals (item 6)', () => {
     expect(nameMatchScore('Lugian Hammer', 'Lugian Hammer')).toBe(5);
     expect(nameMatchScore('hammer', 'Lugian Hammer')).toBe(4);

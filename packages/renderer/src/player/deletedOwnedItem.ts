@@ -49,18 +49,12 @@ export interface OwnedItemReleaseContext {
  */
 export function releaseOwnedItem(ctx: OwnedItemReleaseContext, guid: number): InventoryItem[] {
   const { playerState } = ctx;
-  let released: InventoryItem[] = removeItemLeavingPlayer(playerState, guid);
+  let released: InventoryItem[] = removeItemLeavingPlayer(playerState, guid, ctx.sidePackGuids ?? []);
   if (released.length === 0) {
     // Worn with no inventory record (an equipment copy only): still release it.
     const worn = playerState.equipment.unequipItem(guid);
     if (worn) released = [worn];
   }
-  for (const r of released) {
-    ctx.forgetPendingEquip?.(r.id);
-    if (ctx.sidePackGuids) {
-      const at = ctx.sidePackGuids.indexOf(r.id);
-      if (at > 0) ctx.sidePackGuids.splice(at, 1);
-    }
-  }
+  for (const r of released) ctx.forgetPendingEquip?.(r.id);
   return released;
 }

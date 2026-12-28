@@ -5,7 +5,7 @@
  * pairing code, polls until the game has sent it, then asks for approval.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { OAuthServer } from './oauth.ts';
+import { clientIdKind, type OAuthServer } from './oauth.ts';
 import { SlidingWindowCounter } from './limits.js';
 
 const MAX_BODY = 64 * 1024;
@@ -105,7 +105,7 @@ export async function handleOAuth(req: IncomingMessage, res: ServerResponse, oau
   }
   if (p === '/oauth/authorize' && req.method === 'GET') {
     const r = await oauth.authorize(url.searchParams, ctx.ip);
-    ctx.log('mcp_authorize', r.ok ? { ok: true, app: r.pending.clientName, verified: r.pending.who.verified } : { ok: false, error: r.error });
+    ctx.log('mcp_authorize', r.ok ? { ok: true, app: r.pending.clientName, verified: r.pending.who.verified } : { ok: false, error: r.error, client: clientIdKind(url.searchParams.get('client_id')) });
     if (!r.ok && r.redirect) { res.writeHead(302, { location: r.redirect, 'cache-control': 'no-store' }); res.end(); return true; }
     if (!r.ok) { res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' }); res.end(`Can't connect: ${r.error}`); return true; }
     if (connectPage) { res.writeHead(302, { location: connectPageUrl(connectPage, r.pending.reqId), 'cache-control': 'no-store' }); res.end(); return true; }

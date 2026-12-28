@@ -36,7 +36,7 @@
  * The pure helpers (scroll and drag picking, the meter, coast and chargen-wait verdicts) are tested in
  * tests/verify-playthrough-regression-steps.ts; the steps run live (the lead runs them).
  */
-import type { AgentItem, AgentResult } from '../../packages/renderer/src/agent/types.ts';
+import type { AgentItem, AgentPackSlots, AgentResult } from '../../packages/renderer/src/agent/types.ts';
 import { ALL_MODULES_OFF, type RoutineProfile } from '../../packages/shared/src/routines/index.ts';
 import { getObjectName } from '../../packages/shared/src/inventory/objectName.ts';
 import { capacityBarFraction, structureBarFraction } from '../../packages/renderer/src/ui/structureBar.ts';
@@ -898,6 +898,55 @@ export function optionDefaultsStep(): Step {
       const problems = judgeOptionDefaults(want, seen);
       const said = seen.filter((s) => s.present).map((s) => `${s.key} ${s.kind === 'menu' ? `"${s.value}"` : s.on ? 'on' : 'off'}`).join(', ');
       return problems.length ? fail(problems.join('; '), { screenshots }) : ok(`as the era's client starts: ${said}`, { screenshots });
+    },
+  };
+}
+
+type PackRow = AgentPackSlots['packs'][number];
+const packRows = async (ctx: StepContext): Promise<{ packs: PackRow[]; free: number }> => {
+  const o = await ctx.driver.call<{ me?: { packSlots?: AgentPackSlots } }>('observe', [{ max: 0 }]);
+  return { packs: o.me?.packSlots?.packs ?? [], free: o.me?.packSlots?.free ?? 0 };
+};
+
+/** BUG.dropped-pack-stays-listed: the pack list and the free slots around a drop and a pick-up of a side pack. */
+export function judgePackDropped(
+  pack: { guid: number; free: number }, before: { packs: PackRow[]; free: number }, dropped: { packs: PackRow[]; free: number }, back: { packs: PackRow[]; free: number },
+): string[] {
+  const has = (l: { packs: PackRow[] }): boolean => l.packs.some((p) => p.guid === pack.guid);
+  const out: string[] = [];
+  if (has(dropped)) out.push('the dropped pack is still in the pack list');
+  if (dropped.free !== before.free - pack.free) out.push(`${dropped.free} free slots after the drop, ${before.free - pack.free} expected`);
+  if (!has(back)) out.push('the pack picked up again is not in the pack list');
+  if (back.free !== before.free) out.push(`${back.free} free slots after picking it up, ${before.free} expected`);
+  return out;
+}
+
+export function sidePackDropStep(opts: RegressionOptions = {}): Step {
+  return {
+    id: 'side-pack-drop', title: 'Drop a side pack and pick it up: it leaves the pack list and comes back', timeoutMs: 120_000,
+    async run(ctx) {
+      const { driver } = ctx;
+      // An empty one: the server won't let go of a pack with a bound item in it (a new character's things), and it lies
+      // on the ground for a few seconds.
+      const empty = async (): Promise<{ rows: Awaited<ReturnType<typeof packRows>>; pack?: PackRow }> => {
+        const rows = await packRows(ctx);
+        return { rows, pack: rows.packs.find((p) => p.guid !== undefined && p.used === 0) };
+      };
+      let { rows, pack } = await empty();
+      if (!pack && opts.admin) { await spawnHeld(ctx, REGRESSION_WCIDS.sack, 1); await driver.sleep(1000); ({ rows, pack } = await empty()); }
+      if (!pack?.guid) return skip('no empty side pack (run with --admin to spawn one)', { allow: [ADMIN_CHATTER] });
+      const guid = pack.guid;
+      const d = await driver.call<AgentResult>('drop', [guid], 30_000);
+      if (!d.ok) return fail(`dropping ${pack.name}: ${d.message}`, { screenshots: await shots(ctx, 'side-pack-not-dropped'), allow: [ADMIN_CHATTER] });
+      await driver.sleep(1500);
+      const dropped = await packRows(ctx);
+      const screenshots = await shots(ctx, 'side-pack-dropped');
+      const u = await driver.call<AgentResult>('pickUp', [guid], 45_000);
+      if (!u.ok) return fail(`picking ${pack.name} up again: ${u.message}`, { screenshots, allow: [ADMIN_CHATTER] });
+      await driver.sleep(1500);
+      const problems = judgePackDropped({ guid, free: pack.capacity - pack.used }, rows, dropped, await packRows(ctx));
+      return problems.length ? fail(problems.join('; '), { screenshots, allow: [ADMIN_CHATTER] })
+        : ok(`${pack.name} (${pack.used} inside) left the pack list and came back; ${rows.free} free slots before and after`, { screenshots, allow: [ADMIN_CHATTER] });
     },
   };
 }
@@ -1991,12 +2040,12 @@ export function vendorMainPackStep(): Step {
       await driver.call('close', ['all']);
       let opened = await driver.call<AgentResult>('vendorAt', [state.vendor.guid, null], 80_000);
       // The AC1999 server refuses a use while the vendor is mid-motion (its thanks for the last sale): wait, as a player does.
-      const busy = !opened.ok && VENDOR_BUSY.test(opened.message);
-      if (busy) {
+      if (!opened.ok && VENDOR_BUSY.test(opened.message)) {
         await driver.sleep(VENDOR_BUSY_WAIT_MS);
         opened = await driver.call<AgentResult>('vendorAt', [state.vendor.guid, null], 80_000);
       }
-      const allow = [/cannot be sold here/i, ...(busy ? [VENDOR_BUSY] : [])];
+      // The busy line can come with the window opening all the same (gate 2026-12-27); a window that stays shut fails below.
+      const allow = [/cannot be sold here/i, VENDOR_BUSY];
       if (!opened.ok) return fail(`${state.vendor.name}'s window did not open: ${opened.message}`, { allow });
       if (!(await openInventory(ctx))) return fail('the inventory did not open', { screenshots: await shots(ctx, 'main-pack-no-inventory'), allow });
       const main = (await held(ctx))?.packs[0];
@@ -2173,7 +2222,7 @@ export function deathRespawnStep(): Step {
 }
 
 /** The regression step ids, in run order (option-defaults runs right after entering the world). */
-export const REGRESSION_STEP_IDS = ['option-defaults', 'pack-space', 'vendor-main-pack', 'walk-short', 'camp-route', 'pack-scroll-sort', 'pack-bars', 'toolbar-relog', 'shield-relog', 'running-jump-coast', 'create-character-click'] as const;
+export const REGRESSION_STEP_IDS = ['option-defaults', 'pack-space', 'vendor-main-pack', 'walk-short', 'camp-route', 'side-pack-drop', 'pack-scroll-sort', 'pack-bars', 'toolbar-relog', 'shield-relog', 'running-jump-coast', 'create-character-click'] as const;
 /** Regression steps only some eras have (autoSalvageSupported): run after shield-relog, before running-jump-coast. */
 export const ERA_REGRESSION_STEP_IDS = ['auto-salvage'] as const;
 
@@ -2182,7 +2231,7 @@ export const OWN_RUN_STEP_IDS = ['death-respawn'] as const;
 
 /** The regression steps for an era (all three eras run REGRESSION_STEP_IDS; auto-salvage only where it can salvage). */
 export function regressionSteps(era: EraPlan, opts: RegressionOptions = {}): Step[] {
-  return [optionDefaultsStep(), packSpaceStep(), vendorMainPackStep(), deathRespawnStep(), walkShortStep(), campRouteStep(), ...[packScrollSortStep(opts), packBarsStep(opts), toolbarRelogStep(), shieldRelogStep(opts)].map((s) => leavesNoTrace(s, opts)),
+  return [optionDefaultsStep(), packSpaceStep(), vendorMainPackStep(), deathRespawnStep(), walkShortStep(), campRouteStep(), ...[sidePackDropStep(opts), packScrollSortStep(opts), packBarsStep(opts), toolbarRelogStep(), shieldRelogStep(opts)].map((s) => leavesNoTrace(s, opts)),
     ...(autoSalvageSupported(era) ? [autoSalvageStep(opts)] : []),
     runningJumpCoastStep(), createCharacterClickStep()];
 }

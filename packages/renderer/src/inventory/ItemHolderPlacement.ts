@@ -571,5 +571,16 @@ export function acceptItemListDrop(d: ItemListDrop, w: PlacementWorld): Placemen
     }
   }
   if (!dest) return { kind: 'refused' };
-  return attemptToPlaceInContainer(d.itemId, dest, 0, autoMerge, dest === d.listContainerId ? d.cellPlacement : 0, w);
+  if (dest !== d.listContainerId) return attemptToPlaceInContainer(d.itemId, dest, 0, autoMerge, 0, w);
+  // GetPlaceInItemsList / GetPlaceInContainersList: a drop where the object already is, or whole into the cell just
+  // after it, does nothing. A whole move forward names the cell one earlier, since the server takes the object out
+  // before it puts it in (1999 the same, 0x0053ade0). BUG.drag-forward-lands-one-cell-far
+  const place = (draggingContainer ? w.containersOf(dest) : w.itemsOf(dest)).indexOf(d.itemId);
+  let placement = d.cellPlacement;
+  if (place !== -1) {
+    const whole = w.splitSize === w.maxSplitSize;
+    if (placement === place || (placement === place + 1 && whole)) return { kind: 'refused' };
+    if (place < placement && whole) placement -= 1;
+  }
+  return attemptToPlaceInContainer(d.itemId, dest, 0, autoMerge, placement, w);
 }

@@ -332,7 +332,7 @@ describe('CORE.17.o.c — GameUI renders the container on the 0x21000008 strip (
     expect(stored).toEqual([0x8000aaaa]);
   });
 
-  it('double-click takes an item — and a nested pack too (message 10 on a row UIItem is ItemHolder::UseObject); a nested pack OPENS by a single click on its m_containerList cell', () => {
+  it('double-click takes an item (message 10 on a row UIItem is ItemHolder::UseObject); a nested pack is not in the row and OPENS by a single click on its m_containerList cell', () => {
     ui.showContainerPanel(CHEST, [], -1);
     ui.setContainerPackGuids([CHEST, POUCH]);
     ui.updateContainerItems([
@@ -341,16 +341,16 @@ describe('CORE.17.o.c — GameUI renders the container on the 0x21000008 strip (
       item(5, 'Emerald', POUCH),
     ]);
     const byName = (n: string) => cells('item').find((c) => c.dataset.acTooltipText?.includes(n))!;
-    dblclick(byName('Leather Pouch'));
-    expect(taken).toEqual([POUCH]);
-    // The row is still the chest's (the double-click did not re-parent it).
+    expect(byName('Leather Pouch')).toBeUndefined();
+    dblclick(byName('Apple'));
+    expect(taken).toEqual([7]);
     expect(cells()).toHaveLength(18);
     expect(byName('Emerald')).toBeUndefined();
     const nestedCell = el(0x10000067).querySelector('[data-ac-container-tab]') as HTMLElement;
     click(nestedCell);
     expect(byName('Emerald')).toBeTruthy();
     dblclick(byName('Emerald'));
-    expect(taken).toEqual([POUCH, 5]);
+    expect(taken).toEqual([7, 5]);
   });
 
   it('the close box\'s onClose (0x10000068 → SetVisible(0) → CloseCurrentContainer) reports the close and resets the state', () => {
