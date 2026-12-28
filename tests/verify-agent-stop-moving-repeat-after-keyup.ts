@@ -250,13 +250,14 @@ describe('telemetry: a repeat run of agent stops says why each went (move_limite
       send: (_url, body) => { posted.push(JSON.parse(body) as MoveLimiterEvent); },
     });
     page.sync.onLimiter = (kind, snap) => { reporter.engage(kind, snap); };
-    // A server that keeps the agent's stops needed (control lost before each): the cap drops the 5th identical copy.
-    for (let i = 0; i < 5; i++) { page.cam.loseControlToServer(); api.stopMoving(); }
+    // A server that keeps the agent's stops needed (control lost before each): the cap drops the one past it.
+    for (let i = 0; i < 2 + MovementSync.MOVE_TO_STATE_REPEATS; i++) { page.cam.loseControlToServer(); api.stopMoving(); }
     expect(page.sync.moveToStateRepeatsDropped).toBe(1);
     expect(posted).toHaveLength(1);
     const ev = posted[0];
-    expect(ev.agentStops).toEqual(Array(5).fill('server'));
-    const clean = sanitizeClientMoveLimiter({ ...ev, eid: '0123456789ab', agentStops: [...ev.agentStops, 'bogus'] });
-    expect(clean?.agentStops).toEqual(Array(5).fill('server'));
+    expect(ev.agentStops!.length).toBeGreaterThanOrEqual(5);
+    expect(new Set(ev.agentStops)).toEqual(new Set(['server']));
+    const clean = sanitizeClientMoveLimiter({ ...ev, eid: '0123456789ab', agentStops: ['server', 'server', 'bogus'] });
+    expect(clean?.agentStops).toEqual(['server', 'server']);
   });
 });

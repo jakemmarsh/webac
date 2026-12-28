@@ -281,6 +281,23 @@ describe('4. a portal\'s refusal is the use\'s answer (no DAT)', () => {
     // Answered at once, not after the 10 s wait for a reply.
     expect(host.t - t1).toBeLessThan(3000);
   });
+
+  it('walked into and used: the portal took you and refused the second as too recent, so the trip is the answer (JawnTide, 2026-12-28 19:03Z)', async () => {
+    run(api, host, 5000);
+    host.use = (g: number) => {
+      host.sent.push(`use ${g.toString(16)}`);
+      host.screenName = 'portal-space';
+      setTimeout(() => {
+        api.pushChat('You have been teleported too recently!', 0x07);
+        api.pushWeenieError(0x04a7);
+      }, 200);
+      return true;
+    };
+    const r = await settle(api, host, api.use(SURFACE), 20_000);
+    expect(r?.ok, JSON.stringify(r)).toBe(true);
+    expect(r?.message).toMatch(/you are in portal space/);
+    expect(r?.message).not.toMatch(/the server refused it/);
+  });
 });
 
 describe('5. one hit, one vitals-low (no DAT)', () => {

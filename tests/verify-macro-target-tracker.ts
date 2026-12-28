@@ -93,6 +93,22 @@ describe('ghosts (DeleteGhostMonsters, DeleteGhostMonstersByHPTracker)', () => {
     expect(tr.excluded(5)).toBe(false);
   });
 
+  it('HP tracker: time spent buffing is no time spent fighting, and the clock goes on from where it stood', () => {
+    const { tr, add } = tracker();
+    const see = () => tr.observe([{ guid: 6, name: 'Drudge Skulker', health: 1 }], SETTINGS);
+    see();
+    tr.engage(6, 'Drudge Skulker', 1);
+    add(20_000);
+    tr.doing(false); // the first bane of thirteen
+    for (let i = 0; i < 9; i++) { add(10_000); see(); tr.doing(false); expect(tr.checkHp(() => true, SETTINGS)).toBeNull(); }
+    tr.doing(true); // the fight again: 20 s of it so far
+    add(9_000);
+    expect(tr.checkHp(() => true, SETTINGS)).toBeNull();
+    // The other way: buffs between the bolts put a real ghost off by their own length only, not for ever.
+    add(1_000);
+    expect(tr.checkHp(() => true, SETTINGS)).toMatch(/^ghost monster Drudge Skulker set aside/);
+  });
+
   it('HP tracker: fought for GhostDeleteHPTrackerSeconds with no change to its health, and listed with a max health', () => {
     const { tr, add } = tracker();
     const listed = (n: string) => n === 'Drudge Skulker';

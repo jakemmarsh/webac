@@ -191,6 +191,24 @@ export class TargetTracker {
     this.hp = !sent ? null : { guid, name, since: this.now(), health, changedAt: health === undefined ? null : this.now() };
   }
 
+  /**
+   * What the macro does now: `fighting` false (a buff, a recharge, a dispel, loot) stops the HP tracker's clock, true
+   * starts it again where it was. 13 banes cast on a run's start read as 30 s of fighting a monster nothing was sent at,
+   * and set it aside as a ghost (a mage on JawnTide, 2026-12-28).
+   */
+  doing(fighting: boolean): void {
+    const t = this.now();
+    if (!fighting) { this.awaySince ??= t; return; }
+    if (this.awaySince === null) return;
+    const away = t - this.awaySince;
+    this.awaySince = null;
+    if (!this.hp) return;
+    this.hp.since = Math.min(t, this.hp.since + away);
+    if (this.hp.changedAt !== null) this.hp.changedAt = Math.min(t, this.hp.changedAt + away);
+  }
+  /** Since when the macro has been at something other than fighting; null: it is not. */
+  private awaySince: number | null = null;
+
   /** The macro can pay for no attack now (no components): standing there is no fighting, so its health says nothing of a ghost. */
   rest(): void { this.hp = null; }
 
@@ -201,7 +219,7 @@ export class TargetTracker {
    */
   checkHp(listed: (name: string) => boolean, s: TrackerSettings, why?: (guid: number) => string | null): string | null {
     const h = this.hp;
-    if (!h || !s.DeleteGhostMonstersByHPTracker || !listed(h.name) || this.onYou.has(h.guid)) return null;
+    if (!h || this.awaySince !== null || !s.DeleteGhostMonstersByHPTracker || !listed(h.name) || this.onYou.has(h.guid)) return null;
     const t = this.now();
     const stale = Math.max(0, s.GhostDeleteHPTrackerSeconds) * 1000;
     if (t - h.since < stale || (h.changedAt !== null && t - h.changedAt < stale)) return null;
@@ -218,5 +236,5 @@ export class TargetTracker {
   }
 
   /** Death or a fresh start: nothing is held against anyone. */
-  clear(): void { this.entries.clear(); this.hp = null; this.onYou.clear(); this.spots.clear(); }
+  clear(): void { this.entries.clear(); this.hp = null; this.awaySince = null; this.onYou.clear(); this.spots.clear(); }
 }

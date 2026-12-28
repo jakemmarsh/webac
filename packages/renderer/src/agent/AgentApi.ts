@@ -7929,7 +7929,11 @@ export class AgentApi {
     }
     const out = lines();
     const refusal = portalRefused();
-    if (refusal) out.push(`the server refused it: ${this.portalRefusalText(refusal, name)}`);
+    // Walked into and used: the portal takes you on one and refuses the other as too recent. You went, so that is the answer
+    // (JawnTide, "Exit To Surface", 2026-12-28 19:03Z: reported as refused while you were in its portal space).
+    const tookYou = refusal ? this.portedSince(began, g) : null;
+    if (tookYou) out.push(tookYou);
+    else if (refusal) out.push(`the server refused it: ${this.portalRefusalText(refusal, name)}`);
     // A door that didn't swing while the replies came (another door did, or a refusal): said, so it isn't taken for opened.
     const tNow = this.host.object(g);
     if (mark.open !== undefined && out.length && tNow?.physicsState !== undefined && ((tNow.physicsState & PHYSICS_ETHEREAL) !== 0) === mark.open) out.push(`${name} itself did not swing: it is still ${mark.open ? 'open' : 'closed'}`);

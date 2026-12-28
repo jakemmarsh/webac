@@ -85,7 +85,7 @@ describe('OBS.mouse-look-toggle-source', () => {
     frames(3000); // standing in the world a while: the baseline and the first position events are behind
   });
 
-  it('the 2026-12-09 shape: a turn key, then five mouse-look toggles inside 250 ms, engage the repeat cap with five mouse_look sources', () => {
+  it('the 2026-12-09 shape: a turn key, then five mouse-look toggles inside 250 ms: clicks by hand all go (BUG.move-limiter-holds-players); a flood engages the cap with mouse_look sources', () => {
     CameraController.setUseMouseTurning(true);
     c.simulateKeyDown('KeyA'); frames(40); c.simulateKeyUp('KeyA'); frames(60);
     c.simulateKeyDown('KeyA'); frames(300); c.simulateKeyUp('KeyA');
@@ -94,15 +94,21 @@ describe('OBS.mouse-look-toggle-source', () => {
     // The right button holds mouse-look under Use Mouse Turning: press, release, press, release, press, 40 ms apart.
     const steps: Array<['mousedown' | 'mouseup', number]> = [['mousedown', 2], ['mouseup', 2], ['mousedown', 2], ['mouseup', 2], ['mousedown', 2]];
     for (const [type, button] of steps) { mouse(type, button); frames(40); }
-    // One MoveToState per toggle (retail's ToggleMouseLook), all byte-identical: the cap lets the first and three copies out.
-    expect(moveToStates() - before).toBe(1 + MovementSync.MOVE_TO_STATE_REPEATS);
+    // One MoveToState per toggle (retail's ToggleMouseLook), all byte-identical, none held back.
+    expect(moveToStates() - before).toBe(5);
+    expect(posted).toEqual([]);
+    expect(c.isMouseLookActive).toBe(true);
+    frames(1500);
+    // Toggles no hand makes (1 ms apart) still stop at the cap.
+    const flood = moveToStates();
+    for (let i = 0; i < 2 + MovementSync.MOVE_TO_STATE_REPEATS; i++) { mouse(i % 2 === 0 ? 'mouseup' : 'mousedown', 2); clock += 1; }
+    expect(moveToStates() - flood).toBe(1 + MovementSync.MOVE_TO_STATE_REPEATS);
     expect(sync.moveToStateRepeatsDropped).toBe(1);
     expect(posted).toHaveLength(1);
     const ev = posted[0];
-    expect(ev).toMatchObject({ outcome: 'move_limiter', limiter: 'repeat', era: 'eor', fps: 144, agent: false, recent: 4 });
-    expect(ev.fields).toEqual(['turnLeft', 'movementEvent']);
+    expect(ev).toMatchObject({ outcome: 'move_limiter', limiter: 'repeat', era: 'eor', fps: 144, agent: false });
     expect(new Set(ev.origins)).toEqual(new Set(['event']));
-    expect(ev.sources).toEqual(['key_up', 'key_down', 'key_up', 'mouse_look', 'mouse_look', 'mouse_look', 'mouse_look', 'mouse_look']);
+    expect(new Set(ev.sources)).toEqual(new Set(['mouse_look']));
     // The dropped copy carried nothing: mouse-look is on locally, and the server has the standing state it already had.
     expect(c.isMouseLookActive).toBe(true);
   });

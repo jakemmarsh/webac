@@ -113,7 +113,7 @@ describe.skipIf(!existsSync(PORTAL))('1 and 2. the routine fights what is on you
     const log = api.routine.history().join('\n');
     expect(casts()[0], `${casts().join('\n')}\n${log}`).toBe(`cast ${id('Flame Bolt I')} ${DOLL.toString(16)}`);
     expect(casts()).not.toContain(`cast ${id('Strength Self I')} self`);
-    expect(log).toMatch(/buff: waiting for the fight: the fight first \(FightBeforeBuffs\): Innocuous Doll on you; Strength Self I \(attribute Strength \[judged: not on you\]\) waits until it is over, or 60 s of it/);
+    expect(log).toMatch(/buff: waiting for the fight: the fight first \(FightBeforeBuffs\): Innocuous Doll on you; Strength Self I \(attribute Strength \[judged: not on you\]\) waits until it is over, or 60 s of it with under 120 s of the buff left/);
     // Said once, not every step.
     expect(log.match(/buff: waiting for the fight/g)).toHaveLength(1);
     host.dying.add(DOLL);
@@ -140,6 +140,28 @@ describe.skipIf(!existsSync(PORTAL))('1 and 2. the routine fights what is on you
     expect(casts()).not.toContain(`cast ${id('Strength Self I')} self`);
     await step(5000, hits);
     expect(casts()).toContain(`cast ${id('Strength Self I')} self`);
+  });
+
+  it('a long fight: a buff with minutes left still waits past those seconds, and goes in once it runs short', async () => {
+    const hits = dollOnYou();
+    const str = id('Strength Self I');
+    host.buffs = [{ spellId: str, name: 'Strength Self I', remaining: 290 } as never];
+    api.pushChat('Innocuous Doll scratches your hand for 1 point of slashing damage!', 0x15);
+    api.routine.start(vt({ FightBeforeBuffs: 5 }));
+    await step(9000, hits);
+    expect(casts(), casts().join('\n')).not.toContain(`cast ${str} self`);
+    expect(casts().filter((c) => c.startsWith(`cast ${id('Flame Bolt I')} `)).length).toBeGreaterThan(1);
+    host.buffs = [{ spellId: str, name: 'Strength Self I', remaining: 110 } as never];
+    await step(4000, hits);
+    expect(casts()).toContain(`cast ${str} self`);
+  });
+
+  it('…and once the fight is over it goes in at VTank\'s own mark', async () => {
+    const str = id('Strength Self I');
+    host.buffs = [{ spellId: str, name: 'Strength Self I', remaining: 290 } as never];
+    api.routine.start(vt({ FightBeforeBuffs: 5 }));
+    await step(3000);
+    expect(casts()).toContain(`cast ${str} self`);
   });
 
   it('a monster in range that is neither on you nor coming at you holds nothing (VTank\'s order, unchanged)', async () => {

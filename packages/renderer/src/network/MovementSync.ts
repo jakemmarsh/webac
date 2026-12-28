@@ -467,18 +467,22 @@ export class MovementSync {
    * action started) and are dropped. Every change of state, position, stance or stamp sends.
    * A run of client stops sent 600+ identical MoveToStates in one go (playwebac.com 2026-11-10
    * 00:40:33Z) and the bridge closed the session for abuse.
+   * BUG.move-limiter-holds-players (2026-12-28) — was 3, which four players' own key taps and mouse-look clicks passed in
+   * one week; retail sends them all, and PvP is made of such taps. 12 in 250 ms is past any hand.
    */
   static readonly MOVE_TO_STATE_REPEAT_MS = 250;
-  static readonly MOVE_TO_STATE_REPEATS = 3;
+  static readonly MOVE_TO_STATE_REPEATS = 12;
   /**
    * BUG.movetostate-burst-abuse-close — the most MoveToStates that go out in MOVE_TO_STATE_BUDGET_MS. A movement
-   * event is an input event, and no player's hands make 40 a second; the 2026-11-10 flood was ~420 a second for ~1.9 s
+   * event is an input event, and no player's hands make 120 a second; the 2026-11-10 flood was ~420 a second for ~1.9 s
    * (txSeq 2815 − txAckedBySrv 2017 in srvAckAgoMs 1879), about one per frame at that page's ~400-500 fps, which the
    * identical-repeat cap alone would not stop if the state alternated. Past the budget the newest state is held and goes
    * out (with the position then) as soon as the window frees, on the next frame's update: the server always ends with
-   * the latest state, never a flood. Normal play never reaches it.
+   * the latest state, never a flood. BUG.move-limiter-holds-players (2026-12-28) — was 20 (40 a second), which a player at
+   * 33 fps passed with keys and mouse-look clicks (Coldeve 2026-12-27 09:12Z): both the press and the release send, so
+   * three keys tapped 8 times a second are 48. 60 (120 a second) is past any hand and under the bridge's 200.
    */
-  static readonly MOVE_TO_STATE_BUDGET = 20;
+  static readonly MOVE_TO_STATE_BUDGET = 60;
   static readonly MOVE_TO_STATE_BUDGET_MS = 500;
   private recentMoveToStates: number[] = [];
   /** The newest state past the budget, sent once the window frees (update). */

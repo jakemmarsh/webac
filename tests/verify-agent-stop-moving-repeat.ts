@@ -220,10 +220,10 @@ describe('the inverse: a stop that changes something still goes at once', () => 
     const api = new AgentApi(host);
     page.cam.simulateKeyDown('KeyW');
     page.cam.simulateKeyUp('KeyW');
-    for (let i = 0; i < 5; i++) api.stopMoving();
-    // The pre-fix shape: W down, W up, then 3 copies sent and 2 dropped, limiter "repeat".
+    for (let i = 0; i < 2 + MovementSync.MOVE_TO_STATE_REPEATS; i++) api.stopMoving();
+    // The pre-fix shape: W down, W up, then copies up to the cap sent and 2 dropped, limiter "repeat".
     expect(page.mts()).toHaveLength(2 + MovementSync.MOVE_TO_STATE_REPEATS);
-    expect(page.sync.moveToStateRepeatsDropped).toBe(5 - MovementSync.MOVE_TO_STATE_REPEATS);
+    expect(page.sync.moveToStateRepeatsDropped).toBe(2);
     expect(page.limiter).toEqual(['repeat']);
   });
 });

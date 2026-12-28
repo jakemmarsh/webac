@@ -129,7 +129,7 @@ describe('the coalescing keeps every genuine state change (the inverse)', () => 
 
   it('an identical MoveToState after another action (a Use, an attack) still goes: it cancels the server MoveTo that action began', () => {
     const { cam, mts, otherAction } = wiredPage();
-    for (let i = 0; i < 10; i++) cam.stopMoving();
+    for (let i = 0; i < 40; i++) cam.stopMoving();
     expect(mts()).toHaveLength(capped);
     otherAction();
     cam.stopMoving();
@@ -138,7 +138,7 @@ describe('the coalescing keeps every genuine state change (the inverse)', () => 
 
   it('an identical MoveToState after the repeat window goes again (a later Stop Moving press)', () => {
     const page = wiredPage();
-    for (let i = 0; i < 10; i++) page.cam.stopMoving();
+    for (let i = 0; i < 40; i++) page.cam.stopMoving();
     page.advance(MovementSync.MOVE_TO_STATE_REPEAT_MS + 1);
     page.cam.stopMoving();
     expect(page.mts()).toHaveLength(capped + 1);
@@ -146,7 +146,7 @@ describe('the coalescing keeps every genuine state change (the inverse)', () => 
 
   it('an AutonomousPosition between identical MoveToStates ends the run (no peek: MovementSync\'s own sends)', () => {
     const page = wiredPage({ peek: false });
-    for (let i = 0; i < 10; i++) page.cam.stopMoving();
+    for (let i = 0; i < 40; i++) page.cam.stopMoving();
     page.sync.sendAutonomousPositionNow(POS, 1000);
     page.cam.stopMoving();
     expect(page.mts()).toHaveLength(capped + 1);
@@ -191,6 +191,25 @@ describe('the MoveToState budget (a state that changes every frame)', () => {
     stopped.cam.stopMoving();
     // Same raw motion state as a plain stop (position fields identical in these fixtures).
     expect(last.kind === 'moveToState' && last.bytes).toBe(stopped.mts()[0]!.kind === 'moveToState' && stopped.mts()[0]!.bytes);
+  });
+
+  it('fast hands are never held back: three keys tapped 8 times a second each, and one key 14 times (BUG.move-limiter-holds-players)', () => {
+    const page = wiredPage();
+    let events = 0;
+    // 3 keys x 8 presses + 8 releases a second = 48 events a second, for two seconds, a key's tap 60 ms long.
+    const at: Array<[number, string, boolean]> = [];
+    ['KeyW', 'KeyC', 'KeyD'].forEach((k, n) => { for (let i = 0; i < 16; i++) { const t = n * 40 + i * 125; at.push([t, k, true], [t + 60, k, false]); } });
+    at.sort((a, b) => a[0] - b[0]);
+    let t = 0;
+    for (const [when, k, down] of at) { page.advance(when - t); t = when; if (down) page.cam.simulateKeyDown(k); else page.cam.simulateKeyUp(k); events++; }
+    expect(page.mts()).toHaveLength(events);
+    // Retail also sends a state identical to the last: W held, S on top, S let go and pressed again.
+    const one = wiredPage();
+    for (let i = 0; i < 14; i++) { one.cam.simulateKeyDown('KeyD'); one.advance(36); one.cam.simulateKeyUp('KeyD'); one.advance(35); }
+    expect(one.mts()).toHaveLength(28);
+    const stops = wiredPage();
+    for (let i = 0; i < 6; i++) { stops.cam.stopMoving(); stops.advance(40); }
+    expect(stops.mts()).toHaveLength(6);
   });
 
   it('ordinary input never reaches it: a burst of 15 different key events in one frame all go', () => {

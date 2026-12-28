@@ -97,7 +97,7 @@ export interface SpellFallback {
   missing: Shortage[];
 }
 
-export interface VtStep { label: string; run: () => Promise<AgentResult>; /** A buff step's spell, for the log when it waits (fightHold). */ spell?: string; /** Only a line for the log: nothing is done, so a stall goes on (RoutineEngine.watchCombatIdle). */ note?: boolean }
+export interface VtStep { label: string; run: () => Promise<AgentResult>; /** A buff step's spell, for the log when it waits (fightHold). */ spell?: string; /** …and the seconds left of it on you or your gear; null: not on. */ left?: number | null; /** Only a line for the log: nothing is done, so a stall goes on (RoutineEngine.watchCombatIdle). */ note?: boolean }
 
 const VITAL_NAMES = ['health', 'stamina', 'mana'] as const;
 const num = (v: unknown, d: number): number => { const n = Number(v); return Number.isFinite(n) ? n : d; };
@@ -1422,6 +1422,8 @@ export class VtMacro {
   decide(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, ctx: { combat: boolean; buffing: boolean; idle: boolean; boostedNav?: boolean }): VtStep | null {
     this.fallback = null;
     const step = this.api.readScope(() => this.decideRead(p, settings, ctx));
+    // Only a fight runs the HP tracker's clock (TargetTracker.doing); a line for the log says nothing either way.
+    if (step && !step.note) this.targets.doing(/^(?:combat\b|pet: |Summon Pets)/.test(step.label));
     if (this.fallback && !this.shortOfAttacks) this.onFallback?.(this.fallback);
     return step;
   }
@@ -1841,13 +1843,23 @@ export class VtMacro {
   }
 
   /** When the fight began holding the rebuff (FightBeforeBuffs), and whether the routine's log was told; null: no hold. */
-  private buffHold: { since: number; said: boolean } | null = null;
+  private buffHold: { since: number; said: boolean; going: boolean } | null = null;
+  /** Past FightBeforeBuffs seconds of a fight, a buff goes in once this little of it is left (s)… */
+  static readonly FIGHT_REBUFF_S = 120;
+  /** …and with one going in, those with this little left go with it: one round, one switch to the wand and back. */
+  static readonly FIGHT_REBUFF_ROUND_S = 180;
+  /** Whether a due buff can't wait for a fight past its FightBeforeBuffs seconds: not on, or running out. */
+  private fightPressing(left: number | null | undefined): boolean {
+    return left === null || left === undefined || left <= (this.buffHold?.going ? VtMacro.FIGHT_REBUFF_ROUND_S : VtMacro.FIGHT_REBUFF_S);
+  }
 
   /**
    * Beyond VTank (FightBeforeBuffs, beyondVtank.ts): BuffSelfNormal's step, unless a monster you can fight in range is
    * hitting you or coming at you (not one stuck behind a wall). Then a rebuff (a cast, the switch to magic mode for one,
-   * a buff item) waits while the fight lasts, up to FightBeforeBuffs seconds of it, after which buffs go in again
-   * (VTank's order) so a long fight never runs them out. A Force Buff round and the buff notes (no self version, an
+   * a buff item) waits while the fight lasts, up to FightBeforeBuffs seconds of it, after which one not on you, or
+   * running out (fightPressing), goes in, so a long fight never runs them out. The rest wait on: every buff under
+   * RebuffTimeRemainingSeconds went in at the 60 s mark, thirteen casts with five minutes left on each, while eleven Burun
+   * hit a mage (JawnTide, 2026-12-28 17:26:55Z). A Force Buff round and the buff notes (no self version, an
    * untrained skill) are never held. VTank casts a due buff above Attack: "Arcanist fights" came out of the Aerbax
    * Laboratory portal into two Innocuous Dolls and cast Invulnerability Self VI and four banes (one new breastplate
    * lacked them) while they hit him, until he bolted them by hand (2026-10-18 18:40:05–18:40:17Z).
@@ -1859,15 +1871,15 @@ export class VtMacro {
     const threat = combat && limit > 0 ? inRange.filter((o) => !!o.attackingYou || (!!o.comingAtYou && !o.comingAtYouStuck)) : [];
     if (!threat.length) { this.buffHold = null; return null; }
     const now = this.now();
-    const hold = (this.buffHold ??= { since: now, said: false });
+    const hold = (this.buffHold ??= { since: now, said: false, going: false });
     if (!step || !/^(?:buff: |buff item: )/.test(step.label) || /^buff: (?:no self version known|not kept up)/.test(step.label)) return null;
-    if (now - hold.since >= limit) return null;
+    if (now - hold.since >= limit && (hold.going = this.fightPressing(step.left))) return null;
     return () => {
       if (hold.said) return null;
       hold.said = true;
       const who = threat.slice(0, 3).map((o) => `${o.name} ${o.attackingYou ? 'on you' : 'coming at you'}`).join(', ');
       const what = step.spell ? `${step.spell} (${step.label.replace(/^buff(?: item)?: /, '').replace(/: switching to magic mode to cast$/, '')})` : step.label.replace(/^buff(?: item)?: /, '');
-      const message = `the fight first (FightBeforeBuffs): ${who}; ${what} waits until it is over, or ${Math.round(limit / 1000)} s of it`;
+      const message = `the fight first (FightBeforeBuffs): ${who}; ${what} waits until it is over, or ${Math.round(limit / 1000)} s of it with under ${VtMacro.FIGHT_REBUFF_S} s of the buff left`;
       return { label: 'buff: waiting for the fight', run: async () => ({ ok: true, message }) };
     };
   }
@@ -2039,6 +2051,8 @@ export class VtMacro {
     // in magic mode through its whole run, 30 s of regeneration a buff, two monsters 5 m away (2026-12-24).
     const stands = (): boolean => this.manaStood < MANA_STAND_MS && buffWeapons.length > 0 && buffWeapons.every((w) => w.kind === 'caster')
       && (total(b.wanted) <= (me?.mana.max ?? 0) || spells.some((s) => { const f = fam.recharge.bySpell.get(s.id); return f?.kind === 'stam-to-mana' && f.self && manaTransferWorth(f, me?.stamina.max ?? 0, this.api.manaCostOf(s.id, 'self')?.expected); }));
+    // In a fight the ones that can't wait come first (fightHold lets only them in), each kind in the plan's own order.
+    if (!idleSlot && this.pressed && Number(beyondSetting(settings, 'FightBeforeBuffs')) > 0) open.sort((x, y) => Number(this.fightPressing(y.remaining)) - Number(this.fightPressing(x.remaining)));
     let next = t < this.buffManaRest ? undefined : open[0];
     if (next && costOf(next) > mana) {
       const short = next;
@@ -2080,12 +2094,12 @@ export class VtMacro {
       return { label: `buff: held: ${next.why}, due again right after it landed`, run: async () => ({ ok: true, message }) };
     }
     const mode = toMagicFirst(`buff: ${next.why}${this.levelNote(next)}${this.leftNote(next)}`);
-    if (mode) return { ...mode, spell: next.spell.name };
+    if (mode) return { ...mode, spell: next.spell.name, left: next.remaining };
     const w = next.target === 'weapon' && !next.spell.self ? weaponFor(next) : null;
     const target = w ? w.guid : 'self';
     const item = onItem(next, w);
     const onWhat = w && w.guid !== inHand?.item.guid ? ` (on ${w.name})` : '';
-    return { label: `buff: ${next.why}${this.levelNote(next)}${this.leftNote(next)}${onWhat}`, spell: next.spell.name, run: async () => {
+    return { label: `buff: ${next.why}${this.levelNote(next)}${this.leftNote(next)}${onWhat}`, spell: next.spell.name, left: next.remaining, run: async () => {
       this.castSpent(settings);
       const res = await this.castBuff(next.spell, target, settings);
       const ok = item ? this.noteItemBuff(res, next.spell, item, w) : castConfirmed(res, next.spell.name);
