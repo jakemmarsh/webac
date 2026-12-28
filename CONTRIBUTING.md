@@ -36,14 +36,22 @@ npm test                                     # the full suite, before a PR
 change must accompany a code change; `[skip-tests]` in the message for docs
 and config).
 
-## How pull requests land
+## How pull requests work
 
-This repository is a mirror. Development happens in a private repository
-that also holds verification evidence (retail screenshots and captures) that
-can't be published, and a sync publishes the code here every 30 minutes as
-"Sync to <commit>" commits. Open pull requests here as usual: an accepted one
-is applied to the private repository and comes back with the next sync, and
-the pull request is closed with a link to that sync commit.
+webAC is open source, but fixes get written within the project instead of
+being taken from pull requests, a bit like Lua and SQLite do it. That keeps
+the ownership simple. It means pull requests don't get merged directly.
+
+They're still really useful. If you've found a bug, a PR showing the cause and
+a possible fix is one of the best reports you can send. I'll check it, write a
+fix for it here, and credit you in the README for finding it. If you'd rather
+just describe the problem, an issue works just as well.
+
+This repository is a mirror of the development one: a sync publishes the code
+here every 30 minutes as "Sync to <commit>" commits, so that's where a fix
+shows up.
+
+You're also free to fork webAC and make your own changes under the AGPL.
 
 ## Where things are
 

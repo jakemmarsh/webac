@@ -580,6 +580,7 @@ export class RoutineEngine {
     this.hold = null;
     this.hand = null;
     this.handNoted = false;
+    this.useHeldNoted = false;
     this.handPick = null;
     this.settings = { ...MACRO_DEFAULTS };
     this.coverSaid.clear();
@@ -826,14 +827,24 @@ export class RoutineEngine {
    * ran got no teleport. ACE walked the player toward it, and three item actions sent during the walk (two Uses and a
    * PutItemInContainer) each stopped ACE's move-to chain (Player_Use.cs HandleActionUseItem → StopExistingMoveToChains;
    * the chain's callback(false) → UseDone(0)). While a Use / UseWithTarget waits for its UseDone (AgentApi.useInFlight:
-   * the client's busy count, capped at BUSY_WAIT_MS), no new step starts; the run's log says so once per wait.
+   * the client's busy count, capped at BUSY_WAIT_MS), no new step starts; the run's log says so once per wait, and says
+   * when the wait ends (BUG.routine-use-hold-no-end-line, 2026-12-28: with nothing to do next, "holding" stayed the last
+   * line for a minute after a pet refill the server had answered in 4 s, and read as a stalled routine).
    */
   private useHeld(): boolean {
-    if (!this.api.useInFlight()) { this.useHeldNoted = false; return false; }
-    if (!this.useHeldNoted && this.profile) { this.useHeldNoted = true; this.note('holding: a use is waiting for the server\'s answer'); }
+    if (!this.api.useInFlight()) {
+      if (this.useHeldNoted) {
+        this.useHeldNoted = false;
+        const ms = this.now() - this.useHeldAt;
+        if (this.profile) this.note(this.api.useUnanswered() ? `carrying on: no answer to the use after ${AgentApi.BUSY_WAIT_MS / 1000} s` : `carrying on: the use was answered (${(ms / 1000).toFixed(1)} s)`);
+      }
+      return false;
+    }
+    if (!this.useHeldNoted && this.profile) { this.useHeldNoted = true; this.useHeldAt = this.now(); this.note('holding: a use is waiting for the server\'s answer'); }
     return true;
   }
   private useHeldNoted = false;
+  private useHeldAt = 0;
   private arrivalHeldNoted = false;
 
   /** Whether the player's own action holds the routine now (handOver). */

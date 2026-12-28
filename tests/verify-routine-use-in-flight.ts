@@ -216,6 +216,20 @@ describe('RoutineEngine: no new step while a use waits for its UseDone', () => {
     inFlight = null; // the UseDone
     run(api, host, 1000, { physics: false });
     expect(host.chats).toEqual(['step']);
+    // BUG.routine-use-hold-no-end-line: the log says the hold is over, once, whether or not anything follows it.
+    expect(api.routine.status().last.filter((l) => /carrying on: the use was answered \(\d+\.\d s\)/.test(l))).toHaveLength(1);
+    expect(api.routine.status().last.join('\n')).not.toMatch(/no answer to the use/);
+  });
+
+  it('a run stopped while a use waited leaves no end line for the next run', () => {
+    inFlight = 0;
+    api.routine.start(profile(), 'player');
+    run(api, host, 1000, { physics: false });
+    api.routine.stop('stopped');
+    inFlight = null;
+    api.routine.start(profile(), 'player');
+    run(api, host, 1000, { physics: false });
+    expect(api.routine.status().last.filter((l) => /carrying on/.test(l))).toEqual([]);
   });
 
   it('a use never answered holds no longer than BUSY_WAIT_MS', () => {
@@ -226,6 +240,7 @@ describe('RoutineEngine: no new step while a use waits for its UseDone', () => {
     expect(host.chats).toEqual([]);
     run(api, host, 2000, { physics: false });
     expect(host.chats).toEqual(['step']);
+    expect(api.routine.status().last.filter((l) => /carrying on: no answer to the use after 10 s/.test(l))).toHaveLength(1);
   });
 
   it('StopMacroOnDeath is not held by a use the death ended', () => {

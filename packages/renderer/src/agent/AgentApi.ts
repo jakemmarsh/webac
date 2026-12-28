@@ -9624,6 +9624,10 @@ export class AgentApi {
     const ms = this.host.useInFlightMs?.() ?? null;
     return ms !== null && ms < AgentApi.BUSY_WAIT_MS;
   }
+  /** The last use got no answer within BUSY_WAIT_MS and still has none (useInFlight let go of it by the cap). */
+  useUnanswered(): boolean {
+    return (this.host.useInFlightMs?.() ?? -1) >= AgentApi.BUSY_WAIT_MS;
+  }
   /** The line a routine's item action that waited (or was refused) for a use in flight says. */
   static readonly USE_IN_FLIGHT_NOTE = 'a use is still waiting for the server\'s answer (another item action now would cancel its walk)';
   /** Wait while the client is busy (a cast, kit, drink or other use in flight, yours or your routine's); how long it waited (ms). */

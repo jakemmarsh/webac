@@ -91,10 +91,22 @@ in, and for running your own bridge.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md); this repository is a mirror synced
-from the development repository, and pull requests are welcome here. Fidelity rules come first: every
-value comes from the game data or a reference implementation, never a guess.
-Report security problems privately ([SECURITY.md](SECURITY.md)).
+Bug reports are the best way to help: open an
+[issue](https://github.com/jakemmarsh/webac/issues), or a pull request showing
+the cause. Pull requests aren't merged directly; the fix gets written here and
+you get the credit ([CONTRIBUTING.md](CONTRIBUTING.md) explains how and why).
+Fidelity rules come first: every value comes from the game data or a reference
+implementation, never a guess. Report security problems privately
+([SECURITY.md](SECURITY.md)).
+
+### Thanks
+
+People whose pull requests tracked down a bug:
+
+- [Awful-Waffle-Rofl](https://github.com/Awful-Waffle-Rofl): characters drawn
+  with boxy, low-detail bodies after a login or portal
+  ([#35](https://github.com/jakemmarsh/webac/pull/35)), and two tests that
+  failed at random ([#34](https://github.com/jakemmarsh/webac/pull/34))
 
 ## License
 
