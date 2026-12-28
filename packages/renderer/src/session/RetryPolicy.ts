@@ -191,6 +191,20 @@ export const RESUME_IN_WORLD_RETRY_DELAYS_MS: readonly number[] = Object.freeze(
 export const PROVEN_LOGIN_RETRY_DELAYS_MS: readonly number[] = Object.freeze([3000, 6000]);
 
 /**
+ * A page-level login (launcher, URL, Quit Game's relaunch, any quiet login retry; never a resume
+ * attempt) whose session socket failed by itself before it ever opened (`openFailed`, the browser not
+ * offline) → logs in again after 2, 5 and 10 s, behind the connecting screen → then the CantSocket
+ * dialog and hint unchanged (ProvenLoginRetry.onOpenFailed, UX.first-open-retry).
+ *
+ * Prod 2026-12-28 (Opera on Windows, end of retail): on six page loads in ten minutes the opens failed
+ * by themselves (mostly 82-101 ms) in runs of 1 to 4, the bridge saw none of them, and a login made by
+ * hand 5-18 s after the first failure reached it (once 83 s). Hence RESUME_DELAYS_MS's own 2 / 5 / 10 s,
+ * 17 s in all. Three per connect cycle, whatever the other login retries do in between. Never for an open that timed out (it already took WS_OPEN_TIMEOUT_MS), an offline browser,
+ * a refusal, or a Custom… bridge address (a typo is answered at once). `login_retry` retry=open_failed.
+ */
+export const OPEN_FAILED_LOGIN_RETRY_DELAYS_MS: readonly number[] = RESUME_DELAYS_MS;
+
+/**
  * A lowercased password refused with "Client logon failed" where the typed one had capitals → logs
  * in once more, as typed, after this wait (the refused socket is done; the bridge needs a moment)
  * → refused again, the error shows (LoginCredentialCase.ts, BUG.login-credential-case).
@@ -245,7 +259,7 @@ export const RELINK_DELAYS_MS: readonly number[] = [2_000, 5_000, 10_000, 30_000
 
 /**
  * A session socket still CONNECTING after this → given up and reported as a socket that failed to
- * open (CantSocket, `openTimedOut`) → a first login shows retail's dialog; a resume counts it as
+ * open (CantSocket, `openTimedOut`) → a page-level login shows retail's dialog, no retry; a resume counts it as
  * found no network (WsOpenTimeout.ts, BUG.resume-hung-socket).
  */
 export { WS_OPEN_TIMEOUT_MS };

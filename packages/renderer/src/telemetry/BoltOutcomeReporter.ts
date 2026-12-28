@@ -14,8 +14,17 @@
  *    is no creature; `at_target` it ended on the target, which took nothing; `expired` it never hit anything.
  *
  * Fed from the wire handlers, so a cast by hand is judged like the agent's. It only watches: nothing here changes a cast,
- * a turn or a move. Every era: AC1999's speech carries no type (`speechTyped`), its refusals come as a WeenieError
+ * a turn or a move. The agent asks it one thing, whether its last bolt died where it was made ({@link
+ * BoltOutcomeReporter.diedAtBirth}, BUG.routine-stays-on-dead-bolt-spot). Every era: AC1999's speech carries no type (`speechTyped`), its refusals come as a WeenieError
  * before a UseDone of 0, and its Launch / Explode numbers are the same (PlayScript1999.ts).
+ *
+ * OBS.bolt-no-sign-tapped-key (2026-12-28) — a UseDone names no request, so one owed to an earlier press must not be read
+ * as the new cast's. ACE owes one after the player is already told how a cast ended: its FinishCast sends a bare UseDone
+ * when the recoil is over, about a second after "Your spell fizzled." or a target gone (Player_Magic.cs DoCastSpell,
+ * DoCastSpell_Inner), and a second one after an out-of-range UseDone. It owes one to every Use (Player_Use.cs
+ * TryUseItem), a bare one within 0.1 s when a cast or a step breaks off its walk (Player_Move.cs MoveToChain). `others`
+ * holds those; a cast sent while one is owed is not judged. What is left under `no_sign` with a UseDone is then a cast
+ * the server took outside magic mode (`stance`, `srvStance`) or an answer nobody asked for (`owed`).
  *
  * Counts, metres, ms and a hex cell. The target can be a player, so its name is sent only when the era's own monster
  * table lists it (UnheldAttackerReporter's rule).
@@ -85,6 +94,12 @@ export interface BoltWorld {
   hidden(): boolean;
   /** How far behind the server's messages the page ran, worst of the last 30-60 s (NetWorkerClient pageLagMaxMs). */
   pageLagMs?(): number | null;
+  /** How long ago the message being handled reached the network worker: a page behind on its messages reads several at once. */
+  behindMs?(): number | null;
+  /** The style our character is in (a MotionStance). */
+  stance?(): number | null;
+  /** Requests with no UseDone yet (BusyCount), read before the cast counts itself. */
+  owed?(): number | null;
 }
 
 export interface BoltNoEffectEvent {
@@ -115,6 +130,12 @@ export interface BoltNoEffectEvent {
   /** Within 3 m of our body, and of the line to the target (the target left out): the most seen at once. */
   nearCreatures: number; nearCorpses: number; lineCreatures: number; lineCorpses: number;
   sincePortalMs: number | null; sinceFailMs: number | null; pageLagMs: number | null;
+  /** At the send: ms since the cast press before, the last UseDone and the last use / buy / sell; UseDones still owed. */
+  sincePressMs: number | null; sinceDoneMs: number | null; sinceUseMs: number | null; owed: number | null;
+  /** Uses, buys and sells sent while the cast was unanswered. */
+  usesAfter: number;
+  /** Our stance and the last one the server gave us, at the send (hex, the MotionStance's low 16 bits: 49 = Magic); how old that was. */
+  stance: string | null; srvStance: string | null; srvStanceMs: number | null;
 }
 
 export interface BoltOutcomeReporterOptions {
@@ -136,6 +157,8 @@ interface Bolt {
   guid: number; at: number; ethereal: boolean; from: Place; last: Place; fromBody: number; dz: number;
   launch: number | null; explode: number | null; state: number | null; deleted: number | null;
   end: BoltEnd | null; endAt: number | null;
+  /** When its create came in from the network ({@link BoltWorld.behindMs}), and from then to its end's message. */
+  heard: number; lifeHeard: number | null;
 }
 
 interface Watch {
@@ -145,11 +168,19 @@ interface Watch {
   words: number | null; comps: number | null; done: number | null;
   turn: number | null; turns: number; gesture: number | null; gestures: number;
   movedAgo: number | null; movedKind: string | null; movesAfter: number; stopSent: boolean;
-  sinceFail: number | null; overlap: number; busyAnswers: number; notBefore: number;
+  sinceFail: number | null; overlap: number; usesAfter: number; atSend: AtSend; busyAnswers: number; notBefore: number;
   bolts: Bolt[]; otherBolts: number; other: { m: number; toTarget: number; toUs: number } | null;
   lone: Map<number, { launch: number | null; explode: number | null }>;
   crowd: [number, number, number, number];
 }
+
+type AtSend = Pick<BoltNoEffectEvent, 'sincePressMs' | 'sinceDoneMs' | 'sinceUseMs' | 'owed' | 'stance' | 'srvStance' | 'srvStanceMs'>;
+
+/** When a UseDone comes, an earlier request older than this is taken as answered or never to be: one lost answer must not stop the watch for good. */
+export const OWED_KEEP_MS = 2_000;
+/** Refusals ACE sends in a UseDone from VerifySpellRange; after the windup its FinishCast sends another, bare. */
+const RANGE_CODES: ReadonlySet<number> = new Set([WeenieError.MissileOutOfRange, WeenieError.YourSpellCannotBeCastInside, WeenieError.YourSpellCannotBeCastOutside]);
+const styleHex = (v: number | null | undefined): string | null => (typeof v === 'number' && Number.isFinite(v) ? ((v >>> 0) & 0xffff).toString(16) : null);
 
 /** The GDL family and AC1999 answer a press made during a cast with the error, then at once a UseDone of 0. */
 const BUSY_DONE_MS = 250;
@@ -171,12 +202,21 @@ export class BoltOutcomeReporter {
   private readonly now: () => number;
   private watches: Watch[] = [];
   private move: { at: number; kind: string; n: number } = { at: 0, kind: '', n: 0 };
-  /** A cast not judged (a self spell, one the server queued) that the next UseDone may be about. */
-  private otherAt: number | null = null;
+  /**
+   * UseDones owed to something else than a watched cast, oldest first: a press not judged (a self spell, a cast behind
+   * another, a use), or (`press` false) the rest of a cast whose outcome is already known.
+   */
+  private others: { at: number; press: boolean }[] = [];
+  private pressAt: number | null = null;
+  private doneAt: number | null = null;
+  private useAt: number | null = null;
+  private srvStance: { style: number; at: number } | null = null;
   /** The last "too busy" error with no UseDone since. */
   private busyAt: number | null = null;
   private failAt: number | null = null;
   private lastTick: number | null = null;
+  /** The last watch judged as having done nothing. */
+  private settled: Watch | null = null;
   private run: (Place & { n: number; at: number }) | null = null;
   private readonly plainTimes: number[] = [];
   private readonly oddTimes: number[] = [];
@@ -205,13 +245,19 @@ export class BoltOutcomeReporter {
   castSent(c: { spellId: number; target: number | null; projectile: boolean; agent: boolean; move: { at: number; kind: string; n: number } }): void {
     this.guard(() => {
       const now = this.now();
+      const ago = (t: number | null): number | null => (t === null ? null : Math.round(now - t));
+      const sincePressMs = ago(this.pressAt);
+      this.pressAt = now;
       // Pressed while one is unanswered: refused as too busy, or queued by the server. Neither is judged by itself.
       const open = this.unanswered();
       if (open) { open.overlap++; return; }
-      const behind = this.otherAt !== null && now - this.otherAt < BOLT_UNANSWERED_MS;
-      this.otherAt = now; // until it is watched, below
-      if (behind) return; // the next UseDone is the earlier cast's
-      const w = this.world;
+      this.others = this.others.filter((o) => now - o.at < BOLT_UNANSWERED_MS);
+      this.others.push({ at: now, press: true }); // until it is watched, below
+      const w = this.world, owed = w.owed?.() ?? null;
+      // The client still counts a request as unanswered that the messages here did not show (a press the server queued
+      // behind a fizzle: Coldeve, 2026-12-28 07:59Z, owed 1): its UseDone comes first.
+      while (owed && this.others.length <= owed) this.others.unshift({ at: now, press: false });
+      if (this.others.length > 1) return; // the next UseDone is an earlier request's
       const body = w.body(), t = c.target === null ? null : w.object(c.target);
       if (!c.projectile || !body || !t || !t.creature || t.dying || w.linesMuted(t.name)) return;
       const mana = w.mana();
@@ -221,13 +267,26 @@ export class BoltOutcomeReporter {
         manaSent: mana, manaLow: mana, manaAt: null, drained: false, words: null, comps: null, done: null,
         turn: null, turns: 0, gesture: null, gestures: 0,
         movedAgo: c.move.n ? now - c.move.at : null, movedKind: c.move.n ? c.move.kind : null, movesAfter: 0, stopSent: this.move.n > c.move.n,
-        sinceFail: this.failAt === null ? null : now - this.failAt, overlap: 0, busyAnswers: 0, notBefore: 0,
+        sinceFail: this.failAt === null ? null : now - this.failAt, overlap: 0, usesAfter: 0, busyAnswers: 0, notBefore: 0,
+        atSend: {
+          sincePressMs, sinceDoneMs: ago(this.doneAt), sinceUseMs: ago(this.useAt), owed,
+          stance: styleHex(w.stance?.()), srvStance: styleHex(this.srvStance?.style), srvStanceMs: ago(this.srvStance?.at ?? null),
+        },
         bolts: [], otherBolts: 0, other: null, lone: new Map(), crowd: [0, 0, 0, 0],
       };
       this.watches.push(watch);
-      this.otherAt = null;
+      this.others = [];
       this.countCrowd(watch);
     });
+  }
+
+  /** A use, buy or sell went out: the server answers it with a UseDone as well. */
+  useSent(): void {
+    const now = this.useAt = this.now();
+    this.others = this.others.filter((o) => now - o.at < BOLT_UNANSWERED_MS);
+    const open = this.unanswered();
+    if (open) open.usesAfter++;
+    else this.others.push({ at: now, press: true });
   }
 
   /** The cast the server has not answered yet. */
@@ -235,6 +294,9 @@ export class BoltOutcomeReporter {
     const w = this.watches[this.watches.length - 1];
     return w && w.done === null ? w : null;
   }
+
+  /** Presses made during `w` that the server has not refused yet. */
+  private extra(w: Watch): boolean { return w.overlap + w.usesAfter > w.busyAnswers; }
 
   /** The newest cast: what the server says of a cast now is about it. */
   private get newest(): Watch | null { return this.watches[this.watches.length - 1] ?? null; }
@@ -262,7 +324,7 @@ export class BoltOutcomeReporter {
       if (!CAST_OUTCOME.test(text) && !/too far away|disrupted|not trained|from the attack/i.test(text)) return;
       // An enchantment bolt's "You cast X on Y" can come after the UseDone; so can the wall an arrow or bolt is said to hit.
       if (text.toLowerCase().includes(w.name.toLowerCase()) || /hit the environment/i.test(text)) this.reached();
-      else if (w.done === null) this.refused(); // later, it is about the next cast or something else
+      else if (w.done === null) this.refused(true); // later, it is about the next cast or something else
     });
   }
 
@@ -275,8 +337,8 @@ export class BoltOutcomeReporter {
       // "You fail to affect X because …": the bolt got there and the server says why it did nothing, after the cast's own
       // end (two players who are no player killers, Coldeve 2026-12-27: three `at_target` / `hit_thing`).
       if (!w && code >= WeenieErrorWithString.YouFailToAffect_YouCannotAffectAnyone && code <= WeenieErrorWithString.YouFailToAffect_AcrossHouseBoundary) { this.reached(); return; }
-      if (!w || !code || (code === WeenieError.YoureTooBusy && w.overlap > w.busyAnswers)) return;
-      this.refused();
+      if (!w || !code || (code === WeenieError.YoureTooBusy && this.extra(w))) return;
+      this.refused(true, code === WeenieError.YoureTooBusy);
     });
   }
 
@@ -285,12 +347,18 @@ export class BoltOutcomeReporter {
       // An extra press's "too busy" came just before as an error of its own: this 0 completes that press, not the cast.
       const code = sent === 0 && this.busyAt !== null && this.now() - this.busyAt < BUSY_DONE_MS ? WeenieError.YoureTooBusy : sent;
       this.busyAt = null;
-      const w = this.unanswered();
-      if (!w) { if (code !== WeenieError.YoureTooBusy) this.otherAt = null; return; } // too busy: an extra press's, the cast's own is still to come
-      if (code === WeenieError.YoureTooBusy && w.overlap > w.busyAnswers) { w.busyAnswers++; return; } // the later press's answer
-      if (w.overlap > w.busyAnswers) this.otherAt = this.now(); // a press the server queued runs now
-      if (code) { this.refused(); return; }
-      w.done = this.now() - w.at;
+      const w = this.unanswered(), now = this.now();
+      this.doneAt = now;
+      if (!w) {
+        if (code !== WeenieError.YoureTooBusy) { this.others.shift(); this.others = this.others.filter((o) => now - o.at <= OWED_KEEP_MS); return; }
+        const last = this.others.map((o) => o.press).lastIndexOf(true); // a later press's; a cast's own is still to come
+        if (last >= 0) this.others.splice(last, 1);
+        return;
+      }
+      if (code === WeenieError.YoureTooBusy && this.extra(w)) { w.busyAnswers++; return; } // the later press's answer
+      if (this.extra(w)) this.others.push({ at: now, press: true }); // a press the server queued runs now
+      if (code) { this.refused(RANGE_CODES.has(code) && (w.words !== null || w.gesture !== null)); return; }
+      w.done = now - w.at;
       this.countCrowd(w);
     });
   }
@@ -300,15 +368,20 @@ export class BoltOutcomeReporter {
 
   /** A bolt of ours arrived. With two casts open the line can be either's, so neither is reported. */
   private reached(): void {
+    this.settled = null;
     // Landed before the server's UseDone for it (a close target): that answer is still to come, and is not the next
     // press's. A mage tapping the cast key at 1.8 m read as `no_sign` in 85 ms (Coldeve, 2026-12-27).
-    if (this.unanswered()) this.otherAt = this.now();
+    if (this.unanswered()) this.others.push({ at: this.now(), press: false });
     this.watches = [];
     this.run = null;
   }
 
-  /** Fizzled, refused or interrupted: the server said why. */
-  private refused(): void { this.watches.pop(); this.failAt = this.now(); }
+  /** Fizzled, refused or interrupted: the server said why. `owed`: this cast's UseDone is still to come. */
+  private refused(owed: boolean, press = false): void {
+    this.watches.pop();
+    this.failAt = this.now();
+    if (owed) this.others.push({ at: this.failAt, press });
+  }
 
   mana(value: number): void {
     this.guard(() => {
@@ -320,8 +393,9 @@ export class BoltOutcomeReporter {
   }
 
   /** A server movement message for our own body: 6–9 are its MoveTo / TurnTo orders, 0 a motion (the windup's gestures). */
-  serverMotion(note: { movementType: number }): void {
+  serverMotion(note: { movementType: number; style?: number }): void {
     this.guard(() => {
+      if (note.style) this.srvStance = { style: note.style, at: this.now() };
       const w = this.unanswered();
       if (!w) return;
       if (note.movementType >= 6 && note.movementType <= 9) { w.turn ??= this.now() - w.at; w.turns++; }
@@ -354,10 +428,15 @@ export class BoltOutcomeReporter {
       const early = w.lone.get(o.guid);
       w.lone.delete(o.guid);
       const now = this.now();
+      // Created with NoDraw: its end came first. ACE (SpellProjectile.cs ProjectileImpact) and the GDL family
+      // (SpellProjectile.cpp HandleExplode) hide a bolt only as it ends, and the GDL family's Explode, sent before the
+      // create, never reaches us. ACE's spell_projectile_ethereal adds Ethereal alone, so a bolt that flies is not this.
+      const spent = (o.state & PhysicsState.NoDraw) !== 0, over = spent || early?.explode != null;
       w.bolts.push({
         guid: o.guid, at: now, ethereal: (o.state & PhysicsState.Ethereal) !== 0, from, last: from, fromBody: d, dz: o.z - body.z,
         launch: early?.launch != null ? 0 : null, explode: early?.explode != null ? 0 : null, state: null, deleted: null,
-        end: early?.explode != null ? 'explode' : null, endAt: early?.explode != null ? now : null,
+        end: early?.explode != null ? 'explode' : spent ? 'state' : null, endAt: over ? now : null,
+        heard: this.heardAt(), lifeHeard: over ? 0 : null,
       });
       this.countCrowd(w);
     });
@@ -372,6 +451,20 @@ export class BoltOutcomeReporter {
     if (b.end) return;
     this.follow(b);
     b.end = end; b.endAt = this.now();
+    b.lifeHeard = this.heardAt() - b.heard;
+  }
+
+  /** When the message being handled came in. */
+  private heardAt(): number { return this.now() - (this.world.behindMs?.() ?? 0); }
+
+  /**
+   * Whether the last cast sent was a bolt at `target` that ended where it was made, every projectile of it, and the server
+   * told of no hit, resist, refusal or kill: `born_blocked` / `born_hit`. The place it was cast from is the matter then,
+   * at any distance. False when that cast was not watched, flew, or never came.
+   */
+  diedAtBirth(target: number): boolean {
+    const w = this.newest ?? this.settled;
+    return !!w && w.target === target && w.at === this.pressAt && w.bolts.length > 0 && w.bolts.every(endedAtBirth);
   }
 
   /** PlayEffect (0xF755): `known` = the client holds the object. */
@@ -446,7 +539,11 @@ export class BoltOutcomeReporter {
         const t = this.world.object(w.target);
         const since = this.world.sincePortalMs();
         // Dead, dying or gone: its outcome. Teleported: the cast ended there.
-        if (!t || t.dying || (since !== null && since < now - w.at)) { this.drop(w); continue; }
+        if (!t || t.dying || (since !== null && since < now - w.at)) {
+          this.drop(w);
+          if (w.done === null) this.others.push({ at: now, press: false });
+          continue;
+        }
         w.targetLast = place(t);
         for (const b of w.bolts) this.follow(b);
         if (now < w.notBefore) continue;
@@ -464,6 +561,7 @@ export class BoltOutcomeReporter {
     const world = this.world, now = this.now();
     const body = world.body();
     if (!body || (world.linkQuietMs() ?? 0) > BOLT_LINK_QUIET_MS || world.linesMuted(w.name)) return;
+    this.settled = w;
     const same = this.run && now - this.run.at < SPOT_MS && flat(this.run, w.body) < SPOT_M;
     const row = same ? this.run!.n + 1 : 1;
     this.run = { ...place(w.body), n: row, at: now };
@@ -493,6 +591,7 @@ export class BoltOutcomeReporter {
       otherBolts: w.otherBolts, otherM: w.other && tenth(w.other.m), otherToTarget: w.other && tenth(w.other.toTarget), otherToUs: w.other && tenth(w.other.toUs), loneLaunches: lone.filter((l) => l.launch !== null).length, loneExplodes: lone.filter((l) => l.explode !== null).length,
       nearCreatures: w.crowd[0], nearCorpses: w.crowd[1], lineCreatures: w.crowd[2], lineCorpses: w.crowd[3],
       sincePortalMs: r(world.sincePortalMs()), sinceFailMs: r(w.sinceFail), pageLagMs: r(world.pageLagMs?.() ?? null),
+      ...w.atSend, usesAfter: w.usesAfter,
     };
     const post = (monster: string | null): void => {
       if (!this.opts.endpoint) return;
@@ -516,9 +615,11 @@ export class BoltOutcomeReporter {
   /** Another character's session, or this one's end: nothing of it carries over. */
   sessionStarted(): void {
     this.watches = [];
+    this.settled = null;
     this.run = null;
-    this.otherAt = null;
-    this.failAt = null;
+    this.others = [];
+    this.pressAt = this.doneAt = this.useAt = this.failAt = null;
+    this.srvStance = null;
     this.move = { at: 0, kind: '', n: 0 };
   }
 
@@ -530,6 +631,14 @@ export class BoltOutcomeReporter {
   }
 }
 
+/**
+ * It ended where it was made. Timed by when the messages came in, not when the page read them: a page a second behind
+ * handles a whole flight in one go, and drew none of it.
+ */
+function endedAtBirth(b: Bolt): boolean {
+  return (b.end === 'explode' || b.end === 'state') && b.lifeHeard !== null && b.lifeHeard <= AT_ONCE_MS && gap(b.from, b.last) < 0.5;
+}
+
 /** Which of the header's cases the signs add up to. */
 function readOf(w: Watch, b: Bolt | null): BoltRead {
   if (!b) {
@@ -537,8 +646,8 @@ function readOf(w: Watch, b: Bolt | null): BoltRead {
     if (w.other && w.other.m <= SPAWN_M) return 'unclear'; // it began where ours would, but not toward the target: ours or a neighbour's
     return w.words !== null || w.comps !== null || (w.manaAt !== null && !w.drained) ? 'no_bolt' : 'no_sign';
   }
+  if (endedAtBirth(b)) return b.ethereal ? 'born_hit' : 'born_blocked';
   const flown = gap(b.from, b.last), end = b.explode ?? (b.end === 'state' ? b.state : null);
-  if (end !== null && end <= AT_ONCE_MS && flown < 0.5) return b.ethereal ? 'born_hit' : 'born_blocked';
   if (end !== null) {
     if (flat(b.last, w.targetLast) <= AT_TARGET_M) return 'at_target';
     return flown >= RANGE_END_M[0] && flown <= RANGE_END_M[1] ? 'expired' : 'hit_thing';

@@ -181,6 +181,8 @@ export class FakeHost implements AgentHost {
   /** The attributes each vital is drawn from (the DAT's SecondaryAttributeTable); unset = the host can't say. */
   vitalAttributes: AgentHost['vitalAttributes'] = undefined;
   lineOfFireOpenSpot: AgentHost['lineOfFireOpenSpot'] = undefined;
+  /** Whether the last bolt ended where it was made; unset = the host can't say. */
+  boltDiedAtBirth: AgentHost['boltDiedAtBirth'] = undefined;
   lineOfFireFrom: AgentHost['lineOfFireFrom'] = undefined;
   /** The ChatPoseTable's state for a pose word, and whether the client handles "/word"; unset = the host can't say. */
   chatPose: AgentHost['chatPose'] = undefined;

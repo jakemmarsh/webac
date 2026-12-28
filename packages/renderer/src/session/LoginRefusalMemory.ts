@@ -24,8 +24,8 @@
  * typed password is the same password here, never a changed one; and a
  * password retyped with other capitals reads as changed even on a world that
  * lowercases it. The case retries' own refusals are not counted (the reporter
- * skips login_retry kinds case_verbatim / case_lower). Nothing survives a
- * reload (the era switch's reload included): a refusal before one is lost.
+ * skips login_retry kinds case_verbatim / case_lower, and open_failed, a socket
+ * no server saw). Nothing survives a reload (the era switch's reload included): a refusal before one is lost.
  * Without WebCrypto nothing is compared and the field is never sent.
  *
  * Every era's connection (ACE's ClientConnection, GDL / GDLE's, AC1999's

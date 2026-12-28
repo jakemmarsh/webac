@@ -98,6 +98,8 @@ export interface AgentHostObject {
   z: number;
   level?: number;
   stack?: number;
+  /** Whose pet it is (PublicWeenieDesc _pet_owner). Unset: no pet. */
+  petOwner?: number;
   /** Set when wielded by / contained in something (not on the ground). */
   wielderId?: number;
   containerId?: number;
@@ -244,6 +246,11 @@ export interface AgentHost {
    * there. `dist` is then to the server's spot; `dz` its height from you.
    */
   lineOfFire?(guid: number): { dist: number; blockedAt: number | null; blocker?: string; blockerGuid?: number; beforeSpawn?: boolean; spawnAhead?: number; serverSpot?: { dist: number; dz: number } } | null;
+  /**
+   * Whether your last bolt, sent at `guid`, ended where the server made it and did nothing (the `born_blocked` / `born_hit`
+   * of telemetry/BoltOutcomeReporter.ts): the place it was cast from is the matter. Absent: the host can't say.
+   */
+  boltDiedAtBirth?(guid: number): boolean;
   /**
    * The nearest spot (metres east / north of you, within a few metres, reachable in a straight step on your floor) from
    * which a bolt's line to `guid` is open; null when there is none or it isn't known.
@@ -1829,7 +1836,7 @@ export class AgentApi {
    * Bolts at a target that did nothing the server told of, by target: where you and it stood, how many, when.
    * Two from the same spots and the next is refused ({@link boltMissRefusal}).
    */
-  private boltMisses = new Map<number, { mx: number; my: number; tx: number; ty: number; n: number; at: number; name: string; seq: number; words: boolean }>();
+  private boltMisses = new Map<number, { mx: number; my: number; tx: number; ty: number; n: number; at: number; name: string; seq: number; words: boolean; born: boolean }>();
   private attackTarget = 0;
   /** Each melee / missile attack order's number (attack()): a replaced fight lets go of its target only while it is the latest. */
   private attackOrderN = 0;
@@ -1985,17 +1992,29 @@ export class AgentApi {
    * the place is the matter then, not one target. A mage among eight monsters bolted one after another for 90 s with no
    * hit; no one target reached BOLT_MISS_REFUSE, and 8 m to the side cured it (JawnTide, 2026-12-27 11:17Z). Null: under
    * BOLT_SPOT_MISSES of them, or all at one target ({@link boltRefused}'s), or you moved, or a minute went by.
+   *
+   * A bolt the server ended where it made it (host.boltDiedAtBirth) never flew, so it counts at any distance, and
+   * BOLT_SPOT_BORN_DEAD of those are enough, one target or several (`born`): five went out in 31 s from one spot, two at
+   * monsters 24 m off (JawnTide, 2026-12-28 06:36Z, BUG.routine-stays-on-dead-bolt-spot).
    */
-  boltSpotDead(): { n: number; targets: number } | null {
+  boltSpotDead(): { n: number; targets: number; born?: true } | null {
     const r = this.boltSpotRun, m = this.me();
-    if (!r || !m || r.n < AgentApi.BOLT_SPOT_MISSES || r.targets.size < 2 || this.host.now() - r.at >= 60_000) return null;
+    if (!r || !m || this.host.now() - r.at >= 60_000) return null;
+    const born = r.born >= AgentApi.BOLT_SPOT_BORN_DEAD;
+    if (!born && (r.n < AgentApi.BOLT_SPOT_MISSES || r.targets.size < 2)) return null;
     // A line that came late takes the last miss back, and the run with it.
-    if (!this.boltMissesOf(r.last)) return null;
-    return Math.hypot(r.mx - m.g.x, r.my - m.g.y) < 0.75 ? { n: r.n, targets: r.targets.size } : null;
+    const last = this.boltMissesOf(r.last);
+    if (!last) return null;
+    // One that names another monster as well: the bolt struck that one.
+    if (born && this.lateBoltLine(last, null)) { this.boltSpotRun = null; return null; }
+    if (Math.hypot(r.mx - m.g.x, r.my - m.g.y) >= 0.75) return null;
+    return born ? { n: r.born, targets: r.targets.size, born } : { n: r.n, targets: r.targets.size };
   }
-  private boltSpotRun: { mx: number; my: number; n: number; at: number; targets: Set<number>; last: number } | null = null;
+  /** `born`: how many of the `n` ended where they were made. */
+  private boltSpotRun: { mx: number; my: number; n: number; born: number; at: number; targets: Set<number>; last: number } | null = null;
   /** {@link boltSpotDead}: the count, and how near (m) a target counts (a bolt at a far one can miss for its own moving). */
   static readonly BOLT_SPOT_MISSES = 3;
+  static readonly BOLT_SPOT_BORN_DEAD = 2;
   static readonly BOLT_SPOT_NEAR_M = 4;
   /** Start the count of {@link boltSpotDead} again (a routine with nowhere to step goes on from here). */
   forgetBoltSpot(): void { this.boltSpotRun = null; }
@@ -6293,7 +6312,7 @@ export class AgentApi {
 
   /**
    * The inventory a bulk sale picks from (ac_sell all=true, ac_inventory filter=sell, a routine's Sell by Loot Rules, /ub
-   * autovendor): weapons, casters and armor no appraisal has described are appraised quietly first, with what you wear
+   * autovendor): weapons, casters, armor and jewelry no appraisal has described are appraised quietly first, with what you wear
    * against them (BULK_APPRAISE_MAX, up to BULK_APPRAISE_MS), then compared (sellGear.ts). An appraisal the server's
    * skill roll failed (AC1999) is asked for again, BULK_APPRAISE_TRIES in all; one never answered is not waited for twice.
    * What stays unread is kept, and said.
@@ -7812,11 +7831,18 @@ export class AgentApi {
     return `it took you through: you are now ${s?.coords ? `at ${s.coords}` : 'indoors'} (cell 0x${(here >>> 0).toString(16).toUpperCase().padStart(8, '0')})`;
   }
 
+  /** Your pets the client holds. */
+  private myPets(): AgentHostObject[] {
+    const me = (this.host.self()?.guid ?? 0) >>> 0;
+    return me ? [...this.host.objects()].filter((o) => o.petOwner !== undefined && o.petOwner >>> 0 === me) : [];
+  }
+
   private async useNow(g: number, name: string, opts: { flee?: boolean }, target0: AgentHostObject | null, began: { seq: number; cell: number; at?: number }): Promise<AgentResult> {
     const since = this.seqN;
     const weN = this.weenieErrorN;
     const doneN = this.useDoneN;
     const mark = this.useMark(g);
+    const petsBefore = new Set(this.myPets().map((p) => p.guid));
     this.lastScroll = /^Scroll of /i.test(name) ? name : null;
     this.host.select(g);
     if (!this.host.use(g)) {
@@ -7832,6 +7858,9 @@ export class AgentApi {
       if (this.host.vendor()?.guid === g) return 'vendor window open (ac_vendor lists it)';
       if (this.host.openContainer()?.guid === g) return 'container open (ac_loot takes from it)';
       if (this.host.trade()) return `trade window open with ${this.host.trade()!.partner} (ac_trade)`;
+      // A summons has no words of its own (ACE PetDevice.ActOnUse sends only the charge it took): the pet is the answer.
+      const pet = this.myPets().find((p) => !petsBefore.has(p.guid));
+      if (pet) return `it summoned ${pet.name} #${(pet.guid >>> 0).toString(16)}`;
       return null;
     };
     const lines = (): string[] => this.useOutcome(mark, since);
@@ -10108,9 +10137,10 @@ export class AgentApi {
       const o = this.host.object(tg), m = this.me();
       const d = o && o.cell && m ? Math.hypot(toGlobal(o.cell, o.x, o.y).x - m.g.x, toGlobal(o.cell, o.x, o.y).y - m.g.y) : null;
       const block = this.boltBlockNote(tg);
-      const n = this.noteBoltMiss(tg, tname, wordsSeen);
+      const born = this.host.boltDiedAtBirth?.(tg) ?? false;
+      const n = this.noteBoltMiss(tg, tname, wordsSeen, born);
       boltNoHit = true;
-      const close = !wordsSeen ? this.uncastBoltNote(lines) : d !== null && d < AgentApi.BOLT_CLOSE_M ? this.closeBoltMissNote(tg) : null;
+      const close = born ? this.bornDeadNote(tg) : !wordsSeen ? this.uncastBoltNote(lines) : d !== null && d < AgentApi.BOLT_CLOSE_M ? this.closeBoltMissNote(tg) : null;
       verdict = `no hit seen: no damage line came for it${d !== null ? ` (${tname} is ${d.toFixed(1)} m away)` : ''}${block ? `: ${block}` : close ? `: ${close}` : "; the bolt flew past or into something, or the server didn't count it"}`;
       if (n >= AgentApi.BOLT_MISS_REFUSE && !block) verdict += `. ${n} from here now: the next cast at it from this spot is refused until you or it move`;
     } else if (tg && tg !== me && s.projectile && key.some((l) => BOLT_REACHED.test(l))) {
@@ -10118,6 +10148,8 @@ export class AgentApi {
       this.boltMisses.delete(tg);
       this.boltSpotRun = null;
     }
+    // Its target died (a killing bolt has no damage line): no bolt of this one is known to have died at birth.
+    if (bolt && !boltNoHit && this.boltSpotRun && died()) this.boltSpotRun.born = 0;
     // A fizzle: how near the skill is to the spell ("Swift Killer V fizzling twice and no clear feedback about how close
     // I am to landing it", Arcanist 2026-10-16).
     if (lines.some((l) => /\bfizzle/i.test(l))) {
@@ -10367,37 +10399,40 @@ export class AgentApi {
    * BOLT_LATE_LINE_MS of its answer: "You scorch <tg> for N points with …" or "<tg> resists your spell". The lines name
    * a creature, never which one; that close behind it can only be this bolt's (the next is still being cast).
    */
-  private boltMissesOf(tg: number): { mx: number; my: number; tx: number; ty: number; n: number; at: number; words: boolean } | null {
+  private boltMissesOf(tg: number): { mx: number; my: number; tx: number; ty: number; n: number; at: number; seq: number; words: boolean; born: boolean } | null {
     const prev = this.boltMisses.get(tg);
-    if (!prev) return null;
-    const name = prev.name.toLowerCase();
-    const late = this.eventsSince(prev.seq).some((e) => {
-      if (e.type !== 'chat' || e.plugin || e.t - prev.at > AgentApi.BOLT_LATE_LINE_MS || AgentApi.spokenEvent(e)) return false;
-      const l = e.text.replace(/^\(\w+\) /, '');
-      const hit = parseOwnHitLine(l);
-      return (hit?.spell !== undefined && hit.target.toLowerCase() === name) || l.toLowerCase().startsWith(`${name} resists your spell`);
-    });
-    if (!late) return prev;
+    if (!prev || !this.lateBoltLine(prev, prev.name)) return prev ?? null;
     this.boltMisses.delete(tg);
     if (this.boltSpotRun?.last === tg && this.boltSpotRun.at === prev.at) this.boltSpotRun = null;
     return null;
   }
+  /** Whether a bolt's damage or resist line came within BOLT_LATE_LINE_MS of `prev`, about `target` (null: about anyone). */
+  private lateBoltLine(prev: { at: number; seq: number }, target: string | null): boolean {
+    const name = target?.toLowerCase() ?? null;
+    return this.eventsSince(prev.seq).some((e) => {
+      if (e.type !== 'chat' || e.plugin || e.t - prev.at > AgentApi.BOLT_LATE_LINE_MS || AgentApi.spokenEvent(e)) return false;
+      const l = e.text.replace(/^\(\w+\) /, '');
+      const hit = parseOwnHitLine(l);
+      if (name === null) return hit?.spell !== undefined || (/ resists your spell/i.test(l) && !incomingCombat(l));
+      return (hit?.spell !== undefined && hit.target.toLowerCase() === name) || l.toLowerCase().startsWith(`${name} resists your spell`);
+    });
+  }
   /** A bolt's line this long (ms) after its answer is still that bolt's: under a cast's own windup. */
   static readonly BOLT_LATE_LINE_MS = 2000;
 
-  /** Count a bolt at `tg` that did nothing; the count from these spots (a move by either of you restarts it). */
-  private noteBoltMiss(tg: number, name: string, words: boolean): number {
+  /** Count a bolt at `tg` that did nothing (`born`: it ended where it was made); the count from these spots (a move by either of you restarts it). */
+  private noteBoltMiss(tg: number, name: string, words: boolean, born: boolean): number {
     const at = this.boltSpots(tg);
     if (!at) return 0;
     const prev = this.boltMissesOf(tg);
     const same = prev && this.host.now() - prev.at < 60_000 && Math.hypot(prev.mx - at.mx, prev.my - at.my) < 0.75 && Math.hypot(prev.tx - at.tx, prev.ty - at.ty) < 0.75;
     const n = same ? prev!.n + 1 : 1;
     const now = this.host.now();
-    this.boltMisses.set(tg, { ...at, n, at: now, name, seq: this.seqN, words });
-    if (Math.hypot(at.tx - at.mx, at.ty - at.my) <= AgentApi.BOLT_SPOT_NEAR_M) {
+    this.boltMisses.set(tg, { ...at, n, at: now, name, seq: this.seqN, words, born });
+    if (born || Math.hypot(at.tx - at.mx, at.ty - at.my) <= AgentApi.BOLT_SPOT_NEAR_M) {
       const r = this.boltSpotRun;
       const here = r && now - r.at < 60_000 && Math.hypot(r.mx - at.mx, r.my - at.my) < 0.75;
-      this.boltSpotRun = { mx: here ? r.mx : at.mx, my: here ? r.my : at.my, n: here ? r.n + 1 : 1, at: now, targets: new Set(here ? [...r.targets, tg] : [tg]), last: tg };
+      this.boltSpotRun = { mx: here ? r.mx : at.mx, my: here ? r.my : at.my, n: here ? r.n + 1 : 1, born: (here ? r.born : 0) + (born ? 1 : 0), at: now, targets: new Set(here ? [...r.targets, tg] : [tg]), last: tg };
     }
     return n;
   }
@@ -10427,6 +10462,12 @@ export class AgentApi {
     return `no spell words of yours were seen for it, so the server may not have cast it${drained}. Step a few metres away and cast again`;
   }
 
+  /** A bolt the server ended where it made it: the place you stand in is the matter (ACE WorldObject_Magic.cs IsProjectileVisible, SpellProjectile.cs WorldEntryCollision). */
+  private bornDeadNote(tg: number): string {
+    const step = this.boltStepAside(tg);
+    return `it ended where it began, about a metre in front of you: the server found something there, or no clear line from there back to you. It is the place you cast from, however near or far the target. ${step ? `Step aside (walk_to "${step.walk}")` : 'Walk a few metres'}, then cast`;
+  }
+
   /** Why a bolt at `tg` would go the way the last {@link BOLT_MISS_REFUSE} did (same spots, nothing landed), or null. */
   private boltMissRefusal(tg: number): string | null {
     const prev = this.boltMissesOf(tg), at = this.boltSpots(tg);
@@ -10435,7 +10476,7 @@ export class AgentApi {
     const d = Math.hypot(at.tx - at.mx, at.ty - at.my);
     const name = this.nameOf(tg);
     const away = compassWord(at.mx - at.tx, at.my - at.ty);
-    return `${prev.n} bolts from here at ${name} (${d.toFixed(1)} m away) did no damage you were told of, and you and it haven't moved: another would go the same way. ${!prev.words ? this.uncastBoltNote().replace(/^n/, 'N').replace('for it,', 'for the last one,') : d < AgentApi.BOLT_CLOSE_M ? this.closeBoltMissNote(tg).replace(/^i/, 'I') : `Step round (walk_to "3m ${away}" or to one side) or pick another target, then cast`}`;
+    return `${prev.n} bolts from here at ${name} (${d.toFixed(1)} m away) did no damage you were told of, and you and it haven't moved: another would go the same way. ${prev.born ? this.bornDeadNote(tg).replace(/^it/, 'The last one') : !prev.words ? this.uncastBoltNote().replace(/^n/, 'N').replace('for it,', 'for the last one,') : d < AgentApi.BOLT_CLOSE_M ? this.closeBoltMissNote(tg).replace(/^i/, 'I') : `Step round (walk_to "3m ${away}" or to one side) or pick another target, then cast`}`;
   }
 
   private boltBlockNote(tg: number): string | null {
@@ -10929,7 +10970,7 @@ export class AgentApi {
           const d = o && o.cell && m ? Math.hypot(toGlobal(o.cell, o.x, o.y).x - m.g.x, toGlobal(o.cell, o.x, o.y).y - m.g.y) : null;
           const where = d !== null ? ` (${name} ${d.toFixed(1)} m away)` : '';
           const block = this.boltBlockNote(tg);
-          const close = block ? null : !info.lines.some((l) => /^You say, /.test(l)) ? this.uncastBoltNote(lines)
+          const close = block ? null : this.boltMisses.get(tg)?.born ? this.bornDeadNote(tg) : !info.lines.some((l) => /^You say, /.test(l)) ? this.uncastBoltNote(lines)
             : d !== null && d < AgentApi.BOLT_CLOSE_M ? this.closeBoltMissNote(tg) : null;
           // The server sent no damage, resist or kill line for this bolt: nothing landed that you were told of. Close in,
           // the cast's own line says why it can miss there (the repeat's end said it only after two).
@@ -11080,6 +11121,9 @@ export class AgentApi {
     return this.noted(await this.inventoryRequestNow(label, failed, send, done, settleMs, opts), broke);
   }
 
+  /** How long a refusal that doesn't name the item waits for the item to go all the same (ms). */
+  static readonly UNNAMED_REFUSAL_MS = 1500;
+
   private async inventoryRequestNow(label: string, failed: string, send: () => boolean, done: () => boolean, settleMs: number, opts: { optimistic?: number; item?: string }): Promise<AgentResult> {
     for (let w = 0; w < 50 && this.host.busy(); w++) await sleep(200);
     const since = this.seqN;
@@ -11090,7 +11134,7 @@ export class AgentApi {
     const said = (): string[] => this.eventsSince(since).filter((e) => {
       if (e.type !== 'chat') return false;
       const kind = /^\((\w+)\) /.exec(e.text)?.[1];
-      if (kind === 'combat' || kind === 'channel') return false;
+      if (kind === 'combat' || AgentApi.spokenEvent(e)) return false; // nobody's own words are the server's answer
       return kind !== 'magic' || (!!item && e.text.toLowerCase().includes(item));
     }).map((e) => e.text.replace(/^\(\w+\) /, ''));
     if (!send()) {
@@ -11106,15 +11150,23 @@ export class AgentApi {
     const confirmed = (): boolean => done() && !pending();
     // Only a refusal ends the wait: any other line (a loot, a tell) is no answer to this request, and quoted as the
     // reason it hid the real one (a move into a pack no longer carried, JawnTide 2026-12-27).
-    const refused = (): string | undefined => said().find((l) => INVENTORY_REFUSAL.test(l));
-    for (let w = 0; w < settleMs / 200 && !confirmed() && !refused(); w++) await sleep(200);
+    // One that names the item is this request's. Any other may be a line said to everyone ("… you cannot …"), so the item
+    // gets a moment more to go: a drop answered "not dropped" with a server's kill announcement, and had gone (JawnTide 2026-12-28).
+    const refusals = (): string[] => said().filter((l) => INVENTORY_REFUSAL.test(l));
+    const named = (): boolean => !!item && refusals().some((l) => l.toLowerCase().includes(item));
+    let unnamedMs = 0;
+    for (let w = 0; w < settleMs / 200 && !confirmed() && !named() && unnamedMs < AgentApi.UNNAMED_REFUSAL_MS && !(g !== undefined && refusals().length); w++) {
+      await sleep(200);
+      if (refusals().length) unnamedMs += 200;
+    }
     if (g !== undefined && !this.host.inventoryPending && confirmed() && !said().length) {
       for (let w = 0; w < AgentApi.INVENTORY_CONFIRM_MS / 200 && !said().length; w++) await sleep(200);
     }
     const lines = said();
-    const refusal = lines.find((l) => INVENTORY_REFUSAL.test(l));
+    // The item gone where it was sent is the answer, whatever else was said; not for a move the client shows first (a wield).
+    const refusal = named() || (refusals().length > 0 && !(confirmed() && g === undefined));
     if (confirmed() && !refusal) return { ok: true, message: [label, ...lines.map((l) => `  ${l}`)].join('\n') };
-    if (refusal) return { ok: false, message: `${failed}: ${lines.join('; ')}` };
+    if (refusal) return { ok: false, message: `${failed}: ${lines.filter((l) => INVENTORY_REFUSAL.test(l) || (!!item && l.toLowerCase().includes(item))).join('; ')}` };
     const meanwhile = lines.length ? `\n  said meanwhile: ${lines.join('; ')}` : '';
     const secs = Math.round(settleMs / 1000);
     return done()
@@ -12459,8 +12511,13 @@ export class AgentApi {
     // row carries no slots, it is a stack.
     const ammo = it.validLocations !== undefined ? (it.validLocations & 0x800000) !== 0 : (it.stack ?? 0) > 0;
     if (ammo && it.ammoType !== undefined && launcherAmmo.has(it.ammoType)) return 'ammunition for the weapon you hold';
-    if (keep?.test(it.name)) return 'keep=';
+    if (keep && AgentApi.saleNames(it, keep)) return 'keep=';
     return null;
+  }
+
+  /** A sell-all's match= / keep=: the item's name, or, in a pattern that has a #, its #id ("^Ring$" names every ring). */
+  private static saleNames(it: AgentItem, re: RegExp): boolean {
+    return re.test(it.name) || (re.source.includes('#') && re.test(`#${(it.guid >>> 0).toString(16)}`));
   }
 
   /**
@@ -12495,7 +12552,7 @@ export class AgentApi {
     for (const it of rows) {
       if (it.where === 'equipped') continue;
       const why = this.sellAllKeeps(it, launcherAmmo, keep);
-      if (why === null && match && !match.test(it.name)) continue;
+      if (why === null && match && !AgentApi.saleNames(it, match)) continue;
       if (why === null) { left.push(it); continue; }
       // Said: what a vendor would have paid for and was kept. Valueless and unsellable things are not a sale's business.
       if (isSellable(it) || heldBack(it) === why || why === 'a spell focus' || why === 'on your shortcut bar') kept.set(why, [...(kept.get(why) ?? []), tag(it)]);
@@ -13664,7 +13721,7 @@ export class AgentApi {
     if (ms === null || ms < AgentApi.ARRIVAL_HELD_MS) return null;
     const base = `the server has not finished your arrival: ${Math.round(ms / 1000)} s after the portal it still holds you in the purple portal bubbles and has not let you into the world. Nothing you do moves you or reaches anything until it does, and nothing is in your way. Wait: ac_wait types=portal says when it lets you in`;
     if (ms < AgentApi.ARRIVAL_HELD_LONG_MS) return base;
-    return `${base}. This is longer than any normal arrival, and may not end by itself. What has worked is coming back in: ac_logout, then ac_enter_world. If the logout is refused as mid-air, the game page has to be reloaded and logged in again: do that, or ask the player to. ${this.host.lifestoneKills?.()
+    return `${base}. This is longer than any normal arrival, and may not end by itself. What has worked is coming back in: ac_logout, then ac_enter_world. Some places allow no login (the Town Network, arenas, some dungeons): from those you come in at your lifestone instead. If the logout is refused as mid-air, the game page has to be reloaded and logged in again: do that, or ask the player to. ${this.host.lifestoneKills?.()
       ? 'Not /lifestone: in this era it kills you' : "Don't count on a recall: /lifestone was refused as too busy in this state"}`;
   }
 
@@ -18558,12 +18615,13 @@ export class AgentApi {
         }
         const why = (/stopped: (.*)$/.exec(r.message.split('\n')[0])?.[1] ?? r.message.split('\n')[0]);
         // Bolts from here do nothing: a step aside, then again (nearer is no cure: it may be a step off already).
-        if (this.boltRefused(guid) && closeIns < AgentApi.CAST_ATTACK_CLOSE_INS) {
+        const dud = (): boolean => this.boltRefused(guid) || !!this.boltSpotDead()?.born;
+        if (dud() && closeIns < AgentApi.CAST_ATTACK_CLOSE_INS) {
           const step = this.boltStepAside(guid, closeIns++);
           if (step) {
             const w = await this.walkTo(step.walk, { timeoutMs: 8000, flee: true });
             if (!live() || /interrupted/.test(w.message)) return;
-            if (!this.boltRefused(guid)) continue;
+            if (!dud()) continue;
           }
         }
         if (/out of range|line of fire/i.test(why) && closeIns < AgentApi.CAST_ATTACK_CLOSE_INS) {

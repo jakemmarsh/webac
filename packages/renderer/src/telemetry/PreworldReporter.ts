@@ -465,7 +465,9 @@ export interface PreworldEvent {
    * 'case_lower': UX.login-case-remember, the remembered as-typed form was
    * refused and the page tried it lowercased; 'server_crash_race':
    * BUG.ace-login-resend-race, the connection's own fresh login after ACE's
-   * resent-login race, `code` the CharacterError). A
+   * resent-login race, `code` the CharacterError; 'open_failed':
+   * UX.first-open-retry, no refusal: the login's socket failed before it
+   * opened, with openMs / hidden as on connect_failed). A
    * retry followed by the trace's char_list is a login the retry rescued.
    */
   retry?: LoginRetryKind;
@@ -516,7 +518,7 @@ export interface PreworldEvent {
    */
   why?: 'open_timeout' | 'offline' | 'open_failed';
   /**
-   * OBS.upgrade-aborted — 'connect_failed' only: ms from the socket's creation
+   * OBS.upgrade-aborted — 'connect_failed' (and 'login_retry' retry 'open_failed') only: ms from the socket's creation
    * to its failure (ConnectionEvent.openMs), and whether the page was hidden
    * when it failed (2026-11-10: two hidden-tab resumes whose opens failed).
    * BUG.sleep-close-before-linkcheck — 'dropped' carries `hidden` too: whether
@@ -564,7 +566,7 @@ export interface PreworldReporterOptions {
   send?: TelemetrySend;
   /**
    * OBS.login-after-refusal — told of every refused login attempt
-   * (login_refused, and login_retry except the case retries, whether or not
+   * (login_refused, and login_retry except the case and open_failed retries, whether or not
    * the event goes out), and asked on each char_list for its afterRefusal.
    */
   loginRefusals?: LoginRefusalSink;
@@ -985,14 +987,17 @@ export class PreworldReporter {
    * attempt number (count). The last refusal still ends in login_refused; a
    * retry that gets in shows up as the usual char_list. `kind` (the event's
    * `retry`): a proven login's retry, or a GDLE first-time login's
-   * (UX.gdle-first-login-retry).
+   * (UX.gdle-first-login-retry). UX.first-open-retry: 'open_failed' has no
+   * refusal; it stands in for the connect_failed of an open that is tried
+   * again (only the last one, shown to the player, is a connect_failed), so
+   * it carries that event's openMs and hidden.
    */
   loginRetry(
-    event: Pick<ConnectionEvent, 'characterError' | 'serverNetError' | 'netErrorId'>, token: string | null, attempt: number,
+    event: Pick<ConnectionEvent, 'characterError' | 'serverNetError' | 'netErrorId' | 'openMs'>, token: string | null, attempt: number,
     kind: LoginRetryKind = 'proven', opts: LoginHolderTelemetry = {},
   ): void {
     const count = Math.max(0, Math.min(1000, Math.trunc(attempt)));
-    const retry: LoginRetryKind = kind === 'first_time' || kind === 'case_verbatim' || kind === 'case_lower' || kind === 'server_crash_race' ? kind : 'proven';
+    const retry: LoginRetryKind = kind === 'first_time' || kind === 'case_verbatim' || kind === 'case_lower' || kind === 'server_crash_race' || kind === 'open_failed' ? kind : 'proven';
     const held = { ...(opts.heldByTab === true ? { heldByTab: true as const } : {}), ...holderFields(opts) };
     if (event.serverNetError) {
       this.report('login_retry', {
@@ -1003,7 +1008,14 @@ export class PreworldReporter {
     this.report('login_retry', {
       code: event.characterError !== undefined ? event.characterError >>> 0 : undefined,
       token: safeToken(token) ?? safeToken(event.netErrorId), count, retry, ...held,
+      ...(retry === 'open_failed' ? this.openFields(event.openMs) : {}),
     });
+  }
+
+  /** OBS.upgrade-aborted — how long a socket that never opened took to fail, and whether the page was hidden then. */
+  private openFields(openMs: number | undefined): Pick<PreworldEvent, 'openMs' | 'hidden'> {
+    const ms = typeof openMs === 'number' && Number.isFinite(openMs) && openMs >= 0 ? Math.round(openMs) : null;
+    return { ...(ms !== null ? { openMs: ms } : {}), hidden: this.pageHiddenNow() };
   }
 
   /** BUG.resume-silent-launcher — the page is going back to the launcher (server select), and why. */
@@ -1148,9 +1160,8 @@ export class PreworldReporter {
       }
       const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
       const why = event.openTimedOut ? 'open_timeout' : offline ? 'offline' : event.openFailed ? 'open_failed' : undefined;
-      const openMs = typeof event.openMs === 'number' && Number.isFinite(event.openMs) && event.openMs >= 0 ? Math.round(event.openMs) : null;
       this.report('connect_failed', {
-        token: safeToken(event.netErrorId), ...(why ? { why } : {}), ...(openMs !== null ? { openMs } : {}), hidden: this.pageHiddenNow(),
+        token: safeToken(event.netErrorId), ...(why ? { why } : {}), ...this.openFields(event.openMs),
         ...this.liveNetField(),
       });
     }
@@ -1455,8 +1466,9 @@ export class PreworldReporter {
   private report(outcome: PreworldOutcome, f: Partial<Pick<PreworldEvent, 'code' | 'table' | 'token' | 'count' | 'sinceEnterMs' | 'net' | 'heritage' | 'handoverMs' | 'reason' | 'path' | 'yieldedMs' | 'retry' | 'why' | 'openMs' | 'hidden' | 'loggingOut' | 'afterRefusal' | 'heldByTab' | 'holderQuery' | 'holders' | 'tabs' | 'holdersClosed' | 'heldMs'>>, withStream = false): void {
     // OBS.login-after-refusal — every refused attempt, sent or not. A case retry's refusal
     // (case_verbatim / case_lower, LoginCaseFallback) is the page trying the password's other
-    // case, not the server refusing what the player typed, so it is not counted.
-    if (outcome === 'login_refused' || (outcome === 'login_retry' && f.retry !== 'case_verbatim' && f.retry !== 'case_lower')) {
+    // case, not the server refusing what the player typed, so it is not counted; nor is
+    // open_failed (UX.first-open-retry), which no server saw.
+    if (outcome === 'login_refused' || (outcome === 'login_retry' && f.retry !== 'case_verbatim' && f.retry !== 'case_lower' && f.retry !== 'open_failed')) {
       try { this.opts.loginRefusals?.refused(); } catch { /* reporting must never throw */ }
     }
     if (!this.opts.endpoint) return;
@@ -1467,6 +1479,7 @@ export class PreworldReporter {
     let server: string | null = null;
     try { era = this.opts.era(); } catch { /* unknown */ }
     try { server = this.opts.server(); } catch { /* null */ }
+    const openRetry = outcome === 'login_retry' && f.retry === 'open_failed';
     const body: PreworldEvent = {
       outcome,
       era,
@@ -1509,8 +1522,8 @@ export class PreworldReporter {
       } : {}),
       ...(SLOW_LINE_OUTCOMES.has(outcome) ? this.slowLineFields(outcome) : {}),
       ...(outcome === 'connect_failed' && f.why ? { why: f.why } : {}),
-      ...(outcome === 'connect_failed' && f.openMs !== undefined ? { openMs: f.openMs } : {}),
-      ...((outcome === 'connect_failed' || outcome === 'dropped') && f.hidden !== undefined ? { hidden: f.hidden } : {}),
+      ...((outcome === 'connect_failed' || openRetry) && f.openMs !== undefined ? { openMs: f.openMs } : {}),
+      ...((outcome === 'connect_failed' || outcome === 'dropped' || openRetry) && f.hidden !== undefined ? { hidden: f.hidden } : {}),
       ...(outcome === 'dropped' && f.loggingOut === true ? { loggingOut: true as const } : {}),
       ...(outcome === 'char_list' && f.afterRefusal ? { afterRefusal: {
         sameAccount: f.afterRefusal.sameAccount === true,

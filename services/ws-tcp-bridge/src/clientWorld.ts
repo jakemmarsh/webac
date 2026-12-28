@@ -746,7 +746,14 @@ function teleportStateField(v: unknown): { tp?: PortalTeleportState } {
   };
 }
 
+/** renderer PortalUseReporter PORTAL_MISSED_AS. */
+export const PORTAL_MISSED_AS = ['new', 'pending', 'inside'] as const;
+
 export interface ClientPortalUsedEvent extends WorldIds {
+  atTeleport?: boolean;
+  sentClosest?: number | null;
+  checkMs?: number | null;
+  missedAs?: typeof PORTAL_MISSED_AS[number] | null;
   outcome: 'portal_used';
   trigger: typeof PORTAL_TRIGGERS[number] | null;
   wcid: number | null;
@@ -782,6 +789,7 @@ export interface ClientPortalUnaskedMoveEvent extends WorldIds {
    * TELEM.unasked-move-own-recall (2026-12-21) — ms from the page's own recall request (a recall action, a cast of a
    * spell that moves its caster), its player's death and its last Use to the PlayerTeleport (`tp`) or the placement.
    */
+  portalM: number | null;
   recallMs: number | null;
   diedMs: number | null;
   useMs: number | null;
@@ -969,6 +977,7 @@ function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, 
       groundDz: metres(b.groundDz, 100_000, 1),
       airborne: bool(b.airborne),
       animAirborne: bool(b.animAirborne),
+      portalM: metres(b.portalM, 100_000, 1),
       recallMs: uint(b.recallMs, 86_400_000),
       diedMs: uint(b.diedMs, 86_400_000),
       useMs: uint(b.useMs, 86_400_000),
@@ -1056,7 +1065,13 @@ function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, 
     serverWalk: bool(b.serverWalk),
     attempts: uint(b.attempts, 1000),
   };
-  if (outcome === 'portal_used') return { outcome, ...ids, ...common, ms: uint(b.ms, PORTAL_WAIT_MS) };
+  if (outcome === 'portal_used') {
+    return {
+      outcome, ...ids, ...common, ms: uint(b.ms, PORTAL_WAIT_MS),
+      // MON.academy-courtyard-walkin-unasked — a walk-in found only as the teleport came.
+      ...(b.atTeleport === true ? { atTeleport: true, sentClosest: metres(b.sentClosest, FAR_M, 2), checkMs: uint(b.checkMs, SESSION_MS), missedAs: pick(b.missedAs, PORTAL_MISSED_AS) } : {}),
+    };
+  }
   const codes = Array.isArray(b.weenieErrors) ? b.weenieErrors.slice(0, 4).map((c) => uint(c, U32)).filter((c): c is number => c !== null) : null;
   return {
     outcome, ...ids, ...common,
@@ -1298,8 +1313,8 @@ export function sanitizeClientUnheldAttacker(body: unknown): ClientUnheldAttacke
 export const BOLT_OUTCOMES = ['bolt_no_effect'] as const;
 export const BOLT_READS = ['no_sign', 'no_bolt', 'born_hit', 'born_blocked', 'hit_thing', 'at_target', 'expired', 'unclear'] as const;
 export const BOLT_ENDS = ['explode', 'state', 'delete', 'flying'] as const;
-const BOLT_MS = ['wordsMs', 'compsMs', 'manaMs', 'doneMs', 'turnMs', 'gestureMs', 'movedAgoMs', 'echoAgoMs', 'boltMs', 'launchMs', 'explodeMs', 'stateMs', 'deleteMs', 'lifeMs', 'sincePortalMs', 'sinceFailMs', 'pageLagMs'] as const;
-const BOLT_COUNTS = ['row', 'overlap', 'manaSent', 'manaLow', 'manaEnd', 'turns', 'gestures', 'movesAfter', 'bolts', 'otherBolts', 'loneLaunches', 'loneExplodes', 'nearCreatures', 'nearCorpses', 'lineCreatures', 'lineCorpses'] as const;
+const BOLT_MS = ['wordsMs', 'compsMs', 'manaMs', 'doneMs', 'turnMs', 'gestureMs', 'movedAgoMs', 'echoAgoMs', 'boltMs', 'launchMs', 'explodeMs', 'stateMs', 'deleteMs', 'lifeMs', 'sincePortalMs', 'sinceFailMs', 'pageLagMs', 'sincePressMs', 'sinceDoneMs', 'sinceUseMs', 'srvStanceMs'] as const;
+const BOLT_COUNTS = ['row', 'overlap', 'manaSent', 'manaLow', 'manaEnd', 'turns', 'gestures', 'movesAfter', 'bolts', 'otherBolts', 'loneLaunches', 'loneExplodes', 'nearCreatures', 'nearCorpses', 'lineCreatures', 'lineCorpses', 'owed', 'usesAfter'] as const;
 const BOLT_METRES = ['distM', 'targetMovedM', 'echoM', 'boltM', 'flownM', 'endTargetM', 'otherM'] as const;
 const BOLT_FLAGS = ['agent', 'hidden', 'drained', 'stopSent', 'boltEthereal'] as const;
 
@@ -1312,6 +1327,7 @@ export interface ClientBoltEvent extends WorldIds,
   dzM: number | null; boltDzM: number | null; otherToTarget: number | null; otherToUs: number | null;
   movedKind: string | null; faceOffDeg: number | null; echoOffDeg: number | null;
   boltEnd: typeof BOLT_ENDS[number] | null;
+  stance: string | null; srvStance: string | null;
 }
 
 export function isBoltOutcome(v: unknown): boolean {
@@ -1337,6 +1353,7 @@ export function sanitizeClientBolt(body: unknown): ClientBoltEvent | null {
     movedKind: match(b.movedKind, /^[a-z0-9_.+-]{1,12}$/i),
     faceOffDeg: uint(b.faceOffDeg, 180), echoOffDeg: uint(b.echoOffDeg, 180),
     boltEnd: pick(b.boltEnd, BOLT_ENDS),
+    stance: match(b.stance, /^[0-9a-f]{1,4}$/), srvStance: match(b.srvStance, /^[0-9a-f]{1,4}$/),
   };
 }
 

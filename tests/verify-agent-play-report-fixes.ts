@@ -99,6 +99,31 @@ describe('agent play reports 2026-10-10', () => {
     expect(asked).toBe(2);
   });
 
+  it('other people\'s lines are no answer to a drop, and an item that went is dropped whatever was said (JawnTide 2026-12-28)', async () => {
+    const letter = { guid: 0x80000120, name: 'Lucky Gold Letter', where: 'main pack' };
+    const drop = async (lines: Array<[string, number]>, goesAfterMs: number | null): Promise<{ ok: boolean; message: string }> => {
+      host.inv = [letter];
+      host.drop = () => {
+        for (const [t, k] of lines) setTimeout(() => api.pushChat(t, k), 200);
+        if (goesAfterMs !== null) setTimeout(() => { host.inv = []; }, goesAfterMs);
+        return true;
+      };
+      const r = api.drop(letter.guid);
+      await vi.advanceTimersByTimeAsync(6000);
+      return r;
+    };
+    const broadcast: [string, number] = ['[PKDe] Kharn has slain Yumi! Nobody you cannot see is safe.', 0x00];
+    expect((await drop([broadcast], 1200)).ok).toBe(true);
+    expect((await drop([['Yumi says, "you need a healer"', 0x02]], 3000)).ok).toBe(true);
+    // A bare refusal is still one, when the item stays.
+    expect((await drop([["You're too busy!", 0x1a]], null)).message).toMatch(/^not dropped: Lucky Gold Letter: You're too busy!/);
+    // Refused: at once, and only the server's own line is the reason.
+    const no = await drop([broadcast, ["The Lucky Gold Letter can't be dropped", 0x1a]], null);
+    expect(no.ok).toBe(false);
+    expect(no.message).toContain("The Lucky Gold Letter can't be dropped");
+    expect(no.message.split('\n')[0]).not.toContain('Yumi says');
+  });
+
   it('names match the way players say them: with the material, any word order, plurals (item 6)', () => {
     expect(nameMatchScore('Lugian Hammer', 'Lugian Hammer')).toBe(5);
     expect(nameMatchScore('hammer', 'Lugian Hammer')).toBe(4);

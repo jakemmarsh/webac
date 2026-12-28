@@ -51,9 +51,16 @@
  * refusal and its name hint show at once. Production 2026-10-30 / 11-04: 0
  * of 6 first-time retry rounds on Seedsow got anyone in; each eventual
  * success came after the player changed the name or password.
+ *
+ * UX.first-open-retry — the same path also retries a page-level login whose
+ * session socket failed by itself before it ever opened (onOpenFailed, 2 /
+ * 5 / 10 s, its own count): no server or bridge answered, so no credential
+ * is involved and nothing has to be proven. Every retry here, and the
+ * password-case one, runs on the page's one QuietLoginTimer.
  */
+import type { ConnectionEvent } from '@ac/network';
 import { autoCreateNameProblem } from '../launcher/worldDirectory.js';
-import { PROVEN_LOGIN_RETRY_DELAYS_MS } from './RetryPolicy.js';
+import { OPEN_FAILED_LOGIN_RETRY_DELAYS_MS, PROVEN_LOGIN_RETRY_DELAYS_MS } from './RetryPolicy.js';
 
 /**
  * Login refusals a proven login retries. Only the server's catch-all "Client
@@ -96,9 +103,10 @@ export function firstTimeLoginRetryAllowed(world: FirstTimeRetryWorld | null | u
 /**
  * Why a refusal is retried: the credentials got in earlier on this page, or a first-time login on a GDLE world
  * (and the case retries). BUG.ace-login-resend-race adds 'server_crash_race': the connection's own fresh login
- * after ACE's resent-login race (ClientConnection.scheduleLoginRetryAfterReject).
+ * after ACE's resent-login race (ClientConnection.scheduleLoginRetryAfterReject). UX.first-open-retry adds
+ * 'open_failed': no refusal at all, the login's socket failed before it opened.
  */
-export type LoginRetryKind = 'proven' | 'first_time' | 'case_verbatim' | 'case_lower' | 'server_crash_race';
+export type LoginRetryKind = 'proven' | 'first_time' | 'case_verbatim' | 'case_lower' | 'server_crash_race' | 'open_failed';
 
 /** What a login was made with. `world` is the bridge URL naming the server (main.ts connectUrl). */
 export interface LoginCredentials {
@@ -130,6 +138,11 @@ export function provenLoginRetryDelay(input: {
 export type ProvenLoginRefusalVerdict =
   | { readonly retry: true; readonly attempt: number; readonly delayMs: number; readonly kind: 'proven' | 'first_time' }
   | { readonly retry: false };
+
+/** onOpenFailed's answer; `attempts` = the opens this connect cycle made that failed, for the report of a spent one. */
+export type OpenFailedVerdict =
+  | { readonly retry: true; readonly attempt: number; readonly delayMs: number; readonly kind: 'open_failed' }
+  | { readonly retry: false; readonly attempts: number };
 
 /** A salted digest of `text`, or null when the platform has no WebCrypto. */
 export type CredentialDigest = (text: string) => Promise<string | null>;
@@ -171,6 +184,8 @@ export class ProvenLoginRetry {
   private readonly proven = new Set<string>();
   private pendingNote: Promise<void> = Promise.resolve();
   private retries = 0;
+  /** UX.first-open-retry — this connect cycle's retries of a socket that never opened; its own budget. */
+  private openRetries = 0;
 
   constructor(opts: { digest?: CredentialDigest; delays?: readonly number[] } = {}) {
     this.digest = opts.digest ?? webCryptoDigest();
@@ -184,7 +199,7 @@ export class ProvenLoginRetry {
 
   /** The server accepted a login (its character list arrived): these credentials are proven for this world. */
   noteAccepted(creds: LoginCredentials): Promise<void> {
-    this.retries = 0;
+    this.cancel();
     if (!creds.account || !creds.password) return this.pendingNote;
     const text = credentialText(creds);
     this.pendingNote = this.pendingNote.then(async () => {
@@ -225,8 +240,86 @@ export class ProvenLoginRetry {
     return { retry: true, attempt: this.retries, delayMs, kind: isProven ? 'proven' : 'first_time' };
   }
 
+  /**
+   * UX.first-open-retry — a page-level login ended with a client-side
+   * connection failure: log in again quietly, or show it. Only a socket that
+   * failed by itself before opening is retried. `customWorld`: the player
+   * typed this bridge's address (a launcher Custom… world), so a typo is
+   * answered at once. The caller keeps resume attempts away: the resume has
+   * its own schedule. Giving up starts the count afresh, as onRefused does.
+   */
+  onOpenFailed(
+    event: Pick<ConnectionEvent, 'openFailed' | 'openTimedOut' | 'serverNetError' | 'bridgeRefusal'>,
+    opts: { offline: boolean; customWorld: boolean },
+  ): OpenFailedVerdict {
+    const eligible = event.openFailed === true && !event.openTimedOut && !event.serverNetError && !event.bridgeRefusal
+      && !opts.offline && !opts.customWorld;
+    if (!eligible || this.openRetries >= OPEN_FAILED_LOGIN_RETRY_DELAYS_MS.length) {
+      const attempts = this.openRetries + 1;
+      this.openRetries = 0;
+      return { retry: false, attempts };
+    }
+    const delayMs = OPEN_FAILED_LOGIN_RETRY_DELAYS_MS[this.openRetries];
+    this.openRetries++;
+    return { retry: true, attempt: this.openRetries, delayMs, kind: 'open_failed' };
+  }
+
   /** The connect cycle ended some other way (the launcher, another tab, the Disconnected screen): start counting afresh. */
   cancel(): void {
     this.retries = 0;
+    this.openRetries = 0;
+  }
+}
+
+/** The login a quiet retry repeats: the credentials as typed, and the bridge URL naming the world. */
+export interface QuietLogin {
+  readonly account: string;
+  readonly password: string;
+  readonly url: string;
+}
+
+export interface QuietLoginTimerDeps {
+  /** The page's login now. */
+  current(): QuietLogin;
+  /** The page still waits on this login (not gone to the launcher or into the game). */
+  stillWaiting(): boolean;
+  /** ResumeRunner.retryRanLate: true when the resume took over a retry the machine slept through. */
+  ranLate(lateMs: number): boolean;
+  connect(account: string, password: string): void;
+}
+
+/**
+ * The one pending quiet login retry of the page (proven / first-time, the
+ * password's other case, a socket that never opened): scheduling replaces a
+ * pending one, and cancel() drops it when the connect cycle ends another way.
+ * When it fires, nothing connects if the player left or the login changed.
+ */
+export class QuietLoginTimer {
+  private timer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(private readonly deps: QuietLoginTimerDeps) {}
+
+  get pending(): boolean {
+    return this.timer !== null;
+  }
+
+  /** Log in again as `login` (default: the page's login now) after `delayMs`. */
+  schedule(delayMs: number, login: QuietLogin = this.deps.current()): void {
+    this.cancel();
+    const dueAt = Date.now() + delayMs;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      const now = this.deps.current();
+      // Gone to the launcher, another tab, or new credentials meanwhile: nothing to retry.
+      if (!this.deps.stillWaiting() || now.account !== login.account || now.password !== login.password || now.url !== login.url) return;
+      // BUG.sleep-close-then-freeze-resume — a resume's retry the machine slept through waits for the tab.
+      if (this.deps.ranLate(Date.now() - dueAt)) return;
+      this.deps.connect(login.account, login.password);
+    }, delayMs);
+  }
+
+  cancel(): void {
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
   }
 }

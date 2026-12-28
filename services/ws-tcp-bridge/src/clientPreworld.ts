@@ -53,8 +53,12 @@ export const HANDOVER_PATHS = ['adopt', 'relogin'] as const;
  * BUG.ace-login-resend-race — or 'server_crash_race' (ACE refused a login it
  * was answering twice with CharacterError ServerCrash1 / 2; the connection logs
  * in once more on a fresh socket).
+ * UX.first-open-retry — or 'open_failed' (no refusal: the login's socket failed
+ * by itself before it opened, so this bridge saw no session; the page tries it
+ * again quietly). Carries openMs / hidden as a connect_failed does; the
+ * connect_failed itself comes only when the retries are spent.
  */
-export const LOGIN_RETRY_KINDS = ['proven', 'first_time', 'case_verbatim', 'case_lower', 'server_crash_race'] as const;
+export const LOGIN_RETRY_KINDS = ['proven', 'first_time', 'case_verbatim', 'case_lower', 'server_crash_race', 'open_failed'] as const;
 
 /**
  * BUG.resume-hung-socket — a 'connect_failed''s cause when the page knows the
@@ -307,7 +311,7 @@ export interface ClientPreworldEvent {
   /** 'connect_failed' only: the network was out (CONNECT_FAILED_CAUSES). */
   why?: typeof CONNECT_FAILED_CAUSES[number];
   /**
-   * OBS.upgrade-aborted — 'connect_failed' only: ms from the socket's creation to its failure
+   * OBS.upgrade-aborted — 'connect_failed' (and 'login_retry' retry 'open_failed') only: ms from the socket's creation to its failure
    * (clamped to MAX_OPEN_MS), and whether the page was hidden when it failed.
    * 'dropped' carries `hidden` too (BUG.sleep-close-before-linkcheck): hidden when the session ended.
    */
@@ -469,7 +473,7 @@ export function sanitizeClientPreworld(body: unknown): ClientPreworldEvent | nul
     ...(outcome === 'char_list' ? afterRefusalField(b.afterRefusal) : {}),
     ...(SLOW_LINE_OUTCOMES.has(outcome) ? slowLineFields(b) : {}),
     ...(outcome === 'connect_failed' ? connectFailedWhyField(b.why) : {}),
-    ...(outcome === 'connect_failed' ? connectFailedOpenFields(b) : {}),
+    ...(outcome === 'connect_failed' || (outcome === 'login_retry' && b.retry === 'open_failed') ? connectFailedOpenFields(b) : {}),
     // BUG.sleep-close-before-linkcheck — whether the page was hidden when the session dropped.
     ...(outcome === 'dropped' && typeof b.hidden === 'boolean' ? { hidden: b.hidden } : {}),
     // OBS.drop-during-logout — the drop came while a logout was pending: the Disconnected screen by design.

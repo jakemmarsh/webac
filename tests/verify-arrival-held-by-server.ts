@@ -268,7 +268,7 @@ describe('the agent tools while the server holds the arrival', () => {
     expect((await settle(s.equip('No Such Sword'), 1000))!.message).toMatch(/No Such Sword[\s\S]*\(the server has not finished your arrival/);
     expect(host.keys.size).toBe(0);
     step(30_000);
-    expect(((await settle(s.walkTo('5m north'), 500))!).message).toMatch(/coming back in: ac_logout, then ac_enter_world\. If the logout is refused as mid-air, the game page has to be reloaded.*Don't count on a recall/);
+    expect(((await settle(s.walkTo('5m north'), 500))!).message).toMatch(/coming back in: ac_logout, then ac_enter_world\. Some places allow no login \(the Town Network.*at your lifestone instead\. If the logout is refused as mid-air, the game page has to be reloaded.*Don't count on a recall/);
     // Asked for, a recall still goes out.
     expect(await settle(s.say('/lifestone'), 500)).toMatchObject({ ok: true });
     expect(host.chats).toContain('/lifestone');

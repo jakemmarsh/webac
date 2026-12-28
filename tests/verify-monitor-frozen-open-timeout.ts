@@ -46,3 +46,18 @@ describe('launch-filter.sh: a resume open timeout that fired late on a sleeping 
     ]) expect(filter([line])).toContain('outcome="connect_failed"');
   });
 });
+
+describe('launch-filter.sh: a login whose socket failed before it opened (UX.first-open-retry)', () => {
+  const row = (outcome: string, trace: string, extra: LogFields = {}): string => renderLikeAwsLogs('client_preworld', {
+    ip: '198.51.100.7', outcome, era: 'eor', server: '26d9ec3d', trace, build: 'fb6d6c7fed24', screen: 'connecting', ...extra,
+  });
+  const retry = (trace: string, count: number): string => row('login_retry', trace, { token: 'ID_NetError_CantSocket', count, retry: 'open_failed', openMs: 90, hidden: false });
+
+  it('drops a retry that got in; keeps a spent login and a player who left during the wait', () => {
+    expect(filter([retry('aaaaaaaaaaaaaaaa', 1), row('char_list', 'aaaaaaaaaaaaaaaa', { count: 1 })])).toBe('');
+    const spent = filter([retry('bbbbbbbbbbbbbbbb', 1), retry('bbbbbbbbbbbbbbbb', 2),
+      row('connect_failed', 'bbbbbbbbbbbbbbbb', { token: 'ID_NetError_CantSocket', why: 'open_failed', openMs: 90, hidden: false })]);
+    expect(spent).toContain('outcome="connect_failed"');
+    expect(filter([retry('cccccccccccccccc', 1)])).toContain('retry="open_failed"');
+  });
+});

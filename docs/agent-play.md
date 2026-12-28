@@ -955,6 +955,10 @@ heal and hand control back on danger. The brief only listed a routine beside tho
     and again; with no room, or SeekLineOfFire off, the bolt again from here. Five such bolts running blacklist the
     monster (VTank's own count). A resist, or a damage line up to 2 s late, is a bolt that got there. A cast out of range
     or an attack the client won't start sets the monster aside for 15 s (a cast's: until it is nearer).
+  - *A spot where the server kills the bolts (2026-12-28, `tests/verify-routine-dead-bolt-spot-2026-12-28.ts`).* Three bolts
+    in a row that did nothing to two or more monsters within 4 m, or two that ended where the server made them (at any
+    distance, one monster or several), and the routine steps 3 m aside before the next bolt. `ac_attack` with a wand steps
+    for those two as well; a single cast and `ac_cast repeat` say which way to step.
   - *A monster on another floor, or one that never comes round the wall.* After 15 s with no line, and with navigation
     on, the routine walks to it by the doorways as `ac_walk_to line=true` does (60 m of way at most, no drops, two tries
     of 30 s; it breaks off for health under the heal mark or another attacker). Then it leaves the monster alone, and it

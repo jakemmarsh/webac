@@ -257,7 +257,7 @@ import { CursorManager, resolveWorldCursorName, breakModeCursorDid } from './ui/
 import { setGlobalCursor } from './ui/GlobalCursor.js';
 import { CanvasViewportRect } from './scene/CanvasViewportRect.js';
 import { installRetailFog } from './effects/RetailFog.js';
-import { BusyCount, ExamineAwait, InventoryRequestBusy, TeleportBusy } from './ui/BusyCount.js';
+import { BusyCount, BUSY_COUNT_ACTIONS, ExamineAwait, InventoryRequestBusy, TeleportBusy } from './ui/BusyCount.js';
 import { WorldTargetModeController, isOneClickMode, oneClickPressRoute, swallowPress, fellowRowPress } from './input/WorldTargetMode.js';
 import { isKeyboardField, suppressPageContextMenu } from './input/BrowserDefaults.js';
 import { ACFontRenderer } from './ui/ACFontRenderer.js';
@@ -452,7 +452,7 @@ import { decidePositionCorrection, blendStep } from './world/PositionCorrection.
 import { placeForcedBody } from './world/ForcedPlacement.js';
 import { SessionLifecycle, characterSlotIndex, isAutoEnterTargetStillValid } from './session/SessionLifecycle.js';
 import { LoginRefusalMemory } from './session/LoginRefusalMemory.js';
-import { ProvenLoginRetry, firstTimeLoginRetryAllowed, type LoginCredentials } from './session/ProvenLoginRetry.js';
+import { ProvenLoginRetry, QuietLoginTimer, firstTimeLoginRetryAllowed, type LoginCredentials } from './session/ProvenLoginRetry.js';
 import { LoginCaseFallback, LoginCaseMemory, passwordCaseFor } from './session/LoginCredentialCase.js';
 import { PageHideClose, armDropResume, pageHideCloseOpts, handleUnexpectedDrop, resumeAttemptCharacterError, resumeAttemptRefusalIsFinal, sessionLiveForSend, silentReloginDrop, sleepDrop, stoppedAfterDrop } from './session/UnexpectedDrop.js';
 import { LinkCheck, deadSessionCause, type LinkDeadCause } from './session/LinkCheck.js';
@@ -991,6 +991,8 @@ function serializeTrackedGameAction(sequence: number, actionType: GameActionType
   // OBS.portal-use-server-walk-run — an action that stops ACE's move-to chain during a portal use (a Use's object: its first u32).
   portalUseReporter?.actionSent(actionType, actionType === GameActionType.Use && payload && payload.byteLength >= 4
     ? new DataView(payload.buffer, payload.byteOffset, 4).getUint32(0, true) : undefined);
+  // OBS.bolt-no-sign-tapped-key — a use, buy or sell is answered by a UseDone too, which is not the next cast's.
+  if (BUSY_COUNT_ACTIONS.has(actionType) && actionType !== GameActionType.CastTargetedSpell && actionType !== GameActionType.CastUntargetedSpell) boltOutcomeReporter?.useSent();
   return serializeGameAction(sequence, actionType, payload);
 }
 /** Run `f` with `detail` (TELEMETRY.refusal-context) as the context of a refusal it raises. */
@@ -1547,6 +1549,8 @@ async function main() {
     era: () => activeEra.id,
     server: () => preworldServer(),
     snapshot: (guid) => portalSnapshot(guid),
+    portals: function* () { for (const o of serverObjectManager?.getAllObjects().values() ?? []) if (isPortalObject(o) && !o.wielderId && o.position) yield o.guid; },
+    body: () => bodyForUnaskedMove().body,
     blocker: (guid) => ownBodyBlocker(guid),
     arrivalContext: () => {
       let nearObjects = 0, objects = 0;
@@ -9493,10 +9497,17 @@ async function main() {
   // once, as in retail. Credentials are kept only as an in-memory salted digest. A named
   // browser-UX exception (CLAUDE.md), like the automatic reconnect.
   const provenLoginRetry = new ProvenLoginRetry();
-  let provenLoginRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  // The one timer every quiet login retry runs on (proven / first-time, the password's other case, and
+  // UX.first-open-retry: a socket that failed before it opened).
+  const quietLoginTimer = new QuietLoginTimer({
+    current: () => ({ account: aceAccount, password: acePassword, url: connectUrl }),
+    stillWaiting: () => !launcherActive && !gameStarted,
+    ranLate: (lateMs) => resumeRunner.retryRanLate(lateMs),
+    connect: (account, password) => aceConnection.connect(account, password),
+  });
   /** The connect cycle ended some other way: drop a pending automatic login retry. */
   const cancelProvenLoginRetry = (): void => {
-    if (provenLoginRetryTimer !== null) { clearTimeout(provenLoginRetryTimer); provenLoginRetryTimer = null; }
+    quietLoginTimer.cancel();
     provenLoginRetry.cancel();
     loginHolderWait.cancel();
   };
@@ -15775,6 +15786,9 @@ async function main() {
       linesMuted: (name) => squelchedNames.blocksChannel(name.toLowerCase(), squelchMaskForChatType(ChatMessageType.Magic)),
       hidden: () => document.visibilityState === 'hidden',
       pageLagMs: () => pageLagMs(),
+      behindMs: () => aceConnection.getDiagnostics().snapAgeMs ?? null, // read in a message's handler: the worker stamps each one
+      stance: () => animController?.stanceId ?? null,
+      owed: () => busyCount.value,
     };
     exposeDebugGlobal('__pendingCasts', pendingCasts); // debug visibility
 
@@ -19073,6 +19087,7 @@ async function main() {
         cell: live ? live.cell : o.position ? o.position.landblock >>> 0 : null,
         x: live ? live.x : o.position?.x ?? 0, y: live ? live.y : o.position?.y ?? 0, z: live ? live.z : o.position?.z ?? 0,
         level: o.level || undefined, stack: o.stackSize || undefined,
+        ...(o.petOwner ? { petOwner: o.petOwner >>> 0 } : {}),
         wielderId: o.wielderId || undefined, containerId: (o as { containerId?: number }).containerId || undefined,
         palettes: o.subPalettes?.map((p) => ({ id: p.paletteId >>> 0, offset: p.offset, length: p.length })),
         physicsState: o.physicsState,
@@ -19250,6 +19265,7 @@ async function main() {
           return { health: ids(t.maxHealth), stamina: ids(t.maxStamina), mana: ids(t.maxMana) };
         },
         lineOfFire: (guid) => serverObjectManager?.lineOfFire(guid) ?? null,
+        boltDiedAtBirth: (guid) => boltOutcomeReporter?.diedAtBirth(guid) ?? false,
         lineOfFireOpenSpot: (guid) => serverObjectManager?.openLineSpot(guid) ?? null,
         lineOfFireFrom: (guid, from) => serverObjectManager?.lineOfFireFrom(guid, from) ?? null,
         // An arrow's or bolt's real path: the server's ballistic arc from its spawn point (ServerObjectManager.missileArcOfFire).
@@ -21126,22 +21142,13 @@ async function main() {
                 console.log(loginCase.current === 'verbatim'
                   ? `[AC] ACE: "${netNotice.text}" with the password lowercased as retail sends it — trying it as typed`
                   : `[AC] ACE: "${netNotice.text}" with the password as typed (remembered from an earlier login) — trying it lowercased`);
-                if (provenLoginRetryTimer !== null) clearTimeout(provenLoginRetryTimer);
-                const typed = { account: aceAccount, password: acePassword, url: connectUrl };
-                const caseRetryDueAt = Date.now() + CASE_VERBATIM_RETRY_DELAY_MS;
-                provenLoginRetryTimer = setTimeout(() => {
-                  provenLoginRetryTimer = null;
-                  if (launcherActive || gameStarted || aceAccount !== typed.account || acePassword !== typed.password || connectUrl !== typed.url) return;
-                  // BUG.sleep-close-then-freeze-resume — a resume's retry the machine slept through waits for the tab.
-                  if (resumeRunner.retryRanLate(Date.now() - caseRetryDueAt)) return;
-                  aceConnection.connect(aceAccount, acePassword);
-                }, CASE_VERBATIM_RETRY_DELAY_MS);
+                quietLoginTimer.schedule(CASE_VERBATIM_RETRY_DELAY_MS);
                 return true;
               }
               syncLoginProfile();
               if (!gameStarted && event.serverNetError) {
                 const creds = wireLoginCredentials();
-                const typed = { account: aceAccount, password: acePassword };
+                const typed = { account: aceAccount, password: acePassword, url: connectUrl };
                 const firstTime = firstTimeLoginRetryAllowed(launcherWorld, aceAccount);
                 void provenLoginRetry.onRefused(creds, netNotice.token, { firstTime }).then((verdict) => {
                   if (gameStarted) return;
@@ -21149,16 +21156,7 @@ async function main() {
                     preworldReporter?.loginRetry(event, netNotice.token || null, verdict.attempt, verdict.kind, loginHolderWait.telemetryFor(netNotice.token));
                     const why = verdict.kind === 'proven' ? 'a login this page already got in with' : `a first-time login on ${launcherWorld?.emu ?? 'GDLE'}`;
                     console.log(`[AC] ACE: "${netNotice.text}" for ${why} — retrying in ${verdict.delayMs} ms (attempt ${verdict.attempt})`);
-                    if (provenLoginRetryTimer !== null) clearTimeout(provenLoginRetryTimer);
-                    const provenRetryDueAt = Date.now() + verdict.delayMs;
-                    provenLoginRetryTimer = setTimeout(() => {
-                      provenLoginRetryTimer = null;
-                      // Gone to the launcher, another tab, or new credentials meanwhile: nothing to retry.
-                      if (launcherActive || gameStarted || aceAccount !== typed.account || acePassword !== typed.password) return;
-                      // BUG.sleep-close-then-freeze-resume — a resume's retry the machine slept through waits for the tab.
-                      if (resumeRunner.retryRanLate(Date.now() - provenRetryDueAt)) return;
-                      aceConnection.connect(typed.account, typed.password);
-                    }, verdict.delayMs);
+                    quietLoginTimer.schedule(verdict.delayMs, typed);
                     return;
                   }
                   preworldReporter?.connectionError(event, netNotice.token || null, loginHolderWait.telemetryFor(netNotice.token));
@@ -21174,12 +21172,26 @@ async function main() {
               loginHolderRefusal = null;
             }
             if (goOnRefused()) break;
+            // UX.first-open-retry — the login's socket failed by itself before it opened: the player already back
+            // on the launcher has nothing to hear about it; otherwise the quiet retries behind the unchanged
+            // connecting screen, then the CantSocket dialog as before. A named browser-UX exception (CLAUDE.md).
+            if (event.openFailed && launcherActive) break;
+            const openVerdict = provenLoginRetry.onOpenFailed(event, {
+              offline: navigator.onLine === false, customWorld: launcherWorld?.kind === 'custom',
+            });
+            if (openVerdict.retry && !gameStarted) {
+              preworldReporter?.loginRetry(event, netNotice.token || null, openVerdict.attempt, openVerdict.kind);
+              console.log(`[AC] ACE: the bridge socket failed before it opened (${event.openMs ?? '?'} ms) — retrying in ${openVerdict.delayMs} ms (attempt ${openVerdict.attempt})`);
+              quietLoginTimer.schedule(openVerdict.delayMs);
+              break;
+            }
             if (!gameStarted) preworldReporter?.connectionError(event, netNotice.token || null, loginHolderWait.telemetryFor(netNotice.token));
             // BUG.world-list-unreachable — a launcher login whose socket to our bridge never opened:
             // the bridge has no trace of it, so report it through the web origin (once per login).
             if (!gameStarted && launcherLoginAt !== null) {
               const report = launcherConnectFailedReport({
                 netErrorId: event.netErrorId ?? null, connectUrl, bridgeUrl, sinceLoginMs: Date.now() - launcherLoginAt,
+                attempts: openVerdict.retry ? 1 : openVerdict.attempts,
                 build: (import.meta.env.VITE_ACJS_BUILD_ID as string | undefined) ?? DEV_BUILD_ID,
               });
               if (report) { launcherLoginAt = null; reportFromPage({ ...report, trace: preworldReporter?.trace, bid: pageBrowserId }); }

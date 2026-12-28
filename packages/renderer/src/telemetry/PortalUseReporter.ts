@@ -170,6 +170,14 @@
  * (SENT_JUDGE_TOLERANCE_M 0, indoors and out; `sentReach` reports that sum), else `portal_rim_brush`; the touch
  * that starts a watch keeps a 0.2 m outdoor band and is swept over the body's move between 100 ms checks
  * (sweptPortalTouch), so a band walk-in the server takes is counted as `portal_used`.
+ *
+ * MON.academy-courtyard-walkin-unasked (2026-12-28): the watch is started by the 100 ms check, and ACE teleports on the
+ * first sent position that reaches the portal (Player_Tick.cs UpdatePlayerPosition → Portal.OnCollideObject), so on a
+ * short link the PlayerTeleport can beat the check: five walk-ins into the academy's Central Courtyard (wcid 31061)
+ * read as `portal_unasked_move`. Only a portal that lands within UNASKED_SHORT_HOP_M shows it; any other missed walk-in
+ * sent nothing. A PlayerTeleport with no watch now looks once more (walkedInto): the moves the server was sent in the
+ * last WALKED_IN_WINDOW_MS, and the body's since, against each portal, by sentPathReach with the touch band. A portal
+ * reached is `portal_used` with `atTeleport` and what the checks had missed.
  */
 import { wrapPi } from '../scene/AcHeading.js';
 import { StandLedger, type StoodCause } from './StandLedger.js';
@@ -351,6 +359,20 @@ export function ownMovementTouch(m: OwnMovementSample): boolean {
   if (m.placed || !Number.isFinite(m.displacedM) || m.displacedM < OWN_MOVE_MIN_M) return false;
   return m.keys || m.serverWalk || m.airborne || m.moveSent;
 }
+
+/**
+ * MON.academy-courtyard-walkin-unasked — how old a sent move may be and still be the walk-in a PlayerTeleport answers:
+ * the link and the server's tick, plus the second ACE waits to clear a fog first (Player_Location.cs Teleport).
+ */
+export const WALKED_IN_WINDOW_MS = 3_000;
+/** Asked for this lately, a teleport is the recall's or the death's, not a portal's (ACE's recalls take 14-18 s). */
+const OWN_TELEPORT_MS = 30_000;
+/**
+ * Why no watch ran for a portal walked into: `new` = the last check did not have the body in it yet; `pending` = it did,
+ * but not by the player's own movement; `inside` = the body was in it already, its earlier try over.
+ */
+export const PORTAL_MISSED_AS = ['new', 'pending', 'inside'] as const;
+export type PortalMissedAs = typeof PORTAL_MISSED_AS[number];
 
 export const PORTAL_REPLY_MS = 5_000;
 export const PORTAL_MAX_WAIT_MS = 30_000;
@@ -1139,6 +1161,15 @@ export interface PortalUsedEvent extends Ids {
   useSent: boolean;
   serverWalk: boolean;
   attempts: number;
+  /**
+   * MON.academy-courtyard-walkin-unasked — true: no check had started a watch, the walk-in was found when the teleport
+   * came. With it: the sent path's nearest horizontal approach (m 0.01), ms since the last check, and PORTAL_MISSED_AS.
+   * `ms` then counts from the sent move that reached the portal.
+   */
+  atTeleport?: true;
+  sentClosest?: number;
+  checkMs?: number | null;
+  missedAs?: PortalMissedAs;
 }
 
 /** OBS.portal-use-late-reply — the follow-up to a `portal_use_failed`: what the server said after the verdict. */
@@ -1183,6 +1214,8 @@ export interface PortalUnaskedMoveEvent extends Ids {
   groundDz: number | null;
   airborne: boolean | null;
   animAirborne: boolean | null;
+  /** MON.academy-courtyard-walkin-unasked — `tp` only: the nearest portal's horizontal distance from the last position sent, m 0.1; null = none held. */
+  portalM: number | null;
   /** TELEM.unasked-move-own-recall — ms since the page's own recall request / its player's death / its last Use; null = none. */
   recallMs: number | null;
   diedMs: number | null;
@@ -1275,6 +1308,9 @@ export interface PortalUseReporterOptions {
   server: () => string | null;
   /** The portal and the player now; null when the object is gone. */
   snapshot: (guid: number) => PortalSnapshot | null;
+  /** MON.academy-courtyard-walkin-unasked — the portals the client holds, and where our body is (server frame). */
+  portals?: () => Iterable<number>;
+  body?: () => SentPoint | null;
   /** TELEM.unasked-move-body-trail — a server object that blocked our body, for `hit`. */
   blocker?: BlockerLookup;
   /** OBS.arrival-held-by-server — what the client holds where the player stands. */
@@ -1400,6 +1436,11 @@ export class PortalUseReporter {
   /** BUG.portal-rim-brush-telemetry — the last two points of the path the server was told (prev → last is its latest swept move). */
   private prevSent: SentPoint | null = null;
   private lastSent: SentPoint | null = null;
+  /** MON.academy-courtyard-walkin-unasked — the moves the server was sent lately (none across a placement); the last check, and its touches that started no watch. */
+  private walked: { a: SentPoint; b: SentPoint; at: number }[] = [];
+  private checkAt: number | null = null;
+  private pendingTouch = new Set<number>();
+  private tpPortalM: number | null = null;
   /** TELEM.unasked-move-place-and-contact — the sends since the last arrival, and those a PlayerTeleport ended. */
   private sends: SentContact = noSends();
   private stand = new StandLedger();
@@ -1494,6 +1535,8 @@ export class PortalUseReporter {
   overlaps(guids: Iterable<number>, selfMoved = true): void {
     const now = new Set<number>();
     for (const g of guids) now.add(g >>> 0);
+    this.checkAt = this.now();
+    this.pendingTouch.clear();
     const before = this.overlapping;
     if (before === null) { this.overlapping = now; return; }
     for (const g of [...now]) {
@@ -1505,7 +1548,7 @@ export class PortalUseReporter {
         w.progressAt = this.now();
         continue;
       }
-      if (!selfMoved) { now.delete(g); continue; }
+      if (!selfMoved) { now.delete(g); this.pendingTouch.add(g); continue; }
       this.begin(g, 'walk_in', this.now(), false, null);
     }
     this.overlapping = now;
@@ -1554,7 +1597,11 @@ export class PortalUseReporter {
       s.mtsVia = info.origin !== undefined && (MTS_VIAS as readonly string[]).includes(info.origin) ? info.origin : null;
       s.mtsFirst = s.apAt === null;
     }
-    if (this.lastSent) this.sentSegment(this.lastSent, pt);
+    if (this.lastSent) {
+      this.sentSegment(this.lastSent, pt);
+      this.walked.push({ a: this.lastSent, b: pt, at: sentAt });
+      while (sentAt - this.walked[0].at > WALKED_IN_WINDOW_MS) this.walked.shift();
+    }
     this.prevSent = this.lastSent;
     this.lastSent = pt;
   }
@@ -1562,6 +1609,7 @@ export class PortalUseReporter {
   /** The server placed the player (a teleport arrival, a forced position): the sent path starts again there, unswept. */
   positionPlaced(p: SentPoint | null): void {
     this.trail.clear();
+    this.walked = [];
     this.prevSent = null;
     this.lastSent = p && Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z) ? { x: p.x, y: p.y, z: p.z } : null;
   }
@@ -1719,9 +1767,56 @@ export class PortalUseReporter {
     if (t !== null) { w.chatTemplate = t; w.chatType = u32(chatType); }
   }
 
+  /**
+   * MON.academy-courtyard-walkin-unasked — the portal the player had just walked into as a PlayerTeleport came: the
+   * nearest one that a move sent in the last WALKED_IN_WINDOW_MS, or the body's since, went into (sentPathReach with
+   * the touch band; standing in one or leaving it is no walk-in). null: none, or the player's own recall or death.
+   */
+  private walkedInto(at: number): { guid: number; at: number; closest: number } | null {
+    this.tpPortalM = null;
+    const recent = (t: number | null): boolean => t !== null && at - t < OWN_TELEPORT_MS;
+    const last = this.lastSent;
+    if (this.outOfWorld || !last) return null;
+    const own = recent(this.asked.recallAt) || recent(this.asked.diedAt);
+    const path = this.walked.filter((m) => at - m.at <= WALKED_IN_WINDOW_MS);
+    const body = safe(this.opts.body, null);
+    if (finiteSentPoint(body)) path.push({ a: last, b: body, at });
+    let best: { guid: number; at: number; closest: number } | null = null;
+    for (const g of safe(() => [...(this.opts.portals?.() ?? [])], [] as number[])) {
+      const s = safe(() => this.opts.snapshot(g >>> 0), null);
+      if (!s?.portalAt) continue;
+      const m = Math.hypot(s.portalAt.x - last.x, s.portalAt.y - last.y);
+      if (this.tpPortalM === null || m < this.tpPortalM) this.tpPortalM = m;
+      if (own || !walkInActs(s.physicsState)) continue;
+      let hit: number | null = null, closest = Infinity;
+      for (const seg of path) {
+        const r = sentPathReach(seg.a, seg.b, s.portalAt, s.bodySpheres, s.portalSpheres, s.reach, SERVER_REACH_TOLERANCE_M);
+        if (!r.reached) continue;
+        hit ??= seg.at;
+        closest = Math.min(closest, r.closest);
+      }
+      if (hit !== null && (!best || closest < best.closest)) best = { guid: g >>> 0, at: hit, closest };
+    }
+    return best;
+  }
+
   /** PlayerTeleport: the server took us (portal space starts). The watch ends well; overlaps re-baseline. */
   teleported(): void {
     this.arrivalHeldEnds('teleport');
+    const missed = this.watch ? null : this.walkedInto(this.now());
+    let found: Pick<PortalUsedEvent, 'atTeleport' | 'sentClosest' | 'checkMs' | 'missedAs'> = {};
+    if (missed) {
+      found = {
+        atTeleport: true, sentClosest: r2(missed.closest), checkMs: this.checkAt === null ? null : Math.max(0, Math.round(this.now() - this.checkAt)),
+        missedAs: this.overlapping?.has(missed.guid) ? 'inside' : this.pendingTouch.has(missed.guid) ? 'pending' : 'new',
+      };
+      this.lateReply('teleport', null); // before begin() ends it as a new try
+      this.begin(missed.guid, 'walk_in', this.now(), false, null);
+      const begun = this.watch as Watch | null;
+      if (begun) begun.startedAt = missed.at;
+    }
+    this.walked = [];
+    this.pendingTouch.clear();
     this.ledger.teleportReceived(this.now(), this.watch ? 'portal' : 'other');
     this.tpFrom = this.lastSent;
     this.tpSends = this.sends;
@@ -1742,7 +1837,7 @@ export class PortalUseReporter {
     this.usedSent++;
     this.post({
       outcome: 'portal_used', ...this.ids(), trigger: w.trigger, wcid: u32(w.snap.wcid),
-      ms: Math.max(0, Math.round(at - w.startedAt)), useSent: w.useSent, serverWalk: w.serverWalk, attempts: w.attempts,
+      ms: Math.max(0, Math.round(at - w.startedAt)), useSent: w.useSent, serverWalk: w.serverWalk, attempts: w.attempts, ...found,
     });
   }
 
@@ -1810,6 +1905,7 @@ export class PortalUseReporter {
       groundDz: s.z !== null && s.groundZ !== null ? m(s.z - s.groundZ) : null,
       airborne: typeof o.airborne === 'boolean' ? o.airborne : null,
       animAirborne: typeof o.animAirborne === 'boolean' ? o.animAirborne : null,
+      portalM: via === 'tp' ? dOrNull(this.tpPortalM) : null,
       recallMs: asked ? before(asked.at, asked.recallAt) : null,
       diedMs: asked ? before(asked.at, asked.diedAt) : null,
       useMs: asked ? before(asked.at, asked.useAt) : null,
@@ -1995,6 +2091,9 @@ export class PortalUseReporter {
     this.early = null;
     this.prevSent = null;
     this.lastSent = null;
+    this.walked = [];
+    this.checkAt = null;
+    this.pendingTouch.clear();
     this.sends = noSends();
     this.tpSends = null;
     this.asked = nothingAsked();
@@ -2017,6 +2116,9 @@ export class PortalUseReporter {
     this.early = null;
     this.prevSent = null;
     this.lastSent = null;
+    this.walked = [];
+    this.checkAt = null;
+    this.pendingTouch.clear();
     this.sends = noSends();
     this.tpSends = null;
     this.asked = nothingAsked();

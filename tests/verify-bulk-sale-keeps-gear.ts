@@ -76,6 +76,61 @@ describe('what a bulk sale keeps of your gear', () => {
   });
   afterEach(() => { api.routine.stop(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
+  // BUG.sell-all-sells-cantrip-ring (JawnTide, 2026-12-28). FingerWear 0xC0000, NeckWear 0x8000, itemType Jewelry 0x8.
+  const ring = (guid: number, over: Partial<AgentItem> = {}): AgentItem => ({ guid, name: 'Ring', where: 'main pack', itemType: 0x8, validLocations: 0xc0000, value: 4000, ...over });
+  const spells = (...names: string[]) => data({ 115: 200 }, {}, { spells: names });
+
+  it('a ring with a major cantrip nothing worn has stays, unread arcane lore or not; plain and minor ones sell', async () => {
+    host.inv = [worn(ring(0x70)), ring(0x71), ring(0x72), ring(0x73), ring(0x74, { name: 'Amulet', validLocations: 0x8000 })] as AgentItem[];
+    host.appraisalDatas.set(0x70, spells('Major Endurance'));
+    host.appraisalDatas.set(0x71, spells('Major Willpower', 'Minor Focus'));
+    host.appraisalDatas.set(0x72, spells('Minor Focus', 'Willpower Self VI'));
+    host.appraisalDatas.set(0x73, spells());
+    host.appraisalDatas.set(0x74, spells('Epic Focus'));
+    const r = await sellAll();
+    expect(sold.sort()).toEqual([0x72, 0x73]);
+    expect(r.message).toMatch(/kept \(it has a major cantrip \(Major Willpower\) nothing you wear there has\): Ring #71/);
+    expect(r.message).toMatch(/an epic cantrip \(Epic Focus\).*Amulet #74/);
+  });
+
+  it('one whose cantrips are had already sells: worn, or the first of two alike; another slot\'s does not count', async () => {
+    host.inv = [worn(ring(0x70)), ring(0x71), ring(0x72), ring(0x73), ring(0x74, { name: 'Amulet', validLocations: 0x8000 })] as AgentItem[];
+    host.appraisalDatas.set(0x70, spells('Major Endurance'));
+    host.appraisalDatas.set(0x71, spells('Major Endurance'));
+    host.appraisalDatas.set(0x72, spells('Major Focus'));
+    host.appraisalDatas.set(0x73, spells('Major Focus'));
+    host.appraisalDatas.set(0x74, spells('Major Endurance'));
+    await sellAll();
+    expect(sold.sort()).toEqual([0x71, 0x73]);
+  });
+
+  it('a ring for a level you have not reached stays; it never pushes out the same cantrip you can wear now', async () => {
+    const at = (lvl: number) => data({ 158: 7, 159: 1, 160: lvl }, {}, { spells: ['Major Storm Ward'] });
+    host.inv = [ring(0x71), ring(0x72), ring(0x73)] as AgentItem[];
+    host.appraisalDatas.set(0x71, at(130)); host.appraisalDatas.set(0x72, at(1)); host.appraisalDatas.set(0x73, at(130));
+    await sellAll();
+    expect(sold.sort()).toEqual([0x71, 0x73]);
+    sold = [];
+    host.inv = [ring(0x71), ring(0x73)] as AgentItem[];
+    const r = await sellAll();
+    expect(sold).toEqual([0x73]);
+    expect(r.message).toMatch(/not yours to wear yet: Wield requires level 130\): Ring #71/);
+  });
+
+  it('keep= and match= take a #id; a pattern without one reads names only', async () => {
+    host.inv = [ring(0x71), ring(0x72)] as AgentItem[];
+    host.appraisalDatas.set(0x71, spells()); host.appraisalDatas.set(0x72, spells());
+    expect((await sellAll({ keep: '71' })).message).toMatch(/sold 2/);
+    sold = [];
+    host.inv = [ring(0x71), ring(0x72)] as AgentItem[];
+    await sellAll({ keep: 'Yumi|#71' });
+    expect(sold).toEqual([0x72]);
+    sold = [];
+    host.inv = [ring(0x71), ring(0x72)] as AgentItem[];
+    await sellAll({ match: '#71' });
+    expect(sold).toEqual([0x71]);
+  });
+
   /** The live session: staff in hand and on the profile, the orb equipped by hand, the staff wielded again. */
   const orbBackInPack = async (): Promise<void> => {
     host.inv = [worn(caster(STAFF, 'Old Staff')), caster(ORB, 'Bright Orb'), { guid: CHARM, name: 'Drudge Charm', where: 'main pack', itemType: 0x80, value: 25 }] as AgentItem[];

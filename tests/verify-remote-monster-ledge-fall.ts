@@ -16,6 +16,7 @@ import { makePlane, PhysicsState, type PhysicsPolygon } from '@ac/shared';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { remoteTransition, type RemoteBodyShape, type RemoteTransitionWorld } from '../packages/renderer/src/world/RemoteTransition.js';
 import { RemotePhysicsObject, type RemotePhysicsEnv } from '../packages/renderer/src/world/RemotePhysics.js';
+import { AC1999_WORLD_RULES } from '../packages/renderer/src/era/EraWorldRules.js';
 import { DAT_PATHS } from './_harness/dat.js';
 import { dungeonNav } from './_harness/dungeonNav.js';
 
@@ -111,13 +112,60 @@ describe('a synthetic ledge, 4 m over the floor below', () => {
     expect(m.body.pos.z).toBeCloseTo(-1, 3);
   });
 
-  it('an EdgeSlide body (a player, a 1999 creature) is still held at the edge', () => {
+  it('an EdgeSlide body (every player, a few creatures) is still held at the edge', () => {
     const m = mover(ledge(), { x: -2, y: 0, z: 0 }, CREATURE | PhysicsState.EdgeSlide, () => CELL);
     m.step(4, 0, 180);
     expect(m.body.contact).toBe(true);
     expect(m.log.left).toBe(0);
     expect(m.body.pos.x).toBeLessThan(MOSSWART.sphereRadius);
     expect(m.body.pos.z).toBeCloseTo(0, 3);
+  });
+});
+
+/**
+ * Production, AC1999 cell 01ef0433 (a Grey Rat, wcid 219, drawn 6 m under the player its server copy stood beside). The
+ * AC1999 server sends it, as most creatures, with PhysicsState 0x408 (its weenie's 1032): no EdgeSlide. The 1999
+ * client then lets the stick (0x004a5160, 20 m/s, over the interpolation: 0x00483120) carry it off an edge
+ * (edge_slide 0x004497b0 returns before any slide), and holds it below for as long as it is stuck.
+ */
+describe('an AC1999 monster stuck to a player at a ledge', () => {
+  /** The rat (Setup 0x0200003D x 2.5) stands between the ledge's edge (x = 0) and a player who walks up to it. */
+  const pushed = (state: number) => {
+    const player = { x: -2.4, y: 0, z: 0 };
+    const m = mover(dungeonOf([{ x0: -10, x1: 0, z: 0 }, { x0: -10, x1: 20, z: -4 }]), { x: -0.7, y: 0, z: 0 }, state, () => CELL);
+    m.body.motion = {
+      ...m.body.motion, radius: () => 0.6965, height: () => 0.985, stickyRules: () => AC1999_WORLD_RULES.sticky, targetPosition: () => player,
+    };
+    m.body.sticky.stickTo(1, 0.6788, 0, 1.835);
+    for (let i = 0; i < 30; i++) { player.x = Math.min(-1, player.x + 4 / 60); m.step(0, 0, 1); }
+    return m;
+  };
+
+  it('falls without EdgeSlide, and a level server place does not lift it while it is stuck', () => {
+    const m = pushed(CREATURE);
+    expect(m.log.left).toBe(1);
+    m.step(0, 0, 90);
+    expect(m.body.contact).toBe(true);
+    expect(m.body.pos.z).toBeCloseTo(-4, 2);
+    m.body.receivePosition({ cell: CELL, pos: { x: -0.2, y: 0, z: 0 }, orient: { w: 1, x: 0, y: 0, z: 0 }, contact: true }, 1);
+    m.step(0, 0, 60);
+    expect(m.body.sticky.targetId).toBe(1);
+    expect(m.body.pos.z).toBeCloseTo(-4, 2);
+  });
+
+  it('once the stick ends, the server place brings it back up', () => {
+    const m = pushed(CREATURE);
+    m.step(0, 0, 90);
+    m.body.receivePosition({ cell: CELL, pos: { x: -0.2, y: 0, z: 0 }, orient: { w: 1, x: 0, y: 0, z: 0 }, contact: true }, 1);
+    m.body.sticky.unStick();
+    m.step(0, 0, 120);
+    expect(m.body.pos.z).toBeCloseTo(0, 1);
+  });
+
+  it('stays up with EdgeSlide', () => {
+    const m = pushed(CREATURE | PhysicsState.EdgeSlide);
+    expect(m.log.left).toBe(0);
+    expect(m.body.pos.z).toBeCloseTo(0, 1);
   });
 });
 

@@ -1,5 +1,5 @@
 /**
- * BUG.sell-all-sells-hand-equipped (2026-12-25) — which weapons, casters and armor in your packs a sale that picks items
+ * BUG.sell-all-sells-hand-equipped (2026-12-25) — which weapons, casters, armor and jewelry in your packs a sale that picks items
  * by itself keeps back: what beats, or is not clearly worse than, what holds its slot now, when you could use it. A
  * routine wielded its profile's old staff again over a better orb its agent had equipped, and ac_sell all=true sold the
  * orb as loot. What was worn this session is kept by AgentItem.yours whatever its figures; this is the rest: gear never
@@ -13,6 +13,11 @@
  *   (weaponLadder.weaponRating), a rend, slayer or major-or-better cantrip the other lacks. Armor: gear.ts wearCompare's verdict.
  * - Weapons are compared within a kind and skill, against the one in hand and those kept anyway; then the pack's own
  *   among themselves, so a hunt's junk comes down to the best of a kind, also where nothing is in hand.
+ * - Jewelry and what else has neither armor nor damage (a cloak, a trinket) has no figure to compare: a major-or-better
+ *   cantrip keeps it, unless a piece for the same slot that stays anyway has all of those too (BUG.sell-all-sells-cantrip-ring:
+ *   a Ring with a major cantrip, its Arcane Lore still too high to wear, went with the loot, JawnTide 2026-12-28). One
+ *   you can't wear yet counts too: jewelry asks for a level or lore you grow into, where a weapon's or armor's
+ *   requirement is mostly another build's.
  * - No appraisal, or a failed one: kept, and said ("when unsure, keep").
  *
  * An appraisal's numbers include the enchantments on the item, and for a wielded weapon your auras, so a buffed old weapon
@@ -52,6 +57,9 @@ const read = (d: GearAppraisal | null): d is GearAppraisal => !!d && !d.failed;
 function cantripTier(d: GearAppraisal): number {
   return (d.spells ?? []).reduce((t, s) => Math.max(t, /^Legendary /.test(s) ? 3 : /^Epic /.test(s) ? 2 : /^Major /.test(s) ? 1 : 0), 0);
 }
+
+/** Those cantrips, by name. */
+const cantrips = (d: GearAppraisal): string[] => (d.spells ?? []).filter((s) => /^(?:Major|Epic|Legendary) /.test(s));
 
 /** `value` NaN: its own can't be told. */
 interface Figure { name: string; value: number; text: string }
@@ -111,11 +119,15 @@ function over(a: Weighed, b: Weighed): { up: string | null; down: boolean } {
 
 const weaponKindOf = (it: AgentItem): string | null => (it.validLocations === undefined && it.where !== 'equipped' ? null : carriedWeaponKind(it));
 
-/** The pack items this rule judges: weapons, casters and armor whose slots are known, not kept by another rule already. */
+/** ItemType Clothing | Jewelry with neither armor nor a weapon's slot: judged by its cantrips alone. */
+const isTrinket = (it: AgentItem): boolean => ((it.itemType ?? 0) & 0xc) !== 0 && (it.validLocations ?? 0) !== 0 && !isArmorPiece(it) && weaponKindOf(it) === null;
+
+/** The pack items this rule judges: weapons, casters, armor and jewelry whose slots are known, not kept by another rule already. */
 function candidates(items: readonly AgentItem[]): AgentItem[] {
-  return items.filter((it) => it.where !== 'equipped' && it.validLocations !== undefined && (it.value ?? 0) > 0 && !bulkKeepReason({ ...it, gearKeep: undefined }) && (weaponKindOf(it) !== null || isArmorPiece(it)));
+  return items.filter((it) => it.where !== 'equipped' && it.validLocations !== undefined && (it.value ?? 0) > 0 && !bulkKeepReason({ ...it, gearKeep: undefined }) && (weaponKindOf(it) !== null || isArmorPiece(it) || isTrinket(it)));
 }
 
+const sameSlot = (a: AgentItem, b: AgentItem): boolean => ((a.validLocations ?? 0) & (b.validLocations ?? b.mask ?? 0)) !== 0;
 const canUse = (it: AgentItem): boolean => !(it.wieldReqs ?? []).some((r) => r.met === false);
 function skillOf(it: AgentItem, d: GearAppraisal, kind: string, inp: SellGearInput): { key: string; name: string; trained: boolean } {
   if (kind === 'caster') return { key: 'caster', name: 'caster', trained: !inp.skills.length || inp.skills.some((s) => MAGIC_SCHOOLS.has(s.id) && s.training !== 'untrained') };
@@ -125,11 +137,11 @@ function skillOf(it: AgentItem, d: GearAppraisal, kind: string, inp: SellGearInp
   return { key: `${kind}${thrown ? ' thrown' : ''} ${id ?? ''}`, name: s ? `${s.name} weapon` : 'weapon', trained: !inp.skills.length || id === undefined || (!!s && s.training !== 'untrained') };
 }
 
-/** The items whose appraisal the comparison needs and does not have: the pack's weapons, casters and armor, and what you wear against them. */
+/** The items whose appraisal the comparison needs and does not have: the pack's weapons, casters, armor and jewelry, and what you wear against them. */
 export function gearToAppraise(inp: SellGearInput): number[] {
   const pack = candidates(inp.items);
   if (!pack.length) return [];
-  const worn = inp.items.filter((i) => i.where === 'equipped' && (weaponKindOf(i) !== null || isArmorPiece(i)));
+  const worn = inp.items.filter((i) => i.where === 'equipped' && (weaponKindOf(i) !== null || isArmorPiece(i) || (isTrinket(i) && pack.some((p) => isTrinket(p) && sameSlot(p, i)))));
   return [...worn, ...pack].filter((i) => !read(inp.appraisal(i.guid))).map((i) => i.guid);
 }
 
@@ -148,12 +160,17 @@ export function gearKeeps(inp: SellGearInput): Map<number, string> {
   const pack = new Set(candidates(inp.items).map((i) => i.guid));
   // The same with each piece's own ordinary-level spell at work: "worse" only when it is worse that way too.
   const cast = rows.map((it) => (it.spellArmor && ownAl(it) != null ? { ...it, ownArmor: ownAl(it)! + it.spellArmor } : it));
+  const trinkets: Array<{ it: AgentItem; mine: boolean; has: string[]; tier: number }> = [];
   const armor: Array<{ it: AgentItem; tier: number; why: string }> = [];
   for (const it of rows) {
     const d = inp.appraisal(it.guid);
     const kind = weaponKindOf(it);
     const mine = pack.has(it.guid);
-    if (kind) {
+    if (isTrinket(it)) {
+      if (!mine && bulkKeepReason(it) === null) continue;
+      if (!read(d)) { if (mine) out.set(it.guid, unread); continue; }
+      trinkets.push({ it, mine, has: cantrips(d), tier: cantripTier(d) });
+    } else if (kind) {
       // What stays whatever this says (in hand, worn this session, on the shortcut bar) is what the rest is held against.
       if (!mine && bulkKeepReason(it) === null) continue;
       if (!read(d)) { if (mine) out.set(it.guid, unread); continue; }
@@ -186,6 +203,13 @@ export function gearKeeps(inp: SellGearInput): Map<number, string> {
       const up = hand ? over(w, hand).up : null;
       out.set(w.it.guid, hand ? `not clearly worse than your ${hand.it.name}: ${up ?? 'the same figures'}` : `the best ${g.name} you carry and could use, with none in hand`);
     }
+  }
+  for (const t of trinkets) {
+    if (!t.mine || !t.has.length) continue;
+    // Its cantrips are had already: from what stays anyway, or from another of the pack's that has more, or came first.
+    const had = trinkets.some((o) => o !== t && sameSlot(t.it, o.it) && t.has.every((s) => o.has.includes(s))
+      && (canUse(o.it) || !canUse(t.it)) && (!o.mine || (canUse(o.it) && !canUse(t.it)) || o.has.length > t.has.length || trinkets.indexOf(o) < trinkets.indexOf(t)));
+    if (!had) out.set(t.it.guid, `it has ${['', 'a major', 'an epic', 'a legendary'][t.tier]} cantrip (${t.has.join(', ')}) nothing you wear there has${canUse(t.it) ? '' : `; not yours to wear yet: ${(t.it.wieldReqs ?? []).filter((q) => q.met === false).map((q) => q.text).join(', ')}`}`);
   }
   for (const a of armor) {
     // One whose own level can't be told is beaten by none, and beats none.

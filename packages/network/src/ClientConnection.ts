@@ -1153,7 +1153,11 @@ export class ClientConnection {
     };
 
     socket.onerror = () => {
-      if (this.ws === socket) this.stopOpenTimeout();
+      // UX.first-open-retry — a socket we already left says nothing about the login under way (as
+      // Connection1999): closing one still CONNECTING makes the browser fire its error afterwards,
+      // which read as that login's own CantSocket.
+      if (this.ws !== socket) return;
+      this.stopOpenTimeout();
       if (!this.wsEverOpened) {
         console.warn(`[AC:NET] Bridge not reachable at ${this.url} — start: npx tsx services/ws-tcp-bridge/src/bridge.ts`);
         // CORE.17.k.b — the browser client's local socket layer could not be

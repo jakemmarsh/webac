@@ -193,12 +193,14 @@ export function worldListFailedReport(
  */
 export function launcherConnectFailedReport(f: {
   netErrorId: string | null; connectUrl: string; bridgeUrl: string; sinceLoginMs: number; build: string;
+  /** The opens that failed, the quiet retries included (UX.first-open-retry). */
+  attempts?: number;
 }): WebReportInput | null {
   if (f.netErrorId !== 'ID_NetError_CantSocket') return null;
   const host = hostOf(f.connectUrl);
   if (!host || host !== hostOf(f.bridgeUrl)) return null;
   return {
-    kind: 'launcher_connect_failed', build: f.build, attempts: 1, elapsedMs: f.sinceLoginMs,
+    kind: 'launcher_connect_failed', build: f.build, attempts: f.attempts ?? 1, elapsedMs: f.sinceLoginMs,
     failedStep: 'websocket', error: { name: 'NetError', message: f.netErrorId }, bridgeUrl: f.bridgeUrl,
   };
 }
