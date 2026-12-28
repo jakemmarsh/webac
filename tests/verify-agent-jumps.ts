@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { getJumpVelocity } from '@ac/shared';
 import { ACE_FALL_MODEL, FALL_SPEED_MARGIN, LANDING_MARGIN_M, dropDamage, expectedFallDamage, fallBudget, fallDamage, fallModelFor, gdleFallModel, jumpOptions, reaimJump, safeDropHeight, simulateFlight, stableLanding, type JumpKit } from '../packages/renderer/src/agent/jumpPlan.ts';
-import { airborneReferenceY, headroomClamp } from '../packages/renderer/src/world/fallPhysics.ts';
+import { airborneReferenceY } from '../packages/renderer/src/world/fallPhysics.ts';
 import { jumpChargeSeconds } from '../packages/renderer/src/animation/CharacterAnimController.ts';
 import { MotionStance } from '../packages/renderer/src/animation/MotionCommands.ts';
 
@@ -136,7 +136,8 @@ describe('a flight through the world', () => {
   });
   it('a rising head stops under the floor above (no jumping up through it)', () => {
     // A 3 m room with the upper floor at 3.2: a 22 m/s launch would carry the feet past it.
-    const kit = kitFor(() => [0, 3.2]);
+    // Its underside (the ceiling, z 3) stops the head sphere's top, 1.83 m over the feet (DungeonCollision.riseLimit).
+    const kit = { ...kitFor(() => [0, 3.2]), ceiling: (_x: number, _y: number, a: number, b: number) => (b > 1.17 ? Math.max(a, 1.17) : null) };
     const l = simulateFlight(kit, { x: 0, y: 0, z: 0 }, 0, 0, 22)!;
     expect(l.z).toBe(0);
   });
@@ -190,11 +191,5 @@ describe('the client\'s in-air collision height (fallPhysics)', () => {
   it('is the feet in the air and the floor on the ground', () => {
     expect(airborneReferenceY(true, 10, 1.25, 0)).toBe(11.25);
     expect(airborneReferenceY(false, 10, 1.25, 4)).toBe(4);
-  });
-  it('the head clamp stops a rising body under a floor above, and leaves floors it stands on or ramps alone', () => {
-    expect(headroomClamp(2, 3, 3.5, 1.835)).toEqual({ feetY: 1.665, velocityY: 0, hit: true });
-    expect(headroomClamp(2, 3, 2.4, 1.835).hit).toBe(false); // a ramp or floor under the body
-    expect(headroomClamp(2, -3, 3.5, 1.835).hit).toBe(false); // falling
-    expect(headroomClamp(2, 3, null, 1.835).hit).toBe(false);
   });
 });

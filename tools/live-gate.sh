@@ -447,7 +447,9 @@ run_step() {
     playthrough-*|death-*)
       [ -n "${LIVE_GATE_NO_STACK:-}" ] || ensure_vite || return 1
       report="$RUN/$step"
-      rm -rf "$report"
+      # A failed run is kept beside its rerun: its samples and screenshots are the only record of what went wrong
+      # (9b5d3450c4c0, 2026-12-28: --resume wiped a failed jump's samples before anyone read them).
+      if [ "$(step_status "$step")" = fail ] && [ -d "$report" ]; then mv "$report" "$report.failed-$(date +%H%M%S)"; else rm -rf "$report"; fi
       case "$step" in death-*) acct="$(death_account "$era")" ;; *) acct="$(era_account "$era")" ;; esac
       [ -n "${LIVE_GATE_NO_STACK:-}" ] || ensure_account "$era" "$acct" "$port" "$step"
       ensure_admin "$era" "$acct" || say "$step: could not make $acct an admin (the regression steps will skip their spawns)"

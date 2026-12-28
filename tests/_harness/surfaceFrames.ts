@@ -97,7 +97,6 @@ export function surfaceWalk(services: MovementServices, BX: number, BY: number, 
       if (body.airborne) {
         const air = settleAir(body, steps, last, -9.8, {
           riseLimit: (a, b) => dc.riseLimit(x, z, a, b),
-          floorAtHead: (h) => outdoorGroundY(probe, x, z, h, { bodyFeetY: h - dc.playerHeight }), height: dc.playerHeight,
         }, () => null, () => {});
         if (air.landed) { body.prevFeetY = last; body.groundVelocity = null; }
       }

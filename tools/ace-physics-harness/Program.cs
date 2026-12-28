@@ -112,6 +112,7 @@ class Program {
         else if (m.Name == "OnCollideObjectEnd") h.Patch(m, pre);
       }
     }
+    foreach (var m in typeof(Player).GetMethods().Where(m => m.Name == "HandleFallingDamage")) h.Patch(m, pre); // "jumps": a body landing hard has no vitals here
     foreach (var m in typeof(WorldObject).GetMethods().Where(m => m.Name == "SetProperty" || m.Name == "SyncLocation")) h.Patch(m, pre);
 
     var mode = args.Length > 0 ? args[0] : "sweep";
@@ -248,6 +249,52 @@ class Program {
         body.SetPositionInternal(tr);
         var o = body.Position.Frame.Origin;
         Console.WriteLine($"step {i}: cell {body.CurCell?.ID:X8} ({o.X:0.00}, {o.Y:0.00}, {o.Z:0.00}) contact={body.TransientState.HasFlag(TransientStateFlags.Contact)} walkable={body.TransientState.HasFlag(TransientStateFlags.OnWalkable)}");
+      }
+      return;
+    }
+    if (mode == "jumps") {
+      // args: file. One jump per line, "cell(hex) x y z heading speed height [fps=30] [runM=0]" (landblock-local): a human
+      // (Setup 0x02000001) runs runM m at `speed` m/s along the heading, then leaves the ground with the launch of a jump
+      // of `height` m (sqrt(2 g h)) and that speed, one transition + SetPositionInternal a frame (handle_all_collisions
+      // takes the velocity into a face away) until it lands. Prints "JUMP <line> => peak P m, air S s, dist D m, landed x y z cell";
+      // TRACE=1 prints each frame (webac#44: what a ceiling, a lintel or a pit's far edge does to a jump in ACE's port).
+      var trace = Environment.GetEnvironmentVariable("TRACE") == "1";
+      foreach (var line in System.IO.File.ReadLines(args[1])) {
+        var f = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+        if (f.Length < 7) continue;
+        var cell = Convert.ToUInt32(f[0], 16);
+        float x = float.Parse(f[1]), y = float.Parse(f[2]), z = float.Parse(f[3]), hd = float.Parse(f[4]) * MathF.PI / 180f;
+        float speed = float.Parse(f[5]), height = float.Parse(f[6]), dt = 1f / (f.Length > 7 ? float.Parse(f[7]) : 30f), runM = f.Length > 8 ? float.Parse(f[8]) : 0;
+        LScape.get_landcell(cell);
+        var body = Creature(0x02000001, 1.0f, Uninit<Player>(), PhysicsState.ReportCollisions | PhysicsState.Gravity | PhysicsState.EdgeSlide);
+        body.Position = new PPos(cell, new AFrame(new Vector3(x, y, z + 0.005f), Quaternion.Identity));
+        body.set_cell_id(cell);
+        body.change_cell(LScape.get_landcell(cell));
+        body.TransientState |= TransientStateFlags.Contact | TransientStateFlags.OnWalkable;
+        body.ContactPlane = new System.Numerics.Plane(Vector3.UnitZ, -z); body.ContactPlaneCellID = cell;
+        var dir = new Vector3(MathF.Sin(hd), MathF.Cos(hd), 0);
+        for (float gone = 0; gone < runM; gone += speed * dt) {
+          var to = new PPos(body.Position); to.Frame.Origin += dir * speed * dt;
+          var tr = body.transition(body.Position, to, false);
+          if (tr != null) body.SetPositionInternal(tr);
+        }
+        var start = body.Position.Frame.Origin; float peak = 0, air = 0;
+        body.TransientState &= ~(TransientStateFlags.Contact | TransientStateFlags.OnWalkable);
+        body.Velocity = dir * speed + Vector3.UnitZ * MathF.Sqrt(2 * 9.8f * height);
+        for (var i = 0; i < 600; i++) {
+          var to = new PPos(body.Position);
+          to.Frame.Origin += body.Velocity * dt + new Vector3(0, 0, -9.8f) * 0.5f * dt * dt;
+          body.Velocity += new Vector3(0, 0, -9.8f) * dt;
+          var tr = body.transition(body.Position, to, false); air += dt;
+          if (tr == null) { if (trace) Console.WriteLine($"  {i}: null"); continue; }
+          body.SetPositionInternal(tr);
+          var o = body.Position.Frame.Origin; peak = MathF.Max(peak, o.Z - start.Z);
+          if (trace) Console.WriteLine($"  {i}: ({o.X:0.000}, {o.Y:0.000}, {o.Z:0.000}) v {body.Velocity} cell {body.CurCell?.ID:X8} {body.TransientState} cn {tr.CollisionInfo.CollisionNormal}");
+          if (body.TransientState.HasFlag(TransientStateFlags.OnWalkable)) break;
+        }
+        var e = body.Position.Frame.Origin;
+        Console.WriteLine($"JUMP {line} => peak {peak:0.00} m, air {air:0.00} s, dist {Vector2.Distance(new Vector2(start.X, start.Y), new Vector2(e.X, e.Y)):0.00} m, landed {e.X:0.00} {e.Y:0.00} {e.Z:0.00} {body.CurCell?.ID:X8}");
+        Cleanup(body, null, null);
       }
       return;
     }

@@ -128,7 +128,7 @@ for (const era of ERAS) {
         prevGrounded = air || g === null ? null : groundY;
         if (air) {
           const r = advanceAirborneFrame(base, off, vy, new Array(chunks).fill(dt), groundY, -9.8, {
-            riseLimit: (a, b) => dc.riseLimit(x, z, a, b), floorAtHead: (h) => services.groundAt!(x, z, h), height: dc.playerHeight,
+            riseLimit: (a, b) => dc.riseLimit(x, z, a, b),
           });
           off = r.offsetY; vy = r.velocityY;
           if (r.landed) { air = false; off = 0; vy = 0; jvx = 0; jvz = 0; }

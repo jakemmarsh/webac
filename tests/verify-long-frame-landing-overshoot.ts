@@ -129,7 +129,7 @@ function run(o: Run) {
     })) takeoffs.push({ t: clock, x });
     if (first) release(groundY);
     if (b.airborne) {
-      const air = settleAir(b, steps, groundY, G, { height: 1.835 }, () => steep(groundY), () => {});
+      const air = settleAir(b, steps, groundY, G, {}, () => steep(groundY), () => {});
       peak = Math.max(peak, air.peakY);
       if (air.landed) landings.push({ t: clock, x });
     }
@@ -153,7 +153,7 @@ function run(o: Run) {
     b.prevFeetY = b.airborne ? null : groundY;
     release(groundY);
     if (b.airborne) {
-      const air = advanceAirborneFrame(b.baseY, b.offsetY, b.velocityY, steps, groundY, G, { height: 1.835 });
+      const air = advanceAirborneFrame(b.baseY, b.offsetY, b.velocityY, steps, groundY, G, {});
       b.offsetY = air.offsetY; b.velocityY = air.velocityY;
       peak = Math.max(peak, air.peakY);
       if (air.landed) {

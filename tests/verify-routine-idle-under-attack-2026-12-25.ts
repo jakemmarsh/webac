@@ -290,6 +290,64 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('a routine under attack never sta
       await step(40_000);
       expect(idle(), log()).toHaveLength(0);
     });
+
+    // BUG.routine-silent-left-alone (JawnTide, 2026-12-28 13:30Z): a pet's fight behind a wall, and not a word in the log.
+    describe('a stand with every monster in range left alone', () => {
+      const alone = (): string[] => log().split('\n').filter((l) => l.includes('nothing to attack for'));
+      it('is in the log once, with each reason; no warning, no event', async () => {
+        wall(true);
+        monster(GLAD, 'Tumerok Gladiator', 0, 8, 'hit');
+        monster(FAR, 'Tumerok Priest', 0, 12, 'hit');
+        api.routine.start(vt());
+        await step(15_000);
+        expect(alone()).toHaveLength(0);
+        await step(35_000);
+        expect(alone(), log()).toHaveLength(1);
+        expect(alone()[0]).toMatch(/2 in Monster Range left alone \(Tumerok Gladiator #80020001, 8\.0 m, and 1 more: there is no line of fire to it/);
+        expect(idle()).toHaveLength(0);
+        expect(events()).toHaveLength(0);
+      });
+
+      it('is said again for another stand, not in the same words within 2 minutes; never while it fights or nothing is in range', async () => {
+        monster(GLAD, 'Tumerok Gladiator', 0, 8, 'hit');
+        api.routine.start(vt({ DeleteGhostMonsters: false, DeleteGhostMonstersByHPTracker: false }));
+        await step(25_000);
+        expect(shots.length).toBeGreaterThan(2);
+        expect(alone()).toHaveLength(0);
+        wall(true);
+        await step(30_000);
+        expect(alone(), log()).toHaveLength(1);
+        host.objs.delete(GLAD);
+        await step(3000);
+        monster(FAR, 'Tumerok Priest', 0, 9, 'hit');
+        await step(30_000);
+        expect(alone(), log()).toHaveLength(1);
+        host.objs.delete(FAR);
+        await step(125_000);
+        expect(alone()).toHaveLength(1);
+        monster(CORPSE, 'Tumerok Major', 0, 9, 'hit');
+        await step(30_000);
+        expect(alone(), log()).toHaveLength(2);
+      });
+
+      // BUG.routine-no-spells-after-portal: four refused stance changes in portal space left spells out for a minute.
+      it('a run started in portal space asks for nothing until the arrival, then casts at once', async () => {
+        host.me.combatMode = 'peace';
+        monster(GLAD, 'Tumerok Gladiator', 0, 8, 'hit');
+        const screen = host.screen;
+        host.screen = () => 'portal-space';
+        const real = host.setCombatMode.bind(host);
+        let asked = 0;
+        host.setCombatMode = ((...a: Parameters<typeof real>) => { if (host.screen() === 'portal-space') asked++; return real(...a); }) as typeof host.setCombatMode;
+        api.routine.start(vt());
+        await step(6000);
+        expect(asked).toBe(0);
+        host.screen = screen;
+        await step(8000);
+        expect(log()).not.toContain('leaving spells out');
+        expect(shots.length, log()).toBeGreaterThan(0);
+      });
+    });
   });
 });
 

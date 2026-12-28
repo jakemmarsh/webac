@@ -22294,20 +22294,12 @@ async function main() {
           // feet reach the lower terrain (reported to ACE as not-in-contact,
           // arming HandleFallingDamage server-side).
           // BUG.jump-through-ceiling — the rise collides too (advanceAirborneFrame): the head meets the
-          // room's ceiling (or the floor of the storey above) and the jump stops rising there, instead of
+          // room's ceiling and the jump stops rising there, instead of
           // carrying the body up through it, over the walls and out of every cell.
           const riseCollision = playerInDungeon ? dungeonCollision : outdoorCollision;
-          const bodyHeight = riseCollision?.playerHeight ?? DungeonCollision.PLAYER_HEIGHT;
           const flying = readBody();
           const air = settleAir(flying, steps, groundY, GRAVITY, {
             riseLimit: riseCollision ? (from, to) => riseCollision.riseLimit(playerWorldX, playerWorldZ, from, to) : null,
-            // The storey over the head, as the body's own cell sees it: from a
-            // room under the ground no land-cell floor (the statue pedestal's
-            // lid) or terrain is over it (outdoorGroundY's bodyFeetY).
-            floorAtHead: (headY) => (playerInDungeon
-              ? movementServices.dungeonGroundAt?.(playerWorldX, playerWorldZ, headY)
-              : outdoorGroundY(outdoorGroundSources, playerWorldX, playerWorldZ, headY, { bodyFeetY: headY - bodyHeight })) ?? null,
-            height: bodyHeight,
           }, () => (playerInDungeon ? null : unwalkableTerrainContact(playerWorldX, playerWorldZ, groundY)), hitGround);
           writeBody(flying);
           // FAITHFUL.596 verification telemetry — peak height + airtime of the

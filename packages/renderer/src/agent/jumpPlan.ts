@@ -92,8 +92,6 @@ export interface JumpKit {
    * before its head meets a ceiling (DungeonCollision.riseLimit), or null when nothing stops it. Absent: no ceilings.
    */
   ceiling?(x: number, y: number, fromZ: number, toZ: number): number | null;
-  /** The body's height (Setup 0x02000001: 1.835 m), for the floor above its head (fallPhysics.headroomClamp). */
-  bodyHeight?: number;
   /**
    * BUG.planner-live-jump-gap — a fresh body for one flight in the live frame's physics (the host's navFlight). Absent:
    * one built from `airStep` and `floor` (a fresh sliding normal each step, the floor under a point, a coast that
@@ -125,8 +123,6 @@ export interface JumpSpec {
   damage: number;
 }
 
-/** The human body's height, m (DungeonCollision.PLAYER_HEIGHT, Setup 0x02000001). */
-const BODY_HEIGHT = 1.835;
 /** ACE PhysicsGlobals.Gravity. */
 export const GRAVITY = 9.8;
 /** The fall-damage formula of the server the player is on (see the header). */
@@ -236,10 +232,9 @@ function pointFlightBody(kit: Pick<JumpKit, 'floor' | 'airStep'>): FlightBody {
  * friction stops (calc_friction), the body falling again when the coast carries it off its floor. Returns where it
  * comes to rest, or null when it never does within `maxSeconds` or falls more than `maxFall` metres.
  */
-export function simulateFlight(kit: Pick<JumpKit, 'floor' | 'airStep' | 'bodyHeight' | 'ceiling' | 'flight'>, from: NavPoint, vx: number, vy: number, vz: number, opts: { maxSeconds?: number; maxFall?: number } = {}): Landing | null {
+export function simulateFlight(kit: Pick<JumpKit, 'floor' | 'airStep' | 'ceiling' | 'flight'>, from: NavPoint, vx: number, vy: number, vz: number, opts: { maxSeconds?: number; maxFall?: number } = {}): Landing | null {
   const maxT = opts.maxSeconds ?? 6;
   const maxFall = opts.maxFall ?? 60;
-  const height = kit.bodyHeight ?? BODY_HEIGHT;
   const body = kit.flight ? kit.flight() : pointFlightBody(kit);
   const dt = FLIGHT_DT;
   let x = from.x, y = from.y, t = 0;
@@ -266,8 +261,6 @@ export function simulateFlight(kit: Pick<JumpKit, 'floor' | 'airStep' | 'bodyHei
       const mx = moved.x, my = moved.y;
       const air = advanceAirborneFrame(baseZ, off, v, [dt], g ?? -Infinity, -GRAVITY, {
         riseLimit: kit.ceiling ? (a, b) => kit.ceiling!(mx, my, a, b) : null,
-        floorAtHead: (headZ) => kit.floor(mx, my, headZ),
-        height,
       });
       off = air.offsetY; v = air.velocityY;
       if (air.landed) {

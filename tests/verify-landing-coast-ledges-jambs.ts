@@ -92,7 +92,7 @@ describe.skipIf(!DATS)('the landing coast at Mountain Keep\'s pit ledge (0x01D20
       }
       prevGrounded = air ? null : g;
       if (air) {
-        const r = advanceAirborneFrame(base, off, vy, [dt], g, G, { riseLimit: (a, b) => col.riseLimit(x, z, a, b), height: col.playerHeight });
+        const r = advanceAirborneFrame(base, off, vy, [dt], g, G, { riseLimit: (a, b) => col.riseLimit(x, z, a, b) });
         off = r.offsetY; vy = r.velocityY;
         if (r.landed) { air = false; landed = true; off = 0; gv = landingGroundVelocity(vx, vz); vx = 0; vz = 0; prevGrounded = g; }
       }

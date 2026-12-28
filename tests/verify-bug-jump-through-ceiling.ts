@@ -7,7 +7,8 @@
  * (75.8, −46.2, z 0.0)" — 10 m west of the corridor's west wall, in no cell — and every walk from there "landed" at
  * z 0 again: 9 of the session's 16 off-plan landings. The corridor is 3 m tall; the character's jump (Jump 400+,
  * about 4.9 m up) carried the head sphere through the ceiling because the airborne step moved the body spheres only
- * sideways at the feet height (OutdoorMovement airborne branch) and the only overhead check, headroomClamp, looks for a
+ * sideways at the feet height (OutdoorMovement airborne branch) and the only overhead check then, headroomClamp (removed
+ * by BUG.jump-cut-under-storey), looked for a
  * storey's FLOOR above the head, which a plain ceiling is not. Above z 3 the corridor's walls end, so the sideways
  * step went over them. Retail sweeps every body sphere along the whole offset, vertical included
  * (CPhysicsObj::UpdateObjectInternal @ 005156b0 → CTransition::find_valid_position; ACE Physics/Animation/
@@ -39,7 +40,7 @@ const G = -9.8; // main.ts GRAVITY (ACE PhysicsGlobals.Gravity)
 describe('BUG.jump-through-ceiling — advanceAirborneFrame (the frame loop\'s airborne vertical step)', () => {
   const steps = [1 / 60];
   it('a rise that meets a ceiling stops under it with no upward speed', () => {
-    const f = advanceAirborneFrame(0, 1.14, 3, steps, 0, G, { riseLimit: (from, to) => (to > 1.15 ? Math.max(from, 1.15) : null), height: 1.835 });
+    const f = advanceAirborneFrame(0, 1.14, 3, steps, 0, G, { riseLimit: (from, to) => (to > 1.15 ? Math.max(from, 1.15) : null) });
     expect(f.ceilingHit).toBe(true);
     expect(f.offsetY).toBeCloseTo(1.15, 6);
     expect(f.velocityY).toBe(0);
@@ -47,7 +48,7 @@ describe('BUG.jump-through-ceiling — advanceAirborneFrame (the frame loop\'s a
   });
 
   it('open air above: the arc is advanceAirborne\'s, untouched', () => {
-    const f = advanceAirborneFrame(0, 1.1, 3, steps, 0, G, { riseLimit: () => null, height: 1.835 });
+    const f = advanceAirborneFrame(0, 1.1, 3, steps, 0, G, { riseLimit: () => null });
     expect(f.ceilingHit).toBe(false);
     expect(f.velocityY).toBeCloseTo(3 + G / 60, 6);
     expect(f.offsetY).toBeGreaterThan(1.1);
@@ -55,16 +56,9 @@ describe('BUG.jump-through-ceiling — advanceAirborneFrame (the frame loop\'s a
 
   it('a falling body is never asked about ceilings', () => {
     let asked = 0;
-    const f = advanceAirborneFrame(0, 2, -1, steps, 0, G, { riseLimit: () => { asked++; return 0; }, height: 1.835 });
+    const f = advanceAirborneFrame(0, 2, -1, steps, 0, G, { riseLimit: () => { asked++; return 0; } });
     expect(asked).toBe(0);
     expect(f.ceilingHit).toBe(false);
-  });
-
-  it('the floor of a storey above still stops the rise (headroomClamp), as before', () => {
-    const f = advanceAirborneFrame(0, 2, 3, steps, 0, G, { floorAtHead: () => 3.5, height: 1.835 });
-    expect(f.ceilingHit).toBe(true);
-    expect(f.offsetY).toBeCloseTo(3.5 - 1.835, 6);
-    expect(f.velocityY).toBe(0);
   });
 
   it('ceilingStop: only a rise asks', () => {

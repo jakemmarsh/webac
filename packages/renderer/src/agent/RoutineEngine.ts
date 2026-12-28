@@ -266,6 +266,8 @@ const STEP_MS = 500;
  * there" with navigation on, and nothing said why.
  */
 export const NAV_IDLE_MS = 20_000;
+/** The same words of a stand with every monster left alone (noteLeftAlone) are not logged again within this. */
+const LEFT_ALONE_SAY_MS = 120_000;
 const NAV_IDLE_M = 2;
 /** Walks to route points that failed in a row before the route counts as unreachable (no_path). */
 const NAV_FAILS_NO_PATH = 3;
@@ -596,6 +598,7 @@ export class RoutineEngine {
     this.navIdleSaid.clear();
     this.navPostAt = -Infinity;
     this.combatIdle = { since: -1, said: false };
+    this.aloneIdle = { since: -1, said: false, text: '', at: -Infinity };
     this.attackBarred.clear();
     if (navRoute) this.nav = this.loadNav(navRoute);
     this.activeLootSet = null;
@@ -1587,12 +1590,17 @@ export class RoutineEngine {
    */
   private macroStep(p: RoutineProfile): void {
     this.fightsLeft = [];
+    this.leftAlone = [];
     this.stepIsNote = false;
     this.macroPass(p);
     this.watchCombatIdle(p);
   }
 
   private macroPass(p: RoutineProfile): void {
+    // In portal space the client refuses every stance change, cast and use. Asked anyway, four refused changes to magic
+    // mode read as "the server keeps refusing magic mode" and left spells out for the first minute of a run started, or
+    // still going, at an arrival (BUG.routine-no-spells-after-portal). The meta's rules still run (tickStep).
+    if (this.api.currentScreen() === 'portal-space') { this.navWhy = null; this.navStill = null; return; }
     // The server holds the arrival: no fight, cast or walk can work, and standing here is no fault of the route's. A
     // meta's own rules still run (tickStep), so one that recalls can get out.
     const held = this.api.arrivalHeldText() !== null;
@@ -1615,7 +1623,10 @@ export class RoutineEngine {
       : (this.attackBarred.get(o.guid)?.until ?? 0) > this.now() || (chaseBars && !!this.api.meleeChaseBar(o.guid)));
     const inRange = combat && monsters.some((o) => o.dist <= range && !aside(o));
     // Read after the pass (watchCombatIdle): whom it left standing there, had it nothing to do.
-    if (combat) this.fightsLeft = monsters.filter((o) => o.dist <= range && (!!o.attackingYou || !aside(o)));
+    if (combat) {
+      this.fightsLeft = monsters.filter((o) => o.dist <= range && (!!o.attackingYou || !aside(o)));
+      this.leftAlone = monsters.filter((o) => o.dist <= range && !o.attackingYou && aside(o));
+    }
     const near = combat && truthySetting(st.EnableNav) && approach > range ? monsters.filter((o) => o.dist > range && o.dist <= approach && (this.approachBarred.get(o.guid) ?? 0) <= this.now()).sort((a, b) => a.dist - b.dist)[0] : undefined;
     const buffsOn = truthySetting(st.EnableBuffing) && p.modules.buffs;
     const setDue = (): boolean => buffsOn && this.now() >= this.buffSetMisses.until && this.part(ROUTINE_PHASE.plan, () => this.buffsDue().length) > 0;
@@ -2386,6 +2397,10 @@ export class RoutineEngine {
   private combatIdle: { since: number; said: boolean } = { since: -1, said: false };
   /** The monsters in Monster Range this pass was to fight, or that are hitting you, and whether its step was only a log line. */
   private fightsLeft: AgentObject[] = [];
+  /** The others in Monster Range: those the macro has nothing to do about now (setAside). */
+  private leftAlone: AgentObject[] = [];
+  /** A stand with only those in range (noteLeftAlone): since when, and what was last said of it, when. */
+  private aloneIdle = { since: -1, said: false, text: '', at: -Infinity };
   private stepIsNote = false;
   /** Monsters an attack-nearest order was refused at: until when another comes first (and, in the macro, the loot), and why. */
   private attackBarred = new Map<number, { until: number; why: string }>();
@@ -2399,8 +2414,10 @@ export class RoutineEngine {
    * (BUG.routine-idle-under-attack).
    */
   private watchCombatIdle(p: RoutineProfile): void {
+    this.noteLeftAlone(p, this.fightsLeft.length ? [] : this.leftAlone);
     const left = this.fightsLeft;
     this.fightsLeft = [];
+    this.leftAlone = [];
     if (this.watchComponentsOut(p, left)) return;
     if (this.busy && (this.stepIsNote || /^(?:recharge|buff)\b/.test(this.acting ?? ''))) return;
     if (this.busy || !left.length) { this.combatIdle = { since: -1, said: false }; return; }
@@ -2414,6 +2431,33 @@ export class RoutineEngine {
     this.report(text, 'Warnings');
     this.note(`standing ${Math.round((t - this.combatIdle.since) / 1000)} s with nothing done: ${text}`);
     this.api.routineEvent(`your routine "${p.name}" stands idle. ${text}`);
+  }
+
+  /**
+   * The stand nobody is warned of: monsters in Monster Range, every one left alone for a reason of its own (behind a wall
+   * and after nobody, blacklisted, a row's priority -1). A pet's fight behind a wall is one, and the log said nothing of
+   * it: a mage stood 56 s with "nothing" in the log while the pet killed (JawnTide, 2026-12-28 13:30Z,
+   * BUG.routine-silent-left-alone). The log only, once a stand, and not the same words again within LEFT_ALONE_SAY_MS.
+   */
+  private noteLeftAlone(p: RoutineProfile, alone: readonly AgentObject[]): void {
+    const idle = this.aloneIdle, t = this.now();
+    if (!alone.length || (this.busy && !this.stepIsNote)) { idle.since = -1; idle.said = false; return; }
+    if (idle.since < 0) idle.since = t;
+    if (idle.said || t - idle.since < NAV_IDLE_MS) return;
+    idle.said = true;
+    // By reason, the nearest first; its seconds left out, or no two stands would read the same.
+    const by = new Map<string, AgentObject[]>();
+    for (const o of [...alone].sort((a, b) => a.dist - b.dist)) {
+      const why = (p.vtank && this.vt ? this.vt.idleWhy(o.guid) : this.attackBarred.get(o.guid)?.why ?? this.api.meleeChaseBar(o.guid) ?? 'the macro planned no attack on it')
+        .replace(/ for \d+ s more/, ' for now');
+      by.set(why, [...(by.get(why) ?? []), o]);
+    }
+    const key = [...by.keys()].join('|');
+    if (key === idle.text && t - idle.at < LEFT_ALONE_SAY_MS) return;
+    idle.text = key;
+    idle.at = t;
+    const said = [...by].map(([why, os]) => `${os[0].name} #${os[0].guid.toString(16)}, ${os[0].dist.toFixed(1)} m${os.length > 1 ? `, and ${os.length - 1} more` : ''}: ${why}`);
+    this.note(`nothing to attack for ${Math.round((t - idle.since) / 1000)} s: ${alone.length} in Monster Range left alone (${said.join('; ')})`);
   }
 
   /**

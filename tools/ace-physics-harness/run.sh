@@ -15,6 +15,7 @@
 #   npx tsx tools/ace-physics-harness/lof-ab.ts /tmp/grid.txt 01D2 02000001 1.25   # ours vs those verdicts, with and without CylSphere-only statics
 #   ZMIN=17 ZMAX=19 ALL=1 STEP=1 tools/ace-physics-harness/run.sh grid 01D2 02000001 1.25 44 74 -26 0 8   # an upper storey (default: floors below 4 m)
 #   ACE_DAT_SET=classic-dereth-1.0 tools/ace-physics-harness/run.sh runs /work/runs.txt   # "cell x y z heading step frames" per line: a held run from exactly there (TRACE=1: each frame); step "0.27/0.13" = the first frame 0.13 m
+#   tools/ace-physics-harness/run.sh jumps /work/jumps.txt        # "cell x y z heading speed height [fps] [runM]" per line: a running or standing jump, peak and landing
 #
 # Needs Docker with the acemulator/ace:latest and mcr.microsoft.com/dotnet/sdk:10.0 images; the DATs in ../../dat.
 # Scratch goes to ${ACE_HARNESS_DIR:-/tmp/ace-physics-harness}. It touches no running server.

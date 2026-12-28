@@ -108,8 +108,6 @@ export function liveFramesOver(nav: DungeonNav, landblock: number, at: { x: numb
       if (body.airborne) {
         const air = settleAir(body, steps, groundY, G, {
           riseLimit: opts.ceilings === false ? null : (from, to) => col.riseLimit(x, z, from, to),
-          floorAtHead: (headY) => col.getFloorHeight(x, z, headY, Infinity),
-          height: col.playerHeight,
         }, () => null, () => {});
         peak = Math.max(peak, body.airborne ? body.baseY + body.offsetY : groundY);
         if (air.landed) {
