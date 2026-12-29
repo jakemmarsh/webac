@@ -596,6 +596,27 @@ export class ParticleSystem {
     return this.stopped && (this.parentGone ? this.particles.length : this.numParticles) === 0;
   }
 
+  /**
+   * BUG.spent-emitters-pile-up — stopped with no real particle left: nothing
+   * of it can ever be drawn or emitted again. It is not `isDone` when it
+   * counted emissions while degraded out (numParticles never drops for those,
+   * so retail keeps it, idle, until its object goes); SpellEffects frees it
+   * and only its hold on the emitter id stays (PhysicsScriptPlayer.hasLiveEmitter).
+   */
+  get isSpent(): boolean {
+    return this.stopped && this.particles.length === 0;
+  }
+
+  /** The emitter's DAT id (0x32xxxxxx). */
+  get infoId(): number {
+    return this.emitterInfo.id >>> 0;
+  }
+
+  /** Stopped, or a per-metre trail waiting for its object to move: drawing nothing new (telemetry). */
+  get isIdle(): boolean {
+    return this.particles.length === 0 && (this.stopped || this.emitterInfo.emitterType === EmitterType.BirthratePerMeter);
+  }
+
   /** Disposed (removed from its manager) — no longer a live emitter. */
   get isDisposed(): boolean {
     return this.disposed;

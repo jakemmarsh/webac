@@ -1,10 +1,10 @@
 {
   "/how-to-play-asherons-call/": {
-    "hash": "1c34dc6d",
+    "hash": "6498681d",
     "date": "2026-12-29"
   },
   "/servers/": {
-    "hash": "53f08f5d",
+    "hash": "dd0bfda5",
     "date": "2026-12-29"
   },
   "/mac-linux/": {
@@ -12,15 +12,223 @@
     "date": "2026-12-29"
   },
   "/eras/": {
-    "hash": "eef777b2",
+    "hash": "f106ebae",
     "date": "2026-12-29"
   },
   "/about/": {
-    "hash": "f078999c",
+    "hash": "152dd024",
     "date": "2026-12-29"
   },
   "/play-with-ai/": {
-    "hash": "0394cce1",
+    "hash": "7e84ac17",
+    "date": "2026-12-29"
+  },
+  "/servers/coldeve/": {
+    "hash": "aa9ca297",
+    "date": "2026-12-29"
+  },
+  "/servers/infiniteleaftide/": {
+    "hash": "a9679c51",
+    "date": "2026-12-29"
+  },
+  "/servers/conquest/": {
+    "hash": "63abd05a",
+    "date": "2026-12-29"
+  },
+  "/servers/reefcull/": {
+    "hash": "f0647858",
+    "date": "2026-12-29"
+  },
+  "/servers/jawntide/": {
+    "hash": "60d38e3e",
+    "date": "2026-12-29"
+  },
+  "/servers/portalstorm/": {
+    "hash": "847ed3f8",
+    "date": "2026-12-29"
+  },
+  "/servers/dreamweave/": {
+    "hash": "990d83f4",
+    "date": "2026-12-29"
+  },
+  "/servers/sundering/": {
+    "hash": "d38c189a",
+    "date": "2026-12-29"
+  },
+  "/servers/leafdawn/": {
+    "hash": "247fcd55",
+    "date": "2026-12-29"
+  },
+  "/servers/frostcull/": {
+    "hash": "69d162d7",
+    "date": "2026-12-29"
+  },
+  "/servers/hollowtide-pk/": {
+    "hash": "f39f102b",
+    "date": "2026-12-29"
+  },
+  "/servers/thistlecrown/": {
+    "hash": "10b8f797",
+    "date": "2026-12-29"
+  },
+  "/servers/seedsow/": {
+    "hash": "411d7f85",
+    "date": "2026-12-29"
+  },
+  "/servers/derptide/": {
+    "hash": "d06212be",
+    "date": "2026-12-29"
+  },
+  "/servers/dark-destiny/": {
+    "hash": "801a443a",
+    "date": "2026-12-29"
+  },
+  "/servers/leafdawning/": {
+    "hash": "bbbf421a",
+    "date": "2026-12-29"
+  },
+  "/servers/levistras/": {
+    "hash": "c10f313f",
+    "date": "2026-12-29"
+  },
+  "/servers/harvestbud/": {
+    "hash": "bdb9b82d",
+    "date": "2026-12-29"
+  },
+  "/servers/drunkenfell/": {
+    "hash": "4c61f2c0",
+    "date": "2026-12-29"
+  },
+  "/servers/verland-hrim/": {
+    "hash": "2734b44b",
+    "date": "2026-12-29"
+  },
+  "/servers/eversong/": {
+    "hash": "06740707",
+    "date": "2026-12-29"
+  },
+  "/servers/thematrix/": {
+    "hash": "94161434",
+    "date": "2026-12-29"
+  },
+  "/servers/mistwood/": {
+    "hash": "89c9d09d",
+    "date": "2026-12-29"
+  },
+  "/servers/ac1999/": {
+    "hash": "da3b1067",
+    "date": "2026-12-29"
+  },
+  "/servers/achard/": {
+    "hash": "b5c8318c",
+    "date": "2026-12-29"
+  },
+  "/servers/acprime/": {
+    "hash": "9910009c",
+    "date": "2026-12-29"
+  },
+  "/servers/asheron4fun-com/": {
+    "hash": "56646da1",
+    "date": "2026-12-29"
+  },
+  "/servers/bartleskeethg/": {
+    "hash": "b5e2eb25",
+    "date": "2026-12-29"
+  },
+  "/servers/buadren-ac/": {
+    "hash": "f1ceb6f5",
+    "date": "2026-12-29"
+  },
+  "/servers/caba/": {
+    "hash": "a19c88e3",
+    "date": "2026-12-29"
+  },
+  "/servers/dekarutide/": {
+    "hash": "f363ae1c",
+    "date": "2026-12-29"
+  },
+  "/servers/doctide/": {
+    "hash": "902a4815",
+    "date": "2026-12-29"
+  },
+  "/servers/dragonmoon/": {
+    "hash": "fe697762",
+    "date": "2026-12-29"
+  },
+  "/servers/ebontide/": {
+    "hash": "7f155f71",
+    "date": "2026-12-29"
+  },
+  "/servers/frostface/": {
+    "hash": "517e7f80",
+    "date": "2026-12-29"
+  },
+  "/servers/funkytown-2-0/": {
+    "hash": "983265e9",
+    "date": "2026-12-29"
+  },
+  "/servers/funkytown-pk/": {
+    "hash": "d01bd2ec",
+    "date": "2026-12-29"
+  },
+  "/servers/harvestagain/": {
+    "hash": "c1add6cf",
+    "date": "2026-12-29"
+  },
+  "/servers/jellocull/": {
+    "hash": "83cc7f1b",
+    "date": "2026-12-29"
+  },
+  "/servers/modclaim/": {
+    "hash": "cae55e05",
+    "date": "2026-12-29"
+  },
+  "/servers/morgentau/": {
+    "hash": "569bd829",
+    "date": "2026-12-29"
+  },
+  "/servers/morningstorm/": {
+    "hash": "3839670f",
+    "date": "2026-12-29"
+  },
+  "/servers/newfoundland/": {
+    "hash": "1ce95e81",
+    "date": "2026-12-29"
+  },
+  "/servers/nexus/": {
+    "hash": "b92db538",
+    "date": "2026-12-29"
+  },
+  "/servers/noescapegames/": {
+    "hash": "18aa9866",
+    "date": "2026-12-29"
+  },
+  "/servers/project-acx/": {
+    "hash": "1b1b8359",
+    "date": "2026-12-29"
+  },
+  "/servers/shadowland/": {
+    "hash": "01e9fb62",
+    "date": "2026-12-29"
+  },
+  "/servers/snowreap/": {
+    "hash": "522f2394",
+    "date": "2026-12-29"
+  },
+  "/servers/soteria-dereth/": {
+    "hash": "3fc3281e",
+    "date": "2026-12-29"
+  },
+  "/servers/soulclaim/": {
+    "hash": "bc5f0aae",
+    "date": "2026-12-29"
+  },
+  "/servers/the-tower/": {
+    "hash": "9280e80b",
+    "date": "2026-12-29"
+  },
+  "/servers/unfamiliar-shores/": {
+    "hash": "6e4999f0",
     "date": "2026-12-29"
   }
 }

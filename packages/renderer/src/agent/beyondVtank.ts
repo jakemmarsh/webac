@@ -5,6 +5,7 @@
  * AgentApi.ATTACKER_WINDOW_MS, each pinned on its creature), the cast-at-you event, walkTo's flee and jump().
  * These are the pure parts, for the engine and its tests (tests/verify-routine-beyond-vtank.ts).
  */
+import { BEYOND_MACRO_DEFAULTS } from '@ac/shared';
 import type { AgentEvent } from './types.ts';
 import { objectAt } from './routeNodes.ts';
 
@@ -117,7 +118,7 @@ export function awayWord(from: ReadonlyArray<{ bearing: number }>): string | nul
  *     stands: "Arcanist fights" stood 50 s, silent, with a Dread Mu-miyah 4 m off running at him behind a wall (Mountain
  *     Keep, 2026-10-19 15:33Z). Off is VTank's way.
  */
-export const BEYOND_MACRO_DEFAULTS = { SkipUnreachableMonsters: true, ProtectFellows: false, ProtectFellowsDistance: 25, OnlyEngaged: false, WeighBoltsByDamage: true, BuffMinLandChance: 75, FollowLeash: 0, FollowThroughPortals: true, FightBeforeBuffs: 60, SeekLineOfFire: true } as const;
+export { BEYOND_MACRO_DEFAULTS };
 
 /** A beyond-VTank macro setting from a profile's settings (any case), else its default. */
 export function beyondSetting<K extends keyof typeof BEYOND_MACRO_DEFAULTS>(settings: Record<string, string | number | boolean>, name: K): (typeof BEYOND_MACRO_DEFAULTS)[K] {

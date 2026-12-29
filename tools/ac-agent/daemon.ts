@@ -31,7 +31,7 @@ import { READ_PAGE_STORAGE_JS, gameOriginOf, mergePageStorage, pageStorageFile, 
 import { STATE_DIR, accountForProfile, clearInfo, listInfos, logFile, pickStaleSnapshots, readInfo, writeInfo } from './state.ts';
 import { type AgentEra, agentEra, eraAccount } from './eras.ts';
 import { CALLS_SETTLE_MS, SHUTDOWN_DEADLINE_MS, createShutdown, killTree, waitForCalls } from './shutdown.ts';
-import { replyDeadlineMs, withCallDeadline } from './callDeadline.ts';
+import { pageCall, pageCallArgs, replyDeadlineMs, withCallDeadline } from './callDeadline.ts';
 import { withStateLock } from './stateLock.ts';
 import { accountClashMessage, claimAccount, releaseAccount } from './accountClaim.ts';
 import { AGENT_VITE_CONFIG_SOURCE, NO_RELOAD_ENV } from '../lib/vite-no-reload.ts';
@@ -619,12 +619,7 @@ async function main(): Promise<void> {
             if (entering) await entering;
             // tools/ac-agent/callDeadline.ts: answered within the HTTP client's patience; a long walk goes on.
             return withCallDeadline(
-              page.evaluate(([m, a]) => {
-                const api = (window as any).__acAgent;
-                if (!api) throw new Error('agent API not loaded (page still entering the world?)');
-                if (typeof api[m as string] !== 'function') throw new Error(`unknown agent method: ${m}`);
-                return api[m as string](...(a as unknown[]));
-              }, [method, callArgs] as const),
+              page.evaluate(pageCall, pageCallArgs(method, callArgs, timeoutMs, replyDeadlineMs(method, replyMs))),
               method, timeoutMs, replyDeadlineMs(method, replyMs),
             );
           };

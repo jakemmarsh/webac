@@ -40,3 +40,23 @@ export async function withCallDeadline<T>(work: Promise<T>, method: string, time
     return { ok: true, message: stillInProgressMessage(method, Math.round(ms / 1000)) };
   } finally { if (timer) clearTimeout(timer); }
 }
+
+/**
+ * One call inside the page (daemon.ts page.evaluate: it must stand alone, with no named inner function, which tsx would
+ * wrap in a helper the page lacks). An acting call still running after `lateMs` answers `lateText` there, under what
+ * came meanwhile (attacks, tells: AgentApi _stillGoing), as the hosted relay's does; the call goes on.
+ */
+export async function pageCall([method, args, lateMs, lateText]: readonly [string, readonly unknown[], number | null, string]): Promise<unknown> {
+  const api = (globalThis as unknown as { __acAgent?: Record<string, unknown> }).__acAgent;
+  if (!api) throw new Error('agent API not loaded (page still entering the world?)');
+  if (typeof api[method] !== 'function') throw new Error(`unknown agent method: ${method}`);
+  const work = (api[method] as (...a: unknown[]) => unknown)(...args);
+  if (lateMs === null || !work || typeof (work as PromiseLike<unknown>).then !== 'function' || typeof api._stillGoing !== 'function') return work;
+  return Promise.race([work, new Promise((resolve) => { setTimeout(() => resolve(0), lateMs); }).then(() => (api._stillGoing as (p: unknown, m: string) => unknown)(work, lateText))]);
+}
+
+/** pageCall's arguments: the page answers half a second before withCallDeadline, which is then only for a page that hangs. */
+export function pageCallArgs(method: string, args: readonly unknown[], timeoutMs: number, replyMs = DAEMON_REPLY_MS): readonly [string, readonly unknown[], number | null, string] {
+  const ms = Math.max(1000, Math.min(timeoutMs, replyMs));
+  return [method, args, READ_METHODS.has(method) || method === 'wait' ? null : ms - 500, stillInProgressMessage(method, Math.round(ms / 1000))];
+}

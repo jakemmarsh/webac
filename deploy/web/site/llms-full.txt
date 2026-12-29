@@ -3,7 +3,7 @@
 > webAC is an unofficial, free, open-source Asheron's Call client that runs in the browser at https://playwebac.com. Nothing to install and no game files to download: players pick a world from the community server list and log in with the account they already have on that world.
 
 - Asheron's Call (Turbine, released 2 November 1999): the official servers closed on 31 January 2017; community servers run it today.
-- Servers: 46 public worlds on the community list (ThwargLauncher's list) as of 17 October 2026. webAC can enter all of them. Reefcull and Harvestbud need registration on their website first.
+- Servers: 52 public worlds on the community list (ThwargLauncher's list) as of 29 December 2026. webAC can enter all of them. Reefcull and Harvestbud need registration on their website first.
 - Eras: end of retail (2017; ACE servers), the classic Dark Majesty era (before Throne of Destiny) and AC1999 (the 1999 launch). GDLE, classic and 1999 worlds are in beta. Classic and 1999 worlds are shown with webAC's end-of-retail interface.
 - Browsers: a current Chrome, Edge, Firefox or Safari on a desktop or laptop; needs WebGL 2 and a mouse. Phones and tablets are not supported. Works on Windows, Mac (Apple silicon included) and Linux.
 - Add-ons: No Decal, but webAC has its own VTank-style automation window and a Virindi Views-style plugin bar, plus Splitpea on AC1999.
@@ -14,7 +14,7 @@
 ## Pages
 
 - [How to play Asheron's Call](https://playwebac.com/how-to-play-asherons-call/): the ways to play today, compared, and the steps in the browser.
-- [Asheron's Call servers](https://playwebac.com/servers/): every public world with its era, rules, player count and whether it works in webAC.
+- [Asheron's Call servers](https://playwebac.com/servers/): every public world with its era, rules, player count and whether it works in webAC. Each world also has its own page, such as https://playwebac.com/servers/coldeve/.
 - [Asheron's Call on Mac and Linux](https://playwebac.com/mac-linux/): playing on macOS (Apple silicon included) and Linux without Wine.
 - [Asheron's Call eras](https://playwebac.com/eras/): end of retail vs the classic Dark Majesty era vs AC1999.
 - [Play Asheron's Call with your AI](https://playwebac.com/play-with-ai/): connecting an AI app to your character, what it can do and how to stop it.
@@ -42,6 +42,8 @@ Last updated 29 December 2026
 The easiest way to play Asheron's Call in 2026 is webAC, an unofficial, free client that runs in your web browser. Turbine's official servers closed on 31 January 2017, but community servers still run the game. Open playwebac.com, pick one of those worlds, and log in with your account there. There's no client to install and no 1.4 GB of game files to download first, and it works on Windows, Mac and Linux.
 
 The game lives on through community-run servers. Most run ACE (ACEmulator) and recreate the game as it was at the end of retail. Some go further back: classic servers in the Dark Majesty era, and AC1999, the game as it launched on 2 November 1999.
+
+Watch it done: from opening the page to standing in Dereth, in 2 minutes 27 seconds. Pressing play loads YouTube's player.
 
 The webAC launcher lists the public worlds. Pick one, log in, and press Enter.
 
@@ -114,9 +116,9 @@ It plays the existing community worlds with the account you already have there, 
 URL: https://playwebac.com/servers/
 Last updated: 2026-12-29
 
-Server list and player counts as of 22:14 UTC, 17 October 2026. This page refreshes them live when it can.
+Server list and player counts as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
 
-There are 46 public Asheron's Call servers on the community list. By the TreeStats plugin's counts, the busiest right now are Coldeve (about 700 players), InfiniteLeaftide (about 320 players) and FrostfACE (about 300 players). webAC works with all 46 of them in your browser.
+There are 52 public Asheron's Call servers on the community list. By the TreeStats plugin's counts, the busiest right now are Coldeve (about 740 players), InfiniteLeaftide (about 260 players) and Conquest (about 180 players). webAC works with all 52 of them in your browser.
 
 ## Which world should I pick?
 
@@ -130,7 +132,7 @@ There are 46 public Asheron's Call servers on the community list. By the TreeSta
 
 - Something new: custom worlds such as InfiniteLeaftide, PortalStorm and DreamWeave add levels, content and systems.
 
-Each world has its own rules on accounts per person and on automation. Read them on the world's site or Discord, linked from its name below.
+Each world has its own rules on accounts per person and on automation. Each world's name below opens its own page, with its site or Discord.
 
 New, or coming back after years away? How to play Asheron's Call today compares the ways to play and walks through the steps.
 
@@ -142,63 +144,69 @@ Asheron's Call public servers
 
 | Server | Era | Type | Software | Players | Works in webAC | Play | In its own words |
 
-| Coldeve | End of retail | PvE | ACE | 700 | Yes | Play | A PVE AC Server evolving to provide a end of retail experience running ACEmulator. |
-| InfiniteLeaftide | End of retail | PvE | ACE | 320 | Yes | Play | Inifinite Level and Enlightenment, an Infinite Extended Retail Experience. Custom content, constant development and active community! |
-| FrostfACE | End of retail | PvE | ACE | 300 | Yes | Play | New accounts include lvl 275 starter characters. Retail character restoration also supported. |
-| Conquest | End of retail | PvE | ACE | 230 | Yes | Play | Custom PvE server with live events, deep crafting, active development, and PK system. |
-| Reefcull | End of retail | PvE | GDLE | 220 | Register first (beta) | Play | A PVE Server thats goal is to mimic end of game retail. |
-| DreamWeave | End of retail | PvE | ACE | 110 | Yes | Play | PvE server pushing unmodified end-of-retail ToD to the limit. Lore driven, new class abilities, new crafting system, tons of QOL, up-to-date wiki. |
-| PortalStorm | End of retail | PvE | ACE | 100 | Yes | Play | 15 Tiers, 10 Enlightenments, Infinite Lum Augs, Optional Hard Mode, Custom Skills, Years of custom content. |
-| Sundering | End of retail | PvE | ACE | 60 | Yes | Play | The Sundering is a 3 active character limit, PVE server targeting an End of Retail feel with convenience modifications, custom content, and pre-planned weekend/weekday bonuses. |
-| LeafDawn | End of retail | PvE | ACE | 50 | Yes | Play | A PVE Server thats goal is to mimic end of game retail. With some custom content |
-| Frostcull | End of retail | PvE | ACE | 39 | Yes | Play | NO LEVEL/ATTRIBUTE CAP! 10x XP/Luminance, 25x Drop Rate, Quest Timers Reduced By 90%! |
-| Seedsow | Dark Majesty (classic) | PvE | GDLE | 33 | Yes (beta) | Play | A PVE Dark Majesty server must use classic AC .dats |
-| Derptide | End of retail | PvE | ACE | 30 | Yes | Play | EOR server that pushes custom content and Qol changes, All quest weapons have been upgraded to be useful, and usable. No quest item will EVER be better than lootgen, Live events, Ongoing story arcs. and TONS of tailoring options. |
-| Levistras | End of retail | PvE | ACE | 22 | Yes | Play | A 100% Botting-Free PvE Server! Open access! 2 account limit |
-| Leafdawning | End of retail | PvE | ACE | 19 | Yes | Play | A standard, no-frills PvE end-of-retail ACE Asheron's Call server. Runs on dedicated hardware with the ability to host a large number of players. Enforced 3 account limit. |
-| Snowreap | Dark Majesty (classic) | PvP | GDLE | 19 | Yes (beta) | Play | A PVP Dark Majesty server must use classic AC .dats |
-| Drunkenfell | End of retail | PvE | ACE | 18 | Yes | Play | A PvE server that will resemble end-of-retail with some modifications. |
-| Thistlecrown | End of retail | PvE | ACE | 17 | Yes | Play | Everyone welcome! 3 account limit. Recreation of TD. |
-| Eversong | End of retail | PvE | ACE | 16 | Yes | Play | Five difficulty worlds, quest bonuses, enlightenment & milestones, banking & lockboxes, invasions, optional classes. |
-| Harvestbud | End of retail | PvE | GDLE | 11 | Register first (beta) | Play | Retail experience. 3 account max |
-| BartleSkeetHG | End of retail | PvE | ACE | 4 | Yes | Play | Long running end-of-retail server with very few changed elements and some new additions. Jump to Discord to see the latest info. |
-| Mistwood | End of retail | PvE | ACE | 3 | Yes | Play | Balanced for Solo/Small groups. Level Cap, XP, and Luminance increased. Enhanced loot. Convenience NPCs in Marketplace. |
-| Shadowgain | End of retail | PvE | ACE | 2 | Yes | Play | Usage-based progression: skills and attributes rise only through use, effectively unlimited but very slow to master. |
-| Harvestagain | End of retail | PvE | ACE | 1 | Yes | Play | A PVE Server. End of Retail. QoL Additions and some Content. |
-| Soulclaim | End of retail | PvE | ACE | 0 | Yes | Play | 1.5x XP/Luminance - 2x Quest XP/Luminance - Custom starting items and content. |
+| Coldeve | End of retail | PvE | ACE | 740 | Yes | Play | A PVE AC Server evolving to provide a end of retail experience running ACEmulator. |
+| InfiniteLeaftide | End of retail | PvE | ACE | 260 | Yes | Play | Inifinite Level and Enlightenment, an Infinite Extended Retail Experience. Custom content, constant development and active community! |
+| Conquest | End of retail | PvE | ACE | 180 | Yes | Play | Custom PvE server with live events, deep crafting, active development, and PK system. |
+| Reefcull | End of retail | PvE | GDLE | 150 | Register first (beta) | Play | A PVE Server thats goal is to mimic end of game retail. |
+| JawnTide | End of retail | PvP | ACE | 100 | Yes | Play | Red (PvP) server, successor to DocTide: Town Control, arenas, world bosses, PK quests and a season leaderboard. Level cap and loot open in stages. Max 2 accounts logged in at a time, no VPNs. |
+| PortalStorm | End of retail | PvE | ACE | 90 | Yes | Play | 15 Tiers, 10 Enlightenments, Infinite Lum Augs, Optional Hard Mode, Custom Skills, Years of custom content. |
+| DreamWeave | End of retail | PvE | ACE | 60 | Yes | Play | PvE+PvP server pushing unmodified end-of-retail ToD to the limit. Web market, suit builder, battlegrounds, /mule vault system, features beyond any other server. |
+| Sundering | End of retail | PvE | ACE | 46 | Yes | Play | The Sundering is a 3 active character limit, PVE server targeting an End of Retail feel with convenience modifications, custom content, and pre-planned weekend/weekday bonuses. |
+| LeafDawn | End of retail | PvE | ACE | 43 | Yes | Play | A PVE Server thats goal is to mimic end of game retail. With some custom content |
+| Frostcull | End of retail | PvE | ACE | 38 | Yes | Play | NO LEVEL/ATTRIBUTE CAP! 10x XP/Luminance, 25x Drop Rate, Quest Timers Reduced By 90%! |
+| Hollowtide PK | End of retail | PvP | ACE | 36 | Yes | Play | Darktide rules PK server. PK Night every other Sunday 2 PM Pacific, a PK ranking, and retired retail events revived on a yearly calendar. Play in your browser at hollowtide.org, or our desktop and Android client with VTank-style automation built in; the retail client works too. |
+| Thistlecrown | End of retail | PvE | ACE | 31 | Yes | Play | Everyone welcome! 3 account limit. Recreation of TD. |
+| Seedsow | Dark Majesty (classic) | PvE | GDLE | 28 | Yes (beta) | Play | A PVE Dark Majesty server must use classic AC .dats |
+| Derptide | End of retail | PvE | ACE | 23 | Yes | Play | EOR server that pushes custom content and Qol changes, All quest weapons have been upgraded to be useful, and usable. No quest item will EVER be better than lootgen, Live events, Ongoing story arcs. and TONS of tailoring options. |
+| Dark Destiny | Dark Majesty (classic) | PvE | ACE | 20 | Yes (beta) | Play | Hybrid classic/custom experience. Diverts from Infiltration. Ongoing story arcs. 2 accounts allowed outside sub, unlimited inside. All are welcome! |
+| Leafdawning | End of retail | PvE | ACE | 12 | Yes | Play | A standard, no-frills PvE end-of-retail ACE Asheron's Call server. Runs on dedicated hardware with the ability to host a large number of players. Enforced 3 account limit. |
+| Levistras | End of retail | PvE | ACE | 12 | Yes | Play | A 100% Botting-Free PvE Server! Open access! 2 account limit |
+| Harvestbud | End of retail | PvE | GDLE | 9 | Register first (beta) | Play | Retail experience. 3 account max |
+| Drunkenfell | End of retail | PvE | ACE | 7 | Yes | Play | A PvE server that will resemble end-of-retail with some modifications. |
+| Verland_Hrim | End of retail | PvE | ACE | 6 | Yes | Play | PvE End of Retail. Quality of Life + Improved Society Rewards. 3 account limit. All Welcome. |
+| Eversong | End of retail | PvE | ACE | 4 | Yes | Play | Five difficulty worlds, quest bonuses, enlightenment & milestones, banking & lockboxes, invasions, optional classes. |
+| TheMatrix | End of retail | PvE | ACE | 3 | Yes | Play | High-XP PvE with PK Lite: 5x kill XP and luminance, 10x quest XP. Leave the Academy at level 75 with a full Pathwarden Chest and four 102-slot packs. One hub with 49 portals and no level requirements, 18 custom dungeons with loot up to tier 11, instant /mp, account-wide /bank, 5-hour buffs, 12 tinks and double imbues, /enl up to 100 times. In beta, updated often. |
+| Mistwood | End of retail | PvE | ACE | 2 | Yes | Play | Balanced for Solo/Small groups. Level Cap, XP, and Luminance increased. Enhanced loot. Convenience NPCs in Marketplace. |
 | AC1999 | 1999 launch | | AC1999 | – | Yes (beta) | Play | The world as it launched in November 1999, run by the AC1999 project. |
 | AChard | End of retail | PvP | ACE | – | Yes | Play | ACE EOR PVP Server/Custom PK Content/PK Kill Rankings |
 | ACPrime | End of retail | PvE | ACE | – | Yes | Play | A PvE 'no grinding' group of players. |
 | Asheron4Fun.com | End of retail | PvE | ACE | – | Yes | Play | A PVE ACE server with End of Retail + easy mode content. |
-| Buadren AC | End of retail | PvE | ACE | – | Yes | Play | End of retail with quality of life additions. Small community - see discord! |
-| CABA | End of retail | PvP | ACE | – | Offline now | Play | PK Server with QOL Improvements - repaired subway, updated facility hub and some portal networks, reduced restrictions on Olthoi play, eased housing restrictions |
+| BartleSkeetHG | End of retail | PvE | ACE | – | Yes | Play | Long running end-of-retail server with very few changed elements and some new additions. Jump to Discord to see the latest info. |
+| Buadren AC | End of retail | PvE | ACE | – | Offline now | Play | End of retail with quality of life additions. Small community - see discord! |
+| CABA | End of retail | PvP | ACE | – | Yes | Play | PK Server with QOL Improvements - repaired subway, updated facility hub and some portal networks, reduced restrictions on Olthoi play, eased housing restrictions |
 | Dekarutide | Dark Majesty (classic) | PvE | ACE | – | Offline now | Play | ACE-Classic Dark Majesty era custom PVE server with Hardcore PVE and Hardcore PK option, with new skills, techniques, tactics, endless hybrid template possibilities! |
 | Doctide | End of retail | PvP | ACE | – | Offline now | Play | The place where PvP happens |
 | DragonMoon | End of retail | PvE | ACE | – | Offline now | Play | Level 1000 mod, new rare system, quest item updates, custom loot tables and several custom areas. Community Discord! WIP! |
 | Ebontide | End of retail | PvP | ACE | – | Offline now | Play | A PvP server that will resemble end-of-retail. |
+| FrostfACE | End of retail | PvE | ACE | – | Yes | Play | New accounts include lvl 275 starter characters. Retail character restoration also supported. |
 | FunkyTown 2.0 | End of retail | PvE | GDLE | – | Offline now | Play | Retail with a little bit of Funky |
 | FunkyTown PK | End of retail | PvP | GDLE | – | Offline now | Play | Retail with a little bit of Funky. PVP ONLY. Not moderated, No Warranties, No Refunds. |
+| Harvestagain | End of retail | PvE | ACE | – | Offline now | Play | A PVE Server. End of Retail. QoL Additions and some Content. |
 | Jellocull | End of retail | PvE | ACE | – | Yes | Play | A PVE Server to mimic retail and later add custom content. |
-| Modclaim | End of retail | PvE | ACE | – | Yes | Play | A PVE AC Server evolving to provide a end of retail experience running ACEmulator with addition of "persistent arrows". |
+| Modclaim | End of retail | PvE | ACE | – | Offline now | Play | A PVE AC Server evolving to provide a end of retail experience running ACEmulator with addition of "persistent arrows". |
 | Morgentau | End of retail | PvE | ACE | – | Yes | Play | A PVE server with some server side portal bots. Max. 7 accounts per IP. |
 | MorningStorm | End of retail | PvE | ACE | – | Offline now | Play | Vanilla ACE Server - No Server Modifications - 5 Connection Limit - No Registration |
 | Newfoundland | End of retail | PvE | ACE | – | Offline now | Play | New Feb 2026. End of retail server. All Weclome (Free buffbot Yaraq) |
 | Nexus | End of retail | PvP | ACE | – | Offline now | Play | PvP/PvE hybrid server. Custom content, balanced combat,very active development. |
 | NoESCapeGames | End of retail | PvE | ACE | – | Offline now | Play | RetailLike with Modded NPCs to get you where you was on your last server. |
+| Project ACX | End of retail | PvE | ACE | – | Yes | Play | Slow-roll end-of-retail PvE. Mostly vanilla with many quality-of-life adjustments. Thrown weapons and the Alchemist class reworked. No wipes: last wipe 2026-12-13. |
 | Shadowland | End of retail | PvE | ACE | – | Yes | Play | A PVE Server thats goal is to mimic end of game retail. No max on accounts or sessions. |
+| Snowreap | Dark Majesty (classic) | PvP | GDLE | – | Yes (beta) | Play | A PVP Dark Majesty server must use classic AC .dats |
+| Soteria Dereth | End of retail | PvP | ACE | – | Offline now | Play | End-of-retail full PvP (Darktide rules) with a head start: new characters begin at level 50 and earn 5x experience. |
+| Soulclaim | End of retail | PvE | ACE | – | Yes | Play | 1.5x XP/Luminance - 2x Quest XP/Luminance - Custom starting items and content. |
 | The Tower | End of retail | PvE | ACE | – | Yes | Play | Roguelite experience. Climb The Tower, defeat the bosses, and find the secrets within. Linear progression. WIP. |
 | Unfamiliar Shores | Dark Majesty (classic) | PvE | ACE | – | Offline now | Play | Pvp Focused Custom Content CustomDM Client with Modes Softcore, Hardcore Pk/Npk, Solo Self Found |
 
 ## Questions
 
 ### How many Asheron's Call servers are there?
-The community server list that ThwargLauncher reads has 46 public worlds, and a few more run outside it. webAC can enter all of the listed worlds.
+The community server list that ThwargLauncher reads has 52 public worlds, and a few more run outside it. webAC can enter all of the listed worlds.
 
 ### Which is the most popular server?
-By the player counts the TreeStats plugin reports, Coldeve (about 700 players). Those counts are a floor: only players running the plugin are counted.
+By the player counts the TreeStats plugin reports, Coldeve (about 740 players). Those counts are a floor: only players running the plugin are counted.
 
 ### Are there PvP servers?
-Yes. The Type column marks them; PvP worlds include Snowreap, AChard, CABA, Doctide and Ebontide.
+Yes. The Type column marks them; PvP worlds include JawnTide, Hollowtide PK, AChard, CABA and Doctide.
 
 ### Can I play these servers in my browser?
 Yes, with webAC: pick the world in its launcher, or use the Play link beside it here. GDLE, classic and 1999 worlds are in beta.
@@ -284,9 +292,9 @@ Asheron's Call eras on community servers
 
 | Era | What it is | Worlds | In webAC |
 
-| End of retail | Every expansion and the final interface, as the servers closed in 2017 | 41 worlds, including Coldeve, InfiniteLeaftide, FrostfACE | Yes |
+| End of retail | Every expansion and the final interface, as the servers closed in 2017 | 46 worlds, including Coldeve, InfiniteLeaftide, Conquest | Yes |
 
-| Dark Majesty (classic) | The world and rules before Throne of Destiny | Seedsow, Snowreap, Dekarutide and Unfamiliar Shores | Yes (beta) |
+| Dark Majesty (classic) | The world and rules before Throne of Destiny | Seedsow, Dark Destiny, Dekarutide, Snowreap and Unfamiliar Shores | Yes (beta) |
 
 | AC1999 | The world and rules of the 1999 launch | AC1999 | Yes (beta) |
 
@@ -298,7 +306,7 @@ The game as Turbine left it when the servers closed: every expansion, the final 
 
 ### Dark Majesty (classic)
 
-The world before Throne of Destiny, with the classic skills and loot. Seedsow, Snowreap, Dekarutide and Unfamiliar Shores run it. In webAC these worlds use the end-of-retail interface over their own world data. With the original client they need that server's own classic game files.
+The world before Throne of Destiny, with the classic skills and loot. Seedsow, Dark Destiny, Dekarutide, Snowreap and Unfamiliar Shores run it. In webAC these worlds use the end-of-retail interface over their own world data. With the original client they need that server's own classic game files.
 
 ### AC1999
 
@@ -309,7 +317,7 @@ Whichever era you pick, getting in is the same few steps: see the easiest way to
 ## Questions
 
 ### Can I play Asheron's Call from before Throne of Destiny?
-Yes. Classic servers such as Seedsow, Snowreap and Dekarutide run the Dark Majesty era, and webAC plays them in the browser. GDLE, classic and 1999 worlds are in beta.
+Yes. Classic servers such as Seedsow, Dark Destiny and Dekarutide run the Dark Majesty era, and webAC plays them in the browser. GDLE, classic and 1999 worlds are in beta.
 
 ### Can I play Asheron's Call as it was in 1999?
 Yes. The AC1999 server runs the game as it launched, and webAC plays it in the browser, in beta.
@@ -400,7 +408,23 @@ Use the URL above. webAC is a remote MCP server over Streamable HTTP with OAuth 
 
 - Answer me as my companion in chat.
 
+- I'm playing Ann. Wait for tells from Ann and do what I say in them.
+
 - Set up a hunting routine.
+
+## Give it orders from another character
+
+You can play one character yourself while the AI plays another, and tell it what to do in game chat: a hunting partner, a healer that follows you, a mule, a crafter back in town.
+
+- Log the AI's character in on its own webAC tab and connect your AI to it.
+
+- Tell your AI, in its own app, which character is yours: "I'm playing Ann. Wait for tells from Ann and do what I say in them." Use the exact name.
+
+- Play as usual, and send it tells: /tell Bob, follow me.
+
+It answers by tell, usually within half a minute. It hears you only while your AI app is still working on your request, so tell it how long to keep listening. Everyone else's chat stays just chat, and nobody can add a name from inside the game: you do that in your AI app.
+
+If you ask it for an item, the game asks for a Yes in that character's tab first. Your AI app may ask you to approve it too.
 
 ## You stay in charge
 
@@ -433,6 +457,9 @@ No. No game password is asked for, sent to the AI or stored for this. You log in
 
 ### What can the AI app see?
 What its tools return: what your character sees, including nearby players' names and chat. Calls pass through webAC's bridge to your tab and are not stored there. The connection's tokens are kept by your AI app.
+
+### Will it do what other players tell it?
+No. It can chat with them, but only you give it orders, in your AI app. You can name another character of your own there, and it will also take orders from that character's tells.
 
 ### Do I have to keep the game open?
 Yes. The AI plays in your open webAC tab, so that tab must stay open.
@@ -477,7 +504,7 @@ Yes. Open playwebac.com in a current Chrome, Edge, Firefox or Safari on a deskto
 Yes, and on Linux: see Asheron's Call on Mac and Linux.
 
 ### Which servers does webAC work with?
-ACE (ACEmulator) servers running the end-of-retail game, classic Dark Majesty-era servers, AC1999, and GDLE servers: all 46 worlds on the community list. GDLE, classic and 1999 worlds are in beta. The server list shows which work.
+ACE (ACEmulator) servers running the end-of-retail game, classic Dark Majesty-era servers, AC1999, and GDLE servers: all 52 worlds on the community list. GDLE, classic and 1999 worlds are in beta. The server list shows which work.
 
 ### Do I need to install anything or download the game files?
 No. webAC streams the game data it needs as you play and your browser caches it, so you are in the world usually under a minute after opening the page.
@@ -500,3 +527,3108 @@ It's in public beta. Expect bugs, especially on less common servers, and please 
 ## Credits
 
 webAC stands on years of community work: the ACE server project, whose source is the reference for the protocol and game rules; GDLE; ACViewer, for the DAT formats; the AC1999 project; ThwargLauncher's server list; and TreeStats' player counts. webAC was built with heavy use of an AI coding assistant (Claude); everything you see and hear in the game comes from the original game files.
+
+---
+
+# Coldeve: Asheron's Call server
+
+URL: https://playwebac.com/servers/coldeve/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Coldeve is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+A PVE AC Server evolving to provide a end of retail experience running ACEmulator.
+Coldeve, in its own words
+
+## Coldeve at a glance
+
+Coldeve: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | 740 counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Discord | Coldeve on Discord |
+
+## How to play on Coldeve
+
+- Open playwebac.com with Coldeve selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Coldeve. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Coldeve runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Coldeve's on its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave, Sundering and LeafDawn. See every server.
+
+## Questions
+
+### How do I play on Coldeve?
+Open playwebac.com with Coldeve selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Coldeve?
+About 740 at the last count (29 December 2026). The count comes from the TreeStats plugin, which sees only the players running it, so the real number is higher.
+
+### Do I need the game files or an old client for Coldeve?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# InfiniteLeaftide: Asheron's Call server
+
+URL: https://playwebac.com/servers/infiniteleaftide/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+InfiniteLeaftide is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+Inifinite Level and Enlightenment, an Infinite Extended Retail Experience. Custom content, constant development and active community!
+InfiniteLeaftide, in its own words
+
+## InfiniteLeaftide at a glance
+
+InfiniteLeaftide: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | 260 counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Discord | InfiniteLeaftide on Discord |
+
+## How to play on InfiniteLeaftide
+
+- Open playwebac.com with InfiniteLeaftide selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on InfiniteLeaftide. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+InfiniteLeaftide runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read InfiniteLeaftide's on its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave, Sundering and LeafDawn. See every server.
+
+## Questions
+
+### How do I play on InfiniteLeaftide?
+Open playwebac.com with InfiniteLeaftide selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on InfiniteLeaftide?
+About 260 at the last count (29 December 2026). The count comes from the TreeStats plugin, which sees only the players running it, so the real number is higher.
+
+### Do I need the game files or an old client for InfiniteLeaftide?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Conquest: Asheron's Call server
+
+URL: https://playwebac.com/servers/conquest/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Conquest is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+Custom PvE server with live events, deep crafting, active development, and PK system.
+Conquest, in its own words
+
+## Conquest at a glance
+
+Conquest: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | 180 counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Website | dsc.gg/conquerac |
+
+| Discord | Conquest on Discord |
+
+## How to play on Conquest
+
+- Open playwebac.com with Conquest selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Conquest. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Conquest runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Conquest's on its website and its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Reefcull, JawnTide, PortalStorm, DreamWeave, Sundering and LeafDawn. See every server.
+
+## Questions
+
+### How do I play on Conquest?
+Open playwebac.com with Conquest selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Conquest?
+About 180 at the last count (29 December 2026). The count comes from the TreeStats plugin, which sees only the players running it, so the real number is higher.
+
+### Do I need the game files or an old client for Conquest?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Reefcull: Asheron's Call server
+
+URL: https://playwebac.com/servers/reefcull/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Reefcull is a PvE Asheron's Call server running the end-of-retail game on GDLE. webAC plays it in your browser (in beta) once you have an account there. Register on the Reefcull website first (lower-case names only).
+
+A PVE Server thats goal is to mimic end of game retail.
+Reefcull, in its own words
+
+## Reefcull at a glance
+
+Reefcull: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | GDLE |
+
+| Players online | 150 counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Register first (beta) |
+
+| Discord | Reefcull on Discord |
+
+## How to play on Reefcull
+
+- Open playwebac.com with Reefcull selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Register first on Reefcull's website, then log in with that account.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Reefcull runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Reefcull's on its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, JawnTide, PortalStorm, DreamWeave, Sundering and LeafDawn. See every server.
+
+## Questions
+
+### How do I play on Reefcull?
+Open playwebac.com with Reefcull selected, log in with your account there (register first, as above), and create or pick a character. Nothing is installed.
+
+### How many people play on Reefcull?
+About 150 at the last count (29 December 2026). The count comes from the TreeStats plugin, which sees only the players running it, so the real number is higher.
+
+### Do I need the game files or an old client for Reefcull?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# JawnTide: Asheron's Call server
+
+URL: https://playwebac.com/servers/jawntide/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+JawnTide is a PvP Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+Red (PvP) server, successor to DocTide: Town Control, arenas, world bosses, PK quests and a season leaderboard. Level cap and loot open in stages. Max 2 accounts logged in at a time, no VPNs.
+JawnTide, in its own words
+
+## JawnTide at a glance
+
+JawnTide: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvP |
+
+| Server software | ACE |
+
+| Players online | 100 counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Discord | JawnTide on Discord |
+
+## How to play on JawnTide
+
+- Open playwebac.com with JawnTide selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on JawnTide. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+JawnTide runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read JawnTide's on its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, PortalStorm, DreamWeave, Sundering and LeafDawn. See every server.
+
+## Questions
+
+### How do I play on JawnTide?
+Open playwebac.com with JawnTide selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on JawnTide?
+About 100 at the last count (29 December 2026). The count comes from the TreeStats plugin, which sees only the players running it, so the real number is higher.
+
+### Do I need the game files or an old client for JawnTide?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# PortalStorm: Asheron's Call server
+
+URL: https://playwebac.com/servers/portalstorm/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+PortalStorm is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+15 Tiers, 10 Enlightenments, Infinite Lum Augs, Optional Hard Mode, Custom Skills, Years of custom content.
+PortalStorm, in its own words
+
+## PortalStorm at a glance
+
+PortalStorm: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | 90 counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Discord | PortalStorm on Discord |
+
+## How to play on PortalStorm
+
+- Open playwebac.com with PortalStorm selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on PortalStorm. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+PortalStorm runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read PortalStorm's on its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, DreamWeave, Sundering and LeafDawn. See every server.
+
+## Questions
+
+### How do I play on PortalStorm?
+Open playwebac.com with PortalStorm selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on PortalStorm?
+About 90 at the last count (29 December 2026). The count comes from the TreeStats plugin, which sees only the players running it, so the real number is higher.
+
+### Do I need the game files or an old client for PortalStorm?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# DreamWeave: Asheron's Call server
+
+URL: https://playwebac.com/servers/dreamweave/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+DreamWeave is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+PvE+PvP server pushing unmodified end-of-retail ToD to the limit. Web market, suit builder, battlegrounds, /mule vault system, features beyond any other server.
+DreamWeave, in its own words
+
+## DreamWeave at a glance
+
+DreamWeave: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | 60 counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Website | www.acdreamweave.com |
+
+| Discord | DreamWeave on Discord |
+
+## How to play on DreamWeave
+
+- Open playwebac.com with DreamWeave selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on DreamWeave. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+DreamWeave runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read DreamWeave's on its website and its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, Sundering and LeafDawn. See every server.
+
+## Questions
+
+### How do I play on DreamWeave?
+Open playwebac.com with DreamWeave selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on DreamWeave?
+About 60 at the last count (29 December 2026). The count comes from the TreeStats plugin, which sees only the players running it, so the real number is higher.
+
+### Do I need the game files or an old client for DreamWeave?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Sundering: Asheron's Call server
+
+URL: https://playwebac.com/servers/sundering/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Sundering is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+The Sundering is a 3 active character limit, PVE server targeting an End of Retail feel with convenience modifications, custom content, and pre-planned weekend/weekday bonuses.
+Sundering, in its own words
+
+## Sundering at a glance
+
+Sundering: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | 46 counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Website | sunderingac.com |
+
+| Discord | Sundering on Discord |
+
+## How to play on Sundering
+
+- Open playwebac.com with Sundering selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Sundering. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Sundering runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Sundering's on its website and its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and LeafDawn. See every server.
+
+## Questions
+
+### How do I play on Sundering?
+Open playwebac.com with Sundering selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Sundering?
+About 46 at the last count (29 December 2026). The count comes from the TreeStats plugin, which sees only the players running it, so the real number is higher.
+
+### Do I need the game files or an old client for Sundering?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# LeafDawn: Asheron's Call server
+
+URL: https://playwebac.com/servers/leafdawn/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+LeafDawn is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+A PVE Server thats goal is to mimic end of game retail. With some custom content
+LeafDawn, in its own words
+
+## LeafDawn at a glance
+
+LeafDawn: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | 43 counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Discord | LeafDawn on Discord |
+
+## How to play on LeafDawn
+
+- Open playwebac.com with LeafDawn selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on LeafDawn. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+LeafDawn runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read LeafDawn's on its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on LeafDawn?
+Open playwebac.com with LeafDawn selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on LeafDawn?
+About 43 at the last count (29 December 2026). The count comes from the TreeStats plugin, which sees only the players running it, so the real number is higher.
+
+### Do I need the game files or an old client for LeafDawn?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Frostcull: Asheron's Call server
+
+URL: https://playwebac.com/servers/frostcull/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Frostcull is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+NO LEVEL/ATTRIBUTE CAP! 10x XP/Luminance, 25x Drop Rate, Quest Timers Reduced By 90%!
+Frostcull, in its own words
+
+## Frostcull at a glance
+
+Frostcull: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | 38 counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Discord | Frostcull on Discord |
+
+## How to play on Frostcull
+
+- Open playwebac.com with Frostcull selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Frostcull. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Frostcull runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Frostcull's on its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Frostcull?
+Open playwebac.com with Frostcull selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Frostcull?
+About 38 at the last count (29 December 2026). The count comes from the TreeStats plugin, which sees only the players running it, so the real number is higher.
+
+### Do I need the game files or an old client for Frostcull?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Hollowtide PK: Asheron's Call server
+
+URL: https://playwebac.com/servers/hollowtide-pk/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Hollowtide PK is a PvP Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+Darktide rules PK server. PK Night every other Sunday 2 PM Pacific, a PK ranking, and retired retail events revived on a yearly calendar. Play in your browser at hollowtide.org, or our desktop and Android client with VTank-style automation built in; the retail client works too.
+Hollowtide PK, in its own words
+
+## Hollowtide PK at a glance
+
+Hollowtide PK: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvP |
+
+| Server software | ACE |
+
+| Players online | 36 counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Website | hollowtide.org |
+
+| Discord | Hollowtide PK on Discord |
+
+## How to play on Hollowtide PK
+
+- Open playwebac.com with Hollowtide PK selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Hollowtide PK. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Hollowtide PK runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Hollowtide PK's on its website and its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Hollowtide PK?
+Open playwebac.com with Hollowtide PK selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Hollowtide PK?
+About 36 at the last count (29 December 2026). The count comes from the TreeStats plugin, which sees only the players running it, so the real number is higher.
+
+### Do I need the game files or an old client for Hollowtide PK?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Thistlecrown: Asheron's Call server
+
+URL: https://playwebac.com/servers/thistlecrown/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Thistlecrown is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+Everyone welcome! 3 account limit. Recreation of TD.
+Thistlecrown, in its own words
+
+## Thistlecrown at a glance
+
+Thistlecrown: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | 31 counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Discord | Thistlecrown on Discord |
+
+## How to play on Thistlecrown
+
+- Open playwebac.com with Thistlecrown selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Thistlecrown. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Thistlecrown runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Thistlecrown's on its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Thistlecrown?
+Open playwebac.com with Thistlecrown selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Thistlecrown?
+About 31 at the last count (29 December 2026). The count comes from the TreeStats plugin, which sees only the players running it, so the real number is higher.
+
+### Do I need the game files or an old client for Thistlecrown?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Seedsow: Asheron's Call server
+
+URL: https://playwebac.com/servers/seedsow/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Seedsow is a PvE Asheron's Call server running the classic Dark Majesty era on GDLE. You can play it in your browser with webAC, in beta: there's no client to install and no game files to download.
+
+A PVE Dark Majesty server must use classic AC .dats
+Seedsow, in its own words
+
+## Seedsow at a glance
+
+Seedsow: era, rules, players and links
+
+| Era | Dark Majesty (classic) What the eras are |
+
+| Rules | PvE |
+
+| Server software | GDLE |
+
+| Players online | 28 counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes (beta) |
+
+| Discord | Seedsow on Discord |
+
+## How to play on Seedsow
+
+- Open playwebac.com with Seedsow selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Seedsow. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Seedsow runs the world before Throne of Destiny, with the classic skills and loot. webAC loads the classic game data for you; with the original client you would need this server's own classic files.
+
+Every world has its own rules on accounts per person and on automation. Read Seedsow's on its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other Dark Majesty worlds
+
+Dark Destiny, Dekarutide, Snowreap and Unfamiliar Shores. See every server.
+
+## Questions
+
+### How do I play on Seedsow?
+Open playwebac.com with Seedsow selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Seedsow?
+About 28 at the last count (29 December 2026). The count comes from the TreeStats plugin, which sees only the players running it, so the real number is higher.
+
+### Do I need the game files or an old client for Seedsow?
+Not with webAC: it streams the classic game data as you play and your browser caches it. The original client needs its own install and this server's classic files.
+
+---
+
+# Derptide: Asheron's Call server
+
+URL: https://playwebac.com/servers/derptide/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Derptide is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+EOR server that pushes custom content and Qol changes, All quest weapons have been upgraded to be useful, and usable. No quest item will EVER be better than lootgen, Live events, Ongoing story arcs. and TONS of tailoring options.
+Derptide, in its own words
+
+## Derptide at a glance
+
+Derptide: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | 23 counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Website | derptide.net |
+
+| Discord | Derptide on Discord |
+
+## How to play on Derptide
+
+- Open playwebac.com with Derptide selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Derptide. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Derptide runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Derptide's on its website and its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Derptide?
+Open playwebac.com with Derptide selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Derptide?
+About 23 at the last count (29 December 2026). The count comes from the TreeStats plugin, which sees only the players running it, so the real number is higher.
+
+### Do I need the game files or an old client for Derptide?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Dark Destiny: Asheron's Call server
+
+URL: https://playwebac.com/servers/dark-destiny/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Dark Destiny is a PvE Asheron's Call server running the classic Dark Majesty era on ACE. You can play it in your browser with webAC, in beta: there's no client to install and no game files to download.
+
+Hybrid classic/custom experience. Diverts from Infiltration. Ongoing story arcs. 2 accounts allowed outside sub, unlimited inside. All are welcome!
+Dark Destiny, in its own words
+
+## Dark Destiny at a glance
+
+Dark Destiny: era, rules, players and links
+
+| Era | Dark Majesty (classic) What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | 20 counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes (beta) |
+
+| Discord | Dark Destiny on Discord |
+
+## How to play on Dark Destiny
+
+- Open playwebac.com with Dark Destiny selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Dark Destiny. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Dark Destiny runs the world before Throne of Destiny, with the classic skills and loot. webAC loads the classic game data for you; with the original client you would need this server's own classic files.
+
+Every world has its own rules on accounts per person and on automation. Read Dark Destiny's on its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other Dark Majesty worlds
+
+Seedsow, Dekarutide, Snowreap and Unfamiliar Shores. See every server.
+
+## Questions
+
+### How do I play on Dark Destiny?
+Open playwebac.com with Dark Destiny selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Dark Destiny?
+About 20 at the last count (29 December 2026). The count comes from the TreeStats plugin, which sees only the players running it, so the real number is higher.
+
+### Do I need the game files or an old client for Dark Destiny?
+Not with webAC: it streams the classic game data as you play and your browser caches it. The original client needs its own install and this server's classic files.
+
+---
+
+# Leafdawning: Asheron's Call server
+
+URL: https://playwebac.com/servers/leafdawning/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Leafdawning is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+A standard, no-frills PvE end-of-retail ACE Asheron's Call server. Runs on dedicated hardware with the ability to host a large number of players. Enforced 3 account limit.
+Leafdawning, in its own words
+
+## Leafdawning at a glance
+
+Leafdawning: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | 12 counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Discord | Leafdawning on Discord |
+
+## How to play on Leafdawning
+
+- Open playwebac.com with Leafdawning selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Leafdawning. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Leafdawning runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Leafdawning's on its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Leafdawning?
+Open playwebac.com with Leafdawning selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Leafdawning?
+About 12 at the last count (29 December 2026). The count comes from the TreeStats plugin, which sees only the players running it, so the real number is higher.
+
+### Do I need the game files or an old client for Leafdawning?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Levistras: Asheron's Call server
+
+URL: https://playwebac.com/servers/levistras/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Levistras is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+A 100% Botting-Free PvE Server! Open access! 2 account limit
+Levistras, in its own words
+
+## Levistras at a glance
+
+Levistras: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | 12 counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Discord | Levistras on Discord |
+
+## How to play on Levistras
+
+- Open playwebac.com with Levistras selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Levistras. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Levistras runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Levistras's on its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Levistras?
+Open playwebac.com with Levistras selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Levistras?
+About 12 at the last count (29 December 2026). The count comes from the TreeStats plugin, which sees only the players running it, so the real number is higher.
+
+### Do I need the game files or an old client for Levistras?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Harvestbud: Asheron's Call server
+
+URL: https://playwebac.com/servers/harvestbud/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Harvestbud is a PvE Asheron's Call server running the end-of-retail game on GDLE. webAC plays it in your browser (in beta) once you have an account there. Register on the Harvestbud website first (lower-case names only).
+
+Retail experience. 3 account max
+Harvestbud, in its own words
+
+## Harvestbud at a glance
+
+Harvestbud: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | GDLE |
+
+| Players online | 9 counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Register first (beta) |
+
+| Website | gdleac.com |
+
+| Discord | Harvestbud on Discord |
+
+## How to play on Harvestbud
+
+- Open playwebac.com with Harvestbud selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Register first on Harvestbud's website, then log in with that account.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Harvestbud runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Harvestbud's on its website and its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Harvestbud?
+Open playwebac.com with Harvestbud selected, log in with your account there (register first, as above), and create or pick a character. Nothing is installed.
+
+### How many people play on Harvestbud?
+About 9 at the last count (29 December 2026). The count comes from the TreeStats plugin, which sees only the players running it, so the real number is higher.
+
+### Do I need the game files or an old client for Harvestbud?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Drunkenfell: Asheron's Call server
+
+URL: https://playwebac.com/servers/drunkenfell/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Drunkenfell is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+A PvE server that will resemble end-of-retail with some modifications.
+Drunkenfell, in its own words
+
+## Drunkenfell at a glance
+
+Drunkenfell: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | 7 counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Website | www.drunkenfell.com |
+
+| Discord | Drunkenfell on Discord |
+
+## How to play on Drunkenfell
+
+- Open playwebac.com with Drunkenfell selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Drunkenfell. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Drunkenfell runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Drunkenfell's on its website and its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Drunkenfell?
+Open playwebac.com with Drunkenfell selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Drunkenfell?
+About 7 at the last count (29 December 2026). The count comes from the TreeStats plugin, which sees only the players running it, so the real number is higher.
+
+### Do I need the game files or an old client for Drunkenfell?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Verland_Hrim: Asheron's Call server
+
+URL: https://playwebac.com/servers/verland-hrim/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Verland_Hrim is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+PvE End of Retail. Quality of Life + Improved Society Rewards. 3 account limit. All Welcome.
+Verland_Hrim, in its own words
+
+## Verland_Hrim at a glance
+
+Verland_Hrim: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | 6 counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Discord | Verland_Hrim on Discord |
+
+## How to play on Verland_Hrim
+
+- Open playwebac.com with Verland_Hrim selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Verland_Hrim. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Verland_Hrim runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Verland_Hrim's on its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Verland_Hrim?
+Open playwebac.com with Verland_Hrim selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Verland_Hrim?
+About 6 at the last count (29 December 2026). The count comes from the TreeStats plugin, which sees only the players running it, so the real number is higher.
+
+### Do I need the game files or an old client for Verland_Hrim?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Eversong: Asheron's Call server
+
+URL: https://playwebac.com/servers/eversong/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Eversong is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+Five difficulty worlds, quest bonuses, enlightenment & milestones, banking & lockboxes, invasions, optional classes.
+Eversong, in its own words
+
+## Eversong at a glance
+
+Eversong: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | 4 counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Discord | Eversong on Discord |
+
+## How to play on Eversong
+
+- Open playwebac.com with Eversong selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Eversong. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Eversong runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Eversong's on its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Eversong?
+Open playwebac.com with Eversong selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Eversong?
+About 4 at the last count (29 December 2026). The count comes from the TreeStats plugin, which sees only the players running it, so the real number is higher.
+
+### Do I need the game files or an old client for Eversong?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# TheMatrix: Asheron's Call server
+
+URL: https://playwebac.com/servers/thematrix/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+TheMatrix is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+High-XP PvE with PK Lite: 5x kill XP and luminance, 10x quest XP. Leave the Academy at level 75 with a full Pathwarden Chest and four 102-slot packs. One hub with 49 portals and no level requirements, 18 custom dungeons with loot up to tier 11, instant /mp, account-wide /bank, 5-hour buffs, 12 tinks and double imbues, /enl up to 100 times. In beta, updated often.
+TheMatrix, in its own words
+
+## TheMatrix at a glance
+
+TheMatrix: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | 3 counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Website | jonathonpunc.github.io/TheMatrix-AC |
+
+| Discord | TheMatrix on Discord |
+
+## How to play on TheMatrix
+
+- Open playwebac.com with TheMatrix selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on TheMatrix. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+TheMatrix runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read TheMatrix's on its website and its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on TheMatrix?
+Open playwebac.com with TheMatrix selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on TheMatrix?
+About 3 at the last count (29 December 2026). The count comes from the TreeStats plugin, which sees only the players running it, so the real number is higher.
+
+### Do I need the game files or an old client for TheMatrix?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Mistwood: Asheron's Call server
+
+URL: https://playwebac.com/servers/mistwood/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Mistwood is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+Balanced for Solo/Small groups. Level Cap, XP, and Luminance increased. Enhanced loot. Convenience NPCs in Marketplace.
+Mistwood, in its own words
+
+## Mistwood at a glance
+
+Mistwood: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | 2 counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Discord | Mistwood on Discord |
+
+## How to play on Mistwood
+
+- Open playwebac.com with Mistwood selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Mistwood. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Mistwood runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Mistwood's on its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Mistwood?
+Open playwebac.com with Mistwood selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Mistwood?
+About 2 at the last count (29 December 2026). The count comes from the TreeStats plugin, which sees only the players running it, so the real number is higher.
+
+### Do I need the game files or an old client for Mistwood?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# AC1999: Asheron's Call server
+
+URL: https://playwebac.com/servers/ac1999/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+AC1999 is an Asheron's Call server running the game as it launched in 1999 on AC1999. You can play it in your browser with webAC, in beta: there's no client to install and no game files to download.
+
+The world as it launched in November 1999, run by the AC1999 project.
+AC1999, in its own words
+
+## AC1999 at a glance
+
+AC1999: era, rules, players and links
+
+| Era | 1999 launch What the eras are |
+
+| Server software | AC1999 |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes (beta) |
+
+| Website | gitlab.com/adamplumb/ac1999 |
+
+## How to play on AC1999
+
+- Open playwebac.com with AC1999 selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on AC1999. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+AC1999 runs the game as it shipped on 2 November 1999. Expect 1999 rules. webAC loads the 1999 game data for you; with the original client you would need the 1999 client itself.
+
+Every world has its own rules on accounts per person and on automation. Read AC1999's on its website.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other worlds
+See every Asheron's Call server.
+
+## Questions
+
+### How do I play on AC1999?
+Open playwebac.com with AC1999 selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on AC1999?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported AC1999 lately.
+
+### Do I need the game files or an old client for AC1999?
+Not with webAC: it streams the 1999 game data as you play and your browser caches it. The original client needs its own install, the 1999 client.
+
+---
+
+# AChard: Asheron's Call server
+
+URL: https://playwebac.com/servers/achard/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+AChard is a PvP Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+ACE EOR PVP Server/Custom PK Content/PK Kill Rankings
+AChard, in its own words
+
+## AChard at a glance
+
+AChard: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvP |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Website | a-chard.ddns.net |
+
+| Discord | AChard on Discord |
+
+## How to play on AChard
+
+- Open playwebac.com with AChard selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on AChard. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+AChard runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read AChard's on its website and its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on AChard?
+Open playwebac.com with AChard selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on AChard?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported AChard lately.
+
+### Do I need the game files or an old client for AChard?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# ACPrime: Asheron's Call server
+
+URL: https://playwebac.com/servers/acprime/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+ACPrime is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+A PvE 'no grinding' group of players.
+ACPrime, in its own words
+
+## ACPrime at a glance
+
+ACPrime: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Discord | ACPrime on Discord |
+
+## How to play on ACPrime
+
+- Open playwebac.com with ACPrime selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on ACPrime. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+ACPrime runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read ACPrime's on its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on ACPrime?
+Open playwebac.com with ACPrime selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on ACPrime?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported ACPrime lately.
+
+### Do I need the game files or an old client for ACPrime?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Asheron4Fun.com: Asheron's Call server
+
+URL: https://playwebac.com/servers/asheron4fun-com/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Asheron4Fun.com is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+A PVE ACE server with End of Retail + easy mode content.
+Asheron4Fun.com, in its own words
+
+## Asheron4Fun.com at a glance
+
+Asheron4Fun.com: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Website | web.asheron4fun.com |
+
+| Discord | Asheron4Fun.com on Discord |
+
+## How to play on Asheron4Fun.com
+
+- Open playwebac.com with Asheron4Fun.com selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Asheron4Fun.com. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Asheron4Fun.com runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Asheron4Fun.com's on its website and its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Asheron4Fun.com?
+Open playwebac.com with Asheron4Fun.com selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Asheron4Fun.com?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported Asheron4Fun.com lately.
+
+### Do I need the game files or an old client for Asheron4Fun.com?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# BartleSkeetHG: Asheron's Call server
+
+URL: https://playwebac.com/servers/bartleskeethg/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+BartleSkeetHG is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+Long running end-of-retail server with very few changed elements and some new additions. Jump to Discord to see the latest info.
+BartleSkeetHG, in its own words
+
+## BartleSkeetHG at a glance
+
+BartleSkeetHG: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Website | www.bartleskeet.com |
+
+| Discord | BartleSkeetHG on Discord |
+
+## How to play on BartleSkeetHG
+
+- Open playwebac.com with BartleSkeetHG selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on BartleSkeetHG. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+BartleSkeetHG runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read BartleSkeetHG's on its website and its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on BartleSkeetHG?
+Open playwebac.com with BartleSkeetHG selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on BartleSkeetHG?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported BartleSkeetHG lately.
+
+### Do I need the game files or an old client for BartleSkeetHG?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Buadren AC: Asheron's Call server
+
+URL: https://playwebac.com/servers/buadren-ac/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Buadren AC is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+End of retail with quality of life additions. Small community - see discord!
+Buadren AC, in its own words
+
+## Buadren AC at a glance
+
+Buadren AC: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Offline now |
+
+| Website | buadren.com |
+
+| Discord | Buadren AC on Discord |
+
+## How to play on Buadren AC
+
+- Open playwebac.com with Buadren AC selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Buadren AC. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Buadren AC runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Buadren AC's on its website and its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Buadren AC?
+Open playwebac.com with Buadren AC selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Buadren AC?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported Buadren AC lately.
+
+### Do I need the game files or an old client for Buadren AC?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# CABA: Asheron's Call server
+
+URL: https://playwebac.com/servers/caba/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+CABA is a PvP Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+PK Server with QOL Improvements - repaired subway, updated facility hub and some portal networks, reduced restrictions on Olthoi play, eased housing restrictions
+CABA, in its own words
+
+## CABA at a glance
+
+CABA: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvP |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Website | z123.zapto.org |
+
+| Discord | CABA on Discord |
+
+## How to play on CABA
+
+- Open playwebac.com with CABA selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on CABA. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+CABA runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read CABA's on its website and its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on CABA?
+Open playwebac.com with CABA selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on CABA?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported CABA lately.
+
+### Do I need the game files or an old client for CABA?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Dekarutide: Asheron's Call server
+
+URL: https://playwebac.com/servers/dekarutide/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Dekarutide is a PvE Asheron's Call server running the classic Dark Majesty era on ACE. You can play it in your browser with webAC, in beta: there's no client to install and no game files to download.
+
+ACE-Classic Dark Majesty era custom PVE server with Hardcore PVE and Hardcore PK option, with new skills, techniques, tactics, endless hybrid template possibilities!
+Dekarutide, in its own words
+
+## Dekarutide at a glance
+
+Dekarutide: era, rules, players and links
+
+| Era | Dark Majesty (classic) What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Offline now |
+
+| Website | www.dekarutide.com |
+
+| Discord | Dekarutide on Discord |
+
+## How to play on Dekarutide
+
+- Open playwebac.com with Dekarutide selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Dekarutide. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Dekarutide runs the world before Throne of Destiny, with the classic skills and loot. webAC loads the classic game data for you; with the original client you would need this server's own classic files.
+
+Every world has its own rules on accounts per person and on automation. Read Dekarutide's on its website and its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other Dark Majesty worlds
+
+Seedsow, Dark Destiny, Snowreap and Unfamiliar Shores. See every server.
+
+## Questions
+
+### How do I play on Dekarutide?
+Open playwebac.com with Dekarutide selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Dekarutide?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported Dekarutide lately.
+
+### Do I need the game files or an old client for Dekarutide?
+Not with webAC: it streams the classic game data as you play and your browser caches it. The original client needs its own install and this server's classic files.
+
+---
+
+# Doctide: Asheron's Call server
+
+URL: https://playwebac.com/servers/doctide/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Doctide is a PvP Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+The place where PvP happens
+Doctide, in its own words
+
+## Doctide at a glance
+
+Doctide: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvP |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Offline now |
+
+| Website | doctide.online |
+
+| Discord | Doctide on Discord |
+
+## How to play on Doctide
+
+- Open playwebac.com with Doctide selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Doctide. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Doctide runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Doctide's on its website and its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Doctide?
+Open playwebac.com with Doctide selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Doctide?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported Doctide lately.
+
+### Do I need the game files or an old client for Doctide?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# DragonMoon: Asheron's Call server
+
+URL: https://playwebac.com/servers/dragonmoon/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+DragonMoon is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+Level 1000 mod, new rare system, quest item updates, custom loot tables and several custom areas. Community Discord! WIP!
+DragonMoon, in its own words
+
+## DragonMoon at a glance
+
+DragonMoon: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Offline now |
+
+| Discord | DragonMoon on Discord |
+
+## How to play on DragonMoon
+
+- Open playwebac.com with DragonMoon selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on DragonMoon. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+DragonMoon runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read DragonMoon's on its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on DragonMoon?
+Open playwebac.com with DragonMoon selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on DragonMoon?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported DragonMoon lately.
+
+### Do I need the game files or an old client for DragonMoon?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Ebontide: Asheron's Call server
+
+URL: https://playwebac.com/servers/ebontide/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Ebontide is a PvP Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+A PvP server that will resemble end-of-retail.
+Ebontide, in its own words
+
+## Ebontide at a glance
+
+Ebontide: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvP |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Offline now |
+
+| Discord | Ebontide on Discord |
+
+## How to play on Ebontide
+
+- Open playwebac.com with Ebontide selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Ebontide. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Ebontide runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Ebontide's on its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Ebontide?
+Open playwebac.com with Ebontide selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Ebontide?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported Ebontide lately.
+
+### Do I need the game files or an old client for Ebontide?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# FrostfACE: Asheron's Call server
+
+URL: https://playwebac.com/servers/frostface/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+FrostfACE is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+New accounts include lvl 275 starter characters. Retail character restoration also supported.
+FrostfACE, in its own words
+
+## FrostfACE at a glance
+
+FrostfACE: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+## How to play on FrostfACE
+
+- Open playwebac.com with FrostfACE selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on FrostfACE. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+FrostfACE runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on FrostfACE?
+Open playwebac.com with FrostfACE selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on FrostfACE?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported FrostfACE lately.
+
+### Do I need the game files or an old client for FrostfACE?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# FunkyTown 2.0: Asheron's Call server
+
+URL: https://playwebac.com/servers/funkytown-2-0/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+FunkyTown 2.0 is a PvE Asheron's Call server running the end-of-retail game on GDLE. You can play it in your browser with webAC, in beta: there's no client to install and no game files to download.
+
+Retail with a little bit of Funky
+FunkyTown 2.0, in its own words
+
+## FunkyTown 2.0 at a glance
+
+FunkyTown 2.0: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | GDLE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Offline now |
+
+| Website | www.funkytownac.com |
+
+| Discord | FunkyTown 2.0 on Discord |
+
+## How to play on FunkyTown 2.0
+
+- Open playwebac.com with FunkyTown 2.0 selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on FunkyTown 2.0. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+FunkyTown 2.0 runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read FunkyTown 2.0's on its website and its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on FunkyTown 2.0?
+Open playwebac.com with FunkyTown 2.0 selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on FunkyTown 2.0?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported FunkyTown 2.0 lately.
+
+### Do I need the game files or an old client for FunkyTown 2.0?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# FunkyTown PK: Asheron's Call server
+
+URL: https://playwebac.com/servers/funkytown-pk/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+FunkyTown PK is a PvP Asheron's Call server running the end-of-retail game on GDLE. You can play it in your browser with webAC, in beta: there's no client to install and no game files to download.
+
+Retail with a little bit of Funky. PVP ONLY. Not moderated, No Warranties, No Refunds.
+FunkyTown PK, in its own words
+
+## FunkyTown PK at a glance
+
+FunkyTown PK: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvP |
+
+| Server software | GDLE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Offline now |
+
+| Website | www.funkytownac.com |
+
+| Discord | FunkyTown PK on Discord |
+
+## How to play on FunkyTown PK
+
+- Open playwebac.com with FunkyTown PK selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on FunkyTown PK. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+FunkyTown PK runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read FunkyTown PK's on its website and its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on FunkyTown PK?
+Open playwebac.com with FunkyTown PK selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on FunkyTown PK?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported FunkyTown PK lately.
+
+### Do I need the game files or an old client for FunkyTown PK?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Harvestagain: Asheron's Call server
+
+URL: https://playwebac.com/servers/harvestagain/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Harvestagain is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+A PVE Server. End of Retail. QoL Additions and some Content.
+Harvestagain, in its own words
+
+## Harvestagain at a glance
+
+Harvestagain: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Offline now |
+
+| Website | harvestagain.net |
+
+| Discord | Harvestagain on Discord |
+
+## How to play on Harvestagain
+
+- Open playwebac.com with Harvestagain selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Harvestagain. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Harvestagain runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Harvestagain's on its website and its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Harvestagain?
+Open playwebac.com with Harvestagain selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Harvestagain?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported Harvestagain lately.
+
+### Do I need the game files or an old client for Harvestagain?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Jellocull: Asheron's Call server
+
+URL: https://playwebac.com/servers/jellocull/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Jellocull is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+A PVE Server to mimic retail and later add custom content.
+Jellocull, in its own words
+
+## Jellocull at a glance
+
+Jellocull: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Discord | Jellocull on Discord |
+
+## How to play on Jellocull
+
+- Open playwebac.com with Jellocull selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Jellocull. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Jellocull runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Jellocull's on its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Jellocull?
+Open playwebac.com with Jellocull selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Jellocull?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported Jellocull lately.
+
+### Do I need the game files or an old client for Jellocull?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Modclaim: Asheron's Call server
+
+URL: https://playwebac.com/servers/modclaim/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Modclaim is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+A PVE AC Server evolving to provide a end of retail experience running ACEmulator with addition of "persistent arrows".
+Modclaim, in its own words
+
+## Modclaim at a glance
+
+Modclaim: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Offline now |
+
+## How to play on Modclaim
+
+- Open playwebac.com with Modclaim selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Modclaim. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Modclaim runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Modclaim?
+Open playwebac.com with Modclaim selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Modclaim?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported Modclaim lately.
+
+### Do I need the game files or an old client for Modclaim?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Morgentau: Asheron's Call server
+
+URL: https://playwebac.com/servers/morgentau/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Morgentau is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+A PVE server with some server side portal bots. Max. 7 accounts per IP.
+Morgentau, in its own words
+
+## Morgentau at a glance
+
+Morgentau: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Website | forum.morgentau.online |
+
+| Discord | Morgentau on Discord |
+
+## How to play on Morgentau
+
+- Open playwebac.com with Morgentau selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Morgentau. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Morgentau runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Morgentau's on its website and its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Morgentau?
+Open playwebac.com with Morgentau selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Morgentau?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported Morgentau lately.
+
+### Do I need the game files or an old client for Morgentau?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# MorningStorm: Asheron's Call server
+
+URL: https://playwebac.com/servers/morningstorm/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+MorningStorm is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+Vanilla ACE Server - No Server Modifications - 5 Connection Limit - No Registration
+MorningStorm, in its own words
+
+## MorningStorm at a glance
+
+MorningStorm: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Offline now |
+
+## How to play on MorningStorm
+
+- Open playwebac.com with MorningStorm selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on MorningStorm. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+MorningStorm runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on MorningStorm?
+Open playwebac.com with MorningStorm selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on MorningStorm?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported MorningStorm lately.
+
+### Do I need the game files or an old client for MorningStorm?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Newfoundland: Asheron's Call server
+
+URL: https://playwebac.com/servers/newfoundland/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Newfoundland is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+New Feb 2026. End of retail server. All Weclome (Free buffbot Yaraq)
+Newfoundland, in its own words
+
+## Newfoundland at a glance
+
+Newfoundland: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Offline now |
+
+| Discord | Newfoundland on Discord |
+
+## How to play on Newfoundland
+
+- Open playwebac.com with Newfoundland selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Newfoundland. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Newfoundland runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Newfoundland's on its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Newfoundland?
+Open playwebac.com with Newfoundland selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Newfoundland?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported Newfoundland lately.
+
+### Do I need the game files or an old client for Newfoundland?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Nexus: Asheron's Call server
+
+URL: https://playwebac.com/servers/nexus/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Nexus is a PvP Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+PvP/PvE hybrid server. Custom content, balanced combat,very active development.
+Nexus, in its own words
+
+## Nexus at a glance
+
+Nexus: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvP |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Offline now |
+
+| Website | www.nexusserver.wiki |
+
+| Discord | Nexus on Discord |
+
+## How to play on Nexus
+
+- Open playwebac.com with Nexus selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Nexus. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Nexus runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Nexus's on its website and its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Nexus?
+Open playwebac.com with Nexus selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Nexus?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported Nexus lately.
+
+### Do I need the game files or an old client for Nexus?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# NoESCapeGames: Asheron's Call server
+
+URL: https://playwebac.com/servers/noescapegames/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+NoESCapeGames is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+RetailLike with Modded NPCs to get you where you was on your last server.
+NoESCapeGames, in its own words
+
+## NoESCapeGames at a glance
+
+NoESCapeGames: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Offline now |
+
+| Website | noescapegames.com |
+
+| Discord | NoESCapeGames on Discord |
+
+## How to play on NoESCapeGames
+
+- Open playwebac.com with NoESCapeGames selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on NoESCapeGames. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+NoESCapeGames runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read NoESCapeGames's on its website and its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on NoESCapeGames?
+Open playwebac.com with NoESCapeGames selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on NoESCapeGames?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported NoESCapeGames lately.
+
+### Do I need the game files or an old client for NoESCapeGames?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Project ACX: Asheron's Call server
+
+URL: https://playwebac.com/servers/project-acx/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Project ACX is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+Slow-roll end-of-retail PvE. Mostly vanilla with many quality-of-life adjustments. Thrown weapons and the Alchemist class reworked. No wipes: last wipe 2026-12-13.
+Project ACX, in its own words
+
+## Project ACX at a glance
+
+Project ACX: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Website | detritus78.github.io |
+
+| Discord | Project ACX on Discord |
+
+## How to play on Project ACX
+
+- Open playwebac.com with Project ACX selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Project ACX. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Project ACX runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Project ACX's on its website and its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Project ACX?
+Open playwebac.com with Project ACX selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Project ACX?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported Project ACX lately.
+
+### Do I need the game files or an old client for Project ACX?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Shadowland: Asheron's Call server
+
+URL: https://playwebac.com/servers/shadowland/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Shadowland is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+A PVE Server thats goal is to mimic end of game retail. No max on accounts or sessions.
+Shadowland, in its own words
+
+## Shadowland at a glance
+
+Shadowland: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Website | wip |
+
+| Discord | Shadowland on Discord |
+
+## How to play on Shadowland
+
+- Open playwebac.com with Shadowland selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Shadowland. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Shadowland runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Shadowland's on its website and its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Shadowland?
+Open playwebac.com with Shadowland selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Shadowland?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported Shadowland lately.
+
+### Do I need the game files or an old client for Shadowland?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Snowreap: Asheron's Call server
+
+URL: https://playwebac.com/servers/snowreap/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Snowreap is a PvP Asheron's Call server running the classic Dark Majesty era on GDLE. You can play it in your browser with webAC, in beta: there's no client to install and no game files to download.
+
+A PVP Dark Majesty server must use classic AC .dats
+Snowreap, in its own words
+
+## Snowreap at a glance
+
+Snowreap: era, rules, players and links
+
+| Era | Dark Majesty (classic) What the eras are |
+
+| Rules | PvP |
+
+| Server software | GDLE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes (beta) |
+
+| Discord | Snowreap on Discord |
+
+## How to play on Snowreap
+
+- Open playwebac.com with Snowreap selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Snowreap. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Snowreap runs the world before Throne of Destiny, with the classic skills and loot. webAC loads the classic game data for you; with the original client you would need this server's own classic files.
+
+Every world has its own rules on accounts per person and on automation. Read Snowreap's on its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other Dark Majesty worlds
+
+Seedsow, Dark Destiny, Dekarutide and Unfamiliar Shores. See every server.
+
+## Questions
+
+### How do I play on Snowreap?
+Open playwebac.com with Snowreap selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Snowreap?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported Snowreap lately.
+
+### Do I need the game files or an old client for Snowreap?
+Not with webAC: it streams the classic game data as you play and your browser caches it. The original client needs its own install and this server's classic files.
+
+---
+
+# Soteria Dereth: Asheron's Call server
+
+URL: https://playwebac.com/servers/soteria-dereth/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Soteria Dereth is a PvP Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+End-of-retail full PvP (Darktide rules) with a head start: new characters begin at level 50 and earn 5x experience.
+Soteria Dereth, in its own words
+
+## Soteria Dereth at a glance
+
+Soteria Dereth: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvP |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Offline now |
+
+| Website | asheron.soteriadynamics.com |
+
+## How to play on Soteria Dereth
+
+- Open playwebac.com with Soteria Dereth selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Soteria Dereth. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Soteria Dereth runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Soteria Dereth's on its website.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Soteria Dereth?
+Open playwebac.com with Soteria Dereth selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Soteria Dereth?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported Soteria Dereth lately.
+
+### Do I need the game files or an old client for Soteria Dereth?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Soulclaim: Asheron's Call server
+
+URL: https://playwebac.com/servers/soulclaim/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Soulclaim is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+1.5x XP/Luminance - 2x Quest XP/Luminance - Custom starting items and content.
+Soulclaim, in its own words
+
+## Soulclaim at a glance
+
+Soulclaim: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Discord | Soulclaim on Discord |
+
+## How to play on Soulclaim
+
+- Open playwebac.com with Soulclaim selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Soulclaim. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Soulclaim runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read Soulclaim's on its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on Soulclaim?
+Open playwebac.com with Soulclaim selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Soulclaim?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported Soulclaim lately.
+
+### Do I need the game files or an old client for Soulclaim?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# The Tower: Asheron's Call server
+
+URL: https://playwebac.com/servers/the-tower/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+The Tower is a PvE Asheron's Call server running the end-of-retail game on ACE. You can play it in your browser with webAC: there's no client to install and no game files to download.
+
+Roguelite experience. Climb The Tower, defeat the bosses, and find the secrets within. Linear progression. WIP.
+The Tower, in its own words
+
+## The Tower at a glance
+
+The Tower: era, rules, players and links
+
+| Era | End of retail What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Yes |
+
+| Discord | The Tower on Discord |
+
+## How to play on The Tower
+
+- Open playwebac.com with The Tower selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on The Tower. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+The Tower runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.
+
+Every world has its own rules on accounts per person and on automation. Read The Tower's on its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other end of retail worlds
+
+Coldeve, InfiniteLeaftide, Conquest, Reefcull, JawnTide, PortalStorm, DreamWeave and Sundering. See every server.
+
+## Questions
+
+### How do I play on The Tower?
+Open playwebac.com with The Tower selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on The Tower?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported The Tower lately.
+
+### Do I need the game files or an old client for The Tower?
+Not with webAC: it streams the game data as you play and your browser caches it. The original client needs its own install plus 1.4 GB of game files.
+
+---
+
+# Unfamiliar Shores: Asheron's Call server
+
+URL: https://playwebac.com/servers/unfamiliar-shores/
+Last updated: 2026-12-29
+
+Player count and status as of 14:56 UTC, 29 December 2026. This page refreshes them live when it can.
+
+Unfamiliar Shores is a PvE Asheron's Call server running the classic Dark Majesty era on ACE. You can play it in your browser with webAC, in beta: there's no client to install and no game files to download.
+
+Pvp Focused Custom Content CustomDM Client with Modes Softcore, Hardcore Pk/Npk, Solo Self Found
+Unfamiliar Shores, in its own words
+
+## Unfamiliar Shores at a glance
+
+Unfamiliar Shores: era, rules, players and links
+
+| Era | Dark Majesty (classic) What the eras are |
+
+| Rules | PvE |
+
+| Server software | ACE |
+
+| Players online | – counted by the TreeStats plugin, so the real number is higher; a dash means no recent count |
+
+| Works in webAC | Offline now |
+
+| Discord | Unfamiliar Shores on Discord |
+
+## How to play on Unfamiliar Shores
+
+- Open playwebac.com with Unfamiliar Shores selected in a current Chrome, Edge, Firefox or Safari on a desktop or laptop.
+
+- Log in with your account on Unfamiliar Shores. No account yet? Type the name and password you want: many worlds create the account the first time you log in.
+
+- Create a character, or pick one you already have, and press Enter.
+
+Unfamiliar Shores runs the world before Throne of Destiny, with the classic skills and loot. webAC loads the classic game data for you; with the original client you would need this server's own classic files.
+
+Every world has its own rules on accounts per person and on automation. Read Unfamiliar Shores's on its Discord.
+
+New, or coming back after years away? How to play Asheron's Call today compares the ways to play.
+
+## Other Dark Majesty worlds
+
+Seedsow, Dark Destiny, Dekarutide and Snowreap. See every server.
+
+## Questions
+
+### How do I play on Unfamiliar Shores?
+Open playwebac.com with Unfamiliar Shores selected, log in with your account there, and create or pick a character. Nothing is installed.
+
+### How many people play on Unfamiliar Shores?
+There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported Unfamiliar Shores lately.
+
+### Do I need the game files or an old client for Unfamiliar Shores?
+Not with webAC: it streams the classic game data as you play and your browser caches it. The original client needs its own install and this server's classic files.

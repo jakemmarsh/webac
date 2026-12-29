@@ -53,7 +53,7 @@ import { setServerTranslucency, setObjectTranslucency, TRANSLUCENCY_KEY, TRANSLU
 import { RateLimitedWarn } from '../utils/RateLimitedWarn.js';
 import { updateWorldObjectFigures } from './recordFigures.js';
 import { NONVISIBLE_OBJECT_DESTRUCTION_TIME, SERVER_FORGET_SKEW } from './ObjectMaint.js';
-import { MISSILE_REACH_M, behindRank, drawnBehind, shootsFromAfar, swingFrom, swingReach, type BehindEvidence, type ChaserPlacing } from './AttackReach.js';
+import { MISSILE_REACH_M, behindRank, drawnBehind, isMissileStyle, shootsFromAfar, swingFrom, swingReach, type BehindEvidence, type ChaserPlacing } from './AttackReach.js';
 import type { SentPlace } from './SentPlaces.js';
 import { AnimatedEntity, collectPartObjects, applyPartTransforms } from '../animation/AnimatedEntity.js';
 import { AnimationPlayer } from '../animation/AnimationPlayer.js';
@@ -402,6 +402,8 @@ export interface ServerObject {
    * the style keeps its old one. Unset: the server has sent it no motion.
    */
   motionStyle?: number;
+  /** When that style last went from a missile one to another (performance.now() ms); telemetry only. */
+  missileStyleLeftAt?: number;
   /** Its last motion with StickToObject (a melee swing at that object): whom, and when (performance.now() ms). */
   swungAt?: { guid: number; at: number };
   /**
@@ -630,6 +632,8 @@ export interface FarAttacker extends ChaserPlacing {
   sent: { dist: number; agoMs: number; moved: number } | null;
   /** The server's last place for it, up or down from the player (m, signed). */
   serverDz: number | null;
+  /** Since its last server aim when that was at someone else, and since it last stood in a missile style (0: it does now). */
+  otherAimAgoMs: number | null; missileStyleAgoMs: number | null;
   /** OBS.eor-chaser-dropped-a-floor — our copy last walked off an edge by itself: how far under it is drawn (m), how long ago (ms). Null: never. */
   fell: { m: number; agoMs: number } | null;
 }
@@ -651,6 +655,8 @@ export interface AttackerCensus {
   far?: FarAttacker | null;
   /** TELEM.attacker-lost-place — the nearest `lost` one that still has a cell: metres off, up or down, its cell, ms since the server placed it, whether it shoots or throws. */
   nearestLost?: { dist: number; dz: number; cell: number; placedAgoMs: number | null; shoots: boolean } | null;
+  /** TELEM.attacker-released-place — the nearest `released` one: metres off where it was last placed, ms since we let it go. */
+  nearestReleased?: { dist: number; agoMs: number | null } | null;
 }
 /** Removals in one maintenance pass at or above this are reported. */
 export const BULK_REMOVAL_REPORT = 5;
@@ -2683,6 +2689,8 @@ export class ServerObjectManager {
    * of again (a monster that died out of sight) stays gone.
    */
   private maintReleased = new Map<number, CreateObjectData>();
+  /** When each was let go (TELEM.attacker-released-place). */
+  private readonly maintReleasedAt = new WeakMap<CreateObjectData, number>();
   /** The records ObjectMaint let go and still keeps (TELEMETRY.objsend-diagnostics counts them). */
   releasedRecords(): IterableIterator<CreateObjectData> { return this.maintReleased.values(); }
   /** Most released records kept (oldest dropped first). */
@@ -2714,6 +2722,7 @@ export class ServerObjectManager {
     const g = obj.guid >>> 0;
     this.maintReleased.delete(g);
     this.maintReleased.set(g, rec);
+    this.maintReleasedAt.set(rec, performance.now());
     while (this.maintReleased.size > ServerObjectManager.MAINT_RELEASED_MAX) {
       const oldest = this.maintReleased.keys().next().value;
       if (oldest === undefined) break;
@@ -2825,11 +2834,19 @@ export class ServerObjectManager {
       else if (o.lostCell || o.outOfWorld) { c.lost++; if (!o.outOfWorld) lost.push(o); }
       else { c.live++; live.push(o); }
     }
-    for (const r of this.maintReleased.values()) if ((r.itemType & ItemType.Creature) !== 0 && r.name.toLowerCase() === k) { c.released++; c.wcid ||= r.weenieClassId >>> 0; }
+    const me = this.localPlayerPosition?.();
+    for (const r of this.maintReleased.values()) {
+      if ((r.itemType & ItemType.Creature) === 0 || r.name.toLowerCase() !== k) continue;
+      c.released++;
+      c.wcid ||= r.weenieClassId >>> 0;
+      if (!me || !r.position) continue;
+      const at = acPositionToWorld(r.position), dist = Math.hypot(at.x - me.x, at.z - me.z, at.y - (me.y ?? 0));
+      const since = this.maintReleasedAt.get(r);
+      if (!c.nearestReleased || dist < c.nearestReleased.dist) c.nearestReleased = { dist, agoMs: since === undefined ? null : Math.max(0, performance.now() - since) };
+    }
     const gone = this.creatureGone.get(k);
     if (gone) { c.goneMs = Math.max(0, Math.round(performance.now() - gone.at)); c.goneBy = gone.by; c.wcid ||= gone.wcid; }
     c.far = this.farAttacker(live);
-    const me = this.localPlayerPosition?.();
     if (me) for (const o of lost) {
       const dz = o.worldY - (me.y ?? 0), dist = Math.hypot(o.worldX - me.x, o.worldZ - me.z, dz);
       if (c.nearestLost && c.nearestLost.dist <= dist) continue;
@@ -2845,8 +2862,10 @@ export class ServerObjectManager {
   private noteChase(mover: ServerObject, parsed: ParsedMovementData, live: boolean): void {
     const now = performance.now();
     // A state that names no style is in retail's default, NonCombat; a MoveTo / TurnTo without one leaves it.
+    const wasShooter = isMissileStyle(mover.motionStyle);
     if (parsed.styleIndex > 0) mover.motionStyle = motionStanceFromIndex(parsed.styleIndex);
     else if (parsed.movementType === 0) mover.motionStyle = MotionStance.NonCombat;
+    if (wasShooter && !isMissileStyle(mover.motionStyle)) mover.missileStyleLeftAt = now;
     if (parsed.movementType === 0) {
       if (live && parsed.stickyObject) mover.swungAt = { guid: parsed.stickyObject >>> 0, at: now };
       if (mover.chase && mover.moveTo?.isMovingTo()) mover.chase.endedAt = now;
@@ -2913,6 +2932,8 @@ export class ServerObjectManager {
         sent: sent.map((s) => ({ dist: Math.hypot(at.x - s.x, at.y - s.y, at.z - s.z), agoMs: s.agoMs, moved: Math.hypot(me.x - s.x, me.z - s.y, myY - s.z) }))
           .sort((a, b) => a.dist - b.dist)[0] ?? null,
         serverDz: p ? p.worldY - myY : null,
+        otherAimAgoMs: o.chase && !chase ? Math.max(0, now - o.chase.orderAt) : null,
+        missileStyleAgoMs: isMissileStyle(o.motionStyle) ? 0 : o.missileStyleLeftAt === undefined ? null : Math.max(0, now - o.missileStyleLeftAt),
         fell: o.physics?.leftEdge ? { m: o.physics.leftEdge.z - o.worldY, agoMs: Math.max(0, now - o.physics.leftEdge.at * 1000) } : null,
       };
       const by = best ? behindRank(far.evidence) - behindRank(best.evidence) || Number(best.aimAgoMs !== null) - Number(far.aimAgoMs !== null) || far.drawn - best.drawn : -1;

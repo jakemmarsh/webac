@@ -2,18 +2,18 @@
  * The page's planned handover on a bridge deploy (packages/renderer/src/session/DrainHandover.ts):
  * it hands the session over only at a safe moment, retries an attempt that left the session in
  * place, never hands over in danger, and reports each move ('handover' preworld outcome) with
- * its time, why ('safe' / 'hard_cut') and how ('adopt' / 'relogin').
+ * its time, why ('safe' / 'last_chance' / 'hard_cut' / 'dropped') and how ('adopt' / 'relogin').
  *
  * Also the reporter's side (telemetry/PreworldReporter.ts handover) and that the bridge keeps
  * exactly what the page sends (clientPreworld.ts).
  */
 import { describe, expect, it } from 'vitest';
 import {
-  DrainHandover, handoverBlocker, handoverBlockers, HANDOVER_ANY_MOMENT_MS, HANDOVER_COMBAT_QUIET_MS, HANDOVER_HEALTHY,
+  DrainHandover, handoverBlocker, handoverBlockers, HANDOVER_ANY_MOMENT_MS, HANDOVER_COMBAT_QUIET_MS, HANDOVER_CUT_SLACK_MS, HANDOVER_HEALTHY,
   HANDOVER_LAST_CHANCE_MS, HANDOVER_POLL_MS, HANDOVER_SAFE_HOLD_MS, HANDOVER_SPREAD_MS, HANDOVER_YIELD_MAX_MS, type HandoverSafety,
 } from '../packages/renderer/src/session/DrainHandover';
 import { PreworldReporter } from '../packages/renderer/src/telemetry/PreworldReporter';
-import { sanitizeClientPreworld } from '../services/ws-tcp-bridge/src/clientPreworld';
+import { HANDOVER_REASONS, sanitizeClientPreworld } from '../services/ws-tcp-bridge/src/clientPreworld';
 import { HANDOVER_RETRY_MS } from '../packages/renderer/src/session/RetryPolicy';
 
 const calm = (): HandoverSafety => ({
@@ -250,6 +250,26 @@ describe('the last chance before the drain\'s hard cut (BUG.handover-hard-cut-in
     h.d.onEnteredWorld();
     // Only new: the report says what kept it.
     expect(h.reports).toEqual([{ reason: 'hard_cut', path: 'relogin', ms: 9_000, blockers: ['combat_stance', 'hostile'] }]);
+  });
+
+  it('a connection lost well before the cut the bridge named is a drop of its own; at the cut, and after it, the hard cut', () => {
+    const at = (beforeCut: number) => {
+      const h = harness({ ...fighting, hostilesSeeking: 1 });
+      const cut = h.now + DRAIN_MS;
+      h.d.onDraining(false, DRAIN_MS);
+      h.run(cut - beforeCut - h.now);
+      h.d.onSessionDropped();
+      h.run(5_000);
+      h.d.onEnteredWorld();
+      return h.reports.map((r) => [r.reason, r.path]);
+    };
+    expect(at(DRAIN_MS - 1_000)).toEqual([['dropped', 'relogin']]);
+    expect(at(HANDOVER_CUT_SLACK_MS + 1_000)).toEqual([['dropped', 'relogin']]);
+    expect(at(HANDOVER_CUT_SLACK_MS)).toEqual([['hard_cut', 'relogin']]);
+    expect(at(0)).toEqual([['hard_cut', 'relogin']]);
+    // A tab frozen through the cut finds out late.
+    expect(at(-20 * 60_000)).toEqual([['hard_cut', 'relogin']]);
+    expect(HANDOVER_REASONS).toContain('dropped');
   });
 
   it('earlier failures, or having given up on them, do not keep the last chance from being tried', () => {

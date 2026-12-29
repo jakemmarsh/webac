@@ -52,8 +52,8 @@ function client() {
     som,
     /** A frame's upkeep: the viewer's dungeon cell (undefined outdoors) and the cells in sight. */
     at: (t: number, viewer: number | undefined, ...sight: number[]) => { now = t; som.updateObjectMaint((id) => sight.includes(id >>> 0), t, viewer); },
-    create: (cell: number, instance = 1, positionTs = 1) => {
-      const w = new Bytes().u32(GATEWAY).raw([0x11, 0, 0, 0]).u32(0x1 | 0x8000).u32(0x408).u32(cell);
+    create: (cell: number, instance = 1, positionTs = 1, guid = GATEWAY) => {
+      const w = new Bytes().u32(guid).raw([0x11, 0, 0, 0]).u32(0x1 | 0x8000).u32(0x408).u32(cell);
       for (const f of [10, 50, 0, 1, 0, 0, 0]) w.f32(f);
       w.u32(0x02000001);
       for (const t of [positionTs, 0, 0, 0, 0, 0, 0, 0, instance]) w.u16(t);
@@ -81,6 +81,19 @@ describe('a portal that ran out while we were away is not shown again', () => {
     for (let t = 1; t < 90; t++) k.at(t, NEXT, NEXT);
     k.at(90, undefined, TOWN);
     expect(k.som.getObject(GATEWAY)).toBeUndefined();
+  });
+
+  // JawnTide 2026-12-29 12:56Z: a mage left a gatekeeper by his teleport, guarded one dungeon spot for 30 min and recalled.
+  // The town had unloaded meanwhile, so the server made him anew under another guid, and the old one stood there, deaf.
+  it('an NPC the server re-made under a new guid while we guarded one dungeon spot is there once, not twice', () => {
+    const k = client();
+    k.create(TOWN);
+    k.at(0, undefined, TOWN);
+    for (let t = 1; t < 20; t++) k.at(t, ROOM, ROOM);
+    for (let t = 20; t < 1800; t += 5) k.at(t, NEXT, NEXT);
+    k.create(TOWN, 1, 1, GATEWAY + 1);
+    k.at(1800, undefined, TOWN);
+    expect([...k.som.getAllObjects().values()].filter((o) => !o.lostCell).map((o) => o.guid >>> 0)).toEqual([GATEWAY + 1]);
   });
 
   it('a dungeon: out of its sight, idle past the 25 s, one step back', () => {

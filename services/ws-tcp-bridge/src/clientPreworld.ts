@@ -36,11 +36,12 @@ export type PreworldScreen = typeof PREWORLD_SCREENS[number];
 /**
  * A draining bridge's session moving to the new deployment (outcome 'handover'): why it moved —
  * 'safe' (the page found a safe moment and handed it over), 'last_chance' (it found none and moved anyway
- * shortly before the drain's cap) or 'hard_cut' (the cap closed it, and the page's resume brought it back) — and how: 'adopt' (the new bridge took the session's
- * socket over; the server never saw a change) or 'relogin' (a fresh login and enter).
+ * shortly before the drain's cap), 'hard_cut' (the cap closed it, and the page's resume brought it back) or
+ * 'dropped' (the connection ended well before the cap, and the resume brought it back) — and how: 'adopt' (the new
+ * bridge took the session's socket over; the server never saw a change) or 'relogin' (a fresh login and enter).
  */
-export const HANDOVER_REASONS = ['safe', 'last_chance', 'hard_cut'] as const;
-/** What kept a 'last_chance' or 'hard_cut' from a safe moment (the page's DrainHandover HandoverBlocker). */
+export const HANDOVER_REASONS = ['safe', 'last_chance', 'hard_cut', 'dropped'] as const;
+/** What kept a 'last_chance', 'hard_cut' or 'dropped' from a safe moment (the page's DrainHandover HandoverBlocker). */
 export const HANDOVER_BLOCKERS = [
   'entering', 'portal_space', 'dead', 'combat_stance', 'recent_combat', 'hostile', 'trade', 'vendor', 'dialog',
 ] as const;

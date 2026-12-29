@@ -24,10 +24,11 @@
  * portal space and death still wait: each is over in seconds. A bridge that
  * doesn't say (an older one) leaves everything as it was, and a session that
  * still doesn't move takes the drain's hard cut: the page's automatic resume
- * brings it back (reported as 'hard_cut').
+ * brings it back (reported as 'hard_cut'). A connection that ends well before the
+ * cut the notice named (HANDOVER_CUT_SLACK_MS) went for its own reasons: 'dropped'.
  *
  * Telemetry: one 'handover' preworld outcome per move, with how long it took,
- * why ('safe' / 'last_chance' / 'hard_cut'), what stood in the way of a safe
+ * why ('safe' / 'last_chance' / 'hard_cut' / 'dropped'), what stood in the way of a safe
  * moment (`blockers`, the last two) and how ('adopt': the socket moved; 'relogin':
  * the resume logged back in), and `yieldedMs` when a running macro held for it.
  *
@@ -43,6 +44,9 @@
 import type { HandoverResult } from '@ac/network';
 import type { HandoverPath, HandoverReason } from '../telemetry/PreworldReporter.js';
 import { HANDOVER_RETRY_MS } from './RetryPolicy.js';
+
+/** A drop this near the cut the bridge named (ms) is the cut: `leftMs` was minutes ago, and the close takes a moment to arrive. */
+export const HANDOVER_CUT_SLACK_MS = 10_000;
 
 /** What the page knows about the character's situation right now. */
 export interface HandoverSafety {
@@ -319,9 +323,13 @@ export class DrainHandover {
     this.nextTryAt = this.host.now() + HANDOVER_RETRY_MS[this.failures++];
   }
 
-  /** The session ended (not deliberately): while draining, that is the hard cut (or a drop), and the resume follows. */
+  /**
+   * The session ended (not deliberately) while draining, and the resume follows: the hard cut, unless the notice said when
+   * that comes and this is well before it (the player's network, a sleeping laptop, the game server: 'dropped').
+   */
   onSessionDropped(): void {
-    if (this.draining && !this.dropped) this.dropped = { at: this.host.now(), reason: 'hard_cut', yieldedMs: this.yieldedMs(), blockers: this.lastBlockers };
+    const early = this.cutAt !== null && this.cutAt - this.host.now() > HANDOVER_CUT_SLACK_MS;
+    if (this.draining && !this.dropped) this.dropped = { at: this.host.now(), reason: early ? 'dropped' : 'hard_cut', yieldedMs: this.yieldedMs(), blockers: this.lastBlockers };
     this.stop();
   }
 

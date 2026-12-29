@@ -1076,6 +1076,12 @@ export function chatKindOf(type: number | undefined, text: string): AgentChatKin
 }
 
 const RING = 400;
+/** Tells you have not been shown that outlive the ring (push): a long fight sends 400 lines in a minute or two. */
+const UNREAD_TELLS_KEPT = 20;
+/** Somebody else's tell to you, as a chat event words it (your own echo is "(tell) You tell …"). */
+const TELL_TO_YOU = /^\(tell\) (?!You tell\b)/;
+/** Words somebody else said to you or on a channel: "(channel) [Fellowship] Ann says, …"; never your own. */
+const OTHERS_WORDS = /^\((?:say|tell|channel)\) (?!(?:\[[^\]]*\] )?You (?:say|tell)\b)/;
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 /** A drop's height as said: to the tenth (a 1.7 m step-down read "a 2 m drop" beside observe's 1.7 m, 2026-10-17). */
@@ -1513,8 +1519,9 @@ export class AgentApi {
   private events: AgentEvent[] = [];
   private chatCursor = 0;
   /**
-   * Chat lines past chatCursor a wait has already handed the player (by seq): observe's "chat/log since last look"
-   * leaves them out, so each line reaches the player once. A wait gave Arcanist Bulwark's "Three in a row on me…"
+   * Chat lines past chatCursor the player has already been shown (by seq), by a wait or on an action's answer
+   * (tellsHead): observe's "chat/log since last look" leaves them out, so each line reaches the player once. A wait
+   * gave Arcanist Bulwark's "Three in a row on me…"
    * (seq 2253) and his next observe printed it again as new (Mountain Keep, 2026-10-17 10:10:56 / 10:12:01Z).
    */
   private chatByWait = new Set<number>();
@@ -1526,7 +1533,7 @@ export class AgentApi {
   private motionStopAt = -Infinity;
   /** A walk / use / attack task is still in flight (it keeps driving the keys between calls). */
   get hasTask(): boolean { return this.task !== null; }
-  private waiters: Array<{ filter: AgentWaitFilter; since: number; resolve: (e: AgentEvent[]) => void; timer: ReturnType<typeof setTimeout> }> = [];
+  private waiters: Array<{ filter: AgentWaitFilter; since: number; resolve: (e: AgentEvent[]) => void; timer: ReturnType<typeof setTimeout>; /** Leaves out chat already shown (chatByWait). */ unshown?: boolean }> = [];
   private lastHealthFrac = 1;
   private lastHealthCur: number | null = null;
   /** Stamina at the last tick, for the exhausted alarm (stamina reaching 0). */
@@ -2251,14 +2258,18 @@ export class AgentApi {
     }
     const e: AgentEvent = { seq: ++this.seqN, t: Math.round(this.host.now()), type, text, ...(guid !== undefined ? { guid } : {}), ...(chatType !== undefined ? { chatType } : {}), ...(fellow !== undefined ? { fellow } : {}) };
     this.events.push(e);
-    if (this.events.length > RING) this.events.splice(0, this.events.length - RING);
+    if (this.events.length > RING) {
+      const out = this.events.splice(0, this.events.length - RING);
+      const kept = this.agentRunning() ? out.filter((x) => this.unreadTell(x)).slice(-UNREAD_TELLS_KEPT) : [];
+      if (kept.length) this.events.unshift(...kept);
+    }
     if (type === 'target-died' && guid !== undefined) this.noteDead(guid);
     if (this.stale(e)) return;
     for (const w of [...this.waiters]) {
       if (e.seq > w.since && this.matches(e, w.filter)) {
         // Only with something to hand back: a wait woken by an event deliverable leaves out (a task-done its call had
         // already answered) sleeps on, rather than answering "(nothing within …)" at once.
-        const out = this.deliverable(this.events.filter((x) => x.seq > w.since && this.matches(x, w.filter)));
+        const out = this.deliverable(this.events.filter((x) => x.seq > w.since && !(w.unshown && this.chatByWait.has(x.seq)) && this.matches(x, w.filter)));
         if (!out.length) continue;
         clearTimeout(w.timer);
         this.dropWaiter(w);
@@ -3122,8 +3133,11 @@ export class AgentApi {
   }
 
   pushChat(text: string, type?: number, plugin?: string): void {
-    const clean = text.replace(/\s+$/, '');
+    let clean = text.replace(/\s+$/, '');
     if (!clean) return;
+    // AGENT.own-character-orders — a player's words are one line here, whatever their client sent: a line break inside
+    // them could pass for a "(tell) <somebody else> tells you" line of its own. The chat window keeps the text as it came.
+    if (!plugin && AgentApi.spokenLine(clean, type)) clean = clean.replace(/\s*[\r\n\v\f\u0085\u2028\u2029]+\s*/g, ' ');
     // AGENT.idle-no-agent-work — no agent running: the line goes on the event ring as it is (UtilityBelt's game events
     // read its death-drop line), and only the victim line is read (the death event names its killer). The rest (buffs and
     // gear casts and your corpses kept in storage, boosts, locked doors, attackers, spells at you) is the agent's.
@@ -4197,8 +4211,9 @@ export class AgentApi {
       this.fellowHealth.set(f.guid, { frac, cur: f.health.cur });
       if (!last) continue;
       const pctF = (x: number): string => `${Math.round(x * 100)}%`;
-      if (frac < AgentApi.FELLOW_LOW_DEFAULT && last.frac >= AgentApi.FELLOW_LOW_DEFAULT) this.pushVital('fellow-low', `${f.name}'s health ${f.health.cur}/${f.health.max} (${pctBelowText(frac * 100, Math.round(AgentApi.FELLOW_LOW_DEFAULT * 100))}), below ${pctF(AgentApi.FELLOW_LOW_DEFAULT)}; they are ${this.fellowWhere(f.guid, me)}`, { k: 'health', mark: AgentApi.FELLOW_LOW_DEFAULT, fellow: f.guid });
-      else if (last.cur - f.health.cur > f.health.max * AgentApi.BIG_DROP_FRAC && f.health.cur > 0) this.pushVital('fellow-low', `${f.name}'s health fell ${last.cur} → ${f.health.cur} of ${f.health.max} at once (−${pctF((last.cur - f.health.cur) / f.health.max)}); they are ${this.fellowWhere(f.guid, me)}`, { k: 'health', mark: Math.min(1, last.cur / f.health.max), fellow: f.guid, hit: true });
+      const bigHit = last.cur - f.health.cur > f.health.max * AgentApi.BIG_DROP_FRAC && f.health.cur > 0;
+      if (frac < AgentApi.FELLOW_LOW_DEFAULT && last.frac >= AgentApi.FELLOW_LOW_DEFAULT) this.pushVital('fellow-low', `${f.name}'s health ${f.health.cur}/${f.health.max} (${pctBelowText(frac * 100, Math.round(AgentApi.FELLOW_LOW_DEFAULT * 100))}), below ${pctF(AgentApi.FELLOW_LOW_DEFAULT)}; they are ${this.fellowWhere(f.guid, me)}`, { k: 'health', mark: AgentApi.FELLOW_LOW_DEFAULT, fellow: f.guid, ...(bigHit ? { hit: true, crossed: true } : {}) });
+      else if (bigHit) this.pushVital('fellow-low', `${f.name}'s health fell ${last.cur} → ${f.health.cur} of ${f.health.max} at once (−${pctF((last.cur - f.health.cur) / f.health.max)}); they are ${this.fellowWhere(f.guid, me)}`, { k: 'health', mark: Math.min(1, last.cur / f.health.max), fellow: f.guid, hit: true });
       for (const w of [...this.waiters]) {
         const mark = w.filter.fellowBelow;
         if (mark == null || frac >= mark) continue;
@@ -4674,6 +4689,16 @@ export class AgentApi {
       const s = this.selfNow();
       return f.healthBelow != null && !!s && s.health.max > 0 && this.vitalEvents.get(e.seq)?.k === 'health' && s.health.current / s.health.max < f.healthBelow;
     }
+    // A mark of the wait's own replaces the default one: a fellow_below=0.55 wait woke at 60% all the same (so did
+    // vitals_below=0.4). One hit that took over a quarter of the health still wakes it whatever the mark.
+    if (e.type === 'fellow-low' && f.fellowBelow != null) {
+      const v = this.vitalEvents.get(e.seq);
+      if (v && !v.hit && !((this.fellowHealth.get(v.fellow!)?.frac ?? 1) < f.fellowBelow)) return false;
+    }
+    if (e.type === 'vitals-low' && f.healthBelow != null) {
+      const v = this.vitalEvents.get(e.seq), s = this.selfNow();
+      if (v?.k === 'health' && !v.hit && s && s.health.max > 0 && s.health.current / s.health.max >= f.healthBelow) return false;
+    }
     const types = f.types?.filter((t) => !(f.chatMatch && t === 'chat')) ?? [];
     // A vital mark given is a vitals-low wait too.
     if ((f.healthBelow != null || f.manaBelow != null || f.staminaBelow != null) && types.length && !types.includes('vitals-low')) types.push('vitals-low');
@@ -4712,14 +4737,22 @@ export class AgentApi {
    * explicit sinceSeq still wins, unless it is from before a page reload (the
    * event numbers restarted: newer than any event now), when the player's
    * last look is used instead.
+   *
+   * Words people said that you have not been shown wake it too, however old (AGENT.partner-missed-tells, 2026-12-29): a
+   * wait for a task's end handed back an event newer than a tell it had not asked for, the last look moved past the tell,
+   * and no later wait returned it: a partner's three orders by tell went unread in one hunt. "Shown" is chatCursor and
+   * chatByWait, observe's own record; a tell an action's answer carried (tellsHead) is shown, and wakes nothing again.
    */
   async wait(filter: AgentWaitFilter = {}, timeoutMs = 20_000): Promise<AgentEvent[]> {
     const asked = filter.sinceSeq;
-    const since = asked !== undefined && asked !== null && asked <= this.seqN ? asked : Math.min(this.lookSeq, this.seqN);
+    const fromLook = asked === undefined || asked === null || asked > this.seqN;
+    const since = fromLook ? Math.min(this.lookSeq, this.seqN) : asked;
     const start = this.host.now();
     // Events an earlier wait passed over (it asked for other types; `unheard`) are still news to this one.
-    const carried = this.unheard.size ? this.deliverable(this.events.filter((e) => (e.seq > since || this.unheard.has(e.seq)) && this.matches(e, filter))) : [];
-    let evs = carried.length ? carried : await this.waitFor({ ...filter, sinceSeq: since }, timeoutMs);
+    const carried = this.deliverable(this.events.filter((e) => ((e.seq > since && !(fromLook && this.chatByWait.has(e.seq))) || this.unheard.has(e.seq) || (fromLook && this.unreadWords(e, filter))) && this.matches(e, filter)));
+    let evs = carried.length ? carried : await this.waitFor({ ...filter, sinceSeq: since }, timeoutMs, fromLook);
+    // Asked for something else and nothing of it came: a tell you have not been shown is not "(nothing within …)".
+    if (!evs.length && fromLook) evs = this.events.filter((e) => this.unreadTell(e));
     // A portal wait answered only by the trip's start ("entered portal space") while you are still in portal space is
     // waiting for the arrival: the use already said you went in ("ac_wait types=portal for the arrival"). It answered
     // at once with the last trip's "arrived" and this one's "entered", unread since, and observe then showed portal
@@ -4748,6 +4781,7 @@ export class AgentApi {
     }
     const oldest = this.events[0]?.seq ?? 0;
     for (const s of this.unheard) if (s < oldest) this.unheard.delete(s);
+    for (const s of this.chatByWait) if (s < oldest) this.chatByWait.delete(s);
     this.lookSeq = look;
     for (const e of evs) if (e.type === 'chat' && e.seq > this.chatCursor) this.chatByWait.add(e.seq);
     if (!evs.length) { const quiet = this.routineMovedText(start); return quiet ? [{ seq: since, t: Math.round(this.host.now()), type: 'now', text: quiet }] : evs; }
@@ -4763,9 +4797,46 @@ export class AgentApi {
    * dead or gone since is left out), or the player's own observe shows how things stand now.
    */
   private unheard = new Set<number>();
-  /** The event types kept in `unheard`: a task's end, and what came at you. Chat is the observe's; the rest is state an observe shows. */
+  /** The event types kept in `unheard`: a task's end, and what came at you. Chat has its own record (unreadWords); the rest is state an observe shows. */
   static readonly CARRIED_EVENTS: ReadonlySet<AgentEvent['type']> = new Set(['task-done', 'attacked', 'aggro', 'attackers-up', 'cast-at-you', 'target-died',
     'supplies-low', 'gear', 'pack-full', 'routine', 'level-up']);
+
+  /** Chat the player has not been shown: past their last observe, and handed back by no wait or answer since. */
+  private unreadChat(e: AgentEvent): boolean {
+    return e.type === 'chat' && !e.plugin && e.seq > this.chatCursor && !this.chatByWait.has(e.seq);
+  }
+  /** A tell somebody sent you that you have not been shown. */
+  private unreadTell(e: AgentEvent): boolean { return this.unreadChat(e) && TELL_TO_YOU.test(e.text); }
+  /**
+   * The unread chat a wait hands back from before the last look: tells, whatever it asked for that takes one; other
+   * people's speech and channel lines only when it asked for chat (a partner's /f line by chat_match). The game's own
+   * lines (combat, loot, spells) stay the observe's.
+   */
+  private unreadWords(e: AgentEvent, f: AgentWaitFilter): boolean {
+    return this.unreadTell(e) || (!!(f.chatMatch || f.types?.includes('chat')) && this.unreadChat(e) && OTHERS_WORDS.test(e.text));
+  }
+
+  /** The most tells one answer carries (tellsHead); the rest stay unread and are counted. */
+  static readonly ANSWER_TELLS_MAX = 5;
+  /**
+   * The tells you have not been shown, for the head of an action's answer, oldest first and worded as a wait words them;
+   * null with none. A follow or a list of casts runs for minutes, and a partner's "stop, heal me" sent meanwhile was in no
+   * answer. The ones printed are shown (chatByWait); one the answer's own text quotes (`said`: an NPC's reply to a use) is
+   * shown by it.
+   */
+  private tellsHead(said: string): string | null {
+    const unread: AgentEvent[] = [];
+    for (const e of this.events) {
+      if (!this.unreadTell(e)) continue;
+      if (said.includes(e.text.replace(/^\(tell\) /, ''))) this.chatByWait.add(e.seq); else unread.push(e);
+    }
+    if (!unread.length) return null;
+    const out = unread.slice(0, AgentApi.ANSWER_TELLS_MAX), more = unread.length - out.length;
+    for (const e of out) this.chatByWait.add(e.seq);
+    const now = this.host.now();
+    return [`UNREAD TELL${unread.length === 1 ? '' : `S (${unread.length}, oldest first${more ? `; ${more} more not shown here: ac_wait types=tell` : ''})`}:`,
+      ...out.map((e) => `${e.text} (${Math.max(0, Math.round((now - e.t) / 1000))} s ago)`)].join('\n');
+  }
 
   /**
    * For the player's observe: the tasks that ended since their last look and were not handed to a wait, each with how
@@ -4913,12 +4984,12 @@ export class AgentApi {
   }
 
   /** Resolve with the matching events as soon as one arrives (or [] after timeoutMs). */
-  waitFor(filter: AgentWaitFilter = {}, timeoutMs = 20_000): Promise<AgentEvent[]> {
+  waitFor(filter: AgentWaitFilter = {}, timeoutMs = 20_000, unshown = false): Promise<AgentEvent[]> {
     const since = filter.sinceSeq ?? this.seqN;
-    const already = this.deliverable(this.events.filter((e) => e.seq > since && this.matches(e, filter)));
+    const already = this.deliverable(this.events.filter((e) => e.seq > since && !(unshown && this.chatByWait.has(e.seq)) && this.matches(e, filter)));
     if (already.length) return Promise.resolve(already);
     return new Promise((resolve) => {
-      const w = { filter, since, resolve, timer: setTimeout(() => { this.dropWaiter(w); resolve([]); }, timeoutMs) };
+      const w = { filter, since, resolve, timer: setTimeout(() => { this.dropWaiter(w); resolve([]); }, timeoutMs), ...(unshown ? { unshown } : {}) };
       this.waiters.push(w);
       const s = this.selfNow();
       if (s && (filter.healthBelow != null || filter.manaBelow != null || filter.staminaBelow != null)) { this.vitalWaitStart.set(w, this.vitalFracs(s)); this.checkVitalWaits(s); }
@@ -6135,7 +6206,9 @@ export class AgentApi {
     const me = this.me();
     const tg = this.host.targetGuid();
     const tobj = tg ? this.host.object(tg) : null;
-    const chatEvents = this.events.filter((e) => e.type === 'chat' && e.seq > this.chatCursor && !this.chatByWait.has(e.seq)).slice(-40);
+    const unseen = this.events.filter((e) => e.type === 'chat' && e.seq > this.chatCursor && !this.chatByWait.has(e.seq));
+    // The last 40 lines, and any tell to you from before them: this look counts them all as read.
+    const chatEvents = [...unseen.slice(0, -40).filter((e) => this.unreadTell(e)), ...unseen.slice(-40)];
     this.chatCursor = this.seqN;
     this.chatByWait.clear();
     this.lookSeq = this.seqN;
@@ -21154,16 +21227,18 @@ export class AgentApi {
     for (const k of AgentApi.HELD_REFUSED) {
       const f = s[k] as (...a: unknown[]) => unknown;
       const inPortal = (): boolean => this.host.screen() === 'portal-space';
+      const go = (a: unknown[]): unknown => {
+        const held = this.arrivalHeldText();
+        return held ? { ok: false, message: `not done: ${held}` } : f(...a);
+      };
       s[k] = (...a: unknown[]): unknown => {
         if (AgentApi.PORTAL_WAITED.includes(k) && inPortal()) {
           return (async () => {
             for (let i = 0; i < AgentApi.USE_ARRIVAL_WAIT_MS / 200 && inPortal(); i++) await sleep(200);
-            return inPortal() ? { ok: false, message: 'not done: you are still in portal space, where nothing moves you. ac_wait types=portal for the arrival, then ask again' } : (s[k] as (...b: unknown[]) => unknown)(...a);
+            return inPortal() ? { ok: false, message: 'not done: you are still in portal space, where nothing moves you. ac_wait types=portal for the arrival, then ask again' } : go(a);
           })();
         }
-        const held = this.arrivalHeldText();
-        if (held) return { ok: false, message: `not done: ${held}` };
-        return f(...a);
+        return go(a);
       };
     }
     // One that failed while held says so (in the answer's own last step below: no later for a free character).
@@ -21174,7 +21249,13 @@ export class AgentApi {
       return held && !/has not finished your arrival/.test(x.message) ? { ...x, message: `${x.message}\n  (${held})` } : r;
     };
     // Every answer that is an action's result ({ ok, message }) leaves through here: it leads with the attacks at you
-    // since the last answer (attackedHead), and a long non-combat action with the attacker already on you when it began.
+    // since the last answer (attackedHead) and the tells you have not been shown (tellsHead), and a long non-combat action
+    // with the attacker already on you when it began.
+    // Calls answered "still in progress" before they ended (_stillGoing): their own late answer reaches nobody, so it
+    // takes no attacks and no tells with it.
+    const late = new WeakSet<object>();
+    /** A walk's attacks from before it set off, taken off the count at its start: put back if it is answered early. */
+    const ahead = new WeakMap<object, { from: number; to: number }>();
     for (const k of Object.keys(s)) {
       const f = s[k];
       if (typeof f !== 'function' || AgentApi.NO_ATTACK_HEAD.has(k)) continue;
@@ -21183,20 +21264,24 @@ export class AgentApi {
         // An answer that is itself "stopped: you're under attack (who, health)" has said it (`attacked`): told, no second line.
         const now = this.attackedHead();
         const head = before !== undefined ? before : (r as { attacked?: boolean }).attacked ? null : now;
-        const lines = [head, pre].filter((x): x is string => !!x);
+        const lines = [head, this.tellsHead((r as AgentResult).message), pre].filter((x): x is string => !!x);
         return lines.length ? { ...(r as AgentResult), message: `${lines.join('\n')}\n${(r as AgentResult).message}` } : r;
       };
       // A walk's own answer says the hits on its way ("hit on the way (…)", "stopped …: you're under attack (…)"): its
       // head is what came at you before it set off, and its end counts as told.
       const walk = k === 'walkTo' || k === 'follow';
       s[k] = (...a: unknown[]) => {
+        // The page's own stop as the player takes over (main.ts): no answer of the AI's.
+        if (k === 'stopMoving' && a[0] === 'player') return (f as (...x: unknown[]) => unknown)(...a);
         const warn = AgentApi.WARN_UNDER_ATTACK.has(k);
         // One on its way that has not hit you yet is said too, as it stood when the action began and again at its end
         // for any that started coming meanwhile (comingAtYouLine): a loot between two kills said nothing of the second
         // monster running in (AC1999, prod 2026-12-20).
         const comingPre = warn ? this.comingAtYouLine('when this began (it went ahead)') : null;
         const pre = [warn ? this.underAttackAtStart() : null, comingPre?.text].filter(Boolean).join('\n') || null;
+        const from = this.attackedToldSeq;
         const before = walk ? this.attackedHead() : null;
+        const to = this.attackedToldSeq;
         const r = (f as (...x: unknown[]) => unknown)(...a);
         const done = (x0: unknown): unknown => {
           const x = heldNote(k, x0);
@@ -21205,9 +21290,22 @@ export class AgentApi {
           const all = [pre, post?.text].filter(Boolean).join('\n') || null;
           return walk ? lead(x, all, before) : lead(x, all);
         };
-        return r && typeof (r as PromiseLike<unknown>).then === 'function' ? (r as Promise<unknown>).then(done) : done(r);
+        if (!r || typeof (r as PromiseLike<unknown>).then !== 'function') return done(r);
+        const p: Promise<unknown> = (r as Promise<unknown>).then((x) => (late.has(p) ? x : done(x)));
+        if (before) ahead.set(p, { from, to });
+        return p;
       };
     }
+    // The answer of a call still running at its caller's deadline (relayTab.ts, tools/ac-agent/callDeadline.ts): `message`
+    // under the same heads. Not a tool: names that begin with "_" are refused from outside.
+    s._stillGoing = (p: unknown, message: string): AgentResult => {
+      if (p && typeof p === 'object') {
+        late.add(p);
+        const w = ahead.get(p);
+        if (w && this.attackedToldSeq === w.to) this.attackedToldSeq = w.from;
+      }
+      return { ok: true, message: [this.attackedHead(), this.tellsHead(message), message].filter((x): x is string => !!x).join('\n') };
+    };
     // The player's own moves, fights, uses and trades hold a running routine while they run (RoutineEngine.handOver).
     for (const k of HAND_COMMANDS) {
       const f = s[k] as (...a: unknown[]) => unknown;

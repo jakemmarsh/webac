@@ -9073,6 +9073,7 @@ async function main() {
     warmState: () => rendererWarmup?.stats ?? null,
     // FX.relog-leak — the fx phase's live emitters / scripts / detached script holders.
     fxState: () => physicsScriptPlayer.fxState(),
+    fxHolders: () => physicsScriptPlayer.fxHolders(),
     uiCanvasHealth,
     // BUG.dungeon-login-black — what the world canvas showed, and the indoor view, so a "drawn but black"
     // first minute says what was on screen (telemetry/WorldReporter.ts viewFields).

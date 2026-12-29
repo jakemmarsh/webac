@@ -263,6 +263,51 @@ describe('TELEM.attacker-unheld', () => {
     expect(JSON.stringify(events)).not.toMatch(/Drudge|Some Player/);
   });
 
+  it('a page behind the server gives the last blow that much longer, for a name the server deleted only', () => {
+    vi.useFakeTimers();
+    let pageLagMs = 5000;
+    const make = (k: ReturnType<typeof client>) => new UnheldAttackerReporter({
+      endpoint: null, build: 'b1', trace: '0123456789abcdef', era: () => 'eor', server: () => 'coldeve', census: (n) => k.som.attackerCensus(n),
+      context: () => ({ cell: 1, parked: 0, revived: 0, sincePortalMs: null, pace: { hidden: false, lastFrameMs: 16, maxFrameMs: 40, pageLagMs } }),
+    });
+    const k = client();
+    k.create(c(0x010A));
+    k.maint(0);
+    k.remove();
+    const r = make(k);
+    vi.advanceTimersByTime(6100);
+    expect(r.attacked('Drudge Slave', 'hit')).toBe(false);
+    pageLagMs = 20;
+    expect(r.attacked('Drudge Slave', 'hit')).toBe(true);
+    // One the client let go by itself: a blow of its is the finding, lag or not.
+    pageLagMs = 5000;
+    const own = letGo();
+    vi.advanceTimersByTime(UNHELD_SETTLE_MS + 100);
+    expect(make(own).attacked('Drudge Slave', 'hit')).toBe(true);
+  });
+
+  // OBS.attacker-unheld-ace-released — Coldeve 2026-12-29: two Tumeroks let go, hits still coming, no word of how near they were.
+  it('says how near the released one was and how long ago it was let go, and how far behind the page ran', () => {
+    vi.useFakeTimers();
+    const k = letGo();
+    vi.advanceTimersByTime(5000);
+    const rec = [...k.som.releasedRecords()][0]!;
+    const at = { x: 0x01 * 192 + rec.position!.x, y: rec.position!.z, z: 0xd0 * 192 + rec.position!.y };
+    k.som.localPlayerPosition = () => ({ x: at.x + 3, y: at.y, z: at.z + 4 }) as never;
+    expect(k.som.attackerCensus('Drudge Slave').nearestReleased).toEqual({ dist: expect.closeTo(5, 5), agoMs: 5000 });
+    expect(k.som.attackerCensus('Drudge').nearestReleased).toBeUndefined();
+    const events: UnheldAttackerEvent[] = [];
+    const r = new UnheldAttackerReporter({
+      endpoint: 'http://x/client-preworld', build: 'b1', trace: '0123456789abcdef', era: () => 'eor', server: () => 'coldeve', census: (n) => k.som.attackerCensus(n),
+      context: () => ({ cell: 1, parked: 0, revived: 0, sincePortalMs: null, pace: { hidden: false, lastFrameMs: 16, maxFrameMs: 40, pageLagMs: 6186 } }),
+      send: (_u, body) => { events.push(JSON.parse(body) as UnheldAttackerEvent); },
+    });
+    r.attacked('Drudge Slave', 'hit');
+    expect(sanitizeClientUnheldAttacker(events[0])).toMatchObject({ released: 1, relM: 5, relMs: 5000, pageLagMs: 6186 });
+    r.attacked('Some Player', 'hit');
+    expect(sanitizeClientUnheldAttacker(events[1])).toMatchObject({ released: 0, relM: null, relMs: null });
+  });
+
   // MON.attacker-unheld-named — Seedsow 2026-12-25 17:04:44Z: a named attacker the client never held.
   it('names the attacker only when the era\'s own monster table lists it, with near names and same-named things counted', async () => {
     const k = client();

@@ -1,0 +1,7 @@
+(async()=>{const A=__acAgent,w=ms=>new Promise(r=>setTimeout(r,ms)); const out=[]; const NAME='__NAME__', N=__N__, SP=__SP__;
+const ok=async()=>{for(let i=0;i<3;i++){const o=await A.observe(); if(!o.dialogs.length)break; await w(1200); await A.dialog('OK')}};
+let k=0; for(let n=0;n<N;n++){ const o=await A.observe(); const m=o.nearby.filter(x=>x.kind==='monster'&&x.name.includes(NAME)).sort((a,b)=>a.dist-b.dist)[0]; if(!m){out.push('none');break}
+ if(m.dist>12){const r=await A.walkTo(m.guid,{within:10,timeoutMs:40000,stopOnAggro:false,avoidMonsters:false}); out.push('walk '+r.message.slice(0,70))}
+ let fails=0; for(let i=0;i<8;i++){const r=await A.cast(SP[k++%SP.length],m.guid); if(!r.ok){out.push('FAIL '+r.message.slice(0,90)); if(++fails>1)break; await A.walkTo(m.guid,{within:5,timeoutMs:20000,stopOnAggro:false,avoidMonsters:false}); continue} out.push('cast'); await ok(); const o2=await A.observe(); if(!o2.nearby.some(x=>x.guid===m.guid)){out.push('dead hp'+o2.me.health.cur);break} if(o2.me.health.cur<o2.me.health.max*0.45){await A.cast(__HEAL__,o2.me.guid); out.push('heal')}}
+ await w(600); const c=(await A.observe()).nearby.filter(x=>x.kind==='corpse'&&x.name.includes(NAME)).sort((a,b)=>a.dist-b.dist)[0]; if(c&&__LOOT__){const r=await A.loot(c.guid,null); out.push('loot '+r.message.slice(0,70)); await ok()} }
+const o=await A.observe(); out.push(JSON.stringify({lvl:o.me.level,hp:o.me.health,mana:o.me.mana,chat:o.chat.slice(-5).map(c=>c.text)})); return out.join(' || ')})()

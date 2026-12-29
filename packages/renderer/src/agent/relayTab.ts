@@ -106,13 +106,16 @@ export class TabRelay {
     const deadline = new Promise<'deadline'>((ok) => { timer = setTimeout(() => ok('deadline'), Math.max(1000, call.deadlineMs)); });
     try {
       if (acts) this.acting = true;
-      const out = await Promise.race([Promise.resolve((fn as (...a: unknown[]) => unknown)(...call.args)), deadline]);
+      const work = (fn as (...a: unknown[]) => unknown)(...call.args);
+      const out = await Promise.race([Promise.resolve(work), deadline]);
       if (out === 'deadline') {
         const s = Math.round(call.deadlineMs / 1000);
         if (READ_METHODS.has(call.method)) { reply(call.id, false, `${call.method} took longer than ${s} s`); return; }
         // Still walking / using: it keeps going (the player can always take over); its task-done event says when it ends.
         ok = true;
-        reply(call.id, true, { ok: true, message: this.control?.waitingFor?.() ?? stillInProgressMessage(call.method, s) });
+        // This is the answer the AI reads, so what came meanwhile (attacks, tells) goes on it (AgentApi _stillGoing).
+        const message = this.control?.waitingFor?.() ?? stillInProgressMessage(call.method, s);
+        reply(call.id, true, typeof api._stillGoing === 'function' ? (api._stillGoing as (p: unknown, m: string) => unknown)(work, message) : { ok: true, message });
         return;
       }
       ok = true;

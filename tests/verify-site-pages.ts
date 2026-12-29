@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { PNG } from 'pngjs';
 // @ts-expect-error -- a plain .mjs tool without type declarations
-import { buildSite, aboutCount, htmlToText, homeIntro, patchHome } from '../tools/site/build-site.mjs';
+import { buildSite, aboutCount, htmlToText, homeIntro, patchHome, prepareServers, worldPath } from '../tools/site/build-site.mjs';
 // @ts-expect-error -- a plain .mjs tool without type declarations
 import { PAGES, worksLabel } from '../tools/site/facts.mjs';
 
@@ -430,5 +430,233 @@ describe('no world blocks webAC (COMPAT.conquest-achard-open, 2026-12-18)', () =
     const about = doc('/about/');
     expect(about.body.textContent).toContain('all 8 worlds on the community list');
     expect(about.body.textContent).not.toMatch(LEFTOVER);
+  });
+});
+
+/** Runs a script the site ships (from the build's /s/) against the current document. */
+const runShipped = (name: string) => new Function(readFileSync(join(out, built.assets.map[name]), 'utf8'))();
+
+describe('the how-to video (SITE.howto-video)', () => {
+  const GUIDE = '/how-to-play-asherons-call/';
+  it('ships as our own thumbnail linking to YouTube: the page itself asks YouTube for nothing', () => {
+    const d = page(GUIDE);
+    const a = d.querySelector('figure.video a.yt')!;
+    expect(a.getAttribute('href')).toBe('https://www.youtube.com/watch?v=192PGQmdxFk');
+    expect(a.getAttribute('data-yt')).toBe('192PGQmdxFk');
+    expect(a.getAttribute('aria-label')).toMatch(/^Play the video: How to Play Asheron's Call/);
+    const img = a.querySelector('img')!;
+    expect(img.getAttribute('src')).toMatch(/^\/s\/video-1280\.[0-9a-f]{8}\.webp$/);
+    expect(existsSync(join(out, img.getAttribute('src')!))).toBe(true);
+    expect(d.querySelectorAll('iframe')).toHaveLength(0);
+    // Nothing the browser loads by itself (images, scripts, styles, frames) is on another host.
+    const loaded = [...d.querySelectorAll('[src], link[href], source[srcset]')].map((e) => e.getAttribute('src') ?? e.getAttribute('href') ?? e.getAttribute('srcset')!);
+    for (const u of loaded) expect(u, u).toMatch(/^(\/|https:\/\/playwebac\.com\/)/);
+    expect([...d.querySelectorAll('script[src]')].filter((s) => /^\/s\/video\.[0-9a-f]{8}\.js$/.test(s.getAttribute('src')!))).toHaveLength(1);
+    // Only the guide carries it.
+    expect(page('/about/').querySelector('figure.video')).toBeNull();
+  });
+
+  it('is described for search engines as a VideoObject with the fields a video result needs', () => {
+    const v = ldGraph(page(GUIDE)).find((n) => n['@type'] === 'VideoObject')!;
+    expect(v.name).toBe("How to Play Asheron's Call in 2026 (In Your Browser, No Install)");
+    expect(v.description.length).toBeGreaterThan(60);
+    expect(v.uploadDate).toBe('2026-10-19T16:25:56+00:00');
+    expect(v.duration).toBe('PT2M27S');
+    expect(v.embedUrl).toBe('https://www.youtube-nocookie.com/embed/192PGQmdxFk');
+    expect(v.thumbnailUrl[0]).toMatch(/^https:\/\/playwebac\.com\/s\/video-1280\.[0-9a-f]{8}\.webp$/);
+  });
+
+  it('pressing play swaps the thumbnail for the no-cookie player in place; a modified click is left to the browser', () => {
+    document.body.innerHTML = page(GUIDE).querySelector('figure.video')!.outerHTML;
+    runShipped('video.js');
+    const seen: boolean[] = [];
+    // Records whether the script took the click, and stops happy-dom from following the link.
+    document.addEventListener('click', (e) => { seen.push(e.defaultPrevented); e.preventDefault(); });
+    const a = document.querySelector('a.yt') as HTMLAnchorElement;
+    a.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true }));
+    expect(seen).toEqual([false]);
+    expect(document.querySelector('iframe')).toBeNull();
+    a.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(seen).toEqual([false, true]);
+    const f = document.querySelector('figure.video .shot iframe') as HTMLIFrameElement;
+    expect(f.getAttribute('src')).toBe('https://www.youtube-nocookie.com/embed/192PGQmdxFk?autoplay=1&rel=0');
+    expect(f.title).toBe("How to Play Asheron's Call in 2026 (In Your Browser, No Install)");
+    expect(document.querySelector('a.yt')).toBeNull();
+    document.body.innerHTML = '';
+  });
+});
+
+describe('a page per world (SITE.world-pages)', () => {
+  const WORLDS = ['coldeve', 'conquest', 'reefcull', 'levistras', 'seedsow', 'snowreap', 'ac1999', 'nexus'];
+  // Its own build of the fixture feed: the lastmod tests above rebuild the shared one with other feeds.
+  let out: string;
+  let built: { assets: any; worldPages: Array<{ path: string }> };
+  const page = (p: string) => new DOMParser().parseFromString(readFileSync(join(out, p, 'index.html'), 'utf8'), 'text/html');
+  const wp = (slug: string) => page(`/servers/${slug}/`);
+  const runShipped = (name: string) => new Function(readFileSync(join(out, built.assets.map[name]), 'utf8'))();
+  beforeAll(async () => {
+    out = mkdtempSync(join(tmpdir(), 'site-pages-world-'));
+    cpSync(join(ROOT, 'deploy/web/site/about'), join(out, 'about'), { recursive: true });
+    cpSync(join(ROOT, 'deploy/web/site/og-image.jpg'), join(out, 'og-image.jpg'));
+    built = await buildSite({ outDir: out, feed: FEED, today: '2026-10-17', lastmodFile: join(out, 'lastmod.json') });
+  });
+  afterAll(() => rmSync(out, { recursive: true, force: true }));
+
+  it('every listed world has a page with its own canonical URL, title and description, and test worlds have none', () => {
+    const titles = new Set<string>(), descs = new Set<string>();
+    for (const slug of WORLDS) {
+      const d = wp(slug);
+      expect(d.querySelectorAll('h1'), slug).toHaveLength(1);
+      expect(d.querySelector('link[rel="canonical"]')!.getAttribute('href')).toBe(`https://playwebac.com/servers/${slug}/`);
+      expect(d.title.length, d.title).toBeGreaterThan(20);
+      expect(d.title.length, d.title).toBeLessThanOrEqual(65);
+      const desc = d.querySelector('meta[name="description"]')!.getAttribute('content')!;
+      expect(desc.length, desc).toBeGreaterThan(70);
+      expect(desc.length, desc).toBeLessThanOrEqual(160);
+      titles.add(d.title); descs.add(desc);
+      expect(d.querySelector('.hero .fan')?.textContent).toMatch(/unofficial/i);
+      expect([...d.querySelectorAll('script[src]')].filter((s) => /^\/s\/tag\.[0-9a-f]+\.js$/.test(s.getAttribute('src')!))).toHaveLength(1);
+    }
+    expect(titles.size).toBe(WORLDS.length);
+    expect(descs.size).toBe(WORLDS.length);
+    expect(existsSync(join(out, 'servers/gdle-test'))).toBe(false);
+    expect(built.worldPages.map((p: { path: string }) => p.path).sort()).toEqual(WORLDS.map((s) => `/servers/${s}/`).sort());
+    // The longest names on the real list still fit a results page.
+    for (const name of ['InfiniteLeaftide', 'Unfamiliar Shores', 'Asheron4Fun.com']) {
+      expect(`${name} Asheron's Call Server: Play in Your Browser`.length, name).toBeLessThanOrEqual(65);
+    }
+  });
+
+  it('says what the world is from the feed: era, rules, software, its own description and links', () => {
+    const d = wp('seedsow');
+    expect(d.querySelector('h1')!.textContent).toBe("Seedsow: Asheron's Call server");
+    expect(d.querySelector('.answer')!.textContent).toBe("Seedsow is a PvE Asheron's Call server running the classic Dark Majesty era on GDLE. You can play it in your browser with webAC, in beta: there's no client to install and no game files to download.");
+    expect(d.querySelector('table.world .chip')!.textContent).toBe('Dark Majesty (classic)');
+    expect(d.querySelector('blockquote.own p')!.textContent).toBe('Seedsow in its own words');
+    expect(d.querySelector('table.world a[href="https://discord.gg/x"]')!.getAttribute('rel')).toBe('nofollow noopener');
+    expect(d.querySelector('#play')!.textContent).toContain('webAC loads the classic game data for you');
+    // A world with no rules type (AC1999) has no empty row or stray space.
+    const ac = wp('ac1999');
+    expect(ac.querySelector('.answer')!.textContent).toMatch(/^AC1999 is an Asheron's Call server running the game as it launched in 1999 on AC1999\./);
+    expect(ac.querySelector('meta[name="description"]')!.getAttribute('content')).toMatch(/^AC1999 is an Asheron's Call server running/);
+    expect([...ac.querySelectorAll('table.world th')].map((t) => t.textContent)).not.toContain('Rules');
+    expect(ac.querySelector('#play')!.textContent).toContain('Expect 1999 rules');
+  });
+
+  it('the Play button opens the launcher on that world, a register-first world says so, and a refused world offers no way in', () => {
+    const cold = wp('coldeve');
+    expect(cold.querySelector('.hero a.cta')!.getAttribute('href')).toBe('/?world=Coldeve');
+    expect(cold.querySelector('ol.steps a')!.getAttribute('href')).toBe('/?world=Coldeve');
+    expect(cold.querySelector('table.world [data-live="pop"]')!.textContent).toBe('700');
+    expect(cold.querySelector('table.world [data-live="works"]')!.textContent).toBe('Yes');
+    const reef = wp('reefcull');
+    expect(reef.querySelector('.answer')!.textContent).toContain('once you have an account there. Register on the Reefcull website first.');
+    expect(reef.querySelector('ol.steps a[href="http://reefcull.example/"]')).not.toBeNull();
+    expect(reef.querySelector('table.world [data-live="works"]')!.textContent).toBe('Register first (beta)');
+    const conq = wp('conquest');
+    expect(conq.querySelector('.answer')!.textContent).toContain("webAC can't enter it: Its VPN check refuses webAC players.");
+    expect(conq.querySelector('#play')).toBeNull();
+    expect(conq.querySelector('.hero a.cta')!.getAttribute('href')).toBe('/');
+    expect(conq.querySelectorAll('a[href^="/?world="]')).toHaveLength(0);
+    expect(conq.title).toBe("Conquest Asheron's Call Server: Era, Rules and Status");
+    // An offline world keeps its way in (it may be back); the table says it is down.
+    expect(wp('nexus').querySelector('table.world [data-live="works"]')!.textContent).toBe('Offline now');
+    expect(wp('nexus').querySelector('#play')).not.toBeNull();
+  });
+
+  it('carries a three-step breadcrumb, a GameServer and a FAQ whose questions are all visible', () => {
+    for (const slug of WORLDS) {
+      const d = wp(slug);
+      const graph = ldGraph(d);
+      const crumbs = graph.find((n) => n['@type'] === 'BreadcrumbList')!.itemListElement;
+      expect(crumbs.map((c: any) => c.item)).toEqual(['https://playwebac.com/', 'https://playwebac.com/servers/', `https://playwebac.com/servers/${slug}/`]);
+      expect(crumbs.map((c: any) => c.position)).toEqual([1, 2, 3]);
+      expect(graph.find((n) => n['@type'] === 'GameServer')!.url).toBe(`https://playwebac.com/servers/${slug}/`);
+      const visible = [...d.querySelectorAll('h3')].map((h) => h.textContent);
+      const faq = graph.find((n) => n['@type'] === 'FAQPage')!;
+      expect(faq.mainEntity.length).toBeGreaterThanOrEqual(2);
+      for (const q of faq.mainEntity) { expect(visible, slug).toContain(q.name); expect(q.acceptedAnswer.text).not.toMatch(/<[a-z]/i); }
+    }
+    expect(ldGraph(wp('coldeve')).find((n) => n['@type'] === 'GameServer')).toMatchObject({ playersOnline: 698, serverStatus: 'https://schema.org/Online' });
+  });
+
+  it('every link on a world page resolves, in-page links land, and it links the guide and its era siblings', () => {
+    for (const slug of WORLDS) {
+      const d = wp(slug);
+      const refs = [...d.querySelectorAll('a[href^="/"], img[src^="/"], link[href^="/"], script[src^="/"]')].map((e) => e.getAttribute('href') ?? e.getAttribute('src')!);
+      for (const ref of refs) {
+        const path = ref.split(/[?#]/)[0];
+        if (path === '/') continue;
+        expect(existsSync(join(out, path.endsWith('/') ? `${path}index.html` : path)), `${slug} → ${ref}`).toBe(true);
+      }
+      for (const a of d.querySelectorAll('a[href^="#"]')) expect(d.querySelector(a.getAttribute('href')!), `${slug} ${a.getAttribute('href')}`).not.toBeNull();
+      if (slug !== 'conquest') expect([...d.querySelectorAll('main > .wrap a[href="/how-to-play-asherons-call/"]')].some((a) => /play Asheron's Call/.test(a.textContent ?? '')), slug).toBe(true);
+    }
+    // Seedsow's siblings are the other classic world; a refused world is never offered as one.
+    expect(wp('seedsow').querySelector('main > .wrap a[href="/servers/snowreap/"]')).not.toBeNull();
+    expect(wp('levistras').querySelector('main > .wrap a[href="/servers/coldeve/"]')).not.toBeNull();
+    expect(wp('levistras').querySelector('main > .wrap a[href="/servers/conquest/"]')).toBeNull();
+  });
+
+  it('the servers table, the eras page, the sitemap and llms.txt lead to the world pages', () => {
+    const d = page('/servers/');
+    expect(d.querySelector('tr#coldeve .name a')!.getAttribute('href')).toBe('/servers/coldeve/');
+    expect(d.querySelector('tr#conquest .name a')!.getAttribute('href')).toBe('/servers/conquest/');
+    expect(ldGraph(d).find((n) => n['@type'] === 'ItemList')!.itemListElement[0].item.url).toBe('https://playwebac.com/servers/coldeve/');
+    expect(page('/eras/').querySelector('a[href="/servers/seedsow/"]')).not.toBeNull();
+    const xml = readFileSync(join(out, 'sitemap.xml'), 'utf8');
+    for (const slug of WORLDS) expect(xml).toContain(`<loc>https://playwebac.com/servers/${slug}/</loc>\n    <lastmod>2026-10-17</lastmod>`);
+    expect(readFileSync(join(out, 'llms.txt'), 'utf8')).toContain('https://playwebac.com/servers/coldeve/');
+    expect(readFileSync(join(out, 'llms-full.txt'), 'utf8')).toContain('URL: https://playwebac.com/servers/seedsow/');
+  });
+
+  it('the committed site has a page and a sitemap entry for every world in the committed snapshot', () => {
+    const S = prepareServers(JSON.parse(readFileSync(join(ROOT, 'tools/site/servers-snapshot.json'), 'utf8')));
+    const xml = readFileSync(join(ROOT, 'deploy/web/site/sitemap.xml'), 'utf8');
+    expect(S.rows.length).toBeGreaterThan(20);
+    for (const r of S.rows) {
+      expect(existsSync(join(ROOT, 'deploy/web/site', worldPath(r), 'index.html')), r.name).toBe(true);
+      expect(xml, r.name).toContain(`<loc>https://playwebac.com${worldPath(r)}</loc>`);
+    }
+    expect(xml.match(/\/servers\/[a-z0-9-]+\/<\/loc>/g)).toHaveLength(S.rows.length);
+  });
+
+  it("the live refresh updates a world page's count and status from the bridge's list", async () => {
+    const d = wp('coldeve');
+    document.body.innerHTML = d.querySelector('main')!.innerHTML;
+    const realFetch = globalThis.fetch;
+    let asked = '';
+    globalThis.fetch = (async (url: string) => { asked = url; return { ok: true, json: async () => ({ updatedAt: '2026-10-18T09:30:00Z', servers: [world({ name: 'Coldeve', population: 512, online: false })] }) }; }) as any;
+    try {
+      runShipped('site.js');
+      await new Promise((r) => setTimeout(r, 0));
+      expect(asked).toBe('https://bridge.playwebac.com/servers');
+      expect(document.querySelector('table.world [data-live="pop"]')!.textContent).toBe('510');
+      const works = document.querySelector('table.world [data-live="works"]')!;
+      expect(works.textContent).toBe('Offline now');
+      expect(works.className).toBe('works warn');
+      expect(document.querySelector('.updated time')!.textContent).toBe('09:30 UTC (live)');
+    } finally { globalThis.fetch = realFetch; document.body.innerHTML = ''; }
+  });
+
+  it('counts moving keeps every world page\'s date; a world that leaves the list leaves the site and the sitemap', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'site-pages-worlds-'));
+    try {
+      cpSync(join(ROOT, 'deploy/web/site/about'), join(dir, 'about'), { recursive: true });
+      cpSync(join(ROOT, 'deploy/web/site/og-image.jpg'), join(dir, 'og-image.jpg'));
+      const lm = join(dir, 'lastmod.json');
+      await buildSite({ outDir: dir, feed: FEED, today: '2026-10-17', lastmodFile: lm });
+      const moved = { ...FEED, updatedAt: '2026-10-19T20:00:00Z', servers: FEED.servers.filter((s) => s.name !== 'Nexus').map((s): Record<string, any> => ({ ...s, population: s.population == null ? null : s.population + 7, online: s.name === 'Levistras' ? false : s.online })) };
+      await buildSite({ outDir: dir, feed: moved, today: '2026-10-19', lastmodFile: lm });
+      const dates = JSON.parse(readFileSync(lm, 'utf8'));
+      // No world's own page says anything that changed: a count, an online flag and which sibling worlds are listed are not its meaning.
+      for (const slug of ['seedsow', 'reefcull', 'levistras', 'coldeve']) expect(dates[`/servers/${slug}/`].date, slug).toBe('2026-10-17');
+      // Pages that state how many worlds there are moved (one left); the others did not.
+      for (const path of ['/mac-linux/', '/play-with-ai/']) expect(dates[path].date, path).toBe('2026-10-17');
+      expect(dates['/servers/nexus/']).toBeUndefined();
+      expect(existsSync(join(dir, 'servers/nexus'))).toBe(false);
+      expect(existsSync(join(dir, 'servers/index.html'))).toBe(true);
+      expect(readFileSync(join(dir, 'sitemap.xml'), 'utf8')).not.toContain('/servers/nexus/');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

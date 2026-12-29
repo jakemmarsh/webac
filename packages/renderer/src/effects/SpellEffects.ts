@@ -130,7 +130,11 @@ export class SpellEffects {
       // DECOMP.invented-emitter-maxage — removed only when the emitter is
       // done (stopped with nothing left — UpdateParticles returning 0); a
       // stationary per-metre trail waits for its owner, as in retail.
-      if (ps.system.isDone) {
+      // BUG.spent-emitters-pile-up — and once nothing of it can show again: an
+      // effect played past its draw distance keeps its recorded emissions
+      // (RecordParticleEmission @ 0051c870), so retail holds it for as long as
+      // its object lives. Each one cost us scene nodes and a tick a frame.
+      if (ps.system.isSpent) {
         ps.parent.removeFromParent();
         ps.system.dispose();
         this.activeParticleSystems.splice(i, 1);
@@ -141,6 +145,13 @@ export class SpellEffects {
   /** Live particle systems. */
   get activeCount(): number {
     return this.activeParticleSystems.length;
+  }
+
+  /** Live systems with nothing to draw (ParticleSystem.isIdle): telemetry. */
+  get idleCount(): number {
+    let n = 0;
+    for (const ps of this.activeParticleSystems) if (ps.system.isIdle) n++;
+    return n;
   }
 
   /** Clean up every live system. */

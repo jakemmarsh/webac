@@ -14,7 +14,7 @@ import { FakeHost } from './_harness/agentFake';
 import { LOCAL_ONLY_TOOLS, TOOLS, TOOL_CALLER, type ToolCaller } from '../tools/ac-agent/tools';
 import { HOSTED_GUIDE } from '../tools/ac-agent/hostedGuide.ts';
 import { isTakeoverInput } from '../packages/renderer/src/agent/claudeControl';
-import { EXAMPLE_HUNT_PROFILE, emptyRoutineDoc, validateRoutineDoc } from '../packages/shared/src/routines/index';
+import { EXAMPLE_HUNT_PROFILE, emptyRoutineDoc, presetProfile, validateRoutineDoc } from '../packages/shared/src/routines/index';
 
 function hostedTab() {
   const host = new FakeHost();
@@ -134,5 +134,67 @@ describe('the play guide and the takeover', () => {
     expect(isTakeoverInput({ kind: 'key', code: 'KeyW', inTextField: true })).toBe(false);
     expect(isTakeoverInput({ kind: 'mouse', onWorld: true })).toBe(true);
     expect(isTakeoverInput({ kind: 'mouse', onWorld: false })).toBe(false);
+  });
+});
+
+describe('routine settings and routes that would do nothing are said (2026-12-29)', () => {
+  const stored = (over: Record<string, unknown> = {}) => ({ ...emptyRoutineDoc('26d9ec3d', 'enkarta'), profiles: [{ ...structuredClone(EXAMPLE_HUNT_PROFILE), ...over }] });
+  const withRoute = (route: Record<string, unknown>, name = 'Partner') => stored({ ...presetProfile('melee-hunt'), name, routes: [{ name: 'With Ann', points: [], ...route }], navRoute: 'With Ann' });
+
+  it('set= with a name nothing reads runs and says so, naming the closest; real ones are not remarked on', async () => {
+    const t = hostedTab();
+    await run(t.c, 'ac_routines', { action: 'set', doc: JSON.stringify(stored()) });
+    const name = EXAMPLE_HUNT_PROFILE.name;
+    const bad = await run(t.c, 'ac_routine', { action: 'run', name, set: 'Zzz=1,Recharge-Helper-HitPt=70' });
+    expect(t.started).toEqual([name]);
+    expect(bad.text).toContain('note: no setting is called "Zzz": nothing reads it');
+    expect(bad.text).toMatch(/no setting is called "Recharge-Helper-HitPt": nothing reads it \(closest: Recharge-Helper-HitP\b/);
+    const good = await run(t.c, 'ac_routine', { action: 'run', name, set: 'recharge-helper-hitp=70,EnableBuffing=false,ProtectFellows=true,FollowLeash=5,BuffSet=Mine,AttackDistance=20' });
+    expect(good.text).not.toMatch(/no setting is called/);
+    // The dry run of a stored one takes set= too.
+    expect((await run(t.c, 'ac_routine', { action: 'dryrun', name, set: 'Zzz=1' })).text).toContain('no setting is called "Zzz"');
+    expect((await run(t.c, 'ac_routine', { action: 'dryrun', preset: 'melee-hunt', set: 'Zzz=1' })).text).toContain('no setting is called "Zzz"');
+  });
+
+  it('a value its option cannot hold is refused before anything starts', async () => {
+    const t = hostedTab();
+    const r = await run(t.c, 'ac_routine', { action: 'run', preset: 'melee-hunt', set: 'EnableCombat=maybe' });
+    expect(r).toMatchObject({ isError: true });
+    expect(r.text).toMatch(/^set: EnableCombat=maybe is not True or False/);
+    expect(t.started).toEqual([]);
+  });
+
+  it('a name the profile keeps for itself is left alone', async () => {
+    const t = hostedTab();
+    const mine = stored({ settings: { MyPluginRange: 5 } });
+    await run(t.c, 'ac_routines', { action: 'set', doc: JSON.stringify(mine) });
+    expect((await run(t.c, 'ac_routine', { action: 'run', name: EXAMPLE_HUNT_PROFILE.name, set: 'MyPluginRange=9' })).text).not.toMatch(/note: no setting/);
+  });
+
+  it('a follow route with nobody to follow: refused by validate and set, naming the field; read back as following whom', async () => {
+    const t = hostedTab();
+    for (const action of ['validate', 'set']) {
+      const r = await run(t.c, 'ac_routines', { action, doc: JSON.stringify(withRoute({ mode: 'follow' })) });
+      expect(r).toMatchObject({ isError: true });
+      expect(r.text).toContain('profiles[0].routes[0].follow: a route with mode "follow" needs "follow": the name of the player to follow');
+    }
+    const ok = JSON.stringify(withRoute({ mode: 'follow', follow: 'Ann' }));
+    expect((await run(t.c, 'ac_routines', { action: 'validate', doc: ok })).isError).toBeUndefined();
+    await run(t.c, 'ac_routines', { action: 'set', doc: ok });
+    expect((await run(t.c, 'ac_routines', { action: 'explain' })).text).toContain('route "With Ann" (follow): keeps with Ann');
+  });
+
+  it('one the player\'s own window left half made still saves, and does not stop a set of something else', async () => {
+    const half = withRoute({ mode: 'follow' });
+    expect(validateRoutineDoc(half)).toEqual([]);
+    const t = hostedTab();
+    await t.c.call('routinesSave', [half]);
+    const more = { ...half, profiles: [...half.profiles, { ...structuredClone(EXAMPLE_HUNT_PROFILE), name: 'Second' }] };
+    const r = await run(t.c, 'ac_routines', { action: 'set', doc: JSON.stringify(more) });
+    expect(r.isError, r.text).toBeUndefined();
+    expect(r.text).toContain('WARNING: route "With Ann" of "Partner" follows nobody');
+    // Deleting one: set the document without it.
+    expect((await run(t.c, 'ac_routines', { action: 'set', doc: JSON.stringify({ ...more, profiles: more.profiles.slice(1) }) })).isError).toBeUndefined();
+    expect((await run(t.c, 'ac_routines', { action: 'list' })).text).not.toContain('Partner');
   });
 });

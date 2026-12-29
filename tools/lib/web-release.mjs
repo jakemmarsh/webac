@@ -39,18 +39,30 @@ export function originOf(url) {
   return m ? m[1] : '';
 }
 
+/** The one outside origin a page may frame (deploy/web/entrypoint.sh carries the same). */
+export const VIDEO_FRAME_ORIGIN = 'https://www.youtube-nocookie.com';
+
 /** The CSP entrypoint.sh derives from the config, with its repeated origins listed once. */
 export function buildCsp(config) {
   const bridge = originOf(config.bridgeUrl);
   const bridgeHttp = bridge.replace(/^wss:\/\//, 'https://').replace(/^ws:\/\//, 'http://');
   const eraOrigins = [...new Set([...Object.values(config.eraAssetBases), ...Object.values(config.eraDatSets)].map(originOf).filter(Boolean))].sort();
   const connect = [...new Set(["'self'", 'wss:', bridge, bridgeHttp, originOf(config.assetBase), originOf(config.datSet?.manifestUrl), ...eraOrigins].filter(Boolean))];
-  return `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; worker-src 'self' blob:; connect-src ${connect.join(' ')}; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
+  // frame-src: the how-to page's video plays in YouTube's no-cookie player once the visitor presses play
+  // (tools/site/video.js); no other frame may load.
+  return `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; worker-src 'self' blob:; frame-src ${VIDEO_FRAME_ORIGIN}; connect-src ${connect.join(' ')}; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
 }
 
-/** Directory pages (each served from <dir>/index.html), e.g. ['about', 'servers']. */
+/**
+ * Directory pages (each served from <dir>/index.html), e.g. ['about', 'servers', 'servers/coldeve'].
+ * A directory with pages under it is one `/dir/*` rule, which covers itself and all of them:
+ * Workers Static Assets takes at most 100 header rules, and a path matched by two rules would get
+ * each header twice, joined by a comma.
+ */
 export function htmlPaths(pageDirs) {
-  return ['/', '/index.html', ...pageDirs.flatMap((d) => [`/${d}/`, `/${d}/index.html`])];
+  const parents = new Set(pageDirs.filter((d) => d.includes('/')).map((d) => d.split('/')[0]));
+  const flat = pageDirs.filter((d) => !d.includes('/'));
+  return ['/', '/index.html', ...flat.flatMap((d) => (parents.has(d) ? [`/${d}/*`] : [`/${d}/`, `/${d}/index.html`]))];
 }
 
 /**

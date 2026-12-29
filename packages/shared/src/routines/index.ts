@@ -7,6 +7,7 @@ export * from './vtankExpr.js';
 export * from './vtankExprHelp.js';
 export * from './virindiReporter.js';
 export * from './vtankOptions.js';
+export * from './settingNames.js';
 export * from './vtankProfile.js';
 export * from './metaView.js';
 export * from './salvageCombine.js';

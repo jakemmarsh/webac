@@ -2095,6 +2095,7 @@ export class RoutineEngine {
     const i = me && route.points.length ? nearestStart(route, me.pos) : 0;
     if (i) this.note(`route "${route.name}" starts at point ${i + 1}, the nearest`);
     const empty = route.mode !== 'follow' && route.points.length === 0;
+    if (route.mode === 'follow' && !route.follow) this.report(`Route "${route.name}" is a Follow route with nobody to follow; standing still. Set who: select them and press Add on the Route tab, or the route's "follow" field.`, 'Warnings');
     return { route, i, dir: 1, done: empty, empty };
   }
 
@@ -3047,6 +3048,8 @@ export class RoutineEngine {
       case 'follow-route': {
         const route = p.routes.find((r) => r.name === a.route);
         if (!route) return { ok: false, message: `no route "${a.route}"` };
+        if (route.mode === 'follow') return { ok: false, message: route.follow ? `route "${route.name}" follows ${route.follow}, not points: load it (load-route, or the profile's navRoute)` : `route "${route.name}" follows nobody: its "follow" field (the player's name) is not set` };
+        if (!route.points.length) return { ok: false, message: `route "${route.name}" has no points` };
         const pos = this.routeIndex.get(route.name) ?? { i: 0, dir: 1 as const };
         const v = await this.visitPoint(route, pos.i, 3);
         const r: AgentResult = { ok: v.ok, message: `point ${pos.i + 1}: ${v.message}` };

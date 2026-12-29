@@ -1,0 +1,3 @@
+#!/bin/bash
+# One live-drive command against the running `serve` (docs/promo-video.md, "Re-shooting").
+cd "$(dirname "$0")/../../.." && exec npx tsx tools/live-drive.ts "$@"

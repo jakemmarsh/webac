@@ -132,10 +132,18 @@ describe('search and answer-engine basics', () => {
     const sitemap = new DOMParser().parseFromString(site('sitemap.xml'), 'application/xml');
     const locs = [...sitemap.getElementsByTagName('loc')].map((l) => l.textContent);
     const pages = ['how-to-play-asherons-call', 'servers', 'mac-linux', 'eras', 'play-with-ai', 'about'];
-    expect(locs).toEqual([
+    // Then a page per world (SITE.world-pages), each a shipped file with its own canonical URL.
+    const worlds = locs.slice(1 + pages.length);
+    expect(locs.slice(0, 1 + pages.length)).toEqual([
       doc.querySelector('link[rel="canonical"]')?.getAttribute('href'),
       ...pages.map((p) => new DOMParser().parseFromString(site(`${p}/index.html`), 'text/html').querySelector('link[rel="canonical"]')?.getAttribute('href')),
     ]);
+    expect(worlds.length).toBeGreaterThan(20);
+    for (const loc of worlds) {
+      const slug = /^https:\/\/playwebac\.com\/servers\/([a-z0-9-]+)\/$/.exec(loc ?? '')?.[1];
+      expect(slug, String(loc)).toBeTruthy();
+      expect(new DOMParser().parseFromString(site(`servers/${slug}/index.html`), 'text/html').querySelector('link[rel="canonical"]')?.getAttribute('href')).toBe(loc);
+    }
   });
 
   it('llms.txt follows the llmstxt.org shape: H1 name, blockquote summary, link list', () => {

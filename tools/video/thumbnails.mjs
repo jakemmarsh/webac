@@ -2,7 +2,7 @@
 /**
  * YouTube thumbnails (1280x720 JPEG, under 2 MB) for the promo video, as HTML rendered with Playwright.
  *
- *   node tools/video/thumbnails.mjs --cast <frame.png> --vista <frame.png> --out <dir>
+ *   node tools/video/thumbnails.mjs --cast <frame.png> --vista <frame.png> --out <dir> [--year 2027]
  *
  * Frames are full-size stills from the recorded takes (ffmpeg -i take.mp4 -ss <t> -frames:v 1).
  * Three concepts for YouTube's Test & Compare: A "NO INSTALL" in a browser window, B the logo
@@ -22,6 +22,7 @@ const fontDir = resolve(dirname(fileURLToPath(import.meta.url)), '../site/fonts'
 const font = (f) => `url(data:font/woff2;base64,${readFileSync(join(fontDir, f)).toString('base64')})`;
 const cast = img(opt('cast'));
 const vista = img(opt('vista'));
+const year = opt('year') ?? String(new Date().getFullYear()); // the tag on concept B: the year in the video's title
 
 const base = `
 @font-face { font-family: Uncial; src: ${font('uncial-antiqua-400.woff2')}; }
@@ -56,7 +57,7 @@ const B = `<style>${base}
 .t { position: absolute; left: 0; right: 0; bottom: 46px; text-align: center; }
 .t .logo { font-size: 104px; line-height: 1; } .t .big { font-size: 84px; margin-top: 14px; }
 .tag { position: absolute; top: 34px; right: 40px; font: 900 40px 'Arial Black', Arial; color: #111; background: #ffd76a; padding: 8px 18px; border-radius: 10px; transform: rotate(3deg); box-shadow: 0 8px 22px rgba(0,0,0,.5); }
-</style><div class="shot"></div><div class="shade"></div><div class="tag">2026</div>
+</style><div class="shot"></div><div class="shade"></div><div class="tag">${year}</div>
 <div class="t"><div class="logo">Asheron's Call</div><div class="big">IN YOUR <span class="gold">BROWSER</span></div></div>`;
 
 // C: left half grey "CLOSED 2017", right half the game today "STILL PLAYABLE".

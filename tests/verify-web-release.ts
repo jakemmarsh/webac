@@ -53,6 +53,39 @@ describe('headers and redirects', () => {
     for (const d of ["script-src 'self'", "font-src 'self' data:", "frame-ancestors 'none'", "worker-src 'self' blob:"]) expect(csp).toContain(d);
   });
 
+  it("the only frame a page may load is YouTube's no-cookie player (SITE.howto-video), and the container's CSP says the same", () => {
+    const csp: string = buildCsp(buildConfig(prod));
+    expect(/frame-src ([^;]+);/.exec(csp)![1]).toBe('https://www.youtube-nocookie.com');
+    expect(csp).toContain("default-src 'self'");
+    expect(csp).toContain("script-src 'self'");
+    // deploy/web/entrypoint.sh, run as the web container runs it, derives the same directive.
+    const dir = mkdtempSync(join(tmpdir(), 'web-release-ep-'));
+    try {
+      mkdirSync(join(dir, 'srv'));
+      const script = readFileSync(resolve(ROOT, 'deploy/web/entrypoint.sh'), 'utf8').replaceAll('/srv/', `${dir}/srv/`).replace(/^exec caddy.*$/m, `printf "%s" "$ACJS_CSP" > "${dir}/csp"`);
+      writeFileSync(join(dir, 'ep.sh'), script);
+      execFileSync('sh', [join(dir, 'ep.sh')], { env: { PATH: process.env.PATH ?? '', ACJS_ASSET_BASE: 'https://dats.example.org/raw' }, stdio: 'ignore' });
+      expect(/frame-src ([^;]+);/.exec(readFileSync(join(dir, 'csp'), 'utf8'))![1]).toBe('https://www.youtube-nocookie.com');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('pages under a page (a world under /servers/) get one header rule for the whole directory and their own redirects', () => {
+    const dirs = ['about', 'servers', 'servers/coldeve', 'servers/hollowtide-pk'];
+    expect(htmlPaths(dirs)).toEqual(['/', '/index.html', '/about/', '/about/index.html', '/servers/*']);
+    const h: string = buildHeadersFile('CSP', dirs);
+    expect(h).toContain('/servers/*\n  Cache-Control: no-cache\n  Content-Type: text/html; charset=utf-8\n');
+    // No path is matched by two html rules (Cloudflare would join each header's values with a comma).
+    expect(h).not.toMatch(/^\/servers\/(index\.html)?$/m);
+    expect(h).not.toContain('/servers/coldeve');
+    // 52 worlds stay far under Workers' 100-rule cap.
+    const many = ['about', 'servers', ...Array.from({ length: 60 }, (_, i) => `servers/w${i}`)];
+    expect(buildHeadersFile('CSP', many).split('\n').filter((l: string) => l.startsWith('/')).length).toBeLessThan(30);
+    expect(buildRedirectsFile(dirs).trim().split('\n')).toEqual(expect.arrayContaining([
+      '/servers /servers/ 308', '/servers/ /servers/index.html 200', '/servers/coldeve /servers/coldeve/ 308', '/servers/coldeve/ /servers/coldeve/index.html 200',
+      '/servers/hollowtide-pk/ /servers/hollowtide-pk/index.html 200',
+    ]));
+  });
+
   it('_headers puts Caddy\'s security headers on every path and its cache rules on the right ones', () => {
     const h: string = buildHeadersFile('CSP-HERE', ['about', 'servers']);
     const rules = Object.fromEntries(h.trim().split(/\n(?=\/)/).map((b) => {
@@ -112,6 +145,11 @@ describe('tools/build-web-release.mjs', () => {
     expect(JSON.parse(readFileSync(join(out, 'config.json'), 'utf8')).siteLinks).toBe(true);
     expect(readFileSync(join(out, '_redirects'), 'utf8')).toContain('/servers /servers/ 308');
     expect(readFileSync(join(out, '_headers'), 'utf8')).toContain('/how-to-play-asherons-call/\n  Cache-Control: no-cache');
+    // The committed site's world pages ship with their redirects, under the one /servers/* header rule.
+    expect(existsSync(join(out, 'servers/coldeve/index.html'))).toBe(true);
+    expect(readFileSync(join(out, '_redirects'), 'utf8')).toContain('/servers/coldeve/ /servers/coldeve/index.html 200');
+    expect(readFileSync(join(out, '_headers'), 'utf8')).toContain('/servers/*\n  Cache-Control: no-cache');
+    expect(log).toMatch(/pages: about, .*servers \+ \d+ under them/);
     expect(readFileSync(join(out, 'healthz'), 'utf8')).toBe('');
     // The build's own maps are kept beside its carried assets for stack traces.
     expect(existsSync(join(home, '.cache/webac/web-assets/aaaaaaaaaaaa/assets/index-AAA.js.map'))).toBe(true);

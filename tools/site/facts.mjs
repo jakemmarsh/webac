@@ -33,6 +33,20 @@ export const FACTS = {
   disclaimer: "Asheron's Call is a trademark of its owners. webAC is an unofficial fan project, not affiliated with, endorsed by or sponsored by Warner Bros. Games, Turbine or Standing Stone Games.",
 };
 
+/**
+ * The how-to video on the webAC YouTube channel (docs/promo-video.md), shown on the how-to-play page.
+ * Checked against the channel's public feed 2026-12-29. When a newer video replaces it, change this
+ * entry, replace deploy/web/site-src/art/video-*.webp with its thumbnail, and rebuild.
+ */
+export const VIDEO = {
+  id: '192PGQmdxFk',
+  title: "How to Play Asheron's Call in 2026 (In Your Browser, No Install)",
+  description: "Play Asheron's Call free in your web browser with webAC: open playwebac.com, make a character, explore Dereth and fight, on Mac, Windows or Linux with nothing to install.",
+  uploaded: '2026-10-19T16:25:56+00:00',
+  durationIso: 'PT2M27S',
+  durationText: '2 minutes 27 seconds',
+};
+
 /** The site's pages, in nav order. `path` is canonical (trailing slash); `file` is under deploy/web/site/. */
 export const PAGES = [
   { id: 'how-to-play', path: '/how-to-play-asherons-call/', nav: 'How to play' },

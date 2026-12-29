@@ -159,6 +159,41 @@ describe('monsters coming at you, and at your fellows', () => {
       expect((await w)[0].text).toBe("Claude Arcanist's health fell 50 → 20 of 85 at once (−35%); they are 10 m N of you");
     });
 
+    it('a mark under the default is the only one: fellow_below=0.55 sleeps through 60%, vitals_below=0.4 through your own 60%', async () => {
+      const v = { cur: 85, max: 85 };
+      host.fellows = () => [{ guid: ARCANIST, name: 'Claude Arcanist', health: { ...v }, stamina: v, mana: v }];
+      host.add({ guid: ARCANIST, name: 'Claude Arcanist', itemType: 0x10, objectDescFlags: 0x8, x: 80, y: 30 });
+      const woke: string[] = [];
+      const wait = (f: Parameters<AgentApi['wait']>[0]) => { void api.wait(f, 60_000).then((e) => woke.push(...e.map((x) => x.text))); };
+      const at = async (cur: number) => { v.cur = cur; run(api, host, 300, { physics: false }); for (let i = 0; i < 6; i++) await Promise.resolve(); };
+      await at(70); await at(52); // 61%
+      wait({ types: ['fellow-low'], fellowBelow: 0.55 });
+      await at(50); // 59%: the default event, not this wait's
+      expect(woke).toEqual([]);
+      await at(46); // 54%
+      expect(woke).toEqual(["Claude Arcanist's health 46/85 (54%), below your 55% mark; they are 10 m N of you"]);
+      // Asked again with the 60% event unread behind it and them back above the mark: still asleep.
+      await at(50);
+      wait({ types: ['fellow-low'], fellowBelow: 0.55 });
+      await at(49);
+      expect(woke).toHaveLength(1);
+      woke.length = 0;
+      // One hit that takes over a quarter wakes a waiting 55% mark even when it ends at 57%, across the 60% line.
+      await at(73); // 86%
+      await at(48); // 56%, from 86%
+      expect(woke.join()).toMatch(/health 48\/85 \(56%\), below 60%/);
+      woke.length = 0;
+      // Your own health the same way.
+      host.me.health = { current: 100, max: 100 };
+      run(api, host, 300, { physics: false });
+      wait({ types: ['vitals-low'], healthBelow: 0.45 });
+      for (const hp of [80, 62, 55, 48]) { host.me.health = { current: hp, max: 100 }; await at(49); }
+      expect(woke).toEqual([]);
+      host.me.health = { current: 44, max: 100 };
+      await at(49);
+      expect(woke.join()).toMatch(/health 44\/100 \(44%\): below your 45% mark/);
+    });
+
     it('ac_wait passes fellow_below (fraction or percent) and wakes on fellow-low with it', () => {
       expect(waitFilter({ types: 'task-done,fellow-aggro', fellow_below: 70 })).toEqual({ types: ['task-done', 'fellow-aggro', 'fellow-low'], fellowBelow: 0.7 });
       expect(waitFilter({ types: 'aggro', fellow_below: 0.65 })).toEqual({ types: ['aggro', 'fellow-low'], fellowBelow: 0.65 });

@@ -28,6 +28,9 @@ export const MAX_UNHELD_EVENTS = 10;
  * attacker. So is any blow this soon after a teleport edge or the world entry: the attacker stayed behind
  * (MON.attacker-unheld-portal-blow, prod 2026-12-24: 128 ms after a walk through the Tusker Armory portal). An unseen
  * attacker at the new place is reported by its next blow.
+ * The page reads both messages on its own clock, so one running behind the server can stall between the delete and the
+ * blow: a name the server deleted gets that lag on top (OBS.attacker-unheld-ace-released, Coldeve 2026-12-29: four hits
+ * 2.1-6.1 s after the delete, on a page stalling 2-7 s).
  */
 export const UNHELD_SETTLE_MS = 2_000;
 
@@ -55,6 +58,8 @@ export interface FarAttackerFields {
   sentM: number | null; sentMs: number | null; movedM: number | null;
   /** The server's place for it above (+) or below the player; our copy's last walk off an edge: metres it is drawn under that edge, and its age. */
   serverDzM: number | null; fellM: number | null; fellMs: number | null;
+  /** Since its last server MoveTo / TurnTo at someone else (null: the last was at the player, or none), and since it last stood in a missile style (0: now; null: never). */
+  otherAimMs: number | null; missileStyleMs: number | null;
 }
 
 /** Whether the page could keep up: a hidden tab, the last frame's interval and the longest of the last 2 s (RecentFrames). */
@@ -77,6 +82,8 @@ export interface UnheldAttackerEvent extends Partial<FarAttackerFields>, Partial
   /** That one shoots or throws: its missile can land after the player has left its sight. */
   lostShoots: boolean | null;
   released: number;
+  /** TELEM.attacker-released-place — the nearest released one: metres off where it was last placed, ms since we let it go; null = none. */
+  relM: number | null; relMs: number | null;
   creatures: number;
   goneMs: number | null;
   goneBy: AttackerCensus['goneBy'];
@@ -123,6 +130,7 @@ export function farAttackerFields(f: FarAttacker, live: number): FarAttackerFiel
     style: f.style, contact: f.contact, queue: f.queue, stuck: f.stuck,
     sentM: f.sent ? tenth(f.sent.dist) : null, sentMs: ms(f.sent?.agoMs ?? null), movedM: f.sent ? tenth(f.sent.moved) : null,
     serverDzM: f.serverDz === null ? null : tenth(f.serverDz), fellM: f.fell ? tenth(f.fell.m) : null, fellMs: ms(f.fell?.agoMs ?? null),
+    otherAimMs: ms(f.otherAimAgoMs), missileStyleMs: ms(f.missileStyleAgoMs),
   };
 }
 
@@ -147,8 +155,10 @@ export class UnheldAttackerReporter {
     try {
       const c = this.opts.census(name);
       const far = c && c.live > 0 ? c.far ?? null : null;
-      if (!c || (c.live > 0 && !far) || c.dying > 0 || (c.goneMs !== null && c.goneMs < UNHELD_SETTLE_MS)) return false;
+      if (!c || (c.live > 0 && !far) || c.dying > 0) return false;
       const x = this.opts.context(), at = c.nearestLost;
+      const settle = UNHELD_SETTLE_MS + (c.goneBy === 'server' ? x.pace?.pageLagMs ?? 0 : 0);
+      if (c.goneMs !== null && c.goneMs < settle) return false;
       if (x.sincePortalMs !== null && x.sincePortalMs < UNHELD_SETTLE_MS) return false;
       this.saidAt.set(key, now);
       this.sent++;
@@ -160,11 +170,13 @@ export class UnheldAttackerReporter {
         lostM: at ? tenth(at.dist) : null, lostDzM: at ? tenth(at.dz) : null, lostPlacedMs: ms(at?.placedAgoMs ?? null),
         lostCell: at ? at.cell.toString(16).padStart(8, '0') : null,
         lostShoots: at ? at.shoots : null,
-        released: c.released, creatures: c.creatures, goneMs: c.goneMs, goneBy: c.goneBy,
+        released: c.released,
+        relM: c.nearestReleased ? tenth(c.nearestReleased.dist) : null, relMs: ms(c.nearestReleased?.agoMs ?? null),
+        creatures: c.creatures, goneMs: c.goneMs, goneBy: c.goneBy,
         parked: x.parked, revived: x.revived,
         nameless: NAMELESS_ATTACKERS.has(key.trim()),
         by, others: c.others, loose: c.loose, monster: null,
-        ...(far ? { ...farAttackerFields(far, c.live), ...x.pace } : {}),
+        ...(far ? { ...farAttackerFields(far, c.live), ...x.pace } : { pageLagMs: x.pace?.pageLagMs ?? null }),
       };
       const post = (monster: string | null): void => {
         if (!this.opts.endpoint) return;

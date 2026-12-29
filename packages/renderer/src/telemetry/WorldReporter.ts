@@ -309,6 +309,10 @@ export interface ResourceBeatEvent {
   fxEmitters: number | null;
   fxScripts: number | null;
   fxDetached: number | null;
+  /** TELEM.fx-emitter-holders — emitters drawing nothing; the most one object holds; its kind and commonest emitter. */
+  fxIdle: number | null;
+  fxMostOn: number | null;
+  fxMostOnAt: string | null;
   /** This session's game-canvas WebGL losses so far (a context_lost beat counts its own). */
   contextLossCount: number;
   /** The player's landblock ("xxyy"): beats of one trace in one landblock with rising counts = growth, not travel. */
@@ -714,6 +718,8 @@ export interface WorldReporterSources {
   warmState?: () => { playCompiles: number; playUploadRenders: number } | null;
   /** FX.relog-leak — the fx phase's live counts at the event (PhysicsScriptPlayer.fxState). */
   fxState?: () => { emitters: number; scripts: number; detached: number } | null;
+  /** TELEM.fx-emitter-holders — who holds them (PhysicsScriptPlayer.fxHolders): resource_beat only. */
+  fxHolders?: () => { idle: number; most: number; mostAt: string | null } | null;
   /** The page's blank font sheets and lost 2D contexts so far (ContextHealth.uiCanvasHealth), at the event. */
   uiCanvasHealth?: () => { fontSheetBad: number; canvas2dLost: number } | null;
   /**
@@ -1816,6 +1822,7 @@ export class WorldReporter {
     this.beats++;
     const rs = safe(this.src.rendererState, null);
     const fx = safe(this.src.fxState, null);
+    const fxHeld = safe(this.src.fxHolders, null);
     const heap = count(safe(this.src.heapMb, null), 1_000_000);
     const screen = safe(this.src.screen, 'world' as WorldScreen);
     const text = safe(this.src.textCanvases, null);
@@ -1858,6 +1865,9 @@ export class WorldReporter {
       fxEmitters: count(fx?.emitters, 1_000_000),
       fxScripts: count(fx?.scripts, 1_000_000),
       fxDetached: count(fx?.detached, 1_000_000),
+      fxIdle: count(fxHeld?.idle, 1_000_000),
+      fxMostOn: count(fxHeld?.most, 1_000_000),
+      fxMostOnAt: canvasOwnerLabel(fxHeld?.mostAt),
       contextLossCount: this.contextLossCount,
       landblock: landblockHex(safe(this.src.landblock, null)),
       screen: (WORLD_SCREENS as readonly string[]).includes(screen) ? screen : 'world',

@@ -68,8 +68,19 @@ copyTree(path.join(dist, 'assets'), mine);
 // 3. Runtime files, headers and redirects.
 const env = JSON.parse(fs.readFileSync(envFile, 'utf8'));
 const config = buildConfig(env);
-const pageDirs = fs.readdirSync(site, { withFileTypes: true })
-  .filter((e) => e.isDirectory() && fs.existsSync(path.join(site, e.name, 'index.html'))).map((e) => e.name).sort();
+// Every directory that holds an index.html, at any depth: 'about', 'servers', 'servers/coldeve'.
+const pageDirs = [];
+const findPages = (rel) => {
+  for (const e of fs.readdirSync(path.join(site, rel), { withFileTypes: true })) {
+    if (!e.isDirectory()) continue;
+    const dir = rel ? `${rel}/${e.name}` : e.name;
+    if (fs.existsSync(path.join(site, dir, 'index.html'))) pageDirs.push(dir);
+    findPages(dir);
+  }
+};
+findPages('');
+pageDirs.sort();
+for (const d of pageDirs) if (d.includes('/') && !pageDirs.includes(d.split('/')[0])) throw new Error(`${d}/ has a page but its parent directory has none`);
 fs.writeFileSync(path.join(out, 'config.json'), JSON.stringify(config) + '\n');
 fs.writeFileSync(path.join(out, 'version.json'), JSON.stringify(buildVersion(build, process.argv.includes('--urgent') || env.updateUrgent === true)) + '\n');
 const textFiles = fs.readdirSync(out).filter((f) => f.endsWith('.txt') && f !== 'build-id.txt').sort();
@@ -86,4 +97,5 @@ const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })
 } };
 walk(out);
 if (files > 19_000) throw new Error(`${files} files, near Workers' 20,000-file cap: lower --keep-days`);
-console.log(`release ${build}: ${files} files (${carried} assets carried from earlier releases), pages: ${pageDirs.join(', ')}`);
+const nested = pageDirs.filter((d) => d.includes('/')).length;
+console.log(`release ${build}: ${files} files (${carried} assets carried from earlier releases), pages: ${pageDirs.filter((d) => !d.includes('/')).join(', ')}${nested ? ` + ${nested} under them` : ''}`);

@@ -126,6 +126,28 @@ describe('TELEM.attacker-far', () => {
     expect(events).toEqual([]);
   });
 
+  it('tells an archer that turned to somebody else, and one that has just put its bow away (2026-12-29)', () => {
+    const { w } = stranded();
+    const o = w.som.getObject(MOB)!;
+    expect(w.som.attackerCensus(NAME).far).toMatchObject({ otherAimAgoMs: null, missileStyleAgoMs: null });
+    w.chase(OTHER);
+    o.motionStyle = 0x8000003f; // the walk order above names its own style
+    w.tick(1);
+    let far = w.som.attackerCensus(NAME).far!;
+    expect(far.missileStyleAgoMs).toBe(0);
+    expect(far.otherAimAgoMs).toBeGreaterThan(900);
+    w.swing(OTHER); // a motion in another style
+    w.tick(2);
+    far = w.som.attackerCensus(NAME).far!;
+    expect(far.missileStyleAgoMs).toBeGreaterThan(1900);
+    const { r, events } = reporter(w);
+    r.attacked(NAME, 'hit');
+    expect(sanitizeClientUnheldAttacker(events[0])).toMatchObject({ missileStyleMs: events[0].missileStyleMs, otherAimMs: events[0].otherAimMs });
+    expect(events[0].missileStyleMs).toBeGreaterThan(1900);
+    const { otherAimMs: _o, ...older } = events[0] as unknown as Record<string, unknown>;
+    expect(sanitizeClientUnheldAttacker(older)).not.toHaveProperty('otherAimMs');
+  });
+
   it('names the likeliest of several: the one that swung at the player before a nearer one after somebody else', () => {
     const { w } = stranded();
     w.spawn(MOB + 1, 70);

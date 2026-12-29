@@ -112,6 +112,21 @@ figure { margin: 0; }
 .shot img { display: block; width: 100%; height: auto; }
 figcaption { color: var(--muted); font-size: 0.92rem; text-align: center; margin-top: 10px; }
 .shots { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+/* The how-to video: our thumbnail until play is pressed, then YouTube's player in the same frame (video.js). */
+.video .shot { position: relative; aspect-ratio: 16 / 9; }
+.video .yt, .video iframe { position: absolute; inset: 0; display: block; width: 100%; height: 100%; border: 0; }
+.video .yt img { width: 100%; height: 100%; object-fit: cover; }
+.playbtn { position: absolute; left: 50%; top: 50%; width: 84px; height: 84px; margin: -42px 0 0 -42px; border-radius: 50%;
+  background: rgba(8, 14, 25, 0.78); border: 2px solid var(--gold-title); box-shadow: 0 0 0 1px #000, 0 4px 18px rgba(0, 0, 0, 0.7); }
+.playbtn::after { content: ""; position: absolute; left: 33px; top: 24px; border-style: solid; border-width: 17px 0 17px 28px; border-color: transparent transparent transparent var(--gold-title); }
+.yt:hover .playbtn, .yt:focus-visible .playbtn { background: rgba(46, 42, 154, 0.9); border-color: var(--cream); }
+.yt:hover .playbtn::after, .yt:focus-visible .playbtn::after { border-left-color: var(--cream); }
+/* A world's own description on its page. */
+blockquote.own { margin: 0 0 12px; padding: 10px 16px; border-left: 3px solid var(--gold-line); background: rgba(0, 0, 0, 0.3); }
+blockquote.own p { margin: 0 0 6px; font-style: italic; color: var(--cream); }
+blockquote.own footer { border: 0; background: none; font-size: 0.88rem; color: var(--muted); }
+table.world tbody th { width: 11em; white-space: nowrap; }
+table.world .none { color: var(--muted); }
 
 .tablewrap { overflow-x: auto; margin: 0 0 12px; }
 table { width: 100%; border-collapse: collapse; font-size: 0.96rem; font-variant-numeric: tabular-nums; }
@@ -151,6 +166,8 @@ footer p { margin: 0; }
     -webkit-mask-image: linear-gradient(180deg, #000 55%, transparent 100%); mask-image: linear-gradient(180deg, #000 55%, transparent 100%); }
   .hero .wrap { padding-block: 0 36px; margin-top: -70px; }
   .shots, .cards { grid-template-columns: 1fr; }
+  .playbtn { transform: scale(0.72); }
+  table.world tbody th { width: auto; }
   .panel { padding: 4px 6px 10px; }
   .panel > h2 { margin: -4px -6px 14px; }
   /* The servers table as cards; ARIA roles keep it a table for screen readers (display:block drops them). */

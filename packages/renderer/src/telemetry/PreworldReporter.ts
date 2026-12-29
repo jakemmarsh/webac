@@ -50,11 +50,11 @@ export type PreworldOutcome =
 /**
  * A draining bridge's session moving to the new deployment (session/DrainHandover.ts): why
  * ('safe': the page found a safe moment; 'last_chance': it found none and moved anyway shortly before
- * the drain's cap, with what was in the way in `blockers`; 'hard_cut': the cap closed the session first)
+ * the drain's cap, with what was in the way in `blockers`; 'hard_cut': the cap closed the session first; 'dropped': the connection ended well before it, for its own reasons)
  * and how ('adopt': the new bridge took the session's socket over; 'relogin': the resume logged
  * back in). The bridge accepts exactly these (clientPreworld.ts HANDOVER_REASONS / _PATHS).
  */
-export type HandoverReason = 'safe' | 'last_chance' | 'hard_cut';
+export type HandoverReason = 'safe' | 'last_chance' | 'hard_cut' | 'dropped';
 export type HandoverPath = 'adopt' | 'relogin';
 
 /**
@@ -456,7 +456,7 @@ export interface PreworldEvent {
   path?: HandoverPath;
   /** 'handover' only: a running macro held this long for the move (DrainHandover.noteYield); absent: none held. */
   yieldedMs?: number;
-  /** 'handover' with reason 'last_chance' / 'hard_cut': what kept it from a safe moment (DrainHandover HandoverBlocker). */
+  /** 'handover' with reason 'last_chance' / 'hard_cut' / 'dropped': what kept it from a safe moment (DrainHandover HandoverBlocker). */
   blockers?: readonly string[];
   /** BUG.sleep-darkwake-resume-loop — 'resume_held' with token 'released' (OBS.resume-offline-wait: also 'back_online' / 'offline_grace') only: how long the resume was held. BUG.webgl-crash-block-wait — 'webgl_wait': how long the boot waited out a graphics-crash block. */
   heldMs?: number;

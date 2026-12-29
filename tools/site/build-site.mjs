@@ -2,6 +2,7 @@
 /**
  * Builds playwebac.com's static pages into deploy/web/site/:
  *   /how-to-play-asherons-call/  /servers/  /mac-linux/  /eras/  /play-with-ai/  /about/
+ *   /servers/<world>/ for every world on the list (SITE.world-pages)
  * plus sitemap.xml, robots.txt, llms.txt, llms-full.txt, the icons (site-icons.mjs) and the content-hashed assets under /s/.
  *
  *   node tools/site/build-site.mjs              build from the committed server snapshot
@@ -16,7 +17,7 @@ import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { toolKeyHeaders } from '../lib/tool-key.mjs';
-import { FACTS, PAGES, SITE, SOURCE_URL, ISSUES_URL, BRIDGE_SERVERS_URL, CONNECTOR_URL, INDEXNOW_KEY, eraLabel, eraKey, softwareLabel, worksLabel } from './facts.mjs';
+import { FACTS, PAGES, VIDEO, SITE, SOURCE_URL, ISSUES_URL, BRIDGE_SERVERS_URL, CONNECTOR_URL, INDEXNOW_KEY, eraLabel, eraKey, softwareLabel, worksLabel } from './facts.mjs';
 import { siteIcons, ICON_LINKS } from './site-icons.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -60,6 +61,7 @@ function buildAssets(outDir) {
   }
   add(path.join(HERE, 'site.js'));
   add(path.join(HERE, 'tag.js'));
+  add(path.join(HERE, 'video.js'));
   // The icons at the conventional root paths, where browsers and favicon services look for them.
   for (const [name, bytes] of Object.entries(siteIcons(fs.readFileSync(path.join(ART_DIR, 'favicon.png'))))) fs.writeFileSync(path.join(outDir, name), bytes);
   const css = fs.readFileSync(path.join(HERE, 'site.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/@@([\w.-]+)@@/g, (_, n) => {
@@ -199,7 +201,7 @@ export function patchHome(indexHtml, intro) {
 }
 
 // ── page shell ──────────────────────────────────────────────────────────
-function shell({ page, title, description, h1, lede, body, ld, assets, preloadHero = true, scripts = [], more = [href('servers'), 'Browse the servers'] }) {
+function shell({ page, title, description, h1, lede, body, ld, assets, preloadHero = true, scripts = [], more = [href('servers'), 'Browse the servers'], play = '/' }) {
   const url = SITE + page.path;
   const nav = PAGES.map((p) => `<a href="${p.path}"${p.id === page.id ? ' aria-current="page"' : ''}>${esc(p.nav)}</a>`).join('');
   const a = assets.map;
@@ -245,7 +247,7 @@ ${['tag.js', ...scripts].map((s) => `<script src="${a[s]}" defer></script>`).joi
 <h1 id="page-title">${h1}</h1>
 <p class="lede">${lede}</p>
 <p class="fan">${FAN}</p>
-<div class="actions"><a class="cta" href="/">Play now</a><a class="more" href="${more[0]}">${more[1]}</a></div>
+<div class="actions"><a class="cta" href="${play}">Play now</a><a class="more" href="${more[0]}">${more[1]}</a></div>
 ${HERO_FACTS}
 </div></div>
 </section>
@@ -269,7 +271,7 @@ function faqLd(items) {
 }
 function pageLd(page, name, date, extra = []) {
   const crumbs = [{ '@type': 'ListItem', position: 1, name: 'webAC', item: SITE + '/' }];
-  if (page.id !== 'home') crumbs.push({ '@type': 'ListItem', position: 2, name: page.nav, item: SITE + page.path });
+  for (const p of [page.parent, page].filter(Boolean)) crumbs.push({ '@type': 'ListItem', position: crumbs.length + 1, name: p.nav, item: SITE + p.path });
   return {
     '@context': 'https://schema.org',
     '@graph': [
@@ -303,8 +305,15 @@ export function prepareServers(feed) {
     era: (k) => rows.filter((r) => r.eraKey === k),
   };
 }
+const gameServerLd = (r) => ({
+  '@type': 'GameServer', name: r.name, game: { '@id': `${SITE}/#game` }, url: SITE + worldPath(r),
+  serverStatus: r.online === false ? 'https://schema.org/OfflineTemporarily' : 'https://schema.org/Online',
+  ...(r.population != null ? { playersOnline: r.population } : {}),
+});
 const list = (names) => names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
-const serverLinks = (rows) => list(rows.map((r) => `<a href="${href('servers')}#${r.slug}">${esc(r.name)}</a>`));
+/** A world's own page (SITE.world-pages). */
+export const worldPath = (r) => `${href('servers')}${r.slug}/`;
+const serverLinks = (rows) => list(rows.map((r) => `<a href="${worldPath(r)}">${esc(r.name)}</a>`));
 
 // ── pages ───────────────────────────────────────────────────────────────
 function howToPlay(ctx) {
@@ -329,6 +338,7 @@ ${updatedLine(date)}
 <p class="answer"><strong>The easiest way to play Asheron's Call in ${year} is webAC</strong>, an unofficial, free client that runs in your web browser. Turbine's official servers closed on ${FACTS.shutdown}, but community servers still run the game. Open playwebac.com, pick one of those worlds, and log in with your account there. There's no client to install and no ${FACTS.datSize} of game files to download first, and it works on Windows, Mac and Linux.</p>
 <p>The game lives on through community-run servers. Most run ACE (ACEmulator) and recreate the game as it was at the end of retail. Some go further back: classic servers in the Dark Majesty era, and AC1999, the game as it launched on ${FACTS.released}.</p>
 </section>
+${videoFigure(assets)}
 <figure><div class="shot"><picture><source type="image/webp" srcset="${assets.map['launcher-640.webp']} 640w, ${assets.map['launcher-800.webp']} 800w, ${assets.map['launcher-1200.webp']} 1200w" sizes="(max-width: 1040px) 100vw, 1000px"><img src="/og-image.jpg" width="1200" height="628" loading="lazy" decoding="async" alt="The webAC launcher: the Asheron's Call login screen with the list of public worlds and their player counts"></picture></div>
 <figcaption>The webAC launcher lists the public worlds. Pick one, log in, and press Enter.</figcaption></figure>
 <section class="panel">
@@ -360,8 +370,28 @@ ${faqSection('Common questions', faqs)}`;
     title: `How to Play Asheron's Call in ${year} (Free, in Your Browser)`,
     description: `How to play Asheron's Call in ${year}: free community servers, and the easiest way in, webAC, which runs in your browser with nothing to install.`,
     h1: "How to play Asheron's Call today", lede: `Pick a world, log in with your account there, and you're in Dereth ${FACTS.timeToWorld}. No client, no launcher, no game files.`,
-    body, faqs, ldName: `How to play Asheron's Call in ${year}`,
+    body, faqs, ldName: `How to play Asheron's Call in ${year}`, scripts: ['video.js'], extraLd: [videoLd(assets)],
   };
+}
+
+/**
+ * The how-to video (facts.mjs VIDEO): our own thumbnail as a link to YouTube; video.js turns a click
+ * into YouTube's no-cookie player in place, so the page asks YouTube for nothing until then.
+ */
+function videoFigure(assets) {
+  const a = assets.map;
+  const label = `Play the video: ${VIDEO.title} (${VIDEO.durationText})`;
+  return `<figure class="video"><div class="shot"><a class="yt" href="https://www.youtube.com/watch?v=${VIDEO.id}" rel="noopener" data-yt="${VIDEO.id}" data-title="${esc(VIDEO.title)}" aria-label="${esc(label)}">`
+    + `<picture><source type="image/webp" srcset="${a['video-640.webp']} 640w, ${a['video-1280.webp']} 1280w" sizes="(max-width: 1040px) 100vw, 1000px"><img src="${a['video-1280.webp']}" width="1280" height="720" decoding="async" alt=""></picture>`
+    + `<span class="playbtn" aria-hidden="true"></span></a></div>`
+    + `<figcaption>Watch it done: from opening the page to standing in Dereth, in ${VIDEO.durationText}. Pressing play loads YouTube's player.</figcaption></figure>`;
+}
+function videoLd(assets) {
+  return { '@type': 'VideoObject', '@id': `${pageUrl('how-to-play')}#video`, name: VIDEO.title, description: VIDEO.description,
+    thumbnailUrl: [SITE + assets.map['video-1280.webp'], `https://i.ytimg.com/vi/${VIDEO.id}/maxresdefault.jpg`],
+    uploadDate: VIDEO.uploaded, duration: VIDEO.durationIso, inLanguage: 'en',
+    embedUrl: `https://www.youtube-nocookie.com/embed/${VIDEO.id}`, url: `https://www.youtube.com/watch?v=${VIDEO.id}`,
+    publisher: { '@id': `${SITE}/#project` } };
 }
 
 function servers(ctx) {
@@ -375,8 +405,7 @@ function servers(ctx) {
     const cls = { yes: 'yes', beta: 'yes', register: 'warn', offline: 'warn', blocked: 'no' }[r.works.key];
     const pop = aboutCount(r.population);
     const play = r.works.key === 'blocked' ? '' : `<a href="/?world=${encodeURIComponent(r.name)}">Play</a>`;
-    const link = r.website || r.discord;
-    return `<tr id="${r.slug}" data-world="${esc(r.id)}"><td class="name"><strong>${link ? `<a href="${esc(link)}" rel="nofollow noopener">${esc(r.name)}</a>` : esc(r.name)}</strong></td>`
+    return `<tr id="${r.slug}" data-world="${esc(r.id)}"><td class="name"><strong><a href="${worldPath(r)}">${esc(r.name)}</a></strong></td>`
       + `<td><span class="chip">${esc(r.eraText)}</span></td><td>${esc(r.type || '')}</td><td>${esc(r.software)}</td>`
       + `<td class="num${pop == null ? ' none' : ''}" data-live="pop">${vol(pop == null ? '–' : String(pop))}</td>`
       + `<td class="works ${cls}" data-live="works"${r.works.detail ? ` title="${esc(r.works.detail)}"` : ''}>${vol(esc(r.works.text))}</td>`
@@ -403,7 +432,7 @@ ${pick('Seedsow', 'the classic Dark Majesty era, before Throne of Destiny. Snowr
 ${pick('AC1999', 'the game as it launched in 1999.')}
 ${['InfiniteLeaftide', 'PortalStorm', 'DreamWeave'].some((x) => n(x)) ? `<li><strong>Something new</strong>: custom worlds such as ${serverLinks(['InfiniteLeaftide', 'PortalStorm', 'DreamWeave'].map(n).filter(Boolean))} add levels, content and systems.</li>` : ''}
 </ul>
-<p class="note">Each world has its own rules on accounts per person and on automation. Read them on the world's site or Discord, linked from its name below.</p>
+<p class="note">Each world has its own rules on accounts per person and on automation. Each world's name below opens its own page, with its site or Discord.</p>
 <p>New, or coming back after years away? <a href="${href('how-to-play')}">How to play Asheron's Call today</a> compares the ways to play and walks through the steps.</p>
 </section>
 <section class="panel" id="all">
@@ -418,11 +447,7 @@ ${['InfiniteLeaftide', 'PortalStorm', 'DreamWeave'].some((x) => n(x)) ? `<li><st
 ${faqSection('Questions', faqs)}`;
   const serverLd = {
     '@type': 'ItemList', name: "Asheron's Call public servers", numberOfItems: S.total,
-    itemListElement: S.rows.map((r, i) => ({ '@type': 'ListItem', position: i + 1, item: {
-      '@type': 'GameServer', name: r.name, game: { '@id': `${SITE}/#game` }, url: `${pageUrl('servers')}#${r.slug}`,
-      serverStatus: r.online === false ? 'https://schema.org/OfflineTemporarily' : 'https://schema.org/Online',
-      ...(r.population != null ? { playersOnline: r.population } : {}),
-    } })),
+    itemListElement: S.rows.map((r, i) => ({ '@type': 'ListItem', position: i + 1, item: gameServerLd(r) })),
   };
   return {
     title: `Asheron's Call Servers ${year}: Every World, Era and Player Count`,
@@ -536,6 +561,7 @@ function playWithAi(ctx) {
   const faqs = [
     ['Does the AI get my game password?', 'No. No game password is asked for, sent to the AI or stored for this. You log in to the game yourself, in your own tab.'],
     ['What can the AI app see?', "What its tools return: what your character sees, including nearby players' names and chat. Calls pass through webAC's bridge to your tab and are not stored there. The connection's tokens are kept by your AI app."],
+    ['Will it do what other players tell it?', "No. It can chat with them, but only you give it orders, in your AI app. You can name another character of your own there, and it will also take orders from that character's tells."],
     ['Do I have to keep the game open?', 'Yes. The AI plays in your open webAC tab, so that tab must stay open.'],
     ['The AI says the game is not open', 'Log in at <a href="/">playwebac.com</a> in a tab, on the account you paired. Then type <code>/automation ai on</code> in game chat.'],
     ['Some tools are missing after an update', 'Disconnect the connector in your AI app and connect it again, so the app reads the new list of tools.'],
@@ -591,8 +617,20 @@ ${copyBlock('codex mcp login webac')}
 <li>Sell my loot and buy healing kits.</li>
 <li>Walk me to the Holtburg lifestone and explain where we are.</li>
 <li>Answer me as my companion in chat.</li>
+<li>I'm playing Ann. Wait for tells from Ann and do what I say in them.</li>
 <li>Set up a hunting routine.</li>
 </ul>
+</section>
+<section class="panel" id="orders">
+<h2>Give it orders from another character</h2>
+<p>You can play one character yourself while the AI plays another, and tell it what to do in game chat: a hunting partner, a healer that follows you, a mule, a crafter back in town.</p>
+<ol>
+<li>Log the AI's character in on its own webAC tab and connect your AI to it.</li>
+<li>Tell your AI, in its own app, which character is yours: "I'm playing Ann. Wait for tells from Ann and do what I say in them." Use the exact name.</li>
+<li>Play as usual, and send it tells: <code>/tell Bob, follow me</code>.</li>
+</ol>
+<p>It answers by tell, usually within half a minute. It hears you only while your AI app is still working on your request, so tell it how long to keep listening. Everyone else's chat stays just chat, and nobody can add a name from inside the game: you do that in your AI app.</p>
+<p>If you ask it for an item, the game asks for a Yes in that character's tab first. Your AI app may ask you to approve it too.</p>
 </section>
 <section class="panel" id="control">
 <h2>You stay in charge</h2>
@@ -660,6 +698,95 @@ ${faqSection('Questions', faqs)}
   };
 }
 
+// ── a page per world (SITE.world-pages) ─────────────────────────────────
+const ERA_PHRASE = { eor: 'the end-of-retail game', classic: 'the classic Dark Majesty era', 1999: 'the game as it launched in 1999' };
+const ERA_ABOUT = {
+  eor: (n) => `${n} runs the game as Turbine left it when the official servers closed in 2017: every expansion, the final interface and all 13 heritages.`,
+  classic: (n) => `${n} runs the world before Throne of Destiny, with the classic skills and loot. webAC loads the classic game data for you; with the original client you would need this server's own classic files.`,
+  1999: (n) => `${n} runs the game as it shipped on ${FACTS.released}. Expect 1999 rules. webAC loads the 1999 game data for you; with the original client you would need the 1999 client itself.`,
+};
+/** The site page of one world: `page` for the shell and breadcrumbs, under /servers/. */
+export const worldPageOf = (r) => ({ id: `world:${r.slug}`, path: worldPath(r), nav: r.name, parent: PAGES.find((p) => p.id === 'servers') });
+/**
+ * One world's page, every line from the bridge's feed (the same row the servers table shows): what
+ * it is, whether webAC can enter it, how to get in, its own description and links. Nothing here is
+ * hand-written per world, so a world that changes on the list changes here on the next build.
+ */
+function worldPage(ctx, r) {
+  const { S, date } = ctx;
+  const name = esc(r.name);
+  const blocked = r.works.key === 'blocked';
+  const playHref = `/?world=${encodeURIComponent(r.name)}`;
+  const a = r.type ? `a ${r.type} ` : 'an ';
+  const pop = aboutCount(r.population);
+  const cls = { yes: 'yes', beta: 'yes', register: 'warn', offline: 'warn', blocked: 'no' }[r.works.key];
+  const beta = r.compat === 'beta';
+  // What a player can do here, from what the world accepts (not from whether it is up this minute: the table shows that, live).
+  const can = blocked ? `webAC can't enter it${r.works.detail ? `: ${esc(r.works.detail)}` : '.'}`
+    : r.registration ? `webAC plays it in your browser${beta ? ' (in beta)' : ''} once you have an account there. ${esc(r.registration)}`
+    : `You can play it in your browser with webAC${beta ? ', in beta' : ''}: there's no client to install and no game files to download.`;
+  const ext = (url, text) => `<a href="${esc(url)}" rel="nofollow noopener">${text}</a>`;
+  const linkRows = [r.website && ['Website', ext(r.website, esc(r.website.replace(/^https?:\/\//, '').replace(/\/$/, '')))], r.discord && ['Discord', ext(r.discord, `${name} on Discord`)]].filter(Boolean);
+  const where = list([r.website && ext(r.website, 'its website'), r.discord && ext(r.discord, 'its Discord')].filter(Boolean));
+  const siblings = S.rows.filter((x) => x.eraKey === r.eraKey && x.slug !== r.slug && x.works.key !== 'blocked').slice(0, 8);
+  const loginStep = r.registration
+    ? `Register first${r.registrationUrl ? ` on ${ext(r.registrationUrl, `${name}'s website`)}` : ''}, then log in with that account.`
+    : `Log in with your account on ${name}. No account yet? Type the name and password you want: many worlds create the account the first time you log in.`;
+  const faqs = [
+    blocked
+      ? [`Can I play on ${r.name} in my browser?`, `Not at the moment. ${can} The original client still works there, and the <a href="${href('servers')}">server list</a> shows the worlds webAC can enter.`]
+      : [`How do I play on ${r.name}?`, `Open <a href="${playHref}">playwebac.com with ${name} selected</a>, log in with your account there${r.registration ? ' (register first, as above)' : ''}, and create or pick a character. Nothing is installed.`],
+    [`How many people play on ${r.name}?`, pop != null
+      ? `About ${pop} at the last count (${fmtDate(S.updatedAt)}). The count comes from the TreeStats plugin, which sees only the players running it, so the real number is higher.`
+      : `There is no recent count. The numbers come from the TreeStats plugin, which sees only the players running it, and it hasn't reported ${name} lately.`],
+    ...(blocked ? [] : [[`Do I need the game files or an old client for ${r.name}?`, `Not with webAC: it streams ${{ eor: 'the game data', classic: 'the classic game data', 1999: 'the 1999 game data' }[r.eraKey]} as you play and your browser caches it. The original client needs its own install${r.eraKey === 'eor' ? ` plus ${FACTS.datSize} of game files` : r.eraKey === 'classic' ? " and this server's classic files" : ', the 1999 client'}.`]]),
+  ];
+  const body = `
+<section class="panel" aria-label="The short answer">
+<p class="updated">Player count and status as of <time datetime="${S.updatedAt}">${vol(fmtTime(S.updatedAt))}</time>. This page refreshes them live when it can.</p>
+<p class="answer"><strong>${name} is ${esc(a)}Asheron's Call server</strong> running ${ERA_PHRASE[r.eraKey]} on ${esc(r.software)}. ${can}</p>
+${r.description ? `<blockquote class="own"><p>${esc(r.description)}</p><footer>${name}, in its own words</footer></blockquote>` : ''}
+</section>
+<section class="panel" id="facts">
+<h2>${name} at a glance</h2>
+<div class="tablewrap"><table class="world" data-world="${esc(r.id)}">
+<caption class="vh">${name}: era, rules, players and links</caption>
+<tbody>
+<tr><th scope="row">Era</th><td><span class="chip">${esc(r.eraText)}</span> <a href="${href('eras')}">What the eras are</a></td></tr>
+${r.type ? `<tr><th scope="row">Rules</th><td>${esc(r.type)}</td></tr>` : ''}
+<tr><th scope="row">Server software</th><td>${esc(r.software)}</td></tr>
+<tr><th scope="row">Players online</th><td><span data-live="pop"${pop == null ? ' class="none"' : ''}>${vol(pop == null ? '–' : String(pop))}</span> <span class="note">counted by the TreeStats plugin, so the real number is higher; a dash means no recent count</span></td></tr>
+<tr><th scope="row">Works in webAC</th><td class="works ${cls}" data-live="works"${r.works.detail ? ` title="${esc(r.works.detail)}"` : ''}>${vol(esc(r.works.text))}</td></tr>
+${linkRows.map(([k, v]) => `<tr><th scope="row">${k}</th><td>${v}</td></tr>`).join('\n')}
+</tbody></table></div>
+</section>
+${blocked ? '' : `<section class="panel" id="play">
+<h2>How to play on ${name}</h2>
+<ol class="steps">
+<li>Open <a href="${playHref}">playwebac.com with ${name} selected</a> in ${FACTS.browsers}.</li>
+<li>${loginStep}</li>
+<li>Create a character, or pick one you already have, and press Enter.</li>
+</ol>
+<p>${ERA_ABOUT[r.eraKey](name)}</p>
+<p class="note">Every world has its own rules on accounts per person and on automation.${where ? ` Read ${name}'s on ${where}.` : ''}</p>
+<p>New, or coming back after years away? <a href="${href('how-to-play')}">How to play Asheron's Call today</a> compares the ways to play.</p>
+</section>`}
+${siblings.length ? `<section class="panel">
+<h2>Other ${esc(r.eraText.replace(/ \(classic\)/, '').replace(/^End/, 'end'))} worlds</h2>
+<p>${vol(`${serverLinks(siblings)}. `)}<a href="${href('servers')}">See every server</a>.</p>
+</section>` : `<section class="panel"><h2>Other worlds</h2><p><a href="${href('servers')}">See every Asheron's Call server</a>.</p></section>`}
+${faqSection('Questions', faqs)}`;
+  const title = blocked ? `${r.name} Asheron's Call Server: Era, Rules and Status` : `${r.name} Asheron's Call Server: Play in Your Browser`;
+  return {
+    title: title.length <= 65 ? title : `${r.name}: Asheron's Call Server`,
+    description: `${r.name} is ${a}Asheron's Call server running ${ERA_PHRASE[r.eraKey]} on ${r.software}. Its player count, links and how to play it in your browser.`,
+    h1: `${name}: Asheron's Call server`,
+    lede: `${esc(r.eraText)}${r.type ? `, ${esc(r.type)}` : ''}, on ${esc(r.software)}. ${blocked ? "webAC can't enter this world at the moment." : 'Play it in your browser with the account you have there.'}`,
+    body, faqs, extraLd: [gameServerLd(r)], ldName: `${r.name}: Asheron's Call server`, scripts: ['site.js'],
+    more: [href('servers'), 'Every server'], play: blocked ? '/' : playHref,
+  };
+}
+
 const BUILDERS = { 'how-to-play': howToPlay, servers, 'mac-linux': macLinux, eras, 'play-with-ai': playWithAi, about };
 
 // ── text files ──────────────────────────────────────────────────────────
@@ -680,7 +807,7 @@ function llmsTxt(S) {
 ## Pages
 
 - [How to play Asheron's Call](${pageUrl('how-to-play')}): the ways to play today, compared, and the steps in the browser.
-- [Asheron's Call servers](${pageUrl('servers')}): every public world with its era, rules, player count and whether it works in webAC.
+- [Asheron's Call servers](${pageUrl('servers')}): every public world with its era, rules, player count and whether it works in webAC.${S.rows[0] ? ` Each world also has its own page, such as ${SITE + worldPath(S.rows[0])}.` : ''}
 - [Asheron's Call on Mac and Linux](${pageUrl('mac-linux')}): playing on macOS (Apple silicon included) and Linux without Wine.
 - [Asheron's Call eras](${pageUrl('eras')}): end of retail vs the classic Dark Majesty era vs AC1999.
 - [Play Asheron's Call with your AI](${pageUrl('play-with-ai')}): connecting an AI app to your character, what it can do and how to stop it.
@@ -704,16 +831,17 @@ export async function buildSite({ outDir, feed, today, lastmodFile }) {
   const assets = buildAssets(outDir);
   const S = prepareServers(feed);
   // The page's date follows its meaning, not its numbers: decide it from the same feed with every
-  // count and the snapshot time blanked, so a rebuild where only populations moved keeps the date.
-  const stableS = prepareServers({ ...feed, updatedAt: '1970-01-01T00:00:00Z', servers: feed.servers.map((s) => ({ ...s, population: null, lastSeen: null })) });
+  // count, the snapshot time and who is up this minute blanked, so a rebuild where only populations
+  // moved or a world dropped offline for an hour keeps the date.
+  const stableS = prepareServers({ ...feed, updatedAt: '1970-01-01T00:00:00Z', servers: feed.servers.map((s) => ({ ...s, population: null, lastSeen: null, online: null })) });
   const lastmod = fs.existsSync(lastmodFile) ? JSON.parse(fs.readFileSync(lastmodFile, 'utf8')) : {};
   const year = today.slice(0, 4);
   const full = [];
   const results = {};
-  for (const page of PAGES) {
-    // Two passes: the stable hash decides the page's date, and the date appears in the page.
+  /** Writes one page. Two passes: the stable hash decides the page's date, and the date appears in the page. */
+  const emit = (page, build) => {
     const render = (date, servers = S) => {
-      const p = BUILDERS[page.id]({ S: servers, year, assets, date });
+      const p = build({ S: servers, year, assets, date });
       const ld = pageLd(page, p.ldName, date, [...(p.extraLd || []), faqLd(p.faqs)]);
       return { p, html: shell({ page, ...p, ld, assets, scripts: p.scripts || [] }) };
     };
@@ -728,9 +856,18 @@ export async function buildSite({ outDir, feed, today, lastmodFile }) {
     const dir = path.join(outDir, page.path);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'index.html'), html.replace(/<!--\/?v-->/g, ''));
-    results[page.id] = { html, date };
     full.push(`# ${stripTags(p.h1)}\n\nURL: ${SITE + page.path}\nLast updated: ${date}\n\n${htmlToText(p.body)}`);
-  }
+    return { html, date };
+  };
+  for (const page of PAGES) results[page.id] = emit(page, BUILDERS[page.id]);
+  // A page per world, under /servers/. Worlds that left the list leave the site: their directories and dates go.
+  const serversDir = path.join(outDir, href('servers'));
+  for (const e of fs.readdirSync(serversDir, { withFileTypes: true })) if (e.isDirectory()) fs.rmSync(path.join(serversDir, e.name), { recursive: true, force: true });
+  const worldPages = S.rows.map((r) => ({ r, page: worldPageOf(r) }));
+  const stableRow = new Map(stableS.rows.map((r) => [r.slug, r]));
+  for (const { r, page } of worldPages) results[page.id] = emit(page, (ctx) => worldPage(ctx, ctx.S === S ? r : stableRow.get(r.slug)));
+  const live = new Set([...PAGES.map((p) => p.path), ...worldPages.map((w) => w.page.path)]);
+  for (const k of Object.keys(lastmod)) if (!live.has(k)) delete lastmod[k];
   fs.writeFileSync(lastmodFile, JSON.stringify(lastmod, null, 2) + '\n');
   fs.writeFileSync(path.join(outDir, 'llms.txt'), llmsTxt(S));
   fs.writeFileSync(path.join(outDir, 'llms-full.txt'), `${llmsTxt(S)}\n\n${full.join('\n\n---\n\n')}\n`);
@@ -739,7 +876,7 @@ export async function buildSite({ outDir, feed, today, lastmodFile }) {
   <url>
     <loc>${SITE}/</loc>
   </url>
-${PAGES.map((p) => `  <url>
+${[...PAGES, ...worldPages.map((w) => w.page)].map((p) => `  <url>
     <loc>${SITE + p.path}</loc>
     <lastmod>${lastmod[p.path].date}</lastmod>
   </url>`).join('\n')}
@@ -747,7 +884,7 @@ ${PAGES.map((p) => `  <url>
 `);
   fs.writeFileSync(path.join(outDir, `${INDEXNOW_KEY}.txt`), `${INDEXNOW_KEY}\n`);
   fs.writeFileSync(path.join(outDir, 'robots.txt'), `User-agent: *\nAllow: /\n\nSitemap: ${SITE}/sitemap.xml\n`);
-  return { results, S, assets };
+  return { results, S, assets, worldPages: worldPages.map((w) => w.page) };
 }
 
 /** Plain text of a page body for llms-full.txt: headings, paragraphs, list items and table rows. */
@@ -780,7 +917,7 @@ async function main() {
   const { S, assets } = await buildSite({ outDir: path.join(repo, 'deploy/web/site'), feed, today, lastmodFile: path.join(HERE, 'lastmod.json') });
   const home = path.join(repo, 'packages/renderer/index.html');
   fs.writeFileSync(home, patchHome(fs.readFileSync(home, 'utf8'), homeIntro(assets)));
-  console.log(`built ${PAGES.length} pages from ${S.total} servers (snapshot ${S.updatedAt})`);
+  console.log(`built ${PAGES.length} pages and ${S.total} world pages from ${S.total} servers (snapshot ${S.updatedAt})`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

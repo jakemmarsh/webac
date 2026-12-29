@@ -31,6 +31,19 @@ import type { DungeonNav } from './dungeonNav.js';
 export interface DungeonWalkTarget { cell: number; x: number; y: number; z: number; name: string; itemType?: number }
 
 /**
+ * The route search spends a budget of real ms a frame (PathSearch.step), so on a loaded machine it takes more frames of
+ * the game's clock: one walk took 45 s alone and 54 s with six runs at once, and failed its time limit in a gate
+ * (2026-12-29). While a walk runs, each look at performance.now costs the same instead. Returns the undo; a test's own
+ * mock is left alone.
+ */
+function steadyClock(): () => void {
+  if (vi.isMockFunction(performance.now)) return () => {};
+  let looks = performance.now() / 0.05;
+  const spy = vi.spyOn(performance, 'now').mockImplementation(() => (looks += 1) * 0.05);
+  return () => spy.mockRestore();
+}
+
+/**
  * The body moves by its animation sequence (player/LocalSequenceStep): one run-cycle frame's root offset, 4 m/s over 30
  * frames a second, at a time, and the run rate plays them faster. At 60 Hz a 4 m/s run is 0, 0.133, 0, 0.133 m a frame.
  */
@@ -362,6 +375,7 @@ export class DungeonHost extends FakeHost {
     this.api = api;
     const log = console.log;
     console.log = (...a: unknown[]) => { this.traces.push(a.join(' ')); };
+    const clock = steadyClock();
     try {
       let r: AgentResult | null = null;
       void api.walkTo(target, { ...(opts.within !== undefined ? { within: opts.within } : {}), ...(opts.ownTimeout ? {} : { timeoutMs: opts.timeoutMs ?? 180_000 }) }).then((x) => { r = x; });
@@ -375,6 +389,7 @@ export class DungeonHost extends FakeHost {
       }
       return r ?? { ok: false, message: 'the walk had not ended' };
     } finally {
+      clock();
       console.log = log;
     }
   }
@@ -391,6 +406,7 @@ export class DungeonHost extends FakeHost {
     this.api = api;
     const log = console.log;
     console.log = (...a: unknown[]) => { this.traces.push(a.join(' ')); };
+    const clock = steadyClock();
     try {
       let r: AgentResult | null = null;
       void start(api).then((x) => { r = x; });
@@ -406,6 +422,7 @@ export class DungeonHost extends FakeHost {
       }
       return r ?? { ok: false, message: 'it had not ended' };
     } finally {
+      clock();
       console.log = log;
     }
   }
@@ -420,6 +437,7 @@ export class DungeonHost extends FakeHost {
     this.api = api;
     const log = console.log;
     console.log = (...a: unknown[]) => { this.traces.push(a.join(' ')); };
+    const clock = steadyClock();
     try {
       let r: AgentResult | null = null;
       void api.walkTo(guid, { within: opts.within ?? 2, timeoutMs: opts.timeoutMs ?? 180_000 }).then((x) => { r = x; });
@@ -433,6 +451,7 @@ export class DungeonHost extends FakeHost {
       }
       return r ?? { ok: false, message: 'the walk had not ended' };
     } finally {
+      clock();
       console.log = log;
     }
   }

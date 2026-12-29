@@ -6,6 +6,7 @@
  */
 import { VT_MONSTER_COLUMNS } from './vtankProfile.js';
 import { vtOption } from './vtankOptions.js';
+import { unreadSettings } from './settingNames.js';
 import { isMapCoordsText } from '../mapCoordsText.js';
 import {
   ROUTINE_SCHEMA_VERSION, type RoutineAction, type RoutineCondition, type RoutineDoc, type RoutineProfile,
@@ -377,6 +378,26 @@ export function validateRoutineDoc(doc: unknown): RoutineIssue[] {
 }
 
 /**
+ * Follow routes that name nobody (AGENT.follow-route-no-target, 2026-12-29): they pass validateRoutineDoc, since
+ * VirindiTank's window makes the route first and picks the player after, and that half-made profile must save. A document
+ * an AI hands over whole is refused for one, unless `stored` (what the account has now) already holds it that way.
+ */
+export function followTargetIssues(doc: unknown, stored?: RoutineDoc | null): RoutineIssue[] {
+  const out: RoutineIssue[] = [];
+  const profiles = isObj(doc) && Array.isArray(doc.profiles) ? doc.profiles : [];
+  profiles.forEach((p: unknown, pi: number) => {
+    if (!isObj(p) || !Array.isArray(p.routes)) return;
+    p.routes.forEach((r: unknown, ri: number) => {
+      if (!isObj(r) || r.mode !== 'follow' || isStr(r.follow)) return;
+      const had = stored?.profiles.find((x) => x.name === p.name)?.routes.find((x) => x.name === r.name);
+      if (had?.mode === 'follow' && !had.follow) return;
+      out.push({ path: `profiles[${pi}].routes[${ri}].follow`, message: `a route with mode "follow" needs "follow": the name of the player to follow, e.g. { "name": "${String(r.name ?? 'With Ann')}", "mode": "follow", "follow": "Ann", "points": [] }` });
+    });
+  });
+  return out;
+}
+
+/**
  * What is allowed but surely not meant: a valid profile that would run and do nothing, or have parts that never act.
  * Said by the tools beside "valid"; never a reason to refuse one (a VirindiTank profile can be kept half made).
  */
@@ -397,6 +418,10 @@ export function routineWarnings(p: RoutineProfile): string[] {
   if (p.macro && p.vtank && p.modules.combat && on('EnableCombat') && !p.vtank.monsters.some((m) => m.priority >= 0 && m.on.some((c) => c === 'A' || c === 'R' || c === 'S'))) {
     out.push(`"${p.name}" attacks nothing: no row of vtank.monsters has an attack column ("A", "R" or "S") on`);
   }
+  for (const r of p.routes ?? []) if (r.mode === 'follow' && !r.follow) out.push(`route "${r.name}" of "${p.name}" follows nobody: its "follow" field (the player's name) is not set`);
+  // The names alone: the settings block would hold every one of them.
+  const unread = unreadSettings(Object.keys(p.settings ?? {}), JSON.stringify({ ...p, settings: undefined }));
+  if (unread.length) out.push(`settings of "${p.name}": ${unread.slice(0, 5).join('; ')}${unread.length > 5 ? `; +${unread.length - 5} more` : ''}`);
   return out;
 }
 
@@ -508,7 +533,7 @@ export function explainProfile(p: RoutineProfile): string {
   }
   for (const b of p.buffSets) out.push(`buff set "${b.name}": ${b.spells.map((s) => s.spell).join(', ')}${b.rebuffBelowSeconds ? ` (rebuff under ${b.rebuffBelowSeconds} s)` : ''}`);
   for (const r of p.routes) {
-    out.push(`route "${r.name}" (${r.mode}): ${r.points.join(' → ')}${r.note ? ` (${r.note})` : ''}`);
+    out.push(`route "${r.name}" (${r.mode}): ${r.mode === 'follow' ? (r.follow ? `keeps with ${r.follow}` : 'follows nobody ("follow" is not set)') : r.points.length ? r.points.join(' → ') : 'no points'}${r.note ? ` (${r.note})` : ''}`);
     for (const st of r.stops ?? []) out.push(`  at point ${st.at + 1}: ${st.do.map(sayAction).join(', then ')}`);
   }
   return out.join('\n');

@@ -26,7 +26,7 @@ const [A, B] = args;
 if (!A || !B) { console.error('usage: web-url-contract.mjs [--pin-a <ip>] [--pin-b <ip>] <origin A> <origin B>'); process.exit(2); }
 
 const html = (s) => `/${s}`;
-const site = ['about', 'how-to-play-asherons-call', 'servers', 'mac-linux', 'eras', 'play-with-ai'];
+const site = ['about', 'how-to-play-asherons-call', 'servers', 'servers/coldeve', 'mac-linux', 'eras', 'play-with-ai'];
 const assetFrom = (indexHtml) => [...indexHtml.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((m) => m[1]);
 
 /** curl, so --resolve can pin a host, and nothing is followed or decompressed behind our back. */

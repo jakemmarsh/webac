@@ -8,7 +8,7 @@ import {
   filterInventory, formatEvents, formatInventory, formatInventoryFiltered, formatObservation, formatSpells, formatTrace, spellsOffBar, packSlotsText,
 } from '../../packages/renderer/src/agent/format.ts';
 import type { RoutineStatsNow } from '../../packages/renderer/src/agent/AgentApi.ts';
-import type { AgentEvent, AgentItem, AgentPackSlots, AgentObservation, AgentResult, AgentSpell, AgentStatus, AgentTracePoint } from '../../packages/renderer/src/agent/types.ts';
+import type { AgentEvent, AgentItem, AgentPackSlots, AgentObservation, AgentResult, AgentSelf, AgentSpell, AgentStatus, AgentTracePoint } from '../../packages/renderer/src/agent/types.ts';
 import { formatGear } from '../../packages/renderer/src/agent/gear.ts';
 import { AgentClient, DEFAULT_PROFILE, requireClient, startDaemon } from './client.ts';
 import { listInfos, type DaemonInfo } from './state.ts';
@@ -17,7 +17,7 @@ import { NOTE_KINDS, type Journal, type NoteKind, addNote, formatJournal, loadJo
 import { RoutineStore } from './routineStore.ts';
 import { encodeWindows1252 } from '../../packages/shared/src/encoding/Windows1252.ts';
 import { isMapCoordsText, isPartialMapCoordsText } from '../../packages/shared/src/mapCoordsText.ts';
-import { EXAMPLE_HUNT_PROFILE, PRESET_NAMES, ROUTINE_SCHEMA_VERSION, explainProfile, presetName, presetProfile, routineWarnings, type PresetName, exportVTankFile, importVTankFiles, validateRoutineDoc, type RoutineDoc, type RoutineProfile } from '../../packages/shared/src/routines/index.ts';
+import { EXAMPLE_HUNT_PROFILE, PRESET_NAMES, ROUTINE_SCHEMA_VERSION, editDistance, explainProfile, followTargetIssues, presetName, presetProfile, routineWarnings, settingValueIssue, unreadSettings, type PresetName, exportVTankFile, importVTankFiles, validateRoutineDoc, type RoutineDoc, type RoutineProfile } from '../../packages/shared/src/routines/index.ts';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { findDaemon } from './client.ts';
@@ -404,7 +404,7 @@ const warned = (ps: RoutineProfile[]): string => ps.flatMap(routineWarnings).map
 
 /** ac_routines action=validate: every problem at once, or "valid" with what would surely not do what was meant. */
 function checkedRoutineDoc(body: unknown): ToolOutput {
-  const issues = validateRoutineDoc(body);
+  const issues = [...validateRoutineDoc(body), ...followTargetIssues(body)];
   if (issues.length) return { text: `${issues.length} problem${issues.length === 1 ? '' : 's'}, nothing stored:\n${issues.map((i) => `${i.path || '(document)'}: ${i.message}`).join('\n')}`, isError: true };
   return { text: `valid${warned((body as RoutineDoc).profiles)}` };
 }
@@ -440,7 +440,8 @@ async function hostedRoutinesTool(c: ToolCaller, a: Record<string, any>): Promis
   if (action === 'set') {
     const f = parseDoc();
     if (!('body' in f)) return f;
-    const r = await store.put(f.body);
+    const nobody = followTargetIssues(f.body, doc);
+    const r: RoutinesPut = nobody.length ? { ok: false, issues: nobody } : await store.put(f.body);
     return r.ok
       ? { text: `stored ${r.doc.profiles.length} profile(s) in ${store.label}${warned(r.doc.profiles)}\n\n${r.doc.profiles.map(explainProfile).join('\n\n')}` }
       : { text: `not stored:\n${r.issues.map((i) => `${i.path || '(document)'}: ${i.message}`).join('\n')}`, isError: true };
@@ -469,7 +470,7 @@ export function routineFromFile(path: string, name?: string): { profile: Routine
   try { body = JSON.parse(readFileSync(path, 'utf8')); } catch (e) { return { text: `can't read ${path}: ${(e as Error).message}`, isError: true }; }
   const isDoc = !!body && typeof body === 'object' && Array.isArray((body as { profiles?: unknown }).profiles);
   const doc = isDoc ? body : { schemaVersion: ROUTINE_SCHEMA_VERSION, account: 'file', server: 'file', updatedAt: new Date(0).toISOString(), profiles: [body] };
-  const issues = validateRoutineDoc(doc);
+  const issues = [...validateRoutineDoc(doc), ...followTargetIssues(doc)];
   if (issues.length) return { text: `${path}: not a routine profile:\n${issues.map((i) => `${i.path || '(document)'}: ${i.message}`).join('\n')}`, isError: true };
   const ps = (doc as RoutineDoc).profiles;
   const p = name ? ps.find((x) => x.name.toLowerCase() === name.toLowerCase()) : ps.length === 1 ? ps[0] : undefined;
@@ -547,12 +548,20 @@ async function runPreset(c: ToolCaller, action: 'run' | 'dryrun', a: Record<stri
   if ('text' in set) return set;
   const base = presetProfile(name);
   const prof = { ...base, settings: { ...(base.settings ?? {}), ...set.settings } };
-  if (action === 'dryrun') return { text: `${why}${explainProfile(prof)}\n(the macro fights, heals and loots by its settings; nothing was started or stored)` };
+  if (action === 'dryrun') return { text: `${why}${explainProfile(prof)}\n(the macro fights, heals and loots by its settings; nothing was started or stored)${unreadSet(set.settings, base)}` };
   const r = await c.call<AgentResult>('routineStart', [prof, { preset: name, set: set.settings }]);
-  return result({ ...r, message: `${why}${r.message}${r.ok ? '\nSupervise it with ac_routine action=watch; stop it with action=stop (nothing is stored)' : ''}` });
+  return result({ ...r, message: `${why}${r.message}${r.ok ? '\nSupervise it with ac_routine action=watch; stop it with action=stop (nothing is stored)' : ''}${unreadSet(set.settings, base)}` });
 }
 
-/** ac_routine set=: "Name=value, Name=value" as settings (numbers and true/false typed). */
+/** What set= named that nothing reads, as lines under a run's or dry run's answer ('' with none). */
+function unreadSet(set: Record<string, unknown>, prof: RoutineProfile): string {
+  return unreadSettings(Object.keys(set), JSON.stringify(prof)).map((l) => `\nnote: ${l}`).join('');
+}
+
+/**
+ * ac_routine set=: "Name=value, Name=value" as settings (numbers and true/false typed). A value its option can't hold is
+ * refused; a name nothing reads is taken and said (unreadSet), since a profile's own rules may keep one.
+ */
 export function routineSettings(raw: unknown): { settings: Record<string, string | number | boolean> } | { text: string; isError: true } {
   const out: Record<string, string | number | boolean> = {};
   if (raw === undefined || raw === null || String(raw).trim() === '') return { settings: out };
@@ -561,6 +570,8 @@ export function routineSettings(raw: unknown): { settings: Record<string, string
     if (at <= 0) return { text: `set: "${part}" is not Name=value (e.g. set="Recharge-Norm-HitP=70,AttackDistance=20")`, isError: true };
     const k = part.slice(0, at).trim(), v = part.slice(at + 1).trim();
     out[k] = /^(true|false)$/i.test(v) ? /^true$/i.test(v) : v !== '' && Number.isFinite(Number(v)) ? Number(v) : v;
+    const bad = settingValueIssue(k, out[k]);
+    if (bad) return { text: `set: ${bad}`, isError: true };
   }
   return { settings: out };
 }
@@ -609,13 +620,6 @@ const ARG_SYNONYMS: readonly (readonly string[])[] = [
   ['key', 'keys', 'binding'],
   ['slot', 'location', 'where'],
 ];
-
-function editDistance(a: string, b: string): number {
-  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)] as number[]);
-  for (let j = 1; j <= b.length; j++) d[0][j] = j;
-  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-  return d[a.length][b.length];
-}
 
 /**
  * The argument a tool takes that an unknown one most likely meant: a near spelling ("spel" → spell), a word that
@@ -757,8 +761,9 @@ export const TOOLS: AgentTool[] = [
       const c = callerFor(a.profile);
       const kind = String(a.kind) as NoteKind;
       if (!NOTE_KINDS.includes(kind)) return { text: `kind must be one of ${NOTE_KINDS.join(', ')}`, isError: true };
-      const obs = await c.call<AgentObservation>('observe', [{ max: 0 }]).catch(() => null);
-      const where = obs?.me ? (obs.me.coords ?? `indoors ${obs.me.cell}`) : undefined;
+      // `self`, not `observe`: a look counts the chat as read, and a tell printed by no answer was gone.
+      const me = await c.call<AgentSelf | null>('self').catch(() => null);
+      const where = me ? (me.coords ?? `indoors ${me.cell}`) : undefined;
       const store = await journalFor(c, a.profile);
       const j = addNote(store.j, kind, String(a.text), where);
       await store.save(j);
@@ -802,12 +807,12 @@ export const TOOLS: AgentTool[] = [
   },
   {
     name: 'ac_wait',
-    description: 'Sleep until something happens instead of polling: returns as soon as a matching event arrives (chat, tell, death, target-died, task-done, vitals-low, attacked, attackers-up, cast-at-you, aggro, fellow-aggro, fellow-low, buff-expired, supplies-low, gear, pack-full, routine, rested, object-added, level-up, portal), or after timeout. It counts from your last ac_observe or ac_wait, so something that arrived since then (a tell between your observe and this wait) returns at once. Use after starting a walk or an attack.',
+    description: 'Sleep until something happens instead of polling: returns as soon as a matching event arrives (chat, tell, death, target-died, task-done, vitals-low, attacked, attackers-up, cast-at-you, aggro, fellow-aggro, fellow-low, buff-expired, supplies-low, gear, pack-full, routine, rested, object-added, level-up, portal), or after timeout. It counts from your last ac_observe or ac_wait, so something that arrived since then (a tell between your observe and this wait) returns at once, and so does any tell you have not been shown yet, however old; each is shown once. Use after starting a walk or an attack.',
     props: {
       ...PROFILE_PROP,
       types: { type: 'string', description: 'Comma-separated event types to wake on (default: any). Whatever you ask, a wait always wakes on your death and on your health reaching the critical line (under 40%, and again at each further 10% fall: a vitals-low saying CRITICAL), and when your routine has no components left for any attack or heal with monsters on you (supplies-low). Types: chat, dialog, task-done, target-died, target-lost, vitals-low (health below half, or below vitals_below; also any single hit taking over a quarter of your health), attacked (any incoming attack, even a 0-damage hit or a miss), attackers-up (one more creature is attacking you than a moment ago), cast-at-you (a spell landed on, missed or was resisted by you, or a creature nearby spoke a spell\'s words), aggro (a monster started coming at you: running at you, turned to face you, or closing in; its name, level and distance, before it hits; one that then gets no closer for 20 s, stuck or behind a wall it can\'t path round, or that stays a floor up or down for 8 s, is said once and then stays quiet until it comes 3 m nearer on your floor or attacks), fellow-aggro (a monster started coming at or fighting one of your fellows), fellow-low (a fellow\'s health fell below 60%, or below fellow_below, or one hit took a quarter of it), buff-expired (one of your buffs ended, or an item spell on your gear did: which, and the others with 2 min or less left), supplies-low (something your way of fighting uses fell low or ran out, said once: which, how much is left and for how long; spell components, ammunition, healing kits, health / stamina / mana drinks; components-low and ammo-low mean the same), gear (a worn item ran out of mana, or your weapon is no longer in your hand in a fight), pack-full (no free item slot left), routine (your routine stopped by itself, was paused, or stands with nothing it can do), death, object-added, portal, level-up, screen.' },
       vitals_below: { type: 'number', description: 'vitals-low mark for health for this wait: a fraction (0.7) or percent (70). Default 0.6. Wakes when health falls below it (or a further tenth below where it was, if it already was). Heal early: a fragile caster at about 70%, a tank at about 60%, before the next pull.' },
-      fellow_below: { type: 'number', description: 'fellow-low mark for your fellows\' health for this wait: a fraction (0.7) or percent (70). Default 0.6 (always on). A fragile caster partner at about 70% is the time to heal them.' },
+      fellow_below: { type: 'number', description: 'fellow-low mark for your fellows\' health for this wait: a fraction (0.7) or percent (70). Default 0.6; a mark of your own replaces it (0.55 does not wake at 60%). One hit that takes over a quarter of their health wakes it whatever the mark. A fragile caster partner at about 70% is the time to heal them.' },
       mana_below: { type: 'number', description: 'Likewise for mana (no mark unless given).' },
       stamina_below: { type: 'number', description: 'Likewise for stamina (no mark unless given).' },
       health_above: { type: 'number', description: 'WAIT UNTIL RESTED: wake (a "rested" event) once health is back at or above this mark (a fraction 0.8 or percent 80). With stamina_above / mana_above too, once ALL of them are. Such a wait also wakes on aggro (a monster coming at you) and attacked, and with no types named on nothing else, so it is the way to rest between fights: ac_wait stamina_above=0.8 health_above=0.9 timeout_s=60, again until it says rested. Vitals come back faster out of a combat stance (ac_combat_mode mode=peace).' },
@@ -1321,7 +1326,8 @@ export const TOOLS: AgentTool[] = [
       if (action === 'set') {
         const f = readFile();
         if (!('body' in f)) return f;
-        const r = store.put(server, account, f.body);
+        const nobody = followTargetIssues(f.body, doc);
+        const r: RoutinesPut = nobody.length ? { ok: false, issues: nobody } : store.put(server, account, f.body);
         return r.ok
           ? { text: `stored ${r.doc.profiles.length} profile(s) for ${server}/${account}${warned(r.doc.profiles)}\n\n${r.doc.profiles.map(explainProfile).join('\n\n')}` }
           : { text: `not stored:\n${r.issues.map((i) => `${i.path || '(document)'}: ${i.message}`).join('\n')}`, isError: true };
@@ -1375,11 +1381,11 @@ export const TOOLS: AgentTool[] = [
         const prof = { ...f.profile, settings: { ...(f.profile.settings ?? {}), ...set.settings } };
         if (action === 'run') {
           const r = await c.call<AgentResult>('routineStart', [prof]);
-          return result({ ...r, message: `${r.message}${warned([prof])} (from ${a.file}${Object.keys(set.settings).length ? `; ${Object.entries(set.settings).map(([k, v]) => `${k}=${v}`).join(', ')}` : ''})` });
+          return result({ ...r, message: `${r.message}${warned([prof])} (from ${a.file}${Object.keys(set.settings).length ? `; ${Object.entries(set.settings).map(([k, v]) => `${k}=${v}`).join(', ')}` : ''})${unreadSet(set.settings, f.profile)}` });
         }
         const v = await c.call<Array<{ rule: string; fires: boolean; enabled: boolean; off?: boolean; why: string[] }>>('routineDryRun', [prof]);
         const first = v.findIndex((x) => x.fires);
-        return { text: [`"${prof.name}" from ${a.file}, state "${prof.initialState}":`, ...v.map((x, i) => `  ${i === first ? '▶' : ' '} ${x.rule}${x.off ? ' [off]' : x.enabled ? '' : ' [module off]'}: ${x.why.join(', ')}`), first < 0 ? (prof.macro ? '  (no rule would fire now: the macro fights, heals and buffs from its settings)' : '  (no rule would fire now)') : ''].join('\n') };
+        return { text: [`"${prof.name}" from ${a.file}, state "${prof.initialState}":`, ...v.map((x, i) => `  ${i === first ? '▶' : ' '} ${x.rule}${x.off ? ' [off]' : x.enabled ? '' : ' [module off]'}: ${x.why.join(', ')}`), first < 0 ? (prof.macro ? '  (no rule would fire now: the macro fights, heals and buffs from its settings)' : '  (no rule would fire now)') : ''].join('\n') + unreadSet(set.settings, f.profile) };
       }
       if (action === 'stop') return result(await c.call<AgentResult>('routineStop'));
       if (action === 'pause') return result(await c.call<AgentResult>('routinePause'));
@@ -1405,18 +1411,21 @@ export const TOOLS: AgentTool[] = [
       // Nothing stored and none named: a preset hunt for the weapon in hand, said as such.
       if (!prof && action === 'run' && a.name === undefined && !doc.profiles.length) return runPreset(c, action, { ...a, preset: 'auto' });
       if (!prof) return { text: `no routine ${wanted ? `"${wanted}" ` : ''}for ${who.account} in ${source} (have: ${doc.profiles.map((p) => p.name).join(', ') || 'none: configure one with ac_routines, or run a ready one with preset=auto'})`, isError: true };
+      const set = routineSettings(a.set);
+      if ('text' in set) return set;
+      const changed = Object.keys(set.settings).length > 0;
+      const asRun = changed ? { ...prof, settings: { ...(prof.settings ?? {}), ...set.settings } } : prof;
       if (action === 'run') {
-        const set = routineSettings(a.set);
-        if ('text' in set) return set;
-        const r = await c.call<AgentResult>('routineStart', [Object.keys(set.settings).length ? { ...prof, settings: { ...(prof.settings ?? {}), ...set.settings } } : prof]);
-        return result({ ...r, message: `${r.message} (from ${source})${warned([prof])}` });
+        const r = await c.call<AgentResult>('routineStart', [asRun]);
+        return result({ ...r, message: `${r.message} (from ${source})${warned([prof])}${unreadSet(set.settings, prof)}` });
       }
       if (action === 'dryrun') {
         const st = await c.call<{ running: boolean; profile: string | null }>('routineStatus');
-        const running = st.running && st.profile === prof.name;
-        const v = await c.call<Array<{ rule: string; fires: boolean; enabled: boolean; off?: boolean; why: string[] }>>('routineDryRun', [running ? null : prof]);
+        // The running one as it runs; with set=, as a run with those settings would start.
+        const running = st.running && st.profile === prof.name && !changed;
+        const v = await c.call<Array<{ rule: string; fires: boolean; enabled: boolean; off?: boolean; why: string[] }>>('routineDryRun', [running ? null : asRun]);
         const first = v.findIndex((x) => x.fires);
-        return { text: [`"${prof.name}", state "${prof.initialState}"${running ? ' (running)' : ''}:`, ...v.map((x, i) => `  ${i === first ? '▶' : ' '} ${x.rule}${x.off ? ' [off]' : x.enabled ? '' : ' [module off]'}: ${x.why.join(', ')}`), first < 0 ? '  (no rule would fire now)' : ''].join('\n') };
+        return { text: [`"${prof.name}", state "${prof.initialState}"${running ? ' (running)' : ''}:`, ...v.map((x, i) => `  ${i === first ? '▶' : ' '} ${x.rule}${x.off ? ' [off]' : x.enabled ? '' : ' [module off]'}: ${x.why.join(', ')}`), first < 0 ? '  (no rule would fire now)' : ''].join('\n') + unreadSet(set.settings, prof) };
       }
       return { text: `unknown action "${action}" (${ROUTINE_ACTIONS.join(', ')})`, isError: true };
     },

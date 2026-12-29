@@ -289,6 +289,17 @@ interface GfxVelocity {
   nodes: Set<THREE.Object3D>;
 }
 
+/** The kind of object an effect anchor belongs to, from the scene names its owners give it (telemetry). */
+function anchorKind(anchor: THREE.Object3D): string {
+  for (let o: THREE.Object3D | null = anchor; o; o = o.parent) {
+    if (/^server_5[0-9a-f]{7}_/.test(o.name)) return 'player';
+    if (o.name.startsWith('server_')) return 'server';
+    if (o.name.startsWith('scenery_script_')) return 'scenery';
+    if (o.name.startsWith('static_script_')) return 'static';
+  }
+  return 'other';
+}
+
 /** Part-node userData key the SetupModelRenderer tags with the part's GfxObj DID. */
 export const PART_GFXOBJ_KEY = 'gfxObjId';
 
@@ -1031,6 +1042,30 @@ export class PhysicsScriptPlayer {
     return { emitters: this.deps.spellEffects.activeCount, scripts: this.activeCount, detached: this.detachedAnchorCount() };
   }
 
+  /**
+   * TELEM.fx-emitter-holders — who holds the live emitters (resource_beat): how
+   * many draw nothing, how many the busiest object holds, and that object's kind
+   * with its commonest emitter, `<kind>:<emitter id>x<n>`. Never a name.
+   */
+  fxHolders(): { idle: number; most: number; mostAt: string | null } {
+    let most = 0;
+    let owner: THREE.Object3D | null = null;
+    const live = (s: ParticleSystem): boolean => !s.isDone && !s.isDisposed;
+    for (const [anchor, systems] of this.objectSystems) {
+      let n = 0;
+      for (const s of systems) if (live(s)) n++;
+      if (n > most) { most = n; owner = anchor; }
+    }
+    let mostAt: string | null = null;
+    if (owner) {
+      const byInfo = new Map<number, number>();
+      for (const s of this.objectSystems.get(owner)!) if (live(s)) byInfo.set(s.infoId, (byInfo.get(s.infoId) ?? 0) + 1);
+      const [id, n] = [...byInfo].sort((a, b) => b[1] - a[1])[0];
+      mostAt = `${anchorKind(owner)}:${id.toString(16)}x${n}`;
+    }
+    return { idle: this.deps.spellEffects.idleCount, most, mostAt };
+  }
+
   private destroyEmitter(anchor: THREE.Object3D, emitterId: number): void {
     const slot = this.pendingEmitters.get(anchor)?.get(emitterId >>> 0);
     if (slot) {
@@ -1051,8 +1086,11 @@ export class PhysicsScriptPlayer {
     if (this.pendingEmitters.get(anchor)?.has(emitterId >>> 0)) return true;
     const system = this.emittersById.get(anchor)?.get(emitterId >>> 0);
     // ParticleManager::UpdateParticles removes an emitter the tick its
-    // UpdateParticles returns 0 — a done / disposed system is not in the table.
-    return !!system && !system.isDone && !system.isDisposed;
+    // UpdateParticles returns 0 — a done system is not in the table. One freed
+    // as spent (SpellEffects.update) with emissions recorded out of range is:
+    // retail still holds it there, so it still blocks. An emitter destroyed any
+    // other way has left emittersById.
+    return !!system && !system.isDone;
   }
 
   /**

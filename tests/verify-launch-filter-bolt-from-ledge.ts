@@ -37,4 +37,13 @@ describe.each([['launch-filter.sh', viaFilter], ['check.sh', viaCheck]] as const
   it('keeps one past a target that stood, a short one, a second in a row, and one that ended', () => {
     for (const l of [flew('0', '166'), flew('3.7', '180.5'), flew('42.8', '54.7'), flew('42.8', '154.7', 2), flew('42.8', '154.7', 1, 'state')]) expect(run(l)).toContain('2bcd7a77591b');
   });
+  // Coldeve 2026-12-29 12:49-13:01Z: four deleted about 1.5 s out, each past a target that ran.
+  const lost = (moved: string, row = 1, ethereal = false, end = 'delete') =>
+    flew(moved, '46.6', row, end).replace('read="unclear"', 'read="expired"').replace('row=', `boltEthereal=${ethereal} row=`);
+  it('leaves out a lone solid one the server deleted unexploded past a target that ran', () => {
+    for (const moved of ['6', '15.8', '42.3']) expect(run(lost(moved)), moved).not.toContain('2bcd7a77591b');
+  });
+  it('keeps one deleted past a target that stood, a second in a row, an ethereal one, and one that exploded', () => {
+    for (const l of [lost('0'), lost('4.9'), lost('42.3', 2), lost('42.3', 1, true), lost('42.3', 1, false, 'explode')]) expect(run(l)).toContain('2bcd7a77591b');
+  });
 });

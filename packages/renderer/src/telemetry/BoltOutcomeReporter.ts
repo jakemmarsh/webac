@@ -58,6 +58,11 @@ const SPOT_MS = 60_000;
 const AT_ONCE_MS = 150;
 const AT_TARGET_M = 2;
 /**
+ * And no more than this above or below its feet (a storey): a bolt cast from a ledge or over a shaft that ends on the floor
+ * straight above the target hit that floor (Coldeve 2026-12-29: targets 14 to 24 m down read as `at_target`).
+ */
+const AT_TARGET_DZ_M = 4;
+/**
  * A GDL-family server (Dark Majesty worlds, AC1999) explodes a bolt itself once it is the spell's range from the caster
  * (CSpellProjectile::Tick, SpellProjectile.cpp), and that range is capped at 75 m (DetermineSpellRange). It hit nothing.
  * The bolt starts about 1 m out and the check runs once a tick, so the flight reads 74.3 to 75.0 m (prod, 2026-12-27).
@@ -124,6 +129,10 @@ export interface BoltNoEffectEvent {
   launchMs: number | null; explodeMs: number | null; stateMs: number | null; deleteMs: number | null;
   /** How it ended, when (from the create), how far it had flown, and how far from the target's middle that was. */
   boltEnd: BoltEnd | null; lifeMs: number | null; flownM: number | null; endTargetM: number | null;
+  /** That end above (+) or below the target's feet. */
+  endTargetDzM: number | null;
+  /** The nearest creature already dying as it ended, from that end: ACE's CalculateDamage answers a bolt that meets one with nothing. */
+  dyingM: number | null;
   otherBolts: number; loneLaunches: number; loneExplodes: number;
   /** OBS.gdl-bolt-no-bolt-point-blank — the nearest of `otherBolts` as it was created: how far from us, its speed toward the target and toward us (m/s, negative = away). */
   otherM: number | null; otherToTarget: number | null; otherToUs: number | null;
@@ -159,6 +168,8 @@ interface Bolt {
   end: BoltEnd | null; endAt: number | null;
   /** When its create came in from the network ({@link BoltWorld.behindMs}), and from then to its end's message. */
   heard: number; lifeHeard: number | null;
+  /** The nearest dying creature as it ended (flat m). */
+  dyingM: number | null;
 }
 
 interface Watch {
@@ -436,7 +447,7 @@ export class BoltOutcomeReporter {
         guid: o.guid, at: now, ethereal: (o.state & PhysicsState.Ethereal) !== 0, from, last: from, fromBody: d, dz: o.z - body.z,
         launch: early?.launch != null ? 0 : null, explode: early?.explode != null ? 0 : null, state: null, deleted: null,
         end: early?.explode != null ? 'explode' : spent ? 'state' : null, endAt: over ? now : null,
-        heard: this.heardAt(), lifeHeard: over ? 0 : null,
+        heard: this.heardAt(), lifeHeard: over ? 0 : null, dyingM: over ? this.nearestDying(from) : null,
       });
       this.countCrowd(w);
     });
@@ -452,6 +463,13 @@ export class BoltOutcomeReporter {
     this.follow(b);
     b.end = end; b.endAt = this.now();
     b.lifeHeard = this.heardAt() - b.heard;
+    b.dyingM = this.nearestDying(b.last);
+  }
+
+  private nearestDying(at: Place): number | null {
+    let best: number | null = null;
+    for (const o of this.world.objects()) if (o.creature && o.dying) best = Math.min(best ?? Infinity, flat(o, at));
+    return best;
   }
 
   /** When the message being handled came in. */
@@ -587,7 +605,8 @@ export class BoltOutcomeReporter {
       bolts: w.bolts.length, boltMs: b ? r(b.at - w.at) : null, boltEthereal: b ? b.ethereal : null, boltM: b ? tenth(b.fromBody) : null, boltDzM: b ? tenth(b.dz) : null,
       launchMs: r(b?.launch ?? null), explodeMs: r(b?.explode ?? null), stateMs: r(b?.state ?? null), deleteMs: r(b?.deleted ?? null),
       boltEnd: b ? b.end ?? 'flying' : null, lifeMs: b && b.endAt !== null ? r(b.endAt - b.at) : null,
-      flownM: b ? tenth(gap(b.from, b.last)) : null, endTargetM: b ? tenth(flat(b.last, w.targetLast)) : null,
+      flownM: b ? tenth(gap(b.from, b.last)) : null, endTargetM: b ? tenth(flat(b.last, w.targetLast)) : null, endTargetDzM: b ? tenth(b.last.z - w.targetLast.z) : null,
+      dyingM: b && b.dyingM !== null ? tenth(b.dyingM) : null,
       otherBolts: w.otherBolts, otherM: w.other && tenth(w.other.m), otherToTarget: w.other && tenth(w.other.toTarget), otherToUs: w.other && tenth(w.other.toUs), loneLaunches: lone.filter((l) => l.launch !== null).length, loneExplodes: lone.filter((l) => l.explode !== null).length,
       nearCreatures: w.crowd[0], nearCorpses: w.crowd[1], lineCreatures: w.crowd[2], lineCorpses: w.crowd[3],
       sincePortalMs: r(world.sincePortalMs()), sinceFailMs: r(w.sinceFail), pageLagMs: r(world.pageLagMs?.() ?? null),
@@ -649,7 +668,7 @@ function readOf(w: Watch, b: Bolt | null): BoltRead {
   if (endedAtBirth(b)) return b.ethereal ? 'born_hit' : 'born_blocked';
   const flown = gap(b.from, b.last), end = b.explode ?? (b.end === 'state' ? b.state : null);
   if (end !== null) {
-    if (flat(b.last, w.targetLast) <= AT_TARGET_M) return 'at_target';
+    if (flat(b.last, w.targetLast) <= AT_TARGET_M && Math.abs(b.last.z - w.targetLast.z) <= AT_TARGET_DZ_M) return 'at_target';
     return flown >= RANGE_END_M[0] && flown <= RANGE_END_M[1] ? 'expired' : 'hit_thing';
   }
   return b.end === 'delete' ? 'expired' : 'unclear';
