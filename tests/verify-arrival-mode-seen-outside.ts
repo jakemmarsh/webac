@@ -202,7 +202,7 @@ describe.skipIf(!haveEolDat)('walking out of the Holtburg tavern after a vestibu
     const dx = -0.1;
     const dz = 0;
     for (let i = 0; i < steps; i++) {
-      const r = stepPlayerMovement({ x, z, floorY, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0 }, dx, dz, 1 / 30, services);
+      const r = stepPlayerMovement({ x, z, floorY, inDungeon: false, airborne: false }, dx, dz, 1 / 30, services);
       const g = traceGroundAlongPath(groundAt, x, z, r.x, r.z, floorSearchFromY(null, floorY, dc.lastStepUp), dc.transitionSphereRadius);
       x = r.x;
       z = r.z;

@@ -41,12 +41,37 @@ export interface GroundVelocity { x: number; z: number }
 /**
  * The velocity left after the landing: HitGround keeps it, and the landing's
  * collision (handle_all_collisions) and calc_friction's plane projection take
- * out only the part into the ground. Null when nothing is left.
+ * out only the part into the contact plane (`ground`: its up-facing normal and
+ * the vertical speed of the landing; level ground without it). So a jump that
+ * comes down facing up a slope loses speed and one facing down it gains some:
+ * on a 34 degree face at (60.98, 38.20) of 0xA9B4 ACE's port keeps 1.2 of the
+ * 5.7 m/s uphill (tools/ace-physics-harness, `jumps`). Null when nothing is left.
+ *
+ * The transition runs each level step along the plane (adjust_offset
+ * @ 0050a370), which shortens one that goes up it. The velocity on the plane
+ * must not lose that again, so up a slope the level velocity whose steps along
+ * the plane are the ones meant is returned.
  */
-export function landingGroundVelocity(vx: number, vz: number): GroundVelocity | null {
+export function landingGroundVelocity(
+  vx: number, vz: number, ground?: { vy: number; normal: { x: number; y: number; z: number } },
+): GroundVelocity | null {
   if (!Number.isFinite(vx) || !Number.isFinite(vz)) return null;
-  if (vx === 0 && vz === 0) return null;
-  return { x: vx, z: vz };
+  let x = vx, z = vz;
+  if (ground && ground.normal.y > 0) {
+    const { vy, normal: n } = ground;
+    const into = vx * n.x + vy * n.y + vz * n.z;
+    if (into < 0) {
+      x -= into * n.x;
+      z -= into * n.z;
+      const up = x * n.x + z * n.z;
+      if (up < 0) {
+        x += (up / (n.y * n.y)) * n.x;
+        z += (up / (n.y * n.y)) * n.z;
+      }
+    }
+  }
+  if (x === 0 && z === 0) return null;
+  return { x, z };
 }
 
 /**

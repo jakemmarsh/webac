@@ -258,8 +258,8 @@ describe('CORE.3.c — floaty chat windows in the real GameUI', () => {
     const key = floatyChatStorageKey('acct:TestChar');
     const stored = JSON.parse(domWindow.localStorage.getItem(key)!);
     expect(stored[2].open).toBe(true);
-    expect(stored[2].x).toBe(0);
-    expect(stored[2].y).toBe(145);
+    // Opening writes the open state alone; the position is written by a move.
+    expect(stored[2].x).toBeUndefined();
 
     // Simulate a dragged position, then re-render the HUD — the window
     // must come back open at the saved spot (retail PlayerModule

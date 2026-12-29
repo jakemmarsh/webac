@@ -296,14 +296,14 @@ describe.skipIf(!haveDat)('8. Monty\'s Den (0xA9B2) on the real cell DAT: where 
       for (let i = 0; i < 30; i++) {
         const dz = OY + 87.8 - z;
         if (Math.abs(dz) < 0.02) break;
-        const st = stepPlayerMovement({ x, z, floorY, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, slideVelocity: null }, 0, Math.sign(dz) * Math.min(Math.abs(dz), 4 / 30), 1 / 30, { ...base, groundAt, slide });
+        const st = stepPlayerMovement({ x, z, floorY, inDungeon: false, airborne: false, slideVelocity: null }, 0, Math.sign(dz) * Math.min(Math.abs(dz), 4 / 30), 1 / 30, { ...base, groundAt, slide });
         x = st.x; z = st.z; floorY = groundAt(x, z, floorY + 0.6) ?? floorY;
       }
       expect(z - OY, `door 2003 ${open ? 'open' : 'shut'}`).toBeCloseTo(87.8, 1);
       expect(x - OX).toBeCloseTo(88, 1);
       // Pressed on the wall by a hair (x 88.03: a body 0.48 m round against the wall plane at 88.5), the walk's answer, a
       // sidestep west off the wall, moves the body, and the way south then goes on.
-      const one = (fx: number, fz: number, dx: number, dz: number) => stepPlayerMovement({ x: fx, z: fz, floorY: 94, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, slideVelocity: null }, dx, dz, 1 / 30, { ...base, groundAt, slide: { slidingNormal: null } });
+      const one = (fx: number, fz: number, dx: number, dz: number) => stepPlayerMovement({ x: fx, z: fz, floorY: 94, inDungeon: false, airborne: false, slideVelocity: null }, dx, dz, 1 / 30, { ...base, groundAt, slide: { slidingNormal: null } });
       let w = { x: OX + 88.03, z: OY + 89 };
       for (let i = 0; i < 5; i++) { const st = one(w.x, w.z, -0.1, 0); w = { x: st.x, z: st.z }; }
       expect(OX + 88.03 - w.x).toBeGreaterThan(0.4);

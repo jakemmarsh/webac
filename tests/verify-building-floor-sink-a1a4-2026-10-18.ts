@@ -25,16 +25,15 @@
  *
  * Behavioural: the shipped outdoorGroundY, DungeonCollision and
  * stepPlayerMovement over the real cell DAT (tests/_harness/a9b4-world.ts
- * buildLandblockWorld), with main.ts's frame order for the vertical
- * (traceGroundAlongPath → losesContact → advanceAirborneFrame). The same house
+ * buildLandblockWorld), in main.ts's frame order (tests/_harness/surfaceFrames.ts). The same house
  * and cellar are in the Dark Majesty and 1999 DATs; those run when present.
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { outdoorGroundY, traceGroundAlongPath, floorSearchFromY, type OutdoorGroundSources } from '../packages/renderer/src/world/outdoorGround.js';
-import { stepPlayerMovement, type MovementServices } from '../packages/renderer/src/player/OutdoorMovement.js';
-import { losesContact, advanceAirborneFrame, airborneReferenceY } from '../packages/renderer/src/world/fallPhysics.js';
+import { outdoorGroundY, type OutdoorGroundSources } from '../packages/renderer/src/world/outdoorGround.js';
+import type { MovementServices } from '../packages/renderer/src/player/OutdoorMovement.js';
+import { surfaceWalk } from './_harness/surfaceFrames.js';
 import type { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { DAT_PATHS } from './_harness/dat.js';
 
@@ -101,42 +100,10 @@ for (const era of ERAS) {
      */
     function walk(x0: number, y0: number, legs: [number, number][], opts: { speed?: number; dt?: number; chunks?: number; seconds?: number; floor?: number } = {}) {
       const { speed = 4.5, dt = 1 / 60, chunks = 1, seconds = 6 } = opts;
-      let x = OX + x0, z = OY + y0;
-      let last = opts.floor ?? (outdoorGroundY(bodyGround, x, z, TERRAIN) as number);
-      let air = false, base = 0, off = 0, vy = 0, jvx = 0, jvz = 0;
-      let prevGrounded: number | null = last;
-      services.slide!.slidingNormal = null;
-      const frames: { x: number; y: number; feet: number; cell: number }[] = [];
-      let leg = 0;
-      for (let t = 0; t < seconds && leg < legs.length; t += dt * chunks) {
-        const dx = OX + legs[leg][0] - x, dz = OY + legs[leg][1] - z, d = Math.hypot(dx, dz);
-        if (d < 0.3) { leg++; continue; }
-        const preX = x, preZ = z;
-        for (let c = 0; c < chunks; c++) {
-          const st = stepPlayerMovement({ x, z, floorY: airborneReferenceY(air, base, off, last), inDungeon: false, airborne: air, jumpVelocityX: jvx, jumpVelocityZ: jvz },
-            (dx / d) * speed * dt, (dz / d) * speed * dt, dt, services);
-          x = st.x; z = st.z;
-        }
-        const from = floorSearchFromY(null, airborneReferenceY(air, base, off, last), dc.lastStepUp);
-        const g = traceGroundAlongPath((px, pz, fy) => outdoorGroundY(bodyGround, px, pz, fy), preX, preZ, x, z, from, dc.transitionSphereRadius);
-        const groundY = g ?? 0;
-        last = groundY;
-        if (!air && losesContact(prevGrounded, g, services.stepDownHeight)) {
-          air = true; base = prevGrounded as number; off = 0; vy = 0;
-          jvx = (x - preX) / (dt * chunks); jvz = (z - preZ) / (dt * chunks);
-        }
-        prevGrounded = air || g === null ? null : groundY;
-        if (air) {
-          const r = advanceAirborneFrame(base, off, vy, new Array(chunks).fill(dt), groundY, -9.8, {
-            riseLimit: (a, b) => dc.riseLimit(x, z, a, b),
-          });
-          off = r.offsetY; vy = r.velocityY;
-          if (r.landed) { air = false; off = 0; vy = 0; jvx = 0; jvz = 0; }
-        }
-        const feet = air ? base + off : groundY;
-        frames.push({ x: x - OX, y: z - OY, feet, cell: dc.findCellContaining(x, z, feet + dc.lowerSphereHeight, 0) });
-      }
-      return frames;
+      return surfaceWalk(services, BX, BY, {
+        at: { x: x0, y: y0, z: opts.floor }, legs, speed, dt: dt * chunks, seconds, landCells: false,
+        room: dc.findCellContaining(OX + x0, OY + y0, (opts.floor ?? TERRAIN) + dc.lowerSphereHeight, 0),
+      });
     }
 
     it('the yard is open ground over the cellar: no cell where a body on the grass stands, the cellar under it', () => {

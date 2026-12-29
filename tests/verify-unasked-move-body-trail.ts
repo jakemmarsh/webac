@@ -171,7 +171,7 @@ describe('portal_unasked_move — hitAt', () => {
       clock.t += 1000 * dt;
       col.blockedBy = null;
       const sliding = w.slide!.slidingNormal !== null;
-      const m = stepPlayerMovement({ x, z, floorY: 0, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0 }, mx, mz, dt, w);
+      const m = stepPlayerMovement({ x, z, floorY: 0, inDungeon: false, airborne: false }, mx, mz, dt, w);
       const key = col.blockedBy as string | null;
       r?.bodyStep(key, Math.hypot(mx - (m.x - x), mz - (m.z - z)), sliding, false, key === null ? null : col.sourceObjectId(key), m.x, m.z);
       stillMs = Math.hypot(m.x - x, m.z - z) < 1e-4 ? stillMs + 1000 * dt : 0;

@@ -306,10 +306,10 @@ export class OAuthServer {
     const why = this.pairRefusal(p, key);
     if (!p || why) return { ok: false, message: why! };
     const had = p.paired.find((x) => x.key === key);
-    if (had) { had.character = character; return { ok: true, client: p.clientName, message: 'is already paired with this code: approve it on the page that showed the code' }; }
+    if (had) { had.character = character; return { ok: true, client: p.clientName, message: 'is already paired with this code: now press ALLOW on the page that showed the code' }; }
     p.paired.push({ key, character });
     const n = p.paired.length;
-    return { ok: true, client: p.clientName, message: `is paired${n > 1 ? `, ${n} accounts on this code` : ''}: approve it on the page that showed the code` };
+    return { ok: true, client: p.clientName, message: `is almost connected${n > 1 ? ` (${n} accounts on this code)` : ''}: now press ALLOW on the page that showed the code` };
   }
 
   status(reqId: string): { state: 'waiting' | 'paired' | 'expired'; account?: string; character?: string | null; accounts?: Array<{ account: string; character: string | null }>; client?: string; from?: string; verified?: boolean; code?: string } {

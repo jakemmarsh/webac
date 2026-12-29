@@ -11,7 +11,7 @@
  */
 import type { TextureManager } from '../models/TextureManager.js';
 import { datMissEpoch, noDatMissSince } from '@ac/dat-parser/streaming/DatMiss.js';
-import { releaseCanvas } from './CanvasBacking.js';
+import { rgbaToPngDataUrl } from './RgbaDataUrl.js';
 
 export class UITextureLoader {
   private textureManager: TextureManager;
@@ -76,23 +76,16 @@ export class UITextureLoader {
     const rgba = this.textureManager.getIconRGBA(textureId, paletteId);
     if (!rgba) return null;
 
-    const canvas = document.createElement('canvas');
-    canvas.width = rgba.width;
-    canvas.height = rgba.height;
-    const ctx = canvas.getContext('2d')!;
-    const imageData = ctx.createImageData(rgba.width, rgba.height);
     const src = rgba.data;
-    const dst = imageData.data;
+    const dst = new Uint8ClampedArray(src.length);
     for (let i = 0; i < src.length; i += 4) {
       dst[i] = src[i];
       dst[i + 1] = src[i + 1];
       dst[i + 2] = src[i + 2];
       dst[i + 3] = Math.round(src[i + 3] * clamped);
     }
-    ctx.putImageData(imageData, 0, 0);
-
-    const url = canvas.toDataURL('image/png');
-    releaseCanvas(canvas);
+    const url = rgbaToPngDataUrl(rgba.width, rgba.height, dst);
+    if (!url) return null;
     if (noDatMissSince(missEpoch)) this.dataUrlCache.set(key, url);
     return url;
   }

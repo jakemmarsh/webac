@@ -119,7 +119,7 @@ describe('OAuth pieces', () => {
     if (!a.ok) throw new Error(a.error);
     expect(o.pair(a.pending.code, 'local-eor:jake', 'Jake').ok).toBe(true);
     const second = o.pair(a.pending.code, 'local-eor:alt', 'Alty');
-    expect(second).toEqual({ ok: true, client: 'Claude Code', message: 'is paired, 2 accounts on this code: approve it on the page that showed the code' });
+    expect(second).toEqual({ ok: true, client: 'Claude Code', message: 'is almost connected (2 accounts on this code): now press ALLOW on the page that showed the code' });
     expect(o.pair(a.pending.code, 'local-eor:jake', 'Jake').message).toMatch(/already paired/); // the same tab again: no duplicate
     expect(o.pair(a.pending.code, 'local-eor:stranger', null)).toEqual({ ok: false, message: 'AI play is not open to this account yet' }); // the allowlist, per account
     const st = o.status(a.pending.reqId);

@@ -162,7 +162,7 @@ async function caveWorld(bx: number, by: number, dats?: { portal: string; cell: 
     let maxMissRun = 0;
     const cells = new Set<number>([bodyCell]);
     for (let i = 0; i < n; i++) {
-      const r = stepPlayerMovement({ x, z, floorY, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0 }, dx, dy, 1 / 30, services);
+      const r = stepPlayerMovement({ x, z, floorY, inDungeon: false, airborne: false }, dx, dy, 1 / 30, services);
       const g = traceGroundAlongPath((a, b, y) => outdoorGroundY(src, a, b, y), x, z, r.x, r.z,
         floorSearchFromY(null, floorY, dc.lastStepUp), dc.transitionSphereRadius);
       x = r.x;
@@ -235,7 +235,7 @@ describe.skipIf(!haveDat)('the Old Warehouse cave at 0xC88A (AC1999 DATs)', () =
   });
 
   it('walking out from the portal room climbs the ramp and leaves through the mouth onto the grass (was: held at the lip)', () => {
-    const s = walk(12, 52, 58.8, 200, 0, 0.1);
+    const s = walk(12, 52, 58.8, 225, 0, 0.1); // the ramp up takes longer than level ground (adjust_offset @ 0050a370)
     expect(s.cell).toBe(0);
     expect(s.y).toBeGreaterThan(70);
     expect(s.floorY).toBeCloseTo(64, 1);

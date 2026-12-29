@@ -58,7 +58,7 @@ function flatServices(collider: DungeonCollision, slide?: SlideState): MovementS
   };
 }
 
-const ground = (x: number, z: number) => ({ x, z, floorY: 0, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0 });
+const ground = (x: number, z: number) => ({ x, z, floorY: 0, inDungeon: false, airborne: false });
 
 describe('the sliding normal (CTransition::adjust_offset / validate_transition)', () => {
   it('a slide off a sphere leaves its normal; the next step follows that tangent and, clear of the sphere, drops it', () => {
@@ -281,7 +281,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('t
       p.set(x, 94, z);
       cam.update(DT);
       tick(DT);
-      const r = stepPlayerMovement({ x, z, floorY: 94, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0 }, p.x - x, p.z - z, DT, sv);
+      const r = stepPlayerMovement({ x, z, floorY: 94, inDungeon: false, airborne: false }, p.x - x, p.z - z, DT, sv);
       x = r.x; z = r.z;
       last = [x - OX - START.x, z - OY - START.y];
       if (isNaN(cross24) && t > 2 && z - OY < 24) cross24 = t;

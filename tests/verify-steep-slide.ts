@@ -18,7 +18,7 @@ import {
 import {
   stepPlayerMovement, stepMoveToMotion, type MovementServices, type MovementStepState,
 } from '../packages/renderer/src/player/OutdoorMovement.js';
-import { advanceAirborne } from '../packages/renderer/src/world/fallPhysics.js';
+import { flyBody, type BodyMotion } from '../packages/renderer/src/player/BodyQuantum.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { TerrainCollision } from '../packages/shared/src/physics/TerrainCollision.js';
 import { WaterMap } from '../packages/shared/src/physics/WaterMap.js';
@@ -56,7 +56,7 @@ function services(terrain: TerrainCollision, outdoor = new DungeonCollision()): 
 function state(terrain: TerrainCollision, x: number, z: number, slideVelocity: Vec3 | null): MovementStepState {
   return {
     x, z, floorY: terrain.getHeightAt(x, z) ?? 0,
-    inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, slideVelocity,
+    inDungeon: false, airborne: false, slideVelocity,
   };
 }
 
@@ -237,15 +237,30 @@ describe('the frame loop: a slide ends on the walkable below, or stuck in a crea
   });
 });
 
-describe('advanceAirborne — the landing velocity a slide inherits', () => {
-  it('reports the vertical velocity at the landing chunk', () => {
-    const r = advanceAirborne(10, 0, 0, [0.5], 9, -9.8);
-    expect(r.landed).toBe(true);
-    expect(r.velocityY).toBe(0);
-    expect(r.impactVelocityY).toBeCloseTo(-4.9, 9);
-  });
-  it('is 0 while still in the air', () => {
-    expect(advanceAirborne(10, 0, 5, [0.1], 0, -9.8).impactVelocityY).toBe(0);
+describe('flyBody — the landing velocity a slide inherits', () => {
+  it('a fall onto a face it cannot stand on: no HitGround, the fall is bounced off the face and it goes on down it in hops', () => {
+    const t = rampTerrain();
+    const col = new DungeonCollision();
+    col.setTerrainLanding((x, z) => ({ height: t.getHeightAt(x, z)!, normal: t.getTriangleNormalAt(x, z)!, waterDepth: 0 }));
+    const x = X0 + 40, z = Z0 + 40, ground = t.getHeightAt(x, z)!, n = t.getTriangleNormalAt(x, z)!;
+    const body: BodyMotion = {
+      airborne: true, baseY: ground + 1, offsetY: 0, velocityX: 0, velocityY: 0, velocityZ: 0, groundVelocity: null, slope: initialSlopeContact(), prevFeetY: null,
+    };
+    let hits = 0, before = body.velocityY, at = { x, z };
+    const fly = (): void => { at = flyBody(body, at, 1 / 60, services(t, col), { inDungeon: false, gravity: -9.8, hitGround: () => { hits++; } }); };
+    for (let i = 0; i < 120 && body.air?.touchedY === undefined; i++) {
+      before = body.velocityY - 9.8 / 60;
+      fly();
+    }
+    // handle_all_collisions @ 00514780: the bounce leaves the velocity pointing off the face, so the contact goes.
+    const v = bounceVelocity({ x: 0, y: before, z: 0 }, n);
+    expect(body.velocityX).toBeCloseTo(v.x, 6);
+    expect(body.velocityY).toBeCloseTo(v.y, 6);
+    expect(before).toBeLessThan(-3);
+    for (let i = 0; i < 60; i++) fly();
+    expect(at.x).toBeLessThan(x - 2); // downhill is −X
+    expect(hits).toBe(0);
+    expect(body.baseY + body.offsetY).toBeGreaterThan(t.getHeightAt(at.x, at.z)! - 0.05);
   });
 });
 

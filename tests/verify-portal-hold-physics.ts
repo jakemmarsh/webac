@@ -15,7 +15,9 @@
  */
 import { describe, it, expect } from 'vitest';
 import { smartBoxPhysicsSteps, physicsQuantumSteps, MAX_QUANTUM } from '@ac/shared';
-import { advanceAirborne } from '../packages/renderer/src/world/fallPhysics.js';
+import { flyBody, type BodyMotion } from '../packages/renderer/src/player/BodyQuantum.js';
+import { initialSlopeContact } from '../packages/renderer/src/player/SteepSlide.js';
+import type { MovementServices } from '../packages/renderer/src/player/OutdoorMovement.js';
 
 const G = -9.8;
 
@@ -34,23 +36,20 @@ describe('smartBoxPhysicsSteps — no CPhysics::UseTime while blocking_for_cells
 
   it('a body in mid-air stays put through a 3 s hold, then falls once the hold ends', () => {
     // 180 frames at 60 fps held by the gate: no fall at the spot the teleport left.
-    let offsetY = 0;
-    let vy = 0;
-    for (let i = 0; i < 180; i++) {
-      const r = advanceAirborne(100, offsetY, vy, smartBoxPhysicsSteps(1 / 60, true), 0, G);
-      offsetY = r.offsetY;
-      vy = r.velocityY;
-    }
-    expect(offsetY).toBe(0);
-    expect(vy).toBe(0);
+    const body: BodyMotion = {
+      airborne: true, baseY: 100, offsetY: 0, velocityX: 0, velocityY: 0, velocityZ: 0, groundVelocity: null, slope: initialSlopeContact(), prevFeetY: null,
+    };
+    const openAir = { dungeonCollision: null, outdoorCollision: null, creatureObstacles: null } as unknown as MovementServices;
+    const frame = (held: boolean) => {
+      for (const dt of smartBoxPhysicsSteps(1 / 60, held)) flyBody(body, { x: 0, z: 0 }, dt, openAir, { inDungeon: false, gravity: G, hitGround: () => {} });
+    };
+    for (let i = 0; i < 180; i++) frame(true);
+    expect(body.offsetY).toBe(0);
+    expect(body.velocityY).toBe(0);
     // Released (tunnel continue / fade-out): gravity runs again.
-    for (let i = 0; i < 60; i++) {
-      const r = advanceAirborne(100, offsetY, vy, smartBoxPhysicsSteps(1 / 60, false), 0, G);
-      offsetY = r.offsetY;
-      vy = r.velocityY;
-    }
+    for (let i = 0; i < 60; i++) frame(false);
     // One second of free fall: 0.5 · 9.8 · 1² = 4.9 m (integrated per frame).
-    expect(offsetY).toBeCloseTo(-4.9, 0);
-    expect(vy).toBeCloseTo(-9.8, 6);
+    expect(body.offsetY).toBeCloseTo(-4.9, 0);
+    expect(body.velocityY).toBeCloseTo(-9.8, 6);
   });
 });

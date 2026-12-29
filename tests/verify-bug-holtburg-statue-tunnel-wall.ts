@@ -90,7 +90,7 @@ describe('stepPlayerMovement — the terrain\'s rules skip a body on a cell floo
       groundAt: (x) => (tunnelFloor ? 60 : 66 + x),
     };
   }
-  const state = (floorY: number) => ({ x: 0, z: 0, floorY, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0 });
+  const state = (floorY: number) => ({ x: 0, z: 0, floorY, inDungeon: false, airborne: false });
 
   it('up an unwalkable slope: refused on the terrain, walked in the tunnel under it', () => {
     expect(stepPlayerMovement(state(66), 0.1, 0, 1 / 30, services(false)).x).toBe(0);
@@ -157,7 +157,7 @@ describe.skipIf(!haveDat)('the Holtburg drudge statue\'s tunnel (A9B4 0x177 ramp
       ? { ...services, groundAt: (a: number, b: number, y: number) => outdoorGroundY(sources(true), a, b, y), landReachable: undefined }
       : services;
     for (let i = 0; i < n; i++) {
-      const r = stepPlayerMovement({ x, z, floorY, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0 }, dx, 0, 1 / 30, svc);
+      const r = stepPlayerMovement({ x, z, floorY, inDungeon: false, airborne: false }, dx, 0, 1 / 30, svc);
       const g = traceGroundAlongPath((a, b, y) => outdoorGroundY(src, a, b, y), x, z, r.x, r.z,
         floorSearchFromY(null, floorY, dc.lastStepUp), dc.transitionSphereRadius);
       x = r.x;
@@ -177,9 +177,9 @@ describe.skipIf(!haveDat)('the Holtburg drudge statue\'s tunnel (A9B4 0x177 ramp
     expect(dc.getBodyFloorHeight(OX + 66.8, OY + 156.7, 66, 0.6)).toBeCloseTo(62.92, 2);
   });
 
-  it('pre-fix ground (terrain rule only): the body walks level on the terrain over the ramp and stops at x 66.83', () => {
+  it('pre-fix ground (terrain rule only): the body walks level on the terrain over the ramp and stops at x 66.8', () => {
     const s = walkEast(61, 156.7, 66, 120, true);
-    expect(s.x).toBeCloseTo(66.83, 1);
+    expect(s.x).toBeCloseTo(66.8, 1);
     expect(s.minFloor).toBeGreaterThan(65.99);
   });
 

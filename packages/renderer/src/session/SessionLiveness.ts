@@ -72,3 +72,18 @@ export function characterListRole(live: boolean, screen: string | null | undefin
   if (!live) return 'first';
   return screen === 'character-create' ? 'keep_chargen' : 'repeat';
 }
+
+/** What only a session the player is still in may draw or start: its world name, news, lists and create / enter replies. */
+const SESSION_SCREEN_EVENTS: ReadonlySet<string> = new Set([
+  'serverName', 'charSelectNews', 'characterList', 'characterCreateResponse', 'characterRestoreResponse', 'enterWorldReady',
+]);
+
+/**
+ * BUG.chargen-without-session — a message of a session the player has left for the launcher, delivered after it (the
+ * connection runs in a worker, and ACE sends its name and list again after a logoff). Prod, AC1999 2026-12-29: the
+ * World box was clicked between the list and the 0xF65A news, the news redrew the old character select over the
+ * launcher, and the player spent 27 minutes in a character creation with no session behind it.
+ */
+export function isLeftSessionEvent(type: string, launcherActive: boolean): boolean {
+  return launcherActive && SESSION_SCREEN_EVENTS.has(type);
+}

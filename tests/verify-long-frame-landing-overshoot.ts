@@ -5,9 +5,7 @@
  * UpdateObjectInternal @ 0x005156b0 per quantum (CPhysicsObj::update_object @ 0x00515d10).
  *
  * The frame here is main.ts's, over the real terrain collision: smartBoxPhysicsSteps, runBodyQuanta,
- * stepPlayerMovement, traceGroundAlongPath, settleContact, the jump's release, settleAir. `before` is a transcription
- * of the loop as it was (every quantum's move, then one contact), kept to show the bug and to pin that a frame of one
- * quantum (0.2 s or less) is unchanged to the last bit.
+ * stepPlayerMovement, traceGroundAlongPath, settleContact, the jump's release, flyBody.
  */
 import { existsSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -15,11 +13,10 @@ import { smartBoxPhysicsSteps, physicsQuantumSteps, MAX_QUANTUM } from '../packa
 import { TerrainCollision } from '../packages/shared/src/physics/TerrainCollision.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { stepPlayerMovement, type MovementServices } from '../packages/renderer/src/player/OutdoorMovement.js';
-import { runBodyQuanta, settleAir, settleContact, type BodyMotion } from '../packages/renderer/src/player/BodyQuantum.js';
-import { advanceAirborneFrame, airborneReferenceY, losesContact } from '../packages/renderer/src/world/fallPhysics.js';
+import { flyBody, runBodyQuanta, settleContact, type BodyMotion } from '../packages/renderer/src/player/BodyQuantum.js';
+import { airborneReferenceY } from '../packages/renderer/src/world/fallPhysics.js';
 import { traceGroundAlongPath } from '../packages/renderer/src/world/outdoorGround.js';
-import { bounceVelocity, initialSlopeContact, noteSlideStep, resolveSlopeContact } from '../packages/renderer/src/player/SteepSlide.js';
-import { landingGroundVelocity } from '../packages/renderer/src/player/LandingCoast.js';
+import { initialSlopeContact, noteSlideStep } from '../packages/renderer/src/player/SteepSlide.js';
 import { CharacterAnimController } from '../packages/renderer/src/animation/CharacterAnimController.js';
 import { RemotePhysicsObject, type RemotePhysicsEnv } from '../packages/renderer/src/world/RemotePhysics.js';
 import { MoveToManager, type MoveToHost } from '../packages/renderer/src/controllers/MoveToManager.js';
@@ -53,7 +50,6 @@ interface Run {
   jumpAt?: number;
   up?: number;
   seconds?: number;
-  before?: boolean;
 }
 
 interface Row { t: number; x: number; feet: number; airborne: boolean; sliding: boolean; coast: number }
@@ -76,7 +72,7 @@ function run(o: Run) {
   const held = o.held ?? (() => true);
   let x = X0 + (o.startX ?? 10), z = Z;
   let lastGroundY = floorAt(x, z, 1000)!;
-  let b: BodyMotion = {
+  const b: BodyMotion = {
     airborne: false, baseY: 0, offsetY: 0, velocityX: 0, velocityY: 0, velocityZ: 0,
     groundVelocity: null, slope: initialSlopeContact(), prevFeetY: lastGroundY,
   };
@@ -92,16 +88,23 @@ function run(o: Run) {
     const n = terrain.getTriangleNormalAt(x, z);
     return n && n.y < TerrainCollision.ACE_FLOOR_Z ? n : null;
   };
-  let fromX = x, fromZ = z;
+  let fromX = x, fromZ = z, flown = false;
+  collision.setTerrainLanding((px, pz) => ({ height: terrain.getHeightAt(px, pz)!, normal: terrain.getTriangleNormalAt(px, pz)!, waterDepth: 0 }));
+  const fly = (dt: number, launch: boolean): void => {
+    flown = true;
+    const f = flyBody(b, { x, z }, dt, sv, { inDungeon: false, gravity: G, launch, hitGround: () => {} });
+    x = f.x; z = f.z;
+    peak = Math.max(peak, f.peakY);
+    if (!b.airborne) { lastGroundY = b.baseY; b.prevFeetY = lastGroundY; landings.push({ t: clock, x }); }
+  };
 
   const move = (dt: number): void => {
     clock += dt;
+    if (b.airborne) { fly(dt, false); return; }
     const keys = held(t) ? speed * dt : 0;
     const step = stepPlayerMovement({
-      x, z, floorY: airborneReferenceY(b.airborne, b.baseY, b.offsetY, lastGroundY), inDungeon: false, airborne: b.airborne,
-      jumpVelocityX: b.velocityX, jumpVelocityZ: b.velocityZ,
-      slideVelocity: b.airborne ? null : b.slope.velocity,
-      groundVelocity: b.airborne || b.slope.velocity ? null : b.groundVelocity,
+      x, z, floorY: airborneReferenceY(b.airborne, b.baseY, b.offsetY, lastGroundY), inDungeon: false,
+      slideVelocity: b.slope.velocity, groundVelocity: b.slope.velocity ? null : b.groundVelocity,
     }, keys, 0, dt, sv);
     x = step.x; z = step.z;
     if (step.groundVelocity !== undefined) b.groundVelocity = step.groundVelocity;
@@ -121,61 +124,23 @@ function run(o: Run) {
   const slideVelocity = () => ({ x: held(t) ? speed : 0, y: 0, z: 0 });
 
   const settle = (steps: readonly number[], first: boolean): void => {
-    const groundY = ground();
-    if (settleContact(b, {
+    const groundY = flown ? lastGroundY : ground();
+    const wasAirborne = b.airborne;
+    if (!flown && settleContact(b, {
       inDungeon: false, foundY: groundY, groundY, moved: x !== fromX || z !== fromZ, stepDownHeight: STEP_DOWN,
       unwalkable: () => steep(groundY) !== null, slideVelocity,
       walkOffVelocity: () => ({ x: speed, z: 0 }), leaveGround: () => {}, hitGround: () => {},
     })) takeoffs.push({ t: clock, x });
     if (first) release(groundY);
-    if (b.airborne) {
-      const air = settleAir(b, steps, groundY, G, {}, () => steep(groundY), () => {});
-      peak = Math.max(peak, air.peakY);
-      if (air.landed) landings.push({ t: clock, x });
-    }
-    fromX = x; fromZ = z;
-  };
-
-  /** main.ts's contact, once a frame, before the fix (d914e721f). */
-  const settleBefore = (steps: readonly number[]): void => {
-    const groundY = ground();
-    const wasSlide = b.slope.velocity !== null;
-    if (!b.airborne) {
-      const s = resolveSlopeContact(b.slope, steep(groundY) !== null, x !== fromX || z !== fromZ, slideVelocity);
-      if (s.event === 'hit' && b.slope.velocity && !s.state.stuck) b.groundVelocity = landingGroundVelocity(b.slope.velocity.x, b.slope.velocity.z);
-      else if (s.event === 'leave') b.groundVelocity = null;
-      b.slope = s.state;
-    }
-    if (!b.airborne && !wasSlide && losesContact(b.prevFeetY, groundY, STEP_DOWN)) {
-      b = { ...b, airborne: true, baseY: b.prevFeetY!, offsetY: 0, velocityY: 0, velocityX: speed, velocityZ: 0, groundVelocity: null };
-      takeoffs.push({ t: clock, x });
-    }
-    b.prevFeetY = b.airborne ? null : groundY;
-    release(groundY);
-    if (b.airborne) {
-      const air = advanceAirborneFrame(b.baseY, b.offsetY, b.velocityY, steps, groundY, G, {});
-      b.offsetY = air.offsetY; b.velocityY = air.velocityY;
-      peak = Math.max(peak, air.peakY);
-      if (air.landed) {
-        const n = steep(groundY);
-        b.slope = n ? { ...initialSlopeContact(), velocity: bounceVelocity({ x: b.velocityX, y: air.impactVelocityY, z: b.velocityZ }, n) } : initialSlopeContact();
-        b.groundVelocity = n ? null : landingGroundVelocity(b.velocityX, b.velocityZ);
-        Object.assign(b, { airborne: false, offsetY: 0, velocityX: 0, velocityY: 0, velocityZ: 0 });
-        landings.push({ t: clock, x });
-      }
-    }
+    if (b.airborne && !wasAirborne) fly(steps.reduce((p, q) => p + q, 0), true);
+    flown = false;
     fromX = x; fromZ = z;
   };
 
   while (t < (o.seconds ?? 4) - 1e-9) {
     const steps = smartBoxPhysicsSteps(o.frameAt(t), false);
-    if (o.before) {
-      for (const s of steps) move(s);
-      settleBefore(steps);
-    } else {
-      const last = runBodyQuanta(steps, move, (dt, first) => settle([dt], first));
-      settle(last.steps, last.first);
-    }
+    const last = runBodyQuanta(steps, move, (dt, first) => settle([dt], first));
+    settle(last.steps, last.first);
     t = clock;
     rows.push({
       t, x: x - X0, feet: b.airborne ? b.baseY + b.offsetY : lastGroundY, airborne: b.airborne, sliding: b.slope.velocity !== null,
@@ -203,13 +168,11 @@ describe('a running jump with one long frame across the touchdown', () => {
   const short = run(jumpRun(steady));
   const TOUCH = JUMP_AT + 0.64;
 
-  it('reproduces the live numbers: 8 m at 60 Hz, 10.9–11.5 m with the old loop and one 400 ms frame', () => {
+  it('covers 8 m at 60 Hz, and at most one quantum of flight more with one 400 ms frame (it was 10.9–11.5 m, live)', () => {
     expect(covered(short)).toBeGreaterThan(7.7);
     expect(covered(short)).toBeLessThan(8.2);
-    const old = run(jumpRun(oneLong(TOUCH - 0.015, 0.4), { before: true }));
-    expect(covered(old)).toBeGreaterThan(10.8);
-    expect(covered(old)).toBeLessThan(11.6);
-    expect(old.landings[0].t - old.takeoffs[0].t).toBeGreaterThan(0.98); // measured: 1010–1070 ms
+    const long = run(jumpRun(oneLong(TOUCH - 0.015, 0.4)));
+    expect(covered(long)).toBeLessThan(9.9);
   });
 
   it('lands within a quantum of the short frames, once, never early, whatever the frame\'s length and phase', () => {
@@ -259,21 +222,8 @@ const jitter = (seed: number, lo: number, hi: number) => {
   return () => { s = (s * 1103515245 + 12345) % 2147483648; return lo + (s / 2147483648) * (hi - lo); };
 };
 
-describe('a frame of one quantum is what it was', () => {
-  it.each(Object.keys(scenarios))('%s: every frame identical to the last bit, 5–200 ms', (name) => {
-    for (const mk of [() => steady, () => () => 1 / 144, () => () => MAX_QUANTUM, () => jitter(7, 0.005, 0.2), () => jitter(99, 0.03, 0.2)]) {
-      const now = run(scenario(name, mk())), then = run(scenario(name, mk(), { before: true }));
-      expect(now.rows).toEqual(then.rows);
-      expect(now.landings).toEqual(then.landings);
-      expect(now.takeoffs).toEqual(then.takeoffs);
-      expect(now.peak).toBe(then.peak);
-    }
-  });
-});
-
 describe('a frame of several quanta is that many frames of one', () => {
   it.each(Object.keys(scenarios))('%s', (name) => {
-    let differedBefore = 0;
     for (const seed of [1, 2, 3, 4, 5, 6]) {
       const frames: number[] = [];
       const j = jitter(seed, 0.2, 1.1);
@@ -289,11 +239,7 @@ describe('a frame of several quanta is that many frames of one', () => {
       expect(whole.landings).toEqual(split.landings);
       expect(whole.takeoffs).toEqual(split.takeoffs);
       expect(whole.peak).toBe(split.peak);
-      const old = run(scenario(name, seq(frames), { seconds, before: true }));
-      if (Math.abs(old.end.x - split.end.x) > 1e-6 || JSON.stringify(old.landings) !== JSON.stringify(split.landings)) differedBefore++;
     }
-    // The old loop gave another result in each of these (it settled once a frame); a body held at a face stands either way.
-    if (name !== 'up against a steep face') expect(differedBefore).toBeGreaterThan(0);
   });
 });
 

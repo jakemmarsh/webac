@@ -150,7 +150,7 @@ for (const era of ERAS) {
       let floorY = svc.terrain.getHeightAt(x, z)!;
       let closest = Infinity, stalls = 0, touched = false;
       for (let i = 0; i < n; i++) {
-        const r = step({ x, z, floorY, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0 }, Math.sin(h) * 0.31, Math.cos(h) * 0.31, 1 / 30, svc);
+        const r = step({ x, z, floorY, inDungeon: false, airborne: false }, Math.sin(h) * 0.31, Math.cos(h) * 0.31, 1 / 30, svc);
         if (Math.hypot(r.x - x, r.z - z) < 1e-4) stalls++;
         const g = ground.traceGroundAlongPath(
           (a, b, y) => ground.outdoorGroundY({ terrainHeight: (p, q) => svc.terrain.getHeightAt(p, q), floorHeight: (p, q, y2, d, f) => dc.getBodyFloorHeight(p, q, y2, 0.6, d, f) }, a, b, y),

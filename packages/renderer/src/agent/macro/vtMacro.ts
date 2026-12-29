@@ -769,9 +769,39 @@ export class VtMacro {
    */
   private leftNote(b: { spell: PlanSpell; target: string; remaining: number | null }): string {
     const item = b.target === 'armor' ? 'your armor' : b.target === 'weapon' && !b.spell.self ? 'your weapon' : null;
+    const partly = this.armorPartly(b);
+    if (partly) return ` [judged: not on your ${partly.without.join(', ')}; ${buffTimeText(partly.left)} left on the rest, reckoned from the casts seen]`;
     if (b.remaining === null) return item ? ` [judged: not on ${item}; no cast of it there seen landing]` : ' [judged: not on you]';
     if (b.remaining === Infinity || b.remaining < 0) return '';
     return ` [judged: ${buffTimeText(b.remaining)} left${item ? ` on ${item}, reckoned from the casts seen` : ''}]`;
+  }
+
+  /** Seconds left of `spell` on the gear `on`: the macro's own timers (`own`), or a cast seen landing, whichever is longer. */
+  private gearLeft(on: ItemRef[], spell: PlanSpell, own: number | null): number | null {
+    const seen = on.length ? this.api.gearSpellLeftOn(on.map((i) => i.name), spell.category, spell.power) : null;
+    return own === null ? seen : seen === null ? own : Math.max(own, seen);
+  }
+
+  /**
+   * An armor buff missing on some worn pieces only (one put on since the last round), while most still have it: the pieces
+   * without it, and the least left on the others. Null: it is on every piece, or missing on half of them or more.
+   */
+  private armorPartly(b: { spell: PlanSpell; target: string; remaining: number | null }): { without: string[]; left: number } | null {
+    if (b.target !== 'armor' || b.remaining !== null) return null;
+    const worn = this.wornVestments();
+    const without: string[] = [];
+    let left = Infinity;
+    for (const w of worn) {
+      const on = this.gearLeft([w], b.spell, this.itemTimers.remainingOn(w, b.spell.category, b.spell.power));
+      if (on === null) without.push(w.name);
+      else left = Math.min(left, on);
+    }
+    return without.length && without.length * 2 < worn.length ? { without, left } : null;
+  }
+
+  /** What is left of a due buff, for whether a fight can hold it (fightPressing): one new piece without a bane is no lapse. */
+  private heldLeft(b: { spell: PlanSpell; target: string; remaining: number | null }): number | null {
+    return b.remaining ?? this.armorPartly(b)?.left ?? null;
   }
 
   /** Worn armor and clothing an armor buff cast on yourself goes on (ACE: ItemType Vestements, Armor | Clothing). */
@@ -1399,10 +1429,10 @@ export class VtMacro {
   /**
    * BuffSelfNormal alone: a buff under RebuffTimeRemainingSeconds (or a Force Buff round), and nothing else of the rule
    * list: no fight, no recharge, no crafting, no idle top-off. For while your own walk or follow holds the routine
-   * (RoutineEngine.buffWhileYouWalk).
+   * (RoutineEngine.buffWhileYouWalk). `combat`: the routine fights, so a fight on you holds the rebuff (fightHold).
    */
-  buffDueStep(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>): VtStep | null { return this.api.readScope(() => this.buffDueStepRead(p, settings)); }
-  private buffDueStepRead(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>): VtStep | null {
+  buffDueStep(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, combat = false): VtStep | null { return this.api.readScope(() => this.buffDueStepRead(p, settings, combat)); }
+  private buffDueStepRead(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, combat: boolean): VtStep | null {
     p = this.resolved(p);
     const fam = this.families();
     if (!fam) return null;
@@ -1415,7 +1445,14 @@ export class VtMacro {
     const stance: Stance = me.combatMode === 'unknown' ? 'peace' : me.combatMode;
     const spells = this.now() < this.noMagicUntil ? [] : this.spells(p.vtank.excludedScarabs);
     this.pressed = true;
-    return this.buffStep(p, settings, { buffing: true, idle: false }, fam, spells, this.skills(), me.level, stance, false);
+    const step = this.buffStep(p, settings, { buffing: true, idle: false }, fam, spells, this.skills(), me.level, stance, false);
+    if (!step) return null;
+    // FightBeforeBuffs holds here too: a walk into four Burun stopped for a bane every 4 s while they hit (JawnTide,
+    // 2026-12-28 21:59:22Z). Your walk goes on; the fight, when the routine has it back, comes first.
+    const range = num(settings.AttackDistance, vtOption('AttackDistance')!.default as number);
+    const near = this.api.look({ radius: range, max: 40 }).nearby.filter((o) => o.kind === 'monster' && !o.dying && o.dist <= range);
+    const held = this.fightHold(step, settings, combat, near);
+    return held ? held() : step;
   }
 
   /** `boostedNav`: Boost Nav. Priority puts the route here, under the rules VTank keeps above it (recharge … the fellowship) and over Attack. */
@@ -1843,7 +1880,12 @@ export class VtMacro {
   }
 
   /** When the fight began holding the rebuff (FightBeforeBuffs), and whether the routine's log was told; null: no hold. */
-  private buffHold: { since: number; said: boolean; going: boolean } | null = null;
+  private buffHold: { since: number; at: number; said: boolean; going: boolean } | null = null;
+  /**
+   * A hold not looked at for this long (ms) belongs to an earlier fight. The macro outlives a stop and a start, a hand walk
+   * and a pause: a 21:24Z fight's clock let every missing bane in 12 s into the next one (JawnTide, 2026-12-28 22:00:14Z).
+   */
+  static readonly FIGHT_HOLD_STALE_MS = 15_000;
   /** Past FightBeforeBuffs seconds of a fight, a buff goes in once this little of it is left (s)… */
   static readonly FIGHT_REBUFF_S = 120;
   /** …and with one going in, those with this little left go with it: one round, one switch to the wand and back. */
@@ -1871,7 +1913,9 @@ export class VtMacro {
     const threat = combat && limit > 0 ? inRange.filter((o) => !!o.attackingYou || (!!o.comingAtYou && !o.comingAtYouStuck)) : [];
     if (!threat.length) { this.buffHold = null; return null; }
     const now = this.now();
-    const hold = (this.buffHold ??= { since: now, said: false, going: false });
+    if (this.buffHold && now - this.buffHold.at > VtMacro.FIGHT_HOLD_STALE_MS) this.buffHold = null;
+    const hold = (this.buffHold ??= { since: now, at: now, said: false, going: false });
+    hold.at = now;
     if (!step || !/^(?:buff: |buff item: )/.test(step.label) || /^buff: (?:no self version known|not kept up)/.test(step.label)) return null;
     if (now - hold.since >= limit && (hold.going = this.fightPressing(step.left))) return null;
     return () => {
@@ -1927,10 +1971,7 @@ export class VtMacro {
     const buffWeapons = this.buffWeapons(p, inv, inHand);
     const ref = (i: { guid: number; name: string }): ItemRef => ({ guid: i.guid, name: i.name });
     // The macro's own timers, or a cast you saw land on them (by hand too: AgentApi.gearSpellLeftOn), whichever is longer.
-    const leftOn = (on: ItemRef[], spell: PlanSpell, own: number | null): number | null => {
-      const seen = on.length ? this.api.gearSpellLeftOn(on.map((i) => i.name), spell.category, spell.power) : null;
-      return own === null ? seen : seen === null ? own : Math.max(own, seen);
-    };
+    const leftOn = (on: ItemRef[], spell: PlanSpell, own: number | null): number | null => this.gearLeft(on, spell, own);
     const weaponLeft = (w: ItemRef, spell: PlanSpell): number | null => leftOn([w], spell, this.itemTimers.remainingOn(w, spell.category, spell.power));
     // A weapon spell cast on an item (Dark Majesty, 1999: Blood Drinker goes on the weapon, not on you) goes on each listed
     // weapon of a kind that takes it, the one with the least left first, wielded or in a pack (ACE and GDLE take a target
@@ -2052,7 +2093,7 @@ export class VtMacro {
     const stands = (): boolean => this.manaStood < MANA_STAND_MS && buffWeapons.length > 0 && buffWeapons.every((w) => w.kind === 'caster')
       && (total(b.wanted) <= (me?.mana.max ?? 0) || spells.some((s) => { const f = fam.recharge.bySpell.get(s.id); return f?.kind === 'stam-to-mana' && f.self && manaTransferWorth(f, me?.stamina.max ?? 0, this.api.manaCostOf(s.id, 'self')?.expected); }));
     // In a fight the ones that can't wait come first (fightHold lets only them in), each kind in the plan's own order.
-    if (!idleSlot && this.pressed && Number(beyondSetting(settings, 'FightBeforeBuffs')) > 0) open.sort((x, y) => Number(this.fightPressing(y.remaining)) - Number(this.fightPressing(x.remaining)));
+    if (!idleSlot && this.pressed && Number(beyondSetting(settings, 'FightBeforeBuffs')) > 0) open.sort((x, y) => Number(this.fightPressing(this.heldLeft(y))) - Number(this.fightPressing(this.heldLeft(x))));
     let next = t < this.buffManaRest ? undefined : open[0];
     if (next && costOf(next) > mana) {
       const short = next;
@@ -2094,12 +2135,12 @@ export class VtMacro {
       return { label: `buff: held: ${next.why}, due again right after it landed`, run: async () => ({ ok: true, message }) };
     }
     const mode = toMagicFirst(`buff: ${next.why}${this.levelNote(next)}${this.leftNote(next)}`);
-    if (mode) return { ...mode, spell: next.spell.name, left: next.remaining };
+    if (mode) return { ...mode, spell: next.spell.name, left: this.heldLeft(next) };
     const w = next.target === 'weapon' && !next.spell.self ? weaponFor(next) : null;
     const target = w ? w.guid : 'self';
     const item = onItem(next, w);
     const onWhat = w && w.guid !== inHand?.item.guid ? ` (on ${w.name})` : '';
-    return { label: `buff: ${next.why}${this.levelNote(next)}${this.leftNote(next)}${onWhat}`, spell: next.spell.name, left: next.remaining, run: async () => {
+    return { label: `buff: ${next.why}${this.levelNote(next)}${this.leftNote(next)}${onWhat}`, spell: next.spell.name, left: this.heldLeft(next), run: async () => {
       this.castSpent(settings);
       const res = await this.castBuff(next.spell, target, settings);
       const ok = item ? this.noteItemBuff(res, next.spell, item, w) : castConfirmed(res, next.spell.name);

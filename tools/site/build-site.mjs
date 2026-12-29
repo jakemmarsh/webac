@@ -59,6 +59,7 @@ function buildAssets(outDir) {
     }
   }
   add(path.join(HERE, 'site.js'));
+  add(path.join(HERE, 'tag.js'));
   // The icons at the conventional root paths, where browsers and favicon services look for them.
   for (const [name, bytes] of Object.entries(siteIcons(fs.readFileSync(path.join(ART_DIR, 'favicon.png'))))) fs.writeFileSync(path.join(outDir, name), bytes);
   const css = fs.readFileSync(path.join(HERE, 'site.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/@@([\w.-]+)@@/g, (_, n) => {
@@ -227,7 +228,7 @@ ${ICON_LINKS.join('\n')}
 <link rel="preload" href="${a['alegreya-sans-400.woff2']}" as="font" type="font/woff2" crossorigin>
 ${preloadHero ? `<link rel="preload" as="image" type="image/webp" imagesrcset="${heroSrcset}" imagesizes="(max-width: 760px) 100vw, 520px" fetchpriority="high">\n` : ''}<style>${assets.css}</style>
 <script type="application/ld+json">${JSON.stringify(ld)}</script>
-${scripts.map((s) => `<script src="${a[s]}" defer></script>`).join('\n')}
+${['tag.js', ...scripts].map((s) => `<script src="${a[s]}" defer></script>`).join('\n')}
 </head>
 <body>
 <a class="skip" href="#content">Skip to content</a>

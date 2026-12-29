@@ -8,7 +8,7 @@ export { TerrainCollision, viewerTerrainStepCollides } from './physics/TerrainCo
 export { WaterMap, LandWaterType, isWaterTerrainType, WATER_DEPTH_ENTIRELY, WATER_DEPTH_PARTIAL_WATER_VERTEX, WATER_DEPTH_PARTIAL_DRY_VERTEX } from './physics/WaterMap.js';
 export { computeCellSplitDir } from './physics/CellSplitDir.js';
 export {
-  buildCollisionBSP, sphereIntersectsPoly, sphereIntersectsAnyPoly, sphereIntersectsSolid,
+  buildCollisionBSP, sphereIntersectsPoly, sphereIntersectsAnyPoly, airborneSphereHit, sphereIntersectsSolid,
   findFloorHeight, collectWalkableFloorHeights, collectWalkableFloors, findCrossedEdge, polygonCheckWalkable, findWalkable, collectWalkableSphereHits, sphereRestLift,
   makePlane, polygonHitsSpherePrecise, posHitsSphere, FLOOR_WALKABLE_Z,
 } from './physics/CollisionBSP.js';

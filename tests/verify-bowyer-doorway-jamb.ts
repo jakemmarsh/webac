@@ -64,7 +64,7 @@ describe.skipIf(!haveDat)('the Holtburg bowyer\'s doorway (A9B4 0x121 → 0x125 
     services.slide!.slidingNormal = null;
     const a = (deg * Math.PI) / 180;
     for (let i = 0; i < n; i++) {
-      const r = stepPlayerMovement({ x, z, floorY, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0 },
+      const r = stepPlayerMovement({ x, z, floorY, inDungeon: false, airborne: false },
         Math.sin(a) * 0.1, Math.cos(a) * 0.1, 1 / 30, services);
       const g = traceGroundAlongPath(groundAt, x, z, r.x, r.z, floorSearchFromY(null, floorY, dc.lastStepUp), dc.transitionSphereRadius);
       x = r.x;

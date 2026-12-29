@@ -121,23 +121,56 @@ export interface McpHooks {
   /** An app connected (initialize or server/discover). */
   onConnect?(e: { app: string; client: string; protocol: string }): void;
   /** A tool call answered. */
-  onCall?(e: { app: string; key: string; tool: string; ok: boolean; ms: number }): void;
+  onCall?(e: { app: string; key: string; tool: string; ok: boolean; ms: number; why?: string }): void;
+}
+
+/**
+ * What kind of failure an answer was, as one of these words. The text itself never reaches the log: it can carry
+ * players', monsters' and accounts' names. Checked in order, the first that matches.
+ */
+const FAIL_REASONS: Array<[string, RegExp]> = [
+  ['player_playing', /the player has taken control|paused by the player/i],
+  ['tab_away', /reconnect|not open|switched off|disconnected|session ended|ended this character's session|way back into the world|no tab|unpaired/i],
+  ['bad_argument', /^\s*(?:unknown|missing|pass |refused:)|needs? (?:a|an|the) \w+=/i],
+  ['dead', /you are dead|you died/i],
+  ['not_in_world', /not in the world/i],
+  ['still_going', /still in progress|still (?:walking|going)/i],
+  ['timed_out', /timed out|took longer|no (?:reply|answer)/i],
+  ['stuck', /\bstuck\b|no (?:way|route|path)\b|only way/i],
+  ['stopped_short', /\bstopped\b/i],
+  ['out_of_range', /too far|out of (?:range|sight)|can't see|line of (?:sight|fire)/i],
+  ['no_target', /nothing (?:here )?(?:matches|called|named)|no \S.{0,40}(?:nearby|in sight|here)\b|not (?:found|nearby)|isn't (?:here|nearby)/i],
+  ['server_refused', /\bthe (?:server|game) (?:refused|cancelled|ended|said)/i],
+];
+export function failReason(text: string): string {
+  // A refusal on the way to the tab is thrown, so its words arrive after "error: " (mcp-server.ts).
+  const said = text.replace(/^\s*error:\s*/, '');
+  return FAIL_REASONS.find(([, re]) => re.test(said))?.[0] ?? 'other';
 }
 
 /** Calls per app since the last `take` (the mcp_usage log line). */
 export class McpUsage {
-  private by = new Map<string, { calls: number; failed: number; ms: number; keys: Set<string>; tools: Map<string, number> }>();
-  add(e: { app: string; key: string; tool: string; ok: boolean; ms: number }): void {
+  private by = new Map<string, { calls: number; failed: number; ms: number; keys: Set<string>; tools: Map<string, number>; fails: Map<string, number> }>();
+  add(e: { app: string; key: string; tool: string; ok: boolean; ms: number; why?: string }): void {
     // An app's name is its own claim: past 50 of them they count together.
     const app = this.by.has(e.app) || this.by.size < 50 ? e.app : 'other';
-    const u = this.by.get(app) ?? { calls: 0, failed: 0, ms: 0, keys: new Set<string>(), tools: new Map<string, number>() };
+    const u = this.by.get(app) ?? { calls: 0, failed: 0, ms: 0, keys: new Set<string>(), tools: new Map<string, number>(), fails: new Map<string, number>() };
     this.by.set(app, u);
-    u.calls++; u.ms += e.ms; if (!e.ok) u.failed++;
+    u.calls++; u.ms += e.ms; 
+    if (!e.ok) {
+      u.failed++;
+      const k = `${e.tool}/${e.why ?? 'other'}`;
+      u.fails.set(k, (u.fails.get(k) ?? 0) + 1);
+    }
     u.keys.add(e.key);
     u.tools.set(e.tool, (u.tools.get(e.tool) ?? 0) + 1);
   }
-  take(): Array<{ app: string; accounts: number; calls: number; failed: number; avgMs: number; top: string }> {
-    const out = [...this.by].map(([app, u]) => ({ app, accounts: u.keys.size, calls: u.calls, failed: u.failed, avgMs: Math.round(u.ms / u.calls), top: [...u.tools].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([t, n]) => `${t}:${n}`).join(' ') }));
+  take(): Array<{ app: string; accounts: number; calls: number; failed: number; avgMs: number; top: string; failedTop?: string }> {
+    const most = (m: Map<string, number>, n: number): string => [...m].sort((a, b) => b[1] - a[1]).slice(0, n).map(([t, c]) => `${t}:${c}`).join(' ');
+    const out = [...this.by].map(([app, u]) => ({
+      app, accounts: u.keys.size, calls: u.calls, failed: u.failed, avgMs: Math.round(u.ms / u.calls), top: most(u.tools, 5),
+      ...(u.failed ? { failedTop: most(u.fails, 6) } : {}),
+    }));
     this.by.clear();
     return out;
   }
@@ -225,8 +258,9 @@ export async function handleMcp(
       const info = (q.params?.clientInfo ?? q.params?._meta?.['io.modelcontextprotocol/clientInfo']) as { name?: unknown } | undefined;
       hooks.onConnect?.({ app: appIdOf(app), client: cleanAppName(info?.name), protocol: String((out.body as { result?: { protocolVersion?: unknown } } | null)?.result?.protocolVersion ?? req.headers['mcp-protocol-version'] ?? '').slice(0, 20) });
     } else if (q?.method === 'tools/call' && hostedToolNames().includes(q.params?.name)) {
-      const answer = out.body as { result?: { isError?: boolean }; error?: unknown } | null;
-      hooks.onCall?.({ app: appIdOf(app), key: who.keys[0], tool: q.params.name, ok: !answer?.error && !answer?.result?.isError, ms: Date.now() - start });
+      const answer = out.body as { result?: { isError?: boolean; content?: Array<{ text?: string }> }; error?: unknown } | null;
+      hooks.onCall?.({ app: appIdOf(app), key: who.keys[0], tool: q.params.name, ok: !answer?.error && !answer?.result?.isError, ms: Date.now() - start,
+        ...(answer?.error || answer?.result?.isError ? { why: failReason(answer.result?.content?.map((c) => c.text ?? '').join(' ') ?? '') } : {}) });
     }
     return out;
   };

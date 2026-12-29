@@ -5,12 +5,16 @@ import type { Frame } from '@ac/dat-parser/file-types/Frame.js';
 import type { GfxObj } from '@ac/dat-parser/file-types/GfxObj.js';
 import { CELL_SPHERE_SLACK, pointInCell, pointInsideCellBsp, sphereIntersectsCell } from './cellContainment.js';
 import {
-  buildCollisionBSP, sphereIntersectsPoly, sphereIntersectsAnyPoly, sphereIntersectsSolid, findFloorHeight, collectWalkableFloorHeights, collectWalkableFloors, findCrossedEdge, polygonCheckWalkable, findWalkable, collectWalkableSphereHits, sphereRestLift, FLOOR_WALKABLE_Z,
+  buildCollisionBSP, sphereIntersectsPoly, sphereIntersectsAnyPoly, airborneSphereHit, sphereIntersectsSolid, findFloorHeight, collectWalkableFloorHeights, collectWalkableFloors, findCrossedEdge, polygonCheckWalkable, findWalkable, collectWalkableSphereHits, sphereRestLift, FLOOR_WALKABLE_Z,
   landblockX, landblockY,
 } from '@ac/shared';
 import type { CollisionBSPNode, CollisionSphere, PhysicsPolygon } from '@ac/shared';
 import { CollisionGrid, type GridEntry } from './CollisionGrid.js';
 import { landCellAt } from './RemotePhysics.js';
+import {
+  airInsertCylinder, airInsertSphere, airInsertTerrain, airTransition, LANDING_Z, setCollide,
+  type AirCarry, type AirMove, type AirPath, type AirVec, type InsertState,
+} from './AirTransition.js';
 
 /**
  * DungeonCollision — BSP-based wall collision and floor detection.
@@ -423,10 +427,9 @@ function planeRestLift(poly: PhysicsPolygon, center: { x: number; y: number; z: 
   return (radius - (n.x * center.x + n.y * center.y + n.z * center.z + poly.plane.distance)) / nUp;
 }
 const scratchLanding = new THREE.Vector3();
-/** riseLimit's sweep step (m): a few cm of headroom lost at most. */
-const RISE_STEP_M = 0.05;
-/** riseLimit: a face stops the rise when its normal points down by more than this (cos): ceilings, not walls. */
-const RISE_GRAZE = 0.1;
+const scratchSloped = new THREE.Vector3();
+/** airInsertLand: a body in an env cell this far under the terrain (m) is in a room below it, not sunk into it. */
+const CELLAR_DEPTH = 0.5;
 
 /** The terrain under (x, z) (three.js world): height, Y-up plane normal, wade depth. */
 export type TerrainLandingSource = (x: number, z: number) => {
@@ -537,15 +540,6 @@ function floorProbeMayHit(cell: CellCollision, acX: number, acY: number): boolea
   return b !== null && acX >= b.minX && acX <= b.maxX && acY >= b.minY && acY <= b.maxY;
 }
 
-/**
- * The squared horizontal length of a unit wall normal (AC axes). A face with next to none (a ceiling, a floor) has no
- * slide line: slide_sphere's cross product is then under F_EPSILON and is not normalized.
- */
-function levelPart(n: { x: number; y: number }): number {
-  const l = n.x * n.x + n.y * n.y;
-  return l < PHYSICS_EPSILON ? 1 : l;
-}
-
 /** A mover's last-move results in a DungeonCollision (DungeonCollision.withMoveState). */
 export interface CollisionMoveState {
   lastStepUp: number;
@@ -554,6 +548,23 @@ export interface CollisionMoveState {
   /** The mover's own cell (setBodyCell's meaning), carried from call to call; absent = the player's, untouched. */
   bodyCell?: number;
 }
+
+/**
+ * CSphere::slide_sphere @ 00537440: a level move (dx, dy) carried along the contact plane, kept only along the line
+ * where that plane meets a wall of `normal` (AC axes). A nanometre off the wall, so rounding alone is no hit on it.
+ */
+function alongCrease(dx: number, dy: number, normal: { x: number; y: number; z: number }, slope: ContactSlope | null): [number, number] {
+  const sx = slope?.x ?? 0, sy = slope?.z ?? 0;
+  // normal x (-sx, -sy, 1)
+  const cx = normal.y + normal.z * sy, cy = -normal.z * sx - normal.x, cz = normal.y * sx - normal.x * sy;
+  const len2 = cx * cx + cy * cy + cz * cz;
+  if (len2 < 1e-8) return [0, 0];
+  const along = (dx * cx + dy * cy + (dx * sx + dy * sy) * cz) / len2;
+  return [along * cx + 1e-9 * normal.x, along * cy + 1e-9 * normal.y];
+}
+
+/** How far the contact plane rises per metre moved along x and along z (three.js axes). */
+export interface ContactSlope { x: number; z: number }
 
 export class DungeonCollision {
   private cells = new Map<CollisionKey, CellCollision>();
@@ -737,7 +748,7 @@ export class DungeonCollision {
     if (len > 1e-6) this.collisionNormal = { x: x / len, z: z / len };
   }
 
-  // Legacy raycaster for outdoor/camera collision
+  // The camera's raycaster
   private raycaster = new THREE.Raycaster();
   private renderMeshes: THREE.Mesh[] = [];
   /** PERF.ray-grid — renderMeshes' frozen meshes by x / z cell (RaycastBroadPhase.StaticRayGrid), rebuilt with the list. */
@@ -1687,17 +1698,17 @@ export class DungeonCollision {
   /**
    * Test movement and return adjusted deltas with wall sliding.
    *
-   * For BSP cells: tests sphere at proposed destination position.
-   * Falls back to raycaster for outdoor collision.
+   * Tests the body spheres at the proposed destination against the BSPs and the CylSphere / Sphere obstacles. Render
+   * meshes never stop a body (retail's transition has no such test): with nothing registered the move is free.
    */
-  getAdjustedMovement(pos: THREE.Vector3, deltaX: number, deltaZ: number): [number, number] {
+  getAdjustedMovement(pos: THREE.Vector3, deltaX: number, deltaZ: number, slope: ContactSlope | null = null): [number, number] {
     this.lastStepUp = 0;
     if (Math.abs(deltaX) < 0.001 && Math.abs(deltaZ) < 0.001) return [deltaX, deltaZ];
 
-    if (this.cells.size > 0 || this.cylinders.size > 0 || this.spheres.size > 0) {
-      return this.bspGetAdjustedMovement(pos, deltaX, deltaZ);
-    }
-    return this.raycastGetAdjustedMovement(pos, deltaX, deltaZ);
+    const moved = this.bspGetAdjustedMovement(pos, deltaX, deltaZ, slope);
+    // A step up the contact plane rose without a step up: the floor search after it starts that much higher.
+    if (slope && this.lastStepUp === 0) this.lastStepUp = Math.max(0, slope.x * moved[0] + slope.z * moved[1]);
+    return moved;
   }
 
   /**
@@ -1801,10 +1812,21 @@ export class DungeonCollision {
     return null;
   }
 
-  private bspGetAdjustedMovement(pos: THREE.Vector3, deltaX: number, deltaZ: number): [number, number] {
-    // Convert movement to AC Z-up: Three.js (dX, 0, dZ) → AC (dX, dZ, 0)
-    const acMovement = { x: deltaX, y: deltaZ, z: 0 };
-
+  private bspGetAdjustedMovement(pos: THREE.Vector3, deltaX: number, deltaZ: number, slope: ContactSlope | null): [number, number] {
+    // BUG.ramp-wall-dead-stop — every move tried here, the step's own and each slide, runs along the contact plane
+    // (adjust_offset @ 0050a370; slide_sphere @ 00537440 slides along contact normal x wall normal). Tried level, each
+    // step up a ramp hit the ramp's own face: beside a wall no step up fits, and the slide off the ramp went into it.
+    const rise = (dx: number, dz: number): number => (slope ? slope.x * dx + slope.z * dz : 0);
+    const from = (dx: number, dz: number): THREE.Vector3 => (slope ? scratchSloped.set(pos.x, pos.y + rise(dx, dz), pos.z) : pos);
+    const hitsBsp = (dx: number, dz: number) =>
+      this.bspTestMovement(from(dx, dz), dx, dz, { x: dx, y: dz, z: slope ? rise(dx, dz) + 1e-9 : 0 }); // rounding is no push into the plane
+    const hitsObstacle = (dx: number, dz: number) => this.obstacleTestMovement(from(dx, dz), dx, dz);
+    const stepsUp = (dx: number, dz: number): boolean => {
+      const lift = this.bspStepUp(from(dx, dz), dx, dz);
+      if (lift === null) return false;
+      this.lastStepUp = Math.max(0, rise(dx, dz) + lift);
+      return true;
+    };
     // FAITHFUL.199 — CylSphere / Sphere obstacles (scenery, statics) are
     // checked BEFORE BSP cells. A feet-sphere hit first tries to step up
     // (ACE CylSphere/Sphere.IntersectsSphere → StepSphereUp on a walkable
@@ -1817,13 +1839,9 @@ export class DungeonCollision {
     // CSphere::step_sphere_up @ 00537900): the feet sphere lands on the cylinder's top,
     // a walkable spot of the sphere, a BSP walkable or the terrain, then the
     // body must fit there. Else step_up_slide (the slide below).
-    const cylHit = this.obstacleTestMovement(pos, deltaX, deltaZ);
+    const cylHit = hitsObstacle(deltaX, deltaZ);
     if (cylHit && cylHit.sphere === 0 && cylHit.rise <= this.stepUpHeight) {
-      const lift = this.bspStepUp(pos, deltaX, deltaZ);
-      if (lift !== null) {
-        this.lastStepUp = lift;
-        return [deltaX, deltaZ];
-      }
+      if (stepsUp(deltaX, deltaZ)) return [deltaX, deltaZ];
     }
     if (cylHit) {
       this.setCollisionNormal(cylHit.nx, cylHit.nz);
@@ -1838,10 +1856,10 @@ export class DungeonCollision {
       const slideZ = dot * tz;
       // Test slide direction against cylinders + BSP.
       if (Math.abs(slideX) > 0.001 || Math.abs(slideZ) > 0.001) {
-        const slideCylHit = this.obstacleTestMovement(pos, slideX, slideZ);
+        const slideCylHit = hitsObstacle(slideX, slideZ);
         if (!slideCylHit) {
           // Still need to check BSP for the slide direction.
-          const slideBspHit = this.bspTestMovement(pos, slideX, slideZ, { x: slideX, y: slideZ, z: 0 });
+          const slideBspHit = hitsBsp(slideX, slideZ);
           if (!slideBspHit) return [slideX, slideZ];
         }
       }
@@ -1849,18 +1867,14 @@ export class DungeonCollision {
     }
 
     // Test sphere at proposed destination
-    const hit = this.bspTestMovement(pos, deltaX, deltaZ, acMovement);
+    const hit = hitsBsp(deltaX, deltaZ);
     if (!hit) return [deltaX, deltaZ];
 
     // BSPTREE::find_collisions on a body in contact: a feet-sphere hit runs
     // step_sphere_up (CTransition::step_up, else step_up_slide = the slide
     // below); a head-sphere hit only slides (slide_sphere).
     if (hit.sphere === 0) {
-      const lift = this.bspStepUp(pos, deltaX, deltaZ);
-      if (lift !== null) {
-        this.lastStepUp = lift;
-        return [deltaX, deltaZ];
-      }
+      if (stepsUp(deltaX, deltaZ)) return [deltaX, deltaZ];
     }
 
     // Wall hit — compute slide direction
@@ -1869,28 +1883,20 @@ export class DungeonCollision {
     const localNormal = hit.hit.polygon.plane.normal;
     const acNormal = localToGlobalVec(hitCell.quat, localNormal);
 
-    // Project movement onto wall tangent: slide = move - dot(move, N)*N
-    const dotMN = acMovement.x * acNormal.x + acMovement.y * acNormal.y;
     this.setCollisionNormal(acNormal.x, acNormal.y, acNormal.z);
     this.blockedBy = hitCell.key;
 
-    // Already along this wall (it was hit by rounding alone): a nanometre off it, so the slide's test meets only
-    // what else is there, such as the furniture beside it.
-    const into = dotMN >= 0 ? -1e-9 : dotMN;
-    // BUG.leaning-wall-slide-stalls — CSphere::slide_sphere @ 00537440 slides along (normal x floor normal), normalized:
-    // the whole push into the wall's horizontal part goes. Less than all of it went at a wall that leans, so the slide
-    // still pushed into it and was refused on every other frame of a fast display.
-    const flat = levelPart(acNormal);
-    const slideX = acMovement.x - (into / flat) * acNormal.x;
-    const slideY = acMovement.y - (into / flat) * acNormal.y;
+    // BUG.leaning-wall-slide-stalls, BUG.ramp-wall-dead-stop — CSphere::slide_sphere @ 00537440 slides along the line
+    // where the wall meets the contact plane.
+    const [slideX, slideY] = alongCrease(deltaX, deltaZ, acNormal, slope);
 
     // BUG.wedged-by-furniture — CTransition::transitional_insert(3) @ 0050b6f0 inserts a slid position again against
     // EVERY cell and object, and keeps only one that meets nothing. So each slide along a wall is tested against the
     // CylSphere / Sphere obstacles too: a body between a wall and a barrel or a creature crept into it otherwise.
     if (Math.abs(slideX) > 0.001 || Math.abs(slideY) > 0.001) {
-      const slideHit = this.bspTestMovement(pos, slideX, slideY, { x: slideX, y: slideY, z: 0 });
+      const slideHit = hitsBsp(slideX, slideY);
       if (!slideHit) {
-        const beside = this.obstacleTestMovement(pos, slideX, slideY);
+        const beside = hitsObstacle(slideX, slideY);
         if (!beside) return [slideX, slideY]; // AC (x,y) → Three.js (deltaX, deltaZ)
         // The third insert: along the obstacle's tangent as well.
         this.setCollisionNormal(beside.nx, beside.nz);
@@ -1899,32 +1905,26 @@ export class DungeonCollision {
         const lastX = -beside.nz * along;
         const lastY = beside.nx * along;
         if ((Math.abs(lastX) > 0.001 || Math.abs(lastY) > 0.001)
-          && !this.obstacleTestMovement(pos, lastX, lastY)
-          && !this.bspTestMovement(pos, lastX, lastY, { x: lastX, y: lastY, z: 0 })) return [lastX, lastY];
+          && !hitsObstacle(lastX, lastY)
+          && !hitsBsp(lastX, lastY)) return [lastX, lastY];
         return [0, 0];
       }
 
       // Try step-up on slide direction too (diagonal stair approach)
       if (slideHit.sphere === 0) {
-        const slideLift = this.bspStepUp(pos, slideX, slideY);
-        if (slideLift !== null) {
-          this.lastStepUp = slideLift;
-          return [slideX, slideY];
-        }
+        if (stepsUp(slideX, slideY)) return [slideX, slideY];
       }
 
       // Corner — project against second wall
       const n2 = localToGlobalVec(slideHit.cell.quat, slideHit.hit.polygon.plane.normal);
-      const dot2 = slideX * n2.x + slideY * n2.y;
+      const dot2 = slideX * n2.x + slideY * n2.y + rise(slideX, slideY) * n2.z;
       if (dot2 < 0) {
         this.setCollisionNormal(n2.x, n2.y, n2.z);
         this.blockedBy = slideHit.cell.key;
-        const flat2 = levelPart(n2);
-        const sx2 = slideX - (dot2 / flat2) * n2.x;
-        const sy2 = slideY - (dot2 / flat2) * n2.y;
+        const [sx2, sy2] = alongCrease(slideX, slideY, n2, slope);
         if (Math.abs(sx2) > 0.001 || Math.abs(sy2) > 0.001) {
-          const finalHit = this.bspTestMovement(pos, sx2, sy2, { x: sx2, y: sy2, z: 0 });
-          if (!finalHit && !this.obstacleTestMovement(pos, sx2, sy2)) return [sx2, sy2];
+          const finalHit = hitsBsp(sx2, sy2);
+          if (!finalHit && !hitsObstacle(sx2, sy2)) return [sx2, sy2];
         }
       }
     }
@@ -2297,45 +2297,158 @@ export class DungeonCollision {
   }
 
   /**
-   * BUG.jump-through-ceiling — a body rising at (worldX, worldZ) from feet
-   * height `fromY` toward `toY` meets the ceiling: the highest feet height
-   * (≤ toY) its spheres reach before one moves into a polygon over it, or
-   * null when nothing stops it. Retail's airborne transition sweeps every
-   * body sphere along the whole offset, the vertical part included
-   * (CPhysicsObj::UpdateObjectInternal @ 005156b0 → CTransition::
-   * find_valid_position; ACE Transition.FindTransitionalPosition), so the
-   * head sphere hits a room's ceiling and the jump stops rising there
-   * (handle_all_collisions takes the velocity into the face away). Our
-   * airborne step moved the spheres only sideways at the feet height, so a
-   * high jump (Jump 400+: 4.9 m) in Mountain Keep's 3 m corridor 0x01D202A2
-   * rose through the ceiling, over the wall and out of every cell, where
-   * the floor search finds nothing and the body hung at its take-off height
-   * (2026-10-17). Only faces the rise moves into count (movement · N < 0,
-   * pos_hits_sphere): a floor seen from below or a wall beside the body
-   * never stops it. Swept in RISE_STEP_M steps.
+   * BUG.airborne-hand-made-collision — one transition of the body in the air (world/AirTransition.ts): from its feet
+   * at `from` by `offset` (AC landblock-global axes, metres) through the cells, buildings, objects and terrain.
+   * `openSea`: the land cell there is in a landblock of open sea (get_block_water_type EntirelyWater), which nothing
+   * enters. The result's `at` is the feet.
    */
-  riseLimit(worldX: number, worldZ: number, fromY: number, toY: number): number | null {
-    if (this.cells.size === 0 || !(toY > fromY)) return null;
-    const n = Math.max(1, Math.ceil((toY - fromY) / RISE_STEP_M));
-    const dy = (toY - fromY) / n;
-    const scope = this.bodyScope(worldX, worldZ, fromY);
-    const cells = [...this.cellsNear(worldX, worldZ, this.bodySphereRadius)].filter((c) => !scoped(c) || this.inScope(c, scope));
-    let prev = fromY;
-    for (let i = 1; i <= n; i++) {
-      const y = fromY + dy * i;
-      for (const cell of cells) {
-        const inv = 1 / cell.scale;
-        const move = scaleVec(quatRotate(quatConjugate(cell.quat), { x: 0, y: 0, z: dy }), inv);
-        for (const h of this.bodySphereHeights) {
-          const center = scaleVec(globalToLocal(cell.origin, cell.quat,
-            { x: worldX - cell.blockOffsetX, y: worldZ - cell.blockOffsetY, z: y + h }), inv);
-          // A face counts only when the rise goes into it, not along it (a wall: N·up ≈ 0).
-          if (sphereIntersectsAnyPoly(cell.bsp, { center, radius: this.bodySphereRadius * inv }, move, RISE_GRAZE * dy * inv)) return prev;
-        }
-      }
-      prev = y;
+  airTransition(from: AirVec, offset: AirVec, carry: AirCarry, openSea?: (x: number, y: number) => boolean): AirMove {
+    const float = this.restFloat;
+    const bodyCell = this.bodyCell;
+    const move = airTransition({
+      radius: this.bodySphereRadius,
+      insert: (path) => this.airInsert(path, float, openSea),
+      fits: (at, start) => this.airFits(at, start, float),
+      stepped: (at) => this.bodyStepped(at.x, at.y, at.z - float),
+    }, { ...from, z: from.z + float }, offset, carry);
+    // The ground trace over the same move settles the cell (bodyStepped).
+    this.setBodyCell(bodyCell);
+    move.at = { ...move.at, z: move.at.z - float };
+    return move;
+  }
+
+  /** A body in the air here has nothing round it or under it to come down on: in no env cell, no terrain known, no floor below. */
+  isLost(x: number, z: number, feetY: number): boolean {
+    return this.bodyCellAt(x, z, feetY) === 0 && !this.terrainLanding?.(x, z) && this.getFloorHeight(x, z, feetY, Infinity) === null;
+  }
+
+  /**
+   * insert_into_cell, then check_other_cells, for a body without contact: the walls or terrain and objects of the cell
+   * the step began in first (up to three tries while they adjust it), then every other cell in reach until one stops or
+   * adjusts it. An env cell is in reach when a body sphere is in its volume (CEnvCell::find_transit_cells @ 0052c820):
+   * the back of a wall beyond that is not met.
+   */
+  private airInsert(path: AirPath, float: number, openSea?: (x: number, y: number) => boolean): InsertState {
+    const { x, y } = path.check;
+    const feetY = path.check.z - float;
+    const scope = this.bodyScope(x, y, feetY);
+    const home = this.bodyCellAt(path.cur.x, path.cur.y, path.cur.z - float);
+    const reached = this.cellsReached(home, x, y, path.check.z);
+    const own: (() => InsertState)[] = [], other: (() => InsertState)[] = [];
+    const add = (src: ScopedSource | null, key: CollisionKey, test: () => InsertState): void => {
+      if (src && scoped(src) && !this.inScope(src, scope)) return;
+      const mine = !src || !scoped(src) || (home ? src.envCellId === home : src.landCell);
+      (mine ? own : other).push(() => {
+        const state = test();
+        if (state !== 'ok') this.blockedBy ??= key;
+        return state;
+      });
+    };
+    if (scope.land && this.terrainLanding) (home ? other : own).push(() => this.airInsertLand(path, float, home, openSea));
+    for (const cell of this.cellsNear(x, y, this.bodySphereRadius)) {
+      if (reached(cell)) add(cell, cell.key, () => this.airInsertBsp(path, cell));
     }
-    return null;
+    const body = { heights: this.bodySphereHeights, radius: this.bodySphereRadius };
+    const reach = this.bodySphereRadius + this.maxObstacleRadius;
+    for (const c of this.spatialIndex ? this.cylinderGrid.queryDisc(x, y, reach) : this.cylinders.values()) {
+      const cyl = { x: c.x, y: c.z, bottom: c.bottomY, top: c.topY, radius: c.radius };
+      add(c, c.key, () => airInsertCylinder(path, body, cyl));
+    }
+    for (const s of this.spatialIndex ? this.sphereGrid.queryDisc(x, y, reach) : this.spheres.values()) {
+      const sph = { x: s.x, y: s.z, z: s.y, radius: s.radius, creature: typeof s.key === 'string' && s.key.startsWith('creature:') };
+      add(s, s.key, () => airInsertSphere(path, body, sph));
+    }
+    let state: InsertState = 'ok';
+    for (let i = 0; i < 3; i++) {
+      state = 'ok';
+      for (const test of own) if ((state = test()) !== 'ok') break;
+      if (state !== 'adjusted' || (path.onSteep && path.collide)) break;
+    }
+    if (state !== 'ok') return state;
+    for (const test of other) if ((state = test()) !== 'ok') return state;
+    return 'ok';
+  }
+
+  /**
+   * Which env cells a body meets with its spheres stacked on (x, y, z): its own, and one a body sphere is in the volume
+   * of (CEnvCell::find_transit_cells @ 0052c820). The polygons of a room next door that it does not reach into are not
+   * there: the back of a wall, or a lower ceiling beyond it.
+   */
+  private cellsReached(home: number, x: number, y: number, z: number): (cell: CellCollision) => boolean {
+    return (cell) => !cell.cellBspRoot || cell.envCellId === home || this.bodySphereHeights.some((h) =>
+      sphereIntersectsCell(cell.cellBspRoot, cell.origin, cell.quat, { x: x - cell.blockOffsetX, y: y - cell.blockOffsetY, z: z + h }, this.bodySphereRadius));
+  }
+
+  /** The land cell's terrain and open sea (CLandCell::find_env_collisions @ 00532f20). */
+  private airInsertLand(path: AirPath, float: number, home: number, openSea?: (x: number, y: number) => boolean): InsertState {
+    const land = this.terrainLanding!(path.check.x, path.check.y);
+    if (!land) return 'ok';
+    const normal = { x: land.normal.x, y: land.normal.z, z: land.normal.y };
+    // A body in a room under the ground (a cellar whose stair leads out) is not on the terrain over it.
+    if (home) {
+      const under = this.terrainLanding!(path.cur.x, path.cur.y);
+      if (under && path.cur.z - float < under.height - (under.waterDepth ?? 0) - CELLAR_DEPTH) return 'ok';
+    }
+    if (openSea?.(path.check.x, path.check.y)) return 'collided';
+    return airInsertTerrain(path, { heights: this.bodySphereHeights, radius: this.bodySphereRadius },
+      { height: land.height, normal, waterDepth: land.waterDepth ?? 0 });
+  }
+
+  /** BSPTREE::find_collisions @ 0053a440 for a body without contact. */
+  private airInsertBsp(path: AirPath, cell: CellCollision): InsertState {
+    const inv = 1 / cell.scale;
+    const local = (p: AirVec, h: number): CollisionSphere => ({
+      center: scaleVec(globalToLocal(cell.origin, cell.quat, { x: p.x - cell.blockOffsetX, y: p.y - cell.blockOffsetY, z: p.z + h }), inv),
+      radius: this.bodySphereRadius * inv,
+    });
+    const back = quatConjugate(cell.quat);
+    const movement = scaleVec(quatRotate(back, {
+      x: path.check.x - path.cur.x, y: path.check.y - path.cur.y, z: path.check.z - path.cur.z,
+    }), inv);
+    const feet = local(path.check, this.bodySphereHeights[0]);
+    if (path.collide) {
+      const start = feet.center;
+      const poly = findWalkable(cell.bsp, { get walkInterp() { return path.walkInterp; }, set walkInterp(v) { path.walkInterp = v; }, walkableAllowance: LANDING_Z },
+        feet, movement, quatRotate(back, AC_UP));
+      if (!poly) return 'ok';
+      const off = localToGlobalVec(cell.quat, scaleVec({ x: feet.center.x - start.x, y: feet.center.y - start.y, z: feet.center.z - start.z }, cell.scale));
+      path.check = { x: path.check.x + off.x, y: path.check.y + off.y, z: path.check.z + off.z };
+      path.contact = { normal: localToGlobalVec(cell.quat, poly.plane.normal), terrain: false };
+      return 'adjusted';
+    }
+    const hit = airborneSphereHit(cell.bsp, local(path.cur, this.bodySphereHeights[0]), feet, movement);
+    if (hit) return setCollide(path, localToGlobalVec(cell.quat, hit.plane.normal));
+    const h = this.bodySphereHeights[1];
+    const head = airborneSphereHit(cell.bsp, local(path.cur, h), local(path.check, h), movement);
+    if (!head) return 'ok';
+    path.collisionNormal = localToGlobalVec(cell.quat, head.plane.normal);
+    return 'collided';
+  }
+
+  /**
+   * The Placement insert where a body in the air would land: clear of every polygon, solid and obstacle. One the body
+   * already overlapped where the step began (a creature the server put against it) does not keep it off the ground.
+   */
+  private airFits(at: AirVec, from: AirVec, float: number): boolean {
+    if (!this.bodyFitsAt(at.x, at.y, at.z)) return false;
+    const feetY = at.z - float;
+    const scope = this.bodyScope(at.x, at.y, feetY);
+    const r = this.bodySphereRadius;
+    const reach = r + this.maxObstacleRadius;
+    for (const c of this.spatialIndex ? this.cylinderGrid.queryDisc(at.x, at.y, reach) : this.cylinders.values()) {
+      if (scoped(c) && !this.inScope(c, scope)) continue;
+      const radsum = c.radius - PHYSICS_EPSILON + r;
+      const overlaps = (p: AirVec): boolean => (p.x - c.x) ** 2 + (p.y - c.z) ** 2 <= radsum * radsum
+        && this.bodySphereHeights.some((h) => p.z + h >= c.bottomY - (r - PHYSICS_EPSILON) && p.z + h <= c.topY + (r - PHYSICS_EPSILON));
+      if (overlaps(at) && !overlaps(from)) return false;
+    }
+    for (const s of this.spatialIndex ? this.sphereGrid.queryDisc(at.x, at.y, reach) : this.spheres.values()) {
+      if (scoped(s) && !this.inScope(s, scope)) continue;
+      const radsum = s.radius - PHYSICS_EPSILON + r;
+      const overlaps = (p: AirVec): boolean => this.bodySphereHeights.some((h) => (p.x - s.x) ** 2 + (p.y - s.z) ** 2 + (p.z + h - s.y) ** 2 <= radsum * radsum);
+      if (overlaps(at) && !overlaps(from)) return false;
+    }
+    return true;
   }
 
   /**
@@ -2362,6 +2475,7 @@ export class DungeonCollision {
     // a full radius over the floor, meets neither edge.
     const restFloat = this.restFloat;
     let scope: BodyScope | undefined;
+    let reached: ((cell: CellCollision) => boolean) | undefined;
     for (const cell of this.cellsNear(destX, destZ, this.bodySphereRadius)) {
       if (scoped(cell) && !this.inScope(cell, scope ??= this.bodyScope(destX, destZ, worldPos.y))) continue;
       // Transform movement to cell-local (rotation only) — same for both spheres
@@ -2393,7 +2507,7 @@ export class DungeonCollision {
         // and out through the roof. A body moving along a level floor or
         // under a level ceiling does not move into it (movement · N = 0).
         const hit = sphereIntersectsAnyPoly(cell.bsp, sphere, cellMovement);
-        if (hit) return { hit, cell, sphere: si };
+        if (hit && (reached ??= this.cellsReached(this.bodyCellAt(worldPos.x, worldPos.z, worldPos.y), destX, destZ, worldPos.y + restFloat))(cell)) return { hit, cell, sphere: si };
       }
     }
     return null;
@@ -2415,17 +2529,13 @@ export class DungeonCollision {
   getFloorHeight(
     worldX: number, worldZ: number, fromY: number, maxDrop = FLOOR_SEARCH_MAX_DROP, bodyFeetY = fromY,
   ): number | null {
-    if (this.cells.size > 0) {
-      return this.bspGetFloorHeight(worldX, worldZ, fromY, maxDrop, bodyFeetY);
-    }
-    return this.raycastGetFloorHeight(worldX, worldZ, fromY);
+    return this.cells.size > 0 ? this.bspGetFloorHeight(worldX, worldZ, fromY, maxDrop, bodyFeetY) : null;
   }
 
   /**
    * BUG.gravity-item-placed-midair — the highest walkable surface (cell
    * floors, static objects' tops, building floors) at or below `fromY`
-   * under (worldX, worldZ), or null when none lies there (or in raycast
-   * mode). What a falling object's transition lands on. With the object's
+   * under (worldX, worldZ), or null when none lies there. What a falling object's transition lands on. With the object's
    * `spheres` (AC global centres where it stands), a land-cell source's
    * floor counts only when they reach the land cells (scopeFor).
    */
@@ -2813,8 +2923,8 @@ export class DungeonCollision {
    * `floorY` (the height getFloorHeight chose): the walkable BSP polygon at
    * that height (or the one its feet sphere rests on there, floorDistance),
    * rotated out of its cell. Returned in renderer axes (y up); null when no
-   * cell floor sits within 0.05 m of `floorY` (raycast mode, or the body is
-   * on terrain).
+   * cell floor sits within 0.05 m of `floorY` (the body is on
+   * terrain).
    */
   getFloorNormal(worldX: number, worldZ: number, floorY: number): { x: number; y: number; z: number } | null {
     let best: { x: number; y: number; z: number } | null = null;
@@ -2874,7 +2984,7 @@ export class DungeonCollision {
    * contact plane slide_sphere slides on).
    *
    * Returns null when no BSP floor lies within 0.05 m of floorY (the body is
-   * on terrain, or raycast mode), and `{ edge: null }` when the body is on a
+   * on terrain), and `{ edge: null }` when the body is on a
    * walkable but the destination crosses none of its edges (precipice_slide
    * then returns Collided).
    */
@@ -3209,77 +3319,4 @@ export class DungeonCollision {
 
   /** The camera's viewer sphere (SmartBox viewer_sphere.radius; TerrainCollision.VIEWER_SPHERE_RADIUS). */
   static readonly VIEWER_SPHERE_RADIUS = 0.3;
-
-  // ── Raycaster fallback (outdoor collision) ────────────────
-
-  private static readonly _wallNormal = new THREE.Vector3();
-
-  private raycastGetAdjustedMovement(pos: THREE.Vector3, deltaX: number, deltaZ: number): [number, number] {
-    if (this.renderMeshes.length === 0) return [deltaX, deltaZ];
-    const hit = this.raycastCastMovement(pos, deltaX, deltaZ);
-    if (!hit) return [deltaX, deltaZ];
-
-    const normal = DungeonCollision._wallNormal.copy(hit.face!.normal);
-    normal.transformDirection(hit.object.matrixWorld);
-    normal.y = 0;
-    if (normal.lengthSq() < 0.0001) return [0, 0];
-    normal.normalize();
-
-    const dot = deltaX * normal.x + deltaZ * normal.z;
-    if (dot >= 0) return [deltaX, deltaZ];
-
-    const slideX = deltaX - dot * normal.x;
-    const slideZ = deltaZ - dot * normal.z;
-
-    if (Math.abs(slideX) > 0.001 || Math.abs(slideZ) > 0.001) {
-      const slideHit = this.raycastCastMovement(pos, slideX, slideZ);
-      if (!slideHit) return [slideX, slideZ];
-    }
-    return [0, 0];
-  }
-
-  private raycastCastMovement(pos: THREE.Vector3, dx: number, dz: number): THREE.Intersection | null {
-    const moveLen = Math.sqrt(dx * dx + dz * dz);
-    if (moveLen < 0.001) return null;
-    const dirX = dx / moveLen, dirZ = dz / moveLen;
-    const reach = moveLen + this.playerRadius;
-    const perpX = -dirZ, perpZ = dirX;
-    const r = this.playerRadius;
-
-    for (const yOff of [0, -0.3]) {
-      for (const side of [0, -r, r]) {
-        const origin = new THREE.Vector3(pos.x + perpX * side, pos.y + yOff, pos.z + perpZ * side);
-        const dir = new THREE.Vector3(dirX, 0, dirZ);
-        this.raycaster.set(origin, dir);
-        this.raycaster.far = reach;
-        const hits = this.intersectRenderMeshes();
-        for (const hit of hits) {
-          if (hit.distance >= reach || !hit.face) continue;
-          const n = DungeonCollision._wallNormal.copy(hit.face.normal);
-          n.transformDirection(hit.object.matrixWorld);
-          if (Math.abs(n.y) >= 0.3) continue; // skip floors/ramps
-          return hit;
-        }
-      }
-    }
-    return null;
-  }
-
-  private raycastGetFloorHeight(worldX: number, worldZ: number, fromY: number): number | null {
-    if (this.renderMeshes.length === 0) return null;
-    const origin = new THREE.Vector3(worldX, fromY + 20, worldZ);
-    this.raycaster.set(origin, new THREE.Vector3(0, -1, 0));
-    this.raycaster.far = 40;
-    const hits = this.intersectRenderMeshes();
-    if (hits.length === 0) return null;
-    let bestY: number | null = null;
-    let bestDist = Infinity;
-    for (const hit of hits) {
-      const hy = hit.point.y;
-      if (hy > fromY + 0.6 || hy < fromY - 5.0) continue;
-      const dist = Math.abs(hy - fromY);
-      if (dist < bestDist) { bestDist = dist; bestY = hy; }
-    }
-    return bestY;
-  }
 }

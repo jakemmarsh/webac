@@ -159,7 +159,7 @@ describe.skipIf(!datPresent)('BUG.moveto-wall-climb-flying-target — the academ
     const runSpeed = 4.0 * 2.0; // a fast run, m/s
     const steps = [1 / 60];
     for (let frame = 0; frame < 4 * 60; frame++) {
-      const moved = stepMoveToMotion({ x, z, floorY: y, inDungeon: true, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0 },
+      const moved = stepMoveToMotion({ x, z, floorY: y, inDungeon: true, airborne: false },
         yawWest, runSpeed, steps, services);
       x = moved.x;
       z = moved.z;
@@ -180,7 +180,7 @@ describe.skipIf(!datPresent)('BUG.moveto-wall-climb-flying-target — the academ
     let z = BY - 89.23;
     let y = 0;
     for (let frame = 0; frame < 4 * 60; frame++) {
-      const moved = stepMoveToMotion({ x, z, floorY: y, inDungeon: true, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0 },
+      const moved = stepMoveToMotion({ x, z, floorY: y, inDungeon: true, airborne: false },
         Math.PI / 2, 8.0, [1 / 60], services);
       x = moved.x;
       z = moved.z;

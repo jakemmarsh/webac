@@ -68,7 +68,7 @@ interface Body { x: number; z: number; y: number; slide: { slidingNormal: { x: n
 function frame(b: Body, deg: number, touched?: Set<string>): boolean {
   const a = (deg * Math.PI) / 180;
   col.blockedBy = null;
-  const r = stepPlayerMovement({ x: b.x, z: b.z, floorY: b.y, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0 },
+  const r = stepPlayerMovement({ x: b.x, z: b.z, floorY: b.y, inDungeon: false, airborne: false },
     Math.sin(a) * speed * dt, Math.cos(a) * speed * dt, dt, { ...w, slide: b.slide, groundAt });
   if (col.blockedBy !== null) touched?.add(String(col.blockedBy));
   const moved = Math.hypot(r.x - b.x, r.z - b.z) > 1e-4;

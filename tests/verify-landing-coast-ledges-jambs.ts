@@ -25,13 +25,13 @@
  */
 import { existsSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { advanceAirborneFrame, airborneReferenceY, losesContact } from '../packages/renderer/src/world/fallPhysics.ts';
-import { floorSearchFromY, interiorGroundY, outdoorGroundY, traceGroundAlongPath } from '../packages/renderer/src/world/outdoorGround.ts';
+import { floorSearchFromY, outdoorGroundY, traceGroundAlongPath } from '../packages/renderer/src/world/outdoorGround.ts';
 import { stepPlayerMovement, type MovementServices } from '../packages/renderer/src/player/OutdoorMovement.ts';
-import { landingGroundVelocity, type GroundVelocity } from '../packages/renderer/src/player/LandingCoast.ts';
+import type { GroundVelocity } from '../packages/renderer/src/player/LandingCoast.ts';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.ts';
 import { DAT_PATHS } from './_harness/dat.ts';
 import { dungeonNav, type DungeonNav } from './_harness/dungeonNav.ts';
+import { liveFramesOver } from './_harness/liveFrames.ts';
 
 const DATS = existsSync(DAT_PATHS.portal) && existsSync(DAT_PATHS.cell);
 const G = -9.8;
@@ -52,57 +52,11 @@ describe.skipIf(!DATS)('the landing coast at Mountain Keep\'s pit ledge (0x01D20
 
   /**
    * main.ts's frame for a grounded body carrying `coast` (a landing's velocity, renderer x / z = AC x / y here) and
-   * walking at `walk` m/s: stepPlayerMovement, interiorGroundY, losesContact, then the airborne vertical step.
+   * walking at `walk` m/s (tests/_harness/liveFrames.ts).
    */
   function coastFrom(at: { x: number; y: number }, opts: { coast?: GroundVelocity; walk?: { vx: number; vy: number }; edgeSlide: boolean; seconds?: number }): CoastRun {
-    const dt = 1 / 60;
-    const stepDown = nav.stepDown;
-    const sv = {
-      dungeonCollision: col, outdoorCollision: col,
-      terrain: { getHeightAt: () => null, getTriangleNormalAt: () => null, isWalkable: () => true },
-      water: { blockWaterTypeAt: () => null }, creatureObstacles: null, defaultPlayerRadius: col.playerRadius,
-      edgeSlide: opts.edgeSlide, stepDownHeight: stepDown, slide: { slidingNormal: null },
-      dungeonGroundAt: (x: number, z: number, fromY: number) => col.getFloorHeight(x, z, fromY, Infinity),
-    } as unknown as MovementServices;
-    let cell = col.findCellContaining(BX + at.x, BY + at.y, col.lowerSphereHeight);
-    const ground = {
-      floorHeight: (x: number, z: number, fromY: number, maxDrop?: number) => col.getBodyFloorHeight(x, z, fromY, stepDown, maxDrop),
-      cellAt: (x: number, z: number, footY: number) => col.findCellContaining(x, z, footY + col.lowerSphereHeight, cell),
-    };
-    let x = BX + at.x, z = BY + at.y;
-    let last = 0;
-    let prevGrounded: number | null = 0;
-    let air = false, base = 0, off = 0, vy = 0, vx = 0, vz = 0, fell = false, landed = false, minY = at.y;
-    let gv: GroundVelocity | null = opts.coast ?? null;
-    const n = Math.round((opts.seconds ?? 3) / dt);
-    for (let f = 0; f < n; f++) {
-      const px = x, pz = z;
-      const st = stepPlayerMovement(
-        { x, z, floorY: airborneReferenceY(air, base, off, last), inDungeon: true, airborne: air, jumpVelocityX: vx, jumpVelocityZ: vz, slideVelocity: null, groundVelocity: air ? null : gv },
-        air || !opts.walk ? 0 : opts.walk.vx * dt, air || !opts.walk ? 0 : opts.walk.vy * dt, dt, sv,
-      );
-      x = st.x; z = st.z;
-      if (st.groundVelocity !== undefined) gv = st.groundVelocity;
-      const g = interiorGroundY(ground, px, pz, x, z,
-        floorSearchFromY(null, airborneReferenceY(air, base, off, last), col.lastStepUp ?? 0), col.transitionSphereRadius, last);
-      last = g;
-      if (!air && losesContact(prevGrounded, g, stepDown)) {
-        // main.ts's walk-off: the frame's motion becomes the fall's, and the coast is over.
-        air = true; fell = true; base = prevGrounded as number; off = 0; vy = 0; vx = (x - px) / dt; vz = (z - pz) / dt; gv = null;
-      }
-      prevGrounded = air ? null : g;
-      if (air) {
-        const r = advanceAirborneFrame(base, off, vy, [dt], g, G, { riseLimit: (a, b) => col.riseLimit(x, z, a, b) });
-        off = r.offsetY; vy = r.velocityY;
-        if (r.landed) { air = false; landed = true; off = 0; gv = landingGroundVelocity(vx, vz); vx = 0; vz = 0; prevGrounded = g; }
-      }
-      minY = Math.min(minY, z - BY);
-      const feet = air ? base + off : g;
-      const c = col.findCellContaining(x, z, feet + col.lowerSphereHeight, cell);
-      if (c) cell = c;
-    }
-    const feet = air ? base + off : last;
-    return { x: x - BX, y: z - BY, z: feet, cell: col.findCellContaining(x, z, feet + col.lowerSphereHeight) >>> 0, fell, landed, minY, endVelocity: gv };
+    const r = liveFramesOver(nav, LB, { ...at, z: 0 }, { walk: opts.walk ?? { vx: 0, vy: 0 }, carried: opts.coast, coast: true, edgeSlide: opts.edgeSlide, seconds: opts.seconds ?? 3 });
+    return { x: r.x, y: r.y, z: r.z, cell: r.cell, fell: r.fell, landed: r.landed, minY: r.minY, endVelocity: r.carried };
   }
 
   const START = { x: 90, y: -64.5 };
@@ -181,7 +135,7 @@ describe.skipIf(!DATS)('the landing coast into the Holtburg bowyer\'s doorway ja
     services.slide!.slidingNormal = null;
     const velocities: GroundVelocity[] = [];
     for (let i = 0; i < seconds * 30 && gv; i++) {
-      const r = stepPlayerMovement({ x, z, floorY, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, groundVelocity: gv }, 0, 0, 1 / 30, services);
+      const r = stepPlayerMovement({ x, z, floorY, inDungeon: false, airborne: false, groundVelocity: gv }, 0, 0, 1 / 30, services);
       const g = traceGroundAlongPath(groundAt, x, z, r.x, r.z, floorSearchFromY(null, floorY, dc.lastStepUp), dc.transitionSphereRadius);
       x = r.x; z = r.z;
       if (g !== null) floorY = g;

@@ -268,7 +268,7 @@ for (const [era, dats] of Object.entries(ERA_DATS)) {
           expect(r.cell).not.toBe(0);
         });
       } else {
-        it(`${s.id}: a full jump at the wall lands back on the take-off floor inside the room, read PASS; without the ceiling check (before 4ae823b01) a high Jump reads FAIL`, () => {
+        it(`${s.id}: a full jump at the wall lands back on the take-off floor inside the room, read PASS`, () => {
           const v = velocity(s.heading, 6);
           for (const skill of [10, 100, 450]) {
             const frames: LedgeSample[] = [];
@@ -278,11 +278,6 @@ for (const [era, dats] of Object.entries(ERA_DATS)) {
             expect(s.landCells).toContain(r.cell);
             expect(ledgeVerdict(s, frames).outcome).toBe('PASS');
           }
-          const before: LedgeSample[] = [];
-          run(s.start, { jump: { ...v, up: getJumpVelocity(0, 450, 0.85) }, ceilings: false, seconds: 5 }, 0, before);
-          const old = ledgeVerdict(s, before);
-          expect(old.outcome).toBe('FAIL');
-          expect(['through-wall', 'hung', 'no-cell']).toContain(old.reason);
         });
       }
     }

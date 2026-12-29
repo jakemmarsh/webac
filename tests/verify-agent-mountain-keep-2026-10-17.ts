@@ -223,7 +223,7 @@ describe.skipIf(!haveDat)('the real Mountain Keep (0x01D2): walks through the re
           each: () => {
             a.heardAt = host.t;
             trail.push({ cell: host.me.cell, x: host.me.x, y: host.me.y, z: host.me.z });
-            if (!joined && Math.hypot(host.me.x - a.x, host.me.y - a.y) < 3.5 && Math.abs(host.me.z - a.z) < 1) joined = true;
+            if (!joined && Math.hypot(host.me.x - a.x, host.me.y - a.y) < 3.5 && Math.abs(host.me.z - a.z) < 1) { joined = true; trail.length = 0; } // behind him from here on: not back up the drop he came down by
             if (joined && trail.length > 15) Object.assign(a, trail[trail.length - 15]);
           },
         });

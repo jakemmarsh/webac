@@ -21,11 +21,9 @@
  * launch for the player's own skill and load (AgentHost.jumpLaunch).
  *
  * The flight is the client's too: each 1/30 s the body's momentum moves it
- * through the collision world as an airborne transition (the host's
- * airStep: OutdoorMovement.stepPlayerMovement, airborne, with the body at
- * its feet height), gravity −9.8 integrated exactly (ACE PhysicsObj.cs:1854
- * UpdatePositionInternal; MovementSystem.integrateAirborneStep), and it
- * lands on the first walkable its feet reach (fallPhysics.hasLanded).
+ * through the collision world with gravity as the frame loop moves it
+ * (BodyQuantum.flyBody: one 3-D transition, world/AirTransition.ts), and it
+ * lands where that transition finds a floor under its feet.
  *
  * Fall damage is the server's, and the two server families differ
  * (AGENT.fall-damage-per-era, 2026-10-16). Both bill the landing's
@@ -51,16 +49,22 @@
  * (the server's tick lands ~2% fast) and keeps it within fallBudget.
  */
 import type { NavPoint } from './navPlanner.js';
-import { advanceAirborneFrame, losesContact, PLAYER_STEP_DOWN_HEIGHT } from '../world/fallPhysics.js';
-import { coastQuantum, landingGroundVelocity } from '../player/LandingCoast.js';
+import { integrateAirborneStep } from '@ac/shared';
+import { heldGroundY, landBody, type BodyMotion, type FlownQuantum } from '../player/BodyQuantum.js';
+import { coastQuantum } from '../player/LandingCoast.js';
+import { initialSlopeContact } from '../player/SteepSlide.js';
+import { losesContact, PLAYER_STEP_DOWN_HEIGHT } from '../world/fallPhysics.js';
 
 /**
  * BUG.planner-live-jump-gap — one flight's body in the client's own frame physics, with one set of collision services
  * (one sliding normal kept from frame to frame, as the live frame's movementServices.slide is). Agent global metres.
  */
 export interface FlightBody {
-  /** One airborne transition (stepPlayerMovement, airborne): the body with its feet at `from.z` moved by (dx, dy). */
-  air(from: NavPoint, dx: number, dy: number): { x: number; y: number };
+  /**
+   * One quantum of the body in the air (BodyQuantum.flyBody, the frame loop's own): gravity, the 3-D transition, the
+   * bounce, the landing. `body` is changed; three.js axes (x east, y up, z north).
+   */
+  air(body: BodyMotion, at: { x: number; y: number }, dt: number): FlownQuantum;
   /**
    * One grounded quantum of the landing's coast (stepPlayerMovement with groundVelocity: calc_friction, the collided
    * move, the edge slide, a wall's bounce): the body standing at `from` carrying `v` (m/s) for `dt` s; where it ends
@@ -81,15 +85,15 @@ export interface FlightBody {
 export interface JumpKit {
   /** The walkable floor at (x, y) at or below `fromZ` (+ 5 cm), or null when there is none. */
   floor(x: number, y: number, fromZ: number): number | null;
-  /** One airborne transition: the body with its feet at `from.z` moved by (dx, dy) through the collision world; where it ends. */
+  /** Where a body in the air with its feet at `from.z` gets to going (dx, dy) level (OutdoorMovement.airGlide): is the way open. */
   airStep(from: NavPoint, dx: number, dy: number): { x: number; y: number };
   /** A standing long jump charged to `power` (0..1): forward speed along the facing and upward speed, m/s; `walk` = the walking pace (not the Shift key: AgentApi.paceShift maps it). */
   launch(power: number, walk: boolean): { forward: number; up: number };
   /** Seconds of holding the jump key to charge it fully (ATTACK_POWERUP_TIME; 0.8 s in dual wield). */
   chargeSeconds: number;
   /**
-   * BUG.jump-through-ceiling — the highest feet height a body rising at (x, y) from `fromZ` toward `toZ` reaches
-   * before its head meets a ceiling (DungeonCollision.riseLimit), or null when nothing stops it. Absent: no ceilings.
+   * The highest feet height a body rising at (x, y) from `fromZ` toward `toZ` reaches before its head meets a ceiling
+   * (OutdoorMovement.airRise), or null when nothing stops it. Absent: no ceilings.
    */
   ceiling?(x: number, y: number, fromZ: number, toZ: number): number | null;
   /**
@@ -210,10 +214,25 @@ export interface Landing extends NavPoint {
 /** The flight's time step: one physics quantum of the client at 60 frames a second (main.ts's usual frame). */
 const FLIGHT_DT = 1 / 60;
 
-/** A flight body from a kit's point hooks (no host navFlight): airStep, floor, the coast moved by airStep from the feet. */
-function pointFlightBody(kit: Pick<JumpKit, 'floor' | 'airStep'>): FlightBody {
+/** A flight body from a kit's point hooks (no host navFlight): airStep, floor, ceiling, the coast moved by airStep from the feet. */
+function pointFlightBody(kit: Pick<JumpKit, 'floor' | 'airStep' | 'ceiling'>): FlightBody {
   return {
-    air: (from, dx, dy) => kit.airStep(from, dx, dy),
+    air: (body, at, dt) => {
+      const feet = body.baseY + body.offsetY;
+      const arc = integrateAirborneStep(0, body.velocityY, dt, -GRAVITY);
+      const to = kit.airStep({ x: at.x, y: at.y, z: feet }, body.velocityX * dt, body.velocityZ * dt);
+      const top = arc.y > 0 ? kit.ceiling?.(to.x, to.y, feet, feet + arc.y) ?? null : null;
+      const z = top ?? feet + arc.y;
+      body.offsetY = z - body.baseY;
+      body.velocityY = top === null ? arc.velocityY : 0;
+      const out: FlownQuantum = { x: to.x, z: to.y, landedY: null, peakY: body.offsetY, walkedOn: false };
+      const g = body.velocityY <= 0 ? kit.floor(to.x, to.y, feet) : null;
+      if (g !== null && z <= g) {
+        out.landedY = g;
+        landBody(body, g, { x: 0, y: 1, z: 0 }, () => {});
+      }
+      return out;
+    },
     coast: (from, v, dt) => {
       const q = coastQuantum({ x: v.x, z: v.y }, dt);
       const to = q.dx || q.dz ? kit.airStep(from, q.dx, q.dz) : from;
@@ -226,55 +245,47 @@ function pointFlightBody(kit: Pick<JumpKit, 'floor' | 'airStep'>): FlightBody {
 
 /**
  * Fly the body from `from` (standing, feet at from.z) with launch velocity (vx, vy, vz), frame by frame in main.ts's
- * order (BUG.planner-live-jump-gap; tests/_harness/liveFrames.ts is the same order over real cells): the collided
- * airborne step, the frame's ground under the body, the vertical step with the ceiling check (advanceAirborneFrame,
- * the function the frame loop calls); on the landing the jump's velocity kept as a coast (landingGroundVelocity) that
- * friction stops (calc_friction), the body falling again when the coast carries it off its floor. Returns where it
- * comes to rest, or null when it never does within `maxSeconds` or falls more than `maxFall` metres.
+ * order (BUG.planner-live-jump-gap; tests/_harness/liveFrames.ts is the same order over real cells): the quantum in
+ * the air the frame loop runs (flyBody); on the landing the jump's velocity kept as a coast (landingGroundVelocity)
+ * that friction stops (calc_friction), the body falling again when the coast carries it off its floor. Returns where
+ * it comes to rest, or null when it never does within `maxSeconds` or falls more than `maxFall` metres.
  */
 export function simulateFlight(kit: Pick<JumpKit, 'floor' | 'airStep' | 'ceiling' | 'flight'>, from: NavPoint, vx: number, vy: number, vz: number, opts: { maxSeconds?: number; maxFall?: number } = {}): Landing | null {
   const maxT = opts.maxSeconds ?? 6;
   const maxFall = opts.maxFall ?? 60;
-  const body = kit.flight ? kit.flight() : pointFlightBody(kit);
+  const flight = kit.flight ? kit.flight() : pointFlightBody(kit);
   const dt = FLIGHT_DT;
   let x = from.x, y = from.y, t = 0;
-  let airborne = true, baseZ = from.z, off = 0, v = vz, hx = vx, hy = vy;
+  const body: BodyMotion = {
+    airborne: true, baseY: from.z, offsetY: 0, velocityX: vx, velocityY: vz, velocityZ: vy,
+    groundVelocity: null, slope: initialSlopeContact(), prevFeetY: null,
+  };
   let lastGround = from.z;
-  let coast: { x: number; y: number } | null = null;
   let touch: NavPoint | null = null, touchT = 0, worst = 0;
   while (t < maxT) {
-    const feet = airborne ? baseZ + off : lastGround;
-    let moved: { x: number; y: number };
-    if (airborne) moved = body.air({ x, y, z: feet }, hx * dt, hy * dt);
-    else if (coast) { const c = body.coast({ x, y, z: feet }, coast, dt); moved = c; coast = c.v; }
-    else moved = { x, y };
+    const px = x, py = y;
     t += dt;
-    const g = body.ground(x, y, moved.x, moved.y, feet, lastGround);
-    if (!airborne) {
-      if (g === null || losesContact(lastGround, g, body.stepDown)) {
-        // The coast carried the body off its floor: it falls from there with what it carried (losesContact).
-        airborne = true; baseZ = lastGround; off = 0; v = 0;
-        hx = (moved.x - x) / dt; hy = (moved.y - y) / dt; coast = null;
-      } else lastGround = g;
-    } else if (g !== null) lastGround = g;
-    if (airborne) {
-      const mx = moved.x, my = moved.y;
-      const air = advanceAirborneFrame(baseZ, off, v, [dt], g ?? -Infinity, -GRAVITY, {
-        riseLimit: kit.ceiling ? (a, b) => kit.ceiling!(mx, my, a, b) : null,
-      });
-      off = air.offsetY; v = air.velocityY;
-      if (air.landed) {
-        airborne = false; off = 0;
-        worst = Math.min(worst, air.impactVelocityY);
-        if (!touch) { touch = { x: mx, y: my, z: g! }; touchT = t; }
-        const kept = landingGroundVelocity(hx, hy);
-        coast = kept ? { x: kept.x, y: kept.z } : null;
-        hx = 0; hy = 0;
+    if (body.airborne) {
+      const vy0 = body.velocityY;
+      const f = flight.air(body, { x, y }, dt);
+      x = f.x; y = f.z;
+      if (f.landedY !== null) {
+        lastGround = f.walkedOn ? flight.ground(px, py, x, y, f.landedY, f.landedY) ?? f.landedY : f.landedY;
+        worst = Math.min(worst, vy0 - GRAVITY * dt);
+        if (!touch) { touch = { x, y, z: lastGround }; touchT = t; }
       }
+    } else if (body.groundVelocity) {
+      const c = flight.coast({ x, y, z: lastGround }, { x: body.groundVelocity.x, y: body.groundVelocity.z }, dt);
+      x = c.x; y = c.y;
+      body.groundVelocity = c.v ? { x: c.v.x, z: c.v.y } : null;
+      const g = heldGroundY(body, x, y) ?? flight.ground(px, py, x, y, lastGround, lastGround);
+      if (g === null || losesContact(lastGround, g, flight.stepDown)) {
+        // The coast carried the body off its floor: it falls from there with what it carried (losesContact).
+        Object.assign(body, { airborne: true, baseY: lastGround, offsetY: 0, velocityX: (x - px) / dt, velocityY: 0, velocityZ: (y - py) / dt, groundVelocity: null });
+      } else lastGround = g;
     }
-    x = moved.x; y = moved.y;
-    if (!airborne && !coast && touch) return { x, y, z: lastGround, vz: worst, t: touchT, touch, settle: t };
-    if (airborne && from.z - (baseZ + off) > maxFall) return null;
+    if (!body.airborne && !body.groundVelocity && touch) return { x, y, z: lastGround, vz: worst, t: touchT, touch, settle: t };
+    if (body.airborne && from.z - (body.baseY + body.offsetY) > maxFall) return null;
   }
   return null;
 }
@@ -385,16 +396,21 @@ export function reaimJump(kit: JumpKit, here: NavPoint, plan: JumpSpec, maxDamag
   const d = Math.hypot(dir.x, dir.y);
   if (d < 0.1) return null;
   const u = { x: dir.x / d, y: dir.y / d };
-  let best: JumpSpec | null = null;
-  let bestErr = Infinity;
-  for (let power = 0.15; power <= 1.0001; power += 0.025) {
+  const STEP = 0.025;
+  const found: Array<{ spec: JumpSpec; err: number } | null> = [];
+  for (let power = 0.15; power <= 1.0001; power += STEP) {
     const l = kit.launch(power, plan.walk);
     const to = simulateFlight(kit, here, u.x * l.forward, u.y * l.forward, l.up);
-    if (!to || Math.abs(to.z - plan.to.z) > 0.5 || expectedFallDamage(to.vz, kit.fall) > maxDamage || !stableLanding(kit, to) || !touchdownOnFloor(kit, to)) continue;
-    const err = Math.hypot(to.x - plan.to.x, to.y - plan.to.y);
-    if (err < bestErr) { bestErr = err; best = { from: here, to: { x: to.x, y: to.y, z: to.z }, dir: u, power, holdMs: Math.round(power * kit.chargeSeconds * 1000), walk: plan.walk, flight: to.t, settle: to.settle, touch: to.touch, damage: expectedFallDamage(to.vz, kit.fall) }; }
+    const err = to ? Math.hypot(to.x - plan.to.x, to.y - plan.to.y) : Infinity;
+    if (!to || err >= 1.5 || Math.abs(to.z - plan.to.z) > 0.5 || expectedFallDamage(to.vz, kit.fall) > maxDamage || !stableLanding(kit, to) || !touchdownOnFloor(kit, to)) { found.push(null); continue; }
+    found.push({ err, spec: { from: here, to: { x: to.x, y: to.y, z: to.z }, dir: u, power, holdMs: Math.round(power * kit.chargeSeconds * 1000), walk: plan.walk, flight: to.t, settle: to.settle, touch: to.touch, damage: expectedFallDamage(to.vz, kit.fall) } });
   }
-  return best && bestErr < 1.5 ? best : null;
+  // A charge a frame or two off must get there too: beside a rail one charge clears it and the next is stopped by its
+  // edge. One with no such neighbours only when there is nothing better.
+  const slop = Math.round(POWER_SLOP / STEP);
+  const steady = found.filter((f, k) => f && [k - slop, k + slop].every((n) => n < 0 || n >= found.length || found[n]));
+  const best = (steady.length ? steady : found).reduce((a, b) => (b && (!a || b.err < a.err) ? b : a), null);
+  return best?.spec ?? null;
 }
 
 /** Whether a planned jump is a drop (lands more than a step down) rather than a jump across or up. */

@@ -224,7 +224,7 @@ import {
   FLOATY_LOG_TEXT_ID, FLOATY_SCROLLBAR_ID, FLOATY_ENTRY_ID, FLOATY_SEND_ID, chatEntryMaxChars,
   FLOATY_NEW_TEXT_INDICATOR_ID,
   FLOATY_MIN_WIDTH, FLOATY_MIN_HEIGHT, FLOATY_MAX_WIDTH, FLOATY_MAX_HEIGHT,
-  computeChatWindowFilter,
+  computeChatWindowFilter, chatFilterOption,
   CHAT_FILTER_CHANNELS, GAMEPLAY_FILTER_MASK, MAIN_CHAT_WINDOW_ID, MAIN_CHAT_WINDOW, FLOATY_CHAT_TEMPLATE_LAYOUT_ID,
   CHAT_INTERFACE_CTOR_OPACITY, MAIN_CHAT_CTOR_OPACITY, CHAT_OPACITY_FADE_MS,
   resolveChatOpacity, chatOpacityFor,
@@ -242,6 +242,8 @@ import {
   setLiveWindowOptions, windowsFromLiveModule, clampWindowPosition,
 } from './FloatyWindowModel.js';
 import type { FloatyWindowState, PowerBarMode } from './FloatyWindowModel.js';
+import { floatyWindowRect, geometryEdit, type FloatyWindowRect } from './FloatyWindowPlacement.js';
+import { AUTO_LAYOUT_NAME, formatScreenLayout, LAYOUT_TAGS, parseScreenLayout, screenLayoutKey, SMARTBOX_TAG, type LayoutRect } from './ScreenLayout.js';
 import { runtimeDDDStatusFill, runtimeDDDStatusText } from './RuntimeDDDStatusText.js';
 import { fellowshipOpennessButtonLabel } from './FellowshipOpenness.js';
 import { FPS_ELEMENT_ID } from './FramerateMeter.js';
@@ -509,6 +511,7 @@ import {
   CHARSEL_ROW_TEMPLATE_LAYOUT, CHARSEL_ROW_TEMPLATE_ELEMENT, charselRowHeight, charselRowState, charselHighlightSlices,
 } from './CharselListRows.js';
 import { ChatHistoryState } from '../session/ChatHistoryState.js';
+import { adoptScope, scopedAccount } from '../session/CharacterScope.js';
 import {
   LogOffRequest, END_CHARACTER_SESSION_CONFIRM_TOKEN, END_CHARACTER_SESSION_CONFIRM_FALLBACK, type ConfirmedLogoutOutcome,
 } from '../session/LogoutFlow.js';
@@ -1934,6 +1937,8 @@ export class GameUI {
   // CORE.17.g.a — gmMainChatUI's maximize bookkeeping (m_Maximized /
   // m_OldY / m_OldHeight); never persisted, a fresh window starts normal.
   private mainChatMaximize: MainChatMaximizeState = { maximized: false, oldY: 0, oldHeight: 0 };
+  /** The main chat's rect when it was maximized. */
+  private mainChatNormalRect: ChatWindowRect | null = null;
   // VISUAL3.2 / CORE.17.g — the EoL main chat window's (layout 0x2100006f)
   // background-bearing elements and their DAT texture IDs. CORE.17.h: these are painted
   // at their DAT alpha (the 48x48 tile 0x06004cc2 is uniform black at alpha
@@ -1952,12 +1957,8 @@ export class GameUI {
   private vitalsContainer: HTMLDivElement | null = null;
   private indicatorsContainer: HTMLDivElement | null = null;
   private radarContainer: HTMLDivElement | null = null;
-  // CORE.5.b.c — live geometry of the non-chat floaty windows (vitals
-  // clusters 11/17, indicator strip 12, radar 14), keyed by DAT WindowID
-  // (attribute 0x1000007e). Seeded from persisted state on render, updated
-  // on every drag/resize; buildChatWindowOptionsData folds these into the
-  // PlayerModule GameplayOptions blob exactly like the chat windows.
-  private floatyWindowGeometry = new Map<number, FloatyWindowState>();
+  /** Each drawn floaty window's size reflow, by its container (wireFloatyWindowBorders); weak, so a closed panel is freed. */
+  private floatyWindowReflow = new WeakMap<HTMLElement, (w: number, h: number) => void>();
   private healthFillEl: HTMLElement | null = null;
   private staminaFillEl: HTMLElement | null = null;
   private manaFillEl: HTMLElement | null = null;
@@ -2045,17 +2046,18 @@ export class GameUI {
   // 1-4 buttons in the main chat bar. See FloatyChatModel.ts for the
   // decompiled-client ground truth.
   private floatyChatScope = '';
+  /** The character whose windows these are (`#auto` layouts are per world and character). */
+  private layoutCharacter = '';
+  /** The monitor resolution the `#auto` layout was last looked up for. */
+  private autoLayoutScreen = '';
   private floatyChatInstances: Array<{
     def: FloatyChatWindowDef;
     panelEl: HTMLElement;
     logEl: HTMLElement;
     indicatorEl: HTMLElement | null;
     open: boolean;
-    // CORE.3.d — persisted size (retail chat-window options 0x10000088/89)
-    // and custom title (option 0x1000008d); undefined = template defaults.
-    w?: number;
-    h?: number;
-    title?: string;
+    /** Redraw at a new size: the children reflow by their DAT edges, the log re-wraps. */
+    resizeTo: (w: number, h: number) => void;
     setTitle: (title: string) => void;
     appendLocalLine: (text: string, color: string) => void;
     // CORE.3.d — per-window input history (each retail ChatInterface owns
@@ -2101,19 +2103,28 @@ export class GameUI {
    *  BUG.panel-positions-not-per-character — also re-scopes persisted
    *  panel drag positions the same way, before any panel is rendered for
    *  the new character. */
-  setChatHistoryScope(accountName: string, characterName: string): void {
-    this.chatHistoryState = ChatHistoryState.loadFrom(pageStorage('local'), ChatHistoryState.keyFor(accountName, characterName));
+  setChatHistoryScope(accountName: string, characterName: string, world = ''): void {
+    const account = scopedAccount(accountName, world);
+    adoptScope(pageStorage('local'), `${accountName}:${characterName}`, `${account}:${characterName}`);
+    this.chatHistoryState = ChatHistoryState.loadFrom(pageStorage('local'), ChatHistoryState.keyFor(account, characterName));
     this.chatHistoryIndex = -1;
-    LayoutRenderer.setPanelPositionsScope(accountName, characterName);
+    LayoutRenderer.setPanelPositionsScope(account, characterName);
     // CORE.3.c — floaty chat window open/position persistence shares the
     // same per-character scoping (retail stored these in the PlayerModule
     // chat-window options, saved per character server-side).
-    this.floatyChatScope = `${accountName}:${characterName}`;
+    this.floatyChatScope = `${account}:${characterName}`;
+    // The journal is read once per character: kept across a switch, the last one's pages showed for this one and
+    // were saved over its own (BUG.journal-saved-over-another-characters).
+    this.journalLoaded = false;
+    this.journalPages = [];
+    this.journalPageIdx = 0;
+    this.pageListSelected = -1;
+    this.pageListSearch = '';
+    this.layoutCharacter = characterName;
     // Each character has its own PlayerModule: the previous character's
     // window options must neither show for this one nor ride along in its
     // first save. The module refills from this character's PlayerDescription.
     this.serverChatOptions = null;
-    this.floatyWindowGeometry.clear();
     if (this.chatOptionsSaveTimer !== null) clearTimeout(this.chatOptionsSaveTimer);
     this.chatOptionsSaveTimer = null;
     this.chatOptionsDirty = false;
@@ -3897,9 +3908,9 @@ export class GameUI {
         // nested-container list stretch, the close box rides the edge).
         if (this.containerPanel) this.renderContainerPanel();
         // CORE.17.a — the vitals cluster window carries L3/R3 edges, so
-        // the same cascade re-centers it on the new display width.
-        this.reanchorVitalsCluster();
-        this.reclampFloatyWindowsToScreen();
+        // the same cascade re-centers it on the new display width; every
+        // floaty window is placed again from its stored geometry.
+        this.layoutFloatyWindows(this.loadAutoLayoutForNewScreen());
         this.resizeViewportFrame();
       });
     });
@@ -7096,6 +7107,9 @@ export class GameUI {
     // screen; every legitimate caller (showCharacterSelect,
     // showConnectingScreen, setWorldName) sets or checks that first.
     if (this.uiManager.currentScreen !== 'character-select') return;
+    // BUG.chargen-without-session — the launcher and Claude's connect page run on the same screen id: a late redraw
+    // (a ServerName, the 1999 news, a pending delete running out) must not put a left session's list over them.
+    if (this.ownPreworldScreens > 0) return;
     // webac#27 sweep — a redraw (a row click, a ServerName, a re-sent list)
     // keeps the character list's scroll, as retail's in-place list did.
     const kept = captureScroll(this.screenContainer);
@@ -11498,7 +11512,10 @@ export class GameUI {
    * chat windows.
    */
   private getFloatyWindowGeometry(windowId: number): FloatyWindowState {
-    const local = loadFloatyWindowStates(pageStorage('local'), this.floatyChatScope)[windowId] ?? {};
+    const chat = FLOATY_CHAT_WINDOWS.find((d) => d.windowId === windowId);
+    const local: FloatyWindowState = (chat
+      ? loadFloatyChatStates(pageStorage('local'), this.floatyChatScope)[chat.index]
+      : loadFloatyWindowStates(pageStorage('local'), this.floatyChatScope)[windowId]) ?? {};
     const server = this.serverChatOptions?.chatWindows.get(windowId);
     const out: FloatyWindowState = {};
     const x = server?.x ?? local.x;
@@ -11512,21 +11529,40 @@ export class GameUI {
     return out;
   }
 
+  /** Where `windowId` is drawn now: its stored geometry on this HUD size (display only, see FloatyWindowPlacement.ts). */
+  private floatyWindowRectNow(windowId: number): FloatyWindowRect {
+    return floatyWindowRect(windowId, this.getFloatyWindowGeometry(windowId), this.hudLogicalWidth(), this.hudLogicalHeight(), this.toolbarMaxHeight())
+      ?? { x: 0, y: 0, w: 0, h: 0, placed: false };
+  }
+
   /**
-   * Persist one floaty window's geometry — retail MoveTo/ResizeTo write
-   * options 0x10000086-89 via PlayerModule::SetChatWindowOption under the
-   * window's WindowID (gmRadarUI::MoveTo @ 004d81a0, gmFloatySideVitalsUI::
-   * ResizeTo @ 004d0a50); the dirty PlayerModule then saves to the server
-   * (CPlayerModule::UseTime debounce, shared with the chat windows).
+   * Persist what the player changed of one floaty window's geometry — retail
+   * MoveTo/ResizeTo write options 0x10000086-89 via PlayerModule::
+   * SetChatWindowOption under the window's WindowID (gmRadarUI::MoveTo @
+   * 004d81a0, gmFloatySideVitalsUI::ResizeTo @ 004d0a50); the dirty
+   * PlayerModule then saves to the server (CPlayerModule::UseTime debounce,
+   * shared with the chat windows). Members `state` leaves out keep their
+   * stored values.
+   *
+   * The main chat writes nothing while maximized: gmFloatyMainChatUI::MoveTo
+   * @ 004d2d10 and ResizeTo @ 004d2c00 persist only with m_Maximized clear.
    */
   private persistFloatyWindowGeometry(windowId: number, state: FloatyWindowState): void {
-    this.floatyWindowGeometry.set(windowId, state);
-    saveFloatyWindowState(pageStorage('local'), this.floatyChatScope, windowId, state);
+    if (windowId === MAIN_CHAT_WINDOW_ID && this.mainChatMaximize.maximized) return;
+    const chat = FLOATY_CHAT_WINDOWS.find((d) => d.windowId === windowId);
+    if (chat) saveFloatyChatState(pageStorage('local'), this.floatyChatScope, chat.index, state);
+    else saveFloatyWindowState(pageStorage('local'), this.floatyChatScope, windowId, state);
     // PlayerModule::SetChatWindowOption — the live module copy follows the
     // move, so a later re-render or panel re-open reads it (not the
     // login-time copy) and the next save carries it.
     this.serverChatOptions = setLiveWindowOptions(this.serverChatOptions, windowId, state) as GameplayOptionsData;
     this.markChatOptionsDirty();
+  }
+
+  /** A drag or resize of `windowId` ended: write the members it changed, if any. */
+  private persistFloatyWindowEdit(windowId: number, start: ChatWindowRect, end: ChatWindowRect): void {
+    const edit = geometryEdit(this.getFloatyWindowGeometry(windowId), start, end);
+    if (edit) this.persistFloatyWindowGeometry(windowId, edit);
   }
 
   /**
@@ -11584,14 +11620,8 @@ export class GameUI {
       w: parseInt(container.style.width) || defaultW,
       h: parseInt(container.style.height) || defaultH,
     });
-    const persist = () => {
-      const r = currentRect();
-      const state: FloatyWindowState = { x: r.x, y: r.y };
-      // Only resizable windows persist w/h (retail ResizeTo is never
-      // invoked on fixed-size windows like the indicator strip).
-      if (maxW !== minW || maxH !== minH) { state.w = r.w; state.h = r.h; }
-      this.persistFloatyWindowGeometry(windowId, state);
-    };
+    const persist = (start: ChatWindowRect): void => this.persistFloatyWindowEdit(windowId, start, currentRect());
+    this.floatyWindowReflow.set(container, (w, h) => { handle.resizeSubtree?.(w, h); onResize?.(w, h); });
     // Screen px → HUD design px (the HUD scales uniformly below 800x600).
     const designScale = () => {
       const parent = this.hudContainer;
@@ -11633,8 +11663,7 @@ export class GameUI {
           document.removeEventListener('mouseup', onUp);
           // A press that never moved the window is no MoveTo: nothing is
           // saved, so an unmoved window keeps following its HUD edges.
-          const end = currentRect();
-          if (end.x !== start.x || end.y !== start.y) persist();
+          persist(start);
         };
         document.addEventListener('mousemove', onMove);
         document.addEventListener('mouseup', onUp);
@@ -11702,7 +11731,7 @@ export class GameUI {
           const onUp = () => {
             document.removeEventListener('mousemove', onMove);
             document.removeEventListener('mouseup', onUp);
-            persist();
+            persist(start);
             const r = currentRect();
             if (r.w !== start.w || r.h !== start.h) onResizeEnd?.(r.w, r.h);
           };
@@ -11789,18 +11818,27 @@ export class GameUI {
    * gmMainChatUI::HandleMaximizeButton @ 004cce50 — toggle between the
    * normal geometry and one grown by half the screen height (see
    * toggleMainChatMaximize for the exact rule read from the disassembly).
-   * Both branches go through ResizeTo/MoveTo, so the resulting geometry
-   * persists as chat-window options 0x10000086-89 under WindowID 8; the
-   * maximized flag itself never does.
+   * The maximized geometry is never persisted: the handler sets m_Maximized
+   * before its ResizeTo / MoveTo (movb 1 @ 004cd022) and those write options
+   * 0x10000086-89 only with the flag clear. On the way back it clears the
+   * flag first (movb 0 @ 004ccfc4), so a width or position changed while
+   * maximized is written then, with the old height and y. We used to persist
+   * the grown rect, and the next login (here or in the desktop client) took
+   * it for the window's normal size (BUG.ui-layout-save-and-clobber).
    */
   handleMainChatMaximize(): void {
     if (!this.chatContainer || !this.chatHandle) return;
     const screenH = this.hudLogicalHeight();
-    const r = toggleMainChatMaximize(this.mainChatRect(), screenH, this.mainChatMaximize);
+    const from = this.mainChatRect();
+    const r = toggleMainChatMaximize(from, screenH, this.mainChatMaximize);
     this.mainChatMaximize = r.state;
     this.chatHandle.setState(MAIN_CHAT_WINDOW.maximizeButtonId, r.buttonState);
     this.applyMainChatGeometry(r.rect);
-    this.persistFloatyWindowGeometry(MAIN_CHAT_WINDOW_ID, { x: r.rect.x, y: r.rect.y, w: r.rect.w, h: r.rect.h });
+    if (r.state.maximized) this.mainChatNormalRect = from;
+    else if (this.mainChatNormalRect) {
+      const n = this.mainChatNormalRect;
+      this.persistFloatyWindowEdit(MAIN_CHAT_WINDOW_ID, n, { x: r.rect.x, y: n.y, w: r.rect.w, h: n.h });
+    }
   }
 
   /** gmMainChatUI::m_Maximized — test/debug hook. */
@@ -11818,22 +11856,26 @@ export class GameUI {
   private restoreMainChatGeometry(): void {
     if (!this.chatContainer) return;
     const g = this.getFloatyWindowGeometry(MAIN_CHAT_WINDOW_ID);
-    const hasPos = typeof g.x === 'number' && typeof g.y === 'number';
-    const hasSize = typeof g.w === 'number' && typeof g.h === 'number';
-    if (!hasPos && !hasSize) return;
-    const cur = this.mainChatRect();
-    const clampW = (v: number) => Math.max(MAIN_CHAT_WINDOW.minWidth, Math.min(MAIN_CHAT_WINDOW.maxWidth, v));
-    const clampH = (v: number) => Math.max(MAIN_CHAT_WINDOW.minHeight, Math.min(MAIN_CHAT_WINDOW.maxHeight, v));
-    const w = hasSize ? clampW(Math.round(g.w!)) : cur.w;
-    const h = hasSize ? clampH(Math.round(g.h!)) : cur.h;
-    const x = hasPos ? Math.max(0, Math.min(Math.round(g.x!), this.hudLogicalWidth() - w)) : cur.x;
-    const y = hasPos ? Math.max(0, Math.min(Math.round(g.y!), this.hudLogicalHeight() - h)) : cur.y;
+    const at = this.floatyWindowRectNow(MAIN_CHAT_WINDOW_ID);
+    if (!at.placed && g.w === undefined && g.h === undefined) return;
     // A restored geometry is the window's normal size — m_Maximized is
     // not part of the PlayerModule, so it always comes back un-maximized.
     this.mainChatMaximize = { maximized: false, oldY: 0, oldHeight: 0 };
     this.chatHandle?.setState(MAIN_CHAT_WINDOW.maximizeButtonId, MAIN_CHAT_MAXIMIZE_STATE_NORMAL);
-    this.applyMainChatGeometry({ x, y, w, h });
-    this.floatyWindowGeometry.set(MAIN_CHAT_WINDOW_ID, { x, y, w, h });
+    this.applyMainChatGeometry(at);
+  }
+
+  /** The browser window changed size: the main chat follows, a maximized one kept on screen as it is. */
+  private refitMainChat(): void {
+    if (!this.chatContainer?.style.left.endsWith('px') || !this.chatContainer.style.top.endsWith('px')) return;
+    const cur = this.mainChatRect();
+    let next: ChatWindowRect = this.floatyWindowRectNow(MAIN_CHAT_WINDOW_ID);
+    if (this.mainChatMaximize.maximized) {
+      const sw = this.hudLogicalWidth(), sh = this.hudLogicalHeight();
+      const w = Math.min(cur.w, sw), h = Math.min(cur.h, sh);
+      next = { ...clampWindowPosition(cur.x, cur.y, w, h, sw, sh), w, h };
+    }
+    if (next.x !== cur.x || next.y !== cur.y || next.w !== cur.w || next.h !== cur.h) this.applyMainChatGeometry(next);
   }
 
   // ── CORE.16 — floaty power bar (gmFloatyPowerBarUI, layout 0x21000072) ──
@@ -11936,20 +11978,9 @@ export class GameUI {
 
     const rootElId = POWERBAR_ELEMENTS.root;
     const authoredW = 610, authoredH = 25;
-    const geo = this.getFloatyWindowGeometry(POWERBAR_WINDOW_ID);
     // Authored default: L1/R1 edges stretch the 610-wide bar to the screen
     // width minus the 95px margins on either side.
-    const defaultW = Math.max(50, this.hudLogicalWidth() - 2 * 95);
-    const w = typeof geo.w === 'number' ? Math.max(50, Math.min(810, Math.round(geo.w))) : defaultW;
-    const h = authoredH;
-    const hasPos = typeof geo.x === 'number' && typeof geo.y === 'number';
-    const x = hasPos ? Math.max(0, Math.min(Math.round(geo.x!), this.hudLogicalWidth() - w)) : 95;
-    const y = hasPos ? Math.max(0, Math.min(Math.round(geo.y!), this.hudLogicalHeight() - h)) : 400;
-    if (hasPos || typeof geo.w === 'number') {
-      const seeded: FloatyWindowState = hasPos ? { x, y } : {};
-      if (typeof geo.w === 'number') { seeded.w = w; seeded.h = h; }
-      this.floatyWindowGeometry.set(POWERBAR_WINDOW_ID, seeded);
-    }
+    const { x, y, w, h } = this.floatyWindowRectNow(POWERBAR_WINDOW_ID);
 
     const container = document.createElement('div');
     container.id = 'hud-power-bar';
@@ -11977,10 +12008,7 @@ export class GameUI {
       windowId: POWERBAR_WINDOW_ID,
       rootElId,
       defaultW: authoredW, defaultH: authoredH,
-      onResize: (nw, nh) => {
-        handle.resizeSubtree?.(nw, nh);
-        this.tilePowerBarArt();
-      },
+      onResize: () => this.tilePowerBarArt(),
     });
     this.applyFloatyBorderLockState(handle, rootElId);
   }
@@ -12032,24 +12060,9 @@ export class GameUI {
     const authoredH = sideBySide ? 26 : 58;
 
     // Persisted geometry (server blob authoritative, localStorage fallback),
-    // clamped like UIElement::ResizeTo / MoveTo re-clamp on restore. Width
-    // limits are the roots' DAT props (stacked 160-610, side-by-side
-    // 360-3000); heights are fixed (min = max).
-    const geo = this.getFloatyWindowGeometry(windowId);
-    const maxW = sideBySide ? 3000 : 610;
-    const w = typeof geo.w === 'number' ? Math.max(authoredW, Math.min(maxW, Math.round(geo.w))) : authoredW;
-    const h = authoredH;
-    const hasPos = typeof geo.x === 'number' && typeof geo.y === 'number';
-    const x = hasPos ? Math.max(0, Math.min(Math.round(geo.x!), this.hudLogicalWidth() - w)) : 0;
-    const y = hasPos ? Math.max(0, Math.min(Math.round(geo.y!), this.hudLogicalHeight() - h)) : 0;
-    if (hasPos || typeof geo.w === 'number') {
-      // Re-seed the live-geometry map so the next options save round-trips
-      // the restored values (retail's restore path funnels through MoveTo/
-      // ResizeTo, which re-write the options).
-      const seeded: FloatyWindowState = hasPos ? { x, y } : {};
-      if (typeof geo.w === 'number') { seeded.w = w; seeded.h = h; }
-      this.floatyWindowGeometry.set(windowId, seeded);
-    }
+    // held to the roots' DAT limits (stacked 160-610 wide, side-by-side
+    // 360-3000; heights fixed) and to the screen.
+    const { x, y, w, h } = this.floatyWindowRectNow(windowId);
 
     this.vitalsContainer = document.createElement('div');
     this.vitalsContainer.id = 'hud-vitals';
@@ -12058,9 +12071,7 @@ export class GameUI {
       // Default: pinned to the screen top, horizontally centered (the
       // authoring elements carry L3/T1/R3/B2 edges — mode 3 = centered).
       // A persisted position overrides the centering entirely.
-      ...(hasPos
-        ? { top: `${y}px`, left: `${x}px` }
-        : { top: '0', left: `${Math.round((this.hudLogicalWidth() - w) / 2)}px` }),
+      top: `${y}px`, left: `${x}px`,
       width: `${w}px`, height: `${h}px`,
       // zLevel 0 in the DAT: drawn after the 3D view (and over the spew
       // strip inside it) — ZLayer.HUD_SMARTBOX_STRIP / HUD_FLOATY_VITALS.
@@ -12175,36 +12186,6 @@ export class GameUI {
     this.updateHUD();
   }
 
-  /**
-   * CORE.17.a — re-anchor the vitals cluster window after a display-size
-   * change, the way retail UIElement::UpdateForParentSizeChange @ 00462640
-   * cascades from gmGamePlayUI on resize: the authored L3/R3 edges (mode 3
-   * = centered on the parent's horizontal midline) re-center the window
-   * on the NEW width, while a window the player has dragged has had its
-   * edges zeroed (mode 0 = keep current) and only gets re-clamped into the
-   * screen (MoveTo clamp, gmRadarUI::MoveTo @ 004d81a0). CORE.5.b.c
-   * resolved the centering to design px at render time so a drag could
-   * take over the coordinate; that left the px value stale across resizes
-   * (the live harness caught the cluster parked at x=704 on a 1920 screen).
-   */
-  private reanchorVitalsCluster(): void {
-    const el = this.vitalsContainer;
-    if (!el) return;
-    const w = parseInt(el.style.width) || 0;
-    const h = parseInt(el.style.height) || 0;
-    const windowId = this.optionOn('sideBySideVitals') ? VITALS_SIDE_BY_SIDE_WINDOW_ID : VITALS_STACKED_WINDOW_ID;
-    const geo = this.floatyWindowGeometry.get(windowId) ?? this.getFloatyWindowGeometry(windowId);
-    if (typeof geo.x === 'number' && typeof geo.y === 'number') {
-      const x = Math.max(0, Math.min(Math.round(geo.x), this.hudLogicalWidth() - w));
-      const y = Math.max(0, Math.min(Math.round(geo.y), this.hudLogicalHeight() - h));
-      el.style.left = `${x}px`;
-      el.style.top = `${y}px`;
-      return;
-    }
-    el.style.left = `${Math.round((this.hudLogicalWidth() - w) / 2)}px`;
-    el.style.top = '0';
-  }
-
   // CORE.5.b — the EoL indicator strip is its own 150x30 floaty window
   // (root-HUD child 0x10000611, base layout 0x21000071, WindowID 12,
   // authored at (0,0) with L1/T1/R2/B2 edges = pinned top-left at native
@@ -12235,11 +12216,7 @@ export class GameUI {
 
     // CORE.5.b.c — persisted position (WindowID 12; the strip is movable
     // only — its root 0x10000610 has min = max = 150x30). Default (0,0).
-    const geo = this.getFloatyWindowGeometry(INDICATORS_WINDOW_ID);
-    const hasPos = typeof geo.x === 'number' && typeof geo.y === 'number';
-    const x = hasPos ? Math.max(0, Math.min(Math.round(geo.x!), this.hudLogicalWidth() - 150)) : 0;
-    const y = hasPos ? Math.max(0, Math.min(Math.round(geo.y!), this.hudLogicalHeight() - 30)) : 0;
-    if (hasPos) this.floatyWindowGeometry.set(INDICATORS_WINDOW_ID, { x, y });
+    const { x, y } = this.floatyWindowRectNow(INDICATORS_WINDOW_ID);
 
     const container = document.createElement('div');
     container.id = 'hud-indicators';
@@ -12384,20 +12361,14 @@ export class GameUI {
     // clamps to the screen region and persists options 0x10000086/87;
     // UpdateFromPlayerModule @ 004d8540 restores them on login. Default is
     // the authored top-right-flush anchor.
-    const radarGeo = this.getFloatyWindowGeometry(RADAR_WINDOW_ID);
-    const radarHasPos = typeof radarGeo.x === 'number' && typeof radarGeo.y === 'number';
-    const radarX = radarHasPos
-      ? Math.max(0, Math.min(Math.round(radarGeo.x!), this.hudLogicalWidth() - radarFrameW)) : 0;
-    const radarY = radarHasPos
-      ? Math.max(0, Math.min(Math.round(radarGeo.y!), this.hudLogicalHeight() - radarFrameH)) : 0;
-    if (radarHasPos) this.floatyWindowGeometry.set(RADAR_WINDOW_ID, { x: radarX, y: radarY });
+    const radarAt = this.floatyWindowRectNow(RADAR_WINDOW_ID);
     const radarContainer = document.createElement('div');
     radarContainer.id = 'hud-radar';
     this.radarContainer = radarContainer;
     Object.assign(radarContainer.style, {
       position: 'absolute',
-      ...(radarHasPos
-        ? { top: `${radarY}px`, left: `${radarX}px` }
+      ...(radarAt.placed
+        ? { top: `${radarAt.y}px`, left: `${radarAt.x}px` }
         : { top: '0px', right: '0px' }),   // root HUD 0x21000005 child 0x100006d2 (680,0) edges L2 T1 → top-right flush
       width: `${radarFrameW}px`, height: `${radarFrameH}px`,
       pointerEvents: 'auto', zIndex: '11',
@@ -12538,10 +12509,9 @@ export class GameUI {
         // persist the radar at 0,0).
         const x = parseInt(radarContainer.style.left);
         if (Number.isNaN(x)) return;
-        this.persistFloatyWindowGeometry(RADAR_WINDOW_ID, {
-          x,
-          y: parseInt(radarContainer.style.top) || 0,
-        });
+        const size = { w: radarFrameW, h: radarFrameH };
+        this.persistFloatyWindowEdit(RADAR_WINDOW_ID, { x: startX, y: startY, ...size },
+          { x, y: parseInt(radarContainer.style.top) || 0, ...size });
       };
       document.addEventListener('mousemove', onMove);
       document.addEventListener('mouseup', onUp);
@@ -13042,20 +13012,11 @@ export class GameUI {
     // second row (5+58+32+32+5). Geometry persists under WindowID 10
     // (attr 0x1000007e; gmFloatyToolbarUI::MoveTo/ResizeTo @ 004cfe80/
     // 004cfd10 write options 0x10000086-89).
-    const tbGeo = this.getFloatyWindowGeometry(TOOLBAR_WINDOW_ID);
     const TB_W = 310;
     // BUG.ac1999-spell-tabs sweep — a one-row era (the 1999 1-9 tray) can't
     // grow the window to reveal a second row: its max is the 100 default.
     const tbMaxH = this.toolbarMaxHeight();
-    const tbH = typeof tbGeo.h === 'number' ? Math.max(100, Math.min(tbMaxH, Math.round(tbGeo.h))) : 100;
-    const tbHasPos = typeof tbGeo.x === 'number' && typeof tbGeo.y === 'number';
-    const tbX = tbHasPos ? Math.max(0, Math.min(Math.round(tbGeo.x!), this.hudLogicalWidth() - TB_W)) : 0;
-    const tbY = tbHasPos ? Math.max(0, Math.min(Math.round(tbGeo.y!), this.hudLogicalHeight() - tbH)) : 0;
-    if (tbHasPos || typeof tbGeo.h === 'number') {
-      const seeded: FloatyWindowState = tbHasPos ? { x: tbX, y: tbY } : {};
-      if (typeof tbGeo.h === 'number') { seeded.w = TB_W; seeded.h = tbH; }
-      this.floatyWindowGeometry.set(TOOLBAR_WINDOW_ID, seeded);
-    }
+    const { x: tbX, y: tbY, h: tbH, placed: tbHasPos } = this.floatyWindowRectNow(TOOLBAR_WINDOW_ID);
 
     const toolbarWindow = document.createElement('div');
     toolbarWindow.id = 'hud-toolbar-window';
@@ -15235,27 +15196,30 @@ export class GameUI {
       defaultW: P.width, defaultH: P.height,
       onResize: (_w, nh) => { host.style.height = `${nh}px`; },
       // A finished resize redraws whichever panel the window shows.
-      onResizeEnd: () => {
-        if (this.book.open && this.bookPanelHandle) this.renderBookPanel();
-        else if (this.inventoryVisible) this.renderInventoryPanel();
-        else if (this.charPanelVisible) this.renderCharPanel();
-        else if (this.optionsPanelVisible) this.renderOptionsPanel();
-        else if (this.magicVisible) this.renderMagicPanel();
-        else if (this.mapPanelVisible) this.renderMapPanel();
-        else if (this.socialPanelVisible) this.renderSocialPanel();
-        else if (this.contractVisible) this.renderContractPanel();
-        else if (this.charInfoTextPanelVisible) this.renderCharacterInfoTextPanel();
-        else if (this.vitaePanelVisible) this.renderVitaePanel();
-        else if (this.automationPanelVisible) this.renderAutomationPanel();
-        else if (this.linkStatusPanelVisible) { this.renderLinkStatusPanel(); this.paintLinkStatusPanelText(); }
-        else if (this.miniGamePanelVisible) { this.renderMiniGamePanel(); this.renderMiniGameBoard(); }
-        else {
-          for (const def of this.effectsWindowDefs()) {
-            if (this.effectsWindows[def.key].visible) this.renderEffectsWindow(def);
-          }
-        }
-      },
+      onResizeEnd: () => this.redrawPanelsWindow(),
     });
+  }
+
+  /** Redraw the panel the panels window shows, at its current stored geometry. */
+  private redrawPanelsWindow(): void {
+    if (this.book.open && this.bookPanelHandle) this.renderBookPanel();
+    else if (this.inventoryVisible) this.renderInventoryPanel();
+    else if (this.charPanelVisible) this.renderCharPanel();
+    else if (this.optionsPanelVisible) this.renderOptionsPanel();
+    else if (this.magicVisible) this.renderMagicPanel();
+    else if (this.mapPanelVisible) this.renderMapPanel();
+    else if (this.socialPanelVisible) this.renderSocialPanel();
+    else if (this.contractVisible) this.renderContractPanel();
+    else if (this.charInfoTextPanelVisible) this.renderCharacterInfoTextPanel();
+    else if (this.vitaePanelVisible) this.renderVitaePanel();
+    else if (this.automationPanelVisible) this.renderAutomationPanel();
+    else if (this.linkStatusPanelVisible) { this.renderLinkStatusPanel(); this.paintLinkStatusPanelText(); }
+    else if (this.miniGamePanelVisible) { this.renderMiniGamePanel(); this.renderMiniGameBoard(); }
+    else {
+      for (const def of this.effectsWindowDefs()) {
+        if (this.effectsWindows[def.key].visible) this.renderEffectsWindow(def);
+      }
+    }
   }
 
   /** Set side pack GUIDs for container filtering. Index 0 = main pack (player guid). */
@@ -15846,27 +15810,22 @@ export class GameUI {
       // authoritative when present; localStorage is the stand-in fallback
       // for characters with no server blob yet (and for solo mode).
       const server = this.serverChatOptions?.chatWindows.get(def.windowId);
-      const storedX = server?.x ?? state?.x ?? def.defaultRect.x;
-      const storedY = server?.y ?? state?.y ?? def.defaultRect.y;
       const open = server?.visible ?? state?.open ?? false; // retail: off by default (p59)
-      // CORE.3.d — persisted size (retail chat-window options 0x10000088/89),
-      // clamped to the template's min (p63/p62 = 150x76) and max
-      // (p61/p60 = 1024x928) like UIElement::ResizeTo re-clamps on restore.
+      // Limits of the template root (p63/p62 = 150x76, p61/p60 = 1024x928).
       const clampW = (v: number) => Math.max(FLOATY_MIN_WIDTH, Math.min(FLOATY_MAX_WIDTH, v));
       const clampH = (v: number) => Math.max(FLOATY_MIN_HEIGHT, Math.min(FLOATY_MAX_HEIGHT, v));
-      const persistedW = server?.w ?? state?.w;
-      const persistedH = server?.h ?? state?.h;
-      const w = typeof persistedW === 'number' ? clampW(persistedW) : def.defaultRect.w;
-      const h = typeof persistedH === 'number' ? clampH(persistedH) : def.defaultRect.h;
-      // A stored position lands on screen at this window size (the HUD
-      // resizes with the browser window; MoveTo-style clamp).
-      const { x, y } = clampWindowPosition(storedX, storedY, w, h, this.hudLogicalWidth(), this.hudLogicalHeight());
+      // CORE.3.d — the stored position and size, drawn on this screen.
+      const { x, y, w, h } = this.floatyWindowRectNow(def.windowId);
       const serverTitle = typeof server?.title === 'string' && server.title.length > 0 ? server.title : undefined;
       const storedTitle = serverTitle
         ?? (typeof state?.title === 'string' && state.title.length > 0 ? state.title : undefined);
 
       const panelEl = document.createElement('div');
       panelEl.dataset.floatyChat = String(def.index);
+      const panelRect = (): ChatWindowRect => ({
+        x: parseInt(panelEl.style.left) || 0, y: parseInt(panelEl.style.top) || 0,
+        w: parseInt(panelEl.style.width) || def.defaultRect.w, h: parseInt(panelEl.style.height) || def.defaultRect.h,
+      });
       Object.assign(panelEl.style, {
         position: 'absolute', left: `${x}px`, top: `${y}px`,
         width: `${w}px`, height: `${h}px`,
@@ -15928,8 +15887,8 @@ export class GameUI {
         titleBar.addEventListener('mousedown', (e) => {
           if (LayoutRenderer.isUILocked()) return;
           const startX = e.clientX, startY = e.clientY;
-          const panelStartX = parseInt(panelEl.style.left) || 0;
-          const panelStartY = parseInt(panelEl.style.top) || 0;
+          const start = panelRect();
+          const panelStartX = start.x, panelStartY = start.y;
           e.preventDefault();
           e.stopPropagation();
           const parent = this.hudContainer!;
@@ -15951,7 +15910,7 @@ export class GameUI {
             document.removeEventListener('mouseup', onUp);
             // Persist final position (retail gmFloatyChatUI::MoveTo →
             // chat-window options 0x10000086/87).
-            this.persistFloatyChatState(def.index);
+            this.persistFloatyWindowEdit(def.windowId, start, panelRect());
           };
           document.addEventListener('mousemove', onMove);
           document.addEventListener('mouseup', onUp);
@@ -15976,6 +15935,10 @@ export class GameUI {
       // UIElement_Text re-wraps at the new width and stays pinned at its
       // end when it was there before the resize.
       let logWasAtEnd = true;
+      const noteLogAtEnd = () => {
+        logWasAtEnd = !logEl
+          || (logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight) < GameUI.SCROLL_STICK_THRESHOLD_PX;
+      };
       const syncAfterResize = () => {
         if (logEl) {
           this.rewrapChatLog(logEl);
@@ -15999,12 +15962,9 @@ export class GameUI {
           e.preventDefault();
           e.stopPropagation();
           const startMX = e.clientX, startMY = e.clientY;
-          const startX = parseInt(panelEl.style.left) || 0;
-          const startY = parseInt(panelEl.style.top) || 0;
-          const startW = parseInt(panelEl.style.width) || def.defaultRect.w;
-          const startH = parseInt(panelEl.style.height) || def.defaultRect.h;
-          logWasAtEnd = !logEl
-            || (logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight) < GameUI.SCROLL_STICK_THRESHOLD_PX;
+          const start = panelRect();
+          const { x: startX, y: startY, w: startW, h: startH } = start;
+          noteLogAtEnd();
           const parent = this.hudContainer!;
           const onMove = (me: MouseEvent) => {
             // Screen px → HUD design space (the HUD scales uniformly).
@@ -16043,12 +16003,7 @@ export class GameUI {
             document.removeEventListener('mouseup', onUp);
             // Persist size + position (gmFloatyChatUI::ResizeTo → options
             // 0x10000088/89; MoveTo → 0x10000086/87).
-            const inst = this.floatyChatInstances.find((i) => i.def.index === def.index);
-            if (inst) {
-              inst.w = parseInt(panelEl.style.width) || startW;
-              inst.h = parseInt(panelEl.style.height) || startH;
-            }
-            this.persistFloatyChatState(def.index);
+            this.persistFloatyWindowEdit(def.windowId, start, panelRect());
           };
           document.addEventListener('mousemove', onMove);
           document.addEventListener('mouseup', onUp);
@@ -16221,23 +16176,20 @@ export class GameUI {
       const finalLogEl = logEl ?? document.createElement('div');
       this.floatyChatInstances.push({
         def, panelEl, logEl: finalLogEl, indicatorEl, open,
-        // CORE.3.f — seed w/h from ANY persisted size (server blob or
-        // localStorage), not just live resizes: buildChatWindowOptionsData /
-        // persistFloatyChatState read inst.w/h, so leaving them undefined
-        // after a restore made the NEXT save silently revert the size to
-        // the template default (caught by the live round-trip probe).
-        w: typeof persistedW === 'number' ? w : undefined,
-        h: typeof persistedH === 'number' ? h : undefined,
-        title: storedTitle,
+        resizeTo: (nw: number, nh: number) => {
+          noteLogAtEnd();
+          panelEl.style.width = `${nw}px`;
+          panelEl.style.height = `${nh}px`;
+          handle.resizeSubtree?.(nw, nh);
+          syncAfterResize();
+        },
         historyState,
         historyIndex: -1,
         // Retitle (gmFloatyChatUI::SetWindowTitle: sets the 0x100004d9 text
         // + persists chat-window option 0x1000008d).
         setTitle: (newTitle: string) => {
-          const inst = this.floatyChatInstances.find((i) => i.def.index === def.index);
-          if (inst) inst.title = newTitle;
           handle.setText(FLOATY_TITLE_TEXT_ID, newTitle);
-          this.persistFloatyChatState(def.index);
+          this.persistFloatyChatOption(def, { title: newTitle });
         },
         // A line shown ONLY in this window (retail AddTextToScroll routed to
         // the command's source window id — targeted messages display there
@@ -16271,37 +16223,49 @@ export class GameUI {
     inst.open = next;
     inst.panelEl.style.display = next ? '' : 'none';
     this.chatHandle?.setState(inst.def.buttonElementId, next ? 6 : 1);
-    this.persistFloatyChatState(index);
+    this.persistFloatyChatOption(inst.def, { visible: next });
   }
 
   /**
-   * CORE.3.d — persist one floaty window's full chat-window options blob
-   * (retail PlayerModule options 0x10000086/87 x/y, 0x10000088/89 w/h,
-   * 0x1000008a visible, 0x1000008d title) under the per-character
-   * localStorage stand-in.
+   * PlayerModule::SetChatWindowOption for a floaty chat's open state (option
+   * 0x1000008a) or title (0x1000008d): that option alone, in the live module
+   * and the per-character localStorage stand-in. Position and size have their
+   * own writer (persistFloatyWindowEdit).
    */
-  private persistFloatyChatState(index: number): void {
-    const inst = this.floatyChatInstances.find((i) => i.def.index === index);
-    if (!inst) return;
-    saveFloatyChatState(pageStorage('local'), this.floatyChatScope, index, {
-      open: inst.open,
-      x: parseInt(inst.panelEl.style.left) || 0,
-      y: parseInt(inst.panelEl.style.top) || 0,
-      ...(inst.w !== undefined ? { w: inst.w } : {}),
-      ...(inst.h !== undefined ? { h: inst.h } : {}),
-      ...(inst.title !== undefined ? { title: inst.title } : {}),
+  private persistFloatyChatOption(def: FloatyChatWindowDef, opts: { visible?: boolean; title?: string }): void {
+    saveFloatyChatState(pageStorage('local'), this.floatyChatScope, def.index, {
+      ...(opts.visible !== undefined ? { open: opts.visible } : {}),
+      ...(opts.title !== undefined ? { title: opts.title } : {}),
     });
-    // CORE.3.f — every floaty move/resize/toggle/retitle funnels through
-    // here: write it into the live PlayerModule copy (SetChatWindowOption)
-    // and mark the module dirty so the server copy follows.
-    this.serverChatOptions = setLiveWindowOptions(this.serverChatOptions, inst.def.windowId, {
-      x: parseInt(inst.panelEl.style.left) || 0,
-      y: parseInt(inst.panelEl.style.top) || 0,
-      ...(inst.w !== undefined ? { w: inst.w } : {}),
-      ...(inst.h !== undefined ? { h: inst.h } : {}),
-      visible: inst.open,
-      ...(inst.title !== undefined ? { title: inst.title } : {}),
-    }) as GameplayOptionsData;
+    this.serverChatOptions = setLiveWindowOptions(this.serverChatOptions, def.windowId, opts) as GameplayOptionsData;
+    this.markChatOptionsDirty();
+  }
+
+  /**
+   * A Chat Options channel checkbox changed: UIOption_CheckboxBitfield64
+   * writes its window's filter (option 0x1000007f) with only that channel's
+   * bits set or cleared. A window with no stored filter gets the one it is
+   * showing. Any other options key does nothing.
+   */
+  private persistChatFilterOption(key: string): void {
+    const target = chatFilterOption(key);
+    if (!target) return;
+    const { windowId, window, mask } = target;
+    const stored = this.serverChatOptions?.chatWindows.get(windowId)?.filter;
+    const filter = stored === undefined
+      ? computeChatWindowFilter((k) => typeof this.optionsSettings[k] === 'boolean' ? this.optionsSettings[k] as boolean : undefined, window)
+      : this.optionsSettings[key] ? stored | mask : stored & ~mask;
+    this.serverChatOptions = setLiveWindowOptions(this.serverChatOptions, windowId, { filter }) as GameplayOptionsData;
+    this.markChatOptionsDirty();
+  }
+
+  /** The given opacity sliders were set: options 0x10000080 / 0x10000081 into the live module. */
+  private persistChatOpacityOptions(keys: ReadonlyArray<'chatInactiveOpacity' | 'chatActiveOpacity'>): void {
+    const module: GameplayOptionsData = this.serverChatOptions ?? { chatWindows: new Map() };
+    const shown = this.chatOpacityOptions();
+    if (keys.includes('chatInactiveOpacity')) module.defaultOpacity = shown.defaultOpacity;
+    if (keys.includes('chatActiveOpacity')) module.activeOpacity = shown.activeOpacity;
+    this.serverChatOptions = module;
     this.markChatOptionsDirty();
   }
 
@@ -16319,7 +16283,16 @@ export class GameUI {
    */
   setServerChatWindowOptions(data: GameplayOptionsData | null): void {
     this.serverChatOptions = data;
-    if (!data) return;
+    // gmGamePlayUI::RecvNotice_PlayerDescReceived @ 004eb660: LoadScreenLayout
+    // ("#auto") first, and when that file exists (m_layoutFromFile) every
+    // UpdateFromPlayerModule leaves position and size alone. Same outcome
+    // here: the file's geometry replaces the module's, the rest applies below.
+    this.autoLayoutScreen = this.screenResolution();
+    const fromFile = this.readScreenLayout(AUTO_LAYOUT_NAME);
+    if (!data) {
+      if (fromFile) this.layoutFloatyWindows(true);
+      return;
+    }
     // CORE.17.h — an option is applied only when the blob carries it
     // (PlayerModule::InqOption miss → the window keeps its constructor
     // value); the `...Set` flags record presence so the main window can
@@ -16353,92 +16326,99 @@ export class GameUI {
     this.saveOptionsSettings();
     if (this.floatyChatInstances.length > 0) this.renderFloatyChatWindows();
     this.applyMainChatOpacity(this.isMainChatEntryFocused());
-    // CORE.5.b.c — restore the non-chat floaty windows' geometry too
-    // (vitals cluster re-renders through its own restore path; the fixed-
-    // size indicator strip and radar just repositition in place), the
-    // equivalent of each window's UpdateFromPlayerModule on login.
+    // CORE.5.b.c — every other floaty window's UpdateFromPlayerModule.
     if (this.vitalsContainer) this.refreshVitalsCluster();
-    // CORE.17.g.a — the main chat window too (gmFloatyMainChatUI::
-    // UpdateFromPlayerModule: MoveTo/ResizeTo from options 0x10000086-89
-    // under WindowID 8).
-    if (this.chatContainer) this.restoreMainChatGeometry();
-    if (this.indicatorsContainer) {
-      const g = this.getFloatyWindowGeometry(INDICATORS_WINDOW_ID);
-      if (typeof g.x === 'number' && typeof g.y === 'number') {
-        const x = Math.max(0, Math.min(Math.round(g.x), this.hudLogicalWidth() - 150));
-        const y = Math.max(0, Math.min(Math.round(g.y), this.hudLogicalHeight() - 30));
-        this.indicatorsContainer.style.left = `${x}px`;
-        this.indicatorsContainer.style.top = `${y}px`;
-        this.floatyWindowGeometry.set(INDICATORS_WINDOW_ID, { x, y });
-      }
-    }
-    if (this.radarContainer) {
-      const g = this.getFloatyWindowGeometry(RADAR_WINDOW_ID);
-      if (typeof g.x === 'number' && typeof g.y === 'number') {
-        const x = Math.max(0, Math.min(Math.round(g.x), this.hudLogicalWidth() - 120));
-        const y = Math.max(0, Math.min(Math.round(g.y), this.hudLogicalHeight() - 140));
-        this.radarContainer.style.right = '';
-        this.radarContainer.style.left = `${x}px`;
-        this.radarContainer.style.top = `${y}px`;
-        this.floatyWindowGeometry.set(RADAR_WINDOW_ID, { x, y });
-      }
-    }
+    this.layoutFloatyWindows(true);
   }
 
   /**
-   * CORE.3.f — snapshot the live chat-window options into the semantic
-   * GameplayOptions shape the @ac/network codec serializes. Windows 1-4
-   * are ChatInterface ids 2-5; the main chat (id 8) contributes its
-   * filter only (its geometry is the fixed main bar).
+   * What a save sends: the live PlayerModule as it stands
+   * (CM_Character::Event_CharacterOptionsEvent serializes the whole module).
+   * Every change was written into it when the player made it, so nothing is
+   * read off the screen here: a window shown clamped to a small browser
+   * window, or one never drawn, goes back exactly as it was stored
+   * (BUG.ui-layout-save-and-clobber: saving what was on screen rewrote the
+   * player's desktop client layout on every webAC session).
    */
   buildChatWindowOptionsData(): GameplayOptionsData {
-    // Event_CharacterOptionsEvent serializes the whole PlayerModule: start
-    // from every window the live module carries, so a save after moving one
-    // window keeps the others (the panels window, a toolbar never redrawn
-    // this session, window ids we do not draw at all).
-    const windows: Map<number, ChatWindowOptions> = windowsFromLiveModule(this.serverChatOptions);
-    const getSetting = (key: string): boolean | undefined =>
-      typeof this.optionsSettings[key] === 'boolean' ? this.optionsSettings[key] as boolean : undefined;
-    for (const inst of this.floatyChatInstances) {
-      const def = inst.def;
-      windows.set(def.windowId, {
-        ...(windows.get(def.windowId) ?? {}),
-        x: parseInt(inst.panelEl.style.left) || 0,
-        y: parseInt(inst.panelEl.style.top) || 0,
-        w: inst.w ?? def.defaultRect.w,
-        h: inst.h ?? def.defaultRect.h,
-        visible: inst.open,
-        filter: computeChatWindowFilter(getSetting, def.index),
-        ...(inst.title !== undefined ? { title: inst.title } : {}),
-      });
-    }
-    windows.set(MAIN_CHAT_WINDOW_ID, {
-      ...(windows.get(MAIN_CHAT_WINDOW_ID) ?? {}),
-      filter: computeChatWindowFilter(getSetting, 'main'),
-    });
-    // CORE.5.b.c — the non-chat floaty windows (vitals clusters 11/17,
-    // indicator strip 12, radar 14) persist geometry through the same
-    // options; entries exist only once a window has been moved/resized (or
-    // restored from a persisted state), matching retail where MoveTo/
-    // ResizeTo are the only writers.
-    // CORE.17.g.a — the main chat (WindowID 8) joins them once moved,
-    // resized or maximized (gmFloatyMainChatUI::MoveTo/ResizeTo); its
-    // geometry merges INTO the entry that already carries its filter.
-    for (const [windowId, st] of this.floatyWindowGeometry) {
-      const opts: ChatWindowOptions = {};
-      if (typeof st.x === 'number') opts.x = Math.max(0, Math.round(st.x));
-      if (typeof st.y === 'number') opts.y = Math.max(0, Math.round(st.y));
-      if (typeof st.w === 'number') opts.w = Math.round(st.w);
-      if (typeof st.h === 'number') opts.h = Math.round(st.h);
-      if (Object.keys(opts).length > 0) windows.set(windowId, { ...(windows.get(windowId) ?? {}), ...opts });
-    }
-    // CORE.17.h — options 0x10000080/81 are written only once set (a fresh
-    // retail PlayerModule carries neither; sending the floaty constructor
-    // value 0.5 would dim the main window on the next login).
+    const m = this.serverChatOptions;
     return {
-      ...this.chatOpacityOptions(),
-      chatWindows: windows,
+      ...(m?.defaultOpacity !== undefined ? { defaultOpacity: m.defaultOpacity } : {}),
+      ...(m?.activeOpacity !== undefined ? { activeOpacity: m.activeOpacity } : {}),
+      chatWindows: windowsFromLiveModule(m) as Map<number, ChatWindowOptions>,
     };
+  }
+
+  // ── @saveui / @loadui (ui/ScreenLayout.ts) ──
+
+  private screenResolution(): string {
+    return `${window.screen?.width ?? window.innerWidth}x${window.screen?.height ?? window.innerHeight}`;
+  }
+
+  private screenLayoutKeyFor(name: string): string {
+    const [width, height] = this.screenResolution().split('x').map(Number);
+    return screenLayoutKey(name, { world: this.worldName ?? '', character: this.layoutCharacter }, { width, height });
+  }
+
+  /**
+   * gmGamePlayUI::SaveScreenLayout @ 004ead50: every window's rect into the
+   * named layout. A window shown clamped to this browser window is written
+   * where it is stored, so the layout comes back whole on a bigger one.
+   */
+  saveScreenLayout(name: string): void {
+    const rects = new Map<string, LayoutRect>();
+    for (const { tag, windowId } of LAYOUT_TAGS) {
+      if (tag === SMARTBOX_TAG || windowId === null) {
+        rects.set(tag, { x: 0, y: 0, w: this.hudLogicalWidth(), h: this.hudLogicalHeight() });
+        continue;
+      }
+      const { x, y, w, h } = this.floatyWindowRectNow(windowId);
+      rects.set(tag, windowId === MAIN_CHAT_WINDOW_ID && this.mainChatMaximize.maximized
+        ? this.mainChatRect() : { x, y, w, h, ...this.getFloatyWindowGeometry(windowId) });
+    }
+    try { pageStorage('local').setItem(this.screenLayoutKeyFor(name), formatScreenLayout(rects)); } catch { /* storage full: retail fails silently too */ }
+  }
+
+  /** gmGamePlayUI::LoadScreenLayout @ 004ea8f0: put every window where the named layout has it; silent when there is none. */
+  loadScreenLayout(name: string): void {
+    if (this.readScreenLayout(name)) this.layoutFloatyWindows(true);
+  }
+
+  /**
+   * The named layout's geometry into the live module; false when there is no
+   * such layout. Retail's load goes through each window's ResizeTo / MoveTo,
+   * which write the PlayerModule like a drag does, so the next save carries
+   * the loaded layout. Windows already there write nothing.
+   */
+  private readScreenLayout(name: string): boolean {
+    let text: string | null = null;
+    try { text = pageStorage('local').getItem(this.screenLayoutKeyFor(name)); } catch { /* storage blocked */ }
+    if (!text) return false;
+    const rects = parseScreenLayout(text);
+    if (rects.size === 0) return false;
+    // A loaded rect is the chat window's normal size.
+    this.mainChatMaximize = { maximized: false, oldY: 0, oldHeight: 0 };
+    for (const { tag, windowId } of LAYOUT_TAGS) {
+      const r = rects.get(tag);
+      if (!r || windowId === null) continue;
+      const cur = this.getFloatyWindowGeometry(windowId);
+      if (cur.x !== r.x || cur.y !== r.y || cur.w !== r.w || cur.h !== r.h) this.persistFloatyWindowGeometry(windowId, { ...r });
+    }
+    return true;
+  }
+
+  /**
+   * Device::ChangePresentation @ 0043a2d0 broadcasts message 0xe when the
+   * display mode changes, and gmGamePlayUI::ListenToGlobalMessage @ 004eb5a0
+   * loads "#auto" for the new resolution. Ours: the page moved to a monitor
+   * of another resolution.
+   */
+  private loadAutoLayoutForNewScreen(): boolean {
+    if (this.uiManager.currentScreen !== 'game' || this.autoLayoutScreen === '') return false;
+    const now = this.screenResolution();
+    if (now === this.autoLayoutScreen) return false;
+    this.autoLayoutScreen = now;
+    return this.readScreenLayout(AUTO_LAYOUT_NAME);
   }
 
   /**
@@ -19613,6 +19593,18 @@ export class GameUI {
    * value actually changed.
    */
   /**
+   * CPlayerModule::OnChanged @ 0059a8e0: turning on Ignore Fellowship Requests turns off
+   * Automatically Accept Fellowship Requests, and the other way round; the server is told of both.
+   * Ours left both on, which is also what the desktop client then showed. 1999 has no auto-accept.
+   */
+  turnOffExcludedOption(turnedOn: number): void {
+    if (!this.eraSupports('autoAcceptFellowship')) return;
+    const other = turnedOn === 0x02 ? 0x12 : turnedOn === 0x12 ? 0x02 : null;
+    const key = other === 0x12 ? 'autoAcceptFellowshipRequests' : 'ignoreFellowshipRequests';
+    if (other !== null && this.optionsSettings[key]) this.togglePlayerOption(other);
+  }
+
+  /**
    * BUG.keybind-use-closest-corpse (sweep) — the Keyboard Config's Character Settings commands
    * (CPlayerSystem::OnAction @ 00561890 cases 0x17–0x4a): PlayerModule::Set<Option>(!<Option>),
    * silently. The option flips as a click on its Options row flips it: persisted, the
@@ -20388,13 +20380,6 @@ export class GameUI {
     // saved on a bigger screen (a long-played character's retail layout).
     const geo = this.getFloatyWindowGeometry(C.windowId);
     const at = combatWindowPlacement(geo, this.hudLogicalWidth(), this.hudLogicalHeight());
-    if (at.x !== null || typeof geo.w === 'number' || typeof geo.h === 'number') {
-      // Re-seed the live geometry with the clamped values (retail's restore
-      // funnels through MoveTo/ResizeTo, which re-write the options).
-      const seeded: FloatyWindowState = at.x !== null && at.y !== null ? { x: at.x, y: at.y } : {};
-      if (typeof geo.w === 'number' || typeof geo.h === 'number') { seeded.w = at.w; seeded.h = at.h; }
-      this.floatyWindowGeometry.set(C.windowId, seeded);
-    }
     const wrapper = document.createElement('div');
     wrapper.dataset.combatWindow = '1';
     Object.assign(wrapper.style, {
@@ -20442,49 +20427,57 @@ export class GameUI {
   }
 
   /**
-   * The browser window changed size (the browser-UX exception: our HUD
-   * follows the window). Every floaty window at a persisted position is put
-   * back at that position clamped onto the new screen, the clamp its MoveTo
-   * applies on restore (gmFloatyCombatPanelUI::MoveTo @ 004d5190, gmRadarUI::
-   * MoveTo @ 004d81a0, …), so shrinking the window never strands one off
-   * screen and growing it back returns it. Windows still at their authored
-   * CSS-anchored default follow on their own. The vitals cluster has its own
-   * re-anchor (reanchorVitalsCluster).
+   * Put every drawn floaty window where its stored geometry says on this HUD
+   * size: UpdateFromPlayerModule for all of them at login and after a layout
+   * load (`restore`), and the same pass when the browser window changes size
+   * (the browser-UX exception: our HUD follows the window). Clamping and
+   * fitting happen here, for drawing only, so shrinking the window never
+   * strands one off screen and growing it back returns it to its own place
+   * and size. Windows still at an authored CSS anchor (radar, toolbar,
+   * combat, dock, main chat) follow the edges on their own.
    */
-  private reclampFloatyWindowsToScreen(): void {
-    const sw = this.hudLogicalWidth(), sh = this.hudLogicalHeight();
-    const place = (el: HTMLElement | null | undefined, windowId: number | null): void => {
-      if (!el || !el.style.left.endsWith('px') || !el.style.top.endsWith('px')) return;
-      const geo = windowId === null ? {} : (this.floatyWindowGeometry.get(windowId) ?? this.getFloatyWindowGeometry(windowId));
-      const x0 = typeof geo.x === 'number' ? geo.x : parseInt(el.style.left, 10);
-      const y0 = typeof geo.y === 'number' ? geo.y : parseInt(el.style.top, 10);
-      const w = parseInt(el.style.width, 10) || el.offsetWidth || 0;
-      const h = parseInt(el.style.height, 10) || el.offsetHeight || 0;
-      if (!Number.isFinite(x0) || !Number.isFinite(y0)) return;
-      const { x, y } = clampWindowPosition(x0, y0, w, h, sw, sh);
-      el.style.left = `${x}px`;
-      el.style.top = `${y}px`;
+  private layoutFloatyWindows(restore = false): void {
+    const place = (el: HTMLElement | null | undefined, windowId: number, resize?: (w: number, h: number) => void): void => {
+      if (!el) return;
+      const r = this.floatyWindowRectNow(windowId);
+      if (r.placed || (el.style.left.endsWith('px') && el.style.top.endsWith('px'))) {
+        Object.assign(el.style, { right: '', bottom: '', marginLeft: '', left: `${r.x}px`, top: `${r.y}px` });
+      }
+      const apply = resize ?? this.floatyWindowReflow.get(el);
+      if (!apply || (parseInt(el.style.width, 10) === r.w && parseInt(el.style.height, 10) === r.h)) return;
+      el.style.width = `${r.w}px`;
+      el.style.height = `${r.h}px`;
+      apply(r.w, r.h);
     };
-    place(this.combatBar, COMBAT_WINDOW.windowId);
-    place(this.spellBarPanelEl, COMBAT_WINDOW.windowId);
+    place(this.vitalsContainer, this.optionOn('sideBySideVitals') ? VITALS_SIDE_BY_SIDE_WINDOW_ID : VITALS_STACKED_WINDOW_ID);
+    if (restore) this.restoreMainChatGeometry();
+    else this.refitMainChat();
+    for (const inst of this.floatyChatInstances) place(inst.panelEl, inst.def.windowId, inst.resizeTo);
     place(this.radarContainer, RADAR_WINDOW_ID);
     place(this.indicatorsContainer, INDICATORS_WINDOW_ID);
     place(this.hudContainer.querySelector<HTMLElement>('#hud-toolbar-window'), TOOLBAR_WINDOW_ID);
     place(this.powerBarContainer, POWERBAR_WINDOW_ID);
-    place(this.chatContainer, MAIN_CHAT_WINDOW_ID);
-    for (const inst of this.floatyChatInstances) place(inst.panelEl, inst.def.windowId);
-    // webac#24 sweep — the examine window (WindowID 7) and a moved
-    // transaction dock (WindowID 6: vendor / trade / salvage / slumlord /
-    // container) were left where they were when the screen shrank.
-    // Unmoved, the examine window keeps its R1/B1 slot gaps on the new screen.
-    if (this.examinePanel) {
-      const at = examinationWindowPlacement(this.getFloatyWindowGeometry(EXAMINATION_WINDOW.windowId), sw, sh);
-      this.examinePanel.style.left = `${at.x}px`;
-      this.examinePanel.style.top = `${at.y}px`;
+    // The combat window's pages are laid out for its size: a new size rebuilds them.
+    const combat = this.floatyWindowRectNow(COMBAT_WINDOW.windowId);
+    if ([this.combatBar, this.spellBarPanelEl].some((el) => el && parseInt(el.style.width, 10) > 0
+      && (parseInt(el.style.width, 10) !== combat.w || parseInt(el.style.height, 10) !== combat.h))) this.rerenderCombatWindowPage();
+    place(this.combatBar, COMBAT_WINDOW.windowId, () => {});
+    place(this.spellBarPanelEl, COMBAT_WINDOW.windowId, () => {});
+    // webac#24 sweep — the examine window (WindowID 7) and the transaction
+    // dock (WindowID 6: vendor / trade / salvage / slumlord / container).
+    place(this.examinePanel, EXAMINATION_WINDOW.windowId);
+    for (const host of this.hudContainer.querySelectorAll<HTMLElement>('[data-dock-panel]')) {
+      const w = this.floatyWindowRectNow(TRANSACTION_DOCK.windowId).w;
+      if (parseInt(host.style.width, 10) !== w && this.transactionDock.panel) this.redrawTransactionDockPanel(this.transactionDock.panel);
+      else place(host, TRANSACTION_DOCK.windowId);
     }
-    for (const host of this.hudContainer.querySelectorAll<HTMLElement>('[data-dock-panel]')) place(host, TRANSACTION_DOCK.windowId);
+    // The panels window (WindowID 9) redraws whichever panel it shows.
+    const panels = this.panelsWindowFrameHandle?.root.closest<HTMLElement>('[data-panels-window-frame]')?.parentElement;
+    if (panels?.isConnected) {
+      const r = this.floatyWindowRectNow(PANELS_WINDOW.windowId);
+      if (parseInt(panels.style.left, 10) !== r.x || parseInt(panels.style.top, 10) !== r.y || parseInt(panels.style.height, 10) !== r.h) this.redrawPanelsWindow();
+    }
   }
-
 
   /**
    * BUG.spellbook-drag-to-bar — gmSpellcastingUI::HandleDropRelease @ 004c7930's middle arm: a
@@ -30333,13 +30326,15 @@ export class GameUI {
           const val = Math.round(v);
           this.optionsSettings.chatInactiveOpacity = val;
           this.optionsSettings.chatInactiveOpacitySet = true; // CORE.17.h — option now exists
-          if ((this.optionsSettings.chatActiveOpacity as number) < val) {
+          const pushed = (this.optionsSettings.chatActiveOpacity as number) < val;
+          if (pushed) {
             this.optionsSettings.chatActiveOpacity = val;
             this.optionsSettings.chatActiveOpacitySet = true;
             if (activeTrack) this.setSliderValue(activeTrack, val);
           }
           this.saveOptionsSettings(); applyLiveChatOpacity();
-          this.markChatOptionsDirty(); // CORE.3.f — option 0x10000080
+          // CORE.3.f — option 0x10000080, and 0x81 when the drag pushed it up
+          this.persistChatOpacityOptions(pushed ? ['chatInactiveOpacity', 'chatActiveOpacity'] : ['chatInactiveOpacity']);
         }, 'chatInactiveOpacity');
       activeTrack = this.addSliderRow(content, chatOpacityLabel('chatActiveOpacity'),
         this.optionsSettings.chatActiveOpacity as number, 0, 100,
@@ -30347,13 +30342,15 @@ export class GameUI {
           const val = Math.round(v);
           this.optionsSettings.chatActiveOpacity = val;
           this.optionsSettings.chatActiveOpacitySet = true; // CORE.17.h — option now exists
-          if (val < (this.optionsSettings.chatInactiveOpacity as number)) {
+          const pulled = val < (this.optionsSettings.chatInactiveOpacity as number);
+          if (pulled) {
             this.optionsSettings.chatInactiveOpacity = val;
             this.optionsSettings.chatInactiveOpacitySet = true;
             this.setSliderValue(inactiveTrack, val);
           }
           this.saveOptionsSettings(); applyLiveChatOpacity();
-          this.markChatOptionsDirty(); // CORE.3.f — option 0x10000081
+          // CORE.3.f — option 0x10000081, and 0x80 when the drag pulled it down
+          this.persistChatOpacityOptions(pulled ? ['chatInactiveOpacity', 'chatActiveOpacity'] : ['chatActiveOpacity']);
         }, 'chatActiveOpacity');
 
       // VISUAL.options-rows-help-tooltips.a — headers are the AddHeader
@@ -30709,6 +30706,7 @@ export class GameUI {
     this.optionsSettings = { ...this.optionsSettings, ...target };
     for (const key of Object.keys(target)) {
       if (prev[key] === this.optionsSettings[key]) continue;
+      this.persistChatFilterOption(key); // Reset / Defaults on the Chat page
       const optionCode = GameUI.OPTIONS_TO_CHARACTER_OPTION[key];
       if (optionCode !== undefined && this.callbacks.onCharacterOptionToggle) {
         this.callbacks.onCharacterOptionToggle(optionCode, !!this.optionsSettings[key]);
@@ -30781,7 +30779,7 @@ export class GameUI {
     for (const k of keys) this.optionsSettings[`${k}Set`] = true;
     this.saveOptionsSettings();
     this.applyChatOpacityFromOptions();
-    this.markChatOptionsDirty();
+    this.persistChatOpacityOptions(keys);
   }
 
   /**
@@ -31880,7 +31878,7 @@ export class GameUI {
       // CORE.3.f — the chat-window channel checkboxes are backed by the
       // PlayerModule per-window filter option (0x1000007f); mark the
       // module dirty so the change ships to the server (debounced).
-      if (key.startsWith('chatMainWindow') || key.startsWith('chatWindow')) this.markChatOptionsDirty();
+      this.persistChatFilterOption(key);
       this.renderOptionsPanel();
     });
     // VISUAL.options-rows-help-tooltips — the row IS the 260x14 checkbox 0x10000219 (bullet + label).
@@ -34719,7 +34717,7 @@ export class GameUI {
   private contractTickInterval: ReturnType<typeof setInterval> | null = null;
   /** CORE.15 — local journal pages (retail gmJournalUI persists pages to a
    *  local per-character file — CreateJournalPath @ 00494ab0 — so the
-   *  browser-local analog is localStorage keyed by account:character). */
+   *  browser-local analog is localStorage keyed by world, account and character: session/CharacterScope.ts). */
   private journalPages: Array<{ title: string; label: string; notes: string; location: string; timerEndMs: number | null }> = [];
   private journalPageIdx = 0;
   private journalLoaded = false;
@@ -37738,16 +37736,15 @@ export class GameUI {
   }
 
   /* ================================================================ */
-  /*  UI State Save/Load (/saveui, /loadui)                            */
+  /*  Open-panels autosave (@saveui layouts are saveScreenLayout)      */
   /* ================================================================ */
 
   // FAITHFUL.444 — Persist panel visibility automatically (mirrors
   // FAITHFUL.430-432 client-state persistence pattern). Pre-fix
-  // panels reset to "all closed" every login; players had to manually
-  // /saveui + /loadui every session to keep their layout.
+  // panels reset to "all closed" every login.
   private static readonly UI_STATE_KEY = 'ac_ui_state';
 
-  /** Get current panel visibility state for saving. */
+  /** Which panels are open, for the autosave. */
   getUIState(): Record<string, boolean> {
     return {
       inventoryVisible: this.inventoryVisible,
@@ -37770,8 +37767,7 @@ export class GameUI {
   }
 
   /** FAITHFUL.444 — Persist current UI state to localStorage. Called
-   *  from each toggle* method so player layout choices survive
-   *  sessions without manual /saveui. */
+   *  from each toggle* method so open panels survive sessions. */
   persistUIState(): void {
     try {
       localStorage.setItem(GameUI.UI_STATE_KEY, JSON.stringify(this.getUIState()));
@@ -37802,8 +37798,7 @@ export class GameUI {
    *  restore (called BEFORE any panels are created lazily) the panel
    *  references were null, so the display-style branch was a no-op
    *  and the saved-state-open panels stayed CLOSED until the player
-   *  manually toggled them. This also broke /loadui for any panel
-   *  that hadn't been opened yet during the session.
+   *  manually toggled them.
    *
    *  Each toggle* method handles its own DOM (create-or-destroy +
    *  render). Calling them when current-state differs from desired-

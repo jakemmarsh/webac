@@ -118,18 +118,18 @@ describe('SpellShortcutBar: tab walks and the login restore follow the era\'s ta
 
   it('1999: favourites on tabs past the first are hidden, never pruned (no RemoveSpellFavorite for a tab 1999 lacks)', () => {
     const bars = [[10, 11], [20], [30, 99], [], [], [], [], [40]];
-    const known = (id: number) => id !== 99;
-    const r1999 = restoreSpellBars(bars, known, (id) => ({ id }), AC1999.spellBarTabs);
+    const desc = { spellBars: bars, spellIds: [10, 11, 20, 30, 40] };
+    const r1999 = restoreSpellBars(desc, (id) => ({ id }), AC1999.spellBarTabs);
     expect(r1999.slots[0].filter(Boolean).map((s) => s!.id)).toEqual([10, 11]);
     for (let t = 1; t < 8; t++) expect(r1999.slots[t].filter(Boolean)).toEqual([]);
     expect(r1999.removed).toEqual([]);
     expect(r1999.restored).toBe(2);
     // end of retail: all eight tabs, the unknown spell pruned
-    const reor = restoreSpellBars(bars, known, (id) => ({ id }), EOR.spellBarTabs);
+    const reor = restoreSpellBars(desc, (id) => ({ id }), EOR.spellBarTabs);
     expect(reor.slots[2].filter(Boolean).map((s) => s!.id)).toEqual([30]);
     expect(reor.slots[7].filter(Boolean).map((s) => s!.id)).toEqual([40]);
     expect(reor.removed).toEqual([{ spellId: 99, tab: 2 }]);
-    expect(restoreSpellBars(bars, known, (id) => ({ id }))).toEqual(reor);
+    expect(restoreSpellBars(desc, (id) => ({ id }))).toEqual(reor);
   });
 });
 

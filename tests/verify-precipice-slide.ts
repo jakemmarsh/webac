@@ -17,7 +17,7 @@ import { findCrossedEdge, makePlane, type PhysicsPolygon } from '@ac/shared';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { outdoorGroundY } from '../packages/renderer/src/world/outdoorGround.js';
 import {
-  stepPlayerMovement, precipiceStep, type MovementServices, type MovementStepState,
+  stepAirborne, stepPlayerMovement, precipiceStep, type MovementServices, type MovementStepState,
 } from '../packages/renderer/src/player/OutdoorMovement.js';
 import { TerrainCollision } from '../packages/shared/src/physics/TerrainCollision.js';
 import { WaterMap } from '../packages/shared/src/physics/WaterMap.js';
@@ -188,7 +188,7 @@ function run(s: MovementStepState, sv: MovementServices, dx: number, dz: number,
 }
 
 function onRoof(over: Partial<MovementStepState> = {}): MovementStepState {
-  return { x: X0, z: Z0, floorY: ROOF_Y, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, ...over };
+  return { x: X0, z: Z0, floorY: ROOF_Y, inDungeon: false, airborne: false, ...over };
 }
 
 describe('stepPlayerMovement — an EdgeSlide player on a roof', () => {
@@ -223,7 +223,9 @@ describe('stepPlayerMovement — an EdgeSlide player on a roof', () => {
   });
 
   it('an airborne body is not held by the edge', () => {
-    const s = run(onRoof({ airborne: true, jumpVelocityX: 5 }), outdoorServices(roofWorld()), 0, 0, 40);
+    const sv = outdoorServices(roofWorld());
+    let s = { ...onRoof(), feetY: ROOF_Y + 0.5 };
+    for (let i = 0; i < 40; i++) s = { ...s, ...stepAirborne(s, { x: 0.25, y: 0, z: 0 }, null, sv) };
     expect(s.x).toBeGreaterThan(X0 + HALF + 1);
   });
 });

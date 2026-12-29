@@ -1,6 +1,6 @@
 /**
  * main.ts's frame loop for the player's body over the LANDSCAPE's real collision, offline: the shipped pieces in the
- * live frame's order (stepPlayerMovement, traceBodyGround over outdoorGroundY, settleContact / settleAir), then the
+ * live frame's order (stepPlayerMovement, traceBodyGround over outdoorGroundY, settleContact; flyBody in the air), then the
  * frame's room tracking as updateSurfaceCellVisibility does it (surfaceCellScanDue, nextBodyCell, the two-frame
  * debounce) and the collision world's body cell (surfaceBodyCell). BUG.hill-over-room-falls-in.
  *
@@ -9,8 +9,8 @@
  */
 import { smartBoxPhysicsSteps } from '../../packages/shared/src/physics/PhysicsQuantum.js';
 import { airborneReferenceY } from '../../packages/renderer/src/world/fallPhysics.js';
-import { runBodyQuanta, settleAir, settleContact, type BodyMotion } from '../../packages/renderer/src/player/BodyQuantum.js';
-import { initialSlopeContact } from '../../packages/renderer/src/player/SteepSlide.js';
+import { flyBody, heldGroundY, runBodyQuanta, settleContact, type BodyMotion, type FlownQuantum } from '../../packages/renderer/src/player/BodyQuantum.js';
+import { initialSlopeContact, noteSlideStep } from '../../packages/renderer/src/player/SteepSlide.js';
 import { floorSearchFromY, outdoorGroundY, traceBodyGround, unwalkableTerrainNormal, type OutdoorGroundSources } from '../../packages/renderer/src/world/outdoorGround.js';
 import { stepPlayerMovement, type MovementServices } from '../../packages/renderer/src/player/OutdoorMovement.js';
 import { surfaceBodyCell, surfaceCellScanDue } from '../../packages/renderer/src/world/SurfaceCellScan.js';
@@ -34,6 +34,8 @@ export interface SurfaceWalk {
   seconds?: number;
   landCells?: boolean;
   jumpUp?: number;
+  /** With jumpUp: the jump's sideways velocity, m/s (x east, y north). */
+  jumpAlong?: { x: number; y: number };
   /** The body is inside a building shell's box there. */
   insideShell?: (x: number, y: number) => boolean;
 }
@@ -64,7 +66,7 @@ export function surfaceWalk(services: MovementServices, BX: number, BY: number, 
   sync(x, z, feet0);
   let last = outdoorGroundY(bodySrc, x, z, feet0) ?? feet0;
   const body: BodyMotion = {
-    airborne: !!w.jumpUp || feet0 - last > STEP_DOWN, baseY: feet0, offsetY: 0, velocityX: 0, velocityY: w.jumpUp ?? 0, velocityZ: 0,
+    airborne: !!w.jumpUp || feet0 - last > STEP_DOWN, baseY: feet0, offsetY: 0, velocityX: w.jumpAlong?.x ?? 0, velocityY: w.jumpUp ?? 0, velocityZ: w.jumpAlong?.y ?? 0,
     groundVelocity: null, slope: initialSlopeContact(), prevFeetY: null,
   };
   if (!body.airborne) body.prevFeetY = last;
@@ -73,33 +75,45 @@ export function surfaceWalk(services: MovementServices, BX: number, BY: number, 
   let leg = 0;
   for (let t = 0; t < seconds; t += dt) {
     while (leg < w.legs.length && Math.hypot(OX + w.legs[leg][0] - x, OY + w.legs[leg][1] - z) < 0.3) leg++;
-    if (leg >= w.legs.length && !body.airborne) break;
+    if (leg >= w.legs.length && !body.airborne && !body.slope.velocity) break;
     const to = w.legs[Math.min(leg, w.legs.length - 1)] ?? [x - OX, z - OY];
     let px = x, pz = z;
     const steep = (g: number) => unwalkableTerrainNormal({ ...bodySrc, terrainNormal: (a: number, b: number) => services.terrain.getTriangleNormalAt(a, b) }, x, z, g, 0.66417414);
+    let flown: FlownQuantum | null = null;
+    const search = (feet: number, bias: number): number | null =>
+      traceBodyGround(dc, (a, b, y) => outdoorGroundY(bodySrc, a, b, y, { fallbackY: last }), px, pz, x, z,
+        floorSearchFromY(null, feet, bias), dc.transitionSphereRadius, feet, STEP_DOWN);
+    const fly = (q: number, launch: boolean): void => {
+      flown = flyBody(body, { x, z }, q, sv, { inDungeon: false, gravity: -9.8, launch, lostGround: (_x, _z, feet) => search(feet, 0), hitGround: () => {} });
+      x = flown.x; z = flown.z;
+    };
     const move = (q: number): void => {
+      if (body.airborne) { fly(q, false); return; }
       const dx = OX + to[0] - x, dz = OY + to[1] - z, d = Math.hypot(dx, dz) || 1;
       const len = Math.min(speed * q, d);
-      const s = stepPlayerMovement({ x, z, floorY: ref(), inDungeon: false, airborne: body.airborne, jumpVelocityX: body.velocityX, jumpVelocityZ: body.velocityZ, slideVelocity: body.slope.velocity, groundVelocity: null },
-        body.airborne ? 0 : (dx / d) * len, body.airborne ? 0 : (dz / d) * len, q, sv);
+      const s = stepPlayerMovement({ x, z, floorY: ref(), inDungeon: false, slideVelocity: body.slope.velocity, groundVelocity: null }, (dx / d) * len, (dz / d) * len, q, sv);
       x = s.x; z = s.z;
+      if (s.slide) body.slope = noteSlideStep(body.slope, s.slide);
     };
     const settle = (steps: readonly number[]): void => {
       const q = steps.reduce((a, b) => a + b, 0) || 1;
-      const g = traceBodyGround(dc, (a, b, y) => outdoorGroundY(bodySrc, a, b, y, { fallbackY: last }), px, pz, x, z,
-        floorSearchFromY(null, ref(), dc.lastStepUp), dc.transitionSphereRadius, ref(), STEP_DOWN);
-      last = g ?? 0;
-      settleContact(body, {
-        inDungeon: false, foundY: g, groundY: last, moved: x !== px || z !== pz, stepDownHeight: STEP_DOWN,
-        unwalkable: () => steep(last) !== null, slideVelocity: () => ({ x: 0, y: 0, z: 0 }),
-        walkOffVelocity: () => ({ x: (x - px) / q, z: (z - pz) / q }), leaveGround: () => {}, hitGround: () => {},
-      });
-      if (body.airborne) {
-        const air = settleAir(body, steps, last, -9.8, {
-          riseLimit: (a, b) => dc.riseLimit(x, z, a, b),
-        }, () => null, () => {});
-        if (air.landed) { body.prevFeetY = last; body.groundVelocity = null; }
+      if (!flown) {
+        const g = heldGroundY(body, x, z) ?? search(ref(), dc.lastStepUp);
+        last = g ?? 0;
+        settleContact(body, {
+          inDungeon: false, foundY: g, groundY: last, moved: x !== px || z !== pz, stepDownHeight: STEP_DOWN,
+          unwalkable: () => steep(last) !== null, slideVelocity: () => ({ x: 0, y: 0, z: 0 }),
+          walkOffVelocity: () => ({ x: (x - px) / q, z: (z - pz) / q }), leaveGround: () => {}, hitGround: () => {},
+        });
+        if (body.airborne) fly(q, true);
       }
+      const done = flown as FlownQuantum | null;
+      if (done && !body.airborne) {
+        last = (done.walkedOn ? search(done.landedY!, 0) : null) ?? done.landedY!;
+        body.prevFeetY = last;
+        body.groundVelocity = null;
+      }
+      flown = null;
       px = x; pz = z;
     };
     settle(runBodyQuanta(smartBoxPhysicsSteps(dt, false), move, (q) => settle([q])).steps);

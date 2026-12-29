@@ -422,6 +422,21 @@ describe('GameUI.togglePlayerOption — PlayerModule::Set<Option>(!<Option>)', (
     expect(painted).toEqual(['vitals']);
   });
 
+  it('Ignore and Automatically Accept Fellowship Requests turn each other off (CPlayerModule::OnChanged @ 0059a8e0), not on 1999', () => {
+    const turnedOn = (code: number, settings: Record<string, boolean>, autoAccept = true) => {
+      const { ui, sent } = fake(settings);
+      const self = { ...ui, eraSupports: () => autoAccept, togglePlayerOption: GameUI.prototype.togglePlayerOption };
+      GameUI.prototype.turnOffExcludedOption.call(self as unknown as GameUI, code);
+      return sent;
+    };
+    const both = { ignoreFellowshipRequests: true, autoAcceptFellowshipRequests: true };
+    expect(turnedOn(0x12, both)).toEqual([[0x02, false]]);
+    expect(turnedOn(0x02, both)).toEqual([[0x12, false]]);
+    expect(turnedOn(0x12, { ...both, ignoreFellowshipRequests: false })).toEqual([]); // already off: nothing to send
+    expect(turnedOn(0x00, both)).toEqual([]);
+    expect(turnedOn(0x02, both, false)).toEqual([]);
+  });
+
   it('every Character Settings command reaches an option GameUI knows', () => {
     const known = new Set(Object.values(GameUI.OPTIONS_TO_CHARACTER_OPTION));
     for (const id of Object.keys(OPTION_KEYBIND_ACTIONS).map(Number)) {

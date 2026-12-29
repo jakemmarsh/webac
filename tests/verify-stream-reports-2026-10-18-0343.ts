@@ -447,7 +447,7 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('2
     } finally { nav.kit.airStep = airStep; host.dispose(); }
   }, 300_000);
 
-  it('2. from Arcanist\'s spot (03:21:02Z) the first take-off search finds the leap (BUG.agent-jump-search-flight-budget; it found none); a no-take-off search for a leap made before doesn\'t leave it out', async () => {
+  it('2. from Arcanist\'s spot (03:21:02Z) a take-off is found at once, a step aside at most (BUG.agent-jump-search-flight-budget; it found none); a no-take-off search for a leap made before doesn\'t leave it out', async () => {
     const host = await newHost('Claude Arcanist');
     try {
       // Her jump over the gap, as made 02:02:23Z: from the take-off to the far lip.
@@ -457,7 +457,9 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('2
       const landed = host.landings[host.landings.length - 1];
       const leap = { x: 192 + landed.x, y: 40320 + landed.y, z: landed.z, leap: 7.1 };
       const walkTrace = host.traces.join('\n');
-      expect(walkTrace).not.toMatch(/laying it again from/);
+      // Laid again a step aside at most once: from this grid's own spots no charge lands clear of the far lip with a frame or
+      // two of slack (BUG.airborne-hand-made-collision: the flights land where ACE's do, 0.3 m lower on the lip than before).
+      expect(walkTrace.match(/laying it again from/g)?.length ?? 0).toBeLessThanOrEqual(1);
       expect(walkTrace).not.toMatch(/remembering the 7\.1 m leap/);
       // A take-off search that does find none later (a Dread stood in the run-up): not remembered as a leap her jump fails.
       const said = (): string => vi.mocked(console.log).mock.calls.map((c) => c.join(' ')).join('\n');

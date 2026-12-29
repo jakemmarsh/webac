@@ -78,7 +78,7 @@ export function transactionDockPlacement(geo: TransactionDockGeometry, screenW: 
   const D = TRANSACTION_DOCK;
   const h = D.height;
   let w: number = D.width;
-  if (typeof geo.w === 'number' && Number.isFinite(geo.w)) w = Math.round(Math.max(D.minWidth, Math.min(D.maxWidth, geo.w)));
+  if (typeof geo.w === 'number' && Number.isFinite(geo.w)) w = Math.round(Math.min(Math.max(D.minWidth, Math.min(D.maxWidth, geo.w)), Math.max(D.minWidth, screenW)));
   if (typeof geo.x !== 'number' || typeof geo.y !== 'number' || !Number.isFinite(geo.x) || !Number.isFinite(geo.y)) return { x: null, y: null, w, h };
   const x = Math.round(Math.max(0, Math.min(geo.x, screenW - w)));
   const y = Math.round(Math.max(0, Math.min(geo.y, screenH - h)));

@@ -943,6 +943,8 @@ heal and hand control back on danger. The brief only listed a routine beside tho
     ("buff: waiting for the fight"). When the macro can do nothing in that fight (no line of fire), the rebuff goes in at
     once, and the route is never walked past a due buff. A Force Buff round is never held. Every macro step that ran 0.5 s or more says how
     long it took ("took 1.6 s"): the 2 s cut-off left most self-buff casts (under 2 s each, all landed) without one.
+    Since 2026-12-28 it also holds buffs due while your own walk or follow has the routine, each fight has its own 60 s,
+    and a bane missing on one newly worn piece counts by the time left on the other pieces (the log names the piece).
   - *Seek a line of fire* (beyond VTank, `SeekLineOfFire`, on; 2026-10-19 15:49Z reports): VTank leaves a monster whose
     bolt line is blocked for the pass and stands, so "Arcanist fights" stood 50 s, saying nothing, with a Dread 4 m off
     running at him behind a wall. Now a caster whose line is blocked to a monster hitting it, running at it or on a

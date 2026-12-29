@@ -311,7 +311,7 @@ describe.skipIf(!haveDat)('the Holtburg blacksmith stairs (A9B4, EnvCell 0xA9B40
     let floorY = floor0;
     if (services.slide) services.slide.slidingNormal = null;
     for (let i = 0; i < n; i++) {
-      const r = stepPlayerMovement({ x, z, floorY, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0 }, dx, dz, 1 / 30, services);
+      const r = stepPlayerMovement({ x, z, floorY, inDungeon: false, airborne: false }, dx, dz, 1 / 30, services);
       const g = traceGroundAlongPath(groundAt, x, z, r.x, r.z, floorSearchFromY(null, floorY, dc.lastStepUp), dc.transitionSphereRadius);
       x = r.x;
       z = r.z;
@@ -335,7 +335,7 @@ describe.skipIf(!haveDat)('the Holtburg blacksmith stairs (A9B4, EnvCell 0xA9B40
   /** Whether a 0.1 m keyed substep along heading `a` (radians, 0 = east) moves the body. */
   function keyedMoves(s: { x: number; z: number; floorY: number }, a: number): boolean {
     if (services.slide) services.slide.slidingNormal = null;
-    const r = stepPlayerMovement({ ...s, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0 },
+    const r = stepPlayerMovement({ ...s, inDungeon: false, airborne: false },
       Math.cos(a) * 0.1, Math.sin(a) * 0.1, 1 / 30, services);
     return Math.hypot(r.x - s.x, r.z - s.z) > 0.01;
   }
@@ -373,7 +373,9 @@ describe.skipIf(!haveDat)('the Holtburg blacksmith stairs (A9B4, EnvCell 0xA9B40
   });
 
   it('a centre-line climb from (82.6, 128.84) reaches the landing at 69.5', () => {
-    const s = walk(82.6, 128.84, -0.1, 0, 60);
+    // 90 steps of 0.1 m: a body climbs slower than it runs on the level (adjust_offset @ 0050a370). ACE's port of the
+    // transition (tools/ace-physics-harness, `runs`) is at (76.87, 128.93, 69.5) after as many, and at z 68.2 after 60.
+    const s = walk(82.6, 128.84, -0.1, 0, 90);
     expect(s.floorY).toBeGreaterThanOrEqual(69.49);
     expect(freeHeadings(s)).toBe(16);
   });

@@ -13,7 +13,7 @@ import { AgentApi } from '../packages/renderer/src/agent/AgentApi.ts';
 import { USEABLE_NO } from '../packages/renderer/src/input/UseObject.ts';
 import type { AgentResult } from '../packages/renderer/src/agent/types.ts';
 import { loadCellGraph, cellStandPoint } from '../packages/renderer/src/agent/cellPath.ts';
-import { PathSearch, planPath } from '../packages/renderer/src/agent/navPlanner.ts';
+import { PathSearch, MAX_FLIGHTS, planPath } from '../packages/renderer/src/agent/navPlanner.ts';
 import type { DungeonNav } from './_harness/dungeonNav.ts';
 
 const LB = 0x25810000;
@@ -245,7 +245,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('F
       const kit = { ...nav.kit, launch: (power: number, walk: boolean) => { flights++; return nav.kit.launch(power, walk); } };
       const r = planPath(h.navProbe!, { x, y, z: 220 }, mid, { within: 4, spacing: 1, margin: 35, maxNodes: 6000, jumps: { kit, maxDamage: 20 } });
       expect(r.status).toBe('found');
-      expect(flights).toBeLessThan(1500);
+      expect(flights).toBeLessThan(MAX_FLIGHTS - 100);
       if (r.status === 'found') for (const q of r.path) expect(q.jump?.damage ?? 0).toBeLessThanOrEqual(20);
     }, 120_000);
 

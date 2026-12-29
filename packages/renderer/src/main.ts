@@ -244,7 +244,7 @@ import { LandblockObjectStreamer } from './world/LandblockObjectStreamer.js';
 import { StaticScriptDriver } from './world/StaticScriptDriver.js';
 import { StaticAnimationDriver } from './world/StaticAnimationDriver.js';
 import { createLandblockSceneryBuilder } from './world/LandblockScenery.js';
-import { losesContact, airborneReferenceY, PLAYER_STEP_DOWN_HEIGHT, resolvePlayerStepDownHeight } from './world/fallPhysics.js';
+import { losesContact, PLAYER_STEP_DOWN_HEIGHT, resolvePlayerStepDownHeight } from './world/fallPhysics.js';
 import { ClothingRenderer } from './models/ClothingRenderer.js';
 import { AppearanceManager } from './models/AppearanceManager.js';
 import { CharacterModelBuilder } from './models/CharacterModelBuilder.js';
@@ -276,14 +276,14 @@ import { orderSidePacks } from './player/sidePackOrder.js';
 import { BODY_LIVE_MS, livePlace } from './agent/livePlace.js';
 import { motionSigns } from './agent/motionSigns.js';
 import { SentPlaces } from './world/SentPlaces.js';
-import { stepPlayerMovement, stepMoveToMotion, type MovementServices, type MovementCreatureObstacles } from './player/OutdoorMovement.js';
+import { bodyPlaced, airGlide, airRise, stepPlayerMovement, stepMoveToMotion, type MovementServices, type MovementCreatureObstacles } from './player/OutdoorMovement.js';
 import { addCreatureObstacles } from './world/CreatureCollision.js';
 import { jumpLaunchVelocity, walkOffVelocity } from './player/JumpLaunch.js';
 import { newQuantum } from './player/RetailQuantum.js';
 import { probeWalk } from './agent/probeWalk.js';
 import { initialSlopeContact, noteSlideStep, type Vec3 as SlideVec3 } from './player/SteepSlide.js';
 import type { GroundVelocity } from './player/LandingCoast.js';
-import { runBodyQuanta, settleAir, settleContact, type BodyMotion } from './player/BodyQuantum.js';
+import { flyBody, heldGroundY, runBodyQuanta, settleContact, type BodyMotion, type FlownQuantum } from './player/BodyQuantum.js';
 import { WORLD_SELECT_EVENT, isWorldSelectPress, releaseChatFocus, selectionAfterFind } from './controllers/WorldSelectPress.js';
 import { escapeAction } from './controllers/EscapeAction.js';
 import { maybeStopCompletely as maybeStopCompletelyImpl, stopCompletely as stopCompletelyImpl, type StopCompletelyDeps } from './controllers/StopCompletely.js';
@@ -350,7 +350,6 @@ import {
   buildTurbineChatPayload,
   shouldSendTurbineChat,
   buildSetCharacterOptionsPayload,
-  serializeGameplayOptions,
   buildChatChannelPayload,
   buildSetInscriptionPayload,
   buildTalkDirectPayload,
@@ -450,13 +449,13 @@ import { ItemShortcutRestorer, toolbarObjectMoved as toolbarObjectMovedOnBar, is
 import { tradeItemEntryFor } from './ui/tradeItemEntry.js';
 import { decidePositionCorrection, blendStep } from './world/PositionCorrection.js';
 import { placeForcedBody } from './world/ForcedPlacement.js';
-import { SessionLifecycle, characterSlotIndex, isAutoEnterTargetStillValid } from './session/SessionLifecycle.js';
+import { SessionLifecycle, characterSlotIndex, charactersAfterDeleteConfirmed, isAutoEnterTargetStillValid } from './session/SessionLifecycle.js';
 import { LoginRefusalMemory } from './session/LoginRefusalMemory.js';
 import { ProvenLoginRetry, QuietLoginTimer, firstTimeLoginRetryAllowed, type LoginCredentials } from './session/ProvenLoginRetry.js';
 import { LoginCaseFallback, LoginCaseMemory, passwordCaseFor } from './session/LoginCredentialCase.js';
 import { PageHideClose, armDropResume, pageHideCloseOpts, handleUnexpectedDrop, resumeAttemptCharacterError, resumeAttemptRefusalIsFinal, sessionLiveForSend, silentReloginDrop, sleepDrop, stoppedAfterDrop } from './session/UnexpectedDrop.js';
 import { LinkCheck, deadSessionCause, type LinkDeadCause } from './session/LinkCheck.js';
-import { SessionLiveness, sessionDropped, characterListRole } from './session/SessionLiveness.js';
+import { SessionLiveness, sessionDropped, characterListRole, isLeftSessionEvent } from './session/SessionLiveness.js';
 import { ChargenDraftStore, decideChargenDraft, CHARGEN_DRAFT_OFFER_TEXT, type ChargenDraftOwner } from './session/ChargenResume.js';
 import { DrainHandover } from './session/DrainHandover.js';
 import { ResumeRunner, attemptFoundNoNetwork, documentVisibilitySource, windowOnlineSource } from './session/ResumeRunner.js';
@@ -489,7 +488,8 @@ import { startWeenieSideTables, skippedWeenieSideTables, wieldLocationFromMask a
 import { accountBannedText, connectionFailureRecovery } from './session/AccountBoot.js';
 import { characterMessageAccount } from './session/ServerAccountName.js';
 import { createSplitpea } from './ui/splitpea/SplitpeaPlugin.js';
-import { logOffCharacter, installUnloadSessionClose, ChatOptionsRepair } from './session/PlayerModuleSave.js';
+import { logOffCharacter, installUnloadSessionClose, ChatOptionsRepair, saveCharacterOption } from './session/PlayerModuleSave.js';
+import { PlayerModuleState } from './session/PlayerModuleState.js';
 import { DeferredLogOff, endCharacterSessionOutcome, isPlayerKiller, requestLogOff, type RequestLogOffDeps } from './session/LogoutFlow.js';
 import { createNetConnection } from './network/NetWorkerClient.js';
 import { ErrorReporter } from './telemetry/ErrorReporter.js';
@@ -1486,8 +1486,8 @@ async function main() {
     chargenStep: () => preworldChargenStep(),
     loginRefusals: loginRefusalMemory,
     browserId: pageBrowserId,
-    // OBS.visit-source — the referring site's host name only, on the first report.
-    source: visitSource(document.referrer, location.host),
+    // OBS.visit-source — the referring site's host name only (or a tagged link's ?from= word), on the first report.
+    source: visitSource(document.referrer, location.host, location.search),
   });
   preworldReporter.install(window, document);
   worldReporter = new WorldReporter({
@@ -4358,6 +4358,9 @@ async function main() {
     last: null as null | { peakY: number; airtime: number; launchHeight: number },
   };
   let isPlayerAirborne = false;
+  // What the flight carries between quanta, and where three stationary transitions stood the body (BodyMotion.air / held).
+  let airState: BodyMotion['air'] = null;
+  let heldInAir: BodyMotion['held'] = null;
   // GAP.7 — true falling. While airborne the character's feet track
   // airborneBaseY + playerWorldY (an ABSOLUTE height), not
   // groundY + playerWorldY: gluing the jump offset to live terrain
@@ -4372,12 +4375,13 @@ async function main() {
   const readBody = (): BodyMotion => ({
     airborne: isPlayerAirborne, baseY: airborneBaseY, offsetY: playerWorldY,
     velocityX: jumpVelocityX, velocityY: jumpVelocityY, velocityZ: jumpVelocityZ,
-    groundVelocity, slope: slopeContact, prevFeetY: prevGroundedFeetY,
+    groundVelocity, slope: slopeContact, prevFeetY: prevGroundedFeetY, air: airState, held: heldInAir,
   });
   const writeBody = (b: BodyMotion): void => {
     isPlayerAirborne = b.airborne; airborneBaseY = b.baseY; playerWorldY = b.offsetY;
     jumpVelocityX = b.velocityX; jumpVelocityY = b.velocityY; jumpVelocityZ = b.velocityZ;
     groundVelocity = b.groundVelocity; slopeContact = b.slope; prevGroundedFeetY = b.prevFeetY;
+    airState = b.air ?? null; heldInAir = b.held ?? null;
   };
   // Outdoor teleport arrival height awaiting ground resolution (GAP.7) —
   // if it turns out to be above the terrain, the arrival becomes a fall.
@@ -5105,15 +5109,9 @@ async function main() {
   /** Callback to send a GameAction to ACE server (generic — set in ACE connection block) */
   /** Sends one GameAction; false when the inventory-request gate refused it (CORE.17.k.c.a.a) — nothing went out. */
   let sendGameAction: ((actionType: GameActionType, payload: Uint8Array) => boolean) | null = null;
-  /** CORE.3.f — live CharacterOptions1/2 mirrors. Seeded from PlayerDescription
-   *  and bit-updated alongside every SetSingleCharacterOption we send, because
-   *  ACE's GameActionSetCharacterOptions APPLIES options1 (and options2 when
-   *  flagged) from the full options message — the chat-window options save
-   *  must carry the character's current values or it would clobber them.
-   *  null until a PlayerDescription supplies real values; the save is skipped
-   *  rather than risk overwriting server state with client defaults. */
-  let currentCharacterOptions1: number | null = null;
-  let currentCharacterOptions2: number | null = null;
+  /** CORE.3.f — the character's PlayerModule as the server holds it: the options words, shortcuts,
+   *  spell bars, component list and spellbook filter. Every full save sends all of it. */
+  const playerModule = new PlayerModuleState();
   /** Callback to send TargetedMeleeAttack/MissileAttack to ACE server */
   let sendAttackAction: ((targetGuid: number) => void) | null = null;
   /** BUG.combat-attack-charge-build — retail's ClientCombatSystem attack
@@ -5830,7 +5828,7 @@ async function main() {
   const placeInBackpack = (guid: number, toMainPack = false): boolean => {
     if (!sendGameAction || !aceCharGuid || !guid) return false;
     if (!placementReady()) return false;
-    const mainPreferred = toMainPack || characterOptionIsSet(0x29 /* MainPackPreferred */, currentCharacterOptions1 ?? 0, currentCharacterOptions2 ?? 0);
+    const mainPreferred = toMainPack || characterOptionIsSet(0x29 /* MainPackPreferred */, playerModule.options1 ?? 0, playerModule.options2 ?? 0);
     const shown = gameUI.getSelectedPackSlot() > 0 ? sidePackGuids[gameUI.getSelectedPackSlot()] ?? 0 : 0;
     const w = placementWorld();
     // RECON.inventory-grid-dat-cells.b.a — SendNotice_ShowPendingInPlayer first,
@@ -6610,6 +6608,8 @@ async function main() {
     jumpVelocityZ = 0;
     groundVelocity = null;
     slopeContact = initialSlopeContact();
+    airState = null;
+    bodyPlaced(movementServices.slide);
     prevGroundedFeetY = null;
     // BUG.6 — remember a pre-game teleport so the player's own CreateObject
     // can still start the game if it arrives without a usable position.
@@ -6911,7 +6911,9 @@ async function main() {
           jumpVelocityZ = 0;
           groundVelocity = null;
         }
-        slopeContact = initialSlopeContact(); // the next frame re-reads the contact plane
+        slopeContact = initialSlopeContact();
+        airState = null; // the next frame re-reads the contact plane
+        bodyPlaced(movementServices.slide);
         prevGroundedFeetY = null; // GAP.7 — re-seed walk-off tracking post-snap
         // BUG.outdoor-arrival-stale-feet-height — the snap is the newer placement and seeds the floor itself below: an
         // arrival still unresolved (terrain not loaded when it landed) must not keep reporting, searching from, or
@@ -7183,6 +7185,8 @@ async function main() {
     jumpVelocityZ = 0;
     groundVelocity = null;
     slopeContact = initialSlopeContact();
+    airState = null;
+    bodyPlaced(movementServices.slide);
     prevGroundedFeetY = null;
     // UI: panels, overlays (a session back at AuthConnected must not ship
     // GameActions — ACE only accepts them WorldConnected).
@@ -7273,25 +7277,18 @@ async function main() {
     // one dword; the AC1999 server stores it as options_).
     onCharacterOptionBits: (mask: number, value: boolean) => {
       if (mask === 0x4000) CameraController.setRightClickMouseLook(gameUI.optionOn('rightClickMouselook'));
-      if (currentCharacterOptions1 === null) return; // no PlayerDescription yet: never send a guessed word
-      currentCharacterOptions1 = (value ? currentCharacterOptions1 | mask : currentCharacterOptions1 & ~mask) >>> 0;
-      gameActions.setCharacterOptionsWord(currentCharacterOptions1);
+      if (playerModule.options1 === null) return; // no PlayerDescription yet: never send a guessed word
+      playerModule.options1 = (value ? playerModule.options1 | mask : playerModule.options1 & ~mask) >>> 0;
+      gameActions.setCharacterOptionsWord(playerModule.options1);
     },
     onCharacterOptionToggle: (option: number, value: boolean) => {
-      gameActions.setCharacterOption(option, value);
-      // CORE.3.f — keep the CharacterOptions1/2 mirrors current so the
-      // full SetCharacterOptions message (chat-window options save) sends
-      // accurate values instead of stale login-time bits.
-      const bitMap = CHARACTER_OPTION_BIT_MAP[option];
-      if (bitMap?.field === 1 && currentCharacterOptions1 !== null) {
-        currentCharacterOptions1 = (value
-          ? currentCharacterOptions1 | bitMap.mask
-          : currentCharacterOptions1 & ~bitMap.mask) >>> 0;
-      } else if (bitMap?.field === 2 && currentCharacterOptions2 !== null) {
-        currentCharacterOptions2 = (value
-          ? currentCharacterOptions2 | bitMap.mask
-          : currentCharacterOptions2 & ~bitMap.mask) >>> 0;
-      }
+      saveCharacterOption(option, value, {
+        module: playerModule,
+        sendSingle: (o, v) => gameActions.setCharacterOption(o, v), // updates playerModule once sent
+        markChatOptionsDirty: () => gameUI.markChatOptionsDirty(),
+        flushChatOptionsSave: () => gameUI.flushChatOptionsSave(),
+      });
+      if (value) gameUI.turnOffExcludedOption(option);
       // FAITHFUL.373 — also push local-effect state for options whose
       // behavior is client-rendered (not just server-persisted). Without
       // this, the toggle would round-trip to the DB but the player would
@@ -7321,18 +7318,15 @@ async function main() {
     // next login's PlayerDescription (GameActionSetCharacterOptions.cs:183-191).
     onSaveChatWindowOptions: (data) => {
       if (!sendGameAction) return; // solo mode — localStorage stand-in still applies
-      if (currentCharacterOptions1 === null) {
-        // No PlayerDescription yet — sending would clobber the server's
-        // CharacterOptions1 with a guess (same hazard ACE guards against
-        // via FirstEnterWorldDone). Skip; the next dirty re-arms the timer.
-        console.warn('[AC] Chat-window options save skipped — no CharacterOptions1 baseline yet');
+      const fields = playerModule.saveFields(data);
+      if (!fields) {
+        // No PlayerDescription yet, or one we could not read to the end of its
+        // module: sending would overwrite the server's copy with a guess (the
+        // hazard ACE guards against via FirstEnterWorldDone).
+        console.warn('[AC] Chat-window options save skipped — the stored PlayerModule was not read');
         return;
       }
-      sendGameAction(GameActionType.SetCharacterOptions, buildSetCharacterOptionsPayload({
-        options1: currentCharacterOptions1,
-        ...(currentCharacterOptions2 !== null ? { options2: currentCharacterOptions2 } : {}),
-        gameplayOptions: serializeGameplayOptions(data),
-      }));
+      sendGameAction(GameActionType.SetCharacterOptions, buildSetCharacterOptionsPayload(fields));
       console.log('[AC] Sent chat-window options (PlayerModule GameplayOptions blob) to server');
     },
     // CORE.15 — contracts-pane Abandon button. Wire format per ACE
@@ -7741,7 +7735,7 @@ async function main() {
         ready: refusalWithDetail(inventoryLockDetail, () => inventoryRequests.isPlayerReadyToMakeInventoryRequest(false, (text) => gameUI.displayErrorText(text))),
         dragAmount: split.amount,
         splitPartial: split.partial,
-        dragItemOnPlayerOpensSecureTrade: gameUI.eraSupports('secureTrade') && characterOptionIsSet(0x17 /* DragItemOnPlayerOpensSecureTrade */, currentCharacterOptions1 ?? 0, currentCharacterOptions2 ?? 0),
+        dragItemOnPlayerOpensSecureTrade: gameUI.eraSupports('secureTrade') && characterOptionIsSet(0x17 /* DragItemOnPlayerOpensSecureTrade */, playerModule.options1 ?? 0, playerModule.options2 ?? 0),
         playerOnGround: !isPlayerAirborne,
         groundObjectId: openContainerGuid,
         text: eraRules.placementText,
@@ -8066,7 +8060,7 @@ async function main() {
         ready: refusalWithDetail(inventoryLockDetail, () => inventoryRequests.isPlayerReadyToMakeInventoryRequest(false, (text) => gameUI.displayErrorText(text))),
         dragAmount: split.amount,
         splitPartial: split.partial,
-        dragItemOnPlayerOpensSecureTrade: gameUI.eraSupports('secureTrade') && characterOptionIsSet(0x17 /* DragItemOnPlayerOpensSecureTrade */, currentCharacterOptions1 ?? 0, currentCharacterOptions2 ?? 0),
+        dragItemOnPlayerOpensSecureTrade: gameUI.eraSupports('secureTrade') && characterOptionIsSet(0x17 /* DragItemOnPlayerOpensSecureTrade */, playerModule.options1 ?? 0, playerModule.options2 ?? 0),
         playerOnGround: !isPlayerAirborne,
         groundObjectId: openContainerGuid,
         text: eraRules.placementText,
@@ -9400,6 +9394,17 @@ async function main() {
     language: langDb?.totalIterations ?? 0,
   };
   let aceCharList: CharacterListData | null = null;
+  /** The character of the last CharacterDelete sent, until the list that follows its confirmation. */
+  let deletingCharGuid: number | null = null;
+  /** Character select again, on the list in hand. */
+  const redrawCharacterSelect = (): void => {
+    if (!aceCharList) return;
+    gameUI.showCharacterSelect(aceCharList.characters.map(c => ({
+      id: c.id.toString(),
+      name: c.name,
+      deleteTime: c.deleteTime,
+    } as CharacterSlot)), aceCharList.slotCount);
+  };
   let aceCharGuid: number | null = null;
   // The character entering / in the world, for the Claude relay's state (AGENT.hosted-mcp-connector).
   let worldCharacterName: string | null = null;
@@ -11931,9 +11936,11 @@ async function main() {
         loginCompleteNotifier.notePlayerDescriptionFrom(desc);
         if (!desc) {
           console.warn('[PlayerDesc] Full parser failed — using raw-extracted properties only');
+          playerModule.clear(); // never the last character's
           gameUI.playerDescriptionReceived(playerState, xpTable?.characterLevelXpList);
           return;
         }
+        playerModule.load(desc); // first: the restores below send game actions that change it
         console.log(`[PlayerDesc] Parsed: name="${desc.name}" level=${desc.level} XP=${desc.totalExperience}`);
 
         // Set name and level
@@ -12257,7 +12264,7 @@ async function main() {
           // list is unbounded (a linked list), so nothing is cut at 9; short
           // pages are padded to the 9-slot shape older callers expect.
           const { slots: spellBarSlots, removed: prunedFavorites, restored: restoredSpells } = restoreSpellBars(
-            desc.spellBars, (id) => magicController.isSpellKnown(id), (id) => magicController.getSpell(id),
+            desc, (id) => magicController.getSpell(id),
             // BUG.ac1999-spell-tabs — only the era's tabs are read (1999: the one bar).
             eraRules.spellBarTabs,
           );
@@ -12297,15 +12304,13 @@ async function main() {
         // onSaveChatWindowOptions) and apply the server-persisted
         // chat-window options blob (PlayerModule GameplayOptions —
         // positions/sizes/visibility/filters/titles/opacities).
-        if (desc.characterOptions1 !== -1) currentCharacterOptions1 = desc.characterOptions1 >>> 0;
-        if (desc.characterOptions2 !== -1) currentCharacterOptions2 = desc.characterOptions2 >>> 0;
         // SWEEP1999.character — bits the era's client could never change (1999: fellowship XP / loot
         // sharing) go back to its value once, sent whole on 0x1A1 like the option toggles.
-        if (currentCharacterOptions1 !== null) {
-          const fixed = correctedOptionsWord(currentCharacterOptions1, gameUI.clientProfile.optionsWordFix);
+        if (playerModule.options1 !== null) {
+          const fixed = correctedOptionsWord(playerModule.options1, gameUI.clientProfile.optionsWordFix);
           if (fixed !== null) {
-            console.log(`[AC] options word 0x${currentCharacterOptions1.toString(16)} → 0x${fixed.toString(16)} (era-fixed bits)`);
-            currentCharacterOptions1 = fixed;
+            console.log(`[AC] options word 0x${playerModule.options1.toString(16)} → 0x${fixed.toString(16)} (era-fixed bits)`);
+            playerModule.options1 = fixed;
             gameActions.setCharacterOptionsWord(fixed);
           }
         }
@@ -14306,6 +14311,12 @@ async function main() {
         // char-select screen has no chat window). The old English line here
         // was invented.
         console.log('[AC] ACE: CharacterDelete acknowledged');
+        // BUG.gdl-delete-stale-slot — the older GDL sends no list after it: the row goes now.
+        const remaining = gameStarted || !aceCharList ? null : charactersAfterDeleteConfirmed(aceCharList.characters, deletingCharGuid);
+        if (remaining && aceCharList) {
+          aceCharList = { ...aceCharList, characters: remaining };
+          redrawCharacterSelect();
+        }
       },
       onCharacterLogOff: () => {
         // ASSESS — 0xF653 S2C is only sent from ACE
@@ -15258,6 +15269,7 @@ async function main() {
       // GAP.client-busy-cursor-count — IncrementBusyCount after every Use /
       // UseWithTarget (ItemHolder::UseObject / TargetAcquired) and Buy / Sell
       // (gmVendorUI) send; the server's UseDone releases it.
+      playerModule.actionSent(actionType, payload);
       busyCount.noteActionSent(actionType);
       // CORE.17.k.c.a — the UIAttempt* record after CM_Inventory::Event_*
       // (UIAttemptMerge @ 0058d770 … UIAttemptGive @ 0058d620): which object
@@ -15369,7 +15381,7 @@ async function main() {
         selectedGuid: currentTargetGuid ?? 0,
         attackable: !!useTarget && isObjectAttackable(useTarget, serverObjectManager?.playerDescFlags ?? 0),
         peaceMode: !combatController.isInCombat,
-        confirmVolatileRare: characterOptionIsSet(0x2d /* ConfirmVolatileRareUse */, currentCharacterOptions1 ?? 0, currentCharacterOptions2 ?? 0),
+        confirmVolatileRare: characterOptionIsSet(0x2d /* ConfirmVolatileRareUse */, playerModule.options1 ?? 0, playerModule.options2 ?? 0),
         selectionCompatible: false,
         // SWEEP1999.commands (HC-12) — the stance the 1999 attack / Cast hints read (eraRules.useObject).
         combatStance: combatController.mode === CombatMode.Magic ? 'magic' as const
@@ -15988,7 +16000,8 @@ async function main() {
       // BUG.chat-history-leaks-across-characters — re-scope the chat
       // recall buffer to this character before any chat can be sent,
       // since GameUI outlives character switches within one session.
-      gameUI.setChatHistoryScope(aceAccount, slot.name);
+      gameUI.setChatHistoryScope(aceAccount, slot.name, chargenWorldKey(connectUrl));
+      playerModule.clear(); // the last character's, until this one's PlayerDescription
       worldCharacterName = slot.name;
       // (noteEnterWorldRequested above also remembers the choice for a
       // reconnect resume and clears any pending logout intent.)
@@ -16021,6 +16034,7 @@ async function main() {
         console.warn(`[AC] ACE: delete — guid 0x${guid.toString(16)} not in character list`);
         return false;
       }
+      deletingCharGuid = guid;
       aceConnection.sendMessage(buildCharacterDelete(characterMessageAccount(aceServerAccount, aceAccount), slotIndex), GameMessageGroup.UIQueue);
       console.log(`[AC] ACE: Sent CharacterDelete slot=${slotIndex} guid=0x${guid.toString(16)}`);
       return true;
@@ -16073,11 +16087,7 @@ async function main() {
       // UX.chargen-resume — the player left chargen on purpose: no draft comes back.
       chargenDrafts.clear();
       if (!aceCharList) return; // GameUI falls back to the set it last showed
-      gameUI.showCharacterSelect(aceCharList.characters.map(c => ({
-        id: c.id.toString(),
-        name: c.name,
-        deleteTime: c.deleteTime,
-      } as CharacterSlot)), aceCharList.slotCount);
+      redrawCharacterSelect();
       console.log('[AC] ACE: chargen exit — back to character select');
     };
 
@@ -16249,17 +16259,12 @@ async function main() {
 
     // ── The retail command system (chat/commands/, docs/retail-commands/) ──
     const charOption = (field: 1 | 2, mask: number): boolean => {
-      const word = field === 1 ? currentCharacterOptions1 : currentCharacterOptions2;
+      const word = field === 1 ? playerModule.options1 : playerModule.options2;
       return word !== null && (word & mask) !== 0;
     };
     /** A CharacterOption's local half (the bit mirror + its client effect), as the Options panel applies it. */
     const applyCharacterOptionLocally = (option: number, value: boolean): void => {
-      const bit = CHARACTER_OPTION_BIT_MAP[option];
-      if (bit?.field === 1 && currentCharacterOptions1 !== null) {
-        currentCharacterOptions1 = (value ? currentCharacterOptions1 | bit.mask : currentCharacterOptions1 & ~bit.mask) >>> 0;
-      } else if (bit?.field === 2 && currentCharacterOptions2 !== null) {
-        currentCharacterOptions2 = (value ? currentCharacterOptions2 | bit.mask : currentCharacterOptions2 & ~bit.mask) >>> 0;
-      }
+      playerModule.setOption(option, value);
       const key = Object.entries(GameUI.OPTIONS_TO_CHARACTER_OPTION).find(([, code]) => code === option)?.[0];
       if (key) gameUI.setCharacterOptionLocal(key, value);
       if (option === 0x33 /* LockUI */) { LayoutRenderer.setUILocked(value); gameUI.updateRadarLockedStatus(); }
@@ -16426,15 +16431,8 @@ async function main() {
         return true;
       },
       readCommandFile: () => null,
-      saveUiLayout: (name) => {
-        try { localStorage.setItem(`ac_ui_state${name ? ':' + name : ''}`, JSON.stringify(gameUI.getUIState())); } catch { /* storage unavailable */ }
-      },
-      loadUiLayout: (name) => {
-        try {
-          const raw = localStorage.getItem(`ac_ui_state${name ? ':' + name : ''}`);
-          if (raw) gameUI.setUIState(JSON.parse(raw));
-        } catch { /* missing or corrupt: retail fails silently */ }
-      },
+      saveUiLayout: (name) => gameUI.saveScreenLayout(name),
+      loadUiLayout: (name) => gameUI.loadScreenLayout(name),
       uiLocked: () => !!gameUI.optionsSettings.lockUI,
       setLockUI: (locked) => applyCharacterOptionLocally(0x33, locked),
       // TELEMETRY.objsend-diagnostics — a server command line went out as Talk (only @objsend is reported).
@@ -19574,7 +19572,7 @@ async function main() {
         agentAttached: () => agentApiExposed || tabRelay.on,
         appraisal: (guid) => examined.get(guid) ?? null,
         appraisalData: (guid) => agentItemRecord(guid),
-        playerOption: (code) => (currentCharacterOptions1 === null || currentCharacterOptions2 === null ? undefined : characterOptionIsSet(code, currentCharacterOptions1, currentCharacterOptions2)),
+        playerOption: (code) => (playerModule.options1 === null || playerModule.options2 === null ? undefined : characterOptionIsSet(code, playerModule.options1, playerModule.options2)),
         raise: (stat, upTo) => gameUI.agentRaise(stat, upTo),
         trainSkill: (skill) => gameUI.agentTrainSkill(skill),
         // Retail's Stop Moving action (ACT.StopMoving → CameraController.stopMoving: TakeControlFromServer, which
@@ -19662,7 +19660,7 @@ async function main() {
           const collision = (inDungeon ? dungeonCollision : outdoorCollision) ?? outdoorCollision;
           const { x, z, floorY } = collision.withMoveState(agentBody(inDungeon, a.x, a.z, from.z), () => probeWalk({
             step: (px, pz, feet, dx, dz, dt, quantum) => stepPlayerMovement(
-              { x: px, z: pz, floorY: feet, inDungeon, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, slideVelocity: null },
+              { x: px, z: pz, floorY: feet, inDungeon, airborne: false, slideVelocity: null },
               dx, dz, dt, { ...services, quantum },
             ),
             ground: (px, pz, nx, nz, feet) => bodyGroundY(inDungeon, px, pz, nx, nz, floorSearchFromY(null, feet, collision.lastStepUp ?? 0), feet, feet),
@@ -19672,8 +19670,8 @@ async function main() {
           return { x: g.x, y: g.y, z: floorY };
         },
         // AGENT.walk-drops-jumps — the jump physics the walk plans with (agent/jumpPlan.ts): the floor
-        // under a point, one airborne transition of the body at its feet height (the airborne branch of
-        // stepPlayerMovement, as a jump moves it), and a standing long jump's launch for this player.
+        // under a point, how far a body in the air gets at that height (airGlide) and how high it can rise
+        // (airRise), and a standing long jump's launch for this player.
         navFloor: (x, y, fromZ) => {
           const { inDungeon, toWorld, services } = agentNav();
           const w = toWorld(x, y);
@@ -19689,26 +19687,22 @@ async function main() {
           if (height === null) return null;
           return { sea: waterMap.blockWaterTypeAt(x, y) === LandWaterType.EntirelyWater, steep: !terrainCollision.isWalkable(x, y), wade: waterMap.waterDepthAt(x, y), height };
         },
-        // BUG.jump-through-ceiling — the rise the live frame stops under a ceiling (advanceAirborneFrame).
         navCeiling: (x, y, fromZ, toZ) => {
-          const { inDungeon, toWorld } = agentNav();
+          const { inDungeon, toWorld, services } = agentNav();
           const w = toWorld(x, y);
           const collision = inDungeon ? dungeonCollision : outdoorCollision;
-          return collision?.withMoveState(agentBody(inDungeon, w.x, w.z, fromZ), () => collision.riseLimit(w.x, w.z, fromZ, toZ)) ?? null;
+          return collision?.withMoveState(agentBody(inDungeon, w.x, w.z, fromZ), () => airRise({ x: w.x, z: w.z, feetY: fromZ, inDungeon }, toZ, services)) ?? null;
         },
         navAirStep: (from, dx, dy) => {
           const { inDungeon, toWorld, toGlobal, services } = agentNav();
           const a = toWorld(from.x, from.y);
           const collision = (inDungeon ? dungeonCollision : outdoorCollision) ?? outdoorCollision;
-          const step = collision.withMoveState(agentBody(inDungeon, a.x, a.z, from.z), () => stepPlayerMovement(
-            { x: a.x, z: a.z, floorY: from.z, inDungeon, airborne: true, jumpVelocityX: dx, jumpVelocityZ: dy, slideVelocity: null },
-            0, 0, 1, services,
-          ));
+          const step = collision.withMoveState(agentBody(inDungeon, a.x, a.z, from.z), () => airGlide({ x: a.x, z: a.z, feetY: from.z, inDungeon }, dx, dy, services));
           return toGlobal(step.x, step.z);
         },
         // BUG.planner-live-jump-gap — one planned flight in the frame loop's own physics: one set of collision services
-        // (one sliding normal, as movementServices.slide across frames), the airborne step and the landing's coast
-        // (stepPlayerMovement's groundVelocity) the frame loop runs, and its ground (bodyGroundY).
+        // (one sliding normal, as movementServices.slide across frames), the quantum in the air (flyBody) and the
+        // landing's coast (stepPlayerMovement's groundVelocity) the frame loop runs, and its ground (bodyGroundY).
         navFlight: () => {
           const { inDungeon, toWorld, toGlobal, services } = agentNav();
           const collision = (inDungeon ? dungeonCollision : outdoorCollision) ?? outdoorCollision;
@@ -19720,15 +19714,20 @@ async function main() {
             return collision.withMoveState(st ??= agentBody(inDungeon, w.x, w.z, feet), fn);
           };
           return {
-            air: (from, dx, dy) => own(from, from.z, () => {
-              const a = toWorld(from.x, from.y);
-              const step = stepPlayerMovement({ x: a.x, z: a.z, floorY: from.z, inDungeon, airborne: true, jumpVelocityX: dx, jumpVelocityZ: dy, slideVelocity: null }, 0, 0, 1, services);
-              return toGlobal(step.x, step.z);
+            air: (body, at, dt) => own(at, body.baseY + body.offsetY, () => {
+              const a = toWorld(at.x, at.y);
+              const f = flyBody(body, a, dt, services, {
+                inDungeon, gravity: GRAVITY, hitGround: () => {},
+                lostGround: (x, z, feet) => bodyGroundY(inDungeon, a.x, a.z, x, z, floorSearchFromY(null, feet, 0), feet, feet),
+              });
+              const g = toGlobal(f.x, f.z);
+              if (body.held) body.held = { ...body.held, x: g.x, z: g.y };
+              return { ...f, x: g.x, z: g.y };
             }),
             coast: (from, v, dt) => own(from, from.z, () => {
               const a = toWorld(from.x, from.y);
               const step = stepPlayerMovement(
-                { x: a.x, z: a.z, floorY: from.z, inDungeon, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, slideVelocity: null, groundVelocity: { x: v.x, z: v.y } },
+                { x: a.x, z: a.z, floorY: from.z, inDungeon, airborne: false, slideVelocity: null, groundVelocity: { x: v.x, z: v.y } },
                 0, 0, dt, services,
               );
               const g = toGlobal(step.x, step.z);
@@ -19925,7 +19924,7 @@ async function main() {
           return Math.max(0, playerState.itemsCapacity - inMain);
         },
         lootSets: () => pluginLootSets(agentApi.routine.loadedProfile, () => gameUI.automationStandbyProfile()),
-        playerOption: (code) => (currentCharacterOptions1 === null || currentCharacterOptions2 === null ? undefined : characterOptionIsSet(code, currentCharacterOptions1, currentCharacterOptions2)),
+        playerOption: (code) => (playerModule.options1 === null || playerModule.options2 === null ? undefined : characterOptionIsSet(code, playerModule.options1, playerModule.options2)),
         // The Options panel's own toggle: the server's SetCharacterOption, the mirrors, the panel and its local effects.
         setPlayerOption: (code, on) => { gameUI.callbacks.onCharacterOptionToggle?.(code, on); applyCharacterOptionLocally(code, on); return true; },
         characters: () => gameUI.characterSelectList().map((c) => c.name),
@@ -20279,6 +20278,8 @@ async function main() {
       // this branch used to print was an invented client diagnostic.
       // ClientConnection already logs the timeout to the console.
       if ((event.type as string) === 'serverTimeout') return;
+      // The World box or an Exit Game left this session for the launcher: what it still delivers draws nothing there.
+      if (isLeftSessionEvent(event.type, launcherActive)) return;
       // UX.slow-server-waiting-line — the slow-server line follows the attempt: an answer, the list, or
       // its end. First, so the char_list / login_refused sent below read the line the attempt ended with.
       slowServerLine.onConnectionEvent(event);
@@ -20306,9 +20307,6 @@ async function main() {
           break;
 
         case 'serverName': {
-          // Exit Game's logoff left for the launcher: ACE's post-logoff
-          // ServerName would re-render char select over it (setWorldName).
-          if (launcherActive) break;
           // VISUAL.79/.149 — the ServerName (0xF7E1) world identity, previously
           // dropped. Plumb it to the char-select world plate. One-time console
           // log validates the parse (NOT an in-game chat line — diagnostic only).
@@ -20324,8 +20322,6 @@ async function main() {
           break;
 
         case 'characterList': {
-          // Same for the post-logoff CharacterList (Session.cs:272).
-          if (launcherActive) break;
           aceCharList = parseCharacterList(event.data as Uint8Array);
           // UX.chargen-resume — the AC1999 server sends every login's list twice (a sequence probe after
           // its news, SessionLiveness.characterListRole): a repeat over chargen keeps chargen.
@@ -20385,7 +20381,9 @@ async function main() {
           // The pending FINISH made the character: its row selected, never a second create.
           if (draftAction.kind === 'created') gameUI.noteSelectedAvatar(draftAction.slotId);
           // A list after the connecting screen starts from the default pick; the resumes keep theirs.
-          const keepSelectedId = draftAction.kind === 'created' ? draftAction.slotId : charSelectResumeSelection;
+          // The list after a delete keeps the deleted (now pending) character selected, as before its row went.
+          const keepSelectedId = draftAction.kind === 'created' ? draftAction.slotId : charSelectResumeSelection ?? deletingCharGuid?.toString();
+          deletingCharGuid = null;
           gameUI.showCharacterSelect(characterSlots, aceCharList.slotCount, { selectId: keepSelectedId });
           console.log(`[AC] ACE: ${characterSlots.length} character(s) on ${aceCharList.accountName}`);
           if (charSelectResume) {
@@ -20524,7 +20522,8 @@ async function main() {
               // floaty-window positions, the PlayerModule's chat options) was set only by a
               // character-select entry, so a character entered straight from creation kept the
               // last character's (BUG.chat-history-leaks-across-characters) or the unscoped one.
-              gameUI.setChatHistoryScope(aceAccount, response.characterName ?? '');
+              gameUI.setChatHistoryScope(aceAccount, response.characterName ?? '', chargenWorldKey(connectUrl));
+              playerModule.clear();
               gameUI.noteWorldSessionStart();
               preworldReporter?.enterRequested();
               sendEnterWorldRequest();
@@ -20590,13 +20589,7 @@ async function main() {
           if (data.verificationOk && aceCharList) {
             const entry = aceCharList.characters.find(c => c.id === data.objectGuid);
             if (entry) entry.deleteTime = 0;
-            if (!gameStarted) {
-              gameUI.showCharacterSelect(aceCharList.characters.map(c => ({
-                id: c.id.toString(),
-                name: c.name,
-                deleteTime: c.deleteTime,
-              } as CharacterSlot)), aceCharList.slotCount);
-            }
+            if (!gameStarted) redrawCharacterSelect();
           }
           break;
         }
@@ -21979,6 +21972,41 @@ async function main() {
       let quantumFromX = playerWorldX, quantumFromZ = playerWorldZ;
       let playerGroundY: number | null = null;
       let groundY = 0;
+      // The quantum's flight when it ran in the air (flyBody), for its settling.
+      let flown: FlownQuantum | null = null;
+      /** The ground the frame's search finds under the body from its feet at `feetY` (bodyGroundY). */
+      const groundUnder = (feetY: number, stepBias: number): number | null => {
+        const arrivalZ = playerInDungeon ? null : pendingTeleportArrivalZ;
+        return bodyGroundY(playerInDungeon, quantumFromX, quantumFromZ, playerWorldX, playerWorldZ,
+          floorSearchFromY(arrivalZ, feetY, stepBias), lastFloorAwareGroundY, arrivalZ ?? feetY);
+      };
+      /**
+       * One quantum of the body in the air (BUG.airborne-hand-made-collision, player/BodyQuantum.ts flyBody): gravity and
+       * the momentum through one 3-D transition. `launch`: the quantum it left the ground in, already moved sideways.
+       */
+      const flyQuantum = (stepDt: number, launch: boolean, pull: { x: number; z: number } | null): void => {
+        const body = readBody();
+        flown = flyBody(body, { x: playerWorldX, z: playerWorldZ }, stepDt, movementServices, {
+          inDungeon: playerInDungeon, gravity: GRAVITY, pull, launch,
+          lostGround: (x, z, feetY) => bodyGroundY(playerInDungeon, playerWorldX, playerWorldZ, x, z, floorSearchFromY(null, feetY, 0), lastFloorAwareGroundY, feetY)
+            ?? frameGroundFallback(null, outdoorCollision.originRestHeight),
+          // The animation's HitGround waits for the settling: a jump key let go in this quantum was let go in the air.
+          hitGround: () => { hitGroundDue = true; },
+        });
+        writeBody(body);
+        playerWorldX = flown.x;
+        playerWorldZ = flown.z;
+        // FAITHFUL.596 verification telemetry — peak height + airtime of the current jump for acDebug.jumpStats()
+        // (the peak must equal the launch formula's h).
+        jumpTelemetry.peakY = Math.max(jumpTelemetry.peakY, flown.peakY);
+        jumpTelemetry.airtime += stepDt;
+        if (flown.landedY !== null) {
+          jumpTelemetry.last = { peakY: jumpTelemetry.peakY, airtime: jumpTelemetry.airtime, launchHeight: jumpTelemetry.launchHeight };
+          jumpTelemetry.peakY = 0;
+          jumpTelemetry.airtime = 0;
+        }
+      };
+      let hitGroundDue = false;
 
       /** What the character animates by: the server's MoveTo while one drives it, else the keys. */
       const playerAnimInput = () => (playerMoveToDrive ? approachAnimInput(cameraController, playerMoveToDrive) : cameraController);
@@ -21996,38 +22024,43 @@ async function main() {
         const stuck = playerSticky.step(stepDt);
         if (stuck) frameStuck = true;
 
-        // DEBT.main-ts-extractions — the substep's movement (jump momentum /
-        // dungeon + outdoor wall-slide / GAP.5 slope / GAP.6 water / creature
-        // push) is player/OutdoorMovement.stepPlayerMovement. The airborne
-        // step is now collided too (ACE: every transition — LandCell.cs:54-58).
+        // DEBT.main-ts-extractions — the substep's movement (dungeon + outdoor
+        // wall-slide / GAP.5 slope / GAP.6 water / creature push) is
+        // player/OutdoorMovement.stepPlayerMovement; in the air, flyQuantum.
         // TELEM.unasked-move-body-trail — what this step runs into (`hit`): the collider names it.
         const stepCollider = playerInDungeon ? dungeonCollision : outdoorCollision;
         if (stepCollider) stepCollider.blockedBy = null;
         const stepSliding = movementServices.slide?.slidingNormal != null;
-        const stepFromX = playerWorldX, stepFromZ = playerWorldZ, stepAirborne = isPlayerAirborne;
-        const stepAskX = (stuck ? stuck.x : stepAirborne ? 0 : camPos.x - prevCamX) + (stepAirborne ? jumpVelocityX * stepDt : 0);
-        const stepAskZ = (stuck ? stuck.y : stepAirborne ? 0 : camPos.z - prevCamZ) + (stepAirborne ? jumpVelocityZ * stepDt : 0);
+        const stepFromX = playerWorldX, stepFromZ = playerWorldZ, inAir = isPlayerAirborne;
+        const stepAskX = (stuck ? stuck.x : inAir ? 0 : camPos.x - prevCamX) + (inAir ? jumpVelocityX * stepDt : 0);
+        const stepAskZ = (stuck ? stuck.y : inAir ? 0 : camPos.z - prevCamZ) + (inAir ? jumpVelocityZ * stepDt : 0);
+        const pull = stuck ? { x: stuck.x, z: stuck.y } : null;
+        const reportStep = (lost: number): void => {
+          const hitKey = stepCollider?.blockedBy ?? null;
+          portalUseReporter?.bodyStep(hitKey, lost, stepSliding, playerInDungeon,
+            hitKey === null ? null : stepCollider!.sourceObjectId(hitKey), playerWorldX, playerWorldZ);
+        };
+        if (inAir) {
+          if (camPos.x !== prevCamX || camPos.z !== prevCamZ) frameInputMoved = true;
+          camPos.x = prevCamX;
+          camPos.z = prevCamZ;
+          flyQuantum(stepDt, false, pull);
+          reportStep(Math.hypot(stepAskX - (playerWorldX - stepFromX), stepAskZ - (playerWorldZ - stepFromZ)));
+          return;
+        }
         const step = stepPlayerMovement(
           {
-            // In the air the body collides where it is (airborneReferenceY), not on the floor below.
-            x: playerWorldX, z: playerWorldZ, floorY: airborneReferenceY(isPlayerAirborne, airborneBaseY, playerWorldY, lastFloorAwareGroundY),
-            inDungeon: playerInDungeon, airborne: isPlayerAirborne,
-            jumpVelocityX, jumpVelocityZ, pull: stuck ? { x: stuck.x, z: stuck.y } : null,
-            slideVelocity: isPlayerAirborne ? null : slopeContact.velocity,
-            groundVelocity: isPlayerAirborne || slopeContact.velocity ? null : groundVelocity,
+            x: playerWorldX, z: playerWorldZ, floorY: lastFloorAwareGroundY, inDungeon: playerInDungeon, pull,
+            slideVelocity: slopeContact.velocity,
+            groundVelocity: slopeContact.velocity ? null : groundVelocity,
           },
           camPos.x - prevCamX, camPos.z - prevCamZ, stepDt, movementServices,
         );
         playerWorldX = step.x;
         playerWorldZ = step.z;
-        if (portalUseReporter) {
-          // A slide down a steep face moves by its own velocity, not the keys: only a named blocker counts there.
-          const lost = step.slide ? 0 : Math.hypot(
-            stepAskX + (step.coastMoved?.x ?? 0) - (step.x - stepFromX), stepAskZ + (step.coastMoved?.z ?? 0) - (step.z - stepFromZ));
-          const hitKey = stepCollider?.blockedBy ?? null;
-          portalUseReporter.bodyStep(hitKey, lost, stepSliding, playerInDungeon,
-            hitKey === null ? null : stepCollider!.sourceObjectId(hitKey), step.x, step.z);
-        }
+        // A slide down a steep face moves by its own velocity, not the keys: only a named blocker counts there.
+        reportStep(step.slide ? 0 : Math.hypot(
+          stepAskX + (step.coastMoved?.x ?? 0) - (step.x - stepFromX), stepAskZ + (step.coastMoved?.z ?? 0) - (step.z - stepFromZ)));
         if (step.groundVelocity !== undefined) groundVelocity = step.groundVelocity;
         if (step.coastMoved) { frameCoastX += step.coastMoved.x; frameCoastZ += step.coastMoved.z; }
         if (step.slide) slopeContact = noteSlideStep(slopeContact, step.slide);
@@ -22043,6 +22076,8 @@ async function main() {
         let dtMove = 0;
         for (const s of steps) dtMove += s;
         playerMoveToDrive = null;
+        // A quantum that began in the air stays the momentum's, the one it landed in too.
+        const inAir = isPlayerAirborne || flown !== null;
         if (playerMoveTo?.isMovingTo()) {
           // A movement key-down takes control back and cancels the MoveTo
           // (CameraController.takeControlFromServer → onTakeControlFromServer);
@@ -22062,13 +22097,12 @@ async function main() {
               const moved = stepMoveToMotion(
                 {
                   x: playerWorldX, z: playerWorldZ, floorY: lastFloorAwareGroundY,
-                  inDungeon: playerInDungeon, airborne: isPlayerAirborne,
-                  jumpVelocityX, jumpVelocityZ,
-                  slideVelocity: isPlayerAirborne ? null : slopeContact.velocity,
+                  inDungeon: playerInDungeon, airborne: inAir,
+                  slideVelocity: inAir ? null : slopeContact.velocity,
                 },
                 cameraController.playerYaw, speed, steps, { ...movementServices, quantum: moveToQuantum },
               );
-              if (!isPlayerAirborne && !slopeContact.velocity) {
+              if (!inAir && !slopeContact.velocity) {
                 const hitKey = walkCollider?.blockedBy ?? null;
                 portalUseReporter?.bodyStep(hitKey,
                   speed * dtMove - Math.hypot(moved.x - playerWorldX, moved.z - playerWorldZ), walkSliding, playerInDungeon,
@@ -22090,37 +22124,37 @@ async function main() {
 
       /**
        * The contact one quantum ends with (SetPositionInternal): the ground under it, a slide or a walk-off, a jump's
-       * release (the frame's first quantum only), then the fall and the landing. player/BodyQuantum.ts.
+       * release (the frame's first quantum only). A quantum in the air has its own contact (flyBody). player/BodyQuantum.ts.
        */
       const settleQuantum = (steps: readonly number[], first: boolean): void => {
         const hitGround = (): void => { animController?.onLanded(); };
-        // Ground height at player position — use dungeon floor when inside a dungeon,
-        // otherwise sample terrain heightmap with building floor override.
-        // Surface building floors (from interior cell geometry) take priority over
-        // terrain height so the player walks on building floors and stairs.
-        // Ground height: dungeons use BSP floor detection (handles stairs),
-        // outdoors use terrain heightmap.
-        // When the wall-collision pass resolved a hit via step-up, bias the
-        // floor-search reference upward so findFloorHeight picks the elevated
-        // step floor rather than the old floor that still overlaps the new XZ
-        // (e.g. a foundation slab extending under the staircase).
-        const stepBias = playerInDungeon
-          ? (dungeonCollision?.lastStepUp ?? 0)
-          : outdoorCollision.lastStepUp;
-        // A pending teleport arrival searches from the arrival height (outdoorGround.ts).
-        const floorFromY = floorSearchFromY(
-          playerInDungeon ? null : pendingTeleportArrivalZ,
-          airborneReferenceY(isPlayerAirborne, airborneBaseY, playerWorldY, lastFloorAwareGroundY), stepBias);
-        // BUG.academy-stairs-fall-through — the floor is followed along the
-        // quantum's move in retail transition steps (traceGroundAlongPath), and
-        // a body inside a cell with no floor under it drops to the walkable
-        // below instead of standing on the arrival height (interiorGroundY).
-        // bodyGroundY: the agent's jump planner flies with the same function.
-        playerGroundY = bodyGroundY(playerInDungeon, quantumFromX, quantumFromZ, playerWorldX, playerWorldZ, floorFromY, lastFloorAwareGroundY,
-          (playerInDungeon ? null : pendingTeleportArrivalZ) ?? airborneReferenceY(isPlayerAirborne, airborneBaseY, playerWorldY, lastFloorAwareGroundY));
-        // BUG.outdoor-arrival-stale-feet-height — no ground under an unresolved arrival: its own height, not 0.
-        groundY = playerGroundY ?? frameGroundFallback(playerInDungeon ? null : pendingTeleportArrivalZ, outdoorCollision.originRestHeight);
-        lastFloorAwareGroundY = groundY;
+        const wasFlown = flown;
+        const quantumDt = steps.reduce((a, b) => a + b, 0);
+        if (wasFlown && !isPlayerAirborne) {
+          // Down: on the ground the transition landed it on. It moved on since (a server's correction, the rest of a
+          // long quantum's way along the ground): on the floor found there.
+          const movedOn = wasFlown.walkedOn || playerWorldX !== wasFlown.x || playerWorldZ !== wasFlown.z;
+          const landedY = wasFlown.landedY ?? lastFloorAwareGroundY;
+          playerGroundY = movedOn ? groundUnder(landedY, 0) : landedY;
+          groundY = playerGroundY ?? landedY;
+          lastFloorAwareGroundY = groundY;
+          prevGroundedFeetY = groundY;
+        } else if (!isPlayerAirborne) {
+          // Ground height: a dungeon's cells' walkables (stairs), outdoors the terrain and the buildings' floors over it.
+          // A step up biases the search upward so it finds the step it took, not the old floor that still runs under it
+          // (a foundation slab under the staircase). A pending teleport arrival searches from its own height.
+          // BUG.academy-stairs-fall-through — the floor is followed along the
+          // quantum's move in retail transition steps (traceGroundAlongPath), and
+          // a body inside a cell with no floor under it drops to the walkable
+          // below instead of standing on the arrival height (interiorGroundY).
+          playerGroundY = heldGroundY(readBody(), playerWorldX, playerWorldZ)
+            ?? groundUnder(lastFloorAwareGroundY, playerInDungeon ? (dungeonCollision?.lastStepUp ?? 0) : outdoorCollision.lastStepUp);
+          // BUG.outdoor-arrival-stale-feet-height — no ground under an unresolved arrival: its own height, not 0.
+          groundY = playerGroundY ?? frameGroundFallback(playerInDungeon ? null : pendingTeleportArrivalZ, outdoorCollision.originRestHeight);
+          lastFloorAwareGroundY = groundY;
+        } else {
+          playerGroundY = null;
+        }
 
         // GAP.7 — resolve a teleport that arrived in mid-air: once ground data
         // exists, an arrival height above the terrain becomes a free fall from
@@ -22135,6 +22169,7 @@ async function main() {
             jumpVelocityX = 0;
             jumpVelocityZ = 0;
             groundVelocity = null;
+            airState = null;
             jumpTelemetry.launchHeight = 0;
             jumpTelemetry.peakY = 0;
             jumpTelemetry.airtime = 0;
@@ -22144,7 +22179,7 @@ async function main() {
         }
 
         const body = readBody();
-        const walkedOff = settleContact(body, {
+        const walkedOff = !wasFlown && settleContact(body, {
           inDungeon: playerInDungeon, foundY: playerGroundY, groundY,
           moved: playerWorldX !== quantumFromX || playerWorldZ !== quantumFromZ,
           stepDownHeight: playerStepDownHeight,
@@ -22158,7 +22193,7 @@ async function main() {
           leaveGround: () => animController?.leaveGround(),
           hitGround,
         });
-        writeBody(body);
+        if (!wasFlown) writeBody(body);
         if (walkedOff) {
           jumpTelemetry.launchHeight = 0;
           jumpTelemetry.peakY = 0;
@@ -22225,6 +22260,7 @@ async function main() {
             groundVelocity = null;
             playerWorldY = 0;
             airborneBaseY = groundY; // GAP.7 — jump launches from current ground
+            airState = null;
             isPlayerAirborne = true;
             // Deduct stamina — actual burden-scaled cost. Return value is
             // intentionally unused: ACE never gates the jump on insufficient
@@ -22284,39 +22320,19 @@ async function main() {
           }
         }
 
-        // Apply gravity and update vertical position while airborne
-        if (isPlayerAirborne) {
-          // FAITHFUL.596 — ACE-exact kinematic step, PhysicsObj.cs:1854-1858:
-          // position += Velocity*quantum + Acceleration*0.5*quantum², THEN
-          // Velocity += Acceleration*quantum (exact for constant gravity).
-          // GAP.7: landing is against the ABSOLUTE ground height under the
-          // current position, so a jump off a cliff keeps falling until the
-          // feet reach the lower terrain (reported to ACE as not-in-contact,
-          // arming HandleFallingDamage server-side).
-          // BUG.jump-through-ceiling — the rise collides too (advanceAirborneFrame): the head meets the
-          // room's ceiling and the jump stops rising there, instead of
-          // carrying the body up through it, over the walls and out of every cell.
-          const riseCollision = playerInDungeon ? dungeonCollision : outdoorCollision;
-          const flying = readBody();
-          const air = settleAir(flying, steps, groundY, GRAVITY, {
-            riseLimit: riseCollision ? (from, to) => riseCollision.riseLimit(playerWorldX, playerWorldZ, from, to) : null,
-          }, () => (playerInDungeon ? null : unwalkableTerrainContact(playerWorldX, playerWorldZ, groundY)), hitGround);
-          writeBody(flying);
-          // FAITHFUL.596 verification telemetry — peak height + airtime of the
-          // current jump for acDebug.jumpStats() (peak must equal the launch
-          // formula's h).
-          jumpTelemetry.peakY = Math.max(jumpTelemetry.peakY, air.peakY);
-          jumpTelemetry.airtime += air.airtime;
-          if (air.landed) {
-            jumpTelemetry.last = {
-              peakY: jumpTelemetry.peakY,
-              airtime: jumpTelemetry.airtime,
-              launchHeight: jumpTelemetry.launchHeight,
-            };
-            jumpTelemetry.peakY = 0;
-            jumpTelemetry.airtime = 0;
+        // Off the ground in this quantum (a jump, an edge, an arrival in mid-air): it rises or falls from here, its
+        // sideways move already made. GAP.7: the height is absolute, so a jump off a cliff falls until the feet meet the
+        // lower ground (reported to ACE as not in contact, arming HandleFallingDamage there).
+        if (isPlayerAirborne && !wasFlown) {
+          flyQuantum(quantumDt, true, null);
+          if (!isPlayerAirborne) {
+            playerGroundY = groundY = flown!.landedY ?? groundY;
+            lastFloorAwareGroundY = groundY;
           }
         }
+        if (hitGroundDue) hitGround();
+        hitGroundDue = false;
+        flown = null;
         quantumFromX = playerWorldX;
         quantumFromZ = playerWorldZ;
       };

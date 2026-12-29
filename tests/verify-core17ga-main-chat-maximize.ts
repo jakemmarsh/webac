@@ -277,9 +277,7 @@ describe('CORE.17.g.a — GameUI: maximize box, drag bars and resize grips act o
   it('renders at the DAT default: 410x100 bottom-left, un-maximized, nothing persisted for WindowID 8 yet', () => {
     expect(geom()).toEqual({ left: '0px', top: '', bottom: '0px', width: '410px', height: '100px' });
     expect(ui.isMainChatMaximized()).toBe(false);
-    const w = win8();
-    expect(w.filter).toBeDefined();
-    expect([w.x, w.y, w.w, w.h]).toEqual([undefined, undefined, undefined, undefined]);
+    expect(win8()).toBeUndefined();
   });
 
   it('the maximize box is clickable and its default state is untouched until clicked', () => {
@@ -288,7 +286,7 @@ describe('CORE.17.g.a — GameUI: maximize box, drag bars and resize grips act o
     expect(stateCalls.filter(([id]) => id === MAIN_CHAT_WINDOW.maximizeButtonId)).toEqual([]);
   });
 
-  it('click → maximized: grows by screenH/2 upward from the bottom edge, box → 0x10000047, children reflow, geometry persists', () => {
+  it('click → maximized: grows by screenH/2 upward from the bottom edge, box → 0x10000047, children reflow, nothing persists', () => {
     borderEl(MAIN_CHAT_WINDOW.maximizeButtonId).click();
     // y = 768 - 100 = 668; not in the top half → y - 384 = 284; h = 100 + 384 = 484 (ends at 768).
     expect(geom()).toEqual({ left: '0px', top: '284px', bottom: '', width: '410px', height: '484px' });
@@ -296,9 +294,8 @@ describe('CORE.17.g.a — GameUI: maximize box, drag bars and resize grips act o
     expect(stateCalls.at(-1)).toEqual([MAIN_CHAT_WINDOW.maximizeButtonId, MAIN_CHAT_MAXIMIZE_STATE_MAXIMIZED]);
     expect(resizeCalls.at(-1)).toEqual([410, 484]);
     expect(ui.chatHandle.root.style.height).toBe('484px');
-    const w = win8();
-    expect([w.x, w.y, w.w, w.h]).toEqual([0, 284, 410, 484]);
-    expect(w.filter).toBeDefined();
+    // m_Maximized is set before the ResizeTo / MoveTo (@ 004cd022), which then write no options.
+    expect(win8()).toBeUndefined();
   });
 
   it('click again → restored to the saved geometry, box → 0x10000048', () => {
@@ -307,8 +304,7 @@ describe('CORE.17.g.a — GameUI: maximize box, drag bars and resize grips act o
     expect(ui.isMainChatMaximized()).toBe(false);
     expect(stateCalls.at(-1)).toEqual([MAIN_CHAT_WINDOW.maximizeButtonId, MAIN_CHAT_MAXIMIZE_STATE_NORMAL]);
     expect(resizeCalls.at(-1)).toEqual([410, 100]);
-    const w = win8();
-    expect([w.x, w.y, w.w, w.h]).toEqual([0, 668, 410, 100]);
+    expect(win8()).toBeUndefined();
   });
 
   it('the top drag bar 0x1000069c moves the window (clamped to the screen) and persists x/y', () => {
@@ -318,7 +314,7 @@ describe('CORE.17.g.a — GameUI: maximize box, drag bars and resize grips act o
     dragFrom(bar, 50, -100);
     expect(geom()).toEqual({ left: '50px', top: '568px', bottom: '', width: '410px', height: '100px' });
     const w = win8();
-    expect([w.x, w.y, w.w, w.h]).toEqual([50, 568, 410, 100]);
+    expect([w.x, w.y, w.w, w.h]).toEqual([50, 568, undefined, undefined]); // a move writes x / y alone
     // Off-screen drag clamps at the left/top edge.
     dragFrom(bar, -5000, -5000);
     expect(geom().left).toBe('0px');
@@ -390,16 +386,16 @@ describe('CORE.17.g.a — GameUI: maximize box, drag bars and resize grips act o
     // Off-screen position → MoveTo clamp; oversize → p60/p61 clamp.
     chatWindows.set(MAIN_CHAT_WINDOW_ID, { x: 5000, y: 5000, w: 50, h: 9000, filter: 0xfbffffffn });
     ui.setServerChatWindowOptions({ chatWindows });
-    // w 50 → p63 300; h 9000 → p60 2000; x 5000 → 1024 - 300; y 5000 → max(0, 768 - 2000) = 0.
-    expect(geom()).toEqual({ left: `${1024 - 300}px`, top: '0px', bottom: '', width: '300px', height: '2000px' });
+    // w 50 → p63 300; h 9000 → drawn no taller than the 768 screen; x 5000 → 1024 - 300; y 5000 → 0.
+    expect(geom()).toEqual({ left: `${1024 - 300}px`, top: '0px', bottom: '', width: '300px', height: '768px' });
     const w = win8();
-    expect([w.x, w.y, w.w, w.h]).toEqual([724, 0, 300, 2000]);
+    expect([w.x, w.y, w.w, w.h]).toEqual([5000, 5000, 50, 9000]); // stored values untouched
   });
 
   it('a persisted geometry (localStorage stand-in) is applied on a fresh renderHUD, un-maximized', async () => {
     stateCalls.length = 0;
     ui.renderHUD();
-    expect(geom()).toEqual({ left: '724px', top: '0px', bottom: '', width: '300px', height: '2000px' });
+    expect(geom()).toEqual({ left: '724px', top: '0px', bottom: '', width: '300px', height: '768px' });
     expect(ui.isMainChatMaximized()).toBe(false);
     expect(stateCalls.some(([id, st]) => id === MAIN_CHAT_WINDOW.maximizeButtonId && st === MAIN_CHAT_MAXIMIZE_STATE_NORMAL)).toBe(true);
   });

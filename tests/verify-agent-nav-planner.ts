@@ -49,15 +49,15 @@ function walkable(start: NavPoint, path: NavPoint[]): boolean {
 }
 
 /**
- * The drop a walk reports is the body's real fall (BUG.planner-live-jump-gap): from the floor it took off from (here the
- * AC1999 balcony fence's top, z ≈ −4.1, where every Jump-100 jump at the fence comes down) to the floor it landed on.
+ * The drop a walk reports is the body's real fall (BUG.planner-live-jump-gap): from the floor it took off from (the AC1999
+ * balcony, z −6, over its 1.9 m fence) to the floor it landed on. BUG.airborne-hand-made-collision: these walks were made
+ * at Jump 100, whose 1.6 m jump was stepped up onto the fence's top in the air, which no body without Contact does.
  */
 function expectTrueFall(host: { launches: Array<{ z: number }>; landings: Array<{ z: number }> }, message: string): void {
   const said = Number(/dropped off a ledge \((\d+\.\d) m\)/.exec(message)![1]);
-  expect(host.landings.some((l) => Math.abs(l.z + 4.1) < 0.3)).toBe(true); // on the fence's top
   const last = host.launches[host.launches.length - 1];
   const down = host.landings[host.landings.length - 1];
-  expect(last.z).toBeGreaterThan(-4.5); // the drop is taken from the fence's top
+  expect(last.z).toBeCloseTo(-6, 1);
   expect(said).toBeCloseTo(last.z - down.z, 1);
   expect(down.z).toBeCloseTo(-12, 1);
 }
@@ -409,7 +409,7 @@ describe.skipIf(!existsSync(AC1999_PORTAL) || !existsSync(AC1999_CELL))('AC1999 
   const DRUDGE = { cell: LB | 0x10d, x: 26.7907, y: -35.33574, z: -12, name: 'Straw Drudge', itemType: 0x10 };
   beforeAll(async () => {
     dats = ac1999Dats()!;
-    nav = await dungeonNav(LB, { dats, statics: true });
+    nav = await dungeonNav(LB, { dats, statics: true, jumpSkill: 150 });
   }, 120_000);
   afterEach(() => vi.useRealTimers());
 
@@ -432,9 +432,6 @@ describe.skipIf(!existsSync(AC1999_PORTAL) || !existsSync(AC1999_CELL))('AC1999 
     const host = new DungeonHost(nav, dats, LB);
     const r = await host.walk(LB | 0x139, { x: 37, y: -51, z: -6 }, EXIT);
     expect(r, host.traces.join('\n')).toMatchObject({ ok: true });
-    // BUG.planner-live-jump-gap: flown in the live frame's physics no jump clears the 2 m fence: the body comes down on
-    // its top (z ≈ −4.1) and drops from there to the pit (−12). The fall said is that real one, measured from where the
-    // body stood (the fence's top), not the 6 m from the balcony the old flight model promised.
     expect(r.message).toMatch(/^arrived .*dropped off a ledge \((\d+\.\d) m\)/);
     expectTrueFall(host, r.message);
     expect(host.me.cell >>> 0).toBe(EXIT.cell >>> 0);
@@ -477,8 +474,8 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('B
 /**
  * The live sighting in the second tutorial copy (landblock 0x0179), 2026-10-11: standing at the balcony fence
  * (cell 0x0179012E, global (225.9, 23186.5), z −6), walk_to the Straw Drudge 10.3 m away and 6 m down. The
- * fence is 2 m tall (posts 0x020003B4 stacked twice, rails 0x020003B3 at 0.75 and 1.75 m): below Jump 65 no
- * jump clears it, and the other way down (the ramp, the key room) is behind the locked Door 0x7017900C
+ * fence is 2 m tall (posts 0x020003B4 stacked twice, rails 0x020003B3 at 0.75 and 1.75 m): below about
+ * Jump 120 no jump clears it, and the other way down (the ramp, the key room) is behind the locked Door 0x7017900C
  * (LockCode keytutorial). With the server's placed objects in the collision (signs, doors, the Life Stone)
  * and Jump 50 the old walk searched 640 points twice and stood at the fence ("no walkable way"), as live.
  * Now it routes round the fall it can't make, opens the door with the Tutorial Dungeon Key from the pack,
@@ -507,10 +504,9 @@ describe.skipIf(!existsSync(AC1999_PORTAL) || !existsSync(AC1999_CELL) || !ac199
     expect(fixtures.filter((f) => f.itemType === 8192).length).toBeGreaterThan(10);
   });
 
-  it('Jump 100: over the fence and down', async () => {
-    const { host, r } = await walk(100, false);
+  it('Jump 150: over the fence and down', async () => {
+    const { host, r } = await walk(150, false);
     expect(r, host.traces.join('\n')).toMatchObject({ ok: true });
-    // Onto the fence's top (no Jump-100 jump clears it in the live frame's physics), then the real fall from there.
     expect(r.message).toMatch(/dropped off a ledge \((\d+\.\d) m\)/);
     expectTrueFall(host, r.message);
   }, 120_000);

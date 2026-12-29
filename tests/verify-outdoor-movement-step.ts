@@ -14,7 +14,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import {
-  stepPlayerMovement, stepMoveToMotion, transitionNumSteps, TRANSITIONAL_PERCENT_OF_RADIUS, cliffSlideOffset,
+  stepAirborne, stepPlayerMovement, stepMoveToMotion, transitionNumSteps, TRANSITIONAL_PERCENT_OF_RADIUS, cliffSlideOffset,
   type MovementServices, type MovementStepState, type MovementCollider, type MovementCreatureObstacles,
 } from '../packages/renderer/src/player/OutdoorMovement.js';
 import * as THREE from 'three';
@@ -73,7 +73,7 @@ function services(over: Partial<MovementServices> = {}): MovementServices {
 function state(over: Partial<MovementStepState> = {}): MovementStepState {
   return {
     x: BLOCK_X0 + 40, z: BLOCK_Z0 + 40, floorY: 10,
-    inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0,
+    inDungeon: false, airborne: false,
     ...over,
   };
 }
@@ -313,20 +313,21 @@ describe('RECON.transition-stepup-stepdown-port — terrain step-down / edge_sli
 });
 
 describe('stepPlayerMovement — airborne (jump momentum)', () => {
-  it('input is ignored; momentum moves the player and the camera motion is reverted', () => {
-    const s = state({ airborne: true, jumpVelocityX: 4, jumpVelocityZ: -2 });
-    const r = stepPlayerMovement(s, 9, 9, 0.1, services());
+  it('the velocity moves the player in open air, all of it', () => {
+    const s = state();
+    const r = stepAirborne({ ...s, feetY: 14 }, { x: 0.4, y: 0.1, z: -0.2 }, null, services());
     expect(r.x).toBeCloseTo(s.x + 0.4, 9);
     expect(r.z).toBeCloseTo(s.z - 0.2, 9);
-    expect(r.revertCamera).toBe(true);
+    expect(r.feetY).toBeCloseTo(14.1, 9);
+    expect(r.landed).toBeNull();
   });
 
   it('a jump into a wall stops at the wall instead of passing through it', () => {
     const post = { x: BLOCK_X0 + 45, z: BLOCK_Z0 + 40, r: 1.5 };
     const sv = services({ outdoorCollision: worldWithPost(post.x, post.z, post.r) });
-    let s = state({ airborne: true, jumpVelocityX: 6 });
+    let s = state();
     for (let i = 0; i < 30; i++) {
-      const r = stepPlayerMovement(s, 0, 0, 0.1, sv);
+      const r = stepAirborne({ ...s, feetY: 11 }, { x: 0.6, y: 0, z: 0 }, null, sv);
       s = { ...s, x: r.x, z: r.z };
       expect(Math.hypot(s.x - post.x, s.z - post.z)).toBeGreaterThanOrEqual(post.r + DungeonCollision.BODY_SPHERE_RADIUS - 1e-6);
     }
@@ -334,9 +335,11 @@ describe('stepPlayerMovement — airborne (jump momentum)', () => {
   });
 
   it('a jump toward deep water stops at the shoreline (EntirelyWater is Collided on every transition)', () => {
-    let s = state({ x: WATER_EDGE_X - 1, airborne: true, jumpVelocityX: 4 });
+    let s = state({ x: WATER_EDGE_X - 1 });
+    const col = new DungeonCollision();
+    col.setTerrainLanding(() => ({ height: 10, normal: { x: 0, y: 1, z: 0 }, waterDepth: 0 }));
     for (let i = 0; i < 10; i++) {
-      const r = stepPlayerMovement(s, 0, 0, 0.1, services());
+      const r = stepAirborne({ ...s, feetY: 11 }, { x: 0.4, y: 0, z: 0 }, null, services({ outdoorCollision: col }));
       s = { ...s, x: r.x, z: r.z };
     }
     expect(s.x).toBeLessThan(WATER_EDGE_X);
@@ -348,8 +351,7 @@ describe('stepPlayerMovement — airborne (jump momentum)', () => {
     terrain.setLandblock(BX, BY, { heights: Array.from({ length: 81 }, (_, i) => Math.floor(i / 9) * 30), blockX: BX, blockY: BY });
     const x = BLOCK_X0 + 60, z = BLOCK_Z0 + 60;
     const up = (terrain.getHeightAt(x + 0.5, z)! > terrain.getHeightAt(x, z)!) ? 5 : -5;
-    const s = state({ x, z, airborne: true, jumpVelocityX: up });
-    const r = stepPlayerMovement(s, 0, 0, 0.1, services({ terrain }));
+    const r = stepAirborne({ x, z, feetY: terrain.getHeightAt(x, z)! + 5, inDungeon: false }, { x: up * 0.1, y: 0, z: 0 }, null, services({ terrain }));
     expect(r.x).toBeCloseTo(x + up * 0.1, 9);
   });
 });
@@ -438,7 +440,7 @@ describe('stepPlayerMovement — retail transition steps (calc_num_steps)', () =
       services({ outdoorCollision: worldWithPost(post.x, post.z, post.r) }));
     expect(grounded.x).toBeLessThan(post.x - minDist + 1e-6);
 
-    const airborne = stepPlayerMovement(state({ airborne: true, jumpVelocityX: 11.7 }), 0, 0, MAX_QUANTUM,
+    const airborne = stepAirborne({ ...state(), feetY: 11 }, { x: 11.7 * MAX_QUANTUM, y: 0, z: 0 }, null,
       services({ outdoorCollision: worldWithPost(post.x, post.z, post.r) }));
     expect(airborne.x).toBeLessThan(post.x - minDist + 1e-6);
 

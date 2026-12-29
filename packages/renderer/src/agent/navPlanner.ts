@@ -39,7 +39,7 @@ export interface JumpSearch {
   maxDamage: number;
   /** Extra path cost of one jump, metres (default 8). */
   penalty?: number;
-  /** Most flights simulated before jumps stop being tried (default 1500). */
+  /** Most flights simulated before jumps stop being tried (default MAX_FLIGHTS). */
   maxFlights?: number;
   /**
    * Floor circles no jump or drop may land in or fly across (a portal's disk: portalAvoid.AvoidDisk, `span` the height
@@ -56,6 +56,9 @@ export interface JumpSearch {
    */
   skipFrom?: () => ReadonlyArray<NavPoint>;
 }
+
+/** Flights a search simulates by default. The Fort Tethana yard's widest needs 1574 (tests/verify-agent-walk-sealed-by-gate.ts). */
+export const MAX_FLIGHTS = 1800;
 
 /** A take-off this near (m, horizontal; within half a metre of height) one in JumpSearch.skipFrom is not jumped from. */
 export const SKIP_TAKEOFF_M = 0.3;
@@ -337,7 +340,7 @@ export class PathSearch {
       q(this.start.x), q(this.start.y), q(this.start.z, 2),
       q(this.goal.x), q(this.goal.y), this.goal.z === undefined ? '-' : q(this.goal.z, 2), this.goal.zTop === undefined ? '-' : q(this.goal.zTop, 2),
       this.spacing, this.maxI - this.minI, this.maxJ - this.minJ, this.maxNodes, this.tolerance, this.weight, this.stride ?? 0, this.tag,
-      js ? `j${Math.round(js.maxDamage)},${js.penalty ?? 8},${js.maxFlights ?? 1500}` : '-',
+      js ? `j${Math.round(js.maxDamage)},${js.penalty ?? 8},${js.maxFlights ?? MAX_FLIGHTS}` : '-',
     ].join(',');
   }
 
@@ -390,15 +393,14 @@ export class PathSearch {
         const target = { x: this.start.x + ni * this.spacing, y: this.start.y + nj * this.spacing };
         const got = this.probe(p, target, this.stride);
         if (!got || Math.hypot(got.x - target.x, got.y - target.y) > this.tolerance) { stuck.push([di, dj]); continue; }
-        // On the coarse grids (open ground) the point is where the body came to, not the grid's: up to `tolerance` short, step
-        // after step, crept through the Timaru fort's wall (a "way" from (207, 86) of 0x1DB6 no body can walk). The fine
-        // grids keep the grid point: in a nook the body's own spot is against an NPC's disk, and no leg leaves it.
+        // The point is where the body came to, not the grid's: up to `tolerance` short, step after step, the grid's points
+        // crept through the Timaru fort's wall (a "way" from (207, 86) of 0x1DB6 no body can walk).
         const nk = this.key(ni, nj, this.band(got.z)), len = Math.hypot(di, dj) * this.spacing;
         if (this.jumps && Math.abs(got.z - p.z) < SAME_FLOOR_STEP_M) this.walkedFrom.set(nk, (this.walkedFrom.get(nk) ?? 0) | (1 << BACK[d]));
         // (A step no shorter than the way there already is asks nothing more of the probe.)
         const known = (this.g.get(nk) ?? Infinity) <= this.g.get(k)! + len;
         const awkward = !known && (this.spacing < 1 ? clambers(this.probe, p, got, this.stride) : this.jumps && !this.firmStep(p, got));
-        this.relax(k, nk, this.spacing >= 1 ? got : { x: target.x, y: target.y, z: got.z }, len + (awkward ? CLAMBER_PENALTY_M : 0));
+        this.relax(k, nk, got, len + (awkward ? CLAMBER_PENALTY_M : 0));
       }
       // Not flown at once: the ground a walk round reaches for less than a jump costs is walked first (see landsAnew).
       if (this.jumps && stuck.length) this.edges.push(this.edgeAt.push({ k, p, stuck }) - 1, this.g.get(k)! + (this.jumps.penalty ?? 8) + this.weight * hp);
@@ -484,17 +486,18 @@ export class PathSearch {
    */
   private tryJumps(k: number, p: NavPoint, stuck: Array<[number, number]>): void {
     const js = this.jumps!;
-    const max = js.maxFlights ?? 1500;
+    const max = js.maxFlights ?? MAX_FLIGHTS;
     if (js.skipFrom?.().some((q) => Math.hypot(q.x - p.x, q.y - p.y) < SKIP_TAKEOFF_M && Math.abs(q.z - p.z) < 0.5)) return;
     for (const [di, dj] of stuck) {
       const n = Math.hypot(di, dj);
       const u = { x: di / n, y: dj / n };
-      // Open air that way: a 1.2 m move at knee or head height above the floor goes through.
-      const open = [0.8, 1.6].some((h) => {
+      // Open air that way: a 1.2 m move at knee or head height above the floor, or at the top of a full jump, goes through.
+      const top = this.jumpTop(p, u);
+      const open = [0.8, 1.6, top - p.z - 0.05].some((h) => {
         const to = js.kit.airStep({ x: p.x, y: p.y, z: p.z + h }, u.x * 1.2, u.y * 1.2);
         return Math.hypot(to.x - p.x, to.y - p.y) > 0.9;
       });
-      if (!open || !this.landsAnew(k, p, u)) continue;
+      if (!open || !this.landsAnew(k, p, u, top)) continue;
       // Against a parapet's foot the jump comes down on its top; from a step back it clears it (Fort Tethana's 1 m one).
       // Whether a grid point stood that step back was luck: the step before this edge is one, so it is tried there too.
       const [i, j] = this.ijb(k);
@@ -525,17 +528,32 @@ export class PathSearch {
     return options.length > 0;
   }
 
+  /** The gentlest and the full jump, walking then running. */
+  private jumpLooks(): { forward: number; up: number }[] {
+    const { kit } = this.jumps!;
+    return this.looks ??= [kit.launch(0.15, true), kit.launch(1, true), kit.launch(0.15, false), kit.launch(1, false)];
+  }
+
+  /** How high the feet get in a full jump at `p`, or from the step back tryJumps takes off from: against a fence its own rail stops the rise. */
+  private jumpTop(p: NavPoint, u: { x: number; y: number }): number {
+    const { kit } = this.jumps!;
+    const { up } = this.jumpLooks()[3];
+    const full = p.z + (up * up) / (2 * GRAVITY);
+    const at = (x: number, y: number): number => kit.ceiling?.(x, y, p.z, full) ?? full;
+    const here = at(p.x, p.y);
+    return here >= full ? here : Math.max(here, at(p.x - u.x * this.spacing, p.y - u.y * this.spacing));
+  }
+
   /**
    * Whether a jump from `p` along `u` could come down on ground not reached yet: a floor under some point of its way, in
    * its reach, no harder a fall than allowed, with no reached point beside it. One look at the floor there against up to
    * 41 flights an edge: in Fort Tethana's yard half the flights hopped along a wall to ground a step away, and the 1500
-   * were spent on 95 of its 1700 edges.
+   * allowed then were spent on 95 of its 1700 edges.
    */
-  private landsAnew(k: number, p: NavPoint, u: { x: number; y: number }): boolean {
+  private landsAnew(k: number, p: NavPoint, u: { x: number; y: number }, top: number): boolean {
     const { kit, maxDamage } = this.jumps!;
-    const looks = this.looks ??= [kit.launch(0.15, true), kit.launch(1, true), kit.launch(0.15, false), kit.launch(1, false)];
+    const looks = this.jumpLooks();
     const { forward, up } = looks[3];
-    const rise = (up * up) / (2 * GRAVITY), top = kit.ceiling?.(p.x, p.y, p.z, p.z + rise) ?? p.z + rise;
     // The body's own way through the air, sliding along the walls it meets: at a hop's height, then over what only a full
     // jump clears (falling from higher than the hop, which did not get there).
     const low = Math.min(top, p.z + 0.8);

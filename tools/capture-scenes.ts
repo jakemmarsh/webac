@@ -154,6 +154,7 @@ function chatOpacityOptionsForgetJs(): string {
   return '(function(){var ui=window.__ac&&window.__ac.gameUI;if(!ui)return;'
     + 'ui.optionsSettings.chatInactiveOpacity=50;ui.optionsSettings.chatActiveOpacity=100;'
     + 'ui.optionsSettings.chatInactiveOpacitySet=false;ui.optionsSettings.chatActiveOpacitySet=false;'
+    + 'if(ui.serverChatOptions){delete ui.serverChatOptions.defaultOpacity;delete ui.serverChatOptions.activeOpacity;}'
     + 'ui.saveOptionsSettings();ui.markChatOptionsDirty();ui.flushChatOptionsSave();'
     + 'if(ui.optionsPanelVisible)ui.renderOptionsPanel();ui.applyChatOpacityFromOptions();})();';
 }

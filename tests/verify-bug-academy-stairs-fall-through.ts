@@ -212,8 +212,10 @@ describe.skipIf(!datPresent)('BUG.academy-stairs-fall-through — the Holtburg a
     let z = BY - 70;
     let y = 9;
     let prev = y;
-    for (let i = 0; i < 90; i++) {
-      const r = stepPlayerMovement({ x, z, floorY: y, inDungeon: true, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0 }, 0.1, 0, 1 / 30, services);
+    // ACE's port (tools/ace-physics-harness, `runs`): x 66.1 after 90 steps, 70.1 after 130 (adjust_offset @ 0050a370
+    // shortens each step up the ramp).
+    for (let i = 0; i < 130; i++) {
+      const r = stepPlayerMovement({ x, z, floorY: y, inDungeon: true, airborne: false }, 0.1, 0, 1 / 30, services);
       y = interiorGroundY(body, x, z, r.x, r.z, y + col.lastStepUp, col.transitionSphereRadius, y);
       x = r.x;
       z = r.z;

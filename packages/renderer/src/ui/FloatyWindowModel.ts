@@ -150,7 +150,7 @@ export function saveFloatyWindowState(
 ): void {
   try {
     const all = loadFloatyWindowStates(storage, scope);
-    all[windowId] = state;
+    all[windowId] = { ...all[windowId], ...state };
     storage.setItem(floatyWindowStorageKey(scope), JSON.stringify(all));
   } catch {
     /* quota / disabled — drop silently */
@@ -175,6 +175,8 @@ export interface LiveWindowOptions {
   visible?: boolean;
   filter?: bigint;
   title?: string;
+  /** A title that is a string-table reference, carried unread (@ac/network ChatWindowOptions). */
+  titleRaw?: Uint8Array;
 }
 
 /** Window collection shape shared with @ac/network GameplayOptionsData. */
@@ -200,10 +202,11 @@ export function setLiveWindowOptions<M extends LiveWindowModule>(
 }
 
 /**
- * The starting point of a save: a copy of every window the live module
- * carries. The caller overlays what it renders; windows this session never
- * drew or touched (another window id, a panel not yet opened) keep their
- * stored options instead of being dropped from the blob.
+ * What a save sends: a copy of every window the live module carries, as it
+ * stands. Nothing is overlaid from the screen: what the player changed was
+ * written into the module when they changed it, and everything else (windows
+ * never drawn, positions shown clamped to a small browser window) goes back
+ * exactly as it was stored.
  */
 export function windowsFromLiveModule(module: LiveWindowModule | null): Map<number, LiveWindowOptions> {
   const out = new Map<number, LiveWindowOptions>();

@@ -524,6 +524,20 @@ describe('playthrough: live-run calibration (2026-10-23 1999 run)', () => {
     ];
     expect(giveCandidates(inv).map((i) => i.name)).toEqual(['Jar', 'Apple']);
   });
+  it('an NPC too busy at first is fine once the gift went through, and still a failure when it never does', async () => {
+    const busy = 'Town Crier is too busy to accept gifts right now.';
+    const crier = (ok: boolean): FakeDriver => new FakeDriver({
+      observe: () => ({ me: null, nearby: [{ guid: 7, name: 'Town Crier', kind: 'npc', dist: 5, bearing: 0, relBearing: 0, dz: 0 }], remembered: [], dialogs: [] }),
+      inventory: () => [item('Apple', { value: 3, itemType: 0x20 })],
+      give: () => (ok ? { ok, message: `gave 1 Apple to Town Crier (the first try was refused: ${busy}; gave again after 3 s)` } : { ok, message: busy }),
+    });
+    const good = await giveStep.run(ctxOf(crier(true)));
+    expect(good.status).toBe('ok');
+    expect(good.allow?.some((re) => re.test(busy))).toBe(true);
+    const bad = await giveStep.run(ctxOf(crier(false)));
+    expect(bad.status).toBe('fail');
+    expect(bad.allow?.some((re) => re.test(busy))).toBe(false);
+  });
   it('a give the server refuses for the item tries the next; none giveable is a skip with the reason', async () => {
     const tried: string[] = [];
     const d = new FakeDriver({

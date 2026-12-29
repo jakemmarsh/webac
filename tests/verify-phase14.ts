@@ -632,8 +632,9 @@ describe('Building Visibility Toggle', () => {
 // ============================================================
 // Physics mesh collision — verify physics meshes are used for collision
 // ============================================================
-describe('DungeonCollision Raycaster Fallback', () => {
-  it('should use raycaster for wall collision when no BSP cells loaded', () => {
+// Render meshes serve the camera only: a body is stopped by, and stands on, physics polygons (BUG.airborne-hand-made-collision).
+describe('DungeonCollision: drawn meshes are no collision', () => {
+  it('a drawn wall with no physics stops no movement', () => {
     const collision = new DungeonCollision();
 
     // Create a wall mesh
@@ -646,12 +647,10 @@ describe('DungeonCollision Raycaster Fallback', () => {
 
     // Player near the wall
     const pos = new THREE.Vector3(100, 1.5, 100.5);
-    const [dx, dz] = collision.getAdjustedMovement(pos, 0, -1);
-    // Should be blocked or deflected
-    expect(Math.abs(dz)).toBeLessThan(1);
+    expect(collision.getAdjustedMovement(pos, 0, -1)).toEqual([0, -1]);
   });
 
-  it('should find floor height from render meshes', () => {
+  it('a drawn floor with no physics is no floor', () => {
     const collision = new DungeonCollision();
 
     const floorGeom = new THREE.PlaneGeometry(20, 20);
@@ -663,8 +662,7 @@ describe('DungeonCollision Raycaster Fallback', () => {
     collision.setMeshes([floor]);
 
     const height = collision.getFloorHeight(100, 100, 42);
-    expect(height).not.toBeNull();
-    expect(height!).toBeCloseTo(42, 0);
+    expect(height).toBeNull();
   });
 });
 
@@ -672,7 +670,7 @@ describe('DungeonCollision Raycaster Fallback', () => {
 // DungeonCollision.getFloorHeight unit tests — no DAT files required
 // ============================================================
 describe('DungeonCollision Floor Height', () => {
-  it('should find floor below player position', () => {
+  it('a drawn cell floor with no physics is no floor', () => {
     const collision = new DungeonCollision();
 
     // Create a simple floor plane at y=42
@@ -685,13 +683,11 @@ describe('DungeonCollision Floor Height', () => {
 
     collision.setMeshes([floor]);
 
-    // Player at y=42, should find the floor
     const height = collision.getFloorHeight(100, 100, 42);
-    expect(height).not.toBeNull();
-    expect(height!).toBeCloseTo(42, 0);
+    expect(height).toBeNull();
   });
 
-  it('should NOT find ceiling above player (raycast goes downward only)', () => {
+  it('nor is a drawn ceiling over it', () => {
     const collision = new DungeonCollision();
 
     // Create a ceiling at y=45 and floor at y=42
@@ -711,10 +707,8 @@ describe('DungeonCollision Floor Height', () => {
 
     collision.setMeshes([ceiling, floor]);
 
-    // Player at y=42 — should find floor at 42, not ceiling at 45
     const height = collision.getFloorHeight(100, 100, 42);
-    expect(height).not.toBeNull();
-    expect(height!).toBeCloseTo(42, 0);
+    expect(height).toBeNull();
   });
 
   it('should return null when no floor is beneath player', () => {

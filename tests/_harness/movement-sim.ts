@@ -27,7 +27,7 @@ import { CombatMode } from '@ac/shared';
 import { decodeMessage, type WireAction } from '../../tools/lib/ac-wire.ts';
 import type { Ev } from '../../tools/lib/movement-scenarios.ts';
 import type { DatDatabase } from '@ac/dat-parser';
-import { stepPlayerMovement, type MovementServices } from '../../packages/renderer/src/player/OutdoorMovement.js';
+import { stepAirborne, stepPlayerMovement, type MovementServices } from '../../packages/renderer/src/player/OutdoorMovement.js';
 import { headingForYaw, yawForHeading } from '../../packages/renderer/src/world/Heading.js';
 import { A9B4 } from './a9b4-world.js';
 import { applyServerForwardToLocalPlayer } from '../../packages/renderer/src/world/ServerObjectManager.js';
@@ -260,7 +260,10 @@ export function simulateKeys(o: SimOptions): SimResult {
       const p = cam.camera.position;
       p.set(wx, A9B4.Z, wz);
       cam.update(dt);
-      const r = stepPlayerMovement({ x: wx, z: wz, floorY: A9B4.Z + offY, inDungeon: false, airborne: air, jumpVelocityX: jvx, jumpVelocityZ: jvz, groundVelocity: air ? null : groundVel }, p.x - wx, p.z - wz, dt, W);
+      // Open level ground: the arc below has the height, stepAirborne the sideways move.
+      const r: { x: number; z: number; groundVelocity?: GroundVelocity | null } = air
+        ? { ...stepAirborne({ x: wx, z: wz, feetY: A9B4.Z + offY, inDungeon: false }, { x: jvx * dt, y: 0, z: jvz * dt }, null, W), groundVelocity: undefined }
+        : stepPlayerMovement({ x: wx, z: wz, floorY: A9B4.Z + offY, inDungeon: false, groundVelocity: groundVel }, p.x - wx, p.z - wz, dt, W);
       wx = r.x; wz = r.z;
       if (r.groundVelocity !== undefined) groundVel = r.groundVelocity;
       cam.useTime(anim.motionsPending, t < movingToUntil);

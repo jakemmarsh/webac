@@ -481,13 +481,18 @@ export function pruneUnknownSpellFavorites(
  * unbounded. Only the era's `tabCount` tabs are read (BUG.ac1999-spell-tabs:
  * the 1999 client has one bar); any list past them is left empty and never
  * pruned, so no removal for a tab the era lacks goes to the server.
+ *
+ * Unknown means missing from the server's spell list, as retail's spellbook
+ * holds it. A listed spell that only our spell table lacks is not drawn, but
+ * stays on the stored bar (it was removed from it for good).
  */
 export function restoreSpellBars<T>(
-  spellBars: ReadonlyArray<ReadonlyArray<number>>, isKnown: (spellId: number) => boolean, resolve: (spellId: number) => T | null | undefined,
+  { spellBars, spellIds }: { spellBars: ReadonlyArray<ReadonlyArray<number>>; spellIds: readonly number[] }, resolve: (spellId: number) => T | null | undefined,
   tabCount: number = SPELL_BAR_TAB_IDS.length,
 ): { slots: Array<Array<T | null>>; removed: Array<{ spellId: number; tab: number }>; restored: number } {
   const n = clampSpellBarTabCount(tabCount);
-  const { tabs, removed } = pruneUnknownSpellFavorites(Array.from({ length: 8 }, (_, t) => (t < n ? spellBars[t] ?? [] : [])), isKnown);
+  const known = new Set(spellIds);
+  const { tabs, removed } = pruneUnknownSpellFavorites(Array.from({ length: 8 }, (_, t) => (t < n ? spellBars[t] ?? [] : [])), (id) => known.has(id));
   let restored = 0;
   const slots = tabs.map((ids) => {
     const page: Array<T | null> = [];

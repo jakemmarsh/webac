@@ -152,7 +152,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('MOVE.run-turn-collision-stop —
     for (let t = 2.04; t < 2.7; t += 0.0095) {
       if (heading < 193.8) heading = Math.min(193.8, heading + 129 * 0.0095);
       const [dx, dz] = stepAt(heading, 15.5 * 0.0095);
-      const r = stepPlayerMovement({ x, z, floorY: GROUND, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0 }, dx, dz, 0.0095, services);
+      const r = stepPlayerMovement({ x, z, floorY: GROUND, inDungeon: false, airborne: false }, dx, dz, 0.0095, services);
       const moved = Math.hypot(r.x - x, r.z - z);
       stuckFrames = moved < 1e-6 ? stuckFrames + 1 : 0;
       longestStuck = Math.max(longestStuck, stuckFrames);

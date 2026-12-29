@@ -244,6 +244,8 @@ export class DungeonHost extends FakeHost {
   override get navFloor(): AgentHost['navFloor'] { return (x, y, z) => this.nav.kit.floor(x, y, z); }
   override get navAirStep(): AgentHost['navAirStep'] { return (f, dx, dy) => this.nav.kit.airStep(f, dx, dy); }
   override get navCeiling(): AgentHost['navCeiling'] { return (x, y, a, b) => this.nav.kit.ceiling?.(x, y, a, b) ?? null; }
+  /** The live client always gives the planner its frame's own flight. */
+  get navFlight(): AgentHost['navFlight'] { return () => this.nav.kit.flight!(); }
   override get jumpLaunch(): AgentHost['jumpLaunch'] { return (p, w) => ({ ...this.nav.kit.launch(p, w), chargeSeconds: this.nav.kit.chargeSeconds }); }
   override route = (fc: number, f: unknown, tc: number, t: { x: number; y: number; z: number }, o?: Parameters<AgentHost['route']>[4]): ReturnType<AgentHost['route']> =>
     findRouteViaOutside(this.graphOf(fc), fc, f as { x: number; y: number; z: number }, tc, t, o);

@@ -25,7 +25,7 @@ import { PhysicsState } from '../packages/shared/src/index.js';
 import { AC1999_WORLD_RULES, EOR_WORLD_RULES } from '../packages/renderer/src/era/EraWorldRules.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { RemotePhysicsObject, type RemotePhysicsEnv } from '../packages/renderer/src/world/RemotePhysics.js';
-import { remoteBodyShape, remoteTransition } from '../packages/renderer/src/world/RemoteTransition.js';
+import { remoteBodyShape, remoteFlight, remoteTransition } from '../packages/renderer/src/world/RemoteTransition.js';
 (globalThis as { __dirname?: string }).__dirname = resolve(import.meta.dirname, '../tests/_harness');
 const { DAT_PATHS, openDat } = await import('../tests/_harness/dat.js');
 const { dungeonNav, ac1999Dats } = await import('../tests/_harness/dungeonNav.js');
@@ -48,7 +48,13 @@ const MODES = ['ours', 'order', 'ref'] as const;
 type V = { x: number; y: number; z: number };
 type Body = RemotePhysicsObject;
 let seed = 1;
-const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+const rnd = (): number => {
+  // mulberry32: 32-bit integer steps. (The usual a * 1103515245 + 12345 passes 2^53 here and falls into a short cycle.)
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
 const still = () => ({ origin: { x: 0, y: 0, z: 0 }, orientation: { w: 1, x: 0, y: 0, z: 0 } });
 const bearing = (from: V, to: V) => (Math.atan2(to.x - from.x, to.y - from.y) * 180 / Math.PI + 360) % 360;
 const flatGap = (b: Body, p: V) => Math.hypot(p.x - b.pos.x, p.y - b.pos.y) - shape.radius - PLAYER.radius;
@@ -88,8 +94,9 @@ for (const arg of args) {
         ...all.filter((o) => o !== b).map(sphere),
       ]);
       b.transition = (to, o) => remoteTransition(world, {
-        shape, cell: b.bodyCell, from: b.pos, to, airborne: o.airborne, edgeSlide, slide, wantGround: o.wantGround, obstacles: stops,
+        shape, cell: b.bodyCell, from: b.pos, to, edgeSlide, slide, wantGround: o.wantGround, obstacles: stops,
       });
+      b.flight = (from, offset, air) => remoteFlight(world, { shape, cell: b.bodyCell, from, offset, air, edgeSlide, slide, obstacles: stops });
       if (mode === 'ours') continue;
       const { constraint, interp } = b;
       const constrain = constraint.adjustOffset.bind(constraint), interpolate = interp.adjustOffset.bind(interp);

@@ -167,6 +167,9 @@ export class BinaryReader {
   get position(): number { return this._pos; }
   get remaining(): number { return this._data.length - this._pos; }
 
+  /** A copy of the bytes read since `start` (an earlier `position`). */
+  sliceFrom(start: number): Uint8Array { return this._data.slice(start, this._pos); }
+
   readUInt8(): number {
     return this._data[this._pos++];
   }
@@ -2607,17 +2610,21 @@ export function buildTurbineChatPayload(
 }
 
 /**
- * Fields for {@link buildSetCharacterOptionsPayload}. Mirrors the subset of
- * GameActionSetCharacterOptions.cs's read that our "apply options panel"
- * caller emits — shortcut list and multi-spell-list tabs are always sent
- * empty (managed elsewhere via AddShortCut/RemoveShortCut +
- * AddSpellFavorite/RemoveSpellFavorite), so those flag bits are never set.
+ * Fields for {@link buildSetCharacterOptionsPayload}: the PlayerModule. A save
+ * must carry all of it (session/PlayerModuleState.ts): GDL / GDLE replace
+ * their copy with what arrives, so a section left out here is emptied there.
  */
 export interface SetCharacterOptionsFields {
   options1: number;
   options2?: number;
+  /** The toolbar's shortcuts; `spell` = spell id | layer << 16. */
+  shortcuts?: Array<{ index: number; objectId: number; spell: number }>;
+  /** The eight spell bars (SpellLists8). */
+  spellBars?: number[][];
   spellbookFilters?: number;
   desiredComponents?: Array<{ wcid: number; count: number }>;
+  /** The packed GenericQualitiesData (flag 0x100: the timestamp format), as the server sent it. */
+  optionsData?: Uint8Array;
   /**
    * CORE.3.f — serialized PackObjPropertyCollection (chat-window options)
    * appended as the trailing GameplayOptions section (flag 0x200). ACE
@@ -2633,15 +2640,17 @@ export interface SetCharacterOptionsFields {
 /**
  * Build a SetCharacterOptions GameAction payload (outbound, GameActionType.SetCharacterOptions).
  *
- * Wire format per GameActionSetCharacterOptions.cs:45-130 (read order — only
- * the fields this builder ever emits are shown; Shortcut/MultiSpellList/
- * ExtendedMultiSpellLists/SpellLists8/TimestampFormat/GenericQualitiesData/
- * GameplayOptions are all gated by flag bits this builder never sets, so ACE
- * skips over them):
- *   [uint32 flags] [int32 characterOptions1Flag] [uint32 numTab1Spells(=0)]
+ * Wire format per PlayerModule::Pack @ 005d45c0 and GameActionSetCharacterOptions.cs
+ * (the older MultiSpellList / ExtendedMultiSpellLists / TimestampFormat sections are never sent):
+ *   [uint32 flags] [int32 characterOptions1Flag]
+ *   if flags & Shortcut:       [uint32 count] [count × (uint32 index, uint32 objectId, uint32 spell)]
+ *   [uint32 count] [count × uint32 spellId]   the first spell bar, always there
+ *   if flags & SpellLists8:    the other seven, the same way
  *   if flags & DesiredComps:   [uint32 sizeInfo=(0x80<<16)|count] [count × (uint32 wcid, int32 amount)]
  *   if flags & SpellbookFilters: [uint32 spellbookFilters]
  *   if flags & CharacterOptions2: [int32 characterOptions2Flag]
+ *   if flags & GenericQualitiesData: its packed bytes
+ *   if flags & GameplayOptions: the rest of the message
  */
 export function buildSetCharacterOptionsPayload(opts: SetCharacterOptionsFields): Uint8Array {
   let flags = 0;
@@ -2652,10 +2661,29 @@ export function buildSetCharacterOptionsPayload(opts: SetCharacterOptionsFields)
   const gameplay = opts.gameplayOptions;
   if (gameplay !== undefined && gameplay.length > 0) flags |= CharacterOptionDataFlag.GameplayOptions;
 
-  const writer = new BinaryWriter(64 + comps.length * 8 + (gameplay?.length ?? 0) + 4);
+  const shortcuts = opts.shortcuts ?? [];
+  if (shortcuts.length > 0) flags |= CharacterOptionDataFlag.Shortcut;
+  const bars = opts.spellBars;
+  if (bars) flags |= CharacterOptionDataFlag.SpellLists8;
+  if (opts.optionsData) flags |= CharacterOptionDataFlag.GenericQualitiesData;
+
+  const spells = bars?.reduce((n, bar) => n + bar.length, 0) ?? 0;
+  const writer = new BinaryWriter(96 + shortcuts.length * 12 + spells * 4 + comps.length * 8 + (opts.optionsData?.length ?? 0) + (gameplay?.length ?? 0) + 4);
   writer.writeUInt32(flags);
   writer.writeInt32(opts.options1);
-  writer.writeUInt32(0); // numTab1Spells
+  if (shortcuts.length > 0) {
+    writer.writeUInt32(shortcuts.length);
+    for (const s of shortcuts) {
+      writer.writeUInt32(s.index);
+      writer.writeUInt32(s.objectId);
+      writer.writeUInt32(s.spell);
+    }
+  }
+  for (let tab = 0; tab < (bars ? 8 : 1); tab++) {
+    const bar = bars?.[tab] ?? [];
+    writer.writeUInt32(bar.length);
+    for (const spellId of bar) writer.writeUInt32(spellId);
+  }
   if (comps.length > 0) {
     const sizeInfo = (0x80 << 16) | (comps.length & 0xFFFF);
     writer.writeUInt32(sizeInfo);
@@ -2666,6 +2694,7 @@ export function buildSetCharacterOptionsPayload(opts: SetCharacterOptionsFields)
   }
   if (opts.spellbookFilters !== undefined) writer.writeUInt32(opts.spellbookFilters);
   if (opts.options2 !== undefined) writer.writeInt32(opts.options2);
+  if (opts.optionsData) writer.writeBytes(opts.optionsData);
   if (gameplay !== undefined && gameplay.length > 0) {
     // CORE.3.f — trailing GameplayOptions blob + zero-pad to a 4-byte
     // boundary (retail PlayerModule::Pack @ 005d45c0 pads the pack tail;
@@ -2686,15 +2715,27 @@ export function parseSetCharacterOptionsPayload(data: Uint8Array): {
   flags: number;
   options1: number;
   numTab1Spells: number;
+  shortcuts: Array<{ index: number; objectId: number; spell: number }>;
+  spellBars: number[][];
   desiredComponents: Array<{ wcid: number; count: number }>;
   spellbookFilters?: number;
   options2?: number;
+  /** What follows the words: the options data (flag 0x100) if any, then the window options. */
   gameplayOptions?: Uint8Array;
 } {
   const reader = new BinaryReader(data);
   const flags = reader.readUInt32();
   const options1 = reader.readInt32();
-  const numTab1Spells = reader.readUInt32();
+  const shortcuts: Array<{ index: number; objectId: number; spell: number }> = [];
+  if (flags & CharacterOptionDataFlag.Shortcut) {
+    const n = reader.readUInt32();
+    for (let i = 0; i < n; i++) shortcuts.push({ index: reader.readUInt32(), objectId: reader.readUInt32(), spell: reader.readUInt32() });
+  }
+  const spellBars = Array.from({ length: flags & CharacterOptionDataFlag.SpellLists8 ? 8 : 1 }, () => {
+    const n = reader.readUInt32();
+    return Array.from({ length: n }, () => reader.readUInt32());
+  });
+  const numTab1Spells = spellBars[0].length;
   const desiredComponents: Array<{ wcid: number; count: number }> = [];
   if (flags & CharacterOptionDataFlag.DesiredComps) {
     const sizeInfo = reader.readUInt32();
@@ -2712,7 +2753,7 @@ export function parseSetCharacterOptionsPayload(data: Uint8Array): {
     // Mirrors ACE: "the last message... all that is left" — including pad.
     gameplayOptions = reader.readBytes(reader.remaining);
   }
-  return { flags, options1, numTab1Spells, desiredComponents, spellbookFilters, options2, gameplayOptions };
+  return { flags, options1, numTab1Spells, shortcuts, spellBars, desiredComponents, spellbookFilters, options2, gameplayOptions };
 }
 
 /**

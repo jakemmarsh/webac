@@ -164,6 +164,12 @@ export async function buildLandblockWorld(BX: number, BY: number, options: { int
   const around = options.around ?? 0;
   for (let dx = -around; dx <= around; dx++) for (let dy = -around; dy <= around; dy++) if (dx || dy) await addBlock(BX + dx, BY + dy);
   const blockers = options.blockers ?? [];
+  // main.ts: a transition outside every room lands on the land cell's terrain polygon, wading depth included.
+  collider.setTerrainLanding((x, z) => {
+    const height = terrain.getHeightAt(x, z);
+    const normal = height === null ? null : terrain.getTriangleNormalAt(x, z);
+    return height === null || !normal ? null : { height, normal, waterDepth: water.waterDepthAt(x, z) };
+  });
   return (slide, stateOf) => ({
     dungeonCollision: null, outdoorCollision: collider, terrain, water,
     creatureObstacles: (c, x, z, range) => {

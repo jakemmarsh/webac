@@ -100,7 +100,9 @@ export function awayWord(from: ReadonlyArray<{ bearing: number }>): string | nul
  *   FightBeforeBuffs (60; 2026-10-18): with a monster you can fight in range hitting you or coming at you (not one stuck
  *     behind a wall), a due rebuff (VTank's BuffSelfNormal: a buff under RebuffTimeRemainingSeconds, or a bane missing on
  *     a piece) waits for the fight, up to this many seconds of it; then one that is not on you, or has under 120 s left,
- *     goes in (with those under 180 s), so a long fight doesn't run them out; the rest wait on (2026-12-28). It waits only while the macro has something to do in the fight: with
+ *     goes in (with those under 180 s), so a long fight doesn't run them out; the rest wait on (2026-12-28). A bane missing on fewer
+ *     than half the worn pieces counts by what is left on the others, and your own walk or follow holds it the same way
+ *     (2026-12-28). It waits only while the macro has something to do in the fight: with
  *     every line of fire blocked the rebuff goes in at once (2026-12-24). A Force Buff round is never held. VTank casts the rebuff first:
  *     "Arcanist fights" cast Invulnerability Self VI and four banes while two Innocuous Dolls hit him at the Aerbax
  *     Laboratory portal, until he bolted them by hand (2026-10-18 18:40:05–17Z). 0 is VTank's order.

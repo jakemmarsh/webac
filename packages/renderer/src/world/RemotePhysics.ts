@@ -45,7 +45,9 @@
  * (sequence, velocity, sticky) runs through the static world's transition
  * (the `transition` hook, world/RemoteTransition.ts) when it has one: walls,
  * buildings, rocks, trees, other creatures stop or slide it, and it climbs
- * stairs and ramps on the ground the step down finds. Without one (no
+ * stairs and ramps on the ground the step down finds. In the air each quantum
+ * runs through the `flight` hook, the player's own airborne transition
+ * (BUG.airborne-hand-made-collision). Without one (no
  * spheres, beyond 96 m, a world we hold no collision for) an object on the
  * ground outdoors follows the terrain height under it, and an airborne one
  * lands on the terrain (outdoors) or back at the height it last stood at
@@ -58,6 +60,10 @@ import {
   combineFrame, identityFrame, quatMultiply, quatNormalized, rotateVector,
   type SequenceFrame, type SeqQuat, type SeqV3,
 } from '../animation/SequenceFrame.js';
+import { landingGroundVelocity } from '../player/LandingCoast.js';
+import { bodyPlaced, type AirState, type SlideState } from '../player/OutdoorMovement.js';
+import { airInContact, airVelocityAfter } from './AirTransition.js';
+import type { RemoteFlightResult } from './RemoteTransition.js';
 import { headingFromTo, headingOfQuat, quatForHeading } from './Heading.js';
 import { cylinderDistance } from '../controllers/MoveToManager.js';
 import { PhysicsState } from '@ac/shared';
@@ -579,8 +585,8 @@ export class RemotePhysicsObject implements PositionHost {
    * fall ends at (env.landingZ — its spheres on the desk top or floor).
    */
   private settle: { landZ: number } | null = null;
-  /** The floor under a body in the air, from its last transition there; null = none found yet (landOn). */
-  private airFloorZ: number | null = null;
+  /** What the body carries from one quantum in the air to the next (BodyQuantum.BodyMotion.air); null = nothing. */
+  private air: AirState | null = null;
   /** Where (z) and when (update's `now`, s) the body last walked off an edge by itself; telemetry only (attacker_far fellM). */
   leftEdge: { z: number; at: number } | null = null;
   /**
@@ -597,6 +603,8 @@ export class RemotePhysicsObject implements PositionHost {
   private slidePlane: SeqV3 | null = null;
   /** Consecutive slide frames that went nowhere (frames_stationary_fall). */
   private slideStationary = 0;
+  /** CPhysicsObj::sliding_normal between its transitions; none after it is put somewhere (setPositionSimple). */
+  readonly slide: SlideState = { slidingNormal: null };
   /**
    * MOVE.chunked-motion-judder — the object moves in whole steps (its
    * sequence's animation frames, its velocity's MIN_QUANTUM updates); these
@@ -619,7 +627,10 @@ export class RemotePhysicsObject implements PositionHost {
    * from where it stands to AC (x, y) (ServerObjectManager wires world/RemoteTransition.ts); null =
    * no collision (no spheres, out of range, no collision world). Returns null when not run.
    */
-  transition: ((to: { x: number; y: number }, opts: { airborne: boolean; wantGround: boolean }) => RemoteTransitionResult | null) | null = null;
+  transition: ((to: { x: number; y: number }, opts: { wantGround: boolean }) => RemoteTransitionResult | null) | null = null;
+
+  /** One quantum in the air from the feet at `from` by `offset` (world/RemoteTransition.ts remoteFlight); null as `transition`. */
+  flight: ((from: SeqV3, offset: SeqV3, air: AirState | null) => RemoteFlightResult | null) | null = null;
 
   /** Hooks into the rest of the object. */
   motion: {
@@ -666,6 +677,7 @@ export class RemotePhysicsObject implements PositionHost {
     this.orient = { ...p.orient };
     this.inCell = true;
     if (this.contact) this.groundZ = this.pos.z;
+    bodyPlaced(this.slide);
     this.resetDraw();
   }
   setHeading(heading: number): void { this.orient = quatForHeading(heading); this.resetDraw(); }
@@ -887,8 +899,9 @@ export class RemotePhysicsObject implements PositionHost {
     // PositionManager::adjust_offset @ 00555190: interpolation, sticky, then the constraint.
     this.constraint.adjustOffset(offset);
     let oldX = this.pos.x, oldY = this.pos.y;
-    // BUG.long-frame-landing-overshoot — came down in an earlier quantum of this frame.
-    let landedEarlier = false;
+    // Where the body's quanta in the air have got to this frame (fly); null = none ran.
+    let flew: SeqV3 | null = null;
+    const flies = !hidden && !this.contact && !this.settle && this.numSphere !== 0;
     const frame: SequenceFrame = { origin: { ...this.pos }, orientation: { ...this.orient } };
     combineFrame(frame, offset);
     if (!hidden) {
@@ -901,24 +914,23 @@ export class RemotePhysicsObject implements PositionHost {
         this.physicsCarry = 0;
         this.lastQuantum = Math.min(rem, MAX_QUANTUM);
         const bx = frame.origin.x, by = frame.origin.y, bz = frame.origin.z, byaw = yawOf(frame.orientation);
-        while (rem > MAX_QUANTUM) {
-          this.updatePhysicsInternal(MAX_QUANTUM, frame, this.slidePlane);
-          rem -= MAX_QUANTUM;
+        while (rem > 0) {
+          const q = Math.min(rem, MAX_QUANTUM);
+          rem -= q;
+          this.updatePhysicsInternal(q, frame, this.slidePlane);
           // update_object @ 0x00515d10 runs the whole of UpdateObjectInternal per quantum: a jumper that is down
           // is under friction for the rest of the frame, not flying on. (An item settling where it was put has
           // nowhere to overshoot to, and lands below.)
-          if (!this.contact && !this.settle && this.numSphere !== 0 && this.landOn(env, frame.origin)) {
-            landedEarlier = true;
-            oldX = frame.origin.x; oldY = frame.origin.y;
-          }
+          if (flies && !this.contact) flew = this.fly(env, flew ?? this.pos, frame.origin);
         }
-        this.updatePhysicsInternal(rem, frame, this.slidePlane);
         quantumRan = true;
         quantumMoved.x = frame.origin.x - bx;
         quantumMoved.y = frame.origin.y - by;
         quantumMoved.z = frame.origin.z - bz;
         quantumMoved.yaw = wrapAngle(yawOf(frame.orientation) - byaw);
       }
+      // A frame between two quanta still carries the sticky manager's pull: it is collided as the quantum's is.
+      if (flies && !flew && (frame.origin.x !== oldX || frame.origin.y !== oldY)) flew = this.fly(env, this.pos, frame.origin);
     }
     // BUG.sphereless-object-drift — UpdateObjectInternal @ 0x005156b0: an object with no part array
     // or no spheres takes the new frame with its origin put back (set_frame): it only turns. Its
@@ -928,6 +940,11 @@ export class RemotePhysicsObject implements PositionHost {
       frame.origin = { ...this.pos };
       quantumMoved.x = quantumMoved.y = quantumMoved.z = 0;
     }
+    if (flew) {
+      // What is left of the frame's move is a step on the ground, from where the body came down.
+      this.pos = { ...flew };
+      oldX = flew.x; oldY = flew.y;
+    }
     // BUG.remote-creature-obstacle-collision — UpdateObjectInternal @ 005156b0: a frame that moved
     // goes through CPhysicsObj::transition @ 00512dc0 from where the object stands; a blocked one
     // keeps its origin (set_frame), a slid one ends where the sphere path did. An interpolated step
@@ -936,15 +953,12 @@ export class RemotePhysicsObject implements PositionHost {
     let transitGround: number | null = null;
     let transitOnTerrain = true;
     let offEdge = false;
-    if (!hidden && !interpolated && this.transition) {
+    if (!hidden && !interpolated && this.contact && this.transition) {
       const mx = frame.origin.x - this.pos.x, my = frame.origin.y - this.pos.y;
       const want = Math.hypot(mx, my);
-      // A body falling straight down moved too: the floor under it is asked for every frame, from where it has got to.
-      if (want >= F_EPSILON || (!this.contact && !this.settle)) {
-        const r = this.transition({ x: frame.origin.x, y: frame.origin.y }, {
-          airborne: !this.contact || landedEarlier,
-          wantGround: (!this.contact || (!landedEarlier && this.onWalkable)) && (this.state & PhysicsState.Gravity) !== 0,
-        });
+      if (want >= F_EPSILON) {
+        const wantGround = this.onWalkable && (this.state & PhysicsState.Gravity) !== 0;
+        const r = this.transition({ x: frame.origin.x, y: frame.origin.y }, { wantGround });
         if (r) {
           if (r.blocked) {
             const got = Math.hypot(r.x - this.pos.x, r.y - this.pos.y);
@@ -954,9 +968,9 @@ export class RemotePhysicsObject implements PositionHost {
             frame.origin = { x: r.x, y: r.y, z: frame.origin.z };
           }
           transitGround = r.groundZ;
-          transitOnTerrain = r.onTerrain;
+          // Told only when asked: a body sliding down a hillside stays on it (it used to be stood up on the slope).
+          if (wantGround) transitOnTerrain = r.onTerrain;
           offEdge = r.offEdge === true;
-          if (!this.contact || offEdge) this.airFloorZ = r.groundZ;
         }
       }
     }
@@ -1018,13 +1032,13 @@ export class RemotePhysicsObject implements PositionHost {
         }
       }
       // The terrain is the contact plane only where the body stands on it (not on a porch or a bridge).
-      if (outdoor && transitOnTerrain && !offEdge) this.contactPlane(env, frame.origin, oldX, oldY, interpolated);
+      if (outdoor && transitOnTerrain && !offEdge) this.contactPlane(env, frame.origin, oldX, oldY, interpolated, quantumRan);
       else if (this.slidePlane) this.endSlide();
       if (this.velocity.z > SMALL_VELOCITY || offEdge) {
         // Moving up off the ground, or off an edge (set_on_walkable(false) →
         // MovementManager::LeaveGround, then calc_acceleration).
         if (offEdge) this.leftEdge = { z: frame.origin.z, at: now };
-        else this.airFloorZ = null;
+        this.air = null;
         this.contact = false;
         this.onWalkable = false;
         this.motion.leaveGround();
@@ -1037,7 +1051,7 @@ export class RemotePhysicsObject implements PositionHost {
           || landCellAt(frame.origin.x, frame.origin.y);
       }
       const settling = this.settle !== null;
-      if (this.landOn(env, frame.origin)) settled = settling;
+      if (!flies && this.landOn(env, frame.origin)) settled = settling;
     }
     this.pos = frame.origin;
     this.orient = frame.orientation;
@@ -1088,7 +1102,7 @@ export class RemotePhysicsObject implements PositionHost {
    * Only a body that moved is judged (a standing object is never re-transitioned), and only a Gravity
    * object (nothing else falls).
    */
-  private contactPlane(env: RemotePhysicsEnv, at: SeqV3, oldX: number, oldY: number, serverMoved: boolean): void {
+  private contactPlane(env: RemotePhysicsEnv, at: SeqV3, oldX: number, oldY: number, serverMoved: boolean, quantumRan: boolean): void {
     if ((this.state & PhysicsState.Gravity) === 0 || !env.terrainNormal) return;
     const moved = Math.hypot(at.x - oldX, at.y - oldY);
     const n = env.terrainNormal(at.x, at.y);
@@ -1097,6 +1111,9 @@ export class RemotePhysicsObject implements PositionHost {
     if (this.slidePlane) {
       if (walkable) { this.endSlide(); return; }
       this.slidePlane = n;
+      // A frame between two quanta runs no transition, so it can't count as a stationary one: at 120 fps three of
+      // them in a row stood a sliding body up on the cliff, and friction stopped it there (BUG.remote-slide-stuck-high-fps).
+      if (!quantumRan && moved < F_EPSILON) return;
       this.slideStationary = moved < F_EPSILON ? this.slideStationary + 1 : 0;
       if (this.slideStationary >= STATIONARY_STUCK_FRAMES) this.endSlide();
       return;
@@ -1110,18 +1127,60 @@ export class RemotePhysicsObject implements PositionHost {
     this.calcAcceleration();
   }
 
-  /** An airborne body at or under its ground, on the way down, is on it (HitGround). True when it landed. */
+  /**
+   * BUG.airborne-hand-made-collision — one quantum in the air, already added to `to`, through the transition from
+   * `from`: handle_all_collisions' velocity, the landing. Moves `to` where it ended and returns where the next one
+   * starts. With no collision world to fly through (or outside all of it) the body comes down by landOn.
+   */
+  private fly(env: RemotePhysicsEnv, from: SeqV3, to: SeqV3): SeqV3 {
+    const r = this.flight?.(from, { x: to.x - from.x, y: to.y - from.y, z: to.z - from.z }, airInContact(this.air, this.velocity)) ?? null;
+    if (!r) {
+      this.landOn(env, to);
+      return { ...to };
+    }
+    to.x = r.at.x; to.y = r.at.y; to.z = r.at.z;
+    this.velocity = airVelocityAfter(this.velocity, r.wallNormal, r.stopped);
+    this.air = r.air;
+    if (!r.landed) {
+      if (r.lost) this.landOn(env, to);
+      return { ...to };
+    }
+    this.air = null;
+    this.contact = true;
+    if (r.landed.terrain && r.landed.normal.z < FLOOR_Z) {
+      // A face too steep to stand on: in contact, off its feet, sliding (contactPlane).
+      this.velocity = airVelocityAfter(this.velocity, r.landed.normal);
+      this.slidePlane = r.landed.normal;
+      this.slideStationary = 0;
+      this.calcAcceleration();
+    } else {
+      // As the player's own landing (LandingCoast.ts): less the part into the plane it came down on.
+      const { normal: n } = r.landed;
+      const kept = landingGroundVelocity(this.velocity.x, this.velocity.y, { vy: this.velocity.z, normal: { x: n.x, y: n.z, z: n.y } });
+      this.velocity = { x: kept?.x ?? 0, y: kept?.z ?? 0, z: 0 };
+      this.onWalkable = true;
+      this.calcAcceleration();
+      this.motion.hitGround();
+    }
+    const at = { ...to };
+    if (r.rest) { to.x += r.rest.x; to.y += r.rest.y; }
+    return at;
+  }
+
+  /**
+   * A body in the air with no transition (an item settling where it was put, a body in no collision world we hold) at
+   * or under its ground, on the way down, is on it (HitGround). True when it landed.
+   */
   private landOn(env: RemotePhysicsEnv, at: SeqV3): boolean {
     // A settling object (enterWorld) lands where its placement found its
     // spheres come to rest (env.landingZ: the desk top, the floor).
-    // Any other body lands on the floor its transition found under it; without one (it moved straight up and down, or
-    // no collision world holds its cell), the terrain, or indoors the height it last stood at.
+    // Any other lands on the terrain, or indoors at the height it last stood at.
     const ground = this.settle
       ? this.settle.landZ
-      : this.airFloorZ ?? (isOutdoorCell(this.cell) ? env.terrainHeight(at.x, at.y) : null) ?? this.groundZ;
+      : (isOutdoorCell(this.cell) ? env.terrainHeight(at.x, at.y) : null) ?? this.groundZ;
     if (!(at.z <= ground && this.velocity.z <= 0)) return false;
     this.settle = null;
-    this.airFloorZ = null;
+    this.air = null;
     at.z = ground;
     this.velocity = { x: this.velocity.x, y: this.velocity.y, z: 0 };
     this.contact = true;

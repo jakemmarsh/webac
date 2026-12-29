@@ -25,7 +25,7 @@
  */
 import { PhysicsState, ObjectDescriptionFlag } from '@ac/shared';
 import {
-  stepPlayerMovement, type MovementCreatureObstacles, type MovementServices, type MovementTerrain, type MovementWater, type SlideState,
+  stepAirborne, stepPlayerMovement, type AirState, type MovementCreatureObstacles, type MovementServices, type MovementTerrain, type MovementWater, type SlideState,
 } from '../player/OutdoorMovement.js';
 import type { CollisionBodyShape, DungeonCollision } from './DungeonCollision.js';
 import { losesContact } from './fallPhysics.js';
@@ -118,15 +118,13 @@ export interface RemoteMove {
   from: { x: number; y: number; z: number };
   /** Where its motion took it this frame (only x / y are collided). */
   to: { x: number; y: number };
-  /** Off the ground (no contact): the move is collided without the walkable rules (stepPlayerMovement's airborne branch). */
-  airborne: boolean;
   /** PhysicsState EdgeSlide (0x400000) → OBJECTINFO 0x200 (get_object_info @ 00511cc0). */
   edgeSlide: boolean;
   /** CPhysicsObj::sliding_normal, kept between the mover's transitions. */
   slide: SlideState;
   /** Register what stops the mover near (x, z) for this move (creatures, doors, our character); null = nothing. */
   obstacles: MovementCreatureObstacles | null;
-  /** Also find the ground under the result (a body walking on its own motion, or the floor a falling one lands on). */
+  /** Also find the ground under the result (a body walking on its own motion). */
   wantGround: boolean;
 }
 
@@ -148,12 +146,66 @@ export interface RemoteMoveResult {
   offEdge: boolean;
 }
 
+type V3 = { x: number; y: number; z: number };
+
+/** One physics quantum of a remote body in the air: from its feet at `from` by `offset` (AC axes). */
+export type RemoteFlight = Pick<RemoteMove, 'shape' | 'cell' | 'edgeSlide' | 'slide' | 'obstacles'> & {
+  from: V3;
+  offset: V3;
+  air: AirState | null;
+};
+
+export interface RemoteFlightResult {
+  /** The feet. */
+  at: V3;
+  /** The plane it came down on, null = still in the air. */
+  landed: { normal: V3; terrain: boolean } | null;
+  /** What handle_all_collisions takes the velocity away from: a wall or ceiling met, not the ground it lands on. */
+  wallNormal: V3 | null;
+  /** The horizontal offset left when it landed before the quantum's last step. */
+  rest: { x: number; y: number } | null;
+  air: AirState;
+  /** AirMove.stopped. */
+  stopped: boolean;
+  blocked: boolean;
+  /** It is in no room and over no terrain we hold: nothing here can stop its fall. */
+  lost: boolean;
+}
+
 /** Which collision world holds a body in `cell`: the landscape, the dungeon, or none we know of. */
 export function remoteCollider(world: RemoteTransitionWorld, cell: number): { collider: DungeonCollision; inDungeon: boolean } | null {
   if ((cell & 0xffff) < 0x100) return { collider: world.outdoor, inDungeon: false };
   if (world.outdoor.hasCell(cell)) return { collider: world.outdoor, inDungeon: false };
   if (world.dungeon?.hasCell(cell)) return { collider: world.dungeon, inDungeon: true };
   return null;
+}
+
+/**
+ * BUG.airborne-hand-made-collision — a remote body's transition in the air: the player's own (OutdoorMovement.
+ * stepAirborne), with the mover's shape. Null as remoteTransition.
+ */
+export function remoteFlight(world: RemoteTransitionWorld, move: RemoteFlight): RemoteFlightResult | null {
+  const where = remoteCollider(world, move.cell);
+  if (!where) return null;
+  const { collider, inDungeon } = where;
+  const { from, offset, shape } = move;
+  return collider.withBody({ ...shape, cell: move.cell, edgeSlide: move.edgeSlide }, () => {
+    const r = stepAirborne({ x: from.x, z: from.y, feetY: from.z, inDungeon }, { x: offset.x, y: offset.z, z: offset.y }, move.air, {
+      dungeonCollision: inDungeon ? collider : null, outdoorCollision: world.outdoor, water: world.water,
+      creatureObstacles: move.obstacles, slide: move.slide,
+    });
+    const ac = (v: V3): V3 => ({ x: v.x, y: v.z, z: v.y });
+    return {
+      at: { x: r.x, y: r.z, z: r.feetY },
+      landed: r.landed && { normal: ac(r.landed.normal), terrain: r.landed.terrain },
+      wallNormal: r.wallNormal && ac(r.wallNormal),
+      rest: r.rest && { x: r.rest.x, y: r.rest.z },
+      air: r.air,
+      stopped: r.stopped,
+      blocked: r.wallNormal !== null,
+      lost: !r.landed && collider.isLost(r.x, r.z, r.feetY),
+    };
+  });
 }
 
 /**
@@ -197,7 +249,7 @@ export function remoteTransition(world: RemoteTransitionWorld, move: RemoteMove)
       dungeonGroundAt: (x, z, fromY) => (inDungeon ? collider.getFloorHeight(x, z, fromY, Infinity) : null),
     };
     const step = stepPlayerMovement(
-      { x: fx, z: fz, floorY: feet, inDungeon, airborne: move.airborne, jumpVelocityX: dx, jumpVelocityZ: dy },
+      { x: fx, z: fz, floorY: feet, inDungeon },
       dx, dy, 1, services,
     );
     const blocked = Math.abs(step.x - move.to.x) > 1e-6 || Math.abs(step.z - move.to.y) > 1e-6;
@@ -238,7 +290,7 @@ export function remoteTransition(world: RemoteTransitionWorld, move: RemoteMove)
     }
     // The terrain has no edge: a step down it stays in contact with it (a face too steep is RemotePhysics.contactPlane's).
     const downTerrain = onTerrain && feet <= (world.terrain.getHeightAt(fx, fz) ?? -Infinity) + STEP_DOWN_TERRAIN_SLACK;
-    const offEdge = !move.airborne && groundZ !== null && !downTerrain && losesContact(at, groundZ, shape.stepDownHeight);
+    const offEdge = groundZ !== null && !downTerrain && losesContact(at, groundZ, shape.stepDownHeight);
     return { x: step.x, y: step.z, groundZ, onTerrain, blocked, offEdge };
   });
 }

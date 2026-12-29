@@ -9,6 +9,8 @@
  *
  * Drives the shipped parser, ServerObjectManager, PlayerSticky and the shared movement step.
  */
+import { flyBody, type BodyMotion } from '../packages/renderer/src/player/BodyQuantum.js';
+import { initialSlopeContact } from '../packages/renderer/src/player/SteepSlide.js';
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { parseMovementData } from '../packages/network/src/MovementDataParser';
@@ -114,7 +116,7 @@ function world(rules = EOR_WORLD_RULES.sticky, runRate = 1.5) {
     for (let i = 0; i < Math.round(seconds / dt); i++) {
       const off = sticky.step(dt);
       const s = stepPlayerMovement({
-        x: w.x, z: w.z, floorY: 0, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, ...o.state,
+        x: w.x, z: w.z, floorY: 0, inDungeon: false, airborne: false, ...o.state,
         pull: off ? { x: off.x, z: off.y } : null,
       }, (o.keyX ?? 0) * dt, 0, dt, services);
       w.x = s.x; w.z = s.z;
@@ -122,7 +124,7 @@ function world(rules = EOR_WORLD_RULES.sticky, runRate = 1.5) {
       sticky.useTime(w.now);
     }
   };
-  return { w, sticky, run };
+  return { w, sticky, run, services };
 }
 /** Contact distance: both radii + STICKY_RADIUS. */
 const HELD = 0.5 + 0.4 + 0.3;
@@ -162,9 +164,13 @@ describe('the pull on our body', () => {
     const a = world();
     a.w.target!.pos.x = 1000;
     a.sticky.stickTo(DRUDGE, a.w.now);
-    a.run(0.1, { state: { airborne: true, jumpVelocityX: 2, jumpVelocityZ: 3 } });
-    expect(a.w.x).toBeCloseTo((30 + 2) * 0.1, 4);
-    expect(a.w.z).toBeCloseTo(3 * 0.1, 1);
+    const body: BodyMotion = {
+      airborne: true, baseY: 20, offsetY: 0, velocityX: 2, velocityY: 0, velocityZ: 3, groundVelocity: null, slope: initialSlopeContact(), prevFeetY: null,
+    };
+    const off = a.sticky.step(0.1)!;
+    const f = flyBody(body, { x: a.w.x, z: a.w.z }, 0.1, a.services, { inDungeon: false, gravity: -9.8, pull: { x: off.x, z: off.y }, hitGround: () => {} });
+    expect(f.x).toBeCloseTo((30 + 2) * 0.1, 4);
+    expect(f.z).toBeCloseTo(3 * 0.1, 1);
     const s = world();
     s.w.normal = { x: 0, y: 0.5, z: Math.sqrt(0.75) };
     s.sticky.stickTo(DRUDGE, s.w.now);

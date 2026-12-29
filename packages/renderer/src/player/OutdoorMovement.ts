@@ -11,28 +11,25 @@
  * landblock of open sea (EntirelyWater); finally the player is pushed out of creature
  * cylinders (only when it moved — retail never displaces an idle player).
  *
- * Airborne: the preserved jump momentum drives the step instead of input.
- * ACE runs every airborne transition through the same environment +
- * object collision as a grounded one — LandCell.FindEnvCollisions returns
- * Collided for a non-viewer, non-missile object entering an EntirelyWater
- * landblock regardless of contact (LandCell.cs:54-58), and FindObjCollisions
- * stops the sphere at walls. The in-closure code this replaces applied jump
- * momentum with no check at all, so a jump carried the player through
- * building walls and out over deep water (fixed here: the momentum delta is
- * wall-slid and water-gated like a grounded step). GAP.5's slope rule is a
- * contact-plane rule (is_valid_walkable on the landing polygon), so it does
- * not gate the airborne step.
+ * Airborne: stepAirborne. The preserved jump momentum and gravity are one 3-D
+ * offset through the same environment + object collision (LandCell.
+ * FindEnvCollisions returns Collided for a non-viewer, non-missile object
+ * entering an EntirelyWater landblock regardless of contact, LandCell.cs:54-58).
  */
 import * as THREE from 'three';
 import { LandWaterType, TerrainCollision } from '@ac/shared';
 import { bounceVelocity, slideStep, type SlideStepOutcome, type Vec3 } from './SteepSlide.js';
 import { moveInQuantum, type QuantumState } from './RetailQuantum.js';
 import { bounceGroundVelocity, coastQuantum, type GroundVelocity } from './LandingCoast.js';
+import type { ContactSlope } from '../world/DungeonCollision.js';
+import type { AirCarry, AirMove, AirVec } from '../world/AirTransition.js';
 
 /** A collision world that slides a horizontal move along its walls (DungeonCollision). */
 export interface MovementCollider {
-  /** `pos.y` is the floor height the body spheres stack on; returns the adjusted (dx, dz). */
-  getAdjustedMovement(pos: THREE.Vector3, deltaX: number, deltaZ: number): [number, number];
+  /** `pos.y` is the floor height the body spheres stack on, `slope` its rise per metre; returns the adjusted (dx, dz). */
+  getAdjustedMovement(pos: THREE.Vector3, deltaX: number, deltaZ: number, slope?: ContactSlope | null): [number, number];
+  /** The walkable BSP floor's normal under a body standing at (x, z, feetY), y up; null = none there (DungeonCollision.getFloorNormal). */
+  getFloorNormal?(x: number, z: number, feetY: number): Normal | null;
   /** Per-heritage player cylinder radius (BUG.collision-radius-step-up-hardcoded-human). */
   readonly playerRadius: number;
   /**
@@ -76,6 +73,10 @@ export interface MovementCollider {
   readonly bodyCellId?: number;
   setBodyCell?(cellId: number): void;
   bodyStepped?(x: number, z: number, feetY: number): void;
+  /** The 3-D transition of a body in the air, AC axes (DungeonCollision.airTransition). Absent = open air. */
+  /** A body in the air there is in no room and over no terrain we hold (DungeonCollision.isLost). */
+  isLost?(x: number, z: number, feetY: number): boolean;
+  airTransition?(from: AirVec, offset: AirVec, carry: AirCarry, openSea?: (x: number, y: number) => boolean): AirMove;
 }
 
 /**
@@ -85,6 +86,16 @@ export interface MovementCollider {
  */
 export interface SlideState {
   slidingNormal: { x: number; z: number } | null;
+}
+
+/**
+ * The body was put somewhere (a teleport, a blip, a forced position): CPhysicsObj::SetPosition @ 005160c0 runs a new
+ * transition, and only an ordinary move's loads the old sliding normal, so none is left. Kept, it cancelled every step
+ * back toward the wall last leaned on: a player who portalled out while pushing at one arrived unable to walk that way
+ * until they turned (BUG.teleport-keeps-wall-slide).
+ */
+export function bodyPlaced(slide: SlideState | undefined): void {
+  if (slide) slide.slidingNormal = null;
 }
 
 export interface MovementTerrain {
@@ -165,10 +176,8 @@ export interface MovementStepState {
   /** Last floor-aware ground Y — the collision probe's floor height. */
   floorY: number;
   inDungeon: boolean;
-  airborne: boolean;
-  /** Preserved horizontal jump momentum, m/s (used while airborne). */
-  jumpVelocityX: number;
-  jumpVelocityZ: number;
+  /** In the air the motions move nothing (stepMoveToMotion); the flight is BodyQuantum.flyBody's. */
+  airborne?: boolean;
   /**
    * RECON.transition-stepup-stepdown-port.a — in contact with an unwalkable
    * terrain face (player/SteepSlide.ts): the body's velocity, three.js axes.
@@ -254,27 +263,15 @@ const F_EPSILON = 0.0002;
  * away from it, and the next one hits it again and slides from where the
  * body is: retail loses ground going round a sphere that a fresh per-step
  * tangent slide does not.
- *
- * BUG.airborne-head-on-slide-sticks — an airborne body's offset is 3-D in
- * retail: adjust_offset (no contact plane) removes only its part into the
- * sliding normal, so a step pushing straight into it keeps its vertical part
- * and is still inserted, with SlidingNormalValid cleared first (ACE
- * Transition.cs FindTransitionalPosition), and a step that hits nothing
- * leaves no sliding normal. Here the vertical part is the frame's arc
- * (advanceAirborneFrame), so an `airborne` step whose sideways part
- * projects to nothing is that vertical-only step: it hits nothing sideways
- * and clears the sliding normal, and the next step tries the full offset
- * again. Without that, a jump straight at a fence (the AC1999 balcony,
- * 2026-10-16) kept the fence's normal from its first contact for the whole
- * flight and never went over it. A grounded step still ends there.
  */
 function sweepTransition(
   collider: MovementCollider,
   x: number, z: number, dx: number, dz: number,
-  adjust: (x: number, z: number, dx: number, dz: number) => [number, number],
+  adjust: (x: number, z: number, dx: number, dz: number, slope: ContactSlope | null) => [number, number],
   slide?: SlideState,
-  airborne = false,
   feetY?: number,
+  /** The walkable contact plane under the body at (x, z), `climbed` m over where the move began. */
+  contact?: (x: number, z: number, climbed: number) => Normal | null,
 ): [number, number] {
   const n = transitionNumSteps(dx, dz, collider.transitionSphereRadius ?? collider.playerRadius);
   if (n === 0) return [0, 0];
@@ -288,31 +285,38 @@ function sweepTransition(
   // A step in through a doorway leaves the body in that cell for the steps behind it (bodyStepped). Only for this
   // sweep: the ground trace over the same move settles the cell with the heights (outdoorGround.traceBodyGround).
   const bodyCell = n > 1 && feetY !== undefined ? collider.bodyCellId : undefined;
+  let climbed = 0;
   for (let i = 0; i < n; i++) {
     let ox = sx;
     let oz = sz;
-    if (sliding) {
-      const into = ox * sliding.x + oz * sliding.z;
+    const plane = contact?.(x + totX, z + totZ, climbed) ?? null;
+    const slope = plane && plane.y > 0 && plane.y < 1 - 1e-6 ? { x: -plane.x / plane.y, z: -plane.z / plane.y } : null;
+    if (sliding && ox * sliding.x + oz * sliding.z < 0) {
+      // The slide line, cross(contact normal, sliding normal): the sliding normal's horizontal perpendicular, sloped
+      // as the contact plane is. The step's part along it, measured on the slope.
+      const tx = -sliding.z;
+      const tz = sliding.x;
+      const up = slope ? slope.x * tx + slope.z * tz : 0;
+      const along = (ox * tx + oz * tz) / (1 + up * up);
+      ox = along * tx;
+      oz = along * tz;
+    } else if (slope && plane) {
+      // Up the slope the push into the contact plane goes, so the body climbs slower than it runs on the level; down it
+      // the level part is kept (snap_to_plane).
+      const into = ox * plane.x + oz * plane.z;
       if (into < 0) {
-        // The slide line on a level contact plane: the normal's horizontal perpendicular.
-        const tx = -sliding.z;
-        const tz = sliding.x;
-        const along = ox * tx + oz * tz;
-        ox = along * tx;
-        oz = along * tz;
+        ox -= plane.x * into;
+        oz -= plane.z * into;
       }
     }
-    if (ox * ox + oz * oz < F_EPSILON * F_EPSILON) {
-      if (!airborne) break;
-      sliding = null;
-      continue;
-    }
-    const [ax, az] = adjust(x + totX, z + totZ, ox, oz);
+    if (ox * ox + oz * oz < F_EPSILON * F_EPSILON) break;
+    const [ax, az] = adjust(x + totX, z + totZ, ox, oz, slope);
     maxStepUp = Math.max(maxStepUp, collider.lastStepUp ?? 0);
     sliding = collider.collisionNormal ?? null;
     if (ax === 0 && az === 0) break;
     totX += ax;
     totZ += az;
+    climbed += collider.lastStepUp || (slope ? slope.x * ax + slope.z * az : 0);
     if (bodyCell !== undefined && i < n - 1) collider.bodyStepped?.(x + totX, z + totZ, feetY!);
   }
   if (bodyCell !== undefined) collider.setBodyCell?.(bodyCell);
@@ -321,18 +325,32 @@ function sweepTransition(
   return [totX, totZ];
 }
 
+/** A body stands on terrain this close to its feet (m): past the climb of one transition step up a slope at FloorZ. */
+const CONTACT_REACH_M = 0.6;
+
 /**
  * Outdoor wall-slide + GAP.5 slope + GAP.6 water for one horizontal delta,
  * swept in retail transition steps (sweepTransition).
- * `slopeGate` is false for airborne steps (a contact-plane rule).
  */
 function outdoorAdjusted(
-  state: MovementStepState, dx: number, dz: number, services: MovementServices, slopeGate: boolean,
+  state: MovementStepState, dx: number, dz: number, services: MovementServices,
 ): [number, number] {
   return withCreatures(services, services.outdoorCollision, state, () =>
     sweepTransition(services.outdoorCollision, state.x, state.z, dx, dz,
-      (x, z, sx, sz) => outdoorAdjustedStep(x === state.x && z === state.z ? state : { ...state, x, z },
-        sx, sz, services, slopeGate), services.slide, state.airborne, state.floorY));
+      (x, z, sx, sz, slope) => outdoorAdjustedStep(x === state.x && z === state.z ? state : { ...state, x, z },
+        sx, sz, services, slope), services.slide, state.floorY,
+      state.slideVelocity ? undefined : (x, z, climbed) => services.outdoorCollision.getFloorNormal?.(x, z, state.floorY + climbed)
+        ?? terrainSlope(x, z, state.floorY + climbed, services)));
+}
+
+/** The terrain's normal under a body on the land cells with no BSP floor at its feet; null when it is level or too steep to stand on. */
+function terrainSlope(x: number, z: number, feetY: number, services: MovementServices): Normal | null {
+  const n = services.terrain.getTriangleNormalAt(x, z);
+  if (!n || n.y < FLOOR_Z || n.y >= 1 - 1e-6) return null;
+  const h = services.terrain.getHeightAt(x, z);
+  // More than a step from the feet, the terrain is not what it stands on (a bridge, a cellar).
+  if (h === null || Math.abs(h - feetY) > CONTACT_REACH_M) return null;
+  return reachesLand(services, x, z, feetY) ? n : null;
 }
 
 /**
@@ -458,7 +476,7 @@ function onCellFloorUnderTerrain(services: MovementServices, x: number, z: numbe
 }
 
 function outdoorAdjustedStep(
-  state: MovementStepState, dx: number, dz: number, services: MovementServices, slopeGate: boolean,
+  state: MovementStepState, dx: number, dz: number, services: MovementServices, slope: ContactSlope | null,
 ): [number, number] {
   // RECON.transition-stepup-stepdown-port — an EdgeSlide object standing on
   // walkable terrain runs CTransition::transitional_insert's step-down /
@@ -471,7 +489,7 @@ function outdoorAdjustedStep(
   let tryZ = dz;
   for (let attempt = 0; attempt < TRANSITION_INSERT_ATTEMPTS; attempt++) {
     const checkPos = scratchProbe.set(state.x, state.floorY, state.z);
-    let [adjX, adjZ] = services.outdoorCollision.getAdjustedMovement(checkPos, tryX, tryZ);
+    let [adjX, adjZ] = services.outdoorCollision.getAdjustedMovement(checkPos, tryX, tryZ, slope);
     if (adjX === 0 && adjZ === 0) return [0, 0];
     const destX = state.x + adjX;
     const destZ = state.z + adjZ;
@@ -483,7 +501,7 @@ function outdoorAdjustedStep(
     // it as the contact plane, so every insertion attempt stays Adjusted and
     // ValidateTransition puts the sphere back. A sliding body is off a
     // walkable, so the plane does lift it (stepSlide).
-    if (slopeGate && !state.slideVelocity && !services.terrain.isWalkable(destX, destZ)) {
+    if (!state.slideVelocity && !services.terrain.isWalkable(destX, destZ)) {
       const destH = services.terrain.getHeightAt(destX, destZ);
       const curH = services.terrain.getHeightAt(state.x, state.z);
       // Only where that terrain face is the contact plane: a body on a BSP
@@ -500,8 +518,8 @@ function outdoorAdjustedStep(
     // The land cell is tested only when it is in the cell array (onCellFloorUnderTerrain's landReachable).
     if (services.water.blockWaterTypeAt(destX, destZ) === LandWaterType.EntirelyWater
       && !onCellFloorUnderTerrain(services, destX, destZ, state.floorY)) return [0, 0];
-    if (slopeGate && stepDownRefused(services.outdoorCollision, state.x, state.z, destX, destZ, state.floorY, services)) return [0, 0];
-    if (!slopeGate || !services.edgeSlide || (services.outdoorCollision.lastStepUp ?? 0) > 0) return [adjX, adjZ];
+    if (stepDownRefused(services.outdoorCollision, state.x, state.z, destX, destZ, state.floorY, services)) return [0, 0];
+    if (!services.edgeSlide || (services.outdoorCollision.lastStepUp ?? 0) > 0) return [adjX, adjZ];
 
     // RECON.transition-stepup-stepdown-port.b — on a BSP floor (a roof, a
     // bridge, a stair landing) a step past its edge with no walkable in
@@ -571,21 +589,22 @@ function dungeonAdjusted(
   collider: MovementCollider, state: MovementStepState, dx: number, dz: number, services: MovementServices,
 ): [number, number] {
   return withCreatures(services, collider, state, () => sweepTransition(collider, state.x, state.z, dx, dz,
-    (x, z, sx, sz) => dungeonAdjustedStep(collider, x, z, state.floorY, sx, sz, services, !state.airborne), services.slide, state.airborne));
+    (x, z, sx, sz, slope) => dungeonAdjustedStep(collider, x, z, state.floorY, sx, sz, services, slope), services.slide, undefined,
+    (x, z, climbed) => collider.getFloorNormal?.(x, z, state.floorY + climbed) ?? null));
 }
 
-/** One dungeon transition step: the wall slide, then (grounded) the precipice rule. */
+/** One dungeon transition step: the wall slide, then the precipice rule. */
 function dungeonAdjustedStep(
   collider: MovementCollider, x: number, z: number, floorY: number, dx: number, dz: number,
-  services: MovementServices, grounded: boolean,
+  services: MovementServices, slope: ContactSlope | null,
 ): [number, number] {
   let tryX = dx;
   let tryZ = dz;
   for (let attempt = 0; attempt < TRANSITION_INSERT_ATTEMPTS; attempt++) {
-    const [adjX, adjZ] = collider.getAdjustedMovement(scratchProbe.set(x, floorY, z), tryX, tryZ);
+    const [adjX, adjZ] = collider.getAdjustedMovement(scratchProbe.set(x, floorY, z), tryX, tryZ, slope);
     if (adjX === 0 && adjZ === 0) return [0, 0];
-    if (grounded && stepDownRefused(collider, x, z, x + adjX, z + adjZ, floorY, services)) return [0, 0];
-    if (!grounded || !services.edgeSlide || (collider.lastStepUp ?? 0) > 0) return [adjX, adjZ];
+    if (stepDownRefused(collider, x, z, x + adjX, z + adjZ, floorY, services)) return [0, 0];
+    if (!services.edgeSlide || (collider.lastStepUp ?? 0) > 0) return [adjX, adjZ];
     const p = precipiceStep(collider, x, z, floorY, adjX, adjZ, services.stepDownHeight, services.dungeonGroundAt);
     if (p === null) return [adjX, adjZ];
     if (p === 'collided') return [0, 0];
@@ -699,9 +718,115 @@ export function stepMoveToMotion(
   return { x, z };
 }
 
+/** What a flight carries between quanta besides the sliding normal, which the ground's transitions share (SlideState). */
+export type AirState = Pick<AirCarry, 'stationary' | 'steep'> & {
+  /** The lowest feet height at which this flight touched steep terrain (BodyQuantum.flyBody). */
+  touchedY?: number;
+};
+
+/** What the air needs of the services: no walkable rules, no floor search. */
+export type AirServices = Pick<MovementServices, 'dungeonCollision' | 'outdoorCollision' | 'water' | 'creatureObstacles' | 'slide'>;
+
+export interface AirborneStep {
+  x: number;
+  z: number;
+  feetY: number;
+  /** The contact plane the body came down on (three.js axes); null = still in the air. */
+  landed: { normal: Vec3; terrain: boolean } | null;
+  /** COLLISIONINFO::collision_normal, three.js axes. */
+  collisionNormal: Vec3 | null;
+  /** The collision normal when it is not the landing's own plane: a wall met on the way down. */
+  wallNormal: Vec3 | null;
+  /** The horizontal offset left for a body that landed before the quantum's last step. */
+  rest: { x: number; z: number } | null;
+  air: AirState;
+  /** AirMove.stopped. */
+  stopped: boolean;
+}
+
 /**
- * One substep. `moveDeltaX/Z` is the camera controller's input motion this
- * substep (ignored while airborne); `stepDt` the substep's seconds.
+ * BUG.airborne-hand-made-collision — the body's transition in the air: `offset` (three.js axes, metres) from its feet,
+ * all three axes at once, through the same collision world and creatures as a grounded step (world/AirTransition.ts).
+ * No step up, no edge slide and no floor search: retail runs those only for a body in contact.
+ */
+export function stepAirborne(
+  at: { x: number; z: number; feetY: number; inDungeon: boolean }, offset: Vec3, air: AirState | null, services: AirServices,
+): AirborneStep {
+  const collider = at.inDungeon ? services.dungeonCollision : services.outdoorCollision;
+  if (!collider?.airTransition) {
+    return {
+      x: at.x + offset.x, z: at.z + offset.z, feetY: at.feetY + offset.y,
+      landed: null, collisionNormal: null, wallNormal: null, rest: null, air: { stationary: 0, steep: null }, stopped: false,
+    };
+  }
+  const undo = services.creatureObstacles?.(collider, at.x, at.z, CREATURE_OBSTACLE_RANGE);
+  let m: AirMove;
+  try {
+    const n = services.slide?.slidingNormal ?? null;
+    m = collider.airTransition(
+      { x: at.x, y: at.z, z: at.feetY }, { x: offset.x, y: offset.z, z: offset.y },
+      { slidingNormal: n ? { x: n.x, y: n.z } : null, stationary: air?.stationary ?? 0, steep: air?.steep ?? null },
+      at.inDungeon ? undefined : (x, y) => services.water.blockWaterTypeAt(x, y) === LandWaterType.EntirelyWater,
+    );
+  } finally {
+    undo?.();
+  }
+  const s = m.carry.slidingNormal;
+  if (services.slide) services.slide.slidingNormal = s ? { x: s.x, z: s.y } : null;
+  const three = (v: AirVec | null): Vec3 | null => (v ? { x: v.x, y: v.z, z: v.y } : null);
+  const landed = m.landed ? { normal: three(m.landed.normal)!, terrain: m.landed.terrain } : null;
+  return {
+    x: m.at.x, z: m.at.y, feetY: m.at.z, landed,
+    collisionNormal: three(m.collisionNormal),
+    wallNormal: m.collisionNormal === m.landed?.normal ? null : three(m.collisionNormal),
+    rest: landed && m.rest ? { x: m.rest.x, z: m.rest.y } : null,
+    air: { stationary: m.carry.stationary, steep: m.carry.steep }, stopped: m.stopped,
+  };
+}
+
+/** The feet sphere a transition is cut into steps by. */
+const stepRadius = (c: MovementCollider | null): number => c?.transitionSphereRadius ?? c?.playerRadius ?? 0.48;
+
+/**
+ * Where a body in the air at `at` gets to when it keeps going (dx, dz) at that height, a sphere radius a frame, sliding
+ * along the walls it meets: the jump planner's look at whether the way is open.
+ */
+export function airGlide(at: { x: number; z: number; feetY: number; inDungeon: boolean }, dx: number, dz: number, services: MovementServices): { x: number; z: number } {
+  const sv = { ...services, slide: { slidingNormal: null } };
+  const n = Math.max(1, Math.ceil(Math.hypot(dx, dz) / stepRadius(at.inDungeon ? sv.dungeonCollision : sv.outdoorCollision)));
+  let { x, z } = at;
+  for (let i = 0; i < n; i++) {
+    for (let tries = 0; tries < 2; tries++) {
+      const s = stepAirborne({ ...at, x, z }, { x: dx / n, y: 0, z: dz / n }, null, sv);
+      const moved = s.x !== x || s.z !== z;
+      x = s.x;
+      z = s.z;
+      if (moved) break;
+    }
+  }
+  return { x, z };
+}
+
+/** airRise's look for what is over the head: its stride, and how close it comes to it (m). */
+const RISE_LOOK_M = 0.1;
+const RISE_NEAR_M = 0.01;
+
+/** The feet height a body rising straight up from `at` toward `toY` is stopped at, null when nothing is over it. */
+export function airRise(at: { x: number; z: number; feetY: number; inDungeon: boolean }, toY: number, services: MovementServices): number | null {
+  let look = RISE_LOOK_M;
+  for (let y = at.feetY; y < toY;) {
+    const next = Math.min(toY, y + look);
+    const s = stepAirborne({ ...at, feetY: y }, { x: 0, y: next - y, z: 0 }, null, { ...services, slide: undefined });
+    if (s.feetY > y) y = next;
+    else if (look <= RISE_NEAR_M) return y;
+    else look /= 2;
+  }
+  return null;
+}
+
+/**
+ * One substep of a body on the ground (stepAirborne is the air's). `moveDeltaX/Z` is the camera
+ * controller's input motion this substep; `stepDt` the substep's seconds.
  */
 export function stepPlayerMovement(
   state: MovementStepState,
@@ -711,32 +836,6 @@ export function stepPlayerMovement(
   services: MovementServices,
 ): MovementStepResult {
   const pull = state.pull ?? null;
-  if (state.airborne) {
-    // Position is driven by jump momentum, not input — and (ACE: every
-    // transition collides) the momentum step is collided like any other.
-    const dx = state.jumpVelocityX * stepDt + (pull?.x ?? 0);
-    const dz = state.jumpVelocityZ * stepDt + (pull?.z ?? 0);
-    let x = state.x;
-    let z = state.z;
-    if (dx !== 0 || dz !== 0) {
-      if (state.inDungeon) {
-        if (services.dungeonCollision) {
-          const [adjX, adjZ] = dungeonAdjusted(services.dungeonCollision, state, dx, dz, services);
-          x += adjX;
-          z += adjZ;
-        } else {
-          x += dx;
-          z += dz;
-        }
-      } else {
-        const [adjX, adjZ] = outdoorAdjusted(state, dx, dz, services, false);
-        x += adjX;
-        z += adjZ;
-      }
-    }
-    return { x, z, revertCamera: true };
-  }
-
   if (state.slideVelocity && !state.inDungeon) {
     const slid = stepSlide(state, state.slideVelocity, stepDt, services);
     if (!pull) return slid;
@@ -790,7 +889,7 @@ function stepGrounded(state: MovementStepState, moveDeltaX: number, moveDeltaZ: 
     z += adjZ;
     revertCamera = true;
   } else if (!state.inDungeon && (moveDeltaX !== 0 || moveDeltaZ !== 0)) {
-    const [adjX, adjZ] = outdoorAdjusted(state, moveDeltaX, moveDeltaZ, services, true);
+    const [adjX, adjZ] = outdoorAdjusted(state, moveDeltaX, moveDeltaZ, services);
     x += adjX;
     z += adjZ;
   } else {
@@ -825,7 +924,7 @@ function stepSlide(state: MovementStepState, velocity: Vec3, stepDt: number, ser
     return { x: state.x, z: state.z, revertCamera: true, slide: { velocity, moved: false, crossed: false, feetY: null } };
   }
   const step = slideStep(velocity, n, stepDt);
-  const [ax, az] = outdoorAdjusted(state, step.offset.x, step.offset.z, services, true);
+  const [ax, az] = outdoorAdjusted(state, step.offset.x, step.offset.z, services);
   // The plane's horizontal normal points downhill: a face rises along the move when the move opposes it.
   let crossed = false;
   if (ax !== 0 || az !== 0) {

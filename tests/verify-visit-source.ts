@@ -3,7 +3,7 @@
  * pre-world report (renderer telemetry/VisitSource.ts → PreworldReporter `src` → bridge clientPreworld.ts).
  */
 import { describe, it, expect } from 'vitest';
-import { visitSource, VISIT_SOURCE_PATTERN } from '../packages/renderer/src/telemetry/VisitSource.js';
+import { visitSource, visitTag, VISIT_SOURCE_PATTERN } from '../packages/renderer/src/telemetry/VisitSource.js';
 import { PreworldReporter, type PreworldEvent } from '../packages/renderer/src/telemetry/PreworldReporter.js';
 import { sanitizeClientPreworld, VISIT_SOURCE_PATTERN as BRIDGE_PATTERN } from '../services/ws-tcp-bridge/src/clientPreworld.js';
 
@@ -41,6 +41,33 @@ describe('visitSource', () => {
     expect(String(VISIT_SOURCE_PATTERN)).toBe(String(BRIDGE_PATTERN));
     for (const r of ['', 'https://playwebac.com/', 'http://10.0.0.1/', 'https://www.reddit.com/r/x', 'https://sub.example.co.uk/a?b=c']) {
       expect(visitSource(r, OWN)).toMatch(BRIDGE_PATTERN);
+    }
+  });
+});
+
+describe('a tagged link (OBS.visit-tag)', () => {
+  it("names the place we posted it, over any referrer or none", () => {
+    expect(visitSource('', OWN, '?from=discord')).toBe('via-discord');
+    expect(visitSource('https://www.reddit.com/r/x', OWN, '?era=eor&from=Reddit-Post')).toBe('via-reddit-post');
+    expect(visitSource('https://playwebac.com/servers/', OWN, '?from=yt')).toBe('via-yt');
+  });
+
+  it('only a short plain word is a tag; anything else leaves the referrer rule as it was', () => {
+    for (const q of ['', '?', '?from=', '?from=a.b', '?from=bob@example.com', '?from=a b', '?from=x/y', `?from=${'a'.repeat(25)}`, '?from=-x', '?other=discord', '?from=%E2%9C%93']) {
+      expect(visitTag(q), q).toBeNull();
+      expect(visitSource('', OWN, q), q).toBe('direct');
+      expect(visitSource('https://www.google.com/', OWN, q), q).toBe('google.com');
+    }
+    expect(visitSource('', OWN)).toBe('direct');
+    expect(visitSource('', OWN, null)).toBe('direct');
+  });
+
+  it('a tag token is never a host name and the bridge accepts it', () => {
+    for (const q of ['?from=discord', '?from=a', `?from=${'z9-'.repeat(8)}`]) {
+      const t = visitSource('', OWN, q);
+      expect(t).toMatch(BRIDGE_PATTERN);
+      expect(t.includes('.')).toBe(false);
+      expect(sanitizeClientPreworld({ outcome: 'char_list', era: 'eor', trace: 'feedc0de12345678', build: 'abc1234', screen: 'char-select', count: 1, src: t })?.src).toBe(t);
     }
   });
 });

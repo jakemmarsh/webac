@@ -57,7 +57,7 @@ describe.skipIf(!existsSync(DAT_PATHS.portal) || !existsSync(DAT_PATHS.cell))('p
     let floorY = ARRIVAL.z;
     services.slide!.slidingNormal = null;
     for (let i = 0; i < n; i++) {
-      const r = stepPlayerMovement({ x, z, floorY, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0 }, dx, dy, 1 / 30, services);
+      const r = stepPlayerMovement({ x, z, floorY, inDungeon: false, airborne: false }, dx, dy, 1 / 30, services);
       const g = traceGroundAlongPath((a, b, y) => outdoorGroundY(sources, a, b, y), x, z, r.x, r.z,
         floorSearchFromY(null, floorY, dc.lastStepUp), dc.transitionSphereRadius);
       x = r.x;

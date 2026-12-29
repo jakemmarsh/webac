@@ -37,7 +37,7 @@ describe('pairing Claude from chat', () => {
   });
 
   it('the bridge\'s answers parse; other text is not one', () => {
-    expect(parsePairingReply('{"paired":{"ok":true,"message":"is paired (Claude Code): approve it on the page that showed the code"}}')).toEqual({ kind: 'paired', ok: true, message: 'is paired (Claude Code): approve it on the page that showed the code' });
+    expect(parsePairingReply('{"paired":{"ok":true,"message":"is almost connected (Claude Code): now press ALLOW on the page that showed the code"}}')).toEqual({ kind: 'paired', ok: true, message: 'is almost connected (Claude Code): now press ALLOW on the page that showed the code' });
     expect(parsePairingReply('{"unpaired":{"ok":true,"message":"1 connection revoked"}}')).toEqual({ kind: 'unpaired', ok: true, message: '1 connection revoked' });
     expect(parsePairingReply('{"paired":{"ok":false}}')).toEqual({ kind: 'paired', ok: false, message: '' });
     expect(parsePairingReply('{"unpaired":{"ok":true,"message":"m","at":1760000000000}}')).toEqual({ kind: 'unpaired', ok: true, message: 'm', at: 1760000000000 });
@@ -80,7 +80,7 @@ describe('pairing Claude from chat', () => {
   });
 
   it('the lines the player reads', () => {
-    expect(pairingLine({ kind: 'paired', ok: true, client: 'Codex', message: 'is paired: approve it on the page that showed the code' })).toBe('Codex is paired: approve it on the page that showed the code. /automation unpair stops it.');
+    expect(pairingLine({ kind: 'paired', ok: true, client: 'Codex', message: 'is almost connected: now press ALLOW on the page that showed the code' })).toBe('Codex is almost connected: now press ALLOW on the page that showed the code. /automation unpair stops it.');
     expect(pairingLine({ kind: 'paired', ok: false, message: 'this server has no AI connector' })).toBe("Couldn't pair: this server has no AI connector.");
     expect(pairingLine({ kind: 'unpaired', ok: true, message: '1 connection revoked' })).toBe('AI play is disconnected: 1 connection revoked.');
     expect(pairingLine({ kind: 'status', on: false })).toMatch(/^No AI is connected to this tab\. Already paired one elsewhere\? \/automation ai on\..*\/automation pair/);

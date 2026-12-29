@@ -136,7 +136,7 @@ describe('a flight through the world', () => {
   });
   it('a rising head stops under the floor above (no jumping up through it)', () => {
     // A 3 m room with the upper floor at 3.2: a 22 m/s launch would carry the feet past it.
-    // Its underside (the ceiling, z 3) stops the head sphere's top, 1.83 m over the feet (DungeonCollision.riseLimit).
+    // Its underside (the ceiling, z 3) stops the head sphere's top, 1.83 m over the feet (AirTransition.ts).
     const kit = { ...kitFor(() => [0, 3.2]), ceiling: (_x: number, _y: number, a: number, b: number) => (b > 1.17 ? Math.max(a, 1.17) : null) };
     const l = simulateFlight(kit, { x: 0, y: 0, z: 0 }, 0, 0, 22)!;
     expect(l.z).toBe(0);

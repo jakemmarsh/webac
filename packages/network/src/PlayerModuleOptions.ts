@@ -31,7 +31,8 @@
  *   Value encodings (XxxPropertyValue::Serialize each write ONLY the raw value):
  *     0x1000007F TextType filter     — u64 (Bitfield64PropertyValue)
  *     0x10000080/81 opacity          — f32 (FloatPropertyValue @ 00424640)
- *     0x10000086-89 x/y/w/h          — u32 (IntegerPropertyValue)
+ *     0x10000086-89 x/y/w/h          — i32 (IntegerPropertyValue; retail's chat
+ *                                      windows can sit at a negative x / y)
  *     0x1000008A visibility          — u8  (BoolPropertyValue @ 004239c0)
  *     0x1000008B placement struct    — StructPropertyValue @ 00429490:
  *                                      u8 bucketSizeIndex + packed count +
@@ -155,6 +156,11 @@ export interface ChatWindowOptions {
    * fall back to the DAT default title.
    */
   title?: string;
+  /**
+   * The bytes of such a stringId/tableId title, written back unchanged by
+   * the next save unless `title` has been set since.
+   */
+  titleRaw?: Uint8Array;
 }
 
 /** Parsed GameplayOptions blob content. */
@@ -271,14 +277,16 @@ function readPlacementStruct(r: BinaryReader, order: ParseOrder): ChatWindowOpti
       case CHAT_OPT_TEXT_TYPE:
         out.filter = BigInt.asUintN(64, r.readInt64());
         break;
-      case CHAT_OPT_X: out.x = r.readUInt32(); break;
-      case CHAT_OPT_Y: out.y = r.readUInt32(); break;
-      case CHAT_OPT_WIDTH: out.w = r.readUInt32(); break;
-      case CHAT_OPT_HEIGHT: out.h = r.readUInt32(); break;
+      case CHAT_OPT_X: out.x = r.readInt32(); break;
+      case CHAT_OPT_Y: out.y = r.readInt32(); break;
+      case CHAT_OPT_WIDTH: out.w = r.readInt32(); break;
+      case CHAT_OPT_HEIGHT: out.h = r.readInt32(); break;
       case CHAT_OPT_VISIBILITY: out.visible = u8(r) !== 0; break;
       case CHAT_OPT_TITLE: {
+        const start = r.position;
         const t = readTitleStringInfo(r);
         if (t !== undefined) out.title = t;
+        else out.titleRaw = r.sliceFrom(start);
         break;
       }
       default:
@@ -383,6 +391,9 @@ function writePlacementStruct(w: BinaryWriter, opts: ChatWindowOptions): void {
   if (opts.title !== undefined) {
     const t = opts.title;
     entries.push([CHAT_OPT_TITLE, () => writeTitleStringInfo(w, t)]);
+  } else if (opts.titleRaw !== undefined) {
+    const raw = opts.titleRaw;
+    entries.push([CHAT_OPT_TITLE, () => w.writeBytes(raw)]);
   }
   const idx = bucketSizeIndexFor(entries.length);
   w.writeUInt8(idx);

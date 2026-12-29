@@ -39,8 +39,8 @@ describe('combatWindowPlacement (MoveTo @ 004d5190 / ResizeTo clamps)', () => {
     expect(combatWindowPlacement({ x: 655, y: 1030 }, 1680, 600)).toMatchObject({ x: 655, y: 510, w: 610, h: 90 });
     expect(combatWindowPlacement({ x: 1500, y: 40 }, 1680, 600)).toMatchObject({ x: 1070, y: 40 });
   });
-  it('the low bound wins when the window is wider than the screen', () => {
-    expect(combatWindowPlacement({ x: 900, y: 0, w: 2400, h: 90 }, 1680, 600)).toMatchObject({ x: 0, w: 2400 });
+  it('a window stored wider than the screen is drawn at the width of the screen', () => {
+    expect(combatWindowPlacement({ x: 900, y: 0, w: 2400, h: 90 }, 1680, 600)).toMatchObject({ x: 0, w: 1680 });
   });
   it('size is held to the root limits, the body keeps a 5 px frame', () => {
     expect(combatWindowPlacement({ w: 100, h: 500 }, 1680, 600)).toMatchObject({ x: null, w: 410, h: 90, body: { w: 400, h: 80 } });
@@ -131,8 +131,8 @@ describe.skipIf(!hasDats)('the combat window restored from a veteran character (
     expect(bar.style.display).toBe('block');
     expect(left(bar)).toBe(655);
     expect(top(bar)).toBe(LOGICAL_H - 90);
-    // MoveTo writes the clamped position back into the module, so the next save carries it.
-    expect(ui.buildChatWindowOptionsData().chatWindows.get(15)).toMatchObject({ x: 655, y: LOGICAL_H - 90 });
+    // The clamp is for drawing: the next save still carries the stored spot (BUG.ui-layout-save-and-clobber).
+    expect(ui.buildChatWindowOptionsData().chatWindows.get(15)).toMatchObject({ x: 655, y: 1030 });
   });
 
   it('magic: the spell bar is on screen too', () => {
@@ -170,13 +170,13 @@ describe.skipIf(!hasDats)('the combat window restored from a veteran character (
     domWindow.happyDOM.setWindowSize({ width: 1000, height: 560 });
     const narrow = Math.round(1000 / (560 / 600));
     try {
-      ui.reclampFloatyWindowsToScreen();
+      ui.layoutFloatyWindows();
       expect(left(ui.combatBar)).toBe(narrow - 610);
       expect(left(radar)).toBe(narrow - radarW);
     } finally {
       domWindow.happyDOM.setWindowSize({ width: 1568, height: 560 });
     }
-    ui.reclampFloatyWindowsToScreen();
+    ui.layoutFloatyWindows();
     expect(left(ui.combatBar)).toBe(1000);
   });
 

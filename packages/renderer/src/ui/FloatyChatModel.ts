@@ -463,11 +463,25 @@ export function computeChatWindowFilter(
   return filter;
 }
 
+/**
+ * The window and mask bits a Chat Options channel checkbox (`chatMainWindow…`
+ * / `chatWindowN…`) controls; null for any other options key.
+ */
+export function chatFilterOption(key: string): { windowId: number; window: 'main' | 1 | 2 | 3 | 4; mask: bigint } | null {
+  const m = /^(?:chatMainWindow|chatWindow([1-4]))(\w+)$/.exec(key);
+  if (!m) return null;
+  const def = m[1] ? FLOATY_CHAT_WINDOWS[Number(m[1]) - 1] : null;
+  const mask = def && m[2] === 'Gameplay' ? GAMEPLAY_FILTER_MASK : CHAT_FILTER_CHANNELS.find((c) => c.suffix === m[2])?.mask;
+  if (mask === undefined) return null;
+  return { windowId: def?.windowId ?? MAIN_CHAT_WINDOW_ID, window: def?.index ?? 'main', mask };
+}
+
 /** Persisted per-window state (localStorage stand-in for PlayerModule chat-window options). */
 export interface FloatyChatWindowState {
   open: boolean;
-  x: number;
-  y: number;
+  /** Position: present once the window has been moved or resized. */
+  x?: number;
+  y?: number;
   /** Size — retail chat-window options 0x10000088/89 (gmFloatyChatUI::ResizeTo). */
   w?: number;
   h?: number;
@@ -502,11 +516,11 @@ export function saveFloatyChatState(
   storage: StorageLike,
   scope: string,
   index: number,
-  state: FloatyChatWindowState,
+  state: Partial<FloatyChatWindowState>,
 ): void {
   try {
     const all = loadFloatyChatStates(storage, scope);
-    all[index] = state;
+    all[index] = { ...(all[index] ?? { open: false }), ...state };
     storage.setItem(floatyChatStorageKey(scope), JSON.stringify(all));
   } catch {
     /* quota / disabled — drop silently */

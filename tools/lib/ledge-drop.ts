@@ -2,7 +2,7 @@
  * tools/probe-ledge-drop.ts's data and verdict (BUG.ledge-step-off-hangs-in-air, live checks in every era).
  *
  * The bug: a body that left a dungeon ledge over a pit was held at its take-off height (9 of 16 Mountain Keep
- * off-plan landings at z 0 over open air, soldier.log 2026-10-17). Fixed by DungeonCollision.riseLimit +
+ * off-plan landings at z 0 over open air, soldier.log 2026-10-17). Fixed by AirTransition.ts +
  * fallPhysics.advanceAirborneFrame (4ae823b01) and the landing coast (0cff3b710). The probe stands a character at a
  * ledge, runs at it, jumps off and samples the body every frame; the verdict here reads the samples.
  *

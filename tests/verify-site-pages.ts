@@ -103,6 +103,11 @@ describe('every static page', () => {
     }
   });
 
+  it.each(PAGE_PATHS)('%s loads the tag-forwarding script (OBS.visit-tag)', (path: string) => {
+    const srcs = [...page(path).querySelectorAll('script[src]')].map((e) => e.getAttribute('src')!);
+    expect(srcs.filter((u) => /^\/s\/tag\.[0-9a-f]+\.js$/.test(u))).toHaveLength(1);
+  });
+
   it('titles and descriptions are unique across pages', () => {
     const titles = PAGES.map((p: { path: string }) => page(p.path).title);
     const descs = PAGES.map((p: { path: string }) => page(p.path).querySelector('meta[name="description"]')!.getAttribute('content'));

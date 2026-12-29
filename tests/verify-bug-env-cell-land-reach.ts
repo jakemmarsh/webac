@@ -90,7 +90,7 @@ describe('stepPlayerMovement — a room at or above the terrain does not obey th
       ...(reach === undefined ? {} : { landReachable: () => reach }),
     };
   }
-  const state = (floorY: number) => ({ x: 0, z: 0, floorY, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0 });
+  const state = (floorY: number) => ({ x: 0, z: 0, floorY, inDungeon: false, airborne: false });
   const level = () => 66;
   const onTerrain = (x: number) => 66 + x;
 

@@ -214,7 +214,7 @@ describe('FAITHFUL.569 — synthetic PlayerDescription roundtrip restores spell 
 describe('FAITHFUL.569 / SWEEP1006B — restoreSpellBars (the login restore)', () => {
   const def = (id: number) => ({ id, name: `S${id}` });
   it('resolves the 8 bars in order, padded to the 9-slot shape, counting the restored slots', () => {
-    const r = restoreSpellBars([[100, 200, 300], [400]], () => true, def);
+    const r = restoreSpellBars({ spellBars: [[100, 200, 300], [400]], spellIds: [100, 200, 300, 400] }, def);
     expect(r.slots).toHaveLength(8);
     expect(r.slots[0].map((s) => s?.id ?? null)).toEqual([100, 200, 300, null, null, null, null, null, null]);
     expect(r.slots[1][0]?.id).toBe(400);
@@ -225,15 +225,20 @@ describe('FAITHFUL.569 / SWEEP1006B — restoreSpellBars (the login restore)', (
 
   it('does not cut a bar at 9 (retail favorites are an unbounded list)', () => {
     const ids = Array.from({ length: 12 }, (_, i) => i + 1);
-    expect(restoreSpellBars([ids], () => true, def).slots[0]).toHaveLength(12);
+    expect(restoreSpellBars({ spellBars: [ids], spellIds: ids }, def).slots[0]).toHaveLength(12);
   });
 
   it('drops favorites of spells no longer known (the rest close up) and reports each for RemoveSpellFavorite', () => {
-    const known = new Set([100, 300, 400]);
-    const r = restoreSpellBars([[100, 200, 300], [], [200, 400]], (id) => known.has(id), def);
+    const r = restoreSpellBars({ spellBars: [[100, 200, 300], [], [200, 400]], spellIds: [100, 300, 400] }, def);
     expect(r.slots[0].slice(0, 3).map((s) => s?.id ?? null)).toEqual([100, 300, null]);
     expect(r.slots[2][0]?.id).toBe(400);
     expect(r.removed).toEqual([{ spellId: 200, tab: 0 }, { spellId: 200, tab: 2 }]);
+  });
+
+  it('a favorite the server lists and our spell table lacks is not drawn, and not taken off the stored bar', () => {
+    const r = restoreSpellBars({ spellBars: [[100, 9001]], spellIds: [100, 9001] }, (id) => (id === 9001 ? null : def(id)));
+    expect(r.slots[0].filter(Boolean).map((s) => s!.id)).toEqual([100]);
+    expect(r.removed).toEqual([]);
   });
 });
 

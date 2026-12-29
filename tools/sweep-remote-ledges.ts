@@ -15,7 +15,7 @@ import { DatReader } from '../packages/dat-parser/src/DatReader.js';
 import { SetupModel } from '../packages/dat-parser/src/file-types/SetupModel.js';
 import { PhysicsState } from '../packages/shared/src/index.js';
 import { RemotePhysicsObject, type RemotePhysicsEnv } from '../packages/renderer/src/world/RemotePhysics.js';
-import { remoteBodyShape, remoteTransition } from '../packages/renderer/src/world/RemoteTransition.js';
+import { remoteBodyShape, remoteFlight, remoteTransition } from '../packages/renderer/src/world/RemoteTransition.js';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 (globalThis as { __dirname?: string }).__dirname = resolve(import.meta.dirname, '../tests/_harness');
 const { DAT_PATHS, openDat } = await import('../tests/_harness/dat.js');
@@ -30,7 +30,13 @@ const edgeSlide = flag('--edge-slide'), era1999 = flag('--ac1999'), list = flag(
 const PLAYER_RADIUS = 0.6788225;
 const RUN = 5;
 let seed = 1;
-const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+const rnd = (): number => {
+  // mulberry32: 32-bit integer steps. (The usual a * 1103515245 + 12345 passes 2^53 here and falls into a short cycle.)
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
 
 const setup = new SetupModel(new DatReader(openDat(DAT_PATHS.portal).getFileData(0x02000b4f)!));
 const shape = remoteBodyShape(setup, 1)!;
@@ -77,8 +83,9 @@ for (const arg of args) {
       b.motion = { ...b.motion, maxSpeed: () => RUN, adjustedMaxSpeed: () => RUN, radius: () => setup.radius, height: () => setup.height, targetPosition: () => player };
       const slide = { slidingNormal: null };
       b.transition = (to, o) => remoteTransition(world, {
-        shape, cell: b.bodyCell, from: b.pos, to, airborne: o.airborne, edgeSlide, slide, wantGround: o.wantGround, obstacles: null,
+        shape, cell: b.bodyCell, from: b.pos, to, edgeSlide, slide, wantGround: o.wantGround, obstacles: null,
       });
+      b.flight = (from, offset, air) => remoteFlight(world, { shape, cell: b.bodyCell, from, offset, air, edgeSlide, slide, obstacles: null });
       return { b, swing: 0, floor: p.z, reached: false, snapped: false, fell: false, out: false, climbed: false, startZ: p.z };
     });
     const dt = 1 / 60;

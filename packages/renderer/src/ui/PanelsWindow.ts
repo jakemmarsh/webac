@@ -75,7 +75,8 @@ export function panelsWindowPlacement(geo: PanelsWindowGeometry, screenW: number
   const P = PANELS_WINDOW;
   const w: number = P.width;
   let h: number = P.height;
-  if (finite(geo.h)) h = Math.round(Math.max(P.minHeight, Math.min(P.maxHeight, geo.h)));
+  // Drawn no taller than the screen (FloatyWindowPlacement.ts); the stored height is kept.
+  if (finite(geo.h)) h = Math.round(Math.min(Math.max(P.minHeight, Math.min(P.maxHeight, geo.h)), Math.max(P.minHeight, screenH)));
   let x = screenW - P.right - w;
   let y = screenH - P.bottom - h;
   if (finite(geo.x) && finite(geo.y)) {

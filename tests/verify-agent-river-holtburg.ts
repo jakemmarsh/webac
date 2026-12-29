@@ -37,7 +37,7 @@ describe.skipIf(!existsSync(DAT_PATHS.cell) || !existsSync(DAT_PATHS.portal))('t
     let x = from.x, z = from.y, floorY = from.z;
     for (let i = 1; i <= n; i++) {
       const tx = from.x + ((to.x - from.x) * i) / n, tz = from.y + ((to.y - from.y) * i) / n;
-      const step = stepPlayerMovement({ x, z, floorY, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, slideVelocity: null }, tx - x, tz - z, 1 / 30, sv);
+      const step = stepPlayerMovement({ x, z, floorY, inDungeon: false, airborne: false, slideVelocity: null }, tx - x, tz - z, 1 / 30, sv);
       const ground = sv.groundAt!(step.x, step.z, floorY + 0.6);
       if (ground === null || floorY - ground > STEP_DOWN + 0.05) break;
       const moved = Math.hypot(step.x - x, step.z - z);

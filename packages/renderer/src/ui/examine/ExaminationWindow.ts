@@ -89,8 +89,9 @@ const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFi
  */
 export function examinationWindowPlacement(geo: ExaminationGeometry, screenW: number, screenH: number): { x: number; y: number; w: number; h: number } {
   const E = EXAMINATION_WINDOW;
-  const w = finite(geo.w) ? Math.round(Math.max(E.minW, Math.min(E.maxW, geo.w))) : E.design.w;
-  const h = finite(geo.h) ? Math.round(Math.max(E.minH, Math.min(E.maxH, geo.h))) : E.design.h;
+  // Drawn no larger than the screen (FloatyWindowPlacement.ts); the stored size is kept.
+  const w = finite(geo.w) ? Math.round(Math.min(Math.max(E.minW, Math.min(E.maxW, geo.w)), Math.max(E.minW, screenW))) : E.design.w;
+  const h = finite(geo.h) ? Math.round(Math.min(Math.max(E.minH, Math.min(E.maxH, geo.h)), Math.max(E.minH, screenH))) : E.design.h;
   let x = screenW - E.design.right - w;
   let y = screenH - E.design.bottom - h;
   if (finite(geo.x) && finite(geo.y)) { x = geo.x; y = geo.y; }

@@ -156,6 +156,76 @@ describe.skipIf(!existsSync(PORTAL))('1 and 2. the routine fights what is on you
     expect(casts()).toContain(`cast ${str} self`);
   });
 
+  // JawnTide, 2026-12-28 21:59:22-22:01:23Z ("Mage guard" into four Burun): seven banes and Brogard's Defiance cast one after
+  // another in the fight, for one head piece put on in town that lacked them; the other eight had them with minutes left.
+  const wear = (n: number, having: number): void => {
+    host.inv = [...host.inv, ...Array.from({ length: n }, (_, i) => ({ guid: 0x50000100 + i, name: `Piece ${i}`, where: 'equipped', itemType: 0x2 }))] as never;
+    const bane = table.spells.get(id('Acid Bane I'))!;
+    const plain = host.spells;
+    host.spells = () => [...plain(), { id: id('Acid Bane I'), name: 'Acid Bane I', school: 'Item', level: 1, category: bane.category, power: bane.power, duration: bane.duration ?? 0, buff: true, ...((bane.bitfield & 0x8) ? { self: true } : {}) }];
+    const skills = (host as unknown as { skillList: () => unknown[] }).skillList;
+    (host as unknown as { skillList: () => unknown[] }).skillList = () => [...skills(), { id: 32, name: 'Item Enchantment', training: 'trained', base: 100, buffed: 100 }];
+    host.buffs = [{ spellId: id('Strength Self I'), name: 'Strength Self I', remaining: 1500 } as never];
+    for (let i = 0; i < having; i++) api.pushChat(`You cast Acid Bane I on Piece ${i}`, 7);
+  };
+  const baneCast = (): string => `cast ${id('Acid Bane I')} self`;
+
+  it('a long fight: a bane missing on one newly worn piece of nine waits for the end of it, and the log names the piece', async () => {
+    const hits = dollOnYou();
+    wear(9, 8);
+    api.pushChat('Innocuous Doll scratches your hand for 1 point of slashing damage!', 0x15);
+    api.routine.start(vt({ FightBeforeBuffs: 5 }));
+    await step(12_000, hits);
+    const log = api.routine.history().join('\n');
+    expect(casts(), log).not.toContain(baneCast());
+    expect(log).toMatch(/waiting for the fight: .*Acid Bane I \(.*\[judged: not on your Piece 8; .* left on the rest/);
+    host.objs.delete(DOLL);
+    await step(4000);
+    expect(casts(), api.routine.history().join('\n')).toContain(baneCast());
+  });
+
+  it('a long fight: a bane on none of the armor still goes in past those seconds', async () => {
+    const hits = dollOnYou();
+    wear(9, 0);
+    api.pushChat('Innocuous Doll scratches your hand for 1 point of slashing damage!', 0x15);
+    api.routine.start(vt({ FightBeforeBuffs: 5 }));
+    await step(12_000, hits);
+    expect(casts(), api.routine.history().join('\n')).toContain(baneCast());
+  });
+
+  it('the next fight counts its own seconds: an earlier one\'s clock does not outlive a stop and a start', async () => {
+    const hits = dollOnYou();
+    api.pushChat('Innocuous Doll scratches your hand for 1 point of slashing damage!', 0x15);
+    api.routine.start(vt({ FightBeforeBuffs: 10 }));
+    await step(4000, hits);
+    api.routine.stop();
+    host.objs.delete(DOLL);
+    await step(30_000);
+    host.sent.length = 0;
+    const again = dollOnYou();
+    api.pushChat('Innocuous Doll scratches your hand for 1 point of slashing damage!', 0x15);
+    api.routine.start(vt({ FightBeforeBuffs: 10 }));
+    await step(6000, again);
+    expect(casts(), api.routine.history().join('\n')).not.toContain(`cast ${id('Strength Self I')} self`);
+    expect(casts().length).toBeGreaterThan(0);
+    await step(8000, again);
+    expect(casts()).toContain(`cast ${id('Strength Self I')} self`);
+  });
+
+  it('while your own walk holds the routine, a monster on you holds the rebuff too; with none it is cast as you go', async () => {
+    const hits = dollOnYou();
+    api.pushChat('Innocuous Doll scratches your hand for 1 point of slashing damage!', 0x15);
+    api.routine.start(vt());
+    api.routine.handOver('walk_to', new Promise(() => {}));
+    await step(6000, hits);
+    const log = api.routine.history().join('\n');
+    expect(casts(), log).toEqual([]);
+    expect(log.match(/the fight first \(FightBeforeBuffs\)/g), log).toHaveLength(1);
+    host.objs.delete(DOLL);
+    await step(4000);
+    expect(casts()).toEqual([`cast ${id('Strength Self I')} self`]);
+  });
+
   it('…and once the fight is over it goes in at VTank\'s own mark', async () => {
     const str = id('Strength Self I');
     host.buffs = [{ spellId: str, name: 'Strength Self I', remaining: 290 } as never];

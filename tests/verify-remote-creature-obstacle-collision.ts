@@ -21,7 +21,7 @@ import * as THREE from 'three';
 import { makePlane, PhysicsState, ObjectDescriptionFlag, type PhysicsPolygon } from '@ac/shared';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import {
-  remoteBodyShape, remoteTransition, moverBlockedBy, remoteCollider, REMOTE_TRANSITION_RANGE,
+  remoteBodyShape, remoteFlight, remoteTransition, moverBlockedBy, remoteCollider, REMOTE_TRANSITION_RANGE,
   type RemoteBodyShape, type RemoteMove, type RemoteTransitionWorld,
 } from '../packages/renderer/src/world/RemoteTransition.js';
 import { landCellAt, RemotePhysicsObject, type RemotePhysicsEnv } from '../packages/renderer/src/world/RemotePhysics.js';
@@ -129,7 +129,7 @@ function walk(
       pos.x = to.x; pos.y = to.y;
     } else {
       const move: RemoteMove = {
-        shape, cell, from, to, airborne: false, edgeSlide: false, slide,
+        shape, cell, from, to, edgeSlide: false, slide,
         obstacles: opts.obstacles ?? null, wantGround: true,
       };
       const r = remoteTransition(w, move)!;
@@ -315,7 +315,7 @@ describe('a remote creature does not stick where retail\'s moves on', () => {
   });
 
   it('a slope under the walkable limit is climbed; a face over it is not (FloorZ, as the player\'s GAP.5)', () => {
-    const gentle = walk(world(new DungeonCollision(), { rise: 0.5 }), { x: X0 + 100, y: Y0 + 30, z: GROUND + 30 * 0.5 }, { x: 0, y: 1 }, 3);
+    const gentle = walk(world(new DungeonCollision(), { rise: 0.5 }), { x: X0 + 100, y: Y0 + 30, z: GROUND + 30 * 0.5 }, { x: 0, y: 1 }, 3.5); // 0.8 of its level speed up a 1:2 slope
     expect(gentle.pos.y).toBeGreaterThan(Y0 + 40);
     expect(gentle.pos.z).toBeCloseTo(GROUND + (gentle.pos.y - Y0) * 0.5, 2);
     const steep = walk(world(new DungeonCollision(), { rise: 2 }), { x: X0 + 100, y: Y0 + 30, z: GROUND + 60 }, { x: 0, y: 1 }, 3);
@@ -344,7 +344,7 @@ describe('a remote creature does not stick where retail\'s moves on', () => {
   it('a body in a cell no world we hold has is not collided (its motion stands, as before)', () => {
     expect(remoteCollider(world(), 0x01d90105)).toBeNull();
     expect(remoteTransition(world(), {
-      shape: DRUDGE, cell: 0x01d90105, from: { x: 0, y: 0, z: 0 }, to: { x: 1, y: 0 }, airborne: false, edgeSlide: false,
+      shape: DRUDGE, cell: 0x01d90105, from: { x: 0, y: 0, z: 0 }, to: { x: 1, y: 0 }, edgeSlide: false,
       slide: { slidingNormal: null }, obstacles: null, wantGround: true,
     })).toBeNull();
   });
@@ -366,9 +366,10 @@ function chaser(w: RemoteTransitionWorld | null, at = { x: X0 + 40, y: Y0 + 40, 
     body.transition = (to, opts) => {
       calls.n++;
       return remoteTransition(w, {
-        shape: DRUDGE, cell: body.cell, from: body.pos, to, airborne: opts.airborne, edgeSlide: false, slide, obstacles: null, wantGround: opts.wantGround,
+        shape: DRUDGE, cell: body.cell, from: body.pos, to, edgeSlide: false, slide, obstacles: null, wantGround: opts.wantGround,
       });
     };
+    body.flight = (from, offset, air) => remoteFlight(w, { shape: DRUDGE, cell: body.bodyCell, from, offset, air, edgeSlide: false, slide, obstacles: null });
   }
   return { body, calls };
 }
@@ -586,7 +587,7 @@ describe('frame cost with many moving creatures', () => {
         for (const m of movers) {
           const r = remoteTransition(w, {
             shape: DRUDGE, cell: CELL, from: m.pos, to: { x: m.pos.x + m.dir.x * 4 / 60, y: m.pos.y + m.dir.y * 4 / 60 },
-            airborne: false, edgeSlide: false, slide: m.slide, obstacles: null, wantGround: true,
+            edgeSlide: false, slide: m.slide, obstacles: null, wantGround: true,
           })!;
           m.pos = { x: r.x, y: r.y, z: r.groundZ ?? m.pos.z };
         }
@@ -643,7 +644,7 @@ for (const era of ERAS) {
     // The blacksmith's staircase (EnvCell 0xA9B40104, verify-bug-blacksmith-stair-stringer-embed.ts): the
     // player's centre-line climb, now by a drudge on its own motion. End-of-retail interiors only.
     it.skipIf(!!era.dats)('a drudge climbs the Holtburg blacksmith\'s stairs to the landing (no freeze on the risers)', () => {
-      const r = walk(w, { x: HX + 82.6, y: HY + 128.84, z: 66 }, { x: -1, y: 0 }, 2, { cell: 0xa9b40104 });
+      const r = walk(w, { x: HX + 82.6, y: HY + 128.84, z: 66 }, { x: -1, y: 0 }, 3, { cell: 0xa9b40104 });
       expect(r.pos.z).toBeGreaterThanOrEqual(69.49);
     });
 
@@ -659,7 +660,7 @@ for (const era of ERAS) {
         for (const m of movers) {
           const r = remoteTransition(w, {
             shape: DRUDGE, cell: HCELL, from: m.pos, to: { x: m.pos.x + m.dir.x * 4 / 60, y: m.pos.y + m.dir.y * 4 / 60 },
-            airborne: false, edgeSlide: false, slide: m.slide, obstacles: null, wantGround: true,
+            edgeSlide: false, slide: m.slide, obstacles: null, wantGround: true,
           })!;
           m.pos = { x: r.x, y: r.y, z: r.groundZ ?? m.pos.z };
         }

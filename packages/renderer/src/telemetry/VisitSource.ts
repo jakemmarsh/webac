@@ -12,6 +12,11 @@
  *   'internal'  one of our own pages (the site's pages link to the game)
  *   'other'     a referrer that is not a public web host
  *   <host>      e.g. 'reddit.com', 'google.com' (lowercase, leading 'www.' dropped)
+ *   via-<tag>   a link we tagged ourselves, `?from=<tag>` (OBS.visit-tag): 'via-discord'.
+ *               Most apps (Discord, Reddit's, mail) send no referrer, so their visits read
+ *               'direct'; a tagged link names the place it was posted. The tag is a short
+ *               word we chose, never anything about the visitor, and it wins over the referrer.
+ *               A tag has no dot, a host always has one, so the two cannot be confused.
  */
 
 /** What the bridge accepts for `src` (clientPreworld.ts VISIT_SOURCE_PATTERN). */
@@ -25,11 +30,28 @@ function site(host: string): string {
   return host.split('.').slice(-2).join('.');
 }
 
+/** A link tag: lowercase letters, digits and hyphens, at most 24. */
+const VISIT_TAG_PATTERN = /^[a-z0-9][a-z0-9-]{0,23}$/;
+/** The query parameter a tagged link carries. */
+export const VISIT_TAG_PARAM = 'from';
+
+/** The tag of a tagged link's query string ('?from=Discord' → 'discord'), or null when it has none or it is not a tag. */
+export function visitTag(search: string | null | undefined): string | null {
+  if (typeof search !== 'string' || search === '') return null;
+  let raw: string | null;
+  try { raw = new URLSearchParams(search).get(VISIT_TAG_PARAM); } catch { return null; }
+  const tag = (raw ?? '').trim().toLowerCase();
+  return VISIT_TAG_PATTERN.test(tag) ? tag : null;
+}
+
 /**
- * The visit's source token from `document.referrer` and the page's own host.
- * Never throws; anything unreadable is 'other'.
+ * The visit's source token from `document.referrer`, the page's own host and
+ * its query string (a tagged link's `?from=`). Never throws; anything
+ * unreadable is 'other'.
  */
-export function visitSource(referrer: string | null | undefined, ownHost: string): string {
+export function visitSource(referrer: string | null | undefined, ownHost: string, search?: string | null): string {
+  const tag = visitTag(search);
+  if (tag) return `via-${tag}`;
   if (typeof referrer !== 'string' || referrer.trim() === '') return 'direct';
   let url: URL;
   try { url = new URL(referrer); } catch { return 'other'; }

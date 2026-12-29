@@ -878,7 +878,7 @@ export class RoutineEngine {
     this.lastStep = t;
     this.vt ??= new VtMacro(this.api, this.now);
     this.vt.rebuffed = () => { this.stats.rebuffs++; };
-    const step = this.vt.buffDueStep(p as RoutineProfile & { vtank: NonNullable<RoutineProfile['vtank']> }, st);
+    const step = this.vt.buffDueStep(p as RoutineProfile & { vtank: NonNullable<RoutineProfile['vtank']> }, st, p.modules.combat && truthySetting(st.EnableCombat));
     if (!step) return;
     this.acting = `${step.label} (while you ${h.what === 'follow' ? 'follow' : 'walk'})`;
     this.busy = true;

@@ -10,8 +10,8 @@ import { appForReturn, appIdOf, appIdentity, cleanAppName, isAppReturn, returnRe
 import { MAX_PENDING_PER_IP, OAuthServer } from '../services/ws-tcp-bridge/src/oauth';
 import { OAUTH_LIMITS, OAuthRates } from '../services/ws-tcp-bridge/src/oauthHttp';
 import { fetchMetadata, isPublicAddress, metadataFetcher, metadataUrlAllowed } from '../services/ws-tcp-bridge/src/clientMetadata';
-import { HOSTED_CALL_MS, McpUsage, appMaxWaitMs, handleMcp, pickTab, type McpHooks } from '../services/ws-tcp-bridge/src/mcpHttp';
-import { AgentRelay, RECONNECTING, RECONNECT_WINDOW_MS } from '../services/ws-tcp-bridge/src/relay';
+import { HOSTED_CALL_MS, McpUsage, appMaxWaitMs, failReason, handleMcp, pickTab, type McpHooks } from '../services/ws-tcp-bridge/src/mcpHttp';
+import { AgentRelay, DISCONNECTED, NOT_OPEN, RECONNECTING, RECONNECT_WINDOW_MS, SESSION_ENDED, TAB_OFF } from '../services/ws-tcp-bridge/src/relay';
 import { PROTOCOLS, STATELESS_PROTOCOL, handleHttp, negotiateProtocol, serverInfo } from '../tools/ac-agent/mcp-server';
 import { TOOLS } from '../tools/ac-agent/tools';
 import { TOOL_META, toolPresentation } from '../tools/ac-agent/toolMeta';
@@ -294,9 +294,37 @@ describe('calls through the bridge', () => {
     expect(t.calls).toHaveLength(0);
     await rpc(relay, call('ac_use', { target: 'Door' }), { hooks, app: 'Claude' });
     const lines = usage.take();
-    expect(lines).toEqual([expect.objectContaining({ app: 'chatgpt', calls: 1, failed: 1, accounts: 1, top: 'ac_use:1' }), expect.objectContaining({ app: 'claude', calls: 1, failed: 0 })]);
+    expect(lines).toEqual([expect.objectContaining({ app: 'chatgpt', calls: 1, failed: 1, accounts: 1, top: 'ac_use:1', failedTop: 'ac_use/other:1' }), expect.objectContaining({ app: 'claude', calls: 1, failed: 0 })]);
     expect(JSON.stringify(lines)).not.toContain('w:a');
     expect(usage.take()).toEqual([]);
+  });
+
+  it('the usage line says which tools failed and why, in fixed words and never the answer\'s own text', () => {
+    const control = new ClaudeControl({ stopMoving: () => {}, pauseRoutine: () => {}, say: () => {} });
+    expect(control.gate('walkTo')).toBeNull();
+    control.playerInput();
+    const taken = control.gate('walkTo') ?? '';
+    control.paused = true;
+    const paused = control.gate('walkTo') ?? '';
+    const texts: Array<[string, string]> = [
+      ['stuck 4.2 m short (a wall): Bob the Bold #8000a1b2', 'stuck'],
+      ['stopped 3.0 m short to wait for Bob the Bold', 'stopped_short'],
+      [RECONNECTING, 'tab_away'], [NOT_OPEN, 'tab_away'], [DISCONNECTED, 'tab_away'], [SESSION_ENDED, 'tab_away'], [TAB_OFF, 'tab_away'], [RETURNING, 'tab_away'],
+      [taken, 'player_playing'], [paused, 'player_playing'],
+      ['you are dead', 'dead'], ['not in the world', 'not_in_world'], ['error: boom', 'other'], [`error: ${NOT_OPEN}`, 'tab_away'], ['unknown argument foo', 'bad_argument'],
+      ['the server ended 3 attacks on Bob the Bold', 'server_refused'], ['Bob the Bold', 'other'],
+    ];
+    const usage = new McpUsage();
+    for (const [t, why] of texts) {
+      expect(failReason(t), t).toBe(why);
+      usage.add({ app: 'goose', key: 'w:a', tool: 'ac_walk_to', ok: false, ms: 1, why: failReason(t) });
+    }
+    usage.add({ app: 'goose', key: 'w:a', tool: 'ac_walk_to', ok: false, ms: 1, why: 'stuck' });
+    usage.add({ app: 'claude', key: 'w:a', tool: 'ac_use', ok: true, ms: 1 });
+    const [goose, claude] = usage.take();
+    expect(goose.failedTop).toMatch(/^ac_walk_to\/tab_away:7 ac_walk_to\/stuck:2 /);
+    expect(JSON.stringify(goose)).not.toContain('Bob');
+    expect(claude).not.toHaveProperty('failedTop');
   });
 });
 

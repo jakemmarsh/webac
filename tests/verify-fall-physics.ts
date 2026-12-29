@@ -1,5 +1,5 @@
 /**
- * GAP.7 — client-side falling decisions (world/fallPhysics.ts).
+ * GAP.7 — client-side falling decisions (world/fallPhysics.ts, player/BodyQuantum.ts flyBody).
  *
  * ACE computes falling damage server-side (Player_Move.cs:247
  * HandleFallingDamage) from its own physics, which only integrates a fall
@@ -8,9 +8,8 @@
  *   - losesContact: walking onto ground more than StepDownHeight below the
  *     feet transitions to falling instead of snapping down (ACE
  *     Transition.cs:462 StepDown probe depth).
- *   - hasLanded: an airborne player lands when the ABSOLUTE feet height
- *     reaches the ground under the current position — a jump off a cliff
- *     keeps falling to the lower terrain.
+ *   - an airborne player lands where its feet meet a walkable at an
+ *     ABSOLUTE height: a jump off a cliff keeps falling to the lower terrain.
  * Plus a DAT-anchored pin: PLAYER_STEP_DOWN_HEIGHT must equal the human
  * player SetupModel (0x02000001) StepDownHeight from portal.dat, not an
  * invented threshold.
@@ -26,12 +25,14 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   losesContact,
-  hasLanded,
-  advanceAirborne,
   PLAYER_STEP_DOWN_HEIGHT,
   resolvePlayerStepDownHeight,
 } from '../packages/renderer/src/world/fallPhysics.js';
 import { physicsQuantumSteps } from '../packages/shared/src/physics/PhysicsQuantum.js';
+import { flyBody, type BodyMotion } from '../packages/renderer/src/player/BodyQuantum.js';
+import { initialSlopeContact } from '../packages/renderer/src/player/SteepSlide.js';
+import type { MovementServices } from '../packages/renderer/src/player/OutdoorMovement.js';
+import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
 import { openDat } from './_harness/dat.js';
 
 const REPO = resolve(__dirname, '..');
@@ -62,76 +63,82 @@ describe('GAP.7 — losesContact (walk-off detection)', () => {
   });
 });
 
-describe('GAP.7 — hasLanded (absolute-height landing)', () => {
-  it('flat ground reduces to the classic offset <= 0', () => {
-    expect(hasLanded(44, 0.5, 44)).toBe(false);  // still 0.5m up
-    expect(hasLanded(44, 0, 44)).toBe(true);     // back at launch height
-    expect(hasLanded(44, -0.01, 44)).toBe(true);
-  });
+const G = -9.8;
+/** Flat land at `ground`. */
+function land(ground: number): MovementServices {
+  const col = new DungeonCollision();
+  col.setTerrainLanding(() => ({ height: ground, normal: { x: 0, y: 1, z: 0 }, waterDepth: 0 }));
+  return { dungeonCollision: null, outdoorCollision: col, water: { blockWaterTypeAt: () => null }, creatureObstacles: null, slide: { slidingNormal: null } } as unknown as MovementServices;
+}
+/** A body launched straight up at `up` m/s from feet height `base`, flown for the quanta `steps` (stops when it lands). */
+function fly(base: number, up: number, steps: readonly number[], ground: number, offsetY = 0) {
+  const body: BodyMotion = {
+    airborne: true, baseY: base, offsetY, velocityX: 0, velocityY: up, velocityZ: 0, groundVelocity: null, slope: initialSlopeContact(), prevFeetY: null,
+  };
+  const sv = land(ground);
+  let peakY = -Infinity, airtime = 0;
+  for (const dt of steps) {
+    if (!body.airborne) break;
+    peakY = Math.max(peakY, flyBody(body, { x: 10, z: 10 }, dt, sv, { inDungeon: false, gravity: G, hitGround: () => {} }).peakY);
+    airtime += dt;
+  }
+  return { landed: !body.airborne, feet: body.baseY + body.offsetY, offsetY: body.offsetY, velocityY: body.velocityY, peakY, airtime };
+}
 
-  it('a jump off a cliff does NOT land at relative-zero — falls to the lower terrain', () => {
-    // Launched at 44, terrain under the arc is now 16 (28m cliff):
-    expect(hasLanded(44, 0, 16)).toBe(false);    // relative-zero mid-air — the old bug landed here
-    expect(hasLanded(44, -27.9, 16)).toBe(false);
-    expect(hasLanded(44, -28, 16)).toBe(true);   // feet reached the lower ground
+describe('GAP.7 — landing at an absolute height', () => {
+  it('a jump off a cliff does not land at its launch height: it falls to the lower terrain', () => {
+    const steps = new Array(300).fill(1 / 60) as number[];
+    expect(fly(44, 2, steps.slice(0, 40), 16).landed).toBe(false); // back past 44: the old bug landed here
+    const r = fly(44, 2, steps, 16);
+    expect(r.landed).toBe(true);
+    expect(r.feet).toBeCloseTo(16, 3);
   });
-
-  it('rising terrain under the arc lands early (jump into a slope)', () => {
-    expect(hasLanded(44, 1.5, 46)).toBe(true);   // 45.5 <= 46 — hit the slope on the way up
+  it('feet that meet higher ground land on it', () => {
+    const r = fly(44, -1, [1 / 60], 44);
+    expect(r.landed).toBe(true);
+    expect(r.feet).toBeCloseTo(44, 3);
   });
 });
 
-describe('BUG.flow-movement-outdoor-jump-height — advanceAirborne steps per physics chunk', () => {
+describe('BUG.flow-movement-outdoor-jump-height — a flight steps per physics quantum', () => {
   // A 0.35 m jump (GetJumpHeight's floor): v0 = sqrt(0.35 * 19.6), apex at v0/9.8 s.
   const v0 = Math.sqrt(0.35 * 19.6);
-  const G = -9.8;
 
-  it('a long frame (0.79 s, chunked like update_object) still reaches the apex before landing', () => {
+  it('a long frame (0.79 s, cut like update_object) still reaches the apex before landing', () => {
     const steps = physicsQuantumSteps(0.79);
     expect(steps.length).toBe(4);
-    const r = advanceAirborne(94, 0, v0, steps, 94, G);
+    const r = fly(94, v0, steps, 94);
     expect(r.landed).toBe(true);
-    // Retail MAX_QUANTUM 0.2 s: chunk boundaries at 0.2 / 0.4 s straddle the 0.267 s apex (0.328 m).
+    // Retail MAX_QUANTUM 0.2 s: quanta end at 0.2 / 0.4 s, each side of the 0.267 s apex (0.328 m).
     expect(r.peakY).toBeGreaterThan(0.32);
     expect(r.peakY).toBeLessThanOrEqual(0.35 + 1e-9);
-    // Landing stops the clock at the chunk the feet reach the ground (flight time 2·v0/g ≈ 0.53 s).
+    // It lands in the quantum its feet reach the ground (flight time 2·v0/g ≈ 0.53 s).
     expect(r.airtime).toBeCloseTo(0.6, 9);
-    expect(r.offsetY).toBe(0);
+    expect(r.feet).toBeCloseTo(94, 3);
     expect(r.velocityY).toBe(0);
   });
 
-  it('the pre-fix single whole-frame step would have skipped the arc (regression shape)', () => {
-    const r = advanceAirborne(94, 0, v0, [0.79], 94, G);
-    expect(r.landed).toBe(true);
-    expect(r.peakY).toBe(0);
-  });
-
   it('short frames keep flying and carry offset + velocity to the next frame', () => {
-    const r = advanceAirborne(94, 0, v0, [1 / 60], 94, G);
+    const r = fly(94, v0, [1 / 60], 94);
     expect(r.landed).toBe(false);
-    expect(r.offsetY).toBeCloseTo(v0 / 60 + G * 0.5 / 3600, 12);
+    expect(r.offsetY).toBeCloseTo(v0 / 60 + G * 0.5 / 3600, 9);
     expect(r.velocityY).toBeCloseTo(v0 + G / 60, 12);
     expect(r.peakY).toBe(r.offsetY);
   });
 
   it('a 60 fps arc peaks at the launch height and lands after 2·v0/g', () => {
-    let y = 0; let vy = v0; let peak = 0; let t = 0; let landed = false;
-    for (let i = 0; i < 200 && !landed; i++) {
-      const r = advanceAirborne(10, y, vy, [1 / 60], 10, G);
-      y = r.offsetY; vy = r.velocityY; peak = Math.max(peak, r.peakY); t += r.airtime; landed = r.landed;
-    }
-    expect(landed).toBe(true);
-    expect(peak).toBeCloseTo(0.35, 3);
-    expect(t).toBeGreaterThanOrEqual(2 * v0 / 9.8 - 1e-9);
-    expect(t).toBeLessThan(2 * v0 / 9.8 + 1 / 60);
+    const r = fly(10, v0, new Array(200).fill(1 / 60), 10);
+    expect(r.landed).toBe(true);
+    expect(r.peakY).toBeCloseTo(0.35, 3);
+    expect(r.airtime).toBeGreaterThanOrEqual(2 * v0 / 9.8 - 1 / 60);
+    expect(r.airtime).toBeLessThan(2 * v0 / 9.8 + 1 / 60);
   });
 
   it('off a ledge the fall continues past the launch base down to the lower ground', () => {
-    const r = advanceAirborne(20, 0, 0, physicsQuantumSteps(0.5), 18, G);
-    expect(r.landed).toBe(false);
-    expect(r.offsetY).toBeCloseTo(-1.225, 9);
-    const r2 = advanceAirborne(20, r.offsetY, r.velocityY, physicsQuantumSteps(0.5), 18, G);
-    expect(r2.landed).toBe(true);
+    const half = fly(20, 0, physicsQuantumSteps(0.5), 18);
+    expect(half.landed).toBe(false);
+    expect(half.offsetY).toBeCloseTo(-1.225, 9);
+    expect(fly(20, 0, physicsQuantumSteps(1), 18).landed).toBe(true);
   });
 });
 

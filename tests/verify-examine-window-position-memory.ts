@@ -149,7 +149,7 @@ describe('examine window position (real GameUI, recording layout renderer)', () 
     expect(moved.x).toBe(W - E.design.w);
     win.happyDOM.setWindowSize({ width: 1000, height: 700 });
     try {
-      ui.reclampFloatyWindowsToScreen();
+      ui.layoutFloatyWindows();
       expect(pos(ui.examinePanel).x).toBe(1000 - E.design.w);
       // Opening on the small screen clamps the stored spot too.
       ui.showExaminationWindow(itemView());
@@ -157,7 +157,7 @@ describe('examine window position (real GameUI, recording layout renderer)', () 
     } finally {
       win.happyDOM.setWindowSize({ width: W, height: H });
     }
-    ui.reclampFloatyWindowsToScreen();
+    ui.layoutFloatyWindows();
     expect(pos(ui.examinePanel)).toEqual(moved);
   });
 
@@ -166,22 +166,31 @@ describe('examine window position (real GameUI, recording layout renderer)', () 
     host.dataset.dockPanel = 'vendor';
     Object.assign(host.style, { position: 'absolute', left: '900px', top: '700px', width: '610px', height: '120px' });
     ui.hudContainer.appendChild(host);
+    ui.persistFloatyWindowGeometry(6, { x: 900, y: 700, w: 610, h: 120 });
+    win.happyDOM.setWindowSize({ width: 1000, height: 700 });
+    try {
+      ui.layoutFloatyWindows();
+      expect(pos(host)).toEqual({ x: 1000 - 610, y: 700 - 120 });
+    } finally {
+      win.happyDOM.setWindowSize({ width: W, height: H });
+    }
+    ui.layoutFloatyWindows();
+    expect(pos(host)).toEqual({ x: 900, y: 700 });
+    host.remove();
+    // Never moved: nothing stored, so the CSS centring keeps following the screen.
+    ui.setChatHistoryScope('dock', 'Unmoved');
     const centred = win.document.createElement('div');
     centred.dataset.dockPanel = 'trade';
     Object.assign(centred.style, { position: 'absolute', left: '50%', marginLeft: '-305px', bottom: '80px', width: '610px', height: '120px' });
     ui.hudContainer.appendChild(centred);
-    ui.persistFloatyWindowGeometry(6, { x: 900, y: 700, w: 610, h: 120 });
     win.happyDOM.setWindowSize({ width: 1000, height: 700 });
     try {
-      ui.reclampFloatyWindowsToScreen();
-      expect(pos(host)).toEqual({ x: 1000 - 610, y: 700 - 120 });
+      ui.layoutFloatyWindows();
       expect(centred.style.left).toBe('50%');
     } finally {
       win.happyDOM.setWindowSize({ width: W, height: H });
     }
-    ui.reclampFloatyWindowsToScreen();
-    expect(pos(host)).toEqual({ x: 900, y: 700 });
-    host.remove(); centred.remove();
+    centred.remove();
   });
 });
 

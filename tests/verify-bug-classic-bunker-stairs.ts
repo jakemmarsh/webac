@@ -67,7 +67,7 @@ describe.skipIf(!haveDat)('the classic Holtburg portal bunker at (108, 84) (A9B4
     services.slide!.slidingNormal = null;
     const src = sources(true);
     for (let i = 0; i < n; i++) {
-      const r = stepPlayerMovement({ x, z, floorY, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0 }, dx, dy, 1 / 30, services);
+      const r = stepPlayerMovement({ x, z, floorY, inDungeon: false, airborne: false }, dx, dy, 1 / 30, services);
       const g = traceGroundAlongPath((a, b, y) => outdoorGroundY(src, a, b, y), x, z, r.x, r.z,
         floorSearchFromY(null, floorY, dc.lastStepUp), dc.transitionSphereRadius);
       x = r.x;

@@ -18,6 +18,7 @@
  * into the document is drawn again; a canvas only moved is left alone; the
  * heal repaints only the healed font's labels, once per loss.
  */
+import { canvasReadbackIsExact, setCanvasReadbackExactForTest } from '../packages/renderer/src/ui/RgbaDataUrl.js';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 import { ACFont } from '../packages/dat-parser/src/file-types/ACFont.ts';
@@ -615,6 +616,12 @@ describe('temp canvases give their backing back', () => {
   it('a data-URL encode releases its canvas', () => {
     made = [];
     (domWindow.HTMLCanvasElement.prototype as { toDataURL: unknown }).toDataURL = function () { return 'data:image/png;base64,AA'; };
+    // The one-off read-back probe (BUG.fingerprint-resist-ui-art) makes its own canvas, and gives it back.
+    setCanvasReadbackExactForTest(null);
+    canvasReadbackIsExact();
+    expect(backed()).toBe(0);
+    setCanvasReadbackExactForTest(true);
+    made = [];
     expect(iconRgbaToDataURL({ width: 32, height: 32, data: new Uint8ClampedArray(32 * 32 * 4) } as never)).toBe('data:image/png;base64,AA');
     expect(made).toHaveLength(1);
     expect(backed()).toBe(0);
@@ -622,5 +629,6 @@ describe('temp canvases give their backing back', () => {
     made = [];
     expect(font.renderTextToDataURL('AB', '#ffffff')).toBe('data:image/png;base64,AA');
     expect(made.filter((c) => c.width === 12)).toHaveLength(0);   // the label canvas is released (its tint stays cached)
+    setCanvasReadbackExactForTest(null);
   });
 });

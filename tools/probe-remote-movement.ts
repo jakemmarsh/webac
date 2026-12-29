@@ -48,11 +48,15 @@ const GPU = args.includes('--gpu') || process.env.AC_GPU === '1';
 const VIEWPORT = { width: 800, height: 500 };
 
 /** Holtburg, by the lifestone: open ground. The mover starts here facing north. */
-const LB = '0xA9B40019';
-const START = { x: 85, y: 20.5, z: 94 };
-const OBS_B = { x: 70, y: 30, z: 94 };
-const OBS_C = { x: 100, y: 30, z: 94 };
-const loc = (p: { x: number; y: number; z: number }) => `${LB} [${p.x} ${p.y} ${p.z}] 1 0 0 0`;
+const LB = (process.env.AC_START ?? '0xA9B40019').split(' ')[0];
+/** AC_START="0xCELL x y z [heading]": another start (a slope, an eave); the observers stand 6 m to either side of it. */
+const [sx, sy, sz, startHeading = 0] = (process.env.AC_START ?? '0xA9B40019 85 20.5 94').split(' ').slice(1).map(Number);
+const START = { x: sx, y: sy, z: sz };
+const side = process.env.AC_START ? 6 : 15;
+const OBS_B = { x: sx - side, y: sy + (process.env.AC_START ? 0 : 9.5), z: sz + (process.env.AC_START ? 3 : 0) };
+const OBS_C = { x: sx + side, y: OBS_B.y, z: OBS_B.z };
+const half = -(startHeading * Math.PI) / 360;
+const loc = (p: { x: number; y: number; z: number }) => `${LB} [${p.x} ${p.y} ${p.z}] ${Math.cos(half).toFixed(5)} 0 0 ${Math.sin(half).toFixed(5)}`;
 
 interface Client { label: string; browser: Browser; page: Page; guid: number; name: string }
 
@@ -134,6 +138,7 @@ const SCENARIOS: Scenario[] = [
   { name: 'run-strafe', steps: [{ down: ['w'], wait: 700 }, { down: ['c'], wait: 1500 }, { up: ['c'], wait: 700 }, { up: ['w'], wait: 0 }] },
   { name: 'walk-strafe', steps: [{ down: ['Shift', 'w'], wait: 700 }, { down: ['c'], wait: 2000 }, { up: ['c', 'w', 'Shift'], wait: 0 }] },
   { name: 'jump-run', steps: [{ down: ['w'], wait: 1000 }, { tap: 'Space', wait: 1800 }, { up: ['w'], wait: 0 }] },
+  { name: 'jump-full', steps: [{ down: ['w'], wait: 500 }, { down: ['Space'], wait: 700 }, { up: ['Space'], wait: 1500 }, { up: ['w'], wait: 1500 }] },
   { name: 'jump-stand', steps: [{ tap: 'Space', wait: 1500 }] },
   { name: 'run-long', steps: [{ down: ['w'], wait: 6000 }, { down: ['d'], wait: 1400 }, { up: ['d'], wait: 5000 }, { up: ['w'], wait: 0 }] },
   // Magic stance + PK (set up once before these): a self heal (1161, with
@@ -228,6 +233,9 @@ function analyze(truth: F[], obs: F[], t0: number, t1: number) {
   let best = { lag: 0, m: mean(e0) };
   for (let lag = 20; lag <= 1500; lag += 20) { const m = mean(errAt(lag)); if (m < best.m) best = { lag, m }; }
   const eL = errAt(best.lag);
+  // Height: against the lagged truth, and how high each side rose over its start.
+  const eZ = fr.flatMap((f) => { const tr = interpTruth(truth, f[0] - best.lag); return tr ? [Math.abs(f[3] - tr[3])] : []; });
+  const tz = truth.filter((f) => f[0] >= t0 && f[0] <= t1).map((f) => f[3]);
   // Rendered ground speed over a ~0.3 s window, vs the legs' speed.
   let slide = 0, idleMove = 0, snaps = 0, interp = 0, n = 0;
   const hd: number[] = [];
@@ -260,6 +268,7 @@ function analyze(truth: F[], obs: F[], t0: number, t1: number) {
     lagMs: best.lag, errLag: { mean: r2(mean(eL)), p95: r2(pct(eL, 0.95)), max: r2(Math.max(...eL)) },
     slidePct: r2((100 * slide) / Math.max(1, n)), idleMovePct: r2((100 * idleMove) / Math.max(1, n)),
     speedRatio: { p10: r2(pct(ratio, 0.1)), p50: r2(pct(ratio, 0.5)), p90: r2(pct(ratio, 0.9)) },
+    errZ: { mean: r2(mean(eZ)), p95: r2(pct(eZ, 0.95)), max: r2(Math.max(0, ...eZ)) }, rise: { mover: r2(Math.max(...tz) - tz[0]), seen: r2(Math.max(...fr.map((f) => f[3])) - fr[0][3]) },
     snaps, maxStep: r2(Math.max(0, ...maxStep)),
     hdgErr: { mean: r2(mean(hd)), p95: r2(pct(hd, 0.95)) },
     interpPct: r2((100 * interp) / fr.length),
@@ -327,6 +336,8 @@ async function main(): Promise<void> {
       await adminCommand(a.page, `@teleloc ${loc(START)}`);
       await settleTeleport(a.page);
       // Clear the buffers (keep the hooks).
+      // Monsters left by another probe kill the mover mid-run and spoil the reading.
+      if (process.env.AC_CLEAR) { await adminCommand(a.page, '@attackable off'); await adminCommand(a.page, '@smite all'); await a.page.waitForTimeout(1500); }
       if (s.magic && !magicReady) { await setupMagic(a.page); magicReady = true; }
       // A teleport leaves ACE's physics style NonCombat while CombatMode stays
       // Magic ("You're too busy" on the next cast): leave and re-enter.

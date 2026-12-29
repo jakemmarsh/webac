@@ -9,12 +9,12 @@ import { addCreatureObstacles, creatureBlockRadius, blocksLocalPlayer, partArray
 import type { ObjectPhysicsModel } from './ObjectCollision.js';
 import { DungeonCollision, type LandPath } from './DungeonCollision.js';
 import { MoveToManager, performServerMovement, type MoveToHost } from '../controllers/MoveToManager.js';
-import { RemotePhysicsObject, RETAIL_STICKY, type StickyRules, type RemotePhysicsEnv, type SequenceStepInfo, type RemoteTransitionResult } from './RemotePhysics.js';
+import { RemotePhysicsObject, RETAIL_STICKY, type StickyRules, type RemotePhysicsEnv, type SequenceStepInfo } from './RemotePhysics.js';
 import {
-  remoteBodyShape, remoteTransition, moverBlockedBy, REMOTE_TRANSITION_RANGE,
-  type RemoteBodyShape, type RemoteTransitionWorld,
+  remoteBodyShape, remoteFlight, remoteTransition, moverBlockedBy, REMOTE_TRANSITION_RANGE,
+  type RemoteBodyShape, type RemoteMove, type RemoteTransitionWorld,
 } from './RemoteTransition.js';
-import type { MovementCreatureObstacles, SlideState } from '../player/OutdoorMovement.js';
+import type { MovementCreatureObstacles } from '../player/OutdoorMovement.js';
 import {
   readyMotion, adjustMotion, applyInterpretedMotion, removeInterpretedMotion, resolveMotion,
   sequencePhysicsFor, adjustedMaxSpeed, maxSpeed, HoldKey, type InterpretedMotion,
@@ -336,8 +336,6 @@ export interface ServerObject {
    * (never transitioned), unset until the Setup loads.
    */
   transitionShape?: RemoteBodyShape | null;
-  /** CPhysicsObj::sliding_normal between its transitions. */
-  transitionSlide?: SlideState;
   /**
    * CORE.17.k.b.b.a.g.b — the part materials `CPhysicsPart::CopyMaterial`
    * replaced while a selection-lighting override is on (see
@@ -3621,7 +3619,9 @@ export class ServerObjectManager {
       leaveGround: () => this.motionInterpGroundChange(obj, true),
       targetPosition: (id) => this.targetInfo(id)?.pos ?? null,
     };
-    body.transition = (to, opts) => this.transitionFor(obj, to, opts);
+    body.transition = (to, opts) => this.transitionFor(obj, body.pos, to, (move) => remoteTransition(this.remoteTransitionWorld!, { ...move, to, wantGround: opts.wantGround }));
+    body.flight = (from, offset, air) => this.transitionFor(obj, from, { x: from.x + offset.x, y: from.y + offset.y },
+      (move) => remoteFlight(this.remoteTransitionWorld!, { ...move, offset, air }));
   }
 
   /**
@@ -3639,7 +3639,9 @@ export class ServerObjectManager {
    * UpdateObjectInternal @ 005156b0 transitions only one with physics spheres. Missiles fly in
    * MissilePhysics; our own character is moved by the player's step.
    */
-  private transitionFor(obj: ServerObject, to: { x: number; y: number }, opts: { airborne: boolean; wantGround: boolean }): RemoteTransitionResult | null {
+  private transitionFor<T extends { blocked: boolean }>(
+    obj: ServerObject, from: SeqV3, to: { x: number; y: number }, run: (move: Omit<RemoteMove, 'to' | 'wantGround'>) => T | null,
+  ): T | null {
     const world = this.remoteTransitionWorld;
     const body = obj.physics;
     const shape = obj.transitionShape;
@@ -3647,14 +3649,11 @@ export class ServerObjectManager {
     if (body.state & PhysicsState.Missile) return null;
     const me = this.localPlayerPosition?.();
     if (me && Math.hypot(me.x - body.pos.x, me.z - body.pos.y, (me.y ?? body.pos.z) - body.pos.z) > REMOTE_TRANSITION_RANGE) return null;
-    const r = remoteTransition(world, {
-      shape, cell: body.bodyCell,
-      from: body.pos, to,
-      airborne: opts.airborne,
+    const r = run({
+      shape, cell: body.bodyCell, from,
       edgeSlide: (body.state & PhysicsState.EdgeSlide) !== 0,
-      slide: (obj.transitionSlide ??= { slidingNormal: null }),
-      obstacles: this.moverObstacles(obj, me, Math.hypot(to.x - body.pos.x, to.y - body.pos.y) + shape.radius + MOVER_OBSTACLE_SLACK),
-      wantGround: opts.wantGround,
+      slide: body.slide,
+      obstacles: this.moverObstacles(obj, me, Math.hypot(to.x - from.x, to.y - from.y) + shape.radius + MOVER_OBSTACLE_SLACK),
     });
     if (r) {
       this.transitionStats.runs++;

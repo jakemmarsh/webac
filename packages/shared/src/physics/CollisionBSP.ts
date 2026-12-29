@@ -379,16 +379,12 @@ export function sphereIntersectsPoly(
  * player-movement walkable-surface skip: ACE Polygon.pos_hits_sphere itself
  * (Physics/Polygon.cs) tests every polygon the sphere moves into, floors and
  * roofs included. A missile is stopped by a floor or ramp exactly like by a
- * wall. `approachEps` (default 0, pos_hits_sphere's own test) skips faces
- * the movement only grazes: movement · N must be below −approachEps
- * (DungeonCollision.riseLimit: a straight rise is no hit on a wall whose
- * cell frame rounds its normal a hair downward).
+ * wall.
  */
 export function sphereIntersectsAnyPoly(
   node: CollisionBSPNode | undefined,
   sphere: CollisionSphere,
   movement: Vec3,
-  approachEps = 0,
 ): CollisionHit | null {
   if (!node) return null;
   if (node.boundingSphere) {
@@ -399,7 +395,7 @@ export function sphereIntersectsAnyPoly(
   if (node.type === 'LEAF') {
     if (!node.polygons) return null;
     for (const poly of node.polygons) {
-      if (dot(movement, poly.plane.normal) >= -approachEps) continue;
+      if (dot(movement, poly.plane.normal) >= 0) continue;
       const { hit, contactPoint } = polygonHitsSpherePrecise(poly, sphere);
       if (hit) return { polygon: poly, contactPoint };
     }
@@ -408,10 +404,49 @@ export function sphereIntersectsAnyPoly(
   if (!node.splittingPlane) return null;
   const dist = dot(node.splittingPlane.normal, sphere.center) + node.splittingPlane.distance;
   const reach = sphere.radius - EPSILON;
-  if (dist >= reach) return sphereIntersectsAnyPoly(node.posNode, sphere, movement, approachEps);
-  if (dist <= -reach) return sphereIntersectsAnyPoly(node.negNode, sphere, movement, approachEps);
-  return sphereIntersectsAnyPoly(node.posNode, sphere, movement, approachEps)
-    ?? sphereIntersectsAnyPoly(node.negNode, sphere, movement, approachEps);
+  if (dist >= reach) return sphereIntersectsAnyPoly(node.posNode, sphere, movement);
+  if (dist <= -reach) return sphereIntersectsAnyPoly(node.negNode, sphere, movement);
+  return sphereIntersectsAnyPoly(node.posNode, sphere, movement)
+    ?? sphereIntersectsAnyPoly(node.negNode, sphere, movement);
+}
+
+/**
+ * The polygon that stops a sphere in the air: BSPTREE::find_collisions @ 0053a440 for a body without contact takes
+ * BSPNODE::sphere_intersects_poly's hit OR the polygon CPolygon::pos_hits_sphere @ 005394f0 left in `hitPoly`, which
+ * it sets for every polygon the sphere overlaps, whichever way the sphere moves. So a rising body is stopped by the
+ * floor over it even where that floor has no ceiling face (seen from behind). `from` is the sphere before the step:
+ * a polygon it overlapped already stops only a step that goes into it, so a body a server correction left inside a
+ * face can still get out (retail's own transitions never leave one there).
+ */
+export function airborneSphereHit(
+  node: CollisionBSPNode | undefined, from: CollisionSphere, sphere: CollisionSphere, movement: Vec3,
+): PhysicsPolygon | null {
+  const graze = -1e-3 * Math.sqrt(lengthSq(movement));
+  let behind: PhysicsPolygon | null = null;
+  const visit = (n: CollisionBSPNode | undefined): PhysicsPolygon | null => {
+    if (!n) return null;
+    if (n.boundingSphere) {
+      const reach = sphere.radius + n.boundingSphere.radius;
+      if (lengthSq(sub(sphere.center, n.boundingSphere.center)) > reach * reach) return null;
+    }
+    if (n.type === 'LEAF') {
+      for (const poly of n.polygons ?? []) {
+        if (!polygonHitsSpherePrecise(poly, sphere).hit) continue;
+        const into = dot(movement, poly.plane.normal);
+        if (into >= graze && polygonHitsSpherePrecise(poly, from).hit) continue;
+        if (into < 0) return poly;
+        behind = poly;
+      }
+      return null;
+    }
+    if (!n.splittingPlane) return null;
+    const dist = dot(n.splittingPlane.normal, sphere.center) + n.splittingPlane.distance;
+    const reach = sphere.radius - EPSILON;
+    if (dist >= reach) return visit(n.posNode);
+    if (dist <= -reach) return visit(n.negNode);
+    return visit(n.posNode) ?? visit(n.negNode);
+  };
+  return visit(node) ?? behind;
 }
 
 // ── BSP traversal: find_walkable (the step-down / step-up lift) ──

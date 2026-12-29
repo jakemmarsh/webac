@@ -2258,6 +2258,8 @@ export const adminHomeStep: Step = {
 
 /** An NPC's no to a gift. */
 const GIVE_REFUSED = /doesn't know what to do with that|not interested|doesn't want|does not want|won't accept|refus|can't be given|cannot be given|does not accept|isn't interested|no use for|hands? it back|gives? it back|action cancelled/i;
+/** The NPC mid-emote (another player's gift): fine once the give went through (the agent tries again after 3 s), a failure otherwise. */
+const GIVE_BUSY_FIRST = /too busy to accept gifts/i;
 
 /**
  * Items worth trying to give: not worn or wielded, not attuned, worth something (a value-0 item is usually a quest or
@@ -2391,7 +2393,7 @@ export const giveStep: Step = {
       const screenshots = await shots(ctx, 'give-npc');
       if ('skip' in g) return skip(g.skip, { screenshots, allow: [GIVE_REFUSED], ...(g.gaveUp ? { allowRefusal: answersCancelAttack } : {}) });
       const { r, note } = g;
-      if (r.ok) return ok(`gave ${match.item.name} to ${match.npc.name}, who takes it (a Give emote in the world data): ${msg(r)}${note}`, { screenshots, allow: [GIVE_REFUSED] });
+      if (r.ok) return ok(`gave ${match.item.name} to ${match.npc.name}, who takes it (a Give emote in the world data): ${msg(r)}${note}`, { screenshots, allow: [GIVE_REFUSED, GIVE_BUSY_FIRST] });
       return fail(`${match.npc.name} has a Give emote for ${match.item.name}, but the give answered: ${msg(r)}${note}`, { screenshots, allow: [GIVE_REFUSED] });
     }
     const npc = npcs[0];
@@ -2408,7 +2410,7 @@ export const giveStep: Step = {
       const g = await giveDefended(ctx, item.guid, npc.guid, null);
       if ('skip' in g) return skip(g.skip, { screenshots: await shots(ctx, 'give-npc'), allow: [GIVE_REFUSED], ...(g.gaveUp ? { allowRefusal: answersCancelAttack } : {}) });
       const r: AgentResult = g.note ? { ...g.r, message: `${g.r.message}${g.note}` } : g.r;
-      if (r.ok) return ok(`gave ${item.name} to ${npc.name}: ${msg(r)}${tried.length ? ` (after: ${tried.join('; ')})` : ''}`, { screenshots: await shots(ctx, 'give-npc'), allow: [GIVE_REFUSED] });
+      if (r.ok) return ok(`gave ${item.name} to ${npc.name}: ${msg(r)}${tried.length ? ` (after: ${tried.join('; ')})` : ''}`, { screenshots: await shots(ctx, 'give-npc'), allow: [GIVE_REFUSED, GIVE_BUSY_FIRST] });
       // The NPC's no ("<npc> doesn't know what to do with that.", ACE TradeAiDoesntWant) comes with the client's own
       // attempt-failed line ("The X can't be given", ServerSaysAttemptFailed 0x7e4190): that is the NPC turning it down,
       // not the item refusing to go. Only "can't be given" alone (attuned, bonded) means try another item.

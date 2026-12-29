@@ -254,11 +254,36 @@ export interface PlayerDescriptionResult {
    */
   gameplayOptions: GameplayOptionsData | null;
 
+  /** The packed GenericQualitiesData section (flag 0x100), kept as sent; only GDL / GDLE send one. */
+  optionsData?: Uint8Array;
+
+  /**
+   * The whole PlayerModule was read (options, shortcuts, spell bars, components, filter, window
+   * options). Until it was, sending the module back could empty what we failed to read.
+   */
+  playerModuleRead: boolean;
+
   // Convenience getters from properties
   level: number;
   totalExperience: bigint;
   availableExperience: bigint;
   name: string;
+}
+
+/**
+ * One packed GenericQualitiesData, returned as its bytes: u32 header (1 ints, 2 bools, 4 floats,
+ * 8 strings), then for each bit set a PackableHashTable (u16 count, u16 buckets, entries).
+ */
+function readGenericQualities(r: BinaryReader): Uint8Array {
+  const start = r.position;
+  const header = r.readUInt32();
+  for (const [bit, skipValue] of [[1, () => r.skip(4)], [2, () => r.skip(4)], [4, () => r.skip(8)], [8, () => { r.readString16(); }]] as Array<[number, () => void]>) {
+    if (!(header & bit)) continue;
+    const count = r.readUInt16();
+    r.readUInt16();
+    for (let i = 0; i < count; i++) { r.readUInt32(); skipValue(); }
+  }
+  return r.sliceFrom(start);
 }
 
 function readAttribute(r: BinaryReader): AttributeData {
@@ -310,6 +335,7 @@ export function parsePlayerDescription(payload: Uint8Array): PlayerDescriptionRe
       inventoryPlacement: [],
       equippedPlacement: [],
       gameplayOptions: null,
+      playerModuleRead: false,
       level: 1,
       totalExperience: 0n,
       availableExperience: 0n,
@@ -522,6 +548,8 @@ export function parsePlayerDescription(payload: Uint8Array): PlayerDescriptionRe
     const CHAR_OPT_CHARACTER_OPT2    = 0x00000040;
     const CHAR_OPT_GAMEPLAY_OPTIONS  = 0x00000200;
     const CHAR_OPT_SPELL_LISTS_8     = 0x00000400;
+    const CHAR_OPT_TIMESTAMP_FORMAT  = 0x00000080;
+    const CHAR_OPT_OPTIONS_DATA      = 0x00000100;
     const optionFlags = r.readUInt32();
     // FAITHFUL.570 — CO1 is UNCONDITIONAL in ACE (line 359). Surface it
     // so main.ts can call gameUI.restoreCharacterOptions(co1, co2) and
@@ -593,6 +621,10 @@ export function parsePlayerDescription(payload: Uint8Array): PlayerDescriptionRe
     if (optionFlags & CHAR_OPT_CHARACTER_OPT2) {
       result.characterOptions2 = r.readUInt32();
     }
+    // PlayerModule::UnPack @ 005d49d0 reads two more sections here. ACE never sends them; GDLE does
+    // when its copy has them, and skipping them put every later read (windows, inventory) off.
+    if (optionFlags & CHAR_OPT_TIMESTAMP_FORMAT) r.readString16();
+    if (optionFlags & CHAR_OPT_OPTIONS_DATA) result.optionsData = readGenericQualities(r);
 
     // ── FAITHFUL.572 — GameplayOptions byte[] + inventory/equipment placement ──
     // ACE GameEventPlayerDescription.cs:393-424 writes (in order):
@@ -624,6 +656,7 @@ export function parsePlayerDescription(payload: Uint8Array): PlayerDescriptionRe
       canReadPlacement = result.gameplayOptions !== null;
       if (canReadPlacement) r.align(4);
     }
+    result.playerModuleRead = canReadPlacement && r.position <= payload.byteLength;
 
     if (canReadPlacement) {
       const inventoryCount = r.readUInt32();

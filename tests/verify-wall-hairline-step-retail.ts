@@ -60,7 +60,7 @@ describe.skipIf(!haveDat)('Monty\'s Den (0xA9B2, end of retail): the alcove jamb
 
   /** One frame step of the body at landblock-local (x, y) on the room's floor (z 94). */
   const step = (x: number, y: number, dx: number, dy: number) => {
-    const r = stepPlayerMovement({ x: OX + x, z: OY + y, floorY: 94, inDungeon: false, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, slideVelocity: null }, dx, dy, 1 / 30, { ...base, groundAt, slide: { slidingNormal: null } });
+    const r = stepPlayerMovement({ x: OX + x, z: OY + y, floorY: 94, inDungeon: false, airborne: false, slideVelocity: null }, dx, dy, 1 / 30, { ...base, groundAt, slide: { slidingNormal: null } });
     return { x: r.x - OX, y: r.z - OY, normal: col.collisionNormal };
   };
 
@@ -118,7 +118,7 @@ async function hairlineSweep(lb: number, dats?: { portal: DatDatabase; cell: Dat
     dungeonGroundAt: (x, z, fromY) => col.getFloorHeight(x, z, fromY, Infinity),
   } as MovementServices);
   const move = (x: number, y: number, floorY: number, dx: number, dy: number) => {
-    const r = stepPlayerMovement({ x, z: y, floorY, inDungeon: true, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, slideVelocity: null }, dx, dy, 1 / 30, sv());
+    const r = stepPlayerMovement({ x, z: y, floorY, inDungeon: true, airborne: false, slideVelocity: null }, dx, dy, 1 / 30, sv());
     return { x: r.x, y: r.z, moved: Math.hypot(r.x - x, r.z - y) };
   };
   const contact = 0.48 - 0.0002; // body sphere radius − F_EPSILON (polygon_hits_sphere_slow_but_sure)

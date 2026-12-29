@@ -18,6 +18,8 @@
  * disconnected first, and the pagehide flush that followed had no socket).
  */
 
+import { isAutoSaveOption, type PlayerModuleState } from './PlayerModuleState.js';
+
 /** The PlayerModule side: send now if dirty (GameUI.flushChatOptionsSave). */
 export interface PlayerModuleFlush {
   flushChatOptionsSave(): void;
@@ -57,6 +59,41 @@ export class ChatOptionsRepair {
     this.pending = false;
     this.deps.schedule(() => this.deps.resave(), CHAT_OPTIONS_REPAIR_DELAY_MS);
   }
+}
+
+/** What changing one CharacterOption needs (main.ts onCharacterOptionToggle). */
+export interface CharacterOptionSave extends PlayerModuleFlush {
+  module: Pick<PlayerModuleState, 'savable' | 'setOption'>;
+  /** SetSingleCharacterOption 0x0005. */
+  sendSingle(option: number, value: boolean): void;
+  /** GameUI.markChatOptionsDirty: the module has a change to save. */
+  markChatOptionsDirty(): void;
+}
+
+/**
+ * BUG.gdl-option-toggle-corrupts-options — CPlayerModule::OnChanged @ 0059a8e0:
+ * only the auto-save options go out alone (0x0005); every other one dirties the
+ * module and reaches the server in the whole save. Ours sent every option alone,
+ * and the GDL family stores three of the others in the wrong bits, which no
+ * retail client ever showed them (ClassicDereth ClientEvents.cpp:1761
+ * IgnoreTradeRequests into mask 0x3, :1839 DisableHouseRestrictionEffects into
+ * 0x16, :1892 SalvageMultiple into options_ 0x80): the option was lost at the
+ * next login, and Repeat Attacks, Ignore Allegiance Requests or Keep Combat
+ * Targets in View changed instead.
+ *
+ * The save goes out at the end of the current task (one for a Reset / Defaults
+ * that changes many), not at retail's Apply, logout or 480 s: a closed tab or a
+ * dropped connection keeps the choice, as before. With no module read to send
+ * back, the option goes alone.
+ */
+export function saveCharacterOption(option: number, value: boolean, o: CharacterOptionSave): void {
+  if (isAutoSaveOption(option) || !o.module.savable) {
+    o.sendSingle(option, value);
+    return;
+  }
+  o.module.setOption(option, value);
+  o.markChatOptionsDirty();
+  queueMicrotask(() => o.flushChatOptionsSave());
 }
 
 /** CPlayerSystem::LogOffCharacter: SaveToServer(false), then the logoff request. */

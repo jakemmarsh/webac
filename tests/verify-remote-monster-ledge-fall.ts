@@ -7,14 +7,14 @@
  * touches it, and past that the transition ends with no contact plane (validate_transition @ 0050aa70) and the body
  * falls. Ours sank down the edge from r / 2 out, and past the edge snapped to the floor below, still in contact.
  *
- * Drives the shipped remoteTransition, DungeonCollision and RemotePhysicsObject, over a synthetic ledge and over the
+ * Drives the shipped remoteFlight, remoteTransition, DungeonCollision and RemotePhysicsObject, over a synthetic ledge and over the
  * real 0x013B shaft. The distances in the shaft are those ACE's own physics gives at the same spots.
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { existsSync } from 'node:fs';
 import { makePlane, PhysicsState, type PhysicsPolygon } from '@ac/shared';
 import { DungeonCollision } from '../packages/renderer/src/world/DungeonCollision.js';
-import { remoteTransition, type RemoteBodyShape, type RemoteTransitionWorld } from '../packages/renderer/src/world/RemoteTransition.js';
+import { remoteFlight, remoteTransition, type RemoteBodyShape, type RemoteTransitionWorld } from '../packages/renderer/src/world/RemoteTransition.js';
 import { RemotePhysicsObject, type RemotePhysicsEnv } from '../packages/renderer/src/world/RemotePhysics.js';
 import { AC1999_WORLD_RULES } from '../packages/renderer/src/era/EraWorldRules.js';
 import { DAT_PATHS } from './_harness/dat.js';
@@ -47,8 +47,12 @@ function mover(dungeon: DungeonCollision, start: V, state: number, cellAt: (x: n
   body.motion = { ...body.motion, leaveGround: () => { log.left++; }, hitGround: () => { log.hit++; } };
   const slide = { slidingNormal: null };
   body.transition = (to, o) => remoteTransition(world, {
-    shape: MOSSWART, cell: body.bodyCell, from: body.pos, to, airborne: o.airborne,
+    shape: MOSSWART, cell: body.bodyCell, from: body.pos, to,
     edgeSlide: (body.state & PhysicsState.EdgeSlide) !== 0, slide, wantGround: o.wantGround, obstacles: null,
+  });
+  body.flight = (from, offset, air) => remoteFlight(world, {
+    shape: MOSSWART, cell: body.bodyCell, from, offset, air,
+    edgeSlide: (body.state & PhysicsState.EdgeSlide) !== 0, slide, obstacles: null,
   });
   const env = {
     terrainHeight: () => null, holdsSurfaceCell: () => false, surfaceCellAt: () => 0, dungeonCellAt: cellAt,
@@ -71,14 +75,15 @@ function quad(...v: [number, number, number][]): PhysicsPolygon {
   return { vertices, plane: makePlane(vertices), numPts: 4 };
 }
 const CELL = 0x01d90105;
-/** Floors x0..x1 (normal +z) over y −10..10 as one dungeon cell. */
-function dungeonOf(floors: { x0: number; x1: number; z: number }[]): DungeonCollision {
+/** Floors x0..x1 (normal +z) over y −10..10 as one dungeon cell, and the rock face under a ledge (normal +x at `x`). */
+function dungeonOf(floors: { x0: number; x1: number; z: number }[], face?: { x: number; from: number; to: number }): DungeonCollision {
   const dc = new DungeonCollision();
   const vertices = new Map<number, unknown>();
   const polys = new Map<number, unknown>();
-  floors.forEach((f, i) => {
-    quad([f.x0, -10, f.z], [f.x1, -10, f.z], [f.x1, 10, f.z], [f.x0, 10, f.z]).vertices
-      .forEach((o, k) => vertices.set(i * 4 + k, { origin: o, normal: { x: 0, y: 0, z: 1 }, uvs: [] }));
+  const quads = floors.map((f) => quad([f.x0, -10, f.z], [f.x1, -10, f.z], [f.x1, 10, f.z], [f.x0, 10, f.z]));
+  if (face) quads.push(quad([face.x, -10, face.from], [face.x, 10, face.from], [face.x, 10, face.to], [face.x, -10, face.to]));
+  quads.forEach((q, i) => {
+    q.vertices.forEach((o, k) => vertices.set(i * 4 + k, { origin: o, normal: { x: 0, y: 0, z: 1 }, uvs: [] }));
     polys.set(i, { vertexIndices: [0, 1, 2, 3].map((k) => i * 4 + k), numVertices: 4, stippling: 0, sidesType: 0, portalIndex: -1, polyId: i });
   });
   dc.addGfxObjCollision(CELL, {
@@ -132,7 +137,7 @@ describe('an AC1999 monster stuck to a player at a ledge', () => {
   /** The rat (Setup 0x0200003D x 2.5) stands between the ledge's edge (x = 0) and a player who walks up to it. */
   const pushed = (state: number) => {
     const player = { x: -2.4, y: 0, z: 0 };
-    const m = mover(dungeonOf([{ x0: -10, x1: 0, z: 0 }, { x0: -10, x1: 20, z: -4 }]), { x: -0.7, y: 0, z: 0 }, state, () => CELL);
+    const m = mover(dungeonOf([{ x0: -10, x1: 0, z: 0 }, { x0: -10, x1: 20, z: -4 }], { x: 0, from: -4, to: 0 }), { x: -0.7, y: 0, z: 0 }, state, () => CELL);
     m.body.motion = {
       ...m.body.motion, radius: () => 0.6965, height: () => 0.985, stickyRules: () => AC1999_WORLD_RULES.sticky, targetPosition: () => player,
     };

@@ -673,6 +673,25 @@ export function characterSlotIndex(
 }
 
 /**
+ * BUG.gdl-delete-stale-slot — the list once the server confirms a delete
+ * (0xF655), or null when it does not hold `deletedGuid`. ACE, GDLE and the
+ * AC1999 server send a new CharacterList after it, which replaces this one. The
+ * older GDL does not (Seedsow Client.cpp:304 DeleteCharacter: it erases the row
+ * from its own list and only confirms), so the row stayed here behind a Please
+ * Wait nothing closed, one row ahead of the slots the server counts. Retail
+ * takes one row off, redraws and closes the wait on the confirmation alone
+ * (CPlayerSystem::Handle_CharacterDelete @ 0055d5f0, gmCharacterManagementUI::
+ * Update @ 004ecab0); its row is CharGenState.slot, which the delete never sets
+ * (always the first), so ours takes off the one that was deleted.
+ */
+export function charactersAfterDeleteConfirmed<T extends { id: number }>(
+  characters: readonly T[],
+  deletedGuid: number | null,
+): T[] | null {
+  return characters.some((c) => c.id === deletedGuid) ? characters.filter((c) => c.id !== deletedGuid) : null;
+}
+
+/**
  * True if `targetGuid` is present in `latestCharacters` and not pending
  * deletion. Re-validates a scheduled auto-enter immediately before it
  * fires, guarding the case where a CharacterDelete on the auto-entered

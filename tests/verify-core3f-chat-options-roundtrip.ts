@@ -150,9 +150,13 @@ describe('CORE.3.f — parseGameplayOptions retail-shaped inputs', () => {
     ];
     const parsed = parseGameplayOptions(new BinaryReader(new Uint8Array(bytes), 0));
     expect(parsed).not.toBeNull();
-    // A window whose only stored option was the table-ref title parses to
-    // no surfaced fields → omitted from the map (defaults apply).
-    expect(parsed!.chatWindows.get(1)).toBeUndefined();
+    // No title for the caller (the DAT default applies), but the reference
+    // itself survives a re-save byte for byte.
+    expect(parsed!.chatWindows.get(1)!.title).toBeUndefined();
+    const out = serializeGameplayOptions(parsed!);
+    expect(Buffer.from(out).includes(Buffer.from([0x00, 0x25, 0xAF, 0x97, 0x09, 0x01, 0x00, 0x00, 0x23, 0x00, 0x00, 0x00]))).toBe(true);
+    const again = parseGameplayOptions(new BinaryReader(out, 0));
+    expect(again!.chatWindows).toEqual(parsed!.chatWindows);
   });
 
   it('non-empty override strings parse (skipped by length prefix)', () => {

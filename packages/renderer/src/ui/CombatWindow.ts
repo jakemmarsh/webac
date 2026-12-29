@@ -57,7 +57,8 @@ const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFi
  */
 export function combatWindowPlacement(geo: CombatWindowGeometry, screenW: number, screenH: number): CombatWindowPlacement {
   const L = COMBAT_WINDOW_LIMITS;
-  const w = finite(geo.w) ? Math.round(Math.max(L.minW, Math.min(L.maxW, geo.w))) : COMBAT_WINDOW.width;
+  // Drawn no wider than the screen (FloatyWindowPlacement.ts); the stored width is kept.
+  const w = finite(geo.w) ? Math.round(Math.min(Math.max(L.minW, Math.min(L.maxW, geo.w)), Math.max(L.minW, screenW))) : COMBAT_WINDOW.width;
   const h = finite(geo.h) ? Math.round(Math.max(L.minH, Math.min(L.maxH, geo.h))) : COMBAT_WINDOW.height;
   const body = { w: w - COMBAT_WINDOW_FRAME, h: h - COMBAT_WINDOW_FRAME };
   if (!finite(geo.x) || !finite(geo.y)) return { x: null, y: null, w, h, body };

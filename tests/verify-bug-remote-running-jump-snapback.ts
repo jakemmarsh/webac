@@ -97,14 +97,14 @@ describe('stepPlayerMovement carries the ground velocity on top of the input mot
   it('no input: the coast alone moves the body, and the velocity decays', () => {
     const svc = open();
     // outdoorAdjusted needs a collider: a world with nothing in it (no input and no coast ⇒ no call).
-    const r = stepPlayerMovement({ x: 0, z: 0, floorY: 0, inDungeon: true, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0, groundVelocity: { x: 0, z: -6 } }, 0, 0, 1 / 30, svc);
+    const r = stepPlayerMovement({ x: 0, z: 0, floorY: 0, inDungeon: true, airborne: false, groundVelocity: { x: 0, z: -6 } }, 0, 0, 1 / 30, svc);
     const k = Math.pow(0.05, 1 / 30);
     expect(r.z).toBeCloseTo(-6 * k / 30, 6);
     expect(r.groundVelocity!.z).toBeCloseTo(-6 * k, 6);
     expect(r.coastMoved!.z).toBeCloseTo(-6 * k / 30, 6);
   });
   it('without a ground velocity nothing changes (the result carries none)', () => {
-    const r = stepPlayerMovement({ x: 1, z: 2, floorY: 0, inDungeon: true, airborne: false, jumpVelocityX: 0, jumpVelocityZ: 0 }, 0.1, 0, 1 / 30, open());
+    const r = stepPlayerMovement({ x: 1, z: 2, floorY: 0, inDungeon: true, airborne: false }, 0.1, 0, 1 / 30, open());
     expect(r).toEqual({ x: 1.1, z: 2, revertCamera: false });
   });
 });

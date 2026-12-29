@@ -17,6 +17,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { saveCharacterOption } from '../packages/renderer/src/session/PlayerModuleSave.js';
 
 const REPO = resolve(__dirname, '..');
 const UI = readFileSync(resolve(REPO, 'packages/renderer/src/ui/GameUI.ts'), 'utf8');
@@ -71,14 +72,19 @@ describe('addToggleRow fires the callback for mapped keys', () => {
   });
 });
 
-describe('main.ts wires the callback to gameActions.setCharacterOption (sender behavioural in verify-game-actions.ts)', () => {
+describe('main.ts wires the callback (what is sent: verify-gdl-option-toggle.ts; sender: verify-game-actions.ts)', () => {
   it('onCharacterOptionToggle callback present in GameUI construction', () => {
     expect(MAIN).toMatch(/onCharacterOptionToggle:\s*\(option: number, value: boolean\)/);
   });
 
-  it('forwards to gameActions.setCharacterOption(option, value)', () => {
-    const block = MAIN.match(/onCharacterOptionToggle:[\s\S]+?\},/)?.[0] ?? '';
-    expect(block).toMatch(/gameActions\.setCharacterOption\(option, value\)/);
+  it('an option the server acts on at once (Show Helm) is forwarded alone, option and value as given', () => {
+    const sent: Array<[number, boolean]> = [];
+    const unused = (): never => { throw new Error('no module save for an auto-save option'); };
+    saveCharacterOption(0x2f, false, {
+      module: { savable: true, setOption: unused }, sendSingle: (o, v) => sent.push([o, v]),
+      markChatOptionsDirty: unused, flushChatOptionsSave: unused,
+    });
+    expect(sent).toEqual([[0x2f, false]]);
   });
 
   it('cites FAITHFUL.372 in the docblock', () => {
