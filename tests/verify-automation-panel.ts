@@ -198,7 +198,7 @@ describe('the routine editor (mock board 2)', () => {
     const rule = () => t.body.querySelector(`[data-automation-rule="${n}"]`) as HTMLElement;
     (rule().querySelector('[data-automation-condition-kind]') as HTMLElement).click();
     expect(lastMenu!.opts).toMatchObject({ search: true, groups: M.CONDITION_GROUPS });
-    expect(lastMenu!.items.filter((i) => i.group === 'Inventory').map((i) => i.label)).toEqual(['Free pack slots', 'Item count', 'Burden', 'Vendor window open', 'No vendor window']);
+    expect(lastMenu!.items.filter((i) => i.group === 'Inventory').map((i) => i.label)).toEqual(['Free main-pack slots', 'Item count', 'Burden', 'Vendor window open', 'No vendor window']);
     lastMenu!.pick('xp');
     const xp = rule().querySelector('[data-automation-field="xp"]') as HTMLInputElement;
     xp.value = '2000'; xp.dispatchEvent(new Event('input'));

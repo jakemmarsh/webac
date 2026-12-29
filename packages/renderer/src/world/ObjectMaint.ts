@@ -79,6 +79,13 @@ import { objectRingRadius } from './LandscapeDrawDistance.js';
 /** CObjectMaint::AddObjectToBeDestroyed — seconds a non-visible object survives (globals: 25). */
 export const NONVISIBLE_OBJECT_DESTRUCTION_TIME = 25;
 
+/**
+ * Seconds past the 25 in which a dungeon viewer's return still finds the object: ACE starts its own 25 s when our cell
+ * change reaches it (a position up to 1 s apart, plus the link), so right at the end it may still count the object as
+ * known and send no CreateObject. Later than this it has forgotten it.
+ */
+export const SERVER_FORGET_SKEW = 2;
+
 export interface ViewerLoadPoint {
   /** The viewer's full cell id (0xXXYYcccc). */
   viewerCellId: number;

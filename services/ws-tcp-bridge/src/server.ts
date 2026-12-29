@@ -87,7 +87,7 @@ import {
   EARLY_RESEND_MS, type EgressLease, type EgressManager, type LoginCredentialShape, loginCredentialShape, loginRefusedFields,
   NO_REPLY_MOVE_MS, RETIRED_SOCKET_WATCH_MS, readLoginAccount, readLoginCredential1999, readLoginRefusal,
 } from './egress.js';
-import { HANDOVER_RELEASE, HANDOVER_TICKET_REQUEST, HandoverTickets, bindWhenFree, type HandoverTicket } from './handover.js';
+import { HANDOVER_CUT_GRACE_MS, HANDOVER_RELEASE, HANDOVER_TICKET_REQUEST, HandoverTickets, bindWhenFree, type HandoverTicket } from './handover.js';
 
 /** Where a session's datagrams go. */
 interface Target {
@@ -130,6 +130,8 @@ interface Session {
    * deployment at a safe moment (handover.ts) and links its relay there.
    */
   notifyDraining(): void;
+  /** The tab took a ticket moments ago and hasn't let go yet: a cut now would end a move under way. */
+  handingOver(): boolean;
   packetsUp: number;
   packetsDown: number;
   bytesFromBrowser: number;
@@ -190,8 +192,12 @@ export interface BridgeServer {
 
 /** Bridge → tab when it starts draining (docs/hosted-agent-connector.md §4.5). */
 export const DRAINING_FRAME = JSON.stringify({ bridgeDraining: true });
-/** The same, from a bridge that can hand its sessions over (a handover secret is set; handover.ts). */
-export const DRAINING_HANDOVER_FRAME = JSON.stringify({ bridgeDraining: true, handover: true });
+/**
+ * The same, from a bridge that can hand its sessions over (a handover secret is set; handover.ts). `leftMs`: how long
+ * until it cuts the ones still here, so a tab that found no safe moment moves before that (BUG.handover-hard-cut-in-combat).
+ * A page from before the field ignores it.
+ */
+export const drainingHandoverFrame = (leftMs: number): string => JSON.stringify({ bridgeDraining: true, handover: true, leftMs: Math.max(0, Math.round(leftMs)) });
 
 /**
  * BUG.multi-tab-login-pingpong — the WebSocket close code (and reason) for a
@@ -358,6 +364,8 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
   const lastServerResponse = new Map<string, number>();
   let shuttingDown = false;
   let draining = false;
+  /** When the drain cuts the sessions still here (this bridge's clock). */
+  let cutAt = 0;
   // Planned handovers between deployments (handover.ts): needs the secret both share.
   const handoverTickets = config.handoverSecret ? new HandoverTickets(config.handoverSecret, now) : null;
 
@@ -933,8 +941,13 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
       egressSessionId: () => lease?.sessionId ?? null,
       browserQuietMs: () => (lastBrowserMessageAt === null ? null : now() - lastBrowserMessageAt),
       close: (reason, code) => cleanup(reason, code),
-      // Every game session hears it (its tab hands the session over at a safe moment); a probe has nothing to hand over.
-      notifyDraining: () => { if (session.target && !isProbe && ws.readyState === WebSocket.OPEN) ws.send(handoverTickets ? DRAINING_HANDOVER_FRAME : DRAINING_FRAME); },
+      // Every game session hears it (its tab hands the session over at a safe moment), and a relay link (it links to the
+      // newer deployment: without the notice it stayed here, where no Claude call arrives, until the cut); a probe has nothing to move.
+      notifyDraining: () => {
+        if ((!session.target && !session.relayLinkKey) || isProbe || ws.readyState !== WebSocket.OPEN) return;
+        ws.send(handoverTickets ? drainingHandoverFrame(cutAt - now()) : DRAINING_FRAME);
+      },
+      handingOver: () => ticketAt !== null && now() - ticketAt < HANDOVER_CUT_GRACE_MS,
     };
     // The relay's handle on this session's tab (text frames on the game WebSocket).
     const relayPeer: RelayPeer = { send: (t) => { if (ws.readyState === WebSocket.OPEN) ws.send(t); } };
@@ -1098,8 +1111,8 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
     }
 
     // ── Planned handover (handover.ts) ──
-    /** This (draining) bridge gave the tab a ticket for the session. */
-    let ticketIssued = false;
+    /** When this (draining) bridge last gave the tab a ticket for the session. */
+    let ticketAt: number | null = null;
     /** The tab moved the session to the new deployment: the socket closes without the server's Disconnect. */
     let handedOver = false;
     /** A handover socket: the ticket it presented is being taken over, or was. */
@@ -1119,7 +1132,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
       if (loginCheck) { reply(null, 'busy'); return; }
       let addr: { address: string; port: number };
       try { addr = udp.address(); } catch { reply(null, 'no_session'); return; }
-      ticketIssued = true;
+      ticketAt = now();
       log('info', 'handover_ticket', { session: id, port: addr.port, ...egressFields(), ...(trace ? { trace } : {}) });
       reply(handoverTickets.issue({
         target: session.target.key, protocol, address: addr.address, port: addr.port,
@@ -1130,7 +1143,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
 
     /** Old bridge: the new deployment holds the ticket; let go of the socket (no Disconnect: the session lives on). */
     function handoverRelease(): void {
-      if (!ticketIssued || session.closed || handedOver) return;
+      if (ticketAt === null || session.closed || handedOver) return;
       handedOver = true;
       if (lease && egress) egress.handOff(lease);
       void cleanup('handover');
@@ -1192,6 +1205,8 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
       ws.send(JSON.stringify({ adopted: { ok: true, ms } }));
       session.udp = udp;
       wireUdp(udp);
+      // This bridge began draining too while the session was arriving: the tab listened only for the adoption then.
+      if (draining) session.notifyDraining();
     }
 
     // BUG.bridge-crash-bad-path: a message the handler throws on is dropped; the session and the bridge go on.
@@ -1246,6 +1261,8 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
           if (key) { session.relayLinkKey = key; relay.register(relayPeer, key); }
           log('info', 'relay_link', { session: id, ok: !!key, ...(linkRefused ? { policy: NO_AUTOMATION_POLICY } : {}) });
           ws.send(JSON.stringify({ relayLinked: key ? { ok: true } : { ok: false, message: linkRefused ?? 'the relay-link ticket was refused' } }));
+          // It linked to a bridge that began draining meanwhile.
+          if (key && draining) session.notifyDraining();
           return;
         }
         // A pairing code typed in the game, or an unpair (step 3): only from a session the server has logged in (or a relay link it vouched for).
@@ -1625,6 +1642,10 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
             : buildDisconnectPacket(session.aceSessionId);
           log('info', 'session_disconnect_sent', { session: id, aceSessionId: session.aceSessionId, protocol });
           try { udp.send(withSpp(pkt), session.target.authPort, session.target.sendHost, done); } catch { done(); }
+        } else if (handedOver) {
+          // A game packet read in the same turn as the release is still queued in the socket (dgram sends on the next
+          // tick), and close() would throw it away. ACE asks for a lost packet only two sequences later.
+          setImmediate(done);
         } else {
           done();
         }
@@ -1653,12 +1674,15 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
     drain: (maxMs: number) => new Promise<'empty' | 'timeout'>((resolve) => {
       draining = true;
       const started = now();
+      cutAt = started + maxMs;
       log('info', 'bridge_draining', { sessions: sessions.size, maxSeconds: Math.round(maxMs / 1000) });
       // The game keeps playing here, but /mcp now reaches the new deployment: each paired tab links its relay there.
       for (const s of sessions) s.notifyDraining();
       const check = () => {
         if (sessions.size === 0) { resolve('empty'); return; }
-        if (now() - started >= maxMs) { resolve('timeout'); return; }
+        // The cut waits a moment for the sessions moving right now, never for one that isn't.
+        const over = now() - cutAt;
+        if (over >= 0 && (over >= HANDOVER_CUT_GRACE_MS || ![...sessions].some((s) => s.handingOver()))) { resolve('timeout'); return; }
         setTimeout(check, Math.min(1000, Math.max(10, maxMs / 10))).unref?.();
       };
       check();

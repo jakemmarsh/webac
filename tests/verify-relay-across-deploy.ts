@@ -13,12 +13,13 @@ import { createHash } from 'node:crypto';
 import * as dgram from 'dgram';
 import { WebSocket } from 'ws';
 import { resolveBridgeConfig, type BridgeConfig } from '../services/ws-tcp-bridge/src/bridgeUtil';
-import { createBridgeServer, DRAINING_FRAME, DRAINING_HANDOVER_FRAME, type BridgeServer } from '../services/ws-tcp-bridge/src/server';
+import { createBridgeServer, DRAINING_FRAME, drainingHandoverFrame, type BridgeServer } from '../services/ws-tcp-bridge/src/server';
 import { AgentRelay, accountKey } from '../services/ws-tcp-bridge/src/relay';
 import { OAuthServer, RELAY_TICKET_MS } from '../services/ws-tcp-bridge/src/oauth';
 import { parseRelayLinkNotice } from '../packages/network/src/ClientConnection';
 import { RelayLink, relayLinkUrl, type LinkSocket } from '../packages/renderer/src/agent/relayLink';
 import { WS_OPEN_TIMEOUT_MS } from '../packages/network/src/WsOpenTimeout';
+import { ServerRegistry } from '../services/ws-tcp-bridge/src/serverList';
 import { TabRelay } from '../packages/renderer/src/agent/relayTab';
 import { RELINK_DELAYS_MS } from '../packages/renderer/src/session/RetryPolicy';
 
@@ -127,7 +128,7 @@ describe('the connector follows the tab across a bridge deploy', () => {
     // The deploy: B is up, A drains. Claude's calls now reach B, which has never seen the tab: the bug.
     expect((await observe(env.portB)).content[0].text).toMatch(/game tab is reconnecting after a short interruption.*The pairing is fine/);
     const drained = env.a.drain(60_000);
-    await until(() => t.gameText.includes(DRAINING_HANDOVER_FRAME)); // the shared secret also lets the bridges hand sessions over
+    await until(() => t.gameText.some((x) => x.startsWith('{"bridgeDraining":true,"handover":true'))); // the shared secret also lets the bridges hand sessions over
     await until(() => t.link.linked);
     await new Promise((r) => setTimeout(r, 50));
 
@@ -249,9 +250,44 @@ describe('the connector follows the tab across a bridge deploy', () => {
     await until(() => env.got.length > 0);
     void env.a.drain(60_000);
     // Every game session hears the drain at once (its tab hands it over); the login repeats it for the relay.
-    await until(() => texts.filter((x) => x === DRAINING_HANDOVER_FRAME).length === 1);
+    await until(() => texts.filter((x) => x.startsWith('{"bridgeDraining":true,"handover":true')).length === 1);
     env.udp.send(characterListPacket('AgentClaude', ['Claude']), env.got[0].port, env.got[0].address);
-    await until(() => texts.filter((x) => x === DRAINING_HANDOVER_FRAME).length === 2);
+    await until(() => texts.filter((x) => x.startsWith('{"bridgeDraining":true,"handover":true')).length === 2);
+  });
+});
+
+describe('a relay link on a bridge that drains too (BUG.handover-hard-cut-in-combat sweep)', () => {
+  it('is told, on a bridge serving many worlds, so the tab links to the newest one; a plain probe socket is not', async () => {
+    // The link names no world there (relayLinkUrl drops ?server=), and the notice went only to sessions with one:
+    // the link stayed on the draining bridge, where no Claude call arrives, until its cut.
+    const registry = new ServerRegistry({ url: null, refreshMs: 0, cachePath: null, overlay: { servers: [], deny: [] } });
+    await registry.start();
+    const c = resolveBridgeConfig([], {
+      BRIDGE_SERVERS_URL: 'none', BRIDGE_SERVERS_CACHE: 'none', BRIDGE_ROUTINES_DIR: 'none', BRIDGE_MODE: 'multi',
+      BRIDGE_MCP: 'on', BRIDGE_PUBLIC_URL: 'https://bridge.test', BRIDGE_MCP_SECRET: SECRET, BRIDGE_MCP_ACCOUNTS: 'jake',
+    });
+    c.wsPort = 0;
+    const b = createBridgeServer(c, { registry, log: () => {} });
+    const port = await b.listen();
+    const listen = async () => {
+      const ws = await open(`ws://127.0.0.1:${port}/?relay=1`);
+      const texts: string[] = [];
+      ws.on('message', (d: Buffer, binary: boolean) => { if (!binary) texts.push(d.toString()); });
+      return { ws, texts };
+    };
+    const link = await listen();
+    const probe = await listen();
+    try {
+      link.ws.send(JSON.stringify({ relayHello: new OAuthServer({ issuer: 'https://b', allow: [], secret: SECRET }).relayTicket('local-eor:jake') }));
+      await until(() => link.texts.some((x) => x.startsWith('{"relayLinked":{"ok":true')));
+      void b.drain(60_000);
+      await until(() => link.texts.some((x) => x.startsWith('{"bridgeDraining"')));
+      await new Promise((r) => setTimeout(r, 50));
+      expect(probe.texts).toEqual([]);
+    } finally {
+      link.ws.close(); probe.ws.close();
+      await b.shutdown();
+    }
   });
 });
 
@@ -289,7 +325,7 @@ describe('the pieces', () => {
 
   it('notices parse; the link URL drops the server and marks the relay', () => {
     expect(parseRelayLinkNotice(DRAINING_FRAME)).toEqual({ kind: 'draining' });
-    expect(parseRelayLinkNotice(DRAINING_HANDOVER_FRAME)).toEqual({ kind: 'draining', handover: true });
+    expect(parseRelayLinkNotice(drainingHandoverFrame(900_000))).toEqual({ kind: 'draining', handover: true, leftMs: 900_000 });
     expect(parseRelayLinkNotice('{"relayTicket":{"ticket":"l1.a.b","draining":true}}')).toEqual({ kind: 'ticket', ticket: 'l1.a.b', draining: true });
     expect(parseRelayLinkNotice('{"relayTicket":{"ticket":null,"draining":false}}')).toEqual({ kind: 'ticket', ticket: null, draining: false });
     expect(parseRelayLinkNotice('{"paired":{"ok":true}}')).toBeNull();

@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentApi, MAP_COORD_ORIGIN } from '../packages/renderer/src/agent/AgentApi.ts';
 import { formatObservation } from '../packages/renderer/src/agent/format.ts';
 import {
-  DrainHandover, HANDOVER_COMBAT_QUIET_MS, HANDOVER_POLL_MS, HANDOVER_SAFE_HOLD_MS, HANDOVER_YIELD_MAX_MS,
+  DrainHandover, HANDOVER_COMBAT_QUIET_MS, HANDOVER_LAST_CHANCE_MS, HANDOVER_POLL_MS, HANDOVER_SAFE_HOLD_MS, HANDOVER_YIELD_MAX_MS,
 } from '../packages/renderer/src/session/DrainHandover.ts';
 import { PreworldReporter } from '../packages/renderer/src/telemetry/PreworldReporter.ts';
 import { vtStatusText } from '../packages/renderer/src/ui/automation/vtActivity.ts';
@@ -58,7 +58,7 @@ function page() {
     now: () => host.t,
     safety: () => ({
       inWorld: true, entering: false, combatStance: host.me.combatMode !== 'peace', dead: host.me.dead, portalSpace: false,
-      trade: false, vendor: false, dialog: null, lastCombatAt, hostilesSeeking: seeking,
+      trade: false, vendor: false, dialog: null, lastCombatAt, hostilesSeeking: seeking, healthFraction: 1,
     }),
     handover: () => { handovers.push(host.t); },
     report: (r) => { reports.push(r); },
@@ -302,7 +302,30 @@ describe('a running macro yields for a bridge deploy\'s handover, in a lull it h
     drain.onSessionDropped();
     await pg.step(9000);
     drain.onEnteredWorld();
-    expect(pg.reports).toEqual([{ reason: 'hard_cut', path: 'relogin', ms: 9000 }]);
+    // The report says what kept it from a safe moment.
+    expect(pg.reports).toEqual([{ reason: 'hard_cut', path: 'relogin', ms: 9000, blockers: ['combat_stance', 'recent_combat', 'hostile'] }]);
+    api.routine.stop();
+  });
+
+  it('the same fight on a bridge that says when it cuts: the session moves shortly before, and the macro never stops for it', async () => {
+    const pg = page();
+    const { host, api, drain } = pg;
+    host.add(monster(MOSSWART, 'Mosswart', 80, 22));
+    api.routine.start(macro());
+    const DRAIN = HANDOVER_YIELD_MAX_MS + HANDOVER_LAST_CHANCE_MS + 20_000;
+    const cut = host.t + DRAIN;
+    drain.onDraining(true, DRAIN);
+    pg.setSeeking(1);
+    const fight = async () => { pg.hitBy('Mosswart'); await pg.step(2000); expect(api.routine.status().serverSwitch).toBeUndefined(); };
+    while (host.t < cut && !pg.handovers.length) await fight();
+    expect(pg.handovers).toHaveLength(1);
+    expect(cut - pg.handovers[0]).toBeGreaterThan(30_000);
+    expect(cut - pg.handovers[0]).toBeLessThanOrEqual(HANDOVER_LAST_CHANCE_MS);
+    // While the move is under way the macro fights on: nothing asks it to hold.
+    expect(drain.yieldWanted()).toBe(false);
+    await fight();
+    drain.onResult({ ok: true, ms: 900 });
+    expect(pg.reports).toEqual([{ reason: 'last_chance', path: 'adopt', ms: 900, blockers: ['combat_stance', 'recent_combat', 'hostile'] }]);
     api.routine.stop();
   });
 

@@ -110,7 +110,7 @@ describe('a session that ends while its bridge drains says how long it waited', 
     const d = new DrainHandover({
       now: () => t,
       // Never safe: a fight that never ends.
-      safety: () => ({ inWorld: true, entering: false, combatStance: true, dead: false, portalSpace: false, trade: false, vendor: false, dialog: null, lastCombatAt: t, hostilesSeeking: 1 }),
+      safety: () => ({ inWorld: true, entering: false, combatStance: true, dead: false, portalSpace: false, trade: false, vendor: false, dialog: null, lastCombatAt: t, hostilesSeeking: 1, healthFraction: 1 }),
       handover: () => { throw new Error('never safe'); },
       report: () => {},
       setInterval: (fn) => { poll.fn = fn; return 1; },

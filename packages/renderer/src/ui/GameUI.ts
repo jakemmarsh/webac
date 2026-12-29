@@ -425,6 +425,7 @@ import { calendarFromClock, formatCalendarDate, formatCalendarTime, type Calenda
 // FAITHFUL.480 — UITextureLoader import removed (was used only by the
 // just-dropped orphan field assignment).
 import type { LayoutHandle, PanelHandle } from './LayoutRenderer.js';
+import { onNextFrame } from './NextFrame.js';
 import { UIState, LayoutRenderer } from './LayoutRenderer.js';
 import { UIManager } from './UIManager.js';
 import { ZLayer, zLayer } from './ZIndexRegistry.js';
@@ -540,7 +541,7 @@ import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/
 import { PanelPressGuard } from './PanelPressGuard.js';
 import { DatScrollbarBindings } from './DatScrollbarBindings.js';
 import { sharedDoubleClick } from './DoubleClickAcrossRedraw.js';
-import { captureScroll, restoreScroll, unrestoredScroll, type ScrollSnapshot } from './ScrollKeep.js';
+import { applyScroll, captureScroll, putScrollTop, restoreScroll, scrollTopOf, unrestoredScroll, type ScrollSnapshot } from './ScrollKeep.js';
 
 /* ------------------------------------------------------------------ */
 /*  Skill name lookup (from ACE Skill enum)                            */
@@ -5373,7 +5374,7 @@ export class GameUI {
       document.addEventListener('mousemove', onMove);
       document.addEventListener('mouseup', onUp);
     });
-    requestAnimationFrame(sync);
+    onNextFrame(inner, sync);
   }
 
   /** Get CSS background-image for a texture DID, or fallback solid color. */
@@ -15694,7 +15695,7 @@ export class GameUI {
     viewport.addEventListener('scroll', sync);
     disposers.push(() => viewport.removeEventListener('scroll', sync));
     sync();
-    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(sync);
+    onNextFrame(columnEl, sync);
 
     // Re-sync when chat lines are added/removed — a plain scroll listener
     // misses content growth (appending while already pinned to the bottom
@@ -21973,7 +21974,7 @@ export class GameUI {
     const scrolled = new Map<string, number>();
     const oldPanel = this.charPanel;
     for (const el of oldPanel?.querySelectorAll<HTMLElement>('[data-element-id]') ?? []) {
-      if (el.scrollTop > 0) scrolled.set(pathOf(el, oldPanel!), el.scrollTop);
+      if (scrollTopOf(el) > 0) scrolled.set(pathOf(el, oldPanel!), scrollTopOf(el));
     }
     const prevTab = this.charPanelRenderedTab;
     // PERF.char-panel-rebuilds — the panel is still built whole (so nothing in it can go stale), but a text the
@@ -21986,8 +21987,7 @@ export class GameUI {
     for (const el of panel.querySelectorAll<HTMLElement>('[data-element-id]')) {
       const top = scrolled.get(pathOf(el, panel));
       if (top === undefined) continue;
-      el.scrollTop = top;
-      el.dispatchEvent(new Event('scroll')); // the DAT scrollbar thumb follows its viewport
+      applyScroll(el, top); // the DAT scrollbar thumb follows its viewport
     }
   }
 
@@ -27891,7 +27891,7 @@ export class GameUI {
 
     const list = handle.elements.get(EFFECTS_ELEMENTS.list);
     if (list) {
-      const prevScroll = list.scrollTop;
+      const prevScroll = scrollTopOf(list);
       Object.assign(list.style, {
         overflowY: 'auto', overflowX: 'hidden', scrollbarWidth: 'none', pointerEvents: 'auto', display: 'block',
       });
@@ -27902,7 +27902,7 @@ export class GameUI {
       // widget, hide-when-fitting); a click steps one 32 px row.
       const sb = handle.elements.get(EFFECTS_ELEMENTS.listScrollbar);
       if (sb) this.bindDatScrollbarWidget(sb, list, EFFECTS_ROW.height, true);
-      list.scrollTop = prevScroll;
+      putScrollTop(list, prevScroll);
     }
 
     // Info text 0x10000126 (280x78, p20 = p21 = 1 — centred both ways).
@@ -30097,7 +30097,7 @@ export class GameUI {
     this.closeOptionsMenu(); // its control is about to be rebuilt
     // A change re-renders the page: the list stays where the player had it
     // (a fresh page, or another tab, starts at the top).
-    const keepTop = this.optionsListEl?.isConnected && this.optionsListTab === this.optionsTab ? this.optionsListEl.scrollTop : 0;
+    const keepTop = this.optionsListEl?.isConnected && this.optionsListTab === this.optionsTab ? scrollTopOf(this.optionsListEl) : 0;
     if (this.optionsPanelHandle) {
       this.optionsPanelHandle.close();
       this.optionsPanelHandle = null;
@@ -30653,8 +30653,7 @@ export class GameUI {
       this.optionsListEl = datList;
       this.optionsListTab = this.optionsTab;
       if (keepTop > 0) {
-        datList.scrollTop = keepTop;
-        datList.dispatchEvent(new Event('scroll'));
+        applyScroll(datList, keepTop);
       }
       return;
     }

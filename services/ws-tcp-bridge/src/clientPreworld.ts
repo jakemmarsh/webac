@@ -35,11 +35,15 @@ export type PreworldScreen = typeof PREWORLD_SCREENS[number];
 
 /**
  * A draining bridge's session moving to the new deployment (outcome 'handover'): why it moved —
- * 'safe' (the page found a safe moment and handed it over) or 'hard_cut' (the drain's cap closed it,
- * and the page's resume brought it back) — and how: 'adopt' (the new bridge took the session's
+ * 'safe' (the page found a safe moment and handed it over), 'last_chance' (it found none and moved anyway
+ * shortly before the drain's cap) or 'hard_cut' (the cap closed it, and the page's resume brought it back) — and how: 'adopt' (the new bridge took the session's
  * socket over; the server never saw a change) or 'relogin' (a fresh login and enter).
  */
-export const HANDOVER_REASONS = ['safe', 'hard_cut'] as const;
+export const HANDOVER_REASONS = ['safe', 'last_chance', 'hard_cut'] as const;
+/** What kept a 'last_chance' or 'hard_cut' from a safe moment (the page's DrainHandover HandoverBlocker). */
+export const HANDOVER_BLOCKERS = [
+  'entering', 'portal_space', 'dead', 'combat_stance', 'recent_combat', 'hostile', 'trade', 'vendor', 'dialog',
+] as const;
 export const HANDOVER_PATHS = ['adopt', 'relogin'] as const;
 
 /**
@@ -270,6 +274,8 @@ export interface ClientPreworldEvent {
   path?: typeof HANDOVER_PATHS[number];
   /** 'handover' only: a running macro held this long (ms) for the move (the page's DrainHandover.noteYield). */
   yieldedMs?: number;
+  /** 'handover' only: what kept it from a safe moment, comma-joined (HANDOVER_BLOCKERS). */
+  blockers?: string;
   /** BUG.sleep-darkwake-resume-loop — 'resume_held' only: how long the hidden tab held a resume after the machine slept (token 'released'), or (OBS.resume-offline-wait) how long an attempt waited for the browser to come back online (token 'back_online' / 'offline_grace'). 'webgl_wait' (BUG.webgl-crash-block-wait): how long the boot waited out a graphics-crash block. */
   heldMs?: number;
   /** 'login_retry' only: why the page retried (LOGIN_RETRY_KINDS). */
@@ -346,8 +352,9 @@ const MAX_AFTER_REFUSALS = 1000;
  * OBS.dm-stall-tx-ring: a worst-case first_minute with a full txRecent ring is ~2.4 KiB.
  * 6 KiB since OBS.context-loss-reentry (2026-12-22): eight losses with their re-entry fields
  * bring a worst-case first_minute to ~5 KiB (it was ~4.05 KiB, at the old limit).
+ * 8 KiB since PERF.radeon-gfx1035-slow-first-minute: with `loaf` that worst case is ~6.05 KiB.
  */
-export const CLIENT_PREWORLD_MAX_BODY = 6 * 1024;
+export const CLIENT_PREWORLD_MAX_BODY = 8 * 1024;
 
 /** A random page id: what the client puts on its WebSocket URL and on each event. */
 export const TRACE_PATTERN = /^[a-z0-9]{8,32}$/;
@@ -575,12 +582,14 @@ export function afterRefusalField(v: unknown): Pick<ClientPreworldEvent, 'afterR
 }
 
 /** The 'handover' outcome's own fields, each only when valid. */
-function handoverFields(b: Record<string, unknown>): Pick<ClientPreworldEvent, 'handoverMs' | 'reason' | 'path' | 'yieldedMs'> {
+function handoverFields(b: Record<string, unknown>): Pick<ClientPreworldEvent, 'handoverMs' | 'reason' | 'path' | 'yieldedMs' | 'blockers'> {
   const ms = uint(b.handoverMs, 24 * 3600_000);
   const reason = pick(b.reason, HANDOVER_REASONS);
   const path = pick(b.path, HANDOVER_PATHS);
   const yielded = uint(b.yieldedMs, 24 * 3600_000);
-  return { ...(ms !== null ? { handoverMs: ms } : {}), ...(reason ? { reason } : {}), ...(path ? { path } : {}), ...(yielded !== null ? { yieldedMs: yielded } : {}) };
+  const sent: unknown[] = Array.isArray(b.blockers) ? b.blockers : [];
+  const blockers = HANDOVER_BLOCKERS.filter((x) => sent.includes(x)).join(',');
+  return { ...(ms !== null ? { handoverMs: ms } : {}), ...(reason ? { reason } : {}), ...(path ? { path } : {}), ...(yielded !== null ? { yieldedMs: yielded } : {}), ...(blockers ? { blockers } : {}) };
 }
 
 /** The longest openMs kept; a longer one is clamped (an OS connect gives up within ~2 min; ours at 15 s). */

@@ -179,7 +179,7 @@ export const ERA_PROFILES: Readonly<Record<string, EraProfile>> = Object.freeze(
    * Dark Destiny (ClassicACE on the Infiltration ruleset with its own DAT
    * release; docs/dark-majesty-support.md, "Custom-DAT worlds"): Infiltration's
    * login and wire ("i104", account-password, UTF-8 strings) on the operators'
-   * set. Release 1.5: portal 10132, cell 10010, language 10002 (Infiltration
+   * set. Release 1.6: portal 10132, cell 10011, language 10002 (Infiltration
    * 1.9's contents, file for file); highres holds end of retail's files. Its server
    * boots a client whose iterations are below its own OR above them
    * (ClassicACE DDDHandler.cs DDD_InterrogationResponse, dat_older_warning_msg
@@ -202,7 +202,7 @@ export const ERA_PROFILES: Readonly<Record<string, EraProfile>> = Object.freeze(
     stringWire: 'ace',
     own: {
       portal: { iterations: 10132, entry: null },
-      cell: { iterations: 10010, entry: null },
+      cell: { iterations: 10011, entry: null },
       local: { iterations: 10002, entry: null },
     },
     source: "the Dark Destiny data files its operators publish (the server's Discord)",

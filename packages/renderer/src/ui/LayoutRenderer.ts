@@ -5,6 +5,7 @@
  * the layout and creates a positioned DOM element tree with DAT texture
  * backgrounds. This is the foundation for pixel-perfect AC UI.
  */
+import { onNextFrame } from './NextFrame.js';
 import { wheelScrollPixels } from './wheelScroll.js';
 import { DatDatabase, DatReader } from '@ac/dat-parser';
 import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/streaming/DatMiss.js';
@@ -1398,7 +1399,7 @@ export class LayoutRenderer {
       // The caller sizes the wrapper (panelEl) AFTER renderPanel returns, so the
       // panel width isn't known yet — defer one frame, then re-dock right-edge
       // panels. Kept left-based so drag/persist keep working.
-      requestAnimationFrame(() => {
+      onNextFrame(panelEl, () => {
         if (!panelEl.isConnected) return;
         const HUD_BASE_W = 800;
         const pw = panelEl.offsetWidth;
@@ -1418,7 +1419,7 @@ export class LayoutRenderer {
     // (e.g. a 'character' position left over from a previous HUD scale) otherwise renders
     // the panel off the right edge and makes it permanently unreachable (the toolbar
     // toggle just flips an invisible panel). Runs after the re-anchor frame.
-    requestAnimationFrame(() => {
+    onNextFrame(panelEl, () => {
       if (!panelEl.isConnected) return;
       const pw = panelEl.offsetWidth;
       const ph = panelEl.offsetHeight;

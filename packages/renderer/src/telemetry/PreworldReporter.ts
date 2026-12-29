@@ -49,11 +49,12 @@ export type PreworldOutcome =
 
 /**
  * A draining bridge's session moving to the new deployment (session/DrainHandover.ts): why
- * ('safe': the page found a safe moment; 'hard_cut': the drain's cap closed the session first)
+ * ('safe': the page found a safe moment; 'last_chance': it found none and moved anyway shortly before
+ * the drain's cap, with what was in the way in `blockers`; 'hard_cut': the cap closed the session first)
  * and how ('adopt': the new bridge took the session's socket over; 'relogin': the resume logged
  * back in). The bridge accepts exactly these (clientPreworld.ts HANDOVER_REASONS / _PATHS).
  */
-export type HandoverReason = 'safe' | 'hard_cut';
+export type HandoverReason = 'safe' | 'last_chance' | 'hard_cut';
 export type HandoverPath = 'adopt' | 'relogin';
 
 /**
@@ -455,6 +456,8 @@ export interface PreworldEvent {
   path?: HandoverPath;
   /** 'handover' only: a running macro held this long for the move (DrainHandover.noteYield); absent: none held. */
   yieldedMs?: number;
+  /** 'handover' with reason 'last_chance' / 'hard_cut': what kept it from a safe moment (DrainHandover HandoverBlocker). */
+  blockers?: readonly string[];
   /** BUG.sleep-darkwake-resume-loop — 'resume_held' with token 'released' (OBS.resume-offline-wait: also 'back_online' / 'offline_grace') only: how long the resume was held. BUG.webgl-crash-block-wait — 'webgl_wait': how long the boot waited out a graphics-crash block. */
   heldMs?: number;
   /**
@@ -1101,10 +1104,11 @@ export class PreworldReporter {
    * A planned handover finished (session/DrainHandover.ts): 'handover' with its time, why and
    * how; `token` names a failed attempt's step and reason (absent when it worked).
    */
-  handover(f: { reason: HandoverReason; path: HandoverPath; ms: number; token?: string | null; yieldedMs?: number }): void {
+  handover(f: { reason: HandoverReason; path: HandoverPath; ms: number; token?: string | null; yieldedMs?: number; blockers?: readonly string[] }): void {
     this.report('handover', {
       handoverMs: Math.max(0, Math.round(f.ms)), reason: f.reason, path: f.path, token: safeToken(f.token ?? null),
       ...(typeof f.yieldedMs === 'number' ? { yieldedMs: Math.max(0, Math.round(f.yieldedMs)) } : {}),
+      ...(f.blockers?.length ? { blockers: f.blockers } : {}),
     });
   }
 
@@ -1463,7 +1467,7 @@ export class PreworldReporter {
 
   // ── Transport ────────────────────────────────────────────────────────
 
-  private report(outcome: PreworldOutcome, f: Partial<Pick<PreworldEvent, 'code' | 'table' | 'token' | 'count' | 'sinceEnterMs' | 'net' | 'heritage' | 'handoverMs' | 'reason' | 'path' | 'yieldedMs' | 'retry' | 'why' | 'openMs' | 'hidden' | 'loggingOut' | 'afterRefusal' | 'heldByTab' | 'holderQuery' | 'holders' | 'tabs' | 'holdersClosed' | 'heldMs'>>, withStream = false): void {
+  private report(outcome: PreworldOutcome, f: Partial<Pick<PreworldEvent, 'code' | 'table' | 'token' | 'count' | 'sinceEnterMs' | 'net' | 'heritage' | 'handoverMs' | 'reason' | 'path' | 'yieldedMs' | 'blockers' | 'retry' | 'why' | 'openMs' | 'hidden' | 'loggingOut' | 'afterRefusal' | 'heldByTab' | 'holderQuery' | 'holders' | 'tabs' | 'holdersClosed' | 'heldMs'>>, withStream = false): void {
     // OBS.login-after-refusal — every refused attempt, sent or not. A case retry's refusal
     // (case_verbatim / case_lower, LoginCaseFallback) is the page trying the password's other
     // case, not the server refusing what the player typed, so it is not counted; nor is
@@ -1507,7 +1511,7 @@ export class PreworldReporter {
       ...(this.source ? { src: this.source } : {}),
       ...(f.net ? { net: f.net } : {}),
       ...(f.heritage !== undefined ? { heritage: f.heritage } : {}),
-      ...(outcome === 'handover' ? { handoverMs: f.handoverMs, reason: f.reason, path: f.path, ...(f.yieldedMs !== undefined ? { yieldedMs: f.yieldedMs } : {}) } : {}),
+      ...(outcome === 'handover' ? { handoverMs: f.handoverMs, reason: f.reason, path: f.path, ...(f.yieldedMs !== undefined ? { yieldedMs: f.yieldedMs } : {}), ...(f.blockers ? { blockers: f.blockers } : {}) } : {}),
       ...(outcome === 'login_retry' && f.retry ? { retry: f.retry } : {}),
       ...((outcome === 'resume_held' || outcome === 'webgl_wait') && f.heldMs !== undefined ? { heldMs: f.heldMs } : {}),
       ...((outcome === 'login_refused' || outcome === 'login_retry') && f.heldByTab === true ? { heldByTab: true as const } : {}),

@@ -20,6 +20,7 @@
  *
  * Decal's notebooks put each tab row above its page; ours are VVS text tabs, 16 px a row.
  */
+import { putScrollTop, scrollTopOf } from '../ScrollKeep.js';
 import { GOARROW_LIMIT_TO, GOARROW_TEXT_COLORS, GOARROW_GO_ICON, GOARROW_DELETE_ICON, GOARROW_COORDS_UNKNOWN, GOARROW_VERSION, formatGoCoords, formatGoCoordsFixed, goLetterBucket, goLocationIcon, goLocationTypeLabel, goLocationTypeName, goRelativeCoords, type GoLocation } from '@ac/shared';
 import type { MenuItem } from '../automation/AutomationPanel.js';
 import type { VTankKit } from '../automation/VTankWindow.js';
@@ -92,7 +93,7 @@ export function renderGoArrowWindow(body: HTMLElement, kit: VTankKit, model: GoA
 
 function drawGoArrowWindow(body: HTMLElement, kit: VTankKit, model: GoArrowModel, redraw: () => void): void {
   const scrolls = new Map<string, number>();
-  body.querySelectorAll<HTMLElement>('[data-goarrow-list]').forEach((e) => scrolls.set(e.dataset.goarrowList!, scrollerOf(e).scrollTop));
+  body.querySelectorAll<HTMLElement>('[data-goarrow-list]').forEach((e) => scrolls.set(e.dataset.goarrowList!, scrollTopOf(scrollerOf(e))));
   body.innerHTML = '';
   const size = GOARROW_WINDOW_SIZES[model.top];
   const root = tag(document.createElement('div'), { goarrow: 'window', top: model.top });
@@ -159,8 +160,8 @@ function drawGoArrowWindow(body: HTMLElement, kit: VTankKit, model: GoArrowModel
     kit.list(box);
     const keep = scrolls.get(name);
     const sc = scrollerOf(box);
-    if (keep && contentH !== undefined) sc.scrollTop = Math.min(keep, Math.max(0, contentH - h));
-    else if (keep) queueMicrotask(() => { sc.scrollTop = keep; });
+    if (keep && contentH !== undefined) putScrollTop(sc, Math.min(keep, Math.max(0, contentH - h)));
+    else if (keep) queueMicrotask(() => { putScrollTop(sc, keep); });
     return inner;
   };
   /** A list row: absolute cells; each cell may take a mousedown (with modifiers). */

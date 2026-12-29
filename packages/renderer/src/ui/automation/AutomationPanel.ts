@@ -162,7 +162,7 @@ export const CONDITIONS: CondDef[] = [
   { id: 'xp', label: 'Unassigned XP', group: 'Character', hint: 'amount', make: () => ({ kind: 'unassigned-xp-above', xp: 5000 }), is: (c) => c.kind === 'unassigned-xp-above', parts: ['above', { key: 'xp', type: 'number', width: 60 }] },
   vital('health'), vital('stamina'), vital('mana'),
   { id: 'buff', label: 'Buff not on', group: 'Buffs', hint: 'spell', make: () => ({ kind: 'buff-missing', spell: '' }), is: (c) => c.kind === 'buff-missing', parts: [{ key: 'spell', type: 'text', width: 150 }] },
-  { id: 'slots', label: 'Free pack slots', group: 'Inventory', hint: 'number', make: () => ({ kind: 'free-slots-below', slots: 5 }), is: (c) => c.kind === 'free-slots-below', parts: ['below', { key: 'slots', type: 'number', width: 40 }] },
+  { id: 'slots', label: 'Free main-pack slots', group: 'Inventory', hint: 'number', make: () => ({ kind: 'free-slots-below', slots: 5 }), is: (c) => c.kind === 'free-slots-below', parts: ['below', { key: 'slots', type: 'number', width: 40 }] },
   { id: 'count', label: 'Item count', group: 'Inventory', hint: 'by name', make: () => ({ kind: 'item-count-below', item: '', count: 1 }), is: (c) => c.kind === 'item-count-below', parts: ['of', { key: 'item', type: 'text', width: 120 }, 'below', { key: 'count', type: 'number', width: 40 }] },
   { id: 'burden', label: 'Burden', group: 'Inventory', hint: 'percent', make: () => ({ kind: 'burden-above', percent: 100 }), is: (c) => c.kind === 'burden-above', parts: ['above', { key: 'percent', type: 'number', width: 40 }, '%'] },
   { id: 'mon', label: 'Monsters within', group: 'Nearby', hint: 'distance', make: () => ({ kind: 'monster-within', meters: 30 }), is: (c) => c.kind === 'monster-within', parts: [{ key: 'meters', type: 'number', width: 40 }, 'm, named', { key: 'names', type: 'names', width: 110 }] },
@@ -560,7 +560,7 @@ const LOOT_REQS: Array<{ key: keyof LootMatch; label: string; op: string; type: 
   { key: 'minDamageAtLeast', label: 'Minimum damage', op: 'at least', type: 'number' },
   { key: 'spellCountAtLeast', label: 'Spells on it', op: 'at least', type: 'number' },
   { key: 'totalRatingsAtLeast', label: 'Total ratings', op: 'at least', type: 'number' },
-  { key: 'freeSlotsAtLeast', label: 'Your free pack slots', op: 'at least', type: 'number' },
+  { key: 'freeSlotsAtLeast', label: 'Your free main-pack slots', op: 'at least', type: 'number' },
   { key: 'characterLevelAtLeast', label: 'Your level', op: 'at least', type: 'number' },
   { key: 'characterLevelAtMost', label: 'Your level', op: 'at most', type: 'number' },
 ];

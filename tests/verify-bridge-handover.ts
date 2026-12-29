@@ -16,7 +16,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as dgram from 'dgram';
 import { WebSocket } from 'ws';
 import { resolveBridgeConfig, type BridgeConfig } from '../services/ws-tcp-bridge/src/bridgeUtil';
-import { createBridgeServer, DRAINING_FRAME, DRAINING_HANDOVER_FRAME, type BridgeServer } from '../services/ws-tcp-bridge/src/server';
+import { createBridgeServer, DRAINING_FRAME, drainingHandoverFrame, type BridgeServer } from '../services/ws-tcp-bridge/src/server';
 import { HandoverTickets, bindWhenFree, handoverHostId, HANDOVER_TICKET_MS } from '../services/ws-tcp-bridge/src/handover';
 import { sanitizeClientPreworld } from '../services/ws-tcp-bridge/src/clientPreworld';
 import { SocketHandover, handoverUrl, type HandoverResult, type HandoverSocket } from '../packages/network/src/SocketHandover';
@@ -47,6 +47,11 @@ async function until(cond: () => boolean, ms = 3000): Promise<void> {
   const start = Date.now();
   while (!cond()) { if (Date.now() - start > ms) throw new Error('timed out'); await new Promise((r) => setTimeout(r, 5)); }
 }
+
+/** The bridge said it is draining and can hand the session over. */
+const told = (texts: string[]) => texts.some((x) => x.startsWith('{"bridgeDraining":true,"handover":true'));
+/** Every drain notice a socket got, as the page reads it. */
+const notices = (texts: string[]) => texts.map((x) => parseRelayLinkNotice(x)).filter((n) => n?.kind === 'draining') as Array<{ handover?: boolean; leftMs?: number }>;
 
 /** A client packet: 24 bytes with a sequence and the given header flags. */
 function packet(seq: number, flags = 0x2): Buffer {
@@ -137,8 +142,7 @@ describe('planned bridge handover', () => {
     const endpoint = env.server.got[0].from;
 
     const drained = env.a.drain(60_000);
-    await until(() => tab.texts.includes(DRAINING_HANDOVER_FRAME));
-    expect(parseRelayLinkNotice(DRAINING_HANDOVER_FRAME)).toEqual({ kind: 'draining', handover: true });
+    await until(() => told(tab.texts));
     const oldClosed = new Promise<void>((r) => tab.ws.once('close', () => r()));
 
     const t0 = Date.now();
@@ -192,7 +196,7 @@ describe('planned bridge handover', () => {
     const env = await bridges({ BRIDGE_HANDOVER_SECRET: SECRET }, { BRIDGE_HANDOVER_SECRET: 'another-secret-'.padEnd(40, 'y') });
     const tab = await session(env);
     void env.a.drain(60_000);
-    await until(() => tab.texts.includes(DRAINING_HANDOVER_FRAME));
+    await until(() => told(tab.texts));
     const r = await runHandover(tab.ws, `ws://127.0.0.1:${env.portB}/`, tab.texts).result;
     expect(r).toMatchObject({ ok: false, stage: 'adopt', reason: 'bad_ticket', released: false });
     tab.ws.send(packet(3));
@@ -211,7 +215,7 @@ describe('planned bridge handover', () => {
     ws.send(packet(1, 0));
     await until(() => env.server.got.length === 1);
     void env.a.drain(60_000);
-    await until(() => texts.includes(DRAINING_HANDOVER_FRAME));
+    await until(() => told(texts));
     // The end-of-retail URL: refused, and the session stays on the old bridge.
     const wrong = await runHandover(ws, `ws://127.0.0.1:${env.portB}/`, texts).result;
     expect(wrong).toMatchObject({ ok: false, stage: 'adopt', reason: 'other_protocol', released: false });
@@ -233,6 +237,114 @@ describe('planned bridge handover', () => {
     const answer = new Promise<string>((r) => ws.once('message', (d: Buffer) => r(d.toString())));
     ws.send(JSON.stringify({ adopt: 'h1.forged.ticket' }));
     expect(JSON.parse(await answer)).toEqual({ adopt: { ok: false, reason: 'bad_ticket' } });
+  });
+
+  // ── The hard cut (BUG.handover-hard-cut-in-combat) ──
+
+  it('the drain notice says how long is left; one sent later says less; a page reads an older bridge\'s notice as before', async () => {
+    const env = await bridges();
+    const tab = await session(env);
+    void env.a.drain(60_000);
+    await until(() => told(tab.texts));
+    const left = notices(tab.texts)[0].leftMs!;
+    expect(left).toBeGreaterThan(59_000);
+    expect(left).toBeLessThanOrEqual(60_000);
+    expect(parseRelayLinkNotice('{"bridgeDraining":true,"handover":true}')).toEqual({ kind: 'draining', handover: true });
+    expect(parseRelayLinkNotice('{"bridgeDraining":true,"handover":true,"leftMs":"soon"}')).toEqual({ kind: 'draining', handover: true });
+    expect(parseRelayLinkNotice(drainingHandoverFrame(-5))).toEqual({ kind: 'draining', handover: true, leftMs: 0 });
+  });
+
+  it('a session that arrives while its new bridge begins to drain too is told, with the time left there', async () => {
+    const env = await bridges();
+    const tab = await session(env);
+    void env.a.drain(60_000);
+    await until(() => told(tab.texts));
+    // The tab as ClientConnection runs it, with B's drain starting between its accepting the ticket and holding the port.
+    const newTexts: string[] = [];
+    const moved = await new Promise<WebSocket>((resolve, reject) => {
+      const h = new SocketHandover({
+        old: tab.ws as unknown as HandoverSocket,
+        url: `ws://127.0.0.1:${env.portB}/`,
+        open: (u) => {
+          const s = new WebSocket(u);
+          s.on('message', (d: Buffer, binary: boolean) => {
+            if (binary) return;
+            if (d.toString().startsWith('{"adopt"')) void env.b.drain(30_000);
+          });
+          return s as unknown as HandoverSocket;
+        },
+        switchTo: (s) => {
+          const ws = s as unknown as WebSocket;
+          closers.push(() => ws.close());
+          ws.on('message', (d: Buffer, binary: boolean) => { if (!binary) newTexts.push(d.toString()); });
+          resolve(ws);
+        },
+        done: (r) => { if (!r.ok) reject(new Error(r.reason)); },
+      });
+      tab.ws.on('message', (d: Buffer, binary: boolean) => { if (!binary) h.onOldText(d.toString()); });
+      h.start();
+    });
+    await until(() => told(newTexts));
+    const left = notices(newTexts)[0].leftMs!;
+    expect(left).toBeGreaterThan(28_000);
+    expect(left).toBeLessThanOrEqual(30_000);
+    expect(moved.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it('the cut waits for a session that is moving right then, and still comes on time for one that is not', async () => {
+    const env = await bridges();
+    const tab = await session(env);
+    const t0 = Date.now();
+    let ended: { how: string; at: number } | null = null;
+    void env.a.drain(300).then((how) => { ended = { how, at: Date.now() - t0 }; });
+    await until(() => told(tab.texts));
+    // The ticket is taken before the cut; the new bridge's answer comes after it.
+    tab.ws.send('handoverTicket');
+    await until(() => tab.texts.some((x) => x.startsWith('{"handoverTicket"')));
+    const { ticket } = (JSON.parse(tab.texts.find((x) => x.startsWith('{"handoverTicket"'))!) as { handoverTicket: { ticket: string } }).handoverTicket;
+    await new Promise((r) => setTimeout(r, 500));
+    expect(ended).toBeNull();
+    const next = await open(handoverUrl(`ws://127.0.0.1:${env.portB}/`));
+    closers.push(() => next.close());
+    const answers: string[] = [];
+    next.on('message', (d: Buffer, binary: boolean) => { if (!binary) answers.push(d.toString()); });
+    next.send(JSON.stringify({ adopt: ticket }));
+    await until(() => answers.some((x) => x.startsWith('{"adopt"')));
+    tab.ws.send('handoverRelease');
+    await until(() => answers.some((x) => x.startsWith('{"adopted"')));
+    expect(answers.at(-1)).toContain('"ok":true');
+    await until(() => ended !== null);
+    expect(ended!.how).toBe('empty');
+    expect(env.server.got.some((g) => g.flags & DISCONNECT)).toBe(false);
+
+    // Another pair, nobody moving: cut on time.
+    const env2 = await bridges();
+    await session(env2);
+    const t1 = Date.now();
+    expect(await env2.a.drain(300)).toBe('timeout');
+    expect(Date.now() - t1).toBeLessThan(2000);
+  });
+
+  it('what the tab sent just before letting go still leaves the old bridge', async () => {
+    // The game packet and the release in one TCP segment: the bridge reads both in one turn, and closing the
+    // UDP socket at once threw the packet's queued send away (in a fight there is nearly always one).
+    for (let i = 0; i < 5; i++) {
+      const env = await bridges();
+      const tab = await session(env);
+      void env.a.drain(60_000);
+      await until(() => told(tab.texts));
+      tab.ws.send('handoverTicket');
+      await until(() => tab.texts.some((x) => x.startsWith('{"handoverTicket"')));
+      const sock = (tab.ws as unknown as { _socket: { cork(): void; uncork(): void } })._socket;
+      sock.cork();
+      tab.ws.send(packet(3));
+      tab.ws.send(packet(4));
+      tab.ws.send('handoverRelease');
+      sock.uncork();
+      await until(() => env.a.snapshot().sessions === 0);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(env.server.got.map((g) => g.seq)).toEqual([2, 3, 4]);
+    }
   });
 });
 
@@ -292,6 +404,11 @@ describe('handover telemetry', () => {
     expect(bad).not.toHaveProperty('handoverMs');
     expect(bad).not.toHaveProperty('reason');
     expect(bad).not.toHaveProperty('path');
+    // A last chance names what was in the way: known words only, whatever the page sent.
+    expect(sanitizeClientPreworld({ outcome: 'handover', handoverMs: 300, reason: 'last_chance', path: 'adopt', blockers: ['hostile', 'combat_stance', 'x y'] }))
+      .toMatchObject({ reason: 'last_chance', path: 'adopt', blockers: 'combat_stance,hostile' });
+    expect(sanitizeClientPreworld({ outcome: 'handover', reason: 'safe', blockers: 'hostile' })).not.toHaveProperty('blockers');
+    expect(sanitizeClientPreworld({ outcome: 'enter_ok', blockers: ['hostile'] })).not.toHaveProperty('blockers');
     // Other outcomes never carry them.
     expect(sanitizeClientPreworld({ outcome: 'enter_ok', handoverMs: 5, reason: 'safe' })).not.toHaveProperty('handoverMs');
   });

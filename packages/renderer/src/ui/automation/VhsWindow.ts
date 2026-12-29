@@ -27,6 +27,7 @@
  * Every era has all of them: none needs a feature an era lacks
  * (era/EraFeatures, the 1999 absent list).
  */
+import { putScrollTop, scrollTopOf } from '../ScrollKeep.js';
 import { UB_SETTING_DEFAULTS } from '../../agent/ub/ubSettings.js';
 import { ubSettingActs } from '../../agent/ServerAutomationPolicy.js';
 import type { VTankKit, VTankWindow } from './VTankWindow.js';
@@ -124,7 +125,7 @@ export const VHS_COLUMNS = { bullet: 9, key: 53, plugin: 101, name: 170, descrip
 export function renderVhsWindow(body: HTMLElement, kit: VTankKit, model: VhsHotkeys, redraw: () => void, openAddVvs: () => void): void {
   const W = VHS_SIZE.w - 12, H = VHS_SIZE.h - 35;
   const prev = body.querySelector<HTMLElement>('[data-vhs="list"]');
-  const scroll = prev?.scrollTop ?? 0;
+  const scroll = prev ? scrollTopOf(prev) : 0;
   body.innerHTML = '';
   const c = kit.colors;
   const root = tag(document.createElement('div'), { vhs: 'window' });
@@ -158,7 +159,7 @@ export function renderVhsWindow(body: HTMLElement, kit: VTankKit, model: VhsHotk
   box.appendChild(list);
   root.appendChild(box);
   kit.list(box);
-  box.scrollTop = scroll;
+  putScrollTop(box, scroll);
   // VHS_Main.jpg's buttons: 50 × 22 from x = 12, 66, 120, 174 and y = 183 (less the frame's 6, 29).
   const by = H - 24;
   root.appendChild(at(tag(kit.flatButton('Set', () => model.beginSet(), 50, 22), { vhs: 'set' }), 6, by));

@@ -190,6 +190,10 @@ export interface ClientFirstMinuteEvent extends WorldIds {
   programsAfterCoverKinds?: string[] | null;
   programsAfterCoverNewContent?: number | null;
   programsAfterCoverExisting?: number | null;
+  /** PERF.radeon-gfx1035-slow-first-minute — slow minutes only: our frame callback's time outside the phases, and the browser's long animation frames. */
+  rafGapMs?: number | null;
+  rafGapMaxMs?: number | null;
+  loaf?: ClientLongFrames | null;
   serverObjects?: number | null;
   /** FX.relog-leak — live particle emitters, queued physics scripts, script holders no scene draws. */
   fxEmitters?: number | null;
@@ -408,6 +412,50 @@ function programKinds(v: unknown): string[] | null {
   return v.filter((x): x is string => typeof x === 'string' && PROGRAM_KIND_ENTRY.test(x));
 }
 
+/** PerformanceScriptTiming.invokerType's values (the renderer's SCRIPT_INVOKER_TYPES). */
+const SCRIPT_INVOKER_TYPES = ['user-callback', 'event-listener', 'resolve-promise', 'reject-promise', 'classic-script', 'module-script'] as const;
+/** loaf.scripts holds at most this many (the renderer's LONG_FRAME_SCRIPTS_MAX). */
+export const LONG_FRAME_SCRIPTS_MAX = 4;
+
+/** The renderer's telemetry/LongFrames.ts LongFrameSummary, whole ms. */
+export interface ClientLongFrames {
+  n: number | null;
+  ms: number | null;
+  maxMs: number | null;
+  blockMs: number | null;
+  scriptMs: number | null;
+  otherMs: number | null;
+  renderMs: number | null;
+  forcedMs: number | null;
+  scripts: Array<{
+    by: string | null;
+    type: typeof SCRIPT_INVOKER_TYPES[number] | null;
+    fn: string | null;
+    at: string | null;
+    ms: number | null;
+    n: number | null;
+    maxMs: number | null;
+    forcedMs: number | null;
+  }>;
+}
+
+function longFrames(v: unknown): ClientLongFrames | null {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const f = v as Record<string, unknown>;
+  const rows = Array.isArray(f.scripts) ? f.scripts.slice(0, LONG_FRAME_SCRIPTS_MAX) : [];
+  return {
+    n: uint(f.n, MAX_FRAMES), ms: uint(f.ms, MINUTE_MS), maxMs: uint(f.maxMs, MINUTE_MS), blockMs: uint(f.blockMs, MINUTE_MS),
+    scriptMs: uint(f.scriptMs, MINUTE_MS), otherMs: uint(f.otherMs, MINUTE_MS), renderMs: uint(f.renderMs, MINUTE_MS), forcedMs: uint(f.forcedMs, MINUTE_MS),
+    scripts: rows.filter((r): r is Record<string, unknown> => !!r && typeof r === 'object').map((r) => ({
+      by: match(r.by, /^[A-Za-z0-9_.:?-]{1,48}$/),
+      type: pick(r.type, SCRIPT_INVOKER_TYPES),
+      fn: match(r.fn, /^[A-Za-z0-9_$.<>-]{1,40}$/),
+      at: match(r.at, /^[A-Za-z0-9_.-]{1,48}(:[0-9]{1,9})?$/),
+      ms: uint(r.ms, MINUTE_MS), n: uint(r.n, 1_000_000), maxMs: uint(r.maxMs, MINUTE_MS), forcedMs: uint(r.forcedMs, MINUTE_MS),
+    })),
+  };
+}
+
 /** Mean ms per frame by phase: whitelisted keys, numbers 0..MAX_PHASE_MS at 0.1 ms; null when not an object. */
 function phaseMs<K extends string>(v: unknown, keys: readonly K[] = FRAME_PHASES as unknown as readonly K[]): Partial<Record<K, number>> | null {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
@@ -479,6 +527,9 @@ function perfFields(b: Record<string, unknown>): Partial<ClientFirstMinuteEvent>
   set('programsAfterCoverKinds', programKinds(b.programsAfterCoverKinds));
   set('programsAfterCoverNewContent', uint(b.programsAfterCoverNewContent, 1_000_000));
   set('programsAfterCoverExisting', uint(b.programsAfterCoverExisting, 1_000_000));
+  set('rafGapMs', typeof b.rafGapMs === 'number' && b.rafGapMs >= 0 && b.rafGapMs <= MAX_PHASE_MS ? Math.round(b.rafGapMs * 10) / 10 : null);
+  set('rafGapMaxMs', uint(b.rafGapMaxMs, MINUTE_MS));
+  set('loaf', longFrames(b.loaf));
   set('serverObjects', uint(b.serverObjects, 1_000_000));
   set('fxEmitters', uint(b.fxEmitters, 1_000_000));
   set('fxScripts', uint(b.fxScripts, 1_000_000));
@@ -663,6 +714,34 @@ export interface ClientPortalUseFailedEvent extends WorldIds {
   net?: NetDiag;
   /** OBS.portal-fail-teleport-state — the page's teleport ledger at the verdict; absent from older pages. */
   tp?: PortalTeleportState;
+  /** TELEM.portal-object-life — how the page came by its copy of the portal; absent from older pages. */
+  life?: PortalObjectLife;
+}
+
+/**
+ * TELEM.portal-object-life (renderer ServerObjectManager.objectLife, at the try): ms since the portal's CreateObject,
+ * PlayerTeleports since, ms since the server last placed it, times its cell was released (queued for destruction), ms
+ * since it was last shown again and how long it had been out, and re-made from the kept record (`revived`).
+ */
+export interface PortalObjectLife {
+  coMs: number | null;
+  tps: number | null;
+  placedMs: number | null;
+  outs: number | null;
+  shownMs: number | null;
+  outMs: number | null;
+  revived: boolean | null;
+}
+function objectLifeField(v: unknown): { life?: PortalObjectLife } {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
+  const l = v as Record<string, unknown>;
+  return {
+    life: {
+      coMs: uint(l.coMs, TELEPORT_MS_MAX), tps: uint(l.tps, TELEPORT_COUNT_MAX), placedMs: uint(l.placedMs, TELEPORT_MS_MAX),
+      outs: uint(l.outs, TELEPORT_COUNT_MAX), shownMs: uint(l.shownMs, TELEPORT_MS_MAX), outMs: uint(l.outMs, TELEPORT_MS_MAX),
+      revived: bool(l.revived),
+    },
+  };
 }
 
 /**
@@ -1124,6 +1203,7 @@ function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, 
     pk: uint(b.pk, U32),
     ...netDiagField(b.net),
     ...teleportStateField(b.tp),
+    ...objectLifeField(b.life),
   };
 }
 

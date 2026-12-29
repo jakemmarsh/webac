@@ -156,7 +156,7 @@ per era, profile `claude-<era>`):
 | `eor` (default) | ace-server / ace-db | 9000/9001 | plain | ACE auto-creates admins → demoted to 0 |
 | `classicace-customdm` | classicace-server / classicace-db | 9200/9201 | `BRIDGE_ERA` (label) | admin by default → demoted (`ace_auth_customdm`) |
 | `classicace-infiltration` | classicace-infiltration-server / -db | 9220/9221 | `BRIDGE_ERA` (label) | admin by default → demoted (`ace_auth_infiltration`) |
-| `darkdestiny` | the same Infiltration server started on `CLASSICACE_DAT_DIR=dat-sets/darkdestiny-1.5` | 9220/9221 | `BRIDGE_ERA` (label) | as Infiltration; accounts end `dd` |
+| `darkdestiny` | the same Infiltration server started on `CLASSICACE_DAT_DIR=dat-sets/darkdestiny-1.6` | 9220/9221 | `BRIDGE_ERA` (label) | as Infiltration; accounts end `dd` |
 | `classic-dereth` | gdl-classic-server / gdl-classic-db | 9210/9211 | `BRIDGE_ERA` (label) | created at basic access (1): nothing to do |
 | `ac1999-retail` | acjs-ac1999-server / acjs-ac1999-db | 9310 | `BRIDGE_ERA=ac1999-retail` **required** (its session protocol) | basic (1); account names ≤ 8 chars |
 
@@ -199,7 +199,8 @@ off the paperdoll into the main pack (2026-10-16: there was no way to take the d
 (PutItemInContainer, or a merge onto a stack there): `to=` is `side` (the side pack with the most room, the default),
 `main`, a side pack's name or #id (its own name wins: Bulwark's side pack is called "Pack") or its pack slot. `items=`
 takes several, `filter=junk` / `filter=salvage` / any `ac_inventory` filter every match, one request at a time until
-the pack is full. Each move is reported once the server has moved it (the client changes the item's container only on
+the pack is full; into a side pack only what lies in the main pack goes, unless `from=` says `side`, `all` or a pack.
+Each move is reported once the server has moved it (the client changes the item's container only on
 InventoryPutObjInContainer), or with its refusal; observe's pack-slots line points at it when the main pack is full
 beside a side pack with room (2026-10-17: Bulwark's main pack sat at 109/102 for a segment beside an empty Pack).
 `ac_give` walks up beside the recipient first, so ACE's own walk (15 s, then "can't be given - action cancelled") has

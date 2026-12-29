@@ -494,6 +494,22 @@ export interface RefusalDetail {
   castInput?: CastInput;
   /** Since the cast press before it (absent for the page's first). */
   castGapMs?: number;
+  /** TELEM.pack-refusal-counts — a "no room in the container" refusal: our main pack's items, its capacity, the packs and foci in it. */
+  packItems?: number;
+  packCap?: number;
+  packSide?: number;
+}
+
+/** A pack's item count or capacity (retail's main pack: 102). */
+const MAX_PACK_COUNT = 9999;
+/**
+ * TELEM.pack-refusal-counts — ACE's "Unable to put _ into container" (Player_Inventory.cs:1322, TryAddToInventory with
+ * limitToMainPackOnly): the pack was full by the server's count while ours let the pick go out. Null for any other line.
+ */
+export function packRefusalDetail(message: string, read: () => { items: number; capacity: number; packs: number }): RefusalDetail | null {
+  if (!/^\s*Unable to put .+ into container\s*$/s.test(message)) return null;
+  const p = read();
+  return { packItems: p.items, packCap: p.capacity, packSide: p.packs };
 }
 
 /** The pending-request part of the detail, from the tracker's pending record (`time` in seconds). */
@@ -524,6 +540,9 @@ export function cleanRefusalDetail(d: unknown): RefusalDetail {
     selectionGoneMs: uint(b.selectionGoneMs, MAX_DETAIL_MS),
     castInput: pick(b.castInput, CAST_INPUTS),
     castGapMs: uint(b.castGapMs, MAX_DETAIL_MS),
+    packItems: uint(b.packItems, MAX_PACK_COUNT),
+    packCap: uint(b.packCap, MAX_PACK_COUNT),
+    packSide: uint(b.packSide, MAX_PACK_COUNT),
   };
   for (const k of Object.keys(out) as (keyof RefusalDetail)[]) if (out[k] === undefined) delete out[k];
   return out;

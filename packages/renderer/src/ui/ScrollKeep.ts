@@ -25,8 +25,36 @@
  * retail's ScrollToHome does.
  */
 
+import { onNextFrame } from './NextFrame.js';
+
 export interface ScrollOffset { top: number; left: number }
 export type ScrollSnapshot = Map<string, ScrollOffset>;
+
+/**
+ * Offsets a hidden tab still owes its viewports (BUG.hidden-tab-panel-leak). Setting scrollTop makes the browser queue
+ * a scroll event for the next frame, which a hidden tab never runs, and the queue holds the element: every rebuild of
+ * a scrolled list kept the list it replaced. A hidden tab's offset waits here, keyed weakly, and goes on at the first
+ * drawn frame; every reader below sees it as the viewport's offset meanwhile.
+ */
+const owed = new WeakMap<HTMLElement, ScrollOffset>();
+
+/** Where a viewport is scrolled to, counting an offset it is still owed. */
+export function scrollTopOf(el: HTMLElement): number { return owed.get(el)?.top ?? (el.scrollTop || 0); }
+function scrollLeftOf(el: HTMLElement): number { return owed.get(el)?.left ?? (el.scrollLeft || 0); }
+
+/** Put a freshly rebuilt viewport at `top`: at once in a drawn tab, at the first drawn frame in a hidden one. */
+export function putScrollTop(el: HTMLElement, top: number): void {
+  if (!owe(el, top, el.scrollLeft || 0, () => { el.scrollTop = owed.get(el)?.top ?? top; })) el.scrollTop = top;
+}
+
+/** In a hidden tab, note the offset and leave `apply` for the first drawn frame; false = the tab is drawn, apply now. */
+function owe(el: HTMLElement, top: number, left: number, apply: () => void): boolean {
+  if (el.ownerDocument?.visibilityState !== 'hidden') { owed.delete(el); return false; }
+  const waiting = owed.has(el);
+  owed.set(el, { top, left });
+  if (!waiting) onNextFrame(el, () => { if (owed.has(el)) { apply(); owed.delete(el); } });
+  return true;
+}
 
 const KEYED = '[data-scroll-key], [data-element-id]';
 
@@ -48,8 +76,8 @@ export function captureScroll(root: HTMLElement | null | undefined): ScrollSnaps
   const out: ScrollSnapshot = new Map();
   if (!root) return out;
   for (const el of root.querySelectorAll<HTMLElement>(KEYED)) {
-    const top = el.scrollTop || 0;
-    const left = el.scrollLeft || 0;
+    const top = scrollTopOf(el);
+    const left = scrollLeftOf(el);
     if (top > 0 || left > 0) out.set(scrollKeyPath(el, root), { top, left });
   }
   return out;
@@ -68,6 +96,8 @@ export function clampScroll(el: HTMLElement, top: number, left: number): ScrollO
 
 /** Put a viewport at an offset (clamped) and let its DAT scrollbar thumb follow. */
 export function applyScroll(el: HTMLElement, top: number, left = 0): void {
+  if (scrollTopOf(el) === top && scrollLeftOf(el) === left) return;
+  if (owe(el, top, left, () => { const o = owed.get(el)!; owed.delete(el); applyScroll(el, o.top, o.left); })) return;
   const c = clampScroll(el, top, left);
   if (el.scrollTop === c.top && el.scrollLeft === c.left) return;
   el.scrollTop = c.top;
@@ -86,7 +116,7 @@ export function unrestoredScroll(root: HTMLElement | null | undefined, snap: Scr
   for (const el of root.querySelectorAll<HTMLElement>(KEYED)) {
     const path = scrollKeyPath(el, root);
     const s = snap.get(path);
-    if (!s) continue;
+    if (!s || owed.has(el)) continue; // an owed offset is on its way
     const want = clampScroll(el, s.top, s.left);
     if (Math.abs((el.scrollTop || 0) - want.top) > 1 || Math.abs((el.scrollLeft || 0) - want.left) > 1) {
       out.push(`${path} (at ${el.scrollTop || 0}, wanted ${want.top})`);

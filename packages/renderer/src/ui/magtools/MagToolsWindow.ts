@@ -45,6 +45,7 @@
  * out-of-scope SuitBuilder); Misc → Client (Windows-only window plumbing, spec §2.6); and About's
  * CodePlex link (a retired site).
  */
+import { putScrollTop, scrollTopOf } from '../ScrollKeep.js';
 import type {
   MtChatLogger, MtCombatTracker, MtCommandLists, MtCommandScope, MtCorpseTracker, MtInventoryToolItem,
   MtInventoryTracker, MtManaRow, MtOptionDef, MtOptions, MtPlayerTracker, MtTextCommandList,
@@ -286,7 +287,7 @@ export class MagToolsWindow {
   /** Draw the window's client area (320 × 460) into `body`. */
   render(body: HTMLElement): void {
     const scrolls = new Map<string, number>();
-    body.querySelectorAll<HTMLElement>('[data-mt-list]').forEach((e) => scrolls.set(e.dataset.mtList!, e.scrollTop));
+    body.querySelectorAll<HTMLElement>('[data-mt-list]').forEach((e) => scrolls.set(e.dataset.mtList!, scrollTopOf(e)));
     body.innerHTML = '';
     const root = box(0, 0, MT_WINDOW.w, MT_WINDOW.h, { mt: 'window' });
     body.appendChild(root);
@@ -302,7 +303,7 @@ export class MagToolsWindow {
     else if (this.top === 'loggers') this.renderLoggers(page, h);
     else if (this.top === 'tools') this.renderTools(page, h);
     else this.renderMisc(page, h);
-    body.querySelectorAll<HTMLElement>('[data-mt-list]').forEach((e) => { const s = scrolls.get(e.dataset.mtList!); if (s) e.scrollTop = s; });
+    body.querySelectorAll<HTMLElement>('[data-mt-list]').forEach((e) => { const s = scrolls.get(e.dataset.mtList!); if (s) putScrollTop(e, s); });
   }
 
   private subTabs<T extends string>(parent: HTMLElement, list: ReadonlyArray<{ id: T; label: string }>, on: T, pick: (id: T) => void, level: string): void {

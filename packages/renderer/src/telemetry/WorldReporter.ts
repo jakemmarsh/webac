@@ -40,6 +40,10 @@ import { BOOT_REASON_TOKENS, type BootReasonToken } from './PreworldReporter.js'
 // The leaf module, never boot/WebGlDiagnosis.js: that one imports this file (BUG.webgl-causes-init-cycle).
 import { WEBGL_FAILURE_CAUSES } from '../boot/WebGlFailureCauses.js';
 import { FRAME_PHASES, PHASE, ROUTINE_PHASES, opToken, type ProgramKindNote } from './MainThreadCost.js';
+import { LongFrameTally, watchLongFrames, type LongFrameEntry, type LongFrameSummary } from './LongFrames.js';
+
+/** A first minute with this mean frame or worse is a slow one (tools/monitor/slow-minutes.py lists the same ones). */
+export const SLOW_MINUTE_MEAN_MS = 100;
 
 /** TELEM.first-minute-after-cover-programs — the most kinds a first_minute names (the bridge's cap too). */
 export const PROGRAM_KINDS_MAX = 12;
@@ -480,6 +484,15 @@ export interface FirstMinuteEvent {
   programsAfterCoverKinds?: string[] | null;
   programsAfterCoverNewContent?: number | null;
   programsAfterCoverExisting?: number | null;
+  /**
+   * PERF.radeon-gfx1035-slow-first-minute — sent only for a slow minute (frameMeanMs >= SLOW_MINUTE_MEAN_MS), counted
+   * from the first world-drawn frame on (the whole minute when the world never drew). `rafGapMs` / `rafGapMaxMs`: our
+   * animation-frame callback's time outside every phase, mean per frame (0.1 ms) and longest. `loaf`: the browser's
+   * account of its long animation frames (LongFrames.ts); null where it has none (Firefox, Safari, Chromium before 123).
+   */
+  rafGapMs?: number | null;
+  rafGapMaxMs?: number | null;
+  loaf?: LongFrameSummary | null;
   /** Object3Ds under the world scene, counted at the event; live server objects at the event. */
   sceneObjects?: number | null;
   serverObjects?: number | null;
@@ -1031,6 +1044,13 @@ export class WorldReporter {
   private readonly routinePartSum = new Float64Array(ROUTINE_PHASES.length);
   private phaseFrames = 0;
   private compileSum = 0;
+  /** The callback time outside the phases (frameCallback), and this frame's phase total (null: not measured). */
+  private rafGapSum = 0;
+  private rafGapMax = 0;
+  private rafGaps = 0;
+  private framePhaseTotal: number | null = null;
+  private readonly longFrames = new LongFrameTally();
+  private longFrameWatch: { stop(): void } | null = null;
   /** The program-creation total at the session's start and at the last measured frame (null: no source). */
   private programsAtEnter: number | null = null;
   private programsLast: number | null = null;
@@ -1251,6 +1271,10 @@ export class WorldReporter {
     this.routinePartSum.fill(0);
     this.phaseFrames = 0;
     this.compileSum = 0;
+    this.resetFrameRemainder();
+    this.framePhaseTotal = null;
+    this.longFrameWatch?.stop();
+    this.longFrameWatch = watchLongFrames((e) => this.longFrame(e));
     const warm = safe(this.src.warmState, null);
     this.warmAtEnter = warm ? { playCompiles: warm.playCompiles, playUploadRenders: warm.playUploadRenders } : null;
     const programs = safe(this.src.programsCreated, null);
@@ -1306,10 +1330,14 @@ export class WorldReporter {
       try { notes = this.src.programKinds(coverLifting); } catch { /* diagnostics never break a frame */ }
       if (afterCover) for (const n of notes) this.tallyKind(n);
     }
+    if (coverLifting) this.resetFrameRemainder();
+    this.framePhaseTotal = null;
     if (phases && phases.length === FRAME_PHASES.length) {
+      let total = 0;
       for (let i = 0; i < FRAME_PHASES.length; i++) {
         const v = phases[i];
         if (v > 0 && Number.isFinite(v)) {
+          total += v;
           this.phaseSum[i] += v;
           if (afterCover) {
             this.phaseSumAfter[i] += v;
@@ -1317,6 +1345,7 @@ export class WorldReporter {
           }
         }
       }
+      this.framePhaseTotal = total;
       if (afterCover) this.phaseFramesAfter++;
       if (routineParts && routineParts.length === ROUTINE_PHASES.length) {
         for (let i = 0; i < ROUTINE_PHASES.length; i++) {
@@ -1361,6 +1390,42 @@ export class WorldReporter {
       try { moving = this.src.moving(); } catch { /* no movement */ }
       if (moving) this.firstMoveAt = now;
     }
+  }
+
+  /** The whole animation-frame callback that frame() was called in took `ms` (main.ts animate). */
+  frameCallback(ms: number): void {
+    const phases = this.framePhaseTotal;
+    this.framePhaseTotal = null;
+    if (phases === null || this.minuteSent || !Number.isFinite(ms)) return;
+    const gap = Math.max(0, ms - phases);
+    this.rafGapSum += gap;
+    if (gap > this.rafGapMax) this.rafGapMax = gap;
+    this.rafGaps++;
+  }
+
+  /** A long animation frame ended. One that began before the world was drawn belongs to the cover, as longTask has it. */
+  private longFrame(e: LongFrameEntry): void {
+    if (e.startTime >= (this.worldDrawnAt ?? this.enterAt ?? Infinity)) this.longFrames.add(e);
+  }
+
+  private resetFrameRemainder(): void {
+    this.rafGapSum = 0;
+    this.rafGapMax = 0;
+    this.rafGaps = 0;
+    this.longFrames.reset();
+  }
+
+  /** The slow-minute fields; ends the watch. A minute that was not slow adds nothing. */
+  private slowMinuteFields(): Pick<FirstMinuteEvent, 'rafGapMs' | 'rafGapMaxMs' | 'loaf'> {
+    const watched = this.longFrameWatch !== null;
+    this.longFrameWatch?.stop();
+    this.longFrameWatch = null;
+    if (!this.intervals || this.intervalSum / this.intervals < SLOW_MINUTE_MEAN_MS) return {};
+    return {
+      rafGapMs: this.rafGaps ? Math.min(MAX_PHASE_MS, Math.round(this.rafGapSum / this.rafGaps * 10) / 10) : null,
+      rafGapMaxMs: this.rafGaps ? count(this.rafGapMax, MINUTE_CAP_MS) : null,
+      loaf: watched ? this.longFrames.summary() : null,
+    };
   }
 
   /** A press on the world canvas (select / use / mouse-look). */
@@ -1731,6 +1796,7 @@ export class WorldReporter {
       ...this.device,
       gpuName: this.gpuName,
       ...this.costFields(),
+      ...this.slowMinuteFields(),
       ...this.uiCanvasFields(),
       ...this.batteryFields(),
       cpuProbeMs: this.cpuBest === null ? null : Math.min(CPU_PROBE_MAX_MS, Math.round(this.cpuBest * 10) / 10),

@@ -387,6 +387,8 @@ describe('looting by the loot rules', () => {
       { guid: 0x80003005, name: 'Healing Kit', itemType: 0x80 },
     ];
     for (const it of items) host.add({ ...it, cell: 0 });
+    // The server moves what is picked: only what arrives counts as kept.
+    host.pickUp = (g) => { host.sent.push(`pickup ${g.toString(16)}`); host.inv.push({ guid: g, name: host.objs.get(g)!.name, where: 'main pack' }); return true; };
     const reports: string[] = [];
     api.routine.onReport = (r) => reports.push(r);
     host.appraisals.set(0x80003003, 'Rusty Sword\nValue: 80\nBurden: 200');

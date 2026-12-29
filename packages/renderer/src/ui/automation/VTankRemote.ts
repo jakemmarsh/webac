@@ -16,6 +16,7 @@
  *   current status, the session's history (newest at the bottom; scrolled up,
  *   it holds still; at the bottom it follows), and Clear.
  */
+import { putScrollTop, scrollTopOf } from '../ScrollKeep.js';
 import { keepKitText } from './AutomationPanel.js';
 import type { VtActivity } from './vtActivity.js';
 import type { VTankKit, VTankWindow } from './VTankWindow.js';
@@ -119,18 +120,18 @@ export function renderVTankHistory(body: HTMLElement, kit: VTankKit, activity: V
       if (sync.drop || sync.append) {
         const box = view.list.closest<HTMLElement>('[data-vtank="history-list"]');
         const sc = box ? scroller(box) : null;
-        const following = !sc || sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 2;
+        const following = !sc || scrollTopOf(sc) + sc.clientHeight >= sc.scrollHeight - 2;
         for (let i = 0; i < sync.drop; i++) view.list.firstElementChild?.remove();
         const add = activity.lines.slice(activity.lines.length - sync.append);
         for (const line of add) view.list.appendChild(row(line));
         view.shown = [...activity.lines];
-        if (sc && following) sc.scrollTop = sc.scrollHeight;
+        if (sc && following) putScrollTop(sc, sc.scrollHeight);
       }
       return;
     }
   }
   const prevBox = body.querySelector<HTMLElement>('[data-vtank="history-list"]');
-  if (prevBox) { const p = scroller(prevBox); held.set(activity, p.scrollTop + p.clientHeight >= p.scrollHeight - 2 ? null : p.scrollTop); }
+  if (prevBox) { const p = scroller(prevBox); held.set(activity, scrollTopOf(p) + p.clientHeight >= p.scrollHeight - 2 ? null : scrollTopOf(p)); }
   body.innerHTML = '';
   body.appendChild(at(kit.text('Current:', { color: c.dim }), 6, 4));
   const cur = at(tag(keepKitText(kit, null, current, { color: c.text, maxWidth: W - 80 }), { vtank: 'history-current' }), 66, 4);
@@ -146,7 +147,7 @@ export function renderVTankHistory(body: HTMLElement, kit: VTankKit, activity: V
   kit.list(box);
   const keep = held.get(activity);
   const sc = scroller(box);
-  sc.scrollTop = keep === null || keep === undefined ? sc.scrollHeight : keep;
+  putScrollTop(sc, keep === null || keep === undefined ? sc.scrollHeight : keep);
   body.appendChild(at(kit.text('Scroll up to pause. Bottom resumes.', { color: c.dim }), 6, H - 22));
   body.appendChild(at(tag(kit.flatButton('Clear', () => { activity.clear(); held.set(activity, null); redraw(); }, 72, 22), { vtank: 'history-clear' }), W - 84, H - 26));
   views.set(body, { activity, list, current: cur, currentText: current, shown: [...activity.lines] });

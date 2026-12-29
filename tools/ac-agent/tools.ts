@@ -1218,13 +1218,14 @@ export const TOOLS: AgentTool[] = [
   act('ac_unequip', 'Take off a worn or wielded item into your main pack (the drag off the paperdoll). ac_inventory shows what is worn where.', { item: { type: 'string', description: 'Item id or name.' } }, ['item'], (a) => [guidOrName(a.item)]),
   {
     name: 'ac_move_item',
-    description: 'Move items between your packs: into a side pack (a Sack, Pack or Pouch you carry) or back to the main pack, as dragging one onto the pack\'s icon in the inventory does. item= moves one, items= several, filter= every carried item of a kind (junk, salvage, potion … as ac_inventory filter=) or name, until the pack is full. to= names the pack: "side" (the side pack with the most room, the default), "main", its name ("Sack") or #id, or its pack slot (1 = the first side pack). Each move is reported once the server has moved it, or with its refusal. ac_inventory\'s first line counts each pack\'s slots. Worn items: ac_unequip first.',
+    description: 'Move items between your packs: into a side pack (a Sack, Pack or Pouch you carry) or back to the main pack, as dragging one onto the pack\'s icon in the inventory does. item= moves one, items= several, filter= every carried item of a kind (junk, salvage, potion … as ac_inventory filter=) or name, until the pack is full; into a side pack that takes only what lies in the main pack, unless from= says otherwise. to= names the pack: "side" (the side pack with the most room, the default), "main", its name ("Sack") or #id, or its pack slot (1 = the first side pack). Each move is reported once the server has moved it, or with its refusal. ac_inventory\'s first line counts each pack\'s slots. Worn items: ac_unequip first.',
     props: {
       ...PROFILE_PROP,
       item: { type: 'string', description: 'Inventory item name or id.' },
       items: { type: 'string', description: 'Several items: names or ids separated by commas, or a JSON list.' },
       filter: { type: 'string', description: 'Every carried item of this kind or name (as ac_inventory filter=), e.g. junk, salvage, "Mu-miyah".' },
       to: { type: 'string', description: 'side (default) | main | a side pack\'s name or #id | its pack slot number.' },
+      from: { type: 'string', description: 'filter=: the pack to take them from: main (default into a side pack), side (any side pack), all, or a pack as to= names it.' },
       max: { type: 'number', description: 'filter=: at most this many (default 50).' },
     },
     aliases: { target: 'item', pack: 'to' },
@@ -1235,7 +1236,7 @@ export const TOOLS: AgentTool[] = [
       const list = [...(a.item !== undefined && a.item !== null && a.item !== '' ? [String(a.item)] : []), ...sellList(a.items)];
       if (!filter && !list.length) return { text: 'ac_move_item: name the item (item=…), items (items="A, B") or a kind (filter=junk)', isError: true };
       const c = callerFor(a.profile);
-      if (filter) return withNotice(c, result(await c.call<AgentResult>('moveItems', [filter, to, Number(a.max ?? 50) || 50], 240_000)));
+      if (filter) return withNotice(c, result(await c.call<AgentResult>('moveItems', [filter, to, Number(a.max ?? 50) || 50, a.from === undefined || a.from === null || String(a.from).trim() === '' ? null : String(a.from)], 240_000)));
       if (list.length === 1) return withNotice(c, result(await c.call<AgentResult>('moveItem', [guidOrName(list[0]), to])));
       const out: string[] = [];
       let failed = 0;

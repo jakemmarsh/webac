@@ -185,6 +185,7 @@ import { BodyTrail, LastHit, type BlockerLookup, type HitEntry, type HitPlace, t
 import { boundNetDiagnostics } from '@ac/network';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
 import type { MoveToPhase } from '../controllers/MoveToManager.js';
+import type { ObjectLifeReading } from '../world/ServerObjectManager.js';
 import { TeleportLedger, type EventGateState, type TeleportLcVia, type TeleportState } from './TeleportLedger.js';
 
 /**
@@ -1017,6 +1018,8 @@ export interface PortalSnapshot {
    * (PlayerDescription / PrivateUpdatePropertyInt); null/absent = unknown (no PlayerDescription value yet).
    */
   pk?: number | null;
+  /** TELEM.portal-object-life — how the client came by its copy of the portal (ServerObjectManager.objectLife). */
+  life?: ObjectLifeReading | null;
 }
 
 interface Ids { era: string; server: string | null; trace: string; build: string }
@@ -1148,6 +1151,15 @@ export interface PortalUseFailedEvent extends Ids {
    * LoginComplete owed (the server still Teleporting by our doing), and is the server taking our positions.
    */
   tp: TeleportState;
+  /**
+   * TELEM.portal-object-life (2026-12-29, BUG.portal-silent-no-teleport) — the client's copy of the portal at the try:
+   * `coMs` ms since its CreateObject, `tps` PlayerTeleports since then, `placedMs` ms since the server last placed it,
+   * `outs` how often its cell was released (queued for destruction), `shownMs` / `outMs` ms since it was last shown
+   * again and how long it had been out, `revived` re-made from the kept record rather than by a CreateObject. A use ACE
+   * answers with UseDone 0 and no walk (Player_Use.cs:210-213) is of an object it no longer has: `outMs` near or over
+   * 25 000 says the copy outlived the server's. Absent = unknown.
+   */
+  life?: ObjectLifeReading;
 }
 
 export const PORTAL_RIM_BRUSH = 'portal_rim_brush' as const;
@@ -1398,6 +1410,11 @@ const finitePoint = (p: MovePoint | null | undefined): MovePoint | null =>
   (p && Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z) ? { x: p.x, y: p.y, z: p.z } : null);
 const dist3 = (a: MovePoint | null, b: MovePoint | null): number | null => (a && b ? r2(Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z)) : null);
 /** OBS.portal-use-pk-status — a PlayerKillerStatus as reported: a non-negative integer (u32), else null (unknown). */
+const ms = (v: number | null): number | null => (v === null || !Number.isFinite(v) ? null : Math.min(86_400_000, Math.max(0, Math.round(v))));
+/** TELEM.portal-object-life — whole ms and counts, or nothing when unknown. */
+const lifeField = (l: ObjectLifeReading | null | undefined): { life?: ObjectLifeReading } => (l
+  ? { life: { coMs: ms(l.coMs) ?? 0, tps: l.tps, placedMs: ms(l.placedMs), outs: l.outs, shownMs: ms(l.shownMs), outMs: ms(l.outMs), revived: l.revived } }
+  : {});
 const pkOf = (v: number | null | undefined): number | null =>
   (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0xffffffff ? v : null);
 /** A MoveToManager completion status (CleanUpAndCallWeenie) with no named caller, as a MOVE_TO_ENDS token. */
@@ -2232,6 +2249,7 @@ export class PortalUseReporter {
       pk: pkOf(s.pk),
       ...this.netField(),
       tp: this.ledger.state(at, this.lastSent, this.gateState()),
+      ...lifeField(s.life),
     });
     if (outcome === 'portal_use_failed') {
       this.late = { trigger: w.trigger, wcid: u32(s.wcid), startedAt: w.startedAt, verdictAt: at, waitedMs: Math.max(0, Math.round(at - w.startedAt)), actions: 0 };

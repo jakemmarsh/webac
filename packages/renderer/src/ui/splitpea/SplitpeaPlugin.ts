@@ -13,6 +13,7 @@
  * - `onSpellLearned(spellId)`: call it when research teaches a spell. The spellbook add (0x4C) already reaches
  *   it through GameUI.setSpellData, so a learned spell's tapers count as known either way.
  */
+import { putScrollTop } from '../ScrollKeep.js';
 import {
   LOWEST_TAPER_ID, TAPER_COLOR_COUNT, SplitpeaModel, SPLITPEA_SCHOOLS, loadKnownTapers, openSlotText, saveKnownTapers, splitpeaExportHtml, splitpeaList,
   splitpeaSpells, taperShortName, type SplitpeaSlot, type SplitpeaSort, type SplitpeaSpell, type SplitpeaSpellSource,
@@ -194,7 +195,7 @@ export class SplitpeaPlugin {
     if (rows.length === 0) content.appendChild(place(kit.text(this.options.carriedOnly ? 'You carry the components for none of these.' : 'No spells.', { color: MUTED }), 4, 4));
     // Only the cards in view are drawn (the 1999 table has 1,580 researchable spells): automation/windowedRows.
     const scroller = (content.parentElement ?? host) as HTMLElement;
-    scroller.scrollTop = this.scrollTop;
+    putScrollTop(scroller, this.scrollTop);
     windowedRows({
       inner: content, scroller, count: rows.length, rowHeight: SPLITPEA_CARD, viewHeight: LIST.h, overscan: 2,
       row: (i) => this.card(kit, m, rows[i], i, act(() => { this.selected = rows[i].id; })),

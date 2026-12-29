@@ -449,8 +449,10 @@ export interface AgentHost {
   fellowshipXp?(): FellowshipXpState | null;
   /** Seconds left on a shared item cooldown (an item's SharedCooldown id; the cooldown enchantment 0x8000 + id), 0 when none. */
   cooldownRemaining?(cooldownId: number): number;
-  /** Free slots in the main pack. */
+  /** Free slots in the main pack alone (what VirindiTank's "Main pack slots" conditions count); every pack: AgentApi.packSlots. */
   freePackSlots(): number;
+  /** The era's client puts a pick-up in the main pack only, never in a side pack (1999 ItemHolder_AttemptPlaceInContainer @ 0x4e55b0). Absent: it falls back to the side packs. */
+  pickUpMainPackOnly?(): boolean;
   /** Burden as a percent of capacity. */
   burdenPercent(): number;
   /** The camera boom's shortest / longest length since the last call (null in first person); for the trace. */
@@ -1403,6 +1405,10 @@ export interface LootOptions {
   itemTries?: number;
   /** Close the corpse when done (a second Use), as VTank does. */
   close?: boolean;
+  /** An item is in your pack now: called once for it, when it arrives. */
+  onTaken?: (item: { guid: number; name: string }) => void;
+  /** An item was not moved: called once for it, at the first refusal, with the reason. */
+  onRefused?: (item: { guid: number; name: string }, why: string) => void;
   /** Internal: the walk round a wall to it is done (loot walks there first when the server's straight walk would stop short). */
   walked?: boolean;
 }
@@ -5897,6 +5903,15 @@ export class AgentApi {
     return Number.isFinite(free) ? { packs: [], free } : null;
   }
 
+  /** Free slots in the main pack alone: where a split goes (ACE HandleActionStackableSplitToContainer adds to that pack only). */
+  mainPackFree(): number { return this.host.freePackSlots(); }
+
+  /** Free slots a pick-up can use: every pack's, or on the 1999 client the main pack's alone. */
+  private pickUpRoom(): number {
+    if (this.host.pickUpMainPackOnly?.()) return this.host.freePackSlots();
+    return this.packSlots()?.free ?? this.host.freePackSlots();
+  }
+
   /** Free slots at or under which a loot warns first, and observe flags the packs. */
   static readonly PACK_SLOTS_LOW = PACK_SLOTS_LOW;
 
@@ -5915,6 +5930,7 @@ export class AgentApi {
    */
   private packSlotsAdvice(atStart: AgentPackSlots | null, full: boolean): string {
     const now = this.packSlots();
+    if (now && this.host.pickUpMainPackOnly?.() && now.free > this.pickUpRoom()) return `  pack: ${this.mainPackOnlyText(now.free)}`;
     // With the appraisals' marks (inventory()): the host's bare list has no attuned or unsellable flags, so an attuned
     // item would be offered as junk to drop and a known-unsellable one as cheap to sell.
     const items = this.bulkRows();
@@ -5929,6 +5945,12 @@ export class AgentApi {
       cheap.length ? `cheapest to sell: ${cheap.map((it) => `${name(it)} (${(it.value ?? 0).toLocaleString('en-US')})`).join(', ')} (ac_inventory filter=sell)` : '',
     ].filter(Boolean).join('; ');
     return `  pack: ${what} (${counts})${room ? `. To make room: ${room}` : ''}`;
+  }
+
+  /** 1999: the main pack is short of room and the side packs are not. */
+  private mainPackOnlyText(free: number): string {
+    const main = this.pickUpRoom();
+    return `${main <= 0 ? 'no free item slot' : `${main} free item slot${main === 1 ? '' : 's'}`} in your main pack, and a pick-up goes nowhere else in this client (${free - main} free in your side packs): make room with ac_move_item filter=… to=side`;
   }
 
   /**
@@ -9766,7 +9788,7 @@ export class AgentApi {
       this.supplyWatch.reset();
       this.trainedMemo = null;
       this.handWeapon = null;
-      this.packFullSaid = this.host.freePackSlots() <= 0;
+      this.packFullSaid = this.pickUpRoom() <= 0;
     }
     this.supplyLookAt = now;
     if (!this.trainedMemo || now - this.trainedMemo.at > AgentApi.TRAINED_REREAD_MS) {
@@ -9879,9 +9901,15 @@ export class AgentApi {
           this.push('gear', `no weapon in your hand: your ${w.name} ${has ? 'is in your pack (ac_equip it)' : 'is gone from your pack too (used up, thrown or dropped)'}`);
         }
       }
-      const free = this.host.freePackSlots();
+      // Every pack, as a pick-up falls back to the side packs (ItemHolder::AttemptToPlaceInContainer @ 00588140): the main
+      // pack's count alone said "in any pack" with 42 slots free (BUG.agent-pack-full-main-only).
+      const free = this.pickUpRoom();
       if (free > 0) this.packFullSaid = false;
-      else if (!this.packFullSaid) { this.packFullSaid = true; this.push('pack-full', 'no free item slot in any pack: loot is refused until you sell, drop or stack something (ac_sell all=true at a vendor)'); }
+      else if (!this.packFullSaid) {
+        this.packFullSaid = true;
+        const all = this.packSlots()?.free ?? 0;
+        this.push('pack-full', all > 0 ? this.mainPackOnlyText(all) : 'no free item slot in any pack: loot is refused until you sell, drop or stack something (ac_sell all=true at a vendor)');
+      }
     });
   }
 
@@ -12033,17 +12061,24 @@ export class AgentApi {
 
   /**
    * Move every carried item an ac_inventory filter= picks (junk, salvage, a name …) into one pack, one request at a
-   * time, until that pack is full; each move is reported with the server's answer.
+   * time, until that pack is full; each move is reported with the server's answer. Into a side pack only what lies in
+   * the main pack goes, unless `from` says otherwise ("all", "side" for any side pack, or a pack as `to` names it):
+   * filter=sell filled one side pack out of another and left the main pack full (BUG.agent-move-side-to-side).
    */
-  async moveItems(filter: string, to?: string | number | null, max = 50): Promise<AgentResult> {
+  async moveItems(filter: string, to?: string | number | null, max = 50, from?: string | number | null): Promise<AgentResult> {
     const pack = this.packFor(to);
     if (typeof pack === 'string') return { ok: false, message: pack };
+    const src = from === undefined || from === null || String(from).trim() === '' ? (pack.slot > 0 ? 'main' : 'all') : String(from).trim().toLowerCase();
+    const source = /^(all|any|side|side ?packs?|sidepack)$/.test(src) ? null : this.packFor(src);
+    if (typeof source === 'string') return { ok: false, message: `from=: ${source}` };
     const kind = filterInventory([], filter).kind;
     const all = kind === 'junk' ? await this.junkChecked() : this.inventory();
     const inMain = (i: AgentItem): boolean => i.inside === undefined;
     const packIds = new Set((this.host.itemSlots?.() ?? []).filter((i) => i.isPack).map((i) => i.guid >>> 0));
-    const picked = filterInventory(all, filter).items.filter((i) => i.where !== 'equipped' && i.where !== 'pack slots' && !packIds.has(i.guid >>> 0)
-      && !(pack.slot === 0 ? inMain(i) : i.inside === pack.guid >>> 0));
+    const lies = (i: AgentItem, p: { slot: number; guid: number }): boolean => (p.slot === 0 ? inMain(i) : i.inside === p.guid >>> 0);
+    const outside = filterInventory(all, filter).items.filter((i) => i.where !== 'equipped' && i.where !== 'pack slots' && !packIds.has(i.guid >>> 0) && !lies(i, pack));
+    const picked = outside.filter((i) => (source ? lies(i, source) : /^s/.test(src) ? !inMain(i) : true));
+    if (!picked.length && outside.length) return { ok: true, message: `nothing to move: no ${kind ?? `"${filter}"`} items in your ${source ? source.name : 'side packs'}; ${outside.length} in your other packs (from=all moves those too)` };
     if (!picked.length) return { ok: true, message: `nothing to move: no ${kind ?? `"${filter}"`} items outside your ${pack.name}` };
     const out: string[] = [];
     let moved = 0, failed = 0;
@@ -20020,6 +20055,22 @@ export class AgentApi {
     return { ok: true, message: `attacking ${name} (#${guid.toString(16)})${this.targetWhere(guid)}; ac_wait types=target-died,target-lost,vitals-low,death${this.otherAttackersNote(guid)}` };
   }
 
+  /** How long an answered pick may take to land in the pack. */
+  static readonly LOOT_LAND_MS = 2500;
+  /**
+   * CorpseLootItemMaxAttempts (20) at LOOT_LAND_MS each held the macro on one refused item for about a minute, nothing
+   * fought or logged (BUG.macro-loot-refused-retry-stall). Picks that moved nothing cost a whole loot this much, then
+   * nothing is picked again.
+   */
+  static readonly LOOT_RETRY_BUDGET_MS = 10_000;
+  /** The client's "no room" lines: end of retail "… is completely full!", 1999 "… is full" (ItemHolderPlacement PlacementText). */
+  static readonly PACKS_FULL = /completely full|\bis full(?: \/|$)|can carry no more|no room/i;
+  /**
+   * Refusals a second pick only gets again: no room, too heavy (code 0x2A; ACE "You are too encumbered to carry that!"),
+   * ACE Player.CheckUniques, QuestManager.HandleSolveError, and DoHandleActionPutItemInContainer's full pack.
+   */
+  static readonly TAKE_REFUSED = /completely full|\bis full(?: \/|$)|can carry no more|no room|too encumbered|cannot pick up more than|solved this quest too|unable to put .+ into container/i;
+
   /**
    * Loot a corpse or chest: leave combat, Use it (walks over and opens it) unless it is already open to you,
    * then move each item into the main pack, optionally only names matching `match`. One request at a time, as
@@ -20087,6 +20138,23 @@ export class AgentApi {
       return now && !/^\?+$/.test(now) ? now : it.name;
     };
     const failed = new Map<number, { item: { guid: number; name: string; itemType?: number; objectDescFlags?: number }; why: string; tries: number }>();
+    /** Time spent waiting on picks that moved nothing: past LOOT_RETRY_BUDGET_MS nothing is picked again. */
+    let lostMs = 0;
+    const told = new Set<number>();
+    const took = (item: { guid: number; name: string }): void => {
+      takenItems.push(item);
+      done.add(item.guid);
+      opts.onTaken?.({ guid: item.guid, name: named(item) });
+    };
+    const refused = (p: { item: { guid: number; name: string }; tries: number }, why: string, ms: number): void => {
+      failed.set(p.item.guid, { item: p.item, why, tries: p.tries });
+      lostMs += ms;
+      if (told.has(p.item.guid)) return;
+      told.add(p.item.guid);
+      this.trace(`loot: ${named(p.item)} not taken: ${why}`);
+      opts.onRefused?.({ guid: p.item.guid, name: named(p.item) }, why);
+    };
+    const mayRetry = (f: { why: string; tries: number }): boolean => f.tries < itemTries && lostMs < AgentApi.LOOT_RETRY_BUDGET_MS && !AgentApi.TAKE_REFUSED.test(f.why);
     /** Picks sent per item (a retried item keeps its count). */
     const picks = new Map<number, number>();
     const done = new Set<number>();
@@ -20096,26 +20164,29 @@ export class AgentApi {
     const arrived = (p: NonNullable<typeof pending>): boolean => this.host.carriedGuids().has(p.item.guid) || units() > p.units;
     /** What the server said since the pick (the chat lines and notices a player reads), for a refusal's reason. */
     const saidSince = (seq: number): string | null => {
-      const lines = [...new Set(this.replyLines(seq).filter((l) => !/^(Approaching|Using the) /.test(l)))];
+      // Nobody's speech: a refusal's reason decides whether the item is picked again.
+      const spoken = new Set(this.eventsSince(seq).filter((e) => AgentApi.spokenEvent(e)).map((e) => e.text.replace(/^\(\w+\) /, '')));
+      const lines = [...new Set(this.replyLines(seq).filter((l) => !spoken.has(l) && !/^(Approaching|Using the) /.test(l)))];
       return lines.length ? lines.join(' / ') : null;
     };
     // Few item slots left: say so up front, with what could go (a loot otherwise answers "… is completely full!" per
     // item with nothing before it: Bulwark at 60% burden, stream 2026-10-16 07:28 UTC).
     const slotsAtStart = this.packSlots();
+    const roomAtStart = slotsAtStart ? this.pickUpRoom() : Infinity;
     const report = (timedOut: boolean): AgentResult => {
-      const took = takenItems.map(named);
+      const got = takenItems.map(named);
       const notTaken = [...failed.values()].map((f) => `${named(f.item)} (${f.why})`);
-      const full = [...failed.values()].some((f) => /completely full|can carry no more|no room/i.test(f.why));
+      const full = [...failed.values()].some((f) => AgentApi.PACKS_FULL.test(f.why));
       const untried = queue.filter((i) => !done.has(i.guid) && !failed.has(i.guid)).map(named);
       const parts = [
-        timedOut ? `looting timed out; took ${took.length ? took.join(', ') : 'nothing'}` : `took ${took.length}${took.length ? `: ${took.join(', ')}` : ''}`,
+        timedOut ? `looting timed out; took ${got.length ? got.join(', ') : 'nothing'}` : `took ${got.length}${got.length ? `: ${got.join(', ')}` : ''}`,
         notTaken.length ? `could not take ${notTaken.length}: ${notTaken.join(', ')}` : '',
         untried.length ? `not tried: ${untried.join(', ')}` : '',
         left.length ? `left ${left.length}: ${left.map(named).join(', ')}` : '',
       ].filter(Boolean);
-      const slotNote = full || (slotsAtStart && slotsAtStart.free <= AgentApi.PACK_SLOTS_LOW) ? `\n${this.packSlotsAdvice(slotsAtStart, full)}` : '';
-      const mine = this.ownCorpseNote(guid, took, timedOut ? undefined : notTaken.length + untried.length + left.length);
-      return { ok: took.length > 0 || (!notTaken.length && !timedOut), message: `${parts.join('; ')}${leftCombat ? ' (switched to peace mode to loot)' : ''}${mine ? `\n  ${mine}` : ''}${slotNote}` };
+      const slotNote = full || roomAtStart <= AgentApi.PACK_SLOTS_LOW ? `\n${this.packSlotsAdvice(slotsAtStart, full)}` : '';
+      const mine = this.ownCorpseNote(guid, got, timedOut ? undefined : notTaken.length + untried.length + left.length);
+      return { ok: got.length > 0 || (!notTaken.length && !timedOut), message: `${parts.join('; ')}${leftCombat ? ' (switched to peace mode to loot)' : ''}${mine ? `\n  ${mine}` : ''}${slotNote}` };
     };
     const isOpen = (): boolean => this.host.openContainer()?.guid === guid;
     const openTimeout = opts.openTimeoutMs ?? 20_000;
@@ -20152,7 +20223,7 @@ export class AgentApi {
           if (!oc.items.length && !takenItems.length && now - openedAt < (opts.appearMs ?? 0)) return null;
           const fresh = oc.items.filter((i) => !done.has(i.guid) && (!re || re.test(i.name)));
           // After a re-open, the ones it refused because it had closed get one more try.
-          queue = fresh.filter((i) => { const f = failed.get(i.guid); return !f || f.tries < itemTries; });
+          queue = fresh.filter((i) => { const f = failed.get(i.guid); return !f || mayRetry(f); });
           for (const i of queue) failed.delete(i.guid);
           if (!queue.length && !takenItems.length && !failed.size && !left.length) {
             return finish({ ok: true, message: oc.items.length ? `${name}: nothing matching /${match}/ (${oc.items.length} items)` : `${name} is empty` });
@@ -20176,8 +20247,15 @@ export class AgentApi {
       if (pending) {
         const p = pending;
         if (arrived(p)) {
-          takenItems.push(p.item);
-          done.add(p.item.guid);
+          took(p.item);
+          pending = null;
+          lastAnswer = now;
+          return null;
+        }
+        // Refused for a reason that stands: no wait for it to land, and the next item goes out once this is answered.
+        const no = saidSince(p.seq);
+        if (no && AgentApi.TAKE_REFUSED.test(no)) {
+          refused(p, no, now - p.at);
           pending = null;
           lastAnswer = now;
           return null;
@@ -20185,16 +20263,20 @@ export class AgentApi {
         // Still in flight: the client holds one inventory request at a time until the server answers it.
         if (this.host.busy() && now - p.at < 10_000) return null;
         // Answered, or not, with nothing arrived yet: the item can land a moment after the answer.
-        if (now - p.at < 2500) return null;
-        const why = saidSince(p.seq) ?? (isOpen() ? 'the server did not move it' : `${name} closed`);
-        failed.set(p.item.guid, { item: p.item, why, tries: p.tries });
+        if (now - p.at < AgentApi.LOOT_LAND_MS) return null;
+        refused(p, no ?? (isOpen() ? 'the server did not move it' : `${name} closed`), now - p.at);
         pending = null;
         lastAnswer = now;
         return null;
       }
+      // One that landed after its pick was given up on: it is in your pack all the same.
+      if (failed.size) {
+        const carried = this.host.carriedGuids();
+        for (const [g, f] of [...failed]) if (carried.has(g)) { failed.delete(g); took(f.item); }
+      }
       if (!isOpen()) {
         // It closed under us (out of range, reset, someone else): open it again for what's left, at most twice.
-        const remaining = queue.filter((i) => !done.has(i.guid)).length + [...failed.values()].filter((f) => f.tries < itemTries).length;
+        const remaining = queue.filter((i) => !done.has(i.guid)).length + [...failed.values()].filter(mayRetry).length;
         if (remaining && reopens < 2 && !this.host.busy()) {
           reopens++;
           this.trace(`loot: ${name} closed with ${remaining} item(s) left; opening it again`);
@@ -20211,7 +20293,7 @@ export class AgentApi {
       // CorpseLootItemMaxAttempts: an item the server didn't move is picked again while it is still in the corpse.
       if (!queue.length && opts.itemTries !== undefined) {
         const inside = new Set(this.host.openContainer()?.items.map((i) => i.guid) ?? []);
-        for (const f of [...failed.values()]) if (f.tries < itemTries && inside.has(f.item.guid)) { queue.push(f.item); failed.delete(f.item.guid); }
+        for (const f of [...failed.values()]) if (mayRetry(f) && inside.has(f.item.guid)) { queue.push(f.item); failed.delete(f.item.guid); }
       }
       const next = queue.shift();
       if (next === undefined) return finish(report(false));
@@ -20233,8 +20315,9 @@ export class AgentApi {
         // refuses it again while this loot runs (it only fills the packs), so it is not picked again: with
         // CorpseLootItemMaxAttempts 20 each item printed the notice up to 20 times (BUG.autowield-full-pack-spam sweep).
         const why = saidSince(pending.seq) ?? 'the client would not send the move';
-        failed.set(next.guid, { item: next, why, tries: /completely full|can carry no more/i.test(why) ? itemTries : tries });
+        refused(pending, why, AgentApi.TAKE_REFUSED.test(why) ? 0 : AgentApi.LOOT_LAND_MS);
         pending = null;
+        lastAnswer = now;
       }
       return null;
     }, () => {});
@@ -21020,7 +21103,7 @@ export class AgentApi {
       unequip: (t: TargetArg) => this.unequip(t),
       moveItem: (t: TargetArg, to?: string | number | null) => this.moveItem(t, to ?? null),
       mergeStack: (t: TargetArg, onto: TargetArg) => this.mergeStack(t, onto),
-      moveItems: (f: string, to?: string | number | null, max?: number) => this.moveItems(f, to ?? null, max ?? 50),
+      moveItems: (f: string, to?: string | number | null, max?: number, from?: string | number | null) => this.moveItems(f, to ?? null, max ?? 50, from ?? null),
       appraise: (t: TargetArg, o?: { quiet?: boolean } | null) => this.appraise(t, o ?? {}),
       // The kind word (attribute= / vital= / skill=) reaches the raise: the surface dropped it, so raiseKindNote never ran.
       raise: (s: string, n?: number, w?: 'attribute' | 'vital' | 'skill' | null) => this.raise(s, n, w),

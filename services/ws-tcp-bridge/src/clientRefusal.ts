@@ -65,6 +65,10 @@ export interface ClientRefusalEvent {
   selectionGoneMs?: number;
   castInput?: typeof REFUSAL_CAST_INPUT[number];
   castGapMs?: number;
+  /** TELEM.pack-refusal-counts: the page's main pack at a "no room" refusal: items, capacity, packs and foci. */
+  packItems?: number;
+  packCap?: number;
+  packSide?: number;
 }
 
 /** The context fields, each kept only when valid (closed tokens, bounded numbers). */
@@ -80,6 +84,7 @@ function refusalContextFields(b: Record<string, unknown>): Partial<ClientRefusal
   const gone = uint(b.selectionGoneMs, SESSION_MS); if (gone !== null) out.selectionGoneMs = gone;
   const castInput = pick(b.castInput, REFUSAL_CAST_INPUT); if (castInput) out.castInput = castInput;
   const castGap = uint(b.castGapMs, SESSION_MS); if (castGap !== null) out.castGapMs = castGap;
+  for (const k of ['packItems', 'packCap', 'packSide'] as const) { const n = uint(b[k], 9999); if (n !== null) out[k] = n; }
   return out;
 }
 

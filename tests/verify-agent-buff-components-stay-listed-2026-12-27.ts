@@ -34,8 +34,12 @@ describe('what the running routine\'s buffs take', () => {
     expect(r.text).toMatch(/Copper Scarab 0 OUT/);
     expect(r.crossed.join()).toMatch(/OUT OF component Copper Scarab/);
   });
-  it('without a routine an old buff\'s components leave the line, as before', () => {
-    expect(later(40, { buffPass: [] }).text).not.toMatch(/Copper/);
+  // Changed 2026-12-29 (BUG.supplies-line-drops-scarabs): they left the line with the stack still in the pack.
+  it('without a routine an old buff\'s components stay listed while carried, and are not warned of once gone', () => {
+    expect(later(40, { buffPass: [] }).text).toMatch(/Copper Scarab 40/);
+    const gone = later(0, { buffPass: [] });
+    expect(gone.text).not.toMatch(/Copper/);
+    expect(gone.crossed).toEqual([]);
   });
   it('a server that charges none lists none', () => {
     expect(later(0, { componentsRequired: false }).text).not.toMatch(/components/);

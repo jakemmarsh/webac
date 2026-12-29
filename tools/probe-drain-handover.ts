@@ -17,12 +17,20 @@
  * safe moment. Stand near monsters (e.g. @create a few drudges) to see it wait for the lull; the page's handover line
  * then says "the macro held N s for it", and the RESULT line adds macro_yielded=… from the macro's recent History.
  *
+ * PROBE_DRAIN_SECONDS=200 PROBE_STANCE=1 checks the last chance (BUG.handover-hard-cut-in-combat): the character holds
+ * a melee stance, so no safe moment comes, and the page moves 60-150 s before A's cut (reason last_chance).
+ * PROBE_STANCE names another stance (magic, missile) for a character that holds a wand or a bow.
+ *
+ * PROBE_FIGHT='<admin command>;…' keeps a real fight going instead (with PROBE_MACRO=1, an admin account, away from
+ * towns): the first command every 12 s (a spawn, e.g. '@create 23565'), the others once at the start (a teleport,
+ * '@neversaydie on'). It prints the fight's events around the swap, and '@smite all' ends it.
+ *
  * bridge=x in AC_URL is rewritten to the front door. Logs: $OUT (default /tmp).
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer, connect, type Socket } from 'node:net';
 import { createWriteStream } from 'node:fs';
-import { openSession, gameUrl, inWorld, waitForWorld, sessionArgs } from './lib/game-session.js';
+import { adminCommand, openSession, gameUrl, inWorld, waitForWorld, sessionArgs } from './lib/game-session.js';
 
 const FRONT = Number(process.env.FRONT_PORT ?? 9592);
 const A_PORT = Number(process.env.A_PORT ?? 9590);
@@ -32,6 +40,11 @@ const SECRET = process.env.BRIDGE_HANDOVER_SECRET ?? 'probe-drain-handover-secre
 const OUT = process.env.OUT ?? '/tmp';
 /** BUG.handover-window-send-dropped: hold B's frames this long and say chat lines through the window. */
 const WINDOW_MS = Number(process.env.PROBE_WINDOW_MS ?? 0);
+/** A's drain. The adoption is waited for this long when the stance holds it back. */
+const DRAIN_SECONDS = Number(process.env.PROBE_DRAIN_SECONDS ?? 600);
+const STANCE_MODE = process.env.PROBE_STANCE === '1' ? 'melee' : process.env.PROBE_STANCE ?? '';
+const FIGHT = (process.env.PROBE_FIGHT ?? '').split(';').map((c) => c.trim()).filter(Boolean);
+const STANCE = STANCE_MODE !== '' || FIGHT.length > 0;
 /** ms between the chat lines (the AC1999 server mutes a fast talker: use 1500 there). */
 const SAY_MS = Number(process.env.PROBE_SAY_MS ?? 300);
 
@@ -52,7 +65,7 @@ function bridge(port: number, name: string): { proc: ChildProcess; lines: string
   const log = createWriteStream(`${OUT}/drain-handover-${name}.log`);
   // node itself (not npx), so SIGTERM reaches the bridge and starts its drain.
   const proc = spawn(process.execPath, ['--import', 'tsx', 'services/ws-tcp-bridge/src/bridge.ts', String(port), ...TARGET], {
-    env: { ...process.env, BRIDGE_HANDOVER_SECRET: SECRET, BRIDGE_DRAIN_SECONDS: '600' },
+    env: { ...process.env, BRIDGE_HANDOVER_SECRET: SECRET, BRIDGE_DRAIN_SECONDS: String(DRAIN_SECONDS) },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const take = (b: Buffer) => { for (const l of b.toString().split('\n')) if (l.trim()) { lines.push(l); log.write(`${l}\n`); } };
@@ -74,11 +87,19 @@ async function main(): Promise<void> {
   const console_: string[] = [];
   page.on('console', (m) => { const t = m.text(); if (/handover|ServerDied|Session ended|reconnecting|Disconnected|draining|\[AC:NET\]/i.test(t)) { console_.push(t); console.log(`  [page] ${t.slice(0, 200)}`); } });
   let b: ReturnType<typeof bridge> | null = null;
+  let spawner: ReturnType<typeof setInterval> | null = null;
   try {
     await page.goto(gameUrl({ cb: 'drain-handover' }), { waitUntil: 'load' });
     if (!(await waitForWorld(page, { timeoutMs: 240_000 }))) throw new Error('never entered the world');
     console.log('in world through bridge A; starting bridge B');
     await page.waitForTimeout(5000);
+    if (FIGHT.length) {
+      for (const c of FIGHT.slice(1)) { await adminCommand(page, c); await page.waitForTimeout(c.startsWith('@tele') ? 12_000 : 1500); }
+      const spawn = () => { void adminCommand(page, FIGHT[0]!).catch(() => {}); };
+      spawn();
+      spawner = setInterval(spawn, 12_000);
+      await page.waitForTimeout(3000);
+    }
     if (process.env.PROBE_MACRO === '1') {
       const started = await page.evaluate(() => {
         const ag = (window as unknown as { __acAgent?: { routineStart?: (p: unknown) => { message: string } } }).__acAgent;
@@ -90,6 +111,14 @@ async function main(): Promise<void> {
       });
       console.log(`macro: ${started}`);
       await page.waitForTimeout(5000);
+    }
+    if (STANCE_MODE) {
+      const said = await page.evaluate((mode) => {
+        const ag = (window as unknown as { __acAgent?: { combatMode?: (m: string) => { message: string } } }).__acAgent;
+        return ag?.combatMode?.(mode)?.message ?? 'no agent API (add &agent to AC_URL)';
+      }, STANCE_MODE);
+      console.log(`stance: ${said}`);
+      await page.waitForTimeout(3000);
     }
     b = bridge(B_PORT, 'B');
     if (!(await until(() => b!.lines.some((l) => l.includes('bridge_listening')), 20_000))) throw new Error('bridge B did not start');
@@ -110,9 +139,18 @@ async function main(): Promise<void> {
       }, SAY_MS);
     }
     a.proc.kill('SIGTERM');
-    const adopted = await until(() => b!.lines.some((l) => l.includes('handover_adopted')), 60_000);
+    const adopted = await until(() => b!.lines.some((l) => l.includes('handover_adopted')), STANCE ? (DRAIN_SECONDS + 15) * 1000 : 60_000);
     const ms = Date.now() - t0;
-    await page.waitForTimeout(5000);
+    const swapAt = Date.now();
+    await page.waitForTimeout(FIGHT.length ? 15_000 : 5000);
+    if (FIGHT.length) {
+      const ev = await page.evaluate(() => {
+        const ag = (window as unknown as { __acAgent?: { events?: (n: number) => Array<{ type: string; text: string; at?: number; t?: number }> } }).__acAgent;
+        return (ag?.events?.(0) ?? []).slice(-60);
+      });
+      console.log(`fight events up to 15 s after the swap (swap seen ${new Date(swapAt).toISOString()}):`);
+      for (const e of ev) console.log(`  ${JSON.stringify(e).slice(0, 200)}`);
+    }
     const broke = console_.some((l) => /ServerDied|Session ended|reconnecting in/i.test(l));
     const still = await inWorld(page).catch(() => false);
     const adoptedLine = b.lines.find((l) => l.includes('handover_adopted')) ?? '';
@@ -137,6 +175,8 @@ async function main(): Promise<void> {
     console.log(`RESULT handover_adopted=${adopted} after_sigterm_ms=${ms} session_broke=${broke} still_in_world=${still}${yielded !== null ? ` macro_yielded="${yielded}"` : ''}`);
     process.exitCode = adopted && !broke && still ? 0 : 1;
   } finally {
+    if (spawner) clearInterval(spawner);
+    if (FIGHT.length) { await adminCommand(page, '@smite all').catch(() => {}); await page.waitForTimeout(2000).catch(() => {}); }
     await browser.close();
     a.proc.kill('SIGKILL');
     b?.proc.kill('SIGTERM');

@@ -144,13 +144,17 @@ export function parsePairingReply(text: string): PairingReply | null {
  * The relay link (docs/hosted-agent-connector.md §4.5): the bridge says it is draining (a deploy; /mcp now
  * reaches the new deployment), or answers the tab's 'relayTicket' request with a ticket for its account.
  */
-export type RelayLinkNotice = { kind: 'draining'; handover?: boolean } | { kind: 'ticket'; ticket: string | null; draining: boolean };
+export type RelayLinkNotice = { kind: 'draining'; handover?: boolean; leftMs?: number } | { kind: 'ticket'; ticket: string | null; draining: boolean };
 export function parseRelayLinkNotice(text: string): RelayLinkNotice | null {
   if (!text.startsWith('{"bridgeDraining"') && !text.startsWith('{"relayTicket"')) return null;
   try {
-    const j = JSON.parse(text) as { bridgeDraining?: unknown; handover?: unknown; relayTicket?: { ticket?: unknown; draining?: unknown } };
+    const j = JSON.parse(text) as { bridgeDraining?: unknown; handover?: unknown; leftMs?: unknown; relayTicket?: { ticket?: unknown; draining?: unknown } };
     // handover: the draining bridge can hand this session over to the new deployment (SocketHandover.ts).
-    if (j.bridgeDraining === true) return j.handover === true ? { kind: 'draining', handover: true } : { kind: 'draining' };
+    if (j.bridgeDraining === true) {
+      // How long until the bridge cuts what is left (BUG.handover-hard-cut-in-combat); an older bridge doesn't say.
+      const left = typeof j.leftMs === 'number' && Number.isFinite(j.leftMs) && j.leftMs >= 0 ? { leftMs: j.leftMs } : {};
+      return { kind: 'draining', ...(j.handover === true ? { handover: true } : {}), ...left };
+    }
     const t = j.relayTicket;
     if (!t || typeof t !== 'object') return null;
     return { kind: 'ticket', ticket: typeof t.ticket === 'string' && t.ticket ? t.ticket : null, draining: t.draining === true };

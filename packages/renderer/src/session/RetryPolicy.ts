@@ -222,8 +222,10 @@ export const LOGIN_HOLDER_RETRY_DELAYS_MS: readonly number[] = Object.freeze([10
 // ── Deploy handover (DrainHandover.ts, docs/bridge-handover.md) ──
 
 /**
- * A handover attempt that left the session in place → tries again after these waits → spent, the
- * drain's hard cut drops the session and the resume above brings it back.
+ * A handover attempt that left the session in place → tries again after these waits → spent, it waits
+ * for the last chance before the drain's cut (DrainHandover HANDOVER_LAST_CHANCE_MS, when the bridge says
+ * when that is), which starts the same waits over → still here, the hard cut drops the session and the
+ * resume above brings it back.
  */
 export const HANDOVER_RETRY_MS: readonly number[] = Object.freeze([5_000, 15_000, 30_000, 60_000, 120_000]);
 

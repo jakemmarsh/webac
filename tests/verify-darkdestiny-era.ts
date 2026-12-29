@@ -4,7 +4,7 @@
  * (docs/dark-majesty-support.md, "Custom-DAT worlds: Dark Destiny").
  *
  * The profile and the boot plan run with no DATs. The second half reads the
- * real Release 1.5 files (dat-sets/darkdestiny-1.5, not in CI) through the
+ * real Release 1.6 files (dat-sets/darkdestiny-1.6, not in CI) through the
  * code chargen and the skills panel use, and pins stock Infiltration and end
  * of retail beside it where the code is shared.
  */
@@ -26,7 +26,7 @@ import { skillPanelCensusIds } from '../packages/renderer/src/ui/SkillDisplay';
 import { regionDetailSurfaces, landscapeDetailSeeThrough } from '../packages/renderer/src/models/DetailTexturing.js';
 import { TextureManager } from '../packages/renderer/src/models/TextureManager.js';
 import { CharacterGenerator, SkillTable, SpellTable, DatReader } from '../packages/dat-parser/src/index.js';
-import { LandblockInfo } from '../packages/dat-parser/src/index.js';
+import { EnvCell, LandblockInfo } from '../packages/dat-parser/src/index.js';
 import { RegionDesc } from '../packages/dat-parser/src/file-types/RegionDesc.js';
 import { parseStringTable } from '../packages/dat-parser/src/file-types/LayoutDesc';
 import { SkillAdvancementClass } from '@ac/shared';
@@ -37,7 +37,7 @@ import { buildConfig } from '../tools/lib/web-release.mjs';
 const ROOT = resolve(__dirname, '..');
 const DD = ERA_PROFILES.darkdestiny;
 const INF = ERA_PROFILES['classicace-infiltration'];
-const POINTER = 'https://dats.playwebac.com/v1/sets/darkdestiny-1.5.json';
+const POINTER = 'https://dats.playwebac.com/v1/sets/darkdestiny-1.6.json';
 
 describe('the Dark Destiny era profile', () => {
   it('is Infiltration\'s login and wire on its own three DATs; highres stays end of retail\'s', () => {
@@ -47,7 +47,7 @@ describe('the Dark Destiny era profile', () => {
     expect(string16WireFor(DD, 'ACE')).toBe('ace');
     expect(string16WireFor(DD, 'GDL')).toBe('ace');
     expect(ownRoles(DD)).toEqual(['portal', 'cell', 'local']);
-    expect([DD.own.portal!.iterations, DD.own.cell!.iterations, DD.own.local!.iterations]).toEqual([10132, 10010, 10002]);
+    expect([DD.own.portal!.iterations, DD.own.cell!.iterations, DD.own.local!.iterations]).toEqual([10132, 10011, 10002]);
     // Its own files and its own DAT cache entries: never another era's.
     expect(eraDatsKey(DD)).toBe('darkdestiny');
     expect(DD.datsOf).toBeUndefined();
@@ -131,7 +131,7 @@ describe('the Dark Destiny set is hosted as a streamed set alone', () => {
 
 // ── The real files ───────────────────────────────────────────────────────────
 
-const DD_DIR = resolve(DAT_SETS_DIR, 'darkdestiny-1.5');
+const DD_DIR = resolve(DAT_SETS_DIR, 'darkdestiny-1.6');
 const INF_DIR = resolve(DAT_SETS_DIR, 'classicace-infiltration-1.9');
 const files = (dir: string) => ['client_portal.dat', 'client_cell_1.dat', 'client_local_English.dat'].map((f) => `${dir}/${f}`);
 const hasDd = files(DD_DIR).every((f) => existsSync(f));
@@ -147,7 +147,7 @@ const stringsOf = (db: Db): ((id: number) => string | null) => {
   return (id) => map.get(id) ?? null;
 };
 
-describe.skipIf(!hasDd || !hasInf)('Release 1.5 against the profile, and against stock Infiltration', () => {
+describe.skipIf(!hasDd || !hasInf)('Release 1.6 against the profile, and against stock Infiltration', () => {
   let dd: Record<'portal' | 'cell' | 'local', Db>;
   let inf: Record<'portal' | 'cell' | 'local', Db>;
   beforeAll(() => {
@@ -162,9 +162,9 @@ describe.skipIf(!hasDd || !hasInf)('Release 1.5 against the profile, and against
       expect(datMismatch(INF, role, inf[role as 'portal']), role).toBeNull();
     }
     expect(datMismatch(DD, 'portal', inf.portal)).toMatch(/version 10006; Dark Destiny needs version 10132/);
-    expect(datMismatch(DD, 'cell', inf.cell)).toMatch(/version 10001; Dark Destiny needs version 10010/);
+    expect(datMismatch(DD, 'cell', inf.cell)).toMatch(/version 10001; Dark Destiny needs version 10011/);
     expect(datMismatch(INF, 'portal', dd.portal)).toMatch(/version 10132; ClassicACE Infiltration needs version 10006/);
-    expect(datMismatch(INF, 'cell', dd.cell)).toMatch(/version 10010; ClassicACE Infiltration needs version 10001/);
+    expect(datMismatch(INF, 'cell', dd.cell)).toMatch(/version 10011; ClassicACE Infiltration needs version 10001/);
     expect(DAT_FILE_NAMES.portal).toBe('client_portal.dat');
   });
 
@@ -308,7 +308,7 @@ describe.skipIf(!hasDd || !hasInf)('Release 1.5 against the profile, and against
 const DD_PREV_DIR = resolve(DAT_SETS_DIR, 'darkdestiny-1.3');
 const hasPrev = files(DD_PREV_DIR).every((f) => existsSync(f));
 
-describe.skipIf(!hasDd || !hasPrev)('Release 1.5 against Release 1.3', () => {
+describe.skipIf(!hasDd || !hasPrev)('Release 1.6 against Release 1.3', () => {
   let now: Record<'portal' | 'cell' | 'local', Db>;
   let prev: Record<'portal' | 'cell' | 'local', Db>;
   beforeAll(() => {
@@ -319,7 +319,7 @@ describe.skipIf(!hasDd || !hasPrev)('Release 1.5 against Release 1.3', () => {
 
   it('the profile refuses the 1.3 portal and cell (10086 / 10009), which the server now boots', () => {
     expect(datMismatch(DD, 'portal', prev.portal)).toMatch(/version 10086; Dark Destiny needs version 10132/);
-    expect(datMismatch(DD, 'cell', prev.cell)).toMatch(/version 10009; Dark Destiny needs version 10010/);
+    expect(datMismatch(DD, 'cell', prev.cell)).toMatch(/version 10009; Dark Destiny needs version 10011/);
     expect(datMismatch(DD, 'local', prev.local)).toBeNull();
   });
 
@@ -354,12 +354,12 @@ describe.skipIf(!hasDd || !hasPrev)('Release 1.5 against Release 1.3', () => {
   });
 });
 
-// Release 1.4 (hosted 2026-12-18 to 2026-12-25): 1.5 only adds portal files (glow models, textures, dye palettes).
+// Release 1.4 (hosted 2026-12-18 to 2026-12-25): 1.5 only added portal files (glow models, textures, dye palettes).
 const DD_14_DIR = resolve(DAT_SETS_DIR, 'darkdestiny-1.4');
-describe.skipIf(!hasDd || !files(DD_14_DIR).every((f) => existsSync(f)))('Release 1.5 against Release 1.4', () => {
-  it('the profile refuses the 1.4 portal and takes its cell and language files', () => {
+describe.skipIf(!hasDd || !files(DD_14_DIR).every((f) => existsSync(f)))('Release 1.6 against Release 1.4', () => {
+  it('the profile refuses the 1.4 portal and cell and takes its language file', () => {
     expect(datMismatch(DD, 'portal', openDat(`${DD_14_DIR}/client_portal.dat`))).toMatch(/version 10121; Dark Destiny needs version 10132/);
-    expect(datMismatch(DD, 'cell', openDat(`${DD_14_DIR}/client_cell_1.dat`))).toBeNull();
+    expect(datMismatch(DD, 'cell', openDat(`${DD_14_DIR}/client_cell_1.dat`))).toMatch(/version 10010; Dark Destiny needs version 10011/);
     expect(datMismatch(DD, 'local', openDat(`${DD_14_DIR}/client_local_English.dat`))).toBeNull();
   });
 
@@ -370,6 +370,40 @@ describe.skipIf(!hasDd || !files(DD_14_DIR).every((f) => existsSync(f)))('Releas
     const added: Record<string, number> = {};
     for (const id of now) if (!before.has(id)) added[(id >>> 24).toString(16)] = (added[(id >>> 24).toString(16)] ?? 0) + 1;
     expect(added).toEqual({ '1': 12, '4': 24, '5': 93, '6': 103, '8': 9, f: 24 });
+  });
+});
+
+// Release 1.5 (hosted 2026-12-25 to 2026-12-29): 1.6 adds one dungeon to the cell DAT and nothing else.
+const DD_15_DIR = resolve(DAT_SETS_DIR, 'darkdestiny-1.5');
+describe.skipIf(!hasDd || !files(DD_15_DIR).every((f) => existsSync(f)))('Release 1.6 against Release 1.5', () => {
+  it('the profile refuses the 1.5 cell (10010), which the server now boots, and takes its portal and language files', () => {
+    expect(datMismatch(DD, 'cell', openDat(`${DD_15_DIR}/client_cell_1.dat`))).toMatch(/version 10010; Dark Destiny needs version 10011/);
+    expect(datMismatch(DD, 'portal', openDat(`${DD_15_DIR}/client_portal.dat`))).toBeNull();
+    expect(datMismatch(DD, 'local', openDat(`${DD_15_DIR}/client_local_English.dat`))).toBeNull();
+  });
+
+  it('adds the 617-room dungeon 0x0373 and nothing else: every room parses whole; two ids it names are missing from the release', () => {
+    const cell = openDat(`${DD_DIR}/client_cell_1.dat`), portal = openDat(`${DD_DIR}/client_portal.dat`);
+    const before = new Set(openDat(`${DD_15_DIR}/client_cell_1.dat`).listFileIds());
+    const now = cell.listFileIds();
+    const added = now.filter((id) => !before.has(id)), after = new Set(now);
+    expect([...before].filter((id) => !after.has(id))).toEqual([]);
+    expect(new Set(added.map((id) => id >>> 16))).toEqual(new Set([0x0373]));
+    const rooms = added.filter((id) => (id & 0xffff) >= 0x100 && (id & 0xffff) < 0xfffe);
+    expect(new LandblockInfo(cell.getReader(0x0373fffe)).numCells).toBe(rooms.length);
+    const inPortal = new Set(portal.listFileIds());
+    const missing: string[] = [];
+    expect(rooms.length).toBe(617);
+    for (const id of rooms) {
+      const r = cell.getReader(id);
+      const c = new EnvCell(r);
+      expect(r.remaining, id.toString(16)).toBe(0);
+      for (const want of [c.environmentId, ...c.surfaces, ...c.staticObjects.map((o) => o.id)]) if (!inPortal.has(want >>> 0)) missing.push(`${id.toString(16)}: ${want.toString(16)}`);
+      for (const p of c.cellPortals) if (p.otherCellId !== 0xffff && !after.has(((0x0373 << 16) | p.otherCellId) >>> 0)) missing.push(`${id.toString(16)}: portal ${p.otherCellId.toString(16)}`);
+    }
+    // The release itself lacks two: Surface 0x0800fec1 (332 rooms name it) and one room's static GfxObj 0x0100281e.
+    const names = (m: string) => m.split(': ')[1];
+    expect([...new Set(missing.map(names))].sort()).toEqual(['100281e', '800fec1']);
   });
 });
 

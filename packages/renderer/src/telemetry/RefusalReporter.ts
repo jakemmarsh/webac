@@ -115,6 +115,9 @@ export interface RefusalEvent {
   selectionGoneMs?: number;
   castInput?: RefusalDetail['castInput'];
   castGapMs?: number;
+  packItems?: number;
+  packCap?: number;
+  packSide?: number;
 }
 
 export interface RefusalReporterOptions {

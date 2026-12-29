@@ -9,7 +9,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  DrainHandover, handoverBlocker, HANDOVER_COMBAT_QUIET_MS, HANDOVER_POLL_MS, HANDOVER_SAFE_HOLD_MS, type HandoverSafety,
+  DrainHandover, handoverBlocker, handoverBlockers, HANDOVER_ANY_MOMENT_MS, HANDOVER_COMBAT_QUIET_MS, HANDOVER_HEALTHY,
+  HANDOVER_LAST_CHANCE_MS, HANDOVER_POLL_MS, HANDOVER_SAFE_HOLD_MS, HANDOVER_SPREAD_MS, HANDOVER_YIELD_MAX_MS, type HandoverSafety,
 } from '../packages/renderer/src/session/DrainHandover';
 import { PreworldReporter } from '../packages/renderer/src/telemetry/PreworldReporter';
 import { sanitizeClientPreworld } from '../services/ws-tcp-bridge/src/clientPreworld';
@@ -17,17 +18,18 @@ import { HANDOVER_RETRY_MS } from '../packages/renderer/src/session/RetryPolicy'
 
 const calm = (): HandoverSafety => ({
   inWorld: true, entering: false, combatStance: false, dead: false, portalSpace: false,
-  trade: false, vendor: false, dialog: null, lastCombatAt: null, hostilesSeeking: 0,
+  trade: false, vendor: false, dialog: null, lastCombatAt: null, hostilesSeeking: 0, healthFraction: 1,
 });
 
-function harness(initial: Partial<HandoverSafety> = {}) {
+function harness(initial: Partial<HandoverSafety> = {}, random = 0) {
   let t = 1_000_000;
   let safety: HandoverSafety = { ...calm(), ...initial };
   let ticker: (() => void) | null = null;
   const handovers: number[] = [];
-  const reports: Array<{ reason: string; path: string; ms: number; token?: string | null }> = [];
+  const reports: Array<{ reason: string; path: string; ms: number; token?: string | null; blockers?: string[] }> = [];
   const d = new DrainHandover({
     now: () => t,
+    random: () => random,
     safety: () => safety,
     handover: () => { handovers.push(t); },
     report: (r) => reports.push(r),
@@ -35,9 +37,11 @@ function harness(initial: Partial<HandoverSafety> = {}) {
     clearInterval: () => { ticker = null; },
   });
   /** Let `ms` pass, the page looking every HANDOVER_POLL_MS. */
-  const run = (ms: number) => { for (let left = ms; left > 0; left -= HANDOVER_POLL_MS) { t += HANDOVER_POLL_MS; ticker?.(); } };
+  const run = (ms: number, poll = HANDOVER_POLL_MS) => { for (let left = ms; left > 0; left -= poll) { t += poll; ticker?.(); } };
   return {
     d, handovers, reports, run,
+    /** Time passes with no look (a computer asleep). */
+    sleep: (ms: number) => { t += ms; },
     set: (p: Partial<HandoverSafety>) => { safety = { ...safety, ...p }; },
     get now() { return t; },
     get polling() { return ticker !== null; },
@@ -164,6 +168,195 @@ describe('DrainHandover', () => {
   });
 });
 
+/** A drain as production runs it: 15 minutes, and the bridge says so. */
+const DRAIN_MS = 900_000;
+const fighting = { combatStance: true, hostilesSeeking: 1 };
+
+describe('the last chance before the drain\'s hard cut (BUG.handover-hard-cut-in-combat)', () => {
+  it('a character that never stops fighting is moved before the cut, at once, saying what was in the way', () => {
+    const h = harness(fighting);
+    const cut = h.now + DRAIN_MS;
+    h.d.onDraining(true, DRAIN_MS);
+    h.run(DRAIN_MS - HANDOVER_LAST_CHANCE_MS - HANDOVER_POLL_MS);
+    expect(h.handovers).toEqual([]);
+    h.run(HANDOVER_POLL_MS);
+    expect(h.handovers).toEqual([cut - HANDOVER_LAST_CHANCE_MS]);
+    // The macro is not asked to stop for it.
+    expect(h.d.busy).toBe(true);
+    expect(h.d.yieldWanted()).toBe(false);
+    h.d.onResult({ ok: true, ms: 400 });
+    expect(h.reports).toEqual([{ reason: 'last_chance', path: 'adopt', ms: 400, blockers: ['combat_stance', 'hostile'] }]);
+    expect(h.polling).toBe(false);
+  });
+
+  it('low or unknown health waits for the second threshold, and goes sooner if it recovers', () => {
+    for (const healthFraction of [HANDOVER_HEALTHY - 0.01, null]) {
+      const h = harness({ ...fighting, healthFraction });
+      const cut = h.now + DRAIN_MS;
+      h.d.onDraining(true, DRAIN_MS);
+      h.run(DRAIN_MS);
+      expect(h.handovers).toEqual([cut - HANDOVER_ANY_MOMENT_MS]);
+    }
+    const h = harness({ ...fighting, healthFraction: 0.2 });
+    h.d.onDraining(true, DRAIN_MS);
+    h.run(DRAIN_MS - HANDOVER_LAST_CHANCE_MS + 10_000);
+    expect(h.handovers).toHaveLength(0);
+    h.set({ healthFraction: HANDOVER_HEALTHY });
+    h.run(HANDOVER_POLL_MS);
+    expect(h.handovers).toHaveLength(1);
+  });
+
+  it('a trade, a shop or a dialog left open does not keep the session either', () => {
+    for (const p of [{ trade: true }, { vendor: true }, { dialog: 'message' }, { lastCombatAt: 1_000_000 + DRAIN_MS }]) {
+      const h = harness(p);
+      h.d.onDraining(true, DRAIN_MS);
+      h.run(DRAIN_MS);
+      expect(h.handovers).toHaveLength(1);
+    }
+  });
+
+  it('entering, portal space and death still wait, then it goes at once', () => {
+    for (const p of [{ entering: true }, { portalSpace: true }, { dead: true }]) {
+      const h = harness({ ...fighting, ...p });
+      const cut = h.now + DRAIN_MS;
+      h.d.onDraining(true, DRAIN_MS);
+      h.run(DRAIN_MS - 5_000);
+      expect(h.handovers).toHaveLength(0);
+      h.set({ entering: false, portalSpace: false, dead: false });
+      h.run(HANDOVER_POLL_MS);
+      expect(h.handovers).toEqual([cut - 5_000 + HANDOVER_POLL_MS]);
+    }
+  });
+
+  it('a safe moment is still taken as before, long before the cut, and is still called safe', () => {
+    const h = harness();
+    h.d.onDraining(true, DRAIN_MS);
+    h.run(HANDOVER_SAFE_HOLD_MS);
+    expect(h.handovers).toHaveLength(0);
+    h.run(HANDOVER_POLL_MS * 2);
+    expect(h.handovers).toHaveLength(1);
+    expect(h.d.yieldWanted()).toBe(true);
+    h.d.onResult({ ok: true, ms: 200 });
+    expect(h.reports).toEqual([{ reason: 'safe', path: 'adopt', ms: 200 }]);
+  });
+
+  it('a bridge that does not say how long is left: exactly as before, never in a fight', () => {
+    const h = harness(fighting);
+    h.d.onDraining(true);
+    h.run(DRAIN_MS);
+    expect(h.handovers).toHaveLength(0);
+    h.d.onSessionDropped();
+    h.run(9_000);
+    h.d.onEnteredWorld();
+    // Only new: the report says what kept it.
+    expect(h.reports).toEqual([{ reason: 'hard_cut', path: 'relogin', ms: 9_000, blockers: ['combat_stance', 'hostile'] }]);
+  });
+
+  it('earlier failures, or having given up on them, do not keep the last chance from being tried', () => {
+    const h = harness();
+    const cut = h.now + DRAIN_MS;
+    h.d.onDraining(true, DRAIN_MS);
+    const fail = () => h.d.onResult({ ok: false, stage: 'connect', reason: 'closed', released: false, ms: 30 });
+    for (let i = 0; i <= HANDOVER_RETRY_MS.length; i++) {
+      h.run((HANDOVER_RETRY_MS[i - 1] ?? 0) + HANDOVER_SAFE_HOLD_MS + HANDOVER_POLL_MS * 2);
+      expect(h.handovers).toHaveLength(i + 1);
+      fail();
+    }
+    h.set(fighting);
+    h.run(cut - HANDOVER_LAST_CHANCE_MS - h.now - HANDOVER_POLL_MS);
+    const before = h.handovers.length;
+    expect(before).toBe(HANDOVER_RETRY_MS.length + 1);
+    h.run(HANDOVER_POLL_MS);
+    expect(h.handovers).toHaveLength(before + 1);
+    // It fails too: the same schedule again, while there is time.
+    fail();
+    h.run(HANDOVER_RETRY_MS[0]);
+    expect(h.handovers).toHaveLength(before + 2);
+    h.d.onResult({ ok: true, ms: 300 });
+    expect(h.reports.at(-1)).toMatchObject({ reason: 'last_chance', path: 'adopt', ms: 300 });
+  });
+
+  it('the latest-starting page still has room for four retries of a refused move', () => {
+    const h = harness(fighting, 1);
+    h.d.onDraining(true, DRAIN_MS);
+    for (let left = DRAIN_MS; left > 0; left -= HANDOVER_POLL_MS) {
+      h.run(HANDOVER_POLL_MS);
+      if (h.d.busy) h.d.onResult({ ok: false, stage: 'connect', reason: 'closed', released: false, ms: 0 });
+    }
+    expect(h.handovers).toHaveLength(5);
+  });
+
+  it('pages do not all start in the same second', () => {
+    const starts = [0, 0.25, 0.5, 1].map((r) => {
+      const h = harness(fighting, r);
+      const cut = h.now + DRAIN_MS;
+      h.d.onDraining(true, DRAIN_MS);
+      h.run(DRAIN_MS);
+      return cut - h.handovers[0];
+    });
+    expect(starts).toEqual([0, 0.25, 0.5, 1].map((r) => HANDOVER_LAST_CHANCE_MS - r * HANDOVER_SPREAD_MS));
+  });
+
+  it('a hidden tab that looks once a minute gets its look, at any health', () => {
+    for (let phase = 0; phase < 60_000; phase += 5_000) {
+      const h = harness({ ...fighting, healthFraction: 0.1 }, 1);
+      h.d.onDraining(true, DRAIN_MS);
+      h.sleep(phase);
+      h.run(DRAIN_MS - phase - 1, 60_000);
+      expect(h.handovers.length, `phase ${phase}`).toBeGreaterThan(0);
+    }
+  });
+
+  it('a computer that slept through the cut wakes with the ordinary rules: nothing in a fight', () => {
+    const h = harness(fighting);
+    h.d.onDraining(true, DRAIN_MS);
+    h.run(60_000);
+    h.sleep(3 * 3600_000);
+    h.run(60_000);
+    expect(h.handovers).toHaveLength(0);
+  });
+
+  it('a second notice moves the deadline to what the bridge says now', () => {
+    const h = harness(fighting);
+    h.d.onDraining(true, DRAIN_MS);
+    h.run(10_000);
+    const cut = h.now + 400_000;
+    h.d.onDraining(true, 400_000);
+    h.run(400_000);
+    expect(h.handovers).toEqual([cut - HANDOVER_LAST_CHANCE_MS]);
+  });
+
+  it('a new drain after a move starts afresh, with no deadline left from the last one', () => {
+    const h = harness(fighting);
+    h.d.onDraining(true, DRAIN_MS);
+    h.run(DRAIN_MS - HANDOVER_LAST_CHANCE_MS);
+    h.d.onResult({ ok: true, ms: 300 });
+    h.d.onDraining(true);
+    h.run(DRAIN_MS);
+    expect(h.handovers).toHaveLength(1);
+    expect(h.d.yieldWanted()).toBe(false);
+    expect(HANDOVER_YIELD_MAX_MS).toBeLessThan(DRAIN_MS - HANDOVER_LAST_CHANCE_MS); // a macro's own yield is long over
+  });
+
+  it('a last chance that lost the session after the release is reported as one when the resume is back', () => {
+    const h = harness(fighting);
+    h.d.onDraining(true, DRAIN_MS);
+    h.run(DRAIN_MS - HANDOVER_LAST_CHANCE_MS);
+    h.d.onResult({ ok: false, stage: 'bind', reason: 'port_busy', released: true, ms: 1000 });
+    h.d.onSessionDropped();
+    h.run(8_000);
+    h.d.onEnteredWorld();
+    expect(h.reports.at(-1)).toMatchObject({ reason: 'last_chance', path: 'relogin', blockers: ['combat_stance', 'hostile'] });
+  });
+
+  it('every blocker is listed, the first being the one the ordinary rules name', () => {
+    const s = { ...calm(), ...fighting, trade: true };
+    expect(handoverBlockers(s, 0)).toEqual(['combat_stance', 'hostile', 'trade']);
+    expect(handoverBlocker(s, 0)).toBe('combat_stance');
+    expect(handoverBlockers(calm(), 0)).toEqual([]);
+  });
+});
+
 describe('the handover outcome on the wire', () => {
   it('the reporter sends exactly what the bridge keeps', () => {
     const posted: string[] = [];
@@ -174,11 +367,13 @@ describe('the handover outcome on the wire', () => {
     r.handover({ reason: 'safe', path: 'adopt', ms: 312.4 });
     r.handover({ reason: 'safe', path: 'adopt', ms: 40, token: 'adopt_other_host' });
     r.handover({ reason: 'hard_cut', path: 'relogin', ms: 9100 });
+    r.handover({ reason: 'last_chance', path: 'adopt', ms: 510, blockers: ['combat_stance', 'recent_combat'] });
     const bodies = posted.map((p) => JSON.parse(p));
     expect(bodies.map((b) => sanitizeClientPreworld(b))).toEqual([
       expect.objectContaining({ outcome: 'handover', era: 'eor', server: 'coldeve', handoverMs: 312, reason: 'safe', path: 'adopt', token: null }),
       expect.objectContaining({ outcome: 'handover', handoverMs: 40, token: 'adopt_other_host' }),
       expect.objectContaining({ outcome: 'handover', handoverMs: 9100, reason: 'hard_cut', path: 'relogin' }),
+      expect.objectContaining({ outcome: 'handover', handoverMs: 510, reason: 'last_chance', path: 'adopt', blockers: 'combat_stance,recent_combat' }),
     ]);
   });
 });

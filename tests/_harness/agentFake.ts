@@ -83,6 +83,8 @@ export class FakeHost implements AgentHost {
   fellowshipXp: AgentHost['fellowshipXp'] = undefined;
   freeSlots = 50;
   freePackSlots = () => this.freeSlots;
+  /** The 1999 client's pick-up goes into the main pack only (AgentHost.pickUpMainPackOnly); unset = it falls back to the side packs. */
+  pickUpMainPackOnly: AgentHost['pickUpMainPackOnly'] = undefined;
   /** The main pack and side packs with their item slots (AgentHost.packs); unset = the host can't say. */
   packs: AgentHost['packs'] = undefined;
   /** Carried items by pack slot (AgentHost.itemSlots); unset = the host can't say. */

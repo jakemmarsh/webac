@@ -191,8 +191,9 @@ describe('BUG.autowield-full-pack-spam sweep — loops that re-asked after a det
     void p.then(() => { done = true; });
     for (let t = 0; t < 120_000 && !done; t += 100) { run(api, host, 100); await vi.advanceTimersByTimeAsync(100); }
     expect(host.sent.filter((x) => x === 'pickup 80005112')).toHaveLength(1);
-    // A pick the server didn't answer (not the full pack) is still tried up to CorpseLootItemMaxAttempts.
-    expect(host.sent.filter((x) => x === 'pickup 80005113')).toHaveLength(20);
+    // A pick the server didn't answer (not the full pack) is tried again, but for 10 s in all: twenty of them were a
+    // minute with nothing fought (BUG.macro-loot-refused-retry-stall).
+    expect(host.sent.filter((x) => x === 'pickup 80005113')).toHaveLength(4);
   });
 
   it('craft: no split with no free pack slot; a refused split waits the 3 s craft gate; with room it splits', async () => {
@@ -211,6 +212,8 @@ describe('BUG.autowield-full-pack-spam sweep — loops that re-asked after a det
     data.consumables = ['Arrow'];
     api.routine.start({ name: 'Craft', modules: { ...ALL_MODULES_OFF, combat: true, buffs: true, vitals: true }, initialState: 'Default', states: [{ name: 'Default', rules: [] }], loot: [], buffSets: [], routes: [], macro: true, settings: { EnableBuffing: false }, vtank: data } as RoutineProfile);
     host.freeSlots = 0;
+    // A side pack's room is no help: the split goes into the main pack (ACE HandleActionStackableSplitToContainer).
+    host.packs = () => [{ slot: 0, guid: 1, capacity: 102, count: 102 - host.freeSlots }, { slot: 1, guid: 2, capacity: 24, count: 0 }];
     await step(10_000);
     expect(splits).toEqual([]);
     host.freeSlots = 5; // room, but the client still refuses (another reason): every 3 s at most, not every second

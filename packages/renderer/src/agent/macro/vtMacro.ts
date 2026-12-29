@@ -290,11 +290,11 @@ export class VtMacro {
     if (!step) return null;
     if (stance !== 'peace') return { label: `craft: to make ${step.result}: switching to peace mode`, run: () => this.switchMode(p, 'peace') };
     // A recipe on two of the same thing, one stack carried: split one off; the next decision crafts.
-    // A split needs a free pack slot: with none the client refuses it ("… is completely full!") every time, and the
+    // A split needs a free main-pack slot (it goes nowhere else: AgentApi.mainPackFree): with none the client refuses it ("… is completely full!") every time, and the
     // 1 s re-ask after a split printed that each second (BUG.autowield-full-pack-spam sweep). A refused split waits the
     // full craft gate.
     if (step.split) {
-      if (this.api.packSlots()?.free === 0) return null;
+      if (this.api.mainPackFree() <= 0) return null;
       const s = step.split;
       return { label: `craft: ${step.why}`, run: async () => { const r = this.api.splitStack(s.guid, 1); this.craftAt = r.ok ? this.now() - 2000 : this.now(); return r; } };
     }

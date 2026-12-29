@@ -747,6 +747,26 @@ describe('the bridge keeps the portal fields', () => {
     expect(junk).toMatchObject({ chatTemplate: null, playerCell: null, weenieErrors: [1, 2], trigger: null, dx: null, physicsState: null, closest: null });
   });
 
+  it('TELEM.portal-object-life: the portal copy\'s history at the try goes with the failure, bounded on both sides', () => {
+    const g = rig(() => snap({ life: { coMs: 91_234.6, tps: 2, placedMs: 91_234.6, outs: 1, shownMs: 1500.2, outMs: 88_000.4, revived: false } }));
+    g.r.useAttempt(PORTAL_GUID, portalObj, true);
+    g.r.useDone(0);
+    g.run(PORTAL_REPLY_MS + 100);
+    const sent = g.events[0] as PortalUseFailedEvent;
+    const life = { coMs: 91_235, tps: 2, placedMs: 91_235, outs: 1, shownMs: 1500, outMs: 88_000, revived: false };
+    expect(sent.life).toEqual(life);
+    expect(sanitizeClientPortal(sent)).toMatchObject({ life });
+    expect(sanitizeClientPortal({ ...sent, life: { ...life, coMs: 1e12, tps: -1, outs: 'x', revived: 'yes', name: 'Bob' } }))
+      .toMatchObject({ life: { coMs: null, tps: null, placedMs: 91_235, outs: null, shownMs: 1500, outMs: 88_000, revived: null } });
+    expect(JSON.stringify(sanitizeClientPortal({ ...sent, life: { ...life, name: 'Bob' } }))).not.toContain('Bob');
+    // Unknown, or an older page: no field.
+    const h = rig();
+    h.r.useAttempt(PORTAL_GUID, portalObj, true);
+    h.run(PORTAL_REPLY_MS + 100);
+    expect(h.events[0]).not.toHaveProperty('life');
+    expect(sanitizeClientPortal(h.events[0])).not.toHaveProperty('life');
+  });
+
   it('sanitizeClientPortal keeps portal_used', () => {
     const g = rig();
     g.r.useAttempt(PORTAL_GUID, portalObj, true);

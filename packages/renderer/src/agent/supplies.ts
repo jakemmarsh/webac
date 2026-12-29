@@ -117,7 +117,7 @@ export function outOfText(spell: string, short: readonly Shortage[]): string {
 }
 
 interface Track { count: number; uses: Array<{ at: number; n: number }>; announced: SupplyLevel; announcedAt: number; /** Run out, and not said yet (OUT_HOLD_MS). */ outAt?: number }
-interface Reading { key: string; kind: SupplyKind; label: string; count: number; level: SupplyLevel; perMin: number | null; leftMin: number | null; /** Whether running short matters to this character. */ relied: boolean; note?: string; /** What one pass of the routine's buffs takes, when that is why it is low. */ pass?: number; /** Components: the casts it is sure to pay for. */ casts?: number }
+interface Reading { /** The first component of a formula: its scarab, which sets the spell's level. */ lead?: boolean; key: string; kind: SupplyKind; label: string; count: number; level: SupplyLevel; perMin: number | null; leftMin: number | null; /** Whether running short matters to this character. */ relied: boolean; note?: string; /** What one pass of the routine's buffs takes, when that is why it is low. */ pass?: number; /** Components: the casts it is sure to pay for. */ casts?: number }
 
 const num = (n: number): string => n.toLocaleString('en-US');
 
@@ -128,6 +128,8 @@ export class SupplyWatch {
   private free = false;
   /** A cast was refused for want of components: this server charges them, whatever a later answer seemed to say. */
   private refused = false;
+  /** Every component listed so far, by key: it stays on the line while you carry it. */
+  private known = new Map<string, { name: string; lead: boolean }>();
   private lines: SupplyLine[] = [];
   private firstLook = true;
 
@@ -163,7 +165,7 @@ export class SupplyWatch {
   read(): SupplyLine[] { return this.lines; }
 
   /** A new character: nothing of the last one's counts. */
-  reset(): void { this.tracks.clear(); this.casts.clear(); this.free = false; this.refused = false; this.lines = []; this.firstLook = true; }
+  reset(): void { this.tracks.clear(); this.casts.clear(); this.known.clear(); this.free = false; this.refused = false; this.lines = []; this.firstLook = true; }
 
   /**
    * One look at the pack. `crossed`: what fell to low, or ran out, since it was last said; once per fall, said again only
@@ -252,13 +254,22 @@ export class SupplyWatch {
       const have = componentCounts(items);
       const need = new Map<string, { name: string; n: number; spell: string }>();
       for (const s of spells) for (const [k, e] of needOf(s.components)) { const w = need.get(k); if (!w || w.n < e.n) need.set(k, { name: e.name, n: e.n, spell: s.name }); }
+      const leads = new Set(spells.flatMap((s) => (s.components.length ? [componentKey(s.components[0])] : [])));
       const pass = needOf((input.buffPass ?? []).flatMap((s) => s.components));
       // Nothing cast and none carried: the server may charge none. Said only when the client knows it does.
       if (!guess || input.componentsRequired === true || [...need.keys()].some((k) => (have.get(k) ?? 0) > 0)) {
         for (const [k, e] of need) {
           const r = this.reading(input, `c:${k}`, 'components', e.name, have.get(k) ?? 0, true, e.n, pass.get(k)?.n ?? 0);
           r.note = `${e.spell} needs ${e.n > 1 ? `${e.n} of it` : 'it'}`;
-          out.push(r);
+          const lead = leads.has(k) || !!this.known.get(k)?.lead;
+          this.known.set(k, { name: e.name, lead });
+          out.push({ ...r, lead });
+        }
+        // Listed before and still carried, though no spell cast lately takes it (the first cast replaces the guess, and a
+        // cast is forgotten after USED_MS): 26 Pyreal Scarabs left the line while in the pack. Never low: not in use.
+        for (const [k, c] of this.known) {
+          const n = need.has(k) ? 0 : have.get(k) ?? 0;
+          if (n > 0) out.push({ ...this.reading(input, `c:${k}`, 'components', c.name, n, false), level: 'ok', lead: c.lead });
         }
       }
     }
@@ -308,8 +319,11 @@ export class SupplyWatch {
     const comps = rs.filter((r) => r.kind === 'components').sort((a, b) => RANK[b.level] - RANK[a.level] || a.count - b.count);
     if (comps.length) {
       const one = (r: Reading): string => `${r.label} ${num(r.count)}${r.level === 'out' ? ` OUT${r.note ? ` (${r.note})` : ''}` : r.level === 'low' ? ` LOW${this.castsText(r)}${this.timeText(r)}${this.passText(r)}` : ''}`;
-      // The shortest first, every one low or out, then up to five in all.
-      const shown = comps.filter((r, i) => r.level !== 'ok' || i < 5);
+      // The shortest first: every one low or out, every scarab (cut by count, they came and went from the line as the
+      // others were used), and the rest up to five in all.
+      const must = (r: Reading): boolean => r.level !== 'ok' || !!r.lead;
+      let room = 5 - comps.filter(must).length;
+      const shown = comps.filter((r) => must(r) || room-- > 0);
       const soonest = comps.filter((r) => r.leftMin !== null && r.level === 'ok').sort((a, b) => a.leftMin! - b.leftMin!)[0];
       const level = comps.reduce<SupplyLevel>((l, r) => (RANK[r.level] > RANK[l] ? r.level : l), 'ok');
       lines.push({ kind: 'components', level, text: `components ${shown.map(one).join(', ')}${comps.length > shown.length ? ` +${comps.length - shown.length} more kinds` : ''}${level === 'ok' && soonest ? ` (${soonest.label} lasts${this.timeText(soonest).replace(/^,/, '')})` : ''}` });

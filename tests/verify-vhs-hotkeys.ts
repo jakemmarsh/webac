@@ -411,6 +411,8 @@ describe('RoutineEngine: Loot this Container', () => {
       const items = [{ guid: 0x80004001, name: 'Pyreals', itemType: 0x40 }, { guid: 0x80004002, name: 'Old Rag', itemType: 0x4 }];
       host.add({ guid: 0x80004000, name: 'Chest', objectDescFlags: 0, x: 80, y: 23 });
       for (const it of items) host.add({ ...it, cell: 0 });
+      // The server moves what is picked: only what arrives counts as kept.
+      host.pickUp = (g) => { host.sent.push(`pickup ${g.toString(16)}`); host.inv.push({ guid: g, name: host.objs.get(g)!.name, where: 'main pack' }); return true; };
       // The rag is examined for the value rule (worth too little: left).
       host.appraisals.set(0x80004002, 'Old Rag\nValue: 5\nBurden: 10');
       const reports: string[] = [];

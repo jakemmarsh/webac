@@ -52,7 +52,7 @@ import { PLACEMENT_RESTING } from '../models/SetupModelGroup.js';
 import { setServerTranslucency, setObjectTranslucency, TRANSLUCENCY_KEY, TRANSLUCENCY_ORIGINAL_KEY, PHYSICS_STATE_KEY } from '../models/ObjectTranslucency.js';
 import { RateLimitedWarn } from '../utils/RateLimitedWarn.js';
 import { updateWorldObjectFigures } from './recordFigures.js';
-import { NONVISIBLE_OBJECT_DESTRUCTION_TIME } from './ObjectMaint.js';
+import { NONVISIBLE_OBJECT_DESTRUCTION_TIME, SERVER_FORGET_SKEW } from './ObjectMaint.js';
 import { MISSILE_REACH_M, behindRank, drawnBehind, shootsFromAfar, swingFrom, swingReach, type BehindEvidence, type ChaserPlacing } from './AttackReach.js';
 import type { SentPlace } from './SentPlaces.js';
 import { AnimatedEntity, collectPartObjects, applyPartTransforms } from '../animation/AnimatedEntity.js';
@@ -157,6 +157,20 @@ export function applyServerForwardToLocalPlayer(mm: MotionManager, forwardCmd: n
       else mm.setForwardMotion(MotionManager.compositeKey(fullStanceId, forwardCmd), forwardSpeed);
     }
   }
+}
+
+/**
+ * TELEM.portal-object-life — how the client came by its copy of an object: when the server last created it (`revived`:
+ * re-made from the record ObjectMaint kept, not by a CreateObject), the PlayerTeleports seen by then, how often its cell
+ * was released and it was queued for destruction (`outs`), and when it was last shown again and after how long.
+ */
+export interface ObjectLife {
+  createdAt: number; teleportsAt: number; outs: number; revived: boolean;
+  leftAt?: number; shownAt?: number; outMs?: number;
+}
+/** {@link ObjectLife} as ages (ms); `placedMs`: since the server last placed it. */
+export interface ObjectLifeReading {
+  coMs: number; tps: number; placedMs: number | null; outs: number; shownMs: number | null; outMs: number | null; revived: boolean;
 }
 
 export interface ServerObject {
@@ -360,6 +374,12 @@ export interface ServerObject {
    * for destruction (see world/ObjectMaint.ts).
    */
   lostCell?: boolean;
+  /** The server placed it while its cell was lost, since the last maintenance pass (updateObjectMaint reads and clears it). */
+  placedWhileLost?: boolean;
+  /** The server created it (again) and its cell has not been in our sight since: ACE's 25 s have not begun (updateObjectMaint). */
+  unseen?: boolean;
+  /** TELEM.portal-object-life — see {@link ObjectLife}. */
+  life?: ObjectLife;
   /**
    * AGENT — where the server last placed the object: its cell and global
    * metres in render axes (worldX/Y/Z's frame), set by every position the
@@ -1445,6 +1465,8 @@ export class ServerObjectManager {
       outOfWorld: !!data.physicsParentId || !data.position || data.position.landblock === 0,
       createData: data,
     };
+    this.noteCreated(obj);
+    obj.unseen = true;
     this.maintReleased.delete(data.guid >>> 0);
 
     // Check if this is a missile/projectile
@@ -1665,6 +1687,9 @@ export class ServerObjectManager {
   private updateInPlace(obj: ServerObject, data: CreateObjectData): void {
     const ts = data.timestamps ?? [];
     obj.createData = data;
+    this.noteCreated(obj);
+    // The server had forgotten it and makes us aware of it anew: a run-out 25 s is not to take it (updateObjectMaint).
+    if (obj.lostCell) { this.destructionQueue.delete(obj.guid); obj.unseen = true; }
     this.updateAppearance({
       guid: obj.guid,
       basePalette: data.basePalette, subPalettes: data.subPalettes,
@@ -1996,6 +2021,11 @@ export class ServerObjectManager {
       positionTs: stamps.positionTs ?? obj.lastServerPosition?.positionTs,
       teleportTs: stamps.teleportTs ?? obj.lastServerPosition?.teleportTs,
     };
+    if (obj.lostCell) {
+      obj.placedWhileLost = true;
+      // Its own change of cell out of our sight starts ACE's 25 s (handle_visible_obj, newlyOccluded).
+      if (obj.unseen && obj.objCellId !== cell) { obj.unseen = false; this.destructionQueue.delete(guid); }
+    }
     if (r === 'ignored') return;
     // SmartBox::HandleReceivedPosition @ 00453fd0: an object without
     // animations takes the position's placement (SetPlacementFrame; 0 when
@@ -2524,7 +2554,15 @@ export class ServerObjectManager {
    * never re-sent (handle_visible_obj: prevKnown, no CreateObject), so a
    * client that had already deleted it would be hit by an unseen monster.
    * Held this way the object stays hidden (lostCell) as retail's would. The two
-   * sides' clocks still differ; {@link reviveReleased} covers ours running ahead.
+   * sides' clocks still differ; {@link reviveReleased} covers ours running ahead,
+   * SERVER_FORGET_SKEW a return right at the 25 s.
+   *
+   * The hold is only for what the server places back in sight. Our own cell
+   * change never shows an expired object again: ACE has forgotten it (its
+   * heartbeat, or that very change), so a summoned portal that ran out
+   * meanwhile sent us no DeleteObject and one still there is created anew.
+   * Until 2026-12-29 it did show it, for as long as we had stood still:
+   * the ghost Gateway of BUG.portal-silent-no-teleport.
    */
   private maintViewer: { cell: number; changedAt: number } | null = null;
   /** The owner's say on an object in no cell that is still somebody's: in our packs, the open container, a trade, a shop. */
@@ -2544,16 +2582,26 @@ export class ServerObjectManager {
     return !this.keepsOutOfWorld?.(obj.guid);
   }
   updateObjectMaint(isLoaded: (cellId: number) => boolean, nowSec: number, viewerCell?: number): void {
+    const wasInDungeon = this.maintViewer !== null, wasCell = this.maintViewer?.cell;
     if (viewerCell === undefined) this.maintViewer = null;
     else if (!this.maintViewer || this.maintViewer.cell !== (viewerCell >>> 0)) this.maintViewer = { cell: viewerCell >>> 0, changedAt: nowSec };
     const left: Array<{ guid: number; cell: number }> = [];
     const destroyed: number[] = [];
+    // An object created out of a dungeon viewer's sight (a cell's stab list need not be mutual): ACE queues it only at the
+    // viewer's next cell change (PhysicsObj.cs handle_visible_cells, newlyOccluded), and until then re-sends nothing.
+    const dueAt = (obj: ServerObject): number =>
+      viewerCell !== undefined && obj.unseen ? Infinity : nowSec + NONVISIBLE_OBJECT_DESTRUCTION_TIME;
     const leave = (obj: ServerObject) => {
-      if (obj.lostCell) return;
+      if (obj.lostCell) {
+        // A CreateObject since it left (updateInPlace): the server's 25 s start again, and so do ours.
+        if (!this.destructionQueue.has(obj.guid)) this.destructionQueue.set(obj.guid, dueAt(obj));
+        return;
+      }
       if (obj.objCellId) obj.objCellId = cellOf(obj);
       obj.lostCell = true;
+      if (obj.life) { obj.life.outs++; obj.life.leftAt = performance.now(); }
       left.push({ guid: obj.guid, cell: obj.objCellId ?? 0 });
-      this.destructionQueue.set(obj.guid, nowSec + NONVISIBLE_OBJECT_DESTRUCTION_TIME);
+      this.destructionQueue.set(obj.guid, dueAt(obj));
       this.applyVisibility(obj);
       if (this.onObjectLeftWorld) {
         try { this.onObjectLeftWorld(obj); } catch { /* never block the upkeep */ }
@@ -2563,6 +2611,7 @@ export class ServerObjectManager {
       if (!obj.lostCell) return;
       obj.lostCell = false;
       this.destructionQueue.delete(obj.guid);
+      if (obj.life?.leftAt !== undefined) { obj.life.shownAt = performance.now(); obj.life.outMs = obj.life.shownAt - obj.life.leftAt; }
       this.applyVisibility(obj);
       if (this.onObjectReenteredWorld) {
         try { this.onObjectReenteredWorld(obj); } catch { /* never block the upkeep */ }
@@ -2578,7 +2627,24 @@ export class ServerObjectManager {
       if (cell !== 0) return isLoaded(cell);
       return null;
     };
+    // CObjectMaint::UseTime @ 005089b0 — delete every object whose time ran out, BEFORE any comes back into sight
+    // (BUG.portal-silent-no-teleport): the cell change that shows an expired one again is the one on which ACE forgets
+    // it and sends a CreateObject if it still exists. Shown first, what had died or expired meanwhile stayed for good.
+    for (const [guid, at] of [...this.destructionQueue]) {
+      if (at === Infinity && this.maintViewer?.cell !== wasCell) { this.destructionQueue.set(guid, nowSec + NONVISIBLE_OBJECT_DESTRUCTION_TIME); continue; }
+      if (nowSec < at) continue;
+      if (this.maintViewer ? this.maintViewer.changedAt < at + SERVER_FORGET_SKEW : wasInDungeon && nowSec < at + SERVER_FORGET_SKEW) continue;
+      const gone = this.objects.get(guid);
+      if (gone?.lostCell && gone.placedWhileLost) continue; // the server still knows it: its new cell decides below
+      this.destructionQueue.delete(guid);
+      if (gone && (gone.lostCell || this.strayOutOfWorld(gone))) {
+        this.keepReleasedRecord(gone);
+        this.forceDelete(guid, 'maint');
+        destroyed.push(guid);
+      }
+    }
     for (const obj of this.objects.values()) {
+      if (obj.placedWhileLost) obj.placedWhileLost = false;
       let loaded = placedLoaded(obj);
       if (loaded === null && obj.wielderId) {
         const wielder = this.objects.get(obj.wielderId);
@@ -2589,20 +2655,8 @@ export class ServerObjectManager {
         else if (!this.destructionQueue.has(obj.guid)) this.destructionQueue.set(obj.guid, nowSec + NONVISIBLE_OBJECT_DESTRUCTION_TIME);
         continue;
       }
-      if (loaded) reenter(obj);
+      if (loaded) { if (obj.unseen) obj.unseen = false; reenter(obj); }
       else leave(obj);
-    }
-    // CObjectMaint::UseTime — delete every object whose time ran out.
-    for (const [guid, at] of [...this.destructionQueue]) {
-      if (nowSec < at) continue;
-      if (this.maintViewer && this.maintViewer.changedAt < at) continue;
-      this.destructionQueue.delete(guid);
-      const gone = this.objects.get(guid);
-      if (gone && (gone.lostCell || this.strayOutOfWorld(gone))) {
-        this.keepReleasedRecord(gone);
-        this.forceDelete(guid, 'maint');
-        destroyed.push(guid);
-      }
     }
     if ((left.length > 0 || destroyed.length > 0) && this.onObjectMaintReport) {
       try { this.onObjectMaintReport({ left, destroyed }); } catch { /* diagnostics never block the upkeep */ }
@@ -2713,12 +2767,32 @@ export class ServerObjectManager {
     if (!rec) return false;
     this.revivedCount++;
     make(rec);
+    const made = this.objects.get(guid);
+    if (made) made.unseen = false; // not a CreateObject: ACE's 25 s may be running
+    if (made?.life) made.life.revived = true;
     for (const held of this.takeReleasedHeldBy(guid)) make(held);
     return true;
   }
 
   /** Released objects re-made since the page loaded. */
   revivedCount = 0;
+
+  /** TELEM.portal-object-life — PlayerTeleports received (the owner counts them). */
+  playerTeleports = 0;
+  private noteCreated(obj: ServerObject): void {
+    const was = obj.life;
+    obj.life = { createdAt: performance.now(), teleportsAt: this.playerTeleports, outs: was?.outs ?? 0, revived: false, leftAt: was?.leftAt, shownAt: was?.shownAt, outMs: was?.outMs };
+  }
+  /** What the client knows of how `guid`'s copy got here ({@link ObjectLife}, read out in ms); null when not held. */
+  objectLife(guid: number): ObjectLifeReading | null {
+    const o = this.objects.get(guid), l = o?.life;
+    if (!o || !l) return null;
+    const now = performance.now(), ago = (t: number | undefined): number | null => (t === undefined ? null : Math.max(0, now - t));
+    return {
+      coMs: ago(l.createdAt)!, tps: Math.max(0, this.playerTeleports - l.teleportsAt), placedMs: ago(o.serverPlaceAt),
+      outs: l.outs, shownMs: ago(l.shownAt), outMs: l.outMs ?? null, revived: l.revived,
+    };
+  }
 
   /** TELEM.attacker-unheld — how each creature name last left the table (creatures only, newest last). */
   private creatureGone = new Map<string, { at: number; by: ObjectRemovalReason; wcid: number }>();

@@ -40,7 +40,7 @@ import { ROUTINE_PHASE, ROUTINE_PHASES } from '../telemetry/MainThreadCost.ts';
 export interface RoutineFacts {
   /** Active enchantments by spell name, with seconds left. */
   activeSpells(): Array<{ spellId?: number; name: string; remaining: number }>;
-  /** Free slots in the main pack. */
+  /** Free slots in the main pack alone, as VirindiTank's own two conditions count (docs/vtank-formats.md: 5 MainSlotsLE, 1001). */
   freePackSlots(): number;
   /** Burden as a percent of capacity. */
   burdenPercent(): number;
@@ -1209,7 +1209,7 @@ export class RoutineEngine {
         const due = this.buffsDue();
         return { ok: due.length > 0, why: due.length ? `${due[0]} needs a rebuff` : this.macroBuffSet() ? 'buffs all up' : 'no buff set chosen' };
       }
-      case 'free-slots-below': { const n = this.facts.freePackSlots(); return { ok: n < c.slots, why: `${n} free slots` }; }
+      case 'free-slots-below': { const n = this.facts.freePackSlots(); return { ok: n < c.slots, why: `${n} free main-pack slots` }; }
       case 'item-count-below': { const n = this.facts.itemCount(c.item); return { ok: n < c.count, why: `${n} ${c.item}` }; }
       case 'burden-above': { const b = Math.round(this.facts.burdenPercent()); return { ok: b > c.percent, why: `burden ${b}%` }; }
       case 'unassigned-xp-above': { const x = me?.xp?.unassigned ?? 0; return { ok: x > c.xp, why: `${x.toLocaleString()} unassigned XP` }; }
@@ -2709,7 +2709,7 @@ export class RoutineEngine {
    * through the rules, and the corpse book learns how it went. The macro's looting and VirindiTank's
    * "Loot this Container" hotkey (lootThis) both come here.
    */
-  private async lootOne(corpse: { guid: number; dist: number }, kill: { looted?: boolean } | undefined, p: RoutineProfile): Promise<AgentResult> {
+  private async lootOne(corpse: { guid: number; dist: number; name?: string }, kill: { looted?: boolean } | undefined, p: RoutineProfile): Promise<AgentResult> {
     const st = this.settings;
     const bs = this.loot.settings(st);
     const book = this.loot.book;
@@ -2732,6 +2732,17 @@ export class RoutineEngine {
     // CorpseItemIDTimeoutSeconds: how long an item's examination is waited for (asked again while it lasts).
     const idTimeout = Math.max(1, Number(st.CorpseItemIDTimeoutSeconds) || 60) * 1000;
     this.loot.beginPass();
+    // What an item's decision leaves to do once it is in the pack. Counted and said there, not at the decision: a refused
+    // pick decided again each try ran "kept" up by 15 a minute with nothing taken (BUG.macro-loot-refused-retry-stall).
+    const onArrival = new Map<number, (name: string) => void>();
+    const extras = new Map<number, ReturnType<LootExtras['itemAction']>>();
+    const arrivals = {
+      onTaken: (x: { guid: number; name: string }) => { this.stats.kept++; onArrival.get(x.guid)?.(x.name); },
+      onRefused: (x: { guid: number; name: string }, why: string) => {
+        this.note(`loot: ${x.name} not taken: ${why}`);
+        this.report(`Could not take ${x.name}: ${why}`, 'Warnings');
+      },
+    };
     // A rule that leaves the item (none, or Leave) still lets the scroll and mana checks have it (MOSS Looting: NoLoot falls through).
     const takes = (r: LootRule | null): boolean => !!r && r.action !== 'ignore';
     const decide = (it: { guid: number; name: string; itemType: number; objectDescFlags: number; palettes: ItemPalette[]; uiEffects?: number }): LootDecision => {
@@ -2757,10 +2768,11 @@ export class RoutineEngine {
       if (facts === 'pending') return 'wait';
       const rule = lootRuleFor(p.loot, { ...item, ...(facts ?? {}) }, me);
       if (!rule || rule.action === 'ignore') {
-        const extra = this.loot.itemAction(view, (facts as { props?: ItemProps } | undefined)?.props, consumables, st);
+        // Asked once per item: a scroll already marked to read would not be taken a second time.
+        const extra = extras.has(it.guid) ? extras.get(it.guid)! : this.loot.itemAction(view, (facts as { props?: ItemProps } | undefined)?.props, consumables, st);
+        extras.set(it.guid, extra);
         if (!extra) { this.stats.left++; return 'skip'; }
-        this.stats.kept++;
-        this.report(`${extra === 'read' ? 'Took to read' : extra === 'stone' ? 'Kept' : 'Took for its mana'} ${it.name} (${extra === 'read' ? 'an unknown scroll' : extra === 'stone' ? 'a mana stone' : 'a mana donor'})`);
+        onArrival.set(it.guid, (name) => this.report(`${extra === 'read' ? 'Took to read' : extra === 'stone' ? 'Kept' : 'Took for its mana'} ${name} (${extra === 'read' ? 'an unknown scroll' : extra === 'stone' ? 'a mana stone' : 'a mana donor'})`));
         return 'take';
       }
       if (rule.action === 'keep-up-to') {
@@ -2768,11 +2780,12 @@ export class RoutineEngine {
           .reduce((t, i) => t + (i.stack ?? 1), 0);
         if (held >= (rule.count ?? 1)) { this.stats.left++; return 'skip'; }
       }
-      this.stats.kept++;
-      this.report(`${rule.action === 'sell' ? 'Took to sell' : rule.action === 'salvage' ? 'Took to salvage' : rule.action === 'read' ? 'Took to read' : 'Kept'} ${it.name} (rule: ${rule.label ?? rule.action})`);
-      // VTank salvages what a Salvage rule took once no corpse is open (salvageUpkeep); a Read rule's scroll is read later.
-      if (rule.action === 'salvage') this.toSalvage.set(it.guid, { name: it.name, tries: 0 });
-      if (rule.action === 'read') this.loot.readTaken(view, (facts as { props?: ItemProps } | undefined)?.props);
+      onArrival.set(it.guid, (name) => {
+        this.report(`${rule.action === 'sell' ? 'Took to sell' : rule.action === 'salvage' ? 'Took to salvage' : rule.action === 'read' ? 'Took to read' : 'Kept'} ${name} (rule: ${rule.label ?? rule.action})`);
+        // VTank salvages what a Salvage rule took once no corpse is open (salvageUpkeep); a Read rule's scroll is read later.
+        if (rule.action === 'salvage') this.toSalvage.set(it.guid, { name, tries: 0 });
+        if (rule.action === 'read') this.loot.readTaken(view, (facts as { props?: ItemProps } | undefined)?.props);
+      });
       return 'take';
     };
     // VTank's corpse timings (CorpseOpenTimeoutSeconds, CorpseItemAppearanceTimeoutSeconds, CorpseLootItemMaxAttempts)
@@ -2781,10 +2794,14 @@ export class RoutineEngine {
       openTimeoutMs: Math.max(250, (Number(st.CorpseOpenTimeoutSeconds) || 1.5) * 1000),
       appearMs: Math.min(300, Math.max(0, Number(st.CorpseItemAppearanceTimeoutSeconds) || 0)) * 1000,
       itemTries: Math.min(100, Math.max(1, Math.round(Number(st.CorpseLootItemMaxAttempts) || 20))),
-      close: true,
-    } : { close: true };
+      close: true, ...arrivals,
+    } : { close: true, ...arrivals };
     const since = this.api.currentSeq();
+    // The status names the loot, not just "macro", while it runs.
+    const was = this.acting;
+    if (was === 'macro' && corpse.name) this.acting = `loot ${corpse.name}`;
     const r = await this.api.loot(corpse.guid, null, decide, opts);
+    if (was === 'macro' && this.acting === `loot ${corpse.name}`) this.acting = was;
     // Refused by the server: "in use" skips it 10 s; a loot-rights refusal sets it aside until the server could open
     // it to you (corpseBook.ts denied). Before, every refusal skipped 10 s, so another player's corpse was asked for
     // again and again (17 refusals in 5 min, trace d98e7a4e082e5f81, 2026-11-25; BUG.macro-loot-rights-loop).

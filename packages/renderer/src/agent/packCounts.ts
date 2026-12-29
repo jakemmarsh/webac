@@ -13,6 +13,23 @@ import { currentBurden } from '@ac/shared';
 
 export interface PackCountItem { id: number; containerId: number }
 
+/**
+ * The main pack as every server family counts it before adding an item: item slots taken (ACE Container.cs:203-211 and
+ * 525-527, its Inventory without UseBackpackSlot; GDLE / AC1999 Container.cpp m_Items, without RequiresPackSlot) and the
+ * packs and foci in it, which take pack slots. Worn and wielded items are in neither.
+ */
+export function mainPackCounts<T extends PackCountItem>(
+  items: ReadonlyArray<T>,
+  ctx: { playerGuid: number; worn: ReadonlySet<number>; isPack: (item: T) => boolean },
+): { items: number; packs: number } {
+  const out = { items: 0, packs: 0 };
+  for (const i of items) {
+    if (ctx.worn.has(i.id >>> 0) || (i.containerId !== ctx.playerGuid && i.containerId !== 0)) continue;
+    if (ctx.isPack(i)) out.packs++; else out.items++;
+  }
+  return out;
+}
+
 export function packSlotCounts<T extends PackCountItem>(
   items: ReadonlyArray<T>,
   ctx: {
@@ -29,11 +46,8 @@ export function packSlotCounts<T extends PackCountItem>(
   return ctx.sidePackGuids.flatMap((g, slot) => {
     const guid = slot === 0 ? ctx.playerGuid : g;
     if (!guid) return [];
-    const count = items.filter((i) => {
-      if (ctx.worn.has(i.id >>> 0)) return false;
-      if (slot === 0) return (i.containerId === ctx.playerGuid || i.containerId === 0) && !ctx.isPack(i);
-      return i.containerId === guid;
-    }).length;
+    const count = slot === 0 ? mainPackCounts(items, ctx).items
+      : items.filter((i) => !ctx.worn.has(i.id >>> 0) && i.containerId === guid).length;
     return [{ slot, guid, capacity: ctx.capacityOf(slot, guid), count }];
   });
 }

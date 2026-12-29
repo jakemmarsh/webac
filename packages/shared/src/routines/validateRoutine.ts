@@ -410,7 +410,7 @@ function sayCondition(c: RoutineCondition): string {
     case 'monster-within': return `${c.names?.length ? c.names.join('/') : 'a monster'} within ${c.meters} m`;
     case 'no-monster-within': return `no ${c.names?.length ? c.names.join('/') : 'monster'} within ${c.meters} m`;
     case 'buff-missing': return `${c.spell} is not on`;
-    case 'free-slots-below': return `fewer than ${c.slots} free pack slots`;
+    case 'free-slots-below': return `fewer than ${c.slots} free main-pack slots`;
     case 'item-count-below': return `fewer than ${c.count} ${c.item}`;
     case 'burden-above': return `burden above ${c.percent}%`;
     case 'chat-matches': return `chat says /${c.pattern}/`;

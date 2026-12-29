@@ -89,6 +89,8 @@ describe('FAITHFUL.216 — server-authoritative gameplay (no client Math.random 
         textPattern: /Random damage type|input\.random \?\? Math\.random/ },
       { dir: 'packages/renderer/src/agent/macro/vtMacro.ts', reason: "VirindiTank's RandomHelperBuffs — the player's macro picking which nearby player and which protection to cast; the server resolves the cast",
         textPattern: /random: \(\) => number = Math\.random/ },
+      { dir: 'packages/renderer/src/session/DrainHandover.ts', reason: 'how many of 30 s a page waits before moving its connection off a closing bridge, so a deploy\'s sessions don\'t all move at once — connection timing, no game state',
+        textPattern: /HANDOVER_SPREAD_MS/ },
     ];
     const uses = findRandomUses(resolve(REPO, 'packages'));
     const violations = uses.filter(u => !APPROVED_DIRS.some(d =>

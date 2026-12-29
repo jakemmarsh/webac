@@ -703,7 +703,8 @@ export class UbRuntime {
         } else if (step.splitNote) {
           // Refused (a full pack: "… is completely full!"): the same split is refused every round, so stop, as an unsold
           // round does (BUG.autowield-full-pack-spam sweep: up to 50 refusals 1.5 s apart).
-          if (!h.splitStack(step.splitNote.guid, 1)) break;
+          // The split goes into the main pack: with no slot there the server refuses it (ACE "TryAddToInventory failed!").
+          if (h.freeSlots() <= 0 || !h.splitStack(step.splitNote.guid, 1)) break;
           await h.sleep(1500);
         } else {
           let sold = 0;

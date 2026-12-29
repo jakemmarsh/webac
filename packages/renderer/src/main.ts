@@ -444,7 +444,7 @@ import { routeObjectSubject, buildInventoryEntry, WorldObjectRecords, PendingCon
 import { NonWorldObjectRecords, placeKnownObjectByPosition } from './world/NonWorldObjectRecords.js';
 import { setBounded } from './world/BoundedRecords.js';
 import { placementObjectFromRecords } from './inventory/PlacementObjectOf.js';
-import { packSlotCounts, itemSlotRow } from './agent/packCounts.js';
+import { packSlotCounts, mainPackCounts, itemSlotRow } from './agent/packCounts.js';
 import { ItemShortcutRestorer, toolbarObjectMoved as toolbarObjectMovedOnBar, isShortcutEligible, shortcutDropRefusal1999, shortcutDropIntoContainer1999, type ShortcutTarget, type ShortcutItemInfo } from './network/itemShortcutRestore.js';
 import { tradeItemEntryFor } from './ui/tradeItemEntry.js';
 import { decidePositionCorrection, blendStep } from './world/PositionCorrection.js';
@@ -498,7 +498,7 @@ import { WorldReporter, classifyGpu, pageResourceSources, unmaskedRenderer, type
 import { FramePhaseTimer, PHASE, ProgramCreationCounter, ProgramKindLog, CompileTrace, netHandlerCost, streamHandlerCost, connectionEventOp, timedAgentTick } from './telemetry/MainThreadCost.js';
 import { AutomationReporter } from './telemetry/AutomationReporter.js';
 import { RefusalReporter, scrubNames, showServerText } from './telemetry/RefusalReporter.js';
-import { knownObjectNames, pendingRequestDetail, castRefusalDetail, selectionRefusalDetail, CastPressTracker, type RefusalDetail, type PlacedObject } from './telemetry/RefusalTemplates.js';
+import { knownObjectNames, pendingRequestDetail, castRefusalDetail, packRefusalDetail, selectionRefusalDetail, CastPressTracker, type RefusalDetail, type PlacedObject } from './telemetry/RefusalTemplates.js';
 import { UnheldAttackerReporter } from './telemetry/UnheldAttackerReporter.js';
 import { loadMonsterTable } from './agent/macro/monsterTables.js';
 import { ObjsendReporter, countReleasedInView, summarizeObjects, type ObjsendSnapshot } from './telemetry/ObjsendReporter.js';
@@ -4109,6 +4109,7 @@ async function main() {
       portalSpheres: o.physicsSpheres ?? null,
       // OBS.portal-use-pk-status — the int mirror PlayerDescription seeds (no default: absent = unknown).
       pk: playerState.serverIntProps.get(PropertyInt.PlayerKillerStatus) ?? null,
+      life: serverObjectManager?.objectLife(guid) ?? null, // TELEM.portal-object-life
     };
   }
   /** TELEMETRY.objsend-diagnostics — when handleTeleportToPosition last placed the player (performance.now ms); null = not this session. */
@@ -5663,6 +5664,14 @@ async function main() {
    */
   const inMainPack = (i: { id: number; containerId: number }): boolean =>
     (i.containerId === aceCharGuid || i.containerId === 0) && !playerState.equipment.getAll().some((e) => e.id >>> 0 === i.id >>> 0);
+  /** The main pack's item and pack-slot counts, by the server's rule (agent/packCounts.ts). */
+  const mainPackNow = (): { items: number; packs: number } => mainPackCounts(playerState.inventory.getAll(), {
+    playerGuid: aceCharGuid ?? 0, worn: new Set(playerState.equipment.getAll().map((e) => e.id >>> 0)), isPack: heldIsContainer,
+  });
+  /** TELEM.pack-refusal-counts — a transient string, with our main-pack counts when the server says a pack had no room. */
+  const showTransientString = (message: string): void => refusalWithDetail(
+    () => packRefusalDetail(message, () => ({ ...mainPackNow(), capacity: playerState.itemsCapacity })),
+    () => showServerText(refusalReporter, 'transient', message, null, () => addTextToScroll(gameUI, transientStringLine(message))));
   /** The client's view of every object the placement may touch. */
   function placementWorld(): PlacementWorld {
     const playerId = aceCharGuid ?? 0;
@@ -9714,9 +9723,9 @@ async function main() {
    * A bridge deploy (docs/bridge-handover.md): the draining bridge says so on
    * every session, and at a safe moment the session moves to the new
    * deployment without leaving the world (NetConnection.handover; the server
-   * never sees a change). Never in danger: a session that finds no safe
-   * moment stays until the drain's hard cut, and the resume above brings it
-   * back. Not retail (it had no bridge): part of the named reconnect
+   * never sees a change). Not in danger, until the last minutes before the
+   * drain's hard cut, where moving in a fight beats being cut in it; a session
+   * that is cut is brought back by the resume above. Not retail (it had no bridge): part of the named reconnect
    * exception in CLAUDE.md.
    */
   let lastCombatAt: number | null = null;
@@ -9734,6 +9743,7 @@ async function main() {
           if ((mt?.isMovingTo() && (mt.topLevelObjectId >>> 0) === me) || ((o.physics?.stickyObjectId() ?? 0) >>> 0) === me) hostilesSeeking++;
         }
       }
+      const healthMax = playerState.vitals.getMax(VitalId.Health, playerState.attributes);
       return {
         // The server has the character in the world (PlayerCreate), whether or not the page has drawn it yet.
         inWorld: sessionLifecycle.inWorld,
@@ -9746,6 +9756,7 @@ async function main() {
         dialog: gameUI.openBlockingWindow(),
         lastCombatAt,
         hostilesSeeking,
+        healthFraction: healthMax > 0 ? playerState.vitals.getCurrent(VitalId.Health) / healthMax : null,
       };
     },
     handover: () => aceConnection.handover(),
@@ -9757,7 +9768,7 @@ async function main() {
   aceConnection.on((e) => {
     if (e.type === 'relayLink') {
       const n = e.data as RelayLinkNotice;
-      if (n.kind === 'draining') drainHandover.onDraining(n.handover === true);
+      if (n.kind === 'draining') drainHandover.onDraining(n.handover === true, n.leftMs ?? null);
     } else if (e.type === 'handover') {
       drainHandover.onResult(e.data as HandoverResult);
     }
@@ -11530,6 +11541,7 @@ async function main() {
         // (gmSmartBoxUI::UseTime @ 004d6e30 → GameUI.teleportTick).
         pendingTeleport = true;
         portalUseReporter?.teleported();
+        if (serverObjectManager) serverObjectManager.playerTeleports++; // TELEM.portal-object-life
         // FAITHFUL.461 — clear the last target on teleport. PlayerTeleport
         // is sent by ACE for lifestone recall, /house, portal traversal,
         // etc. — every case moves the player well outside normal
@@ -11892,7 +11904,7 @@ async function main() {
       onCommunicationTransientString: (data: TransientStringData) => {
         // DECOMP.transient-string-notice — Handle_Communication__TransientString
         // @ 0057d460: AddTextToScroll(text, 0x1a) — the spew-box notice.
-        showServerText(refusalReporter, 'transient', data.message, null, () => addTextToScroll(gameUI, transientStringLine(data.message)));
+        showTransientString(data.message);
         if (data.message.trim() === OUT_OF_AMMO_TEXT) attackRequest?.noteOutOfAmmunition(); // ACE Player_Missile.cs:253
         // BUG.nonpositional-human-table-sounds — no chime: retail's client
         // plays nothing for a transient string (audio/RetailLocalSounds).
@@ -14208,7 +14220,7 @@ async function main() {
       onTransientString: (data) => {
         // Same retail handler as onCommunicationTransientString
         // (DECOMP.transient-string-notice): the 0x1a spew-box notice.
-        showServerText(refusalReporter, 'transient', data.message, null, () => addTextToScroll(gameUI, transientStringLine(data.message)));
+        showTransientString(data.message);
         if (data.message.trim() === OUT_OF_AMMO_TEXT) attackRequest?.noteOutOfAmmunition();
       },
 
@@ -19240,8 +19252,9 @@ async function main() {
         activeSpells: () => gameUI.agentActiveEnchantments().map((e) => ({ spellId: e.spellId, name: e.name, remaining: e.remaining, beneficial: e.beneficial, ...(e.statModType !== undefined ? { statModType: e.statModType, statModKey: e.statModKey, statModValue: e.statModValue } : {}) })),
         // VTank's buff items wait out their shared cooldown (the item's SharedCooldown → cooldown enchantment 0x8000 + id).
         cooldownRemaining: (id) => gameUI.agentCooldownRemaining(id),
-        // Side packs and foci sit in the container slots, not item slots (ACE Container.CountPackItems: !UseBackpackSlot).
-        freePackSlots: () => Math.max(0, playerState.itemsCapacity - playerState.inventory.getAll().filter((i) => (i.containerId === aceCharGuid || i.containerId === 0) && !heldIsContainer(i) && !playerState.equipment.getAll().some((e) => e.id === i.id)).length),
+        pickUpMainPackOnly: () => eraRules.inventoryPlacement === 'ac1999',
+        // The main pack alone. Side packs and foci sit in the container slots, not item slots (ACE Container.CountPackItems: !UseBackpackSlot).
+        freePackSlots: () => Math.max(0, playerState.itemsCapacity - mainPackNow().items),
         burdenPercent: () => agentBurdenPercent(gameUI['burdenCurrent'], gameUI['burdenMax']),
         cameraBoom: () => {
           const r = Number.isFinite(agentCameraBoom.min) ? { min: agentCameraBoom.min, max: agentCameraBoom.max } : null;
@@ -21735,11 +21748,13 @@ async function main() {
   // performance.now() at the callback: that one also counts however late the
   // callback ran, so evenly presented frames advanced the world unevenly.
   function animate(frameTime?: number) {
+    const callbackStart = performance.now();
     // TELEM.text-canvas-peak-source — first in the frame: every earlier task's DOM changes are settled (counters only).
-    noteTextCanvasFrame(frameTime ?? performance.now());
+    noteTextCanvasFrame(frameTime ?? callbackStart);
     requestAnimationFrame(animate);
     backgroundTicker.frame();
     frameStep(true, frameTime);
+    worldReporter?.frameCallback(performance.now() - callbackStart);
   }
 
   // VirindiTank's Show Nav Lines (scene/NavLines.ts): the automation window's loaded route drawn in the world,
@@ -22483,7 +22498,7 @@ async function main() {
                 + ` ${removed.slice(0, 8).map((r) => `0x${(r.guid >>> 0).toString(16)}:${r.reason}`).join(' ')}`);
             };
           }
-          // In a dungeon the expired are deleted only after a cell change of ours (ServerObjectManager.updateObjectMaint).
+          // In a dungeon the expired are deleted only on a cell change of ours (ServerObjectManager.updateObjectMaint).
           // (A walked-into sealed cell counts too, BUG.walkin-dungeon-objects-lost.)
           const maintViewer = objectLoadViewer();
           serverObjectManager.updateObjectMaint(objectCellLoaded, performance.now() / 1000,

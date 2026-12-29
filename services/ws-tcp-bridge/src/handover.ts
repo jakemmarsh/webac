@@ -35,6 +35,12 @@ export const HANDOVER_BIND_RETRY_MS = 5;
 /** And gives up after this long (the tab then resumes the usual way). */
 export const HANDOVER_BIND_MAX_MS = 3_000;
 
+/**
+ * At the drain's cut, a session whose tab asked for a ticket this recently is moving right now: the cut waits for it
+ * (the tab gives the new bridge 6 s to accept the ticket, SocketHandover HANDOVER_ADOPT_TIMEOUT_MS, then releases).
+ */
+export const HANDOVER_CUT_GRACE_MS = 8_000;
+
 /** Tab → old bridge: a ticket for this session. */
 export const HANDOVER_TICKET_REQUEST = 'handoverTicket';
 /** Tab → old bridge: the new bridge accepted the ticket; let go of the socket now. */
