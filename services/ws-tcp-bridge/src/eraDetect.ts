@@ -20,10 +20,16 @@
  * literal here; the overlay names its era and the era this probe finds for it
  * (CompatEntry.loginEra), and serverDirectory.withDetection keeps the
  * overlay's era when the probe answers that one.
+ *
+ * Every probe also tells WorldAnswers (worldProbe.ts) whether the world replied
+ * at all (BUG.launcher-online-world-answers-no-login). A world whose players
+ * got no reply is asked again before its TTL, with one login, and a silent one
+ * less and less often.
  */
 import type { Logger } from './log.js';
-import type { ProbeLogin } from './loginProbe.js';
+import type { LoginVerdict, ProbeLogin } from './loginProbe.js';
 import type { ServerEntry } from './serverList.js';
+import type { WorldAnswers } from './worldProbe.js';
 import { CLASSIC_ERA_NOTE, type CompatOverlay, NO_PROBE_ERAS, compatFor } from './serverCompat.js';
 
 export interface EraLiteral {
@@ -66,6 +72,8 @@ export interface EraDetectorOptions {
   literals?: readonly EraLiteral[];
   /** The era overlay (default SERVER_COMPAT); servers it names a never-probed era for (AC1999) are skipped. */
   compat?: CompatOverlay;
+  /** Which worlds answer logins: told of every probe, asked which to probe early and which to leave alone. */
+  answers?: WorldAnswers;
 }
 
 export class EraDetector {
@@ -103,10 +111,13 @@ export class EraDetector {
         if (overlayEra !== undefined && NO_PROBE_ERAS.has(overlayEra)) continue;
         if (online(s.id) === false) continue;
         const prev = this.get(s.id);
-        if (prev && this.now() - prev.at < DETECTION_TTL_MS) continue;
+        const known = prev !== undefined && this.now() - prev.at < DETECTION_TTL_MS;
+        if (known && !this.opts.answers?.suspect(s.id)) continue;
+        if (this.opts.answers && !this.opts.answers.probeDue(s.id)) continue;
         if (this.opts.busy?.(s)) continue;
         try {
-          await this.detect(s);
+          if (known) await this.ask(s, prev);
+          else await this.detect(s);
         } catch (err) {
           this.log('warn', 'era_probe_failed', { server: s.id, error: (err as Error).message });
         }
@@ -116,13 +127,27 @@ export class EraDetector {
     return this.inflight;
   }
 
+  /** One probe login, its reply or silence told to WorldAnswers. */
+  private async login(s: ServerEntry, address: string, version: string): Promise<LoginVerdict> {
+    const v = await this.opts.probe(address, s.port, version);
+    if (v.kind !== 'timeout' || v.replied) this.opts.answers?.replied(s.id);
+    else this.opts.answers?.probeUnanswered(s.id);
+    await this.sleep(PROBE_GAP_MS);
+    return v;
+  }
+
+  /** Does a world whose era is known still answer? One login with the version it takes; its era stands. */
+  private async ask(s: ServerEntry, known: Detection): Promise<void> {
+    const address = await this.opts.resolve(s.host);
+    if (address) await this.login(s, address, known.kind === 'era' ? known.version : this.literals[0].version);
+  }
+
   private async detect(s: ServerEntry): Promise<void> {
     const address = await this.opts.resolve(s.host);
     if (!address) return;
     let classicAce = false;
     for (const lit of this.literals) {
-      const v = await this.opts.probe(address, s.port, lit.version);
-      await this.sleep(PROBE_GAP_MS);
+      const v = await this.login(s, address, lit.version);
       if (v.kind === 'accepted') {
         const prev = this.get(s.id);
         this.results.set(s.id.toLowerCase(), { kind: 'era', era: lit.era, version: lit.version, note: lit.note ?? null, at: this.now() });

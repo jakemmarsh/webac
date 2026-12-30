@@ -22,6 +22,7 @@
  */
 import { rotateVector, type SeqV3, type SequenceFrame } from '../animation/SequenceFrame.js';
 import { headingOfQuat, quatForHeading } from '../world/Heading.js';
+import type { StickEnd, StickSource } from '../telemetry/StickLedger.js';
 import { StickyManager, type StickyRules } from '../world/RemotePhysics.js';
 
 export interface StickyTarget { pos: SeqV3; radius: number; height: number; /** Its teleport stamp: a new one ends the stick. */ teleportTs?: number }
@@ -39,6 +40,9 @@ export interface PlayerStickyHost {
   /** The object in the world; null: unknown, or no longer in it. */
   target(id: number): StickyTarget | null;
   cancelMoveTo(): void;
+  /** TELEM.unasked-move-stick — telemetry only. */
+  began?(source: StickSource, id: number): void;
+  ended?(why: StickEnd): void;
 }
 
 export class PlayerSticky {
@@ -60,14 +64,19 @@ export class PlayerSticky {
   get sticking(): boolean { return this.sticky.targetId !== 0; }
 
   /** CPhysicsObj::stick_to_object: only to an object we know. */
-  stickTo(id: number, nowS: number): void {
+  stickTo(id: number, nowS: number, source: StickSource = 'swing'): void {
     const t = id ? this.host.target(id) : null;
     if (!t) return;
     this.stamp = t.teleportTs;
     this.sticky.stickTo(id, t.radius, nowS, t.height);
+    this.host.began?.(source, id);
   }
 
-  unStick(): void { this.sticky.unStick(); }
+  unStick(why: StickEnd): void {
+    if (!this.sticking) return;
+    this.sticky.unStick();
+    this.host.ended?.(why);
+  }
 
   /**
    * One physics step: turns the body to its target and returns the offset (AC world axes) that replaces the motions'
@@ -75,7 +84,9 @@ export class PlayerSticky {
    */
   step(dt: number): { x: number; y: number } | null {
     if (!this.sticking) return null;
+    const id = this.sticky.targetId;
     this.sticky.updateTarget();
+    if (!this.sticking) this.host.ended?.(this.host.target(id) ? 'target_teleported' : 'target_gone');
     const heading = this.host.heading();
     if (!this.sticky.adjustOffset(this.frame, dt)) return null;
     const world = rotateVector(quatForHeading(heading), this.frame.origin);
@@ -84,7 +95,11 @@ export class PlayerSticky {
   }
 
   /** PositionManager::UseTime, after the frame's steps. */
-  useTime(nowS: number): void { this.sticky.useTime(nowS); }
+  useTime(nowS: number): void {
+    const was = this.sticking;
+    this.sticky.useTime(nowS);
+    if (was && !this.sticking) this.host.ended?.('timeout');
+  }
 
   private targetNow(id: number): StickyTarget | null {
     const t = this.host.target(id);

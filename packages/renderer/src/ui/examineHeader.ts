@@ -15,6 +15,7 @@
  */
 
 import { getObjectName, type ObjectNameSource } from '@ac/shared';
+import { UNNAMED_ITEM } from '../world/OpenContainerTracker.js';
 
 export interface ExamineSource extends Partial<ObjectNameSource> {
   iconId?: number;
@@ -54,7 +55,7 @@ export function examineHeldItem<T extends HeldItemSource>(
   guid: number, held: T | null | undefined, containerItems: Array<HeldItemSource & { guid: number }>,
 ): T | HeldItemSource | null {
   if (held) return held;
-  return containerItems.find((i) => i.guid === guid && i.name !== '???') ?? null;
+  return containerItems.find((i) => i.guid === guid && i.name !== UNNAMED_ITEM) ?? null;
 }
 
 /** PropertyString.Name. */

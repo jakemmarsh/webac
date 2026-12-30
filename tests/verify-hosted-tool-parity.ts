@@ -73,6 +73,8 @@ describe('the hosted connector has the CLI\'s tools', () => {
     expect((await run(t.c, 'ac_routines', { action: 'list' })).text).toBe('enkarta has no routines yet (start from: ac_routines action=example)');
     expect((await run(t.c, 'ac_routines', { action: 'set' })).isError).toBe(true);
     expect((await run(t.c, 'ac_routines', { action: 'validate', doc: '{"profiles":3}' })).isError).toBe(true);
+    // Without its wrapper: where to get the whole document (action=show without name=).
+    for (const action of ['validate', 'set']) expect((await run(t.c, 'ac_routines', { action, doc: JSON.stringify({ profiles: [EXAMPLE_HUNT_PROFILE] }) })).text).toContain('ac_routines action=show without name=');
     const doc = { ...emptyRoutineDoc('26d9ec3d', 'enkarta'), profiles: [EXAMPLE_HUNT_PROFILE] };
     const set = await run(t.c, 'ac_routines', { action: 'set', doc: JSON.stringify(doc) });
     expect(set.isError).toBeUndefined();

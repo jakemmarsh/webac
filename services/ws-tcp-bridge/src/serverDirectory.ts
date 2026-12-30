@@ -12,7 +12,10 @@
  *     accepts (eraDetect.ts) where the overlay names none,
  *   - for the worlds TreeStats does not watch (AC1999), `online` from the
  *     bridge's own reachability probe (worldProbe.ts); their population
- *     stays null, since no source reports it.
+ *     stays null, since no source reports it,
+ *   - `notAnswering` for a world that has answered none of its recent logins
+ *     (worldProbe.ts WorldAnswers): TreeStats' `online` is not a login, and
+ *     FrostfACE was listed online for days while it answered none.
  *
  * Both feeds are fetched server-side and cached (refresh ~5 min) so browsers
  * never hit TreeStats directly, and a feed failure keeps the last good copy.
@@ -21,7 +24,7 @@ import type { Logger } from './log.js';
 import type { FetchText, ServerEntry } from './serverList.js';
 import { type Compat, type CompatEntry, type CompatOverlay, type PerIpLimits, NO_AUTOMATION_LAUNCHER_LINE, NO_AUTOMATION_NOTE, NO_AUTOMATION_POLICY, NO_PROBE_ERAS, SERVER_COMPAT, compatFor } from './serverCompat.js';
 import type { Detection, EraDetector } from './eraDetect.js';
-import type { WorldReachability } from './worldProbe.js';
+import type { WorldAnswers, WorldReachability } from './worldProbe.js';
 
 export const TREESTATS_STATUS_URL = 'https://servers.treestats.net/api/servers/';
 export const TREESTATS_COUNTS_URL = 'https://treestats.net/player_counts-latest.json';
@@ -64,6 +67,12 @@ export interface DirectoryEntry {
    * chip. Every other row is as it was (no field).
    */
   automation?: { policy: string; note: string };
+  /**
+   * BUG.launcher-online-world-answers-no-login — present (true) only on a world that is not known to be
+   * offline, could be entered, and has answered none of its recent logins. Not "offline": the bridge can't
+   * tell a server that is down from one that blocks it.
+   */
+  notAnswering?: true;
 }
 
 export interface DirectoryBody {
@@ -103,10 +112,11 @@ export function parsePlayerCounts(json: unknown): Map<string, PlayerCount> {
 
 /**
  * Sort order of the world list: online worlds by population (unknown counts
- * as 0) then name; worlds with unknown status next; offline last, by name.
+ * as 0) then name; worlds with unknown status next; then those that answer
+ * no login; offline last, by name.
  */
 export function compareEntries(a: DirectoryEntry, b: DirectoryEntry): number {
-  const rank = (e: DirectoryEntry) => (e.online === true ? 0 : e.online === null ? 1 : 2);
+  const rank = (e: DirectoryEntry) => (e.online === false ? 3 : e.notAnswering ? 2 : e.online === null ? 1 : 0);
   return rank(a) - rank(b)
     || (b.population ?? 0) - (a.population ?? 0)
     || a.name.localeCompare(b.name, 'en', { sensitivity: 'base' });
@@ -153,6 +163,8 @@ export function buildDirectory(
     now: number; compat?: CompatOverlay; detected?: (id: string) => Detection | undefined; egressWorlds?: ReadonlySet<string>;
     /** The bridge's own reachability probe (worldProbe.ts), for a world the status feed has no row for. */
     reachable?: (id: string) => ServerStatus | undefined;
+    /** The world has answered none of its recent logins (WorldAnswers.silent). */
+    silent?: (id: string) => boolean;
     /** Worlds where automation is off (serverCompat.parseNoAutomationServers; lower-case ids). Absent: none. */
     noAutomation?: ReadonlySet<string>;
   },
@@ -194,6 +206,7 @@ export function buildDirectory(
       compatWarning: c.compat === 'incompatible' ? null : warning ?? null,
       perIpLimits: c.perIpLimits ? { ...c.perIpLimits } : null,
       ...(noAutomation ? { automation: { policy: NO_AUTOMATION_POLICY, note: NO_AUTOMATION_NOTE } } : {}),
+      ...(online !== false && c.compat !== 'incompatible' && opts.silent?.(s.id) ? { notAnswering: true as const } : {}),
     };
   });
   return entries.sort(compareEntries);
@@ -215,6 +228,8 @@ export interface ServerDirectoryOptions {
   egressWorlds?: ReadonlySet<string>;
   /** Reachability of the never-probed worlds (AC1999; worldProbe.ts), swept after each refresh. */
   reachability?: WorldReachability;
+  /** Which worlds answer logins (worldProbe.ts), fed by the sessions, the detector and the reachability probe. */
+  answers?: WorldAnswers;
   /** Worlds where automation is off (BridgeConfig.noAutomationServers): their rows say so. */
   noAutomation?: ReadonlySet<string>;
 }
@@ -233,6 +248,9 @@ export class ServerDirectory {
     this.now = opts.now ?? Date.now;
     this.log = opts.log ?? (() => {});
   }
+
+  /** Where the bridge's sessions report which worlds answer (server.ts). */
+  get answers(): WorldAnswers | undefined { return this.opts.answers; }
 
   /** First refresh in the background, then every refreshMs. Never throws. */
   start(): void {
@@ -317,6 +335,7 @@ export class ServerDirectory {
       servers: buildDirectory(this.opts.servers(), this.status, this.counts, {
         now: this.now(), compat: this.opts.compat, detected: this.opts.detector && ((id) => this.opts.detector!.get(id)), egressWorlds: this.opts.egressWorlds,
         reachable: this.opts.reachability && ((id) => this.opts.reachability!.get(id)),
+        silent: this.opts.answers && ((id) => this.opts.answers!.silent(id)),
         noAutomation: this.opts.noAutomation,
       }),
     };

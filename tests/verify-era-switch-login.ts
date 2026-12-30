@@ -43,7 +43,7 @@ const ROWS = {
     registration: 'Register on the website first.', registrationUrl: 'https://reefcull.example.org/register',
   },
   dm: { id: '394C58D0-885D-466B-B17F-D7E0B96FE3E2', name: 'Seedsow', emu: 'GDLE', online: true, compat: 'beta', era: 'classic-dereth-1-0' },
-  dmAce: { id: '4db379b0-587a-4775-9b7f-879e0f15ba4b', name: 'Dekarutide', emu: 'ACE', online: true, compat: 'beta', era: 'classicace-customdm' },
+  dmAce: { id: '4db379b0-587a-4775-9b7f-879e0f15ba4b', name: 'Dekarutide', emu: 'ACE', online: true, compat: 'beta', era: 'classicace-customdm', notAnswering: true },
   ac1999: {
     id: 'ac1999', name: 'AC1999', emu: 'AC1999', online: true, compat: 'beta', era: 'ac1999-retail',
     compatWarning: "Existing accounts only: webAC can't create new ones here yet.", perIpLimits: { accounts: 2, sessions: 2 },

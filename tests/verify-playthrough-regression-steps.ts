@@ -9,7 +9,7 @@ import {
 } from '../tools/lib/playthrough.ts';
 import { judgePackDropped,
   type ChargenPoll, type GridCell, type GridState, type MoveSample, ADMIN_COMMANDS, judgeMainPackDrop, REGRESSION_STEP_IDS, RETAIL_COAST_PER_MPS,
-  bottomRowAt, capacityBarFraction, coastFromSamples, fillNeeded, freeShortcutSlot, judgeChargenWait, judgeCoast, judgeMeter,
+  bottomRowAt, capacityBarFraction, coastFromSamples, fillNeeded, freeShortcutSlot, heldPastLanding, judgeChargenWait, judgeCoast, judgeMeter,
   judgeOptionDefaults, judgeScrollKept, judgeShortcutIcon, lastWield, optionDefaultsFor, optionDefaultsStep, parseWieldLine, pickDragPair,
   regressionSteps, rowOf, scrollTargetFor, shieldRelogStep, structureBarFraction, usedTool, sidePackFiller, visibleRowsOf, withRegressionSteps,
   WALK_SHORT_METRES, WALK_SHORT_MIN_MOVED, WALK_SHORT_TRIES, WALK_BEARINGS, judgeWalk, nextWalkPlan, openWaysFrom, pointAlong, walkPlan, walkShortStep, shortcutTrayRefusal,
@@ -288,6 +288,15 @@ describe('running-jump-coast: the coast after landing (BUG.remote-running-jump-s
     expect(c.coast).toBeGreaterThan(2.0);
     expect(c.coast).toBeLessThan(2.25);
     expect(judgeCoast(c)).toEqual([]);
+  });
+  // The a7a3ab62204e gate (AC1999, uphill): a 50 ms hop, W held 1.5 s past it, "coasted 11.57 m".
+  it('a hop that landed before W was let go is jumped again, not judged', () => {
+    const hop = jump(5.7, { air: 0.05 });
+    const land = hop.find((s, i) => s.g && i > 0 && !hop[i - 1].g)!.t;
+    expect(heldPastLanding(hop, 1400, land + 1500)).toMatch(/^W was let go 1500 ms after a \d+ ms hop had landed .*: run it again$/);
+    expect(heldPastLanding(hop, 1400, land - 10)).toBeNull();
+    expect(heldPastLanding(jump(6.5), 1400, 1700)).toBeNull();
+    expect(heldPastLanding(hop.filter((s) => s.g), 1400, 9999)).toBeNull();
   });
   // The frames of a Dark Majesty run (2026-12-24): a 334 ms stall at the takeoff, then 1.95 m caught up in 13 ms.
   it('a stall that ends in a catch-up frame is not a 147 m/s landing', () => {

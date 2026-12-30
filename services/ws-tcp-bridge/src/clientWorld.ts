@@ -615,6 +615,8 @@ export const PORTAL_ARRIVAL_HELD_ENDS = ['unhidden', 'teleport', 'left_world'] a
  * two MoveToStates), `mts5` / `ap5` (sent in the last 5 s), `moveMs`, `ctl`, `keyHeld`, `smType` / `smFwd` / `smMs` (the server's
  * last movement of our own body) and `castMs` (renderer UNASKED_MOVE has the reading).
  * TELEM.unasked-move-own-moveto (2026-12-27): `ownMove`, the last MoveTo / TurnTo the server ordered of our own body.
+ * TELEM.unasked-move-stick (2026-12-29): `stick` (the last sticky hold of our body), `keyMs`, `resume` / `resumeMts` (a run
+ * the page's held keys resumed with no MoveToState; renderer telemetry/StickLedger.ts).
  * TELEM.unasked-move-stood-why (2026-12-22): `stood` / `stoodMs` / `stoodAgo` (renderer telemetry/StandLedger.ts: the
  * last 300 ms+ in which the page's body stood though its commands asked it to move: cause letters + ms, total, ms since).
  * TELEM.unasked-move-stop-overshoot (2026-12-22): `bodyTo` / `bodyDist` (m from the page's body just before the
@@ -897,11 +899,17 @@ export interface ClientPortalUnaskedMoveEvent extends WorldIds {
   moveMs: number | null;
   ctl: boolean | null;
   keyHeld: boolean | null;
+  /** TELEM.unasked-move-stick — ms the longest listed key has been held; [ms, m] of an unannounced resumed run, now and at the last MoveToState. */
+  keyMs: number | null;
+  resume: [number, number | null] | null;
+  resumeMts: [number, number | null] | null;
   smType: number | null;
   smFwd: number | null;
   smMs: number | null;
   /** TELEM.unasked-move-own-moveto — [type, ms, m to the target, end, ms since the end, m moved]. */
   ownMove: [number, number, number | null, typeof PORTAL_MOVE_ENDS[number] | null, number | null, number | null] | null;
+  /** TELEM.unasked-move-stick — [source, ms, ms since the end, why, m moved, m to the target, m the target is off its server place, ms since that]. */
+  stick: [typeof PORTAL_STICK_SOURCES[number], number, number | null, typeof PORTAL_STICK_ENDS[number] | null, number | null, number | null, number | null, number | null] | null;
   castMs: number | null;
   /** TELEM.unasked-move-stood-why (2026-12-22) — renderer StandLedger: why our body last stood though asked to move, for how long, ms since. */
   stood: string | null;
@@ -1013,6 +1021,21 @@ function ownMove(v: unknown): ClientPortalUnaskedMoveEvent['ownMove'] {
   return type === null || ms === null ? null
     : [type, ms, metres(v[2], 100_000, 1), pick(v[3], PORTAL_MOVE_ENDS), uint(v[4], 86_400_000), metres(v[5], 100_000, 1)];
 }
+/** TELEM.unasked-move-stick — renderer StickLedger STICK_SOURCES / STICK_ENDS. */
+export const PORTAL_STICK_SOURCES = ['arrival', 'swing'] as const;
+export const PORTAL_STICK_ENDS = ['timeout', 'action_done', 'server_motion', 'new_move', 'target_gone', 'target_teleported', 'teleport', 'death', 'left_world'] as const;
+/** A source and an age, or nothing. */
+function stick(v: unknown): ClientPortalUnaskedMoveEvent['stick'] {
+  if (!Array.isArray(v) || v.length !== 8) return null;
+  const source = pick(v[0], PORTAL_STICK_SOURCES), ms = uint(v[1], 86_400_000);
+  return source === null || ms === null ? null
+    : [source, ms, uint(v[2], 86_400_000), pick(v[3], PORTAL_STICK_ENDS), metres(v[4], 100_000, 1), metres(v[5], 100_000, 1), metres(v[6], 100_000, 1), uint(v[7], 86_400_000)];
+}
+function resumedRun(v: unknown): [number, number | null] | null {
+  if (!Array.isArray(v) || v.length !== 2) return null;
+  const ms = uint(v[0], 86_400_000);
+  return ms === null ? null : [ms, metres(v[1], 100_000, 1)];
+}
 /** TELEM.unasked-move-landing — [m, m, m]; anything else is null. */
 function landing(v: unknown): ClientPortalUnaskedMoveEvent['land'] {
   if (!Array.isArray(v) || v.length !== 3) return null;
@@ -1081,10 +1104,14 @@ function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, 
       moveMs: uint(b.moveMs, 86_400_000),
       ctl: bool(b.ctl),
       keyHeld: bool(b.keyHeld),
+      keyMs: uint(b.keyMs, 86_400_000),
+      resume: resumedRun(b.resume),
+      resumeMts: resumedRun(b.resumeMts),
       smType: uint(b.smType, 255),
       smFwd: uint(b.smFwd, 0xffff),
       smMs: uint(b.smMs, 86_400_000),
       ownMove: ownMove(b.ownMove),
+      stick: stick(b.stick),
       castMs: uint(b.castMs, 86_400_000),
       stood: match(b.stood, STOOD_CODE),
       stoodMs: uint(b.stoodMs, 999_999),

@@ -30,11 +30,11 @@ import type { ElementDesc } from '@ac/dat-parser/file-types/LayoutDesc.js';
 import { charselHighlightSlices, charselRowState } from '../ui/CharselListRows.js';
 import { descRef } from '../ui/DatTextStyle.js';
 import {
-  type World, type WorldDirectory, connectUrlFor, parseCustomBridge, probeCustomBridge, worldEnterBlock, worldRegistrationText,
+  NOT_ANSWERING_NOTE, NOT_ANSWERING_ROW, type World, type WorldDirectory, connectUrlFor, parseCustomBridge, probeCustomBridge, worldEnterBlock, worldRegistrationText,
 } from './worldDirectory.js';
 import { matchUrlWorld } from './urlLogin.js';
 import { loadFavoriteWorlds, loadRememberedLogin, saveFavoriteWorlds, saveRememberedLogin, worldKeyOf, type RememberedLogin } from './launcherStorage.js';
-import { WORLD_LIST_BACKGROUND_RETRY_MS, WORLD_LIST_RETRY_DELAYS_MS } from '../session/RetryPolicy.js';
+import { WORLD_LIST_BACKGROUND_RETRY_MS, WORLD_LIST_RETRY_DELAYS_MS, WORLD_LIST_SILENT_REFRESH_MS } from '../session/RetryPolicy.js';
 import { sharedDoubleClick } from '../ui/DoubleClickAcrossRedraw.js';
 
 export const CHARSEL_LAYOUT = 0x21000004;
@@ -425,6 +425,7 @@ export class LauncherScreen {
           const dir = await this.opts.loadDirectory();
           if (gen !== this.loadGen || this.done) return;
           this.finishLoad(this.applyDirectory(dir));
+          this.watchSilentWorlds(gen);
           return;
         } catch (err) {
           lastErr = err;
@@ -452,6 +453,7 @@ export class LauncherScreen {
         (dir) => {
           if (gen !== this.loadGen || this.done) return;
           this.finishLoad(this.applyDirectory(dir));
+          this.watchSilentWorlds(gen);
         },
         () => {
           if (gen !== this.loadGen || this.done) return;
@@ -459,6 +461,26 @@ export class LauncherScreen {
         },
       );
     }, this.opts.backgroundRetryMs ?? WORLD_LIST_BACKGROUND_RETRY_MS);
+  }
+
+  /**
+   * While a listed world answers no login: load the list again every WORLD_LIST_SILENT_REFRESH_MS, so the note
+   * clears by itself. The list stays as it is when a load fails; the selection and the scroll stay either way.
+   */
+  private watchSilentWorlds(gen: number): void {
+    if (this.done || !this.worlds.some((w) => w.notAnswering)) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      if (gen !== this.loadGen || this.done) return;
+      if (document.visibilityState === 'hidden') { this.watchSilentWorlds(gen); return; }
+      void this.opts.loadDirectory().then((dir) => {
+        if (gen !== this.loadGen || this.done) return;
+        const key = this.selected ? worldKeyOf(this.selected) : null;
+        this.applyDirectory(dir);
+        this.selected = this.worlds.find((w) => worldKeyOf(w) === key) ?? this.selected;
+        this.refresh();
+      }, () => { /* the list on screen stays */ }).then(() => { if (gen === this.loadGen) this.watchSilentWorlds(gen); });
+    }, WORLD_LIST_SILENT_REFRESH_MS);
   }
 
   /** Take a loaded directory in; returns the `?world=` link's world to select, if any. */
@@ -483,6 +505,7 @@ export class LauncherScreen {
     }
     if (!this.selected) {
       this.selected = this.worlds.find((w) => key !== null && worldKeyOf(w) === key)
+        ?? this.orderedWorlds.find((w) => worldEnterBlock(w) === null && !w.notAnswering)
         ?? this.orderedWorlds.find((w) => worldEnterBlock(w) === null)
         ?? this.orderedWorlds[0] ?? null;
     }
@@ -831,10 +854,12 @@ export class LauncherScreen {
       const dot = document.createElement('span');
       dot.className = 'launcher-dot';
       Object.assign(dot.style, { position: 'relative', flex: '0 0 9px', width: '9px', height: '9px', backgroundSize: '100% 100%' });
-      if (w.online !== null) {
-        const u = this.listTex(w.online ? 0x06004d17 : 0x06004d19);
+      // A world that answers no login has the offline bullet, whatever its listed status.
+      const up = w.notAnswering ? false : w.online;
+      if (up !== null) {
+        const u = this.listTex(up ? 0x06004d17 : 0x06004d19);
         if (u) dot.style.backgroundImage = `url(${u})`;
-        dot.dataset.online = String(w.online);
+        dot.dataset.online = String(up);
       }
       row.appendChild(dot);
 
@@ -845,7 +870,7 @@ export class LauncherScreen {
       nameBox.appendChild(name);
       row.appendChild(nameBox);
 
-      const popText = w.online === false ? 'offline' : w.population !== null ? String(w.population) : '';
+      const popText = w.online === false ? 'offline' : w.notAnswering ? NOT_ANSWERING_ROW : w.population !== null ? String(w.population) : '';
       if (popText) {
         const pop = this.kit.text(popText, LAUNCHER_TEXT.body, { state, color: selected ? undefined : this.dim });
         pop.style.position = 'relative';
@@ -959,7 +984,8 @@ export class LauncherScreen {
     const chip = (text: string, color: string | undefined): void => { meta.appendChild(this.kit.text(text, LAUNCHER_TEXT.body, { color })); };
     if (w.emu) chip(w.emu, this.dim);
     if (w.type) chip(w.type, this.dim);
-    if (w.online === true) chip(w.population !== null ? `${w.population} online` : 'Online', this.kit.onlineColor);
+    if (w.notAnswering) chip('Not answering', this.warn);
+    else if (w.online === true) chip(w.population !== null ? `${w.population} online` : 'Online', this.kit.onlineColor);
     else if (w.online === false) chip('Offline', this.dim);
     if (w.compat !== 'ok' && w.compatNote) chip(w.compatNote, this.warn);
     // POLICY.no-automation-worlds: the world's operators forbid automation, so webAC's macros and AI tools are off there (its information tools are not).
@@ -1001,6 +1027,9 @@ export class LauncherScreen {
       // Nobody can play there from webAC (e.g. a VPN check that refuses the
       // bridge): say so where the new-player hint goes, before ENTER is tried.
       body.appendChild(para(w.compatReason ?? "This world can't be played from webAC.", 2, this.warn, 'launcher-hint launcher-blocked'));
+    } else if (w.notAnswering) {
+      // BUG.launcher-online-world-answers-no-login: said before ENTER, which still works.
+      body.appendChild(para(NOT_ANSWERING_NOTE, 2, this.warn, 'launcher-hint launcher-not-answering'));
     } else if (w.compatWarning) {
       // Enterable, but something a newcomer expects doesn't work from webAC
       // (AC1999: no new accounts, its per-address cap): warn where the

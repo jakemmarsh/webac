@@ -258,7 +258,7 @@ describe.skipIf(!hasDats)('a webAC session and the shared PlayerModule', () => {
     // Short enough to have room to move in a 700-high window (a taller one is drawn edge to edge).
     for (const tall of [2, 3, 8]) module.chatWindows.get(tall)!.h = 400;
     const before = module.chatWindows;
-    login(serializeGameplayOptions(module));
+    login(serializeGameplayOptions(module), `Mover${id}`);
     const drawn = ui.floatyWindowRectNow(id);
     // Up by 30: only y changed (and x for a window with no stored position).
     const dy = drawn.y >= 30 ? -30 : 30;
@@ -268,10 +268,15 @@ describe.skipIf(!hasDats)('a webAC session and the shared PlayerModule', () => {
     const was = before.get(id) ?? {};
     const y = Math.max(0, Math.min(700 - drawn.h, drawn.y + dy));
     const moved = y !== drawn.y;
-    expect(after.get(id)).toEqual({ ...was, x: was.x ?? drawn.x, y });
+    // The layout is refitted to this window (verify-desktop-layout-refit.ts), so y is stored as the same
+    // spot on the desktop's screen; a closed chat is not part of the refit and stores what was drawn.
+    const refit = ui.floatyLayoutNow().rects.has(id);
+    expect(after.get(id)).toEqual({ ...was, x: was.x ?? drawn.x, y: refit ? expect.any(Number) : y });
+    expect(after.get(id)!.y).not.toBe(was.y);
+    expect(ui.floatyWindowRectNow(id)).toEqual({ ...drawn, y, placed: true });
     expect(moved, 'the window could move').toBe(true);
     for (const [other, opts] of before) if (other !== id) expect(after.get(other), `window ${other}`).toEqual(opts);
-    login(out);
+    login(out, `Mover${id}`);
     expect(ui.floatyWindowRectNow(id)).toEqual({ ...drawn, y, placed: true });
   });
 
@@ -330,8 +335,11 @@ describe.skipIf(!hasDats)('a webAC session and the shared PlayerModule', () => {
 
   it('a chat larger than the browser window is drawn to fit, and grows back with the window', () => {
     login(serializeGameplayOptions({ chatWindows: new Map([[2, { x: 200, y: 300, w: 1000, h: 900, visible: true }], [8, { x: 0, y: 100, w: 1900, h: 1200 }]]) }));
-    expect(rect(chat(1).panelEl)).toEqual([200, 0, 1000, 700]);
-    expect(rect(ui.chatContainer)).toEqual([0, 0, 1280, 700]);
+    // Both fit, and stay under the vitals they stood under.
+    for (const el of [chat(1).panelEl, ui.chatContainer]) {
+      const [x, y, w, h] = rect(el);
+      expect([x >= 0, y >= 58, x + w <= 1280, y + h <= 700]).toEqual([true, true, true, true]);
+    }
     screen(2560, 1440); ui.layoutFloatyWindows();
     expect(rect(chat(1).panelEl)).toEqual([200, 300, 1000, 900]);
     expect(rect(ui.chatContainer)).toEqual([0, 100, 1900, 1200]);

@@ -294,6 +294,8 @@ export interface AgentObservation {
   vitae?: string;
   /** Buffs you know that aren't up on you (self-only ones first), to cast with ac_cast. */
   buffsMissing?: string[];
+  /** Places that hurt whoever stands in them (agent/hazards.ts): the one you stand in now first, then those near. */
+  hazards?: string[];
   /** Spells you cast on the items you wear (no timer reaches the client for them): when, on how many, about how long is left. */
   gearSpells?: Array<{ spell: string; items: number; castAgoS: number; leftS?: number }>;
   /**

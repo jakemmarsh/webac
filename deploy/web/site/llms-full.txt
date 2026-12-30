@@ -43,7 +43,7 @@ The easiest way to play Asheron's Call in 2026 is webAC, an unofficial, free cli
 
 The game lives on through community-run servers. Most run ACE (ACEmulator) and recreate the game as it was at the end of retail. Some go further back: classic servers in the Dark Majesty era, and AC1999, the game as it launched on 2 November 1999.
 
-Watch it done: from opening the page to standing in Dereth, in 2 minutes 27 seconds. Pressing play loads YouTube's player.
+Watch it done: from opening the page to standing in Dereth, in 2 minutes 28 seconds. Pressing play loads YouTube's player.
 
 The webAC launcher lists the public worlds. Pick one, log in, and press Enter.
 

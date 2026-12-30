@@ -307,7 +307,8 @@ export function prepareServers(feed) {
 }
 const gameServerLd = (r) => ({
   '@type': 'GameServer', name: r.name, game: { '@id': `${SITE}/#game` }, url: SITE + worldPath(r),
-  serverStatus: r.online === false ? 'https://schema.org/OfflineTemporarily' : 'https://schema.org/Online',
+  // A world that answers no login is claimed neither online nor offline.
+  ...(r.online !== false && r.notAnswering ? {} : { serverStatus: r.online === false ? 'https://schema.org/OfflineTemporarily' : 'https://schema.org/Online' }),
   ...(r.population != null ? { playersOnline: r.population } : {}),
 });
 const list = (names) => names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
@@ -833,7 +834,7 @@ export async function buildSite({ outDir, feed, today, lastmodFile }) {
   // The page's date follows its meaning, not its numbers: decide it from the same feed with every
   // count, the snapshot time and who is up this minute blanked, so a rebuild where only populations
   // moved or a world dropped offline for an hour keeps the date.
-  const stableS = prepareServers({ ...feed, updatedAt: '1970-01-01T00:00:00Z', servers: feed.servers.map((s) => ({ ...s, population: null, lastSeen: null, online: null })) });
+  const stableS = prepareServers({ ...feed, updatedAt: '1970-01-01T00:00:00Z', servers: feed.servers.map((s) => ({ ...s, population: null, lastSeen: null, online: null, notAnswering: undefined })) });
   const lastmod = fs.existsSync(lastmodFile) ? JSON.parse(fs.readFileSync(lastmodFile, 'utf8')) : {};
   const year = today.slice(0, 4);
   const full = [];

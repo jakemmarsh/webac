@@ -39,6 +39,7 @@ import {
   type PlanSpell,
   type Stance,
 } from '@ac/shared';
+import type { RechargeMark } from './attackStarve.ts';
 import { itemSpellId, mustWield, outOfMana, useRequirementProblem } from './itemUse.ts';
 import { pctBelowText } from '../format.ts';
 
@@ -125,7 +126,8 @@ export interface RechargeInput {
   manaCost?: (spellId: number) => number | undefined;
 }
 
-export type RechargeAction =
+/** `mark`: the setting this recharge is for, with its value. */
+export type RechargeAction = { mark?: RechargeMark } & (
   | { kind: 'cast'; spell: PlanSpell; why: string; target?: number }
   /**
    * A carried item used from the pack. `onYou`: a healing kit, used with you as its target; otherwise (food, a potion, an
@@ -134,7 +136,7 @@ export type RechargeAction =
   | { kind: 'use'; item: PlanItem; why: string; onYou?: boolean }
   /** A caster item's own spell, used on you (no target) or a fellow, in magic mode; `wield`: it must be wielded first. */
   | { kind: 'item'; item: PlanItem; spellName: string; wield: boolean; why: string; target?: number }
-  | { kind: 'stance'; to: Stance; why: string };
+  | { kind: 'stance'; to: Stance; why: string });
 
 // ── RechargeHandlerSet (USD default, docs §3) ──
 
@@ -526,21 +528,22 @@ function helperAction(ctx: Ctx): RechargeAction | null {
     const range = num(settings, `HelperDistance${VITAL_SUFFIX[v]}`);
     for (const f of fellows) {
       if (f.distance > range || f[v].max <= 0 || pct(f[v]) >= at) continue;
+      const mark: RechargeMark = { vital: v, setting: `Recharge-Helper-${VITAL_SUFFIX[v]}`, level: at, was: Math.floor(pct(f[v])), fellow: f.name };
       // UseHealersHeart: an Items-tab caster that heals another goes first (MOSS TryHealersHeart).
       if (v === 'health' && bool(settings, 'UseHealersHeart')) {
         const heart = bestItem(ctx, 'heal', false, 'health');
         if (heart) {
           const why = `${f.name} health ${pctBelowText(pct(f.health), at)} < ${at}% (Recharge-Helper-HitP): ${heart.item.name} (UseHealersHeart)`;
-          if (mustWield(heart.item) && !heart.item.equipped) return itemAction(heart.item, heart.fam, why, f.guid);
-          if (stance !== 'magic') return { kind: 'stance', to: 'magic', why: `${why} needs magic stance` };
-          return itemAction(heart.item, heart.fam, why, f.guid);
+          if (mustWield(heart.item) && !heart.item.equipped) return { ...itemAction(heart.item, heart.fam, why, f.guid), mark };
+          if (stance !== 'magic') return { kind: 'stance', to: 'magic', why: `${why} needs magic stance`, mark };
+          return { ...itemAction(heart.item, heart.fam, why, f.guid), mark };
         }
       }
       const pick = bestSpell(ctx, BOOST_KIND[v], false) ?? bestSpell(ctx, 'infuse', false, v);
       if (!pick) continue;
       const why = `${f.name} ${v} ${pctBelowText(pct(f[v]), at)} < ${at}% (Recharge-Helper-${VITAL_SUFFIX[v]})`;
-      if (stance !== 'magic') return { kind: 'stance', to: 'magic', why: `${why}: ${pick.spell.name} needs magic stance` };
-      return { kind: 'cast', spell: pick.spell, target: f.guid, why: `${why}: ${pick.spell.name}` };
+      if (stance !== 'magic') return { kind: 'stance', to: 'magic', why: `${why}: ${pick.spell.name} needs magic stance`, mark };
+      return { kind: 'cast', spell: pick.spell, target: f.guid, why: `${why}: ${pick.spell.name}`, mark };
     }
   }
   return null;
@@ -576,10 +579,11 @@ export function planRecharge(input: RechargeInput): RechargeAction | null {
     const why = boosted
       ? `${v} ${fmt(p)}, within ${boost} points of ${level}% (${name}; recharge boost, RechargeBoostAmount)`
       : `${v} ${pctBelowText(p, level)} < ${level}% (${name})`;
+    const mark: RechargeMark = { vital: v, setting: name, level, was: Math.floor(p) };
     for (const r of RECHARGE_HANDLER_SET) {
       if (r.vital !== v || r.magic !== magic || p < r.minPct || p > r.maxPct) continue;
       const a = tryRow(ctx, r, why);
-      if (a) return a;
+      if (a) return { ...a, mark };
     }
     // Beyond VTank: the spell that restores it is known but the pack has no components for it, and nothing else here
     // does. VTank then stands and waits; a kit under MinimumHealKitSuccessChance is a roll worth taking (each failed one
@@ -587,7 +591,7 @@ export function planRecharge(input: RechargeInput): RechargeAction | null {
     const unpaid = input.unpaid?.length && !restoringSpell(v, input) ? restoringSpell(v, { ...input, spells: input.unpaid }) : null;
     const kits = unpaid && RECHARGE_HANDLER_SET.find((r) => r.vital === v && r.magic === magic && r.handler === 'Kit Recharge');
     const kit = kits && tryRow(ctx, kits, `${why}; no components for ${unpaid.name}, so a kit under MinimumHealKitSuccessChance`, true);
-    if (kit) return kit;
+    if (kit) return { ...kit, mark };
   }
   return helperAction(ctx);
 }

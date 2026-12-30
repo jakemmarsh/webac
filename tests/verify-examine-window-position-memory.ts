@@ -142,7 +142,7 @@ describe('examine window position (real GameUI, recording layout renderer)', () 
     }
   });
 
-  it('a smaller browser window clamps a moved examine window back on screen; growing it back returns it', () => {
+  it('a smaller browser window draws a moved examine window on screen, beside the panels window it stood clear of; growing it back returns it', () => {
     ui.showExaminationWindow(itemView());
     drag(win, ui.examinePanelHandle.elements.get(E.title), 5000, 0);
     const moved = pos(ui.examinePanel);
@@ -150,10 +150,10 @@ describe('examine window position (real GameUI, recording layout renderer)', () 
     win.happyDOM.setWindowSize({ width: 1000, height: 700 });
     try {
       ui.layoutFloatyWindows();
-      expect(pos(ui.examinePanel).x).toBe(1000 - E.design.w);
-      // Opening on the small screen clamps the stored spot too.
+      expect(pos(ui.examinePanel).x).toBe(1000 - 310 - E.design.w);
+      // Opening on the small screen lands there too.
       ui.showExaminationWindow(itemView());
-      expect(pos(ui.examinePanel).x).toBe(1000 - E.design.w);
+      expect(pos(ui.examinePanel).x).toBe(1000 - 310 - E.design.w);
     } finally {
       win.happyDOM.setWindowSize({ width: W, height: H });
     }
@@ -161,7 +161,7 @@ describe('examine window position (real GameUI, recording layout renderer)', () 
     expect(pos(ui.examinePanel)).toEqual(moved);
   });
 
-  it('sweep: a moved transaction dock (WindowID 6) is clamped back on screen too; an unmoved, centred one is left alone', () => {
+  it('sweep: a moved transaction dock (WindowID 6) is brought back on screen too; an unmoved, centred one is left alone', () => {
     const host = win.document.createElement('div');
     host.dataset.dockPanel = 'vendor';
     Object.assign(host.style, { position: 'absolute', left: '900px', top: '700px', width: '610px', height: '120px' });
@@ -170,7 +170,9 @@ describe('examine window position (real GameUI, recording layout renderer)', () 
     win.happyDOM.setWindowSize({ width: 1000, height: 700 });
     try {
       ui.layoutFloatyWindows();
-      expect(pos(host)).toEqual({ x: 1000 - 610, y: 700 - 120 });
+      const at = ui.floatyWindowRectNow(6);
+      expect(pos(host)).toEqual({ x: at.x, y: at.y });
+      expect([at.x >= 0, at.x + at.w <= 1000, at.y]).toEqual([true, true, 700 - 120]);
     } finally {
       win.happyDOM.setWindowSize({ width: W, height: H });
     }

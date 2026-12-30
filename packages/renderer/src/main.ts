@@ -81,7 +81,6 @@ import { ChatPoseTable } from '@ac/dat-parser/file-types/ChatPoseTable.js';
 import { ContractTable } from '@ac/dat-parser/file-types/ContractTable.js';
 import { GeneratorTable } from '@ac/dat-parser/file-types/GeneratorTable.js';
 import { PhysicsScript, PhysicsScriptTable } from '@ac/dat-parser/file-types/PhysicsScript.js';
-import { NameFilterTable } from '@ac/dat-parser/file-types/NameFilterTable.js';
 import { TabooTable } from '@ac/dat-parser/file-types/TabooTable.js';
 import { ParticleEmitterInfo } from '@ac/dat-parser/file-types/ParticleEmitterInfo.js';
 import { PhysicsScriptPlayer } from './effects/PhysicsScriptPlayer.js';
@@ -172,6 +171,8 @@ let agentMeleeSentTap: ((height: string) => void) | null = null;
 /** The agent's tap on every WeenieError the server sends (after the client has shown its text), set when the agent API is on. */
 let agentWeenieErrorTap: ((code: number) => void) | null = null;
 let agentKillTap: ((line: string) => void) | null = null;
+/** The server's sounds on objects, for the agent tools (a hotspot's TriggerActivated names what is hurting you). */
+let agentSoundTap: ((guid: number, soundId: number) => void) | null = null;
 import { examineText } from './agent/examineText.js';
 import { EMOTE_INPUT_ACTION_MOTIONS, resolvePress, dispatchKeyPress } from './input/KeybindActionLookup.js';
 import { cellIdRange, cellStandPoint, floorsAt, findRouteViaOutside, loadCellGraph, routeBarrier, routeCutOff, type CellGraph } from './agent/cellPath.js';
@@ -1552,6 +1553,7 @@ async function main() {
     portals: function* () { for (const o of serverObjectManager?.getAllObjects().values() ?? []) if (isPortalObject(o) && !o.wielderId && o.position) yield o.guid; },
     body: () => bodyForUnaskedMove().body,
     blocker: (guid) => ownBodyBlocker(guid),
+    targetPlaces: (guid) => serverObjectManager?.placesOf(guid) ?? null,
     arrivalContext: () => {
       let nearObjects = 0, objects = 0;
       for (const o of serverObjectManager?.getAllObjects().values() ?? []) {
@@ -2140,19 +2142,9 @@ async function main() {
     }
   };
 
-  // Char-name validation tables (FAITHFUL.176). Retail used these at the
-  // char-create screen to reject invalid names before sending to the server.
-  let nameFilterTable: NameFilterTable | null = null;
+  // The banned words FINISH refuses in a character's name (FAITHFUL.176), as ACE does.
+  // The NameFilterTable (0x0E000020) is not read: see validateName (@ac/shared).
   let tabooTable: TabooTable | null = null;
-  try {
-    const nftData = worldPortalDb.getFileData(0x0E000020);
-    if (nftData) {
-      nameFilterTable = NameFilterTable.read(new DatReader(nftData));
-      console.log(`[AC] NameFilterTable loaded: ${nameFilterTable.languageData.size} languages`);
-    }
-  } catch (err) {
-    console.warn('[AC] Failed to parse NameFilterTable:', err);
-  }
   try {
     const ttData = worldPortalDb.getFileData(0x0E00001E);
     if (ttData) {
@@ -3953,6 +3945,8 @@ async function main() {
       return t && obj ? { ...t, teleportTs: obj.lastServerPosition?.teleportTs } : null;
     },
     cancelMoveTo: () => stopPlayerMoveTo('superseded'),
+    began: (source, id) => portalUseReporter?.stickBegan(source, id), // TELEM.unasked-move-stick: telemetry only
+    ended: (why) => portalUseReporter?.stickEnded(why),
   }, () => eraRules.world.sticky);
   /** The body in the MoveToManager's frame (its host's position()). */
   const playerMovePoint = () => ({ x: playerWorldX, y: playerWorldZ, z: playerFeetY });
@@ -6141,7 +6135,7 @@ async function main() {
         combatController.autoAttack = false;
         meleeApproachTarget = resetMeleeChain();
         stopPlayerMoveTo('death'); // death ends a server MoveTo
-        playerSticky.unStick();
+        playerSticky.unStick('death');
         // FAITHFUL.460 — a world target goes, with its selection feedback (CORE.17.k.b.b.a.g.b: the lighting blink).
         clearWorldSelection({ selectionIsOwn: selectionIsOwn(), clearCurrentTarget: () => { currentTargetGuid = null; }, selectionLighting, hudState: gameUI.hudState });
         // BUG.death-doesnt-clear-pending-casts — ACE's Player_Death.cs Die()
@@ -6601,7 +6595,7 @@ async function main() {
     portalUseReporter?.positionPlaced(serverFramePoint(landblock, x, y, z)); // BUG.portal-rim-brush-telemetry
     if (!blip) portalUseReporter?.teleportArrived(); // OBS.portal-fail-teleport-state
     if (!blip) { // CPhysicsObj::teleport_hook @ 0x00514ed0; a blip has none
-      playerSticky.unStick();
+      playerSticky.unStick('teleport');
       serverObjectManager?.targetTeleported();
     }
     // ASSESS — a teleport supersedes any in-flight smooth correction.
@@ -6871,7 +6865,7 @@ async function main() {
     if (decision.action !== 'ignore') {
       portalCheckPlaced = true;
       // OBS.unasked-server-move — before positionPlaced: it measures from the last position the server was sent.
-      if (forced) portalUseReporter?.serverMoved('blip', serverFramePoint(landblock, x, y, z), { indoors: isInteriorCellIndex(cellIndexOf(landblock)), transition: decision.action === 'teleport', cell: landblock, airborne: isPlayerAirborne, animAirborne: animController?.airborne ?? null, controlled: cameraController.controlledByServer, keyHeld: cameraController.movementInputHeld, ...bodyForUnaskedMove(), pkt: forcedPacket ?? null });
+      if (forced) portalUseReporter?.serverMoved('blip', serverFramePoint(landblock, x, y, z), { indoors: isInteriorCellIndex(cellIndexOf(landblock)), transition: decision.action === 'teleport', cell: landblock, airborne: isPlayerAirborne, animAirborne: animController?.airborne ?? null, controlled: cameraController.controlledByServer, keyHeld: cameraController.movementInputHeld, keyMs: cameraController.listedKeyMs(), ...bodyForUnaskedMove(), pkt: forcedPacket ?? null });
       // BUG.portal-rim-brush-telemetry — the server's own placement starts the sent path again, unswept.
       sentPlaces.placed(serverFramePoint(landblock, x, y, z));
       portalUseReporter?.positionPlaced(serverFramePoint(landblock, x, y, z));
@@ -7082,7 +7076,7 @@ async function main() {
     pendingAutoWield = null;
     pendingEquipmentActions.clear();
     stopPlayerMoveTo('teardown'); // world teardown ends a server MoveTo
-    playerSticky.unStick(); // CMotionInterp::HandleExitWorld @ 0x00527f30
+    playerSticky.unStick('left_world'); // CMotionInterp::HandleExitWorld @ 0x00527f30
     pendingTeleport = false;
     lastTeleportArrivalAt = null;
     activeCorrection = null;
@@ -7536,14 +7530,8 @@ async function main() {
   // be cleared. See the post-showGame call at line ~2632.
 
   // ── Wire inventory drag-drop callbacks ────────────────────────
-  // FAITHFUL.178 — wire the DAT-driven char-name validation tables into the
-  // char-create UI. Validation now runs the retail vowel-run / compound-letter
-  // / first-N-has-vowel rules plus the 8512-pattern taboo dictionary, instead
-  // of the legacy length-only stub.
-  gameUI.setNameValidationTables(
-    nameFilterTable?.languageData.get(1) ?? null,
-    tabooTable ? ((input: string) => tabooTable!.containsBadWord(input)) : null,
-  );
+  // FAITHFUL.178 — the DAT's banned words, for the char-create name.
+  gameUI.setNameTabooCheck(tabooTable ? ((input: string) => tabooTable!.containsBadWord(input)) : null);
 
   // GAP.calendar-date-vs-retail — the World panel's Date/Time is retail
   // GameTime on the game clock: the TimeSync-synced sky clock, or before the
@@ -7836,6 +7824,7 @@ async function main() {
     animController?.stopCompletely(cameraController);
   };
   cameraController.onFinishJump = () => animController?.cancelJumpCharge();
+  cameraController.onSilentTakeBack = () => portalUseReporter?.silentResume(); // TELEM.unasked-move-stick: telemetry only
   cameraController.keyUpTakesControl = eraRules.world.keyUpTakesControl;
   cameraController.playerIsDead = () => animController?.dead ?? false;
   cameraController.onStopMovingSubstate = () => animController?.setHeldSubstate(MotionCommand.Ready);
@@ -10365,8 +10354,8 @@ async function main() {
           });
         },
         // BeginNextNode @ 00529cb0: a MoveTo with the Sticky flag (ACE's melee charge) sticks on arrival.
-        stickTo: (id) => playerSticky.stickTo(id, performance.now() / 1000),
-        unstick: () => playerSticky.unStick(),
+        stickTo: (id) => playerSticky.stickTo(id, performance.now() / 1000, 'arrival'),
+        unstick: () => playerSticky.unStick('new_move'),
         now: () => performance.now() / 1000,
       };
       playerMoveTo = new MoveToManager(host);
@@ -10376,7 +10365,7 @@ async function main() {
     bindPlayerServerMovement(serverObjectManager, {
       moveTo: playerMoveToManager,
       cancelMoveTo: () => stopPlayerMoveTo('superseded'),
-      unstick: () => playerSticky.unStick(),
+      unstick: () => playerSticky.unStick('server_motion'),
       endPosture: (type, forward) => animController?.serverMotion(type, forward),
       loseControl: () => cameraController.loseControlToServer(),
       target: (id) => serverObjectManager?.targetInfo(id) ?? null,
@@ -11558,7 +11547,7 @@ async function main() {
           selectionLighting,
           hudState: gameUI.hudState,
           clearAutoAttackChain: () => { meleeApproachTarget = clearAutoAttackChain(combatController); },
-          cancelMoveTo: () => { stopPlayerMoveTo('teleport'); playerSticky.unStick(); },
+          cancelMoveTo: () => { stopPlayerMoveTo('teleport'); playerSticky.unStick('teleport'); },
         });
         console.log('[AC] PlayerTeleport received — awaiting new position');
         // DECOMP.login-complete-timing — NO LoginComplete here. Retail's
@@ -14647,6 +14636,7 @@ async function main() {
         // PlayProbability, played at the object at the server's volume
         // (FAITHFUL.393's wire float), attenuated to the viewer. An unknown
         // object's message is queued until it is created.
+        agentSoundTap?.(data.guid, data.soundId);
         if (!audioManager.isRunning) return;
         const r = pendingPlayScripts.inOrder(data.guid, () => playServerSound(data.guid, data.soundId, data.volume), performance.now());
         if ('queued' in r) return;
@@ -18330,21 +18320,8 @@ async function main() {
       /** Inspect char-name validation tables — FAITHFUL.176. */
       nameFilters: () => {
         const out: Record<string, unknown> = {
-          nameFilterLoaded: nameFilterTable !== null,
           tabooLoaded: tabooTable !== null,
         };
-        if (nameFilterTable) {
-          out.nameFilterLanguages = nameFilterTable.languageData.size;
-          const en = nameFilterTable.languageData.get(1);
-          if (en) {
-            out.englishRules = {
-              maxSameInARow: en.maximumSameCharactersInARow,
-              maxVowelsInARow: en.maximumVowelsInARow,
-              firstNHasVowel: en.firstNCharactersMustHaveAVowel,
-              compoundLetters: en.compoundLetterGroups.slice(0, 10),
-            };
-          }
-        }
         if (tabooTable) {
           out.tabooEntries = tabooTable.entries.size;
           out.tabooTotalPatterns = [...tabooTable.entries.values()].reduce((s, e) => s + e.bannedPatterns.length, 0);
@@ -19108,6 +19085,8 @@ async function main() {
         // ItemUseable: a door with the No bit opens only by its lever or switch (agent: notByHand).
         ...(o.usable ? { useability: o.usable >>> 0 } : {}),
         ...(o.collisionHeight ? { height: o.collisionHeight } : {}),
+        // Only what a body passes through and touches (a hotspot): its reach, for the places that hurt (agent/hazards.ts).
+        ...(o.touchShape && ((o.physicsState ?? 0) & 0xc) === 0xc ? { touch: o.touchShape } : {}),
         ...((o.itemType ?? 0) & 0x10 && o.collisionRadius ? { radius: o.collisionRadius } : {}),
         // BUG.ghost-objects — its cell is released (world/ObjectMaint.ts): only where it was last seen.
         ...(o.lostCell ? { lost: true } : {}),
@@ -20077,6 +20056,7 @@ async function main() {
       agentMeleeSentTap = (h) => agentApi.noteMeleeSent(h);
       agentWeenieErrorTap = (code) => agentApi.pushWeenieError(code);
       agentKillTap = (line) => agentApi.pushKillNotice(line);
+      agentSoundTap = (guid, soundId) => agentApi.pushObjectSound(guid, soundId);
       agentUseDoneTap = (code) => agentApi.pushUseDone(code, Object.entries(WeenieError).find(([, v]) => v === code)?.[0] ?? `0x${code.toString(16)}`, weenieErrorText(code));
       // The agent's steering tick rides the frame step (the rAF frame, or the background beat when the
       // browser stops frames), not a page timer that a covered window throttles to once a second.
@@ -20594,7 +20574,7 @@ async function main() {
           );
           const restoreRefusal = characterRestoreRefusalText(data.responseCode);
           // gmCharacterManagementUI only exists at character select: in the world retail shows nothing.
-          if (restoreRefusal !== null && !gameStarted && !sessionLifecycle.inWorld) gameUI.showRefusalDialog(restoreRefusal);
+          if (restoreRefusal !== null && !gameStarted && !sessionLifecycle.inWorld) gameUI.showRestoreRefusal(restoreRefusal);
           // ASSESS — unlike delete, ACE does NOT re-send the CharacterList
           // after a restore (CharacterHandler.cs:379 sends only
           // GameMessageCharacterRestore) — clear the cached deleteTime and
@@ -20876,7 +20856,7 @@ async function main() {
                     // hook type that lands on the player anim — no allowlist gaps.
                     const hookedPlayer = playerAnimated;
                     // CMotionInterp::MotionDone @ 0x00527ec0: a finished swing lets go of its target.
-                    playerAnimated.motionManager.onActionDone = () => playerSticky.unStick();
+                    playerAnimated.motionManager.onActionDone = () => playerSticky.unStick('action_done');
                     playerAnimated.motionManager.onHook((hook, _frameIdx) => {
                       // BUG.spellcast-effects / BUG.remote-anim-sound-hooks —
                       // the same CAnimHook::Execute path every object takes:

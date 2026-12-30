@@ -335,6 +335,18 @@ export function coastFromSamples(samples: MoveSample[], fromT = -Infinity): Coas
   };
 }
 
+/**
+ * W was still down at the first touchdown after `fromT`: the run went on by our key, so the coast says nothing. Uphill a
+ * weak jump is a hop of about 50 ms (the a7a3ab62204e gate, AC1999: 2.6 m/s up on ground rising 2.3 m/s under the run),
+ * which the step's polls missed, and W stayed down for 1.5 s more ("coasted 11.57 m").
+ */
+export function heldPastLanding(samples: MoveSample[], fromT: number, releasedAt: number): string | null {
+  const up = samples.findIndex((p) => p.t >= fromT && !p.g);
+  const land = up < 0 ? undefined : samples.slice(up).find((p) => p.g);
+  if (!land || releasedAt <= land.t) return null;
+  return `W was let go ${Math.round(releasedAt - land.t)} ms after a ${Math.round(land.t - samples[up].t)} ms hop had landed (uphill?): run it again`;
+}
+
 /** The coast against retail's: under half of it (or under 0.3 m) is the dead stop; over twice it plus a metre means the run went on. */
 export function judgeCoast(c: CoastResult): string[] {
   if (c.landingSpeed < 2) return [`the landing speed was ${c.landingSpeed.toFixed(2)} m/s: not a running jump`];
@@ -1396,14 +1408,14 @@ export function runningJumpCoastStep(): Step {
   return {
     id: 'running-jump-coast', title: 'A running jump with W let go mid-air coasts after landing (retail calc_friction)', timeoutMs: 90_000,
     async run(ctx) {
-      // A jump the page's own stall made unmeasurable is jumped again, never passed.
-      let r = await jumpOnce(ctx);
-      for (let i = 1; i < 3 && r.status === 'fail' && /: run it again$/.test(r.detail ?? ''); i++) r = await jumpOnce(ctx);
+      // A jump that can't be measured is jumped again, the other way (off a hill, a tree or a stake), never passed.
+      let r = await jumpOnce(ctx, 0);
+      for (let i = 1; i < 3 && r.status === 'fail' && /: run it again$/.test(r.detail ?? ''); i++) r = await jumpOnce(ctx, 180);
       return r;
     },
   };
 
-  async function jumpOnce(ctx: StepContext): Promise<StepOutcome> {
+  async function jumpOnce(ctx: StepContext, turn: number): Promise<StepOutcome> {
       const { driver } = ctx;
       // In a shop (run 14218e6444aa: the vendor steps left the character in Holtburg's Grocer): out of the door first.
       const out = await walkOutOfBuilding(ctx);
@@ -1414,7 +1426,7 @@ export function runningJumpCoastStep(): Step {
       const where = await driver.call<{ x: number; y: number; z: number; heading: number } | null>('where');
       if (!where) return fail('the agent API has no position');
       // 30 m of open ground in some direction (the client's own movement probe, straight ahead).
-      const heading = await openHeading(ctx, 30, where);
+      const heading = await openHeading(ctx, 30, { ...where, heading: where.heading + turn });
       if (heading === null) return skip(`${outNote}no 30 m of open ground in any of eight directions`);
       await driver.call('turn', [heading]);
       await driver.sleep(500);
@@ -1427,14 +1439,14 @@ export function runningJumpCoastStep(): Step {
       await driver.key('Space', true);
       await driver.sleep(250);
       await driver.key('Space', false);
+      // From the frame sampler, which sees every frame: a poll of the state now misses a hop shorter than the polls' gap.
       let airborne = false;
       for (let i = 0; i < 30 && !airborne; i++) {
         await driver.sleep(50);
-        airborne = await driver.evaluate<boolean>('!!(window.acDebug && window.acDebug.collisionState && !window.acDebug.collisionState().onGround)');
+        airborne = await driver.evaluate<boolean>(`(window.__ptMove || []).some((s) => s.t > ${t0 + 1500} && !s.g)`);
       }
       await driver.key('KeyW', false);
-      // The frame sampler saw every frame; the polls above only some (each evaluate takes a while on SwiftShader).
-      if (!airborne) airborne = (await driver.evaluate<MoveSample[]>('(window.__ptMove || []).slice()') ?? []).some((s) => s.t > t0 + 1500 && !s.g);
+      const releasedAt = await driver.evaluate<number>('performance.now()');
       if (!airborne) { await driver.sleep(500); return fail('held Space 250 ms while running, and the character never left the ground', { screenshots: await shots(ctx, 'jump-none') }); }
       await driver.sleep(4500);
       const samples = await driver.evaluate<MoveSample[]>('(window.__ptMove || []).slice()');
@@ -1443,6 +1455,8 @@ export function runningJumpCoastStep(): Step {
       if (process.env.PT_JUMP_DUMP) writeFileSync(process.env.PT_JUMP_DUMP, JSON.stringify(samples));
       // A failed run keeps its samples beside its screenshot: the numbers alone never settled what stalled.
       const keep = (): void => { const o = process.argv.indexOf('--out'), at = screenshots[0]?.replace(/\.png$/, '-samples.json'); if (at) writeFileSync(o > 0 ? join(process.argv[o + 1], basename(at)) : at, JSON.stringify(samples)); };
+      const late = heldPastLanding(samples, t0 + 1500, releasedAt);
+      if (late) { keep(); return fail(late, { screenshots }); }
       const c = coastFromSamples(samples, t0 + 1500);
       if (typeof c === 'string') { keep(); return fail(c, { screenshots }); }
       const what = `${outNote}landed at ${c.landingSpeed.toFixed(2)} m/s, coasted ${c.coast.toFixed(2)} m in ${(c.settleMs / 1000).toFixed(2)} s (retail: ${c.expected.toFixed(2)} m), longest frame ${Math.round(c.longestFrameMs)} ms`;

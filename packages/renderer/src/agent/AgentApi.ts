@@ -21,6 +21,7 @@ import { skillKey, spellLineName } from './spellFamilies.js';
 import { assessedText, type AssessedVitals } from './itemRecord.js';
 import { pressOn } from './probeWalk.js';
 import { BODY_RADIUS_M, PORTAL_REPORT_NEAR_M, STEP_CLEAR_M, avoidDisks, chordNeedsReport, portalGuard, portalStepThreat, type AvoidDisk } from './portalAvoid.js';
+import { HazardBook, HOTSPOT_STATE, hazardText, parseHarmLine, wayOut, zoneAt, type HarmLine, type HazardKind, type HazardObject, type HazardZone } from './hazards.ts';
 import { BODY_HEIGHT_M, LEG_FIRM_M, PathSearch, SKIP_TAKEOFF_M, TURN_LEVEL_M, floorPlan, onGoalLevel, straightWalk, type JumpSearch, type NavPoint, type NavProbe, type NavStep, type PlanResult } from './navPlanner.js';
 import { wieldedWeapon } from './macro/wieldedWeapon.ts';
 import { ownArmorRow, ownFiguresText, type AuraMod } from './ownFigures.ts';
@@ -52,7 +53,7 @@ import { type SocialRequest, isSocialRefusal, isSocialRefusalCode } from './soci
 import type { PlanSpell, RoutineProfile } from '@ac/shared';
 import { killedName, vendorSellRejectionReason, vtItemIs } from '@ac/shared';
 import { parseMapCoordsText, isPartialMapCoordsText, missileShot, getProjectileSpeed, missileFlatRange, DEFAULT_MAX_VELOCITY, MATERIAL_NAMES, getMaterialName, getObjectName, EquipMask, WeenieError, weenieErrorText, type MissileShot } from '@ac/shared';
-import { RoutineEngine, type ItemPalette, type RoutineStats } from './RoutineEngine.ts';
+import { RoutineEngine, mapCoordsText, type ItemPalette, type RoutineStats } from './RoutineEngine.ts';
 import type { AgentTickMarks } from '../telemetry/MainThreadCost.ts';
 import type { RoutineSyncResult } from './RoutineSync.ts';
 import type { ConfirmedLogoutOutcome } from '../session/LogoutFlow.js';
@@ -69,6 +70,7 @@ import { HIT_ENVIRONMENT } from './macro/targetTracker.ts';
 import { magicSkillChance } from './magicChance.ts';
 import { coinsOf, moneyLine, noteFaceOf, pctBelowText, slotHogs, suppliesText, tradeNotesOf, type TradeNotes } from './format.ts';
 import { BOLT_REACHED, CAST_OUTCOME, MANA_DRAINED, incomingCombat } from './castLines.ts';
+import { UNNAMED_ITEM } from '../world/OpenContainerTracker.ts';
 import { parseOwnHitLine, ZeroHitRun, ZERO_HITS_TO_STOP, ZERO_HITS_TO_STOP_ATTACK } from './ownHitLine.ts';
 import type {
   AgentChatKind, AgentChatLine, AgentDialog, AgentEvent, AgentTrade, AgentTracePoint, AgentVendor, AgentItem, AgentObject, AgentObjectKind, AgentObservation,
@@ -121,6 +123,8 @@ export interface AgentHostObject {
    * ItemHolder::UseObject answers a Use of it "You can't open or close this Door that way" and sends nothing.
    */
   useability?: number;
+  /** What a body touches of something it passes through (Ethereal | ReportCollisions: a hotspot): the radius about its middle, and the heights it spans, metres. */
+  touch?: { r: number; lo: number; hi: number };
   /** Its collision height, metres (the setup's, scaled): where a missile aims (ACE target.Height / GetAimHeight). */
   height?: number;
   /** A creature's body radius, metres (the setup's, scaled): what ACE measures a swing's range from (GetDistanceToTarget). */
@@ -786,6 +790,8 @@ export interface WalkOptions {
    * avoid_monsters=false (off with flee and for a follow).
    */
   avoidMonsters?: boolean;
+  /** The step out of a place that hurts (AgentApi.stepOffHazard): no such place is a wall to it. */
+  stepOff?: boolean;
   /**
    * Walk to this spot (a room of the dungeon or building you're in) instead of the target's own place: where a fellow
    * out of your sight was last seen ({@link AgentApi.fellowLastSeen}). The target names who it is for.
@@ -3158,6 +3164,7 @@ export class AgentApi {
     }
     // Someone's words: nothing to read from them (corpse, death, attack, spell, what a creature does).
     if (AgentApi.spokenLine(clean, type)) return;
+    this.noteHarmLine(clean, type);
     this.noteBuffLine(clean, type);
     this.noteBoostLine(clean);
     this.noteCorpseLine(clean);
@@ -3209,6 +3216,244 @@ export class AgentApi {
       if (!cast.words) { if (harmful) this.push('cast-at-you', clean, caster?.guid); }
       else if (who) this.push('cast-at-you', `${who.name} #${who.guid.toString(16)} ${who.dist.toFixed(0)} m ${compassPoint(who.bearing)} is casting ("${cast.words}"; at whom the words don't say)`, who.guid);
     }
+  }
+
+  // ── places that hurt (agent/hazards.ts, BUG.agent-hazard-floor-unseen) ──
+
+  private readonly hazards = new HazardBook();
+  /** Each harm no creature did, as its line came: what the answers, the alarms and the walks say of it. */
+  private harms: Array<{ at: number; seq: number; line: HarmLine }> = [];
+  /** Your health's falls (when, how much), for the ones no line explains. */
+  private healthDrops: Array<{ at: number; by: number }> = [];
+  private harmToldSeq = 0;
+  private hazardAlarmAt = -Infinity;
+  private hazardCache: { at: number; objs: HazardObject[]; zones: HazardZone[] } | null = null;
+  static readonly HAZARD_SCAN_M = 60;
+  /** The alarm for a floor hurting you comes at most this often (ms). */
+  static readonly HAZARD_ALARM_MS = 15_000;
+  /** ACE Sound.TriggerActivated: a sent hotspot plays it just before its line (Hotspot.cs:220). */
+  static readonly SOUND_TRIGGER_ACTIVATED = 0x95;
+
+  /** A server sound on an object (main.ts onSound), whether or not audio runs. */
+  pushObjectSound(guid: number, soundId: number): void {
+    if (soundId === AgentApi.SOUND_TRIGGER_ACTIVATED && this.agentRunning()) this.hazards.triggered(guid, this.host.now());
+  }
+
+  private feet(): { x: number; y: number; z: number } | null {
+    const me = this.me();
+    return me?.s.cell ? { x: me.g.x, y: me.g.y, z: me.s.z } : null;
+  }
+
+  private hazardView(): { objs: HazardObject[]; zones: HazardZone[] } {
+    const now = this.host.now();
+    if (this.hazardCache && now - this.hazardCache.at < 250) return this.hazardCache;
+    const me = this.feet();
+    const objs: HazardObject[] = [];
+    if (me) for (const o of this.host.objects()) {
+      if (!o.touch || !o.cell || o.lost || o.wielderId || o.containerId || ((o.physicsState ?? 0) & HOTSPOT_STATE) !== HOTSPOT_STATE) continue;
+      const g = toGlobal(o.cell, o.x, o.y);
+      if (Math.hypot(g.x - me.x, g.y - me.y) > AgentApi.HAZARD_SCAN_M) continue;
+      const kind = (o.itemType & IT.Creature) ? 'creature' : classify(o, false);
+      objs.push({ guid: o.guid >>> 0, name: o.name, x: g.x, y: g.y, z: o.z, touch: o.touch, field: kind !== 'creature' && kind !== 'portal' && kind !== 'door' && kind !== 'player' && kind !== 'corpse', uiHidden: (o.objectDescFlags & 0x80) !== 0 });
+    }
+    const view = { at: now, objs, zones: this.hazards.zones(objs) };
+    this.hazardCache = view;
+    return view;
+  }
+
+  private noteHarmLine(text: string, type?: number): void {
+    const line = parseHarmLine(text, type);
+    if (!line) return;
+    const now = this.host.now(), me = this.feet();
+    if (me && (line.kind === 'place' || line.kind === 'restore')) { this.hazards.tick(line, now, me, this.hazardView().objs, this.tracePoints.filter((p) => now - p.t <= 1200)); this.hazardCache = null; }
+    if (line.kind === 'restore') return;
+    this.harms.push({ at: now, seq: this.seqN, line });
+    if (this.harms.length > 300) this.harms.shift();
+  }
+
+  /** The place hurting you where you stand now, or null: its hits still come, and you are still in it. */
+  hazardHere(): HazardKind | null {
+    if (!this.harms.length) return null;
+    const me = this.feet();
+    return me ? this.hazards.here(this.host.now(), me, this.hazardView().zones) : null;
+  }
+
+  /** hazardHere, and you stand there (no walk under way, and hardly moved in the last second): not on your way through it. */
+  hazardStanding(): HazardKind | null {
+    const k = this.hazardHere();
+    if (!k || this.task?.kind === 'walk') return null;
+    const now = this.host.now(), at = this.feet()!;
+    const was = this.tracePoints.filter((p) => now - p.t >= 900 && now - p.t < 3000).pop();
+    return was && Math.hypot(was.x - at.x, was.y - at.y) > 1.5 ? null : k;
+  }
+
+  /** A known place that hurts at a point (global metres, feet), or null. */
+  hazardAt(p: { x: number; y: number; z: number }): HazardZone | null { return zoneAt(this.hazardView().zones, p); }
+
+  /** What an object lies or stands in that hurts ("acid"), or null. */
+  hazardAtObject(guid: number): string | null {
+    const o = this.host.object(guid);
+    return o?.cell ? this.hazardAt({ ...toGlobal(o.cell, o.x, o.y), z: o.z })?.what ?? null : null;
+  }
+
+  /**
+   * Why a melee routine doesn't run up to `guid`: it stands in a place that hurts, and no swing reaches it from here. A
+   * bolt or an arrow goes there without you. Null when it may.
+   */
+  hazardBar(guid: number): string | null {
+    if (this.casterStance() || this.missileStance()) return null;
+    const what = this.hazardAtObject(guid), at = this.feet();
+    // In one yourself, with no way out found (a routine steps off first): fighting on costs nothing more.
+    return what && !(at && this.hazardAt(at)) && !this.swingsFromHere(guid) ? `it stands in ${what}, which hurts whoever goes in` : null;
+  }
+
+  private hazardExit(not: ReadonlyArray<{ x: number; y: number }> = []): ReturnType<typeof wayOut> {
+    const me = this.me(), at = this.feet();
+    if (!me || !at) return null;
+    const probe = this.walkViewProbe();
+    const now = this.host.now();
+    const interior = (c: number): boolean => (c & 0xffff) >= 0x100;
+    // The same dungeon or building, or the landscape with you on it: never the far side of a portal.
+    const sameSpace = (c: number): boolean => ((c ^ me.s.cell) & 0xffff0000) === 0 || (!interior(c) && !interior(me.s.cell));
+    const failed = (p: { x: number; y: number }): boolean => not.some((q) => Math.hypot(p.x - q.x, p.y - q.y) < 1.5);
+    const trail = this.tracePoints.filter((p) => now - p.t < 300_000 && sameSpace(Number(p.cell)) && !failed(p) && Math.hypot(p.x - at.x, p.y - at.y) < 100).reverse();
+    return wayOut(at, this.hazardView().zones, probe ? (to) => (failed(to) ? null : probe(at, to)) : null, trail);
+  }
+
+  /** "step off it, 4 m NE (ac_walk_to target="4.2m 45°")", or that no way off is seen. */
+  private stepOffAdvice(): string {
+    const at = this.feet(), out = this.hazardExit();
+    if (!at || !out) return 'no clear floor is in sight from here: go back the way you came, or recall';
+    const d = Math.hypot(out.x - at.x, out.y - at.y), b = bearing(at, out);
+    return `step off it, ${d.toFixed(0)} m ${compassPoint(b)}${out.by === 'straight' ? ` (ac_walk_to target="${d.toFixed(1)}m ${Math.round(b)}°")` : ', back the way you came'}`;
+  }
+
+  /** "acid 3 hits for 96 health, a fall 1 hit for 23 health" for the harms since event `seq` of these kinds. '' when none. */
+  private harmsText(seq: number, kinds: ReadonlyArray<HarmLine['kind']>): string {
+    const by = new Map<string, { n: number; sum: number; vital: string }>();
+    for (const h of this.harms) {
+      if (h.seq <= seq || !kinds.includes(h.line.kind)) continue;
+      const e = by.get(h.line.what) ?? { n: 0, sum: 0, vital: h.line.vital };
+      e.n++; e.sum += h.line.amount; by.set(h.line.what, e);
+    }
+    return [...by].map(([w, e]) => `${w} ${e.n} hit${e.n === 1 ? '' : 's'} for ${e.sum} ${e.vital}`).join(', ');
+  }
+
+  /** The place hurting you now, for a look, an answer or an alarm; null when none does. */
+  private hazardLine(): string | null {
+    const k = this.hazardHere();
+    return k ? `FLOOR DAMAGE (the place you stand in, not a creature): ${hazardText(k)}; ${this.stepOffAdvice()}` : null;
+  }
+
+  /** The place hurting you now, without the way off: the routine's status. */
+  hazardShort(): string | null { const k = this.hazardHere(); return k ? hazardText(k) : null; }
+
+  /**
+   * An action's answer after harm no creature did, since the last answer or look: the floor's by itself (attackedHead
+   * counts creatures' attacks only), and what moving off does not help (periodic damage, a fall). Said once.
+   */
+  private harmHead(): string | null {
+    const since = Math.min(this.harmToldSeq, this.seqN);
+    this.harmToldSeq = this.seqN;
+    const out: string[] = [];
+    const place = this.harmsText(since, ['place']);
+    if (place) out.push(this.hazardLine() ?? `FLOOR DAMAGE since your last call's answer (a place you stood in or went through, not a creature): ${place}; you are out of it now`);
+    const other = this.harmsText(since, ['periodic', 'fall']);
+    if (other) out.push(`OTHER DAMAGE since your last call's answer: ${other}${/periodic/.test(other) ? ' (periodic damage is an effect on you, not the floor: moving away does not end it)' : ''}`);
+    return out.length ? out.join('\n') : null;
+  }
+
+  /** What took your health in the last seconds when it was no creature, for a low-health alarm or a walk's stop: ' [...]', or ''. */
+  private harmCause(): string {
+    const line = this.hazardLine();
+    if (line) return ` [${line}]`;
+    const now = this.host.now();
+    const last = this.harms.filter((h) => now - h.at <= 4000 && h.line.vital === 'health');
+    if (last.length) {
+      const text = this.harmsText(last[0].seq - 1, ['place', 'periodic', 'fall']);
+      return ` [not a creature's hit: ${text}${last.some((h) => h.line.kind === 'periodic') ? '; periodic damage is an effect on you, moving away does not end it' : ''}]`;
+    }
+    const un = this.unexplainedText();
+    return un ? ` [${un}]` : '';
+  }
+
+  /** Health falling again and again with no line saying why (a place whose server text is empty, or something unseen). */
+  private unexplainedText(): string | null {
+    const now = this.host.now();
+    const drops = this.healthDrops.filter((d) => now - d.at <= 20_000 && now - d.at >= 500);
+    if (drops.length < 3) return null;
+    const said = this.events.filter((e) => now - e.t <= 23_000 && ((e.type === 'chat' && !AgentApi.spokenEvent(e) && /\d/.test(e.text)) || e.type === 'attacked' || e.type === 'cast-at-you'));
+    const alone = drops.filter((d) => !said.some((e) => Math.abs(e.t - d.at) <= 1500));
+    return alone.length >= 3 ? `health fell ${alone.length} times for ${alone.reduce((n, d) => n + d.by, 0)} in the last 20 s and no line says why: the place you stand in, or something unseen; move away` : null;
+  }
+
+  /** Whether what costs you health on a walk is the floor alone: nothing is on you. */
+  private floorHurtsOnly(): boolean {
+    const now = this.host.now();
+    return !this.attackersOfMe().size && this.harms.some((h) => h.line.kind === 'place' && now - h.at <= 5000);
+  }
+
+  private tickHazards(now: number, s: AgentHostSelf): void {
+    const last = this.lastHealthCur;
+    if (last !== null && s.health.current < last && !s.dead) { this.healthDrops.push({ at: now, by: last - s.health.current }); if (this.healthDrops.length > 60) this.healthDrops.shift(); }
+    const at = this.feet();
+    if (!at) return;
+    const { zones } = this.hazardView();
+    if (zones.length) this.hazards.stand(now, at, zones);
+    if (now - this.hazardAlarmAt < AgentApi.HAZARD_ALARM_MS || s.dead || !this.harms.length) return;
+    // Walking through is not standing in it, and a running routine steps off by itself (it says so when it can't).
+    if (this.routine.stepsOff()) return;
+    const line = this.hazardStanding() ? this.hazardLine() : null;
+    if (!line) return;
+    this.hazardAlarmAt = now;
+    this.pushVital('vitals-low', `health ${s.health.current}/${s.health.max}: ${line}; this wakes every wait`, { k: 'health', mark: 1, hit: true, critical: true });
+  }
+
+  /**
+   * Off the place that hurts you, by walkTo (the one mover): the nearest clear floor a straight walk reaches, else back
+   * along the way you came. Up to three ways. `noWay`: none was found, or none got you out.
+   */
+  async stepOffHazard(): Promise<AgentResult & { noWay?: boolean }> {
+    const from = this.feet();
+    const k = this.hazardHere() ?? (from ? this.hazardAt(from) : null);
+    if (!from || !k) return { ok: true, message: 'you stand in nothing that hurts' };
+    const tried: Array<{ x: number; y: number }> = [];
+    for (let i = 0; i < 3; i++) {
+      const out = this.hazardExit(tried);
+      if (!out) break;
+      const r = await this.walkTo(mapCoordsText(out), { within: 0.4, z: out.z, timeoutMs: out.by === 'trail' ? 20_000 : 8000, stopWhenAttacked: false, stepOff: true, quietDone: true });
+      const at = this.feet();
+      if (/interrupted|you died/.test(r.message) || !at) return { ok: false, message: `stepping off the ${k.what}: ${r.message.split('\n')[0]}` };
+      if (!this.hazardAt(at)) return { ok: true, message: `stepped off the ${k.what}: ${Math.hypot(at.x - from.x, at.y - from.y).toFixed(1)} m ${compassPoint(bearing(from, at))}` };
+      tried.push(out);
+    }
+    return { ok: false, noWay: true, message: `cannot get out of the ${k.what}: ${tried.length ? `${tried.length} way${tried.length === 1 ? '' : 's'} off it did not get clear` : 'no clear floor in a straight line, nor on the way you came'}. It goes on hurting while you stand here: recall or use a portal, or walk out by hand (ac_map marks it ~)` };
+  }
+
+  /** An agent's walk that ended in a place that hurts: off it when it was cut short there, said when it went there on purpose. */
+  private stepOffAfterWalk(r: unknown): Promise<AgentResult> | null {
+    const x = r as AgentResult | null;
+    if (!x || typeof x.message !== 'string' || /interrupted|you died|replaced by/.test(x.message)) return null;
+    const at = this.feet();
+    const z = at ? this.hazardAt(at) : null;
+    if (!z?.proven && !this.hazardHere()) return null;
+    const what = z?.what ?? this.hazardHere()?.what ?? 'something';
+    if (x.ok) return Promise.resolve({ ...x, message: `${x.message}\nThis spot hurts (${what}): ${this.stepOffAdvice()}` });
+    return this.stepOffHazard().then((o) => ({ ...x, message: `${x.message}\nThe walk had stopped where the floor hurts (${what}); ${o.message}` }));
+  }
+
+  /** The places near you known to hurt, for a look: "acid 6 m N (7 m round its middle)". */
+  private hazardsNear(): string[] {
+    const at = this.feet();
+    if (!at) return [];
+    const out: string[] = [];
+    const here = this.hazardLine();
+    if (here) out.push(here);
+    const near = this.hazardView().zones.map((z) => ({ z, d: Math.hypot(z.x - at.x, z.y - at.y) - z.r })).filter((x) => x.d < 30 && Math.abs(x.z.z - at.z) < 6).sort((a, b) => a.d - b.d);
+    if (near.length) out.push(`HURTS TO STAND IN, near you: ${near.slice(0, 5).map(({ z, d }) => `${z.what} ${d <= 0 ? 'where you stand' : `${d.toFixed(0)} m ${compassPoint(bearing(at, z))}`} (${z.r.toFixed(0)} m round its middle${z.proven ? '' : ', by its name'})`).join(', ')}${near.length > 5 ? `, +${near.length - 5} more` : ''}; ac_walk_to goes round where it can, ac_map marks it ~`);
+    const un = this.unexplainedText();
+    if (un && !here) out.push(un);
+    return out;
   }
 
   /**
@@ -6082,6 +6327,7 @@ export class AgentApi {
     const obs = this.observe({ ...o, levels: true });
     // It lists who is attacking you and the lines: told (attackedHead).
     this.attackedToldSeq = this.seqN;
+    this.harmToldSeq = this.seqN;
     // This look shows how things stand: what earlier waits stepped over is history after it.
     this.unheard.clear();
     if (ended.length) obs.tasksEnded = ended.slice(-4);
@@ -6288,6 +6534,7 @@ export class AgentApi {
       buffs: this.buffsWithVitae(),
       ...(() => { const v = this.vitalsLoweredText(); return v ? { vitalsLowered: v } : {}; })(),
       ...(() => { const v = this.vitaeLine(); return v ? { vitae: v } : {}; })(),
+      ...(() => { const h = this.hazardsNear(); return h.length ? { hazards: h } : {}; })(),
       buffsMissing: this.missingBuffs(),
       ...(() => { const g = this.gearSpells(); return g.length ? { gearSpells: g } : {}; })(),
       ...(() => { const d = this.deathsLine(); return d ? { deaths: d } : {}; })(),
@@ -7391,7 +7638,7 @@ export class AgentApi {
     // An item in an open chest or corpse is listed in the container's window, not always as a world object: its name from
     // there (a pick-up out of a chest read "picked up 20 #80000443", BUG.agent-pickup-merge-misreport).
     return this.host.object(guid)?.name ?? this.hostInventory().find((i) => i.guid === guid)?.name
-      ?? this.host.openContainer()?.items.find((i) => i.guid === guid)?.name ?? `#${guid.toString(16)}`;
+      ?? this.host.openContainer()?.items.find((i) => i.guid === guid && i.name !== UNNAMED_ITEM)?.name ?? `#${guid.toString(16)}`;
   }
 
   // ── simple actions ──
@@ -8927,11 +9174,21 @@ export class AgentApi {
     });
     const jumps = this.jumpSearch();
     const plan = floorPlan(probe, { x: me.g.x, y: me.g.y, z: me.s.z }, marks, { radius, spacing: 1, maxProbes: 6000, ...(jumps ? { jumps } : {}) });
+    // Known places that hurt, over the floor they lie on ('.' is within 1 m of your height).
+    const zones = this.hazardView().zones;
+    const wet = new Set<string>();
+    const lines = !zones.length ? plan.lines : plan.lines.map((row, r) => [...row].map((ch, c) => {
+      if (ch !== '.') return ch;
+      const z = zoneAt(zones, { x: me.g.x + c - radius, y: me.g.y + radius - r, z: me.s.z });
+      if (z) wet.add(z.what);
+      return z ? '~' : ch;
+    }).join(''));
     return {
       ok: true,
       message: [
         `map ${2 * radius + 1} m square around you, north up, 1 character = 1 m: @ you, . floor you can walk to from here, : reachable floor over 1 m up/down, # wall, drop or out of reach${jumps ? ', v a ledge you can drop off (lower floor, a fall your health takes), ! a drop that would hurt too much, J floor a jump reaches (walk_to jumps and drops on its own)' : ''}`,
-        ...plan.lines,
+        ...lines,
+        ...(wet.size ? [`~ floor that hurts whoever stands there: ${[...wet].join(', ')}`] : []),
         ...(plan.legend.length ? ['legend:', ...plan.legend.map((l) => `  ${l}`)] : []),
       ].join('\n'),
     };
@@ -14402,6 +14659,50 @@ export class AgentApi {
       reopened.add(`${Math.round(c.x * 2)},${Math.round(c.y * 2)}`);
       return c;
     };
+    // Places that hurt (agent/hazards.ts) as disks the way goes round, like the monsters' (monsterDisks), indoors too. Not
+    // one the walk begins in (until it is out of it) or that its goal lies in.
+    let hazardsOn = !opts.stepOff;
+    let hazardThrough: string | null = null;
+    const hazardRound = new Set<string>();
+    const beganIn = ((at) => new Set(at && hazardsOn ? this.hazardView().zones.filter((z) => zoneAt([z], at)).map((z) => z.guid) : []))(this.feet());
+    const hazardDisks = (): HazardZone[] => {
+      if (!hazardsOn) return [];
+      const zones = this.hazardView().zones;
+      const at = this.feet();
+      if (!zones.length || !at) return [];
+      for (const z of zones) if (beganIn.has(z.guid) && !zoneAt([z], at)) beganIn.delete(z.guid);
+      const gl = goal();
+      return zones.filter((z) => !beganIn.has(z.guid) && !(gl && Math.hypot(gl.x - z.x, gl.y - z.y) < z.r + 0.5 && Math.abs((gl.z ?? z.z) - z.z) <= (z.span ?? 3) + 1));
+    };
+    // The doorway route, by doorways clear of such places when some route has only those; else the plain one, through.
+    const dryRoute = (gl: { x: number; y: number; z?: number }): RouteStep[] => {
+      const plain = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst);
+      const disks = plain.length ? hazardDisks() : [];
+      if (!disks.length) return plain;
+      const z0 = this.selfNow()?.z ?? 0;
+      const wet = (r: RouteStep[]): Array<{ q: RouteStep; what: string }> => r.flatMap((q) => { const h = zoneAt(disks, { x: q.x, y: q.y, z: q.z ?? z0 }); return h ? [{ q, what: h.what }] : []; });
+      const out: Array<{ x: number; y: number; z: number; only: true }> = [];
+      let r = plain, w = wet(r);
+      if (!w.length) return plain;
+      const what = w[0].what;
+      for (let i = 0; i < 8 && r.length && w.length; i++) {
+        out.push(...w.map(({ q }) => ({ x: q.x, y: q.y, z: q.z ?? z0, only: true as const })));
+        const again = this.planRoute(gl, goalLocal(), [...shutNow(), ...out], dropsFailed, true, noDropFirst);
+        // The same doorway back in the way (a step outside one: cellPath doorstep): nothing is left out by this.
+        if (again.some((q) => out.some((o) => Math.hypot(o.x - q.x, o.y - q.y) < 0.2 && Math.abs(o.z - (q.z ?? z0)) < 1))) { r = []; break; }
+        r = again; w = wet(r);
+      }
+      if (r.length && !w.length) {
+        if (!hazardRound.has(what)) this.trace(`walk: taking the doorway way round the ${what}, ${r.length} doorway(s)`);
+        hazardRound.add(what);
+        return r;
+      }
+      this.trace(`walk: the only doorway way leads through ${what}; walking through it`);
+      hazardThrough = what;
+      hazardsOn = false;
+      // The plan that is walked is the last one made (lastNoRoute, lastLockedOnly).
+      return this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst);
+    };
     // The way round doorway `r0` (something stands in it), leaving it out: those within CLOSED_DOOR_M of it too, as they
     // are often the same opening, unless that leaves no way: then only itself. Both real ways out
     // of the corner cell 0x028401F3 are within 2.5 m of its window, and giving up on that left them out too (2026-12-23). No way: [] and r0 back in.
@@ -14412,10 +14713,10 @@ export class AgentApi {
       // walk from outside Dryreach's locked east gate to a shop inside took that same route again ten times a second, to
       // the end of its time (0xDA75003B, 2026-12-24).
       const same = (r: RouteStep[]): boolean => r.some((q) => Math.hypot(q.x - r0.x, q.y - r0.y) < 0.2);
-      let again = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst);
+      let again = dryRoute(gl);
       if ((!again.length || same(again)) && r0.leap === undefined) {
         shut.only = true;
-        again = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst);
+        again = dryRoute(gl);
       }
       if (same(again)) again = [];
       if (!again.length) doorsShut.pop();
@@ -14782,13 +15083,18 @@ export class AgentApi {
       return { ok: false, message: `stuck ${d.toFixed(1)} m short (${o.name} #${(o.guid >>> 0).toString(16)} stands in the doorway${at} (cell 0x${(o.cell! >>> 0).toString(16).toUpperCase().padStart(8, '0')}), and its body blocks the opening: the doorway route there goes only through that doorway, no other doorway leads there, and it is not a door a walk opens)${featText()}. ac_appraise or ac_look at it and at what else is in the room, or ac_map for the room and its exits; or try another target.` };
     };
     const plainProbe = rawProbe ? avoidDisks(rawProbe, fixedDisks) : undefined;
-    const probe = rawProbe ? avoidDisks(rawProbe, () => { const m = monsterDisks(); return m.length ? [...fixedDisks(), ...m] : fixedDisks(); }) : undefined;
+    const probe = rawProbe ? avoidDisks(rawProbe, () => { const m = monsterDisks(), h = hazardDisks(); return m.length || h.length ? [...fixedDisks(), ...m, ...h] : fixedDisks(); }) : undefined;
     // Monsters the way went round (avoid_monsters), and those it had to pass because no way kept clear of them.
     const skirted = new Map<number, string>();
     let avoidGaveUp: string | null = null;
     /** A straight way blocked only by monsters' disks: name them (the result says the walk went round them); true then. */
     const noteSkirt = (from: NavPoint, to: { x: number; y: number }): boolean => {
       const across = monsterDisks().filter((m) => segmentDistance(m, from, to) < m.r);
+      const wet = hazardDisks().filter((h) => Math.abs(h.z - from.z) <= (h.span ?? 3) && segmentDistance(h, from, to) < h.r);
+      if (wet.length && plainProbe && straightWalk(plainProbe, from, to)) {
+        for (const h of wet) if (!hazardRound.has(h.what)) { hazardRound.add(h.what); this.trace(`walk: keeping out of ${h.what} on the way`); }
+        if (!across.length) return true;
+      }
       if (!across.length || !plainProbe || !straightWalk(plainProbe, from, to)) return false;
       const fresh = across.filter((m) => !skirted.has(m.guid));
       for (const m of across) skirted.set(m.guid, m.label);
@@ -14813,7 +15119,7 @@ export class AgentApi {
     // What a search's probe and flights see that can change during a walk (searchMemo): the doors' open state, the disks
     // kept clear (portals, NPCs, monsters, to half a metre), and the take-offs a jump already came back down on.
     const searchWorld = (): string => {
-      const disks = [...fixedDisks(), ...monsterDisks()].map((d) => `${Math.round(d.x * 2)}:${Math.round(d.y * 2)}:${Math.round(d.z * 2)}:${Math.round(d.r * 2)}`).sort();
+      const disks = [...fixedDisks(), ...monsterDisks(), ...hazardDisks()].map((d) => `${Math.round(d.x * 2)}:${Math.round(d.y * 2)}:${Math.round(d.z * 2)}:${Math.round(d.r * 2)}`).sort();
       const doors: string[] = [];
       for (const o of this.host.objects()) if (o.physicsState !== undefined && classify(o, false) === 'door') doors.push(`${o.guid >>> 0}:${isOpenNow(o.guid) ? 1 : 0}`);
       return `${doors.sort().join(',')}|${disks.join(',')}|${stayedFrom.length}`;
@@ -15006,7 +15312,7 @@ export class AgentApi {
       const gl = goal(), z = this.selfNow()?.z;
       if (route.length || storeyReplanned || follow || !gl || gl.z === undefined || z === undefined || Math.abs(z - gl.z) < AgentApi.FLOOR_APART_M) return false;
       storeyReplanned = true;
-      const again = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst);
+      const again = dryRoute(gl);
       if (!again.length || (untried && legsExhausted.has(aimKey(again[0])))) return false;
       this.trace(`walk: the goal is ${Math.abs(z - gl.z).toFixed(0)} m ${gl.z > z ? 'up' : 'down'}, on another floor; taking the doorway way to its floor, ${again.length} doorway(s)`);
       route = again; directWide = false; noWay = false; search = null; legs = []; prev = null;
@@ -15122,7 +15428,7 @@ export class AgentApi {
           const h = this.host.object(shut.o.guid);
           if (h && h.cell) doorsShut.push({ ...toGlobal(h.cell, h.x, h.y), z: h.z, guid: shut.o.guid });
           const g2 = goal();
-          route = g2 ? this.planRoute(g2, goalLocal(), shutNow(), dropsFailed, false, noDropFirst) : [];
+          route = g2 ? dryRoute(g2) : [];
           lockedOnly = route.length ? null : this.lastLockedOnly;
           this.trace(`walk: the doorway ahead has ${shut.o.name} #${shut.o.guid.toString(16)} shut, and it won't open by hand (a lever or switch opens it); ${route.length ? `routing round it, ${route.length} doorway(s)` : 'no other doorway route'}`);
           if (!route.length) directWide = true;
@@ -15191,7 +15497,7 @@ export class AgentApi {
     const me0z = this.selfNow()?.z ?? null;
     const plan = (): void => {
       const gl = goal();
-      route = gl && !directWide ? this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst) : [];
+      route = gl && !directWide ? dryRoute(gl) : [];
       if (tracks) {
         const lo = goalLocal();
         leaderPlanned = gl && lo?.cell ? { x: gl.x, y: gl.y, z: gl.z ?? lo.z, cell: this.feetCell(lo.cell, lo) >>> 0 } : null;
@@ -15326,6 +15632,11 @@ export class AgentApi {
       }
       if (avoidGaveUp) notes.push(`no way on kept clear of ${avoidGaveUp}: the walk went past them (the only way it found)`);
       else if (skirted.size) notes.push(`went round ${[...skirted.values()].slice(0, 5).join(', ')}, keeping ${AgentApi.AVOID_CLEAR_M}+ m clear (avoid_monsters=false walks straight)`);
+      const floorCost = this.harmsText(sinceSeq, ['place']);
+      if (hazardThrough && floorCost) notes.push(`the only way it found leads through ${hazardThrough}, which hurts: walked through it (${floorCost})`);
+      else if (floorCost && !opts.stepOff) notes.push(`the floor on the way hurt you, not a creature: ${floorCost}`);
+      else if (hazardThrough) notes.push(`no way found keeps out of the ${hazardThrough}, which hurts: this walk goes through it`);
+      else if (hazardRound.size) notes.push(`kept out of ${[...hazardRound].join(', ')} on the way (it hurts whoever stands in it)`);
       if (underAttack) {
         // What the run cost, and who kept up: "arrived (0.4 m from the spot) … you kept going 60 m" was all Arcanist got
         // while five monsters ran with him and took him from 61 to 13 health (Olthoi field 0xA3AA, 2026-10-17
@@ -15673,7 +15984,7 @@ export class AgentApi {
         // 1-point scratch stopped Bulwark's walk 2.5 m short, "Bulwark fights" running (Aerbax Haven, 2026-10-18 20:4xZ).
         const hit = this.walkStoppingHit(sinceSeq, !!opts.stopOnAggro && !this.routineCoversWalk(), shrugged);
         const hp = me.s.health;
-        const hurt = hp.max > 0 && hp.current < hp.max * 0.5 && hp.current < startHealth - hp.max * 0.1;
+        const hurt = hp.max > 0 && hp.current < hp.max * 0.5 && hp.current < startHealth - hp.max * 0.1 && !this.floorHurtsOnly();
         if (hit || hurt) {
           // Following and beside the leader already (on their floor): the hits are no longer the price of getting to them,
           // so neither flee nor a leader with monsters on them walks on. Arcanist's follow of Bulwark stood beside him
@@ -15683,7 +15994,7 @@ export class AgentApi {
           const followApart = follow && Math.abs(gl.z === undefined ? 0 : me.s.z - gl.z) >= AgentApi.FLOOR_APART_M && this.floorsApply(me.s.cell, goalLocal()?.cell ?? undefined);
           if (follow && !followApart && (standing || d <= within + AgentApi.FOLLOW_SLACK_M)) {
             release();
-            const why = hit ? `you're under attack (${hit.text}; health ${hp.current}/${hp.max})` : `you're losing health (${hp.current}/${hp.max})`;
+            const why = hit ? `you're under attack (${hit.text}; health ${hp.current}/${hp.max})` : `you're losing health (${hp.current}/${hp.max})${this.harmCause()}`;
             const on = [...this.attackersOfMe().keys()].map((g) => `${this.nameOf(g)}${this.shotMark(g).replace(/^, (.*)$/, ' ($1)')}`);
             return { ok: false, attacked: true, message: `stopped following ${this.nameOf(targetGuid)}: you're beside them (${d.toFixed(1)} m) and ${why}${on.length ? `; on you: ${on.slice(0, 4).join(', ')}${on.length > 4 ? `, +${on.length - 4} more` : ''}` : ''}${featText()}. Fight back (ac_cast / ac_attack), heal, or get away (ac_walk_to flee=true); ac_follow again when it's over.` };
           }
@@ -15696,7 +16007,7 @@ export class AgentApi {
             if (!underAttack) { underAttack = hit ? hit.text : `health ${hp.current}/${hp.max}`; underAttackFrom = { ...me.g }; underAttackAt = now; searchingAtHit = !!search && travelled < AgentApi.FLED_MIN_M; this.trace(`walk: under attack, keeping on (${away})`); }
           } else {
             release();
-            const why = hit ? `you're under attack (${hit.text}; health ${hp.current}/${hp.max})` : `you're losing health (${hp.current}/${hp.max})`;
+            const why = hit ? `you're under attack (${hit.text}; health ${hp.current}/${hp.max})` : `you're losing health (${hp.current}/${hp.max})${this.harmCause()}`;
             return { ok: false, message: `stopped ${d.toFixed(1)} m short: ${why}${featText()}. Fight back (ac_attack / ac_cast), heal, or get away (ac_walk_to with flee=true keeps going while hit), then walk again.`, attacked: true };
           }
         }
@@ -15714,7 +16025,7 @@ export class AgentApi {
         if (frac < critFloor || bigHit) {
           release();
           const pc = (n: number): string => `${Math.round((n / hp.max) * 100)}%`;
-          const why = frac < critFloor ? (startFrac < AgentApi.CRITICAL_HEALTH ? `${Math.round(AgentApi.CRITICAL_RUN_ON_FRAC * 100)}% of your health lower than when this walk began` : `below the critical ${Math.round(AgentApi.CRITICAL_HEALTH * 100)}%`) : `one hit took ${took} (${pc(took)})`;
+          const why = (frac < critFloor ? (startFrac < AgentApi.CRITICAL_HEALTH ? `${Math.round(AgentApi.CRITICAL_RUN_ON_FRAC * 100)}% of your health lower than when this walk began` : `below the critical ${Math.round(AgentApi.CRITICAL_HEALTH * 100)}%`) : `one hit took ${took} (${pc(took)})`) + this.harmCause();
           const on = [...this.attackersOfMe().keys()].map((g) => `${this.nameOf(g)}${this.shotMark(g).replace(/^, (.*)$/, ' ($1)')}`);
           const who = on.length ? `; on you: ${on.slice(0, 4).join(', ')}${on.length > 4 ? `, +${on.length - 4} more` : ''}` : '';
           this.trace(`walk: stopped at critical health ${hp.current}/${hp.max}`);
@@ -16575,7 +16886,7 @@ export class AgentApi {
           farGate = null;
         }
         doorUsed = null;
-        route = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst);
+        route = dryRoute(gl);
         lockedOnly = route.length ? null : this.lastLockedOnly;
         if (gateFailed) {
           prev = null; legs = []; stretch = null; tier = 1;
@@ -16804,6 +17115,18 @@ export class AgentApi {
           best = Infinity; bestAt = now;
           return null;
         }
+        // The same for places that hurt: the only way leads through one, so through it (never a refusal), and say so.
+        if (r.status === 'none' && hazardDisks().length && !((sr === stretchSearch || stretchBlocked) && stretchTurns.length)) {
+          const near = hazardDisks().filter((h) => segmentDistance(h, here, gl) < h.r + 10);
+          hazardThrough = [...new Set((near.length ? near : hazardDisks()).map((h) => h.what))].join(', ');
+          hazardsOn = false;
+          this.trace(`walk: no way keeps out of the ${hazardThrough}; walking through it`);
+          stretchSearch = null; stretch = null; stretchTurns = [];
+          noWay = false;
+          plan();
+          best = Infinity; bestAt = now;
+          return null;
+        }
         if (boxedIn(r) && sr !== stretchSearch && !stretchBlocked) {
           if (goPastBodies(sr)) return null;
           // You walked onto this spot, so no way off it is doubtful: ground still loading, an object going away. 0xDA740102
@@ -16949,7 +17272,7 @@ export class AgentApi {
           if (aim && aim.drop !== undefined && !doorDetour && !directWide && tier >= 2 && route[0]) {
             const r0 = route[0];
             dropsFailed.push({ x: r0.x, y: r0.y, z: r0.z ?? (r0.landing ?? here.z) + (r0.drop ?? 0) });
-            route = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst);
+            route = dryRoute(gl);
             this.trace(`walk: no drop or jump gets down through the opening at (${r0.x.toFixed(1)}, ${r0.y.toFixed(1)}); ${route.length ? `routing round it, ${route.length} doorway(s)` : 'no other doorway route'}`);
             if (route.length) { prev = null; planLegs(); best = Infinity; bestAt = now; return null; }
             // Going down only for a line (line=true from over it): no way down is the answer, not a wide search standing here.
@@ -17353,7 +17676,7 @@ export class AgentApi {
         // At a doorway left out as blocked: it isn't (you stand in it), so the doorway route through it again.
         const back = !follow && !doorDetour ? reopenReached({ x: me.g.x, y: me.g.y, z: me.s.z }) : null;
         if (back) {
-          const again = this.planRoute(gl, goalLocal(), shutNow(), dropsFailed, false, noDropFirst);
+          const again = dryRoute(gl);
           this.trace(`walk: at the doorway (${back.x.toFixed(1)}, ${back.y.toFixed(1)}) left out as blocked (something stood in it); you stand in it now, so ${again.length ? `routing through it again, ${again.length} doorway(s)` : 'it goes back in (no doorway route through it either)'}`);
           if (again.length) {
             route = again; prev = null; noWay = false; directWide = false; farRoute = [];
@@ -18003,6 +18326,8 @@ export class AgentApi {
       // pressed against you is beside every way out, not in each.
       const from = { x: here.x + 0.5 * Math.sin(b), y: here.y + 0.5 * Math.cos(b) };
       if (creatures.some((c) => segmentDistance(c, from, end) < 0.9)) continue;
+      // Never out of the crowd and into (or on in) a floor that hurts.
+      if (this.hazardAt(end)) continue;
       tries.push({ to: { x: end.x, y: end.y, z: end.z }, dir: compassPoint(deg), off: Math.abs(relDeg(deg - way)) });
     }
     tries.sort((a, b) => a.off - b.off);
@@ -20131,6 +20456,12 @@ export class AgentApi {
   /** How long an answered pick may take to land in the pack. */
   static readonly LOOT_LAND_MS = 2500;
   /**
+   * How long after a container lists its items the loot waits for one still unnamed, when a rule or `match` has to judge
+   * it (BUG.loot-judges-nameless-items). ACE lists first and describes after (Container.SendInventory), so on a slow
+   * link the name and type come later. One whose name never comes is left there.
+   */
+  static readonly LOOT_NAME_WAIT_MS = 4000;
+  /**
    * CorpseLootItemMaxAttempts (20) at LOOT_LAND_MS each held the macro on one refused item for about a minute, nothing
    * fought or logged (BUG.macro-loot-refused-retry-stall). Picks that moved nothing cost a whole loot this much, then
    * nothing is picked again.
@@ -20150,7 +20481,8 @@ export class AgentApi {
    * the client allows (IsPlayerReadyToMakeInventoryRequest): each pick waits for the server's answer (the item
    * in your pack, or its refusal) before the next. Resolves with what actually arrived, and what the server
    * refused and why. `decide` (the routine's loot rules) says per item whether to take it, skip it, or wait
-   * (while it is examined).
+   * (while it is examined). Rules and `match` judge the container's current listing, never the copy from the open: an
+   * item it has not named yet is tried after the others, for LOOT_NAME_WAIT_MS, then left.
    *
    * A Use of a container you already have open closes it (ACE Container.ActOnUse / Chest.CheckUseRequirements:
    * IsOpen and Viewer == you → Close), and the server then answers every later pick "Source item not found!"
@@ -20200,15 +20532,20 @@ export class AgentApi {
     let useSeq = this.seqN;
     let reopens = 0;
     // Items still to try, and the one whose answer we're waiting for.
-    let queue: Array<{ guid: number; name: string; uiEffects?: number; itemType?: number; objectDescFlags?: number }> = [];
+    type Listed = { guid: number; name: string; uiEffects?: number; itemType?: number; objectDescFlags?: number };
+    let queue: Listed[] = [];
+    /** When the container listed them (this open's), and each item's listing since it had a name (the container may close). */
+    let listedAt = 0;
+    const known = new Map<number, Listed>();
+    const nameOfNow = (g: number): string | undefined => [this.hostInventory().find((i) => i.guid === g)?.name, this.host.object(g)?.name, known.get(g)?.name].find((n) => !!n && n !== UNNAMED_ITEM);
+    const judged = !!match || !!decide;
     let pending: { item: { guid: number; name: string }; at: number; seq: number; units: number; tries: number } | null = null;
     let lastAnswer = 0;
     // Names are resolved when reported, not when listed: on some servers (1999) a container lists its
     // items before their creates land, so the listing says "???" (acjs-ea, 2026-10-07).
     const takenItems: Array<{ guid: number; name: string }> = [];
     const named = (it: { guid: number; name: string }): string => {
-      const now = this.hostInventory().find((i) => i.guid === it.guid)?.name ?? this.host.object(it.guid)?.name;
-      return now && !/^\?+$/.test(now) ? now : it.name;
+      return nameOfNow(it.guid) ?? (it.name === UNNAMED_ITEM ? `unnamed item #${it.guid.toString(16)}` : it.name);
     };
     const failed = new Map<number, { item: { guid: number; name: string; itemType?: number; objectDescFlags?: number }; why: string; tries: number }>();
     /** Time spent waiting on picks that moved nothing: past LOOT_RETRY_BUDGET_MS nothing is picked again. */
@@ -20232,6 +20569,10 @@ export class AgentApi {
     const picks = new Map<number, number>();
     const done = new Set<number>();
     const left: Array<{ guid: number; name: string }> = [];
+    /** Left because their name never came; listed at the open and gone from it before their turn (someone else's now). */
+    const unnamed: number[] = [];
+    let gone = 0;
+    let listedN = 0;
     /** Everything you carry, counted in units (a stack of 40 pyreals is 40): a merge onto a stack adds no item. */
     const units = (): number => this.hostInventory().reduce((t, i) => t + (i.stack ?? 1), 0);
     const arrived = (p: NonNullable<typeof pending>): boolean => this.host.carriedGuids().has(p.item.guid) || units() > p.units;
@@ -20256,12 +20597,17 @@ export class AgentApi {
         notTaken.length ? `could not take ${notTaken.length}: ${notTaken.join(', ')}` : '',
         untried.length ? `not tried: ${untried.join(', ')}` : '',
         left.length ? `left ${left.length}: ${left.map(named).join(', ')}` : '',
+        unnamed.length ? `left ${unnamed.length} the server never named: ${unnamed.map((g) => `#${g.toString(16)}`).join(', ')} (loot it again to try once more)` : '',
+        gone ? `${gone} no longer in there when ${gone === 1 ? 'its' : 'their'} turn came` : '',
       ].filter(Boolean);
       const slotNote = full || roomAtStart <= AgentApi.PACK_SLOTS_LOW ? `\n${this.packSlotsAdvice(slotsAtStart, full)}` : '';
-      const mine = this.ownCorpseNote(guid, got, timedOut ? undefined : notTaken.length + untried.length + left.length);
+      const mine = this.ownCorpseNote(guid, got, timedOut ? undefined : notTaken.length + untried.length + left.length + unnamed.length);
       return { ok: got.length > 0 || (!notTaken.length && !timedOut), message: `${parts.join('; ')}${leftCombat ? ' (switched to peace mode to loot)' : ''}${mine ? `\n  ${mine}` : ''}${slotNote}` };
     };
     const isOpen = (): boolean => this.host.openContainer()?.guid === guid;
+    /** `match` was given and nothing in there has such a name. */
+    const nothingMatching = (): AgentResult | null => (re && !takenItems.length && !failed.size && !left.length && !unnamed.length && !gone
+      ? { ok: true, message: `${name}: nothing matching /${match}/ (${listedN} items)` } : null);
     const openTimeout = opts.openTimeoutMs ?? 20_000;
     const itemTries = Math.max(1, opts.itemTries ?? 2);
     // VTank closes a finished corpse by using it again (ACE Container.ActOnUse: a Use of the container you view
@@ -20271,6 +20617,8 @@ export class AgentApi {
       return r;
     };
     return this.startTask(`looting ${name}`, (now) => {
+      const listing = this.host.openContainer();
+      if (listing?.guid === guid) for (const i of listing.items) if (i.name !== UNNAMED_ITEM) known.set(i.guid, i);
       if (now - start > 90_000) return finish(report(true));
       if (phase === 'settle') {
         // Already open to you (ac_use opened it): a Use now would close it.
@@ -20294,12 +20642,14 @@ export class AgentApi {
         if (oc && oc.guid === guid) {
           // Its items can follow the open (CorpseItemAppearanceTimeoutSeconds): an empty listing waits for them.
           if (!oc.items.length && !takenItems.length && now - openedAt < (opts.appearMs ?? 0)) return null;
-          const fresh = oc.items.filter((i) => !done.has(i.guid) && (!re || re.test(i.name)));
+          const fresh = oc.items.filter((i) => { const n = known.get(i.guid)?.name ?? nameOfNow(i.guid); return !done.has(i.guid) && (!re || n === undefined || re.test(n)); });
+          listedAt = now;
+          listedN = Math.max(listedN, oc.items.length);
           // After a re-open, the ones it refused because it had closed get one more try.
           queue = fresh.filter((i) => { const f = failed.get(i.guid); return !f || mayRetry(f); });
           for (const i of queue) failed.delete(i.guid);
-          if (!queue.length && !takenItems.length && !failed.size && !left.length) {
-            return finish({ ok: true, message: oc.items.length ? `${name}: nothing matching /${match}/ (${oc.items.length} items)` : `${name} is empty` });
+          if (!queue.length && !takenItems.length && !failed.size && !left.length && !unnamed.length && !gone) {
+            return finish((oc.items.length ? nothingMatching() : null) ?? { ok: true, message: `${name} is empty` });
           }
           phase = 'take';
           return null;
@@ -20363,14 +20713,35 @@ export class AgentApi {
         return finish(report(false));
       }
       if (now - lastAnswer < 300 || this.host.busy()) return null;
+      const inside = new Set(listing?.items.map((i) => i.guid) ?? []);
       // CorpseLootItemMaxAttempts: an item the server didn't move is picked again while it is still in the corpse.
       if (!queue.length && opts.itemTries !== undefined) {
-        const inside = new Set(this.host.openContainer()?.items.map((i) => i.guid) ?? []);
         for (const f of [...failed.values()]) if (mayRetry(f) && inside.has(f.item.guid)) { queue.push(f.item); failed.delete(f.item.guid); }
       }
-      const next = queue.shift();
-      if (next === undefined) return finish(report(false));
-      if (done.has(next.guid)) return null;
+      // Out of the listing and not in your pack: someone else has it. Neither waited for nor picked. (A pack you took
+      // takes its contents off the listing too, and those are still picked out of it, as before.)
+      const carried = this.host.carriedGuids();
+      const tookPack = takenItems.some((i) => ((known.get(i.guid)?.itemType ?? 0) & IT.Container) !== 0);
+      if (!tookPack) queue = queue.filter((i) => {
+        if (inside.has(i.guid) || carried.has(i.guid) || done.has(i.guid)) return true;
+        done.add(i.guid);
+        gone++;
+        return false;
+      });
+      // In the order listed, but one without a name yet is not judged: the others first, then its wait, then it is left.
+      const at = judged ? queue.findIndex((i) => nameOfNow(i.guid) !== undefined) : 0;
+      if (at < 0 && queue.length) {
+        if (now - listedAt < AgentApi.LOOT_NAME_WAIT_MS) return null;
+        for (const i of queue) { unnamed.push(i.guid); done.add(i.guid); }
+        this.trace(`loot: ${name}: ${queue.length} item(s) left, never named`);
+        queue = [];
+        return null;
+      }
+      const listed = queue.splice(at, 1)[0];
+      if (listed === undefined) return finish(nothingMatching() ?? report(false));
+      if (done.has(listed.guid)) return null;
+      const next: Listed = { ...listed, name: named(listed), ...known.get(listed.guid) };
+      if (re && !re.test(next.name)) { done.add(next.guid); return null; }
       if (decide) {
         // A corpse's item is no world object: its type and flags come with the open container's listing. Before
         // 2026-11-17 they were read from object() alone, so on every live server each corpse item had ItemType 0: the
@@ -20896,6 +21267,7 @@ export class AgentApi {
       // line says all of it at once. One Frost Bolt crit on Bulwark raised two (06:08:28Z, 2026-10-18: [1761] "below 60%"
       // and [1762] "fell 187 → 107 at once"), and each cost a wait call.
       this.tickVitalSeq = this.seqN;
+      this.tickHazards(now, s);
       const crossed = frac < AgentApi.VITALS_LOW_DEFAULT && this.lastHealthFrac >= AgentApi.VITALS_LOW_DEFAULT;
       const lastHp = this.lastHealthCur;
       const bigHit = lastHp !== null && s.health.max > 0 && lastHp - s.health.current > s.health.max * AgentApi.BIG_DROP_FRAC && !s.dead;
@@ -20911,12 +21283,12 @@ export class AgentApi {
       }
       const pct = Math.round(frac * 100);
       if (critical) {
-        this.pushVital('vitals-low', `health ${s.health.current}/${s.health.max} (${pct}%): CRITICAL, below ${Math.round(AgentApi.CRITICAL_HEALTH * 100)}%${bigHit ? ` (it ${hitText})` : ''}. Heal now (standing still: a running walk stops for it; ${this.restoreOptions('health').text}) or get away; this wakes every wait`, { k: 'health', mark: AgentApi.CRITICAL_HEALTH, critical: true });
+        this.pushVital('vitals-low', `health ${s.health.current}/${s.health.max} (${pct}%): CRITICAL, below ${Math.round(AgentApi.CRITICAL_HEALTH * 100)}%${bigHit ? ` (it ${hitText})` : ''}. Heal now (standing still: a running walk stops for it; ${this.restoreOptions('health').text}) or get away; this wakes every wait${this.harmCause()}`, { k: 'health', mark: AgentApi.CRITICAL_HEALTH, critical: true });
       } else if (bigHit) {
         // Stale once you are back where the hit found you (healed past it).
-        this.pushVital('vitals-low', `health ${hitText}${crossed ? `: ${s.health.current}/${s.health.max} (${pct}%), below ${Math.round(AgentApi.VITALS_LOW_DEFAULT * 100)}%` : ''}`, { k: 'health', mark: Math.min(1, lastHp! / s.health.max), hit: true, ...(crossed ? { crossed: true } : {}) });
+        this.pushVital('vitals-low', `health ${hitText}${crossed ? `: ${s.health.current}/${s.health.max} (${pct}%), below ${Math.round(AgentApi.VITALS_LOW_DEFAULT * 100)}%` : ''}${this.harmCause()}`, { k: 'health', mark: Math.min(1, lastHp! / s.health.max), hit: true, ...(crossed ? { crossed: true } : {}) });
       } else if (crossed) {
-        this.pushVital('vitals-low', `health ${s.health.current}/${s.health.max} (${pct}%): below ${Math.round(AgentApi.VITALS_LOW_DEFAULT * 100)}%`, { k: 'health', mark: AgentApi.VITALS_LOW_DEFAULT });
+        this.pushVital('vitals-low', `health ${s.health.current}/${s.health.max} (${pct}%): below ${Math.round(AgentApi.VITALS_LOW_DEFAULT * 100)}%${this.harmCause()}`, { k: 'health', mark: AgentApi.VITALS_LOW_DEFAULT });
       }
       // Stamina at 0: ACE's IsExhausted. The server then gives you NO defense (Creature.GetEffectiveDefenseSkill and
       // Player.GetEffectiveDefenseSkill return 0 when exhausted: every swing at you lands) and runs you at a crawl
@@ -21264,7 +21636,7 @@ export class AgentApi {
         // An answer that is itself "stopped: you're under attack (who, health)" has said it (`attacked`): told, no second line.
         const now = this.attackedHead();
         const head = before !== undefined ? before : (r as { attacked?: boolean }).attacked ? null : now;
-        const lines = [head, this.tellsHead((r as AgentResult).message), pre].filter((x): x is string => !!x);
+        const lines = [head, this.harmHead(), this.tellsHead((r as AgentResult).message), pre].filter((x): x is string => !!x);
         return lines.length ? { ...(r as AgentResult), message: `${lines.join('\n')}\n${(r as AgentResult).message}` } : r;
       };
       // A walk's own answer says the hits on its way ("hit on the way (…)", "stopped …: you're under attack (…)"): its
@@ -21291,7 +21663,8 @@ export class AgentApi {
           return walk ? lead(x, all, before) : lead(x, all);
         };
         if (!r || typeof (r as PromiseLike<unknown>).then !== 'function') return done(r);
-        const p: Promise<unknown> = (r as Promise<unknown>).then((x) => (late.has(p) ? x : done(x)));
+        const fin = (x: unknown): unknown => (late.has(p) ? x : done(x));
+        const p: Promise<unknown> = (r as Promise<unknown>).then((x) => { const off = walk ? this.stepOffAfterWalk(x) : null; return off ? off.then(fin) : fin(x); });
         if (before) ahead.set(p, { from, to });
         return p;
       };
@@ -21304,7 +21677,7 @@ export class AgentApi {
         const w = ahead.get(p);
         if (w && this.attackedToldSeq === w.to) this.attackedToldSeq = w.from;
       }
-      return { ok: true, message: [this.attackedHead(), this.tellsHead(message), message].filter((x): x is string => !!x).join('\n') };
+      return { ok: true, message: [this.attackedHead(), this.harmHead(), this.tellsHead(message), message].filter((x): x is string => !!x).join('\n') };
     };
     // The player's own moves, fights, uses and trades hold a running routine while they run (RoutineEngine.handOver).
     for (const k of HAND_COMMANDS) {

@@ -123,15 +123,18 @@ describe.skipIf(!hasDats)('the combat window restored from a veteran character (
       .toEqual([COMBAT_WINDOW_LIMITS.minW, COMBAT_WINDOW_LIMITS.minH, COMBAT_WINDOW_LIMITS.maxW, COMBAT_WINDOW_LIMITS.maxH]);
   });
 
-  it('melee: the combat bar is on screen, clamped like MoveTo (was top 1030 on a 600-high HUD)', () => {
+  it('melee: the combat bar is on screen (was top 1030 on a 600-high HUD) and clear of the toolbar', () => {
     login({ x: 655, y: 1030, w: 610, h: 90 });
     ui.hudState.combatMode = CombatMode.Melee;
     ui.renderCombatBar();
     const bar = ui.combatBar as HTMLElement;
     expect(bar.style.display).toBe('block');
-    expect(left(bar)).toBe(655);
-    expect(top(bar)).toBe(LOGICAL_H - 90);
-    // The clamp is for drawing: the next save still carries the stored spot (BUG.ui-layout-save-and-clobber).
+    // The veteran's 1920x1200 layout is refitted as a whole (verify-desktop-layout-refit.ts).
+    const toolbar = ui.hudContainer.querySelector('#hud-toolbar-window') as HTMLElement;
+    expect(left(bar)).toBeGreaterThanOrEqual(0);
+    expect(left(bar) + parseInt(bar.style.width, 10)).toBeLessThanOrEqual(left(toolbar));
+    expect(top(bar) + parseInt(bar.style.height, 10)).toBeLessThanOrEqual(LOGICAL_H);
+    // The refit is for drawing: the next save still carries the stored spot (BUG.ui-layout-save-and-clobber).
     expect(ui.buildChatWindowOptionsData().chatWindows.get(15)).toMatchObject({ x: 655, y: 1030 });
   });
 
@@ -158,11 +161,11 @@ describe.skipIf(!hasDats)('the combat window restored from a veteran character (
     expect(top(bar)).toBe(LOGICAL_H - 90);
   });
 
-  it('a browser window made smaller re-clamps the floaty windows onto it; growing it back returns them', () => {
+  it('a browser window made smaller refits the floaty windows onto it; growing it back returns them', () => {
     login({ x: 1000, y: 300, w: 610, h: 90 });
     ui.hudState.combatMode = CombatMode.Melee;
     ui.renderCombatBar();
-    expect(left(ui.combatBar)).toBe(1000);
+    const at = left(ui.combatBar);
     // The veteran radar (WindowID 14) restored at x 1800 → clamped to the screen's right edge.
     const radar = ui.radarContainer as HTMLElement;
     const radarW = parseInt(radar.style.width, 10);
@@ -171,13 +174,14 @@ describe.skipIf(!hasDats)('the combat window restored from a veteran character (
     const narrow = Math.round(1000 / (560 / 600));
     try {
       ui.layoutFloatyWindows();
-      expect(left(ui.combatBar)).toBe(narrow - 610);
+      expect(left(ui.combatBar)).toBeLessThan(at);
+      expect(left(ui.combatBar) + parseInt(ui.combatBar.style.width, 10)).toBeLessThanOrEqual(narrow);
       expect(left(radar)).toBe(narrow - radarW);
     } finally {
       domWindow.happyDOM.setWindowSize({ width: 1568, height: 560 });
     }
     ui.layoutFloatyWindows();
-    expect(left(ui.combatBar)).toBe(1000);
+    expect(left(ui.combatBar)).toBe(at);
   });
 
   it('a veteran spell bar (8 full tabs, more favorites than cells) renders without throwing', () => {

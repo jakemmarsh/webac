@@ -54,6 +54,9 @@ export function horizontalListCellCount(itemCount: number, capacity: number, vie
  * nested container into that container's own item list instead.
  */
 
+/** The name an item has in the listing until its CreateObject lands (its type is unknown too). */
+export const UNNAMED_ITEM = '???';
+
 export interface OpenContainerItem {
   guid: number;
   name: string;
@@ -489,7 +492,7 @@ export class OpenContainerTracker {
         : d?.packSlot ?? false;
       out.push({
         guid,
-        name: d?.name ?? '???',
+        name: d?.name ?? UNNAMED_ITEM,
         pluralName: d?.pluralName ?? '',
         ...(d?.materialType ? { materialType: d.materialType } : {}),
         iconDid: d?.iconDid ?? 0,

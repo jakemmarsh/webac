@@ -6,6 +6,7 @@
   const works = (s) => {
     if (s.compat === 'incompatible') return [s.compatNote || 'Blocks webAC', 'no'];
     if (s.online === false) return ['Offline now', 'warn'];
+    if (s.notAnswering) return ['Not answering logins', 'warn'];
     if (s.registration) return [s.compat === 'beta' ? 'Register first (beta)' : 'Register first', 'warn'];
     return [s.compat === 'beta' ? 'Yes (beta)' : 'Yes', 'yes'];
   };

@@ -42,12 +42,15 @@ export function originOf(url) {
 /** The one outside origin a page may frame (deploy/web/entrypoint.sh carries the same). */
 export const VIDEO_FRAME_ORIGIN = 'https://www.youtube-nocookie.com';
 
+/** Character creation's "Recreate Retail Character" lookup (packages/renderer/src/retailCharacter/TreeStatsLookup.ts), only when the player presses Look Up. */
+export const RETAIL_LOOKUP_ORIGIN = 'https://treestats.net';
+
 /** The CSP entrypoint.sh derives from the config, with its repeated origins listed once. */
 export function buildCsp(config) {
   const bridge = originOf(config.bridgeUrl);
   const bridgeHttp = bridge.replace(/^wss:\/\//, 'https://').replace(/^ws:\/\//, 'http://');
   const eraOrigins = [...new Set([...Object.values(config.eraAssetBases), ...Object.values(config.eraDatSets)].map(originOf).filter(Boolean))].sort();
-  const connect = [...new Set(["'self'", 'wss:', bridge, bridgeHttp, originOf(config.assetBase), originOf(config.datSet?.manifestUrl), ...eraOrigins].filter(Boolean))];
+  const connect = [...new Set(["'self'", 'wss:', bridge, bridgeHttp, originOf(config.assetBase), originOf(config.datSet?.manifestUrl), ...eraOrigins, RETAIL_LOOKUP_ORIGIN].filter(Boolean))];
   // frame-src: the how-to page's video plays in YouTube's no-cookie player once the visitor presses play
   // (tools/site/video.js); no other frame may load.
   return `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; worker-src 'self' blob:; frame-src ${VIDEO_FRAME_ORIGIN}; connect-src ${connect.join(' ')}; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;

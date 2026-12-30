@@ -134,7 +134,7 @@ export interface CombatInput {
 
 export type CombatAction =
   /** `projectile`: a bolt, arc, streak or Tusker Fists (UseBreakableTurnTo turns to face the monster first). */
-  | { kind: 'cast'; spell: PlanSpell; target: number; why: string; projectile?: boolean }
+  | { kind: 'cast'; spell: PlanSpell; target: number; why: string; projectile?: boolean; /** Only a debuff: it does no damage (a void DoT does). */ debuff?: boolean }
   /**
    * `element`: what the row's Dmg resolved to, for the swing's power bar (attackPower.ts). `debuff`: the swing
    * or throw is for a weapon's or a grenade's debuff, logged when the server says it went on.
@@ -958,7 +958,7 @@ function timeLeft(input: CombatInput, guid: number, category: number): number {
  * blocked; with AllowDebuffFallback the next source is used, else that column waits (MOSS
  * CombatController: the winner stands and its column goes off for the pass).
  */
-function nextDebuff(input: CombatInput, c: Candidate, weapon: PlanItem | undefined): { spell: PlanSpell; why: string; source: DebuffSource } | null {
+function nextDebuff(input: CombatInput, c: Candidate, weapon: PlanItem | undefined): { spell: PlanSpell; why: string; source: DebuffSource; dot: boolean } | null {
   if (c.m.magicImmune || input.monsterFacts?.(c.m.name)?.magicImmune) return null;
   const precast = numSetting(input.settings, 'DebuffPrecastSeconds');
   const aware = boolSetting(input.settings, 'UseProjectileAwareness') && c.m.blocked === true;
@@ -996,7 +996,7 @@ function nextDebuff(input: CombatInput, c: Candidate, weapon: PlanItem | undefin
     if (!source) continue; // the era lacks it, nothing you have casts it, it doesn't reach, or its flight is blocked
     const label = col === 'X' ? 'Ex. Vuln' : col;
     const from = source.item ? ` from ${source.item.name}` : '';
-    return { spell: source.spell, source, why: `${label} on ${c.m.name}${from}${left > 0 ? ` (${Math.round(left)} s left)` : ''}` };
+    return { spell: source.spell, source, dot: !!fam.dot, why: `${label} on ${c.m.name}${from}${left > 0 ? ` (${Math.round(left)} s left)` : ''}` };
   }
   return null;
 }
@@ -1258,7 +1258,9 @@ function planTarget(input: CombatInput, list: Candidate[], top: Candidate, each:
   const toDebuff = each === 3 ? list : each === 2 ? list.filter((c) => c.row.priority === top.row.priority) : [top];
   for (const c of toDebuff) {
     const d = nextDebuff(input, c, rowWeapon(input, c.row, c.m));
-    if (d) return d.source.kind === 'spell' ? cast(input, d.spell, c.m.guid, d.why) : itemDebuff(input, d.source, c.m.guid, d.why);
+    if (!d) continue;
+    const a = d.source.kind === 'spell' ? cast(input, d.spell, c.m.guid, d.why) : itemDebuff(input, d.source, c.m.guid, d.why);
+    return a?.kind === 'cast' && !d.dot ? { ...a, debuff: true } : a;
   }
 
   const on = (col: VtMonsterColumn) => top.row.on.includes(col);

@@ -15,7 +15,7 @@ import { authoredMaterialCopy, morphTranslucencyToOriginal, drawAllParts } from 
 import { fellowshipUpdateLine, fellowAddedLine, fellowQuitLine, fellowDismissedLine, fellowshipDisbandedLine } from './fellowshipChatLines.js';
 import { defaultChargenSkillClasses, chargenTotalNumSkills } from './chargenSkillDefaults.js';
 import { computeSkillFormula, Heritage, Gender, SkillAdvancementClass, EquipMask, DEFAULT_ATTRIBUTE_CREDITS, Sound, CombatMode, ItemType, COINSTACK_WCID, playerKillerStatusLabel, skillIdLabel, skillAdvancementClassLabel, characterOptionIsSet, CHARACTER_OPTION_BIT_MAP, chatColorFor, shopSellPrice, shopBuyPrice } from '@ac/shared';
-import type { InventoryItem, EquippedItem, SpellDefinition, NameFilterRules, TabooPredicate, MtChatLine, MtChatSpeech } from '@ac/shared';
+import type { InventoryItem, EquippedItem, SpellDefinition, TabooPredicate, MtChatLine, MtChatSpeech } from '@ac/shared';
 import { SPELLBOOK_FILTERS_DEFAULT, isSpellbookFilteredOut, spellbookLevelBit, spellbookOrder, spellbookNameOrder, spellbookSchoolBit, toggleSpellbookFilter, spellbookDeleteConfirmText, spellbookFilterOptions, spellbookPageSplit, type SpellbookFilterOptions } from './spellbookFilter.js';
 import { MagicSchool, magicSchoolColor, magicSchoolColorRGBA, LUMINANCE_MIN_LEVEL, getObjectName, StartingTown, SPELL_COMPONENT_DID_MAPPER_ID } from '@ac/shared';
 import { contractProgressText, contractTimedText, contractRepeatLeft, type ContractTiming } from '@ac/shared';
@@ -145,7 +145,7 @@ import { fillComponentList, desiredCompIterationOrder, determineComponentCategor
 import { vendorShopStackSize } from './VendorShopStack.js';
 import type { TextureManager } from '../models/TextureManager.js';
 import { getString, getStringParts, getStringFromTable, acStringHash } from '@ac/dat-parser/file-types/LayoutDesc.js';
-import { heritageListed, visibleHeritageRows } from './HeritageRows.js';
+import { HERITAGE_ROWS, heritageListed, visibleHeritageRows } from './HeritageRows.js';
 import { isOlthoiHeritage, OLTHOI_UNAVAILABLE_NOTE } from './ChargenRefusal.js';
 import { loadChargen1999, startAreasFor1999, startingTownMenuOrder1999, STARTING_TOWN_LABEL_1999, Chargen1999Page, type Chargen1999 } from './Chargen1999.js';
 import { buildEpilogueFrame } from './PatchScreen.js';
@@ -242,7 +242,10 @@ import {
   setLiveWindowOptions, windowsFromLiveModule, clampWindowPosition,
 } from './FloatyWindowModel.js';
 import type { FloatyWindowState, PowerBarMode } from './FloatyWindowModel.js';
-import { floatyWindowRect, geometryEdit, type FloatyWindowRect } from './FloatyWindowPlacement.js';
+import {
+  floatyLayoutEdit, floatyLayoutView, floatySourceScreen, floatyWindowRect, FLOATY_WINDOW_IDS,
+  loadArrangedView, saveArrangedView, type FloatyLayoutView, type FloatyWindowRect, type PlacedFloatyLayout,
+} from './FloatyWindowPlacement.js';
 import { AUTO_LAYOUT_NAME, formatScreenLayout, LAYOUT_TAGS, parseScreenLayout, screenLayoutKey, SMARTBOX_TAG, type LayoutRect } from './ScreenLayout.js';
 import { runtimeDDDStatusFill, runtimeDDDStatusText } from './RuntimeDDDStatusText.js';
 import { fellowshipOpennessButtonLabel } from './FellowshipOpenness.js';
@@ -347,6 +350,14 @@ import type { ChargenRollDeps, AppearanceState } from './CharacterCreate.js';
 import type { ClothingColorCounts } from './ChargenRandomize.js';
 import type { CharacterModelBuilder } from '../models/CharacterModelBuilder.js';
 import { restoreWizardVerdict, snapshotWizard, type ChargenWizardSnapshot } from './ChargenDraft.js';
+import { planPrefill } from './ChargenPrefill.js';
+import {
+  newRetailPageState, retailPageRuns, serverLabel,
+  RETAIL_BUTTON_LABEL, RETAIL_LOOK_UP_LABEL, RETAIL_NAME_LABEL, RETAIL_TAB_LABEL, RETAIL_USE_LABEL,
+  type RetailPageState,
+} from './ChargenRetailPage.js';
+import { lookupRetailCharacter } from '../retailCharacter/TreeStatsLookup.js';
+import type { RetailCharacter } from '../retailCharacter/RetailCharacter.js';
 import { currentObjectAmbientScale, setCellLighting } from '../models/RetailLighting.js';
 import { stripClonedObjectLights } from '../effects/ObjectLights.js';
 import { stripHeldCopies } from '../models/WieldedItemVisual.js';
@@ -1427,7 +1438,7 @@ export function chargenTooltipTargetAt(root: HTMLElement, target: Element | null
   return best;
 }
 
-/** The CharGenVerificationResponse NameBanned text FINISH shows for a name the DAT name rules refuse. */
+/** The CharGenVerificationResponse NameBanned text FINISH shows for a name validateName refuses. */
 export const CHARGEN_NAME_REFUSED_TOKEN = 'ID_Character_Err_NameBanned';
 
 /**
@@ -1783,7 +1794,6 @@ export class GameUI {
   // row in the spell-bar tooltip and the spellbook detail panel.
   private spellComponentTable: SpellComponentTable | null = null;
   /** DAT-driven name-validation rules (FAITHFUL.176). When set, applied to every wizard. */
-  private nameFilterRules: NameFilterRules | null = null;
   private tabooCheck: TabooPredicate | null = null;
   private fontRenderer: ACFontRenderer | null = null;
   // CORE.17.h.g.b — the chat LOG's font (ChatInterface::m_chatLog's Font DID),
@@ -6466,7 +6476,7 @@ export class GameUI {
       ? new CharacterCreateWizard(firstHeritage.attributeCredits, firstHeritage.skillCredits)
       : new CharacterCreateWizard();
     // FAITHFUL.176 + .178 — apply DAT-driven name-validation rules if loaded.
-    if (this.nameFilterRules || this.tabooCheck) w.setNameValidationRules(this.nameFilterRules, this.tabooCheck);
+    w.setNameTabooCheck(this.tabooCheck);
     // VISUAL.ac1999-chargen-town-page — 1999 has no Town page: the start
     // area is the summary page's "Starting Town" menu.
     w.townOnSummary = !!this.chargen1999;
@@ -6521,17 +6531,12 @@ export class GameUI {
   }
 
   /**
-   * Inject DAT-driven name-validation rules (FAITHFUL.178). Called from
-   * main.ts after NameFilterTable + TabooTable load. The rules apply to any
-   * char-create wizard created after this point.
+   * The DAT's banned words (FAITHFUL.178), from main.ts once the TabooTable is
+   * read: for the wizard open now and every later one.
    */
-  setNameValidationTables(rules: NameFilterRules | null, tabooCheck: TabooPredicate | null): void {
-    this.nameFilterRules = rules;
+  setNameTabooCheck(tabooCheck: TabooPredicate | null): void {
     this.tabooCheck = tabooCheck;
-    // If a wizard exists, update it too so the next nameValid check reflects the new rules.
-    if (this.wizard) {
-      this.wizard.setNameValidationRules(rules, tabooCheck);
-    }
+    this.wizard?.setNameTabooCheck(tabooCheck);
   }
 
   /**
@@ -7984,6 +7989,13 @@ export class GameUI {
     this.screenContainer.style.display = 'block';
     this.hudContainer.style.display = 'none';
 
+    // Any way to another page (a tab, Next) leaves the Heritage page's retail-character view, taking
+    // along the character it shows ("Filled in for you"): dropping it there would be a silent loss.
+    if (this.wizard.currentStep !== CreateStep.Heritage && this.chargenRetail.open) {
+      const to = this.wizard.currentStep;
+      if (this.applyRetailCharacter()) this.wizard.setProgressState(to);
+      this.closeChargenRetail();
+    }
     const step = this.wizard.currentStep;
 
     // VISUAL.chargen-skills-list-rows.a — a new wizard starts with no
@@ -8061,7 +8073,7 @@ export class GameUI {
     // EoL tab labels from the DAT p23 strings — Heritage/Profession/Skills/
     // Appearance/Town/Summary (matches the CreateStep order).
     const tabNames = [
-      getString(134814453) ?? 'Heritage',
+      this.chargenRetail.open ? RETAIL_TAB_LABEL : getString(134814453) ?? 'Heritage',
       getString(91237502) ?? 'Profession',
       getString(174759043) ?? 'Skills',
       getString(37046405) ?? 'Appearance',
@@ -8141,7 +8153,8 @@ export class GameUI {
       tabEl.dataset.step = i.toString();
       tabEl.dataset.acProgressState = tabState.toString(16);
       tabEl.dataset.acVisible = visible ? '1' : '0';
-      this.stampDatTooltip(tabEl, ref);
+      // The Heritage tab's tooltip describes the page the retail-character view stands in for.
+      if (!(active && this.chargenRetail.open)) this.stampDatTooltip(tabEl, ref);
       const onTab = (): void => {
         this.wizard.setProgressState(i as CreateStep);
         this.renderCharacterCreate();
@@ -8191,6 +8204,8 @@ export class GameUI {
       pointerEvents: 'auto',
     });
     contentWrap.innerHTML = content;
+    // The retail-character view stands in for the Heritage page's own rows, portrait and lore frame.
+    if (this.chargenRetail.open) for (const el of Array.from(contentContainer.children)) (el as HTMLElement).style.display = 'none';
     contentContainer.appendChild(contentWrap);
     // CORE.17.k.b.b.a.f.b — UpdateProfession's SetState on the master
     // layout's watermark 0x100003d8, on the handle just rebuilt (its default
@@ -8309,7 +8324,10 @@ export class GameUI {
     // draws the chevron disabled (0x06004c91 is unused in chargen).
     mkBarBtn('btn-back', 0x100003c6, 25, 13, 47, 44, '',
       () => {
-        if (chargenBackAction(this.wizard.currentStep) === 'back') {
+        if (this.chargenRetail.open) {
+          this.closeChargenRetail();
+          this.renderCharacterCreate();
+        } else if (chargenBackAction(this.wizard.currentStep) === 'back') {
           this.wizard.prevStep();
           this.renderCharacterCreate();
         } else {
@@ -8338,8 +8356,19 @@ export class GameUI {
     // bail out of the wizard with it.
     mkBarBtn('btn-cancel', 0x100003ca, 379, 21, 39, 24, getString(163382900) ?? 'Exit',
       () => { this.doChargenExit(); });
-    mkBarBtn('btn-random', 0x100003cb, 486, 21, 75, 24, getString(172831981) ?? 'Random',
-      () => { this.onChargenRandomButton(); });
+    // The retail-character view has nothing to roll.
+    if (!this.chargenRetail.open) {
+      mkBarBtn('btn-random', 0x100003cb, 486, 21, 75, 24, getString(172831981) ?? 'Random',
+        () => { this.onChargenRandomButton(); });
+    }
+    // FEATURE.retail-character-prefill — a bar button in Random's text, on the first page only.
+    if (step === CreateStep.Heritage && !this.chargenRetail.open && this.chargenRetailAvailable()) {
+      const btn = mkBarBtn('btn-retail-character', 0x100003cb, 570, 21, 220, 24, RETAIL_BUTTON_LABEL, () => {
+        this.chargenRetail.open = true;
+        this.renderCharacterCreate();
+      });
+      Object.assign(btn.style, { left: '570px', width: '220px' });
+    }
     if (step === CreateStep.Summary) {
       // CORE.17.k.b.b.a.c — gmCharGenMainUI::ListenToElementMessage case
       // 0x100003c8 (message 1, ECG_SUMMARY) → DoFinish(true).
@@ -8356,6 +8385,7 @@ export class GameUI {
     this.screenContainer.querySelectorAll<HTMLElement>('.template-btn, .appear-mode-btn').forEach((btn) => this.justifyDatButtonLabel(btn));
     // Bind step-specific interaction events (heritage, gender, skills, etc.)
     this.bindCreateEvents();
+    this.bindRetailCharacterPage();
     if (keptSkillScroll) {
       const list = this.screenContainer.querySelector('.chargen-skill-listbox') as HTMLElement | null;
       if (list) list.scrollTop = keptSkillScroll;
@@ -8427,10 +8457,9 @@ export class GameUI {
       this.showChargenFinishDialog(getString(acStringHash(SUMMARY_TOKENS.noNameWarning)) ?? 'You must enter a name for this character!');
       return blocked('no_name');
     }
-    // Retail's server refused a name outside the DAT NameFilterTable /
-    // TabooTable rules (CharGenVerificationResponse NameBanned → the dialog
-    // RecvNotice_CharGenVerificationResponse shows). ACE does not check the
-    // characters, so a click into the "[ Name ]" prompt followed by typing
+    // A banned word (ACE's taboo_table check) or a character the name box can't
+    // hold (validateName) gets CharGenVerificationResponse NameBanned's dialog
+    // (RecvNotice_CharGenVerificationResponse). ACE does not check the characters, so a click into the "[ Name ]" prompt followed by typing
     // created "Name ]Brenna Qaeol" (2026-10-08). The same verdict and text,
     // given before the request goes out.
     if (!this.wizard.nameValid) {
@@ -8526,6 +8555,8 @@ export class GameUI {
     this.chargenPreviewModel = null;
     this.chargenVerificationPending = false;
     this.chargenAwaitingLogin = false;
+    this.closeChargenRetail();
+    this.chargenRetail = newRetailPageState();
     // BUG.chargen-repaint-over-world — a repaint owed to this page dies with it.
     this.chargenMissedDats = false;
     this.clearChargenReplyTimer();
@@ -8814,6 +8845,198 @@ export class GameUI {
     this.renderCharacterCreate();
   }
 
+  /** FEATURE.retail-character-prefill — the Heritage page's "Recreate Retail Character" view (ui/ChargenRetailPage.ts). */
+  private chargenRetail: RetailPageState = newRetailPageState();
+  private chargenRetailLookup: AbortController | null = null;
+
+  /**
+   * Whether this world can take a retail record: its CharGen and SkillTable are
+   * loaded and it offers one of the three heritages every era had.
+   */
+  private chargenRetailAvailable(): boolean {
+    return this.charGen !== null && this.skillTable !== null && [1, 2, 3].some((h) => this.chargenHeritageDefined(h));
+  }
+
+  /** Leave the view: the lookup under way is dropped; the name typed stays for a return. */
+  private closeChargenRetail(): void {
+    this.chargenRetailLookup?.abort();
+    this.chargenRetailLookup = null;
+    this.chargenRetail.open = false;
+    this.chargenRetail.choices = [];
+    this.chargenRetail.result = { kind: 'idle' };
+  }
+
+  private async lookUpRetailCharacter(): Promise<void> {
+    const state = this.chargenRetail;
+    if (state.result.kind === 'loading') return;
+    if (!state.name.trim()) {
+      state.result = { kind: 'no_name' };
+      this.renderCharacterCreate();
+      return;
+    }
+    const ctl = new AbortController();
+    this.chargenRetailLookup = ctl;
+    state.choices = [];
+    state.result = { kind: 'loading' };
+    this.renderCharacterCreate();
+    const found = await lookupRetailCharacter(state.name, { signal: ctl.signal });
+    // The player left the view, or character creation, meanwhile.
+    if (this.chargenRetailLookup !== ctl) return;
+    this.chargenRetailLookup = null;
+    if (found.status !== 'found') state.result = { kind: found.status };
+    else if (found.characters.length === 1) this.showRetailCharacter(found.characters[0]);
+    else {
+      state.choices = found.characters;
+      state.result = { kind: 'choose' };
+    }
+    this.renderCharacterCreate();
+  }
+
+  /** The summary of what `character` would fill in here (the caller redraws). */
+  private showRetailCharacter(character: RetailCharacter): void {
+    const deps = this.chargenRollDeps();
+    const scratch = this.newChargenWizard();
+    const refusal = restoreWizardVerdict(scratch, snapshotWizard(this.wizard, this.chargenNameEntered), deps);
+    if (refusal !== null) console.warn(`[GameUI] retail character: the page's own choices did not restore: ${refusal}`);
+    // A name an earlier lookup filled in is that character's, not one the player typed.
+    const imported = this.chargenRetail.usedName !== null && this.wizard.name === this.chargenRetail.usedName;
+    if (imported) scratch.setName('');
+    const result = planPrefill(character, scratch, this.chargenNameEntered && !imported, {
+      deps, skillTable: this.skillTable?.skills ?? new Map(), random: this.chargenRandomSource,
+      taboo: this.tabooCheck,
+    });
+    this.chargenRetail.result = result.ok ? { kind: 'found', character, plan: result.plan } : { kind: result.reason, character };
+  }
+
+  /** The found character's choices into a new wizard, through the draft path. False: none shown, or refused. */
+  private applyRetailCharacter(): boolean {
+    const r = this.chargenRetail.result;
+    if (r.kind !== 'found') return false;
+    const w = this.newChargenWizard();
+    const refusal = restoreWizardVerdict(w, r.plan.snapshot, this.chargenRollDeps());
+    if (refusal !== null) {
+      console.warn(`[GameUI] retail character refused: ${refusal}`);
+      this.showMessageDialog('This character does not fit this world. Please create one as usual.');
+      return false;
+    }
+    this.wizard = w;
+    this.chargenNameEntered = r.plan.snapshot.nameEntered;
+    this.chargenRetail.usedName = r.plan.nameKept ? r.character.name : null;
+    return true;
+  }
+
+  /** "Use It": back on the Heritage page with everything filled in. */
+  private useRetailCharacter(): void {
+    if (!this.applyRetailCharacter()) return;
+    this.closeChargenRetail();
+    this.renderCharacterCreate();
+  }
+
+  /**
+   * The view, from the creation pages' own parts: the Summary page's name field
+   * (0x2100004b:0x10000402), the lore panel's framed scrolling text and, only when
+   * the name was on several servers, those as the Heritage page's radio rows
+   * (0x2100004c:0x100002db).
+   */
+  private renderRetailCharacterPage(): string {
+    const texUrl = (id: number): string | null => this.getTexURL(id);
+    const state = this.chargenRetail;
+    const shown = 'character' in state.result ? state.result.character : null;
+    const rowRef = descRef(0x21000046, HERITAGE_ROWS[0].elementId);
+    const labelX = this.datTextStyleFor(rowRef)?.marginLeft ?? 64;
+    const rows = state.choices.map((c, i) => {
+      const selected = c === shown;
+      const radio = texUrl(selected ? 0x06006e21 : 0x06006e35);
+      return `
+        <div class="retail-server-btn" data-choice="${i}"${selected ? ' data-selected="1"' : ''} style="
+          position:absolute;left:21px;top:${100 + i * 35}px;width:235px;height:32px;cursor:pointer;">
+          ${radio ? `<img draggable="false" src="${radio}" style="position:absolute;left:0;top:0;width:32px;height:32px;image-rendering:pixelated;">` : ''}
+          <div style="position:absolute;left:${labelX}px;top:0;height:32px;display:flex;align-items:center;">
+            <span data-ac-text="${escapeHtmlAttr(serverLabel(c.server))}" ${GameUI.datTextAttrs(rowRef, selected ? CHARGEN_ROW_STATE_SELECTED : undefined)}></span>
+          </div>
+        </div>`;
+    }).join('');
+    const nameRef = descRef(0x2100004b, 0x10000402);
+    const nameStyle = this.datTextStyleFor(nameRef);
+    const nameFontPx = (nameStyle ? this.loadFontRenderer(nameStyle.font)?.lineHeight : undefined) ?? 14;
+    const nameTop = calcJustification(nameFontPx, 42, 0, 0, nameStyle?.marginTop ?? 8, nameStyle?.marginBottom ?? 5);
+    // The Heritage page's columns: from the rows' left edge, or beside them, to the lore frame's right edge.
+    const L = 21, R = 795;
+    const X = state.choices.length > 0 ? 258 : L, W = R - X;
+    return `
+      <div class="retail-character-page" data-result="${state.result.kind}" style="position:relative;width:800px;height:485px;">
+        ${rows}
+        <div style="position:absolute;left:${L + 4}px;top:15px;height:18px;display:flex;align-items:center;white-space:nowrap;">
+          <span data-ac-text="${escapeHtmlAttr(RETAIL_NAME_LABEL)}" ${GameUI.datTextAttrs(descRef(0x2100004c, 0x100002f8, 0x100002f9))}></span>
+        </div>
+        ${datFrameHtml(texUrl, { x: L, y: 36, w: 412, h: 42 }, `
+          <style>.retail-name-input::selection{background:transparent;color:transparent;}</style>
+          <div class="retail-name-box" style="position:absolute;left:${nameStyle?.marginLeft ?? 8}px;top:${nameTop}px;right:${nameStyle?.marginRight ?? 8}px;height:${nameFontPx}px;">
+            <input type="text" class="retail-name-input" value="${escapeHtmlAttr(state.name)}" maxlength="${SUMMARY_NAME_MAX}" data-ac-desc="${nameRef}"
+              autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" style="
+              position:absolute;left:0;top:0;width:100%;height:100%;box-sizing:border-box;margin:0;padding:0;
+              background:transparent;border:none;outline:none;text-align:left;z-index:2;cursor:text;
+              color:transparent;caret-color:transparent;font-size:${nameFontPx}px;">
+          </div>`, { desc: nameRef })}
+        <div class="retail-look-up" style="position:absolute;left:${L + 424}px;top:41px;width:113px;height:32px;"></div>
+        ${datFrameHtml(texUrl, { x: X, y: 92, w: W, h: 330 }, `
+          <div style="${frameTextInsetStyle()}overflow-y:auto;" class="retail-character-text">
+            <span data-ac-text="" data-ac-runs="${encodeTextRunsAttr(retailPageRuns(state))}" ${GameUI.datTextAttrs(descRef(0x21000046, 0x100003c4))}
+              data-ac-maxwidth="${W - CHARGEN_FRAME_TEXT_MARGINS.left - CHARGEN_FRAME_TEXT_MARGINS.right}"></span>
+          </div>`, { desc: descRef(0x21000046, 0x100003c4), scrollbar: true })}
+        <div class="retail-use" style="position:absolute;left:${R - 113}px;top:433px;width:113px;height:32px;"></div>
+      </div>`;
+  }
+
+  private bindRetailCharacterPage(): void {
+    const page = this.screenContainer.querySelector('.retail-character-page');
+    if (!page) return;
+    const state = this.chargenRetail;
+    const input = page.querySelector('.retail-name-input') as HTMLInputElement | null;
+    // Another name: what was found belongs to the old one.
+    const changed = (): void => {
+      this.chargenRetailLookup?.abort();
+      this.chargenRetailLookup = null;
+      if (state.result.kind === 'idle') return;
+      state.choices = [];
+      state.result = { kind: 'idle' };
+      const caret = input?.selectionStart ?? null;
+      this.renderCharacterCreate();
+      if (caret !== null) (this.screenContainer.querySelector('.retail-name-input') as HTMLInputElement | null)?.setSelectionRange(caret, caret);
+    };
+    page.querySelectorAll<HTMLElement>('.retail-server-btn').forEach((el) => el.addEventListener('click', () => {
+      const chosen = state.choices[Number(el.dataset.choice)];
+      if (!chosen) return;
+      this.showRetailCharacter(chosen);
+      this.renderCharacterCreate();
+    }));
+    page.querySelector('.retail-look-up')?.appendChild(this.buildDialogButton(RETAIL_LOOK_UP_LABEL, () => { void this.lookUpRetailCharacter(); }, 113));
+    if (state.result.kind === 'found') {
+      page.querySelector('.retail-use')?.appendChild(this.buildDialogButton(RETAIL_USE_LABEL, () => this.useRetailCharacter(), 113));
+    }
+    if (!input) return;
+    this.bindChargenEditField(input.parentElement as HTMLElement, input, descRef(0x2100004b, 0x10000402),
+      { marginLeft: 0, marginRight: 0, marginTop: 0, marginBottom: 0, vJustify: 0 });
+    input.addEventListener('input', () => {
+      const kept = filterNameInput(input.value.replace(/[\u2018\u2019]/g, "'"));
+      if (kept !== input.value) input.value = kept;
+      state.name = kept;
+      changed();
+    });
+    input.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.isComposing) return;
+      e.preventDefault();
+      void this.lookUpRetailCharacter();
+    });
+    input.addEventListener('focus', () => { this.uiManager.inputFocused = true; });
+    input.addEventListener('blur', () => { this.uiManager.inputFocused = false; });
+    // A redraw keeps the player typing where they were.
+    if (state.result.kind !== 'loading') {
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+  }
+
   /**
    * Heritage step — LayoutDesc 0x21000046 (EoL chargen). Content coords =
    * layout y − 55.
@@ -8831,6 +9054,7 @@ export class GameUI {
    *     (0x06004d33-36).
    */
   private renderRaceStep(): string {
+    if (this.chargenRetail.open) return this.renderRetailCharacterPage();
     // DAT row order with per-heritage label string + portrait (the
     // bonus-skills blurb + lore come from HeritageText).
     // A row whose DAT label is blank (a classic era's unavailable heritage)
@@ -11393,6 +11617,8 @@ export class GameUI {
       if (this.wizard.currentStep === CreateStep.Summary) {
         nameInput.focus();
         if (!this.chargenNameEntered) nameInput.select();
+        // WebKit's focus() selects all: the next key would replace a name already there.
+        else nameInput.setSelectionRange(0, 0);
         syncNameSelection();
       }
     }
@@ -11513,27 +11739,71 @@ export class GameUI {
    * chat windows.
    */
   private getFloatyWindowGeometry(windowId: number): FloatyWindowState {
-    const chat = FLOATY_CHAT_WINDOWS.find((d) => d.windowId === windowId);
-    const local: FloatyWindowState = (chat
-      ? loadFloatyChatStates(pageStorage('local'), this.floatyChatScope)[chat.index]
-      : loadFloatyWindowStates(pageStorage('local'), this.floatyChatScope)[windowId]) ?? {};
-    const server = this.serverChatOptions?.chatWindows.get(windowId);
-    const out: FloatyWindowState = {};
-    const x = server?.x ?? local.x;
-    const y = server?.y ?? local.y;
-    const w = server?.w ?? local.w;
-    const h = server?.h ?? local.h;
-    if (typeof x === 'number') out.x = x;
-    if (typeof y === 'number') out.y = y;
-    if (typeof w === 'number') out.w = w;
-    if (typeof h === 'number') out.h = h;
-    return out;
+    return this.storedFloatyGeometry([windowId]).get(windowId)!;
+  }
+
+  private storedFloatyGeometry(windowIds: readonly number[]): Map<number, FloatyWindowState> {
+    const chats = loadFloatyChatStates(pageStorage('local'), this.floatyChatScope);
+    const others = loadFloatyWindowStates(pageStorage('local'), this.floatyChatScope);
+    return new Map(windowIds.map((windowId) => {
+      const chat = FLOATY_CHAT_WINDOWS.find((d) => d.windowId === windowId);
+      const local: FloatyWindowState = (chat ? chats[chat.index] : others[windowId]) ?? {};
+      const server = this.serverChatOptions?.chatWindows.get(windowId);
+      const out: FloatyWindowState = {};
+      for (const k of ['x', 'y', 'w', 'h'] as const) {
+        const v = server?.[k] ?? local[k];
+        if (typeof v === 'number') out[k] = v;
+      }
+      return [windowId, out];
+    }));
+  }
+
+  /**
+   * The layout as last placed. `stored` is the geometry it was placed from:
+   * when that changes by anything but a drag here (login, another character,
+   * `@loadui`) the source screen is taken afresh, else it is kept.
+   */
+  private floatyLayout: PlacedFloatyLayout | null = null;
+
+  /**
+   * Every floaty window's place on this HUD size (FloatyWindowPlacement.ts
+   * floatyLayoutView). A closed chat window and the vitals window that is not
+   * in use take no room from the others.
+   */
+  private floatyLayoutNow(): FloatyLayoutView {
+    const geometry = this.storedFloatyGeometry(FLOATY_WINDOW_IDS);
+    const stored = JSON.stringify([...geometry]);
+    const unusedVitals = this.optionOn('sideBySideVitals') ? VITALS_STACKED_WINDOW_ID : VITALS_SIDE_BY_SIDE_WINDOW_ID;
+    const chats = loadFloatyChatStates(pageStorage('local'), this.floatyChatScope);
+    const used = new Map([...geometry].filter(([id]) => {
+      const chat = FLOATY_CHAT_WINDOWS.find((d) => d.windowId === id);
+      return chat ? this.serverChatOptions?.chatWindows.get(id)?.visible ?? chats[chat.index]?.open ?? false : id !== unusedVitals;
+    }));
+    const sw = this.hudLogicalWidth(), sh = this.hudLogicalHeight(), toolbarMaxH = this.toolbarMaxHeight();
+    const on = `${sw}x${sh}/${toolbarMaxH}/${[...used.keys()].join()}`;
+    const last = this.floatyLayout;
+    if (last?.stored === stored && last.on === on) return last.view;
+    const source = last?.stored === stored ? last.source : floatySourceScreen(geometry, toolbarMaxH);
+    this.floatyLayout = loadArrangedView(pageStorage('local'), this.floatyChatScope, stored, on)
+      ?? { stored, on, source, view: floatyLayoutView(used, sw, sh, source, toolbarMaxH) };
+    return this.floatyLayout.view;
   }
 
   /** Where `windowId` is drawn now: its stored geometry on this HUD size (display only, see FloatyWindowPlacement.ts). */
   private floatyWindowRectNow(windowId: number): FloatyWindowRect {
-    return floatyWindowRect(windowId, this.getFloatyWindowGeometry(windowId), this.hudLogicalWidth(), this.hudLogicalHeight(), this.toolbarMaxHeight())
+    return this.floatyLayoutNow().rects.get(windowId)
+      ?? floatyWindowRect(windowId, this.getFloatyWindowGeometry(windowId), this.hudLogicalWidth(), this.hudLogicalHeight(), this.toolbarMaxHeight())
       ?? { x: 0, y: 0, w: 0, h: 0, placed: false };
+  }
+
+  /**
+   * The geometry to draw `windowId` from, for the windows with a placement
+   * function of their own: what is stored, or its refitted rect when the
+   * layout does not fit this HUD.
+   */
+  private drawnFloatyGeometry(windowId: number): FloatyWindowState {
+    const r = this.floatyLayoutNow().refitted ? this.floatyWindowRectNow(windowId) : null;
+    return r?.placed ? { x: r.x, y: r.y, w: r.w, h: r.h } : this.getFloatyWindowGeometry(windowId);
   }
 
   /**
@@ -11562,8 +11832,16 @@ export class GameUI {
 
   /** A drag or resize of `windowId` ended: write the members it changed, if any. */
   private persistFloatyWindowEdit(windowId: number, start: ChatWindowRect, end: ChatWindowRect): void {
-    const edit = geometryEdit(this.getFloatyWindowGeometry(windowId), start, end);
-    if (edit) this.persistFloatyWindowGeometry(windowId, edit);
+    if (windowId === MAIN_CHAT_WINDOW_ID && this.mainChatMaximize.maximized) return;
+    const view = this.floatyLayoutNow();
+    const edit = floatyLayoutEdit(view, windowId, this.getFloatyWindowGeometry(windowId), start, end);
+    if (!edit) return;
+    this.persistFloatyWindowGeometry(windowId, edit);
+    // The view already has the window where it was dropped; the others stay.
+    const layout = this.floatyLayout!;
+    layout.stored = JSON.stringify([...this.storedFloatyGeometry(FLOATY_WINDOW_IDS)]);
+    if (view.refitted) saveArrangedView(pageStorage('local'), this.floatyChatScope, layout);
+    else layout.source = { w: Math.max(layout.source.w, end.x + end.w), h: Math.max(layout.source.h, end.y + end.h) };
   }
 
   /**
@@ -11866,15 +12144,33 @@ export class GameUI {
     this.applyMainChatGeometry(at);
   }
 
-  /** The browser window changed size: the main chat follows, a maximized one kept on screen as it is. */
+  /**
+   * The browser window changed size: the main chat follows. A maximized one
+   * stays maximized: grown again from the normal rect of the new size, or
+   * only kept on screen while that rect is the same. A width or x the player
+   * changed while maximized is kept (restoring writes it).
+   */
   private refitMainChat(): void {
-    if (!this.chatContainer?.style.left.endsWith('px') || !this.chatContainer.style.top.endsWith('px')) return;
+    if (!this.chatContainer) return;
+    const at = this.floatyWindowRectNow(MAIN_CHAT_WINDOW_ID);
+    const { left, top } = this.chatContainer.style;
+    if (!at.placed && (!left.endsWith('px') || !top.endsWith('px'))) return;
     const cur = this.mainChatRect();
-    let next: ChatWindowRect = this.floatyWindowRectNow(MAIN_CHAT_WINDOW_ID);
+    const normal: ChatWindowRect = { x: at.x, y: at.y, w: at.w, h: at.h };
+    let next = normal;
     if (this.mainChatMaximize.maximized) {
       const sw = this.hudLogicalWidth(), sh = this.hudLogicalHeight();
-      const w = Math.min(cur.w, sw), h = Math.min(cur.h, sh);
-      next = { ...clampWindowPosition(cur.x, cur.y, w, h, sw, sh), w, h };
+      const was = this.mainChatNormalRect;
+      next = cur;
+      if (was && (was.x !== at.x || was.y !== at.y || was.w !== at.w || was.h !== at.h)) {
+        const from = { ...normal, x: cur.x !== was.x ? cur.x : at.x, w: cur.w !== was.w ? cur.w : at.w };
+        const grown = toggleMainChatMaximize(from, sh, { maximized: false, oldY: 0, oldHeight: 0 });
+        this.mainChatMaximize = grown.state;
+        this.mainChatNormalRect = normal;
+        next = grown.rect;
+      }
+      const w = Math.min(next.w, sw), h = Math.min(next.h, sh);
+      next = { ...clampWindowPosition(next.x, next.y, w, h, sw, sh), w, h };
     }
     if (next.x !== cur.x || next.y !== cur.y || next.w !== cur.w || next.h !== cur.h) this.applyMainChatGeometry(next);
   }
@@ -12185,6 +12481,8 @@ export class GameUI {
     if (!this.vitalsContainer) return;
     this.renderVitalsCluster();
     this.updateHUD();
+    // The other vitals window took its place in a refitted layout.
+    if (this.floatyLayoutNow().refitted) this.layoutFloatyWindows();
   }
 
   // CORE.5.b — the EoL indicator strip is its own 150x30 floaty window
@@ -16225,6 +16523,8 @@ export class GameUI {
     inst.panelEl.style.display = next ? '' : 'none';
     this.chatHandle?.setState(inst.def.buttonElementId, next ? 6 : 1);
     this.persistFloatyChatOption(inst.def, { visible: next });
+    // In a refitted layout an open window takes room and a closed one gives it back.
+    if (this.floatyLayoutNow().refitted) this.layoutFloatyWindows();
   }
 
   /**
@@ -16368,14 +16668,19 @@ export class GameUI {
    */
   saveScreenLayout(name: string): void {
     const rects = new Map<string, LayoutRect>();
+    const view = this.floatyLayoutNow();
     for (const { tag, windowId } of LAYOUT_TAGS) {
       if (tag === SMARTBOX_TAG || windowId === null) {
         rects.set(tag, { x: 0, y: 0, w: this.hudLogicalWidth(), h: this.hudLogicalHeight() });
         continue;
       }
-      const { x, y, w, h } = this.floatyWindowRectNow(windowId);
-      rects.set(tag, windowId === MAIN_CHAT_WINDOW_ID && this.mainChatMaximize.maximized
-        ? this.mainChatRect() : { x, y, w, h, ...this.getFloatyWindowGeometry(windowId) });
+      // What is not stored comes from the screen the layout was made on, like the rest of the file.
+      const geo = this.getFloatyWindowGeometry(windowId);
+      const { x, y, w, h } = (view.refitted
+        ? view.sourceRects.get(windowId) ?? floatyWindowRect(windowId, geo, view.source.w, view.source.h, this.toolbarMaxHeight())
+        : null) ?? this.floatyWindowRectNow(windowId);
+      rects.set(tag, windowId === MAIN_CHAT_WINDOW_ID && this.mainChatMaximize.maximized && !view.refitted
+        ? this.mainChatRect() : { x, y, w, h, ...geo });
     }
     try { pageStorage('local').setItem(this.screenLayoutKeyFor(name), formatScreenLayout(rects)); } catch { /* storage full: retail fails silently too */ }
   }
@@ -16934,7 +17239,7 @@ export class GameUI {
     // covers the grown region below the fixed 362px background 0x100001d0.
     const INV_H = PANELS_WINDOW.bodyRect.h;
     const at = panelsWindowPlacement(
-      this.getFloatyWindowGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
+      this.drawnFloatyGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
     const handle = this.layoutRenderer.renderPanel(0x21000023, this.hudContainer, {
       // The wrapper IS the panels window (its frame is mounted below); the
       // rect is already screen-derived, so no 800-base right re-anchor.
@@ -20379,7 +20684,7 @@ export class GameUI {
     // onto the screen, and ResizeTo (the root's 410..3000 x 70..90 limits).
     // The raw stored x/y used to land the window off-screen whenever it was
     // saved on a bigger screen (a long-played character's retail layout).
-    const geo = this.getFloatyWindowGeometry(C.windowId);
+    const geo = this.drawnFloatyGeometry(C.windowId);
     const at = combatWindowPlacement(geo, this.hudLogicalWidth(), this.hudLogicalHeight());
     const wrapper = document.createElement('div');
     wrapper.dataset.combatWindow = '1';
@@ -20477,6 +20782,11 @@ export class GameUI {
     if (panels?.isConnected) {
       const r = this.floatyWindowRectNow(PANELS_WINDOW.windowId);
       if (parseInt(panels.style.left, 10) !== r.x || parseInt(panels.style.top, 10) !== r.y || parseInt(panels.style.height, 10) !== r.h) this.redrawPanelsWindow();
+    }
+    // The browser window shrank under an open automation window: keep its title in reach (nothing is saved).
+    for (const win of this.hudContainer.querySelectorAll<HTMLElement>('[data-tool-window]')) {
+      const at = this.toolWindowSpot(parseInt(win.style.left, 10) || 0, parseInt(win.style.top, 10) || 0);
+      Object.assign(win.style, { left: `${at.x}px`, top: `${at.y}px` });
     }
   }
 
@@ -21104,7 +21414,7 @@ export class GameUI {
     // CORE.5 radar-to-toolbar dock and its own tab-drag / 'magic-v2'
     // position are gone: the window moves by its Dragbar (unlocked UI).
     const at = panelsWindowPlacement(
-      this.getFloatyWindowGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
+      this.drawnFloatyGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
     const handle = this.layoutRenderer.renderPanel(0x21000034, this.hudContainer, {
       // The wrapper IS the panels window (its frame is mounted below).
       x: at.x, y: at.y,
@@ -22032,7 +22342,7 @@ export class GameUI {
     // radar-to-toolbar stretch is gone; the tab pages (0,25) 300x337
     // (L1T1R1B1) reflow to the body's height per their DAT edges.
     const at = panelsWindowPlacement(
-      this.getFloatyWindowGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
+      this.drawnFloatyGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
     const handle = this.layoutRenderer.renderPanel(0x2100002e, this.hudContainer, {
       // The wrapper IS the panels window (its frame is mounted below).
       x: at.x, y: at.y,
@@ -23927,7 +24237,7 @@ export class GameUI {
     // in retail leaves a transparent strip under the radar, and the tab
     // strip never sits at screen y=0 over the top HUD row.
     const at = panelsWindowPlacement(
-      this.getFloatyWindowGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
+      this.drawnFloatyGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
     const handle = this.layoutRenderer.renderPanel(0x21000027, this.hudContainer, {
       // The wrapper IS the panels window (its frame is mounted below).
       x: at.x, y: at.y,
@@ -25051,7 +25361,7 @@ export class GameUI {
     // time (its 0x10000049 hands the slot back to the panel it displaced).
     const CHARACTER_INFO_LAYOUT = 0x2100001a;
     const at = panelsWindowPlacement(
-      this.getFloatyWindowGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
+      this.drawnFloatyGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
     const handle = this.layoutRenderer.renderPanel(CHARACTER_INFO_LAYOUT, this.hudContainer, {
       x: at.x, y: at.y,
       anchorLeft: true,
@@ -25917,6 +26227,7 @@ export class GameUI {
     let bar = this.vvsBarEl;
     if (!bar) {
       bar = document.createElement('div');
+      bar.dataset.toolWindow = '1';
       // Its place: as the player left it (ctrl+drag, as VVS's), else right of the vitals at the top.
       let pos = { x: Math.round(this.hudLogicalWidth() / 2) + 90, y: 2 };
       try {
@@ -25997,7 +26308,7 @@ export class GameUI {
     if (this.automationPanel) this.automationPanel.remove();
     if (!this.layoutRenderer || !this.automationModel) return;
     const at = panelsWindowPlacement(
-      this.getFloatyWindowGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
+      this.drawnFloatyGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
     const handle = this.layoutRenderer.renderPanel(0x21000020, this.hudContainer, {
       x: at.x, y: at.y,
       anchorLeft: true,
@@ -26048,6 +26359,7 @@ export class GameUI {
     const H = Math.max(480, Math.min(640, this.hudLogicalHeight() - 140));
     const win = document.createElement('div');
     win.dataset.automationEditor = '1';
+    win.dataset.toolWindow = '1';
     let pos = { x: Math.max(0, Math.round((this.hudLogicalWidth() - W) / 2)), y: 96 };
     try {
       const saved = JSON.parse(globalThis.localStorage?.getItem('acjs.automationEditor') ?? 'null') as { x: number; y: number } | null;
@@ -26494,6 +26806,15 @@ export class GameUI {
     setTimeout(() => window.addEventListener('pointerdown', outside, true), 0);
   }
 
+  /**
+   * A saved (or current) spot of one of the automation windows, close enough
+   * for its title to be grabbed on this HUD. They have no WindowID, are kept
+   * per browser and float over everything, so each is held on its own.
+   */
+  private toolWindowSpot(x: number, y: number): { x: number; y: number } {
+    return { x: Math.max(0, Math.min(x, this.hudLogicalWidth() - 60)), y: Math.max(0, Math.min(y, this.hudLogicalHeight() - 30)) };
+  }
+
   /** A Windows program's window over the world: a light title bar with the title and a close glyph, the form's grey body. */
   private openDesktopDialog(title: string, W: number, H: number, draw: (body: HTMLElement, redraw: () => void, close: () => void) => void, onClosed?: () => void): void {
     this.closeVTankDialog();
@@ -26501,8 +26822,9 @@ export class GameUI {
     const win = document.createElement('div');
     win.dataset.vtankDialog = '1';
     win.dataset.desktop = '1';
+    win.dataset.toolWindow = '1';
     let pos = { x: Math.max(0, Math.round((this.hudLogicalWidth() - W) / 2)), y: 40 };
-    try { const saved = JSON.parse(globalThis.localStorage?.getItem('acjs.desktopDialog') ?? 'null') as { x: number; y: number } | null; if (saved && Number.isFinite(saved.x)) pos = saved; } catch { /* storage blocked */ }
+    try { const saved = JSON.parse(globalThis.localStorage?.getItem('acjs.desktopDialog') ?? 'null') as { x: number; y: number } | null; if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) pos = this.toolWindowSpot(saved.x, saved.y); } catch { /* storage blocked */ }
     Object.assign(win.style, { position: 'absolute', left: `${pos.x}px`, top: `${pos.y}px`, width: `${W}px`, height: `${H}px`, zIndex: '9050', pointerEvents: 'auto', background: 'rgb(240, 240, 240)', border: '1px solid rgb(177, 177, 177)', boxSizing: 'border-box', boxShadow: '0 4px 16px rgba(0, 0, 0, 0.45)' });
     const bar = document.createElement('div');
     Object.assign(bar.style, { position: 'absolute', left: '0', right: '0', top: '0', height: '28px', background: 'rgb(240, 243, 249)', display: 'flex', alignItems: 'center', paddingLeft: '8px', font: '12px "Segoe UI", Tahoma, system-ui, sans-serif', color: 'rgb(0, 0, 0)', cursor: 'default', userSelect: 'none' });
@@ -26543,10 +26865,11 @@ export class GameUI {
    */
   private buildVTankFrame(title: string, W: number, H: number, key: string, onClose: () => void, opts: { icon?: number | string | 'none'; titleExtra?: HTMLElement } = {}): { win: HTMLDivElement; body: HTMLDivElement } {
     const win = document.createElement('div');
+    win.dataset.toolWindow = '1';
     let pos = { x: Math.max(0, Math.round((this.hudLogicalWidth() - W) / 2)), y: 60 };
     try {
       const saved = JSON.parse(globalThis.localStorage?.getItem(key) ?? 'null') as { x: number; y: number } | null;
-      if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) pos = { x: Math.max(0, Math.min(saved.x, this.hudLogicalWidth() - 60)), y: Math.max(0, Math.min(saved.y, this.hudLogicalHeight() - 30)) };
+      if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) pos = this.toolWindowSpot(saved.x, saved.y);
     } catch { /* storage blocked */ }
     Object.assign(win.style, { position: 'absolute', left: `${pos.x}px`, top: `${pos.y}px`, width: `${W}px`, height: `${H}px`, pointerEvents: 'auto', zIndex: '9000', background: AC_COLORS.black });
     const corner = this.getTexURL(0x06006129);
@@ -26964,7 +27287,7 @@ export class GameUI {
     // the slot back to the panel it displaced.
     const VITAE_LAYOUT = 0x21000020;
     const at = panelsWindowPlacement(
-      this.getFloatyWindowGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
+      this.drawnFloatyGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
     const handle = this.layoutRenderer.renderPanel(VITAE_LAYOUT, this.hudContainer, {
       x: at.x, y: at.y,
       anchorLeft: true,
@@ -27137,7 +27460,7 @@ export class GameUI {
     // the slot back to the panel it displaced).
     const LINK_STATUS_LAYOUT = 0x2100001d;
     const at = panelsWindowPlacement(
-      this.getFloatyWindowGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
+      this.drawnFloatyGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
     const handle = this.layoutRenderer.renderPanel(LINK_STATUS_LAYOUT, this.hudContainer, {
       x: at.x, y: at.y,
       anchorLeft: true,
@@ -27285,7 +27608,7 @@ export class GameUI {
     // 0x10000188 (based on 0x2100001e:0x1000016a, 300x362; 0x10000049 hands
     // the slot back to the panel it displaced).
     const at = panelsWindowPlacement(
-      this.getFloatyWindowGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
+      this.drawnFloatyGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
     const handle = this.layoutRenderer.renderPanel(MINIGAME_LAYOUT, this.hudContainer, {
       x: at.x, y: at.y,
       anchorLeft: true,
@@ -27830,7 +28153,7 @@ export class GameUI {
     if (!this.layoutRenderer) return;
 
     const at = panelsWindowPlacement(
-      this.getFloatyWindowGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
+      this.drawnFloatyGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
     // The wrapper IS the panels window (its frame is mounted below); the
     // window's Dragbar moves it, so the title bar is no drag handle of its own.
     const handle = this.layoutRenderer.renderPanel(EFFECTS_LAYOUT, this.hudContainer, {
@@ -28103,7 +28426,7 @@ export class GameUI {
     // 004bc6f0). The CORE.5 radar-to-toolbar dock and its tab-drag /
     // 'social-v3' position are gone: the window moves by its Dragbar.
     const at = panelsWindowPlacement(
-      this.getFloatyWindowGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
+      this.drawnFloatyGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
     const handle = this.layoutRenderer.renderPanel(0x21000031, this.hudContainer, {
       // The wrapper IS the panels window (its frame is mounted below).
       x: at.x, y: at.y,
@@ -30134,7 +30457,7 @@ export class GameUI {
       { id: 0x1000020f, key: 'config', str: 80773714, fallback: 'Config', w: 56 },
     ];
     const at = panelsWindowPlacement(
-      this.getFloatyWindowGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
+      this.drawnFloatyGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
     const handle = this.layoutRenderer.renderPanel(0x2100002b, this.hudContainer, {
       // The wrapper IS the panels window (its frame is mounted below).
       x: at.x, y: at.y,
@@ -34993,7 +35316,7 @@ export class GameUI {
     // radar-to-toolbar dock and its tab-drag / 'contracts-dock' position
     // are gone: the window moves by its Dragbar.
     const at = panelsWindowPlacement(
-      this.getFloatyWindowGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
+      this.drawnFloatyGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
     const handle = this.layoutRenderer.renderPanel(CP.layout, this.hudContainer, {
       // The wrapper IS the panels window (its frame is mounted below).
       x: at.x, y: at.y,
@@ -36312,7 +36635,7 @@ export class GameUI {
     // CORE.17.k.b.b.c.c.a.a.c.a.c — the window's persisted rect
     // (UpdateFromPlayerModule @ 004d4e10 → MoveTo / ResizeTo under WindowID
     // 6); unmoved, the HUD slot's L3 / B1 edges centre it 80 px up.
-    const at = transactionDockPlacement(this.getFloatyWindowGeometry(D.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
+    const at = transactionDockPlacement(this.drawnFloatyGeometry(D.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
     Object.assign(host.style, at.x === null || at.y === null
       ? { left: '50%', marginLeft: `${-Math.floor(at.w / 2)}px`, bottom: `${D.bottom}px` }
       : { left: `${at.x}px`, top: `${at.y}px` });
@@ -36361,7 +36684,7 @@ export class GameUI {
   /** The dock window's current width (the persisted rect, else the authored 610). */
   private transactionDockWidth(): number {
     const D = TRANSACTION_DOCK;
-    return transactionDockPlacement(this.getFloatyWindowGeometry(D.windowId), this.hudLogicalWidth(), this.hudLogicalHeight()).w;
+    return transactionDockPlacement(this.drawnFloatyGeometry(D.windowId), this.hudLogicalWidth(), this.hudLogicalHeight()).w;
   }
 
   /**
@@ -36780,7 +37103,7 @@ export class GameUI {
     const lr = this.layoutRenderer;
     if (!lr) return;
     const E = EXAMINATION_WINDOW;
-    const at = examinationWindowPlacement(this.getFloatyWindowGeometry(E.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
+    const at = examinationWindowPlacement(this.drawnFloatyGeometry(E.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
     const handle = lr.renderPanel(E.layout, this.hudContainer, {
       x: at.x, y: at.y,
       anchorLeft: true,
@@ -37266,7 +37589,7 @@ export class GameUI {
     }
     if (!this.layoutRenderer) return;
     const at = panelsWindowPlacement(
-      this.getFloatyWindowGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
+      this.drawnFloatyGeometry(PANELS_WINDOW.windowId), this.hudLogicalWidth(), this.hudLogicalHeight());
     const handle = this.layoutRenderer.renderPanel(0x21000019, this.hudContainer, {
       x: at.x, y: at.y, anchorLeft: true,
       subtreeElementId: 0x1000010d,
@@ -38660,6 +38983,16 @@ export class GameUI {
     }
     // A refusal is never swallowed by a dialog already up (showRefusalDialog).
     this.showRefusalDialog(text);
+  }
+
+  /**
+   * A refused RESTORE's text (session/CharacterRestore.ts), over character select only, retail's
+   * gmCharacterManagementUI. BUG.chargen-name-in-use-restore-text: ACE answers a CharacterCreate
+   * whose name is taken twice (CharacterHandler.cs:67, then :151), and the second answer, with no
+   * request outstanding, reads as a restore's; over character creation it replaced the creation text.
+   */
+  showRestoreRefusal(message: string): void {
+    if (this.uiManager.currentScreen === 'character-select') this.showRefusalDialog(message);
   }
 
   /**

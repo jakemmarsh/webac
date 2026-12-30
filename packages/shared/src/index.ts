@@ -33,10 +33,10 @@ export {
 } from './character/Heritage.js';
 export { ATTRIBUTE_MIN, ATTRIBUTE_MAX, DEFAULT_ATTRIBUTE_CREDITS } from './character/StartingAttributes.js';
 export {
-  validateName, validateNameWithRules, validateAttributes, CreateResult,
+  validateName, validateAttributes, CreateResult,
 } from './character/CharacterCreation.js';
 export type {
-  CharacterCreateInfo, AppearanceInfo, NameFilterRules, TabooPredicate,
+  CharacterCreateInfo, AppearanceInfo, TabooPredicate,
 } from './character/CharacterCreation.js';
 
 // Attribute/Skill/Vital/XP systems (Phase 21)

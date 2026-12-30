@@ -36,6 +36,7 @@ import { buffTimeText } from '../format.ts';
 import { buildBuffFamilies, planBuffs, WEAPON_AURAS, type BuffFamilies, type BuffPlanInput, type WeaponAura } from './buffPlan.ts';
 import { blowPoints, buildCombatFamilies, indexMonsterTable, matchMonsterRow, outOfAmmo, petUnusable, planCombat, planPet, type CombatAction, type CombatFamilies, type CombatInput, type CombatMonster, type MonsterFacts } from './combatPlan.ts';
 import { FellowManager } from './fellowManager.ts';
+import type { RechargeMark, StarveKind } from './attackStarve.ts';
 import { buildRechargeFamilies, manaTransferWorth, planRecharge, restoringSpell, type RechargeFamilies, type RechargeInput } from './rechargePlan.ts';
 import { planPeaSplit, type SplitTier } from './peaPlan.ts';
 import { idleCraftCategory, indexRecipes, planCraft, type CraftRow } from './craftPlan.ts';
@@ -97,7 +98,7 @@ export interface SpellFallback {
   missing: Shortage[];
 }
 
-export interface VtStep { label: string; run: () => Promise<AgentResult>; /** A buff step's spell, for the log when it waits (fightHold). */ spell?: string; /** …and the seconds left of it on you or your gear; null: not on. */ left?: number | null; /** Only a line for the log: nothing is done, so a stall goes on (RoutineEngine.watchCombatIdle). */ note?: boolean }
+export interface VtStep { label: string; run: () => Promise<AgentResult>; /** A buff step's spell, for the log when it waits (fightHold). */ spell?: string; /** …and the seconds left of it on you or your gear; null: not on. */ left?: number | null; /** Only a line for the log: nothing is done, so a stall goes on (RoutineEngine.watchCombatIdle). */ note?: boolean; /** What it is to the count of steps that hold the attack up (attackStarve.ts); unset: read off the label. */ does?: StarveKind; /** A recharge's setting. */ mark?: RechargeMark }
 
 const VITAL_NAMES = ['health', 'stamina', 'mana'] as const;
 const num = (v: unknown, d: number): number => { const n = Number(v); return Number.isFinite(n) ? n : d; };
@@ -1372,6 +1373,8 @@ export class VtMacro {
 
   /** The routine's "the player took over" (RoutineEngine.handOver): a long wait inside a step ends when it holds. */
   held?: () => boolean;
+  /** The floor hurts where you stand and the run is about to step off it (RoutineEngine.hazardDue): a wait here ends. */
+  floorHurts: (() => boolean) | null = null;
   /**
    * Told of each of your own buffs the macro landed (a confirmed cast, or an item buff the server named), for the
    * routine's "rebuffs" count: before 2026-10-18 only a rules profile's buff sets counted, so "Arcanist fights" said
@@ -1402,6 +1405,22 @@ export class VtMacro {
     const pick = this.picked?.();
     if (pick !== null && pick !== undefined) out.add(pick);
     return out;
+  }
+
+  /**
+   * Of these monsters, those the macro would attack were it not busy: hitting or casting at you, or on a fellow, not set
+   * aside, their Monsters row with an attack column (a healer's or a debuffer's rows have none). None while the components
+   * for every attack are out: that has its own warning. `row`: the first one's row, for the notice.
+   */
+  wantsAttack<T extends { guid: number; name: string; dist: number; relBearing: number; attackingYou?: number; castingAtYou?: unknown }>(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, monsters: readonly T[]): { on: T[]; onFellow: T[]; row: string } {
+    if (this.shortOfAttacks) return { on: [], onFellow: [], row: '' };
+    const rowOf = (o: T) => matchMonsterRow(p.vtank.monsters, o, { settings });
+    const wants = monsters.filter((o) => !this.setAside(o.guid) && rowOf(o).on.some((c) => c === 'A' || c === 'R' || c === 'S'));
+    const on = wants.filter((o) => !!o.attackingYou || !!o.castingAtYou);
+    const fellows = on.length || !wants.length ? new Set<number>() : this.monstersOnFellows();
+    const onFellow = wants.filter((o) => fellows.has(o.guid));
+    const first = on[0] ?? onFellow[0];
+    return { on, onFellow, row: first ? rowOf(first).name : '' };
   }
 
   /** Monsters on a fellow in view: within reach of them by the fellows line's rule (AgentApi.comingAt), ProtectFellows. */
@@ -1550,6 +1569,9 @@ export class VtMacro {
       if (matchMonsterRow(p.vtank.monsters, o, { settings }).priority < 0) return 'its Monsters tab row says to leave it alone (priority -1)';
       if (!(this.allowTarget?.(o) ?? true)) return 'it is outside the held position, or a server switch is waited for';
       if (unreachable(o)) return 'you can\'t walk to it (SkipUnreachableMonsters)';
+      // Not into an acid pool after it (agent/hazards.ts): fought when it comes out, unless you picked it by hand.
+      const pool = !flies && o.guid !== picked ? this.api.hazardBar(o.guid) : null;
+      if (pool) return pool;
       if (engaged && !engaged.has(o.guid) && !o.attackingYou && !o.comingAtYou) return 'it is after nobody (OnlyEngaged)';
       const chase = this.chaseBlocked.get(o.guid) ?? 0;
       if (chase > this.now() && !o.attackingYou) return `the attack on it was given up: left alone for ${left(chase)}`;
@@ -1619,29 +1641,30 @@ export class VtMacro {
       }
     }
     if (r) {
+      const does = { does: 'recharge' as const, ...(r.mark ? { mark: r.mark } : {}) };
       // A kit, a potion or a spell between swings: the attack order is sent afresh after it, not waited on as if still going.
       this.lastAttack = null;
       if (r.kind === 'item') return r.wield
-        ? { label: `recharge: ${r.why}: wielding ${r.item.name}`, run: async () => this.wield(p, r.item.guid) }
-        : { label: `recharge: ${r.why}`, run: async () => {
+        ? { ...does, label: `recharge: ${r.why}: wielding ${r.item.name}`, run: async () => this.wield(p, r.item.guid) }
+        : { ...does, label: `recharge: ${r.why}`, run: async () => {
           const res = this.useCaster(r.item.guid, r.target ?? 'self', settings);
           if (!res.ok) this.itemHeld.set(`i${r.item.guid}`, this.now() + VtMacro.REFUSED_RETRY_MS);
           return res;
         } };
-      if (r.kind === 'cast') return { label: `recharge: ${r.why}`, run: () => { this.castSpent(settings); return this.cast(r.spell.id, r.target ?? 'self'); } };
+      if (r.kind === 'cast') return { ...does, label: `recharge: ${r.why}`, run: () => { this.castSpent(settings); return this.cast(r.spell.id, r.target ?? 'self'); } };
       // A kit on you, food or a potion by a plain use; a swing under way is broken off first and the drink waited out
       // (AgentApi.useCarried: the client takes no use while a swing is in progress), and the attack is sent afresh next.
       if (r.kind === 'use') {
         const use = r;
         const v = vitalOf(use.why);
-        return { label: `recharge: ${use.why}`, run: async () => {
+        return { ...does, label: `recharge: ${use.why}`, run: async () => {
           if (!use.onYou && v) this.lastDrink = { guid: use.item.guid, cur: me[v].cur, at: this.now(), said: false };
           return this.api.useCarried(use.item.guid, use.onYou ? 'self' : undefined);
         } };
       }
       // Switching to magic mode to recharge starts the recharge boost.
-      if (r.to === 'magic') return this.toMagic(p, `recharge: ${r.why}`, () => { this.boostUntil = this.now() + Math.max(0, Number(opt(settings, 'RechargeBoostTimeSeconds')) || 0) * 1000; });
-      return { label: `recharge: ${r.why}`, run: () => this.switchMode(p, r.to) };
+      if (r.to === 'magic') return { ...this.toMagic(p, `recharge: ${r.why}`, () => { this.boostUntil = this.now() + Math.max(0, Number(opt(settings, 'RechargeBoostTimeSeconds')) || 0) * 1000; }), ...does };
+      return { ...does, label: `recharge: ${r.why}`, run: () => this.switchMode(p, r.to) };
     }
 
     // 3. Worn items' mana.
@@ -1738,7 +1761,7 @@ export class VtMacro {
           this.turnedAt.set(c.target, this.now());
           return { label: `combat: turning to face ${tm.name} for ${c.spell.name}`, run: async () => this.api.turn(c.target) };
         }
-        if (c.kind === 'use-item') return { label: `combat: ${c.why}`, run: async () => {
+        if (c.kind === 'use-item') return { does: 'debuff', label: `combat: ${c.why}`, run: async () => {
           // A caster's own debuff, used on the monster; logged when the server says "<caster> cast <spell> on <monster>".
           acted(c.target, false);
           const since = this.api.currentSeq();
@@ -1755,7 +1778,7 @@ export class VtMacro {
           if (!on) this.itemHeld.set(`i${c.item.guid}`, this.now() + VtMacro.ITEM_DEBUFF_MISS_MS);
           return { ok: res.ok, message: [res.message, ...said.map((l) => `  ${l}`)].join('\n') };
         } };
-        if (c.kind === 'cast') return { label: `combat: ${c.why}`, run: async () => {
+        if (c.kind === 'cast') return { does: c.debuff ? 'debuff' : 'attack', label: `combat: ${c.why}`, run: async () => {
           this.castSpent(settings);
           acted(c.target, false);
           const res = await this.cast(c.spell.id, c.target);
@@ -1775,7 +1798,7 @@ export class VtMacro {
           if (this.castLog.length > 200) this.castLog.splice(0, this.castLog.length - 200);
           return res;
         } };
-        if (c.kind === 'attack') return { label: `combat: ${c.why}`, run: async () => {
+        if (c.kind === 'attack') return { does: 'attack', label: `combat: ${c.why}`, run: async () => {
           // One attack order per target: sending it again restarts the run-up. Then wait for it to end
           // (or 10 s, so recharging gets a look in); a fresh decision on the same target just waits on.
           const since = this.api.currentSeq();
@@ -1805,7 +1828,7 @@ export class VtMacro {
           // Twenty slices: the wait's own clock, as the single 10 s wait had (not the host's, which a test may run apart).
           for (let i = 0; i < 20 && !evs().length; i++) {
             const ev = await this.api.waitFor({ types: ['target-died', 'target-lost', 'death', 'vitals-low'] }, 500);
-            if (ev.length || evs().length || this.held?.()) break;
+            if (ev.length || evs().length || this.held?.() || this.floorHurts?.()) break;
             if (this.belowMark(settings)) { end = { type: 'vitals-low' }; break; }
             // The monster turned back up a storey or went the long way round while the run-up chased it: let it go, said.
             if (skipUnreachable && me.indoors && c.target !== picked) {
@@ -1829,9 +1852,9 @@ export class VtMacro {
         } };
         // A weapon or mode change ends the server's attack: the next attack order is sent afresh (a grenade or a
         // cast-on-strike weapon is wielded mid-fight for its debuff, then the row's weapon again).
-        if (c.kind === 'equip') return { label: `combat: ${c.why}`, run: async () => { this.lastAttack = null; return this.wield(p, c.item.guid); } };
-        if (c.to === 'magic') return this.toMagic(p, `combat: ${c.why}`);
-        return { label: `combat: ${c.why}`, run: () => { this.lastAttack = null; return this.switchMode(p, c.to); } };
+        if (c.kind === 'equip') return { does: 'switch', label: `combat: ${c.why}`, run: async () => { this.lastAttack = null; return this.wield(p, c.item.guid); } };
+        if (c.to === 'magic') return { ...this.toMagic(p, `combat: ${c.why}`), does: 'switch' };
+        return { does: 'switch', label: `combat: ${c.why}`, run: () => { this.lastAttack = null; return this.switchMode(p, c.to); } };
       }
     }
 
@@ -2102,7 +2125,7 @@ export class VtMacro {
         return { label: `buff: ${short.why}${this.levelNote(short)}`, spell: short.spell.name, run: async () => {
           const from = this.now();
           const now = (): number => this.api.self()?.mana.cur ?? 0;
-          for (let w = 0; w < 15 && now() < need && !this.held?.(); w++) await new Promise((ok) => setTimeout(ok, 200));
+          for (let w = 0; w < 15 && now() < need && !this.held?.() && !this.floorHurts?.(); w++) await new Promise((ok) => setTimeout(ok, 200));
           this.manaStood += Math.max(this.now() - from, 1000);
           return now() >= need ? { ok: true, message: `mana ${now()}: enough for ${short.spell.name}` } : { ok: false, message: `${MANA_WAIT} (${now()} of ${need}): waiting for it to come back` };
         } };

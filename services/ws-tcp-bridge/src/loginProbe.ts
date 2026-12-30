@@ -40,7 +40,8 @@ export type LoginVerdict =
   | { kind: 'version-rejected'; classicAce: boolean; reason: string }
   /** Any other boot or CharacterError (e.g. 0x15 server full): says nothing about the version. */
   | { kind: 'other'; detail: string }
-  | { kind: 'timeout' };
+  /** No verdict in time; `replied` when the server did send something (it answers logins, just not with one). */
+  | { kind: 'timeout'; replied?: true };
 
 function string16(s: string): Buffer {
   const bytes = Buffer.from(s, 'latin1');
@@ -141,6 +142,7 @@ export const udpProbeLogin = (timeoutMs = 8000): ProbeLogin => (address, port, v
     const sock = dgram.createSocket('udp4');
     let clientId: number | null = null;
     let settled = false;
+    let replied = false;
     const finish = (v: LoginVerdict) => {
       if (settled) return;
       settled = true;
@@ -150,10 +152,11 @@ export const udpProbeLogin = (timeoutMs = 8000): ProbeLogin => (address, port, v
       else sock.close();
       resolve(v);
     };
-    const timer = setTimeout(() => finish({ kind: 'timeout' }), timeoutMs);
+    const timer = setTimeout(() => finish({ kind: 'timeout', ...(replied ? { replied: true as const } : {}) }), timeoutMs);
     sock.on('error', () => finish({ kind: 'timeout' }));
     sock.on('message', (msg, rinfo) => {
       if (rinfo.address !== address) return;
+      replied = true;
       if ((readPacketFlags(msg) & FLAG_CONNECT_REQUEST) && msg.length >= HEADER_SIZE + 20) {
         clientId = msg.readUInt32LE(HEADER_SIZE + 16) & 0xffff;
       }

@@ -441,8 +441,8 @@ describe('the how-to video (SITE.howto-video)', () => {
   it('ships as our own thumbnail linking to YouTube: the page itself asks YouTube for nothing', () => {
     const d = page(GUIDE);
     const a = d.querySelector('figure.video a.yt')!;
-    expect(a.getAttribute('href')).toBe('https://www.youtube.com/watch?v=192PGQmdxFk');
-    expect(a.getAttribute('data-yt')).toBe('192PGQmdxFk');
+    expect(a.getAttribute('href')).toBe('https://www.youtube.com/watch?v=c1QrzfZ2vUc');
+    expect(a.getAttribute('data-yt')).toBe('c1QrzfZ2vUc');
     expect(a.getAttribute('aria-label')).toMatch(/^Play the video: How to Play Asheron's Call/);
     const img = a.querySelector('img')!;
     expect(img.getAttribute('src')).toMatch(/^\/s\/video-1280\.[0-9a-f]{8}\.webp$/);
@@ -458,11 +458,11 @@ describe('the how-to video (SITE.howto-video)', () => {
 
   it('is described for search engines as a VideoObject with the fields a video result needs', () => {
     const v = ldGraph(page(GUIDE)).find((n) => n['@type'] === 'VideoObject')!;
-    expect(v.name).toBe("How to Play Asheron's Call in 2026 (In Your Browser, No Install)");
+    expect(v.name).toBe("How to Play Asheron's Call in 2027 (In Your Browser, No Install)");
     expect(v.description.length).toBeGreaterThan(60);
-    expect(v.uploadDate).toBe('2026-10-19T16:25:56+00:00');
-    expect(v.duration).toBe('PT2M27S');
-    expect(v.embedUrl).toBe('https://www.youtube-nocookie.com/embed/192PGQmdxFk');
+    expect(v.uploadDate).toBe('2026-12-29T22:08:08+00:00');
+    expect(v.duration).toBe('PT2M28S');
+    expect(v.embedUrl).toBe('https://www.youtube-nocookie.com/embed/c1QrzfZ2vUc');
     expect(v.thumbnailUrl[0]).toMatch(/^https:\/\/playwebac\.com\/s\/video-1280\.[0-9a-f]{8}\.webp$/);
   });
 
@@ -479,8 +479,8 @@ describe('the how-to video (SITE.howto-video)', () => {
     a.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
     expect(seen).toEqual([false, true]);
     const f = document.querySelector('figure.video .shot iframe') as HTMLIFrameElement;
-    expect(f.getAttribute('src')).toBe('https://www.youtube-nocookie.com/embed/192PGQmdxFk?autoplay=1&rel=0');
-    expect(f.title).toBe("How to Play Asheron's Call in 2026 (In Your Browser, No Install)");
+    expect(f.getAttribute('src')).toBe('https://www.youtube-nocookie.com/embed/c1QrzfZ2vUc?autoplay=1&rel=0');
+    expect(f.title).toBe("How to Play Asheron's Call in 2027 (In Your Browser, No Install)");
     expect(document.querySelector('a.yt')).toBeNull();
     document.body.innerHTML = '';
   });
@@ -637,6 +637,34 @@ describe('a page per world (SITE.world-pages)', () => {
       expect(works.className).toBe('works warn');
       expect(document.querySelector('.updated time')!.textContent).toBe('09:30 UTC (live)');
     } finally { globalThis.fetch = realFetch; document.body.innerHTML = ''; }
+  });
+
+  it('BUG.launcher-online-world-answers-no-login — a world listed online that answers no login is not called playable, live or built', async () => {
+    const silent = world({ name: 'Coldeve', population: 512, notAnswering: true });
+    expect(worksLabel(silent)).toMatchObject({ key: 'offline', text: 'Not answering logins' });
+    expect(worksLabel({ ...silent, online: false }).text).toBe('Offline now');
+    document.body.innerHTML = wp('coldeve').querySelector('main')!.innerHTML;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () => ({ ok: true, json: async () => ({ updatedAt: '2026-10-18T09:30:00Z', servers: [silent] }) })) as any;
+    try {
+      runShipped('site.js');
+      await new Promise((r) => setTimeout(r, 0));
+      const works = document.querySelector('table.world [data-live="works"]')!;
+      expect([works.textContent, works.className]).toEqual(['Not answering logins', 'works warn']);
+    } finally { globalThis.fetch = realFetch; document.body.innerHTML = ''; }
+    const dir = mkdtempSync(join(tmpdir(), 'site-pages-silent-'));
+    try {
+      cpSync(join(ROOT, 'deploy/web/site/about'), join(dir, 'about'), { recursive: true });
+      cpSync(join(ROOT, 'deploy/web/site/og-image.jpg'), join(dir, 'og-image.jpg'));
+      const lm = join(dir, 'lastmod.json');
+      await buildSite({ outDir: dir, feed: FEED, today: '2026-10-17', lastmodFile: lm });
+      await buildSite({ outDir: dir, feed: { ...FEED, servers: FEED.servers.map((s) => (s.name === 'Coldeve' ? silent : s)) }, today: '2026-10-19', lastmodFile: lm });
+      const html = readFileSync(join(dir, 'servers/coldeve/index.html'), 'utf8');
+      expect(html).toContain('Not answering logins');
+      expect(html).not.toContain('"serverStatus"');
+      // A passing silence is not a change of the page's meaning.
+      expect(JSON.parse(readFileSync(lm, 'utf8'))['/servers/coldeve/'].date).toBe('2026-10-17');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   it('counts moving keeps every world page\'s date; a world that leaves the list leaves the site and the sitemap', async () => {

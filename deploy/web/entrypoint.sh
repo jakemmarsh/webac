@@ -66,7 +66,8 @@ ASSET_ORIGIN="$(origin_of "$ASSET_BASE")"
 DAT_SET_ORIGIN="$(origin_of "$DAT_SET_URL")"
 # Each classic set host's origin (the https URLs inside ACJS_ERA_ASSET_BASES).
 ERA_ORIGINS="$(printf '%s %s' "$ERA_ASSET_BASES_JSON" "$ERA_DAT_SETS_JSON" | grep -o 'https\{0,1\}://[^"/]*' | sort -u | tr '\n' ' ')"
+# treestats.net: character creation's "Recreate Retail Character" lookup, only when the player asks.
 # wss: stays open so a player can point "Custom…" at a server's own bridge.
-CONNECT="'self' wss: $BRIDGE_ORIGIN $BRIDGE_HTTP_ORIGIN $ASSET_ORIGIN $DAT_SET_ORIGIN $ERA_ORIGINS"
+CONNECT="'self' wss: $BRIDGE_ORIGIN $BRIDGE_HTTP_ORIGIN $ASSET_ORIGIN $DAT_SET_ORIGIN $ERA_ORIGINS https://treestats.net"
 export ACJS_CSP="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; worker-src 'self' blob:; frame-src https://www.youtube-nocookie.com; connect-src $CONNECT; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile

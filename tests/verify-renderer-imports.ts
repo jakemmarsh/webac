@@ -31,8 +31,7 @@ describe('renderer main.ts — DAT/runtime symbol imports', () => {
   it('imports the FAITHFUL.175 PhysicsScript[Table] parsers', () => {
     expect(MAIN_SRC).toMatch(/PhysicsScript, PhysicsScriptTable.*from .@ac\/dat-parser\/file-types\/PhysicsScript\.js./);
   });
-  it('imports the FAITHFUL.176 char-name tables', () => {
-    expect(MAIN_SRC).toMatch(/NameFilterTable.*from .@ac\/dat-parser\/file-types\/NameFilterTable\.js./);
+  it('imports the FAITHFUL.176 banned-word table', () => {
     expect(MAIN_SRC).toMatch(/TabooTable.*from .@ac\/dat-parser\/file-types\/TabooTable\.js./);
   });
   it('imports the FAITHFUL.177 PhysicsScriptPlayer runtime', () => {
@@ -67,8 +66,8 @@ describe('renderer main.ts — runtime wiring sanity', () => {
   it('PhysicsScriptPlayer.update is called from the render loop', () => {
     expect(MAIN_SRC).toContain('physicsScriptPlayer.update(dt);');
   });
-  it('GameUI name-validation tables wired from main.ts', () => {
-    expect(MAIN_SRC).toContain('gameUI.setNameValidationTables(');
+  it('GameUI banned words wired from main.ts', () => {
+    expect(MAIN_SRC).toContain('gameUI.setNameTabooCheck(');
   });
   it('FAITHFUL.180 — obj.motionTableId is consulted first for player anim', () => {
     expect(MAIN_SRC).toMatch(/let motionTableId = obj\.motionTableId \|\| setup\?\.defaultMotionTable/);

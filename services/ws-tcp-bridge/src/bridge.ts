@@ -29,7 +29,7 @@ import { resolveTarget } from './targets.js';
 import { defaultFetchText } from './serverList.js';
 import { isAc1999Era } from './protocol.js';
 import { startEgress } from './egress.js';
-import { WorldReachability, trackerLoginProbe } from './worldProbe.js';
+import { WorldAnswers, WorldReachability, trackerLoginProbe } from './worldProbe.js';
 
 async function main(): Promise<void> {
   const config = resolveBridgeConfig(process.argv.slice(2), process.env);
@@ -56,6 +56,10 @@ async function main(): Promise<void> {
     // The launcher's world list (GET /servers): TreeStats status + player
     // counts merged over the allowlist, refreshed in the background.
     const reg = registry;
+    // A world whose sessions each get their own address no longer shares its per-address caps.
+    const egressWorlds = config.egress ? new Set(config.egress.worlds.keys()) : undefined;
+    // Which worlds answer logins, from the sessions and probes below (BUG.launcher-online-world-answers-no-login).
+    const answers = new WorldAnswers({ log, egressWorlds });
     // Each ACE server's era from the login version it accepts (eraDetect.ts).
     // BRIDGE_ERA_PROBE=off disables it (no probe logins leave the bridge).
     const detector = process.env.BRIDGE_ERA_PROBE === 'off' ? undefined : new EraDetector({
@@ -68,6 +72,7 @@ async function main(): Promise<void> {
         return r.ok ? r.address : null;
       },
       log,
+      answers,
     });
     directory = new ServerDirectory({
       servers: () => reg.all(),
@@ -76,8 +81,8 @@ async function main(): Promise<void> {
       fetchText: defaultFetchText,
       log,
       detector,
-      // A world whose sessions each get their own address no longer shares its per-address caps.
-      egressWorlds: config.egress ? new Set(config.egress.worlds.keys()) : undefined,
+      egressWorlds,
+      answers,
       // POLICY.no-automation-worlds: these rows carry the launcher's "No automation" chip.
       noAutomation: config.noAutomationServers,
       // AC1999 worlds: no feed reports them, so `online` comes from a tracker-login probe (webac#22).
@@ -90,6 +95,7 @@ async function main(): Promise<void> {
           return r.ok ? r.address : null;
         },
         log,
+        answers,
       }),
     });
     directory.start();

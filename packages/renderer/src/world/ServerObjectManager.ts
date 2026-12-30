@@ -5,7 +5,8 @@
  * Each server object has a 3D representation in the scene.
  */
 
-import { addCreatureObstacles, creatureBlockRadius, blocksLocalPlayer, partArrayCylinder, setupPhysicsSpheres, type CreatureBlocker, type PhysicsSphere } from './CreatureCollision.js';
+import type { TargetPlaces } from '../telemetry/StickLedger.js';
+import { addCreatureObstacles, creatureBlockRadius, blocksLocalPlayer, partArrayCylinder, setupPhysicsSpheres, setupTouchShape, type CreatureBlocker, type PhysicsSphere } from './CreatureCollision.js';
 import type { ObjectPhysicsModel } from './ObjectCollision.js';
 import { DungeonCollision, type LandPath } from './DungeonCollision.js';
 import { MoveToManager, performServerMovement, type MoveToHost } from '../controllers/MoveToManager.js';
@@ -344,6 +345,8 @@ export interface ServerObject {
    * reads it; unset until the Setup loads.
    */
   physicsSpheres?: PhysicsSphere[];
+  /** What a body touches of it (setupTouchShape), × scale: a hotspot's reach, for the agent tools. Null: nothing. */
+  touchShape?: { r: number; lo: number; hi: number } | null;
   /**
    * BUG.remote-creature-obstacle-collision — the shape its transitions run with (Setup radius,
    * height, step heights, first two spheres × scale; world/RemoteTransition.ts); null = no spheres
@@ -1253,6 +1256,7 @@ export class ServerObjectManager {
     obj.collisionRadius = cyl.radius;
     obj.collisionHeight = cyl.height;
     obj.physicsSpheres = setupPhysicsSpheres(setup, scale);
+    obj.touchShape = setupTouchShape(setup, scale);
     obj.transitionShape = remoteBodyShape(setup, scale);
     if (obj.physics) obj.physics.numSphere = setup?.spheres?.length ?? 0;
     obj.blockRadius = (obj.itemType & ItemType.Creature) !== 0 ? creatureBlockRadius(setup, scale) : 0;
@@ -3695,6 +3699,15 @@ export class ServerObjectManager {
     if (!t) return null;
     const pos = t.physics?.inCell ? { ...t.physics.pos } : { x: t.worldX, y: t.worldZ, z: t.worldY };
     return { pos, radius: t.collisionRadius, height: t.collisionHeight };
+  }
+
+  /** TELEM.unasked-move-stick — our copy of an object and the last place the server gave for it (m, x east, y north; `at` performance.now()). */
+  placesOf(id: number): TargetPlaces | null {
+    const t = this.objects.get(id);
+    const copy = t && !t.outOfWorld ? this.targetInfo(id) : null;
+    if (!t || !copy) return null;
+    const s = t.serverPlace;
+    return { x: copy.pos.x, y: copy.pos.y, server: s && t.serverPlaceAt !== undefined ? { x: s.worldX, y: s.worldZ, at: t.serverPlaceAt } : null };
   }
 
   /** Hook an object's physics up to its motion interpreter and MoveToManager. */

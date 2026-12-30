@@ -80,7 +80,18 @@ export interface World {
    * launcher's word for it). null/absent: no such rule.
    */
   noAutomationNote?: string | null;
+  /**
+   * BUG.launcher-online-world-answers-no-login — the world has answered none of its recent logins through the
+   * bridge, whatever its listed status. It can still be entered: it may be back, and the bridge can't tell a
+   * server that is down from one that blocks it. absent: it answers, or nothing says otherwise.
+   */
+  notAnswering?: boolean;
 }
+
+/** The details box's note for a world that answers no login (World.notAnswering). */
+export const NOT_ANSWERING_NOTE = 'Not answering logins right now. Try anyway, or pick another world.';
+/** Its list row's right-hand word, where an offline world says "offline". */
+export const NOT_ANSWERING_ROW = 'no answer';
 
 /** A /servers row's (or a stashed world's) automation chip: a short printable note, or null. */
 export function noAutomationNoteFrom(v: unknown): string | null {
@@ -186,6 +197,7 @@ export function worldFromEntry(raw: unknown): World | null {
     perIpLimits: perIpLimitsFrom(r.perIpLimits),
     // Only a world that has the rule carries the field (every other World is as it was).
     ...(noAutomationNoteFrom(r.automation) ? { noAutomationNote: noAutomationNoteFrom(r.automation) } : {}),
+    ...(r.notAnswering === true ? { notAnswering: true } : {}),
   };
 }
 
@@ -513,16 +525,17 @@ export interface LoginFailureContext {
  * screen's longer waiting line (UX.gdl-silent-login-line, session/
  * SlowServerLine.ts). The world ignores such a login, no tab of this browser
  * holds the account, the world is not register-first (its registration line
- * is the likelier answer) and the directory does not know it is down. Never
+ * is the likelier answer) and the directory knows it neither as down nor as
+ * answering nobody. Never
  * for a resume: LoginHolderWait does not ask the tabs then, so
  * `silentUnansweredNoTab` stays false (the holder is our own dead session).
  */
 export function accountLikelyOnlineElsewhere(
-  world: (Pick<World, 'name' | 'registration' | 'registrationUrl'> & Partial<Pick<World, 'emu' | 'online'>>) | null,
+  world: (Pick<World, 'name' | 'registration' | 'registrationUrl'> & Partial<Pick<World, 'emu' | 'online' | 'notAnswering'>>) | null,
   context: LoginFailureContext,
 ): boolean {
   return !!context.silentUnansweredNoTab && !!world && !worldRegistrationText(world)
-    && world.online !== false && silentAccountOnlineWorld(world);
+    && world.online !== false && !world.notAnswering && silentAccountOnlineWorld(world);
 }
 
 /**
@@ -556,7 +569,7 @@ export function accountLikelyOnlineElsewhere(
  */
 export function loginFailureText(
   notice: { readonly token: string; readonly text: string },
-  world: (Pick<World, 'name' | 'registration' | 'registrationUrl'> & Partial<Pick<World, 'kind' | 'bridgeUrl' | 'perIpLimits' | 'emu' | 'online'>>) | null,
+  world: (Pick<World, 'name' | 'registration' | 'registrationUrl'> & Partial<Pick<World, 'kind' | 'bridgeUrl' | 'perIpLimits' | 'emu' | 'online' | 'notAnswering'>>) | null,
   inWorld: boolean,
   account?: string | null,
   eraId?: string | null,
@@ -590,7 +603,9 @@ export function loginFailureText(
     if (notice.token === 'ID_CHAR_ERROR_LOGON_SERVER_FULL' && limits.sessions > 0) return `${notice.text.split('\n\n')[0]}\n\n${perIpServerFullText(limits)}`;
   }
   if (inWorld || !LOGIN_REFUSED_TOKENS.has(notice.token)) return withNextStep(notice.text, NET_ERROR_NEXT_STEP[notice.token]);
-  if (world && worldRegistrationText(world)) return loginTimeoutText(notice.text, world);
+  // A world that answers nobody says nothing about this account: no registration line under its timeout.
+  const silentWorld = !!world?.notAnswering && notice.token === 'ID_ConnectionError_ClientTimedOutServer';
+  if (world && !silentWorld && worldRegistrationText(world)) return loginTimeoutText(notice.text, world);
   // UX.gdl-silent-login-hint
   if (notice.token === 'ID_ConnectionError_ClientTimedOutServer' && accountLikelyOnlineElsewhere(world, context)) {
     return `${notice.text}\n\n${ACCOUNT_ONLINE_ELSEWHERE_HINT}`;

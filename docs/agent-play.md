@@ -788,7 +788,7 @@ heal and hand control back on danger. The brief only listed a routine beside tho
 - **Ready hunts and supervising (2026-12-24):** `ac_routine action=run preset=melee-hunt|archer-hunt|mage-hunt|auto` hunts
   from where the character stands, fitted to what it holds (a shield or second weapon stays on), nothing stored;
   `ac_routines action=example preset=…` prints one to edit. `action=watch` sleeps until something needs a decision (death,
-  `supplies-low`, `gear`, `pack-full`, `level-up`, a tell, a dialog, `routine` stopped / stuck, blows for 0, the player
+  `supplies-low`, `gear`, `pack-full`, `level-up`, a tell, a dialog, `routine` stopped / stuck / not attacking, blows for 0, the player
   taking control), then says why with the status. The `supplies:` line (`agent/supplies.ts`) counts what this way of
   fighting uses: components, ammunition, kits, drinks.
   Components are counted on every server that has not said it charges none: ACE says nothing when it does charge them
@@ -1160,6 +1160,14 @@ heal and hand control back on danger. The brief only listed a routine beside tho
   - *What is hitting you is a target.* It is never a ghost, and moving 3 m ends its blacklist for misses.
   - *One list of what the planner leaves out, and why* (`VtMacro.unplanned`, `setAside`, `idleWhy`). The loot gate and the
     idle warning both read it, so they can't disagree with the planner.
+  - *Busy, but never attacking* (2026-12-29, `macro/attackStarve.ts`, `tests/verify-routine-attack-starved-2026-12-29.ts`):
+    with monsters on you (or a fellow) that the macro would attack, 6 steps running over 10 s, or 3 over 20 s, with no
+    attack among them (recharges, a fellow's, buffs, debuffs, weapon or stance changes, refused attacks, anything else)
+    are said in the log, the chat and as a `routine` event, at most once a minute: "your routine "Mage" is not attacking.
+    No attack in 21 s with 3 monsters on you: 8 recharges. Health 142/200 (71%), mana 60/300 (20%). Restoring health comes
+    before attacking while it is under Recharge-Norm-HitP=88 (71% at the last one). Lower that to make room to attack, or
+    leave the fight." An attack that goes out, a pause, your own hand and 10 s without such a step start the count again.
+    The routine's order is VTank's and unchanged.
   - *The idle warning comes once a stall, not once a run*, with that reason: "stands idle. Combat: <monster> is within
     Monster Range, but <reason> (#id, distance, hitting you)". It is a `routine` event, a chat warning and a History line.
 - **Live 2026-10-18 16:27–17:04Z (Aerbax Laboratory, then the Qalaba'r portal ring), fixed 2026-10-18**
@@ -1623,6 +1631,11 @@ here, not having to hardcode behavior").
   item at a time and waits for each answer (the client allows one inventory request: IsPlayerReadyToMakeInventoryRequest),
   reopens a container that closed with items left, and reports only what reached your pack, with the server's reason
   for each refusal. (Arcanist took one item per pass, four passes, each claiming all four.)
+- **Loot judges an item by its name, once it has one (2026-12-29, BUG.loot-judges-nameless-items).** ACE lists a corpse
+  before it describes the items, so on a slow link they start with no name or type. Loot rules and `match=` read the
+  current listing; a nameless item is tried after the others, for up to 4 s from the listing, then left ("left 1 the
+  server never named: #…"). With no rules and no `match=` nothing waits. Something another player took meanwhile is
+  counted as "no longer in there".
 - **Range and price.** `ac_spells` shows each spell's range for you, a cast at a target more than a metre past it is
   refused before it is sent with the metres to close ("walk 35 m closer"), and an "Out of Range!" cast says it: retail's
   DetermineSpellRange reads InqSkillLevel (ranks + init level, no attributes or buffs), as ACE's check does, so the
@@ -2372,6 +2385,33 @@ the arrival note all read it) and says "where the server has it: 12.9 m off, 6 m
 `J` floor only a jump reaches. The legend gives each object's distance and compass direction (as
 `ac_observe` does) and its floor when it isn't yours (`18.6 m NE, 6 m down`). You don't need to jump yourself: `ac_walk_to` the place and it jumps and
 drops on its own. `ac_jump hold_ms=… forward=true` is the same jump by hand (1000 ms = a full charge).
+
+### Floors that hurt (`~`)
+
+`agent/hazards.ts`, BUG.agent-hazard-floor-unseen (Matron Hive West, 2026-12-29: a routine healed and fought on in an acid
+pool, 218 health to 92, told only of creatures' hits). A hotspot (weenie type 13) hurts whoever's body touches it, every
+few seconds. The client gets one plain line on the default channel ("You suffer 33 damage from acid!") and the vital, in
+all three server families; no hit notice, so no attack. ACE also plays TriggerActivated on a sent one just before its line.
+About half of them are never sent (their Visibility property), so:
+
+- **Where it is.** A sent one: the object, with the reach of its Setup's cylsphere / sphere x scale plus the body's 0.48 m
+  (`setupTouchShape`; an acid floor reaches 7.2 m, past its 10 m room, so it hurts in the next room's doorway too). One
+  that hurt you makes every object of its name a hazard; a sent, UiHidden field named for it (Acid, Mag-Ma!, Flames) is
+  taken for one before it hurts. One never sent: the spot you were hurt at, 2.5 m round, more as it hurts elsewhere,
+  less once you stand there three cycles unhurt. Kept for the page's life; nothing is looked up in the world DB.
+- **Said** as `FLOOR DAMAGE (the place you stand in, not a creature): acid, 31-34 health about every 3 s, 5 hits; step off
+  it, 4 m NE (ac_walk_to target="4.2m 45°")` in ac_observe, at the head of the next answer (its own line beside ATTACKED),
+  in `ac_routine` status / watch, and in brackets on every low-health alarm and on a walk that stops for lost health.
+  Standing in one with no routine to step off wakes every wait. Periodic damage (an effect on you) and falls are named
+  apart, as OTHER DAMAGE: moving away ends neither. Health that falls three times in 20 s with no line is said too.
+- **Stepped off** by `AgentApi.stepOffHazard` (walkTo, the one mover): the nearest clear floor in a straight walk, else
+  back the way you came. A running routine does it before healing, looting, buffing or fighting; so does an agent's walk
+  that is cut short in one. Never while you act by hand, with the routine paused, or on the way through. With no way out
+  it says so once a minute, fights and heals on, and tries again every 10 s.
+- **Kept out of.** A melee routine leaves a monster standing in one (a caster or bow shoots it; one you picked is fought),
+  loot leaves a corpse lying in one and says so, and the hemmed-in step never steps into one.
+- **Walks** go round (`kept out of acid on the way`), by other doorways too; when the only way leads through they walk
+  through and say so. A goal inside one is walked to. `ac_map` draws `~` over the floor of the known ones.
 
 ## Plan: one layer for Claude and for the built-in Decal
 

@@ -11,13 +11,14 @@
  * without acting — how Claude (or the editor) checks a routine against the
  * live game before turning it on.
  */
+import { hazardText } from './hazards.ts';
 import {
   itemTypeLabel, normalizeRoutineProfile, parseMetaView, SALVAGE_COMBINE_DEFAULTS, VT_DAMAGE, vtCanonicalName, vtDefaults, type MetaView, type MetaViewButton, type SalvageCombine,
   type LootRule, type PropTest, type Route, type RoutineAction, type RoutineCondition, type RoutineProfile, type RoutineRule, type VtVcsCategory,
 } from '@ac/shared';
 import { AgentApi, MAP_COORD_ORIGIN, parseMapCoords, type LootDecision } from './AgentApi.ts';
 import { bulkKeepReason, heldBack } from './format.ts';
-import { VtMacro, vtAttackHeight, type SpellFallback } from './macro/vtMacro.ts';
+import { VtMacro, vtAttackHeight, type SpellFallback, type VtStep } from './macro/vtMacro.ts';
 import { matchMonsterRow } from './macro/combatPlan.ts';
 import { autoAttackPower, powerItemsToExamine, swingElement, wieldedPair, type PowerItem } from './macro/attackPower.ts';
 import { InventoryTidy } from './macro/inventoryPlan.ts';
@@ -32,7 +33,9 @@ const LATE_REFUSAL_WAIT_MS = 1500;
 import { LootExtras } from './macro/lootExtras.ts';
 import { propertyDumpLines, testItemLine } from './macro/lootTest.ts';
 import type { AgentObject, AgentObservation, AgentResult, AgentSelf } from './types.ts';
+import { AttackStarve, type RechargeMark, type StarveKind } from './macro/attackStarve.ts';
 import { componentKey, outOfText, type SupplySpell } from './supplies.ts';
+import { UNNAMED_ITEM } from '../world/OpenContainerTracker.ts';
 import type { NavIdleReason, RoutineDriver, RoutineErrorPlace, RoutineLifecycleEvent, RoutineStopReason } from '../telemetry/AutomationReporter.ts';
 import { ROUTINE_PHASE, ROUTINE_PHASES } from '../telemetry/MainThreadCost.ts';
 
@@ -210,6 +213,8 @@ export interface RoutineStatus {
   state: string | null;
   /** The rule now acting (its label, or its index). */
   acting: string | null;
+  /** The floor hurting you where you stand, no creature (agent/hazards.ts): "acid, 31-34 health about every 3 s, 5 hits". */
+  hazard?: string;
   last: string[];
   /** When the current state was entered (the engine's clock). */
   stateSince?: number;
@@ -285,6 +290,15 @@ export const MACRO_DEFAULTS: Record<string, string | number | boolean> = { ...vt
 function usesCondition(p: RoutineProfile, kind: RoutineCondition['kind']): boolean {
   const has = (c: RoutineCondition): boolean => c.kind === kind || (c.kind === 'not' && has(c.condition)) || ((c.kind === 'any' || c.kind === 'all') && c.conditions.some(has));
   return p.states.some((s) => s.rules.some((r) => !r.disabled && r.when.some(has)));
+}
+
+/** What a rule's actions are to the count of steps that hold the attack up (watchStarved); null: neither an attack nor one of those. */
+function ruleWork(rule: RoutineRule, name: string): { label: string; does: StarveKind; mark?: RechargeMark } | null {
+  const label = `rule "${name}"`;
+  if (rule.do.some((a) => a.kind === 'attack-nearest' || a.kind === 'pull' || (a.kind === 'cast' && a.target === 'target'))) return { label, does: 'attack' };
+  const low = rule.when.find((c) => c.kind === 'vital-below');
+  if (low?.kind === 'vital-below' && ruleModules(rule).includes('vitals')) return { label, does: 'recharge', mark: { vital: low.vital, setting: name, level: low.percent, rule: true } };
+  return rule.do.some((a) => a.kind === 'cast-buffs') ? { label, does: 'buff' } : null;
 }
 
 /** A profile's settings as the macro reads them: VirindiTank's defaults, then the profile's (any spelling). */
@@ -599,6 +613,7 @@ export class RoutineEngine {
     this.navPostAt = -Infinity;
     this.combatIdle = { since: -1, said: false };
     this.aloneIdle = { since: -1, said: false, text: '', at: -Infinity };
+    this.starve.clear();
     this.attackBarred.clear();
     if (navRoute) this.nav = this.loadNav(navRoute);
     this.activeLootSet = null;
@@ -709,7 +724,7 @@ export class RoutineEngine {
   status(): RoutineStatus {
     return {
       running: !!this.profile, paused: !!this.profile && this.paused, ...(this.profile && this.hand ? { heldFor: this.hand.what } : {}), profile: this.profile?.name ?? null, state: this.profile ? this.state : null,
-      acting: this.acting, last: this.log.slice(-12), stateSince: this.stateSince, lastChange: this.lastChange, spent: [...this.spent], forcingBuffs: !!this.vt?.forcing,
+      acting: this.acting, ...((h) => (h ? { hazard: h } : {}))(this.profile ? this.api.hazardShort() : null), last: this.log.slice(-12), stateSince: this.stateSince, lastChange: this.lastChange, spent: [...this.spent], forcingBuffs: !!this.vt?.forcing,
       ...(this.nav ? { nav: { route: this.nav.route.name, point: this.nav.i, done: this.nav.done } } : {}),
       ...(this.follow && this.nav?.route.mode === 'follow' ? { follow: { target: this.follow.who, inSight: this.follow.inSight, trail: this.follow.trail.length } } : {}),
       ...(this.profile && !this.paused && this.navWhy && truthySetting(this.settings.EnableNav) ? { navWait: { ...this.navWhy } } : {}),
@@ -781,6 +796,7 @@ export class RoutineEngine {
     if (!this.profile) return { ok: false, message: 'no routine is running' };
     if (this.paused) return { ok: true, message: 'already paused' };
     this.paused = true;
+    this.starve.end();
     this.gen++;
     this.api.stopMoving();
     this.note('paused');
@@ -812,6 +828,7 @@ export class RoutineEngine {
     const t = this.now();
     const h = (this.hand ??= { what, until: t, pending: 0 });
     this.combatIdle = { since: -1, said: false };
+    this.starve.end();
     if (!this.handNoted) { this.note(`holding: you took over (${what})`); this.handNoted = true; }
     h.what = what;
     h.until = Math.max(h.until, t + HAND_GRACE_MS);
@@ -1136,12 +1153,13 @@ export class RoutineEngine {
    * Stamped at its end, a bolt's line came 4–9 s after the "turning to face" before it (the cast's whole wind-up, flight
    * and the server's UseDone), and read as a 5–9 s wait before each bolt (Arcanist, Aerbax Haven, 2026-10-18 06:21–07:14Z).
    */
-  private runMacroStep(step: { label: string; run: () => Promise<AgentResult> }): Promise<void> {
+  private runMacroStep(step: VtStep, fights: RoutineProfile | null = null): Promise<void> {
     const at = this.now(), wall = Date.now();
     return step.run().then((r) => {
       const took = this.now() - at;
       // A refusal's reason is on the lines under "X not cast" (the server's words): kept, as the list cast keeps it.
       this.note(`${step.label}: ${RoutineEngine.resultLine(r)}${RoutineEngine.missedCastNote(r)}${took >= RoutineEngine.MACRO_STEP_TOOK_MS ? ` (took ${(took / 1000).toFixed(1)} s)` : ''}`, wall);
+      if (fights) this.watchStarved(fights, step, r, at);
     }).catch((e) => this.failed('macro', e, step.label));
   }
 
@@ -1521,6 +1539,8 @@ export class RoutineEngine {
     if (t - this.lastStep < STEP_MS) return;
     this.lastStep = t;
     const me = this.api.self();
+    // The floor hurts: off it before any heal, loot, buff, fight or rule.
+    if (!useHeld && this.hazardStep()) return;
     // A bridge deploy waiting for a calm moment, and the run already yielding for it (begun in a lull: switchLull).
     if (this.switchHold && this.serverSwitchStep(p, me)) return;
     if (this.watchdog && me) {
@@ -1555,7 +1575,54 @@ export class RoutineEngine {
     this.busy = true;
     this.chatSeq = this.api.currentSeq();
     this.eventMark = this.api.currentSeq();
-    void this.run(rule.do, p, key).catch((e) => this.failed('rule', e)).finally(() => { this.busy = false; this.acting = null; });
+    const began = this.now(), work = ruleWork(rule, verdicts[at].rule);
+    void this.run(rule.do, p, key).then(() => { if (work) this.watchStarved(p, work, null, began); }).catch((e) => this.failed('rule', e)).finally(() => { this.busy = false; this.acting = null; });
+  }
+
+  /** After a step off that found no way out, the next try waits this long (ms). */
+  static readonly HAZARD_RETRY_MS = 10_000;
+  /** This many steps off within a minute: the route or the fight keeps going back in, and the run says so. */
+  static readonly HAZARD_REPEATS = 4;
+  private hazardTryAt = -Infinity;
+  private hazardSaidAt = -Infinity;
+  private hazardOffs: number[] = [];
+
+  /** Whether this run takes the body off a floor that hurts by itself now (AgentApi then raises no alarm for it). */
+  stepsOff(): boolean { return !!this.profile && !this.paused && !this.isHeld() && this.now() >= this.hazardTryAt; }
+
+  /** The floor hurts where you stand, and this run may try to leave it now (no try just failed): what it is doing gives way. */
+  private hazardDue(): boolean { return this.now() >= this.hazardTryAt && !!this.api.hazardStanding(); }
+
+  /**
+   * Standing where the floor hurts (agent/hazards.ts): step off (AgentApi.stepOffHazard, the walk's own mover) before
+   * anything else. A Matron Hive hunt healed and fought on in an acid pool from 218 health to 92 (JawnTide,
+   * 2026-12-29). Not while you act (isHeld and a pause come first), nor on a walk through. With no way out it says so and
+   * goes on with its heals, trying again every HAZARD_RETRY_MS.
+   */
+  private hazardStep(): boolean {
+    if (this.now() < this.hazardTryAt) return false;
+    const k = this.api.hazardStanding();
+    if (!k) return false;
+    const name = this.profile!.name;
+    this.acting = `step off the ${k.what}`;
+    this.busy = true;
+    this.api.stopAttacking();
+    void this.api.stepOffHazard().then((r) => {
+      this.note(`the floor hurts (${hazardText(k)}): ${r.message}`);
+      const t = this.now();
+      if (r.noWay) {
+        this.hazardTryAt = t + RoutineEngine.HAZARD_RETRY_MS;
+        if (t - this.hazardSaidAt >= 60_000) { this.hazardSaidAt = t; this.report(r.message, 'Warnings'); this.api.routineEvent(`your routine "${name}" ${r.message}`); }
+        return;
+      }
+      if (!r.ok) return;
+      this.hazardOffs = [...this.hazardOffs.filter((x) => t - x < 60_000), t];
+      if (this.hazardOffs.length >= RoutineEngine.HAZARD_REPEATS && t - this.hazardSaidAt >= 60_000) {
+        this.hazardSaidAt = t;
+        this.api.routineEvent(`your routine "${name}" stepped off the ${k.what} ${this.hazardOffs.length} times in a minute: its route or its fight keeps going back in. Move the hunt or its route`);
+      }
+    }).catch((e) => this.failed('macro', e, 'step off')).finally(() => { this.busy = false; this.acting = null; });
+    return true;
   }
 
   /**
@@ -1619,7 +1686,7 @@ export class RoutineEngine {
     // One the macro has nothing to do about now holds up no loot: what the planners leave out (blacklisted, given up on for
     // a line of fire, its row's priority -1: VtMacro.setAside), or (no VirindiTank tabs) what attack-nearest can't attack.
     const chaseBars = !p.vtank && beyondSetting(st, 'SkipUnreachableMonsters');
-    const aside = (o: { guid: number }): boolean => (p.vtank ? !!this.vt?.setAside(o.guid)
+    const aside = (o: { guid: number }): boolean => (!p.vtank && !!this.api.hazardBar(o.guid)) || (p.vtank ? !!this.vt?.setAside(o.guid)
       : (this.attackBarred.get(o.guid)?.until ?? 0) > this.now() || (chaseBars && !!this.api.meleeChaseBar(o.guid)));
     const inRange = combat && monsters.some((o) => o.dist <= range && !aside(o));
     // Read after the pass (watchCombatIdle): whom it left standing there, had it nothing to do.
@@ -1667,7 +1734,7 @@ export class RoutineEngine {
           this.stepIsNote = !!step.note;
           this.acting = step.label;
           this.busy = true;
-          void this.runMacroStep(step).finally(() => { this.busy = false; this.acting = null; });
+          void this.runMacroStep(step, p).finally(() => { this.busy = false; this.acting = null; });
           return;
         }
       }
@@ -1710,6 +1777,7 @@ export class RoutineEngine {
     if (inRange) {
       if (lootDue && truthySetting(st.LootPriorityBoost)) steps.push({ kind: 'loot-nearby', meters: reach });
       steps.push({ kind: 'attack-nearest', meters: range });
+      this.starve.end();
     } else if (near) {
       // Approach: run at it until it is within Monster Range.
       this.acting = `approach ${near.name}`;
@@ -1750,6 +1818,7 @@ export class RoutineEngine {
     const vt = (this.vt ??= new VtMacro(this.api, this.now));
     vt.allowTarget = (o) => this.holdOk(o) && this.switchOk(o);
     vt.held = () => this.isHeld();
+    vt.floorHurts = () => this.hazardDue();
     vt.staysPut = () => !!this.hold || !!this.switchTargets;
     vt.rebuffed = () => { this.stats.rebuffs++; };
     vt.picked = () => this.handPick;
@@ -1837,7 +1906,7 @@ export class RoutineEngine {
         if (step) {
           this.acting = step.label;
           this.busy = true;
-          void this.runMacroStep(step).finally(() => { this.busy = false; this.acting = null; });
+          void this.runMacroStep(step, p).finally(() => { this.busy = false; this.acting = null; });
           return true;
         }
       } else if (threats.some((o) => o.dist <= range)) {
@@ -1936,9 +2005,9 @@ export class RoutineEngine {
     const me = this.api.self()?.name ?? '';
     const book = this.loot.book;
     const t = this.now();
-    if (!bs.lootAll && !bs.lootFellow) return nearby.some((o) => o.kind === 'corpse' && o.dist <= reach && book.isOwn(o.guid, me) && !book.skipped(o.guid, t, bs));
+    if (!bs.lootAll && !bs.lootFellow) return nearby.some((o) => o.kind === 'corpse' && o.dist <= reach && book.isOwn(o.guid, me) && !book.skipped(o.guid, t, bs) && !this.api.hazardAtObject(o.guid));
     const ctx = { me, fellows: this.loot.fellows(), settings: bs, now: t };
-    return nearby.some((o) => o.kind === 'corpse' && o.dist <= reach && !book.skipped(o.guid, t, bs)
+    return nearby.some((o) => o.kind === 'corpse' && o.dist <= reach && !book.skipped(o.guid, t, bs) && !this.api.hazardAtObject(o.guid)
       && (book.needsDescription(o.guid) || book.mayLoot(o.guid, ctx) === true));
   }
 
@@ -1946,7 +2015,7 @@ export class RoutineEngine {
   private ownDue(me: string, meters: number): boolean {
     const bs = this.loot.settings(this.settings);
     const book = this.loot.book;
-    return this.api.look({ radius: meters, max: 30 }).nearby.some((o) => o.kind === 'corpse' && book.isOwn(o.guid, me) && !book.skipped(o.guid, this.now(), bs));
+    return this.api.look({ radius: meters, max: 30 }).nearby.some((o) => o.kind === 'corpse' && book.isOwn(o.guid, me) && !book.skipped(o.guid, this.now(), bs) && !this.api.hazardAtObject(o.guid));
   }
 
   /**
@@ -1976,10 +2045,12 @@ export class RoutineEngine {
     const carried = this.api.inventory().find((i) => i.guid === g);
     const o = this.api.look({ max: 60, radius: 200 }).nearby.find((x) => x.guid === g);
     // An item in an open corpse or chest is no world object: the open container's listing names it and its type.
+    if (!carried && !o && !this.api.openContainerItem(g)) return ['TestItem: select an item first.'];
+    const r = await this.api.appraise(g, { quiet: true });
+    // Read once the examination is in: until its create lands the listing has no name or type to judge.
     const lying = carried || o ? null : this.api.openContainerItem(g);
     const name = carried?.name ?? o?.name ?? lying?.name;
-    if (!name) return ['TestItem: select an item first.'];
-    const r = await this.api.appraise(g, { quiet: true });
+    if (!name || name === UNNAMED_ITEM) return ["TestItem: the server has not sent this item's name yet; try again in a moment."];
     const facts = r.ok ? { ...appraisalFacts(r.message), ...(r.data ? { props: r.data as ItemProps } : {}) } : {};
     const type = carried?.type ?? (carried?.itemType !== undefined ? itemTypeLabel(carried.itemType) : lying?.itemType ? itemTypeLabel(lying.itemType) : undefined);
     const rule = lootRuleFor(rules ?? this.profile?.loot ?? [], { name, ...(type ? { type } : {}), ...(carried?.value !== undefined ? { value: carried.value } : {}), ...(carried?.burden !== undefined ? { burden: carried.burden } : {}), palettes: this.api.itemPalettes(g), ...facts }, this.lootCharacter());
@@ -2432,6 +2503,54 @@ export class RoutineEngine {
     this.report(text, 'Warnings');
     this.note(`standing ${Math.round((t - this.combatIdle.since) / 1000)} s with nothing done: ${text}`);
     this.api.routineEvent(`your routine "${p.name}" stands idle. ${text}`);
+  }
+
+  /** The steps since the last attack while monsters are on you (attackStarve.ts). */
+  private readonly starve = new AttackStarve();
+  /** A step's line for the log, not flagged as one (VtStep.note): nothing was done. */
+  private static readonly BUFF_LINE = /^buff: (?:waiting for the fight|mana short|no self version|not kept up|held:)/;
+
+  /**
+   * The other silent way not to attack: never idle, but every step something else (BUG.routine-heal-lock-silent). Counted
+   * as each step ends; an attack that went out ends the count, and so do a pause and your own hand. Said in the log, the
+   * chat and to a watch. Only where the run would attack: combat on, a monster on you (or a fellow) it has an attack for.
+   */
+  private watchStarved(p: RoutineProfile, step: Pick<VtStep, 'label' | 'does' | 'mark' | 'note'>, r: AgentResult | null, at: number): void {
+    if (this.profile !== p || this.paused || this.hand) return;
+    const { label } = step;
+    if (step.note || RoutineEngine.BUFF_LINE.test(label)) return;
+    // A fizzled, resisted or unanswered cast went out all the same.
+    const refused = step.does === 'attack' && !!r && !r.ok && !r.serverSilent && !RoutineEngine.missedCastNote(r);
+    if (step.does === 'attack' && !refused) { this.starve.end(); return; }
+    const kind: Exclude<StarveKind, 'attack'> = refused ? 'refused' : step.does && step.does !== 'attack' ? step.does : /^(?:force )?buff\b/.test(label) ? 'buff' : 'other';
+    const st = this.settings;
+    // Without the macro only a rule of this state attacks: a heal rule with none beside it holds nothing up.
+    const attacks = p.macro ? truthySetting(st.EnableCombat) : !!p.states.find((s) => s.name === this.state)?.rules.some((x) => !x.disabled && ruleWork(x, '')?.does === 'attack');
+    if (!attacks || !p.modules.combat) { this.starve.end(); return; }
+    const range = Math.max(0, Number(st.AttackDistance) || 0);
+    const obs = this.api.look({ radius: Math.max(range, 20), max: 30 });
+    const me = obs.me;
+    if (!me || me.dead) { this.starve.end(); return; }
+    const near = obs.nearby.filter((o) => o.kind === 'monster' && !o.dying && o.dist <= range);
+    const vt = p.vtank ? (this.vt = this.vtReady()) : null;
+    const w = vt ? vt.wantsAttack(p as RoutineProfile & { vtank: NonNullable<RoutineProfile['vtank']> }, st, near)
+      : { on: near.filter((o) => (!!o.attackingYou || !!o.castingAtYou) && (this.attackBarred.get(o.guid)?.until ?? 0) <= this.now()), onFellow: [], row: '' };
+    const n = w.on.length || w.onFellow.length;
+    if (!n) return;
+    const hold = Number(beyondSetting(st, 'FightBeforeBuffs')) || 0;
+    const advice = kind === 'refused' ? `The last one: ${RoutineEngine.resultLine(r!).slice(0, 160)}`
+      : kind === 'debuff' ? `Debuffs go before the attack: turn some off in the Monsters tab row "${w.row}".`
+      : kind === 'switch' ? `It keeps changing: check the weapon in the Monsters tab row "${w.row}" and the Items tab.`
+      : kind === 'buff' ? (vt?.forcing ? 'Force Buff goes before attacking and ends by itself.'
+        : vt && w.on.length ? `Rebuffing goes before attacking, except in the first FightBeforeBuffs=${hold} s of a fight. Raise that to make room to attack.` : 'Rebuffing goes before attacking.')
+      : `The last one: ${label}.`;
+    const pct = (v: { cur: number; max: number }): string => `${v.cur}/${v.max} (${v.max ? Math.round((v.cur / v.max) * 100) : 0}%)`;
+    const text = this.starve.add({ kind, advice, at, ...(step.mark ? { mark: step.mark } : {}) }, this.now(),
+      `${n} monster${n === 1 ? '' : 's'} on ${w.on.length ? 'you' : 'your fellows'}`, `Health ${pct(me.health)}, mana ${pct(me.mana)}`);
+    if (!text) return;
+    this.report(text, 'Warnings');
+    this.note(text);
+    this.api.routineEvent(`your routine "${p.name}" is not attacking. ${text}`);
   }
 
   /**
@@ -2925,6 +3044,7 @@ export class RoutineEngine {
         });
         let cast = 0;
         for (const s of due) {
+          if (this.hazardDue()) return { ok: true, message: `cast ${cast} of ${due.length}: the floor hurts here` };
           const r = await this.api.cast(s.spell, s.target && s.target !== 'self' ? s.target : 'self');
           if (!r.ok) {
             if (cast) this.report(`Rebuffed ${cast} of ${due.length} spells (set: ${set.name}); ${r.message}`);
@@ -2957,7 +3077,7 @@ export class RoutineEngine {
         // SkipUnreachableMonsters, as the macro: hand to hand, not one only the long way round, a storey off or away from your
         // fellow reaches (AgentApi.meleeChaseBar; the stream's 2026-10-18 03:16Z chases up Mountain Keep's floors).
         const skipFar = beyondSetting(this.settings, 'SkipUnreachableMonsters');
-        const fit = obs.nearby.filter((o) => o.kind === 'monster' && !o.dying && !ignored(o) && this.holdOk(o) && this.switchOk(o) && (!a.names?.length || a.names.some((n) => o.name.toLowerCase().includes(n.toLowerCase()))) && !(skipFar && this.api.meleeChaseBar(o.guid)));
+        const fit = obs.nearby.filter((o) => o.kind === 'monster' && !o.dying && !ignored(o) && this.holdOk(o) && this.switchOk(o) && (!a.names?.length || a.names.some((n) => o.name.toLowerCase().includes(n.toLowerCase()))) && !(skipFar && this.api.meleeChaseBar(o.guid)) && (o.guid === this.handPick || !this.api.hazardBar(o.guid)));
         // One your last bolts did nothing to only when there is no other (the cast at it steps aside first: AgentApi.castAttack).
         for (const [g, b] of this.attackBarred) if (b.until <= this.now()) this.attackBarred.delete(g);
         const open = fit.filter((o) => !this.attackBarred.has(o.guid));
@@ -2985,6 +3105,7 @@ export class RoutineEngine {
             await this.api.waitFor({ types: ['target-died', 'target-lost', 'death'] as never }, 500);
             if (over() || this.stopRequested) break;
             if (this.isHeld()) { this.gen++; return { ok: true, message: `left ${m.name} to you (you took over)` }; }
+            if (this.hazardDue()) { this.gen++; return { ok: true, message: `broke off ${m.name}: the floor hurts here` }; }
             const above = mine ? this.ruleAbove(mine) : null;
             if (above) { this.gen++; return { ok: true, message: `broke off ${m.name} for "${above}"` }; }
           }
@@ -2994,6 +3115,7 @@ export class RoutineEngine {
           while (this.now() - t0 < 120_000) {
             const ev = await this.api.waitFor({ types: ['target-died', 'target-lost', 'death'] as never }, 500);
             if (ev.length) break;
+            if (this.hazardDue()) { this.gen++; return { ok: true, message: `broke off ${m.name}: the floor hurts here` }; }
             // The target wherever the client knows it: a held range reaches 500 m, past a 120 m look.
             const o = this.api.nearby(Infinity).find((x) => x.guid === m.guid);
             if (o && !o.dying && this.hold && !this.holdOk(o)) {
@@ -3032,7 +3154,14 @@ export class RoutineEngine {
         // A fresh kill's corpse appears a second or two after the death: waited for only while it isn't there at all
         // (one set aside is there: no 5 s wait for it).
         for (let w = 0; pending.length && !all.some((c) => wanted.has(c.name)) && w < 10; w++) { await sleep(500); all = corpses(); }
-        const cands = tryNow(all);
+        // One lying in an acid pool stays there: said, and its kill counts as done.
+        const sunk = (c: { guid: number }): string | null => this.api.hazardAtObject(c.guid);
+        const cands = tryNow(all).filter((c) => !sunk(c));
+        for (const c of tryNow(all)) {
+          const what = sunk(c), k = what ? pending.find((x) => !x.looted && `Corpse of ${x.name}` === c.name) : undefined;
+          if (k) { k.looted = true; this.report(`Left ${c.name}: it lies in ${what}, which hurts whoever goes in`, 'Warnings'); }
+        }
+        if (!cands.length && pending.length && pending.every((k) => k.looted)) return { ok: true, message: 'left the corpse: it lies where the floor hurts', idle: true };
         book.observe(cands.map((c) => c.guid), now(), bs);
         // Each one not yet described is examined (one look this pass; VTank asks every corpse as it appears).
         for (const c of cands) if (book.needsDescription(c.guid)) await this.loot.describe(c.guid, st);

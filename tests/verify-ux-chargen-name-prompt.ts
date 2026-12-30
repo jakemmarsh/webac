@@ -16,7 +16,6 @@
  * (no 1999 text) and the 1999 summary page (Chargen1999 set).
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { NameFilterRules } from '@ac/shared';
 import { mountGameUI, openChargen, type GameUIFixture } from './_harness/gameui.js';
 import { CreateStep } from '../packages/renderer/src/ui/CharacterCreate.js';
 import { stripNamePrompt, textReplacingPrompt } from '../packages/renderer/src/ui/ChargenSummary.js';
@@ -27,16 +26,6 @@ import type { Chargen1999 } from '../packages/renderer/src/ui/Chargen1999.js';
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 const PROMPT = '[ Name ]';
-
-/** The English NameFilterTable entry's rules (as in verify-chargen-finish-refuses-invalid-name.ts). */
-const RULES: NameFilterRules = {
-  maximumSameCharactersInARow: 2,
-  maximumVowelsInARow: 3,
-  firstNCharactersMustHaveAVowel: 4,
-  vowelContainingSubstringLength: 5,
-  extraAllowedCharacters: "'-",
-  compoundLetterGroups: ['th', 'ch', 'ph'],
-};
 
 const charGenShape = {
   starterAreas: ['Holtburg South', 'Rithwic East', 'Shoushi West'].map((name) => ({ name, locations: [] })),
@@ -86,7 +75,7 @@ describe('the summary name field and its prompt (real GameUI chargen)', () => {
     ui.renderChargenSummaryView = () => {};
     ui.hideMessageDialog();
     ui.hideConfirmationDialog();
-    ui.setNameValidationTables(RULES, null);
+    ui.setNameTabooCheck((n: string) => /fubar/i.test(n));
     openChargen(ui);
     ui.wizard.setProgressState(CreateStep.Summary);
     ui.wizard.currentStep = CreateStep.Summary;
@@ -224,8 +213,8 @@ describe('the summary name field and its prompt (real GameUI chargen)', () => {
     ui.callbacks.onChargenFinish = (_kind: string, reason: string) => { blocked.push(reason); };
     press(input); // a name is entered: no select-all
     input.setSelectionRange(0, input.value.length);
-    type(input, 'Aaaa');
-    expect(ui.wizard.name).toBe('Aaaa');
+    type(input, 'Fubar');
+    expect(ui.wizard.name).toBe('Fubar');
     const r = finish(ui);
     expect(r.sent).toBeNull();
     expect(r.dialogs).toHaveLength(1);

@@ -182,6 +182,7 @@
 import { wrapPi } from '../scene/AcHeading.js';
 import { StandLedger, type StoodCause } from './StandLedger.js';
 import { BodyTrail, LastHit, type BlockerLookup, type HitEntry, type HitPlace, type TrailEntry } from './BodyTrail.js';
+import { StickLedger, type ResumeEntry, type StickEnd, type StickEntry, type StickSource, type TargetPlaces } from './StickLedger.js';
 import { boundNetDiagnostics } from '@ac/network';
 import { TelemetryOutbox, defaultTelemetrySend, type TelemetrySend } from './TelemetryOutbox.js';
 import type { MoveToPhase } from '../controllers/MoveToManager.js';
@@ -514,6 +515,13 @@ export interface ArrivalContext { cell: number | null; nearObjects: number; obje
  *   `[type, ms since it came, m from the body to its target then, how our MoveToManager ended it (MoveToEnd; null: still
  *   running), ms since that end, m the body had moved by then (or by the last order)]`. null: none since the arrival.
  *   `smType` keeps only the last movement, so a server walk ended by its own stop read as a body that stood for no reason.
+ * - `stick` (TELEM.unasked-move-stick, 2026-12-29): the last sticky hold of our body (PlayerSticky), `[source, ms since it
+ *   began, ms since it ended (null: still on), why (StickEnd), m the body moved in it, m from the body to our copy of the
+ *   target, m from that copy to the last place the server gave for the target, ms since that place]`. null: none.
+ * - `keyMs`: ms the longest-held movement key still in a CommandList has been down. null: none (autorun alone too).
+ * - `resume`: `[ms, m]` since held keys took control back by themselves after a server motion, with no MoveToState since;
+ *   null: no such run. `resumeMts`: the same reading at the last MoveToState, when that one ended such a run: a force the
+ *   MoveToState itself drew has `resume` null and this set.
  * - `castMs`: ms since the last spell cast sent.
  * - `stood` / `stoodMs` / `stoodAgo` (TELEM.unasked-move-stood-why): the last run of frames (300 ms or more) in which our
  *   body stood though its movement commands asked it to move: why (StandLedger: cause letter + ms, largest first), how
@@ -749,7 +757,7 @@ interface SentContact {
   /** TELEM.unasked-move-stop-overshoot — the MoveToState before the previous one, and the last combat mode change sent. */
   mtsPrev2Cmd: string | null; mtsPrev2At: number | null;
   /** TELEM.unasked-move-body-trail — the previous MoveToState's position; the motion playing when the body last moved. */
-  mtsPrevPoint: SentPoint | null; motion: number | null;
+  mtsPrevPoint: SentPoint | null; resumeMts: ResumeEntry | null; motion: number | null;
   /** TELEM.unasked-move-headings — what the last three MoveToStates (newest last) and the last AutonomousPosition carried. */
   mtsHeadings: (number | null)[]; apHeading: number | null;
   stanceAt: number | null;
@@ -788,7 +796,7 @@ const degreesRight = (facing: number | null | undefined, h: number | null | unde
   if (typeof facing !== 'number' || typeof h !== 'number' || !Number.isFinite(facing) || !Number.isFinite(h)) return null;
   return Math.round((wrapPi(facing - h) * 180) / Math.PI) + 0;
 };
-const noSends = (): SentContact => ({ cell: null, z: null, apAt: null, apContact: null, groundAt: null, groundZ: null, mtsAt: null, mtsPoint: null, mtsVia: null, mtsFirst: null, jumpAt: null, apPoint: null, mtsCmd: null, mtsPrevCmd: null, mtsPrevAt: null, mtsPrev2Cmd: null, mtsPrev2At: null, mtsPrevPoint: null, motion: null, mtsHeadings: [null, null, null], apHeading: null, stanceAt: null, mtsTimes: [], apTimes: [], leadTimes: [], path: [], pathTimes: [], bodyMovedAt: null, smType: null, smFwd: null, smAt: null, castAt: null });
+const noSends = (): SentContact => ({ cell: null, z: null, apAt: null, apContact: null, groundAt: null, groundZ: null, mtsAt: null, mtsPoint: null, mtsVia: null, mtsFirst: null, jumpAt: null, apPoint: null, mtsCmd: null, mtsPrevCmd: null, mtsPrevAt: null, mtsPrev2Cmd: null, mtsPrev2At: null, mtsPrevPoint: null, resumeMts: null, motion: null, mtsHeadings: [null, null, null], apHeading: null, stanceAt: null, mtsTimes: [], apTimes: [], leadTimes: [], path: [], pathTimes: [], bodyMovedAt: null, smType: null, smFwd: null, smAt: null, castAt: null });
 const finiteSentPoint = (q: SentPoint | null): q is SentPoint => !!q && Number.isFinite(q.x) && Number.isFinite(q.y) && Number.isFinite(q.z);
 /** The 3-D distance (m) between two server-frame points: `dist` and `mtsDist` of `portal_unasked_move`. null: one is unknown. */
 export function sentDistance(a: SentPoint | null, b: SentPoint | null): number | null {
@@ -1252,11 +1260,17 @@ export interface PortalUnaskedMoveEvent extends Ids {
   moveMs: number | null;
   ctl: boolean | null;
   keyHeld: boolean | null;
+  /** TELEM.unasked-move-stick — see UNASKED_MOVE and StickLedger. */
+  keyMs: number | null;
+  resume: ResumeEntry | null;
+  resumeMts: ResumeEntry | null;
   smType: number | null;
   smFwd: number | null;
   smMs: number | null;
   /** TELEM.unasked-move-own-moveto — see UNASKED_MOVE. */
   ownMove: OwnMoveEntry | null;
+  /** TELEM.unasked-move-stick — see UNASKED_MOVE and StickLedger. */
+  stick: StickEntry | null;
   castMs: number | null;
   /** TELEM.unasked-move-stood-why — see UNASKED_MOVE and StandLedger. */
   stood: string | null;
@@ -1325,6 +1339,8 @@ export interface PortalUseReporterOptions {
   body?: () => SentPoint | null;
   /** TELEM.unasked-move-body-trail — a server object that blocked our body, for `hit`. */
   blocker?: BlockerLookup;
+  /** TELEM.unasked-move-stick — our copy of an object and its last server place; read only when an event is built. */
+  targetPlaces?: (guid: number) => TargetPlaces | null;
   /** OBS.arrival-held-by-server — what the client holds where the player stands. */
   arrivalContext?: () => ArrivalContext;
   now?: () => number;
@@ -1613,6 +1629,9 @@ export class PortalUseReporter {
       s.mtsTimes.push(s.mtsAt); recentCount(s.mtsTimes, s.mtsAt);
       s.mtsVia = info.origin !== undefined && (MTS_VIAS as readonly string[]).includes(info.origin) ? info.origin : null;
       s.mtsFirst = s.apAt === null;
+      // TELEM.unasked-move-stick — the server has been told of the run: a silent resume is over (kept with the MoveToState that said so).
+      s.resumeMts = this.stickLedger.readResume(s.mtsAt);
+      this.stickLedger.resumeOver();
     }
     if (this.lastSent) {
       this.sentSegment(this.lastSent, pt);
@@ -1625,6 +1644,7 @@ export class PortalUseReporter {
 
   /** The server placed the player (a teleport arrival, a forced position): the sent path starts again there, unswept. */
   positionPlaced(p: SentPoint | null): void {
+    this.stickLedger.placed();
     this.trail.clear();
     this.walked = [];
     this.prevSent = null;
@@ -1867,7 +1887,7 @@ export class PortalUseReporter {
    */
   serverMoved(
     via: UnaskedMoveVia, to: SentPoint | null,
-    o: { indoors: boolean; transition?: boolean; cell?: number | null; airborne?: boolean | null; animAirborne?: boolean | null; controlled?: boolean | null; keyHeld?: boolean | null; body?: SentPoint | null; heading?: number | null; pkt?: ForcedPacketInfo | null },
+    o: { indoors: boolean; transition?: boolean; cell?: number | null; airborne?: boolean | null; animAirborne?: boolean | null; controlled?: boolean | null; keyHeld?: boolean | null; keyMs?: number | null; body?: SentPoint | null; heading?: number | null; pkt?: ForcedPacketInfo | null },
   ): void {
     const from = via === 'tp' ? this.tpFrom : this.lastSent;
     const s = (via === 'tp' ? this.tpSends : this.sends) ?? noSends();
@@ -1943,10 +1963,14 @@ export class PortalUseReporter {
       moveMs: since(s.bodyMovedAt),
       ctl: typeof o.controlled === 'boolean' ? o.controlled : null,
       keyHeld: typeof o.keyHeld === 'boolean' ? o.keyHeld : null,
+      keyMs: typeof o.keyMs === 'number' && Number.isFinite(o.keyMs) ? Math.min(86_400_000, Math.max(0, Math.round(o.keyMs))) : null,
+      resume: this.stickLedger.readResume(at),
+      resumeMts: s.resumeMts,
       smType: s.smType,
       smFwd: s.smFwd,
       smMs: since(s.smAt),
       ownMove: this.ownMoveEntry(at),
+      stick: this.stickLedger.readStick(at, this.opts.targetPlaces),
       castMs: since(s.castAt),
       ...this.stand.read(at),
       bodyTo: dOrNull(sentDistance(body, to)),
@@ -1978,7 +2002,7 @@ export class PortalUseReporter {
    * OBS.portal-fail-teleport-state — the position update after a PlayerTeleport was applied (main.ts
    * handleTeleportToPosition; the player's own CreateObject in the world too). The contact history starts again.
    */
-  teleportArrived(): void { this.ledger.arrivalPlaced(this.now()); this.sends = noSends(); this.ownMove = null; this.asked = nothingAsked(); this.echoes = []; this.trail.clear(); this.lastHit.clear(); }
+  teleportArrived(): void { this.ledger.arrivalPlaced(this.now()); this.sends = noSends(); this.ownMove = null; this.asked = nothingAsked(); this.echoes = []; this.trail.clear(); this.lastHit.clear(); this.stickLedger.clear(); }
 
   /** OBS.portal-fail-teleport-state — the LoginComplete game action went to the connection. */
   loginCompleteSent(via: TeleportLcVia | null = null): void { this.ledger.loginCompleteSent(this.now(), via); }
@@ -2032,7 +2056,13 @@ export class PortalUseReporter {
   }
 
   /** TELEM.unasked-move-body-trail — where our body is, every frame (main.ts, after its movement). */
-  bodyAt(x: number, y: number, heading: number): void { this.trail.sample(this.now(), x, y, heading); }
+  bodyAt(x: number, y: number, heading: number): void { this.trail.sample(this.now(), x, y, heading); this.stickLedger.bodyAt(x, y); }
+  /** TELEM.unasked-move-stick — our body is held to a target from here (PlayerSticky); the guid only looks up its places. */
+  stickBegan(source: StickSource, guid: number): void { this.stickLedger.stick(source, guid, this.now()); }
+  stickEnded(why: StickEnd): void { this.stickLedger.unstick(why, this.now()); }
+  /** TELEM.unasked-move-stick — held keys took control back by themselves, and no MoveToState says so (CameraController.useTime). */
+  silentResume(): void { this.stickLedger.resume(this.now()); }
+  private readonly stickLedger = new StickLedger();
   /** TELEM.unasked-move-body-trail — one physics step of our own body (LastHit.step). */
   bodyStep(hitKey: number | string | null, lostM: number, sliding: boolean, indoors: boolean, objId: number | null = null, x = NaN, y = NaN): void {
     this.lastHit.step(this.now(), hitKey, lostM, sliding, indoors, this.opts.blocker ?? null, objId, x, y);
@@ -2051,6 +2081,7 @@ export class PortalUseReporter {
     s.smType = Number.isFinite(movementType) ? Math.max(0, Math.min(255, Math.trunc(movementType))) : null;
     s.smFwd = Number.isFinite(forwardCommand) ? (forwardCommand >>> 0) & 0xffff : null;
     s.smAt = this.now();
+    this.stickLedger.resumeOver(); // the server has the body again
   }
 
   /** OBS.arrival-held-by-server — a world object the server created (main.ts onObjectCreate; not us, nothing carried). */
@@ -2143,6 +2174,7 @@ export class PortalUseReporter {
     this.tpBody = null;
     this.trail.clear();
     this.lastHit.clear();
+    this.stickLedger.clear();
     this.wasDead = false;
   }
 

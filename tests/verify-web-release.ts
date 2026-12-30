@@ -44,12 +44,12 @@ describe('config.json and version.json', () => {
 });
 
 describe('headers and redirects', () => {
-  it('the CSP connects to the bridge (ws + http), the DAT host and each era host, each once', () => {
+  it('the CSP connects to the bridge (ws + http), the DAT host, each era host and the retail-character lookup, each once', () => {
     expect(originOf('wss://bridge.playwebac.com/x?y')).toBe('wss://bridge.playwebac.com');
     expect(originOf('nonsense')).toBe('');
     const csp = buildCsp(buildConfig(prod));
     const connect = /connect-src ([^;]+);/.exec(csp)![1].split(' ');
-    expect(connect).toEqual(["'self'", 'wss:', 'wss://bridge.playwebac.com', 'https://bridge.playwebac.com', 'https://dats.playwebac.com']);
+    expect(connect).toEqual(["'self'", 'wss:', 'wss://bridge.playwebac.com', 'https://bridge.playwebac.com', 'https://dats.playwebac.com', 'https://treestats.net']);
     for (const d of ["script-src 'self'", "font-src 'self' data:", "frame-ancestors 'none'", "worker-src 'self' blob:"]) expect(csp).toContain(d);
   });
 
@@ -65,7 +65,9 @@ describe('headers and redirects', () => {
       const script = readFileSync(resolve(ROOT, 'deploy/web/entrypoint.sh'), 'utf8').replaceAll('/srv/', `${dir}/srv/`).replace(/^exec caddy.*$/m, `printf "%s" "$ACJS_CSP" > "${dir}/csp"`);
       writeFileSync(join(dir, 'ep.sh'), script);
       execFileSync('sh', [join(dir, 'ep.sh')], { env: { PATH: process.env.PATH ?? '', ACJS_ASSET_BASE: 'https://dats.example.org/raw' }, stdio: 'ignore' });
-      expect(/frame-src ([^;]+);/.exec(readFileSync(join(dir, 'csp'), 'utf8'))![1]).toBe('https://www.youtube-nocookie.com');
+      const shellCsp = readFileSync(join(dir, 'csp'), 'utf8');
+      expect(/frame-src ([^;]+);/.exec(shellCsp)![1]).toBe('https://www.youtube-nocookie.com');
+      expect(/connect-src ([^;]+);/.exec(shellCsp)![1].split(' ')).toContain('https://treestats.net');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

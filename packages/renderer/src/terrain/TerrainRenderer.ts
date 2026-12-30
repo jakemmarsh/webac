@@ -19,6 +19,14 @@ import {
 } from './TexMergeCodes.js';
 
 /**
+ * BUG.terrain-underside-drawn — the ground has one face. Retail draws a land polygon only while the
+ * viewer is on its upper side (ACRender::landPolysDraw @ 006b7040: Plane::which_side2 of the viewer ==
+ * POSITIVE), so from inside a sunken building (the quarry at 0xB070, Xarabydun's pit) the sky shows
+ * through the opening the land lies across. Every terrain index buffer winds counter-clockwise from above.
+ */
+export const LANDSCAPE_SIDE = THREE.FrontSide;
+
+/**
  * Optional callback invoked once per loaded landblock. Returns a list of
  * Object3Ds (already added to the scene by the callback) that this renderer
  * will dispose when the landblock unloads. Use it to attach scenery, lights,
@@ -178,7 +186,7 @@ export class TerrainRenderer {
     this.material = material ?? applyRetailLighting(new THREE.MeshLambertMaterial({
       color: 0x4a7c2e,
       flatShading: true,
-      side: THREE.DoubleSide,
+      side: LANDSCAPE_SIDE,
     }), 'landscape');
   }
 
@@ -255,7 +263,7 @@ export class TerrainRenderer {
         // (no object ambient boost), see RetailLighting.
         const mat = applyRetailLighting(new THREE.MeshLambertMaterial({
           map: tex,
-          side: THREE.DoubleSide,
+          side: LANDSCAPE_SIDE,
         }), 'landscape');
         this.terrainMaterials.set(desc.terrainType, mat);
       }
@@ -561,7 +569,7 @@ export class TerrainRenderer {
         alphaMap,
         transparent: true,
         depthWrite: false,
-        side: THREE.DoubleSide,
+        side: LANDSCAPE_SIDE,
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
@@ -685,14 +693,14 @@ export class TerrainRenderer {
             alphaMap,
             transparent: true,
             depthWrite: false,
-            side: THREE.DoubleSide,
+            side: LANDSCAPE_SIDE,
             polygonOffset: true,
             polygonOffsetFactor: -1,
             polygonOffsetUnits: -1,
           })
         : new THREE.MeshLambertMaterial({
             map: this.roadBaseTex,
-            side: THREE.DoubleSide,
+            side: LANDSCAPE_SIDE,
             polygonOffset: true,
             polygonOffsetFactor: -1,
             polygonOffsetUnits: -1,
@@ -744,7 +752,7 @@ export class TerrainRenderer {
     const fine = this.terrainMaterials.get(terrainType) as THREE.MeshLambertMaterial | undefined;
     if (!fine || !fine.map) return fine ?? this.material;
     const map = this.coarseClone(fine.map as THREE.DataTexture, 'landscape', 0, this.terrainBaseTexSize);
-    mat = applyRetailLighting(new THREE.MeshLambertMaterial({ map, side: THREE.DoubleSide }), 'landscape');
+    mat = applyRetailLighting(new THREE.MeshLambertMaterial({ map, side: LANDSCAPE_SIDE }), 'landscape');
     this.coarseTerrainMaterials.set(terrainType, mat);
     return mat;
   }
@@ -767,7 +775,7 @@ export class TerrainRenderer {
         alphaMap: this.coarseAlpha(alphaMap),
         transparent: true,
         depthWrite: false,
-        side: THREE.DoubleSide,
+        side: LANDSCAPE_SIDE,
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
@@ -792,14 +800,14 @@ export class TerrainRenderer {
             alphaMap: this.coarseAlpha(alphaMap),
             transparent: true,
             depthWrite: false,
-            side: THREE.DoubleSide,
+            side: LANDSCAPE_SIDE,
             polygonOffset: true,
             polygonOffsetFactor: -1,
             polygonOffsetUnits: -1,
           })
         : new THREE.MeshLambertMaterial({
             map: this.coarseRoadBaseTex,
-            side: THREE.DoubleSide,
+            side: LANDSCAPE_SIDE,
             polygonOffset: true,
             polygonOffsetFactor: -1,
             polygonOffsetUnits: -1,

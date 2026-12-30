@@ -320,13 +320,13 @@ describe('FINISH sends or says why (no DATs)', () => {
     expect(r.events).toEqual(['blocked:no_name']);
     r = open();
     spendAll(r.ui);
-    r.ui.setNameValidationTables(null, (n: string) => /damn/i.test(n));
+    r.ui.setNameTabooCheck((n: string) => /damn/i.test(n));
     type('Damnation');
     press();
     expect(r.sent()).toBe(0);
     expect(messageText()).not.toBeNull();
     expect(r.events).toEqual(['blocked:name_banned']);
-    r.ui.setNameValidationTables(null, null);
+    r.ui.setNameTabooCheck(null);
   });
 
   it('leftover attribute credits: the Yes / No warning, and Yes sends', () => {

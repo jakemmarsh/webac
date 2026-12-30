@@ -103,6 +103,8 @@ export interface SimOptions {
    */
   combat?: 'melee' | 'missile';
   serverCombat?: ServerCombatRow[];
+  /** Wires telemetry onto the real camera and sync as main.ts does; it may only listen. */
+  telemetry?: (h: { cam: CameraController; sync: MovementSync; now: () => number }) => { frame(x: number, y: number, yaw: number): void; serverMotion(m: ServerMotionRow): void };
   /**
    * Fly the jumps (with a world only): a released charge launches as main.ts
    * does (triggerJump, then get_leave_ground_velocity with this lift, m/s —
@@ -153,6 +155,7 @@ export function simulateKeys(o: SimOptions): SimResult {
     runToggle: cam.runToggle, turnSpeed: cam.turnSpeed, serverControlled: cam.controlledByServer || cam.consumeSilentTakeBack(),
     movementEvent: cam.movementEvents, standingLongJump: anim.standingLongJump, substate: anim.heldSubstate, jumpCharging: anim.jumpCharging,
   });
+  const telemetry = o.telemetry?.({ cam, sync, now: () => clock.t });
   const W = typeof o.world === 'function' ? o.world(() => clock.t) : o.world;
   const x0 = A9B4.OX + A9B4.START.x, z0 = A9B4.OY + A9B4.START.y;
   let wx = x0, wz = z0;
@@ -240,6 +243,7 @@ export function simulateKeys(o: SimOptions): SimResult {
     }
     while (si < motions.length && motions[si].t + SERVER_MOTION_DELAY_MS <= t) {
       const m = motions[si++];
+      telemetry?.serverMotion(m);
       // Every non-autonomous movement hands control to the server; a MoveTo /
       // TurnTo (types 6–9) is MoveToManager's, which this replay does not run.
       cam.loseControlToServer();
@@ -302,6 +306,7 @@ export function simulateKeys(o: SimOptions): SimResult {
     anim.update(dt, cam);
     if (ar) { if (anim.jumpCharging && !wasCharging) ar.commenceJump(); wasCharging = anim.jumpCharging; ar.useTime(); }
     sync.update(state(), pos(), t);
+    { const at = pos(); telemetry?.frame(at.worldX, at.worldZ, cam.playerYaw); }
     // Scene axes: x = east, −z = north (forward at yaw 0 is (−sin yaw, −cos yaw)); right = east here.
     const p = cam.camera.position;
     const deg = ((cam.playerYaw * 180) / Math.PI % 360 + 360) % 360;

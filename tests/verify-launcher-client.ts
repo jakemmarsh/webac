@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import {
-  bridgeHttpOrigin, loadWorldDirectory, WorldDirectoryError, connectUrlFor, worldEnterBlock, parseCustomBridge, worldFromEntry,
+  bridgeHttpOrigin, loadWorldDirectory, loginFailureText, WorldDirectoryError, connectUrlFor, worldEnterBlock, parseCustomBridge, worldFromEntry,
   localWorld, bridgeUrlWithServer, worldBoxName, LOCAL_WORLD_NAME, type World,
   eraIdFrom, probeBridgeEra, loginTimeoutText, worldRegistrationText,
 } from '../packages/renderer/src/launcher/worldDirectory';
@@ -1035,6 +1035,85 @@ describe('LauncherScreen (behavioral, fake kit)', () => {
     expect(text).toMatch(/use CUSTOM/);
     expect(k.mount.querySelector('.launcher-custom')).toBeTruthy();
     screen.attemptEnter(); // leaving clears the background retry
+  });
+
+  describe('BUG.launcher-online-world-answers-no-login: a world that answers no login', () => {
+    afterEach(() => { vi.useRealTimers(); });
+    const WARNED = 'Only three webAC players can be on this world at a time.';
+    // Rows as the bridge's /servers sends them.
+    const frost = (o: Record<string, unknown> = {}): World => worldFromEntry({ id: 'frost', name: 'FrostfACE', emu: 'ACE', type: 'PvE', online: true, population: 9, compatWarning: WARNED, notAnswering: true, ...o })!;
+    const lines = (m: HTMLElement, sel: string) => [...m.querySelectorAll(`${sel} span`)].map((e) => e.textContent).join(' ');
+    const openWith = async (list: () => World[], storage = new MemStorage()) => {
+      const k = makeKit();
+      let calls = 0;
+      const screen = new mod.LauncherScreen(k.kit, { bridgeUrl: BRIDGE, prefillAccount: 'me', storage, loadDirectory: async () => { calls++; return { mode: 'multi', worlds: list() }; } });
+      const done: Promise<unknown> = screen.run();
+      await screen.loaded;
+      const row = (id: string) => [...k.mount.querySelectorAll('.launcher-world-row')].find((r) => (r as HTMLElement).dataset.world === id) as HTMLElement;
+      return { ...k, screen, done, row, calls: () => calls };
+    };
+
+    it('the row and the details box say so before ENTER, in place of its other notes; a first visit starts on a world that answers', async () => {
+      const s = await openWith(() => [frost(), listed()]);
+      expect(s.screen.selectedWorld.name).toBe('Coldeve');
+      expect(s.row('frost').textContent).toBe('FrostfACEno answer');
+      expect((s.row('frost').querySelector('.launcher-dot') as HTMLElement).dataset.online).toBe('false');
+      expect(s.row('frost').dataset.blocked).toBeUndefined();
+      s.row('frost').click();
+      expect([...s.mount.querySelector('.launcher-meta')!.children].map((c) => c.textContent)).toEqual(['ACE', 'PvE', 'Not answering']);
+      expect(lines(s.mount, '.launcher-not-answering')).toBe('Not answering logins right now. Try anyway, or pick another world.');
+      expect(s.mount.querySelector('.launcher-not-answering')!.children.length).toBeLessThanOrEqual(2);
+      expect(s.mount.querySelectorAll('.launcher-hint')).toHaveLength(1);
+      expect(s.mount.textContent).not.toMatch(/offline/i);
+    });
+
+    it('ENTER still works there', async () => {
+      const s = await openWith(() => [frost()]);
+      expect(s.screen.selectedWorld.name).toBe('FrostfACE');
+      (s.mount.querySelector('.launcher-password') as HTMLInputElement).value = 'pw';
+      (s.mount.querySelector('.launcher-enter') as HTMLElement).click();
+      await expect(s.done).resolves.toMatchObject({ connectUrl: connectUrlFor(BRIDGE, frost()) });
+    });
+
+    it('the note clears by itself: the list loads again each minute while one is silent, keeps the selection, and then stops', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      let silent = true;
+      let fail = false;
+      const s = await openWith(() => { if (fail) throw new TypeError('Failed to fetch'); return [listed(), silent ? frost() : frost({ notAnswering: undefined })]; });
+      s.row('frost').click();
+      fail = true; // a failed reload leaves the list on screen
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect([s.calls(), s.screen.loadError]).toEqual([2, null]);
+      expect(s.mount.querySelector('.launcher-not-answering')).not.toBeNull();
+      fail = false; silent = false;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(s.calls()).toBe(3);
+      expect(s.mount.querySelector('.launcher-not-answering')).toBeNull();
+      expect(lines(s.mount, '.launcher-hint')).toBe(WARNED);
+      expect(s.row('frost').getAttribute('aria-selected')).toBe('true');
+      expect(s.row('frost').textContent).toBe('FrostfACE9');
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(s.calls()).toBe(3);
+    });
+
+    it('a list where every world answers is loaded once', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      const s = await openWith(worlds);
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(s.calls()).toBe(1);
+    });
+
+    it('its login timeout blames neither the account nor a missing registration', () => {
+      const timeout = { token: 'ID_ConnectionError_ClientTimedOutServer', text: 'T.' };
+      const gdl = worldFromEntry({ id: 'g', name: 'G', emu: 'GDL', online: true })!;
+      const reg = worldFromEntry({ id: 'r', name: 'R', emu: 'GDL', online: true, registration: 'Register first.' })!;
+      const text = (w: World) => loginFailureText(timeout, w, false, 'me', null, { silentUnansweredNoTab: true });
+      expect(text(gdl)).toContain('may still be logged in somewhere else');
+      expect(text(reg)).toContain('Register first.');
+      const plain = text(worldFromEntry({ id: 'a', name: 'A', emu: 'ACE', online: true })!);
+      expect(text({ ...gdl, notAnswering: true })).toBe(plain);
+      expect(text({ ...reg, notAnswering: true })).toBe(plain);
+    });
   });
 
   describe('BUG.world-list-unreachable: quiet retries (fake timers)', () => {

@@ -13,11 +13,11 @@
 
 import {
   Heritage, Gender, SkillAdvancementClass,
-  validateName, validateNameWithRules, validateAttributes,
+  validateName, validateAttributes,
   ATTRIBUTE_MIN, ATTRIBUTE_MAX, DEFAULT_ATTRIBUTE_CREDITS,
   CreateResult,
 } from '@ac/shared';
-import type { CharacterCreateInfo, AppearanceInfo, NameFilterRules, TabooPredicate } from '@ac/shared';
+import type { CharacterCreateInfo, AppearanceInfo, TabooPredicate } from '@ac/shared';
 import type { CharacterCreateParams } from '@ac/network';
 import { paletteTemplateIdFor, NO_CLOTHING_COLORS, type ChargenClothingColors } from '../models/ChargenClothingColors.js';
 import {
@@ -849,25 +849,16 @@ export class CharacterCreateWizard {
     this.name = name;
   }
 
-  /**
-   * DAT-driven name validation rules (FAITHFUL.176). Wired from main.ts after
-   * NameFilterTable + TabooTable parse. When unset, validation falls back to
-   * the basic length/whitespace `validateName` checks.
-   */
-  private nameFilterRules: NameFilterRules | null = null;
+  /** The DAT's banned words (FAITHFUL.176), wired from main.ts once the TabooTable is read. */
   private tabooCheck: TabooPredicate | null = null;
 
-  setNameValidationRules(rules: NameFilterRules | null, tabooCheck: TabooPredicate | null): void {
-    this.nameFilterRules = rules;
+  setNameTabooCheck(tabooCheck: TabooPredicate | null): void {
     this.tabooCheck = tabooCheck;
   }
 
   /** Whether the current name passes validation. */
   get nameValid(): boolean {
-    if (this.nameFilterRules || this.tabooCheck) {
-      return validateNameWithRules(this.name, this.nameFilterRules, this.tabooCheck) === CreateResult.Success;
-    }
-    return validateName(this.name) === CreateResult.Success;
+    return validateName(this.name, this.tabooCheck) === CreateResult.Success;
   }
 
   // ── Final output ──────────────────────────────────────────────────

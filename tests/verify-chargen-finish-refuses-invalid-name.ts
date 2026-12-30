@@ -1,32 +1,21 @@
 /**
- * FINISH refuses a name outside the DAT name rules.
+ * FINISH refuses a name the name box could not hold.
  *
  * Retail's server answered such a name with CharGenVerificationResponse
  * NameBanned and the client showed ID_Character_Err_NameBanned. ACE does not
  * check the characters, so clicking into the "[ Name ]" prompt (a click
  * places the cursor, gmCGSummaryPage) and typing created a character named
- * "Name ]Brenna Qaeol" (2026-10-08). FINISH now applies the NameFilterTable /
- * TabooTable rules the client already loads, before the request goes out.
+ * "Name ]Brenna Qaeol" (2026-10-08). FINISH checks the characters (validateName)
+ * and the TabooTable's banned words before the request goes out.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import type { NameFilterRules } from '@ac/shared';
 import { loadDomWindow, installDomGlobals, restoreDomGlobals } from './_harness/dom.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const domWindow: any = await loadDomWindow({ innerWidth: 1568, innerHeight: 775 });
 const DOM_GLOBALS = ['window', 'document', 'localStorage', 'HTMLElement', 'Node', 'Event', 'MouseEvent', 'requestAnimationFrame', 'cancelAnimationFrame'] as const;
 
-/** The English NameFilterTable entry's rules (as in verify-validate-name-with-rules.ts). */
-const RULES: NameFilterRules = {
-  maximumSameCharactersInARow: 2,
-  maximumVowelsInARow: 3,
-  firstNCharactersMustHaveAVowel: 4,
-  vowelContainingSubstringLength: 5,
-  extraAllowedCharacters: "'-",
-  compoundLetterGroups: ['th', 'ch', 'ph'],
-};
-
-describe('chargen FINISH and the DAT name rules', () => {
+describe('chargen FINISH and the name', () => {
   const saved: Partial<Record<(typeof DOM_GLOBALS)[number], unknown>> = {};
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let GameUI: any;
@@ -45,7 +34,6 @@ describe('chargen FINISH and the DAT name rules', () => {
     const ui: any = new GameUI(container, { onCharacterCreated: () => { sent++; } });
     const dialogs: string[] = [];
     ui.showMessageDialog = (text: string) => { dialogs.push(text); };
-    ui.setNameValidationTables(RULES, null);
     ui.showCharacterCreate();
     ui.wizard.setName(name);
     ui.chargenNameEntered = true;
@@ -57,6 +45,10 @@ describe('chargen FINISH and the DAT name rules', () => {
     const r = finishWith('Name ]Brenna Qaeol');
     expect(r.sent).toBe(0);
     expect(r.dialogs).toHaveLength(1);
+  });
+
+  it.each(["Testra'a Quill", 'Zhan-Ri', 'Ayaeia'])('BUG.chargen-refuses-apostrophe: "%s" goes out', (name) => {
+    expect(finishWith(name)).toEqual({ sent: 1, dialogs: [] });
   });
 
   it('"Brenna Qaeol" goes out', () => {
@@ -73,7 +65,6 @@ describe('chargen FINISH and the DAT name rules', () => {
     const ui: any = new GameUI(container, {});
     const dialogs: string[] = [];
     ui.showMessageDialog = (text: string) => { dialogs.push(text); };
-    ui.setNameValidationTables(RULES, null);
     ui.showCharacterCreate();
     ui.wizard.setName('[ Name ]');
     ui.doChargenFinish(false);

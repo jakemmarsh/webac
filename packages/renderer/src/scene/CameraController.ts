@@ -228,6 +228,16 @@ export class CameraController {
   get movementInputHeld(): boolean {
     return this._autoRun || this.substateList.length > 0 || this.turnList.length > 0 || this.sidestepList.length > 0;
   }
+  /** When each entry of the CommandLists joined its list (`clock` seconds); read only for entries still listed. */
+  private readonly listedAt = new Map<string, number>();
+  /** TELEM.unasked-move-stick — ms the longest-held entry of the CommandLists has been there; null: none. Telemetry only. */
+  listedKeyMs(): number | null {
+    let first = Infinity;
+    for (const list of [this.substateList, this.turnList, this.sidestepList]) for (const e of list) first = Math.min(first, this.listedAt.get(e) ?? Infinity);
+    return Number.isFinite(first) ? Math.max(0, (this.clock() - first) * 1000) : null;
+  }
+  /** TELEM.unasked-move-stick — UseTime took control back for a held key, unannounced. Telemetry only. */
+  onSilentTakeBack: (() => void) | null = null;
   set autoRun(on: boolean) { this.setAutoRun(on); }
   private _autoRun = false;
   /**
@@ -1135,7 +1145,7 @@ export class CameraController {
     // outside mouse-look needs no send: ToggleMouseLook(0) already sent the
     // stop (@ 00457490), as retail.
     removeFrom(this.substateList, MOUSE_FORWARD);
-    if (down) this.substateList.unshift(MOUSE_FORWARD);
+    if (down) { this.substateList.unshift(MOUSE_FORWARD); this.listedAt.set(MOUSE_FORWARD, this.clock()); }
     // 2026-11-10 telemetry (AC1999): every plain left click in the world sent
     // an identical MoveToState until MovementSync's repeat cap dropped them.
     if (!this.mouseTurningLook) return false;
@@ -1256,6 +1266,7 @@ export class CameraController {
     if (this.keys.has(code)) return;
     this.keys.add(code);
     const list = this.listFor(code);
+    if (list) this.listedAt.set(code, this.clock());
     // HandleKeyboardCommand @ 006b3690: a movement key-down takes control
     // back from the server first (cmdinterp +0x68), then joins its list.
     if (list) this.takeControlFromServer();
@@ -1335,6 +1346,7 @@ export class CameraController {
     if (!this.substateList.length && !this.turnList.length && !this.sidestepList.length && !this._autoRun) return;
     this.takeControlFromServer();
     this.silentTakeBack = true;
+    if (!this._controlledByServer) this.onSilentTakeBack?.();
   }
 
   /**

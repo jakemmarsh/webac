@@ -52,6 +52,27 @@ export function setupPhysicsSpheres(
 }
 
 /**
+ * What a body touches of an object with no physics BSP (CPhysicsObj::is_touching's test: its cylspheres, else its spheres,
+ * x scale), as one upright cylinder about its middle: the radius, and the heights it spans. An acid floor (Setup
+ * 0x020007A7) is one cylsphere, r 6.71 and 1.48 high, while its Setup radius reads 9.5. Null: no shape, never touched.
+ */
+export function setupTouchShape(
+  setup: { cylSpheres?: { origin?: { x: number; y: number; z: number }; radius: number; height: number }[]; spheres?: { origin?: { x: number; y: number; z: number }; radius: number }[] } | null | undefined,
+  scale = 1,
+): { r: number; lo: number; hi: number } | null {
+  const s = scale || 1;
+  const cyl = setup?.cylSpheres?.filter((c) => c.radius > 0) ?? [];
+  const parts = cyl.length
+    ? cyl.map((c) => ({ o: c.origin, r: c.radius, lo: c.origin?.z ?? 0, hi: (c.origin?.z ?? 0) + c.height }))
+    : (setup?.spheres ?? []).filter((p) => p.radius > 0).map((p) => ({ o: p.origin, r: p.radius, lo: (p.origin?.z ?? 0) - p.radius, hi: (p.origin?.z ?? 0) + p.radius }));
+  if (!parts.length) return null;
+  return {
+    r: Math.max(...parts.map((p) => Math.hypot(p.o?.x ?? 0, p.o?.y ?? 0) + p.r)) * s,
+    lo: Math.min(...parts.map((p) => p.lo)) * s, hi: Math.max(...parts.map((p) => p.hi)) * s,
+  };
+}
+
+/**
  * SWEEP1006B.world-objects.remote-objects-radius-height-are — the object's
  * bounding cylinder as retail's physics reads it for EVERY object with a part
  * array (not only creatures): CPartArray::GetRadius @ 005180a0 /

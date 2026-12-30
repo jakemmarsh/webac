@@ -1,117 +1,55 @@
 /**
- * FAITHFUL.178 — validateNameWithRules() correctness tests.
+ * validateName: what FINISH may send as a character's name.
  *
- * Pins the retail char-create rules ACE-derived from NameFilterTable +
- * TabooTable. Mirrors the rules loaded live in the renderer:
- *   - maximumSameCharactersInARow = 2
- *   - maximumVowelsInARow = 3 (compound letters th/ch/ph count as one)
- *   - firstNCharactersMustHaveAVowel = 4
- *   - extraAllowedCharacters = "'-"
- *
- * Reference: packages/shared/src/character/CharacterCreation.ts
+ * BUG.chargen-refuses-apostrophe (2026-12-29): FINISH applied the DAT's
+ * NameFilterTable (FAITHFUL.178), whose list of extra characters is EMPTY, so
+ * every name with an apostrophe or hyphen was refused in every era. These tests
+ * had assumed "'-" there and never read the DAT. The retail client loads that
+ * table and nothing reads it (only Serialize touches its fields); its name box
+ * takes letters, apostrophe, space and hyphen (NameInputFilter @ 004663b0).
  */
-import { describe, it, expect } from 'vitest';
-import { validateNameWithRules, CreateResult } from '@ac/shared';
-import type { NameFilterRules } from '@ac/shared';
+import { describe, it, expect, beforeAll } from 'vitest';
+import { existsSync } from 'node:fs';
+import { CreateResult, validateName } from '@ac/shared';
+import { DAT_PATHS, openDat } from './_harness/dat.js';
+import { NameFilterTable } from '../packages/dat-parser/src/file-types/NameFilterTable.js';
+import { TabooTable } from '../packages/dat-parser/src/file-types/TabooTable.js';
+import { nameInputAllowed } from '../packages/renderer/src/ui/ChargenSummary.js';
 
-const ENGLISH_RETAIL_RULES: NameFilterRules = {
-  maximumSameCharactersInARow: 2,
-  maximumVowelsInARow: 3,
-  firstNCharactersMustHaveAVowel: 4,
-  vowelContainingSubstringLength: 5,
-  extraAllowedCharacters: "'-",
-  compoundLetterGroups: ['th', 'ch', 'ph'],
-};
+const ok = (n: string, taboo: ((s: string) => boolean) | null = null): boolean => validateName(n, taboo) === CreateResult.Success;
 
-describe('validateNameWithRules — basic length / whitespace', () => {
-  it('rejects empty name', () => {
-    expect(validateNameWithRules('', ENGLISH_RETAIL_RULES, null)).toBe(CreateResult.InvalidName);
+describe('validateName', () => {
+  it.each(["Testra'a Quill", "Dra'ven", 'Zhan-Ri', "Kael'thas-Vorn Mox", 'Aaron Glenn', 'X'])('takes %s', (n) => expect(ok(n)).toBe(true));
+  it.each(['Ayaeia', 'Xtrhan', 'Brrrok', 'Mrbgxyz'])("does not judge letters as the unread NameFilterTable would: %s", (n) => expect(ok(n)).toBe(true));
+  it.each(['', '   ', ' Aaron', 'Aaron ', 'A'.repeat(33), 'Aaron2', 'Aaron!', 'Name ]Brenna Qaeol'])('refuses %j', (n) => expect(ok(n)).toBe(false));
+  it('32 characters fit', () => expect(ok('A'.repeat(32))).toBe(true));
+  it('refuses a banned word', () => {
+    const banned = (s: string): boolean => s.toLowerCase() === 'fubar';
+    expect(ok('Fubar', banned)).toBe(false);
+    expect(ok('Alice', banned)).toBe(true);
   });
-  it('rejects all-whitespace name', () => {
-    expect(validateNameWithRules('   ', ENGLISH_RETAIL_RULES, null)).toBe(CreateResult.InvalidName);
-  });
-  it('rejects leading/trailing space', () => {
-    expect(validateNameWithRules(' Aaron', ENGLISH_RETAIL_RULES, null)).toBe(CreateResult.InvalidName);
-    expect(validateNameWithRules('Aaron ', ENGLISH_RETAIL_RULES, null)).toBe(CreateResult.InvalidName);
-  });
-  it('rejects names longer than 32 chars', () => {
-    expect(validateNameWithRules('A'.repeat(33), ENGLISH_RETAIL_RULES, null)).toBe(CreateResult.InvalidName);
+  it('takes every ASCII character the name box takes, and no other', () => {
+    for (let c = 0x20; c < 0x7f; c++) {
+      const ch = String.fromCharCode(c);
+      expect(ok(`A${ch}b`), ch).toBe(nameInputAllowed(ch));
+    }
   });
 });
 
-describe('validateNameWithRules — maximumSameCharactersInARow', () => {
-  it('accepts 2 in a row', () => {
-    expect(validateNameWithRules('Aaron', ENGLISH_RETAIL_RULES, null)).toBe(CreateResult.Success);
+describe.skipIf(!existsSync(DAT_PATHS.portal))("the end-of-retail DAT's own tables", () => {
+  let filter: NameFilterTable;
+  let taboo: TabooTable;
+  beforeAll(() => {
+    filter = NameFilterTable.read(openDat(DAT_PATHS.portal).getReader(0x0e000020));
+    taboo = TabooTable.read(openDat(DAT_PATHS.portal).getReader(0x0e00001e));
   });
-  it('rejects 3 in a row', () => {
-    expect(validateNameWithRules('Aaaron', ENGLISH_RETAIL_RULES, null)).toBe(CreateResult.InvalidName);
+  it('the NameFilterTable lists no extra characters: applied, it refuses every apostrophe and hyphen', () => {
+    expect(filter.languageData.get(1)?.extraAllowedCharacters).toBe('');
   });
-  it('rejects 5 in a row', () => {
-    expect(validateNameWithRules('Aaaaaa', ENGLISH_RETAIL_RULES, null)).toBe(CreateResult.InvalidName);
-  });
-});
-
-describe('validateNameWithRules — maximumVowelsInARow', () => {
-  it('accepts 3 vowels in a row', () => {
-    expect(validateNameWithRules('Caoine', ENGLISH_RETAIL_RULES, null)).toBe(CreateResult.Success);
-  });
-  it('rejects 4 vowels in a row', () => {
-    expect(validateNameWithRules('Caooine', ENGLISH_RETAIL_RULES, null)).toBe(CreateResult.InvalidName);
-  });
-  it('treats compound letter "th" as one non-vowel — "Throne" stays valid', () => {
-    // T H R O N E: counting consonants individually, "thr" is 3 consonants; the
-    // vowel run is just O. With "th" as a compound, the sequence is th/r/o/n/e
-    // — still has vowel "o" but no excessive run. Test that compound prefix
-    // doesn't trip the rule by being misclassified as vowels.
-    expect(validateNameWithRules('Throne', ENGLISH_RETAIL_RULES, null)).toBe(CreateResult.Success);
-  });
-});
-
-describe('validateNameWithRules — firstNCharactersMustHaveAVowel', () => {
-  it('accepts names with a vowel in the first 4 chars', () => {
-    expect(validateNameWithRules('Aaron', ENGLISH_RETAIL_RULES, null)).toBe(CreateResult.Success);
-    expect(validateNameWithRules('Thane', ENGLISH_RETAIL_RULES, null)).toBe(CreateResult.Success);
-  });
-  it('rejects names with no vowel in the first 4 chars', () => {
-    // First 4 chars "Mrbg" — no vowel. Expected to fail.
-    expect(validateNameWithRules('Mrbgxyz', ENGLISH_RETAIL_RULES, null)).toBe(CreateResult.InvalidName);
-  });
-});
-
-describe('validateNameWithRules — extraAllowedCharacters', () => {
-  it('accepts apostrophe', () => {
-    expect(validateNameWithRules("Aaron'Glenn", ENGLISH_RETAIL_RULES, null)).toBe(CreateResult.Success);
-  });
-  it('accepts hyphen', () => {
-    expect(validateNameWithRules('Aaron-Glenn', ENGLISH_RETAIL_RULES, null)).toBe(CreateResult.Success);
-  });
-  it('accepts space (always allowed)', () => {
-    expect(validateNameWithRules('Aaron Glenn', ENGLISH_RETAIL_RULES, null)).toBe(CreateResult.Success);
-  });
-  it('rejects digits', () => {
-    expect(validateNameWithRules('Aaron2', ENGLISH_RETAIL_RULES, null)).toBe(CreateResult.InvalidName);
-  });
-  it('rejects punctuation not in extraAllowedCharacters', () => {
-    expect(validateNameWithRules('Aaron!', ENGLISH_RETAIL_RULES, null)).toBe(CreateResult.InvalidName);
-    expect(validateNameWithRules('Aaron@', ENGLISH_RETAIL_RULES, null)).toBe(CreateResult.InvalidName);
-  });
-});
-
-describe('validateNameWithRules — TabooTable integration', () => {
-  it('rejects names matching the taboo predicate', () => {
-    const tabooed = (input: string) => input.toLowerCase() === 'fubar';
-    expect(validateNameWithRules('Fubar', ENGLISH_RETAIL_RULES, tabooed)).toBe(CreateResult.InvalidName);
-  });
-  it('accepts names not matching the taboo predicate', () => {
-    const tabooed = (input: string) => input.toLowerCase() === 'fubar';
-    expect(validateNameWithRules('Alice', ENGLISH_RETAIL_RULES, tabooed)).toBe(CreateResult.Success);
-  });
-});
-
-describe('validateNameWithRules — no rules + no taboo', () => {
-  it('falls back to length/whitespace-only basic validation', () => {
-    expect(validateNameWithRules('Aaron', null, null)).toBe(CreateResult.Success);
-    expect(validateNameWithRules('', null, null)).toBe(CreateResult.InvalidName);
-    expect(validateNameWithRules('Aaaaaa', null, null)).toBe(CreateResult.Success); // basic validator allows it
+  it("the banned words leave ordinary names alone and refuse one of their own", () => {
+    const check = (s: string): boolean => taboo.containsBadWord(s);
+    for (const n of ["Testra'a Quill", 'Zhan-Ri', 'Borrim Vale']) expect(ok(n, check), n).toBe(true);
+    const word = [...taboo.entries.values()][0].bannedPatterns.map((p) => p.replace(/\*/g, '')).find((p) => /^[a-z]+$/.test(p)) as string;
+    expect(ok(word, check)).toBe(false);
   });
 });

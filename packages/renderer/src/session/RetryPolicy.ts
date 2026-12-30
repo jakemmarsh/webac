@@ -240,6 +240,11 @@ export const HANDOVER_RETRY_MS: readonly number[] = Object.freeze([5_000, 15_000
 export const WORLD_LIST_RETRY_DELAYS_MS: readonly number[] = [2_000, 5_000];
 /** While that error shows → the list is loaded again this often in the background → never gives up; a success replaces the error with the list. */
 export const WORLD_LIST_BACKGROUND_RETRY_MS = 30_000;
+/**
+ * While the list on screen has a world that answers no login (World.notAnswering) → the list is loaded again this
+ * often, only while the page is visible, so the note goes once the world answers → stops when none is left.
+ */
+export const WORLD_LIST_SILENT_REFRESH_MS = 60_000;
 
 // ── Claude (the connect page and the relay link) ──
 

@@ -266,7 +266,7 @@ describe('what lets go', () => {
       position: () => ({ x: w.x, y: w.z, z: 0 }), heading: () => headingForYaw(w.yaw), setHeading: (h) => { w.yaw = yawForHeading(h); },
       radius: () => 0.5, height: () => 1.8, doMotion: () => 0, stopMotion: () => 0, stopCompletely: () => {}, motionsPending: () => false,
       hasContact: () => true, target: () => ({ pos: { x: 1.2, y: 0, z: 0 }, radius: 0.4, height: 1 }), now: () => w.now,
-      stickTo: (id) => sticky.stickTo(id, w.now), unstick: () => sticky.unStick(),
+      stickTo: (id) => sticky.stickTo(id, w.now), unstick: () => sticky.unStick('new_move'),
     };
     const mgr = new MoveToManager(host);
     w.yaw = yawForHeading(90);

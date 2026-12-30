@@ -39,12 +39,12 @@ export const FACTS = {
  * entry, replace deploy/web/site-src/art/video-*.webp with its thumbnail, and rebuild.
  */
 export const VIDEO = {
-  id: '192PGQmdxFk',
-  title: "How to Play Asheron's Call in 2026 (In Your Browser, No Install)",
-  description: "Play Asheron's Call free in your web browser with webAC: open playwebac.com, make a character, explore Dereth and fight, on Mac, Windows or Linux with nothing to install.",
-  uploaded: '2026-10-19T16:25:56+00:00',
-  durationIso: 'PT2M27S',
-  durationText: '2 minutes 27 seconds',
+  id: 'c1QrzfZ2vUc',
+  title: "How to Play Asheron's Call in 2027 (In Your Browser, No Install)",
+  description: "Play Asheron's Call free in your web browser with webAC: open playwebac.com, make a character, then follow one mage from the Training Academy at level 1 to endgame at level 275, on Mac, Windows or Linux with nothing to install.",
+  uploaded: '2026-12-29T22:08:08+00:00',
+  durationIso: 'PT2M28S',
+  durationText: '2 minutes 28 seconds',
 };
 
 /** The site's pages, in nav order. `path` is canonical (trailing slash); `file` is under deploy/web/site/. */
@@ -79,6 +79,8 @@ export function worksLabel(s) {
   // The bridge's chip names why ("Blocks webAC" for a VPN check, "Unsupported client version", or an entry's own note).
   if (s.compat === 'incompatible') return { key: 'blocked', text: s.compatNote || 'Blocks webAC', detail: s.compatReason || '' };
   if (s.online === false) return { key: 'offline', text: 'Offline now', detail: '' };
+  // Listed online, but it has answered none of its recent logins (the bridge's WorldAnswers).
+  if (s.notAnswering) return { key: 'offline', text: 'Not answering logins', detail: '' };
   if (s.registration) return { key: 'register', text: s.compat === 'beta' ? 'Register first (beta)' : 'Register first', detail: s.registration };
   if (s.compat === 'beta') return { key: 'beta', text: 'Yes (beta)', detail: '' };
   return { key: 'yes', text: 'Yes', detail: '' };

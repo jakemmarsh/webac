@@ -402,10 +402,19 @@ function exampleRoutine(a: Record<string, any>): ToolOutput {
 /** "\nWARNING: …" for each profile that would run and do nothing, or not what it looks like (routineWarnings). */
 const warned = (ps: RoutineProfile[]): string => ps.flatMap(routineWarnings).map((w) => `\nWARNING: ${w}`).join('');
 
+/**
+ * A document sent without its wrapper (one profile, or a list of them): where to get the whole one. "schemaVersion: must be 1
+ * / account is required / server is required" left a hosted agent that had read its profile with show name= with no way to
+ * know the account and server values (JawnTide, 2026-12-29).
+ */
+const wrapperHint = (issues: Array<{ path: string }>): string => issues.some((i) => /^(schemaVersion|account|server|profiles)$/.test(i.path))
+  ? '\nThis is not a whole document. ac_routines action=show without name= prints yours ({"schemaVersion","account","server","updatedAt","profiles":[…],"characters":{…}}): change what you need in it and send all of it back; what you leave out is dropped.'
+  : '';
+
 /** ac_routines action=validate: every problem at once, or "valid" with what would surely not do what was meant. */
 function checkedRoutineDoc(body: unknown): ToolOutput {
   const issues = [...validateRoutineDoc(body), ...followTargetIssues(body)];
-  if (issues.length) return { text: `${issues.length} problem${issues.length === 1 ? '' : 's'}, nothing stored:\n${issues.map((i) => `${i.path || '(document)'}: ${i.message}`).join('\n')}`, isError: true };
+  if (issues.length) return { text: `${issues.length} problem${issues.length === 1 ? '' : 's'}, nothing stored:\n${issues.map((i) => `${i.path || '(document)'}: ${i.message}`).join('\n')}${wrapperHint(issues)}`, isError: true };
   return { text: `valid${warned((body as RoutineDoc).profiles)}` };
 }
 
@@ -444,7 +453,7 @@ async function hostedRoutinesTool(c: ToolCaller, a: Record<string, any>): Promis
     const r: RoutinesPut = nobody.length ? { ok: false, issues: nobody } : await store.put(f.body);
     return r.ok
       ? { text: `stored ${r.doc.profiles.length} profile(s) in ${store.label}${warned(r.doc.profiles)}\n\n${r.doc.profiles.map(explainProfile).join('\n\n')}` }
-      : { text: `not stored:\n${r.issues.map((i) => `${i.path || '(document)'}: ${i.message}`).join('\n')}`, isError: true };
+      : { text: `not stored:\n${r.issues.map((i) => `${i.path || '(document)'}: ${i.message}`).join('\n')}${wrapperHint(r.issues)}`, isError: true };
   }
   if (action === 'import') {
     let files: Array<{ name: string; text: string }>;
@@ -478,7 +487,7 @@ export function routineFromFile(path: string, name?: string): { profile: Routine
   return { profile: p };
 }
 
-type RoutineStatusLine = { running: boolean; paused: boolean; profile: string | null; state: string | null; acting: string | null; last: string[] };
+type RoutineStatusLine = { running: boolean; paused: boolean; profile: string | null; state: string | null; acting: string | null; hazard?: string; last: string[] };
 const n0 = (n: number): string => Math.round(n).toLocaleString('en-US');
 
 /** ac_routine status (and watch's second half): what runs, for how long, what it earned, the pack and the supplies. */
@@ -495,6 +504,7 @@ export async function routineStatusText(c: Pick<ToolCaller, 'call'>, st?: Routin
   ].join(', ');
   return [
     st.running ? `${st.paused ? 'paused' : 'running'} "${st.profile}" in state "${st.state}"${st.acting ? `, acting: ${st.acting}` : ''}` : 'no routine running',
+    ...(st.hazard ? [`  FLOOR DAMAGE where you stand (not a creature): ${st.hazard}${st.running && !st.paused ? '; the routine steps off it by itself' : ''}`] : []),
     ...(s.startedAt !== null ? [`  this run:${time} ${s.kills} kills, ${s.deaths} deaths, ${n0(s.xpGained)} XP${rate}, kept ${s.kept} · left ${s.left} · sold ${s.sold}, ${s.rebuffs} rebuffs`] : []),
     ...(you ? [`  ${you}`] : []),
     ...(s.supplies ? [`  ${s.supplies}`] : []),
@@ -1005,7 +1015,7 @@ export const TOOLS: AgentTool[] = [
   act('ac_heal', 'Heal yourself with a healing kit, start to finish, in one call: use this instead of ac_use_on with a kit. It picks the kit expected to restore the most at the health you are missing (this server\'s own roll and heal range, from your Healing skill and each kit\'s appraisal, asked quietly), goes to peace mode first where your stance has no bandaging motion (AC1999 combat stances), uses the kit again after "You fail to heal yourself" (tries= uses at most, default 3, 6 at the outside; it stops at the first success and never on any other answer), and starts the attack it broke off again. One answer: health before → after and gained, each use\'s result, the kit picked with its chance to succeed, and, when a potion or food you carry restores more for certain than the kit is expected to, that. With no kit or Healing untrained it says what else restores health. A kit takes about 5 s a use and you are hit meanwhile: step out of reach first when you can.', {
     tries: { type: 'number', description: 'Uses of a kit at most while the roll fails (default 3, at most 6).' },
   }, [], (a) => [{ tries: a.tries === undefined || a.tries === null || a.tries === '' ? null : Number(a.tries) }]),
-  act('ac_walk_to', 'Walk/run to an object, map coordinates ("42.1N, 33.6E"), a distance and direction from where you stand ("10m north", "25 m NE", "10m NNW", "10m 330°", "5m ahead", "3 m left"; map coordinates: 0.1 = 24 m), or a room of the dungeon or building you are in by its cell id (target=0x01850148: a room of your dungeon, or a room or outdoor cell of any landblock on the landscape, through its building\'s door; world-query and lore print cell ids in hex). A fellow out of your sight in a dungeon is walked to where they were last seen (it says so, and whether they are there now). Paths round walls and through doorways, and jumps or drops off ledges, across gaps and onto platforms where no walk leads (never a fall your health can\'t take); the result says when it jumped or dropped. Returns when you arrive, get stuck, or after timeout; check ac_observe after. Being hit stops it unless the way on leads away from everything hitting you, you are going to a fellow with monsters on them, or flee=true (running away). A monster starting to come at you (running at you, turning to face you, closing in) stops it too, while it is still metres off, naming it, its level and distance (stop_on_aggro=false walks on); one 10+ levels under you whose kind has done nothing that hurt is walked past and named; with your routine running, only a pack (3+ at once near your level), a caster whose spells hurt you or a heavy hitter stops it. Indoors it stops short of monsters asleep that it would come near (they wake together) only when 3+ are near your level, or one is 15+ above you (your routine running: 6+); it names those it walked past. Outdoors it keeps 10 m clear of monsters near the way (15 m of one well above your level) and says which it went round; when no way keeps clear it walks past them and says so (avoid_monsters=false walks straight). It names a fellow left far behind; stay_with=<fellow> keeps you together: you run as always, and stop to wait whenever they fall stay_within behind, until they are beside you (and it says when they stopped or went elsewhere). To keep up with someone, use ac_follow.', {
+  act('ac_walk_to', 'Walk/run to an object, map coordinates ("42.1N, 33.6E"), a distance and direction from where you stand ("10m north", "25 m NE", "10m NNW", "10m 330°", "5m ahead", "3 m left"; map coordinates: 0.1 = 24 m), or a room of the dungeon or building you are in by its cell id (target=0x01850148: a room of your dungeon, or a room or outdoor cell of any landblock on the landscape, through its building\'s door; world-query and lore print cell ids in hex). A fellow out of your sight in a dungeon is walked to where they were last seen (it says so, and whether they are there now). Paths round walls and through doorways, and jumps or drops off ledges, across gaps and onto platforms where no walk leads (never a fall your health can\'t take); the result says when it jumped or dropped. Returns when you arrive, get stuck, or after timeout; check ac_observe after. Being hit stops it unless the way on leads away from everything hitting you, you are going to a fellow with monsters on them, or flee=true (running away). A monster starting to come at you (running at you, turning to face you, closing in) stops it too, while it is still metres off, naming it, its level and distance (stop_on_aggro=false walks on); one 10+ levels under you whose kind has done nothing that hurt is walked past and named; with your routine running, only a pack (3+ at once near your level), a caster whose spells hurt you or a heavy hitter stops it. Indoors it stops short of monsters asleep that it would come near (they wake together) only when 3+ are near your level, or one is 15+ above you (your routine running: 6+); it names those it walked past. Outdoors it keeps 10 m clear of monsters near the way (15 m of one well above your level) and says which it went round; when no way keeps clear it walks past them and says so (avoid_monsters=false walks straight). It goes round floor known to hurt (acid, fire), or walks through and says so when that is the only way. It names a fellow left far behind; stay_with=<fellow> keeps you together: you run as always, and stop to wait whenever they fall stay_within behind, until they are beside you (and it says when they stopped or went elsewhere). To keep up with someone, use ac_follow.', {
     target: { type: 'string', description: 'Object id (#…), nearby object name (of several with that name, the one a walk reaches), map coordinates like "42.1N, 33.6E", an offset like "10m north" / "5m ahead" (compass N…NW, or ahead / back / left / right of your facing), or a cell id (0x039C0104: that room; a building\'s room or an outdoor cell of any landblock on the landscape too).' },
     within: { type: 'number', description: 'Stop this close, metres (default 2: beside it, on its floor). 5 or more is a range to stand at (a bolt\'s, a pull\'s): the straight distance, whatever floor it is on, and the answer says when the line to it is blocked.' },
     timeout_s: { type: 'number', description: 'Give up after this long (default: by distance, about 3 m/s + 30 s, 60 s to 10 min).' },
@@ -1033,7 +1043,7 @@ export const TOOLS: AgentTool[] = [
     button: { type: 'string', description: 'Button label, e.g. "OK", "Yes", "No".' },
     index: { type: 'number', description: 'Which dialog (the DIALOG number in observe); default newest.' },
   }, ['button'], (a) => [String(a.button), a.index]),
-  act('ac_map', 'A text floor plan around you, built from the game\'s own movement collision: @ you, . floor you can walk to, : reachable floor over 1 m up/down, # walls/drops/unreachable, v a ledge you can drop off, ! a drop that would hurt too much, J floor only a jump reaches, and nearby objects as letters with a legend. North is up, 1 character = 1 m. Use it to see rooms, doorways and exits when deciding where to go; ac_walk_to already paths around walls on its own.', {
+  act('ac_map', 'A text floor plan around you, built from the game\'s own movement collision: @ you, . floor you can walk to, : reachable floor over 1 m up/down, # walls/drops/unreachable, v a ledge you can drop off, ! a drop that would hurt too much, J floor only a jump reaches, ~ floor known to hurt whoever stands on it (acid, fire …: objects the server sent, and places you were hurt), and nearby objects as letters with a legend. North is up, 1 character = 1 m. Use it to see rooms, doorways and exits when deciding where to go; ac_walk_to already paths around walls on its own.', {
     radius: { type: 'number', description: 'Metres around you (5–25, default 15).' },
   }, [], (a) => [{ radius: a.radius }]),
   act('ac_close', 'Close an open window the way its close box does: name="Social", "Container", "Inventory", "Vendor", "Examine" … (observe lists them under "windows open"), or "all" (what Escape does, plus an open chest/corpse). Pop-up DIALOG lines are answered with ac_dialog instead.', {
@@ -1268,7 +1278,7 @@ export const TOOLS: AgentTool[] = [
   },
   {
     name: 'ac_routines',
-    description: 'Read and configure an account\'s automation routines (per account, kept between sessions; no game session needed). action: list (profiles), show (JSON), explain (plain words), example (a worked profile to edit), validate (a document file), set (store a whole document from file= after validating), import (VirindiTank .met / .nav / .utl / .usd files, or metaf .af text, from files=, into profile name=: a meta makes the states, a nav adds a route, a loot profile replaces the loot rules, a .usd settings file sets the options and the Monsters / Items / Consumables / Buffs tabs; anything that cannot run exactly is switched off and listed), export (profile name= as a VirindiTank file the player can use or share: kind=met its meta, kind=nav a route, kind=utl its loot rules, kind=usd its settings and tabs, kind=af its meta (or with which= a route) in metaf\'s .af text; which= picks the route or loot set; returns the file text after what it could not hold, and out= also writes it locally). Defaults to the running session\'s account; pass account= (and server=) for any other, e.g. a player who asked you to set up their routines. Routines only do what a player can (no "@" commands).',
+    description: 'Read and configure an account\'s automation routines (per account, kept between sessions; no game session needed). action: list (profiles), show (JSON; without name= the whole document, as set takes it), explain (plain words), example (a worked profile to edit), validate (a document file), set (store a whole document from file= after validating), import (VirindiTank .met / .nav / .utl / .usd files, or metaf .af text, from files=, into profile name=: a meta makes the states, a nav adds a route, a loot profile replaces the loot rules, a .usd settings file sets the options and the Monsters / Items / Consumables / Buffs tabs; anything that cannot run exactly is switched off and listed), export (profile name= as a VirindiTank file the player can use or share: kind=met its meta, kind=nav a route, kind=utl its loot rules, kind=usd its settings and tabs, kind=af its meta (or with which= a route) in metaf\'s .af text; which= picks the route or loot set; returns the file text after what it could not hold, and out= also writes it locally). Defaults to the running session\'s account; pass account= (and server=) for any other, e.g. a player who asked you to set up their routines. Routines only do what a player can (no "@" commands).',
     props: {
       ...PROFILE_PROP,
       action: { type: 'string', description: 'list (the default) | show | explain | example | validate | set | import | export', enum: [...ROUTINES_ACTIONS] },
@@ -1330,7 +1340,7 @@ export const TOOLS: AgentTool[] = [
         const r: RoutinesPut = nobody.length ? { ok: false, issues: nobody } : store.put(server, account, f.body);
         return r.ok
           ? { text: `stored ${r.doc.profiles.length} profile(s) for ${server}/${account}${warned(r.doc.profiles)}\n\n${r.doc.profiles.map(explainProfile).join('\n\n')}` }
-          : { text: `not stored:\n${r.issues.map((i) => `${i.path || '(document)'}: ${i.message}`).join('\n')}`, isError: true };
+          : { text: `not stored:\n${r.issues.map((i) => `${i.path || '(document)'}: ${i.message}`).join('\n')}${wrapperHint(r.issues)}`, isError: true };
       }
       if (action === 'import') {
         if (!a.files) return { text: 'pass files= (comma-separated .met / .nav / .utl paths)', isError: true };

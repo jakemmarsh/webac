@@ -87,6 +87,7 @@ import {
   EARLY_RESEND_MS, type EgressLease, type EgressManager, type LoginCredentialShape, loginCredentialShape, loginRefusedFields,
   NO_REPLY_MOVE_MS, RETIRED_SOCKET_WATCH_MS, readLoginAccount, readLoginCredential1999, readLoginRefusal,
 } from './egress.js';
+import { SILENT_LOGIN_MS } from './worldProbe.js';
 import { HANDOVER_CUT_GRACE_MS, HANDOVER_RELEASE, HANDOVER_TICKET_REQUEST, HandoverTickets, bindWhenFree, type HandoverTicket } from './handover.js';
 
 /** Where a session's datagrams go. */
@@ -169,6 +170,8 @@ export interface BridgeDeps {
   egressEarlyResendMs?: readonly number[];
   /** How long a socket an early resend or the no-reply move retired is watched for late replies (default RETIRED_SOCKET_WATCH_MS). */
   egressRetiredWatchMs?: number;
+  /** How long a login may go without a byte back before it counts against its world (default SILENT_LOGIN_MS). */
+  silentLoginMs?: number;
   /** How long a connector call waits for a tab on its way back (default RECONNECT_HOLD_MS; tests shorten it). */
   relayHoldMs?: number;
 }
@@ -362,6 +365,8 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
   let pending = 0;
   let sessionCounter = 0;
   const lastServerResponse = new Map<string, number>();
+  // Which worlds answer logins (worldProbe.ts): every session's reply or silence tells it.
+  const answers = deps.directory?.answers;
   let shuttingDown = false;
   let draining = false;
   /** When the drain cuts the sessions still here (this bridge's clock). */
@@ -1038,6 +1043,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
           return;
         }
         lastServerResponse.set(t.key, now());
+        answers?.replied(t.key);
         if (session.closed) return;
         // An egress world's new-account rule: the server refused the login outright (no account made), so
         // the pending markers that login left are dropped. Only before the character list.
@@ -1479,6 +1485,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
         if (!config.allowAnyUdpSource && !isFromAce(rinfo, t.sourceAddrs, sourcePorts)) return;
         const msg = t.spp ? stripSppHeader(datagram) : datagram;
         if (!msg) return;
+        answers?.replied(t.key); // late, but the world does answer
         const at = now();
         packets++;
         bytes += msg.length;
@@ -1558,9 +1565,22 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
       }
     }
 
+    // BUG.launcher-online-world-answers-no-login: a login the world has not answered with one byte
+    // SILENT_LOGIN_MS after it first went out, though the page sent it again, is a miss for that world.
+    let silenceTimer: ReturnType<typeof setTimeout> | null = null;
+    function watchForSilence(): void {
+      // Once per session. A handed-over session logged in long ago.
+      if (!answers || silenceTimer || handoverOnly) return;
+      silenceTimer = setTimeout(() => {
+        if (!session.closed && session.target && session.packetsDown === 0 && session.packetsUp >= 2) answers.sessionUnanswered(session.target.key, ip);
+      }, deps.silentLoginMs ?? SILENT_LOGIN_MS);
+      silenceTimer.unref?.();
+    }
+
     function forwardGame(buf: Buffer): void {
       if (session.closed || !session.target) return;
       ensureUdp();
+      watchForSilence();
       if (lease) {
         lastUp = buf;
         if (!firstUpAt) {
@@ -1601,6 +1621,7 @@ export function createBridgeServer(config: BridgeConfig, deps: BridgeDeps = {}):
       session.closed = true;
       sessions.delete(session);
       if (noReplyTimer) { clearTimeout(noReplyTimer); noReplyTimer = null; }
+      if (silenceTimer) clearTimeout(silenceTimer);
       clearEarlyResends();
       closeRetiredSockets();
       routineTokens.sessionEnded(id);
