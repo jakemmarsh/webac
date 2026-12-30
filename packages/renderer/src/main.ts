@@ -395,7 +395,7 @@ import { SelectionHistory, giveSelectedObject, dropSelectedObject } from './inve
 import type { ObjDescEventData, UpdatePositionData, AutonomousPositionData, HearSpeechData, PropertyUpdateData, VitalUpdateData, TurbineChatData, CombatNotificationData, TransientStringData, TellData, IdentifyResponseData, VendorInfoData, BookDataResponse, BookPageDataResponse, BookPageEditResponse, SkillUpdateData } from './network/ServerMessageHandler.js';
 import { sweepHeightfield, nearestContact } from './world/MissilePhysics.js';
 import { applyPublicPropertyDataIdUpdate } from './network/applyPublicPropertyDataId.js';
-import { ServerObjectManager, isSequenceNewer, isServerActionNewer1999, applyPublicUpdatePropertyInt, applyPublicUpdatePropertyIntToHudTarget, TRANSLUCENCY_ORIGINAL_KEY } from './world/ServerObjectManager.js';
+import { ServerObjectManager, isSequenceNewer, isServerActionNewer1999, applyPublicUpdatePropertyInt, descFlagsForPkStatus, applyPublicUpdatePropertyIntToHudTarget, TRANSLUCENCY_ORIGINAL_KEY } from './world/ServerObjectManager.js';
 import { type AppearanceData, buildAppearanceOverrides, transplantPartChildren } from './models/AppearanceOverrides.js';
 import { attachHeldChild, buildWieldedItemMesh, destroyDrawnTree, type DrawnTreeRelease, heldCopiesUnder, heldCopyGuidAt, stripHeldCopies, itemVisualDescOf, serverObjectPlacement, wieldedMeshesBuiltWithMiss, WIELDED_FRAME_KEY, WIELDED_PLACEMENT_KEY } from './models/WieldedItemVisual.js';
 import { heldPoseOf, type HeldPose } from './models/HeldPose.js';
@@ -9411,6 +9411,13 @@ async function main() {
   // PlayerDescription, kept current by PrivateUpdatePropertyInt) for the
   // radar's mutual-PK Threat blip shape.
   let playerPKStatus: number = PlayerKillerStatus.NPK;
+  // A change of it in the session: ACE and GDLE tell the player by the public update (PKModifier.cs), the 1999 server by its own.
+  const setOwnPkStatus = (status: number): void => {
+    playerPKStatus = status;
+    if (serverObjectManager) serverObjectManager.setPlayerDescFlags(descFlagsForPkStatus(serverObjectManager.playerDescFlags, status));
+    gameUI.setPKStatus(status);
+    gameUI.refreshCharPanel();
+  };
   // ASSESS — session-loop policy (auto-enter resume, logout intent); see
   // session/SessionLifecycle.ts for the ACE Session.cs anchoring.
   const sessionLifecycle = new SessionLifecycle();
@@ -12516,7 +12523,7 @@ async function main() {
         // player's own PK / PKLite bits against each object's.
         // ...and the character page's PK line follows it (gmStatManagementUI::OnQualityChanged
         // @ 004efd70 → UpdatePKStatus @ 004f00a0); it was set from the PlayerDescription only.
-        if (data.key === PropertyInt.PlayerKillerStatus) { playerPKStatus = val; gameUI.setPKStatus(val); gameUI.refreshCharPanel(); }
+        if (data.key === PropertyInt.PlayerKillerStatus) setOwnPkStatus(val);
         if (data.key === PropertyInt.Level) {
           const oldLevel = playerState.level;
           playerState.level = val;
@@ -12843,6 +12850,10 @@ async function main() {
         // Update the mirrored ServerObject field if we know the object.
         // Routing table lives in applyPublicUpdatePropertyInt (FAITHFUL.344)
         // so it's independently testable, not just pinned as main.ts source.
+        if (myPlayerGuid !== null && data.guid === myPlayerGuid && data.key === PropertyInt.PlayerKillerStatus) {
+          playerState.applyServerIntProp(data.key, val);
+          setOwnPkStatus(val);
+        }
         const obj = serverObjectManager?.getObject(data.guid);
         if (obj) {
           applyPublicUpdatePropertyInt(obj, data.key, val);
@@ -16524,6 +16535,8 @@ async function main() {
       sendGameAction?.(GameActionType.RemoveFriend, buildRemoveFriendPayload(guid));
     };
 
+    gameUI.callbacks.replyPartners = () => (eraRules.commandTable === 'ac1999' ? null
+      : { teller: lastTellSender, monarch: lastAtMonarchUserName, patron: lastAtPatronUserName });
     gameUI.callbacks.onChatSend = (message: string) => {
       // AGENT.automation-panel — /automation opens the (non-retail) Automation panel where this
       // client has one; it never enters the retail command table, so elsewhere it is retail's
@@ -21473,8 +21486,7 @@ async function main() {
       if (document.activeElement === chatInput) chatInput.blur(); else chatInput.focus();
     },
     beginChat: () => {
-      const chatInput = document.getElementById('chat-input') as HTMLInputElement | null;
-      if (chatInput) chatInput.focus();
+      gameUI.beginChat(eraRules.commandTable !== 'ac1999'); // 1999's own Enter not read: no selection there
     },
     // ChatInterface::HandleReplyKey @ 004f5350: the last @monarch / @patron speaker or the last
     // teller (gmCCommunicationSystem::GetLastAtMonarchUserName / GetLastAtPatronUserName /

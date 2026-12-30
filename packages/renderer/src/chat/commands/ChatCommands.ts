@@ -11,6 +11,7 @@
  * reference/client-eol/decomp/acclient-decompiled.annotated.c.
  */
 import { GameActionType } from '@ac/network';
+import { isPlayerGuid } from '@ac/shared';
 import {
   type CoreCommandContext, type CommandEntry, type CommandRun, type TurbineRoom,
   ALL_WINDOWS, CHAT_TYPE_COMMAND, CHAT_TYPE_DEFAULT, CHANNEL_DOES_NOT_EXIST, CHANNEL_HELP, NOT_A_VALID_COMMAND,
@@ -25,6 +26,8 @@ export type HearChatRoom = Exclude<TurbineRoom, 'olthoi'>;
 export interface ChatCommandContext extends CoreCommandContext {
   /** gmCCommunicationSystem::GetLastTeller: guid of the last player who @tell'd you (0 = none). */
   lastTeller(): number;
+  /** gmCCommunicationSystem::GetLastTellerName. */
+  lastTellerName(): string;
   /** gmCCommunicationSystem::GetLastTelleeName: the last name you @tell'd ("" = none). */
   lastTelleeName(): string;
   /** gmCCommunicationSystem::SetLastTelleeName. */
@@ -104,7 +107,14 @@ function doNoTell(run: Run, argv: string[]): boolean {
   return modifyGlobalSquelch(run, squelch, 3);
 }
 
-/** DoReply @ 00577910 (decomp 363110–363160): Event_TalkDirect to the last teller's guid. */
+/**
+ * DoReply @ 00577910 (decomp 363110–363160): Event_TalkDirect to the last teller's guid.
+ * BUG.reply-far-player-not-available — a player is answered by name instead. Retail's server found a player by
+ * guid anywhere in the world; ACE's GameActionTalkDirect.cs only looks in your landblock and the ones beside it
+ * and refuses the rest with CharacterNotAvailable, while a tell by name (GameActionTell.cs) finds anyone online.
+ * A typed "/r " is already an @tell by name in retail (ChatInterface::HandleTextReplacements, chat/ReplyTextReplacement.ts).
+ * An NPC that told you something keeps the guid: only TalkDirect runs its emotes.
+ */
 function doReply(run: Run, argv: string[]): boolean {
   const text = trimWs(joinArgs(argv));
   if (!text) {
@@ -112,7 +122,9 @@ function doReply(run: Run, argv: string[]): boolean {
   } else if (run.ctx.lastTeller() === 0) {
     run.reply('Someone must @tell you first!');
   } else {
-    eventTalkDirect(run.ctx, text, run.ctx.lastTeller());
+    const teller = run.ctx.lastTeller(), name = run.ctx.lastTellerName();
+    if (name && isPlayerGuid(teller)) talkDirectByName(run, text, name);
+    else eventTalkDirect(run.ctx, text, teller);
   }
   return true;
 }

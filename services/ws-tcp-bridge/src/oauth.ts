@@ -13,7 +13,7 @@
  *   as a Client ID Metadata Document), authorize with PKCE S256 and the
  *   RFC 8707 resource, token (authorization_code, rotating refresh_token),
  *   RFC 7009 revoke.
- * - Redirect URIs: the known AI apps' own addresses, or loopback (packages/shared/src/mcp/aiApps.ts).
+ * - Redirect URIs: any public https address, or loopback; the known apps' own prove their name (packages/shared/src/mcp/aiApps.ts).
  * - **Nothing is stored.** Registered client ids, access tokens and refresh
  *   tokens are sealed (AES-256-GCM) with BRIDGE_MCP_SECRET, so they survive
  *   restarts and the 6-hour deploy drain, when two bridges serve at once

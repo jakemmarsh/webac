@@ -148,9 +148,13 @@ function mesh(polys: V3[][]) {
   return { vertexArray: { vertices }, polygons, leaf };
 }
 
-/** A building shell of these polygons. */
+/** A shell's frame origin: a building is met from the land cell under it only, so it stands in the cell of its own polygons. */
+const frameOf = (polys: V3[][]) => ({ x: polys[0][0][0] < -1 ? -12 : 12, y: 12, z: 0 });
+
+/** A building shell of these polygons (world coordinates). */
 function shell(polys: V3[][]) {
-  const m = mesh(polys);
+  const at = frameOf(polys);
+  const m = mesh(polys.map((p) => p.map(([x, y, z]): V3 => [x - at.x, y - at.y, z])));
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return { physicsBSP: { rootNode: m.leaf }, physicsPolygons: m.polygons, vertexArray: m.vertexArray } as any;
 }
@@ -184,8 +188,8 @@ function world(key: (i: number) => string = (i) => collisionKey.building(0, i, '
   const dc = new DungeonCollision();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   dc.addCell(0x00000100, room(), { origin: { x: 0, y: 0, z: 0 }, orientation: IDQ } as any, [1]);
-  [shell([plate(2.5)]), shell([plate(2.5, -9, -7)]), shell([wallAt(0.3)]), shell([wallAt(-8)])].forEach((s, i) =>
-    dc.addGfxObjCollision(key(i), s, { x: 0, y: 0, z: 0 }, IDQ, 0, 0, 1, { building }));
+  [[plate(2.5)], [plate(2.5, -9, -7)], [wallAt(0.3)], [wallAt(-8)]].forEach((polys, i) =>
+    dc.addGfxObjCollision(key(i), shell(polys), frameOf(polys), IDQ, 0, 0, 1, { building }));
   return dc;
 }
 

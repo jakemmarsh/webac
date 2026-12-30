@@ -44,6 +44,7 @@ function fake(over: Partial<ChatCommandContext> = {}) {
     gender: () => 1,
     nowSeconds: () => (now += 10),
     lastTeller: () => 0x50000001,
+    lastTellerName: () => 'Dana',
     lastTelleeName: () => 'Bob',
     setLastTelleeName: (n) => { tellee.push(n); },
     isAfk: () => false,
@@ -129,15 +130,25 @@ describe('DoNoTell (@notell)', () => {
 });
 
 describe('DoReply (@reply @r @rp)', () => {
-  it('Event_TalkDirect(text, last teller guid)', () => {
+  it('a player is answered by name, wherever they are (ACE finds a guid only in the landblocks around you)', () => {
     const f = fake();
     for (const n of ['reply', 'r', 'rp']) f.run(`@${n}   hi   there `);
     expect(f.sent).toHaveLength(3);
     for (const s of f.sent) {
-      expect(s.type).toBe(GameActionType.TalkDirect);
+      expect(s.type).toBe(GameActionType.Tell);
       const r = reader(s.bytes);
       expect(r.readString16()).toBe('hi there');
-      expect(r.readUInt32()).toBe(0x50000001);
+      expect(r.readString16()).toBe('Dana');
+    }
+  });
+  it('an NPC, or a teller with no name, is answered by guid (Event_TalkDirect)', () => {
+    for (const [over, guid] of [[{ lastTeller: () => 0x7a9b4012 }, 0x7a9b4012], [{ lastTellerName: () => '' }, 0x50000001]] as const) {
+      const f = fake(over);
+      f.run('@r hello');
+      expect(f.sent[0].type).toBe(GameActionType.TalkDirect);
+      const r = reader(f.sent[0].bytes);
+      expect(r.readString16()).toBe('hello');
+      expect(r.readUInt32()).toBe(guid);
     }
   });
   it('empty text, then no teller', () => {

@@ -87,6 +87,7 @@ describe('pairing Claude from chat', () => {
     // The question names the site a known app answers to; a program's own name is said to be only that.
     expect(pairQuestion({ client: 'ChatGPT', from: 'chatgpt.com', verified: true })).toMatch(/^ChatGPT \(chatgpt\.com\) wants to play .*Say Yes only if you started this yourself/);
     expect(pairQuestion({ client: 'Claude', from: 'this computer', verified: false })).toMatch(/^A program on the computer you started this from, calling itself "Claude", wants to play/);
+    expect(pairQuestion({ client: 'ai.example.com', from: 'ai.example.com', verified: false })).toMatch(/^An app at ai\.example\.com, which webAC doesn't know, wants to play .*Say Yes only if you started this yourself/);
     expect(pairingLine({ kind: 'ask', on: true }, 'ChatGPT')).toMatch(/^ChatGPT asks you before it gives or trades/);
     expect(pairingLine({ kind: 'switch', on: true }, 'ChatGPT')).toMatch(/^ChatGPT can play this character/);
     expect(pairingLine({ kind: 'switch', on: true })).toMatch(/^Your AI can play this character in this browser/);

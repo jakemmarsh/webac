@@ -572,7 +572,7 @@ function playWithAi(ctx) {
   const body = `
 <section class="panel" aria-label="The short answer">
 ${updatedLine(date)}
-<p class="answer"><strong>You can connect an AI app you already use to webAC</strong>, and it can play your own character in the webAC tab you have open while you watch it live. It works with Claude, ChatGPT, VS Code, Cursor, Codex and other apps that support remote MCP connectors.</p>
+<p class="answer"><strong>You can connect an AI app you already use to webAC</strong>, and it can play your own character in the webAC tab you have open while you watch it live. It works with Claude, ChatGPT, VS Code, Cursor, Codex and any other app that supports remote MCP connectors.</p>
 <p>New to the game, or coming back? Start with <a href="${href('how-to-play')}">how to play Asheron's Call in your browser</a>, then come back here.</p>
 </section>
 <section class="panel" id="connect">

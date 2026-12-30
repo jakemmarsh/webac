@@ -7,6 +7,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { clientIdKind, type OAuthServer } from './oauth.ts';
 import { SlidingWindowCounter } from './limits.js';
+import { FROM_THIS_COMPUTER } from '../../../packages/shared/src/mcp/aiApps.js';
 
 const MAX_BODY = 64 * 1024;
 
@@ -40,12 +41,12 @@ function fields(req: IncomingMessage, body: string): Record<string, string> {
 }
 const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
-export function pairingPage(reqId: string, code: string, client: string, from = 'this computer', verified = false): string {
+export function pairingPage(reqId: string, code: string, client: string, from = FROM_THIS_COMPUTER, verified = false): string {
   const shown = `${code.slice(0, 3)}-${code.slice(3)}`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Connect ${esc(client)} to webAC</title>
 <style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:34rem;margin:3rem auto;padding:0 1rem}.cmd{display:inline-block;font:1.25rem/1.4 ui-monospace,Menlo,monospace;padding:.5rem .8rem;border:1px solid;border-radius:6px;white-space:nowrap}.cmd b{letter-spacing:.08em}.note{opacity:.75;font-size:.9rem}button{font:inherit;padding:.4rem 1rem;margin-right:.5rem}</style></head>
 <body><h1>Let ${esc(client)} play your character</h1>
-<p class="note">${verified ? `The answer goes to ${esc(from)}.` : `The answer goes to a program on ${esc(from)}, which calls itself ${esc(client)}.`}</p>
+<p class="note">${verified ? `The answer goes to ${esc(from)}.` : from !== FROM_THIS_COMPUTER ? `The answer goes to ${esc(from)}, an app webAC doesn't know. Go on only if you started this yourself.` : `The answer goes to a program on ${esc(from)}, which calls itself ${esc(client)}.`}</p>
 <div id="wait"><p>Log in to the game with the character it should play, then type this in chat:</p><p><span class="cmd">/automation pair <b>${esc(shown)}</b></span></p><p class="note">Then say Yes in the game. The code lasts 10 minutes; for several accounts, type it in each one's tab. No password is asked for or stored: the game you are logged in to confirms it is you. Type <code>/automation unpair</code> in the game to disconnect at any time.</p></div>
 <div id="ask" hidden><p id="who"></p><label id="onlyrow"><input type="checkbox" id="only" checked> Only this character</label><p><button id="yes">Approve</button><button id="no">Deny</button></p></div>
 <p id="msg"></p>

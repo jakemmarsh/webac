@@ -24,8 +24,8 @@ describe('OAuth pieces', () => {
     expect(redirectAllowed('https://claude.com/api/mcp/auth_callback')).toBe(true);
     expect(redirectAllowed('http://127.0.0.1:5555/cb')).toBe(true);
     expect(redirectAllowed('http://localhost:1/x')).toBe(true);
-    expect(redirectAllowed('https://evil.example/cb')).toBe(false);
-    expect(redirectAllowed('https://claude.ai/other')).toBe(false);
+    expect(redirectAllowed('https://another-ai.example/cb')).toBe(true);
+    expect(redirectAllowed('http://another-ai.example/cb')).toBe(false);
     expect(redirectAllowed('http://user:pw@127.0.0.1/cb')).toBe(false);
   });
 

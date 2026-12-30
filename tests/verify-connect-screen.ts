@@ -20,11 +20,11 @@ describe('isAppReturn', () => {
     expect(isAppReturn('https://claude.ai/api/mcp/auth_callback?code=x&state=y')).toBe(true);
     expect(isAppReturn('https://claude.com/api/mcp/auth_callback?code=x')).toBe(true);
     expect(isAppReturn('http://127.0.0.1:33418/callback?code=x')).toBe(true);
-    expect(isAppReturn('https://claude.ai.evil.example/api/mcp/auth_callback')).toBe(false);
     expect(isAppReturn('https://chatgpt.com/connector/oauth/abc_DEF-1?code=x&state=y')).toBe(true);
     expect(isAppReturn('cursor://anysphere.cursor-mcp/oauth/callback?code=x')).toBe(true);
     expect(isAppReturn('cursor://anysphere.cursor-mcp/other?code=x')).toBe(false);
-    expect(isAppReturn('https://evil.example/cb')).toBe(false);
+    expect(isAppReturn('https://another-ai.example/cb?code=x')).toBe(true);
+    expect(isAppReturn('http://another-ai.example/cb')).toBe(false);
     expect(isAppReturn('javascript:alert(1)')).toBe(false);
   });
 });
@@ -92,6 +92,25 @@ describe('ConnectScreen (behavioral, fake kit and bridge)', () => {
     expect(s.decided).toEqual([[true, true]]);
   });
 
+  it('an app at a web address we don\'t know: named by the end of its address, and said to be unknown before and at ALLOW', async () => {
+    const who = { client: 'claude.ai.login.evil.example', from: 'claude.ai.login.evil.example', verified: false, code: 'HRCBN3' };
+    const s = setup([{ state: 'waiting', ...who }, { state: 'paired', ...who, account: 'coldeve:enkarta', character: 'Enkarta' }], { redirect: 'https://claude.ai.login.evil.example/cb?code=c' });
+    await s.flush();
+    expect(s.text()).toMatch(/^Connect this app claude\.ai\.login\.evil\.example /);
+    expect(s.text()).toContain('webAC doesn\'t know it. Go on only if you started this yourself.');
+    expect(s.text()).not.toContain('a program on this computer');
+    await s.step();
+    expect(s.text()).toContain('webAC doesn\'t know it. ALLOW only if you started this yourself.');
+    s.btn('connect-deny').click();
+    expect(await s.done).toBe('denied');
+    // Wider than the box (6 px a letter here): the end of the address stays whole.
+    const long = setup([{ state: 'waiting', client: `…${'w'.repeat(60)}.evil.example`, from: 'x.evil.example', verified: false, code: 'HRCBN3' }]);
+    await long.flush();
+    const line = [...long.mount.querySelectorAll('.connect-line')].map((n: Element) => n.textContent ?? '').find((t: string) => t.startsWith('…'))!;
+    expect(line).toMatch(/^…w+\.evil\.example$/);
+    expect(line.length * 6).toBeLessThanOrEqual(280);
+  });
+
   it('waiting: the code to type in chat, the buttons off; then the account and character, ALLOW back to Claude, one character by default', async () => {
     const s = setup([
       { state: 'waiting', client: 'Claude', code: 'HRCBN3' },
@@ -145,7 +164,7 @@ describe('ConnectScreen (behavioral, fake kit and bridge)', () => {
     const e = setup([{ state: 'expired' }]);
     expect(await e.done).toBe('expired');
     expect(e.text()).toContain('This pairing has expired');
-    const bad = setup([{ state: 'paired', client: 'Claude', account: 'x:y', character: null }], { redirect: 'https://evil.example/steal' });
+    const bad = setup([{ state: 'paired', client: 'Claude', account: 'x:y', character: null }], { redirect: 'http://evil.example/steal' });
     await bad.flush();
     bad.btn('connect-allow').click();
     expect(await bad.done).toBe('error');

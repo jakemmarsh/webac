@@ -461,8 +461,8 @@ function scanLoose(settled: boolean): void {
  *  - how: `n` made and never attached, `r` drawn again by its owner after its backing was released (a redraw of
  *    a tree that is out of the document), `k` handed to a rebuild by keptTextCanvas and not attached since;
  *  - where: ownerLabel over the canvas's DETACHED ancestors (the window, panel or layout element it was built
- *    into), prefixed `bare:` when the canvas has no parent at all (a canvas kept in a cache or a variable and
- *    drawn from, never placed in a tree); when no ancestor names it, `tree:` or `bare:` and what the canvas's
+ *    into, else `top-` and its highest named one), prefixed `bare:` when the canvas has no parent at all (a
+ *    canvas kept in a cache or a variable and drawn from, never placed in a tree); when no ancestor names it, `tree:` or `bare:` and what the canvas's
  *    own tags say it is (`vvs-10` = automation text at 10 px, `font-<DAT font id>` / `font-chat`, `wrap`,
  *    `acfont`, else `canvas`).
  * Identifiers the code wrote only, never text content. Each canvas is dereferenced inside this call and no
@@ -494,7 +494,7 @@ function looseLabel(canvas: object): string {
   const node = canvas as OwnerNode;
   const how = textCanvases.get(canvas)?.how ?? 'n';
   const bare = !node.parentNode;
-  const owner = ownerLabel(canvas);
+  const owner = ownerLabel(canvas, undefined, true);
   let where: string;
   if (owner) where = bare ? `bare:${owner}` : owner;
   else {
@@ -513,16 +513,22 @@ type OwnerNode = {
   getAttribute?: (name: string) => string | null; getAttributeNames?: () => string[];
 };
 
+/** The other plugin windows' root attributes, by name only (a meta view's value is the player's text). */
+const WINDOW_ATTRS = new Set(['data-vtank-window', 'data-vtank-dialog', 'data-meta-view', 'data-ub-map-window', 'data-ub-map-bare']);
+
 /**
  * A short name for the UI a canvas sits in, from identifiers the code wrote: the nearest ancestor with an id
  * (`#hud-chat`), a panel or layout root (`p0x21000031`, `l0x…`) or an automation window (`automation-panel`,
  * `vtank-window`, `vtank-aux-history`, `floaty-chat-2`: the attribute's name, and for the last two its key),
  * then what is nearest the canvas: a layout element id (`e0x1000004a`), else a data-* attribute's NAME, else a
- * class. `resume` carries a removed subtree's root on to the parent it was removed from. Null when nothing
- * names it.
+ * class. `resume` carries a removed subtree's root on to the parent it was removed from. `looseTree` (a canvas
+ * out of the document): a tree with none of those roots, as an old build cut out of its window is, goes by its
+ * highest named ancestor, `top-<attribute>`; a cache that marks its canvases (data-text-cache) is `cache-<its
+ * name>`. Null when nothing names it.
  */
-function ownerLabel(canvas: object, resume?: Map<unknown, unknown>): string | null {
+function ownerLabel(canvas: object, resume?: Map<unknown, unknown>, looseTree = false): string | null {
   let root: string | null = null;
+  let top: string | null = null;
   let nearEl: string | null = null;
   let nearData: string | null = null;
   let nearCls: string | null = null;
@@ -539,11 +545,15 @@ function ownerLabel(canvas: object, resume?: Map<unknown, unknown>): string | nu
       else {
         for (const name of node.getAttributeNames?.() ?? []) {
           if (!name.startsWith('data-') || name.startsWith('data-ac-') || name === 'data-element-id') continue;
-          if (above && (name.startsWith('data-automation-') || name === 'data-vtank-window')) { root = name.slice(5); break; }
+          if (above && (name.startsWith('data-automation-') || WINDOW_ATTRS.has(name))) { root = name.slice(5); break; }
           // The two window attributes whose VALUE is a key the code wrote (openVTankAux's key, the floaty chat's index).
           if (above && (name === 'data-vtank-aux' || name === 'data-floaty-chat')) { root = `${name.slice(5)}-${node.getAttribute(name) ?? ''}`; break; }
+          if (!above && name === 'data-text-cache') { root = `cache-${node.getAttribute(name) ?? ''}`; continue; }
           nearData ??= name.slice(5);
         }
+        // The highest named ancestor so far. data-vtank's value is a part's name the code wrote (`window`); no other value is read.
+        const own = above && looseTree ? (node.getAttributeNames?.() ?? []).find((n) => n.startsWith('data-') && !n.startsWith('data-ac-') && n !== 'data-element-id') : undefined;
+        if (own) top = own === 'data-vtank' ? `vtank-${node.getAttribute(own) ?? ''}` : own.slice(5);
         if (above && !nearEl) { const e = node.getAttribute('data-element-id'); if (e) nearEl = `e${e}`; }
         if (above && !nearCls) {
           const cls = (node.getAttribute('class') ?? '').split(/\s+/).find((c) => c && c !== 'layout-text');
@@ -553,6 +563,7 @@ function ownerLabel(canvas: object, resume?: Map<unknown, unknown>): string | nu
     }
     node = ((node.parentNode ?? resume?.get(node)) as OwnerNode | null | undefined) ?? null;
   }
+  if (!root && top) root = `top-${top}`;
   const near = nearEl ?? nearData ?? nearCls;
   const label = root && near ? `${root}:${near}` : root ?? near;
   return label ? label.replace(/[^A-Za-z0-9_#.:-]/g, '_').slice(0, LABEL_MAX) : null;

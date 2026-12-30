@@ -66,7 +66,11 @@ describe('player-traffic.py --json (the /player-count skill)', () => {
       { day: '2026-11-21', era: 'Dark Majesty', players: 1 },
     ]);
     // --input reads no live world list, so worlds are their id's first 8 characters
-    expect(json.byWorld).toEqual([{ world: '26d9ec3d', players: 2 }, { world: 'ac1999-w', players: 1 }]);
+    // A started on the first world and came back on day 2, but on AC1999: it returned, though not to that world
+    expect(json.byWorld).toEqual([
+      { world: '26d9ec3d', players: 2, returned: 0, startedHere: 2, startedReturned: 1 },
+      { world: 'ac1999-w', players: 1, returned: 0, startedHere: 0, startedReturned: 0 },
+    ]);
     expect(json.enteredByUtcHour['10']).toBe(1);
     expect(json.enteredByUtcHour['21']).toBe(2);
     expect(json.daysPlayed).toEqual({ 1: 1, 2: 1 });

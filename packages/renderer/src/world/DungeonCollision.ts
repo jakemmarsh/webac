@@ -175,6 +175,8 @@ interface CellCollision extends GridEntry {
    * CObjCell::find_obj_collisions tests each cell's own objects.
    */
   landCell: boolean;
+  /** ScopedSource: a building shell's land cell. */
+  shellCell?: LandSquare;
   /**
    * BUG.bunker-sealed-at-ground — an env cell's outside portals (EnvCell
    * portals whose OtherCellId is 0xFFFF) as cell-local planes, n·p + d = 0.
@@ -207,7 +209,20 @@ interface ScopedSource {
   landCell: boolean;
   /** The env cell it is or stands in; 0 for none. */
   envCellId: number;
+  /**
+   * BUG.building-shell-past-its-cell — the one land cell a building's shell stands in, the one under its frame's
+   * origin: CLandBlock::init_buildings @ 0x0052fd80 gives it to that cell only (CSortCell::add_building @ 0x00534030),
+   * and only that cell tests it (CSortCell::find_collisions @ 0x005340a0; 1999 client.exe 0x0049e2e0 / 0x0049e370,
+   * called from CLandCell::find_collisions @ 0x0047a7c0). Absent = no building: statics and scenery stand in every cell
+   * they touch.
+   */
+  shellCell?: LandSquare;
 }
+
+/** A land cell's south-west corner, AC landblock-global metres. */
+interface LandSquare { x: number; y: number }
+/** LandDefs::square_length. */
+const LAND_SQUARE_M = 24;
 
 /**
  * What a test of a body meets: the land cells (`land`: it is in no env
@@ -228,6 +243,17 @@ interface BodyScope {
    * floor of a shaft whose top lies a little under the ledge beside it is in reach from the ledge.
    */
   enteredBelow?: (cellId: number, drop: number) => boolean;
+  /** The body's spheres, which decide the land cells in its array (reachesSquare). Absent = every land cell. */
+  spheres?: readonly { x: number; y: number }[];
+  radius?: number;
+}
+
+/** CLandCell::add_all_outside_cells @ 0x00533630: a sphere's own land cell, and each it reaches over the border of. */
+function reachesSquare(scope: BodyScope, square: LandSquare): boolean {
+  if (!scope.spheres) return true;
+  const r = scope.radius ?? 0;
+  return scope.spheres.some((c) => c.x > square.x - r && c.x < square.x + LAND_SQUARE_M + r
+    && c.y > square.y - r && c.y < square.y + LAND_SQUARE_M + r);
 }
 
 /**
@@ -950,6 +976,12 @@ export class DungeonCollision {
    * body's cell (setBodyCell) through its portals.
    */
   private scopeFor(centres: readonly { x: number; y: number; z: number }[], radius: number, homeCell = 0): BodyScope {
+    const scope = this.cellScope(centres, radius, homeCell);
+    return scope.land ? { ...scope, spheres: centres, radius } : scope;
+  }
+
+  /** scopeFor without its spheres. */
+  private cellScope(centres: readonly { x: number; y: number; z: number }[], radius: number, homeCell: number): BodyScope {
     const r = radius + PHYSICS_EPSILON;
     let home = -1;
     let inCell = false;
@@ -1041,7 +1073,7 @@ export class DungeonCollision {
   private pathScope(path: LandPath, p: { x: number; y: number; z: number }, radius: number): BodyScope {
     path.entered = this.landTransitCells([p], radius, path.entered);
     path.cell = this.cellAmong(path.entered, p);
-    return path.cell ? this.scopeFor([p], radius) : { land: true, home: -1, entered: path.entered };
+    return path.cell ? this.scopeFor([p], radius) : { land: true, home: -1, entered: path.entered, spheres: [p], radius };
   }
 
   /**
@@ -1250,7 +1282,7 @@ export class DungeonCollision {
    * `drop` = how far below the body the test looks for a floor (BodyScope.enteredBelow).
    */
   private inScope(src: ScopedSource, scope: BodyScope, drop = 0): boolean {
-    if (src.landCell) return scope.land;
+    if (src.landCell) return scope.land && (!src.shellCell || reachesSquare(scope, src.shellCell));
     if (scope.entered) {
       return scope.entered.includes(src.envCellId) || !this.envCells.get(src.envCellId)?.outsidePlanes
         || (drop > 0 && scope.enteredBelow!(src.envCellId, drop));
@@ -1310,10 +1342,14 @@ export class DungeonCollision {
   }
 
   /** Map.set semantics (a re-registered key keeps its original scan position) + the spatial grid. */
-  private registerCell(key: CollisionKey, data: Omit<CellCollision, 'key' | 'seq' | 'gridCells' | 'landCell' | 'envCellId'>): void {
+  private registerCell(key: CollisionKey, data: Omit<CellCollision, 'key' | 'seq' | 'gridCells' | 'landCell' | 'shellCell' | 'envCellId'>): void {
     const prev = this.cells.get(key);
     const landCell = data.building || landKey(key);
-    const entry: CellCollision = { ...data, key, landCell, envCellId: landCell ? 0 : envCellOfKey(key), seq: prev ? prev.seq : this.nextSeq++, gridCells: [] };
+    const shellCell = data.building ? {
+      x: Math.floor((data.blockOffsetX + data.origin.x) / LAND_SQUARE_M) * LAND_SQUARE_M,
+      y: Math.floor((data.blockOffsetY + data.origin.y) / LAND_SQUARE_M) * LAND_SQUARE_M,
+    } : undefined;
+    const entry: CellCollision = { ...data, key, landCell, shellCell, envCellId: landCell ? 0 : envCellOfKey(key), seq: prev ? prev.seq : this.nextSeq++, gridCells: [] };
     if (prev) this.cellGrid.remove(prev);
     this.cells.set(key, entry);
     this.scopeEpoch++;
@@ -3071,12 +3107,14 @@ export class DungeonCollision {
     // Where the body stands: edge_slide's own step down of half StepDownHeight.
     const here = this.walkableLanding(worldX, worldZ, restZ - half, half, scope, worldX, worldZ, restZ);
     if (!here) return null;
-    const land = this.walkableLanding(destX, destZ, restZ - half, half, scope, worldX, worldZ, restZ)
-      ?? this.walkableLanding(destX, destZ, restZ - 2 * half, half, scope, worldX, worldZ, restZ);
+    // The step down builds its cell array where the sphere is (CTransition::check_other_cells @ 0x0050ae50).
+    const there: BodyScope = scope.spheres ? { ...scope, spheres: [{ x: destX, y: destZ }] } : scope;
+    const land = this.walkableLanding(destX, destZ, restZ - half, half, there, worldX, worldZ, restZ)
+      ?? this.walkableLanding(destX, destZ, restZ - 2 * half, half, there, worldX, worldZ, restZ);
     if (land) {
       const upL = quatRotate(quatConjugate(land.cell.quat), AC_UP);
       if (polygonCheckWalkable(land.poly, this.cellLocal(land.cell, destX, destZ, land.z), upL, (r / 2) / land.cell.scale)) return { ok: true };
-      if (this.smallWalkableUnder(destX, destZ, land.z - half, scope, restZ - land.z + half)) return { ok: true };
+      if (this.smallWalkableUnder(destX, destZ, land.z - half, there, restZ - land.z + half)) return { ok: true };
     }
     const walk = land ?? here;
     const cell = walk.cell;

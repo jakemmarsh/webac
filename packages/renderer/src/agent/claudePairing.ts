@@ -19,6 +19,7 @@
  * The tab's opt-in persists per bridge + account (browser storage), so a reload or reconnect keeps answering the AI
  * the player approved.
  */
+import { FROM_THIS_COMPUTER } from '@ac/shared';
 import { aiName } from './claudeControl.js';
 
 export type PairingCommand = { kind: 'pair'; code: string } | { kind: 'unpair' } | { kind: 'status' } | { kind: 'switch'; on: boolean } | { kind: 'ask'; on: boolean | null } | { kind: 'pause' } | { kind: 'resume' };
@@ -44,9 +45,11 @@ export function parsePairingCommand(line: string): PairingCommand | null {
 export const pairFrame = (code: string): string => JSON.stringify({ pair: code, confirm: 1 });
 /** The player said yes to that. */
 export const pairConfirmFrame = (code: string): string => JSON.stringify({ pair: code, confirmed: true });
-/** The question itself. A name nothing proves is said to be the app's own claim. */
+/** The question itself. A name nothing proves is said to be the app's own claim; a site we don't know goes by its address. */
 export function pairQuestion(a: { client: string; from: string; verified: boolean }): string {
-  const who = a.verified ? `${a.client} (${a.from})` : `A program on the computer you started this from, calling itself "${a.client}",`;
+  const who = a.verified ? `${a.client} (${a.from})`
+    : a.from !== FROM_THIS_COMPUTER ? `An app at ${a.from}, which webAC doesn't know,`
+    : `A program on the computer you started this from, calling itself "${a.client}",`;
   return `${who} wants to play this account's characters. Say Yes only if you started this yourself just now: anyone else who sent you a code would be able to play your characters. Let it play?`;
 }
 export const UNPAIR_FRAME = JSON.stringify({ unpair: true });

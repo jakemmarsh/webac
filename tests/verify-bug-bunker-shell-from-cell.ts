@@ -40,9 +40,12 @@ function mesh(polys: V3[][]) {
 /** A wall across x = `x` (y −2..2, z 0..3), its face toward +x. */
 const wallAt = (x: number): V3[] => [[x, 2, 3], [x, -2, 3], [x, -2, 0], [x, 2, 0]];
 
-/** A building shell holding one wall at x. */
+/** The frame origin of a shell at world x: a shell is met from the land cell under its frame only, so it stands in the wall's own. */
+const shellAt = (x: number) => ({ x: x < 0 ? -12 : 12, y: 12, z: 0 });
+
+/** A building shell holding one wall at world x. */
 function shell(x: number) {
-  const m = mesh([wallAt(x)]);
+  const m = mesh([wallAt(x).map(([wx, wy, wz]): V3 => [wx - shellAt(x).x, wy - shellAt(x).y, wz])]);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return { physicsBSP: { rootNode: m.leaf }, physicsPolygons: m.polygons, vertexArray: m.vertexArray } as any;
 }
@@ -73,7 +76,7 @@ function world(withPortals: boolean, ...shellWalls: number[]): DungeonCollision 
   const dc = new DungeonCollision();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   dc.addCell(CELL, room(), frame as any, withPortals ? [1] : undefined);
-  shellWalls.forEach((x, i) => dc.addGfxObjCollision(collisionKey.building(0, i, 'p', 0), shell(x), { x: 0, y: 0, z: 0 }, IDQ, 0, 0, 1, { building: true }));
+  shellWalls.forEach((x, i) => dc.addGfxObjCollision(collisionKey.building(0, i, 'p', 0), shell(x), shellAt(x), IDQ, 0, 0, 1, { building: true }));
   return dc;
 }
 

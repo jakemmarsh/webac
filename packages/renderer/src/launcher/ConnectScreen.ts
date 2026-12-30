@@ -18,7 +18,7 @@
  */
 import { CHARSEL_LAYOUT, LAUNCHER_TEXT, coverLauncherBakedLabels, launcherPlateButton, wrapLines, type LauncherKit } from './LauncherScreen.js';
 import { descRef } from '../ui/DatTextStyle.js';
-import { UNNAMED_AI, isAppReturn } from '@ac/shared';
+import { FROM_THIS_COMPUTER, UNNAMED_AI, isAppReturn, shortHost } from '@ac/shared';
 import { CONNECT_RETRY_MS, CONNECT_STATUS_MAX_FAILURES } from '../session/RetryPolicy.js';
 
 const EL_WORLD_BOX = 0x1000039b;
@@ -143,8 +143,17 @@ export class ConnectScreen {
   private get dim(): string | undefined { return this.kit.textColor(LAUNCHER_TEXT.button, UI_STATE_DISABLED) ?? undefined; }
   private get accountName(): string { const a = this.status.account ?? ''; return a.slice(a.lastIndexOf(':') + 1); }
   private get client(): string { return this.status.client || UNNAMED_AI; }
+  /** An app at a web address webAC doesn't know: it goes by that address (aiApps.ts), on a line of its own under the heading. */
+  private get unknownSite(): boolean { return this.status.verified === false && !!this.status.from && this.status.from !== FROM_THIS_COMPUTER; }
+  /** That address on one line, cut at its start: the box clips its right edge, and the end says whose site it is. */
+  private siteLine(ref: string): string {
+    const host = this.client.replace(/^…/, '');
+    let t = this.client;
+    for (let n = host.length; n > 8 && (this.kit.measure(ref, t) ?? 0) > PLATE.w - 2 * PAD; ) t = shortHost(host, n--);
+    return t;
+  }
   /** The heading's name: a program names itself at any length, and a third line pushed the last one out of the box. */
-  private get headingName(): string { const n = this.client; return n.length > HEADING_NAME_MAX ? `${n.slice(0, HEADING_NAME_MAX - 1).trimEnd()}…` : n; }
+  private get headingName(): string { const n = this.client; if (this.unknownSite) return 'this app'; return n.length > HEADING_NAME_MAX ? `${n.slice(0, HEADING_NAME_MAX - 1).trimEnd()}…` : n; }
   /** The app's name inside a sentence. */
   private get ai(): string { return this.status.client || 'your AI'; }
 
@@ -282,7 +291,8 @@ export class ConnectScreen {
       case 'waiting':
         para(`Connect ${this.headingName}`, LAUNCHER_TEXT.title);
         // A program on this computer names itself; a known app's address proves its name (aiApps.ts).
-        if (this.status.verified === false) para('That is the name a program on this computer gives itself.', body, this.dim, 4);
+        if (this.unknownSite) { para(this.siteLine(body), body, undefined, 4); para('webAC doesn\'t know it. Go on only if you started this yourself.', body); }
+        else if (this.status.verified === false) para('That is the name a program on this computer gives itself.', body, this.dim, 4);
         para('Log in to the game with the character it should play, in another tab, then type this in chat:', body, undefined, 8);
         out.push({ text: `/automation pair ${code}`, ref: LAUNCHER_TEXT.title, gap: 10, select: true });
         para('Then say Yes in the game. The code lasts 10 minutes. No password is asked for or kept.', body, this.dim, 10);
@@ -295,6 +305,7 @@ export class ConnectScreen {
           const name = (a: string) => a.slice(a.lastIndexOf(':') + 1);
           const chars = accts.map((a) => a.character).filter((c): c is string => !!c);
           para(`Let ${this.headingName} play?`, LAUNCHER_TEXT.title);
+          if (this.unknownSite) { para(this.siteLine(body), body, undefined, 4); para('webAC doesn\'t know it. ALLOW only if you started this yourself.', body); }
           para(`Accounts: ${accts.map((a) => (a.character ? `${name(a.account)} (${a.character})` : name(a.account))).join(', ')}`, body, undefined, 8);
           para(chars.length && this.only ? `It may play only ${chars.join(', ')}.` : 'It may play any character on these accounts.', body, undefined, 8);
           if (chars.length) para('ONLY ONE / ANY ONE (bottom left) switches between these characters and any of yours.', body, this.dim);
@@ -304,13 +315,15 @@ export class ConnectScreen {
         }
         const ch = this.status.character;
         para(`Let ${this.headingName} play?`, LAUNCHER_TEXT.title);
+        if (this.unknownSite) { para(this.siteLine(body), body, undefined, 4); para('webAC doesn\'t know it. ALLOW only if you started this yourself.', body); }
         para(`Account: ${this.accountName}`, body, undefined, 8);
         if (ch) para(`In the world now: ${ch}`, body);
         para(ch && this.only ? `It may play only ${ch}.` : 'It may play any character on this account.', body, undefined, 8);
         // The plate buttons fit about 8 characters (CUSTOM…, CREDITS), so the scope button says ONLY ONE / ANY ONE.
         if (ch) para('ONLY ONE / ANY ONE (bottom left) switches between this character and any of yours.', body, this.dim);
         para(this.phase === 'leaving' ? `Returning to ${this.ai}…` : 'Press ALLOW to let it play, or DENY.', body, undefined, 8);
-        para('In the game, acting yourself takes control back; /automation pause stops it and /automation unpair disconnects it.', body, this.dim, 10);
+        // The unknown app's three lines leave room for one sentence here.
+        para(this.unknownSite ? 'In the game, /automation unpair disconnects it.' : 'In the game, acting yourself takes control back; /automation pause stops it and /automation unpair disconnects it.', body, this.dim, 10);
         break;
       }
       case 'expired':

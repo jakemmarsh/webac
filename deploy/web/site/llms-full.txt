@@ -330,11 +330,11 @@ Not with webAC: it loads each era's data for you. With the original client, clas
 # Play Asheron's Call with your AI
 
 URL: https://playwebac.com/play-with-ai/
-Last updated: 2026-12-29
+Last updated: 2026-12-30
 
-Last updated 29 December 2026
+Last updated 30 December 2026
 
-You can connect an AI app you already use to webAC, and it can play your own character in the webAC tab you have open while you watch it live. It works with Claude, ChatGPT, VS Code, Cursor, Codex and other apps that support remote MCP connectors.
+You can connect an AI app you already use to webAC, and it can play your own character in the webAC tab you have open while you watch it live. It works with Claude, ChatGPT, VS Code, Cursor, Codex and any other app that supports remote MCP connectors.
 
 New to the game, or coming back? Start with how to play Asheron's Call in your browser, then come back here.
 

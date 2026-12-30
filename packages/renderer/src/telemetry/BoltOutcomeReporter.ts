@@ -35,7 +35,7 @@ import { BOLT_REACHED, CAST_OUTCOME, COMPONENTS_BURNED, MANA_DRAINED, incomingCo
 import { parseOwnHitLine } from '../agent/ownHitLine.js';
 import { wrapPi } from '../scene/AcHeading.js';
 
-/** After the UseDone, this long for the damage line of a bolt still on its way (it mostly comes before). */
+/** After the UseDone, and after the last bolt ended, this long for the damage line (it mostly comes before the UseDone). */
 export const BOLT_SETTLE_MS = 2_500;
 /** A bolt still flying then is waited for up to this long after the UseDone. */
 export const BOLT_FLIGHT_MAX_MS = 10_000;
@@ -567,7 +567,10 @@ export class BoltOutcomeReporter {
         if (now < w.notBefore) continue;
         if (w.done === null) { if (now - w.at >= BOLT_UNANSWERED_MS) this.finish(w); continue; }
         const settled = now - w.at - w.done;
-        if (settled >= BOLT_FLIGHT_MAX_MS || (settled >= BOLT_SETTLE_MS && w.bolts.every((b) => b.end))) this.finish(w);
+        if (!w.bolts.every((b) => b.end)) { if (settled >= BOLT_FLIGHT_MAX_MS) this.finish(w); continue; }
+        // The GDL family sends the Explode before the damage or resist line (SpellProjectile.cpp DoCollision), so a long
+        // flight's line is waited for from its end: judged on the next frame, hits at 38 to 53 m read as `at_target`.
+        if (settled >= BOLT_SETTLE_MS && w.bolts.every((b) => now - (b.endAt ?? 0) >= BOLT_SETTLE_MS)) this.finish(w);
       }
     });
   }

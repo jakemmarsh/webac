@@ -395,7 +395,20 @@ A loose canvas is backed, not retired and out of the document. `resource_beat` n
 (DAT fonts, a scripted macro, every VirindiTank tab and small window, the docked panel, the editor, chat, the
 character panel, a logout and back in) showed:
 
-- **One shape makes them without bound: a window that is still redrawn by `tickAutomation` after it left the
+- **Proven 2026-12-29: a window redrawn after it was CLOSED** (tests/verify-loose-canvas-closed-windows.ts, the real
+  GameUI + VTankWindow + RoutineSync). The 2026-12-22 read below looked only at `tickAutomation`, which skips closed
+  windows; the redraw closures themselves had no such check, and models keep them. `VTankWindow.redrawWindow` outlives
+  the close (Options > Remote closes the main window too), and a load, a stored document changed by another tab or
+  device (the 30 s re-check), `/vt refresh`, a `/vt` line while the store is unreachable, or a save landing late
+  rebuilt the whole closed window. `VhsHotkeys.onChange` did the same for the Hotkeys window. Each rebuild cuts the
+  build before it out of its named window, so it read plain `n:vvs-text`. Closed window, another tab storing a change
+  every 30 s: 1,230 loose in 15 minutes (41 per rebuild); 0 after. A healthy store with only this tab's
+  `/vt opt set` lines: 0 before and after. Fix: every plugin window's redraw does nothing unless its window is
+  the open one (compared by element, not `isConnected`, so a window swept by `renderHUD` still takes a redraw).
+- **The sampler does not release loose canvases, on purpose.** Coming back into the document would redraw one in a
+  tree, but a canvas in a cache (UB's labels) or drawn from before it is placed would go blank, the garbage collector
+  already takes the rest, and a release would hide the count that found this.
+- **The other shape: a window that is still redrawn by `tickAutomation` after it left the
   document.** The HUD layer is emptied by `renderHUD` (every `showGame`); whatever is not put back by
   `reattachPluginLayers` or closed first stays referenced and detached, and each redraw builds into a tree no
   removal record will ever name. Measured with the docked Automation panel left open across a HUD rebuild:
@@ -405,7 +418,7 @@ character panel, a logout and back in) showed:
   the strip never shown again).
 - **Bounded by design:** UB's map label cache (`ui/maps/UbMaps.ts` `texts`: canvases drawn from and never placed
   in a tree, dropped and released whole past 600). A page with UB maps open can sit at a few hundred loose for
-  hours; it reads `n:bare:vvs-text`.
+  hours; it reads `n:bare:cache-ub-maps:vvs-text` (`n:bare:vvs-text` before 2026-12-29).
 - **Not sources** (each checked): a `keptTextCanvas` handover in a rebuild that is attached (the ordinary case);
   the chat logs and floaty chat (trimmed with a release); LayoutRenderer's label registries (WeakMaps); the font
   sheets and tints (not tracked text canvases); VTankWindow / VTankRemote / StatusHud / VcsWindow while in the
@@ -414,8 +427,9 @@ character panel, a logout and back in) showed:
   that was itself removed earlier in the same task (browsers do, through transient observers), so a harness run
   can show "loose" canvases a browser retires (10 spell-bar labels per HUD rebuild here). Pass the window's own
   `MutationObserver` to `installTextCanvasRetirement` in a harness, or nothing is retired at all.
-- Prod's 12 -> 492 -> 1,332 page is NOT explained by the above: wait for its `textCanvasLooseAt` and
-  `textCanvasCollected`.
+- Prod's 2026-12-29 page (1,165 loose, 65 % `n:vvs-text`, about 700 in 15 min) fits the closed-window shape in label
+  and rate. Which trigger that player had is not known, and the earlier 12 -> 492 -> 1,332 page sent no label. If a
+  later build still reports it, `n:top-…` names the tree.
 
 ### Data-sized lists in plugin windows: draw the rows in view (2026-12-22, BUG.goarrow-list-canvas-flood)
 

@@ -20539,7 +20539,7 @@ export class AgentApi {
     const known = new Map<number, Listed>();
     const nameOfNow = (g: number): string | undefined => [this.hostInventory().find((i) => i.guid === g)?.name, this.host.object(g)?.name, known.get(g)?.name].find((n) => !!n && n !== UNNAMED_ITEM);
     const judged = !!match || !!decide;
-    let pending: { item: { guid: number; name: string }; at: number; seq: number; units: number; tries: number } | null = null;
+    let pending: { item: { guid: number; name: string }; at: number; seq: number; units: number; tries: number; stack: number } | null = null;
     let lastAnswer = 0;
     // Names are resolved when reported, not when listed: on some servers (1999) a container lists its
     // items before their creates land, so the listing says "???" (acjs-ea, 2026-10-07).
@@ -20670,7 +20670,12 @@ export class AgentApi {
       if (pending) {
         const p = pending;
         if (arrived(p)) {
-          took(p.item);
+          // BUG.looted-pyreals-stay-in-corpse-window — a merge moves only what your stack has room for (ItemHolder::AttemptMerge
+          // @ 005878f0) and the rest stays in the corpse: 10 of 20 Pyreal onto 24,990, reported as taken. Picked again.
+          const rest = !this.host.carriedGuids().has(p.item.guid) && units() - p.units < p.stack
+            && !!this.host.openContainer()?.items.some((i) => i.guid === p.item.guid);
+          if (rest) { queue.unshift(p.item); picks.delete(p.item.guid); }
+          else took(p.item);
           pending = null;
           lastAnswer = now;
           return null;
@@ -20753,7 +20758,7 @@ export class AgentApi {
       }
       const tries = Math.max(failed.get(next.guid)?.tries ?? 0, picks.get(next.guid) ?? 0) + 1;
       picks.set(next.guid, tries);
-      pending = { item: next, at: now, seq: this.seqN, units: units(), tries };
+      pending = { item: next, at: now, seq: this.seqN, units: units(), tries, stack: listing?.items.find((i) => i.guid === next.guid)?.stack ?? 1 };
       if (!this.host.pickUp(next.guid)) {
         // The client refused to send it (its own centre-screen notice says why). A full pack ("… is completely full!")
         // refuses it again while this loot runs (it only fills the packs), so it is not picked again: with

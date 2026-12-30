@@ -159,6 +159,7 @@ export class UbMaps {
     if (c === undefined) {
       c = this.ui.textCanvas(text, color);
       if (c) {
+        c.dataset.textCache = 'ub-maps'; // resource_beat's loose label tells this cache from canvases nobody holds
         if (this.texts.size > 600) this.dropTexts();
         this.texts.set(k, c);
       }

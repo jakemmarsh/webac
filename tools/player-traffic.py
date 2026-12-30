@@ -181,6 +181,7 @@ def collect(source, window_start=None):
     servers_all = collections.defaultdict(set)
     era_all = collections.defaultdict(set)
     entered_days = collections.defaultdict(set)
+    first_world = {}  # address -> (t, world id) of its first world entry in the window
     sources = {}  # address -> (t, source) of its earliest sourced page report in the window
     seen_keys = set()
     for o in source:
@@ -235,11 +236,13 @@ def collect(source, window_start=None):
             era_all[era].add(ip)
             servers_all[srv].add(ip)
             entered_days[ip].add(d)
+            if ip not in first_world or t < first_world[ip][0]:
+                first_world[ip] = (t, srv)
             enter_hours[t[11:13]] += 1
-    return first_seen, day, enter_hours, servers_all, era_all, entered_days, sources
+    return first_seen, day, enter_hours, servers_all, era_all, entered_days, sources, first_world
 
 
-def report(first_seen, day, enter_hours, servers_all, era_all, entered_days, names, sources=None):
+def report(first_seen, day, enter_hours, servers_all, era_all, entered_days, names, sources=None, first_world=None):
     new_by_day = collections.Counter(t[:10] for t in first_seen.values())
     days = []
     for d in sorted(day):
@@ -253,8 +256,23 @@ def report(first_seen, day, enter_hours, servers_all, era_all, entered_days, nam
             'medianSessionMin': round(statistics.median(ms) / 60_000) if ms else 0,
         })
     era_by_day = [{'day': d, 'era': era, 'players': len(ips)} for d in sorted(day) for era, ips in sorted(day[d]['era'].items())]
-    worlds = sorted(({'world': names.get(s, s[:8]), 'players': len(ips)} for s, ips in servers_all.items()),
-                    key=lambda w: -w['players'])
+    # Coming back, per world. `returned` = of its players, those who entered THIS world on 2+ days.
+    # `startedHere` = players whose first world entry in the window was here; `startedReturned` = of those, the
+    # ones who played on 2+ days on any world: does the world a player lands on first decide whether they stay?
+    # Players who first entered late in the window have had less time to return.
+    days_on = collections.defaultdict(lambda: collections.Counter())
+    for r in day.values():
+        for s, ips in r['srv'].items():
+            for ip in ips:
+                days_on[s][ip] += 1
+    started = collections.defaultdict(list)
+    for ip, (_, s) in (first_world or {}).items():
+        started[s].append(ip)
+    worlds = sorted(({'world': names.get(s, s[:8]), 'players': len(ips),
+                      'returned': sum(1 for n in days_on[s].values() if n >= 2),
+                      'startedHere': len(started[s]),
+                      'startedReturned': sum(1 for ip in started[s] if len(entered_days[ip]) >= 2)}
+                     for s, ips in servers_all.items()), key=lambda w: -w['players'])
     regulars = collections.Counter(min(len(ds), 7) for ds in entered_days.values())
     # OBS.visit-source: each address counts once, under the source of its first sourced visit in the window.
     sources = sources or {}
@@ -269,6 +287,8 @@ def report(first_seen, day, enter_hours, servers_all, era_all, entered_days, nam
         'generatedAt': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%MZ'),
         'note': 'people = distinct addresses; peakSessions counts every open bridge session, launcher and ours included; '
                 'playHours = the length of the game sessions that ended that day (a long session counts on its last day); '
+                'byWorld: returned = entered that world on 2+ days; startedHere = first world entry in the window was there, '
+                'startedReturned = of those, played on 2+ days anywhere; '
                 'bySource = addresses by the referring site of their first visit that named one (recorded since '
                 '2026-12-22; direct = no referrer, internal = from our own pages)',
         'days': days,
@@ -307,7 +327,7 @@ def main():
             yield from cloudwatch(a.since, not a.no_cache)
 
     start = (datetime.now(timezone.utc) - timedelta(days=a.days - 1)).strftime('%Y-%m-%d') if a.days else None
-    first_seen, day, enter_hours, servers_all, era_all, entered_days, sources = collect(source(), start)
+    first_seen, day, enter_hours, servers_all, era_all, entered_days, sources, first_world = collect(source(), start)
 
     if a.hours:
         h = collections.Counter(t[11:13] for t in first_seen.values() if t[:10] == a.hours)
@@ -315,7 +335,7 @@ def main():
         return
     if a.json:
         names = {} if a.input else server_names()
-        print(json.dumps(report(first_seen, day, enter_hours, servers_all, era_all, entered_days, names, sources), indent=1))
+        print(json.dumps(report(first_seen, day, enter_hours, servers_all, era_all, entered_days, names, sources, first_world), indent=1))
         return
     new_by_day = collections.Counter(t[:10] for t in first_seen.values())
     print('day         visitors  new  connected  entered')

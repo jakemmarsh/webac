@@ -6,7 +6,7 @@
  * restart (relay.ts), and the questions only the player answers (playerConsent.ts).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { appForReturn, appIdOf, appIdentity, cleanAppName, isAppReturn, returnRegistrable } from '../packages/shared/src/index';
+import { appForReturn, appIdOf, appIdentity, cleanAppName, isAppReturn, returnRegistrable, shortHost } from '../packages/shared/src/index';
 import { MAX_PENDING_PER_IP, OAuthServer } from '../services/ws-tcp-bridge/src/oauth';
 import { OAUTH_LIMITS, OAuthRates } from '../services/ws-tcp-bridge/src/oauthHttp';
 import { fetchMetadata, isPublicAddress, metadataFetcher, metadataUrlAllowed } from '../services/ws-tcp-bridge/src/clientMetadata';
@@ -22,15 +22,33 @@ import { ClaudeControl } from '../packages/renderer/src/agent/claudeControl';
 
 const CHATGPT = 'https://chatgpt.com/connector/oauth/abc_DEF-123';
 const CLAUDE = 'https://claude.ai/api/mcp/auth_callback';
+const GEMINI = 'https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-1234567890-bridge_playwebac_com';
 const LOOP = 'http://127.0.0.1:33418/callback';
 
 describe('which AI apps may sign in, and what they are called', () => {
   it('each known app\'s own address, whole; loopback; nothing that merely looks like one', () => {
     for (const u of [CLAUDE, 'https://claude.com/api/mcp/auth_callback', CHATGPT, 'https://chatgpt.com/connector_platform_oauth_redirect', 'https://vscode.dev/redirect', 'https://insiders.vscode.dev/redirect', 'https://www.cursor.com/agents/mcp/oauth/callback', 'cursor://anysphere.cursor-mcp/oauth/callback', 'https://antigravity.google/oauth-callback', LOOP, 'http://localhost:8787/callback', 'http://[::1]:9/cb', 'http://127.0.0.1/']) expect(returnRegistrable(u), u).toBe(true);
-    for (const u of ['https://evil.example/cb', 'https://claude.ai/other', 'https://claude.ai.evil.example/api/mcp/auth_callback', 'https://user@claude.ai/api/mcp/auth_callback', 'https://chatgpt.com/connector/oauth/', 'https://chatgpt.com/connector/oauth/a/b', 'https://chatgpt.com/connector/oauth/../../evil', 'https://chatgpt.com/connector/oauth/a%2f..', 'http://claude.ai/api/mcp/auth_callback', 'cursor://evil/oauth/callback', 'javascript:alert(1)', 'http://user:pw@127.0.0.1/cb', 'http://127.0.0.1.evil.example/cb', 'https://127.0.0.1/cb', `${CLAUDE}?next=https://evil.example`, '']) expect(returnRegistrable(u), u).toBe(false);
+    for (const u of ['https://user@claude.ai/api/mcp/auth_callback', 'http://claude.ai/api/mcp/auth_callback', 'cursor://evil/oauth/callback', 'javascript:alert(1)', 'http://user:pw@127.0.0.1/cb', 'http://127.0.0.1.evil.example/cb', 'https://127.0.0.1/cb', `${CLAUDE}?next=https://evil.example`, '']) expect(returnRegistrable(u), u).toBe(false);
     // The answer carries a query; the address before it is what counts.
     expect(isAppReturn(`${CHATGPT}?code=x&state=y`)).toBe(true);
-    expect(isAppReturn('https://evil.example/?u=https://claude.ai/api/mcp/auth_callback')).toBe(false);
+  });
+
+  it('any other public https address may sign in (Gemini was refused, 2026-12-30), under its own host and never a borrowed name', () => {
+    for (const [u, host] of [['https://new-ai.example.com/cb?x=1', 'new-ai.example.com'], ['https://claude.ai/other', 'claude.ai'], ['https://claude.ai.evil.example/api/mcp/auth_callback', 'claude.ai.evil.example'],
+      ['https://chatgpt.com/connector/oauth/a%2f..', 'chatgpt.com'], ['https://oauth-redirect.googleusercontent.com/r/some-project', 'oauth-redirect.googleusercontent.com'],
+      ['https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-1/%2e%2e/other', 'oauth-redirect.googleusercontent.com'], ['https://cl\u0430ude.ai/cb', null]] as const) {
+      expect(returnRegistrable(u), u).toBe(host !== null);
+      if (host) expect(appIdentity('Claude', u), u).toEqual({ label: host, verified: false, from: host });
+    }
+    expect(appIdentity('x', GEMINI)).toEqual({ label: 'Gemini', verified: true, from: 'oauth-redirect.googleusercontent.com' });
+    expect(appIdentity('x', 'https://agent.meta.ai/api/hatch/oauth/callback').label).toBe('Meta AI');
+    // Too long for its line: the end is what says whose it is.
+    expect(appIdentity('Claude', `https://claude.ai.${'a'.repeat(50)}.evil.example/cb`).label).toMatch(/^…a+\.evil\.example$/);
+    expect(shortHost('claude.ai.login.evil.example', 24)).toHaveLength(24);
+    for (const u of ['https://new-ai.example.com:8443/cb', 'https://new-ai.example.com/cb#x', 'https://localhost/cb', 'https://nas.local/cb', 'https://intranet/cb', 'https://[2001:db8::1]/cb', 'https://2130706433/cb', 'https://good.example\\@evil.example/cb', 'https://a.example/ cb', 'data:text/html,x', 'JavaScript://a.example/%0aalert(1)']) {
+      expect(returnRegistrable(u), u).toBe(false);
+      expect(isAppReturn(u), u).toBe(u.includes('#'));
+    }
   });
 
   it('a known address names the app whatever the client calls itself; a local program is only its own word', () => {
@@ -57,10 +75,10 @@ describe('the sign-in', () => {
 
   it('a registration keeps the addresses we answer to and drops the rest; only a list with none is refused', () => {
     const { o } = server();
-    const r = o.register({ client_name: 'Editor', redirect_uris: ['https://other.example/cb', 'https://vscode.dev/redirect', LOOP] });
+    const r = o.register({ client_name: 'Editor', redirect_uris: ['http://other.example/cb', 'https://vscode.dev/redirect', LOOP] });
     expect(r.status).toBe(201);
     expect(r.body).toMatchObject({ redirect_uris: ['https://vscode.dev/redirect', LOOP] });
-    expect(o.register({ redirect_uris: ['https://other.example/cb'] })).toMatchObject({ status: 400, body: { error: 'invalid_redirect_uri' } });
+    expect(o.register({ redirect_uris: ['http://other.example/cb', 'other-app://cb'] })).toMatchObject({ status: 400, body: { error: 'invalid_redirect_uri' } });
     expect(o.register({ redirect_uris: 'x' as never }).status).toBe(400);
   });
 
@@ -107,11 +125,11 @@ describe('the sign-in', () => {
   });
 
   it('a client id that is a web address is looked up, its unknown addresses dropped; a failing one is just unknown', async () => {
-    const docs: Record<string, unknown> = { 'https://app.example/client.json': { client_id: 'https://app.example/client.json', client_name: 'App', redirect_uris: [CHATGPT, 'https://app.example/cb'], token_endpoint_auth_method: 'private_key_jwt' }, 'https://app.example/lies.json': { client_id: 'https://other.example/', redirect_uris: [CHATGPT] } };
+    const docs: Record<string, unknown> = { 'https://app.example/client.json': { client_id: 'https://app.example/client.json', client_name: 'App', redirect_uris: [CHATGPT, 'http://app.example/cb'], token_endpoint_auth_method: 'private_key_jwt' }, 'https://app.example/lies.json': { client_id: 'https://other.example/', redirect_uris: [CHATGPT] } };
     const { o, q } = server({ fetchJson: async (u) => { if (!docs[u]) throw new Error('no'); return docs[u]; } });
     const a = await o.authorize(q('https://app.example/client.json', CHATGPT));
     expect(a.ok && a.pending.clientName).toBe('ChatGPT');
-    expect((await o.authorize(q('https://app.example/client.json', 'https://app.example/cb'))).ok).toBe(false);
+    expect((await o.authorize(q('https://app.example/client.json', 'http://app.example/cb'))).ok).toBe(false);
     expect(await o.authorize(q('https://app.example/lies.json', CHATGPT))).toEqual({ ok: false, error: 'unknown client' });
     expect(await o.authorize(q('https://app.example/none.json', CHATGPT))).toEqual({ ok: false, error: 'unknown client' });
   });

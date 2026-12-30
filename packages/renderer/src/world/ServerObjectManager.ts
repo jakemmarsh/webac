@@ -42,7 +42,7 @@ import type { UpdatePositionData, AutonomousPositionData, ObjDescEventData, Move
 import { wavePrefetch } from '../audio/WavePrefetch.js';
 import type { TerrainCollision } from '@ac/shared';
 import { showableOnRadar } from '../ui/RadarBlips.js';
-import { PhysicsState, ItemType, MovementType, ObjectDescriptionFlag, isInteriorCellIndex, landblockX, landblockY, PropertyInt, STACK_FIGURE_INTS, applyStackPropertyInt, HUGE_QUANTUM, type PlayScript, missileArc, missileArcPoint, DEFAULT_PROJECTILE_RADIUS, boltLaunch, GDLE_PROJ_SPAWN_HEIGHT, type MissileServer } from '@ac/shared';
+import { PhysicsState, ItemType, MovementType, ObjectDescriptionFlag, isInteriorCellIndex, landblockX, landblockY, PropertyInt, PlayerKillerStatus, STACK_FIGURE_INTS, applyStackPropertyInt, HUGE_QUANTUM, type PlayScript, missileArc, missileArcPoint, DEFAULT_PROJECTILE_RADIUS, boltLaunch, GDLE_PROJ_SPAWN_HEIGHT, type MissileServer } from '@ac/shared';
 import { hiddenEdgeScript, PHYSICS_STATE_CTOR_DEFAULT } from '../effects/HiddenStateScripts.js';
 import { setObjectLighting, restoreObjectLighting, type LightingCopies, type LightingLevels } from './SelectionLighting.js';
 import { setCellLighting } from '../models/RetailLighting.js';
@@ -739,6 +739,18 @@ export function applyTranslucency(root: THREE.Object3D, translucency: number): v
 }
 
 /**
+ * PublicWeenieDesc::SetPlayerKillerStatus @ 005ac7c0: exactly one of the PK / PKLite / Free bits, or none. ObjectIsAttackable
+ * reads these bits, so without it a player who turned PK in the session could attack no other PK until a relog
+ * (BUG.pk-change-needs-relog).
+ */
+export function descFlagsForPkStatus(flags: number, status: number): number {
+  const F = ObjectDescriptionFlag;
+  const bit = status === PlayerKillerStatus.PK ? F.PlayerKiller : status === PlayerKillerStatus.PKLite ? F.PkLiteStatus
+    : status === PlayerKillerStatus.Free ? F.FreePkStatus : 0;
+  return ((flags & ~(F.PlayerKiller | F.PkLiteStatus | F.FreePkStatus)) | bit) >>> 0;
+}
+
+/**
  * FAITHFUL.344 — Route a PublicUpdatePropertyInt broadcast to the mirrored
  * ServerObject fields it affects, so nearby observers see the change live
  * instead of it staying frozen at CreateObject-time values.
@@ -747,8 +759,8 @@ export function applyTranslucency(root: THREE.Object3D, translucency: number): v
  *   PropertyInt.RadarBlipColor     — AdvocateItem.cs:35,44 (admin advocate-item
  *     activate/deactivate flips the radar-dot color).
  *   PropertyInt.PlayerKillerStatus — Player_Death.cs:966,971,1018 (PK
- *     transitions). GAP.64: feeds the examine/assess PK-status row; does NOT
- *     drive radar color (radarColorToTargetType keys off obj.radarColor).
+ *     transitions), PKModifier.cs (altars), /pklite. Feeds the examine PK row and
+ *     the description's PK bits (descFlagsForPkStatus): who may be attacked, the blip.
  *   PropertyInt.UiEffects          — ManaStone.cs:56, RecipeManager.cs:737
  *     (magical-glow visual state on items).
  *
@@ -758,11 +770,22 @@ export function applyTranslucency(root: THREE.Object3D, translucency: number): v
  */
 export function applyPublicUpdatePropertyInt(obj: ServerObject, key: number, value: number): void {
   switch (key) {
+    // ACCWeenieObject::OnStatUpdated @ 0058df20 cases 1, 0x10 and 0x85.
+    case PropertyInt.ItemType:
+      obj.itemType = value;
+      break;
+    case PropertyInt.ItemUseable:
+      obj.usable = value;
+      break;
+    case PropertyInt.ShowableOnRadar:
+      obj.radarBehavior = value;
+      break;
     case PropertyInt.RadarBlipColor:
       obj.radarColor = value;
       break;
     case PropertyInt.PlayerKillerStatus:
       obj.playerKillerStatus = value;
+      obj.objectDescFlags = descFlagsForPkStatus(obj.objectDescFlags, value);
       break;
     case PropertyInt.UiEffects:
       obj.uiEffects = value;

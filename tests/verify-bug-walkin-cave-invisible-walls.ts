@@ -91,18 +91,19 @@ function doorwayCell() {
   return { vertexArray: m.vertexArray, polygons: m.polygons, portals: [2], physicsPolygons: phys, physicsBSP: { rootNode: leaf }, cellBSP: { rootNode: boxCellBsp() }, drawingBSP: null } as any;
 }
 
-/** A building shell that is one solid leaf around the doorway (the mouth's rock); its one polygon, a wall at x −9.5, is far from the walk. */
+/** A building shell that is one solid leaf around the doorway (the mouth's rock); its one polygon, a wall at x −9.5, is far from the walk. Its frame stands in the mouth's land cell. */
+const SHELL_AT = { x: -12, y: 12, z: 0 };
 function solidShell() {
-  const m = mesh([[[-9.5, 3, 3], [-9.5, -3, 3], [-9.5, -3, 0], [-9.5, 3, 0]]]);
+  const m = mesh([([[-9.5, 3, 3], [-9.5, -3, 3], [-9.5, -3, 0], [-9.5, 3, 0]] as V3[]).map(([x, y, z]): V3 => [x - SHELL_AT.x, y - SHELL_AT.y, z])]);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return { physicsBSP: { rootNode: { type: 'LEAF', solid: 1, sphere: { origin: { x: -5, y: 0, z: 1 }, radius: 5 }, inPolys: [0] } }, physicsPolygons: m.polygons, vertexArray: m.vertexArray } as any;
+  return { physicsBSP: { rootNode: { type: 'LEAF', solid: 1, sphere: { origin: { x: -5 - SHELL_AT.x, y: -SHELL_AT.y, z: 1 }, radius: 5 }, inPolys: [0] } }, physicsPolygons: m.polygons, vertexArray: m.vertexArray } as any;
 }
 
 function world(outsidePortal: boolean): DungeonCollision {
   const dc = new DungeonCollision();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   dc.addCell(0x00000100, doorwayCell(), { origin: { x: 0, y: 0, z: 0 }, orientation: IDQ } as any, outsidePortal ? [2] : []);
-  dc.addGfxObjCollision(collisionKey.building(0, 0, 'p', 0), solidShell(), { x: 0, y: 0, z: 0 }, IDQ, 0, 0, 1, { building: true });
+  dc.addGfxObjCollision(collisionKey.building(0, 0, 'p', 0), solidShell(), SHELL_AT, IDQ, 0, 0, 1, { building: true });
   return dc;
 }
 

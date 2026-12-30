@@ -45,7 +45,7 @@ describe('Public property update consumers (FAITHFUL.277)', () => {
     it(`onPublicUpdateProperty${variant} consumer logs to console for diagnostics`, () => {
       // Block from the consumer line up to the closing `},` brace.
       const blockRe = new RegExp(
-        `onPublicUpdateProperty${variant}:\\s*\\(data[\\s\\S]{0,2000}?\\},`,
+        `onPublicUpdateProperty${variant}:\\s*\\(data[\\s\\S]{0,4000}?\\},`,
       );
       const m = MAIN.match(blockRe);
       expect(m).not.toBeNull();

@@ -8,6 +8,7 @@
  */
 
 import * as THREE from 'three';
+import { bindReplyTextReplacement, type ReplyPartners } from '../chat/ReplyTextReplacement.js';
 import { authoredMaterialCopy, morphTranslucencyToOriginal, drawAllParts } from '../models/ObjectTranslucency.js';
 // CORE.17.k.b.b.a.f — the attribute sliders' geometry lives in
 // ui/ChargenAttributeSliders.ts (p134 = value × 0.01 over the 0x100002ea
@@ -1200,6 +1201,8 @@ export interface GameUICallbacks {
   /** gmFriendsUI Remove: CM_Social::Event_RemoveFriend(id). */
   onRemoveFriend?: (guid: number) => void;
   onChatSend?: (message: string) => void;
+  /** The names a typed "/r ", "/mr " or "/pr " stands for (chat/ReplyTextReplacement.ts); null in an era without it. */
+  replyPartners?: () => ReplyPartners | null;
   /** Link Status panel (gmLinkStatusUI) — send a PingRequest
    *  (CM_Character::Event_RequestPing, GameAction 0x01E9). The matching
    *  PingResponse comes back through `recvLinkStatusPing`. */
@@ -13192,6 +13195,7 @@ export class GameUI {
 
     const chatInput = document.getElementById('chat-input') as HTMLInputElement;
     if (chatInput) {
+      bindReplyTextReplacement(chatInput, () => this.callbacks.replyPartners?.() ?? null);
       chatInput.addEventListener('focus', () => {
         this.uiManager.inputFocused = true;
         this.applyMainChatOpacity(true);
@@ -16389,6 +16393,7 @@ export class GameUI {
         // p59, so gate it here off the real input focus.
         const focusBox = handle.elements.get(0x1000052b);
         if (focusBox) focusBox.style.display = 'none';
+        bindReplyTextReplacement(input, () => this.callbacks.replyPartners?.() ?? null);
         input.addEventListener('focus', () => {
           this.uiManager.inputFocused = true;
           if (focusBox) focusBox.style.display = '';
@@ -25666,6 +25671,7 @@ export class GameUI {
     const close = () => this.closeVTankAux(key);
     const entry: { el: HTMLDivElement; redraw: () => void; live?: () => unknown; drawnLive: string } = { el: win, redraw: () => {}, live: frame.live, drawnLive: '' };
     const redraw = () => {
+      if (this.vtankWindows.get(key) !== entry) return; // closed: see openVTankWindow
       if (entry.live) entry.drawnLive = JSON.stringify(entry.live());
       redrawKeepingFocus(body, () => draw(body, redraw, close));
     };
@@ -26411,11 +26417,11 @@ export class GameUI {
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     };
-    const redraw = () => redrawKeepingFocus(area, () => editor.render(area, W - 28, H - 24, redraw, close, pickFiles, exportDoc));
-    redraw();
+    const redraw = () => { if (this.automationEditorEl === win) redrawKeepingFocus(area, () => editor.render(area, W - 28, H - 24, redraw, close, pickFiles, exportDoc)); }; // closed: see openVTankWindow
     this.hudContainer.appendChild(win);
     this.automationEditorEl = win;
     this.automationEditorRedraw = redraw;
+    redraw();
   }
 
   private closeAutomationEditor(): void {
@@ -26851,7 +26857,7 @@ export class GameUI {
     Object.assign(body.style, { position: 'absolute', left: '6px', top: '29px', width: `${W - 12}px`, height: `${H - 35}px` });
     win.appendChild(body);
     const close = () => this.closeVTankDialog();
-    const redraw = () => redrawKeepingFocus(body, () => draw(body, redraw, close));
+    const redraw = () => { if (this.vtankDialogEl === win) redrawKeepingFocus(body, () => draw(body, redraw, close)); }; // closed: see openVTankWindow
     this.hudContainer.appendChild(win);
     this.vtankDialogEl = win;
     this.vtankDialogRedraw = redraw;
@@ -26938,7 +26944,13 @@ export class GameUI {
     // VTank's tank icon is Virindi's art: our own stand-in (virindiIcons.ts), as on the bar.
     const { win, body } = this.buildVTankFrame('Automation', W, H, 'acjs.vtankWindow', () => this.closeVTankWindow(), { icon: VTANK_ICON_PNG });
     win.dataset.vtankWindow = '1';
-    const redraw = () => redrawKeepingFocus(body, () => model.render(body, W - 12, H - 35, redraw));
+    // MON.text-canvas-loose-macro-tab — the model keeps this redraw past the window's close (a load, a document
+    // stored by another tab, a save that lands late), and so do the other windows' models and promises. A closed
+    // window's redraw does nothing: it used to rebuild the whole window out of the document (41 text canvases on
+    // the Options tab), and nothing retires a tree that was never in it. Every plugin window compares with the
+    // window that is open, not with isConnected: one swept out by renderHUD is put back (reattachPluginLayers)
+    // and must have what changed meanwhile. Opening a window draws it from the model as it is then.
+    const redraw = () => { if (this.vtankEl === win) redrawKeepingFocus(body, () => model.render(body, W - 12, H - 35, redraw)); };
     // VirindiTank files dropped on the window come in as if picked (AGENT.vtank-import-files); a file dropped
     // elsewhere on the page does nothing, rather than the browser opening it in place of the game.
     attachVTankFileDrop(win, (files) => { void model.importAndReport(files, () => this.vtankRedraw?.()); });
@@ -26994,6 +27006,7 @@ export class GameUI {
   setMetaViewLabel(view: string, control: string, text: string): boolean {
     const b = this.metaViewButton(view, control);
     if (!b) return false;
+    if (b.dataset.button === text) return true; // a rule that sets it on every step: the label it shows stays
     b.replaceChildren(renderVvsText(text));
     b.dataset.button = text;
     return true;
@@ -27024,7 +27037,7 @@ export class GameUI {
     win.dataset.vtankDialog = '1';
     win.style.zIndex = '9050';
     const close = () => this.closeVTankDialog();
-    const redraw = () => redrawKeepingFocus(body, () => draw(body, redraw, close));
+    const redraw = () => { if (this.vtankDialogEl === win) redrawKeepingFocus(body, () => draw(body, redraw, close)); }; // closed: see openVTankWindow
     this.hudContainer.appendChild(win);
     this.vtankDialogEl = win;
     this.vtankDialogRedraw = redraw;
@@ -28809,6 +28822,13 @@ export class GameUI {
    *  the end. Our /tell grammar is `/tell <player>, <message>`. */
   startTell(name: string): void {
     this.beginChatWith(`/tell ${name}, `);
+  }
+
+  /** Begin Chat Mode (Enter): ChatInterface::OnAction 0x10000023 @ 004f5690 = ActivateChatEntry + SelectAll, so a half-typed line left there is replaced by the next key. */
+  beginChat(selectAll = true): void {
+    const chatInput = document.getElementById('chat-input') as HTMLInputElement | null;
+    chatInput?.focus();
+    if (selectAll) chatInput?.select();
   }
 
   /**
