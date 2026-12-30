@@ -322,10 +322,11 @@ export function coastFromSamples(samples: MoveSample[], fromT = -Infinity): Coas
   if (rest >= s.length || end.t - s[rest].t < 250) rest = -1;
   if (rest < 0) return 'the character never came to rest after landing (still moving at the end of the samples)';
   // It slid along something: the coast goes another way than the flight (the a6a871c8e877 gate: 62° off along a stake of
-  // the Holtburg palisade, 2.9 of 6.1 m/s left, as a slide keeps). The ground was not open, so nothing to judge.
+  // the Holtburg palisade, 2.9 of 6.1 m/s left, as a slide keeps; the 453c026f50d4 gate: square into a standing stone,
+  // 0.11 m sideways). The ground was not open, so nothing to judge. A dead stop on open ground moves nowhere.
   const flight = Math.atan2(land.z - first.z, land.x - first.x), slid = Math.atan2(s[rest].z - land.z, s[rest].x - land.x);
   const bend = Math.abs(Math.atan2(Math.sin(slid - flight), Math.cos(slid - flight))) * 180 / Math.PI;
-  if (landingSpeed >= 2 && bend > 15 && Math.hypot(s[rest].x - land.x, s[rest].z - land.z) > 0.3) return `the coast went ${Math.round(bend)}° off the jump's way (slid along something): run it again`;
+  if (landingSpeed >= 2 && bend > 15 && Math.hypot(s[rest].x - land.x, s[rest].z - land.z) > 0.05) return `the coast went ${Math.round(bend)}° off the jump's way (slid along something): run it again`;
   return {
     landingSpeed,
     coast: Math.hypot(s[rest].x - land.x, s[rest].z - land.z),
@@ -1404,6 +1405,9 @@ export function shieldRelogStep(opts: RegressionOptions = {}): Step {
 // outdoorCellAt / outdoorCellsAround / walkOutOfBuilding / openHeading live in playthrough.ts (the kill step uses them too).
 export { outdoorCellAt, outdoorCellsAround } from './playthrough.ts';
 
+/** The straight open ground the running jump needs (m). */
+export const JUMP_CLEAR_M = 22;
+
 export function runningJumpCoastStep(): Step {
   return {
     id: 'running-jump-coast', title: 'A running jump with W let go mid-air coasts after landing (retail calc_friction)', timeoutMs: 90_000,
@@ -1425,9 +1429,9 @@ export function runningJumpCoastStep(): Step {
       await driver.call('close', ['all']);
       const where = await driver.call<{ x: number; y: number; z: number; heading: number } | null>('where');
       if (!where) return fail('the agent API has no position');
-      // 30 m of open ground in some direction (the client's own movement probe, straight ahead).
-      const heading = await openHeading(ctx, 30, { ...where, heading: where.heading + turn });
-      if (heading === null) return skip(`${outNote}no 30 m of open ground in any of eight directions`);
+      // Open ground in some direction (the client's own movement probe): about 11 m of run, 5 m of flight, 2 m of coast.
+      const heading = await openHeading(ctx, JUMP_CLEAR_M, { ...where, heading: where.heading + turn });
+      if (heading === null) return skip(`${outNote}no ${JUMP_CLEAR_M} m of open ground in any of eight directions`);
       await driver.call('turn', [heading]);
       await driver.sleep(500);
       const ready = await readyForKeys(ctx);

@@ -1513,12 +1513,27 @@ export const OPEN_TURNS = [0, 90, 180, 270, 45, 135, 225, 315] as const;
 /** The movement probe ended within 1 m of the point it was sent to: nothing in the way. */
 export const probeOpen = (to: { x: number; y: number }, end: { x: number; y: number } | null): boolean => !!end && Math.hypot(end.x - to.x, end.y - to.y) < 1;
 
-/** The first bearing (from `at`'s heading, OPEN_TURNS) with `metres` of open ground by the client's movement probe, or null. */
+/** How far apart the points of the straight way are probed, and how near each the probe must end: a body kept off a
+ * point by a stone ends about its own radius (0.48 m) off it. */
+export const OPEN_POINT_M = 1, OPEN_POINT_OFF_M = 0.3;
+
+/**
+ * The first bearing (from `at`'s heading, OPEN_TURNS) with `metres` of open ground by the client's movement probe, or
+ * null. The probe slides round what it meets and re-aims, so its end alone says only that a way exists: the
+ * 453c026f50d4 gate ran into a standing stone 15 m along a "30 m open" way. Every metre of the line is asked for too.
+ */
 export async function openHeading(ctx: StepContext, metres: number, at: { x: number; y: number; heading: number }): Promise<number | null> {
   for (const turn of OPEN_TURNS) {
     const d = (at.heading + turn) % 360;
     const to = { x: at.x + metres * Math.sin(d * Math.PI / 180), y: at.y + metres * Math.cos(d * Math.PI / 180) };
-    if (probeOpen(to, await ctx.driver.call<{ x: number; y: number } | null>('probe', [to]))) return d;
+    if (!probeOpen(to, await ctx.driver.call<{ x: number; y: number } | null>('probe', [to]))) continue;
+    let straight = true;
+    for (let m = OPEN_POINT_M; straight && m < metres; m += OPEN_POINT_M) {
+      const p = { x: at.x + m * Math.sin(d * Math.PI / 180), y: at.y + m * Math.cos(d * Math.PI / 180) };
+      const end = await ctx.driver.call<{ x: number; y: number } | null>('probe', [p]);
+      straight = !!end && Math.hypot(end.x - p.x, end.y - p.y) <= OPEN_POINT_OFF_M;
+    }
+    if (straight) return d;
   }
   return null;
 }

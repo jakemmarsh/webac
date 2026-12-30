@@ -2064,6 +2064,8 @@ export class AgentApi {
   /** {@link boltStepAside}: how far (m; `FAR` out of a crowd), and how near another monster may stand to where it ends. */
   static readonly BOLT_STEP_M = 3;
   static readonly BOLT_STEP_FAR_M = 6;
+  /** With no room for BOLT_STEP_M any way (a dungeon pocket): still a new spot, past the 0.75 m that count as the same one. */
+  static readonly BOLT_STEP_SHORT_M = 1.5;
   static readonly BOLT_STEP_CLEAR_M = 1.5;
   /**
    * The doorway way to `guid` for a routine that has waited for a line to it (vtMacro's SeekLineOfFire): its length, when

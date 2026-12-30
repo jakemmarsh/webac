@@ -415,7 +415,7 @@ export class VtMacro {
       let rec = this.lineSeek.get(want.guid) ?? { at: -Infinity, moves: 0, said: -Infinity, since: now, seen: now, walks: 0, rest: 0, restDist: 0 };
       if (!noLine(want.guid)) {
         const label = `combat: your bolts from here do nothing to ${id} (${want.dist.toFixed(1)} m, ${how})`;
-        const step = seeks && !this.staysPut?.() && rec.moves < VtMacro.LINE_SEEK_MOVES ? this.api.boltStepAside(want.guid, rec.moves) : null;
+        const step = seeks && !this.staysPut?.() && rec.moves < VtMacro.LINE_SEEK_MOVES ? this.api.boltStepAside(want.guid, rec.moves) ?? this.api.boltStepAside(want.guid, rec.moves, AgentApi.BOLT_STEP_SHORT_M) : null;
         if (step) {
           this.lineSeek.set(want.guid, { ...rec, at: now, seen: now, moves: rec.moves + 1 });
           return { label: `${label}: stepping ${step.where} to try again (SeekLineOfFire)`, run: () => this.api.walkTo(step.walk, { timeoutMs: 8000, flee: true }) };
@@ -481,7 +481,7 @@ export class VtMacro {
     const dead = this.api.boltSpotDead();
     if (!dead || !monsters.length) return null;
     const from = monsters.reduce((a, b) => (b.dist < a.dist ? b : a)).guid;
-    const step = this.api.boltStepAside(from) ?? this.api.boltStepAside(from, 0, AgentApi.BOLT_STEP_FAR_M);
+    const step = this.api.boltStepAside(from) ?? this.api.boltStepAside(from, 0, AgentApi.BOLT_STEP_FAR_M) ?? this.api.boltStepAside(from, 0, AgentApi.BOLT_STEP_SHORT_M);
     const label = dead.born ? `combat: ${dead.n} bolts from here ended where they began` : `combat: the last ${dead.n} bolts from here did nothing to ${dead.targets} monsters`;
     if (!step) { this.api.forgetBoltSpot(); return null; }
     return { label: `${label}: stepping ${step.where} to try again (SeekLineOfFire)`, run: () => { this.api.forgetBoltSpot(); return this.api.walkTo(step.walk, { timeoutMs: 8000, flee: true }); } };

@@ -216,6 +216,16 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('a routine and the targets its ca
       });
     }
 
+    it('room for a short step only: that one is taken (BUG.routine-no-step-after-dead-bolts)', async () => {
+      room((_h, m) => m <= 1.5);
+      monster(PRIEST, 'Tumerok Priest', 0, 1.5, 'nothing');
+      api.routine.start(vt());
+      await step(15_000, hitBy('Tumerok Priest'));
+      expect(log()).toMatch(/stepping 1\.5 m \w+ of you to try again/);
+      expect(log()).not.toMatch(/no room to step aside/);
+      expect(Math.hypot(host.me.x - 80, host.me.y - 20)).toBeGreaterThan(0.75);
+    });
+
     it('bolts that hit, or are resisted: no refusal, no step, no blacklist', async () => {
       for (const f of ['hit', 'resist'] as const) {
         monster(PRIEST, 'Tumerok Priest', 0, 1.5, f);

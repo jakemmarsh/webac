@@ -6,6 +6,7 @@ import type { HeldPose } from '../packages/renderer/src/models/HeldPose.ts';
 import {
   type AcquiredEntry, type ClientProbe, type PlaythroughDriver, type Step, type Signals, type StepContext, emptySignals, eraPlan, freshState, playthroughSteps,
   renderReport, runPlaythrough, selectSteps,
+  openHeading,
 } from '../tools/lib/playthrough.ts';
 import { judgePackDropped,
   type ChargenPoll, type GridCell, type GridState, type MoveSample, ADMIN_COMMANDS, judgeMainPackDrop, REGRESSION_STEP_IDS, RETAIL_COAST_PER_MPS,
@@ -334,6 +335,29 @@ describe('running-jump-coast: the coast after landing (BUG.remote-running-jump-s
     const short = coastFromSamples(all.map((s, i) => (i <= down ? s : { ...s, x: land.x + (s.x - land.x) * 0.45 })));
     if (typeof short === 'string') throw new Error(short);
     expect(judgeCoast(short)[0]).toMatch(/a dead stop/);
+  });
+  // The 453c026f50d4 gate: "coasted 0.11 m": it landed square against a standing stone and slid 0.11 m sideways.
+  it('a landing square against a stone, with a few centimetres of slide along it, is run again', () => {
+    // ms, x, z, on the ground: the gate's own samples (28-jump-landed-samples.json), rebased.
+    const gate = [[0, 0.19, 0], [75, 0.17, 0.53, 0], [151, 0.15, 1.02, 0], [226, 0.13, 1.51, 0], [300, 0.1, 2.0, 0], [376, 0.08, 2.49, 0], [453, 0.05, 2.98, 0],
+      [530, 0.03, 3.47, 0], [602, 0.01, 3.96, 0], [684, -0.02, 4.5], [761, 0.01, 4.51], [837, 0.04, 4.5], [914, 0.07, 4.49], [992, 0.09, 4.48], [1071, 0.1, 4.47],
+      [1150, 0.1, 4.47], [1229, 0.1, 4.47], [1308, 0.1, 4.47], [1706, 0.1, 4.47]].map(([t, x, z, g = 1]) => ({ t, x, z, g: g === 1 }));
+    expect(coastFromSamples(gate)).toMatch(/^the coast went \d+° off .*: run it again$/);
+    // The bug the step is for, a dead stop on open ground, still fails.
+    const dead = coastFromSamples(gate.map((q, i) => (i < 9 ? q : { ...q, x: -0.02, z: 4.5 })));
+    if (typeof dead === 'string') throw new Error(dead);
+    expect(judgeCoast(dead)[0]).toMatch(/a dead stop/);
+  });
+  // The same gate: the probe slides round a stone and still ends at the far point.
+  it('open ground is open at every metre, not only at the far end', async () => {
+    // A stone 15 m north; a body can't stand within 1 m of its middle, but a walk to 22 m gets round it.
+    const stone = { x: 0, y: 15 };
+    const ctx = (stones: { x: number; y: number }[]) => ({ driver: { call: async (_: string, [to]: [{ x: number; y: number }]) => {
+      const hit = stones.find((q) => Math.hypot(q.x - to.x, q.y - to.y) < 1);
+      return hit ? { x: hit.x + 1, y: hit.y } : to;
+    } } }) as unknown as Parameters<typeof openHeading>[0];
+    expect(await openHeading(ctx([]), 22, { x: 0, y: 0, heading: 0 })).toBe(0);
+    expect(await openHeading(ctx([stone]), 22, { x: 0, y: 0, heading: 0 })).toBe(90);
   });
   // The 33cb5a0f7007 gate: "landed at 2.22 m/s, coasted 0.01 m": the jump ended against a pine and dropped.
   it('a jump that ends against a tree in the air is run again, not judged; a dead stop at the landing still fails', () => {
