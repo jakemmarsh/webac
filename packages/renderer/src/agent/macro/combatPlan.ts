@@ -31,9 +31,13 @@ import { pickLadderWeapon, weaponElement } from './weaponLadder.ts';
 import { debuffSources, type DebuffSource, type DebuffSpellInfo } from './itemDebuffs.ts';
 import { planDrain, type DrainRow } from './drainPlan.ts';
 import { useRequirementProblem } from './itemUse.ts';
+import { straightDist } from './monsterRange.ts';
 
 export interface CombatMonster {
-  guid: number; name: string; dist: number; relBearing: number;
+  guid: number; name: string;
+  /** The straight-line distance, height counted (monsterRange.straightDist). */
+  dist: number;
+  relBearing: number;
   /** Its health fraction (0–1), as last reported (QueryHealth / the selection bar). */
   health?: number;
   species?: string;
@@ -48,6 +52,8 @@ export interface CombatMonster {
    * TargetLock pick), and a candidate out past Monster Range (the macro bounds it by ProtectFellowsDistance).
    */
   onFellow?: boolean;
+  /** Attacking you from within Monster Range along the ground, though its height puts it past that: a candidate all the same (inMonsterRange). */
+  attackerInRange?: boolean;
   /**
    * Beyond VTank: its blows (hits, misses, evades) at you came in the last 10 s of combat lines (AgentApi.attackersOfMe).
    * When the last target is gone, one hitting you is the next target after what is on a fellow (ProtectFellows) and
@@ -304,6 +310,9 @@ export interface MatchContext {
   vars?: Record<string, string | number>;
 }
 
+/** A monster to match: the planner's, or one as the client sees it (`dist` along the ground, `dz` its height: `range` counts both). */
+type MatchedMonster = CombatMonster & { dz?: number };
+
 /**
  * The row for a monster (MLM): the rows after <DEFAULT> top-down; the first
  * whose Name equals the monster's name (case-insensitive, INF), or whose
@@ -311,7 +320,7 @@ export interface MatchContext {
  * parse, or reads a variable we have no value for (typeid, maxhp, hasshield,
  * metastate when not given), does not match.
  */
-export function matchMonsterRow(rows: VtMonsterRow[], m: CombatMonster, ctx: MatchContext = {}): VtMonsterRow {
+export function matchMonsterRow(rows: VtMonsterRow[], m: MatchedMonster, ctx: MatchContext = {}): VtMonsterRow {
   const def = rows.find((r) => r.name === '<DEFAULT>') ?? rows[0];
   for (const r of rows) {
     if (r === def) continue;
@@ -352,7 +361,7 @@ function lexMlm(src: string): MlmTok[] {
 /** MLM operator precedence, loosest first (MLM: `( ) % / * + - # != == > < >= <= && ||`). */
 const MLM_LEVELS: string[][] = [['||'], ['&&'], ['!=', '==', '>', '<', '>=', '<='], ['#'], ['+', '-'], ['%', '/', '*']];
 
-function evalMlm(src: string, m: CombatMonster, ctx: MatchContext): MlmValue {
+function evalMlm(src: string, m: MatchedMonster, ctx: MatchContext): MlmValue {
   const toks = lexMlm(src);
   let p = 0;
   const peekOp = (): string | undefined => { const t = toks[p]; return t && 'op' in t ? t.op : undefined; };
@@ -381,13 +390,13 @@ function evalMlm(src: string, m: CombatMonster, ctx: MatchContext): MlmValue {
   return v;
 }
 
-function variable(word: string, m: CombatMonster, ctx: MatchContext): MlmValue {
+function variable(word: string, m: MatchedMonster, ctx: MatchContext): MlmValue {
   const k = word.toLowerCase();
   if (/^-?\d+(\.\d+)?$/.test(word)) return Number(word);
   if (k === 'true') return 1;
   if (k === 'false') return 0;
   if (k === 'name') return m.name;
-  if (k === 'range') return m.dist;
+  if (k === 'range') return straightDist(m);
   if (k === 'species') { if (m.species === undefined) throw new MlmError('no species'); return m.species; }
   if (k === 'metastate') { if (ctx.metastate === undefined) throw new MlmError('no metastate'); return ctx.metastate; }
   if (word.startsWith('setting_')) { // case-sensitive (MLM)
@@ -493,7 +502,7 @@ function candidates(input: CombatInput, maxRange?: number): Candidate[] {
   const ctx: MatchContext = { settings: input.settings };
   const list: Candidate[] = [];
   for (const m of input.monsters) {
-    if ((m.dist > max && !m.onFellow) || m.dist < min) continue;
+    if ((m.dist > max && !m.onFellow && !m.attackerInRange) || m.dist < min) continue;
     const row = matchMonsterRow(input.rows, m, ctx);
     if (row.priority < 0) continue;
     const weapon = rowWeapon(input, row, m);

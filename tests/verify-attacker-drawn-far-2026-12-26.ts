@@ -160,6 +160,10 @@ describe('TELEM.attacker-far', () => {
   it('keeps the caps and the portal settle window; the unheld event is as it was', () => {
     const { w } = stranded();
     expect(reporter(w, { sincePortalMs: 500 }).r.attacked(NAME, 'hit')).toBe(false);
+    // A page running behind reads the old place's last blow that much later (Coldeve 2026-12-30); past the lag it counts.
+    const pace = { hidden: false, lastFrameMs: 10, maxFrameMs: 647, pageLagMs: 645 };
+    expect(reporter(w, { sincePortalMs: 2_559, pace }).r.attacked(NAME, 'evade')).toBe(false);
+    expect(reporter(w, { sincePortalMs: 2_700, pace }).r.attacked(NAME, 'evade')).toBe(true);
     const { r, events } = reporter(w);
     expect(r.attacked(NAME, 'hit')).toBe(true);
     expect(r.attacked(NAME, 'hit')).toBe(false);

@@ -33,7 +33,9 @@ import {
   NOT_ANSWERING_NOTE, NOT_ANSWERING_ROW, type World, type WorldDirectory, connectUrlFor, parseCustomBridge, probeCustomBridge, worldEnterBlock, worldRegistrationText,
 } from './worldDirectory.js';
 import { matchUrlWorld } from './urlLogin.js';
-import { loadFavoriteWorlds, loadRememberedLogin, saveFavoriteWorlds, saveRememberedLogin, worldKeyOf, type RememberedLogin } from './launcherStorage.js';
+import { loadFavoriteWorlds, loadLauncherView, loadRememberedLogin, saveFavoriteWorlds, saveLauncherView, saveRememberedLogin, worldKeyOf, type LauncherView, type RememberedLogin } from './launcherStorage.js';
+import { launcherViewGroup, type LauncherViewGroup, type LauncherViewToken } from './launcherViewTest.js';
+import { FEATURED_MIN_LISTED, FEATURED_NEW_PLAYER_HINT, featuredWorlds, type FeaturedSlot } from './featuredWorlds.js';
 import { WORLD_LIST_BACKGROUND_RETRY_MS, WORLD_LIST_RETRY_DELAYS_MS, WORLD_LIST_SILENT_REFRESH_MS } from '../session/RetryPolicy.js';
 import { sharedDoubleClick } from '../ui/DoubleClickAcrossRedraw.js';
 
@@ -218,6 +220,19 @@ export interface LauncherOptions {
   /** Background retry period while the error shows (default WORLD_LIST_BACKGROUND_RETRY_MS). */
   backgroundRetryMs?: number;
   /**
+   * UX.launcher-simple-select — false for a browser that is not a visitor (an automated one, navigator.webdriver:
+   * our probes and gates find rows in the whole directory, and must not count in the test). Default true.
+   */
+  viewTestEligible?: boolean;
+  /**
+   * UX.launcher-simple-select — the A/B test's token for this page (launcherViewTest.ts): told once the
+   * first long directory has put the browser in a group, and again when a short-group visitor opens the
+   * whole directory. Never called for a returning player.
+   */
+  onViewGroup?: (token: LauncherViewToken) => void;
+  /** The A/B draw (tests pass a fixed one; default launcherViewTest's own). */
+  random?: () => number;
+  /**
    * Every quiet attempt failed and the error is now shown (once per load:
    * the first, and each Retry; not the background retries). main.ts sends
    * the web-origin report (telemetry/WebReport.ts).
@@ -349,6 +364,88 @@ export class LauncherScreen {
 
   /** Favourite world keys (worldKeyOf), oldest first; launcherStorage keeps them. */
   private favorites: string[];
+
+  // ─── UX.launcher-simple-select: the short "where to play" view ───
+  /** The view shown: null until the first directory load decides it. */
+  private view: LauncherView | null = null;
+  /** The A/B group of a first-time browser (launcherViewTest.ts); null for a returning player. */
+  private group: LauncherViewGroup | null = null;
+  get viewGroup(): LauncherViewGroup | null { return this.group; }
+
+  /** This browser has been shown the short view (its group, or a view it switched to itself). */
+  private shortOffered = false;
+
+  private tellViewGroup(): void {
+    if (!this.group) return;
+    const token: LauncherViewToken = this.group === 'short' && this.view === 'all' ? 'short-all' : this.group;
+    try { this.opts.onViewGroup?.(token); } catch { /* reporting never breaks the launcher */ }
+  }
+
+  /** The directory `featuredSlots` was picked from, and each group's world for this visit (worldKeyOf). */
+  private featuredFor: World[] | null = null;
+  private featuredSlots: FeaturedSlot[] = [];
+  private readonly featuredPins = new Map<FeaturedSlot['key'], string>();
+
+  /** One world per kind of game, when the directory is long enough to need it (else none); pinned for the visit. */
+  get featured(): FeaturedSlot[] {
+    if (this.featuredFor === this.worlds) return this.featuredSlots;
+    this.featuredFor = this.worlds;
+    const long = this.mode === 'multi' && this.worlds.filter((w) => w.kind === 'listed').length >= FEATURED_MIN_LISTED;
+    const slots = long ? featuredWorlds(this.worlds, this.featuredPins) : [];
+    this.featuredSlots = slots.length >= 2 ? slots : [];
+    for (const f of this.featuredSlots) this.featuredPins.set(f.key, worldKeyOf(f.world));
+    return this.featuredSlots;
+  }
+
+  /** `w`'s slot in the short view (by key: a reloaded list makes new World objects). */
+  private slotOf(w: World | null | undefined): FeaturedSlot | undefined {
+    if (!w) return undefined;
+    const k = worldKeyOf(w);
+    return this.featured.find((f) => worldKeyOf(f.world) === k);
+  }
+
+  /** The short view is showing. */
+  get simpleView(): boolean { return this.view === 'simple' && this.featured.length > 0; }
+
+  /** Switch between the short view and the whole directory; `remember` keeps it for the next visit. */
+  setView(view: LauncherView, remember = true): void {
+    this.view = view;
+    if (remember) saveLauncherView(view, this.opts.storage === undefined ? undefined : this.opts.storage);
+    this.tellViewGroup();
+    const slots = this.featured;
+    if (view === 'simple' && slots.length && !this.slotOf(this.selected)) this.selected = slots[0].world;
+    this.refresh();
+    // The top of the list: the whole directory opens on its way back to the short list.
+    if (this.listEl) this.listEl.scrollTop = 0;
+  }
+
+  /**
+   * The first load picks the view. A world of the player's own always wins: a link to, or a remembered, world
+   * outside the short view, or any favourite, opens the whole directory whatever was stored. Otherwise the
+   * player's own last switch, else the A/B group of a first-time browser (launcherViewTest.ts), else the whole
+   * directory (a returning player who never switched).
+   */
+  private chooseInitialView(linked: World | null): void {
+    if (this.view !== null) return;
+    const slots = this.featured;
+    if (!slots.length) { this.view = 'all'; return; }
+    const storage = this.opts.storage === undefined ? (typeof localStorage === 'undefined' ? null : localStorage) : this.opts.storage;
+    const key = this.remembered.worldKey;
+    const remembered = key ? this.worlds.find((w) => worldKeyOf(w) === key) ?? null : null;
+    const returning = !!key || !!this.remembered.account || this.favorites.length > 0;
+    if (this.opts.viewTestEligible !== false) this.group = launcherViewGroup(storage, returning, this.opts.random);
+    const ownWorld = (!!linked && !this.slotOf(linked)) || (!!key && !this.slotOf(remembered)) || this.favorites.length > 0;
+    const stored = loadLauncherView(storage);
+    this.shortOffered = this.group === 'short' || stored !== null;
+    this.view = ownWorld ? 'all' : stored ?? (this.group === 'short' ? 'simple' : 'all');
+    if (this.view === 'simple' && !this.slotOf(this.selected)) this.selected = slots[0].world;
+    this.tellViewGroup();
+  }
+
+  /** The worlds the arrow keys step through: the rows drawn. */
+  private get navWorlds(): World[] {
+    return this.simpleView ? this.featured.map((f) => f.world) : this.orderedWorlds;
+  }
 
   isFavorite(w: World): boolean { return this.favorites.includes(worldKeyOf(w)); }
 
@@ -510,6 +607,7 @@ export class LauncherScreen {
         ?? this.orderedWorlds[0] ?? null;
     }
     this.loadError = null;
+    this.chooseInitialView(linked);
     return linked;
   }
 
@@ -771,7 +869,7 @@ export class LauncherScreen {
     if (!h) return;
     h.replaceChildren();
     const listed = this.worlds.filter((w) => w.kind === 'listed').length;
-    const text = this.mode === 'multi' ? `Public worlds · ${listed}` : this.mode === 'pinned' ? 'Local world' : 'Worlds';
+    const text = this.simpleView ? 'Where to play' : this.mode === 'multi' ? `Public worlds · ${listed}` : this.mode === 'pinned' ? 'Local world' : 'Worlds';
     h.appendChild(this.kit.text(text, LAUNCHER_TEXT.label));
   }
 
@@ -784,6 +882,12 @@ export class LauncherScreen {
     list.replaceChildren();
     const rowDesc = this.kit.desc(LAUNCHER_TEXT.body);
     const rowH = LAUNCHER_GEOMETRY.rowHeight;
+    if (this.simpleView) {
+      this.renderFeatured(list, hadFocus);
+      return;
+    }
+    // Only for a browser that has been shown the short view: the full group and returning players see the launcher as it was.
+    if (this.featured.length && this.shortOffered) list.appendChild(this.viewToggleRow('Back to the short list', 'simple'));
     const ordered = this.orderedWorlds;
     const favCount = ordered.filter((w) => this.isFavorite(w)).length;
     ordered.forEach((w, i) => {
@@ -897,13 +1001,119 @@ export class LauncherScreen {
     if (hadFocus) (list.querySelector('.launcher-world-row[aria-selected="true"]') as HTMLElement | null)?.focus({ preventScroll: true });
   }
 
+  /** A list row that switches the view (not a world row). */
+  private viewToggleRow(label: string, to: LauncherView): HTMLElement {
+    const row = document.createElement('div');
+    row.className = 'launcher-view-toggle';
+    row.setAttribute('role', 'button');
+    row.tabIndex = 0;
+    row.dataset.view = to;
+    Object.assign(row.style, {
+      position: 'relative', width: '100%', height: `${LAUNCHER_GEOMETRY.rowHeight}px`, boxSizing: 'border-box', cursor: 'pointer',
+      display: 'flex', alignItems: 'center', padding: '0 4px 0 6px', overflow: 'hidden', outline: 'none', whiteSpace: 'nowrap',
+    });
+    row.appendChild(this.kit.text(label, LAUNCHER_TEXT.body, { color: this.kit.textColor(LAUNCHER_TEXT.label) ?? undefined }));
+    row.addEventListener('click', () => this.setView(to));
+    row.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); this.setView(to); }
+    });
+    return row;
+  }
+
+  /** The short view: one two-line row per kind of game, then the way to the whole directory. */
+  private renderFeatured(list: HTMLElement, hadFocus: boolean): void {
+    const rowDesc = this.kit.desc(LAUNCHER_TEXT.body);
+    const lineH = LAUNCHER_GEOMETRY.rowHeight;
+    // The title is in the taller label font (0x4000000b): its line takes that font's height.
+    const titleH = Math.max(lineH, this.kit.lineHeight(LAUNCHER_TEXT.label) + 2);
+    const rowH = titleH + lineH + 6;
+    for (const slot of this.featured) {
+      const w = slot.world;
+      const selected = w === this.selected;
+      const row = document.createElement('div');
+      row.className = 'launcher-world-row launcher-featured-row';
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', String(selected));
+      row.tabIndex = 0;
+      row.dataset.world = worldKeyOf(w);
+      row.dataset.featured = slot.key;
+      Object.assign(row.style, {
+        position: 'relative', width: '100%', height: `${rowH}px`, marginBottom: '6px', boxSizing: 'border-box', cursor: 'pointer',
+        padding: '3px 4px 3px 6px', overflow: 'hidden', outline: 'none',
+      });
+      const paint = (rollover: boolean): void => {
+        const state = charselRowState(selected, rollover);
+        row.dataset.state = `0x${state.toString(16)}`;
+        row.querySelectorAll('.launcher-row-hl').forEach((n) => n.remove());
+        if (!rowDesc) return;
+        for (const s of charselHighlightSlices(rowDesc, rowH, state)) {
+          const u = s.file ? this.listTex(s.file) : null;
+          if (!u) continue;
+          const hl = document.createElement('div');
+          hl.className = 'launcher-row-hl';
+          Object.assign(hl.style, {
+            position: 'absolute', left: '0', top: `${s.y}px`, width: '100%', height: `${s.height}px`,
+            backgroundImage: `url(${u})`, backgroundSize: '100% 100%', pointerEvents: 'none',
+          });
+          row.insertBefore(hl, row.firstChild);
+        }
+      };
+      paint(false);
+      row.addEventListener('mouseenter', () => paint(true));
+      row.addEventListener('mouseleave', () => paint(false));
+
+      const title = document.createElement('div');
+      title.className = 'launcher-featured-title';
+      Object.assign(title.style, { position: 'relative', height: `${titleH}px`, display: 'flex', alignItems: 'center', whiteSpace: 'nowrap', overflow: 'hidden' });
+      // Colours swapped against the fonts' own (Jake, 2026-12-30): the kind of game in the rows' cream, the server's name in the label gold.
+      title.appendChild(this.kit.text(slot.title, LAUNCHER_TEXT.label, { color: this.kit.textColor(LAUNCHER_TEXT.body) ?? undefined }));
+      row.appendChild(title);
+
+      const line = document.createElement('div');
+      Object.assign(line.style, { position: 'relative', height: `${lineH}px`, display: 'flex', alignItems: 'center', gap: '4px', overflow: 'hidden' });
+      const dot = document.createElement('span');
+      dot.className = 'launcher-dot';
+      Object.assign(dot.style, { position: 'relative', flex: '0 0 9px', width: '9px', height: '9px', backgroundSize: '100% 100%' });
+      const u = this.listTex(0x06004d17);
+      if (u) dot.style.backgroundImage = `url(${u})`;
+      dot.dataset.online = 'true';
+      line.appendChild(dot);
+      const state = charselRowState(selected, false);
+      const nameBox = document.createElement('span');
+      Object.assign(nameBox.style, { position: 'relative', flex: '1 1 auto', overflow: 'hidden', whiteSpace: 'nowrap' });
+      nameBox.appendChild(this.kit.text(w.name, LAUNCHER_TEXT.body, { state, color: selected ? undefined : this.kit.textColor(LAUNCHER_TEXT.label) ?? undefined }));
+      line.appendChild(nameBox);
+      if (w.population !== null) {
+        const pop = this.kit.text(`${w.population} online`, LAUNCHER_TEXT.body, { state, color: selected ? undefined : this.dim });
+        pop.style.position = 'relative';
+        pop.style.flex = '0 0 auto';
+        line.appendChild(pop);
+      }
+      row.appendChild(line);
+
+      row.addEventListener('click', () => this.select(w));
+      sharedDoubleClick().bind(row, () => `world:${worldKeyOf(w)}`, () => { this.select(w); this.attemptEnter(); });
+      row.addEventListener('keydown', (e) => {
+        const k = (e as KeyboardEvent).key;
+        if (k === 'Enter') { e.preventDefault(); this.select(w); this.attemptEnter(); } else if (k === ' ') { e.preventDefault(); this.select(w); }
+      });
+      list.appendChild(row);
+    }
+    const listed = this.worlds.filter((w) => w.kind === 'listed').length;
+    const all = this.viewToggleRow(`All ${listed} worlds…`, 'all');
+    all.style.marginTop = '6px';
+    list.appendChild(all);
+    list.scrollTop = 0;
+    if (hadFocus) (list.querySelector('.launcher-world-row[aria-selected="true"]') as HTMLElement | null)?.focus({ preventScroll: true });
+  }
+
   /** ArrowUp/Down, PageUp/Down, Home/End move the selection through the list. */
   private onListKey(e: KeyboardEvent): void {
-    const worlds = this.orderedWorlds;
+    const worlds = this.navWorlds;
     if (!worlds.length) return;
     // F stars the selected world (Ctrl/Cmd+F stays the browser's find).
     if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      if (this.selected) { e.preventDefault(); this.toggleFavorite(this.selected); }
+      if (this.selected && !this.simpleView) { e.preventDefault(); this.toggleFavorite(this.selected); }
       return;
     }
     const last = worlds.length - 1;
@@ -982,17 +1192,21 @@ export class LauncherScreen {
     meta.className = 'launcher-meta';
     Object.assign(meta.style, { display: 'flex', flexWrap: 'nowrap', flexShrink: '0', gap: '8px', whiteSpace: 'nowrap', overflow: 'hidden' });
     const chip = (text: string, color: string | undefined): void => { meta.appendChild(this.kit.text(text, LAUNCHER_TEXT.body, { color })); };
-    if (w.emu) chip(w.emu, this.dim);
-    if (w.type) chip(w.type, this.dim);
+    // The short view explains the kind of game in plain words; the emulator and ruleset chips are for the full list.
+    const slot = this.simpleView ? this.slotOf(w) : undefined;
+    if (slot) chip(slot.title, this.dim);
+    if (!slot && w.emu) chip(w.emu, this.dim);
+    if (!slot && w.type) chip(w.type, this.dim);
     if (w.notAnswering) chip('Not answering', this.warn);
     else if (w.online === true) chip(w.population !== null ? `${w.population} online` : 'Online', this.kit.onlineColor);
     else if (w.online === false) chip('Offline', this.dim);
-    if (w.compat !== 'ok' && w.compatNote) chip(w.compatNote, this.warn);
+    if (!slot && w.compat !== 'ok' && w.compatNote) chip(w.compatNote, this.warn);
     // POLICY.no-automation-worlds: the world's operators forbid automation, so webAC's macros and AI tools are off there (its information tools are not).
     if (w.noAutomationNote) chip(w.noAutomationNote, this.warn);
     if (meta.childElementCount) body.appendChild(meta);
 
-    if (w.description) body.appendChild(para(w.description, 2, undefined, 'launcher-desc'));
+    if (slot) body.appendChild(para(slot.blurb, 2, undefined, 'launcher-desc launcher-featured-blurb'));
+    else if (w.description) body.appendChild(para(w.description, 2, undefined, 'launcher-desc'));
 
     const links: Array<[string, string]> = [];
     // A register-first world: its registration page leads the links.
@@ -1050,7 +1264,7 @@ export class LauncherScreen {
     } else {
       const hint = registration
         ? `New here? ${registration}`
-        : 'New here? Most worlds create your account the first time you log in.';
+        : slot ? FEATURED_NEW_PLAYER_HINT : 'New here? Most worlds create your account the first time you log in.';
       body.appendChild(para(hint, 2, this.dim, 'launcher-hint'));
     }
     d.appendChild(body);

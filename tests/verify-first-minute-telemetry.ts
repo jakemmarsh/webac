@@ -198,6 +198,7 @@ describe('WorldReporter — first_minute', () => {
     g.r.contextLostNow();
     g.r.left('disconnected');
     expect(g.events[0]).toMatchObject({ exit: 'disconnected', contextLost: true, resumed: false });
+    g.r.contextRestoredNow(); // while out of the world: the next entry starts with its graphics
     g.state.hidden = true;
     g.r.enteredWorld(true);
     run(g, 500, 16, true);
@@ -274,6 +275,7 @@ describe('WorldReporter — first_minute', () => {
     expect(g.events[0]).toMatchObject({ exit: 'closed_tab', keys: 1, firstClickMs: 2000, contextLost: true, modal: 'book', modalMs: 3000 });
     // The loss was never restored: lost for the 3 s up to the pagehide.
     expect(g.events[0]).toMatchObject({ contextRestored: false, contextLossCount: 1, restoreMs: null, lostForMs: 3000 });
+    fire('canvas:webglcontextrestored');
     g.r.enteredWorld();
     // The canvas's webglcontextrestored after a loss: restored, with the loss → restore time.
     fire('canvas:webglcontextlost');

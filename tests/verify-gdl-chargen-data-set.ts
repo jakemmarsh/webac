@@ -14,7 +14,8 @@
  * one throwaway account, minutes apart): the 1.1 array (41 skills, 40
  * trained) → 5; the same create on the 1.0 table (40 skills) → 1 (Ok). The two
  * payloads below are those exact bytes, with only the account name's digits
- * zeroed (same length).
+ * zeroed (same length). They are our own client's bytes from before it sent
+ * retail's trailing checksum (ACCharGenResult::CG_Pack @ 0x005c7200), which GDL never reads.
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { existsSync } from 'node:fs';
@@ -140,7 +141,10 @@ describe('Seedsow runs Classic Dereth 1.0 (2026-10-12)', () => {
       expect(gdlSkillVerdict(gdlUnpack(bytes(REFUSED_HEX)).skills, t11, hg)).toBe('ok');
     });
 
-    it('our builder with each era\'s table reproduces the live bytes exactly', () => {
+    it('our builder with each era\'s table reproduces the live bytes exactly, then the checksum', () => {
+      // heritage 1 + gender 1 + no headgear (-1) + attributes 330; every other summed field is 0.
+      const CHECKSUM = '4b010000';
+
       const params = (skills: number[], name: string) => ({
         accountName: 'acjsprobe00000', heritage: 1, gender: 1,
         appearance: { eyes: 0, nose: 0, mouth: 0, hairColor: 0, eyeColor: 0, hairStyle: 0, headgearStyle: 0xffffffff, headgearColor: 0,
@@ -150,8 +154,8 @@ describe('Seedsow runs Classic Dereth 1.0 (2026-10-12)', () => {
         characterSlot: 0, classId: 1, skills, name, startArea: 0,
       });
       const hg = cg.heritageGroups.get(1)!.skills;
-      expect(Buffer.from(buildCharacterCreate(params(defaultChargenSkillClasses(t11.skills, hg), 'Ditusa'))).toString('hex')).toBe(REFUSED_HEX);
-      expect(Buffer.from(buildCharacterCreate(params(defaultChargenSkillClasses(t11as10.skills, hg), 'Ribuku'))).toString('hex')).toBe(ACCEPTED_HEX);
+      expect(Buffer.from(buildCharacterCreate(params(defaultChargenSkillClasses(t11.skills, hg), 'Ditusa'))).toString('hex')).toBe(REFUSED_HEX + CHECKSUM);
+      expect(Buffer.from(buildCharacterCreate(params(defaultChargenSkillClasses(t11as10.skills, hg), 'Ribuku'))).toString('hex')).toBe(ACCEPTED_HEX + CHECKSUM);
       // The 1.0 era's served table is the real 1.0 file's.
       expect(defaultChargenSkillClasses(t11as10.skills, hg)).toEqual(defaultChargenSkillClasses(t10.skills, hg));
     });

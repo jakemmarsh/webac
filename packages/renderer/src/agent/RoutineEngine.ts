@@ -20,6 +20,7 @@ import { AgentApi, MAP_COORD_ORIGIN, parseMapCoords, type LootDecision } from '.
 import { bulkKeepReason, heldBack } from './format.ts';
 import { VtMacro, vtAttackHeight, type SpellFallback, type VtStep } from './macro/vtMacro.ts';
 import { matchMonsterRow } from './macro/combatPlan.ts';
+import { inMonsterRange, straightDist } from './macro/monsterRange.ts';
 import { autoAttackPower, powerItemsToExamine, swingElement, wieldedPair, type PowerItem } from './macro/attackPower.ts';
 import { InventoryTidy } from './macro/inventoryPlan.ts';
 import { findUst, planSalvageCombine, salvageRefusal } from './macro/salvagePlan.ts';
@@ -341,10 +342,10 @@ const COMBINE_TRIES = 40;
  * VTank's next corpse (MOSS Looting.CorpseScan SelectCorpse): among those within CORPSE_OPEN_RANGE_M,
  * the one needing the least turn to face; with none that close, the nearest (the one to walk to).
  */
-export function pickCorpse<T extends { dist: number; relBearing: number }>(corpses: T[]): T | undefined {
-  const close = corpses.filter((c) => c.dist <= CORPSE_OPEN_RANGE_M);
+export function pickCorpse<T extends { dist: number; dz?: number; relBearing: number }>(corpses: T[]): T | undefined {
+  const close = corpses.filter((c) => straightDist(c) <= CORPSE_OPEN_RANGE_M);
   const pool = close.length ? close : corpses;
-  const metric = (c: T) => (close.length ? Math.abs(c.relBearing) : c.dist);
+  const metric = (c: T) => (close.length ? Math.abs(c.relBearing) : straightDist(c));
   let best: T | undefined;
   for (const c of pool) if (!best || metric(c) < metric(best)) best = c;
   return best;
@@ -1204,8 +1205,8 @@ export class RoutineEngine {
     // the 8 around it); a 500 m one read only 120 m before (my-corpse-within, 2026-10-13).
     const within = (meters: number): AgentObject[] => (meters <= RULE_SIGHT_M && obs.nearby.length >= obs.nearbyTotal
       ? obs.nearby.filter((o) => o.dist <= meters) : this.api.nearby(meters));
-    const monsters = (names?: string[], meters = 60) => within(meters).filter((o) => o.kind === 'monster'
-      && (!names?.length || names.some((n) => o.name.toLowerCase().includes(n.toLowerCase()))));
+    const monstersWithin = (meters: number): AgentObject[] => within(meters).filter((o) => o.kind === 'monster' && inMonsterRange(o, meters)).sort((a, b) => straightDist(a) - straightDist(b));
+    const monsters = (names?: string[], meters = 60) => monstersWithin(meters).filter((o) => (!names?.length || names.some((n) => o.name.toLowerCase().includes(n.toLowerCase()))));
     switch (c.kind) {
       case 'always': return { ok: true, why: 'always' };
       case 'vital-below': case 'vital-above': {
@@ -1217,7 +1218,7 @@ export class RoutineEngine {
       case 'monster-within': case 'no-monster-within': {
         const m = monsters(c.names, c.meters);
         const ok = c.kind === 'monster-within' ? m.length > 0 : m.length === 0;
-        return { ok, why: m.length ? `${m[0].name} at ${m[0].dist} m` : `none within ${c.meters} m` };
+        return { ok, why: m.length ? `${m[0].name} at ${Math.round(straightDist(m[0]) * 10) / 10} m` : `none within ${c.meters} m` };
       }
       case 'buff-missing': {
         const on = this.facts.activeSpells().find((s) => s.name.toLowerCase() === c.spell.toLowerCase());
@@ -1250,7 +1251,7 @@ export class RoutineEngine {
       case 'monster-priority-count': {
         const rows = (this.checking ?? this.profile)?.vtank?.monsters;
         if (!rows) return { ok: false, why: 'no Monsters tab in this profile' };
-        const n = within(c.meters).filter((o) => o.kind === 'monster' && !o.dying && matchMonsterRow(rows, o, { settings: this.settings }).priority === c.priority).length;
+        const n = monstersWithin(c.meters).filter((o) => !o.dying && matchMonsterRow(rows, o, { settings: this.settings }).priority === c.priority).length;
         return { ok: n >= c.count, why: `${n} of priority ${c.priority} within ${c.meters} m` };
       }
       case 'route-distance-at-least': {
@@ -1282,7 +1283,7 @@ export class RoutineEngine {
       case 'monster-count': {
         let re: RegExp;
         try { re = new RegExp(c.pattern, 'i'); } catch { return { ok: false, why: `bad pattern /${c.pattern}/` }; }
-        const n = within(c.meters).filter((o) => o.kind === 'monster' && re.test(o.name)).length;
+        const n = monstersWithin(c.meters).filter((o) => re.test(o.name)).length;
         return { ok: n >= c.count, why: `${n} matching within ${c.meters} m` };
       }
       // Beyond VTank, Jake 2026-10-12 (beyondVtank.ts).
@@ -1527,7 +1528,7 @@ export class RoutineEngine {
       this.lootThisGuid = null;
       const at = this.api.look({ radius: 60, max: 60 }).nearby.find((o) => o.guid === guid);
       this.busy = true;
-      void this.lootOne({ guid, dist: at?.dist ?? 0 }, undefined, p)
+      void this.lootOne({ guid, dist: at?.dist ?? 0, dz: at?.dz ?? 0 }, undefined, p)
         .then((r) => this.report(`Loot this Container: ${r.message}`))
         .catch((e) => this.failed('loot', e))
         .finally(() => { this.busy = false; });
@@ -1688,13 +1689,14 @@ export class RoutineEngine {
     const chaseBars = !p.vtank && beyondSetting(st, 'SkipUnreachableMonsters');
     const aside = (o: { guid: number }): boolean => (!p.vtank && !!this.api.hazardBar(o.guid)) || (p.vtank ? !!this.vt?.setAside(o.guid)
       : (this.attackBarred.get(o.guid)?.until ?? 0) > this.now() || (chaseBars && !!this.api.meleeChaseBar(o.guid)));
-    const inRange = combat && monsters.some((o) => o.dist <= range && !aside(o));
+    const inRange = combat && monsters.some((o) => inMonsterRange(o, range) && !aside(o));
     // Read after the pass (watchCombatIdle): whom it left standing there, had it nothing to do.
     if (combat) {
-      this.fightsLeft = monsters.filter((o) => o.dist <= range && (!!o.attackingYou || !aside(o)));
-      this.leftAlone = monsters.filter((o) => o.dist <= range && !o.attackingYou && aside(o));
+      this.fightsLeft = monsters.filter((o) => inMonsterRange(o, range) && (!!o.attackingYou || !aside(o)));
+      this.leftAlone = monsters.filter((o) => inMonsterRange(o, range) && !o.attackingYou && aside(o));
     }
-    const near = combat && truthySetting(st.EnableNav) && approach > range ? monsters.filter((o) => o.dist > range && o.dist <= approach && (this.approachBarred.get(o.guid) ?? 0) <= this.now()).sort((a, b) => a.dist - b.dist)[0] : undefined;
+    // One set aside that only its height puts out of range (the floor below) is not walked to either.
+    const near = combat && truthySetting(st.EnableNav) && approach > range ? monsters.filter((o) => !inMonsterRange(o, range) && straightDist(o) <= approach && (o.dist > range || !aside(o)) && (this.approachBarred.get(o.guid) ?? 0) <= this.now()).sort((a, b) => straightDist(a) - straightDist(b))[0] : undefined;
     const buffsOn = truthySetting(st.EnableBuffing) && p.modules.buffs;
     const setDue = (): boolean => buffsOn && this.now() >= this.buffSetMisses.until && this.part(ROUTINE_PHASE.plan, () => this.buffsDue().length) > 0;
     if (navOn && truthySetting(st.NavPriorityBoost)) {
@@ -1750,7 +1752,7 @@ export class RoutineEngine {
       if (steps.length) { /* loot below */ } else if (near) {
         this.acting = `approach ${near.name}`;
         this.busy = true;
-        void this.api.walkTo(near.guid, { within: Math.max(1, range - 0.5), timeoutMs: 30_000 }).then((r) => this.noteApproach(near.guid, r)).finally(() => { this.busy = false; this.acting = null; });
+        void this.api.walkTo(near.guid, { within: RoutineEngine.approachWithin(range), timeoutMs: 30_000 }).then((r) => this.noteApproach(near.guid, r, range)).finally(() => { this.busy = false; this.acting = null; });
         return;
       }
       // A lull the macro has anyway (nothing in range, no loot, no buff due): where a server switch's yield begins.
@@ -1782,7 +1784,7 @@ export class RoutineEngine {
       // Approach: run at it until it is within Monster Range.
       this.acting = `approach ${near.name}`;
       this.busy = true;
-      void this.api.walkTo(near.guid, { within: Math.max(1, range - 0.5), timeoutMs: 30_000 }).then((r) => { this.noteApproach(near.guid, r); this.note(`approach ${near.name}: ${r.message.split('\n')[0]}`); }).finally(() => { this.busy = false; this.acting = null; });
+      void this.api.walkTo(near.guid, { within: RoutineEngine.approachWithin(range), timeoutMs: 30_000 }).then((r) => { this.noteApproach(near.guid, r, range); this.note(`approach ${near.name}: ${r.message.split('\n')[0]}`); }).finally(() => { this.busy = false; this.acting = null; });
       return;
     } else if (this.part(ROUTINE_PHASE.loot, () => this.lootUpkeep(p))) {
       return;
@@ -1807,9 +1809,20 @@ export class RoutineEngine {
   /** Monsters an approach (Approach box) found no way to: until when it isn't tried again, so the loot and the route go on. */
   private approachBarred = new Map<number, number>();
   static readonly APPROACH_BARRED_MS = 30_000;
-  private noteApproach(guid: number, r: AgentResult): void {
+  /**
+   * How near an approach walks for its monster to be in range. walkTo measures a goal of RANGED_WITHIN_M or more in a
+   * straight line, a nearer one along the ground with up to FLOOR_APART_M of height beside it, so that height is left room for.
+   */
+  static approachWithin(range: number): number {
+    const at = range - 0.5;
+    return Math.max(1, at >= AgentApi.RANGED_WITHIN_M ? at : Math.min(at, Math.sqrt(Math.max(0, range ** 2 - AgentApi.FLOOR_APART_M ** 2))));
+  }
+  private noteApproach(guid: number, r: AgentResult, range: number): void {
     for (const [g, until] of this.approachBarred) if (until <= this.now()) this.approachBarred.delete(g);
     // Stopped for a fight or by another order is no failure to get there.
+    // Beside it and its height alone keeps it out of a short Monster Range: walking there again changes nothing.
+    const o = r.ok ? this.api.nearby(range).find((x) => x.guid === guid) : undefined;
+    if (o && !inMonsterRange(o, range)) { this.approachBarred.set(guid, this.now() + RoutineEngine.APPROACH_BARRED_MS); return; }
     if (!r.ok && !r.attacked && !r.aggro && !/interrupted/.test(r.message)) this.approachBarred.set(guid, this.now() + RoutineEngine.APPROACH_BARRED_MS);
   }
 
@@ -1909,18 +1922,18 @@ export class RoutineEngine {
           void this.runMacroStep(step, p).finally(() => { this.busy = false; this.acting = null; });
           return true;
         }
-      } else if (threats.some((o) => o.dist <= range)) {
+      } else if (threats.some((o) => inMonsterRange(o, range))) {
         this.acting = 'macro';
         this.busy = true;
         void this.run([{ kind: 'attack-nearest', meters: range }], p).catch((e) => this.failed('rule', e)).finally(() => { this.busy = false; this.acting = null; });
         return true;
       }
       // Hitting you from beyond Monster Range (a caster, an archer): to within range of it, as the macro's approach.
-      const far = threats.filter((o) => o.dist > range && (!!o.attackingYou || !!o.castingAtYou)).sort((a, b) => a.dist - b.dist)[0];
+      const far = threats.filter((o) => !inMonsterRange(o, range) && (!!o.attackingYou || !!o.castingAtYou)).sort((a, b) => straightDist(a) - straightDist(b))[0];
       if (far && range > 0) {
         this.acting = `approach ${far.name}`;
         this.busy = true;
-        void this.api.walkTo(far.guid, { within: Math.max(1, range - 0.5), timeoutMs: 30_000 }).finally(() => { this.busy = false; this.acting = null; });
+        void this.api.walkTo(far.guid, { within: RoutineEngine.approachWithin(range), timeoutMs: 30_000 }).finally(() => { this.busy = false; this.acting = null; });
         return true;
       }
       // Under attack and nothing to do about it: the move can't come while it lasts, so the run goes on as with no switch
@@ -1957,7 +1970,7 @@ export class RoutineEngine {
     }
     // The route, where nothing is near enough to pull or be pulled by: a plain point's leg, or the Follow.
     const navOn = p.macro && truthySetting(st.EnableNav) && p.modules.navigation && !!this.nav && !this.nav.done && this.now() >= this.navHeldUntil;
-    const clear = !live.some((o) => o.dist <= Math.max(range, approach));
+    const clear = !live.some((o) => inMonsterRange(o, Math.max(range, approach)));
     if (navOn && clear) {
       const n = this.nav!;
       const plain = n.route.mode === 'follow' || (walksTo(n.route, n.i) && !stopsAt(n.route, n.i).length);
@@ -2000,14 +2013,14 @@ export class RoutineEngine {
    * way, a corpse its description names as your own kill that isn't looted or set aside (one the server refused a
    * while, "in use", is looted once it may be tried again, after its kill's two minutes too).
    */
-  private othersDue(nearby: ReadonlyArray<{ guid: number; kind: string; dist: number }>, reach: number): boolean {
+  private othersDue(nearby: ReadonlyArray<{ guid: number; kind: string; dist: number; dz: number }>, reach: number): boolean {
     const bs = this.loot.settings(this.settings);
     const me = this.api.self()?.name ?? '';
     const book = this.loot.book;
     const t = this.now();
-    if (!bs.lootAll && !bs.lootFellow) return nearby.some((o) => o.kind === 'corpse' && o.dist <= reach && book.isOwn(o.guid, me) && !book.skipped(o.guid, t, bs) && !this.api.hazardAtObject(o.guid));
+    if (!bs.lootAll && !bs.lootFellow) return nearby.some((o) => o.kind === 'corpse' && straightDist(o) <= reach && book.isOwn(o.guid, me) && !book.skipped(o.guid, t, bs) && !this.api.hazardAtObject(o.guid));
     const ctx = { me, fellows: this.loot.fellows(), settings: bs, now: t };
-    return nearby.some((o) => o.kind === 'corpse' && o.dist <= reach && !book.skipped(o.guid, t, bs) && !this.api.hazardAtObject(o.guid)
+    return nearby.some((o) => o.kind === 'corpse' && straightDist(o) <= reach && !book.skipped(o.guid, t, bs) && !this.api.hazardAtObject(o.guid)
       && (book.needsDescription(o.guid) || book.mayLoot(o.guid, ctx) === true));
   }
 
@@ -2015,7 +2028,7 @@ export class RoutineEngine {
   private ownDue(me: string, meters: number): boolean {
     const bs = this.loot.settings(this.settings);
     const book = this.loot.book;
-    return this.api.look({ radius: meters, max: 30 }).nearby.some((o) => o.kind === 'corpse' && book.isOwn(o.guid, me) && !book.skipped(o.guid, this.now(), bs) && !this.api.hazardAtObject(o.guid));
+    return this.api.look({ radius: meters, max: 30 }).nearby.some((o) => o.kind === 'corpse' && straightDist(o) <= meters && book.isOwn(o.guid, me) && !book.skipped(o.guid, this.now(), bs) && !this.api.hazardAtObject(o.guid));
   }
 
   /**
@@ -2497,7 +2510,7 @@ export class RoutineEngine {
     if (this.combatIdle.since < 0) this.combatIdle.since = t;
     if (this.combatIdle.said || t - this.combatIdle.since < NAV_IDLE_MS) return;
     this.combatIdle.said = true;
-    const [o, ...more] = left.sort((a, b) => (b.attackingYou ? 1 : 0) - (a.attackingYou ? 1 : 0) || a.dist - b.dist);
+    const [o, ...more] = left.sort((a, b) => (b.attackingYou ? 1 : 0) - (a.attackingYou ? 1 : 0) || straightDist(a) - straightDist(b));
     const why = p.vtank && this.vt ? this.vt.idleWhy(o.guid) : this.attackBarred.get(o.guid)?.why ?? this.api.meleeChaseBar(o.guid) ?? 'the macro planned no attack on it';
     const text = `Combat: ${o.name} is within Monster Range, but ${why} (#${o.guid.toString(16)}, ${o.dist.toFixed(1)} m${o.attackingYou ? ', hitting you' : ''}${more.length ? `; ${more.length} more with it` : ''})`;
     this.report(text, 'Warnings');
@@ -2531,7 +2544,7 @@ export class RoutineEngine {
     const obs = this.api.look({ radius: Math.max(range, 20), max: 30 });
     const me = obs.me;
     if (!me || me.dead) { this.starve.end(); return; }
-    const near = obs.nearby.filter((o) => o.kind === 'monster' && !o.dying && o.dist <= range);
+    const near = obs.nearby.filter((o) => o.kind === 'monster' && !o.dying && inMonsterRange(o, range));
     const vt = p.vtank ? (this.vt = this.vtReady()) : null;
     const w = vt ? vt.wantsAttack(p as RoutineProfile & { vtank: NonNullable<RoutineProfile['vtank']> }, st, near)
       : { on: near.filter((o) => (!!o.attackingYou || !!o.castingAtYou) && (this.attackBarred.get(o.guid)?.until ?? 0) <= this.now()), onFellow: [], row: '' };
@@ -2567,7 +2580,7 @@ export class RoutineEngine {
     idle.said = true;
     // By reason, the nearest first; its seconds left out, or no two stands would read the same.
     const by = new Map<string, AgentObject[]>();
-    for (const o of [...alone].sort((a, b) => a.dist - b.dist)) {
+    for (const o of [...alone].sort((a, b) => straightDist(a) - straightDist(b))) {
       const why = (p.vtank && this.vt ? this.vt.idleWhy(o.guid) : this.attackBarred.get(o.guid)?.why ?? this.api.meleeChaseBar(o.guid) ?? 'the macro planned no attack on it')
         .replace(/ for \d+ s more/, ' for now');
       by.set(why, [...(by.get(why) ?? []), o]);
@@ -2611,7 +2624,7 @@ export class RoutineEngine {
   private watchComponentsOut(p: RoutineProfile, left: readonly AgentObject[]): boolean {
     const vt = p.vtank ? this.vt : null;
     if (this.busy || !vt) return false;
-    const short = left.map((o) => ({ o, s: vt.spellShort(o.guid) })).sort((a, b) => (b.o.attackingYou ? 1 : 0) - (a.o.attackingYou ? 1 : 0) || a.o.dist - b.o.dist);
+    const short = left.map((o) => ({ o, s: vt.spellShort(o.guid) })).sort((a, b) => (b.o.attackingYou ? 1 : 0) - (a.o.attackingYou ? 1 : 0) || straightDist(a.o) - straightDist(b.o));
     const first = short[0];
     if (!first?.s) return false;
     const missing = first.s.missing;
@@ -2829,7 +2842,7 @@ export class RoutineEngine {
    * through the rules, and the corpse book learns how it went. The macro's looting and VirindiTank's
    * "Loot this Container" hotkey (lootThis) both come here.
    */
-  private async lootOne(corpse: { guid: number; dist: number; name?: string }, kill: { looted?: boolean } | undefined, p: RoutineProfile): Promise<AgentResult> {
+  private async lootOne(corpse: { guid: number; dist: number; dz?: number; name?: string }, kill: { looted?: boolean } | undefined, p: RoutineProfile): Promise<AgentResult> {
     const st = this.settings;
     const bs = this.loot.settings(st);
     const book = this.loot.book;
@@ -2837,7 +2850,7 @@ export class RoutineEngine {
     // The macro walks to within CorpseApproachRange-Min first, then opens it (MOSS CorpseApproach).
     if (p.macro) {
       const min = Math.max(0.5, Number(st['CorpseApproachRange-Min']) || 0);
-      if (corpse.dist > min) await this.api.walkTo(corpse.guid, { within: min, timeoutMs: 30_000 });
+      if (straightDist(corpse) > min) await this.api.walkTo(corpse.guid, { within: min, timeoutMs: 30_000 });
     }
     // Each item goes through the loot rules, first match wins. A rule on value, burden or appraisal
     // text examines the item first (an Appraise, as a player would); name- and type-only rules don't.
@@ -2968,7 +2981,7 @@ export class RoutineEngine {
   private async pull(a: Extract<RoutineAction, { kind: 'pull' }>): Promise<AgentResult> {
     let re: RegExp;
     try { re = new RegExp(a.pattern, 'i'); } catch { return { ok: false, message: `bad pattern /${a.pattern}/` }; }
-    const m = this.api.look({ radius: a.meters ?? 60, max: 60 }).nearby.find((o) => o.kind === 'monster' && !o.dying && re.test(o.name));
+    const m = this.api.look({ radius: a.meters ?? 60, max: 60 }).nearby.filter((o) => o.kind === 'monster' && !o.dying && re.test(o.name) && inMonsterRange(o, a.meters ?? 60)).sort((x, y) => straightDist(x) - straightDist(y))[0];
     if (!m) return { ok: false, message: `nothing matching /${a.pattern}/ within ${a.meters ?? 60} m`, idle: true };
     const since = this.api.currentSeq();
     const r = this.api.attack(m.guid, { far: true, ...this.leashStayNear() }); // a routine's targets are its rules' (no floor refusal)
@@ -3073,11 +3086,11 @@ export class RoutineEngine {
       case 'attack-nearest': {
         const obs = this.api.look({ radius: a.meters ?? 60, max: 30 });
         // A VirindiTank Monsters row with priority -1 means leave that one alone, whoever asks.
-        const ignored = (o: { guid: number; name: string; dist: number; relBearing: number }) => !!p.vtank && matchMonsterRow(p.vtank.monsters, o, { settings: this.settings }).priority < 0;
+        const ignored = (o: { guid: number; name: string; dist: number; dz?: number; relBearing: number }) => !!p.vtank && matchMonsterRow(p.vtank.monsters, o, { settings: this.settings }).priority < 0;
         // SkipUnreachableMonsters, as the macro: hand to hand, not one only the long way round, a storey off or away from your
         // fellow reaches (AgentApi.meleeChaseBar; the stream's 2026-10-18 03:16Z chases up Mountain Keep's floors).
         const skipFar = beyondSetting(this.settings, 'SkipUnreachableMonsters');
-        const fit = obs.nearby.filter((o) => o.kind === 'monster' && !o.dying && !ignored(o) && this.holdOk(o) && this.switchOk(o) && (!a.names?.length || a.names.some((n) => o.name.toLowerCase().includes(n.toLowerCase()))) && !(skipFar && this.api.meleeChaseBar(o.guid)) && (o.guid === this.handPick || !this.api.hazardBar(o.guid)));
+        const fit = obs.nearby.filter((o) => o.kind === 'monster' && !o.dying && !ignored(o) && this.holdOk(o) && this.switchOk(o) && (!a.names?.length || a.names.some((n) => o.name.toLowerCase().includes(n.toLowerCase()))) && !(skipFar && this.api.meleeChaseBar(o.guid)) && (o.guid === this.handPick || !this.api.hazardBar(o.guid)) && inMonsterRange(o, a.meters ?? 60)).sort((x, y) => straightDist(x) - straightDist(y));
         // One your last bolts did nothing to only when there is no other (the cast at it steps aside first: AgentApi.castAttack).
         for (const [g, b] of this.attackBarred) if (b.until <= this.now()) this.attackBarred.delete(g);
         const open = fit.filter((o) => !this.attackBarred.has(o.guid));
@@ -3148,7 +3161,7 @@ export class RoutineEngine {
         const wanted = new Set(pending.map((k) => `Corpse of ${k.name}`));
         // Every corpse in reach, then the ones to try now: a kill's by name, the others with those options, and your own
         // kill by its description whatever the options (set aside a while, "in use", it is still yours to loot after).
-        const corpses = () => this.api.look({ radius: a.meters ?? 20, max: 30 }).nearby.filter((o) => o.kind === 'corpse');
+        const corpses = () => this.api.look({ radius: a.meters ?? 20, max: 30 }).nearby.filter((o) => o.kind === 'corpse' && straightDist(o) <= (a.meters ?? 20));
         const tryNow = (all: ReturnType<typeof corpses>) => all.filter((o) => !book.skipped(o.guid, now(), bs) && (wanted.has(o.name) || others || book.isOwn(o.guid, meName)));
         let all = corpses();
         // A fresh kill's corpse appears a second or two after the death: waited for only while it isn't there at all
@@ -3213,7 +3226,7 @@ export class RoutineEngine {
         // The nearest by that name the corpse book hasn't set aside (looted, refused: a rule that keeps firing must not
         // ask the server for a corpse it just refused, every few seconds).
         const want = a.name.trim().toLowerCase();
-        const named = this.api.look({ radius: a.meters ?? 40, max: 60 }).nearby.filter((o) => o.kind === 'corpse' && o.name.toLowerCase() === want).sort((x, y) => x.dist - y.dist);
+        const named = this.api.look({ radius: a.meters ?? 40, max: 60 }).nearby.filter((o) => o.kind === 'corpse' && o.name.toLowerCase() === want && straightDist(o) <= (a.meters ?? 40)).sort((x, y) => straightDist(x) - straightDist(y));
         const bs = this.loot.settings(this.settings);
         const c = named.find((o) => !this.loot.book.skipped(o.guid, this.now(), bs));
         if (!c) return { ok: true, message: named.length ? `${a.name}: set aside (looted, or the server refused it a moment ago)` : `no ${a.name} within ${a.meters ?? 40} m`, idle: true };

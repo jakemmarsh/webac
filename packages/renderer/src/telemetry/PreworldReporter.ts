@@ -416,6 +416,8 @@ export interface PreworldEvent {
   prerendered?: true;
   /** OBS.visit-source — the visit's source token (VisitSource.ts), on the page's first report only. */
   src?: string;
+  /** UX.launcher-simple-select — the launcher A/B token (launcherViewTest.ts), on every report once the launcher has drawn it. */
+  lv?: 'short' | 'full' | 'short-all';
   /**
    * OBS.dm-stall-diagnostics — 'dropped', when the session went silent or its
    * socket closed: the connection's NetDiagnostics, bounded (@ac/network
@@ -782,6 +784,10 @@ export class PreworldReporter {
     this.bid = typeof opts.browserId === 'string' && BROWSER_ID_PATTERN.test(opts.browserId) ? opts.browserId : null;
     this.source = typeof opts.source === 'string' && VISIT_SOURCE_PATTERN.test(opts.source) ? opts.source : null;
   }
+
+  private launcherView: 'short' | 'full' | 'short-all' | null = null;
+  /** UX.launcher-simple-select — the launcher's A/B token; every later report carries it as `lv`. */
+  setLauncherView(token: 'short' | 'full' | 'short-all'): void { this.launcherView = token; }
 
   /** OBS.login-refusal-identity — this page's AccountTabGuard id (the guard is made after the reporter). */
   setTabId(id: string | null): void {
@@ -1509,6 +1515,7 @@ export class PreworldReporter {
       ...((withStream || screen === 'boot') && this.streams.size > 0 ? { stream: [...this.streams.values()].map((r) => ({ ...r })) } : {}),
       ...((withStream || screen === 'boot') && this.streamsOpen.size > 0 ? { streamOpen: this.streamOpenSnapshot(at) } : {}),
       ...(this.source ? { src: this.source } : {}),
+      ...(this.launcherView ? { lv: this.launcherView } : {}),
       ...(f.net ? { net: f.net } : {}),
       ...(f.heritage !== undefined ? { heritage: f.heritage } : {}),
       ...(outcome === 'handover' ? { handoverMs: f.handoverMs, reason: f.reason, path: f.path, ...(f.yieldedMs !== undefined ? { yieldedMs: f.yieldedMs } : {}), ...(f.blockers ? { blockers: f.blockers } : {}) } : {}),

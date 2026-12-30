@@ -42,12 +42,6 @@ describe('FAITHFUL.539 — acDebug trade helpers', () => {
     expect(block).toMatch(/buildAddToTradePayload\(itemGuid, slot\)/);
   });
 
-  it('declares tradeAccept helper with 28-byte payload (server discards)', () => {
-    const block = MAIN.match(/tradeAccept: \(\) => \{[\s\S]+?GameActionType\.AcceptTrade[\s\S]+?\},/)?.[0] ?? '';
-    expect(block.length).toBeGreaterThan(50);
-    expect(block).toMatch(/new BinaryWriter\(28\)/);
-  });
-
   it('declares empty-payload helpers for decline/reset/close', () => {
     expect(MAIN).toMatch(/tradeDecline: \(\) => \{[\s\S]+?GameActionType\.DeclineTrade,[\s\S]+?new Uint8Array\(0\)/);
     expect(MAIN).toMatch(/tradeReset: \(\) => \{[\s\S]+?GameActionType\.ResetTrade,[\s\S]+?new Uint8Array\(0\)/);

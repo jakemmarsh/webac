@@ -1023,6 +1023,8 @@ export class WorldReporter {
   private lostNoticeShown = false;
   private lostProbe: LostProbe | null = null;
   private lostNoticeReload = false;
+  /** A loss before the world (character select, creation) with no restore yet, and whether its notice went up: the entry starts with it. */
+  private lostBefore: { shown: boolean; probe: LostProbe | null } | null = null;
   private frames = 0;
   private worldFrames = 0;
   private lastFrameAt: number | null = null;
@@ -1245,9 +1247,10 @@ export class WorldReporter {
     this.lossSamples = [];
     this.c2dAtTick = null;
     this.lossC2dBase = null;
-    this.lostNoticeShown = false;
-    this.lostProbe = null;
+    this.lostNoticeShown = this.lostBefore?.shown ?? false;
+    this.lostProbe = this.lostBefore?.probe ?? null;
     this.lostNoticeReload = false;
+    if (this.lostBefore) { this.contextLost = true; this.contextLossCount = 1; this.contextLostAt = at; }
     this.frames = 0;
     this.worldFrames = 0;
     this.lastFrameAt = null;
@@ -1446,6 +1449,7 @@ export class WorldReporter {
 
   /** The WebGL context was lost. */
   contextLostNow(): void {
+    this.lostBefore = { shown: false, probe: null };
     if (this.enterAt === null) return;
     this.contextLost = true;
     this.contextLossCount++;
@@ -1475,6 +1479,7 @@ export class WorldReporter {
 
   /** The WebGL context came back (webglcontextrestored): the latest loss in this session was restored. */
   contextRestoredNow(): void {
+    this.lostBefore = null;
     if (this.enterAt === null || this.contextLostAt === null || this.contextRestoredAt !== null) return;
     this.contextRestoredAt = this.now();
     if (this.contextLossEntry) this.contextLossEntry.restoreMs = count(this.contextRestoredAt - this.contextLostAt, SESSION_CAP_MS);
@@ -1556,9 +1561,11 @@ export class WorldReporter {
    * new WebGL 2 context could be made at that moment, 'ok' or why not (a LOST_PROBES token).
    */
   lostNoticeShownNow(probe?: string | null): void {
+    const how = (LOST_PROBES as readonly string[]).includes(probe ?? '') ? probe as LostProbe : null;
+    if (this.lostBefore) this.lostBefore = { shown: true, probe: how };
     if (this.enterAt === null) return;
     this.lostNoticeShown = true;
-    this.lostProbe = (LOST_PROBES as readonly string[]).includes(probe ?? '') ? probe as LostProbe : null;
+    this.lostProbe = how;
   }
 
   /** BUG.webgl-lost-no-notice — the player pressed the notice's Reload (the pagehide's report carries it). */

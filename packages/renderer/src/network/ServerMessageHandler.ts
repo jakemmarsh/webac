@@ -758,7 +758,7 @@ export interface ServerMessageHandlers {
   onCommunicationTransientString?: HandlerFn<TransientStringData>;
 
   // Trade negotiation (player↔player). Per ACE GameEvent*Trade.cs.
-  onRegisterTrade?: HandlerFn<{ initiatorGuid: number; partnerGuid: number }>;
+  onRegisterTrade?: HandlerFn<{ initiatorGuid: number; partnerGuid: number; stamp: number }>;
   onAddToTrade?: HandlerFn<{ objectGuid: number; tradeSide: number; slot: number }>;
   onAcceptTradeEvt?: HandlerFn<{ whoAcceptedGuid: number }>;
   onDeclineTradeEvt?: HandlerFn<{ whoDeclinedGuid: number }>;
@@ -2368,10 +2368,10 @@ export class ServerMessageHandler {
       // ── Trade negotiation events ─────────────────────────────────
       // Wire formats from reference/ACE/Source/ACE.Server/Network/GameEvent/Events/GameEvent*Trade*.cs
       case GameEventType.RegisterTrade: {
-        // initiatorGuid u32 + partnerGuid u32 + 0L (8 bytes pad)
+        // initiatorGuid u32 + partnerGuid u32 + stamp f64 (GDLE's clock; ACE writes 0), which AcceptTrade sends back
         const initiatorGuid = r.readUInt32();
         const partnerGuid = r.readUInt32();
-        this.handlers.onRegisterTrade?.({ initiatorGuid, partnerGuid });
+        this.handlers.onRegisterTrade?.({ initiatorGuid, partnerGuid, stamp: r.remaining >= 8 ? r.readFloat64() : 0 });
         break;
       }
       case GameEventType.AddToTrade: {

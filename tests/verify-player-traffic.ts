@@ -100,4 +100,22 @@ describe('player-traffic.py --json (the /player-count skill)', () => {
     ]);
     expect(raw).not.toMatch(/\d+\.\d+\.\d+\.\d+/);
   });
+
+  it('the launcher A/B test: first-time browsers by the screen shown, tried a server, entered, opened the whole list', () => {
+    const { json, raw } = report([
+      // short group: A left from the server screen, B opened the whole list and entered
+      pre('2026-12-30T10:00:00.000Z', '5.5.5.1', 'page_left', 'screen="server-select" lv="short"'),
+      pre('2026-12-30T10:01:00.000Z', '5.5.5.2', 'page_hidden', 'screen="server-select" lv="short"'),
+      pre('2026-12-30T10:02:00.000Z', '5.5.5.2', 'char_list', 'lv="short-all"'),
+      pre('2026-12-30T10:03:00.000Z', '5.5.5.2', 'enter_ok', `era="eor" server="${COLDEVE}" lv="short-all"`),
+      // full group: C was refused (tried, never entered); D carries no token (a returning player): in neither group
+      pre('2026-12-30T11:00:00.000Z', '5.5.5.3', 'login_refused', 'lv="full"'),
+      pre('2026-12-30T11:01:00.000Z', '5.5.5.4', 'char_list'),
+    ]);
+    expect(json.launcherTest).toEqual([
+      { group: 'short', visitors: 2, tried: 1, entered: 1, openedAll: 1 },
+      { group: 'full', visitors: 1, tried: 1, entered: 0, openedAll: 0 },
+    ]);
+    expect(raw).not.toMatch(/5\.5\.5\./);
+  });
 });

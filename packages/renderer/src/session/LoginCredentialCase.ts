@@ -38,7 +38,7 @@
  * is stored, never the password or anything derived from it; capped, with a
  * 180-day expiry. Worlds whose rule is 'verbatim' (ACE) never touch it.
  */
-import { retailLowercase, type LoginProfile, type PasswordCase } from '@ac/network';
+import { retailLowercase, type LoginProfile, type PasswordCase, type PasswordTail } from '@ac/network';
 
 /** Emulators ThwargLauncher launches as "-a user:password" (GameLauncher.cs). */
 export const LOWERCASE_PASSWORD_EMUS: ReadonlySet<string> = new Set(['GDL', 'GDLE']);
@@ -184,6 +184,16 @@ export class LoginCaseMemory {
 export function passwordCaseFor(login: Pick<LoginProfile, 'authStyle'>, emu: string | null | undefined): PasswordCase {
   if (login.authStyle === 'account-colon-password') return 'lower';
   return emu && LOWERCASE_PASSWORD_EMUS.has(emu.toUpperCase()) ? 'lower' : 'verbatim';
+}
+
+/**
+ * BUG.login-password-tail — what follows the password on the wire for the
+ * launcher world's emulator: zeros on GDL / GDLE, retail's exact bytes on
+ * every other listed world, undefined (both, alternating) when it is unknown.
+ */
+export function passwordTailFor(emu: string | null | undefined): PasswordTail | undefined {
+  if (!emu) return undefined;
+  return LOWERCASE_PASSWORD_EMUS.has(emu.toUpperCase()) ? 'zeroed' : 'exact';
 }
 
 /**

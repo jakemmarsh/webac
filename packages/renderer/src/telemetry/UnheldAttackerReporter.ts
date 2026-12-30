@@ -30,7 +30,8 @@ export const MAX_UNHELD_EVENTS = 10;
  * attacker at the new place is reported by its next blow.
  * The page reads both messages on its own clock, so one running behind the server can stall between the delete and the
  * blow: a name the server deleted gets that lag on top (OBS.attacker-unheld-ace-released, Coldeve 2026-12-29: four hits
- * 2.1-6.1 s after the delete, on a page stalling 2-7 s).
+ * 2.1-6.1 s after the delete, on a page stalling 2-7 s). A blow after a teleport gets the same lag (Coldeve 2026-12-30:
+ * an Olthoi's swing 2.56 s after its last placement, 37 km off, on a page 0.65 s behind).
  */
 export const UNHELD_SETTLE_MS = 2_000;
 
@@ -159,7 +160,7 @@ export class UnheldAttackerReporter {
       const x = this.opts.context(), at = c.nearestLost;
       const settle = UNHELD_SETTLE_MS + (c.goneBy === 'server' ? x.pace?.pageLagMs ?? 0 : 0);
       if (c.goneMs !== null && c.goneMs < settle) return false;
-      if (x.sincePortalMs !== null && x.sincePortalMs < UNHELD_SETTLE_MS) return false;
+      if (x.sincePortalMs !== null && x.sincePortalMs < UNHELD_SETTLE_MS + (x.pace?.pageLagMs ?? 0)) return false;
       this.saidAt.set(key, now);
       this.sent++;
       const ev: UnheldAttackerEvent = {

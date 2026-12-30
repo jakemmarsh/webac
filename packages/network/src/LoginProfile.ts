@@ -33,11 +33,25 @@ export type WireProtocol = 'eor' | 'ac1999';
  */
 export type PasswordCase = 'verbatim' | 'lower';
 
+/**
+ * BUG.login-password-tail — what follows the password in an auth type 2
+ * LoginRequest. Retail ends the request at its last character
+ * (NetAuthenticator::CGrowBuffer::StreamPack @ 00540780: the length, then the
+ * bytes, no padding), and ACE's rewritten network code (draft PR 4620) ignores
+ * a request with anything after it. GDLE reads the password up to the first
+ * NUL (Network.cpp AuthenticateUserQuery) and needs a zero there. 'exact' =
+ * retail's bytes; 'zeroed' = one to four zeros, up to a dword. Absent = the
+ * server's kind is unknown (Custom…, a URL login): zeroed first, exact on
+ * every other resend.
+ */
+export type PasswordTail = 'exact' | 'zeroed';
+
 export interface LoginProfile {
   clientVersion: string;
   authStyle: AuthStyle;
   protocol?: WireProtocol;
   passwordCase?: PasswordCase;
+  passwordTail?: PasswordTail;
 }
 
 /** End of retail: what ACE and GDLE expect, and what we always sent before profiles. */

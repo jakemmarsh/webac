@@ -36,7 +36,7 @@ import {
 import type { GameMessageGroup } from '../GameMessageGroup.js';
 import { EOR_LOGIN_PROFILE, loginWireCredentials, type LoginProfile } from '../LoginProfile.js';
 import {
-  deserializeMessage, parseCharacterCreateResponse, parseCharacterRestoreResponse, parseCreateObject, parseServerName,
+  buildCharacterLogOff, deserializeMessage, parseCharacterCreateResponse, parseCharacterRestoreResponse, parseCreateObject, parseServerName,
 } from '../MessageSerializer.js';
 import { GameMessageOpcode } from '../GameMessageOpcode.js';
 import { ISAAC } from '../ISAAC.js';
@@ -619,7 +619,7 @@ export class Connection1999 implements NetConnection {
   }
 
   sendCharacterLogOff(): void {
-    this.sendMessage(new Uint8Array([0x53, 0xf6, 0, 0]));
+    this.sendMessage(buildCharacterLogOff(0)); // the adapter names the character (Player1999.ts)
   }
 
   /** AGENT.hosted-mcp-connector — as ClientConnection.sendBridgeText. */

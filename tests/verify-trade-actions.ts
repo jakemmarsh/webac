@@ -8,10 +8,9 @@
  *   reference/ACE/Source/ACE.Server/Network/GameAction/Actions/GameActionCloseTradeNegotiations.cs
  *   reference/ACE/Source/ACE.Server/Network/GameAction/Actions/GameActionAddToTrade.cs
  *
- * AcceptTrade reads 28 bytes of payload (and discards them all). The wire format
- * MUST match exactly even though the server ignores the values, because that's
- * what the original AC client sends and any deviation could trip a non-ACE
- * server. The other four are no-payload or 8-byte payloads.
+ * AcceptTrade: ACE reads the first 28 bytes (and discards them all); retail sends
+ * the two item lists after them (Trade::Pack @ 005b9ff0), and so do we.
+ * The other four are no-payload or 8-byte payloads.
  */
 import { describe, it, expect } from 'vitest';
 import {
@@ -21,50 +20,31 @@ import {
   GameMessageOpcode,
   serializeGameAction,
   deserializeMessage,
+  buildAcceptTradePayload,
   buildJumpActionPayload,
 } from '@ac/network';
 
-function buildAcceptTradePayload(
-  partnerGuid: number,
-  tradeStamp: number,
-  tradeStatus: number,
-  initiatorGuid: number,
-  initiatorAccepts: boolean,
-  partnerAccepts: boolean,
-): Uint8Array {
-  const w = new BinaryWriter(28);
-  w.writeUInt32(partnerGuid);
-  w.writeFloat64(tradeStamp);
-  w.writeUInt32(tradeStatus);
-  w.writeUInt32(initiatorGuid);
-  w.writeUInt32(initiatorAccepts ? 1 : 0);
-  w.writeUInt32(partnerAccepts ? 1 : 0);
-  return w.toBuffer();
-}
+const ACCEPT = {
+  partnerGuid: 0x80001234, tradeStamp: 1234567.89, tradeStatus: 2, selfInitiated: true, partnerAccepted: false,
+  selfItems: [0x80005678], partnerItems: [],
+};
 
 describe('Trade GameAction wire format (ACE-anchored)', () => {
-  it('AcceptTrade payload is exactly 28 bytes and round-trips ACE field layout', () => {
-    const payload = buildAcceptTradePayload(0x80001234, 1234567.89, 7, 0x80005678, true, false);
-    expect(payload.length).toBe(28);
-
-    // Reader mirrors ACE GameActionAcceptTrade.Handle:
-    //   uint partnerGuid; double tradeStamp; uint tradeStatus;
-    //   uint initiatorGuid; bool initiatorAccepts; bool partnerAccepts;
+  it('AcceptTrade: the 28 bytes ACE reads, then the two item lists', () => {
+    const payload = buildAcceptTradePayload(ACCEPT);
+    expect(payload.length).toBe(28 + 4 + 8 + 4);
     const r = new BinaryReader(payload);
     expect(r.readUInt32()).toBe(0x80001234);
     expect(r.readFloat64()).toBeCloseTo(1234567.89, 5);
-    expect(r.readUInt32()).toBe(7);
-    expect(r.readUInt32()).toBe(0x80005678);
-    expect(r.readUInt32()).toBe(1);
-    expect(r.readUInt32()).toBe(0);
+    expect(Array.from({ length: 8 }, () => r.readUInt32())).toEqual([2, 1, 1, 0, 1, 0x80005678, 0, 0]);
     expect(r.remaining).toBe(0);
   });
 
   it('serializeGameAction(AcceptTrade) wraps payload in GameAction envelope', () => {
-    const payload = buildAcceptTradePayload(0x12345678, 0, 0, 0x12345678, true, true);
+    const payload = buildAcceptTradePayload({ ...ACCEPT, selfItems: [] });
     const msg = serializeGameAction(42, GameActionType.AcceptTrade, payload);
     // Envelope: opcode u32 + sequence u32 + actionType u32 + payload
-    expect(msg.length).toBe(12 + 28);
+    expect(msg.length).toBe(12 + 36);
 
     const parsed = deserializeMessage(msg);
     expect(parsed.type).toBe('action');
@@ -72,7 +52,7 @@ describe('Trade GameAction wire format (ACE-anchored)', () => {
     expect(parsed.opcode).toBe(GameMessageOpcode.GameAction);
     expect(parsed.sequence).toBe(42);
     expect(parsed.actionType).toBe(GameActionType.AcceptTrade);
-    expect(parsed.payload.length).toBe(28);
+    expect(parsed.payload.length).toBe(36);
   });
 
   it('DeclineTrade has zero-length payload', () => {
@@ -123,25 +103,12 @@ describe('Trade GameAction wire format (ACE-anchored)', () => {
   });
 });
 
-describe('Final no-handler outbound stubs (FAITHFUL.48)', () => {
-  // These enum values exist on the wire but have no ACE handler file.
-  // Wiring them anyway gives the client a 100% outbound surface — server
-  // ignores the message but the client can still emit it byte-correctly.
-  const noPayload = (actionType: number, hex: number) => {
-    const msg = serializeGameAction(1, actionType);
-    const parsed = deserializeMessage(msg);
-    if (parsed.type !== 'action') throw new Error('expected action');
-    expect(parsed.actionType).toBe(hex);
-    expect(parsed.payload.length).toBe(0);
-  };
-
-  it('AbuseLogRequest + DoMovementCommand + StopMovementCommand + TurnTo + 2 plugin responses: zero-payload', () => {
-    noPayload(GameActionType.AbuseLogRequest, 0x0140);
-    noPayload(GameActionType.QueryPluginListResponse, 0x02AF);
-    noPayload(GameActionType.QueryPluginResponse, 0x02B2);
-    noPayload(GameActionType.DoMovementCommand, 0xF61E);
-    noPayload(GameActionType.TurnTo, 0xF649);
-    noPayload(GameActionType.StopMovementCommand, 0xF661);
+describe('Actions without an ACE handler keep retail\'s ids (FAITHFUL.48)', () => {
+  it('AbuseLogRequest, the two plugin responses and the three old movement actions', () => {
+    expect([
+      GameActionType.AbuseLogRequest, GameActionType.QueryPluginListResponse, GameActionType.QueryPluginResponse,
+      GameActionType.DoMovementCommand, GameActionType.TurnTo, GameActionType.StopMovementCommand,
+    ]).toEqual([0x0140, 0x02AF, 0x02B2, 0xF61E, 0xF649, 0xF661]);
   });
 });
 

@@ -522,6 +522,11 @@ export interface ArrivalContext { cell: number | null; nearObjects: number; obje
  * - `resume`: `[ms, m]` since held keys took control back by themselves after a server motion, with no MoveToState since;
  *   null: no such run. `resumeMts`: the same reading at the last MoveToState, when that one ended such a run: a force the
  *   MoveToState itself drew has `resume` null and this set.
+ * - `jump` (TELEM.blip-jump-skill, 2026-12-30): what that Jump was launched with, `[Jump skill, load (1 = 100 %), power 0-1,
+ *   height m the formula gives (GetJumpHeight), highest m the body has been above its take-off]`. null: no Jump since the
+ *   arrival. ACE puts a player back who is over 10 m above the last ground it was told, over 1 s after a jump, with Jump
+ *   under 1000 (Player_Tick.cs:459), where the formula stays under 10 m: skill under 1000 with a height over 10 m would
+ *   be our fault, a reached height well past the formula's a climb up a slope in the air.
  * - `castMs`: ms since the last spell cast sent.
  * - `stood` / `stoodMs` / `stoodAgo` (TELEM.unasked-move-stood-why): the last run of frames (300 ms or more) in which our
  *   body stood though its movement commands asked it to move: why (StandLedger: cause letter + ms, largest first), how
@@ -751,6 +756,8 @@ interface SentContact {
   /** TELEM.unasked-move-mts-source — its caller, and whether no AutonomousPosition had gone since the arrival. */
   mtsVia: MtsVia | null; mtsFirst: boolean | null;
   jumpAt: number | null;
+  /** TELEM.blip-jump-skill — see UNASKED_MOVE `jump`. */
+  jump: JumpLaunch | null;
   /** TELEM.unasked-move-server-drift */
   apPoint: SentPoint | null;
   mtsCmd: string | null; mtsPrevCmd: string | null; mtsPrevAt: number | null;
@@ -780,6 +787,8 @@ export function velocitySize(x: number | undefined, y: number | undefined, z: nu
   const v = Math.hypot(x, y, z);
   return Number.isFinite(v) ? v : null;
 }
+/** TELEM.blip-jump-skill — a Jump's inputs, the formula's height (m), and how high (m) over the take-off the body has been in it. */
+export interface JumpLaunch { skill: number; load: number; power: number; height: number; reached: () => number | null }
 /** TELEM.unasked-move-echo-trail */
 export type OwnMoveEntry = [type: number, ms: number, toM: number | null, end: MoveToEnd | null, endMs: number | null, movedM: number | null];
 export type EchoEntry = [ms: number, d: number | null, dz: number | null, ap: number | null];
@@ -796,7 +805,7 @@ const degreesRight = (facing: number | null | undefined, h: number | null | unde
   if (typeof facing !== 'number' || typeof h !== 'number' || !Number.isFinite(facing) || !Number.isFinite(h)) return null;
   return Math.round((wrapPi(facing - h) * 180) / Math.PI) + 0;
 };
-const noSends = (): SentContact => ({ cell: null, z: null, apAt: null, apContact: null, groundAt: null, groundZ: null, mtsAt: null, mtsPoint: null, mtsVia: null, mtsFirst: null, jumpAt: null, apPoint: null, mtsCmd: null, mtsPrevCmd: null, mtsPrevAt: null, mtsPrev2Cmd: null, mtsPrev2At: null, mtsPrevPoint: null, resumeMts: null, motion: null, mtsHeadings: [null, null, null], apHeading: null, stanceAt: null, mtsTimes: [], apTimes: [], leadTimes: [], path: [], pathTimes: [], bodyMovedAt: null, smType: null, smFwd: null, smAt: null, castAt: null });
+const noSends = (): SentContact => ({ cell: null, z: null, apAt: null, apContact: null, groundAt: null, groundZ: null, mtsAt: null, mtsPoint: null, mtsVia: null, mtsFirst: null, jumpAt: null, jump: null, apPoint: null, mtsCmd: null, mtsPrevCmd: null, mtsPrevAt: null, mtsPrev2Cmd: null, mtsPrev2At: null, mtsPrevPoint: null, resumeMts: null, motion: null, mtsHeadings: [null, null, null], apHeading: null, stanceAt: null, mtsTimes: [], apTimes: [], leadTimes: [], path: [], pathTimes: [], bodyMovedAt: null, smType: null, smFwd: null, smAt: null, castAt: null });
 const finiteSentPoint = (q: SentPoint | null): q is SentPoint => !!q && Number.isFinite(q.x) && Number.isFinite(q.y) && Number.isFinite(q.z);
 /** The 3-D distance (m) between two server-frame points: `dist` and `mtsDist` of `portal_unasked_move`. null: one is unknown. */
 export function sentDistance(a: SentPoint | null, b: SentPoint | null): number | null {
@@ -1244,6 +1253,8 @@ export interface PortalUnaskedMoveEvent extends Ids {
   mtsMs: number | null;
   mtsDist: number | null;
   jumpMs: number | null;
+  /** TELEM.blip-jump-skill — [skill, load, power, formula height, height reached]. */
+  jump: [number, number, number, number, number | null] | null;
   /** TELEM.unasked-move-mts-source — that MoveToState's z minus the last position sent's (m), its caller, and whether it went before any AutonomousPosition since the arrival; null = none. */
   mtsDz: number | null;
   mtsVia: MtsVia | null;
@@ -1949,6 +1960,7 @@ export class PortalUseReporter {
       mtsMs: since(s.mtsAt),
       mtsDist: mtsDist === null ? null : m(mtsDist),
       jumpMs: since(s.jumpAt),
+      jump: s.jump ? [Math.round(s.jump.skill), Math.round(s.jump.load * 100) / 100, Math.round(s.jump.power * 100) / 100, m(s.jump.height), dOrNull(s.jump.reached())] : null,
       mtsDz: finiteSentPoint(s.mtsPoint) && finiteSentPoint(from) ? m(s.mtsPoint.z - from.z) : null,
       mtsVia: s.mtsVia,
       mtsFirst: s.mtsFirst,
@@ -2055,6 +2067,8 @@ export class PortalUseReporter {
     this.sends.motion = typeof motion === 'number' && Number.isFinite(motion) ? (motion >>> 0) & 0xffff : null;
   }
 
+  /** TELEM.blip-jump-skill — what the Jump just sent was launched with (main.ts, right after its actionSent). */
+  jumped(launch: JumpLaunch): void { this.sends.jump = launch; }
   /** TELEM.unasked-move-body-trail — where our body is, every frame (main.ts, after its movement). */
   bodyAt(x: number, y: number, heading: number): void { this.trail.sample(this.now(), x, y, heading); this.stickLedger.bodyAt(x, y); }
   /** TELEM.unasked-move-stick — our body is held to a target from here (PlayerSticky); the guid only looks up its places. */

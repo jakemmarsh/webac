@@ -10,7 +10,7 @@ import { addCreatureObstacles, creatureBlockRadius, blocksLocalPlayer, partArray
 import type { ObjectPhysicsModel } from './ObjectCollision.js';
 import { DungeonCollision, type LandPath } from './DungeonCollision.js';
 import { MoveToManager, performServerMovement, type MoveToHost } from '../controllers/MoveToManager.js';
-import { RemotePhysicsObject, RETAIL_STICKY, type StickyRules, type RemotePhysicsEnv, type SequenceStepInfo } from './RemotePhysics.js';
+import { FLOOR_Z, RemotePhysicsObject, RETAIL_STICKY, type StickyRules, type RemotePhysicsEnv, type SequenceStepInfo } from './RemotePhysics.js';
 import {
   remoteBodyShape, remoteFlight, remoteTransition, moverBlockedBy, REMOTE_TRANSITION_RANGE,
   type RemoteBodyShape, type RemoteMove, type RemoteTransitionWorld,
@@ -4483,24 +4483,66 @@ export class ServerObjectManager {
    * copy of the object loop without the in-cell rule, so an object that had
    * left the world (picked up, or its cell released) still took the room from
    * where its record last stood.
+   *
+   * BUG.pet-summon-room-slope (2026-12-30): the sweep was level, so ground that
+   * rises ahead (a ramp, stairs, a hillside) read as no room though you can walk
+   * up it and a pet used by hand stands there. It now follows the floor in half
+   * metre pieces: each piece's floor, when it is one you can step onto (normal z
+   * at or above PhysicsGlobals.FloorZ, a step's height up or down), sets the
+   * height of the sweep. A wall, a ceiling, a solid object and ground too steep
+   * to stand on still take the room; past a ledge the sweep goes on level.
+   *
+   * BUG.dead-spot-step-room-too-long (2026-12-30): that is room for something to
+   * appear `dist` past your front (from your radius + 0.4 m on, so 1.5 m asked
+   * for 2.8 m clear). `use` 'step' asks whether you can walk there: your centre
+   * moves `dist`, your body around it, at chest and head height, with floor to
+   * stand on all the way and just past the end (a ledge or a hole takes the room).
    */
-  roomAheadInfo(headingDeg: number, dist: number, radius = 0.4): { room: boolean; blocker?: string; object?: boolean; at?: number } | null {
+  roomAheadInfo(headingDeg: number, dist: number, radius = 0.4, use: 'appear' | 'step' = 'appear'): { room: boolean; blocker?: string; object?: boolean; at?: number } | null {
     const me = this.missileLocalPlayer?.();
     if (!me || !this.missileEnvironmentSweep) return null;
     const rad = (headingDeg * Math.PI) / 180;
     const u = { x: Math.sin(rad), y: Math.cos(rad), z: 0 };
-    const startOff = me.radius + radius;
-    const z = me.z + me.height * 0.5;
-    const from = { x: me.x + u.x * startOff, y: me.y + u.y * startOff, z };
-    const to = { x: from.x + u.x * dist, y: from.y + u.y * dist, z };
-    const hit = this.missileSegmentContact(from, to, radius, 0, this.missileLandPath?.(me.cell ?? 0));
-    if (!hit || hit.t >= 1) return { room: true };
-    return { room: false, blocker: this.missileBlockerName(hit), object: hit.objectGuid !== undefined, at: Math.round((startOff + dist * hit.t + radius) * 10) / 10 };
+    const step = use === 'step';
+    // A little under the body's first sphere: one touching a wall can still walk along it.
+    if (step) radius = Math.min(me.physicsRadius ?? me.radius, 0.48) - 0.05;
+    const startOff = step ? 0 : me.radius + radius;
+    const path = this.missileLandPath?.(me.cell ?? 0);
+    const rise = ServerObjectManager.ROOM_STEP_M, foot = 0.05;
+    const at = (d: number, h: number): V3 => ({ x: me.x + u.x * d, y: me.y + u.y * d, z: h });
+    let floor = me.z;
+    /** The floor `d` metres ahead when it can be stepped onto from `floor`; null over a ledge or beside a wall. */
+    const floorAt = (d: number): number | null => {
+      const top = floor + rise + foot, drop = 2 * rise;
+      const hit = this.missileSegmentContact(at(d, top), at(d, top - drop), foot, 0, path);
+      return hit && hit.t < 1 && hit.objectGuid === undefined && hit.normal && hit.normal.z >= FLOOR_Z ? top - drop * hit.t - foot : null;
+    };
+    const heights = step ? [me.height * 0.5, me.height - radius - 0.05] : [me.height * 0.5];
+    if (!step) {
+      // The sweep starts clear of your body; a wall nearer than that would be behind it (its back stops nothing), so look up to there first.
+      const near = this.missileSegmentContact(at(0, me.z + me.height * 0.5), at(startOff, me.z + me.height * 0.5), foot, 0, path);
+      if (near && near.t < 1) return { room: false, blocker: this.missileBlockerName(near), object: near.objectGuid !== undefined, at: Math.round((startOff * near.t + foot) * 10) / 10 };
+      floor = floorAt(startOff) ?? floor;
+    }
+    for (let gone = 0; gone < dist - 1e-6; gone += 0.5) {
+      const len = Math.min(0.5, dist - gone);
+      const was = floor, there = floorAt(startOff + gone + len);
+      floor = there ?? floor;
+      for (const h of heights) {
+        const hit = this.missileSegmentContact(at(startOff + gone, was + h), at(startOff + gone + len, floor + h), radius, 0, path);
+        if (hit && hit.t < 1) return { room: false, blocker: this.missileBlockerName(hit), object: hit.objectGuid !== undefined, at: Math.round((startOff + gone + len * hit.t + radius) * 10) / 10 };
+      }
+      if (step && there === null) return { room: false, blocker: 'a ledge', object: false, at: Math.round((gone + len) * 10) / 10 };
+    }
+    if (step && floorAt(dist + radius / 2) === null) return { room: false, blocker: 'a ledge', object: false, at: Math.round(dist * 10) / 10 };
+    return { room: true };
   }
+  /** The step up or down (m) {@link roomAheadInfo} follows the floor by, per half metre (the human Setup's StepUpHeight is 0.6). */
+  private static readonly ROOM_STEP_M = 0.6;
 
   /** {@link roomAheadInfo}'s answer alone: true / false, null when our body isn't known. */
-  roomAhead(headingDeg: number, dist: number, radius = 0.4): boolean | null {
-    return this.roomAheadInfo(headingDeg, dist, radius)?.room ?? null;
+  roomAhead(headingDeg: number, dist: number, use: 'appear' | 'step' = 'appear'): boolean | null {
+    return this.roomAheadInfo(headingDeg, dist, 0.4, use)?.room ?? null;
   }
 
   /** openLineSpot's margin (m) on the bolt's radius: suggested spots clear corners by this much more than ACE needs. */

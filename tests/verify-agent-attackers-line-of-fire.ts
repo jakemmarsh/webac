@@ -209,7 +209,7 @@ describe('ServerObjectManager.lineOfFire: the missile sweep from your body to th
     // Back in the world (a new position), it blocks again.
     (som as unknown as { objects: Map<number, ServerObject> }).objects.get(0x70000002)!.outOfWorld = false;
     expect(som.roomAhead(0, 3)).toBe(false);
-    expect(swept).toEqual([0x70000002]);
+    expect([...new Set(swept)]).toEqual([0x70000002]);
   });
 });
 

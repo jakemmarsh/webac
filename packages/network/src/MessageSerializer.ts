@@ -2094,28 +2094,41 @@ export function parseStackableSplitToContainerPayload(data: Uint8Array): {
 }
 
 /**
+ * A vendor list: PackableList<ItemProfile> (uint32 count, then the profiles).
+ * ItemProfile::Pack @ 005d1890 writes the amount in 24 bits under a kind byte
+ * (0 = no weenie description follows), then the object id.
+ */
+function writeItemProfiles(writer: BinaryWriter, items: Array<{ amount: number; guid: number }>): void {
+  writer.writeUInt32(items.length);
+  for (const item of items) {
+    writer.writeUInt32(item.amount & 0xffffff);
+    writer.writeUInt32(item.guid);
+  }
+}
+
+/**
  * Build a Buy GameAction payload (outbound, GameActionType.Buy).
  *
- * Wire format per GameActionBuyItems.cs (read order):
- *   [uint32 vendorGuid] [uint32 numItems]
- *   numItems × ( [int32 amount] [uint32 objectId] )
+ * CM_Vendor::Event_Buy @ 006aa0f0:
+ *   [uint32 vendorGuid] [PackableList<ItemProfile>] [uint32 altCurrencyWcid]
+ * The last field is VendorProfile's trade currency (gmVendorUI::SendShopEvent
+ * @ 004c0220), 0 for a vendor that takes pyreals. ACE, ClassicACE and GDLE stop
+ * after the list.
  */
 export function buildBuyPayload(
   vendorGuid: number,
   items: Array<{ amount: number; objectId: number }>,
+  altCurrencyWcid: number,
 ): Uint8Array {
-  const writer = new BinaryWriter(8 + items.length * 8);
+  const writer = new BinaryWriter(12 + items.length * 8);
   writer.writeUInt32(vendorGuid);
-  writer.writeUInt32(items.length);
-  for (const item of items) {
-    writer.writeInt32(item.amount);
-    writer.writeUInt32(item.objectId);
-  }
+  writeItemProfiles(writer, items.map((i) => ({ amount: i.amount, guid: i.objectId })));
+  writer.writeUInt32(altCurrencyWcid);
   return writer.toBuffer();
 }
 
 export function parseBuyPayload(data: Uint8Array): {
-  vendorGuid: number; items: Array<{ amount: number; objectId: number }>;
+  vendorGuid: number; items: Array<{ amount: number; objectId: number }>; altCurrencyWcid: number;
 } {
   const reader = new BinaryReader(data);
   const vendorGuid = reader.readUInt32();
@@ -2124,16 +2137,14 @@ export function parseBuyPayload(data: Uint8Array): {
   for (let i = 0; i < numItems; i++) {
     items.push({ amount: reader.readInt32(), objectId: reader.readUInt32() });
   }
-  return { vendorGuid, items };
+  return { vendorGuid, items, altCurrencyWcid: reader.readUInt32() };
 }
 
 /**
  * Build a Sell GameAction payload (outbound, GameActionType.Sell).
  *
- * Wire format per GameActionSellItems.cs (read order) — identical shape to
- * Buy, distinct opcode:
- *   [uint32 vendorGuid] [uint32 numItems]
- *   numItems × ( [int32 amount] [uint32 objectGuid] )
+ * CM_Vendor::Event_Sell @ 006aa000: Buy's vendor and list, with no currency:
+ *   [uint32 vendorGuid] [PackableList<ItemProfile>]
  */
 export function buildSellPayload(
   vendorGuid: number,
@@ -2141,11 +2152,7 @@ export function buildSellPayload(
 ): Uint8Array {
   const writer = new BinaryWriter(8 + items.length * 8);
   writer.writeUInt32(vendorGuid);
-  writer.writeUInt32(items.length);
-  for (const item of items) {
-    writer.writeInt32(item.amount);
-    writer.writeUInt32(item.objectGuid);
-  }
+  writeItemProfiles(writer, items.map((i) => ({ amount: i.amount, guid: i.objectGuid })));
   return writer.toBuffer();
 }
 
@@ -2162,47 +2169,49 @@ export function parseSellPayload(data: Uint8Array): {
   return { vendorGuid, items };
 }
 
+/** The client's Trade object, as AcceptTrade sends it. */
+export interface AcceptTradeFields {
+  partnerGuid: number;
+  /** The stamp the server's RegisterTrade carried. */
+  tradeStamp: number;
+  /** 2 while a trade is open (Trade::Register @ 005b9ef0). */
+  tradeStatus: number;
+  /** This player opened the trade. On the wire a flag, not a guid. */
+  selfInitiated: boolean;
+  partnerAccepted: boolean;
+  /** The items in this player's half, then the partner's. */
+  selfItems: readonly number[];
+  partnerItems: readonly number[];
+}
+
 /**
  * Build an AcceptTrade GameAction payload (outbound, GameActionType.AcceptTrade).
  *
- * Wire format per GameActionAcceptTrade.cs (read order) — all 6 fields are
- * read then discarded server-side (HandleActionAcceptTrade takes no args),
- * but the byte layout must still match or the read cursor desyncs the
- * following message on the wire:
- *   [uint32 partnerGuid] [double tradeStamp] [uint32 tradeStatus]
- *   [uint32 initiatorGuid] [uint32 initiatorAccepts (bool)] [uint32 partnerAccepts (bool)]
+ * CM_Trade::Event_AcceptTrade @ 006ad010 sends the whole Trade (Trade::Pack @ 005b9ff0):
+ *   [uint32 partnerGuid] [double stamp] [uint32 status] [uint32 initiator (1 = this player)]
+ *   [uint32 accepted] [uint32 partnerAccepted]
+ *   [PackableList<ContentProfile> self] [PackableList<ContentProfile> partner]
+ * ContentProfile::Pack @ 005a87e0 = [uint32 guid] [uint32 containerProperties];
+ * Trade::AddItem @ 005ba1b0 never sets the second, so it is 0.
+ * ClientTradeSystem::AcceptTrade @ 0056d9f0 sets accepted to 1 before it sends.
+ * ACE discards every field, and GDLE reads none.
  */
-export function buildAcceptTradePayload(
-  partnerGuid: number,
-  tradeStamp: number,
-  tradeStatus: number,
-  initiatorGuid: number,
-  initiatorAccepts: boolean,
-  partnerAccepts: boolean,
-): Uint8Array {
-  const writer = new BinaryWriter(28);
-  writer.writeUInt32(partnerGuid);
-  writer.writeFloat64(tradeStamp);
-  writer.writeUInt32(tradeStatus);
-  writer.writeUInt32(initiatorGuid);
-  writer.writeUInt32(initiatorAccepts ? 1 : 0);
-  writer.writeUInt32(partnerAccepts ? 1 : 0);
+export function buildAcceptTradePayload(trade: AcceptTradeFields): Uint8Array {
+  const writer = new BinaryWriter(36 + (trade.selfItems.length + trade.partnerItems.length) * 8);
+  writer.writeUInt32(trade.partnerGuid);
+  writer.writeFloat64(trade.tradeStamp);
+  writer.writeUInt32(trade.tradeStatus);
+  writer.writeUInt32(trade.selfInitiated ? 1 : 0);
+  writer.writeUInt32(1); // accepted
+  writer.writeUInt32(trade.partnerAccepted ? 1 : 0);
+  for (const items of [trade.selfItems, trade.partnerItems]) {
+    writer.writeUInt32(items.length);
+    for (const guid of items) {
+      writer.writeUInt32(guid);
+      writer.writeUInt32(0); // containerProperties
+    }
+  }
   return writer.toBuffer();
-}
-
-export function parseAcceptTradePayload(data: Uint8Array): {
-  partnerGuid: number; tradeStamp: number; tradeStatus: number;
-  initiatorGuid: number; initiatorAccepts: boolean; partnerAccepts: boolean;
-} {
-  const reader = new BinaryReader(data);
-  return {
-    partnerGuid: reader.readUInt32(),
-    tradeStamp: reader.readFloat64(),
-    tradeStatus: reader.readUInt32(),
-    initiatorGuid: reader.readUInt32(),
-    initiatorAccepts: reader.readUInt32() !== 0,
-    partnerAccepts: reader.readUInt32() !== 0,
-  };
 }
 
 /**
@@ -2934,12 +2943,23 @@ export interface CharacterCreateParams {
   startArea: number;
 }
 
+/** The chargen result's checksum: its summed fields, wrapped to 32 bits (end of retail and 1999 alike). */
+export function charGenChecksum(fields: readonly number[]): number {
+  return fields.reduce((sum, v) => (sum + v) >>> 0, 0);
+}
+
 /**
  * Build a CharacterCreate (0xF656) direct message.
  * Format: [opcode][accountName:String16L][uint32=1][heritage][gender]
  *         [appearance:14×uint32+6×float64][templateOption:int32]
  *         [6×attributes:uint32][slot][classId][numSkills][skills...][name:String16L]
- *         [startArea][isAdmin=0][isSentinel=0]
+ *         [startArea][isAdmin=0][isSentinel=0][checksum]
+ *
+ * ACCharGenResult::CG_Pack @ 005c7200. The checksum is the uint32 sum of the
+ * heritage, gender, seven face / hair / headgear choices, the three other
+ * clothing styles, the template and the six attributes; colours, shades, slot,
+ * class, skills, name, start area and flags are not in it.
+ * ACCharGenResult::CG_UnPack @ 005c75d0 refuses a sum that doesn't match.
  */
 export function buildCharacterCreate(params: CharacterCreateParams): Uint8Array {
   const writer = new BinaryWriter(512);
@@ -3003,6 +3023,12 @@ export function buildCharacterCreate(params: CharacterCreateParams): Uint8Array 
   writer.writeUInt32(params.startArea);
   writer.writeUInt32(0); // isAdmin
   writer.writeUInt32(0); // isSentinel
+  writer.writeUInt32(charGenChecksum([
+    params.heritage, params.gender,
+    a.eyes, a.nose, a.mouth, a.hairColor, a.eyeColor, a.hairStyle, a.headgearStyle,
+    a.shirtStyle, a.pantsStyle, a.footwearStyle, params.templateOption,
+    params.strength, params.endurance, params.coordination, params.quickness, params.focus, params.self,
+  ]));
 
   return writer.toBuffer();
 }
@@ -3026,6 +3052,18 @@ export function buildCharacterEnterWorld(characterGuid: number, accountName: str
   writer.writeUInt32(GameMessageOpcode.CharacterEnterWorld);
   writer.writeUInt32(characterGuid);
   writer.writeString16(accountName);
+  return writer.toBuffer();
+}
+
+/**
+ * Build a CharacterLogOff (0xF653) C2S message: [uint32 characterGuid], the
+ * character leaving the world. Proto_UI::LogOffCharacter @ 00546a20 (1999: the
+ * same 8 bytes @ 0x004655d0).
+ */
+export function buildCharacterLogOff(characterGuid: number): Uint8Array {
+  const writer = new BinaryWriter(8);
+  writer.writeUInt32(GameMessageOpcode.CharacterLogOff);
+  writer.writeUInt32(characterGuid);
   return writer.toBuffer();
 }
 
@@ -3060,9 +3098,10 @@ export function buildCharacterDelete(accountName: string, characterSlot: number)
  * Build a CharacterRestore (0xF7D9) C2S message. (ASSESS: pairs with
  * buildCharacterDelete — un-deletes a slot inside its restore window.)
  *
- * Wire format per ACE CharacterHandler.CharacterRestore
- * (reference/ACE/Source/ACE.Server/Network/Handlers/CharacterHandler.cs:331-334):
- *   uint guid = message.Payload.ReadUInt32();
+ * Wire format per Proto_UI::SendAdminRestoreCharacter @ 00546cf0:
+ *   [uint32 guid] [String16 name] [String16 account]
+ * CPlayerSystem::RestoreCharacter @ 0055d760 passes both strings empty (the
+ * admin command fills them). ACE and ClassicDereth read the guid alone.
  *
  * Valid only while `Time.GetUnixTime() <= character.DeleteTime` (line 352).
  * Success reply: GameMessageCharacterRestore (0xF643) carrying
@@ -3071,9 +3110,11 @@ export function buildCharacterDelete(accountName: string, characterSlot: number)
  * CharCreateResponse NameInUse (line 362); expiry replies CharacterError.
  */
 export function buildCharacterRestore(characterGuid: number): Uint8Array {
-  const writer = new BinaryWriter(8);
+  const writer = new BinaryWriter(16);
   writer.writeUInt32(GameMessageOpcode.CharacterRestore);
   writer.writeUInt32(characterGuid);
+  writer.writeString16(''); // name
+  writer.writeString16(''); // account
   return writer.toBuffer();
 }
 

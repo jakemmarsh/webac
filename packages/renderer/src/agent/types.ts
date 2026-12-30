@@ -40,6 +40,14 @@ export interface AgentObject {
   notByHand?: boolean;
   /** Monsters only: its death has begun (the corpse follows); not a target. */
   dying?: boolean;
+  /** A summoned pet (its public description names an owner): yours, or somebody else's. */
+  pet?: 'yours' | 'other';
+  /** Your pet: seconds since the client first saw it. */
+  petOutS?: number;
+  /** petOutS counts from when the client began watching: the pet was already out then. */
+  petOutAtLeast?: true;
+  /** Your pet: what the server's last movement for it was aimed at ("on Drudge Skulker #80001234", "following you"). Unset: nothing seen. */
+  petDoing?: string;
   /** Set on a remembered place that is out of view: seconds since it was last seen. */
   seenAgo?: number;
   /** Monsters only: how many of its attacks on you (hits, misses, evades) the last 10 s of combat lines named. */

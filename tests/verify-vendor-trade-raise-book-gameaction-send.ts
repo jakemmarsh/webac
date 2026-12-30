@@ -49,7 +49,7 @@ import {
   buildStackableSplitToContainerPayload, parseStackableSplitToContainerPayload,
   buildBuyPayload, parseBuyPayload,
   buildSellPayload, parseSellPayload,
-  buildAcceptTradePayload, parseAcceptTradePayload,
+  buildAcceptTradePayload,
   buildCreateTinkeringToolPayload, parseCreateTinkeringToolPayload,
   buildBuyHousePayload, parseBuyHousePayload,
   buildRentHousePayload,
@@ -213,13 +213,13 @@ describe('buildStackableSplitToContainerPayload (GAP.87 — behavioral)', () => 
 
 describe('buildBuyPayload / buildSellPayload (GAP.87 — behavioral)', () => {
   it('Buy round-trips a single item and matches field order (a Buy/Sell field-swap would fail this)', () => {
-    const payload = buildBuyPayload(0xAAAA, [{ amount: 5, objectId: 0xBBBB }]);
-    expect(parseBuyPayload(payload)).toEqual({ vendorGuid: 0xAAAA, items: [{ amount: 5, objectId: 0xBBBB }] });
+    const payload = buildBuyPayload(0xAAAA, [{ amount: 5, objectId: 0xBBBB }], 0xEEEE);
+    expect(parseBuyPayload(payload)).toEqual({ vendorGuid: 0xAAAA, items: [{ amount: 5, objectId: 0xBBBB }], altCurrencyWcid: 0xEEEE });
   });
 
   it('Buy round-trips multiple items in order', () => {
-    const payload = buildBuyPayload(1, [{ amount: 10, objectId: 100 }, { amount: 20, objectId: 200 }]);
-    expect(parseBuyPayload(payload)).toEqual({ vendorGuid: 1, items: [{ amount: 10, objectId: 100 }, { amount: 20, objectId: 200 }] });
+    const payload = buildBuyPayload(1, [{ amount: 10, objectId: 100 }, { amount: 20, objectId: 200 }], 0);
+    expect(parseBuyPayload(payload)).toEqual({ vendorGuid: 1, items: [{ amount: 10, objectId: 100 }, { amount: 20, objectId: 200 }], altCurrencyWcid: 0 });
   });
 
   it('Sell round-trips and matches field order via raw BinaryReader', () => {
@@ -234,24 +234,19 @@ describe('buildBuyPayload / buildSellPayload (GAP.87 — behavioral)', () => {
 });
 
 describe('buildAcceptTradePayload (GAP.87 — behavioral)', () => {
-  it('is exactly 28 bytes and round-trips a float64 tradeStamp without precision loss', () => {
-    const payload = buildAcceptTradePayload(0x1234, 123456.789, 1, 0x5678, true, false);
-    expect(payload.length).toBe(28);
-    expect(parseAcceptTradePayload(payload)).toEqual({
-      partnerGuid: 0x1234, tradeStamp: 123456.789, tradeStatus: 1,
-      initiatorGuid: 0x5678, initiatorAccepts: true, partnerAccepts: false,
+  it('writes the fields ACE reads, in its order, then the two item lists (Trade::Pack @ 005b9ff0)', () => {
+    const payload = buildAcceptTradePayload({
+      partnerGuid: 0x1234, tradeStamp: 123456.789, tradeStatus: 2, selfInitiated: true, partnerAccepted: false, selfItems: [0x5678], partnerItems: [],
     });
-  });
-
-  it('matches field order exactly via a raw BinaryReader (a u32/f64 transposition would desync the trailing fields)', () => {
-    const payload = buildAcceptTradePayload(0xAAAA, 999.5, 2, 0xBBBB, false, true);
     const reader = new BinaryReader(payload);
-    expect(reader.readUInt32()).toBe(0xAAAA);
-    expect(reader.readFloat64()).toBeCloseTo(999.5);
+    expect(reader.readUInt32()).toBe(0x1234);
+    expect(reader.readFloat64()).toBe(123456.789); // no precision loss
     expect(reader.readUInt32()).toBe(2);
-    expect(reader.readUInt32()).toBe(0xBBBB);
-    expect(reader.readUInt32()).toBe(0); // false
-    expect(reader.readUInt32()).toBe(1); // true
+    expect(reader.readUInt32()).toBe(1); // initiator: this player
+    expect(reader.readUInt32()).toBe(1); // accepted
+    expect(reader.readUInt32()).toBe(0); // partner accepted
+    expect([reader.readUInt32(), reader.readUInt32(), reader.readUInt32()]).toEqual([1, 0x5678, 0]);
+    expect(reader.readUInt32()).toBe(0); // the partner's empty list
     expect(reader.remaining).toBe(0);
   });
 });

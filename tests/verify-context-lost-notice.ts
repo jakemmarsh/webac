@@ -238,6 +238,7 @@ describe('BUG.webgl-lost-no-notice — telemetry', () => {
     const left = events.find((e) => e.outcome === 'world_left')!;
     expect(left).toMatchObject({ contextRestored: false, lostNoticeShown: true, lostNoticeReload: false });
     expect(sanitizeClientWorld(left)).toMatchObject({ lostNoticeShown: true, lostNoticeReload: false });
+    r.contextRestoredNow();
     r.enteredWorld();
     r.left('logout');
     expect(events.at(-1)).toMatchObject({ outcome: 'first_minute', lostNoticeShown: false, lostNoticeReload: false });
@@ -254,12 +255,29 @@ describe('BUG.webgl-lost-no-notice — telemetry', () => {
       expect((events[0] as { lostProbe?: string }).lostProbe).toBe(kept);
       expect((sanitizeClientWorld(events[0]) as { lostProbe?: string }).lostProbe).toBe(kept);
       // The next session starts without it.
+      r.contextRestoredNow();
       r.enteredWorld();
       r.left('logout');
       expect(events.at(-1)).not.toHaveProperty('lostProbe');
     }
     // The bridge keeps only its own tokens.
     expect(sanitizeClientWorld({ outcome: 'world_left', exit: 'logout', lostNoticeShown: true, lostProbe: '<b>ok</b>' })).not.toHaveProperty('lostProbe');
+  });
+
+  it('lost before the world (prod 2026-12-30: in character creation) and never restored: the entry starts with it; restored, it does not', () => {
+    const { r, events, t } = reporter();
+    r.contextLostNow();
+    t.now += CONTEXT_LOST_NOTICE_GRACE_MS; r.lostNoticeShownNow('ok');
+    t.now += 16_000; r.enteredWorld();
+    t.now += 3700; r.lostNoticeReloadNow();
+    r.left('closed_tab');
+    expect(events[0]).toMatchObject({ outcome: 'first_minute', contextLost: true, contextRestored: false, contextLossCount: 1, lostForMs: 3700, lostNoticeShown: true, lostNoticeReload: true, lostProbe: 'ok' });
+
+    const back = reporter();
+    back.r.contextLostNow(); back.r.contextRestoredNow();
+    back.r.enteredWorld(); back.t.now += 1000;
+    back.r.left('logout');
+    expect(back.events[0]).toMatchObject({ contextLost: false, contextRestored: null, contextLossCount: 0, lostNoticeShown: false });
   });
 
   it('outside the world the reporter records nothing; an older page\'s event keeps no notice keys at the bridge', () => {

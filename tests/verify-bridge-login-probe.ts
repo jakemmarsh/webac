@@ -52,7 +52,7 @@ function clientLoginRequest(version: string, account: string): Buffer {
   const saved = g.WebSocket;
   g.WebSocket = FakeWebSocket;
   try {
-    const conn = new ClientConnection('ws://bridge.test', { loginProfile: { clientVersion: version, authStyle: 'account-password' } });
+    const conn = new ClientConnection('ws://bridge.test', { loginProfile: { clientVersion: version, authStyle: 'account-password', passwordTail: 'exact' } });
     conn.connect(account, '');
     FakeWebSocket.last!.open();
     const first = FakeWebSocket.last!.sent[0];

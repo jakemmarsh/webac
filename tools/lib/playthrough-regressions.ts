@@ -857,7 +857,7 @@ async function scrollCellIntoView(ctx: StepContext, guid: number): Promise<boole
 }
 
 /**
- * --admin: the era's "kill what is near" command, typed before a relog, or null. The body stays in the world while it
+ * --admin: the era's "kill what is near" command, typed before a relog and while camp-route stands, or null. The body stays in the world while it
  * logs out, so a monster on the low-level gate character can kill it there, and the death drops what the step tracks
  * (e5cb142e7704, ClassicACE: a Chick killed it mid-logout, its Pyreals and their toolbar shortcut went, and
  * toolbar-relog failed).
@@ -1610,9 +1610,12 @@ export function campRouteStep(): Step {
       const lines = new Set<string>();
       const r = await driver.call<AgentResult>('routineStart', [campRouteProfile(point)], 30_000);
       if (!r.ok) return fail(`the routine did not start: ${msg(r)}`);
+      // It stands there without fighting back: a wandering Scavenger Ursuin killed it (3edf821f7363, ClassicACE).
+      const clear = relogClearCommand(ctx.era.key, ctx.admin);
       try {
         const end = driver.now() + CAMP_ROUTE_MS;
-        while (driver.now() < end) {
+        for (let s = 0; driver.now() < end; s++) {
+          if (clear && s % 8 === 0) await driver.chat(clear);
           await driver.sleep(1000);
           for (const l of (await driver.call<{ last?: string[] }>('routineStatus')).last ?? []) lines.add(l);
         }

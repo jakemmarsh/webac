@@ -98,8 +98,8 @@
  * removes become zero values, position removes vanish.
  */
 import { BinaryWriter } from '../../MessageSerializer.js';
-import { eol, type AdapterContext, type Codecs1999, type InboundCodec } from '../Adapter1999.js';
-import { Reader1999 } from '../Wire1999.js';
+import { Group1999, eol, type AdapterContext, type Codecs1999, type InboundCodec } from '../Adapter1999.js';
+import { Reader1999, Writer1999 } from '../Wire1999.js';
 
 // End-of-retail opcodes (packages/network/src/GameMessageOpcode.ts).
 const GAME_EVENT = 0xf7b0;
@@ -512,6 +512,8 @@ export function registerPlayer1999(c: Codecs1999): Player1999State {
       return enterWorld(m, ctx);
     });
   }
+  // CharScreen's logoff request names the character leaving (1999 client @ 0x4655d0: opcode, u32 guid).
+  c.outbound.set(0xf653, () => [{ message: new Writer1999().u32(0xf653).u32(st.guid).toBytes(), group: Group1999.ClientLogin }]);
   const playerCreate = c.inbound.get(0xf746);
   c.inbound.set(0xf746, (r, ctx, raw) => {
     const guid = r.u32();

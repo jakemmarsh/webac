@@ -42,7 +42,7 @@ import { type BridgeRefusal, BridgeRefusalError, bridgeRefusalFromClose, bridgeR
 import { CharacterError, characterErrorMessage } from '@ac/shared';
 import {
   BinaryWriter, BinaryReader, deserializeMessage,
-  buildDDDInterrogationResponse, parseCharacterCreateResponse,
+  buildDDDInterrogationResponse, buildCharacterLogOff, parseCharacterCreateResponse,
   parseCharacterRestoreResponse,
   parseCreateObject, parseServerName,
   parseDDDBeginDDD, parseDDDDataMessage,
@@ -552,6 +552,8 @@ export class ClientConnection {
   // incoming 0xF643 (aliased opcode) is known to be its response rather
   // than an unsolicited CharacterRestoreResponse. Cleared once consumed.
   private awaitingCharacterCreateResponse: boolean = false;
+  /** The character the last CharacterEnterWorld sent named, which the logoff request names again (0 before one). */
+  private enteredCharacterGuid = 0;
   /**
    * The server answered our enter-world request (0xF7C8) with ServerReady
    * (0xF7DF) and has not sent CharacterLogOff (0xF653) since. GDLE (Seedsow,
@@ -1085,6 +1087,7 @@ export class ClientConnection {
     this.preHandshakeQueue = [];
     this.sessionPastLogin = false;
     this.enterWorldGranted = false;
+    this.enteredCharacterGuid = 0;
     this.awaitingServerConnect = false;
     this.lastPacketReceivedAt = Date.now();
     this.stallClock.received(this.lastPacketReceivedAt);
@@ -1447,7 +1450,7 @@ export class ClientConnection {
       }
       if (this.loginRetryCount === ClientConnection.LOGIN_UNANSWERED_AFTER_RETRIES) this.emit({ type: 'loginUnanswered' });
       console.log(`[AC:NET] No ConnectRequest received, retrying LoginRequest (${this.loginRetryCount}/${ClientConnection.LOGIN_MAX_RETRIES})`);
-      this.sendLoginRequest(this.lastAccount, this.lastPassword);
+      this.sendLoginRequest(this.lastAccount, this.lastPassword, this.loginRetryCount);
     }, ClientConnection.LOGIN_RETRY_INTERVAL);
   }
 
@@ -1485,9 +1488,7 @@ export class ClientConnection {
 
   sendCharacterLogOff(): void {
     if (!this.canSequence()) return;
-    const buf = new Uint8Array(4);
-    new DataView(buf.buffer).setUint32(0, 0xF653, true); // CharacterLogOff opcode
-    this.sendMessage(buf);
+    this.sendMessage(buildCharacterLogOff(this.enteredCharacterGuid));
   }
 
   disconnect(): void {
@@ -1740,6 +1741,9 @@ export class ClientConnection {
       if (opcode === GameMessageOpcode.CharacterCreate) {
         this.awaitingCharacterCreateResponse = true;
       }
+      if (opcode === GameMessageOpcode.CharacterEnterWorld && messageBytes.length >= 8) {
+        this.enteredCharacterGuid = new DataView(messageBytes.buffer, messageBytes.byteOffset).getUint32(4, true);
+      }
       // See enterWorldGranted: the server already said ready and ignores a repeat.
       if (opcode === GameMessageOpcode.CharacterEnterWorldRequest && this.enterWorldGranted) {
         setTimeout(() => this.emit({ type: 'enterWorldReady' }), 0);
@@ -1755,7 +1759,8 @@ export class ClientConnection {
 
   // ─── Internal Packet Handling ──────────────────────
 
-  private sendLoginRequest(typedAccount: string, typedPassword: string): void {
+  /** `resend` counts this login's requests before this one (0 = the first). */
+  private sendLoginRequest(typedAccount: string, typedPassword: string, resend = 0): void {
     const profile = this.loginProfile;
     const version = isValidClientVersion(profile.clientVersion) ? profile.clientVersion : EOR_LOGIN_PROFILE.clientVersion;
     // BUG.login-credential-case — what retail's `-a` / `-v` put on the wire (LoginProfile.ts).
@@ -1793,9 +1798,10 @@ export class ClientConnection {
     const acctAlign = Math.ceil((2 + acctBytes.length) / 4) * 4;
     const loginAsAlign = 4; // empty String16L: u16 length 0 + 2 pad bytes
     const passDataLen = 1 + passBytes.length; // packed word + string
-    // At least one zero byte follows the password (see the padding below).
-    const passAlign = Math.floor((4 + passDataLen) / 4) * 4 + 4;
-    const dataLength = 4 + 4 + 4 + acctAlign + loginAsAlign + passAlign;
+    // BUG.login-password-tail — nothing after the password, or zeros for GDLE (see the padding below).
+    const tail = profile.passwordTail ?? (resend % 2 === 1 ? 'exact' : 'zeroed');
+    const tailZeros = tail === 'exact' ? 0 : 4 - ((4 + passDataLen) % 4);
+    const dataLength = 4 + 4 + 4 + acctAlign + loginAsAlign + 4 + passDataLen + tailZeros;
 
     // 2. DataLength
     writer.writeUInt32(dataLength);
@@ -1820,16 +1826,16 @@ export class ClientConnection {
     writer.writeUInt32(passLen);
     writer.writeUInt8(passBytes.length); // packed word: string length (for <= 255 chars)
     writer.writeBytes(passBytes);
-    // Pad to the next 4-byte boundary, always with at least one zero byte.
+    // 'zeroed': pad to the next 4-byte boundary, always with at least one zero byte.
     // GDLE copies the password into a std::string from the bare char*
     // (Network.cpp AuthenticateUserQuery: m_password = login_credentials),
     // so it reads up to the first NUL: a password whose 4-byte prefix + packed
     // length + chars ended exactly on a boundary (e.g. 7 characters) picked
     // up whatever its reused receive buffer held next, and every login but
     // the first after a GDLE restart failed as "Invalid login". ACE reads
-    // exactly the String32L length and ignores the padding.
-    const rawPassSize = 4 + passLen;
-    writer.writeBytes(new Uint8Array(4 - (rawPassSize % 4)));
+    // exactly the String32L length and ignores the padding; its rewrite drops
+    // the whole request over it (LoginProfile.ts PasswordTail).
+    writer.writeBytes(new Uint8Array(tailZeros));
 
     // LoginRequest uses sequence 0 (ACE special-cases seq=0 for connect packets)
     this.sendPacket(PacketHeaderFlags.LoginRequest, writer.toBuffer(), 0);

@@ -28,6 +28,8 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERVERS_URL = 'https://bridge.playwebac.com/servers'
 SNAPSHOT = os.path.join(REPO, 'tools/site/servers-snapshot.json')
 COUNTED = ('client_preworld', 'client_world', 'session_open', 'session_close')
+# A visitor tried a server: a login got an answer of any kind (the launcher A/B test's measure).
+TRIED = ('char_list', 'login_refused', 'connect_failed', 'enter_ok', 'chargen_sent')
 CW_FILTER = '{ ' + ' || '.join(f'$.event = "{e}"' for e in COUNTED) + ' }'
 
 
@@ -181,6 +183,7 @@ def collect(source, window_start=None):
     servers_all = collections.defaultdict(set)
     era_all = collections.defaultdict(set)
     entered_days = collections.defaultdict(set)
+    view_test = {}  # address -> {'lv': set of launcher A/B tokens, 'tried': bool} (UX.launcher-simple-select)
     first_world = {}  # address -> (t, world id) of its first world entry in the window
     sources = {}  # address -> (t, source) of its earliest sourced page report in the window
     seen_keys = set()
@@ -223,6 +226,10 @@ def collect(source, window_start=None):
             continue
         row = day[d]
         row['v'].add(ip)
+        if o.get('lv') in ('short', 'full', 'short-all'):
+            view_test.setdefault(ip, {'lv': set(), 'tried': False})['lv'].add(o['lv'])
+        if ip in view_test and ((ev == 'session_open' and o.get('server')) or out in TRIED):
+            view_test[ip]['tried'] = True
         if o.get('src') and (ip not in sources or t < sources[ip][0]):
             sources[ip] = (t, source_name(o['src']))
         if out == 'char_list':
@@ -239,10 +246,10 @@ def collect(source, window_start=None):
             if ip not in first_world or t < first_world[ip][0]:
                 first_world[ip] = (t, srv)
             enter_hours[t[11:13]] += 1
-    return first_seen, day, enter_hours, servers_all, era_all, entered_days, sources, first_world
+    return first_seen, day, enter_hours, servers_all, era_all, entered_days, sources, first_world, view_test
 
 
-def report(first_seen, day, enter_hours, servers_all, era_all, entered_days, names, sources=None, first_world=None):
+def report(first_seen, day, enter_hours, servers_all, era_all, entered_days, names, sources=None, first_world=None, view_test=None):
     new_by_day = collections.Counter(t[:10] for t in first_seen.values())
     days = []
     for d in sorted(day):
@@ -283,12 +290,24 @@ def report(first_seen, day, enter_hours, servers_all, era_all, entered_days, nam
         row['visitors'] += 1
         row['new'] += first_seen[ip][:10] >= window_start
         row['entered'] += ip in entered_days
+    # UX.launcher-simple-select: first-time browsers by the server screen they were shown.
+    launcher_test = []
+    vt = view_test or {}
+    for group in ('short', 'full'):
+        ips = [ip for ip, r in vt.items() if ('full' in r['lv']) == (group == 'full') and (group == 'full' or r['lv'] & {'short', 'short-all'})]
+        launcher_test.append({'group': group, 'visitors': len(ips), 'tried': sum(1 for ip in ips if vt[ip]['tried']),
+                              'entered': sum(1 for ip in ips if ip in entered_days),
+                              'openedAll': sum(1 for ip in ips if 'short-all' in vt[ip]['lv'])})
     return {
+        'launcherTest': launcher_test if vt else [],
         'generatedAt': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%MZ'),
         'note': 'people = distinct addresses; peakSessions counts every open bridge session, launcher and ours included; '
                 'playHours = the length of the game sessions that ended that day (a long session counts on its last day); '
                 'byWorld: returned = entered that world on 2+ days; startedHere = first world entry in the window was there, '
                 'startedReturned = of those, played on 2+ days anywhere; '
+                'launcherTest = first-time browsers by the server screen shown (short = one world per kind of game, full = the '
+                'whole list): visitors, of them tried a server, entered, and opened the whole list from the short view '
+                '(since the 2026-12-30 deploy; an address seen in both groups counts as full); '
                 'bySource = addresses by the referring site of their first visit that named one (recorded since '
                 '2026-12-22; direct = no referrer, internal = from our own pages)',
         'days': days,
@@ -327,7 +346,7 @@ def main():
             yield from cloudwatch(a.since, not a.no_cache)
 
     start = (datetime.now(timezone.utc) - timedelta(days=a.days - 1)).strftime('%Y-%m-%d') if a.days else None
-    first_seen, day, enter_hours, servers_all, era_all, entered_days, sources, first_world = collect(source(), start)
+    first_seen, day, enter_hours, servers_all, era_all, entered_days, sources, first_world, view_test = collect(source(), start)
 
     if a.hours:
         h = collections.Counter(t[11:13] for t in first_seen.values() if t[:10] == a.hours)
@@ -335,7 +354,7 @@ def main():
         return
     if a.json:
         names = {} if a.input else server_names()
-        print(json.dumps(report(first_seen, day, enter_hours, servers_all, era_all, entered_days, names, sources, first_world), indent=1))
+        print(json.dumps(report(first_seen, day, enter_hours, servers_all, era_all, entered_days, names, sources, first_world, view_test), indent=1))
         return
     new_by_day = collections.Counter(t[:10] for t in first_seen.values())
     print('day         visitors  new  connected  entered')

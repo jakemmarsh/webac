@@ -68,6 +68,12 @@ const AT_TARGET_DZ_M = 4;
  * The bolt starts about 1 m out and the check runs once a tick, so the flight reads 74.3 to 75.0 m (prod, 2026-12-27).
  */
 const RANGE_END_M = [73.5, 77] as const;
+/**
+ * That end sets the delete 1 s after the Explode; a hit on the target sets it 0.5 s after (SpellProjectile.cpp Tick /
+ * DoCollision). So a bolt that ran out of range just short of the target is told from one that reached it: the cast is
+ * allowed on the distance less both radii (CheckTargetValidity), the flight ends on the distance between centres.
+ */
+const RANGE_END_DELETE_MS = 800;
 
 const PS_LAUNCH = 4, PS_EXPLODE = 5; // PlayScript.Launch / Explode: the same number in every era
 
@@ -133,6 +139,12 @@ export interface BoltNoEffectEvent {
   endTargetDzM: number | null;
   /** The nearest creature already dying as it ended, from that end: ACE's CalculateDamage answers a bolt that meets one with nothing. */
   dyingM: number | null;
+  /**
+   * How the server launched it (its create's velocity): degrees above (+) or below level, and off the bearing to the target
+   * as we drew it then; and where that was, from the bolt (flat m, and its feet above + or below). A bolt sent down into the
+   * ledge at a target we drew beside us was aimed at a place we did not have.
+   */
+  launchPitchDeg: number | null; launchOffDeg: number | null; launchTargetM: number | null; launchTargetDzM: number | null;
   otherBolts: number; loneLaunches: number; loneExplodes: number;
   /** OBS.gdl-bolt-no-bolt-point-blank — the nearest of `otherBolts` as it was created: how far from us, its speed toward the target and toward us (m/s, negative = away). */
   otherM: number | null; otherToTarget: number | null; otherToUs: number | null;
@@ -168,6 +180,8 @@ interface Bolt {
   end: BoltEnd | null; endAt: number | null;
   /** When its create came in from the network ({@link BoltWorld.behindMs}), and from then to its end's message. */
   heard: number; lifeHeard: number | null;
+  /** Its launch: pitch and bearing off the target, degrees (null: created still), and the target from it. */
+  aim: { pitch: number | null; off: number | null; m: number; dz: number };
   /** The nearest dying creature as it ended (flat m). */
   dyingM: number | null;
 }
@@ -422,7 +436,7 @@ export class BoltOutcomeReporter {
   }
 
   /** A new object came from the server. */
-  objectCreated(o: Place & { guid: number; state: number; vx: number; vy: number }): void {
+  objectCreated(o: Place & { guid: number; state: number; vx: number; vy: number; vz: number }): void {
     this.guard(() => {
       const w = this.newest, body = this.world.body();
       if (!w || !body || !(o.state & PhysicsState.Missile)) return;
@@ -442,12 +456,17 @@ export class BoltOutcomeReporter {
       // Created with NoDraw: its end came first. ACE (SpellProjectile.cs ProjectileImpact) and the GDL family
       // (SpellProjectile.cpp HandleExplode) hide a bolt only as it ends, and the GDL family's Explode, sent before the
       // create, never reaches us. ACE's spell_projectile_ethereal adds Ethereal alone, so a bolt that flies is not this.
+      const speed = Math.hypot(o.vx, o.vy, o.vz);
       const spent = (o.state & PhysicsState.NoDraw) !== 0, over = spent || early?.explode != null;
       w.bolts.push({
         guid: o.guid, at: now, ethereal: (o.state & PhysicsState.Ethereal) !== 0, from, last: from, fromBody: d, dz: o.z - body.z,
         launch: early?.launch != null ? 0 : null, explode: early?.explode != null ? 0 : null, state: null, deleted: null,
         end: early?.explode != null ? 'explode' : spent ? 'state' : null, endAt: over ? now : null,
         heard: this.heardAt(), lifeHeard: over ? 0 : null, dyingM: over ? this.nearestDying(from) : null,
+        aim: {
+          pitch: speed > 0.01 ? Math.round(Math.atan2(o.vz, Math.hypot(o.vx, o.vy)) * 180 / Math.PI) : null,
+          off: Math.hypot(o.vx, o.vy) > 0.01 ? offDeg(Math.atan2(-o.vx, o.vy), from, t) : null, m: flat(from, t), dz: t.z - o.z,
+        },
       });
       this.countCrowd(w);
     });
@@ -610,6 +629,7 @@ export class BoltOutcomeReporter {
       boltEnd: b ? b.end ?? 'flying' : null, lifeMs: b && b.endAt !== null ? r(b.endAt - b.at) : null,
       flownM: b ? tenth(gap(b.from, b.last)) : null, endTargetM: b ? tenth(flat(b.last, w.targetLast)) : null, endTargetDzM: b ? tenth(b.last.z - w.targetLast.z) : null,
       dyingM: b && b.dyingM !== null ? tenth(b.dyingM) : null,
+      launchPitchDeg: b?.aim.pitch ?? null, launchOffDeg: b?.aim.off ?? null, launchTargetM: b ? tenth(b.aim.m) : null, launchTargetDzM: b ? tenth(b.aim.dz) : null,
       otherBolts: w.otherBolts, otherM: w.other && tenth(w.other.m), otherToTarget: w.other && tenth(w.other.toTarget), otherToUs: w.other && tenth(w.other.toUs), loneLaunches: lone.filter((l) => l.launch !== null).length, loneExplodes: lone.filter((l) => l.explode !== null).length,
       nearCreatures: w.crowd[0], nearCorpses: w.crowd[1], lineCreatures: w.crowd[2], lineCorpses: w.crowd[3],
       sincePortalMs: r(world.sincePortalMs()), sinceFailMs: r(w.sinceFail), pageLagMs: r(world.pageLagMs?.() ?? null),
@@ -671,8 +691,10 @@ function readOf(w: Watch, b: Bolt | null): BoltRead {
   if (endedAtBirth(b)) return b.ethereal ? 'born_hit' : 'born_blocked';
   const flown = gap(b.from, b.last), end = b.explode ?? (b.end === 'state' ? b.state : null);
   if (end !== null) {
+    const ranOut = flown >= RANGE_END_M[0] && flown <= RANGE_END_M[1];
+    if (ranOut && b.explode !== null && b.deleted !== null && b.deleted - b.explode >= RANGE_END_DELETE_MS) return 'expired';
     if (flat(b.last, w.targetLast) <= AT_TARGET_M && Math.abs(b.last.z - w.targetLast.z) <= AT_TARGET_DZ_M) return 'at_target';
-    return flown >= RANGE_END_M[0] && flown <= RANGE_END_M[1] ? 'expired' : 'hit_thing';
+    return ranOut ? 'expired' : 'hit_thing';
   }
   return b.end === 'delete' ? 'expired' : 'unclear';
 }

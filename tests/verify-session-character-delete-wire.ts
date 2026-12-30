@@ -10,6 +10,8 @@
  *     uint characterSlot  = message.Payload.ReadUInt32();     // session.Characters index
  *   CharacterRestore (lines 331-334):
  *     uint guid = message.Payload.ReadUInt32();
+ *     Retail follows it with two empty String16 (Proto_UI::SendAdminRestoreCharacter
+ *     @ 00546cf0, from CPlayerSystem::RestoreCharacter @ 0055d760).
  *
  * ReadString16L (ACE Network/Extensions.cs) = u16 length + Windows-1252
  * bytes + pad to a 4-byte boundary (counted from the length prefix).
@@ -72,9 +74,10 @@ describe('buildCharacterDelete (0xF655 C2S) — CharacterHandler.cs:273-277', ()
 });
 
 describe('buildCharacterRestore (0xF7D9 C2S) — CharacterHandler.cs:331-334', () => {
-  it('byte-exact: opcode + guid', () => {
+  it('byte-exact: opcode + guid + two empty strings', () => {
     const msg = buildCharacterRestore(0x50000005);
-    expect(msg.length).toBe(8);
+    expect(msg.length).toBe(16);
+    expect([u32At(msg, 8), u32At(msg, 12)]).toEqual([0, 0]);
     expect(u32At(msg, 0)).toBe(0xF7D9);
     expect(u32At(msg, 0)).toBe(GameMessageOpcode.CharacterRestore);
     expect(u32At(msg, 4)).toBe(0x50000005);

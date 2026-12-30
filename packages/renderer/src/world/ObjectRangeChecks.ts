@@ -162,6 +162,15 @@ export interface RangeBody {
   height: number;
 }
 
+/**
+ * Our body for the missile sweeps (ServerObjectManager.missileLocalPlayer): the use-range body in AC axes. Its `y` is
+ * the character's true feet, in the air as on the ground, so nothing is added for a jump: adding the jump's offset put
+ * the body twice as high in the air (BUG.missile-body-double-jump, 2026-12-30).
+ */
+export function missileBodyOf(b: RangeBody, physicsRadius: number, cell: number): { x: number; y: number; z: number; radius: number; height: number; physicsRadius: number; cell: number } {
+  return { x: b.x, y: b.z, z: b.y, radius: b.radius, height: b.height, physicsRadius, cell };
+}
+
 /** `ACCWeenieObject::ObjectsInRange` resolved onto two bodies (either missing → 0). */
 export type ObjectsInRangeFn = (objectId: number, range: number, useRadii: boolean, ignoreZDelta: boolean) => boolean;
 

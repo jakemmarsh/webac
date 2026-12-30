@@ -97,3 +97,19 @@ export function saveFavoriteWorlds(keys: readonly string[], storage: StorageLike
     /* storage full or blocked: favourites last for this visit only */
   }
 }
+
+/** UX.launcher-simple-select: the list view the player last chose ('simple' = one world per kind of game). */
+export const LAUNCHER_VIEW_KEY = 'acjs.launcher.view.v1';
+export type LauncherView = 'simple' | 'all';
+
+/** The stored view, or null when the player has never switched. */
+export function loadLauncherView(storage: StorageLike | null = defaultStorage()): LauncherView | null {
+  try {
+    const v = storage?.getItem(LAUNCHER_VIEW_KEY);
+    return v === 'simple' || v === 'all' ? v : null;
+  } catch { return null; }
+}
+
+export function saveLauncherView(view: LauncherView, storage: StorageLike | null = defaultStorage()): void {
+  try { storage?.setItem(LAUNCHER_VIEW_KEY, view); } catch { /* private mode: the choice lasts the page */ }
+}

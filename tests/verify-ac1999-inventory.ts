@@ -14,7 +14,7 @@ import type { Player1999State } from '../packages/network/src/era1999/codecs/Pla
 import { Writer1999 } from '../packages/network/src/era1999/Wire1999.js';
 import {
   BinaryWriter, buildBuyPayload, buildGetAndWieldItemPayload, buildGiveObjectRequestPayload, buildPutItemInContainerPayload,
-  buildSellPayload, buildSetInscriptionPayload, buildStackableMergePayload, buildStackableSplitTo3DPayload,
+  buildSetInscriptionPayload, buildStackableMergePayload, buildStackableSplitTo3DPayload,
   buildStackableSplitToContainerPayload, buildStackableSplitToWieldPayload, buildUseWithTargetPayload, deserializeMessage,
   serializeGameAction, serializeGameEvent,
 } from '../packages/network/src/MessageSerializer.js';
@@ -104,9 +104,10 @@ describe('outbound inventory actions: our builders → the bytes ClientEvents.cp
 
   it('Buy / Sell become 1999 ItemProfiles (24-bit amount, high byte clear = no descriptor)', () => {
     const { a, logs } = adapter();
-    const buy = a.outbound(act(GameActionType.Buy, buildBuyPayload(0x7000010, [{ amount: 3, objectId: 0x7000011 }, { amount: 1, objectId: 0x7000012 }])));
+    const buy = a.outbound(act(GameActionType.Buy, buildBuyPayload(0x7000010, [{ amount: 3, objectId: 0x7000011 }, { amount: 1, objectId: 0x7000012 }], 273)));
+    // The 1999 Buy (client @ 0x5b68c0) ends with the list: no currency.
     expect(u32s(buy![0].message)).toEqual([0xf7b1, SEQ, 0x5f, 0x7000010, 2, 3, 0x7000011, 1, 0x7000012]);
-    const sell = a.outbound(act(GameActionType.Sell, buildSellPayload(0x7000010, [{ amount: 0x1000005, objectGuid: 0x6000020 }])));
+    const sell = a.outbound(act(GameActionType.Sell, dw(0x7000010, 1, 0x1000005, 0x6000020)));
     // ItemProfile::UnPack: (packed & 0xFF000000) != 0 would read a PublicWeenieDesc next; the amount is masked.
     expect(u32s(sell![0].message)).toEqual([0xf7b1, SEQ, 0x60, 0x7000010, 1, 0x000005, 0x6000020]);
     expect(logs.some((l) => /24 bits/.test(l))).toBe(true);

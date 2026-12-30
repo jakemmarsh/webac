@@ -186,7 +186,7 @@ describe('BUG.vendor-buy-quantity — the toolbar split drives a multi-buy of an
   it('Buy sends the split amount, priced once for the whole amount', () => {
     clicks.get(ITEMS_BUY)!();
     expect(buys).toEqual([{ guid: TAPER_GUID, amount: 25 }]);
-    const wire = parseBuyPayload(buildBuyPayload(VENDOR_GUID, buys.map((b) => ({ amount: b.amount, objectId: b.guid }))));
+    const wire = parseBuyPayload(buildBuyPayload(VENDOR_GUID, buys.map((b) => ({ amount: b.amount, objectId: b.guid })), 0));
     expect(wire.items).toEqual([{ amount: 25, objectId: TAPER_GUID }]);
     expect(ui.vendorUnitCost(row, 25)).toBe(shopSellPrice(22, 0x1000, 1.25, 25));
   });

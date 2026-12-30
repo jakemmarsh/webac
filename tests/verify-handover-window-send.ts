@@ -166,7 +166,7 @@ describe('BUG.handover-window-send-dropped: ClientConnection (end of retail, Dar
     const got = sequenced(next);
     expect(got.map((p) => p.seq)).toEqual([before[0].seq + 1, before[0].seq + 2]);
     expect(got[0].tag).toBe(2);
-    expect(got[1].bytes.endsWith('53f60000')).toBe(true); // CharacterLogOff
+    expect(got[1].bytes.endsWith('53f6000000000000')).toBe(true); // CharacterLogOff, no character entered
     expect(old.discarded).toBe(0);
     expect(drops(events)).toEqual([]);
   });

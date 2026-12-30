@@ -1458,6 +1458,16 @@ describe.skipIf(!existsSync(PORTAL))('VirindiTank\'s macro over the real spell t
         expect(host.sent).not.toContain(`use ${ESSENCE.toString(16)}`);
       });
 
+      it('a spent essence and no Encapsulated Spirit to refill it: the line names what is missing', async () => {
+        skulker();
+        withSummoning();
+        api.routine.start(vt({ vtank: essence({ 92: 0 }), settings }));
+        await step(10_000);
+        const said = api.routine.history().filter((h) => /Summon Pets/.test(h));
+        expect(said).toHaveLength(1);
+        expect(said[0]).toContain('has no charges left; you carry no Encapsulated Spirit to refill it');
+      });
+
       it('listed essences you can\'t use yet: said once why', async () => {
         skulker();
         const skills = (host as unknown as { skillList: () => unknown[] }).skillList();
@@ -1468,6 +1478,7 @@ describe.skipIf(!existsSync(PORTAL))('VirindiTank\'s macro over the real spell t
         const said = api.routine.history().filter((h) => /Summon Pets/.test(h));
         expect(said).toHaveLength(1);
         expect(said[0]).toContain('Fire Grievver Essence (50) needs 310 Summoning');
+        expect(said[0]).not.toContain('Encapsulated Spirit');
         expect(host.sent).not.toContain(`use ${ESSENCE.toString(16)}`);
       });
     });

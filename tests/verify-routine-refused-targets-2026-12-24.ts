@@ -226,6 +226,14 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('a routine and the targets its ca
       expect(Math.hypot(host.me.x - 80, host.me.y - 20)).toBeGreaterThan(0.75);
     });
 
+    it('one monster\'s refused bolts try the same distances as a dead spot: 6 m when 3 has no room (BUG.dead-spot-step-room-too-long)', async () => {
+      room((_h, m) => m === 6);
+      monster(PRIEST, 'Tumerok Priest', 0, 1.5, 'nothing');
+      api.routine.start(vt());
+      await step(15_000, hitBy('Tumerok Priest'));
+      expect(log()).toMatch(/your bolts from here do nothing to Tumerok Priest .*: stepping 6 m \w+ of you to try again/);
+    });
+
     it('bolts that hit, or are resisted: no refusal, no step, no blacklist', async () => {
       for (const f of ['hit', 'resist'] as const) {
         monster(PRIEST, 'Tumerok Priest', 0, 1.5, f);

@@ -677,6 +677,17 @@ Each of these was missed in real play. The figures are ACE's code and world data
 9. **Player killers.** Never leave a PK-flagged character standing in the open: log out. Do it before trouble. For 20 s
    after a PK blow (ACE `pk_timer`) a logout is delayed, and you stand frozen until it goes through.
 
+### Using a combat pet (2026-12-30)
+
+A summoned combat pet (ac_use on the essence) appears in front of you and needs about 3 m clear there. It does not follow you: it attacks the nearest monster within roughly 25 m, then the next, and lasts about 45 s, so summon when monsters are already near. The game sends no message for its hits: ac_observe marks it YOUR PET with how long ago it was summoned and the monster it is on, and that monster's health (select it) shows the damage. Events say when it comes and goes. Cosmetic pets only follow you. A routine summons by itself with Summon Pets on and the essence on its Items tab.
+
+- The line: `#80000abc  <you>'s Spectre  [npc L50]  4.0m ahead (N)  YOUR PET, summoned 12 s ago, on Drudge Skulker #80001234`.
+  Another player's reads `somebody else's pet`. Yours is listed past `max` too.
+- The age counts from when the client first saw it ("at least" when it was already out). The server never says how long is
+  left; ~45 s is general knowledge.
+- The monster is read from the pet's server movement (its MoveTo / TurnTo, or what it is stuck to). `no target seen` means
+  the client has no such sign, not that the pet is idle for certain.
+
 ### Corpse first, never a gear gap (2026-10-17)
 
 Jake: "they also should be prioritizing getting their corpses and never going without gear, even if they have to
@@ -954,8 +965,8 @@ heal and hand control back on danger. The brief only listed a routine beside tho
     none, the log says so once every 30 s and it waits for the monster to come round.
   - *Refused targets (2026-12-24, `tests/verify-routine-refused-targets-2026-12-24.ts`).* An order refused at one monster
     sends the routine to the next one instead of the same order again. A bolt refused because the last two did nothing
-    from here: another monster (that one is back once either of you moves, or after 60 s); with none, a 3 m step aside
-    and again; with no room, or SeekLineOfFire off, the bolt again from here. Five such bolts running blacklist the
+    from here: another monster (that one is back once either of you moves, or after 60 s); with none, a step aside (3 m,
+    else 6, else 1.5; away or to a side, else past the monster; never into a wall or off a ledge) and again; with no room, or SeekLineOfFire off, the bolt again from here. Five such bolts running blacklist the
     monster (VTank's own count). A resist, or a damage line up to 2 s late, is a bolt that got there. A cast out of range
     or an attack the client won't start sets the monster aside for 15 s (a cast's: until it is nearer).
   - *A spot where the server kills the bolts (2026-12-28, `tests/verify-routine-dead-bolt-spot-2026-12-28.ts`).* Three bolts

@@ -221,3 +221,62 @@ describe('the missile flight sweep: a creature in no cell stops no missile (the 
     expect(sweep(from, to, 0.1)).toBeNull();
   });
 });
+
+/** A sphere swept at a floor profile h(y) (AC y north of ME) in 1 cm pieces: ground under it, with that place's normal. */
+const groundOf = (h: (y: number) => number, ceiling = Infinity) => (from: V3, to: V3, r: number) => {
+  const n = 400;
+  for (let i = 0; i <= n; i++) {
+    const t = i / n, y = from.y + (to.y - from.y) * t, z = from.z + (to.z - from.z) * t;
+    if (z + r > ceiling) return { t, normal: { x: 0, y: 0, z: -1 } };
+    for (let a = -r; a <= r; a += 0.02) {
+      const g = h(y + a - ME.y);
+      if (z - Math.sqrt(Math.max(0, r * r - a * a)) < ME.z + g - 1e-4) {
+        const s = (h(y + a - ME.y + 0.01) - h(y + a - ME.y - 0.01)) / 0.02, l = Math.hypot(1, s);
+        return { t, normal: { x: 0, y: -s / l, z: 1 / l } };
+      }
+    }
+  }
+  return null;
+};
+
+describe('roomAhead follows the floor (BUG.pet-summon-room-slope)', () => {
+  const room = (h: (y: number) => number, ceiling?: number) => {
+    const som = makeSOM();
+    som.missileEnvironmentSweep = groundOf(h, ceiling) as never;
+    return som.roomAheadInfo(0, 3)!;
+  };
+  it('level ground, a slope you can walk up or down, and stairs are room', () => {
+    expect(room(() => 0)).toEqual({ room: true });
+    for (const s of [0.2, 0.4, 0.8, -0.4, -0.8]) expect(room((y) => s * y), `slope ${s}`).toEqual({ room: true });
+    expect(room((y) => Math.max(0, Math.floor(y / 0.4) * 0.2)), 'stairs').toEqual({ room: true });
+  });
+  it('a ramp that levels out under a low ceiling is room (the sweep levels out with it)', () => {
+    expect(room((y) => Math.min(1, Math.max(0, 0.7 * y)), ME.z + 1 + 1.9)).toEqual({ room: true });
+  });
+  it('the inverse: ground too steep to stand on, a wall up the slope and a ceiling that closes in still take the room', () => {
+    expect(room((y) => Math.max(0, 2.5 * (y - 1)))).toMatchObject({ room: false });
+    expect(room((y) => 0.4 * y + (y > 2.5 ? 4 : 0))).toMatchObject({ room: false });
+    expect(room((y) => 0.6 * y, ME.z + 2)).toMatchObject({ room: false, blocker: 'the ceiling' });
+  });
+  it('a ledge ahead is no wall: the sweep goes on level past it', () => {
+    expect(room((y) => (y > 1.2 ? -5 : 0))).toEqual({ room: true });
+  });
+  it('a one-sided wall nearer than where the sweep starts takes the room (dungeon 0x011C, 2026-12-30: called room from its far side)', () => {
+    for (const wallAt of [0.5, 0.9, 1.5]) {
+      const som = makeSOM();
+      const ground = groundOf(() => 0) as unknown as (a: { y: number }, b: { y: number }, r: number) => { t: number; normal: { x: number; y: number; z: number } } | null;
+      // As a cell's polygon: it stops only what comes at its face.
+      const wall = ME.y + wallAt;
+      som.missileEnvironmentSweep = ((a: { y: number }, b: { y: number }, r: number) =>
+        a.y < wall && b.y + r > wall ? { t: Math.max(0, (wall - r - a.y) / (b.y - a.y)), normal: { x: 0, y: -1, z: 0 } } : ground(a, b, r)) as never;
+      expect(som.roomAheadInfo(0, 3), `wall ${wallAt} m ahead`).toMatchObject({ room: false, blocker: 'a wall', object: false });
+      expect(som.roomAheadInfo(180, 3), 'away from it').toEqual({ room: true });
+    }
+  });
+  it('a door up a slope still takes the room', () => {
+    const som = makeSOM();
+    som.missileEnvironmentSweep = groundOf((y) => 0.4 * y) as never;
+    som.createObject(createData(0x7a000009));
+    expect(som.roomAheadInfo(0, 3)).toMatchObject({ room: false, blocker: 'Door', object: true });
+  });
+});

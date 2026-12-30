@@ -71,6 +71,8 @@ export function formatObject(o: AgentObject): string {
   ];
   if (Math.abs(o.dz) >= 2) bits.push(`${o.dz > 0 ? 'up' : 'down'} ${Math.abs(o.dz).toFixed(0)}m`);
   if (o.health !== undefined && !o.dying) bits.push(`hp ${pct(o.health)}`);
+  if (o.pet === 'yours') bits.push(`YOUR PET${o.petOutS !== undefined ? `, summoned ${o.petOutAtLeast ? 'at least ' : ''}${o.petOutS} s ago` : ''}, ${o.petDoing ?? 'no target seen'}`);
+  else if (o.pet) bits.push("somebody else's pet");
   if (o.stack && o.stack > 1) bits.push(`x${o.stack}`);
   if (o.open) bits.push('open');
   else if (o.open === false) bits.push('closed');
@@ -371,9 +373,9 @@ export function formatObservation(obs: AgentObservation, opts: { short?: boolean
   // Said plainly, with where the server last placed it (unplacedText): "hit by, but not placed: Dark Marionette"
   // left Arcanist guessing what hit him through the walls of 0x029E0112 (2026-10-18 06:14Z).
   for (const u of obs.attackersUnplaced ?? []) out.push(`hit by ${unplacedText(u)}`);
-  // Short: the nearest, and past those whatever is after you, wherever it stands.
+  // Short: the nearest, and past those whatever is after you, wherever it stands, and your own pet.
   const cut = opts.max ?? SHORT_NEARBY;
-  const near = short ? obs.nearby.filter((o, i) => i < cut || o.attackingYou || o.comingAtYou || o.castingAtYou) : obs.nearby;
+  const near = short ? obs.nearby.filter((o, i) => i < cut || o.attackingYou || o.comingAtYou || o.castingAtYou || o.pet === 'yours') : obs.nearby;
   out.push(`nearby (${near.length}${obs.nearbyTotal > near.length ? ` of ${obs.nearbyTotal}` : ''}, nearest first):`);
   for (const o of near) out.push(`  ${formatObject(o)}`);
   if (short) {

@@ -306,7 +306,8 @@ import { CombatController, shouldClearMeleeChainOnModeChange, clearAutoAttackCha
 import {
   ObjectRangeChecks, bodyCylinderDistance, objectsInRange, selectedObjectRadarRadius, shouldWatchSelectedObject,
   MAX_LORD_DISTANCE, CHECK_LORD_INTERVAL_S, CHECK_GROUND_OBJECT_INTERVAL_S, CHECK_TRADE_INTERVAL_S, CHECK_SELECTED_OBJECT_INTERVAL_S, TRADE_RANGE,
-  type ObjectRangeHandler, type RangeBody, inAnotherSpace} from './world/ObjectRangeChecks.js';
+  type ObjectRangeHandler, type RangeBody, inAnotherSpace, missileBodyOf,
+} from './world/ObjectRangeChecks.js';
 import { slumlordFailedTransactionQuery, type SlumlordDragItem } from './ui/SlumlordPanel.js';
 import type { TradeDragItem } from './ui/SecureTradePanel.js';
 import { salvageResultChatLines } from './ui/SalvagePanel.js';
@@ -373,7 +374,7 @@ import {
   buildChangeStoragePermissionPayload,
   buildAddFriendPayload,
   buildRemoveFriendPayload} from '@ac/network';
-import type { PacedStats, NetDiagnostics, ConnectionEvent, CharacterListData, CharacterCreateResponseData, CharacterRestoreResponseData, CreateObjectData, GameMessage, SetCharacterOptionsFields, RoutinesGrant, AutomationPolicyNotice, PairingReply, RelayLinkNotice, HandoverResult, DatPatchProgressEvent } from '@ac/network';
+import type { PacedStats, NetDiagnostics, ConnectionEvent, CharacterListData, CharacterCreateResponseData, CharacterRestoreResponseData, CreateObjectData, GameMessage, SetCharacterOptionsFields, RoutinesGrant, AutomationPolicyNotice, PairingReply, RelayLinkNotice, HandoverResult, DatPatchProgressEvent, LoginProfile } from '@ac/network';
 import { ServerMessageHandler } from './network/ServerMessageHandler.js';
 import { applySetStackSize, type SetStackSizeDeps } from './network/applySetStackSize.js';
 import { updateRecordFigures } from './world/recordFigures.js';
@@ -448,12 +449,13 @@ import { placementObjectFromRecords } from './inventory/PlacementObjectOf.js';
 import { packSlotCounts, mainPackCounts, itemSlotRow } from './agent/packCounts.js';
 import { ItemShortcutRestorer, toolbarObjectMoved as toolbarObjectMovedOnBar, isShortcutEligible, shortcutDropRefusal1999, shortcutDropIntoContainer1999, type ShortcutTarget, type ShortcutItemInfo } from './network/itemShortcutRestore.js';
 import { tradeItemEntryFor } from './ui/tradeItemEntry.js';
+import { TRADE_STATUS_OPEN, acceptTradeFields } from './ui/acceptTrade.js';
 import { decidePositionCorrection, blendStep } from './world/PositionCorrection.js';
 import { placeForcedBody } from './world/ForcedPlacement.js';
 import { SessionLifecycle, characterSlotIndex, charactersAfterDeleteConfirmed, isAutoEnterTargetStillValid } from './session/SessionLifecycle.js';
 import { LoginRefusalMemory } from './session/LoginRefusalMemory.js';
 import { ProvenLoginRetry, QuietLoginTimer, firstTimeLoginRetryAllowed, type LoginCredentials } from './session/ProvenLoginRetry.js';
-import { LoginCaseFallback, LoginCaseMemory, passwordCaseFor } from './session/LoginCredentialCase.js';
+import { LoginCaseFallback, LoginCaseMemory, passwordCaseFor, passwordTailFor } from './session/LoginCredentialCase.js';
 import { PageHideClose, armDropResume, pageHideCloseOpts, handleUnexpectedDrop, resumeAttemptCharacterError, resumeAttemptRefusalIsFinal, sessionLiveForSend, silentReloginDrop, sleepDrop, stoppedAfterDrop } from './session/UnexpectedDrop.js';
 import { LinkCheck, deadSessionCause, type LinkDeadCause } from './session/LinkCheck.js';
 import { SessionLiveness, sessionDropped, characterListRole, isLeftSessionEvent } from './session/SessionLiveness.js';
@@ -6070,6 +6072,8 @@ async function main() {
 
   // ── Vendor system ──────────────────────────────────────────────
   let activeVendorGuid = 0;
+  /** VendorProfile's trade currency (a wcid), 0 for pyreals: gmVendorUI names it in every Buy. */
+  let activeVendorAltCurrency = 0;
   // CORE.17.k.b.b.c.c.a.a.a — gmSlumlordUI::m_iidOwner: the slumlord whose
   // HouseProfile the dialog shows (OnObjectRangeExit compares against it).
   let activeSlumlordGuid = 0;
@@ -8308,8 +8312,7 @@ async function main() {
   gameUI.setVendorCallbacks({
     onBuy: (itemGuid: number, amount: number) => {
       if (!sendGameAction || !activeVendorGuid) return;
-      // GameAction Buy (0x005F): vendorGuid(u32) + numItems(u32) + [amount(i32) + objectId(u32)] per item
-      sendGameAction(GameActionType.Buy, buildBuyPayload(activeVendorGuid, [{ amount, objectId: itemGuid }]));
+      sendGameAction(GameActionType.Buy, buildBuyPayload(activeVendorGuid, [{ amount, objectId: itemGuid }], activeVendorAltCurrency));
       console.log(`[AC] Sent Buy: vendor=0x${activeVendorGuid.toString(16)} item=0x${itemGuid.toString(16)} amount=${amount}`);
     },
     onSell: (itemGuid: number, amount: number) => {
@@ -8323,7 +8326,7 @@ async function main() {
     // PackableList of ItemProfiles; ACE Player_Commerce iterates it).
     onBuyList: (items: Array<{ guid: number; amount: number }>) => {
       if (!sendGameAction || !activeVendorGuid || items.length === 0) return;
-      sendGameAction(GameActionType.Buy, buildBuyPayload(activeVendorGuid, items.map(i => ({ amount: i.amount, objectId: i.guid }))));
+      sendGameAction(GameActionType.Buy, buildBuyPayload(activeVendorGuid, items.map(i => ({ amount: i.amount, objectId: i.guid })), activeVendorAltCurrency));
       console.log(`[AC] Sent Buy list: vendor=0x${activeVendorGuid.toString(16)} items=${items.length}`);
     },
     onSellList: (items: Array<{ guid: number; amount: number }>) => {
@@ -8361,17 +8364,7 @@ async function main() {
     onAcceptTrade: () => {
       if (!sendGameAction) return;
       const td = gameUI.getTradeData();
-      // ACE GameActionAcceptTrade reads (but discards) 28 bytes:
-      //   partnerGuid u32 + tradeStamp f64 + tradeStatus u32 +
-      //   initiatorGuid u32 + initiatorAccepts u32 + partnerAccepts u32
-      sendGameAction(GameActionType.AcceptTrade, buildAcceptTradePayload(
-        td.partnerGuid,
-        td.tradeStamp,
-        td.tradeStatus,
-        td.initiatorGuid,
-        !td.yourReady, // about to flip → send pre-flip state
-        td.theirReady,
-      ));
+      sendGameAction(GameActionType.AcceptTrade, buildAcceptTradePayload(acceptTradeFields(td, aceCharGuid ?? 0)));
       console.log(`[AC] Sent AcceptTrade: partner=0x${td.partnerGuid.toString(16)}`);
     },
     onDeclineTrade: () => {
@@ -9187,6 +9180,10 @@ async function main() {
         sourceUrl: runtimeConfig.sourceUrl,
         siteLinks: runtimeConfig.siteLinks,
         linkedWorld,
+        // UX.launcher-simple-select — the A/B group rides the page's reports.
+        onViewGroup: (token) => preworldReporter?.setLauncherView(token),
+        // An automated browser (our probes and gates) is not a visitor: the whole directory, and no group.
+        viewTestEligible: navigator.webdriver !== true,
       });
       linkedWorld = null;
       launcherActive = false;
@@ -9247,6 +9244,8 @@ async function main() {
     pageStorage('session').removeItem('aceDisconnectTime');
   }
 
+  /** The era's login, in the password form this login uses and for this world's emulator (BUG.login-credential-case, BUG.login-password-tail). */
+  const currentLoginProfile = (): LoginProfile => ({ ...loginCase.profile(activeEra.login), passwordTail: passwordTailFor(launcherWorld?.emu) });
   // ERA.dm-support — the era's LoginRequest version literal and credential encoding.
   // RELEASE.gdle-30s-idle-drop — the session connection runs in a Web Worker
   // so ACKs and the ~3 s keepalive keep flowing through long main-thread
@@ -9254,12 +9253,14 @@ async function main() {
   // RELEASE.preworld-outcomes — the page's trace id rides on the socket URL (the bridge logs it on session_open).
   const { connection: aceConnection, inWorker: netInWorker } = createNetConnection(preworldReporter?.tagUrl(connectUrl) ?? connectUrl, {
     search: window.location.search,
-    loginProfile: loginCase.profile(activeEra.login),
-    inThread: (url) => createConnection(url, { loginProfile: loginCase.profile(activeEra.login) }),
+    loginProfile: currentLoginProfile(),
+    inThread: (url) => createConnection(url, { loginProfile: currentLoginProfile() }),
   });
   /** BUG.login-credential-case — the connection logs in with the password case loginCase holds now. */
   const syncLoginProfile = (): void => {
-    if (aceConnection.loginProfile.passwordCase !== loginCase.current) aceConnection.loginProfile = loginCase.profile(activeEra.login);
+    const next = currentLoginProfile();
+    const now = aceConnection.loginProfile;
+    if (now.passwordCase !== next.passwordCase || now.passwordTail !== next.passwordTail) aceConnection.loginProfile = next;
   };
   /** The credentials as the connection puts them on the wire (what a proven login is remembered as). */
   const wireLoginCredentials = (): LoginCredentials => {
@@ -10467,13 +10468,12 @@ async function main() {
     // obstruct, and as object or environment, is ServerObjectManager's call.
     const missileObjectCollision = createServerObjectMissileSweep(objectPhysics);
     serverObjectManager.missileObjectSweep = (obj, from, to, radius) => missileObjectCollision.sweep(obj, from, to, radius);
-    // …and our own character's cylinder (the use-range body, lifted by the
-    // current jump offset), THREE → AC axes.
+    // …and our own character's cylinder (the use-range body, at its true feet), THREE → AC axes.
     serverObjectManager.missileLocalPlayer = () => {
       const b = playerRangeBody();
       // The first body sphere's radius (ACE GetPhysicsRadius) places the server's projectile spawn points.
       const coll = playerInDungeon ? dungeonCollision : outdoorCollision;
-      return { x: b.x, y: b.z, z: b.y + playerWorldY, radius: b.radius, height: b.height, physicsRadius: coll?.transitionSphereRadius ?? DungeonCollision.BODY_SPHERE_RADIUS, cell: playerInDungeon ? 0 : outdoorCollision.bodyCellId };
+      return missileBodyOf(b, coll?.transitionSphereRadius ?? DungeonCollision.BODY_SPHERE_RADIUS, playerInDungeon ? 0 : outdoorCollision.bodyCellId);
     };
     // BUG.teleport-leaves-stale-objects — an object whose cell is released
     // (CPhysicsObj::leave_visibility) freezes: its scripts, emitters and
@@ -10900,7 +10900,7 @@ async function main() {
       }
       if (!isUpdate && ((data.physicsState ?? 0) & AcePhysicsState.Missile)) { // TELEM.bolt-no-effect
         const o = serverObjectManager?.getObject(data.guid);
-        if (o) boltOutcomeReporter?.objectCreated({ guid: o.guid, state: data.physicsState, x: o.worldX, y: o.worldZ, z: o.worldY, vx: data.velocityX ?? 0, vy: data.velocityY ?? 0 });
+        if (o) boltOutcomeReporter?.objectCreated({ guid: o.guid, state: data.physicsState, x: o.worldX, y: o.worldZ, z: o.worldY, vx: data.velocityX ?? 0, vy: data.velocityY ?? 0, vz: data.velocityZ ?? 0 });
       }
       // SmartBox::ProcessObjectNetBlobs @ 00454b20 — the queued messages now.
       pendingPlayScripts.replayFor(data.guid, performance.now());
@@ -13665,6 +13665,7 @@ async function main() {
 
         // Store vendor GUID for buy/sell actions
         activeVendorGuid = parsed.vendorGuid;
+        activeVendorAltCurrency = parsed.alternateCurrency ?? 0;
         activeVendorBuyItems = buyItems;
         // FAITHFUL.470 — cache merch filter + buyPrice for sell-tab refresh.
         activeVendorBuyPrice = parsed.buyPrice;
@@ -13723,7 +13724,7 @@ async function main() {
           yourName: playerState.name || '',
           partnerGuid: data.partnerGuid,
           initiatorGuid: data.initiatorGuid,
-          tradeStamp: 0, tradeStatus: 0,
+          tradeStamp: data.stamp, tradeStatus: TRADE_STATUS_OPEN,
           yourReady: false, theirReady: false,
         });
         gameUI.showTradeWindow(partnerName);
@@ -17371,38 +17372,9 @@ async function main() {
         if (!sendGameAction) return;
         sendGameAction(GameActionType.SetDesiredComponentLevel, buildSetDesiredComponentLevelPayload(componentWcid, amount));
       },
-      // ── Final stub outbound actions (no ACE server handler — wire-surface completeness only) ──
-      // The original AC client emits these enum opcodes; ACE has no handler files for them,
-      // so the server-side effect is a no-op. We wire them as no-payload stubs so the
-      // client's outbound surface matches the GameActionType enum 1:1.
       /** AbuseLogRequest (gmAbuseUI's Send). No ACE handler. */
       abuseLogRequest: (name = '', complaint = '') => {
         gameActions.abuseLogRequest(name, complaint);
-      },
-      /** Legacy movement-init opcode. No ACE handler — real movement uses MoveToState. */
-      doMovementCommand: () => {
-        if (!sendGameAction) return;
-        sendGameAction(GameActionType.DoMovementCommand, new Uint8Array(0));
-      },
-      /** Legacy movement-stop opcode. No ACE handler. */
-      stopMovementCommand: () => {
-        if (!sendGameAction) return;
-        sendGameAction(GameActionType.StopMovementCommand, new Uint8Array(0));
-      },
-      /** Legacy turn opcode. No ACE handler — real turning is via position updates. */
-      turnTo: () => {
-        if (!sendGameAction) return;
-        sendGameAction(GameActionType.TurnTo, new Uint8Array(0));
-      },
-      /** Plugin protocol response. No ACE handler. */
-      queryPluginListResponse: () => {
-        if (!sendGameAction) return;
-        sendGameAction(GameActionType.QueryPluginListResponse, new Uint8Array(0));
-      },
-      /** Plugin protocol response. No ACE handler. */
-      queryPluginResponse: () => {
-        if (!sendGameAction) return;
-        sendGameAction(GameActionType.QueryPluginResponse, new Uint8Array(0));
       },
       /**
        * Apply the full character-options payload (Options panel Apply button).
@@ -17798,12 +17770,9 @@ async function main() {
         sendGameAction(GameActionType.AddToTrade, buildAddToTradePayload(itemGuid, slot));
         console.log(`[AC] tradeAdd sent: item=0x${itemGuid.toString(16)} slot=${slot}`);
       },
-      // ACE GameActionAcceptTrade.cs: 28 bytes; server discards content, only the call matters.
       tradeAccept: () => {
         if (!sendGameAction) { console.log('[AC] tradeAccept: no sendGameAction'); return; }
-        const p = new BinaryWriter(28);
-        for (let i = 0; i < 7; i++) p.writeUInt32(0);
-        sendGameAction(GameActionType.AcceptTrade, p.toBuffer());
+        sendGameAction(GameActionType.AcceptTrade, buildAcceptTradePayload(acceptTradeFields(gameUI.getTradeData(), aceCharGuid ?? 0)));
         console.log('[AC] tradeAccept sent');
       },
       // ACE GameActionDeclineTrade.cs / ResetTrade.cs / CloseTradeNegotiations.cs: 0 bytes.
@@ -19286,7 +19255,7 @@ async function main() {
         // The same family's launch speed from the launcher's MaximumVelocity (ACE × 1 / × 1.2 fast; the GDLE family × 0.9 / × 1.25).
         missileLaunchSpeed: (maximumVelocity, fast) => missileLaunchSpeed(missileServerFor(getString16Wire()), maximumVelocity, fast),
         // Room for a summoned pet to appear (the automation's Summon Pets; VirindiTank's 3 m check).
-        roomAhead: (heading, metres) => serverObjectManager?.roomAhead(heading, metres) ?? null,
+        roomAhead: (heading, metres, use) => serverObjectManager?.roomAhead(heading, metres, use) ?? null,
         roomAheadInfo: (heading, metres) => serverObjectManager?.roomAheadInfo(heading, metres) ?? null,
         cellSees: (from, to) => {
           if ((from >>> 16) !== (to >>> 16) || (from & 0xffff) < 0x100 || (to & 0xffff) < 0x100) return null;
@@ -22311,6 +22280,8 @@ async function main() {
               const jumpPayload = movementSync.jumpActionPayload(power, launch.local, syncPositionNow());
               sendGameAction(GameActionType.Jump, jumpPayload);
               movementSync.noteJump();
+              portalUseReporter?.jumped({ skill: jumpSkill, load: jumpBurden, power, height,
+                reached: () => (isPlayerAirborne ? jumpTelemetry.peakY : jumpTelemetry.last?.peakY ?? null) });
             }
           }
 

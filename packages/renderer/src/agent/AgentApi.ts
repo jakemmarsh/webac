@@ -65,6 +65,7 @@ import { fitPreset, pickPreset, type PresetGear } from './routinePreset.ts';
 import { gatherLoadout } from './macro/defaultLoadout.ts';
 import { fellowVitaeText, vitaeBuffName, vitaeHeadline, VITAE_SPELL, type FellowshipXpState, type VitaeState } from './vitaeFacts.ts';
 import { buildCombatFamilies, casterAttackSpell, indexMonsterTable, type CombatFamilies, type MonsterFacts } from './macro/combatPlan.ts';
+import { straightDist } from './macro/monsterRange.ts';
 import { fullSchoolName } from './macro/vtMacro.ts';
 import { HIT_ENVIRONMENT } from './macro/targetTracker.ts';
 import { magicSkillChance } from './magicChance.ts';
@@ -418,9 +419,10 @@ export interface AgentHost {
   charInt?(id: number): number | undefined;
   /**
    * Is there room ahead of you for something to appear (a summoned pet, VTank's 3 m check)? The same walls,
-   * terrain and solid objects a missile collides with, swept `metres` along the compass `heading`. null: can't tell.
+   * terrain and solid objects a missile collides with, swept `metres` along the compass `heading`. null: can't tell. `use` 'step' asks whether YOU can walk that
+   * far instead: your own body's path from where you stand, with floor under all of it (no ledge).
    */
-  roomAhead?(heading: number, metres: number): boolean | null;
+  roomAhead?(heading: number, metres: number, use?: 'appear' | 'step'): boolean | null;
   /**
    * {@link roomAhead} with what is in the way when there is no room: its name (an object's, else a wall / the floor /
    * the ceiling), whether it is an object, and about how far ahead of you (m). null when the client can't tell.
@@ -953,7 +955,7 @@ const IT = { Creature: 0x10, MissileWeapon: 0x100, Container: 0x200 } as const;
 /** A standing creature's body as a walk's wall (npcBodyDisks), and whose it is. */
 type BodyDisk = AvoidDisk & { guid: number; name: string };
 
-export function classify(o: Pick<AgentHostObject, 'itemType' | 'objectDescFlags' | 'guid'>, attackable: boolean): AgentObjectKind {
+export function classify(o: Pick<AgentHostObject, 'itemType' | 'objectDescFlags' | 'guid' | 'petOwner'>, attackable: boolean): AgentObjectKind {
   const f = o.objectDescFlags >>> 0;
   if (f & ODF.Player) return 'player';
   if (f & ODF.Corpse) return 'corpse';
@@ -961,7 +963,9 @@ export function classify(o: Pick<AgentHostObject, 'itemType' | 'objectDescFlags'
   if (f & ODF.LifeStone) return 'lifestone';
   if (f & ODF.Door) return 'door';
   if (f & ODF.Vendor) return 'vendor';
-  if (o.itemType & IT.Creature) return attackable ? 'monster' : 'npc';
+  // A pet is never a monster to fight, also where a free-PK flag makes everything attackable on the client
+  // (isObjectAttackable tests it before the owner): the server refuses a player's attack on one (ACE Player_Combat).
+  if (o.itemType & IT.Creature) return attackable && !o.petOwner ? 'monster' : 'npc';
   if (o.itemType & IT.Container) return 'container';
   return o.itemType ? 'item' : 'other';
 }
@@ -2040,33 +2044,47 @@ export class AgentApi {
   /** Forget the bolts that did nothing at `guid`: the next one goes out (a routine with nowhere to step tries it again). */
   forgetBoltMisses(guid: number): void { this.boltMisses.delete(guid); }
   /**
-   * A step for a target whose bolts from here do nothing ({@link boltRefused}): BOLT_STEP_M away from it, else to a side
-   * (the sides first on a second try), where there is room and no other monster stands. The client's line to it is open,
+   * A step for a target whose bolts from here do nothing ({@link boltRefused}), or out of a dead spot ({@link boltSpotDead}):
+   * away from it, else to a side (the sides first on a second try), by each of BOLT_STEPS_M in turn; with none of those,
+   * past it on either hand (a corridor with a monster at each end of you). You can walk there (roomAhead's 'step': no
+   * wall, closed door or ledge), no monster's body is in the way and no other monster stands at the end. The client's line to it is open,
    * so {@link lineOfFireMove} has no spot to name; any step makes the next bolt a new one. Null: no room any way.
+   *
+   * The walk itself takes a way down off a ledge when it finds no other (walkTo's search), so the floor is checked here.
    */
-  boltStepAside(guid: number, tries = 0, metres = AgentApi.BOLT_STEP_M): { walk: string; where: string } | null {
+  boltStepAside(guid: number, tries = 0): { walk: string; where: string } | null {
     const at = this.boltSpots(guid);
     if (!at) return null;
     const away = Math.atan2(at.mx - at.tx, at.my - at.ty) * DEG;
-    const others = this.nearby(metres + AgentApi.BOLT_STEP_CLEAR_M).filter((o) => o.kind === 'monster' && !o.dying && o.guid !== guid)
-      .map((o) => ({ x: o.dist * Math.sin(o.bearing / DEG), y: o.dist * Math.cos(o.bearing / DEG) }));
-    for (const turn of tries % 2 ? [90, -90, 45, -45, 0] : [0, 45, -45, 90, -90]) {
+    const about = this.nearby(Math.max(...AgentApi.BOLT_STEPS_M) + AgentApi.BOLT_STEP_CLEAR_M)
+      .filter((o) => o.kind === 'monster' && !o.dying && Math.abs(o.dz) < AgentApi.FLOOR_APART_M)
+      .map((o) => ({ guid: o.guid, x: o.dist * Math.sin(o.bearing / DEG), y: o.dist * Math.cos(o.bearing / DEG) }));
+    const turns = tries % 2 ? [90, -90, 45, -45, 0] : [0, 45, -45, 90, -90];
+    const ways = [turns, [135, -135]].flatMap((ts) => AgentApi.BOLT_STEPS_M.flatMap((metres) => ts.map((turn) => ({ metres, turn }))));
+    for (const { metres, turn } of ways) {
       // As walk_to takes it: one of the eight compass points.
       const deg = ((Math.round((away + turn) / 45) * 45) % 360 + 360) % 360;
-      if (this.host.roomAhead?.(deg, metres) === false) continue;
-      const dx = metres * Math.sin(deg / DEG), dy = metres * Math.cos(deg / DEG);
-      if (others.some((o) => Math.hypot(o.x - dx, o.y - dy) < AgentApi.BOLT_STEP_CLEAR_M)) continue;
+      const ux = Math.sin(deg / DEG), uy = Math.cos(deg / DEG), dx = metres * ux, dy = metres * uy;
+      if (about.some((o) => {
+        if (o.guid !== guid && Math.hypot(o.x - dx, o.y - dy) < AgentApi.BOLT_STEP_CLEAR_M) return true;
+        // Its body on the way there (one you step away from, however near, is not).
+        const along = Math.min(metres, o.x * ux + o.y * uy);
+        return along > 0.1 && Math.hypot(o.x - along * ux, o.y - along * uy) < AgentApi.BOLT_STEP_PASS_M;
+      })) continue;
+      if (this.host.roomAhead?.(deg, metres, 'step') === false) continue;
       const w = compassWord(dx, dy);
       return { walk: `${metres}m ${w}`, where: `${metres} m ${w} of you` };
     }
     return null;
   }
-  /** {@link boltStepAside}: how far (m; `FAR` out of a crowd), and how near another monster may stand to where it ends. */
-  static readonly BOLT_STEP_M = 3;
-  static readonly BOLT_STEP_FAR_M = 6;
-  /** With no room for BOLT_STEP_M any way (a dungeon pocket): still a new spot, past the 0.75 m that count as the same one. */
-  static readonly BOLT_STEP_SHORT_M = 1.5;
+  /**
+   * {@link boltStepAside}: how far (m), in this order. 6 gets out of a crowd; 1.5 is for a dungeon pocket with no room for
+   * more (still a new spot, past the 0.75 m that count as the same one).
+   */
+  static readonly BOLT_STEPS_M = [3, 6, 1.5] as const;
+  /** How near another monster may stand to where it ends, and any monster to the way there (two bodies' width), m. */
   static readonly BOLT_STEP_CLEAR_M = 1.5;
+  static readonly BOLT_STEP_PASS_M = 1;
   /**
    * The doorway way to `guid` for a routine that has waited for a line to it (vtMacro's SeekLineOfFire): its length, when
    * walkTo's line=true could take it: at most `maxM`, no one-way drop, leap or locked door on it, and no fellow left on
@@ -2181,7 +2199,7 @@ export class AgentApi {
 
   /** Fellows in sight with their vitals and distance (the macro's Helper heals those within its range). */
   fellowsNear(radius = 100): Array<{ guid: number; name: string; distance: number; health: { cur: number; max: number }; stamina: { cur: number; max: number }; mana: { cur: number; max: number } }> {
-    const near = new Map(this.look({ radius, max: 80 }).nearby.map((o) => [o.guid, o.dist]));
+    const near = new Map(this.look({ radius, max: 80 }).nearby.map((o) => [o.guid, straightDist(o)]));
     return (this.host.fellows?.() ?? []).flatMap((f) => (near.has(f.guid) ? [{ ...f, distance: near.get(f.guid)! }] : []));
   }
   /** What an examination of a carried item told (null until it was examined). */
@@ -5281,6 +5299,7 @@ export class AgentApi {
       dz: Math.round((o.z - me.s.z) * 10) / 10,
     };
     if (o.level) { obj.level = o.level; if (obj.kind === 'monster') this.kindLevels.set(o.name, o.level); }
+    if (o.petOwner) this.describePet(o, me, obj);
     if (o.stack && o.stack > 1) obj.stack = o.stack;
     if (obj.kind === 'door' && o.physicsState !== undefined) obj.open = (o.physicsState & PHYSICS_ETHEREAL) !== 0;
     if (obj.kind === 'door' && this.notByHand(o)) obj.notByHand = true;
@@ -5303,6 +5322,62 @@ export class AgentApi {
       if (h !== undefined) obj.health = Math.round(h * 100) / 100;
     }
     return obj;
+  }
+
+  /** Your pets in the client's world: when the client first saw each, and whether it saw it appear (tick). */
+  private petsOut = new Map<number, { name: string; at: number; appeared: boolean; released?: boolean }>();
+
+  /**
+   * AGENT.observe-pet-line: whose pet it is and, for yours, how long it has been out and what it is on. The server tells
+   * the owner nothing of a pet's hits, so its movement is the only sign: a running MoveTo / TurnTo or what it is stuck
+   * to, else the last one while that creature lives and stands beside it (comingAt's rule for a swing between moves).
+   */
+  private describePet(o: AgentHostObject, me: NonNullable<ReturnType<AgentApi['me']>>, obj: AgentObject): void {
+    if (o.petOwner! >>> 0 !== me.s.guid >>> 0) { obj.pet = 'other'; return; }
+    obj.pet = 'yours';
+    const now = this.host.now();
+    const out = this.petsOut.get(o.guid >>> 0);
+    if (out) {
+      obj.petOutS = Math.max(0, Math.round((now - out.at) / 1000));
+      if (!out.appeared) obj.petOutAtLeast = true;
+    }
+    const live = o.seeks && o.seeks.kind !== 'position' ? o.seeks : null;
+    const aim = live ?? (!o.seeks && o.lastAim && now - o.lastAim.at < AgentApi.AIM_MEMORY_MS ? o.lastAim : null);
+    if (!aim) return;
+    if (aim.guid >>> 0 === me.s.guid >>> 0) { if (live?.kind === 'move') obj.petDoing = 'following you'; return; }
+    const t = this.host.object(aim.guid);
+    if (!t || !t.cell || this.released(t) || this.host.isDying(t.guid) || classify(t, this.host.isAttackable(t.guid)) !== 'monster') return;
+    const a = toGlobal(o.cell!, o.x, o.y), b = toGlobal(t.cell, t.x, t.y);
+    const apart = Math.hypot(b.x - a.x, b.y - a.y, t.z - o.z);
+    if (!live && apart > AgentApi.AIM_ON_M) return;
+    const how = !live || live.kind === 'stick' || apart <= 3 ? 'on' : live.kind === 'turn' ? 'turned to face' : 'running at';
+    obj.petDoing = `${how} ${t.name} #${(t.guid >>> 0).toString(16)}${how === 'on' ? '' : `, ${apart.toFixed(0)} m from it`}`;
+  }
+
+  /** Your pets as of this tick: when each came, and an event for one that is gone. */
+  private notePets(now: number): void {
+    const mine = new Set<number>();
+    for (const p of this.myPets()) {
+      const g = p.guid >>> 0;
+      mine.add(g);
+      const had = this.petsOut.get(g);
+      if (had) had.released = !!p.lost;
+      else {
+        const appeared = !!this.known && !this.known.has(p.guid);
+        this.petsOut.set(g, { name: p.name, at: now, appeared });
+        if (appeared) this.push('object-added', `your pet ${p.name} #${g.toString(16)} is out`, g);
+      }
+    }
+    const screen = this.host.screen();
+    for (const [g, p] of this.petsOut) {
+      if (mine.has(g)) continue;
+      this.petsOut.delete(g);
+      // Not watched while it went (just woken), or you left the world: nothing to say.
+      if (!this.known || (screen !== 'world' && screen !== 'portal-space')) continue;
+      const id = `your pet ${p.name} #${g.toString(16)}`;
+      const s = `${p.appeared ? '' : 'at least '}${Math.round((now - p.at) / 1000)} s`;
+      this.push('object-removed', p.released ? `${id} is out of your client's sight: you left it behind` : `${id} ${this.sawDying.has(g) ? 'died' : 'is gone'} after ${s}`, g);
+    }
   }
 
   /**
@@ -5583,7 +5658,7 @@ export class AgentApi {
     for (const o of this.nearby(this.doorViewM(dg))) {
       if (o.kind !== 'npc') continue;
       const h = this.host.object(o.guid);
-      if (!h || !h.cell || this.released(h) || this.unusableNote(h)) continue;
+      if (!h || !h.cell || h.petOwner || this.released(h) || this.unusableNote(h)) continue;
       const g = toGlobal(h.cell, h.x, h.y);
       const dd = Math.hypot(g.x - dg.x, g.y - dg.y, h.z - d.z);
       if (dd <= AgentApi.DOOR_OPERATOR_M) cands.push({ o, dd });
@@ -6515,7 +6590,8 @@ export class AgentApi {
       target,
       ...(behind ? { targetLeftBehind: `${behind.name} #${(behind.guid >>> 0).toString(16)}` } : {}),
       ...(!lean && this.serverSwitchPending() ? { serverSwitch: this.serverSwitchText() } : {}),
-      nearby: all.slice(0, max),
+      // Your own pet is listed wherever it stands in range, past the cut too.
+      nearby: all.filter((o, i) => i < max || o.pet === 'yours'),
       nearbyTotal: all.length,
       dialogs: this.host.dialogs(),
       fellows: this.fellowsAt(),
@@ -6983,7 +7059,7 @@ export class AgentApi {
     if (where !== 'inventory') {
       // As far as the server keeps us updated (3 × 3 landblocks): "walk_to Claude Arcanist" with them 212 m off
       // found nothing at 200 m, 2026-10-10.
-      const near = bestNameMatch(name, this.nearby(600), (o) => o.name, (o, sc) => this.worldScore(name, o.name, o.kind, sc, opts));
+      const near = bestNameMatch(name, this.nearby(600), (o) => o.name, (o, sc) => this.worldScore(name, o.name, o.kind, sc, opts, !!o.pet));
       if (near) world = { guid: near.item.guid, score: near.score };
       // Remembered places: those in this landblock first (the dungeon you're in), then the rest. "use Surface" in Holtburg
       // Dungeon took Dungeon Fern's remembered exit #701b300b over Holtburg Dungeon's own (2026-10-12).
@@ -7039,10 +7115,12 @@ export class AgentApi {
    * that the query has words beyond is no match for a creature or a place ("Holtburg Dungeon Directions", a sign, took
    * the "Holtburg Dungeon" portal): that rule is for an item named with its material ("Pine Lugian Hammer").
    */
-  private worldScore(query: string, objName: string, kind: AgentObjectKind, score: number, opts: { corpse?: boolean }): number {
+  private worldScore(query: string, objName: string, kind: AgentObjectKind, score: number, opts: { corpse?: boolean }, pet = false): number {
     if (score <= 0) return 0;
     if (kind !== 'item' && kind !== 'other' && extraWords(query, objName)) return 0;
     if (kind === 'corpse' && !opts.corpse && !/\bcorpse\b/i.test(query)) return 0.5;
+    // A pet carries its owner's name and a monster's ("<owner>'s Spectre"): only its whole name puts it before either.
+    if (pet && query.trim().toLowerCase() !== objName.toLowerCase()) return 0.5;
     return score;
   }
 
@@ -18942,7 +19020,7 @@ export class AgentApi {
     }]));
     const o = this.host.object(guid), me = this.me();
     const at = o && o.cell ? toGlobal(o.cell, o.x, o.y) : null;
-    const dist = at && me ? Math.hypot(at.x - me.g.x, at.y - me.g.y) : 0;
+    const dist = o && at && me ? Math.hypot(at.x - me.g.x, at.y - me.g.y, o.z - me.s.z) : 0;
     const relBearing = at && me ? Math.round(relDeg(bearing(me.g, at) - me.heading)) : 0;
     const caster = this.wieldedCaster();
     const v = this.selfNow();
@@ -21346,7 +21424,8 @@ export class AgentApi {
       }
       if (s && o.cell && !o.wielderId && !o.containerId) {
         const kind = classify(o, this.host.isAttackable(o.guid));
-        if (PLACE_KINDS.has(kind)) {
+        // A pet is no place to go back to.
+        if (PLACE_KINDS.has(kind) && !o.petOwner) {
           const prev = this.places.get(o.guid);
           if (!prev || prev.cell !== o.cell || Math.abs(prev.x - o.x) + Math.abs(prev.y - o.y) > 1) {
             placesChanged.n++;
@@ -21361,6 +21440,7 @@ export class AgentApi {
       }
       if (this.places.has(o.guid)) this.placesInView.set(o.guid, !!o.lost);
     }
+    this.notePets(now);
     if (this.known) {
       const carried = fresh.length ? this.host.carriedGuids() : new Set<number>();
       for (const o of fresh) if (!carried.has(o.guid)) this.objectAdded(o);

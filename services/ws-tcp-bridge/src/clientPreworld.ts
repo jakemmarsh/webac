@@ -241,6 +241,8 @@ export interface ClientPreworldEvent {
   prerendered?: true;
   /** OBS.visit-source — the visit's source token (sourceField), on a page's first report only. */
   src?: string;
+  /** UX.launcher-simple-select — the launcher A/B token: which server screen a first-time browser was shown. */
+  lv?: 'short' | 'full' | 'short-all';
   /**
    * Each streamed set's open (how long, how much of it the warm-cache world
    * wait took, cache vs network): boot-screen events, boot_done and the
@@ -437,6 +439,12 @@ export function sourceField(v: unknown): { src?: string } {
   return src ? { src } : {};
 }
 
+/** UX.launcher-simple-select — the launcher A/B token, or nothing. */
+export function launcherViewField(v: unknown): { lv?: 'short' | 'full' | 'short-all' } {
+  const lv = pick(v, ['short', 'full', 'short-all'] as const);
+  return lv ? { lv } : {};
+}
+
 /** Validate a posted body field by field; null when it is not an event. Unknown fields are dropped. */
 export function sanitizeClientPreworld(body: unknown): ClientPreworldEvent | null {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
@@ -467,6 +475,7 @@ export function sanitizeClientPreworld(body: unknown): ClientPreworldEvent | nul
     caps: pickList(b.caps, CAPABILITY_ISSUES),
     ...(SHOWN_OUTCOMES.has(outcome) && b.screen === 'boot' ? shownFields(b) : {}),
     ...sourceField(b.src),
+    ...launcherViewField(b.lv),
     ...streamField(b.stream),
     ...streamOpenField(b.streamOpen),
     ...lateField(b.lateMs, MAX_MS),

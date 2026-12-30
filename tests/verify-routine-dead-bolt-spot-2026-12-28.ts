@@ -71,7 +71,7 @@ function setUp(): void {
       const end = (): void => { rep.state(g, ENDED); rep.script(g, PlayScript.Explode, true); };
       flying.set(g, at);
       if (f === 'late') behind = 1400;
-      rep.objectCreated({ guid: g, state: f === 'hidden' ? ENDED : f.startsWith('ethereal') ? FLYING | PhysicsState.Ethereal : FLYING, ...at, vx: ux * 15, vy: uy * 15 });
+      rep.objectCreated({ guid: g, state: f === 'hidden' ? ENDED : f.startsWith('ethereal') ? FLYING | PhysicsState.Ethereal : FLYING, ...at, vx: ux * 15, vy: uy * 15, vz: 0 });
       rep.script(g, PlayScript.Launch, true);
       if (f === 'late') behind = 400; // its end came in a second later, and is read in the same go
       if (f === 'flew') setTimeout(() => { flying.set(g, { ...at, x: at.x + ux * 10, y: at.y + uy * 10 }); end(); }, 700);
@@ -177,7 +177,7 @@ describe('the count of a dead spot', () => {
 
   it('a volley counts only when every bolt of it ended there; an unwatched or older cast says nothing', () => {
     monster(FAR, 'Tumerok Priest', 0, 24, 'blocked');
-    const made = (g: number, state = FLYING): void => rep.objectCreated({ guid: g, state, x: 80, y: 21, z: 95, vx: 0, vy: 15 });
+    const made = (g: number, state = FLYING): void => rep.objectCreated({ guid: g, state, x: 80, y: 21, z: 95, vx: 0, vy: 15, vz: 0 });
     const send = (target = FAR): void => rep.castSent({ spellId: 1, target, projectile: true, agent: true, move: rep.lastMove });
     send();
     expect(rep.diedAtBirth(FAR)).toBe(false);

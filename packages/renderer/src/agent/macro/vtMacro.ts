@@ -36,6 +36,7 @@ import { buffTimeText } from '../format.ts';
 import { buildBuffFamilies, planBuffs, WEAPON_AURAS, type BuffFamilies, type BuffPlanInput, type WeaponAura } from './buffPlan.ts';
 import { blowPoints, buildCombatFamilies, indexMonsterTable, matchMonsterRow, outOfAmmo, petUnusable, planCombat, planPet, type CombatAction, type CombatFamilies, type CombatInput, type CombatMonster, type MonsterFacts } from './combatPlan.ts';
 import { FellowManager } from './fellowManager.ts';
+import { inMonsterRange, straightDist } from './monsterRange.ts';
 import type { RechargeMark, StarveKind } from './attackStarve.ts';
 import { buildRechargeFamilies, manaTransferWorth, planRecharge, restoringSpell, type RechargeFamilies, type RechargeInput } from './rechargePlan.ts';
 import { planPeaSplit, type SplitTier } from './peaPlan.ts';
@@ -58,7 +59,7 @@ import { isQuickBuff, itemCooldown, planBuffItem, rebuffThreshold, VT_GEM_FOOD_I
 import type { DrainRow } from './drainPlan.ts';
 import { itemCastLine } from './itemDebuffs.ts';
 import { useWouldPutOn } from './itemUse.ts';
-import { isSummoningEssence, petRefusal, planPetRefill, SUMMONING_SKILL } from './petRefill.ts';
+import { ENCAPSULATED_SPIRIT, isSummoningEssence, petRefusal, planPetRefill, SUMMONING_SKILL } from './petRefill.ts';
 import type { PetEvent } from '../../telemetry/AutomationReporter.ts';
 import { carriedWeaponKind, weaponKind, wieldedWeapon, wornShield, type WieldedKind } from './wieldedWeapon.ts';
 
@@ -182,13 +183,13 @@ export class VtMacro {
    * client can tell: the last cast at it refused for a wall (blocked), no line of fire now (UseProjectileAwareness's
    * test), a storey up or down indoors, or past Monster Range. Null when nothing says (then it may be a ghost).
    */
-  private unhitWhy(guid: number, seen: ReadonlyArray<{ guid: number; dist: number; dz: number }>, indoors: boolean, range: number): string | null {
+  private unhitWhy(guid: number, seen: ReadonlyArray<{ guid: number; dist: number; dz: number; attackingYou?: number; castingAtYou?: unknown }>, indoors: boolean, range: number): string | null {
     const o = seen.find((x) => x.guid === guid);
     if (this.blocked.get(guid)?.why === 'line') return 'your casts at it were refused for no line of fire (a wall or the floor between you)';
     if (!o) return null;
     if (this.lineOfFire(guid) === true) return 'there is no line of fire to it from where you stand (a wall or the floor between you)';
     if (indoors && Math.abs(o.dz) >= AgentApi.OTHER_FLOOR_M) return `it is ${Math.abs(o.dz).toFixed(0)} m ${o.dz > 0 ? 'up' : 'down'}, on another floor`;
-    if (o.dist > range) return `it is out of reach: ${o.dist.toFixed(0)} m off, past Monster Range (${range} m)`;
+    if (!inMonsterRange(o, range)) return `it is out of reach: ${straightDist(o).toFixed(0)} m off, past Monster Range (${range} m)`;
     return null;
   }
 
@@ -397,25 +398,25 @@ export class VtMacro {
    * until Bulwark fetched it through a door; Arcanist's hand bolt was refused with no spot within 3 m (Mountain Keep,
    * 2026-10-19 15:33:04–15:34:10Z). Null when there is nothing so placed, or a line is open to it.
    */
-  private seekLineStep(settings: Record<string, string | number | boolean>, stance: Stance, seen: ReadonlyArray<{ guid: number; name: string; dist: number; dz: number; bearing: number; attackingYou?: number; comingAtYou?: string }>, range: number, aware: boolean, mayWalk: boolean): VtStep | null {
+  private seekLineStep(settings: Record<string, string | number | boolean>, stance: Stance, seen: ReadonlyArray<{ guid: number; name: string; dist: number; dz: number; bearing: number; attackingYou?: number; castingAtYou?: unknown; comingAtYou?: string }>, range: number, aware: boolean, mayWalk: boolean): VtStep | null {
     if (this.fightsMelee(stance)) return null;
     const seeks = beyondSetting(settings, 'SeekLineOfFire');
     const onFellow = this.monstersOnFellows();
     const now = this.now();
     const refused = (g: number): boolean => this.boltRefused(g, stance);
-    const fighting = seen.filter((o) => o.dist <= range && (!!o.attackingYou || !!o.comingAtYou || onFellow.has(o.guid) || refused(o.guid)) && !this.targets.excluded(o.guid) && (this.allowTarget?.(o) ?? true));
+    const fighting = seen.filter((o) => inMonsterRange(o, range) && (!!o.attackingYou || !!o.comingAtYou || onFellow.has(o.guid) || refused(o.guid)) && !this.targets.excluded(o.guid) && (this.allowTarget?.(o) ?? true));
     const noLine = (g: number): boolean => this.blocked.get(g)?.why === 'line' || (aware && this.lineOfFire(g) === true);
     // One with an open line is the planner's to fight: nothing to seek. One out of sight or range a while starts afresh.
     for (const o of fighting) if (!noLine(o.guid) && !refused(o.guid) && this.lineOfFire(o.guid) !== true) this.lineSeek.delete(o.guid);
     for (const [g, r] of this.lineSeek) if (r.rest <= now && now - r.seen > VtMacro.LINE_REST_MS) this.lineSeek.delete(g);
-    const wants = fighting.filter((o) => noLine(o.guid) || refused(o.guid)).sort((a, b) => (b.attackingYou ? 1 : 0) - (a.attackingYou ? 1 : 0) || a.dist - b.dist);
+    const wants = fighting.filter((o) => noLine(o.guid) || refused(o.guid)).sort((a, b) => (b.attackingYou ? 1 : 0) - (a.attackingYou ? 1 : 0) || straightDist(a) - straightDist(b));
     for (const want of wants) {
       const id = `${want.name} #${want.guid.toString(16)}`;
       const how = want.attackingYou ? 'hitting you' : onFellow.has(want.guid) ? 'on a fellow' : want.comingAtYou ? 'running at you' : 'not on you';
       let rec = this.lineSeek.get(want.guid) ?? { at: -Infinity, moves: 0, said: -Infinity, since: now, seen: now, walks: 0, rest: 0, restDist: 0 };
       if (!noLine(want.guid)) {
         const label = `combat: your bolts from here do nothing to ${id} (${want.dist.toFixed(1)} m, ${how})`;
-        const step = seeks && !this.staysPut?.() && rec.moves < VtMacro.LINE_SEEK_MOVES ? this.api.boltStepAside(want.guid, rec.moves) ?? this.api.boltStepAside(want.guid, rec.moves, AgentApi.BOLT_STEP_SHORT_M) : null;
+        const step = seeks && !this.staysPut?.() && rec.moves < VtMacro.LINE_SEEK_MOVES ? this.api.boltStepAside(want.guid, rec.moves) : null;
         if (step) {
           this.lineSeek.set(want.guid, { ...rec, at: now, seen: now, moves: rec.moves + 1 });
           return { label: `${label}: stepping ${step.where} to try again (SeekLineOfFire)`, run: () => this.api.walkTo(step.walk, { timeoutMs: 8000, flee: true }) };
@@ -426,7 +427,7 @@ export class VtMacro {
       if (rec.rest > now) { rec.seen = now; continue; }
       if (rec.rest) {
         // Rested: still where it was, it is still out of reach; else a fresh start.
-        if (Math.abs(want.dist - rec.restDist) < VtMacro.LINE_REST_MOVED_M) { this.lineSeek.set(want.guid, { ...rec, seen: now, rest: now + VtMacro.LINE_REST_MS }); continue; }
+        if (Math.abs(straightDist(want) - rec.restDist) < VtMacro.LINE_REST_MOVED_M) { this.lineSeek.set(want.guid, { ...rec, seen: now, rest: now + VtMacro.LINE_REST_MS }); continue; }
         rec = { ...rec, moves: 0, walks: 0, rest: 0, since: now };
       }
       // A route walked past it and back is no wait.
@@ -456,7 +457,7 @@ export class VtMacro {
           this.lineSeek.set(want.guid, { ...rec, at: now, walks: rec.walks + 1 });
           return { label: `${label}: ${where}: walking to it by the doorways (about ${Math.round(way.len)} m) for one (SeekLineOfFire)`, run: () => this.walkForLine(want.guid, range, settings) };
         }
-        this.lineSeek.set(want.guid, { ...rec, at: now, said: now, rest: now + VtMacro.LINE_REST_MS, restDist: want.dist });
+        this.lineSeek.set(want.guid, { ...rec, at: now, said: now, rest: now + VtMacro.LINE_REST_MS, restDist: straightDist(want) });
         const no = rec.walks ? `${rec.walks} walk${rec.walks === 1 ? '' : 's'} by the doorways opened none` : mayWalk ? 'no doorway way short enough, on this floor or by stairs, leads to it' : 'the routine is not to walk after it (navigation off, a position held, or no doorways here)';
         return { label, note: true, run: async () => ({ ok: true, message: `${where}, and ${no}: left alone (loot, other monsters and the route go on) until a line opens to it (SeekLineOfFire)` }) };
       }
@@ -481,7 +482,7 @@ export class VtMacro {
     const dead = this.api.boltSpotDead();
     if (!dead || !monsters.length) return null;
     const from = monsters.reduce((a, b) => (b.dist < a.dist ? b : a)).guid;
-    const step = this.api.boltStepAside(from) ?? this.api.boltStepAside(from, 0, AgentApi.BOLT_STEP_FAR_M) ?? this.api.boltStepAside(from, 0, AgentApi.BOLT_STEP_SHORT_M);
+    const step = this.api.boltStepAside(from);
     const label = dead.born ? `combat: ${dead.n} bolts from here ended where they began` : `combat: the last ${dead.n} bolts from here did nothing to ${dead.targets} monsters`;
     if (!step) { this.api.forgetBoltSpot(); return null; }
     return { label: `${label}: stepping ${step.where} to try again (SeekLineOfFire)`, run: () => { this.api.forgetBoltSpot(); return this.api.walkTo(step.walk, { timeoutMs: 8000, flee: true }); } };
@@ -1293,7 +1294,10 @@ export class VtMacro {
     if (this.petSaid.has(key)) return null;
     this.petSaid.add(key);
     this.onPet?.('unusable');
-    return { label: 'Summon Pets: no essence on the Items tab you can use', run: async () => ({ ok: true, message: why.join('; ') }) };
+    // A spent essence with nothing to refill it: say what is missing (refillStep tops it up when a spirit is carried).
+    const spent = why.some((w) => !!w?.endsWith('has no charges left'));
+    const noRefill = spent && !this.api.inventory().some((i) => i.name.toLowerCase() === ENCAPSULATED_SPIRIT.toLowerCase()) ? `; you carry no ${ENCAPSULATED_SPIRIT} to refill it` : '';
+    return { label: 'Summon Pets: no essence on the Items tab you can use', run: async () => ({ ok: true, message: why.join('; ') + noRefill }) };
   }
 
   /**
@@ -1412,7 +1416,7 @@ export class VtMacro {
    * aside, their Monsters row with an attack column (a healer's or a debuffer's rows have none). None while the components
    * for every attack are out: that has its own warning. `row`: the first one's row, for the notice.
    */
-  wantsAttack<T extends { guid: number; name: string; dist: number; relBearing: number; attackingYou?: number; castingAtYou?: unknown }>(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, monsters: readonly T[]): { on: T[]; onFellow: T[]; row: string } {
+  wantsAttack<T extends { guid: number; name: string; dist: number; dz?: number; relBearing: number; attackingYou?: number; castingAtYou?: unknown }>(p: RoutineProfile & { vtank: VtankProfileData }, settings: Record<string, string | number | boolean>, monsters: readonly T[]): { on: T[]; onFellow: T[]; row: string } {
     if (this.shortOfAttacks) return { on: [], onFellow: [], row: '' };
     const rowOf = (o: T) => matchMonsterRow(p.vtank.monsters, o, { settings });
     const wants = monsters.filter((o) => !this.setAside(o.guid) && rowOf(o).on.some((c) => c === 'A' || c === 'R' || c === 'S'));
@@ -1469,7 +1473,7 @@ export class VtMacro {
     // FightBeforeBuffs holds here too: a walk into four Burun stopped for a bane every 4 s while they hit (JawnTide,
     // 2026-12-28 21:59:22Z). Your walk goes on; the fight, when the routine has it back, comes first.
     const range = num(settings.AttackDistance, vtOption('AttackDistance')!.default as number);
-    const near = this.api.look({ radius: range, max: 40 }).nearby.filter((o) => o.kind === 'monster' && !o.dying && o.dist <= range);
+    const near = this.api.look({ radius: range, max: 40 }).nearby.filter((o) => o.kind === 'monster' && !o.dying && inMonsterRange(o, range));
     const held = this.fightHold(step, settings, combat, near);
     return held ? held() : step;
   }
@@ -1517,7 +1521,10 @@ export class VtMacro {
       guid: o.guid, name: o.name, ...(o.health !== undefined ? { health: o.health } : {}), onYou: !!o.attackingYou || !!o.castingAtYou,
       at: { x: me.pos.x + o.dist * Math.sin((o.bearing * Math.PI) / 180), y: me.pos.y + o.dist * Math.cos((o.bearing * Math.PI) / 180) },
     })), ts, me.pos));
-    for (const [g, b] of this.blocked) if (b.until <= this.now() || (b.dist !== undefined && (seen.find((o) => o.guid === g)?.dist ?? Infinity) < b.dist - 1)) this.blocked.delete(g);
+    for (const [g, b] of this.blocked) {
+      const o = b.dist !== undefined ? seen.find((x) => x.guid === g) : undefined;
+      if (b.until <= this.now() || (o && straightDist(o) < b.dist! - 1)) this.blocked.delete(g);
+    }
     const ghost = this.targets.checkHp((name) => (this.monsterFacts?.(name)?.maxHealth ?? 0) > 0, ts, (g) => this.unhitWhy(g, seen, me.indoors, range));
     if (ghost) this.notices.push(ghost);
     if (this.notices.length) {
@@ -1542,7 +1549,7 @@ export class VtMacro {
     // fellow (AgentApi.meleeChaseBar) is no target either; the one you picked by hand is yours to go after.
     const picked = this.picked?.() ?? null;
     const chaseBarred = (o: (typeof seen)[number]): boolean => {
-      if (!skipUnreachable || !me.indoors || o.guid === picked || o.dist > Math.max(range, guardRange)) return false;
+      if (!skipUnreachable || !me.indoors || o.guid === picked || !inMonsterRange(o, Math.max(range, guardRange))) return false;
       const why = this.api.meleeChaseBar(o.guid);
       if (why) this.noteChaseBar(o.guid, o.name, why, false);
       return !!why;
@@ -1587,20 +1594,21 @@ export class VtMacro {
       return aware || !this.boltRefused(o.guid, stance);
     }).map((o) => {
       const blow = this.blows.get(o.guid);
-      const wall = aware && (o.dist <= range || onFellow.has(o.guid)) ? this.lineOfFire(o.guid) : null;
+      const dist = straightDist(o);
+      const wall = aware && (inMonsterRange(o, range) || onFellow.has(o.guid)) ? this.lineOfFire(o.guid) : null;
       const lof = wall || (aware && this.boltRefused(o.guid, stance));
       if (wall && flies) {
         const waits = threat(o) && seeks;
         this.unplanned.set(o.guid, { why: `there is no line of fire to it (a wall or object between you)${waits ? ': waiting for it to come round' : threat(o) ? ', and SeekLineOfFire is off' : ''}`, aside: !waits });
       }
       return {
-        guid: o.guid, name: o.name, dist: o.dist, relBearing: o.relBearing, ...(o.health !== undefined ? { health: o.health } : {}), ...(blow !== undefined ? { lastDamage: blow } : {}),
+        guid: o.guid, name: o.name, dist, relBearing: o.relBearing, ...(o.health !== undefined ? { health: o.health } : {}), ...(blow !== undefined ? { lastDamage: blow } : {}),
         ...(lof ? { blocked: true } : {}), ...(this.magicImmune.has(o.guid) ? { magicImmune: true } : {}),
-        ...(onFellow.has(o.guid) && o.dist <= guardRange ? { onFellow: true } : {}),
+        ...(onFellow.has(o.guid) && dist <= guardRange ? { onFellow: true } : {}), ...(dist > range && inMonsterRange(o, range) ? { attackerInRange: true } : {}),
         ...(o.attackingYou ? { hittingYou: true } : {}),
       };
     });
-    const monsters = near.filter((m) => m.dist <= range || m.onFellow);
+    const monsters = near.filter((m) => m.dist <= range || m.onFellow || m.attackerInRange);
     const petMonsters = near.filter((m) => m.dist <= petRange);
     const hasTarget = ctx.combat && monsters.length > 0;
 
@@ -2240,7 +2248,7 @@ export class VtMacro {
     const snap = this.api.look({ radius: HELPER_RANGE, max: 40 });
     const me = snap.me;
     if (!table || !me) return null;
-    const players = snap.nearby.filter((o) => o.kind === 'player' && o.guid !== me.guid && o.dist < HELPER_RANGE);
+    const players = snap.nearby.filter((o) => o.kind === 'player' && o.guid !== me.guid && straightDist(o) < HELPER_RANGE);
     if (!players.length) return null;
     const target = players[Math.min(players.length - 1, Math.floor(this.random() * players.length))];
     const families: Array<{ category: number; school: number }> = [];
@@ -2302,14 +2310,14 @@ export class VtMacro {
    * Helper's fellows (VTank heals them though they aren't in your fellowship). Matched by name to a
    * player in view, for their object id and distance.
    */
-  private withNetFellows(fellows: HelperTarget[], nearby: Array<{ guid: number; name: string; kind: string; dist: number }>, myGuid: number, net: UbNet | null): HelperTarget[] {
+  private withNetFellows(fellows: HelperTarget[], nearby: Array<{ guid: number; name: string; kind: string; dist: number; dz: number }>, myGuid: number, net: UbNet | null): HelperTarget[] {
     const shared = net?.vitalSharing ? net.sharedVitals() : [];
     if (!shared.length) return fellows;
     const out = [...fellows];
     for (const s of shared) {
       const o = nearby.find((x) => x.kind === 'player' && x.guid !== myGuid && x.name.toLowerCase() === s.name.toLowerCase());
       if (!o || out.some((f) => f.guid === o.guid)) continue;
-      out.push({ guid: o.guid, name: o.name, distance: o.dist, health: { ...s.vitals.health }, stamina: { ...s.vitals.stamina }, mana: { ...s.vitals.mana } });
+      out.push({ guid: o.guid, name: o.name, distance: straightDist(o), health: { ...s.vitals.health }, stamina: { ...s.vitals.stamina }, mana: { ...s.vitals.mana } });
     }
     return out;
   }

@@ -9,7 +9,7 @@ export { GameMessageGroup } from './GameMessageGroup.js';
 export { NetAuthType } from './NetAuthType.js';
 export { AuthFlags } from './AuthFlags.js';
 export {
-  type AuthStyle, type LoginProfile, type WireProtocol, type PasswordCase, EOR_LOGIN_PROFILE, isValidClientVersion,
+  type AuthStyle, type LoginProfile, type WireProtocol, type PasswordCase, type PasswordTail, EOR_LOGIN_PROFILE, isValidClientVersion,
   retailLowercase, loginWireCredentials,
 } from './LoginProfile.js';
 export { ContactLongJump } from './ContactLongJump.js';
@@ -106,7 +106,7 @@ export {
   buildStackableSplitToContainerPayload, parseStackableSplitToContainerPayload,
   buildBuyPayload, parseBuyPayload,
   buildSellPayload, parseSellPayload,
-  buildAcceptTradePayload, parseAcceptTradePayload,
+  buildAcceptTradePayload,
   buildCreateTinkeringToolPayload, parseCreateTinkeringToolPayload,
   buildBuyHousePayload, parseBuyHousePayload,
   buildRaiseAttributePayload, parseRaiseAttributePayload,
@@ -127,7 +127,7 @@ export {
   buildSetCharacterOptionsPayload, parseSetCharacterOptionsPayload,
   buildSpeechPayload, parseSpeechPayload,
   parseCharacterList, shouldSendTurbineChat,
-  buildCharacterCreate, buildCharacterEnterWorldRequest,
+  buildCharacterCreate, buildCharacterLogOff, buildCharacterEnterWorldRequest,
   buildCharacterEnterWorld, buildDDDInterrogationResponse,
   buildLoginComplete, parseCharacterCreateResponse,
   parseCharacterRestoreResponse,
@@ -153,7 +153,7 @@ export type { ChatWindowOptions, GameplayOptionsData } from './PlayerModuleOptio
 export type {
   GameEventMessage, GameActionMessage, DirectMessage, GameMessage,
   CharacterListEntry, CharacterListData,
-  CharacterCreateParams, CharacterCreateResponseData,
+  AcceptTradeFields, CharacterCreateParams, CharacterCreateResponseData,
   CharacterRestoreResponseData,
   ACPosition, CreateObjectData,
   VendorItemData, ApproachVendorData,

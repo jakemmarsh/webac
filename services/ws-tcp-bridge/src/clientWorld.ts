@@ -882,6 +882,8 @@ export interface ClientPortalUnaskedMoveEvent extends WorldIds {
   mtsMs: number | null;
   mtsDist: number | null;
   jumpMs: number | null;
+  /** TELEM.blip-jump-skill — [Jump skill, load, power 0-1, m the formula gives, m reached over the take-off]. */
+  jump: [number, number, number, number, number | null] | null;
   /** TELEM.unasked-move-mts-source (2026-12-21) — that MoveToState's z minus the last position sent's (m), its caller, and whether it went before any AutonomousPosition since the arrival. */
   mtsDz: number | null;
   mtsVia: typeof PORTAL_MTS_VIAS[number] | null;
@@ -1031,6 +1033,12 @@ function stick(v: unknown): ClientPortalUnaskedMoveEvent['stick'] {
   return source === null || ms === null ? null
     : [source, ms, uint(v[2], 86_400_000), pick(v[3], PORTAL_STICK_ENDS), metres(v[4], 100_000, 1), metres(v[5], 100_000, 1), metres(v[6], 100_000, 1), uint(v[7], 86_400_000)];
 }
+/** TELEM.blip-jump-skill — the four launch numbers, or nothing. */
+function jumpLaunch(v: unknown): ClientPortalUnaskedMoveEvent['jump'] {
+  if (!Array.isArray(v) || v.length !== 5) return null;
+  const skill = uint(v[0], 1_000_000), load = metres(v[1], 1000, 2), power = metres(v[2], 1, 2), height = metres(v[3], 1000, 1);
+  return skill === null || load === null || power === null || height === null ? null : [skill, load, power, height, metres(v[4], 100_000, 1)];
+}
 function resumedRun(v: unknown): [number, number | null] | null {
   if (!Array.isArray(v) || v.length !== 2) return null;
   const ms = uint(v[0], 86_400_000);
@@ -1090,6 +1098,7 @@ function sanitizePortal(outcome: typeof PORTAL_OUTCOMES[number], ids: WorldIds, 
       mtsMs: uint(b.mtsMs, 86_400_000),
       mtsDist: metres(b.mtsDist, 100_000, 1),
       jumpMs: uint(b.jumpMs, 86_400_000),
+      jump: jumpLaunch(b.jump),
       mtsDz: metres(b.mtsDz, 100_000, 1),
       mtsVia: pick(b.mtsVia, PORTAL_MTS_VIAS),
       mtsFirst: bool(b.mtsFirst),
@@ -1442,6 +1451,7 @@ export interface ClientBoltEvent extends WorldIds,
   read: typeof BOLT_READS[number] | null;
   spellId: number | null; cell: string | null; monster: string | null;
   dzM: number | null; boltDzM: number | null; endTargetDzM?: number | null; dyingM?: number | null; otherToTarget: number | null; otherToUs: number | null;
+  launchPitchDeg?: number | null; launchOffDeg?: number | null; launchTargetM?: number | null; launchTargetDzM?: number | null;
   movedKind: string | null; faceOffDeg: number | null; echoOffDeg: number | null;
   boltEnd: typeof BOLT_ENDS[number] | null;
   stance: string | null; srvStance: string | null;
@@ -1468,6 +1478,7 @@ export function sanitizeClientBolt(body: unknown): ClientBoltEvent | null {
     dzM: metres(b.dzM, FAR_M, 1), boltDzM: metres(b.boltDzM, FAR_M, 1), ...('endTargetDzM' in b ? { endTargetDzM: metres(b.endTargetDzM, FAR_M, 1) } : {}), ...('dyingM' in b ? { dyingM: typeof b.dyingM === 'number' && b.dyingM < 0 ? null : metres(b.dyingM, FAR_M, 1) } : {}), otherToTarget: metres(b.otherToTarget, FAR_M, 1), otherToUs: metres(b.otherToUs, FAR_M, 1),
     ...each(BOLT_MS, (v) => uint(v, SESSION_MS)),
     movedKind: match(b.movedKind, /^[a-z0-9_.+-]{1,12}$/i),
+    ...('launchPitchDeg' in b ? { launchPitchDeg: metres(b.launchPitchDeg, 90, 1), launchOffDeg: uint(b.launchOffDeg, 180), launchTargetM: typeof b.launchTargetM === 'number' && b.launchTargetM < 0 ? null : metres(b.launchTargetM, FAR_M, 1), launchTargetDzM: metres(b.launchTargetDzM, FAR_M, 1) } : {}),
     faceOffDeg: uint(b.faceOffDeg, 180), echoOffDeg: uint(b.echoOffDeg, 180),
     boltEnd: pick(b.boltEnd, BOLT_ENDS),
     stance: match(b.stance, /^[0-9a-f]{1,4}$/), srvStance: match(b.srvStance, /^[0-9a-f]{1,4}$/),

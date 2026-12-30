@@ -61,8 +61,9 @@ export function buildProbeLoginRequest(version: string, account: string): Buffer
   head.writeUInt32LE(NET_AUTH_ACCOUNT_PASSWORD, 0);
   head.writeUInt32LE(0, 4); // AuthFlags
   head.writeUInt32LE(0, 8); // timestamp
-  // Password String32L: length 1, packed-word length 0, then zero padding to 4.
-  const password = Buffer.from([1, 0, 0, 0, 0, 0, 0, 0]);
+  // Password String32L: length 1, packed-word length 0. Nothing after it, as retail: ACE's rewritten
+  // network code ignores a request with padding (BUG.login-password-tail).
+  const password = Buffer.from([1, 0, 0, 0, 0]);
   const rest = Buffer.concat([head, string16(account), string16(''), password]);
   const len = Buffer.alloc(4);
   len.writeUInt32LE(rest.length, 0);

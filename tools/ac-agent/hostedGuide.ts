@@ -60,6 +60,7 @@ export const GUIDE_TOPICS = {
 - Bolts and arrows fly straight and stop at walls and closed doors without a message: the target line says "no line of fire" then; step to where the line is open. A monster can hit you through a closed door it is pressed against; your shots can't pass it.
 - Hits for 0: a repeat cast ends at two landed hits for 0 running, and ac_attack says "your slashing damage does no damage to X" at two and ends at four. Switch element or weapon type; zeros between real hits are armour and stop nothing.
 - A kill's [fight: …] counts your attacks BEFORE the killing blow: the server sends no damage figure for the blow that kills.
+- COMBAT PETS: A summoned combat pet (ac_use on the essence) appears in front of you and needs about 3 m clear there. It does not follow you: it attacks the nearest monster within roughly 25 m, then the next, and lasts about 45 s, so summon when monsters are already near. The game sends no message for its hits: ac_observe marks it YOUR PET with how long ago it was summoned and the monster it is on, and that monster's health (select it) shows the damage. Events say when it comes and goes. Cosmetic pets only follow you. A routine summons by itself with Summon Pets on and the essence on its Items tab.
 - Empty corpses are normal.`,
   routines: `ROUTINES (automation that fights, heals, buffs and loots by itself in the player's tab)
 - Use one whenever you would otherwise make the same calls over and over: a routine reacts in a fraction of a second, single calls take several seconds each.

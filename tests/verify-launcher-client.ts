@@ -410,6 +410,159 @@ describe('LauncherScreen (behavioral, fake kit)', () => {
     return { ...k, screen, done, rows, row, dbl, account, password, storage };
   }
 
+  // UX.launcher-simple-select: a first-time browser is put in an A/B group; `short` opens on one world per kind of game.
+  describe('the short "where to play" view', () => {
+    const many = (over: Partial<World>[] = []): World[] => [
+      listed({ id: 'big', name: 'Big', population: 700, ...over[0] }),
+      listed({ id: 'pk', name: 'Killers', type: 'PvP', population: 90 }),
+      listed({ id: 'launch', name: 'Launch', era: 'ac1999-retail', emu: 'AC1999', type: null, population: null }),
+      ...Array.from({ length: 20 }, (_, i) => listed({ id: `w${i}`, name: `World${i}`, population: 20 - i, ...(i === 0 ? over[1] : {}) })),
+    ];
+    interface OpenOpts { storage?: MemStorage; linkedWorld?: string | null; random?: () => number; eligible?: boolean; directory?: () => World[] }
+    const SHORT = () => 0;
+    const FULL = () => 0.9;
+    async function openMany(o: OpenOpts = {}) {
+      const k = makeKit();
+      const storage = o.storage ?? new MemStorage();
+      const tokens: string[] = [];
+      const screen = new mod.LauncherScreen(k.kit, {
+        bridgeUrl: BRIDGE, storage, linkedWorld: o.linkedWorld ?? null, random: o.random ?? SHORT, viewTestEligible: o.eligible,
+        onViewGroup: (t: string) => tokens.push(t),
+        loadDirectory: async () => ({ mode: 'multi', worlds: (o.directory ?? many)() }),
+      });
+      void screen.run();
+      await screen.loaded;
+      const rows = () => [...k.mount.querySelectorAll('.launcher-world-row')] as HTMLElement[];
+      const toggle = () => k.mount.querySelector('.launcher-view-toggle') as HTMLElement;
+      return { ...k, screen, rows, toggle, storage, tokens };
+    }
+    const remembering = (worldKey: string): MemStorage => {
+      const st = new MemStorage();
+      st.setItem('acjs.launcher.v1', JSON.stringify({ account: 'me', worldKey }));
+      return st;
+    };
+
+    it('the short group sees the featured worlds, the first selected, and the way to the whole list', async () => {
+      const s = await openMany();
+      expect(s.rows().map((r) => [r.dataset.featured, r.dataset.world])).toEqual([['eor', 'big'], ['ac1999', 'launch'], ['pvp', 'pk']]);
+      expect(s.mount.querySelector('.launcher-list-header')?.textContent).toBe('Where to play');
+      expect(s.screen.selectedWorld.name).toBe('Big');
+      expect(s.toggle().textContent).toBe('All 23 worlds…');
+      expect(s.mount.querySelector('.launcher-featured-blurb')?.textContent).toMatch(/closed in 2017/);
+      expect(s.mount.querySelector('.launcher-hint')?.textContent).toMatch(/^New here\? Make up a name/);
+      expect(s.screen.viewGroup).toBe('short');
+      expect(s.tokens).toEqual(['short']);
+    });
+
+    it('the full group sees the whole directory as before, and reports its group', async () => {
+      const s = await openMany({ random: FULL });
+      expect(s.rows()).toHaveLength(23);
+      expect(s.mount.querySelector('.launcher-list-header')?.textContent).toBe('Public worlds · 23');
+      expect(s.mount.querySelector('.launcher-hint')?.textContent).toMatch(/^New here\? Most worlds/);
+      expect(s.tokens).toEqual(['full']);
+      // the control sees the launcher exactly as it was: no way into the short view
+      expect(s.toggle()).toBeNull();
+    });
+
+    it('a browser keeps its group on the next visit, whatever the draw would be', async () => {
+      const first = await openMany({ random: SHORT });
+      const again = await openMany({ storage: first.storage, random: FULL });
+      expect(again.screen.viewGroup).toBe('short');
+      expect(again.rows()).toHaveLength(3);
+    });
+
+    it('opening the whole directory from the short view is reported and remembered; the toggle goes back', async () => {
+      const s = await openMany();
+      s.toggle().click();
+      expect(s.rows()).toHaveLength(23);
+      expect(s.toggle().dataset.view).toBe('simple');
+      expect(s.tokens).toEqual(['short', 'short-all']);
+      const again = await openMany({ storage: s.storage });
+      expect(again.rows()).toHaveLength(23);
+      expect(again.tokens).toEqual(['short-all']);
+      again.toggle().click();
+      expect(again.rows()).toHaveLength(3);
+    });
+
+    it('the arrow keys step through the featured rows only', async () => {
+      const s = await openMany();
+      const list = s.mount.querySelector('.launcher-world-list') as HTMLElement;
+      const down = () => list.dispatchEvent(new domWindow.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      down(); down(); down();
+      expect(s.screen.selectedWorld.name).toBe('Killers');
+    });
+
+    it('a returning player is in no group and keeps the whole directory, their world selected', async () => {
+      for (const key of ['w7', 'launch']) {
+        const r = await openMany({ storage: remembering(key) });
+        expect(r.screen.viewGroup).toBeNull();
+        expect(r.tokens).toEqual([]);
+        expect(r.rows()).toHaveLength(23);
+        expect(r.toggle()).toBeNull();
+        expect(r.screen.selectedWorld.id).toBe(key);
+      }
+    });
+
+    it("a world of the player's own beats a stored short view: remembered outside the four, a favourite, a link", async () => {
+      const remembered = remembering('w7');
+      remembered.setItem('acjs.launcher.view.v1', 'simple');
+      const r = await openMany({ storage: remembered });
+      expect(r.rows()).toHaveLength(23);
+      expect(r.screen.selectedWorld.name).toBe('World7');
+
+      const fav = new MemStorage();
+      fav.setItem('acjs.launcher.view.v1', 'simple');
+      fav.setItem('acjs.launcher.favorites.v1', JSON.stringify(['w3']));
+      const f = await openMany({ storage: fav });
+      expect(f.rows()).toHaveLength(23);
+      expect(f.rows()[0].dataset.world).toBe('w3');
+
+      const linked = await openMany({ linkedWorld: 'World3' });
+      expect(linked.rows()).toHaveLength(23);
+      expect(linked.screen.selectedWorld.name).toBe('World3');
+    });
+
+    it('a returning player who chose the short view, with their world among the four, keeps it', async () => {
+      const st = remembering('launch');
+      st.setItem('acjs.launcher.view.v1', 'simple');
+      const s = await openMany({ storage: st });
+      expect(s.rows()).toHaveLength(3);
+      expect(s.screen.selectedWorld.name).toBe('Launch');
+    });
+
+    it('ENTER from the short view logs in to the selected featured world', async () => {
+      const k = makeKit();
+      const screen = new mod.LauncherScreen(k.kit, { bridgeUrl: BRIDGE, storage: new MemStorage(), random: SHORT, loadDirectory: async () => ({ mode: 'multi', worlds: many() }) });
+      const done = screen.run();
+      await screen.loaded;
+      const rows = [...k.mount.querySelectorAll('.launcher-world-row')] as HTMLElement[];
+      rows[1].click();
+      (k.mount.querySelector('.launcher-account') as HTMLInputElement).value = 'newbie';
+      (k.mount.querySelector('.launcher-password') as HTMLInputElement).value = 'hunter2';
+      screen.attemptEnter();
+      await expect(done).resolves.toMatchObject({ account: 'newbie', password: 'hunter2', connectUrl: 'wss://bridge.example.org/connect?server=launch' });
+    });
+
+    it('an automated browser is in no group and gets the whole directory', async () => {
+      const s = await openMany({ eligible: false });
+      expect(s.screen.viewGroup).toBeNull();
+      expect(s.rows()).toHaveLength(23);
+      expect(s.storage.getItem('acjs.launcher.viewGroup.v1')).toBeNull();
+    });
+
+    it('a world that answers no login is never featured', async () => {
+      const s = await openMany({ directory: () => many([{ notAnswering: true }]) });
+      expect(s.rows()[0].dataset.world).toBe('w0');
+    });
+
+    it('a short directory is shown whole, with no group', async () => {
+      const s = await open();
+      expect(s.mount.querySelector('.launcher-view-toggle')).toBeNull();
+      expect(s.rows()).toHaveLength(3);
+      expect(s.screen.viewGroup).toBeNull();
+    });
+  });
+
   it('lists the worlds with the header count, selects the first enterable one, and fits above ENTER', async () => {
     const s = await open();
     expect(s.rows().map(r => r.dataset.world)).toEqual(['c0ldeve', 'conq', 'funky']);

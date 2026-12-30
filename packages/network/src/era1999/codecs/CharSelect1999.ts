@@ -23,19 +23,20 @@
  *   0xF656 CharacterCreate  EoL: String16 account, u32 1, heritage (1..3), gender (1 M / 2 F),
  *                           14 appearance u32, 6 f64 shades, i32 template, 6 attributes,
  *                           u32 slot, u32 class, u32 n + n skill classes, String16 name,
- *                           u32 startArea, u32 isAdmin, u32 isSentinel
+ *                           u32 startArea, u32 isAdmin, u32 isSentinel, u32 checksum
  *                           1999: FixedBlob28 account, u32 1, heritage INDEX (0..2), gender INDEX
  *                           (0 F / 1 M), the same appearance/shades/template/attributes, u32 playerID,
  *                           u32 requestedAccess, i32 n + n skill classes, AcString name,
- *                           u32 0xFFFFFFFF, u32 ?, u32 startArea (0..17), u32 ?
+ *                           u32 0xFFFFFFFF, u32 ?, u32 startArea (0..17), u32 checksum (the sum of the 1999 values
+ *                           of the fields end of retail sums; client @ 0x5f1530, and the capture's 379)
  *   0xF7C8 CharacterEnterWorldRequest — same, empty
  *   0xF657 CharacterEnterWorld  EoL: u32 guid, String16 account  →  1999: u32 guid, FixedBlob28 account
- *   0xF653 CharacterLogOff — same opcode
+ *   0xF653 CharacterLogOff — the same, u32 guid (client @ 0x4655d0; Player1999.ts fills it)
  *   0xF655 CharacterDelete  EoL: String16 account, u32 slot  →  1999: FixedBlob28 account, i32 slot
  *                           (Client.cpp checks the 0xBEEFBEEF marker, skips the name, reads the slot,
  *                           an index into the list it sent, in the order the 0xF658 codec keeps)
  */
-import { BinaryReader } from '../../MessageSerializer.js';
+import { BinaryReader, charGenChecksum } from '../../MessageSerializer.js';
 import { GameMessageOpcode } from '../../GameMessageOpcode.js';
 import { Group1999, eol, type Codecs1999 } from '../Adapter1999.js';
 import { Writer1999 } from '../Wire1999.js';
@@ -113,12 +114,14 @@ export function registerCharSelect1999(c: Codecs1999): void {
     const heritage = r.readUInt32();
     const gender = r.readUInt32();
     const w = new Writer1999().u32(0xf656).fixedAccount(account).u32(version);
-    w.u32(Math.max(0, heritage - 1)); // EoL HeritageGroup 1..3 → 1999 index 0..2
-    w.u32(gender === 2 ? 0 : 1); // EoL 1 Male / 2 Female → 1999 index 0 Female / 1 Male
-    for (let i = 0; i < 14; i++) w.u32(r.readUInt32());
+    const heritageIndex = Math.max(0, heritage - 1); // EoL HeritageGroup 1..3 → 1999 index 0..2
+    const genderIndex = gender === 2 ? 0 : 1; // EoL 1 Male / 2 Female → 1999 index 0 Female / 1 Male
+    w.u32(heritageIndex).u32(genderIndex);
+    const appearance = Array.from({ length: 14 }, () => r.readUInt32());
+    for (const v of appearance) w.u32(v);
     for (let i = 0; i < 6; i++) w.f64(r.readFloat64());
-    w.i32(r.readInt32()); // template
-    for (let i = 0; i < 6; i++) w.i32(r.readInt32()); // attributes
+    const stats = Array.from({ length: 7 }, () => r.readInt32()); // template, then the attributes
+    for (const v of stats) w.i32(v);
     r.readUInt32(); // slot
     r.readUInt32(); // class
     w.u32(0); // playerID
@@ -128,7 +131,10 @@ export function registerCharSelect1999(c: Codecs1999): void {
     for (let i = 0; i < n; i++) w.u32(r.readUInt32());
     w.acString(r.readString16());
     const startArea = r.readUInt32();
-    w.u32(0xffffffff).u32(0).u32(startArea).u32(0);
+    // The clothing colours (each after its style, from the headgear's at 7) are not summed.
+    const summed = appearance.filter((_, i) => i < 7 || i % 2 === 0);
+    const checksum = charGenChecksum([heritageIndex, genderIndex, ...summed, ...stats]);
+    w.u32(0xffffffff).u32(0).u32(startArea).u32(checksum);
     return [{ message: w.toBytes(), group: Group1999.ClientLogin }];
   });
 
@@ -149,6 +155,4 @@ export function registerCharSelect1999(c: Codecs1999): void {
     const slot = r.readUInt32();
     return [{ message: new Writer1999().u32(0xf655).fixedAccount(account).i32(slot).toBytes(), group: Group1999.ClientLogin }];
   });
-
-  c.outbound.set(0xf653, () => [{ message: new Writer1999().u32(0xf653).toBytes(), group: Group1999.ClientLogin }]);
 }
