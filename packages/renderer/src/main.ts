@@ -19218,6 +19218,7 @@ async function main() {
         // The main pack alone. Side packs and foci sit in the container slots, not item slots (ACE Container.CountPackItems: !UseBackpackSlot).
         freePackSlots: () => Math.max(0, playerState.itemsCapacity - mainPackNow().items),
         burdenPercent: () => agentBurdenPercent(gameUI['burdenCurrent'], gameUI['burdenMax']),
+        burdenCapacity: () => gameUI['burdenMax'],
         cameraBoom: () => {
           const r = Number.isFinite(agentCameraBoom.min) ? { min: agentCameraBoom.min, max: agentCameraBoom.max } : null;
           agentCameraBoom.min = Infinity;
@@ -19580,7 +19581,7 @@ async function main() {
           const v = gameUI['vendorData'];
           return {
             name: v.name, guid: v.vendorGuid >>> 0, currency: v.altCurrencyName ?? 'Pyreals',
-            items: v.buyItems.filter((i) => i.guid).map((i) => ({ guid: i.guid! >>> 0, name: i.name, price: i.price, ...(i.stackSize && i.stackSize > 1 ? { stack: i.stackSize } : {}), ...((i.itemType ?? 0) & ItemType.Service ? { service: true } : {}) })),
+            items: v.buyItems.filter((i) => i.guid).map((i) => ({ guid: i.guid! >>> 0, name: i.name, price: i.price, ...(i.stackSize && i.stackSize > 1 ? { stack: i.stackSize } : {}), ...((i.itemType ?? 0) & ItemType.Service ? { service: true } : {}), ...(i.burden > 0 ? { burden: i.burden / Math.max(1, i.descStackSize ?? 1) } : {}) })),
             ...(v.profile ? { buys: { itemTypes: v.profile.itemTypes >>> 0, minValue: v.profile.minValue, maxValue: v.profile.maxValue, ...(v.profile.dealsMagic !== undefined ? { magic: v.profile.dealsMagic } : {}) } } : {}),
           };
         },

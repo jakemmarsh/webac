@@ -414,7 +414,7 @@ export interface AgentVendor {
    * What the vendor sells, with the merchandise row's per-unit price. `service`: a buff the vendor casts on you when
    * you buy it (ItemType TYPE_SERVICE 0x100000, ACE PropertyBool.VendorService: Vendor.ApplyService), not an item.
    */
-  items: Array<{ guid: number; name: string; price: number; stack?: number; service?: boolean }>;
+  items: Array<{ guid: number; name: string; price: number; stack?: number; service?: boolean; /** Burden of one unit. */ burden?: number }>;
   /** "Pyreals", or the alternate currency the vendor trades in. */
   currency: string;
   /**

@@ -29,7 +29,8 @@
  * made of it, and one already set aside is a target again (a Gladiator set aside after bolts that did nothing followed a
  * mage 20 m and hit him 71 times at 1.8 m, no target for the rest of the run: BUG.routine-idle-under-attack,
  * 2026-12-25). A blacklist for misses says the attempts from those spots didn't reach it: once you or it has moved
- * MOVED_M and it is hitting you, that is over too. Never the server's "invalid target".
+ * MOVED_M and it is hitting you, that is over too. When the last of them was a bolt the server ended as it made it, the
+ * spot was the matter, not the monster: your own step out of it is enough (SPOT_M; BUG.dead-spot-step-same-wall). Never the server's "invalid target".
  */
 export interface TrackerSettings {
   BlacklistMonsterAttemptCount: number;
@@ -55,6 +56,8 @@ interface Entry {
   blacklistedUntil: number;
   /** Where you and it stood when misses blacklisted it (undefined: not known, or the server called it invalid). */
   from?: Spots;
+  /** The last of those misses was a bolt that died where it was made. */
+  spot?: boolean;
   /** Set aside as a ghost: its health then (undefined: none known). */
   ghost?: { health: number | undefined };
   seenAt: number;
@@ -70,6 +73,8 @@ export class TargetTracker {
   private spots = new Map<number, Spots>();
   /** A blacklist for misses ends for what is hitting you once you or it has moved this far (m). */
   static readonly MOVED_M = 3;
+  /** The same for your own step, when the spot you stood in was the matter (AgentApi.BOLT_SAME_SPOT_M). */
+  static readonly SPOT_M = 0.75;
 
   constructor(private readonly now: () => number) {}
 
@@ -102,7 +107,7 @@ export class TargetTracker {
         const id = `${m.name} #${m.guid.toString(16)}`;
         if (e.ghost && m.onYou) { delete e.ghost; back.push(`${id} is attacking you: no ghost, so a target again`); }
         const now = this.spots.get(m.guid);
-        if (e.blacklistedUntil > t && m.onYou && e.from && now && (Math.hypot(now.mx - e.from.mx, now.my - e.from.my) >= TargetTracker.MOVED_M || Math.hypot(now.tx - e.from.tx, now.ty - e.from.ty) >= TargetTracker.MOVED_M)) {
+        if (e.blacklistedUntil > t && m.onYou && e.from && now && (Math.hypot(now.mx - e.from.mx, now.my - e.from.my) >= (e.spot ? TargetTracker.SPOT_M : TargetTracker.MOVED_M) || Math.hypot(now.tx - e.from.tx, now.ty - e.from.ty) >= TargetTracker.MOVED_M)) {
           e.blacklistedUntil = 0;
           e.misses = 0;
           back.push(`${id} is attacking you and you have moved apart from where the attempts missed: off the blacklist, a target again`);
@@ -133,14 +138,15 @@ export class TargetTracker {
     return left > 0 ? `it is blacklisted for ${Math.ceil(left / 1000)} s more (${e.from ? "the attempts at it didn't reach it" : 'attempts at it failed'})` : null;
   }
 
-  /** A miss (see above). The notice when it tipped the monster onto the blacklist. */
-  miss(guid: number, name: string, s: TrackerSettings): string | null {
+  /** A miss (see above); `spot`: a bolt that died where it was made. The notice when it tipped the monster onto the blacklist. */
+  miss(guid: number, name: string, s: TrackerSettings, spot = false): string | null {
     const e = this.get(guid, name);
     e.misses++;
     if (e.misses <= s.BlacklistMonsterAttemptCount) return null;
     const n = e.misses;
     e.misses = 0;
     e.from = this.spots.get(guid);
+    e.spot = spot;
     this.blacklist(e, s);
     return `${name} blacklisted for ${Math.round(s.BlacklistMonsterTimeoutSeconds)} s: ${n} attempts in a row didn't reach it`;
   }

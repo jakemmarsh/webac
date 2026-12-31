@@ -87,6 +87,26 @@ describe('a pick-up, a buy and an attack say the burden', () => {
     expect(r.message).toMatch(/bought 100 Arrow for 300 pyreals[\s\S]*BURDEN now 131% \(was 90%\): .*×0\.69 now/);
   });
 
+  it('a buy that would cross it is held once, with how many fit; asked again it goes through (AGENT.buy-burden-before)', async () => {
+    host.add({ guid: VENDOR, name: 'Peddler', itemType: 0x10, objectDescFlags: 0x200, x: host.me.x, y: host.me.y + 2, z: host.me.z });
+    host.vendorOpen = { name: 'Peddler', guid: VENDOR, currency: 'Pyreals', items: [{ guid: 0x90000001, name: 'Taper', price: 1, burden: 5 }] };
+    (host as unknown as { burdenCapacity: () => number }).burdenCapacity = () => 1000;
+    host.vendorBuy = (g, n) => { host.sent.push(`buy ${g.toString(16)} x${n}`); host.inv = [...host.inv, { guid: 0x80004002 + host.inv.length, name: 'Taper', where: 'main pack', stack: n } as AgentItem]; host.me.pyreals! -= n; burden += n * 5 / 10; return true; };
+    const buys = (): number => host.sent.filter((s) => s.startsWith('buy ')).length;
+    const held = (await settle(api, host, surface().buy('Taper', 100), 30_000))!;
+    expect(held.ok).toBe(false);
+    expect(held.message).toMatch(/nothing bought yet: 100 Taper would take your burden from 90% to about 140%: .*Up to 20 keep you at 100% or under\. To buy them anyway, send the same buy again/);
+    expect(buys()).toBe(0);
+    const yes = (await settle(api, host, surface().buy('Taper', 100), 30_000))!;
+    expect(yes.message).toMatch(/bought 100 Taper[\s\S]*BURDEN now 140%/);
+    expect(buys()).toBe(1);
+    // What fits, and what is over 100% already, is never held.
+    burden = 90;
+    expect((await settle(api, host, surface().buy('Taper', 20), 30_000))!.message).toMatch(/bought 20 Taper/);
+    burden = 120;
+    expect((await settle(api, host, surface().buy('Taper', 20), 30_000))!.message).toMatch(/bought 20 Taper/);
+  });
+
   it('ac_attack says it while you are over 100%, and not under', () => {
     host.add({ guid: RAT, name: 'Drudge Skulker', itemType: 0x10, objectDescFlags: 0x10, x: host.me.x, y: host.me.y + 3, z: host.me.z, level: 5 });
     expect(surface().attack(RAT).message).not.toMatch(/BURDEN/);

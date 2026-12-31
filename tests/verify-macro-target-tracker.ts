@@ -93,6 +93,22 @@ describe('ghosts (DeleteGhostMonsters, DeleteGhostMonstersByHPTracker)', () => {
     expect(tr.excluded(5)).toBe(false);
   });
 
+  it('blacklisted for bolts that died where they were made: a step out of that spot ends it; for other misses it takes 3 m', () => {
+    for (const spot of [true, false]) {
+      const { tr } = tracker();
+      const see = (x: number, tx = 0, onYou = true) => tr.observe([{ guid: 7, name: 'Shadow', onYou, at: { x: tx, y: 1.7 } }], SETTINGS, { x, y: 0 });
+      see(0);
+      for (let i = 0; i <= SETTINGS.BlacklistMonsterAttemptCount; i++) tr.miss(7, 'Shadow', SETTINGS, spot);
+      expect(tr.excluded(7)).toBe(true);
+      see(0.5); see(0, 1.5); see(1.5, 0, false); // the same spot; only it moved; not hitting you
+      expect(tr.excluded(7)).toBe(true);
+      see(1.5);
+      expect(tr.excluded(7)).toBe(!spot);
+      see(3.2);
+      expect(tr.excluded(7)).toBe(false);
+    }
+  });
+
   it('HP tracker: time spent buffing is no time spent fighting, and the clock goes on from where it stood', () => {
     const { tr, add } = tracker();
     const see = () => tr.observe([{ guid: 6, name: 'Drudge Skulker', health: 1 }], SETTINGS);

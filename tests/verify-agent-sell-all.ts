@@ -383,6 +383,35 @@ describe('ac_sell all=true', () => {
       expect(r.message).not.toMatch(/would not take/);
     });
 
+    it('one thing the client itself refuses does not end the wait for the rest (BUG.agent-sell-list-one-refused)', async () => {
+      openShop(shops[0]);
+      const h = host as unknown as { vendorSellMany: (gs: number[]) => number[] };
+      const many = h.vendorSellMany;
+      // GameUI.agentVendorSellMany: the refused drop says its line and is not sent; the server answers 1.5 s later.
+      h.vendorSellMany = (gs) => { api.pushChat('That item cannot be sold here', 0x0); const out = gs.filter((g) => g !== HELM); setTimeout(() => many(out), 1500); return out; };
+      const r = (await settle(api, host, api.sellListAt([SWORD, HELM], null), 40_000))!;
+      expect(r.ok, r.message).toBe(true);
+      expect(r.message).toMatch(/^sold 1 of 2 \(1 in one sale for \d+ pyreals\):/);
+      expect(r.message).toMatch(/the vendor won't take Iron Helm/);
+      expect(r.message).toMatch(/sold Iron Sword/);
+    });
+
+    it("the server's own \"unsellable\" speaks for that thing alone; a refusal of the whole sale still ends the wait", async () => {
+      openShop(shops[0]);
+      const h = host as unknown as { vendorSellMany: (gs: number[]) => number[] };
+      const many = h.vendorSellMany;
+      h.vendorSellMany = (gs) => { setTimeout(() => api.pushChat('The Iron Helm is unsellable.', 0x0), 300); setTimeout(() => many(gs.filter((g) => g !== HELM)), 2000); return gs; };
+      const r = (await settle(api, host, api.sellListAt([SWORD, HELM], null), 40_000))!;
+      expect(r.message).toMatch(/^sold 1 of 2/);
+      expect(r.message).toMatch(/Iron Helm was not sold/);
+      host.inv = loot();
+      const from = Date.now();
+      h.vendorSellMany = (gs) => { setTimeout(() => api.pushChat('Transaction failed.', 0x0), 300); return gs; };
+      const no = (await settle(api, host, api.sellListAt([SWORD, HELM], null), 40_000))!;
+      expect(no.message).toMatch(/^sold 0 of 2/);
+      expect(Date.now() - from).toBeLessThan(5000);
+    });
+
     it('ac_sell of one item, and of a list one at a time, gives the same reason and stops asking', async () => {
       host.freeSlots = 0;
       aceSale();

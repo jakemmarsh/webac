@@ -253,6 +253,51 @@ describe.skipIf(!existsSync(DAT_PATHS.portal))('a routine on a dead spot', () =>
     });
   }
 
+  /** A wall the room check does not see (BUG.dead-spot-step-same-wall, JawnTide 2026-12-31 01:37Z). */
+  const wallTo = (dead: (x: number, y: number) => boolean): void => { host.wall = dead; };
+  const ways = (): string[] => [...log().matchAll(/stepping [\d.]+ m (\w+) of you/g)].map((m) => m[1]);
+
+  it('a step that got nowhere is not taken again from there: the next goes another way, and the bolts work', async () => {
+    monster(FAR, 'Tumerok Priest', 0, 24, 'blocked');
+    wallTo((_x, y) => y < 19.6);
+    api.routine.start(vt());
+    const stirs = stir();
+    for (let i = 0; i < 40 && fate.get(FAR) !== 'hit'; i++) await step(1000, () => { stirs(); if (moved() > 0.75) fate.set(FAR, 'hit'); });
+    await step(5000, stirs);
+    expect(ways()[0], log()).toBe('south');
+    expect(ways().filter((w) => w === 'south'), log()).toHaveLength(1);
+    expect(moved(), log()).toBeGreaterThan(0.75);
+    expect(shots.at(-1)!.fate).toBe('hit');
+  });
+
+  it('walled in on every side: each way is tried, then it casts on from here', async () => {
+    monster(NEAR, 'Tumerok Major', 0, 1.7, 'blocked');
+    wallTo((x, y) => Math.abs(x - 80) > 0.4 || Math.abs(y - 20) > 0.4);
+    api.routine.start(vt());
+    await step(50_000, stir());
+    expect(new Set(ways()).size, log()).toBe(ways().length);
+    expect(shots.length, log()).toBeGreaterThan(4);
+  });
+
+  it('a step cut short by another order does not shut its way; one that failed is forgotten a step away', async () => {
+    monster(NEAR, 'Tumerok Major', 0, 1.7, 'blocked');
+    const first = api.boltStepAside(NEAR)!;
+    void api.walkStepAside(first);
+    await step(100);
+    void api.walkTo('3m east', { flee: true });
+    await step(200);
+    host.me.x = 80; host.me.y = 20;
+    expect(api.boltStepAside(NEAR)).toEqual(first);
+    await step(9000);
+    host.me.x = 80; host.me.y = 20;
+    wallTo((_x, y) => y < 19.6);
+    void api.walkStepAside(first);
+    await step(12_000);
+    expect(api.boltStepAside(NEAR)?.walk).not.toBe(first.walk);
+    host.me.x += 2; host.objs.get(NEAR)!.x += 2;
+    expect(api.boltStepAside(NEAR)).toEqual(first);
+  });
+
   it('attack with a wand steps aside after two, though the monster moves', async () => {
     monster(FAR, 'Tumerok Priest', 0, 24, 'blocked');
     api.attack(FAR);

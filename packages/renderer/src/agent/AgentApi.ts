@@ -461,6 +461,8 @@ export interface AgentHost {
   pickUpMainPackOnly?(): boolean;
   /** Burden as a percent of capacity. */
   burdenPercent(): number;
+  /** Burden units that make 100% (0: not known yet). */
+  burdenCapacity?(): number;
   /** The camera boom's shortest / longest length since the last call (null in first person); for the trace. */
   cameraBoom(): { min: number; max: number } | null;
   /** Press the button labelled `label` (newest dialog first, or dialog `index`). */
@@ -2030,7 +2032,7 @@ export class AgentApi {
     if (!last) return null;
     // One that names another monster as well: the bolt struck that one.
     if (born && this.lateBoltLine(last, null)) { this.boltSpotRun = null; return null; }
-    if (Math.hypot(r.mx - m.g.x, r.my - m.g.y) >= 0.75) return null;
+    if (Math.hypot(r.mx - m.g.x, r.my - m.g.y) >= AgentApi.BOLT_SAME_SPOT_M) return null;
     return born ? { n: r.born, targets: r.targets.size, born } : { n: r.n, targets: r.targets.size };
   }
   /** `born`: how many of the `n` ended where they were made. */
@@ -2059,12 +2061,14 @@ export class AgentApi {
     const about = this.nearby(Math.max(...AgentApi.BOLT_STEPS_M) + AgentApi.BOLT_STEP_CLEAR_M)
       .filter((o) => o.kind === 'monster' && !o.dying && Math.abs(o.dz) < AgentApi.FLOOR_APART_M)
       .map((o) => ({ guid: o.guid, x: o.dist * Math.sin(o.bearing / DEG), y: o.dist * Math.cos(o.bearing / DEG) }));
+    const stuck = this.blockedStepsHere();
     const turns = tries % 2 ? [90, -90, 45, -45, 0] : [0, 45, -45, 90, -90];
     const ways = [turns, [135, -135]].flatMap((ts) => AgentApi.BOLT_STEPS_M.flatMap((metres) => ts.map((turn) => ({ metres, turn }))));
     for (const { metres, turn } of ways) {
       // As walk_to takes it: one of the eight compass points.
       const deg = ((Math.round((away + turn) / 45) * 45) % 360 + 360) % 360;
       const ux = Math.sin(deg / DEG), uy = Math.cos(deg / DEG), dx = metres * ux, dy = metres * uy;
+      if (stuck?.has(compassWord(dx, dy))) continue;
       if (about.some((o) => {
         if (o.guid !== guid && Math.hypot(o.x - dx, o.y - dy) < AgentApi.BOLT_STEP_CLEAR_M) return true;
         // Its body on the way there (one you step away from, however near, is not).
@@ -2077,6 +2081,31 @@ export class AgentApi {
     }
     return null;
   }
+  /**
+   * Walk a step {@link boltStepAside} named. One that got nowhere (you still stand in the same spot) says its way is
+   * shut, whatever the room check said, so for a minute the next step from there takes another way. Without it a routine
+   * walked into the same wall for over a minute with seven ways open (JawnTide, 2026-12-31 01:37Z,
+   * BUG.dead-spot-step-same-wall). A walk you or a routine's stop cut short says nothing about the way.
+   */
+  async walkStepAside(step: { walk: string }): Promise<AgentResult> {
+    const from = this.me()?.g;
+    const r = await this.walkTo(step.walk, { timeoutMs: 8000, flee: true });
+    const to = this.me()?.g;
+    if (from && to && !r.ok && !/interrupted|replaced by|you died|took over/.test(r.message) && Math.hypot(to.x - from.x, to.y - from.y) < AgentApi.BOLT_SAME_SPOT_M) {
+      const ways = this.blockedStepsHere() ?? new Set<string>();
+      ways.add(step.walk.replace(/^[\d.]+m /, ''));
+      this.blockedSteps = { x: from.x, y: from.y, at: this.host.now(), ways };
+    }
+    return r;
+  }
+  /** The ways (compass words) a step from this spot found shut within the last minute, or null. */
+  private blockedStepsHere(): Set<string> | null {
+    const b = this.blockedSteps, m = this.me();
+    return b && m && this.host.now() - b.at < 60_000 && Math.hypot(b.x - m.g.x, b.y - m.g.y) < AgentApi.BOLT_SAME_SPOT_M ? b.ways : null;
+  }
+  private blockedSteps: { x: number; y: number; at: number; ways: Set<string> } | null = null;
+  /** Moving less than this (m) is still the same spot, for bolts that did nothing and steps that got nowhere. */
+  static readonly BOLT_SAME_SPOT_M = 0.75;
   /**
    * {@link boltStepAside}: how far (m), in this order. 6 gets out of a crowd; 1.5 is for a dungeon pocket with no room for
    * more (still a new spot, past the 0.75 m that count as the same one).
@@ -10575,7 +10604,7 @@ export class AgentApi {
     const key = lines.filter((l) => outcome.test(l) && !/^you say\b/i.test(l) && !incomingCombat(l));
     let verdict = '';
     let killed = false;
-    let boltNoHit = false;
+    let boltNoHit = false, boltDead = false;
     if (!key.length && died()) { killed = true; verdict = `${tname} died`; this.noteDead(tg!); this.noteKillTold(tg!, 'cast'); }
     if (!key.length && !verdict && s.projectile && tg && tg !== me) {
       // A bolt that went out ("Casting …") with no damage line, no resist and no kill: nothing the server told you of
@@ -10586,6 +10615,7 @@ export class AgentApi {
       const born = this.host.boltDiedAtBirth?.(tg) ?? false;
       const n = this.noteBoltMiss(tg, tname, wordsSeen, born);
       boltNoHit = true;
+      boltDead = born;
       const close = born ? this.bornDeadNote(tg) : !wordsSeen ? this.uncastBoltNote(lines) : d !== null && d < AgentApi.BOLT_CLOSE_M ? this.closeBoltMissNote(tg) : null;
       verdict = `no hit seen: no damage line came for it${d !== null ? ` (${tname} is ${d.toFixed(1)} m away)` : ''}${block ? `: ${block}` : close ? `: ${close}` : "; the bolt flew past or into something, or the server didn't count it"}`;
       if (n >= AgentApi.BOLT_MISS_REFUSE && !block) verdict += `. ${n} from here now: the next cast at it from this spot is refused until you or it move`;
@@ -10641,7 +10671,7 @@ export class AgentApi {
     if (info) info.confirmed = key.length > 0 || killed;
     // A resist ("X resists your spell": ACE TryResistSpell, the same words on GDLE / 1999) or an immune target
     // didn't take, and ACE's "You don't have all the components" is a refusal: none of them is a landed cast.
-    return { ok: !lines.some((l) => CAST_NOT_LANDED.test(l)), ...(boltNoHit ? { boltNoHit: true } : {}), message: [head, ...key, ...(verdict ? [verdict] : []), ...rest].map((l, i) => (i ? `  ${l}` : l)).join('\n') };
+    return { ok: !lines.some((l) => CAST_NOT_LANDED.test(l)), ...(boltNoHit ? { boltNoHit: true } : {}), ...(boltDead ? { boltDead: true } : {}), message: [head, ...key, ...(verdict ? [verdict] : []), ...rest].map((l, i) => (i ? `  ${l}` : l)).join('\n') };
   }
 
   /**
@@ -10871,13 +10901,13 @@ export class AgentApi {
     const at = this.boltSpots(tg);
     if (!at) return 0;
     const prev = this.boltMissesOf(tg);
-    const same = prev && this.host.now() - prev.at < 60_000 && Math.hypot(prev.mx - at.mx, prev.my - at.my) < 0.75 && Math.hypot(prev.tx - at.tx, prev.ty - at.ty) < 0.75;
+    const same = prev && this.host.now() - prev.at < 60_000 && Math.hypot(prev.mx - at.mx, prev.my - at.my) < AgentApi.BOLT_SAME_SPOT_M && Math.hypot(prev.tx - at.tx, prev.ty - at.ty) < AgentApi.BOLT_SAME_SPOT_M;
     const n = same ? prev!.n + 1 : 1;
     const now = this.host.now();
     this.boltMisses.set(tg, { ...at, n, at: now, name, seq: this.seqN, words, born });
     if (born || Math.hypot(at.tx - at.mx, at.ty - at.my) <= AgentApi.BOLT_SPOT_NEAR_M) {
       const r = this.boltSpotRun;
-      const here = r && now - r.at < 60_000 && Math.hypot(r.mx - at.mx, r.my - at.my) < 0.75;
+      const here = r && now - r.at < 60_000 && Math.hypot(r.mx - at.mx, r.my - at.my) < AgentApi.BOLT_SAME_SPOT_M;
       this.boltSpotRun = { mx: here ? r.mx : at.mx, my: here ? r.my : at.my, n: here ? r.n + 1 : 1, born: (here ? r.born : 0) + (born ? 1 : 0), at: now, targets: new Set(here ? [...r.targets, tg] : [tg]), last: tg };
     }
     return n;
@@ -10918,7 +10948,7 @@ export class AgentApi {
   private boltMissRefusal(tg: number): string | null {
     const prev = this.boltMissesOf(tg), at = this.boltSpots(tg);
     if (!prev || !at || prev.n < AgentApi.BOLT_MISS_REFUSE || this.host.now() - prev.at >= 60_000) return null;
-    if (Math.hypot(prev.mx - at.mx, prev.my - at.my) >= 0.75 || Math.hypot(prev.tx - at.tx, prev.ty - at.ty) >= 0.75) return null;
+    if (Math.hypot(prev.mx - at.mx, prev.my - at.my) >= AgentApi.BOLT_SAME_SPOT_M || Math.hypot(prev.tx - at.tx, prev.ty - at.ty) >= AgentApi.BOLT_SAME_SPOT_M) return null;
     const d = Math.hypot(at.tx - at.mx, at.ty - at.my);
     const name = this.nameOf(tg);
     const away = compassWord(at.mx - at.tx, at.my - at.ty);
@@ -12919,7 +12949,32 @@ export class AgentApi {
 
   /** ac_buy / ac_sell with a vendor: its window first (vendorReady), then the buy or sale. */
   buyAt(item: TargetArg, amount: number | null, vendor?: TargetArg | null): Promise<AgentResult> {
-    return this.atVendor('buy', vendor, () => this.buyReported(item, amount ?? 1));
+    return this.atVendor('buy', vendor, async () => this.buyTooHeavy(item, amount ?? 1) ?? this.buyReported(item, amount ?? 1));
+  }
+
+  /** How long an asked-again buy counts as "yes, buy it anyway" ({@link buyTooHeavy}). */
+  static readonly HEAVY_BUY_YES_MS = 180_000;
+  private heavyBuyAsked: { key: string; at: number } | null = null;
+  /**
+   * AGENT.buy-burden-before (2026-12-30) — a buy that would take your burden from 100% or under to over it is held once,
+   * with what it would do and how many fit; the same buy asked again goes through. 2000 Prismatic Tapers took a mage from
+   * 76% to 123% unsaid, and selling them back cost 20,000 pyreals. ac_buy only: a routine's own restocking never asks.
+   * null: buy it (light enough, over 100% already, asked again, or the weight isn't known).
+   */
+  private buyTooHeavy(item: TargetArg, amount: number): AgentResult | null {
+    const v = this.host.vendor(), capacity = this.host.burdenCapacity?.() ?? 0, now = this.host.burdenPercent();
+    if (!v || !(capacity > 0) || now > 100) return null;
+    const found = this.vendorItem(v, item);
+    if ('message' in found || found.item.service || !found.item.burden) return null;
+    const n = Math.max(1, amount), each = found.item.burden, after = now + (each * n / capacity) * 100;
+    if (after <= 100) return null;
+    const key = `${v.guid}:${found.item.name}:${n}`, asked = this.heavyBuyAsked;
+    this.heavyBuyAsked = null;
+    if (asked?.key === key && this.host.now() - asked.at <= AgentApi.HEAVY_BUY_YES_MS) return null;
+    this.heavyBuyAsked = { key, at: this.host.now() };
+    const fit = Math.max(0, Math.floor((100 - now) / 100 * capacity / each));
+    const what = `${n > 1 ? `${n.toLocaleString('en-US')} ` : ''}${found.item.name}`;
+    return { ok: false, message: `nothing bought yet: ${what} would take your burden from ${Math.round(now)}% to about ${Math.round(after)}%: ${AgentApi.burdenCostText(after) ?? 'over 100%'}. ${fit > 0 ? `Up to ${fit.toLocaleString('en-US')} keep${fit === 1 ? 's' : ''} you at 100% or under. ` : ''}To buy ${n > 1 ? 'them' : 'it'} anyway, send the same buy again` };
   }
   sellAt(item: TargetArg, amount: number | null, vendor?: TargetArg | null): Promise<AgentResult> {
     const byHand = this.handCalls > 0;
@@ -13229,10 +13284,17 @@ export class AgentApi {
       const names = new Map(whole.map((x) => [x.guid, this.nameOf(x.guid)]));
       const sent = new Set(this.host.vendorSellMany(whole.map((x) => x.guid)));
       const gone = (g: number): boolean => !this.hostInventory().some((i) => i.guid === g);
-      const refusal = (): boolean => this.eventsSince(since).some((e) => e.type === 'use-failed'
-        || (e.type === 'chat' && /^\((system|other)\) /.test(e.text) && AgentApi.SELL_REFUSAL.test(e.text.replace(/^\(\w+\) /, ''))));
-      // ACE drops the ones it won't take and sells the rest: wait for every one sent to leave, or a word from the server.
-      for (let w = 0; w < 40 && [...sent].some((g) => !gone(g)) && !refusal(); w++) await sleep(200);
+      // What was said while the list went on is the client's own no to a thing it never sent ("That item cannot be sold
+      // here"), no answer to the sale: one Shield beside 14 Greater Mana Stones ended the wait at once and the answer
+      // read "sold 0 of 15" while the stones sold (BUG.agent-sell-list-one-refused, JawnTide 2026-12-30).
+      const wentOut = this.seqN;
+      const answers = (): string[] => this.eventsSince(wentOut).filter((e) => (e.type === 'chat' && /^\((system|other)\) /.test(e.text)) || e.type === 'use-failed')
+        .map((e) => (e.type === 'use-failed' ? '' : e.text.replace(/^\(\w+\) /, ''))).filter((l) => l === '' || AgentApi.SELL_REFUSAL.test(l));
+      // ACE drops the ones it won't take, naming each ("The X is unsellable."), and sells the rest: such a line speaks for
+      // that thing alone. Any other refusal is about the whole sale.
+      const speaksFor = (l: string, g: number): boolean => l !== '' && l.includes(names.get(g) ?? '\0');
+      const over = (): boolean => { const a = answers(); return a.some((l) => ![...sent].some((g) => speaksFor(l, g))) || [...sent].every((g) => gone(g) || a.some((l) => speaksFor(l, g))); };
+      for (let w = 0; w < 40 && !over(); w++) await sleep(200);
       await sleep(400);
       const said = this.replyLines(since);
       const gained = (this.selfNow()?.pyreals ?? 0) - purse;
@@ -19140,7 +19202,7 @@ export class AgentApi {
         if (dud() && closeIns < AgentApi.CAST_ATTACK_CLOSE_INS) {
           const step = this.boltStepAside(guid, closeIns++);
           if (step) {
-            const w = await this.walkTo(step.walk, { timeoutMs: 8000, flee: true });
+            const w = await this.walkStepAside(step);
             if (!live() || /interrupted/.test(w.message)) return;
             if (!dud()) continue;
           }

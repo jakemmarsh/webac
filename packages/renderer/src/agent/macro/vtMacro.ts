@@ -419,7 +419,7 @@ export class VtMacro {
         const step = seeks && !this.staysPut?.() && rec.moves < VtMacro.LINE_SEEK_MOVES ? this.api.boltStepAside(want.guid, rec.moves) : null;
         if (step) {
           this.lineSeek.set(want.guid, { ...rec, at: now, seen: now, moves: rec.moves + 1 });
-          return { label: `${label}: stepping ${step.where} to try again (SeekLineOfFire)`, run: () => this.api.walkTo(step.walk, { timeoutMs: 8000, flee: true }) };
+          return { label: `${label}: stepping ${step.where} to try again (SeekLineOfFire)`, run: () => this.api.walkStepAside(step) };
         }
         return { label, run: async () => { this.api.forgetBoltMisses(want.guid); return { ok: true, message: `${!seeks ? 'SeekLineOfFire is off' : this.staysPut?.() ? 'the routine holds its position' : rec.moves ? `${rec.moves} steps aside got nowhere` : 'no room to step aside'}: trying it again from here` }; } };
       }
@@ -485,7 +485,7 @@ export class VtMacro {
     const step = this.api.boltStepAside(from);
     const label = dead.born ? `combat: ${dead.n} bolts from here ended where they began` : `combat: the last ${dead.n} bolts from here did nothing to ${dead.targets} monsters`;
     if (!step) { this.api.forgetBoltSpot(); return null; }
-    return { label: `${label}: stepping ${step.where} to try again (SeekLineOfFire)`, run: () => { this.api.forgetBoltSpot(); return this.api.walkTo(step.walk, { timeoutMs: 8000, flee: true }); } };
+    return { label: `${label}: stepping ${step.where} to try again (SeekLineOfFire)`, run: () => { this.api.forgetBoltSpot(); return this.api.walkStepAside(step); } };
   }
 
   /**
@@ -2215,7 +2215,7 @@ export class VtMacro {
     // server can't find: an attempt with no result, VTank's miss, though something was said.
     if (res.boltNoHit || (!res.ok && lines.some((l) => /TargetNotAcquired/.test(l)))) {
       this.targets.answered(guid);
-      const n = this.targets.miss(guid, name, ts);
+      const n = this.targets.miss(guid, name, ts, res.boltDead === true);
       if (n) this.notices.push(n);
       return;
     }

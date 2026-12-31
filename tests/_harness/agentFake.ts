@@ -171,7 +171,7 @@ export class FakeHost implements AgentHost {
   pressed: string[] = [];
   press = (k: string) => { this.pressed.push(k); return { ok: true, message: `pressed ${k}` }; };
   keyBindings = (f: string) => [{ name: 'Show/Hide Inventory', keys: ['F12'] }, { name: 'Toggle Autorun', keys: [] }].filter((k) => k.name.toLowerCase().includes(f.toLowerCase()));
-  vendorOpen: { name: string; guid: number; currency: string; items: Array<{ guid: number; name: string; price: number }> } | null = null;
+  vendorOpen: { name: string; guid: number; currency: string; items: Array<{ guid: number; name: string; price: number; burden?: number }> } | null = null;
   vendor = () => this.vendorOpen;
   vendorBuy = (g: number, n: number) => { this.sent.push(`buy ${g.toString(16)} x${n}`); return true; };
   vendorSell = (g: number, n: number) => { this.sent.push(`sell ${g.toString(16)} x${n}`); return true; };
