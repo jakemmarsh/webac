@@ -100,7 +100,7 @@ describe('scopeFor', () => {
   it('inventory UI: the pack steps and the inventory captures, plus the smoke', () => {
     const s = scopeFor(['packages/renderer/src/ui/InventoryPanel.ts']);
     expect(s.areas).toEqual(['smoke', 'inventory']);
-    expect(stepsForEra(s.steps, planIds('eor'))).toEqual(['panel-inventory', 'walk-short', 'side-pack-drop', 'pack-scroll-sort', 'pack-bars', 'toolbar-relog', 'logout-relogin']);
+    expect(stepsForEra(s.steps, planIds('eor'))).toEqual(['panel-inventory', 'walk-short', 'side-pack-drop', 'pack-scroll-sort', 'pack-bars', 'aetheria-slot-live', 'toolbar-relog', 'logout-relogin']);
     expect(s.captures).toEqual(expect.arrayContaining(['inventory', 'inventory-sidepack', 'toolbar-used-kit', 'hud-overview']));
   });
   it('movement → the running jump and the short walk; held items → shield-relog; chargen → create-character-click; options → option-defaults', () => {
@@ -191,7 +191,7 @@ describe('tools/live-gate-scope.ts (the CLI live-gate.sh reads)', () => {
     const row = (k: string) => out.split('\n').find((l) => l.startsWith(`${k}\t`))?.split('\t').slice(1);
     expect(row('areas')).toEqual(['smoke,inventory']);
     expect(row('files')).toEqual(['2']);
-    expect(row('steps-eor')).toEqual(['panel-inventory,walk-short,side-pack-drop,pack-scroll-sort,pack-bars,toolbar-relog,logout-relogin']);
+    expect(row('steps-eor')).toEqual(['panel-inventory,walk-short,side-pack-drop,pack-scroll-sort,pack-bars,aetheria-slot-live,toolbar-relog,logout-relogin']);
     expect(row('steps-ac1999-retail')).toEqual(['panel-inventory,walk-short,side-pack-drop,pack-scroll-sort,pack-bars,toolbar-relog,logout-relogin']);
     expect(row('captures')).toEqual(['hud-overview inventory inventory-sidepack toolbar-used-kit']);
     expect(out).toContain('path\tdocs/x.md\tnone');

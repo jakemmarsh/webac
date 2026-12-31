@@ -29,7 +29,7 @@ import { SHIPPED_DEFAULT_LANDSCAPE_DRAW_DISTANCE } from '../world/LandscapeDrawD
 import { RETAIL_DEGRADE_PREFS } from '../models/DegradeLod.js';
 import { horizontalListCellCount } from '../world/OpenContainerTracker.js';
 import { getFellowshipXpShareDisplayPercent, deltaTimeToString } from '@ac/shared';
-import { ChatMessageType, getBurden } from '@ac/shared';
+import { ChatMessageType, getBurden, PropertyInt, PropertyString } from '@ac/shared';
 import { cooldownDecile, cooldownOverlayTextureId, cooldownRemainingSeconds } from './cooldownMeter.js';
 import { structureBarFraction, capacityBarFraction, CAPACITY_BAR_BG_TEXTURE, CAPACITY_BAR_FILL_TEXTURE, STRUCTURE_BAR_BG_TEXTURE, STRUCTURE_BAR_FILL_TEXTURE, STRUCTURE_BAR_X, STRUCTURE_BAR_Y, STRUCTURE_BAR_W, STRUCTURE_BAR_H, STRUCTURE_BAR_ICON_SIZE } from './structureBar.js';
 import { resolveHeritageDisplayName } from '../utils/heritageDisplayName.js';
@@ -554,7 +554,7 @@ import { datMissEpoch, noDatMissSince, onDatMissResolved } from '@ac/dat-parser/
 import { PanelPressGuard } from './PanelPressGuard.js';
 import { DatScrollbarBindings } from './DatScrollbarBindings.js';
 import { sharedDoubleClick } from './DoubleClickAcrossRedraw.js';
-import { applyScroll, captureScroll, putScrollTop, restoreScroll, scrollTopOf, unrestoredScroll, type ScrollSnapshot } from './ScrollKeep.js';
+import { applyScroll, captureScroll, captureTyping, putScrollTop, restoreScroll, restoreTyping, scrollTopOf, unrestoredScroll, type ScrollSnapshot } from './ScrollKeep.js';
 
 /* ------------------------------------------------------------------ */
 /*  Skill name lookup (from ACE Skill enum)                            */
@@ -1333,6 +1333,8 @@ export interface PlayerStateLike {
   heritage: number;
   gender: number;
   level: number;
+  /** PropertyInt.AllegianceRank (the rank title before the name); optional for older fakes. */
+  allegianceRank?: number;
   totalBurden: number;
   xp: {
     totalXp: bigint; availableXp: bigint; availableSkillCredits: number;
@@ -2721,7 +2723,7 @@ export class GameUI {
   }
   private charInfo: {
     name: string; level: number; heritage: string; gender: string; pkStatus: string;
-    heritageId: number; genderId: number;
+    heritageId: number; genderId: number; allegianceRank: number;
     totalXp: number; unassignedXp: number; xpToNextLevel: number; skillCredits: number;
     availableLuminance: bigint; maximumLuminance: bigint;
     /** xp: the XP spent (ExperienceSpent), which prices the next raise; absent ⇒ table[raises]. */
@@ -2749,7 +2751,7 @@ export class GameUI {
   private static blankCharInfo(): GameUI['charInfo'] {
     return {
       name: '', level: 1, heritage: '', gender: '', pkStatus: '',
-      heritageId: 0, genderId: 0,
+      heritageId: 0, genderId: 0, allegianceRank: 0,
       totalXp: 0, unassignedXp: 0, xpToNextLevel: 1000, skillCredits: 0,
       availableLuminance: 0n, maximumLuminance: 0n,
       attributes: {
@@ -2769,6 +2771,13 @@ export class GameUI {
    * The character session ended (logout, drop): nothing of that character is
    * left for the next one's panel. Retail's gmStatManagementUI goes with the
    * gameplay UI and is built anew for the next character.
+   *
+   * BUG.session-end-leftovers — the social, contract and house data too. Retail empties the
+   * fellowship (ClientFellowshipSystem @ 005690a0), the allegiance profile (ClientAllegianceSystem
+   * @ 00569fa0) and the contract tracker table (CPlayerSystem::End @ 005606c0) when a character
+   * session ends. A server need not say anything for the next character to empty them: ACE sends
+   * the contract table only to a character that has contracts, no server says a fellowship ended
+   * with a dropped connection, and not every server sends a friends list.
    */
   clearCharacterInfo(): void {
     this.charInfo = GameUI.blankCharInfo();
@@ -2777,6 +2786,17 @@ export class GameUI {
     this.availableTitles = [];
     this.activeTitleId = -1;
     this.selectedTitleId = -1;
+    this.setFellowshipData(null);
+    this.setAllegianceData(null);
+    this.selectedFriendGuid = null;
+    this.setFriendsData([]);
+    this.selectedContractIdx = -1;
+    this.setContractData({ contracts: [], journal: [] });
+    this.houseData.access = null;
+    this.houseData.profile = null;
+    this.housePayment = { buy: [], rent: [] };
+    this.clearHouseData();
+    this.clearMapHousePosition();
   }
   // Titles data
   private availableTitles: Array<{ id: number; name: string }> = [];
@@ -2909,6 +2929,8 @@ export class GameUI {
   // masteries, luminance auras, gem augmentations, burden). The source
   // closure is injected by main.ts so the report reads live player state.
   private charInfoTextPanel: HTMLDivElement | null = null;
+  /** The open report's rows (fillCharacterInfoRows). */
+  private charInfoTextContent: HTMLElement | null = null;
   private charInfoTextPanelHandle: PanelHandle | null = null;
   private charInfoTextPanelVisible = false;
   characterInfoSource: (() => CharacterInfoSource) | null = null;
@@ -15294,6 +15316,7 @@ export class GameUI {
     this.burdenCurrent = current;
     this.burdenMax = max;
     this.updateBurdenIndicator();
+    this.refreshCharacterInfoTextPanel(); // gmCharacterInfoUI redraws on a load change (@ 004baa30)
     if (this.inventoryVisible && (this.inventoryPanel || this.inventoryPanelHandle)) {
       // REND.gameui-listener-observer-leaks — burden only drives the strip's
       // % text + meter (gmBackpackUI::SetLoadLevel), so re-fill those in
@@ -22066,6 +22089,7 @@ export class GameUI {
       }
       const { entry } = r;
       host.dataset.compWcid = String(entry.wcid);
+      host.dataset.scrollKey = `comp:${entry.wcid}`; // names this row's own edit field (ui/ScrollKeep.ts captureTyping)
       host.style.cursor = 'pointer';
       // Icon 0x10000468: the table entry's icon, opaque white → opaque black.
       const iconEl = host.querySelector<HTMLElement>('[data-element-id="0x10000468"]');
@@ -22209,6 +22233,27 @@ export class GameUI {
     }
   }
 
+  /**
+   * The PropertyInts the character page's header shows: gmStatManagementUI registers for them
+   * (PostInit @ 004efd90: Int 0x19, 0x18, 0x1e, 0xbc, 0x71; 0x86 is setPKStatus) and redraws on
+   * each (OnQualityChanged @ 004efd70).
+   */
+  private static readonly CHAR_PAGE_INTS: ReadonlySet<number> = new Set([
+    PropertyInt.Level, PropertyInt.TotalSkillCredits, PropertyInt.AvailableSkillCredits,
+    PropertyInt.AllegianceRank, PropertyInt.HeritageGroup, PropertyInt.Gender,
+  ]);
+
+  /**
+   * BUG.char-panel-identity-stale — one of our own qualities changed (`state` already has it): the
+   * open page follows when it shows that one. Level, heritage, gender, rank and name (String 1)
+   * waited for the next XP update or a reopened panel.
+   */
+  characterQualityChanged(type: 'int' | 'string', key: number, state: PlayerStateLike, levelXpTable?: bigint[]): void {
+    if (type === 'int' ? !GameUI.CHAR_PAGE_INTS.has(key) : key !== PropertyString.Name) return;
+    this.syncFromPlayerState(state, levelXpTable);
+    this.refreshCharPanel();
+  }
+
   /** Refresh the character panel (re-render if open). Called after XP spending. */
   refreshCharPanel(): void {
     if (this.charPanelVisible && this.charPanel) {
@@ -22239,6 +22284,7 @@ export class GameUI {
   playerDescriptionReceived(state: PlayerStateLike, levelXpTable?: bigint[]): void {
     this.syncFromPlayerState(state, levelXpTable);
     this.refreshCharPanel();
+    this.refreshCharacterInfoTextPanel();
   }
 
   // FAITHFUL.471 — `setCharacterInfo` removed. It was a defined-but-
@@ -22537,6 +22583,19 @@ export class GameUI {
    * widget (bindDatScrollbarWidget), bound to the list per its p114.
    */
   /**
+   * BUG.char-panel-identity-stale — gmStatManagementUI::UpdateCharacterInfo @ 004f0770 writes
+   * AllegianceData::GetFullName @ 005b6950: the allegiance rank's title and a space before the
+   * name ("Squire Name"), the name alone without a title.
+   */
+  charNameLine(): string {
+    const { name, heritageId, genderId, allegianceRank } = this.charInfo;
+    // StatRegion_UpdateFromPlayerDesc @ 0x00543520: the 1999 page wrote the bare object name.
+    if (this.clientRules.heritageLine === 'ac1999') return name;
+    const title = getAllegianceRankTitle(heritageId, genderId, allegianceRank);
+    return title && name ? `${title} ${name}` : name;
+  }
+
+  /**
    * VISUAL.char-panel-title-and-skill-rows — gmStatManagementUI::
    * UpdateCharacterInfo @ 004f0770: m_pHeritageText is
    * AppraisalSystem::InqGenderHeritageDisplay ("Male Aluvian"), then — when
@@ -22566,7 +22625,7 @@ export class GameUI {
     const pageBg = this.datChild(body, 0x10000226);
     if (pageBg) pageBg.style.backgroundImage = 'none';
 
-    this.setDatLabel(body, 0x10000231, this.charInfo.name, { justify: 'center' });
+    this.setDatLabel(body, 0x10000231, this.charNameLine(), { justify: 'center' });
     this.setDatLabel(body, 0x10000232, this.charHeritageLine(), { justify: 'center' });
     this.setDatLabel(body, 0x10000233, this.charInfo.pkStatus, { justify: 'center' });
     // CORE.6.b — luminance rows 0x100005c5 (label, (0,52) 110x18) /
@@ -25344,6 +25403,44 @@ export class GameUI {
     return this.characterInfoSource ? buildCharacterInfoReport(this.characterInfoSource(), this.characterInfoMode) : [];
   }
 
+  /**
+   * BUG.character-info-panel-frozen — the open report follows the character. gmCharacterInfoUI
+   * writes its text again (Update @ 004b86f0) on an Age update (OnQualityChanged @ 004baa40; every
+   * server sends Age every few seconds), a load change (@ 004baa30) and a new PlayerDescription
+   * (@ 004ba930). Ours was written once, on opening. Only the rows whose text changed are drawn
+   * again, so the scroll stays and a playtime tick costs one line.
+   */
+  refreshCharacterInfoTextPanel(): void {
+    const content = this.charInfoTextContent;
+    if (!this.charInfoTextPanelVisible || !content?.isConnected) return;
+    if (this.fillCharacterInfoRows(content)) content.parentElement?.dispatchEvent(new Event('scroll')); // the DAT bar re-measures
+  }
+
+  /** The report's text rows, one per line, kept when unchanged; true when any row changed. */
+  private fillCharacterInfoRows(content: HTMLElement): boolean {
+    // Word-wrap to the text element's width (0x1000011d is 262 px wide) so
+    // long sentences wrap inside it, as retail's multiline text element does.
+    const WRAP_W = 262;
+    const lines = this.characterInfoReportLines();
+    // A report line may itself contain newlines (e.g. the innate-
+    // attribute block); render each sub-line as its own wrapped row.
+    const rows = lines.length === 0
+      ? [{ text: 'No character information available.', color: AC_COLORS.textDim }]
+      : lines.flatMap((line) => line.split('\n')).map((sub) => ({ text: sub.length ? sub : ' ', color: AC_COLORS.textLight }));
+    let changed = false;
+    rows.forEach(({ text, color }, i) => {
+      const old = content.children[i] as HTMLElement | undefined;
+      if (old?.dataset.reportText === text) return;
+      const row = document.createElement('div');
+      row.dataset.reportText = text;
+      row.appendChild(this.renderACText(text, color, 1, WRAP_W));
+      if (old) old.replaceWith(row); else content.appendChild(row);
+      changed = true;
+    });
+    while (content.children.length > rows.length) { content.lastElementChild!.remove(); changed = true; }
+    return changed;
+  }
+
   /** Show / hide the character-info panel in its panels-window slot (setPanelsWindowPanel drives it). */
   private setCharInfoTextPanelShown(show: boolean): void {
     this.charInfoTextPanelVisible = show;
@@ -25419,23 +25516,8 @@ export class GameUI {
     Object.assign(viewport.style, { position: 'absolute', inset: '0', overflow: 'hidden' });
     viewport.appendChild(content);
 
-    // Word-wrap to the text element's width (0x1000011d is 262 px wide) so
-    // long sentences wrap inside it, as retail's multiline text element does.
-    const WRAP_W = 262;
-    const lines = buildCharacterInfoReport(this.characterInfoSource(), this.characterInfoMode);
-    if (lines.length === 0) {
-      content.appendChild(this.renderACText('No character information available.', AC_COLORS.textDim, 1, WRAP_W));
-    } else {
-      for (const line of lines) {
-        // A report line may itself contain newlines (e.g. the innate-
-        // attribute block); render each sub-line as its own wrapped row.
-        for (const sub of line.split('\n')) {
-          const row = document.createElement('div');
-          row.appendChild(this.renderACText(sub.length ? sub : ' ', AC_COLORS.textLight, 1, WRAP_W));
-          content.appendChild(row);
-        }
-      }
-    }
+    this.charInfoTextContent = content;
+    this.fillCharacterInfoRows(content);
     body.appendChild(viewport);
     const bar = handle.elements.get(0x1000011e);
     if (bar) this.bindDatScrollbarWidget(bar, viewport, () => this.fontRenderer?.lineHeight ?? 14, true);
@@ -28393,7 +28475,7 @@ export class GameUI {
   /**
    * Rebuild a panel and carry its keyed viewports' scroll offsets over when
    * the context (tab, shown object) is the one that was showing before
-   * (ui/ScrollKeep.ts). The context before the rebuild is the one this
+   * (ui/ScrollKeep.ts), and with them what the player is typing. The context before the rebuild is the one this
    * panel last rendered, so a tab switch (the field set before the call)
    * starts at the top.
    */
@@ -28401,12 +28483,15 @@ export class GameUI {
     const el = root();
     const prevCtx = el ? this.scrollKeepContext.get(el) : undefined;
     const kept: ScrollSnapshot = el && el.isConnected ? captureScroll(el) : new Map();
+    const typed = captureTyping(el);
     rebuild();
     const next = root();
     if (!next) return;
     const ctx = context();
     this.scrollKeepContext.set(next, ctx);
-    if (prevCtx === ctx) restoreScroll(next, kept);
+    if (prevCtx !== ctx) return;
+    restoreScroll(next, kept);
+    restoreTyping(next, typed);
   }
 
   /** The context each kept-scroll panel root was last rendered in (rebuildKeepingScroll). */
@@ -33617,7 +33702,31 @@ export class GameUI {
     return `${verb} ${cost.toLocaleString('en-US')}p (you have ${this.hud.coinValue.toLocaleString('en-US')}p)`;
   }
 
+  /** What the Items page's cost line prices (null: nothing selected, the line is blank). */
+  private vendorCostShown: { cost: number; split: number } | null = null;
+
+  /** The shown page's line that carries the player's money: the cost line, or a purse line. */
+  private fillVendorMoneyLine(handle: LayoutHandle): void {
+    const E = GameUI.VENDOR_EL;
+    if (this.vendorData.tab === 1) handle.setText(E.buyPurse, this.vendorPurseText(true));
+    else if (this.vendorData.tab === 2) handle.setText(E.sellPurse, this.vendorPurseText(false));
+    else if (this.vendorCostShown) handle.setText(E.itemsCost, this.vendorCostLineText(this.vendorCostShown.cost, this.vendorCostShown.split));
+  }
+
+  /**
+   * BUG.vendor-purse-stale — PropertyInt.CoinValue changed: the open vendor's money line follows.
+   * gmVendorUI::OnQualityChanged @ 004c4b60 runs UpdateTotalValue @ 004c48e0 on Int 0x14, text only.
+   * Ours read the HUD's copy, refreshed at the end of a frame, so the page the vendor's answer drew
+   * showed the money from before the buy or sale.
+   */
+  setCoinValue(pyreals: number): void {
+    if (this.hud.coinValue === pyreals) return;
+    this.hud.coinValue = pyreals;
+    if (this.vendorVisible && this.vendorLayoutHandle) this.fillVendorMoneyLine(this.vendorLayoutHandle);
+  }
+
   private renderVendorPanel(): void {
+    this.vendorCostShown = null;
     this.syncSellStateBadges();
     this.vendorRenderedSelGuid = this.containerSelectedGuid();
     // Full re-render: drop the previous DOM (tab switch, list change, …).
@@ -34017,8 +34126,9 @@ export class GameUI {
       handle.setText(E.itemsName, split < 2
         ? getObjectName(selected, 'singular')
         : `${split} ${getObjectName({ ...selected, stackSize: split })}`);
-      handle.setText(E.itemsCost, this.vendorCostLineText(this.vendorUnitCost(selected, split), split));
+      this.vendorCostShown = { cost: this.vendorUnitCost(selected, split), split };
     }
+    this.fillVendorMoneyLine(handle);
 
     this.renderVendorItemStrip(handle, E.itemsList, E.itemsScroll, items,
       (it) => it.guid === sel,
@@ -34115,7 +34225,7 @@ export class GameUI {
     const total = entries.reduce((sum, x) => sum + this.vendorUnitCost(x.item, x.entry.qty), 0);
     const count = entries.reduce((sum, x) => sum + x.entry.qty, 0);
     handle.setText(E.buyValue, this.vendorTransactionText('Buying', count, total));
-    handle.setText(E.buyPurse, this.vendorPurseText(true));
+    this.fillVendorMoneyLine(handle);
 
     // VendorBuyUI::UpdateBuyUI @ 004c0e10: the per-item buttons act on the
     // buy-list entry that is ACCWeenieObject::selectedID.
@@ -34233,7 +34343,7 @@ export class GameUI {
     const total = entries.reduce((sum, x) => sum + this.vendorUnitCost(x.item, x.entry.qty), 0);
     const count = entries.reduce((sum, x) => sum + x.entry.qty, 0);
     handle.setText(E.sellValue, this.vendorTransactionText('Selling', count, total));
-    handle.setText(E.sellPurse, this.vendorPurseText(false));
+    this.fillVendorMoneyLine(handle);
 
     // VendorSellUI::UpdateSellUI: the per-item buttons act on the sell-list
     // entry that is ACCWeenieObject::selectedID (picked here or in a pack).
@@ -35298,7 +35408,9 @@ export class GameUI {
 
   setContractData(data: typeof GameUI.prototype.contractData): void {
     this.contractData = data;
-    if (this.contractVisible) this.renderContractPanel();
+    // Only the Contracts page shows them: the Journal and the Page List, with whatever is being
+    // written there, are left alone (BUG.redraw-wipes-typing).
+    if (this.contractVisible && this.contractTab === 'contracts') this.renderContractPanel();
   }
 
   /** CORE.15 — DAT bindings of the contracts panel (LayoutDesc 0x21000063,
@@ -38060,6 +38172,7 @@ export class GameUI {
       // not clean enum keys, so the title helper needs the raw enum values).
       heritageId: state.heritage,
       genderId: state.gender,
+      allegianceRank: state.allegianceRank ?? 0,
       // gmStatManagementUI::UpdatePKStatus @ 004f00a0: the player's own PK / PKLite state, else NPK.
       pkStatus: this.pkStatusValue === null ? '' : playerKillerStatusLabel(this.pkStatusValue),
       totalXp: Number(state.xp.totalXp),

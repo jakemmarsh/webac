@@ -183,6 +183,7 @@ import { SESSION_ENDED_SCREEN, TabRelay, relayStateBeat, relayStateCharacter, ty
 import { appraisalToKeep, packAppraisals, restoreAppraisals } from './agent/appraisalKeep.js';
 import { RelayLink, type LinkSocket } from './agent/relayLink.js';
 import { BackgroundTicker } from './scene/BackgroundTicker.js';
+import { FramePacer } from './scene/FramePacer.js';
 import { installWorkerTimers, makeTimersWorker } from './scene/workerTimers.js';
 import { ClaudeControl, aiName, isTakeoverInput } from './agent/claudeControl.js';
 import { PlayerConsent } from './agent/playerConsent.js';
@@ -6237,6 +6238,8 @@ async function main() {
   // PrivateUpdatePosition with PositionType.LastOutsideDeath (=14). Used by
   // /corpse and /cor to display the cached corpse location in retail format.
   const lastOutsideDeathState = new LastOutsideDeathState();
+  /** The character's contract trackers by contract id (onContractTrackerTable / onContractTracker). */
+  const contractState = new Map<number, TimedContractEntry>();
 
   const pingLatencyTracker = new PingLatencyTracker();
   // DEBT.acdebug-production-coupling — the outbound GameActions real features
@@ -7158,6 +7161,9 @@ async function main() {
     // it carries them (augmentations, Enlightenment, luminance ratings, society ranks, patron: the
     // raw int mirror feeds the stat math), so the next character never computes with this one's.
     playerState.endCharacterSession();
+    contractState.clear(); // CPlayerSystem::End @ 005606c0; ACE sends no table to a character without contracts
+    playerEncumbrance = 0;
+    lastAttackerGuid = null; // InstanceID CurrentAttacker is a quality of that character
     gameUI.setHousePurchaseTimestamp(0);
     playerAfk = false; // PropertyBool.Afk is [Ephemeral]: a login starts not away
     // Dungeon geometry + lighting — mirror handleTeleportToPosition's
@@ -10805,7 +10811,6 @@ async function main() {
     // pattern client-side per GameEventSendClientContractTracker.cs.
     // BUG.contract-status-strings-not-retail — each entry keeps the panel
     // clock at receipt (retail _time_of_server_update), so the countdowns run.
-    const contractState = new Map<number, TimedContractEntry>();
     const contractNowSec = (): number => performance.now() / 1000;
     // FAITHFUL.284 — contract stage labels now use the @ac/shared
     // ContractStage enum + contractStageLabel helper. Pre-fix this was
@@ -12571,17 +12576,6 @@ async function main() {
         }
         if (data.key === PropertyInt.TotalSkillCredits) playerState.xp.setSkillCredits(val, playerState.xp.availableSkillCredits);
         if (data.key === PropertyInt.AvailableSkillCredits) playerState.xp.setSkillCredits(playerState.xp.totalSkillCredits, val);
-        // BUG.char-panel-skill-credits-stale-on-grant — ACE's AddSkillCredits
-        // (Player_Skills.cs:471-481) sends ONLY a bare PrivateUpdatePropertyInt
-        // for AvailableSkillCredits, with no paired Level/TotalExperience
-        // update, so the refresh below (gated on those keys) never fires for
-        // quest/emote skill-credit rewards. this.charInfo.skillCredits (both
-        // the displayed count and the Train-button afford gating) is rebuilt
-        // only inside syncFromPlayerState.
-        if (data.key === PropertyInt.TotalSkillCredits || data.key === PropertyInt.AvailableSkillCredits) {
-          gameUI.syncFromPlayerState(playerState, xpTable?.characterLevelXpList);
-          gameUI.refreshCharPanel();
-        }
         if (data.key === PropertyInt.HeritageGroup) playerState.heritage = val;
         if (data.key === PropertyInt.Gender) playerState.gender = val;
         // FAITHFUL.225 — server-tracked totals previously dropped. ACE's
@@ -12591,6 +12585,7 @@ async function main() {
         if (data.key === PropertyInt.CoinValue) {
           const oldCoin = playerState.coinValue;
           playerState.coinValue = val;
+          gameUI.setCoinValue(val);
           // Surface non-zero deltas in chat (matches retail "You picked up
           // N pyreals." / "You spent N pyreals." cadence).
           const delta = val - oldCoin;
@@ -12636,6 +12631,7 @@ async function main() {
         }
         if (data.key === PropertyInt.Age) {
           playerState.ageSeconds = val;
+          gameUI.refreshCharacterInfoTextPanel();
         }
         // FAITHFUL.233 — Society / Faction bits. ACE emits these from
         // Enlightenment.cs on rank-reset and from DeveloperCommands.cs on
@@ -12657,6 +12653,10 @@ async function main() {
         // advocate, death, chess stats, house purchase epoch, aetheria,
         // gear max-health, enlightenment).
         if (data.key === PropertyInt.AllegianceRank) playerState.allegianceRank = val;
+        // After every field the character page's header reads is stored.
+        // BUG.char-panel-skill-credits-stale-on-grant: ACE's AddSkillCredits (Player_Skills.cs) sends
+        // AvailableSkillCredits alone, so no XP update would redraw the page for it.
+        gameUI.characterQualityChanged('int', data.key, playerState, xpTable?.characterLevelXpList);
         if (data.key === PropertyInt.AdvocateLevel) playerState.advocateLevel = val;
         if (data.key === PropertyInt.DeathLevel) playerState.deathLevel = val;
         if (data.key === PropertyInt.ChessRank) playerState.chessRank = val;
@@ -12747,6 +12747,7 @@ async function main() {
         // any UI string that reads `playerState.name`.
         if (data.key === 1 /* PropertyString.Name */ && typeof val === 'string' && val.length > 0) {
           playerState.name = val;
+          gameUI.characterQualityChanged('string', data.key, playerState, xpTable?.characterLevelXpList);
         }
         console.log(`[Property] String: key=${data.key} value="${val}"`);
       },
@@ -19020,7 +19021,7 @@ async function main() {
         worldX: o.worldX, worldY: o.worldY, worldZ: o.worldZ,
         cell: o.physics?.cell ?? o.objCellId ?? o.position?.landblock,
         placed: !!(o.mesh || o.physics) && !o.wielderId && !o.outOfWorld,
-        server: o.serverPlace ?? null,
+        server: ServerObjectManager.serverWord(o)?.place ?? null,
         bodyLive: o.bodySyncedAt !== undefined && performance.now() - o.bodySyncedAt < BODY_LIVE_MS,
       });
       const hostObject = (o: import('./world/ServerObjectManager.js').ServerObject): AgentHostObject => {
@@ -19470,6 +19471,10 @@ async function main() {
         // The server moves you along the straight line between two AutonomousPositions: the walk reports each bend near a
         // portal (portalAvoid.chordNeedsReport), the same message the client's own position event sends.
         reportPosition: () => { if (gameStarted) movementSync?.sendAutonomousPositionNow(syncPositionNow()); },
+        // The agent's own run / walk change with a movement key held: a player's Shift still sends nothing, as retail.
+        reportPace: () => {
+          if (gameStarted) movementSync?.sendPaceChange({ ...syncMovementStateNow(), serverControlled: cameraController.controlledByServer }, syncPositionNow());
+        },
         runIsDefault: () => cameraController.runIsDefault,
         bodyPosition: () => {
           if (!gameStarted || !movementSync) return null;
@@ -21676,7 +21681,18 @@ async function main() {
   // The browser stops rAF for a hidden, minimized or covered window; the worker's beat keeps the game
   // simulating (no drawing) so movement, physics and the agent's tasks carry on (scene/BackgroundTicker.ts).
   // The teleport animation has its own rAF loop: pump it too, or a hidden tab never sends LoginComplete.
-  const backgroundTicker = new BackgroundTicker(() => { gameUI.pumpTeleportLoop(); frameStep(false); });
+  const backgroundTicker = new BackgroundTicker(() => {
+    if (framePacer.waiting) return; // a drawn frame is on its way, behind the server's messages
+    gameUI.pumpTeleportLoop(); frameStep(false);
+  });
+  // BUG.slow-page-draws-over-messages: a page behind the server handles its messages before it draws again.
+  // ?framepacer=0 (dev builds) asks at once, as before, for the before/after comparison.
+  const framePacerOff = import.meta.env.DEV && new URLSearchParams(location.search).get('framepacer') === '0';
+  const framePacer = new FramePacer({
+    request: () => { requestAnimationFrame(animate); },
+    behindMs: () => (framePacerOff ? null : pageBehindMs()),
+    afterQueued: () => aceConnection.afterQueued?.bind(aceConnection),
+  });
   const frameClock = new FrameClock();
   let agentTickAt = 0;
   backgroundTicker.start();
@@ -21688,7 +21704,7 @@ async function main() {
     const callbackStart = performance.now();
     // TELEM.text-canvas-peak-source — first in the frame: every earlier task's DOM changes are settled (counters only).
     noteTextCanvasFrame(frameTime ?? callbackStart);
-    requestAnimationFrame(animate);
+    framePacer.next();
     backgroundTicker.frame();
     frameStep(true, frameTime);
     worldReporter?.frameCallback(performance.now() - callbackStart);
@@ -21879,6 +21895,8 @@ async function main() {
       const physSteps = smartBoxPhysicsSteps(dt, cellsHold, bodyHidden);
       // The camera's own look and zoom go on behind a Hidden body (the tunnel's two fades show the world).
       if (bodyHidden && !cellsHold) cameraController.update(Math.min(dt, MAX_QUANTUM), true);
+      // A jump let go while the body is held is spent there (DoJump @ 0056b110 runs on the key up), not on arrival.
+      if ((bodyHidden || cellsHold) && cameraController.takeJumpRelease() !== null) animController?.cancelJumpCharge();
       let physDt = 0;
       for (const s of physSteps) physDt += s;
       frameStats.frames++;
@@ -22160,7 +22178,7 @@ async function main() {
           // jump_is_allowed; a refusal (in the air, a spell / sit / crouch
           // motion, too loaded) raises its line via onJumpRefused and no
           // jump happens.
-          const power = animController.jumpCharging && !cameraController.isJumpHeld
+          const power = animController.jumpCharging && (!cameraController.isJumpHeld || animController.jumpReleased)
             ? animController.triggerJump(cameraController)
             : null;
           if (power !== null) {
@@ -22949,7 +22967,7 @@ async function main() {
         gameUI.hudState.selectedTargetGuid = selectedObjectId();
         // CORE.10.a — the owned-coinstack toolbar label reads the player's
         // total pyreals ("%d %hs (of %d)", PropertyInt.CoinValue).
-        gameUI.hudState.coinValue = playerState.coinValue;
+        gameUI.setCoinValue(playerState.coinValue);
       }
 
       // CORE.10.b — fire the retail selection-driven QueryHealth /

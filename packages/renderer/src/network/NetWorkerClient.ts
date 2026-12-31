@@ -82,6 +82,8 @@ export class NetWorkerClient implements NetConnection {
   private _datIterations = { portal: 0, cell: 0, language: 0 };
   private _loginProfile: LoginProfile;
   private readonly pageLag = new PageLagWindow();
+  /** Callers of afterQueued, in the order of their markers; one that ran out of time stays, without its callback. */
+  private readonly queued: Array<{ cb: (() => void) | null; due: number }> = [];
 
   constructor(
     private readonly endpoint: NetWorkerEndpoint, url: string, opts: { loginProfile?: LoginProfile } = {},
@@ -98,9 +100,18 @@ export class NetWorkerClient implements NetConnection {
   }
 
   private receive(reply: NetReply): void {
+    this.handle(reply);
+    if (this.queued.length === 0) return;
+    // A timer cannot keep this limit: the browser queues it behind the messages it is meant to cut short.
+    const now = this.clock();
+    for (const q of this.queued) if (q.cb && now >= q.due) { const { cb } = q; q.cb = null; cb(); }
+  }
+
+  private handle(reply: NetReply): void {
     const now = this.clock();
     if (reply.snap.at > 0) this.pageLag.note(now, Math.max(0, now - reply.snap.at));
     this.snap = reply.snap;
+    if (reply.t === 'marked') { this.queued.shift()?.cb?.(); return; }
     if (reply.t !== 'event') {
       if (reply.beat) this.post({ t: 'seen' }); // the worker holds its next timed snapshot for this
       return;
@@ -147,6 +158,11 @@ export class NetWorkerClient implements NetConnection {
   sendBridgeText(text: string): void { this.post({ t: 'text', text }); }
 
   handover(): void { this.post({ t: 'handover' }); }
+
+  afterQueued(cb: () => void, withinMs: number): void {
+    this.queued.push({ cb, due: this.clock() + withinMs });
+    this.post({ t: 'mark' });
+  }
 
   /** The bridge's text health probe needs no session: it runs on the page. */
   checkHealth(): Promise<BridgeHealth> { return probeBridgeHealth(this.url); }

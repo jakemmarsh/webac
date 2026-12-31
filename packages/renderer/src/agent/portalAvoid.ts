@@ -147,3 +147,65 @@ export function portalStepThreat<D extends AvoidDisk>(me: NavPoint, dir: { x: nu
   }
   return best;
 }
+
+/** The grid a cell's floor is looked over with (m), and how far from its middle. */
+const CELL_GRID_M = 0.5;
+const CELL_SEARCH_M = 15;
+/** The walk comes into a cell this near a floor point it can stand on (m): past a door's frame, the first step in. */
+const CELL_ENTRY_M = 2;
+
+/**
+ * Where to stand in a cell that holds a portal (BUG.agent-walk-to-cell-with-portal): the floor point nearest the cell's
+ * middle at least `want` from every portal's centre, else the one farthest from them, never nearer than its disk plus
+ * `least`. Null: no such point on the side the walk comes in by. `floor(x, y)`: the height of this cell's own floor there
+ * (null: none), `middle` the cell's stand point, `entry` where the walk comes into the cell (the body, when it is in it
+ * already; null: not known yet, any side will do). Only floor joined to the entry without crossing a disk counts: the far
+ * side of a portal that fills a corridor is no place to send a walk to.
+ */
+export function clearCellSpot(floor: (x: number, y: number) => number | null, middle: NavPoint, disks: readonly AvoidDisk[], entry: { x: number; y: number } | null, want: number, least: number): NavPoint | null {
+  const n = Math.round(CELL_SEARCH_M / CELL_GRID_M);
+  const key = (i: number, j: number): number => (i + n) * (2 * n + 1) + (j + n);
+  const near = disks.filter((d) => Math.abs(middle.z - d.z) <= (d.span ?? FLOOR_SPAN_M));
+  const cache = new Map<number, NavPoint | null>();
+  const at = (i: number, j: number): NavPoint | null => {
+    if (Math.abs(i) > n || Math.abs(j) > n) return null;
+    const k = key(i, j);
+    let p = cache.get(k);
+    if (p === undefined) {
+      const x = middle.x + i * CELL_GRID_M, y = middle.y + j * CELL_GRID_M, z = floor(x, y);
+      p = z === null || Math.abs(z - middle.z) > FLOOR_SPAN_M ? null : { x, y, z };
+      cache.set(k, p);
+    }
+    return p;
+  };
+  const outside = (p: NavPoint): boolean => near.every((d) => Math.hypot(p.x - d.x, p.y - d.y) >= d.r);
+  /** Floor under the whole body: this cell's on all four sides of the point. */
+  const roomy = (i: number, j: number): boolean => !!at(i + 1, j) && !!at(i - 1, j) && !!at(i, j + 1) && !!at(i, j - 1);
+  const queue: Array<[number, number]> = [];
+  const seen = new Set<number>();
+  for (let i = -n; i <= n; i++) for (let j = -n; j <= n; j++) {
+    const x = middle.x + i * CELL_GRID_M, y = middle.y + j * CELL_GRID_M;
+    if (entry && Math.hypot(x - entry.x, y - entry.y) > CELL_ENTRY_M) continue;
+    const p = at(i, j);
+    if (!p || !outside(p) || (entry && near.some((d) => segDist(d, entry, p) < d.r))) continue;
+    seen.add(key(i, j));
+    queue.push([i, j]);
+  }
+  let best: NavPoint | null = null, bestClear = -Infinity, bestOff = Infinity;
+  while (queue.length) {
+    const [i, j] = queue.pop()!;
+    const p = at(i, j)!;
+    const room = Math.min(...near.map((d) => Math.hypot(p.x - d.x, p.y - d.y) - d.r));
+    const clear = Math.min(want, ...near.map((d) => Math.hypot(p.x - d.x, p.y - d.y)));
+    // As near the middle as can be, on the side it comes in by: not the far corner of a room with the portal in the middle.
+    const off = Math.hypot(p.x - middle.x, p.y - middle.y) + (entry ? 0.9 * Math.hypot(p.x - entry.x, p.y - entry.y) : 0);
+    if (room >= least && (clear > bestClear + 1e-6 || (clear > bestClear - 1e-6 && off < bestOff)) && roomy(i, j)) { best = p; bestClear = clear; bestOff = off; }
+    for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const q = at(i + a, j + b);
+      if (!q || Math.abs(q.z - p.z) > CELL_GRID_M || seen.has(key(i + a, j + b)) || !outside(q)) continue;
+      seen.add(key(i + a, j + b));
+      queue.push([i + a, j + b]);
+    }
+  }
+  return best;
+}

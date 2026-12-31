@@ -410,6 +410,12 @@ export interface ServerObject {
   /** Its last motion with StickToObject (a melee swing at that object): whom, and when (performance.now() ms). */
   swungAt?: { guid: number; at: number };
   /**
+   * AGENT — where it stood here when it last swung at the player from within a swing's reach, and when. The server makes
+   * that swing only from beside them, so this is a later word on where it is than an older {@link serverPlace}
+   * ({@link ServerObjectManager.serverWord}). Every placement clears it.
+   */
+  swungFrom?: { cell: number; worldX: number; worldY: number; worldZ: number; at: number };
+  /**
    * The CreateObject this record was made from, and the last position the
    * server sent for it (wire frame + stamps): what {@link ServerObjectManager.takeReleasedRecord}
    * re-makes an object from when the server speaks of it again after
@@ -2087,6 +2093,7 @@ export class ServerObjectManager {
     // Where the server says it is, for the agent's observations (an airborne one the body ignores included).
     obj.serverPlace = { cell: cell >>> 0, worldX: newX, worldY: newY, worldZ: newZ };
     obj.serverPlaceAt = performance.now();
+    obj.swungFrom = undefined;
     if (obj.chase) { obj.chase.placements++; obj.chase.sinceOrder++; }
     obj.lastServerPosition = {
       position: { landblock: cell >>> 0, x, y, z, rw, rx, ry, rz },
@@ -2923,7 +2930,8 @@ export class ServerObjectManager {
 
   /**
    * What a movement says of its creature's style and whom it is after ({@link ServerObject.motionStyle},
-   * {@link ServerObject.chase}, {@link ServerObject.swungAt}): noted, never acted on.
+   * {@link ServerObject.chase}, {@link ServerObject.swungAt}), and where a swing at the player says it stands
+   * ({@link ServerObject.swungFrom}): noted, never acted on.
    */
   private noteChase(mover: ServerObject, parsed: ParsedMovementData, live: boolean): void {
     const now = performance.now();
@@ -2933,7 +2941,10 @@ export class ServerObjectManager {
     else if (parsed.movementType === 0) mover.motionStyle = MotionStance.NonCombat;
     if (wasShooter && !isMissileStyle(mover.motionStyle)) mover.missileStyleLeftAt = now;
     if (parsed.movementType === 0) {
-      if (live && parsed.stickyObject) mover.swungAt = { guid: parsed.stickyObject >>> 0, at: now };
+      if (live && parsed.stickyObject) {
+        mover.swungAt = { guid: parsed.stickyObject >>> 0, at: now };
+        if (parsed.stickyObject >>> 0 === (this.playerGuid || this.localPlayerGuid) >>> 0) this.noteSwungFrom(mover);
+      }
       if (mover.chase && mover.moveTo?.isMovingTo()) mover.chase.endedAt = now;
       return;
     }
@@ -2942,6 +2953,30 @@ export class ServerObjectManager {
     if (!kind || !target) { mover.chase = undefined; return; }
     const was = mover.chase?.guid === target >>> 0 ? mover.chase : undefined;
     mover.chase = { guid: target >>> 0, kind, startAt: was?.startAt ?? now, placements: was?.placements ?? 0, orderAt: now, sinceOrder: 0 };
+  }
+
+  /**
+   * BUG.agent-line-from-stale-server-place (2026-12-31) — ACE swings only within MaxMeleeRange (0.75 m between the two
+   * bodies, Monster_Navigation.cs) and names its target in that motion alone (Monster_Melee.DoSwingMotion's StickToObject;
+   * the GDL family's CMeleeAttackEvent::OnReadyToAttack too), then moves a stuck monster with no position sent
+   * (Monster_Tick: UpdatePosition(false)). Drawn beside the player as well, it is where we draw it. Drawn elsewhere, the
+   * swing says nothing of our copy, and neither do a missile, a spell or a hit line (it names a kind, not this one).
+   */
+  private noteSwungFrom(mover: ServerObject): void {
+    const me = this.localPlayerPosition?.();
+    if (!me || mover.outOfWorld) return;
+    const at = { x: mover.worldX, y: mover.worldZ, z: mover.worldY, radius: mover.collisionRadius };
+    if (!swingFrom(at, { x: me.x, y: me.z, z: me.y ?? 0 }, this.playerSentPlaces?.() ?? [])) return;
+    mover.swungFrom = { cell: (mover.physics?.cell ?? mover.objCellId ?? 0) >>> 0, worldX: mover.worldX, worldY: mover.worldY, worldZ: mover.worldZ, at: performance.now() };
+  }
+
+  /**
+   * The server's last word on where an object is, and when it came (performance.now() ms): its last placement, or, when
+   * it has swung at the player from beside them since, where that was. Null: never placed.
+   */
+  static serverWord(o: Pick<ServerObject, 'serverPlace' | 'serverPlaceAt' | 'swungFrom'>): { place: NonNullable<ServerObject['serverPlace']>; at?: number } | null {
+    if (o.swungFrom) return { place: o.swungFrom, at: o.swungFrom.at };
+    return o.serverPlace ? { place: o.serverPlace, at: o.serverPlaceAt } : null;
   }
 
   /** Who holds a missile weapon. */
@@ -3217,6 +3252,7 @@ export class ServerObjectManager {
     obj.worldZ = wz;
     obj.serverPlace = { cell: landblock >>> 0, worldX: wx, worldY: clampedY, worldZ: wz };
     obj.serverPlaceAt = performance.now();
+    obj.swungFrom = undefined;
     obj.physics?.interp.stopInterpolating();
     obj.physics?.setPositionSimple({ cell: landblock >>> 0, pos: { x: wx, y: wz, z: clampedY }, orient: { w: qw, x: qx, y: qy, z: qz } });
 
@@ -4279,25 +4315,35 @@ export class ServerObjectManager {
    * mage through a timed door took its bolts in silence (2026-10-14). `blockedAt` is the ground distance (m) from you to where the bolt dies, null when it reaches the
    * target. null when the target or our body isn't known.
    */
-  lineOfFire(guid: number, radius = DEFAULT_PROJECTILE_RADIUS): { dist: number; blockedAt: number | null; blocker?: string; blockerGuid?: number; beforeSpawn?: boolean; spawnAhead?: number; serverSpot?: { dist: number; dz: number } } | null {
+  lineOfFire(guid: number, radius = DEFAULT_PROJECTILE_RADIUS): { dist: number; blockedAt: number | null; blocker?: string; blockerGuid?: number; beforeSpawn?: boolean; spawnAhead?: number; serverSpot?: { dist: number; dz: number; agoMs?: number } } | null {
     const o = this.objects.get(guid);
     const me = this.missileLocalPlayer?.();
     if (!o || !me || !this.missileEnvironmentSweep) return null;
+    return this.boltLine(me, o, radius);
+  }
+
+  /** {@link lineOfFire} from a caster body at `me`: to our copy of the target, and to the server's when the two are apart. */
+  private boltLine(me: Parameters<ServerObjectManager['boltPathFrom']>[0], o: ServerObject, radius: number): NonNullable<ReturnType<ServerObjectManager['lineOfFire']>> {
     const shown = this.boltPathFrom(me, o, radius);
     if (shown.blockedAt !== null) return shown;
     // The server flies the bolt at the target where the SERVER has it. A creature whose MoveTo the client plays out on its
     // own can run far from the server's body: a Dread the server held on the floor 6 m over Arcanist ran down to her in
     // our view, so walk_to line=true "arrived (1.7 m away); the line of fire to it is open", the bolt that followed hit
     // nothing, and the next cast found it 12.9 m off and 6 m up (Mountain Keep 0x01D20200, 2026-10-17 20:32:06–17Z).
-    // Split that far (a storey, or SERVER_SPLIT_M across), the line must be open to the server's spot as well.
-    const sp = o.serverPlace;
+    // Split that far (a storey, or SERVER_SPLIT_M across), the line must be open to the server's spot as well: its last
+    // word on it (serverWord), so not an old place of a monster that has since swung at us from beside us.
+    const word = ServerObjectManager.serverWord(o);
+    const sp = word?.place;
     if (!sp || !Number.isFinite(sp.worldX) || !Number.isFinite(sp.worldZ)) return shown;
     const dz = sp.worldY - o.worldY;
     const across = Math.hypot(sp.worldX - o.worldX, sp.worldZ - o.worldZ);
     if (Math.abs(dz) < ServerObjectManager.SERVER_SPLIT_DZ_M && across < ServerObjectManager.SERVER_SPLIT_M) return shown;
     const there = this.boltPathFrom(me, { ...o, worldX: sp.worldX, worldY: sp.worldY, worldZ: sp.worldZ }, radius);
     if (there.blockedAt === null) return shown;
-    return { ...there, serverSpot: { dist: Math.round(there.dist * 10) / 10, dz: Math.round((sp.worldY - me.z) * 10) / 10 } };
+    return { ...there, serverSpot: {
+      dist: Math.round(there.dist * 10) / 10, dz: Math.round((sp.worldY - me.z) * 10) / 10,
+      ...(word.at !== undefined ? { agoMs: Math.max(0, Math.round(performance.now() - word.at)) } : {}),
+    } };
   }
 
   /**
@@ -4318,7 +4364,7 @@ export class ServerObjectManager {
     const at = this.objects.get(fromGuid);
     const me = this.missileLocalPlayer?.();
     if (!o || !at || !me || !this.missileEnvironmentSweep) return null;
-    return this.boltPathFrom({ ...me, x: at.worldX, y: at.worldZ, z: at.worldY, cell: at.physics?.bodyCell ?? at.objCellId }, o, radius);
+    return this.boltLine({ ...me, x: at.worldX, y: at.worldZ, z: at.worldY, cell: at.physics?.bodyCell ?? at.objCellId }, o, radius);
   }
 
   /**
@@ -4386,7 +4432,7 @@ export class ServerObjectManager {
         const floorZ = top - drop * floor.t - fr;
         if (Math.abs(floorZ - me.z) > 0.5) continue;
         // A few cm of margin on the bolt: a line that only just grazes past a corner is no advice to walk to.
-        if (this.boltPathFrom({ ...me, x: at.x, y: at.y, z: floorZ }, o, radius + ServerObjectManager.OPEN_SPOT_MARGIN).blockedAt === null) {
+        if (this.boltLine({ ...me, x: at.x, y: at.y, z: floorZ }, o, radius + ServerObjectManager.OPEN_SPOT_MARGIN).blockedAt === null) {
           return { dx: Math.round(dx * 10) / 10 || 0, dy: Math.round(dy * 10) / 10 || 0, dist: ring };
         }
       }

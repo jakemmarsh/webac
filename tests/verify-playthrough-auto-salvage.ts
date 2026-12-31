@@ -27,7 +27,7 @@ describe('auto-salvage: where it runs', () => {
     expect(plan('eor').map((s) => s.id)).toContain('auto-salvage');
     expect(plan('classicace-customdm').map((s) => s.id)).toContain('auto-salvage');
     expect(plan('ac1999-retail').map((s) => s.id)).not.toContain('auto-salvage');
-    expect(ERA_REGRESSION_STEP_IDS).toEqual(['auto-salvage']);
+    expect(ERA_REGRESSION_STEP_IDS).toEqual(['aetheria-slot-live', 'auto-salvage']);
     expect(REGRESSION_STEP_IDS).not.toContain('auto-salvage' as never);
   });
   it('runs after shield-relog and before running-jump-coast; --only picks it alone (with the world entry and pack space)', () => {

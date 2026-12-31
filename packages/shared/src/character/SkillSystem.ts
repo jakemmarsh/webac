@@ -115,6 +115,11 @@ export class SkillSystem {
     }
   }
 
+  /** Forget every skill (the character session ended; the next login lists its own). */
+  clear(): void {
+    this.skills.clear();
+  }
+
   /** Get a skill's advancement class. */
   getAdvancementClass(skillId: number): SkillAdvancementClass {
     return this.skills.get(skillId)?.advancementClass ?? SkillAdvancementClass.Untrained;

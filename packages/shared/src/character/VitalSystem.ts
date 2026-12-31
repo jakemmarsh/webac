@@ -551,4 +551,9 @@ export class VitalSystem {
   setRegenRate(id: VitalId, rate: number): void {
     this.serverRegenRates.set(id, rate);
   }
+
+  /** Back to the weenie's rates (the character session ended; a login sends a rate only when it has one). */
+  clearRegenRates(): void {
+    this.serverRegenRates.clear();
+  }
 }

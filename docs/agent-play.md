@@ -2255,6 +2255,26 @@ and lets go of forward and plans again when the body is inside a disk heading ne
 a portal, the walk stops saying so (`kept out of <portal> …: ac_use a portal to go through it`). A portal that still
 takes you is named in "went through a portal on the way (X, which this walk was not sent to …)": report it.
 
+**A cell with a portal in it** (`walk_to 0xB070010C`; BUG.agent-walk-to-cell-with-portal, 2026-12-31). The walk ends in the
+cell, 5.5 m from the portal where the cell has such a floor point, else as far as it has (at least 1 m past the walk's
+disk), on the side it comes in by (`portalAvoid.clearCellSpot`), and says so: "arrived (N m from the middle of cell …);
+that point is 3.0 m from X #…, a portal, so the walk stopped outside its edge …". A cell with no such point on that side (the
+portal fills the doorway or the corridor) is not entered: "stopped short of cell 0x…: X #… (N m W of you), a portal, stands in
+it and leaves nowhere clear of it to stand on this side … ac_use it to go through". `ac_use` on the portal goes through as
+before; `walk_to` the portal ends at its edge.
+
+**The server may run the body itself, and hears of a pace change only if told.** ACE does for a PK (`Player_Tick.cs`
+`FastTick => IsPKType`), ClassicACE and the GDL family for everyone: its copy runs on the last commands until the next
+MoveToState. The client sends none when the hold-run key alone changes (retail's SetHoldRun @ 006b3370; a player's Shift
+stays that way), so when the agent slowed from a run to a walk the copy ran on at 15 m/s into the portal, our body 11 m from it on the
+recorded walk (local ACE, a PK, 2026-12-31). `AgentApi.pressHost` is the one place the agent's Shift changes: with a movement key
+held it asks for that MoveToState (`AgentHost.reportPace` → `MovementSync.sendPaceChange`), once a look at most. Held back only while a use sent during the
+movement is unanswered (on ACE a MoveToState ends the walk to it). Every slow-down gets it: portals, arrivals, take-offs, a
+held motion's Walk. A turn has no message of its own either (up to 1 s until the next position report): a turn away from a
+portal within that second's run is reported at once (`enforcePortalSentinel`); other turns are not.
+`tests/_harness/serverCopy.ts` simulates that copy from the real MovementSync's messages; use it for any walk near something
+the server acts on by touch.
+
 **`line=true` (casters, archers).** `within` alone counts as arrived across a wall: "arrived (5.0 m away)" and the next
 bolt refused "no line of fire" (Arcanist, Mountain Keep, 2026-10-16). With `line=true` the walk also needs an open line
 of fire (`AgentHost.lineOfFire`): within range but walled off, it closes in 1.5 m at a time (round the wall, as the
@@ -2406,6 +2426,13 @@ was killed, 2026-10-17 19:53Z).
 the server held a storey up can run down to you in your view. When the copy here and the server's last position split
 by a storey (2.5 m) or 6 m across, `lineOfFire` checks the server's spot too (walk_to `line=true`, the cast refusal and
 the arrival note all read it) and says "where the server has it: 12.9 m off, 6 m up" (Mountain Keep, 2026-10-17).
+Since 2026-12-31 (BUG.agent-line-from-stale-server-place) the server's place is its last word on the monster: its last
+position, or, when later, the spot beside you from which it swung at you. ACE swings only within 0.75 m between the two
+bodies and sends no positions while a monster is stuck to you, so an old place ("19.4 m off") had bolts refused at one
+hitting the mage. Only the monster's own swing motion counts, seen here within a swing's reach: not a hit line (it names
+a kind, and another of the name may have landed it), an arrow or a spell. A position sent after the swing counts again.
+The refusal gives the place's age from 3 s on ("19.4 m off as of 8 s ago"), and an open spot, near you or beside a
+fellow, must be open to the server's place too.
 
 `ac_map` draws the floor you can reach from where you stand, and with the jump physics also:
 `v` a ledge you can drop off (the fall is one your health takes), `!` a drop that would hurt too much, and

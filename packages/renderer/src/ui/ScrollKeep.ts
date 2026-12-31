@@ -23,6 +23,9 @@
  * the key path of keyed ancestors names it, so a key that carries its
  * context (the shown pack, the tab) starts a new context at the top, as
  * retail's ScrollToHome does.
+ *
+ * The same goes for what the player is typing (captureTyping / restoreTyping,
+ * BUG.redraw-wipes-typing): retail's edit fields live through a list update.
  */
 
 import { onNextFrame } from './NextFrame.js';
@@ -136,4 +139,52 @@ export function restoreScroll(root: HTMLElement | null | undefined, snap: Scroll
     n++;
   }
   return n;
+}
+
+type EditField = HTMLInputElement | HTMLTextAreaElement;
+const EDIT_FIELDS = 'input[type="text"], textarea';
+
+/** An edit field's text, and its selection when it had the keyboard. */
+interface TypedText { value: string; focus: { start: number; end: number } | null }
+export type TypingSnapshot = Map<string, TypedText>;
+
+/** The field's own class (its first) and where it sits. Not every class: a DAT field's style class is numbered anew each time it is built. */
+function fieldKey(el: EditField, root: HTMLElement): string {
+  return `${el.classList[0] ?? ''}<${scrollKeyPath(el, root)}`;
+}
+
+/** Every edit field under `root` that holds text or the keyboard. */
+export function captureTyping(root: HTMLElement | null | undefined): TypingSnapshot {
+  const out: TypingSnapshot = new Map();
+  if (!root?.isConnected) return out;
+  for (const el of root.querySelectorAll<EditField>(EDIT_FIELDS)) {
+    const focused = el.ownerDocument.activeElement === el;
+    if (!el.value && !focused) continue;
+    out.set(fieldKey(el, root), {
+      value: el.value,
+      focus: focused ? { start: el.selectionStart ?? el.value.length, end: el.selectionEnd ?? el.value.length } : null,
+    });
+  }
+  return out;
+}
+
+/**
+ * Put typed text back into the rebuilt fields. The field with the keyboard gets its text, caret and
+ * focus back; any other one only when the rebuild left it empty, so a value the panel itself fills
+ * in is never overwritten with the one from before. An `input` event lets the painted glyphs and the
+ * buttons that depend on the text follow.
+ */
+export function restoreTyping(root: HTMLElement | null | undefined, snap: TypingSnapshot): void {
+  if (!root || snap.size === 0) return;
+  for (const el of root.querySelectorAll<EditField>(EDIT_FIELDS)) {
+    const s = snap.get(fieldKey(el, root));
+    if (!s || (!s.focus && el.value)) continue;
+    const changed = el.value !== s.value;
+    el.value = s.value;
+    if (s.focus) {
+      el.focus({ preventScroll: true });
+      el.setSelectionRange(s.focus.start, s.focus.end);
+    }
+    if (changed) el.dispatchEvent(new Event('input'));
+  }
 }

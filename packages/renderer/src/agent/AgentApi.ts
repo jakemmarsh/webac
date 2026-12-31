@@ -20,7 +20,7 @@
 import { skillKey, spellLineName } from './spellFamilies.js';
 import { assessedText, type AssessedVitals } from './itemRecord.js';
 import { pressOn } from './probeWalk.js';
-import { BODY_RADIUS_M, PORTAL_REPORT_NEAR_M, STEP_CLEAR_M, avoidDisks, chordNeedsReport, portalGuard, portalStepThreat, type AvoidDisk } from './portalAvoid.js';
+import { BODY_RADIUS_M, PORTAL_REPORT_NEAR_M, STEP_CLEAR_M, avoidDisks, chordNeedsReport, clearCellSpot, portalGuard, portalStepThreat, type AvoidDisk } from './portalAvoid.js';
 import { HazardBook, HOTSPOT_STATE, STEP_OFF_CLEAR_M, hazardText, parseHarmLine, wayOut, zoneAt, type HarmLine, type HazardKind, type HazardObject, type HazardZone } from './hazards.ts';
 import { BODY_HEIGHT_M, LEG_FIRM_M, PathSearch, SKIP_TAKEOFF_M, TURN_LEVEL_M, floorPlan, onGoalLevel, straightWalk, type JumpSearch, type NavPoint, type NavProbe, type NavStep, type PlanResult } from './navPlanner.js';
 import { wieldedWeapon } from './macro/wieldedWeapon.ts';
@@ -40,7 +40,7 @@ import { itemsText, lossText, parseDeathBroadcast, parseDeathLoss, parseFellowDi
 import { APPRAISAL_SKILL_NAMES, ATTRIBUTE_NAMES, VITAL_NAMES } from '../ui/examine/appraisalFormat.js';
 import { dropDamage, fallBudget, fallModelFor, GRAVITY, isDrop, reaimJump, safeDropHeight, type FlightBody, type JumpKit, type JumpSpec } from './jumpPlan.js';
 import { CLOSED_DOOR_M, type RouteCutOff, type RouteGap } from './cellPath.js';
-import { MELEE_REACH_M, MISSILE_REACH_M, extraBody, isMissileStyle, shootsFromAfar, swingFrom } from '../world/AttackReach.js';
+import { MELEE_REACH_M, MISSILE_REACH_M, STALE_PLACE_MS, extraBody, isMissileStyle, shootsFromAfar, swingFrom } from '../world/AttackReach.js';
 import type { SentPlace } from '../world/SentPlaces.js';
 import { CELL_LENGTH, mapCoordinateText, mapCoordsOfCell } from '../ui/MapMarkers.js';
 import { IN_TOWN_UNITS, nearestTownOf, townInName } from './towns.js';
@@ -248,9 +248,9 @@ export interface AgentHost {
    * wall, ground or solid object on it (creatures left out), null when it reaches the target. Absent / null: unknown.
    * `serverSpot`: the line your view shows is open, but the client's copy of the target has run off from where the server
    * last placed it (a storey or several metres) and the line to the server's spot is blocked: the server flies the bolt
-   * there. `dist` is then to the server's spot; `dz` its height from you.
+   * there. `dist` is then to the server's spot; `dz` its height from you; `agoMs` how old the server's word is.
    */
-  lineOfFire?(guid: number): { dist: number; blockedAt: number | null; blocker?: string; blockerGuid?: number; beforeSpawn?: boolean; spawnAhead?: number; serverSpot?: { dist: number; dz: number } } | null;
+  lineOfFire?(guid: number): { dist: number; blockedAt: number | null; blocker?: string; blockerGuid?: number; beforeSpawn?: boolean; spawnAhead?: number; serverSpot?: { dist: number; dz: number; agoMs?: number } } | null;
   /**
    * Whether your last bolt, sent at `guid`, ended where the server made it and did nothing (the `born_blocked` / `born_hit`
    * of telemetry/BoltOutcomeReporter.ts): the place it was cast from is the matter. Absent: the host can't say.
@@ -555,6 +555,11 @@ export interface AgentHost {
    * (portalAvoid.chordNeedsReport). Unset: the host can't.
    */
   reportPosition?(): void;
+  /**
+   * Tell the server the pace the held movement keys now have (a MoveToState), when the last one said another: the client
+   * sends nothing for the hold-run key alone (retail's SetHoldRun @ 006b3370; MovementSync.sendPaceChange).
+   */
+  reportPace?(): void;
   /**
    * Where the body stands this frame (cell + landblock-local origin, z the feet), as reportPosition would send it.
    * self() is the last position SENT, which inside the client's 1 s position-event window (MovementSync
@@ -9769,7 +9774,7 @@ export class AgentApi {
     this.key('Space', true);
     setTimeout(() => {
       this.key('Space', false);
-      setTimeout(() => { for (const k of keys) this.key(k, false); }, 400);
+      setTimeout(() => { for (const k of [...keys].reverse()) this.key(k, false); }, 400); // Shift last: no word of a run in the instant before the stop
     }, hold);
     return { ok: true, message: `jumped${opts.forward ? ' forward' : opts.backward ? ' backward' : ''}${opts.holdMs ? ` (held ${hold} ms)` : ''}` };
   }
@@ -12762,6 +12767,12 @@ export class AgentApi {
    * the fellowship (walk_to "54.7N, 32.9E", 2026-10-17 05:07:38Z, WeenieError ITeleported).
    */
   static readonly PORTAL_GOAL_MARGIN_M = 1;
+  /**
+   * walk_to a cell with a portal in it (BUG.agent-walk-to-cell-with-portal): stand this far (m) from the portal's centre
+   * when the cell has such a floor point, else as far as it has, at least PORTAL_CELL_LEAST_M past the walk's disk.
+   */
+  static readonly PORTAL_CELL_WANT_M = 5.5;
+  static readonly PORTAL_CELL_LEAST_M = 1;
   /** Portals this near (m, middle to middle) the walk's own goal portal are its ring: walked by at their touch. */
   static readonly GOAL_PORTAL_RING_M = 10;
   /** walk_to line=true: each close-in for an open line of fire takes this much off the distance (m). */
@@ -14669,7 +14680,10 @@ export class AgentApi {
     // A goal at a portal that isn't the walk's destination (a map point on it, someone standing in it): the goal moves out
     // to the portal's edge, so the arrival never comes within its reach, and the answer says so. Only use (or enterPortal)
     // goes through a portal.
-    let portalGoal: { label: string; guid: number; dist: number } | null = null;
+    // `full`: the goal is a cell with no place in it clear of the portal; the walk ends short of it.
+    let portalGoal: { label: string; guid: number; dist: number; raw: { x: number; y: number }; full?: boolean } | null = null;
+    // Where the walk comes into the target cell (plan: its last doorway; your own place once you are in it).
+    let cellEntry: { x: number; y: number } | null = null;
     // The walk's own target is a portal (in view, or a remembered place of that kind): its neighbours in a portal ring are
     // walked by at their touch, and the goal is not moved out of them (portalGoal is for a point that only sits by one).
     const targetIsPortal = (): boolean => {
@@ -14683,7 +14697,8 @@ export class AgentApi {
         let cache: { at: number; disks: Array<{ x: number; y: number; z: number; r: number; guid: number; label: string }> } | null = null;
         const disks = (): Array<{ x: number; y: number; z: number; r: number; guid: number; label: string }> => {
           const now = this.host.now();
-          if (cache && now - cache.at < 1000) return cache.disks;
+          // One scan a look: kept for a second, a portal just come into view was missed by the arrival beside it.
+          if (cache && now - cache.at < AgentApi.SENTINEL_GAP_MIN_MS / 2) return cache.disks;
           const out: Array<{ x: number; y: number; z: number; r: number; guid: number; label: string }> = [];
           for (const o of this.host.objects()) {
             if (!o.cell || o.wielderId || o.containerId || o.guid === targetGuid || classify(o, false) !== 'portal') continue;
@@ -14693,10 +14708,37 @@ export class AgentApi {
           cache = { at: now, disks: out };
           return out;
         };
+        // A room asked for by its cell id: a place in that cell, on the side the walk comes in by.
+        const room = cellTarget !== null && (cellTarget & 0xffff) >= 0x100 && !!this.host.floorsAt ? cellTarget : 0;
+        let spot: { key: string; at: { x: number; y: number; z: number } | null } | null = null;
+        const spotIn = (p: { x: number; y: number; z?: number }, near: ReturnType<typeof disks>): { x: number; y: number; z: number } | null => {
+          const key = [cellEntry ? `${cellEntry.x.toFixed(0)},${cellEntry.y.toFixed(0)}` : '', ...near.map((q) => `${q.guid}:${q.x.toFixed(1)},${q.y.toFixed(1)},${q.r.toFixed(2)}`)].join(' ');
+          if (spot?.key !== key) {
+            const lb = (room & 0xffff0000) >>> 0, o = toGlobal(room, 0, 0), z = p.z ?? 0;
+            const floor = (x: number, y: number): number | null => this.host.floorsAt!(lb, x - o.x, y - o.y)?.find((f) => f.cell >>> 0 === room >>> 0 && Math.abs(f.z - z) <= 3)?.z ?? null;
+            spot = { key, at: clearCellSpot(floor, { x: p.x, y: p.y, z }, near, cellEntry, AgentApi.PORTAL_CELL_WANT_M, AgentApi.PORTAL_CELL_LEAST_M) };
+            this.trace(`walk: ${near[0].label} #${near[0].guid.toString(16)} stands ${Math.hypot(near[0].x - p.x, near[0].y - p.y).toFixed(1)} m from the cell's middle; ${spot.at ? `going to (${spot.at.x.toFixed(1)}, ${spot.at.y.toFixed(1)}) in the cell, clear of it` : 'no place in the cell is clear of it on this side'}`);
+          }
+          return spot.at;
+        };
         goal = () => {
           const p = raw();
           if (!p) return p;
           portalGoal = null;
+          if (room) {
+            const near = disks().filter((q) => Math.abs((p.z ?? q.z) - q.z) <= 3 && Math.hypot(p.x - q.x, p.y - q.y) < q.r + AgentApi.PORTAL_GOAL_MARGIN_M + baseCellWithin)
+              .sort((a, b) => Math.hypot(p.x - a.x, p.y - a.y) - Math.hypot(p.x - b.x, p.y - b.y));
+            if (!near.length) return p;
+            const at = spotIn(p, near);
+            const dk = near[0];
+            portalGoal = { label: dk.label, guid: dk.guid, dist: Math.hypot(p.x - dk.x, p.y - dk.y), raw: { x: p.x, y: p.y }, ...(at ? {} : { full: true }) };
+            if (at) return at;
+            // Nowhere in it: up to its edge on the side the walk comes in by, clear of the portal.
+            const from = cellEntry ?? this.me()?.g ?? { x: dk.x, y: dk.y - 1 };
+            const l = Math.hypot(from.x - dk.x, from.y - dk.y) || 1;
+            const keep = dk.r + within + AgentApi.PORTAL_GOAL_MARGIN_M;
+            return { ...p, x: dk.x + ((from.x - dk.x) / l) * keep, y: dk.y + ((from.y - dk.y) / l) * keep };
+          }
           for (const dk of disks()) {
             if (p.z !== undefined && Math.abs(p.z - dk.z) > 3) continue;
             const dc = Math.hypot(p.x - dk.x, p.y - dk.y);
@@ -14706,7 +14748,7 @@ export class AgentApi {
             let ux = p.x - dk.x, uy = p.y - dk.y, l = Math.hypot(ux, uy);
             if (l < 0.5) { const me = this.me(); if (me) { ux = me.g.x - dk.x; uy = me.g.y - dk.y; l = Math.hypot(ux, uy); } }
             if (l < 1e-6) { ux = 0; uy = -1; l = 1; }
-            portalGoal = { label: dk.label, guid: dk.guid, dist: dc };
+            portalGoal = { label: dk.label, guid: dk.guid, dist: dc, raw: { x: p.x, y: p.y } };
             return { ...p, x: dk.x + (ux / l) * keep, y: dk.y + (uy / l) * keep };
           }
           return p;
@@ -14718,6 +14760,13 @@ export class AgentApi {
       const o = this.host.object(portalGoal.guid), me = this.me();
       const now = o && o.cell && me ? Math.hypot(toGlobal(o.cell, o.x, o.y).x - me.g.x, toGlobal(o.cell, o.x, o.y).y - me.g.y) : null;
       return `; that point is ${portalGoal.dist.toFixed(1)} m from ${portalGoal.label} #${portalGoal.guid.toString(16)}, a portal, so the walk stopped outside its edge${now !== null ? ` (${now.toFixed(1)} m from it)` : ''}: stepping into a portal takes you through it. ac_use it to go through`;
+    };
+    /** The target cell has no place clear of the portal in it: ended outside, saying so. */
+    const portalFills = (): AgentResult => {
+      const pg = portalGoal!, o = this.host.object(pg.guid), me = this.me();
+      const at = o && o.cell ? toGlobal(o.cell, o.x, o.y) : null;
+      const how = at && me ? ` (${Math.hypot(at.x - me.g.x, at.y - me.g.y).toFixed(1)} m ${compassPoint(bearing(me.g, at))} of you)` : '';
+      return { ok: false, message: `stopped short of cell 0x${(cellTarget! >>> 0).toString(16).toUpperCase().padStart(8, '0')}: ${pg.label} #${pg.guid.toString(16)}${how}, a portal, stands in it and leaves nowhere clear of it to stand on this side. Stepping into a portal takes you through it, so the walk stays out; ac_use it to go through${featText()}` };
     };
     // A player (a fellow) moves: the walk takes its last metres at a walk so it stops on them (APPROACH_WALK_M).
     const goalIsPlayer = ((o) => !!o && classify(o, false) === 'player')(targetGuid ? this.host.object(targetGuid) : null);
@@ -15242,8 +15291,17 @@ export class AgentApi {
       return parts.length ? `; on the way you ${parts.join(', ')}` : '';
     };
     const dropNote = (): string => (dropsFailed.length ? `the way down through the floor opening${dropsFailed.length > 1 ? 's' : ''} is past a rail higher than your jump clears` : '');
+    // A portal the walk kept out of, by you or across the way on: the only way may be through it, which a walk never takes
+    // unasked (stepping in teleports you).
+    const portalInWayText = (): string => {
+      const me = this.me(), gl = goal();
+      if (!me || !gl) return '';
+      const by = portals().filter((p) => Math.hypot(p.x - me.g.x, p.y - me.g.y) < p.r + AgentApi.PORTAL_STUCK_NEAR_M || segmentDistance(p, me.g, gl) < p.r);
+      return by.length ? `kept out of ${by.slice(0, 3).map((p) => `${p.label} #${p.guid.toString(16)} (${Math.hypot(p.x - me.g.x, p.y - me.g.y).toFixed(0)} m ${compassPoint(bearing(me.g, p))})`).join(', ')}: a walk never steps into a portal it wasn't sent to, and the way on may lead through ${by.length > 1 ? 'one' : 'it'} (ac_use a portal to go through it)` : '';
+    };
     /** The walk's "stuck" answer: what the searches found, the doors tried, the drops and leaps that didn't work. */
     const stuckResult = (d: number): AgentResult => {
+      if (portalGoal?.full) return portalFills();
       const me = this.me(), gl = goal();
       // Not where the answer names what is in the way: a leap past your jump, a body in the only doorway.
       endedNoWay = !leapFailed && !standerMet;
@@ -15280,13 +15338,7 @@ export class AgentApi {
           const sg = toGlobal(st.cell, st.x, st.y);
           return `${st.name} #${(st.guid >>> 0).toString(16)} stands in the doorway of the only doorway route there, ${Math.hypot(sg.x - me.g.x, sg.y - me.g.y).toFixed(0)} m ${compassPoint(bearing(me.g, sg))} of you (cell 0x${(st.cell >>> 0).toString(16).toUpperCase().padStart(8, '0')}), and its body blocks the opening`;
         })(),
-        // A portal the walk kept out of, by you or across the way on: the only way may be through it, which a walk never
-        // takes unasked (stepping in teleports you).
-        (() => {
-          if (!me || !gl) return '';
-          const by = portals().filter((p) => Math.hypot(p.x - me.g.x, p.y - me.g.y) < p.r + AgentApi.PORTAL_STUCK_NEAR_M || segmentDistance(p, me.g, gl) < p.r);
-          return by.length ? `kept out of ${by.slice(0, 3).map((p) => `${p.label} #${p.guid.toString(16)} (${Math.hypot(p.x - me.g.x, p.y - me.g.y).toFixed(0)} m ${compassPoint(bearing(me.g, p))})`).join(', ')}: a walk never steps into a portal it wasn't sent to, and the way on may lead through ${by.length > 1 ? 'one' : 'it'} (ac_use a portal to go through it)` : '';
-        })(),
+        portalInWayText(),
       ].filter(Boolean).join('; ');
       // A locked door and a key lying about (the AC1999 tutorial's key room): a player picks it up and uses it.
       const keyNear = (shutNames.length || sealed.size) && !this.hostInventory().some((i) => /\bkey\b/i.test(i.name))
@@ -15844,6 +15896,10 @@ export class AgentApi {
     const plan = (): void => {
       const gl = goal();
       route = gl && !directWide ? dryRoute(gl) : [];
+      if (cellTarget !== null) {
+        const at = this.me(), into = route[route.length - 1];
+        cellEntry = at && at.s.cell >>> 0 === cellTarget >>> 0 ? { x: at.g.x, y: at.g.y } : into ? { x: into.x, y: into.y } : cellEntry;
+      }
       if (tracks) {
         const lo = goalLocal();
         leaderPlanned = gl && lo?.cell ? { x: gl.x, y: gl.y, z: gl.z ?? lo.z, cell: this.feetCell(lo.cell, lo) >>> 0 } : null;
@@ -16908,8 +16964,11 @@ export class AgentApi {
           return { ok: false, message: `reached where ${this.nameOf(targetGuid)} was last placed (${d.toFixed(1)} m from that spot${ago}), but they aren't in sight here: they moved on. Ask in /f where they are${featText()}` };
         }
         const d3 = Math.hypot(d, dz);
-        const shown = rangedWithin ? d3 : d;
-        const past = shown > within + 0.5 ? ', run past it a little (the walk saw it go by between two looks)' : '';
+        // The goal was moved clear of a portal: the distance is to the point asked for, not to where the walk stood off.
+        const asked = portalGoal && !rangedWithin ? Math.hypot(portalGoal.raw.x - me.g.x, portalGoal.raw.y - me.g.y) : null;
+        if (portalGoal?.full && me.s.cell >>> 0 !== cellTarget! >>> 0) return portalFills();
+        const shown = asked ?? (rangedWithin ? d3 : d);
+        const past = (rangedWithin ? d3 : d) > within + 0.5 ? ', run past it a little (the walk saw it go by between two looks)' : '';
         const floor = rangedWithin && Math.abs(dz) >= AgentApi.FLOOR_APART_M ? `, ${Math.abs(dz).toFixed(0)} m ${dz > 0 ? 'above' : 'below'} it` : '';
         // The line of fire to a monster (or with line=true, to anything): said when it is shut, so a cast isn't the first to find out.
         const goalMonster = !!targetGuid && !!((goalLocal()?.itemType ?? 0) & IT.Creature) && classify(goalLocal()!, this.host.isAttackable(targetGuid)) === 'monster';
@@ -17546,7 +17605,9 @@ export class AgentApi {
             if (sr.hasJumps && (dropsFailed.length || doorsLocked.size)) return stuckResult(d);
             endedNoWay = true;
             const blocker = this.wayBlocker(here, gl);
-            return { ok: false, message: `stuck ${d.toFixed(1)} m short: ${gl.z !== undefined && Math.abs(gl.z - here.z) >= AgentApi.FLOOR_APART_M ? `it is ${Math.abs(gl.z - here.z).toFixed(0)} m ${gl.z > here.z ? 'above' : 'below'} you, on another floor, and there is ` : ''}no way out of here on foot${sr.hasJumps ? ', nor by any jump or drop your health can take' : ''}. The ground you can reach is closed in (about ${r.area} m²)${blocker ? `; toward it: ${blocker}` : ''}${featText()}. Go back the way you came (ac_trace), or /lifestone if you are trapped.` };
+            if (portalGoal?.full) return portalFills();
+            const byPortal = portalInWayText();
+            return { ok: false, message: `stuck ${d.toFixed(1)} m short: ${gl.z !== undefined && Math.abs(gl.z - here.z) >= AgentApi.FLOOR_APART_M ? `it is ${Math.abs(gl.z - here.z).toFixed(0)} m ${gl.z > here.z ? 'above' : 'below'} you, on another floor, and there is ` : ''}no way out of here on foot${sr.hasJumps ? ', nor by any jump or drop your health can take' : ''}. The ground you can reach is closed in (about ${r.area} m²)${blocker ? `; toward it: ${blocker}` : ''}${byPortal ? `; ${byPortal}` : ''}${featText()}. Go back the way you came (ac_trace), or /lifestone if you are trapped.` };
           }
         }
         const wasStretch = sr === stretchSearch || !!stretchBlocked;
@@ -18529,13 +18590,15 @@ export class AgentApi {
 
   /**
    * ", where the server has it: 12.9 m off, 6 m up; your view shows it elsewhere, …" for a line checked to the server's
-   * spot of a target whose copy here ran off from it (lineOfFire's serverSpot), else "".
+   * spot of a target whose copy here ran off from it (lineOfFire's serverSpot), else "". How long ago the server said so,
+   * from STALE_PLACE_MS on: a monster it has moved since and not placed may be elsewhere.
    */
-  static serverSpotText(lof: { serverSpot?: { dist: number; dz: number } }): string {
+  static serverSpotText(lof: { serverSpot?: { dist: number; dz: number; agoMs?: number } }): string {
     const sp = lof.serverSpot;
     if (!sp) return '';
     const h = Math.abs(sp.dz) >= 1 ? `, ${Math.abs(sp.dz).toFixed(0)} m ${sp.dz > 0 ? 'up' : 'down'}` : '';
-    return `, where the server has it: ${sp.dist.toFixed(1)} m off${h}; your view shows it elsewhere, and a bolt flies at where the server has it`;
+    const ago = (sp.agoMs ?? 0) >= STALE_PLACE_MS ? ` as of ${Math.round(sp.agoMs! / 1000)} s ago` : '';
+    return `, where the server has it: ${sp.dist.toFixed(1)} m off${h}${ago}; your view shows it elsewhere, and a bolt flies at where the server has it`;
   }
 
   /** Fellows farther than this from you are no "go and stand by them" advice for a line of fire. */
@@ -21238,10 +21301,11 @@ export class AgentApi {
   private readonly agentKeys = new Set<string>();
   /** Every key the agent presses or lets go of goes through here, so the portal sentinel sees (and can veto) its movement. */
   private key(code: string, down: boolean): void {
+    if (down && AgentApi.SENTINEL_MOVE_KEYS.has(code) && !this.agentKeys.has(code)) this.movePressedAt = this.host.now();
     if (down) this.agentKeys.add(code); else this.agentKeys.delete(code);
     // Whoever presses or lets go of Shift now owns it: the sentinel's pace no longer does.
     if (code === 'ShiftLeft') this.sentinelShift = false;
-    this.host.key(code, down);
+    this.pressHost(code, down);
     if (down && AgentApi.SENTINEL_MOVE_KEYS.has(code)) this.enforcePortalSentinel(this.host.now(), false);
     // The sentinel's walk-pace Shift lasts as long as the movement it paced: the last movement key let go takes it too.
     // Before, it stayed down after an ac_move or a hold ended (only a walk task's own release let go of Shift), so the
@@ -21249,8 +21313,33 @@ export class AgentApi {
     if (!down && this.sentinelShift && ![...this.agentKeys].some((k) => AgentApi.SENTINEL_MOVE_KEYS.has(k))) {
       this.sentinelShift = false;
       this.agentKeys.delete('ShiftLeft');
-      this.host.key('ShiftLeft', false);
+      this.pressHost('ShiftLeft', false);
     }
+  }
+  /** A key to the client, for the agent (agentKeys is up to date): a changed Shift changes the pace the server must hear of. */
+  private pressHost(code: string, down: boolean): void {
+    this.host.key(code, down);
+    if (code !== 'ShiftLeft') return;
+    this.paceUntold = true;
+    if (!this.ticking) this.tellPace();
+  }
+  /** Shift has changed since the server was last told the pace. */
+  private paceUntold = false;
+  /** When the agent last pressed a movement key. */
+  private movePressedAt = -Infinity;
+  /** Inside tick(): the pace is told once at its end, after the walk and the sentinel have had their say on it. */
+  private ticking = false;
+  /**
+   * The agent's run / walk change to the server (AgentHost.reportPace), the one place for every slow-down: a portal, an
+   * arrival, a take-off, a held motion's walk. Not while a Use of yours is unanswered: on ACE a MoveToState ends the
+   * server's walk to it (GameActionMoveToState.cs StopExistingMoveToChains); it goes out once that is answered. A movement
+   * key pressed since the Use has ended that walk already, and nothing is held back.
+   */
+  private tellPace(): void {
+    if (!this.paceUntold) return;
+    if (this.useInFlight() && this.host.now() - this.host.useInFlightMs!()! >= this.movePressedAt) return;
+    this.paceUntold = false;
+    if ([...this.agentKeys].some((k) => AgentApi.SENTINEL_MOVE_KEYS.has(k))) this.host.reportPace?.();
   }
   /** The portal sentinel pressed Shift to make the agent's run a walk (and nobody has touched Shift since). */
   private sentinelShift = false;
@@ -21313,6 +21402,12 @@ export class AgentApi {
   /** The stride's slack: the pace × the longest recent gap between two looks × this, plus SENTINEL_STRIDE_PAD_M. */
   static readonly SENTINEL_STRIDE_SLACK = 1.25;
   static readonly SENTINEL_STRIDE_PAD_M = 0.25;
+  /** The client reports a run's place at most this far apart (s; ShouldSendPositionEvent): a turn is unknown to the server as long. */
+  static readonly SERVER_COPY_BLIND_S = 1;
+  /** A heading this far (degrees) off the last one reported is a turn the server's copy has not made. */
+  static readonly SERVER_COPY_TURN_DEG = 5;
+  /** The heading last reported near a portal, for the copy's way (null: none near one yet). */
+  private sentinelSentHeading: number | null = null;
   /** A walk's (or sidestep's) stride is its pace × the longest recent gap, plus this. */
   static readonly SENTINEL_WALK_PAD_M = 0.1;
   /**
@@ -21410,7 +21505,7 @@ export class AgentApi {
     const moving = Math.hypot(vx, vy) > 0.5;
     // Only while the agent moves the body (its keys, or a task under way that the server may be walking: a use's or an
     // attack's MoveTo), never for a player's own movement.
-    if (!held.length && !(moving && (this.task || this.attackTarget))) { if (look) this.sentinelReportedAt = null; return; }
+    if (!held.length && !(moving && (this.task || this.attackTarget))) { if (look) { this.sentinelReportedAt = null; this.sentinelSentHeading = null; } return; }
     const disks = this.sentinelDisks(now, me);
     if (!disks.length || !disks.some((d) => Math.hypot(d.x - here.x, d.y - here.y) < d.r + AgentApi.SENTINEL_SCAN_M / 2)) { if (look) this.sentinelReportedAt = null; return; }
     const gap = Math.min(AgentApi.SENTINEL_GAP_MAX_MS, Math.max(AgentApi.SENTINEL_GAP_MIN_MS, ...this.sentinelGaps)) / 1000;
@@ -21473,24 +21568,38 @@ export class AgentApi {
       // portal, verify-agent-sentinel-first-approach).
       if (this.paceShift(true)) {
         this.agentKeys.add('ShiftLeft');
-        this.host.key('ShiftLeft', true);
+        this.pressHost('ShiftLeft', true);
         this.sentinelShift = true;
       } else {
         this.agentKeys.delete('ShiftLeft');
-        this.host.key('ShiftLeft', false);
+        this.pressHost('ShiftLeft', false);
       }
       this.sentinelWalkSince = now;
       th = null;
     }
     if (th) {
       for (const k of held) { this.agentKeys.delete(k); this.host.key(k, false); }
-      this.agentKeys.delete('ShiftLeft'); this.host.key('ShiftLeft', false);
+      this.agentKeys.delete('ShiftLeft'); this.pressHost('ShiftLeft', false);
       this.sentinelShift = false;
       if (!this.sentinelSaid || this.sentinelSaid.guid !== th.disk.guid || now - this.sentinelSaid.at > 2000) {
         this.trace(`portal sentinel: ${th.dist.toFixed(1)} m from ${th.disk.label} #${th.disk.guid.toString(16)}, and the next ${stride(pace()).toFixed(1)} m (looks up to ${(gap * 1000).toFixed(0)} ms apart)${coast ? ` and the ${coast.toFixed(2)} m stop coast after it` : ''} would come within ${th.closest.toFixed(1)} m of it (touching at ${th.disk.touch.toFixed(1)}); let go of ${held.join('+')}`);
       }
       this.sentinelSaid = { guid: th.disk.guid, at: now };
       this.sentinelVeto = { at: now, dist: th.dist, label: th.disk.label, guid: th.disk.guid, keys: held };
+    }
+    // A turn the server hasn't heard of: its copy of the body runs on along the old heading until the next report, up to
+    // a second (setYaw is no movement event). With a portal on that line, the turn is reported now.
+    if (look && this.host.reportPosition) {
+      if (!held.length || this.sentinelSentHeading === null) this.sentinelSentHeading = me.heading;
+      else if (Math.abs(relDeg(me.heading - this.sentinelSentHeading)) > AgentApi.SERVER_COPY_TURN_DEG) {
+        const h = (this.sentinelSentHeading * Math.PI) / 180;
+        const on = Math.max(pace(), speed) * AgentApi.SERVER_COPY_BLIND_S;
+        if (portalStepThreat(here, { x: Math.sin(h), y: Math.cos(h) }, on, disks)) {
+          this.host.reportPosition();
+          this.sentinelReportedAt = { x: here.x, y: here.y };
+        }
+        this.sentinelSentHeading = me.heading;
+      }
     }
     // The server's straight line between two reports, kept out of every disk: a report at each bend near one.
     if (look && this.host.reportPosition) {
@@ -21580,6 +21689,12 @@ export class AgentApi {
    * tick, so the frame's phase timing (telemetry/MainThreadCost.ts) can tell the routine's time from the rest.
    */
   tick(marks?: AgentTickMarks): void {
+    this.ticking = true;
+    try { this.tickNow(marks); } finally { this.ticking = false; }
+    this.tellPace();
+  }
+
+  private tickNow(marks?: AgentTickMarks): void {
     const on = this.agentRunning();
     if (on !== this.running) {
       this.running = on;

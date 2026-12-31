@@ -308,6 +308,10 @@ export class PlayerState {
     const self = this as unknown as Record<string, unknown>;
     for (const k of PlayerState.SESSION_SEEDED) self[k] = fresh[k];
     this.serverIntProps.clear();
+    // BUG.session-end-leftovers — a login lists the skills its character has and leaves out the
+    // rest, and sends the regeneration rates only when they are set.
+    this.skills.clear();
+    this.vitals.clearRegenRates();
   }
 
   // Core systems — mutable so initFromCreation can replace them

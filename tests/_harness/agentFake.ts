@@ -121,6 +121,8 @@ export class FakeHost implements AgentHost {
   setYaw = (y: number) => { this.me.yaw = y; };
   /** The agent's own position report to the server (AgentHost.reportPosition); unset = the host can't. */
   reportPosition: AgentHost['reportPosition'] = undefined;
+  /** The agent's run / walk change told to the server (AgentHost.reportPace); unset = the host can't. */
+  reportPace: AgentHost['reportPace'] = undefined;
   /** This frame's body (AgentHost.bodyPosition); unset = self() is the body. */
   bodyPosition: AgentHost['bodyPosition'] = undefined;
   pickUp = (g: number) => { this.sent.push(`pickup ${g.toString(16)}`); return true; };

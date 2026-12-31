@@ -41,6 +41,12 @@ export interface NetConnection {
    * SocketHandover.ts): answered by a 'handover' event (data = HandoverResult).
    */
   handover(): void;
+  /**
+   * Call back once every message already waiting for the page has been handled (the worker answers a marker in the same
+   * line), or, once `withinMs` has passed, as soon as the message being handled is done; once either way. Absent on a
+   * connection that runs on the page: it has no such line.
+   */
+  afterQueued?(cb: () => void, withinMs: number): void;
   checkHealth(): Promise<BridgeHealth>;
   getLinkStatus(now?: number): LinkSample;
   getPacketLossPercentage(): number;
@@ -73,12 +79,15 @@ export type NetCommand =
   | { t: 'text'; text: string }
   | { t: 'handover' }
   /** The page handled the last timed snapshot (`beat`): the next may go. Answered by nothing. */
-  | { t: 'seen' };
+  | { t: 'seen' }
+  /** Answered by `marked`, behind every message sent before it (afterQueued). */
+  | { t: 'mark' };
 
 export type NetReply =
   | { t: 'event'; event: ConnectionEvent; snap: NetSnapshot }
   /** `beat`: the timed one; the page answers it with `seen`. */
-  | { t: 'snap'; snap: NetSnapshot; beat?: true };
+  | { t: 'snap'; snap: NetSnapshot; beat?: true }
+  | { t: 'marked'; snap: NetSnapshot };
 
 /** The side of a MessagePort / worker scope the host needs. */
 export interface NetPort {
@@ -114,6 +123,7 @@ export function hostClientConnection(port: NetPort): () => void {
     const cmd = ev.data;
     // A page that was stopped took an old one: the current state follows at once.
     if (cmd.t === 'seen') { beat?.done(true); return; }
+    if (cmd.t === 'mark') { port.postMessage({ t: 'marked', snap: snapshot() }); return; }
     if (cmd.t === 'init') {
       conn = createConnection(cmd.url, cmd.loginProfile ? { loginProfile: cmd.loginProfile } : {});
       conn.on((event) => port.postMessage({ t: 'event', event, snap: snapshot() }));

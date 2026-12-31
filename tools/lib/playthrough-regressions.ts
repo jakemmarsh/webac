@@ -15,6 +15,8 @@
  *                           same requested placement id (1999 shields fall back from 6 to frame 0)
  *   auto-salvage            webac#37 (ACE eras only): a VTank Salvage loot rule takes a Rusted Dirk off a spawned chest
  *                           ("Loot this Container") and the routine puts it into the Ust; never "Kept X unsalvaged"
+ *   aetheria-slot-live      webac#47 (end of retail only): with the inventory open the whole time, a public update of our
+ *                           own AetheriaBitfield draws the slot, and one that clears it takes the slot away; no relog
  *   camp-route              webac#43: a one-point Circular route camps its spot without "the character hasn't moved"
  *                           in chat (every era)
  *   running-jump-coast      BUG.remote-running-jump-snapback: a running jump with W let go mid-air coasts v / ln 20
@@ -255,6 +257,15 @@ export function judgeMeter(what: string, seen: MeterSeen | null, want: number | 
 export { capacityBarFraction, structureBarFraction };
 
 // ── The running jump ───────────────────────────────────────────────────────
+
+/**
+ * No frame showed the character off the ground: `landed` (the game's own jump record moved on) says it did jump, a
+ * low-skill hop of about half a second flown whole inside one slow frame's catch-up; that can't be measured, so again.
+ */
+export function noTakeoffDetail(landed: boolean): string {
+  return landed ? 'the jump went up and came down inside one slow frame: run it again'
+    : 'held Space 250 ms while running, and the character never left the ground';
+}
 
 /** One rAF sample of the player (acDebug.collisionState): ms, the horizontal position in metres, on the ground. */
 export interface MoveSample { t: number; x: number; z: number; g: boolean }
@@ -1437,7 +1448,7 @@ export function runningJumpCoastStep(): Step {
       const ready = await readyForKeys(ctx);
       if (ready.length) return fail(`the keys would not reach the 3D view: ${ready.join('; ')}`, { screenshots: await shots(ctx, 'jump-keys-blocked') });
       await driver.evaluate(startMoveSamplerJs(9000));
-      const t0 = await driver.evaluate<number>('performance.now()');
+      const t0 = await driver.evaluate<number>('(window.__ptJump0 = window.acDebug.jumpStats().last, performance.now())');
       await driver.key('KeyW', true);
       await driver.sleep(1500);
       await driver.key('Space', true);
@@ -1451,7 +1462,11 @@ export function runningJumpCoastStep(): Step {
       }
       await driver.key('KeyW', false);
       const releasedAt = await driver.evaluate<number>('performance.now()');
-      if (!airborne) { await driver.sleep(500); return fail('held Space 250 ms while running, and the character never left the ground', { screenshots: await shots(ctx, 'jump-none') }); }
+      if (!airborne) {
+        await driver.sleep(500);
+        const landed = await driver.evaluate<boolean>('window.acDebug.jumpStats().last !== window.__ptJump0');
+        return fail(noTakeoffDetail(landed), { screenshots: await shots(ctx, 'jump-none') });
+      }
       await driver.sleep(4500);
       const samples = await driver.evaluate<MoveSample[]>('(window.__ptMove || []).slice()');
       await driver.evaluate('(window.__ptMove = null, 0)');
@@ -2242,17 +2257,91 @@ export function deathRespawnStep(): Step {
   };
 }
 
+// ── webac#47: the Aetheria slots follow a live update ──────────────────────
+
+/** The paperdoll's three sigil slots (GameUI's equip-slot labels) and their AetheriaBitfield bits. */
+export const AETHERIA_SLOTS = [{ label: 'Blue Aetheria', bit: 1 }, { label: 'Yellow Aetheria', bit: 2 }, { label: 'Red Aetheria', bit: 4 }] as const;
+
+/** End of retail only: the Dark Majesty worlds and AC1999 have no Aetheria, and the command is ACE's. */
+export const aetheriaSupported = (era: EraPlan): boolean => era.key === 'eor';
+
+/**
+ * ACE's DeveloperCommands.HandleEnableAetheria: Player.UpdateProperty(player, AetheriaBitfield, flags), a PUBLIC int
+ * update naming the character itself: the message a mana field's emote sends (webac#47). 0 takes the slots away, so
+ * the step works on every run of a character that keeps them.
+ */
+export const aetheriaCommand = (bits: number): string => `@enable-aetheria ${bits}`;
+
+/** What the open inventory draws: whether it is open, and the sigil bits whose slot is on screen under its own centre. */
+export interface AetheriaSeen { open: boolean; bits: number; covered: string[] }
+export const AETHERIA_JS = `(() => { const ui = window.__ac && window.__ac.gameUI; if (!ui) return null;
+  let bits = 0; const covered = [];
+  for (const s of ${JSON.stringify(AETHERIA_SLOTS)}) {
+    const el = document.querySelector('[data-equip-slot="' + s.label + '"]'); if (!el) continue;
+    const b = el.getBoundingClientRect(); if (!(b.width > 0 && b.height > 0)) continue;
+    const top = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+    if (top && el.contains(top)) bits |= s.bit; else covered.push(s.label);
+  }
+  return { open: !!ui.inventoryVisible, bits, covered }; })()`;
+
+/** Problems with the drawn slots against the bits the server last sent; empty = they match. */
+export function judgeAetheria(want: number, seen: AetheriaSeen | null): string[] {
+  if (!seen) return ['the client told nothing about the inventory'];
+  if (!seen.open) return ['the inventory closed'];
+  const names = (bits: number): string => AETHERIA_SLOTS.filter((s) => bits & s.bit).map((s) => s.label).join(', ') || 'none';
+  const out = seen.covered.map((l) => `the ${l} slot is covered`);
+  if (seen.bits !== want) out.push(`slots drawn: ${names(seen.bits)}; the server sent ${names(want)}`);
+  return out;
+}
+
+/** How long the open panel has to follow an update (the server answers in well under a second). */
+export const AETHERIA_WAIT_MS = 6_000;
+
+export function aetheriaSlotLiveStep(opts: RegressionOptions = {}): Step {
+  return {
+    id: 'aetheria-slot-live', title: 'An Aetheria slot appears in the open inventory without a relog (webac#47)', timeoutMs: 60_000,
+    async run(ctx) {
+      const { driver } = ctx;
+      if (!aetheriaSupported(ctx.era)) return skip(`${ctx.era.label} has no Aetheria`);
+      if (!opts.admin) return skip('needs --admin (the slots are switched with @enable-aetheria)');
+      const allow = [ADMIN_CHATTER];
+      if (!(await openInventory(ctx))) return fail('the inventory would not open', { allow });
+      const read = (): Promise<AetheriaSeen | null> => driver.evaluate<AetheriaSeen | null>(AETHERIA_JS);
+      const send = async (bits: number): Promise<string[]> => {
+        await driver.chat(aetheriaCommand(bits));
+        const end = driver.now() + AETHERIA_WAIT_MS;
+        let p = judgeAetheria(bits, await read());
+        while (p.length && driver.now() < end) { await driver.sleep(250); p = judgeAetheria(bits, await read()); }
+        return p;
+      };
+      const before = (await read())?.bits ?? 0;
+      const screenshots: string[] = [];
+      const problems: string[] = [];
+      // None, one, one more, none again: both directions, each with the panel open throughout.
+      for (const bits of [0, 1, 3, 0]) {
+        const p = await send(bits);
+        if (bits === 1) screenshots.push(...await shots(ctx, 'aetheria-slot-live'));
+        if (p.length) { problems.push(`after ${aetheriaCommand(bits)}: ${p.join('; ')}`); break; }
+      }
+      const back = before ? await send(before) : [];
+      if (back.length && !problems.length) problems.push(`putting back ${before}: ${back.join('; ')}`);
+      return problems.length ? fail(`${problems.join('; ')} (webac#47)`, { screenshots, allow })
+        : ok(`the slots followed 0, 1, 3 and 0 in the open inventory${before ? `, then back to ${before}` : ''}`, { screenshots, allow });
+    },
+  };
+}
+
 /** The regression step ids, in run order (option-defaults runs right after entering the world). */
 export const REGRESSION_STEP_IDS = ['option-defaults', 'pack-space', 'vendor-main-pack', 'walk-short', 'camp-route', 'side-pack-drop', 'pack-scroll-sort', 'pack-bars', 'toolbar-relog', 'shield-relog', 'running-jump-coast', 'create-character-click'] as const;
-/** Regression steps only some eras have (autoSalvageSupported): run after shield-relog, before running-jump-coast. */
-export const ERA_REGRESSION_STEP_IDS = ['auto-salvage'] as const;
+/** Regression steps only some eras have: aetheria-slot-live after pack-bars (aetheriaSupported), auto-salvage after shield-relog (autoSalvageSupported). */
+export const ERA_REGRESSION_STEP_IDS = ['aetheria-slot-live', 'auto-salvage'] as const;
 
 /** Regression steps that run only when --only names them (Step.ownRun), in every era. */
 export const OWN_RUN_STEP_IDS = ['death-respawn'] as const;
 
-/** The regression steps for an era (all three eras run REGRESSION_STEP_IDS; auto-salvage only where it can salvage). */
+/** The regression steps for an era (all three eras run REGRESSION_STEP_IDS; ERA_REGRESSION_STEP_IDS only where the era has the thing). */
 export function regressionSteps(era: EraPlan, opts: RegressionOptions = {}): Step[] {
-  return [optionDefaultsStep(), packSpaceStep(), vendorMainPackStep(), deathRespawnStep(), walkShortStep(), campRouteStep(), ...[sidePackDropStep(opts), packScrollSortStep(opts), packBarsStep(opts), toolbarRelogStep(), shieldRelogStep(opts)].map((s) => leavesNoTrace(s, opts)),
+  return [optionDefaultsStep(), packSpaceStep(), vendorMainPackStep(), deathRespawnStep(), walkShortStep(), campRouteStep(), ...[sidePackDropStep(opts), packScrollSortStep(opts), packBarsStep(opts), ...(aetheriaSupported(era) ? [aetheriaSlotLiveStep(opts)] : []), toolbarRelogStep(), shieldRelogStep(opts)].map((s) => leavesNoTrace(s, opts)),
     ...(autoSalvageSupported(era) ? [autoSalvageStep(opts)] : []),
     runningJumpCoastStep(), createCharacterClickStep()];
 }

@@ -694,6 +694,24 @@ export class MovementSync {
     this.prevState = { ...state };
   }
 
+  /** The run / walk of the last MoveToState sent (current_holdkey); null before the first. */
+  private lastSentRunning: boolean | null = null;
+
+  /**
+   * The agent's own change between a run and a walk with a movement key held (AgentHost.reportPace), as a MoveToState.
+   * Never for a player's Shift: retail's SetHoldRun @ 006b3370 sends nothing, so a player's tap reaches the server with
+   * the next key event, and update() keeps to that. A server that runs the body itself (ACE a PK's, Player_Tick.cs
+   * FastTick; ClassicACE and the GDL family everyone's) went on running it at 15 m/s after the agent had slowed to a
+   * walk, into the portal the walk was slowing for (BUG.agent-walk-to-cell-with-portal, live 2026-12-31). The message is
+   * the one any movement key event sends. Nothing goes out when the last MoveToState already said this pace, when no
+   * command moves the body, or while the server moves it (a MoveToState ends ACE's MoveTo: GameActionMoveToState.cs).
+   */
+  sendPaceChange(state: MovementState, pos: PlayerPosition, now: number = performance.now()): void {
+    if (state.serverControlled || state.running === this.lastSentRunning) return;
+    if (!state.forward && !state.backward && !state.strafeLeft && !state.strafeRight) return;
+    this.sendMovementEventNow(state, pos, now);
+  }
+
   /**
    * The Jump action's payload (GameActionType.Jump 0xF61B) for a jump from `pos`: retail's JumpPack, which carries
    * the body's Position at the jump and the four stamps a MoveToState sent now would (ClientCombatSystem::DoJump
@@ -791,6 +809,7 @@ export class MovementSync {
     this.recentSends.push({ state: { ...state }, origin });
     if (this.recentSends.length > MovementSync.RECENT_SENDS_KEPT) this.recentSends.shift();
     this.lastSentTime = now; // SendMovementEvent stamps last_sent_position_time
+    this.lastSentRunning = state.running;
     this.moveToStatesSent++;
     const seq = this.actionSequence();
     this.lastMoveToState = run ? { ...run, repeats: run.repeats + 1, seq } : { payload, at: now, repeats: 0, seq };

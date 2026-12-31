@@ -402,6 +402,13 @@ export class CameraController {
 
   // Input state
   private keys = new Set<string>();
+  /** When the Jump key went down, and how long it was held if it has come up since a frame last asked (takeJumpRelease). */
+  /**
+   * When the key (or bound mouse button) event being handled happened (its timeStamp, seconds), null outside one. A frozen page handles a
+   * press and its release back to back once it thaws, so the time held comes from the events, not from now.
+   */
+  private keyEventAt: number | null = null;
+  private readonly jumpKey: { downAt: number; releasedMs: number | null } = { downAt: 0, releasedMs: null };
   /**
    * CommandInterpreter's three CommandLists, most recent press first
    * (CommandList::AddCommand @ 006b4b80 pushes at the head; RemoveCommand
@@ -996,14 +1003,20 @@ export class CameraController {
     element.addEventListener('keydown', (e) => {
       const tag = (document.activeElement as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      this.keyEventAt = e.timeStamp / 1000;
       const consumed = this.handleKeyDown(e.code, e.repeat, e.altKey, e.isTrusted !== false);
+      this.keyEventAt = null;
       // The arrows / Space / Page keys walk and jump; they never also scroll
       // the panel last clicked (retail panels take no keyboard focus).
       // COMPAT.firefox-quick-find — nor does a printable key open Firefox's find bar.
       if (consumed || suppressesBrowserKeyDefault(e, document.activeElement)) e.preventDefault();
     });
     // Always process keyup to avoid stuck keys when focus changes mid-press
-    element.addEventListener('keyup', (e) => this.handleKeyUp(e.code, e.isTrusted !== false));
+    element.addEventListener('keyup', (e) => {
+      this.keyEventAt = e.timeStamp / 1000;
+      this.handleKeyUp(e.code, e.isTrusted !== false);
+      this.keyEventAt = null;
+    });
     // Retail default mouse-look: held MIDDLE button (KeyMap 0x14000002
     // DefaultMap, input map 5: device 1 control 0xe → Toggle Mouselook
     // 0x3d, "Toggles mouselook on/off while depressed"). The right button
@@ -1026,7 +1039,9 @@ export class CameraController {
         const movement = this.keyTranslator(bare);
         if (movement !== null && movement !== bare) {
           this.mouseButtonHeld.set(e.button, { code: movement, movement: true });
+          this.keyEventAt = e.timeStamp / 1000;
           this.pressKey(movement, 'mouse_button_down');
+          this.keyEventAt = null;
           return;
         }
         if (this.mouseControlHandler?.(code, true)) {
@@ -1048,8 +1063,10 @@ export class CameraController {
       const held = this.mouseButtonHeld.get(e.button);
       if (held) {
         this.mouseButtonHeld.delete(e.button);
+        this.keyEventAt = e.timeStamp / 1000;
         if (held.movement) this.releaseKey(held.code, 'mouse_button_up');
         else this.mouseControlHandler?.(held.code, false);
+        this.keyEventAt = null;
         return;
       }
       if (e.button === 0) this.mouseLeftButton(false);
@@ -1265,6 +1282,7 @@ export class CameraController {
   private pressKey(code: string, source: 'key_down' | 'agent_key_down' | 'synthetic_key_down' | 'mouse_button_down' = 'key_down'): void {
     if (this.keys.has(code)) return;
     this.keys.add(code);
+    if (code === 'Space') this.jumpKey.downAt = this.keyEventAt ?? this.clock();
     const list = this.listFor(code);
     if (list) this.listedAt.set(code, this.clock());
     // HandleKeyboardCommand @ 006b3690: a movement key-down takes control
@@ -1296,6 +1314,7 @@ export class CameraController {
     // run of stops sent hundreds in one go and the bridge closed the session.
     if (!this.keys.has(code)) return;
     this.keys.delete(code);
+    if (code === 'Space') this.jumpKey.releasedMs = Math.max(0, ((this.keyEventAt ?? this.clock()) - this.jumpKey.downAt) * 1000);
     const list = this.listFor(code);
     if (!list) return;
     const controlled = this._controlledByServer && !this.keyUpTakesControl;
@@ -1318,6 +1337,7 @@ export class CameraController {
   loseControlToServer(): void {
     this._controlledByServer = true;
     this.setAutoRun(false);
+    this.jumpKey.releasedMs = null;
     this.onFinishJump?.();
   }
 
@@ -1484,6 +1504,7 @@ export class CameraController {
   releaseAllKeys(): void {
     const moved = this.substateList.length > 0 || this.turnList.length > 0 || this.sidestepList.length > 0;
     const jumpHeld = this.keys.has('Space');
+    this.jumpKey.releasedMs = null;
     this.forwardStopped = false;
     this.keys.clear();
     this.keyTranslations.clear();
@@ -1881,6 +1902,18 @@ export class CameraController {
   /** Space bar held — jump charging. */
   get isJumpHeld(): boolean {
     return this.keys.has('Space');
+  }
+
+  /**
+   * How long the Jump key was held (ms) when it has come up since the last call, else null.
+   * BUG.jump-tap-between-frames — retail handles both ends of a press as they come (CommenceJump @ 0056af90 on the
+   * key down, DoJump @ 0056b110 on the key up), so a tap shorter than a frame jumps. The held state alone, looked at
+   * once a frame, never saw one.
+   */
+  takeJumpRelease(): number | null {
+    const ms = this.jumpKey.releasedMs;
+    this.jumpKey.releasedMs = null;
+    return ms;
   }
 
   /**

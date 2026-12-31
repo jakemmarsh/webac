@@ -116,6 +116,8 @@ export class CharacterAnimController {
   private _jumpPower = 0;
   private _airborne = false;
   private _wasJumpHeld = false;
+  /** The charging press has come up (it may be down again already): the jump goes off this frame. */
+  private _jumpReleased = false;
   /** CMotionInterp::standing_longjump (charge_jump @ 005281c0). */
   private _standingLongJump = false;
 
@@ -144,6 +146,9 @@ export class CharacterAnimController {
 
   /** Whether the jump power bar is charging (read by UI). */
   get jumpCharging(): boolean { return this._jumpCharging; }
+
+  /** The charging press came up since it began: the jump is due, whatever the key does now. */
+  get jumpReleased(): boolean { return this._jumpCharging && this._jumpReleased; }
 
   /** Current jump power 0–1 (read by UI for power bar fill). */
   get jumpPower(): number { return this._jumpPower; }
@@ -629,6 +634,7 @@ export class CharacterAnimController {
   update(dt: number, input: CameraController): void {
     // Dead by the server's Dead motion (possibly before our Health=0 update).
     // A Jump key pressed meanwhile is a press gone by, not one to charge from on standing up.
+    const releasedMs = input.takeJumpRelease?.() ?? null;
     if (this.isDead || this.mm.isDead) { this._wasJumpHeld = input.isJumpHeld; return; }
 
     // ── Jump charge ──
@@ -638,7 +644,9 @@ export class CharacterAnimController {
     // the air (the release's jump_is_allowed refuses that). A charge begun
     // on the ground with the forward command Ready and no sidestep or turn
     // is a standing long jump.
-    if (input.isJumpHeld && !this._wasJumpHeld && !this._jumpCharging) {
+    // A press that came and went between two frames (releasedMs, never seen held) charges for the time it was held.
+    const tapped = releasedMs !== null && !this._wasJumpHeld && !this._jumpCharging;
+    if ((input.isJumpHeld || tapped) && !this._wasJumpHeld && !this._jumpCharging) {
       const forward = this.forwardCommand(input);
       const code = this.jumpChargeIsAllowed(forward);
       if (code === JumpError.None) {
@@ -646,13 +654,16 @@ export class CharacterAnimController {
           && !input.isStrafingLeft && !input.isStrafingRight
           && !input.isTurningLeft && !input.isTurningRight;
         this._jumpCharging = true;
+        this._jumpReleased = false;
         this._jumpChargeElapsed = 0;
         this._jumpPower = 0;
       } else {
         this.onJumpRefused?.(code);
       }
     }
-    this._wasJumpHeld = input.isJumpHeld;
+    if (this._jumpCharging && releasedMs !== null) this._jumpReleased = true;
+    // The key down again already: that press begins its own charge once this jump is off.
+    this._wasJumpHeld = input.isJumpHeld && !this.jumpReleased;
 
     // ClientCombatSystem::GetPowerBarLevel @ 0x0056ade0 (the 1999 client:
     // 0x004f90c0): (Timer::cur_time − buildStartTime) / duration, returned as
@@ -662,8 +673,8 @@ export class CharacterAnimController {
     // a full hold can land a few 1e-14 under the duration; retail's single-
     // precision level is exactly 1.0 there, and so is this one.
     if (this._jumpCharging) {
-      if (input.isJumpHeld) {
-        this._jumpChargeElapsed += dt;
+      if (tapped || (input.isJumpHeld && !this._jumpReleased)) {
+        this._jumpChargeElapsed += tapped ? releasedMs! / 1000 : dt;
         this._jumpPower = Math.min(Math.fround(this._jumpChargeElapsed / jumpChargeSeconds(this.currentStanceId)), 1.0);
       } else {
         // Space released — jump will be triggered by main.ts (needs physics access)

@@ -20,7 +20,7 @@ export interface LivePlaceInput {
   /** The object is placed in the world (drawn or simulated), not held, carried or out of the world. */
   placed: boolean;
   /**
-   * Where the server last put it (ServerObject.serverPlace: cell + render-axis global metres), and whether
+   * Where the server last put it (ServerObjectManager.serverWord: cell + render-axis global metres), and whether
    * the physics body moved worldX/Y/Z in the last moment (`bodyLive`). A body nobody steps (its cell is not
    * loaded here, it has no mesh yet, the frame loop is stalled) stands where it was while the server moves
    * the creature on: four rats on another floor of A Rat Nest kept the same distances for ten minutes, and a
